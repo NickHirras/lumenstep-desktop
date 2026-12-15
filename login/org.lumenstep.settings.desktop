@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=System Settings
+Comment=Configure the LumenStep desktop, devices and accounts
+Exec=/usr/lib/lumenstep/show-apps --settings
+Icon=preferences-system-symbolic
+Categories=Settings;
+Keywords=Preferences;Control Panel;Display;Sound;Network;Keyboard;Mouse;Dock;Wallpaper;Online Accounts;

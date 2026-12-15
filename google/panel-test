@@ -19,6 +19,7 @@ if [[ ${1:-} != seat ]]; then
     export PULSE_SERVER=unix:/tmp/lumen-pulse/socket
     pactl set-default-source mic1
     export LUMEN_LOGIN=1 LUMEN_PERSONAL=1 LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_OUT="$LUMEN_RUN/out"
+    export XDG_CURRENT_DESKTOP=LumenStep XDG_DATA_DIRS="$root:/usr/local/share:/usr/share"
     export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 GDK_BACKEND=wayland
     mkdir -p "$LUMEN_OUT"
     python3 -IB "$root/desktop/input_devices.py"
@@ -44,7 +45,11 @@ import threading
 import time
 os.environ['LUMEN_SESSION_TEST'] = '1'
 subprocess.run(['wlr-randr','--output','HEADLESS-1','--custom-mode','1600x1000'],check=True)
-desktop.settings.show()
+# Launch the installed desktop entry through the same path as All Apps.
+settings_id = 'org.lumenstep.settings.desktop'
+assert settings_id in desktop.launcher.catalog.search('preferences', 'System')
+assert desktop.launcher.catalog.search('system settings')[0] == settings_id
+desktop.launcher.toggle()
 def check():
     def wait_for(title):
         for _ in range(60):
@@ -54,7 +59,10 @@ def check():
                 return
         raise AssertionError(windows)
     try:
+        time.sleep(.6)
+        subprocess.run(['wtype', '-s', '150', '-d', '40', 'system settings', '-s', '200', '-k', 'Return'], check=True)
         wait_for('LumenSettings: System Settings')
+        print('Verified System Settings keyboard launch from All Apps')
         time.sleep(.8)
         with subprocess.Popen(['python3','/src/desktop/pointer.py'],stdin=subprocess.PIPE,text=True) as pointer:
             def click(x,y):

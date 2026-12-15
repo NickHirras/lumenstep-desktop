@@ -5,9 +5,12 @@ from pathlib import Path
 from gi.repository import Gtk, Gdk, Gio, GLib, GtkLayerShell as Layer, Pango
 from catalog import Catalog, Pins
 
+SETTINGS = 'org.lumenstep.settings.desktop'
+
 STYLE = b"""
 #finder {background:rgba(9,19,43,.36);}
 #library {background:#f5f8ff; border:1px solid white; border-radius:20px; padding:18px;}
+#library row image {color:#285997;}
 #library label {color:#202c46; font:14px Inter;}
 #library #hint {color:#566786; font-size:12px;}
 #library entry {font:18px Inter; padding:8px; border-radius:12px;}
@@ -19,6 +22,7 @@ STYLE = b"""
 #library .pin:hover {background:white;}
 #library .pin label {color:#1357b5; font-size:12px;}
 #library.dark {background:#1d2638; border-color:#40516b;}
+#library.dark row image {color:#a8ccff;}
 #library.dark label {color:#edf3ff;}
 #library.dark #hint {color:#b5c4db;}
 #library.dark entry, #library.dark combobox button, #library.dark .reset {
@@ -94,9 +98,19 @@ class Launcher:
         self.request = out / 'show-apps'
         self.monitor = Gio.File.new_for_path(str(self.request)).monitor_file(Gio.FileMonitorFlags.NONE, None)
         self.monitor.connect('changed', self.requested)
+        self.settings_request = out / 'show-settings'
+        self.settings_monitor = Gio.File.new_for_path(str(self.settings_request)).monitor_file(
+            Gio.FileMonitorFlags.NONE, None)
+        self.settings_monitor.connect('changed', self.open_settings)
         self.changes = Gio.AppInfoMonitor.get()
         self.changes.connect('changed', self.refresh)
         self.catalog.tree.connect('changed', self.refresh)
+
+    def open_settings(self, *_):
+        if self.settings_request.exists():
+            self.settings_request.unlink(missing_ok=True)
+            self.window.hide()
+            self.desktop.settings.show()
 
     def requested(self, *_):
         if self.request.exists():
@@ -159,11 +173,14 @@ class Launcher:
             name.set_ellipsize(Pango.EllipsizeMode.END)
             name.set_tooltip_text(app.get_description() or key)
             line.pack_start(name, True, True, 0)
-            pin = Gtk.Button(label=self.pin_label(key))
-            row.pin = pin
-            pin.get_style_context().add_class('pin')
-            pin.connect('clicked', lambda button, k=key: self.change(k, button=button))
-            line.add(pin)
+            if key == SETTINGS:
+                line.add(Gtk.Label(label='On Dock'))
+            else:
+                pin = Gtk.Button(label=self.pin_label(key))
+                row.pin = pin
+                pin.get_style_context().add_class('pin')
+                pin.connect('clicked', lambda button, k=key: self.change(k, button=button))
+                line.add(pin)
             row.add(line)
             self.rows.add(row)
         self.rows.show_all()
@@ -188,7 +205,7 @@ class Launcher:
         elif ctrl and key in (Gdk.KEY_Left, Gdk.KEY_Right):
             index = self.categories.get_active() + (1 if key == Gdk.KEY_Right else -1)
             self.categories.set_active(index % (1 + len(self.catalog.groups)))
-        elif row and ctrl and key == Gdk.KEY_p:
+        elif row and row.key != SETTINGS and ctrl and key == Gdk.KEY_p:
             self.change(row.key, button=row.pin)
         elif self.search.has_focus() and row and key in (Gdk.KEY_Up, Gdk.KEY_Down):
             self.select(row.get_index() + (1 if key == Gdk.KEY_Down else -1))
@@ -256,7 +273,7 @@ class Launcher:
             button.destroy()
         targets = [Gtk.TargetEntry.new('application/x-lumenstep-pin', Gtk.TargetFlags.SAME_APP, 0)]
         self.desktop.buttons.clear()
-        keys = [k for k in self.pins.order if k in self.catalog.apps]
+        keys = [k for k in self.pins.order if k in self.catalog.apps and k != SETTINGS]
         width = Gdk.Display.get_default().get_monitor(0).get_geometry().width
         size = min(self.desktop.preferences.size, max(16, (width - 40) // (len(keys) + 2) - 14))
 

@@ -1,4 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # This directory belongs to one compositor instance, even for concurrent logins.
-[ "${LUMEN_INSTALLED:-}" = 1 ] && touch "$LUMEN_RUN/out/show-apps"
+[ "${LUMEN_INSTALLED:-}" = 1 ] && [ -n "${LUMEN_RUN:-}" ] || exit 1
+case "${1:-}" in
+    '') touch "$LUMEN_RUN/out/show-apps" ;;
+    --settings) touch "$LUMEN_RUN/out/show-settings" ;;
+    *) exit 2 ;;
+esac

@@ -1,6 +1,19 @@
 --- a/include/layers.h
 +++ b/include/layers.h
-@@ -36,6 +36,7 @@
+@@ -14,6 +14,12 @@
+ 
+ 	bool mapped;
+ 
++	/* Resting position is owned by layer-shell, independent of animation. */
++	int dock_y;
++	double dock_progress;
++	int64_t dock_tick;
++	bool dock_hiding;
++
+ 	struct wl_listener map;
+ 	struct wl_listener unmap;
+ 	struct wl_listener surface_commit;
+@@ -36,6 +42,7 @@
  	struct wl_listener reposition;
  };
  
@@ -10,20 +23,20 @@
  void layers_arrange(struct output *output);
 --- a/src/input/cursor.c
 +++ b/src/input/cursor.c
-@@ -583,6 +583,13 @@
- 	} else if (server->input_mode == LAB_INPUT_STATE_RESIZE) {
- 		process_cursor_resize(server, time);
+@@ -585,6 +585,13 @@
  		return false;
-+	}
-+
+ 	}
+ 
 +	struct output *output;
 +	wl_list_for_each(output, &server->outputs, link) {
 +		if (output_is_usable(output) && output->scene_output) {
 +			lumen_dock_update(output);
 +		}
- 	}
- 
++	}
++
  	/* Otherwise, find view under the pointer and send the event along */
+ 	struct cursor_context ctx = get_cursor_context(server);
+ 	struct seat *seat = &server->seat;
 --- a/src/output.c
 +++ b/src/output.c
 @@ -134,6 +134,7 @@
@@ -36,11 +49,11 @@
  		 * We are not mixing the gamma state with
 --- a/src/layers.c
 +++ b/src/layers.c
-@@ -22,6 +22,50 @@
- #include "node.h"
+@@ -23,6 +23,84 @@
  
  #define LAB_LAYERSHELL_VERSION 4
-+
+ 
++#include <time.h>
 +#include <wlr/types/wlr_cursor.h>
 +#include "view.h"
 +
@@ -63,13 +76,13 @@
 +		int bottom = output->scene_output->y + height;
 +		struct wlr_box zone = {
 +			.x = output->scene_output->x + node->x - 8,
-+			.y = output->scene_output->y + node->y - 8,
++			.y = output->scene_output->y + layer->dock_y - 8,
 +			.width = dock->surface->current.width + 16,
 +		};
 +		zone.height = bottom - zone.y;
 +		struct wlr_cursor *cursor = server->seat.cursor;
 +		bool hover = wlr_box_contains_point(&zone, cursor->x, cursor->y);
-+		bool reveal = hover && (node->enabled || cursor->y >= bottom - 2);
++		bool reveal = hover && (!layer->dock_hiding || cursor->y >= bottom - 2);
 +		bool overlap = false;
 +		struct view *view;
 +		wl_list_for_each(view, &server->views, link) {
@@ -81,23 +94,66 @@
 +				break;
 +			}
 +		}
-+		wlr_scene_node_set_enabled(node, reveal || !overlap);
++		/* Reverse along the same smoothstep curve. Only the bottom edge
++		 * can interrupt a retreat, so sliding under the pointer never
++		 * causes the dock to bounce back. */
++		bool hide = overlap && !reveal;
++		struct timespec now;
++		clock_gettime(CLOCK_MONOTONIC, &now);
++		int64_t tick = (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
++		if (layer->dock_tick) {
++			double elapsed = tick - layer->dock_tick;
++			layer->dock_progress += layer->dock_hiding
++				? elapsed / 180000.0 : -elapsed / 220000.0;
++			if (layer->dock_progress < 0) {
++				layer->dock_progress = 0;
++			} else if (layer->dock_progress > 1) {
++				layer->dock_progress = 1;
++			}
++		}
++		layer->dock_hiding = hide;
++		double t = layer->dock_progress;
++		bool moving = hide ? t < 1 : t > 0;
++		layer->dock_tick = moving ? tick : 0;
++		int travel = height - layer->dock_y;
++		int offset = (int)(travel * t * t * (3 - 2 * t) + 0.5);
++		int visible = travel - offset;
++		/* Clip at this output's edge, even with a monitor below it. */
++		struct wlr_box clip = { .width = dock->surface->current.width,
++			.height = visible };
++		wlr_scene_node_set_enabled(node, visible > 0);
++		wlr_scene_node_set_position(node, node->x, layer->dock_y + offset);
++		wlr_scene_subsurface_tree_set_clip(node,
++			offset && visible > 0 ? &clip : NULL);
++		if (moving) {
++			wlr_output_schedule_frame(output->wlr_output);
++		}
 +	}
 +}
- 
++
  static void
  apply_override(struct output *output, struct wlr_box *usable_area)
---- a/src/layers.c
-+++ b/src/layers.c
-@@ -260,6 +260,12 @@
+ {
+@@ -50,6 +128,7 @@
+ 			continue;
+ 		}
+ 		wlr_scene_layer_surface_v1_configure(scene, full_area, usable_area);
++		surface->dock_y = node->y;
+ 	}
+ }
+ 
+@@ -260,6 +339,15 @@
  	if (committed & WLR_LAYER_SURFACE_V1_STATE_LAYER) {
  		wlr_scene_node_reparent(&layer->scene_layer_surface->tree->node,
  			output->layer_tree[layer_surface->current.layer]);
-+		/* Switching back to the reserved top layer while hidden. */
 +		if (layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_TOP
 +				&& !strcmp(layer_surface->namespace, "lumenstep-dock")) {
-+			wlr_scene_node_set_enabled(&layer->scene_layer_surface->tree->node,
-+				layer_surface->surface->mapped);
++			struct wlr_scene_node *node = &layer->scene_layer_surface->tree->node;
++			layer->dock_tick = 0;
++			layer->dock_progress = 0;
++			layer->dock_hiding = false;
++			wlr_scene_subsurface_tree_set_clip(node, NULL);
++			wlr_scene_node_set_enabled(node, layer_surface->surface->mapped);
 +		}
  	}
  	/* Process keyboard-interactivity change */
