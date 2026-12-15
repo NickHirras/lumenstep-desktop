@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Included only in the session’s pinned wlroots scene implementation.
-// LumenStep uses labwc's rounded title bar above ordinary XWayland clients.
+#include <wlr/types/wlr_xdg_shell.h>
+// Labwc supplies the rounded title bar for ordinary decorated clients.
 // Unified AppKit windows draw into the top corners themselves.
 static int lumen_corners(struct wlr_scene_node *node, int width, int height) {
 	if (node->type != WLR_SCENE_NODE_BUFFER || width < 48 || height < 48) {
@@ -10,7 +11,12 @@ static int lumen_corners(struct wlr_scene_node *node, int width, int height) {
 		wlr_scene_buffer_from_node(node));
 	struct wlr_xwayland_surface *x = surface ?
 		wlr_xwayland_surface_try_from_wlr_surface(surface->surface) : NULL;
-	if (!x || x->override_redirect || x->fullscreen ||
+	if (!x) {
+		struct wlr_xdg_toplevel *top = surface ?
+			wlr_xdg_toplevel_try_from_wlr_surface(surface->surface) : NULL;
+		return top && !top->current.maximized && !top->current.fullscreen ? 1 : 0;
+	}
+	if (x->override_redirect || x->fullscreen ||
 			(x->maximized_vert && x->maximized_horz)) {
 		return 0;
 	}

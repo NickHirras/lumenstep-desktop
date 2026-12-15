@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Import the active XWayland window's DBusMenu or GTK GMenuModel."""
+"""Import the focused Wayland or XWayland window's DBusMenu or GTK GMenuModel."""
 import os
 import gi
 gi.require_version('DbusmenuGtk3', '0.4')
@@ -13,16 +13,27 @@ class GlobalMenu:
     def __init__(self, box, names):
         self.box = box
         self.names = names
-        self.x = display.Display()
-        self.root = self.x.screen().root
-        self.atom = self.x.intern_atom('_NET_ACTIVE_WINDOW')
-        self.root.change_attributes(event_mask=X.PropertyChangeMask)
+        self.x = None
+        self.snapshot = os.path.join(os.environ['XDG_RUNTIME_DIR'], 'lumen-active')
+        runtime = Gio.File.new_for_path(os.environ['XDG_RUNTIME_DIR'])
+        self.monitor = runtime.monitor_directory(Gio.FileMonitorFlags.NONE, None)
+        self.monitor.connect('changed', self.focus_changed)
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.current = None
         self.client = None
         self.registrar = Registrar(self.bus, self.refresh)
         # The GTK module can publish its properties after the first focus event.
         GLib.timeout_add(250, self.refresh)
+
+    def focus_changed(self, monitor, file, other, event):
+        if file.get_path() == self.snapshot:
+            self.refresh()
+
+    def connect_x(self):
+        self.x = display.Display()
+        self.root = self.x.screen().root
+        self.atom = self.x.intern_atom('_NET_ACTIVE_WINDOW')
+        self.root.change_attributes(event_mask=X.PropertyChangeMask)
         GLib.io_add_watch(self.x.fileno(), GLib.IO_IN, self.events)
 
     def events(self, *_):
@@ -31,6 +42,25 @@ class GlobalMenu:
         return self.refresh()
 
     def active(self):
+        try:
+            with open(self.snapshot, 'rb') as f:
+                fields = f.read().decode('utf-8', 'replace').split('\0')
+        except FileNotFoundError:
+            return None
+        if fields[0] != 'x11':
+            if len(fields) not in (3, 9) or not fields[0].startswith('wl-'):
+                return None
+            surface, identity = fields[:2]
+            name = self.names.get(identity, identity.split('.')[-1][:32] or 'Application')
+            if len(fields) == 9:
+                kind, bus, path, menu, app, window = fields[2:8]
+                if kind == 'DBusMenu' and Gio.dbus_is_name(bus) and GLib.Variant.is_object_path(path):
+                    return (surface, name, kind, bus, path)
+                if kind == 'GMenu' and Gio.dbus_is_unique_name(bus) and (path or menu):
+                    return (surface, name, kind, bus, path, menu, app, window)
+            return (surface, name, 'local')
+        if self.x is None:
+            self.connect_x()
         prop = self.root.get_full_property(self.atom, X.AnyPropertyType)
         if not prop or not prop.value[0]:
             return None

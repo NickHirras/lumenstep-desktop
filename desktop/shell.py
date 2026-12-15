@@ -22,10 +22,12 @@ APPS = {
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
 }
 EXTRAS = {
-    'FeatherPad': ('featherpad', ['env','QT_QPA_PLATFORM=xcb','featherpad']),
-    'Mousepad': ('mousepad', ['env','GDK_BACKEND=x11','GTK_MODULES=appmenu-gtk-module','mousepad']),
+    'FeatherPad': ('featherpad', ['env','-u','DISPLAY','QT_QPA_PLATFORM=wayland','QT_QPA_PLATFORMTHEME=kde','featherpad']),
+    'Mousepad': ('mousepad', ['env','-u','DISPLAY','GDK_BACKEND=wayland','mousepad']),
 }
-PROGRAMS = {**APPS, **EXTRAS}
+NATIVE = 'LUMEN_NATIVE' in os.environ
+PROGRAMS = EXTRAS if NATIVE else {**APPS, **EXTRAS}
+DOCK = EXTRAS if NATIVE else APPS
 TEST = 'LUMEN_SESSION_TEST' in os.environ
 
 css = Gtk.CssProvider()
@@ -118,7 +120,7 @@ class Desktop:
         dock = Gtk.Box(spacing=2)
         dock.set_name('dock')
         self.dock.add(dock)
-        for name in APPS:
+        for name in DOCK:
             button = Gtk.Button()
             button.set_tooltip_text(name)
             button.get_accessible().set_name(name)
@@ -136,7 +138,7 @@ class Desktop:
         if TEST:
             GLib.timeout_add(600,self.exercise)
         else:
-            GLib.timeout_add(500,self.open,'Files')
+            GLib.timeout_add(500,self.open,'FeatherPad' if NATIVE else 'Files')
 
     def paint(self, win, ctx):
         w,h=win.get_allocated_width(),win.get_allocated_height()
@@ -164,7 +166,13 @@ class Desktop:
         self.menu.popup_at_widget(button,Gdk.Gravity.SOUTH_WEST,Gdk.Gravity.NORTH_WEST,None)
 
     def draw_icon(self, area, ctx, name):
-        icon(ctx,name)
+        if name in EXTRAS:
+            key = 'org.xfce.mousepad' if name == 'Mousepad' else 'featherpad'
+            pixbuf = Gtk.IconTheme.get_default().load_icon(key, 48, Gtk.IconLookupFlags.FORCE_SIZE)
+            Gdk.cairo_set_source_pixbuf(ctx, pixbuf, 2, 2)
+            ctx.paint()
+        else:
+            icon(ctx,name)
         if name in self.apps:
             ctx.set_source_rgb(1,1,1)
             ctx.arc(26,57,2.4,0,6.29)
@@ -180,6 +188,8 @@ class Desktop:
 
     def open(self, name):
         ident,argv=PROGRAMS[name]
+        if NATIVE and name in EXTRAS:
+            argv = [*argv, '/tmp/Fieldwork.txt']
         if name in self.apps and self.apps[name].poll() is None:
             control('focus','app_id:'+ident)
         else:

@@ -1,6 +1,6 @@
 # LumenStep Desktop
 
-LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. The applications share a private XWayland server managed by labwc.
+LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. Qt and GTK editors run directly on Wayland. The six GNUstep apps still use a private XWayland server managed by labwc.
 
 [![LumenStep Desktop with the Studio folder, Afterglow preview, menu bar and dock](docs/screenshots/desktop.png)](docs/screenshots/desktop.png)
 
@@ -22,7 +22,17 @@ The top panel follows the focused window. Try **View → As Grid** in Files, swi
 
 [![Files view menu in the top panel](docs/screenshots/global-menu.png)](docs/screenshots/global-menu.png)
 
-**Applications** also launches [FeatherPad (Qt)](docs/screenshots/qt-menu.png) and [Mousepad (GTK 3)](docs/screenshots/gtk-menu.png). Try **File → New** in either editor. The shell supports AppMenu/DBusMenu and GTK’s exported menu models and actions over the private XWayland session. Apps that only expose in-window controls keep those controls. Native Wayland menu discovery and arbitrary GNOME hamburger menus are outside this prototype.
+### Try a session without XWayland
+
+Run `./lumen desktop-native` to open FeatherPad with a sample field journal. Launch Mousepad from the dock and switch between the two editors. Try **File → New** in the top panel. The active editor opens an untitled tab. Both editors are also available under **Applications** in the full desktop.
+
+| FeatherPad · Qt 6 | Mousepad · GTK 3 |
+| --- | --- |
+| [![FeatherPad with its native Wayland global menu](docs/screenshots/qt-menu.png)](docs/screenshots/qt-menu.png) | [![Mousepad with its native Wayland global menu](docs/screenshots/gtk-menu.png)](docs/screenshots/gtk-menu.png) |
+
+FeatherPad uses [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. Mousepad publishes a GTK menu model and actions. Both associate menus with individual Wayland surfaces. Apps that don't export menus keep their in-window controls.
+
+The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the full desktop. Run `./lumen desktop-native-test` to exercise the two native editors headlessly.
 
 ### Unified window headers
 

@@ -29,6 +29,34 @@ launch() {
     expect_active "$2"
     sleep .65
 }
+if [[ -n ${LUMEN_NATIVE:-} ]]; then
+    test -z "${DISPLAY:-}"
+    test ! -x /usr/bin/Xwayland
+    for app in featherpad mousepad; do
+        if [[ $app == featherpad ]]; then x=766; else x=834; fi
+        launch "$x" "$app"
+        wlrctl toplevel list state:active | grep -q "Fieldwork.txt"
+        # Move the window clear of the open panel menu.
+        point 800 222
+        echo down >&3; sleep .15
+        point 821 218
+        point 998 185
+        echo up >&3; sleep .3
+        click 262 18
+        point 304 55
+        grim "/out/native-$app-drop.png"
+        click 282 55
+        wlrctl toplevel list state:active | tee "/out/native-$app-title"
+        grep -q "^$app: Untitled" "/out/native-$app-title"
+    done
+    click 766 945
+    expect_active featherpad
+    sleep .4
+    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    if grep -l '^Xwayland$' /proc/[0-9]*/comm; then exit 1; fi
+    echo 'Verified native FeatherPad and Mousepad, focus switching, KDE AppMenu and GTK File → New with DISPLAY unset and XWayland masked' >/out/passed
+    exit 0
+fi
 point 1599 999
 grim /out/wallpaper.png
 click 70 17
@@ -187,6 +215,20 @@ geometry '^Files$'
 test "$WIDTH" -eq 1600
 click "$((X+21))" "$bar"
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
+# Switch from a native Qt surface back to an existing XWayland document.
+env -u DISPLAY QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=kde featherpad "/tmp/Studio/Launch Checklist.txt" >/out/mixed-qt.log 2>&1 &
+qt_pid=$!
+expect_active featherpad
+sleep .8
+grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+click 262 18
+click 282 55
+wlrctl toplevel list state:active | grep -q '^featherpad: Untitled'
+wlrctl toplevel close state:active
+wait "$qt_pid"
+wlrctl toplevel focus app_id:AddressManager
+expect_active AddressManager
+grep -aq '^x11' "$XDG_RUNTIME_DIR/lumen-active"
 for app in featherpad mousepad; do
     GDK_BACKEND=x11 GTK_MODULES=appmenu-gtk-module QT_QPA_PLATFORM=xcb "$app" "/tmp/Studio/Launch Checklist.txt" >"/out/$app.log" 2>&1 &
     expect_active "$app"

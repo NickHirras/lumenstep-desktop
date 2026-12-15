@@ -9,7 +9,7 @@ opts=(--rm --network=none -v "$PWD:/work" -e HOME=/tmp)
 image=localhost/lumen-dev
 mode=${1:-run}
 case $mode in
-  desktop|desktop-test) exec bash desktop/run "${mode#desktop-}" ;;
+  desktop|desktop-test|desktop-native|desktop-native-test) exec bash desktop/run "${mode#desktop-}" ;;
   screenshots) exec bash docs/screenshots.sh ;;
   wayland-test) ./lumen build; exec bash wayland/run ;;
   contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test)
@@ -133,6 +133,6 @@ case $mode in
     fi ;;
   test|build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|desktop|desktop-test]"; exit 1 ;;
+  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|desktop|desktop-test|desktop-native|desktop-native-test]"; exit 1 ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"
