@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Run in the test image. Only Weston uses Xvfb for a virtual monitor and input devices.
 set -euo pipefail
 export HOME=/tmp XDG_RUNTIME_DIR=/tmp/runtime WAYLAND_DISPLAY=lumen-test

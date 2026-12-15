@@ -1,0 +1,11 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+export GDK_BACKEND=wayland LUMEN_MAIL_SEED=/mail-seed
+defaults write NSGlobalDomain GSAppOwnsMiniwindow NO
+wlr-randr >/out/output.log
+output=$(awk 'NR==1 {print $1}' /out/output.log)
+wlr-randr --output "$output" --custom-mode 1600x1000 || true
+wlr-randr
+echo "Xwayland $DISPLAY, Wayland $WAYLAND_DISPLAY"
+exec python3 -u /desktop/shell.py

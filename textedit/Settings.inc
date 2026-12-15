@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The Cocoa preferences nib uses an NSDecimalNumberHandler decoder
 // unavailable in GNUstep Base. Expose the supported defaults directly.
 - (void)loadWindow {

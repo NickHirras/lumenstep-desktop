@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 FLAGS := $(shell gnustep-config --objc-flags) -std=gnu11
 LIBS := $(shell gnustep-config --gui-libs)
 T := build/Lumen.theme

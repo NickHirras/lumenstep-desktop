@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Alternate window presentation for Debian AddressManager 0.5.
 #import <AppKit/AppKit.h>
 #import <Addresses/Addresses.h>

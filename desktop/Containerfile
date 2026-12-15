@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM localhost/lumen-editor:latest
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    labwc xwayland grim wlr-randr wlrctl wmctrl dbus-daemon \
+    python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 \
+    adwaita-icon-theme fonts-dejavu-core gworkspace.app addressmanager.app \
+    libaddresses-dev gnumail.app libpantomime-dev && rm -rf /var/lib/apt/lists/*
+COPY kit kit
+COPY contacts contacts
+COPY calendar calendar
+COPY files files
+COPY gnumail gnumail
+COPY textedit textedit
+COPY pikopixel/afterglow.py /tmp/afterglow.py
+RUN mkdir -p build/contacts/ContactsDemo.bundle/Resources /seed /mail-seed /theme /opt/AgendaDemo.bundle/Resources && \
+    bash contacts/build && bash files/compile && bash gnumail/build.sh && bash textedit/build.sh && \
+    cp -r build/contacts/ContactsDemo.bundle build/files/FilesDemo.bundle build/mail/MailDemo.bundle /opt/ && \
+    cp build/contacts/seed /opt/contacts-seed && \
+    echo '{ NSExecutable = AgendaDemo; NSPrincipalClass = AgendaDemo; }' >/opt/AgendaDemo.bundle/Resources/Info-gnustep.plist && \
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/AgendaDemo.bundle/AgendaDemo calendar/AgendaDemo.m $(gnustep-config --gui-libs) && \
+    python3 /tmp/afterglow.py /seed/Afterglow.png && cp textedit/FieldNotes.rtf /seed/ && \
+    python3 gnumail/seed.py /mail-seed && ln -s /work/build/Lumen.theme /theme/Lumen.theme

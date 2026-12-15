@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Create an offline, fictional mailbox for the disposable GNUMail demo."""
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage

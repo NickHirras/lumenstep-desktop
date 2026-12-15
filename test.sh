@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 build/probe -GSTheme "$PWD/build/Lumen.theme" >build/probe.log 2>&1 || { cat build/probe.log; exit 1; }
 LUMEN_TEST=1 build/Gallery.app/Gallery >build/gallery.log 2>&1 &

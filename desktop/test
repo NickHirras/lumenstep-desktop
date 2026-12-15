@@ -1,0 +1,81 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+point() {
+    wlrctl pointer move -3000 -3000
+    wlrctl pointer move "$1" "$2"
+    sleep .12
+}
+click() {
+    point "$1" "$2"
+    wlrctl pointer click left
+    sleep .35
+}
+expect_active() {
+    for _ in {1..50}; do
+        if wlrctl toplevel list state:active | grep -q "^$1:"; then return; fi
+        sleep .1
+    done
+    echo "Expected active app $1" >&2
+    wlrctl toplevel list state:active
+    exit 1
+}
+launch() {
+    click "$1" 945
+    expect_active "$2"
+    sleep .65
+}
+point 1599 999
+grim /out/wallpaper.png
+click 70 17
+click 83 54
+point 1599 999
+grim /out/dawn.png
+! cmp -s /out/dawn.png /out/wallpaper.png || exit 1
+click 70 17
+click 83 54
+launch 641 GWorkspace
+xdotool search --onlyvisible --name '^GWorkspace$' windowmove %@ 65 140
+point 1599 999
+sleep .35
+grim /out/files.png
+click 269 20
+grim /out/menu.png
+click 290 54
+if wlrctl toplevel list state:active | grep -q "^GWorkspace:"; then exit 1; fi
+launch 641 GWorkspace
+launch 707 SimpleAgenda
+launch 771 AddressManager
+launch 834 GNUMail
+launch 903 TextEdit
+launch 964 Gallery
+wlrctl toplevel list | tee /out/windows.log
+grep -q 'GNUMail: Local - Inbox' /out/windows.log
+grep -q '10 rows, 0 selected' /out/Mail.log
+grep -q '12 visible' /out/Contacts.log
+for id in Gallery GWorkspace SimpleAgenda AddressManager TextEdit GNUMail; do
+    grep -q "^$id:" /out/windows.log
+done
+launch 641 GWorkspace
+click 160 20
+grim /out/apps.png
+click 1595 556
+for name in GNUMail TextEdit SimpleAgenda Gallery; do
+    wlrctl toplevel minimize "app_id:$name"
+done
+xdotool search --onlyvisible --name '^Contacts$' windowmove %@ 445 85
+xdotool search --onlyvisible --name '^GWorkspace$' windowmove %@ 43 203
+point 1599 999
+sleep .4
+grim /out/desktop.png
+expect_active GWorkspace
+click 269 18
+sleep .4
+click 287 84
+sleep 1.5
+grim /out/max.png
+# labwc can report an Xwayland window as restored when its client
+# acknowledges a new geometry. Check the actual drawable size.
+xdotool search --onlyvisible --name '^GWorkspace$' getwindowgeometry --shell %@ | tee /out/geometry.log
+grep -q '^WIDTH=1600$' /out/geometry.log
+echo 'Verified wallpaper, six dock launches, minimize, restore, focus and maximize' >/out/passed

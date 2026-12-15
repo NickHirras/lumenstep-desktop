@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #import "Compatibility.h"
 #import "Vienna-Swift.h"
 

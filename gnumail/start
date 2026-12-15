@@ -1,6 +1,7 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
-cp -r /seed /tmp/Mailboxes
+if [[ ! -d /tmp/Mailboxes ]]; then cp -r "${LUMEN_MAIL_SEED:-/seed}" /tmp/Mailboxes; fi
 exec GNUMail -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
   -NSInterfaceStyleDefault NSWindows95InterfaceStyle -LOCALMAILDIR /tmp/Mailboxes \
   -ACCOUNTS '{Studio={ENABLED=YES;SEND={TRANSPORT_METHOD=1;MAILER_PATH="/bin/false";};PERSONAL={NAME="Alex Morgan";EMAILADDR="alex@example.invalid";};MAILBOXES={INBOXFOLDERNAME="local:///tmp/Mailboxes/Inbox";SENTFOLDERNAME="local:///tmp/Mailboxes/Sent";DRAFTSFOLDERNAME="local:///tmp/Mailboxes/Drafts";TRASHFOLDERNAME="local:///tmp/Mailboxes/Trash";};};}' \

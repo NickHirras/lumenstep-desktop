@@ -1,8 +1,9 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Refresh only the curated captures. No host desktop, profiles or Documents.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for task in suite-test mail-test editor-test piko-test wayland-test; do
+for task in suite-test mail-test editor-test piko-test wayland-test desktop-test; do
     ./lumen "$task"
 done
 # Publish captures to the working tree only after every interaction test passes.
@@ -13,6 +14,9 @@ cd /shots
 shot() {
     convert "$1.png" -strip "/gallery/$2.png"
 }
+shot desktop/files desktop
+shot desktop/wallpaper wallpaper
+shot desktop/desktop windows
 shot files/main files
 shot files/grid files-grid
 shot calendar/selected calendar
@@ -25,6 +29,6 @@ shot editor/sample textedit
 shot piko/workspace pikopixel
 shot wayland/gallery wayland
 CAPTURES
-for image in files files-grid calendar calendar-filter contacts contacts-edit mail mail-search textedit pikopixel wayland; do
+for image in desktop wallpaper windows files files-grid calendar calendar-filter contacts contacts-edit mail mail-search textedit pikopixel wayland; do
     test -s "docs/screenshots/$image.png"
 done

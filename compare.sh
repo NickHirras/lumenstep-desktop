@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Runs inside the optional applications image on a private Xvfb display.
 set -euo pipefail
 out=/work/build/apps

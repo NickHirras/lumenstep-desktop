@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 cd /piko
 /opt/PikoPixel.app/PikoPixel "$@" -GSFilePath /piko/Afterglow.png >run.log 2>&1 &

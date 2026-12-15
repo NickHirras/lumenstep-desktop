@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 version=1.0-b10c
 sha=c33b11fe3dfb519ef92d225eb4dee8bd8f878d807faa2191619492ca3a1e12ec

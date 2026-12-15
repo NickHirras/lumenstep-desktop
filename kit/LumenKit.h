@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
 // Shared AppKit drawing primitives. All coordinates are in points.
 #pragma once
 #import <AppKit/AppKit.h>

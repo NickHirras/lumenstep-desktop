@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // A separate AppKit process with no Gallery code or explicit theme loading.
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>

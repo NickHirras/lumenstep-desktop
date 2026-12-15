@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Compiled with the upstream DocumentWindowController. Keep its scroll view,
 // field editor, layout manager and document undo stack intact.
 #define LR NSMakeRect

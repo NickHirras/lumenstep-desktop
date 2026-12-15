@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<labwc_config>
+  <theme>
+    <cornerRadius>10</cornerRadius>
+    <font><name>Inter</name><size>10</size><weight>bold</weight></font>
+    <dropShadows>yes</dropShadows>
+    <titlebar><layout>close,iconify,max:menu</layout></titlebar>
+  </theme>
+  <keyboard><default/></keyboard>
+  <mouse><default/></mouse>
+  <desktops number="1"/>
+</labwc_config>

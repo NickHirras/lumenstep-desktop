@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Draw a small, editable pixel landscape from scratch using only the standard library."""
 import math
 import random

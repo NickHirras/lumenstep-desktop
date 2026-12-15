@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 bundle=build/mail/MailDemo.bundle
 mkdir -p "$bundle/Resources"

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 FROM localhost/lumen-dev:latest
 RUN echo 'deb-src http://deb.debian.org/debian trixie main' >/etc/apt/sources.list.d/source.list && \
     apt-get update -qq && apt-get install -y --no-install-recommends \

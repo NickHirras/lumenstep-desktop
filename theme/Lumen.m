@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>
 

@@ -1,0 +1,36 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p build/desktop
+./lumen build
+podman build -q -t localhost/lumen-apps -f Containerfile.apps .
+podman build -q -t localhost/lumen-editor -f textedit/Containerfile .
+podman build -q -t localhost/lumen-desktop -f desktop/Containerfile .
+opts=(--rm --init --network=none --tz=local -v "$PWD/desktop:/desktop:ro"
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
+    -v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro"
+    -e WLR_RENDERER=pixman -e XDG_RUNTIME_DIR=/tmp/runtime)
+if [[ ${1:-} == test ]]; then
+    rm -f build/desktop/{passed,ready}
+    opts+=(-v "$PWD/build/desktop:/out" -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION_TEST=1)
+else
+    socket=${WAYLAND_DISPLAY:?Start from a Wayland session}
+    if [[ $socket != /* ]]; then socket="$XDG_RUNTIME_DIR/$socket"; fi
+    [[ -S "$socket" ]] || { echo "Missing Wayland socket: $socket" >&2; exit 1; }
+    opts+=(--tmpfs /out -v "$socket:/tmp/parent-wayland:ro" -e WAYLAND_DISPLAY=/tmp/parent-wayland -e WLR_BACKENDS=wayland)
+fi
+podman run "${opts[@]}" localhost/lumen-desktop bash -ec '
+    mkdir -m700 "$XDG_RUNTIME_DIR"
+    mkdir -p /root/GNUstep/Library
+    cp /seed/FieldNotes.rtf /tmp
+    dbus-run-session -- labwc -C /desktop/config -S "bash /desktop/session" 2>/out/labwc.log || {
+        tail -20 /out/labwc.log >&2
+        exit 1
+    }
+    if ! test -e /out/ready; then tail -20 /out/labwc.log >&2; exit 1; fi
+'
+if [[ ${1:-} == test ]]; then
+    test -s build/desktop/passed
+    cat build/desktop/passed
+fi

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Prepare a build-only copy for Debian's GNU Objective-C runtime."""
 import shutil
 import sys

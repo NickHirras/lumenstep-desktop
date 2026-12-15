@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // App-specific presentation for the offline Debian GNUMail 1.4 demo.
 #import "../kit/LumenKit.h"
 #import <objc/runtime.h>
@@ -267,6 +268,8 @@ static void glyph(int which, CGFloat x, CGFloat y, int color) {
     [self resizeSubviewsWithOldSize:NSZeroSize];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(changed:) name:NSTableViewSelectionDidChangeNotification object:t];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(changed:) name:NSControlTextDidChangeNotification object:search];
+    // A focused window may lose its initial folder when the outline reloads.
+    if (![c folder]) [self openFolder:[folders firstObject]];
     [c updateDataView]; [self refresh];
 }
 - (void)drawRect:(NSRect)dirty {

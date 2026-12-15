@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #import "FeedItem.h"
 
 // Objective-C storage for the Swift model consumed by the XML parsers.

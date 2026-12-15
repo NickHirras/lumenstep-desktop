@@ -1,0 +1,188 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Panel, wallpaper and dock for a nested labwc session."""
+from datetime import datetime
+import os
+import subprocess
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('GtkLayerShell', '0.1')
+from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, GLib
+from art import icon, wallpaper
+
+THEME = '/work/build/Lumen.theme'
+APPS = {
+    'Files': ('GWorkspace', ['bash', 'files/start']),
+    'Calendar': ('SimpleAgenda', ['bash', 'calendar/start']),
+    'Contacts': ('AddressManager', ['bash', 'contacts/start']),
+    'Mail': ('GNUMail', ['bash', 'gnumail/start']),
+    'TextEdit': ('TextEdit', ['build/editor/TextEdit.app/TextEdit', '-GSTheme', THEME,
+        '-GSSuppressAppIcon','YES','-NSInterfaceStyleDefault','NSWindows95InterfaceStyle',
+        '-GSFilePath','/tmp/FieldNotes.rtf']),
+    'Controls': ('Gallery', ['build/Gallery.app/Gallery']),
+}
+TEST = 'LUMEN_SESSION_TEST' in os.environ
+
+css = Gtk.CssProvider()
+css.load_from_data(b"""
+window {background: transparent;}
+#bar {background: rgba(17,28,64,.82);padding: 0 14px;}
+#bar button > label, #bar > label {color: white; font: 13px Inter;}
+#bar #logo > label {font-weight: bold; font-size: 15px;}
+#bar button, #dock button {border: none; box-shadow: none; background: transparent;
+   padding: 0 10px; min-height: 0; min-width: 0; border-radius: 7px; text-shadow:none;}
+#bar button:hover, #dock button:hover {background: rgba(255,255,255,.19);}
+#dock {background: rgba(225,237,255,.29); border: 1px solid rgba(255,255,255,.45);
+   border-radius: 23px; padding: 6px 8px 3px;}
+#dock button {padding: 4px 6px 0; border-radius: 15px;}
+menu {background: #fafbff; border: 1px solid #c7cbd8; border-radius: 9px; padding: 5px;}
+menuitem {color: #232a3a; padding: 6px 16px; font: 14px Inter; border-radius: 6px;}
+menuitem label {color: #232a3a;}
+menuitem:hover label {color: white;}
+menuitem:hover {background: #166ce4; color:white;}
+""")
+Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 800)
+
+
+def surface(name, layer, edges):
+    win = Gtk.Window()
+    Layer.init_for_window(win)
+    Layer.set_namespace(win, 'lumenstep-' + name)
+    Layer.set_layer(win, layer)
+    for edge in edges:
+        Layer.set_anchor(win, edge, True)
+    win.set_visual(win.get_screen().get_rgba_visual())
+    return win
+
+
+def control(*args):
+    # Keep GTK dispatching events while labwc waits for the window's resize.
+    if TEST:
+        print("Window command", *args)
+    proc = subprocess.Popen(['wlrctl','toplevel', *args])
+    GLib.child_watch_add(proc.pid, lambda pid,status: setattr(proc,'returncode',os.waitstatus_to_exitcode(status)))
+
+
+class Desktop:
+    def __init__(self):
+        self.apps = {}
+        self.buttons = {}
+        self.dawn = False
+        self.bg = None
+        self.menu = None
+        edge = Layer.Edge
+        self.wall = surface('background', Layer.Layer.BACKGROUND,
+                            [edge.TOP, edge.BOTTOM, edge.LEFT, edge.RIGHT])
+        Layer.set_exclusive_zone(self.wall,-1)
+        self.wall.connect('draw', self.paint)
+        self.wall.show_all()
+        self.panel = surface('panel', Layer.Layer.TOP, [edge.LEFT,edge.TOP,edge.RIGHT])
+        Layer.auto_exclusive_zone_enable(self.panel)
+        bar = Gtk.Box(spacing=1)
+        bar.set_name('bar')
+        bar.set_size_request(-1, 36)
+        self.panel.add(bar)
+        for title, actions in [
+            ('✦  LumenStep', [('Change wallpaper',self.switch),('End nested session',Gtk.main_quit)]),
+            ('Applications', [(name,lambda n=name: self.open(n)) for name in APPS]),
+            ('Window', [('Minimize active window',lambda: control('minimize','state:active')),
+                        ('Maximize active window',lambda: control('maximize','state:active')),
+                        ('Close active window',lambda: control('close','state:active'))])]:
+            button = Gtk.Button(label=title)
+            if not bar.get_children():
+                button.set_name('logo')
+            button.connect('clicked',self.show_menu,actions)
+            bar.pack_start(button,False,False,0)
+        self.clock = Gtk.Label()
+        bar.pack_end(self.clock,False,False,7)
+        self.panel.show_all()
+        self.dock = surface('dock',Layer.Layer.TOP,[edge.BOTTOM])
+        Layer.set_margin(self.dock,edge.BOTTOM,13)
+        Layer.auto_exclusive_zone_enable(self.dock)
+        dock = Gtk.Box(spacing=2)
+        dock.set_name('dock')
+        self.dock.add(dock)
+        for name in APPS:
+            button = Gtk.Button()
+            button.set_tooltip_text(name)
+            button.get_accessible().set_name(name)
+            area = Gtk.DrawingArea()
+            area.set_size_request(52,62)
+            area.connect('draw',self.draw_icon,name)
+            button.add(area)
+            button.connect('clicked',lambda _,n=name: self.open(n))
+            self.buttons[name] = area
+            dock.pack_start(button,False,False,0)
+        self.dock.show_all()
+        self.tick()
+        open("/out/ready","w").close()
+        GLib.timeout_add_seconds(1,self.tick)
+        if TEST:
+            GLib.timeout_add(600,self.exercise)
+        else:
+            GLib.timeout_add(500,self.open,'Files')
+
+    def paint(self, win, ctx):
+        w,h=win.get_allocated_width(),win.get_allocated_height()
+        if not self.bg or (w,h)!=(self.bg.get_width(),self.bg.get_height()):
+            self.bg = wallpaper(w,h,self.dawn)
+        ctx.set_source_surface(self.bg,0,0)
+        ctx.paint()
+        return True
+
+    def switch(self):
+        self.dawn = not self.dawn
+        self.bg = None
+        self.wall.queue_draw()
+
+    def show_menu(self, button, choices):
+        self.menu=Gtk.Menu()
+        self.menu.attach_to_widget(button,None)
+        self.menu.connect("deactivate", lambda menu: menu.detach())
+        for label, fn in choices:
+            item = Gtk.MenuItem(label=label)
+            item.connect('activate',lambda _,action=fn: action())
+            self.menu.append(item)
+        self.menu.show_all()
+        self.menu.popup_at_widget(button,Gdk.Gravity.SOUTH_WEST,Gdk.Gravity.NORTH_WEST,None)
+
+    def draw_icon(self, area, ctx, name):
+        icon(ctx,name)
+        if name in self.apps:
+            ctx.set_source_rgb(1,1,1)
+            ctx.arc(26,57,2.4,0,6.29)
+            ctx.fill()
+
+    def tick(self):
+        self.clock.set_text(datetime.now().strftime('%a  %b %-d     %-I:%M %p'))
+        for name,proc in list(self.apps.items()):
+            if proc.poll() is not None:
+                del self.apps[name]
+                self.buttons[name].queue_draw()
+        return True
+
+    def open(self, name):
+        ident,argv=APPS[name]
+        if name in self.apps and self.apps[name].poll() is None:
+            control('focus','app_id:'+ident)
+        else:
+            with open('/out/'+name+'.log','w') as log:
+                self.apps[name]=subprocess.Popen(argv,stdout=log,stderr=subprocess.STDOUT)
+            self.buttons[name].queue_draw()
+        return False
+
+    def exercise(self):
+        self.runner = subprocess.Popen(['bash','/desktop/test'])
+        GLib.timeout_add(150,self.check_test)
+        return False
+
+    def check_test(self):
+        if self.runner.poll() is None:
+            return True
+        Gtk.main_quit()
+        return False
+
+
+desktop = Desktop()
+Gtk.main()
+if TEST:
+    raise SystemExit(desktop.runner.wait())

@@ -1,0 +1,27 @@
+LumenStep Desktop licensing
+
+Except where otherwise noted, the original LumenStep Desktop source code,
+including the shell, app integrations, gallery, build scripts and tests, is
+free software. You may redistribute it and/or modify it under the terms of
+the GNU General Public License as published by the Free Software Foundation,
+either version 2 of the License, or (at your option) any later version.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+See LICENSES/GPL-2.0-or-later.txt.
+
+The reusable theme and toolkit in theme/ and kit/ are free software. You
+may redistribute them and/or modify them under the terms of the GNU Lesser
+General Public License as published by the Free Software Foundation, either
+version 2.1 of the License, or (at your option) any later version.
+
+SPDX-License-Identifier: LGPL-2.1-or-later
+See LICENSES/LGPL-2.1-or-later.txt.
+
+These components are distributed in the hope that they will be useful,
+but WITHOUT ANY WARRANTY, without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the applicable
+license for more details.
+
+These grants apply to original contributions only. Upstream software,
+assets, notices and pre-existing material in patches remain under their
+own terms. See LICENSING.md and textedit/UPSTREAM-COPYRIGHT.

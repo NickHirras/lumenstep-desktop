@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Presentation for the Debian GWorkspace viewer in the Lumen demo.
 #import "../kit/LumenKit.h"
 #import <FSNode.h>
@@ -534,7 +535,16 @@ static CGFloat favoriteY(NSUInteger index)
 
 static id noDesktop(id self, SEL command) { return nil; }
 static void skip(id self, SEL command) {}
-static void skipResize(id self, SEL command, NSNotification *note) {}
+static void resizeViewer(id self, SEL command, NSNotification *note)
+{
+    NSView *content = [[note object] contentView];
+    for (NSView *child in [content subviews]) {
+        if ([child isKindOfClass:[FilesDemo class]]) {
+            [child setFrame:[content bounds]];
+            [child setNeedsDisplay:YES];
+        }
+    }
+}
 static BOOL quitAfterLastWindow(id self, SEL command, NSApplication *app) { return YES; }
 
 static void installMenu(id self, SEL command)
@@ -584,6 +594,6 @@ static void hook(Class c, SEL action, IMP impl)
                     @encode(BOOL)[0]=='C' ? "C@:@" : "c@:@");
     hook(object_getClass(NSClassFromString(@"GWDesktopManager")),@selector(desktopManager),(IMP)noDesktop);
     hook(NSClassFromString(@"GWViewersManager"),@selector(showViewers),(IMP)showStudio);
-    hook(NSClassFromString(@"GWViewer"),@selector(windowDidResize:),(IMP)skipResize);
+    hook(NSClassFromString(@"GWViewer"),@selector(windowDidResize:),(IMP)resizeViewer);
 }
 @end

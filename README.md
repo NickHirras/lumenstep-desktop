@@ -1,6 +1,26 @@
 # LumenStep Desktop
 
-LumenStep Desktop is an experimental Linux desktop project built around GNUstep. It brings a shared visual style to existing Objective-C applications and explores a native Wayland session. The apps run individually today. The [desktop roadmap](DESKTOP.md) covers the shell and login session.
+LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. The applications share a private XWayland server managed by labwc.
+
+[![LumenStep Desktop with the Studio folder, Afterglow preview, menu bar and dock](docs/screenshots/desktop.png)](docs/screenshots/desktop.png)
+
+## Quick start
+
+Use rootless Podman and Python 3 on Linux. The initial build downloads Debian 13 packages and sources. Start the desktop from a Wayland session.
+
+```sh
+git clone https://github.com/NickHirras/lumenstep-desktop.git
+cd lumenstep-desktop
+./lumen desktop
+```
+
+The session opens in a window and starts Files. Click a dock icon to launch or return to Files, Calendar, Contacts, Mail, TextEdit or the controls gallery. The dots show which programs are running. Use **Applications** to launch by name and **Window** to minimize, maximize or close the focused window. Double-click its title bar to toggle maximization. App-specific commands remain in each window.
+
+Use **LumenStep → Change wallpaper** to switch palettes and **LumenStep → End nested session** to quit. All changes inside this disposable desktop are lost on exit. The launcher shares the parent Wayland socket with the trusted container and disables networking. It leaves the host desktop and login configuration alone.
+
+[Wallpaper](docs/screenshots/wallpaper.png) · [Two applications together](docs/screenshots/windows.png) · [Desktop roadmap](DESKTOP.md)
+
+Run `./lumen desktop-test` on a headless Wayland output to exercise the shell. Test output is in `build/desktop/`. Use `./lumen files` or another individual command below for X11 or XWayland.
 
 ## Apps in action
 
@@ -24,16 +44,6 @@ Open any screenshot at full size. These are live GNUstep windows captured on pri
 | [![Editing Avery's contact details](docs/screenshots/contacts-edit.png)](docs/screenshots/contacts-edit.png) | [![A single matching message from Ada Moore about the Afterglow palette](docs/screenshots/mail-search.png)](docs/screenshots/mail-search.png) |
 
 </details>
-
-## Quick start
-
-Use rootless Podman and Python 3 on Linux. The first build downloads Debian 13 packages. A graphical session with X11 or XWayland is needed for interactive demos. The tests run on private virtual displays.
-
-```sh
-git clone https://github.com/NickHirras/lumenstep-desktop.git
-cd lumenstep-desktop
-./lumen files
-```
 
 ## Desktop applications
 
@@ -145,4 +155,4 @@ In the tested Debian TextEdit 5.0-5+b1 package, Preferences failed to decode NSD
 
 ## Source and licensing
 
-The app builds fetch upstream software separately. See the [TextEdit copyright and license](textedit/UPSTREAM-COPYRIGHT) for the upstream code referenced by the patch. Upstream projects retain their respective licenses. A license for the original LumenStep code has not yet been selected.
+The app builds fetch upstream software separately. See the [TextEdit copyright and license](textedit/UPSTREAM-COPYRIGHT) for the upstream code referenced by the patch. Upstream projects retain their respective licenses. The original shell and app integrations use [GPL-2.0-or-later](LICENSES/GPL-2.0-or-later.txt). The reusable theme and LumenKit use [LGPL-2.1-or-later](LICENSES/LGPL-2.1-or-later.txt). See the [license scope](LICENSE) and [upstream inventory](LICENSING.md).
