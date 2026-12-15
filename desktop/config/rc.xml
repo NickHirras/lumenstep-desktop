@@ -15,6 +15,12 @@
   </keyboard>
   <!-- Match the initial titles before the app integrations rename the windows. -->
   <windowRules>
+    <windowRule identifier="LumenStore" title="Lumen Store">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="GWorkspace" title="Files">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="GWorkspace" title="Studio">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

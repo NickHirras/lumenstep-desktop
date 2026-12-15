@@ -9,6 +9,9 @@ opts=(--rm --network=none -v "$PWD:/work" -e HOME=/tmp)
 image=localhost/lumen-dev
 mode=${1:-run}
 case $mode in
+  store) shift; exec bash store/run live "$@" ;;
+  store-sandbox) shift; exec bash store/run sandbox "$@" ;;
+  store-test) exec bash store/run test ;;
   drag-test) exec bash desktop/run native-drag-test ;;
   desktop|desktop-test|desktop-native|desktop-native-test) exec bash desktop/run "${mode#desktop-}" ;;
   screenshots) exec bash docs/screenshots.sh ;;
@@ -134,6 +137,6 @@ case $mode in
     fi ;;
   test|build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|desktop|desktop-test|desktop-native|desktop-native-test|drag-test]"; exit 1 ;;
+  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|desktop|desktop-test|desktop-native|desktop-native-test|drag-test|store|store-sandbox|store-test]"; exit 1 ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"

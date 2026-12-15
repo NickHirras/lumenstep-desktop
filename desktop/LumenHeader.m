@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenKit.h"
+#import <GNUstepGUI/GSDisplayServer.h>
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
+
+@interface GSDisplayServer (LumenHeaders)
+- (void)moveToplevel:(int)win;
+- (void)toggleMaximizeToplevel:(int)win;
+- (void)showWindowMenu:(int)win atPoint:(NSPoint)point;
+@end
 
 // Keep the app's own controls above this drag surface. Custom-drawn controls
 // can also reserve hit regions without knowing how the window is moved.
@@ -21,7 +28,7 @@
 @implementation LumenHeader
 + (void)attachTo:(NSView *)surface title:(NSString *)name menuX:(CGFloat)x {
     NSWindow *window=[surface window];
-    Display *display=XOpenDisplay(NULL);
+    Display *display=[GSCurrentServer() respondsToSelector:@selector(moveToplevel:)] ? NULL : XOpenDisplay(NULL);
     if (display) {
         const char role[]="lumen-unified";
         XChangeProperty(display,(Window)[window windowRef],XInternAtom(display,"WM_WINDOW_ROLE",False),
@@ -34,7 +41,7 @@
     bar->menuX=x;
     bar->caretX=96+ceil([name sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(13,YES)
         forKey:NSFontAttributeName]].width);
-    if ([NSApp mainMenu]) {
+    if ([NSApp mainMenu] && ![GSCurrentServer() respondsToSelector:@selector(moveToplevel:)]) {
         bar->commands=[[NSApp mainMenu] retain];
         [window setMenu:nil];
     }
@@ -86,8 +93,15 @@
         LMLine(caretX+3,30+dy,caretX+6,30-dy,0x637287,1.4);
     }
 }
-// Ask XWayland for an interactive compositor move or a two-axis zoom.
+
 - (void)requestMove:(BOOL)move {
+    GSDisplayServer *server=GSCurrentServer();
+    if ([server respondsToSelector:@selector(moveToplevel:)]) {
+        int win=(int)[[self window] windowNumber];
+        if (move) [server moveToplevel:win];
+        else [server toggleMaximizeToplevel:win];
+        return;
+    }
     Display *display=XOpenDisplay(NULL);
     if (!display) return;
     Window root=DefaultRootWindow(display);
@@ -119,6 +133,10 @@
 }
 - (void)mouseDown:(NSEvent *)event {
     pressed=[self button:event];
+    if (pressed==4 && [GSCurrentServer() respondsToSelector:@selector(showWindowMenu:atPoint:)]) {
+        pressed=-1;
+        [GSCurrentServer() showWindowMenu:(int)[[self window] windowNumber] atPoint:[event locationInWindow]];
+    }
     if (!pressed && [event clickCount]==2) [self requestMove:NO];
 }
 - (void)mouseDragged:(NSEvent *)event {
@@ -136,7 +154,12 @@
     }
     switch (pressed) {
         case 1: [[self window] performClose:self]; break;
-        case 2: [[self window] miniaturize:self]; break;
+        case 2:
+            // Let the compositor keep the live surface for dock restoration.
+            if ([GSCurrentServer() respondsToSelector:@selector(moveToplevel:)])
+                [GSCurrentServer() miniwindow:(int)[[self window] windowNumber]];
+            else [[self window] miniaturize:self];
+            break;
         case 3: [self requestMove:NO]; break;
         case 4: [NSTask launchedTaskWithLaunchPath:@"/usr/bin/wtype"
             arguments:[NSArray arrayWithObjects:@"-k",@"F13",nil]]; break;

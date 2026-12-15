@@ -1,0 +1,19 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# A real, documentation-only package for dragging from Files to Store.
+set -eu
+pkg=$(mktemp -d)
+trap 'rm -rf "$pkg"' EXIT
+mkdir -p "$pkg/DEBIAN" "$pkg/usr/share/doc/lumen-fieldwork" /tmp/Studio/Assets
+cat >"$pkg/DEBIAN/control" <<'CONTROL'
+Package: lumen-fieldwork
+Version: 1.0-1
+Section: doc
+Priority: optional
+Architecture: all
+Maintainer: LumenStep <demo@lumenstep.invalid>
+Description: Fieldwork journal for the LumenStep desktop
+ A sample field journal for testing local package previews in Lumen Store.
+CONTROL
+cp /desktop/Fieldwork.txt "$pkg/usr/share/doc/lumen-fieldwork/"
+dpkg-deb --build --root-owner-group "$pkg" "/tmp/Studio/Assets/Fieldwork.deb"

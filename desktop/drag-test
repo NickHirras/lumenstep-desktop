@@ -53,3 +53,38 @@ wtype -M ctrl -k a -k c -m ctrl
 sleep .5
 timeout 3 wl-paste -n </dev/null >/out/drop-text.txt
 grep -q 'North Shore — Café' /out/drop-text.txt
+
+wlrctl toplevel minimize app_id:TextEdit
+sleep .4
+# Bring the receiving gallery forward, then move Files left to expose its target.
+launch 768 Gallery
+launch 641 GWorkspace
+sleep 1.4
+drag 827 198 605 198
+drag 310 505 1190 451 native-file-drag
+grep -Fq 'Drop received /tmp/Studio/Field Notes.rtf' /out/Controls.log
+
+wlrctl toplevel minimize app_id:Gallery
+sleep .4
+# A real documentation-only .deb, presented for inspection without installation.
+launch 964 LumenStore
+for _ in {1..60}; do
+    if grep -q 'catalog-loaded' /out/Store.log; then break; fi
+    sleep .25
+done
+grep -Eq 'catalog-loaded total=[0-9]{5,}' /out/Store.log
+point 1599 999
+grim /out/native-store.png
+launch 641 GWorkspace
+click 90 347
+grep -Fq 'Files: Assets, 2 items' /out/Files.log
+drag 338 332 1280 486 native-package-drag
+for _ in {1..60}; do
+    if grep -q 'local-deb pkg=lumen-fieldwork ok=1' /out/Store.log; then break; fi
+    sleep .2
+done
+grep -q 'local-deb pkg=lumen-fieldwork ok=1' /out/Store.log
+launch 964 LumenStore
+point 1599 999
+grim /out/native-package.png
+if dpkg-query -W lumen-fieldwork 2>/dev/null; then exit 1; fi

@@ -1,0 +1,13 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+
+theme="${LUMEN_STORE_THEME:-/work/build/Lumen.theme}"
+app="${LUMEN_STORE_APP:-/opt/LumenStore.app/LumenStore}"
+
+exec "$app" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

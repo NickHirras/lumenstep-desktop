@@ -138,7 +138,8 @@ static CGFloat favoriteY(NSUInteger index)
     NSWindow *previewWindow;
     NSTextField *searchField;
     CGFloat offset;
-    BOOL gridView;
+    BOOL gridView, dragArmed;
+    NSPoint dragStart;
 }
 - (id)initWithFrame:(NSRect)frame viewer:(id)controller;
 - (void)refresh;
@@ -459,6 +460,7 @@ static CGFloat favoriteY(NSUInteger index)
 {
     NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
     CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]);
+    dragArmed=NO;
     [[self window] makeFirstResponder:self];
     if (p.x<Rail) {
         NSArray *names=favorites();
@@ -480,6 +482,7 @@ static CGFloat favoriteY(NSUInteger index)
             if (NSPointInRect(p,[self itemRect:i])) {
                 [self select:[items objectAtIndex:i]];
                 if ([event clickCount]>1) [self openSelected:self];
+                else { dragStart=p; dragArmed=YES; }
                 return;
             }
         }
@@ -495,6 +498,21 @@ static CGFloat favoriteY(NSUInteger index)
             x+=width+21;
         }
     } else if (p.x>=w-Preview && [event clickCount]>1) [self openSelected:self];
+}
+
+- (NSDragOperation)draggingSourceOperationMaskForLocal:(BOOL)local { return NSDragOperationCopy; }
+
+- (void)mouseDragged:(NSEvent *)event
+{
+    if (!dragArmed || !selection) return;
+    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
+    if (hypot(p.x-dragStart.x,p.y-dragStart.y)<5) return;
+    dragArmed=NO;
+    NSPasteboard *board=[NSPasteboard pasteboardWithName:NSDragPboard];
+    [board declareTypes:[NSArray arrayWithObject:NSFilenamesPboardType] owner:nil];
+    [board setPropertyList:[NSArray arrayWithObject:[selection path]] forType:NSFilenamesPboardType];
+    [self dragImage:[NSImage imageNamed:NSImageNameMultipleDocuments] at:p offset:NSZeroSize
+              event:event pasteboard:board source:self slideBack:YES];
 }
 
 - (void)scrollWheel:(NSEvent *)event
@@ -615,6 +633,9 @@ static void showStudio(id manager, SEL command)
     FSNode *root=[NSClassFromString(@"FSNode") nodeWithPath:Studio];
     id viewer=[manager viewerForNode:root showType:3 showSelection:NO forceNew:NO withKey:nil];
     NSWindow *win=[viewer win];
+    // GWorkspace maps the stock viewer before our layout is ready. Create the
+    // native toplevel again with the final size and unified title.
+    if (getenv("LUMEN_NATIVE")) [win orderOut:nil];
     NSView *content=[win contentView];
     // Keep the native node view in its scroll hierarchy so the viewer can
     // handle file notifications and sync its selection and folder state.

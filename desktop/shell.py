@@ -27,10 +27,13 @@ EXTRAS = {
 }
 NATIVE = 'LUMEN_NATIVE' in os.environ
 NATIVE_APPS = {
+    'Files': APPS['Files'],
     'TextEdit': ('TextEdit', [*APPS['TextEdit'][1], '-GSBackend', 'libgnustep-wayland']),
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-GSBackend', 'libgnustep-wayland',
         '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
     **EXTRAS,
+    "Store": ("LumenStore", ["env", "LUMEN_STORE_OFFLINE=1", "LUMEN_STORE_PREVIEW=1",
+        "bash", "store/start", "-GSBackend", "libgnustep-wayland"]),
 }
 PROGRAMS = NATIVE_APPS if NATIVE else {**APPS, **EXTRAS}
 DOCK = NATIVE_APPS if NATIVE else APPS
@@ -194,6 +197,10 @@ class Desktop:
 
     def open(self, name):
         ident,argv=PROGRAMS[name]
+        if NATIVE and TEST and name == "Store":
+            argv = ["env", "LUMEN_STORE_TEST=1", *argv]
+        if NATIVE and TEST and name == "Files":
+            argv = ["env", "LUMEN_FILES_TEST=1", *argv]
         if NATIVE and TEST and name == 'Controls':
             argv = ['env', 'LUMEN_TEST=1', *argv]
         if NATIVE and name in EXTRAS:

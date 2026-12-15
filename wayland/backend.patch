@@ -13,11 +13,12 @@
  // keyboard
    struct xkb_context *xkb_context;
    struct
-@@ -146,6 +152,9 @@
+@@ -146,6 +152,10 @@
    BOOL		 configured; // surface has been configured once
    BOOL buffer_needs_attach;  // there is a new buffer avaialble for the surface
    BOOL terminated;
 +  int pending_width, pending_height;
++  BOOL maximized;
 +  struct zxdg_toplevel_decoration_v1 *decoration;
 +  struct org_kde_kwin_appmenu *appmenu;
    BOOL moving;
@@ -81,7 +82,7 @@
      }
  }
  
-@@ -261,13 +287,35 @@
+@@ -261,13 +287,63 @@
  
  - (void)dealloc
  {
@@ -101,6 +102,34 @@
 +  return wlconfig && wlconfig->decorations != NULL;
 +}
 +
++// Unified AppKit headers use the serial of the initiating pointer press.
++- (void)moveToplevel:(int)win
++{
++  struct window *window = get_window_with_id(wlconfig, win);
++  if (!window || !window->toplevel || window != wlconfig->pointer.focus ||
++      wlconfig->pointer.button_state != WL_POINTER_BUTTON_STATE_PRESSED) return;
++  xdg_toplevel_move(window->toplevel, wlconfig->seat, wlconfig->pointer.serial);
++  wl_display_flush(wlconfig->display);
++}
++
++- (void)toggleMaximizeToplevel:(int)win
++{
++  struct window *window = get_window_with_id(wlconfig, win);
++  if (!window || !window->toplevel) return;
++  if (window->maximized) xdg_toplevel_unset_maximized(window->toplevel);
++  else xdg_toplevel_set_maximized(window->toplevel);
++  wl_display_flush(wlconfig->display);
++}
++
++- (void)showWindowMenu:(int)win atPoint:(NSPoint)point
++{
++  struct window *window = get_window_with_id(wlconfig, win);
++  if (!window || !window->toplevel || window != wlconfig->pointer.focus) return;
++  xdg_toplevel_show_window_menu(window->toplevel, wlconfig->seat, wlconfig->pointer.serial,
++                                point.x, window->height - point.y);
++  wl_display_flush(wlconfig->display);
++}
++
 +// The menu exporter supplies the session bus address after creating its server.
 +// Keep ownership of the protocol object here with the surface that it describes.
 +- (BOOL)publishMenuService:(NSString *)service path:(NSString *)path forWindow:(int)win
@@ -118,7 +147,7 @@
  }
  
  - (void)restrictWindow:(int)win toImage:(NSImage *)image
-@@ -447,9 +495,12 @@
+@@ -447,9 +523,12 @@
    struct window *window = get_window_with_id(wlconfig, win);
  
    [self destroyWindowShell:window];
@@ -134,7 +163,15 @@
    wl_list_remove(&window->link);
    window->terminated = YES;
  }
-@@ -840,6 +891,18 @@
+@@ -501,6 +580,7 @@
+   if (window->toplevel)
+     {
+       xdg_toplevel_set_minimized(window->toplevel);
++      wl_display_flush(wlconfig->display);
+     }
+   else
+     {
+@@ -840,6 +920,18 @@
        window->xdg_surface
  	= xdg_wm_base_get_xdg_surface(wlconfig->wm_base, window->surface);
        window->toplevel = xdg_surface_get_toplevel(window->xdg_surface);
@@ -153,7 +190,7 @@
  
        xdg_toplevel_add_listener(window->toplevel, &xdg_toplevel_listener,
  				window);
-@@ -1060,6 +1123,20 @@
+@@ -1060,6 +1152,20 @@
      {
        return;
      }
@@ -362,7 +399,7 @@
      {
        window->width = width;
        window->height = height;
-@@ -111,14 +69,36 @@
+@@ -111,14 +69,41 @@
                                            data2:window->height];
        [(GSWindowWithNumber(window->window_id)) sendEvent:ev];
      }
@@ -385,6 +422,11 @@
 +
 +  NSDebugLog(@"[%d] xdg_toplevel_configure %dx%d", window->window_id, width,
 +             height);
++
++  uint32_t *state;
++  window->maximized = NO;
++  wl_array_for_each(state, states)
++    if (*state == XDG_TOPLEVEL_STATE_MAXIMIZED) window->maximized = YES;
 +
 +  // Defer AppKit drawing until the corresponding surface configure is acknowledged.
 +  window->pending_width = width;

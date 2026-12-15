@@ -9,6 +9,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     export PATH="/opt/lumen:$PATH"
     /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
     cp /desktop/Fieldwork.txt /tmp/
+    bash /desktop/sample-package
 else
     defaults write NSGlobalDomain GSAppOwnsMiniwindow NO
 fi

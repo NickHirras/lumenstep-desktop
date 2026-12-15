@@ -1,0 +1,114 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Isolated disposable Podman launcher for Lumen Store.
+# Never mutates host packages, keys, or APT sources, and never uses host sudo.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+mode=${1:-live}
+shift || true
+case "$mode" in
+    build|test|live|live-offline|sandbox) ;;
+    *)
+        echo "Usage: store/run [build|test|live|live-offline|sandbox] [extra LumenStore args...]" >&2
+        exit 2
+        ;;
+esac
+
+if ! podman image exists localhost/lumen-dev; then
+    podman build -t localhost/lumen-dev .
+fi
+
+image=localhost/lumen-store
+podman build -q -f store/Containerfile -t "$image" . >/dev/null
+
+if [[ ! -f build/Lumen.theme/Lumen ]]; then
+    ./lumen build
+fi
+
+mkdir -p build/store
+
+needs_build=0
+app_bin=build/store/LumenStore.app/LumenStore
+helper_bin=build/store/lumen-store-helper
+if [[ ! -x "$app_bin" || ! -x "$helper_bin" ]]; then
+    needs_build=1
+else
+    for dep in store/build.sh store/lumen-store-helper.c store/*.h store/*.m kit/LumenKit.h; do
+        if [[ "$dep" -nt "$app_bin" || "$dep" -nt "$helper_bin" ]]; then
+            needs_build=1
+            break
+        fi
+    done
+fi
+
+if [[ $needs_build -eq 1 || $mode == build ]]; then
+    podman run --rm --network=none \
+        -v "$PWD/store:/work/store:ro" \
+        -v "$PWD/kit:/work/kit:ro" \
+        -v "$PWD/build/store:/work/build/store" \
+        "$image" bash store/build.sh
+fi
+
+if [[ $mode == build ]]; then
+    exit 0
+fi
+
+opts=(
+    --rm --init
+    -e HOME=/tmp
+    -e XDG_CACHE_HOME=/tmp/cache
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
+    -v "$PWD/build/store/LumenStore.app:/opt/LumenStore.app:ro"
+    -v "$PWD/build/store/lumen-store-helper:/usr/libexec/lumen-store-helper:ro"
+    -v "$PWD/store:/demo:ro"
+)
+
+if [[ $mode == test ]]; then
+    # Test mode runs inside the disposable container with outbound HTTPS allowed
+    # for live screenshots.debian.net verification, and outputs logs + screenshots
+    # to ignored build/store/. Never touches host packages, keys, or sources.
+    exec podman run "${opts[@]}" \
+        -e LUMEN_STORE_TEST=1 \
+        -v "$PWD/build/store:/out" \
+        "$image" xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test.sh
+fi
+
+: "${DISPLAY:?Run from a graphical X11 or XWayland session}"
+: "${HOME:?HOME is required to locate X11 authorization}"
+auth=${XAUTHORITY:-$HOME/.Xauthority}
+opts+=(-e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix:ro)
+if [[ -f "$auth" ]]; then
+    opts+=(-v "$auth:/tmp/authority:ro" -e XAUTHORITY=/tmp/authority --hostname "$(hostname)")
+fi
+
+if [[ $mode == live-offline ]]; then
+    opts+=(--network=none -e LUMEN_STORE_OFFLINE=1)
+fi
+
+# Share only files explicitly selected by the caller. Host paths outside
+# these mounts are unavailable to the disposable Store process.
+if [[ ${1:-} == --keyring ]]; then
+    key=$(realpath -- "${2:?Supply an OpenPGP keyring file}")
+    [[ -f $key && $key != *:* && ( $key == *.asc || $key == *.gpg ) ]] || exit 2
+    opts+=(-v "$key:/tmp/signing-key.${key##*.}:ro")
+    shift 2
+fi
+if [[ ${1:-} == -LocalDeb ]]; then shift; fi
+if [[ ${1:-} == *.deb ]]; then
+    deb=$(realpath -- "$1")
+    [[ -f $deb && $deb != *:* ]] || exit 2
+    opts+=(-v "$deb:/tmp/selected.deb:ro")
+    shift
+    set -- -LocalDeb /tmp/selected.deb "$@"
+fi
+
+# Opt in to applying changes only inside a fresh rootless Podman container.
+if [[ $mode == sandbox ]]; then
+    test "$(podman info --format '{{.Host.Security.Rootless}}')" = true || {
+        echo "The transaction sandbox requires rootless Podman." >&2
+        exit 1
+    }
+    exec podman run "${opts[@]}" "$image" bash /demo/start "$@"
+fi
+exec podman run "${opts[@]}" -e LUMEN_STORE_PREVIEW=1 --userns=keep-id:uid=1000,gid=1000 --user lumen "$image" bash /demo/start "$@"

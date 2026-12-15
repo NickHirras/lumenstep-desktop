@@ -28,6 +28,10 @@ Run `./lumen desktop-native` to open **TextEdit** with a formatted field journal
 
 [![GNUstep TextEdit showing the Field Notes RTF document on native Wayland](docs/screenshots/native-textedit.png)](docs/screenshots/native-textedit.png)
 
+Open **Files** from the first dock icon. Browse Studio, search for Afterglow, switch between list and grid with **View**, or select Field Notes and press Space to preview the RTF document. Move the window by its toolbar and drag a file into **Controls → Drag & drop** to see the filename.
+
+[![GWorkspace Files on native Wayland with Afterglow selected in Studio](docs/screenshots/native-files.png)](docs/screenshots/native-files.png)
+
 Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edit the display name and copy it into another app. The GNUstep pasteboard server shares UTF-8 text with the nested Wayland session. Rich text and images are outside the clipboard bridge’s scope.
 
 [![GNUstep Controls with the native Wayland View menu](docs/screenshots/native-gallery.png)](docs/screenshots/native-gallery.png)
@@ -40,7 +44,7 @@ Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edi
 
 GNUstep and FeatherPad use [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. Mousepad publishes a GTK menu model and actions. Both associate menus with individual Wayland surfaces. Apps that don't export menus keep their in-window controls.
 
-The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the full desktop. Run `./lumen desktop-native-test` to test all four native applications headlessly.
+The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the full desktop. Run `./lumen desktop-native-test` to exercise the native editors, gallery and Files headlessly. Run `./lumen drag-test` for the Store handoff.
 
 ### Unified window headers
 
@@ -120,6 +124,20 @@ The backend supports copying UTF-8 text and lists of local file paths between ap
 Run `./lumen drag-test` to exercise GTK transfers in both directions, drops within Controls, insertion into TextEdit, cancellation and rejected offers with XWayland disabled.
 
 This backend is experimental. Complex input methods, fractional scaling and pointerless sessions still need work. The standalone app launchers use the packaged X11 backend.
+
+## Lumen Store
+
+Open **Store** from the last native dock icon, then open **Files → Assets**. Move Files to one side and drag **Fieldwork.deb** into Store. This documentation-only package contains a sample journal. Store shows its metadata, contents and APT dependency preview. Dropping a package never installs it.
+
+[![Store showing the package received from Files and the APT simulation](docs/screenshots/native-package.png)](docs/screenshots/native-package.png)
+
+The nested desktop works offline with its container’s Debian catalog. Run `./lumen store` from X11 or XWayland for the standalone preview with live images from [Debian Screenshots](https://screenshots.debian.net/). Search for GIMP and select a screenshot to enlarge it.
+
+| Discover | Package details |
+| --- | --- |
+| [![Discover Debian software](docs/screenshots/store.png)](docs/screenshots/store.png) | [![GIMP with Debian screenshots](docs/screenshots/store-detail.png)](docs/screenshots/store-detail.png) |
+
+The default launchers are preview-only. `./lumen store-sandbox` enables confirmed package and signed repository changes in a disposable rootless Podman container. Use trusted packages only. Their scripts can run as container root with network and X display access. Changes disappear on exit. See [Store setup and verification](store/README.md).
 
 ## GNUMail with Lumen
 

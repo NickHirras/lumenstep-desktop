@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM localhost/lumen-dev:latest
+# Keep /var/lib/apt/lists populated so LumenStore browses and searches the
+# real Debian trixie APT catalog immediately inside the disposable container.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl ca-certificates gnupg apt-utils python3 pkexec \
+    && mkdir -p /usr/libexec /etc/apt/keyrings /usr/share/polkit-1/actions \
+    && useradd -m -u 1000 lumen
+COPY store/org.lumenstep.store.policy /usr/share/polkit-1/actions/org.lumenstep.store.policy

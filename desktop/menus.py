@@ -153,7 +153,7 @@ class GlobalMenu:
         for i, item in enumerate(items):
             if i == 0:
                 first = item.get_label() or ''
-                if first.replace('_','') in (name, 'AddressManager', 'SimpleAgenda', 'GNUMail', 'GWorkspace', 'Gallery', 'Info'):
+                if first.replace('_','') in (name, 'AddressManager', 'SimpleAgenda', 'GNUMail', 'GWorkspace', 'Gallery', 'Lumen Store', 'Info'):
                     item.set_label(name)
                     item.set_name('active-app')
                 elif len(self.box.get_children()) == 1:

@@ -103,7 +103,7 @@ def wallpaper(width, height, dawn):
 
 
 def icon(c, name):
-    palettes = {'Files':('69dcff','006bd9'), 'Calendar':('ffffff','e7efff'),
+    palettes = {'Store':('52cefd','3044dd'), 'Files':('69dcff','006bd9'), 'Calendar':('ffffff','e7efff'),
                 'Contacts':('ffbf72','e26239'), 'Mail':('56c6ff','145de2'),
                 'TextEdit':('f4f8ff','acc7f9'),'Controls':('ae86ff','5344d7')}
     c.save()
@@ -125,6 +125,11 @@ def icon(c, name):
     if name=='Files':
         stroke([(10,37),(10,14),(22,14),(26,19),(42,19),(42,37),(10,37)])
         stroke([(12,23),(40,23)])
+    elif name=='Store':
+        stroke([(13,18),(39,18),(41,41),(11,41),(13,18)])
+        c.arc(26,18,7,math.pi,math.tau)
+        c.stroke()
+        stroke([(26,23),(26,35),(21,30),(26,35),(31,30)])
     elif name=='Mail':
         stroke([(9,15),(43,15),(43,38),(9,38),(9,15),(26,29),(43,15)])
     elif name=='Contacts':

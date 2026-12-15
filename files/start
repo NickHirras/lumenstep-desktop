@@ -37,7 +37,9 @@ touch -t 202612141019 "$root/Field Notes.rtf"
 touch -t 202612131530 "$root/Launch Checklist.txt"
 touch -t 202612121830 "$root/Project Brief.md"
 
-exec GWorkspace -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
+backend=()
+if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
+exec GWorkspace "${backend[@]}" -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
     -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
     -GSAppKitUserBundles '("/opt/FilesDemo.bundle")' -no_desktop YES -hidedock YES -xbundle NO \
     -uses_recycler NO -usefiend NO -tshelf NO -uses_inspector NO -NoWarnOnQuit YES \

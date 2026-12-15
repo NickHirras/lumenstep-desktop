@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+launch 641 GWorkspace
+# The stock viewer briefly maps before the unified layout is ready.
+for _ in {1..60}; do
+    if grep -Fq 'Files: Studio, 8 items' /out/Files.log && grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"; then break; fi
+    sleep .15
+done
+sleep .6
+expect_active GWorkspace
+grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+point 1599 999
+grim /out/native-files.png
+test "$(convert /out/native-files.png -format '%[hex:p{266,198}]' info:)" = FF6159
+click 320 310
+grep -Fq 'Files: Projects, 1 items' /out/Files.log
+click 320 279
+click 1223 199
+wtype -s 250 -d 85 'afterglow'
+sleep .35
+grep -Fq 'Files: Studio, 1 items, query <afterglow>' /out/Files.log
+click 320 279
+click 530 505
+wtype -k space
+sleep .6
+wlrctl toplevel list state:active | grep -q '^GWorkspace: Field Notes.rtf'
+grim /out/native-rtf.png
+wlrctl toplevel close state:active
+sleep .7
+click 345 17
+click 356 86
+grim /out/native-files-grid.png
+click 314 198
+sleep .5
+grim /out/native-files-max.png
+test "$(convert /out/native-files-max.png -format '%[hex:p{21,66}]' info:)" = FF6159
+click 69 67
+sleep .5
+click 411 198
+grim /out/native-files-menu.png
+wtype -k Escape
+sleep .4
+click 290 198
+sleep .6
+if wlrctl toplevel list state:active | grep -q '^GWorkspace:'; then exit 1; fi
+launch 641 GWorkspace
+click 266 198
+sleep .7
+if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
