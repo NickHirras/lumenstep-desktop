@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>LumenStep</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#458eff"/>
+      <stop offset="1" stop-color="#1249bb"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#sky)"/>
+  <path fill="white" d="M32 6C36 24 40 28 58 32C40 36 36 40 32 58C28 40 24 36 6 32C24 28 28 24 32 6Z"/>
+</svg>
