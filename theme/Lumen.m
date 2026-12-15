@@ -290,7 +290,7 @@ static void markViewTreeNeedsDisplay(NSView *view) {
     [self colorFlush:nil state:-1];
     [super activate];
     if (getenv("LUMEN_DESKTOP")) {
-        Class menus = [[NSBundle bundleWithPath:@"/opt/LumenMenus.bundle"] principalClass];
+        Class menus = [[NSBundle bundleWithPath:(getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/opt/LumenMenus.bundle" : @"/opt/LumenMenus.bundle")] principalClass];
         [menus performSelector:@selector(start)];
     }
     [self startWatcher];

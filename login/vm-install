@@ -5,10 +5,14 @@ set -euo pipefail
 test "$(cat /etc/hostname)" = lumen-vm
 if [[ -e /run/lumen-relogin ]]; then
     sed -i 's|/run/lumen-first|/run/lumen-second|' /etc/greetd/config.toml
+    if grep -q lumen.profile=fresh /proc/cmdline; then
+        sed -i 's|/usr/bin/lumenstep-session >|/usr/bin/lumenstep-session --preview >|' /etc/greetd/config.toml
+    fi
     exit 0
 fi
 export DEBIAN_FRONTEND=noninteractive
 profile=$(sed -n 's/.*lumen.profile=\([a-z]*\).*/\1/p' /proc/cmdline)
+if [[ $profile = fresh ]]; then profile=desktop; fi
 [[ $profile = session || $profile = desktop ]]
 dpkg -i /mnt/lumenstep-archive_*.deb
 refresh() {
@@ -68,10 +72,40 @@ cat /tmp/installed >/dev/ttyS0
 useradd -m -u 1000 -s /bin/bash tester
 runuser -u tester -- mkdir -p /home/tester/.config/gtk-3.0
 echo untouched >/home/tester/.config/gtk-3.0/settings.ini
+if ! grep -q lumen.profile=fresh /proc/cmdline; then
+    # Exercise migration with an existing account and a conflicting document.
+    runuser -u tester -- bash -ec '
+        mkdir -m 700 ~/LumenStep
+        echo 1 >~/LumenStep/.lumenstep-profile
+        mkdir ~/LumenStep/Documents ~/Documents
+        cp /usr/lib/lumenstep/desktop/Welcome.rtf ~/LumenStep/Documents/
+        echo keep >~/Documents/existing
+        echo older >~/LumenStep/Documents/existing
+    '
+fi
 entry=/usr/share/wayland-sessions/lumenstep.desktop
 cmd=$(sed -n 's/^Exec=//p' "$entry")
 test "$cmd" = /usr/bin/lumenstep-session
 test -x "$cmd"
+# Run Wi-Fi checks as a child of the active PAM login. An unrelated runuser
+# process lacks the active seat's NetworkManager permissions on the system bus.
+if [[ $profile == session ]]; then
+    cat >/run/lumen-wifi-check <<'CHECK'
+#!/bin/bash
+while [[ ! -e /run/lumen-wifi-ready ]]; do sleep .3; done
+if PYTHONPATH=/usr/lib/lumenstep/desktop python3 -B - <<'PYTHON'
+import gi
+gi.require_version('Gtk', '3.0')
+from wifi import nearby, join, saved
+address = next(ap[2] for (name, _), ap in nearby() if name == 'Lumen Studio')
+join(address, 'lumen-guest-only')
+assert any(name == 'Lumen Studio' for name, uuid in saved())
+PYTHON
+then echo joined >"$HOME/wifi-result"; else echo failed >"$HOME/wifi-result"; fi
+CHECK
+    printf '#!/bin/bash\nbash /run/lumen-wifi-check &\nexec %s\n' "$cmd" >/run/lumen-login
+    cmd='bash /run/lumen-login'
+fi
 cat >/etc/greetd/config.toml <<CFG
 [general]
 runfile = "/run/lumen-first"

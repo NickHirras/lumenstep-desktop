@@ -3,6 +3,8 @@
 #include <math.h>
 #include <stdlib.h>
 
+static NSString *ltWindowTitle(void) { return @"Lumen Terminal"; }
+
 static const CGFloat kHeaderDesktopH = 59.0;
 static const CGFloat kHeaderStandaloneH = 48.0;
 static const CGFloat kTabStripH = 38.0;
@@ -1183,7 +1185,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
         CGFloat by = floor((hh - 26.0) / 2.0);
         LMFill(NSMakeRect(14, by, 26, 26), kBlueSoft, 7.0);
         drawLTGlyph(LTGlyphTerminal, 19.0, by + 5.0, kBlue, 1.55);
-        LMLabel(@"Lumen Terminal", 48, floor((hh - 17.0) / 2.0) + 0.5, 130, 13.5, YES, kInk);
+        LMLabel(ltWindowTitle(), 48, floor((hh - 17.0) / 2.0) + 0.5, 130, 13.5, YES, kInk);
     }
 
     // Centered session title capsule (passive drag target like Ptyxis headerbar)
@@ -1395,7 +1397,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
             defer:NO];
     [window setReleasedWhenClosed:NO];
     [window setMinSize:NSMakeSize(560, 380)];
-    [window setTitle:@"Lumen Terminal"];
+    [window setTitle:ltWindowTitle()];
     [window setDelegate:(id)self];
     [window setLTController:self];
     [window setAcceptsMouseMovedEvents:YES];
@@ -1542,13 +1544,13 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     LTTerminalTab *active = [self activeTab];
     if (active && [tabs count] > 0) {
         NSString *t = [active title];
-        if ([window isVisible] && [t length] > 0 && ![t isEqual:@"Lumen Terminal"]) {
-            [window setTitle:[NSString stringWithFormat:@"%@ — Lumen Terminal", t]];
+        if ([window isVisible] && [t length] > 0 && ![t isEqual:ltWindowTitle()]) {
+            [window setTitle:[NSString stringWithFormat:@"%@ — %@", t, ltWindowTitle()]];
         } else {
-            [window setTitle:@"Lumen Terminal"];
+            [window setTitle:ltWindowTitle()];
         }
     } else {
-        [window setTitle:@"Lumen Terminal"];
+        [window setTitle:ltWindowTitle()];
     }
     [self layoutViews];
     [tabStrip ensureActiveTabVisible];

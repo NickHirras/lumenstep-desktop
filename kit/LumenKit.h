@@ -836,7 +836,7 @@ static inline void LMLabel(NSString *s, CGFloat x, CGFloat y, CGFloat width,
     [LMFit(s, width, attrs) drawInRect:NSMakeRect(x, y, width, size + 6) withAttributes:attrs];
 }
 
-// Loaded only in the nested shell. Standalone builds need no X11 headers.
+// Loaded in LumenStep sessions. Standalone builds need no X11 headers.
 @interface NSView (LMDesktopHeader)
 + (void)attachTo:(NSView *)surface title:(NSString *)title menuX:(CGFloat)x;
 @end
@@ -844,6 +844,6 @@ static inline void LMLabel(NSString *s, CGFloat x, CGFloat y, CGFloat width,
 static inline Class LMHeaderClass(void) {
     static Class header;
     if (!header && getenv("LUMEN_DESKTOP"))
-        header = [[NSBundle bundleWithPath:@"/opt/LumenHeader.bundle"] principalClass];
+        header = [[NSBundle bundleWithPath:(getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/opt/LumenHeader.bundle" : @"/opt/LumenHeader.bundle")] principalClass];
     return header;
 }

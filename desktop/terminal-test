@@ -9,9 +9,12 @@ grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
 pid=$(pgrep -x LumenTerminal | head -1)
 grep -q 'libgnustep-wayland' "/proc/$pid/maps"
 grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
+# Let the virtual keyboard install its keymap before typing the first command.
+wtype -k Shift_L
+sleep .3
 wtype -d 30 'tty > /tmp/terminal-tty; stty size > /tmp/terminal-size' -k Return
 sleep 1
-grep -E '^/dev/pts/[0-9]+$' /tmp/terminal-tty
+grep -E '^/dev/pts/[0-9]+$' /tmp/terminal-tty || { grim /out/terminal-failure.png; exit 1; }
 grep -E '^[1-9][0-9]* [1-9][0-9]*$' /tmp/terminal-size
 wtype -M ctrl -M shift -k t -m shift -m ctrl
 sleep .8

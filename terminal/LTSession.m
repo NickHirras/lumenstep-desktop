@@ -206,6 +206,10 @@ static char **lt_build_child_env(void) {
         char **p;
         for (p = environ; *p != NULL; p++) {
             const char *e = *p;
+            // Host commands must not inherit the GUI's private backend configuration.
+            if (getenv("LUMEN_INSTALLED") &&
+                (strncmp(e, "LUMEN_", 6) == 0 || strncmp(e, "GNUSTEP_CONFIG_FILE=", 20) == 0))
+                continue;
             if (strncmp(e, "TERM=", 5) == 0 ||
                 strncmp(e, "COLORTERM=", 10) == 0 ||
                 strncmp(e, "TERM_PROGRAM=", 13) == 0 ||

@@ -1,18 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Supervise real-seat services separately from the private application bus."""
+"""Supervise seat services for the installed desktop and optional preview."""
 import os
 from pathlib import Path
 import socket
 import subprocess
-import time
+
 
 import seat_power
 
+
 root = Path('/usr/lib/lumenstep')
-runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+runtime = Path(os.environ['LUMEN_RUN'])
 lock = str(root / 'lock')
-profile = os.getenv('LUMEN_PROFILE')
-delay_file = Path(profile) / '.config/lumenstep-idle' if profile else None
+installed = bool(os.getenv('LUMEN_INSTALLED'))
+delay_file = Path.home() / '.config/lumenstep-idle' if installed else None
 children = []
 
 
@@ -34,21 +35,14 @@ def monitor():
 
 
 def run():
-    if profile and Path('/run/dbus/system_bus_socket').is_socket():
-        # Permit NetworkManager clients without exposing the login or system bus.
-        addr = runtime / 'network-bus'
-        proxy = start('xdg-dbus-proxy', 'unix:path=/run/dbus/system_bus_socket',
-                      str(addr), '--filter', '--talk=org.freedesktop.NetworkManager')
-        for _ in range(100):
-            if addr.is_socket() or proxy.poll() is not None:
-                break
-            time.sleep(.02)
+    os.environ.pop('LD_LIBRARY_PATH', None)
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
         control.bind(str(runtime / 'seat-control'))
         control.settimeout(.4)
         idle = monitor()
         shell = start(root / 'start-shell')
         while shell.poll() is None:
+            children[:] = [child for child in children if child is idle or child.poll() is None]
             if idle.poll() is not None:
                 (runtime / 'idle-failed').touch()
             try:
@@ -58,7 +52,7 @@ def run():
             if request == b'lock':
                 if subprocess.run([lock]).returncode:
                     (runtime / 'lock-failed').touch()
-            elif profile and (request == b'suspend' or request.startswith(b'brightness ')):
+            elif installed and (request == b'suspend' or request.startswith(b'brightness ')):
                 seat_power.handle(request, lock, runtime)
             elif request == b'idle':
                 idle.terminate()
@@ -76,4 +70,8 @@ finally:
         if child.poll() is None:
             child.terminate()
     for child in children:
-        child.wait()
+        try:
+            child.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()

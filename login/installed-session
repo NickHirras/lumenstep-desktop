@@ -1,0 +1,27 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The display manager owns HOME, the login bus, audio, and the Wayland runtime.
+set -eu
+root=/usr/lib/lumenstep
+export LUMEN_LOGIN=1 LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_OUT="$LUMEN_RUN/out"
+export GDK_BACKEND=wayland PYTHONDONTWRITEBYTECODE=1
+source "$root/desktop/toolkit-env"
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_CONFIG_DIRS || true
+if command -v xdg-user-dirs-update >/dev/null; then
+    xdg-user-dirs-update || echo 'Unable to update XDG folders' >&2
+fi
+for name in DOCUMENTS DOWNLOAD PICTURES; do
+    dir=$(xdg-user-dir "$name" 2>/dev/null || true)
+    [[ $dir = /* ]] || continue
+    if [[ $name = DOWNLOAD ]]; then name=DOWNLOADS; fi
+    export "LUMEN_$name=$dir"
+done
+export LUMEN_TRASH="${XDG_DATA_HOME:-$HOME/.local/share}/Trash/files"
+mkdir -p "$HOME/GNUstep/Library" "$LUMEN_TRASH"
+GNUSTEP_CONFIG_FILE="$root/runtime.conf" "$root/opt/lumen/gpbs" --no-fork >"$LUMEN_OUT/pasteboard.log" 2>&1 &
+if [[ -x /usr/libexec/polkit-mate-authentication-agent-1 ]]; then
+    /usr/libexec/polkit-mate-authentication-agent-1 &
+fi
+if command -v udiskie >/dev/null; then udiskie --no-tray & fi
+cd "$root/work"
+exec python3 -u "$root/desktop/shell.py"

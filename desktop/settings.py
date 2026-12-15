@@ -15,11 +15,11 @@ from appearance import AppearancePane
 
 SEAT = 'LUMEN_LOGIN' in os.environ
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
-RUNTIME = Path(os.environ['XDG_RUNTIME_DIR'])
+RUNTIME = Path(os.getenv('LUMEN_RUN', os.environ['XDG_RUNTIME_DIR']))
 IDLE = Path.home() / '.config/lumenstep-idle'
 DELAYS = (60, 300, 600, 900, 1800)
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
-AUDIO = PERSONAL and SEAT and 'PULSE_SERVER' in os.environ
+AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
 
 
 def command(*args):
@@ -284,7 +284,7 @@ class Settings:
         if item:
             self.stack.set_visible_child(self.stack.get_children()[item.get_index()])
             if os.getenv('LUMEN_SESSION_TEST'):
-                Path('/out/settings-page').write_text(self.stack.get_visible_child_name())
+                (Path(os.getenv('LUMEN_OUT', '/out')) / 'settings-page').write_text(self.stack.get_visible_child_name())
             if self.stack.get_visible_child_name() == 'Displays':
                 self.displays.refresh()
             elif self.stack.get_visible_child_name() == 'Power':

@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Run the compositor as the logged-in seat user. The shell and demonstration
-# apps have their own mount, process, D-Bus and network namespaces.
+# Only the optional preview uses a private home and application namespaces.
 set -euo pipefail
 umask 077
 root=/usr/lib/lumenstep
@@ -9,9 +8,9 @@ if (( EUID == 0 )) || [[ -z ${XDG_RUNTIME_DIR:-} || ! -d $XDG_RUNTIME_DIR || ! -
     echo 'LumenStep needs a non-root login with a private XDG_RUNTIME_DIR.' >&2
     exit 1
 fi
-unset LUMEN_PROFILE
+unset LUMEN_INSTALLED LUMEN_PERSONAL LUMEN_PROFILE
 case ${1:-} in
-    '') source "$root/profile" ;;
+    '') export LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 ;;
     --preview) ;;
     *) exit 2 ;;
 esac
@@ -28,17 +27,23 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET WLR_BACKENDS WLR_HEADLESS_OUTPUTS
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=LumenStep XDG_SESSION_DESKTOP=lumenstep
-export XDG_RUNTIME_DIR="$runtime" LUMEN_SESSION=1
-export XDG_CONFIG_HOME="$runtime/config" XDG_DATA_HOME="$runtime/data"
-export HOME="$runtime/home"
-mkdir -p "$HOME" "$runtime/out" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
-ln -s "$root/themes" "$XDG_DATA_HOME/themes"
-# NetworkManager validates private profiles against the actual seat account.
-# Keep the synthetic home path while preserving the name associated with the UID.
-export LUMEN_SEAT_USER
-LUMEN_SEAT_USER=$(id -un)
-printf '%s:x:%d:%d:LumenStep:/home/lumen:/bin/bash\n' "$LUMEN_SEAT_USER" "$UID" "$(id -g)" >"$runtime/passwd"
-printf 'root:x:0:0:root:/root:/bin/bash\n' >>"$runtime/passwd"
+export LUMEN_RUN="$runtime" LUMEN_SESSION=1
+mkdir -p "$runtime/out"
+if [[ -n ${LUMEN_INSTALLED:-} ]]; then
+    cd "$HOME"
+    export XDG_DATA_DIRS="$root:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+    export DBUS_SYSTEM_BUS_ADDRESS="${DBUS_SYSTEM_BUS_ADDRESS:-unix:path=/run/dbus/system_bus_socket}"
+    python3 "$root/migrate.py" || echo 'Profile migration incomplete. Original files retained.' >&2
+else
+    export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config" XDG_DATA_HOME="$runtime/data" HOME="$runtime/home"
+    mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+    ln -s "$root/themes" "$XDG_DATA_HOME/themes"
+    export LUMEN_SEAT_USER
+    LUMEN_SEAT_USER=$(id -un)
+    printf '%s:x:%d:%d:LumenStep:/home/lumen:/bin/bash\n' "$LUMEN_SEAT_USER" "$UID" "$(id -g)" >"$runtime/passwd"
+    printf 'root:x:0:0:root:/root:/bin/bash\n' >>"$runtime/passwd"
+fi
 # Scope the patched wlroots to this compositor.
 LD_LIBRARY_PATH="$root/opt/lumen" "$root/opt/lumen/labwc-native" \
     -C "$root/desktop/config" -S "/usr/bin/python3 $root/seat.py" &

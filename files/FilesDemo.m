@@ -309,6 +309,7 @@
 
 - (void)collectRecursiveMatchesInPath:(NSString *)dirPath query:(NSString *)query into:(NSMutableArray *)results depth:(int)depth
 {
+    if (installedSession() && depth > 0 && [[self currentPath] isEqual:@"/"]) return;
     if (depth > 8 || [results count] >= 500) return;
     FSNode *dirNode = [NSClassFromString(@"FSNode") nodeWithPath:dirPath];
     if (!dirNode || ![dirNode isValid] || ![dirNode isDirectory]) return;
@@ -785,14 +786,18 @@
     }
     if ([selection isLink] || !isStrictlyInsideRoot(path)) return;
     NSString *ext = [[path pathExtension] lowercaseString];
-    NSString *editor = @"/work/build/editor/TextEdit.app/TextEdit";
+    NSString *editor = installedSession() ? @"/usr/lib/lumenstep/work/build/editor/TextEdit.app/TextEdit" : @"/work/build/editor/TextEdit.app/TextEdit";
     if (getenv("LUMEN_PERSONAL") && sender != nil &&
         ([[NSArray arrayWithObjects:@"rtf", @"txt", @"md", nil] containsObject:ext]) &&
         [[NSFileManager defaultManager] isExecutableFileAtPath:editor]) {
         [NSTask launchedTaskWithLaunchPath:editor arguments:[NSArray arrayWithObjects:
-            @"-GSTheme", @"/work/build/Lumen.theme", @"-GSBackend", @"libgnustep-wayland",
+            @"-GSTheme", (installedSession() ? @"/usr/lib/lumenstep/work/build/Lumen.theme" : @"/work/build/Lumen.theme"), @"-GSBackend", @"libgnustep-wayland",
             @"-GSSuppressAppIcon", @"YES", @"-NSInterfaceStyleDefault", @"NSWindows95InterfaceStyle",
             @"-GSFilePath", path, nil]];
+        return;
+    }
+    if (installedSession() && sender != nil) {
+        [NSTask launchedTaskWithLaunchPath:@"/usr/bin/gio" arguments:[NSArray arrayWithObjects:@"open", @"--", path, nil]];
         return;
     }
     if (sender == nil && previewWindow && [previewWindow isVisible]) {
@@ -814,7 +819,7 @@
 - (NSArray *)columnPaths
 {
     NSMutableArray *chain = [NSMutableArray array];
-    NSString *root = [documentsRoot() stringByResolvingSymlinksInPath];
+    NSString *root = navigationRoot();
     NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
     FilesTab *tab = [self activeTab];
     if (tab && [tab->searchQuery length] > 0) {
@@ -826,8 +831,8 @@
     }
 
     [chain addObject:root];
-    if (![cur isEqual:root] && [cur hasPrefix:[root stringByAppendingString:@"/"]]) {
-        NSString *rel = [cur substringFromIndex:[root length] + 1];
+    if (![cur isEqual:root] && (installedSession() || [cur hasPrefix:[root stringByAppendingString:@"/"]])) {
+        NSString *rel = [cur substringFromIndex:installedSession() ? 1 : [root length] + 1];
         NSString *accum = root;
         for (NSString *part in [rel pathComponents]) {
             if (![part length] || [part isEqual:@"/"]) continue;
@@ -877,14 +882,14 @@
 {
     NSMutableArray *result = [NSMutableArray array];
     CGFloat y = height - Footer;
-    NSString *root = [documentsRoot() stringByResolvingSymlinksInPath];
+    NSString *root = navigationRoot();
     NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
 
     NSMutableArray *allParts = [NSMutableArray array];
     [allParts addObject:[NSDictionary dictionaryWithObjectsAndKeys:
         [root lastPathComponent], @"name", root, @"path", nil]];
-    if (![cur isEqual:root] && [cur hasPrefix:[root stringByAppendingString:@"/"]]) {
-        NSString *rel = [cur substringFromIndex:[root length] + 1];
+    if (![cur isEqual:root] && (installedSession() || [cur hasPrefix:[root stringByAppendingString:@"/"]])) {
+        NSString *rel = [cur substringFromIndex:installedSession() ? 1 : [root length] + 1];
         NSString *accum = root;
         for (NSString *part in [rel pathComponents]) {
             if (![part length] || [part isEqual:@"/"]) continue;
@@ -1023,7 +1028,7 @@
         if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:path] && NSPointInRect(NSMakePoint(20, y + 10), dropTargetRect)) {
             [self drawDropOutline:pill radius:7];
         }
-        glyph(icons[i], 21, y + 7, active ? Blue : 0x55718d);
+        glyph(i < 5 ? icons[i] : Folder, 21, y + 7, active ? Blue : 0x55718d);
         LMLabel(name, 47, y + 6, Rail - 56, 13, active, active ? 0x175da4 : Ink);
     }
 
@@ -1069,7 +1074,7 @@
     CGFloat x = Rail + 16;
     glyph(Back, x + 6, 23, (tab && tab->historyIndex > 0) ? Ink : 0xaab5c4);
     glyph(Forward, x + 37, 23, (tab && tab->historyIndex + 1 < (NSInteger)[tab->history count]) ? Ink : 0xaab5c4);
-    glyph(Up, x + 68, 23, [[[self currentPath] stringByResolvingSymlinksInPath] isEqual:[documentsRoot() stringByResolvingSymlinksInPath]] ? 0xaab5c4 : Ink);
+    glyph(Up, x + 68, 23, [[[self currentPath] stringByResolvingSymlinksInPath] isEqual:navigationRoot()] ? 0xaab5c4 : Ink);
     LMLine(x + 96, 19, x + 96, 43, Border, 1);
 
     CGFloat titleMaxW = [query length] ? MAX(70, NSMinX([self searchScopeRect]) - (x + 120)) : (width - x - 486);
@@ -1457,7 +1462,7 @@
     LMLine(Rail, y, width, y, Border, 1);
 
     NSRect rootIconRect = NSMakeRect(Rail + 13, y + 4, 24, Footer - 8);
-    if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:[documentsRoot() stringByResolvingSymlinksInPath]] &&
+    if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:navigationRoot()] &&
         NSIntersectsRect(rootIconRect, dropTargetRect)) {
         [self drawDropOutline:rootIconRect radius:5];
     }
@@ -1945,7 +1950,7 @@
     // 3. Footer breadcrumb targets
     if (p.y >= h - Footer) {
         if (p.x >= Rail + 12 && p.x < Rail + 38) {
-            NSString *dest = [documentsRoot() stringByResolvingSymlinksInPath];
+            NSString *dest = navigationRoot();
             if ([self canDropPaths:paths intoDirectory:dest]) {
                 dropTargetKind = DropTargetFolder;
                 dropTargetPath = [dest copy];
@@ -2103,7 +2108,7 @@
         if ([srcParent isEqual:destDir] || isDescendantOrSame(destDir, src)) continue;
 
         NSString *targetPath = uniqueDestinationPath(destDir, [src lastPathComponent]);
-        BOOL isInternal = isStrictlyInsideRoot(src);
+        BOOL isInternal = installedSession() ? [activeDragPath isEqual:src] : isStrictlyInsideRoot(src);
         NSError *err = nil;
         BOOL ok = NO;
         if (isInternal && !forceCopy) {
@@ -2259,6 +2264,18 @@
 - (void)goBack:(id)sender { [self step:-1]; }
 - (void)goForward:(id)sender { [self step:1]; }
 - (void)goUp:(id)sender { [self navigate:[[self currentPath] stringByDeletingLastPathComponent] record:YES]; }
+- (void)trashSelected:(id)sender
+{
+    if (!installedSession() || !selection || [selection isLink]) return;
+    NSString *path = [selection path];
+    if (!isStrictlyInsideRoot(path) || isBuiltInFavoritePath(path)) return;
+    NSTask *task = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/gio"
+        arguments:[NSArray arrayWithObjects:@"trash", @"--", path, nil]];
+    [task waitUntilExit];
+    [self refresh];
+    [self showStatus:[task terminationStatus] ? @"Could not move to Trash" : @"Moved to Trash"];
+}
+
 - (void)goHome:(id)sender { [self navigate:documentsRoot() record:YES]; }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item
@@ -2268,7 +2285,7 @@
     if (sel_isEqual(action, @selector(goBack:))) return tab && tab->historyIndex > 0;
     if (sel_isEqual(action, @selector(goForward:))) return tab && tab->historyIndex + 1 < (NSInteger)[tab->history count];
     if (sel_isEqual(action, @selector(goUp:))) {
-        return ![[[self currentPath] stringByResolvingSymlinksInPath] isEqual:[documentsRoot() stringByResolvingSymlinksInPath]];
+        return ![[[self currentPath] stringByResolvingSymlinksInPath] isEqual:navigationRoot()];
     }
     if (sel_isEqual(action, @selector(openSelected:))) return selection != nil;
     if (sel_isEqual(action, @selector(toggleQuickLook:))) return YES;
@@ -2307,6 +2324,7 @@
         if ([name isEqual:@"GWorkspace"]) {
             [menu addItemWithTitle:@"Quit Files" action:@selector(terminate:) keyEquivalent:@"q"];
         } else if ([name isEqual:@"File"]) {
+            if (installedSession()) [menu addItemWithTitle:@"Move to Trash" action:@selector(trashSelected:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Open Selection" action:@selector(openSelected:) keyEquivalent:@"o"];
             [menu addItemWithTitle:@"Quick Look" action:@selector(toggleQuickLook:) keyEquivalent:@"y"];
             [menu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"t"];
@@ -2328,7 +2346,7 @@
             [menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@"["];
             [menu addItemWithTitle:@"Forward" action:@selector(goForward:) keyEquivalent:@"]"];
             [menu addItemWithTitle:@"Enclosing Folder" action:@selector(goUp:) keyEquivalent:@""];
-            [menu addItemWithTitle:[documentsRoot() lastPathComponent] action:@selector(goHome:) keyEquivalent:@""];
+            [menu addItemWithTitle:(installedSession() ? @"Home" : [documentsRoot() lastPathComponent]) action:@selector(goHome:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Next Tab" action:@selector(nextTab:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Previous Tab" action:@selector(previousTab:) keyEquivalent:@""];
         }
@@ -2413,7 +2431,7 @@
     if (c == NSLeftArrowFunctionKey) {
         if (vm == ViewColumns) {
             NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
-            NSString *root = [documentsRoot() stringByResolvingSymlinksInPath];
+            NSString *root = navigationRoot();
             if (![cur isEqual:root]) {
                 NSString *parent = [cur stringByDeletingLastPathComponent];
                 [self navigate:parent record:YES];
@@ -2511,7 +2529,7 @@ static void installMenu(id self, SEL command)
 
 static void showStudio(id manager, SEL command)
 {
-    FSNode *root = [NSClassFromString(@"FSNode") nodeWithPath:documentsRoot()];
+    FSNode *root = [NSClassFromString(@"FSNode") nodeWithPath:navigationRoot()];
     id viewer = [manager viewerForNode:root showType:3 showSelection:NO forceNew:NO withKey:nil];
     NSWindow *win = [viewer win];
     // GWorkspace maps the stock viewer before our layout is ready. Create the

@@ -4,7 +4,13 @@ Choose **Applications → Terminal** in LumenStep or run `./lumen terminal` from
 
 [![An interactive shell in Terminal on native Wayland](../docs/screenshots/terminal.png)](../docs/screenshots/terminal.png)
 
-Terminal inherits the desktop's filesystem and network access. Personal logins start in the profile home, which maps to `~/LumenStep` on the host. In a preview session, the home is temporary and the network is isolated. To administer the host, use a shell outside this session.
+## Where commands run
+
+**Applications → Terminal** uses your normal account shell, home directory, devices and permissions in the installed desktop. New tabs and windows use the same environment. Run `pwd`, `id` and `echo "$HOME"` to check the current context. Normal authorization rules apply, including for `sudo` where configured. Save work before logging out.
+
+Nested development sessions and the optional Preview login use isolated homes. The nested personal directory maps to `~/LumenStep/` on the host.
+
+## Shortcuts
 
 | Shortcut | Action |
 | --- | --- |

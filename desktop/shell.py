@@ -16,9 +16,12 @@ from preferences import Preferences
 from tray import Tray
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
-DOCUMENTS = Path.home() / 'Documents'
+INSTALLED = 'LUMEN_INSTALLED' in os.environ
+ROOT = Path('/usr/lib/lumenstep') if INSTALLED else Path('/')
+OUT = Path(os.getenv('LUMEN_OUT', '/out'))
+DOCUMENTS = Path(os.getenv('LUMEN_DOCUMENTS', Path.home() / 'Documents'))
 DAWN = Path.home() / '.config/lumenstep-dawn'
-THEME = '/work/build/Lumen.theme'
+THEME = str(ROOT / 'work/build/Lumen.theme')
 APPS = {
     'Files': ('GWorkspace', ['bash', 'files/start']),
     'Calendar': ('SimpleAgenda', ['bash', 'calendar/start']),
@@ -42,11 +45,11 @@ NATIVE_APPS = {
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-GSBackend', 'libgnustep-wayland',
         '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
     **EXTRAS,
-    "Store": ("LumenStore", ["env", "LUMEN_STORE_OFFLINE=0" if PERSONAL else "LUMEN_STORE_OFFLINE=1", "LUMEN_STORE_PREVIEW=1",
+    "Store": ("LumenStore", ["env", "LUMEN_STORE_OFFLINE=0" if PERSONAL else "LUMEN_STORE_OFFLINE=1", * ([] if INSTALLED else ["LUMEN_STORE_PREVIEW=1"]),
         "bash", "store/start", "-GSBackend", "libgnustep-wayland"]),
 }
 # Additional applications live in the menu without widening the default dock.
-MENU_APPS = Path('/desktop/applications').read_text().splitlines()
+MENU_APPS = (ROOT / 'desktop/applications').read_text().splitlines()
 for title in MENU_APPS:
     base = title.split()[0]
     command = ['bash', base.lower() + '/start']
@@ -60,6 +63,10 @@ MENU_APPS.append("ProjectCenter")
 NATIVE_APPS["Gorm"] = ("Gorm", ["bash", "gorm/start"])
 MENU_APPS.append("Gorm")
 if 'LUMEN_LOGIN' in os.environ:
+    if INSTALLED:
+        for _, command in NATIVE_APPS.values():
+            if 'bash' in command:
+                command[command.index('bash') + 1] += '-installed'
     def installed(name, command):
         if name in EXTRAS:
             return shutil.which(command[-1]) is not None
@@ -142,9 +149,10 @@ class Desktop:
                   ('System Settings…', lambda: self.settings.show())]
         if SEAT:
             system.append(('Lock Screen     Super+L', lambda: self.settings.lock()))
+        applications = [(name, lambda n=name: self.open(n)) for name in PROGRAMS]
         for title, actions in [
             ('✦  LumenStep', system),
-            ('Applications', [(name,lambda n=name: self.open(n)) for name in PROGRAMS]),
+            ('Applications', applications),
             ('Window', [('Minimize active window',lambda: control('minimize','state:active')),
                         ('Maximize active window',lambda: control('maximize','state:active')),
                         ('Close active window',lambda: control('close','state:active'))])]:
@@ -185,7 +193,7 @@ class Desktop:
         if DOCK:
             self.dock.show_all()
         self.tick()
-        open("/out/ready","w").close()
+        (OUT / 'ready').touch()
         GLib.timeout_add_seconds(1,self.tick)
         if TEST:
             GLib.timeout_add(600,self.exercise)
@@ -295,15 +303,23 @@ class Desktop:
         if name in self.apps and self.apps[name].poll() is None:
             control('focus','app_id:'+ident)
         else:
-            with open('/out/'+name+'.log','w') as log:
+            with (OUT / (name + '.log')).open('w') as log:
                 cwd = None
+                if INSTALLED and name not in EXTRAS:
+                    argv = list(argv)
+                    index = argv.index('bash') + 1 if 'bash' in argv else 0
+                    argv[index] = os.path.abspath(argv[index])
+                    cwd = Path.home()
                 if PERSONAL and name in ('TextEdit', 'FeatherPad', 'Mousepad'):
-                    cwd = DOCUMENTS
+                    cwd = DOCUMENTS if DOCUMENTS.is_dir() else Path.home()
                     if name == 'TextEdit':
                         argv = [os.path.abspath(argv[0]), *argv[1:]]
                         if (DOCUMENTS / 'Welcome.rtf').is_file():
                             argv.extend(['-GSFilePath', str(DOCUMENTS / 'Welcome.rtf')])
-                self.apps[name] = subprocess.Popen(argv, cwd=cwd, stdout=log, stderr=subprocess.STDOUT)
+                env = None
+                if INSTALLED and name not in EXTRAS:
+                    env = dict(os.environ, GNUSTEP_CONFIG_FILE=str(ROOT / 'runtime.conf'))
+                self.apps[name] = subprocess.Popen(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
             if name in self.buttons: self.buttons[name].queue_draw()
         return False
 

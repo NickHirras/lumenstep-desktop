@@ -270,7 +270,7 @@ def format_lid(lid):
 def send_seat_control(action, runtime=None):
     """Send a Unix datagram request to $XDG_RUNTIME_DIR/seat-control."""
     if runtime is None:
-        env_runtime = os.environ.get('XDG_RUNTIME_DIR')
+        env_runtime = os.getenv('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR')
         if not env_runtime:
             raise OSError('XDG_RUNTIME_DIR is not set')
         runtime_dir = Path(env_runtime)
@@ -358,7 +358,7 @@ class PowerPane:
     def _runtime_dir(self):
         if self._runtime_override is not None:
             return self._runtime_override
-        env_runtime = os.environ.get('XDG_RUNTIME_DIR')
+        env_runtime = os.getenv('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR')
         return Path(env_runtime) if env_runtime else None
 
     def _format_brightness(self, _scale, value):
