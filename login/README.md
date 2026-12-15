@@ -21,7 +21,7 @@ The marker `~/.lumenstep-imported-v1` prevents future logins from restoring dele
 
 ## Online Accounts
 
-Registered builds include the optional Google integration. Choose **LumenStep → Online Accounts** from a normal login to connect services, then open or restart the apps. Sync requires a browser and an unlocked Secret Service keyring. Each outgoing change requires confirmation. Stop the service from the same menu. The preview remains offline. See `/usr/share/doc/lumenstep-accounts/README.md` when installed.
+The full desktop includes Online Accounts. In a normal login open **System Settings → Online Accounts** to connect Google using GNOME Online Accounts. You need a browser and an unlocked keyring. Start sync and reopen Mail, Contacts and Calendar. Mount Drive separately. Preview stays offline. See `/usr/share/doc/lumenstep-accounts/README.md`.
 
 ## Power
 
@@ -93,7 +93,7 @@ Copy the contents of the matching package directory into an empty directory on t
 sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 
 # Desktop with standard applications
-sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
 
 # Optional tools after installing the desktop
 sudo apt install ./lumenstep-{developer,projectcenter,gorm,kit-dev}_*.deb

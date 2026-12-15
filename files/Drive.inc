@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// GVfs presents stable remote IDs through FUSE. Resolve display labels with GIO
+// while keeping every navigation and file operation bound to its real path.
+#import <gio/gio.h>
+
+static NSDictionary *driveRoots;
+static NSMutableDictionary *driveNames;
+
+static NSString *driveRoot(NSString *path)
+{
+    for (NSDictionary *mount in [driveRoots allValues]) {
+        NSString *root=[mount objectForKey:@"path"];
+        if ([path isEqual:root] || [path hasPrefix:[root stringByAppendingString:@"/"]]) return root;
+    }
+    return nil;
+}
+
+static BOOL updateDriveRoots(void)
+{
+    if (!installedSession() || !getenv("LUMEN_RUN")) return NO;
+    NSString *file=[NSString stringWithFormat:@"%s/drives.json",getenv("LUMEN_RUN")];
+    NSData *data=[NSData dataWithContentsOfFile:file];
+    id entries=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+    if (![entries isKindOfClass:[NSDictionary class]]) entries=[NSDictionary dictionary];
+    if ([entries isEqual:driveRoots]) return NO;
+    [driveRoots release]; driveRoots=[entries copy];
+    [driveNames release]; driveNames=[[NSMutableDictionary alloc] init];
+    for (NSString *label in driveRoots)
+        [driveNames setObject:label forKey:[[driveRoots objectForKey:label] objectForKey:@"path"]];
+    return YES;
+}
+
+static void loadDriveNames(NSString *path)
+{
+    NSString *root=driveRoot(path);
+    if (!root) return;
+    for (NSDictionary *mount in [driveRoots allValues]) {
+        if (![[mount objectForKey:@"path"] isEqual:root]) continue;
+        GFile *base=g_file_new_for_uri([[mount objectForKey:@"uri"] UTF8String]);
+        GFile *dir=[root isEqual:path] ? g_object_ref(base) :
+            g_file_resolve_relative_path(base,[[path substringFromIndex:[root length]+1] UTF8String]);
+        GFileEnumerator *list=g_file_enumerate_children(dir,"standard::name,standard::display-name",
+            G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,NULL,NULL);
+        if (list) {
+            GFileInfo *item;
+            while ((item=g_file_enumerator_next_file(list,NULL,NULL))) {
+                const char *name=g_file_info_get_name(item), *display=g_file_info_get_display_name(item);
+                if (name && display && g_utf8_validate(name,-1,NULL)) {
+                    NSString *label=[NSString stringWithUTF8String:display];
+                    if ([label length] && [label isEqual:[label lastPathComponent]] &&
+                        ![label isEqual:@"."] && ![label isEqual:@".."])
+                        [driveNames setObject:label forKey:[path stringByAppendingPathComponent:
+                            [NSString stringWithUTF8String:name]]];
+                }
+                g_object_unref(item);
+            }
+            g_object_unref(list);
+        }
+        g_object_unref(dir); g_object_unref(base);
+    }
+}
+
+static NSString *displayPathName(NSString *path)
+{
+    return [driveNames objectForKey:path] ?: [path lastPathComponent];
+}
+
+static NSString *displayNodeName(FSNode *item)
+{
+    return [driveNames objectForKey:[item path]] ?: [item name];
+}

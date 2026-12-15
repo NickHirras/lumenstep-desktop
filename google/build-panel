@@ -1,0 +1,7 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+app=${1:-build/online/LumenAccounts.app}
+mkdir -p "$app/Resources"
+echo '{ NSExecutable = LumenAccounts; NSPrincipalClass = NSApplication; }' >"$app/Resources/Info-gnustep.plist"
+gcc $(gnustep-config --objc-flags) -std=gnu11 -o "$app/LumenAccounts" google/OnlineAccounts.m $(gnustep-config --gui-libs)

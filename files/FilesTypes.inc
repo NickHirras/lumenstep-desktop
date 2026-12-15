@@ -3,6 +3,8 @@
 
 static BOOL installedSession(void) { return getenv("LUMEN_INSTALLED") != NULL; }
 
+#import "Drive.inc"
+
 static NSString *documentsRoot(void)
 {
     if (installedSession()) return NSHomeDirectory();
@@ -130,7 +132,7 @@ static void glyph(Glyph kind, CGFloat x, CGFloat y, int color)
 
 static NSString *extension(FSNode *node)
 {
-    return [[[node path] pathExtension] lowercaseString];
+    return [[displayNodeName(node) pathExtension] lowercaseString];
 }
 
 static BOOL isImageExtension(NSString *ext)
@@ -292,7 +294,7 @@ static NSInteger compareNodes(id left, id right, void *ctx)
         if (ld && rd) res = [ld compare:rd];
     }
     if (res == NSOrderedSame) {
-        res = [[left name] localizedCaseInsensitiveCompare:[right name]];
+        res = [displayNodeName(left) localizedCaseInsensitiveCompare:displayNodeName(right)];
     }
     if (!ascending && res != NSOrderedSame) {
         res = (res == NSOrderedAscending) ? NSOrderedDescending : NSOrderedAscending;
@@ -304,6 +306,7 @@ static NSArray *favorites(void)
 {
     if (installedSession()) {
         NSMutableArray *names = [NSMutableArray arrayWithObjects:@"Home", @"Documents", @"Pictures", @"Downloads", @"File System", nil];
+        if (driveRoots) [names addObjectsFromArray:[[driveRoots allKeys] sortedArrayUsingSelector:@selector(compare:)]];
         for (NSString *entry in [NSArray arrayWithObjects:@"Devices", @"Mounts", @"Network", @"Trash", nil]) {
             NSString *path = nil;
             if ([entry isEqual:@"Devices"]) path = @"/media";
@@ -321,6 +324,7 @@ static NSArray *favorites(void)
 static NSString *favoritePath(NSString *name)
 {
     if (installedSession()) {
+        if ([driveRoots objectForKey:name]) return [[driveRoots objectForKey:name] objectForKey:@"path"];
         if ([name isEqual:@"Home"]) return NSHomeDirectory();
         if ([name isEqual:@"File System"]) return @"/";
         if ([name isEqual:@"Devices"]) return @"/media";

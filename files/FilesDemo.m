@@ -58,6 +58,7 @@
 - (void)toggleInspector:(id)sender;
 - (void)switchViewMode:(FilesViewMode)mode;
 - (void)applySortKey:(FilesSortKey)key toggleIfSame:(BOOL)toggle;
+- (void)navigate:(NSString *)path record:(BOOL)record;
 @end
 
 @implementation FilesDemo
@@ -234,6 +235,11 @@
     tabs = [[NSMutableArray alloc] initWithObjects:
         [[[FilesTab alloc] initWithPath:documentsRoot()] autorelease], nil];
     activeTabIndex = 0;
+    if (installedSession()) {
+        updateDriveRoots();
+        [NSTimer scheduledTimerWithTimeInterval:3 target:self selector:@selector(checkDrives:)
+            userInfo:nil repeats:YES];
+    }
     [self loadPersistedState];
 
     searchField = [[NSTextField alloc] initWithFrame:NSMakeRect(NSWidth(frame) - 172, 22, 132, 21)];
@@ -315,7 +321,7 @@
     if (!dirNode || ![dirNode isValid] || ![dirNode isDirectory]) return;
     for (FSNode *node in [dirNode subNodes]) {
         if ([node isLink] || [[node name] hasPrefix:@"."] || !isStrictlyInsideRoot([node path])) continue;
-        BOOL matched = ([[node name] rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound)
+        BOOL matched = ([displayNodeName(node) rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound)
                     || ([kind(node) rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound);
         if (matched) [results addObject:node];
         if ([node isDirectory]) {
@@ -324,8 +330,19 @@
     }
 }
 
+- (void)checkDrives:(NSTimer *)timer
+{
+    if (!installedSession()) { [timer invalidate]; return; }
+    NSString *oldRoot=driveRoot([self currentPath]);
+    if (updateDriveRoots()) {
+        if (oldRoot && !driveRoot([self currentPath])) [self navigate:NSHomeDirectory() record:YES];
+        [self setNeedsDisplay:YES];
+    }
+}
+
 - (void)refresh
 {
+    loadDriveNames([self currentPath]);
     FilesTab *tab = [self activeTab];
     NSString *query = [searchField stringValue] ?: @"";
     if (tab) {
@@ -345,7 +362,7 @@
             NSString *path = [node path];
             if ([node isLink] || [[node name] hasPrefix:@"."] || !isStrictlyInsideRoot(path)) continue;
             if (![query length] ||
-                [[node name] rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [displayNodeName(node) rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound ||
                 ([query length] >= 3 && [kind(node) rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound)) {
                 [visible addObject:node];
             }
@@ -370,7 +387,7 @@
 
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"Files: %@, %lu items, query <%@>",
-              [[self currentPath] lastPathComponent], (unsigned long)[items count], query);
+              displayPathName([self currentPath]), (unsigned long)[items count], query);
     }
     [self setNeedsDisplay:YES];
 }
@@ -546,7 +563,7 @@
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesTab: switched to tab %lu/%lu (%@)",
               (unsigned long)(activeTabIndex + 1), (unsigned long)[tabs count],
-              [tab->currentPath lastPathComponent]);
+              displayPathName(tab->currentPath));
     }
     [self setNeedsDisplay:YES];
 }
@@ -604,7 +621,7 @@
     [self persistState];
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesTab: closed tab, remaining %lu (%@)",
-              (unsigned long)[tabs count], [tab->currentPath lastPathComponent]);
+              (unsigned long)[tabs count], displayPathName(tab->currentPath));
     }
     [self setNeedsDisplay:YES];
 }
@@ -895,7 +912,7 @@
             if (![part length] || [part isEqual:@"/"]) continue;
             accum = [accum stringByAppendingPathComponent:part];
             [allParts addObject:[NSDictionary dictionaryWithObjectsAndKeys:
-                part, @"name", accum, @"path", nil]];
+                displayPathName(accum), @"name", accum, @"path", nil]];
         }
     }
 
@@ -957,7 +974,7 @@
 - (NSRect)searchScopeRect
 {
     CGFloat w = NSWidth([self bounds]);
-    NSString *title = [[self currentPath] lastPathComponent] ?: @"";
+    NSString *title = displayPathName([self currentPath]) ?: @"";
     CGFloat titleW = [title sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(21, YES) forKey:NSFontAttributeName]].width;
     CGFloat x = MIN(Rail + 128 + titleW + 14, w - 538);
     x = MAX(Rail + 195, x);
@@ -1078,7 +1095,7 @@
     LMLine(x + 96, 19, x + 96, 43, Border, 1);
 
     CGFloat titleMaxW = [query length] ? MAX(70, NSMinX([self searchScopeRect]) - (x + 120)) : (width - x - 486);
-    LMLabel([[self currentPath] lastPathComponent], x + 112, 17, MAX(70, titleMaxW), 21, YES, Ink);
+    LMLabel(displayPathName([self currentPath]), x + 112, 17, MAX(70, titleMaxW), 21, YES, Ink);
 
     // Search scope segmented pill (visible only while searching)
     if ([query length] > 0) {
@@ -1142,7 +1159,7 @@
         LMLine(NSMaxX(r) - 0.5, NSMinY(r) + 5, NSMaxX(r) - 0.5, NSMaxY(r) - 5, Border, 1);
         glyph(Folder, NSMinX(r) + 10, NSMinY(r) + 8, active ? Blue : 0x55718d);
         CGFloat labelW = NSWidth(r) - ([tabs count] > 1 ? 54 : 36);
-        LMLabel([tab->currentPath lastPathComponent], NSMinX(r) + 31, NSMinY(r) + 8, MAX(20, labelW), 12, active, active ? Ink : Muted);
+        LMLabel(displayPathName(tab->currentPath), NSMinX(r) + 31, NSMinY(r) + 8, MAX(20, labelW), 12, active, active ? Ink : Muted);
         if ([tabs count] > 1) {
             glyph(Close, NSMaxX(r) - 22, NSMinY(r) + 8, Muted);
         }
@@ -1251,7 +1268,7 @@
 
             nodeIcon(node, NSMinX(rowR) + 6, NSMinY(rowR) + 5.5, 20);
             CGFloat textMaxW = NSWidth(rowR) - ([node isDirectory] ? 52 : 36);
-            LMLabel([node name], NSMinX(rowR) + 32, NSMinY(rowR) + 7, MAX(30, textMaxW), 12,
+            LMLabel(displayNodeName(node), NSMinX(rowR) + 32, NSMinY(rowR) + 7, MAX(30, textMaxW), 12,
                     isCurrentHighlight || isAncestor, isCurrentHighlight ? 0x175da4 : Ink);
             if ([node isDirectory]) {
                 glyph(Chevron, NSMaxX(rowR) - 18, NSMinY(rowR) + 7.5, isCurrentHighlight ? Blue : Muted);
@@ -1323,11 +1340,11 @@
         }
         if (gridView) {
             nodeIcon(node, NSMidX(r) - 28, NSMinY(r) + 11, 56);
-            LMLabel([node name], NSMinX(r) + 8, NSMinY(r) + 77, NSWidth(r) - 16, 12, active, Ink);
+            LMLabel(displayNodeName(node), NSMinX(r) + 8, NSMinY(r) + 77, NSWidth(r) - 16, 12, active, Ink);
             LMLabel(kind(node), NSMinX(r) + 8, NSMinY(r) + 94, NSWidth(r) - 16, 10, NO, Muted);
         } else {
             nodeIcon(node, Rail + 23, NSMinY(r) + 7, 27);
-            NSString *label = [node name];
+            NSString *label = displayNodeName(node);
             if (showRelFolder) {
                 NSString *parent = [[[node path] stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
                 if (![parent isEqual:curReal] && [parent hasPrefix:[curReal stringByAppendingString:@"/"]]) {
@@ -1394,7 +1411,7 @@
         return;
     }
 
-    LMLabel([inspected name], x + inset, y, Preview - 2 * inset, 16, YES, Ink);
+    LMLabel(displayNodeName(inspected), x + inset, y, Preview - 2 * inset, 16, YES, Ink);
     LMLabel(kind(inspected), x + inset, y + 24, Preview - 2 * inset, 12, NO, Muted);
     LMLine(x + inset, y + 48, width - inset, y + 48, Border, 1);
     LMLabel(@"Information", x + inset, y + 59, Preview - 2 * inset, 12, YES, Ink);
@@ -2107,11 +2124,11 @@
         NSString *srcParent = [[src stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
         if ([srcParent isEqual:destDir] || isDescendantOrSame(destDir, src)) continue;
 
-        NSString *targetPath = uniqueDestinationPath(destDir, [src lastPathComponent]);
+        NSString *targetPath = uniqueDestinationPath(destDir, displayPathName(src));
         BOOL isInternal = installedSession() ? [activeDragPath isEqual:src] : isStrictlyInsideRoot(src);
         NSError *err = nil;
         BOOL ok = NO;
-        if (isInternal && !forceCopy) {
+        if (isInternal && !forceCopy && !driveRoot(src) && !driveRoot(destDir)) {
             ok = [fm moveItemAtPath:src toPath:targetPath error:&err];
             if (ok) {
                 movedCount++;

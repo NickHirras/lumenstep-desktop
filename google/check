@@ -1,0 +1,12 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")/.."
+podman build -q -t localhost/lumen-goa-test -f google/Containerfile.test .
+podman run --rm --network=none -v "$PWD:/src:ro" -e LUMEN_DISPOSABLE_EDS=1 localhost/lumen-goa-test bash -ec '
+export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) LUMEN_RUN=$(mktemp -d) LUMEN_INSTALLED=1
+cd /src/google
+python3 -B test_accounts.py
+timeout 60 dbus-run-session -- python3 -B test_eds.py -v
+timeout 30 dbus-run-session -- python3 -B goa_control.py list | grep -F "\"accounts\": []"
+'

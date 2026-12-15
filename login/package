@@ -80,7 +80,7 @@ finish 'LumenStep GNUstep Wayland backend, pasteboard and menus' theme
 
 begin shell all
 mkdir -p "$root/desktop"
-cp -r desktop/{config,applications,settings.py,appearance.py,toolkit.py,toolkit-env,preferences.py,power.py,wifi.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,session,Welcome.rtf,Fieldwork.txt,sample-package} "$root/desktop/"
+cp -r desktop/{config,applications,settings.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,power.py,wifi.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,session,Welcome.rtf,Fieldwork.txt,sample-package} "$root/desktop/"
 HOME=/tmp python3 desktop/decorations.py
 cp -r /tmp/.local/share/themes /seed "$root/"
 finish 'LumenStep panel, dock and desktop artwork' runtime
@@ -145,22 +145,29 @@ while read -r base _; do
     done
     finish "LumenStep $base application" runtime
 done <desktop/applications
-begin accounts all
+begin accounts
+bash google/build-panel "$root/opt/LumenAccounts.app"
+mkdir -p "$root/google"
+install -m644 google/{sync_service,model,eds,goa_control,launch}.py "$root/google/"
+install -m644 google/README.md "$doc/README.md"
+finish 'Online Accounts for Google via GNOME Online Accounts and Evolution' runtime
+
+begin google all
 install -Dm755 google/installed "$dest/usr/bin/lumenstep-accounts"
 mkdir -p "$root/google"
-install -m644 google/{accounts,provider,launch}.py "$root/google/"
+install -m644 google/{accounts,provider}.py "$root/google/"
 install -m644 google/README.md "$doc/README.md"
 if [[ ${LUMEN_RELEASE_GOOGLE:-} = 1 ]]; then
     # Public desktop registration only. Never include tokens or service-account keys.
     cat >"$root/google/google-client.json"
     test -s "$root/google/google-client.json"
     chmod 644 "$root/google/google-client.json"
-    extra+=(accounts)
+    extra+=(google)
 fi
-finish 'Online Accounts for Google Mail, Contacts and Calendar'
+finish 'Optional direct Google API client' accounts
 
 begin desktop all
-finish 'LumenStep complete desktop and applications' session calendar contacts files mail store textedit controls "${extra[@]}"
+finish 'LumenStep complete desktop and applications' session accounts calendar contacts files mail store textedit controls "${extra[@]}"
 
 begin projectcenter
 mkdir -p "$root/opt"

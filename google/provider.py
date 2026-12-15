@@ -2,8 +2,7 @@
 """Google-specific projection, validation and conditional mutations."""
 import base64
 import html
-import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.policy import SMTP
 from urllib.parse import urlsplit
@@ -17,18 +16,7 @@ from launch import plain, row
 SCOPES = {s: "https://www.googleapis.com/auth/" + scope for s, scope in (
     ("mail", "gmail.modify"), ("calendar", "calendar.events"), ("contacts", "contacts"))}
 FIELDS = "metadata,names,emailAddresses,phoneNumbers"
-FORMS = {
-    "contacts": ["Given name", "Family name", "Email", "Phone"],
-    "calendar": ["Title", "Start", "End", "Location"],
-    "mail": ["To", "Subject", "Message"],
-}
-ACTIONS = {"contacts": ("create", "edit", "delete"),
-           "calendar": ("create", "edit", "delete"),
-           "mail": ("send", "read", "unread", "star", "unstar")}
-
-
-class Conflict(Exception):
-    pass
+from model import ACTIONS, FORMS, Conflict, times, validate
 
 
 class Transport:
@@ -95,52 +83,6 @@ def message(item):
     record = row(("[Sent] " if sent else "") + prefix + subject, address,
                  subject, address, headers.get("date"), "\n" + body)
     return dict(record, id=item["id"], version=str(item["historyId"]), unread=unread, star=star)
-
-
-def times(values):
-    first, last = values[1:3]
-    if len(first) == 10:
-        start, end = map(date.fromisoformat, (first, last))
-        key = "date"
-    else:
-        start, end = (datetime.fromisoformat(v.replace("Z", "+00:00")) for v in (first, last))
-        if not start.tzinfo or not end.tzinfo:
-            raise ValueError("Include timezone offsets")
-        key = "dateTime"
-    if end <= start:
-        raise ValueError("Invalid date range")
-    return [{key: t.isoformat()} for t in (start, end)]
-
-
-def validate(service, action, values, old):
-    if action not in ACTIONS[service] or not isinstance(values, list):
-        raise ValueError()
-    if action not in ("create", "send") and (not old or old.get("restricted")):
-        raise Conflict()
-    expected = len(FORMS[service]) if action in ("edit", "create", "send") else 0
-    if len(values) != expected:
-        raise ValueError()
-    for i, v in enumerate(values):
-        multiline = service == "mail" and i == 2
-        if not isinstance(v, str) or len(v) > (32000 if multiline else 512):
-            raise ValueError()
-        if any(ord(c) < 32 and not (multiline and c in "\n\t") for c in v):
-            raise ValueError()
-    if not values:
-        return
-    if service == "calendar":
-        times(values)
-        if not values[0].strip():
-            raise ValueError()
-    elif service == "mail":
-        if not re.fullmatch(r"[a-zA-Z0-9._%+'-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", values[0]):
-            raise ValueError()
-        if not values[2].strip():
-            raise ValueError()
-    elif not any(v.strip() for v in values):
-        raise ValueError()
-    if action == "edit" and values == old["values"]:
-        raise ValueError()
 
 
 class Google:

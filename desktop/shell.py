@@ -11,7 +11,7 @@ gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, GLib
 from art import icon, wallpaper
 from menus import GlobalMenu
-from settings import Settings, NM, SEAT, row, label
+from settings import Settings, NM, SEAT, row, label, button as settings_button
 from preferences import Preferences
 from tray import Tray
 
@@ -148,9 +148,11 @@ class Desktop:
                   ('Log out' if SEAT else 'End nested session', self.logout),
                   ('System Settings…', lambda: self.settings.show())]
         self.accounts = None
-        if INSTALLED and Path('/usr/bin/lumenstep-accounts').exists() and (
-                (ROOT / 'google/google-client.json').is_file() or
-                (Path.home() / '.config/lumenstep/google-client.json').is_file()):
+        self.panel = ROOT / 'opt/LumenAccounts.app/LumenAccounts'
+        if INSTALLED:
+            from drives import Drives
+            self.drives = Drives()
+        if INSTALLED and self.panel.is_file():
             system.append(('Online Accounts…', self.online_accounts))
         if SEAT:
             system.append(('Lock Screen     Super+L', lambda: self.settings.lock()))
@@ -173,6 +175,9 @@ class Desktop:
         self.clock = Gtk.Label()
         bar.pack_end(self.clock,False,False,7)
         self.settings = Settings(bar)
+        if INSTALLED and self.panel.is_file():
+            page = self.settings.page('Online Accounts', 'goa-panel', 'Google Mail, Contacts, Calendar and Drive')
+            page.pack_start(settings_button('Open Online Accounts…', self.online_accounts), False, False, 0)
         self.preferences = Preferences(self.settings, self, PERSONAL, PROGRAMS, row, label)
         self.tray = Tray(bar)
         self.panel.show_all()
@@ -239,12 +244,12 @@ class Desktop:
 
     def online_accounts(self):
         if self.accounts and self.accounts.poll() is None:
-            if subprocess.call(['zenity', '--question', '--title=Online Accounts',
-                                '--text=Stop Online Accounts? Close the Google windows to clear their contents.',
-                                '--ok-label=Stop', '--default-cancel']) == 0:
-                self.accounts.terminate()
+            control('focus', 'app_id:LumenAccounts')
             return
-        self.accounts = subprocess.Popen(['/usr/bin/lumenstep-accounts'])
+        self.accounts = subprocess.Popen(
+            [str(self.panel), '-GSBackend', 'libgnustep-wayland', '-GSTheme', THEME,
+             '-GSSuppressAppIcon', 'YES'],
+            env=dict(os.environ, GNUSTEP_CONFIG_FILE=str(ROOT / 'runtime.conf')))
         GLib.timeout_add(500, self.check_accounts, self.accounts)
 
     def check_accounts(self, process):
@@ -252,7 +257,7 @@ class Desktop:
             return True
         if process.returncode > 0:
             subprocess.Popen(['zenity', '--error', '--title=Online Accounts',
-                              '--text=Check the Google client registration, keyring and network connection.'])
+                              '--text=Could not open the Online Accounts panel.'])
         return False
 
     def logout(self):
