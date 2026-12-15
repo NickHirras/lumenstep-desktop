@@ -11,6 +11,7 @@ for package in accounts google; do
 done
 test -x /usr/lib/lumenstep/opt/LumenAccounts.app/LumenAccounts
 bash installed-test
+bash panel-test
 python3 -B test_launch.py
 python3 -B test_accounts.py
 python3 -B test_goa.py

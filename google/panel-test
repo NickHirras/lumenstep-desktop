@@ -1,0 +1,48 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only inside the isolated test container.
+set -eu
+test "$LUMEN_DISPOSABLE_EDS" = 1
+root=/usr/lib/lumenstep
+if [[ ${1:-} != seat ]]; then
+    for pkg in session shell runtime theme compositor; do
+        dpkg-deb -x /src/build/packages/lumenstep-${pkg}_*.deb /
+    done
+    export LUMEN_LOGIN=1 LUMEN_PERSONAL=1 LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_OUT="$LUMEN_RUN/out"
+    export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 GDK_BACKEND=wayland
+    mkdir -p "$LUMEN_OUT"
+    LD_LIBRARY_PATH="$root/opt/lumen" timeout 35 dbus-run-session -- "$root/opt/lumen/labwc-native" \
+        -C "$root/desktop/config" -S "bash /src/google/panel-test seat"
+    test -e "$LUMEN_OUT/passed"
+    exit
+fi
+unset LD_LIBRARY_PATH
+trap 'pkill -x labwc-native' EXIT
+cd "$root/work"
+GNUSTEP_CONFIG_FILE="$root/runtime.conf" "$root/opt/lumen/gpbs" --no-fork &
+PYTHONPATH="$root/desktop" python3 -B - <<'PY'
+import gi
+import subprocess
+from unittest.mock import patch
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+with patch.object(Gtk, "main"):
+    from shell import desktop, OUT
+page = desktop.settings.stack.get_child_by_name("Online Accounts")
+box = page.get_child().get_child()
+button, = [child for child in box.get_children() if isinstance(child, Gtk.Button)]
+button.clicked()
+def check():
+    if desktop.accounts.poll() is not None:
+        Gtk.main_quit()
+        return False
+    if "System Settings — Online Accounts" in subprocess.check_output(["wlrctl", "toplevel", "list"], text=True):
+        (OUT / "passed").touch()
+        print("Verified packaged System Settings launch")
+        Gtk.main_quit()
+        return False
+    return True
+GLib.timeout_add(1500, check)
+Gtk.main()
+desktop.accounts.terminate()
+PY

@@ -148,11 +148,11 @@ class Desktop:
                   ('Log out' if SEAT else 'End nested session', self.logout),
                   ('System Settings…', lambda: self.settings.show())]
         self.accounts = None
-        self.panel = ROOT / 'opt/LumenAccounts.app/LumenAccounts'
+        self.accounts_panel = ROOT / 'opt/LumenAccounts.app/LumenAccounts'
         if INSTALLED:
             from drives import Drives
             self.drives = Drives()
-        if INSTALLED and self.panel.is_file():
+        if INSTALLED and self.accounts_panel.is_file():
             system.append(('Online Accounts…', self.online_accounts))
         if SEAT:
             system.append(('Lock Screen     Super+L', lambda: self.settings.lock()))
@@ -175,7 +175,7 @@ class Desktop:
         self.clock = Gtk.Label()
         bar.pack_end(self.clock,False,False,7)
         self.settings = Settings(bar)
-        if INSTALLED and self.panel.is_file():
+        if INSTALLED and self.accounts_panel.is_file():
             page = self.settings.page('Online Accounts', 'goa-panel', 'Google Mail, Contacts, Calendar and Drive')
             page.pack_start(settings_button('Open Online Accounts…', self.online_accounts), False, False, 0)
         self.preferences = Preferences(self.settings, self, PERSONAL, PROGRAMS, row, label)
@@ -247,7 +247,7 @@ class Desktop:
             control('focus', 'app_id:LumenAccounts')
             return
         self.accounts = subprocess.Popen(
-            [str(self.panel), '-GSBackend', 'libgnustep-wayland', '-GSTheme', THEME,
+            [str(self.accounts_panel), '-GSBackend', 'libgnustep-wayland', '-GSTheme', THEME,
              '-GSSuppressAppIcon', 'YES'],
             env=dict(os.environ, GNUSTEP_CONFIG_FILE=str(ROOT / 'runtime.conf')))
         GLib.timeout_add(500, self.check_accounts, self.accounts)
