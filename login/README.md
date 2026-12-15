@@ -15,6 +15,10 @@ Inside the session, `/home/lumen` maps to `~/LumenStep` on Linux. Files opens it
 
 Save changes before logging out. Confirming logout ends open applications, and unsaved edits can be lost. For a backup, close the session and copy the entire `~/LumenStep/` directory, including hidden files, GNUstep settings, Mailboxes and Documents. Preserve permissions. To restore, close the session and restore the complete directory under your account. Package removal leaves the profile in place.
 
+## Power
+
+System Settings → Power shows battery charge, AC power, brightness and lid information when the hardware exposes them. A panel indicator appears on systems with a battery. In an installed personal session the brightness slider and confirmed suspend requests go through the logged-in user’s seat service. Suspend requests require the screen locker to succeed first. Preview and nested sessions are read-only. Lid-close behavior stays under the existing logind policy. Physical backlight and sleep behavior still need hardware testing.
+
 ## Network, audio and locking
 
 The installed personal session shares the Linux network namespace, including local services and VPN routes. NetworkManager is optional. Its tray applet, Wi-Fi controls and profile editor require NetworkManager to manage the relevant interfaces. Network changes affect the whole machine and follow its existing authorization policy. The connectivity label reports NetworkManager’s assessment. A local route alone does not prove internet access.

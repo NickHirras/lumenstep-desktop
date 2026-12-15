@@ -3,6 +3,7 @@
 # Only the disposable compositor has access to the test's output-management requests.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 -B login/test_seat_power.py
 podman run --rm --network none --user 1000:1000 -v "$PWD/desktop:/desktop:ro" \
     -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=2 -e WLR_RENDERER=pixman \
     -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \
@@ -19,4 +20,5 @@ podman run --rm --network none --user 1000:1000 -v "$PWD/desktop:/desktop:ro" \
     wlr-randr || { cat /tmp/display-test.log; exit 1; }
     python3 -B /desktop/test_displays.py -v
     python3 -B /desktop/test_appearance.py -v
+    python3 -B /desktop/test_power.py -v
 '

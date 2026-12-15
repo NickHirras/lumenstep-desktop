@@ -6,6 +6,8 @@ import socket
 import subprocess
 import time
 
+import seat_power
+
 root = Path('/usr/lib/lumenstep')
 runtime = Path(os.environ['XDG_RUNTIME_DIR'])
 lock = str(root / 'lock')
@@ -56,6 +58,8 @@ def run():
             if request == b'lock':
                 if subprocess.run([lock]).returncode:
                     (runtime / 'lock-failed').touch()
+            elif profile and (request == b'suspend' or request.startswith(b'brightness ')):
+                seat_power.handle(request, lock, runtime)
             elif request == b'idle':
                 idle.terminate()
                 idle.wait()

@@ -9,6 +9,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from gi.repository import Gtk, GLib, Gdk
 from displays import DisplaysPane
+from power import PowerPane
 from appearance import AppearancePane
 
 SEAT = 'LUMEN_LOGIN' in os.environ
@@ -210,6 +211,9 @@ class Settings:
         self.appearance = AppearancePane(appearance, self.window, PERSONAL)
         fonts = self.page('Typography', 'preferences-desktop-font', 'Font and text size for the desktop shell')
         self.appearance.build_typography(fonts)
+        power_index = len(self.stack.get_children())
+        power = self.page('Power', 'battery-good', 'Battery, brightness and sleep')
+        self.power = PowerPane(power, self.window, bar, lambda: self.show(power_index), SEAT and PERSONAL)
         self.popover = Gtk.Popover.new(self.sound)
         quick = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
         self.popover.add(quick)
@@ -280,6 +284,8 @@ class Settings:
                 Path('/out/settings-page').write_text(self.stack.get_visible_child_name())
             if self.stack.get_visible_child_name() == 'Displays':
                 self.displays.refresh()
+            elif self.stack.get_visible_child_name() == 'Power':
+                self.power.refresh()
 
     def show(self, page=0):
         self.popover.popdown()
