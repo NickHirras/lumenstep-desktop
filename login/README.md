@@ -33,7 +33,7 @@ After building packages, run `bash login/greeter/test` to exercise the packaged 
 
 ## Input devices
 
-In the normal installed session, open **System Settings → Input Devices**. Keyboard offers two session-wide layouts, Compose, repeat rate and delay. Pick a primary layout before adding a second. Sign out and back in for layout or Compose changes, then use Super+Space to switch layouts. The greeter keeps its own configuration.
+In the normal installed session, open **System Settings → Input Devices**. Keyboard offers two session-wide layouts, Compose, repeat rate and delay. For held keys in Terminal and other native applications, the default is 25 repeats per second after 600 ms. Test changes in the typing field. Pick a primary layout before adding a second. Sign out and back in for layout or Compose changes, then use Super+Space to switch layouts. The greeter keeps its own configuration.
 
 Mouse, Touchpad and Pointing Stick have separate speeds. The compositor identifies pointing sticks using the Linux udev pointing-stick flag, including on hotplug. The controls describe preferences. A device may ignore unsupported options. Before the first change, the device may use a different hardware default. Remove or rename `~/.config/lumenstep-input.json` while signed out of LumenStep to restore defaults. Preview never loads these preferences.
 

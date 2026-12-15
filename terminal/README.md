@@ -14,6 +14,8 @@ Nested development sessions and the optional Preview login use isolated homes. T
 
 The Terminal package includes JetBrainsMono Nerd Font Mono in regular, bold, italic and bold italic. Choose a monospace font and a base size in **System Settings → Typography**, then restart Terminal. Ctrl+0 restores that size. The preview and installed sessions have separate preferences. The isolated standalone build can fall back to a system monospace font. Nerd Font icons need a matching application configuration. Terminal draws a fixed grid and does not shape programming ligatures.
 
+Hold a key to repeat it. Adjust the delay and rate in **System Settings → Input Devices → Keyboard** in the installed session.
+
 ## Shortcuts
 
 | Shortcut | Action |

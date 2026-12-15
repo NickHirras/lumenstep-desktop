@@ -12,6 +12,18 @@ grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
 # Let the virtual keyboard install its keymap before typing the first command.
 wtype -k Shift_L
 sleep .3
+# A held key must cross the compositor delay, then stop on release.
+wtype -s 150 -d 15 'read -r line; echo "$line" >/out/repeated' -k Return
+sleep .4
+wtype -s 150 -P a -s 1050 -p a -s 300 -k Return
+sleep .5
+cat /out/repeated
+grep -Eq '^a{4,20}$' /out/repeated
+wtype -s 150 -d 15 'read -r line; echo "$line" >/out/erased' -k Return
+sleep .4
+wtype -s 150 -d 25 'abc' -P BackSpace -s 1050 -p BackSpace -s 150 'ok' -k Return
+sleep .5
+grep -qx ok /out/erased
 wtype -d 30 'tty > /tmp/terminal-tty; stty size > /tmp/terminal-size' -k Return
 sleep 1
 grep -E '^/dev/pts/[0-9]+$' /tmp/terminal-tty || { grim /out/terminal-failure.png; exit 1; }
@@ -57,4 +69,4 @@ sleep .4
 test -s /tmp/terminal-large
 if cmp -s /tmp/terminal-size /tmp/terminal-large; then exit 1; fi
 if grep -Ei 'exception|unrecognized selector' /out/Terminal.log; then exit 1; fi
-echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY, rounded floating corners and square maximized corners' >/out/passed
+echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY, key repeat, rounded floating corners and square maximized corners' >/out/passed
