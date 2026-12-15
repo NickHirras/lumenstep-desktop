@@ -29,7 +29,7 @@ Start with an **amd64 VM running Debian 13 (Trixie) or Debian Sid** with a worki
 
    ```bash
    sudo apt update
-   sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess}_*.deb
+   sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
    ```
 
 3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.
@@ -125,6 +125,10 @@ The demo runs offline with sample feeds, music and photos. Use a personal sessio
 Run `./lumen apps-test` to launch the nine additional apps with XWayland disabled, check their theme, backend and global menus, and build and run Tidewatch in ProjectCenter. Captures go under `build/desktop/`.
 
 ### Developer tools
+
+Open **Applications → Terminal** or run `./lumen terminal`. Each tab gets an interactive shell inside the LumenStep profile. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. See the [Terminal guide](terminal/README.md) for shortcuts and session limits.
+
+[![Lumen Terminal showing Debian and the installed apps on Wayland](docs/screenshots/terminal.png)](terminal/README.md)
 
 Open **Applications → ProjectCenter** or run `./lumen projectcenter` for a disposable session. Choose **Explore the Sample**, then **Run** to compile and launch Tidewatch, a small LumenKit chart app. Use `./lumen personal` to keep projects in `~/LumenStep/Documents/Projects` between sessions. Avoid spaces in project paths.
 

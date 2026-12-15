@@ -150,4 +150,4 @@ cp /usr/local/share/doc/lumen-gorm/copyright "$doc/gorm.copyright"
 finish "Gorm visual interface builder and Fieldnotes sample" runtime
 
 begin developer all
-finish 'LumenStep developer tools' session projectcenter gorm
+finish 'LumenStep developer tools' session projectcenter gorm terminal

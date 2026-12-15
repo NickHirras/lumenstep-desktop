@@ -83,7 +83,7 @@ Copy the contents of the matching package directory into an empty directory on a
 sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 
 # Desktop with standard applications
-sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess}_*.deb
+sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
 
 # Optional tools after installing the desktop
 sudo apt install ./lumenstep-{developer,projectcenter,gorm,kit-dev}_*.deb
@@ -100,7 +100,8 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Integrations with Debian's GWorkspace, SimpleAgenda, AddressManager and GNUMail |
 | `lumenstep-textedit`, `-controls`, `-store` | TextEdit, controls gallery and Store preview |
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, Debian FeatherPad and Mousepad, and Qt/GTK integration |
-| `lumenstep-developer` | Developer metapackage for the session, ProjectCenter, Gorm, build tools and headers |
+| `lumenstep-terminal` | Tabbed interactive shell inside the session profile, included in both metapackages |
+| `lumenstep-developer` | Developer metapackage for the session, Terminal, ProjectCenter, Gorm, build tools and headers |
 | `lumenstep-projectcenter` | LumenStep interface for Debian ProjectCenter 0.7.0, sample and template |
 | `lumenstep-gorm` | Gorm 1.5.0 visual interface builder and Fieldnotes sample |
 | `lumenstep-kit-dev` | Optional LumenKit header |

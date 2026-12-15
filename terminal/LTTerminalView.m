@@ -1,0 +1,1691 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// LTTerminalView implementation: Ptyxis-inspired modern dark GNUstep AppKit
+// terminal view with ANSI/256/TrueColor rendering, Unicode, selection,
+// clipboard, scrollback, search, and interactive keyboard/mouse handling.
+#import "LTTerminalView.h"
+#import "LTSession.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+NSString *const LTTerminalTitleDidChange = @"LTTerminalTitleDidChange";
+NSString *const LTTerminalDidExit = @"LTTerminalDidExit";
+
+static const NSUInteger LTDefaultMaxScrollback = 10000;
+static const CGFloat LTDefaultFontSize = 13.0;
+static const CGFloat LTMinFontSize = 6.0;
+static const CGFloat LTMaxFontSize = 72.0;
+
+// Weak timer target to avoid NSTimer retain cycles with LTTerminalView.
+@interface LTViewTimerTarget : NSObject {
+    LTTerminalView *view; // unretained
+    SEL action;
+}
+- (id)initWithView:(LTTerminalView *)v action:(SEL)sel;
+- (void)invalidateTarget;
+- (void)fire:(NSTimer *)timer;
+@end
+
+@implementation LTViewTimerTarget
+- (id)initWithView:(LTTerminalView *)v action:(SEL)sel {
+    self = [super init];
+    if (self) {
+        view = v;
+        action = sel;
+    }
+    return self;
+}
+- (void)invalidateTarget {
+    view = nil;
+}
+- (void)fire:(NSTimer *)timer {
+    (void)timer;
+    if (view && action) {
+        [view performSelector:action];
+    }
+}
+@end
+
+static inline NSColor *lt_color_rgb(uint8_t r, uint8_t g, uint8_t b) {
+    return [NSColor colorWithCalibratedRed:(r / 255.0)
+                                     green:(g / 255.0)
+                                      blue:(b / 255.0)
+                                     alpha:1.0];
+}
+
+static inline NSColor *lt_color_rgba(uint8_t r, uint8_t g, uint8_t b, CGFloat a) {
+    return [NSColor colorWithCalibratedRed:(r / 255.0)
+                                     green:(g / 255.0)
+                                      blue:(b / 255.0)
+                                     alpha:a];
+}
+
+static void lt_append_cp(NSMutableString *out, uint32_t cp) {
+    if (cp == 0) return;
+    if (cp <= 0xFFFF) {
+        unichar ch = (unichar)cp;
+        [out appendString:[NSString stringWithCharacters:&ch length:1]];
+    } else if (cp <= 0x10FFFF) {
+        uint32_t v = cp - 0x10000;
+        unichar pair[2];
+        pair[0] = (unichar)(0xD800 + (v >> 10));
+        pair[1] = (unichar)(0xDC00 + (v & 0x3FF));
+        [out appendString:[NSString stringWithCharacters:pair length:2]];
+    }
+}
+
+static BOOL lt_is_word_codepoint(uint32_t cp) {
+    if (cp == 0 || cp == ' ' || cp == '\t') return NO;
+    if (cp < 128) {
+        if (isalnum((int)cp)) return YES;
+        switch (cp) {
+            case '_': case '-': case '.': case '/': case '~':
+            case ':': case '@': case '%': case '+':
+                return YES;
+            default:
+                return NO;
+        }
+    }
+    return YES;
+}
+
+@interface LTTerminalView (Internal) <LTSessionDelegate>
+- (void)_reloadFontsForSize:(CGFloat)size;
+- (void)_updateGridSizeForBounds:(NSRect)bounds;
+- (void)_stopBlinkTimer;
+- (void)_updateBlinkTimer;
+- (void)_blinkTick;
+- (void)_stopBellTimer;
+- (void)_bellClear;
+- (void)_windowDidBecomeKey:(NSNotification *)note;
+- (void)_windowDidResignKey:(NSNotification *)note;
+- (NSUInteger)_topVisibleVirtualRow;
+- (void)_clampScrollOffset;
+- (void)_pointToGrid:(NSPoint)pt outRow:(int *)outVisRow outCol:(int *)outCol;
+- (BOOL)_normalizedSelectionStartRow:(NSUInteger *)sRow
+                            startCol:(int *)sCol
+                              endRow:(NSUInteger *)eRow
+                              endCol:(int *)eCol;
+- (BOOL)_isCellSelectedAtVirtualRow:(NSUInteger)vrow col:(int)col;
+- (BOOL)_isCellFindMatchAtVirtualRow:(NSUInteger)vrow col:(int)col;
+- (NSRect)_scrollbarTrackRect;
+- (NSRect)_scrollbarThumbRect;
+- (void)_scrollFromScrollbarPoint:(NSPoint)pt;
+- (NSFont *)_fontForAttrs:(VTermScreenCellAttrs)attrs;
+- (void)_drawTextString:(NSString *)str
+                 atRect:(NSRect)rect
+                   font:(NSFont *)font
+                  color:(NSColor *)fgColor;
+@end
+
+@implementation LTTerminalView
+
+- (id)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        fontSize = LTDefaultFontSize;
+        padX = 12.0;
+        padY = 10.0;
+        scrollbarWidth = 10.0;
+
+        scrollOffset = 0;
+        draggingScrollbar = NO;
+
+        selecting = NO;
+        hasSelection = NO;
+        selAnchorRow = 0;
+        selAnchorCol = 0;
+        selEndRow = 0;
+        selEndCol = 0;
+        lastMouseRow = -1;
+        lastMouseCol = -1;
+        mouseDownForwarded = NO;
+
+        lastFindText = nil;
+        hasFindMatch = NO;
+        findMatchRow = 0;
+        findMatchStartCol = 0;
+        findMatchEndCol = 0;
+
+        viewFocused = NO;
+        windowKey = YES;
+        cursorBlinkPhaseOn = YES;
+        blinkTimer = nil;
+        blinkTimerTarget = nil;
+        visualBellActive = NO;
+        bellTimer = nil;
+        bellTimerTarget = nil;
+
+        [self _reloadFontsForSize:fontSize];
+
+        int initRows = 24;
+        int initCols = 80;
+        CGFloat availW = frame.size.width - (padX * 2.0) - scrollbarWidth;
+        CGFloat availH = frame.size.height - (padY * 2.0);
+        if (cellWidth > 0.0 && availW > cellWidth * 2.0) {
+            initCols = (int)floor(availW / cellWidth);
+        }
+        if (cellHeight > 0.0 && availH > cellHeight) {
+            initRows = (int)floor(availH / cellHeight);
+        }
+        if (initRows < 1) initRows = 1;
+        if (initCols < 2) initCols = 2;
+
+        session = [[LTSession alloc] initWithRows:initRows
+                                             cols:initCols
+                                    maxScrollback:LTDefaultMaxScrollback];
+        [session setDelegate:self];
+
+        [self setAutoresizingMask:(NSViewWidthSizable | NSViewHeightSizable)];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self _stopBlinkTimer];
+    [self _stopBellTimer];
+    if (session) {
+        [session setDelegate:nil];
+        [session stopAndNotify:NO];
+        [session release];
+        session = nil;
+    }
+    [regularFont release];
+    [boldFont release];
+    [italicFont release];
+    [boldItalicFont release];
+    [lastFindText release];
+    [super dealloc];
+}
+
+// --- Public Fixed Interface ---
+
+- (void)startShell {
+    if (!session) return;
+    if ([session isRunning]) return;
+
+    [self _updateGridSizeForBounds:[self bounds]];
+    scrollOffset = 0;
+    hasSelection = NO;
+    hasFindMatch = NO;
+    [session startDefaultShell];
+    [self _updateBlinkTimer];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)stopShell {
+    [self _stopBlinkTimer];
+    [self _stopBellTimer];
+    if (session) {
+        [session stopAndNotify:NO];
+    }
+    [self setNeedsDisplay:YES];
+}
+
+- (NSString *)terminalTitle {
+    return session ? [session terminalTitle] : @"Terminal";
+}
+
+- (BOOL)hasExited {
+    return session ? [session hasExited] : NO;
+}
+
+- (void)copy:(id)sender {
+    (void)sender;
+    NSUInteger sRow = 0, eRow = 0;
+    int sCol = 0, eCol = 0;
+    if (![self _normalizedSelectionStartRow:&sRow startCol:&sCol endRow:&eRow endCol:&eCol]) {
+        return;
+    }
+    NSString *selected = [session textFromVirtualRow:sRow col:sCol toVirtualRow:eRow col:eCol];
+    if (!selected || [selected length] == 0) {
+        return;
+    }
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [pb setString:selected forType:NSStringPboardType];
+}
+
+- (void)paste:(id)sender {
+    (void)sender;
+    if (!session || ![session isRunning]) return;
+
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    NSString *text = [pb stringForType:NSStringPboardType];
+    if (!text || [text length] == 0) return;
+
+    if (scrollOffset > 0) {
+        scrollOffset = 0;
+        [self setNeedsDisplay:YES];
+    }
+    [session pasteText:text];
+}
+
+- (void)clearScrollback:(id)sender {
+    (void)sender;
+    scrollOffset = 0;
+    hasSelection = NO;
+    hasFindMatch = NO;
+    if (session) {
+        [session clearScrollback];
+    }
+    [self setNeedsDisplay:YES];
+}
+
+- (void)setFontSize:(CGFloat)size {
+    if (size < LTMinFontSize) size = LTMinFontSize;
+    if (size > LTMaxFontSize) size = LTMaxFontSize;
+    if (fabs(size - fontSize) < 0.05) {
+        return;
+    }
+    fontSize = size;
+    [self _reloadFontsForSize:fontSize];
+    [self _updateGridSizeForBounds:[self bounds]];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)findText:(NSString *)text backwards:(BOOL)backwards {
+    if (!session) return;
+
+    if (!text || [text length] == 0) {
+        [lastFindText release];
+        lastFindText = nil;
+        hasFindMatch = NO;
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    NSUInteger total = [session totalVirtualRows];
+    if (total == 0) {
+        hasFindMatch = NO;
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    BOOL sameQuery = (lastFindText && [lastFindText caseInsensitiveCompare:text] == NSOrderedSame);
+    NSUInteger startRow = 0;
+    int startCol = 0;
+
+    if (sameQuery && hasFindMatch && findMatchRow < total) {
+        if (backwards) {
+            if (findMatchStartCol > 0) {
+                startRow = findMatchRow;
+                startCol = findMatchStartCol - 1;
+            } else {
+                startRow = (findMatchRow == 0) ? (total - 1) : (findMatchRow - 1);
+                startCol = [session cols] - 1;
+            }
+        } else {
+            int maxCols = [session cols];
+            if (findMatchEndCol + 1 < maxCols) {
+                startRow = findMatchRow;
+                startCol = findMatchEndCol + 1;
+            } else {
+                startRow = (findMatchRow + 1) % total;
+                startCol = 0;
+            }
+        }
+    } else {
+        if (backwards) {
+            startRow = total - 1;
+            startCol = [session cols] - 1;
+        } else {
+            startRow = 0;
+            startCol = 0;
+        }
+    }
+
+    [lastFindText release];
+    lastFindText = [text copy];
+
+    NSUInteger matchRow = 0;
+    int mStart = 0;
+    int mEnd = 0;
+    if ([session findText:text
+                backwards:backwards
+           fromVirtualRow:startRow
+                      col:startCol
+                 matchRow:&matchRow
+                 startCol:&mStart
+                   endCol:&mEnd]) {
+        hasFindMatch = YES;
+        findMatchRow = matchRow;
+        findMatchStartCol = mStart;
+        findMatchEndCol = mEnd;
+
+        // Scroll viewport so matched row is comfortably visible
+        if (![session isAltScreen]) {
+            NSUInteger sb = [session scrollbackCount];
+            int visRows = [session rows];
+            NSUInteger targetTop = 0;
+            if (matchRow > (NSUInteger)(visRows / 2)) {
+                targetTop = matchRow - (NSUInteger)(visRows / 2);
+            }
+            if (targetTop >= sb) {
+                scrollOffset = 0;
+            } else {
+                scrollOffset = sb - targetTop;
+            }
+            [self _clampScrollOffset];
+        }
+    } else {
+        hasFindMatch = NO;
+    }
+
+    [self setNeedsDisplay:YES];
+}
+
+// --- Fonts & Grid Geometry ---
+
+- (void)_reloadFontsForSize:(CGFloat)size {
+    NSFont *base = [NSFont fontWithName:@"DejaVuSansMono" size:size];
+    NSFont *b = nil;
+    NSFont *it = nil;
+    NSFont *bi = nil;
+
+    if (base) {
+        b = [NSFont fontWithName:@"DejaVuSansMono-Bold" size:size];
+        it = [NSFont fontWithName:@"DejaVuSansMono-Oblique" size:size];
+        bi = [NSFont fontWithName:@"DejaVuSansMono-BoldOblique" size:size];
+    } else {
+        base = [NSFont fontWithName:@"LiberationMono" size:size];
+        if (base) {
+            b = [NSFont fontWithName:@"LiberationMono-Bold" size:size];
+            it = [NSFont fontWithName:@"LiberationMono-Italic" size:size];
+            bi = [NSFont fontWithName:@"LiberationMono-BoldItalic" size:size];
+        }
+    }
+    if (!base) {
+        base = [NSFont fontWithName:@"FreeMono" size:size];
+    }
+    if (!base) {
+        base = [NSFont userFixedPitchFontOfSize:size];
+    }
+    if (!base) {
+        base = [NSFont systemFontOfSize:size];
+    }
+
+    NSFontManager *fm = [NSFontManager sharedFontManager];
+    if (!b) b = [fm convertFont:base toHaveTrait:NSBoldFontMask];
+    if (!it) it = [fm convertFont:base toHaveTrait:NSItalicFontMask];
+    if (!bi) bi = [fm convertFont:(b ? b : base) toHaveTrait:NSItalicFontMask];
+
+    if (!b) b = base;
+    if (!it) it = base;
+    if (!bi) bi = b;
+
+    [regularFont release];
+    [boldFont release];
+    [italicFont release];
+    [boldItalicFont release];
+
+    regularFont = [base retain];
+    boldFont = [b retain];
+    italicFont = [it retain];
+    boldItalicFont = [bi retain];
+
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:regularFont
+                                                      forKey:NSFontAttributeName];
+    NSSize sampleSize = [@"MMMMMMMMMM" sizeWithAttributes:attrs];
+    CGFloat measuredW = sampleSize.width / 10.0;
+    if (measuredW < 4.0) {
+        measuredW = [regularFont maximumAdvancement].width;
+    }
+    if (measuredW < 4.0) {
+        measuredW = ceil(size * 0.6);
+    }
+    cellWidth = ceil(measuredW);
+
+    CGFloat asc = [regularFont ascender];
+    CGFloat desc = fabs([regularFont descender]);
+    CGFloat naturalH = ceil(asc + desc);
+    if (naturalH < sampleSize.height) {
+        naturalH = ceil(sampleSize.height);
+    }
+    if (naturalH < size) {
+        naturalH = ceil(size * 1.25);
+    }
+    fontAscent = asc;
+    cellHeight = naturalH + 2.0;
+}
+
+- (void)_updateGridSizeForBounds:(NSRect)bounds {
+    if (!session || cellWidth <= 0.0 || cellHeight <= 0.0) return;
+
+    CGFloat availW = bounds.size.width - (padX * 2.0) - scrollbarWidth;
+    CGFloat availH = bounds.size.height - (padY * 2.0);
+    int newCols = (availW > cellWidth * 2.0) ? (int)floor(availW / cellWidth) : 2;
+    int newRows = (availH > cellHeight) ? (int)floor(availH / cellHeight) : 1;
+    if (newCols < 2) newCols = 2;
+    if (newRows < 1) newRows = 1;
+
+    if (newRows != [session rows] || newCols != [session cols]) {
+        [session resizeToRows:newRows
+                         cols:newCols
+                   pixelWidth:(int)(newCols * cellWidth)
+                  pixelHeight:(int)(newRows * cellHeight)];
+        [self _clampScrollOffset];
+        hasSelection = NO;
+        hasFindMatch = NO;
+    }
+}
+
+- (void)setFrameSize:(NSSize)newSize {
+    [super setFrameSize:newSize];
+    [self _updateGridSizeForBounds:[self bounds]];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)resizeWithOldSuperviewSize:(NSSize)oldSize {
+    [super resizeWithOldSuperviewSize:oldSize];
+    [self _updateGridSizeForBounds:[self bounds]];
+    [self setNeedsDisplay:YES];
+}
+
+- (BOOL)isFlipped {
+    return YES;
+}
+
+- (BOOL)isOpaque {
+    return YES;
+}
+
+// --- Focus & Window Key Notifications ---
+
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    NSWindow *oldWin = [self window];
+    if (oldWin) {
+        [[NSNotificationCenter defaultCenter] removeObserver:self
+                                                        name:NSWindowDidBecomeKeyNotification
+                                                      object:oldWin];
+        [[NSNotificationCenter defaultCenter] removeObserver:self
+                                                        name:NSWindowDidResignKeyNotification
+                                                      object:oldWin];
+    }
+    [super viewWillMoveToWindow:newWindow];
+}
+
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    NSWindow *win = [self window];
+    if (win) {
+        windowKey = [win isKeyWindow];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(_windowDidBecomeKey:)
+                                                     name:NSWindowDidBecomeKeyNotification
+                                                   object:win];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(_windowDidResignKey:)
+                                                     name:NSWindowDidResignKeyNotification
+                                                   object:win];
+    }
+    [self _updateGridSizeForBounds:[self bounds]];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)_windowDidBecomeKey:(NSNotification *)note {
+    (void)note;
+    windowKey = YES;
+    cursorBlinkPhaseOn = YES;
+    if (viewFocused && session) {
+        [session setFocus:YES];
+    }
+    [self _updateBlinkTimer];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)_windowDidResignKey:(NSNotification *)note {
+    (void)note;
+    windowKey = NO;
+    cursorBlinkPhaseOn = YES;
+    if (viewFocused && session) {
+        [session setFocus:NO];
+    }
+    [self _updateBlinkTimer];
+    [self setNeedsDisplay:YES];
+}
+
+- (BOOL)acceptsFirstResponder {
+    return YES;
+}
+
+- (BOOL)becomeFirstResponder {
+    viewFocused = YES;
+    cursorBlinkPhaseOn = YES;
+    if (session) {
+        [session setFocus:YES];
+    }
+    [self _updateBlinkTimer];
+    [self setNeedsDisplay:YES];
+    return YES;
+}
+
+- (BOOL)resignFirstResponder {
+    viewFocused = NO;
+    cursorBlinkPhaseOn = YES;
+    if (session) {
+        [session setFocus:NO];
+    }
+    [self _updateBlinkTimer];
+    [self setNeedsDisplay:YES];
+    return YES;
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SEL act = [item action];
+    if (act == @selector(copy:)) {
+        return hasSelection;
+    }
+    if (act == @selector(paste:)) {
+        return (session && [session isRunning]);
+    }
+    if (act == @selector(clearScrollback:)) {
+        return (session && [session scrollbackCount] > 0);
+    }
+    return YES;
+}
+
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    (void)event;
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Terminal"] autorelease];
+
+    NSMenuItem *copyItem = [[[NSMenuItem alloc] initWithTitle:@"Copy"
+                                                       action:@selector(copy:)
+                                                keyEquivalent:@""] autorelease];
+    [copyItem setTarget:self];
+    [menu addItem:copyItem];
+
+    NSMenuItem *pasteItem = [[[NSMenuItem alloc] initWithTitle:@"Paste"
+                                                        action:@selector(paste:)
+                                                 keyEquivalent:@""] autorelease];
+    [pasteItem setTarget:self];
+    [menu addItem:pasteItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem *clearItem = [[[NSMenuItem alloc] initWithTitle:@"Clear Scrollback"
+                                                        action:@selector(clearScrollback:)
+                                                 keyEquivalent:@""] autorelease];
+    [clearItem setTarget:self];
+    [menu addItem:clearItem];
+
+    return menu;
+}
+
+// --- Timers (Cursor Blink & Subtle Visual Bell) ---
+
+- (void)_stopBlinkTimer {
+    if (blinkTimerTarget) {
+        [(LTViewTimerTarget *)blinkTimerTarget invalidateTarget];
+        [blinkTimerTarget release];
+        blinkTimerTarget = nil;
+    }
+    if (blinkTimer) {
+        [blinkTimer invalidate];
+        [blinkTimer release];
+        blinkTimer = nil;
+    }
+    cursorBlinkPhaseOn = YES;
+}
+
+- (void)_updateBlinkTimer {
+    BOOL shouldBlink = (session && [session isRunning] && [session isCursorBlink] &&
+                        viewFocused && windowKey && scrollOffset == 0);
+    if (shouldBlink && !blinkTimer) {
+        LTViewTimerTarget *t = [[LTViewTimerTarget alloc] initWithView:self
+                                                                action:@selector(_blinkTick)];
+        blinkTimerTarget = t;
+        blinkTimer = [[NSTimer scheduledTimerWithTimeInterval:0.55
+                                                       target:t
+                                                     selector:@selector(fire:)
+                                                     userInfo:nil
+                                                      repeats:YES] retain];
+    } else if (!shouldBlink && blinkTimer) {
+        [self _stopBlinkTimer];
+    }
+}
+
+- (void)_blinkTick {
+    cursorBlinkPhaseOn = !cursorBlinkPhaseOn;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)_stopBellTimer {
+    if (bellTimerTarget) {
+        [(LTViewTimerTarget *)bellTimerTarget invalidateTarget];
+        [bellTimerTarget release];
+        bellTimerTarget = nil;
+    }
+    if (bellTimer) {
+        [bellTimer invalidate];
+        [bellTimer release];
+        bellTimer = nil;
+    }
+    visualBellActive = NO;
+}
+
+- (void)_bellClear {
+    [self _stopBellTimer];
+    [self setNeedsDisplay:YES];
+}
+
+// --- LTSessionDelegate ---
+
+- (void)terminalSessionDidUpdate:(LTSession *)s {
+    (void)s;
+    [self _clampScrollOffset];
+    [self _updateBlinkTimer];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)terminalSession:(LTSession *)s didScrollbackPushLines:(NSUInteger)count {
+    (void)s;
+    if (scrollOffset > 0) {
+        scrollOffset += count;
+        [self _clampScrollOffset];
+    }
+}
+
+- (void)terminalSessionDidClearScrollback:(LTSession *)s {
+    (void)s;
+    scrollOffset = 0;
+    hasSelection = NO;
+    hasFindMatch = NO;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)terminalSession:(LTSession *)s didChangeTitle:(NSString *)title {
+    (void)s;
+    (void)title;
+    [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalTitleDidChange
+                                                        object:self];
+}
+
+- (void)terminalSessionDidBell:(LTSession *)s {
+    (void)s;
+    [self _stopBellTimer];
+    visualBellActive = YES;
+    LTViewTimerTarget *t = [[LTViewTimerTarget alloc] initWithView:self
+                                                            action:@selector(_bellClear)];
+    bellTimerTarget = t;
+    bellTimer = [[NSTimer scheduledTimerWithTimeInterval:0.11
+                                                  target:t
+                                                selector:@selector(fire:)
+                                                userInfo:nil
+                                                 repeats:NO] retain];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)terminalSessionDidExit:(LTSession *)s status:(int)status {
+    (void)s;
+    (void)status;
+    [self _stopBlinkTimer];
+    [self setNeedsDisplay:YES];
+    [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalDidExit
+                                                        object:self];
+}
+
+- (void)terminalSession:(LTSession *)s didChangeAltScreen:(BOOL)alt {
+    (void)s;
+    if (alt) {
+        scrollOffset = 0;
+        hasSelection = NO;
+        hasFindMatch = NO;
+    }
+    [self setNeedsDisplay:YES];
+}
+
+// --- Coordinates, Scrollback & Selection Helpers ---
+
+- (NSUInteger)_topVisibleVirtualRow {
+    if (!session || [session isAltScreen]) return 0;
+    NSUInteger sb = [session scrollbackCount];
+    if (scrollOffset >= sb) return 0;
+    return sb - scrollOffset;
+}
+
+- (void)_clampScrollOffset {
+    if (!session || [session isAltScreen]) {
+        scrollOffset = 0;
+        return;
+    }
+    NSUInteger sb = [session scrollbackCount];
+    if (scrollOffset > sb) {
+        scrollOffset = sb;
+    }
+}
+
+- (void)_pointToGrid:(NSPoint)pt outRow:(int *)outVisRow outCol:(int *)outCol {
+    int maxRows = session ? [session rows] : 1;
+    int maxCols = session ? [session cols] : 1;
+    int r = (int)floor((pt.y - padY) / cellHeight);
+    int c = (int)floor((pt.x - padX) / cellWidth);
+    if (r < 0) r = 0;
+    if (r >= maxRows) r = maxRows - 1;
+    if (c < 0) c = 0;
+    if (c >= maxCols) c = maxCols - 1;
+    if (outVisRow) *outVisRow = r;
+    if (outCol) *outCol = c;
+}
+
+- (BOOL)_normalizedSelectionStartRow:(NSUInteger *)sRow
+                            startCol:(int *)sCol
+                              endRow:(NSUInteger *)eRow
+                              endCol:(int *)eCol {
+    if (!hasSelection) return NO;
+    NSUInteger r0 = selAnchorRow, r1 = selEndRow;
+    int c0 = selAnchorCol, c1 = selEndCol;
+    if (r0 > r1 || (r0 == r1 && c0 > c1)) {
+        NSUInteger tr = r0; r0 = r1; r1 = tr;
+        int tc = c0; c0 = c1; c1 = tc;
+    }
+    if (sRow) *sRow = r0;
+    if (sCol) *sCol = c0;
+    if (eRow) *eRow = r1;
+    if (eCol) *eCol = c1;
+    return YES;
+}
+
+- (BOOL)_isCellSelectedAtVirtualRow:(NSUInteger)vrow col:(int)col {
+    NSUInteger r0 = 0, r1 = 0;
+    int c0 = 0, c1 = 0;
+    if (![self _normalizedSelectionStartRow:&r0 startCol:&c0 endRow:&r1 endCol:&c1]) {
+        return NO;
+    }
+    if (vrow < r0 || vrow > r1) return NO;
+    if (r0 == r1) return (col >= c0 && col <= c1);
+    if (vrow == r0) return (col >= c0);
+    if (vrow == r1) return (col <= c1);
+    return YES;
+}
+
+- (BOOL)_isCellFindMatchAtVirtualRow:(NSUInteger)vrow col:(int)col {
+    return (hasFindMatch && vrow == findMatchRow &&
+            col >= findMatchStartCol && col <= findMatchEndCol);
+}
+
+- (NSRect)_scrollbarTrackRect {
+    NSRect b = [self bounds];
+    return NSMakeRect(b.size.width - scrollbarWidth - 2.0,
+                      padY,
+                      scrollbarWidth,
+                      b.size.height - (padY * 2.0));
+}
+
+- (NSRect)_scrollbarThumbRect {
+    if (!session || [session isAltScreen]) return NSZeroRect;
+    NSUInteger sb = [session scrollbackCount];
+    if (sb == 0) return NSZeroRect;
+
+    NSRect track = [self _scrollbarTrackRect];
+    if (track.size.height < 20.0) return NSZeroRect;
+
+    NSUInteger visRows = (NSUInteger)[session rows];
+    NSUInteger total = sb + visRows;
+    CGFloat thumbH = track.size.height * ((CGFloat)visRows / (CGFloat)total);
+    if (thumbH < 24.0) thumbH = 24.0;
+    if (thumbH > track.size.height) thumbH = track.size.height;
+
+    // scrollOffset == sb -> top (ratio 0.0); scrollOffset == 0 -> bottom (ratio 1.0)
+    CGFloat ratio = (CGFloat)(sb - scrollOffset) / (CGFloat)sb;
+    CGFloat y = track.origin.y + ratio * (track.size.height - thumbH);
+    CGFloat pillW = 5.0;
+    CGFloat x = track.origin.x + (track.size.width - pillW) * 0.5;
+    return NSMakeRect(x, y, pillW, thumbH);
+}
+
+- (void)_scrollFromScrollbarPoint:(NSPoint)pt {
+    if (!session || [session isAltScreen]) return;
+    NSUInteger sb = [session scrollbackCount];
+    if (sb == 0) return;
+
+    NSRect track = [self _scrollbarTrackRect];
+    if (track.size.height <= 1.0) return;
+
+    CGFloat ratio = (pt.y - track.origin.y) / track.size.height;
+    if (ratio < 0.0) ratio = 0.0;
+    if (ratio > 1.0) ratio = 1.0;
+
+    NSUInteger newOffset = (NSUInteger)llround((1.0 - ratio) * (double)sb);
+    if (newOffset > sb) newOffset = sb;
+    if (newOffset != scrollOffset) {
+        scrollOffset = newOffset;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+// --- Keyboard & Text Input ---
+
+- (void)insertText:(id)string {
+    if (!session || ![session isRunning]) return;
+    NSString *str = [string isKindOfClass:[NSAttributedString class]]
+        ? [(NSAttributedString *)string string]
+        : (NSString *)string;
+    if (!str || [str length] == 0) return;
+
+    if (scrollOffset > 0) {
+        scrollOffset = 0;
+        [self setNeedsDisplay:YES];
+    }
+
+    NSUInteger i = 0;
+    NSUInteger len = [str length];
+    while (i < len) {
+        unichar u1 = [str characterAtIndex:i++];
+        uint32_t cp = u1;
+        if (u1 >= 0xD800 && u1 <= 0xDBFF && i < len) {
+            unichar u2 = [str characterAtIndex:i];
+            if (u2 >= 0xDC00 && u2 <= 0xDFFF) {
+                i++;
+                cp = 0x10000 + (((uint32_t)(u1 - 0xD800) << 10) | (uint32_t)(u2 - 0xDC00));
+            }
+        }
+        [session sendUnichar:cp modifiers:VTERM_MOD_NONE];
+    }
+}
+
+- (void)keyDown:(NSEvent *)event {
+    if (!session) return;
+
+    NSEventModifierFlags mods = [event modifierFlags];
+    BOOL shift = (mods & NSShiftKeyMask) != 0;
+    BOOL ctrl  = (mods & NSControlKeyMask) != 0;
+    BOOL alt   = (mods & NSAlternateKeyMask) != 0;
+    BOOL cmd   = (mods & NSCommandKeyMask) != 0;
+    BOOL numpad = (mods & NSNumericPadKeyMask) != 0;
+
+    NSString *chars = [event characters];
+    NSString *unmod = [event charactersIgnoringModifiers];
+    unichar ch = (chars && [chars length] > 0) ? [chars characterAtIndex:0] : 0;
+    unichar uch = (unmod && [unmod length] > 0) ? [unmod characterAtIndex:0] : ch;
+
+    // Local clipboard shortcuts (Ctrl+Shift+C/V and Cmd+C/V)
+    if ((ctrl && shift && !alt) || (cmd && !ctrl && !alt)) {
+        if (uch == 'c' || uch == 'C') {
+            [self copy:self];
+            return;
+        }
+        if (uch == 'v' || uch == 'V') {
+            [self paste:self];
+            return;
+        }
+    }
+
+    // Local scrollback shortcuts (Shift+PageUp/PageDown/Home/End)
+    if (shift && !ctrl && !alt && ![session isAltScreen]) {
+        NSUInteger page = (NSUInteger)([session rows] > 2 ? [session rows] - 1 : 1);
+        if (uch == NSPageUpFunctionKey) {
+            scrollOffset += page;
+            [self _clampScrollOffset];
+            [self setNeedsDisplay:YES];
+            return;
+        }
+        if (uch == NSPageDownFunctionKey) {
+            scrollOffset = (scrollOffset > page) ? (scrollOffset - page) : 0;
+            [self setNeedsDisplay:YES];
+            return;
+        }
+        if (uch == NSHomeFunctionKey) {
+            scrollOffset = [session scrollbackCount];
+            [self setNeedsDisplay:YES];
+            return;
+        }
+        if (uch == NSEndFunctionKey) {
+            scrollOffset = 0;
+            [self setNeedsDisplay:YES];
+            return;
+        }
+    }
+
+    if (![session isRunning]) {
+        return;
+    }
+
+    // Snap back to live output when typing into active shell
+    if (scrollOffset > 0) {
+        scrollOffset = 0;
+        [self setNeedsDisplay:YES];
+    }
+
+    // Reset blink phase so cursor stays visible while actively typing
+    cursorBlinkPhaseOn = YES;
+
+    VTermModifier vmod = VTERM_MOD_NONE;
+    if (shift) vmod = (VTermModifier)(vmod | VTERM_MOD_SHIFT);
+    if (alt)   vmod = (VTermModifier)(vmod | VTERM_MOD_ALT);
+    if (ctrl)  vmod = (VTermModifier)(vmod | VTERM_MOD_CTRL);
+
+    // Special function keys
+    VTermKey specialKey = VTERM_KEY_NONE;
+    switch (uch) {
+        case NSUpArrowFunctionKey:     specialKey = VTERM_KEY_UP; break;
+        case NSDownArrowFunctionKey:   specialKey = VTERM_KEY_DOWN; break;
+        case NSLeftArrowFunctionKey:   specialKey = VTERM_KEY_LEFT; break;
+        case NSRightArrowFunctionKey:  specialKey = VTERM_KEY_RIGHT; break;
+        case NSInsertFunctionKey:      specialKey = VTERM_KEY_INS; break;
+        case NSDeleteFunctionKey:      specialKey = VTERM_KEY_DEL; break;
+        case NSHomeFunctionKey:        specialKey = VTERM_KEY_HOME; break;
+        case NSEndFunctionKey:         specialKey = VTERM_KEY_END; break;
+        case NSPageUpFunctionKey:      specialKey = VTERM_KEY_PAGEUP; break;
+        case NSPageDownFunctionKey:    specialKey = VTERM_KEY_PAGEDOWN; break;
+        case 0x0019: // Backtab (Shift+Tab)
+            specialKey = VTERM_KEY_TAB;
+            vmod = (VTermModifier)(vmod | VTERM_MOD_SHIFT);
+            break;
+        default:
+            if (uch >= NSF1FunctionKey && uch <= NSF12FunctionKey) {
+                specialKey = VTERM_KEY_FUNCTION((int)(uch - NSF1FunctionKey + 1));
+            }
+            break;
+    }
+
+    if (specialKey != VTERM_KEY_NONE) {
+        [session sendKey:specialKey modifiers:vmod];
+        return;
+    }
+
+    // Control key chords (Ctrl+A..Z, Ctrl+Space, Ctrl+[, Ctrl+\, Ctrl+], Ctrl+^, Ctrl+_)
+    if (ctrl) {
+        if (uch == 0x7F || uch == 0x08 || ch == 0x7F || ch == 0x08) {
+            [session sendKey:VTERM_KEY_BACKSPACE modifiers:vmod];
+            return;
+        }
+        if (uch == '\r' || uch == '\n') {
+            [session sendKey:VTERM_KEY_ENTER modifiers:vmod];
+            return;
+        }
+        if (uch == '\t') {
+            [session sendKey:VTERM_KEY_TAB modifiers:vmod];
+            return;
+        }
+        if (uch == 0x1B) {
+            [session sendKey:VTERM_KEY_ESCAPE modifiers:vmod];
+            return;
+        }
+        if ((uch >= 'a' && uch <= 'z') || (uch >= 'A' && uch <= 'Z')) {
+            VTermModifier cmod = (VTermModifier)(VTERM_MOD_CTRL | (alt ? VTERM_MOD_ALT : 0));
+            [session sendUnichar:(uint32_t)tolower((int)uch) modifiers:cmod];
+            return;
+        }
+        char ctrlByte = -1;
+        if (uch == ' ' || uch == '@' || uch == '2') ctrlByte = 0x00;
+        else if (uch == '[' || uch == '3')          ctrlByte = 0x1B;
+        else if (uch == '\\' || uch == '4')         ctrlByte = 0x1C;
+        else if (uch == ']' || uch == '5')          ctrlByte = 0x1D;
+        else if (uch == '^' || uch == '6')          ctrlByte = 0x1E;
+        else if (uch == '_' || uch == '7' || uch == '/') ctrlByte = 0x1F;
+        else if (ch > 0 && ch < 0x20)               ctrlByte = (char)ch;
+
+        if (ctrlByte >= 0) {
+            if (alt) {
+                char seq[2] = { 0x1B, ctrlByte };
+                [session writeBytes:seq length:2];
+            } else {
+                [session writeBytes:&ctrlByte length:1];
+            }
+            return;
+        }
+    }
+
+    // Standard non-Ctrl control characters (Enter, Tab, Backspace, Escape)
+    if (ch == '\r' || ch == '\n' || (ch == 0x03 && numpad)) {
+        [session sendKey:VTERM_KEY_ENTER modifiers:(VTermModifier)(vmod & ~VTERM_MOD_SHIFT)];
+        return;
+    }
+    if (ch == '\t') {
+        [session sendKey:VTERM_KEY_TAB modifiers:vmod];
+        return;
+    }
+    if (ch == 0x7F || ch == 0x08) {
+        [session sendKey:VTERM_KEY_BACKSPACE modifiers:vmod];
+        return;
+    }
+    if (ch == 0x1B) {
+        [session sendKey:VTERM_KEY_ESCAPE modifiers:vmod];
+        return;
+    }
+
+    // Printable & Unicode input (including Alt/Meta prefixes and surrogate pairs)
+    if (chars && [chars length] > 0) {
+        BOOL sendAltMod = (alt && unmod && [chars isEqualToString:unmod]);
+        VTermModifier textMod = sendAltMod ? VTERM_MOD_ALT : VTERM_MOD_NONE;
+        NSUInteger i = 0;
+        NSUInteger len = [chars length];
+        while (i < len) {
+            unichar u1 = [chars characterAtIndex:i++];
+            uint32_t cp = u1;
+            if (u1 >= 0xD800 && u1 <= 0xDBFF && i < len) {
+                unichar u2 = [chars characterAtIndex:i];
+                if (u2 >= 0xDC00 && u2 <= 0xDFFF) {
+                    i++;
+                    cp = 0x10000 + (((uint32_t)(u1 - 0xD800) << 10) | (uint32_t)(u2 - 0xDC00));
+                }
+            }
+            [session sendUnichar:cp modifiers:textMod];
+        }
+    }
+}
+
+// --- Mouse Handling (Selection, Scrolling, Mouse Reporting) ---
+
+- (VTermModifier)_vtermModsFromEvent:(NSEvent *)event {
+    NSEventModifierFlags mods = [event modifierFlags];
+    VTermModifier vmod = VTERM_MOD_NONE;
+    if (mods & NSShiftKeyMask)     vmod = (VTermModifier)(vmod | VTERM_MOD_SHIFT);
+    if (mods & NSAlternateKeyMask) vmod = (VTermModifier)(vmod | VTERM_MOD_ALT);
+    if (mods & NSControlKeyMask)   vmod = (VTermModifier)(vmod | VTERM_MOD_CTRL);
+    return vmod;
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    if ([self window]) {
+        [[self window] makeFirstResponder:self];
+    }
+    if (!session) return;
+
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+
+    // Check scrollbar hit first
+    if (![session isAltScreen] && [session scrollbackCount] > 0) {
+        NSRect track = [self _scrollbarTrackRect];
+        if (NSPointInRect(pt, NSInsetRect(track, -3.0, 0.0))) {
+            draggingScrollbar = YES;
+            [self _scrollFromScrollbarPoint:pt];
+            return;
+        }
+    }
+
+    int visRow = 0, col = 0;
+    [self _pointToGrid:pt outRow:&visRow outCol:&col];
+    BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
+
+    if ([session mouseMode] != VTERM_PROP_MOUSE_NONE && !shift && [session isRunning]) {
+        mouseDownForwarded = YES;
+        lastMouseRow = visRow;
+        lastMouseCol = col;
+        VTermModifier vmod = [self _vtermModsFromEvent:event];
+        [session sendMouseMoveRow:visRow col:col modifiers:vmod];
+        [session sendMouseButton:1 pressed:YES modifiers:vmod];
+        return;
+    }
+
+    mouseDownForwarded = NO;
+    NSUInteger vrow = [self _topVisibleVirtualRow] + (NSUInteger)visRow;
+    NSUInteger total = [session totalVirtualRows];
+    if (total == 0) return;
+    if (vrow >= total) vrow = total - 1;
+
+    NSInteger clicks = [event clickCount];
+    if (clicks >= 3) {
+        // Triple-click: select full line
+        selecting = NO;
+        hasSelection = YES;
+        selAnchorRow = vrow;
+        selAnchorCol = 0;
+        selEndRow = vrow;
+        selEndCol = [session cols] - 1;
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+        if (clicks == 2) {
+        // Double-click: select word around clicked cell
+        int maxCols = [session cols];
+        if (col > 0) {
+            VTermScreenCell check;
+            [session getCellAtVirtualRow:vrow col:col outCell:&check];
+            if (check.width == 0 || check.chars[0] == 0xFFFFFFFF) {
+                col--;
+            }
+        }
+        VTermScreenCell cell;
+        [session getCellAtVirtualRow:vrow col:col outCell:&cell];
+        BOOL targetWord = lt_is_word_codepoint(cell.chars[0]);
+        int cStart = col;
+        int cEnd = col;
+        while (cStart > 0) {
+            VTermScreenCell prev;
+            [session getCellAtVirtualRow:vrow col:(cStart - 1) outCell:&prev];
+            if ((prev.width == 0 || prev.chars[0] == 0xFFFFFFFF) && cStart > 1) {
+                [session getCellAtVirtualRow:vrow col:(cStart - 2) outCell:&prev];
+            }
+            if (lt_is_word_codepoint(prev.chars[0]) != targetWord) break;
+            cStart--;
+        }
+        while (cEnd + 1 < maxCols) {
+            VTermScreenCell next;
+            [session getCellAtVirtualRow:vrow col:(cEnd + 1) outCell:&next];
+            if (next.width == 0 || next.chars[0] == 0xFFFFFFFF) {
+                cEnd++;
+                continue;
+            }
+            if (lt_is_word_codepoint(next.chars[0]) != targetWord) break;
+            cEnd++;
+        }
+        selecting = NO;
+        hasSelection = YES;
+        selAnchorRow = vrow;
+        selAnchorCol = cStart;
+        selEndRow = vrow;
+        selEndCol = cEnd;
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    // Single click: begin drag selection
+    selecting = YES;
+    hasSelection = NO;
+    selAnchorRow = vrow;
+    selAnchorCol = col;
+    selEndRow = vrow;
+    selEndCol = col;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if (!session) return;
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+
+    if (draggingScrollbar) {
+        [self _scrollFromScrollbarPoint:pt];
+        return;
+    }
+
+    int visRow = 0, col = 0;
+    [self _pointToGrid:pt outRow:&visRow outCol:&col];
+
+    if (mouseDownForwarded) {
+        if (visRow != lastMouseRow || col != lastMouseCol) {
+            lastMouseRow = visRow;
+            lastMouseCol = col;
+            [session sendMouseMoveRow:visRow col:col modifiers:[self _vtermModsFromEvent:event]];
+        }
+        return;
+    }
+
+    if (!selecting) return;
+
+    // Gentle auto-scroll when dragging past top or bottom edge
+    if (![session isAltScreen]) {
+        if (pt.y < padY && scrollOffset < [session scrollbackCount]) {
+            scrollOffset++;
+        } else if (pt.y > [self bounds].size.height - padY && scrollOffset > 0) {
+            scrollOffset--;
+        }
+    }
+
+    NSUInteger vrow = [self _topVisibleVirtualRow] + (NSUInteger)visRow;
+    NSUInteger total = [session totalVirtualRows];
+    if (total > 0 && vrow >= total) vrow = total - 1;
+
+    selEndRow = vrow;
+    selEndCol = col;
+    hasSelection = YES;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    if (draggingScrollbar) {
+        draggingScrollbar = NO;
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    if (mouseDownForwarded) {
+        mouseDownForwarded = NO;
+        if (session && [session isRunning]) {
+            NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+            int visRow = 0, col = 0;
+            [self _pointToGrid:pt outRow:&visRow outCol:&col];
+            VTermModifier vmod = [self _vtermModsFromEvent:event];
+            [session sendMouseMoveRow:visRow col:col modifiers:vmod];
+            [session sendMouseButton:1 pressed:NO modifiers:vmod];
+        }
+        return;
+    }
+
+    selecting = NO;
+}
+
+- (void)otherMouseDown:(NSEvent *)event {
+    if (!session || ![session isRunning]) return;
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    int visRow = 0, col = 0;
+    [self _pointToGrid:pt outRow:&visRow outCol:&col];
+    BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
+
+    if ([session mouseMode] != VTERM_PROP_MOUSE_NONE && !shift) {
+        VTermModifier vmod = [self _vtermModsFromEvent:event];
+        [session sendMouseMoveRow:visRow col:col modifiers:vmod];
+        [session sendMouseButton:2 pressed:YES modifiers:vmod];
+        return;
+    }
+    // Middle-click paste convenience
+    [self paste:self];
+}
+
+- (void)otherMouseUp:(NSEvent *)event {
+    if (!session || ![session isRunning]) return;
+    if ([session mouseMode] != VTERM_PROP_MOUSE_NONE) {
+        NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+        int visRow = 0, col = 0;
+        [self _pointToGrid:pt outRow:&visRow outCol:&col];
+        VTermModifier vmod = [self _vtermModsFromEvent:event];
+        [session sendMouseMoveRow:visRow col:col modifiers:vmod];
+        [session sendMouseButton:2 pressed:NO modifiers:vmod];
+    }
+}
+
+- (void)scrollWheel:(NSEvent *)event {
+    if (!session) return;
+    CGFloat dy = [event deltaY];
+    if (fabs(dy) < 0.001) return;
+
+    BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
+    if ([session mouseMode] != VTERM_PROP_MOUSE_NONE && !shift && [session isRunning]) {
+        NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+        int visRow = 0, col = 0;
+        [self _pointToGrid:pt outRow:&visRow outCol:&col];
+        VTermModifier vmod = [self _vtermModsFromEvent:event];
+        [session sendMouseMoveRow:visRow col:col modifiers:vmod];
+        int btn = (dy > 0.0) ? 4 : 5;
+        [session sendMouseButton:btn pressed:YES modifiers:vmod];
+        [session sendMouseButton:btn pressed:NO modifiers:vmod];
+        return;
+    }
+
+    int lines = (int)llround(fabs(dy) * 3.0);
+    if (lines < 1) lines = 3;
+
+    if ([session isAltScreen]) {
+        // Forward wheel as Up/Down arrows in alternate-screen pagers (less, man)
+        if ([session isRunning]) {
+            VTermKey key = (dy > 0.0) ? VTERM_KEY_UP : VTERM_KEY_DOWN;
+            int i;
+            for (i = 0; i < lines && i < 5; i++) {
+                [session sendKey:key modifiers:VTERM_MOD_NONE];
+            }
+        }
+        return;
+    }
+
+    if (dy > 0.0) {
+        scrollOffset += (NSUInteger)lines;
+    } else {
+        scrollOffset = (scrollOffset > (NSUInteger)lines) ? (scrollOffset - (NSUInteger)lines) : 0;
+    }
+    [self _clampScrollOffset];
+    [self setNeedsDisplay:YES];
+}
+
+// --- Rendering ---
+
+- (NSFont *)_fontForAttrs:(VTermScreenCellAttrs)attrs {
+    if (attrs.bold && attrs.italic) return boldItalicFont;
+    if (attrs.bold) return boldFont;
+    if (attrs.italic) return italicFont;
+    return regularFont;
+}
+
+- (void)_drawTextString:(NSString *)str
+                 atRect:(NSRect)rect
+                   font:(NSFont *)font
+                  color:(NSColor *)fgColor {
+    if (!str || [str length] == 0) return;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        font, NSFontAttributeName,
+        fgColor, NSForegroundColorAttributeName,
+        nil];
+    // Position vertically centered in the cell with slight top breathing room
+    NSPoint pt = NSMakePoint(rect.origin.x, rect.origin.y + 1.0);
+    [str drawAtPoint:pt withAttributes:attrs];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    NSRect bounds = [self bounds];
+
+    uint8_t defFgR = 0xE6, defFgG = 0xE9, defFgB = 0xEF;
+    uint8_t defBgR = 0x14, defBgG = 0x18, defBgB = 0x20;
+    if (session) {
+        [session defaultForegroundRed:&defFgR green:&defFgG blue:&defFgB];
+        [session defaultBackgroundRed:&defBgR green:&defBgG blue:&defBgB];
+    }
+
+    BOOL globalReverse = (session && [session isScreenReversed]);
+    NSColor *canvasColor = globalReverse
+        ? lt_color_rgb(defFgR, defFgG, defFgB)
+        : lt_color_rgb(defBgR, defBgG, defBgB);
+    [canvasColor setFill];
+    NSRectFill(dirtyRect);
+
+    if (!session) return;
+
+    int visRows = [session rows];
+    int visCols = [session cols];
+    NSUInteger topVRow = [self _topVisibleVirtualRow];
+    NSUInteger totalVRows = [session totalVirtualRows];
+
+    BOOL drawCursor = (![session hasExited] &&
+                       [session isCursorVisible] &&
+                       scrollOffset == 0 &&
+                       cursorBlinkPhaseOn);
+    VTermPos cpos = [session cursorPos];
+    BOOL activeFocus = (viewFocused && windowKey);
+    int cshape = [session cursorShape];
+
+    NSColor *selectionColor = lt_color_rgba(0x62, 0x9E, 0xFF, 0.34);
+    NSColor *matchBgColor = lt_color_rgb(0xE5, 0xA5, 0x0A);
+    NSColor *matchFgColor = lt_color_rgb(0x14, 0x16, 0x1A);
+    NSColor *cursorColor = lt_color_rgb(0x78, 0xAE, 0xFF);
+    NSColor *cursorTextColor = lt_color_rgb(0x14, 0x16, 0x1A);
+
+    int firstRow = (int)floor((dirtyRect.origin.y - padY) / cellHeight);
+    int lastRow = (int)ceil((NSMaxY(dirtyRect) - padY) / cellHeight);
+    if (firstRow < 0) firstRow = 0;
+    if (lastRow >= visRows) lastRow = visRows - 1;
+
+    VTermScreenCell *rowCells = (VTermScreenCell *)calloc((size_t)(visCols + 1),
+                                                          sizeof(VTermScreenCell));
+    if (!rowCells) return;
+
+    int r;
+    for (r = firstRow; r <= lastRow; r++) {
+        NSUInteger vrow = topVRow + (NSUInteger)r;
+        if (vrow >= totalVRows) break;
+
+        CGFloat y = padY + (CGFloat)r * cellHeight;
+        int c;
+        for (c = 0; c < visCols; c++) {
+            [session getCellAtVirtualRow:vrow col:c outCell:&rowCells[c]];
+        }
+
+        // Pass 1: Coalesced cell backgrounds, selection, and find match highlights
+        c = 0;
+        while (c < visCols) {
+            VTermScreenCell *cell = &rowCells[c];
+            int w = (cell->width > 0) ? cell->width : 1;
+
+            BOOL isRev = (cell->attrs.reverse != 0) ^ globalReverse;
+            uint8_t bgR, bgG, bgB;
+            if (isRev) {
+                [session resolveColor:cell->fg isForeground:YES outRed:&bgR green:&bgG blue:&bgB];
+            } else {
+                [session resolveColor:cell->bg isForeground:NO outRed:&bgR green:&bgG blue:&bgB];
+            }
+
+            BOOL isMatch = [self _isCellFindMatchAtVirtualRow:vrow col:c];
+            BOOL isSel = [self _isCellSelectedAtVirtualRow:vrow col:c];
+            BOOL isDefaultBg = (!isRev && !isMatch &&
+                                bgR == defBgR && bgG == defBgG && bgB == defBgB);
+
+            if (isMatch) {
+                int runEnd = c + w;
+                while (runEnd < visCols && [self _isCellFindMatchAtVirtualRow:vrow col:runEnd]) {
+                    int nw = (rowCells[runEnd].width > 0) ? rowCells[runEnd].width : 1;
+                    runEnd += nw;
+                }
+                [matchBgColor setFill];
+                NSRectFill(NSMakeRect(padX + (CGFloat)c * cellWidth,
+                                      y,
+                                      (CGFloat)(runEnd - c) * cellWidth,
+                                      cellHeight));
+                c = runEnd;
+                continue;
+            }
+
+            if (!isDefaultBg) {
+                int runEnd = c + w;
+                while (runEnd < visCols) {
+                    if ([self _isCellFindMatchAtVirtualRow:vrow col:runEnd]) break;
+                    VTermScreenCell *nc = &rowCells[runEnd];
+                    BOOL nRev = (nc->attrs.reverse != 0) ^ globalReverse;
+                    uint8_t nbR, nbG, nbB;
+                    if (nRev) {
+                        [session resolveColor:nc->fg isForeground:YES outRed:&nbR green:&nbG blue:&nbB];
+                    } else {
+                        [session resolveColor:nc->bg isForeground:NO outRed:&nbR green:&nbG blue:&nbB];
+                    }
+                    if (nbR != bgR || nbG != bgG || nbB != bgB) break;
+                    int nw = (nc->width > 0) ? nc->width : 1;
+                    runEnd += nw;
+                }
+                [lt_color_rgb(bgR, bgG, bgB) setFill];
+                NSRectFill(NSMakeRect(padX + (CGFloat)c * cellWidth,
+                                      y,
+                                      (CGFloat)(runEnd - c) * cellWidth,
+                                      cellHeight));
+                // Overlay selection on top of colored cells if needed
+                int sc;
+                for (sc = c; sc < runEnd; sc++) {
+                    if ([self _isCellSelectedAtVirtualRow:vrow col:sc]) {
+                        [selectionColor setFill];
+                        NSRectFillUsingOperation(
+                            NSMakeRect(padX + (CGFloat)sc * cellWidth, y, cellWidth, cellHeight),
+                            NSCompositeSourceOver);
+                    }
+                }
+                c = runEnd;
+                continue;
+            }
+
+            if (isSel) {
+                int runEnd = c + w;
+                while (runEnd < visCols &&
+                       [self _isCellSelectedAtVirtualRow:vrow col:runEnd] &&
+                       ![self _isCellFindMatchAtVirtualRow:vrow col:runEnd]) {
+                    VTermScreenCell *nc = &rowCells[runEnd];
+                    BOOL nRev = (nc->attrs.reverse != 0) ^ globalReverse;
+                    uint8_t nbR, nbG, nbB;
+                    if (nRev) {
+                        [session resolveColor:nc->fg isForeground:YES outRed:&nbR green:&nbG blue:&nbB];
+                    } else {
+                        [session resolveColor:nc->bg isForeground:NO outRed:&nbR green:&nbG blue:&nbB];
+                    }
+                    if (nRev || nbR != defBgR || nbG != defBgG || nbB != defBgB) break;
+                    int nw = (nc->width > 0) ? nc->width : 1;
+                    runEnd += nw;
+                }
+                [selectionColor setFill];
+                NSRectFillUsingOperation(
+                    NSMakeRect(padX + (CGFloat)c * cellWidth,
+                               y,
+                               (CGFloat)(runEnd - c) * cellWidth,
+                               cellHeight),
+                    NSCompositeSourceOver);
+                c = runEnd;
+                continue;
+            }
+
+            c += w;
+        }
+
+        // Draw filled block cursor background before glyph so glyph renders crisply on top
+        BOOL cursorOnThisRow = (drawCursor && r == cpos.row && cpos.col >= 0 && cpos.col < visCols);
+        if (cursorOnThisRow && activeFocus && cshape == VTERM_PROP_CURSORSHAPE_BLOCK) {
+            int cw = (rowCells[cpos.col].width > 0) ? rowCells[cpos.col].width : 1;
+            [cursorColor setFill];
+            NSRectFill(NSMakeRect(padX + (CGFloat)cpos.col * cellWidth,
+                                  y,
+                                  (CGFloat)cw * cellWidth,
+                                  cellHeight));
+        }
+
+        // Pass 2: Glyphs (coalesce plain ASCII runs; anchor wide/Unicode/combining per cell)
+        c = 0;
+        while (c < visCols) {
+            VTermScreenCell *cell = &rowCells[c];
+            if (cell->width == 0 || cell->chars[0] == 0xFFFFFFFF) {
+                c++;
+                continue;
+            }
+            int cw = (cell->width > 0) ? cell->width : 1;
+
+            BOOL isMatch = [self _isCellFindMatchAtVirtualRow:vrow col:c];
+            BOOL isBlockCursorCell = (cursorOnThisRow && activeFocus &&
+                                      cshape == VTERM_PROP_CURSORSHAPE_BLOCK &&
+                                      c == cpos.col);
+            BOOL isRev = (cell->attrs.reverse != 0) ^ globalReverse;
+
+            uint8_t fgR, fgG, fgB;
+            if (isRev) {
+                [session resolveColor:cell->bg isForeground:NO outRed:&fgR green:&fgG blue:&fgB];
+            } else {
+                [session resolveColor:cell->fg isForeground:YES outRed:&fgR green:&fgG blue:&fgB];
+            }
+
+            NSColor *fgColor;
+            if (isBlockCursorCell) {
+                fgColor = cursorTextColor;
+            } else if (isMatch) {
+                fgColor = matchFgColor;
+            } else {
+                fgColor = lt_color_rgb(fgR, fgG, fgB);
+            }
+
+            // Draw decorations (underline / strikethrough) even on spaces
+            if (cell->attrs.underline != VTERM_UNDERLINE_OFF) {
+                [fgColor setFill];
+                CGFloat ux = padX + (CGFloat)c * cellWidth;
+                CGFloat uw = (CGFloat)cw * cellWidth;
+                CGFloat uy = y + cellHeight - 2.0;
+                NSRectFill(NSMakeRect(ux, uy, uw, 1.0));
+                if (cell->attrs.underline == VTERM_UNDERLINE_DOUBLE) {
+                    NSRectFill(NSMakeRect(ux, uy - 2.0, uw, 1.0));
+                }
+            }
+            if (cell->attrs.strike) {
+                [fgColor setFill];
+                NSRectFill(NSMakeRect(padX + (CGFloat)c * cellWidth,
+                                      y + floor(cellHeight * 0.52),
+                                      (CGFloat)cw * cellWidth,
+                                      1.0));
+            }
+
+            if (cell->attrs.conceal || cell->chars[0] == 0 ||
+                (cell->chars[0] == ' ' && cell->chars[1] == 0)) {
+                c += cw;
+                continue;
+            }
+
+            NSFont *font = [self _fontForAttrs:cell->attrs];
+            BOOL isSimpleAscii = (cw == 1 &&
+                                  cell->chars[0] >= 0x21 && cell->chars[0] <= 0x7E &&
+                                  cell->chars[1] == 0 &&
+                                  !isBlockCursorCell);
+
+            if (isSimpleAscii) {
+                // Coalesce consecutive simple ASCII cells with identical style & color
+                char runBuf[512];
+                int runLen = 0;
+                int runStart = c;
+                while (c < visCols && runLen < (int)(sizeof(runBuf) - 1)) {
+                    VTermScreenCell *nc = &rowCells[c];
+                    if (nc->width != 1 || nc->attrs.conceal) break;
+                    if (nc->chars[0] < 0x20 || nc->chars[0] > 0x7E || nc->chars[1] != 0) break;
+                    if (cursorOnThisRow && activeFocus &&
+                        cshape == VTERM_PROP_CURSORSHAPE_BLOCK && c == cpos.col) break;
+                    if (nc->attrs.bold != cell->attrs.bold ||
+                        nc->attrs.italic != cell->attrs.italic ||
+                        nc->attrs.underline != VTERM_UNDERLINE_OFF ||
+                        nc->attrs.strike != 0) {
+                        if (c != runStart) break;
+                    }
+                    BOOL nMatch = [self _isCellFindMatchAtVirtualRow:vrow col:c];
+                    if (nMatch != isMatch) break;
+                    BOOL nRev = (nc->attrs.reverse != 0) ^ globalReverse;
+                    uint8_t nFgR, nFgG, nFgB;
+                    if (nRev) {
+                        [session resolveColor:nc->bg isForeground:NO outRed:&nFgR green:&nFgG blue:&nFgB];
+                    } else {
+                        [session resolveColor:nc->fg isForeground:YES outRed:&nFgR green:&nFgG blue:&nFgB];
+                    }
+                    if (!isMatch && (nFgR != fgR || nFgG != fgG || nFgB != fgB)) break;
+
+                    runBuf[runLen++] = (char)nc->chars[0];
+                    c++;
+                    // Stop right after a decorated start cell so next cells re-check decorations
+                    if (c == runStart + 1 &&
+                        (cell->attrs.underline != VTERM_UNDERLINE_OFF || cell->attrs.strike)) {
+                        break;
+                    }
+                }
+                runBuf[runLen] = '\0';
+                NSString *runStr = [[NSString alloc] initWithBytes:runBuf
+                                                            length:(NSUInteger)runLen
+                                                          encoding:NSASCIIStringEncoding];
+                if (runStr) {
+                    [self _drawTextString:runStr
+                                   atRect:NSMakeRect(padX + (CGFloat)runStart * cellWidth,
+                                                     y,
+                                                     (CGFloat)runLen * cellWidth,
+                                                     cellHeight)
+                                     font:font
+                                    color:fgColor];
+                    [runStr release];
+                }
+                continue;
+            }
+
+            // Per-cell anchored rendering for Unicode, wide chars, combining marks, or cursor cell
+            NSMutableString *glyph = [[NSMutableString alloc] initWithCapacity:6];
+            int k;
+            for (k = 0; k < VTERM_MAX_CHARS_PER_CELL && cell->chars[k] != 0; k++) {
+                lt_append_cp(glyph, cell->chars[k]);
+            }
+            [self _drawTextString:glyph
+                           atRect:NSMakeRect(padX + (CGFloat)c * cellWidth,
+                                             y,
+                                             (CGFloat)cw * cellWidth,
+                                             cellHeight)
+                             font:font
+                            color:fgColor];
+            [glyph release];
+            c += cw;
+        }
+
+        // Draw non-filled cursors (bar, underline, or unfocused hollow block) on top
+        if (cursorOnThisRow) {
+            int cw = (rowCells[cpos.col].width > 0) ? rowCells[cpos.col].width : 1;
+            NSRect crect = NSMakeRect(padX + (CGFloat)cpos.col * cellWidth,
+                                      y,
+                                      (CGFloat)cw * cellWidth,
+                                      cellHeight);
+            if (!activeFocus) {
+                [cursorColor setStroke];
+                NSBezierPath *outline = [NSBezierPath bezierPathWithRect:NSInsetRect(crect, 0.75, 0.75)];
+                [outline setLineWidth:1.5];
+                [outline stroke];
+            } else if (cshape == VTERM_PROP_CURSORSHAPE_BAR_LEFT) {
+                [cursorColor setFill];
+                NSRectFill(NSMakeRect(crect.origin.x, crect.origin.y, 2.0, crect.size.height));
+            } else if (cshape == VTERM_PROP_CURSORSHAPE_UNDERLINE) {
+                [cursorColor setFill];
+                NSRectFill(NSMakeRect(crect.origin.x,
+                                      NSMaxY(crect) - 2.0,
+                                      crect.size.width,
+                                      2.0));
+            }
+        }
+    }
+
+    free(rowCells);
+
+    // Sleek Ptyxis-style overlay scrollbar pill when scrollback exists
+    NSRect thumb = [self _scrollbarThumbRect];
+    if (!NSIsEmptyRect(thumb)) {
+        CGFloat alpha = draggingScrollbar ? 0.50 : 0.26;
+        [lt_color_rgba(0xD8, 0xE2, 0xF4, alpha) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:thumb xRadius:2.5 yRadius:2.5] fill];
+    }
+
+    // Subtle visual bell feedback
+    if (visualBellActive) {
+        [lt_color_rgba(0x78, 0xAE, 0xFF, 0.10) setFill];
+        NSRectFillUsingOperation(bounds, NSCompositeSourceOver);
+    }
+}
+
+@end

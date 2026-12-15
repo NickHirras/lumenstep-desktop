@@ -150,6 +150,7 @@ def key(*args):
 
 
 # Select Appearance via Settings search, leaving actual app windows behind it.
+minimize()  # Reveal Store so its surfaces change alongside Settings.
 click(67, 18)
 click(95, 115)
 verify('shell.py')
@@ -192,7 +193,7 @@ for index, title in enumerate(catalog, 8):
             key('-d', '170', '128*24')
             key('-k', 'Return')
         elif title == 'Terminal':
-            key('-d', '62', 'printf "Hello, LumenStep"')
+            key('-d', '34', 'ls --color=always /opt')
             key('-k', 'Return')
         elif title == 'Chess':
             click(643, 710)

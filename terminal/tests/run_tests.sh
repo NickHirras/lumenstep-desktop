@@ -1,0 +1,35 @@
+#!/bin/bash
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Build and run LumenStep Terminal engine & view tests inside a temporary
+# build directory (intended for execution inside rootless Podman using
+# localhost/lumen-desktop + libvterm-dev).
+set -euo pipefail
+
+repo_dir="$(cd "$(dirname "$0")/../.." && pwd)"
+build_dir="${LT_TEST_BUILD_DIR:-/tmp/lt-terminal-tests-$$}"
+trap 'rm -rf "$build_dir"' EXIT
+mkdir -p "$build_dir"
+
+objc_flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Wextra -Wno-expansion-to-defined -Werror"
+base_libs="$(gnustep-config --base-libs) -lvterm -lutil"
+gui_libs="$(gnustep-config --gui-libs) -lvterm -lutil"
+
+echo "=== [1/2] Building and running LTSession headless engine tests ==="
+gcc $objc_flags \
+    "$repo_dir/terminal/LTSession.m" \
+    "$repo_dir/terminal/tests/test_session.m" \
+    $base_libs \
+    -o "$build_dir/test_session"
+
+"$build_dir/test_session"
+
+echo "=== [2/2] Building and running LTTerminalView AppKit tests under Xvfb ==="
+gcc $objc_flags \
+    "$repo_dir/terminal/LTSession.m" \
+    "$repo_dir/terminal/LTTerminalView.m" \
+    "$repo_dir/terminal/tests/test_view.m" \
+    $gui_libs \
+    -o "$build_dir/test_view"
+
+xvfb-run -a "$build_dir/test_view"
+echo "=== All LumenStep Terminal engine tests PASSED ==="

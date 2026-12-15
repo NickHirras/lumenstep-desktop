@@ -1,0 +1,20 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+
+theme="${LUMEN_TERMINAL_THEME:-/work/build/Lumen.theme}"
+if [[ -n "${LUMEN_TERMINAL_APP:-}" ]]; then
+    app="$LUMEN_TERMINAL_APP"
+elif [[ -x /opt/LumenTerminal.app/LumenTerminal ]]; then
+    app="/opt/LumenTerminal.app/LumenTerminal"
+else
+    app="/work/build/terminal/LumenTerminal.app/LumenTerminal"
+fi
+
+cd "$HOME"
+exec "$app" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

@@ -8,6 +8,8 @@ The [ProjectCenter interface](projectcenter/README.md#license) is GPL-2.0-or-lat
 
 The [Gorm integration](gorm/README.md#license) builds Gorm 1.5.0 from verified source with a patch. The combined program uses GPL-3.0-or-later. Its InterfaceBuilder library retains LGPL-2.1-or-later terms. The package includes the upstream copyright notice.
 
+The [Terminal](terminal/README.md) session engine and terminal view use LGPL-2.1-or-later. The application UI uses GPL-2.0-or-later and links Debian’s libvterm.
+
 ## What we build
 
 The repository contains a shell, theme, AppKit bundles, build scripts, patches and sample data. The scripts fetch separate upstream projects. We use packaged GNUstep libraries and applications, compile a modified TextEdit, and build a patched GNUstep Wayland backend and pasteboard server for the native session.

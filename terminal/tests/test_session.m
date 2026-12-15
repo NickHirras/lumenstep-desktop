@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// Headless unit & integration tests for LTSession (PTY, libvterm, scrollback,
+// resize, ANSI colors, Unicode, control keys, search, and child cleanup).
+#import <Foundation/Foundation.h>
+#import "../LTSession.h"
+
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int gPassed = 0;
+static int gFailed = 0;
+
+#define LT_ASSERT(cond, msg, ...) do { \
+    if (cond) { \
+        gPassed++; \
+    } else { \
+        gFailed++; \
+        fprintf(stderr, "FAIL [%s:%d]: " msg "\n", __FILE__, __LINE__, ##__VA_ARGS__); \
+    } \
+} while (0)
+
+@interface TestDelegate : NSObject <LTSessionDelegate> {
+@public
+    int updateCount;
+    int titleChangeCount;
+    int exitCount;
+    int bellCount;
+    int clearScrollbackCount;
+    NSUInteger pushedLinesTotal;
+    NSString *lastTitle;
+    int lastExitStatus;
+}
+@end
+
+@implementation TestDelegate
+- (void)dealloc {
+    [lastTitle release];
+    [super dealloc];
+}
+- (void)terminalSessionDidUpdate:(LTSession *)session {
+    (void)session;
+    updateCount++;
+}
+- (void)terminalSession:(LTSession *)session didScrollbackPushLines:(NSUInteger)count {
+    (void)session;
+    pushedLinesTotal += count;
+}
+- (void)terminalSessionDidClearScrollback:(LTSession *)session {
+    (void)session;
+    clearScrollbackCount++;
+}
+- (void)terminalSession:(LTSession *)session didChangeTitle:(NSString *)title {
+    (void)session;
+    titleChangeCount++;
+    [lastTitle release];
+    lastTitle = [title copy];
+}
+- (void)terminalSessionDidBell:(LTSession *)session {
+    (void)session;
+    bellCount++;
+}
+- (void)terminalSessionDidExit:(LTSession *)session status:(int)status {
+    (void)session;
+    exitCount++;
+    lastExitStatus = status;
+}
+@end
+
+static NSString *dumpAllText(LTSession *s) {
+    NSUInteger total = [s totalVirtualRows];
+    if (total == 0) return @"";
+    return [s textFromVirtualRow:0 col:0 toVirtualRow:(total - 1) col:([s cols] - 1)];
+}
+
+static BOOL waitForText(LTSession *s, NSString *needle, int timeoutMs) {
+    int elapsed = 0;
+    while (elapsed < timeoutMs) {
+        NSAutoreleasePool *p = [[NSAutoreleasePool alloc] init];
+        [s pollIO];
+        NSString *txt = dumpAllText(s);
+        BOOL ok = ([txt rangeOfString:needle].location != NSNotFound);
+        [p release];
+        if (ok) return YES;
+        usleep(10000);
+        elapsed += 10;
+    }
+    return NO;
+}
+
+static BOOL waitForExit(LTSession *s, int timeoutMs) {
+    int elapsed = 0;
+    while (elapsed < timeoutMs) {
+        NSAutoreleasePool *p = [[NSAutoreleasePool alloc] init];
+        [s pollIO];
+        BOOL done = [s hasExited];
+        [p release];
+        if (done) return YES;
+        usleep(10000);
+        elapsed += 10;
+    }
+    return NO;
+}
+
+static void testColorsAndAttributes(void) {
+    printf("[Test] ANSI 16/256/TrueColor & attributes...\n");
+    LTSession *s = [[LTSession alloc] initWithRows:10 cols:60 maxScrollback:200];
+
+    const char *seq =
+        "\x1b[31mR"                           // col 0: ANSI red (palette 1: #ED5B68)
+        "\x1b[1;3;4;7;38;5;46mG"              // col 1: bold+italic+underline+reverse + 256-color 46 (#00FF00)
+        "\x1b[0;38;2;12;134;245;48;2;40;50;60mT" // col 2: TrueColor fg + TrueColor bg
+        "\x1b[0mD";                           // col 3: Default fg/bg
+    [s feedOutputBytes:seq length:strlen(seq)];
+
+    VTermScreenCell cell;
+    uint8_t r, g, b;
+
+    [s getCellAtVirtualRow:0 col:0 outCell:&cell];
+    LT_ASSERT(cell.chars[0] == 'R', "Expected 'R' at col 0");
+    [s resolveColor:cell.fg isForeground:YES outRed:&r green:&g blue:&b];
+    LT_ASSERT(r == 0xED && g == 0x5B && b == 0x68,
+              "Expected modern dark ANSI red #ED5B68, got #%02X%02X%02X", r, g, b);
+
+    [s getCellAtVirtualRow:0 col:1 outCell:&cell];
+    LT_ASSERT(cell.chars[0] == 'G', "Expected 'G' at col 1");
+    LT_ASSERT(cell.attrs.bold == 1 && cell.attrs.italic == 1 &&
+              cell.attrs.underline == VTERM_UNDERLINE_SINGLE && cell.attrs.reverse == 1,
+              "Expected bold/italic/underline/reverse attrs on col 1");
+    [s resolveColor:cell.fg isForeground:YES outRed:&r green:&g blue:&b];
+    LT_ASSERT(r == 0x00 && g == 0xFF && b == 0x00,
+              "Expected 256-color 46 -> #00FF00, got #%02X%02X%02X", r, g, b);
+
+    [s getCellAtVirtualRow:0 col:2 outCell:&cell];
+    LT_ASSERT(cell.chars[0] == 'T', "Expected 'T' at col 2");
+    [s resolveColor:cell.fg isForeground:YES outRed:&r green:&g blue:&b];
+    LT_ASSERT(r == 12 && g == 134 && b == 245,
+              "Expected TrueColor fg (12,134,245), got (%u,%u,%u)", r, g, b);
+    [s resolveColor:cell.bg isForeground:NO outRed:&r green:&g blue:&b];
+    LT_ASSERT(r == 40 && g == 50 && b == 60,
+              "Expected TrueColor bg (40,50,60), got (%u,%u,%u)", r, g, b);
+
+    [s getCellAtVirtualRow:0 col:3 outCell:&cell];
+    [s resolveColor:cell.fg isForeground:YES outRed:&r green:&g blue:&b];
+    LT_ASSERT(r == 0xE6 && g == 0xE9 && b == 0xEF, "Expected default fg #E6E9EF");
+    [s resolveColor:cell.bg isForeground:NO outRed:&r green:&g blue:&b];
+    LT_ASSERT(r == 0x14 && g == 0x18 && b == 0x20, "Expected default bg #141820");
+
+    [s release];
+}
+
+static void testUnicodeAndWideChars(void) {
+    printf("[Test] Unicode, wide CJK, box-drawing, and supplementary emoji...\n");
+    LTSession *s = [[LTSession alloc] initWithRows:6 cols:40 maxScrollback:100];
+
+    const char *utf8 = "caf\xC3\xA9 \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E \xE2\x94\x8C\xE2\x94\x80\xE2\x94\x90 \xF0\x9F\x9A\x80";
+    [s feedOutputBytes:utf8 length:strlen(utf8)];
+
+    VTermScreenCell cjk;
+    [s getCellAtVirtualRow:0 col:5 outCell:&cjk];
+    LT_ASSERT(cjk.chars[0] == 0x65E5 && cjk.width == 2,
+              "Expected wide CJK U+65E5 width=2, got U+%X width=%d", cjk.chars[0], cjk.width);
+
+    VTermScreenCell cont;
+    [s getCellAtVirtualRow:0 col:6 outCell:&cont];
+    LT_ASSERT(cont.width == 0 || cont.chars[0] == 0xFFFFFFFF,
+              "Expected continuation cell at col 6, got chars[0]=0x%X width=%d",
+              cont.chars[0], cont.width);
+
+    NSString *extracted = [s textInVirtualRow:0 startCol:0 endCol:39 trimTrailing:YES];
+    NSString *expected = [NSString stringWithUTF8String:utf8];
+    LT_ASSERT([extracted isEqualToString:expected],
+              "Expected extracted UTF-8 '%s', got '%s'",
+              [expected UTF8String], [extracted UTF8String]);
+
+    // Verify column-mapped find after wide characters
+    NSUInteger mRow = 0;
+    int mStart = -1, mEnd = -1;
+    BOOL found = [s findText:@"\xE2\x94\x8C\xE2\x94\x80\xE2\x94\x90"
+                   backwards:NO
+              fromVirtualRow:0
+                         col:0
+                    matchRow:&mRow
+                    startCol:&mStart
+                      endCol:&mEnd];
+    // "cafe " (5 cols) + 3 wide CJK chars (6 cols) + " " (1 col) = starts at col 12, ends col 14
+    LT_ASSERT(found && mRow == 0 && mStart == 12 && mEnd == 14,
+              "Expected box-drawing match at row 0 cols 12..14, got found=%d row=%lu %d..%d",
+              found, (unsigned long)mRow, mStart, mEnd);
+
+    [s release];
+}
+
+static void testTitleScrollbackAndSearch(void) {
+    printf("[Test] OSC title, scrollback ring buffer, clearScrollback, and find...\n");
+    TestDelegate *del = [[TestDelegate alloc] init];
+    LTSession *s = [[LTSession alloc] initWithRows:10 cols:40 maxScrollback:50];
+    [s setDelegate:del];
+
+    const char *osc = "\x1b]0;LumenStep Shell — Home\x07";
+    [s feedOutputBytes:osc length:strlen(osc)];
+    LT_ASSERT([[s terminalTitle] isEqualToString:@"LumenStep Shell — Home"],
+              "Expected OSC title update, got '%s'", [[s terminalTitle] UTF8String]);
+    LT_ASSERT(del->titleChangeCount == 1, "Expected 1 title change callback");
+
+    // Emit 80 lines into 10-row screen with maxScrollback=50 -> ring wraps cleanly
+    int i;
+    for (i = 1; i <= 80; i++) {
+        char buf[64];
+        int n = snprintf(buf, sizeof(buf), "HIST_LINE_%03d %s\r\n",
+                         i, (i == 35 || i == 75) ? "NEEDLE_TOKEN" : "payload");
+        [s feedOutputBytes:buf length:(size_t)n];
+    }
+
+    LT_ASSERT([s scrollbackCount] == 50,
+              "Expected scrollback capped at 50, got %lu", (unsigned long)[s scrollbackCount]);
+
+    // Search backwards from bottom -> should hit line 75 first, then line 35
+    NSUInteger total = [s totalVirtualRows];
+    NSUInteger r1 = 0, r2 = 0;
+    int sc1 = 0, ec1 = 0, sc2 = 0, ec2 = 0;
+    BOOL f1 = [s findText:@"needle_token" backwards:YES fromVirtualRow:(total - 1) col:39
+                 matchRow:&r1 startCol:&sc1 endCol:&ec1];
+    LT_ASSERT(f1, "Expected backward search to find first match");
+    NSString *line1 = [s textInVirtualRow:r1 startCol:0 endCol:39 trimTrailing:YES];
+    LT_ASSERT([line1 rangeOfString:@"HIST_LINE_075"].location != NSNotFound,
+              "Expected match 1 on HIST_LINE_075, got '%s'", [line1 UTF8String]);
+
+    BOOL f2 = [s findText:@"needle_token" backwards:YES fromVirtualRow:(r1 - 1) col:39
+                 matchRow:&r2 startCol:&sc2 endCol:&ec2];
+    LT_ASSERT(f2 && r2 < [s scrollbackCount],
+              "Expected second match inside scrollback buffer (r2=%lu sb=%lu)",
+              (unsigned long)r2, (unsigned long)[s scrollbackCount]);
+    NSString *line2 = [s textInVirtualRow:r2 startCol:0 endCol:39 trimTrailing:YES];
+    LT_ASSERT([line2 rangeOfString:@"HIST_LINE_035"].location != NSNotFound,
+              "Expected match 2 on HIST_LINE_035, got '%s'", [line2 UTF8String]);
+
+    [s clearScrollback];
+    LT_ASSERT([s scrollbackCount] == 0, "Expected scrollbackCount == 0 after clearScrollback");
+    LT_ASSERT(del->clearScrollbackCount == 1, "Expected clearScrollback delegate callback");
+
+    [s setDelegate:nil];
+    [s release];
+    [del release];
+}
+
+static void testInteractiveShellResizeCtrlAndExit(void) {
+    printf("[Test] Real interactive shell, resize (TIOCSWINSZ), Ctrl+C, paste, and exit...\n");
+    TestDelegate *del = [[TestDelegate alloc] init];
+    LTSession *s = [[LTSession alloc] initWithRows:24 cols:80 maxScrollback:500];
+    [s setDelegate:del];
+
+    BOOL ok = [s startDefaultShell];
+    LT_ASSERT(ok && [s isRunning] && [s childPid] > 0, "Expected default shell to start");
+
+    // 1. Run echo command
+    [s writeString:@"echo SHELL_LIVE_OK_99\r"];
+    LT_ASSERT(waitForText(s, @"SHELL_LIVE_OK_99", 4000),
+              "Expected shell to echo SHELL_LIVE_OK_99");
+
+    // 2. Resize and verify PTY winsize via `stty size`
+    [s resizeToRows:32 cols:104 pixelWidth:832 pixelHeight:544];
+    [s writeString:@"stty size\r"];
+    LT_ASSERT(waitForText(s, @"32 104", 4000),
+              "Expected PTY stty size to report '32 104'");
+
+    // 3. Test Ctrl+C interrupts a long-running sleep promptly
+    [s writeString:@"sleep 30; echo SHOULD_NOT_FINISH\r"];
+    usleep(150000);
+    [s pollIO];
+    [s sendUnichar:'c' modifiers:VTERM_MOD_CTRL];
+    usleep(150000);
+    [s writeString:@"echo AFTER_CTRL_C_OK\r"];
+    LT_ASSERT(waitForText(s, @"AFTER_CTRL_C_OK", 4000),
+              "Expected Ctrl+C to interrupt sleep and return prompt");
+
+    // 4. Test pasteText (including bracketed paste compatibility)
+    [s pasteText:@"echo PASTED_ALPHA_77\n"];
+    LT_ASSERT(waitForText(s, @"PASTED_ALPHA_77", 4000),
+              "Expected pasted command to execute");
+
+    // 5. Exit cleanly and verify exit delegate + zero zombie
+    pid_t pid = [s childPid];
+    [s writeString:@"exit 0\r"];
+    LT_ASSERT(waitForExit(s, 4000), "Expected shell to exit cleanly");
+    LT_ASSERT([s hasExited] && ![s isRunning], "Expected hasExited=YES isRunning=NO");
+    LT_ASSERT(del->exitCount == 1, "Expected 1 exit notification, got %d", del->exitCount);
+    LT_ASSERT(kill(pid, 0) == -1 && errno == ESRCH,
+              "Expected exited shell pid %d to be fully reaped (no zombie)", (int)pid);
+
+    [s setDelegate:nil];
+    [s release];
+    [del release];
+}
+
+static void testStubbornChildCleanup(void) {
+    printf("[Test] Stubborn child process cleanup (SIGHUP-ignoring process)...\n");
+    LTSession *s = [[LTSession alloc] initWithRows:24 cols:80 maxScrollback:100];
+
+    NSArray *args = [NSArray arrayWithObjects:@"-c", @"trap '' HUP; echo STUBBORN_READY; sleep 60", nil];
+    BOOL ok = [s startWithShell:@"/bin/sh" arguments:args workingDirectory:@"/tmp"];
+    LT_ASSERT(ok && [s isRunning], "Expected stubborn child shell to start");
+    LT_ASSERT(waitForText(s, @"STUBBORN_READY", 3000), "Expected stubborn child to become ready");
+
+    pid_t pid = [s childPid];
+    LT_ASSERT(pid > 0 && kill(pid, 0) == 0, "Expected child pid %d alive before stop", (int)pid);
+
+    [s stop];
+    LT_ASSERT(![s isRunning] && [s hasExited], "Expected stopped session to report hasExited=YES");
+    LT_ASSERT(kill(pid, 0) == -1 && errno == ESRCH,
+              "Expected stubborn child pid %d to be terminated & reaped (no zombie)", (int)pid);
+
+    [s release];
+}
+
+int main(void) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+
+    testColorsAndAttributes();
+    testUnicodeAndWideChars();
+    testTitleScrollbackAndSearch();
+    testInteractiveShellResizeCtrlAndExit();
+    testStubbornChildCleanup();
+
+    printf("LTSession tests complete: %d passed, %d failed\n", gPassed, gFailed);
+    [pool release];
+    return (gFailed == 0) ? 0 : 1;
+}

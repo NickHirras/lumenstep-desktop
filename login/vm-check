@@ -214,9 +214,18 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     test -f "$profile/.config/lumenstep-dawn"
     test -f "$profile/Mailboxes/Inbox"
     test ! -s "$profile/Mailboxes/Inbox"
+    # Start Terminal inside the actual private login namespace on the second login.
+    echo '{"startup":"Terminal"}' >"$profile/.config/lumenstep-desktop.json"
     touch /run/lumen-relogin
     systemctl restart greetd
     wait_login
+    sleep 2
+    guest wlrctl toplevel list state:active | grep '^LumenTerminal:'
+    guest wtype -d 50 'tty > terminal-tty' -k Return
+    sleep 1
+    grep -E '^/dev/pts/[0-9]+$' "$profile/terminal-tty"
+    echo LUMEN_TERMINAL_PASS
+    click 800 945
     sleep 2
     guest wlrctl toplevel list | grep '^TextEdit: Welcome.rtf'
     grep -Fx 'dark E11D48 1' "$runtime/lumen-appearance"

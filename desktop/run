@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-native}
 case $mode in
-    native|native-personal|native-video-test|native-test|native-apps-test|native-gorm-test|native-drag-test|mixed|mixed-test|session-package|session-test) ;;
+    native|native-personal|native-video-test|native-test|native-apps-test|native-gorm-test|native-terminal-test|native-drag-test|mixed|mixed-test|session-package|session-test) ;;
     *) echo "Unknown desktop mode: $mode" >&2; exit 2 ;;
 esac
 out=build/desktop
@@ -44,6 +44,7 @@ if [[ $mode == native-personal ]]; then
     opts+=(-e LUMEN_PERSONAL=1 -v "$LUMEN_PROFILE:/home/lumen")
 fi
 if [[ -n ${LUMEN_OPEN:-} ]]; then opts+=(-e LUMEN_OPEN); fi
+if [[ $mode == native-terminal-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1 -e LUMEN_TERMINAL_TEST=1); fi
 if [[ $mode == native-gorm-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1 -e LUMEN_GORM_TEST=1); fi
 if [[ $mode == native-apps-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1); fi
 if [[ $mode == native-drag-test ]]; then opts+=(-e LUMEN_DRAG_TEST=1); fi
