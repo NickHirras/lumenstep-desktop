@@ -1,0 +1,12 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run on the Pages staging tree after checking both signed SHA256SUMS files.
+set -euo pipefail
+cd "${1:-docs}"
+version=$(dpkg-deb -f apt/trixie/lumenstep-desktop_*_all.deb Version)
+[[ $version =~ ^([0-9]+\.[0-9]+\.[0-9]+)-[0-9]+$ ]] || exit 1
+display=${BASH_REMATCH[1]}
+sid=$(dpkg-deb -f apt/sid/lumenstep-desktop_*_all.deb Version)
+[[ ${sid%+sid*} = "$version" && $sid =~ \+sid[0-9]+$ ]] || exit 1
+grep -qF 'Try LumenStep<!--release-version-->' index.html
+sed -i "s|<!--release-version-->| v$display|;s|/releases/latest\"|/releases/tag/v$version\"|" index.html

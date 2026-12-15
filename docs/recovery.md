@@ -54,7 +54,7 @@ tag="v$(cat login/version)"
 git tag -a "$tag" -m "LumenStep $tag" && git push origin "refs/tags/$tag"
 ```
 
-The publish job verifies bundles, signs each APT repository and attaches the combined archive to the release. It needs only GitHub's workflow token and the `LUMEN_APT_SIGNING_SUBKEY` secret in the tag-restricted `apt-signing` environment. Never move published tags or reuse versions. The Website workflow runs from main and deploys docs plus verified repositories from the latest release. If needed, rerun it manually. Keep Pages in GitHub Actions mode.
+The publish job verifies bundles, signs each APT repository and attaches the combined archive to the release. It needs only GitHub's workflow token and the `LUMEN_APT_SIGNING_SUBKEY` secret in the tag-restricted `apt-signing` environment. Never move published tags or reuse versions. The Website workflow runs from main and deploys docs plus verified repositories from the latest release. After signature checks, `.github/stamp-homepage` reads both desktop metapackages, adds the upstream version to the Try button and links to the matching release tag. Keep the release-version marker when editing the button. If needed, rerun it manually. Keep Pages in GitHub Actions mode.
 
 ## Recover the archive identity
 
