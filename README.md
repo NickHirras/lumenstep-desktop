@@ -61,13 +61,13 @@ The [package guide](login/README.md) covers minimal installs, profile migration,
 
 ## System Settings and panel
 
-Open **LumenStep → System Settings** or use the dock. The [GNUstep settings app](desktop/LumenSettings.m) uses Objective-C and LumenKit. The shell handles system services and the panel’s quick controls.
+Open **LumenStep → System Settings** or use the dock. The [GNUstep settings app](desktop/LumenSettings.m) uses Objective-C and LumenKit. The shell handles system services and the panel’s quick controls. In smaller windows, scroll the sidebar and settings page independently. Search stays at the top.
 
 * **Network** shows the active connection, IPv4 address, gateway and NetworkManager’s internet connectivity status. Click the network symbol to open this page. Use **Scan for Wi-Fi** to choose a wireless network or **Manage connections** to edit profiles.
 * **Sound** lets you select the default input and output devices, adjust each level and mute the microphone or speakers independently. Existing apps can keep their own device selection. Click the speaker for quick volume and mute controls, or scroll over it in five-point steps.
 * **Lock Screen** lets you choose an idle delay from 1 to 30 minutes or **Never**. Never leaves the desktop unlocked while idle. It still locks before sleep. Press **Super+L** or choose **LumenStep → Lock Screen**. Type your Linux account password and press Enter to return.
 * **Search** with Ctrl+F in Settings. Try “monitor”, “microphone” or “wallpaper”.
-* **Desktop & Dock** changes the wallpaper and icon size. Personal profiles can choose which application opens at login, or start with an empty desktop.
+* **Desktop & Dock** changes the wallpaper, icon size and dock visibility. The native desktop reserves space for the dock by default. Choose **Dodge windows** to free that space when windows overlap the dock. Move the pointer to the bottom edge beneath the dock to reveal it, even over fullscreen windows. Personal profiles can choose which application opens at login, or start with an empty desktop.
 * **Default Apps** sets file associations for programs that use GIO. The choices depend on which applications are registered in the session.
 * **Displays** lets you arrange monitors, change resolution, refresh rate, scaling and rotation, and disable individual outputs. Confirm within 15 seconds to keep a change. Personal logins restore confirmed settings for matching monitors. Mirroring is not supported.
 * **Tray** icons come from StatusNotifierItem and AppIndicator applications on the session bus. Legacy XEmbed icons require a separate bridge.

@@ -16,16 +16,17 @@ def load(personal, programs):
                 size = data.get('size')
                 app = data.get('startup')
                 return (size if size in SIZES.values() else 52,
-                        app if isinstance(app, str) and app in (*programs, 'None') else 'Automatic')
+                        app if isinstance(app, str) and app in (*programs, 'None') else 'Automatic',
+                        data.get('dodge') is True)
         except (ValueError, OSError):
             pass
-    return 52, 'Automatic'
+    return 52, 'Automatic', False
 
 
 class Preferences:
     def __init__(self, desktop, personal, programs):
         self.desktop, self.personal = desktop, personal
-        self.size, self.startup = load(personal, programs)
+        self.size, self.startup, self.dodge = load(personal, programs)
         self.startups = ['Automatic', 'None', *programs]
         self.choices = {}
 
@@ -60,10 +61,13 @@ class Preferences:
         if key == 'size':
             self.size = list(SIZES.values())[value]
             self.desktop.resize_dock(self.size)
+        elif key == 'dodge' and value in (0, 1) and self.desktop.can_dodge:
+            self.dodge = bool(value)
+            self.desktop.configure_dock()
         elif key == 'startup' and self.personal:
             self.startup = self.startups[value]
         else:
             raise ValueError()
         if self.personal:
             PROFILE.parent.mkdir(parents=True, exist_ok=True)
-            PROFILE.write_text(json.dumps(dict(size=self.size, startup=self.startup)) + '\n')
+            PROFILE.write_text(json.dumps(dict(size=self.size, startup=self.startup, dodge=self.dodge)) + '\n')

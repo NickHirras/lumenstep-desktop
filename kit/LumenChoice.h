@@ -33,7 +33,8 @@
     [self setFrame:[root bounds]];
     [root addSubview:self];
     NSRect r=[self convertRect:[sender bounds] fromView:sender];
-    count=MIN(11,[sender numberOfItems]);
+    NSInteger capacity=MAX(1,(NSInteger)((NSHeight([self bounds])-24)/31));
+    count=MIN(MIN(11,capacity),[sender numberOfItems]);
     highlight=MAX(0,[sender indexOfSelectedItem]);
     first=MAX(0,MIN(highlight-count/2,[sender numberOfItems]-count));
     CGFloat height=count*31+8;

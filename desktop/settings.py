@@ -402,6 +402,7 @@ class Settings:
                     lid=power.format_lid(state['lid']), battery=power.format_battery(state['battery']),
                     idle=DELAYS.index(delay) if delay in DELAYS else 2,
                     idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=int(self.desktop.dawn),
+                    dodge=int(prefs.dodge) if self.desktop.can_dodge else None,
                     size=list(SIZES.values()).index(prefs.size), startups=prefs.startups,
                     startup=prefs.startups.index(prefs.startup), screens=self.displays.snapshot(),
                     networks=[f'{name}   {level}%   {sec or "Open"}' for (name, sec), (_, level, _) in self.networks],

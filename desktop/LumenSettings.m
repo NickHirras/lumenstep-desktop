@@ -12,6 +12,9 @@ static int number(NSDictionary *d, NSString *key) { return [field(d,key) intValu
 static NSString *text(NSDictionary *d, NSString *key) { return field(d,key) ?: @""; }
 static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",value]; }
 
+@interface SettingsPane : NSView
+@end
+
 @interface SettingsView : NSView <NSTextFieldDelegate> {
     NSDictionary *state;
     NSArray *titles, *keywords, *hints, *colors;
@@ -19,10 +22,27 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
     NSMutableData *pending;
     NSTextField *search, *custom, *light, *dark, *password;
     NSPopUpButton *networks, *saved;
-    int page, y, tab;
+    NSScrollView *sidebar, *content;
+    int page, y, tab, lastPage, lastTab, messageY;
+    CGFloat pageHeight;
 }
+- (NSString *)message;
+- (void)drawPane:(NSView *)pane;
+- (void)clickPane:(NSView *)pane point:(NSPoint)p;
+- (void)applyUpdates;
 - (void)search;
 - (void)render;
+@end
+
+@implementation SettingsPane
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    [(SettingsView *)[[self enclosingScrollView] superview] drawPane:self];
+}
+- (void)mouseDown:(NSEvent *)event {
+    [(SettingsView *)[[self enclosingScrollView] superview] clickPane:self
+        point:[self convertPoint:[event locationInWindow] fromView:nil]];
+}
 @end
 
 @interface SettingsWindow : NSWindow
@@ -43,18 +63,49 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
 @implementation SettingsView
 - (BOOL)isFlipped { return YES; }
 - (id)add:(NSView *)view x:(int)x y:(int)top w:(int)width h:(int)height {
-    [view setFrame:NSMakeRect(x,top,width,height)];
-    [self addSubview:view];
+    [view setFrame:NSMakeRect(x-218,top,width,height)];
+    [[content documentView] addSubview:view];
     return [view autorelease];
+}
+- (NSScrollView *)pane {
+    NSScrollView *scroll=[[[NSScrollView alloc] initWithFrame:[self bounds]] autorelease];
+    [scroll setBorderType:NSNoBorder];
+    [scroll setHasVerticalScroller:YES];
+    [scroll setAutohidesScrollers:YES];
+    [scroll setVerticalLineScroll:32];
+    [scroll setDocumentView:[[[SettingsPane alloc] initWithFrame:NSZeroRect] autorelease]];
+    [self addSubview:scroll];
+    return scroll;
+}
+- (void)layoutPanes {
+    if (!sidebar || !content) return;
+    CGFloat h=NSHeight([self bounds]);
+    [sidebar setFrame:NSMakeRect(0,65,218,MAX(1,h-65))];
+    [content setFrame:NSMakeRect(218,0,MAX(1,NSWidth([self bounds])-218),h)];
+    for (NSScrollView *scroll in [NSArray arrayWithObjects:sidebar,content,nil]) {
+        CGFloat height=scroll==sidebar ? 43*[visible count]+6 : pageHeight;
+        NSView *doc=[scroll documentView];
+        [doc setFrameSize:NSMakeSize([scroll contentSize].width, MAX(height,NSHeight([scroll bounds])))];
+        [scroll tile];
+        [doc setFrameSize:NSMakeSize([scroll contentSize].width, NSHeight([doc frame]))];
+        [doc setNeedsDisplay:YES];
+    }
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [super resizeSubviewsWithOldSize:old];
+    [self layoutPanes];
 }
 - (id)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
     titles=[words(@"Network|Sound|Lock Screen|Displays|Appearance|Typography|Power|Desktop & Dock|Default Apps|Online Accounts|Input Devices") retain];
-    keywords=[words(@"wireless wifi wi-fi internet address saved|audio volume mute speaker input output microphone mic headphones|security password idle|monitor resolution scale rotation arrangement refresh|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper startup icons login|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose") retain];
+    keywords=[words(@"wireless wifi wi-fi internet address saved|audio volume mute speaker input output microphone mic headphones|security password idle|monitor resolution scale rotation arrangement refresh|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper startup icons login hide dodge visible fullscreen|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose") retain];
     hints=[words(@"Connections and internet access|Choose default devices and adjust playback and microphone levels|Protect your session when you step away|Select a monitor and apply changes to preview them|Choose your colors and schedule light and dark modes|Fonts and sizes for the desktop and Terminal|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect Google services and mount Drive in Files|Set keyboard and pointer preferences for supported devices") retain];
     colors=[words(@"1766D8|4F46E5|0D9488|16A34A|D97706|E11D48|7C3AED|475569") retain];
     visible=[NSMutableArray new]; actions=[NSMutableArray new]; rows=[NSMutableArray new];
-    search=[self add:[NSTextField new] x:16 y:22 w:186 h:30];
+    sidebar=[self pane]; content=[self pane];
+    search=[[[NSTextField alloc] initWithFrame:NSMakeRect(16,22,186,30)] autorelease];
+    [self addSubview:search];
+    [self layoutPanes];
     [[search cell] setPlaceholderString:@"Search settings"];
     [search setDelegate:self];
     pending=[NSMutableData new];
@@ -88,12 +139,22 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
             else if ([@"keyboard" hasPrefix:q]) tab=0;
         }
         [self filter];
+        [[sidebar documentView] scrollPoint:NSZeroPoint];
     }
 }
 - (void)received:(NSNotification *)note {
     NSData *data=[[note userInfo] objectForKey:NSFileHandleNotificationDataItem];
     if (![data length]) { [NSApp terminate:nil]; return; }
     [pending appendData:data];
+    [self applyUpdates];
+}
+- (void)applyUpdates {
+    // Don't replace the choice's target or action while its menu is open.
+    // Backpressure stays on the private socket until selection or dismissal.
+    if ([[[self window] firstResponder] isKindOfClass:[LMChoiceMenu class]]) {
+        [self performSelector:@selector(applyUpdates) withObject:nil afterDelay:0.1];
+        return;
+    }
     while ([pending length]) {
         const char *p=[pending bytes], *end=memchr(p,'\n',[pending length]);
         if (!end) break;
@@ -108,7 +169,7 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
         [self filter];
         if (select) [[self window] makeKeyAndOrderFront:nil];
     }
-    [[note object] readInBackgroundAndNotify];
+    [[NSFileHandle fileHandleWithStandardInput] readInBackgroundAndNotify];
 }
 - (void)send:(NSString *)key value:(id)value {
     NSMutableData *data=[NSMutableData dataWithData:[NSJSONSerialization dataWithJSONObject:
@@ -297,11 +358,19 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
 }
 - (void)render {
     if (!state) return;
-    NSArray *old=[[self subviews] copy];
-    for (NSView *v in old) if (v!=search) [v removeFromSuperview];
+    // A choice menu lives above both scroll views. Drop its responder and
+    // any focused editor before replacing the controls and action table.
+    NSResponder *focus=[[self window] firstResponder];
+    if ([focus isKindOfClass:[LMChoiceMenu class]] ||
+        ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isDescendantOf:[content documentView]]))
+        [[self window] makeFirstResponder:nil];
+    for (NSView *overlay in [[[self subviews] copy] autorelease])
+        if ([overlay isKindOfClass:[LMChoiceMenu class]]) [overlay removeFromSuperview];
+    NSArray *old=[[[content documentView] subviews] copy];
+    for (NSView *v in old) [v removeFromSuperview];
     [old release]; [rows removeAllObjects]; [actions removeAllObjects];
     y=91; [self setNeedsDisplay:YES];
-    if (![visible count]) return;
+    if (![visible count]) { pageHeight=70; [self layoutPanes]; return; }
     if (getenv("LUMEN_SESSION_TEST")) {
         NSString *path=[NSString stringWithFormat:@"%s/settings-page",getenv("LUMEN_OUT") ?: "/out"];
         [[titles objectAtIndex:page] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
@@ -346,6 +415,8 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
         case 7:
             [self choice:@"Wallpaper" key:@"wallpaper" items:words(@"Dusk|Dawn") index:number(state,@"wallpaper")];
             [self choice:@"Dock icons" key:@"size" items:words(@"Small|Medium|Large") index:number(state,@"size")];
+            if (field(state,@"dodge"))
+                [self choice:@"Dock visibility" key:@"dodge" items:words(@"Always visible|Dodge windows") index:number(state,@"dodge")];
             if (personal) [self choice:@"Open at login" key:@"startup" items:field(state,@"startups") index:number(state,@"startup")];
             break;
         case 8:
@@ -359,19 +430,40 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
         case 9:
             [self button:@"Open Online Accounts…" key:@"accounts" x:250 w:242]; break;
     }
+    CGFloat bottom=y;
+    for (NSView *v in [[content documentView] subviews]) bottom=MAX(bottom,NSMaxY([v frame]));
+    messageY=bottom+12;
+    pageHeight=messageY+([self message].length ? 34 : 0);
+    [self layoutPanes];
+    if (page!=lastPage || tab!=lastTab) {
+        [[content documentView] scrollPoint:NSZeroPoint];
+        NSUInteger i=[visible indexOfObject:[NSNumber numberWithInt:page]];
+        if (i!=NSNotFound) [[sidebar documentView] scrollRectToVisible:NSMakeRect(0,43*i,1,43)];
+    }
+    lastPage=page; lastTab=tab;
 }
 - (void)drawRect:(NSRect)dirty {
     [LMColorWindowBg() set]; NSRectFill([self bounds]);
-    [LMColorSidebarBg() set]; NSRectFill(NSMakeRect(0,0,218,550));
+    [LMColorSidebarBg() set]; NSRectFill(NSMakeRect(0,0,218,NSHeight([self bounds])));
+}
+- (void)drawPane:(NSView *)pane {
+    BOOL nav=pane==[sidebar documentView];
+    [(nav ? LMColorSidebarBg() : LMColorWindowBg()) set]; NSRectFill([pane bounds]);
     if (!state) return;
-    int i=0;
-    for (NSNumber *index in visible) {
-        int n=[index intValue], top=68+43*i++;
-        BOOL selected=n==page;
-        if (selected) LMFill(NSMakeRect(11,top,196,37),0xdceafd,8);
-        LMFill(NSMakeRect(25,top+14,9,9),selected ? 0x1766d8 : 0x92a5bd,4);
-        LMLabel([titles objectAtIndex:n],45,top+9,157,14,selected,selected ? 0x175da4 : 0x27364d);
+    if (nav) {
+        int i=0;
+        for (NSNumber *index in visible) {
+            int n=[index intValue], top=3+43*i++;
+            BOOL selected=n==page;
+            if (selected) LMFill(NSMakeRect(11,top,NSWidth([pane bounds])-22,37),0xdceafd,8);
+            LMFill(NSMakeRect(25,top+14,9,9),selected ? 0x1766d8 : 0x92a5bd,4);
+            LMLabel([titles objectAtIndex:n],45,top+9,157,14,selected,selected ? 0x175da4 : 0x27364d);
+        }
+        return;
     }
+    NSAffineTransform *offset=[NSAffineTransform transform];
+    [offset translateXBy:-218 yBy:0]; [offset concat];
+    int i;
     if (![visible count]) { LMLabel(@"No matching settings",252,30,500,21,YES,0x253248); return; }
     LMLabel([titles objectAtIndex:page],251,19,520,24,YES,0x1b2941);
     LMLabel([hints objectAtIndex:page],252,54,540,13,NO,0x566682);
@@ -440,17 +532,24 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
             }
         }
     }
+    LMLabel([self message],252,messageY,540,13,NO,0x596a86);
+}
+- (NSString *)message {
     NSString *message=text(state,@"note");
+    if (![message length] && page==7 && number(state,@"dodge")) message=@"Move the pointer to the bottom edge to reveal the dock.";
     if (![message length] && page==3) message=text(field(state,@"screens"),@"message");
     if (![message length] && !number(state,@"personal")) message=@"Preview changes last for this session.";
-    LMLabel(message,252,507,540,13,NO,0x596a86);
+    return message;
 }
-- (void)mouseDown:(NSEvent *)event {
-    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
-    if (p.x<218 && p.y>=68) {
-        int i=(p.y-68)/43;
+- (void)clickPane:(NSView *)pane point:(NSPoint)p {
+    if (pane==[sidebar documentView]) {
+        if (p.y<3) return;
+        int i=(p.y-3)/43;
         if (i<[visible count]) { page=[[visible objectAtIndex:i] intValue]; [self render]; }
-    } else if ([visible count] && page==4) {
+        return;
+    }
+    p.x+=218;
+    if ([visible count] && page==4) {
         if (NSPointInRect(p,NSMakeRect(250,91,542,96))) [self send:@"mode" value:[NSNumber numberWithInt:(p.x-250)/184]];
         if (NSPointInRect(p,NSMakeRect(414,260,368,42))) [self send:@"accent" value:[colors objectAtIndex:(int)(p.x-414)/46]];
     } else if (page==3 && [field(field(state,@"screens"),@"positions") count]>1 &&
@@ -466,8 +565,9 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     NSRect r=NSMakeRect(0,0,825,550);
     NSWindow *window=[[SettingsWindow alloc] initWithContentRect:r
-        styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask
+        styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
+    [window setContentMinSize:NSMakeSize(825,300)];
     [window setTitle:@"System Settings"];
     [window setContentView:[[[SettingsView alloc] initWithFrame:r] autorelease]];
     [window center]; [window makeKeyAndOrderFront:nil];

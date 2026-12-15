@@ -30,7 +30,9 @@ while True:
 
 for line in sys.stdin:
     now = int(time.monotonic()*1000) & 0xffffffff
-    if line.strip() in ('down', 'up'):
+    if line.strip() in ('scroll-down', 'scroll-up'):
+        send(5, 3, now, 0, (256 * (15 if line.strip() == 'scroll-down' else -15)) & 0xffffffff)
+    elif line.strip() in ('down', 'up'):
         send(5, 2, now, 0x110, int(line.strip() == 'down'))
     else:
         x, y = map(int, line.split())

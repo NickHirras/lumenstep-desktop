@@ -1,0 +1,26 @@
+--- a/Source/wayland/WaylandServer+Cursor.m
++++ b/Source/wayland/WaylandServer+Cursor.m
+@@ -485,5 +485,6 @@
+ 
+-  //float mouse_scroll_multiplier = wlconfig->mouse_scroll_multiplier;
+-  /* For smooth-scroll events, we're not doing any cross-event or delta
+-     calculations, as is done in button event handling. */
++  /* Wayland reports positive down/right in pixels (15 per wheel detent).
++     AppKit expects positive up/left in lines. Keep fractional trackpad input. */
++  float lines = -wl_fixed_to_double(value) * wlconfig->mouse_scroll_multiplier / 15.0;
++  eventType = NSScrollWheel;
+   switch (axis)
+@@ -491,7 +492,9 @@
+     case WL_POINTER_AXIS_VERTICAL_SCROLL:
+-      eventType = NSScrollWheel;
+-      deltaY = wl_fixed_to_double(value) * wlconfig->mouse_scroll_multiplier;
++      deltaY = lines;
++      break;
+     case WL_POINTER_AXIS_HORIZONTAL_SCROLL:
+-      eventType = NSScrollWheel;
+-      deltaX = wl_fixed_to_double(value) * wlconfig->mouse_scroll_multiplier;
++      deltaX = lines;
++      break;
++    default:
++      return;
+     }

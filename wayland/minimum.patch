@@ -1,0 +1,25 @@
+--- a/Source/wayland/WaylandServer.m
++++ b/Source/wayland/WaylandServer.m
+@@ -782,3 +782,8 @@
+ {
+-  // NSDebugLog(@"setminsize");
++  struct window *window = get_window_with_id(wlconfig, win);
++  if (window && window->toplevel)
++    {
++      xdg_toplevel_set_min_size(window->toplevel,
++        MAX(0, (int)size.width), MAX(0, (int)size.height));
++    }
+ }
+@@ -932,3 +937,11 @@
+       NSString *appID = [[NSProcessInfo processInfo] processName];
+-      NSString *title = [GSWindowWithNumber(window->window_id) title];
++      NSWindow *appWindow = GSWindowWithNumber(window->window_id);
++      NSString *title = [appWindow title];
++      /* AppKit can set a minimum before the surface exists, or remap it. */
++      if (appWindow)
++        {
++          NSSize minimum = [appWindow minSize];
++          xdg_toplevel_set_min_size(window->toplevel,
++            MAX(0, (int)minimum.width), MAX(0, (int)minimum.height));
++        }
+       xdg_toplevel_set_app_id(window->toplevel, [appID UTF8String]);

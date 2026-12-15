@@ -250,7 +250,7 @@
     [searchField setFont:LMFont(12, NO)];
     [searchField setTextColor:LMColor(Ink)];
     [[searchField cell] setFocusRingType:NSFocusRingTypeNone];
-    [[searchField cell] setPlaceholderString:@"Search this folder"];
+    [searchField setToolTip:@"Search this folder"];
     [searchField setTarget:self];
     [searchField setAction:@selector(finishSearch:)];
     [searchField setDelegate:self];
@@ -1000,7 +1000,7 @@
     CGFloat x = width - Preview + 17;
     BOOL hasSecondary = ([self pinnableFolderPath] != nil);
     CGFloat maxY = height - Footer - (hasSecondary ? 74 : 40);
-    CGFloat y = MIN(maxY, [self contentTop] + 432);
+    CGFloat y = MIN(maxY, [self contentTop] + 445);
     return NSMakeRect(x, y, Preview - 34, 28);
 }
 
@@ -1134,6 +1134,8 @@
     glyph(Search, width - 188, 23, Muted);
     if ([query length] > 0) {
         glyph(Close, width - 37, 23.5, Muted);
+    } else if (![searchField currentEditor]) {
+        LMLabel(@"Search this folder", width - 169, 24, 144, 12, NO, Muted);
     }
 }
 
@@ -1369,43 +1371,48 @@
     LMFill(NSMakeRect(x, top, 1, height - top - Footer), Border, 0);
     LMLabel(@"Preview", x + inset, top + 13, Preview - 34, 11, YES, Muted);
 
-    NSRect card = NSMakeRect(x + inset, top + 39, Preview - 2 * inset, 188);
-    LMFill(card, 0xeaf0f8, 10);
-
+    // Keep all metadata above the fixed actions, including when tabs are open.
+    NSRect qlRect = [self inspectorQuickLookRect:width height:height];
+    CGFloat available = NSMinY(qlRect) - top;
+    CGFloat cardHeight = MIN(188, available - 257);
+    NSRect card = NSMakeRect(x + inset, top + 39, Preview - 2 * inset, MAX(0,cardHeight));
     FSNode *inspected = selection ?: [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
-    if (selection && thumbnail) {
-        NSSize imageSize = [thumbnail size];
-        if (imageSize.width > 0 && imageSize.height > 0) {
-            CGFloat scale = MIN((NSWidth(card) - 24) / imageSize.width, (NSHeight(card) - 24) / imageSize.height);
-            NSRect dest = NSMakeRect(NSMidX(card) - imageSize.width * scale / 2,
-                                     NSMidY(card) - imageSize.height * scale / 2,
-                                     imageSize.width * scale, imageSize.height * scale);
-            LMFill(NSOffsetRect(NSInsetRect(dest, -3, -3), 0, 1), 0xffffff, 4);
-            [NSGraphicsContext saveGraphicsState];
-            if (imageSize.width <= 320 && imageSize.height <= 320) {
-                [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationNone];
-            }
-            [thumbnail drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
-            [NSGraphicsContext restoreGraphicsState];
-        }
-    } else if (selection && [textSnippet length] > 0) {
-        NSRect page = NSInsetRect(card, 12, 10);
-        LMFill(page, 0xffffff, 6);
-        [[LMColor(Border) colorWithAlphaComponent:1] setStroke];
-        [[NSBezierPath bezierPathWithRoundedRect:page xRadius:6 yRadius:6] stroke];
-        NSDictionary *snipAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(10.5, NO), NSFontAttributeName, LMColor(Ink), NSForegroundColorAttributeName, nil];
-        [NSGraphicsContext saveGraphicsState];
-        NSRectClip(NSInsetRect(page, 10, 8));
-        [textSnippet drawInRect:NSInsetRect(page, 10, 8) withAttributes:snipAttrs];
-        [NSGraphicsContext restoreGraphicsState];
-    } else if (inspected) {
-        nodeIcon(inspected, NSMidX(card) - 30, NSMidY(card) - 30, 60);
-    } else {
-        glyph(Document, NSMidX(card) - 8, NSMidY(card) - 8, 0x8b9ab0);
-    }
+    if (cardHeight >= 64) {
+        LMFill(card, 0xeaf0f8, 10);
 
-    CGFloat y = NSMaxY(card) + 14;
+        if (selection && thumbnail) {
+            NSSize imageSize = [thumbnail size];
+            if (imageSize.width > 0 && imageSize.height > 0) {
+                CGFloat scale = MIN((NSWidth(card) - 24) / imageSize.width, (NSHeight(card) - 24) / imageSize.height);
+                NSRect dest = NSMakeRect(NSMidX(card) - imageSize.width * scale / 2,
+                                         NSMidY(card) - imageSize.height * scale / 2,
+                                         imageSize.width * scale, imageSize.height * scale);
+                LMFill(NSOffsetRect(NSInsetRect(dest, -3, -3), 0, 1), 0xffffff, 4);
+                [NSGraphicsContext saveGraphicsState];
+                if (imageSize.width <= 320 && imageSize.height <= 320) {
+                    [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationNone];
+                }
+                [thumbnail drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
+                [NSGraphicsContext restoreGraphicsState];
+            }
+        } else if (selection && [textSnippet length] > 0) {
+            NSRect page = NSInsetRect(card, 12, 10);
+            LMFill(page, 0xffffff, 6);
+            [[LMColor(Border) colorWithAlphaComponent:1] setStroke];
+            [[NSBezierPath bezierPathWithRoundedRect:page xRadius:6 yRadius:6] stroke];
+            NSDictionary *snipAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(10.5, NO), NSFontAttributeName, LMColor(Ink), NSForegroundColorAttributeName, nil];
+            [NSGraphicsContext saveGraphicsState];
+            NSRectClip(NSInsetRect(page, 10, 8));
+            [textSnippet drawInRect:NSInsetRect(page, 10, 8) withAttributes:snipAttrs];
+            [NSGraphicsContext restoreGraphicsState];
+        } else if (inspected) {
+            nodeIcon(inspected, NSMidX(card) - 30, NSMidY(card) - 30, 60);
+        } else {
+            glyph(Document, NSMidX(card) - 8, NSMidY(card) - 8, 0x8b9ab0);
+        }
+    }
+    CGFloat y = cardHeight >= 64 ? NSMaxY(card) + 14 : top + 34;
     if (!inspected) {
         LMLabel(@"Select an item to preview", x + inset, y, Preview - 2 * inset, 13, NO, Muted);
         return;
@@ -1447,13 +1454,12 @@
         rowY += 23;
     }
 
-    if (rowY + 18 < height - Footer - 80) {
+    if (rowY + 18 < NSMinY(qlRect)) {
         LMLabel(@"Access", x + inset, rowY, 78, 12, NO, Muted);
         LMLabel(formatPermissions(inspected), x + 100, rowY, Preview - 114, 12, NO, Ink);
     }
 
     // Action buttons (only if space permits above footer)
-    NSRect qlRect = [self inspectorQuickLookRect:width height:height];
     if (NSMaxY(qlRect) <= height - Footer - 8) {
         LMFill(qlRect, 0xeaf0f7, 7);
         NSString *qlTitle = @"Quick Look (Space)";

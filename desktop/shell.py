@@ -144,6 +144,23 @@ class Desktop:
         bar.set_name('bar')
         bar.set_size_request(-1, 36)
         self.panel.add(bar)
+        # Long app menus still need to leave room for indicators and time.
+        compact = Gtk.CssProvider()
+        compact.load_from_data(b"""
+            #bar.compact {padding:0 5px;}
+            #bar.compact menubar > menuitem {padding:0 5px; min-width:0;}
+            #bar.compact button {padding:0 5px;}
+        """)
+        Gtk.StyleContext.add_provider_for_screen(bar.get_screen(), compact, 830)
+
+        def fit_panel(widget, rect):
+            context = widget.get_style_context()
+            if rect.width <= 1152:
+                context.add_class('compact')
+            else:
+                context.remove_class('compact')
+            self.update_clock(rect.width)
+
         system = [('Change wallpaper', self.switch),
                   ('Log out' if SEAT else 'End nested session', self.logout),
                   ('System Settings…', lambda: self.settings.show())]
@@ -164,6 +181,7 @@ class Desktop:
         bar.pack_start(self.commands,True,True,3)
         self.global_menu = GlobalMenu(self.commands, {**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings'})
         self.clock = Gtk.Label()
+        bar.connect('size-allocate', fit_panel)
         bar.pack_end(self.clock,False,False,7)
         self.preferences = Preferences(self, PERSONAL, PROGRAMS)
         self.settings = Settings(bar, self, ROOT, THEME)
@@ -173,7 +191,8 @@ class Desktop:
             GLib.timeout_add(800, self.start_applet)
         self.dock = surface('dock',Layer.Layer.TOP,[edge.BOTTOM])
         Layer.set_margin(self.dock,edge.BOTTOM,13)
-        Layer.auto_exclusive_zone_enable(self.dock)
+        self.can_dodge = NATIVE
+        self.configure_dock()
         dock = Gtk.Box(spacing=2)
         dock.set_name('dock')
         self.dock.add(dock)
@@ -294,6 +313,16 @@ class Desktop:
         self.menu.show_all()
         self.menu.popup_at_widget(button,Gdk.Gravity.SOUTH_WEST,Gdk.Gravity.NORTH_WEST,None)
 
+    def configure_dock(self):
+        # In overlay mode labwc reveals the dock at the edge, including
+        # above fullscreen clients. Never resize windows when revealing.
+        if self.can_dodge and self.preferences.dodge:
+            Layer.set_exclusive_zone(self.dock, -1)
+            Layer.set_layer(self.dock, Layer.Layer.OVERLAY)
+        else:
+            Layer.set_layer(self.dock, Layer.Layer.TOP)
+            Layer.auto_exclusive_zone_enable(self.dock)
+
     def resize_dock(self, size):
         if INSTALLED:
             return self.launcher.dock()
@@ -317,8 +346,12 @@ class Desktop:
             ctx.arc(26,57,2.4,0,6.29)
             ctx.fill()
 
+    def update_clock(self, width):
+        narrow = 1 < width <= 1152
+        self.clock.set_text(datetime.now().strftime('%-I:%M %p' if narrow else '%a  %b %-d     %-I:%M %p'))
+
     def tick(self):
-        self.clock.set_text(datetime.now().strftime('%a  %b %-d     %-I:%M %p'))
+        self.update_clock(self.panel.get_allocated_width())
         for name,proc in list(self.apps.items()):
             if proc.poll() is not None:
                 del self.apps[name]
