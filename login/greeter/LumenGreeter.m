@@ -10,6 +10,11 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
 @implementation LoginWindow
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return YES; }
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    // Return must confirm an open account, session or keyboard menu first.
+    if ([[self firstResponder] isKindOfClass:[LMChoiceMenu class]]) return NO;
+    return [super performKeyEquivalent:event];
+}
 @end
 
 @interface LoginView : NSView <NSTextFieldDelegate> {
@@ -24,7 +29,8 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     NSButton *submit, *cancel, *restart, *shutdown;
     NSString *status, *prompt, *clockText, *pendingPower;
     NSTimeInterval deadline;
-    BOOL caps;
+    CGFloat promptHeight;
+    BOOL caps, warning;
     NSArray *indicators;
 }
 - (void)reset:(NSString *)message;
@@ -36,7 +42,13 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
 @implementation LoginView
 - (BOOL)isFlipped { return YES; }
 - (void)message:(NSString *)text {
+    warning=NO;
     NSString *copy=[text copy]; [status release]; status=copy; [self setNeedsDisplay:YES];
+}
+- (void)warn:(NSString *)text { [self message:text]; warning=YES; }
+- (NSRect)card {
+    CGFloat height=phase==Choose ? 396 : 288+MAX(24,promptHeight);
+    return NSMakeRect(floor(NSMidX([self bounds]))-216,floor(NSMidY([self bounds])-height/2),432,height);
 }
 - (void)drawRect:(NSRect)dirty {
     NSRect bounds=[self bounds];
@@ -46,26 +58,53 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     LMFill(bounds,0x152b60,0);
     [wallpaper drawInRect:target fromRect:NSZeroRect operation:NSCompositeSourceOver
                  fraction:1 respectFlipped:YES hints:nil];
-    CGFloat x=floor(w/2)-198, y=floor(h/2)-191;
-    LMLabel(@"LumenStep",24,20,205,18,YES,0xffffff);
-    LMLabel(clockText,w-92,20,84,18,YES,0xffffff);
-    LMFill(NSMakeRect(x,y,396,382),0xf7f9ff,23);
+    LMLabel(@"LumenStep",24,16,205,18,YES,0xffffff);
+    LMLabel(clockText,w-80,16,70,18,YES,0xffffff);
+    NSRect card=[self card];
+    CGFloat x=NSMinX(card)+28, y=NSMinY(card);
+    for (int i=1;i<=8;i++) {
+        [[LMRawColor(0x101f43) colorWithAlphaComponent:.028] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(NSInsetRect(card,-i,-i),0,i)
+            xRadius:23+i yRadius:23+i] fill];
+    }
+    LMFill(card,0xf7f9ff,23);
     NSString *name=[user stringValue];
     NSString *initial=[name length] ? [[name substringWithRange:[name rangeOfComposedCharacterSequenceAtIndex:0]] uppercaseString] : @"L";
-    LMFill(NSMakeRect(x+26,y+23,46,46),0xdbe9ff,23);
-    LMLabel(initial,x+40,y+32,27,21,YES,0x175db7);
-    LMLabel(phase==Choose ? @"Sign in" : name,x+85,y+28,275,23,YES,0x142340);
+    LMFill(NSMakeRect(x,y+24,52,52),0xdbe9ff,26);
+    NSDictionary *monogram=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(23,YES),NSFontAttributeName,LMRawColor(0x175db7),NSForegroundColorAttributeName,nil];
+    initial=LMFit(initial,40,monogram);
+    NSSize size=[initial sizeWithAttributes:monogram];
+    [initial drawAtPoint:NSMakePoint(x+26-floor(size.width/2),y+50-floor(size.height/2)) withAttributes:monogram];
+    LMLabel(phase==Choose ? @"Sign in" : name,x+68,y+22,308,23,YES,0x142340);
+    LMLabel(phase==Choose ? @"Choose an account or type your username." : [session titleOfSelectedItem],
+        x+68,y+55,308,13,NO,0x536581);
     if (phase==Choose) {
-        LMLabel(@"Session",x+27,y+185,90,14,YES,0x293b59);
-        LMLabel(@"Keyboard",x+27,y+230,90,14,YES,0x293b59);
+        LMLabel(@"Account",x,y+104,96,14,YES,0x293b59);
+        LMLabel(@"Username",x,y+151,96,14,YES,0x293b59);
+        LMLabel(@"Session",x,y+198,96,14,YES,0x293b59);
+        LMLabel(@"Keyboard",x,y+245,96,14,YES,0x293b59);
+    } else if (phase==Prompt) {
+        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(15,YES),NSFontAttributeName,LMRawColor(0x293b59),NSForegroundColorAttributeName,nil];
+        [prompt drawInRect:NSMakeRect(x,y+94,376,promptHeight) withAttributes:attrs];
+        NSString *keyboard=[@"Keyboard   " stringByAppendingString:[layout titleOfSelectedItem]];
+        LMLabel(keyboard,x,y+147+promptHeight,caps ? 235 : 376,13,NO,0x536581);
+        if (caps) LMLabel(@"Caps Lock is on",x+264,y+147+promptHeight,112,13,YES,0x944600);
     } else {
-        LMLabel(prompt,x+27,y+105,340,15,YES,0x293b59);
-        if (caps) LMLabel(@"Caps Lock is on",x+27,y+190,340,14,YES,0x944600);
+        NSString *progress=phase==Creating ? @"Preparing sign-in…" : phase==Starting ? @"Opening your desktop…" :
+            phase==Cancelling ? @"Returning to sign-in…" : @"Checking your details…";
+        LMLabel(progress,x,y+133,376,17,YES,0x293b59);
+        LMFill(NSMakeRect(x,y+174,376,4),0xdbe9ff,2);
+        CGFloat offset=138*(1+sin([NSDate timeIntervalSinceReferenceDate]*4));
+        LMFill(NSMakeRect(x+offset,y+174,100,4),LMDefaultAccentHex,2);
     }
     if ([status length]) {
-        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(13,NO),NSFontAttributeName,
-            LMRawColor(0x873545),NSForegroundColorAttributeName,nil];
-        [status drawInRect:NSMakeRect(x+27,y+263,342,48) withAttributes:attrs];
+        CGFloat top=NSMaxY(card)-116;
+        LMFill(NSMakeRect(x,top,376,40),warning ? 0xffe8e9 : 0xe4edff,8);
+        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(13,NO),NSFontAttributeName,LMRawColor(warning ? 0x8d2139 : 0x224d84),NSForegroundColorAttributeName,nil];
+        BOOL single=[status sizeWithAttributes:attrs].width<=356 && [status rangeOfString:@"\n"].location==NSNotFound;
+        [status drawInRect:NSMakeRect(x+10,top+(single ? 11 : 3),356,35) withAttributes:attrs];
+    } else if (phase==Prompt) {
+        LMLabel(@"Enter to continue   ·   Esc to go back",x,y+184+promptHeight,376,13,NO,0x536581);
     }
 }
 - (id)place:(NSControl *)control rect:(NSRect)rect action:(SEL)action {
@@ -80,32 +119,35 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     [b setTitle:title]; return b;
 }
 - (void)arrange {
-    CGFloat x=floor(NSWidth([self bounds])/2)-171, y=floor(NSHeight([self bounds])/2)-191;
-    [accounts setFrame:NSMakeRect(x,y+82,342,35)];
-    [user setFrame:NSMakeRect(x,y+126,342,36)];
-    [session setFrame:NSMakeRect(x+96,y+176,246,35)];
-    [layout setFrame:NSMakeRect(x+96,y+221,246,35)];
-    [secret setFrame:NSMakeRect(x,y+140,342,38)];
+    NSRect card=[self card];
+    CGFloat x=NSMinX(card)+28, y=NSMinY(card), bottom=NSMaxY(card)-68;
+    [accounts setFrame:NSMakeRect(x+104,y+94,272,37)];
+    [user setFrame:NSMakeRect(x+104,y+141,272,37)];
+    [session setFrame:NSMakeRect(x+104,y+188,272,37)];
+    [layout setFrame:NSMakeRect(x+104,y+235,272,37)];
+    [secret setFrame:NSMakeRect(x,y+99+promptHeight,376,40)];
     [visible setFrame:[secret frame]];
-    [submit setFrame:NSMakeRect(x+(phase==Choose ? 0 : 123),y+311,phase==Choose ? 342 : 219,44)];
-    [cancel setFrame:NSMakeRect(x,y+311,114,44)];
-    [restart setFrame:NSMakeRect(x+40,NSHeight([self bounds])-51,124,35)];
-    [shutdown setFrame:NSMakeRect(x+177,NSHeight([self bounds])-51,124,35)];
+    [submit setFrame:NSMakeRect(x+(phase==Choose ? 0 : 134),bottom,phase==Choose ? 376 : 242,44)];
+    [cancel setFrame:NSMakeRect(x,bottom,122,44)];
+    CGFloat powerY=NSHeight([self bounds])-MIN(48,MAX(36,NSMinY(card)-4));
+    [restart setFrame:NSMakeRect(x+57,powerY,124,32)];
+    [shutdown setFrame:NSMakeRect(x+195,powerY,124,32)];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old { [self arrange]; [self setNeedsDisplay:YES]; }
 - (void)selectAccount:(id)sender {
     [user setStringValue:[accounts indexOfSelectedItem] ? [accounts titleOfSelectedItem] : @""];
     [[self window] makeFirstResponder:user];
-    [self setNeedsDisplay:YES];
+    pendingPower=nil; [self message:nil];
 }
 - (void)controlTextDidChange:(NSNotification *)note {
     if ([note object]==user) {
         [accounts selectItemAtIndex:0];
-        [self setNeedsDisplay:YES];
+        pendingPower=nil; [self message:nil];
     }
     if (phase==Prompt) deadline=[NSDate timeIntervalSinceReferenceDate]+90;
 }
 - (void)changeLayout:(id)sender {
+    pendingPower=nil;
     NSInteger i=[layout indexOfSelectedItem];
     if (i<0 || i>=[layouts count]) return;
     NSString *path=[NSString stringWithFormat:@"%s/environment",getenv("LUMEN_GREETER_DIR")];
@@ -113,7 +155,7 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
         [layouts objectAtIndex:i], i==0 ? (getenv("LUMEN_SYSTEM_VARIANT") ?: "") : ""];
     int pid=atoi(getenv("LABWC_PID") ?: "0");
     if (pid<=1 || ![data writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]
-        || kill(pid,SIGHUP)) [self message:@"Unable to change the keyboard layout."];
+        || kill(pid,SIGHUP)) [self warn:@"Unable to change the keyboard layout."];
     else [self message:@"Keyboard changed for sign-in only."];
 }
 - (void)power:(id)sender {
@@ -130,7 +172,11 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     }
 }
 - (void)tick:(NSTimer *)timer {
-    if (phase!=Choose && phase!=Prompt) [self readReply];
+    if (phase!=Choose && phase!=Prompt) {
+        [self readReply];
+        NSRect card=[self card];
+        [self setNeedsDisplayInRect:NSMakeRect(NSMinX(card)+28,NSMinY(card)+174,376,4)];
+    }
     NSString *now=[[NSDate date] descriptionWithCalendarFormat:@"%H:%M" timeZone:nil locale:nil];
     BOOL locked=([NSEvent modifierFlags]&NSAlphaShiftKeyMask)!=0;
     for (NSString *path in indicators) {
@@ -152,7 +198,7 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     incoming=[NSMutableData new];
     wallpaper=[[NSImage alloc] initWithContentsOfFile:[[NSBundle mainBundle] pathForResource:@"Dusk" ofType:@"png"]];
     accounts=[self place:[LMChoice new] rect:NSZeroRect action:@selector(selectAccount:)];
-    [accounts addItemWithTitle:@"Enter a username"];
+    [accounts addItemWithTitle:@"Other account"];
     // Local accounts only. Never read profile files from untrusted home directories.
     NSString *passwd=[NSString stringWithContentsOfFile:@"/etc/passwd" encoding:NSUTF8StringEncoding error:NULL];
     for (NSString *line in [passwd componentsSeparatedByString:@"\n"]) {
@@ -175,9 +221,16 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
         [layout addItemWithTitle:name];
     secret=[self place:[NSSecureTextField new] rect:NSZeroRect action:@selector(next:)];
     visible=[self place:[NSTextField new] rect:NSZeroRect action:@selector(next:)];
+    [secret setFont:LMFont(18,NO)];
+    [visible setFont:LMFont(16,NO)];
     [secret setDelegate:self]; [visible setDelegate:self];
     submit=[self button:@"Continue" rect:NSZeroRect action:@selector(next:)];
+    [submit setKeyEquivalent:@"\r"];
+    [submit setImagePosition:NSNoImage];
+    [submit setFont:LMFont(15,YES)];
     cancel=[self button:@"Back" rect:NSZeroRect action:@selector(cancel:)];
+    [cancel setKeyEquivalent:@"\033"];
+    [cancel setImagePosition:NSNoImage];
     restart=[self button:@"Restart" rect:NSZeroRect action:@selector(power:)];
     shutdown=[self button:@"Shut Down" rect:NSZeroRect action:@selector(power:)];
     [self reset:nil];
@@ -191,32 +244,40 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     return self;
 }
 - (void)reset:(NSString *)message {
-    phase=Choose; entry=nil; deadline=0; pendingPower=nil;
+    phase=Choose; entry=nil; deadline=0; pendingPower=nil; promptHeight=24;
     [prompt release]; prompt=nil;
     [secret setStringValue:@""]; [visible setStringValue:@""];
     [secret setHidden:YES]; [visible setHidden:YES]; [cancel setHidden:YES];
     for (NSControl *c in [NSArray arrayWithObjects:accounts,user,layout,session,restart,shutdown,nil]) [c setHidden:NO];
-    [submit setEnabled:YES]; [submit setTitle:@"Continue"];
-    [self arrange]; [self message:message]; [[self window] makeFirstResponder:user];
+    [submit setHidden:NO]; [submit setEnabled:YES]; [submit setTitle:@"Continue"];
+    [self arrange];
+    if ([message length]) [self warn:message]; else [self message:nil];
+    [[self window] makeFirstResponder:user];
 }
 - (void)focusUser { [[self window] makeFirstResponder:user]; }
 - (void)request:(NSDictionary *)request phase:(Phase)next {
     phase=next; pendingPower=nil;
     deadline=[NSDate timeIntervalSinceReferenceDate]+90;
+    [submit setHidden:YES]; [cancel setHidden:YES];
+    [self setNeedsDisplay:YES];
     [submit setEnabled:NO]; [cancel setEnabled:NO];
     if (!sendRequest(channel,request)) _exit(1);
 }
 - (void)cancel:(id)sender {
     if (phase!=Prompt) return;
     [[self window] makeFirstResponder:nil];
-    [entry setStringValue:@""];
-    [self message:nil];
+    [entry setStringValue:@""]; [entry setHidden:YES];
+    if (sender) [self message:nil]; else [self warn:@"Sign-in timed out. Please try again."];
     [self request:[NSDictionary dictionaryWithObject:@"cancel_session" forKey:@"type"] phase:Cancelling];
 }
 - (void)next:(id)sender {
     if (phase==Choose) {
         NSString *name=[user stringValue];
-        if (![name length] || [name length]>256) { [self message:@"Enter your username."]; return; }
+        if (![[name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length] || [name length]>256) {
+            pendingPower=nil;
+            [self warn:[name length]>256 ? @"Username is too long." : @"Enter a username to continue."];
+            [self focusUser]; return;
+        }
         [[self window] makeFirstResponder:nil];
         for (NSControl *c in [NSArray arrayWithObjects:accounts,user,session,layout,restart,shutdown,nil]) [c setHidden:YES];
         [self message:nil];
@@ -224,6 +285,7 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
         [self arrange];
     } else if (phase==Prompt) {
         [[self window] makeFirstResponder:nil];
+        [self message:nil];
         NSString *answer=[[entry stringValue] copy];
         [entry setStringValue:@""]; [entry setHidden:YES];
         [self request:[NSDictionary dictionaryWithObjectsAndKeys:@"post_auth_message_response",@"type",answer,@"response",nil] phase:Answering];
@@ -249,7 +311,8 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
         [self reset:status]; return;
     }
     if ([type isEqual:@"error"]) {
-        [self message:@"Sign-in failed. Check your details and try again."];
+        [self warn:phase==Starting ? @"Couldn’t open the desktop. Try signing in again." :
+            @"Sign-in failed. Check your username and keyboard layout, then try again."];
         [self request:[NSDictionary dictionaryWithObject:@"cancel_session" forKey:@"type"] phase:Cancelling];
         return;
     }
@@ -268,16 +331,21 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     NSString *text=[response objectForKey:@"auth_message"];
     if (![text isKindOfClass:[NSString class]]) _exit(1);
     if ([kind isEqual:@"info"] || [kind isEqual:@"error"]) {
-        [self message:text];
+        if ([kind isEqual:@"error"]) [self warn:text]; else [self message:text];
         [self request:[NSDictionary dictionaryWithObject:@"post_auth_message_response" forKey:@"type"] phase:Answering];
         return;
     }
     if (![kind isEqual:@"secret"] && ![kind isEqual:@"visible"]) _exit(1);
     phase=Prompt;
-    [prompt release]; prompt=[text copy];
+    [prompt release]; prompt=[[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] copy];
+    if (![prompt length]) { [prompt release]; prompt=[kind isEqual:@"secret"] ? @"Password" : @"Response"; }
+    NSDictionary *attrs=[NSDictionary dictionaryWithObject:LMFont(15,YES) forKey:NSFontAttributeName];
+    NSRect measured=[prompt boundingRectWithSize:NSMakeSize(376,140) options:NSStringDrawingUsesLineFragmentOrigin attributes:attrs];
+    promptHeight=MIN(140,MAX(24,ceil(measured.size.height)+3));
+    [self arrange];
     entry=[kind isEqual:@"secret"] ? secret : visible;
     [entry setStringValue:@""]; [entry setHidden:NO];
-    [submit setTitle:@"Sign in"]; [submit setEnabled:YES];
+    [submit setHidden:NO]; [submit setTitle:@"Sign in"]; [submit setEnabled:YES];
     [cancel setHidden:NO]; [cancel setEnabled:YES];
     [[self window] makeFirstResponder:entry]; [self setNeedsDisplay:YES];
     [[self window] display];

@@ -13,10 +13,17 @@ wtype -M ctrl -k a -m ctrl -s 200 -d 50 'monitor'
 sleep .8
 grep -Fx 'Displays' /out/settings-page
 grim /out/settings-displays.png
-wtype -M ctrl -k a -m ctrl -s 200 -d 50 'associations'
+wtype -M ctrl -k a -m ctrl -s 200 -d 50 'app default'
 sleep .5
 grep -Fx 'Default Apps' /out/settings-page
 grim /out/settings-defaults.png
+wtype -k Escape -s 250 -k Up
+sleep .5
+grep -Fx 'Desktop & Dock' /out/settings-page
+wtype -d 50 'zzzz'
+sleep .3
+grim /out/settings-empty.png
+wtype -k Escape -s 250
 wtype -M ctrl -k a -m ctrl -s 200 -d 50 'accent'
 sleep .5
 grep -Fx Appearance /out/settings-page

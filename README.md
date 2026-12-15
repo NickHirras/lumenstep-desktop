@@ -61,7 +61,7 @@ The [package guide](login/README.md) covers minimal installs, profile migration,
 
 ## System Settings and panel
 
-Open **LumenStep → System Settings** or use the dock. The [GNUstep settings app](desktop/LumenSettings.m) uses Objective-C and LumenKit. The shell handles system services and the panel’s quick controls. In smaller windows, scroll the sidebar and settings page independently. Search stays at the top.
+Open **LumenStep → System Settings** or use the dock. The [GNUstep settings app](desktop/LumenSettings.m) uses Objective-C and LumenKit. The shell handles system services and the panel’s quick controls. In smaller windows, scroll the sidebar and settings page independently. Press **Ctrl+F** to search. Type keywords in any order, use **↑** and **↓** to browse matching pages, and press **Esc** in the search field to show all settings.
 
 * **Network** shows the active connection, IPv4 address, gateway and NetworkManager’s internet connectivity status. Click the network symbol to open this page. Use **Scan for Wi-Fi** to choose a wireless network or **Manage connections** to edit profiles.
 * **Sound** lets you select the default input and output devices, adjust each level and mute the microphone or speakers independently. Existing apps can keep their own device selection. Click the speaker for quick volume and mute controls, or scroll over it in five-point steps.
@@ -124,7 +124,7 @@ The top panel follows the focused window. Try **View → As Grid** in Files, swi
 
 ### All Apps
 
-Tap **Super** or click the grid in the dock to open **All Apps**. In nested and preview sessions use **LumenStep → All Apps**. In a source checkout, run the command below a screenshot to try that app. The first nine commands open a disposable native desktop. Files, Calendar and Contacts also have standalone demos.
+Tap **Super** or click the grid in the dock to open **All Apps**. In the installed launcher, use **Ctrl+Left** and **Ctrl+Right** to switch categories. If a search finds nothing, **Show all apps** clears the search and category. In nested and preview sessions use **LumenStep → All Apps**. In a source checkout, run the command below a screenshot to try that app. The first nine commands open a disposable native desktop. Files, Calendar and Contacts also have standalone demos.
 
 | [Preview](preview/README.md) | [Reader](reader/README.md) | [Music](music/README.md) |
 | --- | --- | --- |
