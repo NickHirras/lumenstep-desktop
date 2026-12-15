@@ -493,9 +493,13 @@ static NSString *eventTime(id event) {
     today=atDate(today,[today dayOfMonth],0,0);
     seedCalendars(manager,atDate(today,1,0,0));
     NSRect screen=[[window screen] visibleFrame];
+    // SimpleAgenda maps its stock window while it finishes launching. Recreate
+    // its final native toplevel only after the replacement surface is ready.
+    BOOL native=getenv("LUMEN_NATIVE")!=NULL;
+    if (native) [window orderOut:nil];
     [window setContentMinSize:NSMakeSize(900,600)];
     [window setContentSize:NSMakeSize(MIN(1260,NSWidth(screen)-36),MIN(790,NSHeight(screen)-105))];
-    [window center];
+    [window setResizeIncrements:NSMakeSize(1,1)];
     NSView *root=[window contentView];
     for (NSView *view in [root subviews]) [view setHidden:YES];
     AgendaSurface *surface=[[[AgendaSurface alloc] initWithFrame:[root bounds] controller:controller
@@ -504,7 +508,9 @@ static NSString *eventTime(id event) {
     [root addSubview:surface];
     [window setTitle:@"Calendar — SimpleAgenda"];
     [LMHeaderClass() attachTo:surface title:@"Calendar" menuX:208];
+    [window setInitialFirstResponder:surface];
     [window makeFirstResponder:surface];
+    [window center];
     [window makeKeyAndOrderFront:nil];
 }
 @end

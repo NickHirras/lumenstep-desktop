@@ -185,6 +185,7 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
 - (void)installWithController:(id)value;
 - (void)chooseRow:(NSInteger)index;
 - (void)moveSelection:(NSInteger)delta;
+- (void)cancelEdit:(id)sender;
 - (void)renderList;
 - (void)reloadContacts;
 - (void)listClick:(NSPoint)point;
@@ -237,6 +238,23 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 @implementation ContactsSurface
 - (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [event charactersIgnoringModifiers];
+    if ([chars length]) {
+        unichar key = [chars characterAtIndex:0];
+        if (key == NSDownArrowFunctionKey || key == NSUpArrowFunctionKey) {
+            [self moveSelection:key == NSDownArrowFunctionKey ? 1 : -1];
+            return;
+        }
+        if (key == 27 && editing) {
+            [self cancelEdit:nil];
+            return;
+        }
+    }
+    [super keyDown:event];
+}
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -691,6 +709,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     NSBrowser *browser = [controller valueForKey:@"groupsBrowser"];
     NSWindow *window = [browser window];
     if (!window) return;
+    if (getenv("LUMEN_NATIVE")) [window orderOut:nil];
     NSRect screen = [[window screen] visibleFrame];
     CGFloat width = MIN(1116, NSWidth(screen)-36), height = MIN(704, NSHeight(screen)-74);
     [window setContentMinSize:NSMakeSize(950,650)];
@@ -705,6 +724,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [surface connectMenu:[NSApp mainMenu]];
     [window makeFirstResponder:surface];
     [LMHeaderClass() attachTo:surface title:@"Contacts" menuX:180];
+    [window makeKeyAndOrderFront:nil];
     NSLog(@"Contacts demo ready");
 }
 @end

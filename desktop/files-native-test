@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-launch 641 GWorkspace
+native_launch GWorkspace
 # The stock viewer briefly maps before the unified layout is ready.
 for _ in {1..60}; do
     if grep -Fq 'Files: Studio, 8 items' /out/Files.log && grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"; then break; fi
@@ -42,7 +42,7 @@ sleep .4
 click 290 198
 sleep .6
 if wlrctl toplevel list state:active | grep -q '^GWorkspace:'; then exit 1; fi
-launch 641 GWorkspace
+native_launch GWorkspace
 click 266 198
 sleep .7
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi

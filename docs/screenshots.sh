@@ -20,6 +20,11 @@ shot desktop/desktop windows
 shot desktop/window-menu window-menu
 shot desktop/global-menu global-menu
 shot desktop/native-files native-files
+shot desktop/native-calendar native-calendar
+shot desktop/native-appointment native-appointment
+shot desktop/native-contacts native-contacts
+shot desktop/native-mail native-mail
+shot desktop/native-compose native-compose
 shot desktop/native-package native-package
 shot store/main store
 shot store/detail store-detail
@@ -43,6 +48,6 @@ shot editor/sample textedit
 shot piko/workspace pikopixel
 shot wayland/gallery wayland
 CAPTURES
-for image in desktop native-files native-package store store-detail drag-drop desktop-calendar desktop-contacts desktop-mail wallpaper windows window-menu global-menu qt-menu gtk-menu files files-grid calendar calendar-filter contacts contacts-edit mail mail-search textedit pikopixel wayland; do
+for image in desktop native-calendar native-appointment native-contacts native-mail native-compose native-files native-package store store-detail drag-drop desktop-calendar desktop-contacts desktop-mail wallpaper windows window-menu global-menu qt-menu gtk-menu files files-grid calendar calendar-filter contacts contacts-edit mail mail-search textedit pikopixel wayland; do
     test -s "docs/screenshots/$image.png"
 done

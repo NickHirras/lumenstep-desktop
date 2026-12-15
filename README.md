@@ -1,6 +1,6 @@
 # LumenStep Desktop
 
-LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. The native session runs GNUstep, Qt and GTK apps directly on Wayland. The full desktop keeps a private XWayland server for its six GNUstep apps.
+LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. The native session runs GNUstep, Qt and GTK apps directly on Wayland. The mixed session keeps a private XWayland server for compatibility.
 
 [![LumenStep Desktop with the Studio folder, Afterglow preview, menu bar and dock](docs/screenshots/desktop.png)](docs/screenshots/desktop.png)
 
@@ -24,13 +24,23 @@ The top panel follows the focused window. Try **View → As Grid** in Files, swi
 
 ### Try a session without XWayland
 
-Run `./lumen desktop-native` to open **TextEdit** with a formatted field journal. Use **Ctrl+N** to open a second document and **Ctrl+S** to save. The native GNUstep backend maps Control to AppKit’s Command modifier. Edits are temporary and disappear when the session closes.
+Run `./lumen desktop-native` for all nine dock apps on Wayland. The session opens **TextEdit** with a formatted field journal. Use **Ctrl+N** to open a second document and **Ctrl+S** to save. The native GNUstep backend maps Control to AppKit’s Command modifier. Edits are temporary and disappear when the session closes.
 
 [![GNUstep TextEdit showing the Field Notes RTF document on native Wayland](docs/screenshots/native-textedit.png)](docs/screenshots/native-textedit.png)
 
 Open **Files** from the first dock icon. Browse Studio, search for Afterglow, switch between list and grid with **View**, or select Field Notes and press Space to preview the RTF document. Move the window by its toolbar and drag a file into **Controls → Drag & drop** to see the filename.
 
 [![GWorkspace Files on native Wayland with Afterglow selected in Studio](docs/screenshots/native-files.png)](docs/screenshots/native-files.png)
+
+**Calendar**, **Contacts** and **Mail** run SimpleAgenda, AddressManager and GNUMail with the native GNUstep backend. Their menus follow the focused window, including the appointment and message editors.
+
+| Calendar | Contacts |
+| --- | --- |
+| [![Calendar showing the Creative review appointment in December](docs/screenshots/native-calendar.png)](docs/screenshots/native-calendar.png) | [![Contacts with Avery Morgan selected in the sample address book](docs/screenshots/native-contacts.png)](docs/screenshots/native-contacts.png) |
+| **Mail** | **Compose** |
+| [![Mail with a sample inbox and reading pane](docs/screenshots/native-mail.png)](docs/screenshots/native-mail.png) | [![An unsent message in GNUMail’s Compose window](docs/screenshots/native-compose.png)](docs/screenshots/native-compose.png) |
+
+Select an event and press Return to [edit an appointment](docs/screenshots/native-appointment.png). In Contacts, search for Maya or add a person. In Mail, search for “palette” or compose a draft. Mail uses fictional local folders with sending disabled. The desktop session discards changes when it closes.
 
 Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edit the display name and copy it into another app. The GNUstep pasteboard server shares UTF-8 text with the nested Wayland session. Rich text and images are outside the clipboard bridge’s scope.
 
@@ -44,11 +54,11 @@ Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edi
 
 GNUstep and FeatherPad use [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. Mousepad publishes a GTK menu model and actions. Both associate menus with individual Wayland surfaces. Apps that don't export menus keep their in-window controls.
 
-The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the full desktop. Run `./lumen desktop-native-test` to exercise the native editors, gallery and Files headlessly. Run `./lumen drag-test` for the Store handoff.
+The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the full desktop. Run `./lumen desktop-native-test` to exercise the native editors, gallery, Files, Calendar, Contacts and Mail headlessly. Run `./lumen drag-test` for the Store handoff.
 
 ### Unified window headers
 
-Floating windows have rounded corners that square off when maximized. Files, Calendar, Contacts and Mail put the window buttons and app tools in one row. In Files, switch views or search the current folder. In Calendar, Contacts and Mail, click the app name beside the window buttons to show or hide a local copy of its menu bar. TextEdit, the gallery and secondary windows keep a separate title bar.
+Floating windows have rounded corners that square off when maximized. Files, Calendar, Contacts and Mail put the window buttons and app tools in one row. In Files, switch views or search the current folder. In the mixed session, click the app name beside the window buttons in Calendar, Contacts or Mail to show or hide a local copy of its menu bar. TextEdit, the gallery and secondary windows keep a separate title bar.
 
 [Calendar](docs/screenshots/desktop-calendar.png) · [Contacts](docs/screenshots/desktop-contacts.png) · [Mail](docs/screenshots/desktop-mail.png)
 

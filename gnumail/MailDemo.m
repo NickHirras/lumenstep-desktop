@@ -311,8 +311,12 @@ static void glyph(int which, CGFloat x, CGFloat y, int color) {
         [self performSelector:@selector(loadInbox) withObject:nil afterDelay:.15]; return;
     }
     if (!w) return;
-    [[w toolbar] setVisible:NO];
+    BOOL native=getenv("LUMEN_NATIVE")!=NULL;
     NSRect screen=[[w screen] visibleFrame];
+    // The stock viewer maps before the folder title and layout are ready.
+    // Map the finished native toplevel so labwc can match its title rule.
+    if (native) [w orderOut:nil];
+    [[w toolbar] setVisible:NO];
     [w setMinSize:NSMakeSize(1000,540)];
     [w setFrame:NSMakeRect(0,0,MIN(1290,NSWidth(screen)-40),MIN(844,NSHeight(screen)-100)) display:NO];
     [w center];
@@ -322,6 +326,10 @@ static void glyph(int which, CGFloat x, CGFloat y, int color) {
     [surface setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [root addSubview:surface]; [surface install:c];
     [LMHeaderClass() attachTo:surface title:@"Mail" menuX:145];
+    if (native) {
+        [w setInitialFirstResponder:[c dataView]];
+        [w makeKeyAndOrderFront:nil];
+    }
     [w makeFirstResponder:[c dataView]];
     NSLog(@"Demo: %ld rows, %ld selected",(long)[[c dataView] numberOfRows],(long)[[c dataView] selectedRow]);
 }

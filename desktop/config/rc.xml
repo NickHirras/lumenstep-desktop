@@ -33,6 +33,12 @@
     <windowRule identifier="GNUMail" title="Local - Inbox">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="AddressManager" title="Contacts">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="SimpleAgenda" title="Calendar — SimpleAgenda">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
   </windowRules>
   <mouse><default/></mouse>
   <desktops number="1"/>

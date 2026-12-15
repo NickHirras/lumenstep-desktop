@@ -7,7 +7,10 @@ for name in Studio Personal Travel; do
         defaults write SimpleAgenda "$name" "{ storeClass = LocalStore; storeFilename = $name; }"
     fi
 done
-exec SimpleAgenda -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
+backend=()
+if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
+exec SimpleAgenda "${backend[@]}" -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
     -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
     -GSAppKitUserBundles '("/opt/AgendaDemo.bundle")' \
     -stores '(Studio,Personal,Travel)' -defaultStore Studio
