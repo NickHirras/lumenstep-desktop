@@ -152,6 +152,7 @@ class Settings:
                        and (RUNTIME / "input-config/rc.xml").is_file() else None)
         self.process = self.channel = None
         self.last = None
+        self.gallery = {}
         self.networks = self.saved = []
         self.note = ''
         self.appearance = ShellAppearance(None, None, PERSONAL)
@@ -328,6 +329,7 @@ class Settings:
             self.closed(self.channel)
         self.note = ''
         self.last = None
+        self.gallery = {}
         self.networks = self.saved = []
         self.defaults = self.desktop.preferences.defaults()
         self.monospace = {'JetBrainsMonoNFM-Regular': 'JetBrains Mono Nerd Font'}
@@ -401,7 +403,7 @@ class Settings:
                     brightness=(state['backlight'] or {}).get('percent'),
                     lid=power.format_lid(state['lid']), battery=power.format_battery(state['battery']),
                     idle=DELAYS.index(delay) if delay in DELAYS else 2,
-                    idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=int(self.desktop.dawn),
+                    idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=self.desktop.background, gallery=self.gallery,
                     dodge=int(prefs.dodge) if self.desktop.can_dodge else None,
                     size=list(SIZES.values()).index(prefs.size), startups=prefs.startups,
                     startup=prefs.startups.index(prefs.startup), screens=self.displays.snapshot(),
@@ -448,6 +450,22 @@ class Settings:
         self.note = 'Contacting NetworkManager…'
         self.pool.submit(task).add_done_callback(lambda result: GLib.idle_add(finish, result))
 
+    def gallery_action(self, channel, action, value):
+        def finish(task):
+            if task.exception():
+                self.note = 'Could not read or save this background. Check the file and permissions.'
+            else:
+                result = task.result()
+                if action == 'pick' and self.desktop.background != result['current']:
+                    self.desktop.background = result['current']
+                    self.desktop.wall.queue_draw()
+                if channel is self.channel:
+                    self.gallery = result
+            if channel is self.channel:
+                self.publish()
+        job = self.desktop.wall_pool.submit(self.desktop.gallery.request, action, value)
+        job.add_done_callback(lambda task: GLib.idle_add(finish, task))
+
     def dispatch(self, channel, message):
         if channel is not self.channel:
             return
@@ -456,6 +474,8 @@ class Settings:
         a = self.appearance
         try:
             key, value = message
+            if key.startswith('gallery.'):
+                return self.gallery_action(channel, key[8:], value)
             if key.startswith('input.') and self.inputs:
                 self.note = self.inputs.change(key[6:], value)
             elif key == 'mode':

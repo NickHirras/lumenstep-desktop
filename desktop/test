@@ -183,8 +183,8 @@ grim /out/wallpaper.png
 click 70 17
 click 83 54
 point 1599 999
-grim /out/dawn.png
-! cmp -s /out/dawn.png /out/wallpaper.png || exit 1
+grim /out/dark-mode.png
+grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
 click 70 17
 click 83 54
 launch 641 GWorkspace
@@ -364,4 +364,4 @@ for app in featherpad mousepad; do
     xdotool getactivewindow getwindowname | tee "/out/$app-title"
     grep -q "^Untitled" "/out/$app-title"
 done
-echo 'Verified rounded and maximized corners, GNUstep, Qt and GTK global menu actions, wallpaper, six dock launches, focus, four unified headers, view switching, app commands, drag, double-click, minimize, restore, maximize and close' >/out/passed
+echo 'Verified rounded and maximized corners, GNUstep, Qt and GTK global menu actions, appearance toggle, six dock launches, focus, four unified headers, view switching, app commands, drag, double-click, minimize, restore, maximize and close' >/out/passed

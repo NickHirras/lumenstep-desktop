@@ -54,10 +54,6 @@ class Preferences:
             mime, choices = self.choices[key]
             choices[value].set_as_default_for_type(mime)
             return
-        if key == 'wallpaper':
-            if bool(value) != self.desktop.dawn:
-                self.desktop.switch()
-            return
         if key == 'size':
             self.size = list(SIZES.values())[value]
             self.desktop.resize_dock(self.size)

@@ -25,6 +25,9 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
     NSScrollView *sidebar, *content;
     int page, y, tab, lastPage, lastTab, messageY;
     CGFloat pageHeight;
+    BOOL browsing, lastBrowsing, waitingForMenu;
+    int gridY;
+    NSMutableDictionary *thumbnails;
 }
 - (NSString *)message;
 - (void)drawPane:(NSView *)pane;
@@ -98,9 +101,10 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
 - (id)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
     titles=[words(@"Network|Sound|Lock Screen|Displays|Appearance|Typography|Power|Desktop & Dock|Default Apps|Online Accounts|Input Devices") retain];
-    keywords=[words(@"wireless wifi wi-fi internet address saved|audio volume mute speaker input output microphone mic headphones|security password idle|monitor resolution scale rotation arrangement refresh|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper startup icons login hide dodge visible fullscreen|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose") retain];
+    keywords=[words(@"wireless wifi wi-fi internet address saved|audio volume mute speaker input output microphone mic headphones|security password idle|monitor resolution scale rotation arrangement refresh|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper backgrounds pictures startup icons login hide dodge visible fullscreen|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose") retain];
     hints=[words(@"Connections and internet access|Choose default devices and adjust playback and microphone levels|Protect your session when you step away|Select a monitor and apply changes to preview them|Choose your colors and schedule light and dark modes|Fonts and sizes for the desktop and Terminal|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect Google services and mount Drive in Files|Set keyboard and pointer preferences for supported devices") retain];
     colors=[words(@"1766D8|4F46E5|0D9488|16A34A|D97706|E11D48|7C3AED|475569") retain];
+    thumbnails=[NSMutableDictionary new];
     visible=[NSMutableArray new]; actions=[NSMutableArray new]; rows=[NSMutableArray new];
     sidebar=[self pane]; content=[self pane];
     search=[[[NSTextField alloc] initWithFrame:NSMakeRect(16,22,186,30)] autorelease];
@@ -146,15 +150,18 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
     NSData *data=[[note userInfo] objectForKey:NSFileHandleNotificationDataItem];
     if (![data length]) { [NSApp terminate:nil]; return; }
     [pending appendData:data];
-    [self applyUpdates];
+    [[note object] readInBackgroundAndNotify];
+    if (!waitingForMenu) [self applyUpdates];
 }
 - (void)applyUpdates {
     // Don't replace the choice's target or action while its menu is open.
-    // Backpressure stays on the private socket until selection or dismissal.
+    // Keep draining the socket while the menu owns the keyboard.
     if ([[[self window] firstResponder] isKindOfClass:[LMChoiceMenu class]]) {
+        waitingForMenu=YES;
         [self performSelector:@selector(applyUpdates) withObject:nil afterDelay:0.1];
         return;
     }
+    waitingForMenu=NO;
     while ([pending length]) {
         const char *p=[pending bytes], *end=memchr(p,'\n',[pending length]);
         if (!end) break;
@@ -163,13 +170,12 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
         [pending replaceBytesInRange:NSMakeRange(0,n+1) withBytes:NULL length:0];
         if (![next isKindOfClass:[NSDictionary class]]) continue;
         BOOL select=field(next,@"page")!=nil;
-        if (select) { page=number(next,@"page"); [search setStringValue:@""]; }
+        if (select) { browsing=NO; page=number(next,@"page"); [search setStringValue:@""]; }
         if (number(field(next,@"screens"),@"seconds")) { page=3; [search setStringValue:@""]; }
         [state release]; state=[next retain];
         [self filter];
         if (select) [[self window] makeKeyAndOrderFront:nil];
     }
-    [[NSFileHandle fileHandleWithStandardInput] readInBackgroundAndNotify];
 }
 - (void)send:(NSString *)key value:(id)value {
     NSMutableData *data=[NSMutableData dataWithData:[NSJSONSerialization dataWithJSONObject:
@@ -185,6 +191,32 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
 }
 - (void)action:(NSControl *)sender {
     NSString *key=[actions objectAtIndex:[sender tag]];
+    if ([key isEqual:@"browse"] || [key isEqual:@"back"]) {
+        browsing=[key isEqual:@"browse"];
+        if (browsing) [self send:@"gallery.open" value:@""];
+        [self render];
+        return;
+    }
+    if ([key isEqual:@"addFiles"] || [key isEqual:@"addFolder"]) {
+        BOOL folder=[key isEqual:@"addFolder"];
+        NSOpenPanel *panel=[NSOpenPanel openPanel];
+        [panel setTitle:folder ? @"Add a Background Folder" : @"Add Backgrounds"];
+        [panel setCanChooseDirectories:folder];
+        [panel setCanChooseFiles:!folder];
+        [panel setAllowsMultipleSelection:!folder];
+        NSString *pictures=[NSHomeDirectory() stringByAppendingPathComponent:@"Pictures"];
+        [panel setDirectory:[[NSFileManager defaultManager] fileExistsAtPath:pictures] ? pictures : NSHomeDirectory()];
+        [panel setNameFieldStringValue:@""];
+        [panel setPrompt:folder ? @"Add Folder" : @"Add"];
+        [panel setAllowedFileTypes:folder ? nil : words(@"jpg|jpeg|png|webp|bmp|tiff|tif|svg|jxl|avif")];
+        if ([panel runModal]==NSOKButton && [[panel filenames] count])
+            [self send:@"gallery.add" value:[panel filenames]];
+        return;
+    }
+    if ([key isEqual:@"previous"] || [key isEqual:@"next"]) {
+        [self send:@"gallery.turn" value:[NSNumber numberWithInt:[key isEqual:@"next"] ? 1 : -1]];
+        return;
+    }
     if ([key hasPrefix:@"tab"]) { tab=[[key substringFromIndex:3] intValue]; [self render]; return; }
     id value=@"";
     if ([key isEqual:@"join"]) {
@@ -356,6 +388,37 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
     [[self button:@"Reset" key:@"display.reset" x:455 w:144] setEnabled:number(d,@"dirty")];
     [[self button:@"Apply changes" key:@"display.apply" x:608 w:171] setEnabled:number(d,@"dirty")];
 }
+- (void)backgrounds {
+    NSDictionary *gallery=field(state,@"gallery");
+    [self button:@"‹ Desktop & Dock" key:@"back" x:250 w:158];
+    [self button:@"Add Files…" key:@"addFiles" x:416 w:117];
+    [self button:@"Add Folder…" key:@"addFolder" x:541 w:127];
+    [self button:@"Refresh" key:@"gallery.refresh" x:676 w:116];
+    y+=48;
+    if (![gallery count]) { [self row:@"Loading backgrounds…" detail:nil]; return; }
+    int index=number(gallery,@"index");
+    if (index>=3) {
+        NSButton *remove=[self button:@"Remove source" key:@"gallery.remove" x:260 w:162];
+        [remove setToolTip:@"Remove from the gallery. Original files stay on disk."];
+    }
+    [self choice:index>=3 ? @"" : @"Collection" key:@"gallery.filter" items:field(gallery,@"sources") index:index];
+    gridY=y+3;
+    NSArray *items=field(gallery,@"items");
+    [thumbnails removeAllObjects];
+    for (NSDictionary *item in items) {
+        NSData *data=[[[NSData alloc] initWithBase64EncodedString:text(item,@"preview") options:0] autorelease];
+        NSImage *image=[data length] ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
+        if (image) [thumbnails setObject:image forKey:text(item,@"name")];
+    }
+    if (![items count]) [self row:@"No backgrounds" detail:@"Try another collection or add images."];
+    else y+=(([items count]+2)/3)*134+6;
+    int current=number(gallery,@"page"), pages=number(gallery,@"pages");
+    if (pages>1) {
+        [[self button:@"Previous" key:@"previous" x:534 w:123] setEnabled:current>0];
+        [[self button:@"Next" key:@"next" x:666 w:116] setEnabled:current+1<pages];
+        [self row:[NSString stringWithFormat:@"Page %d of %d",current+1,pages] detail:nil];
+    }
+}
 - (void)render {
     if (!state) return;
     // A choice menu lives above both scroll views. Drop its responder and
@@ -369,6 +432,7 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
     NSArray *old=[[[content documentView] subviews] copy];
     for (NSView *v in old) [v removeFromSuperview];
     [old release]; [rows removeAllObjects]; [actions removeAllObjects];
+    if (page!=7 || ![visible count]) browsing=NO;
     y=91; [self setNeedsDisplay:YES];
     if (![visible count]) { pageHeight=70; [self layoutPanes]; return; }
     if (getenv("LUMEN_SESSION_TEST")) {
@@ -413,7 +477,9 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
             else [self row:@"Brightness" detail:field(state,@"brightness") ? pct(number(state,@"brightness")) : @"Unavailable"];
             if (seat && personal) [self button:@"Suspend…" key:@"suspend" x:612 w:168]; break;
         case 7:
-            [self choice:@"Wallpaper" key:@"wallpaper" items:words(@"Dusk|Dawn") index:number(state,@"wallpaper")];
+            if (browsing) { [self backgrounds]; break; }
+            [self button:@"Browse…" key:@"browse" x:648 w:132];
+            [self row:@"Wallpaper" detail:nil];
             [self choice:@"Dock icons" key:@"size" items:words(@"Small|Medium|Large") index:number(state,@"size")];
             if (field(state,@"dodge"))
                 [self choice:@"Dock visibility" key:@"dodge" items:words(@"Always visible|Dodge windows") index:number(state,@"dodge")];
@@ -435,12 +501,12 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
     messageY=bottom+12;
     pageHeight=messageY+([self message].length ? 34 : 0);
     [self layoutPanes];
-    if (page!=lastPage || tab!=lastTab) {
+    if (page!=lastPage || tab!=lastTab || browsing!=lastBrowsing) {
         [[content documentView] scrollPoint:NSZeroPoint];
         NSUInteger i=[visible indexOfObject:[NSNumber numberWithInt:page]];
         if (i!=NSNotFound) [[sidebar documentView] scrollRectToVisible:NSMakeRect(0,43*i,1,43)];
     }
-    lastPage=page; lastTab=tab;
+    lastPage=page; lastTab=tab; lastBrowsing=browsing;
 }
 - (void)drawRect:(NSRect)dirty {
     [LMColorWindowBg() set]; NSRectFill([self bounds]);
@@ -465,8 +531,8 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
     [offset translateXBy:-218 yBy:0]; [offset concat];
     int i;
     if (![visible count]) { LMLabel(@"No matching settings",252,30,500,21,YES,0x253248); return; }
-    LMLabel([titles objectAtIndex:page],251,19,520,24,YES,0x1b2941);
-    LMLabel([hints objectAtIndex:page],252,54,540,13,NO,0x566682);
+    LMLabel(browsing ? @"Wallpaper" : [titles objectAtIndex:page],251,19,520,24,YES,0x1b2941);
+    LMLabel(browsing ? [@"Current background  ·  " stringByAppendingString:[text(state,@"wallpaper") lastPathComponent]] : [hints objectAtIndex:page],252,54,540,13,NO,0x566682);
     for (NSArray *row in rows) {
         int top=[[row objectAtIndex:2] intValue];
         LMFill(NSMakeRect(250,top,542,42),0xffffff,8);
@@ -476,7 +542,28 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
             forKey:NSFontAttributeName]].width+3);
         LMLabel(value,778-width,top+12,width,13,NO,0x54637b);
     }
-    if (page==4) {
+    if (page==7 && !browsing) {
+        LMLabel([text(state,@"wallpaper") lastPathComponent],395,103,238,13,NO,0x54637b);
+    } else if (browsing) {
+        i=0;
+        for (NSDictionary *item in field(field(state,@"gallery"),@"items")) {
+            NSString *name=text(item,@"name");
+            CGFloat x=250+(i%3)*184, top=gridY+(i/3)*134;
+            BOOL selected=[name isEqual:text(state,@"wallpaper")];
+            LMFill(NSMakeRect(x,top,174,126),selected ? 0x1766d8 : 0xffffff,8);
+            NSImage *image=[thumbnails objectForKey:name];
+            if (image) {
+                NSRect r=NSMakeRect(x+3,top+3,168,94);
+                [NSGraphicsContext saveGraphicsState];
+                [[NSBezierPath bezierPathWithRoundedRect:r xRadius:6 yRadius:6] addClip];
+                [image drawInRect:r fromRect:NSZeroRect operation:NSCompositeSourceOver
+                    fraction:1 respectFlipped:YES hints:nil];
+                [NSGraphicsContext restoreGraphicsState];
+            } else LMLabel(@"Unavailable",x+44,top+41,123,12,NO,0x54637b);
+            LMLabel([name lastPathComponent],x+9,top+101,156,12,selected,selected ? 0xffffff : 0x25354e);
+            i++;
+        }
+    } else if (page==4) {
         for (i=0;i<3;i++) {
             int x=250+184*i;
             BOOL on=[text(state,@"mode") isEqual:[words(@"light|dark|auto") objectAtIndex:i]];
@@ -536,6 +623,7 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
 }
 - (NSString *)message {
     NSString *message=text(state,@"note");
+    if (![message length] && browsing) message=@"Choose an image to apply it. Added files and folders stay in place.";
     if (![message length] && page==7 && number(state,@"dodge")) message=@"Move the pointer to the bottom edge to reveal the dock.";
     if (![message length] && page==3) message=text(field(state,@"screens"),@"message");
     if (![message length] && !number(state,@"personal")) message=@"Preview changes last for this session.";
@@ -545,11 +633,19 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
     if (pane==[sidebar documentView]) {
         if (p.y<3) return;
         int i=(p.y-3)/43;
-        if (i<[visible count]) { page=[[visible objectAtIndex:i] intValue]; [self render]; }
+        if (i<[visible count]) { browsing=NO; page=[[visible objectAtIndex:i] intValue]; [self render]; }
         return;
     }
     p.x+=218;
-    if ([visible count] && page==4) {
+    if (browsing) {
+        int i=0;
+        for (NSDictionary *item in field(field(state,@"gallery"),@"items")) {
+            if (NSPointInRect(p,NSMakeRect(250+(i%3)*184,gridY+(i/3)*134,174,126))) {
+                [self send:@"gallery.pick" value:text(item,@"name")]; return;
+            }
+            i++;
+        }
+    } else if ([visible count] && page==4) {
         if (NSPointInRect(p,NSMakeRect(250,91,542,96))) [self send:@"mode" value:[NSNumber numberWithInt:(p.x-250)/184]];
         if (NSPointInRect(p,NSMakeRect(414,260,368,42))) [self send:@"accent" value:[colors objectAtIndex:(int)(p.x-414)/46]];
     } else if (page==3 && [field(field(state,@"screens"),@"positions") count]>1 &&

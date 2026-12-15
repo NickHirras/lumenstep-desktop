@@ -205,8 +205,17 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     sleep 1
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.rtf"
     click 68 18
-    click 90 56
-    test -f "$profile/.config/lumenstep-dawn"
+    click 100 116
+    sleep 1
+    guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'wallpaper'
+    sleep .6
+    click 1090 335
+    sleep 1
+    click 901 475
+    sleep .6
+    grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
+    guest wlrctl toplevel close app_id:LumenSettings
+    sleep .6
     # Launch each packaged application from the dock on the 1600x1000 virtual seat.
     x=544
     for app in GWorkspace SimpleAgenda AddressManager GNUMail TextEdit Gallery featherpad mousepad LumenStore; do
@@ -253,7 +262,7 @@ grep -qx keep "$profile/Documents/existing"
 grep -qx older "$profile/LumenStep/Documents/existing"
 if grep -q lumen.profile=desktop /proc/cmdline; then
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.rtf"
-    test -f "$profile/.config/lumenstep-dawn"
+    grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
     test -f "$profile/Mailboxes/Inbox"
     test ! -s "$profile/Mailboxes/Inbox"
     # The single Terminal starts directly in the account home.
@@ -284,7 +293,8 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.rtf"
     click 68 18
     click 90 56
-    test ! -e "$profile/.config/lumenstep-dawn"
+    grep -Fx 'light E11D48 1' /run/user/1000/lumen-appearance
+    grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
     click 672 945
     sleep 2
     grep 'Contacts view: 1 visible' "$runtime/out/Contacts.log"

@@ -18,9 +18,9 @@ cd lumenstep-desktop
 ./lumen personal
 ```
 
-The personal window has network access. Use your host desktop to manage Wi-Fi, sound and screen locking. **Your work lives in `~/LumenStep/`.** Edit the welcome page in TextEdit, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a text or RTF file to edit it, or select it and press **Space** to preview it. Use **LumenStep → Change wallpaper** to switch palettes. Save changes before ending the session.
+The personal window has network access. Use your host desktop to manage Wi-Fi, sound and screen locking. **Your work lives in `~/LumenStep/`.** Edit the welcome page in TextEdit, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a text or RTF file to edit it, or select it and press **Space** to preview it. Use **System Settings → Desktop & Dock → Browse** to choose a wallpaper. Save changes before ending the session.
 
-For the fictional data shown in the tour, run `./lumen desktop`. This disposable demo runs all nine dock apps on native Wayland. The dots show which programs are running. Use **Applications** to launch by name and **Window** to minimize, maximize or close the focused window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
+For the fictional data shown in the tour, run `./lumen desktop`. This disposable demo runs all nine dock apps on native Wayland. The dots show which programs are running. Press **Super** to launch by name. Use the window controls to minimize, maximize or close a window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
 
 ## Install the Debian packages
 
@@ -72,7 +72,15 @@ Open **LumenStep → System Settings** or use the dock. The [GNUstep settings ap
 * **Displays** lets you arrange monitors, change resolution, refresh rate, scaling and rotation, and disable individual outputs. Confirm within 15 seconds to keep a change. Personal logins restore confirmed settings for matching monitors. Mirroring is not supported.
 * **Tray** icons come from StatusNotifierItem and AppIndicator applications on the session bus. Legacy XEmbed icons require a separate bridge.
 
+### Wallpapers
+
+Open **System Settings → Desktop & Dock → Browse**. Choose a thumbnail to apply it immediately. Switch collections to browse installed backgrounds, your pictures or an added source. **Add Files** accepts individual images. **Add Folder** includes subfolders. Use **Refresh** to pick up changes. **Remove source** stops listing that source without deleting your pictures. Keep linked originals available. If the selected file goes missing, the desktop falls back to Dusk.
+
+The gallery looks in the system and user XDG data directories under `backgrounds` and `wallpapers`, Debian’s desktop-base images, and the Wallpapers and Backgrounds folders in Pictures. Static images use installed GdkPixbuf decoders and a centered crop. Personal sessions remember the choice and added paths in `$XDG_CONFIG_HOME/lumenstep-wallpaper.json` (normally under `~/.config`). Preview keeps them only for that session.
+
 ### Appearance and typography
+
+**LumenStep → Switch to Dark Mode** (or **Switch to Light Mode**) sets a manual appearance without changing the wallpaper. Choose **Auto** again in Appearance to resume the saved schedule.
 
 In **System Settings → Appearance**, choose **Light**, **Dark** or **Auto**. Auto switches at 07:00 and 19:00 local time by default. Set your own times, including schedules that cross midnight. Choose a preset or custom accent, and enable **Tint window surfaces** to blend the color into the panel, dock and Settings window.
 
@@ -216,7 +224,7 @@ Drag an empty part of the header to move a window or double-click it to toggle m
 
 ### Session controls
 
-Use **LumenStep → Change wallpaper** to switch palettes and **LumenStep → End nested session** to quit. All changes inside this disposable desktop are lost on exit. The launcher shares the parent Wayland socket with the trusted container and disables networking. It leaves the host desktop and login configuration alone.
+Use **System Settings → Desktop & Dock → Browse** to choose a wallpaper and **LumenStep → End nested session** to quit. All changes inside this disposable desktop are lost on exit. The launcher shares the parent Wayland socket with the trusted container and disables networking. It leaves the host desktop and login configuration alone.
 
 [Wallpaper](docs/screenshots/wallpaper.png) · [Two applications together](docs/screenshots/windows.png) · [Desktop roadmap](DESKTOP.md)
 

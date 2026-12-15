@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from backgrounds import Gallery, render, thumbnail
+
+
+class BackgroundTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = self.root = Path(tmp.name)
+        env = patch.dict(os.environ, HOME=str(root))
+        env.start()
+        self.addCleanup(env.stop)
+        for key, value in [('system_data_dirs', [str(root/'system')]), ('user_data_dir', str(root/'user')),
+                           ('user_config_dir', str(root/'.config')), ('user_special_dir', str(root/'Pics'))]:
+            mock = patch('backgrounds.GLib.get_' + key, return_value=value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.sample = render('Dawn', 250, 100)
+
+    def picture(self, name):
+        path = self.root/name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        self.sample.write_to_png(str(path))
+        return str(path)
+
+    def test_collections(self):
+        system = self.picture('system/wallpapers/Blue/contents/images/cloud.png')
+        user = self.picture('user/backgrounds/One.PNG')
+        other = self.picture('Pics/Wallpapers/Other.png')
+        for i in range(6):
+            self.picture(f'user/backgrounds/Leaf {i}.png')
+        gallery = Gallery(False)
+        gallery.request('open', None)
+        self.assertIn(system, gallery.entries)
+        self.assertIn(user, gallery.entries)
+        self.assertIn(other, gallery.entries)
+        page = gallery.request('filter', 2)
+        self.assertEqual(page['pages'], 2)
+        self.assertEqual(len(gallery.request('turn', 1)['items']), 2)
+        gallery.request('pick', user)
+        self.assertEqual(Gallery(False).current, 'Dusk')
+        self.assertFalse(gallery.config.exists())
+
+    def test_sources_and_persistence(self):
+        source = self.root/'New collection'
+        image = self.picture('New collection/subfolder/A view.png')
+        gallery = Gallery(True)
+        page = gallery.request('add', [str(source)])
+        self.assertTrue(page['items'][0]['preview'])
+        self.assertEqual(page['items'][0]['name'], image)
+        gallery.request('pick', image)
+        self.assertEqual(render(image, 128, 90).get_height(), 90)
+        gallery = Gallery(True)
+        self.assertEqual(gallery.current, image)
+        self.assertEqual(gallery.sources, [str(source)])
+        gallery.request('filter', 3)
+        other = self.picture('New collection/extra.png')
+        gallery.request('refresh', None)
+        self.assertIn(other, gallery.entries)
+        gallery.request('remove', None)
+        self.assertTrue(Path(image).exists())
+        gallery.request('add', [image, other])
+        gallery.request('open', None)
+        self.assertEqual(gallery.entries.count(image), 1)
+        with self.assertRaises(ValueError):
+            gallery.request('pick', '/not-a-source.png')
+        Path(image).unlink()
+        with self.assertRaises(ValueError):
+            thumbnail(image)
+        self.assertIn(other, json.loads(gallery.config.read_text())['sources'])
+
+    def test_previous_selection(self):
+        (self.root/'.config').mkdir()
+        (self.root/'.config/lumenstep-dawn').touch()
+        gallery = Gallery(True)
+        self.assertEqual(gallery.current, 'Dawn')
+        gallery.request('open', None)
+        gallery.request('pick', 'Dusk')
+        self.assertEqual(Gallery(True).current, 'Dusk')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -10,6 +10,8 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, GLib
 from art import icon, wallpaper
+import backgrounds
+from concurrent.futures import ThreadPoolExecutor
 from menus import GlobalMenu
 from settings import Settings, NM, SEAT
 from preferences import Preferences
@@ -20,7 +22,6 @@ INSTALLED = 'LUMEN_INSTALLED' in os.environ
 ROOT = Path('/usr/lib/lumenstep') if INSTALLED else Path('/')
 OUT = Path(os.getenv('LUMEN_OUT', '/out'))
 DOCUMENTS = Path(os.getenv('LUMEN_DOCUMENTS', Path.home() / 'Documents'))
-DAWN = Path.home() / '.config/lumenstep-dawn'
 THEME = str(ROOT / 'work/build/Lumen.theme')
 APPS = {
     'Files': ('GWorkspace', ['bash', 'files/start']),
@@ -129,7 +130,10 @@ class Desktop:
     def __init__(self):
         self.apps = {}
         self.buttons = {}
-        self.dawn = PERSONAL and DAWN.exists()
+        self.gallery = backgrounds.Gallery(PERSONAL)
+        self.background = self.gallery.current
+        self.wall_pool = ThreadPoolExecutor(max_workers=1)
+        self.requested_bg = None
         self.bg = None
         self.menu = None
         edge = Layer.Edge
@@ -161,7 +165,7 @@ class Desktop:
                 context.remove_class('compact')
             self.update_clock(rect.width)
 
-        system = [('Change wallpaper', self.switch),
+        system = [(None, self.toggle_scheme),
                   ('Log out' if SEAT else 'End nested session', self.logout),
                   ('System Settings…', lambda: self.settings.show())]
         self.accounts = None
@@ -239,22 +243,32 @@ class Desktop:
 
     def paint(self, win, ctx):
         w,h=win.get_allocated_width(),win.get_allocated_height()
-        if not self.bg or (w,h)!=(self.bg.get_width(),self.bg.get_height()):
-            self.bg = wallpaper(w,h,self.dawn)
+        request = self.background, w, h
+        if self.requested_bg != request:
+            self.requested_bg = request
+            if self.background in backgrounds.BUILTINS:
+                self.bg = backgrounds.render(*request)
+            else:
+                if not self.bg or (w,h) != (self.bg.get_width(),self.bg.get_height()):
+                    self.bg = wallpaper(w,h,False)
+                def ready(task):
+                    if request == self.requested_bg:
+                        if task.exception():
+                            self.bg = wallpaper(w,h,False)
+                            self.background = 'Dusk'
+                        else:
+                            self.bg = task.result()
+                        self.wall.queue_draw()
+                job = self.wall_pool.submit(backgrounds.render, *request)
+                job.add_done_callback(lambda job: GLib.idle_add(ready, job))
         ctx.set_source_surface(self.bg,0,0)
         ctx.paint()
         return True
 
-    def switch(self):
-        if PERSONAL:
-            if self.dawn:
-                DAWN.unlink(missing_ok=True)
-            else:
-                DAWN.touch()
-        self.dawn = not self.dawn
+    def toggle_scheme(self):
+        appearance = self.settings.appearance
+        appearance.set_mode('light' if appearance.effective_scheme() == 'dark' else 'dark')
         self.settings.publish()
-        self.bg = None
-        self.wall.queue_draw()
 
     def online_accounts(self):
         if self.accounts and self.accounts.poll() is None:
@@ -297,6 +311,9 @@ class Desktop:
         self.menu.connect("deactivate", lambda menu: menu.detach())
         self.menu.connect("deactivate", lambda menu: button.unset_state_flags(Gtk.StateFlags.PRELIGHT))
         for label, fn in choices:
+            if label is None:
+                dark = self.settings.appearance.effective_scheme() == 'dark'
+                label = 'Switch to Light Mode' if dark else 'Switch to Dark Mode'
             item = Gtk.MenuItem(label=label)
             item.connect('activate',lambda _,action=fn: action())
             self.menu.append(item)

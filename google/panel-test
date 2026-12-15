@@ -148,6 +148,17 @@ def check():
             profile = Path.home()/'.config/lumenstep-desktop.json'
             assert json.loads(profile.read_text())['dodge'] is True
             assert dock_visible()
+            click(1090,335)
+            time.sleep(1)
+            click(901,475)
+            selection = Path.home()/'.config/lumenstep-wallpaper.json'
+            for _ in range(30):
+                if selection.exists():
+                    break
+                time.sleep(.1)
+            assert json.loads(selection.read_text())['current'] == 'Dawn'
+            click(702,335)
+            print('Verified wallpaper gallery selection and profile persistence')
             subprocess.run(['wlrctl','toplevel','maximize','app_id:LumenSettings'], check=True)
             time.sleep(.4)
             assert not dock_visible()
