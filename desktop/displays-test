@@ -1,0 +1,21 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only the disposable compositor has access to the test's output-management requests.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+podman run --rm --network none --user 1000:1000 -v "$PWD/desktop:/desktop:ro" \
+    -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=2 -e WLR_RENDERER=pixman \
+    -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \
+    -e LUMEN_PODMAN_INTEGRATION=1 localhost/lumen-desktop dbus-run-session -- bash -ec '
+    mkdir -m700 "$XDG_RUNTIME_DIR"
+    LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /desktop/config >/tmp/display-test.log 2>&1 &
+    pid=$!
+    trap "kill $pid || true" EXIT
+    export WAYLAND_DISPLAY=wayland-0
+    for i in {1..60}; do
+        if wlr-randr >/dev/null 2>&1; then break; fi
+        sleep .1
+    done
+    wlr-randr || { cat /tmp/display-test.log; exit 1; }
+    python3 -B /desktop/test_displays.py -v
+'

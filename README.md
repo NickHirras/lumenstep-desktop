@@ -46,11 +46,12 @@ Open **LumenStep → System Settings** in the installed desktop.
 * **Network** shows the active connection, IPv4 address, gateway and NetworkManager’s internet connectivity status. Click the network symbol to open this page. Use the NetworkManager tray menu to choose a wireless network or **Manage connections** to edit profiles.
 * **Sound** controls the default output. Click the speaker for quick volume and mute controls, or scroll over it in five-point steps.
 * **Lock Screen** lets you choose an idle delay from 1 to 30 minutes. Press **Super+L** or choose **LumenStep → Lock Screen**. Type your Linux account password and press Enter to return.
+* **Displays** lets you arrange monitors, change resolution, refresh rate, scaling and rotation, and disable individual outputs. Confirm within 15 seconds to keep a change. Personal logins restore confirmed settings for matching monitors. Mirroring is not supported.
 * **Tray** icons come from StatusNotifierItem and AppIndicator applications on the session bus. Legacy XEmbed icons require a separate bridge.
 
 [![Network status in System Settings on Debian 13](docs/screenshots/settings.png)](docs/screenshots/settings.png)
 
-[Sound controls](docs/screenshots/sound-session.png) · [NetworkManager tray menu](docs/screenshots/tray-session.png)
+[Displays](docs/screenshots/displays.png) · [Sound controls](docs/screenshots/sound-session.png) · [NetworkManager tray menu](docs/screenshots/tray-session.png)
 
 The [login guide](login/README.md) explains required services, session isolation and limitations.
 

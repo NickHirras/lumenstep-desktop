@@ -8,6 +8,7 @@ import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from gi.repository import Gtk, GLib, Gdk
+from displays import DisplaysPane
 
 SEAT = 'LUMEN_LOGIN' in os.environ
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
@@ -181,6 +182,10 @@ class Settings:
         self.sound.add_events(Gdk.EventMask.SCROLL_MASK)
         self.sound.connect('scroll-event', self.scroll)
         self.network = self.indicator(bar, 'network-wired', 'Network', self.show)
+        displays = self.page('Displays', 'video-display', 'Resolution, scale and arrangement')
+        self.displays = DisplaysPane(displays, self.window, SEAT and PERSONAL)
+        if SEAT and PERSONAL:
+            self.displays.restore()
         self.popover = Gtk.Popover.new(self.sound)
         quick = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
         self.popover.add(quick)
@@ -212,6 +217,8 @@ class Settings:
     def select(self, side, item):
         if item:
             self.stack.set_visible_child(self.stack.get_children()[item.get_index()])
+            if self.stack.get_visible_child_name() == 'Displays':
+                self.displays.refresh()
 
     def show(self, page=0):
         self.popover.popdown()

@@ -37,6 +37,8 @@ for profile in session desktop; do
         -device virtserialport,chardev=security,name=org.lumenstep.security \
         -chardev file,id=tray,path="tray-$profile.png" \
         -device virtserialport,chardev=tray,name=org.lumenstep.tray \
+        -chardev file,id=displays,path="displays-$profile.png" \
+        -device virtserialport,chardev=displays,name=org.lumenstep.displays \
         -audiodev none,id=audio -device ich9-intel-hda -device hda-duplex,audiodev=audio \
         -device virtio-rng-pci -nic user,model=virtio-net-pci,restrict=on -display none -serial file:"$log" || {
         tail -60 "$log" >&2
