@@ -1,6 +1,6 @@
-# Debian 13 login sessions
+# Debian login sessions
 
-LumenStep runs as the signed-in seat user on a Wayland compositor with XWayland disabled. **Use a disposable Debian 13 amd64 VM.** The desktop is experimental. Set a Linux account password before testing lock and unlock. Keep a working alternative desktop available.
+LumenStep runs as the signed-in seat user on a Wayland compositor with XWayland disabled. **Use a disposable amd64 VM.** Debian 13 is the stable target. Sid support and the desktop itself are experimental. Set a Linux account password before testing lock and unlock. Keep a working alternative desktop available.
 
 ## Choose a session
 
@@ -25,7 +25,35 @@ Both installed sessions run swaylock on the actual login seat with PAM. The pers
 
 Nested windows cannot secure the host. Use your host’s screen lock. `./lumen personal` uses slirp4netns for outbound networking with host loopback disabled. It does not expose the host NetworkManager or audio socket. `./lumen desktop` and the installed preview keep applications offline.
 
+## What APT installs
+
+The desktop depends on the session, PAM and systemd login integration, D-Bus user sessions, polkit with a standalone MATE authentication agent, XDG tools, standard user directories, shared MIME data and the GTK desktop portal. Standard directories are initialized inside the personal profile. The minimal session retains its own smaller set of requirements.
+
+With APT’s default settings the [recommendations](recommends) also cover the following groups.
+
+| Group | Packages and services |
+| --- | --- |
+| Network and authentication | NetworkManager, Wi-Fi support, BlueZ Bluetooth support and Mako notifications |
+| Audio | PipeWire audio or PulseAudio, WirePlumber, RTKit, ALSA utilities and volume controls |
+| Printing and discovery | CUPS, IPP over USB, printer settings, Avahi and mDNS |
+| Storage | UDisks, udiskie, GVfs backends and FUSE |
+| Laptop power | UPower and power profiles, with alternatives for existing TLP or laptop-mode-tools setups |
+| Appearance and media | Debian desktop artwork, Noto fonts, color emoji, GStreamer base and good plug-ins, PulseAudio output and libav |
+
+Use `apt -s install` with the file list below to inspect the plan. Add `--no-install-recommends` to skip optional packages. Installing daemons can enable machine-wide services. The private session currently forwards NetworkManager and audio. Automatic mounting, local printer access, Bluetooth controls, power profiles and graphical privilege prompts still need session integration. Installing artwork does not change the LumenStep wallpaper. The packages leave your choice of display manager alone.
+
 ## Build and test
+
+| Target | Build | Packages | VM test |
+| --- | --- | --- | --- |
+| Debian 13 | `./lumen packages trixie` | `build/packages/` | `./lumen session-test trixie` |
+| Sid | `./lumen packages sid` | `build/packages-sid/` | `./lumen session-test sid` |
+
+Both commands accept `both` and default to Trixie. Keep the archives separate. The two builds use the same amd64 binaries compiled on Trixie. Sid packages carry a `+sid1` version suffix and [suite-specific dependencies](dependencies.sid). They include a private copy of libdisplay-info.so.2 for the patched wlroots 0.18 compositor. The Sid ProjectCenter integration targets Debian’s 0.7.0-3 package. Recheck the VM tests when Sid changes. Never add a Trixie APT source to Sid to satisfy LumenStep dependencies.
+
+Each build also writes a portable package bundle named `build/lumenstep-<suite>-<version>-amd64.tar.gz`. Extract only the matching bundle, enter its directory and run `sha256sum -c SHA256SUMS` before following the local install steps. Those checksums detect corruption. They do not authenticate the publisher. APT still needs access to the target suite’s Debian repositories.
+
+To test the full recommended package set in a clean disposable container after building, run `bash login/test-defaults` or `LUMEN_SUITE=sid bash login/test-defaults`. This downloads and installs Debian dependencies inside the container and checks for unwanted desktop and login manager packages.
 
 Run these from the checkout on an amd64 Linux machine with rootless Podman and Python 3.
 
@@ -38,13 +66,13 @@ The first command writes local packages under `build/packages/` without installi
 
 The minimal guest also creates two simulated Wi-Fi radios with the kernel’s `mac80211_hwsim` module. One runs a private WPA2 access point. The other joins through the session’s filtered NetworkManager bus as the test account, checks its DHCP address and verifies that the saved profile belongs to that user. The test uses only guest devices and a disposable password.
 
-The full desktop test saves an RTF edit, adds a contact and changes the wallpaper. It signs in again to verify those changes. The test makes a temporary signing key and an additional package, `lumenstep-archive`, for a read-only local repository. Two fresh snapshots install it, reject a modified index, refresh the signed repository and ask APT for one profile with recommendations disabled. The test invokes the session entry through greetd on tty7, checks for XWayland, captures the desktop, launches each available dock app in the full profile, selects **LumenStep → Log out**, checks the original GTK settings and purges the LumenStep packages. Logs and screenshots are under `build/login/`. The full-session capture in `build/login/login-desktop.png` supplies the README image at `docs/screenshots/login.png`. The temporary key is discarded. Never publish the test repository.
+The full desktop test checks APT’s default installation plan, installs with recommendations disabled, and saves an RTF edit, adds a contact and changes the wallpaper. It signs in again to verify those changes. The test makes a temporary signing key and an additional package, `lumenstep-archive`, for a read-only local repository. Two fresh snapshots install it, reject a modified index, refresh the signed repository and ask APT for one profile with recommendations disabled. The test invokes the session entry through greetd on tty7, checks for XWayland, captures the desktop, launches each available dock app in the full profile, selects **LumenStep → Log out**, checks the original GTK settings and purges the LumenStep packages. Logs and screenshots are under `build/login/` or `build/login-sid/`. The full-session capture in `build/login/login-desktop.png` supplies the README image at `docs/screenshots/login.png`. The temporary key is discarded. Never publish the test repository.
 
 ## Install local builds in a VM
 
-Copy the contents of `build/packages/` into an empty directory on a Debian 13 VM with a Wayland-capable display manager, systemd-logind, working graphics and unprivileged user namespaces. From that directory, choose one command.
+Copy the contents of the matching package directory into an empty directory on a VM with a Wayland-capable display manager, systemd-logind, working graphics and unprivileged user namespaces. From that directory, run `sudo apt update` and choose one command in Bash.
 
-```sh
+```bash
 # Minimal session
 sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 
@@ -105,6 +133,6 @@ sudo apt install lumenstep-desktop
 
 The installer contains a Deb822 source in `/etc/apt/sources.list.d/lumenstep.sources` with `Signed-By` pointing at `/usr/share/keyrings/lumenstep-archive.gpg`. It runs no maintainer scripts. Local desktop packages leave APT configuration alone. Purge the archive package to remove the source and key.
 
-For maintainers, increment [version](version) for each new build. After building and testing, run `bash login/archive FULL_UPPERCASE_SIGNING_KEY_FINGERPRINT` on a trusted signing machine with GnuPG, dpkg-dev and gzip. It stages packages, a signed SHA256 manifest, Packages indexes, Release, Release.gpg and InRelease under `build/archive/`. Keep private keys outside the checkout and container build context. The script performs no upload.
+For maintainers, increment [version](version) for each new build. After building and testing, run `bash login/archive FULL_UPPERCASE_SIGNING_KEY_FINGERPRINT` on a trusted signing machine with GnuPG, dpkg-dev and gzip. It stages packages, a signed SHA256 manifest, Packages indexes, Release, Release.gpg and InRelease under `build/archive/`. For Sid, run `LUMEN_SUITE=sid bash login/archive FULL_UPPERCASE_SIGNING_KEY_FINGERPRINT` and use `build/archive-sid/` at `https://lumenstep.org/apt/sid/`. Keep private keys outside the checkout and container build context. The script performs no upload.
 
 Before publication, audit [upstream licenses and corresponding sources](../LICENSING.md), verify the public key fingerprint through an independent channel, and confirm the Pages URL in [archive](archive). The intended layout uses GitHub Releases for versioned files and GitHub Pages at `https://lumenstep.org/apt/trixie/` for the flat signed archive including the packages. Preserve older package files while updating indexes and publish each version only once.

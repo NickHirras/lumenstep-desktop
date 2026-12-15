@@ -23,6 +23,7 @@ The table lists the principal licenses recorded in the installed Debian packages
 | [GWorkspace](https://sources.debian.org/src/gworkspace/1.1.0-2/debian/copyright/), [SimpleAgenda](https://sources.debian.org/src/agenda.app/0.47-2/debian/copyright/) and [GNUMail](https://sources.debian.org/src/gnumail/1.4.0-3/debian/copyright/) | GPL-2.0-or-later for the apps | In-process plug-ins that access application objects |
 | [KDE AppMenu protocol](desktop/protocols/appmenu.xml) | MIT, David Edmundson | Server bindings generated at build time |
 | [labwc](https://sources.debian.org/src/labwc/0.8.3-1/debian/copyright/) | GPL-2.0-only for the main compositor | Separate process, controlled over Wayland |
+| libdisplay-info.so.2 | Debian libdisplay-info2 copyright and license notices | Sid compositor packages carry a private copy and ship the Debian notices in `/usr/share/doc/lumenstep-compositor/libdisplay-info.copyright` |
 | [wlroots 0.18.2](LICENSES/wlroots.txt) | MIT for the upstream source | The desktop image builds a private library with the [scene](desktop/rounded.patch) and [seat](desktop/appmenu.patch) patches and keeps the upstream notice in `/opt/lumen/wlroots-LICENSE` |
 | [TextEdit](textedit/UPSTREAM-COPYRIGHT) | Apple sample code terms, listed as AML by Debian | Source patch and Objective-C additions |
 | [PikoPixel](https://twilightedge.com/mac/pikopixel/) | GNU AGPL v3 with upstream's version clause | Separate app, downloaded and built locally |

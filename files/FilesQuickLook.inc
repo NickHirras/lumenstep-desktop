@@ -2,8 +2,9 @@
 // Interactive Quick Look preview window for the Lumen Files viewer.
 
 @interface NSObject (LumenQuickLookHost)
-- (void)quickLookStep:(NSInteger)delta;
+- (void)moveSelectionBy:(NSInteger)delta;
 - (void)quickLookClose;
+- (void)moveSelectionByRow:(NSInteger)direction;
 - (void)quickLookActivateCurrent;
 @end
 
@@ -301,19 +302,19 @@
                 return;
             }
             if (c == NSLeftArrowFunctionKey) {
-                [filesOwner quickLookStep:-1];
+                [filesOwner moveSelectionBy:-1];
                 return;
             }
             if (c == NSRightArrowFunctionKey) {
-                [filesOwner quickLookStep:1];
+                [filesOwner moveSelectionBy:1];
                 return;
             }
-            if (!textMode && c == NSUpArrowFunctionKey) {
-                [filesOwner quickLookStep:-1];
+            if (c == NSUpArrowFunctionKey) {
+                [filesOwner moveSelectionByRow:-1];
                 return;
             }
-            if (!textMode && c == NSDownArrowFunctionKey) {
-                [filesOwner quickLookStep:1];
+            if (c == NSDownArrowFunctionKey) {
+                [filesOwner moveSelectionByRow:1];
                 return;
             }
             if (c == NSCarriageReturnCharacter || c == NSEnterCharacter) {

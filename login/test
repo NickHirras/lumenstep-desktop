@@ -4,7 +4,8 @@ set -euo pipefail
 bash login/profile-test
 command -v qemu-system-x86_64 >/dev/null
 bash login/make-disk
-out=$PWD/build/login
+source login/suite
+out=$vm
 mkdir -p "$out/input"
 (
     GNUPGHOME=$(mktemp -d)

@@ -22,6 +22,16 @@ sed 's|file:/mnt|file:/tmp/altered|' "$sourcefile" >/tmp/altered.sources
 if refresh /tmp/altered.sources >/tmp/rejected 2>&1; then exit 1; fi
 grep -Ei 'signature|BADSIG|not signed' /tmp/rejected >/dev/ttyS0
 refresh "$sourcefile"
+if [[ $profile = desktop ]]; then
+    # Check the normal APT plan. The offline guest only caches required archives.
+    apt-get -s --no-remove --install-recommends install lumenstep-desktop >/tmp/plan
+    { dpkg-query -W -f='${Package}\n'; awk '/^Inst / {print $2}' /tmp/plan; } >/tmp/planned
+    for pkg in cups rtkit avahi-daemon libnss-mdns udiskie udisks2 gvfs-backends \
+            pipewire-audio upower desktop-base fonts-noto-color-emoji gstreamer1.0-libav; do
+        grep -qx "$pkg" /tmp/planned || { echo "Missing recommendation: $pkg" >/dev/ttyS0; exit 1; }
+    done
+    echo LUMEN_RECOMMENDS_PASS >/dev/ttyS0
+fi
 apt-get -y --no-install-recommends install "lumenstep-$profile"
 if [[ $profile = desktop ]]; then
     apt-get -y --no-install-recommends install lumenstep-developer
@@ -30,6 +40,11 @@ if [[ $profile = desktop ]]; then
     LD_LIBRARY_PATH="$local_lib" ldd "$local_lib/GNUstep/Applications/Gorm.app/Gorm" >/tmp/gorm-linked
     if grep "not found" /tmp/gorm-linked; then exit 1; fi
     command -v ProjectCenter
+    command -v xdg-user-dirs-update xdg-open
+    lib=/usr/lib/lumenstep/opt/lumen
+    LD_LIBRARY_PATH="$lib" ldd "$lib/labwc-native" >/tmp/compositor-linked
+    if grep 'not found' /tmp/compositor-linked; then exit 1; fi
+    grep -Fq "=> $lib/libwlroots-0.18.so" /tmp/compositor-linked
     cp -r /usr/lib/lumenstep/opt/ProjectCenterLumen.bundle/Resources/Samples/Tidewatch /tmp/Tidewatch
     make -C /tmp/Tidewatch >/tmp/sample-build.log
     test -x /tmp/Tidewatch/Tidewatch.app/Tidewatch

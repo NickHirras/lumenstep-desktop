@@ -22,10 +22,10 @@ For the fictional data shown in the tour, run `./lumen desktop`. This disposable
 
 ## Install the Debian packages
 
-Use a **Debian 13 amd64 VM** with a working Wayland display manager and systemd-logind. Keep your existing desktop available. The personal login uses the machine’s network and audio services. Set a Linux account password before signing in so you can unlock the screen. Public binary releases and the APT repository are still in preparation.
+Start with an **amd64 VM running Debian 13 (Trixie) or Debian Sid** with a working Wayland display manager and systemd-logind. Keep your existing desktop available. The personal login uses the machine’s network and audio services. Set a Linux account password before signing in so you can unlock the screen. Public binary releases and the APT repository are still in preparation.
 
-1. Build from the checkout using `./lumen packages`. This creates local packages in `build/packages/` and leaves your system unchanged.
-2. Copy the generated `.deb` files into an empty directory in the VM. Open a Bash terminal there and install the full desktop with APT so it can resolve Debian dependencies.
+1. Build with `./lumen packages trixie` for Debian 13 or `./lumen packages sid` for unstable. Use `./lumen packages both` to produce both sets. The default is Trixie. Use only the directory matching your target system, `build/packages/` for Trixie or `build/packages-sid/` for Sid. Sid is a rolling target and library updates can require a new build.
+2. Copy the selected directory’s `.deb` files into an empty directory in the VM. You can also extract the matching `build/lumenstep-<suite>-<version>-amd64.tar.gz` bundle and run `sha256sum -c SHA256SUMS` inside its directory. Open a Bash terminal there and install the full desktop with APT so it can resolve Debian dependencies.
 
    ```bash
    sudo apt update
@@ -37,7 +37,9 @@ Use a **Debian 13 amd64 VM** with a working Wayland display manager and systemd-
 
 [![TextEdit in the installed Debian 13 Wayland session captured in QEMU](docs/screenshots/login.png)](docs/screenshots/login.png)
 
-The [package guide](login/README.md) covers minimal installs, backing up your profile, removal and APT signing. Run `./lumen session-test` for automated installation and login tests in disposable QEMU guests.
+APT normally recommends services for networking, sound, printing, discovery, storage and power management, plus fonts, wallpapers and media codecs. Review APT’s proposed changes. Add `--no-install-recommends` for a lean install. Some host services still need desktop integration.
+
+The [package guide](login/README.md) covers minimal installs, backing up your profile, removal and APT signing. Run `./lumen session-test trixie` or `./lumen session-test sid` for automated installation and login tests in disposable QEMU guests.
 
 ## System Settings and panel
 
@@ -81,6 +83,12 @@ The [login guide](login/README.md) explains required services, session isolation
 ## Explore the demo
 
 The examples below use `./lumen desktop`. Its sample files and changes disappear on exit.
+
+### Quick Look in Files
+
+Select a file and press **Space**. Use **← / →** to browse nearby items or **↑ / ↓** to move by row. The preview updates and Files keeps the selected item in view behind it. Press **Space** again or **Esc** to return to that item. Try it on Afterglow.png in the demo, then press **→** to read Field Notes.rtf.
+
+[![Quick Look showing Afterglow.png above the Files window](docs/screenshots/files-quick-look.png)](docs/screenshots/files-quick-look.png)
 
 ### Global application menu
 

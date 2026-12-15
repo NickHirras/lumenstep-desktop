@@ -7,6 +7,9 @@ if [[ -n ${LUMEN_PERSONAL:-} ]]; then
     umask 077
     cd "$HOME"
     mkdir -p Documents .config
+    if [[ ! -e .config/user-dirs.dirs ]] && command -v xdg-user-dirs-update >/dev/null; then
+        xdg-user-dirs-update || echo 'Could not initialize personal XDG directories' >&2
+    fi
     if [[ ! -e .config/lumenstep-initialized ]]; then
         mkdir -p Documents/{Archive,Assets,Notes,Projects}
         cp -n /desktop/Welcome.rtf Documents/Welcome.rtf

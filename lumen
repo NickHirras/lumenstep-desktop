@@ -25,8 +25,14 @@ case $mode in
   desktop|desktop-native) exec bash desktop/run native ;;
   desktop-test|desktop-native-test) exec bash desktop/run native-test ;;
   desktop-mixed|desktop-mixed-test) exec bash desktop/run "${mode#desktop-}" ;;
-  packages) exec bash desktop/run session-package ;;
-  session-package|session-test) exec bash desktop/run "$mode" ;;
+  packages|session-package|session-test)
+    export LUMEN_SUITE=${2:-trixie}
+    case "$LUMEN_SUITE" in
+      trixie|sid|both) ;;
+      *) echo "Choose trixie, sid or both" >&2; exit 2 ;;
+    esac
+    if [[ $mode = packages ]]; then mode=session-package; fi
+    exec bash desktop/run "$mode" ;;
   video) exec bash docs/video/run ;;
   screenshots) exec bash docs/screenshots.sh ;;
   wayland-test) ./lumen build; exec bash wayland/run ;;

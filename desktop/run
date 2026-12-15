@@ -22,8 +22,12 @@ podman build -q -t localhost/lumen-gorm-build -f gorm/Containerfile gorm
 podman build -q -t localhost/lumen-gorm-stage -f gorm/Containerfile.desktop .
 podman build -q -t localhost/lumen-desktop -f desktop/Containerfile .
 if [[ $mode == session-* ]]; then
-    bash login/build
-    if [[ $mode == session-test ]]; then exec bash login/test; fi
+    suites=("${LUMEN_SUITE:-trixie}")
+    if [[ ${suites[0]} = both ]]; then suites=(trixie sid); fi
+    for target in "${suites[@]}"; do
+        LUMEN_SUITE="$target" bash login/build
+        if [[ $mode == session-test ]]; then LUMEN_SUITE="$target" bash login/test; fi
+    done
     exit 0
 fi
 network=none

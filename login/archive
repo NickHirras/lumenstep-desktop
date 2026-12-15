@@ -2,16 +2,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Run on the signing machine after ./lumen packages. No network or publication.
 set -euo pipefail
-uri=https://lumenstep.org/apt/trixie/
-out=$PWD/build/archive
+source login/suite
+uri=https://lumenstep.org/apt/$suite/
+out=$PWD/build/archive$suffix
 if [[ ${1:-} = --test ]]; then
-    out=$PWD/build/login/input
+    out=$vm/input
     uri=file:/mnt
     shift
 fi
 key=${1:?Supply the full signing key fingerprint}
 [[ $key =~ ^[A-F0-9]{40}$ ]] || exit 2
-version=$(cat login/version)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 pkg=$work/installer
@@ -36,12 +36,12 @@ Section: admin
 Priority: optional
 Maintainer: LumenStep contributors <lumenstep@users.noreply.github.com>
 Depends: ca-certificates
-Description: LumenStep APT source and archive signing key for Debian 13
+Description: LumenStep APT source and archive signing key for $distribution
  Installs a dedicated public key and Deb822 source for LumenStep updates.
 CONTROL
 chmod -R a+rX "$pkg"
 mkdir "$work/repo"
-cp build/packages/lumenstep-*_"$version"_*.deb "$work/repo/"
+cp "$packages"/lumenstep-*_"$version"_*.deb "$work/repo/"
 cd "$work/repo"
 dpkg-deb --root-owner-group --build "$pkg" .
 dpkg-scanpackages . /dev/null >Packages

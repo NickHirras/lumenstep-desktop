@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Shared by the packager, VM harness and archive signer.
+suite=${LUMEN_SUITE:-trixie}
+version=$(cat login/version)
+suffix=
+case $suite in
+    trixie) distribution='Debian 13' ;;
+    sid) distribution='Debian Sid'; suffix=-sid; version+=+sid1 ;;
+    *) echo "Unknown Debian suite: $suite" >&2; exit 2 ;;
+esac
+export LUMEN_SUITE="$suite"
+packages="$PWD/build/packages$suffix"
+vm="$PWD/build/login$suffix"

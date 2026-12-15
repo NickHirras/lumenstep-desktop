@@ -50,6 +50,7 @@
 - (id)initWithFrame:(NSRect)frame viewer:(id)controller;
 - (void)refresh;
 - (void)select:(FSNode *)node;
+- (void)scrollSelectionIntoView:(NSUInteger)index;
 - (void)clearSearch:(id)sender;
 - (CGFloat)columnWidth;
 - (NSArray *)columnPaths;
@@ -726,14 +727,22 @@
     }
 }
 
-- (void)quickLookStep:(NSInteger)delta
+- (void)moveSelectionBy:(NSInteger)delta
 {
     if (![items count]) return;
-    NSUInteger i = selection ? [items indexOfObject:selection] : NSNotFound;
-    if (i == NSNotFound) i = 0;
-    else if (delta < 0 && i > 0) i--;
-    else if (delta > 0 && i + 1 < [items count]) i++;
-    [self select:[items objectAtIndex:i]];
+    NSUInteger current = selection ? [items indexOfObject:selection] : NSNotFound;
+    NSInteger next = current == NSNotFound ? 0 : (NSInteger)current + delta;
+    if (next < 0 || next >= (NSInteger)[items count]) return;
+    [self select:[items objectAtIndex:next]];
+    [self scrollSelectionIntoView:next];
+    [self ensureColumnVisible];
+}
+
+- (void)moveSelectionByRow:(NSInteger)direction
+{
+    FilesTab *tab = [self activeTab];
+    NSInteger stride = tab && tab->viewMode == ViewGrid ? [self columns] : 1;
+    [self moveSelectionBy:direction * stride];
 }
 
 - (void)quickLookActivateCurrent
@@ -2370,8 +2379,16 @@
 - (void)scrollSelectionIntoView:(NSUInteger)index
 {
     FilesTab *tab = [self activeTab];
-    if (!tab || tab->viewMode == ViewColumns) return;
+    if (!tab) return;
     CGFloat top = [self contentTop];
+    if (tab->viewMode == ViewColumns) {
+        NSString *path = [[self currentPath] stringByResolvingSymlinksInPath];
+        CGFloat offset = [self columnOffsetForPath:path];
+        CGFloat row = index * 34;
+        CGFloat visible = NSHeight([self bounds]) - top - Footer - 32;
+        [self setColumnOffset:MAX(0, MIN(row, MAX(offset, row + 31 - visible))) forPath:path];
+        return;
+    }
     BOOL gridView = (tab->viewMode == ViewGrid);
     NSRect r = [self itemRect:index];
     tab->scrollOffset += MAX(0, NSMaxY(r) - NSHeight([self bounds]) + Footer);
@@ -2447,14 +2464,7 @@
     }
 
     if (c == NSUpArrowFunctionKey || c == NSDownArrowFunctionKey) {
-        if (![items count]) return;
-        NSUInteger i = selection ? [items indexOfObject:selection] : NSNotFound;
-        if (i == NSNotFound) i = 0;
-        else if (c == NSUpArrowFunctionKey && i > 0) i--;
-        else if (c == NSDownArrowFunctionKey && i + 1 < [items count]) i++;
-        [self select:[items objectAtIndex:i]];
-        [self scrollSelectionIntoView:i];
-        [self ensureColumnVisible];
+        [self moveSelectionByRow:c == NSUpArrowFunctionKey ? -1 : 1];
         return;
     }
 

@@ -155,6 +155,20 @@ sleep .3
 grep -Fq 'FilesView: grid' /out/Files.log
 point 1599 999
 grim /out/verify-icons.png
+# In the five-column grid, Down moves from Archive to Field Notes, even
+# while previewing. Up in the text preview must return to the same folder.
+click 508 286
+wtype -k space
+sleep .5
+wlrctl toplevel list state:active | grep -q '^GWorkspace: Archive'
+wtype -k Down
+sleep .45
+wlrctl toplevel list state:active | grep -q '^GWorkspace: Field Notes.rtf'
+wtype -k Up
+sleep .45
+wlrctl toplevel list state:active | grep -q '^GWorkspace: Archive'
+wtype -k Escape
+sleep .4
 wtype -M ctrl -k 1 -m ctrl
 sleep .3
 grep -Fq 'FilesView: list' /out/Files.log
