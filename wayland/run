@@ -1,0 +1,10 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p build/wayland
+podman build -q -f wayland/Containerfile -t localhost/lumen-wayland .
+exec podman run --rm --init --network=none \
+   -v "$PWD/build/wayland:/out" -v "$PWD/wayland:/tests:ro" \
+   -v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro" \
+   -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+   localhost/lumen-wayland xvfb-run -a -s '-screen 0 1440x960x24' bash /tests/test.sh

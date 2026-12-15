@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+bundle=build/files/FilesDemo.bundle
+mkdir -p "$bundle/Resources"
+echo '{ NSExecutable = FilesDemo; NSPrincipalClass = FilesDemo; }' > "$bundle/Resources/Info-gnustep.plist"
+framework=$(find /usr/lib -type d -name FSNode.framework -print -quit)
+gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -I "$framework/Versions/1/Headers" \
+    -o "$bundle/FilesDemo" files/FilesDemo.m $(gnustep-config --gui-libs)

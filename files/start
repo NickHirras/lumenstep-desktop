@@ -1,0 +1,43 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+root=/tmp/Studio
+mkdir -p "$root"/{Archive,Assets,Notes,Projects/Fieldwork}
+cp /seed/Afterglow.png "$root/Afterglow.png"
+cp /seed/FieldNotes.rtf "$root/Field Notes.rtf"
+cp /seed/Afterglow.png "$root/Assets/Afterglow.png"
+cat >"$root/Launch Checklist.txt" <<'TEXT'
+Launch checklist
+
+Review the project notes and the selected artwork.
+Confirm the palette and the export dimensions.
+Archive the previous draft after sign-off.
+TEXT
+cat >"$root/Project Brief.md" <<'TEXT'
+# Fieldwork
+
+A small visual study of color and atmosphere after dusk.
+Deliver a square image and a short set of notes.
+TEXT
+cp "$root/Project Brief.md" "$root/Projects/Fieldwork/Brief.md"
+cp "$root/Launch Checklist.txt" "$root/Notes/Checklist.txt"
+cp "$root/Field Notes.rtf" "$root/Notes/Field Notes.rtf"
+cat >"$root/Archive/Previous Direction.txt" <<'TEXT'
+Previous direction
+
+Start with a limited palette, then test warmer colors in the sky.
+TEXT
+touch -t 202612101624 "$root/Archive"
+touch -t 202612121425 "$root/Assets"
+touch -t 202612140910 "$root/Notes"
+touch -t 202612141155 "$root/Projects"
+touch -t 202612141130 "$root/Afterglow.png"
+touch -t 202612141019 "$root/Field Notes.rtf"
+touch -t 202612131530 "$root/Launch Checklist.txt"
+touch -t 202612121830 "$root/Project Brief.md"
+
+exec GWorkspace -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    -GSAppKitUserBundles '("/opt/FilesDemo.bundle")' -no_desktop YES -hidedock YES -xbundle NO \
+    -uses_recycler NO -usefiend NO -tshelf NO -uses_inspector NO -NoWarnOnQuit YES \
+    -GSMetadataIndexingEnabled NO -GSFileBrowserHideDotFiles YES

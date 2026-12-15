@@ -1,0 +1,54 @@
+#!/bin/bash
+set -euo pipefail
+cd /out
+LUMEN_CALENDAR_TEST_DATE=1 bash /demo/start >run.log 2>&1 &
+pid=$!
+trap 'kill -KILL "$pid" 2>/dev/null || true' EXIT
+win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
+grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
+grep -q 'AgendaDemo.bundle/AgendaDemo' "/proc/$pid/maps"
+xdotool windowfocus "$win" sleep .35
+import -window "$win" main.png
+click() {
+    xdotool mousemove --window "$win" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .2
+}
+click 1130 53
+grep -q 'Calendar month 2027-01, selected 2027-01-01' run.log
+import -window "$win" next-month.png
+click 1180 53
+grep -q 'Calendar month 2026-12, selected 2026-12-14' run.log
+click 56 355
+grep -q 'Calendar Studio hidden' run.log
+import -window "$win" filtered.png
+click 56 355
+grep -q 'Calendar Studio visible' run.log
+click 445 471
+grep -q 'selected 2026-12-14, Creative review' run.log
+import -window "$win" selected.png
+xdotool key Return sleep .5
+editor=$(xdotool search --onlyvisible --name '^Edit appointment$' | head -1)
+import -window "$editor" editor.png
+xdotool windowfocus "$editor" type --delay 45 'Creative review revised'
+xdotool mousemove --window "$editor" 378 389 click 1 sleep .4
+click 446 471
+grep -q 'selected 2026-12-14, Creative review revised' run.log
+import -window "$win" revised.png
+click 1233 53
+editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
+xdotool windowfocus "$editor" type --delay 45 'Proof delivery'
+xdotool mousemove --window "$editor" 378 389 click 1 sleep .4
+click 445 494
+grep -q 'selected 2026-12-14, Proof delivery' run.log
+import -window "$win" created.png
+test "$(grep -c 'LocalStore written to .*Studio$' run.log)" -ge 3
+kill -KILL "$pid"
+wait "$pid" 2>/dev/null || true
+LUMEN_CALENDAR_TEST_DATE=1 bash /demo/start >restart.log 2>&1 &
+pid=$!
+win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
+xdotool windowfocus "$win" sleep .35
+click 445 472
+grep -q 'selected 2026-12-14, Creative review revised' restart.log
+click 445 494
+grep -q 'selected 2026-12-14, Proof delivery' restart.log
+echo 'Verified SimpleAgenda and Lumen, month navigation, calendar filtering, event selection, and edits and additions surviving restart.'

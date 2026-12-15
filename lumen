@@ -1,0 +1,135 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+if ! podman image exists localhost/lumen-dev; then
+    podman build -t lumen-dev .
+fi
+opts=(--rm --network=none -v "$PWD:/work" -e HOME=/tmp)
+image=localhost/lumen-dev
+mode=${1:-run}
+case $mode in
+  wayland-test) ./lumen build; exec bash wayland/run ;;
+  contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test)
+    ./lumen build
+    if [[ $mode == calendar* || $mode == suite-test ]]; then
+      podman build -q -f Containerfile.apps -t localhost/lumen-apps .
+    fi
+    if [[ $mode == suite-test ]]; then
+      # Isolate displays and output, and wait for every job even if one fails.
+      declare -A jobs
+      for app in contacts calendar files; do
+        mkdir -p "build/$app"
+        bash "$app/run" test >"build/$app/test.log" 2>&1 &
+        jobs[$app]=$!
+      done
+      result=0
+      for app in contacts calendar files; do
+        if wait "${jobs[$app]}" && [[ -s build/$app/main.png ]]; then
+          echo "$app passed (build/$app/main.png)"
+        else
+          echo "$app failed" >&2
+          tail -30 "build/$app/test.log" >&2
+          result=1
+        fi
+      done
+      exit "$result"
+    fi
+    app=${mode%-test}
+    if [[ $mode == *-test ]]; then exec bash "$app/run" test; fi
+    exec bash "$app/run" live ;;
+  mail|mail-test)
+    ./lumen build
+    image=localhost/lumen-mail
+    podman build -q -f gnumail/Containerfile -t "$image" .
+    mkdir -p build/mail
+    python3 gnumail/seed.py build/mail/seed
+    podman run --rm --network=none -v "$PWD/gnumail:/work/gnumail:ro" -v "$PWD/kit:/work/kit:ro" \
+      -v "$PWD/build/mail:/work/build/mail" "$image" bash gnumail/build.sh
+    opts=(--rm --init --network=none -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
+      -v "$PWD/build/mail/MailDemo.bundle:/opt/MailDemo.bundle:ro"
+      -v "$PWD/gnumail:/demo:ro" -v "$PWD/build/mail/seed:/seed:ro")
+    if [[ $mode == mail-test ]]; then
+      mkdir -p build/mail/results
+      exec podman run "${opts[@]}" -v "$PWD/build/mail/results:/out" "$image" \
+        xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test.sh
+    fi
+    set -- bash /demo/start ;;
+  piko|piko-demo|piko-test)
+    ./lumen build
+    bash pikopixel/build.sh
+    opts=(--rm --init --network=none -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
+      -v "$PWD/build/piko/source/PikoPixel/PikoPixel.app:/opt/PikoPixel.app:ro" -e HOME=/tmp)
+    flags=(-GSTheme /work/build/Lumen.theme -NSInterfaceStyleDefault NSWindows95InterfaceStyle
+      -GSSuppressAppIcon YES -ToolModifierTipsPanelEnabledState NO -DefaultGridVisibility NO)
+    if [[ $mode == piko-test ]]; then
+      python3 pikopixel/afterglow.py build/piko/Afterglow.png
+      exec podman run "${opts[@]}" -v "$PWD/build/piko:/piko" -v "$PWD/pikopixel/test.sh:/test.sh:ro" \
+        "$image" xvfb-run -a -s '-screen 0 1440x960x24' bash /test.sh "${flags[@]}"
+    fi
+    mkdir -p Documents
+    opts+=(-v "$PWD/Documents:/Documents" -w /Documents)
+    set -- /opt/PikoPixel.app/PikoPixel "${flags[@]}"
+    if [[ $mode == piko-demo ]]; then
+      if [[ ! -e Documents/Afterglow.png ]]; then
+        python3 pikopixel/afterglow.py Documents/Afterglow.png
+      fi
+      set -- "$@" -GSFilePath /Documents/Afterglow.png
+    fi ;;
+  edenmath|agenda|textedit-stock|textedit|demo|editor-test|compare)
+    ./lumen build
+    image=localhost/lumen-apps
+    podman build -q -f Containerfile.apps -t "$image" .
+    opts=(--rm --init --network=none -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -e HOME=/tmp)
+    ;;
+esac
+case $mode in
+  textedit|demo|editor-test)
+    image=localhost/lumen-editor
+    podman build -q -f textedit/Containerfile -t "$image" .
+    binary=build/editor/TextEdit.app/TextEdit
+    for dep in textedit/{Containerfile,build.sh,*.inc,*.patch,compile}; do
+      if [[ ! -x "$binary" || "$dep" -nt "$binary" ]]; then
+        bash textedit/compile
+        break
+      fi
+    done
+    if [[ $mode == editor-test ]]; then
+      exec podman run "${opts[@]}" -v "$PWD/build/editor:/work/build/editor" \
+        -v "$PWD/textedit:/work/textedit:ro" "$image" \
+        xvfb-run -a -s '-screen 0 1280x940x24' bash textedit/test.sh
+    fi
+    mkdir -p Documents
+    opts+=(-v "$PWD/Documents:/Documents" -w /Documents
+      -v "$PWD/build/editor/TextEdit.app:/opt/TextEdit.app:ro")
+    set -- /opt/TextEdit.app/TextEdit -NSInterfaceStyleDefault NSWindows95InterfaceStyle
+    if [[ $mode == demo ]]; then
+      cp -n textedit/FieldNotes.rtf Documents/FieldNotes.rtf
+      set -- "$@" -GSFilePath /Documents/FieldNotes.rtf
+    fi ;;
+esac
+case $mode in
+  compare)
+    mkdir -p build/apps
+    opts+=(-v "$PWD/build/apps:/work/build/apps" -v "$PWD/compare.sh:/work/compare.sh:ro")
+    set -- xvfb-run -a -s '-screen 0 1280x900x24' bash compare.sh ;;
+  run|mail|piko|piko-demo|edenmath|agenda|textedit-stock|textedit|demo)
+    : "${DISPLAY:?Run from a graphical X11 or XWayland session}"
+    auth=${XAUTHORITY:-$HOME/.Xauthority}
+    opts+=(-e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix:ro)
+    if [[ -f $auth ]]; then
+        opts+=(-v "$auth:/tmp/authority:ro" -e XAUTHORITY=/tmp/authority --hostname "$(hostname)")
+    fi
+    case $mode in
+      run) set -- make run ;;
+      edenmath) set -- EdenMath ;;
+      agenda) set -- SimpleAgenda ;;
+      textedit-stock) set -- TextEdit ;;
+    esac
+    if [[ $mode != mail && $mode != run && $mode != piko* ]]; then
+      set -- "$@" -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES
+    fi ;;
+  test|build|clean) set -- make "$1" ;;
+  shell) shift ;;
+  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test]"; exit 1 ;;
+esac
+exec podman run "${opts[@]}" "$image" "$@"

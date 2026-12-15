@@ -1,0 +1,47 @@
+#!/bin/bash
+# Run in the test image. Only Weston uses Xvfb for a virtual monitor and input devices.
+set -euo pipefail
+export HOME=/tmp XDG_RUNTIME_DIR=/tmp/runtime WAYLAND_DISPLAY=lumen-test
+mkdir -m700 "$XDG_RUNTIME_DIR"
+weston --backend=x11 --renderer=pixman --width=1440 --height=960 \
+    --socket="$WAYLAND_DISPLAY" --idle-time=0 --no-config >/out/weston.log 2>&1 &
+server=$!
+trap 'kill "${client:-}" "$server" 2>/dev/null || true' EXIT
+for i in {1..100}; do
+    [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] && break
+    kill -0 "$server" || { tail /out/weston.log; exit 1; }
+    sleep .05
+done
+env -u DISPLAY WAYLAND_DEBUG=client LUMEN_TEST=1 /work/build/Gallery.app/Gallery \
+    -GSBackend libgnustep-wayland -GSSuppressAppIcon YES >/out/client.log 2>&1 &
+client=$!
+for i in {1..100}; do
+    if grep -q 'Page 0 Lumen' /out/client.log && grep -q 'wl_pointer.*enter(' /out/client.log; then break; fi
+    kill -0 "$client" || { tail /out/client.log; exit 1; }
+    sleep .1
+done
+grep -q 'Page 0 Lumen' /out/client.log
+grep -q 'get_toplevel' /out/client.log
+grep -q 'attach(wl_buffer' /out/client.log
+sleep .5
+kill -0 "$client"
+import -window root /out/gallery.png
+# Weston positions the window. Use the initial Wayland enter event to translate
+# the virtual pointer from monitor coordinates into the decorated window.
+read -r px py < <(sed -nE 's/.*wl_pointer.*enter\([^,]*, wl_surface#[0-9]+, ([0-9]+)\.[0-9]+, ([0-9]+)\.[0-9]+\).*/\1 \2/p' /out/client.log | tail -1)
+eval "$(xdotool getmouselocation --shell)"
+left=$((X-px))
+top=$((Y-py+23))
+click() {
+    xdotool mousemove "$((left+$1))" "$((top+$2))" sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .35
+}
+click 340 198
+click 841 224
+xdotool key End type " Demo"
+sleep .35
+click 93 195
+import -window root /out/buttons.png
+grep -q 'Pressed Primary' /out/client.log
+grep -q 'Edited name' /out/client.log
+grep -q 'Page 1 Lumen' /out/client.log
+echo 'Lumen rendered a Wayland window and handled typing, button and sidebar clicks.'

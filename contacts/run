@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode=${1:-live}
+case "$mode" in live|test) ;; *) echo 'Usage: contacts/run [live|test]' >&2; exit 2 ;; esac
+if [[ ! -f build/Lumen.theme/Lumen ]]; then
+    ./lumen build
+fi
+image=localhost/lumen-contacts
+podman build -q -f contacts/Containerfile -t "$image" contacts
+mkdir -p build/contacts/ContactsDemo.bundle/Resources
+bundle=build/contacts/ContactsDemo.bundle/ContactsDemo
+seed=build/contacts/seed
+for source in contacts/Containerfile contacts/build contacts/ContactsDemo.m contacts/Seed.m kit/LumenKit.h; do
+    if [[ ! -f $bundle || ! -x $seed || $source -nt $bundle || $source -nt $seed ]]; then
+        podman run --rm --network=none -v "$PWD/contacts:/work/contacts:ro" \
+            -v "$PWD/kit:/work/kit:ro" -v "$PWD/build/contacts:/work/build/contacts" "$image" bash contacts/build
+        break
+    fi
+done
+opts=(--rm --init --network=none
+    -v "$PWD/build/Lumen.theme:/theme/Lumen.theme:ro"
+    -v "$PWD/build/contacts/ContactsDemo.bundle:/opt/ContactsDemo.bundle:ro"
+    -v "$PWD/build/contacts/seed:/opt/contacts-seed:ro"
+    -v "$PWD/contacts:/demo:ro")
+if [[ $mode == test ]]; then
+    exec podman run "${opts[@]}" -v "$PWD/build/contacts:/out" "$image" \
+        xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test
+fi
+: "${DISPLAY:?Run from an X11 or XWayland session}"
+auth=${XAUTHORITY:-$HOME/.Xauthority}
+opts+=(-e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix:ro)
+if [[ -f $auth ]]; then
+    opts+=(-v "$auth:/tmp/authority:ro" -e XAUTHORITY=/tmp/authority --hostname "$(hostname)")
+fi
+exec podman run "${opts[@]}" "$image" bash /demo/start

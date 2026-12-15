@@ -1,0 +1,12 @@
+#!/bin/bash
+set -eu
+mkdir -p /root/GNUstep/Library
+for name in Studio Personal Travel; do
+    if ! defaults read SimpleAgenda "$name" > /dev/null 2>&1; then
+        defaults write SimpleAgenda "$name" "{ storeClass = LocalStore; storeFilename = $name; }"
+    fi
+done
+exec SimpleAgenda -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -GSAppKitUserBundles '("/opt/AgendaDemo.bundle")' \
+    -stores '(Studio,Personal,Travel)' -defaultStore Studio

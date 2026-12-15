@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+bundle=build/contacts/ContactsDemo.bundle
+echo '{ NSExecutable = ContactsDemo; NSPrincipalClass = ContactsDemo; }' > "$bundle/Resources/Info-gnustep.plist"
+gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o "$bundle/ContactsDemo" contacts/ContactsDemo.m -lAddresses $(gnustep-config --gui-libs)
+gcc $(gnustep-config --objc-flags) -std=gnu11 -o build/contacts/seed contacts/Seed.m -lAddresses $(gnustep-config --base-libs)

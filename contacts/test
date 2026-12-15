@@ -1,0 +1,44 @@
+#!/bin/bash
+set -euo pipefail
+cd /out
+bash /demo/start > run.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Contacts$' | head -1)
+grep -q 'Contacts view: 12 visible' run.log
+grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
+xdotool windowfocus "$win" sleep .35
+import -window "$win" main.png
+click() {
+    xdotool mousemove --window "$win" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .25
+}
+click 301 254
+grep -q 'Contact selected: Cameron Blake' run.log
+xdotool key Down sleep .15
+grep -q 'Contact selected: Daniel Brooks' run.log
+click 317 54
+xdotool type --delay 65 'maya'
+xdotool sleep .25
+grep -q 'Contacts view: 1 visible' run.log
+import -window "$win" search.png
+click 82 190
+grep -q 'Contacts view: 2 visible' run.log
+click 83 146
+click 1040 126
+import -window "$win" edit.png
+click 730 182
+xdotool key Home shift+End type --delay 65 'Avery-Rose'
+click 1028 674
+grep -q 'Contact saved: Avery-Rose Morgan' run.log
+import -window "$win" edited.png
+click 1038 54
+click 728 182
+xdotool type 'Alex'
+click 730 237
+xdotool type 'Parker'
+import -window "$win" new.png
+click 1028 674
+grep -q 'Contact saved: Alex Parker' run.log
+grep -q 'Contacts view: 13 visible' run.log
+if grep -Ei 'exception|unrecognized selector' run.log; then exit 1; fi
+printf '%s\n' 'Verified Lumen, selection, keyboard navigation, search, groups, editing and contact creation.'

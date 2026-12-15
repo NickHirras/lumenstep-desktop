@@ -1,0 +1,22 @@
+FLAGS := $(shell gnustep-config --objc-flags) -std=gnu11
+LIBS := $(shell gnustep-config --gui-libs)
+T := build/Lumen.theme
+A := build/Gallery.app
+.PHONY: build test run clean
+build: $(T)/Lumen $(A)/Gallery
+$(T)/Lumen: theme/Lumen.m theme/Info-gnustep.plist theme/images.sh
+	mkdir -p $(T)/Resources/ThemeImages
+	cp theme/Info-gnustep.plist $(T)/Resources/
+	sh theme/images.sh $(T)/Resources/ThemeImages
+	gcc $(FLAGS) -shared -o $@ $< $(LIBS)
+$(A)/Gallery: gallery/main.m
+	mkdir -p $(A)/Resources
+	echo '{ NSExecutable = Gallery; NSPrincipalClass = NSApplication; }' > $(A)/Resources/Info-gnustep.plist
+	gcc $(FLAGS) -o $@ $< $(LIBS)
+run: build
+	$(A)/Gallery
+test: build
+	gcc $(FLAGS) -o build/probe gallery/probe.m $(LIBS)
+	xvfb-run -a -s '-screen 0 1280x900x24' bash test.sh
+clean:
+	rm -rf build

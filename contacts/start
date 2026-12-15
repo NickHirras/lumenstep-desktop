@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+/opt/contacts-seed
+exec AddressManager -GSTheme /theme/Lumen.theme -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -GSAppKitUserBundles '("/opt/ContactsDemo.bundle")'

@@ -1,0 +1,13 @@
+#!/bin/bash
+set -eu
+cp -r /seed /tmp/Mailboxes
+exec GNUMail -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
+  -NSInterfaceStyleDefault NSWindows95InterfaceStyle -LOCALMAILDIR /tmp/Mailboxes \
+  -ACCOUNTS '{Studio={ENABLED=YES;SEND={TRANSPORT_METHOD=1;MAILER_PATH="/bin/false";};PERSONAL={NAME="Alex Morgan";EMAILADDR="alex@example.invalid";};MAILBOXES={INBOXFOLDERNAME="local:///tmp/Mailboxes/Inbox";SENTFOLDERNAME="local:///tmp/Mailboxes/Sent";DRAFTSFOLDERNAME="local:///tmp/Mailboxes/Drafts";TRASHFOLDERNAME="local:///tmp/Mailboxes/Trash";};};}' \
+  -FOLDERS_TO_OPEN '("local:///tmp/Mailboxes/Inbox")' -SHOWNHEADERS '(From,To,Date,Subject)' \
+  -GSAppKitUserBundles '("/opt/MailDemo.bundle")' -SORTINGORDER Date -SORTINGSTATE 1 \
+  -SHOWNTABLECOLUMNS '(Subject)' -MailWindowColumnWidth '{From=215; Subject=475; Date=170; Size=70;}' \
+  -PreferredViewStyle 0 -DrawerPosition 0 -OPEN_MAILBOXMANAGER_ON_STARTUP NO \
+  -MAILHEADERCELL_COLOR "0.93 0.95 0.99" -MAILBOXMANAGER_OUTLINE_COLOR '0.93 0.95 0.98' -MAILWINDOW_TABLE_COLOR '1 1 1' \
+  -MESSAGE_LIST_FONT_NAME 'Inter' -MESSAGE_LIST_FONT_SIZE 14 \
+  -MESSAGE_FONT_NAME 'Inter' -MESSAGE_FONT_SIZE 15 -PLAIN_TEXT_MESSAGE_FONT_SIZE 15

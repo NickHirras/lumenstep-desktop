@@ -1,0 +1,123 @@
+--- a/Controller.m
++++ b/Controller.m
+@@ -80,10 +80,10 @@
+ 		[NSNumber numberWithInteger:50000], ForegroundLayoutToIndex,       
+                 [NSNumber numberWithBool:NO], IgnoreRichText,
+ 		[NSNumber numberWithBool:NO], IgnoreHTML,
+-                [NSNumber numberWithBool:YES], CheckSpellingAsYouType,
++                [NSNumber numberWithBool:NO], CheckSpellingAsYouType,
+                 [NSNumber numberWithBool:NO], CheckGrammarWithSpelling,
+                 [NSNumber numberWithBool:YES], CorrectSpellingAutomatically,
+-                [NSNumber numberWithBool:YES], ShowRuler,
++                [NSNumber numberWithBool:NO], ShowRuler,
+                 [NSNumber numberWithBool:YES], SmartCopyPaste,
+                 [NSNumber numberWithBool:NO], SmartQuotes,
+                 [NSNumber numberWithBool:NO], SmartDashes,
+--- a/DocumentWindowController.m
++++ b/DocumentWindowController.m
+@@ -69,6 +69,7 @@
+ @end
+ 
+ 
++#import "Workspace.inc"
+ @implementation DocumentWindowController
+ 
+ - (id)init {
+@@ -81,6 +82,8 @@
+ }
+ 
+ - (void)dealloc {
++    if ([self isWindowLoaded] && [[[self window] contentView] isKindOfClass:[LumenWorkspace class]])
++        [(LumenWorkspace *)[[self window] contentView] detach];
+     if ([self document]) [self setDocument:nil];
+     
+     [[NSNotificationCenter defaultCenter] removeObserver:self];
+@@ -132,6 +135,7 @@
+                 [self setHasMultiplePages:[doc hasMultiplePages] force:NO];
+                 [self setupInitialTextViewSharedState];
+                 [self setupWindowForDocument];
++                [(LumenWorkspace *)[[self window] contentView] reloadDocument];
+ 		if ([doc hasMultiplePages]) [scrollView setScaleFactor:[[self document] scaleFactor] adjustPopup:YES];
+                 [[doc undoManager] removeAllActions];
+             }
+@@ -200,6 +204,8 @@
+ 	} else if ([keyPath isEqualToString:@"richText"]) {
+             if ([self isWindowLoaded]) {
+                 [self updateForRichTextAndRulerState];
++                NSView *workspace = [[self window] contentView];
++                if ([workspace isKindOfClass:[LumenWorkspace class]]) [(LumenWorkspace *)workspace refresh];
+             }
+ 	} else if ([keyPath isEqualToString:@"viewSize"]) {
+ 	    if (!isSettingSize) {
+@@ -504,6 +510,8 @@
+     [[self firstTextView] addObserver:self forKeyPath:@"backgroundColor" options:0 context:NULL];
+     [[self firstTextView] bind:@"editable" toObject:self withKeyPath:@"document.readOnly" options:[NSDictionary dictionaryWithObject:NSNegateBooleanTransformerName forKey:NSValueTransformerNameBindingOption]];
+     
++    NSView *workspace = [[scrollView window] contentView];
++    if ([workspace isKindOfClass:[LumenWorkspace class]]) [(LumenWorkspace *)workspace reloadDocument];
+     [[scrollView window] makeFirstResponder:[self firstTextView]];
+     [[scrollView window] setInitialFirstResponder:[self firstTextView]];	// So focus won't be stolen (2934918)
+ }
+@@ -518,6 +526,7 @@
+     scrollViewRect.size = [[scrollView class] frameSizeForContentSize:size hasHorizontalScroller:[scrollView hasHorizontalScroller] hasVerticalScroller:[scrollView hasVerticalScroller] borderType:[scrollView borderType]];
+     NSRect newFrame = [window frameRectForContentRect:scrollViewRect];
+     newFrame.origin = NSMakePoint(origWindowFrame.origin.x, NSMaxY(origWindowFrame) - newFrame.size.height);
++    if ([[window contentView] isKindOfClass:[LumenWorkspace class]]) return;
+     [window setFrame:newFrame display:YES];
+ }
+ 
+@@ -566,6 +575,7 @@
+     // Changes to the zoom popup need to be communicated to the document
+     if ([[self document] hasMultiplePages]) [scrollView setScaleFactor:[[self document] scaleFactor] adjustPopup:YES];
+     [scrollView addObserver:self forKeyPath:@"scaleFactor" options:0 context:NULL];
++    [LumenWorkspace install:self scroll:scrollView];
+     
+     [[[self document] undoManager] removeAllActions];
+ }
+--- a/Preferences.m
++++ b/Preferences.m
+@@ -47,6 +47,7 @@
+ #import "TextEditDefaultsKeys.h"
+ 
+ @implementation Preferences
++#import "Settings.inc"
+ 
+ - (id)init {
+     return [super initWithWindowNibName:@"Preferences"];
+--- a/Document.m
++++ b/Document.m
+@@ -256,7 +256,7 @@
+     static NSParagraphStyle *defaultRichParaStyle = nil;
+     NSMutableDictionary *textAttributes = [[[NSMutableDictionary alloc] initWithCapacity:2] autorelease];
+     if (forRichText) {
+-	[textAttributes setObject:[NSFont userFontOfSize:0.0] forKey:NSFontAttributeName];
++	[textAttributes setObject:([NSFont fontWithName:@"Inter-Regular" size:17] ?: [NSFont userFontOfSize:0.0]) forKey:NSFontAttributeName];
+ 	if (defaultRichParaStyle == nil) {	// We do this once...
+ 	    NSInteger cnt;
+             NSString *measurementUnits = [[NSUserDefaults standardUserDefaults] objectForKey:@"AppleMeasurementUnits"];
+@@ -397,6 +397,25 @@
+ 	if (value && ![value isEqual:@""] && ![value isEqual:[NSArray array]]) [dict setObject:value forKey:[[self documentPropertyToAttributeNameMappings] objectForKey:property]];
+       }
+ 
++    // GNUstep GUI 0.32's RTF producer subtracts every tail indent from
++    // the printable width as though it were measured from the left edge.
++    // Translate right-relative indents on an export copy only.
++    if (docType == NSRTFTextDocumentType || docType == NSRTFDTextDocumentType) {
++        CGFloat width = [self paperSize].width - [[self printInfo] leftMargin] - [[self printInfo] rightMargin];
++        if (width > 0) {
++            NSTextStorage *copy = [[[NSTextStorage alloc] initWithAttributedString:text] autorelease];
++            NSRange run;
++            for (NSUInteger pos=0; pos<[text length]; pos=NSMaxRange(run)) {
++                NSParagraphStyle *style = [text attribute:NSParagraphStyleAttributeName atIndex:pos effectiveRange:&run];
++                if (style && [style tailIndent] <= 0) {
++                    NSMutableParagraphStyle *adjusted = [[style mutableCopy] autorelease];
++                    [adjusted setTailIndent:width + [style tailIndent]];
++                    [copy addAttribute:NSParagraphStyleAttributeName value:adjusted range:run];
++                }
++            }
++            text = copy;
++        }
++    }
+     NSFileWrapper *result = nil;
+     if (docType == NSRTFDTextDocumentType || (docType == NSPlainTextDocumentType && ![self isOpenedIgnoringRichText])) {	// We obtain a file wrapper from the text storage for RTFD (to produce a directory), or for true plain-text documents (to write out encoding in extended attributes)
+         result = [text fileWrapperFromRange:range documentAttributes:dict error:outError]; // returns NSFileWrapper

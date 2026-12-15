@@ -1,0 +1,11 @@
+FROM localhost/lumen-dev:latest
+RUN echo 'deb-src http://deb.debian.org/debian trixie main' >/etc/apt/sources.list.d/source.list && \
+    apt-get update -qq && apt-get install -y --no-install-recommends \
+      libcairo2-dev libwayland-dev libxkbcommon-dev libfontconfig-dev weston && rm -rf /var/lib/apt/lists/*
+RUN apt-get update -qq && \
+    cd /tmp && apt-get source gnustep-back && cd gnustep-back-*/ && \
+    export GNUSTEP_MAKEFILES=$(gnustep-config --variable=GNUSTEP_MAKEFILES) && \
+    ./configure --enable-server=wayland --enable-graphics=cairo --with-name=wayland && \
+    sed -i '/^@interface WaylandCairoShmSurface/{n;s/{/{\n    struct pool_buffer *pbuffer;/;}' Headers/cairo/WaylandCairoShmSurface.h && \
+    sed -i '/^@implementation WaylandCairoShmSurface$/,+3c@implementation WaylandCairoShmSurface' Source/cairo/WaylandCairoShmSurface.m && \
+    make -j4 && make install && rm -rf /tmp/gnustep-back* /var/lib/apt/lists/*

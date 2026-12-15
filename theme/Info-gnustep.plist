@@ -1,0 +1,10 @@
+{
+  NSExecutable = Lumen;
+  NSPrincipalClass = LumenTheme;
+  GSThemeImages = {
+    GSSwitch = "Check.png";
+    GSSwitchSelected = "Checked.png";
+    GSRadio = "Radio.png";
+    GSRadioSelected = "Selected.png";
+  };
+}

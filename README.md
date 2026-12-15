@@ -1,0 +1,127 @@
+# LumenStep Desktop
+
+LumenStep Desktop is an experimental Linux desktop project built around GNUstep. It brings a shared visual style to existing Objective-C applications and explores a native Wayland session. The apps run individually today. The [desktop roadmap](DESKTOP.md) covers the shell and login session.
+
+| [Files](docs/screenshots/files.png) | [Calendar](docs/screenshots/calendar.png) |
+| --- | --- |
+| ![GWorkspace showing the Studio folder and image preview](docs/screenshots/files.png) | ![SimpleAgenda month grid and selected day](docs/screenshots/calendar.png) |
+| **[Contacts](docs/screenshots/contacts.png)** | **[Mail](docs/screenshots/mail.png)** |
+| ![AddressManager contact groups and details](docs/screenshots/contacts.png) | ![GNUMail inbox and reading pane](docs/screenshots/mail.png) |
+
+## Quick start
+
+Use rootless Podman and Python 3 on Linux. The first build downloads Debian 13 packages. A graphical session with X11 or XWayland is needed for interactive demos. The tests run on private virtual displays.
+
+```sh
+git clone https://github.com/NickHirras/lumenstep-desktop.git
+cd lumenstep-desktop
+./lumen files
+```
+
+## Desktop applications
+
+The Lumen theme styles GNUstep controls. [LumenKit](kit/LumenKit.h) supplies shared drawing helpers, and app-specific plug-ins connect the new layouts to existing models and actions. Demos run without network access. They share the host X display for interactive use, so only run code you trust.
+
+| Command | Application | Individual test |
+| --- | --- | --- |
+| `./lumen contacts` | AddressManager with a three-column contact book | `./lumen contacts-test` |
+| `./lumen calendar` | SimpleAgenda with a month grid and calendar sidebar | `./lumen calendar-test` |
+| `./lumen files` | GWorkspace with a file browser for sample folders | `./lumen files-test` |
+
+- **Contacts** starts with twelve fictional contacts. Select a group, type a name, or use Edit and New contact. Changes last until the container exits.
+- **Calendar** starts in the current month. Choose a date to see its agenda, toggle calendars in the sidebar, use + to add an appointment, or select an event and press Return to edit it. Live data stays in `build/calendar/profile`. Tests use an independent profile and a fixed date.
+- **Files** runs a GWorkspace viewer with its desktop and dock disabled. Browse a private Studio folder, switch between list and grid, or search the current folder. Double-click or press Space to preview a file. This browser is read-only and has no access to the host home directory.
+
+Run `./lumen suite-test` for all three tests in parallel on separate virtual displays. Each writes a screenshot named `main.png` in its own directory under `build/`. The demo profiles and files are for experimentation. Keep personal data outside them. Cleaning the build directory removes any profiles stored there.
+
+## Native Wayland experiment
+
+[View the gallery running under Weston](docs/screenshots/wayland.png).
+
+Run `./lumen wayland-test` to build Debian's GNUstep backend from source with Wayland and Cairo. The [test image](wayland/Containerfile) moves one Objective-C instance variable declaration into the interface for GCC compatibility. Weston runs on a private Xvfb display to provide a virtual monitor, pointer and keyboard. The gallery runs with `DISPLAY` unset and connects directly to Weston's Wayland socket. No host display socket is mounted.
+
+The test checks for a Wayland top-level surface and buffer attachment, presses a button, types in a field and changes gallery pages. See `build/wayland/gallery.png`, `buttons.png` and `client.log`. This is a test of the gallery only. The three application demos still use the packaged X11 backend. The backend crashed during initial testing with Weston's headless configuration without a pointer. Input methods, clipboard, resizing and display scaling still need separate validation.
+
+## GNUMail with Lumen
+
+Run `./lumen mail` to open Debian’s GNUMail 1.4.0 with ten fictional messages. The container runs offline with a temporary profile. No credentials are needed, and mailbox and preference changes disappear when you quit.
+
+The Apple Mail-inspired inbox is specific to the GNUMail demo. The MailDemo plug-in rearranges the original table and text view into three columns and adds custom line icons, a sidebar, conversation previews and sender initials. It routes actions to GNUMail 1.4.0 and leaves the packaged binary unchanged. Compose and Preferences retain their original layouts. Compose uses a dummy transport (/bin/false), so sending always fails.
+
+The sidebar matches the seeded local folders. Previews assume small UTF-8 plain text messages, and the plug-in relies on GNUMail 1.4 internals. Use this with the disposable demo profile only.
+
+Run `./lumen mail-test` to check selection, flagging, search, folder navigation, Preferences and Compose under Xvfb. Screenshots are saved in `build/mail/results/`.
+
+## PikoPixel with Lumen
+
+Launch `./lumen piko-demo` to edit the original Afterglow landscape, or `./lumen piko` to start the editor normally. Save your work in **/Documents** inside the application to keep it in this workspace. The demo creates Afterglow.png only if it is missing. PikoPixel imports PNGs as editable documents. Use its native format to keep separate layers. Preferences and files elsewhere inside the container are temporary.
+
+The first build uses curl, sha256sum, tar and rootless Podman. The demo and test also use Python 3. [PikoPixel 1.0 BETA10c](https://twilightedge.com/mac/pikopixel/) ships one source tree with Xcode and GNUstep targets. The launcher verifies the [developer’s SHA-256](https://twilightedge.com/mac/pikopixel/history.html) and builds the unmodified GNUstep target. The extracted source and AGPL license remain under `build/piko/source`. Runtime networking is disabled. The editor gets read-only access to the app and theme bundles, X11 access and writable access to the workspace Documents folder.
+
+The launch defaults select Lumen, in-window menus and a grid-free canvas. Use the Canvas and Panel menus to restore the grid and tool tips. Lumen styles standard controls. PikoPixel supplies its own tool icons, canvas and floating palettes.
+
+Run `./lumen piko-test` to open an isolated copy in Xvfb, verify that Lumen is loaded, draw a stroke and compare the full document window before and after Ctrl+Z. Captures and logs go to `build/piko`. GNUstep can log transient text layout warnings during launch and window warnings under Xvfb.
+
+## TextEdit with Lumen
+
+Run `./lumen demo` to open the sample rich-text document or `./lumen textedit` for an empty editor. The launcher builds Debian's source package for the [GNUstep port of TextEdit](https://github.com/ericwa/TextEdit) with the patch and Objective-C additions in [textedit](textedit/). The original license travels in the app's Resources/Copyright file.
+
+**Save documents in /Documents inside TextEdit.** This is the [Documents](Documents/) directory in this workspace. It persists after the container exits and survives `./lumen clean`. Other container paths and preferences are temporary. The demo copies [FieldNotes.rtf](textedit/FieldNotes.rtf) on the first run and preserves your edits thereafter.
+
+The toolbar provides file actions, undo and redo, font family and size, bold, italic, underline, paragraph alignment, Find and a focus toggle. Use the far-right button again to exit focus mode. The status bar counts whitespace-separated words and UTF-16 code units. Rich-text formatting controls are disabled in plain-text documents. Keyboard shortcuts follow GNUstep conventions, including Alt+A to select all.
+
+The editor uses TextEdit’s own document classes, text system and RTF support. An export-only copy translates right-relative paragraph indents for GNUstep GUI 0.32 to prevent an extra right margin after reopening. Layout and toolbar changes are specific to this build. The lighter file browser headers are part of the reusable theme. The four-option new-document preferences panel replaces the incompatible Mac preferences nib. The ruler and continuous spell checking start off. GNUstep still reports missing hyphenation support and the upstream build skips several missing localization files. Test with copies of important files, especially for formats beyond basic RTF.
+
+Run `./lumen editor-test` to exercise typing, formatting, focus mode, preferences and saving and reopening a temporary RTF file under Xvfb. Screenshots and logs go to [build/editor](build/editor/). Run `./lumen textedit-stock` for the original Debian binary with Lumen and no editor patch.
+
+## Vienna experiment
+
+See [Vienna on GNUstep](vienna/README.md) for the pinned upstream build attempt, Swift compiler probes and executable RSS and Atom tests. Run `./vienna/run.sh` to reproduce the experiment.
+
+## Run the gallery
+
+From this directory, run `./lumen` in an X11 or XWayland session. The first launch builds the development image if necessary. The app needs a 1080 × 716 content area plus window decorations. Close the window to quit.
+
+- `./lumen build` builds the two bundles without opening a window.
+- `./lumen test` runs a separate theme-loading probe and the interactive gallery under Xvfb. Screenshots, logs and a contact sheet named `pages.png` go into `build/`. The headless backend may log window decoration offset warnings because Xvfb has no window manager.
+- `./lumen clean` removes generated files in `build/`. Close the app before cleaning.
+
+The launcher mounts this directory read/write. Interactive mode also shares the X socket and reads the session authority file, so run only trusted code. The running container has networking disabled. No GNUstep defaults are installed on the host. The container image remains cached as `localhost/lumen-dev`.
+
+If GNUstep GUI 0.32 with Cairo, gnustep-config, GCC Objective-C, Make, Inter and ImageMagick are installed locally, use `make run`. Testing also needs Xvfb, xauth and xdotool.
+
+## Explore
+
+Use the bottom-left switch to compare stock GNUstep and Lumen. Switching themes, navigating or pressing Reset recreates the current examples. Entered text and selections are temporary. File panels demonstrate choosing a path only. No document is read or written.
+
+| Page | Examples |
+| --- | --- |
+| Overview | Try both actions, edit the name, drag the volume slider and step the copy count |
+| Buttons | Push, toggle, image and disabled buttons, switches, checkboxes, radio matrix |
+| Text input | Search, combo, plain, secure, token, read-only, placeholder and disabled fields, scrollable text view |
+| Selection | Segments, grouped radios, checkboxes, pop-up and pull-down menus, color wells, date and path controls |
+| Indicators | Capacity, rating, activity, progress, steppers and linear, vertical, ticked and circular sliders |
+| Data views | Table, expandable outline, scroll views and column browser |
+| Containers | Tabs, box, image view and draggable split view |
+| Panels | Alert, open, save, color, font and about panels |
+
+## Use the theme elsewhere
+
+The theme is a compiled bundle. Build against the destination runtime and keep the entire `build/Lumen.theme` directory together. Launch a compatible GNUstep executable with the additional arguments `-GSTheme "$PWD/build/Lumen.theme"` from this directory. The test probe exercises that path without linking to Gallery. The gallery itself looks for the theme next to `Gallery.app`.
+
+The reusable renderer and system colors live in `theme/Lumen.m`. The theme generates checkbox, radio and pop-up artwork through `theme/images.sh`. The gallery supplies its own sidebar, layout, icons, typography and white primary title. Applications with custom drawing retain their own appearance. Some specialized controls and panels use stock rendering. The date and token examples reflect GNUstep 0.32's limited implementations. Window frames come from the host desktop.
+
+The gallery focuses on common controls. Specialized views such as collection, media, OpenGL, ruler and print views are outside the current gallery. The automated tests cover page navigation, loading and switching themes, basic interaction and reset. Inspect individual panel workflows manually.
+
+## Try independent apps
+
+Run `./lumen edenmath`, `./lumen agenda` or `./lumen textedit-stock` to launch the Debian builds of EdenMath, SimpleAgenda and TextEdit with Lumen. The first run builds the optional image from `Containerfile.apps`. These apps run unchanged with a process-local theme argument. Only the theme bundle, X socket and display credentials are mounted for interactive use. **Documents and settings inside these disposable containers disappear on exit.**
+
+Run `./lumen compare` to generate matching stock (left) and Lumen (right) screenshots in `build/apps/`. The script clicks through 7 × 6, switches to the week tab, types a sample document and opens the file chooser. It checks for visible changes. Inspect the resulting images to verify values and layout. The script assumes English window titles and Debian's default control positions. Package versions and logs are saved alongside the captures.
+
+In the tested Debian TextEdit 5.0-5+b1 package, Preferences failed to decode NSDecimalNumberHandler under both themes. SimpleAgenda can show a clipped weekday at its default width with either theme. The isolated image has no desktop D-Bus session or spell server. The comparison covers local UI behavior only.
+
+
+## Source and licensing
+
+The app builds fetch upstream software separately. See the [TextEdit copyright and license](textedit/UPSTREAM-COPYRIGHT) for the upstream code referenced by the patch. Upstream projects retain their respective licenses. A license for the original LumenStep code has not yet been selected.

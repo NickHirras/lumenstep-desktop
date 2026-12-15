@@ -1,0 +1,3 @@
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends make gobjc libgnustep-gui-dev gnustep-back0.32-cairo fonts-inter fonts-dejavu-core xvfb xauth xdotool imagemagick && rm -rf /var/lib/apt/lists/*
+WORKDIR /work

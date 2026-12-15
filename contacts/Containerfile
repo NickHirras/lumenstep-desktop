@@ -1,0 +1,2 @@
+FROM localhost/lumen-dev:latest
+RUN apt-get update && apt-get install -y --no-install-recommends addressmanager.app libaddresses-dev && rm -rf /var/lib/apt/lists/*
