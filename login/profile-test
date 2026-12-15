@@ -1,0 +1,28 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export HOME="$tmp"
+reject() {
+    if bash -eu login/profile 2>/dev/null; then
+        echo "Unexpectedly accepted $HOME/LumenStep" >&2
+        exit 1
+    fi
+}
+mkdir -m 700 "$tmp/other"
+ln -s other "$tmp/LumenStep"
+reject
+unlink "$tmp/LumenStep"
+mkdir -m 700 "$tmp/LumenStep"
+reject
+rmdir "$tmp/LumenStep"
+(
+    source login/profile
+    test "$LUMEN_PROFILE" = "$tmp/LumenStep"
+    reject
+)
+bash -eu login/profile
+chmod 755 "$tmp/LumenStep"
+reject
+echo 'Verified profile ownership checks, privacy and exclusive use'

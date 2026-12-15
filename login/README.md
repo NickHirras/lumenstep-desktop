@@ -1,6 +1,19 @@
-# Debian 13 login preview
+# Debian 13 login sessions
 
-LumenStep runs as the signed-in seat user on a Wayland compositor with XWayland disabled. **Use a disposable Debian 13 amd64 VM.** The preview has no screen lock or persistent user profile. It uses a private home, sample documents and an offline Store. Everything saved inside the preview disappears at logout.
+LumenStep runs as the signed-in seat user on a Wayland compositor with XWayland disabled. **Use a disposable Debian 13 amd64 VM.** The desktop is experimental, runs offline and has no screen lock. Keep a working alternative desktop available.
+
+## Choose a session
+
+| Login screen | Nested command | Storage |
+| --- | --- | --- |
+| **LumenStep** | `./lumen personal` | Your persistent profile in `~/LumenStep/` |
+| **LumenStep (Preview)** | `./lumen desktop` | Temporary home with example documents, contacts, events and mail |
+
+The personal session creates a directory accessible only to your user. The installed and nested versions share it. Only one personal session can use the profile at a time. A symbolic link, an existing unrelated directory or permissions other than 0700 will stop startup. If you already have a folder called `~/LumenStep`, back it up and rename it before first use.
+
+Inside the session, `/home/lumen` maps to `~/LumenStep` on Linux. Files opens its Documents folder. Use **Ctrl+S** in TextEdit to save the welcome document. If you remove it, the session opens Files instead when available. The welcome document is created only on first use. Calendar and Contacts start without the demo records. Mail has local folders with sending disabled. The desktop does not connect to external accounts.
+
+Save changes before logging out. Confirming logout ends open applications, and unsaved edits can be lost. For a backup, close the session and copy the entire `~/LumenStep/` directory, including hidden files, GNUstep settings, Mailboxes and Documents. Preserve permissions. To restore, close the session and restore the complete directory under your account. Package removal leaves the profile in place.
 
 ## Build and test
 
@@ -13,7 +26,7 @@ Run these from the checkout on an amd64 Linux machine with rootless Podman and P
 
 The first command writes 14 local packages under `build/packages/` without installing anything. The second rebuilds them and requires QEMU for x86-64, e2fsprogs, GnuPG, dpkg-dev and gzip. KVM is recommended. The Debian image build needs internet access. The test guests run without a network and use cached Debian packages. Allow several GB for images and the sparse disk in `build/login/`.
 
-The test makes a temporary signing key and a fifteenth package, `lumenstep-archive`, for a read-only local repository. Two fresh snapshots install it, reject a modified index, refresh the signed repository and ask APT for one profile with recommendations disabled. The test invokes the session entry through greetd on tty7, checks for XWayland, captures the desktop, launches each available dock app in the full profile, selects **LumenStep → Log out**, checks the original GTK settings and purges the LumenStep packages. Logs and screenshots are under `build/login/`. The full-session capture in `build/login/login-desktop.png` supplies the README image at `docs/screenshots/login.png`. The temporary key is discarded. Never publish the test repository.
+The full desktop test saves an RTF edit, adds a contact and changes the wallpaper. It signs in again to verify those changes. The test makes a temporary signing key and a fifteenth package, `lumenstep-archive`, for a read-only local repository. Two fresh snapshots install it, reject a modified index, refresh the signed repository and ask APT for one profile with recommendations disabled. The test invokes the session entry through greetd on tty7, checks for XWayland, captures the desktop, launches each available dock app in the full profile, selects **LumenStep → Log out**, checks the original GTK settings and purges the LumenStep packages. Logs and screenshots are under `build/login/`. The full-session capture in `build/login/login-desktop.png` supplies the README image at `docs/screenshots/login.png`. The temporary key is discarded. Never publish the test repository.
 
 ## Install local builds in a VM
 
@@ -27,11 +40,11 @@ sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit}_*.deb
 ```
 
-Select **LumenStep (Preview)** in the session chooser. The packages leave the default session unchanged. Log out before removing the preview. Run `sudo apt purge '?name(^lumenstep-)'` to remove all LumenStep packages, including the optional repository configuration. Review the proposed changes first.
+Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore fictional data. The packages leave the default session unchanged. Log out before removing the desktop. Run `sudo apt purge '?name(^lumenstep-)'` to remove all LumenStep packages, including the optional repository configuration. Review the proposed changes first.
 
 | Package | Contents |
 | --- | --- |
-| `lumenstep-session` | Login entry, seat launcher and temporary application environment |
+| `lumenstep-session` | Login entries, seat launcher and private application environment |
 | `lumenstep-compositor` | Private labwc and patched wlroots |
 | `lumenstep-shell` | Panel, application menus, dock, wallpaper, decorations and sample data |
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menu bridge and Lumen |
@@ -42,6 +55,19 @@ Select **LumenStep (Preview)** in the session chooser. The packages leave the de
 | `lumenstep-archive` | Optional APT source and dedicated public key |
 
 The minimal session lists installed launchers only. It can start with no dock applications. Application packages extend the session and do not add global launchers for other desktops. The Store has no privileged installer in this preview. The patched libraries live under `/usr/lib/lumenstep`. The compositor uses a private runtime directory and the application environment uses Bubblewrap and a private D-Bus session. Treat the entire suite as trusted code.
+
+## Signing keys
+
+Generate a release key locally with [GnuPG](https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html). [APT authenticates repository metadata](https://manpages.debian.org/trixie/apt/apt-secure.8.en.html) using OpenPGP. [Let’s Encrypt](https://letsencrypt.org/getting-started/) issues certificates for HTTPS. The two serve different purposes.
+
+For a first manual release on a trusted signing machine, use an encrypted signing key, keep an offline backup of the private key and revocation certificate, and plan rotation before expiry. These example commands generate a key and display its fingerprint.
+
+```sh
+gpg --quick-generate-key 'LumenStep Archive Signing' ed25519 sign 1y
+gpg --fingerprint 'LumenStep Archive Signing'
+```
+
+Use a strong passphrase when prompted. The archive script exports the public key into the installer. Publish its full fingerprint independently so users can verify the first download. Never commit the private key, passphrase or revocation certificate. Keep the release key out of CI while releases are manual.
 
 ## Signed archive preparation
 

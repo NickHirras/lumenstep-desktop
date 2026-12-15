@@ -3,6 +3,10 @@
 # This runs only on the disposable guest snapshot.
 set -euo pipefail
 test "$(cat /etc/hostname)" = lumen-vm
+if [[ -e /run/lumen-relogin ]]; then
+    sed -i 's|/run/lumen-first|/run/lumen-second|' /etc/greetd/config.toml
+    exit 0
+fi
 export DEBIAN_FRONTEND=noninteractive
 profile=$(sed -n 's/.*lumen.profile=\([a-z]*\).*/\1/p' /proc/cmdline)
 [[ $profile = session || $profile = desktop ]]
@@ -37,6 +41,8 @@ cmd=$(sed -n 's/^Exec=//p' "$entry")
 test "$cmd" = /usr/bin/lumenstep-session
 test -x "$cmd"
 cat >/etc/greetd/config.toml <<CFG
+[general]
+runfile = "/run/lumen-first"
 [terminal]
 vt = 7
 [default_session]

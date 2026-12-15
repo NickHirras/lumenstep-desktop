@@ -4,10 +4,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-native}
 case $mode in
-    native|native-test|native-drag-test|mixed|mixed-test|session-package|session-test) ;;
+    native|native-personal|native-video-test|native-test|native-drag-test|mixed|mixed-test|session-package|session-test) ;;
     *) echo "Unknown desktop mode: $mode" >&2; exit 2 ;;
 esac
-mkdir -p build/desktop
+out=build/desktop
+image=localhost/lumen-desktop
+if [[ $mode == native-video-test ]]; then
+    out=build/video
+    image=localhost/lumen-video
+fi
+mkdir -p "$out"
 ./lumen build
 podman build -q -t localhost/lumen-apps -f Containerfile.apps .
 podman build -q -t localhost/lumen-editor -f textedit/Containerfile .
@@ -25,17 +31,25 @@ opts=(--rm --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -e HOME=/home/lum
 if [[ $mode == native* ]]; then
     opts+=(-e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland)
 fi
+if [[ $mode == native-personal ]]; then
+    source login/profile
+    opts+=(-e LUMEN_PERSONAL=1 -e GSETTINGS_BACKEND=keyfile -v "$LUMEN_PROFILE:/home/lumen")
+fi
 if [[ $mode == native-drag-test ]]; then opts+=(-e LUMEN_DRAG_TEST=1); fi
+if [[ $mode == native-video-test ]]; then
+    podman build -q -t "$image" -f docs/video/Containerfile .
+    opts+=(-v "$PWD/docs/video:/video:ro" -e LUMEN_VIDEO=1)
+fi
 if [[ $mode == *test ]]; then
-    rm -f build/desktop/{passed,ready}
-    opts+=(-v "$PWD/build/desktop:/out" -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION_TEST=1)
+    rm -f "$out"/{passed,ready}
+    opts+=(-v "$PWD/$out:/out" -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION_TEST=1)
 else
     socket=${WAYLAND_DISPLAY:?Start from a Wayland session}
     if [[ $socket != /* ]]; then socket="$XDG_RUNTIME_DIR/$socket"; fi
     [[ -S "$socket" ]] || { echo "Missing Wayland socket: $socket" >&2; exit 1; }
     opts+=(--tmpfs /out:mode=1777 -v "$socket:/tmp/parent-wayland:ro" -e WAYLAND_DISPLAY=/tmp/parent-wayland -e WLR_BACKENDS=wayland)
 fi
-podman run "${opts[@]}" localhost/lumen-desktop bash -ec '
+podman run "${opts[@]}" "$image" bash -ec '
     mkdir -m700 "$XDG_RUNTIME_DIR"
     python3 /desktop/decorations.py
     mkdir -p "$HOME"/GNUstep/Library
@@ -49,6 +63,6 @@ podman run "${opts[@]}" localhost/lumen-desktop bash -ec '
     if ! test -e /out/ready; then tail -20 /out/labwc.log >&2; exit 1; fi
 '
 if [[ $mode == *test ]]; then
-    test -s build/desktop/passed
-    cat build/desktop/passed
+    test -s "$out/passed"
+    cat "$out/passed"
 fi

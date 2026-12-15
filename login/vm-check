@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-set -euo pipefail
+set -Eeuo pipefail
 test "$(cat /etc/hostname)" = lumen-vm
 exec >/dev/ttyS0 2>&1
 finish() {
@@ -17,16 +17,35 @@ finish() {
 }
 trap finish EXIT
 trap 'echo "Failure at line $LINENO"' ERR
-echo 'Waiting for greetd to start LumenStep on tty7'
-for _ in {1..700}; do
-    if systemctl is-failed --quiet greetd; then break; fi
-    if compgen -G '/run/user/1000/lumenstep.*/out/ready' >/dev/null; then break; fi
-    if [[ -f /home/tester/launch.log ]] && ! pgrep -u tester -f /usr/bin/lumenstep-session >/dev/null; then break; fi
-    sleep .4
-done
-dirs=(/run/user/1000/lumenstep.*)
-runtime=${dirs[0]}
-test -f "$runtime/out/ready"
+wait_login() {
+    echo 'Waiting for greetd to start LumenStep on tty7'
+    for _ in {1..700}; do
+        if systemctl is-failed --quiet greetd; then break; fi
+        if compgen -G '/run/user/1000/lumenstep.*/out/ready' >/dev/null; then break; fi
+        sleep .4
+    done
+    dirs=(/run/user/1000/lumenstep.*)
+    runtime=${dirs[0]}
+    test -f "$runtime/out/ready"
+}
+logout() {
+    # Use the menu to log out, exercising the complete desktop lifecycle.
+    { echo '68 18'; sleep .25; echo down; sleep .1; echo up; sleep .6;
+      echo '92 86'; sleep .25; echo down; sleep .1; echo up; sleep .4; } | guest python3 /mnt/pointer.py
+    if grep -q lumen.profile=desktop /proc/cmdline; then
+        sleep .5
+        guest wlrctl toplevel list state:active
+        click 910 529 || true
+    fi
+    for _ in {1..30}; do [[ ! -d $runtime ]] && break; sleep .3; done
+    if [[ -d $runtime ]]; then guest wlrctl toplevel list; fi
+    test ! -d "$runtime"
+}
+click() {
+    { echo "$1 $2"; sleep .2; echo down; sleep .1; echo up; sleep .4; } | guest python3 /mnt/pointer.py
+}
+profile=/home/tester/LumenStep
+wait_login
 guest() { runuser -u tester -- env XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY=wayland-0 "$@"; }
 guest wlr-randr
 sleep 3
@@ -40,24 +59,62 @@ test -z "$(pgrep -x Xwayland || true)"
 loginctl list-sessions --no-legend
 guest grim - >/dev/virtio-ports/org.lumenstep.capture
 if grep -q lumen.profile=desktop /proc/cmdline; then
+    click 827 578
+    guest wtype -M ctrl -k a -m ctrl -k Right -d 35 ' SavedAcrossLogins'
+    guest wtype -M ctrl -k s -m ctrl
+    sleep 1
+    grep -q SavedAcrossLogins "$profile/Documents/Welcome.rtf"
+    click 68 18
+    click 90 56
+    test -f "$profile/.config/lumenstep-dawn"
     # Launch each packaged application from the dock on the 1600x1000 virtual seat.
     x=544
     for app in GWorkspace SimpleAgenda AddressManager GNUMail TextEdit Gallery featherpad mousepad LumenStore; do
         { echo "$x 945"; sleep .2; echo down; sleep .1; echo up; sleep .3; } | guest python3 /mnt/pointer.py
+        # Some GNUstep apps remap their first window when attaching the header.
+        sleep .8
         for _ in {1..50}; do
-            if guest wlrctl toplevel list state:active | grep -q "^$app:"; then break; fi
+            if guest wlrctl toplevel list state:active | grep "^$app:"; then break; fi
             sleep .15
         done
-        guest wlrctl toplevel list state:active | grep "^$app:"
+        guest wlrctl toplevel list | grep -q "^$app:"
+        if [[ $app == AddressManager ]]; then
+            sleep 1
+            grep 'Contacts view: 0 visible' "$runtime/out/Contacts.log"
+            click 1285 174
+            click 973 310
+            guest wtype -d 60 'Robin'
+            click 973 360
+            guest wtype -d 60 'Parker'
+            click 1271 796
+            grep 'Contact saved: Robin Parker' "$runtime/out/Contacts.log"
+        fi
         x=$((x+64))
     done
     test -z "$(pgrep -x Xwayland || true)"
 fi
-# Use the menu to log out, exercising the complete desktop lifecycle.
-{ echo '68 18'; sleep .25; echo down; sleep .1; echo up; sleep .6;
-  echo '92 86'; sleep .25; echo down; sleep .1; echo up; sleep .4; } | guest python3 /mnt/pointer.py
-for _ in {1..30}; do [[ ! -d $runtime ]] && break; sleep .3; done
-test ! -d "$runtime"
+logout
+test "$(stat -c %a "$profile")" = 700
+if grep -q lumen.profile=desktop /proc/cmdline; then
+    grep -q SavedAcrossLogins "$profile/Documents/Welcome.rtf"
+    test -f "$profile/.config/lumenstep-dawn"
+    test -f "$profile/Mailboxes/Inbox"
+    test ! -s "$profile/Mailboxes/Inbox"
+    touch /run/lumen-relogin
+    systemctl restart greetd
+    wait_login
+    sleep 2
+    guest wlrctl toplevel list | grep '^TextEdit: Welcome.rtf'
+    grep -q SavedAcrossLogins "$profile/Documents/Welcome.rtf"
+    click 68 18
+    click 90 56
+    test ! -e "$profile/.config/lumenstep-dawn"
+    click 672 945
+    sleep 2
+    grep 'Contacts view: 1 visible' "$runtime/out/Contacts.log"
+    logout
+    echo LUMEN_PERSISTENCE_PASS
+fi
 test ! -e /home/tester/GNUstep
 grep -qx untouched /home/tester/.config/gtk-3.0/settings.ini
 xargs dpkg --purge </tmp/installed

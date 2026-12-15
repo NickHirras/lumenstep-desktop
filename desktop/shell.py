@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Panel, wallpaper and dock for a nested labwc session."""
 from datetime import datetime
+from pathlib import Path
 import os
 import shutil
 import subprocess
@@ -11,6 +12,9 @@ from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, GLib
 from art import icon, wallpaper
 from menus import GlobalMenu
 
+PERSONAL = 'LUMEN_PERSONAL' in os.environ
+DOCUMENTS = Path.home() / 'Documents'
+DAWN = Path.home() / '.config/lumenstep-dawn'
 THEME = '/work/build/Lumen.theme'
 APPS = {
     'Files': ('GWorkspace', ['bash', 'files/start']),
@@ -22,6 +26,8 @@ APPS = {
         '-GSFilePath','/tmp/FieldNotes.rtf']),
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
 }
+if PERSONAL:
+    del APPS['TextEdit'][1][-2:]
 EXTRAS = {
     'FeatherPad': ('featherpad', ['env','-u','DISPLAY','QT_QPA_PLATFORM=wayland','QT_QPA_PLATFORMTHEME=kde','featherpad']),
     'Mousepad': ('mousepad', ['env','-u','DISPLAY','GDK_BACKEND=wayland','mousepad']),
@@ -99,7 +105,7 @@ class Desktop:
     def __init__(self):
         self.apps = {}
         self.buttons = {}
-        self.dawn = False
+        self.dawn = PERSONAL and DAWN.exists()
         self.bg = None
         self.menu = None
         edge = Layer.Edge
@@ -115,7 +121,7 @@ class Desktop:
         bar.set_size_request(-1, 36)
         self.panel.add(bar)
         for title, actions in [
-            ('✦  LumenStep', [('Change wallpaper',self.switch),('Log out' if 'LUMEN_LOGIN' in os.environ else 'End nested session',Gtk.main_quit)]),
+            ('✦  LumenStep', [('Change wallpaper',self.switch),('Log out' if 'LUMEN_LOGIN' in os.environ else 'End nested session',self.logout)]),
             ('Applications', [(name,lambda n=name: self.open(n)) for name in PROGRAMS]),
             ('Window', [('Minimize active window',lambda: control('minimize','state:active')),
                         ('Maximize active window',lambda: control('maximize','state:active')),
@@ -156,6 +162,8 @@ class Desktop:
         GLib.timeout_add_seconds(1,self.tick)
         if TEST:
             GLib.timeout_add(600,self.exercise)
+        elif PERSONAL and 'Files' in PROGRAMS and not (DOCUMENTS / 'Welcome.rtf').is_file():
+            GLib.timeout_add(500,self.open,'Files')
         elif 'TextEdit' in PROGRAMS:
             GLib.timeout_add(500,self.open,'TextEdit' if NATIVE else 'Files')
         elif 'Files' in PROGRAMS:
@@ -170,9 +178,29 @@ class Desktop:
         return True
 
     def switch(self):
+        if PERSONAL:
+            if self.dawn:
+                DAWN.unlink(missing_ok=True)
+            else:
+                DAWN.touch()
         self.dawn = not self.dawn
         self.bg = None
         self.wall.queue_draw()
+
+    def logout(self):
+        if PERSONAL and subprocess.check_output(['wlrctl', 'toplevel', 'list']).strip():
+            dialog = Gtk.MessageDialog(modal=True, message_type=Gtk.MessageType.WARNING,
+                                       text='End this session?')
+            dialog.format_secondary_text('Open apps will close. Save your changes before logging out.')
+            dialog.add_button('_Cancel', Gtk.ResponseType.CANCEL)
+            dialog.set_title('Log out of LumenStep')
+            dialog.add_button('Log _out', Gtk.ResponseType.ACCEPT).set_use_underline(True)
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            answer = dialog.run()
+            dialog.destroy()
+            if answer != Gtk.ResponseType.ACCEPT:
+                return
+        Gtk.main_quit()
 
     def show_menu(self, button, choices):
         self.menu=Gtk.Menu()
@@ -217,13 +245,20 @@ class Desktop:
             argv = ["env", "LUMEN_FILES_TEST=1", *argv]
         if NATIVE and TEST and name == 'Controls':
             argv = ['env', 'LUMEN_TEST=1', *argv]
-        if NATIVE and name in EXTRAS:
+        if NATIVE and name in EXTRAS and not PERSONAL:
             argv = [*argv, '/tmp/Fieldwork.txt']
         if name in self.apps and self.apps[name].poll() is None:
             control('focus','app_id:'+ident)
         else:
             with open('/out/'+name+'.log','w') as log:
-                self.apps[name]=subprocess.Popen(argv,stdout=log,stderr=subprocess.STDOUT)
+                cwd = None
+                if PERSONAL and name in ('TextEdit', 'FeatherPad', 'Mousepad'):
+                    cwd = DOCUMENTS
+                    if name == 'TextEdit':
+                        argv = [os.path.abspath(argv[0]), *argv[1:]]
+                        if (DOCUMENTS / 'Welcome.rtf').is_file():
+                            argv.extend(['-GSFilePath', str(DOCUMENTS / 'Welcome.rtf')])
+                self.apps[name] = subprocess.Popen(argv, cwd=cwd, stdout=log, stderr=subprocess.STDOUT)
             if name in self.buttons: self.buttons[name].queue_draw()
         return False
 

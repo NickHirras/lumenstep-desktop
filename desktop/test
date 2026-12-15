@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 trap 'echo "Desktop check failed on line $LINENO" >&2' ERR
+if [[ -n ${LUMEN_VIDEO:-} ]]; then exec python3 /video/record.py; fi
 exec 3> >(python3 /desktop/pointer.py)
 point() {
     # Give XWayland a motion event after entering the client surface.

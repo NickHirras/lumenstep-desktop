@@ -32,7 +32,7 @@ Homepage: https://github.com/NickHirras/lumenstep-desktop
 ${deps:+Depends: $deps}
 Description: $description
  Part of the LumenStep native Wayland desktop preview for Debian 13.
- Session data is temporary and discarded at logout.
+ Choose a personal profile or a temporary preview at login.
 CONTROL
     sed -i '/^$/d' "$dest/DEBIAN/control"
     find "$dest" -type f \( -name '*.d' -o -name stamp.make \) -delete
@@ -60,7 +60,7 @@ finish 'LumenStep GNUstep Wayland backend, pasteboard and menus' theme
 
 begin shell all
 mkdir -p "$root/desktop"
-cp -r desktop/{config,art.py,menus.py,registrar.py,shell.py,session,Fieldwork.txt,sample-package} "$root/desktop/"
+cp -r desktop/{config,art.py,menus.py,registrar.py,shell.py,session,Welcome.rtf,Fieldwork.txt,sample-package} "$root/desktop/"
 HOME=/tmp python3 desktop/decorations.py
 cp -r /tmp/.local/share/themes /seed "$root/"
 finish 'LumenStep panel, dock and desktop artwork' runtime
@@ -68,6 +68,8 @@ finish 'LumenStep panel, dock and desktop artwork' runtime
 begin session all
 install -Dm644 login/lumenstep.desktop "$dest/usr/share/wayland-sessions/lumenstep.desktop"
 install -Dm755 login/lumenstep-session "$dest/usr/bin/lumenstep-session"
+install -Dm644 login/lumenstep-preview.desktop "$dest/usr/share/wayland-sessions/lumenstep-preview.desktop"
+install -Dm644 login/profile "$root/profile"
 install -Dm755 login/start-shell "$root/start-shell"
 finish 'LumenStep minimal Wayland login session' compositor shell
 

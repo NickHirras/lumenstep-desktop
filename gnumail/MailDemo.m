@@ -307,7 +307,7 @@ static void glyph(int which, CGFloat x, CGFloat y, int color) {
 - (void)loadInbox {
     NSWindow *w=[[NSClassFromString(@"GNUMail") allMailWindows] firstObject];
     id c=[w windowController];
-    if (![[c folder] countVisible] && attempts++<40) {
+    if ((![c folder] || (!getenv("LUMEN_PERSONAL") && ![[c folder] countVisible])) && attempts++<40) {
         [self performSelector:@selector(loadInbox) withObject:nil afterDelay:.15]; return;
     }
     if (!w) return;

@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Source in the parent launcher so this directory lock lasts for the session.
+profile=$HOME/LumenStep
+if mkdir -m 700 -- "$profile" 2>/dev/null; then
+    printf '1\n' >"$profile/.lumenstep-profile"
+fi
+if [[ ! -d $profile || -L $profile || ! -O $profile ||
+      $(stat -c %a "$profile") != 700 || ! -f $profile/.lumenstep-profile ||
+      -L $profile/.lumenstep-profile ]] || ! grep -qx 1 "$profile/.lumenstep-profile"; then
+    echo "Refusing to use an unrecognized or non-private profile at $profile" >&2
+    exit 1
+fi
+exec 9<"$profile"
+flock -n 9 || { echo 'The LumenStep profile is already in use.' >&2; exit 1; }
+export LUMEN_PROFILE=$profile

@@ -11,21 +11,24 @@ done
 for path in opt work desktop seed mail-seed; do
     [[ -d "$root/$path" ]] && mounts+=(--ro-bind "$root/$path" "/$path")
 done
+home=(--dir /home/lumen)
+if [[ -n ${LUMEN_PROFILE:-} ]]; then
+    home=(--bind "$LUMEN_PROFILE" /home/lumen --setenv LUMEN_PERSONAL 1)
+fi
 exec /usr/bin/bwrap --unshare-all --die-with-parent --new-session --clearenv \
     "${mounts[@]}" --symlink usr/bin /bin --symlink usr/sbin /sbin \
     --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
     --ro-bind "$root/local" /usr/local --ro-bind "$XDG_RUNTIME_DIR/passwd" /etc/passwd \
-    --proc /proc --dev /dev --tmpfs /tmp --dir /home/lumen \
+    --proc /proc --dev /dev --tmpfs /tmp "${home[@]}" \
     --bind "$XDG_RUNTIME_DIR" /run/lumen --symlink /run/lumen/out /out \
     --symlink /work/build /theme --chdir /work \
     --setenv PATH /opt/lumen:/usr/bin:/bin --setenv LANG C.UTF-8 \
     --setenv USER lumen --setenv HOME /home/lumen --setenv XDG_RUNTIME_DIR /run/lumen \
     --setenv WAYLAND_DISPLAY "$WAYLAND_DISPLAY" --setenv XDG_SESSION_TYPE wayland \
     --setenv XDG_CURRENT_DESKTOP LumenStep --setenv LUMEN_LOGIN 1 --setenv LUMEN_NATIVE 1 \
-    --setenv GSETTINGS_BACKEND memory --setenv PYTHONDONTWRITEBYTECODE 1 \
+    --setenv GSETTINGS_BACKEND keyfile --setenv PYTHONDONTWRITEBYTECODE 1 \
     /bin/bash -ec '
         mkdir -p "$HOME/GNUstep/Library" "$HOME/.local/share"
-        ln -s /usr/lib/lumenstep/themes "$HOME/.local/share/themes"
-        cp /seed/FieldNotes.rtf /tmp/
+        if [[ -z ${LUMEN_PERSONAL:-} ]]; then cp /seed/FieldNotes.rtf /tmp/; fi
         exec dbus-run-session -- bash /desktop/session
     '

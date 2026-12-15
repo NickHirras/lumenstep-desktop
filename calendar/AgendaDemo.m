@@ -491,7 +491,7 @@ static NSString *eventTime(id event) {
         today=[NSCalendarDate dateWithYear:2026 month:12 day:14 hour:0 minute:0 second:0
           timeZone:[NSTimeZone localTimeZone]];
     today=atDate(today,[today dayOfMonth],0,0);
-    seedCalendars(manager,atDate(today,1,0,0));
+    if (!getenv("LUMEN_PERSONAL")) seedCalendars(manager,atDate(today,1,0,0));
     NSRect screen=[[window screen] visibleFrame];
     // SimpleAgenda maps its stock window while it finishes launching. Recreate
     // its final native toplevel only after the replacement surface is ready.

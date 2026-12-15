@@ -2,27 +2,46 @@
 
 LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. The native session runs GNUstep, Qt and GTK apps directly on Wayland. The mixed session keeps a private XWayland server for compatibility.
 
-[![TextEdit in the installed Debian 13 Wayland login session, captured in QEMU](docs/screenshots/login.png)](docs/screenshots/login.png)
+[![Watch LumenStep in action, with Files open on the Wayland desktop](docs/video/poster.webp)](https://raw.githubusercontent.com/NickHirras/lumenstep-desktop/main/docs/video/lumenstep.mp4)
 
-## Quick start
+**[Watch the desktop tour](https://raw.githubusercontent.com/NickHirras/lumenstep-desktop/main/docs/video/lumenstep.mp4)** · 33 seconds · 674 KiB · [Regenerate with `./lumen video`](docs/video/)
 
-Use rootless Podman and Python 3 on Linux. The initial build downloads Debian 13 packages and sources. Start the desktop from a Wayland session.
+## Try it in a window
+
+On Linux, start from a Wayland session with Git, Python 3 and rootless Podman installed. The first build downloads Debian 13 packages and sources.
 
 ```sh
 git clone https://github.com/NickHirras/lumenstep-desktop.git
 cd lumenstep-desktop
-./lumen desktop
+./lumen personal
 ```
 
-The default session runs all nine dock apps on native Wayland. It opens in a window and starts TextEdit. Click a dock icon to launch an app or bring it forward. The dots show which programs are running. Use **Applications** to launch by name and **Window** to minimize, maximize or close the focused window.
+**Your work lives in `~/LumenStep/`.** Edit the welcome page in TextEdit, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a text or RTF file to edit it, or select it and press **Space** to preview it. Use **LumenStep → Change wallpaper** to switch palettes. Save changes before ending the session.
 
-Use `./lumen desktop-mixed` for the earlier XWayland-compatible session that opens Files. Test it with `./lumen desktop-mixed-test`. The `desktop-native` and `desktop-native-test` aliases still work.
+For the fictional data shown in the tour, run `./lumen desktop`. This disposable demo runs all nine dock apps on native Wayland. The dots show which programs are running. Use **Applications** to launch by name and **Window** to minimize, maximize or close the focused window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
 
-### Debian 13 login preview
+## Install the Debian packages
 
-Run `./lumen packages` to build local amd64 packages in `build/packages/`. Choose **lumenstep-session** for the minimal desktop or **lumenstep-desktop** for the session and all nine dock apps. See the [package guide](login/README.md) for individual components and the signed APT repository preview.
+Use a **Debian 13 amd64 VM** with a working Wayland display manager and systemd-logind. Keep your existing desktop available. The desktop runs offline and has no screen lock. Public binary releases and the APT repository are still in preparation.
 
-Run `./lumen session-test` to install both profiles in disposable QEMU guests and exercise login and logout. The test leaves your host login settings alone. **The session is offline and discards documents and settings at logout.** Use a VM for now.
+1. Build from the checkout using `./lumen packages`. This creates local packages in `build/packages/` and leaves your system unchanged.
+2. Copy the generated `.deb` files into an empty directory in the VM. Open a Bash terminal there and install the full desktop with APT so it can resolve Debian dependencies.
+
+   ```bash
+   sudo apt update
+   sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit}_*.deb
+   ```
+
+3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.
+4. To return to your previous desktop, save your work, select **LumenStep → Log out** and choose your original session at the login screen.
+
+[![TextEdit in the installed Debian 13 Wayland session captured in QEMU](docs/screenshots/login.png)](docs/screenshots/login.png)
+
+The [package guide](login/README.md) covers minimal installs, backing up your profile, removal and APT signing. Run `./lumen session-test` for automated installation and login tests in disposable QEMU guests.
+
+## Explore the demo
+
+The examples below use `./lumen desktop`. Its sample files and changes disappear on exit.
 
 ### Global application menu
 

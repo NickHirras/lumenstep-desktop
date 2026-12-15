@@ -9,6 +9,12 @@ if (( EUID == 0 )) || [[ -z ${XDG_RUNTIME_DIR:-} || ! -d $XDG_RUNTIME_DIR || ! -
     echo 'LumenStep needs a non-root login with a private XDG_RUNTIME_DIR.' >&2
     exit 1
 fi
+unset LUMEN_PROFILE
+case ${1:-} in
+    '') source "$root/profile" ;;
+    --preview) ;;
+    *) exit 2 ;;
+esac
 runtime=$(mktemp -d "$XDG_RUNTIME_DIR/lumenstep.XXXXXXXX")
 cleanup() {
     if [[ -n ${pid:-} ]]; then

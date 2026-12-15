@@ -15,7 +15,10 @@
 - (void)unselectAllReps;
 @end
 
-static NSString *const Studio = @"/tmp/Studio";
+static NSString *documentsRoot(void)
+{
+    return getenv("LUMEN_PERSONAL") ? @"/home/lumen/Documents" : @"/tmp/Studio";
+}
 static const CGFloat Rail = 192, Preview = 266, Toolbar = 63, Footer = 32;
 static const int Ink = 0x242c39, Muted = 0x697488, Blue = 0x1272ce, Border = 0xe2e7ee;
 
@@ -114,12 +117,12 @@ static NSInteger compareNodes(id left, id right, void *context)
 
 static NSArray *favorites(void)
 {
-    return [NSArray arrayWithObjects:@"Studio", @"Projects", @"Assets", @"Notes", @"Archive",nil];
+    return [NSArray arrayWithObjects:[documentsRoot() lastPathComponent], @"Projects", @"Assets", @"Notes", @"Archive",nil];
 }
 
 static NSString *favoritePath(NSString *name)
 {
-    return [name isEqual:@"Studio"] ? Studio : [Studio stringByAppendingPathComponent:name];
+    return [name isEqual:[documentsRoot() lastPathComponent]] ? documentsRoot() : [documentsRoot() stringByAppendingPathComponent:name];
 }
 
 static CGFloat favoriteY(NSUInteger index)
@@ -160,7 +163,7 @@ static CGFloat favoriteY(NSUInteger index)
     self=[super initWithFrame:frame];
     if (!self) return nil;
     viewer=controller;
-    history=[[NSMutableArray alloc] initWithObjects:Studio,nil];
+    history=[[NSMutableArray alloc] initWithObjects:documentsRoot(),nil];
     searchField=[[NSTextField alloc] initWithFrame:NSMakeRect(NSWidth(frame)-172,22,145,21)];
     [searchField setAutoresizingMask:NSViewMinXMargin|NSViewMaxYMargin];
     [searchField setBezeled:NO];
@@ -199,7 +202,7 @@ static CGFloat favoriteY(NSUInteger index)
     for (FSNode *node in [[[viewer nodeView] shownNode] subNodes]) {
         NSString *path=[node path];
         if ([node isLink] || [[node name] hasPrefix:@"."] ||
-            ![[path stringByResolvingSymlinksInPath] hasPrefix:[Studio stringByAppendingString:@"/"]]) continue;
+            ![[path stringByResolvingSymlinksInPath] hasPrefix:[documentsRoot() stringByAppendingString:@"/"]]) continue;
         if (![query length] || [[node name] rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound)
             [visible addObject:node];
     }
@@ -230,7 +233,7 @@ static CGFloat favoriteY(NSUInteger index)
 - (void)navigate:(NSString *)path record:(BOOL)record
 {
     NSString *real=[path stringByResolvingSymlinksInPath];
-    if (!([real isEqual:Studio] || [real hasPrefix:[Studio stringByAppendingString:@"/"]])) return;
+    if (!([real isEqual:documentsRoot()] || [real hasPrefix:[documentsRoot() stringByAppendingString:@"/"]])) return;
     FSNode *node=[NSClassFromString(@"FSNode") nodeWithPath:real];
     if (![node isValid] || ![node isDirectory]) return;
     if (record && ![path isEqual:[self currentPath]]) {
@@ -259,7 +262,18 @@ static CGFloat favoriteY(NSUInteger index)
     if (!selection) return;
     if ([selection isDirectory]) { [self navigate:[selection path] record:YES]; return; }
     NSString *path=[selection path];
-    if ([selection isLink] || ![[path stringByResolvingSymlinksInPath] hasPrefix:[Studio stringByAppendingString:@"/"]]) return;
+    if ([selection isLink] || ![[path stringByResolvingSymlinksInPath] hasPrefix:[documentsRoot() stringByAppendingString:@"/"]]) return;
+    NSString *ext=[[path pathExtension] lowercaseString];
+    NSString *editor=@"/work/build/editor/TextEdit.app/TextEdit";
+    if (getenv("LUMEN_PERSONAL") && sender != nil &&
+        ([[NSArray arrayWithObjects:@"rtf",@"txt",@"md",nil] containsObject:ext]) &&
+        [[NSFileManager defaultManager] isExecutableFileAtPath:editor]) {
+        [NSTask launchedTaskWithLaunchPath:editor arguments:[NSArray arrayWithObjects:
+            @"-GSTheme",@"/work/build/Lumen.theme",@"-GSBackend",@"libgnustep-wayland",
+            @"-GSSuppressAppIcon",@"YES",@"-NSInterfaceStyleDefault",@"NSWindows95InterfaceStyle",
+            @"-GSFilePath",path,nil]];
+        return;
+    }
     [previewWindow close]; [previewWindow release];
     NSRect r=NSMakeRect(0,0,490,390);
     previewWindow=[[NSWindow alloc] initWithContentRect:r styleMask:NSTitledWindowMask|NSClosableWindowMask
@@ -318,7 +332,7 @@ static CGFloat favoriteY(NSUInteger index)
     CGFloat x=Rail+16;
     glyph(Back,x+6,23,historyIndex>0?Ink:0xaab5c4);
     glyph(Forward,x+37,23,historyIndex+1<[history count]?Ink:0xaab5c4);
-    glyph(Up,x+68,23,[[self currentPath] isEqual:Studio]?0xaab5c4:Ink);
+    glyph(Up,x+68,23,[[self currentPath] isEqual:documentsRoot()]?0xaab5c4:Ink);
     LMLine(x+96,19,x+96,43,Border,1);
     LMLabel([[self currentPath] lastPathComponent],x+112,17,width-x-378,21,YES,Ink);
     LMFill(NSMakeRect(width-271,15,59,33),0xeaf0f7,8);
@@ -425,7 +439,7 @@ static CGFloat favoriteY(NSUInteger index)
     LMLine(Rail,y,width,y,Border,1);
     glyph(Folder,Rail+17,y+8,Blue);
     CGFloat x=Rail+40;
-    NSArray *components=[[[self currentPath] substringFromIndex:[@"/tmp/" length]] pathComponents];
+    NSArray *components=[[[self currentPath] substringFromIndex:[[documentsRoot() stringByDeletingLastPathComponent] length]+1] pathComponents];
     for (NSString *part in components) {
         CGFloat partWidth=[part sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11,YES) forKey:NSFontAttributeName]].width+5;
         if (x+partWidth>width-170) break;
@@ -488,8 +502,8 @@ static CGFloat favoriteY(NSUInteger index)
         }
         [self select:nil];
     } else if (p.y>=h-Footer && p.x<w-155) {
-        NSArray *parts=[[[self currentPath] substringFromIndex:[@"/tmp/" length]] pathComponents];
-        NSString *path=@"/tmp";
+        NSArray *parts=[[[self currentPath] substringFromIndex:[[documentsRoot() stringByDeletingLastPathComponent] length]+1] pathComponents];
+        NSString *path=[documentsRoot() stringByDeletingLastPathComponent];
         CGFloat x=Rail+40;
         for (NSString *part in parts) {
             path=[path stringByAppendingPathComponent:part];
@@ -532,7 +546,7 @@ static CGFloat favoriteY(NSUInteger index)
 - (void)searchFolder:(id)sender { [[self window] makeFirstResponder:searchField]; }
 - (void)goBack:(id)sender { [self step:-1]; }
 - (void)goForward:(id)sender { [self step:1]; }
-- (void)goHome:(id)sender { [self navigate:Studio record:YES]; }
+- (void)goHome:(id)sender { [self navigate:documentsRoot() record:YES]; }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     SEL action=[item action];
     if (sel_isEqual(action,@selector(goBack:))) return historyIndex>0;
@@ -557,7 +571,7 @@ static CGFloat favoriteY(NSUInteger index)
         } else {
             [menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@"["];
             [menu addItemWithTitle:@"Forward" action:@selector(goForward:) keyEquivalent:@"]"];
-            [menu addItemWithTitle:@"Studio" action:@selector(goHome:) keyEquivalent:@""];
+            [menu addItemWithTitle:[documentsRoot() lastPathComponent] action:@selector(goHome:) keyEquivalent:@""];
         }
         if (![name isEqual:@"GWorkspace"]) for (NSMenuItem *item in [menu itemArray]) [item setTarget:self];
     }
@@ -596,7 +610,7 @@ static CGFloat favoriteY(NSUInteger index)
         offset=MAX(0,offset);
         return;
     }
-    if (c==NSCarriageReturnCharacter || c==NSEnterCharacter || c==' ') { [self openSelected:self]; return; }
+    if (c==NSCarriageReturnCharacter || c==NSEnterCharacter || c==' ') { [self openSelected:c==' '?nil:self]; return; }
     if (c=='f' && ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask))) {
         [[self window] makeFirstResponder:searchField]; return;
     }
@@ -630,7 +644,7 @@ static void installMenu(id self, SEL command)
 
 static void showStudio(id manager, SEL command)
 {
-    FSNode *root=[NSClassFromString(@"FSNode") nodeWithPath:Studio];
+    FSNode *root=[NSClassFromString(@"FSNode") nodeWithPath:documentsRoot()];
     id viewer=[manager viewerForNode:root showType:3 showSelection:NO forceNew:NO withKey:nil];
     NSWindow *win=[viewer win];
     // GWorkspace maps the stock viewer before our layout is ready. Create the
