@@ -8,6 +8,7 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, GLib
 from art import icon, wallpaper
+from menus import GlobalMenu
 
 THEME = '/work/build/Lumen.theme'
 APPS = {
@@ -18,8 +19,13 @@ APPS = {
     'TextEdit': ('TextEdit', ['build/editor/TextEdit.app/TextEdit', '-GSTheme', THEME,
         '-GSSuppressAppIcon','YES','-NSInterfaceStyleDefault','NSWindows95InterfaceStyle',
         '-GSFilePath','/tmp/FieldNotes.rtf']),
-    'Controls': ('Gallery', ['build/Gallery.app/Gallery']),
+    'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
 }
+EXTRAS = {
+    'FeatherPad': ('featherpad', ['env','QT_QPA_PLATFORM=xcb','featherpad']),
+    'Mousepad': ('mousepad', ['env','GDK_BACKEND=x11','GTK_MODULES=appmenu-gtk-module','mousepad']),
+}
+PROGRAMS = {**APPS, **EXTRAS}
 TEST = 'LUMEN_SESSION_TEST' in os.environ
 
 css = Gtk.CssProvider()
@@ -34,10 +40,17 @@ window {background: transparent;}
 #dock {background: rgba(225,237,255,.29); border: 1px solid rgba(255,255,255,.45);
    border-radius: 23px; padding: 6px 8px 3px;}
 #dock button {padding: 4px 6px 0; border-radius: 15px;}
+#bar menubar {background:transparent; border:none; box-shadow:none; padding:0;}
+#bar menubar > menuitem {padding:0 10px; border-radius:6px;}
+#bar menubar > menuitem:hover {background:rgba(255,255,255,.18);}
+#bar menubar > menuitem > label, #bar #active-app {color:white; font:13px Inter;}
+#bar menubar > #active-app > label, #bar #active-app {font-weight:bold;}
 menu {background: #fafbff; border: 1px solid #c7cbd8; border-radius: 9px; padding: 5px;}
 menuitem {color: #232a3a; padding: 6px 16px; font: 14px Inter; border-radius: 6px;}
 menuitem label {color: #232a3a;}
-menuitem:hover label {color: white;}
+menu menuitem:disabled label {color:#858b99;}
+menu menuitem accelerator {color:#697489; font:12px Inter;}
+menu menuitem:hover label, menu menuitem:hover accelerator {color: white;}
 menuitem:hover {background: #166ce4; color:white;}
 """)
 Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 800)
@@ -83,7 +96,7 @@ class Desktop:
         self.panel.add(bar)
         for title, actions in [
             ('✦  LumenStep', [('Change wallpaper',self.switch),('End nested session',Gtk.main_quit)]),
-            ('Applications', [(name,lambda n=name: self.open(n)) for name in APPS]),
+            ('Applications', [(name,lambda n=name: self.open(n)) for name in PROGRAMS]),
             ('Window', [('Minimize active window',lambda: control('minimize','state:active')),
                         ('Maximize active window',lambda: control('maximize','state:active')),
                         ('Close active window',lambda: control('close','state:active'))])]:
@@ -92,6 +105,10 @@ class Desktop:
                 button.set_name('logo')
             button.connect('clicked',self.show_menu,actions)
             bar.pack_start(button,False,False,0)
+        self.commands = Gtk.Box()
+        bar.pack_start(self.commands,True,True,3)
+        bar.reorder_child(self.commands,1)
+        self.global_menu = GlobalMenu(self.commands, {v[0]:k for k,v in PROGRAMS.items()})
         self.clock = Gtk.Label()
         bar.pack_end(self.clock,False,False,7)
         self.panel.show_all()
@@ -138,6 +155,7 @@ class Desktop:
         self.menu=Gtk.Menu()
         self.menu.attach_to_widget(button,None)
         self.menu.connect("deactivate", lambda menu: menu.detach())
+        self.menu.connect("deactivate", lambda menu: button.unset_state_flags(Gtk.StateFlags.PRELIGHT))
         for label, fn in choices:
             item = Gtk.MenuItem(label=label)
             item.connect('activate',lambda _,action=fn: action())
@@ -157,17 +175,17 @@ class Desktop:
         for name,proc in list(self.apps.items()):
             if proc.poll() is not None:
                 del self.apps[name]
-                self.buttons[name].queue_draw()
+                if name in self.buttons: self.buttons[name].queue_draw()
         return True
 
     def open(self, name):
-        ident,argv=APPS[name]
+        ident,argv=PROGRAMS[name]
         if name in self.apps and self.apps[name].poll() is None:
             control('focus','app_id:'+ident)
         else:
             with open('/out/'+name+'.log','w') as log:
                 self.apps[name]=subprocess.Popen(argv,stdout=log,stderr=subprocess.STDOUT)
-            self.buttons[name].queue_draw()
+            if name in self.buttons: self.buttons[name].queue_draw()
         return False
 
     def exercise(self):

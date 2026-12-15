@@ -14,11 +14,19 @@ cd lumenstep-desktop
 ./lumen desktop
 ```
 
-The session opens in a window and starts Files. Click a dock icon to launch or return to Files, Calendar, Contacts, Mail, TextEdit or the controls gallery. The dots show which programs are running. Use **Applications** to launch by name and **Window** to minimize, maximize or close the focused window. App-specific commands remain in each window.
+The session opens in a window and starts Files. Click a dock icon to launch or return to Files, Calendar, Contacts, Mail, TextEdit or the controls gallery. The dots show which programs are running. Use **Applications** to launch by name and **Window** to minimize, maximize or close the focused window.
+
+### Global application menu
+
+The top panel follows the focused window. Try **View → As Grid** in Files, switch to Contacts and use **Person**, then switch back. Menus come from the running apps and invoke their own actions.
+
+[![Files view menu in the top panel](docs/screenshots/global-menu.png)](docs/screenshots/global-menu.png)
+
+**Applications** also launches [FeatherPad (Qt)](docs/screenshots/qt-menu.png) and [Mousepad (GTK 3)](docs/screenshots/gtk-menu.png). Try **File → New** in either editor. The shell supports AppMenu/DBusMenu and GTK’s exported menu models and actions over the private XWayland session. Apps that only expose in-window controls keep those controls. Native Wayland menu discovery and arbitrary GNOME hamburger menus are outside this prototype.
 
 ### Unified window headers
 
-Files, Calendar, Contacts and Mail put the window buttons and app tools in one row. In Files, switch views or search the current folder. In Calendar, Contacts and Mail, click the app name beside the window buttons to show or hide its menu bar. TextEdit, the gallery and secondary windows keep a separate title bar.
+Floating windows have rounded corners that square off when maximized. Files, Calendar, Contacts and Mail put the window buttons and app tools in one row. In Files, switch views or search the current folder. In Calendar, Contacts and Mail, click the app name beside the window buttons to show or hide a local copy of its menu bar. TextEdit, the gallery and secondary windows keep a separate title bar.
 
 [Calendar](docs/screenshots/desktop-calendar.png) · [Contacts](docs/screenshots/desktop-contacts.png) · [Mail](docs/screenshots/desktop-mail.png)
 

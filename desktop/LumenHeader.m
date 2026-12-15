@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenKit.h"
 #include <X11/Xlib.h>
+#include <X11/Xatom.h>
 
 // Keep the app's own controls above this drag surface. Custom-drawn controls
 // can also reserve hit regions without knowing how the window is moved.
@@ -20,14 +21,21 @@
 @implementation LumenHeader
 + (void)attachTo:(NSView *)surface title:(NSString *)name menuX:(CGFloat)x {
     NSWindow *window=[surface window];
+    Display *display=XOpenDisplay(NULL);
+    if (display) {
+        const char role[]="lumen-unified";
+        XChangeProperty(display,(Window)[window windowRef],XInternAtom(display,"WM_WINDOW_ROLE",False),
+            XA_STRING,8,PropModeReplace,(const unsigned char *)role,sizeof(role)-1);
+        XCloseDisplay(display);
+    }
     LumenHeader *bar=[[[self alloc] initWithFrame:NSMakeRect(0,0,NSWidth([surface bounds]),59)] autorelease];
     [bar setAutoresizingMask:NSViewWidthSizable|NSViewMinYMargin];
     bar->title=[name copy];
     bar->menuX=x;
     bar->caretX=96+ceil([name sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(13,YES)
         forKey:NSFontAttributeName]].width);
-    if ([window menu]) {
-        bar->commands=[[window menu] retain];
+    if ([NSApp mainMenu]) {
+        bar->commands=[[NSApp mainMenu] retain];
         [window setMenu:nil];
     }
     [surface addSubview:bar positioned:NSWindowBelow relativeTo:nil];
@@ -42,7 +50,6 @@
     [commands release];
     [super dealloc];
 }
-- (NSInteger)tag { return 721031; }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (NSView *)hitTest:(NSPoint)p {

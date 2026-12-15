@@ -1,0 +1,82 @@
+--- a/include/wlr/types/wlr_scene.h
++++ b/include/wlr/types/wlr_scene.h
+@@ -191,4 +191,5 @@
+ 	int buffer_width, buffer_height;
+ 	bool buffer_is_opaque;
++	uint8_t lumen_ends;
+ 
+ 	struct wl_listener buffer_release;
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -3,4 +3,5 @@
+ #include <string.h>
+ #include <wlr/backend.h>
++#include <wlr/xwayland.h>
+ #include <wlr/render/swapchain.h>
+ #include <wlr/render/wlr_renderer.h>
+@@ -479,4 +480,6 @@
+ }
+ 
++#include "corners.h"
++
+ static bool scene_node_update_iterator(struct wlr_scene_node *node,
+ 		int lx, int ly, void *_data) {
+@@ -491,8 +494,12 @@
+ 		lx, ly, box.width, box.height);
+ 
++	int ends = lumen_corners(node, box.width, box.height);
++	lumen_clip(&node->visible, &box, ends, false);
++
+ 	if (data->calculate_visibility) {
+ 		pixman_region32_t opaque;
+ 		pixman_region32_init(&opaque);
+ 		scene_node_opaque_region(node, lx, ly, &opaque);
++		lumen_clip(&opaque, &box, ends, true);
+ 		pixman_region32_subtract(data->visible, data->visible, &opaque);
+ 		pixman_region32_fini(&opaque);
+@@ -740,5 +747,8 @@
+ 	// buffer region will be different from what the new buffer would
+ 	// produce we need to update the node.
+-	bool update = mapped != prev_mapped;
++	// The client may set WM_WINDOW_ROLE after its first map.
++	int ends = buffer ? lumen_corners(&scene_buffer->node, buffer->width, buffer->height) : 0;
++	bool update = mapped != prev_mapped || scene_buffer->lumen_ends != ends;
++	scene_buffer->lumen_ends = ends;
+ 	if (buffer != NULL && scene_buffer->dst_width == 0 && scene_buffer->dst_height == 0) {
+ 		update = update || scene_buffer->buffer_width != buffer->width ||
+@@ -1153,4 +1163,16 @@
+ 	double rx = at_data->lx - lx;
+ 	double ry = at_data->ly - ly;
++	int width, height;
++	scene_node_get_size(node, &width, &height);
++	int ends = lumen_corners(node, width, height);
++	if (ends) {
++		int row = height - 1 - (int)ry;
++		if (ends == 2 && (int)ry < row) {
++			row = (int)ry;
++		}
++		if (row >= 0 && row < 12 && (rx < arc[row].start || rx >= width - arc[row].start)) {
++			return false;
++		}
++	}
+ 
+ 	if (node->type == WLR_SCENE_NODE_BUFFER) {
+@@ -1268,5 +1290,5 @@
+ 		transform = wlr_output_transform_compose(transform, data->transform);
+ 
+-		wlr_render_pass_add_texture(data->render_pass, &(struct wlr_render_texture_options) {
++		struct wlr_render_texture_options opts = {
+ 			.texture = texture,
+ 			.src_box = scene_buffer->src_box,
+@@ -1279,5 +1301,10 @@
+ 					pixman_region32_not_empty(&opaque) ?
+ 				WLR_RENDER_BLEND_MODE_PREMULTIPLIED : WLR_RENDER_BLEND_MODE_NONE,
+-		});
++		};
++		if (data->scale == 1 && data->transform == WL_OUTPUT_TRANSFORM_NORMAL) {
++			lumen_edges(data->render_pass, opts, &render_region,
++				lumen_corners(node, dst_box.width, dst_box.height));
++		}
++		wlr_render_pass_add_texture(data->render_pass, &opts);
+ 
+ 		struct wlr_scene_output_sample_event sample_event = {

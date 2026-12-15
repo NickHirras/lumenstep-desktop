@@ -1,0 +1,147 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Import the active XWayland window's DBusMenu or GTK GMenuModel."""
+import os
+import gi
+gi.require_version('DbusmenuGtk3', '0.4')
+from gi.repository import DbusmenuGtk3, Gio, GLib, Gtk
+from Xlib import X, display, error
+
+from registrar import Registrar
+
+
+class GlobalMenu:
+    def __init__(self, box, names):
+        self.box = box
+        self.names = names
+        self.x = display.Display()
+        self.root = self.x.screen().root
+        self.atom = self.x.intern_atom('_NET_ACTIVE_WINDOW')
+        self.root.change_attributes(event_mask=X.PropertyChangeMask)
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.current = None
+        self.client = None
+        self.registrar = Registrar(self.bus, self.refresh)
+        # The GTK module can publish its properties after the first focus event.
+        GLib.timeout_add(250, self.refresh)
+        GLib.io_add_watch(self.x.fileno(), GLib.IO_IN, self.events)
+
+    def events(self, *_):
+        while self.x.pending_events():
+            self.x.next_event()
+        return self.refresh()
+
+    def active(self):
+        prop = self.root.get_full_property(self.atom, X.AnyPropertyType)
+        if not prop or not prop.value[0]:
+            return None
+        xid = int(prop.value[0])
+        win = self.x.create_resource_object('window', xid)
+        identity = (win.get_wm_class() or ('', ''))[0]
+        name = self.names.get(identity, identity.capitalize())
+        if xid in self.registrar.entries:
+            return (xid, name, 'DBusMenu', *self.registrar.entries[xid])
+
+        def read(key):
+            p = win.get_full_property(self.x.intern_atom('_GTK_'+key), X.AnyPropertyType)
+            return p.value.decode('utf-8', 'replace').rstrip('\0') if p and p.format == 8 else ''
+
+        bus = read('UNIQUE_BUS_NAME')
+        if bus and Gio.dbus_is_unique_name(bus):
+            path = read('MENUBAR_OBJECT_PATH')
+            app_menu = read('APP_MENU_OBJECT_PATH')
+            if path or app_menu:
+                return (xid, name, 'GMenu', bus, path, app_menu,
+                        read('APPLICATION_OBJECT_PATH'), read('WINDOW_OBJECT_PATH'))
+        return (xid, name, 'local')
+
+    def refresh(self):
+        try:
+            active = self.active()
+        except error.BadWindow:
+            active = None
+        if active == self.current:
+            return True
+        self.current = active
+        for child in self.box.get_children():
+            self.box.remove(child)
+        self.client = None
+        self.menu_root = None
+        if not active:
+            return True
+        xid, name, kind, *source = active
+        if 'LUMEN_SESSION_TEST' in os.environ:
+            print('Active menu', name, kind, xid)
+        self.bar = Gtk.MenuBar()
+        self.box.pack_start(self.bar, False, False, 0)
+        self.bar.show()
+        if kind == 'DBusMenu':
+            self.client = DbusmenuGtk3.Client.new(*source)
+            self.client.set_accel_group(Gtk.AccelGroup())
+            self.client.connect('root-changed', self.changed)
+            self.changed(self.client)
+        else:
+            self.label(name)
+            if kind == 'GMenu':
+                self.gtk_model(*source)
+        return True
+
+    def label(self, name):
+        label = Gtk.Label(label=name)
+        label.set_name('active-app')
+        self.box.pack_start(label, False, False, 9)
+        self.box.reorder_child(label, 0)
+        label.show()
+
+    def changed(self, client, *_):
+        if client == self.client:
+            GLib.idle_add(self.populate, client)
+
+    def structure_changed(self, root, *_):
+        if root == self.menu_root:
+            self.changed(self.client)
+
+    def populate(self, client):
+        if client != self.client:
+            return False
+        root = client.get_root()
+        if root is None:
+            return False
+        if self.menu_root != root:
+            self.menu_root = root
+            for signal in ('child-added', 'child-removed', 'child-moved'):
+                root.connect(signal, self.structure_changed)
+        children = root.get_children()
+        if not children:
+            return False
+        items = [client.menuitem_get(child) for child in children]
+        if not all(items):
+            GLib.timeout_add(80, self.populate, client)
+            return False
+        for old in self.bar.get_children():
+            self.bar.remove(old)
+        name = self.current[1]
+        for i, item in enumerate(items):
+            if i == 0:
+                first = item.get_label() or ''
+                if first.replace('_','') in (name, 'AddressManager', 'SimpleAgenda', 'GNUMail', 'GWorkspace', 'Gallery', 'Info'):
+                    item.set_label(name)
+                    item.set_name('active-app')
+                elif len(self.box.get_children()) == 1:
+                    self.label(name)
+            item.set_reserve_indicator(False)
+            self.bar.append(item)
+            item.show()
+        if 'LUMEN_SESSION_TEST' in os.environ:
+            print('Menu items', name, [item.get_label() for item in items])
+        return False
+
+    def gtk_model(self, bus, path, app_menu, app, window):
+        model = Gio.Menu()
+        if app_menu and GLib.Variant.is_object_path(app_menu):
+            model.append_submenu('App', Gio.DBusMenuModel.get(self.bus, bus, app_menu))
+        if path and GLib.Variant.is_object_path(path):
+            model.append_section(None, Gio.DBusMenuModel.get(self.bus, bus, path))
+        for prefix, obj in [('app', app), ('win', window)]:
+            if obj and GLib.Variant.is_object_path(obj):
+                self.bar.insert_action_group(prefix, Gio.DBusActionGroup.get(self.bus, bus, obj))
+        self.bar.bind_model(model, None, False)

@@ -506,6 +506,45 @@ static CGFloat favoriteY(NSUInteger index)
     [self setNeedsDisplay:YES];
 }
 
+- (void)setLayout:(id)sender {
+    gridView=[sender tag]==1;
+    offset=0;
+    [self setNeedsDisplay:YES];
+}
+- (void)searchFolder:(id)sender { [[self window] makeFirstResponder:searchField]; }
+- (void)goBack:(id)sender { [self step:-1]; }
+- (void)goForward:(id)sender { [self step:1]; }
+- (void)goHome:(id)sender { [self navigate:Studio record:YES]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SEL action=[item action];
+    if (sel_isEqual(action,@selector(goBack:))) return historyIndex>0;
+    if (sel_isEqual(action,@selector(goForward:))) return historyIndex+1<[history count];
+    if (sel_isEqual(action,@selector(openSelected:))) return selection!=nil;
+    if (sel_isEqual(action,@selector(setLayout:))) [item setState:[item tag]==gridView];
+    return YES;
+}
+- (void)installCommands {
+    NSMenu *main=[[[NSMenu alloc] initWithTitle:@"GWorkspace"] autorelease];
+    for (NSString *name in [NSArray arrayWithObjects:@"GWorkspace",@"File",@"View",@"Go",nil]) {
+        NSMenu *menu=[[[NSMenu alloc] initWithTitle:name] autorelease];
+        [[main addItemWithTitle:name action:NULL keyEquivalent:@""] setSubmenu:menu];
+        if ([name isEqual:@"GWorkspace"]) {
+            [menu addItemWithTitle:@"Quit Files" action:@selector(terminate:) keyEquivalent:@"q"];
+        } else if ([name isEqual:@"File"]) {
+            [menu addItemWithTitle:@"Open Selection" action:@selector(openSelected:) keyEquivalent:@"o"];
+            [menu addItemWithTitle:@"Search This Folder" action:@selector(searchFolder:) keyEquivalent:@"f"];
+        } else if ([name isEqual:@"View"]) {
+            [menu addItemWithTitle:@"As List" action:@selector(setLayout:) keyEquivalent:@"1"];
+            [[menu addItemWithTitle:@"As Grid" action:@selector(setLayout:) keyEquivalent:@"2"] setTag:1];
+        } else {
+            [menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@"["];
+            [menu addItemWithTitle:@"Forward" action:@selector(goForward:) keyEquivalent:@"]"];
+            [menu addItemWithTitle:@"Studio" action:@selector(goHome:) keyEquivalent:@""];
+        }
+        if (![name isEqual:@"GWorkspace"]) for (NSMenuItem *item in [menu itemArray]) [item setTarget:self];
+    }
+    [NSApp setMainMenu:main];
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)event
 {
     if (getenv("LUMEN_DESKTOP") && ([event modifierFlags] & NSCommandKeyMask)
@@ -564,8 +603,7 @@ static BOOL quitAfterLastWindow(id self, SEL command, NSApplication *app) { retu
 
 static void installMenu(id self, SEL command)
 {
-    // The nested shell provides Close in its window menu. Avoid dedicating
-    // a second bar to the single Quit item in this one-window demo.
+    // The desktop installs the full menu after creating the viewer.
     if (getenv("LUMEN_DESKTOP")) return;
     NSMenu *menu=[[[NSMenu alloc] initWithTitle:@"GWorkspace"] autorelease];
     [menu addItemWithTitle:@"Quit GWorkspace" action:@selector(terminate:) keyEquivalent:@"q"];
@@ -588,6 +626,7 @@ static void showStudio(id manager, SEL command)
     FilesDemo *view=[[[FilesDemo alloc] initWithFrame:[content bounds] viewer:viewer] autorelease];
     [view setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [content addSubview:view];
+    if (LMHeaderClass()) [view installCommands];
     [LMHeaderClass() attachTo:view title:@"Files" menuX:166];
     [win setInitialFirstResponder:view];
     [win makeFirstResponder:view];

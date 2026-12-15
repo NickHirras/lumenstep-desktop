@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
-mkdir -p /root/GNUstep/Library
+mkdir -p "$HOME"/GNUstep/Library
 for name in Studio Personal Travel; do
     if ! defaults read SimpleAgenda "$name" > /dev/null 2>&1; then
         defaults write SimpleAgenda "$name" "{ storeClass = LocalStore; storeFilename = $name; }"

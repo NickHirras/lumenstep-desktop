@@ -14,6 +14,7 @@ The table lists the principal licenses recorded in the installed Debian packages
 | [Addresses](https://sources.debian.org/src/gnustep-addresses/0.5.0-2/debian/copyright/) | LGPL-2.1-or-later | Contacts integration |
 | [GWorkspace](https://sources.debian.org/src/gworkspace/1.1.0-2/debian/copyright/), [SimpleAgenda](https://sources.debian.org/src/agenda.app/0.47-2/debian/copyright/) and [GNUMail](https://sources.debian.org/src/gnumail/1.4.0-3/debian/copyright/) | GPL-2.0-or-later for the apps | In-process plug-ins that access application objects |
 | [labwc](https://sources.debian.org/src/labwc/0.8.3-1/debian/copyright/) | GPL-2.0-only for the main compositor | Separate process, controlled over Wayland |
+| [wlroots 0.18.2](LICENSES/wlroots.txt) | MIT for the upstream source | The desktop image builds a private library with the [scene patch](desktop/rounded.patch) and keeps the upstream notice in `/opt/lumen/wlroots-LICENSE` |
 | [TextEdit](textedit/UPSTREAM-COPYRIGHT) | Apple sample code terms, listed as AML by Debian | Source patch and Objective-C additions |
 | [PikoPixel](https://twilightedge.com/mac/pikopixel/) | GNU AGPL v3 with upstream's version clause | Separate app, downloaded and built locally |
 | [Vienna](https://github.com/ViennaRSS/vienna-rss/blob/ea0a4af91db2421c17bc9c189b0ea0a4a96e2390/LICENCE.md) | Apache-2.0 | Separate parser experiment |

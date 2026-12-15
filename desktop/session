@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 export LUMEN_DESKTOP=1 GDK_BACKEND=wayland LUMEN_MAIL_SEED=/mail-seed
+mkdir -p "$HOME/.config/gtk-3.0"
+printf "[Settings]\ngtk-shell-shows-menubar=1\n" >"$HOME/.config/gtk-3.0/settings.ini"
 defaults write NSGlobalDomain GSAppOwnsMiniwindow NO
 wlr-randr >/out/output.log
 output=$(awk 'NR==1 {print $1}' /out/output.log)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-border.width: 1
+border.width: 0
 window.titlebar.padding.width: 9
 window.titlebar.padding.height: 6
 window.button.width: 24

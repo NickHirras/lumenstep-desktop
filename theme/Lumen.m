@@ -38,6 +38,13 @@ static NSImage *branchGlyph(BOOL selected) {
 @end
 
 @implementation LumenTheme
+- (void)activate {
+    [super activate];
+    if (getenv("LUMEN_DESKTOP")) {
+        Class menus=[[NSBundle bundleWithPath:@"/opt/LumenMenus.bundle"] principalClass];
+        [menus performSelector:@selector(start)];
+    }
+}
 - (void)dealloc { [palette release]; [super dealloc]; }
 - (NSColorList *)colors {
     if (!palette) {
@@ -258,7 +265,7 @@ static NSImage *branchGlyph(BOOL selected) {
 // GNUstep normally reinstalls a menu row whenever the active app changes.
 // A unified header lets the user toggle that row explicitly with setMenu:.
 - (void)updateMenu:(NSMenu *)menu forWindow:(NSWindow *)window {
-    if (menu && [[[window contentView] viewWithTag:721031] isKindOfClass:NSClassFromString(@"LumenHeader")]) return;
+    if (menu && NSClassFromString(@"LumenMenus")) return;
     [super updateMenu:menu forWindow:window];
 }
 

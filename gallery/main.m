@@ -177,6 +177,17 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
         [dir stringByAppendingPathComponent:@"Lumen.theme"] forKey:@"GSTheme"]];
     [GSTheme setTheme:lumen];
     names=[items(@"Overview|Buttons|Text input|Selection|Indicators|Data views|Containers|Panels") retain];
+    if (getenv("LUMEN_DESKTOP")) {
+        NSMenu *main=[[[NSMenu alloc] initWithTitle:@"Controls"] autorelease];
+        NSMenu *pages=[[[NSMenu alloc] initWithTitle:@"View"] autorelease];
+        [[main addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:pages];
+        for (NSInteger i=0;i<[names count];i++) {
+            id item=[pages addItemWithTitle:[names objectAtIndex:i] action:@selector(show:) keyEquivalent:@""];
+            [item setTarget:self];
+            [item setTag:i];
+        }
+        [NSApp setMainMenu:main];
+    }
     window=[[NSWindow alloc] initWithContentRect:R(0,0,1080,716)
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
@@ -448,7 +459,7 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     }
 }
 - (void)show:(id)sender {
-    if ([sender isKindOfClass:[SidebarButton class]]) current=[sender tag];
+    if ([sender isKindOfClass:[SidebarButton class]] || [sender isKindOfClass:[NSMenuItem class]]) current=[sender tag];
     [window makeFirstResponder:window];
     for (NSView *card in [page subviews]) for (NSView *v in [card subviews])
         if ([v isKindOfClass:[NSProgressIndicator class]]) [(NSProgressIndicator *)v stopAnimation:nil];

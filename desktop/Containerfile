@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-FROM localhost/lumen-editor:latest
+FROM localhost/lumen-editor:latest AS apps
 RUN apt-get update && apt-get install -y --no-install-recommends \
     labwc libx11-dev wtype xwayland grim wlr-randr wlrctl wmctrl dbus-daemon \
     python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 \
     adwaita-icon-theme fonts-dejavu-core gworkspace.app addressmanager.app \
     libaddresses-dev gnumail.app libpantomime-dev && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3-xlib librsvg2-common appmenu-gtk3-module gir1.2-dbusmenu-gtk3-0.4 \
+    featherpad mousepad libdbusmenu-glib-dev libglib2.0-dev pkg-config && rm -rf /var/lib/apt/lists/*
 COPY kit kit
 COPY contacts contacts
 COPY calendar calendar
@@ -24,3 +27,25 @@ COPY desktop/LumenHeader.m desktop/
 RUN mkdir -p /opt/LumenHeader.bundle/Resources && \
     echo '{ NSExecutable = LumenHeader; NSPrincipalClass = LumenHeader; }' >/opt/LumenHeader.bundle/Resources/Info-gnustep.plist && \
     gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs) -lX11
+FROM docker.io/library/debian:trixie-slim AS compositor
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libwlroots-0.18-dev meson gcc pkg-config curl ca-certificates bzip2 patch wayland-protocols xwayland
+WORKDIR /src
+RUN curl -fsSL https://deb.debian.org/debian/pool/main/w/wlroots/wlroots_0.18.2.orig.tar.bz2 -o source.tar.bz2 && \
+    echo 'a28061f7778f28f7be377fd4d6f0ebd58cb2a63b52460e9fde28e2ab43e80cab  source.tar.bz2' | sha256sum -c - && \
+    tar xjf source.tar.bz2 --strip-components=1
+RUN apt-get install -y --no-install-recommends hwdata
+COPY desktop/corners.h types/scene/
+COPY desktop/rounded.patch /tmp/
+RUN patch -p1 < /tmp/rounded.patch && \
+    meson setup out -Dbackends=drm,libinput,x11 -Dexamples=false -Dxwayland=enabled --buildtype=release && \
+    ninja -C out -j 8 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
+FROM apps
+COPY --from=compositor /src/LICENSE /opt/lumen/wlroots-LICENSE
+COPY --from=compositor /tmp/libwlroots-0.18.so /opt/lumen/libwlroots-0.18.so
+COPY desktop/LumenMenus.m desktop/
+RUN mkdir -p /opt/LumenMenus.bundle/Resources && \
+    echo '{ NSExecutable = LumenMenus; NSPrincipalClass = LumenMenus; }' >/opt/LumenMenus.bundle/Resources/Info-gnustep.plist && \
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenMenus.bundle/LumenMenus desktop/LumenMenus.m \
+    $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
+RUN useradd -m -u 1000 lumen

@@ -54,12 +54,32 @@ lights() {
     local x=$2 y=$3
     convert "$1" -format "%[hex:p{$((x+21)),${y}}] %[hex:p{$((x+45)),${y}}] %[hex:p{$((x+69)),${y}}]" info:
 }
+# Floating corners must expose the background at both ends of each side.
+rounded() {
+    local file=$1 height x y
+    height=$(xdotool getactivewindow getwindowgeometry --shell | sed -n 's/^HEIGHT=//p')
+    for y in "$Y" "$((Y+height-1))"; do
+        for x in "$X" "$((X+WIDTH-1))"; do
+            local next=$((x==X ? x+16 : x-16))
+            test "$(convert "$file" -format "%[hex:p{$x,$y}]" info:)" != "$(convert "$file" -format "%[hex:p{$next,$y}]" info:)"
+        done
+    done
+}
+registered() {
+    gdbus call --session -d com.canonical.AppMenu.Registrar -o /com/canonical/AppMenu/Registrar \
+        -m com.canonical.AppMenu.Registrar.GetMenuForWindow "$(xdotool getactivewindow)" | grep -q '/org/lumenstep/MenuBar'
+}
 geometry '^Files$'
+registered
+rounded /out/files.png
 test "$(lights /out/files.png "$X" "$bar")" = 'FF6159 FFBE35 32C858'
 point "$((X+21))" "$bar"
 grim /out/hover.png
-# Switch the custom-drawn view selector under the header.
-click 940 170
+# Dispatch an actual menu action through the panel and back to AppKit.
+click 343 18
+point 368 87
+grim /out/global-menu.png
+click 355 88
 grim /out/grid.png
 test "$(convert /out/grid.png -format '%[hex:p{960,168}]' info:)" != "$(convert /out/files.png -format '%[hex:p{960,168}]' info:)"
 click 914 170
@@ -100,10 +120,13 @@ capture_header() {
     geometry "$1"
     point 1599 999
     grim "/out/$2.png"
+    registered
+    rounded "/out/$2.png"
     test "$(lights "/out/$2.png" "$X" "$bar")" = 'FF6159 FFBE35 32C858'
     test "$(lights "/out/$2.png" "$X" "$((Y-18))")" != 'FF6159 FFBE35 32C858'
 }
 launch 707 SimpleAgenda
+sleep .6
 capture_header '^Calendar' calendar
 launch 771 AddressManager
 capture_header '^Contacts$' contacts
@@ -116,7 +139,11 @@ capture_header '^Contacts$' collapsed
 launch 834 GNUMail
 capture_header '^Local - Inbox$' mail
 launch 903 TextEdit
+grim /out/editor.png
+registered
 launch 964 Gallery
+grim /out/gallery.png
+registered
 wlrctl toplevel list | tee /out/windows.log
 grep -q 'GNUMail: Local - Inbox' /out/windows.log
 grep -q '10 rows, 0 selected' /out/Mail.log
@@ -125,7 +152,8 @@ for id in Gallery GWorkspace SimpleAgenda AddressManager TextEdit GNUMail; do
     grep -q "^$id:" /out/windows.log
 done
 launch 641 GWorkspace
-click 160 20
+registered
+click 1302 20
 grim /out/apps.png
 click 1595 556
 for name in GNUMail TextEdit SimpleAgenda Gallery; do
@@ -138,9 +166,9 @@ sleep .4
 grim /out/desktop.png
 test "$(lights /out/desktop.png 445 115)" = 'CBD0D9 CBD0D9 CBD0D9'
 expect_active GWorkspace
-click 269 18
+click 1394 18
 sleep .4
-click 287 84
+click 1402 84
 sleep 1.5
 grim /out/max.png
 # labwc can report an Xwayland window as restored when its client
@@ -148,6 +176,7 @@ grim /out/max.png
 xdotool search --onlyvisible --name '^Files$' getwindowgeometry --shell %@ | tee /out/geometry.log
 grep -q '^WIDTH=1600$' /out/geometry.log
 geometry '^Files$'
+test "$(convert /out/max.png -format "%[hex:p{$X,$Y}]" info:)" = 'EEF2F7'
 click "$((X+69))" "$bar"
 sleep .6
 geometry '^Files$'
@@ -158,4 +187,20 @@ geometry '^Files$'
 test "$WIDTH" -eq 1600
 click "$((X+21))" "$bar"
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
-echo 'Verified wallpaper, six dock launches, focus, four unified headers, view switching, app commands, drag, double-click, minimize, restore, maximize and close' >/out/passed
+for app in featherpad mousepad; do
+    GDK_BACKEND=x11 GTK_MODULES=appmenu-gtk-module QT_QPA_PLATFORM=xcb "$app" "/tmp/Studio/Launch Checklist.txt" >"/out/$app.log" 2>&1 &
+    expect_active "$app"
+    sleep 1
+    xdotool getactivewindow getwindowname | grep -q "Launch Checklist"
+    # Start with a named document so New can be verified by the title.
+    xdotool getactivewindow windowmove %@ 579 193
+    sleep .3
+    click 262 18
+    point 304 55
+    grim "/out/$app-drop.png"
+    click 282 55
+    grim "/out/$app-new.png"
+    xdotool getactivewindow getwindowname | tee "/out/$app-title"
+    grep -q "^Untitled" "/out/$app-title"
+done
+echo 'Verified rounded and maximized corners, GNUstep, Qt and GTK global menu actions, wallpaper, six dock launches, focus, four unified headers, view switching, app commands, drag, double-click, minimize, restore, maximize and close' >/out/passed

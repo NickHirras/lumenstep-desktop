@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import <AppKit/AppKit.h>
+#include <gio/gio.h>
+#include <libdbusmenu-glib/server.h>
+#include <libdbusmenu-glib/menuitem.h>
+
+#define MENU_PATH "/org/lumenstep/MenuBar"
+#define REGISTRAR "com.canonical.AppMenu.Registrar"
+
+// Dispatch the original menu item through AppKit, including responder-chain
+// actions. Don't rely on an old index after a dynamic submenu changes.
+static void activateItem(DbusmenuMenuitem *wire, guint time, gpointer data) {
+    NSMenuItem *item=(NSMenuItem *)data;
+    NSMenu *menu=[item menu];
+    [menu update];
+    NSInteger idx=[menu indexOfItem:item];
+    if (menu && idx>=0 && [item isEnabled]) [menu performActionForItemAtIndex:idx];
+}
+static void releaseItem(gpointer data) { [(id)data release]; }
+
+// GNUstep's X11 backend maps Command to left Alt in this session.
+static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire) {
+    NSString *key=[item keyEquivalent];
+    if ([key length]!=1 || [key characterAtIndex:0]<33 || [key characterAtIndex:0]>126) return;
+    NSUInteger flags=[item keyEquivalentModifierMask];
+    const char *keys[5];
+    int n=0;
+    if (flags & NSControlKeyMask) keys[n++]="Control";
+    if (flags & NSCommandKeyMask) keys[n++]="Alt";
+    if ((flags & NSShiftKeyMask) || ![key isEqual:[key lowercaseString]]) keys[n++]="Shift";
+    keys[n++]=[[key lowercaseString] UTF8String];
+    GVariant *combo=g_variant_new_strv(keys,n);
+    dbusmenu_menuitem_property_set_variant(wire,"shortcut",g_variant_new_array(G_VARIANT_TYPE("as"),&combo,1));
+}
+
+static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
+    [menu update];
+    GList *old=dbusmenu_menuitem_get_children(parent);
+    NSArray *items=[menu itemArray];
+    // Preserve the remote IDs and live GTK widgets while the structure is stable.
+    BOOL replace=g_list_length(old)!=[items count];
+    GList *link=old;
+    for (NSMenuItem *item in items) {
+        if (replace || g_object_get_data(link->data,"appkit-item")!=item) { replace=YES; break; }
+        link=link->next;
+    }
+    if (replace) {
+        GList *removed=dbusmenu_menuitem_take_children(parent);
+        g_list_free_full(removed,g_object_unref);
+    }
+    link=dbusmenu_menuitem_get_children(parent);
+    for (NSMenuItem *item in items) {
+        DbusmenuMenuitem *wire;
+        if (replace) {
+            wire=dbusmenu_menuitem_new();
+            g_object_set_data_full(G_OBJECT(wire),"appkit-item",[item retain],releaseItem);
+            shortcut(item,wire);
+            g_signal_connect(wire,"item-activated",G_CALLBACK(activateItem),item);
+        } else {
+            wire=link->data;
+            link=link->next;
+        }
+        if ([item isSeparatorItem]) {
+            dbusmenu_menuitem_property_set(wire,"type","separator");
+        } else {
+            NSString *label=[[item title] stringByReplacingOccurrencesOfString:@"_" withString:@"__"];
+            dbusmenu_menuitem_property_set(wire,"label",[label UTF8String]);
+            dbusmenu_menuitem_property_set_bool(wire,"enabled",[item isEnabled]);
+            if ([item submenu]) {
+                dbusmenu_menuitem_property_set(wire,"children-display","submenu");
+                syncMenu([item submenu],wire);
+            } else if ([item state] || dbusmenu_menuitem_property_get(wire,"toggle-type")) {
+                dbusmenu_menuitem_property_set(wire,"toggle-type","checkmark");
+                dbusmenu_menuitem_property_set_int(wire,"toggle-state",[item state]);
+            }
+        }
+        if (replace) {
+            dbusmenu_menuitem_child_append(parent,wire);
+            g_object_unref(wire);
+        }
+    }
+}
+
+@interface LumenMenus : NSObject {
+    GDBusConnection *bus;
+    DbusmenuServer *server;
+    DbusmenuMenuitem *root;
+    unsigned int registered;
+    NSUInteger ticks;
+}
+@end
+@implementation LumenMenus
++ (void)start {
+    static LumenMenus *bridge;
+    if (bridge) return;
+    bridge=[self new];
+    bridge->bus=g_bus_get_sync(G_BUS_TYPE_SESSION,NULL,NULL);
+    if (!bridge->bus) return;
+    bridge->server=dbusmenu_server_new(MENU_PATH);
+    bridge->root=dbusmenu_menuitem_new();
+    dbusmenu_server_set_root(bridge->server,bridge->root);
+    [NSTimer scheduledTimerWithTimeInterval:.04 target:bridge selector:@selector(pump:)
+        userInfo:nil repeats:YES];
+}
+- (void)pump:(NSTimer *)timer {
+    // Dispatch GDBus callbacks on the AppKit thread without starving user input.
+    for (int n=0;n<32 && g_main_context_iteration(NULL,FALSE);n++) {}
+    NSWindow *window=[NSApp keyWindow];
+    if (!window || ![NSApp mainMenu]) return;
+    unsigned int xid=(unsigned int)(uintptr_t)[window windowRef];
+    if (!xid || (registered==xid && ++ticks%10)) return;
+    syncMenu([NSApp mainMenu],root);
+    if (registered!=xid) {
+        g_dbus_connection_call(bus,REGISTRAR,"/com/canonical/AppMenu/Registrar",
+            REGISTRAR,"RegisterWindow",g_variant_new("(uo)",xid,MENU_PATH),
+            NULL,G_DBUS_CALL_FLAGS_NONE,2000,NULL,NULL,NULL);
+        registered=xid;
+    }
+}
+@end
