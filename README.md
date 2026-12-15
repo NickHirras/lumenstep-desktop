@@ -4,7 +4,7 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell in
 
 [![Watch LumenStep in action, with Files open on the Wayland desktop](docs/video/poster.webp)](https://raw.githubusercontent.com/NickHirras/lumenstep-desktop/main/docs/video/lumenstep.mp4)
 
-[lumenstep.org](https://lumenstep.org/) · **[Watch the desktop tour](https://raw.githubusercontent.com/NickHirras/lumenstep-desktop/main/docs/video/lumenstep.mp4)** · 33 seconds · 674 KiB · [Regenerate with `./lumen video`](docs/video/)
+[lumenstep.org](https://lumenstep.org/) · **[Watch the desktop tour](https://raw.githubusercontent.com/NickHirras/lumenstep-desktop/main/docs/video/lumenstep.mp4)** · Light and dark modes · Apps and developer tools · [Regenerate with `./lumen video`](docs/video/)
 
 ## Try it in a window
 

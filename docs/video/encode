@@ -7,17 +7,20 @@ args=()
 graph=''
 inputs=''
 i=0
-for scene in 01-desktop 02-calendar 03-contacts 04-mail 05-store 06-textedit 07-finale; do
+mapfile -t scenes <scenes
+[[ ${scenes[0]} == 01-desktop && ${scenes[-1]} == 99-finale ]]
+for scene in "${scenes[@]}"; do
+    [[ $scene =~ ^[0-9]+-[a-z0-9-]+$ && -s $scene.mkv ]]
     args+=(-threads 2 -i "$scene.mkv")
     graph+="[$i:v]setpts=PTS-STARTPTS,fps=24,scale=1280:800:flags=lanczos,setsar=1"
-    if [[ $i == 0 || $i == 6 ]]; then
+    if [[ $i == 0 || $scene == 99-finale ]]; then
         when='lt(t,1.75)'
         title='LumenStep'
         subtitle='A native Wayland desktop for Linux'
         y=132
-        if [[ $i == 6 ]]; then
+        if [[ $scene == 99-finale ]]; then
             when='gte(t,2.6)'
-            subtitle='github.com/NickHirras/lumenstep-desktop'
+            subtitle='lumenstep.org'
             y=570
         fi
         font=/usr/share/fonts/opentype/inter/Inter

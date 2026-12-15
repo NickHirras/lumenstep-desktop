@@ -308,6 +308,10 @@ class Desktop:
         return False
 
     def exercise(self):
+        if 'LUMEN_VIDEO' in os.environ:
+            import json
+            catalog = {name: PROGRAMS[name][0] for name in MENU_APPS if name in PROGRAMS}
+            Path('/out/video-apps.json').write_text(json.dumps(catalog))
         self.runner = subprocess.Popen(['bash','/desktop/test'])
         GLib.timeout_add(150,self.check_test)
         return False
