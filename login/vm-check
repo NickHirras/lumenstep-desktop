@@ -129,6 +129,23 @@ if grep -q lumen.profile=session /proc/cmdline; then
     guest grim - >/dev/virtio-ports/org.lumenstep.tray
     click 815 710
     sleep .5
+    # Validate per-user NetworkManager policy through the same filtered bus
+    # used by the picker. Only the guest's simulated radios are involved.
+    bash /mnt/vm-wifi
+    radio=$(cat /run/lumen-radio)
+    network() {
+        guest env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$runtime/network-bus" nmcli -c no "$@"
+    }
+    printf '%s\n' lumen-guest-only | network --ask -w 25 device wifi connect 'Lumen Studio' private yes ifname "$radio"
+    network -g IP4.ADDRESS device show "$radio" | grep '^192\.168\.88\.'
+    network -g connection.permissions connection show 'Lumen Studio' | grep tester
+    click 68 18
+    click 100 116
+    sleep 5
+    guest grim - >/dev/virtio-ports/org.lumenstep.wifi
+    guest wlrctl toplevel close state:active
+    sleep 1
+    echo LUMEN_WIFI_PASS
 fi
 if grep -q lumen.profile=desktop /proc/cmdline; then
     click 827 578

@@ -33,7 +33,7 @@ exec /usr/bin/bwrap --unshare-all --die-with-parent --new-session --clearenv \
     --bind "$XDG_RUNTIME_DIR" /run/lumen --symlink /run/lumen/out /out \
     --symlink /work/build /theme --chdir /work \
     --setenv PATH /opt/lumen:/usr/bin:/bin --setenv LANG C.UTF-8 \
-    --setenv USER lumen --setenv HOME /home/lumen --setenv XDG_RUNTIME_DIR /run/lumen \
+    --setenv USER "$LUMEN_SEAT_USER" --setenv LOGNAME "$LUMEN_SEAT_USER" --setenv HOME /home/lumen --setenv XDG_RUNTIME_DIR /run/lumen \
     --setenv WAYLAND_DISPLAY "$WAYLAND_DISPLAY" --setenv XDG_SESSION_TYPE wayland \
     --setenv XDG_CURRENT_DESKTOP LumenStep --setenv LUMEN_LOGIN 1 --setenv LUMEN_NATIVE 1 \
     --setenv GSETTINGS_BACKEND keyfile --setenv PYTHONDONTWRITEBYTECODE 1 \

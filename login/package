@@ -22,7 +22,7 @@ finish() {
     for dep in "$@"; do deps="${deps:+$deps, }lumenstep-$dep (= $version)"; done
     if [[ $name = desktop ]]; then section=metapackages; fi
     if [[ $name = session ]]; then
-        recommends="Recommends: network-manager, network-manager-applet, nm-connection-editor, pipewire-pulse | pulseaudio, wireplumber"
+        recommends="Recommends: network-manager, wpasupplicant, polkitd, network-manager-applet, nm-connection-editor, pipewire-pulse | pulseaudio, wireplumber"
     fi
     cat >"$dest/DEBIAN/control" <<CONTROL
 Package: lumenstep-$name
