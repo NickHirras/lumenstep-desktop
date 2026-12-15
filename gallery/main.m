@@ -45,6 +45,7 @@ static void icon(int i,int x,int y,unsigned c) {
         "2 3 18 3 18 17 2 17 2 3|2 8 18 8|2 12.5 18 12.5|8 8 8 17",
         "2 3 18 3 18 17 2 17 2 3|2 7 18 7|8 7 8 17",
         "2 3 14 3 14 7|2 3 2 13 6 13|7 8 18 8 18 17 7 17 7 8",
+        "2 3 11 3 11 7|2 3 2 12 6 12|8 9 18 9 18 18 8 18 8 9|5 5 12 12|8 12 12 12 12 8",
     };
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform *tr=[NSAffineTransform transform];
@@ -152,6 +153,7 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     NSScrollView *s=add(v,[NSScrollView class],r);
     [s setAutohidesScrollers:YES]; [s setHasVerticalScroller:YES]; [s setBorderType:NSBezelBorder]; return s;
 }
+#import "DragDrop.inc"
 @interface Gallery : NSObject {
     NSWindow *window;
     Canvas *root;
@@ -176,7 +178,7 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     [[NSUserDefaults standardUserDefaults] registerDefaults:[NSDictionary dictionaryWithObject:
         [dir stringByAppendingPathComponent:@"Lumen.theme"] forKey:@"GSTheme"]];
     [GSTheme setTheme:lumen];
-    names=[items(@"Overview|Buttons|Text input|Selection|Indicators|Data views|Containers|Panels") retain];
+    names=[items(@"Overview|Buttons|Text input|Selection|Indicators|Data views|Containers|Panels|Drag & drop") retain];
     if (getenv("LUMEN_DESKTOP")) {
         NSMenu *main=[[[NSMenu alloc] initWithTitle:@"Controls"] autorelease];
         NSMenu *pages=[[[NSMenu alloc] initWithTitle:@"View"] autorelease];
@@ -474,7 +476,7 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
         [(NSButton *)v setState:[v tag]==current];
     page=add(root,[Canvas class],R(222,0,858,716));
     label(page,current?[names objectAtIndex:current]:@"Control gallery",36,28,600,29,YES,ink);
-    NSArray *sub=items(@"Explore native GNUstep controls in action.|Push buttons, switches and button states.|Single-line fields, search and rich text.|Choose one option or combine several.|Adjust values and track activity.|Browse and select rows.|Organize content into groups and tabs.|Try native system dialogs.");
+    NSArray *sub=items(@"Explore native GNUstep controls in action.|Push buttons, switches and button states.|Single-line fields, search and rich text.|Choose one option or combine several.|Adjust values and track activity.|Browse and select rows.|Organize content into groups and tabs.|Try native system dialogs.|Copy files and text between applications.");
     label(page,[sub objectAtIndex:current],37,73,630,15,NO,muted);
     button(page,@"Reset",R(731,44,89,34),self,@selector(show:));
     if (!current || current==1) [self actions:card(page,@"Buttons & switches",39,120,380,252)];
@@ -490,6 +492,7 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
         case 5: [self dataViews]; break;
         case 6: [self containers]; break;
         case 7: [self panels]; break;
+        case 8: dragPage(page); break;
     }
     [root setNeedsDisplay:YES];
     if (getenv("LUMEN_TEST")) NSLog(@"Page %ld %@", (long)current,[[GSTheme theme] name]);

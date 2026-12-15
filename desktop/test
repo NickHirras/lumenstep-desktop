@@ -34,6 +34,13 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     test ! -x /usr/bin/Xwayland
     # wl-paste expects all three standard file descriptors to be open.
     exec </dev/null
+    if [[ -n ${LUMEN_DRAG_TEST:-} ]]; then
+        launch 768 Gallery
+        source /desktop/drag-test
+        if grep -Ei 'exception|unrecognized selector' /out/{TextEdit,Controls,pasteboard}.log; then exit 1; fi
+        echo 'Verified native GTK and GNUstep drag and drop, local files, UTF-8 text, rejection, cancellation and TextEdit insertion' >/out/passed
+        exit 0
+    fi
     launch 768 Gallery
     grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
     click 600 335

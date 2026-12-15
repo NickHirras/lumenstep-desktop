@@ -10,8 +10,9 @@ $(T)/Lumen: theme/Lumen.m theme/Info-gnustep.plist theme/images.sh
 	cp theme/Info-gnustep.plist $(T)/Resources/
 	sh theme/images.sh $(T)/Resources/ThemeImages
 	gcc $(FLAGS) -shared -o $@ $< $(LIBS)
-$(A)/Gallery: gallery/main.m
+$(A)/Gallery: gallery/main.m gallery/DragDrop.inc textedit/FieldNotes.rtf
 	mkdir -p $(A)/Resources
+	cp textedit/FieldNotes.rtf $(A)/Resources/
 	echo '{ NSExecutable = Gallery; NSPrincipalClass = NSApplication; }' > $(A)/Resources/Info-gnustep.plist
 	gcc $(FLAGS) -o $@ $< $(LIBS)
 run: build

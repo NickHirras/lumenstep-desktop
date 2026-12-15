@@ -15,6 +15,7 @@ opts=(--rm --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -e HOME=/home/lum
 if [[ ${1:-} == native* ]]; then
     opts+=(-e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland)
 fi
+if [[ ${1:-} == native-drag-test ]]; then opts+=(-e LUMEN_DRAG_TEST=1); fi
 if [[ ${1:-} == *test ]]; then
     rm -f build/desktop/{passed,ready}
     opts+=(-v "$PWD/build/desktop:/out" -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION_TEST=1)

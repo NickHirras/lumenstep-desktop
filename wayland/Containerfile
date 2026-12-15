@@ -16,6 +16,7 @@ RUN cd /tmp/gnustep-back-0.32.0 && \
     wayland-scanner private-code "$xml" Source/wayland/decoration-code.c && \
     wayland-scanner client-header /tmp/wlr-data-control-unstable-v1.xml Tools/control-client.h && \
     wayland-scanner private-code /tmp/wlr-data-control-unstable-v1.xml Tools/control-code.c
+COPY wayland/WaylandDrag.inc /tmp/gnustep-back-0.32.0/Source/wayland/
 COPY wayland/backend.patch /tmp/
 RUN cd /tmp/gnustep-back-0.32.0 && patch -p1 < /tmp/backend.patch && \
     export GNUSTEP_MAKEFILES=$(gnustep-config --variable=GNUSTEP_MAKEFILES) && \

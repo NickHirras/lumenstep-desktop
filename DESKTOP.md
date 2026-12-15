@@ -24,9 +24,13 @@ Each native toplevel sets its app ID and title, requests labwc decorations throu
 
 The native session starts a dedicated [GNUstep pasteboard server](wayland/WaylandPasteboard.m). It uses wlroots data-control v1 on the private seat, requests text when a client pastes and marks its own offers to prevent feedback. Imports are limited to 8 MiB and 1.5 seconds. Only the general plain-text clipboard crosses toolkits. The bridge does not connect to the parent desktop clipboard.
 
+The [drag backend](wayland/WaylandDrag.inc) uses [Wayland data devices](https://wayland.freedesktop.org/docs/html/apa.html#protocol-spec-wl_data_device_manager) version 3 and a separate AppKit drag pasteboard. Views register for `NSFilenamesPboardType` or `NSStringPboardType` and handle ordinary AppKit drag events. File targets can inspect paths during hover. Text transfers begin on release. Incoming transfers have a three-second deadline and an 8 MiB limit, with at most 1,024 local paths. Only copy is negotiated.
+
+`./lumen drag-test` drives a virtual pointer between an [independent GTK client](desktop/drag-peer.py), Controls and TextEdit. The test sends a URI list with a space and accented characters in a dummy package name, then checks the text inserted in TextEdit through the clipboard. The package fixture is an empty file.
+
 ## First desktop milestones
 
-1. **Expand native application support.** Exercise the remaining four apps, replace X11 calls in unified headers, and test input methods, drag and drop, fractional scaling and sessions without a pointer. Keep the Weston test independent of the desktop.
+1. **Expand native application support.** Exercise the remaining four apps, replace X11 calls in unified headers, and test input methods, fractional scaling and sessions without a pointer. Keep the Weston test independent of the desktop.
 2. **Harden the nested session.** Test the existing labwc prototype for accessibility, screen sharing, multiple outputs, scaling and keyboard-only navigation. Investigate the transient XWayland property warnings. Track application windows independently of process lifetime and support multiple documents per application.
 3. **Try daily workflows.** Exercise opening a file from Files, choosing a default application, opening a link, switching windows, notifications and searching across apps. Test with third-party GTK, Qt and X11 clients. Move from fictional profiles to opt-in persistent data only after testing save, undo, recovery and migration.
 4. **Test a login session in a VM.** Keep the user's existing desktop available. Verify session startup and shutdown, settings, portals, screen locking, multiple displays, suspend and recovery before offering a host install.

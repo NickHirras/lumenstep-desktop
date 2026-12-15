@@ -109,7 +109,17 @@ The [backend patch](wayland/backend.patch) builds against GNUstep Back 0.32.0. I
 
 Use `./lumen desktop-native-test` for the LumenStep integration test. The independent `./lumen wayland-test` runs [the gallery under Weston](docs/screenshots/wayland.png) with `DISPLAY` unset for the client. Weston uses Xvfb for a virtual monitor, pointer and keyboard. No host display socket is mounted for either test.
 
-This backend is experimental. Complex input methods, drag and drop, fractional scaling and pointerless sessions still need work. The standalone app launchers use the packaged X11 backend.
+### Native drag and drop
+
+Run `./lumen desktop-native`, open **Controls → Drag & drop** and drag the text sample into TextEdit. Try either sample in the blue target to see what the receiving app gets.
+
+![The Controls gallery highlights the drop target as the North Shore text sample is dragged over it](docs/screenshots/drag-drop.png)
+
+The backend supports copying UTF-8 text and lists of local file paths between apps inside the nested session. The receiving app decides what to do with each path. Controls displays filenames without opening or installing anything. Moves, promised files and drags from the host desktop are outside this first version.
+
+Run `./lumen drag-test` to exercise GTK transfers in both directions, drops within Controls, insertion into TextEdit, cancellation and rejected offers with XWayland disabled.
+
+This backend is experimental. Complex input methods, fractional scaling and pointerless sessions still need work. The standalone app launchers use the packaged X11 backend.
 
 ## GNUMail with Lumen
 
@@ -173,6 +183,7 @@ Use the bottom-left switch to compare stock GNUstep and Lumen. Switching themes,
 | Data views | Table, expandable outline, scroll views and column browser |
 | Containers | Tabs, box, image view and draggable split view |
 | Panels | Alert, open, save, color, font and about panels |
+| Drag & drop | Local file and plain text samples, live drop target and received data |
 
 ## Use the theme elsewhere
 
