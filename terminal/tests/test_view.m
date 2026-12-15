@@ -279,6 +279,15 @@ int main(void) {
     sendSyntheticKey(view,win,@"\x15",@"u",NSControlKeyMask);
     pumpRunLoopMs(100);
 
+    // Alternate-screen applications must still receive the modified key.
+    sendSyntheticText(view, win,
+        @"printf '\\033[?1049h\\033]0;AltReady\\007'; read -rs -t 3 -n 6 key; "
+         "printf '\\033[?1049l'; if [ \"$key\" = \"$(printf '\\033[1;2D')\" ]; then "
+         "printf '\\033]0;AltPassed\\007'; fi\r");
+    LT_ASSERT(waitForTitle(view, @"AltReady", 2000), "Entered alternate screen");
+    sendSyntheticKey(view,win,left,left,NSShiftKeyMask);
+    LT_ASSERT(waitForTitle(view, @"AltPassed", 4000), "Alternate screen receives Shift+Left");
+
     // 7. Test paste: (bash readline bracketed paste inserts command; Enter executes it)
     [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
     [pb setString:@"printf '\\033]0;PastedTitleOK\\007'" forType:NSStringPboardType];

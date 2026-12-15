@@ -1314,13 +1314,26 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
 
 @implementation LTWindow
 
+- (void)dealloc {
+    [lastHandledKeyEvent release];
+    [super dealloc];
+}
+
+// AppKit can route a shortcut through both entry points. Keep the event alive
+// so a later keystroke cannot reuse its address and look like a duplicate.
+- (void)rememberHandledEvent:(NSEvent *)event {
+    [event retain];
+    [lastHandledKeyEvent release];
+    lastHandledKeyEvent = event;
+}
+
 - (void)setLTController:(LTWindowController *)controller {
     ltController = controller;
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (ltController && event != lastHandledKeyEvent && [ltController handleKeyEquivalentEvent:event]) {
-        lastHandledKeyEvent = event;
+        [self rememberHandledEvent:event];
         return YES;
     }
     return [super performKeyEquivalent:event];
@@ -1329,7 +1342,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
 - (void)sendEvent:(NSEvent *)event {
     if ([event type] == NSKeyDown && ltController && event != lastHandledKeyEvent) {
         if ([ltController handleKeyEquivalentEvent:event]) {
-            lastHandledKeyEvent = event;
+            [self rememberHandledEvent:event];
             return;
         }
     }

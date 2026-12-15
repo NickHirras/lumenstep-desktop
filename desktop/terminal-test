@@ -79,4 +79,4 @@ sleep .4
 test -s /tmp/terminal-large
 if cmp -s /tmp/terminal-size /tmp/terminal-large; then exit 1; fi
 if grep -Ei 'exception|unrecognized selector' /out/Terminal.log; then exit 1; fi
-echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY, key repeat, rounded floating corners and square maximized corners' >/out/passed
+echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY, Shift+Arrow copy and paste, key repeat, rounded floating corners and square maximized corners' >/out/passed
