@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 bash login/profile-test
+python3 -B login/test_host_terminal.py
 command -v qemu-system-x86_64 >/dev/null
 bash login/make-disk
 source login/suite

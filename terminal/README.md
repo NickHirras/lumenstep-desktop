@@ -4,7 +4,16 @@ Choose **Applications → Terminal** in LumenStep or run `./lumen terminal` from
 
 [![An interactive shell in Terminal on native Wayland](../docs/screenshots/terminal.png)](../docs/screenshots/terminal.png)
 
-Terminal inherits the desktop's filesystem and network access. Personal logins start in the profile home, which maps to `~/LumenStep` on the host. In a preview session, the home is temporary and the network is isolated. To administer the host, use a shell outside this session.
+## Choose where commands run
+
+* **Applications → Host Terminal** opens a shell on the installed Linux system. It starts in your real home with your account’s configured shell and normal permissions. Use it for working on existing repositories, running system tools or starting Wayland applications. The window header says **Host Terminal**. Tabs and new windows opened from there stay on the host.
+* **Applications → Terminal** starts in the desktop profile. In a personal session, `/home/lumen` maps to `~/LumenStep` on the host. In a preview, the home is temporary and the network is isolated.
+
+Host Terminal is available only after signing in to the installed **LumenStep** personal session. Nested sessions and **LumenStep (Preview)** keep their existing Terminal. Run `pwd`, `id` and `echo "$HOME"` to check the current context. Normal account authorization rules apply, including for `sudo` if installed. Close running jobs before logout.
+
+The seat service handles a fixed request to open the packaged application. It accepts no command, directory or environment from the requester. Both terminals share the desktop's Wayland session. Treat apps in that session as trusted, since they can request windows and interact with desktop input. Host Terminal uses the account’s session bus, separate from the private desktop bus. Use its window controls and keyboard shortcuts for terminal actions.
+
+## Shortcuts
 
 | Shortcut | Action |
 | --- | --- |

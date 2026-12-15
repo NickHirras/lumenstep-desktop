@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 import os
 import shutil
+import socket
 import subprocess
 import gi
 gi.require_version('Gtk', '3.0')
@@ -142,9 +143,12 @@ class Desktop:
                   ('System Settings…', lambda: self.settings.show())]
         if SEAT:
             system.append(('Lock Screen     Super+L', lambda: self.settings.lock()))
+        applications = [(name, lambda n=name: self.open(n)) for name in PROGRAMS]
+        if SEAT and PERSONAL and 'Terminal' in PROGRAMS:
+            applications.append(('Host Terminal', self.host_terminal))
         for title, actions in [
             ('✦  LumenStep', system),
-            ('Applications', [(name,lambda n=name: self.open(n)) for name in PROGRAMS]),
+            ('Applications', applications),
             ('Window', [('Minimize active window',lambda: control('minimize','state:active')),
                         ('Maximize active window',lambda: control('maximize','state:active')),
                         ('Close active window',lambda: control('close','state:active'))])]:
@@ -156,7 +160,7 @@ class Desktop:
         self.commands = Gtk.Box()
         bar.pack_start(self.commands,True,True,3)
         bar.reorder_child(self.commands,1)
-        self.global_menu = GlobalMenu(self.commands, {**{v[0]:k for k,v in PROGRAMS.items()}, 'shell.py':'System Settings'})
+        self.global_menu = GlobalMenu(self.commands, {**{v[0]:k for k,v in PROGRAMS.items()}, 'shell.py':'System Settings', 'LumenHostTerminal':'Host Terminal'})
         self.clock = Gtk.Label()
         bar.pack_end(self.clock,False,False,7)
         self.settings = Settings(bar)
@@ -238,6 +242,10 @@ class Desktop:
             if answer != Gtk.ResponseType.ACCEPT:
                 return
         Gtk.main_quit()
+
+    def host_terminal(self):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as request:
+            request.sendto(b'host-terminal', '/run/lumen/seat-control')
 
     def show_menu(self, button, choices):
         self.menu=Gtk.Menu()

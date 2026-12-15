@@ -225,6 +225,33 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     sleep 1
     grep -E '^/dev/pts/[0-9]+$' "$profile/terminal-tty"
     echo LUMEN_TERMINAL_PASS
+    test ! -e /home/tester/terminal-tty
+    test ! -e /home/tester/GNUstep
+    # Host Terminal is the last Applications item in an installed personal session.
+    click 1210 18
+    click 1250 685
+    for _ in {1..70}; do
+        if guest wlrctl toplevel list state:active | grep -q '^LumenHostTerminal: .*Host Terminal'; then break; fi
+        sleep .2
+    done
+    guest wlrctl toplevel list state:active | grep '^LumenHostTerminal: .*Host Terminal'
+    sleep .6
+    guest wtype -d 30 'pwd > host-pwd; tty > host-tty; id -u > host-uid; echo "$XDG_RUNTIME_DIR" > host-runtime' -k Return
+    sleep 1
+    grep -Fx /home/tester /home/tester/host-pwd
+    grep -Fx 1000 /home/tester/host-uid
+    grep -Fx /run/user/1000 /home/tester/host-runtime
+    grep -E '^/dev/pts/[0-9]+$' /home/tester/host-tty
+    test ! -e "$profile/host-tty"
+    guest wtype -d 35 'exit' -k Return
+    sleep .6
+    guest wlrctl toplevel minimize state:active
+    guest wlrctl toplevel focus app_id:LumenTerminal
+    sleep .6
+    guest wtype -d 35 'test ! -e /home/tester/host-tty && touch isolated' -k Return
+    sleep 1
+    test -f "$profile/isolated"
+    echo LUMEN_HOST_TERMINAL_PASS
     click 800 945
     sleep 2
     guest wlrctl toplevel list | grep '^TextEdit: Welcome.rtf'

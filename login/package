@@ -80,6 +80,7 @@ install -Dm755 login/lumenstep-session "$dest/usr/bin/lumenstep-session"
 install -Dm644 login/lumenstep-preview.desktop "$dest/usr/share/wayland-sessions/lumenstep-preview.desktop"
 install -Dm644 login/profile "$root/profile"
 install -Dm755 login/lock "$root/lock"
+install -Dm644 login/host_terminal.py "$root/host_terminal.py"
 install -Dm644 login/seat.py "$root/seat.py"
 install -Dm644 login/seat_power.py "$root/seat_power.py"
 install -Dm755 login/start-shell "$root/start-shell"
@@ -119,8 +120,14 @@ while read -r base _; do
     src=${base,,}
     extra+=("$src")
     begin "$src"
-    if [[ $src = reader ]]; then cp reader/LICENSING.md "$doc/copyright"; fi
     mkdir -p "$root/opt"
+    if [[ $src = terminal ]]; then
+        sed -e 's|^GNUSTEP_LOCAL_LIBRARY=.*|GNUSTEP_LOCAL_LIBRARY=/usr/lib/lumenstep/local/lib/GNUstep|' \
+            -e 's|^GNUSTEP_USER_DEFAULTS_DIR=.*|GNUSTEP_USER_DEFAULTS_DIR=.local/state/lumenstep/terminal/Defaults|' \
+            -e 's|^GNUSTEP_USER_DIR_LIBRARY=.*|GNUSTEP_USER_DIR_LIBRARY=.local/state/lumenstep/terminal/Library|' \
+            /etc/GNUstep/GNUstep.conf >"$root/terminal.conf"
+    fi
+    if [[ $src = reader ]]; then cp reader/LICENSING.md "$doc/copyright"; fi
     cp -r "/opt/Lumen$base.app" "$root/opt/"
     install -Dm755 "$src/start" "$root/work/$src/start"
     if [[ -f $src/seed_fixtures.py ]]; then

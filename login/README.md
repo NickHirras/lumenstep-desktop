@@ -15,6 +15,10 @@ Inside the session, `/home/lumen` maps to `~/LumenStep` on Linux. Files opens it
 
 Save changes before logging out. Confirming logout ends open applications, and unsaved edits can be lost. For a backup, close the session and copy the entire `~/LumenStep/` directory, including hidden files, GNUstep settings, Mailboxes and Documents. Preserve permissions. To restore, close the session and restore the complete directory under your account. Package removal leaves the profile in place.
 
+## Terminal access
+
+In a personal login, choose **Applications → Host Terminal** for a full shell as your Linux user. It can access your real files and services. The existing **Terminal** stays in the private profile. Both use `lumenstep-terminal` and require no separate shell helper installation. Host Terminal is unavailable in previews and nested sessions. See the [Terminal guide](../terminal/README.md) for access and input considerations.
+
 ## Power
 
 System Settings → Power shows battery charge, AC power, brightness and lid information when the hardware exposes them. A panel indicator appears on systems with a battery. In an installed personal session the brightness slider and confirmed suspend requests go through the logged-in user’s seat service. Suspend requests require the screen locker to succeed first. Preview and nested sessions are read-only. Lid-close behavior stays under the existing logind policy. Physical backlight and sleep behavior still need hardware testing.
@@ -100,7 +104,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Integrations with Debian's GWorkspace, SimpleAgenda, AddressManager and GNUMail |
 | `lumenstep-textedit`, `-controls`, `-store` | TextEdit, controls gallery and Store preview |
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, Debian FeatherPad and Mousepad, and Qt/GTK integration |
-| `lumenstep-terminal` | Tabbed interactive shell inside the session profile, included in both metapackages |
+| `lumenstep-terminal` | Profile Terminal and personal-login Host Terminal, included in both metapackages |
 | `lumenstep-developer` | Developer metapackage for the session, Terminal, ProjectCenter, Gorm, build tools and headers |
 | `lumenstep-projectcenter` | LumenStep interface for Debian ProjectCenter 0.7.0, sample and template |
 | `lumenstep-gorm` | Gorm 1.5.0 visual interface builder and Fieldnotes sample |

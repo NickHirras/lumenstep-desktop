@@ -7,6 +7,7 @@ import subprocess
 import time
 
 import seat_power
+import host_terminal
 
 root = Path('/usr/lib/lumenstep')
 runtime = Path(os.environ['XDG_RUNTIME_DIR'])
@@ -49,13 +50,22 @@ def run():
         idle = monitor()
         shell = start(root / 'start-shell')
         while shell.poll() is None:
+            children[:] = [child for child in children if child is idle or child.poll() is None]
             if idle.poll() is not None:
                 (runtime / 'idle-failed').touch()
             try:
                 request = control.recv(64)
             except socket.timeout:
                 continue
-            if request == b'lock':
+            if profile and request == b'host-terminal':
+                # Fixed launch only. Never interpret arguments from the private session.
+                try:
+                    app = host_terminal.launch()
+                    if app:
+                        children.append(app)
+                except OSError as error:
+                    print('Host Terminal launch failed', error, flush=True)
+            elif request == b'lock':
                 if subprocess.run([lock]).returncode:
                     (runtime / 'lock-failed').touch()
             elif profile and (request == b'suspend' or request.startswith(b'brightness ')):
@@ -76,4 +86,8 @@ finally:
         if child.poll() is None:
             child.terminate()
     for child in children:
-        child.wait()
+        try:
+            child.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()

@@ -3,6 +3,17 @@
 #include <math.h>
 #include <stdlib.h>
 
+// Keep the scope visible even when the shell changes the OSC tab title.
+static BOOL ltHost(void) { return getenv("LUMEN_HOST_TERMINAL") != NULL; }
+static NSString *ltWindowTitle(void) { return ltHost() ? @"Host Terminal" : @"Lumen Terminal"; }
+static Class ltHeaderClass(void) {
+    if (!ltHost()) return LMHeaderClass();
+    static Class header;
+    if (!header)
+        header = [[NSBundle bundleWithPath:@"/usr/lib/lumenstep/opt/LumenHeader.bundle"] principalClass];
+    return header;
+}
+
 static const CGFloat kHeaderDesktopH = 59.0;
 static const CGFloat kHeaderStandaloneH = 48.0;
 static const CGFloat kTabStripH = 38.0;
@@ -124,7 +135,7 @@ static BOOL ltTestLogging(void) {
 }
 
 static CGFloat ltHeaderHeight(void) {
-    return LMHeaderClass() ? kHeaderDesktopH : kHeaderStandaloneH;
+    return ltHeaderClass() ? kHeaderDesktopH : kHeaderStandaloneH;
 }
 
 // ============================================================================
@@ -1179,15 +1190,15 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     LMLine(0, hh - 0.5, w, hh - 0.5, kHair, 1.0);
 
     // Standalone header branding when running outside LumenDesktop
-    if (!LMHeaderClass()) {
+    if (!ltHeaderClass()) {
         CGFloat by = floor((hh - 26.0) / 2.0);
         LMFill(NSMakeRect(14, by, 26, 26), kBlueSoft, 7.0);
         drawLTGlyph(LTGlyphTerminal, 19.0, by + 5.0, kBlue, 1.55);
-        LMLabel(@"Lumen Terminal", 48, floor((hh - 17.0) / 2.0) + 0.5, 130, 13.5, YES, kInk);
+        LMLabel(ltWindowTitle(), 48, floor((hh - 17.0) / 2.0) + 0.5, 130, 13.5, YES, kInk);
     }
 
     // Centered session title capsule (passive drag target like Ptyxis headerbar)
-    CGFloat leftBound = LMHeaderClass() ? 208.0 : 182.0;
+    CGFloat leftBound = ltHeaderClass() ? (ltHost() ? 233.0 : 208.0) : 182.0;
     CGFloat rightBound = w - 232.0;
     CGFloat avail = rightBound - leftBound;
     LTTerminalTab *active = [controller activeTab];
@@ -1395,7 +1406,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
             defer:NO];
     [window setReleasedWhenClosed:NO];
     [window setMinSize:NSMakeSize(560, 380)];
-    [window setTitle:@"Lumen Terminal"];
+    [window setTitle:ltWindowTitle()];
     [window setDelegate:(id)self];
     [window setLTController:self];
     [window setAcceptsMouseMovedEvents:YES];
@@ -1446,8 +1457,8 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     [surface addSubview:terminalHost];
 
     // Attach Lumen unified header below our controls
-    if (LMHeaderClass()) {
-        [LMHeaderClass() attachTo:surface title:@"Terminal" menuX:188];
+    if (ltHeaderClass()) {
+        [ltHeaderClass() attachTo:surface title:(ltHost() ? @"Host Terminal" : @"Terminal") menuX:(ltHost() ? 213 : 188)];
     }
 
     [self layoutViews];
@@ -1542,13 +1553,13 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     LTTerminalTab *active = [self activeTab];
     if (active && [tabs count] > 0) {
         NSString *t = [active title];
-        if ([window isVisible] && [t length] > 0 && ![t isEqual:@"Lumen Terminal"]) {
-            [window setTitle:[NSString stringWithFormat:@"%@ — Lumen Terminal", t]];
+        if ([window isVisible] && [t length] > 0 && ![t isEqual:ltWindowTitle()]) {
+            [window setTitle:[NSString stringWithFormat:@"%@ — %@", t, ltWindowTitle()]];
         } else {
-            [window setTitle:@"Lumen Terminal"];
+            [window setTitle:ltWindowTitle()];
         }
     } else {
-        [window setTitle:@"Lumen Terminal"];
+        [window setTitle:ltWindowTitle()];
     }
     [self layoutViews];
     [tabStrip ensureActiveTabVisible];

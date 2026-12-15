@@ -126,7 +126,7 @@ Run `./lumen apps-test` to launch the nine additional apps with XWayland disable
 
 ### Developer tools
 
-Open **Applications → Terminal** or run `./lumen terminal`. Each tab gets an interactive shell inside the LumenStep profile. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. See the [Terminal guide](terminal/README.md) for shortcuts and session limits.
+In an installed personal login, **Applications → Host Terminal** opens your Linux account’s shell in your real home directory. **Applications → Terminal** keeps commands inside the LumenStep profile. The nested `./lumen terminal` command opens the latter. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. See the [Terminal guide](terminal/README.md) for shortcuts and session limits.
 
 [![Lumen Terminal showing Debian and the installed apps on Wayland](docs/screenshots/terminal.png)](terminal/README.md)
 
