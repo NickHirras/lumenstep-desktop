@@ -206,6 +206,7 @@ typedef enum { PreviousMonth, NextMonth, GoToday, NewEvent } AgendaAction;
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
+    if (LMHeaderClass()) [super resizeSubviewsWithOldSize:old];
     CGFloat x=NSWidth([self bounds])-175;
     CGFloat widths[]={29,29,58,29};
     for (NSUInteger i=0;i<[buttons count];i++) {
@@ -320,9 +321,11 @@ static NSString *eventTime(id event) {
 }
 
 - (void)drawSidebar {
-    LMFill(NSMakeRect(17,14,31,31),0xfce1e5,8);
-    glyph(CalendarIcon,22,19,red);
-    LMLabel(@"Calendar",58,16,145,19,YES,ink);
+    if (!LMHeaderClass()) {
+        LMFill(NSMakeRect(17,14,31,31),0xfce1e5,8);
+        glyph(CalendarIcon,22,19,red);
+        LMLabel(@"Calendar",58,16,145,19,YES,ink);
+    }
     [self drawMiniCalendar];
     LMLine(17,278,side-17,278,0xdfe4ec,1);
     LMLabel(@"Calendars",19,295,190,12,YES,muted);
@@ -500,6 +503,7 @@ static NSString *eventTime(id event) {
     [surface setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [root addSubview:surface];
     [window setTitle:@"Calendar — SimpleAgenda"];
+    [LMHeaderClass() attachTo:surface title:@"Calendar" menuX:208];
     [window makeFirstResponder:surface];
     [window makeKeyAndOrderFront:nil];
 }

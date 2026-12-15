@@ -1,14 +1,18 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
+trap 'echo "Desktop check failed on line $LINENO" >&2' ERR
+exec 3> >(python3 /desktop/pointer.py)
 point() {
-    wlrctl pointer move -3000 -3000
-    wlrctl pointer move "$1" "$2"
+    # Give XWayland a motion event after entering the client surface.
+    echo "$(($1+1)) $2" >&3
+    sleep .04
+    echo "$1 $2" >&3
     sleep .12
 }
 click() {
     point "$1" "$2"
-    wlrctl pointer click left
+    echo down >&3; sleep .06; echo up >&3
     sleep .35
 }
 expect_active() {
@@ -39,34 +43,78 @@ xdotool search --onlyvisible --name '^Files$' windowmove %@ 65 140
 point 1599 999
 sleep .35
 grim /out/files.png
-# Use the Xwayland client origin to locate labwc's 36-point title bar.
-files_geometry() {
-    read -r X Y WIDTH < <(xdotool search --onlyvisible --name '^Files$' getwindowgeometry --shell %@ |
+# Header controls are relative to the Xwayland client origin.
+geometry() {
+    read -r X Y WIDTH < <(xdotool search --onlyvisible --name "$1" getwindowgeometry --shell %@ |
         awk -F= '/^X=/{x=$2} /^Y=/{y=$2} /^WIDTH=/{print x,y,$2;exit}')
-    bar=$((Y-18))
+    bar=$((Y+30))
 }
 # Verify the theme itself loaded, even if fallback labwc buttons still work.
 lights() {
     local x=$2 y=$3
     convert "$1" -format "%[hex:p{$((x+21)),${y}}] %[hex:p{$((x+45)),${y}}] %[hex:p{$((x+69)),${y}}]" info:
 }
-files_geometry
+geometry '^Files$'
 test "$(lights /out/files.png "$X" "$bar")" = 'FF6159 FFBE35 32C858'
 point "$((X+21))" "$bar"
 grim /out/hover.png
-click "$((X+WIDTH-21))" "$bar"
+# Switch the custom-drawn view selector under the header.
+click 940 170
+grim /out/grid.png
+test "$(convert /out/grid.png -format '%[hex:p{960,168}]' info:)" != "$(convert /out/files.png -format '%[hex:p{960,168}]' info:)"
+click 914 170
+click "$((X+166))" "$bar"
 grim /out/window-menu.png
 # Minimize from the menu, restore, then exercise the amber button directly.
-click "$((X+WIDTH))" "$((Y+16))"
+click "$((X+189))" "$((Y+45))"
 if wlrctl toplevel list state:active | grep -q "^GWorkspace:"; then exit 1; fi
 launch 641 GWorkspace
-files_geometry
+geometry '^Files$'
 click "$((X+45))" "$bar"
 if wlrctl toplevel list state:active | grep -q "^GWorkspace:"; then exit 1; fi
 launch 641 GWorkspace
+# Drag a blank part of the toolbar through XWayland and labwc.
+geometry '^Files$'
+oldX=$X
+point "$((X+464))" "$bar"
+echo down >&3
+sleep .08
+point "$((X+480))" "$bar"
+point "$((X+555))" "$bar"
+echo up >&3
+sleep .3
+geometry '^Files$'
+test "$X" -gt "$oldX"
+point "$((X+425))" "$bar"
+for _ in 1 2; do
+    echo down >&3; sleep .05; echo up >&3; sleep .06
+done
+sleep .6
+geometry '^Files$'
+test "$WIDTH" -eq 1600
+click "$((X+69))" "$bar"
+sleep .6
+geometry '^Files$'
+test "$WIDTH" -eq 1110
+capture_header() {
+    geometry "$1"
+    point 1599 999
+    grim "/out/$2.png"
+    test "$(lights "/out/$2.png" "$X" "$bar")" = 'FF6159 FFBE35 32C858'
+    test "$(lights "/out/$2.png" "$X" "$((Y-18))")" != 'FF6159 FFBE35 32C858'
+}
 launch 707 SimpleAgenda
+capture_header '^Calendar' calendar
 launch 771 AddressManager
+capture_header '^Contacts$' contacts
+click "$((X+128))" "$bar"
+grim /out/commands.png
+geometry '^Contacts$'
+test "$(lights /out/commands.png "$X" "$((bar+21))")" = 'FF6159 FFBE35 32C858'
+click "$((X+128))" "$((bar+21))"
+capture_header '^Contacts$' collapsed
 launch 834 GNUMail
+capture_header '^Local - Inbox$' mail
 launch 903 TextEdit
 launch 964 Gallery
 wlrctl toplevel list | tee /out/windows.log
@@ -88,7 +136,7 @@ xdotool search --onlyvisible --name '^Files$' windowmove %@ 43 203
 point 1599 999
 sleep .4
 grim /out/desktop.png
-test "$(lights /out/desktop.png 445 67)" = 'CBD0D9 CBD0D9 CBD0D9'
+test "$(lights /out/desktop.png 445 115)" = 'CBD0D9 CBD0D9 CBD0D9'
 expect_active GWorkspace
 click 269 18
 sleep .4
@@ -99,15 +147,15 @@ grim /out/max.png
 # acknowledges a new geometry. Check the actual drawable size.
 xdotool search --onlyvisible --name '^Files$' getwindowgeometry --shell %@ | tee /out/geometry.log
 grep -q '^WIDTH=1600$' /out/geometry.log
-files_geometry
+geometry '^Files$'
 click "$((X+69))" "$bar"
 sleep .6
-files_geometry
+geometry '^Files$'
 test "$WIDTH" -eq 1110
 click "$((X+69))" "$bar"
 sleep .6
-files_geometry
+geometry '^Files$'
 test "$WIDTH" -eq 1600
 click "$((X+21))" "$bar"
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
-echo 'Verified wallpaper, six dock launches, focus, title-bar minimize, restore, maximize and close' >/out/passed
+echo 'Verified wallpaper, six dock launches, focus, four unified headers, view switching, app commands, drag, double-click, minimize, restore, maximize and close' >/out/passed

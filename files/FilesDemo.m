@@ -124,7 +124,7 @@ static NSString *favoritePath(NSString *name)
 
 static CGFloat favoriteY(NSUInteger index)
 {
-    return index==4 ? 237 : 51+index*34;
+    return (LMHeaderClass()?46:0) + (index==4 ? 237 : 51+index*34);
 }
 
 @interface FilesDemo : NSView
@@ -295,8 +295,8 @@ static CGFloat favoriteY(NSUInteger index)
 {
     LMFill(NSMakeRect(0,0,Rail,height),0xeef2f7,0);
     LMFill(NSMakeRect(Rail-1,0,1,height),Border,0);
-    LMLabel(@"Favorites",20,27,140,11,YES,Muted);
-    LMLabel(@"Locations",20,213,140,11,YES,Muted);
+    LMLabel(@"Favorites",20,LMHeaderClass()?73:27,140,11,YES,Muted);
+    LMLabel(@"Locations",20,LMHeaderClass()?259:213,140,11,YES,Muted);
     NSArray *names=favorites();
     const Glyph icons[]={Home, Folder, Image, Document, Archive};
     for (NSUInteger i=0; i<[names count]; i++) {
@@ -450,6 +450,11 @@ static CGFloat favoriteY(NSUInteger index)
     [self drawFooter:w height:h];
 }
 
+- (BOOL)ownsHeaderPoint:(NSPoint)p
+{
+    return p.y>=12 && p.y<=51 && ((p.x>=Rail && p.x<Rail+113) || p.x>=NSWidth([self bounds])-271);
+}
+
 - (void)mouseDown:(NSEvent *)event
 {
     NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
@@ -583,6 +588,7 @@ static void showStudio(id manager, SEL command)
     FilesDemo *view=[[[FilesDemo alloc] initWithFrame:[content bounds] viewer:viewer] autorelease];
     [view setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [content addSubview:view];
+    [LMHeaderClass() attachTo:view title:@"Files" menuX:166];
     [win setInitialFirstResponder:view];
     [win makeFirstResponder:view];
     [win center];

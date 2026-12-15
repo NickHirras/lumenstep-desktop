@@ -227,6 +227,7 @@ static void glyph(int which, CGFloat x, CGFloat y, int color) {
     }
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
+    if (LMHeaderClass()) [super resizeSubviewsWithOldSize:old];
     CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]);
     [list setFrame:NSMakeRect(206,60,337,h-60)];
     [reader setFrame:NSMakeRect(544,60,w-544,h-60)];
@@ -242,7 +243,7 @@ static void glyph(int which, CGFloat x, CGFloat y, int color) {
     for (int i=0;i<[names count];i++) {
         [folders addObject:[self button:i title:[names objectAtIndex:i] x:10 y:100+i*36+(i>=5?46:0) target:self action:@selector(openFolder:)]];
     }
-    [self button:Settings title:@"Preferences" x:14 y:13 target:[NSApp delegate] action:@selector(showPreferencesWindow:)];
+    [self button:Settings title:@"Preferences" x:(LMHeaderClass()?159:14) y:13 target:[NSApp delegate] action:@selector(showPreferencesWindow:)];
     [self button:Compose title:@"New Message" x:486 y:13 target:[NSApp delegate] action:@selector(composeMessage:)];
     [self button:Trash title:@"Delete" x:560 y:13 target:c action:@selector(deleteMessage:)];
     [[self button:Reply title:@"Reply" x:614 y:13 target:c action:@selector(replyToMessage:)] setTag:PantomimeNormalReplyMode];
@@ -282,7 +283,9 @@ static void glyph(int which, CGFloat x, CGFloat y, int color) {
     LMFill(NSMakeRect(206,59,w-206,1),0xd9dce2,0);
     LMFill(NSMakeRect(604,19,1,22),0xdfe1e5,0);
     LMFill(NSMakeRect(699,19,1,22),0xdfe1e5,0);
-    LMLabel(@"Mail",55,17,100,18,YES,0x262c35);
+    if (!LMHeaderClass()) {
+        LMLabel(@"Mail",55,17,100,18,YES,0x262c35);
+    }
     LMLabel(@"Favorites",20,75,155,12,YES,0x797f8a);
     LMLabel(@"On My Computer",20,300,170,12,YES,0x797f8a);
     LMLabel(folderName,225,8,240,19,YES,0x202228);
@@ -318,6 +321,7 @@ static void glyph(int which, CGFloat x, CGFloat y, int color) {
     MailSurface *surface=[[[MailSurface alloc] initWithFrame:[root bounds]] autorelease];
     [surface setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [root addSubview:surface]; [surface install:c];
+    [LMHeaderClass() attachTo:surface title:@"Mail" menuX:145];
     [w makeFirstResponder:[c dataView]];
     NSLog(@"Demo: %ld rows, %ld selected",(long)[[c dataView] numberOfRows],(long)[[c dataView] selectedRow]);
 }

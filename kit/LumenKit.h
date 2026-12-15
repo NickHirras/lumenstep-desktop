@@ -53,3 +53,15 @@ static inline void LMLabel(NSString *s, CGFloat x, CGFloat y, CGFloat width,
         LMFont(size,bold),NSFontAttributeName,LMColor(hex),NSForegroundColorAttributeName,nil];
     [LMFit(s,width,attrs) drawInRect:NSMakeRect(x,y,width,size+6) withAttributes:attrs];
 }
+
+// Loaded only in the nested shell. Standalone builds need no X11 headers.
+@interface NSView (LMDesktopHeader)
++ (void)attachTo:(NSView *)surface title:(NSString *)title menuX:(CGFloat)x;
+@end
+
+static inline Class LMHeaderClass(void) {
+    static Class header;
+    if (!header && getenv("LUMEN_DESKTOP"))
+        header=[[NSBundle bundleWithPath:@"/opt/LumenHeader.bundle"] principalClass];
+    return header;
+}

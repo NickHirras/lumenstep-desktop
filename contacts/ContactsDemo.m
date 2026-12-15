@@ -431,9 +431,11 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 - (void)drawSidebar {
     CGFloat height = NSHeight([self bounds]);
     LMFill(NSMakeRect(0,0,SidebarWidth,height), 0xf1f4f9, 0);
-    LMFill(NSMakeRect(16,15,35,35), 0xdceaff, 9);
-    glyph(Book, 24, 23, blue);
-    LMLabel(@"Contacts", 61, 19, 134, 19, YES, ink);
+    if (!LMHeaderClass()) {
+        LMFill(NSMakeRect(16,15,35,35), 0xdceaff, 9);
+        glyph(Book, 24, 23, blue);
+        LMLabel(@"Contacts", 61, 19, 134, 19, YES, ink);
+    }
     LMLabel(@"Local address book", 19, 83, 160, 11.5, YES, muted);
     for (NSUInteger index = 0; index <= [groups count]; index++) {
         ADGroup *item = index ? [groups objectAtIndex:index-1] : nil;
@@ -702,6 +704,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [surface installWithController:controller];
     [surface connectMenu:[NSApp mainMenu]];
     [window makeFirstResponder:surface];
+    [LMHeaderClass() attachTo:surface title:@"Contacts" menuX:180];
     NSLog(@"Contacts demo ready");
 }
 @end

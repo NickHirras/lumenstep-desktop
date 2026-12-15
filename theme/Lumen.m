@@ -255,6 +255,13 @@ static NSImage *branchGlyph(BOOL selected) {
 - (void)_overrideNSScrollerMethod_drawKnobSlotInRect:(NSRect)rect highlight:(BOOL)flag {
     pill(rect,0,flag?track:0xf4f6fa,0);
 }
+// GNUstep normally reinstalls a menu row whenever the active app changes.
+// A unified header lets the user toggle that row explicitly with setMenu:.
+- (void)updateMenu:(NSMenu *)menu forWindow:(NSWindow *)window {
+    if (menu && [[[window contentView] viewWithTag:721031] isKindOfClass:NSClassFromString(@"LumenHeader")]) return;
+    [super updateMenu:menu forWindow:window];
+}
+
 - (NSColor *)menuBackgroundColor { return rgb(white); }
 - (NSColor *)menuItemBackgroundColor { return rgb(white); }
 - (NSColor *)menuBorderColor { return rgb(line); }

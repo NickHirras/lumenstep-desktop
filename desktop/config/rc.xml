@@ -9,7 +9,25 @@
     <dropShadows>yes</dropShadows>
     <titlebar><layout>close,iconify,max:menu</layout></titlebar>
   </theme>
-  <keyboard><default/></keyboard>
+  <keyboard>
+    <default/>
+    <keybind key="F13"><action name="ShowMenu" menu="client-menu"><atCursor>yes</atCursor></action></keybind>
+  </keyboard>
+  <!-- Match the initial titles before the app integrations rename the windows. -->
+  <windowRules>
+    <windowRule identifier="GWorkspace" title="Studio">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="AddressManager" title="Addresses">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="SimpleAgenda" title="SimpleAgenda">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="GNUMail" title="Local - Inbox">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+  </windowRules>
   <mouse><default/></mouse>
   <desktops number="1"/>
 </labwc_config>
