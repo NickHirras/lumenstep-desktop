@@ -32,7 +32,7 @@ curl -fsSL https://lumenstep.org/install.sh | bash
 
 The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. For Debian unstable only, append ` -s -- sid` after `bash`. If curl is missing, run `sudo apt install curl ca-certificates` first.
 
-For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations, APT installs SDDM and the LumenStep login theme when you have no display manager. Debian installs Xorg for the greeter. LumenStep runs on Wayland. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
+For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations and no existing display manager, the 0.6 packages install Lumen Greeter on Wayland using greetd. The published 0.5 packages use themed SDDM with Xorg for login. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
 
 [Download the latest release](https://github.com/NickHirras/lumenstep-desktop/releases/latest) or build locally. See [release notes](docs/release-0.5.md) for the Debian 13 install commands.
 
@@ -43,7 +43,7 @@ Install on **amd64 Debian 13 (Trixie) or Debian Sid** with systemd-logind. Back 
 
    ```bash
    sudo apt update
-   # On a minimal Debian system, include ./lumenstep-sddm-theme_*.deb
+   # On a minimal Debian system, include ./lumenstep-greeter_*.deb
 # in the same command below if you need a graphical login.
 sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
    ```
@@ -65,7 +65,7 @@ Open **LumenStep → System Settings** or use the dock. The [GNUstep settings ap
 
 * **Network** shows the active connection, IPv4 address, gateway and NetworkManager’s internet connectivity status. Click the network symbol to open this page. Use **Scan for Wi-Fi** to choose a wireless network or **Manage connections** to edit profiles.
 * **Sound** lets you select the default input and output devices, adjust each level and mute the microphone or speakers independently. Existing apps can keep their own device selection. Click the speaker for quick volume and mute controls, or scroll over it in five-point steps.
-* **Lock Screen** lets you choose an idle delay from 1 to 30 minutes. Press **Super+L** or choose **LumenStep → Lock Screen**. Type your Linux account password and press Enter to return.
+* **Lock Screen** lets you choose an idle delay from 1 to 30 minutes or **Never**. Never leaves the desktop unlocked while idle. It still locks before sleep. Press **Super+L** or choose **LumenStep → Lock Screen**. Type your Linux account password and press Enter to return.
 * **Search** with Ctrl+F in Settings. Try “monitor”, “microphone” or “wallpaper”.
 * **Desktop & Dock** changes the wallpaper and icon size. Personal profiles can choose which application opens at login, or start with an empty desktop.
 * **Default Apps** sets file associations for programs that use GIO. The choices depend on which applications are registered in the session.
@@ -80,7 +80,7 @@ In **System Settings → Appearance**, choose **Light**, **Dark** or **Auto**. A
 
 [Light mode](docs/screenshots/settings-light.png) · [Automatic schedule](docs/screenshots/settings-auto.png) · [Typography](docs/screenshots/settings-typography.png)
 
-**Typography** sets the shell font and text size. Personal sessions save these choices in the current account. Preview sessions discard them on exit. Compositor title bars and applications with their own themes may look different. Run `bash desktop/displays-test` after building the desktop image to test scheduling, color contrast and display rollback on two virtual monitors.
+**Typography** sets the shell and Terminal fonts and sizes separately. Restart Terminal to use the new baseline. Zoom stays in Terminal. Personal sessions save these choices in the current account. Preview sessions discard them on exit. Compositor title bars and applications with their own themes may look different. Run `bash desktop/displays-test` after building the desktop image to test scheduling, color contrast and display rollback on two virtual monitors.
 
 **GNUstep controls** and LumenKit views can change while the app is open. Documents and images keep their content colors. Some apps still draw their own fixed colors. Run `bash theme/tests/run.sh` to exercise the live updates.
 
@@ -88,7 +88,7 @@ In **System Settings → Appearance**, choose **Light**, **Dark** or **Auto**. A
 | --- | --- |
 | [![Dark GNUstep controls](docs/screenshots/controls-dark.png)](docs/screenshots/controls-dark.png) | [![Light GNUstep controls](docs/screenshots/controls-rose.png)](docs/screenshots/controls-rose.png) |
 
-**Other applications** can follow light and dark mode while running. Select the app’s system theme option. The native desktop publishes changes through GSettings, the XDG Settings portal and the Qt 6 KDE platform theme. Apps with a forced theme and sites without dark-mode styles may keep their own colors. Accent colors and typography remain application-specific.
+**Other applications** can follow light and dark mode while running. Select the app’s system theme option. The native desktop publishes changes through GSettings, the XDG Settings portal and the Qt 6 GTK platform theme. **Network → Manage connections** opens the GTK 3 NetworkManager editor. Apps with a forced theme and sites without dark-mode styles may keep their own colors. GTK controls use Lumen colors and typography where supported.
 
 Run `bash desktop/toolkit-test` after building the desktop to check GTK 3, GTK 4, libadwaita, Qt 6 and Chromium on a private Wayland display. The optional `bash desktop/toolkit-test chrome` uses a read-only installation from `/opt/google/chrome` and a temporary browser profile. Both tests keep the clients open and check manual and scheduled changes against a local page using `prefers-color-scheme`.
 
@@ -200,7 +200,7 @@ Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edi
 | --- | --- |
 | [![FeatherPad with its native Wayland global menu](docs/screenshots/qt-menu.png)](docs/screenshots/qt-menu.png) | [![Mousepad with its native Wayland global menu](docs/screenshots/gtk-menu.png)](docs/screenshots/gtk-menu.png) |
 
-GNUstep and FeatherPad use [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. Mousepad publishes a GTK menu model and actions. Both associate menus with individual Wayland surfaces. Apps that don't export menus keep their in-window controls.
+GNUstep uses [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. Mousepad publishes a GTK menu model and actions. For Qt clients such as FeatherPad that register a menu without a Wayland surface binding, the shell uses the focused process’s menu only when it can identify a single one. Apps that don't export menus keep their in-window controls.
 
 The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the mixed desktop. Run `./lumen desktop-test` to exercise the native editors, gallery, Files, Calendar, Contacts and Mail headlessly. Run `./lumen drag-test` for the Store handoff.
 

@@ -23,15 +23,27 @@ class Registrar:
     def __init__(self, bus, changed):
         self.bus = bus
         self.entries = {}
+        # Qt's GTK platform theme exports process-local window numbers on
+        # Wayland. Different clients can both register window 1.
+        self.qt_windows = {}
         self.changed = changed
         bus.register_object(PATH, INTERFACE.interfaces[0], self.call, None, None)
         bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus',
             'NameOwnerChanged', '/org/freedesktop/DBus', None, Gio.DBusSignalFlags.NONE, self.owner)
         Gio.bus_own_name_on_connection(bus, NAME, Gio.BusNameOwnerFlags.NONE, None, None)
 
+    def wayland_menu(self, pid):
+        menus = {(owner, path) for (owner, _), (process, path) in self.qt_windows.items()
+                 if process == pid}
+        return menus.pop() if len(menus) == 1 else None
+
     def owner(self, bus, sender, path, interface, signal, args):
         name, previous, new = args.unpack()
         if name.startswith(':') and not new:
+            for key in list(self.qt_windows):
+                if key[0] == previous:
+                    del self.qt_windows[key]
+                    self.changed()
             for xid, (owner, _) in list(self.entries.items()):
                 if owner == previous:
                     self.remove(xid)
@@ -46,6 +58,15 @@ class Registrar:
         result = None
         if method == 'RegisterWindow':
             xid, obj = values
+            if obj.startswith('/MenuBar/'):
+                try:
+                    pid, = bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                        'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
+                        GLib.Variant('(s)', (sender,)), GLib.VariantType.new('(u)'),
+                        Gio.DBusCallFlags.NONE, 500, None).unpack()
+                    self.qt_windows[sender, xid] = (pid, obj)
+                except GLib.Error:
+                    pass
             if self.entries.get(xid) != (sender, obj):
                 self.entries[xid] = (sender, obj)
                 bus.emit_signal(None, PATH, NAME, 'WindowRegistered',
@@ -53,6 +74,8 @@ class Registrar:
                 self.changed()
         elif method == 'UnregisterWindow':
             xid, = values
+            if self.qt_windows.pop((sender, xid), None):
+                self.changed()
             if self.entries.get(xid, (None,))[0] == sender:
                 self.remove(xid)
         elif method == 'GetMenuForWindow':

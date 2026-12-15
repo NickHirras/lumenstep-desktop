@@ -1951,10 +1951,10 @@ class AppearancePane:
         if persist and self.personal:
             save_config(self._config_path, self._state)
 
-        if self._last_applied_scheme != scheme and os.getenv('LUMEN_SESSION'):
+        if os.getenv('LUMEN_SESSION'):
             from toolkit import publish
             try:
-                publish(scheme)
+                publish(palette, font_family, font_size)
             except (GLib.Error, OSError) as exc:
                 print('Could not publish application appearance:', exc, flush=True)
         self._last_applied_scheme = scheme

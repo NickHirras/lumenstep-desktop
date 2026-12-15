@@ -21,8 +21,9 @@ import re
 SEAT = 'LUMEN_LOGIN' in os.environ
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 RUNTIME = Path(os.getenv('LUMEN_RUN', os.environ['XDG_RUNTIME_DIR']))
+TERMINAL = Path.home() / '.config/lumenstep-terminal.json'
 IDLE = Path.home() / '.config/lumenstep-idle'
-DELAYS = (60, 300, 600, 900, 1800)
+DELAYS = (60, 300, 600, 900, 1800, 0)
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
 
@@ -327,6 +328,22 @@ class Settings:
         self.last = None
         self.networks = self.saved = []
         self.defaults = self.desktop.preferences.defaults()
+        self.monospace = {'JetBrainsMonoNFM-Regular': 'JetBrains Mono Nerd Font'}
+        if shutil.which('fc-list'):
+            result = subprocess.run(['fc-list', ':spacing=100:weight=80:slant=0',
+                                     '-f', '%{postscriptname}\t%{family[0]}\n'],
+                                    capture_output=True, text=True)
+            for line in sorted(result.stdout.splitlines()):
+                face, _, label = line.partition('\t')
+                if face and label:
+                    self.monospace.setdefault(face, label)
+        self.terminal = {'face': next(iter(self.monospace)), 'size': 13}
+        try:
+            config = json.loads(TERMINAL.read_text())
+            if config['face'] in self.monospace and type(config['size']) is int and 9 <= config['size'] <= 28:
+                self.terminal.update(face=config['face'], size=config['size'])
+        except (KeyError, OSError, ValueError, TypeError):
+            pass
         self.fonts = A.discover_font_families(self.network, current=self.appearance.state['font_family'])
         self.displays.reset()
         self.displays.refresh()
@@ -374,6 +391,8 @@ class Settings:
             delay = 600
         state = power.read_power_state()
         data = dict(self.data, **self.appearance.state, fonts=self.fonts, personal=PERSONAL,
+                    terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
+                    terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
                     inputs=self.inputs.snapshot() if self.inputs else {},
                     seat=SEAT, manager=bool(NM), accounts=bool(os.getenv('LUMEN_INSTALLED')
                     and self.desktop.accounts_panel.exists()), note=self.note, defaults=self.defaults,
@@ -450,8 +469,20 @@ class Settings:
                 a.set_typography(font_family=self.fonts[value])
             elif key == 'fontSize':
                 a.set_typography(font_size=value)
-            elif key == 'resetFont':
-                a.reset_typography()
+            elif key in ('resetFont', 'terminalFont', 'terminalSize'):
+                updated = self.terminal.copy()
+                if key == 'resetFont':
+                    a.reset_typography()
+                    updated = {'face': next(iter(self.monospace)), 'size': 13}
+                elif key == 'terminalFont' and 0 <= value < len(self.monospace):
+                    updated['face'] = list(self.monospace)[value]
+                elif key == 'terminalSize' and 9 <= value <= 28:
+                    updated['size'] = value
+                else:
+                    raise ValueError()
+                input_devices.write(TERMINAL, json.dumps(updated).encode())
+                self.terminal = updated
+                self.note = 'Restart Terminal to apply its new font.'
             elif key == 'resetTheme':
                 a.reset()
             elif key == 'accounts' and self.desktop.accounts_panel.exists() and os.getenv('LUMEN_INSTALLED'):

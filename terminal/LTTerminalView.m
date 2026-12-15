@@ -14,7 +14,7 @@ NSString *const LTTerminalTitleDidChange = @"LTTerminalTitleDidChange";
 NSString *const LTTerminalDidExit = @"LTTerminalDidExit";
 
 static const NSUInteger LTDefaultMaxScrollback = 10000;
-static const CGFloat LTDefaultFontSize = 13.0;
+#import "LTFontSettings.h"
 static const CGFloat LTMinFontSize = 6.0;
 static const CGFloat LTMaxFontSize = 72.0;
 
@@ -125,7 +125,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 - (id)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        fontSize = LTDefaultFontSize;
+        fontSize = LTBaseSize();
         padX = 12.0;
         padY = 10.0;
         scrollbarWidth = 10.0;
@@ -381,16 +381,22 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 // --- Fonts & Grid Geometry ---
 
 - (void)_reloadFontsForSize:(CGFloat)size {
-    NSFont *base = [NSFont fontWithName:@"DejaVuSansMono" size:size];
+    id choice = [LTFontSettings() objectForKey:@"face"];
+    NSFont *base = [choice isKindOfClass:[NSString class]] ? [NSFont fontWithName:choice size:size] : nil;
+    if (!base) base = [NSFont fontWithName:@"JetBrainsMonoNFM-Regular" size:size];
     NSFont *b = nil;
     NSFont *it = nil;
     NSFont *bi = nil;
 
-    if (base) {
+    if ([[base fontName] isEqual:@"JetBrainsMonoNFM-Regular"]) {
+        b = [NSFont fontWithName:@"JetBrainsMonoNFM-Bold" size:size];
+        it = [NSFont fontWithName:@"JetBrainsMonoNFM-Italic" size:size];
+        bi = [NSFont fontWithName:@"JetBrainsMonoNFM-BoldItalic" size:size];
+    } else if (!base && (base = [NSFont fontWithName:@"DejaVuSansMono" size:size])) {
         b = [NSFont fontWithName:@"DejaVuSansMono-Bold" size:size];
         it = [NSFont fontWithName:@"DejaVuSansMono-Oblique" size:size];
         bi = [NSFont fontWithName:@"DejaVuSansMono-BoldOblique" size:size];
-    } else {
+    } else if (!base) {
         base = [NSFont fontWithName:@"LiberationMono" size:size];
         if (base) {
             b = [NSFont fontWithName:@"LiberationMono-Bold" size:size];

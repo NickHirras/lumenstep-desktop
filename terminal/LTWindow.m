@@ -11,7 +11,7 @@ static const CGFloat kTabStripH = 38.0;
 static const CGFloat kFindBarH = 44.0;
 static const CGFloat kExitedBannerH = 38.0;
 
-static const CGFloat kDefaultFontSize = 13.0;
+#import "LTFontSettings.h"
 static const CGFloat kMinFontSize = 9.0;
 static const CGFloat kMaxFontSize = 28.0;
 static const CGFloat kFontStep = 1.0;
@@ -437,7 +437,7 @@ static CGFloat ltHeaderHeight(void) {
     drawLTGlyph(LTGlyphMinus, 5.5, floor((h - 16.0) / 2.0), 0x3b485f, 1.5);
     drawLTGlyph(LTGlyphPlus, w - 21.5, floor((h - 16.0) / 2.0), 0x3b485f, 1.5);
 
-    int pct = (int)llround(([controller fontSize] / kDefaultFontSize) * 100.0);
+    int pct = (int)llround(([controller fontSize] / LTBaseSize()) * 100.0);
     NSString *label = [NSString stringWithFormat:@"%d%%", pct];
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(11.0, YES), NSFontAttributeName,
@@ -1361,7 +1361,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     tabs = [[NSMutableArray alloc] init];
     activeIndex = -1;
     nextTabNumber = 1;
-    fontSize = kDefaultFontSize;
+    fontSize = LTBaseSize();
     pendingCloseTabIndex = -1;
 
     [self buildWindow];
@@ -1856,7 +1856,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
 }
 
 - (void)zoomReset:(id)sender {
-    [self applyFontSize:kDefaultFontSize];
+    [self applyFontSize:LTBaseSize()];
 }
 
 // ============================================================================

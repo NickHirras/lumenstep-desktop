@@ -10,6 +10,10 @@ Choose **Applications → Terminal** in LumenStep or run `./lumen terminal` from
 
 Nested development sessions and the optional Preview login use isolated homes. The nested personal directory maps to `~/LumenStep/` on the host.
 
+## Font and zoom
+
+The Terminal package includes JetBrainsMono Nerd Font Mono in regular, bold, italic and bold italic. Choose a monospace font and a base size in **System Settings → Typography**, then restart Terminal. Ctrl+0 restores that size. The preview and installed sessions have separate preferences. The isolated standalone build can fall back to a system monospace font. Nerd Font icons need a matching application configuration. Terminal draws a fixed grid and does not shape programming ligatures.
+
 ## Shortcuts
 
 | Shortcut | Action |

@@ -23,6 +23,14 @@ The marker `~/.lumenstep-imported-v1` prevents future logins from restoring dele
 
 The full desktop includes Online Accounts. In a normal login open **System Settings → Online Accounts** to connect Google using GNOME Online Accounts. You need a browser and an unlocked keyring. Start sync and reopen Mail, Contacts and Calendar. Mount Drive separately. Preview stays offline. See `/usr/share/doc/lumenstep-accounts/README.md`.
 
+## Lumen Greeter
+
+On a fresh minimal install with the 0.6 desktop recommendations, reboot and choose a local account or type a username. Pick **LumenStep** for normal use or **LumenStep (Preview)** for the offline demo. The keyboard selector applies to sign-in only. Select **Continue**, then respond to the system authentication prompts. The greeter runs as Debian’s _greetd user and passes responses over the local greetd socket. System PAM policy decides whether to allow login. The greeter offers only the two LumenStep sessions.
+
+The sign-in form appears on one display. Other displays show the Dusk wallpaper. High-density panels with a reported physical size and at least 1200 pixels on the shorter edge use 2× scaling at 180 DPI or above. Restart and shutdown require a second click and are subject to system policy.
+
+After building packages, run `bash login/greeter/test` to exercise the packaged application on a headless Wayland seat with a mock daemon. Also test a bare VM using default recommendations and a disposable account. Check invalid credentials, retry, Caps Lock, logout and preview. The regular session VM tests use a preconfigured display manager and skip interactive sign-in.
+
 ## Input devices
 
 In the normal installed session, open **System Settings → Input Devices**. Keyboard offers two session-wide layouts, Compose, repeat rate and delay. Pick a primary layout before adding a second. Sign out and back in for layout or Compose changes, then use Super+Space to switch layouts. The greeter keeps its own configuration.
@@ -43,7 +51,7 @@ The installed personal session shares the Linux network namespace, including loc
 
 APT normally installs the recommended NetworkManager packages, PipeWire’s PulseAudio service and WirePlumber. Review proposed changes before installing, especially if the machine already uses another network or audio stack.
 
-Both installed sessions run swaylock on the actual login seat with PAM. The personal session remembers the idle interval in `~/.config/lumenstep-idle`. The preview uses ten minutes. swayidle also requests a lock before sleep and on a logind lock signal. Confirm that locking works with your hardware, account and PAM policy before relying on it. Physical suspend and multiple displays are untested.
+Both installed sessions run swaylock on the actual login seat with PAM. In the personal session, **Lock Screen → Lock after → Never** disables idle locking. Anyone at an unattended unlocked machine has access to your account. Manual locking and locking before sleep remain active. The session remembers the idle interval in `~/.config/lumenstep-idle`. The preview uses ten minutes. swayidle also requests a lock before sleep and on a logind lock signal. Confirm that locking works with your hardware, account and PAM policy before relying on it. Physical suspend and multiple displays are untested.
 
 Nested windows cannot secure the host. Use your host’s screen lock. `./lumen personal` uses slirp4netns for outbound networking with host loopback disabled. It does not expose the host NetworkManager or audio socket. `./lumen desktop` and the installed preview keep applications offline.
 
@@ -62,7 +70,7 @@ With APT’s default settings the [recommendations](recommends) also cover the f
 | Laptop power | UPower and power profiles, with alternatives for existing TLP or laptop-mode-tools setups |
 | Appearance and media | Debian desktop artwork, Noto fonts, color emoji, GStreamer base and good plug-ins, PulseAudio output and libav |
 
-Use `apt -s install` with the file list below to inspect the plan. Add `--no-install-recommends` to skip optional packages. Installing daemons can enable machine-wide services. With the recommended packages, udiskie handles removable storage and GVfs provides access to mounted shares. The full desktop recommends SDDM with the LumenStep theme when no display manager is installed. Debian’s SDDM theme alternative selects the installed theme. An explicit SDDM configuration takes precedence. The minimal session leaves login setup to you.
+Use `apt -s install` with the file list below to inspect the plan. Add `--no-install-recommends` to skip optional packages. Installing daemons can enable machine-wide services. With the recommended packages, udiskie handles removable storage and GVfs provides access to mounted shares. The full desktop recommends Lumen Greeter when no display manager is installed. Installing the greeter package explicitly changes the greetd service command via a systemd drop-in. Leave this package out to retain your current greetd configuration. The SDDM theme remains optional. The minimal session leaves login setup to you.
 
 ## Build and test
 
@@ -101,7 +109,7 @@ Copy the contents of the matching package directory into an empty directory on t
 sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 
 # Desktop with standard applications
-# On a minimal Debian system, include ./lumenstep-sddm-theme_*.deb
+# On a minimal Debian system, include ./lumenstep-greeter_*.deb
 # in the same command below if you need a graphical login.
 sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
 
@@ -121,6 +129,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menu bridge and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Integrations with Debian's GWorkspace, SimpleAgenda, AddressManager and GNUMail |
 | `lumenstep-textedit`, `-controls`, `-store` | TextEdit, controls gallery and Store |
+| `lumenstep-greeter` | GNUstep login on Wayland using greetd and the system PAM policy |
 | `lumenstep-sddm-theme` | Optional SDDM greeter with Dusk artwork, keyboard and session selectors |
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, Debian FeatherPad and Mousepad, and Qt/GTK integration |
 | `lumenstep-terminal` | Terminal using the session’s home and shell, included in both metapackages |
@@ -134,7 +143,7 @@ The minimal session can start with no dock applications. Add application package
 
 ## Application appearance
 
-The installed desktop publishes its light/dark preference and GTK theme to the account’s shared dconf database. Other desktops using the same keys can see these changes. The Qt 6 KDE platform plugin reads a runtime Breeze palette unless you have your own KDE settings.
+The installed desktop publishes its light/dark preference and GTK theme to the account’s shared dconf database. Other desktops using the same keys can see these changes. The session restores the prior GTK theme on normal logout. GTK 3 and 4 themes live under the session runtime directory. Qt 6 uses qt6-gtk-platformtheme to read GTK colors. Applications with their own styles may ignore them.
 
 The GTK portal backend provides the color preference over the standard Settings interface. Browser tests use independent temporary profiles. The packages do not install a browser.
 
@@ -148,7 +157,7 @@ curl -fsSL https://lumenstep.org/install.sh | bash
 
 The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. For Debian unstable only, append ` -s -- sid` after `bash`. If curl is missing, run `sudo apt install curl ca-certificates` first.
 
-For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations, APT installs SDDM and the LumenStep login theme when you have no display manager. Debian installs Xorg for the greeter. LumenStep runs on Wayland. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
+For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations and no existing display manager, the 0.6 packages install Lumen Greeter on Wayland using greetd. The published 0.5 packages use themed SDDM with Xorg for login. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
 
 The installer checks a pinned public key hash, verifies the signed checksum manifest with Debian's sqv, then checks the bootstrap package before invoking APT. Inspect the script before running it. Its initial trust depends on HTTPS and the website. The primary fingerprint is `A4D0 7B46 EB6B 3BF7 59ED 07DC A014 6580 8DB3 9D93`. Compare it over an independent trusted channel.
 

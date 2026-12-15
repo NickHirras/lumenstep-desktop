@@ -1,0 +1,9 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+app=/opt/LumenGreeter.app
+mkdir -p "$app/Resources"
+echo '{ NSExecutable = LumenGreeter; NSPrincipalClass = NSApplication; }' >"$app/Resources/Info-gnustep.plist"
+gcc $(gnustep-config --objc-flags) -std=gnu11 -Wno-unused-function -o "$app/LumenGreeter" \
+    login/greeter/LumenGreeter.m $(gnustep-config --gui-libs)
+PYTHONPATH=desktop python3 -B -c 'import art; art.wallpaper(1920,1200,False).write_to_png("/opt/LumenGreeter.app/Resources/Dusk.png")'

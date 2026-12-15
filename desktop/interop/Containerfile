@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 FROM localhost/lumen-desktop
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    chromium chromium-sandbox python3-pyqt6 gir1.2-gtk-4.0 gir1.2-adw-1 \
+    qt6-gtk-platformtheme chromium chromium-sandbox python3-pyqt6 gir1.2-gtk-4.0 gir1.2-adw-1 \
     gsettings-desktop-schemas xdg-desktop-portal xdg-desktop-portal-gtk

@@ -56,6 +56,14 @@ CONTROL
     find "$dest" -type f \( -name '*.d' -o -name stamp.make \) -delete
     dpkg-deb --root-owner-group --build "$dest" /export/
 }
+begin greeter
+mkdir -p "$root/opt"
+cp -r /opt/LumenGreeter.app "$root/opt/"
+install -Dm755 login/greeter/start "$root/greeter/start"
+install -m644 login/greeter/{rc.xml,greetd.toml,outputs.py} "$root/greeter/"
+install -Dm644 login/greeter/lumenstep.conf "$dest/usr/lib/systemd/system/greetd.service.d/lumenstep.conf"
+finish 'Native GNUstep Wayland login for greetd' session
+
 begin sddm-theme all
 theme="$dest/usr/share/sddm/themes/lumenstep"
 mkdir -p "$theme"
@@ -152,6 +160,11 @@ while read -r base _; do
     extra+=("$src")
     begin "$src"
     mkdir -p "$root/opt"
+    if [[ $src = terminal ]]; then
+        mkdir -p "$dest/usr/share/fonts/truetype"
+        cp -r /usr/share/fonts/truetype/lumenstep-terminal "$dest/usr/share/fonts/truetype/"
+        cp /usr/share/doc/lumenstep-terminal/{OFL.txt,NerdFonts-LICENSE} "$doc/"
+    fi
     if [[ $src = reader ]]; then cp reader/LICENSING.md "$doc/copyright"; fi
     cp -r "/opt/Lumen$base.app" "$root/opt/"
     install -Dm755 "$src/start" "$root/work/$src/start"

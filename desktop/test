@@ -30,6 +30,14 @@ launch() {
     expect_active "$2"
     sleep .65
 }
+check_qt_menu() {
+    # The Qt GTK platform theme registers its menu on the session bus.
+    # Check the focused client and the registrar, then exercise the menu.
+    grep -aq featherpad "$XDG_RUNTIME_DIR/lumen-active"
+    gdbus call --session --dest com.canonical.AppMenu.Registrar \
+        --object-path /com/canonical/AppMenu/Registrar \
+        --method com.canonical.AppMenu.Registrar.GetMenus | grep -q '/MenuBar/'
+}
 native_launch() {
     # Nine 64-pixel dock slots centered on the 1600-pixel headless output.
     local x=544 app
@@ -161,7 +169,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     grep -q 'featherpad mousepad' /out/mousepad-clipboard.txt
     native_launch featherpad
     sleep .4
-    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    check_qt_menu
     if grep -Ei 'exception|unrecognized selector' /out/{TextEdit,Controls,pasteboard}.log; then exit 1; fi
     if grep -l '^Xwayland$' /proc/[0-9]*/comm; then exit 1; fi
     source /desktop/files-native-test
@@ -329,11 +337,11 @@ test "$WIDTH" -eq 1600
 click "$((X+21))" "$bar"
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
 # Switch from a native Qt surface back to an existing XWayland document.
-env -u DISPLAY QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=kde featherpad "/tmp/Studio/Launch Checklist.txt" >/out/mixed-qt.log 2>&1 &
+env -u DISPLAY QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=gtk3 featherpad "/tmp/Studio/Launch Checklist.txt" >/out/mixed-qt.log 2>&1 &
 qt_pid=$!
 expect_active featherpad
 sleep .8
-grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+check_qt_menu
 click 262 18
 click 282 55
 wlrctl toplevel list state:active | grep -q '^featherpad: Untitled'

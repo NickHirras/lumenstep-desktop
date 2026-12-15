@@ -38,3 +38,7 @@ Original source files carry SPDX identifiers. The additions to the GNUstep backe
 The shell runs in a separate process from labwc. The app plug-ins, in contrast, call into their hosts and share internal objects. The GPL choice for these plug-ins follows the conservative combined-work interpretation in the [GNU GPL FAQ](https://www.gnu.org/licenses/gpl-faq.html#GPLPlugins). The LGPL lets independent applications reuse the theme and kit subject to its conditions. See [LGPL 2.1 sections 2, 5 and 6](LICENSES/LGPL-2.1-or-later.txt).
 
 Before distributing binaries, containers or installation images, inventory the exact versions and assets, preserve notices and license texts, and arrange corresponding source and relinking materials where required. Review TextEdit and the other upstream exceptions separately. Get legal review for a release.
+
+## Terminal fonts
+
+The desktop build fetches [JetBrainsMono Nerd Font Mono](https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.5.1) and verifies pinned SHA-256 hashes in `terminal/install-font`. The Terminal package carries the JetBrains Mono SIL Open Font License and the upstream Nerd Fonts component notices in `/usr/share/doc/lumenstep-terminal/{OFL.txt,NerdFonts-LICENSE}`.

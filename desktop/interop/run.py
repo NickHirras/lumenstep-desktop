@@ -10,14 +10,16 @@ import time
 import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gio, GLib, Gtk
-from appearance import AppearancePane
+from appearance import AppearancePane, compute_palette
 
 
 def verify(mode):
     dark = mode == 'dark'
-    theme = 'Adwaita-dark' if dark else 'Adwaita'
-    wanted = (f'GTK3 {theme}', f'GTK4 {theme}', f'Adw {dark}',
-              'Qt Dark #202326' if dark else 'Qt Light #eff0f1', 'BROWSER-' + mode.upper())
+    theme = 'LumenStep-' + mode
+    palette = compute_palette(mode)
+    colors = ' '.join('#%02x%02x%02x' % palette[k] for k in ('card_bg', 'btn_bg'))
+    wanted = (colors, f'GTK3 {theme}', f'GTK4 {theme}', f'Adw {dark}',
+              'Qt Dark #151923' if dark else 'Qt Light #f3f5f9', 'BROWSER-' + mode.upper())
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     end = time.monotonic() + 18
     while True:
@@ -29,7 +31,7 @@ def verify(mode):
             None, Gio.DBusCallFlags.NONE, 5000, None).unpack()
         windows = subprocess.check_output(['wlrctl', 'toplevel', 'list'], text=True)
         if (scheme == (1 if dark else 2) and all(token in windows for token in wanted)
-                and (dark or 'Adwaita-dark' not in windows)):
+                and (dark or 'LumenStep-dark' not in windows)):
             print(f'{mode}: portal {scheme}, ' + ', '.join(wanted))
             return
         if time.monotonic() > end:

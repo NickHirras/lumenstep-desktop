@@ -23,11 +23,27 @@ if adw:
     from gi.repository import Adw
     Adw.init()
 w = Gtk.Window()
+if version == '3.0':
+    widgets = (Gtk.TreeView(), Gtk.Button(label='Add'))
+    box = Gtk.Box()
+    w.add(box)
+    for widget in widgets:
+        box.add(widget)
+    w.show_all()
+
+
+def background(widget):
+    c = widget.get_style_context().get_background_color(Gtk.StateFlags.NORMAL)
+    return '#%02x%02x%02x' % tuple(round(v*255) for v in (c.red, c.green, c.blue))
+
+
 def report():
     if adw:
         w.set_title('Adw ' + str(Adw.StyleManager.get_default().get_dark()))
     else:
-        w.set_title('GTK' + version[0] + ' ' + str(Gtk.Settings.get_default().get_property('gtk-theme-name')))
+        theme = Gtk.Settings.get_default().get_property('gtk-theme-name')
+        colors = ' '.join(map(background, widgets)) if version == '3.0' else ''
+        w.set_title(f'GTK{version[0]} {theme} {colors}')
     return True
 GLib.timeout_add(250,report)
 w.present()

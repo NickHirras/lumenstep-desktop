@@ -3,8 +3,8 @@ session=mako-notifier, network-manager, wpasupplicant, polkitd, network-manager-
 session=pipewire-pulse | pulseaudio, wireplumber
 
 # Desktop services and common hardware support
-# Select a lightweight greeter theme first. Respect an existing display manager.
-desktop=lumenstep-sddm-theme | x-display-manager
+# Prefer our Wayland greeter on a bare system. Respect an existing display manager.
+desktop=lumenstep-greeter | x-display-manager
 desktop=pipewire-audio | pulseaudio, rtkit, alsa-utils, pavucontrol
 desktop=upower, power-profiles-daemon | tlp | laptop-mode-tools
 desktop=bluez, iw

@@ -150,6 +150,13 @@ if grep -q lumen.profile=session /proc/cmdline; then
     sleep 1
     grep -qx 60 "$profile/.config/lumenstep-idle"
     pgrep -a -u tester swayidle | grep 'timeout 60 '
+    click 1072 320
+    click 1060 514  # Never
+    sleep 1
+    grep -qx 0 "$profile/.config/lumenstep-idle"
+    idle=$(pgrep -a -u tester swayidle)
+    [[ $idle == *before-sleep* && $idle != *timeout* ]]
+    echo LUMEN_NEVER_PASS
     click 478 426
     sleep 1
     guest grim - >/dev/virtio-ports/org.lumenstep.displays

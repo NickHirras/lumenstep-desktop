@@ -1,0 +1,17 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Exercise the packaged greeter with a fake peer, isolated bus and virtual keyboard.
+set -euo pipefail
+if [[ ${1:-} != container ]]; then
+    exec podman run --rm --init --network=none -v "$PWD:/src:ro" \
+        "${LUMEN_GREETER_IMAGE:-localhost/lumen-desktop}" bash /src/login/greeter/test container
+fi
+test -f /run/.containerenv
+export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d)
+export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=2
+dpkg-deb -x /src/build/packages/lumenstep-greeter_*.deb /tmp/greeter
+dpkg-deb -x /src/build/packages/lumenstep-theme_*.deb /tmp/greeter
+export ROOT=/tmp/greeter/usr/lib/lumenstep
+LD_LIBRARY_PATH=/opt/lumen timeout 40 dbus-run-session -- /opt/lumen/labwc-native \
+    -C "$ROOT/greeter" -S 'env -u LD_LIBRARY_PATH python3 -IB /src/login/greeter/mock.py'
+test -e "$HOME/passed"

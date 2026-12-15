@@ -57,7 +57,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libudev-dev lib
     meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
     ninja -C out -j 8
 FROM apps
-RUN apt-get update && apt-get install -y --no-install-recommends qt6-wayland plasma-integration && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends qt6-wayland qt6-gtk-platformtheme && rm -rf /var/lib/apt/lists/*
 COPY --from=compositor /src/LICENSE /opt/lumen/wlroots-LICENSE
 COPY --from=compositor /tmp/libwlroots-0.18.so /opt/lumen/libwlroots-0.18.so
 COPY desktop/LumenMenus.m desktop/
@@ -67,7 +67,7 @@ RUN mkdir -p /opt/LumenMenus.bundle/Resources && \
     $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
 RUN useradd -m -u 1000 lumen
 COPY --from=native /native/out/labwc /opt/lumen/labwc-native
-RUN apt-get update && apt-get install -y --no-install-recommends wl-clipboard gnupg curl ca-certificates dbus-bin dconf-gsettings-backend dconf-service gsettings-desktop-schemas xdg-desktop-portal xdg-desktop-portal-gtk kde-style-breeze-data
+RUN apt-get update && apt-get install -y --no-install-recommends wl-clipboard gnupg curl ca-certificates dbus-bin dconf-gsettings-backend dconf-service gsettings-desktop-schemas xdg-desktop-portal xdg-desktop-portal-gtk
 COPY --from=localhost/lumen-wayland:latest /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle
 COPY --from=localhost/lumen-wayland:latest /usr/local/bin/gpbs /opt/lumen/gpbs
 COPY desktop/LumenHeader.m desktop/
@@ -99,7 +99,12 @@ COPY --from=localhost/lumen-gorm-stage:latest /out/root/usr/local/ /usr/local/
 COPY gorm/start /work/gorm/start
 COPY gorm/sample /work/gorm/sample
 RUN apt-get update && apt-get install -y --no-install-recommends libvterm-dev
+COPY terminal/install-font /tmp/install-font
+RUN bash /tmp/install-font
 COPY terminal /work/terminal
 RUN bash terminal/build.sh && cp -r build/terminal/LumenTerminal.app /opt/
 COPY desktop/LumenSettings.m desktop/build-settings desktop/
 RUN bash desktop/build-settings
+COPY desktop/art.py desktop/
+COPY login/greeter login/greeter/
+RUN bash login/greeter/build

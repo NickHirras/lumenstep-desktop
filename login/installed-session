@@ -6,7 +6,7 @@ root=/usr/lib/lumenstep
 export LUMEN_LOGIN=1 LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_OUT="$LUMEN_RUN/out"
 export GDK_BACKEND=wayland PYTHONDONTWRITEBYTECODE=1
 source "$root/desktop/toolkit-env"
-dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_CONFIG_DIRS || true
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_CONFIG_DIRS XDG_DATA_DIRS QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME || true
 if command -v xdg-user-dirs-update >/dev/null; then
     xdg-user-dirs-update || echo 'Unable to update XDG folders' >&2
 fi

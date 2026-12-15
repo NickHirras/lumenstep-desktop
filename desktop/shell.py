@@ -35,7 +35,7 @@ APPS = {
 if PERSONAL:
     del APPS['TextEdit'][1][-2:]
 EXTRAS = {
-    'FeatherPad': ('featherpad', ['env','-u','DISPLAY','QT_QPA_PLATFORM=wayland','QT_QPA_PLATFORMTHEME=kde','featherpad']),
+    'FeatherPad': ('featherpad', ['env','-u','DISPLAY','QT_QPA_PLATFORM=wayland','QT_QPA_PLATFORMTHEME=gtk3','featherpad']),
     'Mousepad': ('mousepad', ['env','-u','DISPLAY','GDK_BACKEND=wayland','mousepad']),
 }
 NATIVE = 'LUMEN_NATIVE' in os.environ

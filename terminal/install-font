@@ -1,0 +1,18 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only in the isolated desktop build image.
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+version=v3.5.1
+curl -fsSL --retry 3 "https://github.com/ryanoasis/nerd-fonts/releases/download/$version/JetBrainsMono.tar.xz" -o fonts.tar.xz
+curl -fsSL --retry 3 "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/$version/LICENSE" -o NerdFonts-LICENSE
+sha256sum -c <<'CHECK'
+04d5e8f903693f9dd13e16f867e994834e681eb3c72c0d337a770dcda09010cf  fonts.tar.xz
+1f6ad4edae6479aaace3112ede5279a23284ae54b2a34db66357aef5f64df160  NerdFonts-LICENSE
+CHECK
+tar -xJf fonts.tar.xz --no-same-owner JetBrainsMonoNerdFontMono-{Regular,Bold,Italic,BoldItalic}.ttf OFL.txt
+install -Dm644 -t /usr/share/fonts/truetype/lumenstep-terminal *.ttf
+install -Dm644 -t /usr/share/doc/lumenstep-terminal OFL.txt NerdFonts-LICENSE
+fc-cache -f /usr/share/fonts/truetype/lumenstep-terminal

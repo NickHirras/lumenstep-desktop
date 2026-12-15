@@ -108,6 +108,17 @@ int main(void) {
     [win setReleasedWhenClosed:NO];
 
     LTTerminalView *view = [[LTTerminalView alloc] initWithFrame:NSMakeRect(0, 0, 760, 480)];
+    if (getenv("LUMEN_TEST_NERD_FONT") || [[NSFileManager defaultManager] fileExistsAtPath:@"/usr/share/fonts/truetype/lumenstep-terminal/JetBrainsMonoNerdFontMono-Regular.ttf"]) {
+        for (NSString *key in [NSArray arrayWithObjects:@"regularFont", @"boldFont", @"italicFont", @"boldItalicFont", nil]) {
+            NSFont *face = [view valueForKey:key];
+            LT_ASSERT([[face fontName] hasPrefix:@"JetBrainsMonoNFM-"],
+                      "Unexpected font %s", [[face fontName] UTF8String]);
+            for (NSNumber *cp in [NSArray arrayWithObjects:[NSNumber numberWithInt:0xe0b0], [NSNumber numberWithInt:0xe725], [NSNumber numberWithInt:0xf07b], [NSNumber numberWithInt:0x280f], [NSNumber numberWithInt:0x2588], [NSNumber numberWithInt:0x2500], nil]) {
+                LT_ASSERT([[face coveredCharacterSet] characterIsMember:[cp unsignedIntValue]],
+                          "Missing U+%04x in %s", [cp unsignedIntValue], [[face fontName] UTF8String]);
+            }
+        }
+    }
     [[win contentView] addSubview:view];
     [win makeFirstResponder:view];
     [win makeKeyAndOrderFront:nil];

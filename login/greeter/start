@@ -1,0 +1,34 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+umask 077
+ulimit -c 0
+root=/usr/lib/lumenstep
+[[ $(id -un) == _greetd && -S ${GREETD_SOCK:-} ]]
+[[ -n ${XDG_RUNTIME_DIR:-} && -O $XDG_RUNTIME_DIR ]]
+if [[ ${1:-} == --app ]]; then
+    unset LD_LIBRARY_PATH
+    python3 -IB "$root/greeter/outputs.py" || :
+    swaybg -i "$root/opt/LumenGreeter.app/Resources/Dusk.png" -m fill &
+    export GNUSTEP_CONFIG_FILE="$root/runtime.conf"
+    "$root/opt/lumen/gpbs" --no-fork &
+    cd "$HOME"
+    exec "$root/opt/LumenGreeter.app/LumenGreeter" -GSBackend libgnustep-wayland \
+        -GSTheme "$root/work/build/Lumen.theme" -GSSuppressAppIcon YES
+fi
+# Do not load the desktop shell, user preferences or online services before login.
+runtime=$(mktemp -d "$XDG_RUNTIME_DIR/lumen-greeter.XXXXXXXX")
+trap 'rm -rf -- "$runtime"' EXIT
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
+export HOME="$runtime" XDG_CONFIG_HOME="$runtime/config" XDG_DATA_HOME="$runtime/data"
+export XDG_SESSION_TYPE=wayland LUMEN_GREETER_DIR="$runtime"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+cp "$root/greeter/rc.xml" "$runtime/"
+# Read only the system keyboard layout identifiers, never source shell code.
+layout=$(sed -nE 's/^XKBLAYOUT="([a-zA-Z0-9_,+-]+)"$/\1/p' /etc/default/keyboard 2>/dev/null | head -1 || :)
+export XKB_DEFAULT_LAYOUT="${layout:-us}"
+variant=$(sed -nE 's/^XKBVARIANT="([a-zA-Z0-9_,+-]+)"$/\1/p' /etc/default/keyboard 2>/dev/null | head -1 || :)
+export XKB_DEFAULT_VARIANT="$variant" LUMEN_SYSTEM_VARIANT="$variant"
+printf 'XKB_DEFAULT_LAYOUT=%s\n' "$XKB_DEFAULT_LAYOUT" >"$runtime/environment"
+LD_LIBRARY_PATH="$root/opt/lumen" "$root/opt/lumen/labwc-native" \
+    -C "$runtime" -S "$root/greeter/start --app"

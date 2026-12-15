@@ -50,8 +50,8 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
 - (id)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
     titles=[words(@"Network|Sound|Lock Screen|Displays|Appearance|Typography|Power|Desktop & Dock|Default Apps|Online Accounts|Input Devices") retain];
-    keywords=[words(@"wireless wifi wi-fi internet address saved|audio volume mute speaker input output microphone mic headphones|security password idle|monitor resolution scale rotation arrangement refresh|theme light dark color accent schedule tint|font typeface size|battery suspend brightness lid sleep|wallpaper startup icons login|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose") retain];
-    hints=[words(@"Connections and internet access|Choose default devices and adjust playback and microphone levels|Protect your session when you step away|Select a monitor and apply changes to preview them|Choose your colors and schedule light and dark modes|Font and text size for the desktop shell|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect Google services and mount Drive in Files|Set keyboard and pointer preferences for supported devices") retain];
+    keywords=[words(@"wireless wifi wi-fi internet address saved|audio volume mute speaker input output microphone mic headphones|security password idle|monitor resolution scale rotation arrangement refresh|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper startup icons login|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose") retain];
+    hints=[words(@"Connections and internet access|Choose default devices and adjust playback and microphone levels|Protect your session when you step away|Select a monitor and apply changes to preview them|Choose your colors and schedule light and dark modes|Fonts and sizes for the desktop and Terminal|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect Google services and mount Drive in Files|Set keyboard and pointer preferences for supported devices") retain];
     colors=[words(@"1766D8|4F46E5|0D9488|16A34A|D97706|E11D48|7C3AED|475569") retain];
     visible=[NSMutableArray new]; actions=[NSMutableArray new]; rows=[NSMutableArray new];
     search=[self add:[NSTextField new] x:16 y:22 w:186 h:30];
@@ -184,7 +184,7 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
 - (void)slider:(NSString *)name key:(NSString *)key min:(int)min max:(int)max value:(int)value {
     NSSlider *s=[self add:[NSSlider new] x:454 y:y+6 w:260 h:30];
     [s setMinValue:min]; [s setMaxValue:max]; [s setIntValue:value]; [s setContinuous:NO];
-    [self bind:s key:key]; [self row:name detail:max==100 ? pct(value) : [NSString stringWithFormat:max==60 ? @"%d/s" : max==1200 ? @"%d ms" : @"%d px",value]];
+    [self bind:s key:key]; [self row:name detail:max==100 ? pct(value) : [NSString stringWithFormat:max==28 ? @"%d pt" : max==60 ? @"%d/s" : max==1200 ? @"%d ms" : @"%d px",value]];
 }
 - (NSTextField *)input:(NSString *)value x:(int)x width:(int)w {
     NSTextField *t=[self add:[NSTextField new] x:x y:y+6 w:w h:30];
@@ -312,7 +312,8 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
         case 1:
             [self audio:@"sink"]; y+=24; [self audio:@"source"]; break;
         case 2:
-            if (personal && seat) [self choice:@"Lock after" key:@"idle" items:words(@"1 minute|5 minutes|10 minutes|15 minutes|30 minutes") index:number(state,@"idle")];
+            if (personal && seat) [self choice:@"Lock after" key:@"idle" items:words(@"1 minute|5 minutes|10 minutes|15 minutes|30 minutes|Never") index:number(state,@"idle")];
+            if (personal && number(state,@"idle")==5) [self row:@"Idle lock is off" detail:@"Lock manually or before sleep."];
             if (seat) { [self button:@"Lock now" key:@"lock" x:618 w:160]; [self row:@"Super + L" detail:nil]; }
             else [self row:@"Nested desktop" detail:@"Lock the host computer to secure this session."];
             if (number(state,@"idleFailed")) [self row:@"Automatic lock" detail:@"Unavailable"];
@@ -332,7 +333,10 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
         case 5:
             [self choice:@"Font family" key:@"family" items:field(state,@"fonts") index:[field(state,@"fonts") indexOfObject:text(state,@"font_family")]];
             [self slider:@"Text size" key:@"fontSize" min:10 max:22 value:number(state,@"font_size")];
-            y+=100; [self button:@"Restore defaults" key:@"resetFont" x:595 w:185]; break;
+            y+=70;
+            [self choice:@"Terminal font" key:@"terminalFont" items:field(state,@"terminalFonts") index:number(state,@"terminalIndex")];
+            [self slider:@"Terminal size" key:@"terminalSize" min:9 max:28 value:number(state,@"terminalSize")];
+            y+=76; [self button:@"Restore defaults" key:@"resetFont" x:595 w:185]; break;
         case 6:
             [self row:@"Battery" detail:text(state,@"battery")]; [self row:@"Lid" detail:text(state,@"lid")];
             if (field(state,@"brightness") && seat && personal)
@@ -407,6 +411,10 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
         NSFont *font=[NSFont fontWithName:text(state,@"font_family") size:number(state,@"font_size")];
         [@"The quick brown fox jumps over the lazy dog." drawInRect:NSMakeRect(266,215,510,70)
             withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:font ?: LMFont(number(state,@"font_size"),NO),
+            NSFontAttributeName,LMColorInk(),NSForegroundColorAttributeName,nil]];
+        NSFont *mono=[NSFont fontWithName:text(state,@"terminalFace") size:number(state,@"terminalSize")];
+        [@"~/src  git:main  $  0O 1il  {} []" drawInRect:NSMakeRect(266,368,514,60)
+            withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:mono ?: [NSFont userFixedPitchFontOfSize:13],
             NSFontAttributeName,LMColorInk(),NSForegroundColorAttributeName,nil]];
     } else if (page==3) {
         NSDictionary *d=field(state,@"screens");

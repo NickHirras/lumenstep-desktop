@@ -64,6 +64,12 @@ class GlobalMenu:
                     return (surface, name, kind, bus, path)
                 if kind == 'GMenu' and Gio.dbus_is_unique_name(bus) and (path or menu):
                     return (surface, name, kind, bus, path, menu, app, window)
+            # Prefer the compositor's surface binding. Only use a process
+            # fallback when the D-Bus daemon confirms one unambiguous menu.
+            pid = surface.split('-')[1]
+            source = self.registrar.wayland_menu(int(pid)) if pid.isdecimal() else None
+            if source:
+                return (surface, name, 'DBusMenu', *source)
             return (surface, name, 'local')
         if self.x is None:
             self.connect_x()

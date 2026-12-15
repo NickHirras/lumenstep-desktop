@@ -28,9 +28,10 @@ def monitor():
         delay = int(delay_file.read_text()) if delay_file else 600
     except (OSError, ValueError):
         delay = 600
-    if delay not in (60, 300, 600, 900, 1800):
+    if delay not in (60, 300, 600, 900, 1800, 0):
         delay = 600
-    return start('swayidle', '-w', 'timeout', str(delay), lock,
+    timeout = ['timeout', str(delay), lock] if delay else []
+    return start('swayidle', '-w', *timeout,
                  'before-sleep', lock, 'lock', lock)
 
 

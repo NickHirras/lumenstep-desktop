@@ -19,6 +19,6 @@ Run commands from the project root as a normal user. First builds need network a
 - App tests — `./lumen files-test`, `./lumen contacts-test`, `./lumen calendar-test`, `./lumen mail-test`
 - Native desktop — `./lumen desktop-native-test` or `./lumen apps-test`
 - Debian — `./lumen packages both` then `bash google/check` and `LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test`. Tests use disposable data. See google/AGENTS.md.
-- Login or migration — see login/README.md for `./lumen session-test trixie` and Sid VM requirements. A package build alone does not exercise login or hardware.
+- Login or migration — see login/README.md for `./lumen session-test trixie` and Sid VM requirements. Run `bash login/greeter/test` after packaging for mock greetd authentication and `bash desktop/toolkit-test` for GTK and Qt palette changes. A package build alone does not exercise login or hardware.
 
 Inspect git status and run git diff --check before committing. Report which checks ran and any untested behavior. Update relevant docs as part of the same change. Do not commit keys, tokens, personalized logs, profiles or generated bundles.
