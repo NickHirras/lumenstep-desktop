@@ -1,17 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Shared types, glyphs, helpers and tab model for the Lumen Files viewer.
 
+static BOOL installedSession(void) { return getenv("LUMEN_INSTALLED") != NULL; }
+
 static NSString *documentsRoot(void)
 {
+    if (installedSession()) return NSHomeDirectory();
     if (getenv("LUMEN_PERSONAL")) {
         return [[NSHomeDirectory() stringByAppendingPathComponent:@"Documents"] stringByResolvingSymlinksInPath];
     }
     return @"/tmp/Studio";
 }
 
+static NSString *navigationRoot(void)
+{
+    return installedSession() ? @"/" : [documentsRoot() stringByResolvingSymlinksInPath];
+}
+
 static BOOL isInsideRoot(NSString *path)
 {
     if (![path length]) return NO;
+    if (installedSession()) return [path isAbsolutePath];
     NSString *root = [documentsRoot() stringByResolvingSymlinksInPath];
     NSString *real = [path stringByResolvingSymlinksInPath];
     return [real isEqual:root] || [real hasPrefix:[root stringByAppendingString:@"/"]];
@@ -20,6 +29,7 @@ static BOOL isInsideRoot(NSString *path)
 static BOOL isStrictlyInsideRoot(NSString *path)
 {
     if (![path length]) return NO;
+    if (installedSession()) return [path isAbsolutePath] && ![[path stringByResolvingSymlinksInPath] isEqual:@"/"];
     NSString *root = [documentsRoot() stringByResolvingSymlinksInPath];
     NSString *real = [path stringByResolvingSymlinksInPath];
     return [real hasPrefix:[root stringByAppendingString:@"/"]];
@@ -230,7 +240,7 @@ static NSString *relativeDisplayPath(NSString *path)
         NSArray *parts = [rel pathComponents];
         return [NSString stringWithFormat:@"%@ / %@", rootName, [parts componentsJoinedByString:@" / "]];
     }
-    return [real lastPathComponent];
+    return installedSession() ? real : [real lastPathComponent];
 }
 
 static NSString *extractTextPreview(FSNode *node, NSUInteger *outLineCount)
@@ -292,22 +302,44 @@ static NSInteger compareNodes(id left, id right, void *ctx)
 
 static NSArray *favorites(void)
 {
+    if (installedSession()) {
+        NSMutableArray *names = [NSMutableArray arrayWithObjects:@"Home", @"Documents", @"Pictures", @"Downloads", @"File System", nil];
+        for (NSString *entry in [NSArray arrayWithObjects:@"Devices", @"Mounts", @"Network", @"Trash", nil]) {
+            NSString *path = nil;
+            if ([entry isEqual:@"Devices"]) path = @"/media";
+            if ([entry isEqual:@"Mounts"]) path = @"/mnt";
+            if ([entry isEqual:@"Network"]) path = [NSString stringWithFormat:@"%s/gvfs", getenv("XDG_RUNTIME_DIR")];
+            if ([entry isEqual:@"Trash"]) path = [NSString stringWithUTF8String:getenv("LUMEN_TRASH") ?: ""];
+            BOOL dir = NO;
+            if ([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&dir] && dir) [names addObject:entry];
+        }
+        return names;
+    }
     return [NSArray arrayWithObjects:[documentsRoot() lastPathComponent], @"Projects", @"Assets", @"Notes", @"Archive", nil];
 }
 
 static NSString *favoritePath(NSString *name)
 {
+    if (installedSession()) {
+        if ([name isEqual:@"Home"]) return NSHomeDirectory();
+        if ([name isEqual:@"File System"]) return @"/";
+        if ([name isEqual:@"Devices"]) return @"/media";
+        if ([name isEqual:@"Mounts"]) return @"/mnt";
+        if ([name isEqual:@"Network"]) return [NSString stringWithFormat:@"%s/gvfs", getenv("XDG_RUNTIME_DIR")];
+        const char *dir = getenv([[@"LUMEN_" stringByAppendingString:[name uppercaseString]] UTF8String]);
+        if (dir && dir[0] == '/') return [NSString stringWithUTF8String:dir];
+    }
     return [name isEqual:[documentsRoot() lastPathComponent]] ? documentsRoot() : [documentsRoot() stringByAppendingPathComponent:name];
 }
 
 static CGFloat favoriteY(NSUInteger index)
 {
-    return (LMHeaderClass() ? 46 : 0) + (index == 4 ? 237 : 51 + index * 34);
+    return (LMHeaderClass() ? 46 : 0) + (index >= 4 ? 237 + (index - 4) * 34 : 51 + index * 34);
 }
 
 static CGFloat pinnedSectionY(void)
 {
-    return favoriteY(4) + 52;
+    return favoriteY([favorites() count] - 1) + 52;
 }
 
 static CGFloat pinnedItemY(NSUInteger index)

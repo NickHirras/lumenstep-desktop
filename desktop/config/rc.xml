@@ -46,9 +46,6 @@
     <windowRule identifier="LumenChess" title="Chess">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
-    <windowRule identifier="LumenHostTerminal" title="Host Terminal">
-      <action name="SetDecorations" decorations="border"/>
-    </windowRule>
     <windowRule identifier="LumenTerminal" title="Lumen Terminal">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

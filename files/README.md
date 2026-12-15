@@ -21,6 +21,8 @@ Debian's GWorkspace executable runs with the Lumen GNUstep theme and the `FilesD
 - **Bidirectional Drag and Drop**: Works in List, Icon, and Column views under both native Wayland and X11. Drag items out to other apps (such as Controls or Store for `Assets/Fieldwork.deb`), drag internal items onto folder rows/tiles, columns, sidebar favorites, tabs, or breadcrumbs to move them (`Alt`/`Ctrl` to copy), drag folders onto the sidebar Pinned drop zone to pin them, or drop files from external apps to copy them safely into the target folder without overwriting existing files.
 - **Persistence**: In `LUMEN_PERSONAL` mode, pinned favorites, open tabs, active tab, per-tab view/sort mode, and Inspector/tab-bar visibility persist in GNUstep user defaults across relaunches.
 
-## Scope & Isolation
+## Filesystem access
 
-Demo mode starts with an ephemeral `/tmp/Studio` workspace scoped strictly to `Studio` (skipping symlinks and dotfiles). Personal mode (`LUMEN_PERSONAL=1`) scopes browsing to `$HOME/Documents`. Both modes skip GWorkspace's desktop manager and session tracking and run without container networking in demo/test runs.
+In an installed LumenStep login, Files starts in your home directory. **File System** opens `/`. The sidebar uses XDG user folders, `/media`, `/mnt`, the GVfs mount directory and local Trash when available. **File → Move to Trash** uses GIO. Remote shares must already be mounted. Hidden entries and symbolic links remain filtered from ordinary listings. Recursive search from `/` is limited to its immediate children.
+
+Nested personal sessions use their own Documents folder. The offline demo starts in a temporary `/tmp/Studio` workspace.

@@ -68,7 +68,7 @@ class Preferences:
                 if current and app.equal(current):
                     chooser.set_active(index + 1)
             chooser.connect('changed', self.associate, choices, mime)
-        box.pack_start(label('Only types with registered applications are shown. Choices are saved inside this profile.', 'note'), False, False, 0)
+        box.pack_start(label('Only types with registered applications are shown. Choices are saved for your account.', 'note'), False, False, 0)
 
     def associate(self, chooser, choices, mime):
         index = chooser.get_active() - 1

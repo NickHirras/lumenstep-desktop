@@ -22,10 +22,10 @@ For the fictional data shown in the tour, run `./lumen desktop`. This disposable
 
 ## Install the Debian packages
 
-Start with an **amd64 VM running Debian 13 (Trixie) or Debian Sid** with a working Wayland display manager and systemd-logind. Keep your existing desktop available. The personal login uses the machine’s network and audio services. Set a Linux account password before signing in so you can unlock the screen. Public binary releases and the APT repository are still in preparation.
+Install on **amd64 Debian 13 (Trixie) or Debian Sid** with a Wayland display manager and systemd-logind. Keep an alternative desktop available and back up your home first. **LumenStep runs directly as your Linux account.** Files, Terminal and other apps have normal access to your actual data and system services. [Read the 0.3 migration notes](login/README.md#upgrading-from-03) before upgrading. Public binary releases and the APT repository are still in preparation.
 
 1. Build with `./lumen packages trixie` for Debian 13 or `./lumen packages sid` for unstable. Use `./lumen packages both` to produce both sets. The default is Trixie. Use only the directory matching your target system, `build/packages/` for Trixie or `build/packages-sid/` for Sid. Sid is a rolling target and library updates can require a new build.
-2. Copy the selected directory’s `.deb` files into an empty directory in the VM. You can also extract the matching `build/lumenstep-<suite>-<version>-amd64.tar.gz` bundle and run `sha256sum -c SHA256SUMS` inside its directory. Open a Bash terminal there and install the full desktop with APT so it can resolve Debian dependencies.
+2. Copy the selected directory’s `.deb` files into an empty directory on the target machine. You can also extract the matching `build/lumenstep-<suite>-<version>-amd64.tar.gz` bundle and run `sha256sum -c SHA256SUMS` inside its directory. Open a Bash terminal there and install the full desktop with APT so it can resolve Debian dependencies.
 
    ```bash
    sudo apt update
@@ -35,11 +35,13 @@ Start with an **amd64 VM running Debian 13 (Trixie) or Debian Sid** with a worki
 3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.
 4. To return to your previous desktop, save your work, select **LumenStep → Log out** and choose your original session at the login screen.
 
-[![TextEdit in the installed Debian 13 Wayland session captured in QEMU](docs/screenshots/login.png)](docs/screenshots/login.png)
+[![Files browsing the Debian filesystem in a clean LumenStep login](docs/screenshots/files-debian.png)](docs/screenshots/files-debian.png)
+
+Files starts in your home on a fresh installation. Choose **File System** to browse from `/`, or select a file and press **Space** to preview it. [See TextEdit in the installed session](docs/screenshots/login.png).
 
 APT normally recommends services for networking, sound, printing, discovery, storage and power management, plus fonts, wallpapers and media codecs. Review APT’s proposed changes. Add `--no-install-recommends` for a lean install. Some host services still need desktop integration.
 
-The [package guide](login/README.md) covers minimal installs, backing up your profile, removal and APT signing. Run `./lumen session-test trixie` or `./lumen session-test sid` for automated installation and login tests in disposable QEMU guests.
+The [package guide](login/README.md) covers minimal installs, profile migration, removal and APT signing. Run `./lumen session-test trixie` or `./lumen session-test sid` for automated installation and login tests in disposable QEMU guests.
 
 ## System Settings and panel
 
@@ -62,7 +64,7 @@ In **System Settings → Appearance**, choose **Light**, **Dark** or **Auto**. A
 
 [Light mode](docs/screenshots/settings-light.png) · [Automatic schedule](docs/screenshots/settings-auto.png) · [Typography](docs/screenshots/settings-typography.png)
 
-**Typography** sets the shell font and text size. Personal sessions save these choices in the LumenStep profile. Preview sessions discard them on exit. Compositor title bars and applications with their own themes may look different. Run `bash desktop/displays-test` after building the desktop image to test scheduling, color contrast and display rollback on two virtual monitors.
+**Typography** sets the shell font and text size. Personal sessions save these choices in the current account. Preview sessions discard them on exit. Compositor title bars and applications with their own themes may look different. Run `bash desktop/displays-test` after building the desktop image to test scheduling, color contrast and display rollback on two virtual monitors.
 
 **GNUstep controls** and LumenKit views can change while the app is open. Documents and images keep their content colors. Some apps still draw their own fixed colors. Run `bash theme/tests/run.sh` to exercise the live updates.
 
@@ -126,7 +128,7 @@ Run `./lumen apps-test` to launch the nine additional apps with XWayland disable
 
 ### Developer tools
 
-In an installed personal login, **Applications → Host Terminal** opens your Linux account’s shell in your real home directory. **Applications → Terminal** keeps commands inside the LumenStep profile. The nested `./lumen terminal` command opens the latter. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. See the [Terminal guide](terminal/README.md) for shortcuts and session limits.
+Open **Applications → Terminal** for your normal login shell and home directory. Nested sessions keep their own home. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. See the [Terminal guide](terminal/README.md).
 
 [![Lumen Terminal showing Debian and the installed apps on Wayland](docs/screenshots/terminal.png)](terminal/README.md)
 
@@ -265,7 +267,7 @@ This backend is experimental. Complex input methods, fractional scaling and poin
 
 ## Lumen Store
 
-Open **Store** from the last native dock icon, then open **Files → Assets**. Move Files to one side and drag **Fieldwork.deb** into Store. This documentation-only package contains a sample journal. Store shows its metadata, contents and APT dependency preview. Dropping a package never installs it.
+In the nested demo, open **Store** from the last native dock icon, then open **Files → Assets**. Move Files to one side and drag **Fieldwork.deb** into Store. This documentation-only package contains a sample journal. Store shows its metadata, contents and APT dependency preview. Dropping a package never installs it.
 
 [![Store showing the package received from Files and the APT simulation](docs/screenshots/native-package.png)](docs/screenshots/native-package.png)
 
@@ -275,7 +277,7 @@ The disposable demo uses the cached Debian catalog. Personal sessions can fetch 
 | --- | --- |
 | [![Discover Debian software](docs/screenshots/store.png)](docs/screenshots/store.png) | [![GIMP with Debian screenshots](docs/screenshots/store-detail.png)](docs/screenshots/store-detail.png) |
 
-The default launchers are preview-only. `./lumen store-sandbox` enables confirmed package and signed repository changes in a disposable rootless Podman container. Use trusted packages only. Their scripts can run as container root with network and X display access. Changes disappear on exit. See [Store setup and verification](store/README.md).
+In the installed desktop, **Store changes the real Debian system** after confirmation and administrator authentication. Only use packages and repositories you trust. Nested demos and Preview show simulations. `./lumen store-sandbox` runs transactions in a disposable rootless Podman container. See [Store setup and verification](store/README.md).
 
 ## GNUMail with Lumen
 

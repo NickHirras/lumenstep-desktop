@@ -1,6 +1,6 @@
 # Lumen Store
 
-Lumen Store is an Objective-C AppKit application built with LumenKit. It reads the container’s APT indexes, installed packages and available upgrades. The catalog reflects the Debian image used for the session. It has no access to host APT configuration.
+Lumen Store is an Objective-C AppKit application built with LumenKit. It reads the current system’s APT indexes, installed packages and available upgrades. The catalog reflects the Debian image used for the session. It has no access to host APT configuration.
 
 ## Try it
 
@@ -12,6 +12,6 @@ Lumen Store is an Objective-C AppKit application built with LumenKit. It reads t
 
 ## Implementation and tests
 
-The app uses `apt-get -s` to preview package operations. Changes go through a separate C helper. Repository additions write Deb822 sources with an explicit Signed-By key and roll back the new files on update failure. The included Polkit policy is experimental. The project launchers never install it on the host. The transaction sandbox and tests invoke the helper directly inside the container.
+The app uses `apt-get -s` to preview package operations. Changes go through a separate C helper. Repository additions write Deb822 sources with an explicit Signed-By key and roll back the new files on update failure. The included Polkit policy is experimental. The Debian `lumenstep-store` package installs the helper and policy. In the normal login, confirmed transactions use pkexec and affect the actual system. The transaction sandbox and tests invoke the helper directly inside the container.
 
 `./lumen store-test` uses Xvfb, real Debian package indexes, live HTTPS screenshots, a temporary signed repository and two documentation-only packages. It checks rejection of unsigned repositories, adds and removes a source, installs and removes a repository package and confirms a local installation through the GUI. Screenshots and logs go to `build/store/`. `./lumen drag-test` separately exercises the native Wayland drop from GWorkspace without installing the package.

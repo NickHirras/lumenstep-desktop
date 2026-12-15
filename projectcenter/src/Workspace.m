@@ -11,13 +11,13 @@ static NSString *const OpenFilesKey=@"LumenOpenFiles";
 
 BOOL LPCCanOpenGorm(NSString *path) {
     return [[[path pathExtension] lowercaseString] isEqual:@"gorm"] &&
-        [[NSFileManager defaultManager] fileExistsAtPath:@"/work/gorm/start"];
+        [[NSFileManager defaultManager] fileExistsAtPath:(getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/work/gorm/start" : @"/work/gorm/start")];
 }
 
 void LPCOpenExternal(NSString *path) {
     if (LPCCanOpenGorm(path)) {
         [NSTask launchedTaskWithLaunchPath:@"/bin/bash"
-            arguments:[NSArray arrayWithObjects:@"/work/gorm/start",path,nil]];
+            arguments:[NSArray arrayWithObjects:(getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/work/gorm/start" : @"/work/gorm/start"),path,nil]];
     } else [[NSWorkspace sharedWorkspace] openFile:path];
 }
 

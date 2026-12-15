@@ -37,9 +37,18 @@ ${deps:+Depends: $deps}
 ${recommends:+Recommends: $recommends}
 Description: $description
  Part of the LumenStep native Wayland desktop preview for $distribution.
- Choose a personal profile or a temporary preview at login.
+ Choose your Debian account or a temporary preview at login.
 CONTROL
     sed -i '/^$/d' "$dest/DEBIAN/control"
+    # Retain the original launcher for the private preview. Installed sessions
+    # use the same scripts with their resources rooted under the Debian prefix.
+    for launcher in "$root"/work/*/start; do
+        [[ -f $launcher ]] || continue
+        sed -e 's|/work/|/usr/lib/lumenstep/work/|g' -e 's|/opt/|/usr/lib/lumenstep/opt/|g' \
+            -e 's|/theme/Lumen.theme|/usr/lib/lumenstep/work/build/Lumen.theme|g' \
+            -e 's|/usr/local/lib|/usr/lib/lumenstep/local/lib|g' "$launcher" >"$launcher-installed"
+        chmod 755 "$launcher-installed"
+    done
     find "$dest" -type f \( -name '*.d' -o -name stamp.make \) -delete
     dpkg-deb --root-owner-group --build "$dest" /export/
 }
@@ -61,6 +70,8 @@ finish 'Lumen theme for GNUstep'
 
 begin runtime
 mkdir -p "$root"/{opt/lumen,local/lib/GNUstep/Bundles}
+sed 's|^GNUSTEP_LOCAL_LIBRARY=.*|GNUSTEP_LOCAL_LIBRARY=/usr/lib/lumenstep/local/lib/GNUstep|' \
+    /etc/GNUstep/GNUstep.conf >"$root/runtime.conf"
 cp /opt/lumen/gpbs "$root/opt/lumen/"
 cp -r /opt/Lumen{Header,Menus}.bundle "$root/opt/"
 cp -r /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle "$root/local/lib/GNUstep/Bundles/"
@@ -78,9 +89,9 @@ begin session all
 install -Dm644 login/lumenstep.desktop "$dest/usr/share/wayland-sessions/lumenstep.desktop"
 install -Dm755 login/lumenstep-session "$dest/usr/bin/lumenstep-session"
 install -Dm644 login/lumenstep-preview.desktop "$dest/usr/share/wayland-sessions/lumenstep-preview.desktop"
-install -Dm644 login/profile "$root/profile"
+install -Dm644 login/migrate.py "$root/migrate.py"
 install -Dm755 login/lock "$root/lock"
-install -Dm644 login/host_terminal.py "$root/host_terminal.py"
+install -Dm755 login/installed-session "$root/installed-session"
 install -Dm644 login/seat.py "$root/seat.py"
 install -Dm644 login/seat_power.py "$root/seat_power.py"
 install -Dm755 login/start-shell "$root/start-shell"
@@ -110,7 +121,9 @@ for app in calendar contacts files mail store; do
         contacts) cp -r /opt/{ContactsDemo.bundle,contacts-seed} "$root/opt/" ;;
         files) cp -r /opt/FilesDemo.bundle "$root/opt/" ;;
         mail) src=gnumail; cp -r /mail-seed "$root/"; cp -r /opt/MailDemo.bundle "$root/opt/" ;;
-        store) cp -r /opt/LumenStore.app "$root/opt/" ;;
+        store) cp -r /opt/LumenStore.app "$root/opt/"
+            install -Dm755 /work/build/store/lumen-store-helper "$dest/usr/libexec/lumen-store-helper"
+            install -Dm644 store/org.lumenstep.store.policy "$dest/usr/share/polkit-1/actions/org.lumenstep.store.policy" ;;
     esac
     install -Dm755 "$src/start" "$root/work/$src/start"
     finish "LumenStep ${app^} application integration" runtime
@@ -121,12 +134,6 @@ while read -r base _; do
     extra+=("$src")
     begin "$src"
     mkdir -p "$root/opt"
-    if [[ $src = terminal ]]; then
-        sed -e 's|^GNUSTEP_LOCAL_LIBRARY=.*|GNUSTEP_LOCAL_LIBRARY=/usr/lib/lumenstep/local/lib/GNUstep|' \
-            -e 's|^GNUSTEP_USER_DEFAULTS_DIR=.*|GNUSTEP_USER_DEFAULTS_DIR=.local/state/lumenstep/terminal/Defaults|' \
-            -e 's|^GNUSTEP_USER_DIR_LIBRARY=.*|GNUSTEP_USER_DIR_LIBRARY=.local/state/lumenstep/terminal/Library|' \
-            /etc/GNUstep/GNUstep.conf >"$root/terminal.conf"
-    fi
     if [[ $src = reader ]]; then cp reader/LICENSING.md "$doc/copyright"; fi
     cp -r "/opt/Lumen$base.app" "$root/opt/"
     install -Dm755 "$src/start" "$root/work/$src/start"

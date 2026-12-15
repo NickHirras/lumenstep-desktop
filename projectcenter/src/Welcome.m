@@ -124,7 +124,7 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
     else if (NSPointInRect(p,[self action:1])) { [LPCManager() openProject]; if ([[LPCManager() loadedProjects] count]) [LPCWelcome hide]; }
     else if (NSPointInRect(p,[self action:2])) [LPCWelcome openSample];
     else if (NSPointInRect(p,[self action:3]) && LPCCanOpenGorm(@"MainMenu.gorm"))
-        [LPCWelcome openSampleFrom:@"/work/gorm/sample/Fieldnotes"];
+        [LPCWelcome openSampleFrom:(getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/work/gorm/sample/Fieldnotes" : @"/work/gorm/sample/Fieldnotes")];
     else if (p.x>Split && p.y>=RecentTop) {
         NSUInteger index=(p.y-RecentTop)/RecentHeight;
         if (index<[recents count]) [LPCWelcome openProjectAt:[recents objectAtIndex:index]];

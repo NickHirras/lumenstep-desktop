@@ -303,8 +303,6 @@ int main(int argc, const char *argv[]) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     [[NSUserDefaults standardUserDefaults] registerDefaults:
         [NSDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"]];
-    if (getenv("LUMEN_HOST_TERMINAL"))
-        [[NSProcessInfo processInfo] setProcessName:@"LumenHostTerminal"];
     [NSApplication sharedApplication];
     LTAppDelegate *delegate = [[LTAppDelegate alloc] init];
     [NSApp setDelegate:delegate];

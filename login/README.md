@@ -1,23 +1,23 @@
 # Debian login sessions
 
-LumenStep runs as the signed-in seat user on a Wayland compositor with XWayland disabled. **Use a disposable amd64 VM.** Debian 13 is the stable target. Sid support and the desktop itself are experimental. Set a Linux account password before testing lock and unlock. Keep a working alternative desktop available.
+LumenStep runs on amd64 Debian 13 or Sid as your normal Linux account. The compositor currently supports native Wayland applications only. Keep another working desktop available while testing, especially on Sid. Set an account password before testing screen locking.
 
 ## Choose a session
 
-| Login screen | Nested command | Storage |
-| --- | --- | --- |
-| **LumenStep** | `./lumen personal` | Your persistent profile in `~/LumenStep/` |
-| **LumenStep (Preview)** | `./lumen desktop` | Temporary home with example documents, contacts, events and mail |
+| How to start | Files and permissions |
+| --- | --- |
+| **LumenStep** at login | Your actual home, mounted filesystems, devices and Debian services, with your usual permissions |
+| **LumenStep (Preview)** at login | Temporary, offline Bubblewrap session with sample data |
+| `./lumen personal` | Nested development session using a separate, persistent `~/LumenStep/` directory |
+| `./lumen desktop` | Disposable, offline nested demo |
 
-The personal session creates a directory accessible only to your user. The installed and nested versions share it. Only one personal session can use the profile at a time. A symbolic link, an existing unrelated directory or permissions other than 0700 will stop startup. If you already have a folder called `~/LumenStep`, back it up and rename it before first use.
+The normal login runs trusted applications directly on Debian. Open **Applications → Terminal** for your account shell. Files starts in your home, with **File System** for browsing from `/`. Use **Space** for Quick Look. The desktop uses your existing user bus and system bus. Changes to documents, file associations, audio and networking can affect other desktops. Store transactions require administrator authorization via polkit. Review every change, including any packages APT proposes to remove.
 
-Inside the session, `/home/lumen` maps to `~/LumenStep` on Linux. Files opens its Documents folder. Use **Ctrl+S** in TextEdit to save the welcome document. If you remove it, the session opens Files instead when available. The welcome document is created only on first use. Calendar and Contacts start without the demo records. Mail has local folders with sending disabled. Personal sessions can reach the network. They do not sign you in to external accounts.
+### Upgrading from 0.3
 
-Save changes before logging out. Confirming logout ends open applications, and unsaved edits can be lost. For a backup, close the session and copy the entire `~/LumenStep/` directory, including hidden files, GNUstep settings, Mailboxes and Documents. Preserve permissions. To restore, close the session and restore the complete directory under your account. Package removal leaves the profile in place.
+Back up your home directory before upgrading and close the nested session. On first login, [the importer](migrate.py) recognizes a user-owned, private 0.3 profile with a valid marker. It copies missing documents, media, downloads, mailboxes, LumenStep preferences and GNUstep data to your account. Existing destinations win. The importer skips symbolic links and leaves the original profile intact. Look in `~/LumenStep/` for conflicting files, custom folders, or anything you want to recover manually. Check your imported data before deleting anything.
 
-## Terminal access
-
-In a personal login, choose **Applications → Host Terminal** for a full shell as your Linux user. It can access your real files and services. The existing **Terminal** stays in the private profile. Both use `lumenstep-terminal` and require no separate shell helper installation. Host Terminal is unavailable in previews and nested sessions. See the [Terminal guide](../terminal/README.md) for access and input considerations.
+The marker `~/.lumenstep-imported-v1` prevents future logins from restoring deleted items. The nested profile and installed desktop then evolve independently. Save your work before logout. Back up your normal home including hidden application data.
 
 ## Power
 
@@ -29,9 +29,9 @@ In an installed personal session, open **System Settings → Network → Wi-Fi n
 
 The installed personal session shares the Linux network namespace, including local services and VPN routes. NetworkManager is optional. Its tray applet, Wi-Fi controls and profile editor require NetworkManager to manage the relevant interfaces. Network changes affect the whole machine and follow its existing authorization policy. The connectivity label reports NetworkManager’s assessment. A local route alone does not prove internet access.
 
-APT normally installs the recommended NetworkManager packages, PipeWire’s PulseAudio service and WirePlumber. Review proposed changes before installing, especially if the machine already uses another network or audio stack. If you deliberately omit recommendations, the panel reports unavailable controls. The shell uses a filtered system D-Bus connection for NetworkManager and the per-user PulseAudio socket for sound. Trusted applications in the profile can access the audio server, including recording devices. The Store remains in transaction preview mode.
+APT normally installs the recommended NetworkManager packages, PipeWire’s PulseAudio service and WirePlumber. Review proposed changes before installing, especially if the machine already uses another network or audio stack.
 
-Both installed sessions run swaylock on the actual login seat with PAM. The personal session remembers the idle interval in `~/LumenStep/.config/lumenstep-idle`. The preview uses ten minutes. swayidle also requests a lock before sleep and on a logind lock signal. Confirm that locking works with your hardware, account and PAM policy before relying on it. Physical suspend and multiple displays are untested.
+Both installed sessions run swaylock on the actual login seat with PAM. The personal session remembers the idle interval in `~/.config/lumenstep-idle`. The preview uses ten minutes. swayidle also requests a lock before sleep and on a logind lock signal. Confirm that locking works with your hardware, account and PAM policy before relying on it. Physical suspend and multiple displays are untested.
 
 Nested windows cannot secure the host. Use your host’s screen lock. `./lumen personal` uses slirp4netns for outbound networking with host loopback disabled. It does not expose the host NetworkManager or audio socket. `./lumen desktop` and the installed preview keep applications offline.
 
@@ -50,7 +50,7 @@ With APT’s default settings the [recommendations](recommends) also cover the f
 | Laptop power | UPower and power profiles, with alternatives for existing TLP or laptop-mode-tools setups |
 | Appearance and media | Debian desktop artwork, Noto fonts, color emoji, GStreamer base and good plug-ins, PulseAudio output and libav |
 
-Use `apt -s install` with the file list below to inspect the plan. Add `--no-install-recommends` to skip optional packages. Installing daemons can enable machine-wide services. The private session currently forwards NetworkManager and audio. Automatic mounting, local printer access, Bluetooth controls, power profiles and graphical privilege prompts still need session integration. Installing artwork does not change the LumenStep wallpaper. The packages leave your choice of display manager alone.
+Use `apt -s install` with the file list below to inspect the plan. Add `--no-install-recommends` to skip optional packages. Installing daemons can enable machine-wide services. With the recommended packages, udiskie handles removable storage and GVfs provides access to mounted shares. The packages leave your choice of display manager alone.
 
 ## Build and test
 
@@ -74,13 +74,15 @@ Run these from the checkout on an amd64 Linux machine with rootless Podman and P
 
 The first command writes local packages under `build/packages/` without installing anything. The second rebuilds them and requires QEMU for x86-64, e2fsprogs, GnuPG, dpkg-dev and gzip. KVM is recommended. The Debian image build needs internet access. The guests use a restricted QEMU network for DHCP and a virtual audio sink. They cannot reach the public internet and use cached Debian packages. Allow several GB for images and the sparse disk in `build/login/`.
 
-The minimal guest also creates two simulated Wi-Fi radios with the kernel’s `mac80211_hwsim` module. One runs a private WPA2 access point. The other joins through the session’s filtered NetworkManager bus as the test account, checks its DHCP address and verifies that the saved profile belongs to that user. The test uses only guest devices and a disposable password.
+For a clean account without an old profile, run `LUMEN_TEST_FRESH=1 ./lumen session-test trixie`. This checks navigation from home to the filesystem root and Documents, then signs in to Preview and checks filesystem and network isolation.
+
+The minimal guest also creates two simulated Wi-Fi radios with the kernel’s `mac80211_hwsim` module. One runs a private WPA2 access point. The other joins using the active test account on the system bus, checks its DHCP address and verifies that the saved profile belongs to that user. The test uses only guest devices and a disposable password.
 
 The full desktop test checks APT’s default installation plan, installs with recommendations disabled, and saves an RTF edit, adds a contact and changes the wallpaper. It signs in again to verify those changes. The test makes a temporary signing key and an additional package, `lumenstep-archive`, for a read-only local repository. Two fresh snapshots install it, reject a modified index, refresh the signed repository and ask APT for one profile with recommendations disabled. The test invokes the session entry through greetd on tty7, checks for XWayland, captures the desktop, launches each available dock app in the full profile, selects **LumenStep → Log out**, checks the original GTK settings and purges the LumenStep packages. Logs and screenshots are under `build/login/` or `build/login-sid/`. The full-session capture in `build/login/login-desktop.png` supplies the README image at `docs/screenshots/login.png`. The temporary key is discarded. Never publish the test repository.
 
-## Install local builds in a VM
+## Install local builds on Debian
 
-Copy the contents of the matching package directory into an empty directory on a VM with a Wayland-capable display manager, systemd-logind, working graphics and unprivileged user namespaces. From that directory, run `sudo apt update` and choose one command in Bash.
+Copy the contents of the matching package directory into an empty directory on the target machine with a Wayland-capable display manager, systemd-logind and working graphics. From that directory, run `sudo apt update` and choose one command in Bash.
 
 ```bash
 # Minimal session
@@ -97,27 +99,27 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 
 | Package | Contents |
 | --- | --- |
-| `lumenstep-session` | Login entries, seat launcher and private application environment |
+| `lumenstep-session` | Login entries, seat launcher and optional isolated preview |
 | `lumenstep-compositor` | Private labwc and patched wlroots |
 | `lumenstep-shell` | Panel, application menus, dock, wallpaper, decorations and sample data |
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menu bridge and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Integrations with Debian's GWorkspace, SimpleAgenda, AddressManager and GNUMail |
-| `lumenstep-textedit`, `-controls`, `-store` | TextEdit, controls gallery and Store preview |
+| `lumenstep-textedit`, `-controls`, `-store` | TextEdit, controls gallery and Store |
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, Debian FeatherPad and Mousepad, and Qt/GTK integration |
-| `lumenstep-terminal` | Profile Terminal and personal-login Host Terminal, included in both metapackages |
+| `lumenstep-terminal` | Terminal using the session’s home and shell, included in both metapackages |
 | `lumenstep-developer` | Developer metapackage for the session, Terminal, ProjectCenter, Gorm, build tools and headers |
 | `lumenstep-projectcenter` | LumenStep interface for Debian ProjectCenter 0.7.0, sample and template |
 | `lumenstep-gorm` | Gorm 1.5.0 visual interface builder and Fieldnotes sample |
 | `lumenstep-kit-dev` | Optional LumenKit header |
 | `lumenstep-archive` | Optional APT source and dedicated public key |
 
-The minimal session lists installed launchers only. It can start with no dock applications. Application packages extend the session and do not add global launchers for other desktops. The Store has no privileged installer in this preview. The patched libraries live under `/usr/lib/lumenstep`. The compositor uses a private runtime directory and the application environment uses Bubblewrap and a private D-Bus session. Treat the entire suite as trusted code.
+The minimal session can start with no dock applications. Add application packages to extend it. The patched libraries live under `/usr/lib/lumenstep`. Only Preview requires unprivileged user namespaces.
 
 ## Application appearance
 
-The session uses its own D-Bus bus and dconf database in the private profile. LumenStep writes the GTK theme and light/dark preference there. Starting with 0.3.5 the personal session uses dconf for live updates. Older GTK preferences stored with the keyfile backend remain on disk and may need to be selected again. The full desktop includes the Qt 6 KDE platform plugin and Breeze palettes. The active palette lives in the session runtime directory so a personal KDE configuration can still take precedence.
+The installed desktop publishes its light/dark preference and GTK theme to the account’s shared dconf database. Other desktops using the same keys can see these changes. The Qt 6 KDE platform plugin reads a runtime Breeze palette unless you have your own KDE settings.
 
-The GTK portal backend provides the color preference over the standard Settings interface. Browser tests use independent temporary profiles. The packages do not install a browser or expose host browser profiles.
+The GTK portal backend provides the color preference over the standard Settings interface. Browser tests use independent temporary profiles. The packages do not install a browser.
 
 ## Signing keys
 

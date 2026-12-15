@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 bash login/profile-test
-python3 -B login/test_host_terminal.py
+python3 -B login/test_migrate.py
 command -v qemu-system-x86_64 >/dev/null
 bash login/make-disk
 source login/suite
@@ -22,7 +22,9 @@ truncate -s 32M "$out/input.raw"
 cd "$out"
 accel=(-accel tcg)
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); fi
-for profile in session desktop; do
+profiles=(desktop session)
+if [[ ${LUMEN_TEST_FRESH:-} == 1 ]]; then profiles=(fresh); fi
+for profile in "${profiles[@]}"; do
     log="boot-$profile.log"
     timeout 420 qemu-system-x86_64 "${accel[@]}" -m 3072 -smp 4 -nodefaults -no-reboot \
         -kernel kernel -initrd initrd -append "lumen.profile=$profile root=/dev/vda rw console=ttyS0 systemd.mask=serial-getty@ttyS0.service quiet panic=1" \
