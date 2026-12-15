@@ -37,9 +37,24 @@ sleep 1
 grim /out/native-terminal.png
 wlrctl toplevel maximize app_id:LumenTerminal
 sleep .6
+grim /out/native-terminal-max.png
+# The 980x660 floating window is centered in the headless seat's work area.
+# Compare edge pixels with the same surface just inside the 12px arc.
+python3 - <<'PYTEST'
+from PIL import Image
+
+floating = Image.open('/out/native-terminal.png')
+maximized = Image.open('/out/native-terminal-max.png')
+for x, step in ((310, 16), (1289, -16)):
+    for y in (161, 820):
+        assert floating.getpixel((x, y)) != floating.getpixel((x+step, y)), (x, y)
+    assert floating.getpixel((x, 173)) == floating.getpixel((x+step, 173)), x
+for x, step in ((0, 16), (1599, -16)):
+    assert maximized.getpixel((x, 36)) == maximized.getpixel((x+step, 36)), x
+PYTEST
 wtype -d 30 'stty size > /tmp/terminal-large' -k Return
 sleep .4
 test -s /tmp/terminal-large
 if cmp -s /tmp/terminal-size /tmp/terminal-large; then exit 1; fi
 if grep -Ei 'exception|unrecognized selector' /out/Terminal.log; then exit 1; fi
-echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY and resize' >/out/passed
+echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY, rounded floating corners and square maximized corners' >/out/passed

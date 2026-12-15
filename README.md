@@ -206,7 +206,7 @@ The native session uses a labwc build with X11 support disabled. It hides the XW
 
 ### Unified window headers
 
-Floating windows have rounded corners that square off when maximized. Files, Calendar, Contacts and Mail put the window buttons and app tools in one row. In Files, switch views or search the current folder. In the mixed session, click the app name beside the window buttons in Calendar, Contacts or Mail to show or hide a local copy of its menu bar. TextEdit, the gallery and secondary windows keep a separate title bar.
+Floating windows have rounded corners that square off when maximized. The native compositor rounds the top of a unified header even when its title changes, as in Terminal. Files, Calendar, Contacts and Mail also put the window buttons and app tools in one row. In Files, switch views or search the current folder. In the mixed session, click the app name beside the window buttons in Calendar, Contacts or Mail to show or hide a local copy of its menu bar. TextEdit, the gallery and secondary windows keep a separate title bar.
 
 [Calendar](docs/screenshots/desktop-calendar.png) · [Contacts](docs/screenshots/desktop-contacts.png) · [Mail](docs/screenshots/desktop-mail.png)
 

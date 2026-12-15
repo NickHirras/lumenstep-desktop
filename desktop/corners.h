@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Included only in the session’s pinned wlroots scene implementation.
 #include <wlr/types/wlr_xdg_shell.h>
+// Only the native compositor exports this hook. The mixed desktop runs
+// Debian labwc and identifies unified X11 windows via WM_WINDOW_ROLE.
+extern bool lumen_unified_header(struct wlr_surface *) __attribute__((weak));
+
 // Labwc supplies the rounded title bar for ordinary decorated clients.
 // Unified AppKit windows draw into the top corners themselves.
 static int lumen_corners(struct wlr_scene_node *node, int width, int height) {
@@ -14,7 +18,10 @@ static int lumen_corners(struct wlr_scene_node *node, int width, int height) {
 	if (!x) {
 		struct wlr_xdg_toplevel *top = surface ?
 			wlr_xdg_toplevel_try_from_wlr_surface(surface->surface) : NULL;
-		return top && !top->current.maximized && !top->current.fullscreen ? 1 : 0;
+		if (!top || top->current.maximized || top->current.fullscreen) {
+			return 0;
+		}
+		return lumen_unified_header && lumen_unified_header(surface->surface) ? 2 : 1;
 	}
 	if (x->override_redirect || x->fullscreen ||
 			(x->maximized_vert && x->maximized_horz)) {

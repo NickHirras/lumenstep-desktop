@@ -1,0 +1,30 @@
+--- a/meson.build
++++ b/meson.build
+@@ -169,6 +169,7 @@
+   labwc_sources,
+   include_directories: [labwc_inc],
+   dependencies: labwc_deps,
++  link_args: ['-Wl,--export-dynamic-symbol=lumen_unified_header'],
+   install: true,
+ )
+ 
+--- a/src/view.c
++++ b/src/view.c
+@@ -1640,6 +1640,17 @@
+ 	}
+ }
+ 
++/* The LumenStep scene renderer needs the decoration chosen by the
++ * compositor, including window rules applied after the initial map. */
++bool lumen_unified_header(struct wlr_surface *surface);
++
++bool
++lumen_unified_header(struct wlr_surface *surface)
++{
++	struct view *view = view_from_wlr_surface(surface);
++	return view && view_get_ssd_mode(view) == LAB_SSD_MODE_BORDER;
++}
++
+ void
+ view_set_ssd_mode(struct view *view, enum ssd_mode mode)
+ {
