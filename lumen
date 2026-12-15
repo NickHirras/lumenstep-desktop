@@ -9,6 +9,7 @@ opts=(--rm --network=none -v "$PWD:/work" -e HOME=/tmp)
 image=localhost/lumen-dev
 mode=${1:-run}
 case $mode in
+  projectcenter) export LUMEN_OPEN=ProjectCenter; exec bash desktop/run native ;;
   preview|reader|music|camera|fonts|activity|calculator|dictionary|chess)
     export LUMEN_OPEN="${mode^}"
     if [[ $mode == activity ]]; then LUMEN_OPEN="Activity Monitor"; fi
@@ -148,6 +149,6 @@ case $mode in
     fi ;;
   test|build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|session-package|session-test|drag-test|apps-test|preview|reader|music|camera|fonts|activity|calculator|dictionary|chess|store|store-sandbox|store-test]"; exit 1 ;;
+  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|session-package|session-test|drag-test|apps-test|projectcenter|preview|reader|music|camera|fonts|activity|calculator|dictionary|chess|store|store-sandbox|store-test]"; exit 1 ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"

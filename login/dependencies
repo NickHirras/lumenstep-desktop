@@ -18,3 +18,4 @@ camera=libgphoto2-6t64, libgphoto2-port12t64, libexif12, libv4l-0t64, python3-pi
 fonts=fontconfig
 dictionary=dict-wn, dict-gcide, zlib1g
 chess=stockfish
+projectcenter=projectcenter.app (= 0.7.0-2+b2), make, gobjc, gnustep-make, libgnustep-gui-dev

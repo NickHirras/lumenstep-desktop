@@ -20,7 +20,7 @@ finish() {
     shift
     deps=$(sed -n "s/^$name=//p" login/dependencies)
     for dep in "$@"; do deps="${deps:+$deps, }lumenstep-$dep (= $version)"; done
-    if [[ $name = desktop ]]; then section=metapackages; fi
+    if [[ $name = desktop || $name = developer ]]; then section=metapackages; fi
     if [[ $name = session ]]; then
         recommends="Recommends: network-manager, wpasupplicant, polkitd, network-manager-applet, nm-connection-editor, pipewire-pulse | pulseaudio, wireplumber"
     fi
@@ -127,3 +127,13 @@ while read -r base _; do
 done <desktop/applications
 begin desktop all
 finish 'LumenStep complete desktop and applications' session calendar contacts files mail store textedit controls "${extra[@]}"
+
+begin projectcenter
+mkdir -p "$root/opt"
+cp -r /opt/ProjectCenterLumen.bundle "$root/opt/"
+install -Dm755 projectcenter/start "$root/work/projectcenter/start"
+cp /usr/share/doc/projectcenter.app/copyright "$doc/projectcenter.copyright"
+finish 'ProjectCenter IDE and LumenKit application template' kit-dev
+
+begin developer all
+finish 'LumenStep developer tools' session projectcenter

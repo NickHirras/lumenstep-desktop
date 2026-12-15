@@ -1,0 +1,182 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Drive ProjectCenter through a real editing session with a pointer and a keyboard.
+set -euo pipefail
+projects=$HOME/Documents/Projects
+sample=$projects/Tidewatch
+done_steps=()
+
+fail() { echo "FAIL: $*"; grim /out/failure.png || true; exit 1; }
+pass() { echo "ok: $*"; done_steps+=("$*"); }
+wait_for() { # seconds, description, command…
+    local tries=$(( $1 * 5 )) what=$2; shift 2
+    for ((; tries; tries--)); do "$@" >/dev/null 2>&1 && return; sleep .2; done
+    fail "timed out waiting for $what"
+}
+gone() { ! pgrep -x "$1" >/dev/null; }
+window() { wlrctl toplevel list | grep -qF "$1"; }
+key() { # ctrl r, ctrl+shift F, Return
+    case $1 in
+        ctrl) wtype -M ctrl -k "$2" -m ctrl ;;
+        ctrl+shift) wtype -M ctrl -M shift -k "$2" -m shift -m ctrl ;;
+        *) wtype -k "$1" ;;
+    esac
+    sleep .25
+}
+click() { for step in "$1 $2" down up; do echo "$step" >&3; sleep .08; done; sleep .35; }
+shot() { sleep "${2:-.4}"; grim -g "${3:-160,108 1280x820}" "/out/$1.png"; } # name, delay, area
+start() { bash /src/projectcenter/start "$@" >>/out/projectcenter.log 2>&1 & }
+
+mkfifo /tmp/pointer
+python3 /desktop/pointer.py </tmp/pointer &
+exec 3>/tmp/pointer
+: >/out/projectcenter.log
+
+# The sample also builds without ProjectCenter.
+cp -r /src/projectcenter/sample/Tidewatch /tmp/plain
+make -C /tmp/plain >/out/make.log 2>&1 || fail "plain make failed"
+[[ -x /tmp/plain/Tidewatch.app/Tidewatch ]] || fail "plain make made no application"
+grep -q warning: /out/make.log && fail "the sample compiles with warnings"
+pass "sample builds with make alone, without warnings"
+
+start
+wait_for 20 "the welcome window" window "Welcome — ProjectCenter"
+sleep 1
+shot welcome .4 "380,268 840x500"
+pid=$(pgrep -x ProjectCenter)
+for part in gnustep-wayland Lumen.theme/Lumen ProjectCenterLumen.bundle/ProjectCenterLumen; do
+    grep -q "$part" "/proc/$pid/maps" || fail "$part is not loaded"
+done
+[[ $(dpkg-query -S "$(readlink -f "/proc/$pid/exe")") == projectcenter.app:* ]] || fail "not the Debian binary"
+pass "Debian ProjectCenter runs on the native Wayland backend with the Lumen theme"
+
+click 580 665
+wait_for 10 "the sample window" window "Tidewatch — ProjectCenter"
+[[ -f $sample/ChartView.m ]] || fail "the sample was not copied"
+sleep 1
+pass "Welcome copies and opens the sample"
+
+# Change the window title on line 5, then save.
+click 1000 327
+key End; key Left; key Left
+wtype " Live"
+key ctrl s
+wait_for 5 "the saved edit" grep -qF 'WindowTitle = @"Tidewatch Live";' "$sample/AppController.m"
+pass "typing and saving changes the file on disk"
+
+wait_for 5 "the exported menu" grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+pass "the compositor receives the application menu"
+
+# Replace All matches case, and one undo restores the file.
+cp "$sample/AppController.m" /tmp/before.m
+key ctrl f
+wtype label
+click 860 250
+wtype caption
+click 1057 250
+key ctrl s
+wait_for 5 "the replacement" grep -q captionWithFrame "$sample/AppController.m"
+grep -q 'setLabel:' "$sample/AppController.m" || fail "Replace All changed setLabel:"
+key Escape
+key ctrl z
+key ctrl s
+wait_for 5 "the undone replacement" cmp /tmp/before.m "$sample/AppController.m"
+pass "Replace All matches case and undoes in one step"
+key ctrl Home
+click 1000 327
+
+# A broken line must fail the build and lead back to itself.
+key End; key Return
+wtype "int broken = ;"
+key ctrl b
+wait_for 5 "autosave before the build" grep -qx "int broken = ;" "$sample/AppController.m"
+sleep 4
+[[ ! -e $sample/Tidewatch.app/Tidewatch ]] || fail "a broken project produced an application"
+shot issues
+click 900 440
+click 900 745
+key ctrl slash
+key ctrl s
+wait_for 5 "the commented line" grep -qx "// int broken = ;" "$sample/AppController.m"
+pass "a compiler error is listed, and choosing it returns to the line"
+
+key ctrl r
+wait_for 40 "the running sample" pgrep -x Tidewatch
+wait_for 10 "the edited sample window" window "Tidewatch Live"
+child=$(pgrep -x Tidewatch)
+grep -q gnustep-wayland "/proc/$child/maps" || fail "the sample does not use the Wayland backend"
+shot running 1.5
+pass "Run builds the fixed project and opens the edited application"
+# The sample window has the focus, so use the toolbar.
+click 533 138
+click 533 138
+wait_for 10 "the sample to stop" gone Tidewatch
+pass "Stop ends the application"
+
+# Open the chart source from the navigator.
+key ctrl j
+click 290 562
+shot editor 1
+
+key ctrl+shift N
+wait_for 5 "the new project window" window "New Project — ProjectCenter"
+key ctrl a
+wtype Harborlog
+shot new-project
+key Return
+wait_for 10 "the new project" window "Harborlog — ProjectCenter"
+sleep 1
+key ctrl n
+wait_for 5 "the new file window" window "New File — ProjectCenter"
+wtype Logbook
+shot new-file
+key Return
+wait_for 5 "the new class" test -f "$projects/Harborlog/Logbook.m"
+sleep 1
+key ctrl r
+wait_for 40 "the new application" pgrep -x Harborlog
+[[ -f $projects/Harborlog/Logbook.h ]] || fail "the header was not created"
+grep -q Logbook.m "$projects/Harborlog/GNUmakefile" || fail "the class is not in the makefile"
+compgen -G "$projects/Harborlog/obj/*/Logbook.m.o" >/dev/null || fail "the new class was not compiled"
+pass "a new project with a new class builds and runs"
+pkill -x Harborlog
+wait_for 10 "the new application to stop" gone Harborlog
+sleep .5
+key ctrl+shift W
+sleep 1
+
+# Escape in the save panel must not lose work.
+click 480 184
+click 1000 327
+key End
+wtype " // kept"
+key ctrl q
+sleep 1
+key Escape
+sleep .5
+pgrep -x ProjectCenter >/dev/null || fail "Escape in the save panel ended the application"
+key ctrl s
+wait_for 5 "the kept edit" grep -qF '"Tidewatch Live"; // kept' "$sample/AppController.m"
+key ctrl q
+wait_for 10 "ProjectCenter to quit" gone ProjectCenter
+[[ ! -e $HOME/PCExample ]] || fail "upstream's scratch project was created"
+pass "quitting asks about unsaved files, and Escape keeps them"
+
+start "$sample"
+wait_for 20 "the reopened project" window "Tidewatch — ProjectCenter"
+sleep 1.5
+click 1409 138
+shot inspector 1
+key ctrl q
+wait_for 10 "ProjectCenter to quit" gone ProjectCenter
+printf 'dark 4263eb 0\n' >"$XDG_RUNTIME_DIR/lumen-appearance"
+start "$sample"
+wait_for 20 "the dark window" window "Tidewatch — ProjectCenter"
+shot dark 2
+key ctrl q
+wait_for 10 "ProjectCenter to quit" gone ProjectCenter
+pass "a project opens from the command line, in light and dark"
+
+if grep -aE "Uncaught|exception|has no " /out/projectcenter.log; then fail "ProjectCenter logged an error"; fi
+printf 'ProjectCenter session test passed:\n' >/out/passed
+printf '  - %s\n' "${done_steps[@]}" >>/out/passed

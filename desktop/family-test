@@ -14,5 +14,6 @@ while read -r title; do
     wlrctl toplevel minimize "app_id:$id"
     echo "Verified $title"
 done </desktop/applications
+source /desktop/projectcenter-test
 echo 'Verified all Applications launchers, native Wayland backend, theme and menus' >/out/passed
 exit 0

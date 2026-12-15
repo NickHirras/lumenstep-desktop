@@ -8,4 +8,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends wpasupplicant h
 COPY login/dependencies /tmp/dependencies
 RUN rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates && \
-    apt-get install -y --download-only --no-install-recommends $(sed -n 's/^[a-z]*=//p' /tmp/dependencies | tr -d ',')
+    apt-get install -y --download-only --no-install-recommends $(sed -n 's/^[a-z]*=//p' /tmp/dependencies | sed 's/ (= /=/g; s/[),]//g')

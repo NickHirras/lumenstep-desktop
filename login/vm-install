@@ -23,9 +23,18 @@ if refresh /tmp/altered.sources >/tmp/rejected 2>&1; then exit 1; fi
 grep -Ei 'signature|BADSIG|not signed' /tmp/rejected >/dev/ttyS0
 refresh "$sourcefile"
 apt-get -y --no-install-recommends install "lumenstep-$profile"
+if [[ $profile = desktop ]]; then
+    apt-get -y --no-install-recommends install lumenstep-developer
+    test -r /usr/include/LumenStep/LumenKit.h
+    command -v ProjectCenter
+    cp -r /usr/lib/lumenstep/opt/ProjectCenterLumen.bundle/Resources/Samples/Tidewatch /tmp/Tidewatch
+    make -C /tmp/Tidewatch >/tmp/sample-build.log
+    test -x /tmp/Tidewatch/Tidewatch.app/Tidewatch
+    echo LUMEN_DEVELOPER_PASS >/dev/ttyS0
+fi
 dpkg-query -W -f='${Package}\n' 'lumenstep-*' >/tmp/installed
 if [[ $profile = desktop ]]; then
-    for app in calendar contacts files mail store controls textedit preview reader music camera fonts activity calculator dictionary chess; do
+    for app in calendar contacts files mail store controls textedit preview reader music camera fonts activity calculator dictionary chess developer projectcenter kit-dev; do
         grep -qx "lumenstep-$app" /tmp/installed
     done
     for binary in /usr/lib/lumenstep/opt/Lumen*.app/Lumen*; do

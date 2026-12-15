@@ -4,6 +4,8 @@ The [project license](LICENSE) grants **GPL-2.0-or-later** for the original desk
 
 The [Reader](reader/LICENSING.md) uses GPL-3.0-or-later and includes Grr’s entity table. The [Dictionary scanner](dictionary/NSScanner+Base64Encoding.m) retains GPL-2.0-only terms. See the upstream notices for [Dictionary](dictionary/UPSTREAM-COPYRIGHT), [Calculator](calculator/UPSTREAM-COPYRIGHT), [Music](music/UPSTREAM-COPYRIGHT) and [Camera](camera/UPSTREAM-COPYRIGHT).
 
+The [ProjectCenter interface](projectcenter/README.md#license) is GPL-2.0-or-later. It runs inside Debian’s GPL-3.0-or-later ProjectCenter. The combined application uses GPLv3.
+
 ## What we build
 
 The repository contains a shell, theme, AppKit bundles, build scripts, patches and sample data. The scripts fetch separate upstream projects. We use packaged GNUstep libraries and applications, compile a modified TextEdit, and build a patched GNUstep Wayland backend and pasteboard server for the native session.

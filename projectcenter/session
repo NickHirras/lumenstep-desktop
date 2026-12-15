@@ -1,0 +1,15 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# A small session for development and tests: compositor, pasteboard and ProjectCenter.
+set -eu
+unset DISPLAY
+export LUMEN_DESKTOP=1 GDK_BACKEND=wayland PATH="/opt/lumen:$PATH"
+/opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+output=$(wlr-randr | awk 'NR==1 {print $1}')
+wlr-randr --output "$output" --custom-mode 1600x1000 || true
+if [[ -n ${LUMEN_PROJECTCENTER_TEST:-} ]]; then
+    bash /desktop/test >/out/test.log 2>&1 || true
+else
+    bash /src/projectcenter/start
+fi
+kill "$PPID" 2>/dev/null || true

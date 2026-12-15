@@ -67,6 +67,9 @@
     <windowRule identifier="SimpleAgenda" title="Calendar — SimpleAgenda">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="ProjectCenter" title="* — ProjectCenter">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
   </windowRules>
   <mouse><default/></mouse>
   <desktops number="1"/>

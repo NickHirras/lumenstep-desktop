@@ -114,7 +114,21 @@ Open **Applications** on the panel to launch any installed app. In a source chec
 
 The demo runs offline with sample feeds, music and photos. Use a personal session for network feeds. Camera hardware access depends on device permissions and is unavailable in the isolated demo. Activity Monitor shows processes visible inside the session.
 
-Run `./lumen apps-test` to launch the nine additional apps with XWayland disabled, check their theme, backend and global menus, and save captures under `build/desktop/`.
+Run `./lumen apps-test` to launch the nine additional apps with XWayland disabled, check their theme, backend and global menus, and build and run Tidewatch in ProjectCenter. Captures go under `build/desktop/`.
+
+### Developer tools
+
+Open **Applications → ProjectCenter** or run `./lumen projectcenter` for a disposable session. Choose **Explore the Sample**, then **Run** to compile and launch Tidewatch, a small LumenKit chart app. Use `./lumen personal` to keep projects in `~/LumenStep/Documents/Projects` between sessions. Avoid spaces in project paths.
+
+[![ProjectCenter running Tidewatch on the LumenStep desktop](docs/screenshots/projectcenter.png)](projectcenter/README.md)
+
+For a Debian desktop already installed from the same build, add the optional developer tools from the directory containing the packages.
+
+```bash
+sudo apt install ./lumenstep-{developer,projectcenter,kit-dev}_*.deb
+```
+
+Sign back in to refresh Applications. The [ProjectCenter guide](projectcenter/README.md) covers shortcuts, building a new app, compiler errors and limitations.
 
 ### Native Wayland applications
 

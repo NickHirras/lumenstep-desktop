@@ -1,0 +1,60 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Build and run ProjectCenter in disposable containers. Nothing is installed on the host.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode=${1:-live}
+out=build/projectcenter
+base=localhost/lumen-desktop
+image=localhost/lumen-projectcenter
+case $mode in
+    build|live|test|screenshots|shell) ;;
+    *) echo "Usage: projectcenter/run [build|live|test|screenshots|shell]" >&2; exit 2 ;;
+esac
+mkdir -p "$out"
+[[ -x build/Lumen.theme/Lumen ]] || ./lumen build
+podman image exists "$base" || { echo "Build $base first with: bash desktop/run native-test" >&2; exit 1; }
+podman build -q -t "$image" -f projectcenter/Containerfile .
+if [[ $mode == build ]]; then exit 0; fi
+
+# The session scripts and theme are copied so that edits elsewhere in the
+# checkout cannot change a running test.
+stage=$(mktemp -d "$PWD/$out/stage.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+cp -r desktop "$stage/desktop"
+cp -r build/Lumen.theme "$stage/Lumen.theme"
+python3 projectcenter/window_rules.py "$stage/desktop/config/rc.xml"
+install -m755 projectcenter/session "$stage/desktop/session"
+install -m755 projectcenter/test.sh "$stage/desktop/test"
+
+opts=(--rm --init --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 --network=none --tz=local
+    --security-opt mask=/usr/bin/Xwayland -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime
+    -e WLR_RENDERER=pixman -e LUMEN_NATIVE=1 -e LUMEN_SESSION=1 -e LD_LIBRARY_PATH=/opt/lumen
+    -v "$stage/desktop:/desktop:ro" -v "$stage/Lumen.theme:/work/build/Lumen.theme:ro")
+if [[ $mode == live ]]; then
+    socket=${WAYLAND_DISPLAY:?Start from a Wayland session}
+    [[ $socket == /* ]] || socket="$XDG_RUNTIME_DIR/$socket"
+    [[ -S $socket ]] || { echo "Missing Wayland socket: $socket" >&2; exit 1; }
+    opts+=(--tmpfs /out:mode=1777 -v "$socket:/tmp/parent-wayland:ro"
+        -e WAYLAND_DISPLAY=/tmp/parent-wayland -e WLR_BACKENDS=wayland)
+else
+    rm -f "$out"/{passed,ready} "$out"/*.log
+    opts+=(-v "$PWD/$out:/out" -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1
+        -e LUMEN_SESSION_TEST=1 -e LUMEN_PROJECTCENTER_TEST=1)
+fi
+if [[ $mode == shell ]]; then exec podman run -it "${opts[@]}" "$image" bash; fi
+podman run "${opts[@]}" "$image" bash -ec '
+    mkdir -m700 "$XDG_RUNTIME_DIR"
+    python3 /desktop/decorations.py
+    mkdir -p "$HOME/GNUstep/Library" "$HOME/Documents/Projects"
+    dbus-run-session -- /opt/lumen/labwc-native -C /desktop/config -S "bash /desktop/session" 2>/out/labwc.log ||
+        { tail -20 /out/labwc.log >&2; exit 1; }
+'
+if [[ $mode == test || $mode == screenshots ]]; then
+    test -s "$out/passed"
+    cat "$out/passed"
+fi
+if [[ $mode == screenshots ]]; then
+    mkdir -p projectcenter/screenshots
+    cp "$out"/{editor,issues,running,welcome,new-project,new-file,inspector,dark}.png projectcenter/screenshots/
+fi
