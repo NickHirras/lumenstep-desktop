@@ -46,6 +46,9 @@ Open **LumenStep → System Settings** in the installed desktop.
 * **Network** shows the active connection, IPv4 address, gateway and NetworkManager’s internet connectivity status. Click the network symbol to open this page. Use the NetworkManager tray menu to choose a wireless network or **Manage connections** to edit profiles.
 * **Sound** controls the default output. Click the speaker for quick volume and mute controls, or scroll over it in five-point steps.
 * **Lock Screen** lets you choose an idle delay from 1 to 30 minutes. Press **Super+L** or choose **LumenStep → Lock Screen**. Type your Linux account password and press Enter to return.
+* **Search** with Ctrl+F in Settings. Try “monitor”, “audio” or “wallpaper”.
+* **Desktop & Dock** changes the wallpaper and icon size. Personal profiles can choose which application opens at login, or start with an empty desktop.
+* **Default Apps** sets file associations for programs that use GIO. The choices depend on which applications are registered in the session.
 * **Displays** lets you arrange monitors, change resolution, refresh rate, scaling and rotation, and disable individual outputs. Confirm within 15 seconds to keep a change. Personal logins restore confirmed settings for matching monitors. Mirroring is not supported.
 * **Tray** icons come from StatusNotifierItem and AppIndicator applications on the session bus. Legacy XEmbed icons require a separate bridge.
 

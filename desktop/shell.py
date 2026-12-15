@@ -11,7 +11,8 @@ gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, GLib
 from art import icon, wallpaper
 from menus import GlobalMenu
-from settings import Settings, NM, SEAT
+from settings import Settings, NM, SEAT, row, label
+from preferences import Preferences
 from tray import Tray
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
@@ -145,6 +146,7 @@ class Desktop:
         self.clock = Gtk.Label()
         bar.pack_end(self.clock,False,False,7)
         self.settings = Settings(bar)
+        self.preferences = Preferences(self.settings, self, PERSONAL, PROGRAMS, row, label)
         self.tray = Tray(bar)
         self.panel.show_all()
         if NM and shutil.which('nm-applet'):
@@ -160,7 +162,7 @@ class Desktop:
             button.set_tooltip_text(name)
             button.get_accessible().set_name(name)
             area = Gtk.DrawingArea()
-            area.set_size_request(52,62)
+            area.set_size_request(self.preferences.size, self.preferences.size + 10)
             area.connect('draw',self.draw_icon,name)
             button.add(area)
             button.connect('clicked',lambda _,n=name: self.open(n))
@@ -173,6 +175,9 @@ class Desktop:
         GLib.timeout_add_seconds(1,self.tick)
         if TEST:
             GLib.timeout_add(600,self.exercise)
+        elif PERSONAL and self.preferences.startup != 'Automatic':
+            if self.preferences.startup in PROGRAMS:
+                GLib.timeout_add(500,self.open,self.preferences.startup)
         elif PERSONAL and 'Files' in PROGRAMS and not (DOCUMENTS / 'Welcome.rtf').is_file():
             GLib.timeout_add(500,self.open,'Files')
         elif 'TextEdit' in PROGRAMS:
@@ -199,6 +204,7 @@ class Desktop:
             else:
                 DAWN.touch()
         self.dawn = not self.dawn
+        self.preferences.sync_wallpaper()
         self.bg = None
         self.wall.queue_draw()
 
@@ -229,7 +235,15 @@ class Desktop:
         self.menu.show_all()
         self.menu.popup_at_widget(button,Gdk.Gravity.SOUTH_WEST,Gdk.Gravity.NORTH_WEST,None)
 
+    def resize_dock(self, size):
+        for area in self.buttons.values():
+            area.set_size_request(size, size + 10)
+            area.queue_draw()
+        self.dock.resize(1, 1)
+
     def draw_icon(self, area, ctx, name):
+        scale = self.preferences.size / 52
+        ctx.scale(scale, scale)
         if name in EXTRAS:
             key = 'org.xfce.mousepad' if name == 'Mousepad' else 'featherpad'
             pixbuf = Gtk.IconTheme.get_default().load_icon(key, 48, Gtk.IconLookupFlags.FORCE_SIZE)

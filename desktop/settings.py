@@ -138,7 +138,26 @@ class Settings:
         self.side = Gtk.ListBox()
         self.side.get_style_context().add_class('sidebar')
         self.side.set_size_request(198, -1)
-        body.pack_start(self.side, False, False, 0)
+        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        body.pack_start(sidebar, False, False, 0)
+        self.search = Gtk.SearchEntry()
+        self.search.set_placeholder_text('Search settings')
+        self.search.set_size_request(170, -1)
+        self.search.set_width_chars(12)
+        self.search.set_max_width_chars(15)
+        self.search.set_margin_start(10)
+        self.search.set_margin_end(10)
+        self.search.set_margin_bottom(12)
+        self.keywords = []
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.add(self.side)
+        sidebar.pack_start(scroll, True, True, 0)
+        sidebar.pack_end(self.search, False, False, 0)
+        self.search.connect('search-changed', self.filter_pages)
+        self.search.connect('stop-search', lambda entry: entry.set_text(''))
+        self.side.set_filter_func(self.matches)
+        self.window.connect('key-press-event', self.search_shortcut)
         self.stack = Gtk.Stack()
         body.pack_start(self.stack, True, True, 0)
         self.side.connect('row-selected', self.select)
@@ -207,21 +226,60 @@ class Settings:
         link = Gtk.Box(spacing=10)
         link.pack_start(icon(symbol), False, False, 0)
         link.pack_start(label(title), False, False, 0)
+        synonyms = {'Network': 'wifi wi-fi internet wireless ethernet', 'Sound': 'speaker audio mute',
+                    'Lock Screen': 'password security idle timer', 'Power': 'battery brightness sleep suspend',
+                    'Displays': 'monitor refresh rotation scaling', 'Desktop & Dock': 'icons wallpaper startup',
+                    'Default Apps': 'associations files links browser', 'Appearance': 'light dark color accent'}
+        self.keywords.append(f'{title} {hint} {synonyms.get(title, "")}'.casefold())
         self.side.add(link)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=26)
         box.pack_start(label(title, 'heading'), False, False, 0)
         box.pack_start(label(hint, 'note'), False, False, 4)
-        self.stack.add_named(box, title)
+        if title == 'Displays':
+            # The arrangement pane keeps its apply and reset buttons outside its own scroller.
+            self.stack.add_named(box, title)
+        else:
+            viewport = Gtk.ScrolledWindow()
+            viewport.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            viewport.add(box)
+            self.stack.add_named(viewport, title)
         return box
+
+    def search_shortcut(self, window, event):
+        if event.state & Gdk.ModifierType.CONTROL_MASK and event.keyval == Gdk.KEY_f:
+            self.search.grab_focus()
+            self.search.select_region(0, -1)
+            return True
+        return False
+
+    def matches(self, item):
+        return self.search.get_text().strip().casefold() in self.keywords[item.get_index()]
+
+    def filter_pages(self, entry):
+        self.side.invalidate_filter()
+        if entry.get_text().strip():
+            match = next((r for r in self.side.get_children() if self.matches(r)), None)
+            if match:
+                self.side.select_row(match)
+            entry.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY,
+                                          'edit-find-symbolic' if match else 'dialog-warning-symbolic')
+            entry.set_tooltip_text(None if match else 'No matching settings')
+        else:
+            entry.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, 'edit-find-symbolic')
+            entry.set_tooltip_text(None)
 
     def select(self, side, item):
         if item:
             self.stack.set_visible_child(self.stack.get_children()[item.get_index()])
+            if os.getenv('LUMEN_SESSION_TEST'):
+                Path('/out/settings-page').write_text(self.stack.get_visible_child_name())
             if self.stack.get_visible_child_name() == 'Displays':
                 self.displays.refresh()
 
     def show(self, page=0):
         self.popover.popdown()
+        self.search.set_text('')
+        self.side.invalidate_filter()
         self.window.show_all()
         self.side.select_row(self.side.get_row_at_index(page))
         self.window.present()

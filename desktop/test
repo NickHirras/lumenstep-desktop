@@ -163,7 +163,8 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     if grep -l '^Xwayland$' /proc/[0-9]*/comm; then exit 1; fi
     source /desktop/files-native-test
     if grep -Ei "exception|unrecognized selector" /out/Files.log; then exit 1; fi
-    echo 'Verified native Calendar editing, Contacts creation, Mail search and Compose, GNUstep Files navigation, search, RTF preview and window controls, Controls, TextEdit RTF save, UTF-8 clipboard, FeatherPad and Mousepad, focus switching, KDE AppMenu and GTK File → New with DISPLAY unset and XWayland masked' >/out/passed
+    source /desktop/settings-test
+    echo 'Verified Settings search, native Calendar editing, Contacts creation, Mail search and Compose, GNUstep Files navigation, search, RTF preview and window controls, Controls, TextEdit RTF save, UTF-8 clipboard, FeatherPad and Mousepad, focus switching, KDE AppMenu and GTK File → New with DISPLAY unset and XWayland masked' >/out/passed
     exit 0
 fi
 point 1599 999

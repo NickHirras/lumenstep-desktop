@@ -1,0 +1,23 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+click 67 18
+click 95 115
+sleep .5
+expect_active shell.py
+wtype -M ctrl -k f -m ctrl
+wtype -d 30 'wallpaper'
+sleep .5
+grep -Fx 'Desktop & Dock' /out/settings-page
+grim /out/settings-dock.png
+wtype -M ctrl -k a -m ctrl -d 30 'monitor'
+sleep .8
+grep -Fx 'Displays' /out/settings-page
+grim /out/settings-displays.png
+wtype -M ctrl -k a -m ctrl -d 30 'associations'
+sleep .5
+grep -Fx 'Default Apps' /out/settings-page
+grim /out/settings-defaults.png
+if grep -E 'Traceback|Gtk-CRITICAL' /out/labwc.log; then exit 1; fi
+wlrctl toplevel close state:active
+sleep .3
