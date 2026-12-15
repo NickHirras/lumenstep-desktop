@@ -3,6 +3,7 @@
 #import <AppKit/AppKit.h>
 #import <Addresses/Addresses.h>
 #import "../kit/LumenKit.h"
+#import "../kit/GoogleView.h"
 
 enum { SidebarWidth = 201, ListWidth = 284, ToolbarHeight = 64 };
 static const int ink = 0x20242c, muted = 0x676f7e, blue = 0x1569df, hair = 0xe3e7ee;
@@ -723,6 +724,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [surface installWithController:controller];
     [surface connectMenu:[NSApp mainMenu]];
     [window makeFirstResponder:surface];
+    [LMGoogleView install:@"contacts" title:@"Google Contacts"];
     [LMHeaderClass() attachTo:surface title:@"Contacts" menuX:180];
     [window makeKeyAndOrderFront:nil];
     NSLog(@"Contacts demo ready");

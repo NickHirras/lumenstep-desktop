@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <AppKit/AppKit.h>
 #import "../kit/LumenKit.h"
+#import "../kit/GoogleView.h"
 
 // The Debian app owns the event model, stores, selection and editor.
 @interface NSObject (SimpleAgendaAPI)
@@ -507,6 +508,7 @@ static NSString *eventTime(id event) {
     [surface setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [root addSubview:surface];
     [window setTitle:@"Calendar — SimpleAgenda"];
+    [LMGoogleView install:@"calendar" title:@"Google Calendar"];
     [LMHeaderClass() attachTo:surface title:@"Calendar" menuX:208];
     [window setInitialFirstResponder:surface];
     [window makeFirstResponder:surface];
