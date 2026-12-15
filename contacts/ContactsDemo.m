@@ -287,7 +287,8 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
     NSArray *groups, *visible;
     NSMutableArray *rowPositions;
     NSTextField *search;
-    NSScrollView *listScroll;
+    NSScrollView *listScroll, *cardScroll;
+    NSView *card;
     NSView *list;
     ContactButton *add, *importButton, *edit, *exportButton, *favoriteButton;
     ContactButton *copyEmail, *copyPhone, *cancel, *done, *deleteButton;
@@ -307,10 +308,24 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
 - (void)moveSelection:(NSInteger)delta;
 - (void)cancelEdit:(id)sender;
 - (void)renderList;
+- (void)renderCard;
 - (void)reloadContacts;
 - (void)listClick:(NSPoint)point;
 - (void)cancelNewGroup;
 - (void)connectMenu:(NSMenu *)menu;
+@end
+
+@interface ContactCard : NSView
+@end
+
+@implementation ContactCard
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    [(ContactsSurface *)[[self enclosingScrollView] superview] renderCard];
+}
+- (void)mouseDown:(NSEvent *)event {
+    [[[self enclosingScrollView] superview] mouseDown:event];
+}
 @end
 
 @interface ContactList : NSView {
@@ -436,6 +451,15 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     photoButton = button(self, @"Photo…", CameraIcon, NO, NO, @selector(choosePhoto:));
     clearPhotoButton = button(self, @"Clear photo", CloseIcon, YES, NO, @selector(clearPhoto:));
     editFavoriteButton = button(self, @"Toggle favorite", StarIcon, YES, NO, @selector(toggleEditFavorite:));
+    cardScroll = [[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+    [cardScroll setBorderType:NSNoBorder];
+    [cardScroll setVerticalLineScroll:32];
+    card = [[[ContactCard alloc] initWithFrame:NSZeroRect] autorelease];
+    [cardScroll setDocumentView:card];
+    [self addSubview:cardScroll];
+    for (NSView *v in [NSArray arrayWithObjects:edit, exportButton, favoriteButton,
+         copyEmail, copyPhone, done, cancel, deleteButton, photoButton, clearPhotoButton, editFavoriteButton, nil])
+        [card addSubview:v];
     newGroupButton = button(self, @"New list", Plus, NO, NO, @selector(beginNewGroup:));
     groupField = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     [[groupField cell] setPlaceholderString:@"List name…"];
@@ -479,23 +503,29 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         MAX(NSHeight([[listScroll contentView] bounds]), [[rowPositions lastObject] doubleValue]+52))];
     [add setFrame:NSMakeRect(width-145, 16, 121, 31)];
     [importButton setFrame:NSMakeRect(width-243, 16, 90, 31)];
-    [edit setFrame:NSMakeRect(width-115, 89, 75, 30)];
-    [exportButton setFrame:NSMakeRect(width-155, 89, 32, 30)];
-    [favoriteButton setFrame:NSMakeRect(width-195, 89, 32, 30)];
-    [copyEmail setFrame:NSMakeRect(width-72, 244, 31, 29)];
-    [copyPhone setFrame:NSMakeRect(width-72, 311, 31, 29)];
-    [cancel setFrame:NSMakeRect(detail+40, height-66, 92, 32)];
-    [deleteButton setFrame:NSMakeRect(detail+142, height-66, 86, 32)];
-    [done setFrame:NSMakeRect(width-126, height-66, 86, 32)];
+    CGFloat available = MAX(1, height-ToolbarHeight);
+    CGFloat ch = MAX(650-ToolbarHeight, available);
+    [cardScroll setFrame:NSMakeRect(detail+1, ToolbarHeight, MAX(1,width-detail-1), available)];
+    [cardScroll setHasVerticalScroller:ch > available];
+    CGFloat cw = [cardScroll contentSize].width;
+    [card setFrameSize:NSMakeSize(cw,ch)];
+    [edit setFrame:NSMakeRect(cw-115, 89-ToolbarHeight, 75, 30)];
+    [exportButton setFrame:NSMakeRect(cw-155, 89-ToolbarHeight, 32, 30)];
+    [favoriteButton setFrame:NSMakeRect(cw-195, 89-ToolbarHeight, 32, 30)];
+    [copyEmail setFrame:NSMakeRect(cw-72, 244-ToolbarHeight, 31, 29)];
+    [copyPhone setFrame:NSMakeRect(cw-72, 311-ToolbarHeight, 31, 29)];
+    [cancel setFrame:NSMakeRect(40, ch-66, 92, 32)];
+    [deleteButton setFrame:NSMakeRect(142, ch-66, 86, 32)];
+    [done setFrame:NSMakeRect(cw-126, ch-66, 86, 32)];
 
     BOOL hasPhoto = [self editHasPhoto];
     if (hasPhoto) {
-        [clearPhotoButton setFrame:NSMakeRect(width-72, 89, 32, 30)];
-        [photoButton setFrame:NSMakeRect(width-170, 89, 92, 30)];
-        [editFavoriteButton setFrame:NSMakeRect(width-210, 89, 32, 30)];
+        [clearPhotoButton setFrame:NSMakeRect(cw-72, 89-ToolbarHeight, 32, 30)];
+        [photoButton setFrame:NSMakeRect(cw-170, 89-ToolbarHeight, 92, 30)];
+        [editFavoriteButton setFrame:NSMakeRect(cw-210, 89-ToolbarHeight, 32, 30)];
     } else {
-        [photoButton setFrame:NSMakeRect(width-132, 89, 92, 30)];
-        [editFavoriteButton setFrame:NSMakeRect(width-172, 89, 32, 30)];
+        [photoButton setFrame:NSMakeRect(cw-132, 89-ToolbarHeight, 92, 30)];
+        [editFavoriteButton setFrame:NSMakeRect(cw-172, 89-ToolbarHeight, 32, 30)];
     }
     [newGroupButton setFrame:NSMakeRect(14, height-44, SidebarWidth-28, 30)];
     [groupField setFrame:NSMakeRect(14, height-44, SidebarWidth-28, 29)];
@@ -521,9 +551,10 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [newGroupButton setHidden:editing || creatingGroup];
     [groupField setHidden:editing || !creatingGroup];
     for (NSUInteger i = 0; i < [fields count]; i++)
-        [[fields objectAtIndex:i] setFrame:NSMakeRect(detail+151, 146+i*53, width-detail-191, 30)];
+        [[fields objectAtIndex:i] setFrame:NSMakeRect(151, 146-ToolbarHeight+i*53, cw-191, 30)];
     [self setNeedsDisplay:YES];
     [list setNeedsDisplay:YES];
+    [card setNeedsDisplay:YES];
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
@@ -636,6 +667,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [controller selectPerson:selection];
     [list scrollRectToVisible:NSMakeRect(0,[[rowPositions objectAtIndex:index] doubleValue]-20,1,70)];
     [self layoutControls];
+    [card scrollPoint:NSZeroPoint];
     NSLog(@"Contact selected: %@", personName(selection));
 }
 
@@ -656,13 +688,13 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (void)mouseDown:(NSEvent *)event {
     NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
-    CGFloat width = NSWidth([self bounds]);
-    CGFloat detail = SidebarWidth + ListWidth;
-
     if (editing) {
+        point = [card convertPoint:[event locationInWindow] fromView:nil];
+        point.y += ToolbarHeight;
+        CGFloat width = NSWidth([card bounds]);
         // Clickable group membership chips in Edit mode (y = 509..535)
-        if (point.x >= detail+151 && point.y >= 507 && point.y <= 537 && [groups count]) {
-            CGFloat chipX = detail + 151;
+        if (point.x >= 151 && point.y >= 507 && point.y <= 537 && [groups count]) {
+            CGFloat chipX = 151;
             for (ADGroup *item in groups) {
                 NSString *name = property(item, ADGroupNameProperty);
                 CGFloat chipW = MIN(132, 26 + [name sizeWithAttributes:
@@ -672,7 +704,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
                     NSString *uid = [item uniqueId];
                     if ([editGroupIDs containsObject:uid]) [editGroupIDs removeObject:uid];
                     else [editGroupIDs addObject:uid];
-                    [self setNeedsDisplay:YES];
+                    [card setNeedsDisplay:YES];
                     return;
                 }
                 chipX += chipW + 8;
@@ -745,9 +777,9 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (void)drawCardAt:(CGFloat)x width:(CGFloat)width {
     if (editing) {
-        LMLabel(creating ? @"New contact" : @"Edit contact", x, 93, width-236, 25, YES, ink);
+        LMLabel(creating ? @"New contact" : @"Edit contact", x, 93, width-226, width < 420 ? 18 : 25, YES, ink);
         NSImage *preview = photoModified ? pendingPhotoImage : nil;
-        CGFloat avatarX = NSWidth([self bounds]) - ([self editHasPhoto] ? 260 : 222);
+        CGFloat avatarX = NSWidth([card bounds]) - ([self editHasPhoto] ? 260 : 222);
         drawAvatar(creating ? nil : selection, preview, photoModified && !pendingPhotoImage, avatarX, 84, 40);
         NSString *labels[] = {@"First name", @"Last name", @"Job title", @"Company", @"Email", @"Phone", @"Notes"};
         for (NSUInteger i = 0; i < [fields count]; i++)
@@ -767,7 +799,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
                 chipX += chipW + 8;
             }
         }
-        if (notice) LMLabel(notice, x, NSHeight([self bounds])-104, width, 13, NO, 0xb0393d);
+        if (notice) LMLabel(notice, x, NSHeight([card bounds])+ToolbarHeight-104, width, 13, NO, 0xb0393d);
         return;
     }
     if (!selection) {
@@ -775,12 +807,13 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         return;
     }
     avatar(selection, x, 101, 80);
-    LMLabel(personName(selection), x+99, 106, width-230, 27, YES, ink);
+    BOOL stack = width < 490;
+    LMLabel(personName(selection), x+99, stack ? 122 : 106, stack ? width-100 : width-265, 27, YES, ink);
     NSString *work = property(selection, ADJobTitleProperty);
     if (!work.length) work = property(selection, ADOrganizationProperty);
-    LMLabel(work, x+100, 145, width-110, 14, NO, muted);
+    LMLabel(work, x+100, stack ? 158 : 145, width-110, 14, NO, muted);
     if (![work isEqual:property(selection, ADOrganizationProperty)])
-        LMLabel(property(selection, ADOrganizationProperty), x+100, 166, width-110, 13, NO, muted);
+        LMLabel(property(selection, ADOrganizationProperty), x+100, stack ? 177 : 166, width-110, 13, NO, muted);
 
     LMFill(NSMakeRect(x,216,width,1), hair, 0);
     LMLabel(@"Work email", x, 240, width, 12, YES, muted);
@@ -851,13 +884,22 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     NSString *count = [NSString stringWithFormat:@"%lu %@", (unsigned long)[visible count],
         [visible count] == 1 ? @"contact" : @"contacts"];
     LMLabel(count, SidebarWidth+19, 100, ListWidth-38, 11.5, NO, muted);
-    [self drawCardAt:detail+40 width:width-detail-80];
-    if (notice && !editing) LMLabel(notice, detail+40, height-35, width-detail-80, 12, YES, muted);
+}
+- (void)renderCard {
+    LMFill([card bounds], 0xffffff, 0);
+    // Card drawing uses positions measured from the top of the window.
+    NSAffineTransform *offset = [NSAffineTransform transform];
+    [offset translateXBy:0 yBy:-ToolbarHeight];
+    [offset concat];
+    CGFloat width = NSWidth([card bounds])-80;
+    [self drawCardAt:40 width:width];
+    if (notice && !editing) LMLabel(notice, 40, NSHeight([card bounds])+ToolbarHeight-35, width, 12, YES, muted);
 }
 
 - (void)showNotice:(NSString *)message {
     [notice release];
     notice = [message copy];
+    [card setNeedsDisplay:YES];
     [self setNeedsDisplay:YES];
 }
 
@@ -981,13 +1023,14 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         NSTextField *field = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
         [field setFont:LMFont(14,NO)];
         [field setStringValue:values[i]];
-        [self addSubview:field];
+        [card addSubview:field];
         [fields addObject:field];
     }
     for (NSUInteger i = 1; i < [fields count]; i++)
         [[fields objectAtIndex:i-1] setNextKeyView:[fields objectAtIndex:i]];
     [[fields lastObject] setNextKeyView:[fields firstObject]];
     [self layoutControls];
+    [card scrollPoint:NSZeroPoint];
     [[self window] makeFirstResponder:[fields firstObject]];
 }
 
@@ -1245,7 +1288,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     if (getenv("LUMEN_NATIVE")) [window orderOut:nil];
     NSRect screen = [[window screen] visibleFrame];
     CGFloat width = MIN(1116, NSWidth(screen)-36), height = MIN(704, NSHeight(screen)-74);
-    [window setContentMinSize:NSMakeSize(950,650)];
+    [window setContentMinSize:NSMakeSize(950,480)];
     [window setContentSize:NSMakeSize(width,height)];
     [window center];
     NSView *root = [window contentView];

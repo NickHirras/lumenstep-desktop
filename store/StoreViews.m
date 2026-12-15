@@ -360,13 +360,11 @@ static const SidebarEntry kSidebarEntries[] = {
 };
 static const NSUInteger kSidebarCount = sizeof(kSidebarEntries) / sizeof(kSidebarEntries[0]);
 
-static CGFloat sidebarRowY(NSUInteger idx) {
-    CGFloat topOffset = LMHeaderClass() ? 58.0 : 16.0;
-    CGFloat base = topOffset + 76.0;
-    if (kSidebarEntries[idx].group == 0) {
-        return base + idx * 34.0;
-    }
-    return base + 8 * 34.0 + 36.0 + (idx - 8) * 34.0;
+static CGFloat sidebarRowY(NSUInteger idx, CGFloat height) {
+    // Remove the extra space for standalone branding before tightening rows.
+    CGFloat pitch = MIN(34, MAX(30, floor((height-136)/kSidebarCount)));
+    CGFloat base = MIN(LMHeaderClass() ? 134 : 92, MAX(92, height-44-kSidebarCount*pitch));
+    return base + idx*pitch + (kSidebarEntries[idx].group ? 36 : 0);
 }
 
 // --- StoreSurfaceView ---
@@ -500,16 +498,16 @@ static CGFloat sidebarRowY(NSUInteger idx) {
     }
 
     // Section headers
-    CGFloat exploreHdrY = brandY + 52.0;
+    CGFloat exploreHdrY = sidebarRowY(0, h) - 24;
     LMLabel(@"EXPLORE", 20, exploreHdrY, 160, 10.5, YES, 0x7c879b);
-    CGFloat manageHdrY = sidebarRowY(8) - 22.0;
+    CGFloat manageHdrY = sidebarRowY(8, h) - 22.0;
     LMLabel(@"MANAGE", 20, manageHdrY, 160, 10.5, YES, 0x7c879b);
 
     StoreCategory active = [controller activeCategory];
     BOOL inDetail = ([controller detailPackage] != nil);
 
     for (NSUInteger i = 0; i < kSidebarCount; i++) {
-        CGFloat ry = sidebarRowY(i);
+        CGFloat ry = sidebarRowY(i, h);
         BOOL selected = (!inDetail && kSidebarEntries[i].cat == active);
         NSRect rowRect = NSMakeRect(12, ry, kSidebarW - 24, 30);
         if (selected) {
@@ -1506,7 +1504,7 @@ static CGFloat sidebarRowY(NSUInteger idx) {
         styleMask:NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask
           backing:NSBackingStoreBuffered defer:NO];
     [window setReleasedWhenClosed:NO];
-    [window setMinSize:NSMakeSize(980, 620)];
+    [window setMinSize:NSMakeSize(980, 500)];
     [window setTitle:@"Lumen Store"];
 
     surface = [[[StoreSurfaceView alloc] initWithFrame:frame controller:self] autorelease];
@@ -1653,7 +1651,7 @@ static CGFloat sidebarRowY(NSUInteger idx) {
 
 - (BOOL)handleSidebarClickAtPoint:(NSPoint)pt {
     for (NSUInteger i = 0; i < kSidebarCount; i++) {
-        NSRect r = NSMakeRect(10, sidebarRowY(i), kSidebarW - 20, 32);
+        NSRect r = NSMakeRect(10, sidebarRowY(i, NSHeight([surface bounds])), kSidebarW - 20, 30);
         if (NSPointInRect(pt, r)) {
             [self selectCategory:kSidebarEntries[i].cat];
             return YES;

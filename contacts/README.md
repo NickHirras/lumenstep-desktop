@@ -2,6 +2,8 @@
 
 Run `./lumen desktop-native` and click Contacts to use the native Wayland backend. Run `./contacts/run live` from an X11 or XWayland session, or `./contacts/run test` to exercise all features and persistence under Xvfb.
 
+The contact list, detail card and edit form scroll independently in short windows. Scroll the right pane to reach list membership and the Done button. After building the desktop image, run `bash desktop/compact-test` for a disposable Wayland check of the Contacts and Calendar panes and the Camera and Activity Monitor inspectors. Before and after screenshots go to `build/compact/`.
+
 Debian's AddressManager executable runs with the Lumen GNUstep theme and the `ContactsDemo.bundle` AppKit bundle (`contacts/ContactsDemo.m`), backed by `libAddresses` (`ADAddressBook`, `ADPerson`, `ADGroup`, `ADVCFConverter`). Demo seeding (`contacts/Seed.m`) runs only when `LUMEN_PERSONAL` is unset and the address book is empty:
 
 - **Group sidebar & list management**: Filter by `All Contacts`, sorted `ADGroup` lists (`Family`, `Friends`, `Studio`, plus custom lists), or `Favorites`. Create new lists inline via `+ New list` in the sidebar footer.

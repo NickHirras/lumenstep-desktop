@@ -24,6 +24,7 @@ typedef enum {
     NSView *sidebarView;
     NSScrollView *stageScroll;
     NSView *stageView;
+    NSScrollView *inspectorScroll;
     NSView *inspectorView;
 
     NSView *openFolderBtn;

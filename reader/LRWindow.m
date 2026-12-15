@@ -13,6 +13,9 @@ static const CGFloat kBannerH = 36.0;
 static const CGFloat kSidebarW = 236.0;
 static const CGFloat kListW = 344.0;
 static const CGFloat kSubHeaderH = 44.0;
+static CGFloat readerToolbarHeight(CGFloat width) {
+    return width < 660 ? kSubHeaderH + 34 : kSubHeaderH;
+}
 static const CGFloat kSidebarFooterH = 44.0;
 static const CGFloat kArticleHeaderH = 114.0;
 
@@ -831,8 +834,9 @@ static const CGFloat kArticleCardH = 92.0;
     int hair = (theme == LRThemeSepia) ? kSepiaHair : (theme == LRThemeDark ? kDarkHair : kHair);
 
     LMFill(NSMakeRect(readerX, topY, readerW, bodyH), focus ? outerBg : paperBg, 0);
-    LMFill(NSMakeRect(readerX, topY, readerW, kSubHeaderH), paperBg, 0);
-    LMLine(readerX, topY + kSubHeaderH - 0.5, readerX + readerW, topY + kSubHeaderH - 0.5, hair, 1.0);
+    CGFloat toolbarH = readerToolbarHeight(readerW);
+    LMFill(NSMakeRect(readerX, topY, readerW, toolbarH), paperBg, 0);
+    LMLine(readerX, topY + toolbarH - 0.5, readerX + readerW, topY + toolbarH - 0.5, hair, 1.0);
 }
 
 @end
@@ -1241,7 +1245,7 @@ static const CGFloat kArticleCardH = 92.0;
 
     // Right reader pane
     CGFloat readerX = readingMode ? 0.0 : (kSidebarW + kListW);
-    CGFloat readerW = MAX(320.0, w - readerX);
+    CGFloat readerW = w - readerX;
     BOOL isDark = (readerTheme == LRThemeDark);
 
     NSArray *rBtns = [NSArray arrayWithObjects:
@@ -1256,20 +1260,22 @@ static const CGFloat kArticleCardH = 92.0;
     [toggleReadBtn setFrame:NSMakeRect(leftX, ty, 82.0, 28.0)]; leftX += 88.0;
     [toggleFavBtn setFrame:NSMakeRect(leftX, ty, 86.0, 28.0)];
 
+    // Wrap the type controls below navigation in narrow split views.
+    CGFloat toolbarH = readerToolbarHeight(readerW);
+    ty += toolbarH - kSubHeaderH;
     CGFloat rightX = readerX + readerW - 14.0;
-    [openLinkBtn setFrame:NSMakeRect(rightX - 68.0, ty, 68.0, 28.0)]; rightX -= 74.0;
-    [copyLinkBtn setFrame:NSMakeRect(rightX - 88.0, ty, 88.0, 28.0)]; rightX -= 96.0;
+    [openLinkBtn setHidden:readerW < 410];
+    [copyLinkBtn setHidden:readerW < 410];
+    if (readerW >= 410) {
+        [openLinkBtn setFrame:NSMakeRect(rightX - 68.0, ty, 68.0, 28.0)]; rightX -= 74.0;
+        [copyLinkBtn setFrame:NSMakeRect(rightX - 88.0, ty, 88.0, 28.0)]; rightX -= 96.0;
+    }
     [themeBtn setFrame:NSMakeRect(rightX - 72.0, ty, 72.0, 28.0)]; rightX -= 78.0;
     [serifBtn setFrame:NSMakeRect(rightX - 54.0, ty, 54.0, 28.0)]; rightX -= 60.0;
     [fontUpBtn setFrame:NSMakeRect(rightX - 34.0, ty, 34.0, 28.0)]; rightX -= 38.0;
     [fontDownBtn setFrame:NSMakeRect(rightX - 34.0, ty, 34.0, 28.0)];
 
-    // Hide Copy/Open on narrow split width to avoid overlap
-    BOOL tightReader = (readerW < 640.0);
-    [openLinkBtn setHidden:tightReader];
-    [copyLinkBtn setHidden:(readerW < 560.0)];
-
-    CGFloat contentTop = topY + kSubHeaderH;
+    CGFloat contentTop = topY + toolbarH;
     CGFloat headerH = kArticleHeaderH;
     [articleHeaderView setFrame:NSMakeRect(readerX, contentTop, readerW, headerH)];
 
@@ -1282,7 +1288,7 @@ static const CGFloat kArticleCardH = 92.0;
     } else {
         [articleScroll setFrame:NSMakeRect(readerX, scrollY, readerW, scrollH)];
     }
-    CGFloat tvW = MAX(280.0, NSWidth([[articleScroll contentView] bounds]));
+    CGFloat tvW = MAX(1.0, NSWidth([[articleScroll contentView] bounds]));
     [articleTextView setFrame:NSMakeRect(0, 0, tvW, scrollH)];
     [[articleTextView textContainer] setContainerSize:NSMakeSize(MAX(200.0, tvW - 64.0), 1e7)];
 

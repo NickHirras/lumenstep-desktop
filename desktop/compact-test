@@ -1,0 +1,63 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Exercise wheel scrolling after resizing real app windows on a private seat.
+set -euo pipefail
+if [[ $0 != /desktop/test ]]; then
+    cd "$(dirname "$0")/.."
+    out=build/compact
+    mkdir -p "$out"
+    rm -f "$out"/{passed,ready,launch}
+    podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/desktop/compact-test:/desktop/test:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out:/out" \
+        -e HOME=/home/lumen -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
+        -e XDG_RUNTIME_DIR=/tmp/runtime -e LUMEN_NATIVE=1 -e LUMEN_SESSION=1 \
+        -e LUMEN_SESSION_TEST=1 -e LUMEN_FAMILY_TEST=1 --security-opt mask=/usr/bin/Xwayland \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"950\" height=\"510\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
+        LD_LIBRARY_PATH=/opt/lumen timeout 90 dbus-run-session -- /opt/lumen/labwc-native \
+            -C /tmp/config -S "bash /desktop/session" 2>/out/labwc.log'
+    test -s "$out/passed"
+    cat "$out/passed"
+    exit
+fi
+
+exec 3> >(python3 /desktop/pointer.py)
+for app in SimpleAgenda AddressManager LumenCamera LumenActivity; do
+    case $app in
+        SimpleAgenda) button=608; x=180; crop=190x310+111+180;;
+        AddressManager) button=672; x=808; crop=360x310+640+180;;
+        LumenCamera) title=Camera; x=931; crop=225x260+791+190;;
+        LumenActivity) title='Activity Monitor'; x=931; crop=235x34+765+361;;
+    esac
+    if [[ $app == Lumen* ]]; then
+        echo "$title" >/out/.launch
+        mv /out/.launch /out/launch
+    else
+        echo "$button 945" >&3; sleep .15
+        echo down >&3; sleep .1; echo up >&3
+    fi
+    for i in {1..80}; do
+        if wlrctl toplevel list state:active | grep -q "^$app:"; then break; fi
+        sleep .12
+    done
+    wlrctl toplevel list state:active | grep "^$app:"
+    sleep .8
+    wtype -k F10
+    sleep .55
+    echo "$x 431" >&3; sleep .25
+    grim "/out/$app.png"
+    for i in {1..26}; do echo scroll-down >&3; sleep .03; done
+    sleep .3
+    grim "/out/$app-scrolled.png"
+    # Compare only the pane, excluding the desktop clock and adjacent lists.
+    before=$(convert "/out/$app.png" -crop "$crop" +repage -format '%#' info:)
+    after=$(convert "/out/$app-scrolled.png" -crop "$crop" +repage -format '%#' info:)
+    [[ $before != "$after" ]] || { echo "No scroll response in $app" >&2; exit 1; }
+    wlrctl toplevel minimize state:active
+    sleep .4
+done
+echo 'Verified compact Calendar, Contacts, Camera and Activity Monitor scrolling' >/out/passed

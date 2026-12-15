@@ -897,8 +897,12 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 
-- (NSRect)importOneRect { return NSMakeRect(18, 536, NSWidth([self bounds]) - 36, 34); }
-- (NSRect)previewFullRect { return NSMakeRect(18, 578, NSWidth([self bounds]) - 36, 32); }
+// Compress the thumbnail first so the metadata and both actions stay visible.
+- (CGFloat)thumbnailReduction {
+    return MAX(0, 624-NSHeight([self bounds]));
+}
+- (NSRect)importOneRect { return NSMakeRect(18, 536-[self thumbnailReduction], NSWidth([self bounds]) - 36, 34); }
+- (NSRect)previewFullRect { return NSMakeRect(18, 578-[self thumbnailReduction], NSWidth([self bounds]) - 36, 32); }
 
 - (void)drawRowLabel:(NSString *)k value:(NSString *)v atY:(CGFloat)y width:(CGFloat)w {
     LMLabel(k, 18, y, 86, 11, YES, kMuted);
@@ -920,25 +924,26 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
         return;
     }
 
-    drawAspectFitImage([it thumbnailImage], NSMakeRect(18, 44, w - 36, 148), 10.0, YES);
+    CGFloat trim = [self thumbnailReduction];
+    drawAspectFitImage([it thumbnailImage], NSMakeRect(18, 44, w - 36, 148-trim), 10.0, YES);
 
-    LMLabel([it filename], 18, 202, w - 36, 13.5, YES, kInk);
+    LMLabel([it filename], 18, 202-trim, w - 36, 13.5, YES, kInk);
     if ([[it caption] length]) {
-        LMLabel([it caption], 18, 221, w - 36, 11.5, NO, kMuted);
+        LMLabel([it caption], 18, 221-trim, w - 36, 11.5, NO, kMuted);
     }
 
     // Status pill + SHA-256 short digest
     BOOL imp = [it isImported];
-    NSRect pill = NSMakeRect(18, 244, imp ? 106 : 118, 22);
+    NSRect pill = NSMakeRect(18, 244-trim, imp ? 106 : 118, 22);
     LMFill(pill, imp ? kGreenSoft : kBlueSoft, 11.0);
     LMLabel(imp ? @"Imported ✓" : @"Ready to Import", NSMinX(pill) + 10, NSMinY(pill) + 4,
             NSWidth(pill) - 14, 10.5, YES, imp ? kGreen : kBlue);
     LMLabel([NSString stringWithFormat:@"SHA %@", [it shortHash]],
-            NSMaxX(pill) + 8, 248, w - NSMaxX(pill) - 24, 10.5, NO, kMuted);
+            NSMaxX(pill) + 8, 248-trim, w - NSMaxX(pill) - 24, 10.5, NO, kMuted);
 
-    LMLine(18, 276, w - 18, 276, kHair, 1.0);
+    LMLine(18, 276-trim, w - 18, 276-trim, kHair, 1.0);
 
-    CGFloat y = 286;
+    CGFloat y = 286-trim;
     [self drawRowLabel:@"Camera" value:[it cameraDisplayName] atY:y width:w]; y += 26;
     [self drawRowLabel:@"Lens" value:[it lensModel] atY:y width:w]; y += 26;
     [self drawRowLabel:@"Exposure" value:[it exposureTime] atY:y width:w]; y += 26;
@@ -1043,7 +1048,7 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
                     backing:NSBackingStoreBuffered
                       defer:NO];
     [window setTitle:@"Camera"];
-    [window setMinSize:NSMakeSize(920, 600)];
+    [window setMinSize:NSMakeSize(920, 510)];
     [window setDelegate:self];
     [window setReleasedWhenClosed:NO];
 
@@ -1105,7 +1110,10 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
 
     inspectorView = [[[LCInspectorView alloc] initWithFrame:NSMakeRect(0, kHeaderH, kInspectorW, 680)
                                                  controller:self] autorelease];
-    [surface addSubview:inspectorView];
+    inspectorScroll = [[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+    [inspectorScroll setBorderType:NSNoBorder];
+    [inspectorScroll setDocumentView:inspectorView];
+    [surface addSubview:inspectorScroll];
 
     if (LMHeaderClass()) {
         [LMHeaderClass() attachTo:surface title:@"Camera" menuX:188];
@@ -1206,7 +1214,7 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
 
     [sidebarView setFrame:NSMakeRect(0, 0, kSidebarW, h)];
     CGFloat inspW = (inspectorVisible && viewMode != LCModeWebcam) ? kInspectorW : 0.0;
-    [inspectorView setHidden:(inspW == 0.0)];
+    [inspectorScroll setHidden:(inspW == 0.0)];
 
     CGFloat stageW = MAX(280.0, w - kSidebarW - inspW);
     [stageScroll setFrame:NSMakeRect(kSidebarW, kHeaderH, stageW, MAX(120.0, h - kHeaderH))];
@@ -1215,7 +1223,10 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
     CGFloat docW = MAX(260.0, contentW > 10.0 ? contentW : (stageW - 18.0));
     CGFloat docH = [(LCStageView *)stageView preferredHeightForWidth:docW];
     [stageView setFrame:NSMakeRect(0, 0, docW, MAX(docH, NSHeight([[stageScroll contentView] bounds])))];
-    [inspectorView setFrame:NSMakeRect(w - kInspectorW, kHeaderH, kInspectorW, MAX(120.0, h - kHeaderH))];
+    CGFloat height = MAX(1, h - kHeaderH);
+    [inspectorScroll setFrame:NSMakeRect(w - kInspectorW, kHeaderH, kInspectorW, height)];
+    [inspectorScroll setHasVerticalScroller:height < 540];
+    [inspectorView setFrame:NSMakeRect(0, 0, [inspectorScroll contentSize].width, MAX(540, height))];
 }
 
 - (void)windowDidResize:(NSNotification *)note {

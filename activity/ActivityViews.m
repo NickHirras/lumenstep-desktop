@@ -290,6 +290,141 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
 // LAActivitySurfaceView (Unified Header, Overview Cards, Table Header, Inspector)
 // ============================================================================
 
+@interface LAInspectorView : NSView {
+    LAActivityController *controller;
+    NSRect copySummaryRect;
+}
+- (id)initWithController:(LAActivityController *)ctrl;
+@end
+
+@implementation LAInspectorView
+- (id)initWithController:(LAActivityController *)ctrl {
+    if ((self = [super initWithFrame:NSZeroRect])) controller = ctrl;
+    return self;
+}
+- (BOOL)isFlipped { return YES; }
+- (void)mouseDown:(NSEvent *)event {
+    if (NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil], copySummaryRect))
+        [controller copySelectedProcessSummary:self];
+}
+- (void)drawRect:(NSRect)dirty {
+    CGFloat ix = 0, topY = 0, h = NSHeight([self bounds]);
+    CGFloat width = NSWidth([self bounds]);
+    NSRect r = NSMakeRect(ix, topY, width, h);
+    LMFill(r, kWhite, 0);
+    LMLine(ix + 0.5, topY, ix + 0.5, topY + h, kHair, 1.0);
+
+    LAProcessEntry *p = [controller selectedProcess];
+    LAProcessDetail *d = [controller selectedDetail];
+    copySummaryRect = NSZeroRect;
+
+    CGFloat x = ix + 16.0;
+    CGFloat cw = width - 32.0;
+    CGFloat y = topY + 14.0;
+
+    LMLabel(@"PROCESS INSPECTOR", x, y, 160.0, 10.5, YES, kSubtle);
+    if (!p) {
+        LMLabel(@"Select a process to inspect its live /proc metrics.", x, y + 32.0, cw, 12.5, NO, kMuted);
+        return;
+    }
+
+    copySummaryRect = NSMakeRect(ix + width - 96.0, topY + 10.0, 80.0, 24.0);
+    LMFill(copySummaryRect, kHeaderBg, 6.0);
+    drawStrokeRect(copySummaryRect, 6.0, kHair, 1.0);
+    LMLabel(@"Copy Info", NSMinX(copySummaryRect) + 12.0, NSMinY(copySummaryRect) + 4.5, 62.0, 11.0, YES, kInk);
+
+    y += 26.0;
+    LMLabel([p name], x, y, cw, 16.0, YES, kInk);
+    y += 24.0;
+
+    // State + PID + User pills
+    int stateBg = ([p stateChar] == 'R') ? kGreenSoft : ([p stateChar] == 'D' ? kAmberSoft : kBlueSoft);
+    int stateFg = ([p stateChar] == 'R') ? kGreen : ([p stateChar] == 'D' ? kAmber : kBlueDark);
+    NSString *stTxt = [p stateLabel];
+    NSDictionary *stAttrs = [NSDictionary dictionaryWithObject:LMFont(11.0, YES) forKey:NSFontAttributeName];
+    CGFloat stW = ceil([stTxt sizeWithAttributes:stAttrs].width) + 16.0;
+    LMFill(NSMakeRect(x, y, stW, 21.0), stateBg, 10.5);
+    LMLabel(stTxt, x + 8.0, y + 3.0, stW - 12.0, 11.0, YES, stateFg);
+
+    LMLabel([NSString stringWithFormat:@"PID %d · PPID %d · %@", [p pid], [p ppid], [p user]],
+            x + stW + 8.0, y + 3.0, cw - stW - 8.0, 11.5, NO, kMuted);
+    y += 32.0;
+
+    // 2x2 Key Metric Tiles
+    CGFloat tileW = (cw - 8.0) / 2.0;
+    NSArray *mTitles = [NSArray arrayWithObjects:@"CPU Share", @"Resident RAM", @"Virtual Size", @"Threads / FDs", nil];
+    NSString *fdStr = (d && [d openFDs] >= 0) ? [NSString stringWithFormat:@"%ld FDs", (long)[d openFDs]] : @"— FDs";
+    NSArray *mVals = [NSArray arrayWithObjects:
+        [NSString stringWithFormat:@"%.1f%%", [p cpuPercent]],
+        [LAProcSampler formatBytes:[p rssBytes]],
+        [LAProcSampler formatBytes:[p vsizeBytes]],
+        [NSString stringWithFormat:@"%ld · %@", (long)[p threads], fdStr], nil];
+    static const int mColors[4] = {kBlue, kGreen, kInk, kInk};
+
+    for (int i = 0; i < 4; i++) {
+        CGFloat tx = x + (i % 2) * (tileW + 8.0);
+        CGFloat ty = y + (i / 2) * 52.0;
+        NSRect tr = NSMakeRect(tx, ty, tileW, 44.0);
+        LMFill(tr, kStripeBg, 8.0);
+        drawStrokeRect(tr, 8.0, kHairSoft, 1.0);
+        LMLabel([mTitles objectAtIndex:i], tx + 10.0, ty + 6.0, tileW - 16.0, 10.0, YES, kSubtle);
+        LMLabel([mVals objectAtIndex:i], tx + 10.0, ty + 21.0, tileW - 16.0, 13.0, YES, mColors[i]);
+    }
+    y += 114.0;
+
+    // Detailed rows
+    NSArray *dKeys = [NSArray arrayWithObjects:@"CPU Time", @"Nice / Swap", @"I/O Read / Wr", @"Ctx Switches", @"Executable", @"Working Dir", nil];
+    NSString *ioStr = (d && [d hasIOStats])
+        ? [NSString stringWithFormat:@"%@ / %@",
+            [LAProcSampler formatBytes:[d ioReadBytes]],
+            [LAProcSampler formatBytes:[d ioWriteBytes]]]
+        : @"Unavailable";
+    NSString *ctxStr = d
+        ? [NSString stringWithFormat:@"%llu / %llu", [d voluntarySwitches], [d nonVoluntarySwitches]]
+        : @"—";
+    NSArray *dVals = [NSArray arrayWithObjects:
+        [p formattedCPUTime],
+        [NSString stringWithFormat:@"%ld · %@", (long)[p niceValue], [LAProcSampler formatBytes:[p swapBytes]]],
+        ioStr,
+        ctxStr,
+        ([d exePath] && [[d exePath] length]) ? [d exePath] : @"Unavailable",
+        ([d cwdPath] && [[d cwdPath] length]) ? [d cwdPath] : @"Unavailable", nil];
+
+    for (NSUInteger i = 0; i < [dKeys count]; i++) {
+        LMLabel([dKeys objectAtIndex:i], x, y, 86.0, 11.0, YES, kMuted);
+        LMLabel([dVals objectAtIndex:i], x + 88.0, y, cw - 88.0, 11.5, NO, kInk);
+        LMLine(x, y + 20.0, x + cw, y + 20.0, kHairSoft, 1.0);
+        y += 25.0;
+    }
+
+    // Command line box
+    y += 4.0;
+    LMLabel(@"COMMAND LINE", x, y, cw, 10.0, YES, kSubtle);
+    y += 16.0;
+    CGFloat cmdH = MAX(42.0, MIN(96.0, topY + h - y - 38.0));
+    if (cmdH >= 36.0) {
+        NSRect cmdR = NSMakeRect(x, y, cw, cmdH);
+        LMFill(cmdR, kStripeBg, 8.0);
+        drawStrokeRect(cmdR, 8.0, kHairSoft, 1.0);
+        NSMutableParagraphStyle *ps = [[[NSMutableParagraphStyle alloc] init] autorelease];
+        [ps setLineBreakMode:NSLineBreakByCharWrapping];
+        [ps setLineSpacing:2.0];
+        NSDictionary *ca = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(11.0, NO), NSFontAttributeName,
+            LMColor(kInk), NSForegroundColorAttributeName,
+            ps, NSParagraphStyleAttributeName, nil];
+        [[p commandLine] drawInRect:NSInsetRect(cmdR, 8.0, 6.0) withAttributes:ca];
+    }
+
+    // Read-only safety note anchored at bottom of inspector
+    NSRect noteR = NSMakeRect(x, topY + h - 30.0, cw, 22.0);
+    LMFill(noteR, kHeaderBg, 6.0);
+    LMLabel(@"Read-only /proc monitor · Safe mode",
+            x + 10.0, NSMinY(noteR) + 4.0, cw - 20.0, 10.5, YES, kMuted);
+}
+
+@end
+
 @interface LAActivitySurfaceView : NSView {
     LAActivityController *controller;
     NSRect segRect;
@@ -298,7 +433,6 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     NSRect refreshBtnRect;
     NSRect scopeRects[3];
     NSRect tableHeaderRect;
-    NSRect copySummaryRect;
     NSRect dismissBannerRect;
 }
 - (id)initWithFrame:(NSRect)frame controller:(LAActivityController *)ctrl;
@@ -461,124 +595,10 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     }
 }
 
-- (void)drawInspectorAtX:(CGFloat)ix topY:(CGFloat)topY height:(CGFloat)h {
-    NSRect r = NSMakeRect(ix, topY, kInspectorW, h);
-    LMFill(r, kWhite, 0);
-    LMLine(ix + 0.5, topY, ix + 0.5, topY + h, kHair, 1.0);
-
-    LAProcessEntry *p = [controller selectedProcess];
-    LAProcessDetail *d = [controller selectedDetail];
-    copySummaryRect = NSZeroRect;
-
-    CGFloat x = ix + 16.0;
-    CGFloat cw = kInspectorW - 32.0;
-    CGFloat y = topY + 14.0;
-
-    LMLabel(@"PROCESS INSPECTOR", x, y, 160.0, 10.5, YES, kSubtle);
-    if (!p) {
-        LMLabel(@"Select a process to inspect its live /proc metrics.", x, y + 32.0, cw, 12.5, NO, kMuted);
-        return;
-    }
-
-    copySummaryRect = NSMakeRect(ix + kInspectorW - 96.0, topY + 10.0, 80.0, 24.0);
-    LMFill(copySummaryRect, kHeaderBg, 6.0);
-    drawStrokeRect(copySummaryRect, 6.0, kHair, 1.0);
-    LMLabel(@"Copy Info", NSMinX(copySummaryRect) + 12.0, NSMinY(copySummaryRect) + 4.5, 62.0, 11.0, YES, kInk);
-
-    y += 26.0;
-    LMLabel([p name], x, y, cw, 16.0, YES, kInk);
-    y += 24.0;
-
-    // State + PID + User pills
-    int stateBg = ([p stateChar] == 'R') ? kGreenSoft : ([p stateChar] == 'D' ? kAmberSoft : kBlueSoft);
-    int stateFg = ([p stateChar] == 'R') ? kGreen : ([p stateChar] == 'D' ? kAmber : kBlueDark);
-    NSString *stTxt = [p stateLabel];
-    NSDictionary *stAttrs = [NSDictionary dictionaryWithObject:LMFont(11.0, YES) forKey:NSFontAttributeName];
-    CGFloat stW = ceil([stTxt sizeWithAttributes:stAttrs].width) + 16.0;
-    LMFill(NSMakeRect(x, y, stW, 21.0), stateBg, 10.5);
-    LMLabel(stTxt, x + 8.0, y + 3.0, stW - 12.0, 11.0, YES, stateFg);
-
-    LMLabel([NSString stringWithFormat:@"PID %d · PPID %d · %@", [p pid], [p ppid], [p user]],
-            x + stW + 8.0, y + 3.0, cw - stW - 8.0, 11.5, NO, kMuted);
-    y += 32.0;
-
-    // 2x2 Key Metric Tiles
-    CGFloat tileW = (cw - 8.0) / 2.0;
-    NSArray *mTitles = [NSArray arrayWithObjects:@"CPU Share", @"Resident RAM", @"Virtual Size", @"Threads / FDs", nil];
-    NSString *fdStr = (d && [d openFDs] >= 0) ? [NSString stringWithFormat:@"%ld FDs", (long)[d openFDs]] : @"— FDs";
-    NSArray *mVals = [NSArray arrayWithObjects:
-        [NSString stringWithFormat:@"%.1f%%", [p cpuPercent]],
-        [LAProcSampler formatBytes:[p rssBytes]],
-        [LAProcSampler formatBytes:[p vsizeBytes]],
-        [NSString stringWithFormat:@"%ld · %@", (long)[p threads], fdStr], nil];
-    static const int mColors[4] = {kBlue, kGreen, kInk, kInk};
-
-    for (int i = 0; i < 4; i++) {
-        CGFloat tx = x + (i % 2) * (tileW + 8.0);
-        CGFloat ty = y + (i / 2) * 52.0;
-        NSRect tr = NSMakeRect(tx, ty, tileW, 44.0);
-        LMFill(tr, kStripeBg, 8.0);
-        drawStrokeRect(tr, 8.0, kHairSoft, 1.0);
-        LMLabel([mTitles objectAtIndex:i], tx + 10.0, ty + 6.0, tileW - 16.0, 10.0, YES, kSubtle);
-        LMLabel([mVals objectAtIndex:i], tx + 10.0, ty + 21.0, tileW - 16.0, 13.0, YES, mColors[i]);
-    }
-    y += 114.0;
-
-    // Detailed rows
-    NSArray *dKeys = [NSArray arrayWithObjects:@"CPU Time", @"Nice / Swap", @"I/O Read / Wr", @"Ctx Switches", @"Executable", @"Working Dir", nil];
-    NSString *ioStr = (d && [d hasIOStats])
-        ? [NSString stringWithFormat:@"%@ / %@",
-            [LAProcSampler formatBytes:[d ioReadBytes]],
-            [LAProcSampler formatBytes:[d ioWriteBytes]]]
-        : @"Unavailable";
-    NSString *ctxStr = d
-        ? [NSString stringWithFormat:@"%llu / %llu", [d voluntarySwitches], [d nonVoluntarySwitches]]
-        : @"—";
-    NSArray *dVals = [NSArray arrayWithObjects:
-        [p formattedCPUTime],
-        [NSString stringWithFormat:@"%ld · %@", (long)[p niceValue], [LAProcSampler formatBytes:[p swapBytes]]],
-        ioStr,
-        ctxStr,
-        ([d exePath] && [[d exePath] length]) ? [d exePath] : @"Unavailable",
-        ([d cwdPath] && [[d cwdPath] length]) ? [d cwdPath] : @"Unavailable", nil];
-
-    for (NSUInteger i = 0; i < [dKeys count]; i++) {
-        LMLabel([dKeys objectAtIndex:i], x, y, 86.0, 11.0, YES, kMuted);
-        LMLabel([dVals objectAtIndex:i], x + 88.0, y, cw - 88.0, 11.5, NO, kInk);
-        LMLine(x, y + 20.0, x + cw, y + 20.0, kHairSoft, 1.0);
-        y += 25.0;
-    }
-
-    // Command line box
-    y += 4.0;
-    LMLabel(@"COMMAND LINE", x, y, cw, 10.0, YES, kSubtle);
-    y += 16.0;
-    CGFloat cmdH = MAX(42.0, MIN(96.0, topY + h - y - 38.0));
-    if (cmdH >= 36.0) {
-        NSRect cmdR = NSMakeRect(x, y, cw, cmdH);
-        LMFill(cmdR, kStripeBg, 8.0);
-        drawStrokeRect(cmdR, 8.0, kHairSoft, 1.0);
-        NSMutableParagraphStyle *ps = [[[NSMutableParagraphStyle alloc] init] autorelease];
-        [ps setLineBreakMode:NSLineBreakByCharWrapping];
-        [ps setLineSpacing:2.0];
-        NSDictionary *ca = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(11.0, NO), NSFontAttributeName,
-            LMColor(kInk), NSForegroundColorAttributeName,
-            ps, NSParagraphStyleAttributeName, nil];
-        [[p commandLine] drawInRect:NSInsetRect(cmdR, 8.0, 6.0) withAttributes:ca];
-    }
-
-    // Read-only safety note anchored at bottom of inspector
-    NSRect noteR = NSMakeRect(x, topY + h - 30.0, cw, 22.0);
-    LMFill(noteR, kHeaderBg, 6.0);
-    LMLabel(@"Read-only /proc monitor · Safe mode",
-            x + 10.0, NSMinY(noteR) + 4.0, cw - 20.0, 10.5, YES, kMuted);
-}
-
 - (void)drawRect:(NSRect)dirty {
     [self computeHeaderGeometry];
     NSRect b = [self bounds];
-    CGFloat w = NSWidth(b), h = NSHeight(b);
+    CGFloat w = NSWidth(b);
     CGFloat hh = laHeaderHeight();
 
     LMFill(b, kCanvasBg, 0);
@@ -734,11 +754,6 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
             LMLabel(lbl, NSMinX(cr), NSMinY(cr), NSWidth(cr), 11.0, YES, isSort ? kBlue : kMuted);
         }
     }
-
-    // Right Process Details Inspector
-    if ([controller isInspectorVisible] && w >= 860.0) {
-        [self drawInspectorAtX:tw topY:tableAreaTop height:(h - tableAreaTop)];
-    }
 }
 
 - (void)mouseDown:(NSEvent *)event {
@@ -757,11 +772,6 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
         [controller dismissBanner:self];
         return;
     }
-    if (!NSIsEmptyRect(copySummaryRect) && NSPointInRect(p, copySummaryRect)) {
-        [controller copySelectedProcessSummary:self];
-        return;
-    }
-
     if ([controller viewMode] != LAViewResources) {
         for (int i = 0; i < 3; i++) {
             if (NSPointInRect(p, scopeRects[i])) {
@@ -1232,7 +1242,7 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
             defer:NO];
     [w setLAController:self];
     [w setReleasedWhenClosed:NO];
-    [w setMinSize:NSMakeSize(900, 580)];
+    [w setMinSize:NSMakeSize(900, 500)];
     [w setTitle:@"Activity Monitor"];
     window = w;
 
@@ -1252,6 +1262,12 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
                                              selector:@selector(searchTextChanged:)
                                                  name:NSControlTextDidChangeNotification
                                                object:searchField];
+
+    inspectorScroll = [[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+    [inspectorScroll setBorderType:NSNoBorder];
+    [inspectorScroll setHasVerticalScroller:YES];
+    [inspectorScroll setDocumentView:[[[LAInspectorView alloc] initWithController:self] autorelease]];
+    [surface addSubview:inspectorScroll];
 
     // Process Table ScrollView
     processScroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 320, 860, 400)] autorelease];
@@ -1318,6 +1334,7 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     BOOL showRes = (viewMode == LAViewResources);
     [resourcesScroll setHidden:!showRes];
     [processScroll setHidden:showRes];
+    [inspectorScroll setHidden:showRes || [surface tableWidth] >= w];
     [searchField setHidden:showRes];
 
     if (showRes) {
@@ -1327,9 +1344,15 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
         CGFloat topY = [surface tableTopY];
         CGFloat tw = [surface tableWidth];
         [processScroll setFrame:NSMakeRect(0, topY, tw, MAX(100.0, h - topY))];
+        CGFloat inspectorY = topY - kTableToolbarH - kTableHeaderH;
+        CGFloat height = MAX(1, h - inspectorY);
+        [inspectorScroll setFrame:NSMakeRect(tw, inspectorY, kInspectorW, height)];
+        [inspectorScroll setHasVerticalScroller:height < 466];
+        [[inspectorScroll documentView] setFrameSize:NSMakeSize([inspectorScroll contentSize].width, MAX(height, 466))];
         [processTable syncHeightForWidth:MAX(420.0, NSWidth([processScroll bounds]) - 16.0)];
     }
 
+    [[inspectorScroll documentView] setNeedsDisplay:YES];
     [surface setNeedsDisplay:YES];
 }
 
@@ -1387,6 +1410,7 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
 
     [processTable syncHeightForWidth:MAX(420.0, NSWidth([processScroll bounds]) - 16.0)];
     [resourcesView syncHeightForWidth:MAX(400.0, NSWidth([resourcesScroll bounds]) - 16.0)];
+    [[inspectorScroll documentView] setNeedsDisplay:YES];
     [surface setNeedsDisplay:YES];
 }
 
@@ -1440,6 +1464,7 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     selectedPID = pid;
     [self refreshSelectedDetail];
     [processTable setNeedsDisplay:YES];
+    [[inspectorScroll documentView] setNeedsDisplay:YES];
     [surface setNeedsDisplay:YES];
     LAProcessEntry *p = [self selectedProcess];
     NSLog(@"LumenActivity: selected pid=%d name=%@", pid, [p name] ?: @"?");
@@ -1470,6 +1495,7 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
 
 - (void)togglePause:(id)sender {
     paused = !paused;
+    [[inspectorScroll documentView] setNeedsDisplay:YES];
     [surface setNeedsDisplay:YES];
     NSLog(@"LumenActivity: paused=%@", paused ? @"YES" : @"NO");
 }
@@ -1477,6 +1503,7 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
 - (void)setUpdateInterval:(NSTimeInterval)seconds {
     refreshInterval = seconds;
     [self rescheduleTimer];
+    [[inspectorScroll documentView] setNeedsDisplay:YES];
     [surface setNeedsDisplay:YES];
 }
 

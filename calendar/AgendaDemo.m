@@ -319,7 +319,7 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
     AgendaViewMode viewMode;
     NSMutableArray *buttons;
     AgendaButton *reminderButton;
-    NSScrollView *timelineScroll;
+    NSScrollView *sidebarScroll, *timelineScroll;
     AgendaTimelineView *timelineView;
     AgendaRemindersPopover *remindersPopover;
     BOOL remindersOpen;
@@ -327,6 +327,7 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
     NSString *activeReminderText;
 }
 - (id)initWithFrame:(NSRect)frame controller:(id)anApp manager:(id)aManager day:(NSCalendarDate *)day;
+- (void)drawSidebarContent;
 - (void)selectDay:(NSCalendarDate *)day event:(id)event;
 - (void)setViewMode:(AgendaViewMode)mode;
 - (AgendaViewMode)viewMode;
@@ -678,6 +679,18 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 }
 @end
 
+@interface AgendaSidebar : NSView
+@end
+@implementation AgendaSidebar
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    [(AgendaSurface *)[[self enclosingScrollView] superview] drawSidebarContent];
+}
+- (void)mouseDown:(NSEvent *)event {
+    [[[self enclosingScrollView] superview] mouseDown:event];
+}
+@end
+
 @implementation AgendaSurface
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
@@ -714,6 +727,12 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
             [button setAction:@selector(performAction:)];
             [self addSubview:button]; [buttons addObject:button];
         }
+
+        sidebarScroll=[[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+        [sidebarScroll setBorderType:NSNoBorder];
+        [sidebarScroll setVerticalLineScroll:32];
+        [sidebarScroll setDocumentView:[[[AgendaSidebar alloc] initWithFrame:NSZeroRect] autorelease]];
+        [self addSubview:sidebarScroll];
 
         timelineView=[[[AgendaTimelineView alloc] initWithSurface:self] autorelease];
         timelineScroll=[[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
@@ -809,6 +828,14 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 
 - (void)layoutControls {
     CGFloat width=NSWidth([self bounds]), height=NSHeight([self bounds]);
+    // Keep the header and selected-event actions pinned while scrolling.
+    CGFloat available=MAX(1,height-62-(selectedEvent ? 54 : 0));
+    NSUInteger count=selectedDay ? [[self eventsOn:selectedDay] count] : 0;
+    CGFloat needed=497-62+MAX(1,count)*45+10;
+    [sidebarScroll setFrame:NSMakeRect(0,62,side-1,available)];
+    [sidebarScroll setHasVerticalScroller:needed>available];
+    [[sidebarScroll documentView] setFrameSize:NSMakeSize([sidebarScroll contentSize].width,MAX(needed,available))];
+    [[sidebarScroll documentView] setNeedsDisplay:YES];
     [reminderButton setFrame:NSMakeRect(width-213,17,29,29)];
     CGFloat x=width-175;
     CGFloat widths[]={29,29,58,29};
@@ -1151,15 +1178,14 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     }
 }
 
-- (void)drawSidebar {
-    CGFloat height=NSHeight([self bounds]);
-    if (!LMHeaderClass()) {
-        LMFill(NSMakeRect(17,14,31,31),0xfce1e5,8);
-        glyph(CalendarIcon,22,19,red);
-        LMLabel(@"Calendar",58,16,145,19,YES,ink);
-    }
+- (void)drawSidebarContent {
+    NSRect bounds=[[sidebarScroll documentView] bounds];
+    CGFloat width=NSWidth(bounds);
+    LMFill(bounds,sidebar,0);
+    NSAffineTransform *offset=[NSAffineTransform transform];
+    [offset translateXBy:0 yBy:-62]; [offset concat];
     [self drawMiniCalendar];
-    LMLine(17,278,side-17,278,0xdfe4ec,1);
+    LMLine(17,278,width-17,278,0xdfe4ec,1);
     LMLabel(@"Calendars",19,295,190,12,YES,muted);
     NSArray *names=calendarNames();
     for (NSUInteger i=0;i<[names count];i++) {
@@ -1174,28 +1200,35 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
         } else LMFill(NSMakeRect(20,y+6,13,13),sidebar,3);
         LMLabel(name,45,y+3,164,13,NO,shown?ink:muted);
     }
-    LMLine(17,426,side-17,426,0xdfe4ec,1);
+    LMLine(17,426,width-17,426,0xdfe4ec,1);
     LMLabel(format(selectedDay,@"%A"),19,443,186,12,YES,red);
     NSString *dayLabel=[NSString stringWithFormat:@"%@ %ld",format(selectedDay,@"%B"),(long)[selectedDay dayOfMonth]];
     LMLabel(dayLabel,18,460,194,24,YES,ink);
     NSArray *events=[self eventsOn:selectedDay];
     if (![events count]) LMLabel(@"No events scheduled",19,501,192,12,NO,muted);
-    CGFloat bottomLimit=selectedEvent?height-54:height-14;
     CGFloat y=497;
     for (id event in events) {
-        if (y+44>bottomLimit) break;
         CalendarPalette colors=palettes[calendarIndex([event store])];
-        if (event==selectedEvent) LMFill(NSMakeRect(12,y-3,side-24,45),colors.selected,7);
+        if (event==selectedEvent) LMFill(NSMakeRect(12,y-3,width-24,45),colors.selected,7);
         LMFill(NSMakeRect(19,y+4,3,27),colors.mark,1.5);
         BOOL hasBell=[event hasAlarms];
         LMLabel([event summary],31,y,hasBell?166:183,12,YES,ink);
-        if (hasBell) miniBell(side-31,y+3,colors.mark);
+        if (hasBell) miniBell(width-31,y+3,colors.mark);
         NSString *loc=eventLocation(event);
         NSString *rem=reminderCompact(event);
         NSString *detail=[loc length]?[NSString stringWithFormat:@"%@ · %@",eventTime(event),loc]:eventTime(event);
         if (rem) detail=[NSString stringWithFormat:@"%@ · %@",detail,rem];
         LMLabel(detail,31,y+18,186,10,NO,muted);
         y+=45;
+    }
+}
+
+- (void)drawSidebar {
+    CGFloat height=NSHeight([self bounds]);
+    if (!LMHeaderClass()) {
+        LMFill(NSMakeRect(17,14,31,31),0xfce1e5,8);
+        glyph(CalendarIcon,22,19,red);
+        LMLabel(@"Calendar",58,16,145,19,YES,ink);
     }
     if (selectedEvent) {
         CGFloat fy=height-44;
@@ -1424,6 +1457,9 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
             else if (point.x>=154 && point.x<219) [self deleteSelectedEvent:self];
             return;
         }
+        if (!NSPointInRect(point,[sidebarScroll frame])) return;
+        point=[[sidebarScroll documentView] convertPoint:[event locationInWindow] fromView:nil];
+        point.y+=62;
         if (point.x>=18 && point.x<214 && point.y>=132 && point.y<132+23*[self weeksShown]) {
             NSInteger day=((NSInteger)(point.y-132)/23)*7+(NSInteger)(point.x-18)/28;
             [self selectDay:shift([self firstVisibleDay],0,day) event:nil];
@@ -1536,7 +1572,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     // its final native toplevel only after the replacement surface is ready.
     BOOL native=getenv("LUMEN_NATIVE")!=NULL;
     if (native) [window orderOut:nil];
-    [window setContentMinSize:NSMakeSize(900,600)];
+    [window setContentMinSize:NSMakeSize(900,500)];
     [window setContentSize:NSMakeSize(MIN(1260,NSWidth(screen)-36),MIN(790,NSHeight(screen)-105))];
     [window setResizeIncrements:NSMakeSize(1,1)];
     NSView *root=[window contentView];
