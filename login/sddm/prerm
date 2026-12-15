@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -e
+case "$1" in
+    remove|deconfigure) update-alternatives --remove sddm-debian-theme /usr/share/sddm/themes/lumenstep ;;
+esac

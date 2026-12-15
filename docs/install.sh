@@ -41,10 +41,10 @@ install_lumenstep() (
     fetch "$base/$package" "$package"
     echo "$digest  $package" | sha256sum -c -
     echo 'Adding the LumenStep APT source and its dedicated public key.'
-    echo 'Keep a fallback desktop. Review the desktop installation plan before confirming.'
+    echo 'Review the desktop installation plan before confirming.'
     "${elevate[@]}" apt-get install -y --no-remove "./$package"
     "${elevate[@]}" apt-get -o APT::Update::Error-Mode=any update
     "${elevate[@]}" apt-get install lumenstep-desktop </dev/tty
-    echo 'Log out and choose LumenStep at your display manager.'
+    echo 'Reboot on a fresh install, or log out. Choose LumenStep at the login screen.'
 )
 install_lumenstep "$@"

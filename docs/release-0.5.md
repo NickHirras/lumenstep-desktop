@@ -1,6 +1,6 @@
 ## LumenStep 0.5
 
-This is an experimental desktop for **amd64 Debian 13 (Trixie)** and Sid. Use Trixie for Google Drive support. Keep your existing desktop and a Wayland-capable login manager available. These downloads contain Debian packages and require access to the matching Debian repositories.
+This is an experimental desktop for **amd64 Debian 13 (Trixie)** and Sid. Use Trixie for Google Drive support. If you already have a desktop, keep it available during testing. These downloads contain Debian packages and require access to the matching Debian repositories.
 
 ### What changed
 
@@ -13,13 +13,15 @@ This is an experimental desktop for **amd64 Debian 13 (Trixie)** and Sid. Use Tr
 
 ### Installation
 
-Back up your files first. On Debian 13 amd64 with curl and a graphical login manager, [review the installer](https://lumenstep.org/install.sh) and run
+Back up your files first. On Debian 13 amd64 with curl, [review the installer](https://lumenstep.org/install.sh) and run
 
 ```bash
 curl -fsSL https://lumenstep.org/install.sh | bash
 ```
 
-The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. For Debian unstable only, append ` -s -- sid` after `bash`. If curl is missing, run `sudo apt install curl ca-certificates` first. Keep a fallback desktop. Log out and select LumenStep.
+The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. For Debian unstable only, append ` -s -- sid` after `bash`. If curl is missing, run `sudo apt install curl ca-certificates` first.
+
+For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations, APT installs SDDM and the LumenStep login theme when you have no display manager. Debian installs Xorg for the greeter. LumenStep runs on Wayland. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
 
 ### Manual alternative
 
@@ -31,6 +33,8 @@ tar xzf lumenstep-trixie-0.5.0-1-amd64.tar.gz
 cd lumenstep-trixie-0.5.0-1-amd64
 sha256sum -c SHA256SUMS
 sudo apt update
+# On a minimal Debian system, include ./lumenstep-sddm-theme_*.deb
+# in the same command below if you need a graphical login.
 sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
 ```
 

@@ -12,15 +12,15 @@ podman run --rm --init -e DEBIAN_FRONTEND=noninteractive \
     if grep -E "^Inst (cinnamon|lightdm|sddm|gdm3|xserver-xorg-core) " /tmp/minimal; then
         echo "Unexpected dependency in minimal session"; exit 1
     fi
-    apt-get -y --no-remove --install-recommends install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+    apt-get -y --no-remove --install-recommends install ./lumenstep-{desktop,sddm-theme,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
     apt-get check
-    for pkg in mate-polkit mako-notifier cups rtkit dbus-user-session libpam-systemd polkitd xdg-desktop-portal \
+    for pkg in sddm lumenstep-sddm-theme mate-polkit mako-notifier cups rtkit dbus-user-session libpam-systemd polkitd xdg-desktop-portal \
         xdg-desktop-portal-gtk xdg-user-dirs gvfs-backends gvfs-fuse udisks2 udiskie \
         desktop-base pipewire-audio wireplumber upower power-profiles-daemon avahi-daemon \
         libnss-mdns fonts-noto-color-emoji gstreamer1.0-plugins-good gstreamer1.0-libav; do
         dpkg-query -W -f="\${Status}" "$pkg" | grep -qx "install ok installed" || { echo "Missing $pkg"; exit 1; }
     done
-    for pkg in cinnamon lightdm sddm gdm3 xserver-xorg-core; do
+    for pkg in cinnamon lightdm gdm3 gnome-shell plasma-workspace plasma-desktop; do
         if dpkg-query -W -f="\${Status}" "$pkg" 2>/dev/null | grep -qx "install ok installed"; then
             echo "Unexpected desktop dependency: $pkg"; exit 1
         fi

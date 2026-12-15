@@ -9,7 +9,7 @@
 
 ## Fresh Debian 13 amd64
 
-Keep a working fallback desktop and Wayland-capable display manager. On a fresh development machine install the prerequisites as an administrator, then use a regular account for builds.
+Keep any existing desktop available as a fallback. On a fresh development machine install the prerequisites as an administrator, then use a regular account for builds.
 
 ```sh
 sudo apt update

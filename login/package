@@ -39,6 +39,9 @@ Description: $description
  Part of the LumenStep native Wayland desktop preview for $distribution.
  Choose your Debian account or a temporary preview at login.
 CONTROL
+    if [[ $name = sddm-theme ]]; then
+        sed -i '/^Architecture:/a Provides: sddm-theme' "$dest/DEBIAN/control"
+    fi
     sed -i '/^$/d' "$dest/DEBIAN/control"
     # Retain the original launcher for the private preview. Installed sessions
     # use the same scripts with their resources rooted under the Debian prefix.
@@ -53,6 +56,14 @@ CONTROL
     find "$dest" -type f \( -name '*.d' -o -name stamp.make \) -delete
     dpkg-deb --root-owner-group --build "$dest" /export/
 }
+begin sddm-theme all
+theme="$dest/usr/share/sddm/themes/lumenstep"
+mkdir -p "$theme"
+install -m644 login/sddm/{Main.qml,metadata.desktop} "$theme/"
+install -m755 login/sddm/{postinst,prerm} "$dest/DEBIAN/"
+PYTHONPATH=desktop python3 -B -c 'import art, sys; art.wallpaper(1920,1200,False).write_to_png(sys.argv[1])' "$theme/Dusk.png"
+finish 'LumenStep login theme for SDDM'
+
 begin compositor
 mkdir -p "$root/opt/lumen"
 cp /opt/lumen/{labwc-native,libwlroots-0.18.so} "$root/opt/lumen/"

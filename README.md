@@ -24,24 +24,28 @@ For the fictional data shown in the tour, run `./lumen desktop`. This disposable
 
 ## Install the Debian packages
 
-On Debian 13 amd64 with curl and a graphical login manager, [review the installer](https://lumenstep.org/install.sh) and run
+On Debian 13 amd64 with curl, [review the installer](https://lumenstep.org/install.sh) and run
 
 ```bash
 curl -fsSL https://lumenstep.org/install.sh | bash
 ```
 
-The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. For Debian unstable only, append ` -s -- sid` after `bash`. If curl is missing, run `sudo apt install curl ca-certificates` first. Keep a fallback desktop. Log out and select LumenStep.
+The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. For Debian unstable only, append ` -s -- sid` after `bash`. If curl is missing, run `sudo apt install curl ca-certificates` first.
+
+For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations, APT installs SDDM and the LumenStep login theme when you have no display manager. Debian installs Xorg for the greeter. LumenStep runs on Wayland. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
 
 [Download the latest release](https://github.com/NickHirras/lumenstep-desktop/releases/latest) or build locally. See [release notes](docs/release-0.5.md) for the Debian 13 install commands.
 
-Install on **amd64 Debian 13 (Trixie) or Debian Sid** with a Wayland display manager and systemd-logind. Keep an alternative desktop available and back up your home first. **LumenStep runs directly as your Linux account.** Files, Terminal and other apps have normal access to your actual data and system services. [Read the 0.3 migration notes](login/README.md#upgrading-from-03) before upgrading. [GitHub Releases](https://github.com/NickHirras/lumenstep-desktop/releases) provides checksummed bundles.
+Install on **amd64 Debian 13 (Trixie) or Debian Sid** with systemd-logind. Back up your home first. **LumenStep runs directly as your Linux account.** Files, Terminal and other apps have normal access to your actual data and system services. [Read the 0.3 migration notes](login/README.md#upgrading-from-03) before upgrading. [GitHub Releases](https://github.com/NickHirras/lumenstep-desktop/releases) provides checksummed bundles.
 
 1. Build with `./lumen packages trixie` for Debian 13 or `./lumen packages sid` for unstable. Use `./lumen packages both` to produce both sets. The default is Trixie. Use only the directory matching your target system, `build/packages/` for Trixie or `build/packages-sid/` for Sid. Sid is a rolling target and library updates can require a new build.
 2. Copy the selected directory’s `.deb` files into an empty directory on the target machine. You can also extract the matching `build/lumenstep-<suite>-<version>-amd64.tar.gz` bundle and run `sha256sum -c SHA256SUMS` inside its directory. Open a Bash terminal there and install the full desktop with APT so it can resolve Debian dependencies.
 
    ```bash
    sudo apt update
-   sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+   # On a minimal Debian system, include ./lumenstep-sddm-theme_*.deb
+# in the same command below if you need a graphical login.
+sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
    ```
 
 3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.

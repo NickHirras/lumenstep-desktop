@@ -62,7 +62,7 @@ With APT’s default settings the [recommendations](recommends) also cover the f
 | Laptop power | UPower and power profiles, with alternatives for existing TLP or laptop-mode-tools setups |
 | Appearance and media | Debian desktop artwork, Noto fonts, color emoji, GStreamer base and good plug-ins, PulseAudio output and libav |
 
-Use `apt -s install` with the file list below to inspect the plan. Add `--no-install-recommends` to skip optional packages. Installing daemons can enable machine-wide services. With the recommended packages, udiskie handles removable storage and GVfs provides access to mounted shares. The packages leave your choice of display manager alone.
+Use `apt -s install` with the file list below to inspect the plan. Add `--no-install-recommends` to skip optional packages. Installing daemons can enable machine-wide services. With the recommended packages, udiskie handles removable storage and GVfs provides access to mounted shares. The full desktop recommends SDDM with the LumenStep theme when no display manager is installed. Debian’s SDDM theme alternative selects the installed theme. An explicit SDDM configuration takes precedence. The minimal session leaves login setup to you.
 
 ## Build and test
 
@@ -101,6 +101,8 @@ Copy the contents of the matching package directory into an empty directory on t
 sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 
 # Desktop with standard applications
+# On a minimal Debian system, include ./lumenstep-sddm-theme_*.deb
+# in the same command below if you need a graphical login.
 sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
 
 # Optional tools after installing the desktop
@@ -119,6 +121,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menu bridge and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Integrations with Debian's GWorkspace, SimpleAgenda, AddressManager and GNUMail |
 | `lumenstep-textedit`, `-controls`, `-store` | TextEdit, controls gallery and Store |
+| `lumenstep-sddm-theme` | Optional SDDM greeter with Dusk artwork, keyboard and session selectors |
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, Debian FeatherPad and Mousepad, and Qt/GTK integration |
 | `lumenstep-terminal` | Terminal using the session’s home and shell, included in both metapackages |
 | `lumenstep-developer` | Developer metapackage for the session, Terminal, ProjectCenter, Gorm, build tools and headers |
@@ -137,13 +140,15 @@ The GTK portal backend provides the color preference over the standard Settings 
 
 ## Signed APT updates
 
-On Debian 13 amd64 with curl and a graphical login manager, [review the installer](https://lumenstep.org/install.sh) and run
+On Debian 13 amd64 with curl, [review the installer](https://lumenstep.org/install.sh) and run
 
 ```bash
 curl -fsSL https://lumenstep.org/install.sh | bash
 ```
 
-The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. For Debian unstable only, append ` -s -- sid` after `bash`. If curl is missing, run `sudo apt install curl ca-certificates` first. Keep a fallback desktop. Log out and select LumenStep.
+The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. For Debian unstable only, append ` -s -- sid` after `bash`. If curl is missing, run `sudo apt install curl ca-certificates` first.
+
+For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations, APT installs SDDM and the LumenStep login theme when you have no display manager. Debian installs Xorg for the greeter. LumenStep runs on Wayland. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
 
 The installer checks a pinned public key hash, verifies the signed checksum manifest with Debian's sqv, then checks the bootstrap package before invoking APT. Inspect the script before running it. Its initial trust depends on HTTPS and the website. The primary fingerprint is `A4D0 7B46 EB6B 3BF7 59ED 07DC A014 6580 8DB3 9D93`. Compare it over an independent trusted channel.
 

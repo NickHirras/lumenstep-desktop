@@ -1,0 +1,11 @@
+[SddmGreeterTheme]
+Name=LumenStep
+Description=LumenStep sign-in
+Author=LumenStep contributors
+License=GPL-2.0-or-later
+Type=sddm-theme
+Version=0.5
+MainScript=Main.qml
+Theme-Id=lumenstep
+Theme-API=2.0
+QtVersion=6
