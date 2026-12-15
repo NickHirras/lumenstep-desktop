@@ -1,6 +1,6 @@
 # LumenStep Desktop
 
-LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. Qt and GTK editors run directly on Wayland. The six GNUstep apps still use a private XWayland server managed by labwc.
+LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. The native session runs GNUstep, Qt and GTK apps directly on Wayland. The full desktop keeps a private XWayland server for its six GNUstep apps.
 
 [![LumenStep Desktop with the Studio folder, Afterglow preview, menu bar and dock](docs/screenshots/desktop.png)](docs/screenshots/desktop.png)
 
@@ -24,15 +24,23 @@ The top panel follows the focused window. Try **View → As Grid** in Files, swi
 
 ### Try a session without XWayland
 
-Run `./lumen desktop-native` to open FeatherPad with a sample field journal. Launch Mousepad from the dock and switch between the two editors. Try **File → New** in the top panel. The active editor opens an untitled tab. Both editors are also available under **Applications** in the full desktop.
+Run `./lumen desktop-native` to open **TextEdit** with a formatted field journal. Use **Ctrl+N** to open a second document and **Ctrl+S** to save. The native GNUstep backend maps Control to AppKit’s Command modifier. Edits are temporary and disappear when the session closes.
+
+[![GNUstep TextEdit showing the Field Notes RTF document on native Wayland](docs/screenshots/native-textedit.png)](docs/screenshots/native-textedit.png)
+
+Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edit the display name and copy it into another app. The GNUstep pasteboard server shares UTF-8 text with the nested Wayland session. Rich text and images are outside the clipboard bridge’s scope.
+
+[![GNUstep Controls with the native Wayland View menu](docs/screenshots/native-gallery.png)](docs/screenshots/native-gallery.png)
+
+**FeatherPad** and **Mousepad** open the same sample journal in plain text. Try **File → New** in the top panel. Both editors also run natively under **Applications** in the full desktop.
 
 | FeatherPad · Qt 6 | Mousepad · GTK 3 |
 | --- | --- |
 | [![FeatherPad with its native Wayland global menu](docs/screenshots/qt-menu.png)](docs/screenshots/qt-menu.png) | [![Mousepad with its native Wayland global menu](docs/screenshots/gtk-menu.png)](docs/screenshots/gtk-menu.png) |
 
-FeatherPad uses [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. Mousepad publishes a GTK menu model and actions. Both associate menus with individual Wayland surfaces. Apps that don't export menus keep their in-window controls.
+GNUstep and FeatherPad use [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. Mousepad publishes a GTK menu model and actions. Both associate menus with individual Wayland surfaces. Apps that don't export menus keep their in-window controls.
 
-The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the full desktop. Run `./lumen desktop-native-test` to exercise the two native editors headlessly.
+The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the full desktop. Run `./lumen desktop-native-test` to test all four native applications headlessly.
 
 ### Unified window headers
 
@@ -95,13 +103,13 @@ Run `./lumen suite-test` for all three tests in parallel on separate virtual dis
 
 Run `./lumen screenshots` with Podman, Python 3, curl, tar and sha256sum installed. It runs the app and Wayland tests on private displays, then refreshes [the gallery](docs/screenshots) with metadata stripped. Review the images before committing. The command never captures your desktop or opens your personal documents.
 
-## Native Wayland experiment
+## GNUstep Wayland backend
 
-[View the gallery running under Weston](docs/screenshots/wayland.png).
+The [backend patch](wayland/backend.patch) builds against GNUstep Back 0.32.0. It handles keyboard focus independently of pointer location, translates XKB symbols into AppKit characters, requests compositor decorations and publishes each window’s menu through KDE AppMenu. The [pasteboard integration](wayland/WaylandPasteboard.m) runs in the native session’s own `gpbs` process.
 
-Run `./lumen wayland-test` to build Debian's GNUstep backend from source with Wayland and Cairo. The [test image](wayland/Containerfile) moves one Objective-C instance variable declaration into the interface for GCC compatibility. Weston runs on a private Xvfb display to provide a virtual monitor, pointer and keyboard. The gallery runs with `DISPLAY` unset and connects directly to Weston's Wayland socket. No host display socket is mounted.
+Use `./lumen desktop-native-test` for the LumenStep integration test. The independent `./lumen wayland-test` runs [the gallery under Weston](docs/screenshots/wayland.png) with `DISPLAY` unset for the client. Weston uses Xvfb for a virtual monitor, pointer and keyboard. No host display socket is mounted for either test.
 
-The test checks for a Wayland top-level surface and buffer attachment, presses a button, types in a field and changes gallery pages. See `build/wayland/gallery.png`, `buttons.png` and `client.log`. This is a test of the gallery only. The three application demos still use the packaged X11 backend. The backend crashed during initial testing with Weston's headless configuration without a pointer. Input methods, clipboard, resizing and display scaling still need separate validation.
+This backend is experimental. Complex input methods, drag and drop, fractional scaling and pointerless sessions still need work. The standalone app launchers use the packaged X11 backend.
 
 ## GNUMail with Lumen
 

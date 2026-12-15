@@ -6,6 +6,8 @@ mkdir -p "$HOME/.config/gtk-3.0"
 printf "[Settings]\ngtk-shell-shows-menubar=1\n" >"$HOME/.config/gtk-3.0/settings.ini"
 if [[ -n ${LUMEN_NATIVE:-} ]]; then
     unset DISPLAY
+    export PATH="/opt/lumen:$PATH"
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
     cp /desktop/Fieldwork.txt /tmp/
 else
     defaults write NSGlobalDomain GSAppOwnsMiniwindow NO

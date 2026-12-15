@@ -6,6 +6,7 @@ mkdir -p build/desktop
 ./lumen build
 podman build -q -t localhost/lumen-apps -f Containerfile.apps .
 podman build -q -t localhost/lumen-editor -f textedit/Containerfile .
+podman build -q -t localhost/lumen-wayland -f wayland/Containerfile .
 podman build -q -t localhost/lumen-desktop -f desktop/Containerfile .
 opts=(--rm --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -e HOME=/home/lumen --init --network=none --tz=local -v "$PWD/desktop:/desktop:ro"
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"

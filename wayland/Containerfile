@@ -3,10 +3,27 @@ FROM localhost/lumen-dev:latest
 RUN echo 'deb-src http://deb.debian.org/debian trixie main' >/etc/apt/sources.list.d/source.list && \
     apt-get update -qq && apt-get install -y --no-install-recommends \
       libcairo2-dev libwayland-dev libxkbcommon-dev libfontconfig-dev weston && rm -rf /var/lib/apt/lists/*
-RUN apt-get update -qq && \
-    cd /tmp && apt-get source gnustep-back && cd gnustep-back-*/ && \
+RUN apt-get update -qq && cd /tmp && apt-get source gnustep-back=0.32.0-3 && rm -rf /var/lib/apt/lists/*
+COPY desktop/protocols/appmenu.xml /tmp/
+RUN cd /tmp/gnustep-back-0.32.0/Source/wayland && \
+    wayland-scanner client-header /tmp/appmenu.xml appmenu-client.h && \
+    wayland-scanner private-code /tmp/appmenu.xml appmenu-code.c
+RUN apt-get update -qq && apt-get install -y --no-install-recommends wayland-protocols && rm -rf /var/lib/apt/lists/*
+COPY wayland/wlr-data-control-unstable-v1.xml /tmp/
+RUN cd /tmp/gnustep-back-0.32.0 && \
+    xml=/usr/share/wayland-protocols/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml && \
+    wayland-scanner client-header "$xml" Source/wayland/decoration-client.h && \
+    wayland-scanner private-code "$xml" Source/wayland/decoration-code.c && \
+    wayland-scanner client-header /tmp/wlr-data-control-unstable-v1.xml Tools/control-client.h && \
+    wayland-scanner private-code /tmp/wlr-data-control-unstable-v1.xml Tools/control-code.c
+COPY wayland/backend.patch /tmp/
+RUN cd /tmp/gnustep-back-0.32.0 && patch -p1 < /tmp/backend.patch && \
     export GNUSTEP_MAKEFILES=$(gnustep-config --variable=GNUSTEP_MAKEFILES) && \
     ./configure --enable-server=wayland --enable-graphics=cairo --with-name=wayland && \
-    sed -i '/^@interface WaylandCairoShmSurface/{n;s/{/{\n    struct pool_buffer *pbuffer;/;}' Headers/cairo/WaylandCairoShmSurface.h && \
-    sed -i '/^@implementation WaylandCairoShmSurface$/,+3c@implementation WaylandCairoShmSurface' Source/cairo/WaylandCairoShmSurface.m && \
-    make -j4 && make install && rm -rf /tmp/gnustep-back* /var/lib/apt/lists/*
+    make -j8 && make install
+COPY wayland/WaylandPasteboard.m /tmp/gnustep-back-0.32.0/Tools/
+RUN cd /tmp/gnustep-back-0.32.0/Tools && \
+    sed -i 's/@"XPbOwner"/@"WaylandPbOwner"/' gpbs.m && \
+    sed -i 's/^gpbs_OBJC_FILES = gpbs.m$/gpbs_OBJC_FILES = gpbs.m WaylandPasteboard.m/' GNUmakefile && \
+    echo 'ADDITIONAL_TOOL_LIBS += -lwayland-client' >>GNUmakefile.preamble && \
+    export GNUSTEP_MAKEFILES=$(gnustep-config --variable=GNUSTEP_MAKEFILES) && make -j4 && make install

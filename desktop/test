@@ -32,8 +32,66 @@ launch() {
 if [[ -n ${LUMEN_NATIVE:-} ]]; then
     test -z "${DISPLAY:-}"
     test ! -x /usr/bin/Xwayland
+    # wl-paste expects all three standard file descriptors to be open.
+    exec </dev/null
+    launch 768 Gallery
+    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    click 600 335
+    grep -q 'Pressed Primary' /out/Controls.log
+    click 1100 356
+    # Keyboard focus must survive the pointer leaving the window.
+    point 10 680
+    wtype -k End ' Café Demo'
+    sleep .35
+    grep -q 'Edited name' /out/Controls.log
+    wtype -M ctrl -k a -k c -m ctrl
+    sleep .4
+    test "$(timeout 3 wl-paste -n)" = "Alex Morgan Café Demo"
+    printf "North Shore — Café" | wl-copy
+    sleep .4
+    wtype -M ctrl -k a -k v -m ctrl
+    sleep .4
+    wtype -M ctrl -k a -k c -m ctrl
+    sleep .4
+    test "$(timeout 3 wl-paste -n)" = "North Shore — Café"
+    wl-paste --list-types | grep -q application/x-lumen-gnustep-owner
+    click 280 17
+    point 306 86
+    grim /out/native-gallery.png
+    click 306 86
+    grep -q 'Page 1 Lumen' /out/Controls.log
+    wlrctl toplevel maximize app_id:Gallery
+    sleep .6
+    grim /out/native-max.png
+    test "$(convert /out/native-max.png -format "%[hex:p{1500,720}]" info:)" = F6F8FC
+    wlrctl toplevel close app_id:Gallery
+    sleep .7
+    if wlrctl toplevel list | grep -q '^Gallery:'; then exit 1; fi
+
+    launch 704 TextEdit
+    point 1450 700
+    grim /out/native-textedit.png
+    click 827 578
+    wtype -M ctrl -k a -k c -m ctrl
+    sleep .4
+    timeout 3 wl-paste -n | grep 'The light before sunrise'
+    wtype -k Right ' Roundtrip'
+    wtype -M ctrl -k s -m ctrl
+    sleep .8
+    grep -q Roundtrip /tmp/FieldNotes.rtf
+    grep -q 'The light before sunrise' /tmp/FieldNotes.rtf
+    wtype -M ctrl -k n -m ctrl
+    sleep .8
+    wlrctl toplevel list state:active | grep '^TextEdit: Untitled'
+    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    wlrctl toplevel close state:active
+    sleep .6
+    wlrctl toplevel list state:active | grep FieldNotes
+    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    wlrctl toplevel minimize state:active
+    sleep .5
     for app in featherpad mousepad; do
-        if [[ $app == featherpad ]]; then x=766; else x=834; fi
+        if [[ $app == featherpad ]]; then x=832; else x=898; fi
         launch "$x" "$app"
         wlrctl toplevel list state:active | grep -q "Fieldwork.txt"
         # Move the window clear of the open panel menu.
@@ -49,12 +107,43 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
         wlrctl toplevel list state:active | tee "/out/native-$app-title"
         grep -q "^$app: Untitled" "/out/native-$app-title"
     done
-    click 766 945
+    # Carry TextEdit's selection through the two real editors. Appending a
+    # marker proves that each one pasted and exported a new selection.
+    for app in featherpad mousepad; do
+        wlrctl toplevel focus "app_id:$app"
+        expect_active "$app"
+        click 921 411
+        if [[ $app == mousepad ]]; then
+            click 287 18
+            click 349 177   # Edit → Paste
+        else
+            wtype -M ctrl -k v -m ctrl
+        fi
+        sleep .4
+        wtype -d 25 " $app"
+        sleep .25
+        if [[ $app == mousepad ]]; then
+            click 287 18
+            click 349 298   # Edit → Select All
+            click 287 18
+            click 349 147   # Edit → Copy
+        else
+            wtype -M ctrl -k a -s 200 -k c -m ctrl
+        fi
+        sleep .5
+        grim "/out/$app-selected.png"
+        timeout 3 wl-paste -n >"/out/$app-clipboard.txt"
+        grep -q 'The light before sunrise' "/out/$app-clipboard.txt"
+        grep -q "$app" "/out/$app-clipboard.txt"
+    done
+    grep -q 'featherpad mousepad' /out/mousepad-clipboard.txt
+    click 832 945
     expect_active featherpad
     sleep .4
     grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    if grep -Ei 'exception|unrecognized selector' /out/{TextEdit,Controls,pasteboard}.log; then exit 1; fi
     if grep -l '^Xwayland$' /proc/[0-9]*/comm; then exit 1; fi
-    echo 'Verified native FeatherPad and Mousepad, focus switching, KDE AppMenu and GTK File → New with DISPLAY unset and XWayland masked' >/out/passed
+    echo 'Verified native GNUstep Controls, TextEdit RTF save, UTF-8 clipboard, FeatherPad and Mousepad, focus switching, KDE AppMenu and GTK File → New with DISPLAY unset and XWayland masked' >/out/passed
     exit 0
 fi
 point 1599 999

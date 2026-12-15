@@ -186,6 +186,12 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
             [item setTarget:self];
             [item setTag:i];
         }
+        NSMenu *edit=[[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
+        [[main addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:edit];
+        [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+        [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+        [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+        [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
         [NSApp setMainMenu:main];
     }
     window=[[NSWindow alloc] initWithContentRect:R(0,0,1080,716)

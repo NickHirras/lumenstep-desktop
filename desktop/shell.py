@@ -26,8 +26,14 @@ EXTRAS = {
     'Mousepad': ('mousepad', ['env','-u','DISPLAY','GDK_BACKEND=wayland','mousepad']),
 }
 NATIVE = 'LUMEN_NATIVE' in os.environ
-PROGRAMS = EXTRAS if NATIVE else {**APPS, **EXTRAS}
-DOCK = EXTRAS if NATIVE else APPS
+NATIVE_APPS = {
+    'TextEdit': ('TextEdit', [*APPS['TextEdit'][1], '-GSBackend', 'libgnustep-wayland']),
+    'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-GSBackend', 'libgnustep-wayland',
+        '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
+    **EXTRAS,
+}
+PROGRAMS = NATIVE_APPS if NATIVE else {**APPS, **EXTRAS}
+DOCK = NATIVE_APPS if NATIVE else APPS
 TEST = 'LUMEN_SESSION_TEST' in os.environ
 
 css = Gtk.CssProvider()
@@ -138,7 +144,7 @@ class Desktop:
         if TEST:
             GLib.timeout_add(600,self.exercise)
         else:
-            GLib.timeout_add(500,self.open,'FeatherPad' if NATIVE else 'Files')
+            GLib.timeout_add(500,self.open,'TextEdit' if NATIVE else 'Files')
 
     def paint(self, win, ctx):
         w,h=win.get_allocated_width(),win.get_allocated_height()
@@ -188,6 +194,8 @@ class Desktop:
 
     def open(self, name):
         ident,argv=PROGRAMS[name]
+        if NATIVE and TEST and name == 'Controls':
+            argv = ['env', 'LUMEN_TEST=1', *argv]
         if NATIVE and name in EXTRAS:
             argv = [*argv, '/tmp/Fieldwork.txt']
         if name in self.apps and self.apps[name].poll() is None:

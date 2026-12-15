@@ -1,16 +1,18 @@
 # Licensing notes for contributors
 
-The [project license](LICENSE) grants **GPL-2.0-or-later** for the original desktop shell, app integrations, gallery and supporting code. The reusable [theme](theme) and [LumenKit](kit) use **LGPL-2.1-or-later**. Each component has its own license. The two licenses are not interchangeable options for every file.
+The [project license](LICENSE) grants **GPL-2.0-or-later** for the original desktop shell, app integrations, gallery and supporting code. The reusable [theme](theme) and [LumenKit](kit) use **LGPL-2.1-or-later**. Each component has its own license. The native pasteboard integration follows the GNUstep pasteboard tool’s GPL-3.0-or-later terms.
 
 ## What we build
 
-The repository contains a shell, theme, AppKit bundles, build scripts, patches and sample data. The scripts fetch separate upstream projects. We use packaged GNUstep libraries and applications, compile a modified TextEdit, and make a small source adjustment to the GNUstep Wayland backend in a test image.
+The repository contains a shell, theme, AppKit bundles, build scripts, patches and sample data. The scripts fetch separate upstream projects. We use packaged GNUstep libraries and applications, compile a modified TextEdit, and build a patched GNUstep Wayland backend and pasteboard server for the native session.
 
 The table lists the principal licenses recorded in the installed Debian packages. Individual files, tools, images and fonts can have different terms. Check the complete copyright files for the versions actually distributed.
 
 | Component | Principal terms | Integration |
 | --- | --- | --- |
-| [GNUstep GUI](https://sources.debian.org/src/gnustep-gui/0.32.0-3/debian/copyright/) and [Back](https://sources.debian.org/src/gnustep-back/0.32.0-3/debian/copyright/) | LGPL-2.1-or-later for the libraries | AppKit, theme, backend experiment |
+| [GNUstep GUI](https://sources.debian.org/src/gnustep-gui/0.32.0-3/debian/copyright/) and [Back](https://sources.debian.org/src/gnustep-back/0.32.0-3/debian/copyright/) | LGPL-2.1-or-later for the libraries | AppKit, theme, [Wayland backend patch](wayland/backend.patch) |
+| [GNUstep gpbs](https://sources.debian.org/src/gnustep-back/0.32.0-3/Tools/gpbs.m/) and [Wayland pasteboard owner](wayland/WaylandPasteboard.m) | [GPL-3.0-or-later](LICENSES/GPL-3.0-or-later.txt) | Separate native pasteboard process |
+| [wlroots data-control XML](wayland/wlr-data-control-unstable-v1.xml) | Permissive license included in the XML | Client bindings generated at build time |
 | [Addresses](https://sources.debian.org/src/gnustep-addresses/0.5.0-2/debian/copyright/) | LGPL-2.1-or-later | Contacts integration |
 | [GWorkspace](https://sources.debian.org/src/gworkspace/1.1.0-2/debian/copyright/), [SimpleAgenda](https://sources.debian.org/src/agenda.app/0.47-2/debian/copyright/) and [GNUMail](https://sources.debian.org/src/gnumail/1.4.0-3/debian/copyright/) | GPL-2.0-or-later for the apps | In-process plug-ins that access application objects |
 | [KDE AppMenu protocol](desktop/protocols/appmenu.xml) | MIT, David Edmundson | Server bindings generated at build time |
@@ -22,7 +24,7 @@ The table lists the principal licenses recorded in the installed Debian packages
 
 ## How the split works
 
-Original source files carry SPDX identifiers. For patches, the GPL grant covers original LumenStep additions only. Existing context and removed lines retain their upstream terms. Preserve upstream notices, including the [TextEdit notice](textedit/UPSTREAM-COPYRIGHT), when preparing a distribution.
+Original source files carry SPDX identifiers. The additions to the GNUstep backend patch use LGPL-2.1-or-later. For the other patches, the project GPL grant covers original LumenStep additions only. Existing context and removed lines retain their upstream terms. Preserve upstream notices, including the [TextEdit notice](textedit/UPSTREAM-COPYRIGHT), when preparing a distribution.
 
 The shell runs in a separate process from labwc. The app plug-ins, in contrast, call into their hosts and share internal objects. The GPL choice for these plug-ins follows the conservative combined-work interpretation in the [GNU GPL FAQ](https://www.gnu.org/licenses/gpl-faq.html#GPLPlugins). The LGPL lets independent applications reuse the theme and kit subject to its conditions. See [LGPL 2.1 sections 2, 5 and 6](LICENSES/LGPL-2.1-or-later.txt).
 

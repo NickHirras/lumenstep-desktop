@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <AppKit/AppKit.h>
+#import <GNUstepGUI/GSDisplayServer.h>
 #include <gio/gio.h>
 #include <libdbusmenu-glib/server.h>
 #include <libdbusmenu-glib/menuitem.h>
 
 #define MENU_PATH "/org/lumenstep/MenuBar"
 #define REGISTRAR "com.canonical.AppMenu.Registrar"
+
+@interface GSDisplayServer (LumenWayland)
+- (BOOL)publishMenuService:(NSString *)service path:(NSString *)path forWindow:(int)win;
+@end
 
 // Dispatch the original menu item through AppKit, including responder-chain
 // actions. Don't rely on an old index after a dynamic submenu changes.
@@ -18,7 +23,7 @@ static void activateItem(DbusmenuMenuitem *wire, guint time, gpointer data) {
 }
 static void releaseItem(gpointer data) { [(id)data release]; }
 
-// GNUstep's X11 backend maps Command to left Alt in this session.
+// The Wayland backend maps Control to AppKit Command.
 static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire) {
     NSString *key=[item keyEquivalent];
     if ([key length]!=1 || [key characterAtIndex:0]<33 || [key characterAtIndex:0]>126) return;
@@ -26,7 +31,7 @@ static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire) {
     const char *keys[5];
     int n=0;
     if (flags & NSControlKeyMask) keys[n++]="Control";
-    if (flags & NSCommandKeyMask) keys[n++]="Alt";
+    if (flags & NSCommandKeyMask) keys[n++]=[GSCurrentServer() respondsToSelector:@selector(publishMenuService:path:forWindow:)] ? "Control" : "Alt";
     if ((flags & NSShiftKeyMask) || ![key isEqual:[key lowercaseString]]) keys[n++]="Shift";
     keys[n++]=[[key lowercaseString] UTF8String];
     GVariant *combo=g_variant_new_strv(keys,n);
@@ -107,6 +112,14 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
     for (int n=0;n<32 && g_main_context_iteration(NULL,FALSE);n++) {}
     NSWindow *window=[NSApp keyWindow];
     if (!window || ![NSApp mainMenu]) return;
+    GSDisplayServer *display=GSCurrentServer();
+    if ([display respondsToSelector:@selector(publishMenuService:path:forWindow:)]) {
+        if (++ticks%5) return;
+        syncMenu([NSApp mainMenu],root);
+        NSString *service=[NSString stringWithUTF8String:g_dbus_connection_get_unique_name(bus)];
+        [display publishMenuService:service path:@MENU_PATH forWindow:(int)[window windowNumber]];
+        return;
+    }
     unsigned int xid=(unsigned int)(uintptr_t)[window windowRef];
     if (!xid || (registered==xid && ++ticks%10)) return;
     syncMenu([NSApp mainMenu],root);

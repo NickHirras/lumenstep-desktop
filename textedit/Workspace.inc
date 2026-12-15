@@ -108,6 +108,7 @@ enum { NewDoc, OpenDoc, SaveDoc, UndoEdit, RedoEdit, BoldText, ItalicText, Under
     family=[self menu:@"Inter|Liberation Serif|Liberation Sans|Liberation Mono|DejaVu Sans|DejaVu Serif" tag:Family];
     sizes=[self menu:@"10|11|12|13|14|15|16|17|18|20|22|24|28|32|36|42|48|56|64|72" tag:Size];
     NSNotificationCenter *nc=[NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(windowClosing:) name:NSWindowWillCloseNotification object:[self window]];
     for (NSString *n in [NSArray arrayWithObjects:NSTextDidChangeNotification,NSTextViewDidChangeSelectionNotification,NSTextViewDidChangeTypingAttributesNotification,NSWindowDidBecomeKeyNotification,nil])
         [nc addObserver:self selector:@selector(changed:) name:n object:nil];
     [self resizeSubviewsWithOldSize:NSZeroSize]; [self refresh];
@@ -117,6 +118,9 @@ enum { NewDoc, OpenDoc, SaveDoc, UndoEdit, RedoEdit, BoldText, ItalicText, Under
     [self resizeSubviewsWithOldSize:NSZeroSize];
     [self refresh];
 }
+// The controller can release its window before dealloc. Stop receiving global
+// selection and focus notifications while the controller is still alive.
+- (void)windowClosing:(NSNotification *)note { [self detach]; }
 - (void)detach {
     owner=nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];

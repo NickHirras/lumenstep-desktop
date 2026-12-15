@@ -19,6 +19,8 @@ shot desktop/wallpaper wallpaper
 shot desktop/desktop windows
 shot desktop/window-menu window-menu
 shot desktop/global-menu global-menu
+shot desktop/native-gallery native-gallery
+shot desktop/native-textedit native-textedit
 shot desktop/native-featherpad-drop qt-menu
 shot desktop/native-mousepad-drop gtk-menu
 shot desktop/calendar desktop-calendar
