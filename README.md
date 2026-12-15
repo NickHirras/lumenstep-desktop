@@ -212,6 +212,10 @@ GNUstep uses [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMe
 
 The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the mixed desktop. Run `./lumen desktop-test` to exercise the native editors, gallery, Files, Calendar, Contacts and Mail headlessly. Run `./lumen drag-test` for the Store handoff.
 
+### Native dialogs
+
+The Lumen GNUstep theme supplies shared Open and Save panels with resizable columns, larger rows and keyboard navigation. Standard alerts keep application icons and use the Lumen mark in place of the generic GNUstep icon. Apps with custom pickers and dialogs from other toolkits use their own layouts.
+
 ### Unified window headers
 
 Floating windows have rounded corners that square off when maximized. The native compositor rounds the top of a unified header even when its title changes, as in Terminal. Files, Calendar, Contacts and Mail also put the window buttons and app tools in one row. In Files, switch views or search the current folder. In the mixed session, click the app name beside the window buttons in Calendar, Contacts or Mail to show or hide a local copy of its menu bar. TextEdit, the gallery and secondary windows keep a separate title bar.

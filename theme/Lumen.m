@@ -168,6 +168,106 @@ static void markViewTreeNeedsDisplay(NSView *view) {
     }
 }
 
+// Preserve AppKit's file handling, field editor, delegates and accessory views.
+// Only the browser inside these two panels uses this cell.
+@interface LMFileCell : NSBrowserCell
+@end
+@implementation LMFileCell
+- (NSSize)cellSize {
+    NSSize s = [super cellSize];
+    s.height = MAX(30, [[self font] defaultLineHeightForFont] + 10);
+    return s;
+}
+- (void)drawWithFrame:(NSRect)r inView:(NSView *)view {
+    LMPalette p = LMPaletteCurrent();
+    BOOL selected = [self isHighlighted] || [self state] == NSOnState;
+    if (selected) pill(NSInsetRect(r,2,1),6,p.accentSoft,0,NO);
+    unsigned int ink = ![self isEnabled] ? p.disabledText : selected ? p.accentText : p.ink;
+    CGFloat x = NSMinX(r)+10, y = floor(NSMidY(r));
+    if ([self isLeaf]) {
+        pill(R(x+2,y-8,12,16),2,p.controlBg,p.muted,YES);
+        [rgb(p.muted) set];
+        NSRectFill(R(x+5,y-3,6,1)); NSRectFill(R(x+5,y+1,4,1));
+    } else {
+        pill(R(x,y-7,8,6),2,p.accentFill,0,NO);
+        pill(R(x,y-5,16,12),2,p.accentFill,0,NO);
+        [rgb(ink) set];
+        NSBezierPath *arrow = [NSBezierPath bezierPath];
+        [arrow setLineWidth:1.5];
+        [arrow moveToPoint:NSMakePoint(NSMaxX(r)-14,y-3)];
+        [arrow relativeLineToPoint:NSMakePoint(3,3)];
+        [arrow relativeLineToPoint:NSMakePoint(-3,3)];
+        [arrow stroke];
+    }
+    NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [style setLineBreakMode:NSLineBreakByTruncatingMiddle];
+    NSFont *font = [NSFont systemFontOfSize:13];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,
+        rgb(ink),NSForegroundColorAttributeName,style,NSParagraphStyleAttributeName,nil];
+    CGFloat h = [font defaultLineHeightForFont];
+    [[self stringValue] drawInRect:R(x+23,y-floor(h/2),MAX(0,r.size.width-54),h+2) withAttributes:attrs];
+}
+@end
+
+static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form, NSButton *ok) {
+    NSView *top = [browser superview], *bottom = [form superview];
+    for (NSView *v in [top subviews]) {
+        if (v != browser && ([v isKindOfClass:[NSBox class]] ||
+            [v tag] == NSFileHandlingPanelImageButton || [v tag] == NSFileHandlingPanelTitleField))
+            [v setHidden:YES];
+    }
+    [panel setContentMinSize:NSMakeSize(470,310)];
+    [panel setContentSize:NSMakeSize(680,440)];
+    NSRect area = NSInsetRect([top bounds],14,6);
+    [browser setFrame:area];
+    [browser setCellClass:[LMFileCell class]];
+    [browser setMinColumnWidth:196];
+    [browser setMaxVisibleColumns:3];
+    CGFloat w = NSWidth([bottom bounds]);
+    [form setFrame:R(16,39,w-32,24)];
+    [form setCellSize:NSMakeSize(w-32,24)];
+    [form setEntryWidth:w-32];
+    NSArray *names = [NSArray arrayWithObjects:@"Home",@"Mount",@"Eject",nil];
+    NSInteger tags[] = {NSFileHandlingPanelHomeButton,NSFileHandlingPanelDiskButton,NSFileHandlingPanelDiskEjectButton};
+    for (int i=0;i<3;i++) {
+        NSButton *b = (NSButton *)[bottom viewWithTag:tags[i]];
+        [b setImagePosition:NSNoImage];
+        [b setTitle:[names objectAtIndex:i]];
+        [b setAutoresizingMask:NSViewMaxXMargin];
+        [b setFrame:R(14+i*76,5,70,29)];
+    }
+    [[bottom viewWithTag:NSFileHandlingPanelCancelButton] setFrame:R(w-208,5,92,29)];
+    [ok setFrame:R(w-106,5,92,29)];
+    [ok setImagePosition:NSNoImage];
+    [ok setTitle:[panel isKindOfClass:[NSOpenPanel class]] ? @"Open" : @"Save"];
+}
+
+@interface LMOpenPanel : NSOpenPanel
+@end
+@interface LMSavePanel : NSSavePanel
+@end
+
+@implementation LMOpenPanel
+- (id)init {
+    if ((self = [super init])) {
+        styleFilePanel(self,_browser,_form,_okButton);
+        _originalSize = [[self contentView] frame].size;
+        _originalMinSize = [self minSize];
+    }
+    return self;
+}
+@end
+@implementation LMSavePanel
+- (id)init {
+    if ((self = [super init])) {
+        styleFilePanel(self,_browser,_form,_okButton);
+        _originalSize = [[self contentView] frame].size;
+        _originalMinSize = [self minSize];
+    }
+    return self;
+}
+@end
+
 @interface LumenTheme : GSTheme {
     NSColorList *palette;
     LMAppearance appearance;
@@ -184,6 +284,8 @@ static void markViewTreeNeedsDisplay(NSView *view) {
 @end
 
 @implementation LumenTheme
+- (Class)openPanelClass { return [LMOpenPanel class]; }
+- (Class)savePanelClass { return [LMSavePanel class]; }
 
 - (id)initWithBundle:(NSBundle *)bundle {
     self = [super initWithBundle:bundle];
@@ -279,7 +381,39 @@ static void markViewTreeNeedsDisplay(NSView *view) {
     }
 }
 
+// Keep application-supplied icons and the alert's original actions and shortcuts.
+- (void)styleAlert:(NSNotification *)note {
+    NSWindow *window = [note object];
+    if (![window isKindOfClass:NSClassFromString(@"GSAlertPanel")]) return;
+    for (NSView *view in [[window contentView] subviews]) {
+        if (![view isKindOfClass:[NSButton class]]) continue;
+        NSButton *button = (NSButton *)view;
+        if ([[button keyEquivalent] isEqual:@"\r"] && [button image] == [NSImage imageNamed:@"common_ret"])
+            [button setImagePosition:NSNoImage];
+        if ([button imagePosition] != NSImageOnly || [button isEnabled]) continue;
+        // NSApplication copies the stock icon but shares its bitmap representations.
+        NSImageRep *stock = [[[NSImage imageNamed:@"GNUstep"] representations] firstObject];
+        if (!stock || [[[button image] representations] indexOfObjectIdenticalTo:stock] == NSNotFound) continue;
+        LMPalette p = [self currentPalette];
+        NSImage *badge = [[[NSImage alloc] initWithSize:NSMakeSize(48,48)] autorelease];
+        [badge lockFocus];
+        pill(R(3,3,42,42),12,p.accentFill,0,NO);
+        [rgb(p.onAccent) set];
+        NSBezierPath *spark = [NSBezierPath bezierPath];
+        [spark moveToPoint:NSMakePoint(24,39)];
+        [spark curveToPoint:NSMakePoint(39,24) controlPoint1:NSMakePoint(26,29) controlPoint2:NSMakePoint(29,26)];
+        [spark curveToPoint:NSMakePoint(24,9) controlPoint1:NSMakePoint(29,22) controlPoint2:NSMakePoint(26,19)];
+        [spark curveToPoint:NSMakePoint(9,24) controlPoint1:NSMakePoint(22,19) controlPoint2:NSMakePoint(19,22)];
+        [spark curveToPoint:NSMakePoint(24,39) controlPoint1:NSMakePoint(19,26) controlPoint2:NSMakePoint(22,29)];
+        [spark fill];
+        [badge unlockFocus];
+        [button setImage:badge];
+    }
+}
+
 - (void)activate {
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(styleAlert:)
+        name:NSWindowDidBecomeKeyNotification object:nil];
     if (!refreshing) {
         appearance = LMAppearanceReadCached(YES);
         hasAppearance = YES;
@@ -299,6 +433,7 @@ static void markViewTreeNeedsDisplay(NSView *view) {
 }
 
 - (void)deactivate {
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidBecomeKeyNotification object:nil];
     if (!refreshing) {
         active = NO;
         [self stopWatcher];

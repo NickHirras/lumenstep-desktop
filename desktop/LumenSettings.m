@@ -207,7 +207,10 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
         NSString *pictures=[NSHomeDirectory() stringByAppendingPathComponent:@"Pictures"];
         [panel setDirectory:[[NSFileManager defaultManager] fileExistsAtPath:pictures] ? pictures : NSHomeDirectory()];
         [panel setNameFieldStringValue:@""];
-        [panel setPrompt:folder ? @"Add Folder" : @"Add"];
+        // GNUstep's setPrompt: changes the filename label.
+        [panel setNameFieldLabel:@"Name:"];
+        [(NSButton *)[[panel contentView] viewWithTag:NSFileHandlingPanelOKButton]
+            setTitle:folder ? @"Add Folder" : @"Add"];
         [panel setAllowedFileTypes:folder ? nil : words(@"jpg|jpeg|png|webp|bmp|tiff|tif|svg|jxl|avif")];
         if ([panel runModal]==NSOKButton && [[panel filenames] count])
             [self send:@"gallery.add" value:[panel filenames]];
