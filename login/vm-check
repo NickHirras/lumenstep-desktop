@@ -181,6 +181,18 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
         x=$((x+64))
     done
     test -z "$(pgrep -x Xwayland || true)"
+    click 68 18
+    click 100 116
+    sleep .8
+    guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'accent'
+    sleep .8
+    click 898 451
+    click 862 590
+    click 1134 661
+    grep -Fx 'dark E11D48 1' "$runtime/lumen-appearance"
+    test -s "$profile/.config/lumenstep-appearance.json"
+    guest wlrctl toplevel close state:active
+    sleep .5
 fi
 logout
 test "$(stat -c %a "$profile")" = 700
@@ -194,6 +206,8 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     wait_login
     sleep 2
     guest wlrctl toplevel list | grep '^TextEdit: Welcome.rtf'
+    grep -Fx 'dark E11D48 1' "$runtime/lumen-appearance"
+    echo LUMEN_APPEARANCE_PASS
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.rtf"
     click 68 18
     click 90 56

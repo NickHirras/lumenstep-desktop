@@ -18,4 +18,5 @@ podman run --rm --network none --user 1000:1000 -v "$PWD/desktop:/desktop:ro" \
     done
     wlr-randr || { cat /tmp/display-test.log; exit 1; }
     python3 -B /desktop/test_displays.py -v
+    python3 -B /desktop/test_appearance.py -v
 '

@@ -52,6 +52,16 @@ Open **LumenStep → System Settings** in the installed desktop.
 * **Displays** lets you arrange monitors, change resolution, refresh rate, scaling and rotation, and disable individual outputs. Confirm within 15 seconds to keep a change. Personal logins restore confirmed settings for matching monitors. Mirroring is not supported.
 * **Tray** icons come from StatusNotifierItem and AppIndicator applications on the session bus. Legacy XEmbed icons require a separate bridge.
 
+### Appearance and typography
+
+In **System Settings → Appearance**, choose **Light**, **Dark** or **Auto**. Auto switches at 07:00 and 19:00 local time by default. Set your own times, including schedules that cross midnight. Choose a preset or custom accent, and enable **Tinted surfaces** to blend the color into the panel, dock and Settings window.
+
+[![Dark settings with a coral accent and tinted surfaces](docs/screenshots/settings-dark.png)](docs/screenshots/settings-dark.png)
+
+[Light mode](docs/screenshots/settings-light.png) · [Automatic schedule](docs/screenshots/settings-auto.png) · [Typography](docs/screenshots/settings-typography.png)
+
+**Typography** sets the shell font and text size. Personal sessions save these choices in the LumenStep profile. Preview sessions discard them on exit. Compositor title bars and applications with their own themes may look different. Run `bash desktop/displays-test` after building the desktop image to test scheduling, color contrast and display rollback on two virtual monitors.
+
 [![Network status in System Settings on Debian 13](docs/screenshots/settings.png)](docs/screenshots/settings.png)
 
 [Displays](docs/screenshots/displays.png) · [Sound controls](docs/screenshots/sound-session.png) · [NetworkManager tray menu](docs/screenshots/tray-session.png)

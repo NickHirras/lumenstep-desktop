@@ -1,0 +1,486 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Unit and GTK3 integration tests for desktop/appearance.py."""
+from __future__ import annotations
+
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gtk, Gdk
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import appearance
+
+
+def _pump_gtk(duration: float = 0.0) -> None:
+    deadline = time.monotonic() + duration
+    while True:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
+
+
+def _bg_rgba(widget: Gtk.Widget) -> Gdk.RGBA:
+    ctx = widget.get_style_context()
+    return ctx.get_property('background-color', ctx.get_state())
+
+
+def _fg_rgba(widget: Gtk.Widget) -> Gdk.RGBA:
+    ctx = widget.get_style_context()
+    return ctx.get_color(ctx.get_state())
+
+
+def _rgba_to_rgb255(rgba: Gdk.RGBA) -> tuple[int, int, int]:
+    return (
+        int(round(rgba.red * 255)),
+        int(round(rgba.green * 255)),
+        int(round(rgba.blue * 255)),
+    )
+
+
+class ColorAndContrastTests(unittest.TestCase):
+    def test_hex_parsing_and_formatting(self):
+        self.assertEqual(appearance.normalize_hex('#3465d8'), '3465D8')
+        self.assertEqual(appearance.normalize_hex('  #abc '), 'AABBCC')
+        self.assertEqual(appearance.normalize_hex('invalid', '1766D8'), '1766D8')
+        with self.assertRaises(ValueError):
+            appearance.normalize_hex('not-a-color', fallback=None)
+        self.assertEqual(appearance.hex_to_rgb('1766D8'), (23, 102, 216))
+        self.assertEqual(appearance.rgb_to_hex((23, 102, 216)), '1766D8')
+
+    def test_pick_on_color_guarantees_wcag_aa_across_srgb_grid(self):
+        # Sample 729 RGB points including extremes and all presets.
+        samples = [
+            (r, g, b)
+            for r in range(0, 256, 32)
+            for g in range(0, 256, 32)
+            for b in range(0, 256, 32)
+        ]
+        samples.extend([
+            (255, 255, 255),
+            (0, 0, 0),
+            (255, 255, 0),
+            (0, 255, 255),
+            (255, 0, 255),
+            (128, 128, 128),
+        ])
+        samples.extend(appearance.hex_to_rgb(hx) for _, hx in appearance.ACCENT_PRESETS)
+
+        for bg in samples:
+            fg = appearance.pick_on_color(bg)
+            ratio = appearance.contrast_ratio(bg, fg)
+            self.assertGreaterEqual(
+                ratio,
+                4.5,
+                f'Expected >= 4.5:1 contrast on {bg}, got {ratio:.2f} with {fg}',
+            )
+
+    def test_default_light_palette_preserves_existing_lumenstep_look(self):
+        pal = appearance.compute_palette('light', appearance.DEFAULT_ACCENT, False)
+        self.assertTrue(pal['is_default_light'])
+        self.assertEqual(pal['window_bg'], (243, 245, 249))       # #f3f5f9
+        self.assertEqual(pal['sidebar_bg'], (230, 235, 243))      # #e6ebf3
+        self.assertEqual(pal['card_bg'], (255, 255, 255))         # #ffffff
+        self.assertEqual(pal['card_border'], (225, 230, 237))     # #e1e6ed
+        self.assertEqual(pal['fg_primary'], (25, 34, 55))         # #192237
+        self.assertEqual(pal['fg_secondary'], (89, 103, 130))     # #596782
+        self.assertEqual(pal['btn_bg'], (232, 239, 250))          # #e8effa
+        self.assertEqual(pal['btn_hover'], (218, 230, 253))       # #dae6fd
+        self.assertEqual(pal['btn_fg'], (23, 88, 183))            # #1758b7
+        self.assertEqual(pal['accent'], (23, 102, 216))           # #1766d8
+        self.assertEqual(pal['accent_fg'], (255, 255, 255))
+        self.assertEqual(pal['panel_bg'], 'rgba(17, 28, 64, 0.82)')
+        self.assertEqual(pal['dock_bg'], 'rgba(225, 237, 255, 0.29)')
+        self.assertEqual(pal['menu_bg'], (250, 251, 255))         # #fafbff
+        self.assertEqual(pal['canvas_bg'], (234, 240, 248))       # #eaf0f8
+
+    def test_all_modes_tints_and_extreme_accents_maintain_readable_contrast(self):
+        accents = [hx for _, hx in appearance.ACCENT_PRESETS] + [
+            'FFFFFF', '000000', 'FFFF00', '00FFFF', 'FF00FF', '3465D8',
+        ]
+        for scheme in ('light', 'dark'):
+            for tinted in (False, True):
+                for accent in accents:
+                    pal = appearance.compute_palette(scheme, accent, tinted)
+                    self.assertGreaterEqual(pal['accent_contrast'], 4.5, (scheme, tinted, accent))
+                    self.assertGreaterEqual(pal['text_contrast'], 7.0, (scheme, tinted, accent))
+                    self.assertGreaterEqual(pal['note_contrast'], 4.5, (scheme, tinted, accent))
+                    self.assertGreaterEqual(pal['button_contrast'], 4.5, (scheme, tinted, accent))
+                    # Dark mode surfaces must stay genuinely dark even with white accent + tinted.
+                    if scheme == 'dark':
+                        self.assertLess(appearance.relative_luminance(pal['window_bg']), 0.08)
+                        self.assertLess(appearance.relative_luminance(pal['card_bg']), 0.12)
+                    else:
+                        self.assertGreater(appearance.relative_luminance(pal['window_bg']), 0.70)
+
+    def test_tinted_surfaces_modify_surfaces_in_light_and_dark(self):
+        for scheme in ('light', 'dark'):
+            plain = appearance.compute_palette(scheme, 'E11D48', False)
+            tinted = appearance.compute_palette(scheme, 'E11D48', True)
+            self.assertNotEqual(plain['window_bg'], tinted['window_bg'])
+            self.assertNotEqual(plain['sidebar_bg'], tinted['sidebar_bg'])
+            self.assertNotEqual(plain['card_border'], tinted['card_border'])
+            self.assertNotEqual(plain['panel_bg'], tinted['panel_bg'])
+
+
+class AutoScheduleTests(unittest.TestCase):
+    def test_explicit_modes_ignore_clock(self):
+        noon = datetime(2026, 6, 15, 12, 0)
+        midnight = datetime(2026, 6, 15, 0, 0)
+        self.assertEqual(appearance.resolve_scheme('light', '07:00', '19:00', midnight), 'light')
+        self.assertEqual(appearance.resolve_scheme('dark', '07:00', '19:00', noon), 'dark')
+
+    def test_normal_daytime_auto_schedule(self):
+        self.assertEqual(appearance.resolve_scheme('auto', '07:00', '19:00', datetime(2026, 6, 15, 6, 59)), 'dark')
+        self.assertEqual(appearance.resolve_scheme('auto', '07:00', '19:00', datetime(2026, 6, 15, 7, 0)), 'light')
+        self.assertEqual(appearance.resolve_scheme('auto', '07:00', '19:00', datetime(2026, 6, 15, 18, 59)), 'light')
+        self.assertEqual(appearance.resolve_scheme('auto', '07:00', '19:00', datetime(2026, 6, 15, 19, 0)), 'dark')
+        self.assertEqual(appearance.resolve_scheme('auto', '07:00', '19:00', datetime(2026, 6, 15, 23, 30)), 'dark')
+
+    def test_inverted_overnight_auto_schedule(self):
+        # Light 20:00 -> 06:00, Dark 06:00 -> 20:00
+        self.assertEqual(appearance.resolve_scheme('auto', '20:00', '06:00', datetime(2026, 6, 15, 5, 59)), 'light')
+        self.assertEqual(appearance.resolve_scheme('auto', '20:00', '06:00', datetime(2026, 6, 15, 6, 0)), 'dark')
+        self.assertEqual(appearance.resolve_scheme('auto', '20:00', '06:00', datetime(2026, 6, 15, 19, 59)), 'dark')
+        self.assertEqual(appearance.resolve_scheme('auto', '20:00', '06:00', datetime(2026, 6, 15, 20, 0)), 'light')
+
+    def test_equal_times_fallback(self):
+        self.assertEqual(appearance.resolve_scheme('auto', '08:00', '08:00', datetime(2026, 6, 15, 22, 0)), 'light')
+
+
+class RuntimeIPCAndPersistenceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_runtime_appearance_atomic_ascii_format(self):
+        rdir = self.root / 'runtime'
+        rdir.mkdir()
+        path = appearance.write_runtime_appearance('dark', '#3465d8', True, runtime_dir=rdir)
+        self.assertEqual(path, rdir / 'lumen-appearance')
+        raw = path.read_bytes()
+        text = raw.decode('ascii')
+        self.assertEqual(text, 'dark 3465D8 1\n')
+        tokens = text.strip().split(' ')
+        self.assertEqual(len(tokens), 3)
+        self.assertIn(tokens[0], ('light', 'dark'))
+        self.assertEqual(len(tokens[1]), 6)
+        self.assertNotIn('#', tokens[1])
+        self.assertIn(tokens[2], ('0', '1'))
+        # Ensure atomic write left no stray temporary files behind.
+        self.assertEqual(sorted(p.name for p in rdir.iterdir()), ['lumen-appearance'])
+
+
+class AppearancePaneGtkTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.runtime_dir = self.root / 'runtime'
+        self.runtime_dir.mkdir()
+        self.config_path = self.root / 'config' / 'lumenstep-appearance.json'
+        self._panes: list[appearance.AppearancePane] = []
+        self._windows: list[Gtk.Window] = []
+
+    def tearDown(self):
+        for pane in self._panes:
+            pane.cleanup(remove_css=True)
+        for win in self._windows:
+            win.destroy()
+        _pump_gtk()
+        self.tmp.cleanup()
+
+    def _make_settings_shell(
+        self,
+        *,
+        personal: bool = False,
+        now_fn=None,
+    ) -> tuple[Gtk.Window, Gtk.Box, Gtk.Box, appearance.AppearancePane]:
+        win = Gtk.Window(title='System Settings')
+        win.set_name('preferences')
+        win.set_default_size(790, 520)
+        self._windows.append(win)
+
+        body = Gtk.Box()
+        win.add(body)
+
+        stack = Gtk.Stack()
+        body.pack_start(stack, True, True, 0)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        app_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=26)
+        app_box.pack_start(Gtk.Label(label='Appearance', xalign=0), False, False, 0)
+        app_box.pack_start(Gtk.Label(label='Theme, accent color, and surfaces', xalign=0), False, False, 4)
+        scroller.add(app_box)
+        stack.add_named(scroller, 'Appearance')
+
+        typo_scroller = Gtk.ScrolledWindow()
+        typo_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=26)
+        typo_box.pack_start(Gtk.Label(label='Fonts & Typography', xalign=0), False, False, 0)
+        typo_box.pack_start(Gtk.Label(label='Desktop font family and size', xalign=0), False, False, 4)
+        typo_scroller.add(typo_box)
+        stack.add_named(typo_scroller, 'Fonts & Typography')
+
+        pane = appearance.AppearancePane(
+            app_box,
+            win,
+            personal,
+            config_path=self.config_path,
+            runtime_dir=self.runtime_dir,
+            now_fn=now_fn,
+            schedule_poll_seconds=0,
+        )
+        pane.build_typography(typo_box)
+        self._panes.append(pane)
+        win.show_all()
+        _pump_gtk()
+        return win, app_box, typo_box, pane
+
+    def test_css_parses_cleanly_across_all_combinations(self):
+        screen = Gdk.Screen.get_default()
+        self.assertIsNotNone(screen)
+        errors = []
+        provider = Gtk.CssProvider()
+        provider.connect('parsing-error', lambda _p, _s, err: errors.append(str(err)))
+
+        combos = [
+            ('light', '1766D8', False, 'Inter', 14),
+            ('light', '1766D8', True, 'DejaVu Sans', 12),
+            ('dark', '3465D8', False, 'Liberation Sans', 16),
+            ('dark', 'E11D48', True, 'DejaVu Serif', 18),
+            ('light', 'FFFF00', True, 'Inter', 10),
+            ('dark', 'FFFFFF', True, 'DejaVu Sans Mono', 22),
+            ('dark', '000000', False, 'Inter', 14),
+        ]
+        for scheme, accent, tinted, family, size in combos:
+            errors.clear()
+            css = appearance.build_shell_css(scheme, accent, tinted, family, size)
+            provider.load_from_data(css.encode('utf-8'))
+            self.assertEqual(errors, [], f'CSS parse errors for {(scheme, accent, tinted, family, size)}: {errors}')
+
+    def test_non_personal_session_never_persists_but_writes_runtime_ipc(self):
+        # Pre-seed a saved config file; non-personal session MUST ignore it and not overwrite it.
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        seed = {'version': 1, 'mode': 'dark', 'accent': 'E11D48', 'tinted': True, 'font_size': 18}
+        self.config_path.write_text(json.dumps(seed), encoding='utf-8')
+
+        _win, _app_box, _typo_box, pane = self._make_settings_shell(personal=False)
+        self.assertEqual(pane.state['mode'], 'light')
+        self.assertEqual(pane.state['accent'], '1766D8')
+        self.assertFalse(pane.state['tinted'])
+        self.assertEqual((self.runtime_dir / 'lumen-appearance').read_text('ascii'), 'light 1766D8 0\n')
+
+        pane.set_mode('dark')
+        pane.set_accent('3465D8')
+        pane.set_tinted(True)
+        self.assertEqual((self.runtime_dir / 'lumen-appearance').read_text('ascii'), 'dark 3465D8 1\n')
+        # Seed file must remain untouched!
+        self.assertEqual(json.loads(self.config_path.read_text('utf-8')), seed)
+
+    def test_personal_session_persists_and_reloads(self):
+        _win, _app_box, _typo_box, pane = self._make_settings_shell(personal=True)
+        pane.set_mode('auto')
+        pane.set_schedule('06:30', '20:15')
+        pane.set_accent('0D9488')
+        pane.set_tinted(True)
+        pane.set_typography('DejaVu Sans', 16)
+
+        self.assertTrue(self.config_path.is_file())
+        saved = json.loads(self.config_path.read_text('utf-8'))
+        self.assertEqual(saved['mode'], 'auto')
+        self.assertEqual(saved['light_time'], '06:30')
+        self.assertEqual(saved['dark_time'], '20:15')
+        self.assertEqual(saved['accent'], '0D9488')
+        self.assertTrue(saved['tinted'])
+        self.assertEqual(saved['font_family'], 'DejaVu Sans')
+        self.assertEqual(saved['font_size'], 16)
+
+        # Clean up first pane and recreate a fresh personal pane to verify reload.
+        pane.cleanup(remove_css=True)
+        self._panes.remove(pane)
+
+        clock = [datetime(2026, 6, 15, 21, 0)]
+        _win2, _app2, _typo2, pane2 = self._make_settings_shell(personal=True, now_fn=lambda: clock[0])
+        self.assertEqual(pane2.state['mode'], 'auto')
+        self.assertEqual(pane2.state['light_time'], '06:30')
+        self.assertEqual(pane2.state['dark_time'], '20:15')
+        self.assertEqual(pane2.state['accent'], '0D9488')
+        self.assertTrue(pane2.state['tinted'])
+        self.assertEqual(pane2.state['font_family'], 'DejaVu Sans')
+        self.assertEqual(pane2.state['font_size'], 16)
+        self.assertEqual(pane2.effective_scheme(), 'dark')
+        self.assertEqual((self.runtime_dir / 'lumen-appearance').read_text('ascii'), 'dark 0D9488 1\n')
+
+        # Advance local time past 06:30 -> auto schedule switches live to light!
+        clock[0] = datetime(2026, 6, 16, 7, 0)
+        changed = pane2.check_schedule()
+        self.assertTrue(changed)
+        self.assertEqual(pane2.effective_scheme(), 'light')
+        self.assertEqual((self.runtime_dir / 'lumen-appearance').read_text('ascii'), 'light 0D9488 1\n')
+
+        # Reset restores appearance defaults and updates runtime IPC and persisted config.
+        pane2.reset()
+        self.assertEqual(pane2.state['mode'], 'light')
+        self.assertEqual(pane2.state['accent'], '1766D8')
+        self.assertFalse(pane2.state['tinted'])
+        self.assertEqual((self.runtime_dir / 'lumen-appearance').read_text('ascii'), 'light 1766D8 0\n')
+        # Typography remains intact unless explicitly reset via reset_typography().
+        self.assertEqual(pane2.state['font_family'], 'DejaVu Sans')
+        self.assertEqual(pane2.state['font_size'], 16)
+
+        pane2.reset_typography()
+        self.assertEqual(pane2.state['font_family'], 'Inter')
+        self.assertEqual(pane2.state['font_size'], 14)
+
+    def test_live_css_overrides_shell_settings_displays_power_and_dialogs(self):
+        # Register simulated baseline providers matching shell.py (800), settings.py (801), displays/power (802).
+        screen = Gdk.Screen.get_default()
+        base_providers = []
+        for prio, css in (
+            (800, b'window {background: transparent;} #bar {background: rgba(17,28,64,.82);}'),
+            (801, b'#preferences {background: #f3f5f9; color: #192237;}'),
+            (802, b'#preferences .power-warning {color: #9a3412;} .displays-primary {background: #1766d8; color: white;}'),
+        ):
+            p = Gtk.CssProvider()
+            p.load_from_data(css)
+            Gtk.StyleContext.add_provider_for_screen(screen, p, prio)
+            base_providers.append(p)
+
+        try:
+            win, app_box, _typo_box, pane = self._make_settings_shell(personal=False)
+            self.assertEqual(pane._css_errors, [])
+
+            # Add representative widgets from power, displays, panel, and dialogs.
+            power_warn = Gtk.Label(label='Warning')
+            power_warn.get_style_context().add_class('power-warning')
+            disp_primary = Gtk.Button(label='Apply')
+            disp_primary.get_style_context().add_class('displays-primary')
+            app_box.pack_start(power_warn, False, False, 0)
+            app_box.pack_start(disp_primary, False, False, 0)
+
+            panel_win = Gtk.Window()
+            bar = Gtk.Box()
+            bar.set_name('bar')
+            panel_win.add(bar)
+            panel_win.show_all()
+            self._windows.append(panel_win)
+
+            msg = Gtk.MessageDialog(transient_for=win, text='Confirm action', buttons=Gtk.ButtonsType.OK)
+            msg.show_all()
+            self._windows.append(msg)
+
+            win.show_all()
+            _pump_gtk()
+
+            # Default light mode matches #f3f5f9 and keeps layer-shell window transparent.
+            self.assertEqual(_rgba_to_rgb255(_bg_rgba(win)), (243, 245, 249))
+            self.assertAlmostEqual(_bg_rgba(panel_win).alpha, 0.0, places=2)
+
+            # Switch to Dark mode with bright yellow custom accent (#FACC15) + tinted surfaces!
+            pane.set_mode('dark')
+            pane.set_accent('FACC15')
+            pane.set_tinted(True)
+            _pump_gtk()
+            self.assertEqual(pane._css_errors, [])
+
+            # Settings window, dialog, power warning, and displays primary button all update live!
+            dark_win_bg = _rgba_to_rgb255(_bg_rgba(win))
+            self.assertLess(appearance.relative_luminance(dark_win_bg), 0.06)
+            self.assertAlmostEqual(_bg_rgba(panel_win).alpha, 0.0, places=2)
+
+            dlg_bg = _rgba_to_rgb255(_bg_rgba(msg))
+            self.assertLess(appearance.relative_luminance(dlg_bg), 0.08)
+
+            warn_fg = _rgba_to_rgb255(_fg_rgba(power_warn))
+            self.assertGreater(appearance.relative_luminance(warn_fg), 0.45)
+
+            prim_bg = _rgba_to_rgb255(_bg_rgba(disp_primary))
+            prim_fg = _rgba_to_rgb255(_fg_rgba(disp_primary))
+            self.assertEqual(prim_bg, (250, 204, 21))
+            # Adaptive dark ink on bright yellow!
+            self.assertGreaterEqual(appearance.contrast_ratio(prim_bg, prim_fg), 10.0)
+        finally:
+            for p in base_providers:
+                Gtk.StyleContext.remove_provider_for_screen(screen, p)
+
+    def test_ui_controls_and_typography_controls_work_interactively(self):
+        clock = [datetime(2026, 6, 15, 14, 0)]
+        _win, _app_box, _typo_box, pane = self._make_settings_shell(
+            personal=False,
+            now_fn=lambda: clock[0],
+        )
+
+        # Schedule card hidden in light mode
+        self.assertFalse(pane.schedule_card.get_visible())
+
+        # Click Auto mode radio button
+        pane.mode_buttons['auto'].set_active(True)
+        _pump_gtk()
+        self.assertEqual(pane.state['mode'], 'auto')
+        self.assertTrue(pane.schedule_card.get_visible())
+        self.assertEqual(pane.effective_scheme(), 'light')
+
+        # Adjust dark start spinbutton to 13:00 (earlier than 14:00) -> flips to dark!
+        pane.dark_hour_spin.set_value(13)
+        pane.dark_min_spin.set_value(0)
+        _pump_gtk()
+        self.assertEqual(pane.state['dark_time'], '13:00')
+        self.assertEqual(pane.effective_scheme(), 'dark')
+        self.assertEqual((self.runtime_dir / 'lumen-appearance').read_text('ascii'), 'dark 1766D8 0\n')
+
+        # Click Coral swatch button
+        pane.swatch_buttons['E11D48'].clicked()
+        _pump_gtk()
+        self.assertEqual(pane.effective_accent(), 'E11D48')
+
+        # Toggle Tinted surfaces switch
+        pane.tinted_switch.set_active(True)
+        _pump_gtk()
+        self.assertTrue(pane.state['tinted'])
+        self.assertEqual((self.runtime_dir / 'lumen-appearance').read_text('ascii'), 'dark E11D48 1\n')
+
+        # Typography slider & preset toggles
+        pane._size_scale.set_value(18)
+        _pump_gtk()
+        self.assertEqual(pane.state['font_size'], 18)
+        active_presets = [px for px, btn in pane._size_preset_buttons if btn.get_active()]
+        self.assertEqual(active_presets, [18])
+
+        # Non-preset size unchecks all preset toggle buttons cleanly
+        pane._size_scale.set_value(15)
+        _pump_gtk()
+        self.assertEqual(pane.state['font_size'], 15)
+        active_presets = [px for px, btn in pane._size_preset_buttons if btn.get_active()]
+        self.assertEqual(active_presets, [])
+
+        # Click Compact preset button
+        compact_btn = dict(pane._size_preset_buttons)[12]
+        compact_btn.set_active(True)
+        _pump_gtk()
+        self.assertEqual(pane.state['font_size'], 12)
+        self.assertEqual(int(round(pane._size_scale.get_value())), 12)
+
+        # Click Reset button on Appearance page
+        pane.reset_button.clicked()
+        _pump_gtk()
+        self.assertEqual(pane.state['mode'], 'light')
+        self.assertEqual(pane.effective_accent(), '1766D8')
+        self.assertFalse(pane.state['tinted'])
+        self.assertFalse(pane.schedule_card.get_visible())
+
+
+if __name__ == '__main__':
+    unittest.main()

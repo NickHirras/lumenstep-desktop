@@ -9,6 +9,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from gi.repository import Gtk, GLib, Gdk
 from displays import DisplaysPane
+from appearance import AppearancePane
 
 SEAT = 'LUMEN_LOGIN' in os.environ
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
@@ -205,6 +206,10 @@ class Settings:
         self.displays = DisplaysPane(displays, self.window, SEAT and PERSONAL)
         if SEAT and PERSONAL:
             self.displays.restore()
+        appearance = self.page('Appearance', 'applications-graphics', 'Choose colors and schedule light and dark modes')
+        self.appearance = AppearancePane(appearance, self.window, PERSONAL)
+        fonts = self.page('Typography', 'preferences-desktop-font', 'Font and text size for the desktop shell')
+        self.appearance.build_typography(fonts)
         self.popover = Gtk.Popover.new(self.sound)
         quick = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
         self.popover.add(quick)
@@ -229,7 +234,7 @@ class Settings:
         synonyms = {'Network': 'wifi wi-fi internet wireless ethernet', 'Sound': 'speaker audio mute',
                     'Lock Screen': 'password security idle timer', 'Power': 'battery brightness sleep suspend',
                     'Displays': 'monitor refresh rotation scaling', 'Desktop & Dock': 'icons wallpaper startup',
-                    'Default Apps': 'associations files links browser', 'Appearance': 'light dark color accent'}
+                    'Default Apps': 'associations files links browser', 'Appearance': 'light dark color accent tint schedule automatic'}
         self.keywords.append(f'{title} {hint} {synonyms.get(title, "")}'.casefold())
         self.side.add(link)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=26)

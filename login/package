@@ -64,7 +64,7 @@ finish 'LumenStep GNUstep Wayland backend, pasteboard and menus' theme
 
 begin shell all
 mkdir -p "$root/desktop"
-cp -r desktop/{config,settings.py,preferences.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,session,Welcome.rtf,Fieldwork.txt,sample-package} "$root/desktop/"
+cp -r desktop/{config,settings.py,appearance.py,preferences.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,session,Welcome.rtf,Fieldwork.txt,sample-package} "$root/desktop/"
 HOME=/tmp python3 desktop/decorations.py
 cp -r /tmp/.local/share/themes /seed "$root/"
 finish 'LumenStep panel, dock and desktop artwork' runtime
