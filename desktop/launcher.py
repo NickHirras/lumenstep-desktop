@@ -1,0 +1,265 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Search, browse and pin applications in the installed session."""
+from pathlib import Path
+
+from gi.repository import Gtk, Gdk, Gio, GLib, GtkLayerShell as Layer, Pango
+from catalog import Catalog, Pins
+
+STYLE = b"""
+#finder {background:rgba(9,19,43,.36);}
+#library {background:#f5f8ff; border:1px solid white; border-radius:20px; padding:18px;}
+#library label {color:#202c46; font:14px Inter;}
+#library #hint {color:#566786; font-size:12px;}
+#library entry {font:18px Inter; padding:8px; border-radius:12px;}
+#library list {background:transparent;}
+#library row {padding:7px; border-radius:10px;}
+#library row:hover {background:#e9eef9;}
+#library row:selected {background:#d6e6ff;}
+#library .pin {border:none; box-shadow:none; background:transparent; border-radius:8px;}
+#library .pin:hover {background:white;}
+#library .pin label {color:#1357b5; font-size:12px;}
+#dock button:drop(active) {background:rgba(255,255,255,.5);}
+"""
+
+
+def image(icon, size):
+    widget = Gtk.Image.new_from_gicon(icon or Gio.ThemedIcon.new('application-x-executable'),
+                                     Gtk.IconSize.DIALOG)
+    widget.set_pixel_size(size)
+    return widget
+
+
+class Launcher:
+    def __init__(self, desktop, surface, out, defaults, native):
+        self.desktop = desktop
+        self.native = native
+        self.catalog = Catalog()
+        self.pins = Pins(k for k in defaults if k in self.catalog.apps)
+        css = Gtk.CssProvider()
+        css.load_from_data(STYLE)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 810)
+        self.window = surface('launcher', Layer.Layer.OVERLAY, [
+            Layer.Edge.TOP, Layer.Edge.BOTTOM, Layer.Edge.LEFT, Layer.Edge.RIGHT])
+        Layer.set_keyboard_mode(self.window, Layer.KeyboardMode.EXCLUSIVE)
+        self.window.set_name('finder')
+        self.window.connect('key-press-event', self.key)
+        self.window.connect('delete-event', lambda *_: self.window.hide_on_delete())
+        background = Gtk.EventBox()
+        background.connect('button-press-event', self.dismiss)
+        self.window.add(background)
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
+                           valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        self.box.set_name('library')
+        background.add(self.box)
+        header = Gtk.Box(spacing=12)
+        self.box.add(header)
+        self.search = Gtk.SearchEntry(placeholder_text='Search apps')
+        self.search.connect('changed', self.render)
+        self.search.connect('stop-search', lambda *_: self.window.hide())
+        header.pack_start(self.search, True, True, 0)
+        self.categories = Gtk.ComboBoxText()
+        header.add(self.categories)
+        self.categories.connect('changed', self.render)
+        self.scroll = Gtk.ScrolledWindow()
+        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.box.add(self.scroll)
+        self.rows = Gtk.ListBox()
+        empty = Gtk.Label(label='No matching apps')
+        empty.show()
+        self.rows.set_placeholder(empty)
+        self.rows.connect('row-activated', lambda _, row: self.launch(row.key))
+        self.scroll.add(self.rows)
+        hint = Gtk.Label(label='↑ ↓  Select     Enter  Open     Ctrl + P  Pin / unpin     Esc  Close')
+        hint.set_name('hint')
+        self.box.add(hint)
+        self.dock()
+        self.request = out / 'show-apps'
+        self.monitor = Gio.File.new_for_path(str(self.request)).monitor_file(Gio.FileMonitorFlags.NONE, None)
+        self.monitor.connect('changed', self.requested)
+        self.changes = Gio.AppInfoMonitor.get()
+        self.changes.connect('changed', self.refresh)
+        self.catalog.tree.connect('changed', self.refresh)
+
+    def requested(self, *_):
+        if self.request.exists():
+            self.request.unlink(missing_ok=True)
+            self.toggle()
+
+    def refresh(self, *_):
+        self.catalog = Catalog()
+        self.catalog.tree.connect('changed', self.refresh)
+        self.dock()
+        if self.window.get_visible():
+            self.filters()
+
+    def dismiss(self, _, event):
+        rect = self.box.get_allocation()
+        if not (rect.x <= event.x < rect.x + rect.width and rect.y <= event.y < rect.y + rect.height):
+            self.window.hide()
+
+    def filters(self):
+        self.categories.remove_all()
+        self.categories.append_text('All Apps')
+        for group in sorted(self.catalog.groups):
+            self.categories.append_text(group)
+        self.categories.set_active(0)
+
+    def toggle(self, *_):
+        if self.window.get_visible():
+            self.window.hide()
+            return
+        monitor = Gdk.Display.get_default().get_monitor(0).get_geometry()
+        self.scroll.set_size_request(min(540, monitor.width - 80), min(390, monitor.height - 210))
+        self.search.set_text('')
+        self.filters()
+        self.window.show_all()
+        self.search.grab_focus()
+
+    def render(self, *_):
+        if self.categories.get_active() < 0:
+            return
+        for row in self.rows.get_children():
+            row.destroy()
+        group = self.categories.get_active_text() if self.categories.get_active() else None
+        for key in self.catalog.search(self.search.get_text(), group):
+            app = self.catalog.apps[key]
+            row = Gtk.ListBoxRow()
+            row.key = key
+            line = Gtk.Box(spacing=12)
+            line.add(image(app.get_icon(), 34))
+            name = Gtk.Label(label=app.get_display_name(), xalign=0)
+            name.set_ellipsize(Pango.EllipsizeMode.END)
+            name.set_tooltip_text(app.get_description() or key)
+            line.pack_start(name, True, True, 0)
+            pin = Gtk.Button(label=self.pin_label(key))
+            row.pin = pin
+            pin.get_style_context().add_class('pin')
+            pin.connect('clicked', lambda button, k=key: self.change(k, button=button))
+            line.add(pin)
+            row.add(line)
+            self.rows.add(row)
+        self.rows.show_all()
+        self.select(0)
+        self.scroll.get_vadjustment().set_value(0)
+
+    def select(self, index):
+        row = self.rows.get_row_at_index(index)
+        if row:
+            self.rows.select_row(row)
+            rect = row.get_allocation()
+            self.scroll.get_vadjustment().clamp_page(rect.y, rect.y + rect.height)
+
+    def key(self, _, event):
+        key = event.keyval
+        row = self.rows.get_selected_row()
+        ctrl = event.state & Gdk.ModifierType.CONTROL_MASK
+        if key == Gdk.KEY_Escape:
+            self.window.hide()
+        elif ctrl and key in (Gdk.KEY_Left, Gdk.KEY_Right):
+            index = self.categories.get_active() + (1 if key == Gdk.KEY_Right else -1)
+            self.categories.set_active(index % (1 + len(self.catalog.groups)))
+        elif row and ctrl and key == Gdk.KEY_p:
+            self.change(row.key, button=row.pin)
+        elif self.search.has_focus() and row and key in (Gdk.KEY_Up, Gdk.KEY_Down):
+            self.select(row.get_index() + (1 if key == Gdk.KEY_Down else -1))
+        elif self.search.has_focus() and row and key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self.launch(row.key)
+        else:
+            return False
+        return True
+
+    def builtin(self, key):
+        # A user's higher-priority desktop file must always run its own Exec.
+        if key in self.native and self.catalog.apps[key].get_filename() == str(
+                Path('/usr/share/applications') / key):
+            return self.native[key]
+
+    def launch(self, key):
+        app = self.catalog.apps[key]
+        self.window.hide()
+        try:
+            name = self.builtin(key)
+            if name:
+                return self.desktop.open(name)
+            context = Gdk.Display.get_default().get_app_launch_context()
+            context.set_timestamp(Gtk.get_current_event_time())
+            app.launch([], context)
+        except (OSError, GLib.Error) as error:
+            self.desktop.settings.error(str(error))
+
+    def pin_label(self, key):
+        return 'Remove from Dock' if key in self.pins.order else 'Pin to Dock'
+
+    def change(self, key, target=None, button=None):
+        try:
+            self.pins.change(key, target)
+        except OSError as error:
+            self.desktop.settings.error(str(error))
+            return
+        if button:
+            button.set_label(self.pin_label(key))
+        GLib.idle_add(self.dock)
+
+    def context(self, button, event, key):
+        if event.button == 3:
+            self.desktop.show_menu(button, [('Open', lambda: self.launch(key)),
+                                            ('Remove from Dock', lambda: self.change(key))])
+            return True
+        return False
+
+    def drop(self, button, context, x, y, data, info, timestamp):
+        source = Gtk.drag_get_source_widget(context)
+        valid = source is not None and source.key in self.pins.order and button.key in self.pins.order
+        if valid and source != button:
+            self.change(source.key, button.key)
+        Gtk.drag_finish(context, valid, False, timestamp)
+
+    def running(self, widget, ctx, name):
+        if name in self.desktop.apps:
+            ctx.set_source_rgb(1, 1, 1)
+            ctx.arc(widget.get_allocated_width() / 2, widget.get_allocated_height() - 4, 2.4, 0, 6.29)
+            ctx.fill()
+
+    def dock(self):
+        dock = self.desktop.dock.get_child()
+        for button in dock.get_children():
+            button.destroy()
+        targets = [Gtk.TargetEntry.new('application/x-lumenstep-pin', Gtk.TargetFlags.SAME_APP, 0)]
+        self.desktop.buttons.clear()
+        keys = [k for k in self.pins.order if k in self.catalog.apps]
+        width = Gdk.Display.get_default().get_monitor(0).get_geometry().width
+        size = min(self.desktop.preferences.size, max(16, (width - 40) // (len(keys) + 2) - 14))
+
+        def add(title, icon, action):
+            button = Gtk.Button()
+            button.set_tooltip_text(title)
+            button.get_accessible().set_name(title)
+            widget = image(icon, size)
+            widget.set_size_request(size, size + 10)
+            widget.set_valign(Gtk.Align.FILL)
+            button.add(widget)
+            button.connect('clicked', action)
+            dock.add(button)
+            return button
+
+        add('All Apps  ·  Super', Gio.ThemedIcon.new('view-app-grid-symbolic'), self.toggle)
+        for key in keys:
+            app = self.catalog.apps[key]
+            icon = app.get_icon()
+            button = add(app.get_display_name(), icon, lambda _, k=key: self.launch(k))
+            name = self.builtin(key)
+            if name:
+                self.desktop.buttons[name] = button.get_child()
+                button.get_child().connect_after('draw', self.running, name)
+            button.key = key
+            button.connect('button-press-event', self.context, key)
+            button.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, targets, Gdk.DragAction.MOVE)
+            button.drag_dest_set(Gtk.DestDefaults.ALL, targets, Gdk.DragAction.MOVE)
+            button.connect('drag-data-get', lambda w, c, d, *_: d.set(d.get_target(), 8, w.key.encode()))
+            button.connect('drag-data-received', self.drop)
+            if icon:
+                button.drag_source_set_icon_gicon(icon)
+        add('System Settings', Gio.ThemedIcon.new('preferences-system-symbolic'),
+            lambda _: self.desktop.settings.show())
+        self.desktop.dock.show_all()
+        self.desktop.dock.resize(1, 1)

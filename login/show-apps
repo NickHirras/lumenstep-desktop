@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# This directory belongs to one compositor instance, even for concurrent logins.
+[ "${LUMEN_INSTALLED:-}" = 1 ] && touch "$LUMEN_RUN/out/show-apps"

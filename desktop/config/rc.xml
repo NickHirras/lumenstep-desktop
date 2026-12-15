@@ -11,6 +11,8 @@
   </theme>
   <keyboard>
     <default/>
+    <keybind key="Super_L" onRelease="yes"><action name="Execute" command="/usr/lib/lumenstep/show-apps"/></keybind>
+    <keybind key="Super_R" onRelease="yes"><action name="Execute" command="/usr/lib/lumenstep/show-apps"/></keybind>
     <keybind key="W-l"><action name="Execute" command="/usr/lib/lumenstep/lock"/></keybind>
     <keybind key="F13"><action name="ShowMenu" menu="client-menu"><atCursor>yes</atCursor></action></keybind>
   </keyboard>

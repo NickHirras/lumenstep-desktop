@@ -159,7 +159,10 @@ class Desktop:
             button = Gtk.Button(label=title)
             if not bar.get_children():
                 button.set_name('logo')
-            button.connect('clicked',self.show_menu,actions)
+            if INSTALLED and title == 'Applications':
+                button.connect('clicked', lambda _: self.launcher.toggle())
+            else:
+                button.connect('clicked',self.show_menu,actions)
             bar.pack_start(button,False,False,0)
         self.commands = Gtk.Box()
         bar.pack_start(self.commands,True,True,3)
@@ -179,7 +182,14 @@ class Desktop:
         dock = Gtk.Box(spacing=2)
         dock.set_name('dock')
         self.dock.add(dock)
-        for name in DOCK:
+        if INSTALLED:
+            from launcher import Launcher
+            ids = {'Mousepad': 'org.xfce.mousepad.desktop', 'FeatherPad': 'featherpad.desktop'}
+            defaults = [ids.get(name, f'org.lumenstep.{name.lower()}.desktop') for name in DOCK]
+            native = {f'org.lumenstep.{name.split()[0].lower()}.desktop': name
+                      for name in PROGRAMS if name not in EXTRAS}
+            self.launcher = Launcher(self, surface, OUT, defaults, native)
+        for name in ([] if INSTALLED else DOCK):
             button = Gtk.Button()
             button.set_tooltip_text(name)
             button.get_accessible().set_name(name)
@@ -260,6 +270,8 @@ class Desktop:
         self.menu.popup_at_widget(button,Gdk.Gravity.SOUTH_WEST,Gdk.Gravity.NORTH_WEST,None)
 
     def resize_dock(self, size):
+        if INSTALLED:
+            return self.launcher.dock()
         for area in self.buttons.values():
             area.set_size_request(size, size + 10)
             area.queue_draw()

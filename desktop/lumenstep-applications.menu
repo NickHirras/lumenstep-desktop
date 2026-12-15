@@ -1,0 +1,16 @@
+<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN" "http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd">
+<Menu>
+  <Name>Applications</Name>
+  <DefaultAppDirs/>
+  <DefaultDirectoryDirs/>
+  <DefaultMergeDirs/>
+  <Menu><Name>Office</Name><Include><Category>Office</Category></Include></Menu>
+  <Menu><Name>Internet</Name><Include><Category>Network</Category></Include></Menu>
+  <Menu><Name>Graphics</Name><Include><Category>Graphics</Category></Include></Menu>
+  <Menu><Name>Music &amp; Video</Name><Include><Category>AudioVideo</Category></Include></Menu>
+  <Menu><Name>Development</Name><Include><Category>Development</Category></Include></Menu>
+  <Menu><Name>Games</Name><Include><Category>Game</Category></Include></Menu>
+  <Menu><Name>Utilities</Name><Include><Category>Utility</Category></Include></Menu>
+  <Menu><Name>System</Name><Include><Or><Category>System</Category><Category>Settings</Category></Or></Include></Menu>
+  <Menu><Name>Other</Name><OnlyUnallocated/><Include><All/></Include></Menu>
+</Menu>

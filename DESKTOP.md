@@ -2,6 +2,8 @@
 
 LumenStep Desktop is an experimental Wayland desktop for Linux. The [repository](https://github.com/NickHirras/lumenstep-desktop) contains a nested desktop and a [Debian 13 login preview](login/README.md). Our first goal is a session where someone can sign in, find their files, open applications and switch between them using the keyboard or pointer. People should be able to use their existing GTK and Qt applications alongside GNUstep apps.
 
+[Using All Apps and customizing the dock](docs/app-launcher.md)
+
 ## What we have
 
 - **Lumen** is a GNUstep theme. It changes how standard controls draw.
