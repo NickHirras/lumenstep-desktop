@@ -21,4 +21,5 @@ podman run --rm --network none --user 1000:1000 -v "$PWD/desktop:/desktop:ro" \
     python3 -B /desktop/test_displays.py -v
     python3 -B /desktop/test_appearance.py -v
     python3 -B /desktop/test_power.py -v
+    python3 -B /desktop/test_wifi.py -v
 '

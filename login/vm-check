@@ -138,7 +138,15 @@ if grep -q lumen.profile=session /proc/cmdline; then
     network() {
         guest env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$runtime/network-bus" nmcli -c no "$@"
     }
-    printf '%s\n' lumen-guest-only | network --ask -w 25 device wifi connect 'Lumen Studio' private yes ifname "$radio"
+    guest env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$runtime/network-bus" \
+        PYTHONPATH=/usr/lib/lumenstep/desktop python3 -B - <<'PYTHON'
+import gi
+gi.require_version('Gtk', '3.0')
+from wifi import nearby, join, saved
+address = next(ap[2] for (name, _), ap in nearby() if name == 'Lumen Studio')
+join(address, 'lumen-guest-only')
+assert any(name == 'Lumen Studio' for name, uuid in saved())
+PYTHON
     network -g IP4.ADDRESS device show "$radio" | grep '^192\.168\.88\.'
     network -g connection.permissions connection show 'Lumen Studio' | grep tester
     click 68 18

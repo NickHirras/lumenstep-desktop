@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from gi.repository import Gtk, GLib, Gdk
 from displays import DisplaysPane
 from power import PowerPane
+from wifi import Picker
 from appearance import AppearancePane
 
 SEAT = 'LUMEN_LOGIN' in os.environ
@@ -169,6 +170,8 @@ class Settings:
             self.net[title] = row(network, title, label('Checking…', 'note'))
         self.wifi = row(network, 'Wi-Fi', Gtk.Switch())
         self.wifi.connect('notify::active', self.wireless)
+        if NM:
+            network.pack_start(button("Wi-Fi networks…", lambda: Picker(self.window, self.refresh_once)), False, False, 0)
         if NM and shutil.which('nm-connection-editor'):
             network.pack_start(button('Manage connections…',
                 lambda: subprocess.Popen(['nm-connection-editor'])), False, False, 0)

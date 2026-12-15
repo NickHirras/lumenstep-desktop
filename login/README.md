@@ -21,6 +21,8 @@ System Settings → Power shows battery charge, AC power, brightness and lid inf
 
 ## Network, audio and locking
 
+In an installed personal session, open **System Settings → Network → Wi-Fi networks…** to scan and join a visible open or WPA personal network. Use **Saved** to reconnect or forget a profile. New connections request a user-private profile. Use **Manage connections…** for hidden networks and enterprise authentication.
+
 The installed personal session shares the Linux network namespace, including local services and VPN routes. NetworkManager is optional. Its tray applet, Wi-Fi controls and profile editor require NetworkManager to manage the relevant interfaces. Network changes affect the whole machine and follow its existing authorization policy. The connectivity label reports NetworkManager’s assessment. A local route alone does not prove internet access.
 
 APT normally installs the recommended NetworkManager packages, PipeWire’s PulseAudio service and WirePlumber. Review proposed changes before installing, especially if the machine already uses another network or audio stack. If you deliberately omit recommendations, the panel reports unavailable controls. The shell uses a filtered system D-Bus connection for NetworkManager and the per-user PulseAudio socket for sound. Trusted applications in the profile can access the audio server, including recording devices. The Store remains in transaction preview mode.
