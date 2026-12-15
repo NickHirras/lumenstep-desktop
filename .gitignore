@@ -1,2 +1,6 @@
 /build/
 /Documents/
+client_secret*.json
+google-client.json
+**/client_secret*.json
+**/google-client.json

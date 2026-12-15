@@ -19,6 +19,10 @@ Back up your home directory before upgrading and close the nested session. On fi
 
 The marker `~/.lumenstep-imported-v1` prevents future logins from restoring deleted items. The nested profile and installed desktop then evolve independently. Save your work before logout. Back up your normal home including hidden application data.
 
+## Online Accounts
+
+Registered builds include the optional Google integration. Choose **LumenStep → Online Accounts** from a normal login to connect services, then open or restart the apps. Sync requires a browser and an unlocked Secret Service keyring. Each outgoing change requires confirmation. Stop the service from the same menu. The preview remains offline. See `/usr/share/doc/lumenstep-accounts/README.md` when installed.
+
 ## Power
 
 System Settings → Power shows battery charge, AC power, brightness and lid information when the hardware exposes them. A panel indicator appears on systems with a battery. In an installed personal session the brightness slider and confirmed suspend requests go through the logged-in user’s seat service. Suspend requests require the screen locker to succeed first. Preview and nested sessions are read-only. Lid-close behavior stays under the existing logind policy. Physical backlight and sleep behavior still need hardware testing.

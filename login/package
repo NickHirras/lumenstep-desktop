@@ -145,6 +145,20 @@ while read -r base _; do
     done
     finish "LumenStep $base application" runtime
 done <desktop/applications
+begin accounts all
+install -Dm755 google/installed "$dest/usr/bin/lumenstep-accounts"
+mkdir -p "$root/google"
+install -m644 google/{accounts,provider,launch}.py "$root/google/"
+install -m644 google/README.md "$doc/README.md"
+if [[ ${LUMEN_RELEASE_GOOGLE:-} = 1 ]]; then
+    # Public desktop registration only. Never include tokens or service-account keys.
+    cat >"$root/google/google-client.json"
+    test -s "$root/google/google-client.json"
+    chmod 644 "$root/google/google-client.json"
+    extra+=(accounts)
+fi
+finish 'Online Accounts for Google Mail, Contacts and Calendar'
+
 begin desktop all
 finish 'LumenStep complete desktop and applications' session calendar contacts files mail store textedit controls "${extra[@]}"
 

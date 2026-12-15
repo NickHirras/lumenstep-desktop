@@ -74,7 +74,11 @@
     int fd=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0);
     BOOL accepted=NO;
     if (fd>=0) {
-        struct sockaddr_un address={.sun_family=AF_UNIX,.sun_path="/run/lumen-google/accounts.sock"};
+        struct sockaddr_un address={.sun_family=AF_UNIX};
+        NSString *socketPath=[[file stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"accounts.sock"];
+        const char *path=[socketPath fileSystemRepresentation];
+        if (strlen(path)>=sizeof(address.sun_path)) { close(fd); return NO; }
+        strcpy(address.sun_path,path);
         struct timeval limit={1,0};
         setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&limit,sizeof(limit));
         setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&limit,sizeof(limit));
@@ -260,7 +264,9 @@
 }
 + (void)install:(NSString *)service title:(NSString *)title {
     if (!getenv("LUMEN_GOOGLE")) return;
-    NSString *path=[NSString stringWithFormat:@"/run/lumen-google/%@.json",service];
+    const char *base=getenv("LUMEN_GOOGLE_DIR");
+    NSString *dir=base ? [NSString stringWithUTF8String:base] : @"/run/lumen-google";
+    NSString *path=[dir stringByAppendingPathComponent:[service stringByAppendingString:@".json"]];
     NSData *data=[NSData dataWithContentsOfFile:path];
     if (!data) return;
     id snapshot=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];

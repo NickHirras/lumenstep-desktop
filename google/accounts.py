@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import socketserver
 import sqlite3
 import stat
@@ -27,17 +28,24 @@ from provider import SCOPES, FORMS, Conflict, Google, Transport, validate
 
 ROOT = Path.home() / ".local/share/lumenstep/online-accounts"
 CONFIG = Path.home() / ".config/lumenstep/google-client.json"
+PACKAGED = Path("/usr/lib/lumenstep/google/google-client.json")
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 EMAIL = "https://www.googleapis.com/auth/userinfo.email"
 
 
 def client():
-    if not CONFIG.exists():
-        raise SystemExit("Missing ~/.config/lumenstep/google-client.json. See google/README.md.")
-    info = CONFIG.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    path = CONFIG if CONFIG.exists() else PACKAGED
+    if not path.exists():
+        raise SystemExit("No Google registration. See the Online Accounts setup guide.")
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise SystemExit("Expected a regular Google client file.")
+    if path == PACKAGED:
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise SystemExit("Insecure packaged client permissions.")
+    elif info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise SystemExit("Use an owner-only Google desktop client file.")
-    config = json.loads(CONFIG.read_bytes())["installed"]
+    config = json.loads(path.read_bytes())["installed"]
     return dict(client_id=config["client_id"], client_secret=config["client_secret"],
                 token_uri=TOKEN_URI, auth_uri="https://accounts.google.com/o/oauth2/v2/auth")
 
@@ -270,7 +278,9 @@ def run(profile, offline):
     if not offline and not shutil.which("zenity"):
         raise SystemExit("Zenity is required on the host to confirm Google changes.")
     google = None if offline else provider(profile)
-    with tempfile.TemporaryDirectory(prefix="lumen-accounts-", dir="/tmp") as tmp:
+    installed = os.getenv("LUMEN_INSTALLED") == "1"
+    runtime = Path(os.environ["LUMEN_RUN"]) if installed else Path("/tmp")
+    with tempfile.TemporaryDirectory(prefix="ga-" if installed else "lumen-accounts-", dir=runtime) as tmp:
         directory = Path(tmp)
         path = ROOT / "cache.sqlite"
         db = database(path)
@@ -286,6 +296,31 @@ def run(profile, offline):
                 finally:
                     server.db.close()
             threading.Thread(target=serve, daemon=True).start()
+            if installed:
+                # The shell resolves a fresh path at app launch. Old windows cannot
+                # accidentally submit a queued edit to another account.
+                link = runtime / "online-accounts"
+                link.unlink(missing_ok=True)
+                link.symlink_to(directory)
+                def stop(*args):
+                    sync.stop.set()
+                    sync.wake.set()
+                signal.signal(signal.SIGTERM, stop)
+                def monitor():
+                    while not sync.stop.wait(2):
+                        if not runtime.is_dir() or os.getppid() != parent:
+                            stop()
+                parent = os.getppid()
+                threading.Thread(target=monitor, daemon=True).start()
+                try:
+                    subprocess.Popen(["zenity", "--info", "--title=Online Accounts",
+                                      "--text=Google views are ready. Open or restart Mail, Calendar or Contacts, then choose Google from its menu."])
+                    sync.run()
+                finally:
+                    link.unlink(missing_ok=True)
+                    server.shutdown()
+                    db.close()
+                return 0
             desktop = subprocess.Popen(["bash", "desktop/run", "native", "--google-snapshot", tmp],
                                        cwd=Path(__file__).resolve().parents[1], umask=0o022)
             def watch():
@@ -308,13 +343,14 @@ def choose(profile):
     common = ["zenity", "--list", "--title=LumenStep Online Accounts", "--width=450", "--height=330"]
     if not profile:
         result = subprocess.run(common + ["--checklist", "--column=Use", "--column=Service",
-            "--text=Select Google services to connect", "--separator=,", "FALSE", "mail",
+            "--text=Choose services. LumenStep reads and caches data locally and submits approved edits to Google. Review https://lumenstep.org/privacy/ before signing in.",
+            "--separator=,", "FALSE", "mail",
             "FALSE", "calendar", "FALSE", "contacts"], text=True, stdout=subprocess.PIPE)
         if result.returncode or not result.stdout.strip():
             return None
         connect(sorted(result.stdout.strip().split(",")), None)
         profile = json.loads((ROOT / "profile.json").read_text())
-    options = {"Open desktop with Google sync": "run", "Open cached data offline": "offline",
+    options = {"Start Google sync": "run", "Use cached data offline": "offline",
                "Renew Google consent": "connect", "Disconnect and erase local data": "disconnect"}
     result = subprocess.run(common + ["--column=Google", *options], text=True, stdout=subprocess.PIPE)
     if result.returncode or result.stdout.strip() not in options:

@@ -1,8 +1,14 @@
 # Online Accounts for LumenStep
 
-Online Accounts runs alongside the nested native Wayland desktop. It supports one Google account with a separate searchable Google window in each selected app. The ordinary desktop, standalone apps and system login session start without Google. Local demo editors and data stay separate. For a temporary import without write permission, see [read-only mode](#read-only-mode).
+Online Accounts supports the installed Debian session and nested native Wayland desktop. It supports one Google account with a separate searchable Google window in each selected app. The ordinary desktop, standalone apps and system login session start without Google. Local demo editors and data stay separate. For a temporary import without write permission, see [read-only mode](#read-only-mode).
 
-## Set up once
+## Installed Debian session
+
+A release built with the LumenStep Desktop OAuth registration includes `lumenstep-accounts` automatically. In a normal login choose **LumenStep → Online Accounts**, select services and sign in through your browser. Choose **Start Google sync**, then open or restart Mail, Calendar and Contacts. Each connected app has a **Google** menu. Select **Online Accounts** again to stop the service. Close apps to clear displayed copies of your data. Reopen Online Accounts to disconnect. Sign-in is saved in the keyring, and starting synchronization is explicit each login. Preview sessions stay offline.
+
+For command-line recovery use `lumenstep-accounts` in place of `./lumen accounts` below. The installed service operates inside the current login without launching Podman. Its temporary files live in the per-session runtime directory. The same user can access this data. An unregistered build keeps the accounts package separate. Developers can install it and supply a private client file as below. Release maintainers should read [the release checklist](RELEASE.md).
+
+## Set up a development client
 
 1. Run `./lumen desktop-native` from a Wayland session first to check the [desktop prerequisites](../README.md) and build the images. Close the nested desktop. The helper uses host Python 3.11+, trusted HTTPS roots and a graphical system browser on the same machine.
 2. In a [Google Cloud project](https://console.cloud.google.com/), enable the Gmail API, People API and Google Calendar API as needed. Configure Google Auth Platform branding, audience and data access. For a personal external testing project, add your own account as a test user. Select only the scopes you plan to use for your chosen mode below.
@@ -25,7 +31,7 @@ build/google-env/bin/python -m pip install -r google/requirements.txt
 ./lumen accounts
 ```
 
-Select the services to connect in the host dialog, sign in and choose **Open desktop with Google sync**. You can also use the following commands from the repository root. Omit services you don't want.
+Select the services to connect in the host dialog, sign in and choose **Start Google sync**. You can also use the following commands from the repository root. Omit services you don't want.
 
 ```sh
 ./lumen accounts connect mail contacts calendar

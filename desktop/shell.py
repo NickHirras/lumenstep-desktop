@@ -147,6 +147,11 @@ class Desktop:
         system = [('Change wallpaper', self.switch),
                   ('Log out' if SEAT else 'End nested session', self.logout),
                   ('System Settings…', lambda: self.settings.show())]
+        self.accounts = None
+        if INSTALLED and Path('/usr/bin/lumenstep-accounts').exists() and (
+                (ROOT / 'google/google-client.json').is_file() or
+                (Path.home() / '.config/lumenstep/google-client.json').is_file()):
+            system.append(('Online Accounts…', self.online_accounts))
         if SEAT:
             system.append(('Lock Screen     Super+L', lambda: self.settings.lock()))
         applications = [(name, lambda n=name: self.open(n)) for name in PROGRAMS]
@@ -232,6 +237,24 @@ class Desktop:
         self.bg = None
         self.wall.queue_draw()
 
+    def online_accounts(self):
+        if self.accounts and self.accounts.poll() is None:
+            if subprocess.call(['zenity', '--question', '--title=Online Accounts',
+                                '--text=Stop Online Accounts? Close the Google windows to clear their contents.',
+                                '--ok-label=Stop', '--default-cancel']) == 0:
+                self.accounts.terminate()
+            return
+        self.accounts = subprocess.Popen(['/usr/bin/lumenstep-accounts'])
+        GLib.timeout_add(500, self.check_accounts, self.accounts)
+
+    def check_accounts(self, process):
+        if process.poll() is None:
+            return True
+        if process.returncode > 0:
+            subprocess.Popen(['zenity', '--error', '--title=Online Accounts',
+                              '--text=Check the Google client registration, keyring and network connection.'])
+        return False
+
     def logout(self):
         if PERSONAL and subprocess.check_output(['wlrctl', 'toplevel', 'list']).strip():
             dialog = Gtk.MessageDialog(modal=True, message_type=Gtk.MessageType.WARNING,
@@ -245,6 +268,8 @@ class Desktop:
             dialog.destroy()
             if answer != Gtk.ResponseType.ACCEPT:
                 return
+        if self.accounts and self.accounts.poll() is None:
+            self.accounts.terminate()
         Gtk.main_quit()
 
     def show_menu(self, button, choices):
@@ -319,6 +344,10 @@ class Desktop:
                 env = None
                 if INSTALLED and name not in EXTRAS:
                     env = dict(os.environ, GNUSTEP_CONFIG_FILE=str(ROOT / 'runtime.conf'))
+                    if name in ('Mail', 'Contacts', 'Calendar'):
+                        shared = Path(os.environ['LUMEN_RUN']) / 'online-accounts'
+                        if (shared / 'accounts.sock').is_socket():
+                            env.update(LUMEN_GOOGLE='1', LUMEN_GOOGLE_DIR=str(shared.resolve()))
                 self.apps[name] = subprocess.Popen(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
             if name in self.buttons: self.buttons[name].queue_draw()
         return False
