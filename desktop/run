@@ -35,7 +35,7 @@ if [[ $mode == native* ]]; then
 fi
 if [[ $mode == native-personal ]]; then
     source login/profile
-    opts+=(-e LUMEN_PERSONAL=1 -e GSETTINGS_BACKEND=keyfile -v "$LUMEN_PROFILE:/home/lumen")
+    opts+=(-e LUMEN_PERSONAL=1 -v "$LUMEN_PROFILE:/home/lumen")
 fi
 if [[ $mode == native-drag-test ]]; then opts+=(-e LUMEN_DRAG_TEST=1); fi
 if [[ $mode == native-video-test ]]; then

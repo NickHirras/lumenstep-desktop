@@ -1,7 +1,7 @@
 # Debian 13 runtime dependencies by binary package
 session=bubblewrap, dbus-daemon, libpam-systemd, swaylock, swayidle, xdg-dbus-proxy, pulseaudio-utils, ca-certificates
 compositor=libwlroots-0.18, libxml2, libpangocairo-1.0-0, libegl-mesa0, libgl1-mesa-dri, xkb-data
-shell=python3-gi, python3-gi-cairo, python3-xlib, gir1.2-gtk-3.0, gir1.2-gtklayershell-0.1, gir1.2-dbusmenu-gtk3-0.4, gsettings-desktop-schemas, adwaita-icon-theme, librsvg2-common, wlrctl, wlr-randr, wtype, procps
+shell=dbus-bin, dconf-gsettings-backend, dconf-service, xdg-desktop-portal, xdg-desktop-portal-gtk, python3-gi, python3-gi-cairo, python3-xlib, gir1.2-gtk-3.0, gir1.2-gtklayershell-0.1, gir1.2-dbusmenu-gtk3-0.4, gsettings-desktop-schemas, adwaita-icon-theme, librsvg2-common, wlrctl, wlr-randr, wtype, procps
 runtime=gnustep-back0.32-cairo, libdbusmenu-glib4
 theme=fonts-inter, fonts-dejavu-core, fonts-liberation2
 calendar=agenda.app
@@ -9,5 +9,5 @@ contacts=addressmanager.app, libaddresses0.5.0
 files=gworkspace.app
 mail=gnumail.app, libpantomime1.4
 store=gnupg, curl
-desktop=featherpad, mousepad, qt6-wayland, plasma-integration, appmenu-gtk3-module
+desktop=kde-style-breeze-data, featherpad, mousepad, qt6-wayland, plasma-integration, appmenu-gtk3-module
 archive=ca-certificates

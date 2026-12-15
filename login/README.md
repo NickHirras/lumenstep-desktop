@@ -68,6 +68,12 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 
 The minimal session lists installed launchers only. It can start with no dock applications. Application packages extend the session and do not add global launchers for other desktops. The Store has no privileged installer in this preview. The patched libraries live under `/usr/lib/lumenstep`. The compositor uses a private runtime directory and the application environment uses Bubblewrap and a private D-Bus session. Treat the entire suite as trusted code.
 
+## Application appearance
+
+The session uses its own D-Bus bus and dconf database in the private profile. LumenStep writes the GTK theme and light/dark preference there. Starting with 0.3.5 the personal session uses dconf for live updates. Older GTK preferences stored with the keyfile backend remain on disk and may need to be selected again. The full desktop includes the Qt 6 KDE platform plugin and Breeze palettes. The active palette lives in the session runtime directory so a personal KDE configuration can still take precedence.
+
+The GTK portal backend provides the color preference over the standard Settings interface. Browser tests use independent temporary profiles. The packages do not install a browser or expose host browser profiles.
+
 ## Signing keys
 
 Generate a release key locally with [GnuPG](https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html). [APT authenticates repository metadata](https://manpages.debian.org/trixie/apt/apt-secure.8.en.html) using OpenPGP. [Let’s Encrypt](https://letsencrypt.org/getting-started/) issues certificates for HTTPS. The two serve different purposes.

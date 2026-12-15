@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 export LUMEN_DESKTOP=1 GDK_BACKEND=wayland LUMEN_MAIL_SEED=/mail-seed
+source /desktop/toolkit-env
 if [[ -n ${LUMEN_PERSONAL:-} ]]; then
     umask 077
     cd "$HOME"

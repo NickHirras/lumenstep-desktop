@@ -65,7 +65,7 @@ RUN mkdir -p /opt/LumenMenus.bundle/Resources && \
     $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
 RUN useradd -m -u 1000 lumen
 COPY --from=native /native/out/labwc /opt/lumen/labwc-native
-RUN apt-get update && apt-get install -y --no-install-recommends wl-clipboard gnupg curl ca-certificates
+RUN apt-get update && apt-get install -y --no-install-recommends wl-clipboard gnupg curl ca-certificates dbus-bin dconf-gsettings-backend dconf-service gsettings-desktop-schemas xdg-desktop-portal xdg-desktop-portal-gtk kde-style-breeze-data
 COPY --from=localhost/lumen-wayland:latest /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle
 COPY --from=localhost/lumen-wayland:latest /usr/local/bin/gpbs /opt/lumen/gpbs
 COPY desktop/LumenHeader.m desktop/

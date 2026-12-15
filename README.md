@@ -62,6 +62,10 @@ In **System Settings → Appearance**, choose **Light**, **Dark** or **Auto**. A
 
 **Typography** sets the shell font and text size. Personal sessions save these choices in the LumenStep profile. Preview sessions discard them on exit. Compositor title bars and applications with their own themes may look different. Run `bash desktop/displays-test` after building the desktop image to test scheduling, color contrast and display rollback on two virtual monitors.
 
+**Other applications** can follow light and dark mode while running. Select the app’s system theme option. The native desktop publishes changes through GSettings, the XDG Settings portal and the Qt 6 KDE platform theme. Apps with a forced theme and sites without dark-mode styles may keep their own colors. Accent colors and typography remain application-specific.
+
+Run `bash desktop/toolkit-test` after building the desktop to check GTK 3, GTK 4, libadwaita, Qt 6 and Chromium on a private Wayland display. The optional `bash desktop/toolkit-test chrome` uses a read-only installation from `/opt/google/chrome` and a temporary browser profile. Both tests keep the clients open and check manual and scheduled changes against a local page using `prefers-color-scheme`.
+
 [![Network status in System Settings on Debian 13](docs/screenshots/settings.png)](docs/screenshots/settings.png)
 
 [Displays](docs/screenshots/displays.png) · [Sound controls](docs/screenshots/sound-session.png) · [NetworkManager tray menu](docs/screenshots/tray-session.png)
