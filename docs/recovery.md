@@ -2,7 +2,7 @@
 
 ## Before wiping a workstation
 
-1. Verify each checkout separately. Run `git status --short --branch`, `git remote -v` and `git branch -vv`. Compare `git rev-parse HEAD` with the branch on GitHub using `git ls-remote https://github.com/NickHirras/lumenstep-desktop.git refs/heads/feature/google-integration`. A local filesystem remote disappears with the laptop. Check other branches and uncommitted work too.
+1. Verify each checkout separately. Run `git status --short --branch`, `git remote -v` and `git branch -vv`. Compare `git rev-parse HEAD` with the branch on GitHub using `git ls-remote https://github.com/NickHirras/lumenstep-desktop.git refs/heads/main`. A local filesystem remote disappears with the laptop. Check other branches and uncommitted work too.
 2. Back up personal files, unpushed changes, SSH and signing keys, account recovery codes, keyrings and local-only data to encrypted storage off this laptop. Test restoring it. A Git bundle made with `git bundle create /path/on/backup/lumenstep.bundle --all` saves committed refs only. Keep any APT signing key and its revocation material separate from build artifacts.
 3. Check pending changes in Online Accounts. Resolve uncertain sends against Sent before retrying. Keep a private backup of ~/.local/share/lumenstep/online-accounts/ if needed. Reconnect through GOA after the reinstall. Never copy a live socket or assume queued changes reached Google.
 4. Save the matching release or Actions artifact off the machine if installing offline. Debian dependencies still need APT access or a local mirror. Actions artifacts expire. The repository holds the source and build instructions. It cannot restore local chat history, container caches or uncommitted work.
@@ -14,7 +14,7 @@ Keep a working fallback desktop and Wayland-capable display manager. On a fresh 
 ```sh
 sudo apt update
 sudo apt install git gh podman uidmap slirp4netns fuse-overlayfs python3 dpkg-dev
-git clone --branch feature/google-integration https://github.com/NickHirras/lumenstep-desktop.git
+git clone --branch main https://github.com/NickHirras/lumenstep-desktop.git
 cd lumenstep-desktop
 podman unshare true
 ./lumen packages both
@@ -22,14 +22,14 @@ bash google/check
 LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test
 ```
 
-After integration, clone main instead. If rootless Podman fails, check the user's subordinate UID and GID ranges and start a fresh login. Build images and the theme are recreated from source. Read [AGENTS.md](../AGENTS.md) for the code map and tests. Sign in with `gh auth login` when you need authenticated GitHub access.
+If rootless Podman fails, check the user's subordinate UID and GID ranges and start a fresh login. Build images and the theme are recreated from source. Read [AGENTS.md](../AGENTS.md) for the code map and tests. Sign in with `gh auth login` when you need authenticated GitHub access.
 
 ## Use a hosted build
 
 Download from [Releases](https://github.com/NickHirras/lumenstep-desktop/releases) or the successful **Debian packages** run for your commit in [Actions](https://github.com/NickHirras/lumenstep-desktop/actions/workflows/packages.yml). For a branch build use the run's **debian-amd64** artifact. From the clone you can also use the following commands.
 
 ```bash
-gh run list --workflow packages.yml --branch feature/google-integration --status success
+gh run list --workflow packages.yml --branch main --status success
 # Choose the run whose head SHA matches your intended commit.
 gh run download RUN_ID -n debian-amd64 -D build/download
 cd build/download
@@ -43,7 +43,7 @@ For Sid substitute sid for trixie. Follow **Install local builds on Debian** in 
 
 ## Release procedure
 
-The [workflow](../.github/workflows/packages.yml) builds both suites for main, the integration branch, pull requests to main and manual runs. Only a pushed tag matching `v` followed by the exact login/version string publishes a GitHub Release. Its commit must be on main. Bump the Debian version in a reviewed commit before publishing changed binaries. Test the resulting main build and check the repository's tag rules first.
+The [workflow](../.github/workflows/packages.yml) builds both suites for main, pull requests to main and manual runs. Only a pushed tag matching `v` followed by the exact login/version string publishes a GitHub Release. Its commit must be on main. Bump the Debian version in a reviewed commit before publishing changed binaries. Test the resulting main build and check the repository's tag rules first.
 
 Only the release maintainer should run these commands, from a clean checkout of the approved main commit with origin pointing to GitHub.
 

@@ -8,10 +8,15 @@ import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from gi.repository import Gtk, GLib, Gdk
-from displays import DisplaysPane
-from power import PowerPane
-from wifi import Picker
-from appearance import AppearancePane
+import displays as D
+import power
+import wifi
+import input_devices
+from preferences import SIZES
+import appearance as A
+import threading
+import time
+import re
 
 SEAT = 'LUMEN_LOGIN' in os.environ
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
@@ -27,9 +32,45 @@ def command(*args):
         stderr=subprocess.PIPE, env=dict(os.environ, LC_ALL='C.UTF-8', NO_COLOR='1')).strip()
 
 
+def audio_devices(kind):
+    """Keep device IDs separate from labels. Monitor sources capture playback."""
+    default = command('pactl', 'get-default-' + kind)
+    available = []
+    for item in json.loads(command('pactl', '--format=json', 'list', kind + 's')):
+        name = item['name']
+        if kind == 'source' and (name.endswith('.monitor') or
+                item.get('properties', {}).get('device.class') == 'monitor' or
+                item.get('monitor_of_sink') not in (None, 'n/a', 4294967295)):
+            continue
+        available.append(dict(id=name, label=item.get('description') or name,
+                              volume=round(max(v['value'] for v in item['volume'].values()) * 100 / 65536),
+                              mute=bool(item['mute'])))
+    selected = next((d for d in available if d['id'] == default), None)
+    return dict(devices=available, selected=selected)
+
+
+def audio_request(data, key, value):
+    kind, action = key.split('.')
+    if kind not in ('sink', 'source'):
+        raise ValueError()
+    group = data[kind]
+    if action == 'device':
+        if not any(d['id'] == value for d in group['devices']):
+            raise ValueError()
+        return 'pactl', 'set-default-' + kind, value
+    if not group['selected']:
+        raise ValueError()
+    name = group['selected']['id']
+    if action == 'volume' and 0 <= value <= 100:
+        return 'pactl', f'set-{kind}-volume', name, f'{value}%'
+    if action == 'mute' and value in (0, 1):
+        return 'pactl', f'set-{kind}-mute', name, str(value)
+    raise ValueError()
+
+
 def status():
     data = dict(device='', ip='', gateway='', connection='', internet='Unknown', wireless=None,
-                volume=None, mute=False, sink='')
+                volume=None, mute=False)
     if PERSONAL:
         try:
             for line in Path('/proc/net/route').read_text().splitlines()[1:]:
@@ -64,16 +105,14 @@ def status():
         except (OSError, subprocess.SubprocessError):
             pass
     if AUDIO:
-        try:
-            sink = command('pactl', 'get-default-sink')
-            for output in json.loads(command('pactl', '--format=json', 'list', 'sinks')):
-                if output['name'] == sink:
-                    channel = next(iter(output['volume'].values()))
-                    data.update(volume=round(channel['value'] * 100 / 65536),
-                                sink=output.get('description') or sink, mute=output['mute'])
-                    break
-        except (OSError, subprocess.SubprocessError, ValueError, StopIteration, KeyError):
-            pass
+        for kind in ('sink', 'source'):
+            try:
+                data[kind] = audio_devices(kind)
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+                continue
+        sink = data.get('sink', {}).get('selected')
+        if sink:
+            data.update(volume=sink['volume'], mute=sink['mute'])
     return data
 
 
@@ -106,7 +145,22 @@ def button(text, action):
 
 
 class Settings:
-    def __init__(self, bar):
+    def __init__(self, bar, desktop, root, theme):
+        self.desktop, self.root, self.theme = desktop, root, theme
+        self.inputs = (input_devices.Profile(RUNTIME, Path.home()) if os.getenv("LUMEN_INSTALLED")
+                       and (RUNTIME / "input-config/rc.xml").is_file() else None)
+        self.process = self.channel = None
+        self.last = None
+        self.networks = self.saved = []
+        self.note = ''
+        self.appearance = ShellAppearance(None, None, PERSONAL)
+        self.displays = Outputs(None, None, SEAT and PERSONAL)
+        self.displays.changed = self.publish
+        if SEAT and PERSONAL:
+            self.displays.restore()
+        self.battery = self.indicator(bar, 'battery', 'Power', lambda: self.show(6))
+        self.battery.set_no_show_all(True)
+        self.battery.hide()
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.pending = self.updating = False
         self.revision = 0
@@ -118,105 +172,12 @@ class Settings:
         css.load_from_data(b"""
         #bar button image {color:white;}
         #bar button.indicator {padding:0 6px;}
-        #preferences {background:#f3f5f9; color:#192237; font:14px Inter;}
-        #preferences .sidebar {background:#e6ebf3; padding:18px 10px;}
-        #preferences .sidebar row {border-radius:8px; padding:10px 12px; margin:2px 0;}
-        #preferences .sidebar row:selected {background:#1766d8; color:white;}
-        #preferences .heading {font:bold 24px Inter; margin:0 0 4px;}
-        #preferences .note {color:#596782; font:13px Inter;}
-        #setting-row {background:white; border:1px solid #e1e6ed; border-radius:10px; padding:12px 16px;}
-        #preferences button {background:#e8effa; color:#1758b7; border:0; border-radius:7px;
-            box-shadow:none; text-shadow:none; padding:6px 12px;}
-        #preferences button:hover {background:#dae6fd;}
-        #preferences button:checked {background:#1766d8; color:white;}
-        #preferences scale highlight, #preferences switch:checked {background:#1766d8;}
         """)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 801)
-        self.window = Gtk.Window(title='System Settings')
-        self.window.set_name('preferences')
-        self.window.set_default_size(790, 495)
-        self.window.connect('delete-event', lambda w, *_: w.hide_on_delete())
-        body = Gtk.Box()
-        self.window.add(body)
-        self.side = Gtk.ListBox()
-        self.side.get_style_context().add_class('sidebar')
-        self.side.set_size_request(198, -1)
-        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        body.pack_start(sidebar, False, False, 0)
-        self.search = Gtk.SearchEntry()
-        self.search.set_placeholder_text('Search settings')
-        self.search.set_size_request(170, -1)
-        self.search.set_width_chars(12)
-        self.search.set_max_width_chars(15)
-        self.search.set_margin_start(10)
-        self.search.set_margin_end(10)
-        self.search.set_margin_bottom(12)
-        self.keywords = []
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.add(self.side)
-        sidebar.pack_start(scroll, True, True, 0)
-        sidebar.pack_end(self.search, False, False, 0)
-        self.search.connect('search-changed', self.filter_pages)
-        self.search.connect('stop-search', lambda entry: entry.set_text(''))
-        self.side.set_filter_func(self.matches)
-        self.window.connect('key-press-event', self.search_shortcut)
-        self.stack = Gtk.Stack()
-        body.pack_start(self.stack, True, True, 0)
-        self.side.connect('row-selected', self.select)
-        network = self.page('Network', 'network-wired', 'Connection details for this session')
-        self.net = {}
-        for title in ('Connection', 'IPv4 address', 'Gateway', 'Internet'):
-            self.net[title] = row(network, title, label('Checking…', 'note'))
-        self.wifi = row(network, 'Wi-Fi', Gtk.Switch())
-        self.wifi.connect('notify::active', self.wireless)
-        if NM:
-            network.pack_start(button("Wi-Fi networks…", lambda: Picker(self.window, self.refresh_once)), False, False, 0)
-        if NM and shutil.which('nm-connection-editor'):
-            network.pack_start(button('Manage connections…',
-                lambda: subprocess.Popen(['nm-connection-editor'])), False, False, 0)
-        sound = self.page('Sound', 'audio-volume-high', 'Output volume and mute')
-        self.output = row(sound, 'Output', label('Checking…', 'note'))
-        self.audio_controls(sound)
-        sound.pack_start(label('Scroll over the speaker in the panel to adjust volume.', 'note'), False, False, 0)
-        security = self.page('Lock Screen', 'system-lock-screen',
-            'Use your Linux account password to unlock.' if SEAT else
-            'This desktop runs in a window. Lock the host computer to secure your session.')
-        intervals = Gtk.Box(spacing=3)
-        try:
-            current = int(IDLE.read_text()) if SEAT and PERSONAL else 600
-        except (OSError, ValueError):
-            current = 600
-        first = None
-        for value in DELAYS:
-            option = Gtk.RadioButton.new_with_label_from_widget(first, str(value // 60))
-            if first is None:
-                first = option
-            option.set_mode(False)
-            option.set_active(value == (current if current in DELAYS else 600))
-            option.connect('toggled', self.delay_changed, value)
-            intervals.pack_start(option, False, False, 0)
-        intervals.set_sensitive(SEAT and PERSONAL)
-        row(security, 'Idle time in minutes', intervals)
-        lock = row(security, 'Super + L', button('Lock now', self.lock))
-        lock.set_sensitive(SEAT)
-        self.warning = label('', 'note')
-        security.pack_start(self.warning, False, False, 0)
         self.sound = self.indicator(bar, 'audio-volume-high', 'Sound', self.quick_sound)
         self.sound.add_events(Gdk.EventMask.SCROLL_MASK)
         self.sound.connect('scroll-event', self.scroll)
         self.network = self.indicator(bar, 'network-wired', 'Network', self.show)
-        displays = self.page('Displays', 'video-display', 'Resolution, scale and arrangement')
-        self.displays = DisplaysPane(displays, self.window, SEAT and PERSONAL)
-        if SEAT and PERSONAL:
-            self.displays.restore()
-        appearance = self.page('Appearance', 'applications-graphics', 'Choose colors and schedule light and dark modes')
-        self.appearance = AppearancePane(appearance, self.window, PERSONAL)
-        fonts = self.page('Typography', 'preferences-desktop-font', 'Font and text size for the desktop shell')
-        self.appearance.build_typography(fonts)
-        power_index = len(self.stack.get_children())
-        power = self.page('Power', 'battery-good', 'Battery, brightness and sleep')
-        self.power = PowerPane(power, self.window, bar, lambda: self.show(power_index), SEAT and PERSONAL)
         self.popover = Gtk.Popover.new(self.sound)
         quick = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
         self.popover.add(quick)
@@ -233,71 +194,6 @@ class Settings:
         b.connect('clicked', lambda *_: action())
         bar.pack_end(b, False, False, 0)
         return b
-
-    def page(self, title, symbol, hint):
-        link = Gtk.Box(spacing=10)
-        link.pack_start(icon(symbol), False, False, 0)
-        link.pack_start(label(title), False, False, 0)
-        synonyms = {'Network': 'wifi wi-fi internet wireless ethernet', 'Sound': 'speaker audio mute',
-                    'Lock Screen': 'password security idle timer', 'Power': 'battery brightness sleep suspend',
-                    'Displays': 'monitor refresh rotation scaling', 'Desktop & Dock': 'icons wallpaper startup',
-                    'Default Apps': 'associations files links browser', 'Appearance': 'light dark color accent tint schedule automatic'}
-        self.keywords.append(f'{title} {hint} {synonyms.get(title, "")}'.casefold())
-        self.side.add(link)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=26)
-        box.pack_start(label(title, 'heading'), False, False, 0)
-        box.pack_start(label(hint, 'note'), False, False, 4)
-        if title == 'Displays':
-            # The arrangement pane keeps its apply and reset buttons outside its own scroller.
-            self.stack.add_named(box, title)
-        else:
-            viewport = Gtk.ScrolledWindow()
-            viewport.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            viewport.add(box)
-            self.stack.add_named(viewport, title)
-        return box
-
-    def search_shortcut(self, window, event):
-        if event.state & Gdk.ModifierType.CONTROL_MASK and event.keyval == Gdk.KEY_f:
-            self.search.grab_focus()
-            self.search.select_region(0, -1)
-            return True
-        return False
-
-    def matches(self, item):
-        return self.search.get_text().strip().casefold() in self.keywords[item.get_index()]
-
-    def filter_pages(self, entry):
-        self.side.invalidate_filter()
-        if entry.get_text().strip():
-            match = next((r for r in self.side.get_children() if self.matches(r)), None)
-            if match:
-                self.side.select_row(match)
-            entry.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY,
-                                          'edit-find-symbolic' if match else 'dialog-warning-symbolic')
-            entry.set_tooltip_text(None if match else 'No matching settings')
-        else:
-            entry.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, 'edit-find-symbolic')
-            entry.set_tooltip_text(None)
-
-    def select(self, side, item):
-        if item:
-            self.stack.set_visible_child(self.stack.get_children()[item.get_index()])
-            if os.getenv('LUMEN_SESSION_TEST'):
-                (Path(os.getenv('LUMEN_OUT', '/out')) / 'settings-page').write_text(self.stack.get_visible_child_name())
-            if self.stack.get_visible_child_name() == 'Displays':
-                self.displays.refresh()
-            elif self.stack.get_visible_child_name() == 'Power':
-                self.power.refresh()
-
-    def show(self, page=0):
-        self.popover.popdown()
-        self.search.set_text('')
-        self.side.invalidate_filter()
-        self.window.show_all()
-        self.side.select_row(self.side.get_row_at_index(page))
-        self.window.present()
-        self.refresh()
 
     def audio_controls(self, parent):
         scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
@@ -325,11 +221,6 @@ class Settings:
         except OSError as error:
             self.error(str(error))
 
-    def delay_changed(self, option, value):
-        if option.get_active():
-            IDLE.write_text(str(value)+'\n')
-            self.request(b'idle')
-
     def lock(self):
         self.request(b'lock')
 
@@ -350,10 +241,6 @@ class Settings:
             GLib.idle_add(self.refresh_once)
         self.pool.submit(run)
         return False
-
-    def wireless(self, switch, _):
-        if not self.updating:
-            self.change('nmcli', 'radio', 'wifi', 'on' if switch.get_active() else 'off')
 
     def mute(self, switch, _):
         if not self.updating:
@@ -399,29 +286,305 @@ class Settings:
         symbol = 'network-wireless' if dev.startswith('wl') else 'network-wired'
         self.network.set_image(icon(symbol if dev else 'network-offline'))
         self.network.set_tooltip_text(title + '  ' + data['ip'])
-        for key, value in zip(self.net, (title, data['ip'], data['gateway'] or 'No default route', data['internet'] if dev else 'Offline')):
-            self.net[key].set_text(value or 'Unavailable')
-        self.wifi.get_parent().set_no_show_all(data['wireless'] is None)
-        self.wifi.get_parent().set_visible(data['wireless'] is not None)
-        if data['wireless'] is not None:
-            self.wifi.get_parent().show_all()
-        self.wifi.set_sensitive(data['wireless'] is not None)
-        self.wifi.set_active(bool(data['wireless']))
         volume = data['volume']
         silent = data['mute'] or not volume
         self.sound.set_image(icon('audio-volume-muted' if silent else 'audio-volume-high'))
         self.sound.set_tooltip_text('Sound unavailable' if volume is None else 'Muted' if silent else f'Volume {volume}%')
-        self.output.set_text('No audio server' if volume is None else
-                             'Virtual output' if data['sink'] == 'auto_null' else data['sink'])
         for scale, mute in zip(self.sliders, self.mutes):
             scale.set_sensitive(volume is not None)
             mute.set_sensitive(volume is not None)
             if not self.timeout:
                 scale.set_value(volume or 0)
             mute.set_active(data['mute'])
-        self.warning.set_text('Automatic lock unavailable' if (RUNTIME / 'idle-failed').exists() else '')
+        state = power.read_power_state()
+        battery = state['battery']
+        self.battery.set_visible(battery['present'])
+        self.battery.set_tooltip_text(power.format_battery(battery))
+        if battery['present']:
+            self.battery.set_image(Gtk.Image.new_from_icon_name(
+                power.battery_icon_name(battery['capacity'], battery['status']), Gtk.IconSize.MENU))
+        if (RUNTIME / 'power-failed').exists():
+            (RUNTIME / 'power-failed').unlink(missing_ok=True)
+            self.error('Power request failed. Check your login session.')
+        if self.channel:
+            self.publish()
+            self.displays.refresh()
         if (RUNTIME / 'lock-failed').exists():
             (RUNTIME / 'lock-failed').unlink()
             self.error('Screen lock failed. Your session is still unlocked.')
         self.updating = False
         return False
+
+    def show(self, page=0):
+        self.popover.popdown()
+        if self.channel and self.process.poll() is None:
+            self.publish(page)
+            subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
+            return
+        if self.channel:
+            self.closed(self.channel)
+        self.note = ''
+        self.last = None
+        self.networks = self.saved = []
+        self.defaults = self.desktop.preferences.defaults()
+        self.fonts = A.discover_font_families(self.network, current=self.appearance.state['font_family'])
+        self.displays.reset()
+        self.displays.refresh()
+        env = dict(os.environ)
+        if os.getenv('LUMEN_INSTALLED'):
+            env['GNUSTEP_CONFIG_FILE'] = str(self.root / 'runtime.conf')
+        binary = self.root / 'opt/LumenSettings.app/LumenSettings'
+        # A private inherited stream keeps credentials off the filesystem and argv.
+        with_child, child = socket.socketpair()
+        with child:
+            self.process = subprocess.Popen([str(binary), '-GSBackend', 'libgnustep-wayland',
+                '-GSTheme', self.theme, '-GSSuppressAppIcon', 'YES'], env=env, stdin=child)
+        self.channel = with_child
+        threading.Thread(target=self.listen, args=(with_child,), daemon=True).start()
+        self.publish(page)
+        self.refresh()
+
+    def listen(self, channel):
+        try:
+            with channel.makefile('rb') as inp:
+                while line := inp.readline(65537):
+                    if len(line) > 65536:
+                        break
+                    GLib.idle_add(self.dispatch, channel, json.loads(line))
+        except (OSError, ValueError):
+            pass
+        finally:
+            GLib.idle_add(self.closed, channel)
+
+    def closed(self, channel):
+        channel.close()
+        if self.channel is channel:
+            self.channel = self.last = None
+            self.displays._on_window_closing()
+            self.displays.reset()
+            self.process.poll()
+
+    def publish(self, page=None):
+        if not self.channel:
+            return
+        prefs = self.desktop.preferences
+        try:
+            delay = int(IDLE.read_text()) if PERSONAL and SEAT else 600
+        except (ValueError, OSError):
+            delay = 600
+        state = power.read_power_state()
+        data = dict(self.data, **self.appearance.state, fonts=self.fonts, personal=PERSONAL,
+                    inputs=self.inputs.snapshot() if self.inputs else {},
+                    seat=SEAT, manager=bool(NM), accounts=bool(os.getenv('LUMEN_INSTALLED')
+                    and self.desktop.accounts_panel.exists()), note=self.note, defaults=self.defaults,
+                    brightness=(state['backlight'] or {}).get('percent'),
+                    lid=power.format_lid(state['lid']), battery=power.format_battery(state['battery']),
+                    idle=DELAYS.index(delay) if delay in DELAYS else 2,
+                    idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=int(self.desktop.dawn),
+                    size=list(SIZES.values()).index(prefs.size), startups=prefs.startups,
+                    startup=prefs.startups.index(prefs.startup), screens=self.displays.snapshot(),
+                    networks=[f'{name}   {level}%   {sec or "Open"}' for (name, sec), (_, level, _) in self.networks],
+                    saved=[name for name, _ in self.saved])
+        if page is not None:
+            data['page'] = page
+        payload = json.dumps(data).encode() + b'\n'
+        if self.last != payload or page is not None:
+            try:
+                self.channel.sendall(payload)
+                self.last = payload
+            except OSError:
+                self.closed(self.channel)
+
+    def wireless_task(self, key, value):
+        channel = self.channel
+        if key == 'scan':
+            task = wifi.nearby
+        elif key == 'saved':
+            task = wifi.saved
+        elif key == 'join':
+            (_, sec), (_, _, address) = self.networks[value[0]]
+            if any(tag in sec for tag in ('802.1X', 'WEP', 'OWE')):
+                raise ValueError()
+            task = lambda: wifi.join(address, value[1] if sec not in ('', '--') else None)
+        else:
+            uuid = self.saved[value][1]
+            task = lambda: wifi.nm('connection', 'up' if key == 'connect' else 'delete', 'uuid', uuid)
+        def finish(result):
+            if self.channel is not channel:
+                return
+            if result.exception():
+                self.note = 'NetworkManager could not finish. Check credentials or use the connection editor.'
+            elif key in ('scan', 'saved'):
+                setattr(self, 'networks' if key == 'scan' else 'saved', result.result())
+                self.note = 'Select a network.' if result.result() else 'No networks found.'
+            else:
+                self.note = 'Network updated.'
+                self.saved = self.networks = []
+            self.refresh()
+            self.publish()
+        self.saved = self.networks = []
+        self.note = 'Contacting NetworkManager…'
+        self.pool.submit(task).add_done_callback(lambda result: GLib.idle_add(finish, result))
+
+    def dispatch(self, channel, message):
+        if channel is not self.channel:
+            return
+        self.note = ''
+        self.last = None
+        a = self.appearance
+        try:
+            key, value = message
+            if key.startswith('input.') and self.inputs:
+                self.note = self.inputs.change(key[6:], value)
+            elif key == 'mode':
+                a.set_mode(A.VALID_MODES[value])
+            elif key == 'schedule':
+                if not all(re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', t) for t in value):
+                    raise ValueError()
+                a.set_schedule(*value)
+            elif key == 'accent':
+                a.set_accent(A.normalize_hex(value, fallback=None))
+            elif key == 'tint':
+                a.set_tinted(bool(value))
+            elif key == 'family':
+                a.set_typography(font_family=self.fonts[value])
+            elif key == 'fontSize':
+                a.set_typography(font_size=value)
+            elif key == 'resetFont':
+                a.reset_typography()
+            elif key == 'resetTheme':
+                a.reset()
+            elif key == 'accounts' and self.desktop.accounts_panel.exists() and os.getenv('LUMEN_INSTALLED'):
+                self.desktop.online_accounts()
+            elif key == 'lock' and SEAT:
+                self.lock()
+            elif key == 'idle' and SEAT and PERSONAL:
+                IDLE.write_text(str(DELAYS[value]) + '\n')
+                self.request(b'idle')
+            elif key == 'brightness' and SEAT and PERSONAL and 1 <= value <= 100:
+                self.request(f'brightness {value}'.encode())
+                GLib.timeout_add(450, self.refresh_once)
+                return
+            elif key == 'suspend' and SEAT and PERSONAL:
+                self.request(b'suspend')
+            elif key.startswith(('sink.', 'source.')) and AUDIO:
+                return self.change(*audio_request(self.data, key, value))
+            elif key == 'wireless' and NM:
+                return self.change('nmcli', 'radio', 'wifi', 'on' if value else 'off')
+            elif key == 'editor' and NM:
+                subprocess.Popen(['nm-connection-editor'])
+            elif key in ('scan', 'saved', 'join', 'connect', 'forget') and NM:
+                self.wireless_task(key, value)
+            elif key.startswith('display.'):
+                self.displays.edit(key[8:], value)
+            else:
+                prefs = self.desktop.preferences
+                prefs.update(key, value)
+                if key in prefs.choices:
+                    self.defaults = prefs.defaults()
+        except (TypeError, ValueError, KeyError, IndexError, OSError, GLib.Error, D.DisplayError):
+            self.note = 'Could not apply this setting. Check the value and availability.'
+        self.publish()
+
+
+class ShellAppearance(A.AppearancePane):
+    """Keep toolkit publishing and the automatic schedule independent of the window."""
+    def _build_appearance_ui(self): pass
+    def _sync_appearance_widgets(self): pass
+    def _refresh_live_previews(self, palette): pass
+    def _update_schedule_note(self): pass
+
+
+class Outputs(D.DisplaysPane):
+    """Use the validated display transaction and watchdog without GTK controls."""
+    def _build_ui(self): self.message = ''
+    def _connect_lifecycle_signals(self): pass
+    def _sync_ui_from_draft(self): pass
+    def _update_action_buttons(self): pass
+    def _clear_banner(self): self.message = ''
+    def _show_banner(self, text, **kwargs): self.message = text
+
+    def reset(self):
+        self._revision += 1
+        self.live_outputs, self.draft_outputs = [], []
+        self.selected_name = None
+        self.message = ''
+
+    def _set_unavailable_state(self):
+        self.live_outputs, self.draft_outputs = [], []
+        self.changed()
+
+    def _apply_queried_outputs(self, outputs, revision, **kwargs):
+        if self._confirming:
+            return
+        if not D.outputs_equivalent(outputs, self.live_outputs) or D.hardware_signature(outputs) != D.hardware_signature(self.live_outputs):
+            self.live_outputs = outputs
+            self.draft_outputs = [o.clone() for o in outputs]
+            self.selected_name = next((o.name for o in outputs if o.enabled), None)
+            self.message = ''
+        self.changed()
+
+    def _begin_confirmation(self):
+        self._confirming = True
+        self._confirm_deadline = time.monotonic() + self.confirm_seconds
+        self._confirm_remaining = self.confirm_seconds
+        self._confirm_timer_id = GLib.timeout_add(250, self.tick)
+
+    def tick(self):
+        running = self._on_confirm_tick()
+        self.changed()
+        return running
+
+    def snapshot(self):
+        outputs = self.draft_outputs
+        item = self.get_draft_output(self.selected_name)
+        data = dict(message=self.message, seconds=self._confirm_remaining if self._confirming else 0)
+        if item:
+            modes = item.modes
+            scales = sorted(set(D.SCALE_PRESETS) | {item.scale})
+            data.update(names=[o.display_title() for o in outputs], selected=outputs.index(item),
+                        enabled=item.enabled, scales=scales, scale=scales.index(item.scale),
+                        modes=[f'{m.width} × {m.height}   {m.refresh:.2f} Hz' for m in modes],
+                        mode=next((i for i,m in enumerate(modes) if m == item.active_mode()), -1),
+                        transforms=list(D.VALID_TRANSFORMS), transform=D.VALID_TRANSFORMS.index(item.transform),
+                        positions=[(o.name, o.x, o.y, *o.logical_size()) for o in outputs if o.enabled],
+                        dirty=self.has_unsaved_changes())
+        return data
+
+    def edit(self, key, value):
+        if self._confirming:
+            if key == 'keep':
+                self.confirm_changes()
+            elif key == 'revert':
+                self._revert_changes()
+            return
+        outputs = self.draft_outputs
+        item = self.get_draft_output(self.selected_name)
+        if key == 'select':
+            self.selected_name = outputs[value].name
+        elif key == 'reset':
+            self.draft_outputs = [o.clone() for o in self.live_outputs]
+            self.message = ''
+        elif key == 'apply':
+            self.refresh(sync=True)
+            if self.has_unsaved_changes():
+                self.apply_changes()
+        elif item:
+            if key == 'enable':
+                if not value and sum(o.enabled for o in outputs) <= 1:
+                    self.message = 'Keep at least one display enabled.'
+                    return
+                item.enabled = bool(value)
+                if value:
+                    item.current_mode = item.active_mode()
+                    D.move_monitor_direction(item.name, 'right', outputs)
+            elif key == 'mode':
+                item.current_mode = item.modes[value]
+            elif key == 'scale':
+                item.scale = self.snapshot()['scales'][value]
+            elif key == 'transform':
+                item.transform = D.VALID_TRANSFORMS[value]
+            elif key == 'move':
+                D.move_monitor_direction(item.name, value, outputs)
+                return
+            D.repack_monitors(outputs, item.name if item.enabled else None)

@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+import tempfile
+import unittest
+from pathlib import Path
+import xml.etree.ElementTree as ET
+from unittest.mock import patch
+from input_devices import Profile
+
+
+class InputTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.profile = Profile(self.home/'first', self.home)
+        self.profile.start()
+
+    @patch.dict('os.environ', {'LABWC_PID': '0'})
+    def test_login(self):
+        p = self.profile
+        p.change('layout', 1)
+        p.change('second', 2)
+        p.change('compose', 1)
+        p.change('pad.scrollMethod', 1)
+        p.change('pad.sendEventsMode', 1)
+        p.change('pad.clickMethod', 1)
+        p.change('mouse.speed', 0)
+        p.change('stick.speed', 100)
+        self.assertFalse((p.config/'environment').read_text().strip())
+        other = Profile(self.home/'next', self.home)
+        other.start()
+        env = (other.config/'environment').read_text()
+        self.assertIn('XKB_DEFAULT_LAYOUT=us,gb',env)
+        self.assertIn('grp:win_space_toggle,compose:menu',env)
+        tree = ET.parse(other.config/'rc.xml')
+        self.assertIsNotNone(tree.find('.//keybind[@key="W-l"]'))
+        for cat, name, expected in [('non-touch','pointerSpeed','-1.00'),
+                                    ('pointing-stick','pointerSpeed','1.00'),
+                                    ('touchpad','scrollMethod','edge'),
+                                    ('touchpad','clickMethod','buttonAreas'),
+                                    ('touchpad','sendEventsMode','disabledOnExternalMouse')]:
+            self.assertEqual(tree.findtext(f'.//device[@category="{cat}"]/{name}'),expected)
+
+    def test_invalid(self):
+        for key,value in [('layout', -1), ('layout','us\nBAD=1'), ('mouse.speed',101),
+                          ('pad.tap',2), ('repeatDelay',-100), ('unknown',1)]:
+            with self.assertRaises(ValueError):
+                self.profile.change(key,value)
+        self.profile.path.parent.mkdir(parents=True,exist_ok=True)
+        self.profile.path.write_text('{"layout":"untrusted","mouse.speed":-300}')
+        self.assertEqual(Profile(self.home/'next',self.home).values, {})
+
+
+if __name__ == '__main__':
+    unittest.main()

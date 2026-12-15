@@ -24,7 +24,9 @@ For the fictional data shown in the tour, run `./lumen desktop`. This disposable
 
 ## Install the Debian packages
 
-Install on **amd64 Debian 13 (Trixie) or Debian Sid** with a Wayland display manager and systemd-logind. Keep an alternative desktop available and back up your home first. **LumenStep runs directly as your Linux account.** Files, Terminal and other apps have normal access to your actual data and system services. [Read the 0.3 migration notes](login/README.md#upgrading-from-03) before upgrading. Public binary releases and the APT repository are still in preparation.
+[Download the latest release](https://github.com/NickHirras/lumenstep-desktop/releases/latest) or build locally. See [release notes](docs/release-0.5.md) for the Debian 13 install commands.
+
+Install on **amd64 Debian 13 (Trixie) or Debian Sid** with a Wayland display manager and systemd-logind. Keep an alternative desktop available and back up your home first. **LumenStep runs directly as your Linux account.** Files, Terminal and other apps have normal access to your actual data and system services. [Read the 0.3 migration notes](login/README.md#upgrading-from-03) before upgrading. [GitHub Releases](https://github.com/NickHirras/lumenstep-desktop/releases) provides checksummed bundles. There is no signed APT repository yet.
 
 1. Build with `./lumen packages trixie` for Debian 13 or `./lumen packages sid` for unstable. Use `./lumen packages both` to produce both sets. The default is Trixie. Use only the directory matching your target system, `build/packages/` for Trixie or `build/packages-sid/` for Sid. Sid is a rolling target and library updates can require a new build.
 2. Copy the selected directory’s `.deb` files into an empty directory on the target machine. You can also extract the matching `build/lumenstep-<suite>-<version>-amd64.tar.gz` bundle and run `sha256sum -c SHA256SUMS` inside its directory. Open a Bash terminal there and install the full desktop with APT so it can resolve Debian dependencies.
@@ -47,12 +49,12 @@ The [package guide](login/README.md) covers minimal installs, profile migration,
 
 ## System Settings and panel
 
-Open **LumenStep → System Settings** in the installed desktop.
+Open **LumenStep → System Settings** or use the dock. The [GNUstep settings app](desktop/LumenSettings.m) uses Objective-C and LumenKit. The shell handles system services and the panel’s quick controls.
 
-* **Network** shows the active connection, IPv4 address, gateway and NetworkManager’s internet connectivity status. Click the network symbol to open this page. Use the NetworkManager tray menu to choose a wireless network or **Manage connections** to edit profiles.
-* **Sound** controls the default output. Click the speaker for quick volume and mute controls, or scroll over it in five-point steps.
+* **Network** shows the active connection, IPv4 address, gateway and NetworkManager’s internet connectivity status. Click the network symbol to open this page. Use **Scan for Wi-Fi** to choose a wireless network or **Manage connections** to edit profiles.
+* **Sound** lets you select the default input and output devices, adjust each level and mute the microphone or speakers independently. Existing apps can keep their own device selection. Click the speaker for quick volume and mute controls, or scroll over it in five-point steps.
 * **Lock Screen** lets you choose an idle delay from 1 to 30 minutes. Press **Super+L** or choose **LumenStep → Lock Screen**. Type your Linux account password and press Enter to return.
-* **Search** with Ctrl+F in Settings. Try “monitor”, “audio” or “wallpaper”.
+* **Search** with Ctrl+F in Settings. Try “monitor”, “microphone” or “wallpaper”.
 * **Desktop & Dock** changes the wallpaper and icon size. Personal profiles can choose which application opens at login, or start with an empty desktop.
 * **Default Apps** sets file associations for programs that use GIO. The choices depend on which applications are registered in the session.
 * **Displays** lets you arrange monitors, change resolution, refresh rate, scaling and rotation, and disable individual outputs. Confirm within 15 seconds to keep a change. Personal logins restore confirmed settings for matching monitors. Mirroring is not supported.
@@ -60,7 +62,7 @@ Open **LumenStep → System Settings** in the installed desktop.
 
 ### Appearance and typography
 
-In **System Settings → Appearance**, choose **Light**, **Dark** or **Auto**. Auto switches at 07:00 and 19:00 local time by default. Set your own times, including schedules that cross midnight. Choose a preset or custom accent, and enable **Tinted surfaces** to blend the color into the panel, dock and Settings window.
+In **System Settings → Appearance**, choose **Light**, **Dark** or **Auto**. Auto switches at 07:00 and 19:00 local time by default. Set your own times, including schedules that cross midnight. Choose a preset or custom accent, and enable **Tint window surfaces** to blend the color into the panel, dock and Settings window.
 
 [![Dark settings with a coral accent and tinted surfaces](docs/screenshots/settings-dark.png)](docs/screenshots/settings-dark.png)
 

@@ -122,11 +122,11 @@ click 100 116
 sleep 1
 guest wlrctl toplevel list state:active | grep "System Settings"
 guest grim - >/dev/virtio-ports/org.lumenstep.settings
-click 493 368
+click 493 338
 sleep .5
 guest grim - >/dev/virtio-ports/org.lumenstep.sound
 if grep -q lumen.profile=session /proc/cmdline; then
-    click 1036 477
+    click 965 371
     for _ in {1..30}; do
         if audio get-sink-volume @DEFAULT_SINK@ | grep -qE ' [345][0-9]%'; then break; fi
         sleep .2
@@ -134,7 +134,7 @@ if grep -q lumen.profile=session /proc/cmdline; then
     audio get-sink-volume @DEFAULT_SINK@ | grep -E ' [345][0-9]%'
     for expected in yes no; do
         sleep .8
-        if [[ $expected = yes ]]; then click 1115 543; else click 1139 543; fi
+        click 666 424
         for _ in {1..30}; do
             if audio get-sink-mute @DEFAULT_SINK@ | grep -q "$expected"; then break; fi
             sleep .2
@@ -142,14 +142,15 @@ if grep -q lumen.profile=session /proc/cmdline; then
         audio get-sink-mute @DEFAULT_SINK@ | grep "$expected"
     done
     echo LUMEN_AUDIO_PASS
-    click 475 410
+    click 475 380
     sleep .6
     guest grim - >/dev/virtio-ports/org.lumenstep.security
-    click 946 423
+    click 1072 320
+    click 1060 359
     sleep 1
     grep -qx 60 "$profile/.config/lumenstep-idle"
     pgrep -a -u tester swayidle | grep 'timeout 60 '
-    click 478 454
+    click 478 426
     sleep 1
     guest grim - >/dev/virtio-ports/org.lumenstep.displays
     guest wlrctl toplevel list state:active | grep 'System Settings'
@@ -232,9 +233,9 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     sleep .8
     guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'accent'
     sleep .8
-    click 898 451
-    click 862 590
-    click 1134 661
+    click 898 346
+    click 1053 491
+    click 665 596
     grep -Fx 'dark E11D48 1' /run/user/1000/lumen-appearance
     test -s "$profile/.config/lumenstep-appearance.json"
     guest wlrctl toplevel close state:active

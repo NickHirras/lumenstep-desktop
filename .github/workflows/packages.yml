@@ -1,7 +1,7 @@
 name: Debian packages
 on:
   push:
-    branches: [main, feature/google-integration]
+    branches: [main]
     tags: ['v*']
   pull_request:
     branches: [main]

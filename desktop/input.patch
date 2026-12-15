@@ -1,0 +1,43 @@
+--- a/meson.build
++++ b/meson.build
+@@ -140,0 +141 @@
++  dependency('libudev'),
+--- a/include/config/libinput.h
++++ b/include/config/libinput.h
+@@ -14,0 +15 @@
++	LAB_LIBINPUT_DEVICE_STICK,
+@@ -30,0 +32 @@
++	int scroll_method;
+--- a/src/config/libinput.c
++++ b/src/config/libinput.c
+@@ -46,0 +47,3 @@
++	if (!strcasecmp(s, "pointing-stick")) {
++		return LAB_LIBINPUT_DEVICE_STICK;
++	}
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -776,0 +777,6 @@
++	} else if (!strcasecmp(nodename, "scrollMethod")) {
++		if (!strcasecmp(content, "edge")) {
++			state->current_libinput_category->scroll_method = LIBINPUT_CONFIG_SCROLL_EDGE;
++		} else if (!strcasecmp(content, "twoFinger")) {
++			state->current_libinput_category->scroll_method = LIBINPUT_CONFIG_SCROLL_2FG;
++		}
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -4,0 +5 @@
++#include <libudev.h>
+@@ -53,0 +55,9 @@
++		struct udev_device *dev = libinput_device_get_udev_device(libinput_device);
++		if (dev) {
++			const char *flag = udev_device_get_property_value(dev, "ID_INPUT_POINTINGSTICK");
++			bool stick = flag && !strcmp(flag, "1");
++			udev_device_unref(dev);
++			if (stick) {
++				return LAB_LIBINPUT_DEVICE_STICK;
++			}
++		}
+@@ -138,0 +149,3 @@
++	if (dc->scroll_method & libinput_device_config_scroll_get_methods(libinput_dev)) {
++		libinput_device_config_scroll_set_method(libinput_dev, dc->scroll_method);
++	}

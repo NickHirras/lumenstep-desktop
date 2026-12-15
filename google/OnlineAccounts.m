@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#import "../kit/LumenKit.h"
+#import "../kit/LumenChoice.h"
 
 // The panel receives account metadata and source identifiers only. GOA owns login.
 @interface OnlineAccounts : NSObject {
@@ -154,15 +154,15 @@
     [self text:@"Online Accounts" y:484 size:22];
     [self button:@"Manage Accounts…" x:318 y:482 width:176 action:@selector(manage:)];
     [self button:@"Reload" x:502 y:482 width:90 action:@selector(reload:)];
-    accounts=[self add:[NSPopUpButton new] frame:NSMakeRect(28,432,564,34)];
+    accounts=[self add:[LMChoice new] frame:NSMakeRect(28,432,564,34)];
     [accounts setTarget:self]; [accounts setAction:@selector(select:)];
     NSArray *names=[NSArray arrayWithObjects:@"Mail",@"Calendar",@"Contacts",@"Google Drive",nil];
     for (int i=0;i<4;i++) {
         services[i]=[self button:[names objectAtIndex:i] x:28 y:374-i*48 width:176 action:@selector(action:)];
         [services[i] setButtonType:NSSwitchButton]; [services[i] setTag:i];
     }
-    calendar=[self add:[NSPopUpButton new] frame:NSMakeRect(210,326,382,32)];
-    contacts=[self add:[NSPopUpButton new] frame:NSMakeRect(210,278,382,32)];
+    calendar=[self add:[LMChoice new] frame:NSMakeRect(210,326,382,32)];
+    contacts=[self add:[LMChoice new] frame:NSMakeRect(210,278,382,32)];
     mount=[self button:@"Mount in Files" x:210 y:230 width:172 action:@selector(action:)];
     note=[self text:@"" y:172 size:13]; [note setFrameSize:NSMakeSize(564,44)];
     status=[self text:@"" y:78 size:13]; [status setFrameSize:NSMakeSize(564,82)];

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 FROM localhost/lumen-desktop:latest
 COPY login/dependencies /tmp/dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends dbus-x11 \
+RUN apt-get update && apt-get install -y --no-install-recommends dbus-x11 gir1.2-gmenu-3.0 desktop-file-utils pulseaudio pulseaudio-utils \
     $(sed -nE 's/^(google|accounts)=//p' /tmp/dependencies | tr -d ',')

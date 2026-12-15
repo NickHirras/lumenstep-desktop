@@ -4,7 +4,7 @@ Read README.md and login/README.md first. See docs/recovery.md for a fresh Debia
 
 ## Architecture
 
-- Build user-facing applications and preferences in Objective-C with GNUstep AppKit. Reuse kit/LumenKit.h and the existing theme, global menu and Wayland conventions. The existing GTK shell and settings navigation live in desktop/. They launch native applications. Keep shell integration and service bridges separate from app UI.
+- Build user-facing applications and preferences in Objective-C with GNUstep AppKit. Reuse kit/LumenKit.h and the existing theme, global menu and Wayland conventions. System Settings lives in desktop/LumenSettings.m. The GTK shell launches it and keeps the service bridge in desktop/settings.py. Use the existing private socket pair for new settings. Keep shell integration and service bridges separate from app UI.
 - Follow one app from its start script through desktop/Containerfile, desktop/shell.py, login/package and login/dependencies. Check login/dependencies.sid for overrides. Keep login/README.md and the top-level install commands in sync with metapackage dependencies. A changed header must reach every container that compiles it.
 - The real installed login uses the user's HOME, session bus and files. Preview runs in Bubblewrap with private sample data. The nested desktop uses Podman. Keep these boundaries intact. Never use a real home, an existing account, or a live service as a test fixture.
 - Use isolated containers for builds. Avoid host installs, privileged containers and unrelated configuration changes. Build outputs go in ignored build/. Keep private data outside the checkout and container contexts.

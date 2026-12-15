@@ -44,9 +44,13 @@ else
     printf '%s:x:%d:%d:LumenStep:/home/lumen:/bin/bash\n' "$LUMEN_SEAT_USER" "$UID" "$(id -g)" >"$runtime/passwd"
     printf 'root:x:0:0:root:/root:/bin/bash\n' >>"$runtime/passwd"
 fi
+config="$root/desktop/config"
+if [[ -n ${LUMEN_INSTALLED:-} ]] && python3 -IB "$root/desktop/input_devices.py"; then
+    config="$runtime/input-config"
+fi
 # Scope the patched wlroots to this compositor.
 LD_LIBRARY_PATH="$root/opt/lumen" "$root/opt/lumen/labwc-native" \
-    -C "$root/desktop/config" -S "/usr/bin/python3 $root/seat.py" &
+    -C "$config" -S "/usr/bin/python3 $root/seat.py" &
 pid=$!
 status=0
 wait "$pid" || status=$?

@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import "../kit/LumenChoice.h"
+#include <sys/socket.h>
+#include <errno.h>
+
+static NSArray *words(NSString *s) { return [s componentsSeparatedByString:@"|"]; }
+static id field(NSDictionary *d, NSString *key) {
+    id value=[d objectForKey:key];
+    return value==[NSNull null] ? nil : value;
+}
+static int number(NSDictionary *d, NSString *key) { return [field(d,key) intValue]; }
+static NSString *text(NSDictionary *d, NSString *key) { return field(d,key) ?: @""; }
+static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",value]; }
+
+@interface SettingsView : NSView <NSTextFieldDelegate> {
+    NSDictionary *state;
+    NSArray *titles, *keywords, *hints, *colors;
+    NSMutableArray *visible, *actions, *rows;
+    NSMutableData *pending;
+    NSTextField *search, *custom, *light, *dark, *password;
+    NSPopUpButton *networks, *saved;
+    int page, y, tab;
+}
+- (void)search;
+- (void)render;
+@end
+
+@interface SettingsWindow : NSWindow
+@end
+@implementation SettingsWindow
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type]==NSKeyDown && ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask))) {
+        NSString *key=[[event charactersIgnoringModifiers] lowercaseString];
+        if ([key isEqual:@"f"]) { [(SettingsView *)[self contentView] search]; return; }
+        if ([key isEqual:@"a"] && [[self firstResponder] isKindOfClass:[NSText class]]) {
+            [(NSText *)[self firstResponder] selectAll:nil]; return;
+        }
+    }
+    [super sendEvent:event];
+}
+@end
+
+@implementation SettingsView
+- (BOOL)isFlipped { return YES; }
+- (id)add:(NSView *)view x:(int)x y:(int)top w:(int)width h:(int)height {
+    [view setFrame:NSMakeRect(x,top,width,height)];
+    [self addSubview:view];
+    return [view autorelease];
+}
+- (id)initWithFrame:(NSRect)frame {
+    if (!(self=[super initWithFrame:frame])) return nil;
+    titles=[words(@"Network|Sound|Lock Screen|Displays|Appearance|Typography|Power|Desktop & Dock|Default Apps|Online Accounts|Input Devices") retain];
+    keywords=[words(@"wireless wifi wi-fi internet address saved|audio volume mute speaker input output microphone mic headphones|security password idle|monitor resolution scale rotation arrangement refresh|theme light dark color accent schedule tint|font typeface size|battery suspend brightness lid sleep|wallpaper startup icons login|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose") retain];
+    hints=[words(@"Connections and internet access|Choose default devices and adjust playback and microphone levels|Protect your session when you step away|Select a monitor and apply changes to preview them|Choose your colors and schedule light and dark modes|Font and text size for the desktop shell|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect Google services and mount Drive in Files|Set keyboard and pointer preferences for supported devices") retain];
+    colors=[words(@"1766D8|4F46E5|0D9488|16A34A|D97706|E11D48|7C3AED|475569") retain];
+    visible=[NSMutableArray new]; actions=[NSMutableArray new]; rows=[NSMutableArray new];
+    search=[self add:[NSTextField new] x:16 y:22 w:186 h:30];
+    [[search cell] setPlaceholderString:@"Search settings"];
+    [search setDelegate:self];
+    pending=[NSMutableData new];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(received:)
+        name:NSFileHandleReadCompletionNotification object:[NSFileHandle fileHandleWithStandardInput]];
+    [[NSFileHandle fileHandleWithStandardInput] readInBackgroundAndNotify];
+    return self;
+}
+- (void)search { [[self window] makeFirstResponder:search]; [search selectText:nil]; }
+- (void)filter {
+    [visible removeAllObjects];
+    NSString *query=[search stringValue];
+    for (int i=0;i<11;i++) {
+        if (i==9 && !number(state,@"accounts")) continue;
+        if (i==10 && ![field(state,@"inputs") count]) continue;
+        NSString *terms=[NSString stringWithFormat:@"%@ %@",[titles objectAtIndex:i],[keywords objectAtIndex:i]];
+        if (![query length] || [terms rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound)
+            [visible addObject:[NSNumber numberWithInt:i]];
+    }
+    if ([visible count] && ![visible containsObject:[NSNumber numberWithInt:page]])
+        page=[[visible objectAtIndex:0] intValue];
+    [self render];
+}
+- (void)controlTextDidChange:(NSNotification *)note {
+    if ([note object]==search) {
+        NSString *q=[[search stringValue] lowercaseString];
+        if ([q length]>=3) {
+            if ([@"touchpad" hasPrefix:q]) tab=2;
+            else if ([@"mouse" hasPrefix:q]) tab=1;
+            else if ([@"pointing stick" hasPrefix:q] || [@"trackpoint" hasPrefix:q]) tab=3;
+            else if ([@"keyboard" hasPrefix:q]) tab=0;
+        }
+        [self filter];
+    }
+}
+- (void)received:(NSNotification *)note {
+    NSData *data=[[note userInfo] objectForKey:NSFileHandleNotificationDataItem];
+    if (![data length]) { [NSApp terminate:nil]; return; }
+    [pending appendData:data];
+    while ([pending length]) {
+        const char *p=[pending bytes], *end=memchr(p,'\n',[pending length]);
+        if (!end) break;
+        NSUInteger n=end-p;
+        NSDictionary *next=[NSJSONSerialization JSONObjectWithData:[pending subdataWithRange:NSMakeRange(0,n)] options:0 error:NULL];
+        [pending replaceBytesInRange:NSMakeRange(0,n+1) withBytes:NULL length:0];
+        if (![next isKindOfClass:[NSDictionary class]]) continue;
+        BOOL select=field(next,@"page")!=nil;
+        if (select) { page=number(next,@"page"); [search setStringValue:@""]; }
+        if (number(field(next,@"screens"),@"seconds")) { page=3; [search setStringValue:@""]; }
+        [state release]; state=[next retain];
+        [self filter];
+        if (select) [[self window] makeKeyAndOrderFront:nil];
+    }
+    [[note object] readInBackgroundAndNotify];
+}
+- (void)send:(NSString *)key value:(id)value {
+    NSMutableData *data=[NSMutableData dataWithData:[NSJSONSerialization dataWithJSONObject:
+        [NSArray arrayWithObjects:key,value ?: @"",nil] options:0 error:NULL]];
+    [data appendBytes:"\n" length:1];
+    NSUInteger offset=0;
+    while (offset<[data length]) {
+        ssize_t n=send(0,(const char *)[data bytes]+offset,[data length]-offset,MSG_NOSIGNAL);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) { [NSApp terminate:nil]; return; }
+        offset+=n;
+    }
+}
+- (void)action:(NSControl *)sender {
+    NSString *key=[actions objectAtIndex:[sender tag]];
+    if ([key hasPrefix:@"tab"]) { tab=[[key substringFromIndex:3] intValue]; [self render]; return; }
+    id value=@"";
+    if ([key isEqual:@"join"]) {
+        if ([networks indexOfSelectedItem]<0) return;
+        value=[NSArray arrayWithObjects:[NSNumber numberWithInteger:[networks indexOfSelectedItem]],
+            [password stringValue],nil];
+        [password setStringValue:@""];
+    } else if ([key isEqual:@"connect"] || [key isEqual:@"forget"]) {
+        if ([saved indexOfSelectedItem]<0) return;
+        if ([key isEqual:@"forget"] && NSRunAlertPanel(@"Forget network?",@"Remove the saved connection %@?",
+            @"Cancel",@"Forget",nil,[saved titleOfSelectedItem])!=NSAlertAlternateReturn) return;
+        value=[NSNumber numberWithInteger:[saved indexOfSelectedItem]];
+    } else if ([key isEqual:@"suspend"]) {
+        if (NSRunAlertPanel(@"Suspend this computer?",@"Save your work before suspending.",
+            @"Cancel",@"Suspend",nil)!=NSAlertAlternateReturn) return;
+    } else if ([key isEqual:@"accent"]) value=[custom stringValue];
+    else if ([key isEqual:@"schedule"]) value=[NSArray arrayWithObjects:[light stringValue],[dark stringValue],nil];
+    else if ([sender isKindOfClass:[NSPopUpButton class]]) {
+        NSInteger i=[(NSPopUpButton *)sender indexOfSelectedItem];
+        if (i<0) return;
+        if ([key hasSuffix:@".device"]) {
+            NSDictionary *group=field(state,[[key componentsSeparatedByString:@"."] objectAtIndex:0]);
+            value=field([field(group,@"devices") objectAtIndex:i],@"id");
+        } else value=[NSNumber numberWithInteger:i];
+    } else if ([sender isKindOfClass:[NSSlider class]]) value=[NSNumber numberWithInt:[sender intValue]];
+    else if ([sender isKindOfClass:[NSButton class]]) value=[NSNumber numberWithInteger:[(NSButton *)sender state]];
+    [self send:key value:value];
+}
+- (void)bind:(NSControl *)control key:(NSString *)key {
+    if (!key) return;
+    [control setTag:[actions count]]; [actions addObject:key];
+    [control setTarget:self]; [control setAction:@selector(action:)];
+}
+- (void)row:(NSString *)name detail:(NSString *)detail {
+    [rows addObject:[NSArray arrayWithObjects:name,detail ?: @"",[NSNumber numberWithInt:y],nil]];
+    y+=page==10 ? 46 : 48;
+}
+- (NSButton *)button:(NSString *)name key:(NSString *)key x:(int)x w:(int)width {
+    NSButton *b=[self add:[NSButton new] x:x y:y+4 w:width h:34];
+    [b setTitle:name]; [self bind:b key:key]; return b;
+}
+- (void)check:(NSString *)name key:(NSString *)key on:(BOOL)on {
+    NSButton *b=[self button:name key:key x:266 w:500];
+    [b setButtonType:NSSwitchButton]; [b setState:on ? NSOnState : NSOffState];
+    [self row:@"" detail:nil];
+}
+- (NSPopUpButton *)choice:(NSString *)name key:(NSString *)key items:(NSArray *)items index:(int)index {
+    NSPopUpButton *b=[self add:[LMChoice new] x:455 y:y+5 w:324 h:32];
+    for (NSString *item in items) {
+        NSString *title=item;
+        int i=2;
+        while ([b indexOfItemWithTitle:title]>=0) title=[NSString stringWithFormat:@"%@ (%d)",item,i++];
+        [b addItemWithTitle:title];
+    }
+    [b selectItemAtIndex:index]; [b setEnabled:[items count]>0];
+    [self bind:b key:key]; [self row:name detail:nil]; return b;
+}
+- (void)slider:(NSString *)name key:(NSString *)key min:(int)min max:(int)max value:(int)value {
+    NSSlider *s=[self add:[NSSlider new] x:454 y:y+6 w:260 h:30];
+    [s setMinValue:min]; [s setMaxValue:max]; [s setIntValue:value]; [s setContinuous:NO];
+    [self bind:s key:key]; [self row:name detail:max==100 ? pct(value) : [NSString stringWithFormat:max==60 ? @"%d/s" : max==1200 ? @"%d ms" : @"%d px",value]];
+}
+- (NSTextField *)input:(NSString *)value x:(int)x width:(int)w {
+    NSTextField *t=[self add:[NSTextField new] x:x y:y+6 w:w h:30];
+    [t setStringValue:value]; return t;
+}
+- (void)inputDevices {
+    NSDictionary *d=field(state,@"inputs");
+    NSArray *tabs=words(@"Keyboard|Mouse|Touchpad|Pointing Stick");
+    for (int i=0;i<4;i++) {
+        NSButton *b=[self button:[tabs objectAtIndex:i] key:[NSString stringWithFormat:@"tab%d",i] x:250+i*136 w:134];
+        [b setEnabled:i!=tab];
+    }
+    y+=40;
+    if (!tab) {
+        [self choice:@"Primary layout" key:@"input.layout" items:field(d,@"layoutNames") index:number(d,@"layout")];
+        [self choice:@"Second layout" key:@"input.second" items:field(d,@"secondNames") index:number(d,@"second")];
+        [self choice:@"Compose key" key:@"input.compose" items:field(d,@"composeNames") index:number(d,@"compose")];
+        [self slider:@"Repeat rate" key:@"input.repeatRate" min:1 max:60 value:number(d,@"repeatRate")];
+        [self slider:@"Repeat delay" key:@"input.repeatDelay" min:200 max:1200 value:number(d,@"repeatDelay")];
+        [self row:@"Switch layouts" detail:@"Super + Space after signing in again"];
+        [self input:@"" x:455 width:324];
+        [self row:@"Try typing here" detail:nil];
+        return;
+    }
+    NSString *prefix=[words(@"|mouse.|pad.|stick.") objectAtIndex:tab];
+    NSString *speed=[prefix stringByAppendingString:@"speed"];
+    NSString *accel=[prefix stringByAppendingString:@"accelProfile"];
+    [self slider:@"Pointer speed" key:[@"input." stringByAppendingString:speed] min:0 max:100 value:number(d,speed)];
+    if (tab!=2)
+        [self check:@"Pointer acceleration" key:[@"input." stringByAppendingString:accel] on:number(d,accel)];
+    if (tab==3) {
+        [self row:@"TrackPoint" detail:@"Applies to Linux pointing-stick devices"];
+        return;
+    }
+    NSString *left=[prefix stringByAppendingString:@"leftHanded"];
+    NSString *scroll=[prefix stringByAppendingString:@"naturalScroll"];
+    [self choice:@"Primary button" key:[@"input." stringByAppendingString:left] items:words(@"Left|Right") index:number(d,left)];
+    [self choice:@"Scroll direction" key:[@"input." stringByAppendingString:scroll] items:words(@"Traditional|Natural") index:number(d,scroll)];
+    if (tab==2) {
+        [self choice:@"Scroll method" key:@"input.pad.scrollMethod" items:words(@"Two fingers|Edge") index:number(d,@"pad.scrollMethod")];
+        [self choice:@"Secondary click" key:@"input.pad.clickMethod" items:words(@"Two fingers|Corner") index:number(d,@"pad.clickMethod")];
+        [self check:@"Tap to click" key:@"input.pad.tap" on:number(d,@"pad.tap")];
+        [self check:@"Disable while typing" key:@"input.pad.disableWhileTyping" on:number(d,@"pad.disableWhileTyping")];
+        [self check:@"Disable when a mouse is connected" key:@"input.pad.sendEventsMode" on:number(d,@"pad.sendEventsMode")];
+    }
+}
+- (void)network {
+    [self row:@"Connection" detail:[text(state,@"connection") length] ? text(state,@"connection") :
+        ([text(state,@"device") length] ? text(state,@"device") : @"Offline")];
+    [self row:@"IPv4 address" detail:text(state,@"ip")];
+    [self row:@"Gateway" detail:text(state,@"gateway")];
+    [self row:@"Internet" detail:text(state,@"internet")];
+    if (!number(state,@"manager")) return;
+    if (field(state,@"wireless")) [self check:@"Enable Wi-Fi" key:@"wireless" on:number(state,@"wireless")];
+    [self button:@"Scan for Wi-Fi" key:@"scan" x:250 w:164];
+    [self button:@"Saved networks" key:@"saved" x:422 w:160];
+    [self button:@"Manage connections…" key:@"editor" x:590 w:200]; y+=page==10 ? 46 : 48;
+    if ([field(state,@"networks") count]) {
+        networks=[self choice:@"Nearby networks" key:nil items:field(state,@"networks") index:0];
+        password=[self add:[NSSecureTextField new] x:265 y:y+6 w:365 h:30];
+        [[password cell] setPlaceholderString:@"Password for secured networks"];
+        [self button:@"Join" key:@"join" x:642 w:138]; y+=page==10 ? 46 : 48;
+    } else if ([field(state,@"saved") count]) {
+        saved=[self choice:@"Saved networks" key:nil items:field(state,@"saved") index:0];
+        [self button:@"Connect" key:@"connect" x:456 w:152];
+        [self button:@"Forget…" key:@"forget" x:620 w:157]; y+=page==10 ? 46 : 48;
+    }
+}
+- (void)audio:(NSString *)kind {
+    BOOL input=[kind isEqual:@"source"];
+    NSDictionary *group=field(state,kind), *current=field(group,@"selected");
+    NSMutableArray *names=[NSMutableArray array];
+    int index=-1;
+    for (NSDictionary *device in field(group,@"devices")) {
+        if ([field(device,@"id") isEqual:field(current,@"id")]) index=[names count];
+        [names addObject:text(device,@"label")];
+    }
+    NSString *title=input ? @"Input device" : @"Output device";
+    if (![names count]) {
+        [self row:title detail:input ? @"No microphone available" : @"No output available"];
+        return;
+    }
+    [self choice:title key:[kind stringByAppendingString:@".device"] items:names index:index];
+    if (!current) { [self row:@"Default device" detail:@"Select a device above"]; return; }
+    [self slider:input ? @"Input level" : @"Volume" key:[kind stringByAppendingString:@".volume"]
+        min:0 max:100 value:number(current,@"volume")];
+    [self check:input ? @"Mute microphone" : @"Mute sound" key:[kind stringByAppendingString:@".mute"]
+        on:number(current,@"mute")];
+}
+- (void)displays {
+    NSDictionary *d=field(state,@"screens");
+    if (number(d,@"seconds")) {
+        [self row:@"Keep these settings?" detail:[NSString stringWithFormat:@"Restoring in %d seconds",number(d,@"seconds")]];
+        [self button:@"Revert" key:@"display.revert" x:455 w:155];
+        [self button:@"Keep changes" key:@"display.keep" x:620 w:160]; return;
+    }
+    if (!field(d,@"names")) { [self row:@"Displays" detail:@"No outputs available"]; return; }
+    [self choice:@"Monitor" key:@"display.select" items:field(d,@"names") index:number(d,@"selected")];
+    [self check:@"Enable display" key:@"display.enable" on:number(d,@"enabled")];
+    if (number(d,@"enabled")) {
+        [self choice:@"Resolution and rate" key:@"display.mode" items:field(d,@"modes") index:number(d,@"mode")];
+        NSMutableArray *scales=[NSMutableArray array];
+        for (NSNumber *v in field(d,@"scales")) [scales addObject:pct(round([v doubleValue]*100))];
+        [self choice:@"Scale" key:@"display.scale" items:scales index:number(d,@"scale")];
+        [self choice:@"Orientation" key:@"display.transform" items:field(d,@"transforms") index:number(d,@"transform")];
+        if ([field(d,@"positions") count]>1) y+=100;
+    }
+    [[self button:@"Reset" key:@"display.reset" x:455 w:144] setEnabled:number(d,@"dirty")];
+    [[self button:@"Apply changes" key:@"display.apply" x:608 w:171] setEnabled:number(d,@"dirty")];
+}
+- (void)render {
+    if (!state) return;
+    NSArray *old=[[self subviews] copy];
+    for (NSView *v in old) if (v!=search) [v removeFromSuperview];
+    [old release]; [rows removeAllObjects]; [actions removeAllObjects];
+    y=91; [self setNeedsDisplay:YES];
+    if (![visible count]) return;
+    if (getenv("LUMEN_SESSION_TEST")) {
+        NSString *path=[NSString stringWithFormat:@"%s/settings-page",getenv("LUMEN_OUT") ?: "/out"];
+        [[titles objectAtIndex:page] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
+    BOOL personal=number(state,@"personal"), seat=number(state,@"seat");
+    switch (page) {
+        case 0: [self network]; break;
+        case 1:
+            [self audio:@"sink"]; y+=24; [self audio:@"source"]; break;
+        case 2:
+            if (personal && seat) [self choice:@"Lock after" key:@"idle" items:words(@"1 minute|5 minutes|10 minutes|15 minutes|30 minutes") index:number(state,@"idle")];
+            if (seat) { [self button:@"Lock now" key:@"lock" x:618 w:160]; [self row:@"Super + L" detail:nil]; }
+            else [self row:@"Nested desktop" detail:@"Lock the host computer to secure this session."];
+            if (number(state,@"idleFailed")) [self row:@"Automatic lock" detail:@"Unavailable"];
+            break;
+        case 3: [self displays]; break;
+        case 4:
+            y+=112;
+            light=[self input:text(state,@"light_time") x:450 width:92];
+            dark=[self input:text(state,@"dark_time") x:550 width:92];
+            [self button:@"Set times" key:@"schedule" x:648 w:130];
+            [self row:@"Light / dark start" detail:nil];
+            y+=65;
+            custom=[self input:text(state,@"accent") x:456 width:145];
+            [self button:@"Apply color" key:@"accent" x:610 w:168]; [self row:@"Custom hex color" detail:nil];
+            [self check:@"Tint window surfaces" key:@"tint" on:number(state,@"tinted")];
+            [self button:@"Restore defaults" key:@"resetTheme" x:596 w:185]; break;
+        case 5:
+            [self choice:@"Font family" key:@"family" items:field(state,@"fonts") index:[field(state,@"fonts") indexOfObject:text(state,@"font_family")]];
+            [self slider:@"Text size" key:@"fontSize" min:10 max:22 value:number(state,@"font_size")];
+            y+=100; [self button:@"Restore defaults" key:@"resetFont" x:595 w:185]; break;
+        case 6:
+            [self row:@"Battery" detail:text(state,@"battery")]; [self row:@"Lid" detail:text(state,@"lid")];
+            if (field(state,@"brightness") && seat && personal)
+                [self slider:@"Brightness" key:@"brightness" min:1 max:100 value:number(state,@"brightness")];
+            else [self row:@"Brightness" detail:field(state,@"brightness") ? pct(number(state,@"brightness")) : @"Unavailable"];
+            if (seat && personal) [self button:@"Suspend…" key:@"suspend" x:612 w:168]; break;
+        case 7:
+            [self choice:@"Wallpaper" key:@"wallpaper" items:words(@"Dusk|Dawn") index:number(state,@"wallpaper")];
+            [self choice:@"Dock icons" key:@"size" items:words(@"Small|Medium|Large") index:number(state,@"size")];
+            if (personal) [self choice:@"Open at login" key:@"startup" items:field(state,@"startups") index:number(state,@"startup")];
+            break;
+        case 8:
+            for (NSString *key in words(@"Plain text|PDF|JPEG|PNG|Web links|Email")) {
+                NSDictionary *d=field(field(state,@"defaults"),key);
+                if (d) [self choice:key key:key items:field(d,@"names") index:number(d,@"index")];
+            }
+            if (![rows count]) [self row:@"File associations" detail:@"No registered applications"];
+            break;
+        case 10: [self inputDevices]; break;
+        case 9:
+            [self button:@"Open Online Accounts…" key:@"accounts" x:250 w:242]; break;
+    }
+}
+- (void)drawRect:(NSRect)dirty {
+    [LMColorWindowBg() set]; NSRectFill([self bounds]);
+    [LMColorSidebarBg() set]; NSRectFill(NSMakeRect(0,0,218,550));
+    if (!state) return;
+    int i=0;
+    for (NSNumber *index in visible) {
+        int n=[index intValue], top=68+43*i++;
+        BOOL selected=n==page;
+        if (selected) LMFill(NSMakeRect(11,top,196,37),0xdceafd,8);
+        LMFill(NSMakeRect(25,top+14,9,9),selected ? 0x1766d8 : 0x92a5bd,4);
+        LMLabel([titles objectAtIndex:n],45,top+9,157,14,selected,selected ? 0x175da4 : 0x27364d);
+    }
+    if (![visible count]) { LMLabel(@"No matching settings",252,30,500,21,YES,0x253248); return; }
+    LMLabel([titles objectAtIndex:page],251,19,520,24,YES,0x1b2941);
+    LMLabel([hints objectAtIndex:page],252,54,540,13,NO,0x566682);
+    for (NSArray *row in rows) {
+        int top=[[row objectAtIndex:2] intValue];
+        LMFill(NSMakeRect(250,top,542,42),0xffffff,8);
+        LMLabel([row objectAtIndex:0],266,top+12,184,13,YES,0x25354e);
+        NSString *value=[row objectAtIndex:1];
+        CGFloat width=MIN(335,[value sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(13,NO)
+            forKey:NSFontAttributeName]].width+3);
+        LMLabel(value,778-width,top+12,width,13,NO,0x54637b);
+    }
+    if (page==4) {
+        for (i=0;i<3;i++) {
+            int x=250+184*i;
+            BOOL on=[text(state,@"mode") isEqual:[words(@"light|dark|auto") objectAtIndex:i]];
+            LMFill(NSMakeRect(x,91,173,96),on ? 0xdceafd : 0xffffff,10);
+            for (int j=0;j<2;j++) {
+                BOOL night=(i==1 || (i==2 && j));
+                [LMRawColor(night ? 0x263451 : 0xa4cefa) set];
+                NSRectFill(NSMakeRect(x+14+j*72,101,72,53));
+                [LMRawColor(night ? 0x131d2d : 0xfafcff) set];
+                NSRectFill(NSMakeRect(x+36+j*50,115,50,39));
+            }
+            LMLabel([words(@"Light|Dark|Automatic") objectAtIndex:i],x+15,159,148,13,on,0x23354e);
+        }
+        LMLabel(@"Accent color",266,272,130,13,YES,0x25354e);
+        for (i=0;i<8;i++) {
+            NSString *hex=[colors objectAtIndex:i];
+            NSRect r=NSMakeRect(421+46*i,266,30,30);
+            if ([hex isEqual:text(state,@"accent")]) {
+                [LMColorInk() set]; [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r,-4,-4)] stroke];
+            }
+            [LMRawColor(strtol([hex UTF8String],NULL,16)) set]; [[NSBezierPath bezierPathWithOvalInRect:r] fill];
+        }
+    } else if (page==5) {
+        NSFont *font=[NSFont fontWithName:text(state,@"font_family") size:number(state,@"font_size")];
+        [@"The quick brown fox jumps over the lazy dog." drawInRect:NSMakeRect(266,215,510,70)
+            withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:font ?: LMFont(number(state,@"font_size"),NO),
+            NSFontAttributeName,LMColorInk(),NSForegroundColorAttributeName,nil]];
+    } else if (page==3) {
+        NSDictionary *d=field(state,@"screens");
+        NSArray *positions=field(d,@"positions");
+        if ([positions count]>1 && number(d,@"enabled") && !number(d,@"seconds")) {
+            NSRect bounds=NSZeroRect;
+            for (NSArray *o in positions) {
+                NSRect rect=NSMakeRect([[o objectAtIndex:1] intValue],[[o objectAtIndex:2] intValue],
+                    [[o objectAtIndex:3] intValue],[[o objectAtIndex:4] intValue]);
+                bounds=NSUnionRect(bounds,rect);
+            }
+            CGFloat scale=MIN(510/MAX(1,bounds.size.width),48/MAX(1,bounds.size.height));
+            for (NSArray *o in positions) {
+                CGFloat x=260+([[o objectAtIndex:1] intValue]-bounds.origin.x)*scale;
+                CGFloat top=333+([[o objectAtIndex:2] intValue]-bounds.origin.y)*scale;
+                CGFloat w=[[o objectAtIndex:3] intValue]*scale,h=[[o objectAtIndex:4] intValue]*scale;
+                LMFill(NSMakeRect(x,top,MAX(1,w-2),MAX(1,h-2)),0xdceafd,4);
+                LMLabel([o objectAtIndex:0],x+3,top+3,w-6,11,YES,0x175da4);
+            }
+            for (i=0;i<4;i++) {
+                LMFill(NSMakeRect(252+i*136,389,127,32),0xffffff,7);
+                LMLabel([words(@"Move left|Move right|Move above|Move below") objectAtIndex:i],268+i*136,396,106,13,YES,0x175da4);
+            }
+        }
+    }
+    NSString *message=text(state,@"note");
+    if (![message length] && page==3) message=text(field(state,@"screens"),@"message");
+    if (![message length] && !number(state,@"personal")) message=@"Preview changes last for this session.";
+    LMLabel(message,252,507,540,13,NO,0x596a86);
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
+    if (p.x<218 && p.y>=68) {
+        int i=(p.y-68)/43;
+        if (i<[visible count]) { page=[[visible objectAtIndex:i] intValue]; [self render]; }
+    } else if ([visible count] && page==4) {
+        if (NSPointInRect(p,NSMakeRect(250,91,542,96))) [self send:@"mode" value:[NSNumber numberWithInt:(p.x-250)/184]];
+        if (NSPointInRect(p,NSMakeRect(414,260,368,42))) [self send:@"accent" value:[colors objectAtIndex:(int)(p.x-414)/46]];
+    } else if (page==3 && [field(field(state,@"screens"),@"positions") count]>1 &&
+               NSPointInRect(p,NSMakeRect(252,389,536,32))) {
+        [self send:@"display.move" value:[words(@"left|right|above|below") objectAtIndex:(int)(p.x-252)/136]];
+    }
+}
+@end
+
+@interface SettingsApp : NSObject
+@end
+@implementation SettingsApp
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    NSRect r=NSMakeRect(0,0,825,550);
+    NSWindow *window=[[SettingsWindow alloc] initWithContentRect:r
+        styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask
+        backing:NSBackingStoreBuffered defer:NO];
+    [window setTitle:@"System Settings"];
+    [window setContentView:[[[SettingsView alloc] initWithFrame:r] autorelease]];
+    [window center]; [window makeKeyAndOrderFront:nil];
+}
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { return YES; }
+@end
+
+int main(void) {
+    NSAutoreleasePool *pool=[NSAutoreleasePool new];
+    [NSApplication sharedApplication];
+    SettingsApp *delegate=[SettingsApp new];
+    [NSApp setDelegate:delegate]; [NSApp run];
+    [delegate release]; [pool drain]; return 0;
+}

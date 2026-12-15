@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Generate a private labwc configuration from validated session preferences."""
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import tempfile
+import xml.etree.ElementTree as ET
+
+TEMPLATE = Path(__file__).with_name('config')
+LAYOUTS = {'': 'System default', 'us': 'English (US)', 'gb': 'English (UK)',
+           'ca': 'Canadian', 'au': 'Australian', 'fr': 'French', 'de': 'German',
+           'es': 'Spanish', 'latam': 'Latin American', 'it': 'Italian', 'pt': 'Portuguese',
+           'br': 'Brazilian', 'se': 'Swedish', 'no': 'Norwegian', 'dk': 'Danish',
+           'fi': 'Finnish', 'nl': 'Dutch', 'pl': 'Polish', 'ch': 'Swiss', 'cz': 'Czech'}
+SECOND = {'': 'None', **{k:v for k,v in LAYOUTS.items() if k}, 'ru': 'Russian',
+          'ua': 'Ukrainian', 'gr': 'Greek', 'il': 'Hebrew', 'ara': 'Arabic'}
+COMPOSE = {'': 'System default', 'compose:menu': 'Menu', 'compose:rctrl': 'Right Control',
+           'compose:ralt': 'Right Alt', 'compose:caps': 'Caps Lock'}
+CHOICES = {'layout': LAYOUTS, 'second': SECOND, 'compose': COMPOSE}
+POINTER = {'speed': 50, 'accelProfile': 1}
+MOUSE = dict(POINTER, naturalScroll=0, leftHanded=0)
+PAD = dict(MOUSE, tap=1, disableWhileTyping=1, sendEventsMode=0, clickMethod=0, scrollMethod=0)
+GROUPS = {'mouse': ('non-touch', MOUSE), 'pad': ('touchpad', PAD), 'stick': ('pointing-stick', POINTER)}
+DEFAULTS = {f'{group}.{k}': v for group, (_, prefs) in GROUPS.items() for k,v in prefs.items()}
+DEFAULTS.update(repeatRate=25, repeatDelay=600)
+OPTIONS = {'accelProfile': ('flat','adaptive'), 'sendEventsMode': ('yes','disabledOnExternalMouse'),
+           'clickMethod': ('clickfinger','buttonAreas'), 'scrollMethod': ('twoFinger','edge')}
+
+
+def valid(key, value):
+    if key in CHOICES:
+        return isinstance(value, str) and value in CHOICES[key]
+    low, high = {'repeatRate': (1,60), 'repeatDelay': (200,1200),
+                 'speed': (0,100)}.get(key.split('.')[-1], (0,1))
+    return key in DEFAULTS and type(value) is int and low <= value <= high
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        f.write(data)
+    os.replace(f.name, path)
+
+
+class Profile:
+    def __init__(self, runtime, home):
+        self.config = runtime / 'input-config'
+        self.path = home / '.config/lumenstep-input.json'
+        try:
+            obj = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            obj = {}
+        self.values = {k:v for k,v in obj.items() if valid(k,v)} if isinstance(obj,dict) else {}
+
+    def snapshot(self):
+        result = {**DEFAULTS, **self.values}
+        for k, options in CHOICES.items():
+            result[k] = list(options).index(self.values.get(k,''))
+            result[k+'Names'] = list(options.values())
+        return result
+
+    def start(self):
+        shutil.copytree(TEMPLATE, self.config)
+        self.render(self.values)
+        # Apply layout only at login, even if a later pointer change reloads labwc.
+        opts = []
+        env = []
+        primary = self.values.get('layout')
+        secondary = self.values.get('second')
+        if primary:
+            if secondary and secondary != primary:
+                primary += ',' + secondary
+                opts.append('grp:win_space_toggle')
+            env.extend(['XKB_DEFAULT_LAYOUT=' + primary, 'XKB_DEFAULT_VARIANT='])
+        if self.values.get('compose'):
+            opts.append(self.values['compose'])
+        if opts:
+            env.append('XKB_DEFAULT_OPTIONS=' + ','.join(opts))
+        write(self.config / 'environment', ('\n'.join(env)+'\n').encode())
+
+    def render(self, values):
+        tree = ET.parse(TEMPLATE / 'rc.xml')
+        for k in ('repeatRate','repeatDelay'):
+            if k in values:
+                ET.SubElement(tree.find('keyboard'), k).text = str(values[k])
+        devices = ET.SubElement(tree.getroot(), 'libinput')
+        for group, (category, prefs) in GROUPS.items():
+            node = ET.SubElement(devices, 'device', category=category)
+            for name in prefs:
+                key = group+'.'+name
+                if key not in values:
+                    continue
+                value = values[key]
+                if name == 'speed':
+                    name, text = 'pointerSpeed', f'{(value-50)/50:.2f}'
+                else:
+                    text = OPTIONS.get(name, ('no','yes'))[value]
+                ET.SubElement(node, name).text = text
+        write(self.config / 'rc.xml', ET.tostring(tree.getroot(), encoding='utf-8'))
+
+    def change(self, key, value):
+        if key in CHOICES and type(value) is int and 0 <= value < len(CHOICES[key]):
+            value = list(CHOICES[key])[value]
+        if not valid(key,value):
+            raise ValueError()
+        new = dict(self.values, **{key:value})
+        if key == 'second' and value and (not new.get('layout') or new['layout'] == value):
+            return 'Choose a different primary layout first.'
+        if key == 'layout' and (not value or new.get('second') == value):
+            new['second'] = ''
+        write(self.path, json.dumps(new).encode())
+        self.values = new
+        if key in CHOICES:
+            return 'Layout and Compose changes take effect at your next login.'
+        self.render(new)
+        pid = int(os.environ.get('LABWC_PID', '0'))
+        if pid <= 1 or Path(f'/proc/{pid}/exe').readlink().name != 'labwc-native':
+            return 'Saved for your next login. No active LumenStep compositor found.'
+        os.kill(pid, signal.SIGHUP)
+        return 'Preferences saved. Available features depend on the device.'
+
+
+if __name__ == '__main__':
+    Profile(Path(os.environ['LUMEN_RUN']), Path.home()).start()

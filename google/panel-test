@@ -8,11 +8,22 @@ if [[ ${1:-} != seat ]]; then
     for pkg in session shell runtime theme compositor; do
         dpkg-deb -x /src/build/packages/lumenstep-${pkg}_*.deb /
     done
+    # Disposable PulseAudio server with two synthetic sources and no hardware modules.
+    mkdir /tmp/lumen-pulse
+    chown lumen /tmp/lumen-pulse
+    runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR=/tmp/lumen-pulse pulseaudio \
+        -n --daemonize --exit-idle-time=-1 \
+        -L 'module-native-protocol-unix socket=/tmp/lumen-pulse/socket auth-anonymous=1' \
+        -L 'module-null-sink sink_name=speaker' \
+        -L 'module-null-source source_name=mic1' -L 'module-null-source source_name=mic2'
+    export PULSE_SERVER=unix:/tmp/lumen-pulse/socket
+    pactl set-default-source mic1
     export LUMEN_LOGIN=1 LUMEN_PERSONAL=1 LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_OUT="$LUMEN_RUN/out"
     export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 GDK_BACKEND=wayland
     mkdir -p "$LUMEN_OUT"
-    LD_LIBRARY_PATH="$root/opt/lumen" timeout 35 dbus-run-session -- "$root/opt/lumen/labwc-native" \
-        -C "$root/desktop/config" -S "bash /src/google/panel-test seat"
+    python3 -IB "$root/desktop/input_devices.py"
+    LD_LIBRARY_PATH="$root/opt/lumen" timeout 55 dbus-run-session -- "$root/opt/lumen/labwc-native" \
+        -C "$LUMEN_RUN/input-config" -S "bash /src/google/panel-test seat"
     test -e "$LUMEN_OUT/passed"
     exit
 fi
@@ -28,21 +39,81 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib
 with patch.object(Gtk, "main"):
     from shell import desktop, OUT
-page = desktop.settings.stack.get_child_by_name("Online Accounts")
-box = page.get_child().get_child()
-button, = [child for child in box.get_children() if isinstance(child, Gtk.Button)]
-button.clicked()
+import os
+import threading
+import time
+os.environ['LUMEN_SESSION_TEST'] = '1'
+subprocess.run(['wlr-randr','--output','HEADLESS-1','--custom-mode','1600x1000'],check=True)
+desktop.settings.show()
 def check():
-    if desktop.accounts.poll() is not None:
-        Gtk.main_quit()
-        return False
-    if "System Settings — Online Accounts" in subprocess.check_output(["wlrctl", "toplevel", "list"], text=True):
-        (OUT / "passed").touch()
-        print("Verified packaged System Settings launch")
-        Gtk.main_quit()
-        return False
-    return True
-GLib.timeout_add(1500, check)
+    def wait_for(title):
+        for _ in range(60):
+            time.sleep(.15)
+            windows = subprocess.check_output(['wlrctl', 'toplevel', 'list'], text=True)
+            if title in windows:
+                return
+        raise AssertionError(windows)
+    try:
+        wait_for('LumenSettings: System Settings')
+        time.sleep(.8)
+        with subprocess.Popen(['python3','/src/desktop/pointer.py'],stdin=subprocess.PIPE,text=True) as pointer:
+            def click(x,y):
+                for event in [f'{x} {y}', 'down', 'up']:
+                    print(event,file=pointer.stdin,flush=True)
+                    time.sleep(.16)
+                time.sleep(.35)
+            def audio(*args):
+                return subprocess.check_output(['pactl',*args],text=True).strip()
+            click(480,338)
+            click(945,539)
+            click(664,587)
+            assert '100%' not in audio('get-source-volume','mic1')
+            assert 'yes' in audio('get-source-mute','mic1')
+            time.sleep(.7)
+            click(1000,491)
+            subprocess.run(['wtype','-s','150','-k','Down','-s','150','-k','Return'],check=True)
+            time.sleep(1)
+            assert audio('get-default-source') == 'mic2'
+            assert 'no' in audio('get-source-mute','mic2')
+            print('Verified native microphone selection, level and mute')
+            from pathlib import Path
+            import json
+            import xml.etree.ElementTree as ET
+            click(482,725)
+            assert (OUT/'settings-page').read_text() == 'Input Devices'
+            click(932,501)
+            click(815,330)
+            click(925,363)
+            click(970,330)
+            click(665,593)
+            click(1100,330)
+            click(1020,363)
+            config = Path(os.environ['LUMEN_RUN'])/'input-config/rc.xml'
+            prefs = json.loads((Path.home()/'.config/lumenstep-input.json').read_text())
+            assert set(prefs) == {'repeatRate','mouse.speed','pad.tap','stick.speed'}, prefs
+            assert prefs['mouse.speed'] != prefs['stick.speed']
+            assert ET.parse(config).findtext('.//device[@category="touchpad"]/tap') == 'no'
+            print('Verified keyboard, mouse, touchpad and separate pointing-stick settings')
+        subprocess.run(['wtype','-M','ctrl','-k','f','-m','ctrl','-s','180','-d','50','accounts'],check=True)
+        time.sleep(.6)
+        subprocess.run(['grim',str(OUT/'panel.png')],check=True)
+        assert (OUT/'settings-page').read_text() == 'Online Accounts', (OUT/'settings-page').read_text()
+        with subprocess.Popen(['python3','/src/desktop/pointer.py'],stdin=subprocess.PIPE,text=True) as pointer:
+            for event in ['745 323', 'down', 'up']:
+                print(event,file=pointer.stdin,flush=True)
+                time.sleep(.2)
+        wait_for('System Settings — Online Accounts')
+        (OUT / 'passed').touch()
+        print('Verified native System Settings search and Online Accounts launch')
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        print(desktop.settings.note,flush=True)
+    finally:
+        GLib.idle_add(Gtk.main_quit)
+threading.Thread(target=check, daemon=True).start()
 Gtk.main()
-desktop.accounts.terminate()
+for process in (desktop.accounts, desktop.settings.process):
+    if process:
+        process.terminate()
 PY

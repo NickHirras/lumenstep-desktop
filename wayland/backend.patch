@@ -741,3 +741,13 @@
    NSDebugLog(@"WaylandCairoSurface: dealloc win=%d", window->window_id);
    cairo_surface_destroy(_surface);
    _surface = NULL;
+--- a/Source/wayland/WaylandServer.m
++++ b/Source/wayland/WaylandServer.m
+@@ -146,6 +146,6 @@
+       wlconfig->pointer.wlpointer = NULL;
+-      wlconfig->seat_version = version;
+       wlconfig->seat
+ 	= wl_registry_bind(wlconfig->registry, name, &wl_seat_interface, 1);
++      wlconfig->seat_version = wl_seat_get_version(wlconfig->seat);
+       NSDebugLog(@"wayland: found seat interface");
+       wl_seat_add_listener(wlconfig->seat, &seat_listener, wlconfig);

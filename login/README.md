@@ -23,13 +23,21 @@ The marker `~/.lumenstep-imported-v1` prevents future logins from restoring dele
 
 The full desktop includes Online Accounts. In a normal login open **System Settings → Online Accounts** to connect Google using GNOME Online Accounts. You need a browser and an unlocked keyring. Start sync and reopen Mail, Contacts and Calendar. Mount Drive separately. Preview stays offline. See `/usr/share/doc/lumenstep-accounts/README.md`.
 
+## Input devices
+
+In the normal installed session, open **System Settings → Input Devices**. Keyboard offers two session-wide layouts, Compose, repeat rate and delay. Pick a primary layout before adding a second. Sign out and back in for layout or Compose changes, then use Super+Space to switch layouts. The greeter keeps its own configuration.
+
+Mouse, Touchpad and Pointing Stick have separate speeds. The compositor identifies pointing sticks using the Linux udev pointing-stick flag, including on hotplug. The controls describe preferences. A device may ignore unsupported options. Before the first change, the device may use a different hardware default. Remove or rename `~/.config/lumenstep-input.json` while signed out of LumenStep to restore defaults. Preview never loads these preferences.
+
 ## Power
 
 System Settings → Power shows battery charge, AC power, brightness and lid information when the hardware exposes them. A panel indicator appears on systems with a battery. In an installed personal session the brightness slider and confirmed suspend requests go through the logged-in user’s seat service. Suspend requests require the screen locker to succeed first. Preview and nested sessions are read-only. Lid-close behavior stays under the existing logind policy. Physical backlight and sleep behavior still need hardware testing.
 
 ## Network, audio and locking
 
-In an installed personal session, open **System Settings → Network → Wi-Fi networks…** to scan and join a visible open or WPA personal network. Use **Saved** to reconnect or forget a profile. New connections request a user-private profile. Use **Manage connections…** for hidden networks and enterprise authentication.
+Use **Sound** to choose the default microphone and output device and adjust volume and mute separately. Playback monitors are excluded from microphone choices. Some applications keep their own device selection.
+
+In an installed personal session, open **System Settings → Network → Scan for Wi-Fi** to scan and join a visible open or WPA personal network. Use **Saved networks** to reconnect or forget a profile. New connections request a user-private profile. Use **Manage connections…** for hidden networks and enterprise authentication.
 
 The installed personal session shares the Linux network namespace, including local services and VPN routes. NetworkManager is optional. Its tray applet, Wi-Fi controls and profile editor require NetworkManager to manage the relevant interfaces. Network changes affect the whole machine and follow its existing authorization policy. The connectivity label reports NetworkManager’s assessment. A local route alone does not prove internet access.
 

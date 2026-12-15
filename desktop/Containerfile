@@ -48,10 +48,12 @@ RUN patch -p1 < /tmp/appmenu.patch && \
     ninja -C out -j 8 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
 FROM toolchain AS native
 WORKDIR /native
-RUN apt-get update && apt-get install -y --no-install-recommends libxml2-dev libpango1.0-dev libpng-dev && \
+COPY desktop/input.patch /tmp/
+RUN apt-get update && apt-get install -y --no-install-recommends libudev-dev libxml2-dev libpango1.0-dev libpng-dev && \
     curl -fsSL https://deb.debian.org/debian/pool/main/l/labwc/labwc_0.8.3.orig.tar.gz -o labwc.tar.gz && \
     echo '746be2ff2d0c0c0b795c97fa24c7058f75586685c88a1194c243b6a846f938a5  labwc.tar.gz' | sha256sum -c - && \
     tar xzf labwc.tar.gz --strip-components=1 && \
+    patch -p1 < /tmp/input.patch && \
     meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
     ninja -C out -j 8
 FROM apps
@@ -99,3 +101,5 @@ COPY gorm/sample /work/gorm/sample
 RUN apt-get update && apt-get install -y --no-install-recommends libvterm-dev
 COPY terminal /work/terminal
 RUN bash terminal/build.sh && cp -r build/terminal/LumenTerminal.app /opt/
+COPY desktop/LumenSettings.m desktop/build-settings desktop/
+RUN bash desktop/build-settings

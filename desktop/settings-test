@@ -4,7 +4,7 @@ set -euo pipefail
 click 67 18
 click 95 115
 sleep .5
-expect_active shell.py
+expect_active LumenSettings
 wtype -s 250 -M ctrl -k f -m ctrl -s 200 -d 50 'wallpaper'
 sleep .5
 grep -Fx 'Desktop & Dock' /out/settings-page
@@ -24,13 +24,13 @@ click 580 709
 sleep .4
 point 1599 999
 grim /out/settings-light.png
-click 898 451
-click 862 590
-click 1134 661
+click 898 346
+click 1053 491
+click 665 596
 point 1599 999
 grep -Fx 'dark E11D48 1' "$XDG_RUNTIME_DIR/lumen-appearance"
 grim /out/settings-dark.png
-click 1075 446
+click 1075 346
 point 1599 999
 grim /out/settings-auto.png
 wtype -M ctrl -k f -m ctrl -s 200 -d 50 'font'

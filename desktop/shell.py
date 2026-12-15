@@ -11,7 +11,7 @@ gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, GLib
 from art import icon, wallpaper
 from menus import GlobalMenu
-from settings import Settings, NM, SEAT, row, label, button as settings_button
+from settings import Settings, NM, SEAT
 from preferences import Preferences
 from tray import Tray
 
@@ -174,14 +174,11 @@ class Desktop:
         self.commands = Gtk.Box()
         bar.pack_start(self.commands,True,True,3)
         bar.reorder_child(self.commands,1)
-        self.global_menu = GlobalMenu(self.commands, {**{v[0]:k for k,v in PROGRAMS.items()}, 'shell.py':'System Settings'})
+        self.global_menu = GlobalMenu(self.commands, {**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings'})
         self.clock = Gtk.Label()
         bar.pack_end(self.clock,False,False,7)
-        self.settings = Settings(bar)
-        if INSTALLED and self.accounts_panel.is_file():
-            page = self.settings.page('Online Accounts', 'goa-panel', 'Google Mail, Contacts, Calendar and Drive')
-            page.pack_start(settings_button('Open Online Accounts…', self.online_accounts), False, False, 0)
-        self.preferences = Preferences(self.settings, self, PERSONAL, PROGRAMS, row, label)
+        self.preferences = Preferences(self, PERSONAL, PROGRAMS)
+        self.settings = Settings(bar, self, ROOT, THEME)
         self.tray = Tray(bar)
         self.panel.show_all()
         if NM and shutil.which('nm-applet'):
@@ -248,7 +245,7 @@ class Desktop:
             else:
                 DAWN.touch()
         self.dawn = not self.dawn
-        self.preferences.sync_wallpaper()
+        self.settings.publish()
         self.bg = None
         self.wall.queue_draw()
 
