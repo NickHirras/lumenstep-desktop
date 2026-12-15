@@ -268,6 +268,147 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 }
 @end
 
+// Keep GNUstep's native font list, selection callbacks and custom font filtering.
+@interface LMFontRow : NSBrowserCell
+@end
+@implementation LMFontRow
+- (NSSize)cellSize {
+    NSSize size = [super cellSize];
+    size.height = MAX(28,size.height);
+    return size;
+}
+- (void)drawWithFrame:(NSRect)frame inView:(NSView *)view {
+    LMPalette p = LMPaletteCurrent();
+    BOOL selected = [self isHighlighted] || [self state] == NSOnState;
+    if (selected) pill(NSInsetRect(frame,2,1),6,p.accentSoft,0,NO);
+    NSFont *font = [NSFont systemFontOfSize:13];
+    NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [style setLineBreakMode:NSLineBreakByTruncatingTail];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,
+        rgb(selected ? p.accentText : p.ink),NSForegroundColorAttributeName,style,NSParagraphStyleAttributeName,nil];
+    CGFloat h = [font defaultLineHeightForFont];
+    [[self stringValue] drawInRect:R(NSMinX(frame)+9,floor(NSMidY(frame)-h/2),MAX(0,NSWidth(frame)-16),h+2)
+                   withAttributes:attrs];
+}
+@end
+
+@interface NSFontPanel (LumenPanel)
+- (void)lmStyleFonts;
+@end
+@implementation NSFontPanel (LumenPanel)
+- (void)lmStyleFonts {
+    NSFontPanel *panel = self;
+    NSView *content = [panel contentView];
+    NSButton *apply = (NSButton *)[content viewWithTag:NSFPSetButton];
+    if (!apply) return;
+    [panel setContentMinSize:NSMakeSize(430,300)];
+    [panel setContentSize:NSMakeSize(560,390)];
+    _originalSize = [content frame].size;
+    _originalMinSize = [panel minSize];
+    NSInteger tags[] = {NSFPFamilyBrowser,NSFPFaceBrowser,NSFPSizeBrowser};
+    for (int i=0;i<3;i++) {
+        NSBrowser *list = (NSBrowser *)[content viewWithTag:tags[i]];
+        [list setCellClass:[LMFontRow class]];
+        [list loadColumnZero];
+    }
+    CGFloat x = NSWidth([[apply superview] bounds])-100;
+    for (NSView *view in [[apply superview] subviews]) {
+        if (![view isKindOfClass:[NSButton class]]) continue;
+        NSButton *b = (NSButton *)view;
+        if (sel_isEqual([b action],@selector(characterPanel:))) {
+            [b setTitle:@"Characters"];
+            [b setFrame:R(10,5,106,30)];
+        } else if ([b tag] == NSFPSetButton) {
+            [b setImagePosition:NSNoImage];
+            [b setTitle:@"Apply"];
+            [b setFrame:R(x,5,90,30)];
+        } else if ([b tag] == NSFPPreviewButton) [b setFrame:R(x-98,5,90,30)];
+        else if ([b tag] == NSFPRevertButton) [b setFrame:R(x-196,5,90,30)];
+    }
+}
+@end
+
+@interface LMHexField : NSTextField
+- (void)refresh:(NSNotification *)note;
+@end
+@implementation LMHexField
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [super dealloc];
+}
+- (void)refresh:(NSNotification *)note {
+    NSColor *c = [[(NSColorPanel *)[self window] color] colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+    [self setStringValue:c ? [NSString stringWithFormat:@"#%02X%02X%02X",
+        (unsigned)round([c redComponent]*255),(unsigned)round([c greenComponent]*255),
+        (unsigned)round([c blueComponent]*255)] : @""];
+}
+- (void)applyHex:(id)sender {
+    NSString *s = [[self stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([s hasPrefix:@"#"]) s = [s substringFromIndex:1];
+    unsigned value;
+    NSScanner *scan = [NSScanner scannerWithString:s];
+    [scan setCharactersToBeSkipped:nil];
+    if ([s length] != 6 || [s rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:
+        @"0123456789abcdefABCDEF"] invertedSet]].location != NSNotFound || ![scan scanHexInt:&value]) {
+        NSBeep();
+        [self refresh:nil];
+        return;
+    }
+    NSColorPanel *panel = (NSColorPanel *)[self window];
+    [panel setColor:[rgb(value) colorWithAlphaComponent:[panel alpha]]];
+}
+@end
+
+// Match picker classes rather than assuming plugins load in a fixed order.
+@interface NSColorPanel (LumenPanel)
+- (void)lmStyleColors;
+@end
+@implementation NSColorPanel (LumenPanel)
+- (void)lmStyleColors {
+    if (!_pickerMatrix || !_colorWell) return;
+    for (NSView *v in [_topView subviews]) if ([v isKindOfClass:[LMHexField class]]) return;
+    [self setContentMinSize:NSMakeSize(324,320)];
+    [self setContentSize:NSMakeSize(360,400)];
+    CGFloat w = NSWidth([_topView bounds]), y = NSMaxY([_topView bounds])-40;
+    [_magnifyButton setImagePosition:NSNoImage];
+    [_magnifyButton setTitle:@"Sample"];
+    [_magnifyButton setToolTip:@"Pick a color from the screen"];
+    [_magnifyButton setFrame:R(10,y,78,30)];
+    [_colorWell setFrame:R(96,y,w-210,30)];
+    [_colorWell setBordered:YES];
+    LMHexField *hex = [[[LMHexField alloc] initWithFrame:R(w-106,y,96,30)] autorelease];
+    [hex setAutoresizingMask:NSViewMinXMargin|NSViewMinYMargin];
+    [hex setAlignment:NSCenterTextAlignment];
+    [hex setFont:[NSFont userFixedPitchFontOfSize:13]];
+    [hex setToolTip:@"Enter a color as #RRGGBB"];
+    [hex setTarget:hex];
+    [hex setAction:@selector(applyHex:)];
+    [_topView addSubview:hex];
+    [[NSNotificationCenter defaultCenter] addObserver:hex selector:@selector(refresh:)
+        name:NSColorPanelColorDidChangeNotification object:self];
+    [hex refresh:nil];
+    NSDictionary *labels = [NSDictionary dictionaryWithObjectsAndKeys:@"Wheel",@"GSWheelColorPicker",
+        @"Sliders",@"GSStandardColorPicker",@"Named",@"GSNamedColorPicker",nil];
+    for (NSButtonCell *cell in [_pickerMatrix cells]) {
+        if ((NSUInteger)[cell tag] >= [_pickers count]) continue;
+        NSString *label = [labels objectForKey:NSStringFromClass([[_pickers objectAtIndex:[cell tag]] class])];
+        if (!label) continue;
+        [cell setImagePosition:NSNoImage];
+        [cell setTitle:label];
+        [cell setAlternateTitle:label];
+        [cell setFont:[NSFont systemFontOfSize:13]];
+    }
+    [_pickerMatrix setIntercellSpacing:NSMakeSize(5,0)];
+    [_pickerMatrix setFrame:R(10,y-38,w-20,30)];
+    for (NSView *row in [_splitView subviews]) {
+        NSUInteger i=0;
+        for (NSView *v in [row subviews]) if ([v isKindOfClass:[NSColorWell class]]) {
+            [v setFrame:R(10+22*i++,5,18,18)];
+        }
+    }
+}
+@end
+
 @interface LumenTheme : GSTheme {
     NSColorList *palette;
     LMAppearance appearance;
@@ -284,6 +425,18 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 @end
 
 @implementation LumenTheme
+- (id)_overrideNSFontPanelMethod_init {
+    IMP init = [[GSTheme theme] overriddenMethod:@selector(init) for:self];
+    NSFontPanel *panel = ((id (*)(id,SEL))init)(self,@selector(init));
+    [panel lmStyleFonts];
+    return panel;
+}
+- (id)_overrideNSColorPanelMethod_init {
+    IMP init = [[GSTheme theme] overriddenMethod:@selector(init) for:self];
+    NSColorPanel *panel = ((id (*)(id,SEL))init)(self,@selector(init));
+    [panel lmStyleColors];
+    return panel;
+}
 - (Class)openPanelClass { return [LMOpenPanel class]; }
 - (Class)savePanelClass { return [LMSavePanel class]; }
 
@@ -382,18 +535,49 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 }
 
 // Keep application-supplied icons and the alert's original actions and shortcuts.
-- (void)styleAlert:(NSNotification *)note {
+- (void)stylePanel:(NSNotification *)note {
     NSWindow *window = [note object];
-    if (![window isKindOfClass:NSClassFromString(@"GSAlertPanel")]) return;
+    if (![window isKindOfClass:[NSPanel class]]) return;
+    NSString *kind = NSStringFromClass([window class]);
+    BOOL print = [kind isEqual:@"GSPrintPanel"], page = [kind isEqual:@"GSPageLayout"];
+    BOOL info = [kind isEqual:@"GSInfoPanel"];
+    if (!print && !page && !info && ![window isKindOfClass:NSClassFromString(@"GSAlertPanel")]) return;
     for (NSView *view in [[window contentView] subviews]) {
-        if (![view isKindOfClass:[NSButton class]]) continue;
+        NSRect r = [view frame];
+        if (info && [view isKindOfClass:[NSImageView class]] && ![view isHidden] &&
+            NSEqualRects(r,[[window contentView] bounds])) [view setHidden:YES];
+        // Move the stock CUPS printer fields together when Progress overlaps Copies.
+        if (print && [view isKindOfClass:[NSTextField class]] && NSEqualRects(r,R(10,168,65,18))) {
+            for (NSView *field in [[window contentView] subviews]) {
+                NSRect f = [field frame];
+                if (([field isKindOfClass:[NSTextField class]] || [field isKindOfClass:[NSPopUpButton class]]) &&
+                    NSMinY(f) >= NSMinY(r) && NSMaxY(f) < 274)
+                    [field setFrameOrigin:NSMakePoint(f.origin.x,f.origin.y+26)];
+            }
+            [[window contentView] setNeedsDisplay:YES];
+        }
+        if (page && [view isKindOfClass:[NSTabView class]]) {
+            for (NSTabViewItem *item in [(NSTabView *)view tabViewItems]) {
+                if ([[item label] isEqual:@"Page Attributes"]) [item setLabel:@"Page"];
+                if ([[item label] isEqual:@"Custom Paper Size"]) [item setLabel:@"Custom Size"];
+            }
+        }
+        BOOL imageView = [view isKindOfClass:[NSImageView class]];
+        if (!imageView && ![view isKindOfClass:[NSButton class]]) continue;
         NSButton *button = (NSButton *)view;
-        if ([[button keyEquivalent] isEqual:@"\r"] && [button image] == [NSImage imageNamed:@"common_ret"])
-            [button setImagePosition:NSNoImage];
-        if ([button imagePosition] != NSImageOnly || [button isEnabled]) continue;
+        BOOL printerIcon = print && !imageView && NSEqualRects(r,R(6,283,64,64));
+        if (!imageView && !printerIcon) {
+            if ([[button keyEquivalent] isEqual:@"\r"] && [button imagePosition]!=NSNoImage &&
+                [button image] == [NSImage imageNamed:@"common_ret"]) [button setImagePosition:NSNoImage];
+            if ([button imagePosition] != NSImageOnly || ([button isEnabled] && !info)) continue;
+        }
         // NSApplication copies the stock icon but shares its bitmap representations.
         NSImageRep *stock = [[[NSImage imageNamed:@"GNUstep"] representations] firstObject];
-        if (!stock || [[[button image] representations] indexOfObjectIdenticalTo:stock] == NSNotFound) continue;
+        if (!printerIcon && (!stock || [[[button image] representations] indexOfObjectIdenticalTo:stock] == NSNotFound)) continue;
+        if (printerIcon) {
+            [button setFrame:R(8,291,48,48)];
+            [button setImagePosition:NSImageOnly];
+        }
         LMPalette p = [self currentPalette];
         NSImage *badge = [[[NSImage alloc] initWithSize:NSMakeSize(48,48)] autorelease];
         [badge lockFocus];
@@ -412,8 +596,10 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 }
 
 - (void)activate {
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(styleAlert:)
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(stylePanel:)
         name:NSWindowDidBecomeKeyNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(stylePanel:)
+        name:NSWindowDidUpdateNotification object:nil];
     if (!refreshing) {
         appearance = LMAppearanceReadCached(YES);
         hasAppearance = YES;
@@ -434,6 +620,7 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 
 - (void)deactivate {
     [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidBecomeKeyNotification object:nil];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidUpdateNotification object:nil];
     if (!refreshing) {
         active = NO;
         [self stopWatcher];

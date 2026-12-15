@@ -22,6 +22,24 @@ int main(void) {
         [panel setAccessoryView:nil];
         if (!NSEqualSizes(original,[content frame].size)) return 3;
     }
+    NSFontPanel *fonts=[NSFontPanel sharedFontPanel];
+    [fonts setPanelFont:[NSFont systemFontOfSize:14] isMultiple:NO];
+    NSBrowser *families=(NSBrowser *)[[fonts contentView] viewWithTag:NSFPFamilyBrowser];
+    if ([[families matrixInColumn:0] cellSize].height < 28 || ![fonts defaultButtonCell]) return 4;
+    NSColorPanel *colors=[NSColorPanel sharedColorPanel];
+    [colors setShowsAlpha:YES];
+    [colors setColor:[NSColor colorWithCalibratedRed:1 green:0 blue:0 alpha:.5]];
+    NSTextField *hex=nil;
+    for (NSView *group in [[colors contentView] subviews])
+        for (NSView *field in [group subviews])
+            if ([field isKindOfClass:NSClassFromString(@"LMHexField")]) hex=(NSTextField *)field;
+    if (![[hex stringValue] isEqual:@"#FF0000"]) return 5;
+    [hex setStringValue:@"#12ab34"];
+    [hex sendAction:[hex action] to:[hex target]];
+    if (![[hex stringValue] isEqual:@"#12AB34"] || fabs([colors alpha]-.5)>.01) return 6;
+    [hex setStringValue:@"oops"];
+    [hex sendAction:[hex action] to:[hex target]];
+    if (![[hex stringValue] isEqual:@"#12AB34"]) return 7;
     NSForm *form=[[NSForm alloc] initWithFrame:NSMakeRect(0,0,280,76)];
     [[form addEntry:@"Name"] setStringValue:@"Native controls"];
     [form addEntry:@"Email"];

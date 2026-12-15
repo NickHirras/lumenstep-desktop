@@ -32,7 +32,7 @@ curl -fsSL https://lumenstep.org/install.sh | bash
 
 The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. For Debian unstable only, append ` -s -- sid` after `bash`. If curl is missing, run `sudo apt install curl ca-certificates` first.
 
-For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations and no existing display manager, the 0.6 packages install Lumen Greeter on Wayland using greetd. The published 0.5 packages use themed SDDM with Xorg for login. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
+For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations and no existing display manager, the 0.6 packages install Lumen Greeter on Wayland using greetd. Upgrades from 0.5 can keep using SDDM. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
 
 [Download the latest release](https://github.com/NickHirras/lumenstep-desktop/releases/latest) or build locally. See [release notes](docs/release-0.5.md) for the Debian 13 install commands.
 
@@ -214,7 +214,7 @@ The native session uses a labwc build with X11 support disabled. It hides the XW
 
 ### Native dialogs
 
-The Lumen GNUstep theme supplies shared Open and Save panels with resizable columns, larger rows and keyboard navigation. Standard alerts keep application icons and use the Lumen mark in place of the generic GNUstep icon. Apps with custom pickers and dialogs from other toolkits use their own layouts.
+The Lumen GNUstep theme supplies shared Open and Save panels with resizable columns, larger rows and keyboard navigation. Standard alerts keep application icons and use the Lumen mark in place of the generic GNUstep icon. The Fonts panel has larger selection rows and a Characters button. In Colors, paste a six-digit hex color such as `#1766D8` and press Return to apply it while keeping opacity. The theme also adjusts GNUstep’s Print, Page Layout and About panels. Apps with custom pickers and dialogs from other toolkits use their own layouts.
 
 ### Unified window headers
 
