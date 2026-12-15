@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+ARG SUITE=trixie
+FROM docker.io/library/debian:${SUITE}-slim
+ARG SUITE
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends linux-image-amd64 systemd-sysv systemd-timesyncd libpam-systemd udev kmod dbus-user-session e2fsprogs greetd grim wlrctl wtype
+# Keep dependency archives available for offline APT resolution in each boot.
+RUN apt-get update && apt-get install -y --no-install-recommends mate-polkit network-manager network-manager-applet nm-connection-editor pipewire-pulse wireplumber pulseaudio-utils
+RUN apt-get update && apt-get install -y --no-install-recommends wpasupplicant hostapd dnsmasq-base iw iproute2 polkitd
+COPY login/dependencies login/dependencies.sid login/resolve-dependencies /tmp/login/
+RUN bash /tmp/login/resolve-dependencies "$SUITE" >/tmp/dependencies
+RUN rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates && \
+    apt-get install -y --download-only --no-install-recommends $(sed -n 's/^[a-z]*=//p' /tmp/dependencies | sed 's/ (= /=/g; s/[),]//g')
+# Sid's dracut probes the build container, whose overlay root hides the
+# guest's ext4 filesystem. Include the virtual boot disk drivers explicitly.
+RUN if command -v dracut >/dev/null; then \
+        kernel=$(basename /boot/vmlinuz-*); kernel=${kernel#vmlinuz-}; \
+        dracut --force --no-hostonly --add-drivers 'ext4 virtio_blk' "/boot/initrd.img-$kernel" "$kernel"; \
+    fi

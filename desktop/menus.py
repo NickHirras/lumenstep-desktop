@@ -16,8 +16,14 @@ class GlobalMenu:
         self.x = None
         self.snapshot = os.path.join(os.environ['XDG_RUNTIME_DIR'], 'lumen-active')
         runtime = Gio.File.new_for_path(os.environ['XDG_RUNTIME_DIR'])
-        self.monitor = runtime.monitor_directory(Gio.FileMonitorFlags.NONE, None)
-        self.monitor.connect('changed', self.focus_changed)
+        try:
+            self.monitor = runtime.monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            self.monitor.connect('changed', self.focus_changed)
+        except GLib.Error as exc:
+            # The per-user inotify quota can be exhausted by other sessions.
+            # The periodic refresh below still picks up changes in focus.
+            print('Using periodic menu refresh:', exc.message)
+            self.monitor = None
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.current = None
         self.client = None
@@ -153,7 +159,7 @@ class GlobalMenu:
         for i, item in enumerate(items):
             if i == 0:
                 first = item.get_label() or ''
-                if first.replace('_','') in (name, 'AddressManager', 'SimpleAgenda', 'GNUMail', 'GWorkspace', 'Gallery', 'Lumen Store', 'Info'):
+                if first.replace('_','') in (name, 'Lumen '+name, 'AddressManager', 'SimpleAgenda', 'GNUMail', 'GWorkspace', 'Gallery', 'Lumen Store', 'Info'):
                     item.set_label(name)
                     item.set_name('active-app')
                 elif len(self.box.get_children()) == 1:

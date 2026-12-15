@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 trap 'echo "Desktop check failed on line $LINENO" >&2' ERR
+if [[ -n ${LUMEN_VIDEO:-} ]]; then exec python3 /video/record.py; fi
 exec 3> >(python3 /desktop/pointer.py)
 point() {
     # Give XWayland a motion event after entering the client surface.
@@ -41,6 +42,9 @@ native_launch() {
 if [[ -n ${LUMEN_NATIVE:-} ]]; then
     test -z "${DISPLAY:-}"
     test ! -x /usr/bin/Xwayland
+    if [[ -n ${LUMEN_TERMINAL_TEST:-} ]]; then source /desktop/terminal-test; exit 0; fi
+    if [[ -n ${LUMEN_GORM_TEST:-} ]]; then source /desktop/gorm-test; fi
+    if [[ -n ${LUMEN_FAMILY_TEST:-} ]]; then source /desktop/family-test; fi
     # wl-paste expects all three standard file descriptors to be open.
     exec </dev/null
     if [[ -n ${LUMEN_DRAG_TEST:-} ]]; then
@@ -133,7 +137,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
         click 921 411
         if [[ $app == mousepad ]]; then
             click 287 18
-            click 349 177   # Edit → Paste
+            click 349 185   # Edit → Paste
         else
             wtype -M ctrl -k v -m ctrl
         fi
@@ -142,9 +146,9 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
         sleep .25
         if [[ $app == mousepad ]]; then
             click 287 18
-            click 349 298   # Edit → Select All
+            click 349 314   # Edit → Select All
             click 287 18
-            click 349 147   # Edit → Copy
+            click 349 155   # Edit → Copy
         else
             wtype -M ctrl -k a -s 200 -k c -m ctrl
         fi
@@ -162,7 +166,8 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     if grep -l '^Xwayland$' /proc/[0-9]*/comm; then exit 1; fi
     source /desktop/files-native-test
     if grep -Ei "exception|unrecognized selector" /out/Files.log; then exit 1; fi
-    echo 'Verified native Calendar editing, Contacts creation, Mail search and Compose, GNUstep Files navigation, search, RTF preview and window controls, Controls, TextEdit RTF save, UTF-8 clipboard, FeatherPad and Mousepad, focus switching, KDE AppMenu and GTK File → New with DISPLAY unset and XWayland masked' >/out/passed
+    source /desktop/settings-test
+    echo 'Verified Settings search, native Calendar editing, Contacts creation, Mail search and Compose, GNUstep Files navigation, search, RTF preview and window controls, Controls, TextEdit RTF save, UTF-8 clipboard, FeatherPad and Mousepad, focus switching, KDE AppMenu and GTK File → New with DISPLAY unset and XWayland masked' >/out/passed
     exit 0
 fi
 point 1599 999

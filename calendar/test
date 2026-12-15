@@ -41,9 +41,46 @@ xdotool mousemove --window "$editor" 378 389 click 1 sleep .4
 click 445 494
 grep -q 'selected 2026-12-14, Proof delivery' run.log
 import -window "$win" created.png
-test "$(grep -c 'LocalStore written to .*Studio$' run.log)" -ge 3
+
+# Reminders popover: set a 30m reminder on Proof delivery
+click 1061 55
+sleep .2
+import -window "$win" reminders.png
+click 1094 214
+sleep .25
+grep -q 'Calendar reminder: Proof delivery -> 30m before' run.log
+import -window "$win" reminders-set.png
+xdotool key Escape sleep .2
+
+# Week view + navigation + Today
+click 346 55
+grep -q 'Calendar view: Week, selected 2026-12-14' run.log
+sleep .2
+import -window "$win" week.png
+click 1130 53
+grep -q 'selected 2026-12-21' run.log
+click 1180 53
+grep -q 'selected 2026-12-14' run.log
+
+# Day view + navigation + Today
+click 407 55
+grep -q 'Calendar view: Day, selected 2026-12-14' run.log
+sleep .2
+import -window "$win" day.png
+click 1130 53
+grep -q 'selected 2026-12-15' run.log
+click 1180 53
+grep -q 'selected 2026-12-14' run.log
+
+# Return to Month view
+click 285 55
+grep -q 'Calendar view: Month, selected 2026-12-14' run.log
+
+test "$(grep -c 'LocalStore written to .*Studio$' run.log)" -ge 4
 kill -KILL "$pid"
 wait "$pid" 2>/dev/null || true
+
+# Restart and verify edits, new event, and VALARM reminder survived persistence
 LUMEN_CALENDAR_TEST_DATE=1 bash /demo/start >restart.log 2>&1 &
 pid=$!
 win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
@@ -52,4 +89,6 @@ click 445 472
 grep -q 'selected 2026-12-14, Creative review revised' restart.log
 click 445 494
 grep -q 'selected 2026-12-14, Proof delivery' restart.log
-echo 'Verified SimpleAgenda and Lumen, month navigation, calendar filtering, event selection, and edits and additions surviving restart.'
+grep -qa 'TRIGGER:-PT30M' "$HOME/GNUstep/Library/SimpleAgenda/Studio"
+if grep -Ei 'exception|unrecognized selector' run.log restart.log; then exit 1; fi
+echo 'Verified SimpleAgenda and Lumen: Month/Week/Day views, Today navigation, calendar filtering, event selection/editing/creation, reminders, and persistence across restart.'

@@ -60,6 +60,7 @@ int main(void) {
             [person setValue:multi(address, ADAddressWorkLabel, ADMultiDictionaryProperty) forProperty:ADAddressProperty];
             [person setValue:@"Coordinates studio critiques and the monthly print exchange." forProperty:ADNoteProperty];
         }
+        if (i == 0 || i == 6) [person setValue:@"YES" forProperty:@"LumenFavorite"];
         if (![book addRecord:person]) return 1;
         ADPerson *storedPerson = (ADPerson *)[book recordForUniqueId:[person uniqueId]];
         for (NSUInteger g = 0; g < [groups count]; g++) {

@@ -1,0 +1,797 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Lumen Camera photo items, libexif EXIF parser, FIPS 180-4 SHA-256,
+// and safe non-destructive atomic import engine.
+
+#import "LCModels.h"
+#include <libexif/exif-data.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+// ============================================================================
+// Self-contained FIPS 180-4 SHA-256 (avoids external OpenSSL dependency)
+// ============================================================================
+
+typedef struct {
+    uint32_t state[8];
+    uint64_t bitlen;
+    uint8_t data[64];
+    size_t datalen;
+} LCSha256Ctx;
+
+static const uint32_t kSha256K[64] = {
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+};
+
+static inline uint32_t rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); }
+
+static void sha256Transform(LCSha256Ctx *ctx, const uint8_t block[64]) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((uint32_t)block[i*4] << 24) | ((uint32_t)block[i*4+1] << 16)
+             | ((uint32_t)block[i*4+2] << 8) | (uint32_t)block[i*4+3];
+    }
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = rotr32(w[i-15], 7) ^ rotr32(w[i-15], 18) ^ (w[i-15] >> 3);
+        uint32_t s1 = rotr32(w[i-2], 17) ^ rotr32(w[i-2], 19) ^ (w[i-2] >> 10);
+        w[i] = w[i-16] + s0 + w[i-7] + s1;
+    }
+    uint32_t a=ctx->state[0], b=ctx->state[1], c=ctx->state[2], d=ctx->state[3];
+    uint32_t e=ctx->state[4], f=ctx->state[5], g=ctx->state[6], h=ctx->state[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t t1 = h + S1 + ch + kSha256K[i] + w[i];
+        uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = S0 + maj;
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    ctx->state[0]+=a; ctx->state[1]+=b; ctx->state[2]+=c; ctx->state[3]+=d;
+    ctx->state[4]+=e; ctx->state[5]+=f; ctx->state[6]+=g; ctx->state[7]+=h;
+}
+
+static void sha256Init(LCSha256Ctx *ctx) {
+    ctx->datalen = 0; ctx->bitlen = 0;
+    ctx->state[0]=0x6a09e667; ctx->state[1]=0xbb67ae85; ctx->state[2]=0x3c6ef372; ctx->state[3]=0xa54ff53a;
+    ctx->state[4]=0x510e527f; ctx->state[5]=0x9b05688c; ctx->state[6]=0x1f83d9ab; ctx->state[7]=0x5be0cd19;
+}
+
+static void sha256Update(LCSha256Ctx *ctx, const uint8_t *buf, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        ctx->data[ctx->datalen++] = buf[i];
+        if (ctx->datalen == 64) {
+            sha256Transform(ctx, ctx->data);
+            ctx->bitlen += 512;
+            ctx->datalen = 0;
+        }
+    }
+}
+
+static void sha256Final(LCSha256Ctx *ctx, uint8_t out[32]) {
+    size_t i = ctx->datalen;
+    ctx->bitlen += ctx->datalen * 8;
+    ctx->data[i++] = 0x80;
+    if (i > 56) {
+        while (i < 64) ctx->data[i++] = 0;
+        sha256Transform(ctx, ctx->data);
+        i = 0;
+    }
+    while (i < 56) ctx->data[i++] = 0;
+    for (int j = 0; j < 8; j++) {
+        ctx->data[63 - j] = (uint8_t)((ctx->bitlen >> (j * 8)) & 0xff);
+    }
+    sha256Transform(ctx, ctx->data);
+    for (int j = 0; j < 8; j++) {
+        out[j*4]   = (ctx->state[j] >> 24) & 0xff;
+        out[j*4+1] = (ctx->state[j] >> 16) & 0xff;
+        out[j*4+2] = (ctx->state[j] >> 8) & 0xff;
+        out[j*4+3] = ctx->state[j] & 0xff;
+    }
+}
+
+NSString *LCComputeFileSHA256(NSString *path) {
+    if (![path length]) return nil;
+    FILE *fp = fopen([path fileSystemRepresentation], "rb");
+    if (!fp) return nil;
+    LCSha256Ctx ctx;
+    sha256Init(&ctx);
+    uint8_t buf[16384];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        sha256Update(&ctx, buf, n);
+    }
+    fclose(fp);
+    uint8_t digest[32];
+    sha256Final(&ctx, digest);
+    char hex[65];
+    for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", digest[i]);
+    hex[64] = '\0';
+    return [NSString stringWithUTF8String:hex];
+}
+
+// ============================================================================
+// EXIF & Dimension Helpers
+// ============================================================================
+
+static NSString *exifString(ExifData *ed, ExifIfd ifd, ExifTag tag) {
+    if (!ed) return nil;
+    ExifEntry *e = exif_content_get_entry(ed->ifd[ifd], tag);
+    if (!e) return nil;
+    char buf[256];
+    exif_entry_get_value(e, buf, sizeof(buf));
+    buf[sizeof(buf) - 1] = '\0';
+    NSString *s = [NSString stringWithUTF8String:buf];
+    s = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return [s length] ? s : nil;
+}
+
+static BOOL readImageDimensions(NSString *path, NSInteger *wOut, NSInteger *hOut) {
+    FILE *fp = fopen([path fileSystemRepresentation], "rb");
+    if (!fp) return NO;
+    unsigned char hdr[24];
+    size_t n = fread(hdr, 1, sizeof(hdr), fp);
+    if (n >= 24 && hdr[0] == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G') {
+        *wOut = (hdr[16] << 24) | (hdr[17] << 16) | (hdr[18] << 8) | hdr[19];
+        *hOut = (hdr[20] << 24) | (hdr[21] << 16) | (hdr[22] << 8) | hdr[23];
+        fclose(fp);
+        return YES;
+    }
+    if (n >= 2 && hdr[0] == 0xFF && hdr[1] == 0xD8) {
+        // Scan JPEG markers for SOF0..SOF3
+        fseek(fp, 2, SEEK_SET);
+        while (!feof(fp)) {
+            int b = fgetc(fp);
+            if (b != 0xFF) break;
+            int marker = fgetc(fp);
+            while (marker == 0xFF) marker = fgetc(fp);
+            if (marker == EOF || marker == 0xD9 || marker == 0xDA) break;
+            int lenHi = fgetc(fp), lenLo = fgetc(fp);
+            if (lenHi == EOF || lenLo == EOF) break;
+            int segLen = (lenHi << 8) | lenLo;
+            if (segLen < 2) break;
+            if ((marker >= 0xC0 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7)
+                || (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF)) {
+                unsigned char sof[5];
+                if (fread(sof, 1, 5, fp) == 5) {
+                    *hOut = (sof[1] << 8) | sof[2];
+                    *wOut = (sof[3] << 8) | sof[4];
+                    fclose(fp);
+                    return YES;
+                }
+                break;
+            }
+            fseek(fp, segLen - 2, SEEK_CUR);
+        }
+    }
+    fclose(fp);
+    return NO;
+}
+
+static NSString *formatFromPath(NSString *path) {
+    NSString *ext = [[path pathExtension] lowercaseString];
+    if ([ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"]) return @"JPEG";
+    if ([ext isEqualToString:@"png"]) return @"PNG";
+    if ([ext isEqualToString:@"tif"] || [ext isEqualToString:@"tiff"]) return @"TIFF";
+    if ([ext isEqualToString:@"bmp"]) return @"BMP";
+    if ([ext isEqualToString:@"gif"]) return @"GIF";
+    return [[ext uppercaseString] length] ? [ext uppercaseString] : @"IMAGE";
+}
+
+// ============================================================================
+// LCPhotoItem
+// ============================================================================
+
+@implementation LCPhotoItem
+
++ (BOOL)isSupportedImagePath:(NSString *)path {
+    NSString *ext = [[path pathExtension] lowercaseString];
+    static NSSet *exts = nil;
+    if (!exts) {
+        exts = [[NSSet alloc] initWithObjects:@"jpg", @"jpeg", @"png", @"tif", @"tiff", @"bmp", @"gif", nil];
+    }
+    return [exts containsObject:ext];
+}
+
++ (LCPhotoItem *)itemFromLocalFile:(NSString *)path relativeTo:(NSString *)root kind:(LCSourceKind)kind {
+    LCPhotoItem *it = [[[LCPhotoItem alloc] init] autorelease];
+    it->sourcePath = [[path stringByStandardizingPath] copy];
+    it->filename = [[path lastPathComponent] copy];
+    NSString *parent = [it->sourcePath stringByDeletingLastPathComponent];
+    NSString *stdRoot = [root stringByStandardizingPath];
+    if ([stdRoot length] && [parent hasPrefix:stdRoot] && [parent length] > [stdRoot length]) {
+        NSString *rel = [parent substringFromIndex:[stdRoot length]];
+        if ([rel hasPrefix:@"/"]) rel = [rel substringFromIndex:1];
+        it->relativeFolder = [rel copy];
+    } else {
+        it->relativeFolder = [[parent lastPathComponent] copy];
+    }
+    it->itemId = [it->sourcePath copy];
+    it->sourceKind = kind;
+    it->format = [formatFromPath(it->sourcePath) copy];
+    [it loadMetadataAndHash];
+    return it;
+}
+
++ (LCPhotoItem *)itemFromGPhotoCamera:(LCDigitalCamera *)camera file:(LCDigitalCameraFile *)file {
+    LCPhotoItem *it = [[[LCPhotoItem alloc] init] autorelease];
+    it->gphotoCamera = [camera retain];
+    it->gphotoFile = [file retain];
+    it->filename = [[file filename] copy];
+    it->relativeFolder = [[file folder] copy];
+    it->itemId = [[NSString stringWithFormat:@"gp://%@%@/%@",
+        [camera portName], [file folder], [file filename]] copy];
+    it->sourceKind = LCSourceKindGPhoto;
+    it->fileSize = [file fileSize];
+    it->format = [formatFromPath(it->filename) copy];
+    it->cameraModel = [[camera name] copy];
+    it->captureDateDisplay = [@"On USB Camera" copy];
+    it->captureDateDay = [@"Undated" copy];
+    return it;
+}
+
+- (void)dealloc {
+    [itemId release];
+    [filename release];
+    [relativeFolder release];
+    [sourcePath release];
+    [gphotoCamera release];
+    [gphotoFile release];
+    [format release];
+    [sha256 release];
+    [captureDateDisplay release];
+    [captureDateDay release];
+    [cameraMake release];
+    [cameraModel release];
+    [lensModel release];
+    [exposureTime release];
+    [aperture release];
+    [isoSpeed release];
+    [focalLength release];
+    [caption release];
+    [importedPath release];
+    [cachedThumbnail release];
+    [super dealloc];
+}
+
+- (void)loadMetadataAndHash {
+    if (![sourcePath length]) return;
+    struct stat st;
+    if (stat([sourcePath fileSystemRepresentation], &st) == 0) {
+        fileSize = (unsigned long long)st.st_size;
+        struct tm tmv;
+        localtime_r(&st.st_mtime, &tmv);
+        char dbuf[32], daybuf[16];
+        strftime(dbuf, sizeof(dbuf), "%Y-%m-%d %H:%M", &tmv);
+        strftime(daybuf, sizeof(daybuf), "%Y-%m-%d", &tmv);
+        [captureDateDisplay release]; captureDateDisplay = [[NSString stringWithUTF8String:dbuf] copy];
+        [captureDateDay release]; captureDateDay = [[NSString stringWithUTF8String:daybuf] copy];
+    }
+
+    readImageDimensions(sourcePath, &pixelWidth, &pixelHeight);
+    [sha256 release];
+    sha256 = [LCComputeFileSHA256(sourcePath) copy];
+
+    ExifData *ed = exif_data_new_from_file([sourcePath fileSystemRepresentation]);
+    if (ed) {
+        NSString *mk = exifString(ed, EXIF_IFD_0, EXIF_TAG_MAKE);
+        NSString *md = exifString(ed, EXIF_IFD_0, EXIF_TAG_MODEL);
+        NSString *cap = exifString(ed, EXIF_IFD_0, EXIF_TAG_IMAGE_DESCRIPTION);
+        NSString *dt = exifString(ed, EXIF_IFD_EXIF, EXIF_TAG_DATE_TIME_ORIGINAL)
+                    ?: exifString(ed, EXIF_IFD_0, EXIF_TAG_DATE_TIME);
+        NSString *exp = exifString(ed, EXIF_IFD_EXIF, EXIF_TAG_EXPOSURE_TIME);
+        NSString *fn = exifString(ed, EXIF_IFD_EXIF, EXIF_TAG_FNUMBER);
+        NSString *iso = exifString(ed, EXIF_IFD_EXIF, EXIF_TAG_ISO_SPEED_RATINGS);
+        NSString *fl = exifString(ed, EXIF_IFD_EXIF, EXIF_TAG_FOCAL_LENGTH);
+        NSString *lens = exifString(ed, EXIF_IFD_EXIF, 0xA434); // EXIF_TAG_LENS_MODEL
+
+        if (mk) { [cameraMake release]; cameraMake = [mk copy]; }
+        if (md) { [cameraModel release]; cameraModel = [md copy]; }
+        if (cap) { [caption release]; caption = [cap copy]; }
+        if (lens) { [lensModel release]; lensModel = [lens copy]; }
+        if (exp) {
+            exp = [exp stringByReplacingOccurrencesOfString:@" sec." withString:@" s"];
+            [exposureTime release]; exposureTime = [exp copy];
+        }
+        if (fn) { [aperture release]; aperture = [fn copy]; }
+        if (iso) {
+            [isoSpeed release];
+            isoSpeed = [[NSString stringWithFormat:@"ISO %@", iso] copy];
+        }
+        if (fl) { [focalLength release]; focalLength = [fl copy]; }
+
+        if ([dt length] >= 10) {
+            // Convert "YYYY:MM:DD HH:MM:SS" -> "YYYY-MM-DD HH:MM"
+            NSString *day = [[dt substringToIndex:10] stringByReplacingOccurrencesOfString:@":" withString:@"-"];
+            NSString *hm = ([dt length] >= 16) ? [dt substringWithRange:NSMakeRange(11, 5)] : @"00:00";
+            [captureDateDay release]; captureDateDay = [day copy];
+            [captureDateDisplay release];
+            captureDateDisplay = [[NSString stringWithFormat:@"%@ %@", day, hm] copy];
+        }
+        exif_data_unref(ed);
+    }
+}
+
+- (NSImage *)thumbnailImage {
+    if (cachedThumbnail) return cachedThumbnail;
+    NSImage *full = nil;
+    if (sourceKind == LCSourceKindGPhoto && gphotoCamera && gphotoFile) {
+        NSData *data = [gphotoCamera previewDataForFile:gphotoFile];
+        if (data) full = [[[NSImage alloc] initWithData:data] autorelease];
+    } else if ([sourcePath length]) {
+        full = [[[NSImage alloc] initWithContentsOfFile:sourcePath] autorelease];
+    }
+    if (!full) return nil;
+
+    // Create a crisp downscaled thumbnail (320x214 max) for smooth scrolling
+    NSSize orig = [full size];
+    if (orig.width <= 0 || orig.height <= 0) {
+        cachedThumbnail = [full retain];
+        return cachedThumbnail;
+    }
+    CGFloat maxW = 320.0, maxH = 220.0;
+    CGFloat scale = MIN(maxW / orig.width, maxH / orig.height);
+    if (scale >= 1.0) {
+        cachedThumbnail = [full retain];
+        return cachedThumbnail;
+    }
+    NSSize thumbSz = NSMakeSize(floor(orig.width * scale), floor(orig.height * scale));
+    NSImage *thumb = [[NSImage alloc] initWithSize:thumbSz];
+    [thumb lockFocus];
+    [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
+    [full drawInRect:NSMakeRect(0, 0, thumbSz.width, thumbSz.height)
+            fromRect:NSZeroRect
+           operation:NSCompositeCopy
+            fraction:1.0];
+    [thumb unlockFocus];
+    cachedThumbnail = thumb;
+    return cachedThumbnail;
+}
+
+- (NSImage *)fullPreviewImage {
+    if (sourceKind == LCSourceKindGPhoto && gphotoCamera && gphotoFile) {
+        NSData *data = [gphotoCamera previewDataForFile:gphotoFile];
+        if (data) return [[[NSImage alloc] initWithData:data] autorelease];
+    }
+    if ([sourcePath length]) {
+        return [[[NSImage alloc] initWithContentsOfFile:sourcePath] autorelease];
+    }
+    return [self thumbnailImage];
+}
+
+- (NSString *)formattedFileSize {
+    if (fileSize >= 1024ULL * 1024ULL) {
+        return [NSString stringWithFormat:@"%.2f MB", (double)fileSize / (1024.0 * 1024.0)];
+    }
+    if (fileSize >= 1024ULL) {
+        return [NSString stringWithFormat:@"%.0f KB", (double)fileSize / 1024.0];
+    }
+    return [NSString stringWithFormat:@"%llu B", fileSize];
+}
+
+- (NSString *)shortHash {
+    return ([sha256 length] >= 12) ? [sha256 substringToIndex:12] : (sha256 ?: @"—");
+}
+
+- (NSString *)cameraDisplayName {
+    if ([cameraMake length] && [cameraModel length]) {
+        if ([[cameraModel lowercaseString] hasPrefix:[cameraMake lowercaseString]]) return cameraModel;
+        return [NSString stringWithFormat:@"%@ %@", cameraMake, cameraModel];
+    }
+    if ([cameraModel length]) return cameraModel;
+    if ([cameraMake length]) return cameraMake;
+    return @"Digital Image";
+}
+
+- (NSString *)itemId { return itemId; }
+- (NSString *)filename { return filename; }
+- (NSString *)relativeFolder { return relativeFolder; }
+- (NSString *)sourcePath { return sourcePath; }
+- (LCDigitalCamera *)gphotoCamera { return gphotoCamera; }
+- (LCDigitalCameraFile *)gphotoFile { return gphotoFile; }
+- (LCSourceKind)sourceKind { return sourceKind; }
+- (unsigned long long)fileSize { return fileSize; }
+- (NSInteger)pixelWidth { return pixelWidth; }
+- (NSInteger)pixelHeight { return pixelHeight; }
+- (NSString *)format { return format; }
+- (NSString *)sha256 { return sha256; }
+- (NSString *)captureDateDisplay { return captureDateDisplay; }
+- (NSString *)captureDateDay { return captureDateDay; }
+- (NSString *)cameraMake { return cameraMake; }
+- (NSString *)cameraModel { return cameraModel; }
+- (NSString *)lensModel { return lensModel; }
+- (NSString *)exposureTime { return exposureTime; }
+- (NSString *)aperture { return aperture; }
+- (NSString *)isoSpeed { return isoSpeed; }
+- (NSString *)focalLength { return focalLength; }
+- (NSString *)caption { return caption; }
+- (BOOL)isSelected { return selected; }
+- (void)setSelected:(BOOL)flag { selected = flag; }
+- (BOOL)isImported { return imported; }
+- (void)setImported:(BOOL)flag { imported = flag; }
+- (NSString *)importedPath { return importedPath; }
+- (void)setImportedPath:(NSString *)path { [path retain]; [importedPath release]; importedPath = [path copy]; [path release]; }
+@end
+
+// ============================================================================
+// LCPhotoSource
+// ============================================================================
+
+@implementation LCPhotoSource
+
+- (id)initFolderSourceNamed:(NSString *)aName path:(NSString *)aPath kind:(LCSourceKind)aKind {
+    self = [super init];
+    if (!self) return nil;
+    rootPath = [[aPath stringByStandardizingPath] copy];
+    sourceId = [rootPath copy];
+    name = [aName copy];
+    subtitle = [(aKind == LCSourceKindImported ? @"Imported Library" : @"Removable / DCIM") copy];
+    kind = aKind;
+    items = [[NSMutableArray alloc] init];
+    return self;
+}
+
+- (id)initGPhotoSourceWithCamera:(LCDigitalCamera *)camera {
+    self = [super init];
+    if (!self) return nil;
+    gphotoCamera = [camera retain];
+    sourceId = [[NSString stringWithFormat:@"gp://%@", [camera portName]] copy];
+    name = [[camera name] copy];
+    subtitle = [[camera portName] copy];
+    kind = LCSourceKindGPhoto;
+    items = [[NSMutableArray alloc] init];
+    return self;
+}
+
+- (void)dealloc {
+    [sourceId release];
+    [name release];
+    [subtitle release];
+    [rootPath release];
+    [gphotoCamera release];
+    [items release];
+    [super dealloc];
+}
+
+- (NSString *)sourceId { return sourceId; }
+- (NSString *)name { return name; }
+- (NSString *)subtitle { return subtitle; }
+- (NSString *)rootPath { return rootPath; }
+- (LCSourceKind)kind { return kind; }
+- (LCDigitalCamera *)gphotoCamera { return gphotoCamera; }
+- (NSMutableArray *)items { return items; }
+
+- (NSUInteger)reloadItems {
+    [items removeAllObjects];
+    if (kind == LCSourceKindGPhoto && gphotoCamera) {
+        for (LCDigitalCameraFile *f in [gphotoCamera availableFiles]) {
+            if (![LCPhotoItem isSupportedImagePath:[f filename]]) continue;
+            [items addObject:[LCPhotoItem itemFromGPhotoCamera:gphotoCamera file:f]];
+        }
+        return [items count];
+    }
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if (![rootPath length] || ![fm fileExistsAtPath:rootPath isDirectory:&isDir] || !isDir) {
+        return 0;
+    }
+
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:rootPath];
+    NSMutableArray *paths = [NSMutableArray array];
+    NSString *rel;
+    while ((rel = [en nextObject]) != nil) {
+        if ([[rel lastPathComponent] hasPrefix:@"."]) continue;
+        NSString *full = [rootPath stringByAppendingPathComponent:rel];
+        BOOL sub = NO;
+        if (![fm fileExistsAtPath:full isDirectory:&sub] || sub) continue;
+        if ([LCPhotoItem isSupportedImagePath:full]) {
+            [paths addObject:full];
+        }
+    }
+    [paths sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+    for (NSString *p in paths) {
+        LCPhotoItem *it = [LCPhotoItem itemFromLocalFile:p relativeTo:rootPath kind:kind];
+        if (it) [items addObject:it];
+    }
+    return [items count];
+}
+@end
+
+// ============================================================================
+// LCImportResult & LCImportEngine (Safe Non-Destructive Atomic Import)
+// ============================================================================
+
+@implementation LCImportResult
+- (id)init {
+    self = [super init];
+    if (!self) return nil;
+    importedPaths = [[NSMutableArray alloc] init];
+    return self;
+}
+- (void)dealloc {
+    [importedPaths release];
+    [summaryMessage release];
+    [super dealloc];
+}
+- (NSUInteger)importedCount { return importedCount; }
+- (NSUInteger)skippedDuplicates { return skippedDuplicates; }
+- (NSUInteger)failedCount { return failedCount; }
+- (NSArray *)importedPaths { return importedPaths; }
+- (NSString *)summaryMessage { return summaryMessage; }
+@end
+
+@implementation LCImportEngine
+
+- (id)initWithDestination:(NSString *)destDir dataDirectory:(NSString *)dataDir {
+    self = [super init];
+    if (!self) return nil;
+    destinationDirectory = [[destDir stringByStandardizingPath] copy];
+    importedByHash = [[NSMutableDictionary alloc] init];
+    organizeByDate = YES;
+    skipDuplicates = YES;
+
+    if ([dataDir length]) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:dataDir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:NULL];
+        manifestPath = [[dataDir stringByAppendingPathComponent:@"import-manifest.plist"] copy];
+    }
+    [self refreshImportedIndex];
+    return self;
+}
+
+- (void)dealloc {
+    [destinationDirectory release];
+    [manifestPath release];
+    [importedByHash release];
+    [super dealloc];
+}
+
+- (NSString *)destinationDirectory { return destinationDirectory; }
+- (void)setDestinationDirectory:(NSString *)destDir {
+    [destinationDirectory release];
+    destinationDirectory = [[destDir stringByStandardizingPath] copy];
+    [self refreshImportedIndex];
+}
+- (BOOL)organizeByDate { return organizeByDate; }
+- (void)setOrganizeByDate:(BOOL)flag { organizeByDate = flag; }
+- (BOOL)skipDuplicates { return skipDuplicates; }
+- (void)setSkipDuplicates:(BOOL)flag { skipDuplicates = flag; }
+
+- (void)saveManifest {
+    if ([manifestPath length]) {
+        [importedByHash writeToFile:manifestPath atomically:YES];
+    }
+}
+
+- (void)refreshImportedIndex {
+    [importedByHash removeAllObjects];
+    NSFileManager *fm = [NSFileManager defaultManager];
+
+    if ([manifestPath length] && [fm fileExistsAtPath:manifestPath]) {
+        NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:manifestPath];
+        for (NSString *hash in saved) {
+            NSString *p = [saved objectForKey:hash];
+            if ([p isKindOfClass:[NSString class]] && [fm fileExistsAtPath:p]) {
+                [importedByHash setObject:p forKey:hash];
+            }
+        }
+    }
+
+    // Also index any existing image files already in destinationDirectory
+    BOOL isDir = NO;
+    if ([destinationDirectory length] && [fm fileExistsAtPath:destinationDirectory isDirectory:&isDir] && isDir) {
+        NSDirectoryEnumerator *en = [fm enumeratorAtPath:destinationDirectory];
+        NSString *rel;
+        while ((rel = [en nextObject]) != nil) {
+            if ([[rel lastPathComponent] hasPrefix:@"."]) continue;
+            NSString *full = [destinationDirectory stringByAppendingPathComponent:rel];
+            BOOL sub = NO;
+            if (![fm fileExistsAtPath:full isDirectory:&sub] || sub) continue;
+            if (![LCPhotoItem isSupportedImagePath:full]) continue;
+            NSString *h = LCComputeFileSHA256(full);
+            if ([h length] && ![importedByHash objectForKey:h]) {
+                [importedByHash setObject:full forKey:h];
+            }
+        }
+    }
+}
+
+- (void)annotateItemsWithImportStatus:(NSArray *)items {
+    for (LCPhotoItem *it in items) {
+        NSString *h = [it sha256];
+        NSString *existing = [h length] ? [importedByHash objectForKey:h] : nil;
+        if (existing && [[NSFileManager defaultManager] fileExistsAtPath:existing]) {
+            [it setImported:YES];
+            [it setImportedPath:existing];
+        } else {
+            [it setImported:NO];
+            [it setImportedPath:nil];
+        }
+    }
+}
+
+- (NSString *)uniqueDestinationPathInDir:(NSString *)dir filename:(NSString *)filename {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *candidate = [dir stringByAppendingPathComponent:filename];
+    if (![fm fileExistsAtPath:candidate]) return candidate;
+
+    NSString *stem = [filename stringByDeletingPathExtension];
+    NSString *ext = [filename pathExtension];
+    for (int n = 2; n < 10000; n++) {
+        NSString *altName = [ext length]
+            ? [NSString stringWithFormat:@"%@_%d.%@", stem, n, ext]
+            : [NSString stringWithFormat:@"%@_%d", stem, n];
+        candidate = [dir stringByAppendingPathComponent:altName];
+        if (![fm fileExistsAtPath:candidate]) return candidate;
+    }
+    return candidate;
+}
+
+- (BOOL)atomicCopyFromPath:(NSString *)srcPath toPath:(NSString *)destPath expectedHash:(NSString *)expectedHash {
+    int inFd = open([srcPath fileSystemRepresentation], O_RDONLY);
+    if (inFd < 0) return NO;
+
+    NSString *tmpPath = [NSString stringWithFormat:@"%@.lumen-tmp-%d", destPath, (int)getpid()];
+    int outFd = open([tmpPath fileSystemRepresentation], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (outFd < 0) {
+        close(inFd);
+        return NO;
+    }
+
+    uint8_t buf[32768];
+    ssize_t n;
+    BOOL writeOk = YES;
+    while ((n = read(inFd, buf, sizeof(buf))) > 0) {
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(outFd, buf + off, (size_t)(n - off));
+            if (w <= 0) { writeOk = NO; break; }
+            off += w;
+        }
+        if (!writeOk) break;
+    }
+    if (n < 0) writeOk = NO;
+    if (writeOk && fsync(outFd) != 0) writeOk = NO;
+    close(inFd);
+    close(outFd);
+
+    if (!writeOk) {
+        unlink([tmpPath fileSystemRepresentation]);
+        return NO;
+    }
+
+    // Cryptographic verification before atomic rename
+    if ([expectedHash length]) {
+        NSString *copiedHash = LCComputeFileSHA256(tmpPath);
+        if (![copiedHash isEqualToString:expectedHash]) {
+            unlink([tmpPath fileSystemRepresentation]);
+            return NO;
+        }
+    }
+
+    if (rename([tmpPath fileSystemRepresentation], [destPath fileSystemRepresentation]) != 0) {
+        unlink([tmpPath fileSystemRepresentation]);
+        return NO;
+    }
+    return YES;
+}
+
+- (LCImportResult *)importItems:(NSArray *)items {
+    LCImportResult *res = [[[LCImportResult alloc] init] autorelease];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:destinationDirectory
+        withIntermediateDirectories:YES
+                         attributes:nil
+                              error:NULL];
+
+    for (LCPhotoItem *it in items) {
+        if ([it sourceKind] == LCSourceKindImported) continue;
+
+        NSString *daySub = (organizeByDate && [[it captureDateDay] length] == 10)
+            ? [it captureDateDay]
+            : nil;
+        NSString *targetDir = daySub
+            ? [destinationDirectory stringByAppendingPathComponent:daySub]
+            : destinationDirectory;
+        [fm createDirectoryAtPath:targetDir
+            withIntermediateDirectories:YES
+                             attributes:nil
+                                  error:NULL];
+
+        if ([it sourceKind] == LCSourceKindGPhoto && [it gphotoCamera] && [it gphotoFile]) {
+            // Download safely into a temp file first, then hash/dedup/rename atomically
+            NSString *tmpPath = [targetDir stringByAppendingPathComponent:
+                [NSString stringWithFormat:@".gp-tmp-%d-%@", (int)getpid(), [it filename]]];
+            NSString *err = nil;
+            if (![[it gphotoCamera] downloadFile:[it gphotoFile] toPath:tmpPath error:&err]) {
+                unlink([tmpPath fileSystemRepresentation]);
+                res->failedCount++;
+                continue;
+            }
+            NSString *hash = LCComputeFileSHA256(tmpPath);
+            if (skipDuplicates && [hash length] && [importedByHash objectForKey:hash]) {
+                unlink([tmpPath fileSystemRepresentation]);
+                [it setImported:YES];
+                [it setImportedPath:[importedByHash objectForKey:hash]];
+                res->skippedDuplicates++;
+                continue;
+            }
+            NSString *destPath = [self uniqueDestinationPathInDir:targetDir filename:[it filename]];
+            if (rename([tmpPath fileSystemRepresentation], [destPath fileSystemRepresentation]) == 0) {
+                if ([hash length]) [importedByHash setObject:destPath forKey:hash];
+                [it setImported:YES];
+                [it setImportedPath:destPath];
+                [res->importedPaths addObject:destPath];
+                res->importedCount++;
+            } else {
+                unlink([tmpPath fileSystemRepresentation]);
+                res->failedCount++;
+            }
+            continue;
+        }
+
+        // Local / Removable / DCIM file: strictly non-destructive atomic copy
+        NSString *srcPath = [it sourcePath];
+        NSString *hash = [it sha256] ?: LCComputeFileSHA256(srcPath);
+        if (skipDuplicates && [hash length]) {
+            NSString *existing = [importedByHash objectForKey:hash];
+            if (existing && [fm fileExistsAtPath:existing]) {
+                [it setImported:YES];
+                [it setImportedPath:existing];
+                res->skippedDuplicates++;
+                continue;
+            }
+        }
+
+        NSString *destPath = [self uniqueDestinationPathInDir:targetDir filename:[it filename]];
+        if ([self atomicCopyFromPath:srcPath toPath:destPath expectedHash:hash]) {
+            if ([hash length]) [importedByHash setObject:destPath forKey:hash];
+            [it setImported:YES];
+            [it setImportedPath:destPath];
+            [res->importedPaths addObject:destPath];
+            res->importedCount++;
+        } else {
+            res->failedCount++;
+        }
+    }
+
+    [self saveManifest];
+
+    if (res->importedCount > 0 && res->skippedDuplicates > 0) {
+        res->summaryMessage = [[NSString stringWithFormat:
+            @"Copied %lu photo(s); skipped %lu duplicate(s) — originals untouched",
+            (unsigned long)res->importedCount, (unsigned long)res->skippedDuplicates] copy];
+    } else if (res->importedCount > 0) {
+        res->summaryMessage = [[NSString stringWithFormat:
+            @"Safely copied %lu photo(s) — originals untouched",
+            (unsigned long)res->importedCount] copy];
+    } else if (res->skippedDuplicates > 0) {
+        res->summaryMessage = [[NSString stringWithFormat:
+            @"All %lu selected photo(s) already imported (duplicates skipped)",
+            (unsigned long)res->skippedDuplicates] copy];
+    } else if (res->failedCount > 0) {
+        res->summaryMessage = [[NSString stringWithFormat:
+            @"Import finished with %lu error(s)", (unsigned long)res->failedCount] copy];
+    } else {
+        res->summaryMessage = [@"No photos selected for import" copy];
+    }
+    return res;
+}
+
+@end

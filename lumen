@@ -9,11 +9,32 @@ opts=(--rm --network=none -v "$PWD:/work" -e HOME=/tmp)
 image=localhost/lumen-dev
 mode=${1:-run}
 case $mode in
+  terminal-test) exec bash desktop/run native-terminal-test ;;
+  gorm-test) exec bash desktop/run native-gorm-test ;;
+  gorm) export LUMEN_OPEN=Gorm; exec bash desktop/run native ;;
+  projectcenter) export LUMEN_OPEN=ProjectCenter; exec bash desktop/run native ;;
+  preview|reader|music|camera|fonts|activity|calculator|dictionary|chess|terminal)
+    export LUMEN_OPEN="${mode^}"
+    if [[ $mode == activity ]]; then LUMEN_OPEN="Activity Monitor"; fi
+    exec bash desktop/run native ;;
   store) shift; exec bash store/run live "$@" ;;
   store-sandbox) shift; exec bash store/run sandbox "$@" ;;
   store-test) exec bash store/run test ;;
+  apps-test) exec bash desktop/run native-apps-test ;;
   drag-test) exec bash desktop/run native-drag-test ;;
-  desktop|desktop-test|desktop-native|desktop-native-test) exec bash desktop/run "${mode#desktop-}" ;;
+  personal) exec bash desktop/run native-personal ;;
+  desktop|desktop-native) exec bash desktop/run native ;;
+  desktop-test|desktop-native-test) exec bash desktop/run native-test ;;
+  desktop-mixed|desktop-mixed-test) exec bash desktop/run "${mode#desktop-}" ;;
+  packages|session-package|session-test)
+    export LUMEN_SUITE=${2:-trixie}
+    case "$LUMEN_SUITE" in
+      trixie|sid|both) ;;
+      *) echo "Choose trixie, sid or both" >&2; exit 2 ;;
+    esac
+    if [[ $mode = packages ]]; then mode=session-package; fi
+    exec bash desktop/run "$mode" ;;
+  video) exec bash docs/video/run ;;
   screenshots) exec bash docs/screenshots.sh ;;
   wayland-test) ./lumen build; exec bash wayland/run ;;
   contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test)
@@ -137,6 +158,6 @@ case $mode in
     fi ;;
   test|build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|desktop|desktop-test|desktop-native|desktop-native-test|drag-test|store|store-sandbox|store-test]"; exit 1 ;;
+  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|session-package|session-test|drag-test|apps-test|gorm-test|gorm|projectcenter|preview|reader|music|camera|fonts|activity|calculator|dictionary|chess|terminal|terminal-test|store|store-sandbox|store-test]"; exit 1 ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"

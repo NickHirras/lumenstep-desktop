@@ -1,0 +1,12 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+if [[ ${1:-} != --encode-only ]]; then
+    bash desktop/run native-video-test
+fi
+test -s build/video/passed
+podman run --rm --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD/build/video:/out" -v "$PWD/docs/video:/video:ro" \
+    localhost/lumen-video bash /video/encode
+cp build/video/{lumenstep.mp4,poster.webp} docs/video/

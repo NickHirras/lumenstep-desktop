@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Lumen Chess — Interactive AppKit chessboard view with drag/drop, highlights, hints, and promotion picker.
+#pragma once
+#import <AppKit/AppKit.h>
+#import "LCChessEngine.h"
+
+typedef enum {
+    LCBoardThemeSlate  = 0,
+    LCBoardThemeWalnut = 1,
+    LCBoardThemeSage   = 2
+} LCBoardTheme;
+
+@class LCBoardView;
+
+@protocol LCBoardViewDelegate <NSObject>
+- (BOOL)boardView:(LCBoardView *)view canSelectSquare:(int)sq;
+- (NSArray *)boardView:(LCBoardView *)view legalTargetsFromSquare:(int)sq;
+- (BOOL)boardView:(LCBoardView *)view isPromotionFrom:(int)fromSq to:(int)toSq;
+- (void)boardView:(LCBoardView *)view didCommitMoveFrom:(int)fromSq to:(int)toSq promotion:(LCPieceType)promo;
+@end
+
+@interface LCBoardView : NSView {
+    id<LCBoardViewDelegate> delegate;
+    LCPosition displayedPosition;
+    BOOL flipped;
+    BOOL showCoordinates;
+    BOOL showLegalMoves;
+    BOOL interactionEnabled;
+    LCBoardTheme boardTheme;
+
+    int selectedSquare;
+    NSMutableArray *legalTargets;
+    int lastMoveFrom;
+    int lastMoveTo;
+    int checkSquare;
+    int hintFrom;
+    int hintTo;
+
+    BOOL dragging;
+    BOOL dragMoved;
+    int dragFromSquare;
+    int8_t dragPiece;
+    NSPoint dragStartPoint;
+    NSPoint dragCurrentPoint;
+    int hoverSquare;
+
+    BOOL promotionPending;
+    int promoFromSq;
+    int promoToSq;
+    LCColor promoColor;
+    int promoHoverIdx;
+}
+
+- (id)initWithFrame:(NSRect)frame delegate:(id<LCBoardViewDelegate>)aDelegate;
+
+- (void)setPosition:(LCPosition)pos
+       lastMoveFrom:(int)lmFrom
+         lastMoveTo:(int)lmTo
+        checkSquare:(int)chkSq;
+
+- (void)clearSelection;
+- (void)clearHint;
+- (void)setHintFrom:(int)fromSq to:(int)toSq;
+- (void)cancelPromotion;
+- (BOOL)isPromotionPending;
+
+- (BOOL)isFlippedBoard;
+- (void)setFlippedBoard:(BOOL)f;
+
+- (BOOL)showCoordinates;
+- (void)setShowCoordinates:(BOOL)show;
+
+- (BOOL)showLegalMoves;
+- (void)setShowLegalMoves:(BOOL)show;
+
+- (BOOL)interactionEnabled;
+- (void)setInteractionEnabled:(BOOL)enabled;
+
+- (LCBoardTheme)boardTheme;
+- (void)setBoardTheme:(LCBoardTheme)theme;
+
++ (NSString *)displayNameForTheme:(LCBoardTheme)theme;
+
+// Geometry helpers (also useful for testing / hit precision)
+- (NSRect)boardRect;
+- (NSRect)rectForSquare:(int)sq;
+- (int)squareAtPoint:(NSPoint)pt;
+
+@end

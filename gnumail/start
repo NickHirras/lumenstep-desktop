@@ -1,13 +1,26 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
-if [[ ! -d /tmp/Mailboxes ]]; then cp -r "${LUMEN_MAIL_SEED:-/seed}" /tmp/Mailboxes; fi
+mail=/tmp/Mailboxes
+account=Studio
+identity='NAME="Alex Morgan";EMAILADDR="alex@example.invalid";'
+if [[ -n ${LUMEN_PERSONAL:-} ]]; then
+    mail=$HOME/Mailboxes
+    account=Local
+    identity='NAME="Local";EMAILADDR="local@example.invalid";'
+    mkdir -p "$mail"
+    for box in Inbox Drafts Sent Trash Archive Projects Receipts; do
+        if [[ ! -e $mail/$box ]]; then touch "$mail/$box"; fi
+    done
+elif [[ ! -d $mail ]]; then
+    cp -r "${LUMEN_MAIL_SEED:-/seed}" "$mail"
+fi
 backend=()
 if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
 exec GNUMail "${backend[@]}" -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
-  -NSInterfaceStyleDefault NSWindows95InterfaceStyle -LOCALMAILDIR /tmp/Mailboxes \
-  -ACCOUNTS '{Studio={ENABLED=YES;SEND={TRANSPORT_METHOD=1;MAILER_PATH="/bin/false";};PERSONAL={NAME="Alex Morgan";EMAILADDR="alex@example.invalid";};MAILBOXES={INBOXFOLDERNAME="local:///tmp/Mailboxes/Inbox";SENTFOLDERNAME="local:///tmp/Mailboxes/Sent";DRAFTSFOLDERNAME="local:///tmp/Mailboxes/Drafts";TRASHFOLDERNAME="local:///tmp/Mailboxes/Trash";};};}' \
-  -FOLDERS_TO_OPEN '("local:///tmp/Mailboxes/Inbox")' -SHOWNHEADERS '(From,To,Date,Subject)' \
+  -NSInterfaceStyleDefault NSWindows95InterfaceStyle -LOCALMAILDIR "$mail" \
+  -ACCOUNTS "{${account}={ENABLED=YES;SEND={TRANSPORT_METHOD=1;MAILER_PATH=\"/bin/false\";};PERSONAL={$identity};MAILBOXES={INBOXFOLDERNAME=\"local://$mail/Inbox\";SENTFOLDERNAME=\"local://$mail/Sent\";DRAFTSFOLDERNAME=\"local://$mail/Drafts\";TRASHFOLDERNAME=\"local://$mail/Trash\";};};}" \
+  -FOLDERS_TO_OPEN "(\"local://$mail/Inbox\")" -SHOWNHEADERS '(From,To,Date,Subject)' \
   -GSAppKitUserBundles '("/opt/MailDemo.bundle")' -SORTINGORDER Date -SORTINGSTATE 1 \
   -SHOWNTABLECOLUMNS '(Subject)' -MailWindowColumnWidth '{From=215; Subject=475; Date=170; Size=70;}' \
   -PreferredViewStyle 0 -DrawerPosition 0 -OPEN_MAILBOXMANAGER_ON_STARTUP NO \

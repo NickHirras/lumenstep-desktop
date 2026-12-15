@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Panel, wallpaper and dock for a nested labwc session."""
 from datetime import datetime
+from pathlib import Path
 import os
+import shutil
 import subprocess
 import gi
 gi.require_version('Gtk', '3.0')
@@ -9,7 +11,13 @@ gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, GLib
 from art import icon, wallpaper
 from menus import GlobalMenu
+from settings import Settings, NM, SEAT, row, label
+from preferences import Preferences
+from tray import Tray
 
+PERSONAL = 'LUMEN_PERSONAL' in os.environ
+DOCUMENTS = Path.home() / 'Documents'
+DAWN = Path.home() / '.config/lumenstep-dawn'
 THEME = '/work/build/Lumen.theme'
 APPS = {
     'Files': ('GWorkspace', ['bash', 'files/start']),
@@ -21,6 +29,8 @@ APPS = {
         '-GSFilePath','/tmp/FieldNotes.rtf']),
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
 }
+if PERSONAL:
+    del APPS['TextEdit'][1][-2:]
 EXTRAS = {
     'FeatherPad': ('featherpad', ['env','-u','DISPLAY','QT_QPA_PLATFORM=wayland','QT_QPA_PLATFORMTHEME=kde','featherpad']),
     'Mousepad': ('mousepad', ['env','-u','DISPLAY','GDK_BACKEND=wayland','mousepad']),
@@ -32,11 +42,33 @@ NATIVE_APPS = {
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-GSBackend', 'libgnustep-wayland',
         '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
     **EXTRAS,
-    "Store": ("LumenStore", ["env", "LUMEN_STORE_OFFLINE=1", "LUMEN_STORE_PREVIEW=1",
+    "Store": ("LumenStore", ["env", "LUMEN_STORE_OFFLINE=0" if PERSONAL else "LUMEN_STORE_OFFLINE=1", "LUMEN_STORE_PREVIEW=1",
         "bash", "store/start", "-GSBackend", "libgnustep-wayland"]),
 }
+# Additional applications live in the menu without widening the default dock.
+MENU_APPS = Path('/desktop/applications').read_text().splitlines()
+for title in MENU_APPS:
+    base = title.split()[0]
+    command = ['bash', base.lower() + '/start']
+    if base in ('Preview', 'Fonts', 'Activity', 'Terminal'):
+        command.extend(['-GSBackend', 'libgnustep-wayland'])
+    if base == 'Preview' and not PERSONAL:
+        command.append('/seed/Afterglow.png')
+    NATIVE_APPS[title] = ('Lumen' + base, command)
+NATIVE_APPS["ProjectCenter"] = ("ProjectCenter", ["bash", "projectcenter/start"])
+MENU_APPS.append("ProjectCenter")
+NATIVE_APPS["Gorm"] = ("Gorm", ["bash", "gorm/start"])
+MENU_APPS.append("Gorm")
+if 'LUMEN_LOGIN' in os.environ:
+    def installed(name, command):
+        if name in EXTRAS:
+            return shutil.which(command[-1]) is not None
+        if 'bash' in command:
+            return os.path.isfile(command[command.index('bash') + 1])
+        return os.access(command[0], os.X_OK)
+    NATIVE_APPS = {name: app for name, app in NATIVE_APPS.items() if installed(name, app[1])}
 PROGRAMS = NATIVE_APPS if NATIVE else {**APPS, **EXTRAS}
-DOCK = NATIVE_APPS if NATIVE else APPS
+DOCK = [name for name in NATIVE_APPS if name not in MENU_APPS] if NATIVE else APPS
 TEST = 'LUMEN_SESSION_TEST' in os.environ
 
 css = Gtk.CssProvider()
@@ -90,7 +122,7 @@ class Desktop:
     def __init__(self):
         self.apps = {}
         self.buttons = {}
-        self.dawn = False
+        self.dawn = PERSONAL and DAWN.exists()
         self.bg = None
         self.menu = None
         edge = Layer.Edge
@@ -105,8 +137,13 @@ class Desktop:
         bar.set_name('bar')
         bar.set_size_request(-1, 36)
         self.panel.add(bar)
+        system = [('Change wallpaper', self.switch),
+                  ('Log out' if SEAT else 'End nested session', self.logout),
+                  ('System Settings…', lambda: self.settings.show())]
+        if SEAT:
+            system.append(('Lock Screen     Super+L', lambda: self.settings.lock()))
         for title, actions in [
-            ('✦  LumenStep', [('Change wallpaper',self.switch),('End nested session',Gtk.main_quit)]),
+            ('✦  LumenStep', system),
             ('Applications', [(name,lambda n=name: self.open(n)) for name in PROGRAMS]),
             ('Window', [('Minimize active window',lambda: control('minimize','state:active')),
                         ('Maximize active window',lambda: control('maximize','state:active')),
@@ -119,10 +156,15 @@ class Desktop:
         self.commands = Gtk.Box()
         bar.pack_start(self.commands,True,True,3)
         bar.reorder_child(self.commands,1)
-        self.global_menu = GlobalMenu(self.commands, {v[0]:k for k,v in PROGRAMS.items()})
+        self.global_menu = GlobalMenu(self.commands, {**{v[0]:k for k,v in PROGRAMS.items()}, 'shell.py':'System Settings'})
         self.clock = Gtk.Label()
         bar.pack_end(self.clock,False,False,7)
+        self.settings = Settings(bar)
+        self.preferences = Preferences(self.settings, self, PERSONAL, PROGRAMS, row, label)
+        self.tray = Tray(bar)
         self.panel.show_all()
+        if NM and shutil.which('nm-applet'):
+            GLib.timeout_add(800, self.start_applet)
         self.dock = surface('dock',Layer.Layer.TOP,[edge.BOTTOM])
         Layer.set_margin(self.dock,edge.BOTTOM,13)
         Layer.auto_exclusive_zone_enable(self.dock)
@@ -134,20 +176,34 @@ class Desktop:
             button.set_tooltip_text(name)
             button.get_accessible().set_name(name)
             area = Gtk.DrawingArea()
-            area.set_size_request(52,62)
+            area.set_size_request(self.preferences.size, self.preferences.size + 10)
             area.connect('draw',self.draw_icon,name)
             button.add(area)
             button.connect('clicked',lambda _,n=name: self.open(n))
             self.buttons[name] = area
             dock.pack_start(button,False,False,0)
-        self.dock.show_all()
+        if DOCK:
+            self.dock.show_all()
         self.tick()
         open("/out/ready","w").close()
         GLib.timeout_add_seconds(1,self.tick)
         if TEST:
             GLib.timeout_add(600,self.exercise)
-        else:
+        elif os.getenv('LUMEN_OPEN') in PROGRAMS:
+            GLib.timeout_add(500, self.open, os.environ['LUMEN_OPEN'])
+        elif PERSONAL and self.preferences.startup != 'Automatic':
+            if self.preferences.startup in PROGRAMS:
+                GLib.timeout_add(500,self.open,self.preferences.startup)
+        elif PERSONAL and 'Files' in PROGRAMS and not (DOCUMENTS / 'Welcome.rtf').is_file():
+            GLib.timeout_add(500,self.open,'Files')
+        elif 'TextEdit' in PROGRAMS:
             GLib.timeout_add(500,self.open,'TextEdit' if NATIVE else 'Files')
+        elif 'Files' in PROGRAMS:
+            GLib.timeout_add(500,self.open,'Files')
+
+    def start_applet(self):
+        subprocess.Popen(['nm-applet', '--indicator'])
+        return False
 
     def paint(self, win, ctx):
         w,h=win.get_allocated_width(),win.get_allocated_height()
@@ -158,9 +214,30 @@ class Desktop:
         return True
 
     def switch(self):
+        if PERSONAL:
+            if self.dawn:
+                DAWN.unlink(missing_ok=True)
+            else:
+                DAWN.touch()
         self.dawn = not self.dawn
+        self.preferences.sync_wallpaper()
         self.bg = None
         self.wall.queue_draw()
+
+    def logout(self):
+        if PERSONAL and subprocess.check_output(['wlrctl', 'toplevel', 'list']).strip():
+            dialog = Gtk.MessageDialog(modal=True, message_type=Gtk.MessageType.WARNING,
+                                       text='End this session?')
+            dialog.format_secondary_text('Open apps will close. Save your changes before logging out.')
+            dialog.add_button('_Cancel', Gtk.ResponseType.CANCEL)
+            dialog.set_title('Log out of LumenStep')
+            dialog.add_button('Log _out', Gtk.ResponseType.ACCEPT).set_use_underline(True)
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            answer = dialog.run()
+            dialog.destroy()
+            if answer != Gtk.ResponseType.ACCEPT:
+                return
+        Gtk.main_quit()
 
     def show_menu(self, button, choices):
         self.menu=Gtk.Menu()
@@ -174,7 +251,15 @@ class Desktop:
         self.menu.show_all()
         self.menu.popup_at_widget(button,Gdk.Gravity.SOUTH_WEST,Gdk.Gravity.NORTH_WEST,None)
 
+    def resize_dock(self, size):
+        for area in self.buttons.values():
+            area.set_size_request(size, size + 10)
+            area.queue_draw()
+        self.dock.resize(1, 1)
+
     def draw_icon(self, area, ctx, name):
+        scale = self.preferences.size / 52
+        ctx.scale(scale, scale)
         if name in EXTRAS:
             key = 'org.xfce.mousepad' if name == 'Mousepad' else 'featherpad'
             pixbuf = Gtk.IconTheme.get_default().load_icon(key, 48, Gtk.IconLookupFlags.FORCE_SIZE)
@@ -205,22 +290,40 @@ class Desktop:
             argv = ["env", "LUMEN_FILES_TEST=1", *argv]
         if NATIVE and TEST and name == 'Controls':
             argv = ['env', 'LUMEN_TEST=1', *argv]
-        if NATIVE and name in EXTRAS:
+        if NATIVE and name in EXTRAS and not PERSONAL:
             argv = [*argv, '/tmp/Fieldwork.txt']
         if name in self.apps and self.apps[name].poll() is None:
             control('focus','app_id:'+ident)
         else:
             with open('/out/'+name+'.log','w') as log:
-                self.apps[name]=subprocess.Popen(argv,stdout=log,stderr=subprocess.STDOUT)
+                cwd = None
+                if PERSONAL and name in ('TextEdit', 'FeatherPad', 'Mousepad'):
+                    cwd = DOCUMENTS
+                    if name == 'TextEdit':
+                        argv = [os.path.abspath(argv[0]), *argv[1:]]
+                        if (DOCUMENTS / 'Welcome.rtf').is_file():
+                            argv.extend(['-GSFilePath', str(DOCUMENTS / 'Welcome.rtf')])
+                self.apps[name] = subprocess.Popen(argv, cwd=cwd, stdout=log, stderr=subprocess.STDOUT)
             if name in self.buttons: self.buttons[name].queue_draw()
         return False
 
     def exercise(self):
+        if 'LUMEN_VIDEO' in os.environ:
+            import json
+            catalog = {name: PROGRAMS[name][0] for name in MENU_APPS if name in PROGRAMS}
+            Path('/out/video-apps.json').write_text(json.dumps(catalog))
         self.runner = subprocess.Popen(['bash','/desktop/test'])
         GLib.timeout_add(150,self.check_test)
         return False
 
     def check_test(self):
+        if "LUMEN_FAMILY_TEST" in os.environ:
+            request = Path("/out/launch")
+            if request.exists():
+                name = request.read_text().strip()
+                request.unlink()
+                if name in MENU_APPS:
+                    self.open(name)
         if self.runner.poll() is None:
             return True
         Gtk.main_quit()

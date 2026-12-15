@@ -1,0 +1,44 @@
+Upstream Provenance and Copyright Notice — Lumen Dictionary
+===========================================================
+
+1. Étoilé DictionaryReader (adapted source files)
+-------------------------------------------------
+Lumen Dictionary adapts the DICT Base64 index scanner
+(`NSScanner+Base64Encoding.h`, `NSScanner+Base64Encoding.m`) and the
+`DefinitionWriter.h` protocol from GNUstep Étoilé DictionaryReader, packaged
+in Debian Trixie as:
+
+  Source package : etoile
+  Binary package : dictionaryreader.app
+  Version        : 0+20080616+dfsg-3+b2
+  Upstream URL   : http://etoileos.com
+  License        : GPL-2.0-only (per upstream COPYING and debian/copyright)
+
+Original Debian copyright record for DictionaryReader:
+
+  Files: Etoile/Services/User/DictionaryReader/*
+  Copyright: 2005 Yen-Ju Chen <yjchenx@gmail.com>
+             2006 Chris B. Vetter
+             2006 Guenther Noack <g_noack@informatik.uni-kl.de>
+  License: GPL-2
+
+Note on combined work licensing:
+Original LumenStep files in `dictionary/` are licensed under GPL-2.0-or-later
+and use `kit/LumenKit.h` (LGPL-2.1-or-later). Because the adapted
+DictionaryReader files are GPL-2.0-only, the combined `LumenDictionary`
+executable is distributed under GPL-2.0-only terms.
+
+2. Offline Dictionary Databases (runtime Debian packages, not bundled)
+----------------------------------------------------------------------
+Lumen Dictionary reads local RFC 2229 DICT databases directly from
+`/usr/share/dictd/*.index` and `*.dict.dz` / `*.dict` offline (no network or
+running dictd daemon required):
+
+  * dict-wn (Debian Trixie: 1:3.0-39)
+    WordNet 3.0 lexical database — Princeton University WordNet License
+    (permissive redistribution license in /usr/share/doc/dict-wn/copyright).
+
+  * dict-gcide (Debian Trixie: 0.48.5+nmu4)
+    The Collaborative International Dictionary of English — GPL-3.0-or-later
+    (derived from 1913 Webster's Revised Unabridged Dictionary + GNU updates;
+    read as external runtime data files, not linked into LumenDictionary).

@@ -1,0 +1,86 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# This runs only on the disposable guest snapshot.
+set -euo pipefail
+test "$(cat /etc/hostname)" = lumen-vm
+if [[ -e /run/lumen-relogin ]]; then
+    sed -i 's|/run/lumen-first|/run/lumen-second|' /etc/greetd/config.toml
+    exit 0
+fi
+export DEBIAN_FRONTEND=noninteractive
+profile=$(sed -n 's/.*lumen.profile=\([a-z]*\).*/\1/p' /proc/cmdline)
+[[ $profile = session || $profile = desktop ]]
+dpkg -i /mnt/lumenstep-archive_*.deb
+refresh() {
+    apt-get -o Dir::Etc::sourcelist="$1" -o Dir::Etc::sourceparts=- \
+        -o APT::Get::List-Cleanup=false -o APT::Update::Error-Mode=any update
+}
+sourcefile=/etc/apt/sources.list.d/lumenstep.sources
+mkdir /tmp/altered
+sed 's/^Origin: LumenStep/Origin: Altered/' /mnt/InRelease >/tmp/altered/InRelease
+sed 's|file:/mnt|file:/tmp/altered|' "$sourcefile" >/tmp/altered.sources
+if refresh /tmp/altered.sources >/tmp/rejected 2>&1; then exit 1; fi
+grep -Ei 'signature|BADSIG|not signed' /tmp/rejected >/dev/ttyS0
+refresh "$sourcefile"
+if [[ $profile = desktop ]]; then
+    # Check the normal APT plan. The offline guest only caches required archives.
+    apt-get -s --no-remove --install-recommends install lumenstep-desktop >/tmp/plan
+    { dpkg-query -W -f='${Package}\n'; awk '/^Inst / {print $2}' /tmp/plan; } >/tmp/planned
+    for pkg in cups rtkit avahi-daemon libnss-mdns udiskie udisks2 gvfs-backends \
+            pipewire-audio upower desktop-base fonts-noto-color-emoji gstreamer1.0-libav; do
+        grep -qx "$pkg" /tmp/planned || { echo "Missing recommendation: $pkg" >/dev/ttyS0; exit 1; }
+    done
+    echo LUMEN_RECOMMENDS_PASS >/dev/ttyS0
+fi
+apt-get -y --no-install-recommends install "lumenstep-$profile"
+if [[ $profile = desktop ]]; then
+    apt-get -y --no-install-recommends install lumenstep-developer
+    test -r /usr/include/LumenStep/LumenKit.h
+    local_lib=/usr/lib/lumenstep/local/lib
+    LD_LIBRARY_PATH="$local_lib" ldd "$local_lib/GNUstep/Applications/Gorm.app/Gorm" >/tmp/gorm-linked
+    if grep "not found" /tmp/gorm-linked; then exit 1; fi
+    command -v ProjectCenter
+    command -v xdg-user-dirs-update xdg-open
+    lib=/usr/lib/lumenstep/opt/lumen
+    LD_LIBRARY_PATH="$lib" ldd "$lib/labwc-native" >/tmp/compositor-linked
+    if grep 'not found' /tmp/compositor-linked; then exit 1; fi
+    grep -Fq "=> $lib/libwlroots-0.18.so" /tmp/compositor-linked
+    cp -r /usr/lib/lumenstep/opt/ProjectCenterLumen.bundle/Resources/Samples/Tidewatch /tmp/Tidewatch
+    make -C /tmp/Tidewatch >/tmp/sample-build.log
+    test -x /tmp/Tidewatch/Tidewatch.app/Tidewatch
+    echo LUMEN_DEVELOPER_PASS >/dev/ttyS0
+fi
+dpkg-query -W -f='${Package}\n' 'lumenstep-*' >/tmp/installed
+if [[ $profile = desktop ]]; then
+    for app in calendar contacts files mail store controls textedit preview reader music camera fonts activity calculator dictionary chess developer projectcenter gorm kit-dev; do
+        grep -qx "lumenstep-$app" /tmp/installed
+    done
+    for binary in /usr/lib/lumenstep/opt/Lumen*.app/Lumen*; do
+        [[ -f "$binary" && -x "$binary" ]] || continue
+        ldd "$binary" > /tmp/linked
+        if grep "not found" /tmp/linked; then echo "$binary has missing libraries"; exit 1; fi
+    done
+    command -v mousepad featherpad
+else
+    test "$(wc -l </tmp/installed)" = 6
+fi
+cat /tmp/installed >/dev/ttyS0
+useradd -m -u 1000 -s /bin/bash tester
+runuser -u tester -- mkdir -p /home/tester/.config/gtk-3.0
+echo untouched >/home/tester/.config/gtk-3.0/settings.ini
+entry=/usr/share/wayland-sessions/lumenstep.desktop
+cmd=$(sed -n 's/^Exec=//p' "$entry")
+test "$cmd" = /usr/bin/lumenstep-session
+test -x "$cmd"
+cat >/etc/greetd/config.toml <<CFG
+[general]
+runfile = "/run/lumen-first"
+[terminal]
+vt = 7
+[default_session]
+command = "/usr/sbin/agreety --cmd /bin/bash"
+user = "_greetd"
+[initial_session]
+command = "$cmd > /home/tester/launch.log 2>&1"
+user = "tester"
+CFG

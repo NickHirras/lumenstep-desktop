@@ -2,21 +2,45 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 export LUMEN_DESKTOP=1 GDK_BACKEND=wayland LUMEN_MAIL_SEED=/mail-seed
+source /desktop/toolkit-env
+if [[ -n ${LUMEN_PERSONAL:-} ]]; then
+    umask 077
+    cd "$HOME"
+    mkdir -p Documents .config
+    if [[ ! -e .config/user-dirs.dirs ]] && command -v xdg-user-dirs-update >/dev/null; then
+        xdg-user-dirs-update || echo 'Could not initialize personal XDG directories' >&2
+    fi
+    if [[ ! -e .config/lumenstep-initialized ]]; then
+        mkdir -p Documents/{Archive,Assets,Notes,Projects}
+        cp -n /desktop/Welcome.rtf Documents/Welcome.rtf
+        touch .config/lumenstep-initialized
+    fi
+    cd /work
+fi
 mkdir -p "$HOME/.config/gtk-3.0"
-printf "[Settings]\ngtk-shell-shows-menubar=1\n" >"$HOME/.config/gtk-3.0/settings.ini"
+if [[ ! -e $HOME/.config/gtk-3.0/settings.ini ]]; then
+    printf "[Settings]\ngtk-shell-shows-menubar=1\n" >"$HOME/.config/gtk-3.0/settings.ini"
+fi
 if [[ -n ${LUMEN_NATIVE:-} ]]; then
     unset DISPLAY
     export PATH="/opt/lumen:$PATH"
     /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
-    cp /desktop/Fieldwork.txt /tmp/
-    bash /desktop/sample-package
+    if [[ -z ${LUMEN_PERSONAL:-} ]]; then
+        cp /desktop/Fieldwork.txt /tmp/
+        bash /desktop/sample-package
+    fi
 else
     defaults write NSGlobalDomain GSAppOwnsMiniwindow NO
 fi
-gsettings set org.xfce.mousepad.preferences.window menubar-visible false
-wlr-randr >/out/output.log
-output=$(awk 'NR==1 {print $1}' /out/output.log)
-wlr-randr --output "$output" --custom-mode 1600x1000 || true
+if gsettings list-schemas | grep -qx org.xfce.mousepad.preferences.window; then
+    gsettings set org.xfce.mousepad.preferences.window menubar-visible false
+fi
+# Only the nested demo and virtual tests use a fixed canvas.
+if [[ -z ${LUMEN_LOGIN:-} ]]; then
+    wlr-randr >/out/output.log
+    output=$(awk 'NR==1 {print $1}' /out/output.log)
+    wlr-randr --output "$output" --custom-mode 1600x1000 || true
+fi
 wlr-randr
 echo "X display ${DISPLAY:-disabled}, Wayland $WAYLAND_DISPLAY"
 exec python3 -u /desktop/shell.py

@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+echo ProjectCenter >/out/.launch
+mv /out/.launch /out/launch
+expect_active ProjectCenter
+sleep 1
+grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+grep -q ProjectCenterLumen.bundle /proc/"$(pgrep -x ProjectCenter)"/maps
+grim /out/pc-welcome.png
+click 580 638
+sleep 1
+grim /out/pc-editor.png
+test -f "$HOME/Documents/Projects/Tidewatch/ChartView.m"
+click 462 111
+for _ in {1..100}; do
+    if wlrctl toplevel list | grep -q '^Tidewatch:'; then break; fi
+    sleep .3
+done
+sleep 1
+grim /out/pc-running.png
+wlrctl toplevel list | grep '^Tidewatch:'
+grep -q libgnustep-wayland /proc/"$(pgrep -x Tidewatch)"/maps
+echo 'Verified ProjectCenter builds and runs Tidewatch on native Wayland'

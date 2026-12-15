@@ -1,0 +1,39 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Launch Lumen Preview (supports -GSBackend libgnustep-wayland and document paths).
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+
+if [[ -n "${LUMEN_PREVIEW_THEME:-}" ]]; then
+    theme="$LUMEN_PREVIEW_THEME"
+elif [[ -d /work/build/Lumen.theme ]]; then
+    theme="/work/build/Lumen.theme"
+elif [[ -d "$repo_root/build/Lumen.theme" ]]; then
+    theme="$repo_root/build/Lumen.theme"
+else
+    theme="/theme/Lumen.theme"
+fi
+
+if [[ -n "${LUMEN_PREVIEW_APP:-}" ]]; then
+    app="$LUMEN_PREVIEW_APP"
+elif [[ -x /opt/LumenPreview.app/LumenPreview ]]; then
+    app="/opt/LumenPreview.app/LumenPreview"
+elif [[ -x /work/build/preview/LumenPreview.app/LumenPreview ]]; then
+    app="/work/build/preview/LumenPreview.app/LumenPreview"
+else
+    app="$repo_root/build/preview/LumenPreview.app/LumenPreview"
+fi
+
+if [[ ! -x "$app" ]]; then
+    echo "LumenPreview binary not found at $app (run preview/build.sh first)" >&2
+    exit 1
+fi
+
+exec "$app" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

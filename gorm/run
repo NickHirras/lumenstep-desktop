@@ -1,0 +1,68 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Build, run and test Gorm in disposable containers. Nothing is installed on the host.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+usage() { echo "Usage: gorm/run build | test | screenshots | live [Interface.gorm]" >&2; exit 2; }
+mode=${1:-live}; shift || true
+out=$PWD/build/gorm
+tools=localhost/lumen-gorm-build
+image=localhost/lumen-gorm
+case $mode in build|test|screenshots|live) ;; *) usage ;; esac
+mkdir -p "$out"
+
+build() {
+    podman image exists localhost/lumen-dev || { echo "Build localhost/lumen-dev first with: ./lumen build" >&2; exit 1; }
+    podman image exists localhost/lumen-desktop || { echo "Build localhost/lumen-desktop first with: bash desktop/run native-test" >&2; exit 1; }
+    podman build -q -t "$tools" -f gorm/Containerfile gorm >/dev/null
+    podman run --rm -v "$out:/out" -v "$PWD/gorm:/gorm:ro" -v "$PWD/kit:/kit:ro" "$tools" bash -ec '
+        rm -rf /out/tree && cp -a /src /out/tree
+        cd /out/tree && patch -s -p1 </gorm/gorm.patch
+        bash /gorm/compile'
+    podman build -q -t "$image" -f gorm/Containerfile.run "$out" >/dev/null
+    echo "Built $image; the files to install are in build/gorm/root."
+}
+if [[ $mode == build ]] || ! podman image exists "$image"; then build; fi
+if [[ $mode == build ]]; then exit 0; fi
+[[ -x build/Lumen.theme/Lumen ]] || ./lumen build
+
+# Private copies, so edits elsewhere in the checkout cannot change a running session.
+stage=$(mktemp -d "$out/stage.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+cp -r desktop/config "$stage/config"
+cp desktop/decorations.py desktop/pointer.py "$stage/"
+cp -r build/Lumen.theme "$stage/Lumen.theme"
+cp -r gorm/start gorm/tests "$stage/"
+python3 gorm/window_rule.py "$stage/config/rc.xml"
+
+opts=(--rm --init --name "lumen-gorm-$mode-$$" --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 --network=none
+    -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_RENDERER=pixman -e LUMEN_NATIVE=1 -e LUMEN_DESKTOP=1
+    -e LD_LIBRARY_PATH=/opt/lumen -v "$stage:/stage:ro" -v "$stage/Lumen.theme:/work/build/Lumen.theme:ro")
+session='mkdir -m700 "$XDG_RUNTIME_DIR"; mkdir -p "$HOME/GNUstep/Library"
+    python3 /stage/decorations.py
+    exec dbus-run-session -- /opt/lumen/labwc-native -C /stage/config -S "bash $0"'
+
+if [[ $mode == live ]]; then
+    socket=${WAYLAND_DISPLAY:?Start from a Wayland session}
+    [[ $socket == /* ]] || socket="$XDG_RUNTIME_DIR/$socket"
+    file=$(realpath -- "${1:-gorm/sample/Fieldnotes/Resources/MainMenu.gorm}")
+    [[ -e $file ]] || { echo "No such interface: $file" >&2; exit 1; }
+    # The containing folder is writable: saving replaces the .gorm directory.
+    podman run "${opts[@]}" -v "$socket:/tmp/parent-wayland" -e WAYLAND_DISPLAY=/tmp/parent-wayland -e WLR_BACKENDS=wayland \
+        -v "$(dirname "$file"):/files" -e FILE="/files/$(basename "$file")" "$image" bash -c "$session" /stage/tests/live
+    exit
+fi
+
+# Tests edit a copy of the sample project, then build that project from the saved interface.
+work=$out/test
+rm -rf "$work"; mkdir -p "$work"
+cp -r gorm/sample/Fieldnotes "$work/"
+podman run --rm -v "$work:/out" -v "$PWD/gorm/tests:/tests:ro" "$tools" bash /tests/build-check
+timeout 240 podman run "${opts[@]}" -v "$work:/out" -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+    "$image" bash -c "$session" /stage/tests/edit 2>"$work/labwc.log" || true
+cat "$work/result" 2>/dev/null || true
+[[ -s $work/passed ]] || { echo "Gorm test failed; see build/gorm/test" >&2; exit 1; }
+if [[ $mode == screenshots ]]; then
+    mkdir -p gorm/screenshots
+    cp "$work"/shots/{design,connections,classes,test,new,dark}.png gorm/screenshots/
+fi

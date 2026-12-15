@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Lumen Music models, library store, TagLib metadata, and Cynthiune-adapted
+// M3U/PLS playlist archiver.
+#pragma once
+#import <Foundation/Foundation.h>
+
+@interface LMTrack : NSObject {
+    NSString *path;
+    NSString *title;
+    NSString *artist;
+    NSString *album;
+    NSString *genre;
+    NSInteger year;
+    NSInteger trackNumber;
+    NSString *format;
+    double duration;
+    NSInteger sampleRate;
+    NSInteger channels;
+    NSInteger bitrate;
+    unsigned long long fileSize;
+    BOOL favorite;
+}
+
++ (BOOL)isSupportedAudioPath:(NSString *)filePath;
++ (LMTrack *)trackFromFile:(NSString *)filePath;
+
+- (BOOL)reloadMetadata;
+- (BOOL)saveMetadataError:(NSString **)errorOut;
+- (NSString *)formattedDuration;
+- (NSString *)formattedFileSize;
+- (NSUInteger)artworkPaletteIndex;
+
+- (NSString *)path;
+- (NSString *)title;
+- (void)setTitle:(NSString *)value;
+- (NSString *)artist;
+- (void)setArtist:(NSString *)value;
+- (NSString *)album;
+- (void)setAlbum:(NSString *)value;
+- (NSString *)genre;
+- (void)setGenre:(NSString *)value;
+- (NSInteger)year;
+- (void)setYear:(NSInteger)value;
+- (NSInteger)trackNumber;
+- (void)setTrackNumber:(NSInteger)value;
+- (NSString *)format;
+- (double)duration;
+- (NSInteger)sampleRate;
+- (NSInteger)channels;
+- (NSInteger)bitrate;
+- (unsigned long long)fileSize;
+- (BOOL)isFavorite;
+- (void)setFavorite:(BOOL)value;
+@end
+
+@interface LMPlaylist : NSObject {
+    NSString *playlistId;
+    NSString *name;
+    NSString *filePath;
+    NSMutableArray *tracks;
+}
+
+- (id)initWithName:(NSString *)aName filePath:(NSString *)aPath;
+- (NSString *)playlistId;
+- (NSString *)name;
+- (void)setName:(NSString *)aName;
+- (NSString *)filePath;
+- (void)setFilePath:(NSString *)aPath;
+- (NSMutableArray *)tracks;
+- (void)addTrack:(LMTrack *)track;
+- (void)removeTrackAtIndex:(NSUInteger)index;
+- (double)totalDuration;
+@end
+
+// Adapted from GNUstep Cynthiune M3UArchiver & PLSArchiver (GPL-2.0-or-later)
+@interface LMPlaylistArchiver : NSObject
++ (NSArray *)loadTrackPathsFromPlaylistFile:(NSString *)path;
++ (BOOL)savePlaylist:(LMPlaylist *)playlist toM3UFile:(NSString *)path relativeToBase:(BOOL)relative;
++ (BOOL)savePlaylist:(LMPlaylist *)playlist toPLSFile:(NSString *)path relativeToBase:(BOOL)relative;
+@end
+
+@interface LMAlbumGroup : NSObject {
+    NSString *album;
+    NSString *artist;
+    NSInteger year;
+    NSMutableArray *tracks;
+}
+- (id)initWithAlbum:(NSString *)anAlbum artist:(NSString *)anArtist year:(NSInteger)aYear;
+- (NSString *)album;
+- (NSString *)artist;
+- (NSInteger)year;
+- (NSMutableArray *)tracks;
+- (double)totalDuration;
+@end
+
+@interface LMArtistGroup : NSObject {
+    NSString *artist;
+    NSMutableArray *tracks;
+    NSMutableSet *albumNames;
+}
+- (id)initWithArtist:(NSString *)anArtist;
+- (NSString *)artist;
+- (NSMutableArray *)tracks;
+- (NSUInteger)albumCount;
+- (void)addTrack:(LMTrack *)track;
+@end
+
+typedef enum {
+    LMSortByAlbumTrack = 0,
+    LMSortByTitle,
+    LMSortByArtist,
+    LMSortByDuration
+} LMSortMode;
+
+@interface LMLibraryStore : NSObject {
+    NSMutableArray *tracks;
+    NSMutableDictionary *tracksByPath;
+    NSMutableArray *playlists;
+    NSMutableArray *libraryRoots;
+    NSString *dataDir;
+}
+
+- (id)initWithDataDirectory:(NSString *)dir;
+- (NSString *)dataDirectory;
+- (NSArray *)libraryRoots;
+- (NSArray *)allTracks;
+- (NSArray *)playlists;
+- (LMTrack *)trackForPath:(NSString *)path;
+
+- (NSUInteger)scanDirectory:(NSString *)directory;
+- (LMTrack *)importSingleFile:(NSString *)path;
+- (LMPlaylist *)importPlaylistFile:(NSString *)path;
+- (LMPlaylist *)createPlaylistNamed:(NSString *)name;
+- (void)deletePlaylist:(LMPlaylist *)playlist;
+- (void)persistPlaylist:(LMPlaylist *)playlist;
+
+- (NSArray *)tracksMatchingQuery:(NSString *)query
+                          source:(NSArray *)sourceTracks
+                        sortMode:(LMSortMode)sortMode;
+- (NSArray *)albumGroupsFromTracks:(NSArray *)sourceTracks;
+- (NSArray *)artistGroupsFromTracks:(NSArray *)sourceTracks;
+@end
+
+NSString *LMFormatDuration(double seconds);

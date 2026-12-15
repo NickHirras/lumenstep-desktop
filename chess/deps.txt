@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Debian 13 (trixie) dependencies for Lumen Chess beyond localhost/lumen-desktop:latest
+
+# Recommended runtime chess engine (UCI subprocess; falls back to built-in alpha-beta AI if absent)
+stockfish

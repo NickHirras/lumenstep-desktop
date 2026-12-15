@@ -1,0 +1,12 @@
+# APT Recommends, one group per line. Alternatives allow existing providers.
+session=mako-notifier, network-manager, wpasupplicant, polkitd, network-manager-applet, nm-connection-editor
+session=pipewire-pulse | pulseaudio, wireplumber
+
+# Desktop services and common hardware support
+desktop=pipewire-audio | pulseaudio, rtkit, alsa-utils, pavucontrol
+desktop=upower, power-profiles-daemon | tlp | laptop-mode-tools
+desktop=bluez, iw
+desktop=cups, ipp-usb, system-config-printer, avahi-daemon, libnss-mdns
+desktop=udisks2, udiskie, gvfs, gvfs-backends, gvfs-fuse
+desktop=desktop-base, fonts-noto-core, fonts-noto-color-emoji
+desktop=gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, gstreamer1.0-pulseaudio

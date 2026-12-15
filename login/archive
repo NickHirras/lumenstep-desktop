@@ -1,0 +1,66 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run on the signing machine after ./lumen packages. No network or publication.
+set -euo pipefail
+source login/suite
+uri=https://lumenstep.org/apt/$suite/
+out=$PWD/build/archive$suffix
+if [[ ${1:-} = --test ]]; then
+    out=$vm/input
+    uri=file:/mnt
+    shift
+fi
+key=${1:?Supply the full signing key fingerprint}
+[[ $key =~ ^[A-F0-9]{40}$ ]] || exit 2
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+pkg=$work/installer
+mkdir -p "$pkg"/{DEBIAN,etc/apt/sources.list.d,usr/share/keyrings,usr/share/doc/lumenstep-archive} "$out"
+cp LICENSE "$pkg/usr/share/doc/lumenstep-archive/copyright"
+cp -r LICENSES "$pkg/usr/share/doc/lumenstep-archive/"
+gpg --batch --export-options export-minimal --export "$key" >"$pkg/usr/share/keyrings/lumenstep-archive.gpg"
+test -s "$pkg/usr/share/keyrings/lumenstep-archive.gpg"
+cat >"$pkg/etc/apt/sources.list.d/lumenstep.sources" <<SOURCES
+Types: deb
+URIs: $uri
+Suites: ./
+Architectures: amd64
+Signed-By: /usr/share/keyrings/lumenstep-archive.gpg
+SOURCES
+echo /etc/apt/sources.list.d/lumenstep.sources >"$pkg/DEBIAN/conffiles"
+cat >"$pkg/DEBIAN/control" <<CONTROL
+Package: lumenstep-archive
+Version: $version
+Architecture: all
+Section: admin
+Priority: optional
+Maintainer: LumenStep contributors <lumenstep@users.noreply.github.com>
+Depends: ca-certificates
+Description: LumenStep APT source and archive signing key for $distribution
+ Installs a dedicated public key and Deb822 source for LumenStep updates.
+CONTROL
+chmod -R a+rX "$pkg"
+mkdir "$work/repo"
+cp "$packages"/lumenstep-*_"$version"_*.deb "$work/repo/"
+cd "$work/repo"
+dpkg-deb --root-owner-group --build "$pkg" .
+dpkg-scanpackages . /dev/null >Packages
+gzip -n -9 <Packages >Packages.gz
+{
+    echo 'Origin: LumenStep'
+    echo 'Label: LumenStep'
+    echo 'Architectures: amd64 all'
+    echo "Date: $(LC_ALL=C date -Ru)"
+    echo 'SHA256:'
+    for file in Packages Packages.gz; do
+        printf ' %s %s %s\n' "$(sha256sum "$file" | cut -d' ' -f1)" "$(stat -c %s "$file")" "$file"
+    done
+} >Release
+gpg --local-user "$key" --digest-algo SHA256 --clearsign -o InRelease Release
+gpg --local-user "$key" --armor --detach-sign -o Release.gpg Release
+gpgv --keyring "$pkg/usr/share/keyrings/lumenstep-archive.gpg" InRelease
+sha256sum ./*.deb >SHA256SUMS
+gpg --local-user "$key" --armor --detach-sign -o SHA256SUMS.asc SHA256SUMS
+rm -f "$out"/lumenstep-*.deb
+cp ./* "$out/"
+chmod a+r "$out"/*

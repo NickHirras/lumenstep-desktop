@@ -1,0 +1,44 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+root=/usr/lib/lumenstep
+# Never expose the real home, the login bus, a host X display or host /tmp.
+# GNUstep looks up the home with getpwuid(), independently of HOME.
+mounts=()
+for path in /usr /etc /sys /var/lib/apt/lists /var/lib/dpkg /var/cache/fontconfig; do
+    if [[ -d $path ]]; then mounts+=(--ro-bind "$path" "$path"); fi
+done
+for path in opt work desktop seed mail-seed; do
+    [[ -d "$root/$path" ]] && mounts+=(--ro-bind "$root/$path" "/$path")
+done
+home=(--dir /home/lumen)
+if [[ -n ${LUMEN_PROFILE:-} ]]; then
+    mounts+=(--share-net)
+    for path in /run/systemd/resolve /run/NetworkManager/resolv.conf /run/resolvconf; do
+        if [[ -e $path ]]; then mounts+=(--ro-bind "$path" "$path"); fi
+    done
+    if [[ -S $XDG_RUNTIME_DIR/network-bus ]]; then
+        mounts+=(--setenv DBUS_SYSTEM_BUS_ADDRESS unix:path=/run/lumen/network-bus)
+    fi
+    if [[ -d $LUMEN_SEAT_RUNTIME/pulse ]]; then
+        mounts+=(--ro-bind "$LUMEN_SEAT_RUNTIME/pulse" /run/audio --setenv PULSE_SERVER unix:/run/audio/native)
+    fi
+    home=(--bind "$LUMEN_PROFILE" /home/lumen --setenv LUMEN_PERSONAL 1)
+fi
+exec /usr/bin/bwrap --unshare-all --die-with-parent --new-session --clearenv \
+    "${mounts[@]}" --symlink usr/bin /bin --symlink usr/sbin /sbin \
+    --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+    --ro-bind "$root/local" /usr/local --ro-bind "$XDG_RUNTIME_DIR/passwd" /etc/passwd \
+    --proc /proc --dev /dev --tmpfs /tmp "${home[@]}" \
+    --bind "$XDG_RUNTIME_DIR" /run/lumen --symlink /run/lumen/out /out \
+    --symlink /work/build /theme --chdir /work \
+    --setenv PATH /opt/lumen:/usr/bin:/bin --setenv LANG C.UTF-8 \
+    --setenv USER "$LUMEN_SEAT_USER" --setenv LOGNAME "$LUMEN_SEAT_USER" --setenv HOME /home/lumen --setenv XDG_RUNTIME_DIR /run/lumen \
+    --setenv WAYLAND_DISPLAY "$WAYLAND_DISPLAY" --setenv XDG_SESSION_TYPE wayland \
+    --setenv XDG_CURRENT_DESKTOP LumenStep --setenv LUMEN_LOGIN 1 --setenv LUMEN_NATIVE 1 \
+    --setenv LUMEN_SESSION 1 --setenv PYTHONDONTWRITEBYTECODE 1 \
+    /bin/bash -ec '
+        mkdir -p "$HOME/GNUstep/Library" "$HOME/.local/share"
+        if [[ -z ${LUMEN_PERSONAL:-} ]]; then cp /seed/FieldNotes.rtf /tmp/; fi
+        exec dbus-run-session -- bash /desktop/session
+    '

@@ -1,0 +1,153 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd /source
+test "$(dpkg --print-architecture)" = amd64
+work=$(mktemp -d)
+source login/suite
+bash login/resolve-dependencies "$suite" >"$work/dependencies"
+begin() {
+    name=$1
+    arch=${2:-amd64}
+    dest=$work/lumenstep-$name
+    root=$dest/usr/lib/lumenstep
+    doc=$dest/usr/share/doc/lumenstep-$name
+    mkdir -p "$doc" "$dest/DEBIAN"
+    cp LICENSE "$doc/copyright"
+    cp -r LICENSES "$doc/"
+}
+finish() {
+    local description=$1 deps dep group section=x11 recommends=
+    shift
+    deps=$(sed -n "s/^$name=//p" "$work/dependencies")
+    for dep in "$@"; do deps="${deps:+$deps, }lumenstep-$dep (= $version)"; done
+    if [[ $name = desktop || $name = developer ]]; then section=metapackages; fi
+    while IFS= read -r group; do
+        recommends="${recommends:+$recommends, }$group"
+    done < <(sed -n "s/^$name=//p" login/recommends)
+    cat >"$dest/DEBIAN/control" <<CONTROL
+Package: lumenstep-$name
+Version: $version
+Section: $section
+Priority: optional
+Architecture: $arch
+Maintainer: LumenStep contributors <lumenstep@users.noreply.github.com>
+Homepage: https://github.com/NickHirras/lumenstep-desktop
+${deps:+Depends: $deps}
+${recommends:+Recommends: $recommends}
+Description: $description
+ Part of the LumenStep native Wayland desktop preview for $distribution.
+ Choose a personal profile or a temporary preview at login.
+CONTROL
+    sed -i '/^$/d' "$dest/DEBIAN/control"
+    find "$dest" -type f \( -name '*.d' -o -name stamp.make \) -delete
+    dpkg-deb --root-owner-group --build "$dest" /export/
+}
+begin compositor
+mkdir -p "$root/opt/lumen"
+cp /opt/lumen/{labwc-native,libwlroots-0.18.so} "$root/opt/lumen/"
+if [[ $suite = sid ]]; then
+    cp -L /usr/lib/x86_64-linux-gnu/libdisplay-info.so.2 "$root/opt/lumen/"
+    cp /usr/share/doc/libdisplay-info2/copyright "$doc/libdisplay-info.copyright"
+fi
+cp /opt/lumen/wlroots-LICENSE "$doc/wlroots.copyright"
+cp /usr/share/doc/labwc/copyright "$doc/labwc.copyright"
+finish 'LumenStep compositor with native AppMenu support'
+
+begin theme
+mkdir -p "$root/work/build"
+cp -r build/Lumen.theme "$root/work/build/"
+finish 'Lumen theme for GNUstep'
+
+begin runtime
+mkdir -p "$root"/{opt/lumen,local/lib/GNUstep/Bundles}
+cp /opt/lumen/gpbs "$root/opt/lumen/"
+cp -r /opt/Lumen{Header,Menus}.bundle "$root/opt/"
+cp -r /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle "$root/local/lib/GNUstep/Bundles/"
+cp /usr/share/doc/gnustep-back-common/copyright "$doc/gnustep-back.copyright"
+finish 'LumenStep GNUstep Wayland backend, pasteboard and menus' theme
+
+begin shell all
+mkdir -p "$root/desktop"
+cp -r desktop/{config,applications,settings.py,appearance.py,toolkit.py,toolkit-env,preferences.py,power.py,wifi.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,session,Welcome.rtf,Fieldwork.txt,sample-package} "$root/desktop/"
+HOME=/tmp python3 desktop/decorations.py
+cp -r /tmp/.local/share/themes /seed "$root/"
+finish 'LumenStep panel, dock and desktop artwork' runtime
+
+begin session all
+install -Dm644 login/lumenstep.desktop "$dest/usr/share/wayland-sessions/lumenstep.desktop"
+install -Dm755 login/lumenstep-session "$dest/usr/bin/lumenstep-session"
+install -Dm644 login/lumenstep-preview.desktop "$dest/usr/share/wayland-sessions/lumenstep-preview.desktop"
+install -Dm644 login/profile "$root/profile"
+install -Dm755 login/lock "$root/lock"
+install -Dm644 login/seat.py "$root/seat.py"
+install -Dm644 login/seat_power.py "$root/seat_power.py"
+install -Dm755 login/start-shell "$root/start-shell"
+finish 'LumenStep minimal Wayland login session' compositor shell
+
+begin kit-dev all
+install -Dm644 kit/LumenKit.h "$dest/usr/include/LumenStep/LumenKit.h"
+finish 'LumenKit Objective-C header for GNUstep developers' runtime
+
+begin textedit
+mkdir -p "$root/work/build/editor"
+cp -r /work/build/editor/TextEdit.app "$root/work/build/editor/"
+cp /usr/share/doc/textedit.app/copyright "$doc/textedit.copyright"
+finish 'TextEdit rich text editor for LumenStep' runtime
+
+begin controls
+mkdir -p "$root/work/build"
+cp -r build/Gallery.app "$root/work/build/"
+finish 'LumenStep AppKit controls gallery' runtime
+
+for app in calendar contacts files mail store; do
+    begin "$app"
+    src=$app
+    mkdir -p "$root/opt"
+    case $app in
+        calendar) cp -r /opt/AgendaDemo.bundle "$root/opt/" ;;
+        contacts) cp -r /opt/{ContactsDemo.bundle,contacts-seed} "$root/opt/" ;;
+        files) cp -r /opt/FilesDemo.bundle "$root/opt/" ;;
+        mail) src=gnumail; cp -r /mail-seed "$root/"; cp -r /opt/MailDemo.bundle "$root/opt/" ;;
+        store) cp -r /opt/LumenStore.app "$root/opt/" ;;
+    esac
+    install -Dm755 "$src/start" "$root/work/$src/start"
+    finish "LumenStep ${app^} application integration" runtime
+done
+extra=()
+while read -r base _; do
+    src=${base,,}
+    extra+=("$src")
+    begin "$src"
+    if [[ $src = reader ]]; then cp reader/LICENSING.md "$doc/copyright"; fi
+    mkdir -p "$root/opt"
+    cp -r "/opt/Lumen$base.app" "$root/opt/"
+    install -Dm755 "$src/start" "$root/work/$src/start"
+    if [[ -f $src/seed_fixtures.py ]]; then
+        install -m644 "$src/seed_fixtures.py" "$root/work/$src/"
+    fi
+    for notice in UPSTREAM-COPYRIGHT LICENSING.md; do
+        if [[ -f $src/$notice ]]; then cp "$src/$notice" "$doc/"; fi
+    done
+    finish "LumenStep $base application" runtime
+done <desktop/applications
+begin desktop all
+finish 'LumenStep complete desktop and applications' session calendar contacts files mail store textedit controls "${extra[@]}"
+
+begin projectcenter
+mkdir -p "$root/opt"
+cp -r /opt/ProjectCenterLumen.bundle "$root/opt/"
+install -Dm755 projectcenter/start "$root/work/projectcenter/start"
+cp /usr/share/doc/projectcenter.app/copyright "$doc/projectcenter.copyright"
+finish 'ProjectCenter IDE and LumenKit application template' kit-dev
+
+begin gorm
+mkdir -p "$root/local/lib/GNUstep" "$root/work/gorm"
+cp -a /usr/local/lib/lib{GormCore,GormObjCHeaderParser,InterfaceBuilder}.so* "$root/local/lib/"
+cp -a /usr/local/lib/GNUstep/{Applications,Frameworks} "$root/local/lib/GNUstep/"
+cp -r gorm/{start,sample} "$root/work/gorm/"
+cp /usr/local/share/doc/lumen-gorm/copyright "$doc/gorm.copyright"
+finish "Gorm visual interface builder and Fieldnotes sample" runtime
+
+begin developer all
+finish 'LumenStep developer tools' session projectcenter gorm terminal

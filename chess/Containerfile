@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM localhost/lumen-desktop:latest
+
+# Install Debian Stockfish (GPL-3.0-or-later) for UCI computer play
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    stockfish \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY kit /tmp/chess-build/kit
+COPY chess /tmp/chess-build/chess
+
+RUN cd /tmp/chess-build && \
+    bash chess/build.sh && \
+    cp -r build/chess/LumenChess.app /opt/LumenChess.app && \
+    rm -rf /tmp/chess-build

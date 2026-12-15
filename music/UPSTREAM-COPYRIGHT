@@ -1,0 +1,40 @@
+Upstream Attribution and Licensing Notice — GNUstep Cynthiune
+=============================================================
+
+Lumen Music (LumenMusic.app) modernizes the GNUstep Cynthiune music player
+(Debian package cynthiune.app 1.0.0-4, upstream GNUstep Application Project
+https://gap.nongnu.org/cynthiune/).
+
+Upstream License: GPL-2.0-or-later (GNU General Public License v2 or later)
+LumenStep Project License: GPL-2.0-or-later
+
+Upstream Copyrights Preserved:
+  - Cynthiune core, M3UArchiver, PLSArchiver, Bundles/Taglib:
+    Copyright (C) 2002-2006 Wolfgang Sourdeau <Wolfgang@Contre.COM>
+  - Bundles/AO (libao output architecture):
+    Copyright (C) 2002-2004 Wolfgang Sourdeau
+    Copyright (C) 2012 Philippe Roussel
+  - Debian packaging and maintenance:
+    Copyright (C) 2004-2025 Debian GNUstep maintainers
+
+Components Adapted:
+  1. M3U (#EXTM3U / #EXTINF) and PLS ([playlist] FileN/TitleN/LengthN)
+     playlist parsing and archiving logic in music/LMModels.m, adapted from
+     Cynthiune's M3UArchiver.m and PLSArchiver.m.
+  2. TagLib C-API metadata reading and writing in music/LMModels.m, adapted
+     from Cynthiune's Bundles/Taglib/Taglib.m (updated from deprecated
+     -cString to UTF-8 -fileSystemRepresentation and extended with audio
+     properties and libsndfile WAV fallback).
+  3. libao streaming playback model in music/LMAudioEngine.m, adapted from
+     Cynthiune's Bundles/AO/ao.m (extended with unified libsndfile multi-format
+     decoding, thread-safe sf_seek scrubbing, software PCM volume scaling,
+     live level metering, and headless null-sink fallback).
+
+Components Replaced:
+  - Legacy 2005 GORM interface (Cynthiune.gorm, SongInspector.gorm) and
+    floating multi-window playlist UI replaced with a native single-window
+    LumenKit AppKit interface with unified LumenHeader and native Wayland
+    DBusMenu global menus.
+  - Dynamic bundle plugin loader replaced with direct linking against
+    Debian trixie's libsndfile1 (FLAC, Ogg Vorbis, Opus, MP3, WAV, AIFF),
+    libtag-c2, and libao4.

@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only in the disposable VM. Both radios are simulated by the guest kernel.
+set -euo pipefail
+test "$(cat /etc/hostname)" = lumen-vm
+modprobe mac80211_hwsim radios=2
+udevadm settle
+mapfile -t radios < <(iw dev | awk '$1=="Interface"{print $2}' | sort)
+test "${#radios[@]}" = 2
+client=${radios[0]}
+ap=${radios[1]}
+for radio in "$client" "$ap"; do
+    test "$(basename "$(readlink -f /sys/class/net/"$radio"/device/driver)")" = mac80211_hwsim
+done
+nmcli device set "$ap" managed no
+sleep 2
+ip address add 192.168.88.1/24 dev "$ap"
+cat > /run/lumen-ap.conf <<AP
+interface=$ap
+driver=nl80211
+ssid=Lumen Studio
+hw_mode=g
+channel=6
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=lumen-guest-only
+AP
+hostapd -B /run/lumen-ap.conf
+dnsmasq --port=0 --interface="$ap" --bind-interfaces --dhcp-range=192.168.88.10,192.168.88.50,1h
+sleep 2
+for _ in {1..5}; do
+    if nmcli -c no -g SSID device wifi list --rescan yes ifname "$client" | grep -Fx 'Lumen Studio'; then
+        echo "$client" > /run/lumen-radio
+        exit 0
+    fi
+    sleep 1
+done
+nmcli device status
+exit 1

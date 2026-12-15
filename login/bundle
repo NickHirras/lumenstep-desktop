@@ -1,0 +1,21 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Keep each release's local package set and installation notes together.
+set -euo pipefail
+source login/suite
+name="lumenstep-${suite}-${version}-amd64"
+stage=$(mktemp -d "$PWD/build/.bundle.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+mkdir "$stage/$name"
+cp "$packages"/lumenstep-*_"$version"_*.deb "$stage/$name/"
+cp login/{README.md,recommends,dependencies,dependencies.sid} "$stage/$name/"
+(
+    cd "$stage/$name"
+    for package in ./*.deb; do
+        test "$(dpkg-deb -f "$package" Version)" = "$version"
+    done
+    sha256sum ./*.deb >SHA256SUMS
+)
+tar -C "$stage" -czf "$stage/$name.tar.gz" "$name"
+mv "$stage/$name.tar.gz" build/
+echo "Built build/$name.tar.gz"

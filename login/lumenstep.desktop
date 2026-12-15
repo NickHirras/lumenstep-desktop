@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=LumenStep
+Comment=Native Wayland session with personal files and settings
+Exec=/usr/bin/lumenstep-session
+TryExec=/usr/bin/lumenstep-session

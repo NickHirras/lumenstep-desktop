@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Lumen Reader — Automated Unit, Security, OPML, Persistence & Async Fetch Test Suite
+#import <AppKit/AppKit.h>
+#import "LRModels.h"
+#import "LRFeedParser.h"
+#import "LRHTMLRenderer.h"
+#import "LROPMLCodec.h"
+#import "LRFeedFetcher.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+static int gPassed = 0;
+static int gFailed = 0;
+
+static void check(BOOL cond, NSString *name) {
+    if (cond) {
+        gPassed++;
+        printf("PASS %s\n", [name UTF8String]);
+    } else {
+        gFailed++;
+        fprintf(stderr, "FAIL %s\n", [name UTF8String]);
+    }
+}
+
+@interface LRTestAsyncCollector : NSObject <LRFeedFetcherDelegate> {
+    NSMutableArray *results;
+}
+- (NSArray *)results;
+@end
+
+@implementation LRTestAsyncCollector
+- (id)init {
+    self = [super init];
+    if (!self) return nil;
+    results = [[NSMutableArray alloc] init];
+    return self;
+}
+- (void)dealloc { [results release]; [super dealloc]; }
+- (NSArray *)results { return results; }
+- (void)feedFetcherDidFinish:(LRFetchResult *)result {
+    [results addObject:result];
+}
+@end
+
+int main(int argc, const char *argv[]) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    [NSApplication sharedApplication];
+
+    NSString *fixtureDir = @"reader/fixtures";
+    if (argc > 1 && argv[1][0]) fixtureDir = [NSString stringWithUTF8String:argv[1]];
+    [LRHTMLRenderer setEntityPlistPath:@"reader/Resources/HTML-Entities.plist"];
+
+    // 1. RSS 2.0 parsing (content:encoded, dc:creator, relative link, RFC-822 date, categories)
+    {
+        NSData *d = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"sample-rss20.xml"]];
+        NSString *err = nil;
+        LRParsedFeed *pf = [LRFeedParser parseData:d baseURL:@"https://engineering.lumenstep.example.org/rss.xml"
+                                            feedId:@"f-rss2" error:&err];
+        check(pf != nil && err == nil, @"RSS 2.0 parses cleanly");
+        check([[pf title] isEqualToString:@"Lumen Engineering Feed"], @"RSS 2.0 channel title extracted");
+        check([[pf formatName] isEqualToString:@"RSS 2.0"], @"RSS 2.0 format detected");
+        check([[pf articles] count] == 2, @"RSS 2.0 parsed 2 items");
+        LRArticle *a1 = [[pf articles] objectAtIndex:0];
+        LRArticle *a2 = [[pf articles] objectAtIndex:1];
+        check([[a1 author] isEqualToString:@"Ada Lind"], @"RSS 2.0 dc:creator extracted");
+        check([[a1 contentHTML] rangeOfString:@"Wayland"].location != NSNotFound, @"RSS 2.0 content:encoded preserved");
+        check([[a1 categories] count] == 2, @"RSS 2.0 categories extracted");
+        check([[a2 link] isEqualToString:@"https://engineering.lumenstep.example.org/posts/offline-plist"],
+              @"RSS 2.0 relative link resolved safely");
+    }
+
+    // 2. Atom 1.0 parsing
+    {
+        NSData *d = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"sample-atom10.xml"]];
+        NSString *err = nil;
+        LRParsedFeed *pf = [LRFeedParser parseData:d baseURL:@"https://design.example.org/atom.xml"
+                                            feedId:@"f-atom" error:&err];
+        check(pf != nil && err == nil, @"Atom 1.0 parses cleanly");
+        check([[pf title] isEqualToString:@"Atom Design Dispatch"], @"Atom 1.0 feed title extracted");
+        check([[pf articles] count] == 1, @"Atom 1.0 parsed 1 entry");
+        LRArticle *e1 = [[pf articles] objectAtIndex:0];
+        check([[e1 link] isEqualToString:@"https://design.example.org/measures"], @"Atom 1.0 alternate link chosen over replies");
+        check([[e1 author] isEqualToString:@"Clara Osei"], @"Atom 1.0 author/name extracted");
+        check([[e1 plainText] rangeOfString:@"clear hierarchy"].location != NSNotFound, @"Atom 1.0 HTML content decoded");
+    }
+
+    // 3. RSS 1.0 / RDF parsing
+    {
+        NSData *d = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"sample-rdf10.xml"]];
+        NSString *err = nil;
+        LRParsedFeed *pf = [LRFeedParser parseData:d baseURL:@"https://classic.example.org/rdf.xml"
+                                            feedId:@"f-rdf" error:&err];
+        check(pf != nil && [[pf formatName] isEqualToString:@"RSS 1.0 / RDF"], @"RSS 1.0 / RDF parses cleanly");
+        check([[pf articles] count] == 1, @"RSS 1.0 / RDF parsed 1 item");
+    }
+
+    // 4. Security: XXE & Billion Laughs hard rejection
+    {
+        NSData *xxe = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"malicious-xxe.xml"]];
+        NSString *err = nil;
+        LRParsedFeed *pf = [LRFeedParser parseData:xxe baseURL:@"https://evil.example.org/xxe.xml"
+                                            feedId:@"f-xxe" error:&err];
+        check(pf == nil && err != nil && [err rangeOfString:@"XXE"].location != NSNotFound,
+              @"XXE feed payload hard-rejected before XML entity expansion");
+
+        NSData *lol = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"malicious-billion-laughs.xml"]];
+        err = nil;
+        pf = [LRFeedParser parseData:lol baseURL:@"https://evil.example.org/lol.xml" feedId:@"f-lol" error:&err];
+        check(pf == nil && err != nil, @"Billion Laughs entity bomb hard-rejected");
+
+        NSData *opmlXxe = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"malicious-opml-xxe.opml"]];
+        err = nil;
+        NSArray *subs = [LROPMLCodec parseOPMLData:opmlXxe error:&err];
+        check(subs == nil && err != nil, @"OPML XXE payload hard-rejected");
+    }
+
+    // 5. Security: Untrusted HTML sanitization + Grr HTML-Entities.plist decoding
+    {
+        NSData *d = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"malicious-html.xml"]];
+        NSString *err = nil;
+        LRParsedFeed *pf = [LRFeedParser parseData:d baseURL:@"https://untrusted.example.org/rss.xml"
+                                            feedId:@"f-html" error:&err];
+        check(pf != nil && [[pf articles] count] == 1, @"Untrusted HTML feed parsed structurally");
+        LRArticle *a = [[pf articles] objectAtIndex:0];
+        check([[a link] isEqualToString:@""], @"Malicious javascript: article link stripped");
+
+        NSString *pt = [a plainText];
+        check([pt rangeOfString:@"XSS_PAYLOAD"].location == NSNotFound, @"<script> payload stripped from plainText");
+        check([pt rangeOfString:@"CSS_LEAK"].location == NSNotFound, @"<style> payload stripped from plainText");
+        check([pt rangeOfString:@"IFRAME_LEAK"].location == NSNotFound, @"<iframe> payload stripped from plainText");
+        check([pt rangeOfString:@"SVG_LEAK"].location == NSNotFound, @"<svg> payload stripped from plainText");
+        check([pt rangeOfString:@"—"].location != NSNotFound &&
+              [pt rangeOfString:@"“clean text”"].location != NSNotFound &&
+              [pt rangeOfString:@"©"].location != NSNotFound,
+              @"Upstream Grr HTML-Entities.plist decoded typographic entities");
+
+        NSAttributedString *as = [LRHTMLRenderer attributedStringFromHTML:[a contentHTML]
+                                                                 fontSize:15.0
+                                                                 useSerif:YES
+                                                                    theme:LRThemeSepia];
+        NSString *rendered = [as string];
+        check([rendered rangeOfString:@"XSS_PAYLOAD"].location == NSNotFound &&
+              [rendered rangeOfString:@"IFRAME_LEAK"].location == NSNotFound,
+              @"NSAttributedString omits all dangerous markup subtrees");
+
+        // Verify javascript:/data: links carry NO NSLinkAttributeName while https:// link DOES
+        NSRange jsRange = [rendered rangeOfString:@"Dangerous JS Link"];
+        NSRange dataRange = [rendered rangeOfString:@"Dangerous Data Link"];
+        NSRange safeRange = [rendered rangeOfString:@"Verified Safe Link"];
+        check(jsRange.location != NSNotFound && [as attribute:NSLinkAttributeName atIndex:jsRange.location effectiveRange:NULL] == nil,
+              @"javascript: href stripped from NSAttributedString");
+        check(dataRange.location != NSNotFound && [as attribute:NSLinkAttributeName atIndex:dataRange.location effectiveRange:NULL] == nil,
+              @"data: href stripped from NSAttributedString");
+        NSURL *safeURL = (safeRange.location != NSNotFound)
+            ? [as attribute:NSLinkAttributeName atIndex:safeRange.location effectiveRange:NULL]
+            : nil;
+        check([[safeURL absoluteString] isEqualToString:@"https://safe.example.org/doc"],
+              @"https: safe href preserved in NSAttributedString");
+    }
+
+    // 6. OPML import + unsafe URL drop + OPML 2.0 export round-trip
+    {
+        NSData *opml = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"sample-opml.opml"]];
+        NSString *err = nil;
+        NSArray *subs = [LROPMLCodec parseOPMLData:opml error:&err];
+        check(subs != nil && [subs count] == 2, @"OPML imported 2 safe feeds and dropped file:// and javascript: entries");
+
+        NSString *tmpStore = [NSTemporaryDirectory() stringByAppendingPathComponent:@"lumen-reader-test-opml.plist"];
+        [[NSFileManager defaultManager] removeItemAtPath:tmpStore error:NULL];
+        LRStore *st = [[[LRStore alloc] initWithStoragePath:tmpStore] autorelease];
+        for (LROPMLSubscription *s in subs) {
+            [st addFeedWithURL:[s feedURL] title:[s title] folder:[s folderName]];
+        }
+        NSData *exported = [LROPMLCodec exportOPMLDataForStore:st title:@"Round Trip"];
+        NSArray *reimported = [LROPMLCodec parseOPMLData:exported error:&err];
+        check(reimported != nil && [reimported count] == 2, @"OPML 2.0 export round-trips cleanly");
+        check([[[reimported objectAtIndex:0] folderName] isEqualToString:@"Open Source"], @"OPML round-trip preserves folder names");
+        [[NSFileManager defaultManager] removeItemAtPath:tmpStore error:NULL];
+    }
+
+    // 7. Offline persistence, read/favorite preservation on refresh, search, unread badges & legacy Grr import
+    {
+        NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"lumen-reader-test-lib.plist"];
+        [[NSFileManager defaultManager] removeItemAtPath:tmpPath error:NULL];
+
+        LRStore *st = [[[LRStore alloc] initWithStoragePath:tmpPath] autorelease];
+        [st seedDemoLibrary];
+        NSString *fresh = [tmpPath stringByAppendingString:@".personal"];
+        [[NSFileManager defaultManager] removeItemAtPath:fresh error:NULL];
+        setenv("LUMEN_PERSONAL", "1", 1);
+        LRStore *personal = [[[LRStore alloc] initWithStoragePath:fresh] autorelease];
+        [personal loadOrSeedDemo];
+        check([[personal feeds] count] == 0, @"Personal library starts empty");
+        unsetenv("LUMEN_PERSONAL");
+        NSData *broken = [@"not a library" dataUsingEncoding:NSUTF8StringEncoding];
+        [broken writeToFile:fresh atomically:YES];
+        LRStore *bad = [[[LRStore alloc] initWithStoragePath:fresh] autorelease];
+        [bad loadOrSeedDemo];
+        check(![bad saveToDisk:NULL] && [broken isEqual:[NSData dataWithContentsOfFile:fresh]], @"Preserve unreadable library");
+        [[NSFileManager defaultManager] removeItemAtPath:fresh error:NULL];
+        NSUInteger initialUnread = [st totalUnreadCount];
+        NSUInteger initialFav = [st totalFavoriteCount];
+        check(initialUnread > 0 && initialFav > 0, @"Demo seed populates unread & favorite articles");
+
+        // Search
+        NSArray *hits = [st articlesForFeedId:nil filter:LRFilterAll searchQuery:@"XXE"];
+        check([hits count] >= 1, @"Full-text search locates matching articles");
+
+        // Mark an article read & favorite, persist, reload in fresh LRStore
+        LRArticle *first = [[st articlesForFeedId:nil filter:LRFilterUnread searchQuery:nil] objectAtIndex:0];
+        NSString *firstId = [first articleId];
+        NSString *firstFeedId = [first feedId];
+        [first setRead:YES];
+        [first setFavorite:YES];
+        NSString *saveErr = nil;
+        check([st saveToDisk:&saveErr], @"Offline library saved atomically to plist");
+
+        LRStore *reloaded = [[[LRStore alloc] initWithStoragePath:tmpPath] autorelease];
+        check([reloaded loadOrSeedDemo] == YES, @"Fresh LRStore reloaded persisted library from disk");
+        check([reloaded totalUnreadCount] == initialUnread - 1, @"Reloaded unread badge count reflects persisted state");
+
+        // Verify user state preserved when feed merges refreshed copy of the same article
+        LRFeed *rf = [reloaded feedWithId:firstFeedId];
+        LRArticle *refreshedCopy = [[[LRArticle alloc] initWithId:firstId feedId:firstFeedId
+                                                            title:[first title] link:[first link]
+                                                           author:[first author] summary:[first summary]
+                                                      contentHTML:[first contentHTML] publishedAt:[first publishedAt]] autorelease];
+        [rf mergeArticles:[NSArray arrayWithObject:refreshedCopy]];
+        LRArticle *afterMerge = nil;
+        for (LRArticle *cand in [rf articles]) {
+            if ([[cand articleId] isEqualToString:firstId]) { afterMerge = cand; break; }
+        }
+        check(afterMerge != nil && [afterMerge isRead] && [afterMerge isFavorite],
+              @"Feed refresh merge preserves user read & favorite flags");
+
+        // Legacy Grr plist import
+        NSString *grrPath = [fixtureDir stringByAppendingPathComponent:@"legacy-grr-database.plist"];
+        NSString *grrErr = nil;
+        NSUInteger imported = [reloaded importLegacyGrrPlistAtPath:grrPath error:&grrErr];
+        check(imported == 1, @"Legacy Grr Database.plist migration imported feed");
+        LRFeed *grrFeed = [reloaded feedWithURL:@"https://gap.nongnu.org/rss.xml"];
+        check(grrFeed != nil && [[grrFeed articles] count] == 1 &&
+              [[[grrFeed articles] objectAtIndex:0] isRead] &&
+              [[[grrFeed articles] objectAtIndex:0] isFavorite],
+              @"Legacy Grr article preserved Read flag and converted Rating 5 to Favorite");
+
+        [[NSFileManager defaultManager] removeItemAtPath:tmpPath error:NULL];
+    }
+
+    // 8. Real safe async HTTP feed updates (optional local test server passed via env LUMEN_READER_TEST_HTTP)
+    {
+        // Always test unsafe scheme rejection and offline mode
+        LRFetchResult *badScheme = [LRFeedFetcher fetchSynchronouslyForFeedId:@"f1"
+                                                                          url:@"file:///etc/passwd"
+                                                                         etag:nil lastModified:nil offlineMode:NO];
+        check(![badScheme isSuccess] && [[badScheme errorMessage] rangeOfString:@"Blocked"].location != NSNotFound,
+              @"Fetcher blocks file:// URL scheme");
+
+        LRFetchResult *offRes = [LRFeedFetcher fetchSynchronouslyForFeedId:@"f1"
+                                                                       url:@"https://example.org/feed.xml"
+                                                                      etag:nil lastModified:nil offlineMode:YES];
+        check(![offRes isSuccess] && [[offRes errorMessage] rangeOfString:@"Offline"].location != NSNotFound,
+              @"Fetcher respects offline mode cleanly");
+
+        const char *httpBase = getenv("LUMEN_READER_TEST_HTTP");
+        if (httpBase && httpBase[0]) {
+            NSString *base = [NSString stringWithUTF8String:httpBase];
+            LRTestAsyncCollector *collector = [[[LRTestAsyncCollector alloc] init] autorelease];
+            LRFeedFetcher *asyncFetcher = [[[LRFeedFetcher alloc] initWithDelegate:collector] autorelease];
+            [asyncFetcher setOfflineMode:NO];
+
+            LRFeed *rssFeed = [[[LRFeed alloc] initWithId:@"live-rss" title:@"Live RSS"
+                                                  feedURL:[base stringByAppendingString:@"/sample-rss20.xml"]
+                                               folderName:@"Live"] autorelease];
+            LRFeed *atomFeed = [[[LRFeed alloc] initWithId:@"live-atom" title:@"Live Atom"
+                                                   feedURL:[base stringByAppendingString:@"/sample-atom10.xml"]
+                                                folderName:@"Live"] autorelease];
+            LRFeed *xxeFeed = [[[LRFeed alloc] initWithId:@"live-xxe" title:@"Live XXE"
+                                                  feedURL:[base stringByAppendingString:@"/malicious-xxe.xml"]
+                                               folderName:@"Live"] autorelease];
+            [asyncFetcher fetchFeed:rssFeed];
+            [asyncFetcher fetchFeed:atomFeed];
+            [asyncFetcher fetchFeed:xxeFeed];
+
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:12.0];
+            while ([[collector results] count] < 3 && [deadline timeIntervalSinceNow] > 0) {
+                [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+            }
+            check([[collector results] count] == 3, @"Async fetcher completed all 3 queued HTTP updates without blocking");
+
+            BOOL rssOk = NO, atomOk = NO, xxeBlocked = NO;
+            NSString *rssEtag = nil;
+            for (LRFetchResult *r in [collector results]) {
+                if ([[r feedId] isEqualToString:@"live-rss"] && [r isSuccess] && [[r parsedFeed] articles].count == 2) {
+                    rssOk = YES;
+                    rssEtag = [r etag];
+                }
+                if ([[r feedId] isEqualToString:@"live-atom"] && [r isSuccess] && [[r parsedFeed] articles].count == 1) {
+                    atomOk = YES;
+                }
+                if ([[r feedId] isEqualToString:@"live-xxe"] && ![r isSuccess] &&
+                    [[r errorMessage] rangeOfString:@"XXE"].location != NSNotFound) {
+                    xxeBlocked = YES;
+                }
+            }
+            check(rssOk, @"Live async HTTP RSS 2.0 fetch succeeded");
+            check(atomOk, @"Live async HTTP Atom 1.0 fetch succeeded");
+            check(xxeBlocked, @"Live async HTTP XXE feed blocked");
+
+            // Conditional ETag 304 Not Modified check
+            LRFetchResult *cond = [LRFeedFetcher fetchSynchronouslyForFeedId:@"live-rss"
+                                                                         url:[base stringByAppendingString:@"/sample-rss20.xml"]
+                                                                        etag:rssEtag ?: @"\"v1\""
+                                                                lastModified:nil
+                                                                 offlineMode:NO];
+            check([cond isSuccess] && [cond isNotModified] && [cond httpStatus] == 304,
+                  @"Conditional ETag request handled HTTP 304 Not Modified");
+        }
+    }
+
+    printf("\nSummary: %d passed, %d failed\n", gPassed, gFailed);
+    [pool drain];
+    return gFailed == 0 ? 0 : 1;
+}

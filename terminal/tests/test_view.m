@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// AppKit integration tests for LTTerminalView using ONLY its fixed public
+// interface + notifications under Xvfb.
+#import <AppKit/AppKit.h>
+#import "../LTTerminalView.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+static int gPassed = 0;
+static int gFailed = 0;
+
+#define LT_ASSERT(cond, msg, ...) do { \
+    if (cond) { \
+        gPassed++; \
+    } else { \
+        gFailed++; \
+        fprintf(stderr, "FAIL [%s:%d]: " msg "\n", __FILE__, __LINE__, ##__VA_ARGS__); \
+    } \
+} while (0)
+
+@interface ViewObserver : NSObject {
+@public
+    int titleNotifCount;
+    int exitNotifCount;
+    id lastTitleObject;
+    id lastExitObject;
+    NSString *lastTitle;
+}
+- (void)onTitleChange:(NSNotification *)note;
+- (void)onExit:(NSNotification *)note;
+@end
+
+@implementation ViewObserver
+- (void)dealloc {
+    [lastTitle release];
+    [super dealloc];
+}
+- (void)onTitleChange:(NSNotification *)note {
+    titleNotifCount++;
+    lastTitleObject = [note object];
+    [lastTitle release];
+    lastTitle = [[(LTTerminalView *)[note object] terminalTitle] copy];
+}
+- (void)onExit:(NSNotification *)note {
+    exitNotifCount++;
+    lastExitObject = [note object];
+}
+@end
+
+static void pumpRunLoopMs(int ms) {
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:(ms / 1000.0)];
+    while ([until timeIntervalSinceNow] > 0) {
+        NSAutoreleasePool *p = [[NSAutoreleasePool alloc] init];
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+        [p release];
+    }
+}
+
+static void sendSyntheticKey(LTTerminalView *view, NSWindow *win,
+                             NSString *chars, NSString *unmod,
+                             NSEventModifierFlags mods) {
+    NSEvent *ev = [NSEvent keyEventWithType:NSKeyDown
+                                   location:NSZeroPoint
+                              modifierFlags:mods
+                                  timestamp:0
+                               windowNumber:[win windowNumber]
+                                    context:nil
+                                 characters:chars
+                charactersIgnoringModifiers:unmod
+                                  isARepeat:NO
+                                    keyCode:0];
+    [view keyDown:ev];
+}
+
+static void sendSyntheticText(LTTerminalView *view, NSWindow *win, NSString *text) {
+    NSUInteger i;
+    for (i = 0; i < [text length]; i++) {
+        NSString *ch = [text substringWithRange:NSMakeRange(i, 1)];
+        sendSyntheticKey(view, win, ch, ch, 0);
+    }
+}
+
+static BOOL waitForTitle(LTTerminalView *view, NSString *expected, int timeoutMs) {
+    int waited = 0;
+    while (waited < timeoutMs) {
+        if ([[view terminalTitle] isEqualToString:expected]) {
+            return YES;
+        }
+        pumpRunLoopMs(30);
+        waited += 30;
+    }
+    return [[view terminalTitle] isEqualToString:expected];
+}
+
+int main(void) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    [NSApplication sharedApplication];
+
+    NSRect winFrame = NSMakeRect(40, 40, 760, 480);
+    NSWindow *win = [[NSWindow alloc]
+        initWithContentRect:winFrame
+                  styleMask:(NSTitledWindowMask | NSResizableWindowMask | NSClosableWindowMask)
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
+    [win setReleasedWhenClosed:NO];
+
+    LTTerminalView *view = [[LTTerminalView alloc] initWithFrame:NSMakeRect(0, 0, 760, 480)];
+    [[win contentView] addSubview:view];
+    [win makeFirstResponder:view];
+    [win makeKeyAndOrderFront:nil];
+
+    ViewObserver *obs = [[ViewObserver alloc] init];
+    [[NSNotificationCenter defaultCenter] addObserver:obs
+                                             selector:@selector(onTitleChange:)
+                                                 name:LTTerminalTitleDidChange
+                                               object:view];
+    [[NSNotificationCenter defaultCenter] addObserver:obs
+                                             selector:@selector(onExit:)
+                                                 name:LTTerminalDidExit
+                                               object:view];
+
+    // 1. Verify initial state before startShell
+    LT_ASSERT([[view terminalTitle] isEqualToString:@"Terminal"],
+              "Expected initial title 'Terminal', got '%s'", [[view terminalTitle] UTF8String]);
+    LT_ASSERT(![view hasExited], "Expected hasExited=NO before startShell");
+
+    // 2. Start real interactive shell
+    [view startShell];
+    pumpRunLoopMs(350);
+
+    // 3. Trigger OSC title change + ANSI color + Unicode via keyboard events
+    sendSyntheticText(view, win,
+        @"printf '\\033]0;LumenTerm-Live\\007\\033[1;36mHELLO_VIEW_42\\033[0m caf\\303\\251 \\342\\224\\214\\342\\224\\200\\342\\224\\220\\n'\r");
+    LT_ASSERT(waitForTitle(view, @"LumenTerm-Live", 4000),
+              "Expected terminalTitle 'LumenTerm-Live', got '%s'",
+              [[view terminalTitle] UTF8String]);
+    LT_ASSERT(obs->titleNotifCount >= 1 && obs->lastTitleObject == view,
+              "Expected LTTerminalTitleDidChange notification with object==view");
+
+    // 4. Test Ctrl+C via NSEvent interrupts sleep promptly
+    sendSyntheticText(view, win, @"sleep 25\r");
+    pumpRunLoopMs(200);
+    sendSyntheticKey(view, win, @"\x03", @"c", NSControlKeyMask);
+    pumpRunLoopMs(200);
+    sendSyntheticText(view, win, @"printf '\\033]0;AfterCtrlC\\007'\r");
+    LT_ASSERT(waitForTitle(view, @"AfterCtrlC", 4000),
+              "Expected Ctrl+C NSEvent to interrupt sleep and allow next command, got '%s'",
+              [[view terminalTitle] UTF8String]);
+
+    // 5. Test font size change & window resize + pixel render verification
+    [view setFontSize:15.0];
+    [win setContentSize:NSMakeSize(840, 520)];
+    [view setFrame:NSMakeRect(0, 0, 840, 520)];
+    [view display];
+    pumpRunLoopMs(150);
+
+    [view lockFocus];
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithFocusedViewRect:[view bounds]];
+    [view unlockFocus];
+    LT_ASSERT(rep != nil && [rep pixelsWide] > 100 && [rep pixelsHigh] > 100,
+              "Expected rendered bitmap capture from LTTerminalView");
+    if (rep) {
+        // Corner pixel should match modern dark canvas (#17191E)
+        NSColor *bg = [rep colorAtX:2 y:2];
+        CGFloat rr = 0, gg = 0, bb = 0, aa = 0;
+        [[bg colorUsingColorSpaceName:NSCalibratedRGBColorSpace]
+            getRed:&rr green:&gg blue:&bb alpha:&aa];
+        LT_ASSERT(rr < 0.16 && gg < 0.16 && bb < 0.18,
+                  "Expected dark modern background at corner, got (%.2f,%.2f,%.2f)", rr, gg, bb);
+        // Ensure non-background foreground/colored pixels were actually rendered
+        int nonBgCount = 0;
+        NSInteger px, py;
+        NSInteger w = [rep pixelsWide];
+        NSInteger h = [rep pixelsHigh];
+        for (py = 8; py < h - 8 && nonBgCount < 50; py += 2) {
+            for (px = 8; px < w - 8 && nonBgCount < 50; px += 2) {
+                NSColor *c = [[rep colorAtX:px y:py] colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+                CGFloat cr = 0, cg = 0, cb = 0, ca = 0;
+                [c getRed:&cr green:&cg blue:&cb alpha:&ca];
+                if (cr > 0.25 || cg > 0.25 || cb > 0.25) {
+                    nonBgCount++;
+                }
+            }
+        }
+        LT_ASSERT(nonBgCount >= 20, "Expected rendered terminal glyphs on dark canvas (found %d pixels)", nonBgCount);
+        [rep release];
+    }
+
+    // 6. Emit scrollback lines + search + clear search + selection & copy:
+    sendSyntheticText(view, win,
+        @"for i in $(seq 1 40); do echo \"SCROLL_ROW_$i\"; done; echo COPY_TARGET_XYZ\r");
+    pumpRunLoopMs(550);
+
+    [view findText:@"SCROLL_ROW_5" backwards:YES];
+    [view display];
+    [view findText:@"COPY_TARGET_XYZ" backwards:NO];
+    [view display];
+    [view findText:@"" backwards:NO];
+    [view display];
+
+    // Simulate mouse drag selection across visible screen and verify copy:
+    NSPoint p1 = [view convertPoint:NSMakePoint(14, 14) toView:nil];
+    NSPoint p2 = [view convertPoint:NSMakePoint(500, 505) toView:nil];
+    NSEvent *md = [NSEvent mouseEventWithType:NSLeftMouseDown
+                                     location:p1
+                                modifierFlags:0
+                                    timestamp:0
+                                 windowNumber:[win windowNumber]
+                                      context:nil
+                                  eventNumber:1
+                                   clickCount:1
+                                     pressure:1.0];
+    NSEvent *mg = [NSEvent mouseEventWithType:NSLeftMouseDragged
+                                     location:p2
+                                modifierFlags:0
+                                    timestamp:0
+                                 windowNumber:[win windowNumber]
+                                      context:nil
+                                  eventNumber:2
+                                   clickCount:1
+                                     pressure:1.0];
+    NSEvent *mu = [NSEvent mouseEventWithType:NSLeftMouseUp
+                                     location:p2
+                                modifierFlags:0
+                                    timestamp:0
+                                 windowNumber:[win windowNumber]
+                                      context:nil
+                                  eventNumber:3
+                                   clickCount:1
+                                     pressure:1.0];
+    [view mouseDown:md];
+    [view mouseDragged:mg];
+    [view mouseUp:mu];
+    [view display];
+
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [pb setString:@"OLD_CLIPBOARD" forType:NSStringPboardType];
+    [view copy:nil];
+    NSString *copied = [pb stringForType:NSStringPboardType];
+    LT_ASSERT(copied && [copied rangeOfString:@"COPY_TARGET_XYZ"].location != NSNotFound,
+              "Expected copy: to include 'COPY_TARGET_XYZ', got '%s'",
+              copied ? [copied UTF8String] : "(nil)");
+
+    // 7. Test paste: (bash readline bracketed paste inserts command; Enter executes it)
+    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [pb setString:@"printf '\\033]0;PastedTitleOK\\007'" forType:NSStringPboardType];
+    [view paste:nil];
+    pumpRunLoopMs(120);
+    sendSyntheticText(view, win, @"\r");
+    LT_ASSERT(waitForTitle(view, @"PastedTitleOK", 4000),
+              "Expected paste: + Enter to update title to 'PastedTitleOK', got '%s'",
+              [[view terminalTitle] UTF8String]);
+
+    // 8. Test clearScrollback:
+    [view clearScrollback:nil];
+    [view display];
+
+    // 9. Test clean shell exit -> LTTerminalDidExit notification
+    sendSyntheticText(view, win, @"exit\r");
+    int wait = 0;
+    while (wait < 4000 && obs->exitNotifCount == 0) {
+        pumpRunLoopMs(30);
+        wait += 30;
+    }
+    LT_ASSERT(obs->exitNotifCount == 1 && obs->lastExitObject == view,
+              "Expected LTTerminalDidExit notification with object==view (count=%d)",
+              obs->exitNotifCount);
+    LT_ASSERT([view hasExited], "Expected hasExited=YES after shell exit");
+
+    // 10. Verify stopShell on an active second view tears down cleanly
+    LTTerminalView *view2 = [[LTTerminalView alloc] initWithFrame:NSMakeRect(0, 0, 640, 400)];
+    [view2 startShell];
+    pumpRunLoopMs(200);
+    [view2 stopShell];
+    LT_ASSERT([view2 hasExited], "Expected hasExited=YES after stopShell");
+    [view2 release];
+
+    [[NSNotificationCenter defaultCenter] removeObserver:obs];
+    [obs release];
+    [view removeFromSuperview];
+    [view release];
+    [win close];
+    [win release];
+
+    printf("LTTerminalView tests complete: %d passed, %d failed\n", gPassed, gFailed);
+    [pool release];
+    return (gFailed == 0) ? 0 : 1;
+}

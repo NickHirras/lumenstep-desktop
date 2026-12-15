@@ -1,0 +1,1881 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import "LPModels.h"
+#include <poppler.h>
+#include <cairo.h>
+#include <cairo-pdf.h>
+#include <glib.h>
+#include <math.h>
+#include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <libgen.h>
+#include <sys/stat.h>
+
+static NSString *const LPErrorDomain = @"org.lumenstep.preview";
+
+static NSError *LPMakeError(NSInteger code, NSString *msg) {
+    return [NSError errorWithDomain:LPErrorDomain
+                               code:code
+                           userInfo:[NSDictionary dictionaryWithObject:(msg ?: @"Unknown error")
+                                                                forKey:NSLocalizedDescriptionKey]];
+}
+
+static inline unsigned char clampByte(float v) {
+    if (v <= 0.0f) return 0;
+    if (v >= 255.0f) return 255;
+    return (unsigned char)(v + 0.5f);
+}
+
+static void rgbFromHex(int hex, double *r, double *g, double *b) {
+    *r = ((hex >> 16) & 255) / 255.0;
+    *g = ((hex >> 8) & 255) / 255.0;
+    *b = (hex & 255) / 255.0;
+}
+
+static int hexFromPopplerColor(const PopplerColor *c) {
+    if (!c) return 0xf59e0b;
+    int r = (int)((c->red / 65535.0) * 255.0 + 0.5);
+    int g = (int)((c->green / 65535.0) * 255.0 + 0.5);
+    int b = (int)((c->blue / 65535.0) * 255.0 + 0.5);
+    if (r < 0) r = 0;
+    if (r > 255) r = 255;
+    if (g < 0) g = 0;
+    if (g > 255) g = 255;
+    if (b < 0) b = 0;
+    if (b > 255) b = 255;
+    return (r << 16) | (g << 8) | b;
+}
+
+static PopplerColor popplerColorFromHex(int hex) {
+    PopplerColor c;
+    c.red   = (guint16)(((hex >> 16) & 255) * 257);
+    c.green = (guint16)(((hex >> 8) & 255) * 257);
+    c.blue  = (guint16)((hex & 255) * 257);
+    return c;
+}
+
+// --- Safe Atomic File Helpers ---
+
+BOOL LPValidateSafeOutputPath(NSString *destPath, NSError **outError) {
+    if (![destPath length]) {
+        if (outError) *outError = LPMakeError(100, @"Destination path is empty.");
+        return NO;
+    }
+    NSString *expanded = [destPath stringByStandardizingPath];
+    const char *cpath = [expanded fileSystemRepresentation];
+    if (!cpath || !cpath[0]) {
+        if (outError) *outError = LPMakeError(101, @"Invalid destination path.");
+        return NO;
+    }
+    struct stat st;
+    if (lstat(cpath, &st) == 0) {
+        if (S_ISLNK(st.st_mode)) {
+            if (outError) *outError = LPMakeError(102, @"Refusing to overwrite a symbolic link for safety.");
+            return NO;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            if (outError) *outError = LPMakeError(103, @"Destination path is a directory.");
+            return NO;
+        }
+        if (!S_ISREG(st.st_mode)) {
+            if (outError) *outError = LPMakeError(104, @"Destination path is not a regular file.");
+            return NO;
+        }
+    } else if (errno != ENOENT) {
+        if (outError) {
+            *outError = LPMakeError(105, [NSString stringWithFormat:@"Cannot inspect destination: %s", strerror(errno)]);
+        }
+        return NO;
+    }
+
+    NSString *dir = [expanded stringByDeletingLastPathComponent];
+    if (![dir length]) dir = @".";
+    const char *cdir = [dir fileSystemRepresentation];
+    struct stat dst;
+    if (stat(cdir, &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+        if (outError) *outError = LPMakeError(106, @"Destination directory does not exist.");
+        return NO;
+    }
+    if (access(cdir, W_OK | X_OK) != 0) {
+        if (outError) *outError = LPMakeError(107, @"Destination directory is not writable.");
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL LPCreateAtomicTempFile(NSString *destPath, NSString **outTmpPath, int *outFd, NSError **outError) {
+    if (!LPValidateSafeOutputPath(destPath, outError)) return NO;
+    NSString *expanded = [destPath stringByStandardizingPath];
+    NSString *dir = [expanded stringByDeletingLastPathComponent];
+    if (![dir length]) dir = @".";
+    NSString *tmplStr = [dir stringByAppendingPathComponent:@".lumen-preview-tmp-XXXXXX"];
+    const char *ctmpl = [tmplStr fileSystemRepresentation];
+    char *buf = strdup(ctmpl);
+    if (!buf) {
+        if (outError) *outError = LPMakeError(108, @"Out of memory allocating temp filename.");
+        return NO;
+    }
+    int fd = mkstemp(buf);
+    if (fd < 0) {
+        int err = errno;
+        free(buf);
+        if (outError) {
+            *outError = LPMakeError(109, [NSString stringWithFormat:@"Failed to create temporary file: %s", strerror(err)]);
+        }
+        return NO;
+    }
+    *outTmpPath = [NSString stringWithUTF8String:buf];
+    *outFd = fd;
+    free(buf);
+    return YES;
+}
+
+static void LPAbortAtomicTempFile(NSString *tmpPath, int fd) {
+    if (fd >= 0) close(fd);
+    if ([tmpPath length]) unlink([tmpPath fileSystemRepresentation]);
+}
+
+static BOOL LPCommitAtomicTempFile(NSString *tmpPath, int fd, NSString *destPath, NSError **outError) {
+    NSString *expanded = [destPath stringByStandardizingPath];
+    const char *ctmp = [tmpPath fileSystemRepresentation];
+    const char *cdest = [expanded fileSystemRepresentation];
+
+    // Re-check destination isn't a symlink right before rename
+    struct stat destSt;
+    mode_t targetMode = 0644;
+    if (lstat(cdest, &destSt) == 0) {
+        if (S_ISLNK(destSt.st_mode) || !S_ISREG(destSt.st_mode)) {
+            LPAbortAtomicTempFile(tmpPath, fd);
+            if (outError) *outError = LPMakeError(110, @"Destination changed to an unsafe file type.");
+            return NO;
+        }
+        targetMode = destSt.st_mode & 0777;
+    } else {
+        mode_t mask = umask(0);
+        umask(mask);
+        targetMode = 0666 & ~mask;
+    }
+
+    // Flush written data to disk
+    int syncFd = fd;
+    BOOL openedForSync = NO;
+    if (syncFd < 0) {
+        syncFd = open(ctmp, O_RDONLY);
+        openedForSync = (syncFd >= 0);
+    }
+    if (syncFd >= 0) {
+        struct stat tst;
+        if (fstat(syncFd, &tst) != 0 || tst.st_size == 0) {
+            if (openedForSync) close(syncFd);
+            LPAbortAtomicTempFile(tmpPath, fd);
+            if (outError) *outError = LPMakeError(111, @"Exported file is empty; original file untouched.");
+            return NO;
+        }
+        fsync(syncFd);
+        fchmod(syncFd, targetMode);
+        if (openedForSync) close(syncFd);
+    }
+    if (fd >= 0) close(fd);
+
+    if (rename(ctmp, cdest) != 0) {
+        int err = errno;
+        unlink(ctmp);
+        if (outError) {
+            *outError = LPMakeError(112, [NSString stringWithFormat:@"Failed to commit saved file: %s", strerror(err)]);
+        }
+        return NO;
+    }
+
+    // Best-effort parent directory fsync
+    NSString *dir = [expanded stringByDeletingLastPathComponent];
+    int dfd = open([[dir length] ? dir : @"." fileSystemRepresentation], O_RDONLY | O_DIRECTORY);
+    if (dfd >= 0) {
+        fsync(dfd);
+        close(dfd);
+    }
+    return YES;
+}
+
+static BOOL LPWriteDataAtomically(NSData *data, NSString *destPath, NSError **outError) {
+    if (![data length]) {
+        if (outError) *outError = LPMakeError(113, @"No encoded data to write.");
+        return NO;
+    }
+    NSString *tmpPath = nil;
+    int fd = -1;
+    if (!LPCreateAtomicTempFile(destPath, &tmpPath, &fd, outError)) return NO;
+
+    const unsigned char *bytes = (const unsigned char *)[data bytes];
+    NSUInteger total = [data length];
+    NSUInteger written = 0;
+    while (written < total) {
+        ssize_t n = write(fd, bytes + written, total - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            int err = errno;
+            LPAbortAtomicTempFile(tmpPath, fd);
+            if (outError) {
+                *outError = LPMakeError(114, [NSString stringWithFormat:@"Write failed: %s", strerror(err)]);
+            }
+            return NO;
+        }
+        written += (NSUInteger)n;
+    }
+    return LPCommitAtomicTempFile(tmpPath, fd, destPath, outError);
+}
+
+// --- LPAnnotation ---
+
+@implementation LPAnnotation
+
++ (LPAnnotation *)annotationWithTool:(LPAnnotationTool)t page:(NSUInteger)page {
+    LPAnnotation *a = [[[LPAnnotation alloc] init] autorelease];
+    a->tool = t;
+    a->pageIndex = page;
+    a->colorHex = (t == LPToolHighlight) ? 0xfacc15 : 0xef4444;
+    a->strokeWidth = (t == LPToolFreehand) ? 2.5 : 2.2;
+    a->opacity = (t == LPToolHighlight) ? 0.38 : 1.0;
+    return a;
+}
+
+- (id)init {
+    self = [super init];
+    if (self) {
+        points = [[NSMutableArray alloc] init];
+        text = [@"" copy];
+        colorHex = 0xef4444;
+        strokeWidth = 2.2;
+        opacity = 1.0;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [points release];
+    [text release];
+    [super dealloc];
+}
+
+- (id)copyWithZone:(NSZone *)zone {
+    LPAnnotation *c = [[LPAnnotation allocWithZone:zone] init];
+    c->uid = uid;
+    c->tool = tool;
+    c->pageIndex = pageIndex;
+    c->rect = rect;
+    c->startPoint = startPoint;
+    c->endPoint = endPoint;
+    [c->points release];
+    c->points = [points mutableCopyWithZone:zone];
+    [c->text release];
+    c->text = [text copyWithZone:zone];
+    c->colorHex = colorHex;
+    c->strokeWidth = strokeWidth;
+    c->opacity = opacity;
+    c->fromSourcePDF = fromSourcePDF;
+    return c;
+}
+
+- (NSString *)toolDisplayName {
+    switch (tool) {
+        case LPToolHighlight: return @"Highlight";
+        case LPToolRectangle: return @"Rectangle";
+        case LPToolEllipse:   return @"Ellipse";
+        case LPToolArrow:     return @"Arrow";
+        case LPToolText:      return @"Text";
+        case LPToolNote:      return @"Note";
+        case LPToolFreehand:  return @"Freehand";
+        default:              return @"Markup";
+    }
+}
+
+- (NSRect)boundingRect {
+    if (tool == LPToolArrow) {
+        CGFloat x1 = MIN(startPoint.x, endPoint.x) - 8;
+        CGFloat y1 = MIN(startPoint.y, endPoint.y) - 8;
+        CGFloat x2 = MAX(startPoint.x, endPoint.x) + 8;
+        CGFloat y2 = MAX(startPoint.y, endPoint.y) + 8;
+        return NSMakeRect(x1, y1, MAX(12, x2 - x1), MAX(12, y2 - y1));
+    }
+    if (tool == LPToolFreehand && [points count] > 0) {
+        NSPoint p0 = [[points objectAtIndex:0] pointValue];
+        CGFloat minX = p0.x, maxX = p0.x, minY = p0.y, maxY = p0.y;
+        for (NSValue *v in points) {
+            NSPoint p = [v pointValue];
+            if (p.x < minX) minX = p.x;
+            if (p.x > maxX) maxX = p.x;
+            if (p.y < minY) minY = p.y;
+            if (p.y > maxY) maxY = p.y;
+        }
+        return NSMakeRect(minX - 6, minY - 6, MAX(12, maxX - minX + 12), MAX(12, maxY - minY + 12));
+    }
+    return rect;
+}
+
+@end
+
+// --- LPOutlineItem ---
+
+@implementation LPOutlineItem
+- (void)dealloc {
+    [title release];
+    [super dealloc];
+}
+@end
+
+// --- LPSearchMatch ---
+
+@implementation LPSearchMatch
+@end
+
+// --- LPPageState ---
+
+@implementation LPPageState
+
+- (id)init {
+    self = [super init];
+    if (self) {
+        annotations = [[NSMutableArray alloc] init];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [annotations release];
+    [super dealloc];
+}
+
+- (id)copyWithZone:(NSZone *)zone {
+    LPPageState *c = [[LPPageState allocWithZone:zone] init];
+    c->rotationDegrees = rotationDegrees;
+    c->flipHorizontal = flipHorizontal;
+    c->flipVertical = flipVertical;
+    c->hasCrop = hasCrop;
+    c->cropRect = cropRect;
+    for (LPAnnotation *a in annotations) {
+        LPAnnotation *ac = [a copyWithZone:zone];
+        [c->annotations addObject:ac];
+        [ac release];
+    }
+    return c;
+}
+
+@end
+
+// --- Internal Undo Snapshot ---
+
+@interface LPUndoSnapshot : NSObject {
+@public
+    NSUInteger pageIndex;
+    BOOL wholeDocument;
+    LPPageState *pageState;
+    LPImageAdjustments adjustments;
+}
+@end
+
+@implementation LPUndoSnapshot
+- (void)dealloc {
+    [pageState release];
+    [super dealloc];
+}
+@end
+
+// --- Cairo Drawing Helpers ---
+
+static void applyPageTransformToCairo(cairo_t *cr, LPPageState *st, NSSize sourceSize, double scale) {
+    NSRect c = st->hasCrop ? st->cropRect : NSMakeRect(0, 0, sourceSize.width, sourceSize.height);
+    double cw = c.size.width;
+    double ch = c.size.height;
+    NSInteger rot = ((st->rotationDegrees % 360) + 360) % 360;
+
+    cairo_scale(cr, scale, scale);
+    if (rot == 90) {
+        cairo_translate(cr, ch, 0.0);
+        cairo_rotate(cr, M_PI / 2.0);
+    } else if (rot == 180) {
+        cairo_translate(cr, cw, ch);
+        cairo_rotate(cr, M_PI);
+    } else if (rot == 270) {
+        cairo_translate(cr, 0.0, cw);
+        cairo_rotate(cr, -M_PI / 2.0);
+    }
+    if (st->flipHorizontal) {
+        cairo_translate(cr, cw, 0.0);
+        cairo_scale(cr, -1.0, 1.0);
+    }
+    if (st->flipVertical) {
+        cairo_translate(cr, 0.0, ch);
+        cairo_scale(cr, 1.0, -1.0);
+    }
+    cairo_translate(cr, -c.origin.x, -c.origin.y);
+}
+
+static void drawRoundedRectCairo(cairo_t *cr, double x, double y, double w, double h, double r) {
+    if (r > w * 0.5) r = w * 0.5;
+    if (r > h * 0.5) r = h * 0.5;
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -M_PI / 2.0, 0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0, M_PI / 2.0);
+    cairo_arc(cr, x + r, y + h - r, r, M_PI / 2.0, M_PI);
+    cairo_arc(cr, x + r, y + r, r, M_PI, 3.0 * M_PI / 2.0);
+    cairo_close_path(cr);
+}
+
+static void drawAnnotationCairo(cairo_t *cr, LPAnnotation *a) {
+    if (a->fromSourcePDF) return; // Already rendered by Poppler itself
+    double r, g, b;
+    rgbFromHex(a->colorHex, &r, &g, &b);
+    double sw = MAX(1.0, a->strokeWidth);
+
+    cairo_save(cr);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+    switch (a->tool) {
+        case LPToolHighlight: {
+            cairo_set_source_rgba(cr, r, g, b, a->opacity > 0.05 ? a->opacity : 0.36);
+            drawRoundedRectCairo(cr, a->rect.origin.x, a->rect.origin.y,
+                                 a->rect.size.width, a->rect.size.height, 2.5);
+            cairo_fill(cr);
+            break;
+        }
+        case LPToolRectangle: {
+            cairo_set_source_rgba(cr, r, g, b, 0.10);
+            drawRoundedRectCairo(cr, a->rect.origin.x, a->rect.origin.y,
+                                 a->rect.size.width, a->rect.size.height, 3.0);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, r, g, b, 0.96);
+            cairo_set_line_width(cr, sw);
+            cairo_stroke(cr);
+            break;
+        }
+        case LPToolEllipse: {
+            double cx = a->rect.origin.x + a->rect.size.width * 0.5;
+            double cy = a->rect.origin.y + a->rect.size.height * 0.5;
+            double rx = MAX(1.0, a->rect.size.width * 0.5);
+            double ry = MAX(1.0, a->rect.size.height * 0.5);
+            cairo_save(cr);
+            cairo_translate(cr, cx, cy);
+            cairo_scale(cr, rx, ry);
+            cairo_arc(cr, 0.0, 0.0, 1.0, 0.0, 2.0 * M_PI);
+            cairo_restore(cr);
+            cairo_set_source_rgba(cr, r, g, b, 0.10);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, r, g, b, 0.96);
+            cairo_set_line_width(cr, sw);
+            cairo_stroke(cr);
+            break;
+        }
+        case LPToolArrow: {
+            double x1 = a->startPoint.x, y1 = a->startPoint.y;
+            double x2 = a->endPoint.x, y2 = a->endPoint.y;
+            cairo_set_source_rgba(cr, r, g, b, 0.96);
+            cairo_set_line_width(cr, sw);
+            cairo_move_to(cr, x1, y1);
+            cairo_line_to(cr, x2, y2);
+            cairo_stroke(cr);
+
+            double angle = atan2(y2 - y1, x2 - x1);
+            double headLen = MAX(10.0, sw * 4.5);
+            double spread = 0.45;
+            cairo_move_to(cr, x2, y2);
+            cairo_line_to(cr, x2 - headLen * cos(angle - spread), y2 - headLen * sin(angle - spread));
+            cairo_move_to(cr, x2, y2);
+            cairo_line_to(cr, x2 - headLen * cos(angle + spread), y2 - headLen * sin(angle + spread));
+            cairo_stroke(cr);
+            break;
+        }
+        case LPToolText: {
+            NSString *txt = [a->text length] ? a->text : @"Annotation";
+            double x = a->rect.origin.x, y = a->rect.origin.y;
+            double w = MAX(90.0, a->rect.size.width);
+            double h = MAX(26.0, a->rect.size.height);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.92);
+            drawRoundedRectCairo(cr, x, y, w, h, 4.0);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, r, g, b, 0.92);
+            cairo_set_line_width(cr, 1.4);
+            cairo_stroke(cr);
+
+            cairo_select_font_face(cr, "Inter", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+            cairo_set_font_size(cr, 13.0);
+            cairo_set_source_rgba(cr, r, g, b, 1.0);
+            cairo_move_to(cr, x + 7.0, y + 17.5);
+            cairo_show_text(cr, [txt UTF8String]);
+            break;
+        }
+        case LPToolNote: {
+            double x = a->rect.origin.x, y = a->rect.origin.y;
+            double w = MAX(130.0, a->rect.size.width);
+            double h = MAX(42.0, a->rect.size.height);
+            // Warm sticky note badge
+            cairo_set_source_rgba(cr, 0.996, 0.953, 0.780, 0.96);
+            drawRoundedRectCairo(cr, x, y, w, h, 5.0);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, 0.851, 0.467, 0.024, 0.92);
+            cairo_set_line_width(cr, 1.3);
+            cairo_stroke(cr);
+
+            cairo_select_font_face(cr, "Inter", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+            cairo_set_font_size(cr, 10.0);
+            cairo_set_source_rgba(cr, 0.573, 0.251, 0.055, 1.0);
+            cairo_move_to(cr, x + 8.0, y + 14.0);
+            cairo_show_text(cr, "NOTE");
+
+            NSString *txt = [a->text length] ? a->text : @"Sticky note";
+            cairo_select_font_face(cr, "Inter", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+            cairo_set_font_size(cr, 11.5);
+            cairo_set_source_rgba(cr, 0.18, 0.22, 0.29, 1.0);
+            cairo_move_to(cr, x + 8.0, y + 30.0);
+            cairo_show_text(cr, [txt UTF8String]);
+            break;
+        }
+        case LPToolFreehand: {
+            if ([a->points count] >= 2) {
+                cairo_set_source_rgba(cr, r, g, b, 0.95);
+                cairo_set_line_width(cr, sw);
+                NSPoint p0 = [[a->points objectAtIndex:0] pointValue];
+                cairo_move_to(cr, p0.x, p0.y);
+                for (NSUInteger i = 1; i < [a->points count]; i++) {
+                    NSPoint p = [[a->points objectAtIndex:i] pointValue];
+                    cairo_line_to(cr, p.x, p.y);
+                }
+                cairo_stroke(cr);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    cairo_restore(cr);
+}
+
+static NSImage *imageFromCairoARGB32Surface(cairo_surface_t *surface, NSSize logicalSize) {
+    cairo_surface_flush(surface);
+    int w = cairo_image_surface_get_width(surface);
+    int h = cairo_image_surface_get_height(surface);
+    int stride = cairo_image_surface_get_stride(surface);
+    unsigned char *src = cairo_image_surface_get_data(surface);
+    if (!src || w <= 0 || h <= 0) return nil;
+
+    NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL
+                      pixelsWide:w
+                      pixelsHigh:h
+                   bitsPerSample:8
+                 samplesPerPixel:4
+                        hasAlpha:YES
+                        isPlanar:NO
+                  colorSpaceName:NSCalibratedRGBColorSpace
+                     bytesPerRow:w * 4
+                    bitsPerPixel:32] autorelease];
+    unsigned char *dst = [rep bitmapData];
+    for (int y = 0; y < h; y++) {
+        const uint32_t *srow = (const uint32_t *)(src + y * stride);
+        unsigned char *drow = dst + y * w * 4;
+        for (int x = 0; x < w; x++) {
+            uint32_t px = srow[x];
+            unsigned char a = (unsigned char)((px >> 24) & 0xFF);
+            unsigned char r = (unsigned char)((px >> 16) & 0xFF);
+            unsigned char g = (unsigned char)((px >> 8) & 0xFF);
+            unsigned char b = (unsigned char)(px & 0xFF);
+            if (a > 0 && a < 255) {
+                // Unpremultiply for AppKit calibrated RGB
+                int ri = (r * 255) / a; if (ri > 255) ri = 255;
+                int gi = (g * 255) / a; if (gi > 255) gi = 255;
+                int bi = (b * 255) / a; if (bi > 255) bi = 255;
+                r = (unsigned char)ri;
+                g = (unsigned char)gi;
+                b = (unsigned char)bi;
+            }
+            drow[x * 4 + 0] = r;
+            drow[x * 4 + 1] = g;
+            drow[x * 4 + 2] = b;
+            drow[x * 4 + 3] = a;
+        }
+    }
+
+    NSImage *img = [[[NSImage alloc] initWithSize:logicalSize] autorelease];
+    [img addRepresentation:rep];
+    return img;
+}
+
+static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surface, BOOL opaqueWhite) {
+    cairo_surface_flush(surface);
+    int w = cairo_image_surface_get_width(surface);
+    int h = cairo_image_surface_get_height(surface);
+    int stride = cairo_image_surface_get_stride(surface);
+    unsigned char *src = cairo_image_surface_get_data(surface);
+    if (!src || w <= 0 || h <= 0) return nil;
+
+    NSInteger spp = opaqueWhite ? 3 : 4;
+    NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL
+                      pixelsWide:w
+                      pixelsHigh:h
+                   bitsPerSample:8
+                 samplesPerPixel:spp
+                        hasAlpha:!opaqueWhite
+                        isPlanar:NO
+                  colorSpaceName:NSCalibratedRGBColorSpace
+                     bytesPerRow:w * spp
+                    bitsPerPixel:spp * 8] autorelease];
+    unsigned char *dst = [rep bitmapData];
+    for (int y = 0; y < h; y++) {
+        const uint32_t *srow = (const uint32_t *)(src + y * stride);
+        unsigned char *drow = dst + y * w * spp;
+        for (int x = 0; x < w; x++) {
+            uint32_t px = srow[x];
+            unsigned char a = (unsigned char)((px >> 24) & 0xFF);
+            unsigned char r = (unsigned char)((px >> 16) & 0xFF);
+            unsigned char g = (unsigned char)((px >> 8) & 0xFF);
+            unsigned char b = (unsigned char)(px & 0xFF);
+            if (opaqueWhite) {
+                // Blend premultiplied over white
+                unsigned int invA = 255 - a;
+                drow[x * 3 + 0] = (unsigned char)MIN(255U, r + invA);
+                drow[x * 3 + 1] = (unsigned char)MIN(255U, g + invA);
+                drow[x * 3 + 2] = (unsigned char)MIN(255U, b + invA);
+            } else {
+                if (a > 0 && a < 255) {
+                    int ri = (r * 255) / a; if (ri > 255) ri = 255;
+                    int gi = (g * 255) / a; if (gi > 255) gi = 255;
+                    int bi = (b * 255) / a; if (bi > 255) bi = 255;
+                    r = (unsigned char)ri;
+                    g = (unsigned char)gi;
+                    b = (unsigned char)bi;
+                }
+                drow[x * 4 + 0] = r;
+                drow[x * 4 + 1] = g;
+                drow[x * 4 + 2] = b;
+                drow[x * 4 + 3] = a;
+            }
+        }
+    }
+    return rep;
+}
+
+// --- LPDocument ---
+
+@implementation LPDocument
+
++ (NSArray *)supportedFileExtensions {
+    return [NSArray arrayWithObjects:
+        @"pdf", @"png", @"jpg", @"jpeg", @"tif", @"tiff", @"gif", @"bmp", @"ico", @"ppm", @"pgm", @"pbm", nil];
+}
+
++ (BOOL)isSupportedPath:(NSString *)path {
+    NSString *ext = [[path pathExtension] lowercaseString];
+    return [[self supportedFileExtensions] containsObject:ext];
+}
+
++ (LPExportFormat)exportFormatForPath:(NSString *)path fallback:(LPExportFormat)fallback {
+    NSString *ext = [[path pathExtension] lowercaseString];
+    if ([ext isEqualToString:@"pdf"]) return LPExportFormatPDF;
+    if ([ext isEqualToString:@"png"]) return LPExportFormatPNG;
+    if ([ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"]) return LPExportFormatJPEG;
+    if ([ext isEqualToString:@"tif"] || [ext isEqualToString:@"tiff"]) return LPExportFormatTIFF;
+    return fallback;
+}
+
++ (NSString *)humanReadableFileSize:(unsigned long long)bytes {
+    if (bytes < 1024ULL) return [NSString stringWithFormat:@"%llu B", bytes];
+    if (bytes < 1024ULL * 1024ULL) return [NSString stringWithFormat:@"%.1f KB", bytes / 1024.0];
+    if (bytes < 1024ULL * 1024ULL * 1024ULL) return [NSString stringWithFormat:@"%.2f MB", bytes / (1024.0 * 1024.0)];
+    return [NSString stringWithFormat:@"%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0)];
+}
+
+- (void)loadOutlineIter:(PopplerIndexIter *)iter depth:(NSUInteger)depth {
+    if (!iter) return;
+    do {
+        PopplerAction *action = poppler_index_iter_get_action(iter);
+        if (action) {
+            if (action->type == POPPLER_ACTION_GOTO_DEST) {
+                PopplerActionGotoDest *gd = (PopplerActionGotoDest *)action;
+                NSUInteger pIdx = 0;
+                PopplerDest *dest = gd->dest;
+                PopplerDest *resolved = NULL;
+                if (dest && dest->type == POPPLER_DEST_NAMED && dest->named_dest) {
+                    resolved = poppler_document_find_dest((PopplerDocument *)popplerDoc, dest->named_dest);
+                    if (resolved) dest = resolved;
+                }
+                if (dest && dest->page_num > 0) {
+                    pIdx = (NSUInteger)(dest->page_num - 1);
+                }
+                if (resolved) poppler_dest_free(resolved);
+
+                if (gd->title && gd->title[0]) {
+                    LPOutlineItem *item = [[[LPOutlineItem alloc] init] autorelease];
+                    item->title = [[NSString stringWithUTF8String:gd->title] copy];
+                    item->pageIndex = (pIdx < pageCount) ? pIdx : 0;
+                    item->depth = depth;
+                    [outlineItems addObject:item];
+                }
+            }
+            poppler_action_free(action);
+        }
+        PopplerIndexIter *child = poppler_index_iter_get_child(iter);
+        if (child) {
+            [self loadOutlineIter:child depth:depth + 1];
+            poppler_index_iter_free(child);
+        }
+    } while (poppler_index_iter_next(iter));
+}
+
+- (void)loadExistingPDFAnnotations {
+    if (!popplerDoc) return;
+    PopplerDocument *pdoc = (PopplerDocument *)popplerDoc;
+    for (NSUInteger i = 0; i < pageCount; i++) {
+        PopplerPage *page = poppler_document_get_page(pdoc, (int)i);
+        if (!page) continue;
+        double pw = 0, ph = 0;
+        poppler_page_get_size(page, &pw, &ph);
+        GList *list = poppler_page_get_annot_mapping(page);
+        LPPageState *st = [pageStates objectAtIndex:i];
+        for (GList *l = list; l != NULL; l = l->next) {
+            PopplerAnnotMapping *m = (PopplerAnnotMapping *)l->data;
+            if (!m || !m->annot) continue;
+            PopplerAnnotType atype = poppler_annot_get_annot_type(m->annot);
+            LPAnnotationTool tool = LPToolNote;
+            BOOL include = NO;
+            if (atype == POPPLER_ANNOT_TEXT) { tool = LPToolNote; include = YES; }
+            else if (atype == POPPLER_ANNOT_FREE_TEXT) { tool = LPToolText; include = YES; }
+            else if (atype == POPPLER_ANNOT_HIGHLIGHT) { tool = LPToolHighlight; include = YES; }
+            else if (atype == POPPLER_ANNOT_SQUARE) { tool = LPToolRectangle; include = YES; }
+            else if (atype == POPPLER_ANNOT_CIRCLE) { tool = LPToolEllipse; include = YES; }
+            else if (atype == POPPLER_ANNOT_LINE) { tool = LPToolArrow; include = YES; }
+            else if (atype == POPPLER_ANNOT_INK) { tool = LPToolFreehand; include = YES; }
+            if (!include) continue;
+
+            LPAnnotation *a = [LPAnnotation annotationWithTool:tool page:i];
+            a->uid = ++nextAnnotationUID;
+            a->fromSourcePDF = YES;
+            a->rect = NSMakeRect(m->area.x1, ph - m->area.y2,
+                                 MAX(1.0, m->area.x2 - m->area.x1),
+                                 MAX(1.0, m->area.y2 - m->area.y1));
+            gchar *contents = poppler_annot_get_contents(m->annot);
+            if (contents) {
+                [a->text release];
+                a->text = [[NSString stringWithUTF8String:contents] copy];
+                g_free(contents);
+            }
+            PopplerColor *col = poppler_annot_get_color(m->annot);
+            if (col) {
+                a->colorHex = hexFromPopplerColor(col);
+                poppler_color_free(col);
+            }
+            [st->annotations addObject:a];
+        }
+        poppler_page_free_annot_mapping(list);
+        g_object_unref(page);
+    }
+}
+
+- (NSString *)formatPopplerDateTime:(GDateTime *)dt {
+    if (!dt) return @"";
+    gchar *s = g_date_time_format(dt, "%Y-%m-%d %H:%M");
+    NSString *res = s ? [NSString stringWithUTF8String:s] : @"";
+    if (s) g_free(s);
+    g_date_time_unref(dt);
+    return res;
+}
+
+- (BOOL)loadPDFAtPath:(NSString *)path password:(NSString *)password error:(NSError **)outError {
+    GError *gerr = NULL;
+    gchar *uri = g_filename_to_uri([path fileSystemRepresentation], NULL, &gerr);
+    if (!uri) {
+        if (outError) {
+            *outError = LPMakeError(200, gerr ? [NSString stringWithUTF8String:gerr->message] : @"Invalid PDF path.");
+        }
+        if (gerr) g_error_free(gerr);
+        return NO;
+    }
+
+    PopplerDocument *doc = poppler_document_new_from_file(uri, password ? [password UTF8String] : NULL, &gerr);
+    g_free(uri);
+    if (!doc) {
+        NSInteger code = (gerr && gerr->code == POPPLER_ERROR_ENCRYPTED) ? 201 : 202;
+        NSString *msg = gerr ? [NSString stringWithUTF8String:gerr->message] : @"Failed to open PDF.";
+        if (gerr) g_error_free(gerr);
+        if (outError) *outError = LPMakeError(code, msg);
+        return NO;
+    }
+
+    int n = poppler_document_get_n_pages(doc);
+    if (n <= 0) {
+        g_object_unref(doc);
+        if (outError) *outError = LPMakeError(203, @"PDF document contains zero pages.");
+        return NO;
+    }
+
+    popplerDoc = doc;
+    kind = LPDocumentKindPDF;
+    pageCount = (NSUInteger)n;
+    formatLabel = [@"PDF Document" copy];
+    isEncrypted = (password != nil && [password length] > 0);
+
+    gchar *tmp = NULL;
+    tmp = poppler_document_get_title(doc);
+    metaTitle = tmp ? [[NSString stringWithUTF8String:tmp] copy] : [@"" copy];
+    if (tmp) g_free(tmp);
+
+    tmp = poppler_document_get_author(doc);
+    metaAuthor = tmp ? [[NSString stringWithUTF8String:tmp] copy] : [@"" copy];
+    if (tmp) g_free(tmp);
+
+    tmp = poppler_document_get_subject(doc);
+    metaSubject = tmp ? [[NSString stringWithUTF8String:tmp] copy] : [@"" copy];
+    if (tmp) g_free(tmp);
+
+    tmp = poppler_document_get_keywords(doc);
+    metaKeywords = tmp ? [[NSString stringWithUTF8String:tmp] copy] : [@"" copy];
+    if (tmp) g_free(tmp);
+
+    tmp = poppler_document_get_creator(doc);
+    metaCreator = tmp ? [[NSString stringWithUTF8String:tmp] copy] : [@"" copy];
+    if (tmp) g_free(tmp);
+
+    tmp = poppler_document_get_producer(doc);
+    metaProducer = tmp ? [[NSString stringWithUTF8String:tmp] copy] : [@"" copy];
+    if (tmp) g_free(tmp);
+
+    tmp = poppler_document_get_pdf_version_string(doc);
+    metaPDFVersion = tmp ? [[NSString stringWithUTF8String:tmp] copy] : [@"PDF" copy];
+    if (tmp) g_free(tmp);
+
+    metaCreationDate = [[self formatPopplerDateTime:poppler_document_get_creation_date_time(doc)] copy];
+    metaModDate = [[self formatPopplerDateTime:poppler_document_get_modification_date_time(doc)] copy];
+
+    for (NSUInteger i = 0; i < pageCount; i++) {
+        LPPageState *st = [[[LPPageState alloc] init] autorelease];
+        [pageStates addObject:st];
+    }
+
+    PopplerIndexIter *iter = poppler_index_iter_new(doc);
+    if (iter) {
+        [self loadOutlineIter:iter depth:0];
+        poppler_index_iter_free(iter);
+    }
+
+    [self loadExistingPDFAnnotations];
+    return YES;
+}
+
+- (BOOL)loadImageAtPath:(NSString *)path error:(NSError **)outError {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (![data length]) {
+        if (outError) *outError = LPMakeError(300, @"Could not read image file.");
+        return NO;
+    }
+
+    NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:data];
+    if (!rep) {
+        NSImage *img = [[[NSImage alloc] initWithData:data] autorelease];
+        if (!img) {
+            if (outError) *outError = LPMakeError(301, @"Unsupported or corrupted image file.");
+            return NO;
+        }
+        NSData *tiff = [img TIFFRepresentation];
+        rep = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
+    }
+    if (!rep || [rep pixelsWide] <= 0 || [rep pixelsHigh] <= 0) {
+        if (outError) *outError = LPMakeError(302, @"Image contains no decodable bitmap data.");
+        return NO;
+    }
+
+    NSInteger w = [rep pixelsWide];
+    NSInteger h = [rep pixelsHigh];
+    if (w > 16384 || h > 16384) {
+        if (outError) *outError = LPMakeError(303, @"Image dimensions exceed safe maximum (16384x16384).");
+        return NO;
+    }
+
+    baseRGBA = (unsigned char *)calloc((size_t)w * (size_t)h * 4, 1);
+    if (!baseRGBA) {
+        if (outError) *outError = LPMakeError(304, @"Out of memory decoding image.");
+        return NO;
+    }
+
+    NSInteger spp = [rep samplesPerPixel];
+    NSInteger bps = [rep bitsPerSample];
+    BOOL planar = [rep isPlanar];
+    NSBitmapFormat fmt = [rep bitmapFormat];
+    BOOL alphaFirst = (fmt & NSAlphaFirstBitmapFormat) != 0;
+    BOOL nonPremul = (fmt & NSAlphaNonpremultipliedBitmapFormat) != 0;
+    BOOL hasAlpha = [rep hasAlpha];
+    unsigned char *srcData = [rep bitmapData];
+    NSInteger bpr = [rep bytesPerRow];
+
+    if (!planar && bps == 8 && srcData && (spp == 1 || spp == 2 || spp == 3 || spp == 4)) {
+        for (NSInteger y = 0; y < h; y++) {
+            const unsigned char *srow = srcData + y * bpr;
+            unsigned char *drow = baseRGBA + y * w * 4;
+            for (NSInteger x = 0; x < w; x++) {
+                unsigned char r = 0, g = 0, b = 0, a = 255;
+                if (spp == 1) {
+                    r = g = b = srow[x];
+                } else if (spp == 2) {
+                    if (alphaFirst) { a = srow[x * 2]; r = g = b = srow[x * 2 + 1]; }
+                    else { r = g = b = srow[x * 2]; a = srow[x * 2 + 1]; }
+                } else if (spp == 3) {
+                    r = srow[x * 3 + 0];
+                    g = srow[x * 3 + 1];
+                    b = srow[x * 3 + 2];
+                } else {
+                    if (alphaFirst) {
+                        a = srow[x * 4 + 0];
+                        r = srow[x * 4 + 1];
+                        g = srow[x * 4 + 2];
+                        b = srow[x * 4 + 3];
+                    } else {
+                        r = srow[x * 4 + 0];
+                        g = srow[x * 4 + 1];
+                        b = srow[x * 4 + 2];
+                        a = hasAlpha ? srow[x * 4 + 3] : 255;
+                    }
+                }
+                if (hasAlpha && !nonPremul && a > 0 && a < 255) {
+                    int ri = (r * 255) / a; if (ri > 255) ri = 255;
+                    int gi = (g * 255) / a; if (gi > 255) gi = 255;
+                    int bi = (b * 255) / a; if (bi > 255) bi = 255;
+                    r = (unsigned char)ri;
+                    g = (unsigned char)gi;
+                    b = (unsigned char)bi;
+                }
+                drow[x * 4 + 0] = r;
+                drow[x * 4 + 1] = g;
+                drow[x * 4 + 2] = b;
+                drow[x * 4 + 3] = a;
+            }
+        }
+    } else {
+        for (NSInteger y = 0; y < h; y++) {
+            unsigned char *drow = baseRGBA + y * w * 4;
+            for (NSInteger x = 0; x < w; x++) {
+                NSColor *col = [[rep colorAtX:x y:y] colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+                if (col) {
+                    drow[x * 4 + 0] = clampByte((float)([col redComponent] * 255.0));
+                    drow[x * 4 + 1] = clampByte((float)([col greenComponent] * 255.0));
+                    drow[x * 4 + 2] = clampByte((float)([col blueComponent] * 255.0));
+                    drow[x * 4 + 3] = clampByte((float)([col alphaComponent] * 255.0));
+                } else {
+                    drow[x * 4 + 3] = 255;
+                }
+            }
+        }
+    }
+
+    baseWidth = w;
+    baseHeight = h;
+    baseBitsPerSample = bps > 0 ? bps : 8;
+    baseSamplesPerPixel = spp > 0 ? spp : 4;
+    baseHasAlpha = hasAlpha;
+    baseColorSpace = [[rep colorSpaceName] copy] ?: [@"RGB" copy];
+    NSSize ptSize = [rep size];
+    baseDPI = (ptSize.width > 0.5) ? (CGFloat)((w * 72.0) / ptSize.width) : 72.0;
+
+    kind = LPDocumentKindImage;
+    pageCount = 1;
+    NSString *ext = [[path pathExtension] uppercaseString];
+    formatLabel = [[NSString stringWithFormat:@"%@ Image", [ext length] ? ext : @"Raster"] copy];
+
+    LPPageState *st = [[[LPPageState alloc] init] autorelease];
+    [pageStates addObject:st];
+    return YES;
+}
+
+- (id)initWithFilePath:(NSString *)path password:(NSString *)password error:(NSError **)outError {
+    self = [super init];
+    if (!self) return nil;
+
+    pageStates = [[NSMutableArray alloc] init];
+    outlineItems = [[NSMutableArray alloc] init];
+    pageCache = [[NSMutableDictionary alloc] init];
+    pageCacheOrder = [[NSMutableArray alloc] init];
+    thumbCache = [[NSMutableDictionary alloc] init];
+    undoStack = [[NSMutableArray alloc] init];
+    adjustments = LPDefaultAdjustments();
+
+    NSString *expanded = [path stringByStandardizingPath];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if (![expanded length] || ![fm fileExistsAtPath:expanded isDirectory:&isDir] || isDir) {
+        if (outError) *outError = LPMakeError(1, @"File does not exist or is a directory.");
+        [self release];
+        return nil;
+    }
+
+    filePath = [expanded copy];
+    fileName = [[expanded lastPathComponent] copy];
+    NSDictionary *attrs = [fm attributesOfItemAtPath:expanded error:NULL];
+    fileSizeBytes = [[attrs objectForKey:NSFileSize] unsignedLongLongValue];
+    fileModifiedDate = [[attrs objectForKey:NSFileModificationDate] retain];
+
+    // Sniff magic bytes to distinguish PDF from raster images regardless of extension
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:expanded];
+    NSData *head = fh ? [fh readDataOfLength:8] : nil;
+    [fh closeFile];
+
+    BOOL isPDF = NO;
+    if ([head length] >= 4 && memcmp([head bytes], "%PDF", 4) == 0) {
+        isPDF = YES;
+    } else if ([[[expanded pathExtension] lowercaseString] isEqualToString:@"pdf"]) {
+        isPDF = YES;
+    }
+
+    BOOL ok = isPDF
+        ? [self loadPDFAtPath:expanded password:password error:outError]
+        : [self loadImageAtPath:expanded error:outError];
+
+    if (!ok) {
+        [self release];
+        return nil;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    if (popplerDoc) {
+        g_object_unref((PopplerDocument *)popplerDoc);
+        popplerDoc = NULL;
+    }
+    if (baseRGBA) {
+        free(baseRGBA);
+        baseRGBA = NULL;
+    }
+    [baseColorSpace release];
+    [filePath release];
+    [fileName release];
+    [formatLabel release];
+    [fileModifiedDate release];
+    [metaTitle release];
+    [metaAuthor release];
+    [metaSubject release];
+    [metaKeywords release];
+    [metaCreator release];
+    [metaProducer release];
+    [metaPDFVersion release];
+    [metaCreationDate release];
+    [metaModDate release];
+    [pageStates release];
+    [outlineItems release];
+    [pageCache release];
+    [pageCacheOrder release];
+    [thumbCache release];
+    [undoStack release];
+    [super dealloc];
+}
+
+// --- Getters ---
+
+- (LPDocumentKind)kind { return kind; }
+- (NSString *)filePath { return filePath; }
+- (NSString *)fileName { return fileName; }
+- (NSString *)formatLabel { return formatLabel; }
+- (unsigned long long)fileSizeBytes { return fileSizeBytes; }
+- (NSDate *)fileModifiedDate { return fileModifiedDate; }
+- (NSUInteger)pageCount { return pageCount; }
+- (BOOL)isDirty { return dirty; }
+
+- (NSString *)metaTitle { return metaTitle ?: @""; }
+- (NSString *)metaAuthor { return metaAuthor ?: @""; }
+- (NSString *)metaSubject { return metaSubject ?: @""; }
+- (NSString *)metaKeywords { return metaKeywords ?: @""; }
+- (NSString *)metaCreator { return metaCreator ?: @""; }
+- (NSString *)metaProducer { return metaProducer ?: @""; }
+- (NSString *)metaPDFVersion { return metaPDFVersion ?: @""; }
+- (NSString *)metaCreationDate { return metaCreationDate ?: @""; }
+- (NSString *)metaModDate { return metaModDate ?: @""; }
+- (BOOL)isEncrypted { return isEncrypted; }
+
+- (NSInteger)imageWidth {
+    if (kind != LPDocumentKindImage) return 0;
+    NSSize s = [self displaySizeForPage:0];
+    return (NSInteger)llround(s.width);
+}
+- (NSInteger)imageHeight {
+    if (kind != LPDocumentKindImage) return 0;
+    NSSize s = [self displaySizeForPage:0];
+    return (NSInteger)llround(s.height);
+}
+- (NSInteger)imageBitsPerSample { return baseBitsPerSample; }
+- (NSString *)imageColorSpace { return baseColorSpace ?: @"RGB"; }
+- (CGFloat)imageDPI { return baseDPI; }
+- (BOOL)imageHasAlpha { return baseHasAlpha; }
+- (NSArray *)outlineItems { return outlineItems; }
+
+- (NSUInteger)totalAnnotationCount {
+    NSUInteger total = 0;
+    for (LPPageState *st in pageStates) total += [st->annotations count];
+    return total;
+}
+
+// --- Geometry & Transforms ---
+
+- (NSSize)sourceSizeForPage:(NSUInteger)pageIndex {
+    if (pageIndex >= pageCount) return NSZeroSize;
+    if (kind == LPDocumentKindImage) {
+        return NSMakeSize((CGFloat)baseWidth, (CGFloat)baseHeight);
+    }
+    if (kind == LPDocumentKindPDF && popplerDoc) {
+        PopplerPage *page = poppler_document_get_page((PopplerDocument *)popplerDoc, (int)pageIndex);
+        if (!page) return NSMakeSize(612, 792);
+        double w = 612, h = 792;
+        poppler_page_get_size(page, &w, &h);
+        g_object_unref(page);
+        return NSMakeSize((CGFloat)w, (CGFloat)h);
+    }
+    return NSZeroSize;
+}
+
+- (LPPageState *)stateForPage:(NSUInteger)pageIndex {
+    if (pageIndex >= [pageStates count]) return nil;
+    return [pageStates objectAtIndex:pageIndex];
+}
+
+- (NSSize)displaySizeForPage:(NSUInteger)pageIndex {
+    if (pageIndex >= pageCount) return NSZeroSize;
+    NSSize src = [self sourceSizeForPage:pageIndex];
+    LPPageState *st = [pageStates objectAtIndex:pageIndex];
+    CGFloat cw = st->hasCrop ? st->cropRect.size.width : src.width;
+    CGFloat ch = st->hasCrop ? st->cropRect.size.height : src.height;
+    NSInteger rot = ((st->rotationDegrees % 360) + 360) % 360;
+    if (rot == 90 || rot == 270) return NSMakeSize(ch, cw);
+    return NSMakeSize(cw, ch);
+}
+
+- (NSPoint)displayPointFromSourcePoint:(NSPoint)pt onPage:(NSUInteger)pageIndex {
+    NSSize src = [self sourceSizeForPage:pageIndex];
+    LPPageState *st = [self stateForPage:pageIndex];
+    if (!st) return pt;
+    NSRect c = st->hasCrop ? st->cropRect : NSMakeRect(0, 0, src.width, src.height);
+    CGFloat cw = c.size.width, ch = c.size.height;
+    CGFloat lx = pt.x - c.origin.x;
+    CGFloat ly = pt.y - c.origin.y;
+    if (st->flipHorizontal) lx = cw - lx;
+    if (st->flipVertical) ly = ch - ly;
+    NSInteger rot = ((st->rotationDegrees % 360) + 360) % 360;
+    if (rot == 90)  return NSMakePoint(ch - ly, lx);
+    if (rot == 180) return NSMakePoint(cw - lx, ch - ly);
+    if (rot == 270) return NSMakePoint(ly, cw - lx);
+    return NSMakePoint(lx, ly);
+}
+
+- (NSPoint)sourcePointFromDisplayPoint:(NSPoint)pt onPage:(NSUInteger)pageIndex {
+    NSSize src = [self sourceSizeForPage:pageIndex];
+    LPPageState *st = [self stateForPage:pageIndex];
+    if (!st) return pt;
+    NSRect c = st->hasCrop ? st->cropRect : NSMakeRect(0, 0, src.width, src.height);
+    CGFloat cw = c.size.width, ch = c.size.height;
+    NSInteger rot = ((st->rotationDegrees % 360) + 360) % 360;
+    CGFloat lx = pt.x, ly = pt.y;
+    if (rot == 90)       { lx = pt.y;      ly = ch - pt.x; }
+    else if (rot == 180) { lx = cw - pt.x; ly = ch - pt.y; }
+    else if (rot == 270) { lx = cw - pt.y; ly = pt.x; }
+    if (st->flipHorizontal) lx = cw - lx;
+    if (st->flipVertical) ly = ch - ly;
+    return NSMakePoint(c.origin.x + lx, c.origin.y + ly);
+}
+
+- (NSRect)displayRectFromSourceRect:(NSRect)r onPage:(NSUInteger)pageIndex {
+    NSPoint p1 = [self displayPointFromSourcePoint:NSMakePoint(NSMinX(r), NSMinY(r)) onPage:pageIndex];
+    NSPoint p2 = [self displayPointFromSourcePoint:NSMakePoint(NSMaxX(r), NSMaxY(r)) onPage:pageIndex];
+    return NSMakeRect(MIN(p1.x, p2.x), MIN(p1.y, p2.y), fabs(p2.x - p1.x), fabs(p2.y - p1.y));
+}
+
+- (NSRect)sourceRectFromDisplayRect:(NSRect)r onPage:(NSUInteger)pageIndex {
+    NSPoint p1 = [self sourcePointFromDisplayPoint:NSMakePoint(NSMinX(r), NSMinY(r)) onPage:pageIndex];
+    NSPoint p2 = [self sourcePointFromDisplayPoint:NSMakePoint(NSMaxX(r), NSMaxY(r)) onPage:pageIndex];
+    return NSMakeRect(MIN(p1.x, p2.x), MIN(p1.y, p2.y), fabs(p2.x - p1.x), fabs(p2.y - p1.y));
+}
+
+// --- Image Pixel Pipeline (PRICE-inspired adjustments) ---
+
+- (cairo_surface_t *)createAdjustedImageCairoSurface {
+    if (kind != LPDocumentKindImage || !baseRGBA || baseWidth <= 0 || baseHeight <= 0) return NULL;
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)baseWidth, (int)baseHeight);
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        return NULL;
+    }
+    int stride = cairo_image_surface_get_stride(surf);
+    unsigned char *dst = cairo_image_surface_get_data(surf);
+
+    float bright = adjustments.brightness * 120.0f;
+    float c = adjustments.contrast;
+    float contrastFactor = (c >= 0.0f) ? (1.0f + c * 2.0f) : (1.0f + c * 0.85f);
+    float sat = 1.0f + adjustments.saturation;
+    if (sat < 0.0f) sat = 0.0f;
+    BOOL gray = adjustments.grayscale;
+    BOOL inv = adjustments.invert;
+    BOOL identity = LPAdjustmentsAreIdentity(adjustments);
+
+    for (NSInteger y = 0; y < baseHeight; y++) {
+        const unsigned char *srow = baseRGBA + y * baseWidth * 4;
+        uint32_t *drow = (uint32_t *)(dst + y * stride);
+        for (NSInteger x = 0; x < baseWidth; x++) {
+            float r = srow[x * 4 + 0];
+            float g = srow[x * 4 + 1];
+            float b = srow[x * 4 + 2];
+            unsigned char a = srow[x * 4 + 3];
+
+            if (!identity) {
+                // Brightness & contrast
+                r = (r - 127.5f) * contrastFactor + 127.5f + bright;
+                g = (g - 127.5f) * contrastFactor + 127.5f + bright;
+                b = (b - 127.5f) * contrastFactor + 127.5f + bright;
+
+                // Rec. 709 luminance for saturation / grayscale
+                float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                if (gray) {
+                    r = g = b = lum;
+                } else if (fabsf(sat - 1.0f) > 0.001f) {
+                    r = lum + (r - lum) * sat;
+                    g = lum + (g - lum) * sat;
+                    b = lum + (b - lum) * sat;
+                }
+                if (inv) {
+                    r = 255.0f - clampByte(r);
+                    g = 255.0f - clampByte(g);
+                    b = 255.0f - clampByte(b);
+                }
+            }
+
+            unsigned char cr = clampByte(r);
+            unsigned char cg = clampByte(g);
+            unsigned char cb = clampByte(b);
+            if (a < 255) {
+                cr = (unsigned char)((cr * a + 127) / 255);
+                cg = (unsigned char)((cg * a + 127) / 255);
+                cb = (unsigned char)((cb * a + 127) / 255);
+            }
+            drow[x] = ((uint32_t)a << 24) | ((uint32_t)cr << 16) | ((uint32_t)cg << 8) | (uint32_t)cb;
+        }
+    }
+    cairo_surface_mark_dirty(surf);
+    return surf;
+}
+
+- (cairo_surface_t *)renderPageToCairoSurface:(NSUInteger)pageIndex
+                                        scale:(CGFloat)scale
+                           includeAnnotations:(BOOL)includeAnnotations
+                                  forPrinting:(BOOL)forPrinting {
+    if (pageIndex >= pageCount) return NULL;
+    NSSize dsize = [self displaySizeForPage:pageIndex];
+    NSSize ssize = [self sourceSizeForPage:pageIndex];
+    int pxW = (int)MAX(1, llround(dsize.width * scale));
+    int pxH = (int)MAX(1, llround(dsize.height * scale));
+    if (pxW > 8192) { scale *= (8192.0 / pxW); pxW = 8192; pxH = (int)MAX(1, llround(dsize.height * scale)); }
+    if (pxH > 8192) { scale *= (8192.0 / pxH); pxH = 8192; pxW = (int)MAX(1, llround(dsize.width * scale)); }
+
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pxW, pxH);
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        return NULL;
+    }
+    cairo_t *cr = cairo_create(surf);
+
+    if (kind == LPDocumentKindPDF) {
+        // White paper backdrop
+        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+        cairo_paint(cr);
+    } else {
+        // Clear surface (transparent images keep alpha for PNG/TIFF export)
+        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+        cairo_paint(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    }
+
+    LPPageState *st = [pageStates objectAtIndex:pageIndex];
+    cairo_save(cr);
+    applyPageTransformToCairo(cr, st, ssize, scale);
+
+    if (kind == LPDocumentKindPDF && popplerDoc) {
+        PopplerPage *page = poppler_document_get_page((PopplerDocument *)popplerDoc, (int)pageIndex);
+        if (page) {
+            if (forPrinting) poppler_page_render_for_printing(page, cr);
+            else poppler_page_render(page, cr);
+            g_object_unref(page);
+        }
+    } else if (kind == LPDocumentKindImage) {
+        cairo_surface_t *imgSurf = [self createAdjustedImageCairoSurface];
+        if (imgSurf) {
+            cairo_set_source_surface(cr, imgSurf, 0.0, 0.0);
+            cairo_pattern_set_filter(cairo_get_source(cr),
+                scale > 1.5 ? CAIRO_FILTER_BILINEAR : CAIRO_FILTER_GOOD);
+            cairo_paint(cr);
+            cairo_surface_destroy(imgSurf);
+        }
+    }
+
+    if (includeAnnotations) {
+        for (LPAnnotation *a in st->annotations) {
+            drawAnnotationCairo(cr, a);
+        }
+    }
+    cairo_restore(cr);
+    cairo_destroy(cr);
+    return surf;
+}
+
+- (NSImage *)renderedPage:(NSUInteger)pageIndex scale:(CGFloat)scale {
+    if (pageIndex >= pageCount) return nil;
+    // Quantize scale bucket to 0.05 to keep cache hits high
+    int scaleBucket = (int)llround(scale * 100.0);
+    NSString *key = [NSString stringWithFormat:@"%lu@%d", (unsigned long)pageIndex, scaleBucket];
+    NSImage *cached = [pageCache objectForKey:key];
+    if (cached) return cached;
+
+    cairo_surface_t *surf = [self renderPageToCairoSurface:pageIndex
+                                                     scale:scale
+                                        includeAnnotations:YES
+                                               forPrinting:NO];
+    if (!surf) return nil;
+    NSSize dsize = [self displaySizeForPage:pageIndex];
+    NSImage *img = imageFromCairoARGB32Surface(surf, NSMakeSize(dsize.width * scale, dsize.height * scale));
+    cairo_surface_destroy(surf);
+
+    if (img) {
+        [pageCache setObject:img forKey:key];
+        [pageCacheOrder addObject:key];
+        // Bound render cache to 14 pages so large PDFs stay lean
+        while ([pageCacheOrder count] > 14) {
+            NSString *evict = [pageCacheOrder objectAtIndex:0];
+            [pageCache removeObjectForKey:evict];
+            [pageCacheOrder removeObjectAtIndex:0];
+        }
+    }
+    return img;
+}
+
+- (NSImage *)thumbnailForPage:(NSUInteger)pageIndex maxDimension:(CGFloat)maxDim {
+    if (pageIndex >= pageCount) return nil;
+    NSNumber *key = [NSNumber numberWithUnsignedInteger:pageIndex];
+    NSImage *cached = [thumbCache objectForKey:key];
+    if (cached) return cached;
+
+    NSSize dsize = [self displaySizeForPage:pageIndex];
+    CGFloat maxSide = MAX(1.0, MAX(dsize.width, dsize.height));
+    CGFloat scale = maxDim / maxSide;
+    if (scale > 1.0) scale = 1.0;
+
+    cairo_surface_t *surf = [self renderPageToCairoSurface:pageIndex
+                                                     scale:scale
+                                        includeAnnotations:YES
+                                               forPrinting:NO];
+    if (!surf) return nil;
+    NSImage *img = imageFromCairoARGB32Surface(surf, NSMakeSize(dsize.width * scale, dsize.height * scale));
+    cairo_surface_destroy(surf);
+
+    if (img) {
+        [thumbCache setObject:img forKey:key];
+    }
+    return img;
+}
+
+- (void)invalidateCachesForPage:(NSUInteger)pageIndex {
+    NSString *prefix = [NSString stringWithFormat:@"%lu@", (unsigned long)pageIndex];
+    NSMutableArray *toRemove = [NSMutableArray array];
+    for (NSString *k in pageCacheOrder) {
+        if ([k hasPrefix:prefix]) [toRemove addObject:k];
+    }
+    for (NSString *k in toRemove) {
+        [pageCache removeObjectForKey:k];
+        [pageCacheOrder removeObject:k];
+    }
+    [thumbCache removeObjectForKey:[NSNumber numberWithUnsignedInteger:pageIndex]];
+}
+
+- (void)invalidateAllCaches {
+    [pageCache removeAllObjects];
+    [pageCacheOrder removeAllObjects];
+    [thumbCache removeAllObjects];
+}
+
+// --- Undo & Mutations ---
+
+- (void)pushUndoForPage:(NSUInteger)pageIndex {
+    if (pageIndex >= pageCount) return;
+    LPUndoSnapshot *snap = [[[LPUndoSnapshot alloc] init] autorelease];
+    snap->pageIndex = pageIndex;
+    snap->wholeDocument = NO;
+    snap->pageState = [[pageStates objectAtIndex:pageIndex] copy];
+    snap->adjustments = adjustments;
+    [undoStack addObject:snap];
+    if ([undoStack count] > 40) [undoStack removeObjectAtIndex:0];
+}
+
+- (BOOL)canUndo {
+    return [undoStack count] > 0;
+}
+
+- (BOOL)undo {
+    if ([undoStack count] == 0) return NO;
+    LPUndoSnapshot *snap = [[[undoStack lastObject] retain] autorelease];
+    [undoStack removeLastObject];
+    if (snap->pageIndex < [pageStates count] && snap->pageState) {
+        [pageStates replaceObjectAtIndex:snap->pageIndex withObject:snap->pageState];
+    }
+    adjustments = snap->adjustments;
+    [self invalidateCachesForPage:snap->pageIndex];
+    dirty = ([undoStack count] > 0);
+    return YES;
+}
+
+- (void)rotatePage:(NSUInteger)pageIndex byDegrees:(NSInteger)delta {
+    if (pageIndex >= pageCount) return;
+    [self pushUndoForPage:pageIndex];
+    LPPageState *st = [pageStates objectAtIndex:pageIndex];
+    st->rotationDegrees = ((st->rotationDegrees + delta) % 360 + 360) % 360;
+    dirty = YES;
+    [self invalidateCachesForPage:pageIndex];
+}
+
+- (void)flipPageHorizontal:(NSUInteger)pageIndex {
+    if (pageIndex >= pageCount) return;
+    [self pushUndoForPage:pageIndex];
+    LPPageState *st = [pageStates objectAtIndex:pageIndex];
+    st->flipHorizontal = !st->flipHorizontal;
+    dirty = YES;
+    [self invalidateCachesForPage:pageIndex];
+}
+
+- (void)flipPageVertical:(NSUInteger)pageIndex {
+    if (pageIndex >= pageCount) return;
+    [self pushUndoForPage:pageIndex];
+    LPPageState *st = [pageStates objectAtIndex:pageIndex];
+    st->flipVertical = !st->flipVertical;
+    dirty = YES;
+    [self invalidateCachesForPage:pageIndex];
+}
+
+- (void)applyCropDisplayRect:(NSRect)displayRect onPage:(NSUInteger)pageIndex {
+    if (pageIndex >= pageCount) return;
+    NSSize dsize = [self displaySizeForPage:pageIndex];
+    NSRect clamped = NSIntersectionRect(displayRect, NSMakeRect(0, 0, dsize.width, dsize.height));
+    if (clamped.size.width < 12.0 || clamped.size.height < 12.0) return;
+
+    NSRect srcRect = [self sourceRectFromDisplayRect:clamped onPage:pageIndex];
+    NSSize ssize = [self sourceSizeForPage:pageIndex];
+    srcRect = NSIntersectionRect(srcRect, NSMakeRect(0, 0, ssize.width, ssize.height));
+    if (srcRect.size.width < 12.0 || srcRect.size.height < 12.0) return;
+
+    [self pushUndoForPage:pageIndex];
+    LPPageState *st = [pageStates objectAtIndex:pageIndex];
+    st->hasCrop = YES;
+    st->cropRect = srcRect;
+    dirty = YES;
+    [self invalidateCachesForPage:pageIndex];
+}
+
+- (void)resetCropOnPage:(NSUInteger)pageIndex {
+    if (pageIndex >= pageCount) return;
+    LPPageState *st = [pageStates objectAtIndex:pageIndex];
+    if (!st->hasCrop) return;
+    [self pushUndoForPage:pageIndex];
+    st->hasCrop = NO;
+    st->cropRect = NSZeroRect;
+    dirty = YES;
+    [self invalidateCachesForPage:pageIndex];
+}
+
+- (LPImageAdjustments)imageAdjustments {
+    return adjustments;
+}
+
+- (void)setImageAdjustments:(LPImageAdjustments)adj recordUndo:(BOOL)recordUndo {
+    if (recordUndo) [self pushUndoForPage:0];
+    adjustments = adj;
+    dirty = YES;
+    [self invalidateCachesForPage:0];
+}
+
+- (void)resetImageAdjustments {
+    if (LPAdjustmentsAreIdentity(adjustments)) return;
+    [self pushUndoForPage:0];
+    adjustments = LPDefaultAdjustments();
+    dirty = YES;
+    [self invalidateCachesForPage:0];
+}
+
+// --- Annotations ---
+
+- (NSArray *)annotationsForPage:(NSUInteger)pageIndex {
+    if (pageIndex >= [pageStates count]) return [NSArray array];
+    LPPageState *st = [pageStates objectAtIndex:pageIndex];
+    return st->annotations;
+}
+
+- (LPAnnotation *)addAnnotation:(LPAnnotation *)annot {
+    if (!annot || annot->pageIndex >= pageCount) return nil;
+    [self pushUndoForPage:annot->pageIndex];
+    LPAnnotation *copy = [[annot copy] autorelease];
+    copy->uid = ++nextAnnotationUID;
+    copy->fromSourcePDF = NO;
+    LPPageState *st = [pageStates objectAtIndex:copy->pageIndex];
+    [st->annotations addObject:copy];
+    dirty = YES;
+    [self invalidateCachesForPage:copy->pageIndex];
+    return copy;
+}
+
+- (BOOL)removeAnnotationWithUID:(NSUInteger)uid onPage:(NSUInteger)pageIndex {
+    if (pageIndex >= pageCount) return NO;
+    LPPageState *st = [pageStates objectAtIndex:pageIndex];
+    for (NSUInteger i = 0; i < [st->annotations count]; i++) {
+        LPAnnotation *a = [st->annotations objectAtIndex:i];
+        if (a->uid == uid && !a->fromSourcePDF) {
+            [self pushUndoForPage:pageIndex];
+            [st->annotations removeObjectAtIndex:i];
+            dirty = YES;
+            [self invalidateCachesForPage:pageIndex];
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)clearUserAnnotationsOnPage:(NSUInteger)pageIndex {
+    if (pageIndex >= pageCount) return;
+    LPPageState *st = [pageStates objectAtIndex:pageIndex];
+    BOOL hasUser = NO;
+    for (LPAnnotation *a in st->annotations) {
+        if (!a->fromSourcePDF) { hasUser = YES; break; }
+    }
+    if (!hasUser) return;
+    [self pushUndoForPage:pageIndex];
+    NSMutableArray *kept = [NSMutableArray array];
+    for (LPAnnotation *a in st->annotations) {
+        if (a->fromSourcePDF) [kept addObject:a];
+    }
+    [st->annotations setArray:kept];
+    dirty = YES;
+    [self invalidateCachesForPage:pageIndex];
+}
+
+// --- PDF Text & Search ---
+
+- (NSArray *)searchText:(NSString *)query {
+    NSMutableArray *results = [NSMutableArray array];
+    if (kind != LPDocumentKindPDF || !popplerDoc || ![query length]) return results;
+
+    const char *q = [query UTF8String];
+    PopplerDocument *pdoc = (PopplerDocument *)popplerDoc;
+    for (NSUInteger i = 0; i < pageCount; i++) {
+        PopplerPage *page = poppler_document_get_page(pdoc, (int)i);
+        if (!page) continue;
+        double pw = 0, ph = 0;
+        poppler_page_get_size(page, &pw, &ph);
+        GList *matches = poppler_page_find_text_with_options(page, q, POPPLER_FIND_DEFAULT);
+        for (GList *l = matches; l != NULL; l = l->next) {
+            PopplerRectangle *pr = (PopplerRectangle *)l->data;
+            if (!pr) continue;
+            LPSearchMatch *m = [[[LPSearchMatch alloc] init] autorelease];
+            m->pageIndex = i;
+            // Poppler find_text returns bottom-left PDF user coordinates
+            m->rect = NSMakeRect(pr->x1, ph - pr->y2,
+                                 MAX(2.0, pr->x2 - pr->x1),
+                                 MAX(2.0, pr->y2 - pr->y1));
+            [results addObject:m];
+        }
+        g_list_free_full(matches, (GDestroyNotify)poppler_rectangle_free);
+        g_object_unref(page);
+    }
+    return results;
+}
+
+- (NSString *)textForPage:(NSUInteger)pageIndex {
+    if (kind != LPDocumentKindPDF || !popplerDoc || pageIndex >= pageCount) return @"";
+    PopplerPage *page = poppler_document_get_page((PopplerDocument *)popplerDoc, (int)pageIndex);
+    if (!page) return @"";
+    char *txt = poppler_page_get_text(page);
+    NSString *res = txt ? [NSString stringWithUTF8String:txt] : @"";
+    if (txt) g_free(txt);
+    g_object_unref(page);
+    return res;
+}
+
+// --- Safe Atomic Save As / Export ---
+
+- (BOOL)canUseNativePopplerSave {
+    if (kind != LPDocumentKindPDF || !popplerDoc) return NO;
+    for (LPPageState *st in pageStates) {
+        if (st->rotationDegrees != 0 || st->flipHorizontal || st->flipVertical || st->hasCrop) {
+            return NO;
+        }
+        for (LPAnnotation *a in st->annotations) {
+            if (a->fromSourcePDF) continue;
+            // Arrow and Freehand render with custom vector styling via Cairo PDF export
+            if (a->tool == LPToolArrow || a->tool == LPToolFreehand) return NO;
+        }
+    }
+    return YES;
+}
+
+- (BOOL)saveNativePopplerPDFToTempPath:(NSString *)tmpPath error:(NSError **)outError {
+    GError *gerr = NULL;
+    gchar *srcUri = g_filename_to_uri([filePath fileSystemRepresentation], NULL, &gerr);
+    if (!srcUri) {
+        if (outError) *outError = LPMakeError(401, @"Failed to construct source PDF URI.");
+        if (gerr) g_error_free(gerr);
+        return NO;
+    }
+    PopplerDocument *cloneDoc = poppler_document_new_from_file(srcUri, NULL, &gerr);
+    g_free(srcUri);
+    if (!cloneDoc) {
+        if (outError) *outError = LPMakeError(402, gerr ? [NSString stringWithUTF8String:gerr->message] : @"Failed to reload source PDF for safe save.");
+        if (gerr) g_error_free(gerr);
+        return NO;
+    }
+
+    for (NSUInteger i = 0; i < pageCount; i++) {
+        LPPageState *st = [pageStates objectAtIndex:i];
+        PopplerPage *page = poppler_document_get_page(cloneDoc, (int)i);
+        if (!page) continue;
+        double pw = 0, ph = 0;
+        poppler_page_get_size(page, &pw, &ph);
+        for (LPAnnotation *a in st->annotations) {
+            if (a->fromSourcePDF) continue;
+            PopplerRectangle pr;
+            pr.x1 = a->rect.origin.x;
+            pr.x2 = a->rect.origin.x + MAX(8.0, a->rect.size.width);
+            pr.y1 = ph - (a->rect.origin.y + MAX(8.0, a->rect.size.height));
+            pr.y2 = ph - a->rect.origin.y;
+            PopplerColor pcol = popplerColorFromHex(a->colorHex);
+            PopplerAnnot *pa = NULL;
+
+            if (a->tool == LPToolNote) {
+                pa = poppler_annot_text_new(cloneDoc, &pr);
+            } else if (a->tool == LPToolText) {
+                pa = poppler_annot_free_text_new(cloneDoc, &pr);
+            } else if (a->tool == LPToolHighlight) {
+                PopplerQuadrilateral quad;
+                quad.p1.x = pr.x1; quad.p1.y = pr.y2;
+                quad.p2.x = pr.x2; quad.p2.y = pr.y2;
+                quad.p3.x = pr.x1; quad.p3.y = pr.y1;
+                quad.p4.x = pr.x2; quad.p4.y = pr.y1;
+                GArray *quads = g_array_new(FALSE, FALSE, sizeof(PopplerQuadrilateral));
+                g_array_append_val(quads, quad);
+                pa = poppler_annot_text_markup_new_highlight(cloneDoc, &pr, quads);
+                g_array_unref(quads);
+            } else if (a->tool == LPToolRectangle) {
+                pa = poppler_annot_square_new(cloneDoc, &pr);
+            } else if (a->tool == LPToolEllipse) {
+                pa = poppler_annot_circle_new(cloneDoc, &pr);
+            }
+
+            if (pa) {
+                poppler_annot_set_color(pa, &pcol);
+                if ([a->text length]) {
+                    poppler_annot_set_contents(pa, [a->text UTF8String]);
+                }
+                poppler_page_add_annot(page, pa);
+                g_object_unref(pa);
+            }
+        }
+        g_object_unref(page);
+    }
+
+    gchar *dstUri = g_filename_to_uri([tmpPath fileSystemRepresentation], NULL, &gerr);
+    if (!dstUri) {
+        g_object_unref(cloneDoc);
+        if (outError) *outError = LPMakeError(403, @"Failed to construct destination URI.");
+        if (gerr) g_error_free(gerr);
+        return NO;
+    }
+
+    gboolean saved = poppler_document_save(cloneDoc, dstUri, &gerr);
+    g_free(dstUri);
+    g_object_unref(cloneDoc);
+    if (!saved) {
+        if (outError) *outError = LPMakeError(404, gerr ? [NSString stringWithUTF8String:gerr->message] : @"Poppler save failed.");
+        if (gerr) g_error_free(gerr);
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)exportCairoPDFToTempPath:(NSString *)tmpPath error:(NSError **)outError {
+    NSSize firstSize = [self displaySizeForPage:0];
+    double initW = MAX(1.0, firstSize.width);
+    double initH = MAX(1.0, firstSize.height);
+    if (kind == LPDocumentKindImage) {
+        double dpi = baseDPI > 1.0 ? baseDPI : 72.0;
+        initW = initW * 72.0 / dpi;
+        initH = initH * 72.0 / dpi;
+    }
+
+    cairo_surface_t *pdfSurf = cairo_pdf_surface_create([tmpPath fileSystemRepresentation], initW, initH);
+    if (cairo_surface_status(pdfSurf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(pdfSurf);
+        if (outError) *outError = LPMakeError(410, @"Could not initialize Cairo PDF surface.");
+        return NO;
+    }
+
+    if ([metaTitle length]) {
+        cairo_pdf_surface_set_metadata(pdfSurf, CAIRO_PDF_METADATA_TITLE, [metaTitle UTF8String]);
+    }
+    if ([metaAuthor length]) {
+        cairo_pdf_surface_set_metadata(pdfSurf, CAIRO_PDF_METADATA_AUTHOR, [metaAuthor UTF8String]);
+    }
+    if ([metaSubject length]) {
+        cairo_pdf_surface_set_metadata(pdfSurf, CAIRO_PDF_METADATA_SUBJECT, [metaSubject UTF8String]);
+    }
+    cairo_pdf_surface_set_metadata(pdfSurf, CAIRO_PDF_METADATA_CREATOR, "Lumen Preview");
+
+    cairo_t *cr = cairo_create(pdfSurf);
+    cairo_surface_t *imgSurf = (kind == LPDocumentKindImage) ? [self createAdjustedImageCairoSurface] : NULL;
+
+    for (NSUInteger i = 0; i < pageCount; i++) {
+        NSSize dsize = [self displaySizeForPage:i];
+        NSSize ssize = [self sourceSizeForPage:i];
+        double outW = MAX(1.0, dsize.width);
+        double outH = MAX(1.0, dsize.height);
+        double scale = 1.0;
+        if (kind == LPDocumentKindImage) {
+            double dpi = baseDPI > 1.0 ? baseDPI : 72.0;
+            scale = 72.0 / dpi;
+            outW *= scale;
+            outH *= scale;
+        }
+        cairo_pdf_surface_set_size(pdfSurf, outW, outH);
+
+        LPPageState *st = [pageStates objectAtIndex:i];
+        cairo_save(cr);
+        // Clip output page cleanly
+        cairo_rectangle(cr, 0.0, 0.0, outW, outH);
+        cairo_clip(cr);
+
+        applyPageTransformToCairo(cr, st, ssize, scale);
+        if (kind == LPDocumentKindPDF && popplerDoc) {
+            PopplerPage *page = poppler_document_get_page((PopplerDocument *)popplerDoc, (int)i);
+            if (page) {
+                poppler_page_render_for_printing(page, cr);
+                g_object_unref(page);
+            }
+        } else if (kind == LPDocumentKindImage && imgSurf) {
+            cairo_set_source_surface(cr, imgSurf, 0.0, 0.0);
+            cairo_paint(cr);
+        }
+
+        for (LPAnnotation *a in st->annotations) {
+            drawAnnotationCairo(cr, a);
+        }
+        cairo_restore(cr);
+        cairo_show_page(cr);
+    }
+
+    if (imgSurf) cairo_surface_destroy(imgSurf);
+    cairo_destroy(cr);
+    cairo_surface_finish(pdfSurf);
+    cairo_status_t st = cairo_surface_status(pdfSurf);
+    cairo_surface_destroy(pdfSurf);
+
+    if (st != CAIRO_STATUS_SUCCESS) {
+        if (outError) {
+            *outError = LPMakeError(411, [NSString stringWithFormat:@"PDF export error: %s", cairo_status_to_string(st)]);
+        }
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)saveAsPDFToPath:(NSString *)destPath error:(NSError **)outError {
+    NSString *tmpPath = nil;
+    int fd = -1;
+    if (!LPCreateAtomicTempFile(destPath, &tmpPath, &fd, outError)) return NO;
+    // Close fd before Poppler/Cairo writes by path, then commit re-opens & fsyncs
+    close(fd);
+    fd = -1;
+
+    BOOL ok = NO;
+    if ([self canUseNativePopplerSave]) {
+        ok = [self saveNativePopplerPDFToTempPath:tmpPath error:outError];
+    } else {
+        ok = [self exportCairoPDFToTempPath:tmpPath error:outError];
+    }
+
+    if (!ok) {
+        LPAbortAtomicTempFile(tmpPath, -1);
+        return NO;
+    }
+    return LPCommitAtomicTempFile(tmpPath, -1, destPath, outError);
+}
+
+- (BOOL)exportPage:(NSUInteger)pageIndex
+       toImagePath:(NSString *)destPath
+            format:(LPExportFormat)format
+           quality:(float)quality
+             error:(NSError **)outError {
+    if (pageIndex >= pageCount) {
+        if (outError) *outError = LPMakeError(420, @"Invalid page index for image export.");
+        return NO;
+    }
+    // Render PDFs at 2x (144 DPI) for crisp raster export; images at 1x native pixels
+    CGFloat exportScale = (kind == LPDocumentKindPDF) ? 2.0 : 1.0;
+    cairo_surface_t *surf = [self renderPageToCairoSurface:pageIndex
+                                                     scale:exportScale
+                                        includeAnnotations:YES
+                                               forPrinting:YES];
+    if (!surf) {
+        if (outError) *outError = LPMakeError(421, @"Failed to render page for export.");
+        return NO;
+    }
+
+    if (format == LPExportFormatPNG) {
+        NSString *tmpPath = nil;
+        int fd = -1;
+        if (!LPCreateAtomicTempFile(destPath, &tmpPath, &fd, outError)) {
+            cairo_surface_destroy(surf);
+            return NO;
+        }
+        close(fd);
+        cairo_status_t st = cairo_surface_write_to_png(surf, [tmpPath fileSystemRepresentation]);
+        cairo_surface_destroy(surf);
+        if (st != CAIRO_STATUS_SUCCESS) {
+            LPAbortAtomicTempFile(tmpPath, -1);
+            if (outError) *outError = LPMakeError(422, [NSString stringWithFormat:@"PNG export failed: %s", cairo_status_to_string(st)]);
+            return NO;
+        }
+        return LPCommitAtomicTempFile(tmpPath, -1, destPath, outError);
+    }
+
+    BOOL opaqueWhite = (format == LPExportFormatJPEG);
+    NSBitmapImageRep *rep = bitmapRepFromCairoARGB32Surface(surf, opaqueWhite);
+    cairo_surface_destroy(surf);
+    if (!rep) {
+        if (outError) *outError = LPMakeError(423, @"Could not encode bitmap representation.");
+        return NO;
+    }
+
+    NSData *encoded = nil;
+    if (format == LPExportFormatJPEG) {
+        NSDictionary *props = [NSDictionary dictionaryWithObject:[NSNumber numberWithFloat:MAX(0.1f, MIN(1.0f, quality))]
+                                                          forKey:NSImageCompressionFactor];
+        encoded = [rep representationUsingType:NSJPEGFileType properties:props];
+    } else if (format == LPExportFormatTIFF) {
+        encoded = [rep representationUsingType:NSTIFFFileType properties:nil];
+    } else {
+        encoded = [rep representationUsingType:NSPNGFileType properties:nil];
+    }
+
+    if (![encoded length]) {
+        if (outError) *outError = LPMakeError(424, @"Image encoder produced empty output.");
+        return NO;
+    }
+    return LPWriteDataAtomically(encoded, destPath, outError);
+}
+
+- (BOOL)exportToPath:(NSString *)destPath
+              format:(LPExportFormat)format
+         currentPage:(NSUInteger)pageIndex
+             quality:(float)quality
+               error:(NSError **)outError {
+    if (format == LPExportFormatPDF) {
+        return [self saveAsPDFToPath:destPath error:outError];
+    }
+    return [self exportPage:pageIndex toImagePath:destPath format:format quality:quality error:outError];
+}
+
+@end

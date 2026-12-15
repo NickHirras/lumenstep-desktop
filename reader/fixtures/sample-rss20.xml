@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"
+     xmlns:content="http://purl.org/rss/1.0/modules/content/"
+     xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Lumen Engineering Feed</title>
+    <link>https://engineering.lumenstep.example.org</link>
+    <description>Native GNUstep and Wayland development dispatches</description>
+    <item>
+      <guid isPermaLink="false">urn:lumen:rss2:item-1</guid>
+      <title>Native Wayland Rendering in GNUstep 0.32</title>
+      <link>https://engineering.lumenstep.example.org/wayland-032</link>
+      <dc:creator>Ada Lind</dc:creator>
+      <pubDate>Mon, 14 Dec 2026 15:30:00 +0000</pubDate>
+      <category>Wayland</category>
+      <category>AppKit</category>
+      <description>Short summary for Wayland 0.32 rendering.</description>
+      <content:encoded><![CDATA[
+        <p>Rendering AppKit windows directly onto <strong>Wayland</strong> surfaces removes XWayland translation overhead &mdash; keeping scrolling crisp and predictable.</p>
+        <blockquote>&ldquo;Every frame stays sharp with Cairo and Inter.&rdquo;</blockquote>
+        <ul>
+          <li>Unified client-side headers</li>
+          <li>Global DBusMenu commands</li>
+        </ul>
+      ]]></content:encoded>
+    </item>
+    <item>
+      <guid isPermaLink="false">urn:lumen:rss2:item-2</guid>
+      <title>Offline Plist Persistence Patterns</title>
+      <link>/posts/offline-plist</link>
+      <author>Samira Cho</author>
+      <pubDate>Sun, 13 Dec 2026 09:00:00 -0600</pubDate>
+      <description><![CDATA[<p>Atomic writes keep local feed libraries intact across restarts.</p>]]></description>
+    </item>
+  </channel>
+</rss>

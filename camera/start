@@ -1,0 +1,37 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+
+theme="${LUMEN_CAMERA_THEME:-/work/build/Lumen.theme}"
+if [[ -n "${LUMEN_CAMERA_APP:-}" ]]; then
+    app="$LUMEN_CAMERA_APP"
+elif [[ -x /opt/LumenCamera.app/LumenCamera ]]; then
+    app="/opt/LumenCamera.app/LumenCamera"
+elif [[ -x /work/build/camera/LumenCamera.app/LumenCamera ]]; then
+    app="/work/build/camera/LumenCamera.app/LumenCamera"
+else
+    app="build/camera/LumenCamera.app/LumenCamera"
+fi
+
+# Seed realistic EXIF-tagged DCIM removable card fixtures in demo/non-personal mode
+if [[ -z "${LUMEN_PERSONAL:-}" && -z "${LUMEN_CAMERA_SOURCE:-}" ]]; then
+    card_dir="/tmp/lumen-camera-card"
+    if [[ ! -d "$card_dir/DCIM/100LUMEN" ]]; then
+        for script in /work/camera/seed_fixtures.py /opt/lumen-camera/seed_fixtures.py camera/seed_fixtures.py; do
+            if [[ -f "$script" ]]; then
+                python3 "$script" "$card_dir" >/dev/null 2>&1 || true
+                break
+            fi
+        done
+    fi
+    export LUMEN_CAMERA_SOURCE="$card_dir"
+fi
+
+backend="${LUMEN_CAMERA_BACKEND:-libgnustep-wayland}"
+exec "$app" \
+    -GSBackend "$backend" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

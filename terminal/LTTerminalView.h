@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// LTTerminalView: Native GNUstep AppKit terminal emulator NSView backed by
+// libvterm and forkpty for LumenStep Terminal.
+#pragma once
+
+#import <AppKit/AppKit.h>
+
+extern NSString *const LTTerminalTitleDidChange;
+extern NSString *const LTTerminalDidExit;
+
+@class LTSession;
+
+@interface LTTerminalView : NSView {
+    LTSession *session;
+
+    // Typography & cell grid metrics
+    CGFloat fontSize;
+    NSFont *regularFont;
+    NSFont *boldFont;
+    NSFont *italicFont;
+    NSFont *boldItalicFont;
+    CGFloat cellWidth;
+    CGFloat cellHeight;
+    CGFloat fontAscent;
+    CGFloat padX;
+    CGFloat padY;
+    CGFloat scrollbarWidth;
+
+    // Viewport scroll offset (lines above bottom; 0 = live screen)
+    NSUInteger scrollOffset;
+    BOOL draggingScrollbar;
+
+    // Mouse text selection in virtual row coordinates
+    BOOL selecting;
+    BOOL hasSelection;
+    NSUInteger selAnchorRow;
+    int selAnchorCol;
+    NSUInteger selEndRow;
+    int selEndCol;
+    int lastMouseRow;
+    int lastMouseCol;
+    BOOL mouseDownForwarded;
+
+    // Find state
+    NSString *lastFindText;
+    BOOL hasFindMatch;
+    NSUInteger findMatchRow;
+    int findMatchStartCol;
+    int findMatchEndCol;
+
+    // Focus, bell & cursor blink state
+    BOOL viewFocused;
+    BOOL windowKey;
+    BOOL cursorBlinkPhaseOn;
+    NSTimer *blinkTimer;
+    id blinkTimerTarget;
+    BOOL visualBellActive;
+    NSTimer *bellTimer;
+    id bellTimerTarget;
+}
+
+- (id)initWithFrame:(NSRect)frame;
+- (void)startShell;
+- (void)stopShell;
+- (NSString *)terminalTitle;
+- (BOOL)hasExited;
+- (void)copy:(id)sender;
+- (void)paste:(id)sender;
+- (void)clearScrollback:(id)sender;
+- (void)setFontSize:(CGFloat)size;
+- (void)findText:(NSString *)text backwards:(BOOL)backwards;
+
+@end

@@ -1,0 +1,42 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Runs on the isolated compositor. Check command output independently of drawing.
+echo Terminal >/out/.launch
+mv /out/.launch /out/launch
+expect_active LumenTerminal
+sleep 1
+grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+pid=$(pgrep -x LumenTerminal | head -1)
+grep -q 'libgnustep-wayland' "/proc/$pid/maps"
+grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
+wtype -d 30 'tty > /tmp/terminal-tty; stty size > /tmp/terminal-size' -k Return
+sleep 1
+grep -E '^/dev/pts/[0-9]+$' /tmp/terminal-tty
+grep -E '^[1-9][0-9]* [1-9][0-9]*$' /tmp/terminal-size
+wtype -M ctrl -M shift -k t -m shift -m ctrl
+sleep .8
+wtype -d 30 'tty > /tmp/terminal-second' -k Return
+sleep .6
+grep -E '^/dev/pts/[0-9]+$' /tmp/terminal-second
+if cmp -s /tmp/terminal-tty /tmp/terminal-second; then exit 1; fi
+wtype -M ctrl -k Tab -m ctrl
+sleep .5
+wtype -d 30 'tty > /tmp/terminal-returned' -k Return
+sleep .6
+cmp /tmp/terminal-tty /tmp/terminal-returned
+wtype -d 30 'clear' -k Return
+sleep .3
+wtype -d 30 'cat /etc/os-release | head -5' -k Return
+wtype -d 30 'ls --color=always /opt' -k Return
+wtype -d 30 'printf "Wayland session   %s\n" "$WAYLAND_DISPLAY"' -k Return
+point 1599 999
+sleep 1
+grim /out/native-terminal.png
+wlrctl toplevel maximize app_id:LumenTerminal
+sleep .6
+wtype -d 30 'stty size > /tmp/terminal-large' -k Return
+sleep .4
+test -s /tmp/terminal-large
+if cmp -s /tmp/terminal-size /tmp/terminal-large; then exit 1; fi
+if grep -Ei 'exception|unrecognized selector' /out/Terminal.log; then exit 1; fi
+echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY and resize' >/out/passed

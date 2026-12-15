@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Automated unit & safety tests for Lumen Camera (EXIF, non-destructive import,
+// SHA-256 deduplication, collision safety, libgphoto2 no-hardware guard, opt-in webcam).
+#import <AppKit/AppKit.h>
+#import "LCModels.h"
+#import "LCDigitalCamera.h"
+#import "LCWebcam.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+
+static int gFailures = 0;
+
+#define EXPECT(cond, fmt, ...) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL [%s:%d]: " fmt "\n", __FILE__, __LINE__, ##__VA_ARGS__); \
+        gFailures++; \
+    } else { \
+        printf("PASS: " fmt "\n", ##__VA_ARGS__); \
+    } \
+} while (0)
+
+int main(int argc, const char *argv[]) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    if (argc < 2) {
+        fprintf(stderr, "Usage: lumen-camera-tests <dcim-card-dir>\n");
+        return 2;
+    }
+
+    // Ensure no host hardware access in tests
+    setenv("LUMEN_CAMERA_NO_HARDWARE", "1", 1);
+
+    NSString *cardDir = [NSString stringWithUTF8String:argv[1]];
+    NSString *destDir = @"/tmp/lumen-camera-test-imports";
+    NSString *dataDir = @"/tmp/lumen-camera-test-data";
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:destDir error:NULL];
+    [fm removeItemAtPath:dataDir error:NULL];
+
+    // 1. Scan DCIM removable card fixture & verify real libexif metadata
+    LCPhotoSource *card = [[[LCPhotoSource alloc] initFolderSourceNamed:@"EOS_DIGITAL"
+                                                                   path:cardDir
+                                                                   kind:LCSourceKindFolder] autorelease];
+    NSUInteger count = [card reloadItems];
+    EXPECT(count == 6, "Scanned 6 DCIM fixture photos (got %lu)", (unsigned long)count);
+
+    LCPhotoItem *first = [[card items] objectAtIndex:0];
+    EXPECT([[first filename] isEqualToString:@"IMG_0412.JPG"], "First photo is IMG_0412.JPG");
+    EXPECT([[first cameraMake] isEqualToString:@"Fujifilm"] && [[first cameraModel] isEqualToString:@"X-T5"],
+           "Parsed real libexif Make/Model: %s", [[first cameraDisplayName] UTF8String]);
+    EXPECT([[first lensModel] isEqualToString:@"XF 23mm f/1.4 R LM WR"],
+           "Parsed real libexif LensModel: %s", [[first lensModel] UTF8String]);
+    EXPECT([[first isoSpeed] isEqualToString:@"ISO 125"], "Parsed real libexif ISO: %s", [[first isoSpeed] UTF8String]);
+    EXPECT([[first captureDateDay] isEqualToString:@"2026-12-12"],
+           "Parsed real libexif DateTimeOriginal day: %s", [[first captureDateDay] UTF8String]);
+    EXPECT([first pixelWidth] == 1200 && [first pixelHeight] == 800,
+           "Parsed JPEG dimensions: %ldx%ld", (long)[first pixelWidth], (long)[first pixelHeight]);
+    EXPECT([[first sha256] length] == 64, "Computed 64-hex SHA-256 digest: %s...", [[first shortHash] UTF8String]);
+
+    // Record source integrity snapshot BEFORE import
+    NSMutableDictionary *origHashes = [NSMutableDictionary dictionary];
+    NSMutableDictionary *origMtimes = [NSMutableDictionary dictionary];
+    for (LCPhotoItem *it in [card items]) {
+        struct stat st;
+        stat([[it sourcePath] fileSystemRepresentation], &st);
+        [origHashes setObject:LCComputeFileSHA256([it sourcePath]) forKey:[it sourcePath]];
+        [origMtimes setObject:[NSNumber numberWithLongLong:(long long)st.st_mtime] forKey:[it sourcePath]];
+    }
+
+    // 2. Safe non-destructive atomic import of first 3 photos
+    LCImportEngine *eng = [[[LCImportEngine alloc] initWithDestination:destDir dataDirectory:dataDir] autorelease];
+    NSArray *batch1 = [[card items] subarrayWithRange:NSMakeRange(0, 3)];
+    LCImportResult *res1 = [eng importItems:batch1];
+    EXPECT([res1 importedCount] == 3 && [res1 failedCount] == 0 && [res1 skippedDuplicates] == 0,
+           "Imported 3 photos atomically (imported=%lu skipped=%lu failed=%lu)",
+           (unsigned long)[res1 importedCount],
+           (unsigned long)[res1 skippedDuplicates],
+           (unsigned long)[res1 failedCount]);
+
+    // Verify date subfolder organization & exact SHA-256 match
+    NSString *imp0 = [[res1 importedPaths] objectAtIndex:0];
+    EXPECT([imp0 rangeOfString:@"/2026-12-12/"].location != NSNotFound,
+           "Organized imported file into YYYY-MM-DD date subfolder: %s", [imp0 UTF8String]);
+    EXPECT([LCComputeFileSHA256(imp0) isEqualToString:[first sha256]],
+           "Imported file SHA-256 matches source exactly");
+
+    // Verify ALL 6 originals on removable card remain 100% untouched (non-destructive)
+    BOOL allUntouched = YES;
+    for (NSString *srcPath in origHashes) {
+        if (![fm fileExistsAtPath:srcPath]) { allUntouched = NO; break; }
+        struct stat st;
+        stat([srcPath fileSystemRepresentation], &st);
+        if (![LCComputeFileSHA256(srcPath) isEqualToString:[origHashes objectForKey:srcPath]] ||
+            (long long)st.st_mtime != [[origMtimes objectForKey:srcPath] longLongValue]) {
+            allUntouched = NO;
+            break;
+        }
+    }
+    EXPECT(allUntouched, "All 6 source photos remain completely untouched (non-destructive verified)");
+
+    // 3. Duplicate detection skips already-imported photos
+    LCImportResult *res2 = [eng importItems:batch1];
+    EXPECT([res2 importedCount] == 0 && [res2 skippedDuplicates] == 3,
+           "Re-importing same 3 photos skipped all 3 duplicates via SHA-256");
+
+    // 4. Collision-safe naming never overwrites a different file with the same name
+    LCPhotoItem *fourth = [[card items] objectAtIndex:3]; // IMG_0415.JPG, 2026-12-13
+    NSString *collisionDir = [destDir stringByAppendingPathComponent:[fourth captureDateDay]];
+    [fm createDirectoryAtPath:collisionDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *existingFile = [collisionDir stringByAppendingPathComponent:[fourth filename]];
+    [@"EXISTING-DIFFERENT-CONTENT" writeToFile:existingFile atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    NSString *existingHashBefore = LCComputeFileSHA256(existingFile);
+
+    LCImportResult *res3 = [eng importItems:[NSArray arrayWithObject:fourth]];
+    EXPECT([res3 importedCount] == 1, "Imported colliding filename safely");
+    NSString *collisionSaved = [[res3 importedPaths] objectAtIndex:0];
+    EXPECT([collisionSaved hasSuffix:@"IMG_0415_2.JPG"],
+           "Collision renamed safely to %s", [[collisionSaved lastPathComponent] UTF8String]);
+    EXPECT([LCComputeFileSHA256(existingFile) isEqualToString:existingHashBefore],
+           "Pre-existing destination file was NOT overwritten");
+
+    // 5. libgphoto2 honors no-hardware guard cleanly
+    NSString *gpStatus = nil;
+    NSArray *cams = [LCDigitalCamera autodetectCamerasStatus:&gpStatus];
+    EXPECT([cams count] == 0 && [gpStatus length] > 0,
+           "libgphoto2 no-hardware guard returned 0 cameras cleanly (%s)", [gpStatus UTF8String]);
+
+    // 6. Webcam is strictly OFF by default and refuses hardware access in no-hardware sandbox
+    LCWebcamController *wc = [[[LCWebcamController alloc] init] autorelease];
+    EXPECT(![wc isActive], "Webcam starts strictly OFF by default");
+    NSString *wcErr = nil;
+    BOOL wcActivated = [wc activateWithUserConsentError:&wcErr];
+    EXPECT(!wcActivated && ![wc isActive] && [wcErr length] > 0,
+           "Webcam opt-in refused cleanly under no-hardware guard (%s)", [wcErr UTF8String]);
+
+    [pool drain];
+    if (gFailures > 0) {
+        fprintf(stderr, "LumenCamera tests failed (%d failures)\n", gFailures);
+        return 1;
+    }
+    printf("ALL LUMEN CAMERA TESTS PASSED\n");
+    return 0;
+}

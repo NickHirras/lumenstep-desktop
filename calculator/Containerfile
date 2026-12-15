@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM localhost/lumen-desktop:latest
+
+WORKDIR /work
+COPY kit kit
+COPY calculator calculator
+RUN bash calculator/build.sh && \
+    rm -rf /opt/LumenCalculator.app && \
+    cp -r build/calculator/LumenCalculator.app /opt/LumenCalculator.app

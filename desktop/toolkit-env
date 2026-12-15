@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Sourced only on LumenStep's private session bus and private home.
+export XDG_CURRENT_DESKTOP=LumenStep GSETTINGS_BACKEND=dconf
+export XDG_CONFIG_DIRS="$XDG_RUNTIME_DIR/lumen-config:${XDG_CONFIG_DIRS:-/etc/xdg}"
+mkdir -p "$XDG_RUNTIME_DIR/lumen-config/xdg-desktop-portal"
+printf '[preferred]\ndefault=gtk\n' >"$XDG_RUNTIME_DIR/lumen-config/xdg-desktop-portal/lumenstep-portals.conf"
+if [[ -n ${LUMEN_NATIVE:-} ]]; then
+    export QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=kde
+fi
+# Nested labwc creates the Wayland socket after dbus-run-session starts.
+dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_CONFIG_DIRS GSETTINGS_BACKEND

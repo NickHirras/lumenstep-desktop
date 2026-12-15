@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Strictly opt-in V4L2 webcam capture controller.
+// Hardware devices are NEVER probed or opened until the user explicitly activates webcam mode.
+
+#import "LCWebcam.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <libv4l2.h>
+#include <linux/videodev2.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+@implementation LCWebcamController
+
+- (id)init {
+    self = [super init];
+    if (!self) return nil;
+    active = NO;
+    deviceFd = -1;
+    statusMessage = [@"Webcam is off (explicit user activation required)" copy];
+    return self;
+}
+
+- (void)dealloc {
+    [self deactivate];
+    [devicePath release];
+    [deviceName release];
+    [statusMessage release];
+    [super dealloc];
+}
+
+- (BOOL)isActive { return active; }
+- (NSString *)devicePath { return devicePath; }
+- (NSString *)deviceName { return deviceName; }
+- (NSString *)statusMessage { return statusMessage; }
+
+- (void)setStatus:(NSString *)msg {
+    [statusMessage release];
+    statusMessage = [msg copy];
+}
+
+- (BOOL)activateWithUserConsentError:(NSString **)errorOut {
+    if (active && deviceFd >= 0) return YES;
+
+    const char *noHw = getenv("LUMEN_CAMERA_NO_HARDWARE");
+    if (noHw && noHw[0] && strcmp(noHw, "0") != 0) {
+        NSString *msg = @"Hardware webcam access is disabled in this sandboxed environment (LUMEN_CAMERA_NO_HARDWARE=1).";
+        [self setStatus:msg];
+        if (errorOut) *errorOut = msg;
+        return NO;
+    }
+
+    for (int idx = 0; idx < 4; idx++) {
+        char pathBuf[32];
+        snprintf(pathBuf, sizeof(pathBuf), "/dev/video%d", idx);
+        if (access(pathBuf, R_OK | W_OK) != 0) continue;
+
+        int fd = v4l2_open(pathBuf, O_RDWR | O_NONBLOCK, 0);
+        if (fd < 0) continue;
+
+        struct v4l2_capability cap;
+        memset(&cap, 0, sizeof(cap));
+        if (v4l2_ioctl(fd, VIDIOC_QUERYCAP, &cap) != 0 ||
+            !(cap.capabilities & V4L2_CAP_VIDEO_CAPTURE)) {
+            v4l2_close(fd);
+            continue;
+        }
+
+        struct v4l2_format fmt;
+        memset(&fmt, 0, sizeof(fmt));
+        fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        fmt.fmt.pix.width = 640;
+        fmt.fmt.pix.height = 480;
+        fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_RGB24;
+        fmt.fmt.pix.field = V4L2_FIELD_INTERLACED;
+        if (v4l2_ioctl(fd, VIDIOC_S_FMT, &fmt) != 0) {
+            v4l2_close(fd);
+            continue;
+        }
+
+        deviceFd = fd;
+        frameWidth = (NSInteger)fmt.fmt.pix.width;
+        frameHeight = (NSInteger)fmt.fmt.pix.height;
+        [devicePath release];
+        devicePath = [[NSString stringWithUTF8String:pathBuf] copy];
+        [deviceName release];
+        deviceName = [[NSString stringWithUTF8String:(const char *)cap.card] copy];
+        active = YES;
+        [self setStatus:[NSString stringWithFormat:@"Active: %@ (%@, %ldx%ld)",
+            deviceName, devicePath, (long)frameWidth, (long)frameHeight]];
+        return YES;
+    }
+
+    NSString *msg = @"No V4L2 webcam (/dev/video*) detected. Connect a camera or run with device access to enable capture.";
+    [self setStatus:msg];
+    if (errorOut) *errorOut = msg;
+    return NO;
+}
+
+- (void)deactivate {
+    if (deviceFd >= 0) {
+        v4l2_close(deviceFd);
+        deviceFd = -1;
+    }
+    active = NO;
+    [self setStatus:@"Webcam is off (explicit user activation required)"];
+}
+
+- (NSImage *)captureFrameImageAndSaveJPEGTo:(NSString *)jpegPath error:(NSString **)errorOut {
+    if (!active || deviceFd < 0 || frameWidth <= 0 || frameHeight <= 0) {
+        if (errorOut) *errorOut = @"Webcam is not active";
+        return nil;
+    }
+    size_t expected = (size_t)(frameWidth * frameHeight * 3);
+    unsigned char *rgb = (unsigned char *)malloc(expected);
+    if (!rgb) {
+        if (errorOut) *errorOut = @"Out of memory allocating frame buffer";
+        return nil;
+    }
+    ssize_t got = -1;
+    for (int tries = 0; tries < 10; tries++) {
+        got = v4l2_read(deviceFd, rgb, expected);
+        if (got > 0) break;
+        if (errno != EAGAIN) break;
+        usleep(30000);
+    }
+    if (got <= 0) {
+        free(rgb);
+        if (errorOut) *errorOut = @"Could not read a frame from V4L2 device";
+        return nil;
+    }
+
+    NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:&rgb
+                      pixelsWide:frameWidth
+                      pixelsHigh:frameHeight
+                   bitsPerSample:8
+                 samplesPerPixel:3
+                        hasAlpha:NO
+                        isPlanar:NO
+                  colorSpaceName:NSCalibratedRGBColorSpace
+                     bytesPerRow:frameWidth * 3
+                    bitsPerPixel:24] autorelease];
+    // Copy into an owned bitmap rep before freeing rgb
+    NSData *tiffData = [rep TIFFRepresentation];
+    free(rgb);
+    if (!tiffData) {
+        if (errorOut) *errorOut = @"Failed to encode captured frame";
+        return nil;
+    }
+    NSBitmapImageRep *ownedRep = [NSBitmapImageRep imageRepWithData:tiffData];
+    if ([jpegPath length] && ownedRep) {
+        NSDictionary *props = [NSDictionary dictionaryWithObject:[NSNumber numberWithFloat:0.92f]
+                                                          forKey:NSImageCompressionFactor];
+        NSData *jpg = [ownedRep representationUsingType:NSJPEGFileType properties:props];
+        [jpg writeToFile:jpegPath atomically:YES];
+    }
+    NSImage *img = [[[NSImage alloc] initWithData:tiffData] autorelease];
+    return img;
+}
+
+@end

@@ -1,0 +1,41 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd /out
+# Use each clip's timestamps. The virtual display may run faster than real time.
+args=()
+graph=''
+inputs=''
+i=0
+mapfile -t scenes <scenes
+[[ ${scenes[0]} == 01-desktop && ${scenes[-1]} == 99-finale ]]
+for scene in "${scenes[@]}"; do
+    [[ $scene =~ ^[0-9]+-[a-z0-9-]+$ && -s $scene.mkv ]]
+    args+=(-threads 2 -i "$scene.mkv")
+    graph+="[$i:v]setpts=PTS-STARTPTS,fps=24,scale=1280:800:flags=lanczos,setsar=1"
+    if [[ $i == 0 || $scene == 99-finale ]]; then
+        when='lt(t,1.75)'
+        title='LumenStep'
+        subtitle='A native Wayland desktop for Linux'
+        y=132
+        if [[ $scene == 99-finale ]]; then
+            when='gte(t,2.6)'
+            subtitle='lumenstep.org'
+            y=570
+        fi
+        font=/usr/share/fonts/opentype/inter/Inter
+        style="x=(w-tw)/2:fontcolor=white:shadowcolor=black@0.55:shadowy=2:enable='$when'"
+        graph+=",drawtext=fontfile=$font-Bold.otf:text='$title':fontsize=64:y=$y:$style"
+        graph+=",drawtext=fontfile=$font-Regular.otf:text='$subtitle':fontsize=24:y=$((y+84)):$style"
+    fi
+    graph+="[s$i];"
+    inputs+="[s$i]"
+    i=$((i+1))
+done
+graph+="$inputs concat=n=$i:v=1:a=0,setpts=PTS*0.84,fps=24[out]"
+ffmpeg -nostdin -v error -y "${args[@]}" -filter_complex_threads 4 -filter_complex "$graph" \
+    -map '[out]' -an -c:v libx264 -threads 6 -preset slow -crf 23 -pix_fmt yuv420p \
+    -movflags +faststart -metadata title='LumenStep Desktop' lumenstep.mp4
+ffmpeg -v error -xerror -i lumenstep.mp4 -f null -
+ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height lumenstep.mp4
+ffmpeg -nostdin -v error -y -i poster.png -vf scale=1280:800:flags=lanczos -quality 85 poster.webp

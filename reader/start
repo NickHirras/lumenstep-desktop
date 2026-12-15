@@ -1,0 +1,37 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Native Wayland launcher for Lumen Reader with /opt -> build/reader fallback.
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+
+if [[ -n "${LUMEN_READER_THEME:-}" ]]; then
+    theme="$LUMEN_READER_THEME"
+elif [[ -d /work/build/Lumen.theme ]]; then
+    theme="/work/build/Lumen.theme"
+elif [[ -d "$repo_root/build/Lumen.theme" ]]; then
+    theme="$repo_root/build/Lumen.theme"
+else
+    theme="/theme/Lumen.theme"
+fi
+
+if [[ -n "${LUMEN_READER_APP:-}" ]]; then
+    app="$LUMEN_READER_APP"
+elif [[ -x /opt/LumenReader.app/LumenReader ]]; then
+    app="/opt/LumenReader.app/LumenReader"
+elif [[ -x /work/build/reader/LumenReader.app/LumenReader ]]; then
+    app="/work/build/reader/LumenReader.app/LumenReader"
+else
+    app="$repo_root/build/reader/LumenReader.app/LumenReader"
+fi
+
+backend="${LUMEN_READER_BACKEND:-libgnustep-wayland}"
+
+exec "$app" \
+    -GSBackend "$backend" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

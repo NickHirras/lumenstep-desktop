@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Compile ProjectCenterLumen.bundle against the installed ProjectCenter headers.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+bundle=${OUT:-build/projectcenter}/ProjectCenterLumen.bundle
+framework=$(find /usr/lib -type d -path '*ProjectCenter.framework/Versions/0.7.0' -print -quit)
+[[ -n $framework ]] || { echo "Install projectcenter.app 0.7.0 first." >&2; exit 1; }
+# Both paths are needed: upstream headers import <ProjectCenter/…> and <Protocols/…>.
+headers=$(mktemp -d)
+trap 'rm -rf "$headers"' EXIT
+source=$framework
+[[ -d $framework/Headers ]] && source=$framework/Headers
+ln -s "$source" "$headers/ProjectCenter"
+rm -rf "$bundle"
+mkdir -p "$bundle/Resources"
+echo '{ NSExecutable = ProjectCenterLumen; NSPrincipalClass = ProjectCenterLumen; }' >"$bundle/Resources/Info-gnustep.plist"
+# shellcheck disable=SC2046
+gcc $(gnustep-config --objc-flags) -std=gnu11 -O2 -Wall -Wno-deprecated-declarations -shared \
+    -I "$headers" -I "$source" ${KIT_INCLUDE:+-I "$KIT_INCLUDE"} \
+    -o "$bundle/ProjectCenterLumen" "$here"/src/*.m $(gnustep-config --gui-libs)
+mkdir -p "$bundle/Resources/Samples" "$bundle/Resources/Templates"
+cp -r "$here/sample/Tidewatch" "$bundle/Resources/Samples/"
+cp -r "$here/template/Application" "$bundle/Resources/Templates/"

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Isolated test container for Lumen Preview built on top of localhost/lumen-desktop.
+# Always build with a unique tag (e.g. localhost/lumen-preview-test:latest).
+FROM localhost/lumen-desktop:latest
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpoppler-glib-dev \
+    libcairo2-dev \
+    poppler-utils \
+    && rm -rf /var/lib/apt/lists/*

@@ -2,19 +2,93 @@
 
 LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. The native session runs GNUstep, Qt and GTK apps directly on Wayland. The mixed session keeps a private XWayland server for compatibility.
 
-[![LumenStep Desktop with the Studio folder, Afterglow preview, menu bar and dock](docs/screenshots/desktop.png)](docs/screenshots/desktop.png)
+[![Watch LumenStep in action, with Files open on the Wayland desktop](docs/video/poster.webp)](https://raw.githubusercontent.com/NickHirras/lumenstep-desktop/main/docs/video/lumenstep.mp4)
 
-## Quick start
+[lumenstep.org](https://lumenstep.org/) · **[Watch the desktop tour](https://raw.githubusercontent.com/NickHirras/lumenstep-desktop/main/docs/video/lumenstep.mp4)** · Light and dark modes · Apps and developer tools · [Regenerate with `./lumen video`](docs/video/)
 
-Use rootless Podman and Python 3 on Linux. The initial build downloads Debian 13 packages and sources. Start the desktop from a Wayland session.
+## Try it in a window
+
+On Linux, start from a Wayland session with Git, Python 3, rootless Podman and slirp4netns installed. The first build downloads Debian 13 packages and sources.
 
 ```sh
 git clone https://github.com/NickHirras/lumenstep-desktop.git
 cd lumenstep-desktop
-./lumen desktop
+./lumen personal
 ```
 
-The session opens in a window and starts Files. Click a dock icon to launch or return to Files, Calendar, Contacts, Mail, TextEdit or the controls gallery. The dots show which programs are running. Use **Applications** to launch by name and **Window** to minimize, maximize or close the focused window.
+The personal window has network access. Use your host desktop to manage Wi-Fi, sound and screen locking. **Your work lives in `~/LumenStep/`.** Edit the welcome page in TextEdit, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a text or RTF file to edit it, or select it and press **Space** to preview it. Use **LumenStep → Change wallpaper** to switch palettes. Save changes before ending the session.
+
+For the fictional data shown in the tour, run `./lumen desktop`. This disposable demo runs all nine dock apps on native Wayland. The dots show which programs are running. Use **Applications** to launch by name and **Window** to minimize, maximize or close the focused window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
+
+## Install the Debian packages
+
+Start with an **amd64 VM running Debian 13 (Trixie) or Debian Sid** with a working Wayland display manager and systemd-logind. Keep your existing desktop available. The personal login uses the machine’s network and audio services. Set a Linux account password before signing in so you can unlock the screen. Public binary releases and the APT repository are still in preparation.
+
+1. Build with `./lumen packages trixie` for Debian 13 or `./lumen packages sid` for unstable. Use `./lumen packages both` to produce both sets. The default is Trixie. Use only the directory matching your target system, `build/packages/` for Trixie or `build/packages-sid/` for Sid. Sid is a rolling target and library updates can require a new build.
+2. Copy the selected directory’s `.deb` files into an empty directory in the VM. You can also extract the matching `build/lumenstep-<suite>-<version>-amd64.tar.gz` bundle and run `sha256sum -c SHA256SUMS` inside its directory. Open a Bash terminal there and install the full desktop with APT so it can resolve Debian dependencies.
+
+   ```bash
+   sudo apt update
+   sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+   ```
+
+3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.
+4. To return to your previous desktop, save your work, select **LumenStep → Log out** and choose your original session at the login screen.
+
+[![TextEdit in the installed Debian 13 Wayland session captured in QEMU](docs/screenshots/login.png)](docs/screenshots/login.png)
+
+APT normally recommends services for networking, sound, printing, discovery, storage and power management, plus fonts, wallpapers and media codecs. Review APT’s proposed changes. Add `--no-install-recommends` for a lean install. Some host services still need desktop integration.
+
+The [package guide](login/README.md) covers minimal installs, backing up your profile, removal and APT signing. Run `./lumen session-test trixie` or `./lumen session-test sid` for automated installation and login tests in disposable QEMU guests.
+
+## System Settings and panel
+
+Open **LumenStep → System Settings** in the installed desktop.
+
+* **Network** shows the active connection, IPv4 address, gateway and NetworkManager’s internet connectivity status. Click the network symbol to open this page. Use the NetworkManager tray menu to choose a wireless network or **Manage connections** to edit profiles.
+* **Sound** controls the default output. Click the speaker for quick volume and mute controls, or scroll over it in five-point steps.
+* **Lock Screen** lets you choose an idle delay from 1 to 30 minutes. Press **Super+L** or choose **LumenStep → Lock Screen**. Type your Linux account password and press Enter to return.
+* **Search** with Ctrl+F in Settings. Try “monitor”, “audio” or “wallpaper”.
+* **Desktop & Dock** changes the wallpaper and icon size. Personal profiles can choose which application opens at login, or start with an empty desktop.
+* **Default Apps** sets file associations for programs that use GIO. The choices depend on which applications are registered in the session.
+* **Displays** lets you arrange monitors, change resolution, refresh rate, scaling and rotation, and disable individual outputs. Confirm within 15 seconds to keep a change. Personal logins restore confirmed settings for matching monitors. Mirroring is not supported.
+* **Tray** icons come from StatusNotifierItem and AppIndicator applications on the session bus. Legacy XEmbed icons require a separate bridge.
+
+### Appearance and typography
+
+In **System Settings → Appearance**, choose **Light**, **Dark** or **Auto**. Auto switches at 07:00 and 19:00 local time by default. Set your own times, including schedules that cross midnight. Choose a preset or custom accent, and enable **Tinted surfaces** to blend the color into the panel, dock and Settings window.
+
+[![Dark settings with a coral accent and tinted surfaces](docs/screenshots/settings-dark.png)](docs/screenshots/settings-dark.png)
+
+[Light mode](docs/screenshots/settings-light.png) · [Automatic schedule](docs/screenshots/settings-auto.png) · [Typography](docs/screenshots/settings-typography.png)
+
+**Typography** sets the shell font and text size. Personal sessions save these choices in the LumenStep profile. Preview sessions discard them on exit. Compositor title bars and applications with their own themes may look different. Run `bash desktop/displays-test` after building the desktop image to test scheduling, color contrast and display rollback on two virtual monitors.
+
+**GNUstep controls** and LumenKit views can change while the app is open. Documents and images keep their content colors. Some apps still draw their own fixed colors. Run `bash theme/tests/run.sh` to exercise the live updates.
+
+| Dark · Cobalt | Light · Rose |
+| --- | --- |
+| [![Dark GNUstep controls](docs/screenshots/controls-dark.png)](docs/screenshots/controls-dark.png) | [![Light GNUstep controls](docs/screenshots/controls-rose.png)](docs/screenshots/controls-rose.png) |
+
+**Other applications** can follow light and dark mode while running. Select the app’s system theme option. The native desktop publishes changes through GSettings, the XDG Settings portal and the Qt 6 KDE platform theme. Apps with a forced theme and sites without dark-mode styles may keep their own colors. Accent colors and typography remain application-specific.
+
+Run `bash desktop/toolkit-test` after building the desktop to check GTK 3, GTK 4, libadwaita, Qt 6 and Chromium on a private Wayland display. The optional `bash desktop/toolkit-test chrome` uses a read-only installation from `/opt/google/chrome` and a temporary browser profile. Both tests keep the clients open and check manual and scheduled changes against a local page using `prefers-color-scheme`.
+
+[![Network status in System Settings on Debian 13](docs/screenshots/settings.png)](docs/screenshots/settings.png)
+
+[Displays](docs/screenshots/displays.png) · [Sound controls](docs/screenshots/sound-session.png) · [NetworkManager tray menu](docs/screenshots/tray-session.png)
+
+The [login guide](login/README.md) explains required services, session isolation and limitations.
+
+## Explore the demo
+
+The examples below use `./lumen desktop`. Its sample files and changes disappear on exit.
+
+### Quick Look in Files
+
+Select a file and press **Space**. Use **← / →** to browse nearby items or **↑ / ↓** to move by row. The preview updates and Files keeps the selected item in view behind it. Press **Space** again or **Esc** to return to that item. Try it on Afterglow.png in the demo, then press **→** to read Field Notes.rtf.
+
+[![Quick Look showing Afterglow.png above the Files window](docs/screenshots/files-quick-look.png)](docs/screenshots/files-quick-look.png)
 
 ### Global application menu
 
@@ -22,11 +96,65 @@ The top panel follows the focused window. Try **View → As Grid** in Files, swi
 
 [![Files view menu in the top panel](docs/screenshots/global-menu.png)](docs/screenshots/global-menu.png)
 
-### Try a session without XWayland
+### Applications menu
 
-Run `./lumen desktop-native` for all nine dock apps on Wayland. The session opens **TextEdit** with a formatted field journal. Use **Ctrl+N** to open a second document and **Ctrl+S** to save. The native GNUstep backend maps Control to AppKit’s Command modifier. Edits are temporary and disappear when the session closes.
+Open **Applications** on the panel to launch any installed app. In a source checkout, run the command below a screenshot to try that app. The first nine commands open a disposable native desktop. Files, Calendar and Contacts also have standalone demos.
 
-[![GNUstep TextEdit showing the Field Notes RTF document on native Wayland](docs/screenshots/native-textedit.png)](docs/screenshots/native-textedit.png)
+| [Preview](preview/README.md) | [Reader](reader/README.md) | [Music](music/README.md) |
+| --- | --- | --- |
+| [![Preview · PDF search, markup, image adjustments and export](docs/screenshots/app-preview.png)](docs/screenshots/app-preview.png) | [![Reader · RSS and Atom subscriptions, saved articles and offline reading](docs/screenshots/app-reader.png)](docs/screenshots/app-reader.png) | [![Music · Albums, playlists and local audio playback](docs/screenshots/app-music.png)](docs/screenshots/app-music.png) |
+| PDF search, markup, image adjustments and export<br>`./lumen preview` | RSS and Atom subscriptions, saved articles and offline reading<br>`./lumen reader` | Albums, playlists and local audio playback<br>`./lumen music` |
+
+| [Camera](camera/README.md) | [Fonts](fonts/README.md) | [Activity Monitor](activity/README.md) |
+| --- | --- | --- |
+| [![Camera · Browse photos and import selected images](docs/screenshots/app-camera.png)](docs/screenshots/app-camera.png) | [![Fonts · Specimens, glyphs and font collections](docs/screenshots/app-fonts.png)](docs/screenshots/app-fonts.png) | [![Activity Monitor · Process search, CPU and memory usage](docs/screenshots/app-activity.png)](docs/screenshots/app-activity.png) |
+| Browse photos and import selected images<br>`./lumen camera` | Specimens, glyphs and font collections<br>`./lumen fonts` | Process search, CPU and memory usage<br>`./lumen activity` |
+
+| [Calculator](calculator/README.md) | [Dictionary](dictionary/README.md) | [Chess](chess/README.md) |
+| --- | --- | --- |
+| [![Calculator · Scientific functions and calculation history](docs/screenshots/app-calculator.png)](docs/screenshots/app-calculator.png) | [![Dictionary · Offline WordNet and GCIDE lookup](docs/screenshots/app-dictionary.png)](docs/screenshots/app-dictionary.png) | [![Chess · Local games, hints and computer opponents](chess/screenshots/02-computer-midgame.png)](chess/screenshots/02-computer-midgame.png) |
+| Scientific functions and calculation history<br>`./lumen calculator` | Offline WordNet and GCIDE lookup<br>`./lumen dictionary` | Local games, hints and computer opponents<br>`./lumen chess` |
+
+| [Files](files/README.md) | [Calendar](calendar/README.md) | [Contacts](contacts/README.md) |
+| --- | --- | --- |
+| [![Files · Tabs, columns, favorites, Quick Look and an inspector](docs/screenshots/app-files.png)](docs/screenshots/app-files.png) | [![Calendar · Day, week and month views with reminders](docs/screenshots/app-calendar.png)](docs/screenshots/app-calendar.png) | [![Contacts · Favorites, lists, editable cards and vCards](docs/screenshots/app-contacts.png)](docs/screenshots/app-contacts.png) |
+| Tabs, columns, favorites, Quick Look and an inspector<br>`./lumen files` | Day, week and month views with reminders<br>`./lumen calendar` | Favorites, lists, editable cards and vCards<br>`./lumen contacts` |
+
+The demo runs offline with sample feeds, music and photos. Use a personal session for network feeds. Camera hardware access depends on device permissions and is unavailable in the isolated demo. Activity Monitor shows processes visible inside the session.
+
+Run `./lumen apps-test` to launch the nine additional apps with XWayland disabled, check their theme, backend and global menus, and build and run Tidewatch in ProjectCenter. Captures go under `build/desktop/`.
+
+### Developer tools
+
+Open **Applications → Terminal** or run `./lumen terminal`. Each tab gets an interactive shell inside the LumenStep profile. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. See the [Terminal guide](terminal/README.md) for shortcuts and session limits.
+
+[![Lumen Terminal showing Debian and the installed apps on Wayland](docs/screenshots/terminal.png)](terminal/README.md)
+
+Open **Applications → ProjectCenter** or run `./lumen projectcenter` for a disposable session. Choose **Explore the Sample**, then **Run** to compile and launch Tidewatch, a small LumenKit chart app. Use `./lumen personal` to keep projects in `~/LumenStep/Documents/Projects` between sessions. Avoid spaces in project paths.
+
+[![ProjectCenter running Tidewatch on the LumenStep desktop](docs/screenshots/projectcenter.png)](projectcenter/README.md)
+
+**Design a window with [Gorm](gorm/README.md)**. In ProjectCenter’s welcome window, choose **Design an Interface**. Select **Interfaces → MainMenu.gorm**, then **Open in Gorm**. Double-click the species field to edit it, press Return, and choose **Document → Save** in the panel. Switch back to ProjectCenter and click **Run**. The Fieldnotes app opens with your change.
+
+| Gorm · Edit and save the interface | Fieldnotes · Run the edited app |
+| --- | --- |
+| [![Fieldnotes open in Gorm with the desktop Document menu](docs/screenshots/gorm.png)](docs/screenshots/gorm.png) | [![The edited Fieldnotes app running from ProjectCenter](docs/screenshots/fieldnotes.png)](docs/screenshots/fieldnotes.png) |
+
+Use `./lumen gorm` for a blank document or `./lumen gorm-test` to test the workflow above. Gorm has no undo or automatic backup, so keep important interfaces under version control.
+
+For a Debian desktop already installed from the same build, add the optional developer tools from the directory containing the packages.
+
+```bash
+sudo apt install ./lumenstep-{developer,projectcenter,gorm,kit-dev}_*.deb
+```
+
+Sign back in to refresh Applications. The [ProjectCenter guide](projectcenter/README.md) covers shortcuts, building a new app, compiler errors and limitations.
+
+### Native Wayland applications
+
+The session opens **TextEdit** with a formatted field journal. Use **Ctrl+N** to open a second document and **Ctrl+S** to save. The native GNUstep backend maps Control to AppKit’s Command modifier. Edits are temporary and disappear when the session closes.
+
+[TextEdit in the nested session](docs/screenshots/native-textedit.png) · [Files in the mixed session](docs/screenshots/desktop.png)
 
 Open **Files** from the first dock icon. Browse Studio, search for Afterglow, switch between list and grid with **View**, or select Field Notes and press Space to preview the RTF document. Move the window by its toolbar and drag a file into **Controls → Drag & drop** to see the filename.
 
@@ -48,7 +176,7 @@ Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edi
 
 [![GNUstep Controls with the native Wayland View menu](docs/screenshots/native-gallery.png)](docs/screenshots/native-gallery.png)
 
-**FeatherPad** and **Mousepad** open the same sample journal in plain text. Try **File → New** in the top panel. Both editors also run natively under **Applications** in the full desktop.
+**FeatherPad** and **Mousepad** open the same sample journal in plain text. Try **File → New** in the top panel. Both editors also run natively under **Applications** in the mixed desktop.
 
 | FeatherPad · Qt 6 | Mousepad · GTK 3 |
 | --- | --- |
@@ -56,7 +184,7 @@ Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edi
 
 GNUstep and FeatherPad use [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. Mousepad publishes a GTK menu model and actions. Both associate menus with individual Wayland surfaces. Apps that don't export menus keep their in-window controls.
 
-The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the full desktop. Run `./lumen desktop-native-test` to exercise the native editors, gallery, Files, Calendar, Contacts and Mail headlessly. Run `./lumen drag-test` for the Store handoff.
+The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the mixed desktop. Run `./lumen desktop-test` to exercise the native editors, gallery, Files, Calendar, Contacts and Mail headlessly. Run `./lumen drag-test` for the Store handoff.
 
 ### Unified window headers
 
@@ -111,7 +239,7 @@ The Lumen theme styles GNUstep controls. [LumenKit](kit/LumenKit.h) supplies sha
 
 - **Contacts** starts with twelve fictional contacts. Select a group, type a name, or use Edit and New contact. Changes last until the container exits.
 - **Calendar** starts in the current month. Choose a date to see its agenda, toggle calendars in the sidebar, use + to add an appointment, or select an event and press Return to edit it. Live data stays in `build/calendar/profile`. Tests use an independent profile and a fixed date.
-- **Files** runs a GWorkspace viewer with its desktop and dock disabled. Browse a private Studio folder, switch between list and grid, or search the current folder. Double-click or press Space to preview a file. This browser is read-only and has no access to the host home directory.
+- **Files** runs a GWorkspace viewer with its desktop and dock disabled. Browse a private Studio folder, switch between list and grid, or search the current folder. Double-click or press Space to preview a file. The demo has no access to your host home directory.
 
 Run `./lumen suite-test` for all three tests in parallel on separate virtual displays. Each writes a screenshot named `main.png` in its own directory under `build/`. The demo profiles and files are for experimentation. Keep personal data outside them. Cleaning the build directory removes any profiles stored there.
 
@@ -123,11 +251,11 @@ Run `./lumen screenshots` with Podman, Python 3, curl, tar and sha256sum install
 
 The [backend patch](wayland/backend.patch) builds against GNUstep Back 0.32.0. It handles keyboard focus independently of pointer location, translates XKB symbols into AppKit characters, requests compositor decorations and publishes each window’s menu through KDE AppMenu. The [pasteboard integration](wayland/WaylandPasteboard.m) runs in the native session’s own `gpbs` process.
 
-Use `./lumen desktop-native-test` for the LumenStep integration test. The independent `./lumen wayland-test` runs [the gallery under Weston](docs/screenshots/wayland.png) with `DISPLAY` unset for the client. Weston uses Xvfb for a virtual monitor, pointer and keyboard. No host display socket is mounted for either test.
+Use `./lumen desktop-test` for the LumenStep integration test. The independent `./lumen wayland-test` runs [the gallery under Weston](docs/screenshots/wayland.png) with `DISPLAY` unset for the client. Weston uses Xvfb for a virtual monitor, pointer and keyboard. No host display socket is mounted for either test.
 
 ### Native drag and drop
 
-Run `./lumen desktop-native`, open **Controls → Drag & drop** and drag the text sample into TextEdit. Try either sample in the blue target to see what the receiving app gets.
+Run `./lumen desktop`, open **Controls → Drag & drop** and drag the text sample into TextEdit. Try either sample in the blue target to see what the receiving app gets.
 
 ![The Controls gallery highlights the drop target as the North Shore text sample is dragged over it](docs/screenshots/drag-drop.png)
 
@@ -143,7 +271,7 @@ Open **Store** from the last native dock icon, then open **Files → Assets**. M
 
 [![Store showing the package received from Files and the APT simulation](docs/screenshots/native-package.png)](docs/screenshots/native-package.png)
 
-The nested desktop works offline with its container’s Debian catalog. Run `./lumen store` from X11 or XWayland for the standalone preview with live images from [Debian Screenshots](https://screenshots.debian.net/). Search for GIMP and select a screenshot to enlarge it.
+The disposable demo uses the cached Debian catalog. Personal sessions can fetch screenshots over HTTPS. Run `./lumen store` from X11 or XWayland for the standalone preview with live images from [Debian Screenshots](https://screenshots.debian.net/). Search for GIMP and select a screenshot to enlarge it.
 
 | Discover | Package details |
 | --- | --- |

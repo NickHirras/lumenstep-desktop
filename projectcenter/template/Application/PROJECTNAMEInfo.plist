@@ -1,0 +1,8 @@
+{
+    ApplicationDescription = "A LumenKit application";
+    ApplicationName = PROJECTNAME;
+    ApplicationRelease = "0.1";
+    NSExecutable = PROJECTNAME;
+    NSPrincipalClass = NSApplication;
+    NSRole = Application;
+}

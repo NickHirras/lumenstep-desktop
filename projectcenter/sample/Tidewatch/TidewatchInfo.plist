@@ -1,0 +1,14 @@
+{
+    ApplicationDescription = "Plots a day of tide levels";
+    ApplicationName = Tidewatch;
+    ApplicationRelease = "1.0";
+    Authors = ("LumenStep contributors");
+    Copyright = "Copyright (C) 2026 LumenStep contributors";
+    CopyrightDescription = "Released under the GNU GPL, version 2 or later";
+    FullVersionID = "1.0";
+    NSExecutable = Tidewatch;
+    NSIcon = "";
+    NSMainNibFile = "";
+    NSPrincipalClass = NSApplication;
+    NSRole = Application;
+}

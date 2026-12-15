@@ -1,0 +1,36 @@
+Upstream Provenance and Copyright Notice — Lumen Calculator
+===========================================================
+
+Lumen Calculator adapts the scientific calculation model (`EMResponder.h` and
+`EMResponder.m`) from GNUstep EdenMath, packaged in Debian Trixie as:
+
+  Source package : edenmath.app
+  Binary package : edenmath.app
+  Version        : 1.1.1a-9+b2
+  Upstream URL   : https://www.eskimo.com/~pburns/EdenMath/
+  License        : GPL-2.0-or-later
+
+Original Debian copyright record:
+
+  Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+  Upstream-Name: EdenMath
+  Upstream-Contact: Rob Burns <rburns@softhome.net>
+  Source: http://www.eskimo.com/~pburns/EdenMath/
+
+  Files: *
+  Copyright: 2002-2004 Edenwaith
+             2004 Rob Burns
+  License: GPL-2+
+
+  Files: debian/*
+  Copyright: 2004-2024 Debian GNUstep maintainers
+  License: GPL-2+
+
+Modifications in Lumen Calculator (GPL-2.0-or-later):
+- Fixed domain, overflow, and precision issues in `EMResponder` (division by
+  zero, modulo by zero via `fmod`, negative cube roots via `cbrt`, exact
+  bounded factorial, safe `nPr`/`nCr`, trig singularity checks, explicit
+  error reporting).
+- Added a safe recursive-descent expression parser (`LMCalcEngine`), memory
+  registers, calculation history, Wayland clipboard support, keyboard entry,
+  global menu integration, and a LumenKit unified-header AppKit interface.

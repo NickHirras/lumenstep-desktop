@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM localhost/lumen-desktop:latest
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgphoto2-dev \
+    libexif-dev \
+    libv4l-dev \
+    pkg-config \
+    python3-pil \
+    && rm -rf /var/lib/apt/lists/*

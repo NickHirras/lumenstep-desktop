@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 umask 077
+if [[ -z ${LUMEN_PERSONAL:-} ]]; then
 root=/tmp/Studio
 mkdir -p "$root"/{Archive,Assets,Notes,Projects/Fieldwork}
 cp /seed/Afterglow.png "$root/Afterglow.png"
@@ -37,6 +38,7 @@ touch -t 202612141019 "$root/Field Notes.rtf"
 touch -t 202612131530 "$root/Launch Checklist.txt"
 touch -t 202612121830 "$root/Project Brief.md"
 
+fi
 backend=()
 if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
 exec GWorkspace "${backend[@]}" -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \

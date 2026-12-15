@@ -16,7 +16,7 @@ if [[ ! -f build/Lumen.theme/Lumen ]]; then ./lumen build; fi
 mkdir -p build/files
 python3 pikopixel/afterglow.py build/files/Afterglow.png
 binary=build/files/FilesDemo.bundle/FilesDemo
-if [[ ! -f "$binary" || files/FilesDemo.m -nt "$binary" || kit/LumenKit.h -nt "$binary" || files/compile -nt "$binary" ]]; then
+if [[ ! -f "$binary" || files/FilesDemo.m -nt "$binary" || files/FilesTypes.inc -nt "$binary" || files/FilesQuickLook.inc -nt "$binary" || kit/LumenKit.h -nt "$binary" || files/compile -nt "$binary" ]]; then
     podman run --rm --network=none -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" \
         -v "$PWD/build/files:/work/build/files" "$image" bash files/compile
 fi

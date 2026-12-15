@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import <AppKit/AppKit.h>
+#import <GNUstepGUI/GSTheme.h>
+#import "../../kit/LumenKit.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int gFailures = 0;
+
+#define CHECK(cond, fmt, ...) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL [%s:%d]: " fmt "\n", __FILE__, __LINE__, ##__VA_ARGS__); \
+        gFailures++; \
+    } \
+} while (0)
+
+static void writeAtomicFile(const char *dir, const char *content, size_t len) {
+    char tmp[640], dst[640];
+    snprintf(tmp, sizeof(tmp), "%s/lumen-appearance.tmp.%d", dir, (int)getpid());
+    snprintf(dst, sizeof(dst), "%s/lumen-appearance", dir);
+    FILE *f = fopen(tmp, "wb");
+    CHECK(f != NULL, "fopen tmp failed");
+    if (!f) return;
+    if (len > 0) fwrite(content, 1, len, f);
+    fclose(f);
+    CHECK(rename(tmp, dst) == 0, "rename failed");
+}
+
+static void removeAppearanceFile(const char *dir) {
+    char dst[640];
+    snprintf(dst, sizeof(dst), "%s/lumen-appearance", dir);
+    unlink(dst);
+}
+
+static unsigned int colorToHex(NSColor *c) {
+    NSColor *rgb = [c colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+    if (!rgb) return 0;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    [rgb getRed:&r green:&g blue:&b alpha:&a];
+    return lmPackRgb(r, g, b);
+}
+
+static void testParser(void) {
+    LMAppearance a;
+
+    // Valid lines
+    CHECK(LMAppearanceParseLine("dark 3465D8 1", 13, &a) && a.dark && a.tinted && a.accent == 0x3465d8,
+          "parse 'dark 3465D8 1'");
+    CHECK(LMAppearanceParseLine("dark 3465d8 1\n", 14, &a) && a.dark && a.tinted && a.accent == 0x3465d8,
+          "parse lowercase with LF");
+    CHECK(LMAppearanceParseLine("light 26A269 0\r\n", 16, &a) && !a.dark && !a.tinted && a.accent == 0x26a269,
+          "parse light with CRLF");
+    CHECK(LMAppearanceParseLine("  light\t000000  0  \n", 20, &a) && !a.dark && !a.tinted && a.accent == 0x000000,
+          "parse whitespace-padded black");
+    CHECK(LMAppearanceParseLine("dark FFFFFF 1", 13, &a) && a.dark && a.tinted && a.accent == 0xffffff,
+          "parse white accent");
+
+    // Invalid lines must reject cleanly
+    const char *bad[] = {
+        "",
+        "\n",
+        "dark #3465D8 1",
+        "dark 0x3465D8 1",
+        "dark 3465D 1",
+        "dark 3465D89 1",
+        "dark 3465DG 1",
+        "auto 3465D8 1",
+        "DARK 3465D8 1",
+        "dark 3465D8 2",
+        "dark 3465D8 true",
+        "dark 3465D8",
+        "dark 3465D8 1 extra",
+        "dark 3465D8 1\nlight 4263EB 0\n",
+        "dark 3465D8 1\n\n",
+        "dark 3465D8 1 \xc3\xa9",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(!LMAppearanceParseLine(bad[i], strlen(bad[i]), &a),
+              "invalid input #%zu should fail: '%s'", i, bad[i]);
+    }
+    const char withNul[] = "dark\0 3465D8 1";
+    CHECK(!LMAppearanceParseLine(withNul, sizeof(withNul) - 1, &a), "NUL byte rejected");
+}
+
+static void testPaletteContrastAndTint(void) {
+    // Default untinted light must preserve exact Lumen baseline colors
+    LMPalette def = LMPaletteForAppearance(LMAppearanceDefault());
+    CHECK(!def.dark && !def.tinted && def.accent == 0x4263eb, "default flags");
+    CHECK(def.windowBg == 0xf6f8fc, "default windowBg=0x%06x", def.windowBg);
+    CHECK(def.controlBg == 0xffffff, "default controlBg=0x%06x", def.controlBg);
+    CHECK(def.ink == 0x202b43, "default ink=0x%06x", def.ink);
+    CHECK(def.accentFill == 0x4263eb, "default accentFill=0x%06x", def.accentFill);
+    CHECK(def.border == 0xcbd2e0, "default border=0x%06x", def.border);
+    CHECK(def.track == 0xe5eaf3, "default track=0x%06x", def.track);
+
+    unsigned int accents[] = {
+        0x4263eb, 0x3465d8, 0x26a269, 0xe01b24, 0x9141ac,
+        0xe66100, 0xf6d32d, 0x00ffff, 0xffffff, 0x000000
+    };
+    for (size_t i = 0; i < sizeof(accents) / sizeof(accents[0]); i++) {
+        for (int dark = 0; dark <= 1; dark++) {
+            for (int tinted = 0; tinted <= 1; tinted++) {
+                LMAppearance a = { dark ? YES : NO, tinted ? YES : NO, accents[i] };
+                LMPalette p = LMPaletteForAppearance(a);
+                double inkCtrl = LMContrastRatio(p.ink, p.controlBg);
+                double inkWin = LMContrastRatio(p.ink, p.windowBg);
+                double mutedCtrl = LMContrastRatio(p.muted, p.controlBg);
+                double whiteAcc = LMContrastRatio(p.onAccent, p.accentFill);
+                double whitePressed = LMContrastRatio(p.onAccent, p.accentPressed);
+                double accTextCtrl = LMContrastRatio(p.accentText, p.controlBg);
+                double softInk = LMContrastRatio(p.ink, p.accentSoft);
+                CHECK(inkCtrl >= 8.0, "ink/controlBg contrast %.2f (dark=%d tint=%d acc=%06x)",
+                      inkCtrl, dark, tinted, accents[i]);
+                CHECK(inkWin >= 8.0, "ink/windowBg contrast %.2f (dark=%d tint=%d acc=%06x)",
+                      inkWin, dark, tinted, accents[i]);
+                CHECK(mutedCtrl >= 4.0, "muted/controlBg contrast %.2f (dark=%d tint=%d acc=%06x)",
+                      mutedCtrl, dark, tinted, accents[i]);
+                CHECK(whiteAcc >= 4.2, "white/accentFill contrast %.2f (dark=%d tint=%d acc=%06x)",
+                      whiteAcc, dark, tinted, accents[i]);
+                CHECK(whitePressed >= 4.2, "white/accentPressed contrast %.2f (dark=%d tint=%d acc=%06x)",
+                      whitePressed, dark, tinted, accents[i]);
+                CHECK(accTextCtrl >= 4.4, "accentText/controlBg contrast %.2f (dark=%d tint=%d acc=%06x)",
+                      accTextCtrl, dark, tinted, accents[i]);
+                CHECK(softInk >= 4.5, "ink/accentSoft contrast %.2f (dark=%d tint=%d acc=%06x)",
+                      softInk, dark, tinted, accents[i]);
+            }
+        }
+    }
+
+    // Verify tinted surfaces differ from untinted for chromatic accent (e.g. emerald)
+    LMAppearance darkUntinted = { YES, NO, 0x26a269 };
+    LMAppearance darkTinted = { YES, YES, 0x26a269 };
+    LMPalette pu = LMPaletteForAppearance(darkUntinted);
+    LMPalette pt = LMPaletteForAppearance(darkTinted);
+    CHECK(pu.windowBg != pt.windowBg && pu.controlBg != pt.controlBg,
+          "tinted dark shifts surfaces (untinted=%06x tinted=%06x)", pu.windowBg, pt.windowBg);
+    double h, s, l;
+    LMRgbToHsl(pt.sidebarBg, &h, &s, &l);
+    CHECK(h > 120.0 && h < 180.0 && l < 0.20, "emerald dark tint hue=%.1f l=%.2f", h, l);
+
+    LMAppearance lightUntinted = { NO, NO, 0xe01b24 };
+    LMAppearance lightTinted = { NO, YES, 0xe01b24 };
+    LMPalette lpu = LMPaletteForAppearance(lightUntinted);
+    LMPalette lpt = LMPaletteForAppearance(lightTinted);
+    CHECK(lpu.sidebarBg != lpt.sidebarBg, "tinted light shifts sidebar");
+}
+
+static void testHardcodedColorAdaptation(void) {
+    // Untinted default light: pass-through
+    LMPalette def = LMPaletteForAppearance(LMAppearanceDefault());
+    CHECK(LMMapFillHexForPalette(0xffffff, NSMakeRect(0, 0, 100, 100), &def) == 0xffffff, "default fill passthrough");
+    CHECK(LMMapFillHexForPalette(0x141820, NSMakeRect(0, 0, 100, 100), &def) == 0x141820, "default terminal passthrough");
+    CHECK(LMMapForegroundHexForPalette(0x1e2636, &def) == 0x1e2636, "default fg passthrough");
+
+    // Dark emerald tinted
+    LMAppearance a = { YES, YES, 0x26a269 };
+    LMPalette dk = LMPaletteForAppearance(a);
+
+    // Terminal canvas NEVER inverted
+    CHECK(LMMapFillHexForPalette(0x141820, NSMakeRect(0, 0, 800, 500), &dk) == 0x141820,
+          "terminal canvas preserved in dark mode");
+
+    // White surface adapts to dark controlBg, while tiny white unread dot stays white
+    CHECK(LMMapFillHexForPalette(0xffffff, NSMakeRect(0, 0, 300, 200), &dk) == dk.controlBg,
+          "white surface maps to dark controlBg");
+    CHECK(LMMapFillHexForPalette(0xffffff, NSMakeRect(14, 19, 9, 9), &dk) == 0xffffff,
+          "tiny white indicator preserved");
+
+    // White foreground text/glyphs stay white (white-on-accent)
+    CHECK(LMMapForegroundHexForPalette(0xffffff, &dk) == 0xffffff, "white label stays white");
+    CHECK(LMMapDirectColorHexForPalette(0xffffff, &dk) == 0xffffff, "LMColor(white) stays white");
+    CHECK(LMMapLineHexForPalette(0xffffff, &dk) == 0xffffff, "white checkmark line stays white");
+
+    // Dark ink & muted labels become readable light tones
+    unsigned int inkDark = LMMapForegroundHexForPalette(0x1e2636, &dk);
+    unsigned int mutedDark = LMMapForegroundHexForPalette(0x636e82, &dk);
+    CHECK(LMContrastRatio(inkDark, dk.controlBg) >= 8.0, "adapted ink contrast %.2f", LMContrastRatio(inkDark, dk.controlBg));
+    CHECK(LMContrastRatio(mutedDark, dk.controlBg) >= 4.0, "adapted muted contrast %.2f", LMContrastRatio(mutedDark, dk.controlBg));
+
+    // Untinted dark emerald: neutral off-white surfaces MUST stay neutral dark (NOT accentSoft!)
+    LMAppearance untintedEmerald = { YES, NO, 0x26a269 };
+    LMPalette udk = LMPaletteForAppearance(untintedEmerald);
+    CHECK(LMMapFillHexForPalette(0xf6f8fc, NSMakeRect(0, 0, 800, 600), &udk) == udk.windowBg,
+          "0xf6f8fc maps to neutral windowBg (got 0x%06x vs 0x%06x)",
+          LMMapFillHexForPalette(0xf6f8fc, NSMakeRect(0, 0, 800, 600), &udk), udk.windowBg);
+    CHECK(LMMapFillHexForPalette(0xeef2f7, NSMakeRect(0, 0, 220, 600), &udk) == udk.sidebarBg,
+          "0xeef2f7 maps to neutral sidebarBg");
+    CHECK(LMMapFillHexForPalette(0xf9fbfd, NSMakeRect(0, 0, 600, 59), &udk) == udk.headerBg,
+          "0xf9fbfd maps to neutral headerBg");
+    CHECK(LMMapFillHexForPalette(0xe3edff, NSMakeRect(0, 0, 200, 34), &udk) == udk.accentSoft,
+          "0xe3edff maps to accentSoft");
+
+    // Solid Lumen blue maps to emerald accent
+    unsigned int mappedBlue = LMMapFillHexForPalette(0x2266e3, NSMakeRect(0, 0, 100, 32), &dk);
+    CHECK(mappedBlue == dk.accentFill, "Lumen blue fill adapts to emerald accent");
+
+    // Semantic red/green solid fills stay red/green; soft banners + text stay semantic and legible
+    CHECK(LMMapFillHexForPalette(0xc93549, NSMakeRect(0, 0, 80, 28), &dk) == 0xc93549, "solid red preserved");
+    CHECK(LMMapFillHexForPalette(0x1a8255, NSMakeRect(0, 0, 80, 28), &dk) == 0x1a8255, "solid green preserved");
+    unsigned int redSoft = LMMapFillHexForPalette(0xfdebed, NSMakeRect(0, 0, 300, 40), &dk);
+    unsigned int redText = LMMapForegroundHexForPalette(0xc93549, &dk);
+    double rh, rs, rl;
+    LMRgbToHsl(redSoft, &rh, &rs, &rl);
+    CHECK(rl < 0.30 && (rh > 320.0 || rh < 25.0), "redSoft darkened keeping red hue h=%.1f l=%.2f", rh, rl);
+    CHECK(LMContrastRatio(redText, redSoft) >= 4.5, "redText on redSoft contrast %.2f", LMContrastRatio(redText, redSoft));
+
+    unsigned int greenSoft = LMMapFillHexForPalette(0xe3f6ed, NSMakeRect(0, 0, 300, 40), &dk);
+    unsigned int greenText = LMMapForegroundHexForPalette(0x1a8255, &dk);
+    double gh, gs, gl;
+    LMRgbToHsl(greenSoft, &gh, &gs, &gl);
+    CHECK(gl < 0.30 && gh > 110.0 && gh < 185.0, "greenSoft darkened keeping green hue h=%.1f l=%.2f", gh, gl);
+    CHECK(LMContrastRatio(greenText, greenSoft) >= 4.5, "greenText on greenSoft contrast %.2f", LMContrastRatio(greenText, greenSoft));
+
+    // LMColor must work with NSGradient and redComponent without exception
+    NSColor *c = LMColor(0x1e2636);
+    CHECK([c redComponent] >= 0.0, "LMColor redComponent works");
+    NSGradient *g = [[[NSGradient alloc] initWithStartingColor:LMColor(0x1b52cf)
+                                                   endingColor:LMColor(0x4b74f3)] autorelease];
+    CHECK(g != nil, "NSGradient with LMColor works");
+}
+
+@interface RedrawProbeView : NSView {
+    int drawCount;
+    int notifyCount;
+}
+- (int)drawCount;
+- (int)notifyCount;
+- (void)resetCounts;
+@end
+
+@implementation RedrawProbeView
+- (id)initWithFrame:(NSRect)f {
+    self = [super initWithFrame:f];
+    if (!self) return nil;
+    [[NSNotificationCenter defaultCenter] addObserver:self
+        selector:@selector(onAppearance:) name:LMAppearanceDidChangeNotification object:nil];
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [super dealloc];
+}
+- (void)onAppearance:(NSNotification *)n { notifyCount++; [self setNeedsDisplay:YES]; }
+- (void)drawRect:(NSRect)dirty {
+    drawCount++;
+    LMFill([self bounds], 0xffffff, 0);
+    LMLabel(@"Live probe", 10, 10, 120, 13, YES, 0x1e2636);
+}
+- (int)drawCount { return drawCount; }
+- (int)notifyCount { return notifyCount; }
+- (void)resetCounts { drawCount = 0; notifyCount = 0; }
+@end
+
+static void spinRunLoop(double seconds) {
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while ([until timeIntervalSinceNow] > 0) {
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        [pool drain];
+    }
+}
+
+static void testLiveThemeWatcher(const char *themePath) {
+    char tmpDir[] = "/tmp/lumen-appearance-test-XXXXXX";
+    CHECK(mkdtemp(tmpDir) != NULL, "mkdtemp");
+    setenv("XDG_RUNTIME_DIR", tmpDir, 1);
+
+    [NSApplication sharedApplication];
+    NSString *path = [NSString stringWithUTF8String:themePath];
+    GSTheme *lumen = [[GSTheme loadThemeNamed:path] retain];
+    CHECK(lumen != nil && [NSStringFromClass([lumen class]) isEqual:@"LumenTheme"],
+          "loaded LumenTheme from %s (got %s)", themePath, lumen ? [NSStringFromClass([lumen class]) UTF8String] : "nil");
+    if (!lumen) return;
+
+    [GSTheme setTheme:lumen];
+
+    // Window with native controls + LumenKit probe view
+    NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(40, 40, 360, 220)
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [win setReleasedWhenClosed:NO];
+    RedrawProbeView *probe = [[[RedrawProbeView alloc] initWithFrame:NSMakeRect(0, 0, 360, 220)] autorelease];
+    NSButton *primary = [[[NSButton alloc] initWithFrame:NSMakeRect(20, 20, 100, 34)] autorelease];
+    [primary setTitle:@"OK"];
+    [primary setKeyEquivalent:@"\r"];
+    [probe addSubview:primary];
+    NSButton *check = [[[NSButton alloc] initWithFrame:NSMakeRect(140, 20, 120, 28)] autorelease];
+    [check setButtonType:NSSwitchButton];
+    [check setTitle:@"Enabled"];
+    [check setState:NSOnState];
+    [probe addSubview:check];
+    [win setContentView:probe];
+    [win makeKeyAndOrderFront:nil];
+    [win display];
+
+    // 1. No file -> default untinted light
+    CHECK(!LMIsDark() && !LMIsTinted() && LMAccentHex() == 0x4263eb, "initial default untinted light");
+    CHECK(colorToHex([NSColor windowBackgroundColor]) == 0xf6f8fc,
+          "initial windowBackgroundColor=0x%06x", colorToHex([NSColor windowBackgroundColor]));
+    CHECK(colorToHex([NSColor controlTextColor]) == 0x202b43,
+          "initial controlTextColor=0x%06x", colorToHex([NSColor controlTextColor]));
+
+    // 2. Atomic write -> live dark cobalt tinted via theme watcher (no manual refresh!)
+    [probe resetCounts];
+    writeAtomicFile(tmpDir, "dark 3465D8 1\n", 14);
+    spinRunLoop(0.55);
+
+    CHECK(LMIsDark() && LMIsTinted() && LMAccentHex() == 0x3465d8,
+          "watcher picked up dark 3465D8 1 (dark=%d tint=%d acc=%06x)",
+          LMIsDark(), LMIsTinted(), LMAccentHex());
+    CHECK([probe notifyCount] >= 1, "received LMAppearanceDidChangeNotification (%d)", [probe notifyCount]);
+    CHECK([probe drawCount] >= 1, "existing window redrawn (%d)", [probe drawCount]);
+    unsigned int darkWin = colorToHex([NSColor windowBackgroundColor]);
+    unsigned int darkText = colorToHex([NSColor controlTextColor]);
+    unsigned int darkSel = colorToHex([NSColor selectedControlColor]);
+    CHECK(LMLuminance(darkWin) < 0.05, "dark windowBackgroundColor=0x%06x", darkWin);
+    CHECK(LMContrastRatio(darkText, darkWin) >= 9.0, "dark text contrast %.2f", LMContrastRatio(darkText, darkWin));
+    CHECK(darkSel == 0x3465d8, "dark selectedControlColor=0x%06x", darkSel);
+
+    // 3. Atomic write -> live light emerald untinted
+    [probe resetCounts];
+    writeAtomicFile(tmpDir, "light 26A269 0\n", 15);
+    spinRunLoop(0.55);
+
+    CHECK(!LMIsDark() && !LMIsTinted() && LMAccentHex() == 0x26a269, "watcher picked up light 26A269 0");
+    CHECK([probe drawCount] >= 1, "redrawn on dark->light switch");
+    CHECK(colorToHex([NSColor windowBackgroundColor]) == 0xf6f8fc,
+          "untinted light restored windowBg=0x%06x", colorToHex([NSColor windowBackgroundColor]));
+    CHECK(colorToHex([NSColor selectedControlColor]) == LMAccentForWhiteText(0x26a269),
+          "light emerald selectedControlColor=0x%06x", colorToHex([NSColor selectedControlColor]));
+
+    // 4. Corrupt file -> safe fallback to default untinted light
+    [probe resetCounts];
+    writeAtomicFile(tmpDir, "bogus #123456 9\n", 16);
+    spinRunLoop(0.55);
+    CHECK(!LMIsDark() && !LMIsTinted() && LMAccentHex() == 0x4263eb, "corrupt file falls back to default");
+
+    // 5. Remove file -> default untinted light
+    writeAtomicFile(tmpDir, "dark E01B24 1\n", 14);
+    spinRunLoop(0.55);
+    CHECK(LMIsDark() && LMAccentHex() == 0xe01b24, "rose dark active before unlink");
+    removeAppearanceFile(tmpDir);
+    spinRunLoop(0.55);
+    CHECK(!LMIsDark() && !LMIsTinted() && LMAccentHex() == 0x4263eb, "unlink restores default untinted light");
+
+    // 6. Clean deactivation to stock GNUstep theme
+    [GSTheme setTheme:nil];
+    [win close];
+    [win release];
+    [lumen release];
+    rmdir(tmpDir);
+}
+
+int main(int argc, char **argv) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    testParser();
+    testPaletteContrastAndTint();
+    testHardcodedColorAdaptation();
+    if (argc > 1) {
+        testLiveThemeWatcher(argv[1]);
+    }
+    if (gFailures == 0) {
+        printf("ALL TESTS PASSED\n");
+    } else {
+        fprintf(stderr, "TOTAL FAILURES: %d\n", gFailures);
+    }
+    [pool drain];
+    return gFailures == 0 ? 0 : 1;
+}

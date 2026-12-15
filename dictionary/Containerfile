@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM localhost/lumen-desktop:latest
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends dict-wn dict-gcide && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /work
+COPY kit kit
+COPY dictionary dictionary
+RUN bash dictionary/build.sh && \
+    rm -rf /opt/LumenDictionary.app && \
+    cp -r build/dictionary/LumenDictionary.app /opt/LumenDictionary.app

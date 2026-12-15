@@ -5,6 +5,7 @@ set -eu
 pkg=$(mktemp -d)
 trap 'rm -rf "$pkg"' EXIT
 mkdir -p "$pkg/DEBIAN" "$pkg/usr/share/doc/lumen-fieldwork" /tmp/Studio/Assets
+chmod 755 "$pkg/DEBIAN"
 cat >"$pkg/DEBIAN/control" <<'CONTROL'
 Package: lumen-fieldwork
 Version: 1.0-1

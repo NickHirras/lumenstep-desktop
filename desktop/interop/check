@@ -1,0 +1,25 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd /desktop
+export PYTHONPATH=/desktop
+source /desktop/toolkit-env
+cat >/tmp/page.html <<'HTML'
+<!doctype html>
+<style>
+html {background: white}
+@media (prefers-color-scheme: dark) {html {background: black}}
+</style>
+<script>
+const scheme = matchMedia('(prefers-color-scheme: dark)');
+function report() {
+  const bg = getComputedStyle(document.documentElement).backgroundColor;
+  document.title = scheme.matches && bg === 'rgb(0, 0, 0)' ? 'BROWSER-DARK' :
+                   (!scheme.matches && bg === 'rgb(255, 255, 255)' ? 'BROWSER-LIGHT' : 'MISMATCH');
+}
+scheme.onchange = report;
+report();
+</script>
+HTML
+python3 -Bu /desktop/interop/run.py
+echo ok >/tmp/toolkit-passed

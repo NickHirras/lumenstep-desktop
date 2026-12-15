@@ -1,0 +1,53 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+bash login/profile-test
+command -v qemu-system-x86_64 >/dev/null
+bash login/make-disk
+source login/suite
+out=$vm
+mkdir -p "$out/input"
+(
+    GNUPGHOME=$(mktemp -d)
+    export GNUPGHOME
+    trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+    gpg --batch --passphrase '' --quick-generate-key 'LumenStep VM only' ed25519 sign 1d
+    key=$(gpg --with-colons --list-keys | awk -F: '$1=="fpr"{print $10; exit}')
+    bash login/archive --test "$key"
+)
+cp login/{vm-install,vm-check,vm-wifi} desktop/pointer.py "$out/input/"
+truncate -s 32M "$out/input.raw"
+/usr/sbin/mkfs.ext4 -q -F -d "$out/input" "$out/input.raw"
+cd "$out"
+accel=(-accel tcg)
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); fi
+for profile in session desktop; do
+    log="boot-$profile.log"
+    timeout 420 qemu-system-x86_64 "${accel[@]}" -m 3072 -smp 4 -nodefaults -no-reboot \
+        -kernel kernel -initrd initrd -append "lumen.profile=$profile root=/dev/vda rw console=ttyS0 systemd.mask=serial-getty@ttyS0.service quiet panic=1" \
+        -drive file=disk.raw,format=raw,if=virtio,snapshot=on \
+        -drive file=input.raw,format=raw,if=virtio,readonly=on \
+        -device virtio-vga,xres=1600,yres=1000 -device virtio-keyboard-pci -device virtio-mouse-pci \
+        -device virtio-serial-pci -chardev file,id=shot,path="login-$profile.png" \
+        -device virtserialport,chardev=shot,name=org.lumenstep.capture \
+        -chardev file,id=prefs,path="settings-$profile.png" \
+        -device virtserialport,chardev=prefs,name=org.lumenstep.settings \
+        -chardev file,id=sound,path="sound-$profile.png" \
+        -device virtserialport,chardev=sound,name=org.lumenstep.sound \
+        -chardev file,id=security,path="security-$profile.png" \
+        -device virtserialport,chardev=security,name=org.lumenstep.security \
+        -chardev file,id=tray,path="tray-$profile.png" \
+        -device virtserialport,chardev=tray,name=org.lumenstep.tray \
+        -chardev file,id=displays,path="displays-$profile.png" \
+        -device virtserialport,chardev=displays,name=org.lumenstep.displays \
+        -chardev file,id=wifi,path="wifi-$profile.png" \
+        -device virtserialport,chardev=wifi,name=org.lumenstep.wifi \
+        -audiodev none,id=audio -device ich9-intel-hda -device hda-duplex,audiodev=audio \
+        -device virtio-rng-pci -nic user,model=virtio-net-pci,restrict=on -display none -serial file:"$log" || {
+        tail -60 "$log" >&2
+        exit 1
+    }
+    cat "$log"
+    grep -q 'LUMEN_LOGIN_PASS' "$log"
+    test -s "login-$profile.png"
+done

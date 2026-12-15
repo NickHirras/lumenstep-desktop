@@ -7,6 +7,9 @@
 
 enum { SidebarWidth = 201, ListWidth = 284, ToolbarHeight = 64 };
 static const int ink = 0x20242c, muted = 0x676f7e, blue = 0x1569df, hair = 0xe3e7ee;
+static const int amber = 0xd98a0b, amberFill = 0xfff6dc, amberBorder = 0xebd398;
+static const int danger = 0xc23b45;
+static NSString *const FavoriteProperty = @"LumenFavorite";
 
 @interface NSObject (AddressManagerController)
 - (void)selectGroup:(ADGroup *)group;
@@ -17,6 +20,9 @@ static const int ink = 0x20242c, muted = 0x676f7e, blue = 0x1569df, hair = 0xe3e
 static NSString *property(ADRecord *record, NSString *key) {
     id value = [record valueForProperty:key];
     return [value isKindOfClass:[NSString class]] ? value : @"";
+}
+static BOOL isFavorite(ADPerson *person) {
+    return person && [property(person, FavoriteProperty) isEqualToString:@"YES"];
 }
 static NSString *personName(ADPerson *person) {
     NSString *name = [[NSString stringWithFormat:@"%@ %@", property(person, ADFirstNameProperty),
@@ -57,11 +63,61 @@ static void setPrimaryText(ADPerson *person, NSString *key, NSString *label, NSS
     else [person removeValueForProperty:key];
 }
 
+static NSImage *personPhoto(ADPerson *person) {
+    if (!person) return nil;
+    static NSMutableDictionary *cache = nil;
+    if (!cache) cache = [[NSMutableDictionary alloc] init];
+    NSData *data = [person imageData];
+    NSString *file = (!data || ![data length]) ? [person imageDataFile] : nil;
+    if ((!data || ![data length]) && ![file length]) return nil;
+    NSString *uid = [person uniqueId] ?: [NSString stringWithFormat:@"%p", person];
+    id mod = [person valueForProperty:ADModificationDateProperty];
+    NSString *cacheKey = [NSString stringWithFormat:@"%@-%@-%lu", uid, mod ?: @"", (unsigned long)[data length]];
+    id cached = [cache objectForKey:cacheKey];
+    if (cached) return [cached isKindOfClass:[NSImage class]] ? cached : nil;
+    if ([cache count] > 96) [cache removeAllObjects];
+    NSImage *img = nil;
+    if ([data length]) img = [[[NSImage alloc] initWithData:data] autorelease];
+    if ((!img || [img size].width <= 0) && [file length])
+        img = [[[NSImage alloc] initWithContentsOfFile:file] autorelease];
+    if (img && [img size].width > 0 && [img size].height > 0) {
+        [cache setObject:img forKey:cacheKey];
+        return img;
+    }
+    [cache setObject:[NSNull null] forKey:cacheKey];
+    return nil;
+}
+
 typedef NS_ENUM(NSInteger, Glyph) {
-    Book, Group, Heart, PersonIcon, SearchIcon, Plus, Pencil, CopyIcon, ExportIcon, CloseIcon
+    Book, Group, Heart, PersonIcon, SearchIcon, Plus, Pencil, CopyIcon,
+    ExportIcon, ImportIcon, CloseIcon, StarIcon, StarFilledIcon, CameraIcon, TrashIcon
 };
 
+static void drawStarPath(CGFloat cx, CGFloat cy, CGFloat outerR, CGFloat innerR, int color, BOOL filled) {
+    NSBezierPath *star = [NSBezierPath bezierPath];
+    for (int i = 0; i < 10; i++) {
+        double angle = -M_PI / 2.0 + i * (M_PI / 5.0);
+        double r = (i % 2 == 0) ? outerR : innerR;
+        NSPoint p = NSMakePoint(cx + cos(angle) * r, cy + sin(angle) * r);
+        if (i == 0) [star moveToPoint:p];
+        else [star lineToPoint:p];
+    }
+    [star closePath];
+    [star setLineWidth:1.35];
+    [star setLineJoinStyle:NSRoundLineJoinStyle];
+    if (filled) {
+        [LMColor(color) setFill];
+        [star fill];
+    }
+    [LMColor(color) setStroke];
+    [star stroke];
+}
+
 static void glyph(Glyph kind, CGFloat x, CGFloat y, int color) {
+    if (kind == StarIcon || kind == StarFilledIcon) {
+        drawStarPath(x + 9.5, y + 9.5, 7.2, 3.3, color, kind == StarFilledIcon);
+        return;
+    }
     [LMColor(color) setStroke];
     NSBezierPath *line = [NSBezierPath bezierPath];
     [line setLineWidth:1.45];
@@ -106,8 +162,25 @@ static void glyph(Glyph kind, CGFloat x, CGFloat y, int color) {
             MOVE(6.5,7); LINE(3,7); LINE(3,17); LINE(16,17); LINE(16,7); LINE(12.5,7);
             MOVE(9.5,12); LINE(9.5,1.8); MOVE(6.5,4.8); LINE(9.5,1.8); LINE(12.5,4.8);
             break;
+        case ImportIcon:
+            MOVE(6.5,7); LINE(3,7); LINE(3,17); LINE(16,17); LINE(16,7); LINE(12.5,7);
+            MOVE(9.5,1.8); LINE(9.5,12.2); MOVE(6.5,9.2); LINE(9.5,12.2); LINE(12.5,9.2);
+            break;
         case CloseIcon:
             MOVE(5.5,5.5); LINE(13.5,13.5); MOVE(13.5,5.5); LINE(5.5,13.5); break;
+        case CameraIcon:
+            RECT(2.5,5.5,14,10.5,2);
+            MOVE(6.5,5.5); LINE(7.5,3.5); LINE(11.5,3.5); LINE(12.5,5.5);
+            OVAL(7,8.2,5,5);
+            break;
+        case TrashIcon:
+            MOVE(4,5.5); LINE(15,5.5); MOVE(7.5,5.5); LINE(7.5,3.5); LINE(11.5,3.5); LINE(11.5,5.5);
+            MOVE(5.5,5.5); LINE(6.2,16); LINE(12.8,16); LINE(13.5,5.5);
+            MOVE(8.2,8.5); LINE(8.2,13.2); MOVE(10.8,8.5); LINE(10.8,13.2);
+            break;
+        case StarIcon:
+        case StarFilledIcon:
+            break;
     }
     [line stroke];
 #undef MOVE
@@ -116,8 +189,25 @@ static void glyph(Glyph kind, CGFloat x, CGFloat y, int color) {
 #undef RECT
 }
 
-static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
-    NSString *name = personName(person);
+static void drawAvatar(ADPerson *person, NSImage *overridePhoto, BOOL forceNoPhoto, CGFloat x, CGFloat y, CGFloat diameter) {
+    NSRect frame = NSMakeRect(x, y, diameter, diameter);
+    NSImage *photo = forceNoPhoto ? nil : (overridePhoto ?: personPhoto(person));
+    if (photo && [photo size].width > 0 && [photo size].height > 0) {
+        NSSize sz = [photo size];
+        CGFloat side = MIN(sz.width, sz.height);
+        NSRect src = NSMakeRect((sz.width - side) / 2.0, (sz.height - side) / 2.0, side, side);
+        [NSGraphicsContext saveGraphicsState];
+        NSBezierPath *clip = [NSBezierPath bezierPathWithOvalInRect:frame];
+        [clip addClip];
+        [photo drawInRect:frame fromRect:src operation:NSCompositeSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+        [NSGraphicsContext restoreGraphicsState];
+        [clip setLineWidth:1.0];
+        [LMColor(0xd5dce6) setStroke];
+        [clip stroke];
+        return;
+    }
+
+    NSString *name = person ? personName(person) : @"New Contact";
     NSArray *parts = [name componentsSeparatedByString:@" "];
     NSMutableString *initials = [NSMutableString string];
     for (NSString *part in parts) {
@@ -127,7 +217,6 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
     int accents[][2] = {{0xdeebff,0x3562b2}, {0xe8e2f8,0x7351a6},
                         {0xd8eeeb,0x347f77}, {0xf6e4d7,0x985b36}, {0xf1e1eb,0x965981}};
     NSUInteger index = [name isEqual:@"Avery Morgan"] ? 0 : [name hash] % 5;
-    NSRect frame = NSMakeRect(x, y, diameter, diameter);
     if (diameter >= 70) {
         NSGradient *gradient = [[[NSGradient alloc] initWithStartingColor:LMColor(0xeaf3ff)
                          endingColor:LMColor(accents[index][0])] autorelease];
@@ -140,12 +229,20 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
     [initials drawAtPoint:NSMakePoint(x + (diameter-size.width)/2, y + (diameter-size.height)/2) withAttributes:attrs];
 }
 
+static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
+    drawAvatar(person, nil, NO, x, y, diameter);
+}
+
 @interface ContactButton : NSButton {
     Glyph icon;
     BOOL iconOnly;
     BOOL prominent;
+    BOOL warmActive;
+    BOOL destructive;
 }
 - (void)setIcon:(Glyph)value only:(BOOL)only prominent:(BOOL)primary;
+- (void)setWarmActive:(BOOL)active;
+- (void)setDestructive:(BOOL)value;
 @end
 
 @implementation ContactButton
@@ -154,17 +251,30 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
     icon = value;
     iconOnly = only;
     prominent = primary;
+    [self setNeedsDisplay:YES];
+}
+- (void)setWarmActive:(BOOL)active {
+    warmActive = active;
+    [self setNeedsDisplay:YES];
+}
+- (void)setDestructive:(BOOL)value {
+    destructive = value;
+    [self setNeedsDisplay:YES];
 }
 - (void)drawRect:(NSRect)dirty {
     NSRect frame = [self bounds];
     BOOL down = [[self cell] isHighlighted];
-    int fill = prominent ? (down ? 0x1058cd : 0x2375ee) : (down ? 0xe5ebf3 : 0xf6f8fb);
-    LMFill(frame, prominent ? fill : 0xe0e5ec, 7);
+    int border = prominent ? (down ? 0x1058cd : 0x2375ee) : warmActive ? amberBorder : destructive ? 0xebcfd2 : 0xe0e5ec;
+    int fill = prominent ? (down ? 0x1058cd : 0x2375ee) :
+               warmActive ? (down ? 0xf7e7bc : amberFill) :
+               destructive ? (down ? 0xf9e1e4 : 0xfff5f6) :
+               (down ? 0xe5ebf3 : 0xf6f8fb);
+    LMFill(frame, border, 7);
     LMFill(NSInsetRect(frame, 1, 1), fill, 6);
-    int color = prominent ? 0xffffff : 0x4a586d;
+    int color = prominent ? 0xffffff : warmActive ? amber : destructive ? danger : 0x4a586d;
     CGFloat x = iconOnly ? (NSWidth(frame)-19)/2 : 10;
     glyph(icon, x, (NSHeight(frame)-19)/2, color);
-    if (!iconOnly) LMLabel([self title], x+24, (NSHeight(frame)-17)/2, NSWidth(frame)-x-28, 13, YES, color);
+    if (!iconOnly) LMLabel([self title], x+23, (NSHeight(frame)-17)/2, NSWidth(frame)-x-27, 12.5, YES, color);
 }
 @end
 
@@ -172,15 +282,24 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
     ADAddressBook *book;
     id controller;
     ADGroup *group;
+    BOOL favoritesOnly;
     ADPerson *selection;
     NSArray *groups, *visible;
     NSMutableArray *rowPositions;
     NSTextField *search;
     NSScrollView *listScroll;
     NSView *list;
-    ContactButton *add, *edit, *exportButton, *copyEmail, *copyPhone, *cancel, *done;
+    ContactButton *add, *importButton, *edit, *exportButton, *favoriteButton;
+    ContactButton *copyEmail, *copyPhone, *cancel, *done, *deleteButton;
+    ContactButton *photoButton, *clearPhotoButton, *editFavoriteButton, *newGroupButton;
+    NSTextField *groupField;
     NSMutableArray *fields;
-    BOOL editing, creating, saving;
+    NSMutableSet *editGroupIDs;
+    NSData *pendingPhotoData;
+    NSImage *pendingPhotoImage;
+    NSString *pendingPhotoType;
+    BOOL photoModified, editFavorite;
+    BOOL editing, creating, saving, creatingGroup;
     NSString *notice;
 }
 - (void)installWithController:(id)value;
@@ -190,6 +309,8 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
 - (void)renderList;
 - (void)reloadContacts;
 - (void)listClick:(NSPoint)point;
+- (void)cancelNewGroup;
+- (void)connectMenu:(NSMenu *)menu;
 @end
 
 @interface ContactList : NSView {
@@ -249,8 +370,17 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             [self moveSelection:key == NSDownArrowFunctionKey ? 1 : -1];
             return;
         }
-        if (key == 27 && editing) {
-            [self cancelEdit:nil];
+        if (key == 27) {
+            if (editing) { [self cancelEdit:nil]; return; }
+            if (creatingGroup) { [self cancelNewGroup]; return; }
+            if ([[search stringValue] length]) {
+                [search setStringValue:@""];
+                [self reloadContacts];
+                return;
+            }
+        }
+        if (key == '/' && !editing && !creatingGroup) {
+            [[self window] makeFirstResponder:search];
             return;
         }
     }
@@ -263,6 +393,10 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [groups release];
     [rowPositions release];
     [fields release];
+    [editGroupIDs release];
+    [pendingPhotoData release];
+    [pendingPhotoImage release];
+    [pendingPhotoType release];
     [notice release];
     [super dealloc];
 }
@@ -272,6 +406,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     book = [ADAddressBook sharedAddressBook];
     rowPositions = [NSMutableArray new];
     fields = [NSMutableArray new];
+    editGroupIDs = [NSMutableSet new];
     search = [[[NSSearchField alloc] initWithFrame:NSZeroRect] autorelease];
     [[search cell] setPlaceholderString:@"Search contacts"];
     [search setFont:LMFont(13, NO)];
@@ -288,12 +423,27 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [listScroll setDocumentView:list];
     [self addSubview:listScroll];
     add = button(self, @"New contact", Plus, NO, YES, @selector(beginNew:));
+    importButton = button(self, @"Import", ImportIcon, NO, NO, @selector(importVCard:));
     edit = button(self, @"Edit", Pencil, NO, NO, @selector(beginEdit:));
     exportButton = button(self, @"Export vCard", ExportIcon, YES, NO, @selector(exportContact:));
+    favoriteButton = button(self, @"Toggle favorite", StarIcon, YES, NO, @selector(toggleFavorite:));
     copyEmail = button(self, @"Copy email address", CopyIcon, YES, NO, @selector(copyEmail:));
     copyPhone = button(self, @"Copy phone number", CopyIcon, YES, NO, @selector(copyPhone:));
     done = button(self, @"Done", Book, NO, YES, @selector(commitEdits:));
     cancel = button(self, @"Cancel", CloseIcon, NO, NO, @selector(cancelEdit:));
+    deleteButton = button(self, @"Delete", TrashIcon, NO, NO, @selector(deleteSelectedContact:));
+    [deleteButton setDestructive:YES];
+    photoButton = button(self, @"Photo…", CameraIcon, NO, NO, @selector(choosePhoto:));
+    clearPhotoButton = button(self, @"Clear photo", CloseIcon, YES, NO, @selector(clearPhoto:));
+    editFavoriteButton = button(self, @"Toggle favorite", StarIcon, YES, NO, @selector(toggleEditFavorite:));
+    newGroupButton = button(self, @"New list", Plus, NO, NO, @selector(beginNewGroup:));
+    groupField = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    [[groupField cell] setPlaceholderString:@"List name…"];
+    [groupField setFont:LMFont(12.5, NO)];
+    [groupField setTarget:self];
+    [groupField setAction:@selector(commitNewGroup:)];
+    [groupField setHidden:YES];
+    [self addSubview:groupField];
     [self reloadContacts];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(bookChanged:)
                                                  name:ADDatabaseChangedNotification object:nil];
@@ -301,6 +451,22 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (void)bookChanged:(NSNotification *)notification {
     if (!saving) [self performSelector:@selector(reloadContacts) withObject:nil afterDelay:0];
+}
+
+- (NSUInteger)favoriteCount {
+    NSUInteger count = 0;
+    for (ADPerson *p in [book people])
+        if (isFavorite(p)) count++;
+    return count;
+}
+
+- (CGFloat)favoritesRowY {
+    return 108 + ([groups count] + 1) * 43 + 14;
+}
+
+- (BOOL)editHasPhoto {
+    if (photoModified) return pendingPhotoImage != nil;
+    return !creating && personPhoto(selection) != nil;
 }
 
 - (void)layoutControls {
@@ -312,18 +478,48 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [list setFrameSize:NSMakeSize(NSWidth([[listScroll contentView] bounds]),
         MAX(NSHeight([[listScroll contentView] bounds]), [[rowPositions lastObject] doubleValue]+52))];
     [add setFrame:NSMakeRect(width-145, 16, 121, 31)];
+    [importButton setFrame:NSMakeRect(width-243, 16, 90, 31)];
     [edit setFrame:NSMakeRect(width-115, 89, 75, 30)];
     [exportButton setFrame:NSMakeRect(width-155, 89, 32, 30)];
+    [favoriteButton setFrame:NSMakeRect(width-195, 89, 32, 30)];
     [copyEmail setFrame:NSMakeRect(width-72, 244, 31, 29)];
     [copyPhone setFrame:NSMakeRect(width-72, 311, 31, 29)];
     [cancel setFrame:NSMakeRect(detail+40, height-66, 92, 32)];
+    [deleteButton setFrame:NSMakeRect(detail+142, height-66, 86, 32)];
     [done setFrame:NSMakeRect(width-126, height-66, 86, 32)];
+
+    BOOL hasPhoto = [self editHasPhoto];
+    if (hasPhoto) {
+        [clearPhotoButton setFrame:NSMakeRect(width-72, 89, 32, 30)];
+        [photoButton setFrame:NSMakeRect(width-170, 89, 92, 30)];
+        [editFavoriteButton setFrame:NSMakeRect(width-210, 89, 32, 30)];
+    } else {
+        [photoButton setFrame:NSMakeRect(width-132, 89, 92, 30)];
+        [editFavoriteButton setFrame:NSMakeRect(width-172, 89, 32, 30)];
+    }
+    [newGroupButton setFrame:NSMakeRect(14, height-44, SidebarWidth-28, 30)];
+    [groupField setFrame:NSMakeRect(14, height-44, SidebarWidth-28, 29)];
+
+    BOOL fav = isFavorite(selection);
+    [favoriteButton setIcon:fav ? StarFilledIcon : StarIcon only:YES prominent:NO];
+    [favoriteButton setWarmActive:fav];
+    [editFavoriteButton setIcon:editFavorite ? StarFilledIcon : StarIcon only:YES prominent:NO];
+    [editFavoriteButton setWarmActive:editFavorite];
+
+    [importButton setEnabled:!editing];
     [edit setHidden:editing || !selection || [selection readOnly]];
     [exportButton setHidden:editing || !selection];
+    [favoriteButton setHidden:editing || !selection || [selection readOnly]];
     [copyEmail setHidden:editing || ![primaryText(selection, ADEmailProperty) length]];
     [copyPhone setHidden:editing || ![primaryText(selection, ADPhoneProperty) length]];
     [cancel setHidden:!editing];
     [done setHidden:!editing];
+    [deleteButton setHidden:!editing || creating || !selection || [selection readOnly]];
+    [photoButton setHidden:!editing];
+    [clearPhotoButton setHidden:!editing || !hasPhoto];
+    [editFavoriteButton setHidden:!editing];
+    [newGroupButton setHidden:editing || creatingGroup];
+    [groupField setHidden:editing || !creatingGroup];
     for (NSUInteger i = 0; i < [fields count]; i++)
         [[fields objectAtIndex:i] setFrame:NSMakeRect(detail+151, 146+i*53, width-detail-191, 30)];
     [self setNeedsDisplay:YES];
@@ -340,14 +536,30 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [groups autorelease];
     groups = [[[book groups] sortedArrayUsingFunction:compareLists context:NULL] retain];
     if (group && ![[groups valueForKey:@"uniqueId"] containsObject:[group uniqueId]]) group = nil;
-    NSArray *all = group ? [group members] : [book people];
+    NSArray *all;
+    if (favoritesOnly) {
+        NSMutableArray *favs = [NSMutableArray array];
+        for (ADPerson *p in [book people])
+            if (isFavorite(p)) [favs addObject:p];
+        all = favs;
+    } else {
+        all = group ? [group members] : [book people];
+    }
     NSMutableArray *results = [NSMutableArray array];
     NSString *query = [[search stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     for (ADPerson *person in all) {
-        NSString *details = [NSString stringWithFormat:@"%@ %@ %@ %@ %@", personName(person),
+        NSMutableString *extra = [NSMutableString stringWithString:property(person, ADNoteProperty)];
+        NSDictionary *addr = [multiEntries(person, ADAddressProperty) firstObject];
+        if (addr) {
+            [extra appendFormat:@" %@ %@ %@",
+                [addr objectForKey:ADAddressStreetKey] ?: @"",
+                [addr objectForKey:ADAddressCityKey] ?: @"",
+                [addr objectForKey:ADAddressStateKey] ?: @""];
+        }
+        NSString *details = [NSString stringWithFormat:@"%@ %@ %@ %@ %@ %@", personName(person),
             property(person, ADOrganizationProperty), property(person, ADJobTitleProperty),
             [multiEntries(person, ADEmailProperty) componentsJoinedByString:@" "],
-            [multiEntries(person, ADPhoneProperty) componentsJoinedByString:@" "]];
+            [multiEntries(person, ADPhoneProperty) componentsJoinedByString:@" "], extra];
         if (![query length] || [details rangeOfString:query options:NSCaseInsensitiveSearch|NSDiacriticInsensitiveSearch].location != NSNotFound)
             [results addObject:person];
     }
@@ -382,8 +594,10 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)controlTextDidChange:(NSNotification *)notification {
-    [[listScroll contentView] scrollToPoint:NSZeroPoint];
-    [self reloadContacts];
+    if ([notification object] == search) {
+        [[listScroll contentView] scrollToPoint:NSZeroPoint];
+        [self reloadContacts];
+    }
 }
 
 - (void)renderList {
@@ -401,11 +615,17 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         }
         if (person == selection) LMFill(NSMakeRect(9,y,width-18,47), 0xeaf2ff, 7);
         avatar(person, 17, y+8, 31);
-        LMLabel(name, 58, y+7, width-70, 14, YES, person == selection ? 0x1d5fb8 : ink);
+        BOOL fav = isFavorite(person);
+        LMLabel(name, 58, y+7, width-(fav ? 92 : 70), 14, YES, person == selection ? 0x1d5fb8 : ink);
+        if (fav) drawStarPath(width-26, y+16, 5.2, 2.3, amber, YES);
         NSString *subtitle = property(person, ADOrganizationProperty);
         LMLabel(subtitle, 58, y+26, width-70, 11.5, NO, muted);
     }
-    if (![visible count]) LMLabel([search stringValue].length ? @"No matching contacts" : @"No contacts", 19, 16, width-38, 14, NO, muted);
+    if (![visible count]) {
+        NSString *empty = [search stringValue].length ? @"No matching contacts" :
+                          favoritesOnly ? @"No favorite contacts" : @"No contacts";
+        LMLabel(empty, 19, 16, width-38, 14, NO, muted);
+    }
 }
 
 - (void)chooseRow:(NSInteger)index {
@@ -436,9 +656,52 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (void)mouseDown:(NSEvent *)event {
     NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
-    if (editing || point.x < 10 || point.x >= SidebarWidth-10 || point.y < 108) return;
+    CGFloat width = NSWidth([self bounds]);
+    CGFloat detail = SidebarWidth + ListWidth;
+
+    if (editing) {
+        // Clickable group membership chips in Edit mode (y = 509..535)
+        if (point.x >= detail+151 && point.y >= 507 && point.y <= 537 && [groups count]) {
+            CGFloat chipX = detail + 151;
+            for (ADGroup *item in groups) {
+                NSString *name = property(item, ADGroupNameProperty);
+                CGFloat chipW = MIN(132, 26 + [name sizeWithAttributes:
+                    [NSDictionary dictionaryWithObject:LMFont(12, YES) forKey:NSFontAttributeName]].width);
+                if (chipX + chipW > width - 40) break;
+                if (point.x >= chipX && point.x <= chipX + chipW) {
+                    NSString *uid = [item uniqueId];
+                    if ([editGroupIDs containsObject:uid]) [editGroupIDs removeObject:uid];
+                    else [editGroupIDs addObject:uid];
+                    [self setNeedsDisplay:YES];
+                    return;
+                }
+                chipX += chipW + 8;
+            }
+        }
+        return;
+    }
+
+    if (creatingGroup && (point.x >= SidebarWidth || point.y < NSHeight([self bounds]) - 56))
+        [self cancelNewGroup];
+
+    if (point.x < 10 || point.x >= SidebarWidth-10 || point.y < 108) return;
+
+    CGFloat favY = [self favoritesRowY];
+    if (point.y >= favY && point.y < favY + 37) {
+        favoritesOnly = YES;
+        group = nil;
+        [controller selectGroup:nil];
+        [search setStringValue:@""];
+        selection = nil;
+        [[listScroll contentView] scrollToPoint:NSZeroPoint];
+        [self reloadContacts];
+        NSLog(@"Contact filter: Favorites");
+        return;
+    }
+
     NSInteger index = (NSInteger)(point.y-108)/43;
-    if (index > [groups count]) return;
+    if (index > (NSInteger)[groups count]) return;
+    favoritesOnly = NO;
     group = index == 0 ? nil : [groups objectAtIndex:index-1];
     [controller selectGroup:group];
     [search setStringValue:@""];
@@ -460,7 +723,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         ADGroup *item = index ? [groups objectAtIndex:index-1] : nil;
         CGFloat y = 108+index*43;
         NSString *name = item ? property(item, ADGroupNameProperty) : @"All Contacts";
-        BOOL active = item == group;
+        BOOL active = !favoritesOnly && (item == group);
         if (active) LMFill(NSMakeRect(10,y,SidebarWidth-20,37), 0xdfeaff, 8);
         glyph(!item ? Book : [name isEqual:@"Family"] ? PersonIcon : [name isEqual:@"Friends"] ? Heart : Group,
               19, y+9, active ? blue : 0x65758a);
@@ -469,15 +732,42 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         NSString *number = [NSString stringWithFormat:@"%lu",(unsigned long)count];
         LMLabel(number, SidebarWidth-41, y+10, 24, 12, NO, active ? 0x3561a2 : 0x687589);
     }
+
+    // Favorites filter section cleanly placed below groups
+    CGFloat favY = [self favoritesRowY];
+    LMFill(NSMakeRect(16, favY-9, SidebarWidth-32, 1), 0xdfe4ec, 0);
+    if (favoritesOnly) LMFill(NSMakeRect(10, favY, SidebarWidth-20, 37), 0xdfeaff, 8);
+    glyph(favoritesOnly ? StarFilledIcon : StarIcon, 19, favY+9, favoritesOnly ? amber : 0x65758a);
+    LMLabel(@"Favorites", 47, favY+10, 119, 13, favoritesOnly, favoritesOnly ? 0x194e99 : 0x354256);
+    LMLabel([NSString stringWithFormat:@"%lu", (unsigned long)[self favoriteCount]],
+            SidebarWidth-41, favY+10, 24, 12, NO, favoritesOnly ? 0x3561a2 : 0x687589);
 }
 
 - (void)drawCardAt:(CGFloat)x width:(CGFloat)width {
     if (editing) {
-        LMLabel(creating ? @"New contact" : @"Edit contact", x, 93, width, 25, YES, ink);
+        LMLabel(creating ? @"New contact" : @"Edit contact", x, 93, width-236, 25, YES, ink);
+        NSImage *preview = photoModified ? pendingPhotoImage : nil;
+        CGFloat avatarX = NSWidth([self bounds]) - ([self editHasPhoto] ? 260 : 222);
+        drawAvatar(creating ? nil : selection, preview, photoModified && !pendingPhotoImage, avatarX, 84, 40);
         NSString *labels[] = {@"First name", @"Last name", @"Job title", @"Company", @"Email", @"Phone", @"Notes"};
         for (NSUInteger i = 0; i < [fields count]; i++)
             LMLabel(labels[i], x, 151+i*53, 105, 13, NO, muted);
-        if (notice) LMLabel(notice, x, NSHeight([self bounds])-120, width, 13, NO, 0xb0393d);
+        if ([groups count]) {
+            LMLabel(@"Lists", x, 514, 105, 13, NO, muted);
+            CGFloat chipX = x + 111;
+            for (ADGroup *item in groups) {
+                NSString *name = property(item, ADGroupNameProperty);
+                BOOL member = [editGroupIDs containsObject:[item uniqueId]];
+                CGFloat chipW = MIN(132, 26 + [name sizeWithAttributes:
+                    [NSDictionary dictionaryWithObject:LMFont(12, YES) forKey:NSFontAttributeName]].width);
+                if (chipX + chipW > x + width) break;
+                LMFill(NSMakeRect(chipX, 509, chipW, 26), member ? 0x2375ee : 0xdce2ec, 7);
+                LMFill(NSMakeRect(chipX+1, 510, chipW-2, 24), member ? 0xeaf2ff : 0xf7f9fc, 6);
+                LMLabel(name, chipX+12, 514, chipW-22, 12, member, member ? 0x194e99 : muted);
+                chipX += chipW + 8;
+            }
+        }
+        if (notice) LMLabel(notice, x, NSHeight([self bounds])-104, width, 13, NO, 0xb0393d);
         return;
     }
     if (!selection) {
@@ -485,12 +775,12 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         return;
     }
     avatar(selection, x, 101, 80);
-    LMLabel(personName(selection), x+99, 106, width-100, 27, YES, ink);
+    LMLabel(personName(selection), x+99, 106, width-230, 27, YES, ink);
     NSString *work = property(selection, ADJobTitleProperty);
     if (!work.length) work = property(selection, ADOrganizationProperty);
-    LMLabel(work, x+100, 145, width-100, 14, NO, muted);
+    LMLabel(work, x+100, 145, width-110, 14, NO, muted);
     if (![work isEqual:property(selection, ADOrganizationProperty)])
-        LMLabel(property(selection, ADOrganizationProperty), x+100, 166, width-100, 13, NO, muted);
+        LMLabel(property(selection, ADOrganizationProperty), x+100, 166, width-110, 13, NO, muted);
 
     LMFill(NSMakeRect(x,216,width,1), hair, 0);
     LMLabel(@"Work email", x, 240, width, 12, YES, muted);
@@ -526,9 +816,15 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         if ([[[item members] valueForKey:@"uniqueId"] containsObject:[selection uniqueId]])
             [memberships addObject:item];
     }
-    if ([memberships count]) {
+    if ([memberships count] || isFavorite(selection)) {
         LMLabel(@"Lists", x, y, width, 12, YES, muted);
         CGFloat chipX = x;
+        if (isFavorite(selection)) {
+            LMFill(NSMakeRect(chipX, y+23, 86, 25), amberFill, 7);
+            drawStarPath(chipX+14, y+35.5, 5.2, 2.3, amber, YES);
+            LMLabel(@"Favorite", chipX+25, y+27, 56, 12, YES, amber);
+            chipX += 94;
+        }
         for (ADGroup *membership in memberships) {
             NSString *name = property(membership, ADGroupNameProperty);
             CGFloat chipWidth = MIN(130, 22 + [name sizeWithAttributes:
@@ -550,8 +846,8 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     LMFill(NSMakeRect(SidebarWidth,ToolbarHeight-1,width-SidebarWidth,1), hair, 0);
     LMFill(NSMakeRect(SidebarWidth,0,1,height), hair, 0);
     LMFill(NSMakeRect(detail,ToolbarHeight,1,height-ToolbarHeight), hair, 0);
-    LMLabel(group ? property(group,ADGroupNameProperty) : @"All Contacts",
-            SidebarWidth+18, 77, ListWidth-36, 18, YES, ink);
+    NSString *heading = favoritesOnly ? @"Favorites" : group ? property(group,ADGroupNameProperty) : @"All Contacts";
+    LMLabel(heading, SidebarWidth+18, 77, ListWidth-36, 18, YES, ink);
     NSString *count = [NSString stringWithFormat:@"%lu %@", (unsigned long)[visible count],
         [visible count] == 1 ? @"contact" : @"contacts"];
     LMLabel(count, SidebarWidth+19, 100, ListWidth-38, 11.5, NO, muted);
@@ -565,12 +861,116 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [self setNeedsDisplay:YES];
 }
 
+- (void)toggleFavorite:(id)sender {
+    if (editing || !selection || [selection readOnly]) return;
+    BOOL next = !isFavorite(selection);
+    saving = YES;
+    if (next) [selection setValue:@"YES" forProperty:FavoriteProperty];
+    else [selection removeValueForProperty:FavoriteProperty];
+    BOOL saved = [book save];
+    saving = NO;
+    NSLog(@"Contact favorite: %@ %@", personName(selection), next ? @"YES" : @"NO");
+    if (favoritesOnly && !next) [self reloadContacts];
+    else [self layoutControls];
+    [self showNotice:saved ? (next ? @"Added to Favorites" : @"Removed from Favorites") : @"Could not save favorite."];
+}
+
+- (void)toggleEditFavorite:(id)sender {
+    editFavorite = !editFavorite;
+    [self layoutControls];
+}
+
+- (void)choosePhoto:(id)sender {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    [panel setCanChooseDirectories:NO];
+    [panel setAllowsMultipleSelection:NO];
+    [panel setTitle:@"Choose Contact Photo"];
+    NSArray *types = [NSArray arrayWithObjects:@"png", @"jpg", @"jpeg", @"tiff", @"tif", @"gif", nil];
+    if ([panel runModalForTypes:types] != NSOKButton) return;
+    NSString *path = [panel filename];
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    NSImage *img = data ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
+    if (!img || [img size].width <= 0 || [img size].height <= 0) {
+        [self showNotice:@"Selected file is not a supported image."];
+        return;
+    }
+    [pendingPhotoData release]; pendingPhotoData = [data retain];
+    [pendingPhotoImage release]; pendingPhotoImage = [img retain];
+    [pendingPhotoType release]; pendingPhotoType = [[[path pathExtension] lowercaseString] copy];
+    photoModified = YES;
+    [self layoutControls];
+    NSLog(@"Contact photo staged: %@", path);
+}
+
+- (void)clearPhoto:(id)sender {
+    [pendingPhotoData release]; pendingPhotoData = nil;
+    [pendingPhotoImage release]; pendingPhotoImage = nil;
+    [pendingPhotoType release]; pendingPhotoType = nil;
+    photoModified = YES;
+    [self layoutControls];
+}
+
+- (void)beginNewGroup:(id)sender {
+    if (editing) return;
+    creatingGroup = YES;
+    [groupField setStringValue:@""];
+    [self layoutControls];
+    [[self window] makeFirstResponder:groupField];
+}
+
+- (void)cancelNewGroup {
+    creatingGroup = NO;
+    [groupField setStringValue:@""];
+    [self layoutControls];
+    [[self window] makeFirstResponder:list];
+}
+
+- (void)commitNewGroup:(id)sender {
+    NSString *name = [[groupField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    creatingGroup = NO;
+    [groupField setStringValue:@""];
+    if (![name length]) {
+        [self layoutControls];
+        return;
+    }
+    saving = YES;
+    ADGroup *created = [[[ADGroup alloc] init] autorelease];
+    [created setValue:name forProperty:ADGroupNameProperty];
+    BOOL ok = [book addRecord:created] && [book save];
+    saving = NO;
+    if (ok) {
+        favoritesOnly = NO;
+        group = (ADGroup *)[book recordForUniqueId:[created uniqueId]];
+        [self reloadContacts];
+        [self showNotice:[NSString stringWithFormat:@"Created list %@", name]];
+        NSLog(@"Group created: %@", name);
+    } else {
+        [self layoutControls];
+        [self showNotice:@"Could not create list."];
+    }
+}
+
 - (void)showEditForm {
     editing = YES;
+    creatingGroup = NO;
     [self showNotice:nil];
     [search setEnabled:NO];
     [add setEnabled:NO];
     ADPerson *person = creating ? nil : selection;
+    photoModified = NO;
+    [pendingPhotoData release]; pendingPhotoData = nil;
+    [pendingPhotoImage release]; pendingPhotoImage = nil;
+    [pendingPhotoType release]; pendingPhotoType = nil;
+    editFavorite = creating ? favoritesOnly : isFavorite(person);
+    [editGroupIDs removeAllObjects];
+    if (creating) {
+        if (group && [group uniqueId]) [editGroupIDs addObject:[group uniqueId]];
+    } else if (person) {
+        for (ADGroup *item in groups) {
+            if ([[[item members] valueForKey:@"uniqueId"] containsObject:[person uniqueId]])
+                [editGroupIDs addObject:[item uniqueId]];
+        }
+    }
     NSString *values[] = {
         property(person,ADFirstNameProperty), property(person,ADLastNameProperty),
         property(person,ADJobTitleProperty), property(person,ADOrganizationProperty),
@@ -607,6 +1007,11 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [[self window] makeFirstResponder:list];
     for (NSTextField *field in fields) [field removeFromSuperview];
     [fields removeAllObjects];
+    [editGroupIDs removeAllObjects];
+    photoModified = NO;
+    [pendingPhotoData release]; pendingPhotoData = nil;
+    [pendingPhotoImage release]; pendingPhotoImage = nil;
+    [pendingPhotoType release]; pendingPhotoType = nil;
     editing = NO;
     creating = NO;
     [search setEnabled:YES];
@@ -617,6 +1022,25 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 - (void)cancelEdit:(id)sender {
     [self showNotice:nil];
     [self closeEditForm];
+}
+
+- (void)deleteSelectedContact:(id)sender {
+    if (!selection || [selection readOnly]) return;
+    NSString *name = [[personName(selection) copy] autorelease];
+    ADPerson *victim = selection;
+    saving = YES;
+    for (ADGroup *item in groups) {
+        if ([[[item members] valueForKey:@"uniqueId"] containsObject:[victim uniqueId]])
+            [item removeMember:victim];
+    }
+    [book removeRecord:victim];
+    BOOL saved = [book save];
+    saving = NO;
+    selection = nil;
+    if (editing) [self closeEditForm];
+    else [self reloadContacts];
+    [self showNotice:saved ? @"Contact deleted" : @"Could not delete contact."];
+    NSLog(@"Contact deleted: %@", name);
 }
 
 - (void)commitEdits:(id)sender {
@@ -640,6 +1064,17 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     setPrimaryText(person, ADPhoneProperty, ADPhoneMobileLabel, values[5]);
     if (values[6].length) [person setValue:values[6] forProperty:ADNoteProperty];
     else [person removeValueForProperty:ADNoteProperty];
+    if (editFavorite) [person setValue:@"YES" forProperty:FavoriteProperty];
+    else [person removeValueForProperty:FavoriteProperty];
+    if (photoModified) {
+        if (pendingPhotoData) {
+            [person setImageData:pendingPhotoData];
+            if ([pendingPhotoType length]) [person setValue:pendingPhotoType forProperty:ADImageTypeProperty];
+        } else {
+            [person removeValueForProperty:ADImageProperty];
+            [person removeValueForProperty:ADImageTypeProperty];
+        }
+    }
     if (creating) {
         if (![book addRecord:person]) {
             saving = NO;
@@ -647,7 +1082,13 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             return;
         }
         selection = (ADPerson *)[book recordForUniqueId:[person uniqueId]];
-        if (group) [group addMember:selection];
+    }
+    ADPerson *stored = selection;
+    for (ADGroup *item in groups) {
+        BOOL want = [editGroupIDs containsObject:[item uniqueId]];
+        BOOL has = [[[item members] valueForKey:@"uniqueId"] containsObject:[stored uniqueId]];
+        if (want && !has) [item addMember:stored];
+        else if (!want && has) [item removeMember:stored];
     }
     BOOL saved = [book save];
     saving = NO;
@@ -671,8 +1112,87 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 - (void)copyPhone:(id)sender {
     [self copyText:primaryText(selection,ADPhoneProperty) notice:@"Phone number copied"];
 }
+
 - (void)exportContact:(id)sender {
-    [controller doExportPerson:sender];
+    if (editing || !selection) return;
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    [panel setRequiredFileType:@"vcf"];
+    [panel setTitle:[NSString stringWithFormat:@"Export %@", personName(selection)]];
+    NSString *dir = [[NSUserDefaults standardUserDefaults] objectForKey:@"ExportDirectory"] ?: NSHomeDirectory();
+    NSString *defaultFile = [[personName(selection) stringByReplacingOccurrencesOfString:@"/" withString:@"-"]
+        stringByAppendingPathExtension:@"vcf"];
+    if ([panel runModalForDirectory:dir file:defaultFile] != NSOKButton) return;
+    [[NSUserDefaults standardUserDefaults] setObject:[panel directory] forKey:@"ExportDirectory"];
+    NSString *path = [panel filename];
+    ADVCFConverter *conv = [[[ADVCFConverter alloc] initForOutput] autorelease];
+    [conv storeRecord:selection];
+    NSString *vcf = [conv string];
+    NSError *err = nil;
+    if ([vcf writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&err]) {
+        [self showNotice:[NSString stringWithFormat:@"Exported %@", [path lastPathComponent]]];
+        NSLog(@"Exported vCard: %@", path);
+    } else {
+        [self showNotice:@"Could not export vCard."];
+    }
+}
+
+- (BOOL)personHasContent:(ADPerson *)person {
+    return property(person, ADFirstNameProperty).length > 0 ||
+           property(person, ADLastNameProperty).length > 0 ||
+           property(person, ADOrganizationProperty).length > 0 ||
+           primaryText(person, ADEmailProperty).length > 0 ||
+           primaryText(person, ADPhoneProperty).length > 0;
+}
+
+- (void)importVCard:(id)sender {
+    if (editing) return;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    [panel setCanChooseDirectories:NO];
+    [panel setAllowsMultipleSelection:YES];
+    [panel setTitle:@"Import vCard"];
+    NSString *dir = [[NSUserDefaults standardUserDefaults] objectForKey:@"ImportDirectory"] ?: NSHomeDirectory();
+    NSArray *types = [NSArray arrayWithObjects:@"vcf", @"vcard", nil];
+    if ([panel runModalForDirectory:dir file:nil types:types] != NSOKButton) return;
+    [[NSUserDefaults standardUserDefaults] setObject:[panel directory] forKey:@"ImportDirectory"];
+
+    NSUInteger imported = 0;
+    ADPerson *firstImported = nil;
+    saving = YES;
+    for (NSString *path in [panel filenames]) {
+        NSError *err = nil;
+        NSString *content = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&err];
+        if (!content) content = [NSString stringWithContentsOfFile:path encoding:NSISOLatin1StringEncoding error:&err];
+        if (![content length]) continue;
+        ADVCFConverter *conv = [[[ADVCFConverter alloc] initForInput] autorelease];
+        [conv useString:content];
+        ADRecord *rec = nil;
+        while ((rec = [conv nextRecord])) {
+            if (![rec isKindOfClass:[ADPerson class]]) continue;
+            ADPerson *person = (ADPerson *)rec;
+            if (![self personHasContent:person]) continue;
+            if (favoritesOnly) [person setValue:@"YES" forProperty:FavoriteProperty];
+            if ([book addRecord:person]) {
+                ADPerson *stored = (ADPerson *)[book recordForUniqueId:[person uniqueId]];
+                if (group && stored) [group addMember:stored];
+                if (!firstImported) firstImported = stored;
+                imported++;
+            }
+        }
+    }
+    BOOL saved = imported ? [book save] : NO;
+    saving = NO;
+    if (imported && saved) {
+        [search setStringValue:@""];
+        selection = firstImported;
+        [self reloadContacts];
+        [self showNotice:[NSString stringWithFormat:@"Imported %lu %@", (unsigned long)imported,
+            imported == 1 ? @"contact" : @"contacts"]];
+        NSLog(@"Imported vCard: %lu contacts", (unsigned long)imported);
+    } else if (!imported) {
+        [self showNotice:@"No contacts found in vCard."];
+    } else {
+        [self showNotice:@"Could not save imported contacts."];
+    }
 }
 
 - (void)connectMenu:(NSMenu *)menu {
@@ -687,6 +1207,18 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         } else if (sel_isEqual(action,@selector(doCreatePerson:))) {
             [item setTarget:self];
             [item setAction:@selector(beginNew:)];
+        } else if (sel_isEqual(action,@selector(doDeletePerson:))) {
+            [item setTarget:self];
+            [item setAction:@selector(deleteSelectedContact:)];
+        } else if (sel_isEqual(action,@selector(doExportPerson:))) {
+            [item setTarget:self];
+            [item setAction:@selector(exportContact:)];
+        } else if (sel_isEqual(action,@selector(doImportPerson:))) {
+            [item setTarget:self];
+            [item setAction:@selector(importVCard:)];
+        } else if (sel_isEqual(action,@selector(doCreateGroup:))) {
+            [item setTarget:self];
+            [item setAction:@selector(beginNewGroup:)];
         }
     }
 }

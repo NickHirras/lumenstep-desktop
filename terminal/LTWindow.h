@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#import "../kit/LumenKit.h"
+#import "LTTerminalView.h"
+
+@class LTWindowController;
+@class LTTabStripView;
+@class LTFindBarView;
+@class LTExitedBannerView;
+@class LTHeaderIconButton;
+@class LTZoomPillView;
+@class LTWindow;
+
+@interface LTTerminalTab : NSObject {
+    LTTerminalView *terminalView;
+    NSString *title;
+    BOOL exited;
+    NSUInteger tabNumber;
+}
+- (id)initWithView:(LTTerminalView *)view tabNumber:(NSUInteger)num;
+- (LTTerminalView *)terminalView;
+- (void)setTerminalView:(LTTerminalView *)view;
+- (NSString *)title;
+- (void)setTitle:(NSString *)newTitle;
+- (BOOL)hasExited;
+- (void)setExited:(BOOL)flag;
+- (NSUInteger)tabNumber;
+@end
+
+@interface LTWindow : NSWindow {
+    LTWindowController *ltController;
+    NSEvent *lastHandledKeyEvent;
+}
+- (void)setLTController:(LTWindowController *)controller;
+@end
+
+@interface LTWindowController : NSObject {
+    LTWindow *window;
+    NSView *surface;
+    LTTabStripView *tabStrip;
+    LTFindBarView *findBar;
+    LTExitedBannerView *exitedBanner;
+    NSView *terminalHost;
+
+    LTZoomPillView *zoomPill;
+    LTHeaderIconButton *findButton;
+    LTHeaderIconButton *clearButton;
+    LTHeaderIconButton *newTabButton;
+
+    NSMutableArray *tabs;
+    NSInteger activeIndex;
+    NSUInteger nextTabNumber;
+    CGFloat fontSize;
+    BOOL findVisible;
+    BOOL closingConfirmed;
+
+    NSWindow *confirmWindow;
+    NSInteger confirmKind; // 0 = none, 1 = close tab, 2 = close window, 3 = quit app
+    NSInteger pendingCloseTabIndex;
+    id delegate;
+}
+- (id)initWithDelegate:(id)appDelegate;
+- (LTWindow *)window;
+- (NSArray *)tabs;
+- (NSInteger)activeIndex;
+- (LTTerminalTab *)activeTab;
+- (LTTerminalView *)activeTerminalView;
+- (NSUInteger)runningSessionCount;
+- (CGFloat)fontSize;
+- (BOOL)isFindVisible;
+
+- (void)showWindow;
+- (void)layoutViews;
+
+// Tab management
+- (void)newTab:(id)sender;
+- (void)closeActiveTab:(id)sender;
+- (void)requestCloseTabAtIndex:(NSInteger)index;
+- (void)selectTabAtIndex:(NSInteger)index;
+- (void)selectPreviousTab:(id)sender;
+- (void)selectNextTab:(id)sender;
+- (void)restartActiveTab:(id)sender;
+
+// Terminal actions
+- (void)copyFromActiveTerminal:(id)sender;
+- (void)pasteToActiveTerminal:(id)sender;
+- (void)clearScrollback:(id)sender;
+
+// Find
+- (void)toggleFindBar:(id)sender;
+- (void)showFindBar:(id)sender;
+- (void)hideFindBar:(id)sender;
+- (void)findNext:(id)sender;
+- (void)findPrevious:(id)sender;
+- (void)performFindWithText:(NSString *)text backwards:(BOOL)backwards;
+
+// Zoom
+- (void)zoomIn:(id)sender;
+- (void)zoomOut:(id)sender;
+- (void)zoomReset:(id)sender;
+
+// Lifecycle & shortcuts
+- (void)stopAllSessions;
+- (void)presentQuitConfirmationWithRunningCount:(NSUInteger)count;
+- (BOOL)handleKeyEquivalentEvent:(NSEvent *)event;
+@end
+
+@interface NSObject (LTWindowControllerDelegate)
+- (void)terminalWindowDidChangeTabs:(LTWindowController *)controller;
+- (void)terminalWindowWillClose:(LTWindowController *)controller;
+- (void)terminalWindowDidConfirmQuit:(BOOL)shouldQuit;
+- (void)newWindow:(id)sender;
+@end

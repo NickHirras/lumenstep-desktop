@@ -1,0 +1,1667 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// LTSession implementation: PTY process lifecycle, libvterm emulation,
+// scrollback ring buffer, modern dark palette, and buffer search.
+#define _GNU_SOURCE
+
+#import "LTSession.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pty.h>
+#include <pwd.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+
+extern char **environ;
+
+static NSString *const LTEventTrackingMode = @"NSEventTrackingRunLoopMode";
+static NSString *const LTModalPanelMode = @"NSModalPanelRunLoopMode";
+
+// Modern Ptyxis-inspired dark 16-color ANSI palette on #141820 canvas.
+static const uint8_t LTDefaultFG[3] = { 0xE6, 0xE9, 0xEF };
+static const uint8_t LTDefaultBG[3] = { 0x14, 0x18, 0x20 };
+static const uint8_t LTPalette16[16][3] = {
+    { 0x24, 0x28, 0x32 }, // 0  Black
+    { 0xED, 0x5B, 0x68 }, // 1  Red
+    { 0x57, 0xC8, 0x78 }, // 2  Green
+    { 0xEA, 0xB9, 0x5A }, // 3  Yellow
+    { 0x62, 0x9E, 0xFF }, // 4  Blue
+    { 0xC2, 0x83, 0xF5 }, // 5  Magenta
+    { 0x4A, 0xCB, 0xD9 }, // 6  Cyan
+    { 0xD0, 0xD7, 0xE3 }, // 7  White
+    { 0x5C, 0x64, 0x75 }, // 8  Bright Black
+    { 0xFF, 0x7A, 0x85 }, // 9  Bright Red
+    { 0x7B, 0xE0, 0x98 }, // 10 Bright Green
+    { 0xFF, 0xD6, 0x7A }, // 11 Bright Yellow
+    { 0x85, 0xB8, 0xFF }, // 12 Bright Blue
+    { 0xD7, 0xA3, 0xFF }, // 13 Bright Magenta
+    { 0x72, 0xE1, 0xEC }, // 14 Bright Cyan
+    { 0xF4, 0xF7, 0xFC }, // 15 Bright White
+};
+
+// Weak timer proxy so NSTimer never creates a retain cycle with LTSession.
+@interface LTWeakTimerTarget : NSObject {
+    LTSession *session; // unretained weak reference
+}
+- (id)initWithSession:(LTSession *)s;
+- (void)invalidateTarget;
+- (void)tick:(NSTimer *)timer;
+@end
+
+@interface LTSession (Private)
+- (void)_handleVTermOutput:(const char *)bytes length:(size_t)len;
+- (int)_handleDamage:(VTermRect)rect;
+- (int)_handleMoveRect:(VTermRect)dest src:(VTermRect)src;
+- (int)_handleMoveCursor:(VTermPos)pos oldPos:(VTermPos)oldPos visible:(int)visible;
+- (int)_handleSetTermProp:(VTermProp)prop valuePtr:(const void *)valPtr;
+- (int)_handleBell;
+- (int)_handleResizeRows:(int)r cols:(int)c;
+- (int)_handlePushLineCols:(int)lineCols cells:(const VTermScreenCell *)cells;
+- (int)_handlePopLineCols:(int)lineCols cells:(VTermScreenCell *)cells;
+- (int)_handleClearScrollback;
+- (void)_checkChildExitTimer;
+- (void)_drainRead;
+- (void)_flushPendingWrites;
+- (void)_unregisterRunLoop;
+- (void)_updateWriteWatcher;
+- (void)_handleEOFOrExit;
+- (void)_flushDirtyNotifications;
+@end
+
+@implementation LTWeakTimerTarget
+- (id)initWithSession:(LTSession *)s {
+    self = [super init];
+    if (self) {
+        session = s;
+    }
+    return self;
+}
+- (void)invalidateTarget {
+    session = nil;
+}
+- (void)tick:(NSTimer *)timer {
+    (void)timer;
+    if (session) {
+        [session _checkChildExitTimer];
+    }
+}
+@end
+
+// --- C trampolines for libvterm callbacks ---
+
+static void lt_vterm_output_cb(const char *s, size_t len, void *user) {
+    LTSession *session = (LTSession *)user;
+    if (session && s && len > 0) {
+        [session _handleVTermOutput:s length:len];
+    }
+}
+
+static int lt_damage_cb(VTermRect rect, void *user) {
+    return [(LTSession *)user _handleDamage:rect];
+}
+
+static int lt_moverect_cb(VTermRect dest, VTermRect src, void *user) {
+    return [(LTSession *)user _handleMoveRect:dest src:src];
+}
+
+static int lt_movecursor_cb(VTermPos pos, VTermPos oldpos, int visible, void *user) {
+    return [(LTSession *)user _handleMoveCursor:pos oldPos:oldpos visible:visible];
+}
+
+static int lt_settermprop_cb(VTermProp prop, VTermValue *val, void *user) {
+    return [(LTSession *)user _handleSetTermProp:prop valuePtr:(const void *)val];
+}
+
+static int lt_bell_cb(void *user) {
+    return [(LTSession *)user _handleBell];
+}
+
+static int lt_resize_cb(int r, int c, void *user) {
+    return [(LTSession *)user _handleResizeRows:r cols:c];
+}
+
+static int lt_sb_pushline_cb(int cols, const VTermScreenCell *cells, void *user) {
+    return [(LTSession *)user _handlePushLineCols:cols cells:cells];
+}
+
+static int lt_sb_popline_cb(int cols, VTermScreenCell *cells, void *user) {
+    return [(LTSession *)user _handlePopLineCols:cols cells:cells];
+}
+
+static int lt_sb_clear_cb(void *user) {
+    return [(LTSession *)user _handleClearScrollback];
+}
+
+static const VTermScreenCallbacks LTScreenCallbacks = {
+    .damage      = lt_damage_cb,
+    .moverect    = lt_moverect_cb,
+    .movecursor  = lt_movecursor_cb,
+    .settermprop = lt_settermprop_cb,
+    .bell        = lt_bell_cb,
+    .resize      = lt_resize_cb,
+    .sb_pushline = lt_sb_pushline_cb,
+    .sb_popline  = lt_sb_popline_cb,
+    .sb_clear    = lt_sb_clear_cb,
+};
+
+// --- Helpers ---
+
+static void lt_append_codepoint_utf16(NSMutableString *str, uint32_t cp) {
+    if (cp == 0) return;
+    if (cp <= 0xFFFF) {
+        unichar ch = (unichar)cp;
+        [str appendString:[NSString stringWithCharacters:&ch length:1]];
+    } else if (cp <= 0x10FFFF) {
+        uint32_t v = cp - 0x10000;
+        unichar pair[2];
+        pair[0] = (unichar)(0xD800 + (v >> 10));
+        pair[1] = (unichar)(0xDC00 + (v & 0x3FF));
+        [str appendString:[NSString stringWithCharacters:pair length:2]];
+    }
+}
+
+static NSString *lt_resolve_default_shell(void) {
+    const char *envShell = getenv("SHELL");
+    if (envShell && envShell[0] != '\0' && access(envShell, X_OK) == 0) {
+        return [NSString stringWithUTF8String:envShell];
+    }
+    struct passwd *pw = getpwuid(getuid());
+    if (pw && pw->pw_shell && pw->pw_shell[0] != '\0' && access(pw->pw_shell, X_OK) == 0) {
+        return [NSString stringWithUTF8String:pw->pw_shell];
+    }
+    if (access("/bin/bash", X_OK) == 0) {
+        return @"/bin/bash";
+    }
+    return @"/bin/sh";
+}
+
+static BOOL lt_env_has_utf8_locale(void) {
+    const char *vars[3] = { getenv("LC_ALL"), getenv("LC_CTYPE"), getenv("LANG") };
+    int i;
+    for (i = 0; i < 3; i++) {
+        const char *v = vars[i];
+        if (v && v[0] != '\0') {
+            if (strcasestr(v, "utf-8") != NULL || strcasestr(v, "utf8") != NULL) {
+                return YES;
+            }
+            // Non-UTF-8 locale explicitly set in LC_ALL or LC_CTYPE; stop at first non-empty
+            if (i < 2) break;
+        }
+    }
+    return NO;
+}
+
+static char **lt_build_child_env(void) {
+    NSMutableArray *entries = [[NSMutableArray alloc] init];
+    BOOL hasUTF8 = lt_env_has_utf8_locale();
+    BOOL sawLang = NO;
+
+    if (environ) {
+        char **p;
+        for (p = environ; *p != NULL; p++) {
+            const char *e = *p;
+            if (strncmp(e, "TERM=", 5) == 0 ||
+                strncmp(e, "COLORTERM=", 10) == 0 ||
+                strncmp(e, "TERM_PROGRAM=", 13) == 0 ||
+                strncmp(e, "COLUMNS=", 8) == 0 ||
+                strncmp(e, "LINES=", 6) == 0) {
+                continue;
+            }
+            if (strncmp(e, "LANG=", 5) == 0) {
+                sawLang = YES;
+                if (!hasUTF8) {
+                    continue;
+                }
+            }
+            NSString *s = [[NSString alloc] initWithBytes:e
+                                                   length:strlen(e)
+                                                 encoding:NSUTF8StringEncoding];
+            if (!s) {
+                s = [[NSString alloc] initWithBytes:e
+                                             length:strlen(e)
+                                           encoding:NSISOLatin1StringEncoding];
+            }
+            if (s) {
+                [entries addObject:s];
+                [s release];
+            }
+        }
+    }
+
+    [entries addObject:@"TERM=xterm-256color"];
+    [entries addObject:@"COLORTERM=truecolor"];
+    [entries addObject:@"TERM_PROGRAM=LumenStepTerminal"];
+    if (!hasUTF8 || !sawLang) {
+        [entries addObject:@"LANG=C.UTF-8"];
+    }
+
+    NSUInteger count = [entries count];
+    char **envp = (char **)calloc(count + 1, sizeof(char *));
+    if (envp) {
+        NSUInteger i;
+        for (i = 0; i < count; i++) {
+            const char *utf8 = [[entries objectAtIndex:i] UTF8String];
+            envp[i] = strdup(utf8 ? utf8 : "");
+        }
+        envp[count] = NULL;
+    }
+    [entries release];
+    return envp;
+}
+
+static void lt_free_str_array(char **arr) {
+    if (!arr) return;
+    size_t i;
+    for (i = 0; arr[i] != NULL; i++) {
+        free(arr[i]);
+    }
+    free(arr);
+}
+
+@implementation LTSession
+
+- (void)_initVTermWithRows:(int)r cols:(int)c {
+    if (vt) {
+        vterm_free(vt);
+        vt = NULL;
+        vstate = NULL;
+        vscreen = NULL;
+    }
+
+    rows = (r > 0) ? r : 24;
+    cols = (c > 0) ? c : 80;
+
+    vt = vterm_new(rows, cols);
+    vterm_set_utf8(vt, 1);
+    vterm_output_set_callback(vt, lt_vterm_output_cb, self);
+
+    vstate = vterm_obtain_state(vt);
+    vscreen = vterm_obtain_screen(vt);
+
+    vterm_color_rgb(&defaultFg, LTDefaultFG[0], LTDefaultFG[1], LTDefaultFG[2]);
+    vterm_color_rgb(&defaultBg, LTDefaultBG[0], LTDefaultBG[1], LTDefaultBG[2]);
+
+    vterm_state_set_default_colors(vstate, &defaultFg, &defaultBg);
+    int i;
+    for (i = 0; i < 16; i++) {
+        VTermColor pal;
+        vterm_color_rgb(&pal, LTPalette16[i][0], LTPalette16[i][1], LTPalette16[i][2]);
+        vterm_state_set_palette_color(vstate, i, &pal);
+    }
+    vterm_state_set_bold_highbright(vstate, 0);
+
+    vterm_screen_enable_altscreen(vscreen, 1);
+    vterm_screen_enable_reflow(vscreen, true);
+    vterm_screen_set_damage_merge(vscreen, VTERM_DAMAGE_ROW);
+    vterm_screen_set_callbacks(vscreen, &LTScreenCallbacks, self);
+    vterm_screen_set_default_colors(vscreen, &defaultFg, &defaultBg);
+    vterm_screen_reset(vscreen, 1);
+
+    cursorVisible = YES;
+    cursorBlink = NO;
+    cursorShape = VTERM_PROP_CURSORSHAPE_BLOCK;
+    cursorPos.row = 0;
+    cursorPos.col = 0;
+    altScreen = NO;
+    mouseMode = VTERM_PROP_MOUSE_NONE;
+    screenReversed = NO;
+    focusReporting = NO;
+    vterm_state_get_cursorpos(vstate, &cursorPos);
+}
+
+- (id)initWithRows:(int)initialRows cols:(int)initialCols maxScrollback:(NSUInteger)maxLines {
+    self = [super init];
+    if (self) {
+        masterFd = -1;
+        childPid = -1;
+        started = NO;
+        running = NO;
+        exited = NO;
+        exitStatus = 0;
+        watchingRead = NO;
+        watchingWrite = NO;
+        watchedRunLoop = nil;
+        pendingWriteData = [[NSMutableData alloc] init];
+        reapTimer = nil;
+        reapTimerTarget = nil;
+
+        terminalTitle = [@"Terminal" retain];
+        pendingTitleBytes = [[NSMutableData alloc] init];
+
+        sbCapacity = (maxLines > 0) ? maxLines : 10000;
+        sbLines = (LTScrollbackLine *)calloc(sbCapacity, sizeof(LTScrollbackLine));
+        sbHead = 0;
+        sbCount = 0;
+
+        dirtyPending = NO;
+        pushedLinesBatch = 0;
+
+        [self _initVTermWithRows:initialRows cols:initialCols];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    delegate = nil;
+    [self stopAndNotify:NO];
+    [self clearScrollback];
+    if (sbLines) {
+        free(sbLines);
+        sbLines = NULL;
+    }
+    if (vt) {
+        vterm_free(vt);
+        vt = NULL;
+        vstate = NULL;
+        vscreen = NULL;
+    }
+    [terminalTitle release];
+    [pendingTitleBytes release];
+    [pendingWriteData release];
+    [super dealloc];
+}
+
+- (void)setDelegate:(id<LTSessionDelegate>)aDelegate {
+    delegate = aDelegate;
+}
+
+- (id<LTSessionDelegate>)delegate {
+    return delegate;
+}
+
+// --- Process Lifecycle ---
+
+- (BOOL)startDefaultShell {
+    NSString *shell = lt_resolve_default_shell();
+    return [self startWithShell:shell arguments:nil workingDirectory:nil];
+}
+
+- (BOOL)startWithShell:(NSString *)shellPath
+             arguments:(NSArray *)args
+      workingDirectory:(NSString *)cwd {
+    if (running) {
+        return YES;
+    }
+
+    // If restarting after a previous run, clean up and reset screen state.
+    if (started) {
+        [self stopAndNotify:NO];
+        [self clearScrollback];
+        [self _initVTermWithRows:rows cols:cols];
+        [terminalTitle release];
+        terminalTitle = [@"Terminal" retain];
+    }
+
+    NSString *resolvedShell = (shellPath && [shellPath length] > 0)
+        ? shellPath
+        : lt_resolve_default_shell();
+
+    const char *execPathC = [resolvedShell fileSystemRepresentation];
+    if (!execPathC || execPathC[0] == '\0') {
+        return NO;
+    }
+    char *execPathDup = strdup(execPathC);
+
+    NSUInteger argCount = args ? [args count] : 0;
+    char **execArgv = (char **)calloc(argCount + 2, sizeof(char *));
+    if (!execArgv || !execPathDup) {
+        free(execPathDup);
+        free(execArgv);
+        return NO;
+    }
+
+    NSString *baseName = [resolvedShell lastPathComponent];
+    const char *argv0 = (baseName && [baseName length] > 0)
+        ? [baseName UTF8String]
+        : execPathDup;
+    execArgv[0] = strdup(argv0);
+    NSUInteger i;
+    for (i = 0; i < argCount; i++) {
+        NSString *a = [args objectAtIndex:i];
+        const char *u = [a UTF8String];
+        execArgv[i + 1] = strdup(u ? u : "");
+    }
+    execArgv[argCount + 1] = NULL;
+
+    char *cwdDup = NULL;
+    if (cwd && [cwd length] > 0) {
+        const char *c = [cwd fileSystemRepresentation];
+        if (c && c[0] != '\0') {
+            cwdDup = strdup(c);
+        }
+    }
+
+    char **childEnv = lt_build_child_env();
+    long maxFdLong = sysconf(_SC_OPEN_MAX);
+    int maxFd = (maxFdLong > 3 && maxFdLong < 65536) ? (int)maxFdLong : 4096;
+
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_row = (unsigned short)(rows > 0 ? rows : 24);
+    ws.ws_col = (unsigned short)(cols > 0 ? cols : 80);
+
+    int fd = -1;
+    pid_t pid = forkpty(&fd, NULL, NULL, &ws);
+    if (pid < 0) {
+        free(execPathDup);
+        free(cwdDup);
+        lt_free_str_array(execArgv);
+        lt_free_str_array(childEnv);
+        return NO;
+    }
+
+    if (pid == 0) {
+        // Child process: async-signal-safe cleanup before execve.
+        sigset_t emptyMask;
+        sigemptyset(&emptyMask);
+        sigprocmask(SIG_SETMASK, &emptyMask, NULL);
+
+        signal(SIGHUP, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
+        signal(SIGQUIT, SIG_DFL);
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGPIPE, SIG_DFL);
+        signal(SIGTSTP, SIG_DFL);
+        signal(SIGTTIN, SIG_DFL);
+        signal(SIGTTOU, SIG_DFL);
+        signal(SIGCHLD, SIG_DFL);
+
+#ifdef __linux__
+        if (close_range(3, ~0U, 0) != 0) {
+            int f;
+            for (f = 3; f < maxFd; f++) {
+                close(f);
+            }
+        }
+#else
+        int f;
+        for (f = 3; f < maxFd; f++) {
+            close(f);
+        }
+#endif
+
+        if (cwdDup && cwdDup[0] != '\0') {
+            (void)chdir(cwdDup);
+        }
+
+        if (childEnv) {
+            execve(execPathDup, execArgv, childEnv);
+        } else {
+            execv(execPathDup, execArgv);
+        }
+        _exit(127);
+    }
+
+    // Parent process
+    free(execPathDup);
+    free(cwdDup);
+    lt_free_str_array(execArgv);
+    lt_free_str_array(childEnv);
+
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+    int fdFlags = fcntl(fd, F_GETFD, 0);
+    if (fdFlags >= 0) {
+        fcntl(fd, F_SETFD, fdFlags | FD_CLOEXEC);
+    }
+
+    masterFd = fd;
+    childPid = pid;
+    started = YES;
+    running = YES;
+    exited = NO;
+    exitStatus = 0;
+    [pendingWriteData setLength:0];
+
+    // Register PTY master fd on current run loop
+    NSRunLoop *rl = [NSRunLoop currentRunLoop];
+    watchedRunLoop = rl;
+    void *fdHandle = (void *)(intptr_t)masterFd;
+    [rl addEvent:fdHandle type:ET_RDESC watcher:self forMode:NSDefaultRunLoopMode];
+    [rl addEvent:fdHandle type:ET_RDESC watcher:self forMode:LTEventTrackingMode];
+    [rl addEvent:fdHandle type:ET_RDESC watcher:self forMode:LTModalPanelMode];
+    watchingRead = YES;
+
+    // Periodic lightweight child reap timer (catches shell exit even if a
+    // background grandchild keeps the slave PTY fd open).
+    LTWeakTimerTarget *proxy = [[LTWeakTimerTarget alloc] initWithSession:self];
+    reapTimerTarget = proxy;
+    reapTimer = [[NSTimer timerWithTimeInterval:0.25
+                                         target:proxy
+                                       selector:@selector(tick:)
+                                       userInfo:nil
+                                        repeats:YES] retain];
+    [rl addTimer:reapTimer forMode:NSDefaultRunLoopMode];
+
+    return YES;
+}
+
+- (void)_unregisterRunLoop {
+    if (watchedRunLoop && masterFd >= 0) {
+        void *fdHandle = (void *)(intptr_t)masterFd;
+        if (watchingRead) {
+            [watchedRunLoop removeEvent:fdHandle type:ET_RDESC forMode:NSDefaultRunLoopMode all:YES];
+            [watchedRunLoop removeEvent:fdHandle type:ET_RDESC forMode:LTEventTrackingMode all:YES];
+            [watchedRunLoop removeEvent:fdHandle type:ET_RDESC forMode:LTModalPanelMode all:YES];
+            watchingRead = NO;
+        }
+        if (watchingWrite) {
+            [watchedRunLoop removeEvent:fdHandle type:ET_WDESC forMode:NSDefaultRunLoopMode all:YES];
+            [watchedRunLoop removeEvent:fdHandle type:ET_WDESC forMode:LTEventTrackingMode all:YES];
+            [watchedRunLoop removeEvent:fdHandle type:ET_WDESC forMode:LTModalPanelMode all:YES];
+            watchingWrite = NO;
+        }
+    }
+    watchedRunLoop = nil;
+}
+
+- (void)_updateWriteWatcher {
+    if (!watchedRunLoop || masterFd < 0) return;
+    BOOL needWrite = ([pendingWriteData length] > 0);
+    void *fdHandle = (void *)(intptr_t)masterFd;
+    if (needWrite && !watchingWrite) {
+        [watchedRunLoop addEvent:fdHandle type:ET_WDESC watcher:self forMode:NSDefaultRunLoopMode];
+        [watchedRunLoop addEvent:fdHandle type:ET_WDESC watcher:self forMode:LTEventTrackingMode];
+        [watchedRunLoop addEvent:fdHandle type:ET_WDESC watcher:self forMode:LTModalPanelMode];
+        watchingWrite = YES;
+    } else if (!needWrite && watchingWrite) {
+        [watchedRunLoop removeEvent:fdHandle type:ET_WDESC forMode:NSDefaultRunLoopMode all:YES];
+        [watchedRunLoop removeEvent:fdHandle type:ET_WDESC forMode:LTEventTrackingMode all:YES];
+        [watchedRunLoop removeEvent:fdHandle type:ET_WDESC forMode:LTModalPanelMode all:YES];
+        watchingWrite = NO;
+    }
+}
+
+- (void)_stopReapTimer {
+    if (reapTimerTarget) {
+        [(LTWeakTimerTarget *)reapTimerTarget invalidateTarget];
+        [reapTimerTarget release];
+        reapTimerTarget = nil;
+    }
+    if (reapTimer) {
+        [reapTimer invalidate];
+        [reapTimer release];
+        reapTimer = nil;
+    }
+}
+
+- (BOOL)_reapChildWithTimeoutMs:(int)timeoutMs {
+    if (childPid <= 0) return YES;
+    int status = 0;
+    int elapsed = 0;
+    while (elapsed <= timeoutMs) {
+        pid_t r = waitpid(childPid, &status, WNOHANG);
+        if (r == childPid) {
+            exitStatus = status;
+            childPid = -1;
+            return YES;
+        }
+        if (r < 0 && errno == ECHILD) {
+            childPid = -1;
+            return YES;
+        }
+        if (elapsed >= timeoutMs) break;
+        usleep(5000);
+        elapsed += 5;
+    }
+    return NO;
+}
+
+- (void)stop {
+    [self stopAndNotify:NO];
+}
+
+- (void)stopAndNotify:(BOOL)notify {
+    BOOL wasRunning = running;
+
+    [self _stopReapTimer];
+    [self _unregisterRunLoop];
+
+    if (masterFd >= 0) {
+        close(masterFd);
+        masterFd = -1;
+    }
+    [pendingWriteData setLength:0];
+
+    if (childPid > 0) {
+        // Send SIGHUP to entire session/process group first (graceful shell exit)
+        kill(-childPid, SIGHUP);
+        kill(childPid, SIGHUP);
+        if (![self _reapChildWithTimeoutMs:100]) {
+            kill(-childPid, SIGTERM);
+            kill(childPid, SIGTERM);
+            if (![self _reapChildWithTimeoutMs:120]) {
+                kill(-childPid, SIGKILL);
+                kill(childPid, SIGKILL);
+                int status = 0;
+                pid_t r;
+                do {
+                    r = waitpid(childPid, &status, 0);
+                } while (r < 0 && errno == EINTR);
+                if (r == childPid) {
+                    exitStatus = status;
+                }
+                childPid = -1;
+            }
+        }
+    }
+
+    running = NO;
+    if (started) {
+        exited = YES;
+    }
+
+    if (notify && wasRunning && delegate &&
+        [delegate respondsToSelector:@selector(terminalSessionDidExit:status:)]) {
+        [delegate terminalSessionDidExit:self status:exitStatus];
+    }
+}
+
+- (BOOL)isRunning {
+    return running;
+}
+
+- (BOOL)hasExited {
+    return exited;
+}
+
+- (int)exitStatus {
+    return exitStatus;
+}
+
+- (pid_t)childPid {
+    return childPid;
+}
+
+- (int)masterFd {
+    return masterFd;
+}
+
+// --- Geometry & I/O ---
+
+- (int)rows {
+    return rows;
+}
+
+- (int)cols {
+    return cols;
+}
+
+- (void)resizeToRows:(int)newRows
+                cols:(int)newCols
+          pixelWidth:(int)pxWidth
+         pixelHeight:(int)pxHeight {
+    if (newRows < 1) newRows = 1;
+    if (newCols < 2) newCols = 2;
+    if (newRows == rows && newCols == cols) {
+        return;
+    }
+
+    rows = newRows;
+    cols = newCols;
+
+    if (vt) {
+        vterm_set_size(vt, rows, cols);
+        vterm_screen_flush_damage(vscreen);
+        vterm_state_get_cursorpos(vstate, &cursorPos);
+    }
+
+    if (masterFd >= 0) {
+        struct winsize ws;
+        memset(&ws, 0, sizeof(ws));
+        ws.ws_row = (unsigned short)rows;
+        ws.ws_col = (unsigned short)cols;
+        ws.ws_xpixel = (unsigned short)(pxWidth > 0 ? pxWidth : 0);
+        ws.ws_ypixel = (unsigned short)(pxHeight > 0 ? pxHeight : 0);
+        (void)ioctl(masterFd, TIOCSWINSZ, &ws);
+    }
+
+    dirtyPending = YES;
+    [self _flushDirtyNotifications];
+}
+
+- (void)writeBytes:(const char *)bytes length:(size_t)length {
+    if (!running || masterFd < 0 || !bytes || length == 0) {
+        return;
+    }
+
+    if ([pendingWriteData length] > 0) {
+        [pendingWriteData appendBytes:bytes length:length];
+        [self _flushPendingWrites];
+        return;
+    }
+
+    size_t offset = 0;
+    while (offset < length) {
+        ssize_t n = write(masterFd, bytes + offset, length - offset);
+        if (n > 0) {
+            offset += (size_t)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            [pendingWriteData appendBytes:(bytes + offset) length:(length - offset)];
+            [self _updateWriteWatcher];
+            return;
+        } else {
+            // EIO / EPIPE / EBADF -> child closed slave
+            [self _handleEOFOrExit];
+            return;
+        }
+    }
+}
+
+- (void)_flushPendingWrites {
+    if (!running || masterFd < 0 || [pendingWriteData length] == 0) {
+        [self _updateWriteWatcher];
+        return;
+    }
+
+    const char *buf = (const char *)[pendingWriteData bytes];
+    NSUInteger len = [pendingWriteData length];
+    NSUInteger offset = 0;
+
+    while (offset < len) {
+        ssize_t n = write(masterFd, buf + offset, len - offset);
+        if (n > 0) {
+            offset += (NSUInteger)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            break;
+        } else {
+            [pendingWriteData setLength:0];
+            [self _updateWriteWatcher];
+            [self _handleEOFOrExit];
+            return;
+        }
+    }
+
+    if (offset > 0) {
+        [pendingWriteData replaceBytesInRange:NSMakeRange(0, offset) withBytes:NULL length:0];
+    }
+    [self _updateWriteWatcher];
+}
+
+- (void)writeString:(NSString *)text {
+    if (!text || [text length] == 0) return;
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (data && [data length] > 0) {
+        [self writeBytes:(const char *)[data bytes] length:[data length]];
+    }
+}
+
+- (void)sendKey:(VTermKey)key modifiers:(VTermModifier)mod {
+    if (!vt || !running) return;
+    vterm_keyboard_key(vt, key, mod);
+}
+
+- (void)sendUnichar:(uint32_t)codepoint modifiers:(VTermModifier)mod {
+    if (!vt || !running) return;
+    vterm_keyboard_unichar(vt, codepoint, mod);
+}
+
+- (void)pasteText:(NSString *)text {
+    if (!vt || !running || !text || [text length] == 0) return;
+
+    // Normalize CRLF and LF to CR for terminal input.
+    NSMutableString *normalized = [NSMutableString stringWithString:text];
+    [normalized replaceOccurrencesOfString:@"\r\n"
+                                withString:@"\r"
+                                   options:0
+                                     range:NSMakeRange(0, [normalized length])];
+    [normalized replaceOccurrencesOfString:@"\n"
+                                withString:@"\r"
+                                   options:0
+                                     range:NSMakeRange(0, [normalized length])];
+
+    NSData *utf8 = [normalized dataUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8 || [utf8 length] == 0) return;
+
+    vterm_keyboard_start_paste(vt);
+    [self writeBytes:(const char *)[utf8 bytes] length:[utf8 length]];
+    vterm_keyboard_end_paste(vt);
+}
+
+- (void)sendMouseMoveRow:(int)row col:(int)col modifiers:(VTermModifier)mod {
+    if (!vt || !running || mouseMode == VTERM_PROP_MOUSE_NONE) return;
+    vterm_mouse_move(vt, row, col, mod);
+}
+
+- (void)sendMouseButton:(int)button pressed:(BOOL)pressed modifiers:(VTermModifier)mod {
+    if (!vt || !running || mouseMode == VTERM_PROP_MOUSE_NONE) return;
+    vterm_mouse_button(vt, button, pressed ? true : false, mod);
+}
+
+- (void)setFocus:(BOOL)focused {
+    if (!vstate || !running) return;
+    if (focused) {
+        vterm_state_focus_in(vstate);
+    } else {
+        vterm_state_focus_out(vstate);
+    }
+}
+
+- (void)feedOutputBytes:(const char *)bytes length:(size_t)length {
+    if (!vt || !bytes || length == 0) return;
+    vterm_input_write(vt, bytes, length);
+    vterm_screen_flush_damage(vscreen);
+    vterm_state_get_cursorpos(vstate, &cursorPos);
+    [self _flushDirtyNotifications];
+}
+
+- (void)_drainRead {
+    if (!running || masterFd < 0) return;
+
+    char buf[16384];
+    int iterations = 0;
+    BOOL eofHit = NO;
+
+    // Cap per-turn read to 256 KB so massive output bursts never starve the UI.
+    while (iterations < 16) {
+        ssize_t n = read(masterFd, buf, sizeof(buf));
+        if (n > 0) {
+            if (vt) {
+                vterm_input_write(vt, buf, (size_t)n);
+            }
+            iterations++;
+        } else if (n == 0) {
+            eofHit = YES;
+            break;
+        } else {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                break;
+            }
+            // Linux PTY returns EIO when the slave side closes.
+            eofHit = YES;
+            break;
+        }
+    }
+
+    if (vscreen && vstate) {
+        vterm_screen_flush_damage(vscreen);
+        vterm_state_get_cursorpos(vstate, &cursorPos);
+    }
+    [self _flushDirtyNotifications];
+
+    if (eofHit) {
+        [self _handleEOFOrExit];
+    }
+}
+
+- (void)_handleEOFOrExit {
+    if (!running) return;
+
+    [self _stopReapTimer];
+    [self _unregisterRunLoop];
+
+    if (masterFd >= 0) {
+        close(masterFd);
+        masterFd = -1;
+    }
+    [pendingWriteData setLength:0];
+
+    if (childPid > 0) {
+        // Reap immediately if exited, or briefly wait so zombie never lingers
+        if (![self _reapChildWithTimeoutMs:50]) {
+            kill(-childPid, SIGHUP);
+            if (![self _reapChildWithTimeoutMs:50]) {
+                kill(-childPid, SIGKILL);
+                int status = 0;
+                pid_t r;
+                do {
+                    r = waitpid(childPid, &status, 0);
+                } while (r < 0 && errno == EINTR);
+                if (r == childPid) {
+                    exitStatus = status;
+                }
+                childPid = -1;
+            }
+        }
+    }
+
+    running = NO;
+    exited = YES;
+
+    if (delegate && [delegate respondsToSelector:@selector(terminalSessionDidExit:status:)]) {
+        [delegate terminalSessionDidExit:self status:exitStatus];
+    }
+}
+
+- (void)_checkChildExitTimer {
+    if (!running || childPid <= 0) return;
+    int status = 0;
+    pid_t r = waitpid(childPid, &status, WNOHANG);
+    if (r == childPid) {
+        exitStatus = status;
+        childPid = -1;
+        // Drain any remaining buffered output before marking exited
+        [self _drainRead];
+        if (running) {
+            [self _handleEOFOrExit];
+        }
+    } else if (r < 0 && errno == ECHILD) {
+        childPid = -1;
+        [self _drainRead];
+        if (running) {
+            [self _handleEOFOrExit];
+        }
+    }
+}
+
+- (void)pollIO {
+    if (!running) return;
+    [self _flushPendingWrites];
+    [self _drainRead];
+    if (running) {
+        [self _checkChildExitTimer];
+    }
+}
+
+// --- RunLoopEvents protocol ---
+
+- (void)receivedEvent:(void *)data
+                 type:(RunLoopEventType)type
+                extra:(void *)extra
+              forMode:(NSString *)mode {
+    (void)data;
+    (void)extra;
+    (void)mode;
+    if (type == ET_RDESC) {
+        [self _drainRead];
+    } else if (type == ET_WDESC) {
+        [self _flushPendingWrites];
+    }
+}
+
+// --- libvterm callback handlers ---
+
+- (void)_handleVTermOutput:(const char *)bytes length:(size_t)len {
+    [self writeBytes:bytes length:len];
+}
+
+- (int)_handleDamage:(VTermRect)rect {
+    (void)rect;
+    dirtyPending = YES;
+    return 1;
+}
+
+- (int)_handleMoveRect:(VTermRect)dest src:(VTermRect)src {
+    (void)dest;
+    (void)src;
+    dirtyPending = YES;
+    return 1;
+}
+
+- (int)_handleMoveCursor:(VTermPos)pos oldPos:(VTermPos)oldPos visible:(int)visible {
+    (void)oldPos;
+    cursorPos = pos;
+    cursorVisible = (visible != 0);
+    dirtyPending = YES;
+    return 1;
+}
+
+- (int)_handleSetTermProp:(VTermProp)prop valuePtr:(const void *)valPtr {
+    const VTermValue *val = (const VTermValue *)valPtr;
+    if (!val) return 0;
+
+    switch (prop) {
+        case VTERM_PROP_CURSORVISIBLE:
+            cursorVisible = (val->boolean != 0);
+            dirtyPending = YES;
+            return 1;
+
+        case VTERM_PROP_CURSORBLINK:
+            cursorBlink = (val->boolean != 0);
+            dirtyPending = YES;
+            return 1;
+
+        case VTERM_PROP_CURSORSHAPE:
+            cursorShape = val->number;
+            dirtyPending = YES;
+            return 1;
+
+        case VTERM_PROP_ALTSCREEN: {
+            BOOL nextAlt = (val->boolean != 0);
+            if (nextAlt != altScreen) {
+                altScreen = nextAlt;
+                dirtyPending = YES;
+                if (delegate &&
+                    [delegate respondsToSelector:@selector(terminalSession:didChangeAltScreen:)]) {
+                    [delegate terminalSession:self didChangeAltScreen:altScreen];
+                }
+            }
+            return 1;
+        }
+
+        case VTERM_PROP_TITLE: {
+            if (val->string.initial) {
+                [pendingTitleBytes setLength:0];
+            }
+            if (val->string.str && val->string.len > 0) {
+                [pendingTitleBytes appendBytes:val->string.str length:val->string.len];
+            }
+            if (val->string.final) {
+                NSString *newTitle = nil;
+                if ([pendingTitleBytes length] > 0) {
+                    newTitle = [[NSString alloc] initWithData:pendingTitleBytes
+                                                     encoding:NSUTF8StringEncoding];
+                    if (!newTitle) {
+                        newTitle = [[NSString alloc] initWithData:pendingTitleBytes
+                                                         encoding:NSISOLatin1StringEncoding];
+                    }
+                }
+                if (!newTitle || [newTitle length] == 0) {
+                    [newTitle release];
+                    newTitle = [@"Terminal" retain];
+                }
+                if (![newTitle isEqualToString:terminalTitle]) {
+                    [terminalTitle release];
+                    terminalTitle = [newTitle retain];
+                    if (delegate &&
+                        [delegate respondsToSelector:@selector(terminalSession:didChangeTitle:)]) {
+                        [delegate terminalSession:self didChangeTitle:terminalTitle];
+                    }
+                }
+                [newTitle release];
+                [pendingTitleBytes setLength:0];
+            }
+            return 1;
+        }
+
+        case VTERM_PROP_MOUSE:
+            mouseMode = val->number;
+            return 1;
+
+        case VTERM_PROP_REVERSE:
+            screenReversed = (val->boolean != 0);
+            dirtyPending = YES;
+            return 1;
+
+        case VTERM_PROP_FOCUSREPORT:
+            focusReporting = (val->boolean != 0);
+            return 1;
+
+        default:
+            return 0;
+    }
+}
+
+- (int)_handleBell {
+    if (delegate && [delegate respondsToSelector:@selector(terminalSessionDidBell:)]) {
+        [delegate terminalSessionDidBell:self];
+    }
+    return 1;
+}
+
+- (int)_handleResizeRows:(int)r cols:(int)c {
+    rows = r;
+    cols = c;
+    dirtyPending = YES;
+    return 1;
+}
+
+- (int)_handlePushLineCols:(int)lineCols cells:(const VTermScreenCell *)cells {
+    if (!sbLines || sbCapacity == 0 || lineCols <= 0 || !cells) {
+        return 0;
+    }
+
+    VTermScreenCell *copy = (VTermScreenCell *)malloc((size_t)lineCols * sizeof(VTermScreenCell));
+    if (!copy) {
+        return 0;
+    }
+    memcpy(copy, cells, (size_t)lineCols * sizeof(VTermScreenCell));
+
+    BOOL cont = NO;
+    if (vstate) {
+        const VTermLineInfo *info = vterm_state_get_lineinfo(vstate, 0);
+        if (info && info->continuation) {
+            cont = YES;
+        }
+    }
+
+    NSUInteger slot;
+    if (sbCount == sbCapacity) {
+        slot = sbHead;
+        if (sbLines[slot].cells) {
+            free(sbLines[slot].cells);
+        }
+        sbHead = (sbHead + 1) % sbCapacity;
+    } else {
+        slot = (sbHead + sbCount) % sbCapacity;
+        sbCount++;
+    }
+
+    sbLines[slot].cols = lineCols;
+    sbLines[slot].continuation = cont;
+    sbLines[slot].cells = copy;
+    pushedLinesBatch++;
+    dirtyPending = YES;
+    return 1;
+}
+
+- (int)_handlePopLineCols:(int)lineCols cells:(VTermScreenCell *)cells {
+    if (!sbLines || sbCount == 0 || !cells || lineCols <= 0) {
+        return 0;
+    }
+
+    NSUInteger slot = (sbHead + sbCount - 1) % sbCapacity;
+    LTScrollbackLine *line = &sbLines[slot];
+    int copyCols = (line->cols < lineCols) ? line->cols : lineCols;
+
+    if (line->cells && copyCols > 0) {
+        memcpy(cells, line->cells, (size_t)copyCols * sizeof(VTermScreenCell));
+    }
+    int c;
+    for (c = copyCols; c < lineCols; c++) {
+        memset(&cells[c], 0, sizeof(VTermScreenCell));
+        cells[c].width = 1;
+        cells[c].fg.type = VTERM_COLOR_DEFAULT_FG;
+        cells[c].bg.type = VTERM_COLOR_DEFAULT_BG;
+    }
+
+    if (line->cells) {
+        free(line->cells);
+        line->cells = NULL;
+    }
+    line->cols = 0;
+    line->continuation = NO;
+    sbCount--;
+    dirtyPending = YES;
+    return 1;
+}
+
+- (int)_handleClearScrollback {
+    [self clearScrollback];
+    return 1;
+}
+
+- (void)_flushDirtyNotifications {
+    if (pushedLinesBatch > 0) {
+        NSUInteger pushed = pushedLinesBatch;
+        pushedLinesBatch = 0;
+        if (delegate &&
+            [delegate respondsToSelector:@selector(terminalSession:didScrollbackPushLines:)]) {
+            [delegate terminalSession:self didScrollbackPushLines:pushed];
+        }
+    }
+    if (dirtyPending) {
+        dirtyPending = NO;
+        if (delegate && [delegate respondsToSelector:@selector(terminalSessionDidUpdate:)]) {
+            [delegate terminalSessionDidUpdate:self];
+        }
+    }
+}
+
+// --- Terminal state accessors ---
+
+- (NSString *)terminalTitle {
+    return terminalTitle ? terminalTitle : @"Terminal";
+}
+
+- (BOOL)isAltScreen {
+    return altScreen;
+}
+
+- (BOOL)isCursorVisible {
+    return cursorVisible;
+}
+
+- (BOOL)isCursorBlink {
+    return cursorBlink;
+}
+
+- (int)cursorShape {
+    return cursorShape;
+}
+
+- (VTermPos)cursorPos {
+    return cursorPos;
+}
+
+- (int)mouseMode {
+    return mouseMode;
+}
+
+- (BOOL)isScreenReversed {
+    return screenReversed;
+}
+
+- (BOOL)isFocusReporting {
+    return focusReporting;
+}
+
+// --- Screen & scrollback inspection ---
+
+- (NSUInteger)scrollbackCount {
+    return altScreen ? 0 : sbCount;
+}
+
+- (NSUInteger)totalVirtualRows {
+    return altScreen ? (NSUInteger)rows : (sbCount + (NSUInteger)rows);
+}
+
+- (void)clearScrollback {
+    if (sbLines && sbCount > 0) {
+        NSUInteger i;
+        for (i = 0; i < sbCount; i++) {
+            NSUInteger slot = (sbHead + i) % sbCapacity;
+            if (sbLines[slot].cells) {
+                free(sbLines[slot].cells);
+                sbLines[slot].cells = NULL;
+            }
+            sbLines[slot].cols = 0;
+            sbLines[slot].continuation = NO;
+        }
+    }
+    sbHead = 0;
+    sbCount = 0;
+    pushedLinesBatch = 0;
+
+    if (delegate &&
+        [delegate respondsToSelector:@selector(terminalSessionDidClearScrollback:)]) {
+        [delegate terminalSessionDidClearScrollback:self];
+    }
+}
+
+- (void)getCellAtVirtualRow:(NSUInteger)vrow col:(int)col outCell:(VTermScreenCell *)cell {
+    if (!cell) return;
+    memset(cell, 0, sizeof(VTermScreenCell));
+    cell->width = 1;
+    cell->fg.type = VTERM_COLOR_DEFAULT_FG;
+    cell->bg.type = VTERM_COLOR_DEFAULT_BG;
+
+    if (col < 0) return;
+
+    if (!altScreen && vrow < sbCount) {
+        NSUInteger slot = (sbHead + vrow) % sbCapacity;
+        LTScrollbackLine *line = &sbLines[slot];
+        if (line->cells && col < line->cols) {
+            *cell = line->cells[col];
+        }
+        return;
+    }
+
+    NSUInteger screenRow = altScreen ? vrow : (vrow - sbCount);
+    if (vscreen && (int)screenRow >= 0 && (int)screenRow < rows && col < cols) {
+        VTermPos pos = { (int)screenRow, col };
+        vterm_screen_get_cell(vscreen, pos, cell);
+    }
+}
+
+- (BOOL)isVirtualRowContinuation:(NSUInteger)vrow {
+    if (!altScreen && vrow < sbCount) {
+        NSUInteger slot = (sbHead + vrow) % sbCapacity;
+        return sbLines[slot].continuation;
+    }
+    NSUInteger screenRow = altScreen ? vrow : (vrow - sbCount);
+    if (vstate && (int)screenRow >= 0 && (int)screenRow < rows) {
+        const VTermLineInfo *info = vterm_state_get_lineinfo(vstate, (int)screenRow);
+        if (info && info->continuation) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)resolveColor:(VTermColor)col
+        isForeground:(BOOL)isFg
+              outRed:(uint8_t *)r
+               green:(uint8_t *)g
+                blue:(uint8_t *)b {
+    if (VTERM_COLOR_IS_DEFAULT_FG(&col)) {
+        if (r) *r = defaultFg.rgb.red;
+        if (g) *g = defaultFg.rgb.green;
+        if (b) *b = defaultFg.rgb.blue;
+        return;
+    }
+    if (VTERM_COLOR_IS_DEFAULT_BG(&col)) {
+        if (r) *r = defaultBg.rgb.red;
+        if (g) *g = defaultBg.rgb.green;
+        if (b) *b = defaultBg.rgb.blue;
+        return;
+    }
+    if (VTERM_COLOR_IS_INDEXED(&col) && vscreen) {
+        vterm_screen_convert_color_to_rgb(vscreen, &col);
+    }
+    if (VTERM_COLOR_IS_RGB(&col)) {
+        if (r) *r = col.rgb.red;
+        if (g) *g = col.rgb.green;
+        if (b) *b = col.rgb.blue;
+        return;
+    }
+    if (isFg) {
+        if (r) *r = defaultFg.rgb.red;
+        if (g) *g = defaultFg.rgb.green;
+        if (b) *b = defaultFg.rgb.blue;
+    } else {
+        if (r) *r = defaultBg.rgb.red;
+        if (g) *g = defaultBg.rgb.green;
+        if (b) *b = defaultBg.rgb.blue;
+    }
+}
+
+- (void)defaultForegroundRed:(uint8_t *)r green:(uint8_t *)g blue:(uint8_t *)b {
+    if (r) *r = defaultFg.rgb.red;
+    if (g) *g = defaultFg.rgb.green;
+    if (b) *b = defaultFg.rgb.blue;
+}
+
+- (void)defaultBackgroundRed:(uint8_t *)r green:(uint8_t *)g blue:(uint8_t *)b {
+    if (r) *r = defaultBg.rgb.red;
+    if (g) *g = defaultBg.rgb.green;
+    if (b) *b = defaultBg.rgb.blue;
+}
+
+// --- Text extraction & search ---
+
+- (int)_lineLengthForVirtualRow:(NSUInteger)vrow {
+    if (!altScreen && vrow < sbCount) {
+        NSUInteger slot = (sbHead + vrow) % sbCapacity;
+        return sbLines[slot].cols;
+    }
+    return cols;
+}
+
+- (NSString *)textInVirtualRow:(NSUInteger)vrow
+                      startCol:(int)startCol
+                        endCol:(int)endCol
+                  trimTrailing:(BOOL)trim {
+    int lineCols = [self _lineLengthForVirtualRow:vrow];
+    if (lineCols <= 0) return @"";
+
+    if (startCol < 0) startCol = 0;
+    if (endCol >= lineCols) endCol = lineCols - 1;
+    if (startCol > endCol) return @"";
+
+    NSMutableString *out = [NSMutableString stringWithCapacity:(NSUInteger)(endCol - startCol + 1)];
+    int c = startCol;
+    while (c <= endCol) {
+        VTermScreenCell cell;
+        [self getCellAtVirtualRow:vrow col:c outCell:&cell];
+        int step = (cell.width > 0) ? cell.width : 1;
+        if (cell.width == 0 || cell.chars[0] == 0xFFFFFFFF) {
+            c += 1;
+            continue;
+        }
+        if (cell.chars[0] == 0) {
+            [out appendString:@" "];
+        } else {
+            int k;
+            for (k = 0; k < VTERM_MAX_CHARS_PER_CELL && cell.chars[k] != 0; k++) {
+                lt_append_codepoint_utf16(out, cell.chars[k]);
+            }
+        }
+        c += step;
+    }
+
+    if (trim) {
+        NSUInteger len = [out length];
+        while (len > 0 && [out characterAtIndex:(len - 1)] == ' ') {
+            len--;
+        }
+        if (len < [out length]) {
+            [out deleteCharactersInRange:NSMakeRange(len, [out length] - len)];
+        }
+    }
+
+    return out;
+}
+
+- (NSString *)textFromVirtualRow:(NSUInteger)startRow
+                             col:(int)startCol
+                    toVirtualRow:(NSUInteger)endRow
+                             col:(int)endCol {
+    NSUInteger total = [self totalVirtualRows];
+    if (total == 0) return @"";
+
+    if (startRow > endRow || (startRow == endRow && startCol > endCol)) {
+        NSUInteger tmpR = startRow;
+        int tmpC = startCol;
+        startRow = endRow;
+        startCol = endCol;
+        endRow = tmpR;
+        endCol = tmpC;
+    }
+
+    if (startRow >= total) return @"";
+    if (endRow >= total) endRow = total - 1;
+
+    NSMutableString *result = [NSMutableString string];
+    NSUInteger r;
+    for (r = startRow; r <= endRow; r++) {
+        int lineCols = [self _lineLengthForVirtualRow:r];
+        int c0 = (r == startRow) ? startCol : 0;
+        int c1 = (r == endRow) ? endCol : (lineCols - 1);
+        BOOL nextCont = (r < endRow) && [self isVirtualRowContinuation:(r + 1)];
+        BOOL trim = (r < endRow) ? !nextCont : YES;
+
+        NSString *lineText = [self textInVirtualRow:r startCol:c0 endCol:c1 trimTrailing:trim];
+        [result appendString:lineText];
+        if (r < endRow && !nextCont) {
+            [result appendString:@"\n"];
+        }
+    }
+    return result;
+}
+
+- (NSString *)_buildSearchableRow:(NSUInteger)vrow
+                    charStartCols:(int **)outStartCols
+                      charEndCols:(int **)outEndCols {
+    int lineCols = [self _lineLengthForVirtualRow:vrow];
+    if (lineCols <= 0) {
+        *outStartCols = NULL;
+        *outEndCols = NULL;
+        return @"";
+    }
+
+    NSMutableString *str = [NSMutableString stringWithCapacity:(NSUInteger)lineCols];
+    NSUInteger cap = (NSUInteger)(lineCols * 2 + 16);
+    int *sCols = (int *)malloc(cap * sizeof(int));
+    int *eCols = (int *)malloc(cap * sizeof(int));
+    NSUInteger pos = 0;
+
+    int c = 0;
+    while (c < lineCols) {
+        VTermScreenCell cell;
+        [self getCellAtVirtualRow:vrow col:c outCell:&cell];
+        if (cell.width == 0 || cell.chars[0] == 0xFFFFFFFF) {
+            c++;
+            continue;
+        }
+        int cellWidth = (cell.width > 0) ? cell.width : 1;
+        int endC = c + cellWidth - 1;
+        NSUInteger beforeLen = [str length];
+
+        if (cell.chars[0] == 0) {
+            [str appendString:@" "];
+        } else {
+            int k;
+            for (k = 0; k < VTERM_MAX_CHARS_PER_CELL && cell.chars[k] != 0; k++) {
+                lt_append_codepoint_utf16(str, cell.chars[k]);
+            }
+        }
+
+        NSUInteger added = [str length] - beforeLen;
+        if (pos + added > cap) {
+            cap = (pos + added) * 2;
+            sCols = (int *)realloc(sCols, cap * sizeof(int));
+            eCols = (int *)realloc(eCols, cap * sizeof(int));
+        }
+        NSUInteger j;
+        for (j = 0; j < added; j++) {
+            sCols[pos] = c;
+            eCols[pos] = endC;
+            pos++;
+        }
+        c += cellWidth;
+    }
+
+    *outStartCols = sCols;
+    *outEndCols = eCols;
+    return str;
+}
+
+- (BOOL)_findInVirtualRow:(NSUInteger)vrow
+                   needle:(NSString *)needle
+                backwards:(BOOL)backwards
+               colCeiling:(int)colCeiling
+                 colFloor:(int)colFloor
+                 startCol:(int *)outStartCol
+                   endCol:(int *)outEndCol {
+    int *sCols = NULL;
+    int *eCols = NULL;
+    NSString *line = [self _buildSearchableRow:vrow charStartCols:&sCols charEndCols:&eCols];
+    NSUInteger len = [line length];
+    if (len == 0 || !sCols || !eCols) {
+        free(sCols);
+        free(eCols);
+        return NO;
+    }
+
+    NSUInteger searchStart = 0;
+    NSUInteger searchEnd = len;
+
+    if (colFloor >= 0) {
+        while (searchStart < len && sCols[searchStart] < colFloor) {
+            searchStart++;
+        }
+    }
+    if (colCeiling >= 0) {
+        while (searchEnd > searchStart && sCols[searchEnd - 1] > colCeiling) {
+            searchEnd--;
+        }
+    }
+
+    BOOL found = NO;
+    if (searchEnd > searchStart) {
+        NSStringCompareOptions opts = NSCaseInsensitiveSearch;
+        if (backwards) {
+            opts |= NSBackwardsSearch;
+        }
+        NSRange range = [line rangeOfString:needle
+                                    options:opts
+                                      range:NSMakeRange(searchStart, searchEnd - searchStart)];
+        if (range.location != NSNotFound && range.length > 0) {
+            NSUInteger lastIdx = range.location + range.length - 1;
+            if (lastIdx >= len) lastIdx = len - 1;
+            if (outStartCol) *outStartCol = sCols[range.location];
+            if (outEndCol) *outEndCol = eCols[lastIdx];
+            found = YES;
+        }
+    }
+
+    free(sCols);
+    free(eCols);
+    return found;
+}
+
+- (BOOL)findText:(NSString *)needle
+       backwards:(BOOL)backwards
+  fromVirtualRow:(NSUInteger)startRow
+             col:(int)startCol
+        matchRow:(NSUInteger *)outRow
+        startCol:(int *)outStartCol
+          endCol:(int *)outEndCol {
+    if (!needle || [needle length] == 0) return NO;
+    NSUInteger total = [self totalVirtualRows];
+    if (total == 0) return NO;
+
+    if (startRow >= total) {
+        startRow = total - 1;
+    }
+
+    if (!backwards) {
+        // First check remainder of startRow (col >= startCol)
+        if ([self _findInVirtualRow:startRow
+                             needle:needle
+                          backwards:NO
+                         colCeiling:-1
+                           colFloor:startCol
+                           startCol:outStartCol
+                             endCol:outEndCol]) {
+            if (outRow) *outRow = startRow;
+            return YES;
+        }
+        // Scan forward wrapping around through all other rows, and finally startRow prefix
+        NSUInteger offset;
+        for (offset = 1; offset < total; offset++) {
+            NSUInteger r = (startRow + offset) % total;
+            if ([self _findInVirtualRow:r
+                                 needle:needle
+                              backwards:NO
+                             colCeiling:-1
+                               colFloor:-1
+                               startCol:outStartCol
+                                 endCol:outEndCol]) {
+                if (outRow) *outRow = r;
+                return YES;
+            }
+        }
+        if (startCol > 0) {
+            if ([self _findInVirtualRow:startRow
+                                 needle:needle
+                              backwards:NO
+                             colCeiling:(startCol - 1)
+                               colFloor:-1
+                               startCol:outStartCol
+                                 endCol:outEndCol]) {
+                if (outRow) *outRow = startRow;
+                return YES;
+            }
+        }
+    } else {
+        // Check prefix of startRow (col <= startCol)
+        if (startCol >= 0) {
+            if ([self _findInVirtualRow:startRow
+                                 needle:needle
+                              backwards:YES
+                             colCeiling:startCol
+                               colFloor:-1
+                               startCol:outStartCol
+                                 endCol:outEndCol]) {
+                if (outRow) *outRow = startRow;
+                return YES;
+            }
+        }
+        // Scan backward wrapping around
+        NSUInteger offset;
+        for (offset = 1; offset < total; offset++) {
+            NSUInteger r = (startRow + total - offset) % total;
+            if ([self _findInVirtualRow:r
+                                 needle:needle
+                              backwards:YES
+                             colCeiling:-1
+                               colFloor:-1
+                               startCol:outStartCol
+                                 endCol:outEndCol]) {
+                if (outRow) *outRow = r;
+                return YES;
+            }
+        }
+        if (startCol >= 0) {
+            if ([self _findInVirtualRow:startRow
+                                 needle:needle
+                              backwards:YES
+                             colCeiling:-1
+                               colFloor:(startCol + 1)
+                               startCol:outStartCol
+                                 endCol:outEndCol]) {
+                if (outRow) *outRow = startRow;
+                return YES;
+            }
+        }
+    }
+
+    return NO;
+}
+
+@end

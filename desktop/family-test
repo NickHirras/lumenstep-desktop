@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run each Applications entry through the shell's normal launcher.
+while read -r title; do
+    id=Lumen${title%% *}
+    echo "$title" >/out/.launch
+    mv /out/.launch /out/launch
+    expect_active "$id"
+    sleep 1
+    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    pid=$(pgrep -f "^.*/$id.app/$id( |$)" | head -1)
+    grep -q libgnustep-wayland /proc/"$pid"/maps
+    grep -q Lumen.theme/Lumen /proc/"$pid"/maps
+    grim "/out/$id.png"
+    wlrctl toplevel minimize "app_id:$id"
+    echo "Verified $title"
+done </desktop/applications
+source /desktop/projectcenter-test
+echo 'Verified all Applications launchers, native Wayland backend, theme and menus' >/out/passed
+exit 0

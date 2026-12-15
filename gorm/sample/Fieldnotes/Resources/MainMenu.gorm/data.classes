@@ -1,0 +1,27 @@
+{
+    "## Comment" = "Do NOT change this file, Gorm maintains it";
+    FirstResponder = {
+	Actions = (
+	    "clearForm:",
+	    "saveObservation:"
+	);
+	Super = NSObject;
+    };
+    ObservationController = {
+	Actions = (
+	    "saveObservation:",
+	    "clearForm:"
+	);
+	Outlets = (
+	    speciesField,
+	    locationField,
+	    observerField,
+	    countField,
+	    statusLabel,
+	    habitatMenu,
+	    notesView,
+	    reviewBox
+	);
+	Super = NSObject;
+    };
+}

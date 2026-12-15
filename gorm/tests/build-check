@@ -1,0 +1,12 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Runs in the toolchain image. Compiles the checker with the sample's own controller,
+# and the sample application itself.
+set -euo pipefail
+flags=$(gnustep-config --objc-flags); libs=$(gnustep-config --gui-libs)
+# shellcheck disable=SC2086
+gcc $flags -std=gnu11 -Wall -I/out/Fieldnotes /tests/check.m /out/Fieldnotes/ObservationController.m -o /out/check $libs
+cd /out/Fieldnotes
+GNUSTEP_MAKEFILES=$(gnustep-config --variable=GNUSTEP_MAKEFILES); export GNUSTEP_MAKEFILES
+make >/out/sample.log 2>&1 || { tail -20 /out/sample.log >&2; exit 1; }
+rm -f /out/check.d

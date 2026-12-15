@@ -11,10 +11,44 @@
   </theme>
   <keyboard>
     <default/>
+    <keybind key="W-l"><action name="Execute" command="/usr/lib/lumenstep/lock"/></keybind>
     <keybind key="F13"><action name="ShowMenu" menu="client-menu"><atCursor>yes</atCursor></action></keybind>
   </keyboard>
   <!-- Match the initial titles before the app integrations rename the windows. -->
   <windowRules>
+    <windowRule identifier="Gorm" title="* — Gorm">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenPreview" title="Lumen Preview">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenReader" title="Lumen Reader">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenMusic" title="Music">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenCamera" title="Camera">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenFonts" title="Fonts">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenActivity" title="Activity Monitor">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenCalculator" title="Calculator">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenDictionary" title="Dictionary">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenChess" title="Chess">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenTerminal" title="Lumen Terminal">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="LumenStore" title="Lumen Store">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
@@ -37,6 +71,9 @@
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
     <windowRule identifier="SimpleAgenda" title="Calendar — SimpleAgenda">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="ProjectCenter" title="* — ProjectCenter">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
   </windowRules>

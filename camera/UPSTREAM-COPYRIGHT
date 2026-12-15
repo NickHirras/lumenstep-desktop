@@ -1,0 +1,36 @@
+Upstream Attribution and Licensing Notice — GNUstep Camera.app
+==============================================================
+
+Lumen Camera (LumenCamera.app) modernizes the GNUstep Camera application
+(Debian package camera.app 0.8.0-15, upstream
+https://github.com/gsimageapps/Camera).
+
+Upstream License: GPL-2.0-or-later (GNU General Public License v2 or later)
+LumenStep Project License: GPL-2.0-or-later
+
+Upstream Copyrights Preserved:
+  - Camera.app core and DigitalCamera libgphoto2 wrapper:
+    Copyright (C) 2003-2004 Stefan Kleine Stegemann <stefan@wms-network.de>
+  - Debian packaging and maintenance:
+    Copyright (C) 2004-2025 Debian GNUstep maintainers
+
+Components Adapted:
+  1. libgphoto2 camera enumeration, recursive folder traversal, preview
+     thumbnail fetching, and file download in camera/LCDigitalCamera.h and
+     camera/LCDigitalCamera.m, adapted from upstream DigitalCamera.h/.m.
+  2. Updated for libgphoto2 2.5+ APIs (gp_camera_autodetect,
+     gp_port_info_list_get_info, safe GPContext lifecycle) and guarded by
+     LUMEN_CAMERA_NO_HARDWARE so sandboxed/container runs never probe host USB
+     hardware.
+
+Intentional Safety Modifications and Modernizations:
+  - Destructive deleteFile: intentionally removed from the backend and UI.
+    All camera and removable media sources are strictly read-only and all
+    imports are non-destructive atomic copies with SHA-256 deduplication and
+    collision-safe naming.
+  - Added removable media / DCIM folder browsing, libexif metadata inspection,
+    responsive thumbnail grid and Loupe full-image preview, and strictly
+    opt-in V4L2 webcam capture (off by default; never probes /dev/video* unless
+    explicitly activated by the user).
+  - Replaced legacy 2004 Camera.gorm interface with a native LumenKit AppKit
+    interface featuring LumenHeader and native Wayland DBusMenu global menus.

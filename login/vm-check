@@ -1,0 +1,249 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -Eeuo pipefail
+test "$(cat /etc/hostname)" = lumen-vm
+exec >/dev/ttyS0 2>&1
+finish() {
+    status=$?
+    set +e
+    trap - EXIT
+    if (( status )); then
+        echo "VM check failed"
+        journalctl -b -u greetd -u systemd-logind --no-pager | tail -50
+        tail -40 /home/tester/launch.log
+        tail -n10 /run/user/1000/lumenstep.*/out/*.log 2>/dev/null || true
+    fi
+    systemctl poweroff --no-block
+}
+trap finish EXIT
+trap 'echo "Failure at line $LINENO"' ERR
+wait_login() {
+    echo 'Waiting for greetd to start LumenStep on tty7'
+    for _ in {1..500}; do
+        if systemctl is-failed --quiet greetd; then break; fi
+        if [[ -s /home/tester/launch.log ]] && grep -q "exited before" /home/tester/launch.log; then break; fi
+        if compgen -G '/run/user/1000/lumenstep.*/out/ready' >/dev/null; then break; fi
+        sleep .4
+    done
+    dirs=(/run/user/1000/lumenstep.*)
+    runtime=${dirs[0]}
+    test -f "$runtime/out/ready"
+}
+logout() {
+    # Use the menu to log out, exercising the complete desktop lifecycle.
+    { echo '68 18'; sleep .25; echo down; sleep .1; echo up; sleep .6;
+      echo '92 86'; sleep .25; echo down; sleep .1; echo up; sleep .4; } | guest python3 /mnt/pointer.py
+    if grep -q lumen.profile=desktop /proc/cmdline; then
+        sleep .5
+        guest wlrctl toplevel list state:active
+        click 910 529 || true
+    fi
+    for _ in {1..30}; do [[ ! -d $runtime ]] && break; sleep .3; done
+    if [[ -d $runtime ]]; then guest wlrctl toplevel list; fi
+    test ! -d "$runtime"
+}
+click() {
+    { echo "$1 $2"; sleep .2; echo down; sleep .1; echo up; sleep .4; } | guest python3 /mnt/pointer.py
+}
+profile=/home/tester/LumenStep
+wait_login
+guest() { runuser -u tester -- env XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY=wayland-0 "$@"; }
+guest wlr-randr
+sleep 3
+guest wlrctl toplevel list | tee /tmp/windows
+if grep -q lumen.profile=desktop /proc/cmdline; then
+    grep -q '^TextEdit:' /tmp/windows
+    test -s "$profile/.config/user-dirs.dirs"
+    test -d "$profile/Downloads"
+else
+    test ! -s /tmp/windows
+fi
+test -z "$(pgrep -x Xwayland || true)"
+loginctl list-sessions --no-legend
+# Keep the test credential inside this disposable, isolated guest.
+secret=$(od -An -N10 -tx1 /dev/urandom | tr -d ' \n')
+printf 'tester:%s\n' "$secret" | chpasswd
+nmcli device status
+audio() { guest env PULSE_SERVER=unix:/run/user/1000/pulse/native pactl "$@"; }
+audio get-default-sink
+audio set-sink-volume @DEFAULT_SINK@ 67%
+audio get-sink-volume @DEFAULT_SINK@
+audio set-sink-mute @DEFAULT_SINK@ 0
+grep 'Registered StatusNotifierItem' /home/tester/launch.log
+# The login shell shares the VM network namespace, with no route to the public internet.
+shellpid=$(pgrep -u tester -f '^python3 -u /desktop/shell.py$')
+test "$(readlink /proc/"$shellpid"/ns/net)" = "$(readlink /proc/1/ns/net)"
+guest env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$runtime/network-bus" nmcli -c no -t device status | grep ethernet:connected
+pgrep -a -u tester swayidle
+guest wtype -M logo -k l -m logo
+sleep 1
+pgrep -a -u tester swaylock
+printf '%s' "$secret" | guest wtype -d 30 - -k Return || true
+unset secret
+sleep 2
+if pgrep -a -u tester swaylock; then exit 1; fi
+echo LUMEN_LOCK_PASS
+guest grim - >/dev/virtio-ports/org.lumenstep.capture
+click 68 18
+click 100 116
+sleep 1
+guest wlrctl toplevel list state:active | grep "System Settings"
+guest grim - >/dev/virtio-ports/org.lumenstep.settings
+click 493 368
+sleep .5
+guest grim - >/dev/virtio-ports/org.lumenstep.sound
+if grep -q lumen.profile=session /proc/cmdline; then
+    click 1036 477
+    for _ in {1..30}; do
+        if audio get-sink-volume @DEFAULT_SINK@ | grep -qE ' [345][0-9]%'; then break; fi
+        sleep .2
+    done
+    audio get-sink-volume @DEFAULT_SINK@ | grep -E ' [345][0-9]%'
+    for expected in yes no; do
+        sleep .8
+        if [[ $expected = yes ]]; then click 1115 543; else click 1139 543; fi
+        for _ in {1..30}; do
+            if audio get-sink-mute @DEFAULT_SINK@ | grep -q "$expected"; then break; fi
+            sleep .2
+        done
+        audio get-sink-mute @DEFAULT_SINK@ | grep "$expected"
+    done
+    echo LUMEN_AUDIO_PASS
+    click 475 410
+    sleep .6
+    guest grim - >/dev/virtio-ports/org.lumenstep.security
+    click 946 423
+    sleep 1
+    grep -qx 60 "$profile/.config/lumenstep-idle"
+    pgrep -a -u tester swayidle | grep 'timeout 60 '
+    click 478 454
+    sleep 1
+    guest grim - >/dev/virtio-ports/org.lumenstep.displays
+    guest wlrctl toplevel list state:active | grep 'System Settings'
+    if grep -Eq 'Traceback|Gtk-CRITICAL' /home/tester/launch.log; then exit 1; fi
+fi
+guest wlrctl toplevel close state:active
+sleep 1
+if grep -q lumen.profile=session /proc/cmdline; then
+    click 1346 18
+    echo "1200 172" | guest python3 /mnt/pointer.py
+    sleep .5
+    guest grim - >/dev/virtio-ports/org.lumenstep.tray
+    click 815 710
+    sleep .5
+    # Validate per-user NetworkManager policy through the same filtered bus
+    # used by the picker. Only the guest's simulated radios are involved.
+    bash /mnt/vm-wifi
+    radio=$(cat /run/lumen-radio)
+    network() {
+        guest env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$runtime/network-bus" nmcli -c no "$@"
+    }
+    guest env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$runtime/network-bus" \
+        PYTHONPATH=/usr/lib/lumenstep/desktop python3 -B - <<'PYTHON'
+import gi
+gi.require_version('Gtk', '3.0')
+from wifi import nearby, join, saved
+address = next(ap[2] for (name, _), ap in nearby() if name == 'Lumen Studio')
+join(address, 'lumen-guest-only')
+assert any(name == 'Lumen Studio' for name, uuid in saved())
+PYTHON
+    network -g IP4.ADDRESS device show "$radio" | grep '^192\.168\.88\.'
+    network -g connection.permissions connection show 'Lumen Studio' | grep tester
+    click 68 18
+    click 100 116
+    sleep 5
+    guest grim - >/dev/virtio-ports/org.lumenstep.wifi
+    guest wlrctl toplevel close state:active
+    sleep 1
+    echo LUMEN_WIFI_PASS
+fi
+if grep -q lumen.profile=desktop /proc/cmdline; then
+    click 827 578
+    guest wtype -M ctrl -k a -m ctrl -k Right -d 35 ' SavedAcrossLogins'
+    guest wtype -M ctrl -k s -m ctrl
+    sleep 1
+    grep -q SavedAcrossLogins "$profile/Documents/Welcome.rtf"
+    click 68 18
+    click 90 56
+    test -f "$profile/.config/lumenstep-dawn"
+    # Launch each packaged application from the dock on the 1600x1000 virtual seat.
+    x=544
+    for app in GWorkspace SimpleAgenda AddressManager GNUMail TextEdit Gallery featherpad mousepad LumenStore; do
+        { echo "$x 945"; sleep .2; echo down; sleep .1; echo up; sleep .3; } | guest python3 /mnt/pointer.py
+        # Some GNUstep apps remap their first window when attaching the header.
+        sleep .8
+        # Newer GTK builds of Mousepad use the reverse-DNS Wayland app ID.
+        pattern="^$app:"
+        if [[ $app == mousepad ]]; then pattern='^(org[.]xfce[.])?mousepad:'; fi
+        for _ in {1..50}; do
+            if guest wlrctl toplevel list state:active | grep -E "$pattern"; then break; fi
+            sleep .15
+        done
+        guest wlrctl toplevel list | tee /tmp/windows | grep -E "$pattern" || { cat /tmp/windows; exit 1; }
+        if [[ $app == AddressManager ]]; then
+            sleep 1
+            grep 'Contacts view: 0 visible' "$runtime/out/Contacts.log"
+            click 1285 174
+            click 973 310
+            guest wtype -d 60 'Robin'
+            click 973 360
+            guest wtype -d 60 'Parker'
+            click 1271 796
+            grep 'Contact saved: Robin Parker' "$runtime/out/Contacts.log"
+        fi
+        x=$((x+64))
+    done
+    test -z "$(pgrep -x Xwayland || true)"
+    click 68 18
+    click 100 116
+    sleep .8
+    guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'accent'
+    sleep .8
+    click 898 451
+    click 862 590
+    click 1134 661
+    grep -Fx 'dark E11D48 1' "$runtime/lumen-appearance"
+    test -s "$profile/.config/lumenstep-appearance.json"
+    guest wlrctl toplevel close state:active
+    sleep .5
+fi
+logout
+test "$(stat -c %a "$profile")" = 700
+if grep -q lumen.profile=desktop /proc/cmdline; then
+    grep -q SavedAcrossLogins "$profile/Documents/Welcome.rtf"
+    test -f "$profile/.config/lumenstep-dawn"
+    test -f "$profile/Mailboxes/Inbox"
+    test ! -s "$profile/Mailboxes/Inbox"
+    # Start Terminal inside the actual private login namespace on the second login.
+    echo '{"startup":"Terminal"}' >"$profile/.config/lumenstep-desktop.json"
+    touch /run/lumen-relogin
+    systemctl restart greetd
+    wait_login
+    sleep 2
+    guest wlrctl toplevel list state:active | grep '^LumenTerminal:'
+    guest wtype -d 50 'tty > terminal-tty' -k Return
+    sleep 1
+    grep -E '^/dev/pts/[0-9]+$' "$profile/terminal-tty"
+    echo LUMEN_TERMINAL_PASS
+    click 800 945
+    sleep 2
+    guest wlrctl toplevel list | grep '^TextEdit: Welcome.rtf'
+    grep -Fx 'dark E11D48 1' "$runtime/lumen-appearance"
+    echo LUMEN_APPEARANCE_PASS
+    grep -q SavedAcrossLogins "$profile/Documents/Welcome.rtf"
+    click 68 18
+    click 90 56
+    test ! -e "$profile/.config/lumenstep-dawn"
+    click 672 945
+    sleep 2
+    grep 'Contacts view: 1 visible' "$runtime/out/Contacts.log"
+    logout
+    echo LUMEN_PERSISTENCE_PASS
+fi
+test ! -e /home/tester/GNUstep
+grep -qx untouched /home/tester/.config/gtk-3.0/settings.ini
+xargs dpkg --purge </tmp/installed
+test ! -e /etc/apt/sources.list.d/lumenstep.sources
+test ! -e /usr/share/keyrings/lumenstep-archive.gpg
+test ! -e /usr/share/wayland-sessions/lumenstep.desktop
+echo 'LUMEN_LOGIN_PASS'

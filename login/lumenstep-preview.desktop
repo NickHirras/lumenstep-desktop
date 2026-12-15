@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=LumenStep (Preview)
+Comment=Native Wayland session with temporary sample data
+Exec=/usr/bin/lumenstep-session --preview
+TryExec=/usr/bin/lumenstep-session
