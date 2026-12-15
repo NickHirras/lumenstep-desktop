@@ -2,11 +2,28 @@
 
 LumenStep Desktop is an experimental Linux desktop project built around GNUstep. It brings a shared visual style to existing Objective-C applications and explores a native Wayland session. The apps run individually today. The [desktop roadmap](DESKTOP.md) covers the shell and login session.
 
+## Apps in action
+
+Open any screenshot at full size. These are live GNUstep windows captured on private test displays with fictional contacts, appointments and mail.
+
 | [Files](docs/screenshots/files.png) | [Calendar](docs/screenshots/calendar.png) |
 | --- | --- |
-| ![GWorkspace showing the Studio folder and image preview](docs/screenshots/files.png) | ![SimpleAgenda month grid and selected day](docs/screenshots/calendar.png) |
+| [![Files previewing the Afterglow landscape in the Studio folder](docs/screenshots/files.png)](docs/screenshots/files.png) | [![Calendar with Creative review selected and three events on the day's agenda](docs/screenshots/calendar.png)](docs/screenshots/calendar.png) |
 | **[Contacts](docs/screenshots/contacts.png)** | **[Mail](docs/screenshots/mail.png)** |
-| ![AddressManager contact groups and details](docs/screenshots/contacts.png) | ![GNUMail inbox and reading pane](docs/screenshots/mail.png) |
+| [![Contacts showing Avery Morgan's card, contact groups and studio details](docs/screenshots/contacts.png)](docs/screenshots/contacts.png) | [![Mail reading Maya Brooks’s message about the North Shore exhibition](docs/screenshots/mail.png)](docs/screenshots/mail.png) |
+| **[TextEdit](docs/screenshots/textedit.png)** | **[PikoPixel](docs/screenshots/pikopixel.png)** |
+| [![TextEdit showing the formatted Field Notes journal entry The light before sunrise](docs/screenshots/textedit.png)](docs/screenshots/textedit.png) | [![PikoPixel editing Afterglow at four times magnification with tools, preview and layers visible](docs/screenshots/pikopixel.png)](docs/screenshots/pikopixel.png) |
+
+<details>
+<summary>Explore alternate views, filters, editing and search</summary>
+
+| Files · Switch to the icon grid | Calendar · Hide the Studio calendar |
+| --- | --- |
+| [![Studio folder in grid view](docs/screenshots/files-grid.png)](docs/screenshots/files-grid.png) | [![Personal and Travel events with Studio hidden](docs/screenshots/calendar-filter.png)](docs/screenshots/calendar-filter.png) |
+| **Contacts · Edit a card** | **Mail · Search for “palette”** |
+| [![Editing Avery's contact details](docs/screenshots/contacts-edit.png)](docs/screenshots/contacts-edit.png) | [![A single matching message from Ada Moore about the Afterglow palette](docs/screenshots/mail-search.png)](docs/screenshots/mail-search.png) |
+
+</details>
 
 ## Quick start
 
@@ -33,6 +50,10 @@ The Lumen theme styles GNUstep controls. [LumenKit](kit/LumenKit.h) supplies sha
 - **Files** runs a GWorkspace viewer with its desktop and dock disabled. Browse a private Studio folder, switch between list and grid, or search the current folder. Double-click or press Space to preview a file. This browser is read-only and has no access to the host home directory.
 
 Run `./lumen suite-test` for all three tests in parallel on separate virtual displays. Each writes a screenshot named `main.png` in its own directory under `build/`. The demo profiles and files are for experimentation. Keep personal data outside them. Cleaning the build directory removes any profiles stored there.
+
+### Refresh the screenshots
+
+Run `./lumen screenshots` with Podman, Python 3, curl, tar and sha256sum installed. It runs the app and Wayland tests on private displays, then refreshes [the gallery](docs/screenshots) with metadata stripped. Review the images before committing. The command never captures your desktop or opens your personal documents.
 
 ## Native Wayland experiment
 

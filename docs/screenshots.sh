@@ -1,0 +1,30 @@
+#!/bin/bash
+# Refresh only the curated captures. No host desktop, profiles or Documents.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for task in suite-test mail-test editor-test piko-test wayland-test; do
+    ./lumen "$task"
+done
+# Publish captures to the working tree only after every interaction test passes.
+podman run --rm -i --network=none -v "$PWD/build:/shots:ro" \
+    -v "$PWD/docs/screenshots:/gallery" localhost/lumen-dev bash -se <<'CAPTURES'
+set -eu
+cd /shots
+shot() {
+    convert "$1.png" -strip "/gallery/$2.png"
+}
+shot files/main files
+shot files/grid files-grid
+shot calendar/selected calendar
+shot calendar/filtered calendar-filter
+shot contacts/main contacts
+shot contacts/edit contacts-edit
+shot mail/results/inbox mail
+shot mail/results/search mail-search
+shot editor/sample textedit
+shot piko/workspace pikopixel
+shot wayland/gallery wayland
+CAPTURES
+for image in files files-grid calendar calendar-filter contacts contacts-edit mail mail-search textedit pikopixel wayland; do
+    test -s "docs/screenshots/$image.png"
+done

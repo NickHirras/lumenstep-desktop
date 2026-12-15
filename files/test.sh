@@ -28,6 +28,7 @@ click 284 53
 grep -F 'items, query <>' run.log | tail -1 | grep -Fq 'Files: Projects,'
 click 67 89
 click 884 53
+click 768 144
 import -window "$win" grid.png
 test "$(compare -metric AE main.png grid.png null: 2>&1 || test "$?" = 1)" -gt 10000
 

@@ -24,3 +24,15 @@ echo "Changed canvas pixels: $diff"
 test "$diff" -gt 100
 compare -metric AE canvas.png undo.png null: 2>undo-difference.txt
 echo "Verified the Lumen bundle, drawing and exact undo."
+
+# Arrange the actual floating palettes on the private test display after Undo.
+preview=$(xdotool search --onlyvisible --name 'Preview$' | head -1)
+tools=$(xdotool search --onlyvisible --name '^$' getwindowgeometry %@ |
+    awk '/^Window / {id=$2} /Geometry: 122x195/ {print id}')
+test -n "$tools"
+xdotool windowmove "$tools" 86 79 windowmove "$win" 233 79 \
+    windowmove "$preview" 1077 79 windowmove "$layers" 1038 273 mousemove 0 0 sleep .4
+convert -size 1440x960 gradient:'#394364-#1d2339' /tmp/desktop.png
+# ImageMagick display returns 1 after setting the X root pixmap on Debian.
+display -window root /tmp/desktop.png || test "$?" = 1
+import -window root -crop 1284x882+46+39 +repage workspace.png
