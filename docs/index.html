@@ -19,6 +19,15 @@ video{background:#101f43;aspect-ratio:8/5}figcaption{margin-top:26px;color:#5264
 section{display:grid;grid-template-columns:1fr 1.4fr;align-items:center;gap:6%;margin:92px 0}h2{font-size:clamp(2rem,4vw,3.2rem);margin:0 0 18px}
 footer{border-top:1px solid #cad5e4;color:#506185;font-size:.9rem}
 @media(max-width:720px){section{display:block;margin:54px 0}img{margin-top:28px}nav,footer{font-size:.85rem}header{margin-bottom:32px}}
+.install{text-align:center;margin:0 auto 50px;max-width:660px}
+.install h2{font-size:1.5rem;letter-spacing:-.025em;margin-bottom:16px}
+.install p{font-size:.95rem;margin:13px auto}
+.command{display:flex;align-items:center;background:#101f43;border-radius:14px;padding:10px 12px 10px 21px;box-shadow:0 8px 24px #142e641c;text-align:left;color:white;gap:12px}
+.command code{flex:1;overflow-wrap:anywhere;user-select:all;font:15px/1.6 ui-monospace,monospace}
+.command button{display:flex;align-items:center;gap:7px;cursor:pointer;color:white;border:1px solid #6783b9;background:#203a71;border-radius:9px;padding:9px 12px;font:600 14px system-ui}
+.command button:hover,.command button:focus-visible{background:#225dc5}
+.command button[hidden]{display:none}
+.install strong{font-size:inherit;letter-spacing:normal}.install a{font-size:.93rem}
 </style>
 </head>
 <body>
@@ -29,16 +38,41 @@ footer{border-top:1px solid #cad5e4;color:#506185;font-size:.9rem}
 <p>LumenStep brings GNUstep, GTK and Qt apps together on native Wayland. Explore the desktop in a window or try a full Debian login session.</p>
 <a class="cta" href="https://github.com/NickHirras/lumenstep-desktop#try-it-in-a-window">Try LumenStep</a>
 </header>
+<div class="install">
+<h2>Install on Debian 13</h2>
+<div class="command">
+<code id="install-command">curl -fsSL https://lumenstep.org/install.sh | bash</code>
+<button hidden type="button" id="copy" aria-label="Copy install command"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="3" width="13" height="13" rx="2"/><path d="M5 8a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2"/></svg><span aria-live="polite">Copy</span></button>
+</div>
+<p>For amd64, including minimal Debian with curl and sudo. Review the packages before confirming. Reboot and choose <strong>LumenStep</strong> at sign-in.</p>
+<a href="/install.sh">Review installer</a> · <a href="https://github.com/NickHirras/lumenstep-desktop/releases/latest">Release notes and downloads</a>
+</div>
+<script>
+const copyButton = document.getElementById('copy');
+const command = document.getElementById('install-command');
+const label = copyButton.querySelector('span');
+let reset;
+copyButton.hidden = false;
+copyButton.addEventListener('click', async () => {
+  clearTimeout(reset);
+  try {
+    await navigator.clipboard.writeText(command.textContent);
+    label.textContent = 'Copied!';
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(command);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    label.textContent = 'Selected';
+  }
+  reset = setTimeout(() => { label.textContent = 'Copy'; }, 2200);
+});
+</script>
 <figure>
 <video controls playsinline poster="video/poster.webp" preload="none" aria-label="Silent tour of LumenStep apps, light and dark themes, and developer tools"><source src="video/lumenstep.mp4" type="video/mp4"></video>
 <figcaption>Desktop tour · Fictional sample data · <a href="video/lumenstep.mp4" download>Download MP4</a></figcaption>
 </figure>
-<div style="margin:68px auto;text-align:center">
-<h2>Install on Debian 13</h2>
-<p>Start with minimal Debian amd64, curl and sudo. The default install includes a graphical login if needed. Review packages before confirming.</p>
-<pre style="background:#101f43;color:white;padding:18px;border-radius:12px;overflow:auto;user-select:all"><code>curl -fsSL https://lumenstep.org/install.sh | bash</code></pre>
-<a href="/install.sh">Review installer</a> · <a href="https://github.com/NickHirras/lumenstep-desktop/releases/latest">Release notes and downloads</a>
-</div>
 <section>
 <div><h2>Pick up where you left off.</h2><p>Keep documents, contacts and preferences in a personal profile, or explore a temporary workspace filled with sample projects.</p>
 <a href="https://github.com/NickHirras/lumenstep-desktop#install-the-debian-packages">Install on Debian 13 or Sid →</a></div>
