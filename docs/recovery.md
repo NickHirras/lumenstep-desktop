@@ -54,4 +54,10 @@ tag="v$(cat login/version)"
 git tag -a "$tag" -m "LumenStep $tag" && git push origin "refs/tags/$tag"
 ```
 
-The publish job downloads the tested bundles, verifies checksums and uses GitHub's temporary workflow token. It does not need a Google client, a personal GitHub token or an APT signing key. Checksums catch corruption. They do not establish independent authenticity. Signed APT repositories still use the separate process in [login/README.md](../login/README.md). Never move a published tag or reuse a version.
+The publish job verifies bundles, signs each APT repository and attaches the combined archive to the release. It needs only GitHub's workflow token and the `LUMEN_APT_SIGNING_SUBKEY` secret in the tag-restricted `apt-signing` environment. Never move published tags or reuse versions. The Website workflow runs from main and deploys docs plus verified repositories from the latest release. If needed, rerun it manually. Keep Pages in GitHub Actions mode.
+
+## Recover the archive identity
+
+The primary key fingerprint is `A4D07B46EB6B3BF759ED07DCA01465808DB39D93`. The first signing subkey expires **2028-12-14**. Rotate well ahead of expiry. Keep the encrypted backup and passphrase separately off-device. GitHub cannot export a stored secret. Do not put the backup in Git or in a build context.
+
+On a trusted offline system, decrypt the backup with GnuPG into a private temporary filesystem. The tar contains `archive.asc` and the primary revocation certificate. Import the secret key into a fresh isolated GnuPG home, check its fingerprint, and protect it before longer-term storage. The inner export itself is unencrypted. Keep the primary key offline. Only export signing subkeys for CI. For rotation, distribute an updated public key in the archive package signed by the still-trusted old key before switching. Update the public key, installer hash, signing configuration and encrypted backup together. If compromised, disable publishing and distribute revocation and replacement keys over an independently trusted channel.

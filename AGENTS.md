@@ -11,6 +11,8 @@ Read README.md and login/README.md first. See docs/recovery.md for a fresh Debia
 
 ## Verification
 
+The production installer lives in `docs/install.sh`. Pages deploys the latest signed archive with the website. See `docs/recovery.md` for release and rotation details. Use only disposable signing keys for tests.
+
 Run commands from the project root as a normal user. First builds need network access. Use the narrowest test first, then exercise packaging or the native session for cross-cutting changes.
 
 - Theme and example app — `./lumen build`, `./lumen test`

@@ -135,31 +135,18 @@ The installed desktop publishes its light/dark preference and GTK theme to the a
 
 The GTK portal backend provides the color preference over the standard Settings interface. Browser tests use independent temporary profiles. The packages do not install a browser.
 
-## Signing keys
+## Signed APT updates
 
-Generate a release key locally with [GnuPG](https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html). [APT authenticates repository metadata](https://manpages.debian.org/trixie/apt/apt-secure.8.en.html) using OpenPGP. [Let’s Encrypt](https://letsencrypt.org/getting-started/) issues certificates for HTTPS. The two serve different purposes.
+On Debian 13 amd64 with curl and a graphical login manager, [review the installer](https://lumenstep.org/install.sh) and run
 
-For a first manual release on a trusted signing machine, use an encrypted signing key, keep an offline backup of the private key and revocation certificate, and plan rotation before expiry. These example commands generate a key and display its fingerprint.
-
-```sh
-gpg --quick-generate-key 'LumenStep Archive Signing' ed25519 sign 1y
-gpg --fingerprint 'LumenStep Archive Signing'
+```bash
+curl -fsSL https://lumenstep.org/install.sh | bash
 ```
 
-Use a strong passphrase when prompted. The archive script exports the public key into the installer. Publish its full fingerprint independently so users can verify the first download. Never commit the private key, passphrase or revocation certificate. Keep the release key out of CI while releases are manual.
+The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. For Debian unstable only, append ` -s -- sid` after `bash`. If curl is missing, run `sudo apt install curl ca-certificates` first. Keep a fallback desktop. Log out and select LumenStep.
 
-## Signed archive preparation
+The installer checks a pinned public key hash, verifies the signed checksum manifest with Debian's sqv, then checks the bootstrap package before invoking APT. Inspect the script before running it. Its initial trust depends on HTTPS and the website. The primary fingerprint is `A4D0 7B46 EB6B 3BF7 59ED 07DC A014 6580 8DB3 9D93`. Compare it over an independent trusted channel.
 
-**No public repository or release key is configured yet.** The planned first download from GitHub Releases is the versioned `lumenstep-archive` package. After verifying the installer against an independently trusted release signature, install it and refresh APT before selecting the desktop.
+The archive package installs a Deb822 source in `/etc/apt/sources.list.d/lumenstep.sources` with `Signed-By: /usr/share/keyrings/lumenstep-archive.gpg`. Purge `lumenstep-archive` to remove the source and key. Local bundle installs leave APT configuration alone.
 
-```sh
-sudo apt install ./lumenstep-archive_*_all.deb
-sudo apt update
-sudo apt install lumenstep-desktop
-```
-
-The installer contains a Deb822 source in `/etc/apt/sources.list.d/lumenstep.sources` with `Signed-By` pointing at `/usr/share/keyrings/lumenstep-archive.gpg`. It runs no maintainer scripts. Local desktop packages leave APT configuration alone. Purge the archive package to remove the source and key.
-
-For maintainers, increment [version](version) for each new build. After building and testing, run `bash login/archive FULL_UPPERCASE_SIGNING_KEY_FINGERPRINT` on a trusted signing machine with GnuPG, dpkg-dev and gzip. It stages packages, a signed SHA256 manifest, Packages indexes, Release, Release.gpg and InRelease under `build/archive/`. For Sid, run `LUMEN_SUITE=sid bash login/archive FULL_UPPERCASE_SIGNING_KEY_FINGERPRINT` and use `build/archive-sid/` at `https://lumenstep.org/apt/sid/`. Keep private keys outside the checkout and container build context. The script performs no upload.
-
-Before publication, audit [upstream licenses and corresponding sources](../LICENSING.md), verify the public key fingerprint through an independent channel, and confirm the Pages URL in [archive](archive). The intended layout uses GitHub Releases for versioned files and GitHub Pages at `https://lumenstep.org/apt/trixie/` for the flat signed archive including the packages. Preserve older package files while updating indexes and publish each version only once.
+The release workflow uses [sign-release](sign-release) and [archive](archive) to build signed, suite-specific flat repositories. The Pages workflow deploys the latest signed release alongside the website. See [release recovery](../docs/recovery.md) for signing and key rotation.

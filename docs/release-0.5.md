@@ -13,7 +13,17 @@ This is an experimental desktop for **amd64 Debian 13 (Trixie)** and Sid. Use Tr
 
 ### Installation
 
-Back up your files first. Download the archive matching your suite and SHA256SUMS. Run the following in an empty directory containing the Trixie download.
+Back up your files first. On Debian 13 amd64 with curl and a graphical login manager, [review the installer](https://lumenstep.org/install.sh) and run
+
+```bash
+curl -fsSL https://lumenstep.org/install.sh | bash
+```
+
+The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. For Debian unstable only, append ` -s -- sid` after `bash`. If curl is missing, run `sudo apt install curl ca-certificates` first. Keep a fallback desktop. Log out and select LumenStep.
+
+### Manual alternative
+
+Download the archive matching your suite and SHA256SUMS. Run the following in an empty directory containing the Trixie download.
 
 ```bash
 sha256sum --ignore-missing -c SHA256SUMS
