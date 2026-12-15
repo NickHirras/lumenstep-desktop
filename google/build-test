@@ -1,0 +1,29 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")/.."
+test -f build/Lumen.theme/Lumen || { echo "Build the Lumen theme first with ./lumen build" >&2; exit 1; }
+podman run --pull=never --rm --init --network=none -v "$PWD:/source:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" --security-opt mask=/usr/bin/Xwayland \
+    "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+    cp -r /source/{calendar,contacts,gnumail,kit,google} .
+    bash google/build-panel
+    mkdir -p /usr/lib/lumenstep
+    cp -r google /usr/lib/lumenstep/
+    mkdir -p build/contacts/ContactsDemo.bundle/Resources
+    bash contacts/build
+    bash gnumail/build.sh
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/AgendaDemo.bundle/AgendaDemo calendar/AgendaDemo.m $(gnustep-config --gui-libs)
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -o /tmp/view google/view-test.m $(gnustep-config --gui-libs)
+    mkdir -p /run/lumen-google
+    cp google/sample.json /run/lumen-google/mail.json
+    timeout 12 xvfb-run -a /tmp/view
+    cp -r build/contacts/ContactsDemo.bundle build/mail/MailDemo.bundle /opt/
+    timeout 25 xvfb-run -a python3 google/form-test.py
+    export LUMEN_GOOGLE=1 LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_SESSION=1 LUMEN_MAIL_SEED=/mail-seed
+    export XDG_RUNTIME_DIR=/tmp/runtime WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
+    mkdir -m700 "$XDG_RUNTIME_DIR"
+    export LD_LIBRARY_PATH=/opt/lumen
+    timeout 50 dbus-run-session -- /opt/lumen/labwc-native -C /source/desktop/config -S "bash google/seat-test"
+    test -e /tmp/google-pass
+'

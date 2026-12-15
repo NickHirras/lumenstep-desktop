@@ -2,6 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 cd "$(dirname "$0")"
+if [[ ${1:-} == accounts ]]; then
+    shift
+    python=build/google-env/bin/python
+    [[ -x $python ]] || { echo "Set up the Online Accounts environment in google/README.md first." >&2; exit 1; }
+    exec "$python" -B google/accounts.py "$@"
+fi
 if ! podman image exists localhost/lumen-dev; then
     podman build -t lumen-dev .
 fi
@@ -158,6 +164,6 @@ case $mode in
     fi ;;
   test|build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|session-package|session-test|drag-test|apps-test|gorm-test|gorm|projectcenter|preview|reader|music|camera|fonts|activity|calculator|dictionary|chess|terminal|terminal-test|store|store-sandbox|store-test]"; exit 1 ;;
+  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|accounts|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|session-package|session-test|drag-test|apps-test|gorm-test|gorm|projectcenter|preview|reader|music|camera|fonts|activity|calculator|dictionary|chess|terminal|terminal-test|store|store-sandbox|store-test]"; exit 1 ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"

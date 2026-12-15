@@ -19,6 +19,10 @@ Back up your home directory before upgrading and close the nested session. On fi
 
 The marker `~/.lumenstep-imported-v1` prevents future logins from restoring deleted items. The nested profile and installed desktop then evolve independently. Save your work before logout. Back up your normal home including hidden application data.
 
+## Online Accounts
+
+The full desktop includes Online Accounts. In a normal login open **System Settings → Online Accounts** to connect Google using GNOME Online Accounts. You need a browser and an unlocked keyring. Start sync and reopen Mail, Contacts and Calendar. Mount Drive separately. Preview stays offline. See `/usr/share/doc/lumenstep-accounts/README.md`.
+
 ## Power
 
 System Settings → Power shows battery charge, AC power, brightness and lid information when the hardware exposes them. A panel indicator appears on systems with a battery. In an installed personal session the brightness slider and confirmed suspend requests go through the logged-in user’s seat service. Suspend requests require the screen locker to succeed first. Preview and nested sessions are read-only. Lid-close behavior stays under the existing logind policy. Physical backlight and sleep behavior still need hardware testing.
@@ -89,7 +93,7 @@ Copy the contents of the matching package directory into an empty directory on t
 sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 
 # Desktop with standard applications
-sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
 
 # Optional tools after installing the desktop
 sudo apt install ./lumenstep-{developer,projectcenter,gorm,kit-dev}_*.deb
@@ -100,6 +104,8 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | Package | Contents |
 | --- | --- |
 | `lumenstep-session` | Login entries, seat launcher and optional isolated preview |
+| `lumenstep-accounts` | Native Online Accounts panel, GOA and Evolution bridge, GVfs mounts |
+| `lumenstep-google` | Optional standalone Google SDK client for developers |
 | `lumenstep-compositor` | Private labwc and patched wlroots |
 | `lumenstep-shell` | Panel, application menus, dock, wallpaper, decorations and sample data |
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menu bridge and Lumen |

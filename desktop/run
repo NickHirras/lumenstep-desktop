@@ -61,6 +61,9 @@ else
     [[ -S "$socket" ]] || { echo "Missing Wayland socket: $socket" >&2; exit 1; }
     opts+=(--tmpfs /out:mode=1777 -v "$socket:/tmp/parent-wayland:ro" -e WAYLAND_DISPLAY=/tmp/parent-wayland -e WLR_BACKENDS=wayland)
 fi
+if [[ ${1:-} == native && ${2:-} == --google-snapshot ]]; then
+    opts+=(-v "${3:?Missing snapshot directory}:/run/lumen-google:ro" -e LUMEN_GOOGLE=1)
+fi
 podman run "${opts[@]}" "$image" bash -ec '
     mkdir -m700 "$XDG_RUNTIME_DIR"
     python3 /desktop/decorations.py

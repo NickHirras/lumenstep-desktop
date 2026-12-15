@@ -1,0 +1,7 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+trap 'pkill -x labwc-native' EXIT
+/opt/lumen/gpbs --no-fork &
+python3 google/native-test.py
+touch /tmp/google-pass

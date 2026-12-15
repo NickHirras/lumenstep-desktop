@@ -3,3 +3,7 @@ Documents
 
 .git
 docs/screenshots
+client_secret*.json
+google-client.json
+**/client_secret*.json
+**/google-client.json

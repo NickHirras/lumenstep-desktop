@@ -6,6 +6,8 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell in
 
 [lumenstep.org](https://lumenstep.org/) · **[Watch the desktop tour](https://raw.githubusercontent.com/NickHirras/lumenstep-desktop/main/docs/video/lumenstep.mp4)** · Light and dark modes · Apps and developer tools · [Regenerate with `./lumen video`](docs/video/)
 
+[Reinstall, resume development and publish releases](docs/recovery.md) · [Contributor guide](AGENTS.md)
+
 ## Try it in a window
 
 On Linux, start from a Wayland session with Git, Python 3, rootless Podman and slirp4netns installed. The first build downloads Debian 13 packages and sources.
@@ -29,7 +31,7 @@ Install on **amd64 Debian 13 (Trixie) or Debian Sid** with a Wayland display man
 
    ```bash
    sudo apt update
-   sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+   sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
    ```
 
 3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.
@@ -171,6 +173,8 @@ Open **Files** from the first dock icon. Browse Studio, search for Afterglow, sw
 | [![Mail with a sample inbox and reading pane](docs/screenshots/native-mail.png)](docs/screenshots/native-mail.png) | [![An unsent message in GNUMail’s Compose window](docs/screenshots/native-compose.png)](docs/screenshots/native-compose.png) |
 
 Select an event and press Return to [edit an appointment](docs/screenshots/native-appointment.png). In Contacts, search for Maya or add a person. In Mail, search for “palette” or compose a draft. Mail uses fictional local folders with sending disabled. The desktop session discards changes when it closes.
+
+Use [Online Accounts](google/README.md) for Google Mail, Contacts and Calendar sync and mounted Google Drive in Files on Debian 13. The standard demo needs no account.
 
 Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edit the display name and copy it into another app. The GNUstep pasteboard server shares UTF-8 text with the nested Wayland session. Rich text and images are outside the clipboard bridge’s scope.
 

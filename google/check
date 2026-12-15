@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")/.."
+podman build -q -t localhost/lumen-goa-test -f google/Containerfile.test .
+podman run --rm --network=none -v "$PWD:/src:ro" -e LUMEN_DISPOSABLE_EDS=1 localhost/lumen-goa-test bash -ec '
+export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) LUMEN_RUN=$(mktemp -d) LUMEN_INSTALLED=1
+cd /src/google
+for package in accounts google; do
+    dpkg-deb -x /src/build/packages/lumenstep-${package}_*.deb /
+done
+test -x /usr/lib/lumenstep/opt/LumenAccounts.app/LumenAccounts
+bash installed-test
+bash panel-test
+python3 -B test_launch.py
+python3 -B test_accounts.py
+python3 -B test_goa.py
+python3 -B test_release.py
+framework=$(find /usr/lib -type d -name FSNode.framework -print -quit)
+gcc $(gnustep-config --objc-flags) -Wno-unused-function -std=gnu11 -I "$framework/Versions/1/Headers" -o /tmp/drive-test /src/files/drive-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0)
+/tmp/drive-test
+timeout 60 dbus-run-session -- python3 -B test_eds.py -v
+timeout 30 dbus-run-session -- python3 -B -E -s /usr/lib/lumenstep/google/goa_control.py list | grep -F "\"accounts\": []"
+'

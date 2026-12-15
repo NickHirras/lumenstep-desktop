@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // App-specific presentation for the offline Debian GNUMail 1.4 demo.
 #import "../kit/LumenKit.h"
+#import "../kit/GoogleView.h"
 #import <objc/runtime.h>
 #import <Pantomime/CWMessage.h>
 #import <Pantomime/CWFlags.h>
@@ -325,6 +326,7 @@ static void glyph(int which, CGFloat x, CGFloat y, int color) {
     MailSurface *surface=[[[MailSurface alloc] initWithFrame:[root bounds]] autorelease];
     [surface setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [root addSubview:surface]; [surface install:c];
+    [LMGoogleView install:@"mail" title:@"Gmail Inbox"];
     [LMHeaderClass() attachTo:surface title:@"Mail" menuX:145];
     if (native) {
         [w setInitialFirstResponder:[c dataView]];
