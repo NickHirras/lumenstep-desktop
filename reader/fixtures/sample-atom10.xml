@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Atom Design Dispatch</title>
+  <subtitle>Typography and editorial tools</subtitle>
+  <link href="https://design.example.org" rel="alternate"/>
+  <id>urn:uuid:11111111-2222-3333-4444-555555555555</id>
+  <updated>2026-12-14T20:15:00Z</updated>
+  <entry>
+    <id>urn:atom:entry:1</id>
+    <title>Readable Column Measures for Desktop Readers</title>
+    <link href="https://design.example.org/measures" rel="alternate"/>
+    <link href="https://design.example.org/measures/comments" rel="replies"/>
+    <author><name>Clara Osei</name></author>
+    <published>2026-12-14T19:00:00Z</published>
+    <updated>2026-12-14T20:10:00Z</updated>
+    <category term="Typography"/>
+    <summary>Why 65 to 75 characters per line reduces fatigue.</summary>
+    <content type="html">&lt;p&gt;Generous margins and &lt;em&gt;clear hierarchy&lt;/em&gt; help readers stay focused.&lt;/p&gt;</content>
+  </entry>
+</feed>

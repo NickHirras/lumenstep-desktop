@@ -16,6 +16,33 @@
   </keyboard>
   <!-- Match the initial titles before the app integrations rename the windows. -->
   <windowRules>
+    <windowRule identifier="LumenPreview" title="Lumen Preview">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenReader" title="Lumen Reader">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenMusic" title="Music">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenCamera" title="Camera">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenFonts" title="Fonts">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenActivity" title="Activity Monitor">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenCalculator" title="Calculator">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenDictionary" title="Dictionary">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenChess" title="Chess">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="LumenStore" title="Lumen Store">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

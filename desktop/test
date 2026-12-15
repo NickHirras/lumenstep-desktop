@@ -42,6 +42,7 @@ native_launch() {
 if [[ -n ${LUMEN_NATIVE:-} ]]; then
     test -z "${DISPLAY:-}"
     test ! -x /usr/bin/Xwayland
+    if [[ -n ${LUMEN_FAMILY_TEST:-} ]]; then source /desktop/family-test; fi
     # wl-paste expects all three standard file descriptors to be open.
     exec </dev/null
     if [[ -n ${LUMEN_DRAG_TEST:-} ]]; then
@@ -134,7 +135,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
         click 921 411
         if [[ $app == mousepad ]]; then
             click 287 18
-            click 349 177   # Edit → Paste
+            click 349 185   # Edit → Paste
         else
             wtype -M ctrl -k v -m ctrl
         fi
@@ -143,9 +144,9 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
         sleep .25
         if [[ $app == mousepad ]]; then
             click 287 18
-            click 349 298   # Edit → Select All
+            click 349 314   # Edit → Select All
             click 287 18
-            click 349 147   # Edit → Copy
+            click 349 155   # Edit → Copy
         else
             wtype -M ctrl -k a -s 200 -k c -m ctrl
         fi

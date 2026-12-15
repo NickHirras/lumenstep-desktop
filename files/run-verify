@@ -1,0 +1,52 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Recompile FilesDemo.bundle and run native Wayland + persistence + drag verification
+# against localhost/lumen-desktop without mutating shared container tags or host files.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+image=${LUMEN_DESKTOP_IMAGE:-localhost/lumen-desktop:latest}
+mkdir -p build/files/{native-verify,persist-verify,drag-out}
+
+podman run --rm --network=none \
+  -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/build/files:/work/build/files" \
+  "$image" bash files/compile
+
+run_native() {
+  local script=$1 out=$2 extra_env=("${@:3}")
+  rm -f "$out"/{passed,ready}
+  local args=(
+    --rm --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -e HOME=/home/lumen
+    --init --network=none --tz=local
+    -v "$PWD/desktop:/desktop:ro"
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
+    -v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro"
+    -v "$PWD/files:/work/files:ro"
+    -v "$PWD/build/files/FilesDemo.bundle:/opt/FilesDemo.bundle:ro"
+    -v "$PWD/$out:/out"
+    -e WLR_RENDERER=pixman -e XDG_RUNTIME_DIR=/tmp/runtime
+    -e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland
+    -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION_TEST=1
+  )
+  if [[ -n $script ]]; then
+    args+=(-v "$PWD/$script:/desktop/test:ro")
+  fi
+  args+=("${extra_env[@]}")
+  podman run "${args[@]}" "$image" bash -ec '
+    mkdir -m700 "$XDG_RUNTIME_DIR"
+    python3 /desktop/decorations.py
+    mkdir -p "$HOME"/GNUstep/Library
+    if [[ -z ${LUMEN_PERSONAL:-} ]]; then cp /seed/FieldNotes.rtf /tmp; fi
+    LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen dbus-run-session -- /opt/lumen/labwc-native -C /desktop/config -S "bash /desktop/session" 2>/out/labwc.log
+    test -s /out/passed && cat /out/passed
+  '
+}
+
+echo "==> Running native Files + feature verification"
+run_native files/verify-native.sh build/files/native-verify
+
+echo "==> Running LUMEN_PERSONAL persistence verification"
+run_native files/verify-persist.sh build/files/persist-verify -e LUMEN_PERSONAL=1 -e GSETTINGS_BACKEND=keyfile
+
+echo "==> Running exact desktop/drag-test"
+run_native "" build/files/drag-out -e LUMEN_DRAG_TEST=1

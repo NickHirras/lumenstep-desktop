@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-native}
 case $mode in
-    native|native-personal|native-video-test|native-test|native-drag-test|mixed|mixed-test|session-package|session-test) ;;
+    native|native-personal|native-video-test|native-test|native-apps-test|native-drag-test|mixed|mixed-test|session-package|session-test) ;;
     *) echo "Unknown desktop mode: $mode" >&2; exit 2 ;;
 esac
 out=build/desktop
@@ -37,6 +37,8 @@ if [[ $mode == native-personal ]]; then
     source login/profile
     opts+=(-e LUMEN_PERSONAL=1 -v "$LUMEN_PROFILE:/home/lumen")
 fi
+if [[ -n ${LUMEN_OPEN:-} ]]; then opts+=(-e LUMEN_OPEN); fi
+if [[ $mode == native-apps-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1); fi
 if [[ $mode == native-drag-test ]]; then opts+=(-e LUMEN_DRAG_TEST=1); fi
 if [[ $mode == native-video-test ]]; then
     podman build -q -t "$image" -f docs/video/Containerfile .

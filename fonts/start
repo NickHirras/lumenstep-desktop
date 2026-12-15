@@ -1,0 +1,34 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+
+theme="${LUMEN_FONTS_THEME:-}"
+if [[ -z "$theme" ]]; then
+    if [[ -d /work/build/Lumen.theme ]]; then
+        theme="/work/build/Lumen.theme"
+    elif [[ -d "$repo_root/build/Lumen.theme" ]]; then
+        theme="$repo_root/build/Lumen.theme"
+    else
+        theme="/theme/Lumen.theme"
+    fi
+fi
+
+if [[ -n "${LUMEN_FONTS_APP:-}" ]]; then
+    app="$LUMEN_FONTS_APP"
+elif [[ -x /opt/LumenFonts.app/LumenFonts ]]; then
+    app="/opt/LumenFonts.app/LumenFonts"
+elif [[ -x "$repo_root/build/fonts/LumenFonts.app/LumenFonts" ]]; then
+    app="$repo_root/build/fonts/LumenFonts.app/LumenFonts"
+else
+    app="/work/build/fonts/LumenFonts.app/LumenFonts"
+fi
+
+exec "$app" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

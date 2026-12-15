@@ -1,0 +1,46 @@
+{
+  "name": "LumenPreview",
+  "bundle": "/opt/LumenPreview.app",
+  "executable": "/opt/LumenPreview.app/LumenPreview",
+  "launcher": "preview/start",
+  "license": "GPL-2.0-or-later",
+  "base_image": "localhost/lumen-desktop",
+  "debian_suite": "trixie",
+  "build_dependencies": [
+    { "package": "gobjc", "purpose": "GNU Objective-C compiler" },
+    { "package": "pkg-config", "purpose": "Compiler/linker flag resolution" },
+    { "package": "libgnustep-gui-dev", "license": "LGPL-2.1-or-later", "purpose": "GNUstep AppKit headers and libraries" },
+    { "package": "libpoppler-glib-dev", "version_tested": "25.03.0-5+deb13u4", "license": "GPL-2.0-or-later", "purpose": "PDF rendering, text search, outline, metadata, and native PDF annotation save" },
+    { "package": "libcairo2-dev", "version_tested": "1.18.4-1+b1", "license": "LGPL-2.1-or-later OR MPL-1.1", "purpose": "Anti-aliased 2D rendering, annotation compositing, and vector PDF/PNG export" }
+  ],
+  "runtime_dependencies": [
+    { "package": "libpoppler-glib8t64", "license": "GPL-2.0-or-later", "purpose": "Poppler GLib PDF runtime" },
+    { "package": "libcairo2", "license": "LGPL-2.1-or-later OR MPL-1.1", "purpose": "Cairo rendering and PDF surface backend" },
+    { "package": "libglib2.0-0t64", "license": "LGPL-2.1-or-later", "purpose": "GLib/GObject runtime for Poppler GLib" },
+    { "package": "libgnustep-gui0.32", "license": "LGPL-2.1-or-later", "purpose": "GNUstep GUI/AppKit runtime" },
+    { "package": "libgnustep-base1.31", "license": "LGPL-2.1-or-later", "purpose": "GNUstep Foundation runtime" },
+    { "package": "gnustep-back0.32-cairo", "license": "LGPL-2.1-or-later", "purpose": "GNUstep Cairo backend" }
+  ],
+  "test_dependencies": [
+    { "package": "poppler-utils", "purpose": "pdfinfo/pdftotext verification of exported PDFs" },
+    { "package": "imagemagick", "purpose": "identify verification of exported PNG/JPEG/TIFF images" },
+    { "package": "python3-cairo", "purpose": "Deterministic multi-page PDF and image fixture generation" }
+  ],
+  "upstream_evaluation": {
+    "preview.app": {
+      "debian_version": "0.8.5-12+b2",
+      "license": "GPL-2.0-or-later",
+      "decision": "Not reused directly; dead 2005 upstream single-image NSImageView app without PDF, crop, annotations, or LumenKit layout"
+    },
+    "viewpdf.app": {
+      "debian_version": "1:0.2dfsg1-9",
+      "license": "GPL-2.0-or-later",
+      "decision": "Not reused directly; dead 2005 upstream relying on unmaintained 2005 SVN libpopplerkit0 without modern PDF annotation save or image support"
+    },
+    "price.app": {
+      "debian_version": "1.3.0-6+b2",
+      "license": "GPL-2.0-only WITH GNUstep-LGPLv3-exception",
+      "decision": "Not reused directly; GPL-2-only exception licensing and modal Gorm filter architecture incompatible with unified GPL-2.0-or-later LumenKit viewer; brightness/contrast/saturation/grayscale/invert/flip/crop workflows reimplemented cleanly"
+    }
+  }
+}

@@ -75,3 +75,17 @@ RUN mkdir -p /opt/LumenHeader.bundle/Resources && \
 # The nested desktop uses its own cached catalog and cannot apply transactions.
 COPY store store
 RUN bash store/build.sh && cp -r build/store/LumenStore.app /opt/
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpoppler-glib-dev libcairo2-dev libgphoto2-dev libexif-dev libv4l-dev \
+    libsndfile1-dev libao-dev libtag-c-dev python3-pil dict-wn dict-gcide stockfish
+COPY preview preview
+COPY reader reader
+COPY music music
+COPY camera camera
+COPY fonts fonts
+COPY activity activity
+COPY calculator calculator
+COPY dictionary dictionary
+COPY chess chess
+RUN set -e; for app in preview reader music camera fonts activity calculator dictionary chess; do \
+    bash "$app/build.sh"; cp -r "build/$app/"*.app /opt/; done

@@ -1,0 +1,20 @@
+# Lumen Dictionary — Debian Trixie Dependencies
+#
+# Build dependencies (all already present in localhost/lumen-desktop):
+#   gcc
+#   gobjc
+#   gnustep-make
+#   libgnustep-base-dev
+#   libgnustep-gui-dev
+#   zlib1g-dev
+#   python3
+#
+# Runtime dependencies (beyond localhost/lumen-desktop):
+#   dict-wn      (Princeton WordNet 3.0 offline DICT database — 147,311 entries)
+#   dict-gcide   (GNU Collaborative International Dictionary of English — 203,645 entries)
+#
+# Optional extra Debian DICT databases auto-discovered from /usr/share/dictd:
+#   dict-foldoc, dict-jargon, dict-devil
+#
+# Note: LumenDictionary reads /usr/share/dictd/*.index + *.dict.dz directly via
+# zlib dictzip random access, so no running dictd network service is required.

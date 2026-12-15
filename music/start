@@ -1,0 +1,37 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+
+theme="${LUMEN_MUSIC_THEME:-/work/build/Lumen.theme}"
+if [[ -n "${LUMEN_MUSIC_APP:-}" ]]; then
+    app="$LUMEN_MUSIC_APP"
+elif [[ -x /opt/LumenMusic.app/LumenMusic ]]; then
+    app="/opt/LumenMusic.app/LumenMusic"
+elif [[ -x /work/build/music/LumenMusic.app/LumenMusic ]]; then
+    app="/work/build/music/LumenMusic.app/LumenMusic"
+else
+    app="build/music/LumenMusic.app/LumenMusic"
+fi
+
+# Seed realistic fixture music library in non-personal / demo mode when needed
+if [[ -z "${LUMEN_PERSONAL:-}" && -z "${LUMEN_MUSIC_LIBRARY:-}" ]]; then
+    seed_dir="/tmp/lumen-music-library"
+    if [[ ! -d "$seed_dir/Northern Lights" ]]; then
+        for script in /work/music/seed_fixtures.py /opt/lumen-music/seed_fixtures.py music/seed_fixtures.py; do
+            if [[ -f "$script" ]]; then
+                python3 "$script" "$seed_dir" >/dev/null 2>&1 || true
+                break
+            fi
+        done
+    fi
+    export LUMEN_MUSIC_LIBRARY="$seed_dir"
+fi
+
+backend="${LUMEN_MUSIC_BACKEND:-libgnustep-wayland}"
+exec "$app" \
+    -GSBackend "$backend" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

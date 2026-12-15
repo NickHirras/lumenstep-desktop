@@ -1,0 +1,34 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+
+theme="${LUMEN_ACTIVITY_THEME:-}"
+if [[ -z "$theme" ]]; then
+    if [[ -d /work/build/Lumen.theme ]]; then
+        theme="/work/build/Lumen.theme"
+    elif [[ -d "$repo_root/build/Lumen.theme" ]]; then
+        theme="$repo_root/build/Lumen.theme"
+    else
+        theme="/theme/Lumen.theme"
+    fi
+fi
+
+if [[ -n "${LUMEN_ACTIVITY_APP:-}" ]]; then
+    app="$LUMEN_ACTIVITY_APP"
+elif [[ -x /opt/LumenActivity.app/LumenActivity ]]; then
+    app="/opt/LumenActivity.app/LumenActivity"
+elif [[ -x "$repo_root/build/activity/LumenActivity.app/LumenActivity" ]]; then
+    app="$repo_root/build/activity/LumenActivity.app/LumenActivity"
+else
+    app="/work/build/activity/LumenActivity.app/LumenActivity"
+fi
+
+exec "$app" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

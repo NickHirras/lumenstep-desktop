@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import "LMViews.h"
+#import <GNUstepGUI/GSTheme.h>
+#include <stdlib.h>
+
+@interface LMAppDelegate : NSObject {
+    LMMusicController *controller;
+    GSTheme *lumenTheme;
+}
+@end
+
+@implementation LMAppDelegate
+
+- (void)dealloc {
+    [controller release];
+    [lumenTheme release];
+    [super dealloc];
+}
+
+- (void)loadLumenTheme {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *bundleParent = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
+    NSString *grandParent = [bundleParent stringByDeletingLastPathComponent];
+    NSArray *candidates = [NSArray arrayWithObjects:
+        [[NSUserDefaults standardUserDefaults] stringForKey:@"GSTheme"] ?: @"",
+        @"/work/build/Lumen.theme",
+        @"/theme/Lumen.theme",
+        [bundleParent stringByAppendingPathComponent:@"Lumen.theme"],
+        [grandParent stringByAppendingPathComponent:@"Lumen.theme"],
+        nil];
+    for (NSString *path in candidates) {
+        if (![path length] || ![fm fileExistsAtPath:path]) continue;
+        GSTheme *t = [GSTheme loadThemeNamed:path];
+        if (t && [NSStringFromClass([t class]) isEqualToString:@"LumenTheme"]) {
+            lumenTheme = [t retain];
+            [[NSUserDefaults standardUserDefaults] registerDefaults:
+                [NSDictionary dictionaryWithObject:path forKey:@"GSTheme"]];
+            [GSTheme setTheme:lumenTheme];
+            break;
+        }
+    }
+}
+
+- (NSMenuItem *)addItemTo:(NSMenu *)menu
+                    title:(NSString *)title
+                   action:(SEL)action
+                   target:(id)target
+            keyEquivalent:(NSString *)key
+             modifierMask:(NSUInteger)mask {
+    NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:key ?: @""];
+    if (target) [item setTarget:target];
+    if ([key length] > 0) [item setKeyEquivalentModifierMask:mask];
+    return item;
+}
+
+- (void)installMainMenu {
+    NSMenu *mainMenu = [[[NSMenu alloc] initWithTitle:@"Music"] autorelease];
+
+    // Music menu
+    NSMenu *appMenu = [[[NSMenu alloc] initWithTitle:@"Music"] autorelease];
+    [[mainMenu addItemWithTitle:@"Music" action:NULL keyEquivalent:@""] setSubmenu:appMenu];
+    [self addItemTo:appMenu title:@"Import Music Folder…" action:@selector(importFolderPanel:) target:controller
+      keyEquivalent:@"o" modifierMask:NSCommandKeyMask];
+    [self addItemTo:appMenu title:@"Open Audio File…" action:@selector(openAudioFilePanel:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:appMenu title:@"New Playlist…" action:@selector(showNewPlaylistPrompt:) target:controller
+      keyEquivalent:@"n" modifierMask:NSCommandKeyMask];
+    [self addItemTo:appMenu title:@"Import Playlist (M3U / PLS)…" action:@selector(importPlaylistPanel:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:appMenu title:@"Export Playlist as M3U…" action:@selector(exportActivePlaylistM3U:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:appMenu title:@"Export Playlist as PLS…" action:@selector(exportActivePlaylistPLS:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:appMenu title:@"Quit Music" action:@selector(terminate:) target:NSApp
+      keyEquivalent:@"q" modifierMask:NSCommandKeyMask];
+
+    // Playback menu
+    NSMenu *playMenu = [[[NSMenu alloc] initWithTitle:@"Playback"] autorelease];
+    [[mainMenu addItemWithTitle:@"Playback" action:NULL keyEquivalent:@""] setSubmenu:playMenu];
+    [self addItemTo:playMenu title:@"Play / Pause" action:@selector(togglePlayPause:) target:controller
+      keyEquivalent:@"p" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Stop" action:@selector(stopPlayback:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [playMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:playMenu title:@"Previous Track" action:@selector(previousTrack:) target:controller
+      keyEquivalent:@"[" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Next Track" action:@selector(nextTrack:) target:controller
+      keyEquivalent:@"]" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Seek Forward 5s" action:@selector(seekForward:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:playMenu title:@"Seek Backward 5s" action:@selector(seekBackward:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [playMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:playMenu title:@"Toggle Shuffle" action:@selector(toggleShuffle:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:playMenu title:@"Cycle Repeat Mode" action:@selector(cycleRepeatMode:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [playMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:playMenu title:@"Volume Up" action:@selector(volumeUp:) target:controller
+      keyEquivalent:@"+" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Volume Down" action:@selector(volumeDown:) target:controller
+      keyEquivalent:@"-" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Mute" action:@selector(toggleMute:) target:controller
+      keyEquivalent:@"m" modifierMask:NSCommandKeyMask];
+
+    // Library menu
+    NSMenu *libMenu = [[[NSMenu alloc] initWithTitle:@"Library"] autorelease];
+    [[mainMenu addItemWithTitle:@"Library" action:NULL keyEquivalent:@""] setSubmenu:libMenu];
+    [self addItemTo:libMenu title:@"All Songs" action:@selector(menuShowSongs:) target:self
+      keyEquivalent:@"1" modifierMask:NSCommandKeyMask];
+    [self addItemTo:libMenu title:@"Albums" action:@selector(menuShowAlbums:) target:self
+      keyEquivalent:@"2" modifierMask:NSCommandKeyMask];
+    [self addItemTo:libMenu title:@"Artists" action:@selector(menuShowArtists:) target:self
+      keyEquivalent:@"3" modifierMask:NSCommandKeyMask];
+    [self addItemTo:libMenu title:@"Up Next Queue" action:@selector(menuShowQueue:) target:self
+      keyEquivalent:@"4" modifierMask:NSCommandKeyMask];
+    [libMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:libMenu title:@"Rescan Library" action:@selector(rescanLibrary:) target:controller
+      keyEquivalent:@"r" modifierMask:NSCommandKeyMask];
+
+    // View menu
+    NSMenu *viewMenu = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
+    [[mainMenu addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:viewMenu];
+    [self addItemTo:viewMenu title:@"Search Library" action:@selector(focusSearch:) target:controller
+      keyEquivalent:@"f" modifierMask:NSCommandKeyMask];
+    [self addItemTo:viewMenu title:@"Toggle Track Inspector" action:@selector(toggleInspector:) target:controller
+      keyEquivalent:@"i" modifierMask:NSCommandKeyMask];
+    [self addItemTo:viewMenu title:@"Cycle Sort Order" action:@selector(cycleSortMode:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+
+    [NSApp setMainMenu:mainMenu];
+}
+
+- (void)menuShowSongs:(id)sender   { [controller selectSection:LMViewAllSongs]; }
+- (void)menuShowAlbums:(id)sender  { [controller selectSection:LMViewAlbums]; }
+- (void)menuShowArtists:(id)sender { [controller selectSection:LMViewArtists]; }
+- (void)menuShowQueue:(id)sender   { [controller selectSection:LMViewQueue]; }
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    [self loadLumenTheme];
+    controller = [[LMMusicController alloc] init];
+    [self installMainMenu];
+    [controller startApplication];
+}
+
+- (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
+    return [controller application:app openFile:filename];
+}
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
+    return YES;
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note {
+    [controller shutdown];
+}
+
+@end
+
+int main(int argc, const char *argv[]) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    [[NSUserDefaults standardUserDefaults] registerDefaults:
+        [NSDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"]];
+    [NSApplication sharedApplication];
+    LMAppDelegate *delegate = [[LMAppDelegate alloc] init];
+    [NSApp setDelegate:delegate];
+    [NSApp run];
+    [delegate release];
+    [pool drain];
+    return 0;
+}

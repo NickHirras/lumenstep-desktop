@@ -64,7 +64,7 @@ finish 'LumenStep GNUstep Wayland backend, pasteboard and menus' theme
 
 begin shell all
 mkdir -p "$root/desktop"
-cp -r desktop/{config,settings.py,appearance.py,toolkit.py,toolkit-env,preferences.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,session,Welcome.rtf,Fieldwork.txt,sample-package} "$root/desktop/"
+cp -r desktop/{config,applications,settings.py,appearance.py,toolkit.py,toolkit-env,preferences.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,session,Welcome.rtf,Fieldwork.txt,sample-package} "$root/desktop/"
 HOME=/tmp python3 desktop/decorations.py
 cp -r /tmp/.local/share/themes /seed "$root/"
 finish 'LumenStep panel, dock and desktop artwork' runtime
@@ -108,5 +108,22 @@ for app in calendar contacts files mail store; do
     install -Dm755 "$src/start" "$root/work/$src/start"
     finish "LumenStep ${app^} application integration" runtime
 done
+extra=()
+while read -r base _; do
+    src=${base,,}
+    extra+=("$src")
+    begin "$src"
+    if [[ $src = reader ]]; then cp reader/LICENSING.md "$doc/copyright"; fi
+    mkdir -p "$root/opt"
+    cp -r "/opt/Lumen$base.app" "$root/opt/"
+    install -Dm755 "$src/start" "$root/work/$src/start"
+    if [[ -f $src/seed_fixtures.py ]]; then
+        install -m644 "$src/seed_fixtures.py" "$root/work/$src/"
+    fi
+    for notice in UPSTREAM-COPYRIGHT LICENSING.md; do
+        if [[ -f $src/$notice ]]; then cp "$src/$notice" "$doc/"; fi
+    done
+    finish "LumenStep $base application" runtime
+done <desktop/applications
 begin desktop all
-finish 'LumenStep complete desktop with all nine dock applications' session calendar contacts files mail store textedit controls
+finish 'LumenStep complete desktop and applications' session calendar contacts files mail store textedit controls "${extra[@]}"

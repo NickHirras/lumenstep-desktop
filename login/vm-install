@@ -25,8 +25,13 @@ refresh "$sourcefile"
 apt-get -y --no-install-recommends install "lumenstep-$profile"
 dpkg-query -W -f='${Package}\n' 'lumenstep-*' >/tmp/installed
 if [[ $profile = desktop ]]; then
-    for app in calendar contacts files mail store controls textedit; do
+    for app in calendar contacts files mail store controls textedit preview reader music camera fonts activity calculator dictionary chess; do
         grep -qx "lumenstep-$app" /tmp/installed
+    done
+    for binary in /usr/lib/lumenstep/opt/Lumen*.app/Lumen*; do
+        [[ -f "$binary" && -x "$binary" ]] || continue
+        ldd "$binary" > /tmp/linked
+        if grep "not found" /tmp/linked; then echo "$binary has missing libraries"; exit 1; fi
     done
     command -v mousepad featherpad
 else

@@ -1,0 +1,14 @@
+# Contacts (AddressManager)
+
+Run `./lumen desktop-native` and click Contacts to use the native Wayland backend. Run `./contacts/run live` from an X11 or XWayland session, or `./contacts/run test` to exercise all features and persistence under Xvfb.
+
+Debian's AddressManager executable runs with the Lumen GNUstep theme and the `ContactsDemo.bundle` AppKit bundle (`contacts/ContactsDemo.m`), backed by `libAddresses` (`ADAddressBook`, `ADPerson`, `ADGroup`, `ADVCFConverter`). Demo seeding (`contacts/Seed.m`) runs only when `LUMEN_PERSONAL` is unset and the address book is empty:
+
+- **Group sidebar & list management**: Filter by `All Contacts`, sorted `ADGroup` lists (`Family`, `Friends`, `Studio`, plus custom lists), or `Favorites`. Create new lists inline via `+ New list` in the sidebar footer.
+- **Quick search**: Live case- and diacritic-insensitive filtering across name, company, job title, email, phone, notes, and address (`/` focuses search, `Escape` clears).
+- **Avatars**: Renders circular aspect-fill contact photos stored in `ADImageProperty` across the list, detail card, and edit header, falling back to pastel initials avatars when no photo is set. Choose or clear a photo in edit mode (`Photo…`).
+- **Card editing**: Edit or create contacts (name, job title, company, email, phone, notes), toggle favorite status, assign/unassign list memberships via clickable chips, attach or remove a photo, or delete an existing contact. Changes persist via `[ADAddressBook save]`.
+- **Favorites**: Star contacts directly from the detail card or edit form (persisted via `LumenFavorite` on `ADPerson`), with star indicators in the contact list and a dedicated `Favorites` sidebar filter.
+- **vCard import & export**: Export the selected contact to `.vcf` (including embedded photo data via `ADVCFConverter`) using the toolbar/card export button or `Person → Export…`, and import single- or multi-contact `.vcf` files via `Import` or `Person → Import…`.
+
+Test screenshots and exported vCard artifacts are written to `build/contacts/`.

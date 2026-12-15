@@ -1,0 +1,23 @@
+{
+    Name = "Classic Grr Root";
+    Elements = (
+        {
+            Name = "GNUstep Legacy";
+            Elements = (
+                {
+                    Name = "GAP Announcements";
+                    FeedURL = "https://gap.nongnu.org/rss.xml";
+                    Articles = (
+                        {
+                            Headline = "Classic Grr 1.0 Release";
+                            URL = "https://gap.nongnu.org/grr/";
+                            Description = "<p>Original GNUstep RSS Reader archive entry.</p>";
+                            Read = 1;
+                            Rating = 5;
+                        }
+                    );
+                }
+            );
+        }
+    );
+}

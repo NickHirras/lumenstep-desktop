@@ -1,0 +1,444 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Comprehensive isolated test suite for Lumen Preview.
+# Runs strictly inside the disposable Podman image (localhost/lumen-preview-test).
+set -euo pipefail
+
+OUT="${LUMEN_PREVIEW_OUT:-/work/build/preview}"
+mkdir -p "$OUT"
+rm -f "$OUT"/*.log "$OUT"/native-*.png "$OUT"/saved-*.pdf "$OUT"/img-export.* "$OUT"/pdf-page0.png "$OUT"/passed "$OUT"/wayland-passed "$OUT"/ready
+
+echo "=== [1/4] Generating realistic multi-page PDF and PNG fixtures ==="
+FIX="/tmp/preview-fixtures"
+rm -rf "$FIX"
+mkdir -p "$FIX"
+
+python3 - "$FIX/LumenFieldManual.pdf" "$FIX/CoastalStudio.png" <<'PY'
+import sys, math, cairo
+
+pdf_path, png_path = sys.argv[1], sys.argv[2]
+
+# --- Multi-page vector PDF with real text, tables, diagrams, and metadata ---
+surf = cairo.PDFSurface(pdf_path, 612, 792)
+surf.set_metadata(cairo.PDF_METADATA_TITLE, "LumenStep Field Manual")
+surf.set_metadata(cairo.PDF_METADATA_AUTHOR, "LumenStep Engineering")
+surf.set_metadata(cairo.PDF_METADATA_SUBJECT, "Wayland Desktop & Document Preview Architecture")
+surf.set_metadata(cairo.PDF_METADATA_CREATOR, "Lumen Preview Test Suite")
+cr = cairo.Context(surf)
+
+def draw_header(page_num, section):
+    cr.set_source_rgb(0.145, 0.388, 0.922)
+    cr.rectangle(0, 0, 612, 54)
+    cr.fill()
+    cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    cr.set_font_size(14)
+    cr.set_source_rgb(1, 1, 1)
+    cr.move_to(48, 33)
+    cr.show_text("LumenStep Field Manual  —  " + section)
+    cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+    cr.set_font_size(10)
+    cr.move_to(520, 33)
+    cr.show_text(f"Page {page_num} of 3")
+
+# Page 1: Overview + Architecture Diagram
+draw_header(1, "Overview")
+cr.set_source_rgb(0.118, 0.161, 0.231)
+cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+cr.set_font_size(24)
+cr.move_to(48, 108)
+cr.show_text("LumenStep Native Document Preview")
+
+cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+cr.set_font_size(12)
+cr.set_source_rgb(0.28, 0.34, 0.43)
+lines = [
+    "Lumen Preview unifies GNUstep image viewing, Poppler PDF rendering, and",
+    "PRICE-inspired non-destructive image adjustments into one native Wayland",
+    "Objective-C AppKit application powered by LumenKit and Cairo.",
+    "",
+    "Key Capabilities Verified in This Manual:",
+    "  • Real Poppler GLib PDF rendering with continuous scroll & thumbnails",
+    "  • Interactive crop, 90-degree rotation, and multi-tool markup annotations",
+    "  • Live full-text search across pages with coordinate-accurate highlights",
+    "  • Safe atomic Save As / Export to PDF, PNG, JPEG, and TIFF"
+]
+y = 142
+for ln in lines:
+    cr.move_to(48, y)
+    cr.show_text(ln)
+    y += 20
+
+# Vector architecture boxes
+boxes = [
+    (48, 355, 154, 72, (0.91, 0.94, 1.0), (0.145, 0.388, 0.922), "Poppler GLib", "PDF Render & Search"),
+    (228, 355, 154, 72, (0.92, 0.99, 0.96), (0.02, 0.47, 0.34), "Cairo 1.18", "Vector Compositor"),
+    (408, 355, 156, 72, (1.0, 0.97, 0.92), (0.85, 0.47, 0.02), "LumenKit UI", "Native Wayland")
+]
+for bx, by, bw, bh, bg, fg, title, sub in boxes:
+    cr.set_source_rgb(*bg)
+    cr.rectangle(bx, by, bw, bh)
+    cr.fill()
+    cr.set_source_rgb(*fg)
+    cr.set_line_width(1.6)
+    cr.rectangle(bx, by, bw, bh)
+    cr.stroke()
+    cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    cr.set_font_size(13)
+    cr.move_to(bx + 14, by + 30)
+    cr.show_text(title)
+    cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+    cr.set_font_size(10.5)
+    cr.set_source_rgb(0.25, 0.31, 0.40)
+    cr.move_to(bx + 14, by + 50)
+    cr.show_text(sub)
+
+# Sample data chart on page 1
+cr.set_source_rgb(0.96, 0.97, 0.99)
+cr.rectangle(48, 465, 516, 230)
+cr.fill()
+cr.set_source_rgb(0.84, 0.88, 0.93)
+cr.set_line_width(1.0)
+cr.rectangle(48, 465, 516, 230)
+cr.stroke()
+cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+cr.set_font_size(13)
+cr.set_source_rgb(0.12, 0.16, 0.23)
+cr.move_to(68, 495)
+cr.show_text("Render Pipeline Frame Budget (ms)")
+
+bars = [("Thumb", 18, (0.23, 0.51, 0.96)), ("100%", 42, (0.15, 0.39, 0.92)),
+        ("200%", 76, (0.05, 0.65, 0.91)), ("Adjust", 31, (0.09, 0.64, 0.29)), ("Export", 58, (0.49, 0.23, 0.93))]
+for idx, (lbl, val, col) in enumerate(bars):
+    bx = 86 + idx * 92
+    bh = val * 1.6
+    by = 655 - bh
+    cr.set_source_rgb(*col)
+    cr.rectangle(bx, by, 48, bh)
+    cr.fill()
+    cr.set_source_rgb(0.25, 0.31, 0.40)
+    cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+    cr.set_font_size(10.5)
+    cr.move_to(bx + 6, 675)
+    cr.show_text(lbl)
+
+cr.show_page()
+
+# Page 2: Typography & Table
+draw_header(2, "Specifications")
+cr.set_source_rgb(0.12, 0.16, 0.23)
+cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+cr.set_font_size(20)
+cr.move_to(48, 108)
+cr.show_text("Supported Formats & Atomic Export")
+cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+cr.set_font_size(12)
+cr.move_to(48, 138)
+cr.show_text("Every export in LumenStep writes to a sibling temporary file, fsyncs, and renames atomically.")
+
+rows = [
+    ("PDF", "Read / Annotate / Crop / Export", "Poppler GLib + Cairo PDF"),
+    ("PNG", "Read / Adjust / Crop / Export", "AppKit + Cairo PNG"),
+    ("JPEG", "Read / Adjust / Crop / Export", "NSBitmapImageRep (Quality)"),
+    ("TIFF", "Read / Adjust / Crop / Export", "Lossless NSBitmapImageRep")
+]
+ty = 180
+for r_idx, (fmt, caps, eng) in enumerate(rows):
+    cr.set_source_rgb(0.95, 0.97, 1.0) if r_idx % 2 == 0 else cr.set_source_rgb(1, 1, 1)
+    cr.rectangle(48, ty, 516, 36)
+    cr.fill()
+    cr.set_source_rgb(0.84, 0.88, 0.93)
+    cr.rectangle(48, ty, 516, 36)
+    cr.stroke()
+    cr.set_source_rgb(0.12, 0.16, 0.23)
+    cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    cr.move_to(62, ty + 23)
+    cr.show_text(fmt)
+    cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+    cr.move_to(140, ty + 23)
+    cr.show_text(caps)
+    cr.move_to(380, ty + 23)
+    cr.show_text(eng)
+    ty += 36
+cr.show_page()
+
+# Page 3: Geometric Verification Target
+draw_header(3, "Calibration")
+cr.set_source_rgb(0.12, 0.16, 0.23)
+cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+cr.set_font_size(20)
+cr.move_to(48, 108)
+cr.show_text("Page 3 — Geometric Calibration Target")
+cr.set_source_rgb(0.15, 0.39, 0.92)
+cr.set_line_width(2.0)
+for rad in (40, 80, 120, 160):
+    cr.arc(306, 400, rad, 0, 2 * math.pi)
+    cr.stroke()
+cr.show_page()
+surf.finish()
+
+# --- Rich colorful PNG photo-like studio fixture (640x420) ---
+img = cairo.ImageSurface(cairo.FORMAT_ARGB32, 640, 420)
+icr = cairo.Context(img)
+sky = cairo.LinearGradient(0, 0, 0, 280)
+sky.add_color_stop_rgb(0.0, 0.11, 0.30, 0.65)
+sky.add_color_stop_rgb(0.65, 0.33, 0.62, 0.90)
+sky.add_color_stop_rgb(1.0, 0.98, 0.78, 0.56)
+icr.set_source(sky)
+icr.rectangle(0, 0, 640, 280)
+icr.fill()
+
+# Warm sun
+icr.set_source_rgb(1.0, 0.92, 0.62)
+icr.arc(470, 130, 44, 0, 2 * math.pi)
+icr.fill()
+
+# Layered coastal mountains
+icr.set_source_rgb(0.16, 0.26, 0.44)
+icr.move_to(0, 280); icr.line_to(110, 170); icr.line_to(240, 235); icr.line_to(380, 148)
+icr.line_to(520, 228); icr.line_to(640, 175); icr.line_to(640, 280); icr.close_path(); icr.fill()
+
+icr.set_source_rgb(0.11, 0.38, 0.34)
+icr.move_to(0, 295); icr.line_to(150, 215); icr.line_to(310, 270); icr.line_to(480, 200)
+icr.line_to(640, 265); icr.line_to(640, 295); icr.close_path(); icr.fill()
+
+# Water reflection
+sea = cairo.LinearGradient(0, 280, 0, 420)
+sea.add_color_stop_rgb(0.0, 0.14, 0.36, 0.56)
+sea.add_color_stop_rgb(1.0, 0.07, 0.18, 0.32)
+icr.set_source(sea)
+icr.rectangle(0, 280, 640, 140)
+icr.fill()
+
+# Color calibration swatches along bottom-left
+palette = [(0.94, 0.27, 0.27), (0.96, 0.62, 0.04), (0.09, 0.64, 0.29), (0.15, 0.39, 0.92), (0.49, 0.23, 0.93)]
+for i, col in enumerate(palette):
+    icr.set_source_rgb(*col)
+    icr.rectangle(24 + i * 38, 368, 30, 28)
+    icr.fill()
+    icr.set_source_rgb(1, 1, 1)
+    icr.set_line_width(1.5)
+    icr.rectangle(24 + i * 38, 368, 30, 28)
+    icr.stroke()
+
+img.write_to_png(png_path)
+PY
+
+echo "=== [2/4] Building Lumen Preview + Unit Tests (max 2 compile jobs) ==="
+LUMEN_JOBS=2 LUMEN_PREVIEW_BUILD_TESTS=1 bash /work/preview/build.sh
+
+echo "=== [3/4] Running Engine Unit/Integration Tests + Export Verification ==="
+/work/build/preview/lp-tests "$FIX/LumenFieldManual.pdf" "$FIX/CoastalStudio.png" "$OUT"
+
+# Independently verify exported files with poppler-utils and ImageMagick identify
+pdfinfo "$OUT/saved-native.pdf" | grep -q 'Pages:.*3'
+pdftotext "$OUT/saved-native.pdf" - | grep -q 'LumenStep Native Document Preview'
+pdfinfo "$OUT/saved-cropped-rotated.pdf" | grep -q 'Pages:.*3'
+pdftotext "$OUT/saved-cropped-rotated.pdf" - | grep -q 'LumenStep'
+pdfinfo "$OUT/img-export.pdf" | grep -q 'Pages:.*1'
+identify "$OUT/img-export.png" | grep -q 'PNG 320x480'
+identify "$OUT/img-export.jpg" | grep -q 'JPEG 320x480'
+identify "$OUT/img-export.tiff" | grep -q 'TIFF 320x480'
+identify "$OUT/pdf-page0.png" | grep -q 'PNG 800x600'
+echo "Verified exported PDF/PNG/JPEG/TIFF via pdfinfo, pdftotext, and identify."
+
+echo "=== [4/4] Running Native Wayland GUI Verification & Screenshots ==="
+# Run headless native Wayland labwc session with ZERO XWayland (DISPLAY unset)
+export HOME="${HOME:-/home/lumen}"
+export XDG_RUNTIME_DIR="/tmp/xdg-preview-$$"
+mkdir -p "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config/gtk-3.0"
+chmod 700 "$XDG_RUNTIME_DIR"
+printf "[Settings]\ngtk-shell-shows-menubar=1\n" > "$HOME/.config/gtk-3.0/settings.ini"
+
+if [[ -f /desktop/decorations.py ]]; then
+    python3 /desktop/decorations.py
+fi
+
+export LUMEN_DESKTOP=1
+export LUMEN_NATIVE=1
+export LUMEN_SESSION=1
+export WLR_BACKENDS=headless
+export WLR_HEADLESS_OUTPUTS=1
+export WLR_LIBINPUT_NO_DEVICES=1
+export WLR_RENDERER=pixman
+export LD_LIBRARY_PATH="/opt/lumen:${LD_LIBRARY_PATH:-}"
+unset DISPLAY || true
+
+# Prepare an isolated labwc config copy adding LumenPreview's unified-header rule
+# (mirrors LumenStore in desktop/config/rc.xml without editing shared files)
+LABWC_CFG="/tmp/preview-labwc-config-$$"
+rm -rf "$LABWC_CFG"
+cp -r /desktop/config "$LABWC_CFG"
+python3 - "$LABWC_CFG/rc.xml" <<'PATCHRC'
+import sys
+p = sys.argv[1]
+txt = open(p).read()
+rule = '''    <windowRule identifier="LumenPreview" title="Lumen Preview">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>\n'''
+if 'identifier="LumenPreview"' not in txt:
+    txt = txt.replace('  <windowRules>\n', '  <windowRules>\n' + rule, 1)
+    open(p, 'w').write(txt)
+PATCHRC
+
+cat > /tmp/preview-wayland-inner.sh <<'INNER'
+#!/bin/bash
+set -euo pipefail
+OUT="$1"
+FIX="$2"
+export LUMEN_DESKTOP=1
+export LUMEN_NATIVE=1
+export GDK_BACKEND=wayland
+export PATH="/opt/lumen:$PATH"
+unset DISPLAY || true
+
+# Start Wayland pasteboard & set headless output to 1600x1000
+/opt/lumen/gpbs --no-fork >"$OUT/pasteboard.log" 2>&1 &
+GPBS_PID=$!
+sleep 0.3
+
+wlr-randr >"$OUT/output.log"
+output=$(awk 'NR==1 {print $1}' "$OUT/output.log")
+wlr-randr --output "$output" --custom-mode 1600x1000 || true
+
+# Start persistent virtual pointer BEFORE launching apps (matches desktop/test)
+if [[ -f /desktop/pointer.py ]]; then
+    exec 3> >(python3 /desktop/pointer.py)
+fi
+point() {
+    echo "$(($1+1)) $2" >&3; sleep 0.04
+    echo "$1 $2" >&3; sleep 0.12
+}
+click() {
+    point "$1" "$2"
+    echo down >&3; sleep 0.06; echo up >&3
+    sleep 0.35
+}
+drag() {
+    point "$1" "$2"
+    echo down >&3; sleep 0.08
+    point "$3" "$4"
+    echo up >&3; sleep 0.35
+}
+
+# Start Lumen desktop shell (provides global top bar DBusMenu receiver & wallpaper)
+SHELL_PID=""
+if [[ -f /desktop/shell.py ]]; then
+    python3 -u /desktop/shell.py >"$OUT/shell.log" 2>&1 &
+    SHELL_PID=$!
+    sleep 1.4
+fi
+
+# Helper to verify native Wayland, Lumen.theme, and DBusMenu publication
+verify_wayland_app() {
+    local log="$1"
+    for _ in {1..60}; do
+        if grep -q 'Preview ready:' "$log" && wlrctl toplevel list state:active | grep -q '^LumenPreview:'; then
+            break
+        fi
+        sleep 0.15
+    done
+    sleep 0.6
+    wlrctl toplevel list state:active | grep -q '^LumenPreview:'
+    local pid
+    pid=$(pgrep -x LumenPreview | head -1)
+    test -n "$pid"
+    grep -q 'libgnustep-wayland' "/proc/$pid/maps"
+    grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
+    if [[ -n "$SHELL_PID" ]]; then
+        for _ in {1..40}; do
+            if grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active" 2>/dev/null; then break; fi
+            sleep 0.15
+        done
+        grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    fi
+    echo "Verified PID $pid: libgnustep-wayland + Lumen.theme + DBusMenu active"
+}
+
+# Test A: Multi-page PDF with unified header, Markup toolbar, Inspector, Search highlights
+# Window is centered 1280x820 inside 1600x1000 => window origin (160, 90)
+bash /work/preview/start -GSBackend libgnustep-wayland \
+    "$FIX/LumenFieldManual.pdf" -Inspector YES -Markup YES -Search LumenStep \
+    >"$OUT/wayland-pdf.log" 2>&1 &
+APP_PID=$!
+verify_wayland_app "$OUT/wayland-pdf.log"
+point 1590 990
+sleep 0.4
+grim "$OUT/native-pdf-markup-inspector.png"
+
+# Interactive Wayland test: click "Rect" tool in Markup bar, draw rectangle on PDF,
+# then advance to Page 2 and rotate 90 degrees
+# Rect button is at window x ~ 80 + 72 + 4 + 96 + 4 + 32 = 288 -> screen x = 160 + 288 = 448, y = 90 + 59 + 22 = 171
+click 448 171
+drag 610 380 830 460
+sleep 0.3
+wtype -k Next
+sleep 0.5
+wtype -M ctrl -k r -m ctrl
+sleep 0.5
+point 1590 990
+grim "$OUT/native-pdf-page2-rotated.png"
+
+# Close cleanly via Wayland toplevel close
+wlrctl toplevel close app_id:LumenPreview
+wait "$APP_PID" 2>/dev/null || true
+sleep 0.4
+
+# Test B: Image mode with Inspector, PRICE Adjustments, and Interactive Crop
+LUMEN_PREVIEW_APP=/work/build/preview/LumenPreview.app/LumenPreview \
+    bash /work/preview/start -GSBackend libgnustep-wayland \
+    "$FIX/CoastalStudio.png" -Inspector YES \
+    >"$OUT/wayland-image.log" 2>&1 &
+APP_PID=$!
+verify_wayland_app "$OUT/wayland-image.log"
+point 1590 990
+sleep 0.4
+grim "$OUT/native-image-inspector.png"
+
+# Click "Adjust" tab in Inspector (origin 160,90 -> inspector left 1176 -> Adjust tab at x=1366, y=90+59+23=172)
+click 1366 172
+# Click "Grayscale" toggle (x=1176+71=1247, y=90+59+240=389)
+click 1247 389
+point 1590 990
+sleep 0.4
+grim "$OUT/native-image-adjust.png"
+
+# Reset Grayscale and test interactive Crop overlay!
+click 1247 389
+sleep 0.2
+# Click Crop button in header (or Ctrl+K) -> drag crop marquee on image canvas
+wtype -M ctrl -k k -m ctrl
+sleep 0.4
+drag 460 280 960 610
+point 1590 990
+sleep 0.4
+grim "$OUT/native-image-crop.png"
+
+wlrctl toplevel close app_id:LumenPreview
+wait "$APP_PID" 2>/dev/null || true
+
+exec 3>&- || true
+kill $SHELL_PID "$GPBS_PID" 2>/dev/null || true
+
+# Verify zero Objective-C exceptions or unrecognized selectors
+if grep -Ei 'exception|unrecognized selector|segmentation fault|aborted' "$OUT/wayland-pdf.log" "$OUT/wayland-image.log"; then
+    echo "FAIL: Runtime exception detected in Wayland logs" >&2
+    exit 1
+fi
+echo "OK" > "$OUT/wayland-passed"
+INNER
+chmod +x /tmp/preview-wayland-inner.sh
+
+dbus-run-session -- /opt/lumen/labwc-native -C "$LABWC_CFG" -S "/tmp/preview-wayland-inner.sh '$OUT' '$FIX'" 2>"$OUT/labwc.log"
+
+rm -rf "$XDG_RUNTIME_DIR" "$LABWC_CFG" /tmp/preview-wayland-inner.sh "$FIX"
+
+if [[ ! -s "$OUT/wayland-passed" ]]; then
+    echo "FAIL: Native Wayland verification script did not reach completion!" >&2
+    cat "$OUT/labwc.log" >&2 || true
+    cat "$OUT/wayland-pdf.log" >&2 || true
+    cat "$OUT/wayland-image.log" >&2 || true
+    exit 1
+fi
+
+echo "Verified Lumen Preview: Poppler PDF + Image engine, PRICE adjustments, annotations, crop, atomic export, native Wayland, Lumen.theme, global DBusMenu, and screenshots" > "$OUT/passed"
+cat "$OUT/passed"

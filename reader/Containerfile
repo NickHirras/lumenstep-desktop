@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Isolated test container image for Lumen Reader built from localhost/lumen-desktop.
+# Always build with a unique tag (e.g. localhost/lumen-reader-test:latest).
+FROM localhost/lumen-desktop:latest
+COPY LumenReader.app /opt/LumenReader.app

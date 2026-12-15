@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM localhost/lumen-desktop:latest
+
+COPY kit kit
+COPY activity activity
+
+RUN bash activity/build.sh && cp -r build/activity/LumenActivity.app /opt/LumenActivity.app

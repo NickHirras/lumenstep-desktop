@@ -1,0 +1,52 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+
+if [[ -n "${LUMEN_CHESS_THEME:-}" ]]; then
+    theme="$LUMEN_CHESS_THEME"
+elif [[ -e /work/build/Lumen.theme ]]; then
+    theme="/work/build/Lumen.theme"
+elif [[ -e /theme/Lumen.theme ]]; then
+    theme="/theme/Lumen.theme"
+else
+    theme="$repo_root/build/Lumen.theme"
+fi
+
+if [[ -n "${LUMEN_CHESS_APP:-}" ]]; then
+    app="$LUMEN_CHESS_APP"
+elif [[ -x /opt/LumenChess.app/LumenChess ]]; then
+    app="/opt/LumenChess.app/LumenChess"
+elif [[ -x /work/build/chess/LumenChess.app/LumenChess ]]; then
+    app="/work/build/chess/LumenChess.app/LumenChess"
+else
+    app="$repo_root/build/chess/LumenChess.app/LumenChess"
+fi
+
+if [[ ! -x "$app" ]]; then
+    echo "LumenChess executable not found (checked /opt/LumenChess.app/LumenChess and build/chess fallback). Run bash chess/build.sh first." >&2
+    exit 1
+fi
+
+has_backend_arg=0
+for arg in "$@"; do
+    if [[ "$arg" == "-GSBackend" ]]; then
+        has_backend_arg=1
+        break
+    fi
+done
+
+backend_args=()
+if [[ "$has_backend_arg" -eq 0 ]]; then
+    backend_args=(-GSBackend "${LUMEN_CHESS_BACKEND:-libgnustep-wayland}")
+fi
+
+exec "$app" \
+    "${backend_args[@]}" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

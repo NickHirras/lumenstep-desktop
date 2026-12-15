@@ -29,7 +29,7 @@ Use a **Debian 13 amd64 VM** with a working Wayland display manager and systemd-
 
    ```bash
    sudo apt update
-   sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit}_*.deb
+   sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess}_*.deb
    ```
 
 3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.
@@ -62,6 +62,12 @@ In **System Settings → Appearance**, choose **Light**, **Dark** or **Auto**. A
 
 **Typography** sets the shell font and text size. Personal sessions save these choices in the LumenStep profile. Preview sessions discard them on exit. Compositor title bars and applications with their own themes may look different. Run `bash desktop/displays-test` after building the desktop image to test scheduling, color contrast and display rollback on two virtual monitors.
 
+**GNUstep controls** and LumenKit views can change while the app is open. Documents and images keep their content colors. Some apps still draw their own fixed colors. Run `bash theme/tests/run.sh` to exercise the live updates.
+
+| Dark · Cobalt | Light · Rose |
+| --- | --- |
+| [![Dark GNUstep controls](docs/screenshots/controls-dark.png)](docs/screenshots/controls-dark.png) | [![Light GNUstep controls](docs/screenshots/controls-rose.png)](docs/screenshots/controls-rose.png) |
+
 **Other applications** can follow light and dark mode while running. Select the app’s system theme option. The native desktop publishes changes through GSettings, the XDG Settings portal and the Qt 6 KDE platform theme. Apps with a forced theme and sites without dark-mode styles may keep their own colors. Accent colors and typography remain application-specific.
 
 Run `bash desktop/toolkit-test` after building the desktop to check GTK 3, GTK 4, libadwaita, Qt 6 and Chromium on a private Wayland display. The optional `bash desktop/toolkit-test chrome` uses a read-only installation from `/opt/google/chrome` and a temporary browser profile. Both tests keep the clients open and check manual and scheduled changes against a local page using `prefers-color-scheme`.
@@ -81,6 +87,34 @@ The examples below use `./lumen desktop`. Its sample files and changes disappear
 The top panel follows the focused window. Try **View → As Grid** in Files, switch to Contacts and use **Person**, then switch back. Menus come from the running apps and invoke their own actions.
 
 [![Files view menu in the top panel](docs/screenshots/global-menu.png)](docs/screenshots/global-menu.png)
+
+### Applications menu
+
+Open **Applications** on the panel to launch any installed app. In a source checkout, run the command below a screenshot to try that app. The first nine commands open a disposable native desktop. Files, Calendar and Contacts also have standalone demos.
+
+| [Preview](preview/README.md) | [Reader](reader/README.md) | [Music](music/README.md) |
+| --- | --- | --- |
+| [![Preview · PDF search, markup, image adjustments and export](docs/screenshots/app-preview.png)](docs/screenshots/app-preview.png) | [![Reader · RSS and Atom subscriptions, saved articles and offline reading](docs/screenshots/app-reader.png)](docs/screenshots/app-reader.png) | [![Music · Albums, playlists and local audio playback](docs/screenshots/app-music.png)](docs/screenshots/app-music.png) |
+| PDF search, markup, image adjustments and export<br>`./lumen preview` | RSS and Atom subscriptions, saved articles and offline reading<br>`./lumen reader` | Albums, playlists and local audio playback<br>`./lumen music` |
+
+| [Camera](camera/README.md) | [Fonts](fonts/README.md) | [Activity Monitor](activity/README.md) |
+| --- | --- | --- |
+| [![Camera · Browse photos and import selected images](docs/screenshots/app-camera.png)](docs/screenshots/app-camera.png) | [![Fonts · Specimens, glyphs and font collections](docs/screenshots/app-fonts.png)](docs/screenshots/app-fonts.png) | [![Activity Monitor · Process search, CPU and memory usage](docs/screenshots/app-activity.png)](docs/screenshots/app-activity.png) |
+| Browse photos and import selected images<br>`./lumen camera` | Specimens, glyphs and font collections<br>`./lumen fonts` | Process search, CPU and memory usage<br>`./lumen activity` |
+
+| [Calculator](calculator/README.md) | [Dictionary](dictionary/README.md) | [Chess](chess/README.md) |
+| --- | --- | --- |
+| [![Calculator · Scientific functions and calculation history](docs/screenshots/app-calculator.png)](docs/screenshots/app-calculator.png) | [![Dictionary · Offline WordNet and GCIDE lookup](docs/screenshots/app-dictionary.png)](docs/screenshots/app-dictionary.png) | [![Chess · Local games, hints and computer opponents](chess/screenshots/02-computer-midgame.png)](chess/screenshots/02-computer-midgame.png) |
+| Scientific functions and calculation history<br>`./lumen calculator` | Offline WordNet and GCIDE lookup<br>`./lumen dictionary` | Local games, hints and computer opponents<br>`./lumen chess` |
+
+| [Files](files/README.md) | [Calendar](calendar/README.md) | [Contacts](contacts/README.md) |
+| --- | --- | --- |
+| [![Files · Tabs, columns, favorites, Quick Look and an inspector](docs/screenshots/app-files.png)](docs/screenshots/app-files.png) | [![Calendar · Day, week and month views with reminders](docs/screenshots/app-calendar.png)](docs/screenshots/app-calendar.png) | [![Contacts · Favorites, lists, editable cards and vCards](docs/screenshots/app-contacts.png)](docs/screenshots/app-contacts.png) |
+| Tabs, columns, favorites, Quick Look and an inspector<br>`./lumen files` | Day, week and month views with reminders<br>`./lumen calendar` | Favorites, lists, editable cards and vCards<br>`./lumen contacts` |
+
+The demo runs offline with sample feeds, music and photos. Use a personal session for network feeds. Camera hardware access depends on device permissions and is unavailable in the isolated demo. Activity Monitor shows processes visible inside the session.
+
+Run `./lumen apps-test` to launch the nine additional apps with XWayland disabled, check their theme, backend and global menus, and save captures under `build/desktop/`.
 
 ### Native Wayland applications
 
@@ -169,7 +203,7 @@ The Lumen theme styles GNUstep controls. [LumenKit](kit/LumenKit.h) supplies sha
 
 - **Contacts** starts with twelve fictional contacts. Select a group, type a name, or use Edit and New contact. Changes last until the container exits.
 - **Calendar** starts in the current month. Choose a date to see its agenda, toggle calendars in the sidebar, use + to add an appointment, or select an event and press Return to edit it. Live data stays in `build/calendar/profile`. Tests use an independent profile and a fixed date.
-- **Files** runs a GWorkspace viewer with its desktop and dock disabled. Browse a private Studio folder, switch between list and grid, or search the current folder. Double-click or press Space to preview a file. This browser is read-only and has no access to the host home directory.
+- **Files** runs a GWorkspace viewer with its desktop and dock disabled. Browse a private Studio folder, switch between list and grid, or search the current folder. Double-click or press Space to preview a file. The demo has no access to your host home directory.
 
 Run `./lumen suite-test` for all three tests in parallel on separate virtual displays. Each writes a screenshot named `main.png` in its own directory under `build/`. The demo profiles and files are for experimentation. Keep personal data outside them. Cleaning the build directory removes any profiles stored there.
 

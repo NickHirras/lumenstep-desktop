@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM localhost/lumen-desktop:latest
+
+COPY kit kit
+COPY fonts fonts
+
+RUN bash fonts/build.sh && cp -r build/fonts/LumenFonts.app /opt/LumenFonts.app

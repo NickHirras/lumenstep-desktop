@@ -1,0 +1,19 @@
+# Lumen Calculator — Debian Trixie Dependencies
+#
+# Build dependencies (all already present in localhost/lumen-desktop):
+#   gcc
+#   gobjc
+#   gnustep-make
+#   libgnustep-base-dev
+#   libgnustep-gui-dev
+#
+# Runtime dependencies (all already present in localhost/lumen-desktop):
+#   gnustep-base-runtime
+#   gnustep-gui-runtime
+#   libgnustep-base1.31
+#   libgnustep-gui0.32
+#   libobjc4
+#   Lumen.theme + /opt/LumenHeader.bundle + /opt/LumenMenus.bundle
+#   libgnustep-wayland-032.bundle + /opt/lumen/gpbs (native Wayland session)
+#
+# Extra APT packages required beyond localhost/lumen-desktop: NONE

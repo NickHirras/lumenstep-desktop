@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Untrusted HTML Feed</title>
+    <link>https://untrusted.example.org</link>
+    <item>
+      <guid>untrusted-1</guid>
+      <title>XSS &amp; Dangerous Markup Stress Test</title>
+      <link>javascript:alert('bad-article-link')</link>
+      <description><![CDATA[
+        <p>Safe lead paragraph &mdash; &ldquo;clean text&rdquo;&hellip; &copy; 2026.</p>
+        <script>window.pwned = true; alert("XSS_PAYLOAD");</script>
+        <style>.hidden { display: none; } /* CSS_LEAK */</style>
+        <iframe src="https://evil.example.org/frame">IFRAME_LEAK</iframe>
+        <svg onload="alert(1)"><script>SVG_LEAK</script></svg>
+        <p><a href="javascript:alert(1)">Dangerous JS Link</a> and
+           <a href="data:text/html,<script>alert(1)</script>">Dangerous Data Link</a> and
+           <a href="https://safe.example.org/doc">Verified Safe Link</a>.</p>
+      ]]></description>
+    </item>
+  </channel>
+</rss>

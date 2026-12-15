@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Lumen Camera photo items, EXIF metadata (libexif), sources, and safe
+// non-destructive atomic import engine with SHA-256 deduplication.
+#pragma once
+#import <AppKit/AppKit.h>
+#import "LCDigitalCamera.h"
+
+typedef enum {
+    LCSourceKindFolder = 0,
+    LCSourceKindGPhoto,
+    LCSourceKindImported
+} LCSourceKind;
+
+@interface LCPhotoItem : NSObject {
+    NSString *itemId;
+    NSString *filename;
+    NSString *relativeFolder;
+    NSString *sourcePath;
+    LCDigitalCamera *gphotoCamera;
+    LCDigitalCameraFile *gphotoFile;
+    LCSourceKind sourceKind;
+
+    unsigned long long fileSize;
+    NSInteger pixelWidth;
+    NSInteger pixelHeight;
+    NSString *format;
+    NSString *sha256;
+
+    NSString *captureDateDisplay;
+    NSString *captureDateDay;
+    NSString *cameraMake;
+    NSString *cameraModel;
+    NSString *lensModel;
+    NSString *exposureTime;
+    NSString *aperture;
+    NSString *isoSpeed;
+    NSString *focalLength;
+    NSString *caption;
+
+    BOOL selected;
+    BOOL imported;
+    NSString *importedPath;
+    NSImage *cachedThumbnail;
+}
+
++ (BOOL)isSupportedImagePath:(NSString *)path;
++ (LCPhotoItem *)itemFromLocalFile:(NSString *)path relativeTo:(NSString *)root kind:(LCSourceKind)kind;
++ (LCPhotoItem *)itemFromGPhotoCamera:(LCDigitalCamera *)camera file:(LCDigitalCameraFile *)file;
+
+- (void)loadMetadataAndHash;
+- (NSImage *)thumbnailImage;
+- (NSImage *)fullPreviewImage;
+- (NSString *)formattedFileSize;
+- (NSString *)shortHash;
+- (NSString *)cameraDisplayName;
+
+- (NSString *)itemId;
+- (NSString *)filename;
+- (NSString *)relativeFolder;
+- (NSString *)sourcePath;
+- (LCDigitalCamera *)gphotoCamera;
+- (LCDigitalCameraFile *)gphotoFile;
+- (LCSourceKind)sourceKind;
+
+- (unsigned long long)fileSize;
+- (NSInteger)pixelWidth;
+- (NSInteger)pixelHeight;
+- (NSString *)format;
+- (NSString *)sha256;
+- (NSString *)captureDateDisplay;
+- (NSString *)captureDateDay;
+- (NSString *)cameraMake;
+- (NSString *)cameraModel;
+- (NSString *)lensModel;
+- (NSString *)exposureTime;
+- (NSString *)aperture;
+- (NSString *)isoSpeed;
+- (NSString *)focalLength;
+- (NSString *)caption;
+
+- (BOOL)isSelected;
+- (void)setSelected:(BOOL)flag;
+- (BOOL)isImported;
+- (void)setImported:(BOOL)flag;
+- (NSString *)importedPath;
+- (void)setImportedPath:(NSString *)path;
+@end
+
+@interface LCPhotoSource : NSObject {
+    NSString *sourceId;
+    NSString *name;
+    NSString *subtitle;
+    NSString *rootPath;
+    LCSourceKind kind;
+    LCDigitalCamera *gphotoCamera;
+    NSMutableArray *items;
+}
+
+- (id)initFolderSourceNamed:(NSString *)aName path:(NSString *)aPath kind:(LCSourceKind)aKind;
+- (id)initGPhotoSourceWithCamera:(LCDigitalCamera *)camera;
+
+- (NSString *)sourceId;
+- (NSString *)name;
+- (NSString *)subtitle;
+- (NSString *)rootPath;
+- (LCSourceKind)kind;
+- (LCDigitalCamera *)gphotoCamera;
+- (NSMutableArray *)items;
+- (NSUInteger)reloadItems;
+@end
+
+@interface LCImportResult : NSObject {
+@public
+    NSUInteger importedCount;
+    NSUInteger skippedDuplicates;
+    NSUInteger failedCount;
+    NSMutableArray *importedPaths;
+    NSString *summaryMessage;
+}
+- (NSUInteger)importedCount;
+- (NSUInteger)skippedDuplicates;
+- (NSUInteger)failedCount;
+- (NSArray *)importedPaths;
+- (NSString *)summaryMessage;
+@end
+
+@interface LCImportEngine : NSObject {
+    NSString *destinationDirectory;
+    NSString *manifestPath;
+    NSMutableDictionary *importedByHash; // sha256 -> destination path
+    BOOL organizeByDate;
+    BOOL skipDuplicates;
+}
+
+- (id)initWithDestination:(NSString *)destDir dataDirectory:(NSString *)dataDir;
+- (NSString *)destinationDirectory;
+- (void)setDestinationDirectory:(NSString *)destDir;
+- (BOOL)organizeByDate;
+- (void)setOrganizeByDate:(BOOL)flag;
+- (BOOL)skipDuplicates;
+- (void)setSkipDuplicates:(BOOL)flag;
+
+- (void)refreshImportedIndex;
+- (void)annotateItemsWithImportStatus:(NSArray *)items;
+- (LCImportResult *)importItems:(NSArray *)items;
+@end
+
+NSString *LCComputeFileSHA256(NSString *path);

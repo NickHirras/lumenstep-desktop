@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head>
+    <title>Sample Subscriptions</title>
+  </head>
+  <body>
+    <outline text="Open Source" title="Open Source">
+      <outline type="rss" text="GNUstep News" title="GNUstep News"
+               xmlUrl="https://gnustep.example.org/news.xml"
+               htmlUrl="https://www.gnustep.org"/>
+      <outline type="rss" text="Wayland Protocol" title="Wayland Protocol"
+               xmlUrl="https://wayland.example.org/feed.atom"
+               htmlUrl="https://wayland.freedesktop.org"/>
+    </outline>
+    <outline text="Untrusted Schemes" title="Untrusted Schemes">
+      <outline type="rss" text="Local File Attack" xmlUrl="file:///etc/passwd"/>
+      <outline type="rss" text="JS Attack" xmlUrl="javascript:alert(1)"/>
+    </outline>
+  </body>
+</opml>

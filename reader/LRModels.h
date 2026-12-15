@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Lumen Reader — Modernized GNUstep Grr Feed & Article Models + Offline Store
+#pragma once
+#import <Foundation/Foundation.h>
+
+typedef enum {
+    LRFilterAll = 0,
+    LRFilterUnread = 1,
+    LRFilterFavorites = 2
+} LRArticleFilter;
+
+typedef enum {
+    LRThemeLight = 0,
+    LRThemeSepia = 1,
+    LRThemeDark = 2
+} LRReaderTheme;
+
+@interface LRArticle : NSObject {
+    NSString *articleId;
+    NSString *feedId;
+    NSString *title;
+    NSString *link;
+    NSString *author;
+    NSString *summary;
+    NSString *contentHTML;
+    NSString *plainText;
+    NSDate *publishedAt;
+    BOOL read;
+    BOOL favorite;
+    NSInteger readingMinutes;
+    NSArray *categories;
+}
+
+- (id)initWithId:(NSString *)aid
+          feedId:(NSString *)fid
+           title:(NSString *)aTitle
+            link:(NSString *)aLink
+          author:(NSString *)anAuthor
+         summary:(NSString *)aSummary
+     contentHTML:(NSString *)html
+     publishedAt:(NSDate *)date;
+
+- (id)initWithDictionary:(NSDictionary *)dict defaultFeedId:(NSString *)fid;
+- (NSDictionary *)toDictionary;
+
+- (NSString *)articleId;
+- (NSString *)feedId;
+- (void)setFeedId:(NSString *)fid;
+- (NSString *)title;
+- (void)setTitle:(NSString *)t;
+- (NSString *)link;
+- (void)setLink:(NSString *)u;
+- (NSString *)author;
+- (void)setAuthor:(NSString *)a;
+- (NSString *)summary;
+- (void)setSummary:(NSString *)s;
+- (NSString *)contentHTML;
+- (void)setContentHTML:(NSString *)html;
+- (NSString *)plainText;
+- (void)refreshPlainTextAndReadingTime;
+- (NSDate *)publishedAt;
+- (void)setPublishedAt:(NSDate *)d;
+- (BOOL)isRead;
+- (void)setRead:(BOOL)flag;
+- (BOOL)isFavorite;
+- (void)setFavorite:(BOOL)flag;
+- (NSInteger)readingMinutes;
+- (NSArray *)categories;
+- (void)setCategories:(NSArray *)cats;
+
+// Preserves user state (read/favorite) when a refreshed article replaces an existing one.
+- (void)preserveUserStateFrom:(LRArticle *)existing;
+
+@end
+
+@interface LRFeed : NSObject {
+    NSString *feedId;
+    NSString *title;
+    NSString *subtitle;
+    NSString *feedURL;
+    NSString *siteURL;
+    NSString *folderName;
+    int accentHex;
+    NSDate *lastFetchedAt;
+    NSString *lastError;
+    NSString *etag;
+    NSString *lastModified;
+    BOOL fetching;
+    BOOL demoOnly;
+    NSMutableArray *articles;
+}
+
+- (id)initWithId:(NSString *)fid
+           title:(NSString *)aTitle
+         feedURL:(NSString *)url
+      folderName:(NSString *)folder;
+
+- (id)initWithDictionary:(NSDictionary *)dict;
+- (NSDictionary *)toDictionary;
+
+- (NSString *)feedId;
+- (NSString *)title;
+- (void)setTitle:(NSString *)t;
+- (NSString *)subtitle;
+- (void)setSubtitle:(NSString *)s;
+- (NSString *)feedURL;
+- (void)setFeedURL:(NSString *)u;
+- (NSString *)siteURL;
+- (void)setSiteURL:(NSString *)u;
+- (NSString *)folderName;
+- (void)setFolderName:(NSString *)f;
+- (int)accentHex;
+- (void)setAccentHex:(int)hex;
+- (NSString *)monogram;
+- (NSDate *)lastFetchedAt;
+- (void)setLastFetchedAt:(NSDate *)d;
+- (NSString *)lastError;
+- (void)setLastError:(NSString *)err;
+- (NSString *)etag;
+- (void)setEtag:(NSString *)e;
+- (NSString *)lastModified;
+- (void)setLastModified:(NSString *)lm;
+- (BOOL)isFetching;
+- (void)setFetching:(BOOL)f;
+- (BOOL)isDemoOnly;
+- (void)setDemoOnly:(BOOL)d;
+- (NSMutableArray *)articles;
+- (NSUInteger)unreadCount;
+- (NSUInteger)favoriteCount;
+- (NSUInteger)mergeArticles:(NSArray *)incoming;
+
+@end
+
+@interface LRStore : NSObject {
+    NSMutableArray *feeds;
+    NSString *storagePath;
+    BOOL loadedFromDisk;
+    BOOL libraryUnreadable;
+}
+
++ (NSString *)defaultStoragePath;
++ (int)accentColorForSeed:(NSString *)seed;
++ (BOOL)isSafeWebURL:(NSString *)urlString;
+
+- (id)initWithStoragePath:(NSString *)path;
+- (NSString *)storagePath;
+- (BOOL)loadOrSeedDemo;
+- (BOOL)saveToDisk:(NSString **)errorOut;
+- (void)seedDemoLibrary;
+
+- (NSArray *)feeds;
+- (NSArray *)folderNames;
+- (NSArray *)feedsInFolder:(NSString *)folder;
+- (LRFeed *)feedWithId:(NSString *)fid;
+- (LRFeed *)feedWithURL:(NSString *)url;
+
+- (LRFeed *)addFeedWithURL:(NSString *)url title:(NSString *)title folder:(NSString *)folder;
+- (BOOL)removeFeedWithId:(NSString *)fid;
+
+- (NSArray *)articlesForFeedId:(NSString *)feedId
+                        filter:(LRArticleFilter)filter
+                   searchQuery:(NSString *)query;
+
+- (NSUInteger)totalArticleCount;
+- (NSUInteger)totalUnreadCount;
+- (NSUInteger)totalFavoriteCount;
+
+- (NSUInteger)markAllReadForFeedId:(NSString *)feedId;
+- (NSUInteger)importLegacyGrrPlistAtPath:(NSString *)path error:(NSString **)errorOut;
+
+@end

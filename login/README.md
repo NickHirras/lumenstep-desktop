@@ -49,7 +49,7 @@ Copy the contents of `build/packages/` into an empty directory on a Debian 13 VM
 sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 
 # Full desktop with all applications
-sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit}_*.deb
+sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess}_*.deb
 ```
 
 Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore fictional data. The packages leave the default session unchanged. Log out before removing the desktop. Run `sudo apt purge '?name(^lumenstep-)'` to remove all LumenStep packages, including the optional repository configuration. Review the proposed changes first.
@@ -62,7 +62,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menu bridge and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Integrations with Debian's GWorkspace, SimpleAgenda, AddressManager and GNUMail |
 | `lumenstep-textedit`, `-controls`, `-store` | TextEdit, controls gallery and Store preview |
-| `lumenstep-desktop` | Metapackage for the session, seven GNUstep apps, Debian FeatherPad and Mousepad, and Qt/GTK integration |
+| `lumenstep-desktop` | Metapackage for the session, GNUstep applications, Debian FeatherPad and Mousepad, and Qt/GTK integration |
 | `lumenstep-kit-dev` | Optional LumenKit header |
 | `lumenstep-archive` | Optional APT source and dedicated public key |
 

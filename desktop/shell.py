@@ -45,6 +45,16 @@ NATIVE_APPS = {
     "Store": ("LumenStore", ["env", "LUMEN_STORE_OFFLINE=0" if PERSONAL else "LUMEN_STORE_OFFLINE=1", "LUMEN_STORE_PREVIEW=1",
         "bash", "store/start", "-GSBackend", "libgnustep-wayland"]),
 }
+# Additional applications live in the menu without widening the default dock.
+MENU_APPS = Path('/desktop/applications').read_text().splitlines()
+for title in MENU_APPS:
+    base = title.split()[0]
+    command = ['bash', base.lower() + '/start']
+    if base in ('Preview', 'Fonts', 'Activity'):
+        command.extend(['-GSBackend', 'libgnustep-wayland'])
+    if base == 'Preview' and not PERSONAL:
+        command.append('/seed/Afterglow.png')
+    NATIVE_APPS[title] = ('Lumen' + base, command)
 if 'LUMEN_LOGIN' in os.environ:
     def installed(name, command):
         if name in EXTRAS:
@@ -54,7 +64,7 @@ if 'LUMEN_LOGIN' in os.environ:
         return os.access(command[0], os.X_OK)
     NATIVE_APPS = {name: app for name, app in NATIVE_APPS.items() if installed(name, app[1])}
 PROGRAMS = NATIVE_APPS if NATIVE else {**APPS, **EXTRAS}
-DOCK = NATIVE_APPS if NATIVE else APPS
+DOCK = [name for name in NATIVE_APPS if name not in MENU_APPS] if NATIVE else APPS
 TEST = 'LUMEN_SESSION_TEST' in os.environ
 
 css = Gtk.CssProvider()
@@ -175,6 +185,8 @@ class Desktop:
         GLib.timeout_add_seconds(1,self.tick)
         if TEST:
             GLib.timeout_add(600,self.exercise)
+        elif os.getenv('LUMEN_OPEN') in PROGRAMS:
+            GLib.timeout_add(500, self.open, os.environ['LUMEN_OPEN'])
         elif PERSONAL and self.preferences.startup != 'Automatic':
             if self.preferences.startup in PROGRAMS:
                 GLib.timeout_add(500,self.open,self.preferences.startup)
@@ -297,6 +309,13 @@ class Desktop:
         return False
 
     def check_test(self):
+        if "LUMEN_FAMILY_TEST" in os.environ:
+            request = Path("/out/launch")
+            if request.exists():
+                name = request.read_text().strip()
+                request.unlink()
+                if name in MENU_APPS:
+                    self.open(name)
         if self.runner.poll() is None:
             return True
         Gtk.main_quit()

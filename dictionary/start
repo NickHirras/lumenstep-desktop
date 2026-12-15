@@ -1,0 +1,52 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+
+theme="${LUMEN_DICTIONARY_THEME:-}"
+if [[ -z "$theme" ]]; then
+    if [[ -d /work/build/Lumen.theme ]]; then
+        theme="/work/build/Lumen.theme"
+    elif [[ -d /theme/Lumen.theme ]]; then
+        theme="/theme/Lumen.theme"
+    else
+        theme="$repo_root/build/Lumen.theme"
+    fi
+fi
+
+if [[ -n "${LUMEN_DICTIONARY_APP:-}" ]]; then
+    app="$LUMEN_DICTIONARY_APP"
+elif [[ -x /opt/LumenDictionary.app/LumenDictionary ]]; then
+    app="/opt/LumenDictionary.app/LumenDictionary"
+elif [[ -x /work/build/dictionary/LumenDictionary.app/LumenDictionary ]]; then
+    app="/work/build/dictionary/LumenDictionary.app/LumenDictionary"
+else
+    app="$repo_root/build/dictionary/LumenDictionary.app/LumenDictionary"
+fi
+
+if [[ ! -x "$app" ]]; then
+    echo "LumenDictionary binary not found at $app (run dictionary/build.sh first)" >&2
+    exit 1
+fi
+
+backend=()
+has_backend=0
+for arg in "$@"; do
+    if [[ "$arg" == "-GSBackend" ]]; then
+        has_backend=1
+        break
+    fi
+done
+if [[ $has_backend -eq 0 && ( -n "${LUMEN_NATIVE:-}" || ( -n "${WAYLAND_DISPLAY:-}" && -z "${DISPLAY:-}" ) ) ]]; then
+    backend=(-GSBackend libgnustep-wayland)
+fi
+
+exec "$app" \
+    "${backend[@]}" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

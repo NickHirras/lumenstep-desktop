@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Lumen Reader — Application Entry Point, LumenTheme Loader & Global Menu Bar
+#import "LRWindow.h"
+#import <GNUstepGUI/GSTheme.h>
+#include <stdlib.h>
+
+@interface LRAppDelegate : NSObject {
+    LRReaderController *controller;
+    GSTheme *lumenTheme;
+}
+@end
+
+@implementation LRAppDelegate
+
+- (void)dealloc {
+    [controller release];
+    [lumenTheme release];
+    [super dealloc];
+}
+
+- (void)loadLumenTheme {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *bundleParent = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
+    NSString *grandParent = [bundleParent stringByDeletingLastPathComponent];
+    NSArray *candidates = [NSArray arrayWithObjects:
+        [[NSUserDefaults standardUserDefaults] stringForKey:@"GSTheme"] ?: @"",
+        @"/work/build/Lumen.theme",
+        @"/theme/Lumen.theme",
+        [bundleParent stringByAppendingPathComponent:@"Lumen.theme"],
+        [grandParent stringByAppendingPathComponent:@"Lumen.theme"],
+        nil];
+
+    for (NSString *path in candidates) {
+        if (![path length] || ![fm fileExistsAtPath:path]) continue;
+        GSTheme *t = [GSTheme loadThemeNamed:path];
+        if (t && [NSStringFromClass([t class]) isEqual:@"LumenTheme"]) {
+            lumenTheme = [t retain];
+            [[NSUserDefaults standardUserDefaults] registerDefaults:
+                [NSDictionary dictionaryWithObject:path forKey:@"GSTheme"]];
+            [GSTheme setTheme:lumenTheme];
+            break;
+        }
+    }
+}
+
+- (NSMenuItem *)addItemTo:(NSMenu *)menu
+                    title:(NSString *)title
+                   action:(SEL)action
+                   target:(id)target
+            keyEquivalent:(NSString *)key
+             modifierMask:(NSUInteger)mask {
+    NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:key ?: @""];
+    if (target) [item setTarget:target];
+    if ([key length] > 0) [item setKeyEquivalentModifierMask:mask];
+    return item;
+}
+
+- (void)installMainMenu {
+    NSMenu *mainMenu = [[[NSMenu alloc] initWithTitle:@"Reader"] autorelease];
+    NSUInteger cmd = NSCommandKeyMask;
+    NSUInteger cmdShift = NSCommandKeyMask | NSShiftKeyMask;
+
+    // Reader menu
+    NSMenu *appMenu = [[[NSMenu alloc] initWithTitle:@"Reader"] autorelease];
+    [[mainMenu addItemWithTitle:@"Reader" action:NULL keyEquivalent:@""] setSubmenu:appMenu];
+    [self addItemTo:appMenu title:@"About Lumen Reader" action:@selector(showAboutPanel:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:appMenu title:@"Subscribe to Feed…" action:@selector(showSubscribePanel:) target:controller
+      keyEquivalent:@"n" modifierMask:cmd];
+    [self addItemTo:appMenu title:@"Refresh All Feeds" action:@selector(refreshAllFeeds:) target:controller
+      keyEquivalent:@"r" modifierMask:cmd];
+    [self addItemTo:appMenu title:@"Refresh Selected Feed" action:@selector(refreshSelectedFeed:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:appMenu title:@"Unsubscribe Selected Feed" action:@selector(unsubscribeSelectedFeed:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:appMenu title:@"Import OPML…" action:@selector(importOPMLAction:) target:controller
+      keyEquivalent:@"i" modifierMask:cmd];
+    [self addItemTo:appMenu title:@"Export OPML…" action:@selector(exportOPMLAction:) target:controller
+      keyEquivalent:@"e" modifierMask:cmd];
+    [self addItemTo:appMenu title:@"Import Classic Grr Library…" action:@selector(importLegacyGrrAction:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:appMenu title:@"Quit Reader" action:@selector(terminate:) target:NSApp
+      keyEquivalent:@"q" modifierMask:cmd];
+
+    // Edit menu
+    NSMenu *editMenu = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
+    [[mainMenu addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:editMenu];
+    [self addItemTo:editMenu title:@"Copy" action:@selector(copy:) target:nil
+      keyEquivalent:@"c" modifierMask:cmd];
+    [self addItemTo:editMenu title:@"Select All" action:@selector(selectAll:) target:nil
+      keyEquivalent:@"a" modifierMask:cmd];
+    [editMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:editMenu title:@"Find Articles…" action:@selector(focusSearchField:) target:controller
+      keyEquivalent:@"f" modifierMask:cmd];
+    [self addItemTo:editMenu title:@"Clear Search" action:@selector(clearSearch:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+
+    // Article menu
+    NSMenu *artMenu = [[[NSMenu alloc] initWithTitle:@"Article"] autorelease];
+    [[mainMenu addItemWithTitle:@"Article" action:NULL keyEquivalent:@""] setSubmenu:artMenu];
+    [self addItemTo:artMenu title:@"Next Article" action:@selector(selectNextArticle:) target:controller
+      keyEquivalent:@"]" modifierMask:cmd];
+    [self addItemTo:artMenu title:@"Previous Article" action:@selector(selectPreviousArticle:) target:controller
+      keyEquivalent:@"[" modifierMask:cmd];
+    [artMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:artMenu title:@"Toggle Read / Unread" action:@selector(toggleSelectedRead:) target:controller
+      keyEquivalent:@"u" modifierMask:cmd];
+    [self addItemTo:artMenu title:@"Toggle Favorite" action:@selector(toggleSelectedFavorite:) target:controller
+      keyEquivalent:@"d" modifierMask:cmd];
+    [self addItemTo:artMenu title:@"Mark All as Read" action:@selector(markAllReadAction:) target:controller
+      keyEquivalent:@"A" modifierMask:cmdShift];
+    [artMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:artMenu title:@"Copy Article Link" action:@selector(copySelectedLink:) target:controller
+      keyEquivalent:@"L" modifierMask:cmdShift];
+    [self addItemTo:artMenu title:@"Open Article Link" action:@selector(openSelectedLink:) target:controller
+      keyEquivalent:@"o" modifierMask:cmd];
+
+    // View menu
+    NSMenu *viewMenu = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
+    [[mainMenu addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:viewMenu];
+    [self addItemTo:viewMenu title:@"Toggle Reading Mode" action:@selector(toggleReadingMode:) target:controller
+      keyEquivalent:@"R" modifierMask:cmdShift];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:viewMenu title:@"Show All Articles" action:@selector(filterAllAction:) target:controller
+      keyEquivalent:@"1" modifierMask:cmd];
+    [self addItemTo:viewMenu title:@"Show Unread Only" action:@selector(filterUnreadAction:) target:controller
+      keyEquivalent:@"2" modifierMask:cmd];
+    [self addItemTo:viewMenu title:@"Show Favorites Only" action:@selector(filterFavoritesAction:) target:controller
+      keyEquivalent:@"3" modifierMask:cmd];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:viewMenu title:@"Larger Text" action:@selector(increaseFontSize:) target:controller
+      keyEquivalent:@"+" modifierMask:cmd];
+    [self addItemTo:viewMenu title:@"Smaller Text" action:@selector(decreaseFontSize:) target:controller
+      keyEquivalent:@"-" modifierMask:cmd];
+    [self addItemTo:viewMenu title:@"Reset Text Size" action:@selector(resetFontSize:) target:controller
+      keyEquivalent:@"0" modifierMask:cmd];
+    [self addItemTo:viewMenu title:@"Toggle Serif Typography" action:@selector(toggleSerifFont:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:viewMenu title:@"Paper Light Theme" action:@selector(setThemeLight:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:viewMenu title:@"Warm Sepia Theme" action:@selector(setThemeSepia:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:viewMenu title:@"Slate Dark Theme" action:@selector(setThemeDark:) target:controller
+      keyEquivalent:@"" modifierMask:0];
+
+    [NSApp setMainMenu:mainMenu];
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    (void)note;
+    [self loadLumenTheme];
+    controller = [[LRReaderController alloc] init];
+    [self installMainMenu];
+    [controller startApplication];
+}
+
+- (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
+    (void)app;
+    NSString *ext = [[filename pathExtension] lowercaseString];
+    if ([ext isEqualToString:@"opml"] || [ext isEqualToString:@"xml"]) {
+        return [controller importOPMLFromPath:filename];
+    }
+    return NO;
+}
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
+    (void)app;
+    return YES;
+}
+
+@end
+
+int main(int argc, const char *argv[]) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    [[NSUserDefaults standardUserDefaults] registerDefaults:
+        [NSDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"]];
+    [NSApplication sharedApplication];
+    LRAppDelegate *delegate = [[LRAppDelegate alloc] init];
+    [NSApp setDelegate:delegate];
+    [NSApp run];
+    [delegate release];
+    [pool drain];
+    return 0;
+}

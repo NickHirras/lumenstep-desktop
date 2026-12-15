@@ -1,28 +1,35 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>
+#import "../kit/LumenKit.h"
 
 #define R NSMakeRect
-static NSColor *rgb(unsigned n) {
-    return [NSColor colorWithCalibratedRed:(n>>16)/255. green:((n>>8)&255)/255. blue:(n&255)/255. alpha:1];
+
+static NSColor *rgb(unsigned int n) {
+    return LMRawColor(n);
 }
-enum { blue=0x4263eb, line=0xcbd2e0, track=0xe5eaf3, white=0xffffff };
-static void pill(NSRect r, CGFloat radius, unsigned fill, unsigned edge) {
+
+static void pill(NSRect r, CGFloat radius, unsigned int fill, unsigned int edge, BOOL hasEdge) {
     if (NSIsEmptyRect(r)) return;
-    radius=MIN(radius,MIN(NSWidth(r),NSHeight(r))/2);
-    if (edge) {
+    radius = MIN(radius, MIN(NSWidth(r), NSHeight(r)) / 2.0);
+    if (hasEdge) {
         [rgb(edge) set];
         [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] fill];
-        r=NSInsetRect(r,1,1);
-        radius=MAX(0,radius-1);
+        r = NSInsetRect(r, 1, 1);
+        radius = MAX(0, radius - 1);
     }
     [rgb(fill) set];
     [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] fill];
 }
-static NSImage *branchGlyph(BOOL selected) {
+
+static void pillOpt(NSRect r, CGFloat radius, unsigned int fill, unsigned int edge) {
+    pill(r, radius, fill, edge, edge != 0);
+}
+
+static NSImage *branchGlyph(BOOL selected, const LMPalette *p) {
     NSImage *image = [[[NSImage alloc] initWithSize:NSMakeSize(10, 12)] autorelease];
     [image lockFocus];
-    [rgb(selected ? white : 0x52627e) set];
+    [rgb(selected ? p->onAccent : p->mutedStrong) set];
     NSBezierPath *chevron = [NSBezierPath bezierPath];
     [chevron setLineWidth:1.6];
     [chevron moveToPoint:NSMakePoint(3, 9)];
@@ -32,236 +39,613 @@ static NSImage *branchGlyph(BOOL selected) {
     [image unlockFocus];
     return image;
 }
-@interface LumenTheme : GSTheme {
-    NSColorList *palette;
+
+// Dynamically draws checkboxes, radios and popup chevrons using the live palette.
+// Uses the Class object as NSCustomImageRep's delegate so copied/transferred reps
+// never hold a dangling instance pointer.
+@interface LumenThemeImage : NSImage
++ (void)drawGlyphCheck:(id)rep;
++ (void)drawGlyphChecked:(id)rep;
++ (void)drawGlyphRadio:(id)rep;
++ (void)drawGlyphSelected:(id)rep;
++ (void)drawGlyphNibble:(id)rep;
+@end
+
+@implementation LumenThemeImage
+static SEL selectorForThemeGlyph(NSString *path) {
+    NSString *name = [[path lastPathComponent] stringByDeletingPathExtension];
+    if ([name isEqual:@"Check"]) return @selector(drawGlyphCheck:);
+    if ([name isEqual:@"Checked"]) return @selector(drawGlyphChecked:);
+    if ([name isEqual:@"Radio"]) return @selector(drawGlyphRadio:);
+    if ([name isEqual:@"Selected"]) return @selector(drawGlyphSelected:);
+    if ([name isEqual:@"common_Nibble"]) return @selector(drawGlyphNibble:);
+    return NULL;
+}
+
+- (void)installDynamicGlyph:(SEL)sel {
+    NSArray *existing = [NSArray arrayWithArray:[self representations]];
+    for (NSImageRep *rep in existing) [self removeRepresentation:rep];
+    [self setCacheMode:NSImageCacheNever];
+    [self setSize:NSMakeSize(18, 18)];
+    NSCustomImageRep *rep = [[[NSCustomImageRep alloc]
+        initWithDrawSelector:sel delegate:[LumenThemeImage class]] autorelease];
+    [rep setSize:NSMakeSize(18, 18)];
+    [self addRepresentation:rep];
+}
+
+- (id)initByReferencingFile:(NSString *)fileName {
+    self = [super initByReferencingFile:fileName];
+    if (!self) return nil;
+    SEL sel = selectorForThemeGlyph(fileName);
+    if (sel) [self installDynamicGlyph:sel];
+    return self;
+}
+
+- (id)initWithContentsOfFile:(NSString *)fileName {
+    self = [super initWithContentsOfFile:fileName];
+    if (!self) return nil;
+    SEL sel = selectorForThemeGlyph(fileName);
+    if (sel) [self installDynamicGlyph:sel];
+    return self;
+}
+
++ (void)drawGlyphCheck:(id)rep {
+    LMPalette p = LMPaletteCurrent();
+    NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:R(1.75, 1.75, 14.5, 14.5)
+        xRadius:3.5 yRadius:3.5];
+    [rgb(p.controlBg) setFill];
+    [box fill];
+    [rgb(p.checkboxBorder) setStroke];
+    [box setLineWidth:1.25];
+    [box stroke];
+}
+
++ (void)drawGlyphChecked:(id)rep {
+    LMPalette p = LMPaletteCurrent();
+    NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:R(1.0, 1.0, 16.0, 16.0)
+        xRadius:3.75 yRadius:3.75];
+    [rgb(p.accentFill) setFill];
+    [box fill];
+    NSBezierPath *mark = [NSBezierPath bezierPath];
+    [mark setLineWidth:2.0];
+    [mark setLineCapStyle:NSRoundLineCapStyle];
+    [mark setLineJoinStyle:NSRoundLineJoinStyle];
+    [mark moveToPoint:NSMakePoint(4.5, 9.25)];
+    [mark lineToPoint:NSMakePoint(7.75, 6.0)];
+    [mark lineToPoint:NSMakePoint(13.5, 12.25)];
+    [rgb(p.onAccent) setStroke];
+    [mark stroke];
+}
+
++ (void)drawGlyphRadio:(id)rep {
+    LMPalette p = LMPaletteCurrent();
+    NSBezierPath *circle = [NSBezierPath bezierPathWithOvalInRect:R(1.75, 1.75, 14.5, 14.5)];
+    [rgb(p.controlBg) setFill];
+    [circle fill];
+    [rgb(p.checkboxBorder) setStroke];
+    [circle setLineWidth:1.25];
+    [circle stroke];
+}
+
++ (void)drawGlyphSelected:(id)rep {
+    LMPalette p = LMPaletteCurrent();
+    NSBezierPath *outer = [NSBezierPath bezierPathWithOvalInRect:R(0.75, 0.75, 16.5, 16.5)];
+    [rgb(p.accentFill) setFill];
+    [outer fill];
+    NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:R(5.25, 5.25, 7.5, 7.5)];
+    [rgb(p.onAccent) setFill];
+    [dot fill];
+}
+
++ (void)drawGlyphNibble:(id)rep {
+    LMPalette p = LMPaletteCurrent();
+    NSBezierPath *arrows = [NSBezierPath bezierPath];
+    [arrows setLineWidth:1.5];
+    [arrows setLineCapStyle:NSRoundLineCapStyle];
+    [arrows setLineJoinStyle:NSRoundLineJoinStyle];
+    [arrows moveToPoint:NSMakePoint(5.0, 10.75)];
+    [arrows lineToPoint:NSMakePoint(9.0, 14.5)];
+    [arrows lineToPoint:NSMakePoint(13.0, 10.75)];
+    [arrows moveToPoint:NSMakePoint(5.0, 7.25)];
+    [arrows lineToPoint:NSMakePoint(9.0, 3.5)];
+    [arrows lineToPoint:NSMakePoint(13.0, 7.25)];
+    [rgb(p.mutedStrong) setStroke];
+    [arrows stroke];
 }
 @end
 
-@implementation LumenTheme
-- (void)activate {
-    [super activate];
-    if (getenv("LUMEN_DESKTOP")) {
-        Class menus=[[NSBundle bundleWithPath:@"/opt/LumenMenus.bundle"] principalClass];
-        [menus performSelector:@selector(start)];
+static void markViewTreeNeedsDisplay(NSView *view) {
+    if (!view) return;
+    [view setNeedsDisplay:YES];
+    if ([view isKindOfClass:[NSTableView class]]) {
+        NSTableView *tv = (NSTableView *)view;
+        [[tv headerView] setNeedsDisplay:YES];
+        [[tv cornerView] setNeedsDisplay:YES];
+    }
+    NSArray *subs = [view subviews];
+    for (NSUInteger i = 0; i < [subs count]; i++) {
+        markViewTreeNeedsDisplay([subs objectAtIndex:i]);
     }
 }
-- (void)dealloc { [palette release]; [super dealloc]; }
+
+@interface LumenTheme : GSTheme {
+    NSColorList *palette;
+    LMAppearance appearance;
+    BOOL hasAppearance;
+    BOOL active;
+    BOOL refreshing;
+    NSTimer *watcher;
+}
+- (LMPalette)currentPalette;
+- (uint32_t)lumenAppearancePacked;
+- (uint32_t)lumenRefreshAppearance;
+- (void)checkAppearance:(NSTimer *)timer;
+- (void)redrawAllWindows;
+@end
+
+@implementation LumenTheme
+
+- (id)initWithBundle:(NSBundle *)bundle {
+    self = [super initWithBundle:bundle];
+    if (!self) return nil;
+    appearance = LMAppearanceReadCached(YES);
+    hasAppearance = YES;
+    return self;
+}
+
+- (void)dealloc {
+    [watcher invalidate];
+    [watcher release];
+    [palette release];
+    [super dealloc];
+}
+
+- (LMPalette)currentPalette {
+    if (!hasAppearance) {
+        appearance = LMAppearanceReadCached(YES);
+        hasAppearance = YES;
+    }
+    return LMPaletteForAppearance(appearance);
+}
+
+- (uint32_t)lumenAppearancePacked {
+    if (!active) return 0u;
+    if (!hasAppearance) {
+        appearance = LMAppearanceReadCached(YES);
+        hasAppearance = YES;
+    }
+    return LMAppearancePack(appearance);
+}
+
+- (uint32_t)lumenRefreshAppearance {
+    [self checkAppearance:nil];
+    return [self lumenAppearancePacked];
+}
+
+- (void)startWatcher {
+    if (watcher) return;
+    watcher = [[NSTimer timerWithTimeInterval:0.25 target:self
+        selector:@selector(checkAppearance:) userInfo:nil repeats:YES] retain];
+    NSRunLoop *rl = [NSRunLoop currentRunLoop];
+    [rl addTimer:watcher forMode:NSDefaultRunLoopMode];
+    [rl addTimer:watcher forMode:NSRunLoopCommonModes];
+}
+
+- (void)stopWatcher {
+    if (!watcher) return;
+    [watcher invalidate];
+    [watcher release];
+    watcher = nil;
+}
+
+- (void)redrawAllWindows {
+    static NSString *const dynamicImageNames[] = {
+        @"GSSwitch", @"GSSwitchSelected", @"NSSwitch", @"NSHighlightedSwitch",
+        @"GSRadio", @"GSRadioSelected", @"NSRadioButton", @"common_Nibble"
+    };
+    for (size_t i = 0; i < sizeof(dynamicImageNames) / sizeof(dynamicImageNames[0]); i++) {
+        NSImage *img = [NSImage imageNamed:dynamicImageNames[i]];
+        if (img) [img recache];
+    }
+    if (!NSApp) return;
+    NSArray *windows = [NSArray arrayWithArray:[NSApp windows]];
+    for (NSUInteger i = 0; i < [windows count]; i++) {
+        NSWindow *w = [windows objectAtIndex:i];
+        NSView *content = [w contentView];
+        NSView *root = [content superview] ?: content;
+        markViewTreeNeedsDisplay(root);
+        [w setViewsNeedDisplay:YES];
+        if ([w isVisible]) [w displayIfNeeded];
+    }
+    NSMenu *mainMenu = [NSApp mainMenu];
+    if (mainMenu && [[mainMenu menuRepresentation] isKindOfClass:[NSView class]]) {
+        [(NSView *)[mainMenu menuRepresentation] setNeedsDisplay:YES];
+    }
+}
+
+- (void)checkAppearance:(NSTimer *)timer {
+    if (!active || refreshing) return;
+    LMAppearance next = LMAppearanceReadCached(YES);
+    if (!hasAppearance || !LMAppearanceEqual(appearance, next)) {
+        appearance = next;
+        hasAppearance = YES;
+        refreshing = YES;
+        [palette release];
+        palette = nil;
+        [self colorFlush:nil state:-1];
+        [self deactivate];
+        [self activate];
+        refreshing = NO;
+    }
+}
+
+- (void)activate {
+    if (!refreshing) {
+        appearance = LMAppearanceReadCached(YES);
+        hasAppearance = YES;
+    }
+    active = YES;
+    [palette release];
+    palette = nil;
+    [self colorFlush:nil state:-1];
+    [super activate];
+    if (getenv("LUMEN_DESKTOP")) {
+        Class menus = [[NSBundle bundleWithPath:@"/opt/LumenMenus.bundle"] principalClass];
+        [menus performSelector:@selector(start)];
+    }
+    [self startWatcher];
+    [[NSNotificationCenter defaultCenter] postNotificationName:LMAppearanceDidChangeNotification object:self];
+    [self redrawAllWindows];
+}
+
+- (void)deactivate {
+    if (!refreshing) {
+        active = NO;
+        [self stopWatcher];
+    }
+    [palette release];
+    palette = nil;
+    [self colorFlush:nil state:-1];
+    [super deactivate];
+    if (!refreshing) {
+        [[NSNotificationCenter defaultCenter] postNotificationName:LMAppearanceDidChangeNotification object:self];
+    }
+}
+
+- (Class)imageClass {
+    return [LumenThemeImage class];
+}
+
 - (NSColorList *)colors {
     if (!palette) {
-        palette=[[NSColorList alloc] initWithName:@"System"];
-        [palette setColor:rgb(0xf6f8fc) forKey:@"windowBackgroundColor"];
-        [palette setColor:rgb(0xf6f8fc) forKey:@"controlColor"];
-        [palette setColor:rgb(white) forKey:@"controlBackgroundColor"];
-        [palette setColor:rgb(0x202b43) forKey:@"controlTextColor"];
-        [palette setColor:rgb(0x202b43) forKey:@"textColor"];
-        [palette setColor:rgb(0x919bad) forKey:@"disabledControlTextColor"];
-        [palette setColor:rgb(0xd5e2ff) forKey:@"selectedTextBackgroundColor"];
-        [palette setColor:rgb(blue) forKey:@"selectedControlColor"];
-        [palette setColor:rgb(white) forKey:@"selectedControlTextColor"];
+        LMPalette p = [self currentPalette];
+        palette = [[NSColorList alloc] initWithName:@"System"];
+        [palette setColor:rgb(p.windowBg) forKey:@"windowBackgroundColor"];
+        [palette setColor:rgb(p.headerBg) forKey:@"windowFrameColor"];
+        [palette setColor:rgb(p.ink) forKey:@"windowFrameTextColor"];
+        [palette setColor:rgb(p.windowBg) forKey:@"controlColor"];
+        [palette setColor:rgb(p.controlBg) forKey:@"controlBackgroundColor"];
+        [palette setColor:rgb(p.controlBg) forKey:@"textBackgroundColor"];
+        [palette setColor:rgb(p.ink) forKey:@"controlTextColor"];
+        [palette setColor:rgb(p.ink) forKey:@"textColor"];
+        [palette setColor:rgb(p.ink) forKey:@"labelColor"];
+        [palette setColor:rgb(p.muted) forKey:@"secondaryLabelColor"];
+        [palette setColor:rgb(p.disabledText) forKey:@"tertiaryLabelColor"];
+        [palette setColor:rgb(p.border) forKey:@"quaternaryLabelColor"];
+        [palette setColor:rgb(p.disabledText) forKey:@"disabledControlTextColor"];
+        [palette setColor:rgb(p.accentSoft) forKey:@"selectedTextBackgroundColor"];
+        [palette setColor:rgb(p.ink) forKey:@"selectedTextColor"];
+        [palette setColor:rgb(p.accentFill) forKey:@"selectedControlColor"];
+        [palette setColor:rgb(p.onAccent) forKey:@"selectedControlTextColor"];
+        [palette setColor:rgb(p.accentFill) forKey:@"alternateSelectedControlColor"];
+        [palette setColor:rgb(p.onAccent) forKey:@"alternateSelectedControlTextColor"];
+        [palette setColor:rgb(p.accentSoft) forKey:@"secondarySelectedControlColor"];
+        [palette setColor:rgb(p.accentFill) forKey:@"selectedMenuItemColor"];
+        [palette setColor:rgb(p.onAccent) forKey:@"selectedMenuItemTextColor"];
+        [palette setColor:rgb(p.headerCellBg) forKey:@"headerColor"];
+        [palette setColor:rgb(p.headerText) forKey:@"headerTextColor"];
+        [palette setColor:rgb(p.border) forKey:@"gridColor"];
+        [palette setColor:rgb(p.scrollerBg) forKey:@"scrollBarColor"];
+        [palette setColor:rgb(p.scrollerKnob) forKey:@"knobColor"];
+        [palette setColor:rgb(p.scrollerKnobActive) forKey:@"selectedKnobColor"];
+        [palette setColor:rgb(p.surfaceAltBg) forKey:@"controlHighlightColor"];
+        [palette setColor:rgb(p.controlBg) forKey:@"controlLightHighlightColor"];
+        [palette setColor:rgb(p.border) forKey:@"controlShadowColor"];
+        [palette setColor:rgb(p.borderStrong) forKey:@"controlDarkShadowColor"];
+        [palette setColor:rgb(p.controlBg) forKey:@"highlightColor"];
+        [palette setColor:rgb(p.dark ? 0x0b0d12 : 0xb8c0d0) forKey:@"shadowColor"];
+        [palette setColor:rgb(p.dark ? p.surfaceAltBg : 0xffffff) forKey:@"toolTipColor"];
+        [palette setColor:rgb(p.ink) forKey:@"toolTipTextColor"];
+        [palette setColor:rgb(p.accentFocus) forKey:@"keyboardFocusIndicatorColor"];
     }
     return palette;
 }
+
 - (void)drawButton:(NSRect)r in:(NSCell *)cell view:(NSView *)view style:(int)style state:(GSThemeControlState)s {
-    BOOL down=s==GSThemeHighlightedState || s==GSThemeHighlightedFirstResponderState;
-    BOOL primary=([cell isKindOfClass:[NSButtonCell class]] &&
-         [[(NSButtonCell *)cell keyEquivalent] isEqual:@"\r"]);
-    if (![cell isEnabled]) pill(r,8,0xf1f3f7,0xe7eaf1);
-    else if (primary) pill(r,8,down?0x304cc6:blue,0);
-    else if (down || s>=GSThemeSelectedFirstResponderState) pill(r,8,0xdfe7ff,0x98aff9);
-    else pill(r,8,white,line);
+    LMPalette p = [self currentPalette];
+    BOOL down = s == GSThemeHighlightedState || s == GSThemeHighlightedFirstResponderState;
+    BOOL primary = ([cell isKindOfClass:[NSButtonCell class]] &&
+        [[(NSButtonCell *)cell keyEquivalent] isEqual:@"\r"]);
+    if (![cell isEnabled]) pillOpt(r, 8, p.disabledButtonBg, p.disabledButtonBorder);
+    else if (primary) pillOpt(r, 8, down ? p.accentPressed : p.accentFill, 0);
+    else if (down || s >= GSThemeSelectedFirstResponderState) pillOpt(r, 8, p.accentSoft, p.accentBorder);
+    else pillOpt(r, 8, p.controlBg, p.border);
 }
+
+// Keep primary default-button titles legible (white-on-accent) even when apps use plain titles.
+- (NSRect)_overrideNSButtonCellMethod_drawTitle:(NSAttributedString *)title
+                                      withFrame:(NSRect)frame
+                                         inView:(NSView *)controlView {
+    NSButtonCell *cell = (NSButtonCell *)self;
+    SEL sel = @selector(drawTitle:withFrame:inView:);
+    IMP original = [[GSTheme theme] overriddenMethod:sel for:cell];
+    NSAttributedString *drawn = title;
+    if ([cell isEnabled] && [cell isBordered] && [[cell keyEquivalent] isEqual:@"\r"] && [title length] > 0) {
+        NSMutableAttributedString *copy = [[[NSMutableAttributedString alloc] initWithAttributedString:title] autorelease];
+        [copy addAttribute:NSForegroundColorAttributeName value:rgb(0xffffff)
+                     range:NSMakeRange(0, [copy length])];
+        drawn = copy;
+    }
+    if (original) {
+        return ((NSRect(*)(id, SEL, NSAttributedString *, NSRect, NSView *))original)(cell, sel, drawn, frame, controlView);
+    }
+    return frame;
+}
+
 - (void)drawFocusFrame:(NSRect)r view:(NSView *)view {
-    [rgb(0x95adff) set];
-    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r,.5,.5) xRadius:6 yRadius:6] stroke];
+    LMPalette p = [self currentPalette];
+    [rgb(p.accentFocus) set];
+    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, .5, .5) xRadius:6 yRadius:6] stroke];
 }
+
 - (NSRect)_overrideNSTextFieldCellMethod_titleRectForBounds:(NSRect)r {
-    NSTextFieldCell *cell=(NSTextFieldCell *)self;
-    typedef NSRect (*RectMethod)(id,SEL,NSRect);
-    RectMethod base=(RectMethod)[NSCell instanceMethodForSelector:@selector(titleRectForBounds:)];
-    NSRect text=base(cell,@selector(titleRectForBounds:),r);
-    if ([cell isBezeled] && NSHeight(r)>=30 && NSHeight(r)<=40 && NSWidth(r)>72) {
-        CGFloat inset=MAX(0,floor((NSHeight(text)-[[cell font] defaultLineHeightForFont]-2)/2));
-        text=NSInsetRect(text,5,inset);
+    NSTextFieldCell *cell = (NSTextFieldCell *)self;
+    typedef NSRect (*RectMethod)(id, SEL, NSRect);
+    RectMethod base = (RectMethod)[NSCell instanceMethodForSelector:@selector(titleRectForBounds:)];
+    NSRect text = base(cell, @selector(titleRectForBounds:), r);
+    if ([cell isBezeled] && NSHeight(r) >= 30 && NSHeight(r) <= 40 && NSWidth(r) > 72) {
+        CGFloat inset = MAX(0, floor((NSHeight(text) - [[cell font] defaultLineHeightForFont] - 2) / 2));
+        text = NSInsetRect(text, 5, inset);
     }
     return text;
 }
+
 - (void)drawBorderType:(NSBorderType)t frame:(NSRect)r view:(NSView *)v {
-    if (t==NSNoBorder) return;
+    if (t == NSNoBorder) return;
     if ([v isKindOfClass:[NSTextField class]] || [v isKindOfClass:[NSDatePicker class]] || [v isKindOfClass:[NSScrollView class]]) {
-        BOOL focus=[v isKindOfClass:[NSTextField class]] && [(NSTextField *)v currentEditor];
-        pill(r,7,white,focus?blue:line);
+        LMPalette p = [self currentPalette];
+        BOOL focus = [v isKindOfClass:[NSTextField class]] && [(NSTextField *)v currentEditor];
+        pillOpt(r, 7, p.controlBg, focus ? p.accentFocus : p.border);
     } else [super drawBorderType:t frame:r view:v];
 }
+
 - (void)drawSwitchInRect:(NSRect)r forState:(NSControlStateValue)s enabled:(BOOL)e {
-    CGFloat h=MIN(24,MIN(NSHeight(r),NSWidth(r)*.6)), w=h*1.75;
-    NSRect b=R(NSMidX(r)-w/2,NSMidY(r)-h/2,w,h);
-    pill(b,h/2,e?(s?blue:0xbcc5d5):track,0);
-    pill(R(NSMinX(b)+3+(s?w-h:0),NSMinY(b)+3,h-6,h-6),h,white,0);
+    LMPalette p = [self currentPalette];
+    CGFloat h = MIN(24, MIN(NSHeight(r), NSWidth(r) * .6)), w = h * 1.75;
+    NSRect b = R(NSMidX(r) - w / 2, NSMidY(r) - h / 2, w, h);
+    pillOpt(b, h / 2, e ? (s ? p.accentFill : p.switchOffBg) : p.track, 0);
+    pillOpt(R(NSMinX(b) + 3 + (s ? w - h : 0), NSMinY(b) + 3, h - 6, h - 6), h,
+            e ? p.onAccent : p.switchDisabledThumb, 0);
 }
+
 - (void)drawSegmentedControlSegment:(NSCell *)cell withFrame:(NSRect)r inView:(NSView *)v
      style:(NSSegmentStyle)style state:(GSThemeControlState)s roundedLeft:(BOOL)l roundedRight:(BOOL)right {
+    LMPalette p = [self currentPalette];
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(r);
-    pill(R(NSMinX(r)-(l?0:9),NSMinY(r),NSWidth(r)+(l?0:9)+(right?0:9),NSHeight(r)),8,0xeef1f7,0);
-    if (s==GSThemeSelectedState) pill(NSInsetRect(r,2,2),6,white,0xd7deea);
+    pillOpt(R(NSMinX(r) - (l ? 0 : 9), NSMinY(r), NSWidth(r) + (l ? 0 : 9) + (right ? 0 : 9), NSHeight(r)),
+            8, p.segmentedBg, 0);
+    if (s == GSThemeSelectedState) pillOpt(NSInsetRect(r, 2, 2), 6, p.segmentedSelectedBg, p.segmentedSelectedBorder);
     [NSGraphicsContext restoreGraphicsState];
 }
+
 - (void)drawSliderBorderAndBackground:(NSBorderType)t frame:(NSRect)r inCell:(NSCell *)c isHorizontal:(BOOL)h {
-    if ([(NSSliderCell *)c sliderType]!=NSLinearSlider)
+    if ([(NSSliderCell *)c sliderType] != NSLinearSlider)
         [super drawSliderBorderAndBackground:t frame:r inCell:c isHorizontal:h];
 }
+
 - (void)drawBarInside:(NSRect)r inCell:(NSCell *)c flipped:(BOOL)f {
-    NSRect k=[(NSSliderCell *)c knobRectFlipped:f];
-    BOOL vert=NSHeight(r)>NSWidth(r);
-    NSRect b=vert?R(NSMidX(r)-3,NSMinY(r),6,NSHeight(r)):R(NSMinX(r),NSMidY(r)-3,NSWidth(r),6);
-    pill(b,3,track,0);
-    if (!vert) b.size.width=NSMidX(k)-NSMinX(r);
-    else if (f) { b.size.height=NSMaxY(r)-NSMidY(k); b.origin.y=NSMidY(k); }
-    else b.size.height=NSMidY(k)-NSMinY(r);
-    pill(b,3,[c isEnabled]?blue:line,0);
+    LMPalette p = [self currentPalette];
+    NSRect k = [(NSSliderCell *)c knobRectFlipped:f];
+    BOOL vert = NSHeight(r) > NSWidth(r);
+    NSRect b = vert ? R(NSMidX(r) - 3, NSMinY(r), 6, NSHeight(r)) : R(NSMinX(r), NSMidY(r) - 3, NSWidth(r), 6);
+    pillOpt(b, 3, p.track, 0);
+    if (!vert) b.size.width = NSMidX(k) - NSMinX(r);
+    else if (f) { b.size.height = NSMaxY(r) - NSMidY(k); b.origin.y = NSMidY(k); }
+    else b.size.height = NSMidY(k) - NSMinY(r);
+    pillOpt(b, 3, [c isEnabled] ? p.accentFill : p.border, 0);
 }
+
 - (void)drawKnobInCell:(NSCell *)c {
-    NSRect k=[(NSSliderCell *)c knobRectFlipped:[[c controlView] isFlipped]];
-    NSRect b=R(NSMidX(k)-9,NSMidY(k)-9,18,18);
-    pill(b,9,[c isEnabled]?blue:line,0);
-    pill(NSInsetRect(b,3,3),6,white,0);
+    LMPalette p = [self currentPalette];
+    NSRect k = [(NSSliderCell *)c knobRectFlipped:[[c controlView] isFlipped]];
+    NSRect b = R(NSMidX(k) - 9, NSMidY(k) - 9, 18, 18);
+    pillOpt(b, 9, [c isEnabled] ? p.accentFill : p.border, 0);
+    pillOpt(NSInsetRect(b, 3, 3), 6, p.onAccent, 0);
 }
-- (void)drawProgressIndicator:(NSProgressIndicator *)p withBounds:(NSRect)b withClip:(NSRect)clip
+
+- (void)drawProgressIndicator:(NSProgressIndicator *)pi withBounds:(NSRect)b withClip:(NSRect)clip
                       atCount:(int)count forValue:(double)value {
-    if ([p style]==NSProgressIndicatorSpinningStyle) {
-        CGFloat unit=MIN(NSWidth(b),NSHeight(b))/8;
-        for (int i=0;i<12;i++) {
-            double rad=(i+count)*M_PI/6;
-            CGFloat x=NSMidX(b)+3*unit*cos(rad),y=NSMidY(b)+3*unit*sin(rad);
-            [[rgb(blue) colorWithAlphaComponent:(i+1)/12.] set];
-            [[NSBezierPath bezierPathWithOvalInRect:R(x-unit*.57,y-unit*.57,unit*1.14,unit*1.14)] fill];
+    LMPalette p = [self currentPalette];
+    if ([pi style] == NSProgressIndicatorSpinningStyle) {
+        CGFloat unit = MIN(NSWidth(b), NSHeight(b)) / 8;
+        unsigned int dotColor = p.dark ? p.accentText : p.accentFill;
+        for (int i = 0; i < 12; i++) {
+            double rad = (i + count) * M_PI / 6;
+            CGFloat x = NSMidX(b) + 3 * unit * cos(rad), y = NSMidY(b) + 3 * unit * sin(rad);
+            [[rgb(dotColor) colorWithAlphaComponent:(i + 1) / 12.] set];
+            [[NSBezierPath bezierPathWithOvalInRect:R(x - unit * .57, y - unit * .57, unit * 1.14, unit * 1.14)] fill];
         }
         return;
     }
-    pill(b,8,track,0);
-    if ([p isIndeterminate]) {
-        b.origin.x+=NSWidth(b)*.33*(1-cos(count*M_PI/12));
-        b.size.width*=.34;
-    } else b.size.width*=value;
-    pill(b,8,blue,0);
+    pillOpt(b, 8, p.track, 0);
+    if ([pi isIndeterminate]) {
+        b.origin.x += NSWidth(b) * .33 * (1 - cos(count * M_PI / 12));
+        b.size.width *= .34;
+    } else b.size.width *= value;
+    pillOpt(b, 8, p.accentFill, 0);
 }
+
 - (void)drawStepperCell:(NSCell *)c withFrame:(NSRect)r inView:(NSView *)v highlightUp:(BOOL)up highlightDown:(BOOL)down {
-    pill(r,6,white,line);
-    CGFloat x=NSMidX(r);
-    for (int i=-1;i<=1;i+=2) {
-        CGFloat y=NSMidY(r)+i*NSHeight(r)/4;
-        [rgb((i<0?up:down)?blue:0x45526a) set];
-        NSBezierPath *p=[NSBezierPath bezierPath];
-        [p setLineWidth:1.7];
-        [p moveToPoint:NSMakePoint(x-3,y-i)];
-        [p lineToPoint:NSMakePoint(x,y+2*i)];
-        [p lineToPoint:NSMakePoint(x+3,y-i)];
-        [p stroke];
+    LMPalette p = [self currentPalette];
+    pillOpt(r, 6, p.controlBg, p.border);
+    CGFloat x = NSMidX(r);
+    for (int i = -1; i <= 1; i += 2) {
+        CGFloat y = NSMidY(r) + i * NSHeight(r) / 4;
+        [rgb((i < 0 ? up : down) ? p.accentText : p.mutedStrong) set];
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path setLineWidth:1.7];
+        [path moveToPoint:NSMakePoint(x - 3, y - i)];
+        [path lineToPoint:NSMakePoint(x, y + 2 * i)];
+        [path lineToPoint:NSMakePoint(x + 3, y - i)];
+        [path stroke];
     }
 }
+
 - (NSColor *)colorNamed:(NSString *)name state:(GSThemeControlState)state {
-    if ([name isEqual:@"highlightedTableRowBackgroundColor"]) return rgb(0xdce7ff);
+    LMPalette p = [self currentPalette];
+    if ([name isEqual:@"highlightedTableRowBackgroundColor"]) return rgb(p.accentSoft);
+    if ([name isEqual:@"highlightedTableRowTextColor"]) return rgb(p.ink);
     return [super colorNamed:name state:state];
 }
-- (NSColor *)tableHeaderTextColorForState:(GSThemeControlState)state { return rgb(0x3e4d68); }
-- (NSColor *)browserHeaderTextColor { return rgb(0x3e4d68); }
+
+- (NSColor *)tableHeaderTextColorForState:(GSThemeControlState)state {
+    return rgb([self currentPalette].headerText);
+}
+
+- (NSColor *)browserHeaderTextColor {
+    return rgb([self currentPalette].headerText);
+}
+
 - (NSRect)browserHeaderDrawingRectForCell:(NSTableHeaderCell *)cell withFrame:(NSRect)frame {
     return NSInsetRect(frame, 6, 0);
 }
+
 - (void)drawBrowserHeaderCell:(NSTableHeaderCell *)cell withFrame:(NSRect)frame inView:(NSView *)view {
-    pill(frame, 5, 0xeef2fa, 0);
+    pillOpt(frame, 5, [self currentPalette].headerCellBg, 0);
 }
+
+- (void)drawTableCornerView:(NSView *)cornerView withClip:(NSRect)aRect {
+    pillOpt(aRect, 0, [self currentPalette].headerCellBg, 0);
+}
+
 - (BOOL)browserUseBezels { return NO; }
-- (NSImage *)branchImage { return branchGlyph(NO); }
-- (NSImage *)highlightedBranchImage { return branchGlyph(YES); }
+
+- (NSImage *)branchImage {
+    LMPalette p = [self currentPalette];
+    return branchGlyph(NO, &p);
+}
+
+- (NSImage *)highlightedBranchImage {
+    LMPalette p = [self currentPalette];
+    return branchGlyph(YES, &p);
+}
+
 - (NSRect)drawColorWellBorder:(NSColorWell *)w withBounds:(NSRect)b withClip:(NSRect)c {
     if (![w isBordered]) return b;
-    pill(b,8,white,[w isActive]?blue:line);
-    return NSInsetRect(b,5,5);
+    LMPalette p = [self currentPalette];
+    pillOpt(b, 8, p.controlBg, [w isActive] ? p.accentFocus : p.border);
+    return NSInsetRect(b, 5, 5);
 }
+
 - (void)drawScrollViewRect:(NSRect)clip inView:(NSView *)view {
-    NSScrollView *sc=(NSScrollView *)view;
-    if ([sc borderType]!=NSNoBorder) pill([sc bounds],5,white,line);
+    NSScrollView *sc = (NSScrollView *)view;
+    LMPalette p = [self currentPalette];
+    if ([sc borderType] != NSNoBorder) pillOpt([sc bounds], 5, p.controlBg, p.border);
     else if ([sc drawsBackground]) { [[sc backgroundColor] set]; NSRectFill(clip); }
 }
+
 - (float)defaultScrollerWidth { return 14; }
+
 - (void)drawScrollerRect:(NSRect)r inView:(NSView *)v hitPart:(NSScrollerPart)part isHorizontal:(BOOL)h {
-    NSScroller *s=(NSScroller *)v;
-    pill([s bounds],0,0xf4f6fa,0);
+    LMPalette p = [self currentPalette];
+    NSScroller *s = (NSScroller *)v;
+    pillOpt([s bounds], 0, p.scrollerBg, 0);
     if (![s isEnabled]) return;
-    NSRect k=[s rectForPart:NSScrollerKnob];
-    pill(NSInsetRect(k,h?1:3,h?3:1),5,part==NSScrollerKnob?0x8294b6:0xb7c1d3,0);
-    for (int i=0;i<2;i++) {
-        NSRect a=[s rectForPart:i?NSScrollerIncrementLine:NSScrollerDecrementLine];
+    NSRect k = [s rectForPart:NSScrollerKnob];
+    pillOpt(NSInsetRect(k, h ? 1 : 3, h ? 3 : 1), 5,
+            part == NSScrollerKnob ? p.scrollerKnobActive : p.scrollerKnob, 0);
+    for (int i = 0; i < 2; i++) {
+        NSRect a = [s rectForPart:i ? NSScrollerIncrementLine : NSScrollerDecrementLine];
         if (NSIsEmptyRect(a)) continue;
-        CGFloat x=NSMidX(a),y=NSMidY(a),d=i?1:-1;
-        [rgb(0x8290a9) set];
-        NSBezierPath *p=[NSBezierPath bezierPath];
-        [p setLineWidth:1.5];
-        [p moveToPoint:NSMakePoint(x-(h?d:3),y-(h?3:d))];
-        [p lineToPoint:NSMakePoint(x+(h?2*d:0),y+(h?0:2*d))];
-        [p lineToPoint:NSMakePoint(x+(h?-d:3),y+(h?3:-d))];
-        [p stroke];
+        CGFloat x = NSMidX(a), y = NSMidY(a), d = i ? 1 : -1;
+        [rgb(p.scrollerArrow) set];
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path setLineWidth:1.5];
+        [path moveToPoint:NSMakePoint(x - (h ? d : 3), y - (h ? 3 : d))];
+        [path lineToPoint:NSMakePoint(x + (h ? 2 * d : 0), y + (h ? 0 : 2 * d))];
+        [path lineToPoint:NSMakePoint(x + (h ? -d : 3), y + (h ? 3 : -d))];
+        [path stroke];
     }
 }
+
 - (CGFloat)tabHeightForType:(NSTabViewType)t {
-    return t==NSTopTabsBezelBorder?32:[super tabHeightForType:t];
+    return t == NSTopTabsBezelBorder ? 32 : [super tabHeightForType:t];
 }
+
 - (void)drawTabViewRect:(NSRect)r inView:(NSView *)v withItems:(NSArray *)items selectedItem:(NSTabViewItem *)selected {
-    CGFloat needed=0;
-    for (NSTabViewItem *item in items) needed+=[item sizeOfLabel:NO].width+24;
-    if ([(NSTabView *)v tabViewType]!=NSTopTabsBezelBorder || needed>NSWidth([v bounds])) {
+    CGFloat needed = 0;
+    for (NSTabViewItem *item in items) needed += [item sizeOfLabel:NO].width + 24;
+    if ([(NSTabView *)v tabViewType] != NSTopTabsBezelBorder || needed > NSWidth([v bounds])) {
         [super drawTabViewRect:r inView:v withItems:items selectedItem:selected]; return;
     }
-    pill([v bounds],8,white,line);
-    CGFloat x=0;
+    LMPalette p = [self currentPalette];
+    pillOpt([v bounds], 8, p.controlBg, p.border);
+    CGFloat x = 0;
     for (NSTabViewItem *item in items) {
-        CGFloat width=[item sizeOfLabel:NO].width+24;
-        if (item==selected) pill(R(x+2,2,width-4,28),6,0xe3ebff,0);
-        [item drawLabel:NO inRect:R(x+12,0,width-12,32)];
-        x+=width;
+        CGFloat width = [item sizeOfLabel:NO].width + 24;
+        if (item == selected) pillOpt(R(x + 2, 2, width - 4, 28), 6, p.accentSoft, 0);
+        [item drawLabel:NO inRect:R(x + 12, 0, width - 12, 32)];
+        x += width;
     }
 }
+
 // GSTheme 0.32 has no level-indicator drawing hook. Its documented
 // method override mechanism restores the stock renderer on deactivation.
 - (void)_overrideNSLevelIndicatorCellMethod_drawInteriorWithFrame:(NSRect)r inView:(NSView *)v {
-    NSLevelIndicatorCell *c=(NSLevelIndicatorCell *)self;
-    double span=[c maxValue]-[c minValue];
-    NSLevelIndicatorStyle style=[c style];
-    if (span<=0 || span>100 || NSHeight(r)>NSWidth(r) || [c numberOfTickMarks] ||
-        style==NSRelevancyLevelIndicatorStyle || [c image]) {
-        SEL sel=@selector(drawInteriorWithFrame:inView:);
-        IMP original=[[GSTheme theme] overriddenMethod:sel for:c];
-        if (original) ((void(*)(id,SEL,NSRect,id))original)(c,sel,r,v);
+    NSLevelIndicatorCell *c = (NSLevelIndicatorCell *)self;
+    double span = [c maxValue] - [c minValue];
+    NSLevelIndicatorStyle style = [c style];
+    if (span <= 0 || span > 100 || NSHeight(r) > NSWidth(r) || [c numberOfTickMarks] ||
+        style == NSRelevancyLevelIndicatorStyle || [c image]) {
+        SEL sel = @selector(drawInteriorWithFrame:inView:);
+        IMP original = [[GSTheme theme] overriddenMethod:sel for:c];
+        if (original) ((void(*)(id, SEL, NSRect, id))original)(c, sel, r, v);
         return;
     }
-    double val=[c doubleValue], ratio=MAX(0,MIN(1,(val-[c minValue])/span));
-    unsigned tint=blue;
-    if ([c warningValue]>[c minValue] && val>=[c warningValue]) tint=0xe29429;
-    if ([c criticalValue]>[c minValue] && val>=[c criticalValue]) tint=0xe35062;
-    if (style==NSContinuousCapacityLevelIndicatorStyle) {
-        r=NSInsetRect(r,0,MAX(0,(NSHeight(r)-10)/2));
-        pill(r,5,track,0); r.size.width*=ratio; pill(r,5,tint,0); return;
+    LMPalette p = LMPaletteCurrent();
+    double val = [c doubleValue], ratio = MAX(0, MIN(1, (val - [c minValue]) / span));
+    unsigned int tint = p.accentFill;
+    if ([c warningValue] > [c minValue] && val >= [c warningValue]) tint = p.warning;
+    if ([c criticalValue] > [c minValue] && val >= [c criticalValue]) tint = p.critical;
+    if (style == NSContinuousCapacityLevelIndicatorStyle) {
+        r = NSInsetRect(r, 0, MAX(0, (NSHeight(r) - 10) / 2));
+        pillOpt(r, 5, p.track, 0); r.size.width *= ratio; pillOpt(r, 5, tint, 0); return;
     }
-    NSInteger count=MAX(1,round(span));
-    CGFloat width=NSWidth(r)/count;
-    for (int i=0;i<count;i++) {
-        BOOL on=i<round(ratio*count);
-        if (style==NSRatingLevelIndicatorStyle) {
-            double radius=MIN(NSHeight(r)/2,width*.45);
-            NSBezierPath *star=[NSBezierPath bezierPath];
-            for(int j=0;j<10;j++) {
-                double a=j*M_PI/5, d=j%2?radius*.48:radius;
-                NSPoint point=NSMakePoint(NSMinX(r)+MIN(width,30)*(i+.5)+d*sin(a),NSMidY(r)+([v isFlipped]?-1:1)*d*cos(a));
-                if(j) [star lineToPoint:point]; else [star moveToPoint:point];
+    NSInteger count = MAX(1, round(span));
+    CGFloat width = NSWidth(r) / count;
+    for (int i = 0; i < count; i++) {
+        BOOL on = i < round(ratio * count);
+        if (style == NSRatingLevelIndicatorStyle) {
+            double radius = MIN(NSHeight(r) / 2, width * .45);
+            NSBezierPath *star = [NSBezierPath bezierPath];
+            for (int j = 0; j < 10; j++) {
+                double a = j * M_PI / 5, d = j % 2 ? radius * .48 : radius;
+                NSPoint point = NSMakePoint(NSMinX(r) + MIN(width, 30) * (i + .5) + d * sin(a),
+                    NSMidY(r) + ([v isFlipped] ? -1 : 1) * d * cos(a));
+                if (j) [star lineToPoint:point]; else [star moveToPoint:point];
             }
-            [rgb(on?0xf0a42c:track) set]; [star fill];
-        } else pill(R(NSMinX(r)+i*width,NSMinY(r),width-MIN(4,width*.15),NSHeight(r)),4,on?tint:track,0);
+            [rgb(on ? p.star : p.track) set]; [star fill];
+        } else pillOpt(R(NSMinX(r) + i * width, NSMinY(r), width - MIN(4, width * .15), NSHeight(r)),
+                       4, on ? tint : p.track, 0);
     }
 }
+
 - (void)_overrideNSScrollerMethod_drawKnobSlotInRect:(NSRect)rect highlight:(BOOL)flag {
-    pill(rect,0,flag?track:0xf4f6fa,0);
+    LMPalette p = LMPaletteCurrent();
+    pillOpt(rect, 0, flag ? p.track : p.scrollerBg, 0);
 }
+
 // GNUstep normally reinstalls a menu row whenever the active app changes.
 // A unified header lets the user toggle that row explicitly with setMenu:.
 - (void)updateMenu:(NSMenu *)menu forWindow:(NSWindow *)window {
@@ -269,14 +653,17 @@ static NSImage *branchGlyph(BOOL selected) {
     [super updateMenu:menu forWindow:window];
 }
 
-- (NSColor *)menuBackgroundColor { return rgb(white); }
-- (NSColor *)menuItemBackgroundColor { return rgb(white); }
-- (NSColor *)menuBorderColor { return rgb(line); }
-- (NSColor *)menuSeparatorColor { return rgb(track); }
-- (NSColor *)toolbarBackgroundColor { return rgb(0xf6f8fc); }
-- (NSColor *)toolbarBorderColor { return rgb(track); }
+- (NSColor *)menuBackgroundColor { return rgb([self currentPalette].controlBg); }
+- (NSColor *)menuItemBackgroundColor { return rgb([self currentPalette].controlBg); }
+- (NSColor *)menuBarBackgroundColor { return rgb([self currentPalette].headerBg); }
+- (NSColor *)menuBarBorderColor { return rgb([self currentPalette].border); }
+- (NSColor *)menuBorderColor { return rgb([self currentPalette].border); }
+- (NSColor *)menuSeparatorColor { return rgb([self currentPalette].track); }
+- (NSColor *)toolbarBackgroundColor { return rgb([self currentPalette].headerBg); }
+- (NSColor *)toolbarBorderColor { return rgb([self currentPalette].border); }
+
 - (void)drawTableHeaderCell:(NSTableHeaderCell *)c withFrame:(NSRect)r inView:(NSView *)v state:(GSThemeControlState)s {
-    pill(r,0,0xeef2fa,0);
+    pillOpt(r, 0, [self currentPalette].headerCellBg, 0);
     // NSTableHeaderCell draws its own label after this background hook.
 }
 @end

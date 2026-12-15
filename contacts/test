@@ -2,9 +2,29 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 cd /out
+
+# Prepare test fixtures for photo avatar and vCard import
+convert -size 160x160 radial-gradient:'#4a90e2-#1e3a6d' \
+    -fill '#ffffff' -draw 'circle 80,62 80,36' \
+    -fill '#ffffff' -draw 'ellipse 80,140 46,38 0,360' \
+    /tmp/sample-avatar.png
+
+cat >/tmp/clara.vcf <<'EOF'
+BEGIN:VCARD
+VERSION:2.1
+N:Lind;Clara;;;
+FN:Clara Lind
+ORG:Nordic Press
+TITLE:Design Lead
+EMAIL;WORK:clara@nordic.example
+TEL;CELL:+1 (503) 555-0199
+NOTE:Imported from vCard test fixture.
+END:VCARD
+EOF
+
 bash /demo/start > run.log 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true' EXIT
+trap 'kill -KILL "$pid" 2>/dev/null || true' EXIT
 win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Contacts$' | head -1)
 grep -q 'Contacts view: 12 visible' run.log
 grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
@@ -13,6 +33,31 @@ import -window "$win" main.png
 click() {
     xdotool mousemove --window "$win" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .25
 }
+panel_open() {
+    local title=$1 path=$2 p dir base
+    dir="${path%/*}/"
+    base="${path##*/}"
+    p=$(timeout 5 xdotool search --sync --onlyvisible --name "^${title}\$" | head -1)
+    xdotool windowfocus "$p" sleep .25
+    xdotool mousemove --window "$p" 220 355 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .15
+    xdotool key Home shift+End BackSpace type --delay 20 "$dir"
+    xdotool sleep .15 key Return sleep .3
+    xdotool mousemove --window "$p" 220 355 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .15
+    xdotool key Home shift+End BackSpace type --delay 20 "$base"
+    xdotool sleep .15 key Return sleep .35
+    if xdotool search --onlyvisible --name "^${title}\$" >/dev/null 2>&1; then
+        xdotool mousemove --window "$p" 340 396 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .35
+    fi
+}
+panel_save() {
+    local title=$1 path=$2 p
+    p=$(timeout 5 xdotool search --sync --onlyvisible --name "^${title}\$" | head -1)
+    xdotool windowfocus "$p" sleep .25
+    xdotool mousemove --window "$p" 220 355 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .15
+    xdotool key Home shift+End BackSpace type --delay 20 "$path"
+    xdotool sleep .15 key Return sleep .4
+}
+
 click 301 254
 grep -q 'Contact selected: Cameron Blake' run.log
 xdotool key Down sleep .15
@@ -41,5 +86,69 @@ import -window "$win" new.png
 click 1028 674
 grep -q 'Contact saved: Alex Parker' run.log
 grep -q 'Contacts view: 13 visible' run.log
-if grep -Ei 'exception|unrecognized selector' run.log; then exit 1; fi
-printf '%s\n' 'Verified Lumen, selection, keyboard navigation, search, groups, editing and contact creation.'
+
+# Toggle favorite on Alex Parker and verify Favorites sidebar filter
+click 937 128
+grep -q 'Contact favorite: Alex Parker YES' run.log
+click 82 336
+grep -q 'Contact filter: Favorites' run.log
+grep -q 'Contacts view: 3 visible' run.log
+import -window "$win" favorites.png
+click 83 146
+
+# Edit Alex Parker: assign Family group + attach custom photo avatar
+click 1040 126
+click 666 546
+click 1029 128
+panel_open 'Choose Contact Photo' '/tmp/sample-avatar.png'
+grep -q 'Contact photo staged: /tmp/sample-avatar.png' run.log
+click 1028 674
+grep -q 'Contact saved: Alex Parker' run.log
+import -window "$win" avatar.png
+
+# Verify Family group now includes Alex Parker (3 visible)
+click 82 190
+grep -q 'Contacts view: 3 visible' run.log
+click 83 146
+
+# Export Alex Parker to vCard via NSSavePanel
+rm -f /out/alex-parker.vcf
+click 977 128
+panel_save 'Export Alex Parker' '/out/alex-parker.vcf'
+grep -q 'Exported vCard: /out/alex-parker.vcf' run.log
+grep -q 'BEGIN:VCARD' /out/alex-parker.vcf
+grep -q 'Parker;Alex' /out/alex-parker.vcf
+
+# Import Clara Lind from vCard via NSOpenPanel
+click 918 55
+panel_open 'Import vCard' '/tmp/clara.vcf'
+grep -q 'Imported vCard: 1 contacts' run.log
+grep -q 'Contacts view: 14 visible' run.log
+import -window "$win" vcard-imported.png
+
+# Create a new list from the sidebar
+click 90 699
+xdotool type --delay 45 'Press'
+xdotool sleep .15 key Return sleep .35
+grep -q 'Group created: Press' run.log
+import -window "$win" new-list.png
+
+# Restart AddressManager and verify persistence of all changes
+kill -KILL "$pid"
+wait "$pid" 2>/dev/null || true
+bash /demo/start > restart.log 2>&1 &
+pid=$!
+win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Contacts$' | head -1)
+grep -q 'Contacts view: 14 visible' restart.log
+xdotool windowfocus "$win" sleep .35
+# Verify Clara Lind survived via quick search
+click 317 54
+xdotool type --delay 55 'clara'
+xdotool sleep .25
+grep -q 'Contacts view: 1 visible' restart.log
+# Verify Favorites persisted (3 visible) -> groups now has 4 items (Family, Friends, Press, Studio), so Favorites shifts by +43px to y=379
+click 82 379
+grep -q 'Contact filter: Favorites' restart.log
+grep -q 'Contacts view: 3 visible' restart.log
+if grep -Ei 'exception|unrecognized selector' run.log restart.log; then exit 1; fi
+printf '%s\n' 'Verified Lumen Contacts: groups, new list, quick search, photo avatars, favorites, card editing, vCard export/import, and persistence across restart.'

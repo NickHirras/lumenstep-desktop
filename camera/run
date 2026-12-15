@@ -1,0 +1,47 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Rootless Podman build and test runner for Lumen Camera (LumenCamera.app).
+# Builds from localhost/lumen-desktop with a unique tag and -j2; zero host changes
+# and zero host hardware access.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+mode=${1:-test}
+case "$mode" in
+    build|test) ;;
+    *)
+        echo "Usage: camera/run [build|test]" >&2
+        exit 2
+        ;;
+esac
+
+image=localhost/lumen-camera-work:latest
+mkdir -p build/camera
+
+podman build --jobs 2 -q -t "$image" -f camera/Containerfile . >/dev/null
+
+# Compile LumenCamera.app (and test binary) inside disposable container
+podman run --rm --network=none \
+    -v "$PWD/camera:/work/camera:ro" \
+    -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/build/camera:/work/build/camera" \
+    -w /work \
+    "$image" bash camera/build.sh --with-tests
+
+if [[ "$mode" == build ]]; then
+    exit 0
+fi
+
+# Run unit tests + native headless Wayland UI & screenshot verification (no host hardware)
+podman run --rm --init --network=none \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland \
+    -v "$PWD/desktop:/desktop:ro" \
+    -v "$PWD/camera:/work/camera:ro" \
+    -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$PWD/build/camera:/out" \
+    -e LUMEN_CAMERA_OUT=/out \
+    -e LUMEN_CAMERA_APP=/out/LumenCamera.app/LumenCamera \
+    -e LUMEN_CAMERA_NO_HARDWARE=1 \
+    "$image" bash /work/camera/test.sh
