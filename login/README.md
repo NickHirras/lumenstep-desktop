@@ -11,7 +11,7 @@ LumenStep runs on amd64 Debian 13 or Sid as your normal Linux account. The compo
 | `./lumen personal` | Nested development session using a separate, persistent `~/LumenStep/` directory |
 | `./lumen desktop` | Disposable, offline nested demo |
 
-The normal login runs trusted applications directly on Debian. Open **Applications → Terminal** for your account shell. Files starts in your home, with **File System** for browsing from `/`. Use **Space** for Quick Look. The desktop uses your existing user bus and system bus. Changes to documents, file associations, audio and networking can affect other desktops. Store transactions require administrator authorization via polkit. Review every change, including any packages APT proposes to remove.
+The normal login runs trusted applications directly on Debian. Open **All Apps → Terminal** for your account shell. Files starts in your home, with **File System** for browsing from `/`. Use **Space** for Quick Look. The desktop uses your existing user bus and system bus. Changes to documents, file associations, audio and networking can affect other desktops. Store transactions require administrator authorization via polkit. Review every change, including any packages APT proposes to remove.
 
 ### Upgrading from 0.3
 

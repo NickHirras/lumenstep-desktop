@@ -64,6 +64,28 @@ def check():
                 time.sleep(.35)
             def audio(*args):
                 return subprocess.check_output(['pactl',*args],text=True).strip()
+            # The panel is just 36 px tall. Exercise the actual switch below
+            # it, catching popovers that open above the visible output.
+            position = []
+            def locate_sound():
+                bounds = desktop.settings.sound.get_allocation()
+                position.append(bounds.x + bounds.width // 2)
+                return False
+            GLib.idle_add(locate_sound)
+            for _ in range(20):
+                if position:
+                    break
+                time.sleep(.05)
+            click(position[0],18)
+            for expected in ('yes', 'no'):
+                click(position[0]+100,157)
+                for _ in range(30):
+                    if expected in audio('get-sink-mute','speaker'):
+                        break
+                    time.sleep(.1)
+                assert expected in audio('get-sink-mute','speaker')
+            click(480,338)
+            print('Verified top bar volume popover below the panel')
             click(480,338)
             click(945,539)
             click(664,587)

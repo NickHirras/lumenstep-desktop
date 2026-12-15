@@ -114,9 +114,9 @@ The top panel follows the focused window. Try **View → As Grid** in Files, swi
 
 [![Files view menu in the top panel](docs/screenshots/global-menu.png)](docs/screenshots/global-menu.png)
 
-### Applications menu
+### All Apps
 
-Open **Applications** on the panel to launch any installed app. In a source checkout, run the command below a screenshot to try that app. The first nine commands open a disposable native desktop. Files, Calendar and Contacts also have standalone demos.
+Tap **Super** or click the grid in the dock to open **All Apps**. In nested and preview sessions use **LumenStep → All Apps**. In a source checkout, run the command below a screenshot to try that app. The first nine commands open a disposable native desktop. Files, Calendar and Contacts also have standalone demos.
 
 | [Preview](preview/README.md) | [Reader](reader/README.md) | [Music](music/README.md) |
 | --- | --- | --- |
@@ -144,11 +144,11 @@ Run `./lumen apps-test` to launch the nine additional apps with XWayland disable
 
 ### Developer tools
 
-Open **Applications → Terminal** for your normal login shell and home directory. Nested sessions keep their own home. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. See the [Terminal guide](terminal/README.md).
+Open **All Apps → Terminal** for your normal login shell and home directory. Nested sessions keep their own home. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. See the [Terminal guide](terminal/README.md).
 
 [![Lumen Terminal showing Debian and the installed apps on Wayland](docs/screenshots/terminal.png)](terminal/README.md)
 
-Open **Applications → ProjectCenter** or run `./lumen projectcenter` for a disposable session. Choose **Explore the Sample**, then **Run** to compile and launch Tidewatch, a small LumenKit chart app. Use `./lumen personal` to keep projects in `~/LumenStep/Documents/Projects` between sessions. Avoid spaces in project paths.
+Open **All Apps → ProjectCenter** or run `./lumen projectcenter` for a disposable session. Choose **Explore the Sample**, then **Run** to compile and launch Tidewatch, a small LumenKit chart app. Use `./lumen personal` to keep projects in `~/LumenStep/Documents/Projects` between sessions. Avoid spaces in project paths.
 
 [![ProjectCenter running Tidewatch on the LumenStep desktop](docs/screenshots/projectcenter.png)](projectcenter/README.md)
 
@@ -194,7 +194,7 @@ Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edi
 
 [![GNUstep Controls with the native Wayland View menu](docs/screenshots/native-gallery.png)](docs/screenshots/native-gallery.png)
 
-**FeatherPad** and **Mousepad** open the same sample journal in plain text. Try **File → New** in the top panel. Both editors also run natively under **Applications** in the mixed desktop.
+**FeatherPad** and **Mousepad** open the same sample journal in plain text. Try **File → New** in the top panel. Both editors also run natively under **LumenStep → All Apps** in the mixed desktop.
 
 | FeatherPad · Qt 6 | Mousepad · GTK 3 |
 | --- | --- |

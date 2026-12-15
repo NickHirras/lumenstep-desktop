@@ -156,24 +156,12 @@ class Desktop:
             system.append(('Online Accounts…', self.online_accounts))
         if SEAT:
             system.append(('Lock Screen     Super+L', lambda: self.settings.lock()))
-        applications = [(name, lambda n=name: self.open(n)) for name in PROGRAMS]
-        for title, actions in [
-            ('✦  LumenStep', system),
-            ('Applications', applications),
-            ('Window', [('Minimize active window',lambda: control('minimize','state:active')),
-                        ('Maximize active window',lambda: control('maximize','state:active')),
-                        ('Close active window',lambda: control('close','state:active'))])]:
-            button = Gtk.Button(label=title)
-            if not bar.get_children():
-                button.set_name('logo')
-            if INSTALLED and title == 'Applications':
-                button.connect('clicked', lambda _: self.launcher.toggle())
-            else:
-                button.connect('clicked',self.show_menu,actions)
-            bar.pack_start(button,False,False,0)
+        button = Gtk.Button(label='✦  LumenStep')
+        button.set_name('logo')
+        button.connect('clicked', self.show_menu, system)
+        bar.pack_start(button, False, False, 0)
         self.commands = Gtk.Box()
         bar.pack_start(self.commands,True,True,3)
-        bar.reorder_child(self.commands,1)
         self.global_menu = GlobalMenu(self.commands, {**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings'})
         self.clock = Gtk.Label()
         bar.pack_end(self.clock,False,False,7)
@@ -293,6 +281,16 @@ class Desktop:
             item = Gtk.MenuItem(label=label)
             item.connect('activate',lambda _,action=fn: action())
             self.menu.append(item)
+        if not INSTALLED:
+            # Preview and nested sessions have no installed-app launcher.
+            apps = Gtk.Menu()
+            for name in PROGRAMS:
+                item = Gtk.MenuItem(label=name)
+                item.connect('activate', lambda _, app=name: self.open(app))
+                apps.append(item)
+            group = Gtk.MenuItem(label='All Apps')
+            group.set_submenu(apps)
+            self.menu.append(group)
         self.menu.show_all()
         self.menu.popup_at_widget(button,Gdk.Gravity.SOUTH_WEST,Gdk.Gravity.NORTH_WEST,None)
 

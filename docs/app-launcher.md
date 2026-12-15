@@ -2,7 +2,7 @@
 
 In an installed LumenStep session, tap either **Super** key to toggle All Apps.
 The shortcut fires on release, so you can still use Super with another key.
-The Applications panel button and the grid at the left of the dock open the same view.
+The grid at the left of the dock opens the same view.
 
 - Type a name, keyword or description. Use ↑ and ↓ to select a result, Enter to open it and Esc to close the launcher.
 - Pick a category from the menu or cycle through categories with Ctrl+← and Ctrl+→.

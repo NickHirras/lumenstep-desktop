@@ -180,6 +180,8 @@ class Settings:
         self.sound.connect('scroll-event', self.scroll)
         self.network = self.indicator(bar, 'network-wired', 'Network', self.show)
         self.popover = Gtk.Popover.new(self.sound)
+        self.popover.set_position(Gtk.PositionType.BOTTOM)
+        self.popover.set_constrain_to(Gtk.PopoverConstraint.NONE)
         quick = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
         self.popover.add(quick)
         self.audio_controls(quick)

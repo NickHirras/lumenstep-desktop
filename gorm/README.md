@@ -11,7 +11,7 @@ the middle, the inspector on the right. The main menu is edited above the canvas
 
 ## Use
 
-Choose **Applications → Gorm** or run `./lumen gorm` for a blank interface. Install [the optional developer packages](../login/README.md) to use Gorm in a Debian login session. LumenStep keeps Gorm and its libraries private to the desktop.
+Choose **All Apps → Gorm** or run `./lumen gorm` for a blank interface. Install [the optional developer packages](../login/README.md) to use Gorm in a Debian login session. LumenStep keeps Gorm and its libraries private to the desktop.
 
 ```sh
 gorm/run build                    # build the image and build/gorm/root

@@ -56,7 +56,7 @@ unsaved work. Logs and images go to `build/projectcenter/`.
 
 ## Install
 
-Follow the [Debian installation guide](../login/README.md) and install the optional developer packages. Launch **Applications → ProjectCenter**. In a source checkout, `./lumen projectcenter` launches a disposable desktop and `./lumen personal` provides persistent projects.
+Follow the [Debian installation guide](../login/README.md) and install the optional developer packages. Launch **All Apps → ProjectCenter**. In a source checkout, `./lumen projectcenter` launches a disposable desktop and `./lumen personal` provides persistent projects.
 
 ### Manual integration for other desktop builders
 

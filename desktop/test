@@ -315,9 +315,7 @@ sleep .4
 grim /out/desktop.png
 test "$(lights /out/desktop.png 445 115)" = 'CBD0D9 CBD0D9 CBD0D9'
 expect_active GWorkspace
-click 1394 18
-sleep .4
-click 1402 84
+wlrctl toplevel maximize state:active
 sleep 1.5
 grim /out/max.png
 # labwc can report an Xwayland window as restored when its client
