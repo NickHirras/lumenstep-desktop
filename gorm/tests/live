@@ -1,0 +1,5 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+/opt/lumen/gpbs --no-fork >/dev/null 2>&1 &
+bash /stage/start "$FILE"
+kill "$PPID"

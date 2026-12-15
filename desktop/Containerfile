@@ -93,3 +93,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends projectcenter.a
 COPY kit/LumenKit.h /usr/include/LumenStep/LumenKit.h
 COPY projectcenter /work/projectcenter
 RUN OUT=/opt bash projectcenter/build.sh
+COPY --from=localhost/lumen-gorm-stage:latest /out/root/usr/local/ /usr/local/
+COPY gorm/start /work/gorm/start
+COPY gorm/sample /work/gorm/sample

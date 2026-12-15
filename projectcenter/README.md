@@ -33,6 +33,8 @@ edits and highlights files, and runs `make`, the product and `gdb`.
 `~/Documents/Projects` and opens it. Tidewatch is a small LumenKit application
 that plots a day of tide levels. It also builds with `make` alone.
 
+With [Gorm](../gorm/README.md) installed, **Design an Interface** opens a personal copy of Fieldnotes. Select **Interfaces → MainMenu.gorm** and click **Open in Gorm**. Save the interface, then return to ProjectCenter and click **Run**.
+
 ## Build, start and test
 
 Everything runs in rootless Podman containers. Nothing is installed on the host.
@@ -94,7 +96,7 @@ The plug-in depends on the private layout of ProjectCenter 0.7.0, so
 - Word completion is off, because its popup window does not appear on Wayland.
 - Project settings, preferences, build options and the debugger keep the
   upstream layout with the LumenStep theme. Debugging needs `gdb`, and Gorm
-  files need `gorm.app`.
+  files open with `lumenstep-gorm` in the desktop session.
 
 ## Files
 

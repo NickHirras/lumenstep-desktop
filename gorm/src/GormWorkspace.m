@@ -1,0 +1,590 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import "GormWorkspaceParts.h"
+#import "GormViewEditor.h"
+#import "GormViewWindow.h"
+#import "GormAbstractDelegate.h"
+#import "GormViewWithSubviewsEditor.h"
+
+static const CGFloat Header=59, Left=256, Right=300;
+static NSMutableArray *workspaces;
+
+@interface GormInspectorsManager (LumenWorkspace)
+- (NSArray *)modeNames;
+- (NSInteger)modeIndex;
+- (NSString *)inspectorTitle;
+- (NSView *)inspectorBox;
+- (NSView *)buttonBox;
+@end
+@implementation GormInspectorsManager (LumenWorkspace)
+- (NSArray *)modeNames {
+    NSMutableArray *names=[NSMutableArray array];
+    for (NSMenuItem *item in [popup itemArray])
+        [names addObject:[[item title] isEqual:@"Custom Class"] ? @"Class" : [item title]];
+    return names;
+}
+- (NSInteger)modeIndex { return current; }
+- (NSString *)inspectorTitle { return [panel title]; }
+- (NSView *)inspectorBox { return inspectorView; }
+- (NSView *)buttonBox { return buttonView; }
+@end
+
+// Scroll views own the column backgrounds, so short content does not show a seam.
+static NSScrollView *scroller(NSView *content, NSRect frame, int hex, unsigned mask) {
+    NSScrollView *scroll=[[[NSScrollView alloc] initWithFrame:frame] autorelease];
+    [scroll setHasVerticalScroller:YES];
+    [scroll setAutohidesScrollers:YES];
+    [scroll setBorderType:NSNoBorder];
+    [scroll setDrawsBackground:YES];
+    [scroll setBackgroundColor:LMColor(hex)];
+    [scroll setAutoresizingMask:mask];
+    [scroll setDocumentView:content];
+    return scroll;
+}
+
+@interface GormWorkspace (Private)
+- (void)buildInWindow:(NSWindow *)window pages:(NSBox *)box;
+- (void)showInspector:(GormInspectorsManager *)manager;
+- (void)layoutMenus;
+- (BOOL)holds:(NSWindow *)window;
+@end
+
+@interface GormColumn : NSView
+@end
+@implementation GormColumn
+- (BOOL)isFlipped { return YES; }
+@end
+
+// Gorm's inspector files keep their layout. Only the drawing of groups and forms changes.
+@interface GormCard : NSBox
+@end
+@implementation GormCard
+- (void)drawRect:(NSRect)dirty {
+    if ([self boxType]==NSBoxSeparator) { LMFill([self borderRect],GormRule,0); return; }
+    if ([self borderType]==NSNoBorder && [self titlePosition]==NSNoTitle) return;
+    NSRect r=[self borderRect];
+    LMFill(r,0xdde4ef,8);
+    LMFill(NSInsetRect(r,1,1),0xffffff,7);
+    if ([self titlePosition]==NSNoTitle) return;
+    NSRect t=[self titleRect];
+    CGFloat w=[[self title] sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11,YES) forKey:NSFontAttributeName]].width;
+    LMFill(NSMakeRect(NSMinX(r)+9,NSMaxY(r)-5,w+8,5),0xffffff,0);
+    LMFill(NSMakeRect(NSMinX(r)+9,NSMaxY(r),w+8,5),0xfafbfe,0);
+    LMLabel([self title],NSMinX(r)+13,NSMinY(t),w+8,11,YES,0x5d6a80);
+}
+@end
+@interface GormFormCell : NSFormCell
+@end
+@implementation GormFormCell
+- (void)_drawBorderAndBackgroundWithFrame:(NSRect)frame inView:(NSView *)view {
+    frame.origin.x+=_displayedTitleWidth+3;
+    frame.size.width-=_displayedTitleWidth+3;
+    LMFill(frame,0xcbd2e0,5);
+    LMFill(NSInsetRect(frame,1,1),0xffffff,4);
+}
+@end
+
+static void fitTitle(NSButtonCell *cell, CGFloat width) {
+    if (![cell respondsToSelector:@selector(imagePosition)] || ![[cell title] length]) return;
+    for (CGFloat size=[[cell font] pointSize];size>9 && [cell cellSize].width>width;size-=.5)
+        [cell setFont:[NSFont systemFontOfSize:size-.5]];
+}
+static void restyle(NSView *view) {
+    if ([view class]==[NSBox class]) object_setClass(view,[GormCard class]);
+    if ([view isKindOfClass:[NSForm class]])
+        for (id cell in [(NSMatrix *)view cells]) if ([cell class]==[NSFormCell class]) object_setClass(cell,[GormFormCell class]);
+    if ([view isKindOfClass:[NSMatrix class]])
+        for (id cell in [(NSMatrix *)view cells]) fitTitle(cell,[(NSMatrix *)view cellSize].width);
+    else if ([view isKindOfClass:[NSButton class]] && ![view isKindOfClass:[NSPopUpButton class]]) fitTitle([(NSButton *)view cell],NSWidth([view bounds]));
+    for (NSView *sub in [view subviews]) restyle(sub);
+}
+
+@implementation GormWorkspace
++ (NSColor *)accentColor { return LMColor(GormAccent); }
++ (BOOL)isEnabled {
+    id delegate=[NSApp delegate];
+    if ([delegate respondsToSelector:@selector(isInTool)]) return ![delegate isInTool];
+    return ![[[NSProcessInfo processInfo] processName] isEqual:@"gormtool"];
+}
+// The compositor's unified header rule matches this suffix.
++ (NSString *)windowTitle:(NSString *)title {
+    return ![self isEnabled] || [title hasSuffix:@" — Gorm"] ? title : [title stringByAppendingString:@" — Gorm"];
+}
++ (GormWorkspace *)workspaceForDocument:(id)document {
+    for (GormWorkspace *w in workspaces) if (w->document==document) return w;
+    return nil;
+}
++ (GormWorkspace *)activeWorkspace { return [self workspaceForDocument:[(id<IB>)[NSApp delegate] activeDocument]]; }
++ (void)installInDocument:(GormDocument *)document window:(NSWindow *)window pages:(NSBox *)box {
+    if (![self isEnabled] || [self workspaceForDocument:document]) return;
+    if (!workspaces) workspaces=[NSMutableArray new];
+    GormWorkspace *w=[[[self alloc] initWithFrame:NSMakeRect(0,0,1360,800)] autorelease];
+    w->document=document;
+    [workspaces addObject:w];
+    [w buildInWindow:window pages:box];
+}
+
+// Returns YES when the workspace shows the window itself and nothing should be mapped.
++ (BOOL)orderWindow:(NSWindow *)window place:(NSWindowOrderingMode)place {
+    if (![self isEnabled]) return NO;
+    GormDocument *document=(GormDocument *)[(id<IB>)[NSApp delegate] documentForObject:window];
+    if (!document && [window isKindOfClass:[GormViewWindow class]])
+        document=(GormDocument *)[(id<IB>)[NSApp delegate] documentForObject:[(GormViewWindow *)window view]];
+    GormWorkspace *w=[self workspaceForDocument:document];
+    if (place==NSWindowOut) { if (w && w->canvas->edited==window) [w->canvas showWindow:nil]; }
+    else if (w) {
+        BOOL same=w->canvas->edited==window;
+        [w->canvas showWindow:window];
+        if (!same) [w reloadSoon];
+    }
+    return YES;
+}
++ (id)contentViewOfWindow:(NSWindow *)window {
+    for (GormWorkspace *w in workspaces) if (w->canvas->edited==window) return [[w->canvas->holder subviews] lastObject];
+    return nil;
+}
++ (GormWorkspace *)workspaceHolding:(NSView *)editor {
+    for (GormWorkspace *w in workspaces) if ([editor superview]==w->canvas->holder) return w;
+    return nil;
+}
++ (void)editorDidActivate:(NSView *)editor {
+    for (GormWorkspace *w in workspaces) {
+        NSWindow *window=w->canvas->edited;
+        if (window && [[editor superview] window]==window && [window contentView]==editor) [w->canvas showWindow:window];
+    }
+}
++ (void)editorWillDeactivate:(NSView *)editor {
+    GormWorkspace *w=[self workspaceHolding:editor];
+    if (w) [w->canvas release:w->canvas->edited];
+}
++ (BOOL)showConnectionFrom:(id)source to:(id)destination {
+    GormWorkspace *w=[self activeWorkspace];
+    if (!w) return NO;
+    [w->overlay setSource:source destination:destination];
+    return YES;
+}
++ (void)sizeInspector:(NSBox *)box for:(NSView *)view {
+    if (![self isEnabled]) return;
+    [box setBorderType:NSNoBorder];
+    [box setTitlePosition:NSNoTitle];
+    [box setContentViewMargins:NSZeroSize];
+    [box setAutoresizingMask:0];
+    [box setFrameSize:[view frame].size];
+    restyle(view);
+}
+// Selects every control beside the current one, or all in the window.
++ (void)selectAll {
+    id editor=[[self activeWorkspace] contentEditor];
+    if (![editor isKindOfClass:[GormViewWithSubviewsEditor class]]) return;
+    NSMutableArray *editors=[NSMutableArray array];
+    for (id view in [[editor editedObject] subviews]) if ([view isKindOfClass:[GormViewEditor class]]) [editors addObject:view];
+    if ([editors count]) [editor selectObjects:editors];
+}
++ (void)inspectorDidChange:(GormInspectorsManager *)manager { [[self activeWorkspace] showInspector:manager]; }
+
+- (GormDocument *)document { return document; }
+- (NSWindow *)editedWindow { return canvas->edited; }
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (id)selectedObject {
+    NSArray *selection=[[(id<IB>)[NSApp delegate] selectionOwner] selection];
+    return [GormWorkspace activeWorkspace]==self && [selection count]==1 ? [selection lastObject] : nil;
+}
+
+- (void)buildInWindow:(NSWindow *)window pages:(NSBox *)box {
+    NSRect screen=[[NSScreen mainScreen] visibleFrame];
+    CGFloat w=MIN(1360,NSWidth(screen)-40), h=MIN(800,NSHeight(screen)-60);
+    [window setMinSize:NSMakeSize(980,560)];
+    [box retain];
+    [box removeFromSuperview];
+    [window setContentSize:NSMakeSize(w,h)];
+    [self setFrame:NSMakeRect(0,0,w,h)];
+    [window setContentView:self];
+    h=NSHeight([self bounds]);
+    w=NSWidth([self bounds]);
+    panes=[NSMutableArray new];
+
+    navigator=[[[GormNavigator alloc] initWithWorkspace:self] autorelease];
+    library=[[[GormLibrary alloc] initWithWorkspace:self] autorelease];
+    canvas=[[[GormCanvas alloc] initWithWorkspace:self] autorelease];
+    CGFloat split=floor((h-Header)*.46)+Header;
+    CGFloat inner=Left-4-[NSScroller scrollerWidth];
+    [navigator setFrameSize:NSMakeSize(inner,100)];
+    [library setFrameSize:NSMakeSize(inner,100)];
+    navigatorScroll=scroller(navigator,NSMakeRect(0,Header+30,Left-1,split-Header-30),GormSide,NSViewHeightSizable);
+    libraryScroll=scroller(library,NSMakeRect(0,split+76,Left-1,h-split-76),GormSide,NSViewMinYMargin);
+    canvasScroll=scroller(canvas,NSMakeRect(Left,Header+36,w-Left-Right,h-Header-36),0xeef2f9,NSViewWidthSizable|NSViewHeightSizable);
+    [canvasScroll setHasHorizontalScroller:YES];
+    [[canvasScroll contentView] setCopiesOnScroll:NO];
+    [[canvasScroll contentView] setPostsFrameChangedNotifications:YES];
+    GormColumn *column=[[[GormColumn alloc] initWithFrame:NSMakeRect(0,0,Right-1,100)] autorelease];
+    inspectorScroll=scroller(column,NSMakeRect(w-Right+1,Header+102,Right-1,h-Header-102),0xfafbfe,NSViewMinXMargin|NSViewHeightSizable);
+    strip=[[[GormMenuPane alloc] initWithWorkspace:self strip:YES] autorelease];
+    [strip setFrame:NSMakeRect(Left,Header,w-Left-Right,36)];
+    [strip setAutoresizingMask:NSViewWidthSizable];
+    for (NSView *v in [NSArray arrayWithObjects:navigatorScroll,libraryScroll,canvasScroll,inspectorScroll,strip,nil]) [self addSubview:v];
+
+    pages=box;
+    preferencesHeight=NSHeight([[document viewWithTag:4] frame]);
+    [pages setBorderType:NSNoBorder];
+    [pages setTitlePosition:NSNoTitle];
+    [pages setContentViewMargins:NSZeroSize];
+    [pages setFrame:NSMakeRect(Left+14,Header+14,w-Left-Right-28,h-Header-28)];
+    [pages setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
+    [pages setHidden:YES];
+    [self addSubview:pages];
+    [pages release];
+
+    tabs=[[[GormSegments alloc] initWithFrame:NSZeroRect] autorelease];
+    [tabs setTitles:[NSArray arrayWithObjects:@"Design",@"Classes",@"Images",@"Sounds",@"File",nil]];
+    [tabs setTarget:self action:@selector(choosePage:)];
+    CGFloat tw=[tabs naturalWidth]+30;
+    [tabs setFrame:NSMakeRect(floor(Left+(w-Left-Right-tw)/2)+60,15,tw,30)];
+    [tabs setAutoresizingMask:NSViewMinXMargin|NSViewMaxXMargin];
+    [self addSubview:tabs];
+    test=[[[GormPill alloc] initWithTitle:@"Test" kind:@"play" primary:YES target:self action:@selector(testInterface:)] autorelease];
+    [test setFrameOrigin:NSMakePoint(w-NSWidth([test frame])-16,15)];
+    [test setAutoresizingMask:NSViewMinXMargin];
+    [self addSubview:test];
+
+    search=[[[NSTextField alloc] initWithFrame:NSMakeRect(12,split+42,Left-25,26)] autorelease];
+    [[search cell] setPlaceholderString:@"Search controls"];
+    [search setFont:LMFont(12,NO)];
+    [search setDelegate:(id)self];
+    [search setAutoresizingMask:NSViewMinYMargin];
+    [self addSubview:search];
+    modes=[[[GormSegments alloc] initWithFrame:NSMakeRect(w-Right+13,Header+62,Right-25,28)] autorelease];
+    [modes setAutoresizingMask:NSViewMinXMargin];
+    [modes setTarget:self action:@selector(chooseMode:)];
+    [self addSubview:modes];
+    overlay=[[[GormOverlay alloc] initWithFrame:[self bounds]] autorelease];
+    [overlay setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
+    overlay->document=document;
+    [self addSubview:overlay];
+    [LMHeaderClass() attachTo:self title:@"Gorm" menuX:Left-22];
+
+    NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
+    [center addObserver:self selector:@selector(selectionChanged:) name:IBSelectionChangedNotification object:nil];
+    [center addObserver:self selector:@selector(reloadSoon) name:IBInspectorDidModifyObjectNotification object:nil];
+    [center addObserver:self selector:@selector(reloadSoon) name:GormDidDetachObjectFromDocumentNotification object:nil];
+    [center addObserver:self selector:@selector(libraryChanged:) name:@"GormPalettesDidChange" object:nil];
+    [center addObserver:self selector:@selector(clipChanged:) name:NSViewFrameDidChangeNotification object:[canvasScroll contentView]];
+    [center addObserver:self selector:@selector(closed:) name:IBWillCloseDocumentNotification object:document];
+    [center addObserver:self selector:@selector(closed:) name:NSWindowWillCloseNotification object:window];
+    [center addObserver:self selector:@selector(testBegan:) name:IBDidBeginTestingInterfaceNotification object:nil];
+#ifdef LMAppearanceDidChangeNotification
+    [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+#endif
+    [library reload];
+    [self reloadSoon];
+}
+- (void)appearanceChanged:(NSNotification *)note {
+    [navigatorScroll setBackgroundColor:LMColor(GormSide)];
+    [libraryScroll setBackgroundColor:LMColor(GormSide)];
+    [canvasScroll setBackgroundColor:LMColor(0xeef2f9)];
+    [inspectorScroll setBackgroundColor:LMColor(0xfafbfe)];
+    [[self window] setViewsNeedDisplay:YES];
+    [self setNeedsDisplay:YES];
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    [panes release];
+    [buttons release];
+    [super dealloc];
+}
+- (void)closed:(NSNotification *)note {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    [canvas showWindow:nil];
+    [overlay setSource:nil destination:nil];
+    overlay->document=nil;
+    document=nil;
+    [[self retain] autorelease];
+    [workspaces removeObjectIdenticalTo:self];
+}
+
+- (BOOL)ownsHeaderPoint:(NSPoint)p { return NO; }
+- (void)drawRect:(NSRect)dirty {
+    NSRect b=[self bounds];
+    CGFloat w=NSWidth(b), h=NSHeight(b), split=NSMinY([libraryScroll frame])-76;
+    LMFill(b,0xffffff,0);
+    LMFill(NSMakeRect(0,Header,Left-1,h-Header),GormSide,0);
+    LMFill(NSMakeRect(w-Right,Header,Right,h-Header),0xfafbfe,0);
+    LMFill(NSMakeRect(0,Header-1,w,1),GormRule,0);
+    LMFill(NSMakeRect(Left-1,0,1,h),GormRule,0);
+    LMFill(NSMakeRect(w-Right,Header,1,h-Header),GormRule,0);
+    if (!LMHeaderClass()) LMLabel(@"Gorm",20,21,160,13,YES,GormInk);
+    NSString *name=[document displayName] ?: @"Untitled";
+    CGFloat room=NSMinX([tabs frame])-Left-34;
+    LMLabel(name,Left+18,edited?12:20,room,14,YES,GormInk);
+    if (edited) LMLabel(@"Edited",Left+18,32,room,11,NO,GormMuted);
+    LMLabel(@"INTERFACE",16,Header+12,160,10,YES,0x8592a7);
+    LMFill(NSMakeRect(0,split,Left-1,1),GormRule,0);
+    LMLabel(@"Library",16,split+14,120,13,YES,GormInk);
+    LMLabel([NSString stringWithFormat:[library count]==1 ? @"%lu item" : @"%lu items",(unsigned long)[library count]],Left-76,split+15,64,11,NO,GormMuted);
+
+    NSArray *selection=[GormWorkspace activeWorkspace]==self ? [[(id<IB>)[NSApp delegate] selectionOwner] selection] : nil;
+    id object=[selection lastObject];
+    NSString *title=@"No Selection", *detail=@"Select an object to edit it", *kind=@"view";
+    if ([selection count]>1) {
+        title=[NSString stringWithFormat:@"%lu Objects",(unsigned long)[selection count]];
+        detail=@"Use the Layout menu to align or group them";
+    } else if (object) {
+        NSString *id_=[document nameForObject:object];
+        title=GormClassLabel([object className]);
+        kind=GormKindForObject(object);
+        detail=[id_ length] ? id_ : [object className];
+        if (object==[document filesOwner]) { title=@"File's Owner"; detail=[object className]; kind=@"owner"; }
+        else if (object==[document firstResponder]) { title=@"First Responder"; detail=@"Actions sent up the responder chain"; kind=@"first"; }
+        else if (page==1) { title=[object className]; detail=@"Class"; kind=@"object"; }
+    }
+    LMFill(NSMakeRect(w-Right+16,Header+14,36,36),object?GormTint:0xebeff6,9);
+    GormGlyph(kind,NSMakeRect(w-Right+25,Header+23,18,18),object?GormAccent:0x94a0b3);
+    LMLabel(title,w-Right+63,Header+14,Right-76,14,YES,GormInk);
+    LMLabel(detail,w-Right+63,Header+33,Right-76,11,NO,GormMuted);
+}
+
+- (void)setEdited:(BOOL)flag {
+    edited=flag;
+    [self setNeedsDisplayInRect:NSMakeRect(Left,0,NSMinX([tabs frame])-Left,Header-1)];
+}
+- (void)reloadSoon {
+    if (pending || !document) return;
+    pending=YES;
+    [self performSelector:@selector(reload) withObject:nil afterDelay:0
+        inModes:[NSArray arrayWithObjects:NSDefaultRunLoopMode,NSModalPanelRunLoopMode,nil]];
+}
+- (void)reload {
+    pending=NO;
+    if (!document || [(id)[NSApp delegate] isTestingInterface]) return;
+    if (canvas->edited && ![self holds:canvas->edited]) [canvas showWindow:nil];
+    if (!canvas->edited) for (id object in [document topLevelObjects])
+        if ([object isKindOfClass:[NSWindow class]]) { [canvas showWindow:object]; break; }
+    [navigator reload];
+    [canvas tile];
+    [self layoutMenus];
+    [overlay setNeedsDisplay:YES];
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)holds:(NSWindow *)window {
+    id object=[window isKindOfClass:[GormViewWindow class]] ? (id)[(GormViewWindow *)window view] : window;
+    return [document nameForObject:object]!=nil;
+}
+- (void)clipChanged:(NSNotification *)note { [canvas tile]; [self reloadSoon]; }
+- (void)libraryChanged:(NSNotification *)note { [library reload]; [self setNeedsDisplay:YES]; }
+- (void)controlTextDidChange:(NSNotification *)note { [library setFilter:[search stringValue]]; [self setNeedsDisplay:YES]; }
+
+- (void)selectionChanged:(NSNotification *)note {
+    if ([GormWorkspace activeWorkspace]!=self) { [navigator setNeedsDisplay:YES]; return; }
+    id object=[self selectedObject], owner=[note object], editor=[[canvas->holder subviews] lastObject];
+    // A view editor keeps its handles until told that the selection moved elsewhere.
+    if ([editor isKindOfClass:[GormViewWithSubviewsEditor class]] && (![owner isKindOfClass:[NSView class]] || ![owner isDescendantOf:editor])) {
+        [editor silentlyResetSelection];
+        [editor makeSubeditorResign];
+    }
+    [canvas setNeedsDisplay:YES];
+    [navigator reveal:object];
+    [self layoutMenus];
+    [self setNeedsDisplay:YES];
+    [overlay setNeedsDisplay:YES];
+}
+- (void)documentDidActivate {
+    GormInspectorsManager *manager=[(id<GormAppDelegate>)[NSApp delegate] inspectorsManager];
+    if (!canvas->edited) [self reloadSoon];
+    [self showInspector:manager];
+}
+
+- (void)choosePage:(GormSegments *)sender {
+    static const int tags[]={0,3,1,2,4};
+    [document changeToViewWithTag:tags[[sender selected]]];
+}
+- (void)refreshOverlay {
+    if ([overlay source] && [self needsDisplay]) [overlay setNeedsDisplay:YES];
+}
+- (void)documentDidShowPage:(int)tag {
+    static const int order[]={0,2,3,1,4};
+    if (tag<0 || tag>4) return;
+    page=order[tag];
+    [tabs setSelected:page];
+    // File settings keep their designed height instead of spreading over the window.
+    NSRect area=NSMakeRect(Left+14,Header+14,NSWidth([self bounds])-Left-Right-28,NSHeight([self bounds])-Header-28);
+    if (page==4) area.size.height=MIN(NSHeight(area),preferencesHeight);
+    [pages setAutoresizingMask:NSViewWidthSizable|(page==4?NSViewMaxYMargin:NSViewHeightSizable)];
+    [pages setFrame:area];
+    [pages setHidden:page==0];
+    [canvasScroll setHidden:page!=0];
+    [strip setHidden:page!=0];
+    [self layoutMenus];
+    [self setNeedsDisplay:YES];
+}
+
+// The inspector view is shared by all documents, so it follows the active one.
+- (void)chooseMode:(GormSegments *)sender {
+    NSView *tag=[[[NSControl alloc] initWithFrame:NSZeroRect] autorelease];
+    [(NSControl *)tag setTag:[sender selected]+1];
+    [[(id<GormAppDelegate>)[NSApp delegate] inspectorsManager] setCurrentInspector:tag];
+}
+- (void)showInspector:(GormInspectorsManager *)manager {
+    NSView *box=[manager inspectorBox], *column=[inspectorScroll documentView], *next=[manager buttonBox];
+    if (!box) return;
+    if ([box superview]!=column) {
+        for (NSView *old in [[[column subviews] copy] autorelease]) [old removeFromSuperview];
+        [column addSubview:box];
+    }
+    if (buttons && buttons!=next && [buttons superview]==column) [buttons removeFromSuperview];
+    ASSIGN(buttons,next);
+    CGFloat wide=NSWidth([column frame]), high=NSHeight([box frame]);
+    [box setFrameOrigin:NSMakePoint(floor((wide-NSWidth([box frame]))/2),4)];
+    if (next) {
+        if ([next superview]!=column) [column addSubview:next];
+        [next setAutoresizingMask:0];
+        [next setFrame:NSMakeRect(14,high+10,wide-28,42)];
+        high+=58;
+    }
+    [column setFrameSize:NSMakeSize(wide,MAX([inspectorScroll contentSize].height,high+12))];
+    [column setNeedsDisplay:YES];
+    NSArray *selection=[[(id<IB>)[NSApp delegate] selectionOwner] selection];
+    [modes setTitles:[manager modeNames]];
+    [modes setSelected:[manager modeIndex]];
+    [modes setEnabled:[selection count]==1];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)layoutMenus {
+    NSMenu *main=[document objectForName:@"NSMenu"], *root=nil;
+    id object=[self selectedObject];
+    NSMutableArray *chain=[NSMutableArray array];
+    NSMenuItem *item=[object isKindOfClass:[NSMenuItem class]] ? object : nil;
+    if (item && [item hasSubmenu]) [chain addObject:[item submenu]];
+    for (NSMenu *m=item ? [item menu] : [object isKindOfClass:[NSMenu class]] ? object : nil;m;m=[m supermenu]) {
+        [chain insertObject:m atIndex:0];
+        root=m;
+        if (m==main) break;
+    }
+    if (root==main) [chain removeObjectIdenticalTo:main];
+    if (page) [chain removeAllObjects];
+
+    [strip setMenu:main selected:item];
+    if (root==main && [chain count]) for (NSMenuItem *i in [main itemArray]) if ([i submenu]==[chain objectAtIndex:0]) [strip setMenu:main selected:i];
+    while ([panes count]>[chain count]) { [[panes lastObject] removeFromSuperview]; [panes removeLastObject]; }
+    while ([panes count]<[chain count]) {
+        GormMenuPane *pane=[[[GormMenuPane alloc] initWithWorkspace:self strip:NO] autorelease];
+        [self addSubview:pane positioned:NSWindowBelow relativeTo:overlay];
+        [panes addObject:pane];
+    }
+    NSPoint at=NSMakePoint(Left+20,NSMaxY([strip frame])+10);
+    if (root && root!=main) for (id view in [document objects])
+        if ([view isKindOfClass:[NSPopUpButton class]] && [(NSPopUpButton *)view menu]==root && [view window]==[self window]) {
+            NSRect r=[self convertRect:[view bounds] fromView:view];
+            at=NSMakePoint(NSMinX(r),NSMaxY(r)+6);
+        }
+    for (NSUInteger i=0;i<[chain count];i++) {
+        GormMenuPane *pane=[panes objectAtIndex:i], *from=i ? [panes objectAtIndex:i-1] : root==main ? strip : nil;
+        NSMenu *m=[chain objectAtIndex:i];
+        NSMenuItem *mark=item;
+        for (NSMenuItem *each in [m itemArray]) if (i+1<[chain count] && [each submenu]==[chain objectAtIndex:i+1]) mark=each;
+        [pane setMenu:m selected:[m indexOfItem:mark]>=0 ? mark : nil];
+        if (from) for (NSMenuItem *each in [from->menu itemArray]) if ([each submenu]==m) {
+            NSRect r=[self convertRect:[from rectOfItem:each] fromView:from];
+            at=from==strip ? NSMakePoint(NSMinX(r),NSMaxY([strip frame])+4) : NSMakePoint(NSMaxX([from frame])+4,NSMinY(r)-6);
+        }
+        CGFloat limit=NSWidth([self bounds])-Right-226;
+        [pane setFrame:NSMakeRect(MAX(Left+6,MIN(at.x,limit)),at.y,220,[pane naturalHeight])];
+        at.x+=224;
+    }
+    [canvas setNeedsDisplay:YES];
+    [self setNeedsDisplay:YES];
+}
+- (void)showMenu:(NSMenu *)menu {
+    id editor=[document editorForObject:menu create:YES];
+    [editor selectObjects:[NSArray array]];
+    id owner=[document parentOfObject:menu];
+    if ([owner isKindOfClass:[NSMenuItem class]]) [self selectMenuItem:owner];
+    else [self selectObject:menu];
+}
+- (void)selectMenuItem:(NSMenuItem *)item {
+    if (page) [document changeToViewWithTag:0];
+    id editor=[document editorForObject:[item menu] create:YES];
+    [editor selectObjects:[NSArray array]];
+    [editor selectObjects:[NSArray arrayWithObject:item]];
+    [self reloadSoon];
+}
+- (void)addMainMenu {
+    NSMenu *menu=[[[NSMenu allocSubstitute] initWithTitle:@"Main Menu"] autorelease];
+    NSMenuItem *item=(NSMenuItem *)[menu addItemWithTitle:@"File" action:NULL keyEquivalent:@""];
+    NSMenu *sub=[[[NSMenu allocSubstitute] initWithTitle:@"File"] autorelease];
+    [sub addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
+    [item setSubmenu:sub];
+    [document attachObject:menu toParent:nil];
+    [self selectMenuItem:item];
+}
+
+- (id)contentEditor {
+    id object=[self selectedObject], editor=[[(id)[NSApp delegate] selectionOwner] isKindOfClass:[GormInternalViewEditor class]] ? [(id)[NSApp delegate] selectionOwner] : nil;
+    if ([editor window]==[self window] && object) return editor;
+    editor=[[canvas->holder subviews] lastObject];
+    if ([editor isKindOfClass:[GormViewEditor class]]) return editor;
+    for (id sub in [editor subviews]) if ([sub isKindOfClass:[GormViewWithSubviewsEditor class]]) return sub;
+    return nil;
+}
+- (void)selectObject:(id)object {
+    id top=[document valueForKey:@"objectsView"];
+    if (page) [document changeToViewWithTag:0];
+    if (!object) { [document setSelectionFromEditor:nil]; [self reloadSoon]; return; }
+    if ([object isKindOfClass:[NSMenuItem class]]) { [self selectMenuItem:object]; return; }
+    if ([object isKindOfClass:[NSWindow class]]) [canvas showWindow:object];
+    if (![object isKindOfClass:[NSView class]] || [document isTopLevelObject:object]) {
+        if ([object isKindOfClass:[NSView class]]) {
+            id editor=[document editorForObject:object create:YES];
+            [editor resetObject:object];
+        }
+        [top selectObjects:[NSArray arrayWithObject:object]];
+        [self reloadSoon];
+        return;
+    }
+    // Bring the window holding this view forward, then select through its own editor.
+    id owner=object;
+    for (int i=0;owner && i<64 && ![owner isKindOfClass:[NSWindow class]];i++) owner=[document parentOfObject:owner];
+    if ([owner isKindOfClass:[NSWindow class]] && owner!=canvas->edited) [canvas showWindow:owner];
+    id editor=[document editorForObject:object create:NO], parent=editor ? [document parentEditorForEditor:editor] : nil;
+    if ([parent isKindOfClass:[GormViewWithSubviewsEditor class]]) [parent selectObjects:[NSArray arrayWithObject:editor]];
+    else if (editor) [document setSelectionFromEditor:editor];
+    [object scrollRectToVisible:[object bounds]];
+}
+- (BOOL)getRect:(NSRect *)r forObject:(id)object {
+    if ([object isKindOfClass:[NSMenuItem class]]) {
+        NSMutableArray *all=[NSMutableArray arrayWithObject:strip];
+        [all addObjectsFromArray:panes];
+        for (GormMenuPane *pane in all) {
+            NSRect item=[pane rectOfItem:object];
+            if (!NSIsEmptyRect(item)) { *r=[pane convertRect:item toView:nil]; return YES; }
+        }
+    }
+    if ([object isKindOfClass:[NSView class]] && [object window]==[self window]) return NO;
+    if ([navigator getRect:r forObject:object]) return YES;
+    *r=NSZeroRect;
+    return ![object isKindOfClass:[NSView class]] && ![object isKindOfClass:[NSCell class]] && ![object isKindOfClass:[NSTableColumn class]];
+}
+
+- (void)testInterface:(id)sender { [(id)[NSApp delegate] testInterface:sender]; }
+// The interface under test may have no menu, so a small window always offers the way back.
+- (void)testBegan:(NSNotification *)note {
+    if ([GormWorkspace activeWorkspace]!=self) return;
+    GormPill *stop=[[[GormPill alloc] initWithTitle:@"Stop Testing" kind:@"stop" primary:YES target:self action:@selector(stopTest:)] autorelease];
+    NSPanel *panel=[[NSPanel alloc] initWithContentRect:NSMakeRect(40,40,280,62)
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [panel setTitle:@"Testing Interface"];
+    [panel setReleasedWhenClosed:YES];
+    [stop setFrameOrigin:NSMakePoint(floor((280-NSWidth([stop frame]))/2),16)];
+    [[panel contentView] addSubview:stop];
+    [panel orderFront:self];
+}
+- (void)stopTest:(id)sender { [(id)[NSApp delegate] deferredEndTesting:sender]; }
+@end
+
+// The stock highlight is the solid accent under dark text, which is hard to read.
+@implementation NSBrowserCell (GormWorkspace)
+- (NSColor *)highlightColorInView:(NSView *)view {
+    return [GormWorkspace isEnabled] ? LMColor(0xdbe8ff) : [NSColor selectedControlColor];
+}
+@end

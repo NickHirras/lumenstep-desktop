@@ -281,7 +281,7 @@ static const CGFloat RowHeight=26, Footer=38, Filter=45;
     else if (row->kind!=RowFile) [self setRow:row open:!row->open];
     else if ([row->key isEqual:PCLibraries]) return;
     else if (twice && ![[[workspace project] projectEditor] editorForFile:row->path])
-        [[NSWorkspace sharedWorkspace] openFile:row->path];
+        LPCOpenExternal(row->path);
     else if (!twice) [workspace openFile:row->path category:row->category];
 }
 

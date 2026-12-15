@@ -135,5 +135,13 @@ install -Dm755 projectcenter/start "$root/work/projectcenter/start"
 cp /usr/share/doc/projectcenter.app/copyright "$doc/projectcenter.copyright"
 finish 'ProjectCenter IDE and LumenKit application template' kit-dev
 
+begin gorm
+mkdir -p "$root/local/lib/GNUstep" "$root/work/gorm"
+cp -a /usr/local/lib/lib{GormCore,GormObjCHeaderParser,InterfaceBuilder}.so* "$root/local/lib/"
+cp -a /usr/local/lib/GNUstep/{Applications,Frameworks} "$root/local/lib/GNUstep/"
+cp -r gorm/{start,sample} "$root/work/gorm/"
+cp /usr/local/share/doc/lumen-gorm/copyright "$doc/gorm.copyright"
+finish "Gorm visual interface builder and Fieldnotes sample" runtime
+
 begin developer all
-finish 'LumenStep developer tools' session projectcenter
+finish 'LumenStep developer tools' session projectcenter gorm

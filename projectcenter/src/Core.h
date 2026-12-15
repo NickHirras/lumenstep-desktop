@@ -25,6 +25,8 @@ typedef enum {
     IconPrevious, IconNext, IconTrash, IconLibrary, IconNote
 } IconName;
 
+BOOL LPCCanOpenGorm(NSString *path);
+void LPCOpenExternal(NSString *path);
 void LPCDrawIcon(IconName name, CGFloat x, CGFloat y, CGFloat size, int color);
 // A small tile that identifies a file by its extension.
 void LPCDrawFileTile(NSString *file, CGFloat x, CGFloat y, CGFloat size);

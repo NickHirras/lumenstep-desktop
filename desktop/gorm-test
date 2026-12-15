@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Exercise a real ProjectCenter → Gorm → Fieldnotes round trip.
+echo ProjectCenter >/out/.launch
+mv /out/.launch /out/launch
+expect_active ProjectCenter
+sleep 1
+click 580 698 # Design an Interface
+sleep 2
+file="$HOME/Documents/Projects/Fieldnotes/Resources/MainMenu.gorm/objects.gorm"
+test -s "$file"
+click 280 508 # MainMenu.gorm
+grim /out/fieldnotes.png
+click 921 625 # Open in Gorm
+expect_active Gorm
+sleep 1
+grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+wlrctl toplevel list | grep 'Gorm: MainMenu.gorm'
+wtype -k Shift_L
+click 136 249
+grim /out/gorm-design.png
+before=$(sha256sum "$file")
+point 800 357
+for action in down up down up; do echo "$action" >&3; sleep .04; done
+sleep .5
+grim /out/editing.png
+wtype -s 200 "Sandhill Crane"
+wtype -k Return
+sleep .4
+click 307 17
+grim /out/gorm-menu.png
+click 310 176 # Document → Save
+sleep 2
+grim /out/gorm-saved.png
+test "$before" != "$(sha256sum "$file")"
+wlrctl toplevel minimize app_id:Gorm
+expect_active ProjectCenter
+sleep .5
+click 465 111 # Run
+for _ in {1..100}; do
+    if wlrctl toplevel list | grep -q '^Fieldnotes:'; then break; fi
+    sleep .3
+done
+sleep 1
+grim /out/fieldnotes-running.png
+wlrctl toplevel list | grep '^Fieldnotes:'
+click 963 666 # Save Observation
+grep -q "Sandhill Crane" "$HOME/Documents/Observations.csv"
+echo 'Verified ProjectCenter opens Gorm, saves an edit and builds Fieldnotes' >/out/passed
+exit 0

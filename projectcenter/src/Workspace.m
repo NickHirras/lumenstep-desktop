@@ -9,6 +9,18 @@ static NSString *const OpenFilesKey=@"LumenOpenFiles";
 
 // Files the source editor cannot show -------------------------------------
 
+BOOL LPCCanOpenGorm(NSString *path) {
+    return [[[path pathExtension] lowercaseString] isEqual:@"gorm"] &&
+        [[NSFileManager defaultManager] fileExistsAtPath:@"/work/gorm/start"];
+}
+
+void LPCOpenExternal(NSString *path) {
+    if (LPCCanOpenGorm(path)) {
+        [NSTask launchedTaskWithLaunchPath:@"/bin/bash"
+            arguments:[NSArray arrayWithObjects:@"/work/gorm/start",path,nil]];
+    } else [[NSWorkspace sharedWorkspace] openFile:path];
+}
+
 @interface LPCPreview : NSView {
 @public
     NSString *path;
@@ -45,11 +57,11 @@ static NSString *const OpenFilesKey=@"LumenOpenFiles";
         [info fileSize]] : @"This file is missing from the project folder." y:y+18 size:12 bold:NO color:Muted];
     if (!info) return;
     LMFill([self button],Blue,8);
-    [self centered:@"Open in Default App" y:NSMinY([self button])+9 size:12 bold:YES color:0xffffff];
+    [self centered:LPCCanOpenGorm(path) ? @"Open in Gorm" : @"Open in Default App" y:NSMinY([self button])+9 size:12 bold:YES color:0xffffff];
 }
 - (void)mouseDown:(NSEvent *)event {
     if (!image && NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil],[self button]))
-        [[NSWorkspace sharedWorkspace] openFile:path];
+        LPCOpenExternal(path);
 }
 @end
 

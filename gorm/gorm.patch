@@ -1,0 +1,813 @@
+--- a/Applications/Gorm/GormAppDelegate.m
++++ b/Applications/Gorm/GormAppDelegate.m
+@@ -32,6 +32,7 @@
+ 
+ #import "GormAppDelegate.h"
+ #import "GormLanguageViewController.h"
++#import <GormCore/GormWorkspace.h>
+ 
+ @interface GormDocument (Private)
+ 
+@@ -44,6 +45,9 @@
+ // App delegate...
+ - (BOOL)applicationShouldOpenUntitledFile: (NSApplication *)sender
+ {
++  if ([GormWorkspace isEnabled])
++    return NO; // see applicationDidFinishLaunching:
++
+   if (NSInterfaceStyleForKey(@"NSMenuInterfaceStyle", nil) ==
+       NSWindows95InterfaceStyle)
+     {
+@@ -61,10 +65,24 @@
+ }
+ 
+ 
++/* Started without a file: begin with a window and a main menu. */
++- (void) openFirstDocument
++{
++  GormDocumentController *dc = [GormDocumentController sharedDocumentController];
++  if ([[dc documents] count] == 0)
++    [dc newDocument: nil];
++}
++
+ - (void) applicationDidFinishLaunching: (NSNotification *)n
+ {
+   NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+ 
++  // Inspector and library are part of each document window.
++  if ([GormWorkspace isEnabled])
++    {
++      [self performSelector: @selector(openFirstDocument) withObject: nil afterDelay: 0];
++      return;
++    }
+   if ( [defaults boolForKey: @"ShowInspectors"] )
+     {
+       [[[self inspectorsManager] panel] makeKeyAndOrderFront: self];
+@@ -460,23 +478,15 @@
+   [(id<IBSelectionOwners,IBEditors>)_selectionOwner deleteSelection];
+ }
+ 
++/* Upstream deleted the selection here. */
+ - (IBAction) selectAll: (id)sender
+ {
+-  if ([[_selectionOwner selection] count] == 0
+-    || [_selectionOwner respondsToSelector: @selector(deleteSelection)] == NO)
+-    return;
+-
+-  if([self isConnecting])
+-    {
+-      [self stopConnecting];
+-    }
+-
+-  [(id<IBSelectionOwners,IBEditors>)_selectionOwner deleteSelection];
++  [GormWorkspace selectAll];
+ }
+ 
+ - (IBAction) selectAllItems: (id)sender
+ {
+-  return;
++  [GormWorkspace selectAll];
+ }
+ 
+ /** Grouping */
+--- a/Applications/Gorm/Palettes/0Menus/GormNSMenu.m
++++ b/Applications/Gorm/Palettes/0Menus/GormNSMenu.m
+@@ -29,11 +29,19 @@
+ 
+ #include "GormNSMenuView.h"
+ #include "GormNSMenu.h"
++#include <GormCore/GormWorkspace.h>
+ 
+ @interface GormNSMenuWindow : NSPanel
+ @end
+ 
+ @implementation GormNSMenuWindow
++/* Edited menus are drawn by the document workspace. */
++- (void) orderWindow: (NSWindowOrderingMode)place relativeTo: (NSInteger)otherWin
++{
++  if (place == NSWindowOut || [GormWorkspace isEnabled] == NO)
++    [super orderWindow: place relativeTo: otherWin];
++}
++
+ - (BOOL)canBecomeMainWindow
+ {
+   return NO;
+--- a/Applications/Gorm/Palettes/2Controls/GormPopUpButtonEditor.m
++++ b/Applications/Gorm/Palettes/2Controls/GormPopUpButtonEditor.m
+@@ -3,6 +3,7 @@
+ #include <GormCore/GormCore.h>
+ 
+ #include "GormNSPopUpButton.h"
++#include <GormCore/GormWorkspace.h>
+ 
+ #define _EO ((NSPopUpButton *)_editedObject)
+ 
+@@ -17,6 +18,15 @@
+   // double-clicked -> let's edit
+   if (([theEvent clickCount] == 2) && [parent isOpened])
+     {
++      GormWorkspace *workspace = [GormWorkspace workspaceForDocument: document];
++
++      if (workspace != nil)
++	{
++	  [[document openEditorForObject: [[_EO cell] menu]] activate];
++	  if ([_EO numberOfItems] > 0)
++	    [workspace selectMenuItem: (NSMenuItem *)[_EO itemAtIndex: 0]];
++	  return;
++	}
+       [[_EO cell]
+ 	attachPopUpWithFrame: [_EO bounds]
+ 	inView: _editedObject];
+--- a/GormCore/GNUmakefile
++++ b/GormCore/GNUmakefile
+@@ -36,6 +36,12 @@
+ 
+ SUBPROJECTS =
+ 
++GormWorkspace.m_FILE_FLAGS = -std=gnu11
++GormWorkspaceUI.m_FILE_FLAGS = -std=gnu11
++GormCanvas.m_FILE_FLAGS = -std=gnu11
++GormSidebar.m_FILE_FLAGS = -std=gnu11
++GormLocalDrag.m_FILE_FLAGS = -std=gnu11
++
+ GormCore_HEADER_FILES = \
+ 	GormCore.h \
+ 	GormAbstractDelegate.h \
+@@ -94,6 +100,8 @@
+ 	GormViewKnobs.h \
+ 	GormViewSizeInspector.h \
+ 	GormViewWindow.h \
++	GormWorkspace.h \
++	GormWorkspaceUI.h \
+ 	GormViewWithContentViewEditor.h \
+ 	GormViewWithSubviewsEditor.h \
+ 	GormWindowEditor.h \
+@@ -171,6 +179,11 @@
+ 	GormViewKnobs.m \
+ 	GormViewSizeInspector.m \
+ 	GormViewWindow.m \
++	GormWorkspace.m \
++	GormWorkspaceUI.m \
++	GormCanvas.m \
++	GormSidebar.m \
++	GormLocalDrag.m \
+ 	GormViewWithContentViewEditor.m \
+ 	GormViewWithSubviewsEditor.m \
+ 	GormWindowEditor.m \
+--- a/GormCore/GormAbstractDelegate.m
++++ b/GormCore/GormAbstractDelegate.m
+@@ -40,6 +40,7 @@
+ #import "GormPrefController.h"
+ #import "GormPrivate.h"
+ #import "GormSetNameController.h"
++#import "GormWorkspace.h"
+ 
+ @implementation GormAbstractDelegate
+ 
+@@ -301,6 +302,12 @@
+   NSWindow	*window;
+   NSRect	rect;
+ 
++  if ([GormWorkspace showConnectionFrom: source to: destination])
++    {
++      _connectSource = source;
++      _connectDestination = destination;
++      return;
++    }
+ 
+   if (source != _connectSource)
+     {
+@@ -450,7 +457,7 @@
+ 		  [_testingWindows addObject: obj];
+ 		  if ([activeDoc window] != obj)
+ 		    {
+-		      [obj close]; // close the visible windows...
++		      [obj orderOut: self]; // closing would end other open documents
+ 		    }
+ 		}
+ 	    }
+--- a/GormCore/GormClassManager.m
++++ b/GormCore/GormClassManager.m
+@@ -1908,7 +1908,7 @@
+ 	      
+ 	      while((ivar = (OCIVar *)[ien nextObject]) != nil)
+ 		{
+-		  if([ivar isOutlet])
++		  if([ivar isOutlet] && [outlets containsObject: [ivar name]] == NO)
+ 		    {
+ 		      [outlets addObject: [ivar name]];
+ 		    }
+@@ -1916,13 +1916,12 @@
+ 	      
+ 	      while((property = (OCProperty *)[pen nextObject]) != nil)
+ 		{
+-		  if([property isOutlet])
++		  if([property isOutlet] && [outlets containsObject: [property name]] == NO)
+ 		    {
+ 		      [outlets addObject: [property name]];
+ 		    }
+ 		}
+ 
+-	      NSLog(@"outlets = %@", outlets);
+ 	      
+ 	      if(([self isKnownClass: superClass] || superClass == nil) && 
+ 		 [cls isCategory] == NO)
+--- a/GormCore/GormConnectionInspector.m
++++ b/GormCore/GormConnectionInspector.m
+@@ -623,6 +623,15 @@
+ 	    {
+ 	      currentConnector = RETAIN([connectors objectAtIndex: 0]);
+ 	    }
++	  else if ([[NSApp delegate] isConnecting]
++		   && [outlets containsObject: @"target"]
++		   && [[[(id<GormAppDelegate>)[NSApp delegate] classManager]
++			 allActionsForObject: [[NSApp delegate] connectDestination]] count] > 0)
++	    {
++	      /* A control dragged to an object with actions: offer those first. */
++	      [newBrowser selectRow: [outlets indexOfObject: @"target"] inColumn: 0];
++	      [newBrowser sendAction];
++	    }
+ 	  else if ([outlets count] == 1)
+ 	    {
+ 	      [newBrowser selectRow: 0 inColumn: 0];
+--- a/GormCore/GormDocument.m
++++ b/GormCore/GormDocument.m
+@@ -37,6 +37,7 @@
+ #import <GNUstepGUI/GSGormLoading.h>
+ 
+ #import "GormPrivate.h"
++#import "GormWorkspace.h"
+ #import "GormClassManager.h"
+ #import "GormCustomView.h"
+ #import "GormOutlineView.h"
+@@ -340,8 +341,11 @@
+   [toolbar setAllowsUserCustomization: NO];
+   // [toolbar setSizeMode: NSToolbarSizeModeSmall];
+   [toolbar setDelegate: self];
+-  [window setToolbar: toolbar];
+-  RELEASE(toolbar);
++  if ([GormWorkspace isEnabled] == NO)
++    {
++      [window setToolbar: toolbar];
++      RELEASE(toolbar);
++    }
+   [toolbar setSelectedItemIdentifier: @"ObjectsItem"]; // set initial selection.
+ 
+   // set up notifications for window.
+@@ -418,8 +422,11 @@
+ 
+   [outlineScrollView setDocumentView: outlineView];
+   [objectViewController setOutlineView: outlineScrollView];
+-  [outlineView setDataSource: self];
+-  [objectViewController reloadOutlineView];
++  if ([GormWorkspace isEnabled] == NO)
++    {
++      [outlineView setDataSource: self];
++      [objectViewController reloadOutlineView];
++    }
+   
+   RELEASE(outlineView);
+   
+@@ -551,6 +558,7 @@
+ 
+   // set the file type in the prefs manager...
+   [filePrefsManager setFileTypeName: [self fileType]];  
++  [GormWorkspace installInDocument: self window: window pages: selectionBox];
+ }
+ 
+ /**
+@@ -1045,6 +1053,7 @@
+       }
+       break;
+     }
++  [[GormWorkspace workspaceForDocument: self] documentDidShowPage: tag];
+ }
+ 
+ - (NSView *) viewWithTag:(int)tag
+@@ -1935,7 +1944,7 @@
+ 	  NSEnumerator	*enumerator;
+ 	  id		obj;
+ 
+-          [[[NSApp delegate] mainMenu] display]; // bring the menu back...
++          [[NSApp mainMenu] display]; // bring the menu back...
+           
+ 	  enumerator = [hidden objectEnumerator];
+ 	  while ((obj = [enumerator nextObject]) != nil)
+@@ -2591,6 +2600,11 @@
+ 	  isActive = YES;
+ 
+ 	  // display everything.
++	  if ([GormWorkspace workspaceForDocument: self] != nil)
++	    {
++	      [[GormWorkspace workspaceForDocument: self] documentDidActivate];
++	      enumerator = nil;
++	    }
+ 	  while ((obj = [enumerator nextObject]) != nil)
+ 	    {
+ 	      NSString *name = [document nameForObject: obj];
+@@ -2616,6 +2630,8 @@
+       else
+ 	{
+ 	  isActive = NO;
++	  if ([GormWorkspace workspaceForDocument: self] != nil)
++	    enumerator = nil;
+ 	  while ((obj = [enumerator nextObject]) != nil)
+ 	    {
+ 	      if ([obj isKindOfClass: [NSWindow class]])
+@@ -2658,7 +2674,10 @@
+  */
+ - (void) touch
+ {
+-  [objectViewController reloadOutlineView];
++  if ([GormWorkspace workspaceForDocument: self] != nil)
++    [[GormWorkspace workspaceForDocument: self] reloadSoon];
++  else
++    [objectViewController reloadOutlineView];
+   [self updateChangeCount: NSChangeDone];
+ }
+ 
+@@ -2670,6 +2689,10 @@
+   /*
+    * Get the window and rectangle for which link markup should be drawn.
+    */
++  if ([[GormWorkspace workspaceForDocument: self] getRect: r forObject: object])
++    {
++      return window;
++    }
+   if ([objectsView containsObject: object])
+     {
+       /*
+@@ -3512,6 +3535,38 @@
+   return result;
+ }
+ 
++/* NSDocument renames the file on disk to its backup before asking for the
++   new contents. Ask about upgrading first, and put the original back if
++   nothing was written, so a cancelled save never loses the interface. */
++- (BOOL) writeSafelyToURL: (NSURL *)url
++		   ofType: (NSString *)type
++	 forSaveOperation: (NSSaveOperationType)op
++		    error: (NSError **)error
++{
++  NSFileManager *manager = [NSFileManager defaultManager];
++  NSString *path = [url path];
++  NSString *backup;
++  BOOL existed = [manager fileExistsAtPath: path];
++  BOOL written;
++
++  if (isOlderArchive && [filePrefsManager isLatest])
++    {
++      if ([[NSApp delegate] shouldUpgradeOlderArchive] == NO)
++	{
++	  return NO;
++	}
++      isOlderArchive = NO;
++    }
++  written = [super writeSafelyToURL: url ofType: type forSaveOperation: op error: error];
++  if (written == NO && existed && [manager fileExistsAtPath: path] == NO)
++    {
++      backup = [[[path stringByDeletingPathExtension] stringByAppendingString: @"~"]
++		 stringByAppendingPathExtension: [path pathExtension]];
++      [manager movePath: backup toPath: path handler: nil];
++    }
++  return written;
++}
++
+ - (BOOL) keepBackupFile
+ {
+   return ([[NSUserDefaults standardUserDefaults]
+--- a/GormCore/GormDocumentWindow.h
++++ b/GormCore/GormDocumentWindow.h
+@@ -29,6 +29,7 @@
+ @interface GormDocumentWindow : NSWindow
+ {
+   id _document;
++  BOOL _sendingKey;
+   IBResourceManager *dragMgr;
+ }
+ - (void) setDocument:(id)document;
+--- a/GormCore/GormDocumentWindow.m
++++ b/GormCore/GormDocumentWindow.m
+@@ -27,6 +27,16 @@
+ 
+ #include "GormDocumentWindow.h"
+ #include "GormPrivate.h"
++#include "GormWorkspace.h"
++#include "GormViewEditor.h"
++
++static BOOL isDelete(NSEvent *event)
++{
++  NSString *keys = [event characters];
++  unichar key = [keys length] ? [keys characterAtIndex: 0] : 0;
++  return key == NSDeleteCharacter || key == NSBackspaceCharacter
++    || key == NSDeleteFunctionKey;
++}
+ 
+ @implementation GormDocumentWindow
+ /*
+@@ -36,6 +46,105 @@
+ }
+ */
+ 
++/* The workspace rule in the compositor matches this title. */
++- (void) setTitleWithRepresentedFilename: (NSString *)path
++{
++  [super setTitleWithRepresentedFilename: path];
++  if ([GormWorkspace isEnabled])
++    [self setTitle: [path lastPathComponent]];
++}
++
++- (void) setTitle: (NSString *)title
++{
++  [super setTitle: [GormWorkspace windowTitle: title]];
++}
++
++- (void) setDocumentEdited: (BOOL)flag
++{
++  [super setDocumentEdited: flag];
++  [[GormWorkspace workspaceForDocument: _document] setEdited: flag];
++}
++
++/* Compositor drags carry only text and files, so Gorm types stay in process. */
++- (void) dragImage: (NSImage *)image
++		at: (NSPoint)location
++	    offset: (NSSize)offset
++	     event: (NSEvent *)event
++	pasteboard: (NSPasteboard *)pasteboard
++	    source: (id)source
++	 slideBack: (BOOL)slide
++{
++  if ([GormWorkspace workspaceForDocument: _document] != nil)
++    [GormLocalDrag dragImage: image at: location event: event
++		  pasteboard: pasteboard source: source window: self];
++  else
++    [super dragImage: image at: location offset: offset event: event
++	  pasteboard: pasteboard source: source slideBack: slide];
++}
++
++/* The native backend reports the Control key as Command. Gorm starts
++   connections with Control, so a modified press counts as either. */
++- (void) sendEvent: (NSEvent *)event
++{
++  /* Delete removes the selection whichever editor has the keyboard. */
++  if ([event type] == NSKeyDown && isDelete(event)
++      && [[self firstResponder] isKindOfClass: [GormViewEditor class]])
++    {
++      [self keyDown: event];
++      return;
++    }
++  if ([event type] == NSLeftMouseDown && [GormWorkspace isEnabled]
++      && ([event modifierFlags] & NSCommandKeyMask))
++    {
++      event = [NSEvent mouseEventWithType: [event type]
++				 location: [event locationInWindow]
++			    modifierFlags: [event modifierFlags] | NSControlKeyMask
++				timestamp: [event timestamp]
++			     windowNumber: [event windowNumber]
++				  context: [event context]
++			      eventNumber: [event eventNumber]
++			       clickCount: [event clickCount]
++				 pressure: [event pressure]];
++    }
++  [super sendEvent: event];
++}
++
++/* Keys nothing else wanted: delete or nudge the selected controls. */
++- (void) keyDown: (NSEvent *)event
++{
++  GormWorkspace *workspace = [GormWorkspace workspaceForDocument: _document];
++  id editor = [(id<IB>)[NSApp delegate] selectionOwner];
++  NSString *keys = [event characters];
++  unichar key = [keys length] ? [keys characterAtIndex: 0] : 0;
++
++  if (workspace != nil && _sendingKey == NO && [[editor selection] count] > 0)
++    {
++      if (isDelete(event))
++	{
++	  [NSApp sendAction: @selector(delete:) to: nil from: self];
++	  return;
++	}
++      if (key >= NSUpArrowFunctionKey && key <= NSRightArrowFunctionKey
++	  && [editor isKindOfClass: [NSView class]] && [editor window] == self)
++	{
++	  _sendingKey = YES;
++	  [editor keyDown: event];
++	  _sendingKey = NO;
++	  [(GormDocument *)_document touch];
++	  return;
++	}
++    }
++  if (_sendingKey == NO)
++    [super keyDown: event];
++}
++
++/* The connection line lies over the other views, so it is redrawn with them. */
++- (void) displayIfNeeded
++{
++  [[GormWorkspace workspaceForDocument: _document] refreshOverlay];
++  [super displayIfNeeded];
++}
++
+ - (void) setDocument:(id)document
+ {
+   _document = document;
+--- a/GormCore/GormInspectorsManager.m
++++ b/GormCore/GormInspectorsManager.m
+@@ -28,6 +28,7 @@
+ #include <InterfaceBuilder/InterfaceBuilder.h>
+ 
+ #include "GormPrivate.h"
++#include "GormWorkspace.h"
+ #include "GormImage.h"
+ #include "GormSound.h"
+ 
+@@ -188,7 +189,8 @@
+     {
+       [popup selectItemAtIndex: 1];
+       [popup setNeedsDisplay: YES];
+-      [panel makeKeyAndOrderFront: self];
++      if ([GormWorkspace isEnabled] == NO)
++	[panel makeKeyAndOrderFront: self];
+       current = 1;
+     }
+   else if (current >= [popup numberOfItems])
+@@ -463,6 +465,7 @@
+ 	    {
+ 	      rect.size.height = [newView frame].size.height;
+ 	      [buttonView removeFromSuperview];
++	      buttonView = nil;
+ 	    }
+ 
+ 	  /*
+@@ -473,6 +476,7 @@
+ 	  // rect.origin = NSZeroPoint;
+ 	  // [newView setFrame: rect];
+           
++	  [GormWorkspace sizeInspector: inspectorView for: newView];
+ 	  RETAIN(oldView);
+ 	  [inspectorView setContentView: newView];
+ 	  [[prevInspector window] setContentView: oldView];
+@@ -492,5 +496,6 @@
+ 
+   // inspect the object.
+   [inspector setObject: [currentMode object]];
++  [GormWorkspace inspectorDidChange: self];
+ }
+ @end
+--- a/GormCore/GormInternalViewEditor.m
++++ b/GormCore/GormInternalViewEditor.m
+@@ -31,6 +31,7 @@
+ #include "GormFontViewController.h"
+ #include "GormViewKnobs.h"
+ #include "GormDefines.h"
++#include "GormWorkspace.h"
+ 
+ @class GormEditorToParent;
+ 
+@@ -175,6 +176,7 @@
+ 			create: YES];
+ 	    }
+ 	}
++      [GormWorkspace editorDidActivate: self];
+       return YES;
+     }
+ 
+@@ -185,6 +187,7 @@
+ {
+   if (activated == YES)
+     {
++      [GormWorkspace editorWillDeactivate: self];
+       id superview = [self superview];
+       // NSView *superview = [self superview];
+       
+--- a/GormCore/GormNSPanel.m
++++ b/GormCore/GormNSPanel.m
+@@ -29,6 +29,7 @@
+ #include <GNUstepGUI/GSGormLoading.h>
+ 
+ #include "GormNSPanel.h"
++#include "GormWorkspace.h"
+ 
+ 
+ // the default style mask we start with.
+@@ -127,8 +128,18 @@
+   autoPositionMask = mask;
+ }
+ 
++- (id) contentView
++{
++  id view = [super contentView];
++  return view ? view : [GormWorkspace contentViewOfWindow: self];
++}
++
+ - (void) orderWindow: (NSWindowOrderingMode)place relativeTo: (NSInteger)otherWin
+ {
++  // The document workspace draws edited windows in its canvas.
++  if ([GormWorkspace orderWindow: self place: place])
++    return;
++
+   id<IBDocuments> document = [(id<IB>)[NSApp delegate] documentForObject: self];
+   [super orderWindow: place relativeTo: otherWin];
+   if([[NSApp delegate] isConnecting] == NO)
+--- a/GormCore/GormNSWindow.m
++++ b/GormCore/GormNSWindow.m
+@@ -29,6 +29,7 @@
+ #include <GNUstepGUI/GSGormLoading.h>
+ 
+ #include "GormNSWindow.h"
++#include "GormWorkspace.h"
+ 
+ // the default style mask we start with.
+ static NSUInteger defaultStyleMask = NSTitledWindowMask | NSClosableWindowMask
+@@ -136,8 +137,18 @@
+   autoPositionMask = mask;
+ }
+ 
++- (id) contentView
++{
++  id view = [super contentView];
++  return view ? view : [GormWorkspace contentViewOfWindow: self];
++}
++
+ - (void) orderWindow: (NSWindowOrderingMode)place relativeTo: (NSInteger)otherWin
+ {
++  // The document workspace draws edited windows in its canvas.
++  if ([GormWorkspace orderWindow: self place: place])
++    return;
++
+   id<IBDocuments> document = [(id<IB>)[NSApp delegate] documentForObject: self];
+   [super orderWindow: place relativeTo: otherWin];
+   if([[NSApp delegate] isConnecting] == NO)
+--- a/GormCore/GormObjectEditor.m
++++ b/GormCore/GormObjectEditor.m
+@@ -506,7 +506,7 @@
+ 	}
+       else
+ 	{
+-	  [[NSApp delegate] displayConnectionBetween: [NSApp connectSource] and: obj];
++	  [[NSApp delegate] displayConnectionBetween: [[NSApp delegate] connectSource] and: obj];
+ 	  [[NSApp delegate] startConnecting];
+ 	  return YES;
+ 	}
+--- a/GormCore/GormPalettesManager.m
++++ b/GormCore/GormPalettesManager.m
+@@ -30,6 +30,7 @@
+ 
+ #include "GormPrivate.h"
+ #include "GormFunctions.h"
++#include "GormWorkspace.h"
+ 
+ #define BUILTIN_PALETTES @"BuiltinPalettes"
+ #define USER_PALETTES    @"UserPalettes"
+@@ -551,6 +552,8 @@
+   [selectionView selectCellAtRow: 0 column: col];
+   [self setCurrentPalette: selectionView];
+   RELEASE(palette);
++  [[NSNotificationCenter defaultCenter] postNotificationName: @"GormPalettesDidChange"
++						      object: self];
+ 
+   return YES;
+ }
+@@ -673,6 +676,27 @@
+   [dragView setNeedsDisplay: YES];
+ }
+ 
++/* Every palette with its views back in its own window, for the library. */
++- (NSArray *) palettes
++{
++  if (current >= 0)
++    {
++      NSView *wv = [[[palettes objectAtIndex: current] originalWindow] contentView];
++      NSEnumerator *en = [[NSArray arrayWithArray: [dragView subviews]] objectEnumerator];
++      NSView *sv = nil;
++
++      while ((sv = [en nextObject]) != nil)
++	{
++	  RETAIN(sv);
++	  [sv removeFromSuperview];
++	  [wv addSubview: sv];
++	  RELEASE(sv);
++	}
++      current = -1;
++    }
++  return palettes;
++}
++
+ - (NSMutableArray *) actionsForClass: (Class) cls
+ {
+   NSArray *methodArray = _GSObjCMethodNamesForClass(cls, NO);
+--- a/GormCore/GormViewKnobs.m
++++ b/GormCore/GormViewKnobs.m
+@@ -26,6 +26,7 @@
+ */
+ 
+ #include "GormViewKnobs.h"
++#include "GormWorkspace.h"
+ 
+ #include <math.h>
+ 
+@@ -48,8 +49,8 @@
+ calcKnobSize(void)
+ {
+   NSString	*value;
+-  float		w = 2.0;
+-  float		h = 2.0;
++  float		w = 3.0;
++  float		h = 3.0;
+ 
+   value = [[NSUserDefaults standardUserDefaults] objectForKey: @"KnobWidth"];
+   if (value != nil)
+@@ -70,15 +71,21 @@
+ void
+ GormShowFastKnobFills(void)
+ {
+-  if (blackRectCount)
++  int i;
++
++  // The shadow list is drawn only for an open container, which has no handles.
++  if (fgcolorRectCount == 0)
+     {
+-      [[NSColor blackColor] set];
+-      NSRectFillList(blackRectList, blackRectCount);
++      [[NSColor colorWithCalibratedRed: 0.45 green: 0.53 blue: 0.66 alpha: 1.0] set];
++      for (i = 0; i < blackRectCount; i++)
++	[[NSBezierPath bezierPathWithOvalInRect: blackRectList[i]] fill];
+     }
+-  if (fgcolorRectCount)
++  for (i = 0; i < fgcolorRectCount; i++)
+     {
+-      [[NSColor redColor] set];
+-      NSRectFillList(fgcolorRectList, fgcolorRectCount);
++      [[GormWorkspace accentColor] set];
++      [[NSBezierPath bezierPathWithOvalInRect: fgcolorRectList[i]] fill];
++      [[NSColor whiteColor] set];
++      [[NSBezierPath bezierPathWithOvalInRect: NSInsetRect(fgcolorRectList[i], 1.5, 1.5)] fill];
+     }
+   blackRectCount = 0;
+   fgcolorRectCount = 0;
+@@ -195,6 +202,8 @@
+   r.origin.y = floor(NSMinY(aRect));
+   r.size.width = floor(NSMaxX(aRect) + 0.99) - NSMinX(r);
+   r.size.height = floor(NSMaxY(aRect) + 0.99) - NSMinY(r);
++  [[GormWorkspace accentColor] set];
++  NSFrameRect(r);
+   _drawKnobsForRect(r, NO);
+ }
+ 
+--- a/GormCore/GormViewWindow.m
++++ b/GormCore/GormViewWindow.m
+@@ -29,6 +29,7 @@
+ 
+ #include "GormViewWindow.h"
+ #include "GormFunctions.h"
++#include "GormWorkspace.h"
+ 
+ @interface GormViewWindowDelegate : NSObject
+ {
+@@ -195,6 +196,18 @@
+ 	       format: @"Cannot encode a GormViewWindow"];
+ }
+ 
++- (id) contentView
++{
++  id view = [super contentView];
++  return view ? view : [GormWorkspace contentViewOfWindow: self];
++}
++
++- (void) orderWindow: (NSWindowOrderingMode)place relativeTo: (NSInteger)otherWin
++{
++  if ([GormWorkspace orderWindow: self place: place] == NO)
++    [super orderWindow: place relativeTo: otherWin];
++}
++
+ - (void) orderFront: (id)sender
+ {
+   [super orderFront: sender];
+--- a/GormCore/GormViewWithSubviewsEditor.m
++++ b/GormCore/GormViewWithSubviewsEditor.m
+@@ -28,6 +28,7 @@
+ #include <GormCore/GormViewWithSubviewsEditor.h>
+ #include <GormCore/GormFontViewController.h>
+ #include <GormCore/GormViewKnobs.h>
++#include "GormWorkspace.h"
+ 
+ @class GormEditorToParent;
+ 
+@@ -323,7 +324,7 @@
+       
+       [_editedObject lockFocus];
+       
+-      [[NSColor darkGrayColor] set];
++      [[GormWorkspace accentColor] set];
+       NSFrameRectWithWidth(rect, 2);
+       
+       [_editedObject unlockFocus];
+@@ -405,7 +406,7 @@
+     {
+       [_editedObject lockFocus];
+       
+-      [[NSColor darkGrayColor] set];
++      [[GormWorkspace accentColor] set];
+       NSFrameRectWithWidth(rect, 2);
+       
+       [_editedObject unlockFocus];

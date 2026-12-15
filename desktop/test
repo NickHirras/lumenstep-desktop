@@ -42,6 +42,7 @@ native_launch() {
 if [[ -n ${LUMEN_NATIVE:-} ]]; then
     test -z "${DISPLAY:-}"
     test ! -x /usr/bin/Xwayland
+    if [[ -n ${LUMEN_GORM_TEST:-} ]]; then source /desktop/gorm-test; fi
     if [[ -n ${LUMEN_FAMILY_TEST:-} ]]; then source /desktop/family-test; fi
     # wl-paste expects all three standard file descriptors to be open.
     exec </dev/null

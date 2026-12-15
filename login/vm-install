@@ -26,6 +26,9 @@ apt-get -y --no-install-recommends install "lumenstep-$profile"
 if [[ $profile = desktop ]]; then
     apt-get -y --no-install-recommends install lumenstep-developer
     test -r /usr/include/LumenStep/LumenKit.h
+    local_lib=/usr/lib/lumenstep/local/lib
+    LD_LIBRARY_PATH="$local_lib" ldd "$local_lib/GNUstep/Applications/Gorm.app/Gorm" >/tmp/gorm-linked
+    if grep "not found" /tmp/gorm-linked; then exit 1; fi
     command -v ProjectCenter
     cp -r /usr/lib/lumenstep/opt/ProjectCenterLumen.bundle/Resources/Samples/Tidewatch /tmp/Tidewatch
     make -C /tmp/Tidewatch >/tmp/sample-build.log
@@ -34,7 +37,7 @@ if [[ $profile = desktop ]]; then
 fi
 dpkg-query -W -f='${Package}\n' 'lumenstep-*' >/tmp/installed
 if [[ $profile = desktop ]]; then
-    for app in calendar contacts files mail store controls textedit preview reader music camera fonts activity calculator dictionary chess developer projectcenter kit-dev; do
+    for app in calendar contacts files mail store controls textedit preview reader music camera fonts activity calculator dictionary chess developer projectcenter gorm kit-dev; do
         grep -qx "lumenstep-$app" /tmp/installed
     done
     for binary in /usr/lib/lumenstep/opt/Lumen*.app/Lumen*; do

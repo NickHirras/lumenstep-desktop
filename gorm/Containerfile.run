@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The staged Gorm on the existing native desktop image. Context: build/gorm.
+FROM localhost/lumen-desktop:latest
+COPY root/ /
+RUN ldconfig

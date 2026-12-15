@@ -52,7 +52,7 @@ sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 sudo apt install ./lumenstep-{desktop,session,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess}_*.deb
 
 # Optional tools after installing the desktop
-sudo apt install ./lumenstep-{developer,projectcenter,kit-dev}_*.deb
+sudo apt install ./lumenstep-{developer,projectcenter,gorm,kit-dev}_*.deb
 ```
 
 Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore fictional data. The packages leave the default session unchanged. Log out before removing the desktop. Run `sudo apt purge '?name(^lumenstep-)'` to remove all LumenStep packages, including the optional repository configuration. Review the proposed changes first.
@@ -66,8 +66,9 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Integrations with Debian's GWorkspace, SimpleAgenda, AddressManager and GNUMail |
 | `lumenstep-textedit`, `-controls`, `-store` | TextEdit, controls gallery and Store preview |
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, Debian FeatherPad and Mousepad, and Qt/GTK integration |
-| `lumenstep-developer` | Developer metapackage for the session, ProjectCenter, build tools and headers |
+| `lumenstep-developer` | Developer metapackage for the session, ProjectCenter, Gorm, build tools and headers |
 | `lumenstep-projectcenter` | LumenStep interface for Debian ProjectCenter 0.7.0, sample and template |
+| `lumenstep-gorm` | Gorm 1.5.0 visual interface builder and Fieldnotes sample |
 | `lumenstep-kit-dev` | Optional LumenKit header |
 | `lumenstep-archive` | Optional APT source and dedicated public key |
 

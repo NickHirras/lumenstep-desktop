@@ -22,11 +22,10 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
     return project!=nil;
 }
 
-+ (void)openSample {
++ (void)openSampleFrom:(NSString *)source {
     NSFileManager *files=[NSFileManager defaultManager];
     NSString *folder=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/Projects"];
-    NSString *path=[folder stringByAppendingPathComponent:@"Tidewatch"];
-    NSString *source=[[[NSBundle bundleForClass:self] resourcePath] stringByAppendingPathComponent:@"Samples/Tidewatch"];
+    NSString *path=[folder stringByAppendingPathComponent:[source lastPathComponent]];
     if (![files fileExistsAtPath:path]) {
         [files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
         if (![files copyPath:source toPath:path handler:nil]) {
@@ -35,6 +34,10 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
         }
     }
     [self openProjectAt:path];
+}
+
++ (void)openSample {
+    [self openSampleFrom:[[[NSBundle bundleForClass:self] resourcePath] stringByAppendingPathComponent:@"Samples/Tidewatch"]];
 }
 
 + (void)show {
@@ -88,11 +91,12 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
     NSString *version=[[[NSBundle mainBundle] infoDictionary] objectForKey:@"ApplicationRelease"];
     LMLabel([NSString stringWithFormat:@"GNUstep development%@%@",version?@"  ·  version ":@"",version?:@""],
         41,202,Split-60,13,NO,Muted);
-    static NSString *const titles[]={@"Create a Project",@"Open a Project",@"Explore the Sample"};
+    static NSString *const titles[]={@"Create a Project",@"Open a Project",@"Explore the Sample",@"Design an Interface"};
     static NSString *const notes[]={@"An app, tool, library or bundle",
-        @"Choose an existing .pcproj folder",@"Build and run Tidewatch, a LumenKit app"};
-    static const IconName icons[]={IconPlus,IconFolder,IconPlay};
-    for (int i=0; i<3; i++) {
+        @"Choose an existing .pcproj folder",@"Build and run Tidewatch, a LumenKit app",@"Edit Fieldnotes in Gorm"};
+    static const IconName icons[]={IconPlus,IconFolder,IconPlay,IconBuild};
+    int count=LPCCanOpenGorm(@"MainMenu.gorm") ? 4 : 3;
+    for (int i=0; i<count; i++) {
         NSRect r=[self action:i];
         LMFill(r,0xe2e7ee,10);
         LMFill(NSInsetRect(r,1,1),0xffffff,9);
@@ -119,6 +123,8 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
     if (NSPointInRect(p,[self action:0])) [LPCNewProject show];
     else if (NSPointInRect(p,[self action:1])) { [LPCManager() openProject]; if ([[LPCManager() loadedProjects] count]) [LPCWelcome hide]; }
     else if (NSPointInRect(p,[self action:2])) [LPCWelcome openSample];
+    else if (NSPointInRect(p,[self action:3]) && LPCCanOpenGorm(@"MainMenu.gorm"))
+        [LPCWelcome openSampleFrom:@"/work/gorm/sample/Fieldnotes"];
     else if (p.x>Split && p.y>=RecentTop) {
         NSUInteger index=(p.y-RecentTop)/RecentHeight;
         if (index<[recents count]) [LPCWelcome openProjectAt:[recents objectAtIndex:index]];

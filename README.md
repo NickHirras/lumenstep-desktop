@@ -122,10 +122,18 @@ Open **Applications → ProjectCenter** or run `./lumen projectcenter` for a dis
 
 [![ProjectCenter running Tidewatch on the LumenStep desktop](docs/screenshots/projectcenter.png)](projectcenter/README.md)
 
+**Design a window with [Gorm](gorm/README.md)**. In ProjectCenter’s welcome window, choose **Design an Interface**. Select **Interfaces → MainMenu.gorm**, then **Open in Gorm**. Double-click the species field to edit it, press Return, and choose **Document → Save** in the panel. Switch back to ProjectCenter and click **Run**. The Fieldnotes app opens with your change.
+
+| Gorm · Edit and save the interface | Fieldnotes · Run the edited app |
+| --- | --- |
+| [![Fieldnotes open in Gorm with the desktop Document menu](docs/screenshots/gorm.png)](docs/screenshots/gorm.png) | [![The edited Fieldnotes app running from ProjectCenter](docs/screenshots/fieldnotes.png)](docs/screenshots/fieldnotes.png) |
+
+Use `./lumen gorm` for a blank document or `./lumen gorm-test` to test the workflow above. Gorm has no undo or automatic backup, so keep important interfaces under version control.
+
 For a Debian desktop already installed from the same build, add the optional developer tools from the directory containing the packages.
 
 ```bash
-sudo apt install ./lumenstep-{developer,projectcenter,kit-dev}_*.deb
+sudo apt install ./lumenstep-{developer,projectcenter,gorm,kit-dev}_*.deb
 ```
 
 Sign back in to refresh Applications. The [ProjectCenter guide](projectcenter/README.md) covers shortcuts, building a new app, compiler errors and limitations.

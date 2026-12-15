@@ -1,0 +1,85 @@
+# Gorm for LumenStep
+
+This is GNUstep's own interface builder, Gorm 1.5.0, with a LumenStep workspace.
+It reads and writes the same `.gorm` files as stock Gorm. The document, archive,
+connection and inspector code is upstream's; the window around it is new.
+
+![Editing an interface](screenshots/design.png)
+
+Each document has one window: objects and library on the left, the interface in
+the middle, the inspector on the right. The main menu is edited above the canvas.
+
+## Use
+
+Choose **Applications → Gorm** or run `./lumen gorm` for a blank interface. Install [the optional developer packages](../login/README.md) to use Gorm in a Debian login session. LumenStep keeps Gorm and its libraries private to the desktop.
+
+```sh
+gorm/run build                    # build the image and build/gorm/root
+gorm/run live [Interface.gorm]    # run on the current Wayland desktop
+gorm/run test                     # headless editing test
+gorm/run screenshots              # test, then refresh gorm/screenshots
+```
+
+Everything runs in rootless Podman, and nothing is installed on the host. The build
+needs the `localhost/lumen-dev` and `localhost/lumen-desktop` images. `live` opens
+the sample project when no file is given, and saves to the file you name.
+
+Inside the desktop, open a file with:
+
+```sh
+LUMEN_NATIVE=1 gorm/start /path/to/MainMenu.gorm
+```
+
+Without a file, `start` opens a new application document. `LUMEN_THEME` and
+`LUMEN_GORM` override the theme and executable paths.
+
+| To do this | Do this |
+| --- | --- |
+| Add a control, window or menu | Drag it from the library |
+| Edit a title, menu item or pop-up | Double-click it |
+| Connect an outlet or action | Control-drag from the sender to the object, choose a name, click Connect |
+| Nudge or delete the selection | Arrow keys, Delete |
+| Try the interface | Test, then Stop Testing |
+
+## ProjectCenter projects
+
+`sample/Fieldnotes` is a small application whose window, menu and connections
+all come from `Resources/MainMenu.gorm`. It has a `GNUmakefile` and a
+ProjectCenter project. Choose **Design an Interface** on the ProjectCenter welcome screen. Select **Interfaces → MainMenu.gorm** and click **Open in Gorm**. Save changes before running the project. Fieldnotes writes observations to `~/Documents/Observations.csv` inside the session. The `./lumen gorm-test` command tests this workflow in a disposable desktop.
+
+## Source
+
+| Path | Contents |
+| --- | --- |
+| `Containerfile` | Toolchain and the checksum-verified Debian source for 1.5.0-1 |
+| `gorm.patch` | Changes to upstream files |
+| `src/` | Workspace, canvas, navigator, library and in-app dragging |
+| `compile` | Builds and stages Gorm inside the toolchain image |
+| `tests/edit` | Drives the editor with a pointer and keyboard |
+| `tests/check.m` | Loads the saved file in a program without Gorm and clicks its buttons |
+
+The patch also fixes upstream problems:
+
+- Select All deleted the selection.
+- Saving a file from an older version moved the original aside before asking for
+  confirmation, so stopping at that question left no file under its own name.
+- Parsing a header listed each outlet twice.
+- Ending a test raised an exception in the document.
+
+## Limits
+
+- Gorm has no undo. Saving keeps no backup of the previous version.
+- If you click the main window while an alert is open, the alert can end up behind it.
+- A control cannot be dropped on top of a scroll view.
+- Text typed into a text view is not stored in a `.gorm` file. Set it in code.
+- The Images and Sounds pages use upstream's layout. Adding files there by
+  dragging from the file manager is untested.
+- The window under test and its Stop Testing panel open in the same place.
+
+## License
+
+Gorm and GormCore are GPL-3.0-or-later, with some files under LGPL terms. The
+InterfaceBuilder library is LGPL-2.1-or-later. The patch keeps the terms of the
+files it changes. New files here are GPL-2.0-or-later; the built program as a whole
+is GPL-3.0-or-later. Debian's copyright file is installed in
+`/usr/local/share/doc/lumen-gorm`.

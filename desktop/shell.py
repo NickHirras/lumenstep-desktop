@@ -57,6 +57,8 @@ for title in MENU_APPS:
     NATIVE_APPS[title] = ('Lumen' + base, command)
 NATIVE_APPS["ProjectCenter"] = ("ProjectCenter", ["bash", "projectcenter/start"])
 MENU_APPS.append("ProjectCenter")
+NATIVE_APPS["Gorm"] = ("Gorm", ["bash", "gorm/start"])
+MENU_APPS.append("Gorm")
 if 'LUMEN_LOGIN' in os.environ:
     def installed(name, command):
         if name in EXTRAS:
