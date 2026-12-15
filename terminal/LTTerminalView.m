@@ -104,6 +104,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 - (NSUInteger)_topVisibleVirtualRow;
 - (void)_clampScrollOffset;
 - (void)_pointToGrid:(NSPoint)pt outRow:(int *)outVisRow outCol:(int *)outCol;
+- (void)_dismissKeyboardSelection;
 - (BOOL)_normalizedSelectionStartRow:(NSUInteger *)sRow
                             startCol:(int *)sCol
                               endRow:(NSUInteger *)eRow
@@ -134,7 +135,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
         draggingScrollbar = NO;
 
         selecting = NO;
-        hasSelection = NO;
+        keyboardSelection = hasSelection = NO;
         selAnchorRow = 0;
         selAnchorCol = 0;
         selEndRow = 0;
@@ -209,7 +210,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 
     [self _updateGridSizeForBounds:[self bounds]];
     scrollOffset = 0;
-    hasSelection = NO;
+    keyboardSelection = hasSelection = NO;
     hasFindMatch = NO;
     [session startDefaultShell];
     [self _updateBlinkTimer];
@@ -261,13 +262,14 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
         scrollOffset = 0;
         [self setNeedsDisplay:YES];
     }
+    [self _dismissKeyboardSelection];
     [session pasteText:text];
 }
 
 - (void)clearScrollback:(id)sender {
     (void)sender;
     scrollOffset = 0;
-    hasSelection = NO;
+    keyboardSelection = hasSelection = NO;
     hasFindMatch = NO;
     if (session) {
         [session clearScrollback];
@@ -474,7 +476,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
                    pixelWidth:(int)(newCols * cellWidth)
                   pixelHeight:(int)(newRows * cellHeight)];
         [self _clampScrollOffset];
-        hasSelection = NO;
+        keyboardSelection = hasSelection = NO;
         hasFindMatch = NO;
     }
 }
@@ -689,6 +691,19 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 
 - (void)terminalSession:(LTSession *)s didScrollbackPushLines:(NSUInteger)count {
     (void)s;
+    if (keyboardSelection) {
+        // Once the scrollback ring fills, virtual row zero advances.
+        NSUInteger current = [s scrollbackCount];
+        NSUInteger dropped = keyboardHistory + count > current ? keyboardHistory + count - current : 0;
+        keyboardHistory = current;
+        if (dropped > selAnchorRow) [self _dismissKeyboardSelection];
+        else {
+            selAnchorRow -= dropped;
+            selEndRow -= dropped;
+            keyboardAnchor -= dropped * [s cols];
+            keyboardCaret -= dropped * [s cols];
+        }
+    }
     if (scrollOffset > 0) {
         scrollOffset += count;
         [self _clampScrollOffset];
@@ -698,7 +713,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 - (void)terminalSessionDidClearScrollback:(LTSession *)s {
     (void)s;
     scrollOffset = 0;
-    hasSelection = NO;
+    keyboardSelection = hasSelection = NO;
     hasFindMatch = NO;
     [self setNeedsDisplay:YES];
 }
@@ -738,7 +753,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     (void)s;
     if (alt) {
         scrollOffset = 0;
-        hasSelection = NO;
+        keyboardSelection = hasSelection = NO;
         hasFindMatch = NO;
     }
     [self setNeedsDisplay:YES];
@@ -893,6 +908,51 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     }
 }
 
+// The shell owns its cursor. Move a local selection boundary instead, then
+// translate the half-open range to the inclusive cells used for mouse copying.
+- (void)_extendSelection:(unichar)arrow {
+    NSInteger cols = [session cols], rows = [session totalVirtualRows];
+    if (cols <= 0 || rows <= 0 || selecting) return;
+    NSInteger limit = cols * rows;
+    if (!keyboardSelection || !hasSelection) {
+        VTermPos cursor = [session cursorPos];
+        NSInteger row = scrollOffset ? [self _topVisibleVirtualRow] + [session rows] - 1
+                                     : [session scrollbackCount] + cursor.row;
+        keyboardAnchor = keyboardCaret = MIN(limit, MAX(0, row * cols + cursor.col));
+        keyboardHistory = [session scrollbackCount];
+    }
+    NSInteger delta = arrow == NSLeftArrowFunctionKey ? -1 : arrow == NSRightArrowFunctionKey ? 1 :
+                      arrow == NSUpArrowFunctionKey ? -cols : cols;
+    NSInteger next = keyboardCaret + delta;
+    if (next < 0 || next > limit) return;
+    if (next < limit && next % cols) {
+        VTermScreenCell cell;
+        [session getCellAtVirtualRow:next / cols col:next % cols outCell:&cell];
+        if (cell.width == 0 || cell.chars[0] == 0xFFFFFFFF)
+            next += delta == 1 ? 1 : -1;
+    }
+    keyboardCaret = next;
+    keyboardSelection = hasSelection = next != keyboardAnchor;
+    if (hasSelection) {
+        NSInteger start = MIN(next, keyboardAnchor), end = MAX(next, keyboardAnchor) - 1;
+        selAnchorRow = start / cols;
+        selAnchorCol = start % cols;
+        selEndRow = end / cols;
+        selEndCol = end % cols;
+    }
+    NSInteger row = MIN(next / cols, rows - 1);
+    NSInteger top = [self _topVisibleVirtualRow];
+    if (row < top) scrollOffset += top - row;
+    else if (row >= top + [session rows]) scrollOffset = rows - 1 - row;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)_dismissKeyboardSelection {
+    if (!keyboardSelection) return;
+    keyboardSelection = hasSelection = NO;
+    [self setNeedsDisplay:YES];
+}
+
 - (void)keyDown:(NSEvent *)event {
     if (!session) return;
 
@@ -918,6 +978,17 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
             [self paste:self];
             return;
         }
+    }
+
+    if (shift && !ctrl && !alt && !cmd && ![session isAltScreen] &&
+        (uch == NSLeftArrowFunctionKey || uch == NSRightArrowFunctionKey ||
+         uch == NSUpArrowFunctionKey || uch == NSDownArrowFunctionKey)) {
+        [self _extendSelection:uch];
+        return;
+    }
+    if (keyboardSelection) {
+        [self _dismissKeyboardSelection];
+        if (!ctrl && !alt && !cmd && uch == 27) return;
     }
 
     // Local scrollback shortcuts (Shift+PageUp/PageDown/Home/End)
@@ -1119,6 +1190,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     }
 
     mouseDownForwarded = NO;
+    keyboardSelection = NO;
     NSUInteger vrow = [self _topVisibleVirtualRow] + (NSUInteger)visRow;
     NSUInteger total = [session totalVirtualRows];
     if (total == 0) return;
@@ -1183,7 +1255,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 
     // Single click: begin drag selection
     selecting = YES;
-    hasSelection = NO;
+    keyboardSelection = hasSelection = NO;
     selAnchorRow = vrow;
     selAnchorCol = col;
     selEndRow = vrow;

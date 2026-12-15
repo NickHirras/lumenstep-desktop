@@ -30,7 +30,10 @@ extern NSString *const LTTerminalDidExit;
     NSUInteger scrollOffset;
     BOOL draggingScrollbar;
 
-    // Mouse text selection in virtual row coordinates
+    // Mouse and keyboard share one highlighted range in virtual rows.
+    BOOL keyboardSelection;
+    NSInteger keyboardAnchor, keyboardCaret;
+    NSUInteger keyboardHistory;
     BOOL selecting;
     BOOL hasSelection;
     NSUInteger selAnchorRow;

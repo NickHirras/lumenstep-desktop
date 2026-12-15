@@ -256,6 +256,29 @@ int main(void) {
               "Expected copy: to include 'COPY_TARGET_XYZ', got '%s'",
               copied ? [copied UTF8String] : "(nil)");
 
+    // Select live input without sending the modified arrows to the shell.
+    sendSyntheticText(view, win, @"printf 'keyboard'");
+    pumpRunLoopMs(200);
+    NSString *left = [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey];
+    NSString *right = [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey];
+    NSString *up = [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey];
+    NSString *down = [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey];
+    for (int k=0;k<9;k++) sendSyntheticKey(view,win,left,left,NSShiftKeyMask);
+    sendSyntheticKey(view,win,right,right,NSShiftKeyMask);
+    sendSyntheticKey(view,win,up,up,NSShiftKeyMask);
+    [view copy:nil];
+    LT_ASSERT([[pb stringForType:NSStringPboardType] containsString:@"\n"], "Shift+Up crosses rows");
+    sendSyntheticKey(view,win,down,down,NSShiftKeyMask);
+    sendSyntheticKey(view,win,left,left,NSShiftKeyMask);
+    sendSyntheticKey(view,win,@"C",@"c",NSControlKeyMask|NSShiftKeyMask);
+    LT_ASSERT([[pb stringForType:NSStringPboardType] isEqual:@"keyboard'"], "Shift+Arrow selection copied");
+    sendSyntheticKey(view,win,@"\033",@"\033",0);
+    [pb setString:@"cleared" forType:NSStringPboardType];
+    [view copy:nil];
+    LT_ASSERT([[pb stringForType:NSStringPboardType] isEqual:@"cleared"], "Escape clears selection");
+    sendSyntheticKey(view,win,@"\x15",@"u",NSControlKeyMask);
+    pumpRunLoopMs(100);
+
     // 7. Test paste: (bash readline bracketed paste inserts command; Enter executes it)
     [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
     [pb setString:@"printf '\\033]0;PastedTitleOK\\007'" forType:NSStringPboardType];

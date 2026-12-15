@@ -23,10 +23,15 @@ Hold a key to repeat it. Adjust the delay and rate in **System Settings → Inpu
 | Ctrl+Shift+T / Ctrl+Shift+W | Open / close a tab |
 | Ctrl+Shift+N | New window |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Shift+Left / Right | Extend or shrink selection by character |
+| Shift+Up / Down | Extend or shrink selection by row into scrollback |
+| Escape | Dismiss keyboard selection |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste |
 | Ctrl+C | Interrupt the foreground job |
 | Ctrl+Shift+F | Find in scrollback |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in / out / reset |
+
+Selection starts at the shell cursor, or at the same column on the bottom visible row when scrolled back. It copies displayed text without moving the shell cursor. Typing or pasting dismisses the highlight and goes to the running program. Applications using the alternate screen, such as Neovim, receive Shift+Arrow directly.
 
 The Objective-C window uses GNUstep and LumenKit. Each tab uses `forkpty` and libvterm, with 10,000 lines of scrollback. Search works within individual rows. Inline graphics, bidirectional shaping and clickable OSC 8 links are unsupported.
 
