@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Run on the signing machine after ./lumen packages. No network or publication.
 set -euo pipefail
-uri=https://nickhirras.github.io/lumenstep-desktop/apt/trixie/
+uri=https://lumenstep.org/apt/trixie/
 out=$PWD/build/archive
 if [[ ${1:-} = --test ]]; then
     out=$PWD/build/login/input

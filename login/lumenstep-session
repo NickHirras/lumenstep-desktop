@@ -15,6 +15,7 @@ case ${1:-} in
     --preview) ;;
     *) exit 2 ;;
 esac
+export LUMEN_SEAT_RUNTIME="$XDG_RUNTIME_DIR"
 runtime=$(mktemp -d "$XDG_RUNTIME_DIR/lumenstep.XXXXXXXX")
 cleanup() {
     if [[ -n ${pid:-} ]]; then
@@ -36,7 +37,7 @@ printf 'lumen:x:%d:%d:LumenStep:/home/lumen:/bin/bash\n' "$UID" "$(id -g)" >"$ru
 printf 'root:x:0:0:root:/root:/bin/bash\n' >>"$runtime/passwd"
 # Scope the patched wlroots to this compositor.
 LD_LIBRARY_PATH="$root/opt/lumen" "$root/opt/lumen/labwc-native" \
-    -C "$root/desktop/config" -S "$root/start-shell" &
+    -C "$root/desktop/config" -S "/usr/bin/python3 $root/seat.py" &
 pid=$!
 status=0
 wait "$pid" || status=$?

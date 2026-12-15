@@ -16,11 +16,14 @@ begin() {
     cp -r LICENSES "$doc/"
 }
 finish() {
-    local description=$1 deps dep section=x11
+    local description=$1 deps dep section=x11 recommends=
     shift
     deps=$(sed -n "s/^$name=//p" login/dependencies)
     for dep in "$@"; do deps="${deps:+$deps, }lumenstep-$dep (= $version)"; done
     if [[ $name = desktop ]]; then section=metapackages; fi
+    if [[ $name = session ]]; then
+        recommends="Recommends: network-manager, network-manager-applet, nm-connection-editor, pipewire-pulse | pulseaudio, wireplumber"
+    fi
     cat >"$dest/DEBIAN/control" <<CONTROL
 Package: lumenstep-$name
 Version: $version
@@ -30,6 +33,7 @@ Architecture: $arch
 Maintainer: LumenStep contributors <lumenstep@users.noreply.github.com>
 Homepage: https://github.com/NickHirras/lumenstep-desktop
 ${deps:+Depends: $deps}
+$recommends
 Description: $description
  Part of the LumenStep native Wayland desktop preview for Debian 13.
  Choose a personal profile or a temporary preview at login.
@@ -60,7 +64,7 @@ finish 'LumenStep GNUstep Wayland backend, pasteboard and menus' theme
 
 begin shell all
 mkdir -p "$root/desktop"
-cp -r desktop/{config,art.py,menus.py,registrar.py,shell.py,session,Welcome.rtf,Fieldwork.txt,sample-package} "$root/desktop/"
+cp -r desktop/{config,settings.py,tray.py,art.py,menus.py,registrar.py,shell.py,session,Welcome.rtf,Fieldwork.txt,sample-package} "$root/desktop/"
 HOME=/tmp python3 desktop/decorations.py
 cp -r /tmp/.local/share/themes /seed "$root/"
 finish 'LumenStep panel, dock and desktop artwork' runtime
@@ -70,6 +74,8 @@ install -Dm644 login/lumenstep.desktop "$dest/usr/share/wayland-sessions/lumenst
 install -Dm755 login/lumenstep-session "$dest/usr/bin/lumenstep-session"
 install -Dm644 login/lumenstep-preview.desktop "$dest/usr/share/wayland-sessions/lumenstep-preview.desktop"
 install -Dm644 login/profile "$root/profile"
+install -Dm755 login/lock "$root/lock"
+install -Dm644 login/seat.py "$root/seat.py"
 install -Dm755 login/start-shell "$root/start-shell"
 finish 'LumenStep minimal Wayland login session' compositor shell
 

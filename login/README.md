@@ -1,6 +1,6 @@
 # Debian 13 login sessions
 
-LumenStep runs as the signed-in seat user on a Wayland compositor with XWayland disabled. **Use a disposable Debian 13 amd64 VM.** The desktop is experimental, runs offline and has no screen lock. Keep a working alternative desktop available.
+LumenStep runs as the signed-in seat user on a Wayland compositor with XWayland disabled. **Use a disposable Debian 13 amd64 VM.** The desktop is experimental. Set a Linux account password before testing lock and unlock. Keep a working alternative desktop available.
 
 ## Choose a session
 
@@ -11,9 +11,19 @@ LumenStep runs as the signed-in seat user on a Wayland compositor with XWayland 
 
 The personal session creates a directory accessible only to your user. The installed and nested versions share it. Only one personal session can use the profile at a time. A symbolic link, an existing unrelated directory or permissions other than 0700 will stop startup. If you already have a folder called `~/LumenStep`, back it up and rename it before first use.
 
-Inside the session, `/home/lumen` maps to `~/LumenStep` on Linux. Files opens its Documents folder. Use **Ctrl+S** in TextEdit to save the welcome document. If you remove it, the session opens Files instead when available. The welcome document is created only on first use. Calendar and Contacts start without the demo records. Mail has local folders with sending disabled. The desktop does not connect to external accounts.
+Inside the session, `/home/lumen` maps to `~/LumenStep` on Linux. Files opens its Documents folder. Use **Ctrl+S** in TextEdit to save the welcome document. If you remove it, the session opens Files instead when available. The welcome document is created only on first use. Calendar and Contacts start without the demo records. Mail has local folders with sending disabled. Personal sessions can reach the network. They do not sign you in to external accounts.
 
 Save changes before logging out. Confirming logout ends open applications, and unsaved edits can be lost. For a backup, close the session and copy the entire `~/LumenStep/` directory, including hidden files, GNUstep settings, Mailboxes and Documents. Preserve permissions. To restore, close the session and restore the complete directory under your account. Package removal leaves the profile in place.
+
+## Network, audio and locking
+
+The installed personal session shares the Linux network namespace, including local services and VPN routes. NetworkManager is optional. Its tray applet, Wi-Fi controls and profile editor require NetworkManager to manage the relevant interfaces. Network changes affect the whole machine and follow its existing authorization policy. The connectivity label reports NetworkManager’s assessment. A local route alone does not prove internet access.
+
+APT normally installs the recommended NetworkManager packages, PipeWire’s PulseAudio service and WirePlumber. Review proposed changes before installing, especially if the machine already uses another network or audio stack. If you deliberately omit recommendations, the panel reports unavailable controls. The shell uses a filtered system D-Bus connection for NetworkManager and the per-user PulseAudio socket for sound. Trusted applications in the profile can access the audio server, including recording devices. The Store remains in transaction preview mode.
+
+Both installed sessions run swaylock on the actual login seat with PAM. The personal session remembers the idle interval in `~/LumenStep/.config/lumenstep-idle`. The preview uses ten minutes. swayidle also requests a lock before sleep and on a logind lock signal. Confirm that locking works with your hardware, account and PAM policy before relying on it. Physical suspend and multiple displays are untested.
+
+Nested windows cannot secure the host. Use your host’s screen lock. `./lumen personal` uses slirp4netns for outbound networking with host loopback disabled. It does not expose the host NetworkManager or audio socket. `./lumen desktop` and the installed preview keep applications offline.
 
 ## Build and test
 
@@ -24,7 +34,7 @@ Run these from the checkout on an amd64 Linux machine with rootless Podman and P
 ./lumen session-test
 ```
 
-The first command writes 14 local packages under `build/packages/` without installing anything. The second rebuilds them and requires QEMU for x86-64, e2fsprogs, GnuPG, dpkg-dev and gzip. KVM is recommended. The Debian image build needs internet access. The test guests run without a network and use cached Debian packages. Allow several GB for images and the sparse disk in `build/login/`.
+The first command writes 14 local packages under `build/packages/` without installing anything. The second rebuilds them and requires QEMU for x86-64, e2fsprogs, GnuPG, dpkg-dev and gzip. KVM is recommended. The Debian image build needs internet access. The guests use a restricted QEMU network for DHCP and a virtual audio sink. They cannot reach the public internet and use cached Debian packages. Allow several GB for images and the sparse disk in `build/login/`.
 
 The full desktop test saves an RTF edit, adds a contact and changes the wallpaper. It signs in again to verify those changes. The test makes a temporary signing key and a fifteenth package, `lumenstep-archive`, for a read-only local repository. Two fresh snapshots install it, reject a modified index, refresh the signed repository and ask APT for one profile with recommendations disabled. The test invokes the session entry through greetd on tty7, checks for XWayland, captures the desktop, launches each available dock app in the full profile, selects **LumenStep → Log out**, checks the original GTK settings and purges the LumenStep packages. Logs and screenshots are under `build/login/`. The full-session capture in `build/login/login-desktop.png` supplies the README image at `docs/screenshots/login.png`. The temporary key is discarded. Never publish the test repository.
 
@@ -83,4 +93,4 @@ The installer contains a Deb822 source in `/etc/apt/sources.list.d/lumenstep.sou
 
 For maintainers, increment [version](version) for each new build. After building and testing, run `bash login/archive FULL_UPPERCASE_SIGNING_KEY_FINGERPRINT` on a trusted signing machine with GnuPG, dpkg-dev and gzip. It stages packages, a signed SHA256 manifest, Packages indexes, Release, Release.gpg and InRelease under `build/archive/`. Keep private keys outside the checkout and container build context. The script performs no upload.
 
-Before publication, audit [upstream licenses and corresponding sources](../LICENSING.md), verify the public key fingerprint through an independent channel, and confirm the Pages URL in [archive](archive). The intended layout uses GitHub Releases for versioned files and GitHub Pages at `https://nickhirras.github.io/lumenstep-desktop/apt/trixie/` for the flat signed archive including the packages. Preserve older package files while updating indexes and publish each version only once.
+Before publication, audit [upstream licenses and corresponding sources](../LICENSING.md), verify the public key fingerprint through an independent channel, and confirm the Pages URL in [archive](archive). The intended layout uses GitHub Releases for versioned files and GitHub Pages at `https://lumenstep.org/apt/trixie/` for the flat signed archive including the packages. Preserve older package files while updating indexes and publish each version only once.

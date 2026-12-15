@@ -11,6 +11,8 @@ gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, GLib
 from art import icon, wallpaper
 from menus import GlobalMenu
+from settings import Settings, NM, SEAT
+from tray import Tray
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 DOCUMENTS = Path.home() / 'Documents'
@@ -39,7 +41,7 @@ NATIVE_APPS = {
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-GSBackend', 'libgnustep-wayland',
         '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
     **EXTRAS,
-    "Store": ("LumenStore", ["env", "LUMEN_STORE_OFFLINE=1", "LUMEN_STORE_PREVIEW=1",
+    "Store": ("LumenStore", ["env", "LUMEN_STORE_OFFLINE=0" if PERSONAL else "LUMEN_STORE_OFFLINE=1", "LUMEN_STORE_PREVIEW=1",
         "bash", "store/start", "-GSBackend", "libgnustep-wayland"]),
 }
 if 'LUMEN_LOGIN' in os.environ:
@@ -120,8 +122,13 @@ class Desktop:
         bar.set_name('bar')
         bar.set_size_request(-1, 36)
         self.panel.add(bar)
+        system = [('Change wallpaper', self.switch),
+                  ('Log out' if SEAT else 'End nested session', self.logout),
+                  ('System Settings…', lambda: self.settings.show())]
+        if SEAT:
+            system.append(('Lock Screen     Super+L', lambda: self.settings.lock()))
         for title, actions in [
-            ('✦  LumenStep', [('Change wallpaper',self.switch),('Log out' if 'LUMEN_LOGIN' in os.environ else 'End nested session',self.logout)]),
+            ('✦  LumenStep', system),
             ('Applications', [(name,lambda n=name: self.open(n)) for name in PROGRAMS]),
             ('Window', [('Minimize active window',lambda: control('minimize','state:active')),
                         ('Maximize active window',lambda: control('maximize','state:active')),
@@ -134,10 +141,14 @@ class Desktop:
         self.commands = Gtk.Box()
         bar.pack_start(self.commands,True,True,3)
         bar.reorder_child(self.commands,1)
-        self.global_menu = GlobalMenu(self.commands, {v[0]:k for k,v in PROGRAMS.items()})
+        self.global_menu = GlobalMenu(self.commands, {**{v[0]:k for k,v in PROGRAMS.items()}, 'shell.py':'System Settings'})
         self.clock = Gtk.Label()
         bar.pack_end(self.clock,False,False,7)
+        self.settings = Settings(bar)
+        self.tray = Tray(bar)
         self.panel.show_all()
+        if NM and shutil.which('nm-applet'):
+            GLib.timeout_add(800, self.start_applet)
         self.dock = surface('dock',Layer.Layer.TOP,[edge.BOTTOM])
         Layer.set_margin(self.dock,edge.BOTTOM,13)
         Layer.auto_exclusive_zone_enable(self.dock)
@@ -168,6 +179,10 @@ class Desktop:
             GLib.timeout_add(500,self.open,'TextEdit' if NATIVE else 'Files')
         elif 'Files' in PROGRAMS:
             GLib.timeout_add(500,self.open,'Files')
+
+    def start_applet(self):
+        subprocess.Popen(['nm-applet', '--indicator'])
+        return False
 
     def paint(self, win, ctx):
         w,h=win.get_allocated_width(),win.get_allocated_height()

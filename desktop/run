@@ -24,7 +24,9 @@ if [[ $mode == session-* ]]; then
     if [[ $mode == session-test ]]; then exec bash login/test; fi
     exit 0
 fi
-opts=(--rm --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -e HOME=/home/lumen --init --network=none --tz=local -v "$PWD/desktop:/desktop:ro"
+network=none
+if [[ $mode == native-personal ]]; then network=slirp4netns:allow_host_loopback=false; fi
+opts=(--rm --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -e HOME=/home/lumen --init --network="$network" --tz=local -v "$PWD/desktop:/desktop:ro"
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
     -v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro"
     -e WLR_RENDERER=pixman -e XDG_RUNTIME_DIR=/tmp/runtime)

@@ -13,6 +13,16 @@ for path in opt work desktop seed mail-seed; do
 done
 home=(--dir /home/lumen)
 if [[ -n ${LUMEN_PROFILE:-} ]]; then
+    mounts+=(--share-net)
+    for path in /run/systemd/resolve /run/NetworkManager/resolv.conf /run/resolvconf; do
+        if [[ -e $path ]]; then mounts+=(--ro-bind "$path" "$path"); fi
+    done
+    if [[ -S $XDG_RUNTIME_DIR/network-bus ]]; then
+        mounts+=(--setenv DBUS_SYSTEM_BUS_ADDRESS unix:path=/run/lumen/network-bus)
+    fi
+    if [[ -d $LUMEN_SEAT_RUNTIME/pulse ]]; then
+        mounts+=(--ro-bind "$LUMEN_SEAT_RUNTIME/pulse" /run/audio --setenv PULSE_SERVER unix:/run/audio/native)
+    fi
     home=(--bind "$LUMEN_PROFILE" /home/lumen --setenv LUMEN_PERSONAL 1)
 fi
 exec /usr/bin/bwrap --unshare-all --die-with-parent --new-session --clearenv \

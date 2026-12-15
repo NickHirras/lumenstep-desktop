@@ -29,7 +29,16 @@ for profile in session desktop; do
         -device virtio-vga,xres=1600,yres=1000 -device virtio-keyboard-pci -device virtio-mouse-pci \
         -device virtio-serial-pci -chardev file,id=shot,path="login-$profile.png" \
         -device virtserialport,chardev=shot,name=org.lumenstep.capture \
-        -device virtio-rng-pci -nic none -display none -serial file:"$log" || {
+        -chardev file,id=prefs,path="settings-$profile.png" \
+        -device virtserialport,chardev=prefs,name=org.lumenstep.settings \
+        -chardev file,id=sound,path="sound-$profile.png" \
+        -device virtserialport,chardev=sound,name=org.lumenstep.sound \
+        -chardev file,id=security,path="security-$profile.png" \
+        -device virtserialport,chardev=security,name=org.lumenstep.security \
+        -chardev file,id=tray,path="tray-$profile.png" \
+        -device virtserialport,chardev=tray,name=org.lumenstep.tray \
+        -audiodev none,id=audio -device ich9-intel-hda -device hda-duplex,audiodev=audio \
+        -device virtio-rng-pci -nic user,model=virtio-net-pci,restrict=on -display none -serial file:"$log" || {
         tail -60 "$log" >&2
         exit 1
     }

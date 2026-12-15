@@ -19,8 +19,9 @@ trap finish EXIT
 trap 'echo "Failure at line $LINENO"' ERR
 wait_login() {
     echo 'Waiting for greetd to start LumenStep on tty7'
-    for _ in {1..700}; do
+    for _ in {1..500}; do
         if systemctl is-failed --quiet greetd; then break; fi
+        if [[ -s /home/tester/launch.log ]] && grep -q "exited before" /home/tester/launch.log; then break; fi
         if compgen -G '/run/user/1000/lumenstep.*/out/ready' >/dev/null; then break; fi
         sleep .4
     done
@@ -57,7 +58,73 @@ else
 fi
 test -z "$(pgrep -x Xwayland || true)"
 loginctl list-sessions --no-legend
+# Keep the test credential inside this disposable, isolated guest.
+secret=$(od -An -N10 -tx1 /dev/urandom | tr -d ' \n')
+printf 'tester:%s\n' "$secret" | chpasswd
+nmcli device status
+audio() { guest env PULSE_SERVER=unix:/run/user/1000/pulse/native pactl "$@"; }
+audio get-default-sink
+audio set-sink-volume @DEFAULT_SINK@ 67%
+audio get-sink-volume @DEFAULT_SINK@
+audio set-sink-mute @DEFAULT_SINK@ 0
+grep 'Registered StatusNotifierItem' /home/tester/launch.log
+# The login shell shares the VM network namespace, with no route to the public internet.
+shellpid=$(pgrep -u tester -f '^python3 -u /desktop/shell.py$')
+test "$(readlink /proc/"$shellpid"/ns/net)" = "$(readlink /proc/1/ns/net)"
+guest env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$runtime/network-bus" nmcli -c no -t device status | grep ethernet:connected
+pgrep -a -u tester swayidle
+guest wtype -M logo -k l -m logo
+sleep 1
+pgrep -a -u tester swaylock
+printf '%s' "$secret" | guest wtype -d 30 - -k Return || true
+unset secret
+sleep 2
+if pgrep -a -u tester swaylock; then exit 1; fi
+echo LUMEN_LOCK_PASS
 guest grim - >/dev/virtio-ports/org.lumenstep.capture
+click 68 18
+click 100 116
+sleep 1
+guest wlrctl toplevel list state:active | grep "System Settings"
+guest grim - >/dev/virtio-ports/org.lumenstep.settings
+click 493 368
+sleep .5
+guest grim - >/dev/virtio-ports/org.lumenstep.sound
+if grep -q lumen.profile=session /proc/cmdline; then
+    click 1036 477
+    for _ in {1..30}; do
+        if audio get-sink-volume @DEFAULT_SINK@ | grep -qE ' [345][0-9]%'; then break; fi
+        sleep .2
+    done
+    audio get-sink-volume @DEFAULT_SINK@ | grep -E ' [345][0-9]%'
+    for expected in yes no; do
+        sleep .8
+        if [[ $expected = yes ]]; then click 1115 543; else click 1139 543; fi
+        for _ in {1..30}; do
+            if audio get-sink-mute @DEFAULT_SINK@ | grep -q "$expected"; then break; fi
+            sleep .2
+        done
+        audio get-sink-mute @DEFAULT_SINK@ | grep "$expected"
+    done
+    echo LUMEN_AUDIO_PASS
+    click 475 410
+    sleep .6
+    guest grim - >/dev/virtio-ports/org.lumenstep.security
+    click 946 423
+    sleep 1
+    grep -qx 60 "$profile/.config/lumenstep-idle"
+    pgrep -a -u tester swayidle | grep 'timeout 60 '
+fi
+guest wlrctl toplevel close state:active
+sleep 1
+if grep -q lumen.profile=session /proc/cmdline; then
+    click 1346 18
+    echo "1200 172" | guest python3 /mnt/pointer.py
+    sleep .5
+    guest grim - >/dev/virtio-ports/org.lumenstep.tray
+    click 815 710
+    sleep .5
+fi
 if grep -q lumen.profile=desktop /proc/cmdline; then
     click 827 578
     guest wtype -M ctrl -k a -m ctrl -k Right -d 35 ' SavedAcrossLogins'

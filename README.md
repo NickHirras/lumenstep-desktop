@@ -8,7 +8,7 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell in
 
 ## Try it in a window
 
-On Linux, start from a Wayland session with Git, Python 3 and rootless Podman installed. The first build downloads Debian 13 packages and sources.
+On Linux, start from a Wayland session with Git, Python 3, rootless Podman and slirp4netns installed. The first build downloads Debian 13 packages and sources.
 
 ```sh
 git clone https://github.com/NickHirras/lumenstep-desktop.git
@@ -16,13 +16,13 @@ cd lumenstep-desktop
 ./lumen personal
 ```
 
-**Your work lives in `~/LumenStep/`.** Edit the welcome page in TextEdit, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a text or RTF file to edit it, or select it and press **Space** to preview it. Use **LumenStep → Change wallpaper** to switch palettes. Save changes before ending the session.
+The personal window has network access. Use your host desktop to manage Wi-Fi, sound and screen locking. **Your work lives in `~/LumenStep/`.** Edit the welcome page in TextEdit, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a text or RTF file to edit it, or select it and press **Space** to preview it. Use **LumenStep → Change wallpaper** to switch palettes. Save changes before ending the session.
 
 For the fictional data shown in the tour, run `./lumen desktop`. This disposable demo runs all nine dock apps on native Wayland. The dots show which programs are running. Use **Applications** to launch by name and **Window** to minimize, maximize or close the focused window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
 
 ## Install the Debian packages
 
-Use a **Debian 13 amd64 VM** with a working Wayland display manager and systemd-logind. Keep your existing desktop available. The desktop runs offline and has no screen lock. Public binary releases and the APT repository are still in preparation.
+Use a **Debian 13 amd64 VM** with a working Wayland display manager and systemd-logind. Keep your existing desktop available. The personal login uses the machine’s network and audio services. Set a Linux account password before signing in so you can unlock the screen. Public binary releases and the APT repository are still in preparation.
 
 1. Build from the checkout using `./lumen packages`. This creates local packages in `build/packages/` and leaves your system unchanged.
 2. Copy the generated `.deb` files into an empty directory in the VM. Open a Bash terminal there and install the full desktop with APT so it can resolve Debian dependencies.
@@ -38,6 +38,21 @@ Use a **Debian 13 amd64 VM** with a working Wayland display manager and systemd-
 [![TextEdit in the installed Debian 13 Wayland session captured in QEMU](docs/screenshots/login.png)](docs/screenshots/login.png)
 
 The [package guide](login/README.md) covers minimal installs, backing up your profile, removal and APT signing. Run `./lumen session-test` for automated installation and login tests in disposable QEMU guests.
+
+## System Settings and panel
+
+Open **LumenStep → System Settings** in the installed desktop.
+
+* **Network** shows the active connection, IPv4 address, gateway and NetworkManager’s internet connectivity status. Click the network symbol to open this page. Use the NetworkManager tray menu to choose a wireless network or **Manage connections** to edit profiles.
+* **Sound** controls the default output. Click the speaker for quick volume and mute controls, or scroll over it in five-point steps.
+* **Lock Screen** lets you choose an idle delay from 1 to 30 minutes. Press **Super+L** or choose **LumenStep → Lock Screen**. Type your Linux account password and press Enter to return.
+* **Tray** icons come from StatusNotifierItem and AppIndicator applications on the session bus. Legacy XEmbed icons require a separate bridge.
+
+[![Network status in System Settings on Debian 13](docs/screenshots/settings.png)](docs/screenshots/settings.png)
+
+[Sound controls](docs/screenshots/sound-session.png) · [NetworkManager tray menu](docs/screenshots/tray-session.png)
+
+The [login guide](login/README.md) explains required services, session isolation and limitations.
 
 ## Explore the demo
 
@@ -168,7 +183,7 @@ Open **Store** from the last native dock icon, then open **Files → Assets**. M
 
 [![Store showing the package received from Files and the APT simulation](docs/screenshots/native-package.png)](docs/screenshots/native-package.png)
 
-The nested desktop works offline with its container’s Debian catalog. Run `./lumen store` from X11 or XWayland for the standalone preview with live images from [Debian Screenshots](https://screenshots.debian.net/). Search for GIMP and select a screenshot to enlarge it.
+The disposable demo uses the cached Debian catalog. Personal sessions can fetch screenshots over HTTPS. Run `./lumen store` from X11 or XWayland for the standalone preview with live images from [Debian Screenshots](https://screenshots.debian.net/). Search for GIMP and select a screenshot to enlarge it.
 
 | Discover | Package details |
 | --- | --- |

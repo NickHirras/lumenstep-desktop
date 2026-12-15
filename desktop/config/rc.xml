@@ -11,6 +11,7 @@
   </theme>
   <keyboard>
     <default/>
+    <keybind key="W-l"><action name="Execute" command="/usr/lib/lumenstep/lock"/></keybind>
     <keybind key="F13"><action name="ShowMenu" menu="client-menu"><atCursor>yes</atCursor></action></keybind>
   </keyboard>
   <!-- Match the initial titles before the app integrations rename the windows. -->
