@@ -2,7 +2,7 @@
 
 LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. The native session runs GNUstep, Qt and GTK apps directly on Wayland. The mixed session keeps a private XWayland server for compatibility.
 
-[![LumenStep Desktop with the Studio folder, Afterglow preview, menu bar and dock](docs/screenshots/desktop.png)](docs/screenshots/desktop.png)
+[![TextEdit in the installed Debian 13 Wayland login session, captured in QEMU](docs/screenshots/login.png)](docs/screenshots/login.png)
 
 ## Quick start
 
@@ -14,7 +14,15 @@ cd lumenstep-desktop
 ./lumen desktop
 ```
 
-The session opens in a window and starts Files. Click a dock icon to launch or return to Files, Calendar, Contacts, Mail, TextEdit or the controls gallery. The dots show which programs are running. Use **Applications** to launch by name and **Window** to minimize, maximize or close the focused window.
+The default session runs all nine dock apps on native Wayland. It opens in a window and starts TextEdit. Click a dock icon to launch an app or bring it forward. The dots show which programs are running. Use **Applications** to launch by name and **Window** to minimize, maximize or close the focused window.
+
+Use `./lumen desktop-mixed` for the earlier XWayland-compatible session that opens Files. Test it with `./lumen desktop-mixed-test`. The `desktop-native` and `desktop-native-test` aliases still work.
+
+### Debian 13 login preview
+
+Run `./lumen packages` to build local amd64 packages in `build/packages/`. Choose **lumenstep-session** for the minimal desktop or **lumenstep-desktop** for the session and all nine dock apps. See the [package guide](login/README.md) for individual components and the signed APT repository preview.
+
+Run `./lumen session-test` to install both profiles in disposable QEMU guests and exercise login and logout. The test leaves your host login settings alone. **The session is offline and discards documents and settings at logout.** Use a VM for now.
 
 ### Global application menu
 
@@ -22,11 +30,11 @@ The top panel follows the focused window. Try **View → As Grid** in Files, swi
 
 [![Files view menu in the top panel](docs/screenshots/global-menu.png)](docs/screenshots/global-menu.png)
 
-### Try a session without XWayland
+### Native Wayland applications
 
-Run `./lumen desktop-native` for all nine dock apps on Wayland. The session opens **TextEdit** with a formatted field journal. Use **Ctrl+N** to open a second document and **Ctrl+S** to save. The native GNUstep backend maps Control to AppKit’s Command modifier. Edits are temporary and disappear when the session closes.
+The session opens **TextEdit** with a formatted field journal. Use **Ctrl+N** to open a second document and **Ctrl+S** to save. The native GNUstep backend maps Control to AppKit’s Command modifier. Edits are temporary and disappear when the session closes.
 
-[![GNUstep TextEdit showing the Field Notes RTF document on native Wayland](docs/screenshots/native-textedit.png)](docs/screenshots/native-textedit.png)
+[TextEdit in the nested session](docs/screenshots/native-textedit.png) · [Files in the mixed session](docs/screenshots/desktop.png)
 
 Open **Files** from the first dock icon. Browse Studio, search for Afterglow, switch between list and grid with **View**, or select Field Notes and press Space to preview the RTF document. Move the window by its toolbar and drag a file into **Controls → Drag & drop** to see the filename.
 
@@ -46,7 +54,7 @@ Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edi
 
 [![GNUstep Controls with the native Wayland View menu](docs/screenshots/native-gallery.png)](docs/screenshots/native-gallery.png)
 
-**FeatherPad** and **Mousepad** open the same sample journal in plain text. Try **File → New** in the top panel. Both editors also run natively under **Applications** in the full desktop.
+**FeatherPad** and **Mousepad** open the same sample journal in plain text. Try **File → New** in the top panel. Both editors also run natively under **Applications** in the mixed desktop.
 
 | FeatherPad · Qt 6 | Mousepad · GTK 3 |
 | --- | --- |
@@ -54,7 +62,7 @@ Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edi
 
 GNUstep and FeatherPad use [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. Mousepad publishes a GTK menu model and actions. Both associate menus with individual Wayland surfaces. Apps that don't export menus keep their in-window controls.
 
-The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the full desktop. Run `./lumen desktop-native-test` to exercise the native editors, gallery, Files, Calendar, Contacts and Mail headlessly. Run `./lumen drag-test` for the Store handoff.
+The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the mixed desktop. Run `./lumen desktop-test` to exercise the native editors, gallery, Files, Calendar, Contacts and Mail headlessly. Run `./lumen drag-test` for the Store handoff.
 
 ### Unified window headers
 
@@ -121,11 +129,11 @@ Run `./lumen screenshots` with Podman, Python 3, curl, tar and sha256sum install
 
 The [backend patch](wayland/backend.patch) builds against GNUstep Back 0.32.0. It handles keyboard focus independently of pointer location, translates XKB symbols into AppKit characters, requests compositor decorations and publishes each window’s menu through KDE AppMenu. The [pasteboard integration](wayland/WaylandPasteboard.m) runs in the native session’s own `gpbs` process.
 
-Use `./lumen desktop-native-test` for the LumenStep integration test. The independent `./lumen wayland-test` runs [the gallery under Weston](docs/screenshots/wayland.png) with `DISPLAY` unset for the client. Weston uses Xvfb for a virtual monitor, pointer and keyboard. No host display socket is mounted for either test.
+Use `./lumen desktop-test` for the LumenStep integration test. The independent `./lumen wayland-test` runs [the gallery under Weston](docs/screenshots/wayland.png) with `DISPLAY` unset for the client. Weston uses Xvfb for a virtual monitor, pointer and keyboard. No host display socket is mounted for either test.
 
 ### Native drag and drop
 
-Run `./lumen desktop-native`, open **Controls → Drag & drop** and drag the text sample into TextEdit. Try either sample in the blue target to see what the receiving app gets.
+Run `./lumen desktop`, open **Controls → Drag & drop** and drag the text sample into TextEdit. Try either sample in the blue target to see what the receiving app gets.
 
 ![The Controls gallery highlights the drop target as the North Shore text sample is dragged over it](docs/screenshots/drag-drop.png)
 

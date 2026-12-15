@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+image=localhost/lumen-login-vm
+podman build -q -t "$image" -f login/Containerfile.vm .
+id=$(podman image inspect -f '{{.Id}}' "$image")
+if [[ -f build/login/disk.raw && -f build/login/image-id &&
+      $(cat build/login/image-id) == "$id" && build/login/disk.raw -nt login/vm-disk ]]; then exit 0; fi
+container=$(podman create "$image" /bin/true)
+trap 'podman rm -f "$container" >/dev/null' EXIT
+podman export "$container" | podman run --rm -i --network=none \
+    -v "$PWD/login:/source:ro" -v "$PWD/build/login:/export" \
+    "$image" bash /source/vm-disk
+echo "$id" >build/login/image-id

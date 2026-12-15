@@ -2,21 +2,31 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 cd "$(dirname "$0")/.."
+mode=${1:-native}
+case $mode in
+    native|native-test|native-drag-test|mixed|mixed-test|session-package|session-test) ;;
+    *) echo "Unknown desktop mode: $mode" >&2; exit 2 ;;
+esac
 mkdir -p build/desktop
 ./lumen build
 podman build -q -t localhost/lumen-apps -f Containerfile.apps .
 podman build -q -t localhost/lumen-editor -f textedit/Containerfile .
 podman build -q -t localhost/lumen-wayland -f wayland/Containerfile .
 podman build -q -t localhost/lumen-desktop -f desktop/Containerfile .
+if [[ $mode == session-* ]]; then
+    bash login/build
+    if [[ $mode == session-test ]]; then exec bash login/test; fi
+    exit 0
+fi
 opts=(--rm --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -e HOME=/home/lumen --init --network=none --tz=local -v "$PWD/desktop:/desktop:ro"
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
     -v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro"
     -e WLR_RENDERER=pixman -e XDG_RUNTIME_DIR=/tmp/runtime)
-if [[ ${1:-} == native* ]]; then
+if [[ $mode == native* ]]; then
     opts+=(-e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland)
 fi
-if [[ ${1:-} == native-drag-test ]]; then opts+=(-e LUMEN_DRAG_TEST=1); fi
-if [[ ${1:-} == *test ]]; then
+if [[ $mode == native-drag-test ]]; then opts+=(-e LUMEN_DRAG_TEST=1); fi
+if [[ $mode == *test ]]; then
     rm -f build/desktop/{passed,ready}
     opts+=(-v "$PWD/build/desktop:/out" -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION_TEST=1)
 else
@@ -38,7 +48,7 @@ podman run "${opts[@]}" localhost/lumen-desktop bash -ec '
     }
     if ! test -e /out/ready; then tail -20 /out/labwc.log >&2; exit 1; fi
 '
-if [[ ${1:-} == *test ]]; then
+if [[ $mode == *test ]]; then
     test -s build/desktop/passed
     cat build/desktop/passed
 fi

@@ -1,0 +1,67 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+test "$(cat /etc/hostname)" = lumen-vm
+exec >/dev/ttyS0 2>&1
+finish() {
+    status=$?
+    set +e
+    trap - EXIT
+    if (( status )); then
+        echo "VM check failed"
+        journalctl -b -u greetd -u systemd-logind --no-pager | tail -50
+        tail -40 /home/tester/launch.log
+        tail -n10 /run/user/1000/lumenstep.*/out/*.log 2>/dev/null || true
+    fi
+    systemctl poweroff --no-block
+}
+trap finish EXIT
+trap 'echo "Failure at line $LINENO"' ERR
+echo 'Waiting for greetd to start LumenStep on tty7'
+for _ in {1..700}; do
+    if systemctl is-failed --quiet greetd; then break; fi
+    if compgen -G '/run/user/1000/lumenstep.*/out/ready' >/dev/null; then break; fi
+    if [[ -f /home/tester/launch.log ]] && ! pgrep -u tester -f /usr/bin/lumenstep-session >/dev/null; then break; fi
+    sleep .4
+done
+dirs=(/run/user/1000/lumenstep.*)
+runtime=${dirs[0]}
+test -f "$runtime/out/ready"
+guest() { runuser -u tester -- env XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY=wayland-0 "$@"; }
+guest wlr-randr
+sleep 3
+guest wlrctl toplevel list | tee /tmp/windows
+if grep -q lumen.profile=desktop /proc/cmdline; then
+    grep -q '^TextEdit:' /tmp/windows
+else
+    test ! -s /tmp/windows
+fi
+test -z "$(pgrep -x Xwayland || true)"
+loginctl list-sessions --no-legend
+guest grim - >/dev/virtio-ports/org.lumenstep.capture
+if grep -q lumen.profile=desktop /proc/cmdline; then
+    # Launch each packaged application from the dock on the 1600x1000 virtual seat.
+    x=544
+    for app in GWorkspace SimpleAgenda AddressManager GNUMail TextEdit Gallery featherpad mousepad LumenStore; do
+        { echo "$x 945"; sleep .2; echo down; sleep .1; echo up; sleep .3; } | guest python3 /mnt/pointer.py
+        for _ in {1..50}; do
+            if guest wlrctl toplevel list state:active | grep -q "^$app:"; then break; fi
+            sleep .15
+        done
+        guest wlrctl toplevel list state:active | grep "^$app:"
+        x=$((x+64))
+    done
+    test -z "$(pgrep -x Xwayland || true)"
+fi
+# Use the menu to log out, exercising the complete desktop lifecycle.
+{ echo '68 18'; sleep .25; echo down; sleep .1; echo up; sleep .6;
+  echo '92 86'; sleep .25; echo down; sleep .1; echo up; sleep .4; } | guest python3 /mnt/pointer.py
+for _ in {1..30}; do [[ ! -d $runtime ]] && break; sleep .3; done
+test ! -d "$runtime"
+test ! -e /home/tester/GNUstep
+grep -qx untouched /home/tester/.config/gtk-3.0/settings.ini
+xargs dpkg --purge </tmp/installed
+test ! -e /etc/apt/sources.list.d/lumenstep.sources
+test ! -e /usr/share/keyrings/lumenstep-archive.gpg
+test ! -e /usr/share/wayland-sessions/lumenstep.desktop
+echo 'LUMEN_LOGIN_PASS'

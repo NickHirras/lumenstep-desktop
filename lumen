@@ -13,7 +13,11 @@ case $mode in
   store-sandbox) shift; exec bash store/run sandbox "$@" ;;
   store-test) exec bash store/run test ;;
   drag-test) exec bash desktop/run native-drag-test ;;
-  desktop|desktop-test|desktop-native|desktop-native-test) exec bash desktop/run "${mode#desktop-}" ;;
+  desktop|desktop-native) exec bash desktop/run native ;;
+  desktop-test|desktop-native-test) exec bash desktop/run native-test ;;
+  desktop-mixed|desktop-mixed-test) exec bash desktop/run "${mode#desktop-}" ;;
+  packages) exec bash desktop/run session-package ;;
+  session-package|session-test) exec bash desktop/run "$mode" ;;
   screenshots) exec bash docs/screenshots.sh ;;
   wayland-test) ./lumen build; exec bash wayland/run ;;
   contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test)
@@ -137,6 +141,6 @@ case $mode in
     fi ;;
   test|build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|desktop|desktop-test|desktop-native|desktop-native-test|drag-test|store|store-sandbox|store-test]"; exit 1 ;;
+  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|desktop|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|session-package|session-test|drag-test|store|store-sandbox|store-test]"; exit 1 ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"

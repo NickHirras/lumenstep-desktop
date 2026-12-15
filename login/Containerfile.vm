@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+FROM docker.io/library/debian:trixie-slim
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends linux-image-amd64 systemd-sysv systemd-timesyncd libpam-systemd udev kmod dbus-user-session e2fsprogs greetd grim wlrctl wtype
+# Keep dependency archives available for offline APT resolution in each boot.
+COPY login/dependencies /tmp/dependencies
+RUN rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates && \
+    apt-get install -y --download-only --no-install-recommends $(sed -n 's/^[a-z]*=//p' /tmp/dependencies | tr -d ',')

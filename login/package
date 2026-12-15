@@ -1,0 +1,104 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd /source
+test "$(dpkg --print-architecture)" = amd64
+work=$(mktemp -d)
+version=$(cat login/version)
+begin() {
+    name=$1
+    arch=${2:-amd64}
+    dest=$work/lumenstep-$name
+    root=$dest/usr/lib/lumenstep
+    doc=$dest/usr/share/doc/lumenstep-$name
+    mkdir -p "$doc" "$dest/DEBIAN"
+    cp LICENSE "$doc/copyright"
+    cp -r LICENSES "$doc/"
+}
+finish() {
+    local description=$1 deps dep section=x11
+    shift
+    deps=$(sed -n "s/^$name=//p" login/dependencies)
+    for dep in "$@"; do deps="${deps:+$deps, }lumenstep-$dep (= $version)"; done
+    if [[ $name = desktop ]]; then section=metapackages; fi
+    cat >"$dest/DEBIAN/control" <<CONTROL
+Package: lumenstep-$name
+Version: $version
+Section: $section
+Priority: optional
+Architecture: $arch
+Maintainer: LumenStep contributors <lumenstep@users.noreply.github.com>
+Homepage: https://github.com/NickHirras/lumenstep-desktop
+${deps:+Depends: $deps}
+Description: $description
+ Part of the LumenStep native Wayland desktop preview for Debian 13.
+ Session data is temporary and discarded at logout.
+CONTROL
+    sed -i '/^$/d' "$dest/DEBIAN/control"
+    find "$dest" -type f \( -name '*.d' -o -name stamp.make \) -delete
+    dpkg-deb --root-owner-group --build "$dest" /export/
+}
+begin compositor
+mkdir -p "$root/opt/lumen"
+cp /opt/lumen/{labwc-native,libwlroots-0.18.so} "$root/opt/lumen/"
+cp /opt/lumen/wlroots-LICENSE "$doc/wlroots.copyright"
+cp /usr/share/doc/labwc/copyright "$doc/labwc.copyright"
+finish 'LumenStep compositor with native AppMenu support'
+
+begin theme
+mkdir -p "$root/work/build"
+cp -r build/Lumen.theme "$root/work/build/"
+finish 'Lumen theme for GNUstep'
+
+begin runtime
+mkdir -p "$root"/{opt/lumen,local/lib/GNUstep/Bundles}
+cp /opt/lumen/gpbs "$root/opt/lumen/"
+cp -r /opt/Lumen{Header,Menus}.bundle "$root/opt/"
+cp -r /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle "$root/local/lib/GNUstep/Bundles/"
+cp /usr/share/doc/gnustep-back-common/copyright "$doc/gnustep-back.copyright"
+finish 'LumenStep GNUstep Wayland backend, pasteboard and menus' theme
+
+begin shell all
+mkdir -p "$root/desktop"
+cp -r desktop/{config,art.py,menus.py,registrar.py,shell.py,session,Fieldwork.txt,sample-package} "$root/desktop/"
+HOME=/tmp python3 desktop/decorations.py
+cp -r /tmp/.local/share/themes /seed "$root/"
+finish 'LumenStep panel, dock and desktop artwork' runtime
+
+begin session all
+install -Dm644 login/lumenstep.desktop "$dest/usr/share/wayland-sessions/lumenstep.desktop"
+install -Dm755 login/lumenstep-session "$dest/usr/bin/lumenstep-session"
+install -Dm755 login/start-shell "$root/start-shell"
+finish 'LumenStep minimal Wayland login session' compositor shell
+
+begin kit-dev all
+install -Dm644 kit/LumenKit.h "$dest/usr/include/LumenStep/LumenKit.h"
+finish 'LumenKit Objective-C header for GNUstep developers' runtime
+
+begin textedit
+mkdir -p "$root/work/build/editor"
+cp -r /work/build/editor/TextEdit.app "$root/work/build/editor/"
+cp /usr/share/doc/textedit.app/copyright "$doc/textedit.copyright"
+finish 'TextEdit rich text editor for LumenStep' runtime
+
+begin controls
+mkdir -p "$root/work/build"
+cp -r build/Gallery.app "$root/work/build/"
+finish 'LumenStep AppKit controls gallery' runtime
+
+for app in calendar contacts files mail store; do
+    begin "$app"
+    src=$app
+    mkdir -p "$root/opt"
+    case $app in
+        calendar) cp -r /opt/AgendaDemo.bundle "$root/opt/" ;;
+        contacts) cp -r /opt/{ContactsDemo.bundle,contacts-seed} "$root/opt/" ;;
+        files) cp -r /opt/FilesDemo.bundle "$root/opt/" ;;
+        mail) src=gnumail; cp -r /mail-seed "$root/"; cp -r /opt/MailDemo.bundle "$root/opt/" ;;
+        store) cp -r /opt/LumenStore.app "$root/opt/" ;;
+    esac
+    install -Dm755 "$src/start" "$root/work/$src/start"
+    finish "LumenStep ${app^} application integration" runtime
+done
+begin desktop all
+finish 'LumenStep complete desktop with all nine dock applications' session calendar contacts files mail store textedit controls

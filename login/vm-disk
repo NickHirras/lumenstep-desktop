@@ -1,0 +1,42 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Consumes an exported Debian root filesystem inside a temporary build container.
+set -euo pipefail
+mkdir /guest
+tar -xf - --exclude=dev/'*' --exclude=proc/'*' --exclude=sys/'*' -C /guest
+cd /guest
+rm -f .dockerenv .containerenv etc/machine-id var/lib/dbus/machine-id
+touch etc/machine-id
+ln -s /etc/machine-id var/lib/dbus/machine-id
+mkdir -p dev proc sys run mnt
+echo lumen-vm >etc/hostname
+echo '/dev/vdb /mnt ext4 ro 0 0' >>etc/fstab
+ln -sf /usr/lib/systemd/system/greetd.service etc/systemd/system/display-manager.service
+mkdir -p etc/systemd/system/greetd.service.d
+cat >etc/systemd/system/greetd.service.d/test.conf <<'UNIT'
+[Unit]
+RequiresMountsFor=/mnt
+[Service]
+ExecStartPre=/bin/bash /mnt/vm-install
+Restart=no
+TimeoutStartSec=240
+UNIT
+cat >etc/systemd/system/lumen-check.service <<'UNIT'
+[Unit]
+After=local-fs.target
+RequiresMountsFor=/mnt
+[Service]
+ExecStart=/bin/bash /mnt/vm-check
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyS0
+[Install]
+WantedBy=multi-user.target
+UNIT
+ln -sf ../lumen-check.service etc/systemd/system/multi-user.target.wants/lumen-check.service
+cp boot/vmlinuz-* /export/kernel
+cp boot/initrd.img-* /export/initrd
+chmod 644 /export/kernel /export/initrd
+truncate -s 6G /export/disk.new
+mkfs.ext4 -q -F -d /guest /export/disk.new
+mv /export/disk.new /export/disk.raw

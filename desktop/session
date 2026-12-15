@@ -13,10 +13,15 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
 else
     defaults write NSGlobalDomain GSAppOwnsMiniwindow NO
 fi
-gsettings set org.xfce.mousepad.preferences.window menubar-visible false
-wlr-randr >/out/output.log
-output=$(awk 'NR==1 {print $1}' /out/output.log)
-wlr-randr --output "$output" --custom-mode 1600x1000 || true
+if gsettings list-schemas | grep -qx org.xfce.mousepad.preferences.window; then
+    gsettings set org.xfce.mousepad.preferences.window menubar-visible false
+fi
+# Only the nested demo and virtual tests use a fixed canvas.
+if [[ -z ${LUMEN_LOGIN:-} ]]; then
+    wlr-randr >/out/output.log
+    output=$(awk 'NR==1 {print $1}' /out/output.log)
+    wlr-randr --output "$output" --custom-mode 1600x1000 || true
+fi
 wlr-randr
 echo "X display ${DISPLAY:-disabled}, Wayland $WAYLAND_DISPLAY"
 exec python3 -u /desktop/shell.py

@@ -1,0 +1,48 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# This runs only on the disposable guest snapshot.
+set -euo pipefail
+test "$(cat /etc/hostname)" = lumen-vm
+export DEBIAN_FRONTEND=noninteractive
+profile=$(sed -n 's/.*lumen.profile=\([a-z]*\).*/\1/p' /proc/cmdline)
+[[ $profile = session || $profile = desktop ]]
+dpkg -i /mnt/lumenstep-archive_*.deb
+refresh() {
+    apt-get -o Dir::Etc::sourcelist="$1" -o Dir::Etc::sourceparts=- \
+        -o APT::Get::List-Cleanup=false -o APT::Update::Error-Mode=any update
+}
+sourcefile=/etc/apt/sources.list.d/lumenstep.sources
+mkdir /tmp/altered
+sed 's/^Origin: LumenStep/Origin: Altered/' /mnt/InRelease >/tmp/altered/InRelease
+sed 's|file:/mnt|file:/tmp/altered|' "$sourcefile" >/tmp/altered.sources
+if refresh /tmp/altered.sources >/tmp/rejected 2>&1; then exit 1; fi
+grep -Ei 'signature|BADSIG|not signed' /tmp/rejected >/dev/ttyS0
+refresh "$sourcefile"
+apt-get -y --no-install-recommends install "lumenstep-$profile"
+dpkg-query -W -f='${Package}\n' 'lumenstep-*' >/tmp/installed
+if [[ $profile = desktop ]]; then
+    for app in calendar contacts files mail store controls textedit; do
+        grep -qx "lumenstep-$app" /tmp/installed
+    done
+    command -v mousepad featherpad
+else
+    test "$(wc -l </tmp/installed)" = 6
+fi
+cat /tmp/installed >/dev/ttyS0
+useradd -m -u 1000 -s /bin/bash tester
+runuser -u tester -- mkdir -p /home/tester/.config/gtk-3.0
+echo untouched >/home/tester/.config/gtk-3.0/settings.ini
+entry=/usr/share/wayland-sessions/lumenstep.desktop
+cmd=$(sed -n 's/^Exec=//p' "$entry")
+test "$cmd" = /usr/bin/lumenstep-session
+test -x "$cmd"
+cat >/etc/greetd/config.toml <<CFG
+[terminal]
+vt = 7
+[default_session]
+command = "/usr/sbin/agreety --cmd /bin/bash"
+user = "_greetd"
+[initial_session]
+command = "$cmd > /home/tester/launch.log 2>&1"
+user = "tester"
+CFG

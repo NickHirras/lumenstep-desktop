@@ -1,0 +1,8 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+mkdir -p build/login build/packages
+rm -f build/packages/lumenstep-*.deb
+podman run --rm --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD:/source:ro" -v "$PWD/build/packages:/export" \
+    localhost/lumen-desktop bash /source/login/package

@@ -2,6 +2,7 @@
 """Panel, wallpaper and dock for a nested labwc session."""
 from datetime import datetime
 import os
+import shutil
 import subprocess
 import gi
 gi.require_version('Gtk', '3.0')
@@ -35,6 +36,14 @@ NATIVE_APPS = {
     "Store": ("LumenStore", ["env", "LUMEN_STORE_OFFLINE=1", "LUMEN_STORE_PREVIEW=1",
         "bash", "store/start", "-GSBackend", "libgnustep-wayland"]),
 }
+if 'LUMEN_LOGIN' in os.environ:
+    def installed(name, command):
+        if name in EXTRAS:
+            return shutil.which(command[-1]) is not None
+        if 'bash' in command:
+            return os.path.isfile(command[command.index('bash') + 1])
+        return os.access(command[0], os.X_OK)
+    NATIVE_APPS = {name: app for name, app in NATIVE_APPS.items() if installed(name, app[1])}
 PROGRAMS = NATIVE_APPS if NATIVE else {**APPS, **EXTRAS}
 DOCK = NATIVE_APPS if NATIVE else APPS
 TEST = 'LUMEN_SESSION_TEST' in os.environ
@@ -106,7 +115,7 @@ class Desktop:
         bar.set_size_request(-1, 36)
         self.panel.add(bar)
         for title, actions in [
-            ('✦  LumenStep', [('Change wallpaper',self.switch),('End nested session',Gtk.main_quit)]),
+            ('✦  LumenStep', [('Change wallpaper',self.switch),('Log out' if 'LUMEN_LOGIN' in os.environ else 'End nested session',Gtk.main_quit)]),
             ('Applications', [(name,lambda n=name: self.open(n)) for name in PROGRAMS]),
             ('Window', [('Minimize active window',lambda: control('minimize','state:active')),
                         ('Maximize active window',lambda: control('maximize','state:active')),
@@ -140,14 +149,17 @@ class Desktop:
             button.connect('clicked',lambda _,n=name: self.open(n))
             self.buttons[name] = area
             dock.pack_start(button,False,False,0)
-        self.dock.show_all()
+        if DOCK:
+            self.dock.show_all()
         self.tick()
         open("/out/ready","w").close()
         GLib.timeout_add_seconds(1,self.tick)
         if TEST:
             GLib.timeout_add(600,self.exercise)
-        else:
+        elif 'TextEdit' in PROGRAMS:
             GLib.timeout_add(500,self.open,'TextEdit' if NATIVE else 'Files')
+        elif 'Files' in PROGRAMS:
+            GLib.timeout_add(500,self.open,'Files')
 
     def paint(self, win, ctx):
         w,h=win.get_allocated_width(),win.get_allocated_height()
