@@ -69,7 +69,9 @@
     [start setTitle:running ? @"Stop sync" : @"Start sync"];
     [start setEnabled:!busy && (running || account!=nil)];
     [syncNow setEnabled:!busy && current];
-    [mount setEnabled:!busy && [services[3] state]==NSOnState];
+    BOOL backend=[[account objectForKey:@"drive_backend"] boolValue];
+    [mount setTitle:account && !backend ? @"Backend missing" : @"Mount in Files"];
+    [mount setEnabled:!busy && backend && [services[3] state]==NSOnState];
     [remove setEnabled:!busy && !running && account && ![[account objectForKey:@"locked"] boolValue]];
     if (!account) [note setStringValue:@"Add a Google account, then choose Reload."];
     else if ([[account objectForKey:@"attention"] boolValue]) [note setStringValue:@"Sign in again through Manage Accounts."];

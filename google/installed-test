@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Inside a disposable Debian container, after extracting lumenstep-accounts.
+# Inside a disposable Debian container, after extracting lumenstep-accounts and lumenstep-google.
 set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

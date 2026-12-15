@@ -5,8 +5,11 @@ cd "$(dirname "$0")/.."
 test -f build/Lumen.theme/Lumen || { echo "Build the Lumen theme first with ./lumen build" >&2; exit 1; }
 podman run --pull=never --rm --init --network=none -v "$PWD:/source:ro" \
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" --security-opt mask=/usr/bin/Xwayland \
-    localhost/lumen-desktop bash -ec '
+    "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
     cp -r /source/{calendar,contacts,gnumail,kit,google} .
+    bash google/build-panel
+    mkdir -p /usr/lib/lumenstep
+    cp -r google /usr/lib/lumenstep/
     mkdir -p build/contacts/ContactsDemo.bundle/Resources
     bash contacts/build
     bash gnumail/build.sh

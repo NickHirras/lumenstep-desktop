@@ -14,20 +14,22 @@ a{color:#1957bc}h1,h2{line-height:1.2;letter-spacing:-.035em}h2{margin-top:2rem}
 <main>
 <h1>Online Accounts privacy</h1>
 <p>December 15, 2026</p>
-<p>Google integration is optional. When you connect an account, LumenStep communicates with Google directly from your computer over HTTPS. LumenStep runs no intermediary account server. The project maintainers do not receive your Google credentials or the content you sync.</p>
+<p>Google integration is optional. When you connect an account, LumenStep communicates with Google directly from your computer over encrypted connections using system account services or an optional direct API client. LumenStep runs no intermediary account server. The project maintainers do not receive your Google credentials or the content you sync.</p>
 <h2>What the apps use</h2>
 <p>Google handles sign-in in your browser. Online Accounts uses your verified email and Google account identifier to associate your local profile with your account. Choose which services to authorize.</p>
 <ul>
 <li><b>Mail</b> reads recent inbox and sent messages, including headers, bodies and labels. It can send plain text to recipients you specify and update read and star labels. Full messages can include inline attachments.</li>
 <li><b>Contacts</b> reads names, email addresses and phone numbers. You can create, edit and delete saved contacts.</li>
-<li><b>Calendar</b> reads upcoming events, including times, location, description and organizer or attendee information. You can create, edit and delete supported events on your primary calendar.</li>
+<li><b>Calendar</b> reads upcoming events, including times, location, description and organizer or attendee information. You can create, edit and delete supported events on the selected calendar.</li>
+<li><b>Drive</b> exposes mounted files to desktop applications via GVfs. File operations can change online data immediately without the sync approval dialog.</li>
 </ul>
 <p>The Google permissions may cover more data than these views display. Two-way sync asks for confirmation before submitting a queued change. Sending an email shares it with its recipient through Google. The separate read-only import cannot submit changes.</p>
 <h2>Storage and access</h2>
+<p>In the installed desktop GNOME Online Accounts manages sign-in and shared service choices. Evolution, Camel and GVfs can also store local data. Other apps using the same account can access enabled services.</p>
 <p>Two-way sync stores your refresh token in your Linux keyring. The local profile, cache and outbox are plaintext files protected by Linux account permissions. Data remains available between sessions until refreshed, discarded or removed. Programs running as you can potentially access this data. In a nested desktop, all programs in that session can read the shared snapshots and request changes for your review. Only use software you trust.</p>
 <p>The read-only launcher keeps no saved token. Temporary snapshots normally disappear at exit. An interrupted session can leave temporary files behind. Removing local data does not remove independent copies, backups or messages already sent.</p>
 <h2>Disconnect and remove data</h2>
-<p>Stop sync, close the apps and select <b>Disconnect and erase local data</b> in Online Accounts. This removes the saved login, cache, profile and pending changes from the app. It leaves the originals at Google. You can also <a href="https://myaccount.google.com/connections">revoke Google access</a>. Revoking access alone leaves local copies in place.</p>
+<p>Stop sync and close the apps. In the installed panel, <b>Remove account</b> disconnects the system account for all apps and clears its LumenStep queue and cache. Other local copies may remain. For the optional direct API client select <b>Disconnect and erase local data</b> in Online Accounts. This removes the saved login, cache, profile and pending changes from the app. It leaves the originals at Google. You can also <a href="https://myaccount.google.com/connections">revoke Google access</a>. Revoking access alone leaves local copies in place.</p>
 <h2>How data is used</h2>
 <p>LumenStep uses Google data only for the account features described here. It does not sell that data, use it for advertising or train AI models with it. Its use and transfer of data from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including Limited Use requirements.</p>
 <p>For questions, <a href="https://github.com/NickHirras/lumenstep-desktop/issues">contact the project</a>. Issues are public. Please omit personal information, account data, credentials and logs containing private content.</p>

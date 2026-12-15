@@ -1,4 +1,6 @@
-# LumenStep Google release checklist
+# Optional direct Google API registration
+
+Standard releases use GOA. Skip this checklist for normal builds. The GitHub workflow needs no Google secrets.
 
 The production project is [lumenstep-desktop](https://console.cloud.google.com/auth/overview?project=lumenstep-desktop). Use [lumenstep-desktop-dev](https://console.cloud.google.com/auth/overview?project=lumenstep-desktop-dev) for testing. Both need Gmail, People and Google Calendar APIs. Keep billing off for the Standard Tier and monitor project quotas. A shared registration gives each user a separate Google grant. Quota exhaustion can throttle the entire project.
 
@@ -19,8 +21,8 @@ python3 -I google/release-client.py upload "$client"
 LUMEN_GOOGLE_CLIENT_FILE="$client" ./lumen packages both
 ```
 
-The upload command passes only the production Desktop registration to `gh secret set` over stdin in the `google-release` GitHub environment, restricted to the main branch. No workflow is required. GitHub secrets cannot be downloaded back through the CLI. Keep the private local original for release builds. Actions were disabled at setup and remain disabled. Continue using the existing local archive signing process. Never put an archive signing key in a client package.
+The upload command passes only the production Desktop registration to `gh secret set` over stdin in the `google-release` GitHub environment, restricted to the main branch. No workflow is required. GitHub secrets cannot be downloaded back through the CLI. Keep the private local original for release builds. The Debian Actions workflow never reads this environment. Continue using the existing local archive signing process. Never put an archive signing key in a client package.
 
 The package builder accepts only the designated production project and client ID prefix. It passes the registration through a pipe to the final offline packaging container. Only the project ID, desktop client ID and its SDK-required client secret are included. Anyone can extract those desktop fields. Google [treats desktop clients as public](https://developers.google.com/identity/protocols/oauth2/native-app). PKCE protects authorization codes. It cannot stop a different program from presenting the same client ID. Track abuse and plan for replacement builds if the registration changes.
 
-Without `LUMEN_GOOGLE_CLIENT_FILE`, builds omit the registration and the desktop metapackage does not depend on the accounts package. Never publish two different builds under the same Debian version. Bump the release version before publishing. Check the registered build in an isolated test login before signing. Use `python3 -B google/test_release.py` to test validation and mocked upload. Run `bash google/installed-test` only in a disposable offline Debian container with the accounts package installed.
+Without `LUMEN_GOOGLE_CLIENT_FILE`, builds omit the registration and the desktop metapackage depends on lumenstep-accounts without requiring lumenstep-google. Never publish two different builds under the same Debian version. Bump the release version before publishing. Check the registered build in an isolated test login before signing. Use `python3 -B google/test_release.py` to test validation and mocked upload. Run `bash google/installed-test` only in a disposable offline Debian container with both accounts and google packages installed.

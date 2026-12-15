@@ -138,7 +138,8 @@ class Sync:
         if self.status[service] == "Applied":
             self.pull(service)
             if self.status[service] == "Synced":
-                self.status[service] = "Applied to Google"
+                self.status[service] = ("Accepted by Evolution" if getattr(self.google, "local_cache", False) is True
+                                        and service != "mail" else "Applied to Google")
             else:
                 self.status[service] = "Applied · refresh failed"
         self.publish(service)

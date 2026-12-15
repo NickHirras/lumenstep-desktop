@@ -104,6 +104,8 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | Package | Contents |
 | --- | --- |
 | `lumenstep-session` | Login entries, seat launcher and optional isolated preview |
+| `lumenstep-accounts` | Native Online Accounts panel, GOA and Evolution bridge, GVfs mounts |
+| `lumenstep-google` | Optional standalone Google SDK client for developers |
 | `lumenstep-compositor` | Private labwc and patched wlroots |
 | `lumenstep-shell` | Panel, application menus, dock, wallpaper, decorations and sample data |
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menu bridge and Lumen |

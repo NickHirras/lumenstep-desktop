@@ -41,6 +41,7 @@ def inventory(objects):
         p = obj.get_account().props
         item = dict(id=key, email=p.presentation_identity, locked=p.is_locked,
                     attention=p.attention_needed, enabled=enabled(obj),
+                    drive_backend=Path("/usr/share/gvfs/mounts/google.mount").is_file(),
                     disabled=[s for s in SERVICES if getattr(p, s + "_disabled")])
         for service, extension in EXTENSIONS.items():
             item[service] = [dict(id=src.get_uid(), name=src.get_display_name())
@@ -82,6 +83,7 @@ def mount_drive(obj):
 
 
 class Evolution:
+    local_cache = True
     def __init__(self, obj, chosen, root):
         self.key = obj.get_account().props.id
         self.identity = obj.get_account().props.identity
@@ -93,13 +95,16 @@ class Evolution:
         obj = profiles().get(self.key)
         if not obj or obj.get_account().props.identity != self.identity or service not in enabled(obj):
             raise Conflict()
+        if service in EXTENSIONS:
+            registry = E.SourceRegistry.new_sync(None)
+            source = next((s for s in sources(registry, self.key, EXTENSIONS[service])
+                           if s.get_uid() == self.chosen[service]), None)
+            if not source:
+                raise Conflict()
         if service not in self.clients:
             if service == "mail":
                 self.clients[service] = Mail(obj, self.root / "camel")
             else:
-                registry = E.SourceRegistry.new_sync(None)
-                source = next(s for s in sources(registry, self.key, EXTENSIONS[service])
-                              if s.get_uid() == self.chosen[service])
                 self.clients[service] = (Calendar if service == "calendar" else AddressBook)(source)
         return self.clients[service]
 
@@ -127,6 +132,10 @@ def state(link):
 
 def worker(obj, chosen, link):
     p = obj.get_account().props
+    ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+    info = ROOT.lstat()
+    if ROOT.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise Notice("Account directory must be private.")
     mask = enabled(obj)
     services = [s for s in mask if s == "mail" or chosen.get(s)]
     if not services:
@@ -180,9 +189,15 @@ def command(args):
                 raise Notice("Stop synchronization before removing an account.")
             p = obj.get_account().props
             cache = ROOT / "goa" / digest(p.id + "\0" + p.identity)
-            obj.get_account().call_remove_sync(None)
-            if cache.exists():
-                shutil.rmtree(cache)
+            ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with (ROOT / "lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise Notice("Wait for synchronization to finish stopping.")
+                obj.get_account().call_remove_sync(None)
+                if cache.exists():
+                    shutil.rmtree(cache)
             objects = profiles()
         elif action == "run":
             return worker(obj, dict(calendar=args[2], contacts=args[3]), link)

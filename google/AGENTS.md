@@ -1,0 +1,7 @@
+# Online Accounts development
+
+- The installed path uses GNOME Online Accounts for credentials, Evolution Data Server for address books and calendars, Camel for Gmail, and GVfs for Drive. Keep the Objective-C panel in OnlineAccounts.m and app controls in ../kit/GoogleView.h. Desktop integration spans ../desktop/{shell,drives}.py and ../files/Drive.inc. Read README.md for supported operations.
+- Keep the direct SDK path optional. The default accounts package must import and run without Google's Python SDKs or a LumenStep client registration. Keep the offline preview isolated.
+- Match both account identity and Evolution source UID. Never fall back to a default book or calendar. Keep caches, queues and runtime sockets isolated. Preserve explicit host confirmation, stale-write checks and the prohibition on automatically replaying uncertain operations. Keep tokens out of logs, snapshots, command lines and the repository.
+- After `./lumen packages both`, run `bash google/check` from the repository root. It builds a test image, then disables networking and uses a temporary home and private D-Bus. Never run test_eds.py against a login session. It creates, edits and deletes test records. Run the native test described in the root AGENTS.md too.
+- Use synthetic fixtures only. Exercise mount discovery, missing backends and removals without mounting personal storage. Real sign-in, delivery and remote changes require separate user-directed testing.
