@@ -35,6 +35,18 @@ test "$(compare -metric AE main.png grid.png null: 2>&1 || test "$?" = 1)" -gt 1
 
 click 856 53
 click 989 53
+# Keep the editor visible through resize and clear the live query with Escape.
+read -r width height < <(xdotool getwindowgeometry --shell "$win" |
+    awk -F= '/^WIDTH=/{w=$2} /^HEIGHT=/{print w, $2}')
+xdotool windowsize "$win" 890 575 sleep .4
+xdotool type --delay 55 'nofileshere'
+xdotool sleep .3
+import -window "$win" minimum-search.png
+grep -Fq 'Files: Studio, 0 items, query <nofileshere>' run.log
+xdotool key Escape sleep .3
+grep -F 'items, query' run.log | tail -1 | grep -Fq '8 items, query <>'
+xdotool windowsize "$win" "$width" "$height" sleep .4
+click 989 53
 xdotool type --delay 55 'afterglow'
 xdotool key Return sleep .4
 grep -Fq 'Files: Studio, 1 items, query <afterglow>' run.log

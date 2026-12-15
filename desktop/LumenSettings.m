@@ -12,6 +12,64 @@ static int number(NSDictionary *d, NSString *key) { return [field(d,key) intValu
 static NSString *text(NSDictionary *d, NSString *key) { return field(d,key) ?: @""; }
 static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",value]; }
 
+// Small outline symbols share the sidebar label color in both appearances.
+static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *offset=[NSAffineTransform transform];
+    [offset translateXBy:x yBy:y]; [offset concat];
+    [LMColor(color) setStroke];
+    NSBezierPath *path=[NSBezierPath bezierPath];
+    [path setLineWidth:1.6]; [path setLineCapStyle:NSRoundLineCapStyle];
+    switch (page) {
+        case 0:
+            for (int r=4;r<=12;r+=4) {
+                [path appendBezierPathWithArcWithCenter:NSMakePoint(10,16) radius:r startAngle:228 endAngle:312];
+                [path stroke]; [path removeAllPoints];
+            }
+            LMFill(NSMakeRect(8.5,14.5,3,3),color,1.5);
+            break;
+        case 1: {
+            NSPoint points[]={{2,7},{6,7},{11,3},{11,17},{6,13},{2,13}};
+            [path appendBezierPathWithPoints:points count:6]; [path closePath];
+            [path moveToPoint:NSMakePoint(15,6)];
+            [path curveToPoint:NSMakePoint(15,14) controlPoint1:NSMakePoint(18,8) controlPoint2:NSMakePoint(18,12)];
+            break;
+        }
+        case 2:
+            [path appendBezierPathWithRoundedRect:NSMakeRect(3,8,14,10) xRadius:2 yRadius:2];
+            [path moveToPoint:NSMakePoint(6,8)];
+            [path curveToPoint:NSMakePoint(14,8) controlPoint1:NSMakePoint(6,0) controlPoint2:NSMakePoint(14,0)];
+            LMLine(10,12,10,14,color,1.6); break;
+        case 3:
+            [path appendBezierPathWithRoundedRect:NSMakeRect(1,3,18,12) xRadius:2 yRadius:2];
+            LMLine(10,15,10,18,color,1.6); LMLine(6,18,14,18,color,1.6); break;
+        case 4:
+            [path appendBezierPathWithOvalInRect:NSMakeRect(2,2,16,16)];
+            [NSGraphicsContext saveGraphicsState]; [path addClip];
+            LMFill(NSMakeRect(2,2,8,16),color,0); [NSGraphicsContext restoreGraphicsState]; break;
+        case 5: LMLabel(@"Aa",0,1,21,15,YES,color); break;
+        case 6:
+            [path appendBezierPathWithRoundedRect:NSMakeRect(1,5,16,10) xRadius:2 yRadius:2];
+            LMLine(19,9,19,11,color,1.6); LMFill(NSMakeRect(4,8,8,4),color,1); break;
+        case 7:
+            [path appendBezierPathWithRoundedRect:NSMakeRect(1,3,18,14) xRadius:2 yRadius:2];
+            LMLine(5,13,15,13,color,2.5); break;
+        case 8:
+            for (int i=0;i<4;i++) [path appendBezierPathWithRoundedRect:NSMakeRect(2+9*(i%2),2+9*(i/2),7,7) xRadius:2 yRadius:2];
+            break;
+        case 9:
+            [path appendBezierPathWithOvalInRect:NSMakeRect(6,2,8,8)];
+            [path moveToPoint:NSMakePoint(2,18)];
+            [path curveToPoint:NSMakePoint(18,18) controlPoint1:NSMakePoint(3,10) controlPoint2:NSMakePoint(17,10)];
+            break;
+        case 10:
+            [path appendBezierPathWithRoundedRect:NSMakeRect(1,4,18,12) xRadius:2 yRadius:2];
+            for (int i=4;i<18;i+=4) LMLine(i,8,i,8.5,color,1.6);
+            LMLine(6,12,14,12,color,1.6); break;
+    }
+    [path stroke]; [NSGraphicsContext restoreGraphicsState];
+}
+
 @interface SettingsPane : NSView
 @end
 
@@ -34,6 +92,7 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
 - (void)clickPane:(NSView *)pane point:(NSPoint)p;
 - (void)applyUpdates;
 - (void)search;
+- (BOOL)handleSearchKey:(NSEvent *)event;
 - (void)render;
 @end
 
@@ -59,6 +118,7 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
             [(NSText *)[self firstResponder] selectAll:nil]; return;
         }
     }
+    if ([event type]==NSKeyDown && [(SettingsView *)[self contentView] handleSearchKey:event]) return;
     [super sendEvent:event];
 }
 @end
@@ -107,11 +167,12 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
     thumbnails=[NSMutableDictionary new];
     visible=[NSMutableArray new]; actions=[NSMutableArray new]; rows=[NSMutableArray new];
     sidebar=[self pane]; content=[self pane];
-    search=[[[NSTextField alloc] initWithFrame:NSMakeRect(16,22,186,30)] autorelease];
+    search=[[[NSTextField alloc] initWithFrame:NSMakeRect(16,26,186,31)] autorelease];
     [self addSubview:search];
     [self layoutPanes];
-    [[search cell] setPlaceholderString:@"Search settings"];
+    [search setFont:LMFont(13,NO)];
     [search setDelegate:self];
+    [search setToolTip:@"Search settings (Ctrl+F). Use ↑ and ↓ to browse results."];
     pending=[NSMutableData new];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(received:)
         name:NSFileHandleReadCompletionNotification object:[NSFileHandle fileHandleWithStandardInput]];
@@ -121,17 +182,45 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
 - (void)search { [[self window] makeFirstResponder:search]; [search selectText:nil]; }
 - (void)filter {
     [visible removeAllObjects];
-    NSString *query=[search stringValue];
-    for (int i=0;i<11;i++) {
+    NSArray *query=[[search stringValue] componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    for (int i=0;i<[titles count];i++) {
         if (i==9 && !number(state,@"accounts")) continue;
         if (i==10 && ![field(state,@"inputs") count]) continue;
         NSString *terms=[NSString stringWithFormat:@"%@ %@",[titles objectAtIndex:i],[keywords objectAtIndex:i]];
-        if (![query length] || [terms rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound)
-            [visible addObject:[NSNumber numberWithInt:i]];
+        BOOL match=YES;
+        for (NSString *word in query) {
+            if ([word length] && [terms rangeOfString:word options:NSCaseInsensitiveSearch].location==NSNotFound) {
+                match=NO; break;
+            }
+        }
+        if (match) [visible addObject:[NSNumber numberWithInt:i]];
     }
     if ([visible count] && ![visible containsObject:[NSNumber numberWithInt:page]])
         page=[[visible objectAtIndex:0] intValue];
     [self render];
+}
+- (void)clearSearch:(id)sender {
+    [[self window] makeFirstResponder:nil];
+    [search setStringValue:@""];
+    [self filter];
+    NSUInteger index=[visible indexOfObject:[NSNumber numberWithInt:page]];
+    if (index!=NSNotFound) [[sidebar documentView] scrollRectToVisible:NSMakeRect(0,index*43,1,43)];
+    [self search];
+}
+- (BOOL)handleSearchKey:(NSEvent *)event {
+    if (![search currentEditor] || [search currentEditor]!=[[self window] firstResponder]) return NO;
+    NSString *keys=[event charactersIgnoringModifiers];
+    if (![keys length]) return NO;
+    unichar key=[keys characterAtIndex:0];
+    if (key==27) { [self clearSearch:nil]; return YES; }
+    if (key!=NSUpArrowFunctionKey && key!=NSDownArrowFunctionKey) return NO;
+    NSInteger index=[visible indexOfObject:[NSNumber numberWithInt:page]];
+    if (index==NSNotFound) return YES;
+    index+=key==NSUpArrowFunctionKey ? -1 : 1;
+    if (index>=0 && index<[visible count]) {
+        browsing=NO; page=[[visible objectAtIndex:index] intValue]; [self render];
+    }
+    return YES;
 }
 - (void)controlTextDidChange:(NSNotification *)note {
     if ([note object]==search) {
@@ -437,7 +526,13 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
     [old release]; [rows removeAllObjects]; [actions removeAllObjects];
     if (page!=7 || ![visible count]) browsing=NO;
     y=91; [self setNeedsDisplay:YES];
-    if (![visible count]) { pageHeight=70; [self layoutPanes]; return; }
+    if (![visible count]) {
+        NSButton *clear=[self add:[NSButton new] x:252 y:105 w:145 h:34];
+        [clear setTitle:@"Clear search"]; [clear setTarget:self]; [clear setAction:@selector(clearSearch:)];
+        pageHeight=155; [self layoutPanes];
+        [[content documentView] scrollPoint:NSZeroPoint];
+        return;
+    }
     if (getenv("LUMEN_SESSION_TEST")) {
         NSString *path=[NSString stringWithFormat:@"%s/settings-page",getenv("LUMEN_OUT") ?: "/out"];
         [[titles objectAtIndex:page] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
@@ -514,6 +609,8 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
 - (void)drawRect:(NSRect)dirty {
     [LMColorWindowBg() set]; NSRectFill([self bounds]);
     [LMColorSidebarBg() set]; NSRectFill(NSMakeRect(0,0,218,NSHeight([self bounds])));
+    LMLabel(@"Search settings",17,6,130,12,YES,0x344765);
+    LMLabel(@"Ctrl+F",162,6,45,12,NO,0x566682);
 }
 - (void)drawPane:(NSView *)pane {
     BOOL nav=pane==[sidebar documentView];
@@ -525,15 +622,19 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
             int n=[index intValue], top=3+43*i++;
             BOOL selected=n==page;
             if (selected) LMFill(NSMakeRect(11,top,NSWidth([pane bounds])-22,37),0xdceafd,8);
-            LMFill(NSMakeRect(25,top+14,9,9),selected ? 0x1766d8 : 0x92a5bd,4);
-            LMLabel([titles objectAtIndex:n],45,top+9,157,14,selected,selected ? 0x175da4 : 0x27364d);
+            drawCategory(n,21,top+9,selected ? 0x175da4 : 0x566682);
+            LMLabel([titles objectAtIndex:n],49,top+9,NSWidth([pane bounds])-60,14,selected,selected ? 0x175da4 : 0x27364d);
         }
         return;
     }
     NSAffineTransform *offset=[NSAffineTransform transform];
     [offset translateXBy:-218 yBy:0]; [offset concat];
     int i;
-    if (![visible count]) { LMLabel(@"No matching settings",252,30,500,21,YES,0x253248); return; }
+    if (![visible count]) {
+        LMLabel(@"No matching settings",252,30,500,21,YES,0x253248);
+        LMLabel(@"Try a shorter search, or press Esc to show all settings.",252,66,525,14,NO,0x566682);
+        return;
+    }
     LMLabel(browsing ? @"Wallpaper" : [titles objectAtIndex:page],251,19,520,24,YES,0x1b2941);
     LMLabel(browsing ? [@"Current background  ·  " stringByAppendingString:[text(state,@"wallpaper") lastPathComponent]] : [hints objectAtIndex:page],252,54,540,13,NO,0x566682);
     for (NSArray *row in rows) {
@@ -639,6 +740,7 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
         if (i<[visible count]) { browsing=NO; page=[[visible objectAtIndex:i] intValue]; [self render]; }
         return;
     }
+    if (![visible count]) return;
     p.x+=218;
     if (browsing) {
         int i=0;

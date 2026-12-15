@@ -18,6 +18,17 @@ STYLE = b"""
 #library .pin {border:none; box-shadow:none; background:transparent; border-radius:8px;}
 #library .pin:hover {background:white;}
 #library .pin label {color:#1357b5; font-size:12px;}
+#library.dark {background:#1d2638; border-color:#40516b;}
+#library.dark label {color:#edf3ff;}
+#library.dark #hint {color:#b5c4db;}
+#library.dark entry, #library.dark combobox button, #library.dark .reset {
+    background:#293449; color:#edf3ff; border-color:#455772; text-shadow:none;}
+#library.dark entry image, #library.dark entry placeholder {color:#b5c4db;}
+#library.dark entry:focus {border-color:#89b7ff;}
+#library.dark row:hover, #library.dark .pin:hover {background:#303e56;}
+#library.dark row:selected {background:#314b74;}
+#library.dark .pin label {color:#b2d3ff;}
+#library scrolledwindow, #library viewport {background:transparent;}
 #dock button:drop(active) {background:rgba(255,255,255,.5);}
 """
 
@@ -60,18 +71,25 @@ class Launcher:
         self.categories = Gtk.ComboBoxText()
         header.add(self.categories)
         self.categories.connect('changed', self.render)
+        self.categories.set_tooltip_text('Switch categories with Ctrl+Left and Ctrl+Right')
         self.scroll = Gtk.ScrolledWindow()
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.box.add(self.scroll)
         self.rows = Gtk.ListBox()
-        empty = Gtk.Label(label='No matching apps')
-        empty.show()
+        empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                        halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        empty.add(Gtk.Label(label='No matching apps'))
+        reset = Gtk.Button(label='Show all apps')
+        reset.get_style_context().add_class('reset')
+        reset.connect('clicked', self.reset_search)
+        empty.add(reset)
+        empty.show_all()
         self.rows.set_placeholder(empty)
         self.rows.connect('row-activated', lambda _, row: self.launch(row.key))
         self.scroll.add(self.rows)
-        hint = Gtk.Label(label='↑ ↓  Select     Enter  Open     Ctrl + P  Pin / unpin     Esc  Close')
-        hint.set_name('hint')
-        self.box.add(hint)
+        self.hint = Gtk.Label()
+        self.hint.set_name('hint')
+        self.box.add(self.hint)
         self.dock()
         self.request = out / 'show-apps'
         self.monitor = Gio.File.new_for_path(str(self.request)).monitor_file(Gio.FileMonitorFlags.NONE, None)
@@ -104,10 +122,20 @@ class Launcher:
             self.categories.append_text(group)
         self.categories.set_active(0)
 
+    def reset_search(self, *_):
+        self.categories.set_active(0)
+        self.search.set_text('')
+        self.search.grab_focus()
+
     def toggle(self, *_):
         if self.window.get_visible():
             self.window.hide()
             return
+        style = self.box.get_style_context()
+        if self.desktop.settings.appearance.effective_scheme() == 'dark':
+            style.add_class('dark')
+        else:
+            style.remove_class('dark')
         monitor = Gdk.Display.get_default().get_monitor(0).get_geometry()
         self.scroll.set_size_request(min(540, monitor.width - 80), min(390, monitor.height - 210))
         self.search.set_text('')
@@ -140,6 +168,8 @@ class Launcher:
             self.rows.add(row)
         self.rows.show_all()
         self.select(0)
+        self.hint.set_text('↑ ↓  Select     Enter  Open     Ctrl + P  Pin / unpin     Esc  Close'
+                           if self.rows.get_selected_row() else 'Try a different search or category     Esc  Close')
         self.scroll.get_vadjustment().set_value(0)
 
     def select(self, index):

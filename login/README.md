@@ -25,7 +25,7 @@ The full desktop includes Online Accounts. In a normal login open **System Setti
 
 ## Lumen Greeter
 
-On a fresh minimal install with the 0.6 desktop recommendations, reboot and choose a local account or type a username. Pick **LumenStep** for normal use or **LumenStep (Preview)** for the offline demo. The keyboard selector applies to sign-in only. Select **Continue**, then respond to the system authentication prompts. The greeter runs as Debian’s _greetd user and passes responses over the local greetd socket. System PAM policy decides whether to allow login. The greeter offers only the two LumenStep sessions.
+On a fresh minimal install with the 0.6 desktop recommendations, reboot and choose a local account or type a username. Pick **LumenStep** for normal use or **LumenStep (Preview)** for the offline demo. The keyboard selector applies to sign-in only. Select **Continue**, then respond to the system authentication prompts. The greeter shows your selected session and keyboard layout while you type. Press **Enter** to submit or **Esc** to clear the response and return to account selection. After a failed attempt, check the username and keyboard layout, then press **Enter** to retry. The greeter clears an idle prompt after 90 seconds. The greeter runs as Debian’s _greetd user and passes responses over the local greetd socket. System PAM policy decides whether to allow login. The greeter offers only the two LumenStep sessions.
 
 The sign-in form appears on one display. Other displays show the Dusk wallpaper. High-density panels with a reported physical size and at least 1200 pixels on the shorter edge use 2× scaling at 180 DPI or above. Restart and shutdown require a second click and are subject to system policy.
 

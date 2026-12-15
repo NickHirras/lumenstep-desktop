@@ -243,14 +243,13 @@
     [self loadPersistedState];
 
     searchField = [[NSTextField alloc] initWithFrame:NSMakeRect(NSWidth(frame) - 172, 22, 132, 21)];
-    [searchField setAutoresizingMask:NSViewMinXMargin | NSViewMaxYMargin];
     [searchField setBezeled:NO];
     [searchField setBordered:NO];
     [searchField setDrawsBackground:NO];
     [searchField setFont:LMFont(12, NO)];
     [searchField setTextColor:LMColor(Ink)];
     [[searchField cell] setFocusRingType:NSFocusRingTypeNone];
-    [searchField setToolTip:@"Search this folder"];
+    [searchField setToolTip:@"Search this folder (Ctrl+F) or include subfolders (Ctrl+Shift+F)"];
     [searchField setTarget:self];
     [searchField setAction:@selector(finishSearch:)];
     [searchField setDelegate:self];
@@ -405,6 +404,15 @@
     [self refresh];
 }
 
+- (void)resizeSubviewsWithOldSize:(NSSize)old
+{
+    [super resizeSubviewsWithOldSize:old];
+    [searchField setFrameOrigin:NSMakePoint(NSWidth([self bounds]) - 172, 22)];
+}
+
+- (void)controlTextDidBeginEditing:(NSNotification *)note { [self setNeedsDisplay:YES]; }
+- (void)controlTextDidEndEditing:(NSNotification *)note { [self setNeedsDisplay:YES]; }
+
 - (void)finishSearch:(id)sender
 {
     [[self window] makeFirstResponder:self];
@@ -427,9 +435,9 @@
         tab->scrollOffset = 0;
     }
     suppressSearchNotify = YES;
+    [[self window] makeFirstResponder:self];
     [searchField setStringValue:@""];
     suppressSearchNotify = NO;
-    [[self window] makeFirstResponder:self];
     [self refresh];
 }
 
@@ -976,8 +984,8 @@
     CGFloat w = NSWidth([self bounds]);
     NSString *title = displayPathName([self currentPath]) ?: @"";
     CGFloat titleW = [title sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(21, YES) forKey:NSFontAttributeName]].width;
+    // Keep the scope control clear of New Tab even at minimum width.
     CGFloat x = MIN(Rail + 128 + titleW + 14, w - 538);
-    x = MAX(Rail + 195, x);
     return NSMakeRect(x, 18, 158, 27);
 }
 
@@ -1094,8 +1102,8 @@
     glyph(Up, x + 68, 23, [[[self currentPath] stringByResolvingSymlinksInPath] isEqual:navigationRoot()] ? 0xaab5c4 : Ink);
     LMLine(x + 96, 19, x + 96, 43, Border, 1);
 
-    CGFloat titleMaxW = [query length] ? MAX(70, NSMinX([self searchScopeRect]) - (x + 120)) : (width - x - 486);
-    LMLabel(displayPathName([self currentPath]), x + 112, 17, MAX(70, titleMaxW), 21, YES, Ink);
+    CGFloat titleMaxW = [query length] ? NSMinX([self searchScopeRect]) - (x + 120) : (width - x - 486);
+    if (titleMaxW >= 48) LMLabel(displayPathName([self currentPath]), x + 112, 17, titleMaxW, 21, YES, Ink);
 
     // Search scope segmented pill (visible only while searching)
     if ([query length] > 0) {
@@ -1129,9 +1137,12 @@
 
     // Search input pill [w-198..w-16]
     LMFill(NSMakeRect(width - 198, 15, 182, 33), 0xffffff, 8);
-    [[LMColor(Border) colorWithAlphaComponent:1] setStroke];
-    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(width - 197.5, 15.5, 181, 32) xRadius:8 yRadius:8] stroke];
-    glyph(Search, width - 188, 23, Muted);
+    BOOL focused = [searchField currentEditor] != nil;
+    [LMColor(focused ? Blue : Border) setStroke];
+    NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(width - 197.5, 15.5, 181, 32) xRadius:8 yRadius:8];
+    [outline setLineWidth:focused ? 1.5 : 1];
+    [outline stroke];
+    glyph(Search, width - 188, 23, focused ? Blue : Muted);
     if ([query length] > 0) {
         glyph(Close, width - 37, 23.5, Muted);
     } else if (![searchField currentEditor]) {
@@ -1248,7 +1259,9 @@
         NSRectClip(NSMakeRect(colX, top + 29, colW - 1, bodyH - 29));
 
         if (![colNodes count]) {
-            LMLabel(@"Empty folder", colX + 14, rowYStart + 10, colW - 28, 12, NO, Muted);
+            BOOL searching = c == 0 && tab && [tab->searchQuery length];
+            LMLabel(searching ? @"No matching items" : @"Empty folder", colX + 14, rowYStart + 10, colW - 28, 12, YES, Muted);
+            if (searching) LMLabel(@"Esc clears the search", colX + 14, rowYStart + 32, colW - 28, 12, NO, Muted);
         }
         for (NSUInteger i = 0; i < [colNodes count]; i++) {
             FSNode *node = [colNodes objectAtIndex:i];
@@ -1322,8 +1335,16 @@
     }
 
     if (![items count]) {
-        LMLabel([searchField.stringValue length] ? @"No matching items" : @"This folder is empty",
-                Rail + 24, top + 26, w - 40, 14, NO, Muted);
+        BOOL searching = [searchField.stringValue length] > 0;
+        CGFloat left = Rail + 26, y = top + 34;
+        LMFill(NSMakeRect(left, y, 40, 40), 0xdceafd, 12);
+        glyph(searching ? Search : Folder, left + 12, y + 12, Blue);
+        LMLabel(searching ? @"No matching items" : @"This folder is empty",
+                left + 54, y - 2, w - 100, 16, YES, Ink);
+        NSString *hint = !searching ? @"Drag files here to add them to this folder." :
+            (tab && tab->searchRecursive ? @"Try a shorter search, or press Esc to clear." :
+                                          @"Try Subfolders, or press Esc to clear.");
+        LMLabel(hint, left + 54, y + 23, w - 100, 13, NO, Muted);
     }
 
     BOOL showRelFolder = tab && tab->searchRecursive && [tab->searchQuery length] > 0;
@@ -2387,6 +2408,10 @@
     NSUInteger mods = [event modifierFlags];
     BOOL primary = (mods & (NSCommandKeyMask | NSControlKeyMask)) != 0;
     NSString *chars = [event charactersIgnoringModifiers];
+    if ([chars isEqual:@"\033"] && [searchField currentEditor]) {
+        [self clearSearch:self];
+        return YES;
+    }
     if (primary && [chars length]) {
         NSString *lower = [chars lowercaseString];
         if (getenv("LUMEN_DESKTOP") && (mods & NSCommandKeyMask) && [lower isEqual:@"q"]) {

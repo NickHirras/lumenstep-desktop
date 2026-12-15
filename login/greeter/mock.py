@@ -44,6 +44,8 @@ with socket.socket(socket.AF_UNIX) as server:
         conn, _ = server.accept()
         conn.settimeout(5)
         with conn, conn.makefile('rb') as stream:
+            if not invalid:
+                submit('')  # Empty usernames must stay local.
             submit('fixture')
             assert request('create_session') == {'username': 'fixture'}
             if invalid:
@@ -51,6 +53,13 @@ with socket.socket(socket.AF_UNIX) as server:
                 assert app.wait(4) == 1
                 continue
             reply('auth_message', auth_message_type='secret', auth_message='Password')
+            time.sleep(.4)
+            subprocess.run(['wtype', '-s', '150', '-d', '50', 'discard', '-s', '150', '-k', 'Escape'], check=True)
+            request('cancel_session')
+            reply('success')
+            submit('')
+            assert request('create_session') == {'username': 'fixture'}
+            reply('auth_message', auth_message_type='secret', auth_message='Password: ')
             submit('wrong')
             assert request('post_auth_message_response')['response'] == 'wrong'
             reply('error', error_type='auth_error', description='failed')
@@ -58,10 +67,12 @@ with socket.socket(socket.AF_UNIX) as server:
             reply('success')
             submit('')
             assert request('create_session') == {'username': 'fixture'}
-            reply('auth_message', auth_message_type='info', auth_message='Test')
+            reply('auth_message', auth_message_type='info', auth_message='Use your verification code next.')
             assert request('post_auth_message_response').get('response') is None
             for kind, value in [('secret', 'sample'), ('visible', '123456')]:
-                reply('auth_message', auth_message_type=kind, auth_message='Test')
+                reply('auth_message', auth_message_type=kind,
+                      auth_message='Password' if kind == 'secret' else
+                      'Enter the verification code from your authenticator to finish signing in.')
                 submit(value)
                 assert request('post_auth_message_response')['response'] == value
             reply('success')
@@ -69,4 +80,4 @@ with socket.socket(socket.AF_UNIX) as server:
             reply('success')
             assert app.wait(4) == 0
 (home / 'passed').touch()
-print('Verified greeter framing, rejection, retry, prompts and session handoff')
+print('Verified greeter framing, Escape, rejection, retry, prompts and session handoff')
