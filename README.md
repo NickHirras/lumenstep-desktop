@@ -170,7 +170,7 @@ Open **Files** from the first dock icon. Browse Studio, search for Afterglow, sw
 
 Select an event and press Return to [edit an appointment](docs/screenshots/native-appointment.png). In Contacts, search for Maya or add a person. In Mail, search for “palette” or compose a draft. Mail uses fictional local folders with sending disabled. The desktop session discards changes when it closes.
 
-For optional read-only views of Gmail, Google Contacts and Google Calendar, follow the [Google setup guide](google/README.md). The standard demo needs no account.
+Use [Online Accounts](google/README.md) for optional two-way Google sync or a one-time read-only import. The standard demo needs no account.
 
 Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edit the display name and copy it into another app. The GNUstep pasteboard server shares UTF-8 text with the nested Wayland session. Rich text and images are outside the clipboard bridge’s scope.
 

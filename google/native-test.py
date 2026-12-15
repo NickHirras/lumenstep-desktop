@@ -42,13 +42,13 @@ def activate(app, label):
 
 for folder, app, title in [("calendar", "SimpleAgenda", "Google Calendar"),
                            ("contacts", "AddressManager", "Google Contacts"),
-                           ("gnumail", "GNUMail", "Gmail Inbox")]:
+                           ("gnumail", "GNUMail", "Gmail Inbox and Sent")]:
     process = subprocess.Popen(["bash", folder + "/start"])
     activate(app, title)
     for _ in range(50):
         time.sleep(.1)
         windows = subprocess.check_output(["wlrctl", "toplevel", "list"], text=True)
-        if title + " — Read only" in windows:
+        if title + " — test@example.invalid" in windows:
             print("Verified", title, flush=True)
             break
     else:

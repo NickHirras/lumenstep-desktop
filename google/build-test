@@ -16,7 +16,7 @@ podman run --pull=never --rm --init --network=none -v "$PWD:/source:ro" \
     cp google/sample.json /run/lumen-google/mail.json
     timeout 12 xvfb-run -a /tmp/view
     cp -r build/contacts/ContactsDemo.bundle build/mail/MailDemo.bundle /opt/
-    for service in contacts calendar; do cp google/sample.json "/run/lumen-google/$service.json"; done
+    timeout 25 xvfb-run -a python3 google/form-test.py
     export LUMEN_GOOGLE=1 LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_SESSION=1 LUMEN_MAIL_SEED=/mail-seed
     export XDG_RUNTIME_DIR=/tmp/runtime WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
     mkdir -m700 "$XDG_RUNTIME_DIR"

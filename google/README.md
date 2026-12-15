@@ -1,11 +1,11 @@
-# Google views in the native desktop
+# Online Accounts for LumenStep
 
-The normal desktop runs the offline demo. Use the separate launcher below for a one-time, read-only snapshot from one Google account. It works with the nested native Wayland desktop. Standalone app demos and the system login session have no Google launcher.
+Online Accounts runs alongside the nested native Wayland desktop. It supports one Google account with a separate searchable Google window in each selected app. The ordinary desktop, standalone apps and system login session start without Google. Local demo editors and data stay separate. For a temporary import without write permission, see [read-only mode](#read-only-mode).
 
 ## Set up once
 
-1. Run `./lumen desktop-native` from a Wayland session first to check the [desktop prerequisites](../README.md) and build the images. Close the nested desktop. The helper uses host Python 3.10+ with its standard library, trusted HTTPS roots and a graphical system browser on the same machine.
-2. In a [Google Cloud project](https://console.cloud.google.com/), enable the Gmail API, People API and Google Calendar API as needed. Configure Google Auth Platform branding, audience and data access. For a personal external testing project, add your own account as a test user. Select only the scopes you plan to use from the table below.
+1. Run `./lumen desktop-native` from a Wayland session first to check the [desktop prerequisites](../README.md) and build the images. Close the nested desktop. The helper uses host Python 3.11+, trusted HTTPS roots and a graphical system browser on the same machine.
+2. In a [Google Cloud project](https://console.cloud.google.com/), enable the Gmail API, People API and Google Calendar API as needed. Configure Google Auth Platform branding, audience and data access. For a personal external testing project, add your own account as a test user. Select only the scopes you plan to use for your chosen mode below.
 3. Create a [Desktop app OAuth client](https://developers.google.com/identity/protocols/oauth2/native-app) under Clients and download its JSON. Keep it outside this checkout and all build contexts. Copy it locally, substituting the download path below. Remove the extra downloaded copy when done. Never paste credentials into chat or commit them.
 
 ```sh
@@ -15,7 +15,54 @@ install -m 600 /path/to/download.json "$HOME/.config/lumenstep/google-client.jso
 
 Google may require verification before wider distribution. Review [Gmail scope restrictions](https://developers.google.com/workspace/gmail/api/auth/scopes) and your organization's OAuth rules. The desktop client is public. Its bundled client secret cannot establish the identity of the application.
 
-## Launch and view
+## Two-way sync
+
+The host needs a working Secret Service keyring on its user D-Bus, Zenity with text-info checkbox support and a browser. Install dependencies into the ignored project environment. Recreate it after cleaning the build directory.
+
+```sh
+python3 -m venv build/google-env
+build/google-env/bin/python -m pip install -r google/requirements.txt
+./lumen accounts
+```
+
+Select the services to connect in the host dialog, sign in and choose **Open desktop with Google sync**. You can also use the following commands from the repository root. Omit services you don't want.
+
+```sh
+./lumen accounts connect mail contacts calendar
+./lumen accounts run
+```
+
+Choose **Google** in the focused app's global menu. The title shows the account, sync status and last successful fetch in UTC. The host refreshes at startup, every five minutes after the last cycle, on **Sync now** and after changes. It replaces a service's cache only after a successful pull. Changes outside the visible range disappear from that view. This is periodic polling without push notifications or incremental history tokens.
+
+| App and Google scope suffix | Incoming data | Outgoing changes |
+|---|---|---|
+| Mail · `gmail.modify` | Up to 25 Inbox and 10 Sent messages, with read and star state. Sent-only rows follow the inbox. Plain text or snippet, no HTML rendering. | [Send](https://developers.google.com/workspace/gmail/api/guides/sending) a plain-text message to one address and [toggle labels](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/modify) for read and star state. No attachments, threaded replies, drafts or full mailbox mirror. |
+| Contacts · `contacts` | All pages of saved contacts, names, email addresses and phone numbers. | Create, [edit](https://developers.google.com/people/api/rest/v1/people/updateContact) or delete. Editing affects the given and family names, first email and first phone. Additional addresses and numbers are preserved. |
+| Calendar · `calendar.events` | Primary calendar, 30 days ahead, all result pages with recurring occurrences expanded. | Create, edit and delete personal events. An edit affects the selected occurrence. Events with guests, locked events, special event types and those organized by others are read-only. |
+
+Use `YYYY-MM-DD` for both all-day dates with an exclusive end, or timestamps with offsets such as `2027-01-15T14:00:00-06:00` for both times. Enter a later end. Gmail expects one simple ASCII recipient address, a single-line subject and a nonempty body. Text details are capped at 32,768 characters, messages at 32,000 characters and socket requests at 64 KiB. A response above 12 MiB fails that service's refresh.
+
+The helper requests `openid`, `https://www.googleapis.com/auth/userinfo.email` and each selected suffix prefixed by `https://www.googleapis.com/auth/`. These grants cover more data and actions than the app exposes. Google may require verification, particularly for Gmail. Enable only what you need.
+
+### Review, offline use and recovery
+
+**Queue save**, **Queue send**, delete and label actions go to the host outbox. Review the account, action, target and submitted values in the separate host window. Tick the confirmation box and select **Apply to Google** to authorize that change. Discard cancels the queued action. A queued action has no effect on Google until approved. The UI shows the last fetched state until the next successful refresh. People API results can lag after a write.
+
+- `./lumen accounts run --offline` skips Google access and keyring lookup. It displays cached data and queues work for host review at the next online run. Prepare desktop images before going offline. The standard Podman build may need network access if layers are missing.
+- `./lumen accounts status` lists the connected account, last refreshes and queued IDs without message contents. `./lumen accounts inspect ID` prints private details for recovery. Run it only in a trusted terminal.
+- The queue accepts up to 50 entries. Failed requests stay local. A conflict or rejection requires checking the current data. An **unknown** result means a write might have succeeded. Check Google, including Sent, before recreating it. The service never automatically retries an attempted mutation. Close the session and use `./lumen accounts discard ID` to remove a local entry. Re-enter revised changes against fresh data.
+- Calendar uses [conditional writes](https://developers.google.com/workspace/calendar/api/guides/version-resources) and contacts use source version checks. People delete has a small race between the preflight read and deletion. Gmail changes only the selected label. The local queue survives a restart. Unsaved editor text does not.
+- Renew consent for the same account and service set with `connect`. To switch accounts or services, first close the desktop and use `./lumen accounts disconnect --erase-local-data`. This deletes the keyring item, cached data and queued work. It never deletes remote content. Revoke the grant separately in [Google Account connections](https://myaccount.google.com/connections).
+
+### Architecture and privacy
+
+The Python host uses Google's OAuth and API libraries with PKCE and a loopback redirect. It verifies the ID token and stores the refresh token in the host Secret Service. There is no plaintext credential fallback. The profile, SQLite cache and outbox are **plaintext** under the owner-only `~/.local/share/lumenstep/online-accounts/`. Protect the host account and disk.
+
+The Objective-C apps read atomically replaced files and send limited commands through a Unix socket. The desktop receives only a read-only mount of the temporary `/tmp/lumen-accounts-*` directory. A socket works across this isolated container boundary without exposing the host session bus. **Every program in the nested session can read the shared data and submit requests for review.** Approve only changes you initiated. Credentials and the host database stay outside the desktop. Temporary files normally disappear on exit. A forced stop may leave them behind.
+
+The [upstream Objective-C client](https://github.com/google/google-api-objectivec-client-for-rest/blob/60bda93280950831abfa8829ac65ee491b0033ea/Sources/Core/GTLRService.m#L16) failed a syntax-only build with the desktop image's GNUstep GCC flags at `TargetConditionals.h`. Its [network dependency](https://github.com/google/gtm-session-fetcher/blob/cf8a037b318923a97e56919c3c769b1f90e07428/Sources/Core/GTMSessionFetcher.m#L17) requires ARC, uses Objective-C blocks and calls Apple's `SecTrustEvaluateWithError`. This rules out an unchanged build on the tested toolchain. A port with a different runtime and transport is a separate project.
+
+## Read-only mode
 
 From the repository root, choose one or more services. For example, run either command below.
 
@@ -36,7 +83,7 @@ All scope names below have the prefix `https://www.googleapis.com/auth/`. Google
 
 Results can be incomplete at these limits. Details are capped at 32,768 characters. HTML is never rendered and remote images are never loaded. Gmail full responses may contain inline attachment data in memory. The helper makes no attachment requests. No sending, marking as read, editing, synchronization or background polling is supported. The main app windows and editors still operate on fictional local data.
 
-## Privacy and troubleshooting
+### Read-only privacy and troubleshooting
 
 - Only the host helper contacts Google. It uses a random loopback port, a per-login state value and PKCE S256. The code exchange goes to Google's token endpoint. All data requests are HTTPS GETs to fixed Google hosts. Redirects fail closed. The helper saves no access or refresh tokens and passes no credentials to Podman.
 - Snapshots are plaintext files with mode 0600 in a private 0700 directory under `/tmp/lumen-google-*`. The network-disabled container mounts that directory read-only. **Every process in that desktop can read the selected snapshots.** Run only trusted software. Other processes running as your host user can also read these files.
@@ -45,4 +92,13 @@ Results can be incomplete at these limits. Details are capped at 32,768 characte
 
 ## Offline checks
 
-Run `python3 -B google/test_launch.py -v` for fake OAuth, loopback state validation, API fixtures, permission checks and failure cleanup. With the local `localhost/lumen-desktop` image and built theme available, run `bash google/build-test`. It compiles all three bundles with networking disabled, exercises search and reopening under Xvfb, then activates the real exported menus on headless Wayland with XWayland masked. These tests use synthetic data only. A real Google sign-in and live responses remain unverified.
+Use synthetic fixtures only. No personal account or live Google API requests are involved. The last two commands require a local `localhost/lumen-desktop` image and the built theme.
+
+```sh
+python3 -B google/test_launch.py -v
+build/google-env/bin/python -B google/test_accounts.py -v
+build/google-env/bin/python -B google/bridge-test.py
+bash google/build-test
+```
+
+The tests cover OAuth and keyring mocks, SDK request construction, stale writes, host denial, crash recovery, cached reads, the real rootless Podman socket boundary, native forms in Xvfb and menu activation on headless Wayland with XWayland masked. Live Google sign-in, system keyring interaction, host confirmation dialogs and real account changes still require manual verification.
