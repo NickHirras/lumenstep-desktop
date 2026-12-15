@@ -19,14 +19,14 @@ def ink(ctx, hex_rgb):
     ctx.set_source_rgb(*(v / 255 for v in bytes.fromhex(hex_rgb)))
 
 
-def draw(ctx, name, active, hover):
+def draw(ctx, name, active, hover, dark=False):
     ctx.translate(12, 12)
     if name == 'menu':
         if hover:
-            ink(ctx, 'dfe5ed')
+            ink(ctx, '37455a' if dark else 'dfe5ed')
             ctx.arc(0, 0, 11, 0, math.tau)
             ctx.fill()
-        ink(ctx, '465061' if active or hover else '8c94a1')
+        ink(ctx, ('dce5f2' if dark else '465061') if active or hover else '8c94a1')
         for x in (-5, 0, 5):
             ctx.arc(x, 0, 1.55, 0, math.tau)
             ctx.fill()
@@ -34,7 +34,7 @@ def draw(ctx, name, active, hover):
 
     fill, edge, mark = COLORS[name.split('_')[0]]
     if not active and not hover:
-        fill, edge = 'cbd0d9', 'bdc2cb'
+        fill, edge = ('586278', '485368') if dark else ('cbd0d9', 'bdc2cb')
     ctx.arc(0, 0, 6.6, 0, math.tau)
     ink(ctx, fill)
     ctx.fill_preserve()
@@ -72,16 +72,33 @@ def draw(ctx, name, active, hover):
             ctx.rotate(math.pi)
 
 
-def build():
-    THEME.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(Path(__file__).parent / 'config/themerc', THEME / 'themerc')
+def build(dark=False):
+    directory = THEME.parents[1] / 'LumenStep-Dark/labwc' if dark else THEME
+    directory.mkdir(parents=True, exist_ok=True)
+    source = Path(__file__).parent / 'config/themerc'
+    shutil.copyfile(source, directory / 'themerc')
+    if dark:
+        with (directory / 'themerc').open('a') as stream:
+            stream.write("""
+window.active.title.bg.color: #202530
+window.active.label.text.color: #edf2fc
+window.active.border.color: #384255
+window.inactive.title.bg.color: #1b202a
+window.inactive.label.text.color: #a6b0c3
+window.inactive.border.color: #30384a
+menu.border.color: #3e475b
+menu.items.bg.color: #232936
+menu.items.text.color: #edf2fc
+menu.separator.color: #40495a
+""")
     for name in (*COLORS, 'max_toggled', 'menu'):
         for state in ('active', 'inactive'):
             for variant in ('', '_hover'):
                 surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 24, 24)
-                draw(cairo.Context(surface), name, state == 'active', bool(variant))
-                surface.write_to_png(str(THEME / f'{name}{variant}-{state}.png'))
+                draw(cairo.Context(surface), name, state == 'active', bool(variant), dark)
+                surface.write_to_png(str(directory / f'{name}{variant}-{state}.png'))
 
 
 if __name__ == '__main__':
     build()
+    build(True)

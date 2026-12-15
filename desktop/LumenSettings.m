@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenChoice.h"
+#import "../kit/LumenViewport.h"
 #include <sys/socket.h>
 #include <errno.h>
 
@@ -57,6 +58,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         case 8:
             for (int i=0;i<4;i++) [path appendBezierPathWithRoundedRect:NSMakeRect(2+9*(i%2),2+9*(i/2),7,7) xRadius:2 yRadius:2];
             break;
+        case 11:
         case 9:
             [path appendBezierPathWithOvalInRect:NSMakeRect(6,2,8,8)];
             [path moveToPoint:NSMakePoint(2,18)];
@@ -73,27 +75,133 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 @interface SettingsPane : NSView
 @end
 
+@class SettingsView;
+@interface WallpaperGrid : NSView {
+    SettingsView *owner;
+    NSMutableDictionary *tiles;
+    int columns, total, generation;
+    CGFloat tileWidth, rowHeight;
+    BOOL waiting;
+}
+- (void)configure:(NSDictionary *)gallery owner:(SettingsView *)view;
+- (void)receive:(NSDictionary *)batch;
+- (void)fit;
+@end
+
 @interface SettingsView : NSView <NSTextFieldDelegate> {
     NSDictionary *state;
     NSArray *titles, *keywords, *hints, *colors;
     NSMutableArray *visible, *actions, *rows;
     NSMutableData *pending;
-    NSTextField *search, *custom, *light, *dark, *password;
+    NSTextField *profileName, *profileEmail, *search, *custom, *light, *dark, *password;
     NSPopUpButton *networks, *saved;
     NSScrollView *sidebar, *content;
     int page, y, tab, lastPage, lastTab, messageY;
     CGFloat pageHeight;
     BOOL browsing, lastBrowsing, waitingForMenu;
-    int gridY;
-    NSMutableDictionary *thumbnails;
+    NSScrollView *galleryScroll;
+    WallpaperGrid *grid;
+    NSPopUpButton *collection;
 }
 - (NSString *)message;
+- (void)send:(NSString *)key value:(id)value;
+- (NSString *)wallpaper;
 - (void)drawPane:(NSView *)pane;
 - (void)clickPane:(NSView *)pane point:(NSPoint)p;
 - (void)applyUpdates;
 - (void)search;
 - (BOOL)handleSearchKey:(NSEvent *)event;
 - (void)render;
+@end
+
+@implementation WallpaperGrid
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc { [tiles release]; [super dealloc]; }
+- (NSRect)tile:(int)i {
+    return NSMakeRect(floor((i%columns)*(tileWidth+10)),(i/columns)*rowHeight,
+                      floor(tileWidth),rowHeight-10);
+}
+- (void)fit {
+    NSScrollView *scroll=[self enclosingScrollView];
+    if (!scroll) return;
+    CGFloat width=MAX(1,[scroll contentSize].width);
+    int anchor=columns ? floor(NSMinY([self visibleRect])/rowHeight)*columns : 0;
+    columns=MAX(1,floor((width+10)/178));
+    tileWidth=(width+10)/columns-10;
+    rowHeight=round((tileWidth-6)*9/16)+42;
+    [self setFrameSize:NSMakeSize(width,MAX([scroll contentSize].height,
+        ((total+columns-1)/columns)*rowHeight))];
+    [self scrollPoint:NSMakePoint(0,NSMinY([self tile:anchor]))];
+    [self setNeedsDisplay:YES];
+}
+- (void)configure:(NSDictionary *)gallery owner:(SettingsView *)view {
+    owner=view;
+    if (!tiles) tiles=[NSMutableDictionary new];
+    if (generation==number(gallery,@"generation")) return;
+    generation=number(gallery,@"generation");
+    total=number(gallery,@"total");
+    waiting=NO; [tiles removeAllObjects];
+    [self fit];
+    int selected=MAX(0,number(gallery,@"selected"));
+    [self scrollPoint:NSZeroPoint];
+    if (selected<total) [self scrollRectToVisible:[self tile:selected]];
+}
+- (void)receive:(NSDictionary *)batch {
+    if (number(batch,@"generation")!=generation) return;
+    waiting=NO;
+    int i=number(batch,@"start");
+    for (NSDictionary *item in field(batch,@"items")) {
+        NSData *data=[[[NSData alloc] initWithBase64EncodedString:text(item,@"preview") options:0] autorelease];
+        NSImage *image=[data length] ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
+        [tiles setObject:[NSArray arrayWithObjects:text(item,@"name"),image,nil]
+                  forKey:[NSNumber numberWithInt:i++]];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    [LMColorWindowBg() set]; NSRectFill(dirty);
+    if (!total || !columns) return;
+    NSRect viewport=[self visibleRect];
+    int start=MAX(0,(int)floor(NSMinY(viewport)/rowHeight)*columns);
+    int end=MIN(total,((int)ceil(NSMaxY(viewport)/rowHeight)+1)*columns);
+    // Keep one screen on either side. Request only one batch at a time,
+    // so a drag to the end of a large collection skips intervening images.
+    int span=end-start;
+    for (NSNumber *key in [tiles allKeys])
+        if ([key intValue]<start-span || [key intValue]>=end+span)
+            [tiles removeObjectForKey:key];
+    for (int i=start;i<end;i++) {
+        NSArray *item=[tiles objectForKey:[NSNumber numberWithInt:i]];
+        if (!item && !waiting) {
+            waiting=YES;
+            [owner send:@"gallery.previews" value:[NSArray arrayWithObjects:
+                [NSNumber numberWithInt:generation],[NSNumber numberWithInt:i],nil]];
+        }
+        NSRect cell=[self tile:i];
+        if (!NSIntersectsRect(cell,dirty)) continue;
+        NSString *name=[item firstObject];
+        BOOL selected=[name isEqual:[owner wallpaper]];
+        LMFill(cell,selected ? 0x1766d8 : 0xffffff,8);
+        NSRect r=NSMakeRect(cell.origin.x+3,cell.origin.y+3,cell.size.width-6,cell.size.height-32);
+        if ([item count]>1) {
+            [NSGraphicsContext saveGraphicsState];
+            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:6 yRadius:6] addClip];
+            [(NSImage *)[item objectAtIndex:1] drawInRect:r fromRect:NSZeroRect operation:NSCompositeSourceOver
+                fraction:1 respectFlipped:YES hints:nil];
+            [NSGraphicsContext restoreGraphicsState];
+        } else LMFill(r,0xe5ebf4,6);
+        LMLabel(item ? ([item count]>1 ? [name lastPathComponent] : @"Unavailable") : @"Loading…",
+                cell.origin.x+9,NSMaxY(cell)-25,cell.size.width-18,12,selected,selected ? 0xffffff : 0x25354e);
+    }
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (!columns) return;
+    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
+    int i=floor(p.y/rowHeight)*columns+floor(p.x/(tileWidth+10));
+    NSArray *item=[tiles objectForKey:[NSNumber numberWithInt:i]];
+    if ([item count]>1 && NSPointInRect(p,[self tile:i]))
+        [owner send:@"gallery.pick" value:[item firstObject]];
+}
 @end
 
 @implementation SettingsPane
@@ -113,17 +221,18 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (void)sendEvent:(NSEvent *)event {
     if ([event type]==NSKeyDown && ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask))) {
         NSString *key=[[event charactersIgnoringModifiers] lowercaseString];
-        if ([key isEqual:@"f"]) { [(SettingsView *)[self contentView] search]; return; }
+        if ([key isEqual:@"f"]) { [(SettingsView *)[(LMViewport *)[self contentView] surface] search]; return; }
         if ([key isEqual:@"a"] && [[self firstResponder] isKindOfClass:[NSText class]]) {
             [(NSText *)[self firstResponder] selectAll:nil]; return;
         }
     }
-    if ([event type]==NSKeyDown && [(SettingsView *)[self contentView] handleSearchKey:event]) return;
+    if ([event type]==NSKeyDown && [(SettingsView *)[(LMViewport *)[self contentView] surface] handleSearchKey:event]) return;
     [super sendEvent:event];
 }
 @end
 
 @implementation SettingsView
+- (NSString *)wallpaper { return text(state,@"wallpaper"); }
 - (BOOL)isFlipped { return YES; }
 - (id)add:(NSView *)view x:(int)x y:(int)top w:(int)width h:(int)height {
     [view setFrame:NSMakeRect(x-218,top,width,height)];
@@ -144,7 +253,9 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     if (!sidebar || !content) return;
     CGFloat h=NSHeight([self bounds]);
     [sidebar setFrame:NSMakeRect(0,65,218,MAX(1,h-65))];
-    [content setFrame:NSMakeRect(218,0,MAX(1,NSWidth([self bounds])-218),h)];
+    CGFloat available=MAX(1,NSWidth([self bounds])-218);
+    CGFloat width=browsing ? available : MIN(607,available);
+    [content setFrame:NSMakeRect(218+floor((available-width)/2),0,width,h)];
     for (NSScrollView *scroll in [NSArray arrayWithObjects:sidebar,content,nil]) {
         CGFloat height=scroll==sidebar ? 43*[visible count]+6 : pageHeight;
         NSView *doc=[scroll documentView];
@@ -153,6 +264,23 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [doc setFrameSize:NSMakeSize([scroll contentSize].width, NSHeight([doc frame]))];
         [doc setNeedsDisplay:YES];
     }
+    if (browsing && collection) {
+        CGFloat width=[content contentSize].width;
+        NSRect frame=[collection frame];
+        frame.size.width=MAX(100,width-NSMinX(frame)-45);
+        [collection setFrame:frame];
+        if ([galleryScroll superview]) {
+            CGFloat top=NSMaxY(frame)+14;
+            messageY=h-30;
+            NSRect area=NSMakeRect(32,top,width-48,MAX(1,h-top-8-([[self message] length]?26:0)));
+            if (!NSEqualRects(area,[galleryScroll frame])) {
+                [galleryScroll setFrame:area];
+                [grid fit];
+            }
+            [grid configure:field(state,@"gallery") owner:self];
+            [grid setNeedsDisplay:YES];
+        }
+    }
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     [super resizeSubviewsWithOldSize:old];
@@ -160,11 +288,16 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 - (id)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
-    titles=[words(@"Network|Sound|Lock Screen|Displays|Appearance|Typography|Power|Desktop & Dock|Default Apps|Online Accounts|Input Devices") retain];
-    keywords=[words(@"wireless wifi wi-fi internet address saved|audio volume mute speaker input output microphone mic headphones|security password idle|monitor resolution scale rotation arrangement refresh|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper backgrounds pictures startup icons login hide dodge visible fullscreen|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose") retain];
-    hints=[words(@"Connections and internet access|Choose default devices and adjust playback and microphone levels|Protect your session when you step away|Select a monitor and apply changes to preview them|Choose your colors and schedule light and dark modes|Fonts and sizes for the desktop and Terminal|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect Google services and mount Drive in Files|Set keyboard and pointer preferences for supported devices") retain];
+    titles=[words(@"Network|Sound|Lock Screen|Displays|Appearance|Typography|Power|Desktop & Dock|Default Apps|Online Accounts|Input Devices|Users") retain];
+    keywords=[words(@"wireless wifi wi-fi internet address saved|audio volume mute speaker input output microphone mic headphones|security password idle|monitor resolution scale rotation arrangement refresh|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper backgrounds pictures startup icons login hide dodge visible fullscreen|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose|profile picture avatar name email password local account") retain];
+    hints=[words(@"Connections and internet access|Choose default devices and adjust playback and microphone levels|Protect your session when you step away|Select a monitor and apply changes to preview them|Choose your colors and schedule light and dark modes|Fonts and sizes for the desktop and Terminal|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect Google services and mount Drive in Files|Set keyboard and pointer preferences for supported devices|Manage your local account on this computer") retain];
     colors=[words(@"1766D8|4F46E5|0D9488|16A34A|D97706|E11D48|7C3AED|475569") retain];
-    thumbnails=[NSMutableDictionary new];
+    galleryScroll=[[NSScrollView alloc] initWithFrame:frame];
+    [galleryScroll setBorderType:NSNoBorder];
+    [galleryScroll setHasVerticalScroller:YES];
+    [galleryScroll setVerticalLineScroll:42];
+    grid=[WallpaperGrid new];
+    [galleryScroll setDocumentView:grid];
     visible=[NSMutableArray new]; actions=[NSMutableArray new]; rows=[NSMutableArray new];
     sidebar=[self pane]; content=[self pane];
     search=[[[NSTextField alloc] initWithFrame:NSMakeRect(16,26,186,31)] autorelease];
@@ -258,11 +391,25 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         NSDictionary *next=[NSJSONSerialization JSONObjectWithData:[pending subdataWithRange:NSMakeRange(0,n)] options:0 error:NULL];
         [pending replaceBytesInRange:NSMakeRange(0,n+1) withBytes:NULL length:0];
         if (![next isKindOfClass:[NSDictionary class]]) continue;
+        if (field(next,@"previews")) { [grid receive:field(next,@"previews")]; continue; }
         BOOL select=field(next,@"page")!=nil;
         if (select) { browsing=NO; page=number(next,@"page"); [search setStringValue:@""]; }
         if (number(field(next,@"screens"),@"seconds")) { page=3; [search setStringValue:@""]; }
+        NSDictionary *oldProfile=field(state,@"profile"), *newProfile=field(next,@"profile");
+        BOOL unchanged=page==11 && !select && [oldProfile isEqual:newProfile];
+        // A photo change or saving one field must not discard the other draft.
+        NSString *draftName=nil, *draftEmail=nil;
+        if (!unchanged && page==11 && lastPage==11 && profileName) {
+            if ([text(oldProfile,@"name") isEqual:text(newProfile,@"name")])
+                draftName=[[[profileName stringValue] copy] autorelease];
+            if ([text(oldProfile,@"email") isEqual:text(newProfile,@"email")])
+                draftEmail=[[[profileEmail stringValue] copy] autorelease];
+        }
         [state release]; state=[next retain];
+        if (unchanged) continue;
         [self filter];
+        if (draftName) [profileName setStringValue:draftName];
+        if (draftEmail) [profileEmail setStringValue:draftEmail];
         if (select) [[self window] makeKeyAndOrderFront:nil];
     }
 }
@@ -286,27 +433,29 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [self render];
         return;
     }
-    if ([key isEqual:@"addFiles"] || [key isEqual:@"addFolder"]) {
+    if ([key isEqual:@"user.name"] || [key isEqual:@"user.email"]) {
+        NSTextField *editor=[key isEqual:@"user.name"] ? profileName : profileEmail;
+        [self send:key value:[editor stringValue]];
+        return;
+    }
+    BOOL photo=[key isEqual:@"user.photo"];
+    if (photo || [key isEqual:@"addFiles"] || [key isEqual:@"addFolder"]) {
         BOOL folder=[key isEqual:@"addFolder"];
         NSOpenPanel *panel=[NSOpenPanel openPanel];
-        [panel setTitle:folder ? @"Add a Background Folder" : @"Add Backgrounds"];
+        [panel setTitle:photo ? @"Choose Profile Picture" : folder ? @"Add a Background Folder" : @"Add Backgrounds"];
         [panel setCanChooseDirectories:folder];
         [panel setCanChooseFiles:!folder];
-        [panel setAllowsMultipleSelection:!folder];
+        [panel setAllowsMultipleSelection:!folder && !photo];
         NSString *pictures=[NSHomeDirectory() stringByAppendingPathComponent:@"Pictures"];
         [panel setDirectory:[[NSFileManager defaultManager] fileExistsAtPath:pictures] ? pictures : NSHomeDirectory()];
         [panel setNameFieldStringValue:@""];
         // GNUstep's setPrompt: changes the filename label.
         [panel setNameFieldLabel:@"Name:"];
         [(NSButton *)[[panel contentView] viewWithTag:NSFileHandlingPanelOKButton]
-            setTitle:folder ? @"Add Folder" : @"Add"];
-        [panel setAllowedFileTypes:folder ? nil : words(@"jpg|jpeg|png|webp|bmp|tiff|tif|svg|jxl|avif")];
+            setTitle:photo ? @"Choose" : folder ? @"Add Folder" : @"Add"];
+        [panel setAllowedFileTypes:photo ? words(@"jpg|jpeg|png") : folder ? nil : words(@"jpg|jpeg|png|webp|bmp|tiff|tif|svg|jxl|avif")];
         if ([panel runModal]==NSOKButton && [[panel filenames] count])
-            [self send:@"gallery.add" value:[panel filenames]];
-        return;
-    }
-    if ([key isEqual:@"previous"] || [key isEqual:@"next"]) {
-        [self send:@"gallery.turn" value:[NSNumber numberWithInt:[key isEqual:@"next"] ? 1 : -1]];
+            [self send:photo ? key : @"gallery.add" value:photo ? [[panel filenames] firstObject] : [panel filenames]];
         return;
     }
     if ([key hasPrefix:@"tab"]) { tab=[[key substringFromIndex:3] intValue]; [self render]; return; }
@@ -374,6 +523,47 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (NSTextField *)input:(NSString *)value x:(int)x width:(int)w {
     NSTextField *t=[self add:[NSTextField new] x:x y:y+6 w:w h:30];
     [t setStringValue:value]; return t;
+}
+- (void)users {
+    NSDictionary *p=field(state,@"profile");
+    BOOL enabled=!number(p,@"busy");
+    if (![text(p,@"login") length]) {
+        if ([p count]) [[self button:@"Reload profile" key:@"user.read" x:250 w:165] setEnabled:enabled];
+        return;
+    }
+    y+=100;
+    [[self button:@"Choose Picture…" key:@"user.photo" x:371 w:172] setEnabled:enabled];
+    [[self button:@"Remove" key:@"user.remove" x:551 w:120] setEnabled:enabled && number(p,@"removable")];
+    y+=56;
+    [self row:number(p,@"admin") ? @"Administrator" : @"Standard user" detail:text(p,@"login")];
+    profileName=[self input:text(p,@"name") x:384 width:304];
+    [[self button:@"Save" key:@"user.name" x:697 w:83] setEnabled:enabled];
+    [self row:@"Full name" detail:nil];
+    profileEmail=[self input:text(p,@"email") x:384 width:304];
+    [[self button:@"Save" key:@"user.email" x:697 w:83] setEnabled:enabled];
+    [self row:@"Email" detail:nil];
+    [[self button:@"Change in Terminal…" key:@"user.password" x:555 w:225] setEnabled:enabled];
+    [self row:@"Password" detail:nil];
+}
+- (void)drawProfile {
+    NSDictionary *p=field(state,@"profile");
+    NSString *login=text(p,@"login");
+    if (![login length]) return;
+    NSRect rect=NSMakeRect(477,94,88,88);
+    LMFill(rect,0xdceafd,44);
+    NSData *data=[[[NSData alloc] initWithBase64EncodedString:text(p,@"photo") options:0] autorelease];
+    NSImage *image=[data length] ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
+    if (image) {
+        [NSGraphicsContext saveGraphicsState];
+        [[NSBezierPath bezierPathWithOvalInRect:rect] addClip];
+        [image drawInRect:rect fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
+        [NSGraphicsContext restoreGraphicsState];
+    } else {
+        NSString *initial=[[login substringWithRange:[login rangeOfComposedCharacterSequenceAtIndex:0]] uppercaseString];
+        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(34,YES),NSFontAttributeName,LMColor(0x175da4),NSForegroundColorAttributeName,nil];
+        NSSize size=[initial sizeWithAttributes:attrs];
+        [initial drawAtPoint:NSMakePoint(521-floor(size.width/2),138-floor(size.height/2)) withAttributes:attrs];
+    }
 }
 - (void)inputDevices {
     NSDictionary *d=field(state,@"inputs");
@@ -493,23 +683,9 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         NSButton *remove=[self button:@"Remove source" key:@"gallery.remove" x:260 w:162];
         [remove setToolTip:@"Remove from the gallery. Original files stay on disk."];
     }
-    [self choice:index>=3 ? @"" : @"Collection" key:@"gallery.filter" items:field(gallery,@"sources") index:index];
-    gridY=y+3;
-    NSArray *items=field(gallery,@"items");
-    [thumbnails removeAllObjects];
-    for (NSDictionary *item in items) {
-        NSData *data=[[[NSData alloc] initWithBase64EncodedString:text(item,@"preview") options:0] autorelease];
-        NSImage *image=[data length] ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
-        if (image) [thumbnails setObject:image forKey:text(item,@"name")];
-    }
-    if (![items count]) [self row:@"No backgrounds" detail:@"Try another collection or add images."];
-    else y+=(([items count]+2)/3)*134+6;
-    int current=number(gallery,@"page"), pages=number(gallery,@"pages");
-    if (pages>1) {
-        [[self button:@"Previous" key:@"previous" x:534 w:123] setEnabled:current>0];
-        [[self button:@"Next" key:@"next" x:666 w:116] setEnabled:current+1<pages];
-        [self row:[NSString stringWithFormat:@"Page %d of %d",current+1,pages] detail:nil];
-    }
+    collection=[self choice:index>=3 ? @"" : @"Collection" key:@"gallery.filter" items:field(gallery,@"sources") index:index];
+    if (number(gallery,@"total")) [[content documentView] addSubview:galleryScroll];
+    else [self row:@"No backgrounds" detail:@"Try another collection or add images."];
 }
 - (void)render {
     if (!state) return;
@@ -519,11 +695,12 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     if ([focus isKindOfClass:[LMChoiceMenu class]] ||
         ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isDescendantOf:[content documentView]]))
         [[self window] makeFirstResponder:nil];
-    for (NSView *overlay in [[[self subviews] copy] autorelease])
+    for (NSView *overlay in [[[[[self window] contentView] subviews] copy] autorelease])
         if ([overlay isKindOfClass:[LMChoiceMenu class]]) [overlay removeFromSuperview];
     NSArray *old=[[[content documentView] subviews] copy];
     for (NSView *v in old) [v removeFromSuperview];
-    [old release]; [rows removeAllObjects]; [actions removeAllObjects];
+    profileName=profileEmail=nil;
+    collection=nil; [old release]; [rows removeAllObjects]; [actions removeAllObjects];
     if (page!=7 || ![visible count]) browsing=NO;
     y=91; [self setNeedsDisplay:YES];
     if (![visible count]) {
@@ -590,12 +767,13 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             }
             if (![rows count]) [self row:@"File associations" detail:@"No registered applications"];
             break;
+        case 11: [self users]; break;
         case 10: [self inputDevices]; break;
         case 9:
             [self button:@"Open Online Accounts…" key:@"accounts" x:250 w:242]; break;
     }
     CGFloat bottom=y;
-    for (NSView *v in [[content documentView] subviews]) bottom=MAX(bottom,NSMaxY([v frame]));
+    for (NSView *v in [[content documentView] subviews]) if (v!=galleryScroll) bottom=MAX(bottom,NSMaxY([v frame]));
     messageY=bottom+12;
     pageHeight=messageY+([self message].length ? 34 : 0);
     [self layoutPanes];
@@ -637,9 +815,10 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     }
     LMLabel(browsing ? @"Wallpaper" : [titles objectAtIndex:page],251,19,520,24,YES,0x1b2941);
     LMLabel(browsing ? [@"Current background  ·  " stringByAppendingString:[text(state,@"wallpaper") lastPathComponent]] : [hints objectAtIndex:page],252,54,540,13,NO,0x566682);
+    if (page==11) [self drawProfile];
     for (NSArray *row in rows) {
         int top=[[row objectAtIndex:2] intValue];
-        LMFill(NSMakeRect(250,top,542,42),0xffffff,8);
+        LMFill(NSMakeRect(250,top,browsing ? NSWidth([pane bounds])-64 : 542,42),0xffffff,8);
         LMLabel([row objectAtIndex:0],266,top+12,184,13,YES,0x25354e);
         NSString *value=[row objectAtIndex:1];
         CGFloat width=MIN(335,[value sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(13,NO)
@@ -648,25 +827,6 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     }
     if (page==7 && !browsing) {
         LMLabel([text(state,@"wallpaper") lastPathComponent],395,103,238,13,NO,0x54637b);
-    } else if (browsing) {
-        i=0;
-        for (NSDictionary *item in field(field(state,@"gallery"),@"items")) {
-            NSString *name=text(item,@"name");
-            CGFloat x=250+(i%3)*184, top=gridY+(i/3)*134;
-            BOOL selected=[name isEqual:text(state,@"wallpaper")];
-            LMFill(NSMakeRect(x,top,174,126),selected ? 0x1766d8 : 0xffffff,8);
-            NSImage *image=[thumbnails objectForKey:name];
-            if (image) {
-                NSRect r=NSMakeRect(x+3,top+3,168,94);
-                [NSGraphicsContext saveGraphicsState];
-                [[NSBezierPath bezierPathWithRoundedRect:r xRadius:6 yRadius:6] addClip];
-                [image drawInRect:r fromRect:NSZeroRect operation:NSCompositeSourceOver
-                    fraction:1 respectFlipped:YES hints:nil];
-                [NSGraphicsContext restoreGraphicsState];
-            } else LMLabel(@"Unavailable",x+44,top+41,123,12,NO,0x54637b);
-            LMLabel([name lastPathComponent],x+9,top+101,156,12,selected,selected ? 0xffffff : 0x25354e);
-            i++;
-        }
     } else if (page==4) {
         for (i=0;i<3;i++) {
             int x=250+184*i;
@@ -727,7 +887,9 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 - (NSString *)message {
     NSString *message=text(state,@"note");
-    if (![message length] && browsing) message=@"Choose an image to apply it. Added files and folders stay in place.";
+    if (page==11) return [field(state,@"profile") count] ? text(field(state,@"profile"),@"status") :
+        @"Sign in to the installed desktop to manage your local profile.";
+    if (browsing) return message;
     if (![message length] && page==7 && number(state,@"dodge")) message=@"Move the pointer to the bottom edge to reveal the dock.";
     if (![message length] && page==3) message=text(field(state,@"screens"),@"message");
     if (![message length] && !number(state,@"personal")) message=@"Preview changes last for this session.";
@@ -742,15 +904,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     }
     if (![visible count]) return;
     p.x+=218;
-    if (browsing) {
-        int i=0;
-        for (NSDictionary *item in field(field(state,@"gallery"),@"items")) {
-            if (NSPointInRect(p,NSMakeRect(250+(i%3)*184,gridY+(i/3)*134,174,126))) {
-                [self send:@"gallery.pick" value:text(item,@"name")]; return;
-            }
-            i++;
-        }
-    } else if ([visible count] && page==4) {
+    if (browsing) return;
+    if ([visible count] && page==4) {
         if (NSPointInRect(p,NSMakeRect(250,91,542,96))) [self send:@"mode" value:[NSNumber numberWithInt:(p.x-250)/184]];
         if (NSPointInRect(p,NSMakeRect(414,260,368,42))) [self send:@"accent" value:[colors objectAtIndex:(int)(p.x-414)/46]];
     } else if (page==3 && [field(field(state,@"screens"),@"positions") count]>1 &&
@@ -770,7 +925,9 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         backing:NSBackingStoreBuffered defer:NO];
     [window setContentMinSize:NSMakeSize(825,300)];
     [window setTitle:@"System Settings"];
-    [window setContentView:[[[SettingsView alloc] initWithFrame:r] autorelease]];
+    SettingsView *settings=[[[SettingsView alloc] initWithFrame:r] autorelease];
+    [window setContentView:[[[LMViewport alloc] initWithSurface:settings
+        minimum:NSMakeSize(825,300) limit:0] autorelease]];
     [window center]; [window makeKeyAndOrderFront:nil];
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { return YES; }

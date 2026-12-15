@@ -44,6 +44,27 @@ def write(path, data):
     os.replace(f.name, path)
 
 
+def reload_compositor():
+    pid = int(os.environ.get('LABWC_PID', '0'))
+    if pid <= 1 or Path(f'/proc/{pid}/exe').readlink().name not in ('labwc-native', 'labwc-xwayland', 'labwc'):
+        return False
+    os.kill(pid, signal.SIGHUP)
+    return True
+
+
+def set_dark(runtime, dark):
+    path = runtime / 'input-config/rc.xml'
+    if not path.is_file():
+        return
+    tree = ET.parse(path)
+    name = tree.find('theme/name')
+    target = 'LumenStep-Dark' if dark else 'LumenStep'
+    if name.text != target:
+        name.text = target
+        write(path, ET.tostring(tree.getroot(), encoding='utf-8'))
+        reload_compositor()
+
+
 class Profile:
     def __init__(self, runtime, home):
         self.config = runtime / 'input-config'
@@ -82,6 +103,9 @@ class Profile:
 
     def render(self, values):
         tree = ET.parse(TEMPLATE / 'rc.xml')
+        # Pointer and keyboard changes must retain the live decoration theme.
+        if (self.config / 'rc.xml').is_file():
+            tree.find('theme/name').text = ET.parse(self.config / 'rc.xml').findtext('theme/name')
         for k in ('repeatRate','repeatDelay'):
             if k in values:
                 ET.SubElement(tree.find('keyboard'), k).text = str(values[k])
@@ -115,10 +139,8 @@ class Profile:
         if key in CHOICES:
             return 'Layout and Compose changes take effect at your next login.'
         self.render(new)
-        pid = int(os.environ.get('LABWC_PID', '0'))
-        if pid <= 1 or Path(f'/proc/{pid}/exe').readlink().name != 'labwc-native':
+        if not reload_compositor():
             return 'Saved for your next login. No active LumenStep compositor found.'
-        os.kill(pid, signal.SIGHUP)
         return 'Preferences saved. Available features depend on the device.'
 
 

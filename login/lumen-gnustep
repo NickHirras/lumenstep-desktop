@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Request the Wayland backend for a Debian GNUstep app without changing defaults.
+set -eu
+if [ -z "${WAYLAND_DISPLAY:-}" ] || [ "$#" -eq 0 ]; then
+    echo "Usage in a Wayland session: lumen-gnustep Application [file]" >&2
+    exit 2
+fi
+case "$1" in
+    ''|*[!a-zA-Z0-9_.+-]*|.*) echo "Use an application name from /usr/bin." >&2; exit 2 ;;
+esac
+app=/usr/bin/$1
+shift
+if [ ! -x "$app" ]; then echo "$app is not installed." >&2; exit 1; fi
+if [ "$#" -gt 1 ]; then echo "Pass a single document." >&2; exit 2; fi
+if [ "$#" = 1 ]; then
+    case "$1" in
+        /*) set -- -GSFilePath "$1" ;;
+        *) set -- -GSFilePath "$PWD/$1" ;;
+    esac
+fi
+export GNUSTEP_CONFIG_FILE=/usr/lib/lumenstep/runtime.conf
+exec "$app" -GSBackend libgnustep-wayland -GSTheme /usr/lib/lumenstep/work/build/Lumen.theme -GSSuppressAppIcon YES "$@"

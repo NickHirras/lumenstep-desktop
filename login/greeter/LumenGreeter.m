@@ -21,7 +21,7 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     NSFileHandle *channel;
     NSMutableData *incoming;
     Phase phase;
-    NSImage *wallpaper;
+    NSImage *wallpaper, *portrait;
     LMChoice *accounts, *session, *layout;
     NSArray *layouts;
     NSTextField *user, *visible, *entry;
@@ -30,7 +30,8 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     NSString *status, *prompt, *clockText, *pendingPower;
     NSTimeInterval deadline;
     CGFloat promptHeight;
-    BOOL caps, warning;
+    BOOL caps, warning, checkingPower, shared;
+    NSTask *powerTask;
     NSArray *indicators;
 }
 - (void)reset:(NSString *)message;
@@ -75,6 +76,13 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     initial=LMFit(initial,40,monogram);
     NSSize size=[initial sizeWithAttributes:monogram];
     [initial drawAtPoint:NSMakePoint(x+26-floor(size.width/2),y+50-floor(size.height/2)) withAttributes:monogram];
+    if (portrait && [accounts indexOfSelectedItem]>0) {
+        NSRect photo=NSMakeRect(x,y+24,52,52);
+        [NSGraphicsContext saveGraphicsState];
+        [[NSBezierPath bezierPathWithOvalInRect:photo] addClip];
+        [portrait drawInRect:photo fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
+        [NSGraphicsContext restoreGraphicsState];
+    }
     LMLabel(phase==Choose ? @"Sign in" : name,x+68,y+22,308,23,YES,0x142340);
     LMLabel(phase==Choose ? @"Choose an account or type your username." : [session titleOfSelectedItem],
         x+68,y+55,308,13,NO,0x536581);
@@ -136,6 +144,18 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
 - (void)resizeSubviewsWithOldSize:(NSSize)old { [self arrange]; [self setNeedsDisplay:YES]; }
 - (void)selectAccount:(id)sender {
     [user setStringValue:[accounts indexOfSelectedItem] ? [accounts titleOfSelectedItem] : @""];
+    [portrait release]; portrait=nil;
+    // Only consult the system cache for an account from the local chooser.
+    // Never interpret typed usernames as paths or load arbitrary home files.
+    if ([accounts indexOfSelectedItem]>0) {
+        NSString *path=[@"/var/lib/AccountsService/icons" stringByAppendingPathComponent:[accounts titleOfSelectedItem]];
+        NSData *data=[NSData dataWithContentsOfFile:path];
+        const unsigned char pngHeader[]={137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,1,0,0,0,1,0};
+        // Lumen writes square 256px PNG files. Use initials for other formats.
+        if ([data length]>=sizeof(pngHeader) && [data length]<=1048576 &&
+            !memcmp([data bytes],pngHeader,sizeof(pngHeader)))
+            portrait=[[NSImage alloc] initWithData:data];
+    }
     [[self window] makeFirstResponder:user];
     pendingPower=nil; [self message:nil];
 }
@@ -158,20 +178,48 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
         || kill(pid,SIGHUP)) [self warn:@"Unable to change the keyboard layout."];
     else [self message:@"Keyboard changed for sign-in only."];
 }
+- (void)enableForm:(BOOL)enabled {
+    for (NSControl *control in [NSArray arrayWithObjects:accounts,user,session,layout,submit,restart,shutdown,nil])
+        [control setEnabled:enabled];
+}
 - (void)power:(id)sender {
-    NSString *action=sender==restart ? @"reboot" : @"poweroff";
-    if (phase!=Choose) return;
-    if ([action isEqual:pendingPower] && deadline>[NSDate timeIntervalSinceReferenceDate]) {
+    if (phase!=Choose || powerTask) return;
+    NSString *action=sender==restart ? @"Reboot" : @"PowerOff";
+    checkingPower=![action isEqual:pendingPower] || deadline<=[NSDate timeIntervalSinceReferenceDate];
+    pendingPower=action;
+    deadline=0;
+    [self enableForm:NO];
+    [self message:checkingPower ? @"Checking active sessions…" : @"Waiting for approval…"];
+    @try {
+        powerTask=[[NSTask launchedTaskWithLaunchPath:@"/usr/bin/python3"
+            arguments:[NSArray arrayWithObjects:@"-IB",@"/usr/lib/lumenstep/greeter/power.py",
+                action,checkingPower ? @"check" : (shared ? @"shared" : @"alone"),nil]] retain];
+    } @catch (NSException *exception) {
         pendingPower=nil;
-        [self message:@"Request sent to the system."];
-        [NSTask launchedTaskWithLaunchPath:@"/usr/bin/systemctl" arguments:[NSArray arrayWithObjects:@"--no-ask-password",action,nil]];
+        [self enableForm:YES];
+        [self warn:@"Unable to contact the system. Sign in and try again."];
+    }
+}
+- (void)finishPower {
+    int result=[powerTask terminationStatus];
+    [powerTask release]; powerTask=nil;
+    [self enableForm:YES];
+    BOOL reboot=[pendingPower isEqual:@"Reboot"];
+    if (result==10 || (checkingPower && result==0)) {
+        shared=result==10;
+        deadline=[NSDate timeIntervalSinceReferenceDate]+12;
+        if (shared) [self warn:reboot ?
+            @"Other users are signed in. Restart anyway?\nUnsaved work may be lost." :
+            @"Other users are signed in. Shut down anyway?\nUnsaved work may be lost."];
+        else [self message:reboot ? @"Click Restart again to confirm." : @"Click Shut Down again to confirm."];
     } else {
-        pendingPower=action;
-        deadline=[NSDate timeIntervalSinceReferenceDate]+6;
-        [self message:sender==restart ? @"Click Restart again to confirm." : @"Click Shut Down again to confirm."];
+        pendingPower=nil;
+        if (result) [self warn:@"Request denied, blocked or canceled. Sign in to check permissions and active sessions."];
+        else [self message:reboot ? @"Restarting…" : @"Shutting down…"];
     }
 }
 - (void)tick:(NSTimer *)timer {
+    if (powerTask && ![powerTask isRunning]) [self finishPower];
     if (phase!=Choose && phase!=Prompt) {
         [self readReply];
         NSRect card=[self card];
@@ -271,6 +319,7 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     [self request:[NSDictionary dictionaryWithObject:@"cancel_session" forKey:@"type"] phase:Cancelling];
 }
 - (void)next:(id)sender {
+    if (powerTask) return;
     if (phase==Choose) {
         NSString *name=[user stringValue];
         if (![[name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length] || [name length]>256) {

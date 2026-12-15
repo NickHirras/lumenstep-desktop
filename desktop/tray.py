@@ -20,8 +20,27 @@ SPEC = Gio.DBusNodeInfo.new_for_xml('''
 </interface></node>''')
 
 
+def network_symbol(icon):
+    """Normalize NetworkManager's legacy Hicolor names to panel symbols."""
+    name = (icon or '').removesuffix('-symbolic')
+    levels = {'00':'none', '25':'weak', '50':'ok', '75':'good', '100':'excellent'}
+    level = levels.get(name.removeprefix('nm-signal-'))
+    if level and name.startswith('nm-signal-'):
+        return 'network-wireless-signal-' + level
+    if name.startswith('nm-stage'):
+        return 'network-wireless-acquiring'
+    if name.startswith('nm-vpn-connecting'):
+        return 'network-vpn-acquiring'
+    if name.startswith('network-'):
+        return name
+    return {'nm-device-wired':'network-wired', 'nm-device-wireless':'network-wireless-connected',
+            'nm-device-wwan':'network-cellular-connected', 'nm-no-connection':'network-offline',
+            'nm-vpn-active-lock':'network-vpn'}.get(name)
+
+
 class Tray:
-    def __init__(self, bar):
+    def __init__(self, bar, settings):
+        self.settings = settings
         self.box = Gtk.Box()
         bar.pack_end(self.box, False, False, 0)
         self.items = {}
@@ -68,6 +87,8 @@ class Tray:
             del self.items[key]
             Gio.bus_unwatch_name(item.watch)
             self.bus.signal_unsubscribe(item.sub)
+            if self.settings.network_applet is item:
+                self.settings.set_network_applet(None)
             item.button.destroy()
             self.change(key, 'Unregistered')
 
@@ -108,6 +129,18 @@ class Item:
             self.menu = DbusmenuGtk3.Menu.new(self.name, menu) if menu and menu != '/' else None
         prefix = 'AttentionIcon' if status == 'NeedsAttention' else 'Icon'
         icon = props.get(prefix+'Name') or props.get('IconName')
+        if self.path == '/org/ayatana/NotificationItem/nm_applet':
+            # Keep one stable button and its address tooltip as the applet
+            # starts, changes connections or disappears.
+            if status != 'Passive' and self.menu:
+                self.tray.settings.set_network_applet(self, network_symbol(icon))
+                self.button.hide()
+                return
+            if self.tray.settings.network_applet is self:
+                self.tray.settings.set_network_applet(None)
+            if status == 'Passive':
+                self.button.hide()
+                return
         image = Gtk.Image()
         if icon and Gtk.IconTheme.get_default().has_icon(icon):
             image.set_from_icon_name(icon, Gtk.IconSize.MENU)
@@ -135,10 +168,10 @@ class Item:
         self.tray.bus.call(self.name, self.path, ITEM, method, args, None,
                            Gio.DBusCallFlags.NO_AUTO_START, 2000, None, None)
 
-    def activate(self, button):
-        if self.menu and (self.only_menu or button == 3):
+    def activate(self, button, anchor=None):
+        if self.menu and (anchor or self.only_menu or button == 3):
             self.menu.show_all()
-            self.menu.popup_at_widget(self.button, Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, None)
+            self.menu.popup_at_widget(anchor or self.button, Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, None)
         else:
             self.send({1:'Activate', 2:'SecondaryActivate', 3:'ContextMenu'}[button],
                       GLib.Variant('(ii)', (0, 0)))

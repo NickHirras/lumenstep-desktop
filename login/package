@@ -60,7 +60,7 @@ begin greeter
 mkdir -p "$root/opt"
 cp -r /opt/LumenGreeter.app "$root/opt/"
 install -Dm755 login/greeter/start "$root/greeter/start"
-install -m644 login/greeter/{rc.xml,greetd.toml,outputs.py} "$root/greeter/"
+install -m644 login/greeter/{rc.xml,greetd.toml,outputs.py,power.py} "$root/greeter/"
 install -Dm644 login/greeter/lumenstep.conf "$dest/usr/lib/systemd/system/greetd.service.d/lumenstep.conf"
 finish 'Native GNUstep Wayland login for greetd' session
 
@@ -85,6 +85,11 @@ cp /opt/lumen/wlroots-LICENSE "$doc/wlroots.copyright"
 cp /usr/share/doc/labwc/copyright "$doc/labwc.copyright"
 finish 'LumenStep compositor with native AppMenu support'
 
+begin xwayland
+install -Dm755 /opt/lumen/labwc-xwayland "$root/opt/lumen/labwc-xwayland"
+cp /usr/share/doc/labwc/copyright "$doc/labwc.copyright"
+finish 'Optional on-demand X11 support for personal LumenStep sessions' session
+
 begin theme
 mkdir -p "$root/work/build"
 cp -r build/Lumen.theme "$root/work/build/"
@@ -105,10 +110,14 @@ mkdir -p "$root/opt"
 cp -r /opt/LumenSettings.app "$root/opt/"
 mkdir -p "$root/desktop"
 install -Dm755 login/show-apps "$root/show-apps"
+install -Dm755 login/lumen-gnustep "$dest/usr/bin/lumen-gnustep"
+mkdir -p "$root/bin"
+ln -s /usr/lib/lumenstep/show-apps "$dest/usr/bin/lumen-settings"
+ln -s /usr/bin/lumen-settings "$root/bin/SystemPreferences"
 install -Dm644 login/org.lumenstep.settings.desktop "$root/applications/org.lumenstep.settings.desktop"
 install -Dm644 desktop/lumenstep-applications.menu "$dest/etc/xdg/menus/lumenstep-applications.menu"
 cp desktop/{launcher,catalog}.py "$root/desktop/"
-cp -r desktop/{config,applications,input_devices.py,settings.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,backgrounds.py,power.py,wifi.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,session,Welcome.rtf,Fieldwork.txt,sample-package} "$root/desktop/"
+cp -r desktop/{config,applications,input_devices.py,user_profile.py,settings.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,backgrounds.py,power.py,wifi.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,session,Welcome.rtf,Fieldwork.txt,sample-package} "$root/desktop/"
 HOME=/tmp python3 desktop/decorations.py
 cp -r /tmp/.local/share/themes /seed "$root/"
 finish 'LumenStep panel, dock and desktop artwork' runtime

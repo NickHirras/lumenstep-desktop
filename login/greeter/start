@@ -12,6 +12,9 @@ if [[ ${1:-} == --app ]]; then
     swaybg -i "$root/opt/LumenGreeter.app/Resources/Dusk.png" -m fill &
     export GNUSTEP_CONFIG_FILE="$root/runtime.conf"
     "$root/opt/lumen/gpbs" --no-fork &
+    # Allow logind to request admin authentication without handing the
+    # authentication agent access to the greetd conversation.
+    env -u GREETD_SOCK GDK_BACKEND=wayland /usr/libexec/polkit-mate-authentication-agent-1 &
     cd "$HOME"
     exec "$root/opt/LumenGreeter.app/LumenGreeter" -GSBackend libgnustep-wayland \
         -GSTheme "$root/work/build/Lumen.theme" -GSSuppressAppIcon YES

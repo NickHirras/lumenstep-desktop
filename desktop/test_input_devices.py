@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 import xml.etree.ElementTree as ET
 from unittest.mock import patch
-from input_devices import Profile
+from input_devices import Profile, set_dark
 
 
 class InputTests(unittest.TestCase):
@@ -40,6 +40,18 @@ class InputTests(unittest.TestCase):
                                     ('touchpad','clickMethod','buttonAreas'),
                                     ('touchpad','sendEventsMode','disabledOnExternalMouse')]:
             self.assertEqual(tree.findtext(f'.//device[@category="{cat}"]/{name}'),expected)
+
+    @patch('input_devices.reload_compositor')
+    def test_dark_decorations_survive_input_changes(self, reload):
+        runtime = self.home / 'first'
+        set_dark(runtime, True)
+        set_dark(runtime, True)
+        reload.assert_called_once()
+        self.profile.change('mouse.speed', 70)
+        path = self.profile.config / 'rc.xml'
+        self.assertEqual(ET.parse(path).findtext('theme/name'), 'LumenStep-Dark')
+        set_dark(runtime, False)
+        self.assertEqual(ET.parse(path).findtext('theme/name'), 'LumenStep')
 
     def test_invalid(self):
         for key,value in [('layout', -1), ('layout','us\nBAD=1'), ('mouse.speed',101),

@@ -36,7 +36,9 @@ def install(package, dest):
     command = f'{work}/{source}/start-installed'
     if package in ('textedit', 'controls'):
         binary = 'editor/TextEdit.app/TextEdit' if package == 'textedit' else 'Gallery.app/Gallery'
-        command = (f'{work}/build/{binary} -GSTheme {work}/build/Lumen.theme '
+        # Gallery loads its own switchable theme during startup.
+        theme = f'-GSTheme {work}/build/Lumen.theme ' if package == 'textedit' else ''
+        command = (f'{work}/build/{binary} {theme}'
                    '-GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle')
     if package in ('preview', 'fonts', 'activity', 'terminal', 'store', 'textedit', 'controls'):
         command += ' -GSBackend "$backend"'
@@ -47,6 +49,10 @@ def install(package, dest):
         command = 'if [ $# -gt 0 ]; then set -- -GSFilePath "$1"; fi\nexec ' + command
     else:
         command = 'exec ' + command
+    resolve = '''if [ "$#" -gt 0 ]; then
+    case "$1" in /*) ;; *) set -- "$PWD/$1" ;; esac
+fi
+''' if types else ''
     script.write_text(f'''#!/bin/sh
 set -eu
 # Outside Lumen, use the host desktop's Wayland socket or GNUstep Cairo on X11.
@@ -61,10 +67,17 @@ export LUMEN_READER_BACKEND=$backend LUMEN_CAMERA_BACKEND=$backend
 export LUMEN_MUSIC_BACKEND=$backend LUMEN_CHESS_BACKEND=$backend
 export LUMEN_INSTALLED=1 LUMEN_TRASH="${{XDG_DATA_HOME:-$HOME/.local/share}}/Trash/files"
 export GNUSTEP_CONFIG_FILE={root}/runtime.conf LUMEN_PERSONAL=1
-cd "$HOME"
+{resolve}cd "$HOME"
 {command} "$@"
 ''')
     script.chmod(0o755)
+    commands = dest / 'usr/bin'
+    commands.mkdir(parents=True, exist_ok=True)
+    (commands / ('lumen-' + package)).symlink_to(executable)
+    if package == 'textedit':
+        private = dest / 'usr/lib/lumenstep/bin'
+        private.mkdir(parents=True, exist_ok=True)
+        (private / 'TextEdit').symlink_to(executable)
     icon = f'org.lumenstep.{package}'
     image = dest / 'usr/share/icons/hicolor/scalable/apps' / (icon + '.svg')
     image.parent.mkdir(parents=True, exist_ok=True)

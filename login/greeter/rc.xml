@@ -11,7 +11,7 @@
   <windowRules>
     <windowRule title="LumenStep">
       <action name="SetDecorations" decorations="none"/>
-      <action name="ToggleFullscreen"/>
+      <action name="Maximize"/>
     </windowRule>
   </windowRules>
 </labwc_config>

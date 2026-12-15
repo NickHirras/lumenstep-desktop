@@ -55,6 +55,9 @@ def run():
                     (runtime / 'lock-failed').touch()
             elif installed and (request == b'suspend' or request.startswith(b'brightness ')):
                 seat_power.handle(request, lock, runtime)
+            elif not installed and request in (b'dark', b'light'):
+                from desktop.input_devices import set_dark
+                set_dark(Path(os.environ["LUMEN_CONFIG_ROOT"]), request == b'dark')
             elif request == b'idle':
                 idle.terminate()
                 idle.wait()

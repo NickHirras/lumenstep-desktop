@@ -7,6 +7,7 @@ if [[ ${1:-} != container ]]; then
         "${LUMEN_GREETER_IMAGE:-localhost/lumen-desktop}" bash /src/login/greeter/test container
 fi
 test -f /run/.containerenv
+python3 -B /src/login/greeter/test_power.py
 export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d)
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=2
 dpkg-deb -x /src/build/packages/lumenstep-greeter_*.deb /tmp/greeter

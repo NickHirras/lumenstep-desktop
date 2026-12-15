@@ -172,7 +172,7 @@ fi
 guest wlrctl toplevel close state:active
 sleep 1
 if grep -q lumen.profile=session /proc/cmdline; then
-    click 1346 18
+    click 1376 18
     echo "1200 172" | guest python3 /mnt/pointer.py
     sleep .5
     guest grim - >/dev/virtio-ports/org.lumenstep.tray

@@ -1,0 +1,52 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Capture packaged app windows on a private display at three sizes.
+set -euo pipefail
+if [[ $0 != /src/login/test-layout ]]; then
+    cd "$(dirname "$0")/.."
+    source login/suite
+    out=$(mktemp -d "$PWD/build/layout.XXXXXXXX")
+    echo "Saving captures in $out"
+    exec podman run --rm --init --network=none --security-opt mask=/usr/bin/Xwayland \
+        -v "$PWD/login/test-layout:/src/login/test-layout:ro" -v "$packages:/packages:ro" \
+        -v "$out:/out" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash /src/login/test-layout
+fi
+root=/usr/lib/lumenstep
+if [[ $UID == 0 ]]; then
+    for f in /packages/lumenstep-*.deb; do dpkg-deb -x "$f" /; done
+    runtime=$(mktemp -d)
+    chown lumen "$runtime"
+    # The compositor can assign a tile smaller than the app's minimum.
+    sed -i '/<keyboard>/a <keybind key="F10"><action name="ResizeTo" width="760" height="445"/><action name="MoveTo" x="100" y="100"/></keybind>' "$root/desktop/config/rc.xml"
+    runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" XDG_DATA_DIRS="$root:/usr/local/share:/usr/share" \
+        WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH="$root/opt/lumen" timeout 185 dbus-run-session -- \
+        "$root/opt/lumen/labwc-native" -C "$root/desktop/config" -S "bash $0"
+    test -f "$runtime/passed"
+    cp "$runtime"/*.png /out/
+    exit
+fi
+unset LD_LIBRARY_PATH
+trap 'labwc -e' EXIT
+wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
+mkdir -p ~/GNUstep/Library ~/Documents
+export GNUSTEP_CONFIG_FILE=$root/runtime.conf LUMEN_RUN="$XDG_RUNTIME_DIR"
+export LUMEN_NATIVE=1 LUMEN_SESSION=1 LUMEN_PERSONAL=1 LUMEN_INSTALLED=1 LUMEN_DESKTOP=1
+"$root/opt/lumen/gpbs" --no-fork &
+for executable in "$root"/launch/*; do
+    app=${executable##*/}
+    "lumen-$app" >"$LUMEN_RUN/$app.log" 2>&1 &
+    pid=$!
+    sleep 1.5
+    for mode in default compact maximized; do
+        case $mode in
+            compact) wtype -k F10 ;;
+            maximized) wlrctl toplevel maximize state:active ;;
+        esac
+        sleep .5
+        if ! wlrctl toplevel list state:active | grep .; then tail "$LUMEN_RUN/$app.log"; exit 1; fi
+        grim "$LUMEN_RUN/$app-$mode.png"
+    done
+    kill "$pid"
+    wait "$pid" || :
+done
+touch "$LUMEN_RUN/passed"

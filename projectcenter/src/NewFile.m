@@ -22,7 +22,7 @@ static NSWindow *panel;
         panel=LPCPanelWindow(view,@"New File — ProjectCenter");
         [LMHeaderClass() attachTo:view title:@"New File" menuX:NSWidth([view bounds])-38];
     }
-    LPCNewFile *view=(LPCNewFile *)[panel contentView];
+    LPCNewFile *view=(LPCNewFile *)[panel delegate];
     if (view->project!=target) { [view->project release]; view->project=[target retain]; }
     [view->error setStringValue:@""];
     [view->name setStringValue:@""];

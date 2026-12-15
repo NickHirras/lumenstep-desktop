@@ -25,5 +25,8 @@ podman run --rm --init -e DEBIAN_FRONTEND=noninteractive \
             echo "Unexpected desktop dependency: $pkg"; exit 1
         fi
     done
+    apt-get -s --no-remove install ./lumenstep-xwayland_*.deb >/tmp/compat
+    grep -q "^Inst xwayland " /tmp/compat
+    if grep -q "^Inst xserver-xorg-core " /tmp/compat; then exit 1; fi
     echo "Verified desktop recommendations on $(cat /etc/debian_version)"
 '

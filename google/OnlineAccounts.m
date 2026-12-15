@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenChoice.h"
 
+#import "../kit/LumenViewport.h"
+
 // The panel receives account metadata and source identifiers only. GOA owns login.
 @interface OnlineAccounts : NSObject {
     NSWindow *window;
+    NSView *form;
     NSPopUpButton *accounts, *calendar, *contacts;
     NSButton *services[4], *start, *syncNow, *mount, *remove;
     NSTextField *note, *status;
@@ -16,12 +19,14 @@
 @implementation OnlineAccounts
 - (id)add:(id)view frame:(NSRect)frame {
     [view setFrame:frame];
-    [[window contentView] addSubview:view];
+    if (frame.origin.x>=318) [view setAutoresizingMask:NSViewMinXMargin];
+    else if (frame.size.width>=382) [view setAutoresizingMask:NSViewWidthSizable];
+    [form addSubview:view];
     return [view autorelease];
 }
 - (NSTextField *)text:(NSString *)text y:(int)y size:(int)size {
     NSTextField *field=[self add:[NSTextField new] frame:NSMakeRect(28,y,565,26)];
-    [field setBezeled:NO]; [field setEditable:NO]; [field setDrawsBackground:NO];
+    [field setBezeled:NO]; [field setEditable:NO]; [field setSelectable:NO]; [field setDrawsBackground:NO];
     [field setFont:size>16 ? [NSFont boldSystemFontOfSize:size] : [NSFont systemFontOfSize:size]];
     [field setStringValue:text];
     return field;
@@ -148,11 +153,16 @@
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,620,538)
-        styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
+        styleMask:NSTitledWindowMask|NSClosableWindowMask|NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"System Settings — Online Accounts"];
     [window setReleasedWhenClosed:NO];
+    [window setContentMinSize:NSMakeSize(400,260)];
+    NSRect bounds=[[window contentView] bounds];
+    form=[[[NSView alloc] initWithFrame:bounds] autorelease];
+    [window setContentView:[[[LMViewport alloc] initWithSurface:form
+        minimum:bounds.size limit:900] autorelease]];
     [self text:@"Online Accounts" y:484 size:22];
-    [self button:@"Manage Accounts…" x:318 y:482 width:176 action:@selector(manage:)];
+    NSButton *manage=[self button:@"Manage Accounts…" x:318 y:482 width:176 action:@selector(manage:)];
     [self button:@"Reload" x:502 y:482 width:90 action:@selector(reload:)];
     accounts=[self add:[LMChoice new] frame:NSMakeRect(28,432,564,34)];
     [accounts setTarget:self]; [accounts setAction:@selector(select:)];
@@ -169,6 +179,7 @@
     start=[self button:@"Start sync" x:28 y:26 width:130 action:@selector(action:)];
     syncNow=[self button:@"Sync now" x:168 y:26 width:130 action:@selector(action:)];
     remove=[self button:@"Remove account…" x:414 y:26 width:178 action:@selector(action:)];
+    [window setInitialFirstResponder:manage];
     [window center]; [window makeKeyAndOrderFront:nil]; [self reload:nil];
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { return YES; }

@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # This directory belongs to one compositor instance, even for concurrent logins.
 [ "${LUMEN_INSTALLED:-}" = 1 ] && [ -n "${LUMEN_RUN:-}" ] || exit 1
+case "${0##*/}" in
+    lumen-settings|SystemPreferences) set -- --settings ;;
+esac
 case "${1:-}" in
     '') touch "$LUMEN_RUN/out/show-apps" ;;
     --settings) touch "$LUMEN_RUN/out/show-settings" ;;

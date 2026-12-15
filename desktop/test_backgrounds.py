@@ -34,7 +34,7 @@ class BackgroundTests(unittest.TestCase):
         system = self.picture('system/wallpapers/Blue/contents/images/cloud.png')
         user = self.picture('user/backgrounds/One.PNG')
         other = self.picture('Pics/Wallpapers/Other.png')
-        for i in range(6):
+        for i in range(30):
             self.picture(f'user/backgrounds/Leaf {i}.png')
         gallery = Gallery(False)
         gallery.request('open', None)
@@ -42,8 +42,15 @@ class BackgroundTests(unittest.TestCase):
         self.assertIn(user, gallery.entries)
         self.assertIn(other, gallery.entries)
         page = gallery.request('filter', 2)
-        self.assertEqual(page['pages'], 2)
-        self.assertEqual(len(gallery.request('turn', 1)['items']), 2)
+        self.assertEqual(page['total'], 32)
+        self.assertNotIn('items', page)
+        generation = page['generation']
+        with patch('backgrounds.thumbnail', return_value='jpeg') as make:
+            self.assertEqual(len(gallery.previews(generation, 9)['items']), 8)
+            self.assertEqual(make.call_count, 8)
+            self.assertEqual(len(gallery.previews(generation, 30)['items']), 2)
+            gallery.request('refresh', None)
+            self.assertEqual(gallery.previews(generation, 9)['items'], [])
         gallery.request('pick', user)
         self.assertEqual(Gallery(False).current, 'Dusk')
         self.assertFalse(gallery.config.exists())
@@ -53,6 +60,7 @@ class BackgroundTests(unittest.TestCase):
         image = self.picture('New collection/subfolder/A view.png')
         gallery = Gallery(True)
         page = gallery.request('add', [str(source)])
+        page = gallery.previews(page['generation'], 0)
         self.assertTrue(page['items'][0]['preview'])
         self.assertEqual(page['items'][0]['name'], image)
         gallery.request('pick', image)

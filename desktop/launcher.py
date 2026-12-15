@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Search, browse and pin applications in the installed session."""
 from pathlib import Path
+import subprocess
 
 from gi.repository import Gtk, Gdk, Gio, GLib, GtkLayerShell as Layer, Pango
 from catalog import Catalog, Pins
@@ -225,6 +226,8 @@ class Launcher:
         app = self.catalog.apps[key]
         self.window.hide()
         try:
+            if key in self.catalog.native:
+                return subprocess.Popen(['/usr/bin/lumen-gnustep', self.catalog.native[key]])
             name = self.builtin(key)
             if name:
                 return self.desktop.open(name)

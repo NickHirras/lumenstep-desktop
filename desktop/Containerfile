@@ -55,7 +55,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends libudev-dev lib
     tar xzf labwc.tar.gz --strip-components=1 && \
     patch -p1 < /tmp/input.patch && patch -p1 < /tmp/unified.patch && patch -p1 < /tmp/dock.patch && \
     meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
-    ninja -C out -j 8
+    ninja -C out -j 8 && \
+    meson setup compat --prefix=/usr --wrap-mode=nofallback -Dxwayland=enabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
+    ninja -C compat -j 8
 FROM docker.io/library/debian:trixie-slim AS locker
 RUN apt-get update && apt-get install -y --no-install-recommends meson gcc pkg-config curl ca-certificates xz-utils libcairo2-dev libpam0g-dev libwayland-dev libxkbcommon-dev wayland-protocols
 WORKDIR /locker
@@ -74,6 +76,7 @@ RUN mkdir -p /opt/LumenMenus.bundle/Resources && \
     $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
 RUN useradd -m -u 1000 lumen
 COPY --from=native /native/out/labwc /opt/lumen/labwc-native
+COPY --from=native /native/compat/labwc /opt/lumen/labwc-xwayland
 RUN apt-get update && apt-get install -y --no-install-recommends wl-clipboard gnupg curl ca-certificates dbus-bin dconf-gsettings-backend dconf-service gsettings-desktop-schemas xdg-desktop-portal xdg-desktop-portal-gtk
 COPY --from=localhost/lumen-wayland:latest /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle
 COPY --from=localhost/lumen-wayland:latest /usr/local/bin/gpbs /opt/lumen/gpbs

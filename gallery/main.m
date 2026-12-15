@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <AppKit/AppKit.h>
+#import "../kit/LumenViewport.h"
 #import <AppKit/NSSwitch.h>
 #import <GNUstepGUI/GSTheme.h>
 
@@ -200,7 +201,8 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Lumen — GNUstep Control Gallery"];
-    root=[[[Canvas alloc] initWithFrame:R(0,0,1080,716)] autorelease]; [window setContentView:root];
+    root=[[[Canvas alloc] initWithFrame:R(0,0,1080,716)] autorelease]; [window setContentView:[[[LMViewport alloc] initWithSurface:root
+        minimum:NSMakeSize(1080,716) limit:1080] autorelease]];
     label(root,@"Lumen",70,31,130,25,YES,ink);
     label(root,@"LIBRARY",26,99,150,11,YES,muted);
     for (int i=0;i<[names count];i++) {

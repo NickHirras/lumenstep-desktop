@@ -1,6 +1,6 @@
 # Debian login sessions
 
-LumenStep runs on amd64 Debian 13 or Sid as your normal Linux account. The compositor currently supports native Wayland applications only. Keep another working desktop available while testing, especially on Sid. Set an account password before testing screen locking.
+LumenStep runs on amd64 Debian 13 or Sid as your normal Linux account. The desktop defaults to native Wayland. XWayland is optional. Keep another working desktop available while testing, especially on Sid. Set an account password before testing screen locking.
 
 ## Choose a session
 
@@ -27,9 +27,23 @@ The full desktop includes Online Accounts. In a normal login open **System Setti
 
 On a fresh minimal install with the 0.6 desktop recommendations, reboot and choose a local account or type a username. Pick **LumenStep** for normal use or **LumenStep (Preview)** for the offline demo. The keyboard selector applies to sign-in only. Select **Continue**, then respond to the system authentication prompts. The greeter shows your selected session and keyboard layout while you type. Press **Enter** to submit or **Esc** to clear the response and return to account selection. After a failed attempt, check the username and keyboard layout, then press **Enter** to retry. The greeter clears an idle prompt after 90 seconds. The greeter runs as Debian’s _greetd user and passes responses over the local greetd socket. System PAM policy decides whether to allow login. The greeter offers only the two LumenStep sessions.
 
-The sign-in form appears on one display. Other displays show the Dusk wallpaper. High-density panels with a reported physical size and at least 1200 pixels on the shorter edge use 2× scaling at 180 DPI or above. Restart and shutdown require a second click and are subject to system policy.
+The sign-in form appears on one display. Other displays show the Dusk wallpaper. High-density panels with a reported physical size and at least 1200 pixels on the shorter edge use 2× scaling at 180 DPI or above. Restart and shutdown require confirmation. If another user is signed in, the confirmation warns about unsaved work. Debian may then ask for administrator authentication. Cancel to leave the machine running. The greeter respects logind policy and reports failures.
 
 After building packages, run `bash login/greeter/test` to exercise the packaged application on a headless Wayland seat with a mock daemon. Also test a bare VM using default recommendations and a disposable account. Check invalid credentials, retry, Caps Lock, logout and preview. The regular session VM tests use a preconfigured display manager and skip interactive sign-in.
+
+## Users
+
+Open **System Settings → Users** in a personal session. The panel uses AccountsService for the signed-in user’s display name, email and picture. The login name and account type are read-only. Email here is profile information and does not connect an online account. Pictures are center-cropped and copied, so you can move the original. Lumen Greeter shows the cached 256-pixel PNG when you choose the account, with an initial as a fallback. Removing a picture clears the account icon without deleting your original.
+
+**Change in Terminal** opens `/usr/bin/passwd` in Lumen Terminal. Type the current password and follow Debian’s prompts. No characters appear while typing. Close the tab after reading the result. Install `lumenstep-terminal` if you installed only the minimal session. Preview cannot modify the host account.
+
+## Launching applications
+
+Use **All Apps** or run `lumen-settings`, `lumen-files` or `lumen-textedit "my document.rtf"` in an installed session. The session adds private shortcuts for `TextEdit` and `SystemPreferences` to PATH. The latter opens System Settings. Debian’s binaries in /usr/bin remain available. The launcher suppresses duplicate stock entries when the corresponding LumenStep application is available.
+
+For other installed GNUstep applications try `lumen-gnustep ApplicationName` to request the Wayland backend. AddressManager, GNUMail, Gorm, GWorkspace, Preview, ProjectCenter, SimpleAgenda, SystemPreferences and TextEdit opened in a headless launch check. ViewPDF and Zipper needed a document, for example `lumen-gnustep ViewPDF manual.pdf`. These checks cover initial windows only. Cynthiune failed to load its interface. The launcher omits these last three standalone entries.
+
+For X11-only programs, install `lumenstep-xwayland` from the LumenStep archive and sign out and back in. The personal session will use the compatibility compositor and start XWayland on demand. Remove `lumenstep-xwayland` and sign in again to return to Wayland only. Preview and the greeter always use the native compositor.
 
 ## Input devices
 

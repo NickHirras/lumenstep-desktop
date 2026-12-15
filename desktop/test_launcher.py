@@ -51,6 +51,19 @@ assert Pins(['first.desktop']).order == ['first.desktop']
                          XDG_CONFIG_HOME=tmp, XDG_CONFIG_DIRS=tmp + '/etc',
                          XDG_DATA_HOME=tmp, XDG_DATA_DIRS=tmp + '/share'), check=True)
 
+    def test_stock_launchers(self):
+        from unittest.mock import Mock
+        from catalog import native_entries
+        def app(name, root='/usr/share/applications/'):
+            return Mock(get_filename=lambda: root+name+'.desktop', get_executable=lambda: name)
+        entries = {name+'.desktop': app(name) for name in
+                   ('TextEdit', 'SystemPreferences', 'Cynthiune', 'ViewPDF', 'Zipper', 'Gorm', 'Other')}
+        entries['org.lumenstep.textedit.desktop'] = app('lumen-textedit')
+        entries['SystemPreferences.desktop'] = app('SystemPreferences', '/custom/')
+        self.assertEqual(native_entries(entries), {'Gorm.desktop': 'Gorm'})
+        self.assertEqual(set(entries), {'org.lumenstep.textedit.desktop', 'Other.desktop',
+                                        'Gorm.desktop', 'SystemPreferences.desktop'})
+
     def test_package_entries(self):
         sys.path.insert(0, str(LOGIN))
         try:
@@ -66,6 +79,8 @@ assert Pins(['first.desktop']).order == ['first.desktop']
                 entries['install'](package, root)
                 script = root / 'usr/lib/lumenstep/launch' / package
                 self.assertTrue(os.access(script, os.X_OK))
+                self.assertEqual(os.readlink(root/'usr/bin'/('lumen-'+package)),
+                                 '/usr/lib/lumenstep/launch/'+package)
                 subprocess.run(['sh', '-n', script], check=True)
                 name = 'org.lumenstep.' + package
                 entry = root / 'usr/share/applications' / (name + '.desktop')

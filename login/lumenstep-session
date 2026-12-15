@@ -17,6 +17,7 @@ case ${1:-} in
 esac
 export LUMEN_SEAT_RUNTIME="$XDG_RUNTIME_DIR"
 runtime=$(mktemp -d "$XDG_RUNTIME_DIR/lumenstep.XXXXXXXX")
+preview_config=
 cleanup() {
     if [[ -n ${pid:-} ]]; then
         kill "$pid" 2>/dev/null || true
@@ -25,6 +26,7 @@ cleanup() {
     if [[ -n ${previous_theme:-} && $(gsettings get org.gnome.desktop.interface gtk-theme) == *LumenStep-* ]]; then
         gsettings set org.gnome.desktop.interface gtk-theme "$previous_theme" || :
     fi
+    if [[ -n $preview_config ]]; then rm -rf -- "$preview_config"; fi
     rm -rf -- "$runtime"
 }
 trap cleanup EXIT
@@ -50,11 +52,20 @@ else
     printf 'root:x:0:0:root:/root:/bin/bash\n' >>"$runtime/passwd"
 fi
 config="$root/desktop/config"
-if [[ -n ${LUMEN_INSTALLED:-} ]] && python3 -IB "$root/desktop/input_devices.py"; then
-    config="$runtime/input-config"
+# Keep compositor configuration outside the writable preview sandbox.
+if [[ -z ${LUMEN_INSTALLED:-} ]]; then
+    preview_config=$(mktemp -d "$LUMEN_SEAT_RUNTIME/lumenstep-config.XXXXXXXX")
+fi
+export LUMEN_CONFIG_ROOT=${preview_config:-$runtime}
+if LUMEN_RUN="$LUMEN_CONFIG_ROOT" python3 -IB "$root/desktop/input_devices.py"; then
+    config="$LUMEN_CONFIG_ROOT/input-config"
+fi
+compositor="$root/opt/lumen/labwc-native"
+if [[ -n ${LUMEN_INSTALLED:-} && -x $root/opt/lumen/labwc-xwayland && -x /usr/bin/Xwayland ]]; then
+    compositor="$root/opt/lumen/labwc-xwayland"
 fi
 # Scope the patched wlroots to this compositor.
-LD_LIBRARY_PATH="$root/opt/lumen" "$root/opt/lumen/labwc-native" \
+LD_LIBRARY_PATH="$root/opt/lumen" "$compositor" \
     -C "$config" -S "/usr/bin/python3 $root/seat.py" &
 pid=$!
 status=0

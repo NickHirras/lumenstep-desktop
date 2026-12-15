@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Local wallpaper sources and paged previews for the native Settings app."""
+"""Local wallpaper sources and viewport previews for the native Settings app."""
 import base64
 import json
 import os
@@ -13,7 +13,7 @@ from gi.repository import Gdk, GdkPixbuf, GLib
 from art import wallpaper
 
 BUILTINS = ('Dusk', 'Dawn')
-PAGE = 6
+BATCH = 8
 EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tiff', '.tif', '.svg', '.jxl', '.avif'}
 ERRORS = (GLib.Error, OSError, ValueError, OverflowError, cairo.Error)
 
@@ -67,7 +67,7 @@ class Gallery:
         self.personal = personal
         self.config = Path(GLib.get_user_config_dir()) / 'lumenstep-wallpaper.json'
         self.current, self.sources = 'Dusk', []
-        self.index = self.page = 0
+        self.index = self.generation = 0
         self.entries = []
         if personal:
             if (Path.home()/'.config/lumenstep-dawn').exists():
@@ -140,23 +140,27 @@ class Gallery:
             thumbnail(value)
             self.current = value
             self.save()
-        elif action == 'turn' and value in (-1, 1):
-            self.page += value
         elif action == 'open':
             self.index = 0
         elif action != 'refresh':
             raise ValueError()
-        if action not in ('turn','pick'):
+        if action != 'pick':
             self.scan()
-            self.page = self.entries.index(self.current)//PAGE if self.current in self.entries else 0
-        pages = max(1, (len(self.entries)+PAGE-1)//PAGE)
-        self.page = max(0, min(pages-1, self.page))
+            self.generation += 1
+        return dict(total=len(self.entries), generation=self.generation,
+                    selected=self.entries.index(self.current) if self.current in self.entries else -1,
+                    current=self.current, index=self.index,
+                    sources=['All backgrounds','System','My backgrounds',*self.sources])
+
+    def previews(self, generation, start):
+        # Never accept a path from the view. An older scan may finish after
+        # the user has already switched collections.
         items = []
-        for name in self.entries[self.page*PAGE:(self.page+1)*PAGE]:
-            try:
-                preview = thumbnail(name)
-            except ERRORS:
-                preview = ''
-            items.append(dict(name=name, preview=preview))
-        return dict(items=items, current=self.current, page=self.page, pages=pages,
-                    index=self.index, sources=['All backgrounds','System','My backgrounds',*self.sources])
+        if generation == self.generation and type(start) is int and 0 <= start < len(self.entries):
+            for name in self.entries[start:start+BATCH]:
+                try:
+                    preview = thumbnail(name)
+                except ERRORS:
+                    preview = ''
+                items.append(dict(name=name, preview=preview))
+        return dict(generation=generation, start=start, items=items)

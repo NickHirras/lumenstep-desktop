@@ -15,6 +15,7 @@ bash panel-test
 python3 -B /src/desktop/test_launcher.py
 python3 -B /src/desktop/test_input_devices.py
 python3 -B /src/desktop/test_backgrounds.py
+python3 -B /src/desktop/test_user_profile.py
 python3 -B test_launch.py
 python3 -B test_accounts.py
 python3 -B test_goa.py

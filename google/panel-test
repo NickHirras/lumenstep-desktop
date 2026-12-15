@@ -44,6 +44,8 @@ import os
 import threading
 import time
 os.environ['LUMEN_SESSION_TEST'] = '1'
+profile_service = patch('user_profile.change', return_value=dict(login='guest', name='Robin Hill',
+                                                         email='user@example.org', admin=False)).start()
 subprocess.run(['wlr-randr','--output','HEADLESS-1','--custom-mode','1600x1000'],check=True)
 # Launch the installed desktop entry through the same path as All Apps.
 settings_id = 'org.lumenstep.settings.desktop'
@@ -72,6 +74,13 @@ def check():
                 time.sleep(.35)
             def audio(*args):
                 return subprocess.check_output(['pactl',*args],text=True).strip()
+            GLib.idle_add(desktop.settings.show, 11)
+            time.sleep(.6)
+            assert (OUT/'settings-page').read_text() == 'Users'
+            click(1120, 531)  # Save the fixture name
+            profile_service.assert_called_with('name', 'Robin Hill')
+            GLib.idle_add(desktop.settings.show, 0)
+            time.sleep(.5)
             # The panel is just 36 px tall. Exercise the actual switch below
             # it, catching popovers that open above the visible output.
             position = []
@@ -184,13 +193,13 @@ def check():
             move('140 630')
             for _ in range(9):
                 move('scroll-down')
-            click(140,772)
+            click(140,690)
             assert (OUT/'settings-page').read_text() == 'Input Devices'
-            click(920,322)  # Touchpad
+            click(1075,322)  # Touchpad in the centered settings pane
             move('900 630')
             for _ in range(12):
                 move('scroll-down')
-            click(447,770)  # Disable when a mouse is connected
+            click(603,770)  # Disable when a mouse is connected
             time.sleep(.6)
             assert ET.parse(config).findtext('.//device[@category="touchpad"]/sendEventsMode') == 'disabledOnExternalMouse'
             print('Verified independent Settings sidebar and content scrolling at 1024x540')

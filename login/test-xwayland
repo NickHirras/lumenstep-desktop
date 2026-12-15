@@ -1,0 +1,67 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run the packaged compositors on private sockets, without a host display.
+set -euo pipefail
+root=/usr/lib/lumenstep
+if [[ $0 != /src/login/test-xwayland ]]; then
+    cd "$(dirname "$0")/.."
+    source login/suite
+    exec podman run --rm --init --network=none -v "$PWD:/src:ro" -v "$packages:/packages:ro" \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash /src/login/test-xwayland
+fi
+if [[ $UID == 0 ]]; then
+    for pkg in session shell runtime theme compositor textedit; do
+        dpkg-deb -x /packages/lumenstep-"$pkg"_*.deb /
+    done
+    install -d -m1777 /tmp/.X11-unix
+    for mode in native xwayland; do
+        if [[ $mode == xwayland ]]; then dpkg-deb -x /packages/lumenstep-xwayland_*.deb /; fi
+        runtime=$(mktemp -d)
+        chown lumen "$runtime"
+        runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless \
+            WLR_RENDERER=pixman LD_LIBRARY_PATH="$root/opt/lumen" timeout 25 dbus-run-session -- \
+            "$root/opt/lumen/labwc-$mode" -C "$root/desktop/config" -S "bash $0 $mode"
+        test -f "$runtime/pass"
+    done
+    exit
+fi
+unset LD_LIBRARY_PATH
+trap 'labwc -e' EXIT
+export PATH="$root/bin:$PATH" LUMEN_INSTALLED=1 LUMEN_RUN="$XDG_RUNTIME_DIR"
+mkdir "$LUMEN_RUN/out"
+SystemPreferences
+test -e "$LUMEN_RUN/out/show-settings"
+test "$(command -v TextEdit)" = "$root/bin/TextEdit"
+if [[ $1 == native ]]; then
+    test -z "${DISPLAY:-}"
+    TextEdit &
+    pid=$!
+    for i in {1..40}; do
+        if wlrctl toplevel list | grep -q '^TextEdit:'; then break; fi
+        sleep .15
+    done
+    grep -q libgnustep-wayland "/proc/$pid/maps"
+    wlrctl toplevel list | grep '^TextEdit:'
+    kill "$pid"
+else
+    test -n "$DISPLAY"
+    if pgrep -x Xwayland; then echo "Unexpected eager XWayland startup"; exit 1; fi
+    GDK_BACKEND=x11 python3 - <<'PYTHON' &
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk, Gdk
+assert Gdk.Display.get_default().__class__.__name__ == 'X11Display'
+window = Gtk.Window(title='Compatibility probe')
+window.show_all()
+Gtk.main()
+PYTHON
+    pid=$!
+    for i in {1..40}; do
+        if wlrctl toplevel list 2>/dev/null | grep -q "Compatibility probe"; then break; fi
+        sleep .15
+    done
+    wlrctl toplevel list | grep "Compatibility probe"
+    pgrep -x Xwayland
+    kill "$pid"
+fi
+touch "$LUMEN_RUN/pass"

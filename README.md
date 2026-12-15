@@ -63,9 +63,10 @@ The [package guide](login/README.md) covers minimal installs, profile migration,
 
 Press **Super**, search for **System Settings** or **Preferences**, and press **Enter**. You can also use the dock or **LumenStep → System Settings**. The [GNUstep settings app](desktop/LumenSettings.m) uses Objective-C and LumenKit. The shell handles system services and the panel’s quick controls. In smaller windows, scroll the sidebar and settings page independently. Press **Ctrl+F** to search. Type keywords in any order, use **↑** and **↓** to browse matching pages, and press **Esc** in the search field to show all settings.
 
-* **Network** shows the active connection, IPv4 address, gateway and NetworkManager’s internet connectivity status. Click the network symbol to open this page. Use **Scan for Wi-Fi** to choose a wireless network or **Manage connections** to edit profiles.
+* **Network** shows the active connection, IPv4 address, gateway and NetworkManager’s internet connectivity status. Click the network symbol for the NetworkManager menu or right-click it for Network settings. If the applet is unavailable, clicking opens Settings directly. Use **Scan for Wi-Fi** to choose a wireless network or **Manage connections** to edit profiles.
 * **Sound** lets you select the default input and output devices, adjust each level and mute the microphone or speakers independently. Existing apps can keep their own device selection. Click the speaker for quick volume and mute controls, or scroll over it in five-point steps.
 * **Lock Screen** lets you choose an idle delay from 1 to 30 minutes or **Never**. Never leaves the desktop unlocked while idle. It still locks before sleep. Press **Super+L** or choose **LumenStep → Lock Screen**. Type your Linux account password and press Enter to return. The dots stay at a fixed count as you type. Press Esc to clear the field.
+* **Users** shows your login and account type. Save your full name and email separately, or choose a PNG or JPEG profile picture. Pictures are cropped to a square and can be visible at sign-in. **Change in Terminal** runs Debian’s password prompt. These changes apply to your local Linux account and require an installed personal session.
 * **Search** with Ctrl+F in Settings. Try “monitor”, “microphone” or “wallpaper”.
 * **Desktop & Dock** changes the wallpaper, icon size and dock visibility. The native desktop reserves space for the dock by default. Choose **Dodge windows** to let windows use that space. The dock slides down when a window overlaps it and slides back up when the space clears. Move the pointer to the bottom edge beneath the dock to reveal it, even over fullscreen windows. Personal profiles can choose which application opens at login, or start with an empty desktop.
 * **Default Apps** sets file associations for programs that use GIO. The choices depend on which applications are registered in the session.
@@ -74,7 +75,7 @@ Press **Super**, search for **System Settings** or **Preferences**, and press **
 
 ### Wallpapers
 
-Open **System Settings → Desktop & Dock → Browse**. Choose a thumbnail to apply it immediately. Switch collections to browse installed backgrounds, your pictures or an added source. **Add Files** accepts individual images. **Add Folder** includes subfolders. Use **Refresh** to pick up changes. **Remove source** stops listing that source without deleting your pictures. Keep linked originals available. If the selected file goes missing, the desktop falls back to Dusk.
+Open **System Settings → Desktop & Dock → Browse**. Scroll through the collection and choose a thumbnail to apply it immediately. The grid fills the available width and loads previews as you scroll. Switch collections to browse installed backgrounds, your pictures or an added source. **Add Files** accepts individual images. **Add Folder** includes subfolders. Use **Refresh** to pick up changes. **Remove source** stops listing that source without deleting your pictures. Keep linked originals available. If the selected file goes missing, the desktop falls back to Dusk.
 
 The gallery looks in the system and user XDG data directories under `backgrounds` and `wallpapers`, Debian’s desktop-base images, and the Wallpapers and Backgrounds folders in Pictures. Static images use installed GdkPixbuf decoders and a centered crop. Personal sessions remember the choice and added paths in `$XDG_CONFIG_HOME/lumenstep-wallpaper.json` (normally under `~/.config`). Preview keeps them only for that session.
 
@@ -210,7 +211,7 @@ Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edi
 
 GNUstep uses [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. Mousepad publishes a GTK menu model and actions. For Qt clients such as FeatherPad that register a menu without a Wayland surface binding, the shell uses the focused process’s menu only when it can identify a single one. Apps that don't export menus keep their in-window controls.
 
-The native session uses a labwc build with X11 support disabled. It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the mixed desktop. Run `./lumen desktop-test` to exercise the native editors, gallery, Files, Calendar, Contacts and Mail headlessly. Run `./lumen drag-test` for the Store handoff.
+The nested native session uses a labwc build with X11 support disabled. Installed personal sessions can opt into [XWayland compatibility](login/README.md#launching-applications). It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the mixed desktop. Run `./lumen desktop-test` to exercise the native editors, gallery, Files, Calendar, Contacts and Mail headlessly. Run `./lumen drag-test` for the Store handoff.
 
 ### Native dialogs
 

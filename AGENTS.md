@@ -17,6 +17,7 @@ Run commands from the project root as a normal user. First builds need network a
 
 - Theme and example app — `./lumen build`, `./lumen test`
 - App tests — `./lumen files-test`, `./lumen contacts-test`, `./lumen calendar-test`, `./lumen mail-test`
+- Window layout and compatibility — after packaging, run `bash login/test-layout` for default, compact and maximized captures and `bash login/test-xwayland` for both compositor modes.
 - Native desktop — `./lumen desktop-native-test` or `./lumen apps-test`
 - Debian — `./lumen packages both` then `bash google/check` and `LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test`. Tests use disposable data. See google/AGENTS.md.
 - Login or migration — see login/README.md for `./lumen session-test trixie` and Sid VM requirements. Run `bash login/greeter/test` after packaging for mock greetd authentication and `bash desktop/toolkit-test` for GTK and Qt palette changes. A package build alone does not exercise login or hardware.

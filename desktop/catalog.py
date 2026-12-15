@@ -10,6 +10,32 @@ gi.require_version('GMenu', '3.0')
 from gi.repository import Gio, GLib, GMenu
 
 
+# Only handle Debian entries we tested. Local overrides keep their own Exec.
+STOCK = {
+    'AddressManager': 'contacts', 'GNUMail': 'mail', 'GWorkspace': 'files',
+    'Gorm': 'gorm', 'Preview': 'preview', 'ProjectCenter': 'projectcenter',
+    'SimpleAgenda': 'calendar', 'SystemPreferences': 'settings', 'TextEdit': 'textedit',
+}
+
+
+def native_entries(apps):
+    native = {}
+    for key, app in list(apps.items()):
+        name = key.removesuffix('.desktop')
+        if (app.get_filename() != '/usr/share/applications/' + key or
+                app.get_executable() not in (name, '/usr/bin/' + name)):
+            continue
+        if name in STOCK:
+            if 'org.lumenstep.' + STOCK[name] + '.desktop' in apps:
+                del apps[key]
+            else:
+                native[key] = name
+        elif name in ('Cynthiune', 'ViewPDF', 'Zipper'):
+            # Cynthiune fails to load its model. The other two need a file.
+            del apps[key]
+    return native
+
+
 def menu_items(directory, category=None):
     iterator = directory.iter()
     kind = GMenu.TreeItemType
@@ -46,6 +72,9 @@ class Catalog:
         except GLib.Error as error:
             print('Applications menu unavailable:', error.message)
             self.apps = {a.get_id(): a for a in Gio.AppInfo.get_all() if a.should_show()}
+        self.native = native_entries(self.apps)
+        self.groups = {name: keys & self.apps.keys() for name, keys in self.groups.items()
+                       if not keys.isdisjoint(self.apps)}
         self.terms = {}
         for key, app in self.apps.items():
             self.terms[key] = ' '.join(filter(None, [

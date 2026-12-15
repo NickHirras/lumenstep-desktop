@@ -2557,6 +2557,9 @@ static void skip(id self, SEL command) {}
 static void resizeViewer(id self, SEL command, NSNotification *note)
 {
     NSView *content = [[note object] contentView];
+    // The shared viewport keeps the stock viewer inside its document.
+    if ([content isKindOfClass:[NSScrollView class]])
+        content = [[[(NSScrollView *)content documentView] subviews] firstObject];
     for (NSView *child in [content subviews]) {
         if ([child isKindOfClass:[FilesDemo class]]) {
             [child setFrame:[content bounds]];

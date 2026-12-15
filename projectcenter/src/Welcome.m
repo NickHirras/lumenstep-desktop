@@ -10,6 +10,7 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
     [window setTitle:title];
     [window setReleasedWhenClosed:NO];
     [window setContentView:view];
+    [window setDelegate:(id)view];
     [window center];
     return window;
 }
@@ -44,10 +45,9 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
     if (!welcome) {
         LPCWelcome *view=[[[LPCWelcome alloc] initWithFrame:NSMakeRect(0,0,840,500)] autorelease];
         welcome=LPCPanelWindow(view,@"Welcome — ProjectCenter");
-        [welcome setDelegate:(id)view];
         [LMHeaderClass() attachTo:view title:@"ProjectCenter" menuX:Split-38];
     }
-    [(LPCWelcome *)[welcome contentView] reload];
+    [(LPCWelcome *)[welcome delegate] reload];
     [welcome makeKeyAndOrderFront:nil];
 }
 + (void)hide { [welcome orderOut:nil]; }
@@ -155,7 +155,7 @@ void LPCDrawCard(NSRect r, BOOL selected) {
         [LMHeaderClass() attachTo:view title:@"New Project" menuX:NSWidth([view bounds])-38];
     }
     [creator makeKeyAndOrderFront:nil];
-    [(LPCNewProject *)[creator contentView] focusName];
+    [(LPCNewProject *)[creator delegate] focusName];
 }
 
 + (PCProject *)createNamed:(NSString *)name inFolder:(NSString *)folder type:(NSString *)type error:(NSString **)error {

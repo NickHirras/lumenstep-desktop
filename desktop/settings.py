@@ -12,6 +12,7 @@ import displays as D
 import power
 import wifi
 import input_devices
+import user_profile
 from preferences import SIZES
 import appearance as A
 import threading
@@ -152,6 +153,8 @@ class Settings:
                        and (RUNTIME / "input-config/rc.xml").is_file() else None)
         self.process = self.channel = None
         self.last = None
+        self.profile = {}
+        self.profile_busy = False
         self.gallery = {}
         self.networks = self.saved = []
         self.note = ''
@@ -179,7 +182,10 @@ class Settings:
         self.sound = self.indicator(bar, 'audio-volume-high', 'Sound', self.quick_sound)
         self.sound.add_events(Gdk.EventMask.SCROLL_MASK)
         self.sound.connect('scroll-event', self.scroll)
-        self.network = self.indicator(bar, 'network-wired', 'Network', self.show)
+        self.network_applet = self.applet_symbol = None
+        self.network_symbol = 'network-offline'
+        self.network = self.indicator(bar, self.network_symbol, 'Network', self.open_network)
+        self.network.connect('button-press-event', self.network_press)
         self.popover = Gtk.Popover.new(self.sound)
         self.popover.set_position(Gtk.PositionType.BOTTOM)
         self.popover.set_constrain_to(Gtk.PopoverConstraint.NONE)
@@ -189,6 +195,23 @@ class Settings:
         quick.pack_start(button('Sound settings…', lambda: self.show(1)), False, False, 0)
         self.refresh()
         GLib.timeout_add_seconds(4, self.refresh)
+
+    def open_network(self):
+        if self.network_applet:
+            self.network_applet.activate(1, self.network)
+        else:
+            self.show()
+
+    def network_press(self, widget, event):
+        if event.button == 3:
+            self.show()
+            return True
+        return False
+
+    def set_network_applet(self, applet, symbol=None):
+        self.network_applet = applet
+        self.applet_symbol = symbol if symbol and Gtk.IconTheme.get_default().has_icon(symbol+'-symbolic') else None
+        self.network.set_image(icon(self.applet_symbol or self.network_symbol))
 
     def indicator(self, bar, symbol, title, action):
         b = Gtk.Button(image=icon(symbol))
@@ -288,8 +311,10 @@ class Settings:
         dev = data['device']
         title = data['connection'] or dev or ('Offline preview' if not PERSONAL else 'No default route')
         symbol = 'network-wireless' if dev.startswith('wl') else 'network-wired'
-        self.network.set_image(icon(symbol if dev else 'network-offline'))
-        self.network.set_tooltip_text(title + '  ' + data['ip'])
+        self.network_symbol = symbol if dev else 'network-offline'
+        self.network.set_image(icon(self.applet_symbol or self.network_symbol))
+        self.network.set_tooltip_text((title + '  ' + data['ip']).strip() +
+                                      ('\nRight-click for Network settings' if self.network_applet else ''))
         volume = data['volume']
         silent = data['mute'] or not volume
         self.sound.set_image(icon('audio-volume-muted' if silent else 'audio-volume-high'))
@@ -363,6 +388,7 @@ class Settings:
         self.channel = with_child
         threading.Thread(target=self.listen, args=(with_child,), daemon=True).start()
         self.publish(page)
+        self.user_action('read', '')
         self.refresh()
 
     def listen(self, channel):
@@ -394,7 +420,7 @@ class Settings:
         except (ValueError, OSError):
             delay = 600
         state = power.read_power_state()
-        data = dict(self.data, **self.appearance.state, fonts=self.fonts, personal=PERSONAL,
+        data = dict(self.data, **self.appearance.state, fonts=self.fonts, personal=PERSONAL, profile=self.profile,
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
                     inputs=self.inputs.snapshot() if self.inputs else {},
@@ -450,6 +476,19 @@ class Settings:
         self.note = 'Contacting NetworkManager…'
         self.pool.submit(task).add_done_callback(lambda result: GLib.idle_add(finish, result))
 
+    def gallery_previews(self, channel, value):
+        # Send just this batch. The regular settings snapshot stays small and
+        # the AppKit view keeps its current editor, scroll position and focus.
+        def finish(task):
+            if channel is self.channel:
+                try:
+                    payload = json.dumps(dict(previews=task.result())).encode() + b'\n'
+                    channel.sendall(payload)
+                except OSError:
+                    self.closed(channel)
+        job = self.desktop.wall_pool.submit(self.desktop.gallery.previews, *value)
+        job.add_done_callback(lambda task: GLib.idle_add(finish, task))
+
     def gallery_action(self, channel, action, value):
         def finish(task):
             if task.exception():
@@ -466,6 +505,39 @@ class Settings:
         job = self.desktop.wall_pool.submit(self.desktop.gallery.request, action, value)
         job.add_done_callback(lambda task: GLib.idle_add(finish, task))
 
+    def user_action(self, action, value):
+        if not (SEAT and PERSONAL and os.getenv('LUMEN_INSTALLED') == '1') or self.profile_busy:
+            return
+        if action == 'password':
+            try:
+                subprocess.Popen(['/usr/bin/lumen-terminal'], env=dict(os.environ, LUMEN_CHANGE_PASSWORD='1'))
+                self.profile['status'] = 'Follow the prompts in Terminal. Passwords stay hidden as you type.'
+            except OSError:
+                self.profile['status'] = 'Install lumenstep-terminal to change your password here.'
+            self.publish()
+            return
+        self.profile_busy = True
+        self.profile['busy'] = True
+        self.profile['status'] = 'Loading profile…' if action == 'read' else 'Saving…'
+        self.publish()
+
+        def finish(result):
+            self.profile_busy = False
+            self.profile.pop('busy', None)
+            try:
+                self.profile = result.result()
+                if action != 'read':
+                    self.profile['status'] = 'Profile updated.'
+            except ValueError as error:
+                self.profile['status'] = str(error)
+            except (OSError, GLib.Error, KeyError):
+                self.profile['status'] = 'Could not access your profile. Check AccountsService and permissions.'
+            if self.channel:
+                self.publish()
+
+        self.desktop.wall_pool.submit(user_profile.change, action, value).add_done_callback(
+            lambda result: GLib.idle_add(finish, result))
+
     def dispatch(self, channel, message):
         if channel is not self.channel:
             return
@@ -474,6 +546,10 @@ class Settings:
         a = self.appearance
         try:
             key, value = message
+            if key.startswith('user.'):
+                return self.user_action(key[5:], value)
+            if key == 'gallery.previews':
+                return self.gallery_previews(channel, value)
             if key.startswith('gallery.'):
                 return self.gallery_action(channel, key[8:], value)
             if key.startswith('input.') and self.inputs:
@@ -543,6 +619,22 @@ class Settings:
 
 class ShellAppearance(A.AppearancePane):
     """Keep toolkit publishing and the automatic schedule independent of the window."""
+    def apply(self, *, persist=True):
+        prior = self._last_applied_scheme
+        result = super().apply(persist=persist)
+        if self._last_applied_scheme != prior:
+            dark = self._last_applied_scheme == 'dark'
+            try:
+                if SEAT and not os.getenv('LUMEN_INSTALLED'):
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
+                        channel.settimeout(.25)
+                        channel.sendto(b'dark' if dark else b'light', str(RUNTIME/'seat-control'))
+                else:
+                    input_devices.set_dark(RUNTIME, dark)
+            except OSError as error:
+                print('Could not refresh title bars:', error, flush=True)
+        return result
+
     def _build_appearance_ui(self): pass
     def _sync_appearance_widgets(self): pass
     def _refresh_live_previews(self, palette): pass

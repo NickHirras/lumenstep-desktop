@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenKit.h"
+#import "../kit/LumenViewport.h"
 #import <GNUstepGUI/GSDisplayServer.h>
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
@@ -31,6 +32,17 @@
 @implementation LumenHeader
 + (void)attachTo:(NSView *)surface title:(NSString *)name menuX:(CGFloat)x {
     NSWindow *window = [surface window];
+    NSSize min=[window contentMinSize];
+    if (!(window.styleMask & NSResizableWindowMask) && min.width<100)
+        min=[[window contentView] bounds].size;
+    if (min.width>100 && min.height>100 && ![[window contentView] isKindOfClass:[LMViewport class]]) {
+        NSView *root=[[window contentView] retain];
+        NSResponder *focus=[[window firstResponder] retain];
+        [window setContentView:nil];
+        [window setContentView:[[[LMViewport alloc] initWithSurface:root minimum:min limit:0] autorelease]];
+        [window makeFirstResponder:focus];
+        [focus release]; [root release];
+    }
     Display *display = [GSCurrentServer() respondsToSelector:@selector(moveToplevel:)] ? NULL : XOpenDisplay(NULL);
     if (display) {
         const char role[] = "lumen-unified";
