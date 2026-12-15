@@ -10,6 +10,8 @@ The [Gorm integration](gorm/README.md#license) builds Gorm 1.5.0 from verified s
 
 The [Terminal](terminal/README.md) session engine and terminal view use LGPL-2.1-or-later. The application UI uses GPL-2.0-or-later and links Debian’s libvterm.
 
+The compositor package includes [swaylock](https://github.com/swaywm/swaylock) 1.8.6 with a LumenStep indicator. Both use the MIT license. The package includes the upstream notice in `swaylock.copyright`.
+
 ## What we build
 
 The repository contains a shell, theme, AppKit bundles, build scripts, patches and sample data. The scripts fetch separate upstream projects. We use packaged GNUstep libraries and applications, compile a modified TextEdit, and build a patched GNUstep Wayland backend and pasteboard server for the native session.

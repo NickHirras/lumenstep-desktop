@@ -1,0 +1,48 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Verify the packaged lock screen on a private headless seat. Never authenticate
+# against a host account. Successful PAM login is tested in login/vm-check.
+set -euo pipefail
+if [[ -z ${1:-} ]]; then
+    exec timeout 45 podman run --rm --init --network=none -v "$PWD:/src:ro" \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash /src/login/locker/test container
+fi
+test -e /run/.containerenv
+if [[ $1 = container ]]; then
+    for p in compositor session; do
+        dpkg-deb -x /src/build/packages/lumenstep-${p}_*.deb /
+    done
+    printf 'auth required pam_deny.so\n' >/etc/pam.d/swaylock
+    install -m 700 -d -o lumen /tmp/seat
+    runuser -u lumen -- env XDG_RUNTIME_DIR=/tmp/seat LUMEN_SEAT_RUNTIME=/tmp/seat \
+        WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH=/opt/lumen \
+        dbus-run-session -- /opt/lumen/labwc-native -S 'bash /src/login/locker/test guest'
+    test -f /tmp/seat/passed
+    exit
+fi
+trap 'labwc -e' EXIT
+cd /tmp/seat
+/usr/lib/lumenstep/lock
+sleep .5
+grim initial.png
+wtype -s 150 -d 90 'sample' -s 150
+grim typed.png
+wtype -k Escape -s 200
+grim cleared.png
+wtype -d 35 'incorrect' -k Return
+sleep .7
+grim retry.png
+pgrep -x swaylock-lumen >/dev/null
+python3 - <<'PY'
+from PIL import Image, ImageChops
+def field(file):
+    im = Image.open(file + '.png').convert('RGB')
+    x,y = im.width//2, im.height//2
+    return im.crop((x-164,y+16,x+164,y+100))
+idle = field('initial')
+for state in ('typed', 'cleared', 'retry'):
+    assert ImageChops.difference(idle, field(state)).getbbox(), state
+assert (196,67,86) in field('retry').getdata()
+print('Verified locked, masked input, clear and authentication rejection states')
+PY
+touch passed

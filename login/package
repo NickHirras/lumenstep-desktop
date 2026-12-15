@@ -73,6 +73,8 @@ PYTHONPATH=desktop python3 -B -c 'import art, sys; art.wallpaper(1920,1200,False
 finish 'LumenStep login theme for SDDM'
 
 begin compositor
+install -Dm755 /opt/lumen/swaylock-lumen "$root/locker/swaylock-lumen"
+install -Dm644 /opt/lumen/swaylock-LICENSE "$doc/swaylock.copyright"
 mkdir -p "$root/opt/lumen"
 cp /opt/lumen/{labwc-native,libwlroots-0.18.so} "$root/opt/lumen/"
 if [[ $suite = sid ]]; then
@@ -116,6 +118,7 @@ install -Dm755 login/lumenstep-session "$dest/usr/bin/lumenstep-session"
 install -Dm644 login/lumenstep-preview.desktop "$dest/usr/share/wayland-sessions/lumenstep-preview.desktop"
 install -Dm644 login/migrate.py "$root/migrate.py"
 install -Dm755 login/lock "$root/lock"
+install -Dm644 /opt/LumenGreeter.app/Resources/Dusk.png "$root/locker/Dusk.png"
 install -Dm755 login/installed-session "$root/installed-session"
 install -Dm644 login/seat.py "$root/seat.py"
 install -Dm644 login/seat_power.py "$root/seat_power.py"

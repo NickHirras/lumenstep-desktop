@@ -56,7 +56,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends libudev-dev lib
     patch -p1 < /tmp/input.patch && patch -p1 < /tmp/unified.patch && patch -p1 < /tmp/dock.patch && \
     meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
     ninja -C out -j 8
+FROM docker.io/library/debian:trixie-slim AS locker
+RUN apt-get update && apt-get install -y --no-install-recommends meson gcc pkg-config curl ca-certificates xz-utils libcairo2-dev libpam0g-dev libwayland-dev libxkbcommon-dev wayland-protocols
+WORKDIR /locker
+COPY login/locker/ /locker/
+RUN bash /locker/build
 FROM apps
+COPY --from=locker /locker/out/swaylock /opt/lumen/swaylock-lumen
+COPY --from=locker /locker/LICENSE /opt/lumen/swaylock-LICENSE
 RUN apt-get update && apt-get install -y --no-install-recommends qt6-wayland qt6-gtk-platformtheme && rm -rf /var/lib/apt/lists/*
 COPY --from=compositor /src/LICENSE /opt/lumen/wlroots-LICENSE
 COPY --from=compositor /tmp/libwlroots-0.18.so /opt/lumen/libwlroots-0.18.so

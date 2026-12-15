@@ -51,7 +51,11 @@ The installed personal session shares the Linux network namespace, including loc
 
 APT normally installs the recommended NetworkManager packages, PipeWire’s PulseAudio service and WirePlumber. Review proposed changes before installing, especially if the machine already uses another network or audio stack.
 
-Both installed sessions run swaylock on the actual login seat with PAM. In the personal session, **Lock Screen → Lock after → Never** disables idle locking. Anyone at an unattended unlocked machine has access to your account. Manual locking and locking before sleep remain active. The session remembers the idle interval in `~/.config/lumenstep-idle`. The preview uses ten minutes. swayidle also requests a lock before sleep and on a logind lock signal. Confirm that locking works with your hardware, account and PAM policy before relying on it. Physical suspend and multiple displays are untested.
+Both installed sessions use swaylock on the login seat with Debian’s swaylock PAM policy. The Dusk lock screen shows a fixed number of dots for any nonempty password. Press Esc to clear or Enter to unlock. Check the Caps Lock warning and, when multiple layouts are configured, the active keyboard layout if your password fails.
+
+The compositor package includes a private build of swaylock 1.8.6 with a custom Cairo indicator. Upstream handles the Wayland lock, password input and authentication. Debian binary updates do not patch the private copy. Monitor upstream security fixes and update the source pin and checksum in `login/locker/build`, then rebuild both suites. After packaging, run `bash login/locker/test` to check the indicator with an isolated deny-only authentication policy. The disposable login VM also tests successful unlock.
+
+In the personal session, **Lock Screen → Lock after → Never** disables idle locking. Anyone at an unattended unlocked machine has access to your account. Manual locking and locking before sleep remain active. The session remembers the idle interval in `~/.config/lumenstep-idle`. The preview uses ten minutes. swayidle also requests a lock before sleep and on a logind lock signal. Confirm that locking works with your hardware, account and PAM policy before relying on it. Physical suspend and multiple displays are untested.
 
 Nested windows cannot secure the host. Use your host’s screen lock. `./lumen personal` uses slirp4netns for outbound networking with host loopback disabled. It does not expose the host NetworkManager or audio socket. `./lumen desktop` and the installed preview keep applications offline.
 

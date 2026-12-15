@@ -4,5 +4,9 @@
 # after the compositor has acknowledged the session lock.
 set -eu
 [[ -n ${LUMEN_SEAT_RUNTIME:-} ]] || exit 1
-exec swaylock -f -c 132343 --ring-color 78aaff --inside-color 213860 \
-    --key-hl-color 98d8ff --show-failed-attempts
+ulimit -c 0
+locker=/usr/lib/lumenstep/locker
+if [[ -x $locker/swaylock-lumen ]]; then
+    exec "$locker/swaylock-lumen" --config /dev/null -f -c 132343 -i "$locker/Dusk.png" -s fill
+fi
+exec /usr/bin/swaylock -f -c 132343

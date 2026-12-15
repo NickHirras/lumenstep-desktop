@@ -32,6 +32,7 @@ jobs:
       - run: ./lumen test
       - run: ./lumen packages both
       - run: bash login/greeter/test
+      - run: bash login/locker/test
       - run: bash google/check
       - run: LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test
       - name: Check bundles
@@ -84,5 +85,6 @@ jobs:
           notes=(--generate-notes)
           if [[ "$GITHUB_REF_NAME" == v0.5.0-1 ]]; then notes=(--notes-file ../docs/release-0.5.md); fi
           if [[ "$GITHUB_REF_NAME" == v0.6.0-1 ]]; then notes=(--notes-file ../docs/release-0.6.md); fi
+          if [[ "$GITHUB_REF_NAME" == v0.6.1-1 ]]; then notes=(--notes-file ../docs/release-0.6.1.md); fi
           gh release create "$GITHUB_REF_NAME" --verify-tag "${notes[@]}" \
             --title "LumenStep $GITHUB_REF_NAME" *.tar.gz SHA256SUMS

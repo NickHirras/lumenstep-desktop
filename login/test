@@ -37,6 +37,8 @@ for profile in "${profiles[@]}"; do
         -device virtserialport,chardev=prefs,name=org.lumenstep.settings \
         -chardev file,id=sound,path="sound-$profile.png" \
         -device virtserialport,chardev=sound,name=org.lumenstep.sound \
+        -chardev file,id=locked,path="locked-$profile.png" \
+        -device virtserialport,chardev=locked,name=org.lumenstep.locked \
         -chardev file,id=security,path="security-$profile.png" \
         -device virtserialport,chardev=security,name=org.lumenstep.security \
         -chardev file,id=tray,path="tray-$profile.png" \

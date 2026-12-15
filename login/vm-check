@@ -110,7 +110,13 @@ guest env nmcli -c no -t device status | grep ethernet:connected
 pgrep -a -u tester swayidle
 guest wtype -M logo -k l -m logo
 sleep 1
-pgrep -a -u tester swaylock
+pgrep -ax -u tester swaylock-lumen
+guest grim - >/dev/virtio-ports/org.lumenstep.locked
+guest wtype -d 35 'sample' -k Escape
+guest wtype -d 35 'incorrect' -k Return
+sleep 4
+pgrep -ax -u tester swaylock-lumen
+echo LUMEN_REJECT_PASS
 printf '%s' "$secret" | guest wtype -d 30 - -k Return || true
 unset secret
 sleep 2
