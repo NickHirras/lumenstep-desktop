@@ -17,6 +17,7 @@ shot() {
 shot desktop/files desktop
 shot desktop/wallpaper wallpaper
 shot desktop/desktop windows
+shot desktop/window-menu window-menu
 shot files/main files
 shot files/grid files-grid
 shot calendar/selected calendar
@@ -29,6 +30,6 @@ shot editor/sample textedit
 shot piko/workspace pikopixel
 shot wayland/gallery wayland
 CAPTURES
-for image in desktop wallpaper windows files files-grid calendar calendar-filter contacts contacts-edit mail mail-search textedit pikopixel wayland; do
+for image in desktop wallpaper windows window-menu files files-grid calendar calendar-filter contacts contacts-edit mail mail-search textedit pikopixel wayland; do
     test -s "docs/screenshots/$image.png"
 done

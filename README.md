@@ -14,7 +14,15 @@ cd lumenstep-desktop
 ./lumen desktop
 ```
 
-The session opens in a window and starts Files. Click a dock icon to launch or return to Files, Calendar, Contacts, Mail, TextEdit or the controls gallery. The dots show which programs are running. Use **Applications** to launch by name and **Window** to minimize, maximize or close the focused window. Double-click its title bar to toggle maximization. App-specific commands remain in each window.
+The session opens in a window and starts Files. Click a dock icon to launch or return to Files, Calendar, Contacts, Mail, TextEdit or the controls gallery. The dots show which programs are running. Use **Applications** to launch by name and **Window** to minimize, maximize or close the focused window. App-specific commands remain in each window.
+
+### Window controls
+
+The focused window has red, amber and green buttons for close, minimize and maximize or restore. Hover over a button to reveal its symbol. Click a minimized app in the dock to bring it back. Background windows have muted controls and lighter shadows.
+
+Drag the title bar to move a window or double-click it to toggle maximization. The [ellipsis menu](docs/screenshots/window-menu.png) also offers full screen and always on top. These decorations belong to the nested labwc session. Standalone app launches use the host desktop’s window frames.
+
+### Session controls
 
 Use **LumenStep → Change wallpaper** to switch palettes and **LumenStep → End nested session** to quit. All changes inside this disposable desktop are lost on exit. The launcher shares the parent Wayland socket with the trusted container and disables networking. It leaves the host desktop and login configuration alone.
 

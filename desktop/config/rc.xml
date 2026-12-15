@@ -2,8 +2,10 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 <labwc_config>
   <theme>
-    <cornerRadius>10</cornerRadius>
+    <name>LumenStep</name>
+    <cornerRadius>12</cornerRadius>
     <font><name>Inter</name><size>10</size><weight>bold</weight></font>
+    <font place="MenuItem"><name>Inter</name><size>10</size><weight>normal</weight></font>
     <dropShadows>yes</dropShadows>
     <titlebar><layout>close,iconify,max:menu</layout></titlebar>
   </theme>

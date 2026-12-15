@@ -22,6 +22,7 @@ else
 fi
 podman run "${opts[@]}" localhost/lumen-desktop bash -ec '
     mkdir -m700 "$XDG_RUNTIME_DIR"
+    python3 /desktop/decorations.py
     mkdir -p /root/GNUstep/Library
     cp /seed/FieldNotes.rtf /tmp
     dbus-run-session -- labwc -C /desktop/config -S "bash /desktop/session" 2>/out/labwc.log || {

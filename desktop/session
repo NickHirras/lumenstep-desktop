@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
-export GDK_BACKEND=wayland LUMEN_MAIL_SEED=/mail-seed
+export LUMEN_DESKTOP=1 GDK_BACKEND=wayland LUMEN_MAIL_SEED=/mail-seed
 defaults write NSGlobalDomain GSAppOwnsMiniwindow NO
 wlr-randr >/out/output.log
 output=$(awk 'NR==1 {print $1}' /out/output.log)

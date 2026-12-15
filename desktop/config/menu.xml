@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<openbox_menu>
+  <menu id="client-menu">
+    <item label="Minimize"><action name="Iconify"/></item>
+    <item label="Maximize / Restore"><action name="ToggleMaximize"/></item>
+    <item label="Toggle Full Screen"><action name="ToggleFullscreen"/></item>
+    <separator/>
+    <item label="Always on Top"><action name="ToggleAlwaysOnTop"/></item>
+    <separator/>
+    <item label="Close"><action name="Close"/></item>
+  </menu>
+</openbox_menu>

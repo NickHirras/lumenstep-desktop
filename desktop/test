@@ -35,13 +35,33 @@ grim /out/dawn.png
 click 70 17
 click 83 54
 launch 641 GWorkspace
-xdotool search --onlyvisible --name '^GWorkspace$' windowmove %@ 65 140
+xdotool search --onlyvisible --name '^Files$' windowmove %@ 65 140
 point 1599 999
 sleep .35
 grim /out/files.png
-click 269 20
-grim /out/menu.png
-click 290 54
+# Use the Xwayland client origin to locate labwc's 36-point title bar.
+files_geometry() {
+    read -r X Y WIDTH < <(xdotool search --onlyvisible --name '^Files$' getwindowgeometry --shell %@ |
+        awk -F= '/^X=/{x=$2} /^Y=/{y=$2} /^WIDTH=/{print x,y,$2;exit}')
+    bar=$((Y-18))
+}
+# Verify the theme itself loaded, even if fallback labwc buttons still work.
+lights() {
+    local x=$2 y=$3
+    convert "$1" -format "%[hex:p{$((x+21)),${y}}] %[hex:p{$((x+45)),${y}}] %[hex:p{$((x+69)),${y}}]" info:
+}
+files_geometry
+test "$(lights /out/files.png "$X" "$bar")" = 'FF6159 FFBE35 32C858'
+point "$((X+21))" "$bar"
+grim /out/hover.png
+click "$((X+WIDTH-21))" "$bar"
+grim /out/window-menu.png
+# Minimize from the menu, restore, then exercise the amber button directly.
+click "$((X+WIDTH))" "$((Y+16))"
+if wlrctl toplevel list state:active | grep -q "^GWorkspace:"; then exit 1; fi
+launch 641 GWorkspace
+files_geometry
+click "$((X+45))" "$bar"
 if wlrctl toplevel list state:active | grep -q "^GWorkspace:"; then exit 1; fi
 launch 641 GWorkspace
 launch 707 SimpleAgenda
@@ -64,10 +84,11 @@ for name in GNUMail TextEdit SimpleAgenda Gallery; do
     wlrctl toplevel minimize "app_id:$name"
 done
 xdotool search --onlyvisible --name '^Contacts$' windowmove %@ 445 85
-xdotool search --onlyvisible --name '^GWorkspace$' windowmove %@ 43 203
+xdotool search --onlyvisible --name '^Files$' windowmove %@ 43 203
 point 1599 999
 sleep .4
 grim /out/desktop.png
+test "$(lights /out/desktop.png 445 67)" = 'CBD0D9 CBD0D9 CBD0D9'
 expect_active GWorkspace
 click 269 18
 sleep .4
@@ -76,6 +97,17 @@ sleep 1.5
 grim /out/max.png
 # labwc can report an Xwayland window as restored when its client
 # acknowledges a new geometry. Check the actual drawable size.
-xdotool search --onlyvisible --name '^GWorkspace$' getwindowgeometry --shell %@ | tee /out/geometry.log
+xdotool search --onlyvisible --name '^Files$' getwindowgeometry --shell %@ | tee /out/geometry.log
 grep -q '^WIDTH=1600$' /out/geometry.log
-echo 'Verified wallpaper, six dock launches, minimize, restore, focus and maximize' >/out/passed
+files_geometry
+click "$((X+69))" "$bar"
+sleep .6
+files_geometry
+test "$WIDTH" -eq 1110
+click "$((X+69))" "$bar"
+sleep .6
+files_geometry
+test "$WIDTH" -eq 1600
+click "$((X+21))" "$bar"
+if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
+echo 'Verified wallpaper, six dock launches, focus, title-bar minimize, restore, maximize and close' >/out/passed

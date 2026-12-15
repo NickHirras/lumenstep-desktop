@@ -501,6 +501,16 @@ static CGFloat favoriteY(NSUInteger index)
     [self setNeedsDisplay:YES];
 }
 
+- (BOOL)performKeyEquivalent:(NSEvent *)event
+{
+    if (getenv("LUMEN_DESKTOP") && ([event modifierFlags] & NSCommandKeyMask)
+        && [[event charactersIgnoringModifiers] isEqual:@"q"]) {
+        [NSApp terminate:self];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+
 - (void)keyDown:(NSEvent *)event
 {
     NSString *chars=[event charactersIgnoringModifiers];
@@ -549,6 +559,9 @@ static BOOL quitAfterLastWindow(id self, SEL command, NSApplication *app) { retu
 
 static void installMenu(id self, SEL command)
 {
+    // The nested shell provides Close in its window menu. Avoid dedicating
+    // a second bar to the single Quit item in this one-window demo.
+    if (getenv("LUMEN_DESKTOP")) return;
     NSMenu *menu=[[[NSMenu alloc] initWithTitle:@"GWorkspace"] autorelease];
     [menu addItemWithTitle:@"Quit GWorkspace" action:@selector(terminate:) keyEquivalent:@"q"];
     [NSApp setMainMenu:menu];
@@ -566,7 +579,7 @@ static void showStudio(id manager, SEL command)
     [win setMinSize:NSMakeSize(890,575)];
     [win setResizeIncrements:NSMakeSize(1,1)];
     [win setContentSize:NSMakeSize(1110,645)];
-    [win setTitle:@"GWorkspace"];
+    [win setTitle:getenv("LUMEN_DESKTOP") ? @"Files" : @"GWorkspace"];
     FilesDemo *view=[[[FilesDemo alloc] initWithFrame:[content bounds] viewer:viewer] autorelease];
     [view setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [content addSubview:view];
