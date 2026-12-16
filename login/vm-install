@@ -56,7 +56,7 @@ if [[ $profile = desktop ]]; then
 fi
 dpkg-query -W -f='${Package}\n' 'lumenstep-*' >/tmp/installed
 if [[ $profile = desktop ]]; then
-    for app in calendar contacts files mail store controls textedit editor preview reader music camera fonts activity calculator dictionary chess developer projectcenter gorm kit-dev; do
+    for app in calendar contacts files mail store controls editor preview reader music camera fonts activity calculator dictionary chess developer projectcenter gorm kit-dev; do
         grep -qx "lumenstep-$app" /tmp/installed
     done
     for binary in /usr/lib/lumenstep/opt/Lumen*.app/Lumen*; do
@@ -78,7 +78,7 @@ if ! grep -q lumen.profile=fresh /proc/cmdline; then
         mkdir -m 700 ~/LumenStep
         echo 1 >~/LumenStep/.lumenstep-profile
         mkdir ~/LumenStep/Documents ~/Documents
-        cp /usr/lib/lumenstep/desktop/Welcome.rtf ~/LumenStep/Documents/
+        cp /usr/lib/lumenstep/desktop/Welcome.md ~/LumenStep/Documents/
         echo keep >~/Documents/existing
         echo older >~/LumenStep/Documents/existing
     '

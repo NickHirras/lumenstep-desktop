@@ -41,7 +41,7 @@ check_qt_menu() {
 native_launch() {
     # Seven 64-pixel dock slots centered on the 1600-pixel headless output.
     local x=608 app
-    for app in GWorkspace SimpleAgenda AddressManager GNUMail TextEdit Gallery LumenStore; do
+    for app in GWorkspace SimpleAgenda AddressManager GNUMail LumenEditor Gallery LumenStore; do
         if [[ $app == "$1" ]]; then launch "$x" "$app"; return; fi
         x=$((x+64))
     done
@@ -61,8 +61,8 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     if [[ -n ${LUMEN_DRAG_TEST:-} ]]; then
         native_launch Gallery
         source /desktop/drag-test
-        if grep -Ei 'exception|unrecognized selector' /out/{TextEdit,Controls,pasteboard,Files,Store}.log; then exit 1; fi
-        echo 'Verified native GTK and GNUstep drag and drop, local files, UTF-8 text, rejection, cancellation, TextEdit insertion, Files → Controls and Files → Store package inspection' >/out/passed
+        if grep -Ei 'exception|unrecognized selector' /out/{Editor,Controls,pasteboard,Files,Store}.log; then exit 1; fi
+        echo 'Verified native GTK and GNUstep drag and drop, local files, UTF-8 text, rejection, cancellation, LumenEditor insertion, Files → Controls and Files → Store package inspection' >/out/passed
         exit 0
     fi
     source /desktop/native-apps-test
@@ -102,9 +102,9 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     sleep .7
     if wlrctl toplevel list | grep -q '^Gallery:'; then exit 1; fi
 
-    native_launch TextEdit
+    native_launch LumenEditor
     point 1450 700
-    grim /out/native-textedit.png
+    grim /out/native-editor.png
     click 827 578
     wtype -M ctrl -k a -k c -m ctrl
     sleep .4
@@ -112,15 +112,15 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     wtype -k Right ' Roundtrip'
     wtype -M ctrl -k s -m ctrl
     sleep .8
-    grep -q Roundtrip /tmp/FieldNotes.rtf
-    grep -q 'The light before sunrise' /tmp/FieldNotes.rtf
+    grep -q Roundtrip /tmp/FieldNotes.md
+    grep -q 'The light before sunrise' /tmp/FieldNotes.md
     wtype -M ctrl -k n -m ctrl
     sleep .8
-    wlrctl toplevel list state:active | grep '^TextEdit: Untitled'
+    wlrctl toplevel list state:active | grep '^LumenEditor: Editor'
     grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
-    wlrctl toplevel close state:active
+    wtype -M ctrl -k w -m ctrl
     sleep .6
-    wlrctl toplevel list state:active | grep FieldNotes
+    expect_active LumenEditor
     grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
     wlrctl toplevel minimize state:active
     sleep .5
@@ -146,7 +146,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
         wlrctl toplevel list state:active | tee "/out/native-$app-title"
         grep -q "^$app: Untitled" "/out/native-$app-title"
     done
-    # Carry TextEdit's selection through the two real editors. Appending a
+    # Carry LumenEditor's selection through the two real editors. Appending a
     # marker proves that each one pasted and exported a new selection.
     for app in featherpad mousepad; do
         wlrctl toplevel focus "app_id:$app"
@@ -180,12 +180,12 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     expect_active featherpad
     sleep .4
     check_qt_menu
-    if grep -Ei 'exception|unrecognized selector' /out/{TextEdit,Controls,pasteboard}.log; then exit 1; fi
+    if grep -Ei 'exception|unrecognized selector' /out/{Editor,Controls,pasteboard}.log; then exit 1; fi
     if grep -l '^Xwayland$' /proc/[0-9]*/comm; then exit 1; fi
     source /desktop/files-native-test
     if grep -Ei "exception|unrecognized selector" /out/Files.log; then exit 1; fi
     source /desktop/settings-test
-    echo 'Verified Settings search, native Calendar editing, Contacts creation, Mail search and Compose, GNUstep Files navigation, search, RTF preview and window controls, Controls, TextEdit RTF save, UTF-8 clipboard, FeatherPad and Mousepad, focus switching, KDE AppMenu and GTK File → New with DISPLAY unset and XWayland masked' >/out/passed
+    echo 'Verified Settings search, native Calendar editing, Contacts creation, Mail search and Compose, GNUstep Files navigation, search, RTF preview and window controls, Controls, Editor Markdown save, UTF-8 clipboard, FeatherPad and Mousepad, focus switching, KDE AppMenu and GTK File → New with DISPLAY unset and XWayland masked' >/out/passed
     exit 0
 fi
 point 1599 999
@@ -297,7 +297,7 @@ click "$((X+128))" "$((bar+21))"
 capture_header '^Contacts$' collapsed
 launch 834 GNUMail
 capture_header '^Local - Inbox$' mail
-launch 903 TextEdit
+launch 903 LumenEditor
 grim /out/editor.png
 registered
 launch 964 Gallery
@@ -307,7 +307,7 @@ wlrctl toplevel list | tee /out/windows.log
 grep -q 'GNUMail: Local - Inbox' /out/windows.log
 grep -q '10 rows, 0 selected' /out/Mail.log
 grep -q '12 visible' /out/Contacts.log
-for id in Gallery GWorkspace SimpleAgenda AddressManager TextEdit GNUMail; do
+for id in Gallery GWorkspace SimpleAgenda AddressManager LumenEditor GNUMail; do
     grep -q "^$id:" /out/windows.log
 done
 launch 641 GWorkspace
@@ -315,7 +315,7 @@ registered
 click 1302 20
 grim /out/apps.png
 click 1595 556
-for name in GNUMail TextEdit SimpleAgenda Gallery; do
+for name in GNUMail LumenEditor SimpleAgenda Gallery; do
     wlrctl toplevel minimize "app_id:$name"
 done
 xdotool search --onlyvisible --name '^Contacts$' windowmove %@ 445 85

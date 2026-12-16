@@ -23,8 +23,8 @@ class TestSwitcherHelpers(unittest.TestCase):
             '',
         )
         self.assertEqual(
-            switcher.clean_window_subtitle('TextEdit', 'Field Notes.rtf — TextEdit', 'TextEdit'),
-            'Field Notes.rtf',
+            switcher.clean_window_subtitle('Editor', 'Field Notes.md — Editor', 'LumenEditor'),
+            'Field Notes.md',
         )
         self.assertEqual(
             switcher.clean_window_subtitle('Files', 'Studio', 'GWorkspace'),
@@ -70,7 +70,7 @@ class TestSwitcherHelpers(unittest.TestCase):
         # Exercise art.py icon, VECTOR_SVGS icon, and monogram fallback at 1x and 2x scale.
         for app_id, scale in (
             ('GWorkspace', 1),
-            ('TextEdit', 2),
+            ('LumenEditor', 2),
             ('LumenTerminal', 1),
             ('LumenSettings', 2),
             ('org.example.CustomApp', 1),
@@ -85,7 +85,7 @@ class TestSwitcherHelpers(unittest.TestCase):
         resolver = switcher.AppResolver()
         sample = [
             {'index': 0, 'app_id': 'GWorkspace', 'title': 'Studio', 'minimized': False, 'focused': True},
-            {'index': 1, 'app_id': 'TextEdit', 'title': 'Field Notes.rtf', 'minimized': False, 'focused': False},
+            {'index': 1, 'app_id': 'LumenEditor', 'title': 'Field Notes.md', 'minimized': False, 'focused': False},
             {'index': 2, 'app_id': 'SimpleAgenda', 'title': 'Calendar — SimpleAgenda', 'minimized': True, 'focused': False},
             {'index': 3, 'app_id': 'LumenTerminal', 'title': 'nick@debian: ~/Work', 'minimized': False, 'focused': False},
             {'index': 4, 'app_id': 'LumenTerminal', 'title': 'htop', 'minimized': False, 'focused': False},

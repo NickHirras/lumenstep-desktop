@@ -14,8 +14,8 @@ test "$mode" = "600"
 
 # Close initial demo window if present so the stage is clean.
 for _ in {1..20}; do
-    if wlrctl toplevel list | grep -q "^TextEdit:"; then
-        wlrctl toplevel close app_id:TextEdit 2>/dev/null || true
+    if wlrctl toplevel list | grep -q "^LumenEditor:"; then
+        wlrctl toplevel close app_id:LumenEditor 2>/dev/null || true
         sleep 0.25
     else
         break

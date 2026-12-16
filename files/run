@@ -23,7 +23,7 @@ fi
 opts=(--rm --init --network=none -e HOME=/tmp -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
       -v "$PWD/build/files/FilesDemo.bundle:/opt/FilesDemo.bundle:ro"
       -v "$PWD/files:/demo:ro" -v "$PWD/build/files/Afterglow.png:/seed/Afterglow.png:ro"
-      -v "$PWD/textedit/FieldNotes.rtf:/seed/FieldNotes.rtf:ro")
+      -v "$PWD/files/FieldNotes.rtf:/seed/FieldNotes.rtf:ro")
 if [[ $mode == test ]]; then
     exec podman run "${opts[@]}" -e LUMEN_FILES_TEST=1 -v "$PWD/build/files:/out" "$image" \
         xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test.sh

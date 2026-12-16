@@ -105,7 +105,7 @@ def wallpaper(width, height, dawn):
 def icon(c, name):
     palettes = {'Store':('52cefd','3044dd'), 'Files':('69dcff','006bd9'), 'Calendar':('ffffff','e7efff'),
                 'Contacts':('ffbf72','e26239'), 'Mail':('56c6ff','145de2'),
-                'TextEdit':('f4f8ff','acc7f9'),'Controls':('ae86ff','5344d7')}
+                'Editor':('31c8c1','2452b7'),'Controls':('ae86ff','5344d7')}
     c.save()
     for x,y,a,b in [(13,13,math.pi,1.5*math.pi),(39,13,1.5*math.pi,math.tau),
                     (39,39,0,.5*math.pi),(13,39,.5*math.pi,math.pi)]:
@@ -148,11 +148,12 @@ def icon(c, name):
         text=str(date.today().day)
         c.move_to(26-c.text_extents(text).width/2,42)
         c.show_text(text)
-    elif name=='TextEdit':
-        for y in [14,21,28,35]:
-            stroke([(11,y),(34 if y<25 else 21,y)], '607ea9')
-        c.set_line_width(6)
-        stroke([(25,38),(43,17)],'25489d')
+    elif name=='Editor':
+        for y,end in [(13,41),(21,29),(29,23),(37,20)]:
+            stroke([(11,y),(end,y)])
+        stroke([(31,24),(41,24)])
+        stroke([(36,24),(36,40)])
+        stroke([(31,40),(41,40)])
     else:
         for y,x in [(14,20),(26,34),(38,23)]:
             stroke([(10,y),(42,y)])

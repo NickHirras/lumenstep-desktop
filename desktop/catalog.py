@@ -14,7 +14,7 @@ from gi.repository import Gio, GLib, GMenu
 STOCK = {
     'AddressManager': 'contacts', 'GNUMail': 'mail', 'GWorkspace': 'files',
     'Gorm': 'gorm', 'Preview': 'preview', 'ProjectCenter': 'projectcenter',
-    'SimpleAgenda': 'calendar', 'SystemPreferences': 'settings', 'TextEdit': 'textedit',
+    'SimpleAgenda': 'calendar', 'SystemPreferences': 'settings',
 }
 
 
@@ -98,7 +98,9 @@ class Pins:
         try:
             data = json.loads(self.path.read_text())
             if isinstance(data, list) and all(isinstance(k, str) for k in data):
-                self.order = list(dict.fromkeys(data))
+                # Preserve the user's position when upgrading an existing dock.
+                aliases = {'org.lumenstep.textedit.desktop': 'org.lumenstep.editor.desktop'}
+                self.order = list(dict.fromkeys(aliases.get(key, key) for key in data))
         except (OSError, ValueError):
             pass
 

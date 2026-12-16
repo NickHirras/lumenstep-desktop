@@ -40,7 +40,6 @@ BUILTIN_APPS: dict[str, tuple[str, str]] = {
     'SimpleAgenda': ('Calendar', 'Calendar'),
     'AddressManager': ('Contacts', 'Contacts'),
     'GNUMail': ('Mail', 'Mail'),
-    'TextEdit': ('TextEdit', 'TextEdit'),
     'Gallery': ('Controls', 'Controls'),
     'LumenStore': ('Store', 'Store'),
     'LumenPreview': ('Preview', 'preview'),
@@ -468,7 +467,7 @@ class AppResolver:
         elif app_id and app_id.casefold() in self._builtin_cf:
             builtin_key = self._builtin_cf[app_id.casefold()][1][1]
 
-        if builtin_key in ('Store', 'Files', 'Calendar', 'Contacts', 'Mail', 'TextEdit', 'Controls'):
+        if builtin_key in ('Store', 'Files', 'Calendar', 'Contacts', 'Mail', 'Controls'):
             px = size * scale
             surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, px, px)
             surf.set_device_scale(scale, scale)

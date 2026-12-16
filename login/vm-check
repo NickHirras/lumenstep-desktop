@@ -84,7 +84,7 @@ guest wlr-randr
 sleep 3
 guest wlrctl toplevel list | tee /tmp/windows
 if grep -q lumen.profile=desktop /proc/cmdline; then
-    grep -q '^TextEdit:' /tmp/windows
+    grep -q '^LumenEditor:' /tmp/windows
     test -s "$profile/.config/user-dirs.dirs"
     test -d "$profile/Downloads"
 else
@@ -209,7 +209,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     guest wtype -M ctrl -k a -m ctrl -k Right -d 35 ' SavedAcrossLogins'
     guest wtype -M ctrl -k s -m ctrl
     sleep 1
-    grep -q SavedAcrossLogins "$profile/Documents/Welcome.rtf"
+    grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
     click 68 18
     click 100 116
     sleep 1
@@ -224,7 +224,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     sleep .6
     # Launch each packaged application from the dock on the 1600x1000 virtual seat.
     x=608
-    for app in GWorkspace SimpleAgenda AddressManager GNUMail TextEdit Gallery LumenStore; do
+    for app in GWorkspace SimpleAgenda AddressManager GNUMail LumenEditor Gallery LumenStore; do
         { echo "$x 945"; sleep .2; echo down; sleep .1; echo up; sleep .3; } | guest python3 /mnt/pointer.py
         # Some GNUstep apps remap their first window when attaching the header.
         sleep .8
@@ -265,7 +265,7 @@ logout
 grep -qx keep "$profile/Documents/existing"
 grep -qx older "$profile/LumenStep/Documents/existing"
 if grep -q lumen.profile=desktop /proc/cmdline; then
-    grep -q SavedAcrossLogins "$profile/Documents/Welcome.rtf"
+    grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
     test -f "$profile/Mailboxes/Inbox"
     test ! -s "$profile/Mailboxes/Inbox"
@@ -291,10 +291,10 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     echo LUMEN_HOST_TERMINAL_PASS
     click 864 945
     sleep 2
-    guest wlrctl toplevel list | grep '^TextEdit: Welcome.rtf'
+    guest wlrctl toplevel list | grep '^LumenEditor: Editor'
     grep -Fx 'dark E11D48 1' /run/user/1000/lumen-appearance
     echo LUMEN_APPEARANCE_PASS
-    grep -q SavedAcrossLogins "$profile/Documents/Welcome.rtf"
+    grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
     click 68 18
     click 90 56
     grep -Fx 'light E11D48 1' /run/user/1000/lumen-appearance

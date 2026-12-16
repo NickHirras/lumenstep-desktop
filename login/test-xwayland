@@ -10,7 +10,7 @@ if [[ $0 != /src/login/test-xwayland ]]; then
         "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash /src/login/test-xwayland
 fi
 if [[ $UID == 0 ]]; then
-    for pkg in session shell runtime theme compositor textedit; do
+    for pkg in session shell runtime theme compositor editor; do
         dpkg-deb -x /packages/lumenstep-"$pkg"_*.deb /
     done
     install -d -m1777 /tmp/.X11-unix
@@ -31,18 +31,18 @@ export PATH="$root/bin:$PATH" LUMEN_INSTALLED=1 LUMEN_RUN="$XDG_RUNTIME_DIR"
 mkdir "$LUMEN_RUN/out"
 SystemPreferences
 test -e "$LUMEN_RUN/out/show-settings"
-test "$(command -v TextEdit)" = "$root/bin/TextEdit"
+test "$(command -v lumen-editor)" = "/usr/bin/lumen-editor"
 test "$(command -v xdg-open)" = "$root/bin/xdg-open"
 if [[ $1 == native ]]; then
     test -z "${DISPLAY:-}"
-    TextEdit &
+    lumen-editor &
     pid=$!
     for i in {1..40}; do
-        if wlrctl toplevel list | grep -q '^TextEdit:'; then break; fi
+        if wlrctl toplevel list | grep -q '^LumenEditor:'; then break; fi
         sleep .15
     done
     grep -q libgnustep-wayland "/proc/$pid/maps"
-    wlrctl toplevel list | grep '^TextEdit:'
+    wlrctl toplevel list | grep '^LumenEditor:'
     kill "$pid"
 else
     test -n "$DISPLAY"

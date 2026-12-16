@@ -25,9 +25,9 @@ def _sample_prompt(reason: str = 'unresponsive', shared: int = 1) -> PromptState
     return PromptState(
         view_id=42,
         pid=12345,
-        app_id='TextEdit',
+        app_id='LumenEditor',
         title='FieldNotes.rtf',
-        app_name='TextEdit',
+        app_name='Editor',
         reason=reason,
         shared_windows=shared,
         output='HEADLESS-1',
@@ -41,13 +41,13 @@ def _sample_prompt(reason: str = 'unresponsive', shared: int = 1) -> PromptState
 class TestUnresponsiveOverlay(unittest.TestCase):
     def test_copy_for_unresponsive_and_force_quit(self):
         h1, b1, s1, p1 = build_prompt_copy(_sample_prompt('unresponsive', 1))
-        self.assertEqual(h1, 'TextEdit is not responding')
+        self.assertEqual(h1, 'Editor is not responding')
         self.assertEqual(s1, 'Wait')
         self.assertEqual(p1, 'Force Quit')
         self.assertNotIn('all', b1)
 
         h2, b2, s2, p2 = build_prompt_copy(_sample_prompt('force_quit', 3))
-        self.assertEqual(h2, 'Force quit TextEdit?')
+        self.assertEqual(h2, 'Force quit Editor?')
         self.assertEqual(s2, 'Cancel')
         self.assertEqual(p2, 'Force Quit')
         self.assertIn('all 3 windows', b2)
@@ -112,7 +112,7 @@ class TestUnresponsiveOverlay(unittest.TestCase):
     def test_switcher_renders_unresponsive_badge(self):
         resolver = AppResolver()
         windows = [
-            {'app_id': 'TextEdit', 'title': 'Notes', 'minimized': False, 'focused': True, 'unresponsive': True},
+            {'app_id': 'LumenEditor', 'title': 'Notes', 'minimized': False, 'focused': True, 'unresponsive': True},
             {'app_id': 'GWorkspace', 'title': 'Files', 'minimized': False, 'focused': False, 'unresponsive': False},
         ]
         layout = compute_layout(len(windows), 1600, has_duplicates=False)

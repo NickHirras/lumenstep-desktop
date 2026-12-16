@@ -15,7 +15,7 @@
 Before writing Lumen Chess, Debian's packaged GNUstep Chess (`chess.app` 2.8-6+b2, from [GNUstep Application Project `ported-apps/Games/Chess`](https://github.com/gnustep/gap/tree/master/ported-apps/Games/Chess)) was inspected directly in the Debian 13 (`trixie`) container image:
 
 1. **Restrictive & mixed legacy licensing**:
-   - The AppKit front end carries the **Apple Sample Code License (`AML`)** (Copyright 2000–2017 Apple Computer, Gregory Casamento, Riccardo Mottola), which requires special distribution exceptions (as noted for TextEdit in [`LICENSING.md`](../LICENSING.md)).
+   - The AppKit front end carries the **Apple Sample Code License (`AML`)** (Copyright 2000–2017 Apple Computer, Gregory Casamento, Riccardo Mottola), which requires special distribution exceptions.
    - Its embedded engine (`gnuchess.*`) carries the **1986–1988 pre-GPLv1 `GNU-CHESS-GPL`** license rather than modern GPL-2.0+/GPL-3.0+.
 2. **Legacy UI & assets**:
    - The UI is tightly bound to a legacy OPENSTEP `Chess.nib` archive and fixed low-resolution 1990s raster `.tiff` sprites (`3d_board.tiff`, `white_king.tiff`, etc.) that do not scale cleanly or integrate with LumenKit unified headers and native Wayland resizing.

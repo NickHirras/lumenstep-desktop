@@ -14,7 +14,7 @@ The compositor package includes [swaylock](https://github.com/swaywm/swaylock) 1
 
 ## What we build
 
-The repository contains a shell, theme, AppKit bundles, build scripts, patches and sample data. The scripts fetch separate upstream projects. We use packaged GNUstep libraries and applications, compile a modified TextEdit, and build a patched GNUstep Wayland backend and pasteboard server for the native session.
+The repository contains a shell, theme, AppKit bundles, build scripts, patches and sample data. The scripts fetch separate upstream projects. We use packaged GNUstep libraries and applications, build Editor from the included Objective-C sources, and build a patched GNUstep Wayland backend and pasteboard server for the native session.
 
 The table lists the principal licenses recorded in the installed Debian packages. Individual files, tools, images and fonts can have different terms. Check the complete copyright files for the versions actually distributed.
 
@@ -29,17 +29,16 @@ The table lists the principal licenses recorded in the installed Debian packages
 | [labwc](https://sources.debian.org/src/labwc/0.8.3-1/debian/copyright/) | GPL-2.0-only for the main compositor | Separate process, controlled over Wayland |
 | libdisplay-info.so.2 | Debian libdisplay-info2 copyright and license notices | Sid compositor packages carry a private copy and ship the Debian notices in `/usr/share/doc/lumenstep-compositor/libdisplay-info.copyright` |
 | [wlroots 0.18.2](LICENSES/wlroots.txt) | MIT for the upstream source | The desktop image builds a private library with the [scene](desktop/rounded.patch) and [seat](desktop/appmenu.patch) patches and keeps the upstream notice in `/opt/lumen/wlroots-LICENSE` |
-| [TextEdit](textedit/UPSTREAM-COPYRIGHT) | Apple sample code terms, listed as AML by Debian | Source patch and Objective-C additions |
 | [PikoPixel](https://twilightedge.com/mac/pikopixel/) | GNU AGPL v3 with upstream's version clause | Separate app, downloaded and built locally |
 | [Vienna](https://github.com/ViennaRSS/vienna-rss/blob/ea0a4af91db2421c17bc9c189b0ea0a4a96e2390/LICENCE.md) | Apache-2.0 | Separate parser experiment |
 
 ## How the split works
 
-Original source files carry SPDX identifiers. The additions to the GNUstep backend patch use LGPL-2.1-or-later. For the other patches, the project GPL grant covers original LumenStep additions only. Existing context and removed lines retain their upstream terms. Preserve upstream notices, including the [TextEdit notice](textedit/UPSTREAM-COPYRIGHT), when preparing a distribution.
+Original source files carry SPDX identifiers. The additions to the GNUstep backend patch use LGPL-2.1-or-later. For the other patches, the project GPL grant covers original LumenStep additions only. Existing context and removed lines retain their upstream terms. Preserve upstream notices when preparing a distribution.
 
 The shell runs in a separate process from labwc. The app plug-ins, in contrast, call into their hosts and share internal objects. The GPL choice for these plug-ins follows the conservative combined-work interpretation in the [GNU GPL FAQ](https://www.gnu.org/licenses/gpl-faq.html#GPLPlugins). The LGPL lets independent applications reuse the theme and kit subject to its conditions. See [LGPL 2.1 sections 2, 5 and 6](LICENSES/LGPL-2.1-or-later.txt).
 
-Before distributing binaries, containers or installation images, inventory the exact versions and assets, preserve notices and license texts, and arrange corresponding source and relinking materials where required. Review TextEdit and the other upstream exceptions separately. Get legal review for a release.
+Before distributing binaries, containers or installation images, inventory the exact versions and assets, preserve notices and license texts, and arrange corresponding source and relinking materials where required. Review the upstream exceptions separately. Get legal review for a release.
 
 ## Terminal fonts
 

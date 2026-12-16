@@ -39,6 +39,9 @@ Description: $description
  Part of the LumenStep native Wayland desktop preview for $distribution.
  Choose your Debian account or a temporary preview at login.
 CONTROL
+    if [[ $name = editor ]]; then
+        printf 'Conflicts: lumenstep-textedit\nReplaces: lumenstep-textedit\n' >>"$dest/DEBIAN/control"
+    fi
     if [[ $name = sddm-theme ]]; then
         sed -i '/^Architecture:/a Provides: sddm-theme' "$dest/DEBIAN/control"
     fi
@@ -120,7 +123,7 @@ ln -s /usr/bin/lumen-settings "$root/bin/SystemPreferences"
 install -Dm644 login/org.lumenstep.settings.desktop "$root/applications/org.lumenstep.settings.desktop"
 install -Dm644 desktop/lumenstep-applications.menu "$dest/etc/xdg/menus/lumenstep-applications.menu"
 cp desktop/{launcher,catalog}.py "$root/desktop/"
-cp -r desktop/{config,applications,input_devices.py,user_profile.py,settings.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,backgrounds.py,power.py,wifi.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,switcher.py,unresponsive.py,session,Welcome.rtf,Fieldwork.txt,sample-package} "$root/desktop/"
+cp -r desktop/{config,applications,input_devices.py,user_profile.py,settings.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,backgrounds.py,power.py,wifi.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,switcher.py,unresponsive.py,session,Welcome.md,FieldNotes.md,Fieldwork.txt,sample-package} "$root/desktop/"
 install -m644 desktop/capture.py desktop/shutter.py "$root/desktop/"
 python3 desktop/shutter.py "$root/desktop/shutter.wav"
 chmod 644 "$root/desktop/shutter.wav"
@@ -145,12 +148,6 @@ begin kit-dev all
 install -Dm644 kit/LumenKit.h "$dest/usr/include/LumenStep/LumenKit.h"
 install -Dm644 kit/LumenChoice.h "$dest/usr/include/LumenStep/LumenChoice.h"
 finish 'LumenKit Objective-C header for GNUstep developers' runtime
-
-begin textedit
-mkdir -p "$root/work/build/editor"
-cp -r /work/build/editor/TextEdit.app "$root/work/build/editor/"
-cp /usr/share/doc/textedit.app/copyright "$doc/textedit.copyright"
-finish 'TextEdit rich text editor for LumenStep' runtime
 
 begin controls
 mkdir -p "$root/work/build"
@@ -217,7 +214,7 @@ fi
 finish 'Optional direct Google API client' accounts
 
 begin desktop all
-finish 'LumenStep complete desktop and applications' session accounts calendar contacts files mail store textedit controls "${extra[@]}"
+finish 'LumenStep complete desktop and applications' session accounts calendar contacts files mail store controls "${extra[@]}"
 
 begin projectcenter
 mkdir -p "$root/opt"

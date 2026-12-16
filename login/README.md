@@ -39,9 +39,9 @@ Open **System Settings → Users** in a personal session. The panel uses Account
 
 ## Launching applications
 
-Use **All Apps** or run `lumen-settings`, `lumen-files`, `lumen-editor notes.txt draft.md` or `lumen-textedit "my document.rtf"` in an installed session. The session adds private shortcuts for `TextEdit` and `SystemPreferences`, plus a `gio open`-backed `xdg-open` wrapper, to PATH. `SystemPreferences` opens System Settings, and the `xdg-open` wrapper delegates graphical opens to `gio` so custom URI handlers with quoted `Exec=` paths work under `XDG_CURRENT_DESKTOP=LumenStep`. Debian’s binaries in /usr/bin remain available. The launcher suppresses duplicate stock entries when the corresponding LumenStep application is available.
+Use **All Apps** or run `lumen-settings`, `lumen-files` or `lumen-editor notes.txt draft.md` in an installed session. The session adds a private shortcut for `SystemPreferences`, plus a `gio open`-backed `xdg-open` wrapper, to PATH. `SystemPreferences` opens System Settings, and the `xdg-open` wrapper delegates graphical opens to `gio` so custom URI handlers with quoted `Exec=` paths work under `XDG_CURRENT_DESKTOP=LumenStep`. Debian’s binaries in /usr/bin remain available. The launcher suppresses duplicate stock entries when the corresponding LumenStep application is available.
 
-For other installed GNUstep applications try `lumen-gnustep ApplicationName` to request the Wayland backend. AddressManager, GNUMail, Gorm, GWorkspace, Preview, ProjectCenter, SimpleAgenda, SystemPreferences and TextEdit opened in a headless launch check. ViewPDF and Zipper needed a document, for example `lumen-gnustep ViewPDF manual.pdf`. These checks cover initial windows only. Cynthiune failed to load its interface. The launcher omits these last three standalone entries.
+For other installed GNUstep applications try `lumen-gnustep ApplicationName` to request the Wayland backend. AddressManager, GNUMail, Gorm, GWorkspace, Preview, ProjectCenter, SimpleAgenda and SystemPreferences opened in a headless launch check. ViewPDF and Zipper needed a document, for example `lumen-gnustep ViewPDF manual.pdf`. These checks cover initial windows only. Cynthiune failed to load its interface. The launcher omits these last three standalone entries.
 
 For X11-only programs, install `lumenstep-xwayland` from the LumenStep archive and sign out and back in. The personal session will use the compatibility compositor and start XWayland on demand. Remove `lumenstep-xwayland` and sign in again to return to Wayland only. Preview and the greeter always use the native compositor.
 
@@ -116,7 +116,7 @@ For a clean account without an old profile, run `LUMEN_TEST_FRESH=1 ./lumen sess
 
 The minimal guest also creates two simulated Wi-Fi radios with the kernel’s `mac80211_hwsim` module. One runs a private WPA2 access point. The other joins using the active test account on the system bus, checks its DHCP address and verifies that the saved profile belongs to that user. The test uses only guest devices and a disposable password.
 
-The full desktop test checks APT’s default installation plan, installs with recommendations disabled, and saves an RTF edit, adds a contact and changes the wallpaper. It signs in again to verify those changes. The test makes a temporary signing key and an additional package, `lumenstep-archive`, for a read-only local repository. Two fresh snapshots install it, reject a modified index, refresh the signed repository and ask APT for one profile with recommendations disabled. The test invokes the session entry through greetd on tty7, checks for XWayland, captures the desktop, launches each available dock app in the full profile, selects **LumenStep → Log out**, checks the original GTK settings and purges the LumenStep packages. Logs and screenshots are under `build/login/` or `build/login-sid/`. The full-session capture in `build/login/login-desktop.png` supplies the README image at `docs/screenshots/login.png`. The temporary key is discarded. Never publish the test repository.
+The full desktop test checks APT’s default installation plan, installs with recommendations disabled, and saves a Markdown edit, adds a contact and changes the wallpaper. It signs in again to verify those changes. The test makes a temporary signing key and an additional package, `lumenstep-archive`, for a read-only local repository. Two fresh snapshots install it, reject a modified index, refresh the signed repository and ask APT for one profile with recommendations disabled. The test invokes the session entry through greetd on tty7, checks for XWayland, captures the desktop, launches each available dock app in the full profile, selects **LumenStep → Log out**, checks the original GTK settings and purges the LumenStep packages. Logs and screenshots are under `build/login/` or `build/login-sid/`. The full-session capture in `build/login/login-desktop.png` supplies the README image at `docs/screenshots/login.png`. The temporary key is discarded. Never publish the test repository.
 
 ## Install local builds on Debian
 
@@ -129,7 +129,7 @@ sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 # Desktop with standard applications
 # On a minimal Debian system, include ./lumenstep-greeter_*.deb
 # in the same command below if you need a graphical login.
-sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,editor,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
 
 # Optional tools after installing the desktop
 sudo apt install ./lumenstep-{developer,projectcenter,gorm,kit-dev}_*.deb
@@ -147,7 +147,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menu bridge and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Integrations with Debian's GWorkspace, SimpleAgenda, AddressManager and GNUMail |
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |
-| `lumenstep-textedit`, `-controls`, `-store` | TextEdit, controls gallery and Store |
+| `lumenstep-controls`, `-store` | Controls gallery and Store |
 | `lumenstep-greeter` | GNUstep login on Wayland using greetd and the system PAM policy |
 | `lumenstep-sddm-theme` | Optional SDDM greeter with Dusk artwork, keyboard and session selectors |
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, and Qt/GTK Wayland integration |

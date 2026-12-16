@@ -130,7 +130,7 @@ PY
 
 echo "[5/5] Checking isolated Gallery build & smoke test with new Lumen.theme..."
 mkdir -p "$OUT/Gallery.app/Resources"
-cp /work/textedit/FieldNotes.rtf "$OUT/Gallery.app/Resources/"
+cp /work/files/FieldNotes.rtf "$OUT/Gallery.app/Resources/"
 echo "{ NSExecutable = Gallery; NSPrincipalClass = NSApplication; }" > "$OUT/Gallery.app/Resources/Info-gnustep.plist"
 gcc $FLAGS -o "$OUT/Gallery.app/Gallery" /work/gallery/main.m $LIBS
 gcc $FLAGS -o "$OUT/probe" /work/gallery/probe.m $LIBS

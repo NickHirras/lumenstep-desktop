@@ -4,13 +4,13 @@
 set -euo pipefail
 out=/work/build/apps
 mkdir -p "$out"
-dpkg-query -W edenmath.app agenda.app textedit.app >"$out/versions.txt"
+dpkg-query -W edenmath.app agenda.app >"$out/versions.txt"
 click() { xdotool mousemove --window "$win" "$1" "$2" sleep .1 mousedown 1 sleep .09 mouseup 1 sleep .28; }
 capture() {
     sleep .35
     import -window "$win" "$out/$name-$1.png"
 }
-for app in EdenMath SimpleAgenda TextEdit; do
+for app in EdenMath SimpleAgenda; do
     for style in stock lumen; do
         export HOME=$(mktemp -d)
         theme=GNUstep
@@ -37,11 +37,6 @@ for app in EdenMath SimpleAgenda TextEdit; do
             click 30 87; click 80 124; click 228 124; click 178 155; click 228 222 ;;
           SimpleAgenda)
             click 108 52 ;;
-          TextEdit)
-            xdotool type --delay 20 "A native GNUstep document."
-            capture document
-            xdotool key alt+o
-            win=$(timeout 5 xdotool search --sync --onlyvisible --name '^Open$' | head -1) ;;
         esac
         capture result
         if compare -metric AE "$out/$name-start.png" "$out/$name-result.png" null: 2>/dev/null; then

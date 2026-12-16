@@ -39,11 +39,19 @@ drag 663 356 1035 393
 grep -q 'Drop received /tmp/FieldNotes.rtf' /out/Controls.log
 point 1599 999
 grim /out/drag-result.png
-native_launch TextEdit
-point 800 94
+native_launch LumenEditor
+# Move Editor by its title bar to expose the Controls drag source.
+read -r x y < <(python3 - "$XDG_RUNTIME_DIR/lumen-windows" <<'PYTHON'
+import json, sys
+with open(sys.argv[1]) as snapshot:
+    editor = next(w for w in json.load(snapshot) if w['app_id'] == 'LumenEditor')
+print(editor['x'] + 260, editor['y'] + 16)
+PYTHON
+)
+point "$x" "$y"
 echo down >&3; sleep .15
-point 830 94
-point 1310 94
+point "$((x + 30))" "$y"
+point 1070 "$y"
 echo up >&3; sleep .4
 grim /out/drag-windows.png
 drag 660 447 1450 514
@@ -54,7 +62,7 @@ sleep .5
 timeout 3 wl-paste -n </dev/null >/out/drop-text.txt
 grep -q 'North Shore — Café' /out/drop-text.txt
 
-wlrctl toplevel minimize app_id:TextEdit
+wlrctl toplevel minimize app_id:LumenEditor
 sleep .4
 # Bring the receiving gallery forward, then move Files left to expose its target.
 native_launch Gallery

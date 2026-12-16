@@ -10,12 +10,12 @@ python3 /desktop/test_capture.py -v
 rm -rf "$HOME/Pictures" "$HOME/Videos"
 mkdir -p "$HOME/Pictures" "$HOME/Videos"
 
-# Launch TextEdit so we have a real open window for Window capture
-native_launch TextEdit
+# Launch LumenEditor so we have a real open window for Window capture
+native_launch LumenEditor
 sleep 0.5
 test -s "$XDG_RUNTIME_DIR/lumen-windows"
 cat "$XDG_RUNTIME_DIR/lumen-windows" >/out/capture-windows.json
-grep -q '"app_id":"TextEdit"' "$XDG_RUNTIME_DIR/lumen-windows"
+grep -q '"app_id":"LumenEditor"' "$XDG_RUNTIME_DIR/lumen-windows"
 
 # 2. Press Print Screen key -> must open LumenCapture dialog
 wtype -k Print
@@ -67,7 +67,7 @@ cp "$shot_sel" /out/capture-result-selection.png
 read -r sw sh < <(identify -format '%w %h\n' "$shot_sel")
 test "$sw" -ge 300 -a "$sw" -le 340 -a "$sh" -ge 200 -a "$sh" -le 240
 
-# 6. Re-open with Print Screen, test Window mode ('2') + Return -> click TextEdit window
+# 6. Re-open with Print Screen, test Window mode ('2') + Return -> click LumenEditor window
 wtype -k Print
 expect_active LumenCapture
 sleep 0.5
@@ -75,11 +75,11 @@ wtype -k 2
 sleep 0.3
 wtype -k Return
 sleep 0.5
-# Move pointer over TextEdit window center from lumen-windows
+# Move pointer over LumenEditor window center from lumen-windows
 read -r wx wy ww wh < <(python3 -c "
 import json
 wins = json.load(open('$XDG_RUNTIME_DIR/lumen-windows'))
-w = next(x for x in wins if x['app_id'] == 'TextEdit')
+w = next(x for x in wins if x['app_id'] == 'LumenEditor')
 print(w['x'] + w['width']//2, w['y'] + w['height']//2, w['width'], w['height'])
 ")
 point "$wx" "$wy"

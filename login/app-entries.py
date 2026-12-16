@@ -12,7 +12,6 @@ APPS = {
     'mail': ('Mail', 'Network;Email', 'email;inbox', ''),
     'store': ('Store', 'Settings;PackageManager', 'software;packages', ''),
     'editor': ('Editor', 'Utility;TextEditor', 'text;code;markdown;notes;notepad', 'text/plain;text/markdown;text/x-markdown'),
-    'textedit': ('TextEdit', 'Utility;TextEditor', 'write;notes', 'text/plain;application/rtf;text/rtf'),
     'controls': ('Controls', 'Development', 'gallery;widgets', ''),
     'preview': ('Preview', 'Graphics;Viewer', 'images;photos;PDF', 'application/pdf;image/jpeg;image/png;image/tiff'),
     'reader': ('Reader', 'Network;News', 'RSS;feeds', ''),
@@ -35,18 +34,15 @@ def install(package, dest):
     work = root + '/work'
     source = 'gnumail' if package == 'mail' else package
     command = f'{work}/{source}/start-installed'
-    if package in ('textedit', 'controls'):
-        binary = 'editor/TextEdit.app/TextEdit' if package == 'textedit' else 'Gallery.app/Gallery'
-        # Gallery loads its own switchable theme during startup.
-        theme = f'-GSTheme {work}/build/Lumen.theme ' if package == 'textedit' else ''
-        command = (f'{work}/build/{binary} {theme}'
+    if package == 'controls':
+        command = (f'{work}/build/Gallery.app/Gallery '
                    '-GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle')
-    if package in ('preview', 'fonts', 'activity', 'terminal', 'editor', 'store', 'textedit', 'controls'):
+    if package in ('preview', 'fonts', 'activity', 'terminal', 'editor', 'store', 'controls'):
         command += ' -GSBackend "$backend"'
     executable = f'{root}/launch/{package}'
     script = dest / executable.lstrip('/')
     script.parent.mkdir(parents=True, exist_ok=True)
-    if package in ('textedit', 'music'):
+    if package == 'music':
         command = 'if [ $# -gt 0 ]; then set -- -GSFilePath "$1"; fi\nexec ' + command
     else:
         command = 'exec ' + command
@@ -82,10 +78,6 @@ export GNUSTEP_CONFIG_FILE={root}/runtime.conf LUMEN_PERSONAL=1
     commands = dest / 'usr/bin'
     commands.mkdir(parents=True, exist_ok=True)
     (commands / ('lumen-' + package)).symlink_to(executable)
-    if package == 'textedit':
-        private = dest / 'usr/lib/lumenstep/bin'
-        private.mkdir(parents=True, exist_ok=True)
-        (private / 'TextEdit').symlink_to(executable)
     icon = f'org.lumenstep.{package}'
     image = dest / 'usr/share/icons/hicolor/scalable/apps' / (icon + '.svg')
     image.parent.mkdir(parents=True, exist_ok=True)

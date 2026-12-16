@@ -13,7 +13,7 @@ mode=$(stat -c '%a' "$sock")
 test "$mode" = "600"
 
 # 2. Launch several native Wayland apps to populate the switcher strip.
-native_launch TextEdit
+native_launch LumenEditor
 native_launch GWorkspace
 native_launch SimpleAgenda
 native_launch AddressManager
@@ -52,7 +52,7 @@ sleep 0.25
 click 60 56
 sleep 0.6
 
-# Open switcher and click the rightmost tile (TextEdit or last open window) with the mouse!
+# Open switcher and click the rightmost tile (LumenEditor or last open window) with the mouse!
 wtype -M alt -k Tab -s 1200 -m alt &
 wpid=$!
 sleep 0.45

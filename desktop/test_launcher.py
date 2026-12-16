@@ -46,6 +46,8 @@ assert Pins([]).order == ['second.desktop', 'first.desktop']
 p.change('second.desktop')
 p.change('first.desktop')
 assert Pins(['first.desktop']).order == []
+p.path.write_text('["first.desktop", "org.lumenstep.textedit.desktop", "org.lumenstep.editor.desktop"]')
+assert Pins([]).order == ["first.desktop", "org.lumenstep.editor.desktop"]
 p.path.write_text('invalid')
 assert Pins(['first.desktop']).order == ['first.desktop']
 """], cwd=HERE, env=dict(os.environ, XDG_MENU_PREFIX='lumenstep-', XDG_CURRENT_DESKTOP='LumenStep',
@@ -58,11 +60,11 @@ assert Pins(['first.desktop']).order == ['first.desktop']
         def app(name, root='/usr/share/applications/'):
             return Mock(get_filename=lambda: root+name+'.desktop', get_executable=lambda: name)
         entries = {name+'.desktop': app(name) for name in
-                   ('TextEdit', 'SystemPreferences', 'Cynthiune', 'ViewPDF', 'Zipper', 'Gorm', 'Other')}
-        entries['org.lumenstep.textedit.desktop'] = app('lumen-textedit')
+                   ('SimpleAgenda', 'SystemPreferences', 'Cynthiune', 'ViewPDF', 'Zipper', 'Gorm', 'Other')}
+        entries['org.lumenstep.calendar.desktop'] = app('lumen-calendar')
         entries['SystemPreferences.desktop'] = app('SystemPreferences', '/custom/')
         self.assertEqual(native_entries(entries), {'Gorm.desktop': 'Gorm'})
-        self.assertEqual(set(entries), {'org.lumenstep.textedit.desktop', 'Other.desktop',
+        self.assertEqual(set(entries), {'org.lumenstep.calendar.desktop', 'Other.desktop',
                                         'Gorm.desktop', 'SystemPreferences.desktop'})
 
     def test_package_entries(self):
@@ -72,7 +74,7 @@ assert Pins(['first.desktop']).order == ['first.desktop']
         finally:
             sys.path.pop(0)
         packages = {line.split()[0].lower() for line in (HERE / 'applications').read_text().splitlines()}
-        packages.update('calendar contacts mail files store textedit controls gorm projectcenter'.split())
+        packages.update('calendar contacts mail files store controls gorm projectcenter'.split())
         self.assertEqual(packages, set(entries['APPS']))
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

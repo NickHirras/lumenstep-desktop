@@ -18,7 +18,7 @@ cd lumenstep-desktop
 ./lumen personal
 ```
 
-The personal window has network access. Use your host desktop to manage Wi-Fi, sound and screen locking. **Your work lives in `~/LumenStep/`.** Edit the welcome page in TextEdit, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a plain text or Markdown file to open it in Editor. RTF files open in TextEdit. To preview a file, select it and press **Space**. Use **System Settings → Desktop & Dock → Browse** to choose a wallpaper. Save changes before ending the session.
+The personal window has network access. Use your host desktop to manage Wi-Fi, sound and screen locking. **Your work lives in `~/LumenStep/`.** Edit the welcome page in Editor, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a plain text or Markdown file to open it in Editor. Files can preview RTF documents. Use an installed rich-text application to edit them. To preview a file, select it and press **Space**. Use **System Settings → Desktop & Dock → Browse** to choose a wallpaper. Save changes before ending the session.
 
 For the fictional data shown in the tour, run `./lumen desktop`. This disposable demo runs all seven dock apps on native Wayland. The dots show which programs are running. Press **Super** to launch by name. Use the window controls to minimize, maximize or close a window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
 
@@ -45,7 +45,7 @@ Install on **amd64 Debian 13 (Trixie) or Debian Sid** with systemd-logind. Back 
    sudo apt update
    # On a minimal Debian system, include ./lumenstep-greeter_*.deb
 # in the same command below if you need a graphical login.
-sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,editor,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
    ```
 
 3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.
@@ -53,7 +53,7 @@ sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,
 
 [![Files browsing the Debian filesystem in a clean LumenStep login](docs/screenshots/files-debian.png)](docs/screenshots/files-debian.png)
 
-Files starts in your home on a fresh installation. Choose **File System** to browse from `/`, or select a file and press **Space** to preview it. [See TextEdit in the installed session](docs/screenshots/login.png).
+Files starts in your home on a fresh installation. Choose **File System** to browse from `/`, or select a file and press **Space** to preview it.
 
 APT normally recommends services for networking, sound, printing, discovery, storage and power management, plus fonts, wallpapers and media codecs. Review APT’s proposed changes. Add `--no-install-recommends` for a lean install. Some host services still need desktop integration.
 
@@ -184,9 +184,9 @@ Sign back in to refresh Applications. The [ProjectCenter guide](projectcenter/RE
 
 ### Native Wayland applications
 
-The session opens **TextEdit** with a formatted field journal. Use **Ctrl+N** to open a second document and **Ctrl+S** to save. The native GNUstep backend maps Control to AppKit’s Command modifier. Edits are temporary and disappear when the session closes.
+The session opens **Editor** with a Markdown field journal. Use **Ctrl+N** to open a second document and **Ctrl+S** to save. The native GNUstep backend maps Control to AppKit’s Command modifier. Edits are temporary and disappear when the session closes.
 
-[TextEdit in the nested session](docs/screenshots/native-textedit.png) · [Files in the mixed session](docs/screenshots/desktop.png)
+[Files in the mixed session](docs/screenshots/desktop.png)
 
 Open **Files** from the first dock icon. Browse Studio, search for Afterglow, switch between list and grid with **View**, or select Field Notes and press Space to preview the RTF document. Move the window by its toolbar and drag a file into **Controls → Drag & drop** to see the filename.
 
@@ -224,7 +224,7 @@ The Lumen GNUstep theme supplies shared Open and Save panels with resizable colu
 
 ### Unified window headers
 
-Floating windows have rounded corners that square off when maximized. The native compositor rounds the top of a unified header even when its title changes, as in Terminal. Files, Calendar, Contacts and Mail also put the window buttons and app tools in one row. In Files, switch views or search the current folder. In the mixed session, click the app name beside the window buttons in Calendar, Contacts or Mail to show or hide a local copy of its menu bar. TextEdit, the gallery and secondary windows keep a separate title bar.
+Floating windows have rounded corners that square off when maximized. The native compositor rounds the top of a unified header even when its title changes, as in Terminal. Files, Calendar, Contacts and Mail also put the window buttons and app tools in one row. In Files, switch views or search the current folder. In the mixed session, click the app name beside the window buttons in Calendar, Contacts or Mail to show or hide a local copy of its menu bar. The gallery and secondary windows keep a separate title bar.
 
 [Calendar](docs/screenshots/desktop-calendar.png) · [Contacts](docs/screenshots/desktop-contacts.png) · [Mail](docs/screenshots/desktop-mail.png)
 
@@ -249,8 +249,8 @@ Open any screenshot at full size. These are live GNUstep windows captured on pri
 | [![Files previewing the Afterglow landscape in the Studio folder](docs/screenshots/files.png)](docs/screenshots/files.png) | [![Calendar with Creative review selected and three events on the day's agenda](docs/screenshots/calendar.png)](docs/screenshots/calendar.png) |
 | **[Contacts](docs/screenshots/contacts.png)** | **[Mail](docs/screenshots/mail.png)** |
 | [![Contacts showing Avery Morgan's card, contact groups and studio details](docs/screenshots/contacts.png)](docs/screenshots/contacts.png) | [![Mail reading Maya Brooks’s message about the North Shore exhibition](docs/screenshots/mail.png)](docs/screenshots/mail.png) |
-| **[TextEdit](docs/screenshots/textedit.png)** | **[PikoPixel](docs/screenshots/pikopixel.png)** |
-| [![TextEdit showing the formatted Field Notes journal entry The light before sunrise](docs/screenshots/textedit.png)](docs/screenshots/textedit.png) | [![PikoPixel editing Afterglow at four times magnification with tools, preview and layers visible](docs/screenshots/pikopixel.png)](docs/screenshots/pikopixel.png) |
+| **[Editor](editor/README.md)** | **[PikoPixel](docs/screenshots/pikopixel.png)** |
+| [![Editor showing the Markdown field journal](docs/screenshots/native-editor.png)](docs/screenshots/native-editor.png) | [![PikoPixel editing Afterglow at four times magnification with tools, preview and layers visible](docs/screenshots/pikopixel.png)](docs/screenshots/pikopixel.png) |
 
 <details>
 <summary>Explore alternate views, filters, editing and search</summary>
@@ -291,13 +291,13 @@ Use `./lumen desktop-test` for the LumenStep integration test. The independent `
 
 ### Native drag and drop
 
-Run `./lumen desktop`, open **Controls → Drag & drop** and drag the text sample into TextEdit. Try either sample in the blue target to see what the receiving app gets.
+Run `./lumen desktop`, open **Controls → Drag & drop** and drag the text sample into Editor. Try either sample in the blue target to see what the receiving app gets.
 
 ![The Controls gallery highlights the drop target as the North Shore text sample is dragged over it](docs/screenshots/drag-drop.png)
 
 The backend supports copying UTF-8 text and lists of local file paths between apps inside the nested session. The receiving app decides what to do with each path. Controls displays filenames without opening or installing anything. Moves, promised files and drags from the host desktop are outside this first version.
 
-Run `./lumen drag-test` to exercise GTK transfers in both directions, drops within Controls, insertion into TextEdit, cancellation and rejected offers with XWayland disabled.
+Run `./lumen drag-test` to exercise GTK transfers in both directions, drops within Controls, insertion into Editor, cancellation and rejected offers with XWayland disabled.
 
 This backend is experimental. Complex input methods, fractional scaling and pointerless sessions still need work. The standalone app launchers use the packaged X11 backend.
 
@@ -334,18 +334,6 @@ The first build uses curl, sha256sum, tar and rootless Podman. The demo and test
 The launch defaults select Lumen, in-window menus and a grid-free canvas. Use the Canvas and Panel menus to restore the grid and tool tips. Lumen styles standard controls. PikoPixel supplies its own tool icons, canvas and floating palettes.
 
 Run `./lumen piko-test` to open an isolated copy in Xvfb, verify that Lumen is loaded, draw a stroke and compare the full document window before and after Ctrl+Z. Captures and logs go to `build/piko`. GNUstep can log transient text layout warnings during launch and window warnings under Xvfb.
-
-## TextEdit with Lumen
-
-Run `./lumen demo` to open the sample rich-text document or `./lumen textedit` for an empty editor. The launcher builds Debian's source package for the [GNUstep port of TextEdit](https://github.com/ericwa/TextEdit) with the patch and Objective-C additions in [textedit](textedit/). The original license travels in the app's Resources/Copyright file.
-
-**Save documents in /Documents inside TextEdit.** This is the [Documents](Documents/) directory in this workspace. It persists after the container exits and survives `./lumen clean`. Other container paths and preferences are temporary. The demo copies [FieldNotes.rtf](textedit/FieldNotes.rtf) on the first run and preserves your edits thereafter.
-
-The toolbar provides file actions, undo and redo, font family and size, bold, italic, underline, paragraph alignment, Find and a focus toggle. Use the far-right button again to exit focus mode. The status bar counts whitespace-separated words and UTF-16 code units. Rich-text formatting controls are disabled in plain-text documents. Keyboard shortcuts follow GNUstep conventions, including Alt+A to select all.
-
-The editor uses TextEdit’s own document classes, text system and RTF support. An export-only copy translates right-relative paragraph indents for GNUstep GUI 0.32 to prevent an extra right margin after reopening. Layout and toolbar changes are specific to this build. The lighter file browser headers are part of the reusable theme. The four-option new-document preferences panel replaces the incompatible Mac preferences nib. The ruler and continuous spell checking start off. GNUstep still reports missing hyphenation support and the upstream build skips several missing localization files. Test with copies of important files, especially for formats beyond basic RTF.
-
-Run `./lumen textedit-test` to exercise typing, formatting, focus mode, preferences and saving and reopening a temporary RTF file under Xvfb. Screenshots and logs go to [build/editor](build/editor/). Run `./lumen textedit-stock` for the original Debian binary with Lumen and no editor patch.
 
 ## Vienna experiment
 
@@ -389,13 +377,13 @@ The gallery focuses on common controls. Specialized views such as collection, me
 
 ## Try independent apps
 
-Run `./lumen edenmath`, `./lumen agenda` or `./lumen textedit-stock` to launch the Debian builds of EdenMath, SimpleAgenda and TextEdit with Lumen. The first run builds the optional image from `Containerfile.apps`. These apps run unchanged with a process-local theme argument. Only the theme bundle, X socket and display credentials are mounted for interactive use. **Documents and settings inside these disposable containers disappear on exit.**
+Run `./lumen edenmath` or `./lumen agenda` to launch the Debian builds of EdenMath and SimpleAgenda with Lumen. The first run builds the optional image from `Containerfile.apps`. These apps run unchanged with a process-local theme argument. Only the theme bundle, X socket and display credentials are mounted for interactive use. **Documents and settings inside these disposable containers disappear on exit.**
 
-Run `./lumen compare` to generate matching stock (left) and Lumen (right) screenshots in `build/apps/`. The script clicks through 7 × 6, switches to the week tab, types a sample document and opens the file chooser. It checks for visible changes. Inspect the resulting images to verify values and layout. The script assumes English window titles and Debian's default control positions. Package versions and logs are saved alongside the captures.
+Run `./lumen compare` to generate matching stock (left) and Lumen (right) screenshots in `build/apps/`. The script clicks through 7 × 6 and switches to the week tab. It checks for visible changes. Inspect the resulting images to verify values and layout. The script assumes English window titles and Debian's default control positions. Package versions and logs are saved alongside the captures.
 
-In the tested Debian TextEdit 5.0-5+b1 package, Preferences failed to decode NSDecimalNumberHandler under both themes. SimpleAgenda can show a clipped weekday at its default width with either theme. The isolated image has no desktop D-Bus session or spell server. The comparison covers local UI behavior only.
+SimpleAgenda can show a clipped weekday at its default width with either theme. The isolated image has no desktop D-Bus session or spell server. The comparison covers local UI behavior only.
 
 
 ## Source and licensing
 
-The app builds fetch upstream software separately. See the [TextEdit copyright and license](textedit/UPSTREAM-COPYRIGHT) for the upstream code referenced by the patch. Upstream projects retain their respective licenses. The original shell and app integrations use [GPL-2.0-or-later](LICENSES/GPL-2.0-or-later.txt). The reusable theme and LumenKit use [LGPL-2.1-or-later](LICENSES/LGPL-2.1-or-later.txt). See the [license scope](LICENSE) and [upstream inventory](LICENSING.md).
+The app builds fetch upstream software separately. Upstream projects retain their respective licenses. The original shell and app integrations use [GPL-2.0-or-later](LICENSES/GPL-2.0-or-later.txt). The reusable theme and LumenKit use [LGPL-2.1-or-later](LICENSES/LGPL-2.1-or-later.txt). See the [license scope](LICENSE) and [upstream inventory](LICENSING.md).

@@ -16,7 +16,6 @@ fi
 mkdir -p "$out"
 ./lumen build
 podman build -q -t localhost/lumen-apps -f Containerfile.apps .
-podman build -q -t localhost/lumen-editor -f textedit/Containerfile .
 podman build -q -t localhost/lumen-wayland -f wayland/Containerfile .
 podman build -q -t localhost/lumen-gorm-build -f gorm/Containerfile gorm
 podman build -q -t localhost/lumen-gorm-stage -f gorm/Containerfile.desktop .
@@ -72,7 +71,7 @@ podman run "${opts[@]}" "$image" bash -ec '
     python3 /desktop/decorations.py
     cp -r /desktop/config "$XDG_RUNTIME_DIR/input-config"
     mkdir -p "$HOME"/GNUstep/Library
-    cp /seed/FieldNotes.rtf /tmp
+    cp /seed/FieldNotes.rtf /desktop/FieldNotes.md /tmp
     compositor=labwc
     if [[ -n ${LUMEN_NATIVE:-} ]]; then compositor=/opt/lumen/labwc-native; fi
     LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen dbus-run-session -- "$compositor" -C "$XDG_RUNTIME_DIR/input-config" -S "bash /desktop/session" 2>/out/labwc.log || {

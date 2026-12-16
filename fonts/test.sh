@@ -69,8 +69,8 @@ cp /seed/FieldNotes.rtf /tmp/
 python3 -u /desktop/shell.py >/out/shell.log 2>&1 &
 shell_pid=$!
 for _ in {1..30}; do
-    if wlrctl toplevel list | grep -q "^TextEdit:"; then
-        wlrctl toplevel close app_id:TextEdit 2>/dev/null || true
+    if wlrctl toplevel list | grep -q "^LumenEditor:"; then
+        wlrctl toplevel close app_id:LumenEditor 2>/dev/null || true
         break
     fi
     sleep 0.1

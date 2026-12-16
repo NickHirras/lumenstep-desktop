@@ -1,6 +1,6 @@
 # Editor
 
-Open **All Apps → Editor** or run `lumen-editor` with one or more existing files. Files opens plain text and Markdown here in personal sessions. Use TextEdit for RTF. Editor runs locally and uses GNUstep AppKit, LumenKit and the installed US English Aspell dictionary.
+Open **All Apps → Editor** or run `lumen-editor` with one or more existing files. Files opens plain text and Markdown here in personal sessions. Preview RTF in Files and use a separate rich-text application to edit it. Existing RTF documents remain untouched when upgrading. Editor runs locally and uses GNUstep AppKit, LumenKit and the installed US English Aspell dictionary.
 
 ## Working with text
 

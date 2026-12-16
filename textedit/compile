@@ -1,5 +1,0 @@
-#!/bin/bash
-# SPDX-License-Identifier: GPL-2.0-or-later
-set -eu
-mkdir -p build/editor
-podman run --rm --network none -v "$PWD/textedit:/work/textedit:ro" -v "$PWD/build/editor:/work/build/editor" localhost/lumen-editor bash /work/textedit/build.sh

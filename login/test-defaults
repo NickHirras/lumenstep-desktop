@@ -12,7 +12,7 @@ podman run --rm --init -e DEBIAN_FRONTEND=noninteractive \
     if grep -E "^Inst (cinnamon|lightdm|sddm|gdm3|xserver-xorg-core) " /tmp/minimal; then
         echo "Unexpected dependency in minimal session"; exit 1
     fi
-    apt-get -y --no-remove --install-recommends install ./lumenstep-{desktop,greeter,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,editor,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+    apt-get -y --no-remove --install-recommends install ./lumenstep-{desktop,greeter,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
     apt-get check
     command -v lumen-editor
     desktop-file-validate /usr/share/applications/org.lumenstep.editor.desktop

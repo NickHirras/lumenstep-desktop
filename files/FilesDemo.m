@@ -821,17 +821,6 @@
             return;
         }
     }
-    // Keep the rich text application as a fallback on partial installations.
-    NSString *editor = installedSession() ? @"/usr/lib/lumenstep/work/build/editor/TextEdit.app/TextEdit" : @"/work/build/editor/TextEdit.app/TextEdit";
-    if (getenv("LUMEN_PERSONAL") && sender != nil &&
-        ([[NSArray arrayWithObjects:@"rtf", @"txt", @"md", nil] containsObject:ext]) &&
-        [[NSFileManager defaultManager] isExecutableFileAtPath:editor]) {
-        [NSTask launchedTaskWithLaunchPath:editor arguments:[NSArray arrayWithObjects:
-            @"-GSTheme", (installedSession() ? @"/usr/lib/lumenstep/work/build/Lumen.theme" : @"/work/build/Lumen.theme"), @"-GSBackend", @"libgnustep-wayland",
-            @"-GSSuppressAppIcon", @"YES", @"-NSInterfaceStyleDefault", @"NSWindows95InterfaceStyle",
-            @"-GSFilePath", path, nil]];
-        return;
-    }
     if (installedSession() && sender != nil) {
         [NSTask launchedTaskWithLaunchPath:@"/usr/bin/gio" arguments:[NSArray arrayWithObjects:@"open", @"--", path, nil]];
         return;

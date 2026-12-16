@@ -1,3 +1,3 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 FROM localhost/lumen-dev:latest
-RUN apt-get update && apt-get install -y --no-install-recommends edenmath.app textedit.app agenda.app && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends edenmath.app agenda.app && rm -rf /var/lib/apt/lists/*

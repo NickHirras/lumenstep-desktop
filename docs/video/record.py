@@ -72,7 +72,7 @@ def take(name):
 
 # Warm the apps before filming to avoid recording startup or transient stock windows.
 apps = [(608,'GWorkspace'),(672,'SimpleAgenda'),(736,'AddressManager'),
-        (800,'GNUMail'),(864,'TextEdit'),(992,'LumenStore')]
+        (800,'GNUMail'),(864,'LumenEditor'),(992,'LumenStore')]
 for x, app in apps:
     click(x, 945, 1.25)
     verify(app)
@@ -124,9 +124,9 @@ with take('05-store'):
     click(992, 945, .85)
     verify('LumenStore')
     move(872, 433)
-with take('06-textedit'):
+with take('06-editor'):
     click(864, 945, .7)
-    verify('TextEdit')
+    verify('LumenEditor')
     click(827, 578)
     check_call(['wtype', '-M', 'ctrl', '-k', 'a', '-m', 'ctrl', '-k', 'Right'])
     check_call(['wtype', '-d', '92', ' The lake was still.'])

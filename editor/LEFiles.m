@@ -58,6 +58,8 @@ static NSArray *arguments(void) {
     if ([tabs count]) [self activate:[tabs objectAtIndex:index]];
     for (NSString *file in arguments())
         [self open:file];
+    NSString *welcome = [[NSUserDefaults standardUserDefaults] stringForKey:@"LumenWelcome"];
+    if (!tab && [welcome isAbsolutePath]) [self open:welcome];
     if (!tab) [self command:@"New Tab"];
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -83,6 +85,10 @@ static NSArray *arguments(void) {
 }
 - (void)open:(NSString *)path encoding:(NSString *)name {
     path = [path stringByResolvingSymlinksInPath];
+    if ([[[path pathExtension] lowercaseString] isEqual:@"rtf"]) {
+        NSRunAlertPanel(@"Rich text document", @"Preview this file in Files or use a rich-text editor.", @"OK", nil, nil);
+        return;
+    }
     for (LETab *t in tabs)
         if ([t->path isEqual:path]) {
             [self activate:t];
@@ -104,7 +110,7 @@ static NSArray *arguments(void) {
     saving = YES;
     @try {
         NSString *file = target->path, *error = nil;
-        if (saveAs || !file) {
+        if (saveAs || !file || [[[file pathExtension] lowercaseString] isEqual:@"rtf"]) {
             NSSavePanel *panel = [NSSavePanel savePanel];
             NSString *name = file                                     ? [file lastPathComponent]
                              : [target->language isEqual:@"Markdown"] ? @"Untitled.md"
@@ -112,6 +118,10 @@ static NSArray *arguments(void) {
             if ([panel runModalForDirectory:[file stringByDeletingLastPathComponent] file:name] != NSOKButton)
                 return NO;
             file = [[panel filename] stringByStandardizingPath];
+            if ([[[file pathExtension] lowercaseString] isEqual:@"rtf"]) {
+                NSRunAlertPanel(@"Cannot save rich text", @"Choose a plain text or Markdown filename.", @"OK", nil, nil);
+                return NO;
+            }
             file = [[[file stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath]
                 stringByAppendingPathComponent:[file lastPathComponent]];
             for (LETab *other in tabs)

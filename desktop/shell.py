@@ -31,28 +31,25 @@ APPS = {
     'Calendar': ('SimpleAgenda', ['bash', 'calendar/start']),
     'Contacts': ('AddressManager', ['bash', 'contacts/start']),
     'Mail': ('GNUMail', ['bash', 'gnumail/start']),
-    'TextEdit': ('TextEdit', ['build/editor/TextEdit.app/TextEdit', '-GSTheme', THEME,
-        '-GSSuppressAppIcon','YES','-NSInterfaceStyleDefault','NSWindows95InterfaceStyle',
-        '-GSFilePath','/tmp/FieldNotes.rtf']),
+    'Editor': ('LumenEditor', ['bash', 'editor/start']),
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
 }
-if PERSONAL:
-    del APPS['TextEdit'][1][-2:]
 NATIVE = 'LUMEN_NATIVE' in os.environ
 NATIVE_APPS = {
     **{name: APPS[name] for name in ('Files', 'Calendar', 'Contacts', 'Mail')},
-    'TextEdit': ('TextEdit', [*APPS['TextEdit'][1], '-GSBackend', 'libgnustep-wayland']),
+    'Editor': ('LumenEditor', ['bash', 'editor/start', '-GSBackend', 'libgnustep-wayland']),
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-GSBackend', 'libgnustep-wayland',
         '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
     "Store": ("LumenStore", ["env", "LUMEN_STORE_OFFLINE=0" if PERSONAL else "LUMEN_STORE_OFFLINE=1", * ([] if INSTALLED else ["LUMEN_STORE_PREVIEW=1"]),
         "bash", "store/start", "-GSBackend", "libgnustep-wayland"]),
 }
 # Additional applications live in the menu without widening the default dock.
-MENU_APPS = (ROOT / 'desktop/applications').read_text().splitlines()
+MENU_APPS = [name for name in (ROOT / 'desktop/applications').read_text().splitlines()
+             if name not in NATIVE_APPS]
 for title in MENU_APPS:
     base = title.split()[0]
     command = ['bash', base.lower() + '/start']
-    if base in ('Preview', 'Fonts', 'Activity', 'Terminal', 'Editor'):
+    if base in ('Preview', 'Fonts', 'Activity', 'Terminal'):
         command.extend(['-GSBackend', 'libgnustep-wayland'])
     if base == 'Preview' and not PERSONAL:
         command.append('/seed/Afterglow.png')
@@ -228,10 +225,10 @@ class Desktop:
         elif PERSONAL and self.preferences.startup != 'Automatic':
             if self.preferences.startup in PROGRAMS:
                 GLib.timeout_add(500,self.open,self.preferences.startup)
-        elif PERSONAL and 'Files' in PROGRAMS and not (DOCUMENTS / 'Welcome.rtf').is_file():
+        elif PERSONAL and 'Files' in PROGRAMS and not (DOCUMENTS / 'Welcome.md').is_file():
             GLib.timeout_add(500,self.open,'Files')
-        elif 'TextEdit' in PROGRAMS:
-            GLib.timeout_add(500,self.open,'TextEdit' if NATIVE else 'Files')
+        elif 'Editor' in PROGRAMS:
+            GLib.timeout_add(500,self.open,'Editor' if NATIVE else 'Files')
         elif 'Files' in PROGRAMS:
             GLib.timeout_add(500,self.open,'Files')
 
@@ -393,11 +390,10 @@ class Desktop:
                     index = argv.index('bash') + 1 if 'bash' in argv else 0
                     argv[index] = os.path.abspath(argv[index])
                     cwd = Path.home()
-                if PERSONAL and name == 'TextEdit':
-                    cwd = DOCUMENTS if DOCUMENTS.is_dir() else Path.home()
-                    argv = [os.path.abspath(argv[0]), *argv[1:]]
-                    if (DOCUMENTS / 'Welcome.rtf').is_file():
-                        argv.extend(['-GSFilePath', str(DOCUMENTS / 'Welcome.rtf')])
+                if name == 'Editor':
+                    sample = DOCUMENTS / 'Welcome.md' if PERSONAL else Path('/tmp/FieldNotes.md')
+                    if sample.is_file():
+                        argv = [*argv, '-LumenWelcome', str(sample)]
                 env = None
                 if INSTALLED:
                     env = dict(os.environ, GNUSTEP_CONFIG_FILE=str(ROOT / 'runtime.conf'))
@@ -424,7 +420,7 @@ class Desktop:
             if request.exists():
                 name = request.read_text().strip()
                 request.unlink()
-                if name in MENU_APPS:
+                if name in PROGRAMS:
                     self.open(name)
         if self.runner.poll() is None:
             return True

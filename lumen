@@ -118,7 +118,7 @@ case $mode in
       fi
       set -- "$@" -GSFilePath /Documents/Afterglow.png
     fi ;;
-  edenmath|agenda|textedit-stock|textedit|demo|textedit-test|compare)
+  edenmath|agenda|compare)
     ./lumen build
     image=localhost/lumen-apps
     podman build -q -f Containerfile.apps -t "$image" .
@@ -126,36 +126,11 @@ case $mode in
     ;;
 esac
 case $mode in
-  textedit|demo|textedit-test)
-    image=localhost/lumen-editor
-    podman build -q -f textedit/Containerfile -t "$image" .
-    binary=build/editor/TextEdit.app/TextEdit
-    for dep in textedit/{Containerfile,build.sh,*.inc,*.patch,compile}; do
-      if [[ ! -x "$binary" || "$dep" -nt "$binary" ]]; then
-        bash textedit/compile
-        break
-      fi
-    done
-    if [[ $mode == textedit-test ]]; then
-      exec podman run "${opts[@]}" -v "$PWD/build/editor:/work/build/editor" \
-        -v "$PWD/textedit:/work/textedit:ro" "$image" \
-        xvfb-run -a -s '-screen 0 1280x940x24' bash textedit/test.sh
-    fi
-    mkdir -p Documents
-    opts+=(-v "$PWD/Documents:/Documents" -w /Documents
-      -v "$PWD/build/editor/TextEdit.app:/opt/TextEdit.app:ro")
-    set -- /opt/TextEdit.app/TextEdit -NSInterfaceStyleDefault NSWindows95InterfaceStyle
-    if [[ $mode == demo ]]; then
-      cp -n textedit/FieldNotes.rtf Documents/FieldNotes.rtf
-      set -- "$@" -GSFilePath /Documents/FieldNotes.rtf
-    fi ;;
-esac
-case $mode in
   compare)
     mkdir -p build/apps
     opts+=(-v "$PWD/build/apps:/work/build/apps" -v "$PWD/compare.sh:/work/compare.sh:ro")
     set -- xvfb-run -a -s '-screen 0 1280x900x24' bash compare.sh ;;
-  run|mail|piko|piko-demo|edenmath|agenda|textedit-stock|textedit|demo)
+  run|mail|piko|piko-demo|edenmath|agenda)
     : "${DISPLAY:?Run from a graphical X11 or XWayland session}"
     auth=${XAUTHORITY:-$HOME/.Xauthority}
     opts+=(-e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix:ro)
@@ -166,13 +141,12 @@ case $mode in
       run) set -- make run ;;
       edenmath) set -- EdenMath ;;
       agenda) set -- SimpleAgenda ;;
-      textedit-stock) set -- TextEdit ;;
     esac
     if [[ $mode != mail && $mode != run && $mode != piko* ]]; then
       set -- "$@" -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES
     fi ;;
   test|build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|textedit|demo|textedit-test|editor-test|textedit-stock|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|accounts|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|session-package|session-test|drag-test|apps-test|gorm-test|gorm|projectcenter|preview|reader|music|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|capture-test|switcher-test|unresponsive-test|store|store-sandbox|store-test]"; exit 1 ;;
+  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|accounts|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|session-package|session-test|drag-test|apps-test|gorm-test|gorm|projectcenter|preview|reader|music|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|capture-test|switcher-test|unresponsive-test|store|store-sandbox|store-test]"; exit 1 ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"

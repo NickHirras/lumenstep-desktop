@@ -15,6 +15,8 @@ def load(personal, programs):
             if isinstance(data, dict):
                 size = data.get('size')
                 app = data.get('startup')
+                if app == 'TextEdit':
+                    app = 'Editor'
                 return (size if size in SIZES.values() else 52,
                         app if isinstance(app, str) and app in (*programs, 'None') else 'Automatic',
                         data.get('dodge') is True)

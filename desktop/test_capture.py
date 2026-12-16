@@ -51,14 +51,14 @@ class CaptureUnitTests(unittest.TestCase):
             snap = Path(tmp) / 'lumen-windows'
             snap.write_text(json.dumps([
                 {'app_id': 'LumenCapture', 'title': 'Screenshot & Recording', 'x': 200, 'y': 200, 'width': 540, 'height': 400, 'active': True},
-                {'app_id': 'TextEdit', 'title': 'FieldNotes.rtf', 'x': 300, 'y': 100, 'width': 600, 'height': 400, 'active': False},
+                {'app_id': 'LumenEditor', 'title': 'FieldNotes.md', 'x': 300, 'y': 100, 'width': 600, 'height': 400, 'active': False},
                 {'app_id': 'GWorkspace', 'title': 'Files', 'x': 100, 'y': 80, 'width': 900, 'height': 600, 'active': False},
             ]), encoding='utf-8')
             wins = capture.parse_windows_snapshot(snap)
             self.assertEqual(len(wins), 2)
-            self.assertEqual(wins[0]['app_id'], 'TextEdit')
-            # Overlapping point hits top window (TextEdit)
-            self.assertEqual(capture.window_at_point(wins, 350, 200)['app_id'], 'TextEdit')
+            self.assertEqual(wins[0]['app_id'], 'LumenEditor')
+            # Overlapping point hits top window (LumenEditor)
+            self.assertEqual(capture.window_at_point(wins, 350, 200)['app_id'], 'LumenEditor')
             # Non-overlapping point hits lower window (GWorkspace)
             self.assertEqual(capture.window_at_point(wins, 150, 200)['app_id'], 'GWorkspace')
             self.assertIsNone(capture.window_at_point(wins, 10, 10))

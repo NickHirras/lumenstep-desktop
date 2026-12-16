@@ -123,10 +123,10 @@ wait_active() {
 }
 
 # --- Test 1: Launch /opt/LumenChess.app/LumenChess via chess/start on native Wayland ---
-# Close demo-auto-started TextEdit window so Chess has a clean desktop stage
+# Close demo-auto-started LumenEditor window so Chess has a clean desktop stage
 for _ in {1..20}; do
-    if wlrctl toplevel list | grep -q "^TextEdit:"; then
-        wlrctl toplevel close app_id:TextEdit 2>/dev/null || true
+    if wlrctl toplevel list | grep -q "^LumenEditor:"; then
+        wlrctl toplevel close app_id:LumenEditor 2>/dev/null || true
         break
     fi
     sleep 0.1
