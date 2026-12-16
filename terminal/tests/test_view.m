@@ -279,6 +279,31 @@ int main(void) {
     LT_ASSERT([[view valueForKey:@"copyFlash"] doubleValue] == 0.0, "Copy flash ends");
     LT_ASSERT([[view valueForKey:@"hasSelection"] boolValue], "Copy keeps the selection");
 
+    // Adjust each end of a short drag on the first visible row.
+    CGFloat width = [[view valueForKey:@"cellWidth"] doubleValue];
+    CGFloat inset = [[view valueForKey:@"padX"] doubleValue];
+    NSPoint dragPoint = [view convertPoint:NSMakePoint(inset + 5.5 * width, 14) toView:nil];
+    [view mouseDown:md];
+    [view mouseDragged:[NSEvent mouseEventWithType:NSLeftMouseDragged location:dragPoint
+        modifierFlags:0 timestamp:0 windowNumber:[win windowNumber]
+        context:nil eventNumber:3 clickCount:1 pressure:1.0]];
+    [view mouseUp:mu];
+    NSString *stepLeft = [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey];
+    for (int col = 8; col >= 2; col -= 6) {
+        NSPoint pt = [view convertPoint:NSMakePoint(inset + (col + 0.5) * width, 14) toView:nil];
+        NSEvent *adjust = [NSEvent mouseEventWithType:NSLeftMouseDown location:pt
+            modifierFlags:NSShiftKeyMask timestamp:0 windowNumber:[win windowNumber]
+            context:nil eventNumber:4 clickCount:1 pressure:1.0];
+        [view mouseDown:adjust];
+        [view mouseUp:mu];
+        sendSyntheticKey(view, win, stepLeft, stepLeft, NSShiftKeyMask);
+        [view copy:nil];
+        NSRange expected = col == 8 ? NSMakeRange(0, 8) : NSMakeRange(1, 7);
+        LT_ASSERT([copied length] >= NSMaxRange(expected) &&
+                  [[pb stringForType:NSStringPboardType] isEqual:[copied substringWithRange:expected]],
+                  "Shift+Left adjusts the edge last moved by Shift+Click at %d", col);
+    }
+
     // Scrolling keeps it. Escape, typing and pasting dismiss it.
     NSString *pageUp = [NSString stringWithFormat:@"%C", (unichar)NSPageUpFunctionKey];
     NSString *end = [NSString stringWithFormat:@"%C", (unichar)NSEndFunctionKey];

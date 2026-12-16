@@ -1286,7 +1286,13 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     NSInteger cols = [session cols], rows = [session totalVirtualRows];
     if (cols <= 0 || rows <= 0 || selecting) return;
     NSInteger limit = cols * rows;
-    if (!keyboardSelection || !hasSelection) {
+    if (hasSelection && !keyboardSelection) {
+        // Mouse endpoints include both cells. Keep the last moved edge active.
+        NSInteger anchor = selAnchorRow * cols + selAnchorCol;
+        NSInteger end = selEndRow * cols + selEndCol;
+        keyboardAnchor = anchor + (anchor > end);
+        keyboardCaret = end + (end >= anchor);
+    } else if (!hasSelection) {
         VTermPos cursor = [session cursorPos];
         NSInteger row = scrollOffset ? [self _topVisibleVirtualRow] + [session rows] - 1
                                      : [session scrollbackCount] + cursor.row;
@@ -1594,6 +1600,26 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
         }
     }
 
+    if (shift && hasSelection) {
+        // Move the nearer edge, keeping the opposite cell fixed for further dragging.
+        NSUInteger startRow, endRow;
+        int startCol, endCol;
+        [self _normalizedSelectionStartRow:&startRow startCol:&startCol endRow:&endRow endCol:&endCol];
+        NSInteger cols = [session cols];
+        NSInteger start = startRow * cols + startCol;
+        NSInteger end = endRow * cols + endCol;
+        NSInteger target = vrow * cols + col;
+        BOOL moveStart = target - start < end - target;
+        selAnchorRow = moveStart ? endRow : startRow;
+        selAnchorCol = moveStart ? endCol : startCol;
+        selEndRow = vrow;
+        selEndCol = col;
+        keyboardSelection = NO;
+        selecting = YES;
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
     keyboardSelection = NO;
     NSInteger clicks = [event clickCount];
     if (clicks >= 3) {
@@ -1608,7 +1634,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
         return;
     }
 
-        if (clicks == 2) {
+    if (clicks == 2) {
         // Double-click: select word around clicked cell
         int maxCols = [session cols];
         if (col > 0) {
