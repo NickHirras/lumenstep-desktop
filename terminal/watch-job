@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Watch only the job present when Keep Running was chosen. Never inspect
+# command arguments or shell output. Reattachment returns ownership to the UI.
+set -eu
+shell=$1 group=$2 session=$3 elapsed=$4
+while read -r stat <"/proc/$shell/stat"; do
+    # Discard the variable-length parenthesized comm before parsing tpgid.
+    read -r _ _ _ _ _ foreground _ <<<"${stat##*) }"
+    [[ $foreground == "$group" ]] || break
+    sleep 2
+done
+[[ ${foreground:-} == "$shell" ]] && (( SECONDS + elapsed >= 10 )) || exit 0
+[[ $(/usr/bin/tmux -N -L lumenstep-terminal display-message -p -t "$session:" '#{session_attached}') == 0 ]] || exit 0
+/usr/bin/tmux -N -L lumenstep-terminal set-option -t "$session" @lumen-finished 1
+exec /usr/bin/notify-send -a Terminal 'Background command finished' 'Open Running Sessions in Terminal to see the output.'

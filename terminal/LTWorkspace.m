@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import "LTWorkspace.h"
+#include <errno.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+@implementation LTWorkspace
+
+- (id)initWithDelegate:(id)owner {
+    if (!(self = [super init])) return nil;
+    delegate = owner;
+    NSString *runtime = [[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_RUNTIME_DIR"];
+    if ([runtime isAbsolutePath]) {
+        NSString *dir = [runtime stringByAppendingPathComponent:@"lumen-terminal"];
+        mkdir([dir fileSystemRepresentation], 0700);
+        struct stat st;
+        if (!lstat([dir fileSystemRepresentation], &st) && S_ISDIR(st.st_mode) &&
+            st.st_uid == getuid() && !(st.st_mode & 077)) {
+            recoveryFile = [[dir stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"%d.plist", getpid()]] copy];
+        }
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [panel release];
+    [lastSnapshot release];
+    [recoveryFile release];
+    [super dealloc];
+}
+
+- (void)discard {
+    if (recoveryFile) [[NSFileManager defaultManager] removeItemAtPath:recoveryFile error:NULL];
+    [lastSnapshot release];
+    lastSnapshot = nil;
+}
+
+- (void)checkpoint:(NSArray *)layouts {
+    if (!recoveryFile || [layouts isEqual:lastSnapshot]) return;
+    if (![layouts count]) { [self discard]; return; }
+    if ([layouts writeToFile:recoveryFile atomically:YES]) {
+        [lastSnapshot release];
+        lastSnapshot = [layouts copy];
+    }
+}
+
+- (NSArray *)recoverableWindows:(NSArray *)sessions {
+    if (!recoveryFile || !sessions) return nil;
+    NSMutableSet *available = [NSMutableSet set];
+    for (NSDictionary *info in sessions)
+        if (![[info objectForKey:@"attached"] boolValue]) [available addObject:[info objectForKey:@"id"]];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dir = [recoveryFile stringByDeletingLastPathComponent];
+    NSMutableArray *restore = [NSMutableArray array];
+    for (NSString *file in [fm contentsOfDirectoryAtPath:dir error:NULL]) {
+        if (![[file pathExtension] isEqual:@"plist"]) continue;
+        int pid = [file intValue];
+        if (pid <= 0 || !kill(pid, 0) || errno != ESRCH) continue;
+        NSString *path = [dir stringByAppendingPathComponent:file];
+        NSString *claim = [path stringByAppendingFormat:@".%d", getpid()];
+        if (![fm moveItemAtPath:path toPath:claim error:NULL]) continue;
+        for (NSDictionary *window in [NSArray arrayWithContentsOfFile:claim]) {
+            NSMutableArray *tabs = [NSMutableArray array];
+            for (NSDictionary *tab in [window objectForKey:@"tabs"]) {
+                NSMutableArray *panes = [NSMutableArray array];
+                for (NSDictionary *pane in [tab objectForKey:@"panes"]) {
+                    NSString *sid = [pane objectForKey:@"id"];
+                    if ([[pane objectForKey:@"host"] length] || ![available containsObject:sid]) continue;
+                    [panes addObject:pane];
+                    [available removeObject:sid];
+                }
+                if (![panes count]) continue;
+                NSMutableDictionary *saved = [[tab mutableCopy] autorelease];
+                [saved setObject:panes forKey:@"panes"];
+                [tabs addObject:saved];
+            }
+            if (![tabs count]) continue;
+            NSMutableDictionary *saved = [[window mutableCopy] autorelease];
+            [saved setObject:tabs forKey:@"tabs"];
+            [restore addObject:saved];
+        }
+        [fm removeItemAtPath:claim error:NULL];
+    }
+    return restore;
+}
+
+- (NSDictionary *)saved {
+    return [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"LTWorkspaces"] ?: [NSDictionary dictionary];
+}
+
+- (void)cancel:(id)sender { [panel orderOut:nil]; }
+
+- (void)apply:(id)sender {
+    NSString *name = nameField ? [[nameField stringValue] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] : [picker titleOfSelectedItem];
+    if (![name length]) { NSBeep(); return; }
+    NSMutableDictionary *store = [[[self saved] mutableCopy] autorelease];
+    if (nameField || [sender tag] == 1) {
+        if ([store objectForKey:name] && NSRunAlertPanel(@"Terminal Workspaces",
+                nameField ? @"Replace “%@” with the current layout?" : @"Remove the saved layout “%@”?",
+                @"Cancel", nameField ? @"Replace" : @"Remove", nil, name) != NSAlertAlternateReturn) return;
+        if (nameField) {
+            // Saved layouts only need local folders. Strip session IDs and
+            // SSH destinations before writing anything to user defaults.
+            NSArray *layouts = [delegate windowLayouts];
+            for (NSDictionary *layout in layouts) {
+                for (NSDictionary *tab in [layout objectForKey:@"tabs"]) {
+                    NSMutableArray *panes = [tab objectForKey:@"panes"];
+                    for (NSUInteger i = 0; i < [panes count]; i++) {
+                        NSString *cwd = [[panes objectAtIndex:i] objectForKey:@"cwd"];
+                        [panes replaceObjectAtIndex:i withObject:[NSDictionary dictionaryWithObject:cwd forKey:@"cwd"]];
+                    }
+                }
+            }
+            [store setObject:layouts forKey:name];
+        }
+        else [store removeObjectForKey:name];
+        [[NSUserDefaults standardUserDefaults] setObject:store forKey:@"LTWorkspaces"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+        [panel orderOut:nil];
+    } else {
+        [panel orderOut:nil];
+        [delegate restoreLayouts:[store objectForKey:name] reconnect:NO];
+    }
+}
+
+- (void)showSaving:(BOOL)saving {
+    [panel orderOut:nil];
+    [panel release];
+    nameField = nil;
+    picker = nil;
+    panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,462,164)
+        styleMask:NSTitledWindowMask | NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [panel setReleasedWhenClosed:NO];
+    [panel setTitle:saving ? @"Save Workspace" : @"Open Workspace"];
+    NSView *content = [panel contentView];
+    NSTextField *label = [[[NSTextField alloc] initWithFrame:NSMakeRect(18,104,426,46)] autorelease];
+    [label setEditable:NO]; [label setSelectable:NO]; [label setBordered:NO]; [label setDrawsBackground:NO];
+    [label setStringValue:saving ? @"Save the current windows, tabs, panes and local folders. Opening a workspace starts fresh shells." :
+        @"Open a saved layout in new windows. Remote panes start locally. Commands are never replayed."];
+    [content addSubview:label];
+    NSRect field = NSMakeRect(18,65,426,30);
+    if (saving) {
+        nameField = [[[NSTextField alloc] initWithFrame:field] autorelease];
+        [nameField setStringValue:@"My workspace"];
+        [nameField setTarget:self]; [nameField setAction:@selector(apply:)];
+        [content addSubview:nameField];
+    } else {
+        picker = [[[NSPopUpButton alloc] initWithFrame:field pullsDown:NO] autorelease];
+        [picker addItemsWithTitles:[[[self saved] allKeys] sortedArrayUsingSelector:@selector(compare:)]];
+        if (![picker numberOfItems]) { [picker addItemWithTitle:@"No saved workspaces"]; [picker setEnabled:NO]; }
+        [content addSubview:picker];
+    }
+    for (int i = saving ? 1 : 0; i < 3; i++) {
+        NSButton *button = [[[NSButton alloc] initWithFrame:NSMakeRect(i ? 126+i*108 : 16,14,104,34)] autorelease];
+        [button setTitle:i == 0 ? @"Remove…" : i == 1 ? @"Cancel" : saving ? @"Save" : @"Open"];
+        [button setTag:i == 0 ? 1 : 0];
+        [button setTarget:self]; [button setAction:i == 1 ? @selector(cancel:) : @selector(apply:)];
+        if (i != 1 && !saving && ![picker isEnabled]) [button setEnabled:NO];
+        if (i == 1) [button setKeyEquivalent:@"\033"];
+        if (i == 2) [button setKeyEquivalent:@"\r"];
+        [content addSubview:button];
+    }
+    [panel center];
+    [panel makeKeyAndOrderFront:nil];
+    if (saving) [nameField selectText:nil];
+}
+@end

@@ -20,6 +20,8 @@
 }
 - (id)initWithView:(LTTerminalView *)view tabNumber:(NSUInteger)num;
 - (LTTerminalView *)terminalView;
+- (NSView *)rootView;
+- (NSArray *)allTerminalViews;
 - (void)setTerminalView:(LTTerminalView *)view;
 - (NSString *)title;
 - (void)setTitle:(NSString *)newTitle;
@@ -58,8 +60,10 @@
     BOOL closingConfirmed;
 
     NSWindow *confirmWindow;
-    NSInteger confirmKind; // 0 = none, 1 = close tab, 2 = close window, 3 = quit app
+    NSInteger confirmKind; // 0 = none, 1 = close tab, 2 = close window, 3 = quit app, 4 = close pane
     NSInteger pendingCloseTabIndex;
+    NSArray *pendingViews;
+    NSButton *rememberKeep;
     id delegate;
 }
 - (id)initWithDelegate:(id)appDelegate;
@@ -83,6 +87,17 @@
 - (void)selectPreviousTab:(id)sender;
 - (void)selectNextTab:(id)sender;
 - (void)restartActiveTab:(id)sender;
+
+// Panes and workspaces
+- (void)openSession:(NSString *)sessionID host:(NSString *)host directory:(NSString *)cwd;
+- (void)splitRight:(id)sender;
+- (void)splitBelow:(id)sender;
+- (void)nextPane:(id)sender;
+- (void)closePane:(id)sender;
+- (void)focusPane:(LTTerminalView *)view;
+- (NSArray *)allTerminalViews;
+- (NSDictionary *)workspaceLayout;
+- (void)restoreWorkspaceLayout:(NSDictionary *)layout reconnect:(BOOL)reconnect;
 
 // Terminal actions
 - (void)copyFromActiveTerminal:(id)sender;
@@ -111,6 +126,12 @@
 @interface NSObject (LTWindowControllerDelegate)
 - (void)terminalWindowDidChangeTabs:(LTWindowController *)controller;
 - (void)terminalWindowWillClose:(LTWindowController *)controller;
+- (NSArray *)allTerminalViews;
+- (void)detachAllSessions;
 - (void)terminalWindowDidConfirmQuit:(BOOL)shouldQuit;
 - (void)newWindow:(id)sender;
+- (void)resumeLastSession:(id)sender;
+- (void)showSessions:(id)sender;
+- (void)saveWorkspace:(id)sender;
+- (void)openWorkspace:(id)sender;
 @end

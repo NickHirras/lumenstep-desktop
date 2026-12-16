@@ -450,10 +450,7 @@ static int lt_collect_child_pids(pid_t pid, pid_t *outPids, int maxOut) {
     return count;
 }
 
-static BOOL lt_session_has_elevated_foreground(int masterFd, pid_t childPid) {
-    if (masterFd < 0 || childPid <= 0) return NO;
-
-    pid_t fgPgrp = tcgetpgrp(masterFd);
+static BOOL lt_session_has_elevated_foreground(pid_t fgPgrp, pid_t childPid) {
     if (fgPgrp <= 0) {
         fgPgrp = childPid;
     }
@@ -957,10 +954,34 @@ static BOOL lt_session_has_elevated_foreground(int masterFd, pid_t childPid) {
     }
 }
 
+// A persistent shell owns a different PTY from the attached display client.
+// Linux exposes its foreground process group in field 8, after the comm field
+// (which may itself contain spaces and parentheses).
++ (pid_t)foregroundGroupForShell:(pid_t)pid {
+    if (pid <= 0) return -1;
+    char path[64], buf[1024];
+    snprintf(path, sizeof(path), "/proc/%ld/stat", (long)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    buf[n] = 0;
+    char *end = strrchr(buf, ')');
+    int group;
+    return end && sscanf(end + 1, " %*c %*d %*d %*d %*d %d", &group) == 1 ? group : -1;
+}
+
+- (void)setPaneShellPid:(pid_t)pid {
+    paneShellPid = pid;
+}
+
 - (void)_refreshElevatedStateNotify:(BOOL)notify {
-    BOOL next = (running && masterFd >= 0 && childPid > 0)
-        ? lt_session_has_elevated_foreground(masterFd, childPid)
-        : NO;
+    BOOL next = NO;
+    if (running && masterFd >= 0 && childPid > 0) {
+        pid_t group = paneShellPid ? [LTSession foregroundGroupForShell:paneShellPid] : tcgetpgrp(masterFd);
+        next = lt_session_has_elevated_foreground(group, paneShellPid ?: childPid);
+    }
     [self _setElevated:next notify:notify];
 }
 

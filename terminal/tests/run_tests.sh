@@ -27,6 +27,7 @@ echo "=== [2/3] Building and running LTTerminalView AppKit tests under Xvfb ==="
 gcc $objc_flags \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/LTTerminalView.m" \
+    "$repo_dir/terminal/LTSessionStore.m" \
     "$repo_dir/terminal/tests/test_view.m" \
     $gui_libs \
     -o "$build_dir/test_view"
@@ -37,10 +38,12 @@ echo "=== [3/3] Building and running LTWindow status indicator tests under Xvfb 
 gcc $objc_flags -Wno-unused-parameter -I"$repo_dir/terminal" \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/LTTerminalView.m" \
+    "$repo_dir/terminal/LTSessionStore.m" \
     "$repo_dir/terminal/LTWindow.m" \
     "$repo_dir/terminal/tests/test_window.m" \
     $gui_libs \
     -o "$build_dir/test_window"
 
 xvfb-run -a "$build_dir/test_window"
+bash "$repo_dir/terminal/tests/run_store_tests.sh"
 echo "=== All LumenStep Terminal tests PASSED ==="

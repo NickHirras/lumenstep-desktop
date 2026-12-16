@@ -134,21 +134,87 @@ static CGFloat ltHeaderHeight(void) {
 // LTTerminalTab
 // ============================================================================
 
+// The split hierarchy is the pane model. Its leaves, in visual order, are
+// terminal views. Only the focused leaf supplies the tab title and Find target.
+@interface LTPaneSplit : NSSplitView
+@end
+
+@implementation LTPaneSplit
+- (BOOL)isFlipped { return YES; }
+- (CGFloat)dividerThickness { return 5; }
+- (void)drawDividerInRect:(NSRect)rect {
+    LMFill(rect, 0x394252, 0);
+    NSRect grip = [self isVertical] ? NSMakeRect(NSMidX(rect)-1, NSMidY(rect)-14, 2, 28)
+                                    : NSMakeRect(NSMidX(rect)-14, NSMidY(rect)-1, 28, 2);
+    LMFill(grip, 0x8793a8, 1);
+}
+@end
+
+static void ltCollectPanes(NSView *node, NSMutableArray *panes) {
+    if ([node isKindOfClass:[LTTerminalView class]]) [panes addObject:node];
+    else for (NSView *child in [node subviews]) ltCollectPanes(child, panes);
+}
+
+// Store only geometry in the tree. The separate list of sessions makes it
+// possible to recover surviving panes when a shell exited during a crash.
+static NSDictionary *ltSplitLayout(NSView *node) {
+    if (![node isKindOfClass:[LTPaneSplit class]]) return [NSDictionary dictionary];
+    LTPaneSplit *split = (LTPaneSplit *)node;
+    NSView *first = [[split subviews] objectAtIndex:0];
+    NSView *second = [[split subviews] objectAtIndex:1];
+    BOOL vertical = [split isVertical];
+    CGFloat a = vertical ? NSWidth([first frame]) : NSHeight([first frame]);
+    CGFloat b = vertical ? NSWidth([second frame]) : NSHeight([second frame]);
+    NSDictionary *left = ltSplitLayout(first), *right = ltSplitLayout(second);
+    NSUInteger leftCount = [[left objectForKey:@"count"] unsignedIntegerValue] ?: 1;
+    NSUInteger rightCount = [[right objectForKey:@"count"] unsignedIntegerValue] ?: 1;
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:vertical], @"vertical",
+        [NSNumber numberWithDouble:a + b > 0 ? a / (a + b) : 0.5], @"fraction",
+        [NSNumber numberWithUnsignedInteger:leftCount + rightCount], @"count",
+        left, @"first", right, @"second", nil];
+}
+
+static void ltInstallPanes(LTPaneSplit *split, NSView *first, NSView *second, CGFloat fraction) {
+    NSRect a, b;
+    BOOL vertical = [split isVertical];
+    NSRect bounds = [split bounds];
+    CGFloat size = vertical ? NSWidth(bounds) : NSHeight(bounds);
+    NSDivideRect(bounds, &a, &b, floor(MAX(0, size - [split dividerThickness]) * fraction),
+                 vertical ? NSMinXEdge : NSMinYEdge);
+    NSDivideRect(b, &bounds, &b, [split dividerThickness], vertical ? NSMinXEdge : NSMinYEdge);
+    [first setFrame:a];
+    [second setFrame:b];
+    [split addSubview:first];
+    [split addSubview:second];
+    [split adjustSubviews];
+}
+
+static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree, NSRect frame) {
+    if (range.length == 1) return [panes objectAtIndex:range.location];
+    if ([[tree objectForKey:@"count"] unsignedIntegerValue] != range.length) tree = nil;
+    BOOL vertical = tree ? [[tree objectForKey:@"vertical"] boolValue] : NSWidth(frame) >= NSHeight(frame);
+    NSDictionary *left = [tree objectForKey:@"first"];
+    NSUInteger n = tree ? ([[left objectForKey:@"count"] unsignedIntegerValue] ?: 1) : range.length / 2;
+    if (n >= range.length) n = range.length / 2;
+    CGFloat fraction = [[tree objectForKey:@"fraction"] doubleValue];
+    if (!(fraction > 0 && fraction < 1)) fraction = 0.5;
+    LTPaneSplit *split = [[[LTPaneSplit alloc] initWithFrame:frame] autorelease];
+    [split setVertical:vertical];
+    NSView *a = ltBuildPaneTree(panes, NSMakeRange(range.location, n), left, frame);
+    NSView *b = ltBuildPaneTree(panes, NSMakeRange(range.location + n, range.length - n),
+                                [tree objectForKey:@"second"], frame);
+    ltInstallPanes(split, a, b, fraction);
+    return split;
+}
+
 @implementation LTTerminalTab
 
 - (id)initWithView:(LTTerminalView *)view tabNumber:(NSUInteger)num {
     self = [super init];
     if (!self) return nil;
-    terminalView = [view retain];
     tabNumber = num;
-    NSString *initial = [view terminalTitle];
-    if ([initial length] > 0) {
-        title = [initial copy];
-    } else {
-        title = [[NSString stringWithFormat:@"Shell %lu", (unsigned long)num] copy];
-    }
-    exited = [view hasExited];
-    elevated = [view isElevated];
+    [self setTerminalView:view];
     return self;
 }
 
@@ -163,7 +229,23 @@ static CGFloat ltHeaderHeight(void) {
     [view retain];
     [terminalView release];
     terminalView = view;
+    [self setTitle:[view terminalTitle]];
+    exited = [view hasExited];
+    elevated = [view isElevated];
 }
+
+- (NSView *)rootView {
+    NSView *root = terminalView;
+    while ([[root superview] isKindOfClass:[LTPaneSplit class]]) root = [root superview];
+    return root;
+}
+
+- (NSArray *)allTerminalViews {
+    NSMutableArray *views = [NSMutableArray array];
+    ltCollectPanes([self rootView], views);
+    return views;
+}
+
 - (NSString *)title { return title; }
 - (void)setTitle:(NSString *)newTitle {
     NSString *clean = [newTitle stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -1121,8 +1203,8 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     restartBtn = [makeLTPillButton(self, @"Restart Shell", NSMakeRect(0, 6, 122, 26),
                                    LTPillSecondary, controller, @selector(restartActiveTab:)) retain];
     [restartBtn setGlyph:LTGlyphRefresh];
-    closeBtn = [makeLTPillButton(self, @"Close Tab", NSMakeRect(0, 6, 88, 26),
-                                 LTPillPrimary, controller, @selector(closeActiveTab:)) retain];
+    closeBtn = [makeLTPillButton(self, @"Close", NSMakeRect(0, 6, 88, 26),
+                                 LTPillPrimary, controller, @selector(closePane:)) retain];
     [self layoutControls];
     return self;
 }
@@ -1138,6 +1220,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
 
 - (void)layoutControls {
     CGFloat w = NSWidth([self bounds]);
+    [closeBtn setTitle:[[[controller activeTab] allTerminalViews] count] > 1 ? @"Close Pane" : @"Close Tab"];
     [closeBtn setFrame:NSMakeRect(w - 102.0, 6.0, 88.0, 26.0)];
     [restartBtn setFrame:NSMakeRect(w - 232.0, 6.0, 122.0, 26.0)];
 }
@@ -1363,6 +1446,13 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     lastHandledKeyEvent = event;
 }
 
+- (BOOL)makeFirstResponder:(NSResponder *)responder {
+    BOOL accepted = [super makeFirstResponder:responder];
+    if (accepted && [responder isKindOfClass:[LTTerminalView class]])
+        [ltController focusPane:(LTTerminalView *)responder];
+    return accepted;
+}
+
 - (void)setLTController:(LTWindowController *)controller {
     ltController = controller;
 }
@@ -1395,10 +1485,8 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
 - (void)buildWindow;
 - (void)dismissConfirmWindow;
 - (void)forceCloseTabAtIndex:(NSInteger)index;
-- (void)showConfirmDialogWithTitle:(NSString *)winTitle
-                           heading:(NSString *)heading
-                           message:(NSString *)message
-                      confirmLabel:(NSString *)confirmLabel;
+- (void)presentConfirmationOfKind:(NSInteger)kind tabIndex:(NSInteger)index runningCount:(NSUInteger)count;
+- (void)forceClosePane:(LTTerminalView *)view;
 @end
 
 @implementation LTWindowController
@@ -1502,10 +1590,10 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     }
 
     [self layoutViews];
-    [self newTab:nil];
 }
 
 - (void)showWindow {
+    if (![tabs count]) [self newTab:nil];
     [window center];
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -1533,11 +1621,8 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
 
 - (NSUInteger)runningSessionCount {
     NSUInteger running = 0;
-    for (LTTerminalTab *tab in tabs) {
-        LTTerminalView *v = [tab terminalView];
-        if (v && ![v hasExited] && ![tab hasExited]) {
-            running++;
-        }
+    for (LTTerminalView *view in [self allTerminalViews]) {
+        if (![view hasExited]) running++;
     }
     return running;
 }
@@ -1582,7 +1667,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     [terminalHost setFrame:NSMakeRect(0, y, w, termH)];
     NSRect hostBounds = [terminalHost bounds];
     for (LTTerminalTab *tab in tabs) {
-        [[tab terminalView] setFrame:hostBounds];
+        [[tab rootView] setFrame:hostBounds];
     }
 
     [surface setNeedsDisplay:YES];
@@ -1612,7 +1697,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
 // Terminal View Lifecycle & Notifications
 // ============================================================================
 
-- (LTTerminalView *)createTerminalViewAndStart {
+- (LTTerminalView *)createPane:(NSString *)sessionID host:(NSString *)host directory:(NSString *)cwd {
     NSRect bounds = [terminalHost bounds];
     if (NSWidth(bounds) < 40 || NSHeight(bounds) < 40) {
         bounds = NSMakeRect(0, 0, 960, 540);
@@ -1626,8 +1711,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     [nc addObserver:self selector:@selector(terminalDidExit:) name:LTTerminalDidExit object:view];
     [nc addObserver:self selector:@selector(terminalElevatedDidChange:) name:LTTerminalElevatedDidChange object:view];
 
-    [terminalHost addSubview:view];
-    [view startShell];
+    [view startSession:sessionID host:host directory:cwd];
     return view;
 }
 
@@ -1688,8 +1772,18 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
 // Tab Management
 // ============================================================================
 
+- (NSString *)localDirectory {
+    LTTerminalView *view = [self activeTerminalView];
+    return [[view sessionHost] length] ? nil : [view workingDirectory];
+}
+
 - (void)newTab:(id)sender {
-    LTTerminalView *view = [self createTerminalViewAndStart];
+    [self openSession:nil host:nil directory:[self localDirectory]];
+}
+
+- (void)openSession:(NSString *)sessionID host:(NSString *)host directory:(NSString *)cwd {
+    LTTerminalView *view = [self createPane:sessionID host:host directory:cwd];
+    [terminalHost addSubview:view];
     LTTerminalTab *tab = [[[LTTerminalTab alloc] initWithView:view tabNumber:nextTabNumber++] autorelease];
     [tabs addObject:tab];
     [self selectTabAtIndex:(NSInteger)([tabs count] - 1)];
@@ -1699,12 +1793,139 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     }
 }
 
+- (NSArray *)allTerminalViews {
+    NSMutableArray *views = [NSMutableArray array];
+    for (LTTerminalTab *tab in tabs) [views addObjectsFromArray:[tab allTerminalViews]];
+    return views;
+}
+
+- (NSDictionary *)workspaceLayout {
+    NSMutableArray *savedTabs = [NSMutableArray array];
+    for (LTTerminalTab *tab in tabs) {
+        NSArray *views = [tab allTerminalViews];
+        NSMutableArray *panes = [NSMutableArray array];
+        for (LTTerminalView *view in views) {
+            [panes addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                [view sessionID] ?: @"", @"id", [view sessionHost] ?: @"", @"host",
+                [view workingDirectory] ?: @"", @"cwd", nil]];
+        }
+        [savedTabs addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            panes, @"panes", ltSplitLayout([tab rootView]), @"tree",
+            [NSNumber numberWithUnsignedInteger:[views indexOfObjectIdenticalTo:[tab terminalView]]], @"active", nil]];
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:savedTabs, @"tabs",
+        [NSNumber numberWithInteger:activeIndex], @"active",
+        [NSNumber numberWithDouble:NSWidth([surface bounds])], @"width",
+        [NSNumber numberWithDouble:NSHeight([surface bounds])], @"height",
+        [NSNumber numberWithDouble:fontSize], @"fontSize", nil];
+}
+
+- (void)restoreWorkspaceLayout:(NSDictionary *)layout reconnect:(BOOL)reconnect {
+    if ([tabs count]) return;
+    CGFloat width = [[layout objectForKey:@"width"] doubleValue];
+    CGFloat height = [[layout objectForKey:@"height"] doubleValue];
+    NSRect screen = [[NSScreen mainScreen] visibleFrame];
+    if (width >= 560 && height >= 380)
+        [window setContentSize:NSMakeSize(MIN(width, NSWidth(screen)), MIN(height, NSHeight(screen)))];
+    CGFloat size = [[layout objectForKey:@"fontSize"] doubleValue];
+    if (size >= kMinFontSize && size <= kMaxFontSize) fontSize = size;
+    for (NSDictionary *savedTab in [layout objectForKey:@"tabs"]) {
+        NSMutableArray *views = [NSMutableArray array];
+        for (NSDictionary *pane in [savedTab objectForKey:@"panes"]) {
+            NSString *host = [pane objectForKey:@"host"];
+            NSString *sid = reconnect ? [pane objectForKey:@"id"] : nil;
+            if (reconnect && ![sid length]) continue;
+            NSString *cwd = [host length] ? nil : [pane objectForKey:@"cwd"];
+            [views addObject:[self createPane:sid host:(reconnect && [host length] ? host : nil)
+                                    directory:[cwd length] ? cwd : nil]];
+        }
+        if (![views count]) continue;
+        NSView *root = ltBuildPaneTree(views, NSMakeRange(0, [views count]), [savedTab objectForKey:@"tree"],
+                                       [terminalHost bounds]);
+        [terminalHost addSubview:root];
+        NSUInteger selected = MIN([[savedTab objectForKey:@"active"] unsignedIntegerValue], [views count] - 1);
+        LTTerminalTab *tab = [[[LTTerminalTab alloc] initWithView:[views objectAtIndex:selected]
+                                                      tabNumber:nextTabNumber++] autorelease];
+        [tabs addObject:tab];
+    }
+    if ([tabs count]) [self selectTabAtIndex:MIN([[layout objectForKey:@"active"] unsignedIntegerValue], [tabs count]-1)];
+}
+
+- (void)focusPane:(LTTerminalView *)view {
+    LTTerminalTab *tab = [self activeTab];
+    if ([tab terminalView] == view || ![[tab allTerminalViews] containsObject:view]) return;
+    if (findVisible) [[tab terminalView] findText:@"" backwards:NO];
+    [tab setTerminalView:view];
+    [self syncChromeAndTitle];
+    if (findVisible) [self performFindWithText:[findBar queryText] backwards:NO];
+}
+
+- (void)splitActivePaneVertically:(BOOL)vertical {
+    LTTerminalView *view = [self activeTerminalView];
+    NSRect frame = [view frame];
+    if (!view || (vertical ? NSWidth(frame) < 320 : NSHeight(frame) < 180)) {
+        NSBeep();
+        return;
+    }
+    LTTerminalView *fresh = [self createPane:nil host:nil directory:[self localDirectory]];
+    LTPaneSplit *split = [[[LTPaneSplit alloc] initWithFrame:frame] autorelease];
+    [split setVertical:vertical];
+    [[view superview] replaceSubview:view with:split];
+    ltInstallPanes(split, view, fresh, 0.5);
+    [window makeFirstResponder:fresh];
+}
+
+- (void)splitRight:(id)sender { [self splitActivePaneVertically:YES]; }
+- (void)splitBelow:(id)sender { [self splitActivePaneVertically:NO]; }
+
+- (void)nextPane:(id)sender {
+    NSArray *panes = [[self activeTab] allTerminalViews];
+    if ([panes count] < 2) return;
+    NSUInteger index = [panes indexOfObjectIdenticalTo:[self activeTerminalView]];
+    [window makeFirstResponder:[panes objectAtIndex:(index + 1) % [panes count]]];
+}
+
+- (void)closePane:(id)sender {
+    LTTerminalView *view = [self activeTerminalView];
+    if (![[view superview] isKindOfClass:[LTPaneSplit class]]) {
+        [self closeActiveTab:sender];
+    } else if ([view hasExited]) {
+        [self forceClosePane:view];
+    } else {
+        [self presentConfirmationOfKind:4 tabIndex:activeIndex runningCount:1];
+    }
+}
+
+- (void)forceClosePane:(LTTerminalView *)view {
+    NSView *split = [view superview];
+    if (![split isKindOfClass:[LTPaneSplit class]]) return;
+    // A confirmation panel can remain open while the user switches tabs.
+    LTTerminalTab *owner = nil;
+    for (LTTerminalTab *tab in tabs) {
+        if ([tab terminalView] == view) { owner = tab; break; }
+    }
+    if (!owner) return;
+    NSArray *children = [split subviews];
+    NSView *other = [children objectAtIndex:([children objectAtIndex:0] == view ? 1 : 0)];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:nil object:view];
+    [view stopShell];
+    [other retain];
+    [other removeFromSuperview];
+    [other setFrame:[split frame]];
+    [[split superview] replaceSubview:split with:other];
+    NSView *next = other;
+    while ([next isKindOfClass:[LTPaneSplit class]]) next = [[next subviews] objectAtIndex:0];
+    [owner setTerminalView:(LTTerminalView *)next];
+    [other release];
+    [self selectTabAtIndex:activeIndex];
+}
+
 - (void)selectTabAtIndex:(NSInteger)index {
     if (index < 0 || (NSUInteger)index >= [tabs count]) return;
     activeIndex = index;
     NSRect hostBounds = [terminalHost bounds];
     for (NSUInteger i = 0; i < [tabs count]; i++) {
-        LTTerminalView *v = [[tabs objectAtIndex:i] terminalView];
+        NSView *v = [[tabs objectAtIndex:i] rootView];
         BOOL isActive = ((NSInteger)i == activeIndex);
         [v setFrame:hostBounds];
         [v setHidden:!isActive];
@@ -1745,17 +1966,12 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     LTTerminalTab *tab = [self activeTab];
     if (!tab) return;
     LTTerminalView *oldView = [tab terminalView];
-    if (oldView) {
-        [[NSNotificationCenter defaultCenter] removeObserver:self name:nil object:oldView];
-        [oldView stopShell];
-        [oldView removeFromSuperview];
-    }
-    LTTerminalView *fresh = [self createTerminalViewAndStart];
+    LTTerminalView *fresh = [self createPane:nil host:nil directory:[self localDirectory]];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:nil object:oldView];
+    [oldView stopShell];
+    [fresh setFrame:[oldView frame]];
+    [[oldView superview] replaceSubview:oldView with:fresh];
     [tab setTerminalView:fresh];
-    [tab setExited:NO];
-    [tab setElevated:[fresh isElevated]];
-    NSString *freshTitle = [fresh terminalTitle];
-    if ([freshTitle length] > 0) [tab setTitle:freshTitle];
     [self selectTabAtIndex:activeIndex];
     if (ltTestLogging()) {
         NSLog(@"LumenTerminal: restart-tab active=%ld", (long)activeIndex);
@@ -1770,33 +1986,22 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
 - (void)requestCloseTabAtIndex:(NSInteger)index {
     if (index < 0 || (NSUInteger)index >= [tabs count]) return;
     LTTerminalTab *tab = [tabs objectAtIndex:(NSUInteger)index];
-    LTTerminalView *v = [tab terminalView];
-    BOOL running = (v && ![v hasExited] && ![tab hasExited]);
-    if (!running) {
-        [self forceCloseTabAtIndex:index];
-        return;
+    NSUInteger running = 0;
+    for (LTTerminalView *view in [tab allTerminalViews]) {
+        if (![view hasExited]) running++;
     }
-
-    pendingCloseTabIndex = index;
-    confirmKind = 1;
-    NSString *msg = [NSString stringWithFormat:
-        @"A shell session is still running in “%@”. Closing this tab will terminate its running process.",
-        [tab title]];
-    [self showConfirmDialogWithTitle:@"Close Terminal Tab?"
-                             heading:@"Close running tab?"
-                             message:msg
-                        confirmLabel:@"Close Tab"];
+    if (running) [self presentConfirmationOfKind:1 tabIndex:index runningCount:running];
+    else [self forceCloseTabAtIndex:index];
 }
 
 - (void)forceCloseTabAtIndex:(NSInteger)index {
     if (index < 0 || (NSUInteger)index >= [tabs count]) return;
     LTTerminalTab *tab = [[[tabs objectAtIndex:(NSUInteger)index] retain] autorelease];
-    LTTerminalView *v = [tab terminalView];
-    if (v) {
+    for (LTTerminalView *v in [tab allTerminalViews]) {
         [[NSNotificationCenter defaultCenter] removeObserver:self name:nil object:v];
         [v stopShell];
-        [v removeFromSuperview];
     }
+    [[tab rootView] removeFromSuperview];
     [tabs removeObjectAtIndex:(NSUInteger)index];
     if (ltTestLogging()) {
         NSLog(@"LumenTerminal: closed-tab index=%ld remaining=%lu",
@@ -1819,12 +2024,9 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
 }
 
 - (void)stopAllSessions {
-    for (LTTerminalTab *tab in tabs) {
-        LTTerminalView *v = [tab terminalView];
-        if (v) {
-            [[NSNotificationCenter defaultCenter] removeObserver:self name:nil object:v];
-            [v stopShell];
-        }
+    for (LTTerminalView *v in [self allTerminalViews]) {
+        [[NSNotificationCenter defaultCenter] removeObserver:self name:nil object:v];
+        [v stopShell];
     }
 }
 
@@ -1916,9 +2118,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     if (newSize < kMinFontSize) newSize = kMinFontSize;
     if (newSize > kMaxFontSize) newSize = kMaxFontSize;
     fontSize = newSize;
-    for (LTTerminalTab *tab in tabs) {
-        [[tab terminalView] setFontSize:fontSize];
-    }
+    for (LTTerminalView *view in [self allTerminalViews]) [view setFontSize:fontSize];
     [zoomPill setNeedsDisplay:YES];
     if (ltTestLogging()) {
         NSLog(@"LumenTerminal: zoom fontSize=%.1f", (double)fontSize);
@@ -1942,6 +2142,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
 // ============================================================================
 
 - (void)dismissConfirmWindow {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(confirmKeep:) object:nil];
     if (confirmWindow) {
         [confirmWindow setDelegate:nil];
         [confirmWindow orderOut:nil];
@@ -1949,41 +2150,91 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
         [confirmWindow release];
         confirmWindow = nil;
     }
+    rememberKeep = nil;
+    [pendingViews release];
+    pendingViews = nil;
     confirmKind = 0;
     pendingCloseTabIndex = -1;
 }
 
-- (void)showConfirmDialogWithTitle:(NSString *)winTitle
-                           heading:(NSString *)heading
-                           message:(NSString *)message
-                      confirmLabel:(NSString *)confirmLabel {
-    NSInteger savedKind = confirmKind;
-    NSInteger savedIndex = pendingCloseTabIndex;
-    [self dismissConfirmWindow];
-    confirmKind = savedKind;
-    pendingCloseTabIndex = savedIndex;
+- (NSArray *)viewsForCloseKind:(NSInteger)kind tabIndex:(NSInteger)index {
+    if (kind == 3) return [delegate allTerminalViews];
+    if (kind == 2) return [self allTerminalViews];
+    if (index < 0 || (NSUInteger)index >= [tabs count]) return nil;
+    LTTerminalTab *tab = [tabs objectAtIndex:(NSUInteger)index];
+    if (kind == 1) return [tab allTerminalViews];
+    return [NSArray arrayWithObject:[tab terminalView]];
+}
 
-    NSRect wr = NSMakeRect(0, 0, 444, 178);
+- (void)presentConfirmationOfKind:(NSInteger)kind tabIndex:(NSInteger)index runningCount:(NSUInteger)count {
+    if (confirmKind == 3 || (confirmWindow && kind != 3)) {
+        [confirmWindow makeKeyAndOrderFront:nil];
+        return;
+    }
+    [self dismissConfirmWindow];
+    confirmKind = kind;
+    pendingCloseTabIndex = index;
+    pendingViews = [[self viewsForCloseKind:kind tabIndex:index] copy];
+    BOOL resumable = [pendingViews count] > 0;
+    BOOL remote = NO, local = NO;
+    for (LTTerminalView *view in pendingViews) {
+        if ([view hasExited]) continue;
+        if (![view sessionID]) resumable = NO;
+        if ([[view sessionHost] length]) remote = YES;
+        else local = YES;
+    }
+    if (resumable && [[NSUserDefaults standardUserDefaults] boolForKey:@"LTKeepOnClose"]) {
+        // Wait for applicationShouldTerminate: to return NSTerminateLater.
+        [self performSelector:@selector(confirmKeep:) withObject:nil afterDelay:0];
+        return;
+    }
+
+    NSString *title = kind == 1 ? @"Close Tab" : kind == 2 ? @"Close Window" :
+                      kind == 3 ? @"Quit Terminal" : @"Close Pane";
+    NSString *subject = count == 1 ? @"this session" :
+        [NSString stringWithFormat:@"%lu sessions", (unsigned long)count];
+    NSString *heading = [NSString stringWithFormat:resumable ? @"Keep %@ running?" : @"End %@?", subject];
+    NSString *message = resumable
+        ? @"Your work can continue in the background. Open Running Sessions to resume it later. Ending a session stops its running programs."
+        : @"A session cannot run in the background. Closing will end the selected sessions and their running programs.";
+    if (remote && !local) {
+        heading = @"Disconnect from the remote host?";
+        message = @"The remote sessions will keep running. Use Running Sessions to reconnect or end them.";
+    } else if (remote) {
+        message = resumable
+            ? @"Remote sessions will stay open. Keep local sessions running too, or end just the local ones."
+            : @"Some local sessions cannot run in the background. Closing ends local sessions and disconnects remote ones.";
+    }
+    NSRect wr = NSMakeRect(0, 0, 480, resumable ? 210 : 178);
     LTConfirmWindow *cw = [[LTConfirmWindow alloc] initWithContentRect:wr
         styleMask:NSTitledWindowMask | NSClosableWindowMask
-          backing:NSBackingStoreBuffered
-            defer:NO];
+          backing:NSBackingStoreBuffered defer:NO];
     [cw setReleasedWhenClosed:NO];
-    [cw setTitle:winTitle];
+    [cw setTitle:title];
     [cw setDelegate:(id)self];
-    [cw setConfirmTarget:self confirmAction:@selector(confirmDialogAccept:) cancelAction:@selector(confirmDialogCancel:)];
-
+    [cw setConfirmTarget:self confirmAction:resumable ? @selector(confirmKeep:) : @selector(confirmDialogCancel:)
+            cancelAction:@selector(confirmDialogCancel:)];
     LTConfirmContentView *cv = [[[LTConfirmContentView alloc] initWithFrame:wr heading:heading message:message] autorelease];
     [cw setContentView:cv];
-
-    makeLTPillButton(cv, @"Cancel", NSMakeRect(222, 129, 92, 34),
+    CGFloat y = NSHeight(wr) - 48;
+    if (resumable) {
+        rememberKeep = [[[NSButton alloc] initWithFrame:NSMakeRect(74, 108, 386, 26)] autorelease];
+        [rememberKeep setButtonType:NSSwitchButton];
+        [rememberKeep setFont:LMFont(12.5, NO)];
+        [rememberKeep setTitle:@"Always keep sessions running when closing"];
+        [cv addSubview:rememberKeep];
+        makeLTPillButton(cv, remote && !local ? @"Disconnect" : @"Keep Running", NSMakeRect(330, y, 132, 34),
+                         LTPillPrimary, self, @selector(confirmKeep:));
+    }
+    makeLTPillButton(cv, @"Cancel", NSMakeRect(resumable ? 228 : 370, y, 92, 34),
                      LTPillSecondary, self, @selector(confirmDialogCancel:));
-    makeLTPillButton(cv, confirmLabel, NSMakeRect(322, 129, 104, 34),
-                     LTPillDestructive, self, @selector(confirmDialogAccept:));
+    if (local || !resumable) {
+        NSString *endTitle = remote ? @"End Local" : count == 1 ? @"End Session" : @"End Sessions";
+        makeLTPillButton(cv, endTitle, NSMakeRect(18, y, 132, 34),
+                         LTPillDestructive, self, @selector(confirmDialogAccept:));
+    }
 
     confirmWindow = cw;
-
-    // Position centered over our terminal window
     NSRect pf = [window frame];
     NSRect cf = [confirmWindow frame];
     CGFloat cx = NSMinX(pf) + floor((NSWidth(pf) - NSWidth(cf)) / 2.0);
@@ -1992,57 +2243,53 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     [confirmWindow makeKeyAndOrderFront:nil];
 
     if (ltTestLogging()) {
-        NSLog(@"LumenTerminal: confirm-open kind=%ld title=<%@>", (long)confirmKind, winTitle);
+        NSLog(@"LumenTerminal: confirm-open kind=%ld title=<%@>", (long)confirmKind, title);
     }
 }
 
 - (void)presentQuitConfirmationWithRunningCount:(NSUInteger)count {
-    confirmKind = 3;
-    pendingCloseTabIndex = -1;
-    NSString *msg = (count == 1)
-        ? @"1 terminal session is still running. Quitting Lumen Terminal will terminate the active process."
-        : [NSString stringWithFormat:@"%lu terminal sessions are still running. Quitting Lumen Terminal will terminate all active processes.",
-           (unsigned long)count];
-    [self showConfirmDialogWithTitle:@"Quit Lumen Terminal?"
-                             heading:@"Quit with running sessions?"
-                             message:msg
-                        confirmLabel:@"Quit"];
+    [self presentConfirmationOfKind:3 tabIndex:-1 runningCount:count];
 }
 
 - (void)confirmDialogCancel:(id)sender {
     NSInteger kind = confirmKind;
-    if (ltTestLogging()) {
-        NSLog(@"LumenTerminal: confirm-cancel kind=%ld", (long)kind);
-    }
     [self dismissConfirmWindow];
-    if (kind == 3 && [delegate respondsToSelector:@selector(terminalWindowDidConfirmQuit:)]) {
-        [delegate terminalWindowDidConfirmQuit:NO];
-    }
+    if (kind == 3) [delegate terminalWindowDidConfirmQuit:NO];
     [window makeKeyAndOrderFront:nil];
     LTTerminalView *active = [self activeTerminalView];
     if (active) [window makeFirstResponder:active];
 }
 
-- (void)confirmDialogAccept:(id)sender {
+- (void)finishCloseKeepingSessions:(BOOL)keep {
     NSInteger kind = confirmKind;
     NSInteger idx = pendingCloseTabIndex;
-    if (ltTestLogging()) {
-        NSLog(@"LumenTerminal: confirm-accept kind=%ld index=%ld", (long)kind, (long)idx);
+    NSArray *views = [self viewsForCloseKind:kind tabIndex:idx];
+    // This dialog is nonmodal. Never close a replacement tab or new pane.
+    if (!kind || (kind == 4 && idx != activeIndex) || ![views isEqualToArray:pendingViews]) {
+        [self confirmDialogCancel:nil];
+        return;
+    }
+    if (keep) {
+        if ([rememberKeep state] == NSOnState)
+            [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LTKeepOnClose"];
+        if (kind == 3) [delegate detachAllSessions];
+        else for (LTTerminalView *view in views) [view detachShell];
     }
     [self dismissConfirmWindow];
-
     if (kind == 1) {
         [self forceCloseTabAtIndex:idx];
     } else if (kind == 2) {
         closingConfirmed = YES;
-        [self stopAllSessions];
         [window close];
     } else if (kind == 3) {
-        if ([delegate respondsToSelector:@selector(terminalWindowDidConfirmQuit:)]) {
-            [delegate terminalWindowDidConfirmQuit:YES];
-        }
+        [delegate terminalWindowDidConfirmQuit:YES];
+    } else if (kind == 4) {
+        [self forceClosePane:[views objectAtIndex:0]];
     }
 }
+
+- (void)confirmKeep:(id)sender { [self finishCloseKeepingSessions:YES]; }
+- (void)confirmDialogAccept:(id)sender { [self finishCloseKeepingSessions:NO]; }
 
 // ============================================================================
 // NSWindowDelegate
@@ -2062,16 +2309,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
         return YES;
     }
 
-    confirmKind = 2;
-    pendingCloseTabIndex = -1;
-    NSString *msg = (running == 1)
-        ? @"1 terminal session is still running in this window. Closing the window will terminate the active process."
-        : [NSString stringWithFormat:@"%lu terminal sessions are still running in this window. Closing the window will terminate all active processes.",
-           (unsigned long)running];
-    [self showConfirmDialogWithTitle:@"Close Terminal Window?"
-                             heading:@"Close running terminal?"
-                             message:msg
-                        confirmLabel:@"Close Window"];
+    [self presentConfirmationOfKind:2 tabIndex:-1 runningCount:running];
     return NO;
 }
 
@@ -2221,6 +2459,14 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     // Ctrl+Shift+<letter> terminal app commands (plain Ctrl+<letter> MUST reach the shell!)
     if (hasShift && !hasAlt) {
         switch (ch) {
+            case 'd': [self splitRight:nil]; return YES;
+            case 'e': [self splitBelow:nil]; return YES;
+            case 'p': [self nextPane:nil]; return YES;
+            case 'x': [self closePane:nil]; return YES;
+            case 'r': [delegate resumeLastSession:nil]; return YES;
+            case 'm': [delegate showSessions:nil]; return YES;
+            case 's': [delegate saveWorkspace:nil]; return YES;
+            case 'o': [delegate openWorkspace:nil]; return YES;
             case 't': [self newTab:nil]; return YES;
             case 'w': [self closeActiveTab:nil]; return YES;
             case 'n':

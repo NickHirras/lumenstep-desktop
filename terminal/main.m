@@ -2,12 +2,19 @@
 #import "LTWindow.h"
 #import <GNUstepGUI/GSTheme.h>
 #include <stdlib.h>
+#include <unistd.h>
+#import "LTManager.h"
+#import "LTWorkspace.h"
+#import "LTSessionStore.h"
 
 @interface LTAppDelegate : NSObject {
     NSMutableArray *windows;
     GSTheme *lumenTheme;
     NSMenu *tabsMenu;
     BOOL awaitingQuitConfirm;
+    LTManager *manager;
+    LTWorkspace *workspace;
+    NSTimer *refresh;
 }
 - (void)newWindow:(id)sender;
 - (void)rebuildTabsMenu;
@@ -23,6 +30,8 @@
 }
 
 - (void)dealloc {
+    [manager release];
+    [workspace release];
     [windows release];
     [lumenTheme release];
     [tabsMenu release];
@@ -30,6 +39,8 @@
 }
 
 - (void)loadLumenTheme {
+    // The launcher passes -GSTheme. Activating it twice recursively installs its cell overrides.
+    if ([NSStringFromClass([[GSTheme theme] class]) isEqualToString:@"LumenTheme"]) return;
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *bundleParent = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
     NSString *grandParent = [bundleParent stringByDeletingLastPathComponent];
@@ -119,6 +130,22 @@
     [[mainMenu addItemWithTitle:@"Tabs" action:NULL keyEquivalent:@""] setSubmenu:tabsMenu];
     [self rebuildTabsMenu];
 
+    NSMenu *sessions = [[[NSMenu alloc] initWithTitle:@"Sessions"] autorelease];
+    [[mainMenu addItemWithTitle:@"Sessions" action:NULL keyEquivalent:@""] setSubmenu:sessions];
+    [self addItemTo:sessions title:@"Running Sessions…" action:@selector(showSessions:) target:self keyEquivalent:@"M" modifierMask:ctrlShift];
+    [self addItemTo:sessions title:@"Resume Last Session" action:@selector(resumeLastSession:) target:self keyEquivalent:@"R" modifierMask:ctrlShift];
+    [sessions addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:sessions title:@"Split Right" action:@selector(splitRight:) target:self keyEquivalent:@"D" modifierMask:ctrlShift];
+    [self addItemTo:sessions title:@"Split Below" action:@selector(splitBelow:) target:self keyEquivalent:@"E" modifierMask:ctrlShift];
+    [self addItemTo:sessions title:@"Next Pane" action:@selector(nextPane:) target:self keyEquivalent:@"P" modifierMask:ctrlShift];
+    [self addItemTo:sessions title:@"Close Pane" action:@selector(closePane:) target:self keyEquivalent:@"X" modifierMask:ctrlShift];
+    [sessions addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:sessions title:@"Save Workspace…" action:@selector(saveWorkspace:) target:self keyEquivalent:@"S" modifierMask:ctrlShift];
+    [self addItemTo:sessions title:@"Open Workspace…" action:@selector(openWorkspace:) target:self keyEquivalent:@"O" modifierMask:ctrlShift];
+    if (getenv("LUMEN_INSTALLED") && !access("/usr/bin/loginctl", X_OK) && !access("/usr/bin/systemd-run", X_OK)) {
+        NSMenuItem *toggle = [self addItemTo:sessions title:@"Keep Sessions After Logout" action:@selector(toggleLogout:) target:self keyEquivalent:@"" modifierMask:0];
+        [toggle setState:[[NSUserDefaults standardUserDefaults] boolForKey:@"LTKeepAfterLogout"] ? NSOnState : NSOffState];
+    }
     [NSApp setMainMenu:mainMenu];
 }
 
@@ -168,6 +195,121 @@
     [windows addObject:ctrl];
     [ctrl showWindow];
     [self rebuildTabsMenu];
+}
+
+- (NSArray *)allTerminalViews {
+    NSMutableArray *views = [NSMutableArray array];
+    for (LTWindowController *ctrl in windows) [views addObjectsFromArray:[ctrl allTerminalViews]];
+    return views;
+}
+
+- (void)detachAllSessions {
+    for (LTTerminalView *view in [self allTerminalViews]) [view detachShell];
+}
+
+- (void)splitRight:(id)sender { [[self activeController] splitRight:sender]; }
+- (void)splitBelow:(id)sender { [[self activeController] splitBelow:sender]; }
+- (void)nextPane:(id)sender { [[self activeController] nextPane:sender]; }
+- (void)closePane:(id)sender { [[self activeController] closePane:sender]; }
+
+- (void)showSessions:(id)sender {
+    if (!manager) manager = [[LTManager alloc] initWithDelegate:self];
+    [manager show:sender];
+}
+
+- (void)openSession:(NSString *)sid host:(NSString *)host directory:(NSString *)cwd {
+    if (sid) {
+        for (LTWindowController *ctrl in windows) {
+            for (LTTerminalTab *tab in [ctrl tabs]) {
+                for (LTTerminalView *view in [tab allTerminalViews]) {
+                    if (![view hasExited] && [[view sessionID] isEqual:sid] &&
+                        [([view sessionHost] ?: @"") isEqual:(host ?: @"")]) {
+                        [ctrl selectTabAtIndex:[[ctrl tabs] indexOfObject:tab]];
+                        [[ctrl window] makeKeyAndOrderFront:nil];
+                        [[ctrl window] makeFirstResponder:view];
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    LTWindowController *ctrl = [self activeController];
+    if (!ctrl) {
+        ctrl = [[[LTWindowController alloc] initWithDelegate:self] autorelease];
+        [windows addObject:ctrl];
+    }
+    [ctrl openSession:sid host:host directory:cwd];
+    [[ctrl window] makeKeyAndOrderFront:nil];
+}
+
+- (void)session:(NSString *)sid host:(NSString *)host didRename:(NSString *)name {
+    for (LTTerminalView *view in [self allTerminalViews])
+        if ([[view sessionID] isEqual:sid] && [([view sessionHost] ?: @"") isEqual:(host ?: @"")])
+            [view updateSessionInfo:[NSDictionary dictionaryWithObject:name forKey:@"customName"]];
+}
+
+- (void)resumeLastSession:(id)sender {
+    NSDictionary *latest = [[LTSessionStore sessionsForHost:nil error:NULL] firstObject];
+    if (latest && ![[latest objectForKey:@"attached"] boolValue])
+        [self openSession:[latest objectForKey:@"id"] host:nil directory:nil];
+    else [self showSessions:sender];
+}
+
+- (NSArray *)windowLayouts {
+    NSMutableArray *layouts = [NSMutableArray array];
+    for (LTWindowController *ctrl in windows)
+        if ([[ctrl tabs] count]) [layouts addObject:[ctrl workspaceLayout]];
+    return layouts;
+}
+
+- (void)restoreLayouts:(NSArray *)layouts reconnect:(BOOL)reconnect {
+    for (NSDictionary *layout in layouts) {
+        LTWindowController *ctrl = [[[LTWindowController alloc] initWithDelegate:self] autorelease];
+        [windows addObject:ctrl];
+        [ctrl restoreWorkspaceLayout:layout reconnect:reconnect];
+        [ctrl showWindow];
+    }
+    [self rebuildTabsMenu];
+}
+
+- (void)saveWorkspace:(id)sender { [workspace showSaving:YES]; }
+- (void)openWorkspace:(id)sender { [workspace showSaving:NO]; }
+
+- (void)refreshSessions:(NSTimer *)timer {
+    [workspace checkpoint:[self windowLayouts]];
+    // Query the server only while a newly attached client still needs its shell PID.
+    NSMutableArray *pending = [NSMutableArray array];
+    for (LTTerminalView *view in [self allTerminalViews]) {
+        if ([view needsSessionInfo]) [pending addObject:view];
+        else [view checkForegroundJob];
+    }
+    if (![pending count]) return;
+    for (NSDictionary *info in [LTSessionStore sessionsForHost:nil error:NULL])
+        for (LTTerminalView *view in pending)
+            if ([[info objectForKey:@"id"] isEqual:[view sessionID]]) [view updateSessionInfo:info];
+}
+
+- (void)toggleLogout:(NSMenuItem *)sender {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if ([defaults boolForKey:@"LTKeepAfterLogout"]) {
+        [defaults setBool:NO forKey:@"LTKeepAfterLogout"];
+        [sender setState:NSOffState];
+        NSRunAlertPanel(@"Terminal", @"Future session servers will use the normal login lifetime. Account-wide lingering stays enabled. Existing sessions are unchanged.", @"OK", nil, nil);
+        return;
+    }
+    if (NSRunAlertPanel(@"Keep sessions after logout?",
+        @"This enables lingering for your entire account. Your user services can start at boot and continue after logout. The change applies to Terminal once all current sessions have ended. Restarting the computer ends running commands.",
+        @"Cancel", @"Enable", nil) != NSAlertAlternateReturn) return;
+    NSTask *task = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/loginctl"
+        arguments:[NSArray arrayWithObject:@"enable-linger"]];
+    [task waitUntilExit];
+    if ([task terminationStatus]) {
+        NSRunAlertPanel(@"Terminal", @"Could not enable lingering for this account.", @"OK", nil, nil);
+        return;
+    }
+    [defaults setBool:YES forKey:@"LTKeepAfterLogout"];
+    [defaults synchronize];
+    [sender setState:NSOnState];
 }
 
 - (void)newTab:(id)sender {
@@ -244,6 +386,7 @@
 - (void)terminalWindowWillClose:(LTWindowController *)controller {
     [[controller retain] autorelease];
     [windows removeObject:controller];
+    [workspace checkpoint:[self windowLayouts]];
     [self rebuildTabsMenu];
 }
 
@@ -264,10 +407,22 @@
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     [self loadLumenTheme];
-    if (getenv("LUMEN_DESKTOP") || getenv("LUMEN_TERMINAL_MENU")) {
-        [self installMainMenu];
+    [LTTerminalView enablePersistentSessions];
+    [self installMainMenu];
+    workspace = [[LTWorkspace alloc] initWithDelegate:self];
+    if (!getenv("LUMEN_CHANGE_PASSWORD")) {
+        NSArray *live = [LTSessionStore sessionsForHost:nil error:NULL];
+        [self restoreLayouts:[workspace recoverableWindows:live] reconnect:YES];
     }
-    [self newWindow:nil];
+    if (![windows count]) [self newWindow:nil];
+    [workspace checkpoint:[self windowLayouts]];
+    refresh = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(refreshSessions:)
+                                            userInfo:nil repeats:YES];
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note {
+    [refresh invalidate];
+    [workspace discard];
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {

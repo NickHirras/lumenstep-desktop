@@ -13,6 +13,10 @@ extern NSString *const LTTerminalElevatedDidChange;
 
 @interface LTTerminalView : NSView {
     LTSession *session;
+    NSString *sessionID, *sessionHost, *customName, *initialDirectory;
+    pid_t panePid, jobGroup;
+    NSTimeInterval jobStart, modeCheckedAt;
+    BOOL jobFinished, paneAlternate;
 
     // Typography & cell grid metrics
     CGFloat fontSize;
@@ -69,7 +73,16 @@ extern NSString *const LTTerminalElevatedDidChange;
 }
 
 - (id)initWithFrame:(NSRect)frame;
++ (void)enablePersistentSessions;
 - (void)startShell;
+- (void)startSession:(NSString *)sid host:(NSString *)host directory:(NSString *)cwd;
+- (NSString *)sessionID;
+- (NSString *)sessionHost;
+- (NSString *)workingDirectory;
+- (BOOL)needsSessionInfo;
+- (void)checkForegroundJob;
+- (void)updateSessionInfo:(NSDictionary *)info;
+- (void)detachShell;
 - (void)stopShell;
 - (NSString *)terminalTitle;
 - (BOOL)hasExited;

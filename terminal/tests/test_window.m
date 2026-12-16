@@ -54,7 +54,7 @@ int main(void) {
 
     LTWindowController *ctrl = [[LTWindowController alloc] initWithDelegate:nil];
     LTWindow *win = [ctrl window];
-    [win makeKeyAndOrderFront:nil];
+    [ctrl showWindow];
     [ctrl layoutViews];
 
     NSView *surface = [win contentView];
@@ -140,6 +140,44 @@ int main(void) {
     LT_ASSERT(isGrayish(r, g, b),
               "Expected exited header dot to be gray, got (%.2f,%.2f,%.2f)", r, g, b);
 
+    // Split just the active pane. Focus, keyboard cycling and the restored
+    // split tree must agree on which shell receives input.
+    [tab1 setExited:NO];
+    LTTerminalView *first = [ctrl activeTerminalView];
+    [ctrl splitRight:nil];
+    LTTerminalView *right = [ctrl activeTerminalView];
+    LT_ASSERT(first != right && [[tab1 allTerminalViews] count] == 2, "Split right focuses its new shell");
+    LT_ASSERT(NSMinX([right frame]) > NSMaxX([first frame]), "Right pane starts after divider");
+    [ctrl splitBelow:nil];
+    LTTerminalView *below = [ctrl activeTerminalView];
+    LT_ASSERT(NSMinY([below frame]) > NSMaxY([right frame]), "Lower pane begins below divider");
+    LT_ASSERT([[ctrl allTerminalViews] count] == 4, "All views across two tabs");
+    [ctrl nextPane:nil];
+    LT_ASSERT([ctrl activeTerminalView] == first, "Cycle wraps around nested split");
+    [win makeFirstResponder:right];
+    LT_ASSERT([ctrl activeTerminalView] == right, "Mouse focus changes the active shell");
+    [ctrl selectPreviousTab:nil];
+    [ctrl selectNextTab:nil];
+    LT_ASSERT([win firstResponder] == right, "Switching tabs preserves pane focus");
+    NSDictionary *layout = [ctrl workspaceLayout];
+    LTWindowController *restored = [[LTWindowController alloc] initWithDelegate:nil];
+    [restored restoreWorkspaceLayout:layout reconnect:NO];
+    [restored showWindow];
+    NSArray *panes = [[restored activeTab] allTerminalViews];
+    LT_ASSERT([restored activeIndex] == 1 && [panes count] == 3, "Restored both tabs and nested panes");
+    if ([panes count] == 3) {
+        LTTerminalView *focused = [restored activeTerminalView];
+        LT_ASSERT(focused == [panes objectAtIndex:1], "Restored active pane");
+        LT_ASSERT([(NSSplitView *)[[panes objectAtIndex:0] superview] isVertical] && ![(NSSplitView *)[focused superview] isVertical],
+                  "Restored both split directions");
+        [focused stopShell];
+        [restored closePane:nil];
+        LT_ASSERT([[[restored activeTab] allTerminalViews] count] == 2 &&
+                  [restored activeTerminalView] == [panes objectAtIndex:2],
+                  "Closing a pane expands and focuses its sibling");
+    }
+    [restored stopAllSessions];
+    [restored release];
     [ctrl stopAllSessions];
     [ctrl release];
 

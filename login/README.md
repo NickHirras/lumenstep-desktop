@@ -43,6 +43,8 @@ Open **System Settings → Users** in a personal session. The panel uses Account
 
 **Change in Terminal** opens `/usr/bin/passwd` in Lumen Terminal. Type the current password and follow Debian’s prompts. No characters appear while typing. Close the tab after reading the result. Install `lumenstep-terminal` if you installed only the minimal session. Preview cannot modify the host account.
 
+Terminal can keep shells alive after a window closes. **Sessions → Keep Sessions After Logout** is optional and enables systemd lingering for the entire account. A new Terminal session server must start for the preference to take effect. The Settings password prompt always uses a temporary shell-independent PTY. See [Terminal session recovery](../terminal/README.md#keep-a-session-running).
+
 ## Launching applications
 
 Use **All Apps** or run `lumen-settings`, `lumen-files` or `lumen-editor notes.txt draft.md` in an installed session. The session adds a private shortcut for `SystemPreferences`, plus a `gio open`-backed `xdg-open` wrapper, to PATH. `SystemPreferences` opens System Settings, and the `xdg-open` wrapper delegates graphical opens to `gio` so custom URI handlers with quoted `Exec=` paths work under `XDG_CURRENT_DESKTOP=LumenStep`. Debian’s binaries in /usr/bin remain available. The launcher suppresses duplicate stock entries when the corresponding LumenStep application is available.

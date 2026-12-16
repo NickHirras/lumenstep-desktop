@@ -130,5 +130,94 @@ sleep .3
 wtype -M ctrl -M shift -k v -m shift -m ctrl -s 300 -k Return
 sleep .4
 grep -qx docs /tmp/selected
+# Each pane owns an independent shell. Sample files live in the disposable
+# container, and a non-exported variable proves we resume the actual shell.
+terminal_shortcut() {
+    wtype -M ctrl -M shift -k "$1" -m shift -m ctrl
+    sleep .7
+}
+terminal_command() {
+    wtype -s 120 -d 12 "$1" -k Return
+    sleep .35
+}
+check_clients() {
+    local count
+    for _ in {1..40}; do
+        count=$(tmux -L lumenstep-terminal list-clients | wc -l)
+        if [[ $count == "$1" ]]; then return; fi
+        sleep .15
+    done
+    echo "Expected $1 attached terminal clients, found $count" >&2
+    grim /out/terminal-clients-failed.png
+    return 1
+}
+mkdir -p /tmp/FieldNotes/{assets,drafts,public}
+terminal_command 'cd /tmp/FieldNotes; clear; ls --color=always -l'
+terminal_shortcut d
+terminal_command 'pwd | tee /tmp/pane-folder'
+grep -qx /tmp/FieldNotes /tmp/pane-folder
+terminal_command 'cd assets; clear; ls --color=always /opt'
+terminal_shortcut e
+check_clients 4
+terminal_command 'note=FieldNotes; echo "$note $$" >/tmp/pane-before'
+terminal_command 'cd /tmp/FieldNotes/public; clear; head -5 /etc/os-release'
+point 1599 999
+sleep 2
+grim /out/terminal-panes.png
+
+# Crash just the GUI, then check that all four original processes are
+# attached, the same pane has focus and it is still a nested split.
+tmux -L lumenstep-terminal list-sessions -F '#{pane_pid}' | sort >/tmp/pids-before
 if grep -Ei 'exception|unrecognized selector' /out/Terminal.log; then exit 1; fi
-echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY, Ctrl+Click URL dispatch, Shift+Arrow copy and paste, key repeat, rounded floating corners and square maximized corners' >/out/passed
+kill -KILL "$pid"
+check_clients 0
+sleep .5
+echo Terminal >/out/.launch
+mv /out/.launch /out/launch
+expect_active LumenTerminal
+check_clients 4
+sleep 1
+tmux -L lumenstep-terminal list-sessions -F '#{pane_pid}' | sort >/tmp/pids-after
+cmp /tmp/pids-before /tmp/pids-after
+terminal_command 'echo "$note $$" >/tmp/pane-after; stty size >/tmp/pane-size'
+cmp /tmp/pane-before /tmp/pane-after
+read -r rows cols </tmp/pane-size
+read -r full_rows full_cols </tmp/terminal-size
+((rows < full_rows && cols < full_cols))
+grim /out/terminal-recovered.png
+
+# Close the single-shell tab, keep it running and bring it back.
+wtype -M ctrl -k Tab -m ctrl
+sleep .4
+terminal_command 'book=Draft; echo "$book $$" >/tmp/tab-before'
+terminal_command 'clear; head -5 /etc/os-release'
+terminal_shortcut w
+grim /out/terminal-keep-running.png
+wtype -k Return
+check_clients 3
+sleep .4
+terminal_shortcut m
+sleep .8
+wlrctl toplevel list state:active | grep -F 'Running Sessions'
+grim /out/terminal-sessions.png
+wlrctl toplevel close 'title:Running Sessions'
+sleep .6
+terminal_shortcut r
+check_clients 4
+terminal_command 'echo "$book $$" >/tmp/tab-after'
+cmp /tmp/tab-before /tmp/tab-after
+
+# A named workspace reproduces the layout and folders with fresh shells.
+terminal_command 'cd /tmp/FieldNotes/drafts'
+terminal_shortcut s
+terminal_command 'Field Notes'
+terminal_shortcut o
+grim /out/terminal-workspace.png
+wtype -k Return
+check_clients 8
+sleep .5
+terminal_command 'pwd >/tmp/new-folder; echo "${book-unset}" >/tmp/new-book'
+grep -qx /tmp/FieldNotes/drafts /tmp/new-folder
+grep -qx unset /tmp/new-book
+if grep -Ei 'exception|unrecognized selector' /out/Terminal.log; then exit 1; fi
+echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY, Ctrl+Click URL dispatch, Shift+Arrow copy and paste, key repeat, rounded floating corners and square maximized corners, nested panes, crash recovery, live tab resume and fresh workspaces' >/out/passed

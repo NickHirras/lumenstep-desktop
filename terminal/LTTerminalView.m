@@ -4,10 +4,12 @@
 // clipboard, scrollback, search, and interactive keyboard/mouse handling.
 #import "LTTerminalView.h"
 #import "LTSession.h"
+#import "LTSessionStore.h"
 
 #include <ctype.h>
 #include <math.h>
 #include <time.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -507,6 +509,10 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
         [session release];
         session = nil;
     }
+    [sessionID release];
+    [sessionHost release];
+    [customName release];
+    [initialDirectory release];
     [regularFont release];
     [boldFont release];
     [italicFont release];
@@ -517,20 +523,143 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 
 // --- Public Fixed Interface ---
 
-- (void)startShell {
-    if (!session) return;
-    if ([session isRunning]) return;
+static BOOL persistentSessions;
 
++ (void)enablePersistentSessions { persistentSessions = YES; }
+
+- (NSString *)sessionID { return sessionID; }
+- (NSString *)sessionHost { return sessionHost; }
+
+- (NSString *)workingDirectory {
+    if ([sessionHost length]) return nil;
+    if (panePid > 0) {
+        NSString *path = [NSString stringWithFormat:@"/proc/%d/cwd", panePid];
+        NSString *cwd = [[NSFileManager defaultManager] pathContentOfSymbolicLinkAtPath:path];
+        if ([cwd isAbsolutePath]) return cwd;
+    }
+    return initialDirectory ?: NSHomeDirectory();
+}
+
+- (BOOL)needsSessionInfo {
+    return sessionID && ![sessionHost length] && !panePid && [session isRunning];
+}
+
+- (void)updateSessionInfo:(NSDictionary *)info {
+    if ([info objectForKey:@"pid"]) {
+        panePid = [[info objectForKey:@"pid"] intValue];
+        [session setPaneShellPid:panePid];
+    }
+    NSString *name = [info objectForKey:@"customName"];
+    if (!(name == customName || [name isEqual:customName])) {
+        [customName release];
+        customName = [name copy];
+        [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalTitleDidChange object:self];
+    }
+}
+
+- (void)startShell {
+    [self startSession:nil host:nil directory:nil];
+}
+
+- (void)startSession:(NSString *)sid host:(NSString *)host directory:(NSString *)cwd {
+    if (!session || [session isRunning]) return;
     [self _updateGridSizeForBounds:[self bounds]];
     scrollOffset = 0;
     keyboardSelection = hasSelection = NO;
     hasFindMatch = NO;
-    [session startDefaultShell];
+    // Password changes always get a dedicated, non-resumable, direct PTY.
+    if (!persistentSessions || getenv("LUMEN_CHANGE_PASSWORD")) {
+        [session startDefaultShell];
+    } else {
+        sessionID = [(sid ?: [[NSUUID UUID] UUIDString]) copy];
+        sessionHost = [host copy];
+        initialDirectory = [cwd copy];
+        NSArray *args = [LTSessionStore launchArgumentsForSession:sessionID host:host
+                                                       directory:cwd create:!sid];
+        if ([args count]) {
+            if (sid && ![host length]) {
+                // Only restore plain text from history. Never interpret old escape sequences.
+                NSString *text = [LTSessionStore historyForSession:sid host:nil];
+                if ([text length]) {
+                    NSCharacterSet *controls = [NSCharacterSet controlCharacterSet];
+                    NSMutableString *history = [NSMutableString string];
+                    NSArray *lines = [text componentsSeparatedByString:@"\n"];
+                    for (NSUInteger i = 0; i + 1 < [lines count]; i++) {
+                        NSString *line = [lines objectAtIndex:i];
+                        NSString *safe = [[line componentsSeparatedByCharactersInSet:controls]
+                            componentsJoinedByString:@""];
+                        [history appendString:safe];
+                        [history appendString:@"\r\n"];
+                    }
+                    // The attach redraw overwrites the visible grid. Push the
+                    // entire saved history above it before that first repaint.
+                    for (int row = 1; row < [session rows]; row++) [history appendString:@"\r\n"];
+                    NSData *data = [history dataUsingEncoding:NSUTF8StringEncoding];
+                    [session feedOutputBytes:[data bytes] length:[data length]];
+                }
+            }
+            [session startWithShell:[args objectAtIndex:0]
+                          arguments:[args subarrayWithRange:NSMakeRange(1, [args count]-1)]
+                   workingDirectory:[host length] ? nil : cwd];
+        }
+        if (![session isRunning]) {
+            [sessionID release];
+            sessionID = nil;
+            NSBeep();
+        }
+    }
     [self _updateBlinkTimer];
     [self setNeedsDisplay:YES];
 }
 
+- (void)setJobFinished:(BOOL)finished {
+    if (jobFinished == finished) return;
+    jobFinished = finished;
+    [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalTitleDidChange object:self];
+}
+
+- (void)checkForegroundJob {
+    if (!panePid || ![session isRunning]) return;
+    pid_t group = [LTSession foregroundGroupForShell:panePid];
+    if (group <= 0) return;
+    if (group != panePid) {
+        if (group != jobGroup) {
+            jobStart = [NSDate timeIntervalSinceReferenceDate];
+            jobGroup = group;
+        }
+    } else if (jobGroup) {
+        jobGroup = 0;
+        if ((!viewFocused || !windowKey) && [NSDate timeIntervalSinceReferenceDate] - jobStart >= 10) {
+            [self setJobFinished:YES];
+            if (!access("/usr/bin/notify-send", X_OK))
+                [NSTask launchedTaskWithLaunchPath:@"/usr/bin/notify-send" arguments:
+                    [NSArray arrayWithObjects:@"-a", @"Terminal", @"Background command finished",
+                        @"Return to Terminal to see the output.", nil]];
+        }
+    }
+}
+
+- (void)detachShell {
+    // After the window closes, a lightweight watcher can still announce
+    // completion of a foreground job in the detached local shell.
+    [self checkForegroundJob];
+    if (jobGroup && [session isRunning] && sessionID) {
+        NSString *watch = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"watch-job"];
+        if ([[NSFileManager defaultManager] isExecutableFileAtPath:watch])
+            [NSTask launchedTaskWithLaunchPath:watch arguments:[NSArray arrayWithObjects:
+                [NSString stringWithFormat:@"%d", panePid], [NSString stringWithFormat:@"%d", jobGroup],
+                sessionID, [NSString stringWithFormat:@"%.0f", [NSDate timeIntervalSinceReferenceDate] - jobStart], nil]];
+    }
+    [sessionID release];
+    sessionID = nil;
+    [self stopShell];
+}
+
 - (void)stopShell {
+    if ([session isRunning] && sessionID && ![sessionHost length])
+        [LTSessionStore endSession:sessionID host:nil];
+    [sessionID release];
+    sessionID = nil;
     [LTContextMenuView dismissInWindow:[self window]];
     [self _stopBlinkTimer];
     [self _stopBellTimer];
@@ -542,7 +671,10 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 }
 
 - (NSString *)terminalTitle {
-    return session ? [session terminalTitle] : @"Terminal";
+    NSString *title = [session terminalTitle] ?: @"Terminal";
+    if ([sessionHost length]) title = sessionHost;
+    if ([customName length]) title = customName;
+    return jobFinished ? [@"Finished · " stringByAppendingString:title] : title;
 }
 
 - (BOOL)hasExited {
@@ -595,6 +727,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     scrollOffset = 0;
     keyboardSelection = hasSelection = NO;
     hasFindMatch = NO;
+    if (sessionID && ![sessionHost length]) [LTSessionStore clearHistoryForSession:sessionID host:nil];
     if (session) {
         [session clearScrollback];
     }
@@ -865,6 +998,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 - (void)_windowDidBecomeKey:(NSNotification *)note {
     (void)note;
     windowKey = YES;
+    if (viewFocused) [self setJobFinished:NO];
     cursorBlinkPhaseOn = YES;
     if (viewFocused && session) {
         [session setFocus:YES];
@@ -891,6 +1025,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 
 - (BOOL)becomeFirstResponder {
     viewFocused = YES;
+    [self setJobFinished:NO];
     cursorBlinkPhaseOn = YES;
     if (session) {
         [session setFocus:YES];
@@ -1330,6 +1465,24 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     [self setNeedsDisplay:YES];
 }
 
+// The outer client stays on the primary screen for native scrollback. Ask
+// the local server about the inner program only for ambiguous input, caching
+// across key repeats and wheel events. Never block input on an SSH request.
+- (BOOL)paneUsesAlternateScreen {
+    if ([session isAltScreen]) return YES;
+    if (!sessionID || [sessionHost length] || ![session isRunning]) return NO;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - modeCheckedAt > 0.35) {
+        modeCheckedAt = now;
+        for (NSDictionary *info in [LTSessionStore sessionsForHost:nil error:NULL]) {
+            if (![[info objectForKey:@"id"] isEqual:sessionID]) continue;
+            paneAlternate = [[info objectForKey:@"alternate"] boolValue];
+            break;
+        }
+    }
+    return paneAlternate;
+}
+
 - (void)keyDown:(NSEvent *)event {
     if (!session) return;
 
@@ -1367,14 +1520,16 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
         }
     }
 
-    if (shift && !ctrl && !alt && ![session isAltScreen] &&
-        (uch == NSLeftArrowFunctionKey || uch == NSRightArrowFunctionKey ||
-         uch == NSUpArrowFunctionKey || uch == NSDownArrowFunctionKey)) {
-        [self _extendSelection:uch];
-        return;
-    }
-    // Local scrollback shortcuts (Shift+PageUp/PageDown/Home/End)
-    if (shift && !ctrl && !alt && ![session isAltScreen]) {
+    BOOL arrow = uch == NSLeftArrowFunctionKey || uch == NSRightArrowFunctionKey ||
+                 uch == NSUpArrowFunctionKey || uch == NSDownArrowFunctionKey;
+    BOOL pageKey = uch == NSPageUpFunctionKey || uch == NSPageDownFunctionKey ||
+                   uch == NSHomeFunctionKey || uch == NSEndFunctionKey;
+    if (shift && !ctrl && !alt && (arrow || pageKey) &&
+        (hasSelection || (![self paneUsesAlternateScreen] && !(arrow && [sessionHost length])))) {
+        if (arrow) {
+            [self _extendSelection:uch];
+            return;
+        }
         NSUInteger page = (NSUInteger)([session rows] > 2 ? [session rows] - 1 : 1);
         if (uch == NSPageUpFunctionKey) {
             scrollOffset += page;
@@ -1841,7 +1996,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     int lines = (int)llround(fabs(dy) * 3.0);
     if (lines < 1) lines = 3;
 
-    if ([session isAltScreen]) {
+    if ([self paneUsesAlternateScreen]) {
         // Forward wheel as Up/Down arrows in alternate-screen pagers (less, man)
         if ([session isRunning]) {
             VTermKey key = (dy > 0.0) ? VTERM_KEY_UP : VTERM_KEY_DOWN;

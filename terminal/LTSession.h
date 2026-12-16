@@ -38,6 +38,7 @@ typedef struct {
     int cols;
     int masterFd;
     pid_t childPid;
+    pid_t paneShellPid;
     BOOL started;
     BOOL running;
     BOOL exited;
@@ -96,6 +97,8 @@ typedef struct {
 + (BOOL)isProcStatusElevated:(NSString *)statusText exePath:(NSString *)exePath;
 - (int)exitStatus;
 - (pid_t)childPid;
+- (void)setPaneShellPid:(pid_t)pid;
++ (pid_t)foregroundGroupForShell:(pid_t)pid;
 - (int)masterFd;
 
 // Geometry & I/O
