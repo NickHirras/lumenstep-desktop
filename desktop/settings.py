@@ -687,9 +687,13 @@ class Outputs(D.DisplaysPane):
         data = dict(message=self.message, seconds=self._confirm_remaining if self._confirming else 0)
         if item:
             modes = item.modes
-            scales = sorted(set(D.SCALE_PRESETS) | {item.scale})
+            scales = list(D.SCALE_PRESETS)
+            scale = next((i for i, s in enumerate(scales) if abs(s - item.scale) < 1e-3), None)
+            if scale is None:
+                scales = sorted(scales + [item.scale])
+                scale = scales.index(item.scale)
             data.update(names=[o.display_title() for o in outputs], selected=outputs.index(item),
-                        enabled=item.enabled, scales=scales, scale=scales.index(item.scale),
+                        enabled=item.enabled, scales=scales, scale=scale,
                         modes=[f'{m.width} × {m.height}   {m.refresh:.2f} Hz' for m in modes],
                         mode=next((i for i,m in enumerate(modes) if m == item.active_mode()), -1),
                         transforms=list(D.VALID_TRANSFORMS), transform=D.VALID_TRANSFORMS.index(item.transform),

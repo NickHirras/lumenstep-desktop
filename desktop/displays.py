@@ -55,7 +55,8 @@ UI_TRANSFORMS = (
     ('180', 'Landscape Flipped (180°)'),
     ('270', 'Portrait Left (270°)'),
 )
-SCALE_PRESETS = (1.0, 1.25, 1.5, 1.75, 2.0)
+# Quarter-step presets are exact in both wl_fixed_t (1/256) and wp_fractional_scale_v1 (1/120).
+SCALE_PRESETS = (1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0)
 MIN_SCALE = 0.25
 MAX_SCALE = 4.0
 MIN_COORD = -65536

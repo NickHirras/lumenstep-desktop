@@ -374,8 +374,26 @@ class TestCommandBuilderAndSecurity(unittest.TestCase):
 class TestLayoutGeometry(unittest.TestCase):
     def test_logical_size_scale_and_rotation(self):
         self.assertEqual(D.logical_size(3840, 2160, 1.5, 'normal'), (2560, 1440))
+        self.assertEqual(D.logical_size(3840, 2160, 2.5, 'normal'), (1536, 864))
+        self.assertEqual(D.logical_size(3840, 2160, 3.0, 'normal'), (1280, 720))
+        self.assertEqual(D.logical_size(2880, 1800, 2.25, 'normal'), (1280, 800))
         self.assertEqual(D.logical_size(1920, 1080, 1.0, '90'), (1080, 1920))
         self.assertEqual(D.logical_size(1920, 1080, 1.5, '270'), (720, 1280))
+
+    def test_scale_presets_extend_to_300_percent(self):
+        self.assertEqual(
+            D.SCALE_PRESETS,
+            (1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0),
+        )
+        for preset in D.SCALE_PRESETS:
+            self.assertEqual(D.validate_scale(preset), preset)
+            # Every preset must be exact in wl_fixed_t (1/256) and wp_fractional_scale_v1 (1/120).
+            self.assertEqual(round(preset * 256), preset * 256)
+            self.assertEqual(round(preset * 120), preset * 120)
+        self.assertEqual(
+            [D.format_scale(s) for s in D.SCALE_PRESETS],
+            ['1', '1.25', '1.5', '1.75', '2', '2.25', '2.5', '2.75', '3'],
+        )
 
     def test_move_direction_and_normalization(self):
         outs = D.parse_wlr_randr_json(SAMPLE_REAL_JSON)
@@ -823,6 +841,52 @@ class TestDisplaysPaneGTK(unittest.TestCase):
             pane.draft_outputs = []
             pane.canvas._on_draw(pane.canvas, cr)
 
+    def test_settings_outputs_snapshot_and_scale_selection(self):
+        import settings as S
+
+        outputs = D.parse_wlr_randr_json(SAMPLE_REAL_JSON)
+        backend = FakeBackend(outputs)
+        bridge = S.Outputs(
+            None,
+            None,
+            True,
+            backend=backend,
+            config_path=self.cfg,
+            confirm_seconds=2,
+            poll_interval_ms=0,
+            use_watchdog=False,
+        )
+        bridge.changed = lambda: None
+        bridge.refresh(sync=True)
+
+        snap = bridge.snapshot()
+        self.assertEqual(snap['scales'], [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0])
+        self.assertEqual(snap['scale'], 2)  # DP-1 starts at 1.5 (150%)
+
+        # Select 250% (index 6) and 300% (index 8)
+        bridge.edit('scale', 6)
+        self.assertEqual(bridge.get_draft_output('DP-1').scale, 2.5)
+        self.assertEqual(bridge.snapshot()['scale'], 6)
+
+        bridge.edit('scale', 8)
+        self.assertEqual(bridge.get_draft_output('DP-1').scale, 3.0)
+        self.assertEqual(bridge.snapshot()['scale'], 8)
+
+        # Near-preset float within tolerance maps to the preset without duplicating it
+        bridge.get_draft_output('DP-1').scale = 2.5001
+        snap_near = bridge.snapshot()
+        self.assertEqual(snap_near['scales'], [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0])
+        self.assertEqual(snap_near['scale'], 6)
+
+        # External custom non-preset scale is inserted in sorted order
+        bridge.get_draft_output('DP-1').scale = 2.332031
+        snap_custom = bridge.snapshot()
+        self.assertEqual(
+            snap_custom['scales'],
+            [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.332031, 2.5, 2.75, 3.0],
+        )
+        self.assertEqual(snap_custom['scale'], 6)
+
 
 # ---------------------------------------------------------------------------
 # Real Headless labwc + wlr-randr Integration Tests (inside Podman only)
@@ -940,6 +1004,46 @@ class TestLiveLabwcWlrRandrIntegration(unittest.TestCase):
                 break
         by_name = {o.name: o for o in pane.live_outputs}
         self.assertFalse(by_name['HEADLESS-2'].enabled)
+
+    def test_real_high_scale_presets_roundtrip_and_restore(self):
+        pane = D.DisplaysPane(
+            self.box,
+            self.window,
+            True,
+            config_path=self.cfg,
+            confirm_seconds=2,
+            watchdog_grace_seconds=2.0,
+            poll_interval_ms=0,
+        )
+        self.window.show_all()
+        pane.refresh(sync=True)
+        _pump_gtk(0.08)
+
+        labels = [btn.get_label() for _, btn in pane._scale_buttons]
+        self.assertEqual(
+            labels,
+            ['100%', '125%', '150%', '175%', '200%', '225%', '250%', '275%', '300%'],
+        )
+
+        for target in (2.25, 2.5, 2.75, 3.0):
+            pane.select_output('HEADLESS-1')
+            for val, btn in pane._scale_buttons:
+                if abs(val - target) < 1e-3:
+                    btn.set_active(True)
+                    break
+            _pump_gtk(0.03)
+            self.assertTrue(pane.apply_changes(), f'apply_changes failed for scale {target}')
+            _pump_gtk(0.03)
+            self.assertTrue(pane.confirm_changes(), f'confirm_changes failed for scale {target}')
+            live = {o.name: o for o in self.backend.query()}
+            self.assertEqual(live['HEADLESS-1'].scale, target)
+            self.assertFalse(pane.has_unsaved_changes())
+
+        # Verify restore reapplies the last confirmed high-DPI scale (300%)
+        self._reset_labwc_outputs()
+        self.assertEqual({o.name: o for o in self.backend.query()}['HEADLESS-1'].scale, 1.0)
+        self.assertTrue(pane.restore())
+        self.assertEqual({o.name: o for o in self.backend.query()}['HEADLESS-1'].scale, 3.0)
 
     def test_real_sigkill_gui_crash_triggers_independent_wlr_randr_rollback(self):
         ready = Path(self.tmp.name) / 'applied'
