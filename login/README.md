@@ -195,6 +195,21 @@ How it works and useful options:
 - **Applying changes and safety notes:** Quit and reopen individual applications after app-only edits. Log out and sign back in for changes to `lumenstep-shell`, `lumenstep-theme`, `lumenstep-runtime`, `lumenstep-compositor` or `lumenstep-session`. Test risky compositor, session or greeter edits in `./lumen desktop`, `bash login/greeter/test` or `./lumen session-test` first, and keep a fallback TTY (`Ctrl+Alt+F3`) in mind on your primary machine. If your checkout is under a private (`0700`) home directory, APT may print a harmless `Download is performed unsandboxed as root ... couldn't be accessed by user '_apt'` notice before installing normally.
 - **Unit tests:** Run `PYTHONPATH=login python3 -B -m unittest login/test_local_install.py` to check suffix validation, Debian version ordering and package selection without touching host packages.
 
+### Logs and crashes
+
+The installed session keeps its output in `~/.local/state/lumenstep/logs`, with a `latest` link and the five newest sessions. `session.log` holds compositor, shell and Python output. Apps opened by the shell get one file per launch, such as `Files-143210.log`, so reopening a crashed app keeps the earlier output. The directories are readable only by your account, but can contain names and paths from your documents. Remove personal details before sharing them. Preview logs are deleted at logout. Run `PYTHONPATH=desktop python3 -B -m unittest login/test_session_logs.py` to check retention and fallback.
+
+Release and local packages already include debug information, with optimization unchanged. A separate debug build is not needed for stack traces. To record crashes on a development machine, install the tools, then log out and back in:
+
+```bash
+sudo apt install systemd-coredump gdb
+coredumpctl list
+DEBUGINFOD_URLS=https://debuginfod.debian.net \
+    coredumpctl debug PID --debugger-arguments="-batch -iex 'set debuginfod enabled on' -ex 'thread apply all bt'"
+```
+
+The debuginfod server supplies symbols for Debian libraries such as GNUstep and GTK. The first lookup can take a minute or two. The server receives build IDs, not the core. Local apps resolve without it. Core files contain the app’s memory, including any open mail or contacts. Keep them local and never attach them to an issue. The greeter and screen locker disable core files because they handle passwords.
+
 ## Application appearance
 
 The installed desktop publishes its light/dark preference, GTK theme and left-side window button layout (`close,minimize,maximize:`) to the account’s shared dconf database. Other desktops using the same keys can see these changes. The session restores the prior GTK theme and button layout on normal logout. GTK 3 and 4 themes live under the session runtime directory and style standard headerbar window buttons as Lumen traffic lights. Qt 6 uses qt6-gtk-platformtheme to read GTK colors. Applications with their own styles or custom window frames may ignore them.

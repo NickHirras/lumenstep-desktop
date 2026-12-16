@@ -9,9 +9,12 @@ finish() {
     trap - EXIT
     if (( status )); then
         echo "VM check failed"
+        guest timeout 5 grim - >/dev/virtio-ports/org.lumenstep.failure
+        guest wlrctl toplevel list
         journalctl -b -u greetd -u systemd-logind --no-pager | tail -50
         tail -40 /home/tester/launch.log
         tail -n10 /run/user/1000/lumenstep.*/out/*.log 2>/dev/null || true
+        tail -n40 /home/tester/.local/state/lumenstep/logs/latest/session.log 2>/dev/null || true
     fi
     systemctl poweroff --no-block
 }
@@ -48,6 +51,7 @@ click() {
     { echo "$1 $2"; sleep .2; echo down; sleep .1; echo up; sleep .4; } | guest python3 /mnt/pointer.py
 }
 profile=/home/tester
+logs="$profile/.local/state/lumenstep/logs/latest"
 wait_login
 guest() { runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 "$@"; }
 if grep -q lumen.profile=fresh /proc/cmdline; then
@@ -103,7 +107,7 @@ audio get-default-sink
 audio set-sink-volume @DEFAULT_SINK@ 67%
 audio get-sink-volume @DEFAULT_SINK@
 audio set-sink-mute @DEFAULT_SINK@ 0
-grep 'Registered StatusNotifierItem' /home/tester/launch.log
+grep 'Registered StatusNotifierItem' "$logs/session.log"
 # The login shell shares the VM network namespace, with no route to the public internet.
 shellpid=$(pgrep -u tester -f '^python3 -u /usr/lib/lumenstep/desktop/shell.py$')
 test "$(readlink /proc/"$shellpid"/ns/mnt)" = "$(readlink /proc/1/ns/mnt)"
@@ -169,7 +173,7 @@ if grep -q lumen.profile=session /proc/cmdline; then
     sleep 1
     guest grim - >/dev/virtio-ports/org.lumenstep.displays
     guest wlrctl toplevel list state:active | grep 'System Settings'
-    if grep -Eq 'Traceback|Gtk-CRITICAL' /home/tester/launch.log; then exit 1; fi
+    if grep -Eq 'Traceback|Gtk-CRITICAL' "$logs/session.log"; then exit 1; fi
 fi
 guest wlrctl toplevel close state:active
 sleep 1
@@ -265,6 +269,15 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
 fi
 logout
 grep -qx keep "$profile/Documents/existing"
+# Logs outlive the runtime directory and stay private.
+test "$(stat -Lc '%U %a' "$logs")" = 'tester 700'
+test "$(stat -c '%U %a' "$logs/session.log")" = 'tester 600'
+test -e "$logs/pasteboard.log"
+if grep -q lumen.profile=desktop /proc/cmdline; then
+    compgen -G "$logs/Contacts-*.log"
+    grep -h 'Contact saved: Robin Parker' "$logs"/Contacts-*.log
+fi
+echo LUMEN_LOGS_PASS
 grep -qx older "$profile/LumenStep/Documents/existing"
 if grep -q lumen.profile=desktop /proc/cmdline; then
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
@@ -291,7 +304,8 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     test ! -e "$profile/LumenStep/host-tty"
     test -x /usr/libexec/lumen-store-helper
     echo LUMEN_HOST_TERMINAL_PASS
-    click 864 945
+    # The running Terminal widens the dock and shifts the pinned icons.
+    click 826 945
     sleep 2
     guest wlrctl toplevel list | grep '^LumenEditor: Editor'
     grep -Fx 'dark E11D48 1' /run/user/1000/lumen-appearance
@@ -301,7 +315,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     click 100 156
     grep -Fx 'light E11D48 1' /run/user/1000/lumen-appearance
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
-    click 736 945
+    click 694 945
     sleep 2
     grep 'Contacts view: 1 visible' "$runtime/out/Contacts.log"
     logout

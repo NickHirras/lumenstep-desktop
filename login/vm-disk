@@ -10,6 +10,8 @@ touch etc/machine-id
 ln -s /etc/machine-id var/lib/dbus/machine-id
 mkdir -p dev proc sys run mnt
 echo lumen-vm >etc/hostname
+# As on installed Debian. Otherwise offline hostname lookups stall app launches.
+echo '127.0.1.1 lumen-vm' >>etc/hosts
 echo '/dev/vdb /mnt ext4 ro 0 0' >>etc/fstab
 ln -sf /usr/lib/systemd/system/greetd.service etc/systemd/system/display-manager.service
 mkdir -p etc/systemd/system/greetd.service.d

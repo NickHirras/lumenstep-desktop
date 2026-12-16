@@ -37,7 +37,7 @@ FROM toolchain AS compositor
 COPY desktop/corners.h types/scene/
 COPY desktop/rounded.patch desktop/fractional-scale.patch /tmp/
 RUN patch -p1 < /tmp/rounded.patch && patch -p1 < /tmp/fractional-scale.patch && \
-    meson setup out -Dbackends=drm,libinput,x11 -Dexamples=false -Dxwayland=enabled --buildtype=release
+    meson setup out -Dbackends=drm,libinput,x11 -Dexamples=false -Dxwayland=enabled --buildtype=release -Dc_args=-g
 COPY desktop/protocols/appmenu.xml types/seat/
 RUN cd types/seat && \
     curl -fsSL https://raw.githubusercontent.com/GNOME/gtk/3.24.49/gdk/wayland/protocol/gtk-shell.xml -o gtk.xml && \

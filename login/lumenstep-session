@@ -10,7 +10,7 @@ if (( EUID == 0 )) || [[ -z ${XDG_RUNTIME_DIR:-} || ! -d $XDG_RUNTIME_DIR || ! -
 fi
 previous_theme=
 previous_button_layout=
-unset LUMEN_INSTALLED LUMEN_PERSONAL LUMEN_PROFILE
+unset LUMEN_INSTALLED LUMEN_PERSONAL LUMEN_PROFILE LUMEN_LOGS
 case ${1:-} in
     '') export LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 ;;
     --preview) ;;
@@ -69,9 +69,20 @@ compositor="$root/opt/lumen/labwc-native"
 if [[ -n ${LUMEN_INSTALLED:-} && -x $root/opt/lumen/labwc-xwayland && -x /usr/bin/Xwayland ]]; then
     compositor="$root/opt/lumen/labwc-xwayland"
 fi
+# Keep compositor, shell and app output after logout. Preview leaves no trace.
+exec 3>&2
+if [[ -n ${LUMEN_INSTALLED:-} ]]; then
+    source "$root/session-logs"
+    if open_session_logs; then
+        export LUMEN_LOGS
+        exec 3>>"$LUMEN_LOGS/session.log"
+    else
+        echo 'Session logs unavailable.' >&2
+    fi
+fi
 # Scope the patched wlroots to this compositor.
 LD_LIBRARY_PATH="$root/opt/lumen" "$compositor" \
-    -C "$config" -S "/usr/bin/python3 $root/seat.py" &
+    -C "$config" -S "/usr/bin/python3 $root/seat.py" >&3 2>&3 3>&- &
 pid=$!
 status=0
 wait "$pid" || status=$?

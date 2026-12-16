@@ -12,6 +12,8 @@ RUN bash /tmp/login/resolve-dependencies "$SUITE" >/tmp/dependencies
 RUN rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates && \
     apt-get install -y --download-only --no-install-recommends $(sed -n 's/^[a-z]*=//p' /tmp/dependencies | sed 's/ (= /=/g; s/[),]//g')
+# The offline guest can choose hunspell where this image chose aspell.
+RUN apt-get install -y --download-only --no-install-recommends hunspell-en-us
 # Sid's dracut probes the build container, whose overlay root hides the
 # guest's ext4 filesystem. Include the virtual boot disk drivers explicitly.
 RUN if command -v dracut >/dev/null; then \

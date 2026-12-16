@@ -9,6 +9,7 @@ import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, Gio, GLib
+from app_logs import open_log
 from art import icon, wallpaper
 import backgrounds
 from concurrent.futures import ThreadPoolExecutor
@@ -720,7 +721,7 @@ class Desktop:
         elif self._focus_existing(ident):
             return False
         else:
-            with (OUT / (name + '.log')).open('w') as log:
+            with open_log(OUT, name) as log:
                 cwd = None
                 if INSTALLED:
                     argv = list(argv)

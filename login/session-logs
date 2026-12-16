@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Sourced by lumenstep-session. Gives the installed session a private log
+# directory that outlives logout. A failure here must never prevent login.
+open_session_logs() {
+    local base=${XDG_STATE_HOME:-$HOME/.local/state}/lumenstep/logs dir old
+    local keep=5
+    mkdir -p "$base" 2>/dev/null || return 1
+    dir=$(mktemp -d "$base/$(date +%Y%m%d-%H%M%S).XXXXXX" 2>/dev/null) || return 1
+    : 2>/dev/null >"$dir/session.log" || return 1
+    ln -sfn "${dir##*/}" "$base/latest" 2>/dev/null || :
+    # Names sort by start time. Only touch directories this function created.
+    old=("$base"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].??????)
+    if (( ${#old[@]} > keep )); then
+        rm -rf -- "${old[@]:0:${#old[@]}-keep}" 2>/dev/null || :
+    fi
+    LUMEN_LOGS=$dir
+}

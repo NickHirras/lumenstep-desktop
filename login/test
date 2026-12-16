@@ -47,6 +47,8 @@ for profile in "${profiles[@]}"; do
         -device virtserialport,chardev=displays,name=org.lumenstep.displays \
         -chardev file,id=wifi,path="wifi-$profile.png" \
         -device virtserialport,chardev=wifi,name=org.lumenstep.wifi \
+        -chardev file,id=failure,path="failure-$profile.png" \
+        -device virtserialport,chardev=failure,name=org.lumenstep.failure \
         -audiodev none,id=audio -device ich9-intel-hda -device hda-duplex,audiodev=audio \
         -device virtio-rng-pci -nic user,model=virtio-net-pci,restrict=on -display none -serial file:"$log" || {
         tail -60 "$log" >&2
