@@ -149,7 +149,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-textedit`, `-controls`, `-store` | TextEdit, controls gallery and Store |
 | `lumenstep-greeter` | GNUstep login on Wayland using greetd and the system PAM policy |
 | `lumenstep-sddm-theme` | Optional SDDM greeter with Dusk artwork, keyboard and session selectors |
-| `lumenstep-desktop` | Metapackage for the session, GNUstep applications, Debian FeatherPad and Mousepad, and Qt/GTK integration |
+| `lumenstep-desktop` | Metapackage for the session, GNUstep applications, and Qt/GTK Wayland integration |
 | `lumenstep-terminal` | Terminal using the session’s home and shell, included in both metapackages |
 | `lumenstep-developer` | Developer metapackage for the session, Terminal, ProjectCenter, Gorm, build tools and headers |
 | `lumenstep-projectcenter` | LumenStep interface for Debian ProjectCenter 0.7.0, sample and template |

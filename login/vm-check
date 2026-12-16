@@ -223,14 +223,12 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     guest wlrctl toplevel close app_id:LumenSettings
     sleep .6
     # Launch each packaged application from the dock on the 1600x1000 virtual seat.
-    x=544
-    for app in GWorkspace SimpleAgenda AddressManager GNUMail TextEdit Gallery featherpad mousepad LumenStore; do
+    x=608
+    for app in GWorkspace SimpleAgenda AddressManager GNUMail TextEdit Gallery LumenStore; do
         { echo "$x 945"; sleep .2; echo down; sleep .1; echo up; sleep .3; } | guest python3 /mnt/pointer.py
         # Some GNUstep apps remap their first window when attaching the header.
         sleep .8
-        # Newer GTK builds of Mousepad use the reverse-DNS Wayland app ID.
         pattern="^$app:"
-        if [[ $app == mousepad ]]; then pattern='^(org[.]xfce[.])?mousepad:'; fi
         for _ in {1..50}; do
             if guest wlrctl toplevel list state:active | grep -E "$pattern"; then break; fi
             sleep .15
@@ -291,7 +289,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     test ! -e "$profile/LumenStep/host-tty"
     test -x /usr/libexec/lumen-store-helper
     echo LUMEN_HOST_TERMINAL_PASS
-    click 800 945
+    click 864 945
     sleep 2
     guest wlrctl toplevel list | grep '^TextEdit: Welcome.rtf'
     grep -Fx 'dark E11D48 1' /run/user/1000/lumen-appearance
@@ -301,7 +299,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     click 90 56
     grep -Fx 'light E11D48 1' /run/user/1000/lumen-appearance
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
-    click 672 945
+    click 736 945
     sleep 2
     grep 'Contacts view: 1 visible' "$runtime/out/Contacts.log"
     logout

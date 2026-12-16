@@ -17,8 +17,8 @@ native_launch TextEdit
 native_launch GWorkspace
 native_launch SimpleAgenda
 native_launch AddressManager
-native_launch featherpad
-expect_active featherpad
+native_launch GNUMail
+expect_active GNUMail
 sleep 0.5
 
 # 3. Hold Alt+Tab (1 step -> AddressManager), capture Light mode desktop screenshot.
@@ -69,7 +69,7 @@ echo "Active window after clicking tile: $active_after_click"
 test -n "$active_after_click"
 test "${active_after_click%%:*}" != "SimpleAgenda"
 
-# 8. Test closing a window directly from Alt+Tab with Q (closes FeatherPad or highlighted window).
+# 8. Test closing a window directly from Alt+Tab with Q (closes GNUMail or highlighted window).
 before_count=$(wlrctl toplevel list | wc -l)
 wtype -M alt -k Tab -s 250 -k q -s 450 -k Escape -m alt
 sleep 0.4

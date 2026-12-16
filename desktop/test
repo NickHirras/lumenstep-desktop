@@ -39,9 +39,9 @@ check_qt_menu() {
         --method com.canonical.AppMenu.Registrar.GetMenus | grep -q '/MenuBar/'
 }
 native_launch() {
-    # Nine 64-pixel dock slots centered on the 1600-pixel headless output.
-    local x=544 app
-    for app in GWorkspace SimpleAgenda AddressManager GNUMail TextEdit Gallery featherpad mousepad LumenStore; do
+    # Seven 64-pixel dock slots centered on the 1600-pixel headless output.
+    local x=608 app
+    for app in GWorkspace SimpleAgenda AddressManager GNUMail TextEdit Gallery LumenStore; do
         if [[ $app == "$1" ]]; then launch "$x" "$app"; return; fi
         x=$((x+64))
     done
@@ -124,7 +124,13 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     wlrctl toplevel minimize state:active
     sleep .5
     for app in featherpad mousepad; do
-        native_launch "$app"
+        if [[ $app == featherpad ]]; then
+            env -u DISPLAY QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=gtk3 featherpad /tmp/Fieldwork.txt >/out/FeatherPad.log 2>&1 &
+        else
+            env -u DISPLAY GDK_BACKEND=wayland mousepad /tmp/Fieldwork.txt >/out/Mousepad.log 2>&1 &
+        fi
+        expect_active "$app"
+        sleep .65
         wlrctl toplevel list state:active | grep -q "Fieldwork.txt"
         # Move the window clear of the open panel menu.
         point 800 222
@@ -169,7 +175,8 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
         grep -q "$app" "/out/$app-clipboard.txt"
     done
     grep -q 'featherpad mousepad' /out/mousepad-clipboard.txt
-    native_launch featherpad
+    wlrctl toplevel focus app_id:featherpad
+    expect_active featherpad
     sleep .4
     check_qt_menu
     if grep -Ei 'exception|unrecognized selector' /out/{TextEdit,Controls,pasteboard}.log; then exit 1; fi

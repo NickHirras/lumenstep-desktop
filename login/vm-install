@@ -64,7 +64,7 @@ if [[ $profile = desktop ]]; then
         ldd "$binary" > /tmp/linked
         if grep "not found" /tmp/linked; then echo "$binary has missing libraries"; exit 1; fi
     done
-    command -v mousepad featherpad
+    if command -v mousepad featherpad >/dev/null 2>&1; then exit 1; fi
 else
     test "$(wc -l </tmp/installed)" = 6
 fi

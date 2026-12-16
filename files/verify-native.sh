@@ -51,8 +51,8 @@ launch() {
     sleep .65
 }
 native_launch() {
-    local x=544 app
-    for app in GWorkspace SimpleAgenda AddressManager GNUMail TextEdit Gallery featherpad mousepad LumenStore; do
+    local x=608 app
+    for app in GWorkspace SimpleAgenda AddressManager GNUMail TextEdit Gallery LumenStore; do
         if [[ $app == "$1" ]]; then launch "$x" "$app"; return; fi
         x=$((x+64))
     done

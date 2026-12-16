@@ -26,7 +26,7 @@ expect_active() {
     exit 1
 }
 native_launch() {
-    click 544 945
+    click 608 945
     expect_active GWorkspace
     sleep .65
 }

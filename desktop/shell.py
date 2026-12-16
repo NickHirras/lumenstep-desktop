@@ -37,17 +37,12 @@ APPS = {
 }
 if PERSONAL:
     del APPS['TextEdit'][1][-2:]
-EXTRAS = {
-    'FeatherPad': ('featherpad', ['env','-u','DISPLAY','QT_QPA_PLATFORM=wayland','QT_QPA_PLATFORMTHEME=gtk3','featherpad']),
-    'Mousepad': ('mousepad', ['env','-u','DISPLAY','GDK_BACKEND=wayland','mousepad']),
-}
 NATIVE = 'LUMEN_NATIVE' in os.environ
 NATIVE_APPS = {
     **{name: APPS[name] for name in ('Files', 'Calendar', 'Contacts', 'Mail')},
     'TextEdit': ('TextEdit', [*APPS['TextEdit'][1], '-GSBackend', 'libgnustep-wayland']),
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-GSBackend', 'libgnustep-wayland',
         '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
-    **EXTRAS,
     "Store": ("LumenStore", ["env", "LUMEN_STORE_OFFLINE=0" if PERSONAL else "LUMEN_STORE_OFFLINE=1", * ([] if INSTALLED else ["LUMEN_STORE_PREVIEW=1"]),
         "bash", "store/start", "-GSBackend", "libgnustep-wayland"]),
 }
@@ -71,13 +66,11 @@ if 'LUMEN_LOGIN' in os.environ:
             if 'bash' in command:
                 command[command.index('bash') + 1] += '-installed'
     def installed(name, command):
-        if name in EXTRAS:
-            return shutil.which(command[-1]) is not None
         if 'bash' in command:
             return os.path.isfile(command[command.index('bash') + 1])
         return os.access(command[0], os.X_OK)
     NATIVE_APPS = {name: app for name, app in NATIVE_APPS.items() if installed(name, app[1])}
-PROGRAMS = NATIVE_APPS if NATIVE else {**APPS, **EXTRAS}
+PROGRAMS = NATIVE_APPS if NATIVE else APPS
 DOCK = [name for name in NATIVE_APPS if name not in MENU_APPS] if NATIVE else APPS
 TEST = 'LUMEN_SESSION_TEST' in os.environ
 
@@ -206,10 +199,9 @@ class Desktop:
         self.dock.add(dock)
         if INSTALLED:
             from launcher import Launcher
-            ids = {'Mousepad': 'org.xfce.mousepad.desktop', 'FeatherPad': 'featherpad.desktop'}
-            defaults = [ids.get(name, f'org.lumenstep.{name.lower()}.desktop') for name in DOCK]
+            defaults = [f'org.lumenstep.{name.lower()}.desktop' for name in DOCK]
             native = {f'org.lumenstep.{name.split()[0].lower()}.desktop': name
-                      for name in PROGRAMS if name not in EXTRAS}
+                      for name in PROGRAMS}
             self.launcher = Launcher(self, surface, OUT, defaults, native)
         for name in ([] if INSTALLED else DOCK):
             button = Gtk.Button()
@@ -360,13 +352,7 @@ class Desktop:
     def draw_icon(self, area, ctx, name):
         scale = self.preferences.size / 52
         ctx.scale(scale, scale)
-        if name in EXTRAS:
-            key = 'org.xfce.mousepad' if name == 'Mousepad' else 'featherpad'
-            pixbuf = Gtk.IconTheme.get_default().load_icon(key, 48, Gtk.IconLookupFlags.FORCE_SIZE)
-            Gdk.cairo_set_source_pixbuf(ctx, pixbuf, 2, 2)
-            ctx.paint()
-        else:
-            icon(ctx,name)
+        icon(ctx, name)
         if name in self.apps:
             ctx.set_source_rgb(1,1,1)
             ctx.arc(26,57,2.4,0,6.29)
@@ -394,26 +380,23 @@ class Desktop:
             argv = ["env", "LUMEN_FILES_TEST=1", *argv]
         if NATIVE and TEST and name == 'Controls':
             argv = ['env', 'LUMEN_TEST=1', *argv]
-        if NATIVE and name in EXTRAS and not PERSONAL:
-            argv = [*argv, '/tmp/Fieldwork.txt']
         if name in self.apps and self.apps[name].poll() is None:
             control('focus','app_id:'+ident)
         else:
             with (OUT / (name + '.log')).open('w') as log:
                 cwd = None
-                if INSTALLED and name not in EXTRAS:
+                if INSTALLED:
                     argv = list(argv)
                     index = argv.index('bash') + 1 if 'bash' in argv else 0
                     argv[index] = os.path.abspath(argv[index])
                     cwd = Path.home()
-                if PERSONAL and name in ('TextEdit', 'FeatherPad', 'Mousepad'):
+                if PERSONAL and name == 'TextEdit':
                     cwd = DOCUMENTS if DOCUMENTS.is_dir() else Path.home()
-                    if name == 'TextEdit':
-                        argv = [os.path.abspath(argv[0]), *argv[1:]]
-                        if (DOCUMENTS / 'Welcome.rtf').is_file():
-                            argv.extend(['-GSFilePath', str(DOCUMENTS / 'Welcome.rtf')])
+                    argv = [os.path.abspath(argv[0]), *argv[1:]]
+                    if (DOCUMENTS / 'Welcome.rtf').is_file():
+                        argv.extend(['-GSFilePath', str(DOCUMENTS / 'Welcome.rtf')])
                 env = None
-                if INSTALLED and name not in EXTRAS:
+                if INSTALLED:
                     env = dict(os.environ, GNUSTEP_CONFIG_FILE=str(ROOT / 'runtime.conf'))
                     if name in ('Mail', 'Contacts', 'Calendar'):
                         shared = Path(os.environ['LUMEN_RUN']) / 'online-accounts'

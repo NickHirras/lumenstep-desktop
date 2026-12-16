@@ -20,7 +20,7 @@ podman run --rm --init -e DEBIAN_FRONTEND=noninteractive \
         libnss-mdns fonts-noto-color-emoji gstreamer1.0-plugins-good gstreamer1.0-libav; do
         dpkg-query -W -f="\${Status}" "$pkg" | grep -qx "install ok installed" || { echo "Missing $pkg"; exit 1; }
     done
-    for pkg in cinnamon lightdm gdm3 sddm systemsettings plasma-integration xserver-xorg-core xwayland gnome-shell plasma-workspace plasma-desktop; do
+    for pkg in cinnamon lightdm gdm3 sddm systemsettings plasma-integration xserver-xorg-core xwayland gnome-shell plasma-workspace plasma-desktop featherpad mousepad; do
         if dpkg-query -W -f="\${Status}" "$pkg" 2>/dev/null | grep -qx "install ok installed"; then
             echo "Unexpected desktop dependency: $pkg"; exit 1
         fi

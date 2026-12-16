@@ -71,8 +71,8 @@ def take(name):
 
 
 # Warm the apps before filming to avoid recording startup or transient stock windows.
-apps = [(544,'GWorkspace'),(608,'SimpleAgenda'),(672,'AddressManager'),
-        (736,'GNUMail'),(800,'TextEdit'),(1056,'LumenStore')]
+apps = [(608,'GWorkspace'),(672,'SimpleAgenda'),(736,'AddressManager'),
+        (800,'GNUMail'),(864,'TextEdit'),(992,'LumenStore')]
 for x, app in apps:
     click(x, 945, 1.25)
     verify(app)
@@ -82,7 +82,7 @@ for x, app in apps:
 move(800, 870)
 with take('01-desktop'):
     sleep(1.35)
-    click(544, 945, .75)
+    click(608, 945, .75)
     verify('GWorkspace')
     move(345, 17)
     check_call(['grim', '/out/poster.png'])
@@ -98,7 +98,7 @@ with take('01-quicklook'):
     sleep(.65)
 check_call(['wtype', '-k', 'Escape'])
 with take('02-calendar'):
-    click(608, 945, .7)
+    click(672, 945, .7)
     verify('SimpleAgenda')
     click(615, 550, .7)
     check_call(['wtype', '-k', 'Return'])
@@ -108,24 +108,24 @@ with take('02-calendar'):
 check_call(['wtype', '-k', 'Escape'])
 sleep(.7)
 with take('03-contacts'):
-    click(672, 945, .65)
+    click(736, 945, .65)
     verify('AddressManager')
     click(550, 376)
     click(560, 175)
     check_call(['wtype', '-d', '130', 'maya'])
     move(990, 524)
 with take('04-mail'):
-    click(736, 945, .7)
+    click(800, 945, .7)
     verify('GNUMail')
     click(531, 275, .7)
     click(882, 103, .5)
     move(1020, 480)
 with take('05-store'):
-    click(1056, 945, .85)
+    click(992, 945, .85)
     verify('LumenStore')
     move(872, 433)
 with take('06-textedit'):
-    click(800, 945, .7)
+    click(864, 945, .7)
     verify('TextEdit')
     click(827, 578)
     check_call(['wtype', '-M', 'ctrl', '-k', 'a', '-m', 'ctrl', '-k', 'Right'])

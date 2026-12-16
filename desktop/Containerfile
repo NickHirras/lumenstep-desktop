@@ -128,4 +128,4 @@ COPY login/show-capture /usr/lib/lumenstep/show-capture
 RUN chmod 755 /usr/lib/lumenstep/show-capture && apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY desktop/art.py desktop/
 COPY login/greeter login/greeter/
-RUN bash login/greeter/build
+RUN bash login/greeter/build && chmod -R a+rX /seed /mail-seed /opt /work /usr/include/LumenStep /usr/lib/lumenstep

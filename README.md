@@ -20,7 +20,7 @@ cd lumenstep-desktop
 
 The personal window has network access. Use your host desktop to manage Wi-Fi, sound and screen locking. **Your work lives in `~/LumenStep/`.** Edit the welcome page in TextEdit, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a text or RTF file to edit it, or select it and press **Space** to preview it. Use **System Settings → Desktop & Dock → Browse** to choose a wallpaper. Save changes before ending the session.
 
-For the fictional data shown in the tour, run `./lumen desktop`. This disposable demo runs all nine dock apps on native Wayland. The dots show which programs are running. Press **Super** to launch by name. Use the window controls to minimize, maximize or close a window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
+For the fictional data shown in the tour, run `./lumen desktop`. This disposable demo runs all seven dock apps on native Wayland. The dots show which programs are running. Press **Super** to launch by name. Use the window controls to minimize, maximize or close a window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
 
 ## Install the Debian packages
 
@@ -205,13 +205,13 @@ Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edi
 
 [![GNUstep Controls with the native Wayland View menu](docs/screenshots/native-gallery.png)](docs/screenshots/native-gallery.png)
 
-**FeatherPad** and **Mousepad** open the same sample journal in plain text. Try **File → New** in the top panel. Both editors also run natively under **LumenStep → All Apps** in the mixed desktop.
+The desktop also supports native Wayland global menus for user-installed **Qt 6** and **GTK 3** apps. The headless container test suite verifies both paths with FeatherPad and Mousepad.
 
 | FeatherPad · Qt 6 | Mousepad · GTK 3 |
 | --- | --- |
 | [![FeatherPad with its native Wayland global menu](docs/screenshots/qt-menu.png)](docs/screenshots/qt-menu.png) | [![Mousepad with its native Wayland global menu](docs/screenshots/gtk-menu.png)](docs/screenshots/gtk-menu.png) |
 
-GNUstep uses [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. Mousepad publishes a GTK menu model and actions. For Qt clients such as FeatherPad that register a menu without a Wayland surface binding, the shell uses the focused process’s menu only when it can identify a single one. Apps that don't export menus keep their in-window controls.
+GNUstep uses [KDE AppMenu](https://wayland.app/protocols/kde-appmenu) and DBusMenu. GTK 3 apps such as Mousepad publish a GTK menu model and actions. For Qt clients such as FeatherPad that register a menu without a Wayland surface binding, the shell uses the focused process’s menu only when it can identify a single one. Apps that don't export menus keep their in-window controls.
 
 The nested native session uses a labwc build with X11 support disabled. Installed personal sessions can opt into [XWayland compatibility](login/README.md#launching-applications). It hides the XWayland executable and unsets `DISPLAY`. The shared development image still includes X11 packages for the mixed desktop. Run `./lumen desktop-test` to exercise the native editors, gallery, Files, Calendar, Contacts and Mail headlessly. Run `./lumen drag-test` for the Store handoff.
 
