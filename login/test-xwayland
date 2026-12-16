@@ -6,7 +6,7 @@ root=/usr/lib/lumenstep
 if [[ $0 != /src/login/test-xwayland ]]; then
     cd "$(dirname "$0")/.."
     source login/suite
-    exec podman run --rm --init --network=none -v "$PWD:/src:ro" -v "$packages:/packages:ro" \
+    exec podman run --rm --init --network=none -v "$PWD/login/test-xwayland:/src/login/test-xwayland:ro" -v "$packages:/packages:ro" \
         "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash /src/login/test-xwayland
 fi
 if [[ $UID == 0 ]]; then

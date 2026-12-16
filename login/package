@@ -57,6 +57,9 @@ CONTROL
     done
     python3 login/app-entries.py "$name" "$dest"
     find "$dest" -type f \( -name '*.d' -o -name stamp.make \) -delete
+    for dir in "$dest/usr" "$dest/etc"; do
+        if [[ -d $dir ]]; then chmod -R a+rX "$dir"; fi
+    done
     dpkg-deb --root-owner-group --build "$dest" /export/
 }
 begin greeter
