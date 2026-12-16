@@ -424,6 +424,16 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 - (void)redrawAllWindows;
 @end
 
+// An app may opt into a local appearance while retaining the desktop's
+// accent and tint. The normal watcher updates native controls and headers.
+static LMAppearance applicationAppearance(void) {
+    LMAppearance appearance = LMAppearanceReadCached(YES);
+    NSString *mode = [[NSUserDefaults standardUserDefaults] stringForKey:@"LumenApplicationAppearance"];
+    if ([mode isEqual:@"Dark"] || [mode isEqual:@"Light"])
+        appearance.dark = [mode isEqual:@"Dark"];
+    return appearance;
+}
+
 @implementation LumenTheme
 - (id)_overrideNSFontPanelMethod_init {
     IMP init = [[GSTheme theme] overriddenMethod:@selector(init) for:self];
@@ -443,7 +453,7 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 - (id)initWithBundle:(NSBundle *)bundle {
     self = [super initWithBundle:bundle];
     if (!self) return nil;
-    appearance = LMAppearanceReadCached(YES);
+    appearance = applicationAppearance();
     hasAppearance = YES;
     return self;
 }
@@ -457,7 +467,7 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 
 - (LMPalette)currentPalette {
     if (!hasAppearance) {
-        appearance = LMAppearanceReadCached(YES);
+        appearance = applicationAppearance();
         hasAppearance = YES;
     }
     return LMPaletteForAppearance(appearance);
@@ -466,7 +476,7 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 - (uint32_t)lumenAppearancePacked {
     if (!active) return 0u;
     if (!hasAppearance) {
-        appearance = LMAppearanceReadCached(YES);
+        appearance = applicationAppearance();
         hasAppearance = YES;
     }
     return LMAppearancePack(appearance);
@@ -520,7 +530,7 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 
 - (void)checkAppearance:(NSTimer *)timer {
     if (!active || refreshing) return;
-    LMAppearance next = LMAppearanceReadCached(YES);
+    LMAppearance next = applicationAppearance();
     if (!hasAppearance || !LMAppearanceEqual(appearance, next)) {
         appearance = next;
         hasAppearance = YES;
@@ -601,7 +611,7 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(stylePanel:)
         name:NSWindowDidUpdateNotification object:nil];
     if (!refreshing) {
-        appearance = LMAppearanceReadCached(YES);
+        appearance = applicationAppearance();
         hasAppearance = YES;
     }
     active = YES;

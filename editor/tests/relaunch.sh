@@ -1,0 +1,154 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run with xvfb-run inside the disposable editor test image.
+set -euo pipefail
+tmp=$(mktemp -d)
+cleanup() {
+    local result=$?
+    if [[ -n ${pid:-} ]]; then
+        kill -KILL "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    fi
+    if (( result )); then
+        tail -20 "$tmp/log" >&2 || true
+        cat "$state/Session.plist" >&2 || true
+    fi
+    find "$tmp" -depth -delete
+}
+trap cleanup EXIT
+export HOME="$tmp" GNUSTEP_CONFIG_FILE="$tmp/GNUstep.conf"
+cp /etc/GNUstep/GNUstep.conf "$GNUSTEP_CONFIG_FILE"
+printf 'GNUSTEP_USER_DIR_LIBRARY=%s/Library\nGNUSTEP_USER_DEFAULTS_DIR=%s/Defaults\n' \
+    "$tmp" "$tmp" >>"$GNUSTEP_CONFIG_FILE"
+state="$tmp/Library/ApplicationSupport/LumenEditor"
+app=(build/editor/LumenEditor.app/LumenEditor -GSSuppressAppIcon YES
+     -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle
+     -GSFirstCommandKey Control_L -GSFirstControlKey Super_L)
+if [[ -d "$PWD/build/Lumen.theme" ]]; then app+=(-GSTheme "$PWD/build/Lumen.theme"); fi
+start_editor() {
+    "${app[@]}" "$@" >>"$tmp/log" 2>&1 &
+    pid=$!
+    window=$(timeout 10 xdotool search --sync --onlyvisible --name '^Editor$' | head -1)
+    xdotool windowfocus --sync "$window"
+}
+wait_for() {
+    for ((i=0; i<100; i++)); do
+        if "$@" 2>/dev/null; then return; fi
+        sleep .08
+    done
+    echo "Timed out waiting for $*" >&2
+    return 1
+}
+has_draft() {
+    local file
+    for file in "$state"/draft-*; do
+        if grep -Fxq "$1" "$file" && grep -Fq "${file##*/}" "$state/Session.plist"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+touch "$tmp/notes.txt" "$tmp/second file.md"
+start_editor "$tmp/notes.txt"
+xdotool type 'unsaved file'
+xdotool key ctrl+n
+xdotool type 'scratch'
+xdotool key ctrl+equal
+wait_for has_draft 'unsaved file'
+wait_for has_draft 'scratch'
+wait_for grep -q 'zoom.*110' "$state/Session.plist"
+[[ ! -s "$tmp/notes.txt" ]]
+kill -KILL "$pid"
+wait "$pid" 2>/dev/null || [[ $? == 137 ]]
+pid=
+
+# The active untitled tab and its caret survive a forced termination.
+start_editor
+xdotool type ' recovered'
+wait_for has_draft 'scratch recovered'
+wait_for grep -q 'zoom.*110' "$state/Session.plist"
+xdotool key ctrl+bracketleft
+xdotool key ctrl+s
+wait_for grep -Fxq 'unsaved file' "$tmp/notes.txt"
+
+# A second invocation should deliver its arguments, then exit promptly.
+timeout 10 "${app[@]}" -- "$tmp/second file.md" >>"$tmp/log" 2>&1
+wait_for grep -Fq "$tmp/second file.md" "$state/Session.plist"
+xdotool windowfocus --sync "$window"
+xdotool type 'forwarded'
+xdotool key ctrl+s
+wait_for grep -Fxq 'forwarded' "$tmp/second file.md"
+xdotool key ctrl+w
+xdotool key ctrl+q
+timeout 10 tail --pid="$pid" -f /dev/null
+wait "$pid"
+pid=
+has_draft 'scratch recovered'
+if grep -Fq "$tmp/second file.md" "$state/Session.plist"; then
+    echo 'Closed file remained in session' >&2
+    exit 1
+fi
+echo 'Editor crash recovery, shortcuts, save and file forwarding passed'
+
+# GNUstep's argument domain overrides the saved preference for this launch.
+for policy in 'After Delay' 'On Focus Change' 'On Window Blur / Close'; do
+    file="$tmp/${policy//\//-}.txt"
+    touch "$file"
+    start_editor '-Auto Save' "$policy" -Delay 1 "$file"
+    xdotool type 'autosaved'
+    if [[ $policy == 'On Focus Change' ]]; then
+        [[ ! -s "$file" ]]
+        xdotool key ctrl+n
+    fi
+    if [[ $policy == 'On Window Blur / Close' ]]; then
+        [[ ! -s "$file" ]]
+        xdotool windowfocus 0
+    fi
+    wait_for grep -Fxq 'autosaved' "$file"
+    expected=autosaved
+    if [[ $policy == 'On Window Blur / Close' ]]; then
+        xdotool windowfocus --sync "$window"
+        xdotool mousemove --window "$window" 150 150 click 1
+        xdotool key ctrl+a
+        xdotool type 'on close'
+        expected='on close'
+    fi
+    xdotool key ctrl+q
+    timeout 10 tail --pid="$pid" -f /dev/null
+    wait "$pid"
+    pid=
+    grep -Fxq "$expected" "$file"
+    echo "Editor auto-save passed ($policy)"
+done
+
+# Exercise real AppKit input on both sides of a layout page boundary.
+file="$tmp/large.txt"
+awk 'BEGIN {for (i=1; i<=24000; ++i) print "record",i}' >"$file"
+start_editor "$file"
+xdotool key ctrl+g
+xdotool type '20000'
+xdotool key Return
+xdotool type 'updated '
+xdotool key ctrl+s
+wait_for grep -Fxq 'updated record 20000' "$file"
+test "$(wc -l <"$file")" -eq 24000
+xdotool key ctrl+f
+xdotool type 'record 23001'
+xdotool key Return
+wait_for grep -q 'length=12}' "$state/Session.plist"
+xdotool key Escape
+xdotool type 'found'
+xdotool key ctrl+s
+wait_for grep -Fxq 'found' "$file"
+test "$(sed -n '23001p' "$file")" = found
+xdotool key ctrl+a
+xdotool type 'all replaced'
+xdotool key ctrl+s
+wait_for grep -Fxq 'all replaced' "$file"
+test "$(cat "$file")" = 'all replaced'
+xdotool key ctrl+q
+timeout 10 tail --pid="$pid" -f /dev/null
+wait "$pid"
+pid=
+echo 'Editor cross-page navigation, find, selection and replacement passed'

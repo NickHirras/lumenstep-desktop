@@ -39,7 +39,7 @@ Open **System Settings → Users** in a personal session. The panel uses Account
 
 ## Launching applications
 
-Use **All Apps** or run `lumen-settings`, `lumen-files` or `lumen-textedit "my document.rtf"` in an installed session. The session adds private shortcuts for `TextEdit` and `SystemPreferences`, plus a `gio open`-backed `xdg-open` wrapper, to PATH. `SystemPreferences` opens System Settings, and the `xdg-open` wrapper delegates graphical opens to `gio` so custom URI handlers with quoted `Exec=` paths work under `XDG_CURRENT_DESKTOP=LumenStep`. Debian’s binaries in /usr/bin remain available. The launcher suppresses duplicate stock entries when the corresponding LumenStep application is available.
+Use **All Apps** or run `lumen-settings`, `lumen-files`, `lumen-editor notes.txt draft.md` or `lumen-textedit "my document.rtf"` in an installed session. The session adds private shortcuts for `TextEdit` and `SystemPreferences`, plus a `gio open`-backed `xdg-open` wrapper, to PATH. `SystemPreferences` opens System Settings, and the `xdg-open` wrapper delegates graphical opens to `gio` so custom URI handlers with quoted `Exec=` paths work under `XDG_CURRENT_DESKTOP=LumenStep`. Debian’s binaries in /usr/bin remain available. The launcher suppresses duplicate stock entries when the corresponding LumenStep application is available.
 
 For other installed GNUstep applications try `lumen-gnustep ApplicationName` to request the Wayland backend. AddressManager, GNUMail, Gorm, GWorkspace, Preview, ProjectCenter, SimpleAgenda, SystemPreferences and TextEdit opened in a headless launch check. ViewPDF and Zipper needed a document, for example `lumen-gnustep ViewPDF manual.pdf`. These checks cover initial windows only. Cynthiune failed to load its interface. The launcher omits these last three standalone entries.
 
@@ -129,7 +129,7 @@ sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 # Desktop with standard applications
 # On a minimal Debian system, include ./lumenstep-greeter_*.deb
 # in the same command below if you need a graphical login.
-sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,editor,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
 
 # Optional tools after installing the desktop
 sudo apt install ./lumenstep-{developer,projectcenter,gorm,kit-dev}_*.deb
@@ -146,6 +146,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-shell` | Panel, application menus, dock, wallpaper, decorations, screenshot/screencast applet and sample data |
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menu bridge and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Integrations with Debian's GWorkspace, SimpleAgenda, AddressManager and GNUMail |
+| `lumenstep-editor` | Editor for plain text, source code and Markdown |
 | `lumenstep-textedit`, `-controls`, `-store` | TextEdit, controls gallery and Store |
 | `lumenstep-greeter` | GNUstep login on Wayland using greetd and the system PAM policy |
 | `lumenstep-sddm-theme` | Optional SDDM greeter with Dusk artwork, keyboard and session selectors |

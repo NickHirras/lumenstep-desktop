@@ -18,7 +18,7 @@ cd lumenstep-desktop
 ./lumen personal
 ```
 
-The personal window has network access. Use your host desktop to manage Wi-Fi, sound and screen locking. **Your work lives in `~/LumenStep/`.** Edit the welcome page in TextEdit, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a text or RTF file to edit it, or select it and press **Space** to preview it. Use **System Settings → Desktop & Dock → Browse** to choose a wallpaper. Save changes before ending the session.
+The personal window has network access. Use your host desktop to manage Wi-Fi, sound and screen locking. **Your work lives in `~/LumenStep/`.** Edit the welcome page in TextEdit, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a plain text or Markdown file to open it in Editor. RTF files open in TextEdit. To preview a file, select it and press **Space**. Use **System Settings → Desktop & Dock → Browse** to choose a wallpaper. Save changes before ending the session.
 
 For the fictional data shown in the tour, run `./lumen desktop`. This disposable demo runs all seven dock apps on native Wayland. The dots show which programs are running. Press **Super** to launch by name. Use the window controls to minimize, maximize or close a window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
 
@@ -45,7 +45,7 @@ Install on **amd64 Debian 13 (Trixie) or Debian Sid** with systemd-logind. Back 
    sudo apt update
    # On a minimal Debian system, include ./lumenstep-greeter_*.deb
 # in the same command below if you need a graphical login.
-sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,textedit,editor,preview,reader,music,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
    ```
 
 3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.
@@ -151,7 +151,9 @@ Tap **Super** or click the grid in the dock to open **All Apps**. In the install
 
 The demo runs offline with sample feeds, music and photos. Use a personal session for network feeds. Camera hardware access depends on device permissions and is unavailable in the isolated demo. Activity Monitor shows processes visible inside the session.
 
-Run `./lumen apps-test` to launch the nine additional apps with XWayland disabled, check their theme, backend and global menus, and build and run Tidewatch in ProjectCenter. Captures go under `build/desktop/`.
+Try **All Apps → Editor** for [tabbed plain text and Markdown](editor/README.md). Run `./lumen editor` in a disposable desktop, or use `lumen-editor notes.txt draft.md` in an installed session. Run `./lumen editor-test` for the isolated GNUstep tests.
+
+Run `./lumen apps-test` to launch the additional apps with XWayland disabled, check their theme, backend and global menus, and build and run Tidewatch in ProjectCenter. Captures go under `build/desktop/`.
 
 ### Developer tools
 
@@ -342,7 +344,7 @@ The toolbar provides file actions, undo and redo, font family and size, bold, it
 
 The editor uses TextEdit’s own document classes, text system and RTF support. An export-only copy translates right-relative paragraph indents for GNUstep GUI 0.32 to prevent an extra right margin after reopening. Layout and toolbar changes are specific to this build. The lighter file browser headers are part of the reusable theme. The four-option new-document preferences panel replaces the incompatible Mac preferences nib. The ruler and continuous spell checking start off. GNUstep still reports missing hyphenation support and the upstream build skips several missing localization files. Test with copies of important files, especially for formats beyond basic RTF.
 
-Run `./lumen editor-test` to exercise typing, formatting, focus mode, preferences and saving and reopening a temporary RTF file under Xvfb. Screenshots and logs go to [build/editor](build/editor/). Run `./lumen textedit-stock` for the original Debian binary with Lumen and no editor patch.
+Run `./lumen textedit-test` to exercise typing, formatting, focus mode, preferences and saving and reopening a temporary RTF file under Xvfb. Screenshots and logs go to [build/editor](build/editor/). Run `./lumen textedit-stock` for the original Debian binary with Lumen and no editor patch.
 
 ## Vienna experiment
 

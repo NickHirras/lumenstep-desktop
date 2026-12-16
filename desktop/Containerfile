@@ -116,9 +116,11 @@ RUN OUT=/opt bash projectcenter/build.sh
 COPY --from=localhost/lumen-gorm-stage:latest /out/root/usr/local/ /usr/local/
 COPY gorm/start /work/gorm/start
 COPY gorm/sample /work/gorm/sample
-RUN apt-get update && apt-get install -y --no-install-recommends libvterm-dev
+RUN apt-get update && apt-get install -y --no-install-recommends libvterm-dev libaspell-dev aspell-en
 COPY terminal/install-font /tmp/install-font
 RUN bash /tmp/install-font
+COPY editor /work/editor
+RUN bash editor/build.sh && cp -r build/editor/LumenEditor.app /opt/
 COPY terminal /work/terminal
 RUN bash terminal/build.sh && cp -r build/terminal/LumenTerminal.app /opt/
 COPY desktop/LumenSettings.m desktop/build-settings desktop/LumenCapture.m desktop/build-capture desktop/shutter.py desktop/

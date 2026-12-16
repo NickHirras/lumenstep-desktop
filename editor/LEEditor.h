@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#import "LESession.h"
+#import "LETools.h"
+#import "../kit/LumenKit.h"
+#define F(...) [NSString stringWithFormat:__VA_ARGS__]
+#define List(...) [NSArray arrayWithObjects:__VA_ARGS__, nil]
+@class LEEditor;
+@interface LEWindow : NSWindow
+@end
+@interface LEPanel : NSView {
+  @public
+    LEEditor *owner;
+    NSMutableArray *hits;
+}
+@end
+@interface LEText : NSTextView {
+  @public
+    LEEditor *owner;
+}
+@end
+@interface LEEditor : NSObject {
+  @public
+    LESession *session;
+    NSMutableArray *tabs;
+    LETab *tab;
+    NSWindow *window;
+    LEPanel *surface, *strip, *status, *gutter, *find;
+    NSScrollView *scroll;
+    NSScroller *overview;
+    LEText *text;
+    NSTextField *query, *replacement, *jump;
+    LMPalette palette;
+    BOOL detached, jumping, loading, showFind, quitting, pending, busy, saving;
+    NSUInteger pageLength, flags, revision, firstTab;
+    NSString *notice, *mode, *pageText;
+    NSMenu *recent;
+    NSOperationQueue *queue;
+    NSString *zeroQuery;
+    NSUInteger zeroRevision, zeroLocation, zeroFlags;
+}
+- (void)layout;
+- (void)activate:(LETab *)next;
+- (void)zoom:(NSInteger)percent at:(NSPoint)point;
+- (void)browse:(NSUInteger)offset;
+- (void)page:(NSInteger)direction;
+- (void)focusLost;
+- (void)showSelection;
+- (void)refresh;
+- (void)message:(NSString *)value;
+- (void)build;
+- (void)modified;
+@end
+@interface LEEditor (Commands)
+- (void)closeTab;
+- (BOOL)spell;
+- (void)command:(NSString *)name;
+- (void)action:(id)item;
+- (void)open:(NSString *)path;
+- (void)open:(NSString *)path encoding:(NSString *)name;
+- (NSMenu *)context;
+- (NSMenu *)options:(NSString *)name;
+- (void)menus;
+- (void)recents:(NSString *)path;
+- (void)search:(NSString *)name;
+- (void)start;
+- (BOOL)save:(LETab *)target as:(BOOL)saveAs;
+- (BOOL)checkpoint;
+@end
+NSArray *LEZooms(void);
+NSInteger LEStep(NSInteger zoom, NSInteger direction);

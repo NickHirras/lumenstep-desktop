@@ -811,6 +811,17 @@
     }
     if ([selection isLink] || !isStrictlyInsideRoot(path)) return;
     NSString *ext = [[path pathExtension] lowercaseString];
+    if (getenv("LUMEN_PERSONAL") && sender != nil &&
+        [[NSArray arrayWithObjects:@"txt", @"md", @"markdown", nil] containsObject:ext]) {
+        NSString *launcher = installedSession() ? @"/usr/bin/lumen-editor" : @"/work/editor/start";
+        if ([[NSFileManager defaultManager] isExecutableFileAtPath:launcher]) {
+            NSArray *args = installedSession() ? [NSArray arrayWithObject:path] :
+                [NSArray arrayWithObjects:@"-GSBackend", @"libgnustep-wayland", path, nil];
+            [NSTask launchedTaskWithLaunchPath:launcher arguments:args];
+            return;
+        }
+    }
+    // Keep the rich text application as a fallback on partial installations.
     NSString *editor = installedSession() ? @"/usr/lib/lumenstep/work/build/editor/TextEdit.app/TextEdit" : @"/work/build/editor/TextEdit.app/TextEdit";
     if (getenv("LUMEN_PERSONAL") && sender != nil &&
         ([[NSArray arrayWithObjects:@"rtf", @"txt", @"md", nil] containsObject:ext]) &&

@@ -51,7 +51,7 @@ MENU_APPS = (ROOT / 'desktop/applications').read_text().splitlines()
 for title in MENU_APPS:
     base = title.split()[0]
     command = ['bash', base.lower() + '/start']
-    if base in ('Preview', 'Fonts', 'Activity', 'Terminal'):
+    if base in ('Preview', 'Fonts', 'Activity', 'Terminal', 'Editor'):
         command.extend(['-GSBackend', 'libgnustep-wayland'])
     if base == 'Preview' and not PERSONAL:
         command.append('/seed/Afterglow.png')

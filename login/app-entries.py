@@ -11,6 +11,7 @@ APPS = {
     'contacts': ('Contacts', 'Office;ContactManagement', 'address book', ''),
     'mail': ('Mail', 'Network;Email', 'email;inbox', ''),
     'store': ('Store', 'Settings;PackageManager', 'software;packages', ''),
+    'editor': ('Editor', 'Utility;TextEditor', 'text;code;markdown;notes;notepad', 'text/plain;text/markdown;text/x-markdown'),
     'textedit': ('TextEdit', 'Utility;TextEditor', 'write;notes', 'text/plain;application/rtf;text/rtf'),
     'controls': ('Controls', 'Development', 'gallery;widgets', ''),
     'preview': ('Preview', 'Graphics;Viewer', 'images;photos;PDF', 'application/pdf;image/jpeg;image/png;image/tiff'),
@@ -40,7 +41,7 @@ def install(package, dest):
         theme = f'-GSTheme {work}/build/Lumen.theme ' if package == 'textedit' else ''
         command = (f'{work}/build/{binary} {theme}'
                    '-GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle')
-    if package in ('preview', 'fonts', 'activity', 'terminal', 'store', 'textedit', 'controls'):
+    if package in ('preview', 'fonts', 'activity', 'terminal', 'editor', 'store', 'textedit', 'controls'):
         command += ' -GSBackend "$backend"'
     executable = f'{root}/launch/{package}'
     script = dest / executable.lstrip('/')
@@ -52,7 +53,14 @@ def install(package, dest):
     resolve = '''if [ "$#" -gt 0 ]; then
     case "$1" in /*) ;; *) set -- "$PWD/$1" ;; esac
 fi
-''' if types else ''
+''' if types and package != 'editor' else ''
+    if package == 'editor':
+        # Resolve every path before changing directory. Keep spaces and newlines.
+        resolve = '''for file do
+    shift
+    case "$file" in /*) set -- "$@" "$file" ;; *) set -- "$@" "$PWD/$file" ;; esac
+done
+'''
     script.write_text(f'''#!/bin/sh
 set -eu
 # Outside Lumen, use the host desktop's Wayland socket or GNUstep Cairo on X11.
@@ -84,7 +92,7 @@ export GNUSTEP_CONFIG_FILE={root}/runtime.conf LUMEN_PERSONAL=1
     image.write_text(svg(package))
     entry = dest / 'usr/share/applications' / f'org.lumenstep.{package}.desktop'
     entry.parent.mkdir(parents=True, exist_ok=True)
-    args = ' %f' if types else ''
+    args = ' %F' if package == 'editor' else ' %f' if types else ''
     entry.write_text(f'''[Desktop Entry]
 Type=Application
 Name={title} (LumenStep)
