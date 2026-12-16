@@ -26,9 +26,12 @@
     NSMutableArray *pinnedFavorites;
     BOOL inspectorVisible;
     BOOL showTabBar;
+    BOOL showHidden;
 
     NSArray *items;
     FSNode *selection;
+    NSMutableSet *selectedPaths;
+    NSString *selectionAnchorPath;
     NSImage *thumbnail;
     NSString *textSnippet;
     NSUInteger textLineCount;
@@ -42,10 +45,35 @@
     NSTextField *searchField;
     BOOL suppressSearchNotify;
 
+    NSTextField *pathField;
+    BOOL pathEditing;
+    BOOL pathEditError;
+    BOOL committingPathEdit;
+    BOOL suppressNextPathCommit;
+    BOOL titleHovered;
+    NSTrackingRectTag titleTrackTag;
+
+    NSTextField *inlineEditField;
+    NSString *renamingPath;
+    NSRect renamingRect;
+    BOOL renameError;
+    BOOL committingRename;
+    BOOL suppressNextRenameCommit;
+
+    NSMutableArray *clipboardPaths;
+    BOOL clipboardIsCut;
+    NSInteger clipboardChangeCount;
+    NSString *contextTargetPath;
+
+    NSArray *contextMenuItems;
+    NSRect contextMenuRect;
+    NSInteger contextMenuHoverIndex;
+    BOOL savedAcceptsMouseMoved;
+
     BOOL dragArmed;
     NSPoint dragStart;
     NSString *dragCandidatePath;
-    NSString *activeDragPath;
+    NSArray *activeDragPaths;
 
     FilesDropTargetKind dropTargetKind;
     NSString *dropTargetPath;
@@ -66,6 +94,30 @@
 - (void)switchViewMode:(FilesViewMode)mode;
 - (void)applySortKey:(FilesSortKey)key toggleIfSame:(BOOL)toggle;
 - (void)navigate:(NSString *)path record:(BOOL)record;
+- (void)beginPathEdit:(id)sender;
+- (void)endPathEditAndFocusSelf:(BOOL)focusSelf;
+- (void)commitPathEdit:(id)sender;
+- (void)beginRenameSelected:(id)sender;
+- (void)endRenameAndFocusSelf:(BOOL)focusSelf;
+- (void)commitRename:(id)sender;
+- (void)createNewFolder:(id)sender;
+- (void)copyPath:(id)sender;
+- (void)cut:(id)sender;
+- (void)copy:(id)sender;
+- (void)paste:(id)sender;
+- (void)duplicateSelected:(id)sender;
+- (void)trashSelected:(id)sender;
+- (void)deleteSelectedPermanently:(id)sender;
+- (void)toggleHiddenFiles:(id)sender;
+- (void)selectAll:(id)sender;
+- (void)updateTitleTrackingRect;
+- (void)setPrimarySelection:(FSNode *)node preserveSet:(BOOL)preserve;
+- (NSRect)pathBarRectForWidth:(CGFloat)width;
+- (void)completePathInput;
+- (void)copyPathString:(NSString *)text label:(NSString *)label;
+- (BOOL)hasClipboardFiles;
+- (void)drawContextMenu;
+- (void)dismissContextMenu;
 @end
 
 @implementation FilesDemo
@@ -125,6 +177,7 @@
     [defaults setObject:pinnedFavorites forKey:@"LumenFilesPinnedFavorites"];
     [defaults setBool:inspectorVisible forKey:@"LumenFilesInspectorVisible"];
     [defaults setBool:showTabBar forKey:@"LumenFilesShowTabBar"];
+    [defaults setBool:showHidden forKey:@"LumenFilesShowHidden"];
     [defaults setInteger:(NSInteger)activeTabIndex forKey:@"LumenFilesActiveTab"];
     NSMutableArray *serializedTabs = [NSMutableArray array];
     for (FilesTab *tab in tabs) {
@@ -151,6 +204,9 @@
     }
     if ([defaults objectForKey:@"LumenFilesShowTabBar"] != nil) {
         showTabBar = [defaults boolForKey:@"LumenFilesShowTabBar"];
+    }
+    if ([defaults objectForKey:@"LumenFilesShowHidden"] != nil) {
+        showHidden = [defaults boolForKey:@"LumenFilesShowHidden"];
     }
 
     NSArray *savedPins = [defaults arrayForKey:@"LumenFilesPinnedFavorites"];
@@ -238,7 +294,11 @@
     viewer = controller;
     inspectorVisible = YES;
     showTabBar = NO;
+    showHidden = NO;
     pinnedFavorites = [[NSMutableArray alloc] init];
+    selectedPaths = [[NSMutableSet alloc] init];
+    clipboardPaths = [[NSMutableArray alloc] init];
+    clipboardChangeCount = -1;
     tabs = [[NSMutableArray alloc] initWithObjects:
         [[[FilesTab alloc] initWithPath:documentsRoot()] autorelease], nil];
     activeTabIndex = 0;
@@ -262,12 +322,52 @@
     [searchField setDelegate:self];
     [self addSubview:searchField];
 
+    pathField = [[NSTextField alloc] initWithFrame:NSMakeRect(Rail + 152, 22, 240, 21)];
+    [pathField setBezeled:NO];
+    [pathField setBordered:NO];
+    [pathField setDrawsBackground:NO];
+    [pathField setFont:LMFont(12.5, NO)];
+    [pathField setTextColor:LMColor(Ink)];
+    [[pathField cell] setFocusRingType:NSFocusRingTypeNone];
+    [[pathField cell] setWraps:NO];
+    [[pathField cell] setScrollable:YES];
+    [pathField setTarget:self];
+    [pathField setAction:@selector(commitPathEdit:)];
+    [pathField setDelegate:self];
+    [pathField setHidden:YES];
+    [self addSubview:pathField];
+
+    inlineEditField = [[NSTextField alloc] initWithFrame:NSMakeRect(Rail + 60, 100, 180, 22)];
+    [inlineEditField setBezeled:NO];
+    [inlineEditField setBordered:NO];
+    [inlineEditField setDrawsBackground:NO];
+    [inlineEditField setFont:LMFont(13, NO)];
+    [inlineEditField setTextColor:LMColor(Ink)];
+    [[inlineEditField cell] setFocusRingType:NSFocusRingTypeNone];
+    [[inlineEditField cell] setWraps:NO];
+    [[inlineEditField cell] setScrollable:YES];
+    [inlineEditField setTarget:self];
+    [inlineEditField setAction:@selector(commitRename:)];
+    [inlineEditField setDelegate:self];
+    [inlineEditField setHidden:YES];
+    [self addSubview:inlineEditField];
+
     [self registerForDraggedTypes:[NSArray arrayWithObject:NSFilenamesPboardType]];
 
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(contentsChanged:)
         name:NSControlTextDidChangeNotification object:searchField];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(pathTextChanged:)
+        name:NSControlTextDidChangeNotification object:pathField];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(renameTextChanged:)
+        name:NSControlTextDidChangeNotification object:inlineEditField];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(filesChanged:)
         name:@"GWFileWatcherFileDidChangeNotification" object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
+        name:LMAppearanceDidChangeNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
+        name:@"GSThemeDidActivateNotification" object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
+        name:NSSystemColorsDidChangeNotification object:nil];
 
     FSNode *startNode = [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
     if (startNode && [startNode isValid] && [startNode isDirectory]) {
@@ -288,31 +388,59 @@
 - (void)dealloc
 {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if (titleTrackTag) [self removeTrackingRect:titleTrackTag];
     [statusTimer invalidate];
     [statusMessage release];
     [tabs release];
     [pinnedFavorites release];
     [selection release];
+    [selectedPaths release];
+    [selectionAnchorPath release];
     [items release];
     [thumbnail release];
     [textSnippet release];
     [mediaArtist release];
     [dragCandidatePath release];
-    [activeDragPath release];
+    [activeDragPaths release];
     [dropTargetPath release];
+    [renamingPath release];
+    [clipboardPaths release];
+    [contextTargetPath release];
+    [contextMenuItems release];
     [previewWindow close];
     [previewWindow release];
     [searchField release];
+    [pathField release];
+    [inlineEditField release];
     [super dealloc];
+}
+
+- (NSArray *)rawSubnodesOfPath:(NSString *)dirPath
+{
+    if (![dirPath length]) return [NSArray array];
+    if (!showHidden) {
+        FSNode *dirNode = [NSClassFromString(@"FSNode") nodeWithPath:dirPath];
+        if (!dirNode || ![dirNode isValid] || ![dirNode isDirectory]) return [NSArray array];
+        return [dirNode subNodes] ?: [NSArray array];
+    }
+    NSArray *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dirPath error:NULL];
+    if (![entries count]) return [NSArray array];
+    Class fsNodeClass = NSClassFromString(@"FSNode");
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:[entries count]];
+    for (NSString *name in entries) {
+        if ([name isEqual:@"."] || [name isEqual:@".."]) continue;
+        NSString *full = [dirPath stringByAppendingPathComponent:name];
+        FSNode *n = [fsNodeClass nodeWithPath:full];
+        if (n && [n isValid]) [result addObject:n];
+    }
+    return result;
 }
 
 - (NSArray *)sortedSubnodesOfPath:(NSString *)dirPath
 {
-    FSNode *dirNode = [NSClassFromString(@"FSNode") nodeWithPath:dirPath];
-    if (!dirNode || ![dirNode isValid] || ![dirNode isDirectory]) return [NSArray array];
     NSMutableArray *visible = [NSMutableArray array];
-    for (FSNode *node in [dirNode subNodes]) {
-        if ([node isLink] || [[node name] hasPrefix:@"."] || !isStrictlyInsideRoot([node path])) continue;
+    for (FSNode *node in [self rawSubnodesOfPath:dirPath]) {
+        if ([node isLink] || (!showHidden && [[node name] hasPrefix:@"."]) || !isStrictlyInsideRoot([node path])) continue;
         [visible addObject:node];
     }
     FilesTab *tab = [self activeTab];
@@ -324,10 +452,8 @@
 {
     if (installedSession() && depth > 0 && [[self currentPath] isEqual:@"/"]) return;
     if (depth > 8 || [results count] >= 500) return;
-    FSNode *dirNode = [NSClassFromString(@"FSNode") nodeWithPath:dirPath];
-    if (!dirNode || ![dirNode isValid] || ![dirNode isDirectory]) return;
-    for (FSNode *node in [dirNode subNodes]) {
-        if ([node isLink] || [[node name] hasPrefix:@"."] || !isStrictlyInsideRoot([node path])) continue;
+    for (FSNode *node in [self rawSubnodesOfPath:dirPath]) {
+        if ([node isLink] || (!showHidden && [[node name] hasPrefix:@"."]) || !isStrictlyInsideRoot([node path])) continue;
         BOOL matched = ([displayNodeName(node) rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound)
                     || ([kind(node) rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound);
         if (matched) [results addObject:node];
@@ -361,13 +487,19 @@
     if ([query length] && tab && tab->searchRecursive) {
         [self collectRecursiveMatchesInPath:[self currentPath] query:query into:visible depth:0];
     } else {
-        FSNode *shown = [[viewer nodeView] shownNode];
-        if (!shown || ![[shown path] isEqual:[self currentPath]]) {
-            shown = [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
+        NSArray *sourceNodes = nil;
+        if (showHidden) {
+            sourceNodes = [self rawSubnodesOfPath:[self currentPath]];
+        } else {
+            FSNode *shown = [[viewer nodeView] shownNode];
+            if (!shown || ![[shown path] isEqual:[self currentPath]]) {
+                shown = [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
+            }
+            sourceNodes = [shown subNodes];
         }
-        for (FSNode *node in [shown subNodes]) {
+        for (FSNode *node in sourceNodes) {
             NSString *path = [node path];
-            if ([node isLink] || [[node name] hasPrefix:@"."] || !isStrictlyInsideRoot(path)) continue;
+            if ([node isLink] || (!showHidden && [[node name] hasPrefix:@"."]) || !isStrictlyInsideRoot(path)) continue;
             if (![query length] ||
                 [displayNodeName(node) rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound ||
                 ([query length] >= 3 && [kind(node) rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound)) {
@@ -380,23 +512,64 @@
     [items release];
     items = [[visible sortedArrayUsingFunction:compareNodes context:&sc] retain];
 
+    NSMutableSet *presentPaths = [NSMutableSet setWithCapacity:[items count]];
+    for (FSNode *n in items) {
+        [presentPaths addObject:[[n path] stringByResolvingSymlinksInPath]];
+    }
+    [selectedPaths intersectSet:presentPaths];
+
     if (selection) {
+        NSString *selReal = [[selection path] stringByResolvingSymlinksInPath];
         FSNode *matching = nil;
         for (FSNode *n in items) {
-            if ([[n path] isEqual:[selection path]]) { matching = n; break; }
+            if ([[[n path] stringByResolvingSymlinksInPath] isEqual:selReal]) { matching = n; break; }
         }
         if (matching) {
             [matching retain]; [selection release]; selection = matching;
+            [selectedPaths addObject:selReal];
+        } else if ([selectedPaths count] > 0) {
+            FSNode *fallback = nil;
+            for (FSNode *n in items) {
+                if ([selectedPaths containsObject:[[n path] stringByResolvingSymlinksInPath]]) { fallback = n; break; }
+            }
+            [self setPrimarySelection:fallback preserveSet:YES];
         } else {
             [self select:nil];
         }
     }
+
+    [self updateTitleTrackingRect];
 
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"Files: %@, %lu items, query <%@>",
               displayPathName([self currentPath]), (unsigned long)[items count], query);
     }
     [self setNeedsDisplay:YES];
+}
+
+- (void)appearanceChanged:(NSNotification *)note
+{
+    NSColor *ink = LMColor(Ink);
+    [searchField setTextColor:ink];
+    [pathField setTextColor:ink];
+    [inlineEditField setTextColor:ink];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)pathTextChanged:(NSNotification *)note
+{
+    if (pathEditError) {
+        pathEditError = NO;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)renameTextChanged:(NSNotification *)note
+{
+    if (renameError) {
+        renameError = NO;
+        [self setNeedsDisplay:YES];
+    }
 }
 
 - (void)contentsChanged:(NSNotification *)note
@@ -415,11 +588,55 @@
 - (void)resizeSubviewsWithOldSize:(NSSize)old
 {
     [super resizeSubviewsWithOldSize:old];
-    [searchField setFrameOrigin:NSMakePoint(NSWidth([self bounds]) - 172, 22)];
+    CGFloat w = NSWidth([self bounds]);
+    [searchField setFrameOrigin:NSMakePoint(w - 172, 22)];
+    if (pathEditing) {
+        NSRect pr = [self pathBarRectForWidth:w];
+        [pathField setFrame:NSMakeRect(NSMinX(pr) + 32, 22, MAX(60, NSWidth(pr) - 64), 21)];
+    }
+    if (renamingPath) {
+        [self endRenameAndFocusSelf:NO];
+    }
+    if (contextMenuItems) {
+        [self dismissContextMenu];
+    }
+    [self updateTitleTrackingRect];
 }
 
 - (void)controlTextDidBeginEditing:(NSNotification *)note { [self setNeedsDisplay:YES]; }
-- (void)controlTextDidEndEditing:(NSNotification *)note { [self setNeedsDisplay:YES]; }
+
+- (void)controlTextDidEndEditing:(NSNotification *)note
+{
+    id obj = [note object];
+    int movement = [[[note userInfo] objectForKey:@"NSTextMovement"] intValue];
+    if (obj == pathField && pathEditing) {
+        if (movement == NSTabTextMovement) {
+            suppressNextPathCommit = YES;
+            [self completePathInput];
+            [self performSelector:@selector(refocusPathField) withObject:nil afterDelay:0.0];
+            return;
+        }
+        if (movement == NSReturnTextMovement) {
+            return;
+        }
+        if (!committingPathEdit && !pathEditError) {
+            suppressNextPathCommit = YES;
+            [self endPathEditAndFocusSelf:NO];
+        }
+        return;
+    }
+    if (obj == inlineEditField && renamingPath) {
+        if (movement == NSReturnTextMovement) {
+            return;
+        }
+        if (!committingRename && !renameError) {
+            suppressNextRenameCommit = YES;
+            [self endRenameAndFocusSelf:NO];
+        }
+        return;
+    }
+    [self setNeedsDisplay:YES];
+}
 
 - (void)finishSearch:(id)sender
 {
@@ -430,6 +647,20 @@
 {
     if (control == searchField && sel_isEqual(command, @selector(cancelOperation:))) {
         [self clearSearch:self];
+        return YES;
+    }
+    if (control == pathField) {
+        if (sel_isEqual(command, @selector(cancelOperation:))) {
+            [self endPathEditAndFocusSelf:YES];
+            return YES;
+        }
+        if (sel_isEqual(command, @selector(insertTab:))) {
+            [self completePathInput];
+            return YES;
+        }
+    }
+    if (control == inlineEditField && sel_isEqual(command, @selector(cancelOperation:))) {
+        [self endRenameAndFocusSelf:YES];
         return YES;
     }
     return NO;
@@ -495,9 +726,38 @@
     [previewWindow displayNode:target image:img folderChildren:children];
 }
 
-- (void)select:(FSNode *)node
+- (BOOL)isNodeSelected:(FSNode *)node
+{
+    if (!node) return NO;
+    NSString *real = [[node path] stringByResolvingSymlinksInPath];
+    if ([selectedPaths containsObject:real]) return YES;
+    return selection && [[[selection path] stringByResolvingSymlinksInPath] isEqual:real];
+}
+
+- (NSArray *)selectedNodes
+{
+    NSMutableArray *result = [NSMutableArray array];
+    for (FSNode *node in items) {
+        NSString *real = [[node path] stringByResolvingSymlinksInPath];
+        if ([selectedPaths containsObject:real]) [result addObject:node];
+    }
+    if (![result count] && selection) [result addObject:selection];
+    return result;
+}
+
+- (void)setPrimarySelection:(FSNode *)node preserveSet:(BOOL)preserve
 {
     [node retain]; [selection release]; selection = node;
+    if (!preserve) {
+        [selectedPaths removeAllObjects];
+        [selectionAnchorPath release];
+        selectionAnchorPath = nil;
+    }
+    if (node) {
+        NSString *real = [[node path] stringByResolvingSymlinksInPath];
+        [selectedPaths addObject:real];
+        if (!preserve) selectionAnchorPath = [real copy];
+    }
     FilesTab *tab = [self activeTab];
     if (tab) {
         [tab->selectionPath release];
@@ -513,7 +773,7 @@
     mediaThumbnailIsVideo = NO;
     [mediaArtist release]; mediaArtist = nil;
 
-    if (node) {
+    if (node && [selectedPaths count] <= 1) {
         if ([[[node path] stringByDeletingLastPathComponent] isEqual:[self currentPath]]) {
             [[viewer nodeView] selectRepsOfSubnodes:[NSArray arrayWithObject:node]];
         }
@@ -527,11 +787,79 @@
         } else if (![node isDirectory]) {
             textSnippet = [extractTextPreview(node, &textLineCount) copy];
         }
-    } else {
+    } else if (!node) {
         [viewer unselectAllReps];
     }
     [self updateQuickLookIfVisible];
     [self setNeedsDisplay:YES];
+}
+
+- (void)select:(FSNode *)node
+{
+    [self setPrimarySelection:node preserveSet:NO];
+}
+
+- (void)selectNodeAtIndex:(NSUInteger)idx extend:(BOOL)extend toggle:(BOOL)toggle
+{
+    if (idx >= [items count]) return;
+    FSNode *node = [items objectAtIndex:idx];
+    NSString *real = [[node path] stringByResolvingSymlinksInPath];
+
+    if (extend) {
+        NSUInteger anchorIdx = NSNotFound;
+        if (selectionAnchorPath) {
+            for (NSUInteger i = 0; i < [items count]; i++) {
+                if ([[[[items objectAtIndex:i] path] stringByResolvingSymlinksInPath] isEqual:selectionAnchorPath]) {
+                    anchorIdx = i;
+                    break;
+                }
+            }
+        }
+        if (anchorIdx == NSNotFound) anchorIdx = idx;
+        [selectedPaths removeAllObjects];
+        NSUInteger lo = MIN(anchorIdx, idx), hi = MAX(anchorIdx, idx);
+        for (NSUInteger i = lo; i <= hi; i++) {
+            [selectedPaths addObject:[[[items objectAtIndex:i] path] stringByResolvingSymlinksInPath]];
+        }
+        [self setPrimarySelection:node preserveSet:YES];
+    } else if (toggle) {
+        if ([selectedPaths containsObject:real]) {
+            [selectedPaths removeObject:real];
+            FSNode *nextLead = nil;
+            for (FSNode *n in items) {
+                if ([selectedPaths containsObject:[[n path] stringByResolvingSymlinksInPath]]) { nextLead = n; break; }
+            }
+            [self setPrimarySelection:nextLead preserveSet:YES];
+        } else {
+            [selectedPaths addObject:real];
+            [selectionAnchorPath release];
+            selectionAnchorPath = [real copy];
+            [self setPrimarySelection:node preserveSet:YES];
+        }
+    } else {
+        [self select:node];
+    }
+
+    if (getenv("LUMEN_FILES_TEST") && [selectedPaths count] > 1) {
+        NSLog(@"FilesSelect: count=%lu", (unsigned long)[selectedPaths count]);
+    }
+}
+
+- (void)selectAll:(id)sender
+{
+    if (![items count]) return;
+    [selectedPaths removeAllObjects];
+    for (FSNode *n in items) {
+        [selectedPaths addObject:[[n path] stringByResolvingSymlinksInPath]];
+    }
+    FSNode *lead = selection ?: [items objectAtIndex:0];
+    if (!selectionAnchorPath && [items count]) {
+        selectionAnchorPath = [[[[items objectAtIndex:0] path] stringByResolvingSymlinksInPath] copy];
+    }
+    [self setPrimarySelection:lead preserveSet:YES];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesSelect: all count=%lu", (unsigned long)[selectedPaths count]);
+    }
 }
 
 - (void)ensureColumnVisible
@@ -552,6 +880,9 @@
 - (void)navigate:(NSString *)path record:(BOOL)record
 {
     if (![path length]) return;
+    [self dismissContextMenu];
+    [self endPathEditAndFocusSelf:NO];
+    [self endRenameAndFocusSelf:NO];
     NSString *real = [[[path stringByResolvingSymlinksInPath] copy] autorelease];
     if (!isInsideRoot(real)) return;
     FSNode *node = [NSClassFromString(@"FSNode") nodeWithPath:real];
@@ -806,22 +1137,36 @@
     }
 }
 
-- (void)moveSelectionBy:(NSInteger)delta
+- (void)moveSelectionBy:(NSInteger)delta extend:(BOOL)extend
 {
     if (![items count]) return;
     NSUInteger current = selection ? [items indexOfObject:selection] : NSNotFound;
     NSInteger next = current == NSNotFound ? 0 : (NSInteger)current + delta;
     if (next < 0 || next >= (NSInteger)[items count]) return;
-    [self select:[items objectAtIndex:next]];
-    [self scrollSelectionIntoView:next];
+    if (extend) {
+        [self selectNodeAtIndex:(NSUInteger)next extend:YES toggle:NO];
+    } else {
+        [self select:[items objectAtIndex:(NSUInteger)next]];
+    }
+    [self scrollSelectionIntoView:(NSUInteger)next];
     [self ensureColumnVisible];
+}
+
+- (void)moveSelectionBy:(NSInteger)delta
+{
+    [self moveSelectionBy:delta extend:NO];
+}
+
+- (void)moveSelectionByRow:(NSInteger)direction extend:(BOOL)extend
+{
+    FilesTab *tab = [self activeTab];
+    NSInteger stride = tab && tab->viewMode == ViewGrid ? [self columns] : 1;
+    [self moveSelectionBy:direction * stride extend:extend];
 }
 
 - (void)moveSelectionByRow:(NSInteger)direction
 {
-    FilesTab *tab = [self activeTab];
-    NSInteger stride = tab && tab->viewMode == ViewGrid ? [self columns] : 1;
-    [self moveSelectionBy:direction * stride];
+    [self moveSelectionByRow:direction extend:NO];
 }
 
 - (void)quickLookActivateCurrent
@@ -1042,6 +1387,87 @@
     return NSMakeRect(x, 18, 158, 27);
 }
 
+- (NSRect)titleHitRectForWidth:(CGFloat)width
+{
+    NSString *query = [searchField stringValue] ?: @"";
+    CGFloat x = Rail + 16;
+    CGFloat titleMaxW = [query length] ? NSMinX([self searchScopeRect]) - (x + 120) : (width - x - 486);
+    if (titleMaxW < 48) return NSZeroRect;
+    NSString *title = displayPathName([self currentPath]) ?: @"";
+    CGFloat titleW = [title sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(21, YES) forKey:NSFontAttributeName]].width;
+    CGFloat pillW = MIN(titleMaxW + 16, MAX(48, ceil(titleW) + 18));
+    return NSMakeRect(x + 104, 15, pillW, 33);
+}
+
+- (NSRect)titleCopyButtonRectForWidth:(CGFloat)width
+{
+    NSRect tr = [self titleHitRectForWidth:width];
+    if (NSIsEmptyRect(tr)) return NSZeroRect;
+    NSString *query = [searchField stringValue] ?: @"";
+    CGFloat rightLimit = [query length] ? NSMinX([self searchScopeRect]) - 6 : (width - 379);
+    CGFloat bx = NSMaxX(tr) + 4;
+    if (bx + 26 > rightLimit) return NSZeroRect;
+    return NSMakeRect(bx, 19, 26, 25);
+}
+
+- (NSRect)pathBarRectForWidth:(CGFloat)width
+{
+    CGFloat left = Rail + 120;
+    CGFloat right = width - 383;
+    return NSMakeRect(left, 15, MAX(120, right - left), 33);
+}
+
+- (NSRect)pathBarCopyRectForWidth:(CGFloat)width
+{
+    NSRect pr = [self pathBarRectForWidth:width];
+    return NSMakeRect(NSMaxX(pr) - 30, 18, 26, 27);
+}
+
+- (void)updateTitleTrackingRect
+{
+    if (titleTrackTag) {
+        [self removeTrackingRect:titleTrackTag];
+        titleTrackTag = 0;
+    }
+    if (![self window]) return;
+    CGFloat w = NSWidth([self bounds]);
+    NSRect tr = [self titleHitRectForWidth:w];
+    NSRect cr = [self titleCopyButtonRectForWidth:w];
+    NSRect track = NSIsEmptyRect(cr) ? tr : NSUnionRect(tr, cr);
+    if (!NSIsEmptyRect(track)) {
+        titleTrackTag = [self addTrackingRect:track owner:self userData:NULL assumeInside:NO];
+    }
+}
+
+- (void)viewDidMoveToWindow
+{
+    [super viewDidMoveToWindow];
+    [self updateTitleTrackingRect];
+}
+
+- (void)mouseEntered:(NSEvent *)event
+{
+    if ([event trackingNumber] == titleTrackTag) {
+        titleHovered = YES;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)mouseExited:(NSEvent *)event
+{
+    if ([event trackingNumber] == titleTrackTag) {
+        titleHovered = NO;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (BOOL)isPathCut:(NSString *)path
+{
+    if (!clipboardIsCut || ![clipboardPaths count] || ![path length]) return NO;
+    if (clipboardChangeCount != [[NSPasteboard generalPasteboard] changeCount]) return NO;
+    return [clipboardPaths containsObject:[path stringByResolvingSymlinksInPath]];
+}
+
 - (NSRect)tabRectAtIndex:(NSUInteger)idx width:(CGFloat)width
 {
     NSUInteger count = [tabs count];
@@ -1155,20 +1581,42 @@
     glyph(Up, x + 68, 23, [[[self currentPath] stringByResolvingSymlinksInPath] isEqual:navigationRoot()] ? 0xaab5c4 : Ink);
     LMLine(x + 96, 19, x + 96, 43, Border, 1);
 
-    CGFloat titleMaxW = [query length] ? NSMinX([self searchScopeRect]) - (x + 120) : (width - x - 486);
-    if (titleMaxW >= 48) LMLabel(displayPathName([self currentPath]), x + 112, 17, titleMaxW, 21, YES, Ink);
+    if (pathEditing) {
+        NSRect pr = [self pathBarRectForWidth:width];
+        LMFill(pr, 0xffffff, 8);
+        NSColor *strokeCol = pathEditError ? LMRawColor(LMPaletteCurrent().critical) : LMColor(Blue);
+        [strokeCol setStroke];
+        NSBezierPath *pOutline = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pr, 0.5, 0.5) xRadius:8 yRadius:8];
+        [pOutline setLineWidth:1.5];
+        [pOutline stroke];
+        glyph(Folder, NSMinX(pr) + 10, 23, pathEditError ? 0xdc2626 : Blue);
+        NSRect copyR = [self pathBarCopyRectForWidth:width];
+        glyph(Copy, NSMinX(copyR) + 5, 23, Muted);
+    } else {
+        CGFloat titleMaxW = [query length] ? NSMinX([self searchScopeRect]) - (x + 120) : (width - x - 486);
+        NSRect tr = [self titleHitRectForWidth:width];
+        if (titleHovered && !NSIsEmptyRect(tr)) {
+            LMFill(tr, 0xeaf0f7, 7);
+            NSRect copyR = [self titleCopyButtonRectForWidth:width];
+            if (!NSIsEmptyRect(copyR)) {
+                LMFill(copyR, 0xeaf0f7, 6);
+                glyph(Copy, NSMinX(copyR) + 5, NSMinY(copyR) + 4.5, Muted);
+            }
+        }
+        if (titleMaxW >= 48) LMLabel(displayPathName([self currentPath]), x + 112, 17, titleMaxW, 21, YES, Ink);
 
-    // Search scope segmented pill (visible only while searching)
-    if ([query length] > 0) {
-        NSRect sr = [self searchScopeRect];
-        LMFill(sr, 0xeaf0f7, 7);
-        BOOL rec = tab && tab->searchRecursive;
-        NSRect activePill = rec
-            ? NSMakeRect(NSMinX(sr) + 79, NSMinY(sr) + 2, 77, NSHeight(sr) - 4)
-            : NSMakeRect(NSMinX(sr) + 2, NSMinY(sr) + 2, 77, NSHeight(sr) - 4);
-        LMFill(activePill, 0xffffff, 5);
-        LMLabel(@"This Folder", NSMinX(sr) + 9, NSMinY(sr) + 6, 66, 11, !rec, !rec ? Blue : Muted);
-        LMLabel(@"Subfolders", NSMinX(sr) + 87, NSMinY(sr) + 6, 66, 11, rec, rec ? Blue : Muted);
+        // Search scope segmented pill (visible only while searching)
+        if ([query length] > 0) {
+            NSRect sr = [self searchScopeRect];
+            LMFill(sr, 0xeaf0f7, 7);
+            BOOL rec = tab && tab->searchRecursive;
+            NSRect activePill = rec
+                ? NSMakeRect(NSMinX(sr) + 79, NSMinY(sr) + 2, 77, NSHeight(sr) - 4)
+                : NSMakeRect(NSMinX(sr) + 2, NSMinY(sr) + 2, 77, NSHeight(sr) - 4);
+            LMFill(activePill, 0xffffff, 5);
+            LMLabel(@"This Folder", NSMinX(sr) + 9, NSMinY(sr) + 6, 66, 11, !rec, !rec ? Blue : Muted);
+            LMLabel(@"Subfolders", NSMinX(sr) + 87, NSMinY(sr) + 6, 66, 11, rec, rec ? Blue : Muted);
+        }
     }
 
     // New Tab (+) button at [w-371, w-342]
@@ -1321,9 +1769,12 @@
             NSRect rowR = NSMakeRect(colX + 6, rowYStart + i * 34 - colOff, colW - 13, 31);
             if (NSMaxY(rowR) <= top + 29 || NSMinY(rowR) >= height - Footer) continue;
             NSString *nodeReal = [[node path] stringByResolvingSymlinksInPath];
-            BOOL isSelected = (selection && [[[selection path] stringByResolvingSymlinksInPath] isEqual:nodeReal]);
+            BOOL isSelected = [self isNodeSelected:node];
             BOOL isAncestor = (nextPath && [nextPath isEqual:nodeReal]);
             BOOL isCurrentHighlight = isSelected || ([curReal isEqual:nodeReal] && !selection);
+            BOOL isCut = [self isPathCut:nodeReal];
+            BOOL isHidden = [[node name] hasPrefix:@"."];
+            BOOL isRenaming = (renamingPath && [renamingPath isEqual:nodeReal]);
 
             if (isCurrentHighlight) {
                 LMFill(rowR, 0xdceafd, 6);
@@ -1335,9 +1786,12 @@
             }
 
             nodeIcon(node, NSMinX(rowR) + 6, NSMinY(rowR) + 5.5, 20);
-            CGFloat textMaxW = NSWidth(rowR) - ([node isDirectory] ? 52 : 36);
-            LMLabel(displayNodeName(node), NSMinX(rowR) + 32, NSMinY(rowR) + 7, MAX(30, textMaxW), 12,
-                    isCurrentHighlight || isAncestor, isCurrentHighlight ? 0x175da4 : Ink);
+            if (!isRenaming) {
+                CGFloat textMaxW = NSWidth(rowR) - ([node isDirectory] ? 52 : 36);
+                int nameColor = (isCut || isHidden) ? Muted : (isCurrentHighlight ? 0x175da4 : Ink);
+                LMLabel(displayNodeName(node), NSMinX(rowR) + 32, NSMinY(rowR) + 7, MAX(30, textMaxW), 12,
+                        isCurrentHighlight || isAncestor, nameColor);
+            }
             if ([node isDirectory]) {
                 glyph(Chevron, NSMaxX(rowR) - 18, NSMinY(rowR) + 7.5, isCurrentHighlight ? Blue : Muted);
             }
@@ -1407,28 +1861,35 @@
         FSNode *node = [items objectAtIndex:i];
         NSRect r = [self itemRect:i];
         if (NSMaxY(r) <= top || NSMinY(r) >= height - Footer) continue;
-        BOOL active = (selection && [[[selection path] stringByResolvingSymlinksInPath] isEqual:[[node path] stringByResolvingSymlinksInPath]]);
+        NSString *nodeReal = [[node path] stringByResolvingSymlinksInPath];
+        BOOL active = [self isNodeSelected:node];
+        BOOL isCut = [self isPathCut:nodeReal];
+        BOOL isHidden = [[node name] hasPrefix:@"."];
+        BOOL isRenaming = (renamingPath && [renamingPath isEqual:nodeReal]);
         if (active || (!gridView && i % 2 == 1)) LMFill(r, active ? 0xe0edff : 0xf7f9fc, 7);
         if (dropTargetKind == DropTargetFolder && [node isDirectory] &&
-            [dropTargetPath isEqual:[[node path] stringByResolvingSymlinksInPath]] &&
+            [dropTargetPath isEqual:nodeReal] &&
             NSIntersectsRect(r, dropTargetRect)) {
             [self drawDropOutline:r radius:7];
         }
+        int labelColor = (isCut || isHidden) ? Muted : Ink;
         if (gridView) {
             nodeIcon(node, NSMidX(r) - 28, NSMinY(r) + 11, 56);
-            LMLabel(displayNodeName(node), NSMinX(r) + 8, NSMinY(r) + 77, NSWidth(r) - 16, 12, active, Ink);
+            if (!isRenaming) LMLabel(displayNodeName(node), NSMinX(r) + 8, NSMinY(r) + 77, NSWidth(r) - 16, 12, active, labelColor);
             LMLabel(kind(node), NSMinX(r) + 8, NSMinY(r) + 94, NSWidth(r) - 16, 10, NO, Muted);
         } else {
             nodeIcon(node, Rail + 23, NSMinY(r) + 7, 27);
-            NSString *label = displayNodeName(node);
-            if (showRelFolder) {
-                NSString *parent = [[[node path] stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
-                if (![parent isEqual:curReal] && [parent hasPrefix:[curReal stringByAppendingString:@"/"]]) {
-                    NSString *rel = [parent substringFromIndex:[curReal length] + 1];
-                    label = [NSString stringWithFormat:@"%@  —  %@", [node name], rel];
+            if (!isRenaming) {
+                NSString *label = displayNodeName(node);
+                if (showRelFolder) {
+                    NSString *parent = [[[node path] stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+                    if (![parent isEqual:curReal] && [parent hasPrefix:[curReal stringByAppendingString:@"/"]]) {
+                        NSString *rel = [parent substringFromIndex:[curReal length] + 1];
+                        label = [NSString stringWithFormat:@"%@  —  %@", [node name], rel];
+                    }
                 }
+                LMLabel(label, Rail + 61, NSMinY(r) + 11, kindX - Rail - 71, 13, active, labelColor);
             }
-            LMLabel(label, Rail + 61, NSMinY(r) + 11, kindX - Rail - 71, 13, active, Ink);
             LMLabel(kind(node), kindX, NSMinY(r) + 12, dateX - kindX - 6, 12, NO, Muted);
             LMLabel(formatDate(node, NO), dateX, NSMinY(r) + 12, Rail + w - dateX - 12, 12, NO, Muted);
         }
@@ -1450,6 +1911,40 @@
     CGFloat available = NSMinY(qlRect) - top;
     CGFloat cardHeight = MIN(188, available - 257);
     NSRect card = NSMakeRect(x + inset, top + 39, Preview - 2 * inset, MAX(0,cardHeight));
+    NSArray *selList = [self selectedNodes];
+    if ([selList count] > 1) {
+        if (cardHeight >= 64) {
+            LMFill(card, 0xeaf0f8, 10);
+            LMFill(NSMakeRect(NSMidX(card) - 26, NSMidY(card) - 26, 52, 52), 0xdceafd, 12);
+            glyph(Copy, NSMidX(card) - 8, NSMidY(card) - 8, Blue);
+        }
+        CGFloat y = cardHeight >= 64 ? NSMaxY(card) + 14 : top + 34;
+        NSUInteger folderCount = 0, fileCount = 0;
+        unsigned long long totalBytes = 0;
+        for (FSNode *n in selList) {
+            if ([n isDirectory]) folderCount++;
+            else {
+                fileCount++;
+                totalBytes += [n fileSize];
+            }
+        }
+        LMLabel([NSString stringWithFormat:@"%lu items selected", (unsigned long)[selList count]],
+                x + inset, y, Preview - 2 * inset, 16, YES, Ink);
+        NSString *summary = [NSString stringWithFormat:@"%lu %@, %lu %@",
+            (unsigned long)folderCount, folderCount == 1 ? @"folder" : @"folders",
+            (unsigned long)fileCount, fileCount == 1 ? @"file" : @"files"];
+        LMLabel(summary, x + inset, y + 24, Preview - 2 * inset, 12, NO, Muted);
+        LMLine(x + inset, y + 48, width - inset, y + 48, Border, 1);
+        LMLabel(@"Selection", x + inset, y + 59, Preview - 2 * inset, 12, YES, Ink);
+        CGFloat rowY = y + 84;
+        LMLabel(@"Files size", x + inset, rowY, 78, 12, NO, Muted);
+        LMLabel(fileCount ? formatByteSize(totalBytes) : @"—", x + 100, rowY, Preview - 114, 12, NO, Ink);
+        rowY += 23;
+        LMLabel(@"Where", x + inset, rowY, 78, 12, NO, Muted);
+        LMLabel(relativeDisplayPath([self currentPath]), x + 100, rowY, Preview - 114, 12, NO, Ink);
+        return;
+    }
+
     FSNode *inspected = selection ?: [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
     if (cardHeight >= 64) {
         LMFill(card, 0xeaf0f8, 10);
@@ -1613,7 +2108,10 @@
         rightColor = Blue;
     } else {
         rightText = [NSString stringWithFormat:@"%lu %@", (unsigned long)[items count], [items count] == 1 ? @"item" : @"items"];
-        if (selection) rightText = [rightText stringByAppendingString:@"  ·  1 selected"];
+        NSUInteger selCount = [selectedPaths count] ? [selectedPaths count] : (selection ? 1 : 0);
+        if (selCount > 0) {
+            rightText = [rightText stringByAppendingFormat:@"  ·  %lu selected", (unsigned long)selCount];
+        }
     }
     CGFloat rightW = [rightText sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11, [statusMessage length] > 0) forKey:NSFontAttributeName]].width + 6;
     LMLabel(rightText, width - 15 - rightW, y + 7, rightW, 11, [statusMessage length] > 0, rightColor);
@@ -1630,6 +2128,173 @@
     [self drawItems:h];
     [self drawInspector:w height:h];
     [self drawFooter:w height:h];
+    if (renamingPath && !NSIsEmptyRect(renamingRect)) {
+        LMFill(renamingRect, 0xffffff, 5);
+        NSColor *rStroke = renameError ? LMRawColor(LMPaletteCurrent().critical) : LMColor(Blue);
+        [rStroke setStroke];
+        NSBezierPath *rPath = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(renamingRect, 0.5, 0.5) xRadius:5 yRadius:5];
+        [rPath setLineWidth:1.5];
+        [rPath stroke];
+    }
+    if ([contextMenuItems count] > 0) {
+        [self drawContextMenu];
+    }
+}
+
+- (void)drawContextMenu
+{
+    if (![contextMenuItems count] || NSIsEmptyRect(contextMenuRect)) return;
+    LMPalette pal = LMPaletteCurrent();
+
+    // Soft layered elevation shadow
+    for (int s = 3; s >= 1; s--) {
+        CGFloat alpha = pal.dark ? (0.14 / s) : (0.06 / s);
+        [[NSColor colorWithCalibratedWhite:0.0 alpha:alpha] setFill];
+        NSRect sr = NSOffsetRect(NSInsetRect(contextMenuRect, -s * 1.5, -s * 1.5), 0, s * 1.5);
+        [[NSBezierPath bezierPathWithRoundedRect:sr xRadius:10 + s yRadius:10 + s] fill];
+    }
+
+    LMFill(contextMenuRect, 0xffffff, 10);
+    [LMColor(Border) setStroke];
+    NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(contextMenuRect, 0.5, 0.5) xRadius:10 yRadius:10];
+    [outline setLineWidth:1.0];
+    [outline stroke];
+
+    CGFloat y = NSMinY(contextMenuRect) + 6;
+    CGFloat x = NSMinX(contextMenuRect);
+    CGFloat w = NSWidth(contextMenuRect);
+
+    for (NSUInteger i = 0; i < [contextMenuItems count]; i++) {
+        NSDictionary *entry = [contextMenuItems objectAtIndex:i];
+        if ([[entry objectForKey:@"separator"] boolValue]) {
+            LMLine(x + 10, y + 4.5, x + w - 10, y + 4.5, Border, 1);
+            y += 9;
+            continue;
+        }
+        BOOL enabled = [[entry objectForKey:@"enabled"] boolValue];
+        BOOL checked = [[entry objectForKey:@"checked"] boolValue];
+        BOOL destructive = [[entry objectForKey:@"destructive"] boolValue];
+        BOOL hovered = ((NSInteger)i == contextMenuHoverIndex) && enabled;
+
+        NSRect rowR = NSMakeRect(x + 5, y, w - 10, 27);
+        if (hovered) {
+            LMFill(rowR, destructive ? 0xfee2e2 : 0xdceafd, 6);
+        }
+
+        if (checked) {
+            NSBezierPath *chk = [NSBezierPath bezierPath];
+            [chk moveToPoint:NSMakePoint(x + 13, y + 13.5)];
+            [chk lineToPoint:NSMakePoint(x + 16, y + 16.5)];
+            [chk lineToPoint:NSMakePoint(x + 21.5, y + 10.5)];
+            stroke(chk, hovered ? 0x175da4 : Blue, 1.5);
+        }
+
+        NSString *title = [entry objectForKey:@"title"] ?: @"";
+        NSString *shortcut = [entry objectForKey:@"shortcut"] ?: @"";
+        CGFloat shortcutW = [shortcut length]
+            ? ([shortcut sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(10.5, NO) forKey:NSFontAttributeName]].width + 6)
+            : 0;
+        CGFloat titleX = x + 26;
+        CGFloat titleW = MAX(40, w - 38 - shortcutW);
+
+        if (destructive && enabled) {
+            NSDictionary *dAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(12.5, hovered), NSFontAttributeName,
+                LMRawColor(pal.critical), NSForegroundColorAttributeName, nil];
+            [LMFit(title, titleW, dAttrs) drawInRect:NSMakeRect(titleX, y + 5, titleW, 18) withAttributes:dAttrs];
+        } else {
+            int titleCol = !enabled ? 0x9aa5b6 : (hovered ? 0x175da4 : Ink);
+            LMLabel(title, titleX, y + 5, titleW, 12.5, hovered, titleCol);
+        }
+        if ([shortcut length]) {
+            LMLabel(shortcut, x + w - 12 - shortcutW, y + 6.5, shortcutW, 10.5, NO, enabled ? Muted : 0xaab5c4);
+        }
+        y += 27;
+    }
+}
+
+- (void)dismissContextMenu
+{
+    if (!contextMenuItems) return;
+    [contextMenuItems release];
+    contextMenuItems = nil;
+    contextMenuRect = NSZeroRect;
+    contextMenuHoverIndex = -1;
+    [[self window] setAcceptsMouseMovedEvents:savedAcceptsMouseMoved];
+    [self setNeedsDisplay:YES];
+}
+
+- (NSInteger)contextMenuIndexAtPoint:(NSPoint)p
+{
+    if (![contextMenuItems count] || !NSPointInRect(p, contextMenuRect)) return -1;
+    CGFloat y = NSMinY(contextMenuRect) + 6;
+    for (NSUInteger i = 0; i < [contextMenuItems count]; i++) {
+        NSDictionary *entry = [contextMenuItems objectAtIndex:i];
+        CGFloat rowH = [[entry objectForKey:@"separator"] boolValue] ? 9.0 : 27.0;
+        if (p.y >= y && p.y < y + rowH) {
+            return [[entry objectForKey:@"separator"] boolValue] ? -1 : (NSInteger)i;
+        }
+        y += rowH;
+    }
+    return -1;
+}
+
+- (void)invokeContextMenuIndex:(NSInteger)idx
+{
+    if (idx < 0 || idx >= (NSInteger)[contextMenuItems count]) {
+        [self dismissContextMenu];
+        return;
+    }
+    NSDictionary *entry = [[[contextMenuItems objectAtIndex:(NSUInteger)idx] retain] autorelease];
+    if (![[entry objectForKey:@"enabled"] boolValue]) return;
+    NSString *actName = [entry objectForKey:@"action"];
+    [self dismissContextMenu];
+    if ([actName length]) {
+        SEL sel = NSSelectorFromString(actName);
+        if (sel && [self respondsToSelector:sel]) {
+            [self performSelector:sel withObject:self];
+        }
+    }
+}
+
+- (void)presentContextMenu:(NSArray *)entries atPoint:(NSPoint)p
+{
+    [self dismissContextMenu];
+    if (![entries count]) return;
+    CGFloat w = 252.0;
+    CGFloat h = 12.0;
+    for (NSDictionary *entry in entries) {
+        h += [[entry objectForKey:@"separator"] boolValue] ? 9.0 : 27.0;
+    }
+    NSRect bounds = [self bounds];
+    CGFloat mx = p.x;
+    CGFloat my = p.y;
+    if (mx + w > NSWidth(bounds) - 8) mx = MAX(8, p.x - w);
+    if (my + h > NSHeight(bounds) - 8) my = MAX(Toolbar + 4, NSHeight(bounds) - h - 8);
+
+    contextMenuItems = [entries copy];
+    contextMenuRect = NSMakeRect(floor(mx), floor(my), w, h);
+    contextMenuHoverIndex = -1;
+    savedAcceptsMouseMoved = [[self window] acceptsMouseMovedEvents];
+    [[self window] setAcceptsMouseMovedEvents:YES];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesContextMenu: open %lu items", (unsigned long)[contextMenuItems count]);
+    }
+    [self setNeedsDisplay:YES];
+}
+
+- (void)mouseMoved:(NSEvent *)event
+{
+    if (![contextMenuItems count]) {
+        [super mouseMoved:event];
+        return;
+    }
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSInteger idx = [self contextMenuIndexAtPoint:p];
+    if (idx != contextMenuHoverIndex) {
+        contextMenuHoverIndex = idx;
+        [self setNeedsDisplay:YES];
+    }
 }
 
 // --- Header Hit Testing & Mouse Handling ---
@@ -1639,6 +2304,11 @@
     if (p.y < 12 || p.y > 51) return NO;
     CGFloat w = NSWidth([self bounds]);
     if ((p.x >= Rail && p.x < Rail + 113) || p.x >= w - 371) return YES;
+    if (pathEditing) {
+        return NSPointInRect(p, [self pathBarRectForWidth:w]);
+    }
+    if (NSPointInRect(p, [self titleHitRectForWidth:w])) return YES;
+    if (titleHovered && NSPointInRect(p, [self titleCopyButtonRectForWidth:w])) return YES;
     if ([[searchField stringValue] length] > 0 && NSPointInRect(p, [self searchScopeRect])) return YES;
     return NO;
 }
@@ -1683,9 +2353,21 @@
 
     FSNode *node = [[[colNodes objectAtIndex:(NSUInteger)rowIdx] retain] autorelease];
     NSString *nodePath = [[[node path] copy] autorelease];
-    BOOL openInTab = ([event modifierFlags] & NSCommandKeyMask) != 0;
+    NSUInteger mods = [event modifierFlags];
+    BOOL toggleMod = (mods & (NSCommandKeyMask | NSControlKeyMask)) != 0;
+    BOOL extendMod = (mods & NSShiftKeyMask) != 0;
+    BOOL inCurrentDir = [dirPath isEqual:[[self currentPath] stringByResolvingSymlinksInPath]];
+
+    if (inCurrentDir && (toggleMod || extendMod)) {
+        NSUInteger idx = [items indexOfObject:node];
+        if (idx != NSNotFound) {
+            [self selectNodeAtIndex:idx extend:extendMod toggle:toggleMod];
+            return;
+        }
+    }
+
     if ([node isDirectory]) {
-        if (openInTab) {
+        if (toggleMod) {
             [self openNewTabAtPath:nodePath];
             return;
         }
@@ -1694,7 +2376,7 @@
         return;
     }
 
-    if (![dirPath isEqual:[[self currentPath] stringByResolvingSymlinksInPath]]) {
+    if (!inCurrentDir) {
         [self navigate:dirPath record:YES];
         for (FSNode *item in items) {
             if ([[item path] isEqual:nodePath]) { node = item; break; }
@@ -1713,11 +2395,31 @@
     FilesTab *tab = [self activeTab];
     dragArmed = NO;
     [dragCandidatePath release]; dragCandidatePath = nil;
+
+    if ([contextMenuItems count] > 0) {
+        NSInteger idx = [self contextMenuIndexAtPoint:p];
+        if (idx >= 0) [self invokeContextMenuIndex:idx];
+        else [self dismissContextMenu];
+        return;
+    }
+
+    if (pathEditing && p.y < Toolbar && NSPointInRect(p, [self pathBarRectForWidth:w])) {
+        if (NSPointInRect(p, [self pathBarCopyRectForWidth:w])) {
+            NSString *val = [[pathField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            [self copyPathString:([val length] ? val : [self currentPath]) label:@"Copied path"];
+            return;
+        }
+        [[self window] makeFirstResponder:pathField];
+        return;
+    }
+
+    if (pathEditing) [self endPathEditAndFocusSelf:NO];
+    if (renamingPath) [self endRenameAndFocusSelf:NO];
     [[self window] makeFirstResponder:self];
 
     // 1. Sidebar clicks
     if (p.x < Rail) {
-        BOOL newTabMod = ([event modifierFlags] & NSCommandKeyMask) != 0;
+        BOOL newTabMod = ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)) != 0;
         NSArray *names = favorites();
         for (NSUInteger i = 0; i < [names count]; i++) {
             CGFloat y = favoriteY(i);
@@ -1750,6 +2452,14 @@
         if (p.x < Rail + 47) { [self step:-1]; return; }
         if (p.x < Rail + 79) { [self step:1]; return; }
         if (p.x < Rail + 113) { [self navigate:[[self currentPath] stringByDeletingLastPathComponent] record:YES]; return; }
+        if (titleHovered && NSPointInRect(p, [self titleCopyButtonRectForWidth:w])) {
+            [self copyPathString:[self currentPath] label:@"Copied folder path"];
+            return;
+        }
+        if (NSPointInRect(p, [self titleHitRectForWidth:w])) {
+            [self beginPathEdit:self];
+            return;
+        }
         if ([[searchField stringValue] length] > 0 && NSPointInRect(p, [self searchScopeRect])) {
             NSRect sr = [self searchScopeRect];
             if (tab) {
@@ -1811,7 +2521,7 @@
             NSRect r = [[seg objectForKey:@"rect"] rectValue];
             if (NSPointInRect(p, r)) {
                 NSString *target = [seg objectForKey:@"path"];
-                if ([event modifierFlags] & NSCommandKeyMask) [self openNewTabAtPath:target];
+                if ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)) [self openNewTabAtPath:target];
                 else [self navigate:target record:YES];
                 return;
             }
@@ -1821,17 +2531,19 @@
 
     // 5. Inspector clicks
     if (inspectorVisible && p.x >= w - Preview) {
-        NSRect qlRect = [self inspectorQuickLookRect:w height:h];
-        if (NSPointInRect(p, qlRect)) {
-            [self toggleQuickLook:self];
-            return;
+        if ([selectedPaths count] <= 1) {
+            NSRect qlRect = [self inspectorQuickLookRect:w height:h];
+            if (NSPointInRect(p, qlRect)) {
+                [self toggleQuickLook:self];
+                return;
+            }
+            NSString *pinTarget = [self pinnableFolderPath];
+            if (pinTarget && NSPointInRect(p, [self inspectorSecondaryActionRect:w height:h])) {
+                [self togglePinFavorite:self];
+                return;
+            }
+            if ([event clickCount] > 1) [self openSelected:self];
         }
-        NSString *pinTarget = [self pinnableFolderPath];
-        if (pinTarget && NSPointInRect(p, [self inspectorSecondaryActionRect:w height:h])) {
-            [self togglePinFavorite:self];
-            return;
-        }
-        if ([event clickCount] > 1) [self openSelected:self];
         return;
     }
 
@@ -1854,22 +2566,211 @@
     }
 
     if (p.y >= top + (vm == ViewGrid ? 1 : 34) && p.y < h - Footer) {
+        NSUInteger mods = [event modifierFlags];
+        BOOL toggleMod = (mods & (NSCommandKeyMask | NSControlKeyMask)) != 0;
+        BOOL extendMod = (mods & NSShiftKeyMask) != 0;
         for (NSUInteger i = 0; i < [items count]; i++) {
             if (NSPointInRect(p, [self itemRect:i])) {
                 FSNode *node = [[[items objectAtIndex:i] retain] autorelease];
                 NSString *nodePath = [[[node path] copy] autorelease];
-                if ([node isDirectory] && ([event modifierFlags] & NSCommandKeyMask)) {
-                    [self openNewTabAtPath:nodePath];
+                if (toggleMod || extendMod) {
+                    [self selectNodeAtIndex:i extend:extendMod toggle:toggleMod];
                     return;
                 }
-                [self select:node];
-                if ([event clickCount] > 1) [self openSelected:self];
-                else [self armDragForPath:nodePath atPoint:p];
+                if ([event clickCount] > 1) {
+                    [self select:node];
+                    [self openSelected:self];
+                    return;
+                }
+                // Keep multi-selection intact if beginning a drag on an already-selected item.
+                if (![self isNodeSelected:node] || [selectedPaths count] <= 1) {
+                    [self select:node];
+                }
+                [self armDragForPath:nodePath atPoint:p];
                 return;
             }
         }
         [self select:nil];
     }
+}
+
+- (void)addContextItemTo:(NSMutableArray *)list title:(NSString *)title shortcut:(NSString *)shortcut
+                  action:(SEL)action enabled:(BOOL)enabled checked:(BOOL)checked destructive:(BOOL)destructive
+{
+    [list addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        title ?: @"", @"title",
+        shortcut ?: @"", @"shortcut",
+        action ? NSStringFromSelector(action) : @"", @"action",
+        [NSNumber numberWithBool:enabled], @"enabled",
+        [NSNumber numberWithBool:checked], @"checked",
+        [NSNumber numberWithBool:destructive], @"destructive",
+        nil]];
+}
+
+- (void)addContextSeparatorTo:(NSMutableArray *)list
+{
+    [list addObject:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"separator"]];
+}
+
+- (void)rightMouseDown:(NSEvent *)event
+{
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
+    CGFloat top = [self contentTop];
+    FilesTab *tab = [self activeTab];
+    FilesViewMode vm = tab ? tab->viewMode : ViewList;
+
+    [self dismissContextMenu];
+    if (pathEditing) [self endPathEditAndFocusSelf:NO];
+    if (renamingPath) [self endRenameAndFocusSelf:NO];
+    [[self window] makeFirstResponder:self];
+
+    [contextTargetPath release];
+    contextTargetPath = nil;
+
+    NSMutableArray *entries = [NSMutableArray array];
+
+    // Footer breadcrumb context menu
+    if (p.y >= h - Footer && p.x >= Rail) {
+        NSString *segPath = nil;
+        for (NSDictionary *seg in [self breadcrumbSegmentsForWidth:w height:h]) {
+            if ([[seg objectForKey:@"ellipsis"] boolValue]) continue;
+            if (NSPointInRect(p, [[seg objectForKey:@"rect"] rectValue])) {
+                segPath = [seg objectForKey:@"path"];
+                break;
+            }
+        }
+        NSString *target = segPath ?: [self currentPath];
+        contextTargetPath = [target copy];
+        if (segPath) [self addContextItemTo:entries title:@"Open in New Tab" shortcut:@"" action:@selector(openContextPathInNewTab:) enabled:YES checked:NO destructive:NO];
+        [self addContextItemTo:entries title:@"Copy Path" shortcut:@"Ctrl+Shift+C" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
+        [self addContextItemTo:entries title:@"Edit Path…" shortcut:@"Ctrl+L" action:@selector(beginPathEdit:) enabled:YES checked:NO destructive:NO];
+        [self presentContextMenu:entries atPoint:p];
+        return;
+    }
+
+    // Toolbar title context menu
+    if (p.y < Toolbar && p.x >= Rail + 113 && p.x < w - 371) {
+        contextTargetPath = [[self currentPath] copy];
+        [self addContextItemTo:entries title:@"Edit Path…" shortcut:@"Ctrl+L" action:@selector(beginPathEdit:) enabled:YES checked:NO destructive:NO];
+        [self addContextItemTo:entries title:@"Copy Folder Path" shortcut:@"Ctrl+Shift+C" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
+        [self presentContextMenu:entries atPoint:p];
+        return;
+    }
+
+    // Main content area hit test
+    if (p.x < Rail || p.x >= w - [self inspectorWidth] || p.y < top || p.y >= h - Footer) return;
+
+    FSNode *hitNode = nil;
+    if (vm == ViewColumns) {
+        CGFloat colW = [self columnWidth];
+        CGFloat scrollX = tab ? tab->columnScrollX : 0;
+        NSArray *colPaths = [self columnPaths];
+        NSInteger colIdx = (NSInteger)floor((p.x - Rail + scrollX) / colW);
+        if (colIdx >= 0 && colIdx < (NSInteger)[colPaths count]) {
+            NSString *colDir = [colPaths objectAtIndex:(NSUInteger)colIdx];
+            if (p.y >= top + 32) {
+                NSArray *colNodes = [self nodesForColumnPath:colDir atIndex:(NSUInteger)colIdx];
+                CGFloat colOff = [self columnOffsetForPath:colDir];
+                NSInteger rowIdx = (NSInteger)floor((p.y - (top + 32) + colOff) / 34.0);
+                if (rowIdx >= 0 && rowIdx < (NSInteger)[colNodes count]) {
+                    hitNode = [colNodes objectAtIndex:(NSUInteger)rowIdx];
+                    if (![colDir isEqual:[[self currentPath] stringByResolvingSymlinksInPath]]) {
+                        [self navigate:colDir record:YES];
+                        NSString *hp = [[hitNode path] stringByResolvingSymlinksInPath];
+                        for (FSNode *n in items) {
+                            if ([[[n path] stringByResolvingSymlinksInPath] isEqual:hp]) { hitNode = n; break; }
+                        }
+                    }
+                }
+            }
+        }
+    } else if (p.y >= top + (vm == ViewGrid ? 1 : 34)) {
+        for (NSUInteger i = 0; i < [items count]; i++) {
+            if (NSPointInRect(p, [self itemRect:i])) {
+                hitNode = [items objectAtIndex:i];
+                break;
+            }
+        }
+    }
+
+    BOOL canPaste = [self hasClipboardFiles];
+    BOOL inTrash = isTrashDirectory([self currentPath]);
+
+    if (hitNode) {
+        if (![self isNodeSelected:hitNode]) {
+            [self select:hitNode];
+        }
+        NSArray *sel = [self selectedNodes];
+        NSUInteger selCount = [sel count];
+        BOOL single = (selCount == 1);
+        FSNode *lead = single ? [sel objectAtIndex:0] : nil;
+        BOOL singleDir = lead && [lead isDirectory];
+        BOOL anyModifiable = NO;
+        for (FSNode *n in sel) {
+            if (![n isLink] && !isProtectedItemPath([n path])) { anyModifiable = YES; break; }
+        }
+        BOOL canRename = single && !inTrash && lead && ![lead isLink] && !isProtectedItemPath([lead path]) &&
+            [[NSFileManager defaultManager] isWritableFileAtPath:[[lead path] stringByDeletingLastPathComponent]];
+
+        if (single) {
+            [self addContextItemTo:entries title:@"Open" shortcut:@"Enter" action:@selector(openSelected:) enabled:YES checked:NO destructive:NO];
+            if (singleDir) {
+                contextTargetPath = [[lead path] copy];
+                [self addContextItemTo:entries title:@"Open in New Tab" shortcut:@"" action:@selector(openContextPathInNewTab:) enabled:YES checked:NO destructive:NO];
+            }
+            [self addContextItemTo:entries title:@"Quick Look" shortcut:@"Space" action:@selector(toggleQuickLook:) enabled:YES checked:NO destructive:NO];
+            [self addContextSeparatorTo:entries];
+        }
+
+        [self addContextItemTo:entries title:@"Cut" shortcut:@"Ctrl+X" action:@selector(cut:) enabled:anyModifiable checked:NO destructive:NO];
+        [self addContextItemTo:entries title:@"Copy" shortcut:@"Ctrl+C" action:@selector(copy:) enabled:(selCount > 0) checked:NO destructive:NO];
+        if (singleDir && canPaste) {
+            if (!contextTargetPath) contextTargetPath = [[lead path] copy];
+            [self addContextItemTo:entries title:@"Paste Into Folder" shortcut:@"" action:@selector(pasteIntoContextDir:) enabled:YES checked:NO destructive:NO];
+        }
+        if (!inTrash) {
+            [self addContextItemTo:entries title:@"Duplicate" shortcut:@"Ctrl+Shift+D" action:@selector(duplicateSelected:) enabled:anyModifiable checked:NO destructive:NO];
+        }
+        [self addContextItemTo:entries title:(selCount > 1 ? @"Copy Paths" : @"Copy Path") shortcut:@"Ctrl+Shift+C" action:@selector(copyPath:) enabled:(selCount > 0) checked:NO destructive:NO];
+
+        if (single) {
+            [self addContextSeparatorTo:entries];
+            [self addContextItemTo:entries title:@"Rename…" shortcut:@"F2" action:@selector(beginRenameSelected:) enabled:canRename checked:NO destructive:NO];
+            NSString *pinP = [self pinnableFolderPath];
+            if (pinP && singleDir && !inTrash) {
+                BOOL pinned = [pinnedFavorites containsObject:pinP];
+                [self addContextItemTo:entries title:(pinned ? @"Unpin from Favorites" : @"Pin to Favorites")
+                              shortcut:@"Ctrl+D" action:@selector(togglePinFavorite:) enabled:YES checked:NO destructive:NO];
+            }
+        }
+
+        [self addContextSeparatorTo:entries];
+        if (inTrash) {
+            [self addContextItemTo:entries title:@"Restore from Trash" shortcut:@"" action:@selector(restoreSelectedFromTrash:) enabled:anyModifiable checked:NO destructive:NO];
+        } else {
+            [self addContextItemTo:entries title:@"Move to Trash" shortcut:@"Del" action:@selector(trashSelected:) enabled:anyModifiable checked:NO destructive:NO];
+        }
+        [self addContextItemTo:entries title:@"Delete Permanently…" shortcut:@"Shift+Del" action:@selector(deleteSelectedPermanently:) enabled:anyModifiable checked:NO destructive:YES];
+    } else {
+        [self select:nil];
+        BOOL writableDir = [[NSFileManager defaultManager] isWritableFileAtPath:[self currentPath]];
+        if (!inTrash) {
+            [self addContextItemTo:entries title:@"New Folder" shortcut:@"Ctrl+Shift+N" action:@selector(createNewFolder:) enabled:writableDir checked:NO destructive:NO];
+            [self addContextItemTo:entries title:@"Paste" shortcut:@"Ctrl+V" action:@selector(paste:) enabled:(canPaste && writableDir) checked:NO destructive:NO];
+        } else {
+            [self addContextItemTo:entries title:@"Empty Trash…" shortcut:@"" action:@selector(emptyTrash:) enabled:([items count] > 0) checked:NO destructive:YES];
+        }
+        [self addContextSeparatorTo:entries];
+        [self addContextItemTo:entries title:@"Select All" shortcut:@"Ctrl+A" action:@selector(selectAll:) enabled:([items count] > 0) checked:NO destructive:NO];
+        contextTargetPath = [[self currentPath] copy];
+        [self addContextItemTo:entries title:@"Copy Folder Path" shortcut:@"Ctrl+Shift+C" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
+        [self addContextItemTo:entries title:@"Edit Path…" shortcut:@"Ctrl+L" action:@selector(beginPathEdit:) enabled:YES checked:NO destructive:NO];
+        [self addContextSeparatorTo:entries];
+        [self addContextItemTo:entries title:@"Show Hidden Files" shortcut:@"Ctrl+H" action:@selector(toggleHiddenFiles:) enabled:YES checked:showHidden destructive:NO];
+    }
+
+    [self presentContextMenu:entries atPoint:p];
 }
 
 - (void)otherMouseDown:(NSEvent *)event
@@ -1934,21 +2835,29 @@
     if (hypot(p.x - dragStart.x, p.y - dragStart.y) < 5) return;
     dragArmed = NO;
 
-    NSString *path = [[dragCandidatePath retain] autorelease];
-    [activeDragPath release];
-    activeDragPath = [path copy];
+    NSString *candReal = [dragCandidatePath stringByResolvingSymlinksInPath];
+    NSMutableArray *dragList = [NSMutableArray array];
+    if ([selectedPaths containsObject:candReal] && [selectedPaths count] > 1) {
+        for (FSNode *n in [self selectedNodes]) {
+            [dragList addObject:[[n path] stringByResolvingSymlinksInPath]];
+        }
+    } else {
+        [dragList addObject:candReal];
+    }
+    [activeDragPaths release];
+    activeDragPaths = [dragList copy];
 
     NSPasteboard *board = [NSPasteboard pasteboardWithName:NSDragPboard];
     [board declareTypes:[NSArray arrayWithObject:NSFilenamesPboardType] owner:nil];
-    [board setPropertyList:[NSArray arrayWithObject:path] forType:NSFilenamesPboardType];
+    [board setPropertyList:dragList forType:NSFilenamesPboardType];
     [self dragImage:[NSImage imageNamed:NSImageNameMultipleDocuments] at:p offset:NSZeroSize
               event:event pasteboard:board source:self slideBack:YES];
 }
 
 - (void)draggedImage:(NSImage *)img endedAt:(NSPoint)point operation:(NSDragOperation)op
 {
-    [activeDragPath release];
-    activeDragPath = nil;
+    [activeDragPaths release];
+    activeDragPaths = nil;
     dropTargetKind = DropTargetNone;
     [dropTargetPath release]; dropTargetPath = nil;
     dropTargetRect = NSZeroRect;
@@ -1960,7 +2869,7 @@
     NSPasteboard *pb = [info draggingPasteboard];
     NSArray *paths = [pb propertyListForType:NSFilenamesPboardType];
     if ([paths isKindOfClass:[NSArray class]] && [paths count]) return paths;
-    if (activeDragPath) return [NSArray arrayWithObject:activeDragPath];
+    if ([activeDragPaths count]) return activeDragPaths;
     return nil;
 }
 
@@ -2226,7 +3135,7 @@
         if ([srcParent isEqual:destDir] || isDescendantOrSame(destDir, src)) continue;
 
         NSString *targetPath = uniqueDestinationPath(destDir, displayPathName(src));
-        BOOL isInternal = installedSession() ? [activeDragPath isEqual:src] : isStrictlyInsideRoot(src);
+        BOOL isInternal = installedSession() ? [activeDragPaths containsObject:src] : isStrictlyInsideRoot(src);
         NSError *err = nil;
         BOOL ok = NO;
         if (isInternal && !forceCopy && !driveRoot(src) && !driveRoot(destDir)) {
@@ -2268,6 +3177,7 @@
 
 - (void)scrollWheel:(NSEvent *)event
 {
+    if ([contextMenuItems count] > 0) [self dismissContextMenu];
     FilesTab *tab = [self activeTab];
     if (!tab) return;
     CGFloat top = [self contentTop];
@@ -2382,31 +3292,882 @@
 - (void)goBack:(id)sender { [self step:-1]; }
 - (void)goForward:(id)sender { [self step:1]; }
 - (void)goUp:(id)sender { [self navigate:[[self currentPath] stringByDeletingLastPathComponent] record:YES]; }
-- (void)trashSelected:(id)sender
+- (void)goHome:(id)sender { [self navigate:documentsRoot() record:YES]; }
+
+// --- Editable Path Bar & Copy Path ---
+
+- (void)beginPathEdit:(id)sender
 {
-    if (!installedSession() || !selection || [selection isLink]) return;
-    NSString *path = [selection path];
-    if (!isStrictlyInsideRoot(path) || isBuiltInFavoritePath(path)) return;
-    NSTask *task = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/gio"
-        arguments:[NSArray arrayWithObjects:@"trash", @"--", path, nil]];
-    [task waitUntilExit];
-    [self refresh];
-    [self showStatus:[task terminationStatus] ? @"Could not move to Trash" : @"Moved to Trash"];
+    [self endRenameAndFocusSelf:NO];
+    pathEditing = YES;
+    pathEditError = NO;
+    suppressNextPathCommit = NO;
+    titleHovered = NO;
+    CGFloat w = NSWidth([self bounds]);
+    NSRect pr = [self pathBarRectForWidth:w];
+    [pathField setFrame:NSMakeRect(NSMinX(pr) + 32, 22, MAX(60, NSWidth(pr) - 64), 21)];
+    [pathField setTextColor:LMColor(Ink)];
+    [pathField setStringValue:[self currentPath] ?: @""];
+    [pathField setHidden:NO];
+    [[self window] makeFirstResponder:pathField];
+    NSText *ed = [pathField currentEditor];
+    if (ed) [ed setSelectedRange:NSMakeRange(0, [[pathField stringValue] length])];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesPath: edit %@", [self currentPath]);
+    }
+    [self setNeedsDisplay:YES];
 }
 
-- (void)goHome:(id)sender { [self navigate:documentsRoot() record:YES]; }
+- (void)refocusPathField
+{
+    if (!pathEditing) return;
+    suppressNextPathCommit = NO;
+    [[self window] makeFirstResponder:pathField];
+    NSText *ed = [pathField currentEditor];
+    if (ed) [ed setSelectedRange:NSMakeRange([[pathField stringValue] length], 0)];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)endPathEditAndFocusSelf:(BOOL)focusSelf
+{
+    if (!pathEditing) return;
+    pathEditing = NO;
+    pathEditError = NO;
+    [pathField setHidden:YES];
+    if (focusSelf) [[self window] makeFirstResponder:self];
+    [self updateTitleTrackingRect];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)commitPathEdit:(id)sender
+{
+    if (suppressNextPathCommit) {
+        suppressNextPathCommit = NO;
+        return;
+    }
+    if (!pathEditing || committingPathEdit) return;
+    committingPathEdit = YES;
+    NSString *raw = [pathField stringValue] ?: @"";
+    NSString *target = normalizeUserPathInput(raw, [self currentPath]);
+    if (![target length]) {
+        committingPathEdit = NO;
+        [self endPathEditAndFocusSelf:YES];
+        return;
+    }
+    if (!isInsideRoot(target)) {
+        pathEditError = YES;
+        committingPathEdit = NO;
+        [self showStatus:@"Path is outside workspace"];
+        [self performSelector:@selector(refocusPathField) withObject:nil afterDelay:0.0];
+        return;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:target isDirectory:&isDir]) {
+        pathEditError = YES;
+        committingPathEdit = NO;
+        [self showStatus:@"Folder not found"];
+        if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPath: invalid %@", raw);
+        [self performSelector:@selector(refocusPathField) withObject:nil afterDelay:0.0];
+        return;
+    }
+
+    committingPathEdit = NO;
+    [self endPathEditAndFocusSelf:YES];
+
+    if (isDir) {
+        [self navigate:target record:YES];
+        if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPath: navigated %@", target);
+    } else {
+        NSString *parent = [target stringByDeletingLastPathComponent];
+        if ([[target lastPathComponent] hasPrefix:@"."] && !showHidden) {
+            showHidden = YES;
+            [self persistState];
+        }
+        [self navigate:parent record:YES];
+        NSString *realTarget = [target stringByResolvingSymlinksInPath];
+        for (NSUInteger i = 0; i < [items count]; i++) {
+            FSNode *n = [items objectAtIndex:i];
+            if ([[[n path] stringByResolvingSymlinksInPath] isEqual:realTarget]) {
+                [self select:n];
+                [self scrollSelectionIntoView:i];
+                break;
+            }
+        }
+        if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPath: revealed %@", target);
+    }
+}
+
+- (void)completePathInput
+{
+    if (!pathEditing) return;
+    NSString *raw = [pathField stringValue] ?: @"";
+    BOOL tildePrefix = [raw hasPrefix:@"~/"];
+    NSString *home = installedSession() ? NSHomeDirectory() : documentsRoot();
+    NSString *expanded = raw;
+    if (tildePrefix) {
+        expanded = [home stringByAppendingPathComponent:[raw substringFromIndex:2]];
+    } else if (![expanded isAbsolutePath]) {
+        expanded = [[self currentPath] stringByAppendingPathComponent:expanded];
+    }
+
+    NSString *dir = nil;
+    NSString *prefix = @"";
+    if ([raw hasSuffix:@"/"]) {
+        dir = expanded;
+    } else {
+        dir = [expanded stringByDeletingLastPathComponent];
+        prefix = [expanded lastPathComponent];
+    }
+    if (![dir length]) dir = @"/";
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *entries = [fm contentsOfDirectoryAtPath:dir error:NULL];
+    if (![entries count]) return;
+
+    BOOL matchHidden = showHidden || [prefix hasPrefix:@"."];
+    NSMutableArray *dirMatches = [NSMutableArray array];
+    NSMutableArray *fileMatches = [NSMutableArray array];
+    for (NSString *name in entries) {
+        if (!matchHidden && [name hasPrefix:@"."]) continue;
+        if (![prefix length] || [[name lowercaseString] hasPrefix:[prefix lowercaseString]]) {
+            NSString *full = [dir stringByAppendingPathComponent:name];
+            if (!isInsideRoot(full)) continue;
+            BOOL isDir = NO;
+            if ([fm fileExistsAtPath:full isDirectory:&isDir] && isDir) [dirMatches addObject:name];
+            else [fileMatches addObject:name];
+        }
+    }
+    NSArray *matches = [dirMatches count] ? dirMatches : fileMatches;
+    if (![matches count]) return;
+
+    NSString *common = [matches objectAtIndex:0];
+    for (NSUInteger i = 1; i < [matches count]; i++) {
+        NSString *other = [matches objectAtIndex:i];
+        NSUInteger maxLen = MIN([common length], [other length]);
+        NSUInteger k = 0;
+        while (k < maxLen && [common characterAtIndex:k] == [other characterAtIndex:k]) k++;
+        common = [common substringToIndex:k];
+    }
+    if (![common length]) return;
+
+    NSString *completed = [dir stringByAppendingPathComponent:common];
+    BOOL isDir = NO;
+    if ([matches count] == 1 && [fm fileExistsAtPath:completed isDirectory:&isDir] && isDir) {
+        completed = [completed stringByAppendingString:@"/"];
+    }
+    if (tildePrefix && [completed hasPrefix:home]) {
+        NSString *rest = [completed substringFromIndex:[home length]];
+        completed = [@"~" stringByAppendingString:rest];
+    }
+    [pathField setStringValue:completed];
+    NSText *ed = [pathField currentEditor];
+    if (ed) {
+        [ed setString:completed];
+        [ed setSelectedRange:NSMakeRange([completed length], 0)];
+    }
+    if ([matches count] > 1) {
+        [self showStatus:[NSString stringWithFormat:@"%lu matches", (unsigned long)[matches count]]];
+    }
+}
+
+- (void)copyPathString:(NSString *)text label:(NSString *)label
+{
+    if (![text length]) return;
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [pb setString:text forType:NSStringPboardType];
+    [clipboardPaths removeAllObjects];
+    clipboardIsCut = NO;
+    clipboardChangeCount = -1;
+    [self showStatus:label ?: @"Copied path"];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesCopyPath: %@", text);
+    }
+}
+
+- (void)copyPath:(id)sender
+{
+    NSArray *sel = [self selectedNodes];
+    if ([sel count] > 1) {
+        NSMutableArray *lines = [NSMutableArray arrayWithCapacity:[sel count]];
+        for (FSNode *n in sel) [lines addObject:[n path]];
+        [self copyPathString:[lines componentsJoinedByString:@"\n"]
+                       label:[NSString stringWithFormat:@"Copied %lu paths", (unsigned long)[lines count]]];
+    } else if ([sel count] == 1) {
+        FSNode *n = [sel objectAtIndex:0];
+        [self copyPathString:[n path] label:@"Copied path"];
+    } else {
+        [self copyPathString:[self currentPath] label:@"Copied folder path"];
+    }
+}
+
+- (void)copyContextPath:(id)sender
+{
+    NSString *target = contextTargetPath ?: [self currentPath];
+    [self copyPathString:target label:@"Copied path"];
+}
+
+- (void)openContextPathInNewTab:(id)sender
+{
+    if (contextTargetPath) [self openNewTabAtPath:contextTargetPath];
+}
+
+// --- Inline Rename & New Folder ---
+
+- (NSRect)renameFieldRectForNode:(FSNode *)node
+{
+    FilesTab *tab = [self activeTab];
+    FilesViewMode vm = tab ? tab->viewMode : ViewList;
+    NSString *nodeReal = [[node path] stringByResolvingSymlinksInPath];
+    CGFloat top = [self contentTop];
+    CGFloat bw = [self bodyWidth];
+
+    if (vm == ViewColumns) {
+        CGFloat colW = [self columnWidth];
+        CGFloat scrollX = tab ? tab->columnScrollX : 0;
+        NSArray *colPaths = [self columnPaths];
+        NSString *parentReal = [[nodeReal stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+        NSUInteger colIdx = [colPaths indexOfObject:parentReal];
+        if (colIdx != NSNotFound) {
+            NSArray *colNodes = [self nodesForColumnPath:parentReal atIndex:colIdx];
+            for (NSUInteger i = 0; i < [colNodes count]; i++) {
+                if ([[[[colNodes objectAtIndex:i] path] stringByResolvingSymlinksInPath] isEqual:nodeReal]) {
+                    CGFloat colX = Rail + colIdx * colW - scrollX;
+                    CGFloat colOff = [self columnOffsetForPath:parentReal];
+                    CGFloat y = top + 32 + i * 34 - colOff;
+                    return NSMakeRect(colX + 34, y + 3, MAX(80, colW - 50), 25);
+                }
+            }
+        }
+    }
+
+    NSUInteger idx = NSNotFound;
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        if ([[[[items objectAtIndex:i] path] stringByResolvingSymlinksInPath] isEqual:nodeReal]) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx == NSNotFound) return NSZeroRect;
+    [self scrollSelectionIntoView:idx];
+    NSRect r = [self itemRect:idx];
+    if (vm == ViewGrid) {
+        return NSMakeRect(NSMinX(r) + 4, NSMinY(r) + 73, MAX(80, NSWidth(r) - 8), 24);
+    }
+    CGFloat kindX = Rail + bw * .53;
+    return NSMakeRect(Rail + 57, NSMinY(r) + 8, MAX(120, kindX - Rail - 69), 25);
+}
+
+- (void)beginRenameSelected:(id)sender
+{
+    if (isTrashDirectory([self currentPath])) return;
+    NSArray *sel = [self selectedNodes];
+    if ([sel count] != 1) return;
+    FSNode *node = [sel objectAtIndex:0];
+    if ([node isLink] || isProtectedItemPath([node path])) return;
+    NSString *parent = [[node path] stringByDeletingLastPathComponent];
+    if (![[NSFileManager defaultManager] isWritableFileAtPath:parent]) {
+        [self showStatus:@"Folder is read-only"];
+        return;
+    }
+
+    [self endPathEditAndFocusSelf:NO];
+    NSRect box = [self renameFieldRectForNode:node];
+    if (NSIsEmptyRect(box)) return;
+
+    [renamingPath release];
+    renamingPath = [[[node path] stringByResolvingSymlinksInPath] copy];
+    renamingRect = box;
+    renameError = NO;
+    suppressNextRenameCommit = NO;
+
+    FilesTab *tab = [self activeTab];
+    CGFloat fontSize = (tab && tab->viewMode != ViewList) ? 12.0 : 13.0;
+    [inlineEditField setFont:LMFont(fontSize, NO)];
+    [inlineEditField setTextColor:LMColor(Ink)];
+    [inlineEditField setFrame:NSMakeRect(NSMinX(box) + 5, NSMinY(box) + 3, MAX(40, NSWidth(box) - 10), NSHeight(box) - 5)];
+    NSString *name = [node name];
+    [inlineEditField setStringValue:name];
+    [inlineEditField setHidden:NO];
+    [[self window] makeFirstResponder:inlineEditField];
+
+    NSText *ed = [inlineEditField currentEditor];
+    if (ed) {
+        NSUInteger selLen = [name length];
+        if (![node isDirectory] && ![name hasPrefix:@"."]) {
+            NSRange dot = [name rangeOfString:@"." options:NSBackwardsSearch];
+            if (dot.location != NSNotFound && dot.location > 0) selLen = dot.location;
+        }
+        [ed setSelectedRange:NSMakeRange(0, selLen)];
+    }
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesRename: begin %@", name);
+    }
+    [self setNeedsDisplay:YES];
+}
+
+- (void)refocusInlineEditField
+{
+    if (!renamingPath) return;
+    suppressNextRenameCommit = NO;
+    [[self window] makeFirstResponder:inlineEditField];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)endRenameAndFocusSelf:(BOOL)focusSelf
+{
+    if (!renamingPath) return;
+    [renamingPath release];
+    renamingPath = nil;
+    renamingRect = NSZeroRect;
+    renameError = NO;
+    [inlineEditField setHidden:YES];
+    if (focusSelf) [[self window] makeFirstResponder:self];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)commitRename:(id)sender
+{
+    if (suppressNextRenameCommit) {
+        suppressNextRenameCommit = NO;
+        return;
+    }
+    if (!renamingPath || committingRename) return;
+    committingRename = YES;
+    NSString *oldPath = [[renamingPath retain] autorelease];
+    NSString *oldName = [oldPath lastPathComponent];
+    NSString *newName = [[inlineEditField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+
+    if (![newName length] || [newName isEqual:oldName]) {
+        committingRename = NO;
+        [self endRenameAndFocusSelf:YES];
+        return;
+    }
+    if ([newName isEqual:@"."] || [newName isEqual:@".."] || [newName rangeOfString:@"/"].location != NSNotFound) {
+        renameError = YES;
+        committingRename = NO;
+        [self showStatus:@"Invalid name"];
+        [self performSelector:@selector(refocusInlineEditField) withObject:nil afterDelay:0.0];
+        return;
+    }
+
+    NSString *parent = [oldPath stringByDeletingLastPathComponent];
+    NSString *newPath = [parent stringByAppendingPathComponent:newName];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if ([fm fileExistsAtPath:newPath]) {
+        renameError = YES;
+        committingRename = NO;
+        [self showStatus:[NSString stringWithFormat:@"\"%@\" already exists", newName]];
+        [self performSelector:@selector(refocusInlineEditField) withObject:nil afterDelay:0.0];
+        return;
+    }
+
+    NSError *err = nil;
+    BOOL ok = [fm moveItemAtPath:oldPath toPath:newPath error:&err];
+    committingRename = NO;
+    [self endRenameAndFocusSelf:YES];
+    if (!ok) {
+        [self showStatus:@"Could not rename item"];
+        return;
+    }
+
+    if ([newName hasPrefix:@"."] && !showHidden) {
+        showHidden = YES;
+    }
+    NSUInteger pinIdx = [pinnedFavorites indexOfObject:oldPath];
+    if (pinIdx != NSNotFound) {
+        [pinnedFavorites replaceObjectAtIndex:pinIdx withObject:[newPath stringByResolvingSymlinksInPath]];
+        [self persistState];
+    }
+    [self refresh];
+    NSString *newReal = [newPath stringByResolvingSymlinksInPath];
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        FSNode *n = [items objectAtIndex:i];
+        if ([[[n path] stringByResolvingSymlinksInPath] isEqual:newReal]) {
+            [self select:n];
+            [self scrollSelectionIntoView:i];
+            break;
+        }
+    }
+    [self showStatus:[NSString stringWithFormat:@"Renamed to %@", newName]];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesRename: %@ -> %@", oldName, newName);
+    }
+}
+
+- (void)createNewFolder:(id)sender
+{
+    if (isTrashDirectory([self currentPath])) return;
+    NSString *dir = [[self currentPath] stringByResolvingSymlinksInPath];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (!isInsideRoot(dir) || ![fm isWritableFileAtPath:dir]) {
+        [self showStatus:@"Folder is read-only"];
+        return;
+    }
+    [self endPathEditAndFocusSelf:NO];
+    [self endRenameAndFocusSelf:NO];
+    if ([[searchField stringValue] length] > 0) [self clearSearch:self];
+
+    NSString *target = uniqueNewFolderPath(dir);
+    NSError *err = nil;
+    if (![fm createDirectoryAtPath:target withIntermediateDirectories:NO attributes:nil error:&err]) {
+        [self showStatus:@"Could not create folder"];
+        return;
+    }
+    [self refresh];
+    NSString *realTarget = [target stringByResolvingSymlinksInPath];
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        FSNode *n = [items objectAtIndex:i];
+        if ([[[n path] stringByResolvingSymlinksInPath] isEqual:realTarget]) {
+            [self select:n];
+            [self scrollSelectionIntoView:i];
+            break;
+        }
+    }
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesNewFolder: %@", [target lastPathComponent]);
+    }
+    [self showStatus:[NSString stringWithFormat:@"Created %@", [target lastPathComponent]]];
+    [self beginRenameSelected:self];
+}
+
+// --- Clipboard, Duplicate, Trash, Delete & Hidden Files ---
+
+- (NSArray *)clipboardSourcePaths:(BOOL *)outIsCut
+{
+    if (outIsCut) *outIsCut = NO;
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    if ([clipboardPaths count] > 0 && clipboardChangeCount == [pb changeCount]) {
+        if (outIsCut) *outIsCut = clipboardIsCut;
+        return [[clipboardPaths copy] autorelease];
+    }
+    NSArray *pbPaths = [pb propertyListForType:NSFilenamesPboardType];
+    if ([pbPaths isKindOfClass:[NSArray class]] && [pbPaths count] > 0) {
+        return pbPaths;
+    }
+    return nil;
+}
+
+- (BOOL)hasClipboardFiles
+{
+    NSArray *paths = [self clipboardSourcePaths:NULL];
+    if (![paths count]) return NO;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (id obj in paths) {
+        if ([obj isKindOfClass:[NSString class]] && [fm fileExistsAtPath:(NSString *)obj]) return YES;
+    }
+    return NO;
+}
+
+- (void)stageClipboardWithCut:(BOOL)isCut
+{
+    NSArray *sel = [self selectedNodes];
+    if (![sel count]) return;
+    NSMutableArray *staged = [NSMutableArray array];
+    for (FSNode *n in sel) {
+        NSString *real = [[n path] stringByResolvingSymlinksInPath];
+        if (isCut && ([n isLink] || isProtectedItemPath(real))) continue;
+        [staged addObject:real];
+    }
+    if (![staged count]) {
+        [self showStatus:isCut ? @"Cannot cut protected items" : @"Nothing to copy"];
+        return;
+    }
+
+    [clipboardPaths setArray:staged];
+    clipboardIsCut = isCut;
+
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    [pb declareTypes:[NSArray arrayWithObjects:NSFilenamesPboardType, NSStringPboardType, nil] owner:nil];
+    [pb setPropertyList:staged forType:NSFilenamesPboardType];
+    [pb setString:[staged componentsJoinedByString:@"\n"] forType:NSStringPboardType];
+    clipboardChangeCount = [pb changeCount];
+
+    NSString *verb = isCut ? @"Cut" : @"Copied";
+    NSString *what = ([staged count] == 1)
+        ? [[staged objectAtIndex:0] lastPathComponent]
+        : [NSString stringWithFormat:@"%lu items", (unsigned long)[staged count]];
+    [self showStatus:[NSString stringWithFormat:@"%@ %@", verb, what]];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesClipboard: %@ %lu (%@)", isCut ? @"cut" : @"copy", (unsigned long)[staged count], what);
+    }
+    [self setNeedsDisplay:YES];
+}
+
+- (void)copy:(id)sender
+{
+    [self stageClipboardWithCut:NO];
+}
+
+- (void)cut:(id)sender
+{
+    [self stageClipboardWithCut:YES];
+}
+
+- (void)pasteIntoDirectory:(NSString *)destDir
+{
+    if (![destDir length] || isTrashDirectory(destDir)) return;
+    NSString *realDest = [destDir stringByResolvingSymlinksInPath];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if (!isInsideRoot(realDest) || ![fm fileExistsAtPath:realDest isDirectory:&isDir] || !isDir || ![fm isWritableFileAtPath:realDest]) {
+        [self showStatus:@"Destination folder is not writable"];
+        return;
+    }
+
+    BOOL isCut = NO;
+    NSArray *sources = [self clipboardSourcePaths:&isCut];
+    if (![sources count]) return;
+
+    NSMutableArray *createdPaths = [NSMutableArray array];
+    NSUInteger movedCount = 0, copiedCount = 0;
+
+    for (id obj in sources) {
+        if (![obj isKindOfClass:[NSString class]]) continue;
+        NSString *src = [(NSString *)obj stringByResolvingSymlinksInPath];
+        if (![fm fileExistsAtPath:src]) continue;
+        if (isDescendantOrSame(realDest, src)) continue;
+
+        NSString *srcParent = [[src stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+        if (isCut && [srcParent isEqual:realDest]) continue;
+
+        NSString *target = uniqueDestinationPath(realDest, [src lastPathComponent]);
+        NSError *err = nil;
+        if (isCut && !driveRoot(src) && !driveRoot(realDest)) {
+            BOOL ok = [fm moveItemAtPath:src toPath:target error:&err];
+            if (!ok) {
+                ok = [fm copyItemAtPath:src toPath:target error:&err];
+                if (ok) [fm removeItemAtPath:src error:NULL];
+            }
+            if (ok) {
+                movedCount++;
+                [createdPaths addObject:[target stringByResolvingSymlinksInPath]];
+                NSUInteger pinIdx = [pinnedFavorites indexOfObject:src];
+                if (pinIdx != NSNotFound) {
+                    [pinnedFavorites replaceObjectAtIndex:pinIdx withObject:[target stringByResolvingSymlinksInPath]];
+                    [self persistState];
+                }
+            }
+        } else {
+            if ([fm copyItemAtPath:src toPath:target error:&err]) {
+                copiedCount++;
+                [createdPaths addObject:[target stringByResolvingSymlinksInPath]];
+            }
+        }
+    }
+
+    if (isCut && movedCount > 0) {
+        [clipboardPaths removeAllObjects];
+        clipboardIsCut = NO;
+        clipboardChangeCount = -1;
+    }
+
+    NSUInteger total = movedCount + copiedCount;
+    if (total == 0) {
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    [self refresh];
+    if ([realDest isEqual:[[self currentPath] stringByResolvingSymlinksInPath]]) {
+        [selectedPaths removeAllObjects];
+        FSNode *lead = nil;
+        NSUInteger firstIdx = NSNotFound;
+        for (NSUInteger i = 0; i < [items count]; i++) {
+            FSNode *n = [items objectAtIndex:i];
+            NSString *nr = [[n path] stringByResolvingSymlinksInPath];
+            if ([createdPaths containsObject:nr]) {
+                [selectedPaths addObject:nr];
+                if (!lead) { lead = n; firstIdx = i; }
+            }
+        }
+        if (lead) {
+            [selectionAnchorPath release];
+            selectionAnchorPath = [[[lead path] stringByResolvingSymlinksInPath] copy];
+            [self setPrimarySelection:lead preserveSet:YES];
+            [self scrollSelectionIntoView:firstIdx];
+        }
+    }
+
+    NSString *verb = (movedCount > 0 && copiedCount == 0) ? @"Moved" : @"Pasted";
+    NSString *what = (total == 1)
+        ? [[createdPaths objectAtIndex:0] lastPathComponent]
+        : [NSString stringWithFormat:@"%lu items", (unsigned long)total];
+    [self showStatus:[NSString stringWithFormat:@"%@ %@", verb, what]];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesClipboard: paste %@ %lu -> %@", isCut ? @"move" : @"copy", (unsigned long)total, [realDest lastPathComponent]);
+    }
+}
+
+- (void)paste:(id)sender
+{
+    [self pasteIntoDirectory:[self currentPath]];
+}
+
+- (void)pasteIntoContextDir:(id)sender
+{
+    if (contextTargetPath) [self pasteIntoDirectory:contextTargetPath];
+}
+
+- (void)duplicateSelected:(id)sender
+{
+    if (isTrashDirectory([self currentPath])) return;
+    NSArray *sel = [self selectedNodes];
+    if (![sel count]) return;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray *created = [NSMutableArray array];
+
+    for (FSNode *n in sel) {
+        NSString *src = [[n path] stringByResolvingSymlinksInPath];
+        if ([n isLink] || isProtectedItemPath(src)) continue;
+        NSString *parent = [src stringByDeletingLastPathComponent];
+        if (![fm isWritableFileAtPath:parent]) continue;
+        NSString *target = uniqueDestinationPath(parent, [src lastPathComponent]);
+        if ([fm copyItemAtPath:src toPath:target error:NULL]) {
+            [created addObject:[target stringByResolvingSymlinksInPath]];
+        }
+    }
+    if (![created count]) return;
+
+    [self refresh];
+    [selectedPaths removeAllObjects];
+    FSNode *lead = nil;
+    NSUInteger firstIdx = NSNotFound;
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        FSNode *n = [items objectAtIndex:i];
+        NSString *nr = [[n path] stringByResolvingSymlinksInPath];
+        if ([created containsObject:nr]) {
+            [selectedPaths addObject:nr];
+            if (!lead) { lead = n; firstIdx = i; }
+        }
+    }
+    if (lead) {
+        [self setPrimarySelection:lead preserveSet:YES];
+        [self scrollSelectionIntoView:firstIdx];
+    }
+    NSString *what = ([created count] == 1)
+        ? [[created objectAtIndex:0] lastPathComponent]
+        : [NSString stringWithFormat:@"%lu items", (unsigned long)[created count]];
+    [self showStatus:[NSString stringWithFormat:@"Duplicated %@", what]];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesDuplicate: %lu (%@)", (unsigned long)[created count], what);
+    }
+}
+
+- (void)trashSelected:(id)sender
+{
+    NSArray *sel = [self selectedNodes];
+    if (![sel count]) return;
+    if (isTrashDirectory([self currentPath])) {
+        [self deleteSelectedPermanently:sender];
+        return;
+    }
+    NSMutableArray *targets = [NSMutableArray array];
+    for (FSNode *n in sel) {
+        if ([n isLink]) continue;
+        NSString *p = [[n path] stringByResolvingSymlinksInPath];
+        if (isProtectedItemPath(p)) continue;
+        [targets addObject:p];
+    }
+    if (![targets count]) return;
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm isExecutableFileAtPath:@"/usr/bin/gio"]) {
+        [self showStatus:@"Trash service unavailable"];
+        return;
+    }
+
+    NSMutableArray *args = [NSMutableArray arrayWithObjects:@"trash", @"--", nil];
+    [args addObjectsFromArray:targets];
+    NSTask *task = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/gio" arguments:args];
+    [task waitUntilExit];
+    if ([task terminationStatus] != 0) {
+        [self showStatus:@"Could not move to Trash"];
+        return;
+    }
+
+    BOOL pinsChanged = NO;
+    for (NSString *p in targets) {
+        if ([pinnedFavorites containsObject:p]) {
+            [pinnedFavorites removeObject:p];
+            pinsChanged = YES;
+        }
+    }
+    if (pinsChanged) [self persistState];
+
+    [self select:nil];
+    [self refresh];
+    NSString *msg = ([targets count] == 1)
+        ? @"Moved to Trash"
+        : [NSString stringWithFormat:@"Moved %lu items to Trash", (unsigned long)[targets count]];
+    [self showStatus:msg];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesTrash: %lu (%@)", (unsigned long)[targets count], [[targets objectAtIndex:0] lastPathComponent]);
+    }
+}
+
+- (void)deleteSelectedPermanently:(id)sender
+{
+    NSArray *sel = [self selectedNodes];
+    if (![sel count]) return;
+    NSMutableArray *targets = [NSMutableArray array];
+    for (FSNode *n in sel) {
+        if ([n isLink]) continue;
+        NSString *p = [[n path] stringByResolvingSymlinksInPath];
+        if (isProtectedItemPath(p)) continue;
+        [targets addObject:p];
+    }
+    if (![targets count]) return;
+
+    NSString *title = ([targets count] == 1)
+        ? [NSString stringWithFormat:@"Delete \"%@\" permanently?", [[targets objectAtIndex:0] lastPathComponent]]
+        : [NSString stringWithFormat:@"Delete %lu items permanently?", (unsigned long)[targets count]];
+    NSInteger choice = NSRunAlertPanel(title, @"This action cannot be undone.", @"Cancel", @"Delete", nil);
+    if (choice != NSAlertAlternateReturn) return;
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL inTrash = isTrashDirectory([self currentPath]);
+    NSString *trashInfoDir = inTrash ? [[[self currentPath] stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"info"] : nil;
+    NSUInteger deleted = 0;
+    BOOL pinsChanged = NO;
+
+    for (NSString *p in targets) {
+        if ([fm removeItemAtPath:p error:NULL]) {
+            deleted++;
+            if (trashInfoDir) {
+                NSString *info = [trashInfoDir stringByAppendingPathComponent:[[p lastPathComponent] stringByAppendingString:@".trashinfo"]];
+                [fm removeItemAtPath:info error:NULL];
+            }
+            if ([pinnedFavorites containsObject:p]) {
+                [pinnedFavorites removeObject:p];
+                pinsChanged = YES;
+            }
+        }
+    }
+    if (pinsChanged) [self persistState];
+    [self select:nil];
+    [self refresh];
+    if (deleted > 0) {
+        [self showStatus:(deleted == 1 ? @"Deleted permanently" : [NSString stringWithFormat:@"Deleted %lu items", (unsigned long)deleted])];
+        if (getenv("LUMEN_FILES_TEST")) {
+            NSLog(@"FilesDelete: %lu", (unsigned long)deleted);
+        }
+    } else {
+        [self showStatus:@"Could not delete item"];
+    }
+}
+
+- (void)restoreSelectedFromTrash:(id)sender
+{
+    if (!isTrashDirectory([self currentPath])) return;
+    NSArray *sel = [self selectedNodes];
+    if (![sel count]) return;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *infoDir = [[[self currentPath] stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"info"];
+    NSUInteger restored = 0;
+
+    for (FSNode *n in sel) {
+        NSString *src = [n path];
+        NSString *infoPath = [infoDir stringByAppendingPathComponent:[[src lastPathComponent] stringByAppendingString:@".trashinfo"]];
+        NSString *contents = [NSString stringWithContentsOfFile:infoPath encoding:NSUTF8StringEncoding error:NULL];
+        NSString *origPath = nil;
+        for (NSString *line in [contents componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+            if ([line hasPrefix:@"Path="]) {
+                NSString *encoded = [line substringFromIndex:5];
+                origPath = [encoded stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding] ?: encoded;
+                break;
+            }
+        }
+        if (![origPath length]) continue;
+        if (![origPath isAbsolutePath]) {
+            origPath = [[[[infoDir stringByDeletingLastPathComponent] stringByDeletingLastPathComponent] stringByDeletingLastPathComponent] stringByAppendingPathComponent:origPath];
+        }
+        NSString *destDir = [origPath stringByDeletingLastPathComponent];
+        BOOL isDir = NO;
+        if (!isInsideRoot(destDir) || ![fm fileExistsAtPath:destDir isDirectory:&isDir] || !isDir) continue;
+        NSString *dest = uniqueDestinationPath(destDir, [origPath lastPathComponent]);
+        if ([fm moveItemAtPath:src toPath:dest error:NULL]) {
+            [fm removeItemAtPath:infoPath error:NULL];
+            restored++;
+        }
+    }
+    [self select:nil];
+    [self refresh];
+    [self showStatus:(restored ? [NSString stringWithFormat:@"Restored %lu %@", (unsigned long)restored, restored == 1 ? @"item" : @"items"] : @"Could not restore item")];
+}
+
+- (void)emptyTrash:(id)sender
+{
+    if (!isTrashDirectory([self currentPath]) || ![items count]) return;
+    NSInteger choice = NSRunAlertPanel(@"Empty Trash?",
+                                       @"All items in the Trash will be permanently deleted. This action cannot be undone.",
+                                       @"Cancel", @"Empty Trash", nil);
+    if (choice != NSAlertAlternateReturn) return;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *filesDir = [self currentPath];
+    NSString *infoDir = [[filesDir stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"info"];
+    for (NSString *entry in [fm contentsOfDirectoryAtPath:filesDir error:NULL]) {
+        [fm removeItemAtPath:[filesDir stringByAppendingPathComponent:entry] error:NULL];
+    }
+    for (NSString *entry in [fm contentsOfDirectoryAtPath:infoDir error:NULL]) {
+        [fm removeItemAtPath:[infoDir stringByAppendingPathComponent:entry] error:NULL];
+    }
+    [self select:nil];
+    [self refresh];
+    [self showStatus:@"Trash emptied"];
+}
+
+- (void)toggleHiddenFiles:(id)sender
+{
+    showHidden = !showHidden;
+    [self persistState];
+    [self refresh];
+    [self showStatus:showHidden ? @"Showing hidden files" : @"Hiding hidden files"];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesHidden: %d", showHidden ? 1 : 0);
+    }
+}
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item
 {
     SEL action = [item action];
     FilesTab *tab = [self activeTab];
+    NSArray *sel = [self selectedNodes];
+    BOOL hasSel = [sel count] > 0;
+    BOOL singleSel = [sel count] == 1;
+    BOOL anyModifiable = NO;
+    for (FSNode *n in sel) {
+        if (![n isLink] && !isProtectedItemPath([n path])) { anyModifiable = YES; break; }
+    }
+    BOOL inTrash = isTrashDirectory([self currentPath]);
+    BOOL writableDir = [[NSFileManager defaultManager] isWritableFileAtPath:[self currentPath]];
+
     if (sel_isEqual(action, @selector(goBack:))) return tab && tab->historyIndex > 0;
     if (sel_isEqual(action, @selector(goForward:))) return tab && tab->historyIndex + 1 < (NSInteger)[tab->history count];
     if (sel_isEqual(action, @selector(goUp:))) {
         return ![[[self currentPath] stringByResolvingSymlinksInPath] isEqual:navigationRoot()];
     }
-    if (sel_isEqual(action, @selector(openSelected:))) return selection != nil;
+    if (sel_isEqual(action, @selector(openSelected:))) return singleSel;
     if (sel_isEqual(action, @selector(toggleQuickLook:))) return YES;
+    if (sel_isEqual(action, @selector(createNewFolder:))) return !inTrash && writableDir;
+    if (sel_isEqual(action, @selector(beginRenameSelected:))) {
+        if (!singleSel || inTrash) return NO;
+        FSNode *n = [sel objectAtIndex:0];
+        return ![n isLink] && !isProtectedItemPath([n path]) &&
+            [[NSFileManager defaultManager] isWritableFileAtPath:[[n path] stringByDeletingLastPathComponent]];
+    }
+    if (sel_isEqual(action, @selector(duplicateSelected:))) return !inTrash && anyModifiable;
+    if (sel_isEqual(action, @selector(cut:))) return anyModifiable;
+    if (sel_isEqual(action, @selector(copy:))) return hasSel;
+    if (sel_isEqual(action, @selector(paste:))) return !inTrash && writableDir && [self hasClipboardFiles];
+    if (sel_isEqual(action, @selector(copyPath:))) {
+        [item setTitle:([sel count] > 1 ? @"Copy Paths" : (hasSel ? @"Copy Path" : @"Copy Folder Path"))];
+        return YES;
+    }
+    if (sel_isEqual(action, @selector(selectAll:))) return [items count] > 0;
+    if (sel_isEqual(action, @selector(trashSelected:))) return !inTrash && anyModifiable;
+    if (sel_isEqual(action, @selector(deleteSelectedPermanently:))) return anyModifiable;
     if (sel_isEqual(action, @selector(closeTab:))) return YES;
     if (sel_isEqual(action, @selector(nextTab:)) || sel_isEqual(action, @selector(previousTab:))) return [tabs count] > 1;
     if (sel_isEqual(action, @selector(togglePinFavorite:))) {
@@ -2426,6 +4187,9 @@
         [item setTitle:([self tabBarHeight] > 0) ? @"Hide Tab Bar" : @"Show Tab Bar"];
         return [tabs count] <= 1;
     }
+    if (sel_isEqual(action, @selector(toggleHiddenFiles:))) {
+        [item setState:showHidden ? NSOnState : NSOffState];
+    }
     if (sel_isEqual(action, @selector(setSortMode:))) {
         FilesSortKey sk = tab ? tab->sortKey : SortByName;
         [item setState:([item tag] == (NSInteger)sk) ? NSOnState : NSOffState];
@@ -2436,17 +4200,30 @@
 - (void)installCommands
 {
     NSMenu *main = [[[NSMenu alloc] initWithTitle:@"GWorkspace"] autorelease];
+    // Preserve top-level order (GWorkspace, File, View, Go) for global menu bar tests!
     for (NSString *name in [NSArray arrayWithObjects:@"GWorkspace", @"File", @"View", @"Go", nil]) {
         NSMenu *menu = [[[NSMenu alloc] initWithTitle:name] autorelease];
         [[main addItemWithTitle:name action:NULL keyEquivalent:@""] setSubmenu:menu];
         if ([name isEqual:@"GWorkspace"]) {
             [menu addItemWithTitle:@"Quit Files" action:@selector(terminate:) keyEquivalent:@"q"];
         } else if ([name isEqual:@"File"]) {
-            if (installedSession()) [menu addItemWithTitle:@"Move to Trash" action:@selector(trashSelected:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"New Folder" action:@selector(createNewFolder:) keyEquivalent:@"N"];
             [menu addItemWithTitle:@"Open Selection" action:@selector(openSelected:) keyEquivalent:@"o"];
             [menu addItemWithTitle:@"Quick Look" action:@selector(toggleQuickLook:) keyEquivalent:@"y"];
             [menu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"t"];
             [menu addItemWithTitle:@"Close Tab" action:@selector(closeTab:) keyEquivalent:@"w"];
+            [menu addItem:[NSMenuItem separatorItem]];
+            [menu addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+            [menu addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+            [menu addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+            [menu addItemWithTitle:@"Duplicate" action:@selector(duplicateSelected:) keyEquivalent:@"D"];
+            [menu addItemWithTitle:@"Rename…" action:@selector(beginRenameSelected:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Copy Path" action:@selector(copyPath:) keyEquivalent:@"C"];
+            [menu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+            [menu addItem:[NSMenuItem separatorItem]];
+            [menu addItemWithTitle:@"Move to Trash" action:@selector(trashSelected:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Delete Permanently…" action:@selector(deleteSelectedPermanently:) keyEquivalent:@""];
+            [menu addItem:[NSMenuItem separatorItem]];
             [menu addItemWithTitle:@"Pin to Favorites" action:@selector(togglePinFavorite:) keyEquivalent:@"d"];
             [menu addItemWithTitle:@"Search This Folder" action:@selector(searchFolder:) keyEquivalent:@"f"];
             [menu addItemWithTitle:@"Search Subfolders" action:@selector(searchSubfolders:) keyEquivalent:@"F"];
@@ -2457,6 +4234,7 @@
             [[menu addItemWithTitle:@"As Columns" action:@selector(setLayout:) keyEquivalent:@"3"] setTag:2];
             [menu addItemWithTitle:@"Hide Inspector" action:@selector(toggleInspector:) keyEquivalent:@"i"];
             [menu addItemWithTitle:@"Show Tab Bar" action:@selector(toggleTabBar:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Show Hidden Files" action:@selector(toggleHiddenFiles:) keyEquivalent:@"h"];
             [[menu addItemWithTitle:@"Sort by Name" action:@selector(setSortMode:) keyEquivalent:@""] setTag:0];
             [[menu addItemWithTitle:@"Sort by Kind" action:@selector(setSortMode:) keyEquivalent:@""] setTag:1];
             [[menu addItemWithTitle:@"Sort by Date" action:@selector(setSortMode:) keyEquivalent:@""] setTag:2];
@@ -2464,12 +4242,21 @@
             [menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@"["];
             [menu addItemWithTitle:@"Forward" action:@selector(goForward:) keyEquivalent:@"]"];
             [menu addItemWithTitle:@"Enclosing Folder" action:@selector(goUp:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Go to Location…" action:@selector(beginPathEdit:) keyEquivalent:@"l"];
             [menu addItemWithTitle:(installedSession() ? @"Home" : [documentsRoot() lastPathComponent]) action:@selector(goHome:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Next Tab" action:@selector(nextTab:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Previous Tab" action:@selector(previousTab:) keyEquivalent:@""];
         }
         if (![name isEqual:@"GWorkspace"]) {
-            for (NSMenuItem *item in [menu itemArray]) [item setTarget:self];
+            for (NSMenuItem *item in [menu itemArray]) {
+                SEL act = [item action];
+                if (sel_isEqual(act, @selector(cut:)) || sel_isEqual(act, @selector(copy:)) ||
+                    sel_isEqual(act, @selector(paste:)) || sel_isEqual(act, @selector(selectAll:))) {
+                    [item setTarget:nil]; // Route via First Responder (text field editor or FilesDemo)
+                } else {
+                    [item setTarget:self];
+                }
+            }
         }
     }
     [NSApp setMainMenu:main];
@@ -2481,10 +4268,16 @@
 {
     NSUInteger mods = [event modifierFlags];
     BOOL primary = (mods & (NSCommandKeyMask | NSControlKeyMask)) != 0;
+    BOOL shifted = (mods & NSShiftKeyMask) != 0;
     NSString *chars = [event charactersIgnoringModifiers];
-    if ([chars isEqual:@"\033"] && [searchField currentEditor]) {
-        [self clearSearch:self];
-        return YES;
+
+    id firstResp = [[self window] firstResponder];
+    BOOL editingText = [firstResp isKindOfClass:[NSTextView class]];
+
+    if ([chars isEqual:@"\033"]) {
+        if ([pathField currentEditor]) { [self endPathEditAndFocusSelf:YES]; return YES; }
+        if ([inlineEditField currentEditor]) { [self endRenameAndFocusSelf:YES]; return YES; }
+        if ([searchField currentEditor]) { [self clearSearch:self]; return YES; }
     }
     if (primary && [chars length]) {
         NSString *lower = [chars lowercaseString];
@@ -2492,12 +4285,38 @@
             [NSApp terminate:self];
             return YES;
         }
+        if ([lower isEqual:@"l"]) { [self beginPathEdit:self]; return YES; }
+
+        if (editingText) {
+            NSTextView *ed = (NSTextView *)firstResp;
+            if ([lower isEqual:@"c"] && shifted) { [self copyPath:self]; return YES; }
+            if ([lower isEqual:@"c"]) { [ed copy:self]; return YES; }
+            if ([lower isEqual:@"x"]) { [ed cut:self]; return YES; }
+            if ([lower isEqual:@"v"]) { [ed paste:self]; return YES; }
+            if ([lower isEqual:@"a"]) { [ed selectAll:self]; return YES; }
+            return [super performKeyEquivalent:event];
+        }
+
+        if ([lower isEqual:@"c"]) {
+            if (shifted) [self copyPath:self];
+            else [self copy:self];
+            return YES;
+        }
+        if ([lower isEqual:@"x"]) { [self cut:self]; return YES; }
+        if ([lower isEqual:@"v"]) { [self paste:self]; return YES; }
+        if ([lower isEqual:@"a"]) { [self selectAll:self]; return YES; }
+        if ([lower isEqual:@"h"]) { [self toggleHiddenFiles:self]; return YES; }
+        if ([lower isEqual:@"n"] && shifted) { [self createNewFolder:self]; return YES; }
         if ([lower isEqual:@"t"]) { [self newTab:self]; return YES; }
         if ([lower isEqual:@"w"]) { [self closeTab:self]; return YES; }
         if ([lower isEqual:@"i"]) { [self toggleInspector:self]; return YES; }
-        if ([lower isEqual:@"d"]) { [self togglePinFavorite:self]; return YES; }
+        if ([lower isEqual:@"d"]) {
+            if (shifted) [self duplicateSelected:self];
+            else [self togglePinFavorite:self];
+            return YES;
+        }
         if ([lower isEqual:@"f"]) {
-            if (mods & NSShiftKeyMask) [self searchSubfolders:self];
+            if (shifted) [self searchSubfolders:self];
             else [self searchFolder:self];
             return YES;
         }
@@ -2508,7 +4327,7 @@
         if ([lower isEqual:@"]"]) { [self step:1]; return YES; }
         if ([lower isEqual:@"y"]) { [self toggleQuickLook:self]; return YES; }
         if ([chars characterAtIndex:0] == NSTabCharacter) {
-            if (mods & NSShiftKeyMask) [self previousTab:self];
+            if (shifted) [self previousTab:self];
             else [self nextTab:self];
             return YES;
         }
@@ -2544,9 +4363,57 @@
     FilesTab *tab = [self activeTab];
     FilesViewMode vm = tab ? tab->viewMode : ViewList;
 
+    NSUInteger mods = [event modifierFlags];
+    BOOL shifted = (mods & NSShiftKeyMask) != 0;
+
+    if ([contextMenuItems count] > 0) {
+        if (c == 0x1b) { [self dismissContextMenu]; return; }
+        if (c == NSCarriageReturnCharacter || c == NSEnterCharacter) {
+            if (contextMenuHoverIndex >= 0) [self invokeContextMenuIndex:contextMenuHoverIndex];
+            else [self dismissContextMenu];
+            return;
+        }
+        if (c == NSUpArrowFunctionKey || c == NSDownArrowFunctionKey) {
+            NSInteger count = (NSInteger)[contextMenuItems count];
+            NSInteger dir = (c == NSDownArrowFunctionKey) ? 1 : -1;
+            NSInteger cur = contextMenuHoverIndex;
+            for (NSInteger step = 0; step < count; step++) {
+                cur = (cur + dir + count) % count;
+                NSDictionary *e = [contextMenuItems objectAtIndex:(NSUInteger)cur];
+                if (![[e objectForKey:@"separator"] boolValue] && [[e objectForKey:@"enabled"] boolValue]) {
+                    contextMenuHoverIndex = cur;
+                    [self setNeedsDisplay:YES];
+                    break;
+                }
+            }
+            return;
+        }
+        [self dismissContextMenu];
+        return;
+    }
+
     if (c == 0x1b) {
         if (previewWindow && [previewWindow isVisible]) { [self quickLookClose]; return; }
+        if (pathEditing) { [self endPathEditAndFocusSelf:YES]; return; }
+        if (renamingPath) { [self endRenameAndFocusSelf:YES]; return; }
         if ([[searchField stringValue] length] > 0) { [self clearSearch:self]; return; }
+        if (clipboardIsCut && [clipboardPaths count]) {
+            [clipboardPaths removeAllObjects];
+            clipboardIsCut = NO;
+            [self setNeedsDisplay:YES];
+            return;
+        }
+        return;
+    }
+
+    if (c == NSF2FunctionKey) {
+        [self beginRenameSelected:self];
+        return;
+    }
+
+    if (c == NSDeleteFunctionKey) {
+        if (shifted) [self deleteSelectedPermanently:self];
+        else [self trashSelected:self];
         return;
     }
 
@@ -2566,7 +4433,8 @@
         if (vm == ViewGrid && selection && [items count]) {
             NSUInteger i = [items indexOfObject:selection];
             if (i != NSNotFound && i > 0) {
-                [self select:[items objectAtIndex:i - 1]];
+                if (shifted) [self selectNodeAtIndex:i - 1 extend:YES toggle:NO];
+                else [self select:[items objectAtIndex:i - 1]];
                 [self scrollSelectionIntoView:i - 1];
                 return;
             }
@@ -2589,7 +4457,8 @@
         if (vm == ViewGrid && selection && [items count]) {
             NSUInteger i = [items indexOfObject:selection];
             if (i != NSNotFound && i + 1 < [items count]) {
-                [self select:[items objectAtIndex:i + 1]];
+                if (shifted) [self selectNodeAtIndex:i + 1 extend:YES toggle:NO];
+                else [self select:[items objectAtIndex:i + 1]];
                 [self scrollSelectionIntoView:i + 1];
                 return;
             }
@@ -2604,7 +4473,7 @@
     }
 
     if (c == NSUpArrowFunctionKey || c == NSDownArrowFunctionKey) {
-        [self moveSelectionByRow:c == NSUpArrowFunctionKey ? -1 : 1];
+        [self moveSelectionByRow:(c == NSUpArrowFunctionKey ? -1 : 1) extend:shifted];
         return;
     }
 

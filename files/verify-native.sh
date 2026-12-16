@@ -19,6 +19,11 @@ click() {
     echo down >&3; sleep .06; echo up >&3
     sleep .35
 }
+rclick() {
+    point "$1" "$2"
+    echo rdown >&3; sleep .06; echo rup >&3
+    sleep .35
+}
 dblclick() {
     point "$1" "$2"
     echo down >&3; sleep .05; echo up >&3; sleep .08
@@ -334,6 +339,171 @@ if command -v ffmpeg >/dev/null 2>&1; then
     expect_active GWorkspace
 fi
 
+# 2i. Editable Path Bar, Copy Path, Multi-Select, File Ops, Hidden Files & Context Menu
+wlrctl toplevel focus app_id:GWorkspace
+expect_active GWorkspace
+sleep .25
+click 540 279   # Studio (shifted +220px right from earlier window drag)
+sleep .3
+
+# Click folder title in toolbar to enter path edit mode, capture screenshot, then Esc
+click 810 199
+sleep .35
+grep -Fq 'FilesPath: edit /tmp/Studio' /out/Files.log
+point 1599 999
+grim /out/verify-path-edit.png
+wtype -k Escape
+sleep .3
+
+# Ctrl+L with Tab completion -> navigates to /tmp/Studio/Projects
+wtype -M ctrl -k l -m ctrl
+sleep .3
+wtype -d 40 '/tmp/Studio/Pro'
+sleep .15
+wtype -k Tab
+sleep .2
+wtype -k Return
+sleep .35
+grep -Fq 'FilesPath: navigated /tmp/Studio/Projects' /out/Files.log
+
+# Copy Path (Ctrl+Shift+C) in Projects, go back to Studio, then Ctrl+L + Ctrl+V + Return to jump back!
+wtype -M ctrl -M shift -k c -m shift -m ctrl
+sleep .3
+grep -Fq 'FilesCopyPath: /tmp/Studio/Projects' /out/Files.log
+click 540 279   # Studio
+sleep .3
+wtype -M ctrl -k l -m ctrl
+sleep .3
+wtype -M ctrl -k v -m ctrl
+sleep .25
+wtype -k Return
+sleep .35
+grep -F 'FilesPath: navigated /tmp/Studio/Projects' /out/Files.log | tail -1 | grep -Fq 'Projects'
+
+# Invalid path shows error and stays open until Esc
+wtype -M ctrl -k l -m ctrl
+sleep .25
+wtype -d 35 '/tmp/Studio/NoSuchFolder'
+sleep .15
+wtype -k Return
+sleep .3
+grep -Fq 'FilesPath: invalid /tmp/Studio/NoSuchFolder' /out/Files.log
+wtype -k Escape
+sleep .25
+
+# Jump directly to a file via ~/Assets/Afterglow.png (navigates to Assets and selects Afterglow.png)
+wtype -M ctrl -k l -m ctrl
+sleep .25
+wtype -d 35 '~/Assets/Afterglow.png'
+sleep .15
+wtype -k Return
+sleep .35
+grep -Fq 'FilesPath: revealed /tmp/Studio/Assets/Afterglow.png' /out/Files.log
+
+# New Folder (Ctrl+Shift+N) + Inline Rename -> Sketches
+click 540 279   # Studio
+sleep .3
+wtype -M ctrl -M shift -k n -m shift -m ctrl
+sleep .4
+grep -Fq 'FilesNewFolder: Untitled Folder' /out/Files.log
+point 1599 999
+grim /out/verify-inline-rename.png
+wtype -d 45 'Sketches'
+sleep .2
+wtype -k Return
+sleep .4
+grep -Fq 'FilesRename: Untitled Folder -> Sketches' /out/Files.log
+test -d '/tmp/Studio/Sketches'
+
+# Copy Afterglow.png from Assets into Sketches, paste twice, Duplicate, then Cut+Paste to Archive
+click 540 347   # Assets
+sleep .3
+click 750 288   # Row 0: Afterglow.png
+sleep .25
+wtype -M ctrl -k c -m ctrl
+sleep .25
+grep -Fq 'FilesClipboard: copy 1 (Afterglow.png)' /out/Files.log
+
+wtype -M ctrl -k l -m ctrl
+sleep .25
+wtype -d 35 '/tmp/Studio/Sketches'
+sleep .15
+wtype -k Return
+sleep .35
+wtype -M ctrl -k v -m ctrl
+sleep .35
+test -f '/tmp/Studio/Sketches/Afterglow.png'
+wtype -M ctrl -k v -m ctrl
+sleep .35
+test -f '/tmp/Studio/Sketches/Afterglow copy.png'
+wtype -M ctrl -M shift -k d -m shift -m ctrl
+sleep .35
+test -f '/tmp/Studio/Sketches/Afterglow copy 2.png'
+
+# Rename Afterglow copy 2.png via F2 (stem-selected) -> Study.png
+wtype -k F2
+sleep .3
+wtype -d 45 'Study'
+sleep .15
+wtype -k Return
+sleep .35
+grep -Fq 'FilesRename: Afterglow copy 2.png -> Study.png' /out/Files.log
+test -f '/tmp/Studio/Sketches/Study.png'
+
+# Cut Study.png and Paste into Archive
+wtype -M ctrl -k x -m ctrl
+sleep .25
+grep -Fq 'FilesClipboard: cut 1 (Study.png)' /out/Files.log
+click 540 465   # Archive (Locations section)
+sleep .3
+wtype -M ctrl -k v -m ctrl
+sleep .35
+test -f '/tmp/Studio/Archive/Study.png'
+test ! -f '/tmp/Studio/Sketches/Study.png'
+
+# Multi-select (Ctrl+A) in Sketches -> capture multi-select + Inspector summary screenshot
+wtype -M ctrl -k l -m ctrl
+sleep .25
+wtype -d 35 '/tmp/Studio/Sketches'
+sleep .15
+wtype -k Return
+sleep .35
+wtype -M ctrl -k a -m ctrl
+sleep .3
+grep -Fq 'FilesSelect: all count=2' /out/Files.log
+point 1599 999
+grim /out/verify-multiselect.png
+
+# Move both selected items to Trash with Delete key
+wtype -k Delete
+sleep .4
+grep -Fq 'FilesTrash: 2' /out/Files.log
+test ! -f '/tmp/Studio/Sketches/Afterglow.png'
+test ! -f '/tmp/Studio/Sketches/Afterglow copy.png'
+
+# Hidden files toggle (Ctrl+H)
+printf 'secret\n' > '/tmp/Studio/Sketches/.hidden-note.txt'
+wtype -M ctrl -k h -m ctrl
+sleep .35
+grep -Fq 'FilesHidden: 1' /out/Files.log
+grep -F 'Files: Sketches,' /out/Files.log | tail -1 | grep -Fq '1 items'
+wtype -M ctrl -k h -m ctrl
+sleep .35
+grep -Fq 'FilesHidden: 0' /out/Files.log
+grep -F 'Files: Sketches,' /out/Files.log | tail -1 | grep -Fq '0 items'
+
+# Right-click context menu on a file in Studio (Row 5: Afterglow.png at y=503)
+click 540 279   # Studio
+sleep .3
+rclick 750 503  # Right-click Afterglow.png
+sleep .35
+grep -Fq 'FilesContextMenu: open' /out/Files.log
+point 800 540   # Hover over an item in the menu
+sleep .2
+grim /out/verify-context-menu.png
+wtype -k Escape
+sleep .3
+
 if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi
 if grep -l '^Xwayland$' /proc/[0-9]*/comm; then exit 1; fi
-echo 'Verified exact files-native-test + tabs, column/list/icon views, breadcrumbs, Quick Look Space/Esc/arrows/folder/deb/video/audio, toggleable rich inspector, scoped/recursive search, pinned favorites, and bidirectional native Wayland drag/drop' >/out/passed
+echo 'Verified exact files-native-test + tabs, column/list/icon views, breadcrumbs, editable path bar, copy path, multi-select, cut/copy/paste/duplicate, inline rename, new folder, trash, hidden files, context menu, Quick Look, inspector, search, pinned favorites, and native Wayland drag/drop' >/out/passed

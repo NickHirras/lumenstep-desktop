@@ -51,7 +51,7 @@ static const int Ink = 0x242c39, Muted = 0x697488, Blue = 0x1272ce, Border = 0xe
 typedef enum {
     Back, Forward, Up, Home, Folder, Image, Document, Archive,
     List, Grid, Columns, Search, Chevron, Plus, SidebarRight, Close, Pin, Package,
-    Video, Audio
+    Video, Audio, Copy
 } Glyph;
 
 typedef enum {
@@ -132,6 +132,10 @@ static void glyph(Glyph kind, CGFloat x, CGFloat y, int color)
             M(5.8,11.8); L(5.8,4.0); L(12.8,2.8); L(12.8,10.6);
             [p appendBezierPathWithOvalInRect:NSMakeRect(x+2.6,y+10.4,3.4,2.6)];
             [p appendBezierPathWithOvalInRect:NSMakeRect(x+9.6,y+9.2,3.4,2.6)]; break;
+        case Copy:
+            [p appendBezierPathWithRoundedRect:NSMakeRect(x+5.5,y+5.0,8.5,9.5) xRadius:1.6 yRadius:1.6];
+            M(4.0,11.5); L(3.2,11.5); L(2.2,10.5); L(2.2,3.0); L(3.2,2.0); L(10.0,2.0); L(11.0,3.0); L(11.0,3.6);
+            break;
     }
 #undef M
 #undef L
@@ -440,6 +444,21 @@ static NSString *uniqueDestinationPath(NSString *destDir, NSString *filename)
     if (![fm fileExistsAtPath:candidate]) return candidate;
     NSString *ext = [filename pathExtension];
     NSString *stem = [ext length] ? [filename stringByDeletingPathExtension] : filename;
+    // Avoid chaining " copy copy" when duplicating an existing copy.
+    if ([stem hasSuffix:@" copy"]) {
+        stem = [stem substringToIndex:[stem length] - 5];
+    } else {
+        NSRange copyRange = [stem rangeOfString:@" copy " options:NSBackwardsSearch];
+        if (copyRange.location != NSNotFound && NSMaxRange(copyRange) < [stem length]) {
+            NSString *tail = [stem substringFromIndex:NSMaxRange(copyRange)];
+            BOOL allDigits = YES;
+            for (NSUInteger j = 0; j < [tail length]; j++) {
+                unichar ch = [tail characterAtIndex:j];
+                if (ch < '0' || ch > '9') { allDigits = NO; break; }
+            }
+            if (allDigits) stem = [stem substringToIndex:copyRange.location];
+        }
+    }
     for (NSUInteger i = 1; i < 1000; i++) {
         NSString *suffix = (i == 1) ? @" copy" : [NSString stringWithFormat:@" copy %lu", (unsigned long)i];
         NSString *name = [ext length] ? [NSString stringWithFormat:@"%@%@.%@", stem, suffix, ext]
@@ -448,6 +467,75 @@ static NSString *uniqueDestinationPath(NSString *destDir, NSString *filename)
         if (![fm fileExistsAtPath:candidate]) return candidate;
     }
     return candidate;
+}
+
+static NSString *uniqueNewFolderPath(NSString *destDir)
+{
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *base = @"Untitled Folder";
+    NSString *candidate = [destDir stringByAppendingPathComponent:base];
+    if (![fm fileExistsAtPath:candidate]) return candidate;
+    for (NSUInteger i = 2; i < 1000; i++) {
+        candidate = [destDir stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"%@ %lu", base, (unsigned long)i]];
+        if (![fm fileExistsAtPath:candidate]) return candidate;
+    }
+    return candidate;
+}
+
+static BOOL isProtectedItemPath(NSString *path)
+{
+    if (![path length]) return YES;
+    NSString *real = [path stringByResolvingSymlinksInPath];
+    return !isStrictlyInsideRoot(real) || isBuiltInFavoritePath(real);
+}
+
+static BOOL isTrashDirectory(NSString *path)
+{
+    if (!installedSession() || ![path length]) return NO;
+    const char *env = getenv("LUMEN_TRASH");
+    if (!env || !env[0]) return NO;
+    NSString *trash = [[NSString stringWithUTF8String:env] stringByResolvingSymlinksInPath];
+    return [[path stringByResolvingSymlinksInPath] isEqual:trash];
+}
+
+static NSString *formatByteSize(unsigned long long bytes)
+{
+    if (bytes < 1024ULL) return [NSString stringWithFormat:@"%llu B", bytes];
+    double val = (double)bytes / 1024.0;
+    if (val < 1024.0) return [NSString stringWithFormat:@"%.1f KB", val];
+    val /= 1024.0;
+    if (val < 1024.0) return [NSString stringWithFormat:@"%.1f MB", val];
+    val /= 1024.0;
+    return [NSString stringWithFormat:@"%.2f GB", val];
+}
+
+static NSString *normalizeUserPathInput(NSString *raw, NSString *currentDir)
+{
+    if (!raw) return nil;
+    NSString *s = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([s length] >= 2) {
+        unichar first = [s characterAtIndex:0];
+        unichar last = [s characterAtIndex:[s length] - 1];
+        if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
+            s = [s substringWithRange:NSMakeRange(1, [s length] - 2)];
+        }
+    }
+    if (![s length]) return nil;
+    if ([s isEqual:@"~"]) {
+        s = installedSession() ? NSHomeDirectory() : documentsRoot();
+    } else if ([s hasPrefix:@"~/"]) {
+        NSString *home = installedSession() ? NSHomeDirectory() : documentsRoot();
+        s = [home stringByAppendingPathComponent:[s substringFromIndex:2]];
+    } else if (![s isAbsolutePath]) {
+        NSString *base = [currentDir length] ? currentDir : documentsRoot();
+        s = [base stringByAppendingPathComponent:s];
+    }
+    s = [s stringByStandardizingPath];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:s]) {
+        s = [s stringByResolvingSymlinksInPath];
+    }
+    return s;
 }
 
 @interface FilesTab : NSObject

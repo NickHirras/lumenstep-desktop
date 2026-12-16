@@ -34,6 +34,8 @@ for line in sys.stdin:
         send(5, 3, now, 0, (256 * (15 if line.strip() == 'scroll-down' else -15)) & 0xffffffff)
     elif line.strip() in ('down', 'up'):
         send(5, 2, now, 0x110, int(line.strip() == 'down'))
+    elif line.strip() in ('rdown', 'rup'):
+        send(5, 2, now, 0x111, int(line.strip() == 'rdown'))
     else:
         x, y = map(int, line.split())
         send(5, 1, now, x, y, 1600, 1000)
