@@ -116,6 +116,63 @@ NSArray *LELanguages(void)
     return names;
 }
 
+enum { TitleLength = 40, TitleScan = 4096 };
+
+static NSString *Swap(NSString *s, NSString *pattern, NSString *value)
+{
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:NULL];
+    return [re stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, [s length]) withTemplate:value];
+}
+
+// The first line with a letter or number, without list or heading markers.
+// Only the start of the document is read because tabs redraw on every edit.
+static NSString *ScratchText(NSString *text, BOOL *cut)
+{
+    *cut = NO;
+    NSUInteger scan = MIN([text length], TitleScan);
+    // Regular expressions reject text ending in half a surrogate pair.
+    if (scan && ([text characterAtIndex:scan - 1] & 0xfc00) == 0xd800) scan--;
+    NSString *head = [text substringToIndex:scan];
+    for (NSString *line in [head componentsSeparatedByString:@"\n"]) {
+        // Drop the BOM and bidirectional controls, which could disguise a name.
+        line = Swap(line, @"[\\uFEFF\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]+", @"");
+        line = Swap(line, @"[\\s\\p{Cc}\\p{Z}]+", @" ");
+        line = Swap(line, @"^(?: |#{1,6} |> ?|[-*+] (?:\\[[ xX]\\] )?|\\d{1,3}[.)] )+", @"");
+        line = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        // A bare marker such as "4." is a list item still being typed.
+        if ([line rangeOfCharacterFromSet:[NSCharacterSet alphanumericCharacterSet]].location == NSNotFound ||
+            ![Swap(line, @"^\\d{1,3}[.)]$", @"") length])
+            continue;
+        if ([line length] <= TitleLength) return line;
+        *cut = YES;
+        NSUInteger end = [line rangeOfComposedCharacterSequenceAtIndex:TitleLength].location;
+        if (end && (([line characterAtIndex:end] & 0xfc00) == 0xdc00)) end--;
+        NSRange space = [line rangeOfString:@" " options:NSBackwardsSearch range:NSMakeRange(0, end + 1)];
+        if (space.location != NSNotFound && space.location >= TitleLength / 2) end = space.location;
+        return [line substringToIndex:end ?: TitleLength];
+    }
+    return nil;
+}
+
+NSString *LEScratchTitle(NSString *text)
+{
+    BOOL cut;
+    NSString *title = ScratchText(text, &cut);
+    return !title ? @"Untitled" : cut ? [title stringByAppendingString:@"…"] : title;
+}
+
+NSString *LEScratchFilename(NSString *text, NSString *language)
+{
+    BOOL cut;
+    NSString *ext = [language isEqual:@"Markdown"] ? @"md" : @"txt";
+    // Linux forbids only "/". The rest fail on Windows and many USB drives.
+    NSString *name = Swap(ScratchText(text, &cut) ?: @"", @"[/\\\\:*?\"<>|]+", @"-");
+    name = [name stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" .-"]];
+    if (![name length]) name = @"Untitled";
+    if ([[[name pathExtension] lowercaseString] isEqual:ext]) return name;
+    return [name stringByAppendingFormat:@".%@", ext];
+}
+
 NSString *LEDetect(NSString *path, NSString *text)
 {
     NSString *ext = [[path pathExtension] lowercaseString];

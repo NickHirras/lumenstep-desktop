@@ -4,6 +4,9 @@
 
 NSArray *LELanguages(void); // first is Plain Text
 NSString *LEDetect(NSString *path, NSString *text);
+// Names for a tab without a file, taken from its first meaningful line.
+NSString *LEScratchTitle(NSString *text);
+NSString *LEScratchFilename(NSString *text, NSString *language);
 void LEHighlight(NSLayoutManager *layout, NSRange visible, NSString *language, BOOL dark);
 
 NSArray *LELineCommands(void);

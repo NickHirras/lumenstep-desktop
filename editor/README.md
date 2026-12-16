@@ -13,6 +13,8 @@ Open **All Apps → Editor** or run `lumen-editor` with one or more existing fil
 | Find and replace, go to line | Ctrl+F, Ctrl+G |
 | Zoom in, out, reset | Ctrl+= or Ctrl++, Ctrl+-, Ctrl+0 |
 
+An unsaved tab takes its name from the first line containing a letter or number, without Markdown list or heading markers. It stays “Untitled” until there is one. Save suggests the same text as a filename, replacing characters that Linux, Windows or common USB formats reject. Once saved, the tab shows the filename.
+
 Drag tabs to reorder them. The dot marks unsaved changes. Click the line and column in the status bar to jump to a physical line. Soft wraps leave the text unchanged. Click zoom, encoding, line ending or language to change it for this tab. Hold Ctrl while scrolling to zoom at the pointer. Pinch requires a backend that sends magnification events.
 
 Find counts matches in the current tab on a worker thread as you type. The first match at or after the caret is selected while you type in Find. Previous and Next move the gold highlight between matches. Other matches on the page have a softer amber tint. Tints are drawn behind the text and never modify the document. “No results” means the pattern matched nowhere in the tab. **Replace** changes a matching selection or finds the next match. **Replace All** covers the entire tab. Regular expressions support capture references such as `$1`. Escape dismisses the bar and invalidates pending results.

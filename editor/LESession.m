@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LESession.h"
+#import "LETools.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -21,7 +22,7 @@
     return self;
 }
 
-- (NSString *)title { return [path lastPathComponent] ?: @"Untitled"; }
+- (NSString *)title { return [path lastPathComponent] ?: LEScratchTitle(buffer); }
 
 - (void)edit:(NSRange)range with:(NSString *)value
 {

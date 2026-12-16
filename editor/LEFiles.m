@@ -112,9 +112,8 @@ static NSArray *arguments(void) {
         NSString *file = target->path, *error = nil;
         if (saveAs || !file || [[[file pathExtension] lowercaseString] isEqual:@"rtf"]) {
             NSSavePanel *panel = [NSSavePanel savePanel];
-            NSString *name = file                                     ? [file lastPathComponent]
-                             : [target->language isEqual:@"Markdown"] ? @"Untitled.md"
-                                                                      : @"Untitled.txt";
+            NSString *name = file ? [file lastPathComponent]
+                                  : LEScratchFilename(target->buffer, target->language);
             if ([panel runModalForDirectory:[file stringByDeletingLastPathComponent] file:name] != NSOKButton)
                 return NO;
             file = [[panel filename] stringByStandardizingPath];

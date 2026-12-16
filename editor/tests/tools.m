@@ -53,9 +53,53 @@ static void searchTests(void)
     [editor release];
 }
 
+static void CheckScratchNames(void)
+{
+    // Text, tab title, suggested filename.
+    NSString *cases[][3] = {
+        { @"", @"Untitled", @"Untitled.txt" },
+        { @"\n \t\n----\n***\n", @"Untitled", @"Untitled.txt" },
+        { @"1. ", @"Untitled", @"Untitled.txt" },
+        { @"4.", @"Untitled", @"Untitled.txt" },
+        { @"TODO\n----\n\n1. Record", @"TODO", @"TODO.txt" },
+        { @"\n---\n## Trip   plan\t2026\n", @"Trip plan 2026", @"Trip plan 2026.txt" },
+        { @"> - [x] Call home", @"Call home", @"Call home.txt" },
+        { @"12) Twelve", @"Twelve", @"Twelve.txt" },
+        { @"3.5 miles", @"3.5 miles", @"3.5 miles.txt" },
+        { @"#tag", @"#tag", @"#tag.txt" },
+        { @"a/b\\c: \"d\"?", @"a/b\\c: \"d\"?", @"a-b-c- -d.txt" },
+        { @"../../etc/passwd", @"../../etc/passwd", @"etc-passwd.txt" },
+        { @".hidden", @".hidden", @"hidden.txt" },
+        { @"notes.TXT", @"notes.TXT", @"notes.TXT" },
+        { @"﻿evil‮txt‬\x01!", @"eviltxt !", @"eviltxt !.txt" },
+        { @"文書 🙂", @"文書 🙂", @"文書 🙂.txt" },
+        { @"Get wifi managed by nm-applet instead of hardcoded config",
+          @"Get wifi managed by nm-applet instead of…", @"Get wifi managed by nm-applet instead of.txt" },
+    };
+    for (NSUInteger i = 0; i < sizeof cases / sizeof *cases; i++) {
+        NSString *title = LEScratchTitle(cases[i][0]), *name = LEScratchFilename(cases[i][0], nil);
+        if (![title isEqual:cases[i][1]] || ![name isEqual:cases[i][2]]) {
+            NSLog(@"Scratch name %lu: “%@” “%@”", (unsigned long)i, title, name);
+            assert(0);
+        }
+    }
+    assert([LEScratchFilename(@"# Plan", @"Markdown") isEqual:@"Plan.md"]);
+    assert([LEScratchFilename(@"", @"Markdown") isEqual:@"Untitled.md"]);
+
+    // Unbroken lines are cut without splitting a surrogate pair.
+    NSString *faces = [@"" stringByPaddingToLength:20000 withString:@"🙂" startingAtIndex:0];
+    for (NSString *start in [NSArray arrayWithObjects:@"a", @"ab", nil]) {
+        NSString *title = LEScratchTitle([start stringByAppendingString:faces]);
+        assert([title length] <= 41 && [title hasSuffix:@"🙂…"] && [title UTF8String]);
+    }
+    LEBuffer *b = [[[LEBuffer alloc] initWithString:@"First\nSecond"] autorelease];
+    assert([LEScratchTitle(b) isEqual:@"First"]);
+}
+
 int main(void)
 {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    CheckScratchNames();
     NSRange selection = NSMakeRange(0, 0);
     NSString *s = @"abc AB ab\na.b";
     NSString *err = nil;

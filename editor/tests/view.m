@@ -143,8 +143,10 @@ int main(void) {
     [c command:@"Undo"];
     assert([source isEqual:t->buffer]);
     [c command:@"New Tab"];
+    assert([[c->tab title] isEqual:@"Untitled"]);
     [c->text insertText:@"ab\r\ncd\ref"];
     assert([c->tab->buffer isEqual:@"ab\ncd\nef"]);
+    assert([[c->tab title] isEqual:@"ab"]);
     [c command:@"Word Wrap"];
     [c command:@"Line Numbers"];
     [c command:@"Dark"];

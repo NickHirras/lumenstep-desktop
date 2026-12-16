@@ -52,6 +52,7 @@ int main(void)
     scratch->wrap = NO;
     scratch->numbers = YES;
     scratch->language = [@"Markdown" copy];
+    assert([[scratch title] isEqual:@"hello"] && [[file title] isEqual:@"文書.txt"]);
     file->buffer.eol = @"CRLF";
     file->buffer.encoding = @"UTF-16 LE";
     [file edit:NSMakeRange(0, 8) with:@"edited\n"];
