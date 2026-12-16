@@ -29,6 +29,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs dpkg-dev
           podman unshare true
+      - name: Prepare Debian base image
+        run: |
+          image=docker.io/library/debian:trixie-slim
+          if ! podman pull "$image"; then
+            # Shared runners can exhaust Docker Hub's anonymous pull allowance.
+            # Use the verified amd64 trixie-slim manifest on the public mirror.
+            digest=sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+            id=$(podman pull -q "public.ecr.aws/docker/library/debian@$digest")
+            podman tag "$id" "$image"
+          fi
       - run: ./lumen test
       - run: ./lumen packages both
       - run: bash login/greeter/test
