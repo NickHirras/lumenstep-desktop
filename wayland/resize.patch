@@ -1,0 +1,464 @@
+--- a/Headers/wayland/WaylandServer.h
++++ b/Headers/wayland/WaylandServer.h
+@@ -156,6 +156,11 @@
+   struct wl_list link;
+   BOOL		 configured; // surface has been configured once
+   BOOL buffer_needs_attach;  // there is a new buffer avaialble for the surface
++  BOOL buffer_drawn;
++  BOOL resize_pending;
++  BOOL has_pending_configure;
++  BOOL geometry_needs_update;
++  uint32_t pending_configure_serial;
+   BOOL terminated;
+   int pending_width, pending_height;
+   BOOL maximized;
+--- a/Headers/cairo/WaylandCairoShmSurface.h
++++ b/Headers/cairo/WaylandCairoShmSurface.h
+@@ -40,6 +40,7 @@
+   void	       *data;
+   size_t	      size;
+   bool		      busy;
++  bool		      owned;
+ };
+ 
+ struct pool_buffer *
+@@ -49,7 +50,8 @@
+ 
+ @interface WaylandCairoShmSurface : CairoSurface
+ {
+-    struct pool_buffer *pbuffer;
++    struct pool_buffer *buffers[2];
++    int next_buffer;
+ }
+ - (void)destroySurface;
+ @end
+--- a/Source/cairo/WaylandCairoShmSurface.m
++++ b/Source/cairo/WaylandCairoShmSurface.m
+@@ -52,8 +52,8 @@
+ finishBuffer(struct pool_buffer *buf)
+ {
+   // The buffer can be deleted if it has been released by the compositor
+-  // and if not used by the cairo surface
+-  if(buf == NULL || buf->busy || buf->surface != NULL)
++  // and is no longer owned by a WaylandCairoShmSurface or cursor.
++  if (buf == NULL || buf->busy || buf->owned || buf->surface != NULL)
+   {
+     return;
+   }
+@@ -135,10 +135,19 @@
+ struct pool_buffer *
+ createShmBuffer(int width, int height, struct wl_shm *shm)
+ {
++  if (width <= 0 || height <= 0 || shm == NULL)
++    {
++      return NULL;
++    }
++
+   uint32_t stride = cairo_format_stride_for_width(cairo_fmt, width);
+-  size_t   size = stride * height;
++  size_t   size = (size_t)stride * (size_t)height;
+ 
+   struct pool_buffer *buf = calloc(1, sizeof(struct pool_buffer));
++  if (!buf)
++    {
++      return NULL;
++    }
+ 
+   void *data = NULL;
+   if (size > 0)
+@@ -146,23 +156,29 @@
+       buf->poolfd = createPoolFile(size);
+       if (buf->poolfd == -1)
+         {
++          free(buf);
+           return NULL;
+         }
+ 
+       data
+ 	= mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, buf->poolfd, 0);
+       if (data == MAP_FAILED)
+         {
++          close(buf->poolfd);
++          free(buf);
+           return NULL;
+         }
+ 
+       buf->pool = wl_shm_create_pool(shm, buf->poolfd, size);
++      close(buf->poolfd);
++      buf->poolfd = -1;
+       buf->buffer = wl_shm_pool_create_buffer(buf->pool, 0, width, height,
+ 					      stride, wl_fmt);
+       wl_buffer_add_listener(buf->buffer, &buffer_listener, buf);
+     }
+   else
+   {
++    free(buf);
+     return NULL;
+   }
+ 
+@@ -175,6 +190,7 @@
+   if(buf->pool)
+   {
+     wl_shm_pool_destroy(buf->pool);
++    buf->pool = NULL;
+   }
+   return buf;
+ }
+@@ -183,40 +199,33 @@
+ - (id)initWithDevice:(void *)device
+ {
+   struct window *window = (struct window *) device;
+-  NSDebugLog(@"WaylandCairoShmSurface: initWithDevice win=%d",
+-	     window->window_id);
++  int width = (int)window->width;
++  int height = (int)window->height;
++  NSDebugLog(@"WaylandCairoShmSurface: initWithDevice win=%d (%dx%d)",
++	     window->window_id, width, height);
+ 
+   gsDevice = device;
+-
+-  pbuffer = createShmBuffer(window->width, window->height, window->wlconfig->shm);
+-
+-  if (pbuffer == NULL)
++  if (width <= 0 || height <= 0)
+     {
+-      NSDebugLog(@"failed to obtain buffer");
+       return nil;
+     }
+ 
+-  _surface = pbuffer->surface;
+-
+-  window->buffer_needs_attach = YES;
+-  if (_surface == NULL)
++  // Draw into a private persistent Cairo image surface and copy completed frames
++  // into a non-busy wl_shm buffer on flush so resizes never show empty or torn buffers.
++  _surface = cairo_image_surface_create(cairo_fmt, width, height);
++  if (_surface == NULL || cairo_surface_status(_surface) != CAIRO_STATUS_SUCCESS)
+     {
++      if (_surface)
++        {
++          cairo_surface_destroy(_surface);
++          _surface = NULL;
++        }
+       NSDebugLog(@"can't create cairo surface");
+       return nil;
+     }
+ 
+-  if (window->configured)
+-    {
+-      // we can attach a buffer to the surface only if the surface is configured
+-      // this is usually done in the configure event handler
+-      // in case of resize of an already configured surface
+-      // we should reattach the new allocated buffer
+-      NSDebugLog(@"wl_surface_attach: win=%d",
+-		 window->window_id);
+-      window->buffer_needs_attach = NO;
+-      wl_surface_attach(window->surface, pbuffer->buffer, 0, 0);
+-      wl_surface_commit(window->surface);
+-    }
++  window->buffer_drawn = NO;
++  window->buffer_needs_attach = NO;
+   window->wcs = self;
+ 
+   return self;
+@@ -228,11 +235,21 @@
+   // A resize may already have installed a replacement surface.
+   if (window->wcs == self) window->wcs = nil;
+   NSDebugLog(@"WaylandCairoSurface: dealloc win=%d", window->window_id);
+-  cairo_surface_destroy(_surface);
+-  _surface = NULL;
+-  pbuffer->surface = NULL;
+-  // try to free the buffer if already released by the compositor
+-  finishBuffer(pbuffer);
++  if (_surface)
++    {
++      cairo_surface_destroy(_surface);
++      _surface = NULL;
++    }
++  int i;
++  for (i = 0; i < 2; i++)
++    {
++      if (buffers[i])
++        {
++          buffers[i]->owned = false;
++          finishBuffer(buffers[i]);
++          buffers[i] = NULL;
++        }
++    }
+ 
+   [super dealloc];
+ }
+@@ -247,26 +263,128 @@
+ 		    cairo_image_surface_get_height(_surface));
+ }
+ 
++- (struct pool_buffer *)acquireBufferForWidth:(int)width
++                                       height:(int)height
++                                          shm:(struct wl_shm *)shm
++{
++  int slot = -1;
++  int i;
++  for (i = 0; i < 2; i++)
++    {
++      int idx = (next_buffer + i) & 1;
++      if (buffers[idx] == NULL || !buffers[idx]->busy)
++        {
++          slot = idx;
++          break;
++        }
++    }
++
++  if (slot >= 0)
++    {
++      next_buffer = (slot + 1) & 1;
++      struct pool_buffer *buf = buffers[slot];
++      if (buf && (int)buf->width == width && (int)buf->height == height)
++        {
++          return buf;
++        }
++      if (buf)
++        {
++          buf->owned = false;
++          finishBuffer(buf);
++          buffers[slot] = NULL;
++        }
++      buf = createShmBuffer(width, height, shm);
++      if (!buf) return NULL;
++      if (buf->surface)
++        {
++          cairo_surface_destroy(buf->surface);
++          buf->surface = NULL;
++        }
++      buf->owned = true;
++      buffers[slot] = buf;
++      return buf;
++    }
++
++  // Both slots are still held by the compositor: allocate a one-shot buffer
++  // that frees itself as soon as wl_buffer.release arrives.
++  struct pool_buffer *buf = createShmBuffer(width, height, shm);
++  if (!buf) return NULL;
++  if (buf->surface)
++    {
++      cairo_surface_destroy(buf->surface);
++      buf->surface = NULL;
++    }
++  buf->owned = false;
++  return buf;
++}
++
+ - (void)handleExposeRect:(NSRect)rect
+ {
+   struct window *window = (struct window *) gsDevice;
+-  NSDebugLog(@"[CairoSurface handleExposeRect] %d", window->window_id);
++  if (!window || !_surface) return;
++
++  int width = cairo_image_surface_get_width(_surface);
++  int height = cairo_image_surface_get_height(_surface);
++  if (width <= 0 || height <= 0) return;
+ 
++  // Ignore flushes for a stale surface after a resize already changed window size.
++  if (width != (int)window->width || height != (int)window->height)
++    {
++      return;
++    }
++
++  // Wait for the full window redraw after a resize before presenting the new buffer.
++  if (window->resize_pending &&
++      (NSWidth(rect) + 1.0 < width || NSHeight(rect) + 1.0 < height))
++    {
++      return;
++    }
++
++  NSDebugLog(@"[CairoSurface handleExposeRect] %d (%dx%d)",
++	     window->window_id, width, height);
++
++  window->resize_pending = NO;
++  window->buffer_drawn = YES;
+   window->buffer_needs_attach = YES;
+ 
+-  if (window->configured)
++  if (!window->configured || !window->surface)
+     {
+-      window->buffer_needs_attach = NO;
+-      wl_surface_attach(window->surface, pbuffer->buffer, 0, 0);
+-      NSDebugLog(@"[%d] updating region: %d,%d %fx%f", window->window_id, 0, 0,
+-		 window->width, window->height);
+-      // FIXME we should update only the damaged area defined as x,y,width,
+-      // height at the moment it doesnt work
+-      wl_surface_damage(window->surface, 0, 0, window->width, window->height);
+-      wl_surface_commit(window->surface);
+-      wl_display_dispatch_pending(window->wlconfig->display);
+-      wl_display_flush(window->wlconfig->display);
++      return;
++    }
++
++  cairo_surface_flush(_surface);
++  struct pool_buffer *buf = [self acquireBufferForWidth:width
++                                                 height:height
++                                                    shm:window->wlconfig->shm];
++  if (!buf) return;
++
++  int srcStride = cairo_image_surface_get_stride(_surface);
++  unsigned char *src = cairo_image_surface_get_data(_surface);
++  size_t copySize = (size_t)srcStride * (size_t)height;
++  if (copySize <= buf->size)
++    {
++      memcpy(buf->data, src, copySize);
++    }
++
++  window->buffer_needs_attach = NO;
++
++  if (window->xdg_surface && (window->has_pending_configure || window->geometry_needs_update))
++    {
++      if (window->has_pending_configure)
++        {
++          xdg_surface_ack_configure(window->xdg_surface,
++                                    window->pending_configure_serial);
++          window->has_pending_configure = NO;
++        }
++      xdg_surface_set_window_geometry(window->xdg_surface, 0, 0, width, height);
++      window->geometry_needs_update = NO;
+     }
++
++  buf->busy = true;
++  wl_surface_attach(window->surface, buf->buffer, 0, 0);
++  wl_surface_damage(window->surface, 0, 0, width, height);
++  wl_surface_commit(window->surface);
++  wl_display_flush(window->wlconfig->display);
+ }
+ 
+ - (void)destroySurface
+--- a/Source/wayland/WaylandServer+Xdgshell.m
++++ b/Source/wayland/WaylandServer+Xdgshell.m
+@@ -45,18 +45,20 @@
+       return;
+     }
+ 
+-  xdg_surface_ack_configure(xdg_surface, serial);
++  BOOL wasConfigured = window->configured;
+   window->configured = YES;
++  window->pending_configure_serial = serial;
++  window->has_pending_configure = YES;
+ 
+   int width = window->pending_width, height = window->pending_height;
+   window->pending_width = window->pending_height = 0;
+   if (width > 0 && height > 0 && (window->width != width || window->height != height))
+     {
+       window->width = width;
+       window->height = height;
++      window->resize_pending = YES;
++      window->geometry_needs_update = YES;
+ 
+-      xdg_surface_set_window_geometry(window->xdg_surface, 0, 0, window->width,
+-                                      window->height);
+ 
+       NSEvent *ev = [NSEvent otherEventWithType:NSAppKitDefined
+                                        location:NSMakePoint(0.0, 0.0)
+@@ -67,14 +69,34 @@
+                                         subtype:GSAppKitWindowResized
+                                           data1:window->width
+                                           data2:window->height];
+-      [(GSWindowWithNumber(window->window_id)) sendEvent:ev];
++      NSWindow *nswindow = GSWindowWithNumber(window->window_id);
++      [nswindow sendEvent:ev];
++      if (nswindow && ![nswindow isAutodisplay])
++        {
++          [nswindow displayIfNeeded];
++          [nswindow flushWindowIfNeeded];
++        }
++      return;
+     }
+ 
+-  if (window->buffer_needs_attach)
++  if (window->resize_pending)
+     {
+-      [window->instance flushwindowrect:NSMakeRect(window->pos_x, window->pos_y,
++      // Keep waiting for the full redraw at the resized dimensions; the latest
++      // configure serial will be acknowledged atomically when that frame commits.
++      return;
++    }
++
++  if (window->buffer_needs_attach && window->buffer_drawn)
++    {
++      [window->instance flushwindowrect:NSMakeRect(0, 0,
+                                                    window->width, window->height)
+                                       :window->window_id];
++    }
++  else if (wasConfigured && window->has_pending_configure)
++    {
++      xdg_surface_ack_configure(xdg_surface, serial);
++      window->has_pending_configure = NO;
++      wl_surface_commit(window->surface);
+     }
+ }
+ 
+--- a/Source/wayland/WaylandServer.m
++++ b/Source/wayland/WaylandServer.m
+@@ -568,7 +568,6 @@
+   if (window->toplevel)
+     {
+       xdg_toplevel_set_title(window->toplevel, cString);
+-      wl_surface_commit(window->surface);
+       wl_display_flush(window->wlconfig->display);
+     }
+ }
+@@ -625,9 +624,18 @@
+ 	{
+ 	  [self createSurfaceShell:window];
+ 	}
+-      NSRect rect = NSMakeRect(window->pos_x, window->pos_y, window->width,
+-			       window->height);
+-      [window->instance flushwindowrect:rect:window->window_id];
++      if (window->buffer_drawn && !window->resize_pending)
++	{
++	  if (window->configured)
++	    {
++	      NSRect rect = NSMakeRect(0, 0, window->width, window->height);
++	      [window->instance flushwindowrect:rect:window->window_id];
++	    }
++	  else
++	    {
++	      window->buffer_needs_attach = YES;
++	    }
++	}
+     }
+   wl_display_dispatch_pending(window->wlconfig->display);
+   wl_display_flush(window->wlconfig->display);
+@@ -692,16 +700,10 @@
+ 	window->pos_x = rect.origin.x;
+ 	window->pos_y = NSToWayland(window, rect.origin.y);
+ 
+-	[window->instance flushwindowrect:rect:window->window_id];
+-	if (window->xdg_surface)
+-	  {
+-	    xdg_surface_set_window_geometry(window->xdg_surface, 0, 0,
+-					    window->width, window->height);
+-	    wl_surface_commit(window->surface);
+-	  }
+-
+ 	if (resize == YES)
+ 	  {
++	    window->resize_pending = YES;
++	    window->geometry_needs_update = YES;
+ 	    NSDebugLog(@"[%d] placewindow: newsize=%fx%f", win, window->width,
+ 		       window->height);
+ 	    NSEvent *ev = [NSEvent otherEventWithType:NSAppKitDefined
+@@ -725,7 +727,6 @@
+ 	    NSDebugLog(@"[%d] placewindow: newpos=%fx%f", win, window->pos_x,
+ 		       window->pos_y);
+ 	  }
+-	wl_display_dispatch_pending(window->wlconfig->display);
+ 	wl_display_flush(window->wlconfig->display);
+ }
+ 
+@@ -1209,6 +1210,9 @@
+       [window->wcs destroySurface];
+     }
+   window->configured = NO;
++  window->has_pending_configure = NO;
++  window->resize_pending = NO;
++  window->geometry_needs_update = NO;
+ }
+ 
+ - (void)destroyWindowShell:(struct window *)window
