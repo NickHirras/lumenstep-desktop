@@ -30,6 +30,16 @@ static int lumen_corners(struct wlr_scene_node *node, int width, int height) {
 	return x->role && !strcmp(x->role, "lumen-unified") ? 2 : 1;
 }
 
+// Clip with the state latched by the last buffer commit. The live window state
+// can change before the scene records damage, which would strand old pixels in
+// the corners of some swapchain buffers.
+static int lumen_latched_corners(struct wlr_scene_node *node, int width, int height) {
+	if (node->type != WLR_SCENE_NODE_BUFFER || width < 48 || height < 48) {
+		return 0;
+	}
+	return wlr_scene_buffer_from_node(node)->lumen_ends;
+}
+
 // Coverage of a 12px quarter circle, in eighths. Each row records the
 // first non-transparent pixel and the coverage of the transition pixels.
 // The remaining pixels are opaque. Reflect the rows for the other corners.

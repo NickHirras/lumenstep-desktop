@@ -24,7 +24,7 @@
 @@ -491,8 +494,12 @@
  		lx, ly, box.width, box.height);
  
-+	int ends = lumen_corners(node, box.width, box.height);
++	int ends = lumen_latched_corners(node, box.width, box.height);
 +	lumen_clip(&node->visible, &box, ends, false);
 +
  	if (data->calculate_visibility) {
@@ -49,7 +49,7 @@
  	double ry = at_data->ly - ly;
 +	int width, height;
 +	scene_node_get_size(node, &width, &height);
-+	int ends = lumen_corners(node, width, height);
++	int ends = lumen_latched_corners(node, width, height);
 +	if (ends) {
 +		int row = height - 1 - (int)ry;
 +		if (ends == 2 && (int)ry < row) {
@@ -75,7 +75,7 @@
 +		};
 +		if (data->scale == 1 && data->transform == WL_OUTPUT_TRANSFORM_NORMAL) {
 +			lumen_edges(data->render_pass, opts, &render_region,
-+				lumen_corners(node, dst_box.width, dst_box.height));
++				lumen_latched_corners(node, dst_box.width, dst_box.height));
 +		}
 +		wlr_render_pass_add_texture(data->render_pass, &opts);
  
