@@ -3,6 +3,10 @@
 # Only the release job supplies the signing subkey. Never source executable
 # code from a build artifact or run its package maintainer scripts here.
 set -euo pipefail
+if [[ -n ${LUMEN_LOCAL_SUFFIX:-} ]]; then
+    echo "Refusing to sign a release with LUMEN_LOCAL_SUFFIX set" >&2
+    exit 2
+fi
 export GNUPGHOME=$(mktemp -d)
 trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
 key=A4D07B46EB6B3BF759ED07DCA01465808DB39D93

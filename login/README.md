@@ -160,6 +160,35 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 
 The minimal session can start with no dock applications. Add application packages to extend it. The patched libraries live under `/usr/lib/lumenstep`. Only Preview requires unprivileged user namespaces.
 
+### Local developer upgrades
+
+To test work-in-progress changes directly on a Debian workstation already running LumenStep without bumping `login/version`, tagging or publishing a release, build locally suffixed packages and upgrade only your currently installed `lumenstep-*` set:
+
+```bash
+# 1. Build packages for the host's suite with an automatic UTC timestamp suffix
+#    (e.g. 0.6.5-2+sid1+local.20261216.160500) and print the APT command.
+./lumen local-packages
+
+# 2. Preview the exact sudo apt install command again at any time:
+./lumen local-install
+
+# 3. Apply the local upgrade (APT still shows the plan and asks to confirm):
+./lumen local-install --apply
+```
+
+How it works and useful options:
+
+- **Version ordering and release safety:** `login/suite` appends `+${LUMEN_LOCAL_SUFFIX}` *after* any `+sid1` suffix, leaving `login/version` untouched. Because `0.6.5-2+sid1 < 0.6.5-2+sid1+local.YYYYMMDD.HHMMSS < 0.6.5-3+sid1` (and the equivalent on Trixie), each local build upgrades cleanly over the previous one while the next published release (`0.6.5-3` or `0.6.6-1`) still replaces it via normal `sudo apt update && sudo apt upgrade`. `LUMEN_LOCAL_SUFFIX` accepts letters, digits, `.` and `+` (no hyphens `-`), and `login/sign-release` refuses to sign builds when it is set. Local builds also skip creating a `.tar.gz` bundle unless `LUMEN_BUNDLE=1` is set.
+- **Installed-set filtering:** `./lumen local-install` inspects `dpkg-query` for packages in state `install ok installed`, skips `lumenstep-archive` (managed by the signed repository) and leaves out uninstalled optional packages such as `lumenstep-xwayland`, `lumenstep-sddm-theme` or `lumenstep-developer`. Pass `--extra developer` (repeatable) to add an optional locally built package, or pass `--suite trixie|sid` to override suite auto-detection.
+- **Custom suffix:** Override the automatic timestamp with e.g. `LUMEN_LOCAL_SUFFIX=local.dockfix.1 ./lumen local-packages sid`.
+- **Roll back to the published archive:** Run `sudo apt update`, then preview or execute the downgrade back to the base version in `login/version` (or another published version with `--version`):
+  ```bash
+  ./lumen local-install --rollback
+  ./lumen local-install --rollback --apply
+  ```
+- **Applying changes and safety notes:** Quit and reopen individual applications after app-only edits. Log out and sign back in for changes to `lumenstep-shell`, `lumenstep-theme`, `lumenstep-runtime`, `lumenstep-compositor` or `lumenstep-session`. Test risky compositor, session or greeter edits in `./lumen desktop`, `bash login/greeter/test` or `./lumen session-test` first, and keep a fallback TTY (`Ctrl+Alt+F3`) in mind on your primary machine. If your checkout is under a private (`0700`) home directory, APT may print a harmless `Download is performed unsandboxed as root ... couldn't be accessed by user '_apt'` notice before installing normally.
+- **Unit tests:** Run `PYTHONPATH=login python3 -B -m unittest login/test_local_install.py` to check suffix validation, Debian version ordering and package selection without touching host packages.
+
 ## Application appearance
 
 The installed desktop publishes its light/dark preference, GTK theme and left-side window button layout (`close,minimize,maximize:`) to the account’s shared dconf database. Other desktops using the same keys can see these changes. The session restores the prior GTK theme and button layout on normal logout. GTK 3 and 4 themes live under the session runtime directory and style standard headerbar window buttons as Lumen traffic lights. Qt 6 uses qt6-gtk-platformtheme to read GTK colors. Applications with their own styles or custom window frames may ignore them.

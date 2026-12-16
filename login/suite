@@ -8,6 +8,15 @@ case $suite in
     sid) distribution='Debian Sid'; suffix=-sid; version+=+sid1 ;;
     *) echo "Unknown Debian suite: $suite" >&2; exit 2 ;;
 esac
+local_suffix=${LUMEN_LOCAL_SUFFIX:-}
+if [[ -n $local_suffix ]]; then
+    local_suffix=${local_suffix#+}
+    if [[ ! $local_suffix =~ ^[A-Za-z0-9][A-Za-z0-9.+]*$ ]]; then
+        echo "Invalid LUMEN_LOCAL_SUFFIX: $LUMEN_LOCAL_SUFFIX (use letters, digits, '.' or '+', no hyphens)" >&2
+        exit 2
+    fi
+    version+="+$local_suffix"
+fi
 export LUMEN_SUITE="$suite"
 packages="$PWD/build/packages$suffix"
 vm="$PWD/build/login$suffix"
