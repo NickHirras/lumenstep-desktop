@@ -30,9 +30,17 @@ except ImportError:  # pragma: no cover
     cairo = None
 
 __all__ = [
+    'SCALE_DENOMINATOR',
+    'ScaleOption',
     'DisplayMode',
     'DisplayOutput',
     'DisplayError',
+    'get_valid_scales',
+    'valid_scales_for_output',
+    'scale_options_for_output',
+    'scale_to_numerator',
+    'validate_scale_num',
+    'format_scale_percent',
     'WlrRandrBackend',
     'DisplayConfigStore',
     'RollbackWatchdog',
@@ -55,10 +63,17 @@ UI_TRANSFORMS = (
     ('180', 'Landscape Flipped (180°)'),
     ('270', 'Portrait Left (270°)'),
 )
-# Quarter-step presets are exact in both wl_fixed_t (1/256) and wp_fractional_scale_v1 (1/120).
-SCALE_PRESETS = (1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0)
-MIN_SCALE = 0.25
-MAX_SCALE = 4.0
+# Wayland wp_fractional_scale_v1 represents every scale as N / 120.
+SCALE_DENOMINATOR = 120
+MIN_SCALE_NUM = 30
+MAX_SCALE_NUM = 480
+DEFAULT_MIN_SCALE_NUM = 120
+DEFAULT_MAX_SCALE_NUM = 480
+SCALE_GRID_STEP = 10
+MIN_SCALE = MIN_SCALE_NUM / SCALE_DENOMINATOR
+MAX_SCALE = MAX_SCALE_NUM / SCALE_DENOMINATOR
+MIN_LOGICAL_WIDTH = 800
+MIN_LOGICAL_HEIGHT = 600
 MIN_COORD = -65536
 MAX_COORD = 65536
 MAX_DIM = 32768
@@ -159,6 +174,36 @@ class DisplayError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class ScaleOption:
+    """Exact rational scale option on the Wayland wp_fractional_scale_v1 (N / 120) grid."""
+    numerator: int
+    denominator: int = SCALE_DENOMINATOR
+
+    def __post_init__(self) -> None:
+        if not _is_real_int(self.numerator) or not _is_real_int(self.denominator):
+            raise ValueError(f'Invalid rational scale: {self.numerator!r}/{self.denominator!r}')
+        if self.denominator != SCALE_DENOMINATOR:
+            raise ValueError(f'Scale denominator must be {SCALE_DENOMINATOR}: {self.denominator!r}')
+        validate_scale_num(self.numerator)
+
+    @property
+    def factor(self) -> float:
+        return self.numerator / self.denominator
+
+    @property
+    def percent(self) -> int:
+        return round((self.numerator * 100) / self.denominator)
+
+    @property
+    def label(self) -> str:
+        return f'{self.percent}%'
+
+    @property
+    def decimal_label(self) -> str:
+        return f'{self.factor:.2f}'
+
+
+@dataclass(frozen=True)
 class DisplayMode:
     width: int
     height: int
@@ -210,9 +255,17 @@ class DisplayOutput:
     current_mode: DisplayMode | None = None
     x: int = 0
     y: int = 0
-    scale: float = 1.0
+    scale_num: int = SCALE_DENOMINATOR
     transform: str = 'normal'
     adaptive_sync: bool = False
+
+    @property
+    def scale(self) -> float:
+        return self.scale_num / SCALE_DENOMINATOR
+
+    @scale.setter
+    def scale(self, value: float) -> None:
+        self.scale_num = scale_to_numerator(value)
 
     def clone(self) -> DisplayOutput:
         return replace(self, modes=list(self.modes))
@@ -261,7 +314,7 @@ class DisplayOutput:
         mode = self.active_mode()
         w = mode.width if mode else 1280
         h = mode.height if mode else 720
-        return logical_size(w, h, self.scale, self.transform)
+        return logical_size(w, h, transform=self.transform, scale_num=self.scale_num)
 
 
 # ---------------------------------------------------------------------------
@@ -284,19 +337,105 @@ def validate_output_name(name: str) -> str:
     return name
 
 
-def validate_scale(scale: float) -> float:
+def validate_scale_num(scale_num: int) -> int:
+    if not _is_real_int(scale_num):
+        raise ValueError(f'Invalid scale numerator: {scale_num!r}')
+    if scale_num < MIN_SCALE_NUM or scale_num > MAX_SCALE_NUM:
+        raise ValueError(
+            f'Scale numerator out of range ({MIN_SCALE_NUM}–{MAX_SCALE_NUM}): {scale_num}'
+        )
+    return int(scale_num)
+
+
+def scale_to_numerator(scale: float) -> int:
     if not _is_real_number(scale):
         raise ValueError(f'Invalid scale: {scale!r}')
     val = float(scale)
     if val < MIN_SCALE or val > MAX_SCALE:
         raise ValueError(f'Scale out of range ({MIN_SCALE}–{MAX_SCALE}): {val}')
-    return round(val, 4)
+    return validate_scale_num(round(val * SCALE_DENOMINATOR))
 
 
-def format_scale(scale: float) -> str:
-    val = validate_scale(scale)
-    text = f'{val:.4f}'.rstrip('0').rstrip('.')
+def validate_scale(scale: float) -> float:
+    return scale_to_numerator(scale) / SCALE_DENOMINATOR
+
+
+def format_scale(scale: float, *, scale_num: int | None = None) -> str:
+    num = validate_scale_num(scale_num) if scale_num is not None else scale_to_numerator(scale)
+    if num % SCALE_DENOMINATOR == 0:
+        return str(num // SCALE_DENOMINATOR)
+    text = f'{num / SCALE_DENOMINATOR:.6f}'.rstrip('0').rstrip('.')
     return text or '1'
+
+
+def format_scale_percent(scale_num: int) -> str:
+    num = validate_scale_num(scale_num)
+    return f'{round((num * 100) / SCALE_DENOMINATOR)}%'
+
+
+def get_valid_scales(
+    phys_width: int,
+    phys_height: int,
+    *,
+    min_scale_num: int = DEFAULT_MIN_SCALE_NUM,
+    max_scale_num: int = DEFAULT_MAX_SCALE_NUM,
+    step: int = SCALE_GRID_STEP,
+    min_logical_width: int = MIN_LOGICAL_WIDTH,
+    min_logical_height: int = MIN_LOGICAL_HEIGHT,
+) -> list[ScaleOption]:
+    """Return hardware-aligned N/120 scales yielding exact integer logical resolutions."""
+    if not (_is_real_int(phys_width) and _is_real_int(phys_height)):
+        return [ScaleOption(SCALE_DENOMINATOR)]
+    if phys_width < 1 or phys_height < 1:
+        return [ScaleOption(SCALE_DENOMINATOR)]
+    if not _is_real_int(step) or step < 1:
+        raise ValueError(f'Invalid scale step: {step!r}')
+
+    lo = max(MIN_SCALE_NUM, validate_scale_num(min_scale_num))
+    hi = min(MAX_SCALE_NUM, validate_scale_num(max_scale_num))
+    min_long = max(int(min_logical_width), int(min_logical_height))
+    min_short = min(int(min_logical_width), int(min_logical_height))
+
+    scaled_w = phys_width * SCALE_DENOMINATOR
+    scaled_h = phys_height * SCALE_DENOMINATOR
+    valid: list[ScaleOption] = []
+    for num in range(lo, hi + 1, step):
+        if scaled_w % num != 0 or scaled_h % num != 0:
+            continue
+        lw = scaled_w // num
+        lh = scaled_h // num
+        if max(lw, lh) < min_long or min(lw, lh) < min_short:
+            continue
+        valid.append(ScaleOption(num))
+
+    if not valid:
+        return [ScaleOption(SCALE_DENOMINATOR)]
+    return valid
+
+
+def valid_scales_for_output(output: DisplayOutput) -> list[ScaleOption]:
+    mode = output.active_mode()
+    if mode is None:
+        return [ScaleOption(SCALE_DENOMINATOR)]
+    return get_valid_scales(mode.width, mode.height)
+
+
+def scale_options_for_output(output: DisplayOutput) -> list[ScaleOption]:
+    """Return dynamic valid scales for `output`, keeping its active scale if non-standard."""
+    options = valid_scales_for_output(output)
+    current_num = validate_scale_num(output.scale_num)
+    if all(opt.numerator != current_num for opt in options):
+        options = sorted([*options, ScaleOption(current_num)], key=lambda opt: opt.numerator)
+    return options
+
+
+def closest_valid_scale_num(output: DisplayOutput, target_num: int | None = None) -> int:
+    """Return `target_num` if valid for `output`'s active mode, else the closest valid numerator."""
+    num = validate_scale_num(output.scale_num if target_num is None else target_num)
+    options = valid_scales_for_output(output)
+    if any(opt.numerator == num for opt in options):
+        return num
+    return min(options, key=lambda opt: (abs(opt.numerator - num), opt.numerator)).numerator
 
 
 def transform_label(transform: str) -> str:
@@ -328,11 +467,30 @@ def validate_mode(mode: DisplayMode) -> DisplayMode:
     return mode
 
 
-def logical_size(width: int, height: int, scale: float = 1.0, transform: str = 'normal') -> tuple[int, int]:
+def logical_size(
+    width: int,
+    height: int,
+    scale: float = 1.0,
+    transform: str = 'normal',
+    *,
+    scale_num: int | None = None,
+) -> tuple[int, int]:
     if transform in ('90', '270', 'flipped-90', 'flipped-270'):
         width, height = height, width
-    s = float(scale) if scale and float(scale) > 0 else 1.0
-    return max(1, round(width / s)), max(1, round(height / s))
+    if scale_num is not None:
+        num = validate_scale_num(scale_num)
+    elif _is_real_number(scale) and float(scale) > 0:
+        try:
+            num = scale_to_numerator(scale)
+        except ValueError:
+            num = max(1, round(float(scale) * SCALE_DENOMINATOR))
+    else:
+        num = SCALE_DENOMINATOR
+    sw = width * SCALE_DENOMINATOR
+    sh = height * SCALE_DENOMINATOR
+    lw = sw // num if sw % num == 0 else round(sw / num)
+    lh = sh // num if sh % num == 0 else round(sh / num)
+    return max(1, lw), max(1, lh)
 
 
 def parse_wlr_randr_json(raw: str) -> list[DisplayOutput]:
@@ -393,9 +551,9 @@ def parse_wlr_randr_json(raw: str) -> list[DisplayOutput]:
 
         raw_scale = item.get('scale', 1.0)
         try:
-            scale = validate_scale(raw_scale) if _is_real_number(raw_scale) else 1.0
+            scale_num = scale_to_numerator(raw_scale) if _is_real_number(raw_scale) else SCALE_DENOMINATOR
         except ValueError:
-            scale = 1.0
+            scale_num = SCALE_DENOMINATOR
 
         raw_transform = item.get('transform', 'normal')
         transform = raw_transform if raw_transform in VALID_TRANSFORMS else 'normal'
@@ -413,7 +571,7 @@ def parse_wlr_randr_json(raw: str) -> list[DisplayOutput]:
             current_mode=current_mode,
             x=x,
             y=y,
-            scale=scale,
+            scale_num=scale_num,
             transform=transform,
             adaptive_sync=bool(item.get('adaptive_sync', False)),
         ))
@@ -476,7 +634,7 @@ def validate_configuration(
             continue
 
         enabled_count += 1
-        scale = validate_scale(out.scale)
+        scale_num = validate_scale_num(out.scale_num)
         transform = validate_transform(out.transform)
         x = validate_coord(out.x)
         y = validate_coord(out.y)
@@ -495,7 +653,7 @@ def validate_configuration(
             mode = live_out.preferred_mode()
 
         cloned = out.clone()
-        cloned.scale = scale
+        cloned.scale_num = scale_num
         cloned.transform = transform
         cloned.x = x
         cloned.y = y
@@ -542,7 +700,7 @@ def build_wlr_randr_args(
             if live_out is None or live_out.modes:
                 argv.append(f'--mode={out.current_mode.mode_arg()}')
         argv.append(f'--pos={out.x},{out.y}')
-        argv.append(f'--scale={format_scale(out.scale)}')
+        argv.append(f'--scale={format_scale(out.scale, scale_num=out.scale_num)}')
         argv.append(f'--transform={out.transform}')
 
     return argv
@@ -564,7 +722,7 @@ def outputs_equivalent(a: list[DisplayOutput], b: list[DisplayOutput]) -> bool:
             continue
         if oa.x != ob.x or oa.y != ob.y:
             return False
-        if abs(oa.scale - ob.scale) > 1e-3:
+        if oa.scale_num != ob.scale_num:
             return False
         if oa.transform != ob.transform:
             return False
@@ -1035,7 +1193,8 @@ class DisplayConfigStore:
                 'description': hw.description,
                 'enabled': bool(out.enabled),
                 'position': {'x': int(out.x), 'y': int(out.y)},
-                'scale': validate_scale(out.scale),
+                'scale': out.scale,
+                'scale_num': validate_scale_num(out.scale_num),
                 'transform': validate_transform(out.transform),
                 'mode': mode.to_dict() if (out.enabled and mode is not None) else None,
             }
@@ -1124,7 +1283,10 @@ class DisplayConfigStore:
             try:
                 out.x = validate_coord(pos.get('x'))
                 out.y = validate_coord(pos.get('y'))
-                out.scale = validate_scale(entry.get('scale'))
+                if 'scale_num' in entry:
+                    out.scale_num = validate_scale_num(entry.get('scale_num'))
+                else:
+                    out.scale_num = scale_to_numerator(entry.get('scale'))
                 out.transform = validate_transform(entry.get('transform', 'normal'))
             except ValueError:
                 return None
@@ -1482,9 +1644,10 @@ class _ArrangementCanvas(Gtk.DrawingArea if Gtk is not None else object):
                 cr.set_font_size(10.5)
                 if is_enabled:
                     mode = out.active_mode()
+                    scale_text = format_scale_percent(out.scale_num)
                     sub = (
-                        f'{mode.width}×{mode.height} · {round(out.scale * 100)}%'
-                        if mode else f'{round(out.scale * 100)}%'
+                        f'{mode.width}×{mode.height} · {scale_text}'
+                        if mode else scale_text
                     )
                     cr.set_source_rgba(1.0, 1.0, 1.0, 0.86) if selected else cr.set_source_rgb(0.35, 0.40, 0.51)
                 else:
@@ -1656,6 +1819,7 @@ class DisplaysPane:
         self._res_entries: dict[str, tuple[int, int]] = {}
         self._rate_entries: dict[str, DisplayMode] = {}
         self._scale_buttons: list[tuple[float, object]] = []
+        self._scale_options: list[ScaleOption] = []
 
         _ensure_css()
         self._build_ui()
@@ -2195,22 +2359,18 @@ class DisplaysPane:
         for child in list(self.scale_box.get_children()):
             self.scale_box.remove(child)
         self._scale_buttons.clear()
-
-        presets = list(SCALE_PRESETS)
-        if not any(abs(sel.scale - s) < 1e-3 for s in presets):
-            presets.append(round(sel.scale, 2))
-            presets.sort()
+        self._scale_options = scale_options_for_output(sel)
 
         first = None
-        for val in presets:
-            btn = Gtk.RadioButton.new_with_label_from_widget(first, f'{round(val * 100)}%')
+        for opt in self._scale_options:
+            btn = Gtk.RadioButton.new_with_label_from_widget(first, opt.label)
             if first is None:
                 first = btn
             btn.set_mode(False)
-            btn.set_active(abs(sel.scale - val) < 1e-3)
-            btn.connect('toggled', self._on_scale_toggled, val)
+            btn.set_active(sel.scale_num == opt.numerator)
+            btn.connect('toggled', self._on_scale_toggled, opt.numerator)
             self.scale_box.pack_start(btn, False, False, 0)
-            self._scale_buttons.append((val, btn))
+            self._scale_buttons.append((opt.factor, btn))
         self.scale_box.set_sensitive(sel.enabled)
         self.scale_box.show_all()
 
@@ -2286,6 +2446,7 @@ class DisplaysPane:
                 key=lambda m: (abs(m.refresh - prev_rate) if prev_rate > 0 else 0.0, not m.preferred, -m.refresh),
             )
             sel.current_mode = chosen
+            sel.scale_num = closest_valid_scale_num(sel)
         repack_monitors(self.draft_outputs, anchor_name=sel.name)
         self._on_draft_mutated(update_controls=True)
 
@@ -2299,13 +2460,13 @@ class DisplaysPane:
         sel.current_mode = self._rate_entries[mid]
         self._on_draft_mutated(update_controls=True)
 
-    def _on_scale_toggled(self, button, value: float) -> None:
+    def _on_scale_toggled(self, button, scale_num: int) -> None:
         if self._updating_ui or not button.get_active():
             return
         sel = self.get_draft_output(self.selected_name)
         if sel is None:
             return
-        sel.scale = validate_scale(value)
+        sel.scale_num = validate_scale_num(scale_num)
         repack_monitors(self.draft_outputs, anchor_name=sel.name)
         self._on_draft_mutated(update_controls=True)
 

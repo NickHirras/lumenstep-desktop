@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 -B login/test_seat_power.py
-podman run --rm --network none --user 1000:1000 -v "$PWD/desktop:/desktop:ro" \
+podman run --rm --network none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -v "$PWD/desktop:/desktop:ro" \
     -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=2 -e WLR_RENDERER=pixman \
     -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \
     -e LUMEN_PODMAN_INTEGRATION=1 localhost/lumen-desktop dbus-run-session -- bash -ec '

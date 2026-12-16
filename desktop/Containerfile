@@ -35,8 +35,8 @@ RUN curl -fsSL https://deb.debian.org/debian/pool/main/w/wlroots/wlroots_0.18.2.
 RUN apt-get install -y --no-install-recommends hwdata
 FROM toolchain AS compositor
 COPY desktop/corners.h types/scene/
-COPY desktop/rounded.patch /tmp/
-RUN patch -p1 < /tmp/rounded.patch && \
+COPY desktop/rounded.patch desktop/fractional-scale.patch /tmp/
+RUN patch -p1 < /tmp/rounded.patch && patch -p1 < /tmp/fractional-scale.patch && \
     meson setup out -Dbackends=drm,libinput,x11 -Dexamples=false -Dxwayland=enabled --buildtype=release
 COPY desktop/protocols/appmenu.xml types/seat/
 RUN cd types/seat && \

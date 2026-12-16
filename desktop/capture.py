@@ -181,14 +181,16 @@ def discover_outputs() -> list[dict]:
             pos = item.get('position') or {}
             modes = item.get('modes') or []
             current = next((m for m in modes if m.get('current')), modes[0] if modes else {})
-            scale = float(item.get('scale') or 1.0)
+            raw_scale = float(item.get('scale') or 1.0)
+            scale_num = max(1, round(raw_scale * 120))
+            scale = scale_num / 120.0
             pw = int(current.get('width') or 0)
             ph = int(current.get('height') or 0)
             transform = str(item.get('transform') or 'normal')
             if '90' in transform or '270' in transform:
                 pw, ph = ph, pw
-            lw = max(1, round(pw / scale)) if pw else 0
-            lh = max(1, round(ph / scale)) if ph else 0
+            lw = max(1, (pw * 120) // scale_num if (pw * 120) % scale_num == 0 else round((pw * 120) / scale_num)) if pw else 0
+            lh = max(1, (ph * 120) // scale_num if (ph * 120) % scale_num == 0 else round((ph * 120) / scale_num)) if ph else 0
             name = str(item.get('name') or '')
             if name and lw > 0 and lh > 0:
                 outputs.append({

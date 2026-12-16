@@ -690,13 +690,14 @@ class Outputs(D.DisplaysPane):
         data = dict(message=self.message, seconds=self._confirm_remaining if self._confirming else 0)
         if item:
             modes = item.modes
-            scales = list(D.SCALE_PRESETS)
-            scale = next((i for i, s in enumerate(scales) if abs(s - item.scale) < 1e-3), None)
-            if scale is None:
-                scales = sorted(scales + [item.scale])
-                scale = scales.index(item.scale)
+            options = D.scale_options_for_output(item)
+            scale_nums = [opt.numerator for opt in options]
+            scales = [opt.factor for opt in options]
+            scale_labels = [opt.label for opt in options]
+            scale = scale_nums.index(item.scale_num)
             data.update(names=[o.display_title() for o in outputs], selected=outputs.index(item),
-                        enabled=item.enabled, scales=scales, scale=scale,
+                        enabled=item.enabled, scales=scales, scale_nums=scale_nums,
+                        scale_labels=scale_labels, scale=scale,
                         modes=[m.label() for m in modes],
                         mode=next((i for i,m in enumerate(modes) if m == item.active_mode()), -1),
                         transforms=[D.transform_label(t) for t in D.VALID_TRANSFORMS],
@@ -734,8 +735,9 @@ class Outputs(D.DisplaysPane):
                     D.move_monitor_direction(item.name, 'right', outputs)
             elif key == 'mode':
                 item.current_mode = item.modes[value]
+                item.scale_num = D.closest_valid_scale_num(item)
             elif key == 'scale':
-                item.scale = self.snapshot()['scales'][value]
+                item.scale_num = self.snapshot()['scale_nums'][value]
             elif key == 'transform':
                 item.transform = D.VALID_TRANSFORMS[value]
             elif key == 'move':

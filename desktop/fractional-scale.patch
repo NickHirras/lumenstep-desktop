@@ -1,0 +1,128 @@
+--- a/types/wlr_output_management_v1.c
++++ b/types/wlr_output_management_v1.c
+@@ -1,4 +1,5 @@
+ #include <assert.h>
++#include <math.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <wlr/backend.h>
+@@ -274,15 +275,20 @@
+ 		return;
+ 	}
+ 
+-	float scale =  wl_fixed_to_double(scale_fixed);
+-	if (scale <= 0) {
++	double raw_scale = wl_fixed_to_double(scale_fixed);
++	if (raw_scale <= 0) {
+ 		wl_resource_post_error(config_head_resource,
+ 			ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_INVALID_SCALE,
+ 			"invalid scale");
+ 		return;
+ 	}
+ 
+-	config_head->state.scale = scale;
++	/* Recover the exact wp_fractional_scale_v1 N/120 rational across wl_fixed_t (1/256). */
++	long scale_num = lround(raw_scale * 120.0);
++	if (scale_num < 1) {
++		scale_num = 1;
++	}
++	config_head->state.scale = (float)((double)scale_num / 120.0);
+ }
+ 
+ static void config_head_handle_set_adaptive_sync(struct wl_client *client,
+--- a/types/output/output.c
++++ b/types/output/output.c
+@@ -1,6 +1,8 @@
+ #include <assert.h>
+ #include <backend/backend.h>
+ #include <drm_fourcc.h>
++#include <math.h>
++#include <stdint.h>
+ #include <stdlib.h>
+ #include <wlr/interfaces/wlr_output.h>
+ #include <wlr/render/swapchain.h>
+@@ -45,11 +47,26 @@
+ 	}
+ }
+ 
++static long output_scale_v120(float scale) {
++	if (scale <= 0.0f) {
++		return 0;
++	}
++	long scale_num = lround((double)scale * 120.0);
++	if (scale_num > 0 && fabs((double)scale - (double)scale_num / 120.0) < 1e-4) {
++		return scale_num;
++	}
++	return 0;
++}
++
+ static void send_scale(struct wl_resource *resource) {
+ 	struct wlr_output *output = wlr_output_from_resource(resource);
+ 	uint32_t version = wl_resource_get_version(resource);
+ 	if (version >= WL_OUTPUT_SCALE_SINCE_VERSION) {
+-		wl_output_send_scale(resource, (uint32_t)ceil(output->scale));
++		long scale_num = output_scale_v120(output->scale);
++		uint32_t int_scale = scale_num > 0
++			? (uint32_t)((scale_num + 119) / 120)
++			: (uint32_t)ceil(output->scale);
++		wl_output_send_scale(resource, int_scale);
+ 	}
+ }
+ 
+@@ -445,8 +462,20 @@
+ void wlr_output_effective_resolution(struct wlr_output *output,
+ 		int *width, int *height) {
+ 	wlr_output_transformed_resolution(output, width, height);
+-	*width /= output->scale;
+-	*height /= output->scale;
++	long scale_num = output_scale_v120(output->scale);
++	if (scale_num > 0) {
++		int64_t sw = (int64_t)*width * 120;
++		int64_t sh = (int64_t)*height * 120;
++		*width = (sw % scale_num == 0)
++			? (int)(sw / scale_num)
++			: (int)llround((double)sw / (double)scale_num);
++		*height = (sh % scale_num == 0)
++			? (int)(sh / scale_num)
++			: (int)llround((double)sh / (double)scale_num);
++	} else {
++		*width = (int)lround((double)*width / (double)output->scale);
++		*height = (int)lround((double)*height / (double)output->scale);
++	}
+ }
+ 
+ struct wlr_output_mode *wlr_output_preferred_mode(struct wlr_output *output) {
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -980,15 +980,28 @@
+ 	}
+ }
+ 
++static int scale_coord(int value, float scale) {
++	if (scale > 0.0f) {
++		long scale_num = lround((double)scale * 120.0);
++		if (scale_num > 0 && fabs((double)scale - (double)scale_num / 120.0) < 1e-4) {
++			if (value >= 0) {
++				return (int)(((int64_t)value * scale_num + 60) / 120);
++			}
++			return -(int)(((int64_t)(-value) * scale_num + 60) / 120);
++		}
++	}
++	return round(value * scale);
++}
++
+ static int scale_length(int length, int offset, float scale) {
+-	return round((offset + length) * scale) - round(offset * scale);
++	return scale_coord(offset + length, scale) - scale_coord(offset, scale);
+ }
+ 
+ static void scale_box(struct wlr_box *box, float scale) {
+ 	box->width = scale_length(box->width, box->x, scale);
+ 	box->height = scale_length(box->height, box->y, scale);
+-	box->x = round(box->x * scale);
+-	box->y = round(box->y * scale);
++	box->x = scale_coord(box->x, scale);
++	box->y = scale_coord(box->y, scale);
+ }
+ 
+ void wlr_scene_node_set_enabled(struct wlr_scene_node *node, bool enabled) {

@@ -702,8 +702,12 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [self check:@"Enable display" key:@"display.enable" on:number(d,@"enabled")];
     if (number(d,@"enabled")) {
         [self choice:@"Resolution and rate" key:@"display.mode" items:field(d,@"modes") index:number(d,@"mode")];
-        NSMutableArray *scales=[NSMutableArray array];
-        for (NSNumber *v in field(d,@"scales")) [scales addObject:pct(round([v doubleValue]*100))];
+        NSArray *scales=field(d,@"scale_labels");
+        if (!scales) {
+            NSMutableArray *fallback=[NSMutableArray array];
+            for (NSNumber *v in field(d,@"scales")) [fallback addObject:pct(round([v doubleValue]*100))];
+            scales=fallback;
+        }
         [self choice:@"Scale" key:@"display.scale" items:scales index:number(d,@"scale")];
         [self choice:@"Orientation" key:@"display.transform" items:field(d,@"transforms") index:number(d,@"transform")];
         if ([field(d,@"positions") count]>1) y+=100;

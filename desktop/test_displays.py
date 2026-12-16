@@ -383,24 +383,94 @@ class TestLayoutGeometry(unittest.TestCase):
         self.assertEqual(D.logical_size(3840, 2160, 1.5, 'normal'), (2560, 1440))
         self.assertEqual(D.logical_size(3840, 2160, 2.5, 'normal'), (1536, 864))
         self.assertEqual(D.logical_size(3840, 2160, 3.0, 'normal'), (1280, 720))
+        self.assertEqual(D.logical_size(3840, 2160, scale_num=160), (2880, 1620))
+        self.assertEqual(D.logical_size(3840, 2160, scale_num=320), (1440, 810))
+        self.assertEqual(D.logical_size(3360, 2100, scale_num=280), (1440, 900))
         self.assertEqual(D.logical_size(2880, 1800, 2.25, 'normal'), (1280, 800))
         self.assertEqual(D.logical_size(1920, 1080, 1.0, '90'), (1080, 1920))
         self.assertEqual(D.logical_size(1920, 1080, 1.5, '270'), (720, 1280))
 
-    def test_scale_presets_extend_to_300_percent(self):
+    def test_no_hardcoded_scale_presets(self):
+        self.assertFalse(hasattr(D, 'SCALE_PRESETS'))
+
+    def test_get_valid_scales_hardware_aligned(self):
+        # 4K UHD (3840x2160): includes exact thirds/quarters, excludes blurry 175%/225%/275%.
+        scales_4k = D.get_valid_scales(3840, 2160)
         self.assertEqual(
-            D.SCALE_PRESETS,
-            (1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0),
+            [opt.numerator for opt in scales_4k],
+            [120, 150, 160, 180, 200, 240, 300, 320, 360, 400],
         )
-        for preset in D.SCALE_PRESETS:
-            self.assertEqual(D.validate_scale(preset), preset)
-            # Every preset must be exact in wl_fixed_t (1/256) and wp_fractional_scale_v1 (1/120).
-            self.assertEqual(round(preset * 256), preset * 256)
-            self.assertEqual(round(preset * 120), preset * 120)
         self.assertEqual(
-            [D.format_scale(s) for s in D.SCALE_PRESETS],
-            ['1', '1.25', '1.5', '1.75', '2', '2.25', '2.5', '2.75', '3'],
+            [opt.label for opt in scales_4k],
+            ['100%', '125%', '133%', '150%', '167%', '200%', '250%', '267%', '300%', '333%'],
         )
+        for bad_num in (210, 270, 280, 330):
+            self.assertNotIn(bad_num, [opt.numerator for opt in scales_4k])
+
+        # 4K+ 16:10 (3840x2400): 280/120 (7/3) does NOT divide 3840x2400 evenly (1645.71x1028.57),
+        # so it must be excluded, while exact divisors up to 400% (960x600) are included.
+        scales_4k_plus = D.get_valid_scales(3840, 2400)
+        self.assertEqual(
+            [opt.numerator for opt in scales_4k_plus],
+            [120, 150, 160, 180, 200, 240, 300, 320, 360, 400, 450, 480],
+        )
+        self.assertNotIn(280, [opt.numerator for opt in scales_4k_plus])
+
+        # 3360x2100 (16:10): 280/120 (7/3 = 233%) yields exact 1440x900 logical pixels.
+        scales_3360 = D.get_valid_scales(3360, 2100)
+        nums_3360 = [opt.numerator for opt in scales_3360]
+        self.assertIn(280, nums_3360)
+        opt_280 = next(opt for opt in scales_3360 if opt.numerator == 280)
+        self.assertEqual(opt_280.label, '233%')
+        self.assertEqual(opt_280.decimal_label, '2.33')
+        self.assertEqual(opt_280.factor, 280 / 120)
+        self.assertEqual(D.logical_size(3360, 2100, scale_num=opt_280.numerator), (1440, 900))
+        for bad_num in (270, 320, 330):
+            self.assertNotIn(bad_num, nums_3360)
+
+        # WQXGA 16:10 (2560x1600): exact 133% (1920x1200) & 267% (960x600), no blurry 150%/175%.
+        self.assertEqual(
+            [opt.numerator for opt in D.get_valid_scales(2560, 1600)],
+            [120, 150, 160, 200, 240, 300, 320],
+        )
+
+        # 1080p (1920x1080): 200% (960x540 < 600) is excluded by ergonomic floor.
+        self.assertEqual(
+            [opt.numerator for opt in D.get_valid_scales(1920, 1080)],
+            [120, 150, 160, 180, 200],
+        )
+        # Portrait orientation yields the exact same hardware-aligned scale set.
+        self.assertEqual(D.get_valid_scales(1080, 1920), D.get_valid_scales(1920, 1080))
+
+        # 720p (1280x720) and ultra-low-res panels fall back cleanly to 100%.
+        self.assertEqual([opt.numerator for opt in D.get_valid_scales(1280, 720)], [120])
+        self.assertEqual([opt.numerator for opt in D.get_valid_scales(640, 480)], [120])
+
+        # Every returned scale across common panels satisfies exact divisibility and logical floor.
+        for w, h in ((1920, 1080), (2560, 1440), (2560, 1600), (2880, 1800), (3360, 2100), (3840, 2160), (3840, 2400), (5120, 2880)):
+            for opt in D.get_valid_scales(w, h):
+                self.assertEqual((w * 120) % opt.numerator, 0)
+                self.assertEqual((h * 120) % opt.numerator, 0)
+                lw = (w * 120) // opt.numerator
+                lh = (h * 120) // opt.numerator
+                self.assertGreaterEqual(max(lw, lh), D.MIN_LOGICAL_WIDTH)
+                self.assertGreaterEqual(min(lw, lh), D.MIN_LOGICAL_HEIGHT)
+
+    def test_rational_scale_precision_and_wl_fixed_roundtrip(self):
+        # Never pass truncated 2-decimal floats like 2.33 to the compositor.
+        self.assertEqual(D.format_scale(280 / 120), '2.333333')
+        self.assertEqual(D.format_scale(160 / 120), '1.333333')
+        self.assertEqual(D.format_scale(200 / 120), '1.666667')
+        self.assertEqual(D.format_scale(320 / 120), '2.666667')
+        self.assertEqual(D.format_scale(240 / 120), '2')
+        self.assertEqual(D.format_scale(150 / 120), '1.25')
+
+        # Every N in [30..480] round-trips losslessly through format_scale -> wl_fixed_t (1/256) -> N/120.
+        for num in range(D.MIN_SCALE_NUM, D.MAX_SCALE_NUM + 1):
+            formatted = D.format_scale(num / 120.0, scale_num=num)
+            wl_fixed = round(float(formatted) * 256.0)
+            recovered = D.scale_to_numerator(wl_fixed / 256.0)
+            self.assertEqual(recovered, num, f'Failed round-trip for {num}/120 ({formatted})')
 
     def test_move_direction_and_normalization(self):
         outs = D.parse_wlr_randr_json(SAMPLE_REAL_JSON)
@@ -471,8 +541,37 @@ class TestPersistenceAndHardwareSafety(unittest.TestCase):
         self.assertIsNotNone(matched)
         by_name = {o.name: o for o in matched}
         self.assertEqual(by_name['DP-1'].scale, 2.0)
+        self.assertEqual(by_name['DP-1'].scale_num, 240)
         self.assertAlmostEqual(by_name['HDMI-A-1'].current_mode.refresh, 143.998)
         self.assertEqual(by_name['HDMI-A-1'].x, 1920)
+
+    def test_save_and_match_exact_rational_scale_and_legacy_compat(self):
+        desired = [o.clone() for o in self.live]
+        desired[0].scale_num = 160  # 4/3 = 133%
+        desired[1].scale_num = 200  # 5/3 = 167%
+        self.store.save_confirmed(desired, self.live)
+
+        raw = json.loads(self.cfg.read_text(encoding='utf-8'))
+        saved_mons = next(iter(raw['profiles'].values()))['monitors']
+        by_saved = {m['name']: m for m in saved_mons}
+        self.assertEqual(by_saved['DP-1']['scale_num'], 160)
+        self.assertEqual(by_saved['HDMI-A-1']['scale_num'], 200)
+
+        matched = self.store.match_for_live(self.live)
+        self.assertIsNotNone(matched)
+        by_name = {o.name: o for o in matched}
+        self.assertEqual(by_name['DP-1'].scale_num, 160)
+        self.assertEqual(by_name['HDMI-A-1'].scale_num, 200)
+
+        # Legacy profiles without scale_num still load via scale float.
+        for mon in saved_mons:
+            mon.pop('scale_num', None)
+        self.cfg.write_text(json.dumps(raw), encoding='utf-8')
+        legacy_matched = self.store.match_for_live(self.live)
+        self.assertIsNotNone(legacy_matched)
+        by_legacy = {o.name: o for o in legacy_matched}
+        self.assertEqual(by_legacy['DP-1'].scale_num, 160)
+        self.assertEqual(by_legacy['HDMI-A-1'].scale_num, 200)
 
     def test_changed_edid_does_not_match(self):
         self.store.save_confirmed(self.live, self.live)
@@ -696,18 +795,18 @@ class TestDisplaysPaneGTK(unittest.TestCase):
         self.assertEqual({o.name: o.scale for o in backend.outputs}['DP-1'], 1.5)
         self.assertFalse(self.cfg.exists())
 
-        # 3. Apply then hide/close Settings window -> immediate rollback, NO persist
+        # 3. Apply repeating-decimal 133% (160/120) then hide/close Settings -> immediate rollback
         pane.select_output('DP-1')
         for val, btn in pane._scale_buttons:
-            if abs(val - 1.75) < 1e-3:
+            if abs(val - (160 / 120)) < 1e-4:
                 btn.set_active(True)
                 break
         self.assertTrue(pane.apply_changes())
-        self.assertEqual({o.name: o.scale for o in backend.outputs}['DP-1'], 1.75)
+        self.assertEqual({o.name: o.scale_num for o in backend.outputs}['DP-1'], 160)
         self.window.hide()
         _pump_gtk(0.05)
         self.assertFalse(pane._confirming)
-        self.assertEqual({o.name: o.scale for o in backend.outputs}['DP-1'], 1.5)
+        self.assertEqual({o.name: o.scale_num for o in backend.outputs}['DP-1'], 180)
         self.assertFalse(self.cfg.exists())
 
         # 4. Apply failure -> immediate rollback, error banner, NO persist
@@ -866,33 +965,58 @@ class TestDisplaysPaneGTK(unittest.TestCase):
         bridge.changed = lambda: None
         bridge.refresh(sync=True)
 
+        # DP-1 (3840x2160) dynamically exposes exact hardware-aligned scales only.
         snap = bridge.snapshot()
-        self.assertEqual(snap['scales'], [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0])
-        self.assertEqual(snap['scale'], 2)  # DP-1 starts at 1.5 (150%)
+        expected_nums = [120, 150, 160, 180, 200, 240, 300, 320, 360, 400]
+        self.assertEqual(snap['scale_nums'], expected_nums)
+        self.assertEqual(
+            snap['scale_labels'],
+            ['100%', '125%', '133%', '150%', '167%', '200%', '250%', '267%', '300%', '333%'],
+        )
+        self.assertEqual(snap['scales'], [n / 120.0 for n in expected_nums])
+        self.assertEqual(snap['scale'], 3)  # DP-1 starts at 180/120 (150%)
 
-        # Select 250% (index 6) and 300% (index 8)
-        bridge.edit('scale', 6)
-        self.assertEqual(bridge.get_draft_output('DP-1').scale, 2.5)
-        self.assertEqual(bridge.snapshot()['scale'], 6)
+        # Select 133% (160/120, index 2), 267% (320/120, index 7), and 300% (360/120, index 8)
+        bridge.edit('scale', 2)
+        self.assertEqual(bridge.get_draft_output('DP-1').scale_num, 160)
+        self.assertEqual(bridge.get_draft_output('DP-1').logical_size(), (2880, 1620))
+        self.assertEqual(bridge.snapshot()['scale'], 2)
+
+        bridge.edit('scale', 7)
+        self.assertEqual(bridge.get_draft_output('DP-1').scale_num, 320)
+        self.assertEqual(bridge.get_draft_output('DP-1').logical_size(), (1440, 810))
+        self.assertEqual(bridge.snapshot()['scale'], 7)
 
         bridge.edit('scale', 8)
-        self.assertEqual(bridge.get_draft_output('DP-1').scale, 3.0)
+        self.assertEqual(bridge.get_draft_output('DP-1').scale_num, 360)
         self.assertEqual(bridge.snapshot()['scale'], 8)
 
-        # Near-preset float within tolerance maps to the preset without duplicating it
-        bridge.get_draft_output('DP-1').scale = 2.5001
-        snap_near = bridge.snapshot()
-        self.assertEqual(snap_near['scales'], [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0])
-        self.assertEqual(snap_near['scale'], 6)
+        # Switching DP-1 resolution down to 1920x1080 snaps 300% cleanly to closest valid scale (167%).
+        mode_1080_idx = next(i for i, m in enumerate(bridge.get_draft_output('DP-1').modes) if m.width == 1920)
+        bridge.edit('mode', mode_1080_idx)
+        self.assertEqual(bridge.get_draft_output('DP-1').scale_num, 200)
+        self.assertEqual(bridge.snapshot()['scale_nums'], [120, 150, 160, 180, 200])
 
-        # External custom non-preset scale is inserted in sorted order
-        bridge.get_draft_output('DP-1').scale = 2.332031
+        # Switch back to 3840x2160 and test external wl_fixed_t scale canonicalization.
+        bridge.edit('mode', 0)
+        bridge.get_draft_output('DP-1').scale = 2.664062  # wl_fixed_t for 320/120
+        snap_wlfixed = bridge.snapshot()
+        self.assertEqual(snap_wlfixed['scale_nums'], expected_nums)
+        self.assertEqual(snap_wlfixed['scale'], 7)
+
+        # External non-divisible scale (280/120 on 3840x2160) is preserved in sorted order.
+        bridge.get_draft_output('DP-1').scale = 2.332031  # wl_fixed_t for 280/120
         snap_custom = bridge.snapshot()
         self.assertEqual(
-            snap_custom['scales'],
-            [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.332031, 2.5, 2.75, 3.0],
+            snap_custom['scale_nums'],
+            [120, 150, 160, 180, 200, 240, 280, 300, 320, 360, 400],
         )
+        self.assertEqual(snap_custom['scale_labels'][6], '233%')
         self.assertEqual(snap_custom['scale'], 6)
+
+        # HDMI-A-1 (1920x1080) gets its own monitor-specific dynamic scale list.
+        bridge.edit('select', 1)
+        self.assertEqual(bridge.snapshot()['scale_nums'], [120, 150, 160, 180, 200])
 
 
 # ---------------------------------------------------------------------------
@@ -923,11 +1047,12 @@ class TestLiveLabwcWlrRandrIntegration(unittest.TestCase):
         self._reset_labwc_outputs()
         self.tmp.cleanup()
 
-    def _reset_labwc_outputs(self):
+    def _reset_labwc_outputs(self, mode1: str = '1920x1200', mode2: str = '1280x720'):
+        x2 = int(mode1.split('x')[0])
         subprocess.run([
             'wlr-randr',
-            '--output=HEADLESS-1', '--on', '--pos=0,0', '--scale=1', '--transform=normal',
-            '--output=HEADLESS-2', '--on', '--pos=1280,0', '--scale=1', '--transform=normal',
+            '--output=HEADLESS-1', '--on', f'--custom-mode={mode1}', '--pos=0,0', '--scale=1', '--transform=normal',
+            '--output=HEADLESS-2', '--on', f'--custom-mode={mode2}', f'--pos={x2},0', '--scale=1', '--transform=normal',
         ], check=True)
 
     def test_real_apply_revert_timeout_confirm_restore_and_external_detection(self):
@@ -1012,7 +1137,10 @@ class TestLiveLabwcWlrRandrIntegration(unittest.TestCase):
         by_name = {o.name: o for o in pane.live_outputs}
         self.assertFalse(by_name['HEADLESS-2'].enabled)
 
-    def test_real_high_scale_presets_roundtrip_and_restore(self):
+    def test_real_dynamic_rational_scales_roundtrip_and_geometry(self):
+        # 1. Verify 4K UHD (3840x2160) dynamic scales, exact integer logical geometry via GDK,
+        #    and lossless wl_fixed_t <-> N/120 round-trip across repeating-decimal scales.
+        self._reset_labwc_outputs(mode1='3840x2160', mode2='1280x720')
         pane = D.DisplaysPane(
             self.box,
             self.window,
@@ -1029,28 +1157,75 @@ class TestLiveLabwcWlrRandrIntegration(unittest.TestCase):
         labels = [btn.get_label() for _, btn in pane._scale_buttons]
         self.assertEqual(
             labels,
-            ['100%', '125%', '150%', '175%', '200%', '225%', '250%', '275%', '300%'],
+            ['100%', '125%', '133%', '150%', '167%', '200%', '250%', '267%', '300%', '333%'],
         )
 
-        for target in (2.25, 2.5, 2.75, 3.0):
+        gdk_display = D.Gdk.Display.get_default()
+        for target_num, exp_logical, exp_int_scale in (
+            (160, (2880, 1620), 2),
+            (200, (2304, 1296), 2),
+            (320, (1440, 810), 3),
+            (360, (1280, 720), 3),
+        ):
             pane.select_output('HEADLESS-1')
-            for val, btn in pane._scale_buttons:
-                if abs(val - target) < 1e-3:
+            clicked = False
+            for opt, (_, btn) in zip(pane._scale_options, pane._scale_buttons):
+                if opt.numerator == target_num:
                     btn.set_active(True)
+                    clicked = True
                     break
-            _pump_gtk(0.03)
-            self.assertTrue(pane.apply_changes(), f'apply_changes failed for scale {target}')
-            _pump_gtk(0.03)
-            self.assertTrue(pane.confirm_changes(), f'confirm_changes failed for scale {target}')
+            self.assertTrue(clicked, f'Scale {target_num}/120 not offered for 3840x2160')
+            _pump_gtk(0.04)
+            self.assertTrue(pane.apply_changes(), f'apply_changes failed for {target_num}/120')
+            _pump_gtk(0.04)
+            self.assertTrue(pane.confirm_changes(), f'confirm_changes failed for {target_num}/120')
+            _pump_gtk(0.08)
+
             live = {o.name: o for o in self.backend.query()}
-            self.assertEqual(live['HEADLESS-1'].scale, target)
+            self.assertEqual(live['HEADLESS-1'].scale_num, target_num)
+            self.assertEqual(live['HEADLESS-1'].logical_size(), exp_logical)
             self.assertFalse(pane.has_unsaved_changes())
 
-        # Verify restore reapplies the last confirmed high-DPI scale (300%)
-        self._reset_labwc_outputs()
-        self.assertEqual({o.name: o for o in self.backend.query()}['HEADLESS-1'].scale, 1.0)
+            # Verify wlroots xdg-output logical geometry and legacy integer wl_output.scale.
+            mon = gdk_display.get_monitor_at_point(0, 0)
+            geom = mon.get_geometry()
+            self.assertEqual((geom.width, geom.height), exp_logical)
+            self.assertEqual(mon.get_scale_factor(), exp_int_scale)
+
+        # 2. Verify 3360x2100 accepts 280/120 (7/3 = 233%) -> exact 1440x900, wl_output.scale=3,
+        #    and restores cleanly after reset.
+        self._reset_labwc_outputs(mode1='3360x2100', mode2='1280x720')
+        pane.refresh(sync=True)
+        _pump_gtk(0.08)
+        self.assertIn(280, [opt.numerator for opt in pane._scale_options])
+        for opt, (_, btn) in zip(pane._scale_options, pane._scale_buttons):
+            if opt.numerator == 280:
+                self.assertEqual(btn.get_label(), '233%')
+                btn.set_active(True)
+                break
+        _pump_gtk(0.04)
+        self.assertTrue(pane.apply_changes())
+        _pump_gtk(0.04)
+        self.assertTrue(pane.confirm_changes())
+        _pump_gtk(0.08)
+
+        live_280 = {o.name: o for o in self.backend.query()}
+        self.assertEqual(live_280['HEADLESS-1'].scale_num, 280)
+        self.assertEqual(live_280['HEADLESS-1'].logical_size(), (1440, 900))
+        self.assertFalse(pane.has_unsaved_changes())
+        mon = gdk_display.get_monitor_at_point(0, 0)
+        geom = mon.get_geometry()
+        self.assertEqual((geom.width, geom.height), (1440, 900))
+        self.assertEqual(mon.get_scale_factor(), 3)
+
+        # Reset and verify restore() reapplies exact 280/120 (233% -> 1440x900).
+        self._reset_labwc_outputs(mode1='3360x2100', mode2='1280x720')
+        self.assertEqual({o.name: o for o in self.backend.query()}['HEADLESS-1'].scale_num, 120)
         self.assertTrue(pane.restore())
-        self.assertEqual({o.name: o for o in self.backend.query()}['HEADLESS-1'].scale, 3.0)
+        _pump_gtk(0.08)
+        self.assertEqual({o.name: o for o in self.backend.query()}['HEADLESS-1'].scale_num, 280)
+        geom = gdk_display.get_monitor_at_point(0, 0).get_geometry()
+        self.assertEqual((geom.width, geom.height), (1440, 900))
 
     def test_real_sigkill_gui_crash_triggers_independent_wlr_randr_rollback(self):
         ready = Path(self.tmp.name) / 'applied'
