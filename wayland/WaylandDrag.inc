@@ -179,22 +179,32 @@ static void dragEnter(void *ctx, struct wl_data_device *dev, uint32_t serial,
   if (!proxy) return;
   struct window *win = surface ? wl_surface_get_user_data(surface) : NULL;
   struct GSOffer *o = wl_data_offer_get_user_data(proxy);
-  if (!win || !o->mime || !GSWindowWithNumber(win->window_id))
+  if (!win || !o || !o->mime || !GSWindowWithNumber(win->window_id))
     {
       wl_data_offer_accept(proxy, serial, NULL);
-      freeOffer(o);
+      if (o) freeOffer(o);
+      else wl_data_offer_destroy(proxy);
       return;
     }
   d->offer = o;
-  if (!d->board) d->board = [[NSPasteboard pasteboardWithUniqueName] retain];
   d->destination = win->window_id;
   d->sequence++;
   d->enterSerial = serial;
   d->location = NSMakePoint(wl_fixed_to_double(x), win->height - wl_fixed_to_double(y));
   wl_data_offer_set_actions(proxy, DND_COPY, DND_COPY);
   BOOL files = !strcmp(o->mime, DND_FILES);
+  // NSPasteboard talks to gpbs in NSConnectionReplyMode, which can re-entrantly
+  // dispatch wl_data_device.leave (freeing o) or a newer enter before returning.
+  if (!d->board)
+    {
+      NSPasteboard *pb = [[NSPasteboard pasteboardWithUniqueName] retain];
+      if (!d->board) d->board = pb;
+      else { [pb releaseGlobally]; [pb release]; }
+      if (d->offer != o) return;
+    }
   [d->board declareTypes:[NSArray arrayWithObject:files ? NSFilenamesPboardType : NSStringPboardType]
                    owner:nil];
+  if (d->offer != o) return;
   // File destinations may inspect extensions during draggingEntered:. Fetch
   // the URI list only, never open the files. Plain text waits for the drop.
   if (files) [d receive];
@@ -237,17 +247,24 @@ static void sourceTarget(void *ctx, struct wl_data_source *source, const char *t
 static void sourceSend(void *ctx, struct wl_data_source *source, const char *type, int32_t fd)
 {
   GSWaylandDrag *d = ctx;
+  if (source != d->outgoing || !d->payload)
+    {
+      if (fd >= 0) close(fd);
+      return;
+    }
   [NSThread detachNewThreadSelector:@selector(writePayload:) toTarget:d
     withObject:[NSArray arrayWithObjects:d->payload, [NSNumber numberWithInt:fd], nil]];
 }
 static void sourceCancelled(void *ctx, struct wl_data_source *source)
 {
-  [(GSWaylandDrag *)ctx endSource:NO];
+  GSWaylandDrag *d = ctx;
+  if (source == d->outgoing) [d endSource:NO];
 }
 static void sourceDropped(void *ctx, struct wl_data_source *source) {}
 static void sourceFinished(void *ctx, struct wl_data_source *source)
 {
-  [(GSWaylandDrag *)ctx endSource:YES];
+  GSWaylandDrag *d = ctx;
+  if (source == d->outgoing) [d endSource:YES];
 }
 static void sourceAction(void *ctx, struct wl_data_source *source, uint32_t action) {}
 static const struct wl_data_source_listener sourceEvents = {
@@ -283,7 +300,9 @@ static const struct wl_data_source_listener sourceEvents = {
 {
   if (kind == GSAppKitDraggingEnter) entered = YES;
   if (kind == GSAppKitDraggingExit || kind == GSAppKitDraggingDrop) entered = NO;
-  [[self draggingDestinationWindow] sendEvent:[NSEvent otherEventWithType:NSAppKitDefined
+  NSWindow *win = [self draggingDestinationWindow];
+  if (!win) return;
+  [win sendEvent:[NSEvent otherEventWithType:NSAppKitDefined
       location:location modifierFlags:config->modifiers timestamp:0 windowNumber:destination
       context:GSCurrentContext() subtype:kind data1:sequence data2:NSDragOperationCopy]];
 }
@@ -303,20 +322,32 @@ static const struct wl_data_source_listener sourceEvents = {
 
 - (void)clearOffer
 {
-  if (entered) [self notify:GSAppKitDraggingExit];
-  [reader invalidate]; reader = nil;
-  if (input >= 0) close(input);
+  struct GSOffer *old = offer;
+  int oldInput = input;
+  NSTimer *oldReader = reader;
+  NSMutableData *oldBytes = bytes;
+  BOOL wasEntered = entered;
+
+  offer = NULL;
   input = -1;
-  [bytes release]; bytes = nil;
-  freeOffer(offer); offer = NULL;
-  destination = 0;
+  reader = nil;
+  bytes = nil;
+  entered = NO;
   dropped = ready = accepted = NO;
+
+  [oldReader invalidate];
+  if (oldInput >= 0) close(oldInput);
+  [oldBytes release];
+  if (wasEntered) [self notify:GSAppKitDraggingExit];
+  destination = 0;
+  freeOffer(old);
   wl_display_flush(config->display);
 }
 
 - (void)deliver
 {
   struct GSOffer *current = offer;
+  if (!current) return;
   [self notify:GSAppKitDraggingDrop];
   if (current == offer)
     {
@@ -327,6 +358,7 @@ static const struct wl_data_source_listener sourceEvents = {
 
 - (void)receive
 {
+  if (!offer || !offer->proxy || !offer->mime || input >= 0 || reader) return;
   int fds[2];
   if (pipe(fds)) { [self clearOffer]; return; }
   input = fds[0];
@@ -343,7 +375,8 @@ static const struct wl_data_source_listener sourceEvents = {
 - (void)readPayload:(NSTimer *)timer
 {
   if (timer != reader) return;
-  if ([NSDate timeIntervalSinceReferenceDate] > deadline) { [self clearOffer]; return; }
+  if (!offer || !offer->mime || [NSDate timeIntervalSinceReferenceDate] > deadline)
+    { [self clearOffer]; return; }
   char chunk[16384];
   int budget = 16;
   while (budget-- > 0)
@@ -358,12 +391,17 @@ static const struct wl_data_source_listener sourceEvents = {
       [bytes release]; bytes = nil;
       if (!text || [text rangeOfString:@"\0"].location != NSNotFound)
         { [self clearOffer]; return; }
-      if (!strcmp(offer->mime, DND_FILES))
+      struct GSOffer *current = offer;
+      BOOL ok = NO;
+      if (!strcmp(current->mime, DND_FILES))
         {
           NSArray *paths = pathsFromList(text);
-          ready = paths && [board setPropertyList:paths forType:NSFilenamesPboardType];
+          ok = paths && [board setPropertyList:paths forType:NSFilenamesPboardType];
         }
-      else ready = [board setString:text forType:NSStringPboardType];
+      else ok = [board setString:text forType:NSStringPboardType];
+      // NSPasteboard IPC may re-entrantly dispatch dragLeave/dragEnter.
+      if (offer != current) return;
+      ready = ok;
       if (!ready) [self clearOffer];
       else if (dropped) [self deliver];
       else [self notify:GSAppKitDraggingEnter];
@@ -381,9 +419,13 @@ static const struct wl_data_source_listener sourceEvents = {
   struct pollfd out = {[[args objectAtIndex:1] intValue], POLLOUT, 0};
   fcntl(out.fd, F_SETFL, O_NONBLOCK);
   NSUInteger sent = 0;
-  while (sent < [data length] && poll(&out, 1, 2000) > 0)
+  while (sent < [data length])
     {
+      int pr = poll(&out, 1, 2000);
+      if (pr < 0 && errno == EINTR) continue;
+      if (pr <= 0) break;
       ssize_t n = write(out.fd, (const char *)[data bytes]+sent, [data length]-sent);
+      if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
       if (n <= 0) break;
       sent += n;
     }
@@ -420,10 +462,10 @@ static const struct wl_data_source_listener sourceEvents = {
 
 - (void)endSource:(BOOL)success
 {
-  if (iconBuffer) wl_buffer_destroy(iconBuffer);
-  iconBuffer = NULL;
-  wl_surface_destroy(icon); icon = NULL;
-  wl_data_source_destroy(outgoing); outgoing = NULL;
+  if (iconBuffer) { wl_buffer_destroy(iconBuffer); iconBuffer = NULL; }
+  if (icon) { wl_surface_destroy(icon); icon = NULL; }
+  if (outgoing) { wl_data_source_destroy(outgoing); outgoing = NULL; }
+  wl_display_flush(config->display);
   config->pointer.button_state = WL_POINTER_BUTTON_STATE_RELEASED;
   [payload release]; payload = nil;
   id source = [sender autorelease]; sender = nil;

@@ -71,6 +71,20 @@ sleep 1.4
 drag 827 198 605 198
 drag 310 505 1190 451 native-file-drag
 grep -Fq 'Drop received /tmp/Studio/Field Notes.rtf' /out/Controls.log
+# Pressing Alt+Tab mid-drag sends enter+leave back-to-back during gpbs IPC; Files must not crash.
+point 310 505
+echo down >&3; sleep .15
+point 325 505
+point 345 505
+sleep .15
+wtype -M alt -k Tab -s 300 -m alt
+sleep .3
+point 1190 451
+point 1193 451
+sleep .3
+echo up >&3; sleep .45
+wlrctl toplevel list | grep -q '^GWorkspace:'
+test "$(grep -Fc 'Drop received /tmp/Studio/Field Notes.rtf' /out/Controls.log)" -ge 2
 
 wlrctl toplevel minimize app_id:Gallery
 sleep .4

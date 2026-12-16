@@ -10,6 +10,17 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <time.h>
+
+static double lumenMediaMonotonicSeconds(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+    }
+    return 0.0;
+}
+
 static pthread_mutex_t gLumenGstInitLock = PTHREAD_MUTEX_INITIALIZER;
 static BOOL gLumenGstInitialized = NO;
 static BOOL gLumenGstAvailable = NO;
@@ -58,7 +69,7 @@ static GstElement *lumenProbeAudioSinkElement(const char *factoryName)
     return el;
 }
 
-static GstElement *lumenCreateAudioBin(BOOL *outNullFallback)
+static GstElement *lumenCreateAudioBin(BOOL withLevel, BOOL *outNullFallback)
 {
     if (outNullFallback) *outNullFallback = NO;
 
@@ -90,7 +101,7 @@ static GstElement *lumenCreateAudioBin(BOOL *outNullFallback)
     GstElement *bin = gst_bin_new("ql-audio-bin");
     GstElement *conv = gst_element_factory_make("audioconvert", NULL);
     GstElement *resamp = gst_element_factory_make("audioresample", NULL);
-    GstElement *level = gst_element_factory_make("level", "ql-level");
+    GstElement *level = withLevel ? gst_element_factory_make("level", "ql-level") : NULL;
     if (!bin || !conv || !resamp) {
         if (bin) gst_object_unref(bin);
         if (conv) gst_object_unref(conv);
@@ -130,10 +141,78 @@ typedef struct {
     size_t capacity;
     int width;
     int height;
+    int nativeWidth;
+    int nativeHeight;
+    int maxWidth;
+    int maxHeight;
+    BOOL scaleTargetSet;
+    GstElement *scaleCapsFilter;
     uint64_t seq;
     uint64_t framesReceived;
     BOOL dirty;
 } LumenMediaFrameBuffer;
+
+static GstPadProbeReturn lumenVideoScaleCapsProbe(GstPad *pad, GstPadProbeInfo *info, gpointer userData)
+{
+    (void)pad;
+    LumenMediaFrameBuffer *fb = (LumenMediaFrameBuffer *)userData;
+    GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
+    if (!fb || !ev || GST_EVENT_TYPE(ev) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
+
+    GstCaps *caps = NULL;
+    gst_event_parse_caps(ev, &caps);
+    if (!caps) return GST_PAD_PROBE_OK;
+
+    GstVideoInfo vinfo;
+    if (!gst_video_info_from_caps(&vinfo, caps)) return GST_PAD_PROBE_OK;
+    int w = GST_VIDEO_INFO_WIDTH(&vinfo);
+    int h = GST_VIDEO_INFO_HEIGHT(&vinfo);
+    if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return GST_PAD_PROBE_OK;
+
+    int maxW = 0, maxH = 0;
+    BOOL shouldConfigure = NO;
+    GstElement *capsf = NULL;
+    pthread_mutex_lock(&fb->lock);
+    if (fb->active) {
+        if (fb->nativeWidth == 0) {
+            fb->nativeWidth = w;
+            fb->nativeHeight = h;
+        }
+        if (!fb->scaleTargetSet && fb->scaleCapsFilter) {
+            fb->scaleTargetSet = YES;
+            shouldConfigure = YES;
+            maxW = fb->maxWidth;
+            maxH = fb->maxHeight;
+            capsf = (GstElement *)gst_object_ref(fb->scaleCapsFilter);
+        }
+    }
+    pthread_mutex_unlock(&fb->lock);
+
+    if (shouldConfigure && capsf) {
+        GstCaps *target = NULL;
+        if (maxW > 0 && maxH > 0 && (w > maxW || h > maxH)) {
+            double s = fmin((double)maxW / (double)w, (double)maxH / (double)h);
+            int tw = (int)lrint((double)w * s);
+            int th = (int)lrint((double)h * s);
+            if (tw > maxW) tw = maxW;
+            if (th > maxH) th = maxH;
+            tw = (tw >= 2) ? (tw & ~1) : 2;
+            th = (th >= 2) ? (th & ~1) : 2;
+            target = gst_caps_new_simple("video/x-raw",
+                                         "width", G_TYPE_INT, tw,
+                                         "height", G_TYPE_INT, th,
+                                         NULL);
+        } else {
+            target = gst_caps_from_string("video/x-raw");
+        }
+        if (target) {
+            g_object_set(capsf, "caps", target, NULL);
+            gst_caps_unref(target);
+        }
+        gst_object_unref(capsf);
+    }
+    return GST_PAD_PROBE_OK;
+}
 
 static void lumenFrameBufferCaptureSample(LumenMediaFrameBuffer *fb, GstSample *sample)
 {
@@ -186,7 +265,7 @@ static void lumenFrameBufferCaptureSample(LumenMediaFrameBuffer *fb, GstSample *
 
 static GstFlowReturn lumenAppSinkNewPreroll(GstAppSink *sink, gpointer userData)
 {
-    GstSample *sample = gst_app_sink_pull_preroll(sink);
+    GstSample *sample = gst_app_sink_try_pull_preroll(sink, 0);
     if (sample) {
         lumenFrameBufferCaptureSample((LumenMediaFrameBuffer *)userData, sample);
         gst_sample_unref(sample);
@@ -196,7 +275,7 @@ static GstFlowReturn lumenAppSinkNewPreroll(GstAppSink *sink, gpointer userData)
 
 static GstFlowReturn lumenAppSinkNewSample(GstAppSink *sink, gpointer userData)
 {
-    GstSample *sample = gst_app_sink_pull_sample(sink);
+    GstSample *sample = gst_app_sink_try_pull_sample(sink, 0);
     if (sample) {
         lumenFrameBufferCaptureSample((LumenMediaFrameBuffer *)userData, sample);
         gst_sample_unref(sample);
@@ -204,26 +283,32 @@ static GstFlowReturn lumenAppSinkNewSample(GstAppSink *sink, gpointer userData)
     return GST_FLOW_OK;
 }
 
-static GstElement *lumenCreateVideoBin(LumenMediaFrameBuffer *fb, GstAppSink **outAppSink)
+static GstElement *lumenCreateVideoBin(LumenMediaFrameBuffer *fb, int maxW, int maxH, GstAppSink **outAppSink)
 {
     if (outAppSink) *outAppSink = NULL;
     GstElement *bin = gst_bin_new("ql-video-bin");
-    GstElement *conv = gst_element_factory_make("videoconvert", NULL);
     GstElement *scale = gst_element_factory_make("videoscale", NULL);
-    GstElement *capsf = gst_element_factory_make("capsfilter", NULL);
+    GstElement *scaleCapsf = gst_element_factory_make("capsfilter", NULL);
+    GstElement *conv = gst_element_factory_make("videoconvert", NULL);
+    GstElement *rgbCapsf = gst_element_factory_make("capsfilter", NULL);
     GstElement *appsink = gst_element_factory_make("appsink", "ql-appsink");
-    if (!bin || !conv || !scale || !capsf || !appsink) {
+    if (!bin || !scale || !scaleCapsf || !conv || !rgbCapsf || !appsink) {
         if (bin) gst_object_unref(bin);
-        if (conv) gst_object_unref(conv);
         if (scale) gst_object_unref(scale);
-        if (capsf) gst_object_unref(capsf);
+        if (scaleCapsf) gst_object_unref(scaleCapsf);
+        if (conv) gst_object_unref(conv);
+        if (rgbCapsf) gst_object_unref(rgbCapsf);
         if (appsink) gst_object_unref(appsink);
         return NULL;
     }
 
-    GstCaps *caps = gst_caps_from_string("video/x-raw,format=RGB");
-    g_object_set(capsf, "caps", caps, NULL);
-    gst_caps_unref(caps);
+    GstCaps *rawCaps = gst_caps_from_string("video/x-raw");
+    g_object_set(scaleCapsf, "caps", rawCaps, NULL);
+    gst_caps_unref(rawCaps);
+
+    GstCaps *rgbCaps = gst_caps_from_string("video/x-raw,format=RGB");
+    g_object_set(rgbCapsf, "caps", rgbCaps, NULL);
+    gst_caps_unref(rgbCaps);
 
     g_object_set(appsink,
                  "emit-signals", FALSE,
@@ -234,19 +319,33 @@ static GstElement *lumenCreateVideoBin(LumenMediaFrameBuffer *fb, GstAppSink **o
                  "enable-last-sample", FALSE,
                  NULL);
 
+    if (fb) {
+        pthread_mutex_lock(&fb->lock);
+        fb->maxWidth = maxW;
+        fb->maxHeight = maxH;
+        fb->scaleCapsFilter = scaleCapsf;
+        pthread_mutex_unlock(&fb->lock);
+    }
+
     GstAppSinkCallbacks cbs;
     memset(&cbs, 0, sizeof(cbs));
     cbs.new_preroll = lumenAppSinkNewPreroll;
     cbs.new_sample = lumenAppSinkNewSample;
     gst_app_sink_set_callbacks(GST_APP_SINK(appsink), &cbs, fb, NULL);
 
-    gst_bin_add_many(GST_BIN(bin), conv, scale, capsf, appsink, NULL);
-    if (!gst_element_link_many(conv, scale, capsf, appsink, NULL)) {
+    gst_bin_add_many(GST_BIN(bin), scale, scaleCapsf, conv, rgbCapsf, appsink, NULL);
+    if (!gst_element_link_many(scale, scaleCapsf, conv, rgbCapsf, appsink, NULL)) {
+        if (fb) {
+            pthread_mutex_lock(&fb->lock);
+            fb->scaleCapsFilter = NULL;
+            pthread_mutex_unlock(&fb->lock);
+        }
         gst_object_unref(bin);
         return NULL;
     }
 
-    GstPad *pad = gst_element_get_static_pad(conv, "sink");
+    GstPad *pad = gst_element_get_static_pad(scale, "sink");
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, lumenVideoScaleCapsProbe, fb, NULL);
     gst_element_add_pad(bin, gst_ghost_pad_new("sink", pad));
     gst_object_unref(pad);
 
@@ -256,7 +355,7 @@ static GstElement *lumenCreateVideoBin(LumenMediaFrameBuffer *fb, GstAppSink **o
     return bin;
 }
 
-static NSImage *lumenImageFromRGBCopy(const unsigned char *rgb, int width, int height)
+static NSBitmapImageRep *lumenBitmapRepFromRGBCopy(const unsigned char *rgb, int width, int height)
 {
     if (!rgb || width <= 0 || height <= 0) return nil;
     size_t rowBytes = (size_t)width * 3;
@@ -275,7 +374,15 @@ static NSImage *lumenImageFromRGBCopy(const unsigned char *rgb, int width, int h
     unsigned char *dst = [rep bitmapData];
     if (!dst) return nil;
     memcpy(dst, rgb, rowBytes * (size_t)height);
+    return rep;
+}
+
+static NSImage *lumenImageFromRGBCopy(const unsigned char *rgb, int width, int height)
+{
+    NSBitmapImageRep *rep = lumenBitmapRepFromRGBCopy(rgb, width, height);
+    if (!rep) return nil;
     NSImage *img = [[[NSImage alloc] initWithSize:NSMakeSize(width, height)] autorelease];
+    [img setCacheMode:NSImageCacheNever];
     [img addRepresentation:rep];
     return img;
 }
@@ -328,13 +435,15 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
 
     double position;
     double duration;
+    BOOL durationDirty;
+    double lastPosQueryTs;
     double volume;
     BOOL muted;
 
     int videoWidth;
     int videoHeight;
     uint64_t framesRendered;
-    NSImage *currentFrame;
+    NSBitmapImageRep *currentFrame;
     NSImage *coverArt;
 
     NSString *tagTitle;
@@ -402,6 +511,8 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
     framesRendered = 0;
     position = 0.0;
     duration = 0.0;
+    durationDirty = YES;
+    lastPosQueryTs = 0.0;
     ended = NO;
     hasError = NO;
     levelRms = 0.0f;
@@ -413,6 +524,7 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
     if (frameBuf) {
         pthread_mutex_lock(&frameBuf->lock);
         frameBuf->active = NO;
+        frameBuf->scaleCapsFilter = NULL;
         pthread_mutex_unlock(&frameBuf->lock);
     }
     if (appSink) {
@@ -490,7 +602,7 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
         frameBuf = (LumenMediaFrameBuffer *)calloc(1, sizeof(LumenMediaFrameBuffer));
         pthread_mutex_init(&frameBuf->lock, NULL);
         frameBuf->active = YES;
-        GstElement *vbin = lumenCreateVideoBin(frameBuf, &appSink);
+        GstElement *vbin = lumenCreateVideoBin(frameBuf, 1280, 720, &appSink);
         if (!vbin) {
             [self stop];
             hasError = YES;
@@ -511,7 +623,7 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
         g_object_set(playbin, "flags", flags, NULL);
     }
 
-    GstElement *abin = lumenCreateAudioBin(&nullAudioFallback);
+    GstElement *abin = lumenCreateAudioBin(!videoFlag, &nullAudioFallback);
     if (abin) {
         g_object_set(playbin, "audio-sink", abin, NULL);
     }
@@ -572,6 +684,7 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
     GstSeekFlags flags = (GstSeekFlags)(GST_SEEK_FLAG_FLUSH | (accurate ? GST_SEEK_FLAG_ACCURATE : GST_SEEK_FLAG_KEY_UNIT));
     if (gst_element_seek_simple(playbin, GST_FORMAT_TIME, flags, targetNs)) {
         position = seconds;
+        lastPosQueryTs = 0.0;
         ended = NO;
         if (getenv("LUMEN_FILES_TEST")) {
             NSLog(@"FilesMedia: seek %.2f", seconds);
@@ -696,7 +809,8 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
     BOOL changed = NO;
 
     GstMessage *msg = NULL;
-    while ((msg = gst_bus_pop(bus)) != NULL) {
+    int msgBudget = 64;
+    while (msgBudget-- > 0 && (msg = gst_bus_pop(bus)) != NULL) {
         switch (GST_MESSAGE_TYPE(msg)) {
             case GST_MESSAGE_ERROR: {
                 GError *err = NULL;
@@ -747,6 +861,10 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
             }
             case GST_MESSAGE_DURATION_CHANGED:
             case GST_MESSAGE_ASYNC_DONE:
+                durationDirty = YES;
+                lastPosQueryTs = 0.0;
+                changed = YES;
+                break;
             case GST_MESSAGE_STATE_CHANGED:
                 changed = YES;
                 break;
@@ -757,52 +875,58 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
     }
 
     if (!hasError && playbin) {
-        gint64 durNs = GST_CLOCK_TIME_NONE;
-        if (gst_element_query_duration(playbin, GST_FORMAT_TIME, &durNs) && durNs > 0) {
-            double d = (double)durNs / (double)GST_SECOND;
-            if (fabs(d - duration) > 0.02) {
-                duration = d;
-                changed = YES;
+        double now = lumenMediaMonotonicSeconds();
+        if (duration <= 0.0 || durationDirty) {
+            gint64 durNs = GST_CLOCK_TIME_NONE;
+            if (gst_element_query_duration(playbin, GST_FORMAT_TIME, &durNs) && durNs > 0) {
+                double d = (double)durNs / (double)GST_SECOND;
+                durationDirty = NO;
+                if (fabs(d - duration) > 0.02) {
+                    duration = d;
+                    changed = YES;
+                }
             }
         }
-        gint64 posNs = GST_CLOCK_TIME_NONE;
-        if (!ended && gst_element_query_position(playbin, GST_FORMAT_TIME, &posNs) && posNs >= 0) {
-            double p = (double)posNs / (double)GST_SECOND;
-            if (duration > 0.0 && p > duration) p = duration;
-            if (fabs(p - position) > 0.02) {
-                position = p;
-                changed = YES;
+        if (!ended && (lastPosQueryTs == 0.0 || (now - lastPosQueryTs) >= 0.10)) {
+            lastPosQueryTs = now;
+            gint64 posNs = GST_CLOCK_TIME_NONE;
+            if (gst_element_query_position(playbin, GST_FORMAT_TIME, &posNs) && posNs >= 0) {
+                double p = (double)posNs / (double)GST_SECOND;
+                if (duration > 0.0 && p > duration) p = duration;
+                if (fabs(p - position) > 0.02) {
+                    position = p;
+                    changed = YES;
+                }
             }
         }
     }
 
     if (frameBuf) {
-        unsigned char *copy = NULL;
-        int w = 0, h = 0;
+        NSBitmapImageRep *rep = nil;
+        int w = 0, h = 0, natW = 0, natH = 0;
         uint64_t total = 0;
         pthread_mutex_lock(&frameBuf->lock);
         if (frameBuf->dirty && frameBuf->rgb && frameBuf->width > 0 && frameBuf->height > 0) {
             w = frameBuf->width;
             h = frameBuf->height;
+            natW = frameBuf->nativeWidth > 0 ? frameBuf->nativeWidth : w;
+            natH = frameBuf->nativeHeight > 0 ? frameBuf->nativeHeight : h;
             total = frameBuf->framesReceived;
-            size_t bytes = (size_t)w * (size_t)h * 3;
-            copy = (unsigned char *)malloc(bytes);
-            if (copy) memcpy(copy, frameBuf->rgb, bytes);
+            rep = lumenBitmapRepFromRGBCopy(frameBuf->rgb, w, h);
             frameBuf->dirty = NO;
         }
         pthread_mutex_unlock(&frameBuf->lock);
 
-        if (copy) {
-            NSImage *img = lumenImageFromRGBCopy(copy, w, h);
-            free(copy);
-            if (img) {
-                [currentFrame release];
-                currentFrame = [img retain];
-                videoWidth = w;
-                videoHeight = h;
-                framesRendered = total;
-                changed = YES;
+        if (rep) {
+            if (framesRendered == 0 && getenv("LUMEN_FILES_TEST")) {
+                NSLog(@"FilesMedia: first-frame decoded=%dx%d native=%dx%d", w, h, natW, natH);
             }
+            [currentFrame release];
+            currentFrame = [rep retain];
+            videoWidth = natW;
+            videoHeight = natH;
+            framesRendered = total;
+            changed = YES;
         }
     }
 
@@ -871,21 +995,48 @@ static NSData *lumenExtractCoverArtData(const GstTagList *tags)
 }
 @end
 
-typedef struct {
-    char *path;
+@interface NSObject (LumenMediaProbeTarget)
+- (void)applyMediaProbeResult:(LumenMediaProbeResult *)res;
+@end
+
+@interface LumenMediaProbeJob : NSObject
+{
+@public
+    NSString *path;
     BOOL isVideo;
     NSUInteger generation;
     id target;
-} LumenMediaProbeJob;
+}
+- (void)runProbe:(id)unused;
+- (void)deliverOnMainThread:(LumenMediaProbeResult *)res;
+@end
 
-static void *lumenMediaProbeThread(void *arg)
+@implementation LumenMediaProbeJob
+- (void)dealloc
 {
-    LumenMediaProbeJob *job = (LumenMediaProbeJob *)arg;
-    if (!job) return NULL;
-    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    [path release];
+    [target release];
+    [super dealloc];
+}
 
-    if (lumenEnsureGStreamer() && job->path && job->path[0]) {
-        gchar *uri = gst_filename_to_uri(job->path, NULL);
+- (void)deliverOnMainThread:(LumenMediaProbeResult *)res
+{
+    if (res && target) {
+        [target applyMediaProbeResult:res];
+    }
+    [target release];
+    target = nil;
+}
+
+- (void)runProbe:(id)unused
+{
+    (void)unused;
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    LumenMediaProbeResult *res = nil;
+    const char *cpath = [path fileSystemRepresentation];
+
+    if (lumenEnsureGStreamer() && cpath && cpath[0]) {
+        gchar *uri = gst_filename_to_uri(cpath, NULL);
         if (uri) {
             GstElement *pb = gst_element_factory_make("playbin", "lumen-probe-playbin");
             if (pb) {
@@ -898,11 +1049,11 @@ static void *lumenMediaProbeThread(void *arg)
 
                 LumenMediaFrameBuffer *fb = NULL;
                 GstAppSink *probeAppSink = NULL;
-                if (job->isVideo) {
+                if (isVideo) {
                     fb = (LumenMediaFrameBuffer *)calloc(1, sizeof(LumenMediaFrameBuffer));
                     pthread_mutex_init(&fb->lock, NULL);
                     fb->active = YES;
-                    GstElement *vbin = lumenCreateVideoBin(fb, &probeAppSink);
+                    GstElement *vbin = lumenCreateVideoBin(fb, 480, 360, &probeAppSink);
                     if (vbin) {
                         g_object_set(probeAppSink, "sync", FALSE, NULL);
                         g_object_set(pb, "video-sink", vbin, NULL);
@@ -922,10 +1073,10 @@ static void *lumenMediaProbeThread(void *arg)
                 GstBus *b = gst_element_get_bus(pb);
                 gst_element_set_state(pb, GST_STATE_PAUSED);
 
-                LumenMediaProbeResult *res = [[[LumenMediaProbeResult alloc] init] autorelease];
-                res->generation = job->generation;
-                res->path = [[NSString stringWithUTF8String:job->path] copy];
-                res->isVideo = job->isVideo;
+                res = [[[LumenMediaProbeResult alloc] init] autorelease];
+                res->generation = generation;
+                res->path = [path copy];
+                res->isVideo = isVideo;
 
                 // Wait up to 1.5s for preroll + tags
                 GstClockTime deadline = gst_util_get_timestamp() + (GstClockTime)(1500 * GST_MSECOND);
@@ -1004,9 +1155,10 @@ static void *lumenMediaProbeThread(void *arg)
                 if (fb) {
                     pthread_mutex_lock(&fb->lock);
                     fb->active = NO;
+                    fb->scaleCapsFilter = NULL;
                     if (fb->rgb && fb->width > 0 && fb->height > 0) {
-                        res->width = fb->width;
-                        res->height = fb->height;
+                        res->width = fb->nativeWidth > 0 ? fb->nativeWidth : fb->width;
+                        res->height = fb->nativeHeight > 0 ? fb->nativeHeight : fb->height;
                         res->posterWidth = fb->width;
                         res->posterHeight = fb->height;
                         res->posterRGB = [[NSData alloc] initWithBytes:fb->rgb
@@ -1029,41 +1181,27 @@ static void *lumenMediaProbeThread(void *arg)
                     pthread_mutex_destroy(&fb->lock);
                     free(fb);
                 }
-
-                if (job->target) {
-                    [job->target performSelectorOnMainThread:@selector(applyMediaProbeResult:)
-                                                  withObject:res
-                                               waitUntilDone:NO];
-                }
             }
             g_free(uri);
         }
     }
 
-    free(job->path);
-    [job->target release];
-    free(job);
+    // Always hop back to the main thread to deliver the result and release the UI target.
+    [self performSelectorOnMainThread:@selector(deliverOnMainThread:)
+                           withObject:res
+                        waitUntilDone:NO];
     [pool drain];
-    return NULL;
 }
+@end
 
 static void lumenStartMediaProbeAsync(NSString *path, BOOL isVideo, NSUInteger generation, id target)
 {
     if (![path length] || !target) return;
-    const char *cpath = [path fileSystemRepresentation];
-    if (!cpath || !cpath[0]) return;
-    LumenMediaProbeJob *job = (LumenMediaProbeJob *)calloc(1, sizeof(LumenMediaProbeJob));
+    LumenMediaProbeJob *job = [[[LumenMediaProbeJob alloc] init] autorelease];
     if (!job) return;
-    job->path = strdup(cpath);
+    job->path = [path copy];
     job->isVideo = isVideo;
     job->generation = generation;
     job->target = [target retain];
-    pthread_t tid;
-    if (pthread_create(&tid, NULL, lumenMediaProbeThread, job) == 0) {
-        pthread_detach(tid);
-    } else {
-        free(job->path);
-        [job->target release];
-        free(job);
-    }
+    [NSThread detachNewThreadSelector:@selector(runProbe:) toTarget:job withObject:nil];
 }

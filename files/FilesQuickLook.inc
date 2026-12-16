@@ -418,12 +418,14 @@ static double lumenMonotonicSeconds(void)
             CGFloat dw = fsz.width * scale;
             CGFloat dh = fsz.height * scale;
             NSRect dest = NSMakeRect((w - dw) * 0.5, (h - dh) * 0.5, dw, dh);
-            [player->currentFrame drawInRect:dest
-                                    fromRect:NSZeroRect
-                                   operation:NSCompositeCopy
-                                    fraction:1.0
-                              respectFlipped:YES
-                                       hints:nil];
+            // Draw NSBitmapImageRep directly to avoid per-frame offscreen SHM image caches.
+            [NSGraphicsContext saveGraphicsState];
+            NSAffineTransform *xf = [NSAffineTransform transform];
+            [xf translateXBy:NSMinX(dest) yBy:NSMaxY(dest)];
+            [xf scaleXBy:1.0 yBy:-1.0];
+            [xf concat];
+            [player->currentFrame drawInRect:NSMakeRect(0, 0, dw, dh)];
+            [NSGraphicsContext restoreGraphicsState];
         }
     } else {
         // Brief loading/preroll state before first frame arrives
