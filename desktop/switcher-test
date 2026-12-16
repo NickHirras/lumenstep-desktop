@@ -49,7 +49,7 @@ expect_active SimpleAgenda
 # 7. Switch to Dark mode via the LumenStep menu and capture Dark switcher.
 click 60 18
 sleep 0.25
-click 60 56
+click 100 156
 sleep 0.6
 
 # Open switcher and click the rightmost tile (LumenEditor or last open window) with the mouse!

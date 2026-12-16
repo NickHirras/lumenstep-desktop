@@ -152,7 +152,7 @@ def key(*args):
 # Select Appearance via Settings search, leaving actual app windows behind it.
 minimize()  # Reveal Store so its surfaces change alongside Settings.
 click(67, 18)
-click(95, 115)
+click(95, 56)
 verify('LumenSettings')
 key('-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-d', '60', 'accent')
 click(580, 709)
@@ -216,7 +216,7 @@ for index, title in enumerate(catalog, 8):
 move(142, 160)
 with take('99-finale'):
     click(70, 17)
-    click(83, 54)
+    click(100, 156)
     move(1598, 996)
     sleep(1.8)
 pointer.stdin.close()

@@ -135,3 +135,5 @@ RUN mkdir -p /usr/lib/lumenstep && gcc -O2 -Wall -Wextra -o /usr/lib/lumenstep/m
 COPY desktop/art.py desktop/
 COPY login/greeter login/greeter/
 RUN bash login/greeter/build && chmod -R a+rX /seed /mail-seed /opt /work /usr/include/LumenStep /usr/lib/lumenstep
+COPY login/show-activity /usr/lib/lumenstep/show-activity
+RUN chmod 755 /usr/lib/lumenstep/show-activity

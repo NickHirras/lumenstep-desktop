@@ -195,12 +195,12 @@ fi
 point 1599 999
 grim /out/wallpaper.png
 click 70 17
-click 83 54
+click 100 126
 point 1599 999
 grim /out/dark-mode.png
 grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
 click 70 17
-click 83 54
+click 100 126
 launch 641 GWorkspace
 xdotool search --onlyvisible --name '^Files$' windowmove %@ 65 140
 point 1599 999

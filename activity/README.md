@@ -55,3 +55,4 @@ Upstream Debian `timemon.app` (4.2-3, Scott Hess / GAP, permissive notice) is a 
   </windowRule>
   ```
 - Recommended launcher command: `bash activity/start -GSBackend libgnustep-wayland` (Wayland `app_id`: `LumenActivity`).
+- Desktop quick access: **LumenStep → Activity Monitor** or **Ctrl+Shift+Esc** (`/usr/lib/lumenstep/show-activity`, which launches or focuses `LumenActivity` directly via the compositor in installed sessions).

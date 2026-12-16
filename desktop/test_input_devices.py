@@ -34,6 +34,7 @@ class InputTests(unittest.TestCase):
         self.assertIn('grp:win_space_toggle,compose:menu',env)
         tree = ET.parse(other.config/'rc.xml')
         self.assertIsNotNone(tree.find('.//keybind[@key="W-l"]'))
+        self.assertIsNotNone(tree.find('.//keybind[@key="C-S-Escape"]'))
         for key in ('XF86AudioRaiseVolume', 'XF86AudioLowerVolume', 'XF86AudioMute',
                     'XF86AudioMicMute', 'XF86MonBrightnessUp', 'XF86MonBrightnessDown',
                     'XF86KbdBrightnessUp', 'XF86KbdBrightnessDown', 'XF86KbdLightOnOff',

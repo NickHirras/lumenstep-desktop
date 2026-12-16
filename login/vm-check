@@ -31,8 +31,10 @@ wait_login() {
 }
 logout() {
     # Use the menu to log out, exercising the complete desktop lifecycle.
+    local y=226
+    if grep -q lumen.profile=session /proc/cmdline; then y=166; fi
     { echo '68 18'; sleep .25; echo down; sleep .1; echo up; sleep .6;
-      echo '92 86'; sleep .25; echo down; sleep .1; echo up; sleep .4; } | guest python3 /mnt/pointer.py
+      echo "92 $y"; sleep .25; echo down; sleep .1; echo up; sleep .4; } | guest python3 /mnt/pointer.py
     if [[ ${1:-} == confirm ]] || grep -q lumen.profile=desktop /proc/cmdline; then
         sleep .5
         guest wlrctl toplevel list state:active
@@ -124,7 +126,7 @@ if pgrep -a -u tester swaylock; then exit 1; fi
 echo LUMEN_LOCK_PASS
 guest grim - >/dev/virtio-ports/org.lumenstep.capture
 click 68 18
-click 100 116
+click 100 56
 sleep 1
 guest wlrctl toplevel list state:active | grep "System Settings"
 guest grim - >/dev/virtio-ports/org.lumenstep.settings
@@ -197,7 +199,7 @@ if grep -q lumen.profile=session /proc/cmdline; then
     network -g IP4.ADDRESS device show "$radio" | grep '^192\.168\.88\.'
     network -g connection.permissions connection show 'Lumen Studio' | grep tester
     click 68 18
-    click 100 116
+    click 100 56
     sleep 5
     guest grim - >/dev/virtio-ports/org.lumenstep.wifi
     guest wlrctl toplevel close state:active
@@ -211,7 +213,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     sleep 1
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
     click 68 18
-    click 100 116
+    click 100 56
     sleep 1
     guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'wallpaper'
     sleep .6
@@ -249,7 +251,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     done
     test -z "$(pgrep -x Xwayland || true)"
     click 68 18
-    click 100 116
+    click 100 56
     sleep .8
     guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'accent'
     sleep .8
@@ -296,7 +298,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     echo LUMEN_APPEARANCE_PASS
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
     click 68 18
-    click 90 56
+    click 100 156
     grep -Fx 'light E11D48 1' /run/user/1000/lumen-appearance
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
     click 736 945

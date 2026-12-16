@@ -8,7 +8,7 @@ import subprocess
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
-from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, GLib
+from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, Gio, GLib
 from art import icon, wallpaper
 import backgrounds
 from concurrent.futures import ThreadPoolExecutor
@@ -171,21 +171,14 @@ class Desktop:
                 context.remove_class('compact')
             self.update_clock(rect.width)
 
-        system = [(None, self.toggle_scheme),
-                  ('Log out' if SEAT else 'End nested session', self.logout),
-                  ('System Settings…', lambda: self.settings.show())]
         self.accounts = None
         self.accounts_panel = ROOT / 'opt/LumenAccounts.app/LumenAccounts'
         if INSTALLED:
             from drives import Drives
             self.drives = Drives()
-        if INSTALLED and self.accounts_panel.is_file():
-            system.append(('Online Accounts…', self.online_accounts))
-        if SEAT:
-            system.append(('Lock Screen     Super+L', lambda: self.settings.lock()))
         button = Gtk.Button(label='✦  LumenStep')
         button.set_name('logo')
-        button.connect('clicked', self.show_menu, system)
+        button.connect('clicked', lambda btn: self.show_menu(btn, self.build_system_menu()))
         bar.pack_start(button, False, False, 0)
         self.commands = Gtk.Box()
         bar.pack_start(self.commands,True,True,3)
@@ -201,6 +194,17 @@ class Desktop:
         self.unresponsive = UnresponsiveOverlay(self, surface)
         self.media_keys = MediaKeys(self, surface)
         self.tray = Tray(bar, self.settings)
+        self.activity_trigger = OUT / 'show-activity'
+        self.activity_monitor = None
+        if 'Activity Monitor' in PROGRAMS:
+            try:
+                self.activity_monitor = Gio.File.new_for_path(str(self.activity_trigger)).monitor_file(
+                    Gio.FileMonitorFlags.NONE, None
+                )
+                self.activity_monitor.connect('changed', self._check_activity_trigger)
+            except GLib.Error:
+                pass
+            GLib.timeout_add(300, self._poll_activity_trigger)
         self.panel.show_all()
         if NM and shutil.which('nm-applet'):
             GLib.timeout_add(800, self.start_applet)
@@ -290,6 +294,28 @@ class Desktop:
                               '--text=Could not open the Online Accounts panel.'])
         return False
 
+    def _check_activity_trigger(self, *_):
+        if self.activity_trigger.exists():
+            self.activity_trigger.unlink(missing_ok=True)
+            self.open_activity()
+
+    def _poll_activity_trigger(self):
+        self._check_activity_trigger()
+        return True
+
+    def open_activity(self):
+        if 'Activity Monitor' not in PROGRAMS:
+            return
+        ident = PROGRAMS['Activity Monitor'][0]
+        live = [w for w in getattr(self.switcher, 'live_windows', ())
+                if (w.get('app_id') or '').casefold() == ident.casefold()]
+        if live:
+            target = self._pick_window(live)
+            if target is not None:
+                self.focus_window(target)
+                return
+        self.open('Activity Monitor')
+
     def logout(self):
         if PERSONAL and subprocess.check_output(['wlrctl', 'toplevel', 'list']).strip():
             dialog = Gtk.MessageDialog(modal=True, message_type=Gtk.MessageType.WARNING,
@@ -311,32 +337,53 @@ class Desktop:
         self.media_keys.shutdown()
         Gtk.main_quit()
 
+    def build_apps_submenu(self):
+        # Preview and nested sessions have no installed-app launcher.
+        apps = Gtk.Menu()
+        for name in sorted(PROGRAMS, key=str.casefold):
+            item = Gtk.MenuItem(label=name)
+            item.connect('activate', lambda _, app=name: self.open(app))
+            apps.append(item)
+        apps.append(Gtk.SeparatorMenuItem())
+        settings = Gtk.MenuItem(label='System Settings')
+        settings.connect('activate', lambda _: self.settings.show())
+        apps.append(settings)
+        return apps
+
+    def build_system_menu(self):
+        choices = [('System Settings…', lambda: self.settings.show())]
+        if INSTALLED and self.accounts_panel.is_file():
+            choices.append(('Online Accounts…', self.online_accounts))
+        if 'Activity Monitor' in PROGRAMS:
+            choices.append(('Activity Monitor     Ctrl+Shift+Esc', self.open_activity))
+        if not INSTALLED:
+            choices.append(('All Apps', self.build_apps_submenu))
+        choices.append((None, None))
+        choices.append((None, self.toggle_scheme))
+        choices.append((None, None))
+        if SEAT:
+            choices.append(('Lock Screen     Super+L', lambda: self.settings.lock()))
+        choices.append(('Log out' if SEAT else 'End nested session', self.logout))
+        return choices
+
     def show_menu(self, button, choices):
         self.menu=Gtk.Menu()
         self.menu.attach_to_widget(button,None)
         self.menu.connect("deactivate", lambda menu: menu.detach())
         self.menu.connect("deactivate", lambda menu: button.unset_state_flags(Gtk.StateFlags.PRELIGHT))
         for label, fn in choices:
+            if label is None and fn is None:
+                self.menu.append(Gtk.SeparatorMenuItem())
+                continue
             if label is None:
                 dark = self.settings.appearance.effective_scheme() == 'dark'
                 label = 'Switch to Light Mode' if dark else 'Switch to Dark Mode'
             item = Gtk.MenuItem(label=label)
-            item.connect('activate',lambda _,action=fn: action())
+            if fn is self.build_apps_submenu:
+                item.set_submenu(fn())
+            else:
+                item.connect('activate', lambda _, action=fn: action())
             self.menu.append(item)
-        if not INSTALLED:
-            # Preview and nested sessions have no installed-app launcher.
-            apps = Gtk.Menu()
-            for name in sorted(PROGRAMS, key=str.casefold):
-                item = Gtk.MenuItem(label=name)
-                item.connect('activate', lambda _, app=name: self.open(app))
-                apps.append(item)
-            apps.append(Gtk.SeparatorMenuItem())
-            settings = Gtk.MenuItem(label='System Settings')
-            settings.connect('activate', lambda _: self.settings.show())
-            apps.append(settings)
-            group = Gtk.MenuItem(label='All Apps')
-            group.set_submenu(apps)
-            self.menu.append(group)
         self.menu.show_all()
         self.menu.popup_at_widget(button,Gdk.Gravity.SOUTH_WEST,Gdk.Gravity.NORTH_WEST,None)
 

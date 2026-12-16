@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Open or focus Activity Monitor in installed, preview or nested sessions.
+set -eu
+unset LD_LIBRARY_PATH
+if [ "${LUMEN_INSTALLED:-}" = 1 ]; then
+    if command -v wlrctl >/dev/null 2>&1 \
+        && wlrctl toplevel list 2>/dev/null | grep -q '^LumenActivity:'; then
+        exec wlrctl toplevel focus app_id:LumenActivity
+    fi
+    launcher=/usr/lib/lumenstep/launch/activity
+    if [ -x "$launcher" ]; then
+        export LUMEN_DESKTOP=1
+        exec "$launcher"
+    fi
+    exit 1
+fi
+out=${LUMEN_OUT:-${LUMEN_RUN:+$LUMEN_RUN/out}}
+out=${out:-/out}
+[ -d "$out" ] || exit 1
+exec touch "$out/show-activity"

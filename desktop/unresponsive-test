@@ -165,7 +165,7 @@ PY
 # 5. Switch to Dark mode, freeze Hung Demo again, trigger overlay card, and click Force Quit!
 click 60 18
 sleep 0.25
-click 60 56
+click 100 156
 sleep 0.5
 wlrctl toplevel focus title:"Hung Demo"
 sleep 0.25

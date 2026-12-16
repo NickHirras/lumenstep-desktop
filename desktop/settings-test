@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 click 67 18
-click 95 115
+click 95 56
 sleep .5
 expect_active LumenSettings
 wtype -s 250 -M ctrl -k f -m ctrl -s 200 -d 50 'wallpaper'
@@ -46,4 +46,14 @@ grep -Fx Typography /out/settings-page
 grim /out/settings-typography.png
 if grep -E 'Traceback|Gtk-CRITICAL' /out/labwc.log; then exit 1; fi
 wlrctl toplevel close state:active
+sleep .3
+wtype -M ctrl -M shift -k Escape -m shift -m ctrl
+expect_active LumenActivity
+wlrctl toplevel minimize app_id:LumenActivity
+sleep .3
+click 67 18
+click 100 86
+expect_active LumenActivity
+test "$(wlrctl toplevel list | grep -c '^LumenActivity:')" -eq 1
+wlrctl toplevel close app_id:LumenActivity
 sleep .3
