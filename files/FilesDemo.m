@@ -4,6 +4,7 @@
 #import <FSNode.h>
 #import <objc/runtime.h>
 #import "FilesTypes.inc"
+#import "FilesMedia.inc"
 #import "FilesQuickLook.inc"
 
 @interface NSObject (WorkspaceViewer)
@@ -31,6 +32,12 @@
     NSImage *thumbnail;
     NSString *textSnippet;
     NSUInteger textLineCount;
+    NSUInteger mediaProbeGeneration;
+    double mediaDuration;
+    int mediaWidth;
+    int mediaHeight;
+    BOOL mediaThumbnailIsVideo;
+    NSString *mediaArtist;
     LumenQuickLookWindow *previewWindow;
     NSTextField *searchField;
     BOOL suppressSearchNotify;
@@ -289,6 +296,7 @@
     [items release];
     [thumbnail release];
     [textSnippet release];
+    [mediaArtist release];
     [dragCandidatePath release];
     [activeDragPath release];
     [dropTargetPath release];
@@ -441,15 +449,48 @@
     [self refresh];
 }
 
+- (void)applyMediaProbeResult:(LumenMediaProbeResult *)res
+{
+    if (!res || res->generation != mediaProbeGeneration) return;
+    if (!selection || ![[selection path] isEqual:res->path]) return;
+
+    mediaDuration = res->duration;
+    mediaWidth = res->width;
+    mediaHeight = res->height;
+    [mediaArtist release];
+    mediaArtist = [res->artist copy];
+
+    if (res->isVideo && res->posterRGB && res->posterWidth > 0 && res->posterHeight > 0) {
+        NSImage *poster = lumenImageFromRGBCopy((const unsigned char *)[res->posterRGB bytes],
+                                                res->posterWidth, res->posterHeight);
+        if (poster) {
+            [thumbnail release];
+            thumbnail = [poster retain];
+            mediaThumbnailIsVideo = YES;
+        }
+    } else if (!res->isVideo && res->coverArtData) {
+        NSImage *art = [[NSImage alloc] initWithData:res->coverArtData];
+        if (art && [art size].width > 0 && [art size].height > 0) {
+            [thumbnail release];
+            thumbnail = art;
+            mediaThumbnailIsVideo = NO;
+        } else {
+            [art release];
+        }
+    }
+    [self setNeedsDisplay:YES];
+}
+
 - (void)updateQuickLookIfVisible
 {
     if (!previewWindow || ![previewWindow isVisible]) return;
     FSNode *target = selection ?: [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
     if (!target || ![target isValid]) return;
     NSArray *children = [target isDirectory] ? [self sortedSubnodesOfPath:[target path]] : nil;
-    NSImage *img = (selection && [target isEqual:selection]) ? thumbnail : nil;
-    if (!img && ![target isDirectory] && isImageExtension(extension(target))) {
-        img = [[[NSImage alloc] initWithContentsOfFile:[target path]] autorelease];
+    NSImage *img = nil;
+    if (![target isDirectory] && isImageExtension(extension(target))) {
+        img = (selection && [target isEqual:selection]) ? thumbnail : nil;
+        if (!img) img = [[[NSImage alloc] initWithContentsOfFile:[target path]] autorelease];
     }
     [previewWindow displayNode:target image:img folderChildren:children];
 }
@@ -465,13 +506,24 @@
     [thumbnail release]; thumbnail = nil;
     [textSnippet release]; textSnippet = nil;
     textLineCount = 0;
+    mediaProbeGeneration++;
+    mediaDuration = 0.0;
+    mediaWidth = 0;
+    mediaHeight = 0;
+    mediaThumbnailIsVideo = NO;
+    [mediaArtist release]; mediaArtist = nil;
 
     if (node) {
         if ([[[node path] stringByDeletingLastPathComponent] isEqual:[self currentPath]]) {
             [[viewer nodeView] selectRepsOfSubnodes:[NSArray arrayWithObject:node]];
         }
-        if (![node isDirectory] && isImageExtension(extension(node))) {
+        NSString *ext = extension(node);
+        if (![node isDirectory] && isImageExtension(ext)) {
             thumbnail = [[NSImage alloc] initWithContentsOfFile:[node path]];
+        } else if (![node isDirectory] && isMediaExtension(ext)) {
+            if (!(previewWindow && [previewWindow isVisible])) {
+                lumenStartMediaProbeAsync([node path], isVideoExtension(ext), mediaProbeGeneration, self);
+            }
         } else if (![node isDirectory]) {
             textSnippet = [extractTextPreview(node, &textLineCount) copy];
         }
@@ -722,9 +774,10 @@
     if ([target isLink] || !isInsideRoot([target path])) return;
 
     NSArray *children = [target isDirectory] ? [self sortedSubnodesOfPath:[target path]] : nil;
-    NSImage *img = (selection && [[target path] isEqual:[selection path]]) ? thumbnail : nil;
-    if (!img && ![target isDirectory] && isImageExtension(extension(target))) {
-        img = [[[NSImage alloc] initWithContentsOfFile:[target path]] autorelease];
+    NSImage *img = nil;
+    if (![target isDirectory] && isImageExtension(extension(target))) {
+        img = (selection && [[target path] isEqual:[selection path]]) ? thumbnail : nil;
+        if (!img) img = [[[NSImage alloc] initWithContentsOfFile:[target path]] autorelease];
     }
 
     if (previewWindow && [previewWindow isVisible]) {
@@ -1415,6 +1468,14 @@
                 }
                 [thumbnail drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
                 [NSGraphicsContext restoreGraphicsState];
+                if (mediaThumbnailIsVideo) {
+                    NSRect badge = NSMakeRect(NSMidX(dest) - 18, NSMidY(dest) - 18, 36, 36);
+                    [[NSColor colorWithCalibratedRed:0.08 green:0.10 blue:0.14 alpha:0.74] setFill];
+                    [[NSBezierPath bezierPathWithOvalInRect:badge] fill];
+                    [[NSColor colorWithCalibratedWhite:1.0 alpha:0.28] setStroke];
+                    [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(badge, 0.5, 0.5)] stroke];
+                    drawPlayGlyph(NSInsetRect(badge, 3, 3), [NSColor whiteColor]);
+                }
             }
         } else if (selection && [textSnippet length] > 0) {
             NSRect page = NSInsetRect(card, 12, 10);
@@ -1463,7 +1524,20 @@
     LMLabel(wherePath, x + 100, rowY, Preview - 114, 12, NO, Ink);
     rowY += 23;
 
-    if (selection && thumbnail) {
+    if (selection && mediaDuration > 0.0) {
+        LMLabel(@"Duration", x + inset, rowY, 78, 12, NO, Muted);
+        LMLabel(formatMediaDuration(mediaDuration), x + 100, rowY, Preview - 114, 12, NO, Ink);
+        rowY += 23;
+    }
+    if (selection && mediaWidth > 0 && mediaHeight > 0 && rowY + 18 < NSMinY(qlRect)) {
+        LMLabel(@"Dimensions", x + inset, rowY, 78, 12, NO, Muted);
+        LMLabel([NSString stringWithFormat:@"%d × %d px", mediaWidth, mediaHeight], x + 100, rowY, Preview - 114, 12, NO, Ink);
+        rowY += 23;
+    } else if (selection && [mediaArtist length] > 0 && rowY + 18 < NSMinY(qlRect)) {
+        LMLabel(@"Artist", x + inset, rowY, 78, 12, NO, Muted);
+        LMLabel(mediaArtist, x + 100, rowY, Preview - 114, 12, NO, Ink);
+        rowY += 23;
+    } else if (selection && thumbnail && !mediaThumbnailIsVideo && isImageExtension(extension(selection))) {
         NSSize sz = [thumbnail size];
         LMLabel(@"Dimensions", x + inset, rowY, 78, 12, NO, Muted);
         LMLabel([NSString stringWithFormat:@"%.0f × %.0f px", sz.width, sz.height], x + 100, rowY, Preview - 114, 12, NO, Ink);

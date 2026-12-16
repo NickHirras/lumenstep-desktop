@@ -50,7 +50,8 @@ static const int Ink = 0x242c39, Muted = 0x697488, Blue = 0x1272ce, Border = 0xe
 
 typedef enum {
     Back, Forward, Up, Home, Folder, Image, Document, Archive,
-    List, Grid, Columns, Search, Chevron, Plus, SidebarRight, Close, Pin, Package
+    List, Grid, Columns, Search, Chevron, Plus, SidebarRight, Close, Pin, Package,
+    Video, Audio
 } Glyph;
 
 typedef enum {
@@ -124,6 +125,13 @@ static void glyph(Glyph kind, CGFloat x, CGFloat y, int color)
         case Package:
             M(8,1.5); L(14,4.5); L(14,11.5); L(8,14.5); L(2,11.5); L(2,4.5); [p closePath];
             M(2,4.5); L(8,7.5); L(14,4.5); M(8,7.5); L(8,14.5); break;
+        case Video:
+            [p appendBezierPathWithRoundedRect:NSMakeRect(x+1,y+2.5,14,11) xRadius:2 yRadius:2];
+            M(6.4,5.4); L(11.4,8); L(6.4,10.6); [p closePath]; break;
+        case Audio:
+            M(5.8,11.8); L(5.8,4.0); L(12.8,2.8); L(12.8,10.6);
+            [p appendBezierPathWithOvalInRect:NSMakeRect(x+2.6,y+10.4,3.4,2.6)];
+            [p appendBezierPathWithOvalInRect:NSMakeRect(x+9.6,y+9.2,3.4,2.6)]; break;
     }
 #undef M
 #undef L
@@ -139,6 +147,36 @@ static BOOL isImageExtension(NSString *ext)
 {
     return [[NSArray arrayWithObjects:@"png", @"jpg", @"jpeg", @"gif", @"tif", @"tiff", @"bmp", @"ico", @"icns", nil]
             containsObject:ext];
+}
+
+static BOOL isVideoExtension(NSString *ext)
+{
+    return [[NSArray arrayWithObjects:@"mp4", @"m4v", @"mov", @"mkv", @"webm", @"avi",
+             @"ogv", @"mpeg", @"mpg", @"ts", @"flv", @"wmv", @"3gp", nil]
+            containsObject:ext];
+}
+
+static BOOL isAudioExtension(NSString *ext)
+{
+    return [[NSArray arrayWithObjects:@"mp3", @"m4a", @"aac", @"wav", @"flac", @"ogg",
+             @"oga", @"opus", @"aif", @"aiff", @"wma", @"mka", nil]
+            containsObject:ext];
+}
+
+static BOOL isMediaExtension(NSString *ext)
+{
+    return isVideoExtension(ext) || isAudioExtension(ext);
+}
+
+static NSString *formatMediaDuration(double seconds)
+{
+    if (!isfinite(seconds) || seconds < 0.0) return @"0:00";
+    long total = (long)floor(seconds + 0.0001);
+    long h = total / 3600;
+    long m = (total % 3600) / 60;
+    long s = total % 60;
+    if (h > 0) return [NSString stringWithFormat:@"%ld:%02ld:%02ld", h, m, s];
+    return [NSString stringWithFormat:@"%ld:%02ld", m, s];
 }
 
 static BOOL isTextExtension(NSString *ext)
@@ -178,6 +216,31 @@ static NSString *kind(FSNode *node)
         @"Objective-C", @"m",
         @"Header", @"h",
         @"JSON", @"json",
+        @"MPEG-4 movie", @"mp4",
+        @"M4V movie", @"m4v",
+        @"QuickTime movie", @"mov",
+        @"Matroska video", @"mkv",
+        @"WebM video", @"webm",
+        @"AVI video", @"avi",
+        @"Ogg video", @"ogv",
+        @"MPEG video", @"mpeg",
+        @"MPEG video", @"mpg",
+        @"MPEG transport stream", @"ts",
+        @"Flash video", @"flv",
+        @"Windows Media video", @"wmv",
+        @"3GP video", @"3gp",
+        @"MP3 audio", @"mp3",
+        @"MPEG-4 audio", @"m4a",
+        @"AAC audio", @"aac",
+        @"WAV audio", @"wav",
+        @"FLAC audio", @"flac",
+        @"Ogg audio", @"ogg",
+        @"Ogg audio", @"oga",
+        @"Opus audio", @"opus",
+        @"AIFF audio", @"aif",
+        @"AIFF audio", @"aiff",
+        @"Windows Media audio", @"wma",
+        @"Matroska audio", @"mka",
         nil];
     return [types objectForKey:extension(node)] ?: @"Document";
 }
@@ -187,6 +250,8 @@ static Glyph nodeGlyph(FSNode *node)
     if ([node isDirectory]) return Folder;
     NSString *ext = extension(node);
     if (isImageExtension(ext) || [ext isEqual:@"svg"]) return Image;
+    if (isVideoExtension(ext)) return Video;
+    if (isAudioExtension(ext)) return Audio;
     if ([ext isEqual:@"deb"]) return Package;
     if ([ext isEqual:@"zip"] || [ext isEqual:@"tar"] || [ext isEqual:@"gz"]) return Archive;
     return Document;
@@ -195,8 +260,16 @@ static Glyph nodeGlyph(FSNode *node)
 static void nodeIcon(FSNode *node, CGFloat x, CGFloat y, CGFloat size)
 {
     Glyph g = nodeGlyph(node);
-    int fill = g==Folder ? 0xe1efff : (g==Image ? 0xeee9ff : (g==Package ? 0xe6f4ec : 0xeaf0f6));
-    int ink = g==Folder ? Blue : (g==Image ? 0x6f50bf : (g==Package ? 0x1d7a4c : 0x52708b));
+    int fill = g==Folder ? 0xe1efff
+             : (g==Image ? 0xeee9ff
+             : (g==Video ? 0xfbe9ec
+             : (g==Audio ? 0xe4f5f4
+             : (g==Package ? 0xe6f4ec : 0xeaf0f6))));
+    int ink  = g==Folder ? Blue
+             : (g==Image ? 0x6f50bf
+             : (g==Video ? 0xc63a5c
+             : (g==Audio ? 0x167c78
+             : (g==Package ? 0x1d7a4c : 0x52708b))));
     LMFill(NSMakeRect(x,y,size,size),fill,size>40?12:(size<24?5:6));
     CGFloat factor = size>40 ? 2.0 : (size<24 ? 0.78 : 1.0);
     [NSGraphicsContext saveGraphicsState];

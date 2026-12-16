@@ -117,7 +117,7 @@ The examples below use `./lumen desktop`. Its sample files and changes disappear
 
 ### Quick Look in Files
 
-Select a file and press **Space**. Use **← / →** to browse nearby items or **↑ / ↓** to move by row. The preview updates and Files keeps the selected item in view behind it. Press **Space** again or **Esc** to return to that item. Try it on Afterglow.png in the demo, then press **→** to read Field Notes.rtf.
+Select a file and press **Space**. Quick Look supports images, in-window video and audio playback (MP4, MKV, WebM, MOV, MP3, M4A, FLAC, OGG, WAV and more via GStreamer, with play/pause, scrubbing, volume/mute and embedded cover art), RTF, plain text/code, folders and packages. Use **← / →** to browse nearby items or **↑ / ↓** to move by row, **P** to play/pause and **M** to mute during media playback. The preview updates and Files keeps the selected item in view behind it. Press **Space** again or **Esc** to return to that item. Try it on Afterglow.png in the demo, then press **→** to read Field Notes.rtf.
 
 [![Quick Look showing Afterglow.png above the Files window](docs/screenshots/files-quick-look.png)](docs/screenshots/files-quick-look.png)
 

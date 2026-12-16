@@ -55,3 +55,92 @@ xdotool mousemove --window "$win" 288 143 click --repeat 2 --delay 70 1 sleep .3
 preview=$(timeout 5 xdotool search --sync --onlyvisible --name '^Afterglow.png$' | head -1)
 test "$preview" != "$win"
 import -window "$preview" preview.png
+
+# Media Quick Look verification (MP4 video + MP3/WAV audio)
+if command -v ffmpeg >/dev/null 2>&1; then
+    xdotool windowfocus "$preview" key Escape sleep .35
+    xdotool windowfocus "$win" key Escape sleep .25
+    mkdir -p /tmp/Studio/Assets
+    # Generate deterministic H.264/AAC MP4 (moving testsrc2 pattern), tagged MP3 with cover art, and PCM WAV
+    ffmpeg -y -v error \
+        -f lavfi -i "testsrc2=size=640x360:rate=25:duration=4" \
+        -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=4" \
+        -c:v libx264 -pix_fmt yuv420p -preset ultrafast -c:a aac -shortest \
+        "/tmp/Studio/Assets/Sample Clip.mp4"
+    ffmpeg -y -v error \
+        -f lavfi -i "sine=frequency=523:sample_rate=44100:duration=4" \
+        -i /seed/Afterglow.png \
+        -map 0:a -map 1:v -c:a libmp3lame -b:a 192k -c:v mjpeg -id3v2_version 3 \
+        -metadata title="Midnight Harbour" -metadata artist="Lumen Ensemble" -metadata album="Night Studies" \
+        -disposition:v:0 attached_pic \
+        "/tmp/Studio/Assets/Soundtrack.mp3"
+    ffmpeg -y -v error \
+        -f lavfi -i "sine=frequency=330:sample_rate=44100:duration=3" \
+        -c:a pcm_s16le "/tmp/Studio/Assets/Chime.wav"
+
+    # Navigate to Assets in sidebar (3rd item: y = 51 + 2*34 + 17 = 136 -> click 69 154)
+    click 69 154
+    grep -Fq 'Files: Assets, 4 items, query <>' run.log
+
+    # Assets sorted alphabetically: Afterglow.png (row 0), Chime.wav (row 1), Sample Clip.mp4 (row 2), Soundtrack.mp3 (row 3)
+    # Select Sample Clip.mp4 (row 2 -> y = 143 + 2*38 = 219) and let Inspector probe poster frame + duration
+    click 292 219
+    sleep 1.0
+    import -window "$win" inspector-video.png
+
+    # Open Quick Look on Sample Clip.mp4 via Space and verify live advancing frames
+    xdotool windowfocus "$win" key space
+    vwin=$(timeout 8 xdotool search --sync --onlyvisible --name '^Sample Clip.mp4$' | head -1)
+    test "$vwin" != "$win"
+    sleep 0.7
+    import -window "$vwin" video-frame1.png
+    sleep 1.0
+    import -window "$vwin" video-frame2.png
+    test "$(compare -metric AE video-frame1.png video-frame2.png null: 2>&1 || test "$?" = 1)" -gt 2000
+    grep -Fq 'FilesMedia: open Sample Clip.mp4 (video)' run.log
+
+    # Pause (p), mute (m), and scrub via clicking the floating HUD scrubber
+    xdotool windowfocus "$vwin" key p sleep .35
+    grep -Fq 'FilesMedia: pause Sample Clip.mp4' run.log
+    import -window "$vwin" video-paused.png
+    xdotool windowfocus "$vwin" key m sleep .2
+    grep -Fq 'FilesMedia: mute 1' run.log
+    xdotool windowfocus "$vwin" key m sleep .2
+    grep -Fq 'FilesMedia: mute 0' run.log
+    xdotool windowfocus "$vwin" key l sleep .35
+    grep -Fq 'FilesMedia: seek ' run.log
+
+    # Browse right (->) to Soundtrack.mp3 (tagged MP3 with embedded cover art)
+    xdotool windowfocus "$vwin" key Right
+    awin=$(timeout 8 xdotool search --sync --onlyvisible --name '^Soundtrack.mp3$' | head -1)
+    sleep 0.8
+    grep -Fq 'FilesMedia: open Soundtrack.mp3 (audio)' run.log
+    import -window "$awin" audio-mp3.png
+
+    # Pause and resume audio
+    xdotool windowfocus "$awin" key p sleep .25
+    grep -Fq 'FilesMedia: pause Soundtrack.mp3' run.log
+    xdotool windowfocus "$awin" key p sleep .25
+    grep -Fq 'FilesMedia: play Soundtrack.mp3' run.log
+
+    # Browse left twice (<- <-) to Chime.wav (uncompressed audio without cover art)
+    xdotool windowfocus "$awin" key Left sleep .3
+    xdotool windowfocus "$awin" key Left
+    wwin=$(timeout 8 xdotool search --sync --onlyvisible --name '^Chime.wav$' | head -1)
+    sleep 0.7
+    grep -Fq 'FilesMedia: open Chime.wav (audio)' run.log
+    import -window "$wwin" audio-wav.png
+
+    # Close Quick Look cleanly with Space and verify zero errors/exceptions
+    xdotool windowfocus "$wwin" key space sleep .4
+    grep -Fq 'FilesQuickLook: close' run.log
+    if grep -Fq 'FilesMedia: error' run.log; then
+        echo "Unexpected FilesMedia error in run.log" >&2
+        cat run.log >&2
+        exit 1
+    fi
+fi
+if grep -Ei 'exception|unrecognized selector' run.log; then
+    echo "Objective-C exception in run.log" >&2
+    exit 1
+fi

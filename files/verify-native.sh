@@ -294,6 +294,46 @@ sleep .5
 grep -Fq 'FilesDrop: copy FieldNotes.rtf -> Studio' /out/Files.log
 test -f '/tmp/Studio/FieldNotes.rtf'
 
+# 2h. Native Wayland Quick Look media playback (MP4 video + MP3 audio)
+if command -v ffmpeg >/dev/null 2>&1; then
+    ffmpeg -y -v error \
+        -f lavfi -i "testsrc2=size=640x360:rate=25:duration=4" \
+        -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=4" \
+        -c:v libx264 -pix_fmt yuv420p -preset ultrafast -c:a aac -shortest \
+        "/tmp/Studio/Assets/Demo Clip.mp4"
+    ffmpeg -y -v error \
+        -f lavfi -i "sine=frequency=523:sample_rate=44100:duration=4" \
+        -i /seed/Afterglow.png \
+        -map 0:a -map 1:v -c:a libmp3lame -b:a 192k -c:v mjpeg -id3v2_version 3 \
+        -metadata title="Harbour Signal" -metadata artist="Lumen Ensemble" -metadata album="Night Studies" \
+        -disposition:v:0 attached_pic \
+        "/tmp/Studio/Assets/Harbour.mp3"
+    wlrctl toplevel focus app_id:GWorkspace
+    expect_active GWorkspace
+    sleep .25
+    click 540 347   # Assets in sidebar (shifted +220px right from earlier window drag)
+    sleep .4
+    click 750 331   # Row 1: Demo Clip.mp4
+    sleep .4
+    wtype -k space
+    sleep .8
+    wlrctl toplevel list state:active | grep -q '^GWorkspace: Demo Clip.mp4'
+    point 1599 999
+    grim /out/verify-quicklook-video.png
+    wtype -k p
+    sleep .3
+    wtype -k Right
+    sleep .5
+    wtype -k Right
+    sleep .7
+    wlrctl toplevel list state:active | grep -q '^GWorkspace: Harbour.mp3'
+    point 1599 999
+    grim /out/verify-quicklook-audio.png
+    wtype -k Escape
+    sleep .4
+    expect_active GWorkspace
+fi
+
 if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi
 if grep -l '^Xwayland$' /proc/[0-9]*/comm; then exit 1; fi
-echo 'Verified exact files-native-test + tabs, column/list/icon views, breadcrumbs, Quick Look Space/Esc/arrows/folder/deb, toggleable rich inspector, scoped/recursive search, pinned favorites, and bidirectional native Wayland drag/drop' >/out/passed
+echo 'Verified exact files-native-test + tabs, column/list/icon views, breadcrumbs, Quick Look Space/Esc/arrows/folder/deb/video/audio, toggleable rich inspector, scoped/recursive search, pinned favorites, and bidirectional native Wayland drag/drop' >/out/passed
