@@ -14,6 +14,7 @@ import backgrounds
 from concurrent.futures import ThreadPoolExecutor
 from menus import GlobalMenu
 from settings import Settings, NM, SEAT
+from capture import Capture
 from preferences import Preferences
 from tray import Tray
 
@@ -183,12 +184,13 @@ class Desktop:
         bar.pack_start(button, False, False, 0)
         self.commands = Gtk.Box()
         bar.pack_start(self.commands,True,True,3)
-        self.global_menu = GlobalMenu(self.commands, {**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings', 'LumenAccounts':'Online Accounts'})
+        self.global_menu = GlobalMenu(self.commands, {**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings', 'LumenAccounts':'Online Accounts', 'LumenCapture':'Screenshot & Recording'})
         self.clock = Gtk.Label()
         bar.connect('size-allocate', fit_panel)
         bar.pack_end(self.clock,False,False,7)
         self.preferences = Preferences(self, PERSONAL, PROGRAMS)
         self.settings = Settings(bar, self, ROOT, THEME)
+        self.capture = Capture(bar, self, ROOT, THEME)
         self.tray = Tray(bar, self.settings)
         self.panel.show_all()
         if NM and shutil.which('nm-applet'):
@@ -303,6 +305,7 @@ class Desktop:
                 return
         if self.accounts and self.accounts.poll() is None:
             self.accounts.terminate()
+        self.capture.shutdown()
         Gtk.main_quit()
 
     def show_menu(self, button, choices):

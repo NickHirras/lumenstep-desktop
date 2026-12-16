@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Trigger the LumenStep screenshot & screencast applet in installed, preview or nested sessions.
+out=${LUMEN_OUT:-${LUMEN_RUN:+$LUMEN_RUN/out}}
+out=${out:-/out}
+[ -d "$out" ] || exit 1
+exec touch "$out/show-capture"
