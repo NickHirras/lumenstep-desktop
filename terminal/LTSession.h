@@ -76,6 +76,7 @@ typedef struct {
     // Batching flag while draining PTY output
     BOOL dirtyPending;
     NSUInteger pushedLinesBatch;
+    NSUInteger evictedLines;
 }
 
 - (id)initWithRows:(int)initialRows cols:(int)initialCols maxScrollback:(NSUInteger)maxLines;
@@ -128,6 +129,8 @@ typedef struct {
 
 // Screen & scrollback inspection (virtual row 0 = oldest scrollback line)
 - (NSUInteger)scrollbackCount;
+// Running total of lines dropped from the top of a full scrollback.
+- (NSUInteger)evictedLines;
 - (NSUInteger)totalVirtualRows;
 - (void)clearScrollback;
 - (void)getCellAtVirtualRow:(NSUInteger)vrow col:(int)col outCell:(VTermScreenCell *)cell;

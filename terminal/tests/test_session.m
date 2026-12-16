@@ -372,7 +372,8 @@ static void testElevatedPrivilegeDetection(void) {
         LT_ASSERT(![rootSess isElevated], "Unstarted session must not be elevated");
         LT_ASSERT([rootSess startWithShell:@"/bin/sh" arguments:nil workingDirectory:@"/tmp"],
                   "Expected root /bin/sh to start");
-        [rootSess writeString:@"echo ROOT_READY\r"];
+        // Quotes split each marker so the PTY echo of the command cannot match it.
+        [rootSess writeString:@"echo ROOT''_READY\r"];
         LT_ASSERT(waitForText(rootSess, @"ROOT_READY", 3000), "Expected root shell ready");
         [rootSess pollIO];
         LT_ASSERT([rootSess isElevated], "Expected root shell session to report isElevated=YES");
@@ -397,7 +398,7 @@ static void testElevatedPrivilegeDetection(void) {
                                      arguments:args
                               workingDirectory:@"/tmp"],
                       "Expected setpriv non-root shell to start");
-            [userSess writeString:@"echo USER_SHELL_READY\r"];
+            [userSess writeString:@"echo USER_SHELL''_READY\r"];
             LT_ASSERT(waitForText(userSess, @"USER_SHELL_READY", 3000),
                       "Expected non-root shell ready");
             [userSess pollIO];
@@ -414,14 +415,14 @@ static void testElevatedPrivilegeDetection(void) {
                                       arguments:bashArgs
                                workingDirectory:@"/tmp"],
                       "Expected interactive root bash to start");
-            [transSess writeString:@"echo TRANS_READY\r"];
+            [transSess writeString:@"echo TRANS''_READY\r"];
             LT_ASSERT(waitForText(transSess, @"TRANS_READY", 3000),
                       "Expected interactive root bash ready");
             [transSess pollIO];
             LT_ASSERT([transSess isElevated], "Expected root bash prompt to report isElevated=YES");
 
             // Run a foreground non-root job -> foreground pgrp drops to UID 1000 -> isElevated=NO
-            [transSess writeString:@"setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'echo CHILD_1000; sleep 10'\r"];
+            [transSess writeString:@"setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'echo CHILD\"\"_1000; sleep 10'\r"];
             LT_ASSERT(waitForText(transSess, @"CHILD_1000", 3000),
                       "Expected non-root foreground child to start");
             [transSess pollIO];
@@ -433,7 +434,7 @@ static void testElevatedPrivilegeDetection(void) {
             // Interrupt with Ctrl+C -> foreground returns to root bash -> isElevated=YES
             [transSess sendUnichar:'c' modifiers:VTERM_MOD_CTRL];
             usleep(150000);
-            [transSess writeString:@"echo BACK_TO_ROOT\r"];
+            [transSess writeString:@"echo BACK''_TO_ROOT\r"];
             LT_ASSERT(waitForText(transSess, @"BACK_TO_ROOT", 3000),
                       "Expected prompt to return to root bash after Ctrl+C");
             [transSess pollIO];
@@ -454,7 +455,7 @@ static void testElevatedPrivilegeDetection(void) {
         [userSess setDelegate:del];
         LT_ASSERT([userSess startWithShell:@"/bin/sh" arguments:nil workingDirectory:@"/tmp"],
                   "Expected non-root /bin/sh to start");
-        [userSess writeString:@"echo NONROOT_READY\r"];
+        [userSess writeString:@"echo NONROOT''_READY\r"];
         LT_ASSERT(waitForText(userSess, @"NONROOT_READY", 3000), "Expected non-root shell ready");
         [userSess pollIO];
         LT_ASSERT(![userSess isElevated], "Expected non-root shell to report isElevated=NO");

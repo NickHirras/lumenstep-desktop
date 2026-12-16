@@ -272,6 +272,34 @@ int main(void) {
               "Expected copy: to include 'COPY_TARGET_XYZ', got '%s'",
               copied ? [copied UTF8String] : "(nil)");
 
+    // Copy keeps the mouse selection and briefly flashes it.
+    LT_ASSERT([[view valueForKey:@"copyFlash"] doubleValue] > 0.9, "Copy flashes the selection");
+    [view display];
+    pumpRunLoopMs(400);
+    LT_ASSERT([[view valueForKey:@"copyFlash"] doubleValue] == 0.0, "Copy flash ends");
+    LT_ASSERT([[view valueForKey:@"hasSelection"] boolValue], "Copy keeps the selection");
+
+    // Scrolling keeps it. Escape, typing and pasting dismiss it.
+    NSString *pageUp = [NSString stringWithFormat:@"%C", (unichar)NSPageUpFunctionKey];
+    NSString *end = [NSString stringWithFormat:@"%C", (unichar)NSEndFunctionKey];
+    sendSyntheticKey(view, win, pageUp, pageUp, NSShiftKeyMask);
+    sendSyntheticKey(view, win, end, end, NSShiftKeyMask);
+    LT_ASSERT([[view valueForKey:@"hasSelection"] boolValue], "Scrolling keeps the selection");
+    for (int way = 0; way < 3; way++) {
+        [view mouseDown:md];
+        [view mouseDragged:mg];
+        [view mouseUp:mu];
+        LT_ASSERT([[view valueForKey:@"hasSelection"] boolValue], "Mouse selection %d", way);
+        [pb setString:@"x" forType:NSStringPboardType];
+        if (way == 0) sendSyntheticKey(view, win, @"\033", @"\033", 0);
+        else if (way == 1) sendSyntheticText(view, win, @"x");
+        else [view paste:nil];
+        LT_ASSERT(![[view valueForKey:@"hasSelection"] boolValue], "Mouse selection dismissed %d", way);
+    }
+    sendSyntheticKey(view, win, @"\x15", @"u", NSControlKeyMask);
+    sendSyntheticText(view, win, @"printf '\\033]0;SelectionKeysOK\\007'\r");
+    LT_ASSERT(waitForTitle(view, @"SelectionKeysOK", 2000), "Shell input works after dismissal");
+
     // Select live input without sending the modified arrows to the shell.
     sendSyntheticText(view, win, @"printf 'keyboard'");
     pumpRunLoopMs(200);
@@ -394,6 +422,52 @@ int main(void) {
     LT_ASSERT(waitForTitle(view, @"ContextPasteOK", 4000),
               "Expected right-click Paste + Enter to update title to 'ContextPasteOK', got '%s'",
               [[view terminalTitle] UTF8String]);
+
+    // 7e. A mouse selection follows its text once the scrollback is full.
+    sendSyntheticText(view, win,
+        @"seq -f FILL_%g 10200; printf '\\033]0;Filled\\007'; sleep 1.5; seq -f MORE_%g 25; "
+         "printf '\\033]0;More\\007'; sleep 1.5; seq -f LAST_%g 25; "
+         "printf '\\033]0;Last\\007'; sleep 1.5; seq -f FLUSH_%g 10200; printf '\\033]0;Flushed\\007'\r");
+    LT_ASSERT(waitForTitle(view, @"Filled", 8000), "Filled the scrollback");
+    // Stop above the cursor row, which the next output overwrites.
+    NSEvent *midDrag = [NSEvent mouseEventWithType:NSLeftMouseDragged
+                                          location:[view convertPoint:NSMakePoint(500, 300) toView:nil]
+                                     modifierFlags:0
+                                         timestamp:0
+                                      windowNumber:[win windowNumber]
+                                           context:nil
+                                       eventNumber:12
+                                        clickCount:1
+                                          pressure:1.0];
+    [view mouseDown:md];
+    [view mouseDragged:midDrag];
+    [view mouseUp:mu];
+    [view findText:@"FILL_10190" backwards:YES];
+    NSInteger matchRow = [[view valueForKey:@"findMatchRow"] integerValue];
+    LT_ASSERT([[view valueForKey:@"hasFindMatch"] boolValue], "Found a filled row");
+    [view copy:nil];
+    NSString *beforeScroll = [pb stringForType:NSStringPboardType];
+    LT_ASSERT([beforeScroll containsString:@"FILL_"], "Selected filled rows");
+    LT_ASSERT(waitForTitle(view, @"More", 4000), "Pushed more rows");
+    [view copy:nil];
+    LT_ASSERT([[pb stringForType:NSStringPboardType] isEqual:beforeScroll],
+              "Mouse selection follows its text");
+    LT_ASSERT([[view valueForKey:@"findMatchRow"] integerValue] == matchRow - 25,
+              "Find highlight follows its text");
+
+    // The anchor also follows while the button is still down.
+    [view mouseDown:md];
+    NSInteger anchorRow = [[view valueForKey:@"selAnchorRow"] integerValue];
+    LT_ASSERT(waitForTitle(view, @"Last", 4000), "Pushed rows during a drag");
+    LT_ASSERT([[view valueForKey:@"selAnchorRow"] integerValue] == anchorRow - 25,
+              "Drag anchor follows its text");
+    [view mouseDragged:mg];
+    [view mouseUp:mu];
+    LT_ASSERT([[view valueForKey:@"hasSelection"] boolValue], "Drag completes after output");
+    LT_ASSERT(waitForTitle(view, @"Flushed", 8000), "Replaced the scrollback");
+    LT_ASSERT(![[view valueForKey:@"hasSelection"] boolValue], "Selection ends when its text is gone");
+    LT_ASSERT(![[view valueForKey:@"hasFindMatch"] boolValue], "Find highlight ends when its text is gone");
+    [view findText:@"" backwards:NO];
 
     // 8. Test clearScrollback:
     [view clearScrollback:nil];

@@ -25,13 +25,13 @@ Hold a key to repeat it. Adjust the delay and rate in **System Settings → Inpu
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Shift+Left / Right | Extend or shrink selection by character |
 | Shift+Up / Down | Extend or shrink selection by row into scrollback |
-| Escape | Dismiss keyboard selection |
+| Escape | Dismiss selection |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also Ctrl+Insert / Shift+Insert, middle-click, or right-click) |
 | Ctrl+C | Interrupt the foreground job |
 | Ctrl+Shift+F | Find in scrollback |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in / out / reset |
 
-Selection starts at the shell cursor, or at the same column on the bottom visible row when scrolled back. It copies displayed text without moving the shell cursor. Typing or pasting dismisses the highlight and goes to the running program. Applications using the alternate screen, such as Neovim, receive Shift+Arrow directly.
+Selection starts at the shell cursor, or at the same column on the bottom visible row when scrolled back. It copies displayed text without moving the shell cursor. Copying briefly flashes the highlight and keeps the selection. Typing or pasting dismisses a mouse or keyboard selection and goes to the running program. Escape only dismisses the selection. Scrolling keeps it. Applications using the alternate screen, such as Neovim, receive Shift+Arrow directly.
 
 The Objective-C window uses GNUstep and LumenKit. Each tab uses `forkpty` and libvterm, with 10,000 lines of scrollback. Search works within individual rows. The Find bar shows the current match and total across the screen and scrollback, or “No matches”. Inline graphics, bidirectional shaping and clickable OSC 8 links are unsupported.
 

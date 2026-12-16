@@ -7,6 +7,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -18,6 +19,7 @@ static const NSUInteger LTDefaultMaxScrollback = 10000;
 #import "LTFontSettings.h"
 static const CGFloat LTMinFontSize = 6.0;
 static const CGFloat LTMaxFontSize = 72.0;
+static const NSTimeInterval LTCopyFlashDuration = 0.25;
 
 // Weak timer target to avoid NSTimer retain cycles with LTTerminalView.
 @interface LTViewTimerTarget : NSObject {
@@ -48,6 +50,13 @@ static const CGFloat LTMaxFontSize = 72.0;
     }
 }
 @end
+
+// GNUstep's systemUptime returns whole seconds, too coarse for animation.
+static NSTimeInterval lt_monotonic_seconds(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec / 1e9;
+}
 
 static inline NSColor *lt_color_rgb(uint8_t r, uint8_t g, uint8_t b) {
     return [NSColor colorWithCalibratedRed:(r / 255.0)
@@ -398,12 +407,15 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 - (void)_blinkTick;
 - (void)_stopBellTimer;
 - (void)_bellClear;
+- (void)_startCopyFlash;
+- (void)_stopCopyFlash;
+- (void)_copyFlashTick;
 - (void)_windowDidBecomeKey:(NSNotification *)note;
 - (void)_windowDidResignKey:(NSNotification *)note;
 - (NSUInteger)_topVisibleVirtualRow;
 - (void)_clampScrollOffset;
 - (void)_pointToGrid:(NSPoint)pt outRow:(int *)outVisRow outCol:(int *)outCol;
-- (void)_dismissKeyboardSelection;
+- (void)_dismissSelection;
 - (BOOL)_normalizedSelectionStartRow:(NSUInteger *)sRow
                             startCol:(int *)sCol
                               endRow:(NSUInteger *)eRow
@@ -488,6 +500,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self _stopBlinkTimer];
     [self _stopBellTimer];
+    [self _stopCopyFlash];
     if (session) {
         [session setDelegate:nil];
         [session stopAndNotify:NO];
@@ -521,6 +534,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     [LTContextMenuView dismissInWindow:[self window]];
     [self _stopBlinkTimer];
     [self _stopBellTimer];
+    [self _stopCopyFlash];
     if (session) {
         [session stopAndNotify:NO];
     }
@@ -553,7 +567,9 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     }
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
-    [pb setString:selected forType:NSStringPboardType];
+    if ([pb setString:selected forType:NSStringPboardType]) {
+        [self _startCopyFlash];
+    }
 }
 
 - (void)paste:(id)sender {
@@ -569,7 +585,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
         scrollOffset = 0;
         [self setNeedsDisplay:YES];
     }
-    [self _dismissKeyboardSelection];
+    [self _dismissSelection];
     [session pasteText:text];
 }
 
@@ -993,6 +1009,38 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     [self setNeedsDisplay:YES];
 }
 
+// Copying keeps the selection, so pulse its highlight to acknowledge the copy.
+- (void)_startCopyFlash {
+    [self _stopCopyFlash];
+    copyFlash = 1.0;
+    copyFlashStart = lt_monotonic_seconds();
+    copyFlashTimerTarget = [[LTViewTimerTarget alloc] initWithView:self
+                                                            action:@selector(_copyFlashTick)];
+    copyFlashTimer = [[NSTimer scheduledTimerWithTimeInterval:1.0 / 30.0
+                                                       target:copyFlashTimerTarget
+                                                     selector:@selector(fire:)
+                                                     userInfo:nil
+                                                      repeats:YES] retain];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)_stopCopyFlash {
+    [(LTViewTimerTarget *)copyFlashTimerTarget invalidateTarget];
+    [copyFlashTimerTarget release];
+    copyFlashTimerTarget = nil;
+    [copyFlashTimer invalidate];
+    [copyFlashTimer release];
+    copyFlashTimer = nil;
+    copyFlash = 0.0;
+}
+
+- (void)_copyFlashTick {
+    NSTimeInterval elapsed = lt_monotonic_seconds() - copyFlashStart;
+    if (elapsed >= LTCopyFlashDuration) [self _stopCopyFlash];
+    else copyFlash = 1.0 - elapsed / LTCopyFlashDuration;
+    [self setNeedsDisplay:YES];
+}
+
 // --- LTSessionDelegate ---
 
 - (void)terminalSessionDidUpdate:(LTSession *)s {
@@ -1003,18 +1051,22 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 }
 
 - (void)terminalSession:(LTSession *)s didScrollbackPushLines:(NSUInteger)count {
-    (void)s;
-    if (keyboardSelection) {
-        // Once the scrollback ring fills, virtual row zero advances.
-        NSUInteger current = [s scrollbackCount];
-        NSUInteger dropped = keyboardHistory + count > current ? keyboardHistory + count - current : 0;
-        keyboardHistory = current;
-        if (dropped > selAnchorRow) [self _dismissKeyboardSelection];
-        else {
+    // Once the scrollback ring fills, virtual row zero advances.
+    NSUInteger dropped = [s evictedLines] - evictedLinesSeen;
+    evictedLinesSeen = [s evictedLines];
+    if (dropped > findMatchRow) hasFindMatch = NO;
+    else findMatchRow -= dropped;
+    if (dropped > 0 && (hasSelection || selecting)) {
+        if (dropped > MIN(selAnchorRow, selEndRow)) {
+            selecting = NO;
+            [self _dismissSelection];
+        } else {
             selAnchorRow -= dropped;
             selEndRow -= dropped;
-            keyboardAnchor -= dropped * [s cols];
-            keyboardCaret -= dropped * [s cols];
+            if (keyboardSelection) {
+                keyboardAnchor -= dropped * [s cols];
+                keyboardCaret -= dropped * [s cols];
+            }
         }
     }
     if (scrollOffset > 0) {
@@ -1239,7 +1291,6 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
         NSInteger row = scrollOffset ? [self _topVisibleVirtualRow] + [session rows] - 1
                                      : [session scrollbackCount] + cursor.row;
         keyboardAnchor = keyboardCaret = MIN(limit, MAX(0, row * cols + cursor.col));
-        keyboardHistory = [session scrollbackCount];
     }
     NSInteger delta = arrow == NSLeftArrowFunctionKey ? -1 : arrow == NSRightArrowFunctionKey ? 1 :
                       arrow == NSUpArrowFunctionKey ? -cols : cols;
@@ -1267,8 +1318,8 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     [self setNeedsDisplay:YES];
 }
 
-- (void)_dismissKeyboardSelection {
-    if (!keyboardSelection) return;
+- (void)_dismissSelection {
+    if (!hasSelection) return;
     keyboardSelection = hasSelection = NO;
     [self setNeedsDisplay:YES];
 }
@@ -1316,11 +1367,6 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
         [self _extendSelection:uch];
         return;
     }
-    if (keyboardSelection) {
-        [self _dismissKeyboardSelection];
-        if (!ctrl && !alt && uch == 27) return;
-    }
-
     // Local scrollback shortcuts (Shift+PageUp/PageDown/Home/End)
     if (shift && !ctrl && !alt && ![session isAltScreen]) {
         NSUInteger page = (NSUInteger)([session rows] > 2 ? [session rows] - 1 : 1);
@@ -1345,6 +1391,12 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
             [self setNeedsDisplay:YES];
             return;
         }
+    }
+
+    // Any other key dismisses a mouse or keyboard selection. Escape stops here.
+    if (hasSelection) {
+        [self _dismissSelection];
+        if (!ctrl && !alt && uch == 27) return;
     }
 
     if (![session isRunning]) {
@@ -1824,7 +1876,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     BOOL activeFocus = (viewFocused && windowKey);
     int cshape = [session cursorShape];
 
-    NSColor *selectionColor = lt_color_rgba(0x62, 0x9E, 0xFF, 0.34);
+    NSColor *selectionColor = lt_color_rgba(0x62, 0x9E, 0xFF, 0.34 + 0.46 * copyFlash);
     NSColor *matchBgColor = lt_color_rgb(0xE5, 0xA5, 0x0A);
     NSColor *matchFgColor = lt_color_rgb(0x14, 0x16, 0x1A);
     NSColor *cursorColor = lt_color_rgb(0x78, 0xAE, 0xFF);

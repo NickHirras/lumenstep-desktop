@@ -1429,6 +1429,7 @@ static BOOL lt_session_has_elevated_foreground(int masterFd, pid_t childPid) {
             free(sbLines[slot].cells);
         }
         sbHead = (sbHead + 1) % sbCapacity;
+        evictedLines++;
     } else {
         slot = (sbHead + sbCount) % sbCapacity;
         sbCount++;
@@ -1534,6 +1535,10 @@ static BOOL lt_session_has_elevated_foreground(int masterFd, pid_t childPid) {
 }
 
 // --- Screen & scrollback inspection ---
+
+- (NSUInteger)evictedLines {
+    return evictedLines;
+}
 
 - (NSUInteger)scrollbackCount {
     return altScreen ? 0 : sbCount;

@@ -34,7 +34,7 @@ extern NSString *const LTTerminalElevatedDidChange;
     // Mouse and keyboard share one highlighted range in virtual rows.
     BOOL keyboardSelection;
     NSInteger keyboardAnchor, keyboardCaret;
-    NSUInteger keyboardHistory;
+    NSUInteger evictedLinesSeen;
     BOOL selecting;
     BOOL hasSelection;
     NSUInteger selAnchorRow;
@@ -62,6 +62,10 @@ extern NSString *const LTTerminalElevatedDidChange;
     BOOL visualBellActive;
     NSTimer *bellTimer;
     id bellTimerTarget;
+    CGFloat copyFlash; // 1 just after a copy, fading to 0
+    NSTimeInterval copyFlashStart;
+    NSTimer *copyFlashTimer;
+    id copyFlashTimerTarget;
 }
 
 - (id)initWithFrame:(NSRect)frame;
