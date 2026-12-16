@@ -15,7 +15,7 @@ dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
 if command -v xdg-user-dirs-update >/dev/null; then
     xdg-user-dirs-update || echo 'Unable to update XDG folders' >&2
 fi
-for name in DOCUMENTS DOWNLOAD PICTURES; do
+for name in DOCUMENTS DOWNLOAD PICTURES VIDEOS; do
     dir=$(xdg-user-dir "$name" 2>/dev/null || true)
     [[ $dir = /* ]] || continue
     if [[ $name = DOWNLOAD ]]; then name=DOWNLOADS; fi

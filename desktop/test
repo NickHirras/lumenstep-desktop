@@ -51,6 +51,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     test -z "${DISPLAY:-}"
     test ! -x /usr/bin/Xwayland
     if [[ -n ${LUMEN_TERMINAL_TEST:-} ]]; then source /desktop/terminal-test; exit 0; fi
+    if [[ -n ${LUMEN_CAPTURE_TEST:-} ]]; then source /desktop/capture-test; exit 0; fi
     if [[ -n ${LUMEN_GORM_TEST:-} ]]; then source /desktop/gorm-test; fi
     if [[ -n ${LUMEN_FAMILY_TEST:-} ]]; then source /desktop/family-test; fi
     # wl-paste expects all three standard file descriptors to be open.

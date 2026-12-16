@@ -1,0 +1,571 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Minimal Wayland wlr-screencopy frame streamer for LumenStep recordings.
+// Supports native cursor toggle (--cursor 0|1), region/window capture, and probing.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#include <wayland-client.h>
+
+#include "wlr-screencopy-unstable-v1-client.h"
+#include "xdg-output-unstable-v1-client.h"
+
+struct out_info {
+    struct wl_list link;
+    struct wl_output *wl_output;
+    struct zxdg_output_v1 *xdg_output;
+    uint32_t name_id;
+    char name[128];
+    int32_t x, y, width, height;
+    int32_t scale;
+    bool has_logical;
+};
+
+struct capture_state {
+    struct wl_display *display;
+    struct wl_registry *registry;
+    struct wl_shm *shm;
+    struct zwlr_screencopy_manager_v1 *screencopy;
+    struct zxdg_output_manager_v1 *xdg_output_mgr;
+    struct wl_list outputs;
+
+    // Reusable SHM frame buffer
+    int shm_fd;
+    void *shm_data;
+    size_t shm_size;
+    struct wl_shm_pool *pool;
+    struct wl_buffer *buffer;
+    uint32_t buf_format, buf_width, buf_height, buf_stride;
+
+    // Per-frame state
+    uint32_t frame_format, frame_width, frame_height, frame_stride;
+    uint32_t frame_flags;
+    bool frame_buffer_ready;
+    bool frame_done;
+    bool frame_failed;
+    bool probe_only;
+};
+
+static volatile sig_atomic_t g_stop = 0;
+
+static void on_signal(int sig) {
+    (void)sig;
+    g_stop = 1;
+}
+
+static void xdg_out_pos(void *data, struct zxdg_output_v1 *o, int32_t x, int32_t y) {
+    (void)o;
+    struct out_info *info = data;
+    info->x = x;
+    info->y = y;
+    info->has_logical = true;
+}
+
+static void xdg_out_size(void *data, struct zxdg_output_v1 *o, int32_t w, int32_t h) {
+    (void)o;
+    struct out_info *info = data;
+    info->width = w;
+    info->height = h;
+    info->has_logical = true;
+}
+
+static void xdg_out_done(void *data, struct zxdg_output_v1 *o) {
+    (void)data;
+    (void)o;
+}
+
+static void xdg_out_name(void *data, struct zxdg_output_v1 *o, const char *name) {
+    (void)o;
+    struct out_info *info = data;
+    if (name) {
+        snprintf(info->name, sizeof(info->name), "%s", name);
+    }
+}
+
+static void xdg_out_desc(void *data, struct zxdg_output_v1 *o, const char *desc) {
+    (void)data;
+    (void)o;
+    (void)desc;
+}
+
+static const struct zxdg_output_v1_listener xdg_out_listener = {
+    .logical_position = xdg_out_pos,
+    .logical_size = xdg_out_size,
+    .done = xdg_out_done,
+    .name = xdg_out_name,
+    .description = xdg_out_desc,
+};
+
+static void out_geom(void *data, struct wl_output *o, int32_t x, int32_t y,
+                     int32_t pw, int32_t ph, int32_t sub, const char *make,
+                     const char *model, int32_t tr) {
+    (void)o; (void)pw; (void)ph; (void)sub; (void)make; (void)model; (void)tr;
+    struct out_info *info = data;
+    if (!info->has_logical) {
+        info->x = x;
+        info->y = y;
+    }
+}
+
+static void out_mode(void *data, struct wl_output *o, uint32_t flags,
+                     int32_t w, int32_t h, int32_t refresh) {
+    (void)o; (void)refresh;
+    struct out_info *info = data;
+    if ((flags & WL_OUTPUT_MODE_CURRENT) && !info->has_logical) {
+        info->width = w;
+        info->height = h;
+    }
+}
+
+static void out_done(void *data, struct wl_output *o) {
+    (void)data; (void)o;
+}
+
+static void out_scale(void *data, struct wl_output *o, int32_t factor) {
+    (void)o;
+    struct out_info *info = data;
+    info->scale = factor > 0 ? factor : 1;
+}
+
+static void out_name(void *data, struct wl_output *o, const char *name) {
+    (void)o;
+    struct out_info *info = data;
+    if (name && !info->name[0]) {
+        snprintf(info->name, sizeof(info->name), "%s", name);
+    }
+}
+
+static void out_desc(void *data, struct wl_output *o, const char *desc) {
+    (void)data; (void)o; (void)desc;
+}
+
+static const struct wl_output_listener out_listener = {
+    .geometry = out_geom,
+    .mode = out_mode,
+    .done = out_done,
+    .scale = out_scale,
+    .name = out_name,
+    .description = out_desc,
+};
+
+static void reg_global(void *data, struct wl_registry *reg, uint32_t id,
+                       const char *iface, uint32_t version) {
+    struct capture_state *st = data;
+    if (strcmp(iface, wl_shm_interface.name) == 0) {
+        st->shm = wl_registry_bind(reg, id, &wl_shm_interface, 1);
+    } else if (strcmp(iface, zwlr_screencopy_manager_v1_interface.name) == 0) {
+        uint32_t v = version >= 3 ? 3 : version;
+        st->screencopy = wl_registry_bind(reg, id, &zwlr_screencopy_manager_v1_interface, v);
+    } else if (strcmp(iface, zxdg_output_manager_v1_interface.name) == 0) {
+        uint32_t v = version >= 3 ? 3 : version;
+        st->xdg_output_mgr = wl_registry_bind(reg, id, &zxdg_output_manager_v1_interface, v);
+    } else if (strcmp(iface, wl_output_interface.name) == 0) {
+        struct out_info *info = calloc(1, sizeof(*info));
+        if (!info) return;
+        info->name_id = id;
+        info->scale = 1;
+        uint32_t v = version >= 4 ? 4 : version;
+        info->wl_output = wl_registry_bind(reg, id, &wl_output_interface, v);
+        wl_output_add_listener(info->wl_output, &out_listener, info);
+        wl_list_insert(&st->outputs, &info->link);
+    }
+}
+
+static void reg_remove(void *data, struct wl_registry *reg, uint32_t id) {
+    (void)data; (void)reg; (void)id;
+}
+
+static const struct wl_registry_listener reg_listener = {
+    .global = reg_global,
+    .global_remove = reg_remove,
+};
+
+static void free_shm_buffer(struct capture_state *st) {
+    if (st->buffer) { wl_buffer_destroy(st->buffer); st->buffer = NULL; }
+    if (st->pool) { wl_shm_pool_destroy(st->pool); st->pool = NULL; }
+    if (st->shm_data && st->shm_data != MAP_FAILED) {
+        munmap(st->shm_data, st->shm_size);
+        st->shm_data = NULL;
+    }
+    if (st->shm_fd >= 0) { close(st->shm_fd); st->shm_fd = -1; }
+    st->shm_size = 0;
+    st->buf_width = st->buf_height = st->buf_stride = st->buf_format = 0;
+}
+
+static bool ensure_shm_buffer(struct capture_state *st, uint32_t fmt,
+                              uint32_t w, uint32_t h, uint32_t stride) {
+    if (st->buffer && st->buf_format == fmt && st->buf_width == w &&
+        st->buf_height == h && st->buf_stride == stride) {
+        return true;
+    }
+    free_shm_buffer(st);
+    size_t size = (size_t)stride * (size_t)h;
+    if (size == 0) return false;
+    int fd = memfd_create("lumen-screencopy", MFD_CLOEXEC);
+    if (fd < 0) return false;
+    if (ftruncate(fd, (off_t)size) < 0) {
+        close(fd);
+        return false;
+    }
+    void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (data == MAP_FAILED) {
+        close(fd);
+        return false;
+    }
+    struct wl_shm_pool *pool = wl_shm_create_pool(st->shm, fd, (int32_t)size);
+    if (!pool) {
+        munmap(data, size);
+        close(fd);
+        return false;
+    }
+    struct wl_buffer *buf = wl_shm_pool_create_buffer(pool, 0, (int32_t)w, (int32_t)h,
+                                                      (int32_t)stride, fmt);
+    if (!buf) {
+        wl_shm_pool_destroy(pool);
+        munmap(data, size);
+        close(fd);
+        return false;
+    }
+    st->shm_fd = fd;
+    st->shm_data = data;
+    st->shm_size = size;
+    st->pool = pool;
+    st->buffer = buf;
+    st->buf_format = fmt;
+    st->buf_width = w;
+    st->buf_height = h;
+    st->buf_stride = stride;
+    return true;
+}
+
+static const char *ffmpeg_pixfmt(uint32_t fmt) {
+    switch (fmt) {
+        case WL_SHM_FORMAT_ARGB8888:
+        case WL_SHM_FORMAT_XRGB8888:
+            return "bgr0";
+        case WL_SHM_FORMAT_ABGR8888:
+        case WL_SHM_FORMAT_XBGR8888:
+            return "rgb0";
+        case WL_SHM_FORMAT_RGBA8888:
+        case WL_SHM_FORMAT_RGBX8888:
+            return "abgr";
+        case WL_SHM_FORMAT_BGRA8888:
+        case WL_SHM_FORMAT_BGRX8888:
+            return "argb";
+        default:
+            return NULL;
+    }
+}
+
+static void frame_buffer(void *data, struct zwlr_screencopy_frame_v1 *frame,
+                         uint32_t format, uint32_t width, uint32_t height, uint32_t stride) {
+    struct capture_state *st = data;
+    st->frame_format = format;
+    st->frame_width = width;
+    st->frame_height = height;
+    st->frame_stride = stride;
+    st->frame_buffer_ready = true;
+    if (st->probe_only) {
+        st->frame_done = true;
+        return;
+    }
+    if (!ensure_shm_buffer(st, format, width, height, stride)) {
+        st->frame_failed = true;
+        st->frame_done = true;
+        return;
+    }
+    zwlr_screencopy_frame_v1_copy(frame, st->buffer);
+}
+
+static void frame_flags(void *data, struct zwlr_screencopy_frame_v1 *frame, uint32_t flags) {
+    (void)frame;
+    struct capture_state *st = data;
+    st->frame_flags = flags;
+}
+
+static void frame_ready(void *data, struct zwlr_screencopy_frame_v1 *frame,
+                        uint32_t tv_sec_hi, uint32_t tv_sec_lo, uint32_t tv_nsec) {
+    (void)frame; (void)tv_sec_hi; (void)tv_sec_lo; (void)tv_nsec;
+    struct capture_state *st = data;
+    st->frame_done = true;
+}
+
+static void frame_failed(void *data, struct zwlr_screencopy_frame_v1 *frame) {
+    (void)frame;
+    struct capture_state *st = data;
+    st->frame_failed = true;
+    st->frame_done = true;
+}
+
+static void frame_damage(void *data, struct zwlr_screencopy_frame_v1 *frame,
+                         uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    (void)data; (void)frame; (void)x; (void)y; (void)w; (void)h;
+}
+
+static void frame_linux_dmabuf(void *data, struct zwlr_screencopy_frame_v1 *frame,
+                               uint32_t fmt, uint32_t w, uint32_t h) {
+    (void)data; (void)frame; (void)fmt; (void)w; (void)h;
+}
+
+static void frame_buffer_done(void *data, struct zwlr_screencopy_frame_v1 *frame) {
+    (void)data; (void)frame;
+}
+
+static const struct zwlr_screencopy_frame_v1_listener frame_listener = {
+    .buffer = frame_buffer,
+    .flags = frame_flags,
+    .ready = frame_ready,
+    .failed = frame_failed,
+    .damage = frame_damage,
+    .linux_dmabuf = frame_linux_dmabuf,
+    .buffer_done = frame_buffer_done,
+};
+
+static bool write_all(int fd, const uint8_t *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                if (g_stop) return false;
+                continue;
+            }
+            return false;
+        }
+        if (n == 0) return false;
+        off += (size_t)n;
+    }
+    return true;
+}
+
+static struct out_info *pick_output(struct capture_state *st, const char *wanted,
+                                    bool has_region, int rx, int ry, int rw, int rh) {
+    struct out_info *info;
+    struct out_info *first = NULL;
+    int cx = rx + rw / 2;
+    int cy = ry + rh / 2;
+    wl_list_for_each(info, &st->outputs, link) {
+        if (!first) first = info;
+        if (wanted && wanted[0] && strcmp(info->name, wanted) == 0) {
+            return info;
+        }
+    }
+    if (has_region) {
+        wl_list_for_each(info, &st->outputs, link) {
+            if (cx >= info->x && cx < info->x + info->width &&
+                cy >= info->y && cy < info->y + info->height) {
+                return info;
+            }
+        }
+    }
+    return first;
+}
+
+static int64_t monotonic_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+int main(int argc, char **argv) {
+    int overlay_cursor = 1;
+    int fps = 30;
+    bool probe_only = false;
+    bool has_region = false;
+    int rx = 0, ry = 0, rw = 0, rh = 0;
+    const char *wanted_output = NULL;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--cursor") == 0 && i + 1 < argc) {
+            overlay_cursor = atoi(argv[++i]) ? 1 : 0;
+        } else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) {
+            fps = atoi(argv[++i]);
+            if (fps < 1) fps = 1;
+            if (fps > 60) fps = 60;
+        } else if (strcmp(argv[i], "--output") == 0 && i + 1 < argc) {
+            wanted_output = argv[++i];
+        } else if (strcmp(argv[i], "--region") == 0 && i + 1 < argc) {
+            if (sscanf(argv[++i], "%d,%d,%d,%d", &rx, &ry, &rw, &rh) == 4 && rw > 0 && rh > 0) {
+                has_region = true;
+            } else {
+                fprintf(stderr, "Invalid --region (expected x,y,w,h)\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--probe") == 0) {
+            probe_only = true;
+        } else {
+            fprintf(stderr, "Usage: %s [--cursor 0|1] [--fps N] [--output NAME] [--region x,y,w,h] [--probe]\n", argv[0]);
+            return 2;
+        }
+    }
+
+    signal(SIGPIPE, SIG_IGN);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_signal;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+
+    struct capture_state st;
+    memset(&st, 0, sizeof(st));
+    st.shm_fd = -1;
+    st.probe_only = probe_only;
+    wl_list_init(&st.outputs);
+
+    st.display = wl_display_connect(NULL);
+    if (!st.display) {
+        fprintf(stderr, "lumen-screencopy: could not connect to Wayland display\n");
+        return 1;
+    }
+    st.registry = wl_display_get_registry(st.display);
+    wl_registry_add_listener(st.registry, &reg_listener, &st);
+    wl_display_roundtrip(st.display);
+
+    if (st.xdg_output_mgr) {
+        struct out_info *info;
+        wl_list_for_each(info, &st.outputs, link) {
+            info->xdg_output = zxdg_output_manager_v1_get_xdg_output(st.xdg_output_mgr, info->wl_output);
+            zxdg_output_v1_add_listener(info->xdg_output, &xdg_out_listener, info);
+        }
+    }
+    wl_display_roundtrip(st.display);
+
+    if (!st.shm || !st.screencopy) {
+        fprintf(stderr, "lumen-screencopy: compositor missing wl_shm or wlr_screencopy\n");
+        return 1;
+    }
+
+    struct out_info *target = pick_output(&st, wanted_output, has_region, rx, ry, rw, rh);
+    if (!target) {
+        fprintf(stderr, "lumen-screencopy: no Wayland output found\n");
+        return 1;
+    }
+
+    int local_x = 0, local_y = 0, local_w = target->width, local_h = target->height;
+    if (has_region) {
+        int x1 = rx - target->x;
+        int y1 = ry - target->y;
+        int x2 = x1 + rw;
+        int y2 = y1 + rh;
+        if (x1 < 0) x1 = 0;
+        if (y1 < 0) y1 = 0;
+        if (target->width > 0 && x2 > target->width) x2 = target->width;
+        if (target->height > 0 && y2 > target->height) y2 = target->height;
+        local_x = x1;
+        local_y = y1;
+        local_w = x2 - x1;
+        local_h = y2 - y1;
+        if (local_w < 2 || local_h < 2) {
+            fprintf(stderr, "lumen-screencopy: region outside target output\n");
+            return 1;
+        }
+    }
+
+    int64_t interval_ns = 1000000000LL / fps;
+    int64_t next_tick = monotonic_ns();
+    int rc = 0;
+
+    while (!g_stop) {
+        st.frame_buffer_ready = false;
+        st.frame_done = false;
+        st.frame_failed = false;
+        st.frame_flags = 0;
+
+        struct zwlr_screencopy_frame_v1 *frame = has_region
+            ? zwlr_screencopy_manager_v1_capture_output_region(
+                  st.screencopy, overlay_cursor, target->wl_output,
+                  local_x, local_y, local_w, local_h)
+            : zwlr_screencopy_manager_v1_capture_output(
+                  st.screencopy, overlay_cursor, target->wl_output);
+        if (!frame) {
+            fprintf(stderr, "lumen-screencopy: failed to request frame\n");
+            rc = 1;
+            break;
+        }
+        zwlr_screencopy_frame_v1_add_listener(frame, &frame_listener, &st);
+
+        while (!st.frame_done && !g_stop) {
+            if (wl_display_dispatch(st.display) < 0) {
+                st.frame_failed = true;
+                break;
+            }
+        }
+        zwlr_screencopy_frame_v1_destroy(frame);
+
+        if (g_stop) break;
+        if (st.frame_failed || !st.frame_buffer_ready) {
+            fprintf(stderr, "lumen-screencopy: frame capture failed\n");
+            rc = 1;
+            break;
+        }
+
+        const char *pixfmt = ffmpeg_pixfmt(st.frame_format);
+        if (!pixfmt) {
+            fprintf(stderr, "lumen-screencopy: unsupported wl_shm format 0x%x\n", st.frame_format);
+            rc = 1;
+            break;
+        }
+
+        if (probe_only) {
+            printf("%u %u %s\n", st.frame_width, st.frame_height, pixfmt);
+            fflush(stdout);
+            break;
+        }
+
+        bool y_invert = (st.frame_flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
+        size_t row_bytes = (size_t)st.frame_width * 4;
+        const uint8_t *base = (const uint8_t *)st.shm_data;
+        bool wrote = true;
+        if (!y_invert && st.frame_stride == row_bytes) {
+            wrote = write_all(STDOUT_FILENO, base, row_bytes * st.frame_height);
+        } else {
+            for (uint32_t row = 0; row < st.frame_height; row++) {
+                uint32_t src_row = y_invert ? (st.frame_height - 1 - row) : row;
+                if (!write_all(STDOUT_FILENO, base + (size_t)src_row * st.frame_stride, row_bytes)) {
+                    wrote = false;
+                    break;
+                }
+            }
+        }
+        if (!wrote) {
+            break;
+        }
+
+        next_tick += interval_ns;
+        int64_t now = monotonic_ns();
+        if (next_tick < now - interval_ns * 2) {
+            next_tick = now;
+        }
+        if (next_tick > now) {
+            int64_t wait_ns = next_tick - now;
+            struct timespec req = {
+                .tv_sec = wait_ns / 1000000000LL,
+                .tv_nsec = wait_ns % 1000000000LL,
+            };
+            nanosleep(&req, NULL);
+        }
+    }
+
+    free_shm_buffer(&st);
+    struct out_info *it, *tmp;
+    wl_list_for_each_safe(it, tmp, &st.outputs, link) {
+        wl_list_remove(&it->link);
+        if (it->xdg_output) zxdg_output_v1_destroy(it->xdg_output);
+        if (it->wl_output) wl_output_destroy(it->wl_output);
+        free(it);
+    }
+    if (st.xdg_output_mgr) zxdg_output_manager_v1_destroy(st.xdg_output_mgr);
+    if (st.screencopy) zwlr_screencopy_manager_v1_destroy(st.screencopy);
+    if (st.shm) wl_shm_destroy(st.shm);
+    if (st.registry) wl_registry_destroy(st.registry);
+    wl_display_disconnect(st.display);
+    return rc;
+}

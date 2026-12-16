@@ -48,16 +48,24 @@ RUN patch -p1 < /tmp/appmenu.patch && \
     ninja -C out -j 8 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
 FROM toolchain AS native
 WORKDIR /native
-COPY desktop/input.patch desktop/unified.patch desktop/dock.patch /tmp/
+COPY desktop/input.patch desktop/unified.patch desktop/dock.patch desktop/windows.patch /tmp/
 RUN apt-get update && apt-get install -y --no-install-recommends libudev-dev libxml2-dev libpango1.0-dev libpng-dev && \
     curl -fsSL https://deb.debian.org/debian/pool/main/l/labwc/labwc_0.8.3.orig.tar.gz -o labwc.tar.gz && \
     echo '746be2ff2d0c0c0b795c97fa24c7058f75586685c88a1194c243b6a846f938a5  labwc.tar.gz' | sha256sum -c - && \
     tar xzf labwc.tar.gz --strip-components=1 && \
-    patch -p1 < /tmp/input.patch && patch -p1 < /tmp/unified.patch && patch -p1 < /tmp/dock.patch && \
+    patch -p1 < /tmp/input.patch && patch -p1 < /tmp/unified.patch && patch -p1 < /tmp/dock.patch && patch -p1 < /tmp/windows.patch && \
     meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
     ninja -C out -j 8 && \
     meson setup compat --prefix=/usr --wrap-mode=nofallback -Dxwayland=enabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
     ninja -C compat -j 8
+FROM toolchain AS screencopy
+WORKDIR /sc
+COPY desktop/lumen-screencopy.c /sc/
+RUN wayland-scanner client-header /src/protocol/wlr-screencopy-unstable-v1.xml wlr-screencopy-unstable-v1-client.h && \
+    wayland-scanner private-code /src/protocol/wlr-screencopy-unstable-v1.xml wlr-screencopy-unstable-v1-code.c && \
+    wayland-scanner client-header /usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml xdg-output-unstable-v1-client.h && \
+    wayland-scanner private-code /usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml xdg-output-unstable-v1-code.c && \
+    gcc -O2 -Wall -Wextra -o /tmp/lumen-screencopy lumen-screencopy.c wlr-screencopy-unstable-v1-code.c xdg-output-unstable-v1-code.c $(pkg-config --cflags --libs wayland-client)
 FROM docker.io/library/debian:trixie-slim AS locker
 RUN apt-get update && apt-get install -y --no-install-recommends meson gcc pkg-config curl ca-certificates xz-utils libcairo2-dev libpam0g-dev libwayland-dev libxkbcommon-dev wayland-protocols
 WORKDIR /locker
@@ -113,8 +121,11 @@ COPY terminal/install-font /tmp/install-font
 RUN bash /tmp/install-font
 COPY terminal /work/terminal
 RUN bash terminal/build.sh && cp -r build/terminal/LumenTerminal.app /opt/
-COPY desktop/LumenSettings.m desktop/build-settings desktop/
-RUN bash desktop/build-settings
+COPY desktop/LumenSettings.m desktop/build-settings desktop/LumenCapture.m desktop/build-capture desktop/shutter.py desktop/
+RUN bash desktop/build-settings && bash desktop/build-capture && python3 desktop/shutter.py /opt/lumen/shutter.wav
+COPY --from=screencopy /tmp/lumen-screencopy /opt/lumen/lumen-screencopy
+COPY login/show-capture /usr/lib/lumenstep/show-capture
+RUN chmod 755 /usr/lib/lumenstep/show-capture && apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY desktop/art.py desktop/
 COPY login/greeter login/greeter/
 RUN bash login/greeter/build
