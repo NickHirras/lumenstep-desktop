@@ -37,8 +37,14 @@ def verify(mode):
             None, Gio.DBusCallFlags.NONE, 5000, None).unpack()
         windows = subprocess.check_output(['wlrctl', 'toplevel', 'list'], text=True)
         lines = windows.splitlines()
-        gtk3_ok = any(f'GTK3 {theme}' in line and BUTTON_LAYOUT in line and '#ff6159' in line for line in lines)
-        gtk4_ok = any(f'GTK4 {theme}' in line and BUTTON_LAYOUT in line for line in lines)
+        gtk3_ok = any(
+            f'GTK3 {theme}' in line and BUTTON_LAYOUT in line and '#ff6159 14x14@24' in line
+            for line in lines
+        )
+        gtk4_ok = any(
+            f'GTK4 {theme}' in line and BUTTON_LAYOUT in line and '16x16@24' in line
+            for line in lines
+        )
         if (scheme == (1 if dark else 2) and layout == BUTTON_LAYOUT
                 and gtk3_ok and gtk4_ok
                 and all(token in windows for token in wanted)
