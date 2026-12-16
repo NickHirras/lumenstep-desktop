@@ -185,9 +185,14 @@ static NSString *formatMediaDuration(double seconds)
 
 static BOOL isTextExtension(NSString *ext)
 {
-    return [[NSArray arrayWithObjects:@"txt", @"md", @"markdown", @"rtf", @"m", @"h", @"c", @"py", @"sh",
+    return [[NSArray arrayWithObjects:@"txt", @"md", @"markdown", @"mdown", @"mkd", @"rtf", @"m", @"h", @"c", @"py", @"sh",
              @"json", @"plist", @"xml", @"html", @"css", @"js", @"yml", @"yaml", @"ini", @"cfg", @"conf", @"log", nil]
             containsObject:ext];
+}
+
+static BOOL isMarkdownExtension(NSString *ext)
+{
+    return [[NSArray arrayWithObjects:@"md", @"markdown", @"mdown", @"mkd", nil] containsObject:ext];
 }
 
 static BOOL isCodeExtension(NSString *ext)
@@ -211,6 +216,9 @@ static NSString *kind(FSNode *node)
         @"Rich text", @"rtf",
         @"Plain text", @"txt",
         @"Markdown", @"md",
+        @"Markdown", @"markdown",
+        @"Markdown", @"mdown",
+        @"Markdown", @"mkd",
         @"Debian package", @"deb",
         @"Archive", @"tar",
         @"Archive", @"gz",

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Interactive Quick Look preview window (images, text/RTF, folders, packages, video & audio)
+// Interactive Quick Look preview window (images, text/RTF/Markdown, folders, packages, video & audio)
 // for the Lumen Files viewer.
 
 @interface NSObject (LumenQuickLookHost)
@@ -849,6 +849,7 @@ static double lumenMonotonicSeconds(void)
     LumenQuickLookChrome *chrome;
     NSScrollView *textScroll;
     NSTextView *textView;
+    NSString *markdownSource;
     LumenQuickLookMediaView *mediaView;
     BOOL textMode;
     BOOL rtfMode;
@@ -873,7 +874,11 @@ static double lumenMonotonicSeconds(void)
     }
     [textView setDrawsBackground:YES];
     [textView setBackgroundColor:bg];
-    if (!rtfMode) {
+    if (markdownSource) {
+        // Fonts and colors are baked into the rendered text.
+        NSAttributedString *rendered = renderMarkdown(markdownSource);
+        if (rendered) [[textView textStorage] setAttributedString:rendered];
+    } else if (!rtfMode) {
         NSColor *ink = LMColorInk();
         [textView setTextColor:ink];
         [textView setInsertionPointColor:ink];
@@ -918,11 +923,13 @@ static double lumenMonotonicSeconds(void)
     [textScroll setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [textScroll setHasVerticalScroller:YES];
     [textScroll setBorderType:NSNoBorder];
-    textView = [[NSTextView alloc] initWithFrame:[[textScroll contentView] bounds]];
+    textView = [[LumenMarkdownTextView alloc] initWithFrame:[[textScroll contentView] bounds]];
     [textView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [textView setEditable:NO];
     [textView setSelectable:YES];
-    [textView setTextContainerInset:NSMakeSize(20, 16)];
+    // Keep padding out of the container. GNUstep measures indents from its edge.
+    [[textView textContainer] setLineFragmentPadding:0];
+    [textView setTextContainerInset:NSMakeSize(25, 16)];
     [textScroll setDocumentView:textView];
     [textScroll setHidden:YES];
     [chrome addSubview:textScroll];
@@ -948,6 +955,7 @@ static double lumenMonotonicSeconds(void)
     [chrome release];
     [textScroll release];
     [textView release];
+    [markdownSource release];
     [super dealloc];
 }
 
@@ -980,6 +988,8 @@ static double lumenMonotonicSeconds(void)
     textMode = NO;
     rtfMode = NO;
     mediaMode = NO;
+    [markdownSource release];
+    markdownSource = nil;
 
     [mediaView stopPlayback];
     [mediaView setHidden:YES];
@@ -1035,8 +1045,13 @@ static double lumenMonotonicSeconds(void)
                 NSFont *font = isCodeExtension(ext)
                     ? ([NSFont userFixedPitchFontOfSize:12.5] ?: LMFont(13, NO))
                     : LMFont(14, NO);
-                [textView setFont:font];
-                [textView setString:plain];
+                if (isMarkdownExtension(ext)) {
+                    markdownSource = [plain copy];
+                    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesQuickLook: markdown %@", [node name]);
+                }
+                // Replace the storage so no layout carries over from a formatted document.
+                [[textView textStorage] setAttributedString:[[[NSAttributedString alloc] initWithString:plain
+                    attributes:[NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName]] autorelease]];
                 NSString *trimmed = [plain hasSuffix:@"\n"] ? [plain substringToIndex:[plain length] - 1] : plain;
                 NSUInteger lines = [trimmed length] ? [[trimmed componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] count] : 0;
                 meta = [NSString stringWithFormat:@"%@  ·  %lu lines  ·  %@",
@@ -1054,7 +1069,7 @@ static double lumenMonotonicSeconds(void)
 
     if (textMode) {
         [self applyTextAppearance];
-        [textView scrollRangeToVisible:NSMakeRange(0, 0)];
+        [textView scrollPoint:NSZeroPoint];
     }
     [chrome configureWithNode:node image:image folderChildren:children metaSummary:meta
                    isTextMode:textMode isMediaMode:mediaMode];

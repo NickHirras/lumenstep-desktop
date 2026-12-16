@@ -7,7 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libaddresses-dev gnumail.app libpantomime-dev && rm -rf /var/lib/apt/lists/*
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-xlib librsvg2-common appmenu-gtk3-module gir1.2-dbusmenu-gtk3-0.4 \
-    featherpad mousepad libdbusmenu-glib-dev libglib2.0-dev pkg-config \
+    featherpad mousepad libdbusmenu-glib-dev libglib2.0-dev libmd4c-dev pkg-config \
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
     gstreamer1.0-plugins-ugly gstreamer1.0-libav && rm -rf /var/lib/apt/lists/*

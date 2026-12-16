@@ -7,4 +7,4 @@ echo '{ NSExecutable = FilesDemo; NSPrincipalClass = FilesDemo; }' > "$bundle/Re
 framework=$(find /usr/lib -type d -name FSNode.framework -print -quit)
 gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -I "$framework/Versions/1/Headers" \
     -o "$bundle/FilesDemo" files/FilesDemo.m $(gnustep-config --gui-libs) \
-    $(pkg-config --cflags --libs gio-2.0 gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0) -lpthread -lm
+    $(pkg-config --cflags --libs gio-2.0 gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 md4c) -lpthread -lm

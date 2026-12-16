@@ -16,7 +16,7 @@ if [[ ! -f build/Lumen.theme/Lumen ]]; then ./lumen build; fi
 mkdir -p build/files
 python3 pikopixel/afterglow.py build/files/Afterglow.png
 binary=build/files/FilesDemo.bundle/FilesDemo
-if [[ ! -f "$binary" || files/FilesDemo.m -nt "$binary" || files/FilesTypes.inc -nt "$binary" || files/FilesMedia.inc -nt "$binary" || files/FilesQuickLook.inc -nt "$binary" || kit/LumenKit.h -nt "$binary" || files/compile -nt "$binary" ]]; then
+if [[ ! -f "$binary" || files/FilesDemo.m -nt "$binary" || files/FilesTypes.inc -nt "$binary" || files/FilesMedia.inc -nt "$binary" || files/FilesQuickLook.inc -nt "$binary" || files/FilesMarkdown.inc -nt "$binary" || kit/LumenKit.h -nt "$binary" || files/compile -nt "$binary" ]]; then
     podman run --rm --network=none -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" \
         -v "$PWD/build/files:/work/build/files" "$image" bash files/compile
 fi
@@ -25,6 +25,10 @@ opts=(--rm --init --network=none -e HOME=/tmp -v "$PWD/build/Lumen.theme:/work/b
       -v "$PWD/files:/demo:ro" -v "$PWD/build/files/Afterglow.png:/seed/Afterglow.png:ro"
       -v "$PWD/files/FieldNotes.rtf:/seed/FieldNotes.rtf:ro")
 if [[ $mode == test ]]; then
+    podman run --rm --init --network=none -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" "$image" bash -ec '
+        gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -o /tmp/markdown-test files/markdown-test.m \
+            $(gnustep-config --gui-libs) $(pkg-config --cflags --libs md4c)
+        HOME=/tmp xvfb-run -a /tmp/markdown-test files/markdown-sample.md'
     exec podman run "${opts[@]}" -e LUMEN_FILES_TEST=1 -v "$PWD/build/files:/out" "$image" \
         xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test.sh
 fi

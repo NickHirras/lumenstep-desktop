@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 #import "FilesTypes.inc"
 #import "FilesMedia.inc"
+#import "FilesMarkdown.inc"
 #import "FilesQuickLook.inc"
 
 @interface NSObject (WorkspaceViewer)
@@ -1275,7 +1276,7 @@
     if ([selection isLink] || !isStrictlyInsideRoot(path)) return;
     NSString *ext = [[path pathExtension] lowercaseString];
     if (getenv("LUMEN_PERSONAL") && sender != nil &&
-        [[NSArray arrayWithObjects:@"txt", @"md", @"markdown", nil] containsObject:ext]) {
+        ([ext isEqual:@"txt"] || isMarkdownExtension(ext))) {
         NSString *launcher = installedSession() ? @"/usr/bin/lumen-editor" : @"/work/editor/start";
         if ([[NSFileManager defaultManager] isExecutableFileAtPath:launcher]) {
             NSArray *args = installedSession() ? [NSArray arrayWithObject:path] :

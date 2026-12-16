@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 cd /out
+export XDG_RUNTIME_DIR=$(mktemp -d)
 bash /demo/start >run.log 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
@@ -140,6 +141,37 @@ if command -v ffmpeg >/dev/null 2>&1; then
         exit 1
     fi
 fi
+# Markdown opens formatted in Quick Look. Plain text opened next keeps no styling.
+xdotool windowfocus "$win" key Escape sleep .25
+cp /demo/markdown-sample.md "/tmp/Studio/Notes/A Sample.md"
+cp /demo/markdown-sample.md "/tmp/Studio/Notes/B Source.txt"
+click 69 188
+grep -Fq 'Files: Notes, 4 items, query <>' run.log
+click 292 143
+xdotool windowfocus "$win" key space
+mwin=$(timeout 8 xdotool search --sync --onlyvisible --name '^A Sample.md$' | head -1)
+sleep .5
+grep -Fq 'FilesQuickLook: markdown A Sample.md' run.log
+import -window "$mwin" markdown.png
+xdotool windowsize "$mwin" 640 600 sleep .6
+import -window "$mwin" markdown-tall.png
+xdotool mousemove --window "$mwin" 300 400 click --repeat 90 --delay 12 5 sleep .6
+import -window "$mwin" markdown-end.png
+test "$(compare -metric AE markdown-tall.png markdown-end.png null: 2>&1 || test "$?" = 1)" -gt 10000
+# A live appearance change restyles the document without losing the place.
+echo 'dark 3465D8 0' >"$XDG_RUNTIME_DIR/next"
+mv "$XDG_RUNTIME_DIR/next" "$XDG_RUNTIME_DIR/lumen-appearance"
+sleep 1
+import -window "$mwin" markdown-dark.png
+rm "$XDG_RUNTIME_DIR/lumen-appearance"
+sleep 1
+xdotool windowfocus "$mwin" key Right
+twin=$(timeout 8 xdotool search --sync --onlyvisible --name '^B Source.txt$' | head -1)
+sleep .4
+import -window "$twin" markdown-source.png
+test "$(compare -metric AE markdown-tall.png markdown-source.png null: 2>&1 || test "$?" = 1)" -gt 10000
+xdotool windowfocus "$twin" key space sleep .3
+
 if grep -Ei 'exception|unrecognized selector' run.log; then
     echo "Objective-C exception in run.log" >&2
     exit 1
