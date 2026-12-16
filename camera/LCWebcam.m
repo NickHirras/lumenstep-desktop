@@ -41,6 +41,25 @@
     statusMessage = [msg copy];
 }
 
+static NSString *preferredWebcamPath(void) {
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    NSString *configPath = nil;
+    if (xdg && xdg[0] == '/') {
+        configPath = [[NSString stringWithUTF8String:xdg] stringByAppendingPathComponent:@"lumenstep-media.json"];
+    } else {
+        configPath = [NSHomeDirectory() stringByAppendingPathComponent:@".config/lumenstep-media.json"];
+    }
+    NSData *data = [NSData dataWithContentsOfFile:configPath];
+    if (!data) return nil;
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if (![parsed isKindOfClass:[NSDictionary class]]) return nil;
+    id webcam = [(NSDictionary *)parsed objectForKey:@"webcam"];
+    if ([webcam isKindOfClass:[NSString class]] && [(NSString *)webcam hasPrefix:@"/dev/video"]) {
+        return (NSString *)webcam;
+    }
+    return nil;
+}
+
 - (BOOL)activateWithUserConsentError:(NSString **)errorOut {
     if (active && deviceFd >= 0) return YES;
 
@@ -52,10 +71,17 @@
         return NO;
     }
 
+    NSMutableArray *candidates = [NSMutableArray array];
+    NSString *preferred = preferredWebcamPath();
+    if (preferred) [candidates addObject:preferred];
     for (int idx = 0; idx < 4; idx++) {
-        char pathBuf[32];
-        snprintf(pathBuf, sizeof(pathBuf), "/dev/video%d", idx);
-        if (access(pathBuf, R_OK | W_OK) != 0) continue;
+        NSString *path = [NSString stringWithFormat:@"/dev/video%d", idx];
+        if (![candidates containsObject:path]) [candidates addObject:path];
+    }
+
+    for (NSString *candidate in candidates) {
+        const char *pathBuf = [candidate fileSystemRepresentation];
+        if (!pathBuf || access(pathBuf, R_OK | W_OK) != 0) continue;
 
         int fd = v4l2_open(pathBuf, O_RDWR | O_NONBLOCK, 0);
         if (fd < 0) continue;
@@ -84,7 +110,7 @@
         frameWidth = (NSInteger)fmt.fmt.pix.width;
         frameHeight = (NSInteger)fmt.fmt.pix.height;
         [devicePath release];
-        devicePath = [[NSString stringWithUTF8String:pathBuf] copy];
+        devicePath = [candidate copy];
         [deviceName release];
         deviceName = [[NSString stringWithUTF8String:(const char *)cap.card] copy];
         active = YES;

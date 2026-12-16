@@ -15,6 +15,7 @@ import socket
 import subprocess
 import threading
 import time
+import media
 
 try:
     import gi
@@ -160,35 +161,7 @@ def window_at_point(windows: list[dict], x: float, y: float) -> dict | None:
 
 def discover_webcams(sysfs_root: str | Path = '/sys/class/video4linux') -> list[dict]:
     """Passively enumerate V4L2 video nodes via sysfs without opening hardware."""
-    override = os.environ.get('LUMEN_CAPTURE_WEBCAM_DEVICE', '').strip()
-    if override:
-        return [{'device': override, 'name': Path(override).name}]
-    if os.environ.get('LUMEN_CAPTURE_TEST_WEBCAM') == '1':
-        return [{'device': 'testsrc2', 'name': 'Test Webcam'}]
-    root = Path(sysfs_root)
-    if not root.is_dir():
-        return []
-    found = []
-    for entry in sorted(root.iterdir(), key=lambda p: p.name):
-        if not re.fullmatch(r'video\d+', entry.name):
-            continue
-        dev = Path('/dev') / entry.name
-        if not dev.exists() or not os.access(dev, os.R_OK):
-            continue
-        # On V4L2 multi-node cameras, index 0 is the primary capture stream;
-        # metadata-only companion nodes typically have index > 0.
-        try:
-            idx_text = (entry / 'index').read_text(encoding='utf-8').strip()
-            if idx_text.isdigit() and int(idx_text) != 0:
-                continue
-        except OSError:
-            pass
-        try:
-            name = (entry / 'name').read_text(encoding='utf-8').strip()
-        except OSError:
-            name = entry.name
-        found.append({'device': str(dev), 'name': name or entry.name})
-    return found
+    return media.discover_webcams(sysfs_root)
 
 
 def discover_outputs() -> list[dict]:
@@ -1074,6 +1047,15 @@ class Capture:
             if self.process:
                 self.process.poll()
 
+    def _active_webcam(self) -> dict | None:
+        preferred = None
+        settings_obj = getattr(self.desktop, 'settings', None)
+        if settings_obj is not None:
+            preferred = getattr(settings_obj, 'selected_webcam', None)
+        if preferred is None:
+            preferred = media.load_selected_webcam(self.personal)
+        return media.select_preferred_webcam(self.webcams, preferred)
+
     def _snapshot(self) -> dict:
         win_index = -1
         if self.selected_window:
@@ -1092,6 +1074,7 @@ class Capture:
         if self.selected_region:
             rx, ry, rw, rh = self.selected_region
             region_text = f'{rw} × {rh} at ({rx}, {ry})'
+        active_cam = self._active_webcam()
         return {
             'mode': self.prefs['mode'],
             'kind': self.prefs['kind'],
@@ -1112,8 +1095,8 @@ class Capture:
             'deviceAudioLabel': self.audio['device_label'] or 'No audio output detected',
             'micAudioAvailable': bool(self.audio['mic_id']),
             'micAudioLabel': self.audio['mic_label'] or 'No microphone detected',
-            'webcamAvailable': bool(self.webcams),
-            'webcamLabel': self.webcams[0]['name'] if self.webcams else 'No webcam detected',
+            'webcamAvailable': bool(active_cam),
+            'webcamLabel': active_cam['name'] if active_cam else 'No webcam detected',
             'state': self.state,
             'note': self.status_note,
             'lastSaved': self.last_saved,
@@ -1360,7 +1343,8 @@ class Capture:
         self._refresh_environment()
         device_audio = self.audio['device_id'] if self.prefs['deviceAudio'] else None
         mic_audio = self.audio['mic_id'] if self.prefs['micAudio'] else None
-        webcam_device = self.webcams[0]['device'] if (self.prefs['webcam'] and self.webcams) else None
+        active_cam = self._active_webcam()
+        webcam_device = active_cam['device'] if (self.prefs['webcam'] and active_cam) else None
 
         target_dir = Path(self.prefs['videosDir'])
         target_dir.mkdir(parents=True, exist_ok=True)

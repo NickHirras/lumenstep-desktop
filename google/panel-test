@@ -15,9 +15,12 @@ if [[ ${1:-} != seat ]]; then
         -n --daemonize --exit-idle-time=-1 \
         -L 'module-native-protocol-unix socket=/tmp/lumen-pulse/socket auth-anonymous=1' \
         -L 'module-null-sink sink_name=speaker' \
+        -L 'module-null-sink sink_name=headphones' \
         -L 'module-null-source source_name=mic1' -L 'module-null-source source_name=mic2'
     export PULSE_SERVER=unix:/tmp/lumen-pulse/socket
+    pactl set-default-sink speaker
     pactl set-default-source mic1
+    export LUMEN_MEDIA_TEST_WEBCAMS='[{"device":"/dev/video0","name":"Built-in Webcam"},{"device":"/dev/video2","name":"USB Studio Cam"}]'
     export LUMEN_LOGIN=1 LUMEN_PERSONAL=1 LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_OUT="$LUMEN_RUN/out"
     export XDG_CURRENT_DESKTOP=LumenStep XDG_DATA_DIRS="$root:/usr/local/share:/usr/share"
     export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 GDK_BACKEND=wayland
@@ -81,28 +84,115 @@ def check():
             profile_service.assert_called_with('name', 'Robin Hill')
             GLib.idle_add(desktop.settings.show, 0)
             time.sleep(.5)
-            # The panel is just 36 px tall. Exercise the actual switch below
-            # it, catching popovers that open above the visible output.
-            position = []
-            def locate_sound():
-                bounds = desktop.settings.sound.get_allocation()
-                position.append(bounds.x + bounds.width // 2)
-                return False
-            GLib.idle_add(locate_sound)
-            for _ in range(20):
-                if position:
-                    break
-                time.sleep(.05)
-            click(position[0],18)
-            for expected in ('yes', 'no'):
-                click(position[0]+100,157)
-                for _ in range(30):
-                    if expected in audio('get-sink-mute','speaker'):
-                        break
+            # The panel is just 36 px tall. Exercise the Media Controls popover
+            # below it, catching popovers that open above the visible output.
+            from pathlib import Path
+            import json
+            def ui_call(fn):
+                box = []
+                def run():
+                    box.append(fn())
+                    return False
+                GLib.idle_add(run)
+                for _ in range(40):
+                    if box:
+                        return box[0]
+                    time.sleep(.05)
+                raise AssertionError('Timed out waiting for GTK main loop')
+
+            def wait_until(predicate, timeout=3.0):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    if predicate():
+                        return
                     time.sleep(.1)
-                assert expected in audio('get-sink-mute','speaker')
+                raise AssertionError('Timed out waiting for media state update')
+
+            sound_x = ui_call(lambda: (
+                lambda b: b.x + b.width // 2
+            )(desktop.settings.sound.get_allocation()))
+            click(sound_x, 18)
+            time.sleep(.4)
+
+            def widget_screen_center(widget):
+                pop = desktop.settings.popover
+                pa = pop.get_allocation()
+                wa = widget.get_allocation()
+                rel = widget.translate_coordinates(pop, wa.width // 2, wa.height // 2)
+                assert rel is not None, 'Widget not mapped inside popover'
+                # Gtk.Popover on GtkLayerShell anchors centered below self.sound (36 px panel).
+                panel_w = desktop.panel.get_allocated_width()
+                panel_h = desktop.panel.get_allocated_height()
+                pop_x = max(0, min(panel_w - pa.width, sound_x - pa.width // 2))
+                return pop_x + rel[0], panel_h + rel[1]
+
+            subprocess.run(['grim', str(OUT / 'media-popover.png')], check=True)
+
+            # Output Mute / Unmute via real Wayland pointer below the 36 px panel
+            out_mx, out_my = ui_call(lambda: widget_screen_center(desktop.settings.media_popover.output_mute_btn))
+            assert out_my > 40, f'Expected popover below 36 px panel, got y={out_my}'
+            for expected in ('yes', 'no'):
+                click(out_mx, out_my)
+                wait_until(lambda exp=expected: exp in audio('get-sink-mute', 'speaker'))
+
+            # Output volume adjustment
+            ui_call(lambda: desktop.settings.media_popover.output_scale.set_value(45))
+            wait_until(lambda: '45%' in audio('get-sink-volume', 'speaker'))
+
+            # Input Mute / Unmute via real Wayland pointer
+            in_mx, in_my = ui_call(lambda: widget_screen_center(desktop.settings.media_popover.input_mute_btn))
+            assert in_my > out_my, f'Expected input mute below output mute ({in_my} <= {out_my})'
+            for expected in ('yes', 'no'):
+                click(in_mx, in_my)
+                wait_until(lambda exp=expected: exp in audio('get-source-mute', 'mic1'))
+
+            # Input volume adjustment (then restore 100% for the System Settings check below)
+            ui_call(lambda: desktop.settings.media_popover.input_scale.set_value(60))
+            wait_until(lambda: '60%' in audio('get-source-volume', 'mic1'))
+            ui_call(lambda: desktop.settings.media_popover.input_scale.set_value(100))
+            wait_until(lambda: '100%' in audio('get-source-volume', 'mic1'))
+
+            # Output device switching (speaker -> headphones -> speaker)
+            ui_call(lambda: desktop.settings.media_popover.output_picker.button.clicked())
+            time.sleep(.25)
+            subprocess.run(['grim', str(OUT / 'media-popover-expanded.png')], check=True)
+            ui_call(lambda: desktop.settings.media_popover.output_picker.list_box.get_children()[1].clicked())
+            wait_until(lambda: audio('get-default-sink') == 'headphones')
+            ui_call(lambda: desktop.settings.media_popover.output_picker.button.clicked())
+            time.sleep(.2)
+            ui_call(lambda: desktop.settings.media_popover.output_picker.list_box.get_children()[0].clicked())
+            wait_until(lambda: audio('get-default-sink') == 'speaker')
+
+            # Input device switching (mic1 -> mic2 -> mic1)
+            ui_call(lambda: desktop.settings.media_popover.input_picker.button.clicked())
+            time.sleep(.2)
+            ui_call(lambda: desktop.settings.media_popover.input_picker.list_box.get_children()[1].clicked())
+            wait_until(lambda: audio('get-default-source') == 'mic2')
+            ui_call(lambda: desktop.settings.media_popover.input_picker.button.clicked())
+            time.sleep(.2)
+            ui_call(lambda: desktop.settings.media_popover.input_picker.list_box.get_children()[0].clicked())
+            wait_until(lambda: audio('get-default-source') == 'mic1')
+
+            # Webcam device switching + persistence
+            ui_call(lambda: desktop.settings.media_popover.webcam_picker.button.clicked())
+            time.sleep(.2)
+            ui_call(lambda: desktop.settings.media_popover.webcam_picker.list_box.get_children()[1].clicked())
+            media_cfg = Path.home() / '.config/lumenstep-media.json'
+            wait_until(lambda: media_cfg.is_file() and json.loads(media_cfg.read_text()).get('webcam') == '/dev/video2')
+
+            # Also verify Dark mode rendering of the Media popover (with Output muted)
+            ui_call(lambda: desktop.settings.appearance.set_mode('dark'))
+            click(out_mx, out_my)
+            wait_until(lambda: 'yes' in audio('get-sink-mute', 'speaker'))
+            time.sleep(.3)
+            subprocess.run(['grim', str(OUT / 'media-popover-dark.png')], check=True)
+            click(out_mx, out_my)
+            wait_until(lambda: 'no' in audio('get-sink-mute', 'speaker'))
+            ui_call(lambda: desktop.settings.appearance.set_mode('light'))
+            time.sleep(.2)
+
             click(480,338)
-            print('Verified top bar volume popover below the panel')
+            print('Verified top bar Media Controls popover (output/input/webcam selection, volume, mute/unmute)')
             click(480,338)
             click(945,539)
             click(664,587)
@@ -115,8 +205,6 @@ def check():
             assert audio('get-default-source') == 'mic2'
             assert 'no' in audio('get-source-mute','mic2')
             print('Verified native microphone selection, level and mute')
-            from pathlib import Path
-            import json
             import xml.etree.ElementTree as ET
             click(482,725)
             assert (OUT/'settings-page').read_text() == 'Input Devices'

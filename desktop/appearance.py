@@ -827,7 +827,7 @@ menu separator {{
     margin: 4px 8px;
 }}
 
-/* Popovers (including panel Sound quick popover) */
+/* Popovers (including panel Media Controls popover) */
 popover,
 popover.background {{
     background: {c['popover_bg']};
@@ -844,6 +844,10 @@ popover .note {{
     color: {c['fg_note']};
     font-size: {note_size}px;
 }}
+popover separator {{
+    background: {c['card_border']};
+    min-height: 1px;
+}}
 popover button {{
     background: {c['btn_bg']};
     color: {c['btn_fg']};
@@ -857,6 +861,95 @@ popover button {{
 popover button:hover {{
     background: {c['btn_hover']};
 }}
+popover button:disabled {{
+    background: {c['disabled_bg']};
+    color: {c['disabled_fg']};
+}}
+popover button:disabled label,
+popover button:disabled image {{
+    color: {c['disabled_fg']};
+}}
+popover .media-section-title {{
+    color: {c['fg_note']};
+    font-weight: 600;
+    font-size: {note_size}px;
+}}
+popover button.media-mute {{
+    padding: 3px 10px;
+    border-radius: 99px;
+    font-size: {subtle_size}px;
+    border: 1px solid transparent;
+}}
+popover button.media-mute label,
+popover button.media-mute image {{
+    color: {c['btn_fg']};
+}}
+popover button.media-mute.muted,
+popover button.media-mute.muted:hover {{
+    background: {c['error_bg']};
+    color: {c['error_fg']};
+    border: 1px solid {c['error_border']};
+}}
+popover button.media-mute.muted label,
+popover button.media-mute.muted image {{
+    color: {c['error_fg']};
+}}
+popover button.media-selector {{
+    background: {c['card_bg']};
+    color: {c['fg']};
+    border: 1px solid {c['card_border']};
+    border-radius: 8px;
+    padding: 6px 10px;
+}}
+popover button.media-selector:hover {{
+    background: {c['btn_bg']};
+}}
+popover button.media-selector label,
+popover button.media-selector image {{
+    color: {c['fg']};
+}}
+popover button.media-selector:disabled {{
+    background: {c['disabled_bg']};
+    border-color: {c['card_border']};
+}}
+popover button.media-selector:disabled label,
+popover button.media-selector:disabled image {{
+    color: {c['disabled_fg']};
+}}
+popover .media-device-scroll {{
+    background: {c['card_bg']};
+    border: 1px solid {c['card_border']};
+    border-radius: 8px;
+}}
+popover .media-device-scroll viewport {{
+    background: transparent;
+}}
+popover .media-device-list {{
+    padding: 4px;
+}}
+popover button.media-device-row {{
+    background: transparent;
+    color: {c['fg']};
+    border-radius: 6px;
+    padding: 5px 8px;
+}}
+popover button.media-device-row:hover {{
+    background: {c['sidebar_hover']};
+}}
+popover button.media-device-row label,
+popover button.media-device-row image {{
+    color: {c['fg']};
+}}
+popover button.media-device-row.active,
+popover button.media-device-row.active:hover {{
+    background: {c['accent']};
+    color: {c['accent_fg']};
+}}
+popover button.media-device-row.active label,
+popover button.media-device-row.active image {{
+    color: {c['accent_fg']};
+    font-weight: 600;
+}}
 popover scale trough {{
     background: {c['scale_trough']};
     border-radius: 4px;
@@ -865,6 +958,9 @@ popover scale trough {{
 popover scale highlight {{
     background: {c['accent_control']};
     border-radius: 4px;
+}}
+popover scale.muted highlight {{
+    background: {c['fg_disabled']};
 }}
 popover scale slider {{
     background: {c['knob_bg']};

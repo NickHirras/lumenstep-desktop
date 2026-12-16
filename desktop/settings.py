@@ -9,6 +9,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from gi.repository import Gtk, GLib, Gdk
 import displays as D
+import media
 import power
 import wifi
 import input_devices
@@ -28,51 +29,14 @@ DELAYS = (60, 300, 600, 900, 1800, 0)
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
 
-
-def command(*args):
-    return subprocess.check_output(args, text=True, errors='replace', timeout=5,
-        stderr=subprocess.PIPE, env=dict(os.environ, LC_ALL='C.UTF-8', NO_COLOR='1')).strip()
-
-
-def audio_devices(kind):
-    """Keep device IDs separate from labels. Monitor sources capture playback."""
-    default = command('pactl', 'get-default-' + kind)
-    available = []
-    for item in json.loads(command('pactl', '--format=json', 'list', kind + 's')):
-        name = item['name']
-        if kind == 'source' and (name.endswith('.monitor') or
-                item.get('properties', {}).get('device.class') == 'monitor' or
-                item.get('monitor_of_sink') not in (None, 'n/a', 4294967295)):
-            continue
-        available.append(dict(id=name, label=item.get('description') or name,
-                              volume=round(max(v['value'] for v in item['volume'].values()) * 100 / 65536),
-                              mute=bool(item['mute'])))
-    selected = next((d for d in available if d['id'] == default), None)
-    return dict(devices=available, selected=selected)
+command = media.command
+audio_devices = media.audio_devices
+audio_request = media.audio_request
 
 
-def audio_request(data, key, value):
-    kind, action = key.split('.')
-    if kind not in ('sink', 'source'):
-        raise ValueError()
-    group = data[kind]
-    if action == 'device':
-        if not any(d['id'] == value for d in group['devices']):
-            raise ValueError()
-        return 'pactl', 'set-default-' + kind, value
-    if not group['selected']:
-        raise ValueError()
-    name = group['selected']['id']
-    if action == 'volume' and 0 <= value <= 100:
-        return 'pactl', f'set-{kind}-volume', name, f'{value}%'
-    if action == 'mute' and value in (0, 1):
-        return 'pactl', f'set-{kind}-mute', name, str(value)
-    raise ValueError()
-
-
-def status():
+def status(selected_webcam=None):
     data = dict(device='', ip='', gateway='', connection='', internet='Unknown', wireless=None,
-                volume=None, mute=False)
+                volume=None, mute=False, input_volume=None, input_mute=False)
     if PERSONAL:
         try:
             for line in Path('/proc/net/route').read_text().splitlines()[1:]:
@@ -115,6 +79,10 @@ def status():
         sink = data.get('sink', {}).get('selected')
         if sink:
             data.update(volume=sink['volume'], mute=sink['mute'])
+        source = data.get('source', {}).get('selected')
+        if source:
+            data.update(input_volume=source['volume'], input_mute=source['mute'])
+    data['webcam'] = media.webcam_devices(selected_webcam, personal=PERSONAL)
     return data
 
 
@@ -169,9 +137,7 @@ class Settings:
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.pending = self.updating = False
         self.revision = 0
-        self.sliders = []
-        self.mutes = []
-        self.timeout = 0
+        self.selected_webcam = media.load_selected_webcam(PERSONAL)
         self.data = {}
         css = Gtk.CssProvider()
         css.load_from_data(b"""
@@ -179,20 +145,21 @@ class Settings:
         #bar button.indicator {padding:0 6px;}
         """)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 801)
-        self.sound = self.indicator(bar, 'audio-volume-high', 'Sound', self.quick_sound)
+        self.sound = self.indicator(bar, 'audio-volume-high', 'Media controls', self.quick_sound)
         self.sound.add_events(Gdk.EventMask.SCROLL_MASK)
         self.sound.connect('scroll-event', self.scroll)
         self.network_applet = self.applet_symbol = None
         self.network_symbol = 'network-offline'
         self.network = self.indicator(bar, self.network_symbol, 'Network', self.open_network)
         self.network.connect('button-press-event', self.network_press)
-        self.popover = Gtk.Popover.new(self.sound)
-        self.popover.set_position(Gtk.PositionType.BOTTOM)
-        self.popover.set_constrain_to(Gtk.PopoverConstraint.NONE)
-        quick = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
-        self.popover.add(quick)
-        self.audio_controls(quick)
-        quick.pack_start(button('Sound settings…', lambda: self.show(1)), False, False, 0)
+        self.media_popover = media.MediaPopover(
+            self.sound,
+            on_volume=self.set_media_volume,
+            on_mute=self.set_media_mute,
+            on_device=self.set_media_device,
+            on_settings=lambda: self.show(1),
+        )
+        self.popover = self.media_popover.popover
         self.refresh()
         GLib.timeout_add_seconds(4, self.refresh)
 
@@ -222,23 +189,9 @@ class Settings:
         bar.pack_end(b, False, False, 0)
         return b
 
-    def audio_controls(self, parent):
-        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
-        scale.set_size_request(185, -1)
-        scale.set_value_pos(Gtk.PositionType.RIGHT)
-        scale.connect('format-value', lambda _, v: f'{v:.0f}%')
-        scale.connect('value-changed', self.adjust)
-        self.sliders.append(row(parent, 'Volume', scale))
-        mute = Gtk.Switch()
-        mute.connect('notify::active', self.mute)
-        self.mutes.append(row(parent, 'Mute', mute))
-
     def quick_sound(self):
-        if self.data.get('volume') is None:
-            self.show(1)
-        else:
-            self.popover.show_all()
-            self.popover.popup()
+        self.refresh()
+        self.media_popover.popup()
 
     def request(self, action):
         try:
@@ -269,25 +222,61 @@ class Settings:
         self.pool.submit(run)
         return False
 
-    def mute(self, switch, _):
-        if not self.updating:
-            self.change('pactl', 'set-sink-mute', '@DEFAULT_SINK@', '1' if switch.get_active() else '0')
-
-    def adjust(self, scale):
-        if self.updating:
+    def set_media_volume(self, kind, value):
+        if not AUDIO:
             return
-        if self.timeout:
-            GLib.source_remove(self.timeout)
-        self.timeout = GLib.timeout_add(100, self.set_level, round(scale.get_value()))
+        try:
+            cmd = audio_request(self.data, f'{kind}.volume', value)
+        except ValueError:
+            target = '@DEFAULT_SINK@' if kind == 'sink' else '@DEFAULT_SOURCE@'
+            cmd = ('pactl', f'set-{kind}-volume', target, f'{value}%')
+        self.change(*cmd)
 
-    def set_level(self, value):
-        self.timeout = 0
-        return self.change('pactl', 'set-sink-volume', '@DEFAULT_SINK@', f'{value}%')
+    def set_media_mute(self, kind, muted):
+        if not AUDIO:
+            return
+        try:
+            cmd = audio_request(self.data, f'{kind}.mute', 1 if muted else 0)
+        except ValueError:
+            target = '@DEFAULT_SINK@' if kind == 'sink' else '@DEFAULT_SOURCE@'
+            cmd = ('pactl', f'set-{kind}-mute', target, '1' if muted else '0')
+        self.change(*cmd)
+
+    def set_media_device(self, kind, device_id):
+        if kind == 'webcam':
+            self.select_webcam(device_id)
+            return
+        if not AUDIO:
+            return
+        try:
+            cmd = audio_request(self.data, f'{kind}.device', device_id)
+        except ValueError:
+            return
+        self.change(*cmd)
+
+    def select_webcam(self, device_id):
+        group = self.data.get('webcam') or {}
+        chosen = next((d for d in group.get('devices') or [] if d['id'] == device_id), None)
+        if not chosen:
+            raise ValueError()
+        self.selected_webcam = device_id
+        group['selected'] = chosen
+        media.save_selected_webcam(PERSONAL, device_id)
+        self.media_popover.update(self.data)
+        self.sound.set_tooltip_text(media.format_tooltip(self.data))
+        capture = getattr(self.desktop, 'capture', None)
+        if capture is not None and getattr(capture, 'channel', None) is not None:
+            capture._refresh_environment()
+            capture.publish()
+        self.revision += 1
+        def run():
+            media.apply_pipewire_default_webcam(device_id)
+            GLib.idle_add(self.refresh_once)
+        self.pool.submit(run)
 
     def scroll(self, widget, event):
         if self.data.get('volume') is not None:
-            self.sliders[0].set_value(self.sliders[0].get_value() +
-                (5 if event.direction == Gdk.ScrollDirection.UP else -5))
+            self.media_popover.step_output_volume(5 if event.direction == Gdk.ScrollDirection.UP else -5)
         return True
 
     def refresh_once(self):
@@ -298,7 +287,8 @@ class Settings:
         if not self.pending:
             self.pending = True
             revision = self.revision
-            self.pool.submit(status).add_done_callback(
+            chosen_webcam = self.selected_webcam
+            self.pool.submit(status, chosen_webcam).add_done_callback(
                 lambda task: GLib.idle_add(self.update, task.result(), revision))
         return True
 
@@ -316,15 +306,11 @@ class Settings:
         self.network.set_tooltip_text((title + '  ' + data['ip']).strip() +
                                       ('\nRight-click for Network settings' if self.network_applet else ''))
         volume = data['volume']
-        silent = data['mute'] or not volume
-        self.sound.set_image(icon('audio-volume-muted' if silent else 'audio-volume-high'))
-        self.sound.set_tooltip_text('Sound unavailable' if volume is None else 'Muted' if silent else f'Volume {volume}%')
-        for scale, mute in zip(self.sliders, self.mutes):
-            scale.set_sensitive(volume is not None)
-            mute.set_sensitive(volume is not None)
-            if not self.timeout:
-                scale.set_value(volume or 0)
-            mute.set_active(data['mute'])
+        self.sound.set_image(icon(media.volume_icon_name(volume, data['mute'], kind='sink')))
+        self.sound.set_tooltip_text(media.format_tooltip(data))
+        if self.popover.get_visible():
+            self.sound.set_has_tooltip(False)
+        self.media_popover.update(data)
         state = power.read_power_state()
         battery = state['battery']
         self.battery.set_visible(battery['present'])
@@ -599,6 +585,8 @@ class Settings:
                 self.request(b'suspend')
             elif key.startswith(('sink.', 'source.')) and AUDIO:
                 return self.change(*audio_request(self.data, key, value))
+            elif key == 'webcam.device':
+                return self.select_webcam(value)
             elif key == 'wireless' and NM:
                 return self.change('nmcli', 'radio', 'wifi', 'on' if value else 'off')
             elif key == 'editor' and NM:

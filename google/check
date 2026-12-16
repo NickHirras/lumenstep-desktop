@@ -13,6 +13,7 @@ test -x /usr/lib/lumenstep/opt/LumenAccounts.app/LumenAccounts
 bash installed-test
 bash panel-test
 python3 -B /src/desktop/test_launcher.py
+python3 -B /src/desktop/test_media.py
 python3 -B /src/desktop/test_input_devices.py
 python3 -B /src/desktop/test_backgrounds.py
 python3 -B /src/desktop/test_user_profile.py

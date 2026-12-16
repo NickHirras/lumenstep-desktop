@@ -289,8 +289,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (id)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
     titles=[words(@"Network|Sound|Lock Screen|Displays|Appearance|Typography|Power|Desktop & Dock|Default Apps|Online Accounts|Input Devices|Users") retain];
-    keywords=[words(@"wireless wifi wi-fi internet address saved|audio volume mute speaker input output microphone mic headphones|security password idle|monitor resolution scale rotation arrangement refresh|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper backgrounds pictures startup icons login hide dodge visible fullscreen|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose|profile picture avatar name email password local account") retain];
-    hints=[words(@"Connections and internet access|Choose default devices and adjust playback and microphone levels|Protect your session when you step away|Select a monitor and apply changes to preview them|Choose your colors and schedule light and dark modes|Fonts and sizes for the desktop and Terminal|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect Google services and mount Drive in Files|Set keyboard and pointer preferences for supported devices|Manage your local account on this computer") retain];
+    keywords=[words(@"wireless wifi wi-fi internet address saved|audio sound media volume mute unmute speaker input output microphone mic headphones webcam camera video|security password idle|monitor resolution scale rotation arrangement refresh|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper backgrounds pictures startup icons login hide dodge visible fullscreen|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose|profile picture avatar name email password local account") retain];
+    hints=[words(@"Connections and internet access|Choose default audio and webcam devices and adjust levels|Protect your session when you step away|Select a monitor and apply changes to preview them|Choose your colors and schedule light and dark modes|Fonts and sizes for the desktop and Terminal|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect Google services and mount Drive in Files|Set keyboard and pointer preferences for supported devices|Manage your local account on this computer") retain];
     colors=[words(@"1766D8|4F46E5|0D9488|16A34A|D97706|E11D48|7C3AED|475569") retain];
     galleryScroll=[[NSScrollView alloc] initWithFrame:frame];
     [galleryScroll setBorderType:NSNoBorder];
@@ -649,6 +649,20 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [self check:input ? @"Mute microphone" : @"Mute sound" key:[kind stringByAppendingString:@".mute"]
         on:number(current,@"mute")];
 }
+- (void)webcam {
+    NSDictionary *group=field(state,@"webcam"), *current=field(group,@"selected");
+    NSMutableArray *names=[NSMutableArray array];
+    int index=-1;
+    for (NSDictionary *device in field(group,@"devices")) {
+        if ([field(device,@"id") isEqual:field(current,@"id")]) index=[names count];
+        [names addObject:text(device,@"label")];
+    }
+    if (![names count]) {
+        [self row:@"Webcam" detail:@"No webcam detected"];
+        return;
+    }
+    [self choice:@"Webcam" key:@"webcam.device" items:names index:index];
+}
 - (void)displays {
     NSDictionary *d=field(state,@"screens");
     if (number(d,@"seconds")) {
@@ -718,7 +732,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     switch (page) {
         case 0: [self network]; break;
         case 1:
-            [self audio:@"sink"]; y+=24; [self audio:@"source"]; break;
+            [self audio:@"sink"]; y+=24; [self audio:@"source"]; y+=24; [self webcam]; break;
         case 2:
             if (personal && seat) [self choice:@"Lock after" key:@"idle" items:words(@"1 minute|5 minutes|10 minutes|15 minutes|30 minutes|Never") index:number(state,@"idle")];
             if (personal && number(state,@"idle")==5) [self row:@"Idle lock is off" detail:@"Lock manually or before sleep."];

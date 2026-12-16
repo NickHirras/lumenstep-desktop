@@ -57,7 +57,7 @@ System Settings → Power shows battery charge, AC power, brightness and lid inf
 
 ## Network, audio and locking
 
-Use **Sound** to choose the default microphone and output device and adjust volume and mute separately. Playback monitors are excluded from microphone choices. Some applications keep their own device selection.
+Use the top-panel **Media Controls** popover or **System Settings → Sound** to choose the default output, microphone and webcam devices and adjust output and microphone volume and mute/unmute separately. Playback monitors are excluded from microphone choices. Webcam enumeration reads V4L2 sysfs passively without opening `/dev/video*` hardware, persists personal selections to `~/.config/lumenstep-media.json` and requests WirePlumber's default video source when available. Some applications keep their own device selection.
 
 In an installed personal session, open **System Settings → Network → Scan for Wi-Fi** to scan and join a visible open or WPA personal network. Use **Saved networks** to reconnect or forget a profile. New connections request a user-private profile. Use **Manage connections…** for hidden networks and enterprise authentication.
 
