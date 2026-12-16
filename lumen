@@ -17,6 +17,7 @@ mode=${1:-run}
 case $mode in
   terminal-test) exec bash desktop/run native-terminal-test ;;
   capture-test) exec bash desktop/run native-capture-test ;;
+  switcher-test) exec bash desktop/run native-switcher-test ;;
   gorm-test) exec bash desktop/run native-gorm-test ;;
   gorm) export LUMEN_OPEN=Gorm; exec bash desktop/run native ;;
   projectcenter) export LUMEN_OPEN=ProjectCenter; exec bash desktop/run native ;;

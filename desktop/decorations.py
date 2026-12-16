@@ -90,6 +90,9 @@ menu.border.color: #3e475b
 menu.items.bg.color: #232936
 menu.items.text.color: #edf2fc
 menu.separator.color: #40495a
+osd.bg.color: #1d2331
+osd.border.color: #3d475d
+osd.label.text.color: #edf2fc
 """)
     for name in (*COLORS, 'max_toggled', 'menu'):
         for state in ('active', 'inactive'):

@@ -16,6 +16,7 @@ from menus import GlobalMenu
 from settings import Settings, NM, SEAT
 from capture import Capture
 from preferences import Preferences
+from switcher import WindowSwitcher
 from tray import Tray
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
@@ -191,6 +192,7 @@ class Desktop:
         self.preferences = Preferences(self, PERSONAL, PROGRAMS)
         self.settings = Settings(bar, self, ROOT, THEME)
         self.capture = Capture(bar, self, ROOT, THEME)
+        self.switcher = WindowSwitcher(self, surface)
         self.tray = Tray(bar, self.settings)
         self.panel.show_all()
         if NM and shutil.which('nm-applet'):
@@ -306,6 +308,7 @@ class Desktop:
         if self.accounts and self.accounts.poll() is None:
             self.accounts.terminate()
         self.capture.shutdown()
+        self.switcher.shutdown()
         Gtk.main_quit()
 
     def show_menu(self, button, choices):

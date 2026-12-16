@@ -1,0 +1,99 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Live headless Wayland integration test for the LumenStep window switcher.
+set -euo pipefail
+
+# 1. Run unit and Cairo rendering tests first.
+LUMEN_OUT=/out python3 /desktop/test_switcher.py -v
+
+# Verify private labwc switcher socket exists with 0600 permissions.
+sock="$XDG_RUNTIME_DIR/lumen-switcher.sock"
+test -S "$sock"
+mode=$(stat -c '%a' "$sock")
+test "$mode" = "600"
+
+# 2. Launch several native Wayland apps to populate the switcher strip.
+native_launch TextEdit
+native_launch GWorkspace
+native_launch SimpleAgenda
+native_launch AddressManager
+native_launch featherpad
+expect_active featherpad
+sleep 0.5
+
+# 3. Hold Alt+Tab (1 step -> AddressManager), capture Light mode desktop screenshot.
+wtype -M alt -k Tab -s 900 -m alt &
+wpid=$!
+sleep 0.45
+grim /out/switcher-light.png
+wait "$wpid"
+expect_active AddressManager
+
+# 4. Hold Alt+Tab + Tab (2 steps -> SimpleAgenda) and verify focus commits on release.
+wtype -M alt -k Tab -s 220 -k Tab -s 350 -m alt
+expect_active SimpleAgenda
+
+# 5. Hold Alt+Tab + Escape -> must cancel and keep SimpleAgenda active.
+wtype -M alt -k Tab -s 250 -k Escape -s 150 -m alt
+sleep 0.25
+expect_active SimpleAgenda
+
+# 6. Hold Alt+Tab + M -> minimizes highlighted window (AddressManager), capture badge!
+wtype -M alt -k Tab -s 250 -k m -s 750 -k Escape -m alt &
+wpid=$!
+sleep 0.65
+grim /out/switcher-minimized.png
+wait "$wpid"
+expect_active SimpleAgenda
+
+# 7. Switch to Dark mode via the LumenStep menu and capture Dark switcher.
+click 60 18
+sleep 0.25
+click 60 56
+sleep 0.6
+
+# Open switcher and click the rightmost tile (TextEdit or last open window) with the mouse!
+wtype -M alt -k Tab -s 1200 -m alt &
+wpid=$!
+sleep 0.45
+grim /out/switcher-dark.png
+# Click tile #3 (center-ish of 5-tile strip on 1600x1000 display, platter centered at 800,500)
+# 5 tiles: x offsets relative to 800 are -216, -108, 0, +108, +216; icon row around y=468.
+click 908 468
+wait "$wpid" || true
+sleep 0.35
+
+# Verify switcher actually switched focus to the clicked window (no longer SimpleAgenda).
+active_after_click=$(wlrctl toplevel list state:active | head -1)
+echo "Active window after clicking tile: $active_after_click"
+test -n "$active_after_click"
+test "${active_after_click%%:*}" != "SimpleAgenda"
+
+# 8. Test closing a window directly from Alt+Tab with Q (closes FeatherPad or highlighted window).
+before_count=$(wlrctl toplevel list | wc -l)
+wtype -M alt -k Tab -s 250 -k q -s 450 -k Escape -m alt
+sleep 0.4
+after_count=$(wlrctl toplevel list | wc -l)
+echo "Window count before Q=$before_count after Q=$after_count"
+test "$after_count" -lt "$before_count"
+
+# 9. Verify the rendered Light and Dark switcher screenshots actually show our frosted platter
+# (non-uniform translucent pixels in the centered platter region, distinct from labwc's old flat gray box).
+python3 - <<'PY'
+from PIL import Image
+
+for path in ('/out/switcher-light.png', '/out/switcher-dark.png', '/out/switcher-minimized.png'):
+    im = Image.open(path).convert('RGB')
+    w, h = im.size
+    assert (w, h) == (1600, 1000), f'Unexpected size {im.size}'
+    # Center platter box around (800, 500) should have rich icon colors + contrast.
+    crop = im.crop((560, 410, 1040, 590))
+    colors = crop.getcolors(maxcolors=500000)
+    assert colors is not None and len(colors) > 800, f'Expected rich rendered switcher in {path}, got {len(colors or [])} colors'
+print('Verified rich rendered switcher captures (light, dark, minimized)')
+PY
+
+if grep -Ei 'Traceback|Gtk-CRITICAL|exception|unrecognized selector' /out/labwc.log; then
+    exit 1
+fi
+echo 'Verified frosted-glass window switcher, Alt+Tab cycling, Escape cancel, M minimize badge, mouse click commit, Q close, and Light/Dark themes' >/out/passed

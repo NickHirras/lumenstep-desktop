@@ -25,3 +25,12 @@ menu.items.text.color: #242936
 menu.items.active.bg.color: #166ce4
 menu.items.active.text.color: #ffffff
 menu.separator.color: #dde1e9
+osd.bg.color: #f6f8fd
+osd.border.color: #cfd6e4
+osd.border.width: 1
+osd.label.text.color: #202736
+osd.window-switcher.width: 560
+osd.window-switcher.padding: 12
+osd.window-switcher.item.padding.x: 12
+osd.window-switcher.item.padding.y: 6
+osd.window-switcher.item.active.border.width: 2
