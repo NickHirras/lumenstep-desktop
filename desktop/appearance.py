@@ -736,6 +736,19 @@ def build_shell_css(
     background: {c['panel_bg']};
     padding: 0 14px;
 }}
+#bar menubar > menuitem {{
+    padding: 0 10px;
+    min-width: 0;
+    border-radius: 6px;
+}}
+#bar menubar > menuitem > check,
+#bar menubar > menuitem > radio {{
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: none;
+}}
 #bar button > label,
 #bar > label,
 #bar menubar > menuitem > label,

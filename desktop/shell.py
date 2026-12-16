@@ -86,7 +86,8 @@ window {background: transparent;}
    border-radius: 23px; padding: 6px 8px 3px;}
 #dock button {padding: 4px 6px 0; border-radius: 15px;}
 #bar menubar {background:transparent; border:none; box-shadow:none; padding:0;}
-#bar menubar > menuitem {padding:0 10px; border-radius:6px;}
+#bar menubar > menuitem {padding:0 10px; min-width:0; border-radius:6px;}
+#bar menubar > menuitem > check, #bar menubar > menuitem > radio {min-width:0; min-height:0; margin:0; padding:0; border:none;}
 #bar menubar > menuitem:hover {background:rgba(255,255,255,.18);}
 #bar menubar > menuitem > label, #bar #active-app {color:white; font:13px Inter;}
 #bar menubar > #active-app > label, #bar #active-app {font-weight:bold;}

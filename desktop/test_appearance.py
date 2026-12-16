@@ -481,6 +481,60 @@ class AppearancePaneGtkTests(unittest.TestCase):
         self.assertFalse(pane.state['tinted'])
         self.assertFalse(pane.schedule_card.get_visible())
 
+    def test_menubar_check_items_have_symmetric_padding(self):
+        # DbusmenuGtk3 creates Genericmenuitem instances derived from GtkCheckMenuItem.
+        # Top-level #bar menubar titles must collapse their unused check/radio indicator
+        # gadget and keep symmetric 10px horizontal padding, without affecting dropdown menus.
+        _win, _app_box, _typo_box, pane = self._make_settings_shell(personal=False)
+        self.assertEqual(pane._css_errors, [])
+
+        panel_win = Gtk.Window()
+        bar = Gtk.Box()
+        bar.set_name('bar')
+        menubar = Gtk.MenuBar()
+
+        plain = Gtk.MenuItem(label='View')
+        dbus_like = Gtk.CheckMenuItem(label='View')
+        radio_like = Gtk.CheckMenuItem(label='View')
+        radio_like.set_draw_as_radio(True)
+
+        submenu = Gtk.Menu()
+        sub_check = Gtk.CheckMenuItem(label='Show bookmarks bar')
+        submenu.append(sub_check)
+        submenu.show_all()
+        dbus_like.set_submenu(submenu)
+
+        for item in (plain, dbus_like, radio_like):
+            item.set_reserve_indicator(False)
+            menubar.append(item)
+
+        bar.pack_start(menubar, False, False, 0)
+        panel_win.add(bar)
+        panel_win.show_all()
+        self._windows.append(panel_win)
+        _pump_gtk()
+
+        # Check- and radio-derived top-level items match plain GtkMenuItem width (no ghost indicator gutter).
+        self.assertEqual(dbus_like.get_allocated_width(), plain.get_allocated_width())
+        self.assertEqual(radio_like.get_allocated_width(), plain.get_allocated_width())
+
+        # Label sits symmetrically inside the 10px horizontal padding (not clobbered by menuitem { padding: 6px 16px }).
+        item_alloc = dbus_like.get_allocation()
+        label_alloc = dbus_like.get_child().get_allocation()
+        left_gap = label_alloc.x - item_alloc.x
+        right_gap = (item_alloc.x + item_alloc.width) - (label_alloc.x + label_alloc.width)
+        self.assertEqual(left_gap, right_gap)
+        self.assertEqual(left_gap, 10)
+
+        ctx = dbus_like.get_style_context()
+        pad = ctx.get_padding(ctx.get_state())
+        self.assertEqual((pad.left, pad.right, pad.top, pad.bottom), (10, 10, 0, 0))
+
+        # Dropdown menu items keep their normal 16px horizontal padding.
+        sub_ctx = sub_check.get_style_context()
+        sub_pad = sub_ctx.get_padding(sub_ctx.get_state())
+        self.assertEqual((sub_pad.left, sub_pad.right), (16, 16))
+
 
 if __name__ == '__main__':
     unittest.main()
