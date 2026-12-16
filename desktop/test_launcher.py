@@ -33,10 +33,19 @@ class LauncherTest(unittest.TestCase):
                 (apps / (name + '.desktop')).write_text(
                     f'[Desktop Entry]\nName={name}\nType=Application\nExec=/bin/true\n'
                     f'Keywords=Blue;Green;\n{extra}\n')
+            for key, label in [('chrome-web', 'Gemini'), ('browser', 'Google Chrome'),
+                               ('palette', 'Achromatic'), ('tools', 'Chromatic Tools')]:
+                (apps / (key + '.desktop')).write_text(
+                    f'[Desktop Entry]\nName={label}\nType=Application\nExec=/bin/true\nCategories=Office;\n')
             subprocess.run([sys.executable, '-B', '-c', """
 from catalog import Catalog, Pins
 c = Catalog()
-assert sorted(c.apps) == ['first.desktop', 'other.desktop', 'second.desktop'], c.apps
+assert c.search('') == ['palette.desktop', 'tools.desktop', 'first.desktop', 'chrome-web.desktop',
+                        'browser.desktop', 'other.desktop', 'second.desktop'], c.apps
+assert c.search(' Chr ') == ['tools.desktop', 'browser.desktop', 'palette.desktop', 'chrome-web.desktop']
+assert c.search('CHROME', 'Office') == ['browser.desktop', 'chrome-web.desktop']
+assert c.search('chrome', 'Games') == []
+assert c.search('chr goo') == ['browser.desktop']
 assert c.search('BLue fir', 'Office') == ['first.desktop']
 assert c.search('', 'Games') == ['second.desktop']
 assert c.search('', 'Other') == ['other.desktop']

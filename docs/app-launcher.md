@@ -21,7 +21,11 @@ The shell uses libgnome-menu through GMenu for desktop menu rules and GIO for de
 The default menu is `/etc/xdg/menus/lumenstep-applications.menu`. A user menu with the same name under
 `$XDG_CONFIG_HOME/menus` takes precedence. The shell honors `XDG_MENU_PREFIX` when set.
 Use standard menu merges to add categories. All Apps combines visible entries by desktop ID, flattens
-submenus into their top-level category and sorts search results by name with prefix matches first.
+submenus into their top-level category and lists apps alphabetically until you type.
+Exact names and names starting with the query come first. Then the launcher favors names
+containing more search terms, especially at the start of a word. For example, typing
+`chr` selects Google Chrome ahead of Gemini even when both use Chrome.
+Ties are alphabetical.
 It does not reproduce separators or the visual layout of a traditional nested menu.
 If the menu cannot load, visible GIO applications are still searchable.
 

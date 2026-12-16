@@ -2,6 +2,7 @@
 """Installed applications and per-account dock order, keyed by desktop file ID."""
 import json
 import os
+import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -83,10 +84,16 @@ class Catalog:
 
     def search(self, query, category=None):
         words = query.casefold().split()
+        phrase = ' '.join(words)
+        prefixes = [re.compile(r'(?<!\w)' + re.escape(word)) for word in words]
         keys = self.groups.get(category, self.apps)
+
         def rank(key):
             name = self.apps[key].get_display_name().casefold()
-            return not name.startswith(query.strip().casefold()), name, key
+            # Prefer visible matches over hidden fields such as a web app's browser ID.
+            missing = sum(word not in name for word in words)
+            word_starts = sum(prefix.search(name) is not None for prefix in prefixes)
+            return name != phrase, not name.startswith(phrase), missing, -word_starts, name, key
 
         return sorted((key for key in keys if all(w in self.terms[key] for w in words)), key=rank)
 
