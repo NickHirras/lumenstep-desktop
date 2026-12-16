@@ -193,16 +193,19 @@ class Settings:
 
     def quick_sound(self):
         self.refresh()
-        # The layer-shell panel normally receives no keyboard events.
+        # Use ON_DEMAND so Escape works while focused without grabbing keyboard
+        # focus away from other windows if the user clicks outside the popover.
         panel = self.sound.get_toplevel()
         if self._panel_keyboard is None:
             self._panel_keyboard = Layer.get_keyboard_mode(panel)
-            Layer.set_keyboard_mode(panel, Layer.KeyboardMode.EXCLUSIVE)
+            Layer.set_keyboard_mode(panel, Layer.KeyboardMode.ON_DEMAND)
         self.media_popover.popup()
 
     def _restore_panel_keyboard(self, *_):
         if self._panel_keyboard is not None:
-            Layer.set_keyboard_mode(self.sound.get_toplevel(), self._panel_keyboard)
+            panel = self.sound.get_toplevel()
+            Layer.set_keyboard_mode(panel, self._panel_keyboard)
+            panel.queue_draw()
             self._panel_keyboard = None
 
     def request(self, action):
