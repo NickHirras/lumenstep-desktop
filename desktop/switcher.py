@@ -31,6 +31,8 @@ PLATTER_PAD_TOP = 20
 PLATTER_PAD_BOTTOM = 16
 FOOTER_GAP = 10
 FOOTER_HEIGHT = 48
+TILE_DOT_LANE_H = 12
+TILE_SUBTITLE_LANE_H = 22
 MIN_PLATTER_WIDTH = 288
 SHOW_DELAY_MS = 55
 
@@ -241,6 +243,7 @@ class SwitcherLayout:
     count: int
     tile_w: int
     tile_h: int
+    label_h: int
     icon_size: int
     tile_gap: int
     show_tile_subtitles: bool
@@ -255,6 +258,10 @@ class SwitcherLayout:
     canvas_w: int
     canvas_h: int
     scrollable: bool
+
+    @property
+    def strip_h(self) -> int:
+        return self.tile_h + self.label_h
 
     def tile_x(self, index: int, scroll: float) -> float:
         return self.strip_x + index * (self.tile_w + self.tile_gap) - scroll
@@ -278,7 +285,7 @@ class SwitcherLayout:
 
     def hit_test_tile(self, x: float, y: float, scroll: float) -> int | None:
         if not (self.strip_x <= x <= self.strip_x + self.strip_view_w
-                and self.strip_y <= y <= self.strip_y + self.tile_h):
+                and self.strip_y <= y <= self.strip_y + self.strip_h):
             return None
         step = self.tile_w + self.tile_gap
         local_x = (x - self.strip_x) + scroll
@@ -314,15 +321,14 @@ def compute_layout(
     else:
         tile_w, tile_h, icon_size, tile_gap = 80, 84, 52, 6
 
-    if has_duplicates:
-        tile_h += 6
+    label_h = TILE_SUBTITLE_LANE_H if has_duplicates else TILE_DOT_LANE_H
 
     strip_total_w = n * tile_w + max(0, n - 1) * tile_gap
     scrollable = strip_total_w > max_strip_w
     strip_view_w = max_strip_w if scrollable else strip_total_w
 
     platter_w = max(MIN_PLATTER_WIDTH, strip_view_w + 2 * PLATTER_PAD_X)
-    platter_h = PLATTER_PAD_TOP + tile_h + FOOTER_GAP + FOOTER_HEIGHT + PLATTER_PAD_BOTTOM
+    platter_h = PLATTER_PAD_TOP + tile_h + label_h + FOOTER_GAP + FOOTER_HEIGHT + PLATTER_PAD_BOTTOM
 
     platter_x = float(SHADOW_SIDE)
     platter_y = float(SHADOW_TOP)
@@ -336,6 +342,7 @@ def compute_layout(
         count=n,
         tile_w=tile_w,
         tile_h=tile_h,
+        label_h=label_h,
         icon_size=icon_size,
         tile_gap=tile_gap,
         show_tile_subtitles=has_duplicates,
@@ -762,7 +769,7 @@ def draw_switcher(
     # 4. Icon strip (clipped horizontally when scrollable).
     ctx.save()
     ctx.rectangle(layout.strip_x - 4, layout.strip_y - 6,
-                  layout.strip_view_w + 8, layout.tile_h + 12)
+                  layout.strip_view_w + 8, layout.strip_h + 12)
     ctx.clip()
 
     # Animated gliding selection squircle with delicate accent glow.
@@ -822,17 +829,13 @@ def draw_switcher(
         unresponsive = bool(win.get('unresponsive'))
         focused = bool(win.get('focused'))
 
-        # Tactile lift on the highlighted tile.
+        # Tactile lift on the highlighted tile; every icon shares the same centerline.
         has_dup_tag = layout.show_tile_subtitles and counts[app_name] > 1
         proximity = max(0.0, 1.0 - abs(anim_sel - i))
         icon_scale = 1.0 + 0.055 * proximity
         icon_sz = layout.icon_size
-        if has_dup_tag:
-            icon_top = sel_y + 9.0
-        else:
-            icon_top = sel_y + (layout.tile_h - icon_sz) / 2.0 - (3.0 if focused else 0.0)
         icon_cx = tx + layout.tile_w / 2.0
-        icon_cy = icon_top + icon_sz / 2.0
+        icon_cy = sel_y + layout.tile_h / 2.0
 
         # Delicate icon contact shadow.
         ctx.save()
@@ -891,9 +894,9 @@ def draw_switcher(
             ctx.stroke()
         ctx.restore()
 
-        # Subtle origin/active indicator dot (echoes the dock running dot).
+        # Subtle origin/active indicator dot below the tile squircle (echoes the dock running dot).
         if focused and not has_dup_tag:
-            dot_y = sel_y + layout.tile_h - 9.0
+            dot_y = sel_y + layout.tile_h + (13.0 if layout.show_tile_subtitles else 7.5)
             ctx.new_sub_path()
             ctx.arc(icon_cx, dot_y, 2.4, 0, math.tau)
             if i == selected:
@@ -904,7 +907,7 @@ def draw_switcher(
                 ctx.set_source_rgba(0.16, 0.22, 0.36, 0.58 * opacity)
             ctx.fill()
 
-        # Mini window-title subtitle under duplicate-app icons.
+        # Mini window-title subtitle in the dedicated lane below duplicate-app tiles.
         if has_dup_tag:
             sub = clean_window_subtitle(app_name, title, app_id)
             tag = short_tile_label(sub, title, f'#{i + 1}')
@@ -916,7 +919,7 @@ def draw_switcher(
             p_layout.set_text(tag, -1)
             ctx.set_source_rgba(*(fg_primary if i == selected else fg_secondary),
                                 (0.94 if i == selected else 0.78) * opacity)
-            ctx.move_to(tx + 5, sel_y + layout.tile_h - 19)
+            ctx.move_to(tx + 5, sel_y + layout.tile_h + 6.0)
             PangoCairo.show_layout(ctx, p_layout)
 
     ctx.restore()
@@ -944,7 +947,8 @@ def draw_switcher(
             ctx.stroke()
 
     # 5. Subtle hairline divider above the centered typography footer.
-    div_y = layout.strip_y + layout.tile_h + FOOTER_GAP * 0.45
+    strip_bottom = layout.strip_y + layout.strip_h
+    div_y = strip_bottom + FOOTER_GAP * 0.45
     ctx.set_source_rgba(1.0, 1.0, 1.0, (0.08 if is_dark else 0.45) * opacity)
     ctx.set_line_width(1.0)
     ctx.move_to(px + 24, div_y + 0.5)
@@ -964,7 +968,7 @@ def draw_switcher(
     sel_min = bool(sel_win.get('minimized'))
     sel_unresp = bool(sel_win.get('unresponsive'))
 
-    footer_top = layout.strip_y + layout.tile_h + FOOTER_GAP + 4
+    footer_top = strip_bottom + FOOTER_GAP + 4
     text_w = max(120, pw - 44)
 
     # Primary line: App Name (Semibold).

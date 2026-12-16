@@ -44,7 +44,16 @@ class TestSwitcherHelpers(unittest.TestCase):
 
         medium = switcher.compute_layout(6, 1600)
         self.assertFalse(medium.scrollable)
+        self.assertEqual(medium.label_h, switcher.TILE_DOT_LANE_H)
+        self.assertEqual(medium.strip_h, medium.tile_h + medium.label_h)
         self.assertEqual(medium.hit_test_tile(medium.tile_x(2, 0) + 20, medium.strip_y + 20, 0), 2)
+        self.assertEqual(
+            medium.hit_test_tile(medium.tile_x(2, 0) + 20, medium.strip_y + medium.tile_h + 6, 0),
+            2,
+        )
+        self.assertIsNone(
+            medium.hit_test_tile(medium.tile_x(2, 0) + 20, medium.strip_y + medium.strip_h + 4, 0),
+        )
         self.assertIsNone(medium.hit_test_tile(5, 5, 0))
         self.assertTrue(medium.point_in_platter(medium.platter_x + 40, medium.platter_y + 40))
         self.assertFalse(medium.point_in_platter(2, 2))
@@ -52,6 +61,8 @@ class TestSwitcherHelpers(unittest.TestCase):
         crowded = switcher.compute_layout(16, 1280, has_duplicates=True)
         self.assertTrue(crowded.scrollable)
         self.assertTrue(crowded.show_tile_subtitles)
+        self.assertEqual(crowded.label_h, switcher.TILE_SUBTITLE_LANE_H)
+        self.assertEqual(crowded.tile_h, switcher.compute_layout(16, 1280, has_duplicates=False).tile_h)
         self.assertGreater(crowded.max_scroll(), 0)
         sc = crowded.target_scroll_for(14, 0.0)
         self.assertGreater(sc, 0.0)
@@ -207,6 +218,59 @@ class TestSwitcherHelpers(unittest.TestCase):
             self.assertGreater(data[off + 3], 180)
             if out_dir.is_dir() and os.access(out_dir, os.W_OK):
                 surf.write_to_png(str(out_dir / f'switcher-unit-{scheme}-{accent}.png'))
+
+    def test_icons_share_vertical_centerline_across_mixed_tiles(self):
+        class SolidIconResolver(switcher.AppResolver):
+            def icon_surface(self, app_id, app_name, size, scale=1, instance=''):
+                surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+                ctx = cairo.Context(surf)
+                ctx.set_source_rgba(1.0, 0.0, 1.0, 1.0)
+                ctx.paint()
+                return surf
+
+        resolver = SolidIconResolver()
+        windows = [
+            {'index': 0, 'app_id': 'GWorkspace', 'title': 'Files', 'minimized': False, 'focused': False},
+            {'index': 1, 'app_id': 'LumenEditor', 'title': 'Untitled', 'minimized': False, 'focused': True},
+            {'index': 2, 'app_id': 'SimpleAgenda', 'title': 'Calendar', 'minimized': False, 'focused': False},
+            {'index': 3, 'app_id': 'GWorkspace', 'title': 'AGENTS.md', 'minimized': False, 'focused': False},
+        ]
+        layout = switcher.compute_layout(len(windows), 1600, has_duplicates=True)
+        pal = appearance.compute_palette('light', '1766D8', False)
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, layout.canvas_w, layout.canvas_h)
+        ctx = cairo.Context(surf)
+        switcher.draw_switcher(
+            ctx,
+            layout,
+            windows,
+            selected=1,
+            anim_sel=1.0,
+            scroll=0.0,
+            hover=None,
+            opacity=1.0,
+            palette=pal,
+            font_family='Inter',
+            resolver=resolver,
+            scale=1,
+        )
+        stride = surf.get_stride()
+        data = bytes(surf.get_data())
+        expected_cy = layout.strip_y + layout.tile_h / 2.0
+        centers = []
+        for idx in range(len(windows)):
+            col_x = int(round(layout.tile_x(idx, 0.0) + layout.tile_w / 2.0))
+            ys = []
+            for y in range(int(layout.strip_y), int(layout.strip_y + layout.tile_h)):
+                off = y * stride + col_x * 4
+                b, g, r, _a = data[off:off + 4]
+                if r > 220 and b > 220 and g < 40:
+                    ys.append(y)
+            self.assertTrue(ys, f'icon pixels not found for tile {idx}')
+            centers.append((ys[0] + ys[-1]) / 2.0)
+
+        for idx, cy in enumerate(centers):
+            self.assertAlmostEqual(cy, expected_cy - 0.5, delta=1.0, msg=f'tile {idx} misaligned: {centers}')
+        self.assertLessEqual(max(centers) - min(centers), 1.0)
 
 
 if __name__ == '__main__':
