@@ -1404,9 +1404,10 @@ tooltip.background {{
     border: 1px solid {c['menu_border']};
     border-radius: 7px;
     font-family: {css_family};
-    font-size: {subtle_size}px;
+    font-size: {bar_size}px;
 }}
 tooltip label {{
+    text-shadow: none;
     color: {c['menu_fg']};
 }}
 
