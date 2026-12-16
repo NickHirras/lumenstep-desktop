@@ -13,10 +13,9 @@ Modernized GNUstep TimeMon / Activity Monitor for LumenStep Desktop, built in Ob
   - Click any column header (`Process`, `PID`, `User`, `CPU %`, `Memory`, `Thr`, `CPU Time`) to sort ascending/descending.
   - Live search across process name, command line, PID, and user, plus scope pills (`All Processes`, `My Processes`, `Active`).
   - Inline CPU micro-bars and color-coded process state dots (`Running`, `Sleeping`, `Disk Wait`, `Stopped`/`Zombie`).
-- **Process Details Inspector**:
+- **Process Details Inspector & Control**:
   - Live toggleable right-hand inspector showing PID, PPID, User, State, Nice, CPU %, RSS/Virtual/Swap memory, Threads, Open FDs, I/O read/write bytes, context switches, executable path, working directory, full command line, and one-click **Copy Info**.
-- **Strictly Non-Destructive (Read-Only)**:
-  - Never sends signals, kills processes, changes priorities, or writes to `/proc`. Verified in `activity/test.sh` via `nm -u` symbol check.
+  - **Quit (`SIGTERM`)** and **Force Quit (`SIGKILL`)** buttons in the inspector and **Process** global menu (`Ctrl+K` / `Ctrl+Shift+K`) with confirmation dialogs, error banners, and guards preventing termination of PID 1, Activity Monitor itself, or processes owned by other users.
 
 ## Dependencies
 

@@ -41,6 +41,7 @@ typedef enum {
     LAProcessDetail *selectedDetail;
 
     NSString *bannerText;
+    BOOL bannerIsError;
     NSString *startupView;
 }
 
@@ -59,6 +60,8 @@ typedef enum {
 - (LAProcessEntry *)selectedProcess;
 - (LAProcessDetail *)selectedDetail;
 - (NSString *)bannerText;
+- (BOOL)bannerIsError;
+- (BOOL)canSignalProcess:(LAProcessEntry *)entry reason:(NSString **)reasonOut;
 
 - (void)selectViewMode:(LAViewMode)mode;
 - (void)selectScopeFilter:(LAProcessScope)scope;
@@ -73,6 +76,8 @@ typedef enum {
 - (void)focusSearch:(id)sender;
 - (void)clearFilter:(id)sender;
 - (void)copySelectedProcessSummary:(id)sender;
+- (void)requestQuitSelectedProcess:(id)sender;
+- (void)requestForceQuitSelectedProcess:(id)sender;
 - (void)dismissBanner:(id)sender;
 - (void)layoutMainWindow;
 @end

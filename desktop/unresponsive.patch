@@ -1,0 +1,1254 @@
+diff --git a/include/input/cursor.h b/include/input/cursor.h
+index b52d921..2903596 100644
+--- a/include/input/cursor.h
++++ b/include/input/cursor.h
+@@ -26,6 +26,7 @@ enum lab_cursors {
+ 	LAB_CURSOR_RESIZE_S,
+ 	LAB_CURSOR_RESIZE_SW,
+ 	LAB_CURSOR_RESIZE_W,
++	LAB_CURSOR_WAIT,
+ 	LAB_CURSOR_COUNT
+ };
+ 
+diff --git a/include/lumen-unresponsive.h b/include/lumen-unresponsive.h
+new file mode 100644
+index 0000000..83225b7
+--- /dev/null
++++ b/include/lumen-unresponsive.h
+@@ -0,0 +1,22 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef LABWC_LUMEN_UNRESPONSIVE_H
++#define LABWC_LUMEN_UNRESPONSIVE_H
++
++#include <stdbool.h>
++
++struct server;
++struct view;
++
++void lumen_unresponsive_init(struct server *server);
++void lumen_unresponsive_finish(struct server *server);
++
++void lumen_unresponsive_view_init(struct view *view);
++void lumen_unresponsive_on_view_destroy(struct view *view);
++void lumen_unresponsive_update_veil(struct view *view);
++
++void lumen_unresponsive_ping(struct view *view, bool from_close);
++void lumen_unresponsive_on_ping_timeout(struct view *view);
++void lumen_unresponsive_on_client_click(struct view *view);
++void lumen_unresponsive_force_quit_prompt(struct view *view);
++
++#endif /* LABWC_LUMEN_UNRESPONSIVE_H */
+diff --git a/include/view.h b/include/view.h
+index fa84911..491cc00 100644
+--- a/include/view.h
++++ b/include/view.h
+@@ -212,6 +212,18 @@ struct view {
+ 	bool inhibits_keybinds;
+ 	xkb_layout_index_t keyboard_layout;
+ 
++	uint64_t lumen_id;
++	bool unresponsive;
++	bool unresponsive_close_requested;
++	bool ping_in_flight;
++	int64_t last_ping_ms;
++	int64_t wait_until_ms;
++	struct wlr_scene_buffer *unresponsive_veil;
++	int unresponsive_veil_w;
++	int unresponsive_veil_h;
++	uint8_t unresponsive_veil_corners;
++	struct wl_event_source *unresponsive_timer;
++
+ 	/* Pointer to an output owned struct region, may be NULL */
+ 	struct region *tiled_region;
+ 	/* Set to region->name when tiled_region is free'd by a destroying output */
+@@ -313,6 +325,7 @@ struct xdg_toplevel_view {
+ 	struct wl_listener set_app_id;
+ 	struct wl_listener request_show_window_menu;
+ 	struct wl_listener new_popup;
++	struct wl_listener ping_timeout;
+ };
+ 
+ /* All criteria is applied in AND logic */
+diff --git a/include/xwayland.h b/include/xwayland.h
+index 1db3c36..82fbb14 100644
+--- a/include/xwayland.h
++++ b/include/xwayland.h
+@@ -70,6 +70,7 @@ struct xwayland_view {
+ 	struct wl_listener set_strut_partial;
+ 	struct wl_listener set_window_type;
+ 	struct wl_listener map_request;
++	struct wl_listener ping_timeout;
+ 
+ 	/* Not (yet) implemented */
+ /*	struct wl_listener set_role; */
+diff --git a/src/action.c b/src/action.c
+index 3b03558..fb8ddf4 100644
+--- a/src/action.c
++++ b/src/action.c
+@@ -15,6 +15,7 @@
+ #include "common/string-helpers.h"
+ #include "debug.h"
+ #include "labwc.h"
++#include "lumen-unresponsive.h"
+ #include "magnifier.h"
+ #include "menu/menu.h"
+ #include "osd.h"
+@@ -65,6 +66,7 @@ enum action_type {
+ 	ACTION_TYPE_NONE,
+ 	ACTION_TYPE_CLOSE,
+ 	ACTION_TYPE_KILL,
++	ACTION_TYPE_FORCE_QUIT,
+ 	ACTION_TYPE_DEBUG,
+ 	ACTION_TYPE_EXECUTE,
+ 	ACTION_TYPE_EXIT,
+@@ -130,6 +132,7 @@ const char *action_names[] = {
+ 	"None",
+ 	"Close",
+ 	"Kill",
++	"ForceQuit",
+ 	"Debug",
+ 	"Execute",
+ 	"Exit",
+@@ -904,6 +907,11 @@ actions_run(struct view *activator, struct server *server,
+ 				}
+ 			}
+ 			break;
++		case ACTION_TYPE_FORCE_QUIT:
++			if (view) {
++				lumen_unresponsive_force_quit_prompt(view);
++			}
++			break;
+ 		case ACTION_TYPE_DEBUG:
+ 			debug_dump_scene(server);
+ 			break;
+diff --git a/src/input/cursor.c b/src/input/cursor.c
+index ce8cac4..d19516f 100644
+--- a/src/input/cursor.c
++++ b/src/input/cursor.c
+@@ -24,6 +24,7 @@
+ #include "input/touch.h"
+ #include "labwc.h"
+ #include "layers.h"
++#include "lumen-unresponsive.h"
+ #include "menu/menu.h"
+ #include "osd.h"
+ #include "regions.h"
+@@ -49,7 +50,8 @@ static const char * const cursors_xdg[] = {
+ 	"se-resize",
+ 	"s-resize",
+ 	"sw-resize",
+-	"w-resize"
++	"w-resize",
++	"wait"
+ };
+ 
+ /* XCursor fallbacks */
+@@ -64,7 +66,8 @@ static const char * const cursors_x11[] = {
+ 	"bottom_right_corner",
+ 	"bottom_side",
+ 	"bottom_left_corner",
+-	"left_side"
++	"left_side",
++	"watch"
+ };
+ 
+ static_assert(
+@@ -555,6 +558,11 @@ cursor_update_common(struct server *server, struct cursor_context *ctx,
+ 	}
+ 
+ 	if (ctx->surface) {
++		if (ctx->view && ctx->view->unresponsive) {
++			wlr_seat_pointer_notify_clear_focus(wlr_seat);
++			cursor_set(seat, LAB_CURSOR_WAIT);
++			return false;
++		}
+ 		/*
+ 		 * Cursor is over an input-enabled client surface.  The
+ 		 * cursor image will be set by request_cursor_notify()
+@@ -578,7 +586,11 @@ cursor_update_common(struct server *server, struct cursor_context *ctx,
+ 		wlr_seat_pointer_notify_clear_focus(wlr_seat);
+ 		if (!seat->drag.active) {
+ 			enum lab_cursors cursor = cursor_get_from_ssd(ctx->type);
+-			if (ctx->view && ctx->view->shaded && cursor > LAB_CURSOR_GRAB) {
++			if (ctx->view && ctx->view->unresponsive
++					&& ctx->type == LAB_SSD_CLIENT) {
++				cursor = LAB_CURSOR_WAIT;
++			} else if (ctx->view && ctx->view->shaded
++					&& cursor > LAB_CURSOR_GRAB) {
+ 				/* Prevent resize cursor on borders for shaded SSD */
+ 				cursor = LAB_CURSOR_DEFAULT;
+ 			}
+@@ -1124,6 +1136,10 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
+ 		return false;
+ 	}
+ 
++	if (ctx.view && ctx.view->mapped && ctx.type == LAB_SSD_CLIENT) {
++		lumen_unresponsive_on_client_click(ctx.view);
++	}
++
+ 	/* Bindings to the Frame context swallow mouse events if activated */
+ 	bool consumed_by_frame_context =
+ 		handle_press_mousebinding(server, &ctx, button);
+diff --git a/src/lumen-unresponsive.c b/src/lumen-unresponsive.c
+new file mode 100644
+index 0000000..41cb197
+--- /dev/null
++++ b/src/lumen-unresponsive.c
+@@ -0,0 +1,822 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#define _GNU_SOURCE
++#include <cairo.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <math.h>
++#include <signal.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/un.h>
++#include <time.h>
++#include <unistd.h>
++#include <wlr/types/wlr_scene.h>
++#include <wlr/types/wlr_xdg_shell.h>
++#include <wlr/util/log.h>
++#include "buffer.h"
++#include "config.h"
++#include "common/buf.h"
++#include "common/mem.h"
++#include "input/cursor.h"
++#include "labwc.h"
++#include "lumen-unresponsive.h"
++#include "ssd.h"
++#include "view.h"
++#if HAVE_XWAYLAND
++#include <wlr/xwayland/xwayland.h>
++#include "xwayland.h"
++#endif
++
++#define LUMEN_DEFAULT_PING_TIMEOUT_MS 3500
++#define LUMEN_DEFAULT_WAIT_COOLDOWN_MS 12000
++#define LUMEN_PING_RATE_LIMIT_MS 1800
++#define LUMEN_RECOVERY_PING_MS 1500
++#define LUMEN_POLL_INTERVAL_MS 250
++#define LUMEN_SIGKILL_DELAY_MS 400
++
++static struct {
++	struct server *server;
++	int listen_fd;
++	int client_fd;
++	pid_t peer_pid;
++	struct wl_event_source *listen_source;
++	struct wl_event_source *client_source;
++	char socket_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
++	char rx_buf[512];
++	size_t rx_len;
++	uint64_t next_view_id;
++	uint64_t prompted_view_id;
++	uint32_t ping_timeout_ms;
++	uint32_t wait_cooldown_ms;
++} lumen_unresp = {
++	.listen_fd = -1,
++	.client_fd = -1,
++	.peer_pid = -1,
++	.ping_timeout_ms = LUMEN_DEFAULT_PING_TIMEOUT_MS,
++	.wait_cooldown_ms = LUMEN_DEFAULT_WAIT_COOLDOWN_MS,
++};
++
++struct lumen_sigkill_ctx {
++	pid_t pid;
++	struct wl_event_source *timer;
++};
++
++static int64_t
++lumen_now_ms(void)
++{
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++static uint32_t
++lumen_env_ms(const char *name, uint32_t fallback, uint32_t min_val, uint32_t max_val)
++{
++	const char *val = getenv(name);
++	if (!val || !*val) {
++		return fallback;
++	}
++	char *end = NULL;
++	long parsed = strtol(val, &end, 10);
++	if (!end || *end != '\0' || parsed < (long)min_val || parsed > (long)max_val) {
++		return fallback;
++	}
++	return (uint32_t)parsed;
++}
++
++static void
++lumen_buf_add_json_str(struct buf *b, const char *s)
++{
++	buf_add_char(b, '"');
++	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
++		if (*p == '"' || *p == '\\') {
++			buf_add_char(b, '\\');
++			buf_add_char(b, (char)*p);
++		} else if (*p < 0x20) {
++			buf_add_fmt(b, "\\u%04x", *p);
++		} else {
++			buf_add_char(b, (char)*p);
++		}
++	}
++	buf_add_char(b, '"');
++}
++
++static void
++lumen_unresp_drop_client(void)
++{
++	if (lumen_unresp.client_source) {
++		wl_event_source_remove(lumen_unresp.client_source);
++		lumen_unresp.client_source = NULL;
++	}
++	if (lumen_unresp.client_fd >= 0) {
++		close(lumen_unresp.client_fd);
++		lumen_unresp.client_fd = -1;
++	}
++	lumen_unresp.peer_pid = -1;
++	lumen_unresp.rx_len = 0;
++}
++
++static bool
++lumen_unresp_send_raw(const char *data, size_t len)
++{
++	if (lumen_unresp.client_fd < 0) {
++		return false;
++	}
++	size_t off = 0;
++	while (off < len) {
++		ssize_t n = send(lumen_unresp.client_fd, data + off,
++			len - off, MSG_NOSIGNAL);
++		if (n < 0) {
++			if (errno == EINTR) {
++				continue;
++			}
++			lumen_unresp_drop_client();
++			return false;
++		}
++		if (n == 0) {
++			lumen_unresp_drop_client();
++			return false;
++		}
++		off += (size_t)n;
++	}
++	return true;
++}
++
++static void
++lumen_unresp_send_dismiss(uint64_t view_id, const char *reason)
++{
++	if (lumen_unresp.prompted_view_id == view_id) {
++		lumen_unresp.prompted_view_id = 0;
++	}
++	struct buf b = BUF_INIT;
++	buf_add_fmt(&b, "{\"type\":\"dismiss\",\"id\":%llu,\"reason\":",
++		(unsigned long long)view_id);
++	lumen_buf_add_json_str(&b, reason);
++	buf_add(&b, "}\n");
++	lumen_unresp_send_raw(b.data, (size_t)b.len);
++	buf_reset(&b);
++}
++
++static int
++lumen_count_shared_pid_views(struct server *server, pid_t pid)
++{
++	if (!server || pid <= 0) {
++		return 1;
++	}
++	int count = 0;
++	struct view *v;
++	wl_list_for_each(v, &server->views, link) {
++		if (!v->mapped || !v->impl || !v->impl->get_pid) {
++			continue;
++		}
++		if (v->impl->get_pid(v) == pid) {
++			count++;
++		}
++	}
++	return count > 0 ? count : 1;
++}
++
++static bool
++lumen_unresp_send_prompt(struct view *view, const char *reason)
++{
++	if (!view || !view->server || lumen_unresp.client_fd < 0) {
++		return false;
++	}
++	struct output *out = view->output;
++	if (!out || !output_is_usable(out)) {
++		out = output_nearest_to_cursor(view->server);
++	}
++	const char *out_name = (out && out->wlr_output && out->wlr_output->name)
++		? out->wlr_output->name : "";
++
++	struct wlr_box box = view->current;
++	if (view->ssd) {
++		struct wlr_box ext = ssd_max_extents(view);
++		if (ext.width > 0 && ext.height > 0) {
++			box = ext;
++		}
++	}
++	int out_x = (out && out->scene_output) ? out->scene_output->x : 0;
++	int out_y = (out && out->scene_output) ? out->scene_output->y : 0;
++
++	pid_t pid = (view->impl && view->impl->get_pid) ? view->impl->get_pid(view) : -1;
++	int shared = lumen_count_shared_pid_views(view->server, pid);
++	const char *app_id = view_get_string_prop(view, "app_id");
++	const char *title = view_get_string_prop(view, "title");
++
++	struct buf b = BUF_INIT;
++	buf_add_fmt(&b,
++		"{\"type\":\"prompt\",\"id\":%llu,\"pid\":%ld,\"shared_windows\":%d,"
++		"\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d,\"output\":",
++		(unsigned long long)view->lumen_id,
++		(long)pid,
++		shared,
++		box.x - out_x,
++		box.y - out_y,
++		box.width,
++		box.height);
++	lumen_buf_add_json_str(&b, out_name);
++	buf_add(&b, ",\"app_id\":");
++	lumen_buf_add_json_str(&b, app_id);
++	buf_add(&b, ",\"title\":");
++	lumen_buf_add_json_str(&b, title);
++	buf_add(&b, ",\"reason\":");
++	lumen_buf_add_json_str(&b, reason);
++	buf_add(&b, "}\n");
++
++	bool ok = lumen_unresp_send_raw(b.data, (size_t)b.len);
++	buf_reset(&b);
++	if (ok) {
++		lumen_unresp.prompted_view_id = view->lumen_id;
++	}
++	return ok;
++}
++
++static struct view *
++lumen_find_view_by_id(struct server *server, uint64_t view_id)
++{
++	if (!server || view_id == 0) {
++		return NULL;
++	}
++	struct view *view;
++	wl_list_for_each(view, &server->views, link) {
++		if (view->lumen_id == view_id) {
++			return view;
++		}
++	}
++	return NULL;
++}
++
++static void
++lumen_view_send_ping_raw(struct view *view)
++{
++	if (!view) {
++		return;
++	}
++	if (view->type == LAB_XDG_SHELL_VIEW) {
++		struct xdg_toplevel_view *xdg = (struct xdg_toplevel_view *)view;
++		if (xdg->xdg_surface && xdg->xdg_surface->client) {
++			wlr_xdg_surface_ping(xdg->xdg_surface);
++		}
++#if HAVE_XWAYLAND
++	} else if (view->type == LAB_XWAYLAND_VIEW) {
++		struct xwayland_view *xw = (struct xwayland_view *)view;
++		if (xw->xwayland_surface) {
++			wlr_xwayland_surface_ping(xw->xwayland_surface);
++		}
++#endif
++	}
++}
++
++static bool
++lumen_view_ping_is_pending(struct view *view)
++{
++	if (!view) {
++		return false;
++	}
++	if (view->type == LAB_XDG_SHELL_VIEW) {
++		struct xdg_toplevel_view *xdg = (struct xdg_toplevel_view *)view;
++		return xdg->xdg_surface && xdg->xdg_surface->client
++			&& xdg->xdg_surface->client->ping_serial != 0;
++#if HAVE_XWAYLAND
++	} else if (view->type == LAB_XWAYLAND_VIEW) {
++		struct xwayland_view *xw = (struct xwayland_view *)view;
++		return xw->xwayland_surface && xw->xwayland_surface->pinging;
++#endif
++	}
++	return false;
++}
++
++static void
++lumen_cairo_rounded_veil(cairo_t *cr, int w, int h, double r_top, double r_bot)
++{
++	const double pi = 3.14159265358979323846;
++	cairo_new_sub_path(cr);
++	if (r_top > 0.0) {
++		cairo_arc(cr, w - r_top, r_top, r_top, -pi / 2.0, 0.0);
++	} else {
++		cairo_move_to(cr, w, 0.0);
++	}
++	if (r_bot > 0.0) {
++		cairo_arc(cr, w - r_bot, h - r_bot, r_bot, 0.0, pi / 2.0);
++		cairo_arc(cr, r_bot, h - r_bot, r_bot, pi / 2.0, pi);
++	} else {
++		cairo_line_to(cr, w, h);
++		cairo_line_to(cr, 0.0, h);
++	}
++	if (r_top > 0.0) {
++		cairo_arc(cr, r_top, r_top, r_top, pi, 1.5 * pi);
++	} else {
++		cairo_line_to(cr, 0.0, 0.0);
++	}
++	cairo_close_path(cr);
++}
++
++static void
++lumen_destroy_veil(struct view *view)
++{
++	if (view && view->unresponsive_veil) {
++		wlr_scene_node_destroy(&view->unresponsive_veil->node);
++		view->unresponsive_veil = NULL;
++	}
++	if (view) {
++		view->unresponsive_veil_w = 0;
++		view->unresponsive_veil_h = 0;
++		view->unresponsive_veil_corners = 0;
++	}
++}
++
++void
++lumen_unresponsive_update_veil(struct view *view)
++{
++	if (!view) {
++		return;
++	}
++	if (!view->unresponsive || !view->mapped || !view->scene_tree || !view->content_tree) {
++		lumen_destroy_veil(view);
++		return;
++	}
++	int w = view->current.width;
++	int h = view->current.height;
++	if (w <= 0 || h <= 0) {
++		lumen_destroy_veil(view);
++		return;
++	}
++	uint8_t corners = 0;
++	if (view->maximized == VIEW_AXIS_NONE && !view->fullscreen && w >= 48 && h >= 48) {
++		corners = (view_get_ssd_mode(view) == LAB_SSD_MODE_BORDER) ? 2 : 1;
++	}
++	if (view->unresponsive_veil
++			&& view->unresponsive_veil_w == w
++			&& view->unresponsive_veil_h == h
++			&& view->unresponsive_veil_corners == corners) {
++		wlr_scene_node_place_above(&view->unresponsive_veil->node,
++			&view->content_tree->node);
++		wlr_scene_node_set_enabled(&view->unresponsive_veil->node, !view->shaded);
++		return;
++	}
++
++	struct lab_data_buffer *buf = buffer_create_cairo((uint32_t)w, (uint32_t)h, 1.0f);
++	if (!buf) {
++		return;
++	}
++	cairo_t *cr = cairo_create(buf->surface);
++	cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
++	cairo_paint(cr);
++	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++
++	double r_top = (corners == 2) ? 12.0 : 0.0;
++	double r_bot = (corners >= 1) ? 12.0 : 0.0;
++	lumen_cairo_rounded_veil(cr, w, h, r_top, r_bot);
++	cairo_set_source_rgba(cr, 0.07, 0.10, 0.16, 0.34);
++	cairo_fill(cr);
++	cairo_destroy(cr);
++
++	if (!view->unresponsive_veil) {
++		view->unresponsive_veil = wlr_scene_buffer_create(
++			view->scene_tree, &buf->base);
++	} else {
++		wlr_scene_buffer_set_buffer(view->unresponsive_veil, &buf->base);
++	}
++	wlr_buffer_drop(&buf->base);
++
++	if (view->unresponsive_veil) {
++		wlr_scene_node_set_position(&view->unresponsive_veil->node, 0, 0);
++		wlr_scene_node_place_above(&view->unresponsive_veil->node,
++			&view->content_tree->node);
++		wlr_scene_node_set_enabled(&view->unresponsive_veil->node, !view->shaded);
++		view->unresponsive_veil_w = w;
++		view->unresponsive_veil_h = h;
++		view->unresponsive_veil_corners = corners;
++	}
++}
++
++static void
++lumen_unresponsive_set_responsive(struct view *view)
++{
++	if (!view || !view->unresponsive) {
++		return;
++	}
++	view->unresponsive = false;
++	view->unresponsive_close_requested = false;
++	view->ping_in_flight = false;
++	view->wait_until_ms = 0;
++
++	lumen_destroy_veil(view);
++	if (view->ssd) {
++		ssd_update_title(view->ssd);
++	}
++	lumen_unresp_send_dismiss(view->lumen_id, "responsive");
++	if (view->server) {
++		cursor_update_focus(view->server);
++	}
++}
++
++static int
++lumen_view_poll_timer_cb(void *data)
++{
++	struct view *view = data;
++	if (!view || !view->mapped) {
++		return 0;
++	}
++	int64_t now = lumen_now_ms();
++	if (view->ping_in_flight) {
++		if (!lumen_view_ping_is_pending(view)) {
++			/* Client replied with pong before timeout. */
++			view->ping_in_flight = false;
++			view->unresponsive_close_requested = false;
++			if (view->unresponsive) {
++				lumen_unresponsive_set_responsive(view);
++			}
++			return 0;
++		}
++		if (now - view->last_ping_ms >= (int64_t)lumen_unresp.ping_timeout_ms + 150) {
++			lumen_unresponsive_on_ping_timeout(view);
++			return 0;
++		}
++		wl_event_source_timer_update(view->unresponsive_timer, LUMEN_POLL_INTERVAL_MS);
++		return 0;
++	}
++
++	if (view->unresponsive) {
++		if (now - view->last_ping_ms >= LUMEN_RECOVERY_PING_MS) {
++			lumen_view_send_ping_raw(view);
++			if (lumen_view_ping_is_pending(view)) {
++				view->ping_in_flight = true;
++				view->last_ping_ms = now;
++			}
++		}
++		wl_event_source_timer_update(view->unresponsive_timer, LUMEN_POLL_INTERVAL_MS);
++	}
++	return 0;
++}
++
++static void
++lumen_ensure_poll_timer(struct view *view)
++{
++	if (!view || !view->server || !view->server->wl_event_loop) {
++		return;
++	}
++	if (!view->unresponsive_timer) {
++		view->unresponsive_timer = wl_event_loop_add_timer(
++			view->server->wl_event_loop, lumen_view_poll_timer_cb, view);
++	}
++	if (view->unresponsive_timer) {
++		wl_event_source_timer_update(view->unresponsive_timer, LUMEN_POLL_INTERVAL_MS);
++	}
++}
++
++void
++lumen_unresponsive_ping(struct view *view, bool from_close)
++{
++	if (!view || !view->mapped || !view->surface || !getenv("LUMEN_SESSION")) {
++		return;
++	}
++	int64_t now = lumen_now_ms();
++	if (from_close) {
++		view->unresponsive_close_requested = true;
++		if (view->unresponsive) {
++			view->wait_until_ms = 0;
++			lumen_unresp_send_prompt(view, "unresponsive");
++			return;
++		}
++	} else {
++		if (view->ping_in_flight) {
++			return;
++		}
++		if (!view->unresponsive && view->last_ping_ms > 0
++				&& now - view->last_ping_ms < LUMEN_PING_RATE_LIMIT_MS) {
++			return;
++		}
++	}
++
++	lumen_view_send_ping_raw(view);
++	if (lumen_view_ping_is_pending(view)) {
++		view->ping_in_flight = true;
++		view->last_ping_ms = now;
++		lumen_ensure_poll_timer(view);
++	}
++}
++
++void
++lumen_unresponsive_on_ping_timeout(struct view *view)
++{
++	if (!view || !view->mapped || !getenv("LUMEN_SESSION")) {
++		return;
++	}
++	int64_t now = lumen_now_ms();
++	view->ping_in_flight = false;
++	view->last_ping_ms = now;
++
++	bool became_unresponsive = !view->unresponsive;
++	if (became_unresponsive) {
++		view->unresponsive = true;
++		lumen_unresponsive_update_veil(view);
++		if (view->ssd) {
++			ssd_update_title(view->ssd);
++		}
++		if (view->server) {
++			cursor_update_focus(view->server);
++		}
++	}
++
++	/* Keep probing periodically so we clear unresponsive automatically if it recovers. */
++	lumen_ensure_poll_timer(view);
++
++	if (view->unresponsive_close_requested || now >= view->wait_until_ms) {
++		if (lumen_unresp.prompted_view_id == 0
++				|| lumen_unresp.prompted_view_id == view->lumen_id
++				|| view->unresponsive_close_requested
++				|| view == view->server->active_view) {
++			lumen_unresp_send_prompt(view, "unresponsive");
++		}
++	}
++}
++
++void
++lumen_unresponsive_on_client_click(struct view *view)
++{
++	if (!view || !view->mapped || !getenv("LUMEN_SESSION")) {
++		return;
++	}
++	if (view->unresponsive) {
++		view->wait_until_ms = 0;
++		lumen_unresp_send_prompt(view, "unresponsive");
++	} else {
++		lumen_unresponsive_ping(view, false);
++	}
++}
++
++static int
++lumen_sigkill_timer_cb(void *data)
++{
++	struct lumen_sigkill_ctx *ctx = data;
++	if (ctx->pid > 1 && kill(ctx->pid, 0) == 0) {
++		kill(ctx->pid, SIGKILL);
++	}
++	if (ctx->timer) {
++		wl_event_source_remove(ctx->timer);
++	}
++	free(ctx);
++	return 0;
++}
++
++static void
++lumen_force_quit_view(struct view *view)
++{
++	if (!view || !view->server) {
++		return;
++	}
++	pid_t pid = (view->impl && view->impl->get_pid) ? view->impl->get_pid(view) : -1;
++	if (pid <= 1 || pid == getpid()
++			|| (lumen_unresp.peer_pid > 0 && pid == lumen_unresp.peer_pid)) {
++		wlr_log(WLR_ERROR, "Refusing to force-quit protected pid %ld", (long)pid);
++		return;
++	}
++
++	lumen_unresp_send_dismiss(view->lumen_id, "closed");
++
++	if (kill(pid, SIGTERM) == 0) {
++		struct lumen_sigkill_ctx *ctx = znew(*ctx);
++		ctx->pid = pid;
++		ctx->timer = wl_event_loop_add_timer(
++			view->server->wl_event_loop, lumen_sigkill_timer_cb, ctx);
++		if (ctx->timer) {
++			wl_event_source_timer_update(ctx->timer, LUMEN_SIGKILL_DELAY_MS);
++		} else {
++			kill(pid, SIGKILL);
++			free(ctx);
++		}
++		return;
++	}
++
++	/* Fallback for non-local clients: sever the Wayland client connection. */
++	if (view->type == LAB_XDG_SHELL_VIEW && view->surface
++			&& view->surface->resource && view->surface->resource->client) {
++		wl_client_destroy(view->surface->resource->client);
++	}
++}
++
++void
++lumen_unresponsive_force_quit_prompt(struct view *view)
++{
++	if (!view || !view->mapped) {
++		return;
++	}
++	if (lumen_unresp_send_prompt(view, "force_quit")) {
++		return;
++	}
++	/* Standalone fallback when the shell is not attached. */
++	lumen_force_quit_view(view);
++}
++
++static void
++lumen_unresp_handle_cmd(struct server *server, const char *line)
++{
++	unsigned long long id = 0;
++	if (sscanf(line, "kill %llu", &id) == 1) {
++		struct view *v = lumen_find_view_by_id(server, (uint64_t)id);
++		if (v) {
++			lumen_force_quit_view(v);
++		} else if (lumen_unresp.prompted_view_id == (uint64_t)id) {
++			lumen_unresp.prompted_view_id = 0;
++		}
++	} else if (sscanf(line, "wait %llu", &id) == 1) {
++		struct view *v = lumen_find_view_by_id(server, (uint64_t)id);
++		if (lumen_unresp.prompted_view_id == (uint64_t)id) {
++			lumen_unresp.prompted_view_id = 0;
++		}
++		if (v) {
++			v->unresponsive_close_requested = false;
++			v->wait_until_ms = lumen_now_ms() + lumen_unresp.wait_cooldown_ms;
++			if (v->unresponsive) {
++				lumen_ensure_poll_timer(v);
++			}
++		}
++	} else if (sscanf(line, "cancel %llu", &id) == 1) {
++		if (lumen_unresp.prompted_view_id == (uint64_t)id) {
++			lumen_unresp.prompted_view_id = 0;
++		}
++	}
++}
++
++static int
++lumen_unresp_client_event(int fd, uint32_t mask, void *data)
++{
++	struct server *server = data;
++	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
++		lumen_unresp_drop_client();
++		return 0;
++	}
++	for (;;) {
++		if (lumen_unresp.rx_len >= sizeof(lumen_unresp.rx_buf) - 1) {
++			lumen_unresp.rx_len = 0;
++		}
++		ssize_t n = read(fd, lumen_unresp.rx_buf + lumen_unresp.rx_len,
++			sizeof(lumen_unresp.rx_buf) - 1 - lumen_unresp.rx_len);
++		if (n < 0) {
++			if (errno == EINTR) {
++				continue;
++			}
++			if (errno == EAGAIN || errno == EWOULDBLOCK) {
++				break;
++			}
++			lumen_unresp_drop_client();
++			return 0;
++		}
++		if (n == 0) {
++			lumen_unresp_drop_client();
++			return 0;
++		}
++		lumen_unresp.rx_len += (size_t)n;
++		lumen_unresp.rx_buf[lumen_unresp.rx_len] = '\0';
++		char *start = lumen_unresp.rx_buf;
++		char *nl;
++		while ((nl = strchr(start, '\n')) != NULL) {
++			*nl = '\0';
++			lumen_unresp_handle_cmd(server, start);
++			start = nl + 1;
++		}
++		size_t rem = (size_t)(lumen_unresp.rx_buf + lumen_unresp.rx_len - start);
++		if (rem > 0 && start != lumen_unresp.rx_buf) {
++			memmove(lumen_unresp.rx_buf, start, rem);
++		}
++		lumen_unresp.rx_len = rem;
++	}
++	return 0;
++}
++
++static int
++lumen_unresp_accept(int fd, uint32_t mask, void *data)
++{
++	struct server *server = data;
++	if (!(mask & WL_EVENT_READABLE)) {
++		return 0;
++	}
++	int cfd = accept(fd, NULL, NULL);
++	if (cfd < 0) {
++		return 0;
++	}
++	int flags = fcntl(cfd, F_GETFL, 0);
++	if (flags >= 0) {
++		fcntl(cfd, F_SETFL, flags | O_NONBLOCK);
++	}
++	fcntl(cfd, F_SETFD, FD_CLOEXEC);
++
++	lumen_unresp_drop_client();
++	lumen_unresp.client_fd = cfd;
++	struct ucred cred;
++	socklen_t cred_len = sizeof(cred);
++	if (getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) == 0) {
++		lumen_unresp.peer_pid = cred.pid;
++	}
++	lumen_unresp.client_source = wl_event_loop_add_fd(
++		server->wl_event_loop, cfd,
++		WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR,
++		lumen_unresp_client_event, server);
++	return 0;
++}
++
++void
++lumen_unresponsive_view_init(struct view *view)
++{
++	if (!view) {
++		return;
++	}
++	view->lumen_id = ++lumen_unresp.next_view_id;
++}
++
++void
++lumen_unresponsive_on_view_destroy(struct view *view)
++{
++	if (!view) {
++		return;
++	}
++	if (view->unresponsive_timer) {
++		wl_event_source_remove(view->unresponsive_timer);
++		view->unresponsive_timer = NULL;
++	}
++	lumen_destroy_veil(view);
++	if (view->unresponsive || lumen_unresp.prompted_view_id == view->lumen_id) {
++		lumen_unresp_send_dismiss(view->lumen_id, "closed");
++	}
++	view->unresponsive = false;
++	view->ping_in_flight = false;
++}
++
++void
++lumen_unresponsive_init(struct server *server)
++{
++	if (!server || !server->wl_event_loop) {
++		return;
++	}
++	lumen_unresp.server = server;
++	lumen_unresp.ping_timeout_ms = lumen_env_ms(
++		"LUMEN_PING_TIMEOUT_MS", LUMEN_DEFAULT_PING_TIMEOUT_MS, 200, 30000);
++	lumen_unresp.wait_cooldown_ms = lumen_env_ms(
++		"LUMEN_WAIT_COOLDOWN_MS", LUMEN_DEFAULT_WAIT_COOLDOWN_MS, 500, 120000);
++
++	if (server->xdg_shell) {
++		server->xdg_shell->ping_timeout = lumen_unresp.ping_timeout_ms;
++	}
++
++	if (!getenv("LUMEN_SESSION")) {
++		return;
++	}
++	const char *runtime = getenv("XDG_RUNTIME_DIR");
++	if (!runtime) {
++		return;
++	}
++	int n = snprintf(lumen_unresp.socket_path,
++		sizeof(lumen_unresp.socket_path),
++		"%s/lumen-unresponsive.sock", runtime);
++	if (n <= 0 || (size_t)n >= sizeof(lumen_unresp.socket_path)) {
++		lumen_unresp.socket_path[0] = '\0';
++		return;
++	}
++	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++	if (fd < 0) {
++		return;
++	}
++	unlink(lumen_unresp.socket_path);
++	struct sockaddr_un addr = {0};
++	addr.sun_family = AF_UNIX;
++	memcpy(addr.sun_path, lumen_unresp.socket_path, (size_t)n + 1);
++	if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0
++			|| chmod(lumen_unresp.socket_path, 0600) != 0
++			|| listen(fd, 4) != 0) {
++		close(fd);
++		unlink(lumen_unresp.socket_path);
++		lumen_unresp.socket_path[0] = '\0';
++		return;
++	}
++	lumen_unresp.listen_fd = fd;
++	lumen_unresp.listen_source = wl_event_loop_add_fd(
++		server->wl_event_loop, fd, WL_EVENT_READABLE,
++		lumen_unresp_accept, server);
++}
++
++void
++lumen_unresponsive_finish(struct server *server)
++{
++	(void)server;
++	lumen_unresp_drop_client();
++	if (lumen_unresp.listen_source) {
++		wl_event_source_remove(lumen_unresp.listen_source);
++		lumen_unresp.listen_source = NULL;
++	}
++	if (lumen_unresp.listen_fd >= 0) {
++		close(lumen_unresp.listen_fd);
++		lumen_unresp.listen_fd = -1;
++	}
++	if (lumen_unresp.socket_path[0]) {
++		unlink(lumen_unresp.socket_path);
++		lumen_unresp.socket_path[0] = '\0';
++	}
++	lumen_unresp.server = NULL;
++}
+diff --git a/src/meson.build b/src/meson.build
+index 40cf0f6..f58fb48 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -8,6 +8,7 @@ labwc_sources = files(
+   'idle.c',
+   'interactive.c',
+   'layers.c',
++  'lumen-unresponsive.c',
+   'magnifier.c',
+   'main.c',
+   'node.c',
+diff --git a/src/osd.c b/src/osd.c
+index 5f5d948..c24cf14 100644
+--- a/src/osd.c
++++ b/src/osd.c
+@@ -340,10 +340,11 @@ lumen_switcher_send_show(struct server *server, struct wl_array *views)
+ 		lumen_buf_add_json_str(&b, view_get_string_prop(v, "app_id"));
+ 		buf_add(&b, ",\"title\":");
+ 		lumen_buf_add_json_str(&b, view_get_string_prop(v, "title"));
+-		buf_add_fmt(&b, ",\"minimized\":%s,\"maximized\":%s,\"focused\":%s}",
++		buf_add_fmt(&b, ",\"minimized\":%s,\"maximized\":%s,\"focused\":%s,\"unresponsive\":%s}",
+ 			v->minimized ? "true" : "false",
+ 			v->maximized != VIEW_AXIS_NONE ? "true" : "false",
+-			v == server->active_view ? "true" : "false");
++			v == server->active_view ? "true" : "false",
++			v->unresponsive ? "true" : "false");
+ 		idx++;
+ 	}
+ 	buf_add(&b, "]}\n");
+diff --git a/src/server.c b/src/server.c
+index 14d4a6d..5eefd16 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -40,6 +40,7 @@
+ #include "input/keyboard.h"
+ #include "labwc.h"
+ #include "layers.h"
++#include "lumen-unresponsive.h"
+ #include "osd.h"
+ #include "magnifier.h"
+ #include "menu/menu.h"
+@@ -696,6 +697,7 @@ server_init(struct server *server)
+ 
+ 	layers_init(server);
+ 	lumen_switcher_init(server);
++	lumen_unresponsive_init(server);
+ 
+ 	/* These get cleaned up automatically on display destroy */
+ 	struct wlr_xdg_foreign_registry *registry =
+@@ -753,6 +755,7 @@ server_finish(struct server *server)
+ 	if (sighup_source) {
+ 		wl_event_source_remove(sighup_source);
+ 	}
++	lumen_unresponsive_finish(server);
+ 	lumen_switcher_finish(server);
+ 	wl_display_destroy_clients(server->wl_display);
+ 	wlr_backend_destroy(server->backend);
+diff --git a/src/ssd/ssd-titlebar.c b/src/ssd/ssd-titlebar.c
+index 2879b20..843869b 100644
+--- a/src/ssd/ssd-titlebar.c
++++ b/src/ssd/ssd-titlebar.c
+@@ -5,6 +5,7 @@
+ #include <string.h>
+ #include "buffer.h"
+ #include "config.h"
++#include "common/buf.h"
+ #include "common/mem.h"
+ #include "common/scaled-font-buffer.h"
+ #include "common/scaled-icon-buffer.h"
+@@ -452,10 +453,16 @@ ssd_update_title(struct ssd *ssd)
+ 	}
+ 
+ 	struct view *view = ssd->view;
+-	char *title = (char *)view_get_string_prop(view, "title");
+-	if (string_null_or_empty(title)) {
++	const char *raw_title = view_get_string_prop(view, "title");
++	if (string_null_or_empty(raw_title)) {
+ 		return;
+ 	}
++	struct buf title_buf = BUF_INIT;
++	const char *title = raw_title;
++	if (view->unresponsive) {
++		buf_add_fmt(&title_buf, "%s — Not Responding", raw_title);
++		title = title_buf.data;
++	}
+ 
+ 	struct theme *theme = view->server->theme;
+ 	struct ssd_state_title *state = &ssd->state.title;
+@@ -522,6 +529,7 @@ ssd_update_title(struct ssd *ssd)
+ 		}
+ 		state->text = xstrdup(title);
+ 	}
++	buf_reset(&title_buf);
+ 	ssd_update_title_positions(ssd, offset_left, offset_right);
+ }
+ 
+diff --git a/src/view.c b/src/view.c
+index 6e6b592..1579e6e 100644
+--- a/src/view.c
++++ b/src/view.c
+@@ -13,6 +13,7 @@
+ #include "foreign-toplevel.h"
+ #include "input/keyboard.h"
+ #include "labwc.h"
++#include "lumen-unresponsive.h"
+ #include "menu/menu.h"
+ #include "osd.h"
+ #include "output-state.h"
+@@ -539,6 +540,7 @@ view_close(struct view *view)
+ 	if (view->impl->close) {
+ 		view->impl->close(view);
+ 	}
++	lumen_unresponsive_ping(view, true);
+ }
+ 
+ static void
+@@ -598,6 +600,7 @@ view_moved(struct view *view)
+ 	}
+ 	view_update_outputs(view);
+ 	ssd_update_geometry(view->ssd);
++	lumen_unresponsive_update_veil(view);
+ 	cursor_update_focus(view->server);
+ 	if (rc.resize_indicator && view->server->grabbed_view == view) {
+ 		resize_indicator_update(view);
+@@ -2486,6 +2489,7 @@ view_set_shade(struct view *view, bool shaded)
+ 	view->shaded = shaded;
+ 	ssd_enable_shade(view->ssd, view->shaded);
+ 	wlr_scene_node_set_enabled(&view->content_tree->node, !view->shaded);
++	lumen_unresponsive_update_veil(view);
+ 
+ 	if (view->impl->shade) {
+ 		view->impl->shade(view, shaded);
+@@ -2504,6 +2508,7 @@ view_init(struct view *view)
+ 	wl_signal_init(&view->events.minimized);
+ 	wl_signal_init(&view->events.fullscreened);
+ 	wl_signal_init(&view->events.activated);
++	lumen_unresponsive_view_init(view);
+ }
+ 
+ void
+@@ -2562,6 +2567,7 @@ view_destroy(struct view *view)
+ 	}
+ 
+ 	osd_on_view_destroy(view);
++	lumen_unresponsive_on_view_destroy(view);
+ 	undecorate(view);
+ 
+ 	/*
+diff --git a/src/xdg.c b/src/xdg.c
+index cd2200f..bdafa4a 100644
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -8,6 +8,7 @@
+ #include "decorations.h"
+ #include "foreign-toplevel.h"
+ #include "labwc.h"
++#include "lumen-unresponsive.h"
+ #include "menu/menu.h"
+ #include "node.h"
+ #include "snap-constraints.h"
+@@ -333,6 +334,7 @@ handle_destroy(struct wl_listener *listener, void *data)
+ 	wl_list_remove(&xdg_toplevel_view->set_app_id.link);
+ 	wl_list_remove(&xdg_toplevel_view->request_show_window_menu.link);
+ 	wl_list_remove(&xdg_toplevel_view->new_popup.link);
++	wl_list_remove(&xdg_toplevel_view->ping_timeout.link);
+ 	wl_list_remove(&view->commit.link);
+ 
+ 	if (view->pending_configure_timeout) {
+@@ -891,6 +893,14 @@ xdg_activation_handle_request(struct wl_listener *listener, void *data)
+  *   - wlr_surface->data = scene_tree
+  *     to help the popups find their parent nodes
+  */
++static void
++handle_ping_timeout(struct wl_listener *listener, void *data)
++{
++	struct xdg_toplevel_view *xdg_toplevel_view =
++		wl_container_of(listener, xdg_toplevel_view, ping_timeout);
++	lumen_unresponsive_on_ping_timeout(&xdg_toplevel_view->base);
++}
++
+ static void
+ xdg_toplevel_new(struct wl_listener *listener, void *data)
+ {
+@@ -984,6 +994,7 @@ xdg_toplevel_new(struct wl_listener *listener, void *data)
+ 	CONNECT_SIGNAL(toplevel, xdg_toplevel_view, set_app_id);
+ 	CONNECT_SIGNAL(toplevel, xdg_toplevel_view, request_show_window_menu);
+ 	CONNECT_SIGNAL(xdg_surface, xdg_toplevel_view, new_popup);
++	CONNECT_SIGNAL(xdg_surface, xdg_toplevel_view, ping_timeout);
+ 
+ 	view_init(view);
+ 	wl_list_insert(&server->views, &view->link);
+diff --git a/src/xwayland.c b/src/xwayland.c
+index 1eb9c1a..2e2da7d 100644
+--- a/src/xwayland.c
++++ b/src/xwayland.c
+@@ -10,6 +10,7 @@
+ #include "config/session.h"
+ #include "foreign-toplevel.h"
+ #include "labwc.h"
++#include "lumen-unresponsive.h"
+ #include "node.h"
+ #include "ssd.h"
+ #include "view.h"
+@@ -332,6 +333,7 @@ handle_destroy(struct wl_listener *listener, void *data)
+ 	wl_list_remove(&xwayland_view->set_strut_partial.link);
+ 	wl_list_remove(&xwayland_view->set_window_type.link);
+ 	wl_list_remove(&xwayland_view->map_request.link);
++	wl_list_remove(&xwayland_view->ping_timeout.link);
+ 
+ 	view_destroy(view);
+ }
+@@ -968,6 +970,14 @@ static const struct view_impl xwayland_view_impl = {
+ 	.get_pid = xwayland_view_get_pid,
+ };
+ 
++static void
++handle_ping_timeout(struct wl_listener *listener, void *data)
++{
++	struct xwayland_view *xwayland_view =
++		wl_container_of(listener, xwayland_view, ping_timeout);
++	lumen_unresponsive_on_ping_timeout(&xwayland_view->base);
++}
++
+ void
+ xwayland_view_create(struct server *server,
+ 		struct wlr_xwayland_surface *xsurface, bool mapped)
+@@ -1012,6 +1022,7 @@ xwayland_view_create(struct server *server,
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, set_strut_partial);
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, set_window_type);
+ 	CONNECT_SIGNAL(xsurface, xwayland_view, map_request);
++	CONNECT_SIGNAL(xsurface, xwayland_view, ping_timeout);
+ 
+ 	view_init(view);
+ 	wl_list_insert(&view->server->views, &view->link);

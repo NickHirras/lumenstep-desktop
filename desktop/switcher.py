@@ -384,7 +384,12 @@ class AppResolver:
         if app_id in names:
             return names[app_id]
         if app_id:
-            tail = app_id.split('.')[-1]
+            parts = app_id.split('.')
+            tail = parts[-1]
+            if tail.lower() in ('py', 'sh', 'pl', 'rb', 'bin') and len(parts) >= 2:
+                if title and title.strip():
+                    return title.strip()[:32]
+                tail = parts[-2]
             if tail.startswith('Lumen') and len(tail) > 5:
                 tail = tail[5:]
             return tail[:1].upper() + tail[1:] if tail else 'Window'
@@ -643,6 +648,7 @@ def draw_switcher(
         app_name = app_names[i]
         title = win.get('title', '')
         minimized = bool(win.get('minimized'))
+        unresponsive = bool(win.get('unresponsive'))
         focused = bool(win.get('focused'))
 
         # Tactile lift on the highlighted tile.
@@ -670,10 +676,31 @@ def draw_switcher(
         # Crisp app icon.
         surf = resolver.icon_surface(app_id, app_name, icon_sz, scale)
         ctx.set_source_surface(surf, -icon_sz / 2.0, -icon_sz / 2.0)
-        ctx.paint_with_alpha((0.52 if minimized else 1.0) * opacity)
+        ctx.paint_with_alpha((0.52 if (minimized or unresponsive) else 1.0) * opacity)
 
-        # Minimized amber pill badge in bottom-right of icon.
-        if minimized:
+        # Unresponsive crimson warning badge (takes precedence over minimized badge).
+        if unresponsive:
+            br = 8.5
+            bx = icon_sz / 2.0 - br + 1.5
+            by = icon_sz / 2.0 - br + 1.5
+            ctx.new_sub_path()
+            ctx.arc(bx, by, br + 1.2, 0, math.tau)
+            ctx.set_source_rgba(*(base_bot[c] / 255.0 for c in range(3)), 0.95 * opacity)
+            ctx.fill()
+            ctx.new_sub_path()
+            ctx.arc(bx, by, br, 0, math.tau)
+            ctx.set_source_rgba(0.86, 0.22, 0.28, 0.98 * opacity)
+            ctx.fill()
+            ctx.set_source_rgba(1.0, 1.0, 1.0, 0.96 * opacity)
+            ctx.set_line_width(1.8)
+            ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+            ctx.move_to(bx, by - 3.6)
+            ctx.line_to(bx, by + 0.6)
+            ctx.stroke()
+            ctx.new_sub_path()
+            ctx.arc(bx, by + 3.4, 1.1, 0, math.tau)
+            ctx.fill()
+        elif minimized:
             br = 8.5
             bx = icon_sz / 2.0 - br + 1.5
             by = icon_sz / 2.0 - br + 1.5
@@ -764,6 +791,7 @@ def draw_switcher(
     sel_app = app_names[sel_idx]
     sel_sub = clean_window_subtitle(sel_app, sel_win.get('title', ''), sel_win.get('app_id', ''))
     sel_min = bool(sel_win.get('minimized'))
+    sel_unresp = bool(sel_win.get('unresponsive'))
 
     footer_top = layout.strip_y + layout.tile_h + FOOTER_GAP + 4
     text_w = max(120, pw - 44)
@@ -777,22 +805,22 @@ def draw_switcher(
     title_layout.set_text(sel_app, -1)
     _, title_ext = title_layout.get_pixel_extents()
 
-    has_second = bool(sel_sub or sel_min)
+    has_second = bool(sel_sub or sel_min or sel_unresp)
     primary_y = footer_top if has_second else footer_top + 10
     ctx.set_source_rgba(*fg_primary, 0.98 * opacity)
     ctx.move_to(px + (pw - text_w) / 2.0, primary_y)
     PangoCairo.show_layout(ctx, title_layout)
 
-    # Secondary line: Window Title + optional Minimized pill.
+    # Secondary line: Window Title + optional Not Responding / Minimized pill.
     if has_second:
         sec_y = primary_y + max(20, title_ext.height) + 3
         badge_w = 0
         badge_gap = 0
         badge_layout = None
-        if sel_min:
+        if sel_unresp or sel_min:
             badge_layout = PangoCairo.create_layout(ctx)
             badge_layout.set_font_description(Pango.FontDescription(f'{font_family} SemiBold 10.5px'))
-            badge_layout.set_text('Minimized', -1)
+            badge_layout.set_text('Not Responding' if sel_unresp else 'Minimized', -1)
             _, b_ext = badge_layout.get_pixel_extents()
             badge_w = b_ext.width + 14
             badge_gap = 8 if sel_sub else 0
@@ -822,7 +850,16 @@ def draw_switcher(
             by = sec_y + 1.0
             bh = 17.0
             rounded_rect(ctx, bx, by, badge_w, bh, bh / 2.0)
-            if is_dark:
+            if sel_unresp:
+                if is_dark:
+                    ctx.set_source_rgba(0.92, 0.27, 0.33, 0.24 * opacity)
+                    ctx.fill()
+                    ctx.set_source_rgba(1.0, 0.56, 0.60, 0.96 * opacity)
+                else:
+                    ctx.set_source_rgba(0.84, 0.18, 0.24, 0.14 * opacity)
+                    ctx.fill()
+                    ctx.set_source_rgba(0.72, 0.13, 0.19, 0.96 * opacity)
+            elif is_dark:
                 ctx.set_source_rgba(0.96, 0.72, 0.22, 0.20 * opacity)
                 ctx.fill()
                 ctx.set_source_rgba(0.98, 0.80, 0.36, 0.95 * opacity)

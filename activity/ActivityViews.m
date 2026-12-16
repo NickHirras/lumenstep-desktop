@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "ActivityViews.h"
 #import <GNUstepGUI/GSTheme.h>
+#include <errno.h>
 #include <math.h>
+#include <signal.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 static const CGFloat kHeaderDesktopH = 59.0;
 static const CGFloat kHeaderStandaloneH = 52.0;
@@ -26,6 +30,9 @@ static const int kPurple = 0x7c4dff;
 static const int kGreen = 0x1a8255;
 static const int kGreenSoft = 0xe3f6ed;
 static const int kRed = 0xc93549;
+static const int kRedSoft = 0xfdecee;
+static const int kRedBorder = 0xf1b6bf;
+static const int kRedDark = 0xa62436;
 static const int kCanvasBg = 0xf6f8fc;
 static const int kHeaderBg = 0xf4f6fb;
 static const int kStripeBg = 0xf9fbfe;
@@ -274,10 +281,16 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     }
     if ((mods & NSCommandKeyMask) || (mods & NSControlKeyMask)) {
         NSString *lower = [chars lowercaseString];
+        BOOL shift = (([event modifierFlags] & NSShiftKeyMask) != 0);
         if ([lower isEqualToString:@"f"]) { [controller focusSearch:self]; return; }
         if ([lower isEqualToString:@"r"]) { [controller refreshNow:self]; return; }
         if ([lower isEqualToString:@"p"]) { [controller togglePause:self]; return; }
         if ([lower isEqualToString:@"i"]) { [controller toggleInspector:self]; return; }
+        if ([lower isEqualToString:@"k"]) {
+            if (shift) [controller requestForceQuitSelectedProcess:self];
+            else [controller requestQuitSelectedProcess:self];
+            return;
+        }
         if ([lower isEqualToString:@"1"]) { [controller selectViewMode:LAViewOverview]; return; }
         if ([lower isEqualToString:@"2"]) { [controller selectViewMode:LAViewProcesses]; return; }
         if ([lower isEqualToString:@"3"]) { [controller selectViewMode:LAViewResources]; return; }
@@ -293,6 +306,8 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
 @interface LAInspectorView : NSView {
     LAActivityController *controller;
     NSRect copySummaryRect;
+    NSRect quitBtnRect;
+    NSRect forceQuitBtnRect;
 }
 - (id)initWithController:(LAActivityController *)ctrl;
 @end
@@ -304,8 +319,14 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
 }
 - (BOOL)isFlipped { return YES; }
 - (void)mouseDown:(NSEvent *)event {
-    if (NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil], copySummaryRect))
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSIsEmptyRect(copySummaryRect) && NSPointInRect(p, copySummaryRect)) {
         [controller copySelectedProcessSummary:self];
+    } else if (!NSIsEmptyRect(quitBtnRect) && NSPointInRect(p, quitBtnRect)) {
+        [controller requestQuitSelectedProcess:self];
+    } else if (!NSIsEmptyRect(forceQuitBtnRect) && NSPointInRect(p, forceQuitBtnRect)) {
+        [controller requestForceQuitSelectedProcess:self];
+    }
 }
 - (void)drawRect:(NSRect)dirty {
     CGFloat ix = 0, topY = 0, h = NSHeight([self bounds]);
@@ -317,6 +338,8 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     LAProcessEntry *p = [controller selectedProcess];
     LAProcessDetail *d = [controller selectedDetail];
     copySummaryRect = NSZeroRect;
+    quitBtnRect = NSZeroRect;
+    forceQuitBtnRect = NSZeroRect;
 
     CGFloat x = ix + 16.0;
     CGFloat cw = width - 32.0;
@@ -401,7 +424,7 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     y += 4.0;
     LMLabel(@"COMMAND LINE", x, y, cw, 10.0, YES, kSubtle);
     y += 16.0;
-    CGFloat cmdH = MAX(42.0, MIN(96.0, topY + h - y - 38.0));
+    CGFloat cmdH = MAX(42.0, MIN(92.0, topY + h - y - 50.0));
     if (cmdH >= 36.0) {
         NSRect cmdR = NSMakeRect(x, y, cw, cmdH);
         LMFill(cmdR, kStripeBg, 8.0);
@@ -416,11 +439,41 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
         [[p commandLine] drawInRect:NSInsetRect(cmdR, 8.0, 6.0) withAttributes:ca];
     }
 
-    // Read-only safety note anchored at bottom of inspector
-    NSRect noteR = NSMakeRect(x, topY + h - 30.0, cw, 22.0);
-    LMFill(noteR, kHeaderBg, 6.0);
-    LMLabel(@"Read-only /proc monitor · Safe mode",
-            x + 10.0, NSMinY(noteR) + 4.0, cw - 20.0, 10.5, YES, kMuted);
+    // Process control actions anchored at bottom of inspector
+    BOOL canSignal = [controller canSignalProcess:p reason:NULL];
+    CGFloat btnY = topY + h - 40.0;
+    CGFloat btnH = 30.0;
+    CGFloat gap = 8.0;
+    CGFloat quitW = floor((cw - gap) * 0.44);
+    CGFloat forceW = cw - gap - quitW;
+
+    quitBtnRect = NSMakeRect(x, btnY, quitW, btnH);
+    LMFill(quitBtnRect, canSignal ? kWhite : kStripeBg, 7.0);
+    drawStrokeRect(quitBtnRect, 7.0, canSignal ? kHair : kHairSoft, 1.0);
+    {
+        NSDictionary *qa = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(11.5, YES), NSFontAttributeName,
+            LMColor(canSignal ? kInk : kSubtle), NSForegroundColorAttributeName, nil];
+        NSString *qt = @"Quit";
+        NSSize qs = [qt sizeWithAttributes:qa];
+        [qt drawAtPoint:NSMakePoint(NSMidX(quitBtnRect) - qs.width / 2.0,
+                                    NSMidY(quitBtnRect) - qs.height / 2.0 - 0.5)
+         withAttributes:qa];
+    }
+
+    forceQuitBtnRect = NSMakeRect(x + quitW + gap, btnY, forceW, btnH);
+    LMFill(forceQuitBtnRect, canSignal ? kRed : kStripeBg, 7.0);
+    drawStrokeRect(forceQuitBtnRect, 7.0, canSignal ? kRedDark : kHairSoft, 1.0);
+    {
+        NSDictionary *fa = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(11.5, YES), NSFontAttributeName,
+            LMColor(canSignal ? kWhite : kSubtle), NSForegroundColorAttributeName, nil];
+        NSString *ft = @"Force Quit";
+        NSSize fs = [ft sizeWithAttributes:fa];
+        [ft drawAtPoint:NSMakePoint(NSMidX(forceQuitBtnRect) - fs.width / 2.0,
+                                    NSMidY(forceQuitBtnRect) - fs.height / 2.0 - 0.5)
+         withAttributes:fa];
+    }
 }
 
 @end
@@ -679,14 +732,18 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     dismissBannerRect = NSZeroRect;
     NSString *banner = [controller bannerText];
     if ([banner length]) {
+        BOOL isErr = [controller bannerIsError];
+        int bgHex = isErr ? kRedSoft : kGreenSoft;
+        int lineHex = isErr ? kRedBorder : 0xb8e6cf;
+        int fgHex = isErr ? kRed : kGreen;
         NSRect br = NSMakeRect(0, hh, w, kBannerH);
-        LMFill(br, kGreenSoft, 0);
-        LMLine(0, NSMaxY(br) - 0.5, w, NSMaxY(br) - 0.5, 0xb8e6cf, 1.0);
-        LMLabel(banner, 16.0, hh + 8.5, w - 104.0, 12.0, YES, kGreen);
+        LMFill(br, bgHex, 0);
+        LMLine(0, NSMaxY(br) - 0.5, w, NSMaxY(br) - 0.5, lineHex, 1.0);
+        LMLabel(banner, 16.0, hh + 8.5, w - 104.0, 12.0, YES, fgHex);
         dismissBannerRect = NSMakeRect(w - 78.0, hh + 4.0, 64.0, 25.0);
         LMFill(dismissBannerRect, kWhite, 6.0);
-        drawStrokeRect(dismissBannerRect, 6.0, 0xa5dbbf, 1.0);
-        LMLabel(@"Dismiss", NSMinX(dismissBannerRect) + 10.0, NSMinY(dismissBannerRect) + 4.5, 48.0, 11.0, YES, kGreen);
+        drawStrokeRect(dismissBannerRect, 6.0, lineHex, 1.0);
+        LMLabel(@"Dismiss", NSMinX(dismissBannerRect) + 10.0, NSMinY(dismissBannerRect) + 4.5, 48.0, 11.0, YES, fgHex);
         contentTop += kBannerH;
     }
 
@@ -1184,6 +1241,11 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     [editMenu addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
     [editMenu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
 
+    NSMenu *procMenu = [[[NSMenu alloc] initWithTitle:@"Process"] autorelease];
+    [[mainMenu addItemWithTitle:@"Process" action:NULL keyEquivalent:@""] setSubmenu:procMenu];
+    [self addMenuItem:procMenu title:@"Quit Process…" action:@selector(requestQuitSelectedProcess:) target:self key:@"k"];
+    [self addMenuItem:procMenu title:@"Force Quit Process…" action:@selector(requestForceQuitSelectedProcess:) target:self key:@""];
+
     NSMenu *viewMenu = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
     [[mainMenu addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:viewMenu];
     NSMenuItem *v1 = [self addMenuItem:viewMenu title:@"Overview" action:@selector(menuSelectView:) target:self key:@"1"];
@@ -1347,8 +1409,8 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
         CGFloat inspectorY = topY - kTableToolbarH - kTableHeaderH;
         CGFloat height = MAX(1, h - inspectorY);
         [inspectorScroll setFrame:NSMakeRect(tw, inspectorY, kInspectorW, height)];
-        [inspectorScroll setHasVerticalScroller:height < 466];
-        [[inspectorScroll documentView] setFrameSize:NSMakeSize([inspectorScroll contentSize].width, MAX(height, 466))];
+        [inspectorScroll setHasVerticalScroller:height < 478];
+        [[inspectorScroll documentView] setFrameSize:NSMakeSize([inspectorScroll contentSize].width, MAX(height, 478))];
         [processTable syncHeightForWidth:MAX(420.0, NSWidth([processScroll bounds]) - 16.0)];
     }
 
@@ -1372,6 +1434,37 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
 - (int)selectedPID { return selectedPID; }
 - (LAProcessDetail *)selectedDetail { return selectedDetail; }
 - (NSString *)bannerText { return bannerText; }
+- (BOOL)bannerIsError { return bannerIsError; }
+
+- (BOOL)canSignalProcess:(LAProcessEntry *)entry reason:(NSString **)reasonOut {
+    if (!entry) {
+        if (reasonOut) *reasonOut = @"No process selected.";
+        return NO;
+    }
+    int pid = [entry pid];
+    if (pid <= 1) {
+        if (reasonOut) *reasonOut = @"System init process cannot be terminated.";
+        return NO;
+    }
+    if (pid == (int)getpid()) {
+        if (reasonOut) *reasonOut = @"Use Activity Monitor → Quit to close this window.";
+        return NO;
+    }
+    unsigned int myUid = [sampler currentUid];
+    if (myUid != 0 && [entry uid] != myUid) {
+        if (reasonOut) *reasonOut = [NSString stringWithFormat:@"Cannot signal %@ (PID %d): owned by %@.",
+                                     [entry name], pid, [entry user]];
+        return NO;
+    }
+    return YES;
+}
+
+- (void)showBanner:(NSString *)text isError:(BOOL)isError {
+    [bannerText release];
+    bannerText = [text copy];
+    bannerIsError = isError;
+    [self layoutMainWindow];
+}
 
 - (LAProcessEntry *)selectedProcess {
     for (LAProcessEntry *p in visibleProcesses) {
@@ -1532,14 +1625,82 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
     [pb setString:summary forType:NSStringPboardType];
-    [bannerText release];
-    bannerText = [[NSString stringWithFormat:@"Copied summary for %@ (PID %d).", [p name], [p pid]] copy];
-    [self layoutMainWindow];
+    [self showBanner:[NSString stringWithFormat:@"Copied summary for %@ (PID %d).", [p name], [p pid]] isError:NO];
+}
+
+- (void)confirmAndSignalSelectedProcess:(int)sig {
+    LAProcessEntry *p = [self selectedProcess];
+    NSString *reason = nil;
+    if (![self canSignalProcess:p reason:&reason]) {
+        NSLog(@"LumenActivity: signal-blocked pid=%d reason=%@", p ? [p pid] : -1, reason ?: @"protected");
+        [self showBanner:(reason ?: @"Selected process cannot be terminated.") isError:YES];
+        return;
+    }
+
+    int pid = [p pid];
+    NSString *name = [[p name] copy];
+    BOOL force = (sig == SIGKILL);
+
+    NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+    [alert setAlertStyle:force ? NSCriticalAlertStyle : NSWarningAlertStyle];
+    [alert setMessageText:[NSString stringWithFormat:@"%@ \"%@\" (PID %d)?",
+                           force ? @"Force Quit" : @"Quit", name, pid]];
+    [alert setInformativeText:force
+        ? @"Terminates the process immediately (SIGKILL). Any unsaved changes will be lost."
+        : @"Asks the process to exit cleanly (SIGTERM) so it can save open work."];
+
+    BOOL confirmed = NO;
+    if (force) {
+        [alert addButtonWithTitle:@"Cancel"];
+        [alert addButtonWithTitle:@"Force Quit"];
+        confirmed = ([alert runModal] == NSAlertSecondButtonReturn);
+    } else {
+        [alert addButtonWithTitle:@"Quit"];
+        [alert addButtonWithTitle:@"Cancel"];
+        confirmed = ([alert runModal] == NSAlertFirstButtonReturn);
+    }
+
+    if (!confirmed) {
+        NSLog(@"LumenActivity: signal-cancelled signal=%s pid=%d name=%@",
+              force ? "SIGKILL" : "SIGTERM", pid, name);
+        [name release];
+        return;
+    }
+
+    if (kill((pid_t)pid, sig) == 0) {
+        NSLog(@"LumenActivity: signal=%s pid=%d name=%@ ok=YES",
+              force ? "SIGKILL" : "SIGTERM", pid, name);
+        [self showBanner:[NSString stringWithFormat:@"%@ %@ (PID %d).",
+                          force ? @"Force quit" : @"Sent Quit signal to", name, pid]
+                 isError:NO];
+        [self performSelector:@selector(refreshNow:) withObject:nil afterDelay:0.2];
+    } else {
+        int err = errno;
+        NSLog(@"LumenActivity: signal=%s pid=%d name=%@ ok=NO errno=%d",
+              force ? "SIGKILL" : "SIGTERM", pid, name, err);
+        NSString *msg = (err == ESRCH)
+            ? [NSString stringWithFormat:@"Process %@ (PID %d) has already exited.", name, pid]
+            : (err == EPERM)
+                ? [NSString stringWithFormat:@"Permission denied: cannot signal %@ (PID %d).", name, pid]
+                : [NSString stringWithFormat:@"Failed to signal %@ (PID %d): %s.", name, pid, strerror(err)];
+        [self showBanner:msg isError:YES];
+        [self performSelector:@selector(refreshNow:) withObject:nil afterDelay:0.15];
+    }
+    [name release];
+}
+
+- (void)requestQuitSelectedProcess:(id)sender {
+    [self confirmAndSignalSelectedProcess:SIGTERM];
+}
+
+- (void)requestForceQuitSelectedProcess:(id)sender {
+    [self confirmAndSignalSelectedProcess:SIGKILL];
 }
 
 - (void)dismissBanner:(id)sender {
     [bannerText release];
     bannerText = nil;
+    bannerIsError = NO;
     [self layoutMainWindow];
 }
 

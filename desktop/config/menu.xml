@@ -9,5 +9,6 @@
     <item label="Always on Top"><action name="ToggleAlwaysOnTop"/></item>
     <separator/>
     <item label="Close"><action name="Close"/></item>
+    <item label="Force Quit"><action name="ForceQuit"/></item>
   </menu>
 </openbox_menu>

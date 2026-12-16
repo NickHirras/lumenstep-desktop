@@ -18,6 +18,7 @@ from capture import Capture
 from preferences import Preferences
 from switcher import WindowSwitcher
 from tray import Tray
+from unresponsive import UnresponsiveOverlay
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -186,6 +187,7 @@ class Desktop:
         self.settings = Settings(bar, self, ROOT, THEME)
         self.capture = Capture(bar, self, ROOT, THEME)
         self.switcher = WindowSwitcher(self, surface)
+        self.unresponsive = UnresponsiveOverlay(self, surface)
         self.tray = Tray(bar, self.settings)
         self.panel.show_all()
         if NM and shutil.which('nm-applet'):
@@ -301,6 +303,7 @@ class Desktop:
             self.accounts.terminate()
         self.capture.shutdown()
         self.switcher.shutdown()
+        self.unresponsive.shutdown()
         Gtk.main_quit()
 
     def show_menu(self, button, choices):

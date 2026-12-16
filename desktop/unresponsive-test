@@ -1,0 +1,255 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Live headless Wayland integration test for unresponsive detection & Force Quit.
+set -euo pipefail
+
+# 1. Run unit and Cairo rendering tests first.
+LUMEN_OUT=/out python3 /desktop/test_unresponsive.py -v
+
+# 2. Verify private labwc unresponsive socket exists with 0600 permissions.
+sock="$XDG_RUNTIME_DIR/lumen-unresponsive.sock"
+test -S "$sock"
+mode=$(stat -c '%a' "$sock")
+test "$mode" = "600"
+
+# Close initial demo window if present so the stage is clean.
+for _ in {1..20}; do
+    if wlrctl toplevel list | grep -q "^TextEdit:"; then
+        wlrctl toplevel close app_id:TextEdit 2>/dev/null || true
+        sleep 0.25
+    else
+        break
+    fi
+done
+
+# Helper: spawn a minimal native Wayland GTK3 app with server-side decorations.
+cat > /tmp/hung_demo.py <<'PY'
+import sys
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk
+
+title = sys.argv[1] if len(sys.argv) > 1 else 'Hung Demo'
+win = Gtk.Window(title=title)
+win.set_default_size(620, 420)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+box.set_margin_top(28)
+box.set_margin_bottom(28)
+box.set_margin_start(28)
+box.set_margin_end(28)
+lbl = Gtk.Label(label=f'{title} — Wayland Test Client')
+box.pack_start(lbl, True, True, 0)
+win.add(box)
+win.connect('destroy', Gtk.main_quit)
+win.show_all()
+Gtk.main()
+PY
+
+spawn_demo() {
+    local title=$1
+    GDK_BACKEND=wayland python3 /tmp/hung_demo.py "$title" >/out/hung-demo.log 2>&1 &
+    DEMO_PID=$!
+    for _ in {1..50}; do
+        if wlrctl toplevel list state:active | grep -q ": $title$"; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    echo "Timed out waiting for demo window '$title'" >&2
+    wlrctl toplevel list >&2
+    exit 1
+}
+
+# Helper: read the focused window geometry from $XDG_RUNTIME_DIR/lumen-windows.
+window_center() {
+    python3 - "$1" <<'PY'
+import json, os, sys
+target = sys.argv[1]
+wins = json.loads(open(os.path.join(os.environ['XDG_RUNTIME_DIR'], 'lumen-windows')).read())
+for w in wins:
+    if w.get('title') == target:
+        print(int(w['x'] + w['width'] / 2), int(w['y'] + w['height'] / 2),
+              w['x'], w['y'], w['width'], w['height'])
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# Warm up virtual keyboard keymap before sending shortcuts.
+wtype -k Shift_L
+sleep 0.25
+
+# 3. Launch Hung Demo, capture clean baseline, then freeze it with SIGSTOP.
+spawn_demo "Hung Demo"
+sleep 0.4
+read -r cx cy wx wy ww wh < <(window_center "Hung Demo")
+echo "Hung Demo geometry: x=$wx y=$wy w=$ww h=$wh center=($cx,$cy) pid=$DEMO_PID"
+grim /out/unresponsive-healthy.png
+
+kill -STOP "$DEMO_PID"
+# Click inside the frozen client area to trigger a ping.
+click "$cx" "$cy"
+# Wait past LUMEN_PING_TIMEOUT_MS (700ms) for ping_timeout + veil + overlay card.
+sleep 1.4
+grim /out/unresponsive-card-light.png
+
+# Verify the window region visually darkened (veil applied) and card rendered.
+python3 - "$wx" "$wy" "$ww" "$wh" <<'PY'
+import sys
+from PIL import Image, ImageStat
+wx, wy, ww, wh = map(int, sys.argv[1:5])
+before = Image.open('/out/unresponsive-healthy.png').convert('RGB')
+after = Image.open('/out/unresponsive-card-light.png').convert('RGB')
+# Sample a corner of the window outside the centered overlay card (top-left interior).
+box = (wx + 24, wy + 50, wx + 130, wy + 130)
+m_before = sum(ImageStat.Stat(before.crop(box)).mean) / 3.0
+m_after = sum(ImageStat.Stat(after.crop(box)).mean) / 3.0
+print(f'Window interior brightness before={m_before:.1f} after={m_after:.1f}')
+assert m_after < m_before - 15.0, f'Expected dimmed veil on hung window ({m_before:.1f} -> {m_after:.1f})'
+PY
+
+# 4. Click "Wait" on the overlay card to dismiss it, verify Alt+Tab shows Not Responding badge,
+# then SIGCONT the app and verify automatic recovery!
+read -r wait_x wait_y < <(python3 - "$wx" "$wy" "$ww" "$wh" <<'PY'
+import sys
+sys.path.insert(0, '/desktop')
+from unresponsive import PromptState, compute_card_anchor, compute_card_layout
+wx, wy, ww, wh = map(int, sys.argv[1:5])
+p = PromptState(1, 1, 'hung_demo.py', 'Hung Demo', 'Hung Demo', 'unresponsive', 1, 'HEADLESS-1', wx, wy, ww, wh)
+lay = compute_card_layout(p)
+left, top = compute_card_anchor(wx, wy, ww, wh, lay.surface_w, lay.surface_h, 1600, 1000)
+print(int(left + lay.secondary_btn.x + lay.secondary_btn.w / 2),
+      int(top + lay.secondary_btn.y + lay.secondary_btn.h / 2))
+PY
+)
+echo "Clicking Wait button at ($wait_x, $wait_y)"
+click "$wait_x" "$wait_y"
+sleep 0.35
+grim /out/unresponsive-after-wait.png
+
+# Save Hung Demo PID before spawning Healthy Peer.
+HUNG_PID=$DEMO_PID
+# Also spawn a second responsive app so Alt+Tab shows multiple tiles cleanly.
+spawn_demo "Healthy Peer"
+PEER_PID=$DEMO_PID
+DEMO_PID=$HUNG_PID
+sleep 0.3
+wtype -M alt -k Tab -s 800 -m alt &
+wpid=$!
+sleep 0.4
+grim /out/unresponsive-switcher.png
+wait "$wpid"
+sleep 0.25
+
+# Unfreeze Hung Demo and wait for labwc's recovery probe ping to get pong.
+kill -CONT "$DEMO_PID"
+sleep 2.3
+# Focus Hung Demo so it's in front, then verify brightness returned to healthy level.
+wlrctl toplevel focus title:"Hung Demo"
+sleep 0.35
+grim /out/unresponsive-recovered.png
+
+python3 - "$wx" "$wy" "$ww" "$wh" <<'PY'
+import sys
+from PIL import Image, ImageStat
+wx, wy, ww, wh = map(int, sys.argv[1:5])
+healthy = Image.open('/out/unresponsive-healthy.png').convert('RGB')
+recovered = Image.open('/out/unresponsive-recovered.png').convert('RGB')
+box = (wx + 24, wy + 50, wx + 130, wy + 130)
+m_h = sum(ImageStat.Stat(healthy.crop(box)).mean) / 3.0
+m_r = sum(ImageStat.Stat(recovered.crop(box)).mean) / 3.0
+print(f'Recovered brightness healthy={m_h:.1f} recovered={m_r:.1f}')
+assert abs(m_r - m_h) < 12.0, f'Expected window to un-dim after pong recovery ({m_h:.1f} vs {m_r:.1f})'
+PY
+
+# 5. Switch to Dark mode, freeze Hung Demo again, trigger overlay card, and click Force Quit!
+click 60 18
+sleep 0.25
+click 60 56
+sleep 0.5
+wlrctl toplevel focus title:"Hung Demo"
+sleep 0.25
+read -r cx cy wx wy ww wh < <(window_center "Hung Demo")
+
+kill -STOP "$DEMO_PID"
+click "$cx" "$cy"
+sleep 1.4
+grim /out/unresponsive-card-dark.png
+
+# Compute exact screen coordinate of the Force Quit button on the centered overlay card.
+read -r fq_x fq_y < <(python3 - "$wx" "$wy" "$ww" "$wh" <<'PY'
+import sys
+sys.path.insert(0, '/desktop')
+from unresponsive import PromptState, compute_card_anchor, compute_card_layout
+wx, wy, ww, wh = map(int, sys.argv[1:5])
+p = PromptState(1, 1, 'hung_demo.py', 'Hung Demo', 'Hung Demo', 'unresponsive', 1, 'HEADLESS-1', wx, wy, ww, wh)
+lay = compute_card_layout(p)
+left, top = compute_card_anchor(wx, wy, ww, wh, lay.surface_w, lay.surface_h, 1600, 1000)
+print(int(left + lay.primary_btn.x + lay.primary_btn.w / 2),
+      int(top + lay.primary_btn.y + lay.primary_btn.h / 2))
+PY
+)
+echo "Clicking Force Quit button at ($fq_x, $fq_y)"
+click "$fq_x" "$fq_y"
+
+# Wait for SIGTERM -> 400ms -> SIGKILL escalation to terminate the SIGSTOP'd process!
+dead=0
+for _ in {1..30}; do
+    if ! kill -0 "$DEMO_PID" 2>/dev/null; then
+        dead=1
+        break
+    fi
+    sleep 0.1
+done
+test "$dead" = "1"
+wait "$DEMO_PID" 2>/dev/null || true
+echo "Verified frozen process $DEMO_PID terminated via Force Quit overlay card"
+
+# 6. Test the Window Menu -> Force Quit action on the remaining responsive "Healthy Peer" window!
+wlrctl toplevel focus title:"Healthy Peer"
+sleep 0.3
+PEER_PID=$(pgrep -f "hung_demo.py Healthy Peer" | head -1)
+test -n "$PEER_PID"
+read -r px py pwx pwy pww pwh < <(window_center "Healthy Peer")
+
+# Open client-menu via F13, press Up once (selects last item: Force Quit), press Return.
+point "$px" "$py"
+wtype -k F13
+sleep 0.35
+grim /out/unresponsive-window-menu.png
+wtype -k Up
+sleep 0.15
+wtype -k Return
+sleep 0.45
+grim /out/unresponsive-menu-force-quit.png
+
+# Click Force Quit on the confirmation overlay card.
+read -r mfq_x mfq_y < <(python3 - "$pwx" "$pwy" "$pww" "$pwh" <<'PY'
+import sys
+sys.path.insert(0, '/desktop')
+from unresponsive import PromptState, compute_card_anchor, compute_card_layout
+wx, wy, ww, wh = map(int, sys.argv[1:5])
+p = PromptState(2, 2, 'hung_demo.py', 'Healthy Peer', 'Healthy Peer', 'force_quit', 1, 'HEADLESS-1', wx, wy, ww, wh)
+lay = compute_card_layout(p)
+left, top = compute_card_anchor(wx, wy, ww, wh, lay.surface_w, lay.surface_h, 1600, 1000)
+print(int(left + lay.primary_btn.x + lay.primary_btn.w / 2),
+      int(top + lay.primary_btn.y + lay.primary_btn.h / 2))
+PY
+)
+click "$mfq_x" "$mfq_y"
+dead=0
+for _ in {1..30}; do
+    if ! kill -0 "$PEER_PID" 2>/dev/null; then
+        dead=1
+        break
+    fi
+    sleep 0.1
+done
+test "$dead" = "1"
+wait "$PEER_PID" 2>/dev/null || true
+echo "Verified responsive process $PEER_PID terminated via Window Menu -> Force Quit"
+
+if grep -Ei 'Traceback|Gtk-CRITICAL|exception|unrecognized selector' /out/labwc.log; then
+    exit 1
+fi
+echo 'Verified unresponsive ping detection, window dimming veil, busy wait cursor, Not Responding titlebar & switcher badge, Wait + pong recovery, Light/Dark Force Quit overlay card, and Window Menu Force Quit' >/out/passed

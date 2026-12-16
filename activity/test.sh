@@ -40,12 +40,6 @@ unset DISPLAY
 mkdir -m700 -p "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library"
 python3 /desktop/decorations.py
 
-# Verify strictly non-destructive binary (no kill / signal-sending / setpriority imports)
-if nm -u /opt/LumenActivity.app/LumenActivity | grep -Eq "[[:space:]](kill|tkill|tgkill|sigqueue|setpriority)(@|$)"; then
-    echo "ERROR: Destructive process control symbol linked in LumenActivity!" >&2
-    exit 1
-fi
-
 # Create isolated labwc config with border-only rule for LumenActivity unified header
 mkdir -p /tmp/labwc-cfg
 cp -r /desktop/config/* /tmp/labwc-cfg/
@@ -133,7 +127,9 @@ point 1599 999
 sleep 0.25
 grim /out/activity-overview.png
 
-# 2. Switch to Processes view (Ctrl+2), test live filter (Ctrl+F) + column sort
+# 2. Switch to Processes view (Ctrl+2), test live filter (Ctrl+F) + protected self-kill guard + column sort
+wtype -k Shift_L
+sleep 0.2
 wtype -M ctrl -k 2 -m ctrl
 sleep 0.4
 grep -q "LumenActivity: view=1" /out/activity-opt.log
@@ -145,7 +141,66 @@ sleep 0.45
 grep -q "filter=.LumenActivity." /out/activity-opt.log
 grim /out/activity-processes-filtered.png
 
-# Clear filter and test sorting by Memory via table column header click
+# Attempting to quit Activity Monitor itself must be blocked cleanly.
+wtype -M ctrl -k k -m ctrl
+sleep 0.35
+grep -q "LumenActivity: signal-blocked" /out/activity-opt.log
+
+# Spawn a disposable dummy sleep process, filter for it, and terminate it via Quit (Ctrl+K -> Return).
+sleep 300 &
+dummy_pid=$!
+wtype -M ctrl -k f -m ctrl
+sleep 0.15
+wtype -M ctrl -k a -m ctrl
+sleep 0.1
+wtype -d 15 "$dummy_pid"
+sleep 0.8
+wtype -M ctrl -k k -m ctrl
+sleep 0.45
+grim /out/activity-quit-dialog.png
+wtype -k Return
+sleep 0.6
+grep -q "LumenActivity: signal=SIGTERM pid=$dummy_pid name=sleep ok=YES" /out/activity-opt.log
+if kill -0 "$dummy_pid" 2>/dev/null; then
+    echo "Expected dummy sleep process $dummy_pid to exit after SIGTERM" >&2
+    kill -9 "$dummy_pid" 2>/dev/null || true
+    exit 1
+fi
+wait "$dummy_pid" 2>/dev/null || true
+grim /out/activity-after-quit.png
+
+# Spawn a second disposable process that ignores SIGTERM and kill it with Force Quit (SIGKILL).
+python3 -c "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(300)" &
+stubborn_pid=$!
+wtype -M ctrl -k f -m ctrl
+sleep 0.15
+wtype -M ctrl -k a -m ctrl
+sleep 0.1
+wtype -d 15 "$stubborn_pid"
+sleep 0.8
+# Click the Force Quit button at bottom-right of inspector (x=210+1180-86=1304, y=130+740-25=845)
+click 1304 845
+sleep 0.45
+grim /out/activity-force-quit-dialog.png
+# Force Quit button is the left/non-default button in the centered NSAlert; press Tab + Space or click it.
+# Alert is centered on 1600x1000; "Cancel" is rightmost (default), "Force Quit" is immediately left of Cancel.
+wtype -k Tab
+sleep 0.15
+wtype -k space
+sleep 0.6
+grep -q "LumenActivity: signal=SIGKILL pid=$stubborn_pid" /out/activity-opt.log
+if kill -0 "$stubborn_pid" 2>/dev/null; then
+    echo "Expected stubborn process $stubborn_pid to exit after SIGKILL" >&2
+    kill -9 "$stubborn_pid" 2>/dev/null || true
+    exit 1
+fi
+wait "$stubborn_pid" 2>/dev/null || true
+
+# Dismiss status banner so table header returns to y=246, then clear filter and test sorting
+click 1344 205
+sleep 0.25
+wtype -M ctrl -k f -m ctrl
+sleep 0.15
 wtype -M ctrl -k a -m ctrl
 sleep 0.1
 wtype -k BackSpace
@@ -209,7 +264,7 @@ if grep -l "^Xwayland$" /proc/[0-9]*/comm 2>/dev/null; then
 fi
 
 kill "$shell_pid" 2>/dev/null || true
-echo "PASSED: LumenActivity verified on native Wayland (libgnustep-wayland, LumenTheme, LumenHeader, DBusMenu, live /proc CPU/mem/process sampling, Overview/Processes/Resources views, sorting, filtering, inspector, pause/resume, strictly non-destructive, build fallback)" > /out/passed
+echo "PASSED: LumenActivity verified on native Wayland (libgnustep-wayland, LumenTheme, LumenHeader, DBusMenu, live /proc CPU/mem/process sampling, Overview/Processes/Resources views, sorting, filtering, inspector, pause/resume, Quit/Force Quit controls and self-kill guard, build fallback)" > /out/passed
 EOF
 chmod +x /tmp/run-activity-tests.sh
 
