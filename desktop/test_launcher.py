@@ -144,6 +144,105 @@ assert Pins(['first.desktop']).order == ['first.desktop']
                 check=True, capture_output=True, text=True)
             self.assertEqual(fallback.stdout.strip(), 'https://example.invalid')
 
+    def test_running_windows_grouping_and_focus_cycling(self):
+        sys.path.insert(0, str(HERE))
+        try:
+            import gi
+            gi.require_version('Gtk', '3.0')
+            gi.require_version('GtkLayerShell', '0.1')
+            from launcher import SETTINGS, group_running_windows, pick_window_to_focus
+            import switcher
+        finally:
+            sys.path.pop(0)
+
+        class FakeApp:
+            def __init__(self, name, exe, cmdline='', wm_class=''):
+                self._name = name
+                self._exe = exe
+                self._cmdline = cmdline or exe
+                self._wm_class = wm_class
+
+            def get_display_name(self):
+                return self._name
+
+            def get_executable(self):
+                return self._exe
+
+            def get_commandline(self):
+                return self._cmdline
+
+            def get_string(self, key):
+                return self._wm_class if key == 'StartupWMClass' else None
+
+            def get_icon(self):
+                return None
+
+        gemini_id = 'gdfaincndogidkdcdkhapmbffkckbhhn'
+        gemini_key = f'chrome-{gemini_id}-Default.desktop'
+        apps = {
+            'org.lumenstep.files.desktop': FakeApp('Files (LumenStep)', '/usr/lib/lumenstep/launch/files'),
+            'org.lumenstep.calculator.desktop': FakeApp('Calculator (LumenStep)', '/usr/lib/lumenstep/launch/calculator'),
+            gemini_key: FakeApp(
+                'Gemini',
+                '/opt/google/chrome/google-chrome',
+                f'/opt/google/chrome/google-chrome --profile-directory=Default --app-id={gemini_id}',
+                f'crx_{gemini_id}',
+            ),
+            'google-chrome.desktop': FakeApp(
+                'Google Chrome', '/opt/google/chrome/google-chrome',
+                '/opt/google/chrome/google-chrome %U', 'Google-chrome',
+            ),
+        }
+
+        class FakeDesktop:
+            class launcher:
+                class catalog:
+                    pass
+
+        FakeDesktop.launcher.catalog.apps = apps
+        resolver = switcher.AppResolver(FakeDesktop())
+        pinned = ['org.lumenstep.files.desktop']
+
+        # Open pinned Files, unpinned Calculator, Gemini PWA, Chrome, unknown app, and System Settings.
+        windows = [
+            {'id': 1, 'app_id': 'GWorkspace', 'instance': '', 'title': 'Files', 'minimized': False, 'focused': False},
+            {'id': 2, 'app_id': 'LumenCalculator', 'instance': '', 'title': 'Calculator', 'minimized': False, 'focused': True},
+            {'id': 3, 'app_id': f'chrome-{gemini_id}-Default', 'instance': '', 'title': 'Gemini', 'minimized': False, 'focused': False},
+            {'id': 4, 'app_id': 'google-chrome', 'instance': '', 'title': 'New Tab', 'minimized': False, 'focused': False},
+            {'id': 5, 'app_id': 'Tidewatch', 'instance': '', 'title': 'Tidewatch', 'minimized': False, 'focused': False},
+            {'id': 6, 'app_id': 'LumenSettings', 'instance': '', 'title': 'System Settings', 'minimized': False, 'focused': False},
+        ]
+        by_key, transient, meta = group_running_windows(windows, resolver, pinned, (), skip_keys=(SETTINGS,))
+        self.assertIn('org.lumenstep.files.desktop', by_key)
+        self.assertIn(SETTINGS, by_key)
+        self.assertEqual(transient, [
+            'org.lumenstep.calculator.desktop',
+            gemini_key,
+            'google-chrome.desktop',
+            'app:tidewatch',
+        ])
+        self.assertEqual(meta[gemini_key]['desktop_key'], gemini_key)
+        self.assertIsNone(meta['app:tidewatch']['desktop_key'])
+
+        # Reordering focus (MRU changes) must keep transient dock order stable.
+        reordered = [windows[3], windows[2], windows[1], windows[4], windows[0]]
+        _, transient2, _ = group_running_windows(reordered, resolver, pinned, transient, skip_keys=(SETTINGS,))
+        self.assertEqual(transient2, transient)
+
+        # Pinning Gemini removes it from transient while keeping its running windows tracked.
+        by_key3, transient3, _ = group_running_windows(
+            reordered, resolver, [*pinned, gemini_key], transient2, skip_keys=(SETTINGS,))
+        self.assertIn(gemini_key, by_key3)
+        self.assertNotIn(gemini_key, transient3)
+
+        # Multi-window focus cycling picks the next window when one is focused.
+        w1 = {'id': 10, 'app_id': 'LumenTerminal', 'focused': True, 'minimized': False}
+        w2 = {'id': 11, 'app_id': 'LumenTerminal', 'focused': False, 'minimized': False}
+        w3 = {'id': 12, 'app_id': 'LumenTerminal', 'focused': False, 'minimized': True}
+        self.assertEqual(pick_window_to_focus([w1, w2, w3])['id'], 11)
+        self.assertEqual(pick_window_to_focus([w3, w2])['id'], 11)
+        self.assertEqual(pick_window_to_focus([w3])['id'], 12)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -36,7 +36,7 @@ The [drag backend](wayland/WaylandDrag.inc) uses [Wayland data devices](https://
 ## First desktop milestones
 
 1. **Expand native application support.** Test complex input methods, fractional scaling and keyboard-only workflows across the native applications. Keep the Weston test independent of the desktop.
-2. **Harden the nested session.** Test the existing labwc prototype for accessibility, screen sharing, multiple outputs, scaling and keyboard-only navigation. Investigate the transient XWayland property warnings. Track application windows independently of process lifetime and support multiple documents per application.
+2. **Harden the nested session.** Test the existing labwc prototype for accessibility, screen sharing, multiple outputs, scaling and keyboard-only navigation. Investigate the transient XWayland property warnings and support multiple documents per application.
 3. **Try daily workflows.** Exercise opening a file from Files, choosing a default application, opening a link, switching windows, notifications and searching across apps. Test with third-party GTK, Qt and X11 clients. Test undo, recovery after an interrupted save and profile migration across upgrades.
 4. **Harden the login preview.** The QEMU tests cover APT installation, greetd startup, the packaged dock applications, persistence across two logins, logout and package removal. Verify portals, screen locking across multiple displays, suspend, recovery and additional display managers before recommending a daily login.
 

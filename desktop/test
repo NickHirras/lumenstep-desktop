@@ -181,6 +181,8 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     expect_active featherpad
     sleep .4
     check_qt_menu
+    pkill -x featherpad mousepad || true
+    sleep .5
     if grep -Ei 'exception|unrecognized selector' /out/{Editor,Controls,pasteboard}.log; then exit 1; fi
     if grep -l '^Xwayland$' /proc/[0-9]*/comm; then exit 1; fi
     source /desktop/files-native-test

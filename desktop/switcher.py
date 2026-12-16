@@ -63,6 +63,89 @@ BUILTIN_APPS: dict[str, tuple[str, str]] = {
     'org.xfce.mousepad': ('Mousepad', 'org.xfce.mousepad'),
 }
 
+# Explicit mapping from compositor app_id to installed LumenStep desktop file ID.
+APP_ID_TO_DESKTOP: dict[str, str] = {
+    'GWorkspace': 'org.lumenstep.files.desktop',
+    'SimpleAgenda': 'org.lumenstep.calendar.desktop',
+    'AddressManager': 'org.lumenstep.contacts.desktop',
+    'GNUMail': 'org.lumenstep.mail.desktop',
+    'Gallery': 'org.lumenstep.controls.desktop',
+    'LumenStore': 'org.lumenstep.store.desktop',
+    'LumenEditor': 'org.lumenstep.editor.desktop',
+    'LumenPreview': 'org.lumenstep.preview.desktop',
+    'LumenReader': 'org.lumenstep.reader.desktop',
+    'LumenMusic': 'org.lumenstep.music.desktop',
+    'LumenCamera': 'org.lumenstep.camera.desktop',
+    'LumenFonts': 'org.lumenstep.fonts.desktop',
+    'LumenActivity': 'org.lumenstep.activity.desktop',
+    'LumenCalculator': 'org.lumenstep.calculator.desktop',
+    'LumenDictionary': 'org.lumenstep.dictionary.desktop',
+    'LumenChess': 'org.lumenstep.chess.desktop',
+    'LumenTerminal': 'org.lumenstep.terminal.desktop',
+    'ProjectCenter': 'org.lumenstep.projectcenter.desktop',
+    'Gorm': 'org.lumenstep.gorm.desktop',
+    'LumenSettings': 'org.lumenstep.settings.desktop',
+}
+
+_WEBAPP_PREFIXES = ('chrome-', 'chromium-', 'brave-', 'msedge-', 'vivaldi-')
+
+
+def _extract_webapp_id(value: str) -> str | None:
+    """Extract a normalized Chromium/Chrome PWA identifier from app_id, WMClass, desktop key, or Exec."""
+    if not value:
+        return None
+    s = value.strip()
+    if s.endswith('.desktop'):
+        s = s[:-8]
+    cf = s.casefold()
+    if cf.startswith('crx_'):
+        token = cf[4:].lstrip('_')
+        return token or None
+    for prefix in _WEBAPP_PREFIXES:
+        if cf.startswith(prefix):
+            rest = cf[len(prefix):]
+            # Format: <browser>-<app_id_or_host>-<profile>
+            if '-' in rest:
+                token = rest.rsplit('-', 1)[0]
+                if token:
+                    return token
+    for flag in ('--app-id=', '--app-id '):
+        idx = cf.find(flag)
+        if idx >= 0:
+            after = cf[idx + len(flag):].lstrip()
+            if after:
+                token = after.split()[0].strip('"\'')
+                if token:
+                    return token
+    return None
+
+
+def _desktop_wm_class(info) -> str:
+    try:
+        wm = info.get_string('StartupWMClass') if hasattr(info, 'get_string') else None
+    except Exception:
+        wm = None
+    return (wm or '').strip()
+
+
+def _desktop_commandline(info) -> str:
+    try:
+        cmd = info.get_commandline() if hasattr(info, 'get_commandline') else None
+    except Exception:
+        cmd = None
+    return (cmd or '').strip()
+
+
+def _is_webapp_desktop_entry(key: str, info) -> bool:
+    stem_cf = key.removesuffix('.desktop').casefold()
+    if any(stem_cf.startswith(p) for p in _WEBAPP_PREFIXES):
+        return True
+    wm_cf = _desktop_wm_class(info).casefold()
+    if wm_cf.startswith('crx_') or any(wm_cf.startswith(p) for p in _WEBAPP_PREFIXES):
+        return True
+    cmd_cf = _desktop_commandline(info).casefold()
+    return '--app-id=' in cmd_cf or '--app-id ' in cmd_cf or '--app=' in cmd_cf
+
 # Crisp vector SVG definitions for LumenStep apps not drawn by art.icon().
 VECTOR_SVGS: dict[str, tuple[str, str, str]] = {
     'preview': ('48cfcd', '2261bb', 'M6 8h20v16H6z M6 21l6-6 5 5 4-4 5 5 M20 12h1'),
@@ -327,8 +410,9 @@ class AppResolver:
 
     def __init__(self, desktop=None):
         self.desktop = desktop
-        self._cache: dict[tuple[str, int, int], cairo.ImageSurface] = {}
+        self._cache: dict[tuple[str, str, int, int], cairo.ImageSurface] = {}
         self._builtin_cf = {k.casefold(): (k, v) for k, v in BUILTIN_APPS.items()}
+        self._desktop_map_cf = {k.casefold(): v for k, v in APP_ID_TO_DESKTOP.items()}
 
     def clear_cache(self) -> None:
         self._cache.clear()
@@ -338,43 +422,123 @@ class AppResolver:
         catalog = getattr(launcher, 'catalog', None) if launcher else None
         return getattr(catalog, 'apps', {}) if catalog else {}
 
-    def _find_desktop_app(self, app_id: str):
-        if not app_id:
-            return None
-        apps = self._catalog_apps()
-        if not apps:
-            return None
+    def _match_in_catalog(self, ident: str, apps: dict, *, allow_fallback: bool) -> tuple[str | None, object | None]:
+        if not ident:
+            return None, None
+        aid_cf = ident.casefold()
+
+        # 1. Explicit LumenStep built-in mapping and exact desktop file IDs.
+        mapped = self._desktop_map_cf.get(aid_cf)
+        if mapped and mapped in apps:
+            return mapped, apps[mapped]
         candidates = [
-            f'{app_id}.desktop',
-            f'{app_id.lower()}.desktop',
-            f'org.lumenstep.{app_id.lower().removeprefix("lumen")}.desktop',
+            f'{ident}.desktop',
+            f'{ident.lower()}.desktop',
+            f'org.lumenstep.{ident.lower().removeprefix("lumen")}.desktop',
         ]
         for key in candidates:
             if key in apps:
-                return apps[key]
-        aid_cf = app_id.casefold()
-        tail_cf = app_id.split('.')[-1].casefold()
+                return key, apps[key]
+
+        # 2. Exact case-insensitive desktop stem match.
         for key, info in apps.items():
-            stem = key.removesuffix('.desktop').casefold()
-            if stem == aid_cf or stem == tail_cf:
-                return info
-            try:
-                wm = info.get_string('StartupWMClass') if hasattr(info, 'get_string') else None
-            except Exception:
-                wm = None
+            if key.removesuffix('.desktop').casefold() == aid_cf:
+                return key, info
+
+        # 3. Exact StartupWMClass match (covers Chrome PWAs, Electron, XWayland apps).
+        for key, info in apps.items():
+            wm = _desktop_wm_class(info)
             if wm and wm.casefold() == aid_cf:
-                return info
+                return key, info
+
+        # 4. Browser web-app ID match (bridges chrome-<id>-Default, crx_<id>, --app-id=<id>).
+        web_id = _extract_webapp_id(ident)
+        if web_id:
+            for key, info in apps.items():
+                if (
+                    _extract_webapp_id(key) == web_id
+                    or _extract_webapp_id(_desktop_wm_class(info)) == web_id
+                    or _extract_webapp_id(_desktop_commandline(info)) == web_id
+                ):
+                    return key, info
+
+        if not allow_fallback:
+            return None, None
+
+        # 5. Reverse-DNS tail stem match (e.g. org.xfce.mousepad <-> mousepad).
+        tail_cf = ident.split('.')[-1].casefold()
+        for key, info in apps.items():
+            stem_cf = key.removesuffix('.desktop').casefold()
+            stem_tail = stem_cf.split('.')[-1]
+            if stem_cf == tail_cf or ('.' not in ident and stem_tail == aid_cf):
+                return key, info
+
+        # 6. Executable basename match, excluding browser web apps so regular
+        # Chrome/Chromium windows never collide with installed PWA entries.
+        for key, info in apps.items():
+            if _is_webapp_desktop_entry(key, info):
+                continue
             exe = (info.get_executable() or '').split('/')[-1].casefold()
             if exe and (exe == aid_cf or exe == tail_cf):
-                return info
-        return None
+                return key, info
 
-    def display_name(self, app_id: str, title: str = '') -> str:
+        return None, None
+
+    def resolve_desktop_entry(self, app_id: str, instance: str = '') -> tuple[str | None, object | None]:
+        """Resolve a window's app_id/instance to (desktop_file_id, Gio.AppInfo | None)."""
+        apps = self._catalog_apps()
+        inst = (instance or '').strip()
+        aid = (app_id or '').strip()
+
+        # On XWayland, WM_CLASS instance (e.g. crx_<id>) is more specific than class (Google-chrome).
+        if apps and inst and inst.casefold() != aid.casefold():
+            key, info = self._match_in_catalog(inst, apps, allow_fallback=False)
+            if key:
+                return key, info
+
+        if apps and aid:
+            key, info = self._match_in_catalog(aid, apps, allow_fallback=True)
+            if key:
+                return key, info
+
+        if apps and inst and inst.casefold() != aid.casefold():
+            key, info = self._match_in_catalog(inst, apps, allow_fallback=True)
+            if key:
+                return key, info
+
+        # Known built-in desktop ID even if not in catalog.apps (e.g. System Settings).
+        mapped = self._desktop_map_cf.get(aid.casefold()) if aid else None
+        if mapped:
+            return mapped, apps.get(mapped)
+
+        # Fallback lookup for NoDisplay=true desktop entries via Gio.DesktopAppInfo.
+        desktop_cls = getattr(Gio, 'DesktopAppInfo', None)
+        if desktop_cls is not None:
+            for cand in filter(None, (inst, aid)):
+                for fname in (f'{cand}.desktop', f'{cand.lower()}.desktop'):
+                    try:
+                        info = desktop_cls.new(fname)
+                    except Exception:
+                        info = None
+                    if info is not None:
+                        return fname, info
+
+        return None, None
+
+    def _find_desktop_app(self, app_id: str, instance: str = ''):
+        return self.resolve_desktop_entry(app_id, instance)[1]
+
+    def display_name(self, app_id: str, title: str = '', instance: str = '') -> str:
+        # Check specific XWayland instance desktop match first (e.g. Chrome PWAs).
+        if instance and instance.casefold() != (app_id or '').casefold():
+            _, inst_info = self.resolve_desktop_entry('', instance)
+            if inst_info and inst_info.get_display_name():
+                return inst_info.get_display_name()
         if app_id in BUILTIN_APPS:
             return BUILTIN_APPS[app_id][0]
         if app_id and app_id.casefold() in self._builtin_cf:
             return self._builtin_cf[app_id.casefold()][1][0]
-        info = self._find_desktop_app(app_id)
+        info = self._find_desktop_app(app_id, instance)
         if info:
             name = info.get_display_name()
             if name:
@@ -383,6 +547,8 @@ class AppResolver:
         if app_id in names:
             return names[app_id]
         if app_id:
+            if _extract_webapp_id(app_id) and title and title.strip():
+                return title.strip()[:32]
             parts = app_id.split('.')
             tail = parts[-1]
             if tail.lower() in ('py', 'sh', 'pl', 'rb', 'bin') and len(parts) >= 2:
@@ -394,13 +560,13 @@ class AppResolver:
             return tail[:1].upper() + tail[1:] if tail else 'Window'
         return (title or 'Window').strip()[:32]
 
-    def icon_surface(self, app_id: str, app_name: str, size: int, scale: int = 1) -> cairo.ImageSurface:
+    def icon_surface(self, app_id: str, app_name: str, size: int, scale: int = 1, instance: str = '') -> cairo.ImageSurface:
         scale = max(1, int(scale))
-        cache_key = (app_id or app_name, size, scale)
+        cache_key = (app_id or app_name, instance or '', size, scale)
         cached = self._cache.get(cache_key)
         if cached is not None:
             return cached
-        surf = self._build_icon_surface(app_id, app_name, size, scale)
+        surf = self._build_icon_surface(app_id, app_name, size, scale, instance)
         if len(self._cache) > 96:
             self._cache.clear()
         self._cache[cache_key] = surf
@@ -452,9 +618,9 @@ class AppResolver:
             return None
         return None
 
-    def _build_icon_surface(self, app_id: str, app_name: str, size: int, scale: int) -> cairo.ImageSurface:
-        # 1. Installed desktop catalog icon (covers third-party & installed LumenStep apps).
-        info = self._find_desktop_app(app_id)
+    def _build_icon_surface(self, app_id: str, app_name: str, size: int, scale: int, instance: str = '') -> cairo.ImageSurface:
+        # 1. Installed desktop catalog icon (covers third-party, Chrome PWAs & installed LumenStep apps).
+        info = self._find_desktop_app(app_id, instance)
         if info:
             surf = self._load_gicon(info.get_icon(), size, scale)
             if surf is not None:
@@ -486,6 +652,8 @@ class AppResolver:
         candidates = []
         if builtin_key:
             candidates.append(builtin_key)
+        if instance:
+            candidates.extend([instance, instance.lower()])
         if app_id:
             candidates.extend([app_id, app_id.lower(), app_id.split('.')[-1].lower()])
         for candidate in dict.fromkeys(c for c in candidates if c):
@@ -634,7 +802,10 @@ def draw_switcher(
         ctx.fill()
 
     # Pre-count app names to know which tiles need mini disambiguation subtitles.
-    app_names = [resolver.display_name(w.get('app_id', ''), w.get('title', '')) for w in windows]
+    app_names = [
+        resolver.display_name(w.get('app_id', ''), w.get('title', ''), w.get('instance', ''))
+        for w in windows
+    ]
     counts = Counter(app_names)
 
     # Render each window tile.
@@ -644,6 +815,7 @@ def draw_switcher(
             continue
 
         app_id = win.get('app_id', '')
+        instance = win.get('instance', '')
         app_name = app_names[i]
         title = win.get('title', '')
         minimized = bool(win.get('minimized'))
@@ -673,7 +845,7 @@ def draw_switcher(
         ctx.fill()
 
         # Crisp app icon.
-        surf = resolver.icon_surface(app_id, app_name, icon_sz, scale)
+        surf = resolver.icon_surface(app_id, app_name, icon_sz, scale, instance)
         ctx.set_source_surface(surf, -icon_sz / 2.0, -icon_sz / 2.0)
         ctx.paint_with_alpha((0.52 if (minimized or unresponsive) else 1.0) * opacity)
 
@@ -885,6 +1057,8 @@ class WindowSwitcher:
         self.rx_buf = b''
 
         self.windows: list[dict] = []
+        self.live_windows: list[dict] = []
+        self._window_listeners: list = []
         self.selected = 0
         self.active = -1
         self.output_name = ''
@@ -975,13 +1149,33 @@ class WindowSwitcher:
         self._hide_now()
         self._disconnect(reconnect=False)
 
-    def send_command(self, line: str) -> None:
+    def add_windows_listener(self, callback) -> None:
+        if callback not in self._window_listeners:
+            self._window_listeners.append(callback)
+        if self.live_windows:
+            callback(list(self.live_windows))
+
+    def send_command(self, line: str) -> bool:
         if self.sock is None:
-            return
+            return False
         try:
             self.sock.sendall((line + '\n').encode('utf-8'))
+            return True
         except OSError:
             self._disconnect(reconnect=True)
+            return False
+
+    def focus_view(self, view_id: int) -> bool:
+        return bool(view_id) and self.send_command(f'focus_view {int(view_id)}')
+
+    def minimize_view(self, view_id: int) -> bool:
+        return bool(view_id) and self.send_command(f'minimize_view {int(view_id)}')
+
+    def close_view(self, view_id: int) -> bool:
+        return bool(view_id) and self.send_command(f'close_view {int(view_id)}')
+
+    def request_windows(self) -> bool:
+        return self.send_command('list_windows')
 
     def _on_socket_event(self, _fd, condition) -> bool:
         if self.sock is None:
@@ -1017,6 +1211,12 @@ class WindowSwitcher:
         kind = msg.get('type')
         if kind == 'hide':
             self._hide_now()
+        elif kind == 'windows':
+            windows = msg.get('windows')
+            if isinstance(windows, list):
+                self.live_windows = windows
+                for cb in list(self._window_listeners):
+                    cb(list(windows))
         elif kind == 'show':
             windows = msg.get('windows')
             if not isinstance(windows, list) or not windows:
@@ -1063,7 +1263,10 @@ class WindowSwitcher:
         self.active = active
         self.output_name = output_name
 
-        app_names = [self.resolver.display_name(w.get('app_id', ''), w.get('title', '')) for w in windows]
+        app_names = [
+            self.resolver.display_name(w.get('app_id', ''), w.get('title', ''), w.get('instance', ''))
+            for w in windows
+        ]
         has_dups = any(c > 1 for c in Counter(app_names).values())
         mon, mon_w = self._resolve_monitor(output_name)
         if mon is not None and not self.window.get_visible() and mon is not self._current_monitor:

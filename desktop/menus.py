@@ -10,9 +10,10 @@ from registrar import Registrar
 
 
 class GlobalMenu:
-    def __init__(self, box, names):
+    def __init__(self, box, names, resolver=None):
         self.box = box
         self.names = names
+        self.resolver = resolver
         self.x = None
         self.snapshot = os.path.join(os.environ['XDG_RUNTIME_DIR'], 'lumen-active')
         runtime = Gio.File.new_for_path(os.environ['XDG_RUNTIME_DIR'])
@@ -57,7 +58,11 @@ class GlobalMenu:
             if len(fields) not in (3, 9) or not fields[0].startswith('wl-'):
                 return None
             surface, identity = fields[:2]
-            name = self.names.get(identity, identity.split('.')[-1][:32] or 'Application')
+            name = self.names.get(identity)
+            if not name and self.resolver is not None:
+                name = self.resolver.display_name(identity)
+            if not name:
+                name = identity.split('.')[-1][:32] or 'Application'
             if len(fields) == 9:
                 kind, bus, path, menu, app, window = fields[2:8]
                 if kind == 'DBusMenu' and Gio.dbus_is_name(bus) and GLib.Variant.is_object_path(path):

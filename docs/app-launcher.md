@@ -6,8 +6,9 @@ The grid at the left of the dock opens the same view.
 
 - Type a name, keyword or description. Use ↑ and ↓ to select a result, Enter to open it and Esc to close the launcher.
 - Pick a category from the menu or cycle through categories with Ctrl+← and Ctrl+→.
-- Click **Pin to Dock** or press Ctrl+P to toggle the selected app. Right-click a pinned icon to remove it. Removing a pin leaves the application installed.
+- Click **Pin to Dock** or press Ctrl+P to toggle the selected app. Right-click a pinned icon to open, focus, start a new window, close, or remove it from the dock. Removing a pin leaves the application installed.
 - Drag a pin onto another pin to move it to that position. All Apps and System Settings stay at the ends of the dock.
+- Running applications appear in the dock automatically. Pinned apps display a white running dot underneath when open; unpinned running apps (including additional LumenStep apps like Calculator and Terminal, third-party apps, and Chromium/Chrome installed web apps) appear in a transient section separated by a divider until their last window closes. Click any running icon to focus, unminimize, or cycle through its windows, or right-click a transient icon to pin or close it.
 
 The first layout uses installed favorites. Changes are saved as an ordered list of desktop file IDs in
 `$XDG_CONFIG_HOME/lumenstep/dock.json` (normally `~/.config/lumenstep/dock.json`).
@@ -27,7 +28,7 @@ If the menu cannot load, visible GIO applications are still searchable.
 User entries belong in `~/.local/share/applications` or the corresponding XDG data directory.
 GIO handles launching third-party and overridden entries, including field codes and D-Bus activation.
 For the original packaged Lumen entries the shell retains its native startup, logging and window focus behavior.
-Running indicators track those shell-managed processes.
+Running indicators and transient dock icons track live compositor windows independently of how each application was launched, matching Wayland `app_id`, XWayland `WM_CLASS`, `StartupWMClass`, and Chromium/Chrome web app IDs to installed `.desktop` entries.
 
 Each app package installs its own `org.lumenstep.*.desktop` under `/usr/share/applications`, an SVG
 in the hicolor icon theme, and an executable in `/usr/lib/lumenstep/launch`. The entries also appear

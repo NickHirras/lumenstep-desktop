@@ -85,6 +85,7 @@ window {background: transparent;}
 #dock {background: rgba(225,237,255,.29); border: 1px solid rgba(255,255,255,.45);
    border-radius: 23px; padding: 6px 8px 3px;}
 #dock button {padding: 4px 6px 0; border-radius: 15px;}
+#dock .dock-sep {background: rgba(255,255,255,.34); min-width: 1px; margin: 8px 5px 12px;}
 #bar menubar {background:transparent; border:none; box-shadow:none; padding:0;}
 #bar menubar > menuitem {padding:0 10px; min-width:0; border-radius:6px;}
 #bar menubar > menuitem > check, #bar menubar > menuitem > radio {min-width:0; min-height:0; margin:0; padding:0; border:none;}
@@ -125,6 +126,12 @@ class Desktop:
     def __init__(self):
         self.apps = {}
         self.buttons = {}
+        self._dock_windows = {}
+        self._transient_windows = {}
+        self._transient_order = []
+        self._transient_meta = {}
+        self._transient_widgets = {}
+        self._dock_signature = None
         self.gallery = backgrounds.Gallery(PERSONAL)
         self.background = self.gallery.current
         self.wall_pool = ThreadPoolExecutor(max_workers=1)
@@ -186,6 +193,7 @@ class Desktop:
         self.settings = Settings(bar, self, ROOT, THEME)
         self.capture = Capture(bar, self, ROOT, THEME)
         self.switcher = WindowSwitcher(self, surface)
+        self.global_menu.resolver = self.switcher.resolver
         self.unresponsive = UnresponsiveOverlay(self, surface)
         self.media_keys = MediaKeys(self, surface)
         self.tray = Tray(bar, self.settings)
@@ -205,17 +213,9 @@ class Desktop:
             native = {f'org.lumenstep.{name.split()[0].lower()}.desktop': name
                       for name in PROGRAMS}
             self.launcher = Launcher(self, surface, OUT, defaults, native)
-        for name in ([] if INSTALLED else DOCK):
-            button = Gtk.Button()
-            button.set_tooltip_text(name)
-            button.get_accessible().set_name(name)
-            area = Gtk.DrawingArea()
-            area.set_size_request(self.preferences.size, self.preferences.size + 10)
-            area.connect('draw',self.draw_icon,name)
-            button.add(area)
-            button.connect('clicked',lambda _,n=name: self.open(n))
-            self.buttons[name] = area
-            dock.pack_start(button,False,False,0)
+        else:
+            self.rebuild_dock()
+            self.switcher.add_windows_listener(self.on_windows_changed)
         if DOCK:
             self.dock.show_all()
         self.tick()
@@ -347,19 +347,226 @@ class Desktop:
 
     def resize_dock(self, size):
         if INSTALLED:
-            return self.launcher.dock()
-        for area in self.buttons.values():
+            return self.launcher._sync_windows(rebuild=True)
+        self.rebuild_dock()
+
+    def focus_window(self, win):
+        wid = win.get('id') if isinstance(win, dict) else None
+        if wid and self.switcher.focus_view(wid):
+            return
+        app_id = win.get('app_id') if isinstance(win, dict) else None
+        if app_id:
+            control('focus', 'app_id:' + app_id)
+
+    def minimize_window(self, win):
+        wid = win.get('id') if isinstance(win, dict) else None
+        if wid and self.switcher.minimize_view(wid):
+            return
+        app_id = win.get('app_id') if isinstance(win, dict) else None
+        if app_id:
+            control('minimize', 'app_id:' + app_id)
+
+    def close_window(self, win):
+        wid = win.get('id') if isinstance(win, dict) else None
+        if wid and self.switcher.close_view(wid):
+            return
+        app_id = win.get('app_id') if isinstance(win, dict) else None
+        if app_id:
+            control('close', 'app_id:' + app_id)
+
+    def _pick_window(self, windows):
+        if not windows:
+            return None
+        if len(windows) == 1:
+            return windows[0]
+        for i, win in enumerate(windows):
+            if win.get('focused'):
+                return windows[(i + 1) % len(windows)]
+        for win in windows:
+            if not win.get('minimized'):
+                return win
+        return windows[0]
+
+    def on_windows_changed(self, windows):
+        dock_ident_to_name = {PROGRAMS[name][0].casefold(): name for name in DOCK}
+        old_running = {k for k, ws in self._dock_windows.items() if ws}
+        dock_windows = {}
+        transient_windows = {}
+        transient_meta = {}
+        seen_order = []
+
+        for win in windows:
+            app_id = (win.get('app_id') or '').strip()
+            instance = (win.get('instance') or '').strip()
+            dock_name = dock_ident_to_name.get(app_id.casefold())
+            if dock_name:
+                dock_windows.setdefault(dock_name, []).append(win)
+                continue
+            raw = instance or app_id or f"window:{win.get('id', 0)}"
+            gkey = f'app:{raw.casefold()}'
+            if gkey not in transient_windows:
+                transient_windows[gkey] = []
+                seen_order.append(gkey)
+                transient_meta[gkey] = {
+                    'app_id': app_id,
+                    'instance': instance,
+                    'title': (win.get('title') or '').strip(),
+                }
+            transient_windows[gkey].append(win)
+
+        transient_set = set(transient_windows)
+        order = [k for k in self._transient_order if k in transient_set]
+        existing = set(order)
+        for k in seen_order:
+            if k not in existing:
+                order.append(k)
+                existing.add(k)
+
+        self._dock_windows = dock_windows
+        self._transient_windows = transient_windows
+        self._transient_meta = transient_meta
+        self._transient_order = order
+        new_running = {k for k, ws in dock_windows.items() if ws}
+
+        sig = (tuple(order), self.preferences.size)
+        if sig != self._dock_signature:
+            self._dock_signature = sig
+            self.rebuild_dock()
+            return
+        for name in old_running ^ new_running:
+            area = self.buttons.get(name)
+            if area is not None:
+                area.queue_draw()
+
+    def _activate_dock_app(self, name):
+        windows = self._dock_windows.get(name)
+        if windows:
+            target = self._pick_window(windows)
+            if target is not None:
+                self.focus_window(target)
+                return
+        self.open(name)
+
+    def _activate_transient_app(self, gkey):
+        windows = self._transient_windows.get(gkey)
+        if windows:
+            target = self._pick_window(windows)
+            if target is not None:
+                self.focus_window(target)
+
+    def _transient_context(self, button, event, gkey):
+        if event.button != 3:
+            return False
+        windows = list(self._transient_windows.get(gkey) or ())
+        if not windows:
+            return False
+        choices = []
+        if len(windows) > 1:
+            for win in windows[:8]:
+                label = (win.get('title') or win.get('app_id') or 'Window').strip()
+                if len(label) > 36:
+                    label = label[:35].rstrip() + '…'
+                choices.append((label, lambda w=win: self.focus_window(w)))
+        else:
+            win = windows[0]
+            choices.append(('Show' if win.get('minimized') else 'Focus',
+                            lambda w=win: self.focus_window(w)))
+        close_label = 'Close All' if len(windows) > 1 else 'Close'
+        choices.append((close_label, lambda ws=windows: [self.close_window(w) for w in ws]))
+        self.show_menu(button, choices)
+        return True
+
+    def rebuild_dock(self):
+        dock = self.dock.get_child()
+        for child in dock.get_children():
+            child.destroy()
+        self.buttons.clear()
+        self._transient_widgets.clear()
+        size = self.preferences.size
+        total_slots = max(1, len(DOCK) + len(self._transient_order))
+        sep_px = 12 if self._transient_order else 0
+        display = Gdk.Display.get_default()
+        if display is not None and display.get_n_monitors() > 0:
+            width = display.get_monitor(0).get_geometry().width
+            size = min(size, max(16, (width - 40 - sep_px) // total_slots - 14))
+        self._dock_render_size = size
+
+        for name in DOCK:
+            button = Gtk.Button()
+            button.set_tooltip_text(name)
+            button.get_accessible().set_name(name)
+            area = Gtk.DrawingArea()
             area.set_size_request(size, size + 10)
-            area.queue_draw()
+            area.connect('draw', self.draw_icon, name)
+            button.add(area)
+            button.connect('clicked', lambda _, n=name: self._activate_dock_app(n))
+            self.buttons[name] = area
+            dock.pack_start(button, False, False, 0)
+
+        if self._transient_order:
+            sep = Gtk.Box()
+            sep.get_style_context().add_class('dock-sep')
+            sep.set_size_request(1, max(16, size - 6))
+            dock.pack_start(sep, False, False, 0)
+            for gkey in self._transient_order:
+                meta = self._transient_meta.get(gkey) or {}
+                title = self.switcher.resolver.display_name(
+                    meta.get('app_id', ''), meta.get('title', ''), meta.get('instance', ''))
+                button = Gtk.Button()
+                button.set_tooltip_text(title)
+                button.get_accessible().set_name(title)
+                area = Gtk.DrawingArea()
+                area.set_size_request(size, size + 10)
+                area.connect('draw', self.draw_transient_icon, gkey)
+                button.add(area)
+                button.connect('clicked', lambda _, k=gkey: self._activate_transient_app(k))
+                button.connect('button-press-event', self._transient_context, gkey)
+                self._transient_widgets[gkey] = area
+                dock.pack_start(button, False, False, 0)
+
+        self.dock.show_all()
         self.dock.resize(1, 1)
 
     def draw_icon(self, area, ctx, name):
-        scale = self.preferences.size / 52
+        size = getattr(self, '_dock_render_size', self.preferences.size)
+        scale = size / 52
+        ctx.save()
         ctx.scale(scale, scale)
         icon(ctx, name)
-        if name in self.apps:
-            ctx.set_source_rgb(1,1,1)
-            ctx.arc(26,57,2.4,0,6.29)
+        ctx.restore()
+        if name in self.apps or self._dock_windows.get(name):
+            w = area.get_allocated_width()
+            h = area.get_allocated_height()
+            ctx.new_sub_path()
+            ctx.set_source_rgba(0, 0, 0, 0.28)
+            ctx.arc(w / 2.0, h - 4.0, 3.0, 0, 6.29)
+            ctx.fill()
+            ctx.new_sub_path()
+            ctx.set_source_rgb(1, 1, 1)
+            ctx.arc(w / 2.0, h - 4.0, 2.4, 0, 6.29)
+            ctx.fill()
+
+    def draw_transient_icon(self, area, ctx, gkey):
+        size = getattr(self, '_dock_render_size', self.preferences.size)
+        meta = self._transient_meta.get(gkey) or {}
+        app_id = meta.get('app_id', '')
+        instance = meta.get('instance', '')
+        title = meta.get('title', '')
+        name = self.switcher.resolver.display_name(app_id, title, instance)
+        scale = area.get_scale_factor() or 1
+        surf = self.switcher.resolver.icon_surface(app_id, name, size, scale, instance)
+        w = area.get_allocated_width()
+        h = area.get_allocated_height()
+        ctx.set_source_surface(surf, (w - size) / 2.0, 0)
+        ctx.paint()
+        if self._transient_windows.get(gkey):
+            ctx.new_sub_path()
+            ctx.set_source_rgba(0, 0, 0, 0.28)
+            ctx.arc(w / 2.0, h - 4.0, 3.0, 0, 6.29)
+            ctx.fill()
+            ctx.new_sub_path()
+            ctx.set_source_rgb(1, 1, 1)
+            ctx.arc(w / 2.0, h - 4.0, 2.4, 0, 6.29)
             ctx.fill()
 
     def update_clock(self, width):

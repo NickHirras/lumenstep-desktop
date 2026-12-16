@@ -81,6 +81,88 @@ class TestSwitcherHelpers(unittest.TestCase):
             self.assertEqual(surf.get_height(), 64 * scale)
             self.assertTrue(any(bytes(surf.get_data())))
 
+    def test_resolver_chrome_pwas_builtins_and_xwayland_instance(self):
+        class FakeDesktopApp:
+            def __init__(self, name, exe, cmdline='', wm_class=''):
+                self._name = name
+                self._exe = exe
+                self._cmdline = cmdline or exe
+                self._wm_class = wm_class
+
+            def get_display_name(self):
+                return self._name
+
+            def get_executable(self):
+                return self._exe
+
+            def get_commandline(self):
+                return self._cmdline
+
+            def get_string(self, key):
+                return self._wm_class if key == 'StartupWMClass' else None
+
+            def get_icon(self):
+                return None
+
+        gemini_id = 'gdfaincndogidkdcdkhapmbffkckbhhn'
+        gemini_key = f'chrome-{gemini_id}-Default.desktop'
+        docs_key = 'chrome-docs.example.com__-Default.desktop'
+        # Intentionally place PWAs before google-chrome.desktop to verify no collision.
+        apps = {
+            gemini_key: FakeDesktopApp(
+                'Gemini',
+                '/opt/google/chrome/google-chrome',
+                f'/opt/google/chrome/google-chrome --profile-directory=Default --app-id={gemini_id}',
+                f'crx_{gemini_id}',
+            ),
+            docs_key: FakeDesktopApp(
+                'Docs',
+                '/opt/google/chrome/google-chrome',
+                '/opt/google/chrome/google-chrome --profile-directory=Default --app=https://docs.example.com/',
+                'chrome-docs.example.com__-Default',
+            ),
+            'google-chrome.desktop': FakeDesktopApp(
+                'Google Chrome',
+                '/opt/google/chrome/google-chrome',
+                '/opt/google/chrome/google-chrome %U',
+                'Google-chrome',
+            ),
+            'org.lumenstep.files.desktop': FakeDesktopApp('Files (LumenStep)', '/usr/lib/lumenstep/launch/files'),
+            'org.lumenstep.calculator.desktop': FakeDesktopApp('Calculator (LumenStep)', '/usr/lib/lumenstep/launch/calculator'),
+            'org.xfce.mousepad.desktop': FakeDesktopApp('Mousepad', '/usr/bin/mousepad'),
+        }
+
+        class FakeDesktop:
+            class launcher:
+                class catalog:
+                    pass
+
+        FakeDesktop.launcher.catalog.apps = apps
+        resolver = switcher.AppResolver(FakeDesktop())
+
+        # Built-in LumenStep apps map directly to their installed desktop entries.
+        self.assertEqual(resolver.resolve_desktop_entry('GWorkspace')[0], 'org.lumenstep.files.desktop')
+        self.assertEqual(resolver.resolve_desktop_entry('LumenCalculator')[0], 'org.lumenstep.calculator.desktop')
+        self.assertEqual(resolver.resolve_desktop_entry('LumenSettings')[0], 'org.lumenstep.settings.desktop')
+        self.assertEqual(resolver.resolve_desktop_entry('mousepad')[0], 'org.xfce.mousepad.desktop')
+
+        # Wayland Chrome PWA matching (full stem, crx_ WMClass, or different profile suffix).
+        self.assertEqual(resolver.resolve_desktop_entry(f'chrome-{gemini_id}-Default')[0], gemini_key)
+        self.assertEqual(resolver.resolve_desktop_entry(f'crx_{gemini_id}')[0], gemini_key)
+        self.assertEqual(resolver.resolve_desktop_entry(f'chrome-{gemini_id}-Profile_1')[0], gemini_key)
+        self.assertEqual(resolver.display_name(f'chrome-{gemini_id}-Default'), 'Gemini')
+
+        # XWayland Chrome PWA has class=Google-chrome and instance=crx_<id>.
+        self.assertEqual(resolver.resolve_desktop_entry('Google-chrome', f'crx_{gemini_id}')[0], gemini_key)
+        self.assertEqual(resolver.display_name('Google-chrome', 'Gemini', f'crx_{gemini_id}'), 'Gemini')
+
+        # Regular Chrome must resolve to google-chrome.desktop, never to an installed PWA.
+        self.assertEqual(resolver.resolve_desktop_entry('google-chrome')[0], 'google-chrome.desktop')
+        self.assertEqual(resolver.resolve_desktop_entry('Google-chrome', 'google-chrome')[0], 'google-chrome.desktop')
+
+        # URL-shortcut Chrome web app ("Open as window").
+        self.assertEqual(resolver.resolve_desktop_entry('chrome-docs.example.com__-Default')[0], docs_key)
+
     def test_draw_switcher_light_dark_tinted_and_scrollable(self):
         resolver = switcher.AppResolver()
         sample = [

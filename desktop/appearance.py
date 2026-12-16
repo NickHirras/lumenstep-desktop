@@ -785,6 +785,11 @@ def build_shell_css(
 #dock button:hover {{
     background: {c['dock_hover']};
 }}
+#dock .dock-sep {{
+    background: {c['dock_border']};
+    min-width: 1px;
+    margin: 8px 5px 12px;
+}}
 
 /* Menus */
 menu {{

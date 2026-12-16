@@ -35,6 +35,7 @@ STYLE = b"""
 #library.dark .pin label {color:#b2d3ff;}
 #library scrolledwindow, #library viewport {background:transparent;}
 #dock button:drop(active) {background:rgba(255,255,255,.5);}
+#dock .dock-sep {background:rgba(255,255,255,.34); min-width:1px; margin:8px 5px 12px;}
 """
 
 
@@ -45,12 +46,91 @@ def image(icon, size):
     return widget
 
 
+def pick_window_to_focus(windows):
+    """Choose the best window to activate when clicking an app's dock icon."""
+    if not windows:
+        return None
+    if len(windows) == 1:
+        return windows[0]
+    for i, win in enumerate(windows):
+        if win.get('focused'):
+            return windows[(i + 1) % len(windows)]
+    for win in windows:
+        if not win.get('minimized'):
+            return win
+    return windows[0]
+
+
+def group_running_windows(windows, resolver, pinned_keys, prev_order=(), *, skip_keys=()):
+    """Group live compositor windows by desktop entry or app ID with stable transient ordering."""
+    pinned_set = set(pinned_keys)
+    skip_set = set(skip_keys)
+    windows_by_key = {}
+    meta_by_key = {}
+    seen_order = []
+
+    for win in windows:
+        app_id = (win.get('app_id') or '').strip()
+        instance = (win.get('instance') or '').strip()
+        title = (win.get('title') or '').strip()
+        desktop_key, app_info = resolver.resolve_desktop_entry(app_id, instance)
+        if desktop_key:
+            group_key = desktop_key
+        else:
+            raw = instance or app_id or f"window:{win.get('id', 0)}"
+            group_key = f'app:{raw.casefold()}'
+        if group_key not in windows_by_key:
+            windows_by_key[group_key] = []
+            seen_order.append(group_key)
+            meta_by_key[group_key] = {
+                'desktop_key': desktop_key,
+                'app_info': app_info,
+                'app_id': app_id,
+                'instance': instance,
+                'title': title,
+            }
+        elif app_info is not None and meta_by_key[group_key]['app_info'] is None:
+            meta_by_key[group_key]['app_info'] = app_info
+        windows_by_key[group_key].append(win)
+
+    transient_set = {
+        k for k in seen_order if k not in pinned_set and k not in skip_set
+    }
+    transient_order = [k for k in prev_order if k in transient_set]
+    existing = set(transient_order)
+    for k in seen_order:
+        if k in transient_set and k not in existing:
+            transient_order.append(k)
+            existing.add(k)
+
+    return windows_by_key, transient_order, meta_by_key
+
+
+def _draw_running_dot(ctx, width, height):
+    cx = width / 2.0
+    cy = height - 4.0
+    ctx.new_sub_path()
+    ctx.set_source_rgba(0, 0, 0, 0.28)
+    ctx.arc(cx, cy, 3.0, 0, 6.29)
+    ctx.fill()
+    ctx.new_sub_path()
+    ctx.set_source_rgb(1, 1, 1)
+    ctx.arc(cx, cy, 2.4, 0, 6.29)
+    ctx.fill()
+
+
 class Launcher:
     def __init__(self, desktop, surface, out, defaults, native):
         self.desktop = desktop
         self.native = native
         self.catalog = Catalog()
         self.pins = Pins(k for k in defaults if k in self.catalog.apps)
+        self._live_windows = []
+        self._windows_by_key = {}
+        self._transient_order = []
+        self._transient_meta = {}
+        self._dock_widgets = {}
+        self._dock_signature = None
         css = Gtk.CssProvider()
         css.load_from_data(STYLE)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 810)
@@ -106,6 +186,8 @@ class Launcher:
         self.changes = Gio.AppInfoMonitor.get()
         self.changes.connect('changed', self.refresh)
         self.catalog.tree.connect('changed', self.refresh)
+        if getattr(self.desktop, 'switcher', None) is not None:
+            self.desktop.switcher.add_windows_listener(self.update_windows)
 
     def open_settings(self, *_):
         if self.settings_request.exists():
@@ -121,9 +203,58 @@ class Launcher:
     def refresh(self, *_):
         self.catalog = Catalog()
         self.catalog.tree.connect('changed', self.refresh)
-        self.dock()
+        if getattr(self.desktop, 'switcher', None) is not None:
+            self.desktop.switcher.resolver.clear_cache()
+        self._sync_windows(rebuild=True)
         if self.window.get_visible():
             self.filters()
+
+    def update_windows(self, windows):
+        self._live_windows = list(windows)
+        self._sync_windows(rebuild=False)
+
+    def _pinned_keys(self):
+        return [k for k in self.pins.order if k in self.catalog.apps and k != SETTINGS]
+
+    def _sync_windows(self, *, rebuild: bool):
+        resolver = getattr(getattr(self.desktop, 'switcher', None), 'resolver', None)
+        keys = self._pinned_keys()
+        if resolver is not None:
+            old_running = set(self._windows_by_key)
+            self._windows_by_key, self._transient_order, self._transient_meta = group_running_windows(
+                self._live_windows, resolver, keys, self._transient_order, skip_keys=(SETTINGS,)
+            )
+            new_running = set(self._windows_by_key)
+        else:
+            old_running = set()
+            new_running = set()
+            self._windows_by_key = {}
+            self._transient_order = []
+            self._transient_meta = {}
+
+        sig = (
+            tuple(keys),
+            tuple(
+                (
+                    k,
+                    self._transient_meta[k]['desktop_key'],
+                    bool(self._transient_meta[k]['app_info'] and self._transient_meta[k]['app_info'].get_icon()),
+                    self._transient_meta[k]['app_id'],
+                )
+                for k in self._transient_order
+            ),
+            self.desktop.preferences.size,
+        )
+        if rebuild or sig != self._dock_signature:
+            self._dock_signature = sig
+            self.dock()
+            return
+
+        changed = old_running ^ new_running
+        for key in changed:
+            widget = self._dock_widgets.get(key)
+            if widget is not None:
+                widget.queue_draw()
 
     def dismiss(self, _, event):
         rect = self.box.get_allocation()
@@ -222,20 +353,34 @@ class Launcher:
                 Path('/usr/share/applications') / key):
             return self.native[key]
 
-    def launch(self, key):
-        app = self.catalog.apps[key]
+    def launch(self, key, *, new_window: bool = False):
+        app = self.catalog.apps.get(key)
+        if app is None:
+            return
         self.window.hide()
         try:
             if key in self.catalog.native:
                 return subprocess.Popen(['/usr/bin/lumen-gnustep', self.catalog.native[key]])
             name = self.builtin(key)
-            if name:
+            if name and not new_window:
                 return self.desktop.open(name)
             context = Gdk.Display.get_default().get_app_launch_context()
             context.set_timestamp(Gtk.get_current_event_time())
             app.launch([], context)
         except (OSError, GLib.Error) as error:
             self.desktop.settings.error(str(error))
+
+    def activate_app(self, group_key):
+        windows = self._windows_by_key.get(group_key)
+        if windows:
+            target = pick_window_to_focus(windows)
+            if target is not None:
+                self.desktop.focus_window(target)
+                return
+        if group_key == SETTINGS:
+            self.desktop.settings.show()
+        elif group_key in self.catalog.apps:
+            self.launch(group_key)
 
     def pin_label(self, key):
         return 'Remove from Dock' if key in self.pins.order else 'Pin to Dock'
@@ -248,14 +393,72 @@ class Launcher:
             return
         if button:
             button.set_label(self.pin_label(key))
-        GLib.idle_add(self.dock)
+        GLib.idle_add(self._sync_windows_idle)
+
+    def _sync_windows_idle(self):
+        self._sync_windows(rebuild=True)
+        return False
+
+    def _window_menu_items(self, windows):
+        items = []
+        if len(windows) > 1:
+            for win in windows[:8]:
+                label = (win.get('title') or win.get('app_id') or 'Window').strip()
+                if len(label) > 36:
+                    label = label[:35].rstrip() + '…'
+                if win.get('minimized'):
+                    label += ' (Minimized)'
+                items.append((label, lambda w=win: self.desktop.focus_window(w)))
+        elif len(windows) == 1:
+            win = windows[0]
+            items.append(('Show' if win.get('minimized') else 'Focus',
+                          lambda w=win: self.desktop.focus_window(w)))
+        return items
 
     def context(self, button, event, key):
-        if event.button == 3:
-            self.desktop.show_menu(button, [('Open', lambda: self.launch(key)),
-                                            ('Remove from Dock', lambda: self.change(key))])
+        if event.button != 3:
+            return False
+        windows = list(self._windows_by_key.get(key) or ())
+        choices = self._window_menu_items(windows)
+        if windows:
+            choices.append(('New Window', lambda: self.launch(key, new_window=True)))
+        else:
+            choices.append(('Open', lambda: self.launch(key)))
+        choices.append(('Remove from Dock', lambda: self.change(key)))
+        if windows:
+            close_label = 'Close All' if len(windows) > 1 else 'Close'
+            choices.append((close_label, lambda ws=windows: [self.desktop.close_window(w) for w in ws]))
+        self.desktop.show_menu(button, choices)
+        return True
+
+    def transient_context(self, button, event, group_key):
+        if event.button != 3:
+            return False
+        windows = list(self._windows_by_key.get(group_key) or ())
+        meta = self._transient_meta.get(group_key) or {}
+        desktop_key = meta.get('desktop_key')
+        choices = self._window_menu_items(windows)
+        if desktop_key and desktop_key in self.catalog.apps:
+            choices.append(('New Window', lambda k=desktop_key: self.launch(k, new_window=True)))
+            choices.append(('Pin to Dock', lambda k=desktop_key: self.change(k)))
+        if windows:
+            close_label = 'Close All' if len(windows) > 1 else 'Close'
+            choices.append((close_label, lambda ws=windows: [self.desktop.close_window(w) for w in ws]))
+        if choices:
+            self.desktop.show_menu(button, choices)
             return True
         return False
+
+    def settings_context(self, button, event):
+        if event.button != 3:
+            return False
+        windows = list(self._windows_by_key.get(SETTINGS) or ())
+        if not windows:
+            return False
+        choices = self._window_menu_items(windows)
+        choices.append(('Close', lambda ws=windows: [self.desktop.close_window(w) for w in ws]))
+        self.desktop.show_menu(button, choices)
+        return True
 
     def drop(self, button, context, x, y, data, info, timestamp):
         source = Gtk.drag_get_source_widget(context)
@@ -264,11 +467,33 @@ class Launcher:
             self.change(source.key, button.key)
         Gtk.drag_finish(context, valid, False, timestamp)
 
-    def running(self, widget, ctx, name):
-        if name in self.desktop.apps:
-            ctx.set_source_rgb(1, 1, 1)
-            ctx.arc(widget.get_allocated_width() / 2, widget.get_allocated_height() - 4, 2.4, 0, 6.29)
-            ctx.fill()
+    def _is_running(self, group_key, builtin_name=None):
+        if self._windows_by_key.get(group_key):
+            return True
+        return bool(builtin_name and builtin_name in self.desktop.apps)
+
+    def running(self, widget, ctx, group_key, builtin_name=None):
+        if self._is_running(group_key, builtin_name):
+            _draw_running_dot(ctx, widget.get_allocated_width(), widget.get_allocated_height())
+
+    def _draw_fallback_icon(self, area, ctx, group_key, size):
+        meta = self._transient_meta.get(group_key) or {}
+        resolver = getattr(getattr(self.desktop, 'switcher', None), 'resolver', None)
+        if resolver is not None:
+            app_id = meta.get('app_id', '')
+            instance = meta.get('instance', '')
+            title = meta.get('title', '')
+            name = resolver.display_name(app_id, title, instance)
+            scale = area.get_scale_factor() or 1
+            surf = resolver.icon_surface(app_id, name, size, scale, instance)
+            w = area.get_allocated_width()
+            h = area.get_allocated_height()
+            x = (w - size) / 2.0
+            y = max(0.0, (h - 8.0 - size) / 2.0)
+            ctx.set_source_surface(surf, x, y)
+            ctx.paint()
+        if self._is_running(group_key):
+            _draw_running_dot(ctx, area.get_allocated_width(), area.get_allocated_height())
 
     def dock(self):
         dock = self.desktop.dock.get_child()
@@ -276,9 +501,13 @@ class Launcher:
             button.destroy()
         targets = [Gtk.TargetEntry.new('application/x-lumenstep-pin', Gtk.TargetFlags.SAME_APP, 0)]
         self.desktop.buttons.clear()
-        keys = [k for k in self.pins.order if k in self.catalog.apps and k != SETTINGS]
+        self._dock_widgets.clear()
+        keys = self._pinned_keys()
+        transient = [k for k in self._transient_order if k in self._transient_meta and k not in keys and k != SETTINGS]
+        total_slots = max(1, len(keys) + len(transient) + 2)
+        sep_px = 12 if transient else 0
         width = Gdk.Display.get_default().get_monitor(0).get_geometry().width
-        size = min(self.desktop.preferences.size, max(16, (width - 40) // (len(keys) + 2) - 14))
+        size = min(self.desktop.preferences.size, max(16, (width - 40 - sep_px) // total_slots - 14))
 
         def add(title, icon, action):
             button = Gtk.Button()
@@ -296,11 +525,13 @@ class Launcher:
         for key in keys:
             app = self.catalog.apps[key]
             icon = app.get_icon()
-            button = add(app.get_display_name(), icon, lambda _, k=key: self.launch(k))
+            button = add(app.get_display_name(), icon, lambda _, k=key: self.activate_app(k))
             name = self.builtin(key)
+            child = button.get_child()
             if name:
-                self.desktop.buttons[name] = button.get_child()
-                button.get_child().connect_after('draw', self.running, name)
+                self.desktop.buttons[name] = child
+            self._dock_widgets[key] = child
+            child.connect_after('draw', self.running, key, name)
             button.key = key
             button.connect('button-press-event', self.context, key)
             button.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, targets, Gdk.DragAction.MOVE)
@@ -309,7 +540,46 @@ class Launcher:
             button.connect('drag-data-received', self.drop)
             if icon:
                 button.drag_source_set_icon_gicon(icon)
-        add('System Settings', Gio.ThemedIcon.new('preferences-system-symbolic'),
-            lambda _: self.desktop.settings.show())
+
+        if transient:
+            sep = Gtk.Box()
+            sep.get_style_context().add_class('dock-sep')
+            sep.set_size_request(1, max(16, size - 6))
+            dock.add(sep)
+            resolver = getattr(getattr(self.desktop, 'switcher', None), 'resolver', None)
+            for group_key in transient:
+                meta = self._transient_meta[group_key]
+                app_info = meta.get('app_info')
+                gicon = app_info.get_icon() if app_info is not None else None
+                if app_info is not None and app_info.get_display_name():
+                    title = app_info.get_display_name()
+                elif resolver is not None:
+                    title = resolver.display_name(meta.get('app_id', ''), meta.get('title', ''), meta.get('instance', ''))
+                else:
+                    title = meta.get('title') or meta.get('app_id') or 'App'
+                if gicon is not None:
+                    button = add(title, gicon, lambda _, k=group_key: self.activate_app(k))
+                    child = button.get_child()
+                    child.connect_after('draw', self.running, group_key, None)
+                else:
+                    button = Gtk.Button()
+                    button.set_tooltip_text(title)
+                    button.get_accessible().set_name(title)
+                    area = Gtk.DrawingArea()
+                    area.set_size_request(size, size + 10)
+                    area.connect('draw', self._draw_fallback_icon, group_key, size)
+                    button.add(area)
+                    button.connect('clicked', lambda _, k=group_key: self.activate_app(k))
+                    dock.add(button)
+                    child = area
+                self._dock_widgets[group_key] = child
+                button.connect('button-press-event', self.transient_context, group_key)
+
+        settings_btn = add('System Settings', Gio.ThemedIcon.new('preferences-system-symbolic'),
+                           lambda _: self.desktop.settings.show())
+        settings_child = settings_btn.get_child()
+        self._dock_widgets[SETTINGS] = settings_child
+        settings_child.connect_after('draw', self.running, SETTINGS, None)
+        settings_btn.connect('button-press-event', self.settings_context)
         self.desktop.dock.show_all()
         self.desktop.dock.resize(1, 1)

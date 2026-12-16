@@ -77,7 +77,93 @@ after_count=$(wlrctl toplevel list | wc -l)
 echo "Window count before Q=$before_count after Q=$after_count"
 test "$after_count" -lt "$before_count"
 
-# 9. Verify the rendered Light and Dark switcher screenshots actually show our frosted platter
+# 9. Verify live transient dock icons for unpinned running apps (Calculator + Chrome PWA).
+point 1599 500
+sleep 0.3
+grim /out/dock-before.png
+
+bash /work/calculator/start >/out/Calculator.log 2>&1 &
+calc_pid=$!
+expect_active LumenCalculator
+
+python3 - <<'PY' >/out/pwa.log 2>&1 &
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import GLib, Gtk
+GLib.set_prgname('chrome-gdfaincndogidkdcdkhapmbffkckbhhn-Default')
+win = Gtk.Window(title='Gemini')
+win.set_default_size(420, 280)
+win.connect('destroy', Gtk.main_quit)
+win.show_all()
+Gtk.main()
+PY
+pwa_pid=$!
+expect_active chrome-gdfaincndogidkdcdkhapmbffkckbhhn-Default
+sleep 0.5
+point 1599 500
+grim /out/dock-transient.png
+
+# Verify the dock grew to show both transient icons and locate Calculator's transient slot.
+calc_x=$(python3 - <<'PY'
+from PIL import Image
+
+before = Image.open('/out/dock-before.png').convert('RGB')
+trans = Image.open('/out/dock-transient.png').convert('RGB')
+
+# Diff the bottom dock band (y=915..986) between before and after launching 2 unpinned apps.
+changed_xs = []
+for x in range(200, 1400):
+    diff = 0
+    for y in range(918, 986, 2):
+        r0, g0, b0 = before.getpixel((x, y))
+        r1, g1, b1 = trans.getpixel((x, y))
+        diff += abs(r1 - r0) + abs(g1 - g0) + abs(b1 - b0)
+    if diff > 120:
+        changed_xs.append(x)
+
+assert changed_xs, 'Dock did not change after launching Calculator and Gemini PWA'
+left, right = min(changed_xs), max(changed_xs)
+assert right > 1070 and left < 530, f'Expected centered dock expansion for 2 transient apps, got changed span {left}..{right}'
+# Two transient 64px icons sit at the right end of the dock: Calculator is second-from-right.
+print(right - 9 - 64 - 2 - 32)
+PY
+)
+echo "Transient Calculator dock slot x=$calc_x"
+
+# Minimize Calculator, then click its transient dock icon to unminimize and focus it.
+wlrctl toplevel minimize app_id:LumenCalculator
+sleep 0.4
+if wlrctl toplevel list state:active | grep -q '^LumenCalculator:'; then exit 1; fi
+click "$calc_x" 950
+expect_active LumenCalculator
+
+# Close both unpinned apps and verify the dock shrinks back to its baseline width.
+wlrctl toplevel close app_id:LumenCalculator
+kill "$pwa_pid" 2>/dev/null || true
+wait "$pwa_pid" 2>/dev/null || true
+wait "$calc_pid" 2>/dev/null || true
+sleep 0.6
+point 1599 500
+grim /out/dock-after.png
+
+python3 - <<'PY'
+from PIL import Image
+
+before = Image.open('/out/dock-before.png').convert('RGB')
+after = Image.open('/out/dock-after.png').convert('RGB')
+
+# Outside the baseline 7-icon dock span (x=540..1060), dock-after must match dock-before.
+max_outer = 0
+for x in (*range(460, 540), *range(1060, 1140)):
+    for y in range(918, 986, 2):
+        r0, g0, b0 = before.getpixel((x, y))
+        r1, g1, b1 = after.getpixel((x, y))
+        max_outer = max(max_outer, abs(r1 - r0) + abs(g1 - g0) + abs(b1 - b0))
+assert max_outer < 18, f'Expected transient dock icons to disappear after close (max outer diff={max_outer})'
+print(f'Verified transient dock icons grew and shrank cleanly (max outer diff={max_outer})')
+PY
+
+# 10. Verify the rendered Light and Dark switcher screenshots actually show our frosted platter
 # (non-uniform translucent pixels in the centered platter region, distinct from labwc's old flat gray box).
 python3 - <<'PY'
 from PIL import Image
@@ -96,4 +182,4 @@ PY
 if grep -Ei 'Traceback|Gtk-CRITICAL|exception|unrecognized selector' /out/labwc.log; then
     exit 1
 fi
-echo 'Verified frosted-glass window switcher, Alt+Tab cycling, Escape cancel, M minimize badge, mouse click commit, Q close, and Light/Dark themes' >/out/passed
+echo 'Verified frosted-glass window switcher, live transient dock icons (Calculator + Chrome PWA), Alt+Tab cycling, Escape cancel, M minimize badge, mouse click commit, Q close, and Light/Dark themes' >/out/passed

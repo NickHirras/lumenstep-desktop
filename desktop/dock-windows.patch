@@ -1,0 +1,259 @@
+--- a/include/layers.h
++++ b/include/layers.h
+@@ -20,6 +20,7 @@
+ 	struct wl_listener reposition;
+ };
+ 
++void lumen_switcher_publish_windows(struct server *server);
+ void lumen_windows_publish(struct server *server);
+ void lumen_dock_update(struct output *output);
+ void layers_init(struct server *server);
+--- a/include/osd.h
++++ b/include/osd.h
+@@ -69,6 +69,7 @@
+ /* Private IPC bridge to the LumenStep shell window switcher */
+ void lumen_switcher_init(struct server *server);
+ void lumen_switcher_finish(struct server *server);
++void lumen_switcher_publish_windows(struct server *server);
+ 
+ /* Notify OSD about a destroying view */
+ void osd_on_view_destroy(struct view *view);
+--- a/src/output.c
++++ b/src/output.c
+@@ -136,6 +136,7 @@
+ 
+ 	lumen_dock_update(output);
+ 	lumen_windows_publish(output->server);
++	lumen_switcher_publish_windows(output->server);
+ 	if (output->gamma_lut_changed) {
+ 		/*
+ 		 * We are not mixing the gamma state with
+--- a/src/osd.c
++++ b/src/osd.c
+@@ -30,6 +30,10 @@
+ #include "theme.h"
+ #include "view.h"
+ #include "workspaces.h"
++#if HAVE_XWAYLAND
++#include <wlr/xwayland.h>
++#include "xwayland.h"
++#endif
+ 
+ #define OSD_ITEM_HEIGHT (20)
+ #define OSD_ITEM_WIDTH (600)
+@@ -98,11 +101,15 @@
+ 	}
+ }
+ 
++static void lumen_switcher_schedule_publish(struct server *server);
++
+ void
+ osd_on_view_destroy(struct view *view)
+ {
+ 	assert(view);
+ 	struct osd_state *osd_state = &view->server->osd_state;
++
++	lumen_switcher_schedule_publish(view->server);
+ 
+ 	if (!osd_state->cycle_view) {
+ 		/* OSD not active, no need for clean up */
+@@ -228,6 +235,8 @@
+ 	int client_fd;
+ 	struct wl_event_source *listen_source;
+ 	struct wl_event_source *client_source;
++	struct wl_event_source *publish_idle;
++	char *last_windows_json;
+ 	char socket_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+ 	char rx_buf[256];
+ 	size_t rx_len;
+@@ -239,6 +248,10 @@
+ static void
+ lumen_switcher_drop_client(void)
+ {
++	if (lumen_switcher.publish_idle) {
++		wl_event_source_remove(lumen_switcher.publish_idle);
++		lumen_switcher.publish_idle = NULL;
++	}
+ 	if (lumen_switcher.client_source) {
+ 		wl_event_source_remove(lumen_switcher.client_source);
+ 		lumen_switcher.client_source = NULL;
+@@ -247,8 +260,26 @@
+ 		close(lumen_switcher.client_fd);
+ 		lumen_switcher.client_fd = -1;
+ 	}
++	free(lumen_switcher.last_windows_json);
++	lumen_switcher.last_windows_json = NULL;
+ 	lumen_switcher.rx_len = 0;
+ }
++
++static const char *
++lumen_view_instance(struct view *v)
++{
++#if HAVE_XWAYLAND
++	if (v && v->type == LAB_XWAYLAND_VIEW) {
++		struct xwayland_view *xw = (struct xwayland_view *)v;
++		if (xw->xwayland_surface && xw->xwayland_surface->instance) {
++			return xw->xwayland_surface->instance;
++		}
++	}
++#else
++	(void)v;
++#endif
++	return "";
++}
+ 
+ static void
+ lumen_buf_add_json_str(struct buf *b, const char *s)
+@@ -336,8 +367,11 @@
+ 		if (idx > 0) {
+ 			buf_add_char(&b, ',');
+ 		}
+-		buf_add_fmt(&b, "{\"index\":%d,\"app_id\":", idx);
++		buf_add_fmt(&b, "{\"index\":%d,\"id\":%llu,\"app_id\":",
++			idx, (unsigned long long)v->lumen_id);
+ 		lumen_buf_add_json_str(&b, view_get_string_prop(v, "app_id"));
++		buf_add(&b, ",\"instance\":");
++		lumen_buf_add_json_str(&b, lumen_view_instance(v));
+ 		buf_add(&b, ",\"title\":");
+ 		lumen_buf_add_json_str(&b, view_get_string_prop(v, "title"));
+ 		buf_add_fmt(&b, ",\"minimized\":%s,\"maximized\":%s,\"focused\":%s,\"unresponsive\":%s}",
+@@ -355,6 +389,78 @@
+ 	return ok;
+ }
+ 
++void
++lumen_switcher_publish_windows(struct server *server)
++{
++	if (lumen_switcher.client_fd < 0 || !server) {
++		return;
++	}
++	struct wl_array views;
++	wl_array_init(&views);
++	view_array_append(server, &views, rc.window_switcher.criteria);
++
++	struct buf b = BUF_INIT;
++	buf_add(&b, "{\"type\":\"windows\",\"windows\":[");
++	int idx = 0;
++	struct view **vp;
++	wl_array_for_each(vp, &views) {
++		struct view *v = *vp;
++		if (idx > 0) {
++			buf_add_char(&b, ',');
++		}
++		buf_add_fmt(&b, "{\"id\":%llu,\"app_id\":",
++			(unsigned long long)v->lumen_id);
++		lumen_buf_add_json_str(&b, view_get_string_prop(v, "app_id"));
++		buf_add(&b, ",\"instance\":");
++		lumen_buf_add_json_str(&b, lumen_view_instance(v));
++		buf_add(&b, ",\"title\":");
++		lumen_buf_add_json_str(&b, view_get_string_prop(v, "title"));
++		buf_add_fmt(&b, ",\"minimized\":%s,\"maximized\":%s,\"focused\":%s,\"unresponsive\":%s}",
++			v->minimized ? "true" : "false",
++			v->maximized != VIEW_AXIS_NONE ? "true" : "false",
++			v == server->active_view ? "true" : "false",
++			v->unresponsive ? "true" : "false");
++		idx++;
++	}
++	buf_add(&b, "]}\n");
++	wl_array_release(&views);
++
++	if (lumen_switcher.last_windows_json
++			&& strcmp(lumen_switcher.last_windows_json, b.data) == 0) {
++		buf_reset(&b);
++		return;
++	}
++	if (lumen_switcher_send_raw(b.data, (size_t)b.len)) {
++		char *copy = malloc((size_t)b.len + 1);
++		if (copy) {
++			memcpy(copy, b.data, (size_t)b.len + 1);
++		}
++		free(lumen_switcher.last_windows_json);
++		lumen_switcher.last_windows_json = copy;
++	}
++	buf_reset(&b);
++}
++
++static void
++lumen_switcher_idle_publish(void *data)
++{
++	struct server *server = data;
++	lumen_switcher.publish_idle = NULL;
++	lumen_switcher_publish_windows(server);
++}
++
++static void
++lumen_switcher_schedule_publish(struct server *server)
++{
++	if (lumen_switcher.client_fd < 0 || !server || !server->wl_event_loop) {
++		return;
++	}
++	if (!lumen_switcher.publish_idle) {
++		lumen_switcher.publish_idle = wl_event_loop_add_idle(
++			server->wl_event_loop, lumen_switcher_idle_publish, server);
++	}
++}
++
+ static void
+ lumen_switcher_send_hide(void)
+ {
+@@ -440,9 +543,52 @@
+ 	osd_update(server);
+ }
+ 
++static struct view *
++lumen_switcher_find_view_by_id(struct server *server, uint64_t view_id)
++{
++	if (!server || view_id == 0) {
++		return NULL;
++	}
++	struct view *view;
++	wl_list_for_each(view, &server->views, link) {
++		if (view->lumen_id == view_id && (view->mapped || view->minimized)) {
++			return view;
++		}
++	}
++	return NULL;
++}
++
+ static void
+ lumen_switcher_handle_cmd(struct server *server, const char *line)
+ {
++	unsigned long long view_id = 0;
++	if (!strcmp(line, "list_windows")) {
++		free(lumen_switcher.last_windows_json);
++		lumen_switcher.last_windows_json = NULL;
++		lumen_switcher_publish_windows(server);
++		return;
++	} else if (sscanf(line, "focus_view %llu", &view_id) == 1) {
++		struct view *v = lumen_switcher_find_view_by_id(server, (uint64_t)view_id);
++		if (v) {
++			desktop_focus_view(v, /*raise*/ true);
++			lumen_switcher_schedule_publish(server);
++		}
++		return;
++	} else if (sscanf(line, "minimize_view %llu", &view_id) == 1) {
++		struct view *v = lumen_switcher_find_view_by_id(server, (uint64_t)view_id);
++		if (v) {
++			view_minimize(v, !v->minimized);
++			lumen_switcher_schedule_publish(server);
++		}
++		return;
++	} else if (sscanf(line, "close_view %llu", &view_id) == 1) {
++		struct view *v = lumen_switcher_find_view_by_id(server, (uint64_t)view_id);
++		if (v) {
++			view_close(v);
++		}
++		return;
++	}
++
+ 	if (server->input_mode != LAB_INPUT_STATE_WINDOW_SWITCHER) {
+ 		return;
+ 	}
+@@ -543,6 +689,7 @@
+ 		server->wl_event_loop, cfd,
+ 		WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR,
+ 		lumen_switcher_client_event, server);
++	lumen_switcher_publish_windows(server);
+ 	return 0;
+ }
+ 
