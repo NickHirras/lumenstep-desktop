@@ -806,13 +806,13 @@ menuitem {{
     font-size: {size}px;
     border-radius: 6px;
 }}
-menuitem label {{
+menuitem > label, menuitem > box > label, menu menu > menuitem > label, menu menu > menuitem > box > label {{
     color: {c['menu_fg']};
 }}
-menu menuitem:disabled label {{
+menu > menuitem:disabled > label, menu > menuitem:disabled > box > label {{
     color: {c['fg_disabled']};
 }}
-menu menuitem accelerator {{
+menu > menuitem > accelerator, menu > menuitem > label > accelerator {{
     color: {c['menu_accel']};
     font-family: {css_family};
     font-size: {subtle_size}px;
@@ -822,8 +822,12 @@ menu menuitem:hover {{
     background: {c['accent']};
     color: {c['accent_fg']};
 }}
-menu menuitem:hover label,
-menu menuitem:hover accelerator {{
+menu > menuitem:hover > label,
+menu > menuitem:hover > box > label,
+menu > menuitem:hover > accel-label,
+menu > menuitem:hover > label > accelerator,
+menu > menuitem:hover > box > label > accelerator,
+menu > menuitem:hover > accelerator {{
     color: {c['accent_fg']};
 }}
 menu separator {{

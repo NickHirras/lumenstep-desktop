@@ -5,7 +5,17 @@
 #import <AppKit/AppKit.h>
 #import "LRModels.h"
 
+// Resolved RGB values. Draw them with LMRawColor, never LMColor or LMFill: those
+// remap for the desktop appearance, which a manual reading theme overrides.
+typedef struct {
+    unsigned int paper, outer, hair, ink, muted, quote, link, codeBg;
+} LRReaderPalette;
+
 @interface LRHTMLRenderer : NSObject
+
+// Auto becomes Light or Dark from the current desktop appearance.
++ (LRReaderTheme)resolvedTheme:(LRReaderTheme)theme;
++ (LRReaderPalette)paletteForTheme:(LRReaderTheme)theme;
 
 // Decodes named (Grr HTML-Entities.plist) and numeric HTML character entities.
 + (NSString *)decodeEntities:(NSString *)input;

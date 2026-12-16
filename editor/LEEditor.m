@@ -15,6 +15,9 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [parent addSubview:v];
     return v;
 }
+@interface LEEditor (Matches)
+- (void)checkMatchPage;
+@end
 @implementation LEEditor
 - (void)layout {
     if (!scroll) return;
@@ -75,6 +78,8 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [find addSubview:replacement];
     [[query cell] setPlaceholderString:@"Find"];
     [[replacement cell] setPlaceholderString:@"Replace with"];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateMatchCount:)
+        name:NSControlTextDidChangeNotification object:query];
     [query setTarget:self];
     [query setAction:@selector(next:)];
     [replacement setTarget:self];
@@ -180,6 +185,8 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     NSLayoutManager *lm = [text layoutManager];
     NSRange visible = [lm glyphRangeForBoundingRect:NSOffsetRect(r, -o.x, -o.y)
                                     inTextContainer:[text textContainer]];
+    // Ligatures make glyph and character indexes diverge.
+    visible = [lm characterRangeForGlyphRange:visible actualGlyphRange:NULL];
     visible = NSIntersectionRange(visible, NSMakeRange(0, [[text string] length]));
     [self indent:visible];
     LEHighlight(lm, visible, [Preferences boolForKey:@"NoHighlight"] ? @"Plain Text" : mode, palette.dark);
@@ -304,6 +311,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     else
         [text scrollRangeToVisible:NSMakeRange(s.location, 0)];
     loading = NO;
+    [self checkMatchPage];
     [self scrolled:nil];
     [self color];
 }
@@ -335,13 +343,12 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     NSPoint o = [text textContainerOrigin];
     NSUInteger glyph = [lm glyphIndexForPoint:NSMakePoint(point.x - o.x, point.y - o.y)
                               inTextContainer:[text textContainer]];
+    NSUInteger character = glyph < [lm numberOfGlyphs] ? [lm characterIndexForGlyphAtIndex:glyph] : NSNotFound;
     CGFloat y = point.y - NSMinY([text visibleRect]);
     tab->zoom = percent;
     [self refresh];
-    if (glyph < [[text string] length]) {
-        NSRect r = [lm lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL];
-        [text scrollPoint:NSMakePoint(tab->scroll.x, MAX(0, NSMidY(r) + o.y - y))];
-    }
+    if (character < [[text string] length])
+        [text scrollPoint:NSMakePoint(tab->scroll.x, MAX(0, NSMidY([text lineRectAt:character]) - y))];
 }
 - (void)delayed:(NSTimer *)sender {
     LETab *t = [sender userInfo];
@@ -355,6 +362,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     pending = YES;
     revision++;
     [self message:nil];
+    [self updateMatchCount:text];
     [strip setNeedsDisplay:YES];
     [status setNeedsDisplay:YES];
     [gutter setNeedsDisplay:YES];
@@ -436,6 +444,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     tab = next;
     revision++;
     [self message:nil];
+    [self updateMatchCount:text];
     [self refresh];
     [window makeFirstResponder:text];
     pending = YES;

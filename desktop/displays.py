@@ -170,6 +170,10 @@ class DisplayMode:
     def refresh_mhz(self) -> int:
         return round(self.refresh * 1000.0) if self.refresh > 0 else 0
 
+    def label(self) -> str:
+        size = f'{self.width} × {self.height}'
+        return f'{size}   {self.refresh:.2f} Hz' if self.refresh > 0 else size
+
     def mode_arg(self) -> str:
         if self.refresh > 0:
             return f'{self.width}x{self.height}@{self.refresh:.6f}Hz'
@@ -293,6 +297,11 @@ def format_scale(scale: float) -> str:
     val = validate_scale(scale)
     text = f'{val:.4f}'.rstrip('0').rstrip('.')
     return text or '1'
+
+
+def transform_label(transform: str) -> str:
+    name = validate_transform(transform).replace('-', ' ').capitalize()
+    return name + '°' if name[-1].isdigit() else name
 
 
 def validate_transform(transform: str) -> str:

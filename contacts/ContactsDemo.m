@@ -90,7 +90,7 @@ static NSImage *personPhoto(ADPerson *person) {
 
 typedef NS_ENUM(NSInteger, Glyph) {
     Book, Group, Heart, PersonIcon, SearchIcon, Plus, Pencil, CopyIcon,
-    ExportIcon, ImportIcon, CloseIcon, StarIcon, StarFilledIcon, CameraIcon, TrashIcon
+    ExportIcon, ImportIcon, CloseIcon, StarIcon, StarFilledIcon, CameraIcon, TrashIcon, CheckIcon
 };
 
 static void drawStarPath(CGFloat cx, CGFloat cy, CGFloat outerR, CGFloat innerR, int color, BOOL filled) {
@@ -177,6 +177,9 @@ static void glyph(Glyph kind, CGFloat x, CGFloat y, int color) {
             MOVE(4,5.5); LINE(15,5.5); MOVE(7.5,5.5); LINE(7.5,3.5); LINE(11.5,3.5); LINE(11.5,5.5);
             MOVE(5.5,5.5); LINE(6.2,16); LINE(12.8,16); LINE(13.5,5.5);
             MOVE(8.2,8.5); LINE(8.2,13.2); MOVE(10.8,8.5); LINE(10.8,13.2);
+            break;
+        case CheckIcon:
+            MOVE(3.5,10.0); LINE(7.5,14.0); LINE(15.5,5.5);
             break;
         case StarIcon:
         case StarFilledIcon:
@@ -444,7 +447,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     favoriteButton = button(self, @"Toggle favorite", StarIcon, YES, NO, @selector(toggleFavorite:));
     copyEmail = button(self, @"Copy email address", CopyIcon, YES, NO, @selector(copyEmail:));
     copyPhone = button(self, @"Copy phone number", CopyIcon, YES, NO, @selector(copyPhone:));
-    done = button(self, @"Done", Book, NO, YES, @selector(commitEdits:));
+    done = button(self, @"Done", CheckIcon, NO, YES, @selector(commitEdits:));
     cancel = button(self, @"Cancel", CloseIcon, NO, NO, @selector(cancelEdit:));
     deleteButton = button(self, @"Delete", TrashIcon, NO, NO, @selector(deleteSelectedContact:));
     [deleteButton setDestructive:YES];
@@ -471,6 +474,14 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [self reloadContacts];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(bookChanged:)
                                                  name:ADDatabaseChangedNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
+                                                 name:LMAppearanceDidChangeNotification object:nil];
+}
+
+- (void)appearanceChanged:(NSNotification *)notification {
+    [self setNeedsDisplay:YES];
+    [list setNeedsDisplay:YES];
+    [card setNeedsDisplay:YES];
 }
 
 - (void)bookChanged:(NSNotification *)notification {
@@ -633,6 +644,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (void)renderList {
     CGFloat width = NSWidth([list bounds]);
+    LMPalette pal = LMPaletteCurrent();
     LMFill([list bounds], 0xffffff, 0);
     NSString *last = nil;
     for (NSUInteger i = 0; i < [visible count]; i++) {
@@ -644,13 +656,16 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             LMLabel(initial, 19, y-20, 165, 11, YES, muted);
             last = initial;
         }
-        if (person == selection) LMFill(NSMakeRect(9,y,width-18,47), 0xeaf2ff, 7);
+        BOOL isSelected = (person == selection);
+        if (isSelected) LMFill(NSMakeRect(9,y,width-18,47), 0xeaf2ff, 7);
         avatar(person, 17, y+8, 31);
         BOOL fav = isFavorite(person);
-        LMLabel(name, 58, y+7, width-(fav ? 92 : 70), 14, YES, person == selection ? 0x1d5fb8 : ink);
+        int nameHex = isSelected ? (pal.dark ? 0xffffff : 0x1d5fb8) : ink;
+        int subHex = (isSelected && pal.dark) ? 0xd8e2f3 : muted;
+        LMLabel(name, 58, y+7, width-(fav ? 92 : 70), 14, YES, nameHex);
         if (fav) drawStarPath(width-26, y+16, 5.2, 2.3, amber, YES);
         NSString *subtitle = property(person, ADOrganizationProperty);
-        LMLabel(subtitle, 58, y+26, width-70, 11.5, NO, muted);
+        LMLabel(subtitle, 58, y+26, width-70, 11.5, NO, subHex);
     }
     if (![visible count]) {
         NSString *empty = [search stringValue].length ? @"No matching contacts" :
@@ -750,6 +765,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         glyph(Book, 24, 23, blue);
         LMLabel(@"Contacts", 61, 19, 134, 19, YES, ink);
     }
+    LMPalette pal = LMPaletteCurrent();
     LMLabel(@"Local address book", 19, 83, 160, 11.5, YES, muted);
     for (NSUInteger index = 0; index <= [groups count]; index++) {
         ADGroup *item = index ? [groups objectAtIndex:index-1] : nil;
@@ -758,11 +774,11 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         BOOL active = !favoritesOnly && (item == group);
         if (active) LMFill(NSMakeRect(10,y,SidebarWidth-20,37), 0xdfeaff, 8);
         glyph(!item ? Book : [name isEqual:@"Family"] ? PersonIcon : [name isEqual:@"Friends"] ? Heart : Group,
-              19, y+9, active ? blue : 0x65758a);
-        LMLabel(name, 47, y+10, 119, 13, active, active ? 0x194e99 : 0x354256);
+              19, y+9, active ? (pal.dark ? 0xffffff : blue) : 0x65758a);
+        LMLabel(name, 47, y+10, 119, 13, active, active ? (pal.dark ? 0xffffff : 0x194e99) : 0x354256);
         NSUInteger count = item ? [[item members] count] : [[book people] count];
         NSString *number = [NSString stringWithFormat:@"%lu",(unsigned long)count];
-        LMLabel(number, SidebarWidth-41, y+10, 24, 12, NO, active ? 0x3561a2 : 0x687589);
+        LMLabel(number, SidebarWidth-41, y+10, 24, 12, NO, active ? (pal.dark ? 0xd8e2f3 : 0x3561a2) : 0x687589);
     }
 
     // Favorites filter section cleanly placed below groups
@@ -770,9 +786,9 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     LMFill(NSMakeRect(16, favY-9, SidebarWidth-32, 1), 0xdfe4ec, 0);
     if (favoritesOnly) LMFill(NSMakeRect(10, favY, SidebarWidth-20, 37), 0xdfeaff, 8);
     glyph(favoritesOnly ? StarFilledIcon : StarIcon, 19, favY+9, favoritesOnly ? amber : 0x65758a);
-    LMLabel(@"Favorites", 47, favY+10, 119, 13, favoritesOnly, favoritesOnly ? 0x194e99 : 0x354256);
+    LMLabel(@"Favorites", 47, favY+10, 119, 13, favoritesOnly, favoritesOnly ? (pal.dark ? 0xffffff : 0x194e99) : 0x354256);
     LMLabel([NSString stringWithFormat:@"%lu", (unsigned long)[self favoriteCount]],
-            SidebarWidth-41, favY+10, 24, 12, NO, favoritesOnly ? 0x3561a2 : 0x687589);
+            SidebarWidth-41, favY+10, 24, 12, NO, favoritesOnly ? (pal.dark ? 0xd8e2f3 : 0x3561a2) : 0x687589);
 }
 
 - (void)drawCardAt:(CGFloat)x width:(CGFloat)width {
@@ -785,6 +801,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         for (NSUInteger i = 0; i < [fields count]; i++)
             LMLabel(labels[i], x, 151+i*53, 105, 13, NO, muted);
         if ([groups count]) {
+            LMPalette pal = LMPaletteCurrent();
             LMLabel(@"Lists", x, 514, 105, 13, NO, muted);
             CGFloat chipX = x + 111;
             for (ADGroup *item in groups) {
@@ -793,9 +810,18 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
                 CGFloat chipW = MIN(132, 26 + [name sizeWithAttributes:
                     [NSDictionary dictionaryWithObject:LMFont(12, YES) forKey:NSFontAttributeName]].width);
                 if (chipX + chipW > x + width) break;
-                LMFill(NSMakeRect(chipX, 509, chipW, 26), member ? 0x2375ee : 0xdce2ec, 7);
-                LMFill(NSMakeRect(chipX+1, 510, chipW-2, 24), member ? 0xeaf2ff : 0xf7f9fc, 6);
-                LMLabel(name, chipX+12, 514, chipW-22, 12, member, member ? 0x194e99 : muted);
+                if (pal.dark && member) {
+                    NSRect chipRect = NSMakeRect(chipX, 509, chipW, 26);
+                    [LMRawColor(pal.accentBorder) setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:chipRect xRadius:7 yRadius:7] fill];
+                    [LMRawColor(pal.accentSoft) setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(chipRect, 1, 1) xRadius:6 yRadius:6] fill];
+                    LMLabel(name, chipX+12, 514, chipW-22, 12, YES, 0xeef3ff);
+                } else {
+                    LMFill(NSMakeRect(chipX, 509, chipW, 26), member ? 0x2375ee : 0xdce2ec, 7);
+                    LMFill(NSMakeRect(chipX+1, 510, chipW-2, 24), member ? 0xeaf2ff : 0xf7f9fc, 6);
+                    LMLabel(name, chipX+12, 514, chipW-22, 12, member, member ? 0x194e99 : muted);
+                }
                 chipX += chipW + 8;
             }
         }
@@ -858,13 +884,23 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             LMLabel(@"Favorite", chipX+25, y+27, 56, 12, YES, amber);
             chipX += 94;
         }
+        LMPalette pal = LMPaletteCurrent();
         for (ADGroup *membership in memberships) {
             NSString *name = property(membership, ADGroupNameProperty);
             CGFloat chipWidth = MIN(130, 22 + [name sizeWithAttributes:
                 [NSDictionary dictionaryWithObject:LMFont(12,YES) forKey:NSFontAttributeName]].width);
             if (chipX+chipWidth > x+width) break;
-            LMFill(NSMakeRect(chipX,y+23,chipWidth,25), 0xeaf1fc, 7);
-            LMLabel(name, chipX+11, y+27, chipWidth-20, 12, YES, 0x3d6299);
+            NSRect pillRect = NSMakeRect(chipX, y+23, chipWidth, 25);
+            if (pal.dark) {
+                [LMRawColor(pal.accentBorder) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:pillRect xRadius:7 yRadius:7] fill];
+                [LMRawColor(pal.accentSoft) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pillRect, 1, 1) xRadius:6 yRadius:6] fill];
+                LMLabel(name, chipX+11, y+27, chipWidth-20, 12, YES, 0xeef3ff);
+            } else {
+                LMFill(pillRect, 0xeaf2ff, 7);
+                LMLabel(name, chipX+11, y+27, chipWidth-20, 12, YES, 0x1d5fb8);
+            }
             chipX += chipWidth+8;
         }
     }

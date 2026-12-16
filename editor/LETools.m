@@ -307,6 +307,54 @@ static NSRange literalSearch(NSRegularExpression *regex, NSUInteger length, NSSt
     return miss;
 }
 
+typedef struct {
+    NSRange selection, page, first;
+    NSRange *initial;
+    NSMutableData *ranges;
+    NSUInteger index, count;
+    BOOL failed;
+} MatchCount;
+
+static void countMatch(void *ctx, NSTextCheckingResult *hit, NSMatchingFlags flags, BOOL *stop)
+{
+    MatchCount *state = ctx;
+    if (flags & NSMatchingInternalError) state->failed = YES;
+    if (!hit) return;
+    state->count++;
+    NSRange r = [hit range];
+    if (state->count == 1) state->first = r;
+    if (state->initial) {
+        if (!state->index && r.location >= state->selection.location) {
+            *state->initial = r;
+            state->index = state->count;
+        }
+    } else if (NSEqualRanges(r, state->selection)) state->index = state->count;
+    if (NSIntersectionRange(r, state->page).length) [state->ranges appendBytes:&r length:sizeof r];
+}
+
+NSString *LEMatchLabel(NSString *text, NSRange selection, NSString *query, NSUInteger flags,
+                       NSRange page, NSMutableData *ranges, NSRange *initial, NSString **error)
+{
+    NSRegularExpression *regex = expression(query, flags, error);
+    if (!regex) return nil;
+    MatchCount state = { .selection = selection, .page = page, .ranges = ranges, .initial = initial };
+    if (initial) *initial = NSMakeRange(NSNotFound, 0);
+    [regex enumerateMatchesInString:text options:NSMatchingReportCompletion
+                            range:NSMakeRange(0, [text length]) callback:countMatch context:&state];
+    if (state.failed) {
+        if (error) *error = @"Could not complete search";
+        return nil;
+    }
+    if (!state.count) return @"No results";
+    if (initial && !state.index && (flags & LEWrap)) {
+        *initial = state.first;
+        state.index = 1;
+    }
+    if (!state.index) return [NSString stringWithFormat:@"%lu %@", (unsigned long)state.count,
+                                 state.count == 1 ? @"match" : @"matches"];
+    return [NSString stringWithFormat:@"%lu of %lu", (unsigned long)state.index, (unsigned long)state.count];
+}
+
 NSRange LEFind(NSString *text, NSRange selection, NSString *query, NSUInteger flags, NSString **error)
 {
     NSRange miss = NSMakeRange(NSNotFound, 0);

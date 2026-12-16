@@ -123,16 +123,20 @@ static void drawStrokeRect(NSRect r, int hex, CGFloat radius, CGFloat width) {
     [path stroke];
 }
 
-static void drawCenteredText(NSString *text, NSRect r, CGFloat size, BOOL bold, int hex) {
+static void drawCenteredTextColor(NSString *text, NSRect r, CGFloat size, BOOL bold, NSColor *color) {
     if (![text length]) return;
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(size, bold), NSFontAttributeName,
-        LMColor(hex), NSForegroundColorAttributeName,
+        color, NSForegroundColorAttributeName,
         nil];
     NSSize sz = [text sizeWithAttributes:attrs];
     CGFloat x = NSMidX(r) - sz.width * 0.5;
     CGFloat y = NSMidY(r) - sz.height * 0.5;
     [text drawAtPoint:NSMakePoint(floor(x), floor(y)) withAttributes:attrs];
+}
+
+static void drawCenteredText(NSString *text, NSRect r, CGFloat size, BOOL bold, int hex) {
+    drawCenteredTextColor(text, r, size, bold, LMColor(hex));
 }
 
 static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int hex) {
@@ -358,7 +362,8 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
             NSRect mCard = NSMakeRect(12.0, hh + 42.0, sw - 24.0, 34.0);
             LMFill(mCard, 0xe8eeff, 8.0);
             drawStrokeRect(mCard, 0xc7d6fd, 8.0, 1.0);
-            LMLabel(@"M", NSMinX(mCard) + 10.0, NSMinY(mCard) + 9.0, 20.0, 11.5, YES, 0x3451c7);
+            LMLabel(@"M", NSMinX(mCard) + 10.0, NSMinY(mCard) + 9.0, 20.0, 11.5, YES,
+                    LMIsDark() ? 0xffffff : 0x3451c7);
             drawRightText([LMCalcEngine formatNumber:[eng memoryValue]],
                           NSMakeRect(NSMinX(mCard) + 28.0, NSMinY(mCard), NSWidth(mCard) - 38.0, NSHeight(mCard)),
                           12.5, YES, 0x1e293b);
@@ -484,7 +489,8 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
         if ([toast length]) {
             NSRect pill = NSMakeRect(NSMinX(disp) + 16.0, NSMaxY(disp) - 28.0, 160.0, 20.0);
             LMFill(pill, 0xe8eeff, 6.0);
-            LMLabel(toast, NSMinX(pill) + 10.0, NSMinY(pill) + 2.0, NSWidth(pill) - 20.0, 11.0, YES, 0x3451c7);
+            LMLabel(toast, NSMinX(pill) + 10.0, NSMinY(pill) + 2.0, NSWidth(pill) - 20.0, 11.0, YES,
+                    LMIsDark() ? 0xffffff : 0x3451c7);
         }
         if ([preview length]) {
             drawRightText([NSString stringWithFormat:@"= %@", preview],
@@ -511,6 +517,10 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
     NSInteger nKeys = [self keyCount];
     const LMKeySpec *specs = [self keySpecs];
     BOOL sec = [controller secondActive];
+    BOOL dark = LMIsDark();
+    LMPalette pal = LMPaletteCurrent();
+    // High-contrast crisp light-accent symbol color (>= 6.5:1) on dark-mode operator keys
+    NSColor *darkOpFg = LMRawColor(LMMixHex(0xffffff, pal.accentText, 0.45));
 
     for (NSInteger i = 0; i < nKeys; i++) {
         NSRect r = [self rectForKeyAtIndex:i];
@@ -523,6 +533,7 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
         int bg = 0xffffff;
         int border = 0xdce2ee;
         int fg = 0x1e293b;
+        NSColor *fgColor = nil;
         BOOL bold = NO;
         CGFloat fsz = (k->style == LMKeyStyleDigit || k->style == LMKeyStyleOp || k->style == LMKeyStyleEquals) ? 16.0 : 13.0;
 
@@ -537,6 +548,7 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
                 bg = down ? 0xcfdbfb : (hov ? 0xdde7ff : 0xe9efff);
                 border = 0xcfdbfb;
                 fg = 0x304cc6;
+                if (dark) fgColor = darkOpFg;
                 bold = YES;
                 fsz = 17.0;
                 break;
@@ -570,7 +582,7 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
 
         LMFill(r, bg, 10.0);
         if (border) drawStrokeRect(r, border, 10.0, 1.0);
-        drawCenteredText(title, r, fsz, bold, fg);
+        drawCenteredTextColor(title, r, fsz, bold, fgColor ?: LMColor(fg));
     }
 }
 
@@ -702,6 +714,7 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
 }
 
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [toastTimer invalidate];
     [toastTimer release];
     [window release];
@@ -712,6 +725,11 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
     [errorText release];
     [statusToast release];
     [super dealloc];
+}
+
+- (void)appearanceChanged:(NSNotification *)note {
+    [surface setNeedsDisplay:YES];
+    [window setViewsNeedDisplay:YES];
 }
 
 - (void)showWindow {
@@ -734,6 +752,11 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
     if (LMHeaderClass()) {
         [LMHeaderClass() attachTo:surface title:@"Calculator" menuX:216.0];
     }
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(appearanceChanged:)
+                                                 name:LMAppearanceDidChangeNotification
+                                               object:nil];
 
     [window makeKeyAndOrderFront:nil];
     [window makeFirstResponder:surface];

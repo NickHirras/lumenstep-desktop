@@ -72,6 +72,8 @@ def group_running_windows(windows, resolver, pinned_keys, prev_order=(), *, skip
     for win in windows:
         app_id = (win.get('app_id') or '').strip()
         instance = (win.get('instance') or '').strip()
+        if 'lumencapture' in (app_id.casefold(), instance.casefold()):
+            continue
         title = (win.get('title') or '').strip()
         desktop_key, app_info = resolver.resolve_desktop_entry(app_id, instance)
         if desktop_key:

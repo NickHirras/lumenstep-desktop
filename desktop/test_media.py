@@ -250,6 +250,10 @@ class MediaPopoverWidgetTests(unittest.TestCase):
             on_settings=lambda: events.append(('settings',)),
         )
 
+        for control in (*pop.scales.values(), *pop.mute_buttons.values()):
+            self.assertFalse(control.get_sensitive())
+            self.assertLess(control.get_opacity(), 1.0)
+
         sample = {
             'volume': 60,
             'mute': False,
@@ -320,6 +324,13 @@ class MediaPopoverWidgetTests(unittest.TestCase):
         self.assertFalse(pop.output_scale.get_sensitive())
         self.assertFalse(pop.output_mute_btn.get_sensitive())
         self.assertFalse(pop.input_scale.get_sensitive())
+        self.assertFalse(pop.input_mute_btn.get_sensitive())
+        from unittest.mock import patch
+        escape = media.Gdk.Event.new(media.Gdk.EventType.KEY_PRESS)
+        escape.keyval = media.Gdk.KEY_Escape
+        with patch.object(pop, 'popdown') as dismiss:
+            self.assertTrue(pop.popover.emit('key-press-event', escape))
+            dismiss.assert_called_once_with()
         self.assertFalse(pop.webcam_picker.button.get_sensitive())
         win.destroy()
 

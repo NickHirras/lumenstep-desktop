@@ -111,12 +111,14 @@ class CaptureUnitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / 'capture.json'
             prefs = capture.load_preferences(True, cfg)
-            prefs.update(mode='window', kind='recording', pointer=False, deviceAudio=True, micAudio=True, webcam=True, delay=5)
+            self.assertTrue(prefs['clipboard'])
+            prefs.update(clipboard=False, mode='window', kind='recording', pointer=False, deviceAudio=True, micAudio=True, webcam=True, delay=5)
             capture.save_preferences(True, prefs, cfg)
             loaded = capture.load_preferences(True, cfg)
             self.assertEqual(loaded['mode'], 'window')
             self.assertEqual(loaded['kind'], 'recording')
             self.assertEqual(loaded['pointer'], False)
+            self.assertFalse(loaded['clipboard'])
             self.assertEqual(loaded['deviceAudio'], True)
             self.assertEqual(loaded['micAudio'], True)
             self.assertEqual(loaded['webcam'], True)

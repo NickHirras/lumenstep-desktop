@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Focused regression test for Calendar's Edit appointment locale time controls,
+# All day toggle, persistence, and live Light <-> Dark switching after close.
+set -euo pipefail
+
+if [[ "${1:-}" != "--inner" && "${1:-}" != "--xvfb" ]]; then
+    root="$(cd "$(dirname "$0")/.." && pwd)"
+    image="${LUMEN_DESKTOP_IMAGE:-localhost/lumen-desktop}"
+    theme_mount=()
+    if [[ -f "$root/build/Lumen.theme/Lumen" ]]; then
+        theme_mount=(-v "$root/build/Lumen.theme:/work/build/Lumen.theme:ro")
+    fi
+    exec podman run --rm --network=none --tz=local \
+        -v "$root/calendar:/src/calendar:ro" \
+        -v "$root/kit:/src/kit:ro" \
+        "${theme_mount[@]}" \
+        "$image" bash /src/calendar/test-appointment --inner
+fi
+
+if [[ "${1:-}" == "--inner" ]]; then
+    mkdir -p /tmp/AgendaDemo.bundle/Resources /tmp/cal-rt /tmp/cal-out "$HOME/GNUstep/Library"
+    printf '%s\n' '{ NSExecutable = AgendaDemo; NSPrincipalClass = AgendaDemo; }' \
+        > /tmp/AgendaDemo.bundle/Resources/Info-gnustep.plist
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror -MF /dev/null -shared \
+        -o /tmp/AgendaDemo.bundle/AgendaDemo /src/calendar/AgendaDemo.m $(gnustep-config --gui-libs)
+
+    export XDG_RUNTIME_DIR=/tmp/cal-rt
+    printf 'light 4263eb 0\n' > "$XDG_RUNTIME_DIR/lumen-appearance"
+    for name in Studio Personal Travel; do
+        defaults write SimpleAgenda "$name" "{ storeClass = LocalStore; storeFilename = $name; }"
+    done
+    xvfb-run -a -s '-screen 0 1440x960x24' bash /src/calendar/test-appointment --xvfb
+    exit $?
+fi
+
+theme_path=/work/build/Lumen.theme
+if [[ ! -f "$theme_path/Lumen" ]]; then
+    theme_path=/theme/Lumen.theme
+fi
+
+set_appearance() {
+    printf '%s 4263eb 0\n' "$1" > "$XDG_RUNTIME_DIR/lumen-appearance.tmp"
+    mv "$XDG_RUNTIME_DIR/lumen-appearance.tmp" "$XDG_RUNTIME_DIR/lumen-appearance"
+}
+
+wait_no_editor() {
+    for _ in $(seq 1 25); do
+        if ! xdotool search --onlyvisible --name '^Edit appointment$' >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep .1
+    done
+    echo 'Edit appointment window did not close' >&2
+    return 1
+}
+
+launch_calendar() {
+    local log="$1"
+    LUMEN_CALENDAR_TEST_DATE=1 SimpleAgenda -GSTheme "$theme_path" -GSSuppressAppIcon YES \
+        -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+        -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+        -GSAppKitUserBundles '("/tmp/AgendaDemo.bundle")' \
+        -stores '(Studio,Personal,Travel)' -defaultStore Studio >"$log" 2>&1 &
+    pid=$!
+    win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
+    xdotool windowfocus "$win" sleep .4
+}
+
+pid=''
+trap 'if [[ -n "$pid" ]]; then kill -KILL "$pid" 2>/dev/null || true; fi' EXIT
+
+launch_calendar /tmp/cal-out/run.log
+
+# Select Creative review (9:30 AM, 45 min) on Dec 14
+xdotool mousemove --window "$win" 445 471 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
+grep -q 'selected 2026-12-14, Creative review' /tmp/cal-out/run.log
+
+# 1. Open Edit appointment in Light mode, verify 437x409 geometry & initial locale time
+xdotool key Return sleep .5
+ed=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
+eval "$(xdotool getwindowgeometry --shell "$ed")"
+test "$WIDTH" -eq 437
+test "$HEIGHT" -eq 409
+grep -q 'Calendar appointment opened: 9:30 AM (45 min)' /tmp/cal-out/run.log
+
+# 2. Toggle All day ON and OFF (verify controls disable/dim & re-enable)
+xdotool mousemove --window "$ed" 375 58 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .25
+grep -q 'Calendar appointment all-day: ON' /tmp/cal-out/run.log
+xdotool mousemove --window "$ed" 375 58 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .25
+grep -q 'Calendar appointment all-day: OFF' /tmp/cal-out/run.log
+
+# 3. Close via Cancel, verify closed, then toggle Light <-> Dark live multiple times
+xdotool mousemove --window "$ed" 284 387 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
+wait_no_editor
+kill -0 "$pid"
+set_appearance dark;  sleep .45; kill -0 "$pid"
+set_appearance light; sleep .45; kill -0 "$pid"
+set_appearance dark;  sleep .45; kill -0 "$pid"
+
+# 4. Reopen in Dark mode, verify Title has focus and time/duration controls sync & persist
+xdotool windowfocus "$win" sleep .2 key Return sleep .5
+ed=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
+# Type replacement title immediately (proves Title field has initial focus!)
+xdotool windowfocus "$ed" type --delay 25 'Evening review'
+# Switch AM -> PM by dragging periodPop (266, 58) down to PM (+24px)
+xdotool mousemove --window "$ed" 266 58 sleep .08 mousedown 1 sleep .15 mousemove --window "$ed" 266 82 sleep .15 mouseup 1 sleep .25
+grep -q 'Calendar appointment time: 9:30 PM (45 min)' /tmp/cal-out/run.log
+# Step duration up twice (45 min -> 1 hr -> 1 hr 15 min)
+xdotool mousemove --window "$ed" 250 85 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .2
+xdotool mousemove --window "$ed" 250 85 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .2
+grep -q 'Calendar appointment time: 9:30 PM (1 hr 15 min)' /tmp/cal-out/run.log
+
+# 5. Live toggle Dark -> Light -> Dark while Edit appointment is open, then Save at (378, 389)
+set_appearance light; sleep .45; kill -0 "$pid"
+set_appearance dark;  sleep .45; kill -0 "$pid"
+xdotool mousemove --window "$ed" 378 389 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .4
+wait_no_editor
+kill -0 "$pid"
+
+# 6. Live toggle Dark -> Light -> Dark after Save
+set_appearance light; sleep .45; kill -0 "$pid"
+set_appearance dark;  sleep .45; kill -0 "$pid"
+
+# 7. Restart and verify edited title, start time (9:30 PM), and duration (1 hr 15 min) persisted
+kill -KILL "$pid"
+wait "$pid" 2>/dev/null || true
+pid=''
+
+launch_calendar /tmp/cal-out/restart.log
+# Events on Dec 14 are sorted by start time: 12:30 PM Lunch, 4:00 PM Print check-in, 9:30 PM Evening review
+xdotool mousemove --window "$win" 445 515 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
+grep -q 'selected 2026-12-14, Evening review' /tmp/cal-out/restart.log
+xdotool key Return sleep .5
+ed=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
+grep -q 'Calendar appointment opened: 9:30 PM (1 hr 15 min)' /tmp/cal-out/restart.log
+
+# 8. Close via WM close button (WM_DELETE_WINDOW) and toggle Dark <-> Light again
+xdotool windowclose "$ed" sleep .4
+wait_no_editor
+kill -0 "$pid"
+set_appearance light; sleep .45; kill -0 "$pid"
+set_appearance dark;  sleep .45; kill -0 "$pid"
+
+if grep -Ei 'exception|unrecognized selector|segmentation' /tmp/cal-out/run.log /tmp/cal-out/restart.log; then
+    exit 1
+fi
+echo 'Verified Edit appointment locale time controls, All day toggle, persistence, and live Light/Dark close/reopen regression.'

@@ -2,11 +2,118 @@
 #import "LEEditor.h"
 #include <assert.h>
 
+static void SpinUntilMatches(LEEditor *c) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    while ((!c->matches || c->busy) && [deadline timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    assert(c->matches && !c->busy);
+}
+// Blank lines after "fi" and "fl" ligatures used to borrow the next line's rect.
+static void CheckLineRects(LEEditor *c, NSString *source) {
+    [c->tab->buffer setString:source];
+    c->tab->selection = NSMakeRange(0, 0);
+    [c refresh];
+    CGFloat bottom = 0;
+    NSUInteger lines = [c->tab->buffer lineCount];
+    for (NSUInteger i = 0; i < lines; i++) {
+        NSRect r = [c->text lineRectAt:[c->tab->buffer startOfLine:i]];
+        assert(NSHeight(r) > 8 && NSMinY(r) >= bottom - 1);
+        assert(!i || NSMinY(r) - bottom < NSHeight(r)); // no line skipped
+        bottom = NSMaxY(r);
+    }
+}
+static void CheckHighlight(LEEditor *c, NSRange active, NSRange passive) {
+    assert([c->text selectionIsMatch] && NSEqualRanges(c->tab->selection, active));
+    assert([c->text matchFill:active] == (c->palette.dark ? 0xffc338 : 0xffa600));
+    assert([c->text matchFill:passive] == (c->palette.dark ? 0x4d4023 : 0xffebb0));
+    NSDictionary *attrs = [c->text selectedTextAttributes];
+    assert([[attrs objectForKey:NSBackgroundColorAttributeName] isEqual:LMRawColor([c->text matchFill:active])]);
+    assert([[attrs objectForKey:NSForegroundColorAttributeName] isEqual:LMRawColor(0x241600)]);
+    assert([c->query currentEditor] && [c->window firstResponder] == [c->query currentEditor]);
+    [c->text display];
+}
+static void CheckCleared(LEEditor *c) {
+    assert(!c->matches && ![c->text selectionIsMatch]);
+    NSDictionary *attrs = [c->text selectedTextAttributes];
+    assert([[attrs objectForKey:NSBackgroundColorAttributeName] isEqual:LMRawColor(c->palette.accentSoft)]);
+    assert([[attrs objectForKey:NSForegroundColorAttributeName] isEqual:LMRawColor(c->palette.ink)]);
+}
+static void CheckFind(LEEditor *c) {
+    LETab *t = c->tab;
+    BOOL dirty = t->dirty;
+    NSUInteger undo = [[t->history valueForKey:@"canUndo"] boolValue];
+    NSAttributedString *before = [[[c->text textStorage] copy] autorelease];
+    t->selection = NSMakeRange(10, 0);
+    [c showSelection];
+    [c command:@"Find…"];
+    [c->query setStringValue:@"the"];
+    [c updateMatchCount:nil];
+    SpinUntilMatches(c);
+    NSUInteger count = [c->matches length] / sizeof(NSRange);
+    const NSRange *r = [c->matches bytes];
+    assert(count == 12);
+    for (NSUInteger i = 0; i < count; i++)
+        assert([[[t->buffer substringWithRange:r[i]] lowercaseString] isEqual:@"the"]);
+    NSRange first = r[1], second = r[2];
+    assert([t->buffer lineAt:first.location] == [t->buffer lineAt:second.location]);
+    for (NSString *theme in List(@"Light", @"Dark", @"Light")) {
+        [c command:theme];
+        assert(c->palette.dark == [theme isEqual:@"Dark"]);
+        CheckHighlight(c, first, second);
+        [c command:@"Next"];
+        SpinUntilMatches(c);
+        CheckHighlight(c, second, first);
+        [c command:@"Previous"];
+        SpinUntilMatches(c);
+        CheckHighlight(c, first, second);
+    }
+    assert(t->dirty == dirty && [[t->history valueForKey:@"canUndo"] boolValue] == undo);
+    assert([[[c->text textStorage] string] isEqual:[before string]]);
+    for (NSUInteger i = 0; i < [before length]; i++)
+        assert(![[c->text textStorage] attribute:NSBackgroundColorAttributeName atIndex:i effectiveRange:NULL]);
+    [c->query setStringValue:@""];
+    [c updateMatchCount:nil];
+    CheckCleared(c);
+    [c->query setStringValue:@"the"];
+    [c updateMatchCount:nil];
+    SpinUntilMatches(c);
+    [c command:@"Hide Find"];
+    CheckCleared(c);
+    // A page change must fetch the new page's matches.
+    [t->buffer setString:[@"" stringByPaddingToLength:200000 withString:@"the line\n" startingAtIndex:0]];
+    t->selection = NSMakeRange(0, 0);
+    [c showSelection];
+    [c command:@"Find…"];
+    SpinUntilMatches(c);
+    [c browse:150000];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (c->matchBase != t->base && [deadline timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    assert(t->base && c->matchBase == t->base);
+    assert(NSLocationInRange(((const NSRange *)[c->matches bytes])->location, NSMakeRange(t->base - 3, 32768)));
+    [c command:@"Hide Find"];
+}
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
     LEEditor *c = [LEEditor new];
     [c build];
+    [c command:@"New Tab"];
+    NSString *notes =
+        @"# The light before sunrise\n\nNorth Shore · Lake Superior · October 12\n\n"
+         "We reached the water just as the first strip of blue appeared above the pines.\n"
+         "The lake was still dark enough to hold a few stars.\n\n## 06:18 · At the breakwater\n\n"
+         "A freighter crossed the horizon from east to west. For a moment its lights\n"
+         "seemed to float in the sky. Then the far shore came into view, and the ship\n"
+         "settled back onto the water.\n";
+    CheckLineRects(c, notes);
+    CheckLineRects(c, [notes stringByAppendingString:@"\n\n"]);
+    CheckLineRects(c, @"\n\n");
+    CheckLineRects(c, @"first\n\nfloat\n\nno final newline");
+    CheckLineRects(c, @"");
+    CheckLineRects(c, notes);
+    CheckFind(c);
+    assert(!c->tab->dirty);
     [c command:@"New Tab"];
     LETab *t = c->tab;
     [c command:@"Undo"];

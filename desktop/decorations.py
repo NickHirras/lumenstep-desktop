@@ -86,7 +86,7 @@ window.active.border.color: #384255
 window.inactive.title.bg.color: #1b202a
 window.inactive.label.text.color: #a6b0c3
 window.inactive.border.color: #30384a
-menu.border.color: #3e475b
+menu.border.color: #505b70
 menu.items.bg.color: #232936
 menu.items.text.color: #edf2fc
 menu.separator.color: #40495a

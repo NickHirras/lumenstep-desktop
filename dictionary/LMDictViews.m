@@ -32,11 +32,11 @@ static void drawRoundedStroke(NSRect r, int hex, CGFloat radius, CGFloat width) 
     [path stroke];
 }
 
-static void drawCenterLabel(NSString *text, NSRect r, CGFloat size, BOOL bold, int hex) {
+static void drawCenterLabelColor(NSString *text, NSRect r, CGFloat size, BOOL bold, NSColor *color) {
     if (![text length]) return;
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(size, bold), NSFontAttributeName,
-        LMColor(hex), NSForegroundColorAttributeName,
+        color, NSForegroundColorAttributeName,
         nil];
     NSString *fit = LMFit(text, NSWidth(r) - 6.0, attrs);
     NSSize sz = [fit sizeWithAttributes:attrs];
@@ -44,6 +44,98 @@ static void drawCenterLabel(NSString *text, NSRect r, CGFloat size, BOOL bold, i
     CGFloat y = NSMidY(r) - sz.height * 0.5;
     [fit drawAtPoint:NSMakePoint(floor(x), floor(y)) withAttributes:attrs];
 }
+
+static void drawCenterLabel(NSString *text, NSRect r, CGFloat size, BOOL bold, int hex) {
+    drawCenterLabelColor(text, r, size, bold, LMColor(hex));
+}
+
+// ============================================================================
+// LMDictSearchFieldCell & LMDictFieldEditor (Dark Mode + Always-visible placeholder)
+// ============================================================================
+
+@interface LMDictSearchFieldCell : NSSearchFieldCell {
+    NSString *dictPlaceholder;
+}
+- (void)setDictPlaceholder:(NSString *)text;
+@end
+
+@implementation LMDictSearchFieldCell
+- (void)dealloc {
+    [dictPlaceholder release];
+    [super dealloc];
+}
+- (void)setDictPlaceholder:(NSString *)text {
+    [dictPlaceholder release];
+    dictPlaceholder = [text copy];
+    [super setPlaceholderString:nil];
+}
+- (NSString *)placeholderString {
+    return dictPlaceholder ?: [super placeholderString];
+}
+- (void)drawInteriorWithFrame:(NSRect)cellFrame inView:(NSView *)controlView {
+    [super drawInteriorWithFrame:cellFrame inView:controlView];
+    if ([dictPlaceholder length] && [[self stringValue] length] == 0) {
+        BOOL editing = [controlView isKindOfClass:[NSControl class]] &&
+                       ([(NSControl *)controlView currentEditor] != nil);
+        if (!editing) {
+            NSRect tr = [self titleRectForBounds:cellFrame];
+            if (NSWidth(tr) < 12.0) tr = NSInsetRect(cellFrame, 26.0, 2.0);
+            NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                [self font] ?: LMFont(13.0, NO), NSFontAttributeName,
+                LMColorMuted(), NSForegroundColorAttributeName, nil];
+            NSString *fit = LMFit(dictPlaceholder, MAX(1.0, NSWidth(tr) - 4.0), attrs);
+            NSSize sz = [fit sizeWithAttributes:attrs];
+            CGFloat ty = NSMinY(tr) + floor((NSHeight(tr) - sz.height) * 0.5);
+            [fit drawAtPoint:NSMakePoint(NSMinX(tr) + 2.0, ty) withAttributes:attrs];
+        }
+    }
+}
+@end
+
+@interface LMDictFieldEditor : NSTextView {
+    NSString *placeholderText;
+}
+- (void)setPlaceholderText:(NSString *)text;
+- (void)applyThemeColors;
+@end
+
+@implementation LMDictFieldEditor
+- (void)dealloc {
+    [placeholderText release];
+    [super dealloc];
+}
+- (void)setPlaceholderText:(NSString *)text {
+    [placeholderText release];
+    placeholderText = [text copy];
+    [self setNeedsDisplay:YES];
+}
+- (void)applyThemeColors {
+    NSColor *ink = LMColorInk();
+    NSColor *bg = LMColorSurfaceBg();
+    [self setDrawsBackground:YES];
+    [self setBackgroundColor:bg];
+    [self setTextColor:ink];
+    [self setInsertionPointColor:ink];
+    NSMutableDictionary *typing = [NSMutableDictionary dictionaryWithDictionary:[self typingAttributes] ?: [NSDictionary dictionary]];
+    [typing setObject:ink forKey:NSForegroundColorAttributeName];
+    [self setTypingAttributes:typing];
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    if ([placeholderText length] && [[self string] length] == 0) {
+        NSRect b = [self bounds];
+        NSSize inset = [self textContainerInset];
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            [self font] ?: LMFont(13.0, NO), NSFontAttributeName,
+            LMColorMuted(), NSForegroundColorAttributeName, nil];
+        NSString *fit = LMFit(placeholderText, MAX(1.0, NSWidth(b) - inset.width * 2.0 - 6.0), attrs);
+        NSSize sz = [fit sizeWithAttributes:attrs];
+        CGFloat ty = floor((NSHeight(b) - sz.height) * 0.5);
+        [fit drawAtPoint:NSMakePoint(inset.width + 3.0, MAX(inset.height, ty)) withAttributes:attrs];
+    }
+}
+@end
 
 static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fillHex, int strokeHex) {
     NSBezierPath *star = [NSBezierPath bezierPath];
@@ -164,12 +256,12 @@ static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fill
 - (NSRect)searchFieldRect {
     NSRect b = [self bounds];
     CGFloat hh = [self headerHeight];
-    CGFloat hy = floor((hh - 28.0) * 0.5);
+    CGFloat hy = floor((hh - 30.0) * 0.5);
     CGFloat left = kDictSidebarW + 84.0;
     NSRect firstFilter = [self rectForControl:LMDictCtrlFilterBase];
     CGFloat right = NSIsEmptyRect(firstFilter) ? (NSWidth(b) - 18.0) : (NSMinX(firstFilter) - 14.0);
     CGFloat w = MAX(140.0, right - left);
-    return NSMakeRect(left, hy, w, 28.0);
+    return NSMakeRect(left, hy, w, 30.0); // LumenTheme centers text in fields of 30 or more.
 }
 
 - (NSRect)sidebarListRect {
@@ -331,8 +423,12 @@ static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fill
                 NSDictionary *ba = [NSDictionary dictionaryWithObject:LMFont(9.5, YES) forKey:NSFontAttributeName];
                 CGFloat bw = ceil([bText sizeWithAttributes:ba].width) + 10.0;
                 NSRect pill = NSMakeRect(NSMaxX(rowR) - rightPad - bw, NSMidY(rowR) - 8.5, bw, 17.0);
-                LMFill(pill, selected ? 0x3553d6 : 0xe4eaf6, 5.0);
-                drawCenterLabel(bText, pill, 9.5, YES, selected ? 0xdbe4ff : 0x52627e);
+                BOOL dark = LMIsDark();
+                NSColor *pillBg = selected ? LMRawColor(0x3553d6) : (dark ? LMRawColor(0x2d3546) : LMRawColor(0xe4eaf6));
+                [pillBg setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:5.0 yRadius:5.0] fill];
+                drawCenterLabelColor(bText, pill, 9.5, YES,
+                                     selected ? LMRawColor(0xeef2ff) : (dark ? LMRawColor(0xc5d0e4) : LMRawColor(0x52627e)));
                 rightPad += bw + 6.0;
             }
 
@@ -521,6 +617,11 @@ static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fill
 // LMDictController
 // ============================================================================
 
+@interface LMDictController (Private)
+- (void)applyAppearanceColors;
+- (void)renderCurrentDefinitions;
+@end
+
 @implementation LMDictController
 
 - (id)init {
@@ -541,8 +642,10 @@ static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fill
 }
 
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [toastTimer invalidate];
     [toastTimer release];
+    [fieldEditor release];
     [window release];
     [surface release];
     [searchField release];
@@ -569,6 +672,10 @@ static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fill
     [window setTitle:@"Dictionary"];
     [window setMinSize:NSMakeSize(740, 500)];
     [window setAcceptsMouseMovedEvents:YES];
+    [window setDelegate:(id)self];
+
+    fieldEditor = [[LMDictFieldEditor alloc] initWithFrame:NSZeroRect];
+    [fieldEditor setFieldEditor:YES];
 
     surface = [[LMDictSurfaceView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)
                                             controller:self];
@@ -576,15 +683,21 @@ static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fill
     [window setContentView:surface];
 
     // Native AppKit Search Input Field
-    searchField = [[NSTextField alloc] initWithFrame:[surface searchFieldRect]];
+    searchField = [[NSSearchField alloc] initWithFrame:[surface searchFieldRect]];
+    LMDictSearchFieldCell *sfCell = [[[LMDictSearchFieldCell alloc] initTextCell:@""] autorelease];
+    [sfCell setEditable:YES];
+    [sfCell setSelectable:YES];
+    [sfCell setScrollable:YES];
+    [sfCell setBezeled:YES];
+    [sfCell setBezelStyle:NSTextFieldRoundedBezel];
+    // Typing only filters the sidebar. The action opens a definition, so keep it for Return.
+    [sfCell setSendsWholeSearchString:YES];
+    [sfCell setDictPlaceholder:@"Look up a word…"];
+    [searchField setCell:sfCell];
     [searchField setFont:LMFont(13.0, NO)];
-    [searchField setBezeled:YES];
-    [searchField setBezelStyle:NSTextFieldRoundedBezel];
     [searchField setDrawsBackground:YES];
-    [searchField setBackgroundColor:[NSColor whiteColor]];
-    if ([[searchField cell] respondsToSelector:@selector(setPlaceholderString:)]) {
-        [[searchField cell] setPlaceholderString:@"Search offline dictionary…"];
-    }
+    [searchField setBackgroundColor:LMColorSurfaceBg()];
+    [searchField setTextColor:LMColorInk()];
     [searchField setDelegate:(id)self];
     [searchField setTarget:self];
     [searchField setAction:@selector(searchFieldSubmitted:)];
@@ -597,7 +710,9 @@ static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fill
     [scrollView setHasHorizontalScroller:NO];
     [scrollView setBorderType:NSNoBorder];
     [scrollView setDrawsBackground:YES];
-    [scrollView setBackgroundColor:[NSColor whiteColor]];
+    [scrollView setBackgroundColor:LMColorSurfaceBg()];
+    [[scrollView contentView] setDrawsBackground:YES];
+    [[scrollView contentView] setBackgroundColor:LMColorSurfaceBg()];
     [scrollView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
 
     NSSize contentSz = [scrollView contentSize];
@@ -614,7 +729,9 @@ static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fill
     [textView setSelectable:YES];
     [textView setRichText:YES];
     [textView setDrawsBackground:YES];
-    [textView setBackgroundColor:[NSColor whiteColor]];
+    [textView setBackgroundColor:LMColorSurfaceBg()];
+    [textView setTextColor:LMColorInk()];
+    [textView setInsertionPointColor:LMColorInk()];
     [textView setDelegate:(id)self];
 
     [scrollView setDocumentView:textView];
@@ -623,6 +740,13 @@ static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fill
     if (LMHeaderClass()) {
         [LMHeaderClass() attachTo:surface title:@"Dictionary" menuX:252.0];
     }
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(appearanceChanged:)
+                                                 name:LMAppearanceDidChangeNotification
+                                               object:nil];
+
+    [self applyAppearanceColors];
 
     // Seed initial search hits with featured words and open "luminous" cleanly
     [self lookupWord:@"luminous" recordHistory:YES];
@@ -643,7 +767,7 @@ static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fill
 - (NSArray *)currentDefinitions { return currentDefinitions; }
 - (NSInteger)selectedRow { return selectedRow; }
 - (NSString *)statusToast { return statusToast; }
-- (NSTextField *)searchField { return searchField; }
+- (NSSearchField *)searchField { return searchField; }
 - (NSScrollView *)scrollView { return scrollView; }
 
 - (void)flashToast:(NSString *)msg {
@@ -775,16 +899,108 @@ static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fill
 // NSTextField & NSTextView Delegate Callbacks
 // ============================================================================
 
+- (void)applyAppearanceColors {
+    NSColor *surfaceBg = LMColorSurfaceBg();
+    NSColor *ink = LMColorInk();
+    NSColor *accentText = LMColorAccentText();
+    NSColor *selBg = LMColorAccentSoft();
+
+    if (searchField) {
+        [searchField setDrawsBackground:YES];
+        [searchField setBackgroundColor:surfaceBg];
+        [searchField setTextColor:ink];
+        [searchField setNeedsDisplay:YES];
+    }
+    if (fieldEditor) {
+        [(LMDictFieldEditor *)fieldEditor applyThemeColors];
+    }
+    NSText *ed = [searchField currentEditor];
+    if ([ed isKindOfClass:[NSTextView class]]) {
+        NSTextView *tv = (NSTextView *)ed;
+        [tv setDrawsBackground:YES];
+        [tv setBackgroundColor:surfaceBg];
+        [tv setTextColor:ink];
+        [tv setInsertionPointColor:ink];
+        [tv setNeedsDisplay:YES];
+    }
+    if (scrollView) {
+        [scrollView setDrawsBackground:YES];
+        [scrollView setBackgroundColor:surfaceBg];
+        [[scrollView contentView] setDrawsBackground:YES];
+        [[scrollView contentView] setBackgroundColor:surfaceBg];
+        [scrollView setNeedsDisplay:YES];
+    }
+    if (textView) {
+        [textView setDrawsBackground:YES];
+        [textView setBackgroundColor:surfaceBg];
+        [textView setTextColor:ink];
+        [textView setInsertionPointColor:ink];
+        NSDictionary *linkAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            accentText, NSForegroundColorAttributeName,
+            [NSNumber numberWithInt:NSUnderlineStyleSingle], NSUnderlineStyleAttributeName,
+            [NSCursor pointingHandCursor], NSCursorAttributeName,
+            nil];
+        [textView setLinkTextAttributes:linkAttrs];
+        NSDictionary *selAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            selBg, NSBackgroundColorAttributeName,
+            LMIsDark() ? LMRawColor(0xffffff) : ink, NSForegroundColorAttributeName,
+            nil];
+        [textView setSelectedTextAttributes:selAttrs];
+        [textView setNeedsDisplay:YES];
+    }
+    [surface setNeedsDisplay:YES];
+    [window setViewsNeedDisplay:YES];
+}
+
+- (void)appearanceChanged:(NSNotification *)note {
+    [self applyAppearanceColors];
+    [self renderCurrentDefinitions];
+}
+
+- (id)windowWillReturnFieldEditor:(NSWindow *)sender toObject:(id)anObject {
+    if (anObject == searchField) {
+        LMDictFieldEditor *ed = (LMDictFieldEditor *)fieldEditor;
+        [ed setFont:LMFont(13.0, NO)];
+        [ed setPlaceholderText:@"Look up a word…"];
+        [ed applyThemeColors];
+        return ed;
+    }
+    return nil;
+}
+
+- (void)controlTextDidBeginEditing:(NSNotification *)note {
+    if ([note object] == searchField) {
+        NSText *ed = [searchField currentEditor];
+        if ([ed isKindOfClass:[NSTextView class]]) {
+            NSTextView *tv = (NSTextView *)ed;
+            [tv setDrawsBackground:YES];
+            [tv setBackgroundColor:LMColorSurfaceBg()];
+            [tv setTextColor:LMColorInk()];
+            [tv setInsertionPointColor:LMColorInk()];
+            [tv setNeedsDisplay:YES];
+        }
+    }
+}
+
 - (void)controlTextDidChange:(NSNotification *)note {
     if ([note object] == searchField) {
+        // With sendsWholeSearchString the cell keeps the last submitted text until Return.
+        // Sync it so the sidebar, filters and clear button follow the typing.
+        NSText *ed = [searchField currentEditor];
+        if (ed) [[searchField cell] setStringValue:[[[ed string] copy] autorelease]];
         [self performSearchForQuery:[searchField stringValue]];
+        [[searchField currentEditor] setNeedsDisplay:YES];
     }
 }
 
 - (void)searchFieldSubmitted:(id)sender {
     NSString *q = [[searchField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (![q length]) return;
     [self performSearchForQuery:q];
+    if (![q length]) {
+        // The clear button empties the cell but not an active editor.
+        [[searchField currentEditor] setString:@""];
+        return;
+    }
     [self lookupWord:q recordHistory:YES];
 }
 

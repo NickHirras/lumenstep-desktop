@@ -94,10 +94,14 @@ window {background: transparent;}
 #bar menubar > #active-app > label, #bar #active-app {font-weight:bold;}
 menu {background: #fafbff; border: 1px solid #c7cbd8; border-radius: 9px; padding: 5px;}
 menuitem {color: #232a3a; padding: 6px 16px; font: 14px Inter; border-radius: 6px;}
-menuitem label {color: #232a3a;}
-menu menuitem:disabled label {color:#858b99;}
-menu menuitem accelerator {color:#697489; font:12px Inter;}
-menu menuitem:hover label, menu menuitem:hover accelerator {color: white;}
+menuitem > label, menuitem > box > label, menu menu > menuitem > label, menu menu > menuitem > box > label {color: #232a3a;}
+menu > menuitem:disabled > label, menu > menuitem:disabled > box > label {color:#858b99;}
+menu > menuitem > accelerator, menu > menuitem > label > accelerator {color:#697489; font:12px Inter;}
+menu > menuitem:hover > label,
+menu > menuitem:hover > box > label,
+menu > menuitem:hover > accel-label,
+menu > menuitem:hover > label > accelerator,
+menu > menuitem:hover > box > label > accelerator, menu > menuitem:hover > accelerator {color: white;}
 menuitem:hover {background: #166ce4; color:white;}
 """)
 Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 800)
@@ -322,10 +326,11 @@ class Desktop:
         if not INSTALLED:
             # Preview and nested sessions have no installed-app launcher.
             apps = Gtk.Menu()
-            for name in PROGRAMS:
+            for name in sorted(PROGRAMS, key=str.casefold):
                 item = Gtk.MenuItem(label=name)
                 item.connect('activate', lambda _, app=name: self.open(app))
                 apps.append(item)
+            apps.append(Gtk.SeparatorMenuItem())
             settings = Gtk.MenuItem(label='System Settings')
             settings.connect('activate', lambda _: self.settings.show())
             apps.append(settings)
@@ -398,6 +403,8 @@ class Desktop:
         for win in windows:
             app_id = (win.get('app_id') or '').strip()
             instance = (win.get('instance') or '').strip()
+            if 'lumencapture' in (app_id.casefold(), instance.casefold()):
+                continue
             dock_name = dock_ident_to_name.get(app_id.casefold())
             if dock_name:
                 dock_windows.setdefault(dock_name, []).append(win)

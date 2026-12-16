@@ -8,7 +8,7 @@
 - **Polished 3-Pane Editorial UI**:
   - **Subscription Sidebar**: Smart views (`All Articles`, `Unread`, `Favorites`), grouped folders, feed accent monograms, live unread count badges, and quick OPML Import/Export buttons.
   - **Article List**: Unread indicator dots, bold unread typography, relative timestamps, excerpts, per-view filters (`All`, `Unread`, `★`), live full-text search, and one-click favorite star toggling.
-  - **Editorial Reader Pane**: Crisp typographic article header (monogram, feed name, author, timestamp, reading-time estimate) and selectable read-only `NSTextView` with adjustable text size (`A-`/`A+`), `Sans`/`Serif` typography toggle, and `Light` / `Warm Sepia` / `Slate Dark` themes.
+  - **Editorial Reader Pane**: Crisp typographic article header (monogram, feed name, author, timestamp, reading-time estimate) and selectable read-only `NSTextView` with adjustable text size (`A-`/`A+`), `Sans`/`Serif` typography toggle, and `Auto` (follows the desktop's light or dark appearance, the default) / `Light` / `Warm Sepia` / `Slate Dark` themes.
 - **Distraction-Free Reading Mode**: Collapses sidebar and article list (`Focus` button or `r` / `Cmd+Shift+R`, `Esc` to exit) into a centered 760pt editorial column.
 - **OPML 1.0/2.0 & Classic Grr Migration**: Import and export nested folder OPML subscription lists, plus import legacy GNUstep Grr `Database.plist` archives (`Reader -> Import Classic Grr Library…`).
 - **Real Safe Async RSS/Atom Updates**: Supports RSS 2.0 (incl. `content:encoded`, `dc:creator`), Atom 1.0, and RSS 1.0/RDF via non-blocking background workers (concurrency capped at 2) with conditional `ETag` / `Last-Modified` (`304 Not Modified`) support.
@@ -63,7 +63,7 @@ bash reader/start -ReadingMode YES -Theme Sepia -Serif YES
 - `LUMEN_READER_BACKEND`: Override GNUstep backend (default: `libgnustep-wayland`).
 - `LUMEN_READER_DATA_DIR`: Override offline persistence directory (default: `~/GNUstep/Library/LumenReader`).
 - `LUMEN_READER_OFFLINE=1`: Disable outbound network fetches and serve cached/demo articles.
-- `-ReadingMode YES`, `-Theme Light|Sepia|Dark`, `-Serif YES`, `-ImportOPML <path>`, `-SubscribeURL <url>`
+- `-ReadingMode YES`, `-Theme Auto|Light|Sepia|Dark`, `-Serif YES`, `-ImportOPML <path>`, `-SubscribeURL <url>`
 
 ## Verification & Tests
 

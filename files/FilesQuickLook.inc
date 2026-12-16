@@ -851,6 +851,7 @@ static double lumenMonotonicSeconds(void)
     NSTextView *textView;
     LumenQuickLookMediaView *mediaView;
     BOOL textMode;
+    BOOL rtfMode;
     BOOL mediaMode;
 }
 - (id)initWithOwner:(id)owner;
@@ -859,6 +860,40 @@ static double lumenMonotonicSeconds(void)
 @end
 
 @implementation LumenQuickLookWindow
+
+- (void)applyTextAppearance
+{
+    NSColor *bg = rtfMode ? LMRawColor(0xffffff) : LMColorSurfaceBg();
+    [textScroll setDrawsBackground:YES];
+    [textScroll setBackgroundColor:bg];
+    NSClipView *clip = [textScroll contentView];
+    if ([clip isKindOfClass:[NSClipView class]]) {
+        [clip setDrawsBackground:YES];
+        [clip setBackgroundColor:bg];
+    }
+    [textView setDrawsBackground:YES];
+    [textView setBackgroundColor:bg];
+    if (!rtfMode) {
+        NSColor *ink = LMColorInk();
+        [textView setTextColor:ink];
+        [textView setInsertionPointColor:ink];
+        NSTextStorage *storage = [textView textStorage];
+        if (storage && [storage length] > 0) {
+            [storage addAttribute:NSForegroundColorAttributeName
+                            value:ink
+                            range:NSMakeRange(0, [storage length])];
+        }
+    }
+    [textView setNeedsDisplay:YES];
+    [textScroll setNeedsDisplay:YES];
+}
+
+- (void)appearanceChanged:(NSNotification *)note
+{
+    (void)note;
+    if (textMode) [self applyTextAppearance];
+    [chrome setNeedsDisplay:YES];
+}
 
 - (id)initWithOwner:(id)owner
 {
@@ -897,11 +932,17 @@ static double lumenMonotonicSeconds(void)
     [mediaView setHidden:YES];
     [chrome addSubview:mediaView];
 
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(appearanceChanged:)
+                                                 name:LMAppearanceDidChangeNotification
+                                               object:nil];
+
     return self;
 }
 
 - (void)dealloc
 {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [mediaView stopPlayback];
     [mediaView release];
     [chrome release];
@@ -937,6 +978,7 @@ static double lumenMonotonicSeconds(void)
     NSString *sizeDesc = [[node sizeDescription] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @"";
     NSString *meta = @"";
     textMode = NO;
+    rtfMode = NO;
     mediaMode = NO;
 
     [mediaView stopPlayback];
@@ -961,21 +1003,42 @@ static double lumenMonotonicSeconds(void)
         NSData *data = ([node fileSize] < 1024 * 1024) ? [NSData dataWithContentsOfFile:[node path]] : nil;
         if ([ext isEqual:@"rtf"] && data) {
             textMode = YES;
+            rtfMode = YES;
             [textView setString:@""];
             [textView setFont:LMFont(14, NO)];
             [textView replaceCharactersInRange:NSMakeRange(0, 0) withRTF:data];
+            // Pin uncolored and \cf0 (dynamic textColor) RTF runs to fixed dark ink
+            // so they remain legible on white paper in Dark Mode and across live switches.
+            NSTextStorage *s = [textView textStorage];
+            NSUInteger i = 0, n = [s length];
+            NSColor *paperInk = LMRawColor(0x1f2c42);
+            NSColor *sysText = [NSColor textColor];
+            while (i < n) {
+                NSRange run;
+                NSColor *c = [s attribute:NSForegroundColorAttributeName atIndex:i effectiveRange:&run];
+                NSUInteger next = NSMaxRange(run);
+                BOOL isDefault = (!c || [c isEqual:sysText] ||
+                    ([[c colorSpaceName] isEqualToString:NSNamedColorSpace] &&
+                     [[c colorNameComponent] isEqualToString:@"textColor"]));
+                if (isDefault) {
+                    [s addAttribute:NSForegroundColorAttributeName value:paperInk range:run];
+                }
+                i = next;
+            }
             meta = [NSString stringWithFormat:@"Rich text  ·  %@", sizeDesc];
             [textScroll setHidden:NO];
         } else if (data && (isTextExtension(ext) || memchr([data bytes], '\0', [data length]) == NULL)) {
             NSString *plain = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
             if (plain) {
                 textMode = YES;
+                rtfMode = NO;
                 NSFont *font = isCodeExtension(ext)
                     ? ([NSFont userFixedPitchFontOfSize:12.5] ?: LMFont(13, NO))
                     : LMFont(14, NO);
                 [textView setFont:font];
                 [textView setString:plain];
-                NSUInteger lines = [[plain componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] count];
+                NSString *trimmed = [plain hasSuffix:@"\n"] ? [plain substringToIndex:[plain length] - 1] : plain;
+                NSUInteger lines = [trimmed length] ? [[trimmed componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] count] : 0;
                 meta = [NSString stringWithFormat:@"%@  ·  %lu lines  ·  %@",
                     kind(node), (unsigned long)lines, sizeDesc];
                 [textScroll setHidden:NO];
@@ -990,6 +1053,7 @@ static double lumenMonotonicSeconds(void)
     }
 
     if (textMode) {
+        [self applyTextAppearance];
         [textView scrollRangeToVisible:NSMakeRange(0, 0)];
     }
     [chrome configureWithNode:node image:image folderChildren:children metaSummary:meta

@@ -1,27 +1,60 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <AppKit/AppKit.h>
+#import "../kit/LumenKit.h"
 #import "../kit/LumenViewport.h"
 #import <AppKit/NSSwitch.h>
 #import <GNUstepGUI/GSTheme.h>
 
 #define R NSMakeRect
 #define P NSMakePoint
-enum { ink=0x18243b, muted=0x637089, accent=0x385ce4, paper=0xffffff };
-static NSColor *color(unsigned n) {
-    return [NSColor colorWithCalibratedRed:(n>>16)/255. green:((n>>8)&255)/255. blue:(n&255)/255. alpha:1];
+// Semantic roles. Resolve them while drawing so the page follows the desktop.
+typedef enum {
+    ink, navInk, navActive, muted, faint, accent, accentFill, accentEdge, onAccent,
+    canvas, sidebar, paper, well, line, selected, pressed, markSoft, teal, tealSoft
+} Role;
+static GSTheme *lumen;
+static LMPalette colors(void) {
+    // Stock GNUstep controls have no dark variant, so keep their page light.
+    return [GSTheme theme]==lumen ? LMPaletteCurrent() : LMPaletteForAppearance(LMAppearanceDefault());
+}
+static NSColor *color(Role role) {
+    LMPalette p=colors();
+    unsigned n=p.ink;
+    switch (role) {
+        case ink: n=p.ink; break;
+        case navInk: n=p.mutedStrong; break;
+        case navActive: n=p.dark?p.ink:p.accentText; break;
+        case muted: n=p.muted; break;
+        case faint: n=p.scrollerArrow; break;
+        case accent: n=p.accentText; break;
+        case accentFill: n=p.accentFill; break;
+        case accentEdge: n=p.accentBorder; break;
+        case onAccent: n=p.onAccent; break;
+        case canvas: n=p.windowBg; break;
+        case sidebar: n=p.sidebarBg; break;
+        case paper: n=p.controlBg; break;
+        case well: n=p.surfaceAltBg; break;
+        case line: n=p.border; break;
+        case selected: n=p.accentSoft; break;
+        case pressed: n=p.track; break;
+        case markSoft: n=LMMixHex(p.accentFill,0xffffff,.4); break;
+        case teal: n=LMMapForegroundHexForPalette(0x008574,&p); break;
+        case tealSoft: n=LMMapFillHexForPalette(0xd9f4ee,R(0,0,48,48),&p); break;
+    }
+    return LMRawColor(n);
 }
 static NSFont *font(int size, BOOL bold) {
     return [NSFont fontWithName:bold?@"Inter-SemiBold":@"Inter-Regular" size:size] ?:
         (bold?[NSFont boldSystemFontOfSize:size]:[NSFont systemFontOfSize:size]);
 }
-static NSDictionary *attrs(int size, BOOL bold, unsigned c) {
+static NSDictionary *attrs(int size, BOOL bold, Role c) {
     return [NSDictionary dictionaryWithObjectsAndKeys:font(size,bold),NSFontAttributeName,color(c),NSForegroundColorAttributeName,nil];
 }
-static void fill(NSRect r,CGFloat radius,unsigned c) {
+static void fill(NSRect r,CGFloat radius,Role c) {
     [color(c) set];
     [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] fill];
 }
-static void stroke(const char *coords, unsigned c, CGFloat width) {
+static void stroke(const char *coords, Role c, CGFloat width) {
     NSBezierPath *p=[NSBezierPath bezierPath];
     [p setLineWidth:width]; [p setLineCapStyle:NSRoundLineCapStyle]; [p setLineJoinStyle:NSRoundLineJoinStyle];
     BOOL start=YES;
@@ -36,7 +69,7 @@ static void stroke(const char *coords, unsigned c, CGFloat width) {
     }
     [color(c) set]; [p stroke];
 }
-static void icon(int i,int x,int y,unsigned c) {
+static void icon(int i,int x,int y,Role c) {
     const char *paths[]={
         "2 2 8 2 8 8 2 8 2 2|12 2 18 2 18 8 12 8 12 2|2 12 8 12 8 18 2 18 2 12|12 12 18 12 18 18 12 18 12 12",
         "3 3 17 9 11 11 9 17 3 3|12 12 18 18",
@@ -66,15 +99,15 @@ static void icon(int i,int x,int y,unsigned c) {
 @implementation Canvas
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
-    fill([self bounds],0,0xf6f8fc);
+    fill([self bounds],0,canvas);
     if ([self superview] && [[self superview] isKindOfClass:[Canvas class]]) return;
-    fill(R(0,0,222,716),0,0xedf1f9);
-    fill(R(221,0,1,716),0,0xdce2ef);
-    fill(R(20,633,181,1),0,0xd7deec);
+    fill(R(0,0,222,716),0,sidebar);
+    fill(R(221,0,1,716),0,line);
+    fill(R(20,633,181,1),0,line);
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform *tr=[NSAffineTransform transform]; [tr translateXBy:44 yBy:50]; [tr concat];
     for(int i=0;i<8;i++) {
-        fill(R(-4,-20,8,18),4,i<4?0x4762ec:0x839bff);
+        fill(R(-4,-20,8,18),4,i<4?accentFill:markSoft);
         NSAffineTransform *rot=[NSAffineTransform transform]; [rot rotateByDegrees:45]; [rot concat];
     }
     [NSGraphicsContext restoreGraphicsState];
@@ -84,8 +117,8 @@ static void icon(int i,int x,int y,unsigned c) {
 @implementation SidebarButton
 - (void)drawRect:(NSRect)dirty {
     BOOL active=[self state]==NSOnState;
-    unsigned c=active?accent:0x45536b;
-    if (active || [[self cell] isHighlighted]) fill([self bounds],9,active?0xdbe5ff:0xe3e9f4);
+    Role c=active?navActive:navInk;
+    if (active || [[self cell] isHighlighted]) fill([self bounds],9,active?selected:pressed);
     icon([self tag],13,11,c);
     [[self title] drawAtPoint:P(45,11) withAttributes:attrs(15,active,c)];
 }
@@ -95,19 +128,40 @@ static void icon(int i,int x,int y,unsigned c) {
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
     NSRect r=[self bounds];
-    fill(r,15,0xe0e5ef);
+    fill(r,15,line);
     fill(NSInsetRect(r,1,1),14,paper);
 }
+@end
+// Labels keep their role so an appearance change can recolor them in place.
+@interface Label : NSTextField {
+    Role role;
+}
+- (void)setRole:(Role)value;
+- (void)recolor;
+@end
+@implementation Label
+- (void)setRole:(Role)value { role=value; [self recolor]; }
+- (void)recolor { [self setTextColor:color(role)]; }
+@end
+static void recolorLabels(NSView *v) {
+    if ([v isKindOfClass:[Label class]]) [(Label *)v recolor];
+    for (NSView *child in [v subviews]) recolorLabels(child);
+}
+// A plain NSBox fills itself with the window color, which clashes on a card.
+@interface CardBox : NSBox @end
+@implementation CardBox
+- (NSColor *)fillColor { return color(paper); }
+- (NSColor *)borderColor { return color(line); }
 @end
 static id add(NSView *v,Class cls,NSRect r) {
     id child=[[[cls alloc] initWithFrame:r] autorelease];
     [v addSubview:child];
     return child;
 }
-static NSTextField *label(NSView *v,NSString *s,int x,int y,int w,int sz,BOOL bold,unsigned c) {
-    NSTextField *t=add(v,[NSTextField class],R(x,y,w,sz+11));
+static NSTextField *label(NSView *v,NSString *s,int x,int y,int w,int sz,BOOL bold,Role c) {
+    Label *t=add(v,[Label class],R(x,y,w,sz+11));
     [t setBezeled:NO]; [t setDrawsBackground:NO]; [t setEditable:NO]; [t setSelectable:NO];
-    [t setFont:font(sz,bold)]; [t setTextColor:color(c)]; [t setStringValue:s];
+    [t setFont:font(sz,bold)]; [t setRole:c]; [t setStringValue:s];
     return t;
 }
 static Card *card(NSView *v,NSString *s,int x,int y,int w,int h) {
@@ -159,7 +213,6 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     NSWindow *window;
     Canvas *root;
     NSView *page;
-    GSTheme *lumen;
     NSArray *names;
     NSInteger current;
     NSTextField *status,*percent,*quantity;
@@ -213,14 +266,21 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     label(root,@"Lumen theme",22,663,124,14,YES,ink);
     NSSwitch *sw=toggle(root,155,660,YES);
     [sw setTarget:self]; [sw setAction:@selector(changeTheme:)];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
+        name:LMAppearanceDidChangeNotification object:nil];
     [self show:nil]; [window center]; [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app { return YES; }
+- (void)appearanceChanged:(NSNotification *)note {
+    recolorLabels(root);
+    [root setNeedsDisplay:YES];
+}
 - (void)changeTheme:(NSSwitch *)sender {
     NSString *path=[sender state]?[[lumen bundle] bundlePath]:@"GNUstep";
     [[NSUserDefaults standardUserDefaults] registerDefaults:[NSDictionary dictionaryWithObject:path forKey:@"GSTheme"]];
     [GSTheme setTheme:[sender state]?lumen:nil];
+    [self appearanceChanged:nil];
     [self show:nil];
 }
 - (void)clicked:(NSButton *)b {
@@ -239,7 +299,7 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     if ([GSTheme theme]==lumen) {
         NSMutableParagraphStyle *style=[[[NSMutableParagraphStyle alloc] init] autorelease];
         [style setAlignment:NSCenterTextAlignment];
-        NSMutableDictionary *a=[NSMutableDictionary dictionaryWithDictionary:attrs(14,YES,paper)];
+        NSMutableDictionary *a=[NSMutableDictionary dictionaryWithDictionary:attrs(14,YES,onAccent)];
         [a setObject:style forKey:NSParagraphStyleAttributeName];
         [primary setAttributedTitle:[[[NSAttributedString alloc] initWithString:@"Primary" attributes:a] autorelease]];
     }
@@ -335,9 +395,9 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
 }
 - (void)moreSelection {
     Card *b=card(page,@"Color wells",39,120,380,252);
-    unsigned colors[]={accent,0x8356df,0xd85188,0xf08844,0x15aa89};
+    unsigned swatches[]={0x385ce4,0x8356df,0xd85188,0xf08844,0x15aa89};
     for(int i=0;i<5;i++) {
-        NSColorWell *w=add(b,[NSColorWell class],R(24+68*i,68,58,48)); [w setColor:color(colors[i])];
+        NSColorWell *w=add(b,[NSColorWell class],R(24+68*i,68,58,48)); [w setColor:LMRawColor(swatches[i])];
     }
     label(b,@"Click a swatch to open the color panel.",22,147,340,14,NO,muted);
     b=card(page,@"Menus",439,120,380,252);
@@ -437,7 +497,9 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
         [tab setView:v]; [tabs addTabViewItem:tab];
     }
     b=card(page,@"Box & image view",439,120,380,252);
-    NSBox *box=add(b,[NSBox class],R(24,62,332,162)); [box setTitle:@"System artwork"];
+    BOOL themed=[GSTheme theme]==lumen;
+    NSBox *box=add(b,themed?[CardBox class]:[NSBox class],R(24,62,332,162)); [box setTitle:@"System artwork"];
+    if (themed) { [box setBoxType:NSBoxCustom]; [box setBorderType:NSLineBorder]; [box setBorderWidth:1]; }
     NSImageView *image=add([box contentView],[NSImageView class],R(92,18,110,90));
     [image setImage:[NSApp applicationIconImage]];
     b=card(page,@"Split view",39,392,780,280);

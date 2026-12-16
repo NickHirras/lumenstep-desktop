@@ -31,6 +31,8 @@ static void searchTests(void)
     [editor search:@"Next"];
     waitForResult(editor);
     assert(NSEqualRanges(editor->tab->selection, NSMakeRange(65535, 3)));
+    assert([editor->notice isEqual:@"1 of 2"]);
+    assert([LEMatchLabel(doc, NSMakeRange(0, 0), @"absent", 0, NSMakeRange(0, 0), nil, NULL, NULL) isEqual:@"No results"]);
     [editor search:@"Replace"];
     waitForResult(editor);
     assert([doc hasSuffix:@"456 and 123"]);

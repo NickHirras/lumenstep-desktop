@@ -574,8 +574,9 @@ static inline LMPalette LMPaletteForAppearance(LMAppearance app) {
             p.disabledText = LMHslToRgb(ah, fmin(ts * 0.45, 0.15), 0.505);
         }
         p.accentPressed = LMMixHex(p.accentFill, 0x000000, 0.22);
-        p.accentText = LMAccentForSurfaceText(p.accent, p.controlBg, YES);
         p.accentSoft = LMMixHex(p.controlBg, p.accentFill, 0.35);
+        unsigned int textBg = (LMLuminance(p.accentSoft) > LMLuminance(p.controlBg)) ? p.accentSoft : p.controlBg;
+        p.accentText = LMAccentForSurfaceText(p.accent, textBg, YES);
         p.accentBorder = LMMixHex(p.controlBg, p.accentText, 0.65);
         p.accentFocus = p.accentText;
     }

@@ -2,6 +2,8 @@
 
 Lumen Store is an Objective-C AppKit application built with LumenKit. It reads the current system’s APT indexes, installed packages and available upgrades. The catalog reflects the Debian image used for the session. It has no access to host APT configuration.
 
+Installed app details offer **Open** alongside **Remove**. Store uses GIO to launch an application desktop entry from the installed Debian package, with direct executable fallbacks for GWorkspace, SimpleAgenda, GNUMail, FeatherPad and Mousepad.
+
 ## Try it
 
 - Run `./lumen desktop-native` and open Store from the last dock icon. The offline session supports browsing, search and package previews. Drag Fieldwork.deb from Files → Assets onto Store to inspect a documentation package.

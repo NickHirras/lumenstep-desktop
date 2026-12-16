@@ -297,15 +297,11 @@ static NSString *formatDate(FSNode *node, BOOL full)
 
 static NSString *formatPermissions(FSNode *node)
 {
-    unsigned long mode = [node permissions];
-    if (!mode) return [node isWritable] ? @"Read & Write" : @"Read only";
-    char buf[10];
-    const char *rwx = "rwx";
-    for (int i = 0; i < 9; i++) {
-        buf[i] = (mode & (1UL << (8 - i))) ? rwx[i % 3] : '-';
-    }
-    buf[9] = '\0';
-    return [NSString stringWithUTF8String:buf];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL read = [fm isReadableFileAtPath:[node path]];
+    BOOL write = [fm isWritableFileAtPath:[node path]];
+    if (read) return write ? @"Read & Write" : @"Read Only";
+    return write ? @"Write Only" : @"No Access";
 }
 
 static NSString *relativeDisplayPath(NSString *path)
@@ -487,7 +483,11 @@ static BOOL isProtectedItemPath(NSString *path)
 {
     if (![path length]) return YES;
     NSString *real = [path stringByResolvingSymlinksInPath];
-    return !isStrictlyInsideRoot(real) || isBuiltInFavoritePath(real);
+    // Studio sidebar shortcuts are ordinary sample folders.
+    if (!isStrictlyInsideRoot(real) || (installedSession() && isBuiltInFavoritePath(real))) return YES;
+    NSString *parent = [real stringByDeletingLastPathComponent];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    return ![fm isWritableFileAtPath:parent] || ![fm isExecutableFileAtPath:parent];
 }
 
 static BOOL isTrashDirectory(NSString *path)

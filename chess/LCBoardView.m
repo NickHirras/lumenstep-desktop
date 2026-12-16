@@ -16,9 +16,16 @@ typedef struct {
     int lastMoveDark;
 } LCBoardPalette;
 
-static LCBoardPalette paletteForTheme(LCBoardTheme theme) {
+static LCBoardPalette paletteForTheme(LCBoardTheme theme, BOOL dark) {
     switch (theme) {
         case LCBoardThemeWalnut: {
+            if (dark) {
+                LCBoardPalette p = {
+                    0xdccab0, 0x8c6445, 0x3b3027, 0x5c4839,
+                    0x5e3f27, 0xf2e6d0, 0xcab56a, 0xa5843c
+                };
+                return p;
+            }
             LCBoardPalette p = {
                 0xf2e6d0, 0x9b6e4a, 0xc7b194, 0x80583a,
                 0x8b603e, 0xf2e6d0, 0xe8d47b, 0xc6a64c
@@ -26,6 +33,13 @@ static LCBoardPalette paletteForTheme(LCBoardTheme theme) {
             return p;
         }
         case LCBoardThemeSage: {
+            if (dark) {
+                LCBoardPalette p = {
+                    0xd2d8c8, 0x6a8a6c, 0x2c392e, 0x475c4a,
+                    0x3c573e, 0xeeefe3, 0xb5c66e, 0x7f9c4a
+                };
+                return p;
+            }
             LCBoardPalette p = {
                 0xeeefe3, 0x6f9171, 0xbdcebe, 0x557357,
                 0x5a7a5c, 0xeeefe3, 0xd8e37c, 0x9cb956
@@ -34,6 +48,13 @@ static LCBoardPalette paletteForTheme(LCBoardTheme theme) {
         }
         case LCBoardThemeSlate:
         default: {
+            if (dark) {
+                LCBoardPalette p = {
+                    0xcbd5e4, 0x6f87ab, 0x30394a, 0x4b5870,
+                    0x3a4d6b, 0xe8effa, 0x9eb8e6, 0x4e73b3
+                };
+                return p;
+            }
             LCBoardPalette p = {
                 0xedf2f8, 0x6d84a8, 0xcfd9e8, 0x566c8e,
                 0x566b8d, 0xedf2f8, 0xd8e5ff, 0x4b74be
@@ -306,7 +327,7 @@ static const LCPieceType kPromoPieces[4] = {
 - (void)drawRect:(NSRect)dirtyRect {
     NSRect br = [self boardRect];
     CGFloat sqS = NSWidth(br) / 8.0;
-    LCBoardPalette pal = paletteForTheme(boardTheme);
+    LCBoardPalette pal = paletteForTheme(boardTheme, LMIsDark());
 
     // Subtle board frame & drop shadow
     NSRect shadowR = NSOffsetRect(NSInsetRect(br, -5.0, -5.0), 0.0, 2.0);
@@ -314,10 +335,11 @@ static const LCPieceType kPromoPieces[4] = {
     [[NSBezierPath bezierPathWithRoundedRect:shadowR xRadius:11.0 yRadius:11.0] fill];
 
     NSRect frameR = NSInsetRect(br, -5.0, -5.0);
-    LMFill(frameR, pal.frameOuter, 10.0);
+    [LMRawColor((unsigned int)pal.frameOuter) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:frameR xRadius:10.0 yRadius:10.0] fill];
     NSBezierPath *frameStroke = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(frameR, 0.5, 0.5)
                                                                 xRadius:9.5 yRadius:9.5];
-    [lcAlpha(pal.frameInner, 0.45) setStroke];
+    [lcAlpha(pal.frameInner, 0.55) setStroke];
     [frameStroke setLineWidth:1.0];
     [frameStroke stroke];
 
@@ -336,7 +358,7 @@ static const LCPieceType kPromoPieces[4] = {
             if (sq == lastMoveFrom || sq == lastMoveTo) {
                 baseHex = isLight ? pal.lastMoveLight : pal.lastMoveDark;
             }
-            [LMColor(baseHex) setFill];
+            [LMRawColor((unsigned int)baseHex) setFill];
             NSRectFill(r);
 
             // Hint source/dest soft tint
@@ -384,7 +406,7 @@ static const LCPieceType kPromoPieces[4] = {
                 CGFloat fontSize = MAX(9.5, MIN(12.0, sqS * 0.165));
                 NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
                     LMFont(fontSize, YES), NSFontAttributeName,
-                    LMColor(isLight ? pal.lightCoord : pal.darkCoord), NSForegroundColorAttributeName,
+                    LMRawColor((unsigned int)(isLight ? pal.lightCoord : pal.darkCoord)), NSForegroundColorAttributeName,
                     nil];
                 if (col == 0) {
                     NSString *rLabel = [NSString stringWithFormat:@"%d", rank + 1];

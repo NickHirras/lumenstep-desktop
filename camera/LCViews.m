@@ -412,7 +412,7 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
         NSRect row = NSMakeRect(10, y, w - 20, 34);
         drawGlyph(CGUSB, NSMakeRect(18, y + 9, 16, 16), 0x9aa4b5);
         LMLabel(@"No USB Camera", 42, y + 4, w - 62, 12, NO, kMuted);
-        LMLabel(@"libgphoto2 PTP ready", 42, y + 19, w - 62, 10, NO, 0x8b95a8);
+        LMLabel(@"Connect a camera via USB", 42, y + 19, w - 62, 10, NO, 0x8b95a8);
         (void)row;
         y += 40.0;
     }
@@ -938,8 +938,9 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
     LMFill(pill, imp ? kGreenSoft : kBlueSoft, 11.0);
     LMLabel(imp ? @"Imported ✓" : @"Ready to Import", NSMinX(pill) + 10, NSMinY(pill) + 4,
             NSWidth(pill) - 14, 10.5, YES, imp ? kGreen : kBlue);
-    LMLabel([NSString stringWithFormat:@"SHA %@", [it shortHash]],
-            NSMaxX(pill) + 8, 248-trim, w - NSMaxX(pill) - 24, 10.5, NO, kMuted);
+    NSString *digest = [it shortHash];
+    if ([digest length] > 8) digest = [digest substringToIndex:8];
+    LMLabel([NSString stringWithFormat:@"SHA %@", digest], NSMaxX(pill) + 10, 249-trim, w - NSMaxX(pill) - 26, 10, NO, 0x8b95a8);
 
     LMLine(18, 276-trim, w - 18, 276-trim, kHair, 1.0);
 

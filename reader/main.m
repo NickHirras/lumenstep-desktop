@@ -140,6 +140,8 @@
     [self addItemTo:viewMenu title:@"Toggle Serif Typography" action:@selector(toggleSerifFont:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [viewMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:viewMenu title:@"Match System Theme" action:@selector(setThemeAuto:) target:controller
+      keyEquivalent:@"" modifierMask:0];
     [self addItemTo:viewMenu title:@"Paper Light Theme" action:@selector(setThemeLight:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [self addItemTo:viewMenu title:@"Warm Sepia Theme" action:@selector(setThemeSepia:) target:controller

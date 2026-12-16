@@ -21,6 +21,7 @@ typedef enum {
 
     NSSearchField *searchField;
     NSTextField *sampleField;
+    NSTextView *fieldEditor;
     NSSlider *sizeSlider;
 
     NSScrollView *familyScroll;

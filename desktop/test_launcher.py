@@ -211,6 +211,7 @@ assert Pins(['first.desktop']).order == ['first.desktop']
             {'id': 4, 'app_id': 'google-chrome', 'instance': '', 'title': 'New Tab', 'minimized': False, 'focused': False},
             {'id': 5, 'app_id': 'Tidewatch', 'instance': '', 'title': 'Tidewatch', 'minimized': False, 'focused': False},
             {'id': 6, 'app_id': 'LumenSettings', 'instance': '', 'title': 'System Settings', 'minimized': False, 'focused': False},
+            {'id': 7, 'app_id': 'LumenCapture', 'instance': '', 'title': 'Screenshot & Recording'},
         ]
         by_key, transient, meta = group_running_windows(windows, resolver, pinned, (), skip_keys=(SETTINGS,))
         self.assertIn('org.lumenstep.files.desktop', by_key)

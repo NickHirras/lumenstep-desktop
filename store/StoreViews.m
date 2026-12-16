@@ -131,21 +131,72 @@ static void drawStoreGlyph(StoreGlyph g, CGFloat x, CGFloat y, int hex, CGFloat 
     [p stroke];
 }
 
+// Use Debian's installed file list and let GIO interpret desktop Exec field codes.
+// Never execute package names or catalog strings as commands.
+static NSArray *launchArguments(StorePackage *pkg) {
+    if (![pkg isInstalled]) return nil;
+    NSString *name = [pkg name];
+    if (![name length] || [name rangeOfString:@"/"].location != NSNotFound) return nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if ([fm isExecutableFileAtPath:@"/usr/bin/gio"]) {
+        for (NSString *key in [NSArray arrayWithObjects:name,
+                [NSString stringWithFormat:@"%@:%@", name, [pkg architecture]], nil]) {
+            if ([key rangeOfString:@"/"].location != NSNotFound) continue;
+            NSString *list = [NSString stringWithFormat:@"/var/lib/dpkg/info/%@.list", key];
+            NSString *files = [NSString stringWithContentsOfFile:list encoding:NSUTF8StringEncoding error:NULL];
+            NSString *candidate = nil;
+            for (NSString *path in [files componentsSeparatedByString:@"\n"]) {
+                if (![[path stringByDeletingLastPathComponent] isEqual:@"/usr/share/applications"] ||
+                    ![path hasSuffix:@".desktop"]) continue;
+                NSString *entry = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+                BOOL mainGroup = NO, executable = NO, hidden = NO;
+                for (NSString *line in [entry componentsSeparatedByString:@"\n"]) {
+                    if ([line hasPrefix:@"["]) mainGroup = [line isEqual:@"[Desktop Entry]"];
+                    if (!mainGroup) continue;
+                    if ([line hasPrefix:@"Exec="] && [line length] > 5) executable = YES;
+                    if ([line isEqual:@"Hidden=true"] || [line isEqual:@"NoDisplay=true"]) hidden = YES;
+                }
+                if (!executable || hidden) continue;
+                // A package can ship a preferences launcher before its main app.
+                NSString *stem = [[path lastPathComponent] stringByDeletingPathExtension];
+                if ([stem isEqual:name] || [stem hasSuffix:[@"." stringByAppendingString:name]]) {
+                    candidate = path;
+                    break;
+                }
+                if (!candidate) candidate = path;
+            }
+            if (candidate) return [NSArray arrayWithObjects:@"/usr/bin/gio", @"launch", candidate, nil];
+        }
+    }
+    NSDictionary *apps = [NSDictionary dictionaryWithObjectsAndKeys:
+        @"GWorkspace", @"gworkspace.app", @"SimpleAgenda", @"agenda.app", @"GNUMail", @"gnumail.app",
+        @"featherpad", @"featherpad", @"mousepad", @"mousepad", nil];
+    NSString *binary = [apps objectForKey:name];
+    if (!binary) return nil;
+    NSString *path = [@"/usr/bin" stringByAppendingPathComponent:binary];
+    return [fm isExecutableFileAtPath:path] ? [NSArray arrayWithObject:path] : nil;
+}
+
 static void drawAppBadge(StorePackage *pkg, CGFloat x, CGFloat y, CGFloat size) {
     CGFloat radius = size >= 60 ? 16 : (size >= 44 ? 11 : 8);
     NSRect rect = NSMakeRect(x, y, size, size);
-    NSGradient *grad = [[[NSGradient alloc] initWithStartingColor:LMColor([pkg accentBgHex])
-                                                      endingColor:LMColor(0xffffff)] autorelease];
-    [grad drawInBezierPath:[NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius] angle:115];
-    [LMColor([pkg accentBgHex]) setStroke];
-    NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect, 0.5, 0.5) xRadius:radius yRadius:radius];
-    [ring setLineWidth:1.0];
-    [ring stroke];
+    NSBezierPath *tile = [NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius];
+    NSColor *accent = LMRawColor([pkg accentFgHex]);
+    if (LMIsDark()) {
+        [[LMRawColor(0x171c27) blendedColorWithFraction:0.35 ofColor:accent] setFill];
+        [tile fill];
+    } else {
+        NSGradient *grad = [[[NSGradient alloc] initWithStartingColor:LMRawColor([pkg accentBgHex])
+                                                          endingColor:[NSColor whiteColor]] autorelease];
+        [grad drawInBezierPath:tile angle:115];
+        [LMRawColor([pkg accentBgHex]) setStroke];
+        [tile stroke];
+    }
 
     NSString *mono = [pkg monogram];
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(size * 0.34, YES), NSFontAttributeName,
-        LMColor([pkg accentFgHex]), NSForegroundColorAttributeName, nil];
+        (LMIsDark() ? LMRawColor([pkg accentBgHex]) : accent), NSForegroundColorAttributeName, nil];
     NSSize ts = [mono sizeWithAttributes:attrs];
     [mono drawAtPoint:NSMakePoint(x + (size - ts.width) / 2.0, y + (size - ts.height) / 2.0 - 1.0)
        withAttributes:attrs];
@@ -262,7 +313,10 @@ typedef enum {
             break;
     }
 
-    if (border) {
+    if (btnStyle == StoreBtnHeroWhite) {
+        [LMRawColor(bg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] fill];
+    } else if (border) {
         LMFill(r, border, radius);
         LMFill(NSInsetRect(r, 1, 1), bg, MAX(1, radius - 1));
     } else {
@@ -272,7 +326,7 @@ typedef enum {
     NSString *title = [self title] ?: @"";
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(12.5, YES), NSFontAttributeName,
-        LMColor(fg), NSForegroundColorAttributeName, nil];
+        (btnStyle == StoreBtnHeroWhite ? LMRawColor(fg) : LMColor(fg)), NSForegroundColorAttributeName, nil];
     NSSize ts = [title sizeWithAttributes:attrs];
     CGFloat contentW = ts.width + (hasGlyph ? ([title length] ? 21 : 16) : 0);
     CGFloat startX = floor((NSWidth(r) - contentW) / 2.0);
@@ -637,7 +691,15 @@ static CGFloat sidebarRowY(NSUInteger idx, CGFloat height) {
     NSDictionary *info = [sender representedObj];
     if (![info isKindOfClass:[NSDictionary class]]) return;
     NSString *op = [info objectForKey:@"op"];
-    if ([op isEqual:@"detail"]) {
+    if ([op isEqual:@"open"]) {
+        NSArray *args = [info objectForKey:@"args"];
+        @try {
+            [NSTask launchedTaskWithLaunchPath:[args objectAtIndex:0]
+                                     arguments:[args subarrayWithRange:NSMakeRange(1, [args count] - 1)]];
+        } @catch (NSException *exception) {
+            NSRunAlertPanel(@"Unable to open application", @"%@", @"OK", nil, nil, [exception reason]);
+        }
+    } else if ([op isEqual:@"detail"]) {
         [controller openPackageDetail:[info objectForKey:@"pkg"]];
     } else if ([op isEqual:@"pkg-action"]) {
         [controller requestAction:[info objectForKey:@"action"] forPackage:[info objectForKey:@"pkg"]];
@@ -676,17 +738,24 @@ static CGFloat sidebarRowY(NSUInteger idx, CGFloat height) {
         CGFloat heroH = 136;
         // Action buttons inside hero card
         CGFloat btnX = pad + innerW - 144;
+        NSArray *args = launchArguments(pkg);
+        if (args) {
+            StorePillButton *open = makePillButton(self, @"Open", NSMakeRect(btnX, y + ([pkg isUpgradable] ? 14 : 24), 120, 32),
+                                                   StoreBtnPrimary, self, @selector(actionButtonClicked:));
+            [open setRepresentedObj:[NSDictionary dictionaryWithObjectsAndKeys:@"open", @"op", args, @"args", nil]];
+            [open setEnabled:![controller busyTransaction]];
+        }
         if ([pkg isUpgradable]) {
-            StorePillButton *up = makePillButton(self, @"Upgrade", NSMakeRect(btnX, y + 26, 120, 36),
+            StorePillButton *up = makePillButton(self, @"Upgrade", NSMakeRect(btnX, y + (args ? 52 : 26), 120, 34),
                                                  StoreBtnPrimary, self, @selector(actionButtonClicked:));
             [up setRepresentedObj:[NSDictionary dictionaryWithObjectsAndKeys:@"pkg-action", @"op", @"upgrade-pkg", @"action", pkg, @"pkg", nil]];
             [up setEnabled:![controller busyTransaction]];
-            StorePillButton *rm = makePillButton(self, @"Remove", NSMakeRect(btnX, y + 72, 120, 34),
+            StorePillButton *rm = makePillButton(self, @"Remove", NSMakeRect(btnX, y + (args ? 92 : 72), 120, 34),
                                                  StoreBtnDestructive, self, @selector(actionButtonClicked:));
             [rm setRepresentedObj:[NSDictionary dictionaryWithObjectsAndKeys:@"pkg-action", @"op", @"remove-pkg", @"action", pkg, @"pkg", nil]];
             [rm setEnabled:![controller busyTransaction]];
         } else if ([pkg isInstalled]) {
-            StorePillButton *rm = makePillButton(self, @"Remove", NSMakeRect(btnX, y + 50, 120, 36),
+            StorePillButton *rm = makePillButton(self, @"Remove", NSMakeRect(btnX, y + (args ? 64 : 50), 120, 36),
                                                  StoreBtnDestructive, self, @selector(actionButtonClicked:));
             [rm setRepresentedObj:[NSDictionary dictionaryWithObjectsAndKeys:@"pkg-action", @"op", @"remove-pkg", @"action", pkg, @"pkg", nil]];
             [rm setEnabled:![controller busyTransaction]];
@@ -848,7 +917,7 @@ static CGFloat sidebarRowY(NSUInteger idx, CGFloat height) {
                                    [NSNumber numberWithUnsignedInteger:pillCats[i]], @"cat", nil]];
             px += pw + 10;
         }
-        y += 88;
+        y += 48 + 20 + 36; // category row, statistics and bottom margin
     } else if ([controller activeCategory] == StoreCategoryRepositories) {
         // REPOSITORIES MANAGER
         CGFloat formY = y;
@@ -997,8 +1066,10 @@ static CGFloat sidebarRowY(NSUInteger idx, CGFloat height) {
         LMLabel(secTag, px + 9, y + 89, tw - 12, 11, YES, 0x4b5870);
         px += tw + 8;
         if ([pkg isInstalled]) {
-            LMFill(NSMakeRect(px, y + 84, 82, 24), kGreenSoft, 12);
-            LMLabel(@"Installed", px + 14, y + 89, 64, 11, YES, kGreen);
+            CGFloat textW = [@"Installed" sizeWithAttributes:ta].width;
+            CGFloat pillW = ceil(textW) + 24;
+            LMFill(NSMakeRect(px, y + 84, pillW, 24), kGreenSoft, 12);
+            LMLabel(@"Installed", px + (pillW - textW) / 2.0, y + 89, ceil(textW) + 2, 11, YES, kGreen);
         }
         y += 136 + 18;
 
@@ -1127,14 +1198,24 @@ static CGFloat sidebarRowY(NSUInteger idx, CGFloat height) {
         if ([featured count] > 0) {
             StorePackage *hero = [featured objectAtIndex:0];
             NSRect hr = NSMakeRect(pad, y, innerW, 180);
-            NSGradient *hg = [[[NSGradient alloc] initWithStartingColor:LMColor(0x1b52cf)
-                                                            endingColor:LMColor(0x4b74f3)] autorelease];
-            [hg drawInBezierPath:[NSBezierPath bezierPathWithRoundedRect:hr xRadius:16 yRadius:16] angle:25];
-            // Decorative translucent rings on right
+            NSColor *from = LMColor(0x1b52cf), *to = LMColor(0x4b74f3);
+            if (LMIsDark()) {
+                // LMColor lightens accents for dark surfaces. White text needs a deeper fill.
+                unsigned int accent = LMPaletteCurrent().accentFill;
+                from = LMRawColor(LMMixHex(accent, 0x000000, 0.36));
+                to = LMRawColor(LMMixHex(accent, 0x000000, 0.20));
+            }
+            NSGradient *hg = [[[NSGradient alloc] initWithStartingColor:from endingColor:to] autorelease];
+            NSBezierPath *cardPath = [NSBezierPath bezierPathWithRoundedRect:hr xRadius:16 yRadius:16];
+            [hg drawInBezierPath:cardPath angle:25];
+            // Decorative translucent rings on right, clipped to the card
+            [NSGraphicsContext saveGraphicsState];
+            [cardPath addClip];
             [[LMColor(kWhite) colorWithAlphaComponent:0.10] setFill];
             [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMaxX(hr) - 210, y - 30, 220, 220)] fill];
             [[LMColor(kWhite) colorWithAlphaComponent:0.08] setFill];
             [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMaxX(hr) - 140, y + 40, 130, 130)] fill];
+            [NSGraphicsContext restoreGraphicsState];
             drawAppBadge(hero, NSMaxX(hr) - 134, y + 48, 84);
 
             LMFill(NSMakeRect(pad + 28, y + 22, 148, 22), 0x3769e2, 11);
@@ -1472,6 +1553,32 @@ static CGFloat sidebarRowY(NSUInteger idx, CGFloat height) {
     return tf;
 }
 
+// AppKit controls keep the colors they are given. Views that draw themselves
+// resolve colors on each pass and only need a redraw.
+- (void)appearanceChanged:(NSNotification *)note {
+    NSColor *canvas = LMColor(kCanvasBg), *ink = LMColor(kInk);
+    [stageScroll setBackgroundColor:canvas];
+    [[stageScroll contentView] setBackgroundColor:canvas];
+    [stageScroll setNeedsDisplay:YES];
+    for (NSTextField *field in [NSArray arrayWithObjects:searchField, repoIdField, repoUriField,
+                                repoSuiteField, repoCompField, repoKeyField, nil])
+        [field setTextColor:ink];
+    [lightboxCaption setTextColor:ink];
+    for (NSView *view in [[confirmWindow contentView] subviews]) {
+        if ([view isKindOfClass:[NSScrollView class]]) {
+            NSScrollView *preview = (NSScrollView *)view;
+            NSTextView *text = [preview documentView];
+            [text setBackgroundColor:LMColorSurfaceBg()];
+            [text setTextColor:ink];
+            [preview setBackgroundColor:LMColorSurfaceBg()];
+            [[preview contentView] setBackgroundColor:LMColorSurfaceBg()];
+            [preview setNeedsDisplay:YES];
+        }
+    }
+    [surface setNeedsDisplay:YES];
+    [stageView setNeedsDisplay:YES];
+}
+
 - (void)startApplication {
     [self parseLaunchArguments];
     [self loadLumenTheme];
@@ -1519,7 +1626,7 @@ static CGFloat sidebarRowY(NSUInteger idx, CGFloat height) {
     searchField = [[[NSSearchField alloc] initWithFrame:NSMakeRect(600, 16, 280, 32)] autorelease];
     [searchField setFont:LMFont(13, NO)];
     [searchField setTextColor:LMColor(kInk)];
-    [[searchField cell] setPlaceholderString:@"Search Debian APT packages…"];
+    [[searchField cell] setPlaceholderString:@"Search apps and packages…"];
     [searchField setTarget:self];
     [searchField setAction:@selector(searchSubmitted:)];
     [surface addSubview:searchField];
@@ -1554,10 +1661,14 @@ static CGFloat sidebarRowY(NSUInteger idx, CGFloat height) {
     [stageScroll setHasHorizontalScroller:NO];
     [stageScroll setAutohidesScrollers:YES];
     [stageScroll setDrawsBackground:YES];
-    [stageScroll setBackgroundColor:LMColor(kCanvasBg)];
     stageView = [[[StoreStageView alloc] initWithFrame:NSMakeRect(0, 0, 960, 696) controller:self] autorelease];
     [stageScroll setDocumentView:stageView];
     [surface addSubview:stageScroll];
+    [self appearanceChanged:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(appearanceChanged:)
+                                                 name:LMAppearanceDidChangeNotification
+                                               object:nil];
 
     if (LMHeaderClass()) {
         [LMHeaderClass() attachTo:surface title:@"Store" menuX:178];
@@ -1604,7 +1715,7 @@ static CGFloat sidebarRowY(NSUInteger idx, CGFloat height) {
     [searchField setFrame:NSMakeRect(searchX, 16, searchW, 32)];
 
     CGFloat topY = kToolbarH + ([statusBannerText length] ? kBannerH : 0);
-    [stageScroll setFrame:NSMakeRect(kSidebarW, topY, w - kSidebarW, MAX(120, h - topY))];
+    [stageScroll setFrame:NSMakeRect(kSidebarW, topY, w - kSidebarW, MAX(120, h - topY - 12))];
 
     // Banner action buttons (re-added cleanly on surface if banner active)
     for (NSView *v in [[[surface subviews] copy] autorelease]) {
@@ -1968,6 +2079,7 @@ static CGFloat sidebarRowY(NSUInteger idx, CGFloat height) {
     makePillButton(cv, @"Cancel", NSMakeRect(306, 20, 100, 36), StoreBtnSecondary, self, @selector(cancelConfirmation:));
     if (!previewOnly) makePillButton(cv, @"Confirm & Apply", NSMakeRect(416, 20, 120, 36), StoreBtnPrimary, self, @selector(confirmTransaction:));
 
+    [self appearanceChanged:nil];
     [confirmWindow center];
     [confirmWindow makeKeyAndOrderFront:nil];
 

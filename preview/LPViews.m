@@ -49,6 +49,43 @@ static void drawRoundedStroke(NSRect r, CGFloat radius, int hex, CGFloat lineW) 
     [p stroke];
 }
 
+// The color LMFill paints for a pane-sized surface. Scroll and clip views must
+// use the same mapping as the document views they sit behind.
+static NSColor *surfaceColor(int hex) {
+    LMPalette p = LMPaletteCurrent();
+    return LMRawColor(LMMapFillHexForPalette(hex, NSMakeRect(0, 0, 100, 100), &p));
+}
+
+static CGFloat clipHeight(NSView *documentView) {
+    NSScrollView *scroll = [documentView enclosingScrollView];
+    return scroll ? NSHeight([[scroll contentView] bounds]) : 0;
+}
+
+// Three-quarter circle ending in a solid arrowhead, in a 16 pt flipped box.
+// Uses the current stroke and fill color.
+static void drawRotateArrow(CGFloat x, CGFloat y, BOOL right, CGFloat lw) {
+    const CGFloat radius = 5.4, side = right ? 1.0 : -1.0;
+    NSPoint c = NSMakePoint(x + 8.0, y + 8.5);
+    NSBezierPath *arc = [NSBezierPath bezierPath];
+    [arc setLineWidth:lw];
+    [arc setLineCapStyle:NSRoundLineCapStyle];
+    [arc appendBezierPathWithArcWithCenter:c radius:radius
+                                startAngle:right ? 30.0 : 150.0
+                                  endAngle:right ? 310.0 : 230.0
+                                 clockwise:!right];
+    [arc stroke];
+
+    CGFloat a = 310.0 * M_PI / 180.0;
+    CGFloat ex = cos(a) * radius, ey = sin(a) * radius;
+    CGFloat tx = -sin(a), ty = cos(a);
+    NSBezierPath *head = [NSBezierPath bezierPath];
+    [head moveToPoint:NSMakePoint(c.x + side * (ex + tx * 3.8), c.y + ey + ty * 3.8)];
+    [head lineToPoint:NSMakePoint(c.x + side * (ex - tx * 0.8 + ty * 3.2), c.y + ey - ty * 0.8 - tx * 3.2)];
+    [head lineToPoint:NSMakePoint(c.x + side * (ex - tx * 0.8 - ty * 3.2), c.y + ey - ty * 0.8 + tx * 3.2)];
+    [head closePath];
+    [head fill];
+}
+
 static void drawLPGlyph(LPGlyph g, CGFloat x, CGFloat y, int hex, CGFloat lw) {
     if (g == LPGlyphNone) return;
     [LMColor(hex) setStroke];
@@ -96,30 +133,12 @@ static void drawLPGlyph(LPGlyph g, CGFloat x, CGFloat y, int hex, CGFloat lw) {
             [p stroke];
             break;
         }
-        case LPGlyphRotateLeft: {
-            [p appendBezierPathWithArcWithCenter:NSMakePoint(x + 8, y + 8.5)
-                                          radius:5.0
-                                      startAngle:210
-                                        endAngle:90
-                                       clockwise:YES];
-            [p moveToPoint:NSMakePoint(x + 3, y + 6.5)];
-            [p lineToPoint:NSMakePoint(x + 3, y + 3)];
-            [p lineToPoint:NSMakePoint(x + 6.5, y + 3)];
-            [p stroke];
+        case LPGlyphRotateLeft:
+            drawRotateArrow(x, y, NO, lw);
             break;
-        }
-        case LPGlyphRotateRight: {
-            [p appendBezierPathWithArcWithCenter:NSMakePoint(x + 8, y + 8.5)
-                                          radius:5.0
-                                      startAngle:90
-                                        endAngle:330
-                                       clockwise:YES];
-            [p moveToPoint:NSMakePoint(x + 13, y + 6.5)];
-            [p lineToPoint:NSMakePoint(x + 13, y + 3)];
-            [p lineToPoint:NSMakePoint(x + 9.5, y + 3)];
-            [p stroke];
+        case LPGlyphRotateRight:
+            drawRotateArrow(x, y, YES, lw);
             break;
-        }
         case LPGlyphCrop: {
             [p moveToPoint:NSMakePoint(x + 4, y + 1.5)];
             [p lineToPoint:NSMakePoint(x + 4, y + 12)];
@@ -651,7 +670,8 @@ static const CGFloat kOutlineRowH = 28.0;
             h = MAX(200, 16 + [doc pageCount] * kThumbCellH);
         }
     }
-    [self setFrame:NSMakeRect(0, 0, w, h)];
+    [self setFrame:NSMakeRect(0, 0, w, MAX(h, clipHeight(self)))];
+    [self setNeedsDisplay:YES];
 }
 
 - (void)drawRect:(NSRect)dirty {
@@ -778,7 +798,8 @@ static const CGFloat kPageGap   = 22.0;
     [pageRects removeAllObjects];
     LPDocument *doc = [controller document];
     if (!doc || [doc pageCount] == 0) {
-        [self setFrame:NSMakeRect(0, 0, MAX(200, viewportW), 200)];
+        [self setFrame:NSMakeRect(0, 0, MAX(200, viewportW), MAX(200, clipHeight(self)))];
+        [self setNeedsDisplay:YES];
         return;
     }
 
@@ -813,8 +834,9 @@ static const CGFloat kPageGap   = 22.0;
         y += ph + kPageGap;
     }
 
-    CGFloat canvasH = MAX(400.0, y + kCanvasPad - kPageGap);
+    CGFloat canvasH = MAX(MAX(400.0, clipHeight(self)), y + kCanvasPad - kPageGap);
     [self setFrame:NSMakeRect(0, 0, canvasW, canvasH)];
+    [self setNeedsDisplay:YES];
 }
 
 - (NSRect)rectForPage:(NSUInteger)pageIndex {
@@ -1536,6 +1558,10 @@ static const CGFloat kPageGap   = 22.0;
 
 // --- LPWindowController ---
 
+@interface LPWindowController (Appearance)
+- (void)applyAppearance;
+@end
+
 @implementation LPWindowController
 
 - (void)dealloc {
@@ -1809,7 +1835,6 @@ static const CGFloat kPageGap   = 22.0;
     [sidebarScroll setHasHorizontalScroller:NO];
     [sidebarScroll setAutohidesScrollers:NO];
     [sidebarScroll setDrawsBackground:YES];
-    [sidebarScroll setBackgroundColor:LMColor(kSidebarBg)];
     thumbnailView = [[[LPThumbnailListView alloc] initWithFrame:NSMakeRect(0, 0, kSidebarW - 14, 500) controller:self] autorelease];
     [sidebarScroll setDocumentView:thumbnailView];
     [surface addSubview:sidebarScroll];
@@ -1821,7 +1846,6 @@ static const CGFloat kPageGap   = 22.0;
     [canvasScroll setHasHorizontalScroller:YES];
     [canvasScroll setAutohidesScrollers:NO];
     [canvasScroll setDrawsBackground:YES];
-    [canvasScroll setBackgroundColor:LMColor(kCanvasBg)];
     canvasView = [[[LPDocumentCanvasView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) controller:self] autorelease];
     [canvasScroll setDocumentView:canvasView];
     [surface addSubview:canvasScroll];
@@ -1831,6 +1855,12 @@ static const CGFloat kPageGap   = 22.0;
                                              selector:@selector(canvasScrolled:)
                                                  name:NSViewBoundsDidChangeNotification
                                                object:[canvasScroll contentView]];
+
+    [self applyAppearance];
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
+    [center addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
 
     // --- Right Document Inspector ---
     inspectorView = [[[LPInspectorView alloc] initWithFrame:NSMakeRect(0, 0, kInspectorW, 600) controller:self] autorelease];
@@ -1857,6 +1887,23 @@ static const CGFloat kPageGap   = 22.0;
 
     fprintf(stderr, "Preview ready: %s\n", document ? [[document fileName] UTF8String] : "(empty)");
     fflush(stderr);
+}
+
+- (void)applyAppearance {
+    [sidebarScroll setBackgroundColor:surfaceColor(kSidebarBg)];
+    [[sidebarScroll contentView] setBackgroundColor:surfaceColor(kSidebarBg)];
+    [canvasScroll setBackgroundColor:surfaceColor(kCanvasBg)];
+    [[canvasScroll contentView] setBackgroundColor:surfaceColor(kCanvasBg)];
+    [searchField setTextColor:LMColor(kInk)];
+}
+
+- (void)appearanceChanged:(NSNotification *)note {
+    [self applyAppearance];
+    [[window contentView] setNeedsDisplay:YES];
+    for (NSView *view in [NSArray arrayWithObjects:sidebarScroll, [sidebarScroll contentView], thumbnailView,
+                          canvasScroll, [canvasScroll contentView], canvasView, inspectorView, nil])
+        [view setNeedsDisplay:YES];
+    for (NSView *view in [surface subviews]) [view setNeedsDisplay:YES];
 }
 
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
@@ -2084,7 +2131,7 @@ static const CGFloat kPageGap   = 22.0;
         CGFloat cx = showSide ? kSidebarW : 0;
         CGFloat cw = w - cx - (showInsp ? kInspectorW : 0);
         [canvasScroll setFrame:NSMakeRect(cx, y, MAX(200, cw), bodyH)];
-        [canvasView rebuildLayoutForViewportWidth:MAX(200, cw - 16)];
+        [canvasView rebuildLayoutForViewportWidth:MAX(200, NSWidth([[canvasScroll contentView] bounds]))];
     }
 
     // Footer prev/next page buttons flanking center page label
@@ -2146,7 +2193,7 @@ static const CGFloat kPageGap   = 22.0;
 }
 
 - (void)refreshDocumentViews {
-    [canvasView rebuildLayoutForViewportWidth:MAX(200, NSWidth([canvasScroll bounds]) - 16)];
+    [canvasView rebuildLayoutForViewportWidth:MAX(200, NSWidth([[canvasScroll contentView] bounds]))];
     [canvasView setNeedsDisplay:YES];
     [thumbnailView rebuildLayout];
     [thumbnailView setNeedsDisplay:YES];

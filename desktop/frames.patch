@@ -1,0 +1,212 @@
+--- /dev/null
++++ b/include/lumen-frame.h
+@@ -0,0 +1,35 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#pragma once
++#include "buffer.h"
++#include "common/graphic-helpers.h"
++
++/* Logical pixels, with the stroke entirely inside the existing bounds. */
++static struct lab_data_buffer *
++lumen_frame(int width, int height, double radius, float *fill, float *stroke)
++{
++	struct lab_data_buffer *buf = buffer_create_cairo(width, height, 1);
++	if (!buf) {
++		return NULL;
++	}
++	cairo_t *cr = cairo_create(buf->surface);
++	double q = 1.5707963267948966;
++	double r = radius - (stroke ? 0.5 : 0);
++	double right = width - radius, bottom = height - radius;
++	cairo_arc(cr, right, radius, r, -q, 0);
++	cairo_arc(cr, right, bottom, r, 0, q);
++	cairo_arc(cr, radius, bottom, r, q, 2 * q);
++	cairo_arc(cr, radius, radius, r, 2 * q, 3 * q);
++	cairo_close_path(cr);
++	if (fill) {
++		set_cairo_color(cr, fill);
++		cairo_fill_preserve(cr);
++	}
++	if (stroke) {
++		set_cairo_color(cr, stroke);
++		cairo_set_line_width(cr, 1);
++		cairo_stroke(cr);
++	}
++	cairo_destroy(cr);
++	cairo_surface_flush(buf->surface);
++	return buf;
++}
+--- a/include/ssd-internal.h
++++ b/include/ssd-internal.h
+@@ -49,6 +49,7 @@
+ };
+ 
+ struct ssd {
++	struct wlr_scene_tree *rim;
+ 	struct view *view;
+ 	struct wlr_scene_tree *tree;
+ 
+--- a/src/menu/menu.c
++++ b/src/menu/menu.c
+@@ -31,6 +31,7 @@
+ #include "view.h"
+ #include "node.h"
+ #include "theme.h"
++#include "lumen-frame.h"
+ 
+ #define PIPEMENU_MAX_BUF_SIZE 1048576  /* 1 MiB */
+ #define PIPEMENU_TIMEOUT_IN_MS 4000    /* 4 seconds */
+@@ -180,7 +181,22 @@
+ 	/* Create background */
+ 	int bg_width = menu->size.width
+ 		- 2 * theme->menu_border_width;
+-	wlr_scene_rect_create(tree, bg_width, theme->menu_item_height, bg_color);
++	if (menu->id && !strcmp(menu->id, "client-menu")) {
++		/* Preserve full row hit targets, including the transparent inset. */
++		float clear[4] = {0};
++		wlr_scene_rect_create(tree, bg_width, theme->menu_item_height, clear);
++		if (bg_color == theme->menu_items_active_bg_color) {
++			struct lab_data_buffer *hover = lumen_frame(bg_width - 10,
++				theme->menu_item_height - 6, 6, bg_color, NULL);
++			if (hover) {
++				struct wlr_scene_buffer *row = wlr_scene_buffer_create(tree, &hover->base);
++				wlr_scene_node_set_position(&row->node, 5, 3);
++				wlr_buffer_drop(&hover->base);
++			}
++		}
++	} else {
++		wlr_scene_rect_create(tree, bg_width, theme->menu_item_height, bg_color);
++	}
+ 
+ 	int arrow_width = item->arrow ?
+ 		font_width(&rc.font_menuitem, item->arrow) : 0;
+@@ -290,7 +306,8 @@
+ 
+ 	/* Item background nodes */
+ 	wlr_scene_rect_create(menuitem->normal_tree, bg_width, bg_height,
+-		theme->menu_items_bg_color);
++		menu->id && !strcmp(menu->id, "client-menu")
++			? (float[4]){0} : theme->menu_items_bg_color);
+ 
+ 	/* Draw separator line */
+ 	int line_width = bg_width - 2 * theme->menu_separator_padding_width;
+@@ -411,6 +428,16 @@
+ 	}
+ 	menu->size.height = item_y + theme->menu_border_width;
+ 
++	if (menu->id && !strcmp(menu->id, "client-menu")) {
++		struct lab_data_buffer *frame = lumen_frame(menu->size.width,
++			menu->size.height, 9, theme->menu_items_bg_color, theme->menu_border_color);
++		if (frame) {
++			struct wlr_scene_buffer *bg = wlr_scene_buffer_create(menu->scene_tree, &frame->base);
++			wlr_scene_node_lower_to_bottom(&bg->node);
++			wlr_buffer_drop(&frame->base);
++			return;
++		}
++	}
+ 	float transparent[4] = {0};
+ 	struct scaled_rect_buffer *bg_buffer = scaled_rect_buffer_create(
+ 		menu->scene_tree, menu->size.width, menu->size.height,
+--- a/src/ssd/ssd.c
++++ b/src/ssd/ssd.c
+@@ -13,6 +13,7 @@
+ #include "labwc.h"
+ #include "ssd-internal.h"
+ #include "theme.h"
++#include "lumen-frame.h"
+ #include "view.h"
+ 
+ struct border
+@@ -228,6 +229,57 @@
+ 	}
+ }
+ 
++static bool
++rim_ignore_input(struct wlr_scene_buffer *buffer, double *sx, double *sy)
++{
++	return false;
++}
++
++static void
++rim_update(struct ssd *ssd)
++{
++	struct view *view = ssd->view;
++	int w = view->current.width, h = view->current.height + ssd->titlebar.height;
++	if (ssd->rim) {
++		wlr_scene_node_destroy(&ssd->rim->node);
++		ssd->rim = NULL;
++	}
++	if (!rc.theme_name || strcasecmp(rc.theme_name, "LumenStep-Dark")
++			|| view->maximized == VIEW_AXIS_BOTH || view->fullscreen
++			|| view->shaded || w < 48 || view->current.height < 48) {
++		return;
++	}
++
++	/* Slice one tiny outline into four corners and four stretchable
++	 * edges. Keep the middle empty and the SSD margins unchanged. */
++	const int r = 12;
++	float white[] = { .19f, .19f, .19f, .19f };
++	struct lab_data_buffer *buf = lumen_frame(2*r+1, 2*r+1, r, NULL, white);
++	if (!buf) {
++		return;
++	}
++	ssd->rim = wlr_scene_tree_create(view->scene_tree);
++	wlr_scene_node_set_position(&ssd->rim->node, 0, -ssd->titlebar.height);
++	int x[] = {0, r, w-r, w}, y[] = {0, r, h-r, h};
++	int src[] = {0, r, r+1, 2*r+1};
++	for (int i = 0; i < 3; ++i) {
++		for (int j = 0; j < 3; ++j) {
++			if (i == 1 && j == 1) {
++				continue;
++			}
++			struct wlr_scene_buffer *part = wlr_scene_buffer_create(
++				ssd->rim, &buf->base);
++			part->point_accepts_input = rim_ignore_input;
++			struct wlr_fbox box = {src[i], src[j],
++				src[i+1] - src[i], src[j+1] - src[j]};
++			wlr_scene_buffer_set_source_box(part, &box);
++			wlr_scene_buffer_set_dest_size(part, x[i+1]-x[i], y[j+1]-y[j]);
++			wlr_scene_node_set_position(&part->node, x[i], y[j]);
++		}
++	}
++	wlr_buffer_drop(&buf->base);
++}
++
+ struct ssd *
+ ssd_create(struct view *view, bool active)
+ {
+@@ -256,6 +308,7 @@
+ 	ssd_set_active(ssd, active);
+ 	ssd_enable_keybind_inhibit_indicator(ssd, view->inhibits_keybinds);
+ 	ssd->state.geometry = view->current;
++	rim_update(ssd);
+ 
+ 	return ssd;
+ }
+@@ -318,6 +371,7 @@
+ 		ssd_titlebar_update(ssd);
+ 		ssd_border_update(ssd);
+ 		ssd_shadow_update(ssd);
++		rim_update(ssd);
+ 	}
+ 
+ 	if (update_extents) {
+@@ -336,6 +390,7 @@
+ 	ssd_border_update(ssd);
+ 	ssd_extents_update(ssd);
+ 	ssd_shadow_update(ssd);
++	rim_update(ssd);
+ 	ssd->margin = ssd_thickness(ssd->view);
+ }
+ 
+@@ -355,6 +410,10 @@
+ 		hover_state->button = NULL;
+ 	}
+ 
++	if (ssd->rim) {
++		wlr_scene_node_destroy(&ssd->rim->node);
++	}
++
+ 	/* Destroy subcomponents */
+ 	ssd_titlebar_destroy(ssd);
+ 	ssd_border_destroy(ssd);

@@ -14,8 +14,7 @@ static const int kMuted = 0x636e82;
 static const int kBlue = 0x2266e3;
 static const int kBlueDark = 0x1850ba;
 static const int kBlueSoft = 0xe3edff;
-static const int kRowActive = 0xeef4ff;
-static const int kRowHover = 0xf5f8fd;
+static const int kRowInk = 0x475569; // Secondary text on a highlighted row
 static const int kSidebarBg = 0xf2f5fb;
 static const int kCanvasBg = 0xf6f8fc;
 static const int kWhite = 0xffffff;
@@ -25,6 +24,13 @@ static const int kGreenSoft = 0xe3f6ed;
 static const int kAmber = 0xb45309;
 static const int kAmberSoft = 0xfef3c7;
 static const int kRed = 0xc93549;
+
+// Accent-tinted highlight over the table card. Returns a resolved color.
+static unsigned int rowHighlight(BOOL current) {
+    LMPalette p = LMPaletteCurrent();
+    double amount = p.dark ? (current ? 0.26 : 0.16) : (current ? 0.10 : 0.06);
+    return LMMixHex(p.controlBg, p.accentFill, amount);
+}
 
 static void strokePath(NSBezierPath *p, int hex, CGFloat width) {
     [p setLineWidth:width];
@@ -119,6 +125,13 @@ typedef enum {
     MGExport
 } MusicGlyph;
 
+// LMFill maps surfaces, so dark ink hexes stay dark there. Icon parts need the
+// foreground mapping used by the strokes and triangles.
+static void fillInk(NSRect r, int hex, CGFloat radius) {
+    [LMColor(hex) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] fill];
+}
+
 static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
     CGFloat cx = NSMidX(r), cy = NSMidY(r);
     CGFloat s = MIN(NSWidth(r), NSHeight(r));
@@ -136,12 +149,12 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
         }
         case MGPause: {
             CGFloat bw = s * 0.22, bh = s * 0.64, gap = s * 0.16;
-            LMFill(NSMakeRect(cx - gap * 0.5 - bw, cy - bh * 0.5, bw, bh), hex, 1.5);
-            LMFill(NSMakeRect(cx + gap * 0.5, cy - bh * 0.5, bw, bh), hex, 1.5);
+            fillInk(NSMakeRect(cx - gap * 0.5 - bw, cy - bh * 0.5, bw, bh), hex, 1.5);
+            fillInk(NSMakeRect(cx + gap * 0.5, cy - bh * 0.5, bw, bh), hex, 1.5);
             return;
         }
         case MGPrev: {
-            LMFill(NSMakeRect(cx - s * 0.34, cy - s * 0.30, s * 0.12, s * 0.60), hex, 1.0);
+            fillInk(NSMakeRect(cx - s * 0.34, cy - s * 0.30, s * 0.12, s * 0.60), hex, 1.0);
             [p moveToPoint:NSMakePoint(cx + s * 0.32, cy - s * 0.30)];
             [p lineToPoint:NSMakePoint(cx - s * 0.16, cy)];
             [p lineToPoint:NSMakePoint(cx + s * 0.32, cy + s * 0.30)];
@@ -151,7 +164,7 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
             return;
         }
         case MGNext: {
-            LMFill(NSMakeRect(cx + s * 0.22, cy - s * 0.30, s * 0.12, s * 0.60), hex, 1.0);
+            fillInk(NSMakeRect(cx + s * 0.22, cy - s * 0.30, s * 0.12, s * 0.60), hex, 1.0);
             [p moveToPoint:NSMakePoint(cx - s * 0.32, cy - s * 0.30)];
             [p lineToPoint:NSMakePoint(cx + s * 0.16, cy)];
             [p lineToPoint:NSMakePoint(cx - s * 0.32, cy + s * 0.30)];
@@ -254,7 +267,7 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
             NSBezierPath *c = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 6, cy - 6, 12, 12)];
             strokePath(c, hex, 1.5);
             LMLine(cx, cy - 1, cx, cy + 3.5, hex, 1.6);
-            LMFill(NSMakeRect(cx - 1, cy - 4, 2, 2), hex, 1.0);
+            fillInk(NSMakeRect(cx - 1, cy - 4, 2, 2), hex, 1.0);
             return;
         }
         case MGHeart: {
@@ -444,6 +457,13 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
 // Sidebar View
 // ============================================================================
 
+// The engine keeps the raw driver name for logs.
+static NSString *friendlyOutputName(NSString *driver) {
+    if (![driver length]) return @"Ready";
+    if ([driver rangeOfString:@"null" options:NSCaseInsensitiveSearch].location != NSNotFound) return @"System Output";
+    return driver;
+}
+
 @interface LMSidebarView : NSView {
     LMMusicController *controller;
 }
@@ -526,7 +546,7 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
     int dotColor = [eng isPlaying] ? kGreen : (isNull ? kAmber : kBlue);
     LMFill(NSMakeRect(22, NSMinY(card) + 14, 8, 8), dotColor, 4.0);
     LMLabel(@"AUDIO OUTPUT", 36, NSMinY(card) + 10, w - 60, 10, YES, kMuted);
-    LMLabel([eng activeDriverName] ?: @"Ready", 22, NSMinY(card) + 25, w - 44, 12, YES, kInk);
+    LMLabel(friendlyOutputName([eng activeDriverName]), 22, NSMinY(card) + 25, w - 44, 12, YES, kInk);
     double totalSec = 0;
     for (LMTrack *t in [[controller library] allTracks]) totalSec += [t duration];
     NSString *summary = [NSString stringWithFormat:@"%lu tracks • %@",
@@ -627,6 +647,16 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
         bg = kAmberSoft; fg = kAmber;
     }
     LMFill(r, bg, 6.0);
+    LMPalette p = LMPaletteCurrent();
+    if (p.dark && fg == kBlue) {
+        // accentText is tuned for cards, not for the accent-tinted badge.
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(10.5, YES), NSFontAttributeName,
+            LMRawColor(LMAccentForSurfaceText(p.accent, p.accentSoft, YES)), NSForegroundColorAttributeName, nil];
+        [LMFit(fmt ?: @"AUDIO", NSWidth(r) - 10, attrs)
+            drawInRect:NSMakeRect(NSMinX(r) + 7, NSMinY(r) + 3, NSWidth(r) - 10, 16.5) withAttributes:attrs];
+        return;
+    }
     LMLabel(fmt ?: @"AUDIO", NSMinX(r) + 7, NSMinY(r) + 3, NSWidth(r) - 10, 10.5, YES, fg);
 }
 
@@ -751,10 +781,13 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
             BOOL isCurrent = (t == playing);
             BOOL isSel = (t == selected);
 
-            if (isCurrent) {
-                LMFill(NSMakeRect(26, ry + 1, w - 52, 44), kRowActive, 6.0);
-            } else if (isSel) {
-                LMFill(NSMakeRect(26, ry + 1, w - 52, 44), kRowHover, 6.0);
+            BOOL lit = isCurrent || isSel;
+            int secondary = lit ? kRowInk : kMuted;
+
+            if (lit) {
+                [LMRawColor(rowHighlight(isCurrent)) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(26, ry + 1, w - 52, 44)
+                                                 xRadius:6.0 yRadius:6.0] fill];
             }
             if (i + 1 < [tracks count]) {
                 LMLine(40, ry + 45.5, w - 40, ry + 45.5, 0xf0f3f8, 1.0);
@@ -766,31 +799,33 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
                 for (int bar = 0; bar < 3; bar++) {
                     CGFloat phase = 0.5 + 0.5 * sin((double)(tick + bar * 2) * 0.7);
                     CGFloat bh = 5.0 + MIN(12.0, 12.0 * lvl * (0.4 + 0.6 * phase));
-                    LMFill(NSMakeRect(colNum + bar * 4.5, ry + 29 - bh, 3.0, bh), kBlue, 1.2);
+                    [LMColorAccentText() setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(colNum + bar * 4.5, ry + 29 - bh, 3.0, bh)
+                                                     xRadius:1.2 yRadius:1.2] fill];
                 }
             } else {
                 NSString *num = [t trackNumber] > 0
                     ? [NSString stringWithFormat:@"%ld", (long)[t trackNumber]]
                     : [NSString stringWithFormat:@"%lu", (unsigned long)(i + 1)];
-                LMLabel(num, colNum, ry + 14, 28, 12, isCurrent, isCurrent ? kBlue : kMuted);
+                LMLabel(num, colNum, ry + 14, 28, 12, isCurrent, isCurrent ? kInk : secondary);
             }
 
             // Title & artist
-            LMLabel([t title], colTitle, ry + 7, colAlbum - colTitle - 14, 13, YES, isCurrent ? kBlue : kInk);
-            LMLabel([t artist], colTitle, ry + 24, colAlbum - colTitle - 14, 11.5, NO, kMuted);
+            LMLabel([t title], colTitle, ry + 7, colAlbum - colTitle - 14, 13, YES, kInk);
+            LMLabel([t artist], colTitle, ry + 24, colAlbum - colTitle - 14, 11.5, NO, secondary);
 
             // Album
-            LMLabel([t album], colAlbum, ry + 14, colFmt - colAlbum - 12, 12, NO, kMuted);
+            LMLabel([t album], colAlbum, ry + 14, colFmt - colAlbum - 12, 12, NO, secondary);
 
             // Format pill
             [self drawFormatPill:[t format] atRect:NSMakeRect(colFmt, ry + 13, 46, 20)];
 
             // Quick favorite & add-to-playlist buttons
-            drawGlyph(MGHeart, NSMakeRect(colAct, ry + 15, 16, 16), [t isFavorite] ? kRed : 0xb0bacb);
-            drawGlyph(MGPlus, NSMakeRect(colAct + 24, ry + 15, 16, 16), kMuted);
+            drawGlyph(MGHeart, NSMakeRect(colAct, ry + 15, 16, 16), [t isFavorite] ? kRed : (lit ? kRowInk : 0xb0bacb));
+            drawGlyph(MGPlus, NSMakeRect(colAct + 24, ry + 15, 16, 16), secondary);
 
             // Duration
-            LMLabel([t formattedDuration], colTime, ry + 14, 48, 12, NO, isCurrent ? kBlue : kMuted);
+            LMLabel([t formattedDuration], colTime, ry + 14, 48, 12, NO, isCurrent ? kInk : secondary);
             (void)rowR;
         }
         return;
@@ -1287,7 +1322,7 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
     searchField = [[[NSSearchField alloc] initWithFrame:NSMakeRect(620, 14, 240, 32)] autorelease];
     [searchField setFont:LMFont(12.5, NO)];
     [searchField setTextColor:LMColor(kInk)];
-    [[searchField cell] setPlaceholderString:@"Search songs, artists, albums…"];
+    [[searchField cell] setPlaceholderString:@"Search music…"];
     [searchField setTarget:self];
     [searchField setAction:@selector(searchSubmitted:)];
     [surface addSubview:searchField];

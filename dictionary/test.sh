@@ -27,7 +27,8 @@ podman run --rm --network=none \
             /work/dictionary/NSScanner+Base64Encoding.m \
             /work/dictionary/LMDictStore.m \
             /work/dictionary/LMDictHistory.m \
-            $(gnustep-config --base-libs) -lz -lm
+            /work/dictionary/LMDictFormatter.m \
+            $(gnustep-config --gui-libs) -lz -lm
         /tmp/dict-unit-tests
     '
 

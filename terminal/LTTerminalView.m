@@ -597,7 +597,10 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     [self setNeedsDisplay:YES];
 }
 
+- (NSRange)findPosition { return findPosition; }
+
 - (void)findText:(NSString *)text backwards:(BOOL)backwards {
+    findPosition = NSMakeRange(0, 0);
     if (!session) return;
 
     if (!text || [text length] == 0) {
@@ -660,7 +663,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
                       col:startCol
                  matchRow:&matchRow
                  startCol:&mStart
-                   endCol:&mEnd]) {
+                   endCol:&mEnd position:&findPosition]) {
         hasFindMatch = YES;
         findMatchRow = matchRow;
         findMatchStartCol = mStart;

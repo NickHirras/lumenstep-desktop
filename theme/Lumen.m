@@ -44,11 +44,13 @@ static NSImage *branchGlyph(BOOL selected, const LMPalette *p) {
 // Uses the Class object as NSCustomImageRep's delegate so copied/transferred reps
 // never hold a dangling instance pointer.
 @interface LumenThemeImage : NSImage
++ (void)refreshNamedGlyphs;
 + (void)drawGlyphCheck:(id)rep;
 + (void)drawGlyphChecked:(id)rep;
 + (void)drawGlyphRadio:(id)rep;
 + (void)drawGlyphSelected:(id)rep;
 + (void)drawGlyphNibble:(id)rep;
++ (void)drawGlyphSearch:(id)rep;
 @end
 
 @implementation LumenThemeImage
@@ -59,25 +61,48 @@ static SEL selectorForThemeGlyph(NSString *path) {
     if ([name isEqual:@"Radio"]) return @selector(drawGlyphRadio:);
     if ([name isEqual:@"Selected"]) return @selector(drawGlyphSelected:);
     if ([name isEqual:@"common_Nibble"]) return @selector(drawGlyphNibble:);
+    if ([name isEqual:@"GSSearch"]) return @selector(drawGlyphSearch:);
     return NULL;
 }
 
-- (void)installDynamicGlyph:(SEL)sel {
-    NSArray *existing = [NSArray arrayWithArray:[self representations]];
-    for (NSImageRep *rep in existing) [self removeRepresentation:rep];
-    [self setCacheMode:NSImageCacheNever];
-    [self setSize:NSMakeSize(18, 18)];
+static void installDynamicGlyph(NSImage *image, SEL sel) {
+    NSArray *existing = [NSArray arrayWithArray:[image representations]];
+    for (NSImageRep *rep in existing) [image removeRepresentation:rep];
+    [image setCacheMode:NSImageCacheNever];
+    // NSSearchFieldCell gives its icon a 16-point column and never scales it.
+    CGFloat side = sel_isEqual(sel, @selector(drawGlyphSearch:)) ? 16 : 18;
+    [image setSize:NSMakeSize(side, side)];
     NSCustomImageRep *rep = [[[NSCustomImageRep alloc]
         initWithDrawSelector:sel delegate:[LumenThemeImage class]] autorelease];
-    [rep setSize:NSMakeSize(18, 18)];
-    [self addRepresentation:rep];
+    [rep setSize:NSMakeSize(side, side)];
+    [image addRepresentation:rep];
+}
+
+// GNUstep keeps named images across theme changes and refills them from the
+// theme's static files, so put the live glyphs back after each activation.
++ (void)refreshNamedGlyphs {
+    struct { NSString *name; SEL sel; } glyphs[] = {
+        { @"GSSwitch", @selector(drawGlyphCheck:) },
+        { @"GSSwitchSelected", @selector(drawGlyphChecked:) },
+        { @"GSRadio", @selector(drawGlyphRadio:) },
+        { @"GSRadioSelected", @selector(drawGlyphSelected:) },
+        { @"common_Nibble", @selector(drawGlyphNibble:) },
+        { @"GSSearch", @selector(drawGlyphSearch:) },
+    };
+    for (size_t i = 0; i < sizeof(glyphs) / sizeof(glyphs[0]); i++) {
+        NSImage *image = [NSImage imageNamed:glyphs[i].name];
+        if (!image) continue;
+        if (![[[image representations] lastObject] isKindOfClass:[NSCustomImageRep class]])
+            installDynamicGlyph(image, glyphs[i].sel);
+        [image recache];
+    }
 }
 
 - (id)initByReferencingFile:(NSString *)fileName {
     self = [super initByReferencingFile:fileName];
     if (!self) return nil;
     SEL sel = selectorForThemeGlyph(fileName);
-    if (sel) [self installDynamicGlyph:sel];
+    if (sel) installDynamicGlyph(self, sel);
     return self;
 }
 
@@ -85,7 +110,7 @@ static SEL selectorForThemeGlyph(NSString *path) {
     self = [super initWithContentsOfFile:fileName];
     if (!self) return nil;
     SEL sel = selectorForThemeGlyph(fileName);
-    if (sel) [self installDynamicGlyph:sel];
+    if (sel) installDynamicGlyph(self, sel);
     return self;
 }
 
@@ -151,6 +176,17 @@ static SEL selectorForThemeGlyph(NSString *path) {
     [arrows lineToPoint:NSMakePoint(13.0, 7.25)];
     [rgb(p.mutedStrong) setStroke];
     [arrows stroke];
+}
+
++ (void)drawGlyphSearch:(id)rep {
+    LMPalette p = LMPaletteCurrent();
+    NSBezierPath *glass = [NSBezierPath bezierPathWithOvalInRect:R(2.25, 5.25, 8.5, 8.5)];
+    [glass setLineWidth:1.5];
+    [glass setLineCapStyle:NSRoundLineCapStyle];
+    [glass moveToPoint:NSMakePoint(9.5, 6.5)];
+    [glass lineToPoint:NSMakePoint(13.5, 2.5)];
+    [rgb(p.muted) setStroke];
+    [glass stroke];
 }
 @end
 
@@ -494,6 +530,9 @@ static LMAppearance applicationAppearance(void) {
     NSRunLoop *rl = [NSRunLoop currentRunLoop];
     [rl addTimer:watcher forMode:NSDefaultRunLoopMode];
     [rl addTimer:watcher forMode:NSRunLoopCommonModes];
+    // GNUstep leaves this out of the common modes, which kept an open alert
+    // in its old colors while the compositor had already switched.
+    [rl addTimer:watcher forMode:NSModalPanelRunLoopMode];
 }
 
 - (void)stopWatcher {
@@ -504,14 +543,7 @@ static LMAppearance applicationAppearance(void) {
 }
 
 - (void)redrawAllWindows {
-    static NSString *const dynamicImageNames[] = {
-        @"GSSwitch", @"GSSwitchSelected", @"NSSwitch", @"NSHighlightedSwitch",
-        @"GSRadio", @"GSRadioSelected", @"NSRadioButton", @"common_Nibble"
-    };
-    for (size_t i = 0; i < sizeof(dynamicImageNames) / sizeof(dynamicImageNames[0]); i++) {
-        NSImage *img = [NSImage imageNamed:dynamicImageNames[i]];
-        if (img) [img recache];
-    }
+    [LumenThemeImage refreshNamedGlyphs];
     if (!NSApp) return;
     NSArray *windows = [NSArray arrayWithArray:[NSApp windows]];
     for (NSUInteger i = 0; i < [windows count]; i++) {
@@ -551,7 +583,13 @@ static LMAppearance applicationAppearance(void) {
     NSString *kind = NSStringFromClass([window class]);
     BOOL print = [kind isEqual:@"GSPrintPanel"], page = [kind isEqual:@"GSPageLayout"];
     BOOL info = [kind isEqual:@"GSInfoPanel"];
-    if (!print && !page && !info && ![window isKindOfClass:NSClassFromString(@"GSAlertPanel")]) return;
+    BOOL alert = [window isKindOfClass:NSClassFromString(@"GSAlertPanel")];
+    if (!print && !page && !info && !alert) return;
+    // Sheets copy a lightened, fixed color from their parent window.
+    if (alert && ![[window backgroundColor] isEqual:[NSColor windowBackgroundColor]]) {
+        [window setBackgroundColor:[NSColor windowBackgroundColor]];
+        markViewTreeNeedsDisplay([[window contentView] superview]);
+    }
     for (NSView *view in [[window contentView] subviews]) {
         NSRect r = [view frame];
         if (info && [view isKindOfClass:[NSImageView class]] && ![view isHidden] &&
@@ -730,6 +768,47 @@ static LMAppearance applicationAppearance(void) {
     [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, .5, .5) xRadius:6 yRadius:6] stroke];
 }
 
+// GNUstep normally draws the text field bezel between the two buttons.
+// Share the inset geometry with tracking, cursor placement and field editing.
+static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
+    return [cell isBezeled] && NSWidth(bounds) >= 60 ? NSInsetRect(bounds, 6, 0) : bounds;
+}
+
+- (NSRect)_overrideNSSearchFieldCellMethod_searchButtonRectForBounds:(NSRect)bounds {
+    NSRect button, rest;
+    NSDivideRect(searchContentBounds((id)self, bounds), &button, &rest, 16, NSMinXEdge);
+    return button;
+}
+
+- (NSRect)_overrideNSSearchFieldCellMethod_cancelButtonRectForBounds:(NSRect)bounds {
+    NSRect button, rest;
+    NSDivideRect(searchContentBounds((id)self, bounds), &button, &rest, 16, NSMaxXEdge);
+    return button;
+}
+
+- (NSRect)_overrideNSSearchFieldCellMethod_searchTextRectForBounds:(NSRect)bounds {
+    NSSearchFieldCell *cell = (id)self;
+    NSRect text = searchContentBounds(cell, bounds), button;
+    if ([cell searchButtonCell]) NSDivideRect(text, &button, &text, 16, NSMinXEdge);
+    if ([cell cancelButtonCell]) NSDivideRect(text, &button, &text, 16, NSMaxXEdge);
+    return text;
+}
+
+- (void)_overrideNSSearchFieldCellMethod_drawWithFrame:(NSRect)frame inView:(NSView *)view {
+    NSSearchFieldCell *cell = (id)self;
+    if (![cell isBezeled]) {
+        SEL sel = @selector(drawWithFrame:inView:);
+        IMP original = [[GSTheme theme] overriddenMethod:sel for:cell];
+        if (original) ((void(*)(id, SEL, NSRect, id))original)(cell, sel, frame, view);
+        return;
+    }
+    [[GSTheme theme] drawBorderType:NSBezelBorder frame:frame view:view];
+    [[cell searchButtonCell] drawWithFrame:[cell searchButtonRectForBounds:frame] inView:view];
+    [cell drawInteriorWithFrame:[cell searchTextRectForBounds:frame] inView:view];
+    if ([[cell stringValue] length])
+        [[cell cancelButtonCell] drawWithFrame:[cell cancelButtonRectForBounds:frame] inView:view];
+}
+
 - (NSRect)_overrideNSTextFieldCellMethod_titleRectForBounds:(NSRect)r {
     NSTextFieldCell *cell = (NSTextFieldCell *)self;
     typedef NSRect (*RectMethod)(id, SEL, NSRect);
@@ -854,7 +933,10 @@ static LMAppearance applicationAppearance(void) {
 }
 
 - (void)drawBrowserHeaderCell:(NSTableHeaderCell *)cell withFrame:(NSRect)frame inView:(NSView *)view {
-    pillOpt(frame, 5, [self currentPalette].headerCellBg, 0);
+    // GSBrowserTitleCell caches its initial color across appearance changes.
+    LMPalette p = [self currentPalette];
+    [cell setTextColor:rgb(p.headerText)];
+    pillOpt(frame, 5, p.headerCellBg, 0);
 }
 
 - (void)drawTableCornerView:(NSView *)cornerView withClip:(NSRect)aRect {
@@ -883,8 +965,28 @@ static LMAppearance applicationAppearance(void) {
 - (void)drawScrollViewRect:(NSRect)clip inView:(NSView *)view {
     NSScrollView *sc = (NSScrollView *)view;
     LMPalette p = [self currentPalette];
-    if ([sc borderType] != NSNoBorder) pillOpt([sc bounds], 5, p.controlBg, p.border);
+    NSRect bounds = [sc bounds];
+    BOOL border = [sc borderType] != NSNoBorder;
+    if (border) pillOpt(bounds, 5, p.controlBg, p.border);
     else if ([sc drawsBackground]) { [[sc backgroundColor] set]; NSRectFill(clip); }
+
+    // NSScrollView leaves a one-point gap beside each scroller. Blend it into
+    // the track so an app's fixed background color cannot show as an outline.
+    [NSGraphicsContext saveGraphicsState];
+    if (border) {
+        bounds = NSInsetRect(bounds, 1, 1);
+        [[NSBezierPath bezierPathWithRoundedRect:bounds xRadius:4 yRadius:4] addClip];
+    }
+    [rgb(p.scrollerBg) set];
+    for (int i = 0; i < 2; i++) {
+        NSScroller *s = i ? [sc horizontalScroller] : [sc verticalScroller];
+        if (!(i ? [sc hasHorizontalScroller] : [sc hasVerticalScroller]) || [s superview] != sc || [s isHidden]) continue;
+        NSRect lane = NSInsetRect([s frame], -1, -1);
+        // Reach the border. The content view covers the overlap.
+        if (border) lane = NSInsetRect(lane, -1, -1);
+        NSRectFill(NSIntersectionRect(lane, bounds));
+    }
+    [NSGraphicsContext restoreGraphicsState];
 }
 
 - (float)defaultScrollerWidth { return 14; }
@@ -975,6 +1077,9 @@ static LMAppearance applicationAppearance(void) {
 
 - (void)_overrideNSScrollerMethod_drawKnobSlotInRect:(NSRect)rect highlight:(BOOL)flag {
     LMPalette p = LMPaletteCurrent();
+    // A disabled scroller passes an inset rect, leaving an unpainted rim.
+    NSScroller *scroller = (NSScroller *)self;
+    if (![scroller isEnabled]) rect = [scroller bounds];
     pillOpt(rect, 0, flag ? p.track : p.scrollerBg, 0);
 }
 

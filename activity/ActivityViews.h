@@ -22,6 +22,7 @@ typedef enum {
     NSWindow *window;
     LAActivitySurfaceView *surface;
     NSSearchField *searchField;
+    NSTextView *fieldEditor;
 
     NSScrollView *inspectorScroll;
     NSScrollView *processScroll;

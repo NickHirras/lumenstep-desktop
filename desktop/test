@@ -90,10 +90,10 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     sleep .4
     test "$(timeout 3 wl-paste -n)" = "North Shore — Café"
     wl-paste --list-types | grep -q application/x-lumen-gnustep-owner
-    click 280 17
-    point 306 86
+    click 238 17
+    point 260 86
     grim /out/native-gallery.png
-    click 306 86
+    click 260 86
     grep -q 'Page 1 Lumen' /out/Controls.log
     wlrctl toplevel maximize app_id:Gallery
     sleep .6
@@ -181,7 +181,8 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     expect_active featherpad
     sleep .4
     check_qt_menu
-    pkill -x featherpad mousepad || true
+    pkill -x featherpad || true
+    pkill -x mousepad || true
     sleep .5
     if grep -Ei 'exception|unrecognized selector' /out/{Editor,Controls,pasteboard}.log; then exit 1; fi
     if grep -l '^Xwayland$' /proc/[0-9]*/comm; then exit 1; fi

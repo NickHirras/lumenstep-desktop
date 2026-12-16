@@ -19,6 +19,113 @@
 - (id)mailHeaderCell;
 @end
 
+// Match the dock artwork in desktop/art.py using AppKit's bottom-up coordinates.
+// Uses NSCustomImageRep so it renders cleanly in any graphics context (including
+// NSAlert/GSAlertPanel on Wayland before any window has locked focus).
+@interface MailIconDrawer : NSObject
++ (void)drawMailIcon:(id)rep;
+@end
+@implementation MailIconDrawer
++ (void)drawMailIcon:(id)rep {
+    (void)rep;
+    NSBezierPath *tile = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(1, 1, 50, 50)
+                                                      xRadius:12 yRadius:12];
+    NSGradient *blue = [[[NSGradient alloc] initWithStartingColor:LMRawColor(0x145de2)
+                                                    endingColor:LMRawColor(0x56c6ff)] autorelease];
+    [blue drawInBezierPath:tile angle:90];
+    NSBezierPath *envelope = [NSBezierPath bezierPathWithRect:NSMakeRect(9, 14, 34, 23)];
+    [envelope moveToPoint:NSMakePoint(9, 37)];
+    [envelope lineToPoint:NSMakePoint(26, 23)];
+    [envelope lineToPoint:NSMakePoint(43, 37)];
+    [envelope setLineWidth:3];
+    [envelope setLineJoinStyle:NSRoundLineJoinStyle];
+    [[NSColor whiteColor] setStroke];
+    [envelope stroke];
+}
+@end
+
+static NSImage *mailIcon(void) {
+    NSImage *image = [[[NSImage alloc] initWithSize:NSMakeSize(52, 52)] autorelease];
+    [image setCacheMode:NSImageCacheNever];
+    NSCustomImageRep *rep = [[[NSCustomImageRep alloc]
+        initWithDrawSelector:@selector(drawMailIcon:) delegate:[MailIconDrawer class]] autorelease];
+    [rep setSize:NSMakeSize(52, 52)];
+    [image addRepresentation:rep];
+    return image;
+}
+
+@interface NSPanel (GNUMailAlertAPI)
+- (void)sizePanelToFit;
+@end
+
+static NSInteger (*origAlertRunModal)(id, SEL) = NULL;
+
+// EditWindowController's windowShouldClose: acts on the return code:
+// Default = keep editing, Alternate = save to Drafts and close, Other = close.
+// GSAlertPanel returns the clicked button's tag, so each button keeps its tag
+// and only its place, title and key change. NSRunAlertPanel also reuses one
+// shared panel without resetting the default key, so undo that afterwards.
+static NSInteger lmAlertRunModal(id self, SEL _cmd) {
+    NSButton *cancel = nil, *save = nil, *discard = nil;
+    NSTextField *title = nil;
+    if ([NSThread isMainThread]) {
+        for (NSView *v in [[self contentView] subviews]) {
+            if ([v isKindOfClass:[NSButton class]]) {
+                NSButton *b = (NSButton *)v;
+                if ([b tag] == NSAlertDefaultReturn && [[b title] isEqualToString:@"Cancel"]) cancel = b;
+                else if ([b tag] == NSAlertAlternateReturn && [[b title] isEqualToString:@"Save in Drafts"]) save = b;
+                else if ([b tag] == NSAlertOtherReturn && [[b title] isEqualToString:@"No"]) discard = b;
+            } else if ([v isKindOfClass:[NSTextField class]] &&
+                       [[(NSTextField *)v stringValue] isEqualToString:@"Closing..."]) {
+                title = (NSTextField *)v;
+            }
+        }
+    }
+    if (!cancel || !save || !discard || !title) return origAlertRunModal(self, _cmd);
+
+    [title setStringValue:@"Save this draft?"];
+    [title sizeToFit];
+    [save setTitle:@"Save Draft"];
+    [save sizeToFit];
+    [discard setTitle:@"Discard"];
+    [discard sizeToFit];
+    [cancel sizeToFit];
+    // Size now so runModal does not lay the buttons out again.
+    [self sizePanelToFit];
+    NSRect right = [cancel frame];
+    [cancel setFrame:[save frame]];
+    [save setFrame:right];
+
+    NSCellImagePosition imagePosition = [cancel imagePosition];
+    [cancel setImagePosition:NSNoImage];
+    [cancel setKeyEquivalent:@"\033"];
+    [cancel setKeyEquivalentModifierMask:0];
+    [save setKeyEquivalent:@"\r"];
+    [save setKeyEquivalentModifierMask:0];
+    [save setImagePosition:NSNoImage]; // GNUstep adds a return arrow with the key
+    [save setNextKeyView:discard];
+    [discard setNextKeyView:cancel];
+    [cancel setNextKeyView:save];
+    [self makeFirstResponder:save];
+
+    NSInteger result;
+    @try {
+        result = origAlertRunModal(self, _cmd);
+    } @finally {
+        [save setKeyEquivalent:@""];
+        [cancel setKeyEquivalent:@"\r"];
+        [cancel setImagePosition:imagePosition];
+    }
+    return result;
+}
+
+static void installAlertHook(void) {
+    Method m = class_getInstanceMethod(NSClassFromString(@"GSAlertPanel"), @selector(runModal));
+    if (!m || origAlertRunModal) return;
+    origAlertRunModal = (NSInteger (*)(id, SEL))method_getImplementation(m);
+    method_setImplementation(m, (IMP)lmAlertRunModal);
+}
+
 static NSString *senderName(CWMessage *m) {
     CWInternetAddress *a=[m from];
     return [a personal] ?: [a address] ?: @"Unknown";
@@ -297,12 +404,647 @@ static void glyph(int which, CGFloat x, CGFloat y, int color) {
 @end
 
 @interface MailDemo : NSObject { NSInteger attempts; } @end
-@implementation MailDemo
-- (id)init {
-    if ((self=[super init])) [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(started:) name:NSApplicationDidFinishLaunchingNotification object:nil];
+
+// ---- Modernized Light/Dark Lumen Compose window for GNUMail EditWindowController ----
+
+@interface NSObject (GNUMailComposeAPI)
+- (BOOL)showCc;
+- (BOOL)showBcc;
+- (void)showCc:(id)sender;
+- (void)showBcc:(id)sender;
+- (void)sendMessage:(id)sender;
+- (void)insertFile:(id)sender;
+- (void)showAddressBook:(id)sender;
+- (void)saveInDrafts:(id)sender;
+- (void)_adjustWidgetsPosition;
+- (void)_updateSizeLabel;
+- (void)_loadAccessoryViews;
+@end
+
+enum {
+    ComposeGlyphSend = 0,
+    ComposeGlyphAttach,
+    ComposeGlyphAddresses,
+    ComposeGlyphDraft,
+    ComposeGlyphLock,
+    ComposeGlyphSign,
+    ComposeGlyphNone = -1
+};
+
+static void drawComposeGlyph(int which, CGFloat x, CGFloat y, unsigned int colorHex) {
+    if (which == ComposeGlyphNone) return;
+    NSBezierPath *p = [NSBezierPath bezierPath];
+    [p setLineWidth:1.5];
+    [p setLineJoinStyle:NSRoundLineJoinStyle];
+    [p setLineCapStyle:NSRoundLineCapStyle];
+#define CMOVE(a,b) [p moveToPoint:NSMakePoint(x+(a), y+(b))]
+#define CLINE(a,b) [p lineToPoint:NSMakePoint(x+(a), y+(b))]
+    switch (which) {
+        case ComposeGlyphSend:
+            CMOVE(1.5, 7.0); CLINE(15.5, 1.5); CLINE(10.0, 15.5); CLINE(7.5, 9.5); CLINE(1.5, 7.0);
+            CMOVE(7.5, 9.5); CLINE(15.5, 1.5);
+            break;
+        case ComposeGlyphAttach:
+            CMOVE(11.5, 4.5); CLINE(5.5, 10.5);
+            [p curveToPoint:NSMakePoint(x+8.3, y+13.3) controlPoint1:NSMakePoint(x+4.2, y+11.8) controlPoint2:NSMakePoint(x+7.0, y+14.6)];
+            CLINE(14.0, 7.6);
+            [p curveToPoint:NSMakePoint(x+9.2, y+2.8) controlPoint1:NSMakePoint(x+16.0, y+5.6) controlPoint2:NSMakePoint(x+11.2, y+0.8)];
+            CLINE(3.5, 8.5);
+            [p curveToPoint:NSMakePoint(x+9.8, y+14.8) controlPoint1:NSMakePoint(x+1.0, y+11.0) controlPoint2:NSMakePoint(x+7.3, y+17.3)];
+            break;
+        case ComposeGlyphAddresses:
+            [p appendBezierPathWithRoundedRect:NSMakeRect(x+2.5, y+1.5, 11.5, 13.5) xRadius:2 yRadius:2];
+            [p appendBezierPathWithOvalInRect:NSMakeRect(x+6.2, y+4.2, 4.0, 4.0)];
+            CMOVE(5.0, 12.5); CLINE(5.5, 10.6); CLINE(11.0, 10.6); CLINE(11.5, 12.5);
+            CMOVE(1.2, 5.0); CLINE(3.2, 5.0);
+            CMOVE(1.2, 11.5); CLINE(3.2, 11.5);
+            break;
+        case ComposeGlyphDraft:
+            CMOVE(3.5, 1.5); CLINE(10.5, 1.5); CLINE(13.5, 4.5); CLINE(13.5, 15.0); CLINE(3.5, 15.0); CLINE(3.5, 1.5);
+            CMOVE(10.0, 1.5); CLINE(10.0, 5.0); CLINE(13.5, 5.0);
+            CMOVE(6.0, 8.5); CLINE(11.0, 8.5);
+            CMOVE(6.0, 11.5); CLINE(10.0, 11.5);
+            break;
+        case ComposeGlyphLock:
+            [p appendBezierPathWithRoundedRect:NSMakeRect(x+3.0, y+7.5, 10.0, 7.5) xRadius:2 yRadius:2];
+            CMOVE(5.2, 7.5); CLINE(5.2, 5.2);
+            [p curveToPoint:NSMakePoint(x+10.8, y+5.2) controlPoint1:NSMakePoint(x+5.2, y+2.0) controlPoint2:NSMakePoint(x+10.8, y+2.0)];
+            CLINE(10.8, 7.5);
+            break;
+        case ComposeGlyphSign:
+            [p appendBezierPathWithOvalInRect:NSMakeRect(x+2.0, y+2.0, 12.0, 12.0)];
+            CMOVE(5.2, 8.2); CLINE(7.3, 10.4); CLINE(11.2, 5.8);
+            break;
+    }
+#undef CMOVE
+#undef CLINE
+    [LMRawColor(colorHex) setStroke];
+    [p stroke];
+}
+
+@interface ComposeToolbarButton : NSButton {
+@public
+    int glyphId;
+    BOOL primary;
+    BOOL toggled;
+    BOOL iconOnly;
+}
+@end
+
+@implementation ComposeToolbarButton
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return NO; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    BOOL down = [[self cell] isHighlighted];
+    BOOL enabled = [self isEnabled];
+    unsigned int borderHex = 0;
+    unsigned int fillHex = p.controlBg;
+    unsigned int fgHex = p.ink;
+    if (!enabled) {
+        fillHex = p.disabledButtonBg;
+        borderHex = p.disabledButtonBorder;
+        fgHex = p.disabledText;
+    } else if (primary) {
+        fillHex = down ? p.accentPressed : p.accentFill;
+        borderHex = 0;
+        fgHex = p.onAccent;
+    } else if (toggled) {
+        fillHex = down ? LMMixHex(p.accentSoft, p.accentFill, 0.25) : p.accentSoft;
+        borderHex = p.accentBorder;
+        fgHex = p.dark ? p.onAccent : p.accentText;
+    } else {
+        fillHex = down ? p.surfaceAltBg : p.controlBg;
+        borderHex = p.border;
+        fgHex = p.ink;
+    }
+    if (borderHex != 0) {
+        [LMRawColor(borderHex) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:b xRadius:7 yRadius:7] fill];
+        [LMRawColor(fillHex) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 1, 1) xRadius:6 yRadius:6] fill];
+    } else {
+        [LMRawColor(fillHex) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:b xRadius:7 yRadius:7] fill];
+    }
+    if (iconOnly) {
+        drawComposeGlyph(glyphId, floor((NSWidth(b) - 16) / 2.0), floor((NSHeight(b) - 16) / 2.0), fgHex);
+        return;
+    }
+    NSString *title = [self title] ?: @"";
+    NSFont *font = LMFont(12.5, primary || toggled);
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        font, NSFontAttributeName, LMRawColor(fgHex), NSForegroundColorAttributeName, nil];
+    NSSize sz = [title sizeWithAttributes:attrs];
+    CGFloat contentW = (glyphId != ComposeGlyphNone ? 21.0 : 0.0) + sz.width;
+    CGFloat startX = MAX(8.0, floor((NSWidth(b) - contentW) / 2.0));
+    if (glyphId != ComposeGlyphNone) {
+        drawComposeGlyph(glyphId, startX, floor((NSHeight(b) - 16) / 2.0), fgHex);
+        startX += 21.0;
+    }
+    CGFloat textY = floor((NSHeight(b) - [font defaultLineHeightForFont]) / 2.0) - 0.5;
+    [title drawInRect:NSMakeRect(startX, textY, MAX(0, NSWidth(b) - startX - 6), [font defaultLineHeightForFont] + 2) withAttributes:attrs];
+}
+@end
+
+@interface ComposeBackdropView : NSView {
+@public
+    CGFloat toolbarHeight;
+    CGFloat statusTopY;
+    CGFloat statusBottomY;
+}
+@end
+
+@implementation ComposeBackdropView
+- (BOOL)isFlipped { return NO; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    CGFloat w = NSWidth(b), h = NSHeight(b);
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill(b);
+    // Top toolbar bar
+    [LMRawColor(p.headerBg) setFill];
+    NSRectFill(NSMakeRect(0, h - toolbarHeight, w, toolbarHeight));
+    [LMRawColor(p.border) setFill];
+    NSRectFill(NSMakeRect(0, h - toolbarHeight, w, 1));
+    // Subtle status bar strip right above the message body
+    if (statusTopY > statusBottomY && statusBottomY >= 0) {
+        [LMRawColor(p.headerBg) setFill];
+        NSRectFill(NSMakeRect(0, statusBottomY, w, statusTopY - statusBottomY));
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(0, statusTopY - 1, w, 1));
+        NSRectFill(NSMakeRect(0, statusBottomY, w, 1));
+    }
+}
+@end
+
+static NSMutableDictionary *composeChromeMap(void) {
+    static NSMutableDictionary *map = nil;
+    if (!map) map = [[NSMutableDictionary alloc] init];
+    return map;
+}
+
+@interface ComposeChrome : NSObject {
+    id controller;
+    NSWindow *window;
+    ComposeBackdropView *backdrop;
+    ComposeToolbarButton *sendBtn, *attachBtn, *ccBtn, *bccBtn, *addrBtn, *draftBtn;
+    ComposeToolbarButton *pgpEncryptBtn, *pgpSignBtn;
+    NSButton *origPgpEncrypt, *origPgpSign;
+    NSTextField *fromLabel;
+    BOOL pgpEncryptOn, pgpSignOn;
+    BOOL relayoutGuard;
+}
+- (id)initWithController:(id)ewc;
+- (void)syncAndHideStockToolbar;
+- (void)relayout;
+- (void)applyTheme;
+- (void)refreshSizeLabelStyle;
+@end
+
+@implementation ComposeChrome
+- (ComposeToolbarButton *)makeButton:(NSString *)title glyph:(int)g primary:(BOOL)prim iconOnly:(BOOL)ico
+                             tooltip:(NSString *)tip target:(id)t action:(SEL)act {
+    ComposeToolbarButton *b = [[[ComposeToolbarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    b->glyphId = g;
+    b->primary = prim;
+    b->iconOnly = ico;
+    [b setBordered:NO];
+    [b setTitle:title];
+    [b setToolTip:tip ?: title];
+    [b setTarget:t];
+    [b setAction:act];
+    [backdrop addSubview:b];
+    return b;
+}
+
+- (id)initWithController:(id)ewc {
+    if ((self = [super init])) {
+        controller = ewc;
+        window = [ewc window];
+        if (!window) { [self release]; return nil; }
+
+        NSRect screen = [[window screen] visibleFrame];
+        CGFloat targetW = MIN(680.0, MAX(600.0, NSWidth(screen) - 80.0));
+        CGFloat targetH = MIN(500.0, MAX(420.0, NSHeight(screen) - 120.0));
+        [window setMinSize:NSMakeSize(606, 380)];
+        [window setContentSize:NSMakeSize(targetW, targetH)];
+
+        NSView *content = [window contentView];
+        for (NSView *sub in [content subviews]) {
+            if ([sub isKindOfClass:[NSBox class]]) {
+                [sub setHidden:YES];
+            } else if ([sub isKindOfClass:[NSTextField class]]) {
+                NSTextField *tf = (NSTextField *)sub;
+                if (![tf isEditable] && [[tf stringValue] hasPrefix:@"From"]) {
+                    fromLabel = tf;
+                }
+            }
+        }
+
+        backdrop = [[[ComposeBackdropView alloc] initWithFrame:[content bounds]] autorelease];
+        backdrop->toolbarHeight = 52.0;
+        [backdrop setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+        [content addSubview:backdrop positioned:NSWindowBelow relativeTo:nil];
+
+        id appDel = [NSApp delegate];
+        sendBtn = [self makeButton:@"Send" glyph:ComposeGlyphSend primary:YES iconOnly:NO
+                           tooltip:@"Send message" target:controller action:@selector(sendMessage:)];
+        attachBtn = [self makeButton:@"Attach" glyph:ComposeGlyphAttach primary:NO iconOnly:NO
+                             tooltip:@"Attach file" target:controller action:@selector(insertFile:)];
+        ccBtn = [self makeButton:@"Cc" glyph:ComposeGlyphNone primary:NO iconOnly:NO
+                         tooltip:@"Toggle Cc field" target:controller action:@selector(showCc:)];
+        bccBtn = [self makeButton:@"Bcc" glyph:ComposeGlyphNone primary:NO iconOnly:NO
+                          tooltip:@"Toggle Bcc field" target:controller action:@selector(showBcc:)];
+        addrBtn = [self makeButton:@"Addresses" glyph:ComposeGlyphAddresses primary:NO iconOnly:YES
+                           tooltip:@"Open Address Book" target:appDel action:@selector(showAddressBook:)];
+        draftBtn = [self makeButton:@"Draft" glyph:ComposeGlyphDraft primary:NO iconOnly:NO
+                            tooltip:@"Save in Drafts" target:appDel action:@selector(saveInDrafts:)];
+
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self selector:@selector(windowDidResize:) name:NSWindowDidResizeNotification object:window];
+        [nc addObserver:self selector:@selector(windowWillClose:) name:NSWindowWillCloseNotification object:window];
+        [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+
+        [self syncAndHideStockToolbar];
+        [self relayout];
+        [self applyTheme];
+        [self performSelector:@selector(syncAndHideStockToolbar) withObject:nil afterDelay:0.0];
+    }
     return self;
 }
+
+- (void)syncAndHideStockToolbar {
+    if (!window) return;
+    NSToolbar *tb = [window toolbar];
+    if (tb) {
+        BOOL addedPgp = NO;
+        for (NSToolbarItem *ti in [tb items]) {
+            if ([[ti itemIdentifier] isEqualToString:@"PGP"] && [ti view]) {
+                for (NSView *sub in [[ti view] subviews]) {
+                    if (![sub isKindOfClass:[NSButton class]]) continue;
+                    NSButton *b = (NSButton *)sub;
+                    if (!origPgpEncrypt && sel_isEqual([b action], @selector(encryptClicked:))) {
+                        origPgpEncrypt = [b retain];
+                        pgpEncryptOn = ([origPgpEncrypt state] == NSOnState);
+                        pgpEncryptBtn = [self makeButton:@"Encrypt" glyph:ComposeGlyphLock primary:NO iconOnly:NO
+                                                 tooltip:@"Toggle PGP encryption" target:self action:@selector(toggleEncrypt:)];
+                        pgpEncryptBtn->toggled = pgpEncryptOn;
+                        addedPgp = YES;
+                    } else if (!origPgpSign && sel_isEqual([b action], @selector(signClicked:))) {
+                        origPgpSign = [b retain];
+                        pgpSignOn = ([origPgpSign state] == NSOnState);
+                        pgpSignBtn = [self makeButton:@"Sign" glyph:ComposeGlyphSign primary:NO iconOnly:NO
+                                              tooltip:@"Toggle PGP signature" target:self action:@selector(toggleSign:)];
+                        pgpSignBtn->toggled = pgpSignOn;
+                        addedPgp = YES;
+                    }
+                }
+            }
+        }
+        if ([tb isVisible]) {
+            [tb setVisible:NO];
+            addedPgp = YES;
+        }
+        if (addedPgp) {
+            [self relayout];
+        }
+    }
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [origPgpEncrypt release];
+    [origPgpSign release];
+    [super dealloc];
+}
+
+- (void)windowWillClose:(NSNotification *)note {
+    [[self retain] autorelease];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if (window) [composeChromeMap() removeObjectForKey:[NSValue valueWithPointer:window]];
+}
+
+- (void)windowDidResize:(NSNotification *)note {
+    [self relayout];
+}
+
+- (void)appearanceChanged:(NSNotification *)note {
+    [self applyTheme];
+}
+
+- (void)toggleEncrypt:(id)sender {
+    if (!origPgpEncrypt) return;
+    [origPgpEncrypt setNextState];
+    if ([origPgpEncrypt target] && [origPgpEncrypt action]) {
+        [[origPgpEncrypt target] performSelector:[origPgpEncrypt action] withObject:origPgpEncrypt];
+    }
+    pgpEncryptOn = !pgpEncryptOn;
+    pgpEncryptBtn->toggled = pgpEncryptOn;
+    [pgpEncryptBtn setNeedsDisplay:YES];
+}
+
+- (void)toggleSign:(id)sender {
+    if (!origPgpSign) return;
+    [origPgpSign setNextState];
+    if ([origPgpSign target] && [origPgpSign action]) {
+        [[origPgpSign target] performSelector:[origPgpSign action] withObject:origPgpSign];
+    }
+    pgpSignOn = !pgpSignOn;
+    pgpSignBtn->toggled = pgpSignOn;
+    [pgpSignBtn setNeedsDisplay:YES];
+}
+
+- (void)refreshSizeLabelStyle {
+    NSTextField *sizeLabel = [controller valueForKey:@"sizeLabel"];
+    if (!sizeLabel) return;
+    [sizeLabel setFont:LMFont(11.5, NO)];
+    [sizeLabel setTextColor:LMColorMuted()];
+    [sizeLabel setDrawsBackground:NO];
+    [sizeLabel setNeedsDisplay:YES];
+}
+
+- (void)relayout {
+    if (relayoutGuard || !window) return;
+    relayoutGuard = YES;
+    NSView *content = [window contentView];
+    NSRect bounds = [content bounds];
+    CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
+    [backdrop setFrame:bounds];
+
+    // Toolbar buttons (backdrop is unflipped: y = h - 42, height = 32)
+    CGFloat tbY = h - 42.0;
+    CGFloat lx = 12.0;
+    [sendBtn setFrame:NSMakeRect(lx, tbY, 84, 32)]; lx += 92.0;
+    [attachBtn setFrame:NSMakeRect(lx, tbY, 82, 32)]; lx += 88.0;
+    [ccBtn setFrame:NSMakeRect(lx, tbY, 44, 32)]; lx += 50.0;
+    [bccBtn setFrame:NSMakeRect(lx, tbY, 50, 32)]; lx += 56.0;
+    [addrBtn setFrame:NSMakeRect(lx, tbY, 34, 32)]; lx += 40.0;
+    [draftBtn setFrame:NSMakeRect(lx, tbY, 72, 32)];
+
+    CGFloat rx = w - 12.0;
+    if (pgpSignBtn) {
+        rx -= 70.0;
+        [pgpSignBtn setFrame:NSMakeRect(rx, tbY, 70, 32)];
+        rx -= 6.0;
+    }
+    if (pgpEncryptBtn) {
+        rx -= 92.0;
+        [pgpEncryptBtn setFrame:NSMakeRect(rx, tbY, 92, 32)];
+    }
+
+    BOOL showCc = [controller showCc];
+    BOOL showBcc = [controller showBcc];
+    ccBtn->toggled = showCc;
+    bccBtn->toggled = showBcc;
+    [ccBtn setNeedsDisplay:YES];
+    [bccBtn setNeedsDisplay:YES];
+
+    NSPopUpButton *acct = [controller valueForKey:@"accountPopUpButton"];
+    NSTextField *toLabel = [controller valueForKey:@"toLabel"];
+    NSTextField *toText = [controller valueForKey:@"toText"];
+    NSTextField *ccLabel = [controller valueForKey:@"ccLabel"];
+    NSTextField *ccText = [controller valueForKey:@"ccText"];
+    NSTextField *bccLabel = [controller valueForKey:@"bccLabel"];
+    NSTextField *bccText = [controller valueForKey:@"bccText"];
+    NSTextField *subjLabel = [controller valueForKey:@"subjectLabel"];
+    NSTextField *subjText = [controller valueForKey:@"subjectText"];
+    NSTextField *sizeLabel = [controller valueForKey:@"sizeLabel"];
+    NSScrollView *scrollView = [controller valueForKey:@"scrollView"];
+
+    CGFloat labelX = 12.0, labelW = 62.0, fieldX = 82.0, fieldW = MAX(120.0, w - fieldX - 14.0);
+    CGFloat rowH = 26.0, rowGap = 8.0;
+    CGFloat y = h - backdrop->toolbarHeight - 10.0 - rowH;
+
+    if (fromLabel) [fromLabel setFrame:NSMakeRect(labelX, y + 3, labelW, 20)];
+    if (acct) [acct setFrame:NSMakeRect(fieldX, y, fieldW, rowH)];
+    y -= (rowH + rowGap);
+
+    if (toLabel) [toLabel setFrame:NSMakeRect(labelX, y + 3, labelW, 20)];
+    if (toText) [toText setFrame:NSMakeRect(fieldX, y, fieldW, rowH)];
+    y -= (rowH + rowGap);
+
+    if (showCc) {
+        if (ccLabel) [ccLabel setFrame:NSMakeRect(labelX, y + 3, labelW, 20)];
+        if (ccText) [ccText setFrame:NSMakeRect(fieldX, y, fieldW, rowH)];
+        y -= (rowH + rowGap);
+    }
+    if (showBcc) {
+        if (bccLabel) [bccLabel setFrame:NSMakeRect(labelX, y + 3, labelW, 20)];
+        if (bccText) [bccText setFrame:NSMakeRect(fieldX, y, fieldW, rowH)];
+        y -= (rowH + rowGap);
+    }
+
+    if (subjLabel) [subjLabel setFrame:NSMakeRect(labelX, y + 3, labelW, 20)];
+    if (subjText) [subjText setFrame:NSMakeRect(fieldX, y, fieldW, rowH)];
+
+    CGFloat statusH = 26.0;
+    CGFloat statusTop = y - 10.0;
+    CGFloat statusBottom = MAX(80.0, statusTop - statusH);
+    backdrop->statusTopY = statusBottom + statusH;
+    backdrop->statusBottomY = statusBottom;
+
+    if (sizeLabel) {
+        [sizeLabel setFrame:NSMakeRect(16, statusBottom + 4, MAX(120.0, w - 32.0), 18)];
+    }
+    if (scrollView) {
+        [scrollView setFrame:NSMakeRect(0, 0, w, statusBottom)];
+    }
+
+    [backdrop setNeedsDisplay:YES];
+    relayoutGuard = NO;
+}
+
+- (void)applyTheme {
+    if (!window) return;
+    NSColor *winBg = LMColorWindowBg();
+    NSColor *surfaceBg = LMColorSurfaceBg();
+    NSColor *inkColor = LMColorInk();
+    NSColor *mutedColor = LMColorMuted();
+    [window setBackgroundColor:winBg];
+
+    NSArray *labels = [NSArray arrayWithObjects:
+        fromLabel ?: (id)[NSNull null],
+        [controller valueForKey:@"toLabel"] ?: (id)[NSNull null],
+        [controller valueForKey:@"ccLabel"] ?: (id)[NSNull null],
+        [controller valueForKey:@"bccLabel"] ?: (id)[NSNull null],
+        [controller valueForKey:@"subjectLabel"] ?: (id)[NSNull null], nil];
+    for (id obj in labels) {
+        if (![obj isKindOfClass:[NSTextField class]]) continue;
+        NSTextField *lbl = (NSTextField *)obj;
+        [lbl setFont:LMFont(12.5, YES)];
+        [lbl setAlignment:NSRightTextAlignment];
+        [lbl setDrawsBackground:NO];
+        [lbl setTextColor:mutedColor];
+        [lbl setNeedsDisplay:YES];
+    }
+
+    NSPopUpButton *acct = [controller valueForKey:@"accountPopUpButton"];
+    if (acct) {
+        [acct setFont:LMFont(12.5, NO)];
+        [acct setNeedsDisplay:YES];
+    }
+
+    NSArray *fields = [NSArray arrayWithObjects:
+        [controller valueForKey:@"toText"] ?: (id)[NSNull null],
+        [controller valueForKey:@"ccText"] ?: (id)[NSNull null],
+        [controller valueForKey:@"bccText"] ?: (id)[NSNull null],
+        [controller valueForKey:@"subjectText"] ?: (id)[NSNull null], nil];
+    for (id obj in fields) {
+        if (![obj isKindOfClass:[NSTextField class]]) continue;
+        NSTextField *tf = (NSTextField *)obj;
+        [tf setFont:LMFont(13, NO)];
+        [tf setDrawsBackground:YES];
+        [tf setBackgroundColor:surfaceBg];
+        [tf setTextColor:inkColor];
+        NSText *ed = [tf currentEditor];
+        if ([ed isKindOfClass:[NSTextView class]]) {
+            NSTextView *etv = (NSTextView *)ed;
+            [etv setBackgroundColor:surfaceBg];
+            [etv setTextColor:inkColor];
+            [etv setInsertionPointColor:inkColor];
+        }
+        [tf setNeedsDisplay:YES];
+    }
+
+    [self refreshSizeLabelStyle];
+
+    NSScrollView *sv = [controller valueForKey:@"scrollView"];
+    if (sv) {
+        [sv setBorderType:NSNoBorder];
+        [sv setDrawsBackground:YES];
+        [sv setBackgroundColor:surfaceBg];
+        NSClipView *clip = [sv contentView];
+        if ([clip isKindOfClass:[NSClipView class]]) {
+            [clip setDrawsBackground:YES];
+            [clip setBackgroundColor:surfaceBg];
+        }
+        [sv setNeedsDisplay:YES];
+    }
+
+    NSTextView *tv = [controller valueForKey:@"textView"];
+    if ([tv isKindOfClass:[NSTextView class]]) {
+        NSFont *bodyFont = LMFont(14, NO);
+        [tv setDrawsBackground:YES];
+        [tv setBackgroundColor:surfaceBg];
+        [tv setTextColor:inkColor];
+        [tv setInsertionPointColor:inkColor];
+        [tv setTextContainerInset:NSMakeSize(16, 12)];
+        NSMutableDictionary *typing = [NSMutableDictionary dictionaryWithDictionary:[tv typingAttributes] ?: [NSDictionary dictionary]];
+        [typing setObject:inkColor forKey:NSForegroundColorAttributeName];
+        if (![typing objectForKey:NSFontAttributeName]) [typing setObject:bodyFont forKey:NSFontAttributeName];
+        [tv setTypingAttributes:typing];
+        NSTextStorage *storage = [tv textStorage];
+        if (storage && [storage length] > 0) {
+            [storage addAttribute:NSForegroundColorAttributeName value:inkColor range:NSMakeRange(0, [storage length])];
+        }
+        [tv setNeedsDisplay:YES];
+    }
+
+    for (NSView *sub in [backdrop subviews]) [sub setNeedsDisplay:YES];
+    [backdrop setNeedsDisplay:YES];
+}
+@end
+
+static void (*origEditWindowDidLoad)(id, SEL);
+static void (*origEditAdjustWidgets)(id, SEL);
+static void (*origEditUpdateSizeLabel)(id, SEL);
+static void (*origEditLoadAccessoryViews)(id, SEL);
+
+static ComposeChrome *ensureComposeChrome(id ewc) {
+    NSWindow *w = [ewc window];
+    if (!w) return nil;
+    NSValue *key = [NSValue valueWithPointer:w];
+    NSMutableDictionary *map = composeChromeMap();
+    ComposeChrome *chrome = [map objectForKey:key];
+    if (!chrome) {
+        chrome = [[[ComposeChrome alloc] initWithController:ewc] autorelease];
+        if (chrome) [map setObject:chrome forKey:key];
+    }
+    return chrome;
+}
+
+static void lmEditWindowDidLoad(id self, SEL _cmd) {
+    origEditWindowDidLoad(self, _cmd);
+    ensureComposeChrome(self);
+}
+
+static void lmEditAdjustWidgets(id self, SEL _cmd) {
+    origEditAdjustWidgets(self, _cmd);
+    NSWindow *w = [self window];
+    ComposeChrome *chrome = w ? [composeChromeMap() objectForKey:[NSValue valueWithPointer:w]] : nil;
+    if (chrome) {
+        [chrome relayout];
+        [chrome applyTheme];
+    }
+}
+
+static void lmEditUpdateSizeLabel(id self, SEL _cmd) {
+    origEditUpdateSizeLabel(self, _cmd);
+    NSWindow *w = [self window];
+    ComposeChrome *chrome = w ? [composeChromeMap() objectForKey:[NSValue valueWithPointer:w]] : nil;
+    if (chrome) [chrome refreshSizeLabelStyle];
+}
+
+static void lmEditLoadAccessoryViews(id self, SEL _cmd) {
+    origEditLoadAccessoryViews(self, _cmd);
+    ComposeChrome *chrome = ensureComposeChrome(self);
+    if (chrome) [chrome syncAndHideStockToolbar];
+}
+
+static void installComposeHooks(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+    Class cls = NSClassFromString(@"EditWindowController");
+    if (!cls) return;
+    installed = YES;
+    Method mLoad = class_getInstanceMethod(cls, @selector(windowDidLoad));
+    if (mLoad) {
+        origEditWindowDidLoad = (void (*)(id, SEL))method_getImplementation(mLoad);
+        method_setImplementation(mLoad, (IMP)lmEditWindowDidLoad);
+    }
+    Method mAdj = class_getInstanceMethod(cls, @selector(_adjustWidgetsPosition));
+    if (mAdj) {
+        origEditAdjustWidgets = (void (*)(id, SEL))method_getImplementation(mAdj);
+        method_setImplementation(mAdj, (IMP)lmEditAdjustWidgets);
+    }
+    Method mSize = class_getInstanceMethod(cls, @selector(_updateSizeLabel));
+    if (mSize) {
+        origEditUpdateSizeLabel = (void (*)(id, SEL))method_getImplementation(mSize);
+        method_setImplementation(mSize, (IMP)lmEditUpdateSizeLabel);
+    }
+    Method mAcc = class_getInstanceMethod(cls, @selector(_loadAccessoryViews));
+    if (mAcc) {
+        origEditLoadAccessoryViews = (void (*)(id, SEL))method_getImplementation(mAcc);
+        method_setImplementation(mAcc, (IMP)lmEditLoadAccessoryViews);
+    }
+}
+
+@implementation MailDemo
+- (id)init {
+    if ((self=[super init])) {
+        NSNotificationCenter *nc=[NSNotificationCenter defaultCenter];
+        [nc addObserver:self selector:@selector(started:) name:NSApplicationDidFinishLaunchingNotification object:nil];
+        [nc addObserver:self selector:@selector(windowDidBecomeKey:) name:NSWindowDidBecomeKeyNotification object:nil];
+        installComposeHooks();
+        installAlertHook();
+    }
+    return self;
+}
+- (void)windowDidBecomeKey:(NSNotification *)n {
+    NSWindow *w=[n object];
+    id wc=[w windowController];
+    if (wc && [wc isKindOfClass:NSClassFromString(@"EditWindowController")]) {
+        ComposeChrome *chrome=ensureComposeChrome(wc);
+        [chrome syncAndHideStockToolbar];
+        [chrome applyTheme];
+    }
+}
 - (void)started:(NSNotification *)n {
+    [NSApp setApplicationIconImage:mailIcon()];
+    installComposeHooks();
     [self performSelector:@selector(loadInbox) withObject:nil afterDelay:.25];
 }
 - (void)loadInbox {

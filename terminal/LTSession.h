@@ -157,4 +157,14 @@ typedef struct {
         startCol:(int *)outStartCol
           endCol:(int *)outEndCol;
 
+- (BOOL)findText:(NSString *)needle
+       backwards:(BOOL)backwards
+  fromVirtualRow:(NSUInteger)startRow
+             col:(int)startCol
+        matchRow:(NSUInteger *)outRow
+        startCol:(int *)outStartCol
+          endCol:(int *)outEndCol
+        position:(NSRange *)position; // one-based index and total
+
+
 @end

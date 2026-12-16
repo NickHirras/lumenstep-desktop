@@ -160,14 +160,103 @@ static CGFloat measureWrappedHeight(NSString *text, CGFloat width, NSDictionary 
 }
 
 static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int fgHex, CGFloat fontSize) {
+    NSColor *fgColor = (LMIsDark() && bgHex == kBlueSoft) ? LMRawColor(0xffffff) : LMColor(fgHex);
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(fontSize, YES), NSFontAttributeName,
-        LMColor(fgHex), NSForegroundColorAttributeName, nil];
+        fgColor, NSForegroundColorAttributeName, nil];
     NSSize ts = [text sizeWithAttributes:attrs];
     NSRect r = NSMakeRect(x, y, ceil(ts.width) + 14.0, ceil(ts.height) + 6.0);
     LMFill(r, bgHex, NSHeight(r) / 2.0);
     [text drawAtPoint:NSMakePoint(x + 7.0, y + 2.5) withAttributes:attrs];
 }
+
+// ============================================================================
+// LFSearchFieldCell & LFFieldEditor (Crisp themed placeholder & Dark Mode caret)
+// ============================================================================
+
+@interface LFSearchFieldCell : NSSearchFieldCell {
+    NSString *lfPlaceholder;
+}
+- (void)setLFPlaceholder:(NSString *)text;
+@end
+
+@implementation LFSearchFieldCell
+- (void)dealloc {
+    [lfPlaceholder release];
+    [super dealloc];
+}
+- (void)setLFPlaceholder:(NSString *)text {
+    [lfPlaceholder release];
+    lfPlaceholder = [text copy];
+    [super setPlaceholderString:nil];
+}
+- (NSString *)placeholderString {
+    return lfPlaceholder ?: [super placeholderString];
+}
+- (void)drawInteriorWithFrame:(NSRect)cellFrame inView:(NSView *)controlView {
+    [super drawInteriorWithFrame:cellFrame inView:controlView];
+    if ([lfPlaceholder length] && [[self stringValue] length] == 0) {
+        BOOL editing = [controlView isKindOfClass:[NSControl class]] &&
+                       ([(NSControl *)controlView currentEditor] != nil);
+        if (!editing) {
+            NSRect tr = [self titleRectForBounds:cellFrame];
+            if (NSWidth(tr) < 12.0) tr = NSInsetRect(cellFrame, 26.0, 2.0);
+            NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                [self font] ?: LMFont(12.5, NO), NSFontAttributeName,
+                LMColorMuted(), NSForegroundColorAttributeName, nil];
+            NSString *fit = LMFit(lfPlaceholder, MAX(1.0, NSWidth(tr) - 4.0), attrs);
+            NSSize sz = [fit sizeWithAttributes:attrs];
+            CGFloat ty = NSMinY(tr) + floor((NSHeight(tr) - sz.height) * 0.5);
+            [fit drawAtPoint:NSMakePoint(NSMinX(tr) + 2.0, ty) withAttributes:attrs];
+        }
+    }
+}
+@end
+
+@interface LFFieldEditor : NSTextView {
+    NSString *placeholderText;
+}
+- (void)setPlaceholderText:(NSString *)text;
+- (void)applyThemeColors;
+@end
+
+@implementation LFFieldEditor
+- (void)dealloc {
+    [placeholderText release];
+    [super dealloc];
+}
+- (void)setPlaceholderText:(NSString *)text {
+    [placeholderText release];
+    placeholderText = [text copy];
+    [self setNeedsDisplay:YES];
+}
+- (void)applyThemeColors {
+    NSColor *ink = LMColorInk();
+    NSColor *bg = LMColorSurfaceBg();
+    [self setDrawsBackground:YES];
+    [self setBackgroundColor:bg];
+    [self setTextColor:ink];
+    [self setInsertionPointColor:ink];
+    NSMutableDictionary *typing = [NSMutableDictionary dictionaryWithDictionary:[self typingAttributes] ?: [NSDictionary dictionary]];
+    [typing setObject:ink forKey:NSForegroundColorAttributeName];
+    [self setTypingAttributes:typing];
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    if ([placeholderText length] && [[self string] length] == 0) {
+        NSRect b = [self bounds];
+        NSSize inset = [self textContainerInset];
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            [self font] ?: LMFont(12.5, NO), NSFontAttributeName,
+            LMColorMuted(), NSForegroundColorAttributeName, nil];
+        NSString *fit = LMFit(placeholderText, MAX(1.0, NSWidth(b) - inset.width * 2.0 - 6.0), attrs);
+        NSSize sz = [fit sizeWithAttributes:attrs];
+        CGFloat ty = floor((NSHeight(b) - sz.height) * 0.5);
+        [fit drawAtPoint:NSMakePoint(inset.width + 3.0, MAX(inset.height, ty)) withAttributes:attrs];
+    }
+}
+@end
 
 // ============================================================================
 // LFFontsWindow (handles keyboard navigation cleanly)
@@ -373,20 +462,22 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
 
     LFFontCatalog *cat = [controller catalog];
     LFCollection activeCol = [controller activeCollection];
+    BOOL dark = LMIsDark();
     for (int i = 0; i < 7; i++) {
         NSRect r = [self sidebarItemRectAtIndex:i];
         BOOL sel = ((int)activeCol == i);
         if (sel) {
             LMFill(r, kBlueSoft, 8.0);
         }
-        drawLFGlyph(colGlyphs[i], NSMinX(r) + 9.0, NSMinY(r) + 7.0, sel ? kBlue : kMuted);
-        LMLabel(colNames[i], NSMinX(r) + 32.0, NSMinY(r) + 6.5, 102.0, 12.5, sel, sel ? kBlueDark : kInk);
+        drawLFGlyph(colGlyphs[i], NSMinX(r) + 9.0, NSMinY(r) + 7.0, sel ? (dark ? kWhite : kBlue) : kMuted);
+        LMLabel(colNames[i], NSMinX(r) + 32.0, NSMinY(r) + 6.5, 102.0, 12.5, sel, sel ? (dark ? kWhite : kBlueDark) : kInk);
 
         NSUInteger cnt = [cat countForCollection:(LFCollection)i];
         NSString *cntStr = [NSString stringWithFormat:@"%lu", (unsigned long)cnt];
+        NSColor *cntColor = sel ? (dark ? LMRawColor(0xdce7ff) : LMColor(kBlue)) : LMColor(kSubtle);
         NSDictionary *cAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(11.0, sel), NSFontAttributeName,
-            LMColor(sel ? kBlue : kSubtle), NSForegroundColorAttributeName, nil];
+            cntColor, NSForegroundColorAttributeName, nil];
         NSSize cs = [cntStr sizeWithAttributes:cAttrs];
         [cntStr drawAtPoint:NSMakePoint(NSMaxX(r) - cs.width - 10.0, NSMinY(r) + 7.5) withAttributes:cAttrs];
     }
@@ -550,6 +641,7 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
 
     LFTypefaceFamily *selFam = [controller selectedFamily];
     LFFontCatalog *cat = [controller catalog];
+    BOOL dark = LMIsDark();
 
     NSInteger firstRow = MAX(0, (NSInteger)floor(NSMinY(dirty) / kFamilyRowH) - 1);
     NSInteger lastRow = MIN((NSInteger)[fams count] - 1, (NSInteger)ceil(NSMaxY(dirty) / kFamilyRowH) + 1);
@@ -571,9 +663,10 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
                              [lowerName rangeOfString:@"d050"].location != NSNotFound ||
                              [lowerName rangeOfString:@"emoji"].location != NSNotFound);
         NSFont *previewFont = isSymbolFont ? LMFont(14.0, YES) : [defFace appKitFontOfSize:14.5];
+        NSColor *titleColor = selected ? (dark ? LMRawColor(0xffffff) : LMColor(kBlueDark)) : LMColorInk();
         NSDictionary *nameAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             previewFont ?: LMFont(14.0, YES), NSFontAttributeName,
-            LMColor(selected ? kBlueDark : kInk), NSForegroundColorAttributeName, nil];
+            titleColor, NSForegroundColorAttributeName, nil];
         NSString *fitted = LMFit([fam name], NSWidth(rowR) - 48.0, nameAttrs);
         [fitted drawInRect:NSMakeRect(NSMinX(rowR) + 12.0, NSMinY(rowR) + 7.0, NSWidth(rowR) - 48.0, 22.0)
             withAttributes:nameAttrs];
@@ -586,13 +679,18 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
         if ([fam hasUserInstalledFace]) {
             sub = [sub stringByAppendingString:@" · User"];
         }
-        LMLabel(sub, NSMinX(rowR) + 12.0, NSMinY(rowR) + 31.0, NSWidth(rowR) - 48.0, 11.0, NO,
-                selected ? kBlue : kMuted);
+        NSColor *subColor = selected ? (dark ? LMRawColor(0xdce7ff) : LMColor(kBlue)) : LMColorMuted();
+        NSDictionary *subAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(11.0, NO), NSFontAttributeName,
+            subColor, NSForegroundColorAttributeName, nil];
+        [LMFit(sub, NSWidth(rowR) - 48.0, subAttrs)
+            drawInRect:NSMakeRect(NSMinX(rowR) + 12.0, NSMinY(rowR) + 31.0, NSWidth(rowR) - 48.0, 17.0)
+        withAttributes:subAttrs];
 
         // Favorite star hit target on right side
         BOOL isFav = [cat isFavoriteFamily:[fam name]];
         drawStar(NSMaxX(rowR) - 20.0, NSMidY(rowR), 6.5, isFav,
-                 isFav ? kGold : (selected ? kBlueBorder : 0xc0cadc));
+                 isFav ? kGold : (selected ? (dark ? kWhite : kBlueBorder) : (dark ? kMuted : 0xc0cadc)));
 
         if (!selected && i < (NSInteger)[fams count] - 1) {
             LMLine(16.0, (i + 1) * kFamilyRowH + 1.5, NSWidth(b) - 16.0, (i + 1) * kFamilyRowH + 1.5, kHairSoft, 1.0);
@@ -822,7 +920,8 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
             BOOL match = [[controller sampleText] isEqualToString:pSamples[i]];
             LMFill(pr, match ? kBlueSoft : kHeaderBg, 10.5);
             drawRoundedStroke(pr, 10.5, match ? kBlueBorder : kHair, 1.0);
-            LMLabel(pNames[i], px + 9.0, py + 3.0, pw - 16.0, 11.0, YES, match ? kBlue : kMuted);
+            LMLabel(pNames[i], px + 9.0, py + 3.0, pw - 16.0, 11.0, YES,
+                    match ? (LMIsDark() ? kWhite : kBlue) : kMuted);
             [presetRects addObject:[NSValue valueWithRect:pr]];
             [presetTexts addObject:pSamples[i]];
             px += pw + 8.0;
@@ -984,7 +1083,7 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
             NSString *cs = [NSString stringWithCharacters:&ch length:1];
             NSDictionary *ca = [NSDictionary dictionaryWithObjectsAndKeys:
                 cellFont, NSFontAttributeName,
-                LMColor(sel ? kBlueDark : kInk), NSForegroundColorAttributeName, nil];
+                sel ? (LMIsDark() ? LMRawColor(0xffffff) : LMColor(kBlueDark)) : LMColorInk(), NSForegroundColorAttributeName, nil];
             NSSize ts = [cs sizeWithAttributes:ca];
             [cs drawAtPoint:NSMakePoint(NSMidX(cr) - ts.width / 2.0,
                                         NSMidY(cr) - ts.height / 2.0 - 1.0)
@@ -1141,6 +1240,7 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
 
 @interface LFFontsController (Private)
 - (void)applyFilterAndPreserveSelection;
+- (void)applyAppearanceColors;
 @end
 
 @implementation LFFontsController
@@ -1160,6 +1260,7 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [fieldEditor release];
     [catalog release];
     [window release];
     [searchQuery release];
@@ -1300,19 +1401,29 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
           backing:NSBackingStoreBuffered
             defer:NO];
     [w setLFController:self];
+    [w setDelegate:(id)self];
     [w setReleasedWhenClosed:NO];
     [w setMinSize:NSMakeSize(920, 580)];
     [w setTitle:@"Fonts"];
     window = w;
+
+    fieldEditor = [[LFFieldEditor alloc] initWithFrame:NSZeroRect];
+    [fieldEditor setFieldEditor:YES];
 
     surface = [[[LFFontsSurfaceView alloc] initWithFrame:frame controller:self] autorelease];
     [window setContentView:surface];
 
     // Header Search Field
     searchField = [[[NSSearchField alloc] initWithFrame:NSMakeRect(220, 14, 240, 30)] autorelease];
+    LFSearchFieldCell *sfCell = [[[LFSearchFieldCell alloc] initTextCell:@""] autorelease];
+    [sfCell setEditable:YES];
+    [sfCell setSelectable:YES];
+    [sfCell setScrollable:YES];
+    [sfCell setBezeled:YES];
+    [sfCell setBezelStyle:NSTextFieldRoundedBezel];
+    [sfCell setLFPlaceholder:@"Search fonts…"];
+    [searchField setCell:sfCell];
     [searchField setFont:LMFont(12.5, NO)];
-    [searchField setTextColor:LMColor(kInk)];
-    [[searchField cell] setPlaceholderString:@"Search families, styles, foundries…"];
     [searchField setTarget:self];
     [searchField setAction:@selector(searchSubmitted:)];
     [surface addSubview:searchField];
@@ -1320,6 +1431,10 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(controlTextChanged:)
                                                  name:NSControlTextDidChangeNotification
+                                               object:searchField];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(controlTextBeganEditing:)
+                                                 name:NSControlTextDidBeginEditingNotification
                                                object:searchField];
 
     // Middle Family ScrollView
@@ -1329,7 +1444,9 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
     [familyScroll setHasHorizontalScroller:NO];
     [familyScroll setAutohidesScrollers:NO];
     [familyScroll setDrawsBackground:YES];
-    [familyScroll setBackgroundColor:LMColor(kWhite)];
+    [familyScroll setBackgroundColor:LMColorSurfaceBg()];
+    [[familyScroll contentView] setDrawsBackground:YES];
+    [[familyScroll contentView] setBackgroundColor:LMColorSurfaceBg()];
     familyListView = [[[LFFamilyListView alloc] initWithFrame:NSMakeRect(0, 0, kFamilyListW - 17, 620) controller:self] autorelease];
     [familyScroll setDocumentView:familyListView];
     [surface addSubview:familyScroll];
@@ -1341,7 +1458,9 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
     [stageScroll setHasHorizontalScroller:NO];
     [stageScroll setAutohidesScrollers:NO];
     [stageScroll setDrawsBackground:YES];
-    [stageScroll setBackgroundColor:LMColor(kCanvasBg)];
+    [stageScroll setBackgroundColor:LMColorWindowBg()];
+    [[stageScroll contentView] setDrawsBackground:YES];
+    [[stageScroll contentView] setBackgroundColor:LMColorWindowBg()];
     stageView = [[[LFStageView alloc] initWithFrame:NSMakeRect(0, 0, 664, 660) controller:self] autorelease];
     [stageScroll setDocumentView:stageView];
     [surface addSubview:stageScroll];
@@ -1349,8 +1468,8 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
     // Stage interactive preview controls (embedded in stageView)
     sampleField = [[[NSTextField alloc] initWithFrame:NSMakeRect(34, 150, 360, 28)] autorelease];
     [sampleField setBezeled:YES];
+    [sampleField setDrawsBackground:YES];
     [sampleField setFont:LMFont(12.5, NO)];
-    [sampleField setTextColor:LMColor(kInk)];
     [sampleField setStringValue:sampleText];
     [[sampleField cell] setPlaceholderString:@"Type custom preview text…"];
     [stageView addSubview:sampleField];
@@ -1359,6 +1478,14 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
                                              selector:@selector(controlTextChanged:)
                                                  name:NSControlTextDidChangeNotification
                                                object:sampleField];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(controlTextBeganEditing:)
+                                                 name:NSControlTextDidBeginEditingNotification
+                                               object:sampleField];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(appearanceChanged:)
+                                                 name:LMAppearanceDidChangeNotification
+                                               object:nil];
 
     sizeSlider = [[[NSSlider alloc] initWithFrame:NSMakeRect(410, 154, 140, 22)] autorelease];
     [sizeSlider setMinValue:12.0];
@@ -1388,6 +1515,7 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
         if (!selectedFamily) [self selectFamilyNamed:@"DejaVu Sans"];
     }
 
+    [self applyAppearanceColors];
     [self layoutMainWindow];
     [window center];
     [window makeKeyAndOrderFront:nil];
@@ -1611,6 +1739,77 @@ static void drawBadgePill(NSString *text, CGFloat x, CGFloat y, int bgHex, int f
 // ============================================================================
 // Actions & Notifications
 // ============================================================================
+
+- (void)applyAppearanceColors {
+    NSColor *ink = LMColorInk();
+    NSColor *surfaceBg = LMColorSurfaceBg();
+    NSColor *windowBg = LMColorWindowBg();
+
+    if (searchField) {
+        [searchField setDrawsBackground:YES];
+        [searchField setBackgroundColor:surfaceBg];
+        [searchField setTextColor:ink];
+        [searchField setNeedsDisplay:YES];
+    }
+    if (sampleField) {
+        [sampleField setDrawsBackground:YES];
+        [sampleField setBackgroundColor:surfaceBg];
+        [sampleField setTextColor:ink];
+        [sampleField setNeedsDisplay:YES];
+    }
+    if (fieldEditor) {
+        [(LFFieldEditor *)fieldEditor applyThemeColors];
+    }
+    NSText *ed = [sampleField currentEditor] ?: [searchField currentEditor];
+    if ([ed isKindOfClass:[NSTextView class]]) {
+        NSTextView *tv = (NSTextView *)ed;
+        [tv setDrawsBackground:YES];
+        [tv setBackgroundColor:surfaceBg];
+        [tv setTextColor:ink];
+        [tv setInsertionPointColor:ink];
+        [tv setNeedsDisplay:YES];
+    }
+    if (familyScroll) {
+        [familyScroll setBackgroundColor:surfaceBg];
+        [[familyScroll contentView] setBackgroundColor:surfaceBg];
+    }
+    if (stageScroll) {
+        [stageScroll setBackgroundColor:windowBg];
+        [[stageScroll contentView] setBackgroundColor:windowBg];
+    }
+    [surface setNeedsDisplay:YES];
+    [familyListView setNeedsDisplay:YES];
+    [stageView setNeedsDisplay:YES];
+    [window setViewsNeedDisplay:YES];
+}
+
+- (void)appearanceChanged:(NSNotification *)note {
+    [self applyAppearanceColors];
+}
+
+- (id)windowWillReturnFieldEditor:(NSWindow *)sender toObject:(id)anObject {
+    if (anObject == searchField || anObject == sampleField) {
+        LFFieldEditor *ed = (LFFieldEditor *)fieldEditor;
+        [ed setFont:LMFont(12.5, NO)];
+        [ed setPlaceholderText:(anObject == searchField) ? @"Search fonts…" : @"Type custom preview text…"];
+        [ed applyThemeColors];
+        return ed;
+    }
+    return nil;
+}
+
+- (void)controlTextBeganEditing:(NSNotification *)note {
+    id obj = [note object];
+    NSText *ed = [obj respondsToSelector:@selector(currentEditor)] ? [obj currentEditor] : nil;
+    if ([ed isKindOfClass:[NSTextView class]]) {
+        NSTextView *tv = (NSTextView *)ed;
+        [tv setDrawsBackground:YES];
+        [tv setBackgroundColor:LMColorSurfaceBg()];
+        [tv setTextColor:LMColorInk()];
+        [tv setInsertionPointColor:LMColorInk()];
+        [tv setNeedsDisplay:YES];
+    }
+}
 
 - (void)controlTextChanged:(NSNotification *)note {
     id obj = [note object];

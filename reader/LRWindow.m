@@ -30,7 +30,6 @@ static const int kBlueBorder = 0xa6c3fa;
 static const int kHeaderBg = 0xf4f6fb;
 static const int kSidebarBg = 0xf1f4fa;
 static const int kListBg = 0xf9fafd;
-static const int kCanvasBg = 0xf6f8fc;
 static const int kWhite = 0xffffff;
 static const int kHair = 0xdfe5f0;
 static const int kHairStrong = 0xcad3e3;
@@ -41,18 +40,42 @@ static const int kGreenSoft = 0xe3f6ed;
 static const int kRed = 0xc93549;
 static const int kRedSoft = 0xfdebed;
 
-// Sepia & Dark Reader Palette
-static const int kSepiaOuter = 0xefe7d6;
-static const int kSepiaPaper = 0xfbf6ea;
-static const int kSepiaHair = 0xe2d6be;
-static const int kSepiaInk = 0x32281e;
-static const int kSepiaMuted = 0x73614c;
-
-static const int kDarkOuter = 0x12161f;
-static const int kDarkPaper = 0x191f2c;
-static const int kDarkHair = 0x283142;
 static const int kDarkInk = 0xe5ebf5;
 static const int kDarkMuted = 0x9aa7be;
+
+// The color LMFill paints for a pane-sized surface, for scroll and clip views.
+static NSColor *lrSurfaceColor(int hex) {
+    LMPalette p = LMPaletteCurrent();
+    return LMRawColor(LMMapFillHexForPalette(hex, NSMakeRect(0, 0, 100, 100), &p));
+}
+
+static void lrSetScrollBackground(NSScrollView *scroll, NSColor *color) {
+    [scroll setBackgroundColor:color];
+    [[scroll contentView] setBackgroundColor:color];
+}
+
+static CGFloat lrClipHeight(NSView *documentView) {
+    NSScrollView *scroll = [documentView enclosingScrollView];
+    return scroll ? NSHeight([[scroll contentView] bounds]) : 0;
+}
+
+// Reading theme colors are already resolved and must not be remapped.
+static void lrRawFill(NSRect r, unsigned int hex) {
+    [LMRawColor(hex) setFill];
+    NSRectFill(r);
+}
+
+static void lrRawRule(CGFloat x, CGFloat x2, CGFloat y, unsigned int hex) {
+    lrRawFill(NSMakeRect(x, y, x2 - x, 1), hex);
+}
+
+static void lrRawLabel(NSString *s, CGFloat x, CGFloat y, CGFloat width, CGFloat size, BOOL bold, unsigned int hex) {
+    if (![s length] || width < 1) return;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(size, bold), NSFontAttributeName,
+        LMRawColor(hex), NSForegroundColorAttributeName, nil];
+    [LMFit(s, width, attrs) drawInRect:NSMakeRect(x, y, width, size + 6) withAttributes:attrs];
+}
 
 static CGFloat lrHeaderHeight(void) {
     return LMHeaderClass() ? kHeaderDesktopH : kHeaderStandaloneH;
@@ -78,7 +101,7 @@ typedef enum {
     LRGlyphTheme
 } LRGlyph;
 
-static void lrDrawGlyph(LRGlyph g, CGFloat x, CGFloat y, int hex, CGFloat width) {
+static void lrDrawGlyphColor(LRGlyph g, CGFloat x, CGFloat y, NSColor *color, CGFloat width) {
     if (g == LRGlyphNone) return;
     NSBezierPath *p = [NSBezierPath bezierPath];
     [p setLineWidth:width];
@@ -162,12 +185,16 @@ static void lrDrawGlyph(LRGlyph g, CGFloat x, CGFloat y, int hex, CGFloat width)
 #undef O
 #undef R
     if (g == LRGlyphStarFilled || g == LRGlyphUnread) {
-        [LMColor(hex) setFill];
+        [color setFill];
         [p fill];
     } else {
-        [LMColor(hex) setStroke];
+        [color setStroke];
         [p stroke];
     }
+}
+
+static void lrDrawGlyph(LRGlyph g, CGFloat x, CGFloat y, int hex, CGFloat width) {
+    lrDrawGlyphColor(g, x, y, LMColor(hex), width);
 }
 
 static NSString *lrRelativeTimeString(NSDate *date) {
@@ -194,6 +221,14 @@ static NSString *lrFullDateString(NSDate *date) {
 // LRPillButton — Crisp LumenKit toolbar / action button
 // ============================================================================
 
+// A manual reading theme can differ from the desktop. Its toolbar buttons then
+// use fixed light or dark colors instead of the desktop's semantic ones.
+typedef enum {
+    LRBtnToneDesktop = 0,
+    LRBtnToneLight,
+    LRBtnToneDark
+} LRPillTone;
+
 typedef enum {
     LRBtnSecondary = 0,
     LRBtnPrimary,
@@ -211,14 +246,14 @@ typedef enum {
     BOOL hover;
     BOOL pressed;
     BOOL enabled;
-    BOOL darkMode;
+    LRPillTone tone;
 }
 - (id)initWithFrame:(NSRect)frame title:(NSString *)t style:(LRPillStyle)st glyph:(LRGlyph)g target:(id)tgt action:(SEL)act;
 - (void)setTitle:(NSString *)t;
 - (void)setStyle:(LRPillStyle)st;
 - (void)setGlyph:(LRGlyph)g;
 - (void)setEnabled:(BOOL)en;
-- (void)setDarkMode:(BOOL)dm;
+- (void)setTone:(LRPillTone)t;
 @end
 
 @implementation LRPillButton
@@ -247,12 +282,14 @@ typedef enum {
 - (void)setStyle:(LRPillStyle)st { style = st; [self setNeedsDisplay:YES]; }
 - (void)setGlyph:(LRGlyph)g { glyph = g; [self setNeedsDisplay:YES]; }
 - (void)setEnabled:(BOOL)en { enabled = en; [self setNeedsDisplay:YES]; }
-- (void)setDarkMode:(BOOL)dm { darkMode = dm; [self setNeedsDisplay:YES]; }
+- (void)setTone:(LRPillTone)t { tone = t; [self setNeedsDisplay:YES]; }
 
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     NSRect b = [self bounds];
     CGFloat radius = 7.0;
+    BOOL darkMode = (tone == LRBtnToneDark);
+    BOOL raw = (tone != LRBtnToneDesktop);
     int bg = darkMode ? 0x242c3c : kWhite;
     int border = darkMode ? 0x354055 : kHairStrong;
     int fg = darkMode ? kDarkInk : kInk;
@@ -283,25 +320,31 @@ typedef enum {
     }
 
     if (bg >= 0) {
-        LMFill(b, bg, radius);
+        if (raw) {
+            [LMRawColor(bg) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:b xRadius:radius yRadius:radius] fill];
+        } else {
+            LMFill(b, bg, radius);
+        }
     }
     if (border >= 0) {
         NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5) xRadius:radius yRadius:radius];
         [ring setLineWidth:1.0];
-        [LMColor(border) setStroke];
+        [(raw ? LMRawColor(border) : LMColor(border)) setStroke];
         [ring stroke];
     }
 
+    NSColor *ink = raw ? LMRawColor(fg) : LMColor(fg);
     BOOL hasTitle = [title length] > 0;
     BOOL hasGlyph = (glyph != LRGlyphNone);
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(12.0, (style == LRBtnPrimary || style == LRBtnActiveSoft)), NSFontAttributeName,
-        LMColor(fg), NSForegroundColorAttributeName, nil];
+        ink, NSForegroundColorAttributeName, nil];
     NSSize ts = hasTitle ? [title sizeWithAttributes:attrs] : NSZeroSize;
     CGFloat contentW = (hasGlyph ? 16.0 : 0.0) + ((hasGlyph && hasTitle) ? 5.0 : 0.0) + ts.width;
     CGFloat x = floor((NSWidth(b) - contentW) / 2.0);
     if (hasGlyph) {
-        lrDrawGlyph(glyph, x, floor((NSHeight(b) - 16.0) / 2.0), fg, 1.5);
+        lrDrawGlyphColor(glyph, x, floor((NSHeight(b) - 16.0) / 2.0), ink, 1.5);
         x += 21.0;
     }
     if (hasTitle) {
@@ -442,7 +485,7 @@ typedef enum {
         y += 8.0;
     }
 
-    [self setFrame:NSMakeRect(0, 0, w, MAX(y + 12.0, 200.0))];
+    [self setFrame:NSMakeRect(0, 0, w, MAX(MAX(y + 12.0, 200.0), lrClipHeight(self)))];
     [self setNeedsDisplay:YES];
 }
 
@@ -559,7 +602,7 @@ static const CGFloat kArticleCardH = 92.0;
 - (void)rebuildForWidth:(CGFloat)w {
     NSUInteger count = [[controller visibleArticles] count];
     CGFloat totalH = count > 0 ? (10.0 + count * (kArticleCardH + 6.0) + 12.0) : 240.0;
-    [self setFrame:NSMakeRect(0, 0, w, MAX(totalH, 240.0))];
+    [self setFrame:NSMakeRect(0, 0, w, MAX(MAX(totalH, 240.0), lrClipHeight(self)))];
     [self setNeedsDisplay:YES];
 }
 
@@ -687,27 +730,22 @@ static const CGFloat kArticleCardH = 92.0;
 
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
-    LRReaderTheme theme = [controller readerTheme];
-    int paperBg = (theme == LRThemeSepia) ? kSepiaPaper : (theme == LRThemeDark ? kDarkPaper : kWhite);
-    int outerBg = (theme == LRThemeSepia) ? kSepiaOuter : (theme == LRThemeDark ? kDarkOuter : kCanvasBg);
-    int ink = (theme == LRThemeSepia) ? kSepiaInk : (theme == LRThemeDark ? kDarkInk : kInk);
-    int muted = (theme == LRThemeSepia) ? kSepiaMuted : (theme == LRThemeDark ? kDarkMuted : kMuted);
-    int hair = (theme == LRThemeSepia) ? kSepiaHair : (theme == LRThemeDark ? kDarkHair : kHair);
+    LRReaderPalette pal = [LRHTMLRenderer paletteForTheme:[controller readerTheme]];
 
     NSRect b = [self bounds];
     BOOL focus = [controller isReadingMode];
-    LMFill(b, focus ? outerBg : paperBg, 0);
+    lrRawFill(b, focus ? pal.outer : pal.paper);
 
     CGFloat colW = focus ? MIN(760.0, NSWidth(b) - 48.0) : NSWidth(b);
     CGFloat colX = focus ? floor((NSWidth(b) - colW) / 2.0) : 0.0;
     if (focus) {
-        LMFill(NSMakeRect(colX, 0, colW, NSHeight(b)), paperBg, 0);
+        lrRawFill(NSMakeRect(colX, 0, colW, NSHeight(b)), pal.paper);
     }
 
     LRArticle *art = [controller selectedArticle];
     if (!art) {
-        LMLabel(@"Select an article to begin reading", colX + 32.0, 44.0, colW - 64.0, 15.0, YES, muted);
-        LMLine(colX + 24.0, NSHeight(b) - 0.5, colX + colW - 24.0, NSHeight(b) - 0.5, hair, 1.0);
+        lrRawLabel(@"Select an article to begin reading", colX + 32.0, 44.0, colW - 64.0, 15.0, YES, pal.muted);
+        lrRawRule(colX + 24.0, colX + colW - 24.0, NSHeight(b) - 1.0, pal.hair);
         return;
     }
 
@@ -731,7 +769,7 @@ static const CGFloat kArticleCardH = 92.0;
     if ([[art author] length] > 0) [meta appendFormat:@"  ·  %@", [art author]];
     [meta appendFormat:@"  ·  %@", lrFullDateString([art publishedAt])];
     [meta appendFormat:@"  ·  %ld min read", (long)[art readingMinutes]];
-    LMLabel(meta, padX + 30.0, 19.0, contentW - 30.0, 11.5, NO, muted);
+    lrRawLabel(meta, padX + 30.0, 19.0, contentW - 30.0, 11.5, NO, pal.muted);
 
     // Editorial headline (up to 2 lines)
     NSMutableParagraphStyle *ps = [[[NSMutableParagraphStyle alloc] init] autorelease];
@@ -742,11 +780,11 @@ static const CGFloat kArticleCardH = 92.0;
         : LMFont(20.0, YES);
     NSDictionary *ha = [NSDictionary dictionaryWithObjectsAndKeys:
         hFont, NSFontAttributeName,
-        LMColor(ink), NSForegroundColorAttributeName,
+        LMRawColor(pal.ink), NSForegroundColorAttributeName,
         ps, NSParagraphStyleAttributeName, nil];
     [[art title] drawInRect:NSMakeRect(padX, 46.0, contentW, 56.0) withAttributes:ha];
 
-    LMLine(padX, NSHeight(b) - 0.5, padX + contentW, NSHeight(b) - 0.5, hair, 1.0);
+    lrRawRule(padX, padX + contentW, NSHeight(b) - 1.0, pal.hair);
 }
 
 @end
@@ -776,7 +814,6 @@ static const CGFloat kArticleCardH = 92.0;
     CGFloat w = NSWidth(b), h = NSHeight(b);
     CGFloat hdrH = lrHeaderHeight();
     BOOL focus = [controller isReadingMode];
-    LRReaderTheme theme = [controller readerTheme];
 
     // Unified header bar
     LMFill(NSMakeRect(0, 0, w, hdrH), kHeaderBg, 0);
@@ -829,14 +866,12 @@ static const CGFloat kArticleCardH = 92.0;
     // Right reader pane toolbar strip & background
     CGFloat readerX = focus ? 0.0 : (kSidebarW + kListW);
     CGFloat readerW = w - readerX;
-    int outerBg = (theme == LRThemeSepia) ? kSepiaOuter : (theme == LRThemeDark ? kDarkOuter : kCanvasBg);
-    int paperBg = (theme == LRThemeSepia) ? kSepiaPaper : (theme == LRThemeDark ? kDarkPaper : kWhite);
-    int hair = (theme == LRThemeSepia) ? kSepiaHair : (theme == LRThemeDark ? kDarkHair : kHair);
+    LRReaderPalette pal = [LRHTMLRenderer paletteForTheme:[controller readerTheme]];
 
-    LMFill(NSMakeRect(readerX, topY, readerW, bodyH), focus ? outerBg : paperBg, 0);
+    lrRawFill(NSMakeRect(readerX, topY, readerW, bodyH), focus ? pal.outer : pal.paper);
     CGFloat toolbarH = readerToolbarHeight(readerW);
-    LMFill(NSMakeRect(readerX, topY, readerW, toolbarH), paperBg, 0);
-    LMLine(readerX, topY + toolbarH - 0.5, readerX + readerW, topY + toolbarH - 0.5, hair, 1.0);
+    lrRawFill(NSMakeRect(readerX, topY, readerW, toolbarH), pal.paper);
+    lrRawRule(readerX, readerX + readerW, topY + toolbarH - 1.0, pal.hair);
 }
 
 @end
@@ -902,6 +937,7 @@ static const CGFloat kArticleCardH = 92.0;
 - (void)layoutAll;
 - (void)reloadDataAndSelectFirst:(BOOL)selectFirst;
 - (void)updateReaderControlsState;
+- (void)restyleReader;
 @end
 
 @implementation LRReaderController
@@ -916,7 +952,7 @@ static const CGFloat kArticleCardH = 92.0;
     visibleArticles = [[NSArray alloc] init];
     readerFontSize = 15.0;
     readerUseSerif = NO;
-    readerTheme = LRThemeLight;
+    readerTheme = LRThemeAuto;
     return self;
 }
 
@@ -993,6 +1029,7 @@ static const CGFloat kArticleCardH = 92.0;
     NSString *themeArg = [[ud stringForKey:@"Theme"] lowercaseString];
     if ([themeArg isEqualToString:@"sepia"]) readerTheme = LRThemeSepia;
     else if ([themeArg isEqualToString:@"dark"]) readerTheme = LRThemeDark;
+    else if ([themeArg isEqualToString:@"light"]) readerTheme = LRThemeLight;
     if ([ud boolForKey:@"Serif"]) readerUseSerif = YES;
 
     NSUInteger mask = NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask;
@@ -1058,7 +1095,6 @@ static const CGFloat kArticleCardH = 92.0;
     [sidebarScroll setHasHorizontalScroller:NO];
     [sidebarScroll setAutohidesScrollers:YES];
     [sidebarScroll setDrawsBackground:YES];
-    [sidebarScroll setBackgroundColor:LMColor(kSidebarBg)];
     sidebarDocView = [[[LRSidebarView alloc] initWithFrame:NSMakeRect(0, 0, kSidebarW, 400) controller:self] autorelease];
     [sidebarScroll setDocumentView:sidebarDocView];
     [surface addSubview:sidebarScroll];
@@ -1088,7 +1124,6 @@ static const CGFloat kArticleCardH = 92.0;
     [listScroll setHasHorizontalScroller:NO];
     [listScroll setAutohidesScrollers:YES];
     [listScroll setDrawsBackground:YES];
-    [listScroll setBackgroundColor:LMColor(kListBg)];
     listDocView = [[[LRArticleListView alloc] initWithFrame:NSMakeRect(0, 0, kListW, 400) controller:self] autorelease];
     [listScroll setDocumentView:listDocView];
     [surface addSubview:listScroll];
@@ -1108,7 +1143,7 @@ static const CGFloat kArticleCardH = 92.0;
                                                glyph:LRGlyphNone target:self action:@selector(increaseFontSize:)] autorelease];
     serifBtn = [[[LRPillButton alloc] initWithFrame:NSZeroRect title:@"Serif" style:LRBtnSecondary
                                               glyph:LRGlyphNone target:self action:@selector(toggleSerifFont:)] autorelease];
-    themeBtn = [[[LRPillButton alloc] initWithFrame:NSZeroRect title:@"Light" style:LRBtnSecondary
+    themeBtn = [[[LRPillButton alloc] initWithFrame:NSZeroRect title:@"Auto" style:LRBtnSecondary
                                               glyph:LRGlyphTheme target:self action:@selector(cycleReaderTheme:)] autorelease];
     copyLinkBtn = [[[LRPillButton alloc] initWithFrame:NSZeroRect title:@"Copy Link" style:LRBtnSecondary
                                                  glyph:LRGlyphLink target:self action:@selector(copySelectedLink:)] autorelease];
@@ -1129,13 +1164,11 @@ static const CGFloat kArticleCardH = 92.0;
     [articleScroll setHasHorizontalScroller:NO];
     [articleScroll setAutohidesScrollers:YES];
     [articleScroll setDrawsBackground:YES];
-    [articleScroll setBackgroundColor:LMColor(kWhite)];
 
     articleTextView = [[[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 620, 480)] autorelease];
     [articleTextView setEditable:NO];
     [articleTextView setSelectable:YES];
     [articleTextView setDrawsBackground:YES];
-    [articleTextView setBackgroundColor:LMColor(kWhite)];
     [articleTextView setVerticallyResizable:YES];
     [articleTextView setHorizontallyResizable:NO];
     [articleTextView setTextContainerInset:NSMakeSize(32.0, 20.0)];
@@ -1156,10 +1189,27 @@ static const CGFloat kArticleCardH = 92.0;
     [self reloadDataAndSelectFirst:YES];
     [self layoutAll];
 
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
+    [center addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
+
     [window center];
     [window makeKeyAndOrderFront:nil];
     [window makeFirstResponder:articleTextView];
     [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)appearanceChanged:(NSNotification *)note {
+    (void)note;
+    [searchField setTextColor:LMColor(kInk)];
+    [self restyleReader];
+    [[window contentView] setNeedsDisplay:YES];
+    for (NSView *view in [surface subviews]) [view setNeedsDisplay:YES];
+    for (NSScrollView *scroll in [NSArray arrayWithObjects:sidebarScroll, listScroll, articleScroll, nil]) {
+        [[scroll contentView] setNeedsDisplay:YES];
+        [[scroll documentView] setNeedsDisplay:YES];
+    }
 }
 
 - (void)windowDidResize:(NSNotification *)note {
@@ -1246,12 +1296,13 @@ static const CGFloat kArticleCardH = 92.0;
     // Right reader pane
     CGFloat readerX = readingMode ? 0.0 : (kSidebarW + kListW);
     CGFloat readerW = w - readerX;
-    BOOL isDark = (readerTheme == LRThemeDark);
+    BOOL isDark = ([LRHTMLRenderer resolvedTheme:readerTheme] == LRThemeDark);
+    LRPillTone tone = (isDark == LMIsDark()) ? LRBtnToneDesktop : (isDark ? LRBtnToneDark : LRBtnToneLight);
 
     NSArray *rBtns = [NSArray arrayWithObjects:
         prevArtBtn, nextArtBtn, toggleReadBtn, toggleFavBtn,
         fontDownBtn, fontUpBtn, serifBtn, themeBtn, copyLinkBtn, openLinkBtn, nil];
-    for (LRPillButton *btn in rBtns) [btn setDarkMode:isDark];
+    for (LRPillButton *btn in rBtns) [btn setTone:tone];
 
     CGFloat ty = topY + 8.0;
     CGFloat leftX = readerX + 14.0;
@@ -1292,12 +1343,13 @@ static const CGFloat kArticleCardH = 92.0;
     [articleTextView setFrame:NSMakeRect(0, 0, tvW, scrollH)];
     [[articleTextView textContainer] setContainerSize:NSMakeSize(MAX(200.0, tvW - 64.0), 1e7)];
 
-    int paperBg = (readerTheme == LRThemeSepia) ? kSepiaPaper : (readerTheme == LRThemeDark ? kDarkPaper : kWhite);
-    int linkHex = (readerTheme == LRThemeSepia) ? 0x9c4a1a : (readerTheme == LRThemeDark ? 0x7ab0ff : kBlue);
-    [articleScroll setBackgroundColor:LMColor(paperBg)];
-    [articleTextView setBackgroundColor:LMColor(paperBg)];
+    LRReaderPalette pal = [LRHTMLRenderer paletteForTheme:readerTheme];
+    lrSetScrollBackground(sidebarScroll, lrSurfaceColor(kSidebarBg));
+    lrSetScrollBackground(listScroll, lrSurfaceColor(kListBg));
+    lrSetScrollBackground(articleScroll, LMRawColor(pal.paper));
+    [articleTextView setBackgroundColor:LMRawColor(pal.paper)];
     [articleTextView setLinkTextAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
-        LMColor(linkHex), NSForegroundColorAttributeName,
+        LMRawColor(pal.link), NSForegroundColorAttributeName,
         [NSNumber numberWithInt:NSUnderlineStyleSingle], NSUnderlineStyleAttributeName, nil]];
 
     [self updateReaderControlsState];
@@ -1319,8 +1371,8 @@ static const CGFloat kArticleCardH = 92.0;
     [(LRPillButton *)toggleFavBtn setStyle:(hasArt && [art isFavorite] ? LRBtnAmberSoft : LRBtnSecondary)];
 
     [(LRPillButton *)serifBtn setStyle:(readerUseSerif ? LRBtnActiveSoft : LRBtnSecondary)];
-    NSString *tName = (readerTheme == LRThemeSepia) ? @"Sepia" : (readerTheme == LRThemeDark ? @"Dark" : @"Light");
-    [(LRPillButton *)themeBtn setTitle:tName];
+    NSString *names[] = { @"Auto", @"Light", @"Sepia", @"Dark" };
+    [(LRPillButton *)themeBtn setTitle:names[readerTheme]];
 }
 
 - (void)renderSelectedArticle {
@@ -1338,6 +1390,15 @@ static const CGFloat kArticleCardH = 92.0;
                                                                       theme:readerTheme];
     [[articleTextView textStorage] setAttributedString:rendered];
     [articleTextView scrollPoint:NSZeroPoint];
+}
+
+// Recolor the article without losing the reader's place.
+- (void)restyleReader {
+    NSPoint origin = [[articleScroll contentView] bounds].origin;
+    [self layoutAll];
+    [self renderSelectedArticle];
+    [articleTextView sizeToFit];
+    [articleTextView scrollPoint:origin];
 }
 
 - (void)reloadDataAndSelectFirst:(BOOL)selectFirst {
@@ -1539,14 +1600,14 @@ static const CGFloat kArticleCardH = 92.0;
 
 - (void)cycleReaderTheme:(id)sender {
     (void)sender;
-    readerTheme = (LRReaderTheme)((readerTheme + 1) % 3);
-    [self layoutAll];
-    [self renderSelectedArticle];
+    readerTheme = (LRReaderTheme)((readerTheme + 1) % 4);
+    [self restyleReader];
 }
 
-- (void)setThemeLight:(id)sender { (void)sender; readerTheme = LRThemeLight; [self layoutAll]; [self renderSelectedArticle]; }
-- (void)setThemeSepia:(id)sender { (void)sender; readerTheme = LRThemeSepia; [self layoutAll]; [self renderSelectedArticle]; }
-- (void)setThemeDark:(id)sender  { (void)sender; readerTheme = LRThemeDark;  [self layoutAll]; [self renderSelectedArticle]; }
+- (void)setThemeAuto:(id)sender  { (void)sender; readerTheme = LRThemeAuto;  [self restyleReader]; }
+- (void)setThemeLight:(id)sender { (void)sender; readerTheme = LRThemeLight; [self restyleReader]; }
+- (void)setThemeSepia:(id)sender { (void)sender; readerTheme = LRThemeSepia; [self restyleReader]; }
+- (void)setThemeDark:(id)sender  { (void)sender; readerTheme = LRThemeDark;  [self restyleReader]; }
 
 - (void)filterAllAction:(id)sender { (void)sender; activeFilter = LRFilterAll; [self reloadDataAndSelectFirst:YES]; [self layoutAll]; }
 - (void)filterUnreadAction:(id)sender { (void)sender; activeFilter = LRFilterUnread; [self reloadDataAndSelectFirst:YES]; [self layoutAll]; }

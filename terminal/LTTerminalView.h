@@ -48,6 +48,7 @@ extern NSString *const LTTerminalElevatedDidChange;
     // Find state
     NSString *lastFindText;
     BOOL hasFindMatch;
+    NSRange findPosition;
     NSUInteger findMatchRow;
     int findMatchStartCol;
     int findMatchEndCol;
@@ -73,6 +74,7 @@ extern NSString *const LTTerminalElevatedDidChange;
 - (void)paste:(id)sender;
 - (void)clearScrollback:(id)sender;
 - (void)setFontSize:(CGFloat)size;
+- (NSRange)findPosition;
 - (void)findText:(NSString *)text backwards:(BOOL)backwards;
 
 @end

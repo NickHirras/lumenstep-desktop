@@ -152,7 +152,7 @@ class SysfsReadTests(unittest.TestCase):
         _write(self.sysfs / 'class/input/input1/capabilities/sw', '0 1\n')
         lid = power.read_lid(self.sysfs, self.procfs)
         self.assertEqual(lid, {'present': True, 'state': None})
-        self.assertEqual(power.format_lid(lid), 'Present (state unavailable)')
+        self.assertEqual(power.format_lid(lid), 'Detected')
 
         # ACPI procfs state takes precedence when readable.
         _write(self.procfs / 'acpi/button/lid/LID0/state', 'state:      closed\n')

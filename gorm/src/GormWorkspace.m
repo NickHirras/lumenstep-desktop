@@ -95,6 +95,25 @@ static void restyle(NSView *view) {
     if ([view isKindOfClass:[NSMatrix class]])
         for (id cell in [(NSMatrix *)view cells]) fitTitle(cell,[(NSMatrix *)view cellSize].width);
     else if ([view isKindOfClass:[NSButton class]] && ![view isKindOfClass:[NSPopUpButton class]]) fitTitle([(NSButton *)view cell],NSWidth([view bounds]));
+    else if ([view isKindOfClass:[NSTextField class]] && ![(NSTextField *)view isEditable]) {
+        NSTextField *tf=(NSTextField *)view;
+        NSString *txt=[[tf stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ([txt caseInsensitiveCompare:@"Not Applicable"]==NSOrderedSame ||
+            [txt isEqualToString:@"Select an object to inspect"]) {
+            [tf setStringValue:@"Select an object to inspect"];
+            [tf setAlignment:NSCenterTextAlignment];
+            [tf setFont:LMFont(12,NO)];
+            [tf setTextColor:LMColorMuted()];
+            NSView *sv=[tf superview];
+            if (sv && NSWidth([sv bounds])>48) {
+                NSRect f=[tf frame];
+                f.origin.x=12;
+                f.size.width=NSWidth([sv bounds])-24;
+                if (f.size.height<26) f.size.height=26;
+                [tf setFrame:f];
+            }
+        }
+    }
     for (NSView *sub in [view subviews]) restyle(sub);
 }
 
@@ -282,6 +301,9 @@ static void restyle(NSView *view) {
     [libraryScroll setBackgroundColor:LMColor(GormSide)];
     [canvasScroll setBackgroundColor:LMColor(0xeef2f9)];
     [inspectorScroll setBackgroundColor:LMColor(0xfafbfe)];
+    [search setBackgroundColor:LMColorSurfaceBg()];
+    [search setTextColor:LMColorInk()];
+    restyle([inspectorScroll documentView]);
     [[self window] setViewsNeedDisplay:YES];
     [self setNeedsDisplay:YES];
 }
@@ -431,6 +453,7 @@ static void restyle(NSView *view) {
         for (NSView *old in [[[column subviews] copy] autorelease]) [old removeFromSuperview];
         [column addSubview:box];
     }
+    restyle(box);
     if (buttons && buttons!=next && [buttons superview]==column) [buttons removeFromSuperview];
     ASSIGN(buttons,next);
     CGFloat wide=NSWidth([column frame]), high=NSHeight([box frame]);

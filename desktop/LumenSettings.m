@@ -76,6 +76,17 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 @end
 
 @class SettingsView;
+// GNUstep draws a divider beside the vertical scroller even with NSNoBorder.
+// The clip view and scroller draw their own contents.
+@interface GalleryScrollView : NSScrollView
+@end
+@implementation GalleryScrollView
+- (void)drawRect:(NSRect)dirty {
+    [LMColorWindowBg() setFill];
+    NSRectFill(dirty);
+}
+@end
+
 @interface WallpaperGrid : NSView {
     SettingsView *owner;
     NSMutableDictionary *tiles;
@@ -126,11 +137,17 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     if (!scroll) return;
     CGFloat width=MAX(1,[scroll contentSize].width);
     int anchor=columns ? floor(NSMinY([self visibleRect])/rowHeight)*columns : 0;
-    columns=MAX(1,floor((width+10)/178));
-    tileWidth=(width+10)/columns-10;
-    rowHeight=round((tileWidth-6)*9/16)+42;
-    [self setFrameSize:NSMakeSize(width,MAX([scroll contentSize].height,
-        ((total+columns-1)/columns)*rowHeight))];
+    // Auto-hiding the scroller changes the available tile width.
+    for (int pass=0;pass<2;pass++) {
+        columns=MAX(1,floor((width+10)/178));
+        tileWidth=(width+10)/columns-10;
+        rowHeight=round((tileWidth-6)*9/16)+42;
+        [self setFrameSize:NSMakeSize(width,MAX([scroll contentSize].height,
+            ((total+columns-1)/columns)*rowHeight))];
+        [scroll tile];
+        if (width==[scroll contentSize].width) break;
+        width=MAX(1,[scroll contentSize].width);
+    }
     [self scrollPoint:NSMakePoint(0,NSMinY([self tile:anchor]))];
     [self setNeedsDisplay:YES];
 }
@@ -181,7 +198,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         if (!NSIntersectsRect(cell,dirty)) continue;
         NSString *name=[item firstObject];
         BOOL selected=[name isEqual:[owner wallpaper]];
-        LMFill(cell,selected ? 0x1766d8 : 0xffffff,8);
+        [(selected ? LMColorAccent() : LMColorSurfaceBg()) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:cell xRadius:8 yRadius:8] fill];
         NSRect r=NSMakeRect(cell.origin.x+3,cell.origin.y+3,cell.size.width-6,cell.size.height-32);
         if ([item count]>1) {
             [NSGraphicsContext saveGraphicsState];
@@ -189,9 +207,12 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [(NSImage *)[item objectAtIndex:1] drawInRect:r fromRect:NSZeroRect operation:NSCompositeSourceOver
                 fraction:1 respectFlipped:YES hints:nil];
             [NSGraphicsContext restoreGraphicsState];
-        } else LMFill(r,0xe5ebf4,6);
+        } else {
+            [LMRawColor(LMPaletteCurrent().surfaceAltBg) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:6 yRadius:6] fill];
+        }
         LMLabel(item ? ([item count]>1 ? [name lastPathComponent] : @"Unavailable") : @"Loading…",
-                cell.origin.x+9,NSMaxY(cell)-25,cell.size.width-18,12,selected,selected ? 0xffffff : 0x25354e);
+                cell.origin.x+9,NSMaxY(cell)-25,cell.size.width-18,12,selected,selected ? LMPaletteCurrent().onAccent : LMPaletteCurrent().ink);
     }
 }
 - (void)mouseDown:(NSEvent *)event {
@@ -292,9 +313,11 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     keywords=[words(@"wireless wifi wi-fi internet address saved|audio sound media volume mute unmute speaker input output microphone mic headphones webcam camera video|security password idle|monitor resolution scale rotation arrangement refresh|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper backgrounds pictures startup icons login hide dodge visible fullscreen|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose|profile picture avatar name email password local account") retain];
     hints=[words(@"Connections and internet access|Choose default audio and webcam devices and adjust levels|Protect your session when you step away|Select a monitor and apply changes to preview them|Choose your colors and schedule light and dark modes|Fonts and sizes for the desktop and Terminal|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect Google services and mount Drive in Files|Set keyboard and pointer preferences for supported devices|Manage your local account on this computer") retain];
     colors=[words(@"1766D8|4F46E5|0D9488|16A34A|D97706|E11D48|7C3AED|475569") retain];
-    galleryScroll=[[NSScrollView alloc] initWithFrame:frame];
+    galleryScroll=[[GalleryScrollView alloc] initWithFrame:frame];
     [galleryScroll setBorderType:NSNoBorder];
     [galleryScroll setHasVerticalScroller:YES];
+    [galleryScroll setDrawsBackground:NO];
+    [galleryScroll setAutohidesScrollers:YES];
     [galleryScroll setVerticalLineScroll:42];
     grid=[WallpaperGrid new];
     [galleryScroll setDocumentView:grid];
@@ -478,6 +501,10 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     else if ([sender isKindOfClass:[NSPopUpButton class]]) {
         NSInteger i=[(NSPopUpButton *)sender indexOfSelectedItem];
         if (i<0) return;
+        if (page==8) {
+            NSDictionary *entry=field(field(state,@"defaults"),key);
+            if (i>=(NSInteger)[field(entry,@"names") count]) return;
+        }
         if ([key hasSuffix:@".device"]) {
             NSDictionary *group=field(state,[[key componentsSeparatedByString:@"."] objectAtIndex:0]);
             value=field([field(group,@"devices") objectAtIndex:i],@"id");
@@ -609,8 +636,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (void)network {
     [self row:@"Connection" detail:[text(state,@"connection") length] ? text(state,@"connection") :
         ([text(state,@"device") length] ? text(state,@"device") : @"Offline")];
-    [self row:@"IPv4 address" detail:text(state,@"ip")];
-    [self row:@"Gateway" detail:text(state,@"gateway")];
+    [self row:@"IPv4 address" detail:[text(state,@"ip") length] ? text(state,@"ip") : @"—"];
+    [self row:@"Gateway" detail:[text(state,@"gateway") length] ? text(state,@"gateway") : @"—"];
     [self row:@"Internet" detail:text(state,@"internet")];
     if (!number(state,@"manager")) return;
     if (field(state,@"wireless")) [self check:@"Enable Wi-Fi" key:@"wireless" on:number(state,@"wireless")];
@@ -743,10 +770,10 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         case 3: [self displays]; break;
         case 4:
             y+=112;
-            light=[self input:text(state,@"light_time") x:450 width:92];
-            dark=[self input:text(state,@"dark_time") x:550 width:92];
+            light=[self input:text(state,@"light_time") x:418 width:80];
+            dark=[self input:text(state,@"dark_time") x:558 width:80];
             [self button:@"Set times" key:@"schedule" x:648 w:130];
-            [self row:@"Light / dark start" detail:nil];
+            [self row:@"Start times" detail:nil];
             y+=65;
             custom=[self input:text(state,@"accent") x:456 width:145];
             [self button:@"Apply color" key:@"accent" x:610 w:168]; [self row:@"Custom hex color" detail:nil];
@@ -777,7 +804,17 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         case 8:
             for (NSString *key in words(@"Plain text|PDF|JPEG|PNG|Web links|Email")) {
                 NSDictionary *d=field(field(state,@"defaults"),key);
-                if (d) [self choice:key key:key items:field(d,@"names") index:number(d,@"index")];
+                if (!d) continue;
+                NSMutableArray *names=[NSMutableArray array];
+                for (id name in field(d,@"names"))
+                    [names addObject:[name isKindOfClass:[NSString class]] && [name length] ? name : @"Not set"];
+                NSInteger index=number(d,@"index");
+                if (index<0 || index>=(NSInteger)[names count]) {
+                    // Append the placeholder so application indices stay unchanged.
+                    index=[names count];
+                    [names addObject:@"Not set"];
+                }
+                [self choice:key key:key items:names index:index];
             }
             if (![rows count]) [self row:@"File associations" detail:@"No registered applications"];
             break;
@@ -808,14 +845,16 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     BOOL nav=pane==[sidebar documentView];
     [(nav ? LMColorSidebarBg() : LMColorWindowBg()) set]; NSRectFill([pane bounds]);
     if (!state) return;
+    LMPalette palette=LMPaletteCurrent();
     if (nav) {
         int i=0;
         for (NSNumber *index in visible) {
             int n=[index intValue], top=3+43*i++;
             BOOL selected=n==page;
             if (selected) LMFill(NSMakeRect(11,top,NSWidth([pane bounds])-22,37),0xdceafd,8);
-            drawCategory(n,21,top+9,selected ? 0x175da4 : 0x566682);
-            LMLabel([titles objectAtIndex:n],49,top+9,NSWidth([pane bounds])-60,14,selected,selected ? 0x175da4 : 0x27364d);
+            int highlight=LMIsDark() ? palette.onAccent : palette.accentText;
+            drawCategory(n,21,top+9,selected ? highlight : palette.muted);
+            LMLabel([titles objectAtIndex:n],49,top+9,NSWidth([pane bounds])-60,14,selected,selected ? highlight : palette.ink);
         }
         return;
     }
@@ -823,17 +862,17 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [offset translateXBy:-218 yBy:0]; [offset concat];
     int i;
     if (![visible count]) {
-        LMLabel(@"No matching settings",252,30,500,21,YES,0x253248);
+        LMLabel(@"No matching settings",252,30,500,21,YES,palette.ink);
         LMLabel(@"Try a shorter search, or press Esc to show all settings.",252,66,525,14,NO,0x566682);
         return;
     }
-    LMLabel(browsing ? @"Wallpaper" : [titles objectAtIndex:page],251,19,520,24,YES,0x1b2941);
+    LMLabel(browsing ? @"Wallpaper" : [titles objectAtIndex:page],251,19,520,24,YES,palette.ink);
     LMLabel(browsing ? [@"Current background  ·  " stringByAppendingString:[text(state,@"wallpaper") lastPathComponent]] : [hints objectAtIndex:page],252,54,540,13,NO,0x566682);
     if (page==11) [self drawProfile];
     for (NSArray *row in rows) {
         int top=[[row objectAtIndex:2] intValue];
         LMFill(NSMakeRect(250,top,browsing ? NSWidth([pane bounds])-64 : 542,42),0xffffff,8);
-        LMLabel([row objectAtIndex:0],266,top+12,184,13,YES,0x25354e);
+        LMLabel([row objectAtIndex:0],266,top+12,184,13,YES,palette.ink);
         NSString *value=[row objectAtIndex:1];
         CGFloat width=MIN(335,[value sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(13,NO)
             forKey:NSFontAttributeName]].width+3);
@@ -846,6 +885,11 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             int x=250+184*i;
             BOOL on=[text(state,@"mode") isEqual:[words(@"light|dark|auto") objectAtIndex:i]];
             LMFill(NSMakeRect(x,91,173,96),on ? 0xdceafd : 0xffffff,10);
+            if (on) {
+                NSBezierPath *border=[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x+1,92,171,94)
+                    xRadius:9 yRadius:9];
+                [LMColorAccentText() setStroke]; [border setLineWidth:2]; [border stroke];
+            }
             for (int j=0;j<2;j++) {
                 BOOL night=(i==1 || (i==2 && j));
                 [LMRawColor(night ? 0x263451 : 0xa4cefa) set];
@@ -853,9 +897,11 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
                 [LMRawColor(night ? 0x131d2d : 0xfafcff) set];
                 NSRectFill(NSMakeRect(x+36+j*50,115,50,39));
             }
-            LMLabel([words(@"Light|Dark|Automatic") objectAtIndex:i],x+15,159,148,13,on,0x23354e);
+            LMLabel([words(@"Light|Dark|Automatic") objectAtIndex:i],x+15,159,148,13,on,palette.ink);
         }
-        LMLabel(@"Accent color",266,272,130,13,YES,0x25354e);
+        LMLabel(@"Light",374,215,42,13,NO,palette.ink);
+        LMLabel(@"Dark",514,215,42,13,NO,palette.ink);
+        LMLabel(@"Accent color",266,272,130,13,YES,palette.ink);
         for (i=0;i<8;i++) {
             NSString *hex=[colors objectAtIndex:i];
             NSRect r=NSMakeRect(421+46*i,266,30,30);

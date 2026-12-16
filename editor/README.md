@@ -15,7 +15,7 @@ Open **All Apps → Editor** or run `lumen-editor` with one or more existing fil
 
 Drag tabs to reorder them. The dot marks unsaved changes. Click the line and column in the status bar to jump to a physical line. Soft wraps leave the text unchanged. Click zoom, encoding, line ending or language to change it for this tab. Hold Ctrl while scrolling to zoom at the pointer. Pinch requires a backend that sends magnification events.
 
-Find searches the current tab on a worker thread. **Replace** changes a matching selection or finds the next match. **Replace All** covers the entire tab. Regular expressions support capture references such as `$1`. Escape dismisses the bar and invalidates pending results.
+Find counts matches in the current tab on a worker thread as you type. The first match at or after the caret is selected while you type in Find. Previous and Next move the gold highlight between matches. Other matches on the page have a softer amber tint. Tints are drawn behind the text and never modify the document. “No results” means the pattern matched nowhere in the tab. **Replace** changes a matching selection or finds the next match. **Replace All** covers the entire tab. Regular expressions support capture references such as `$1`. Escape dismisses the bar and invalidates pending results.
 
 Use **Edit → Lines** to work with selected lines. **Edit → Markdown** inserts formatting as text. Save as `.md` to keep it. **File → Export Plain Text** writes a separate copy without the supported markup. Export handles the editor's lightweight subset, not every Markdown extension. Disable Markdown formatting in Settings to turn those commands off. Spelling and autocorrect are opt-in for Plain Text and Markdown.
 

@@ -1804,58 +1804,15 @@ static BOOL lt_session_has_elevated_foreground(int masterFd, pid_t childPid) {
     return str;
 }
 
-- (BOOL)_findInVirtualRow:(NSUInteger)vrow
-                   needle:(NSString *)needle
-                backwards:(BOOL)backwards
-               colCeiling:(int)colCeiling
-                 colFloor:(int)colFloor
-                 startCol:(int *)outStartCol
-                   endCol:(int *)outEndCol {
-    int *sCols = NULL;
-    int *eCols = NULL;
-    NSString *line = [self _buildSearchableRow:vrow charStartCols:&sCols charEndCols:&eCols];
-    NSUInteger len = [line length];
-    if (len == 0 || !sCols || !eCols) {
-        free(sCols);
-        free(eCols);
-        return NO;
-    }
-
-    NSUInteger searchStart = 0;
-    NSUInteger searchEnd = len;
-
-    if (colFloor >= 0) {
-        while (searchStart < len && sCols[searchStart] < colFloor) {
-            searchStart++;
-        }
-    }
-    if (colCeiling >= 0) {
-        while (searchEnd > searchStart && sCols[searchEnd - 1] > colCeiling) {
-            searchEnd--;
-        }
-    }
-
-    BOOL found = NO;
-    if (searchEnd > searchStart) {
-        NSStringCompareOptions opts = NSCaseInsensitiveSearch;
-        if (backwards) {
-            opts |= NSBackwardsSearch;
-        }
-        NSRange range = [line rangeOfString:needle
-                                    options:opts
-                                      range:NSMakeRange(searchStart, searchEnd - searchStart)];
-        if (range.location != NSNotFound && range.length > 0) {
-            NSUInteger lastIdx = range.location + range.length - 1;
-            if (lastIdx >= len) lastIdx = len - 1;
-            if (outStartCol) *outStartCol = sCols[range.location];
-            if (outEndCol) *outEndCol = eCols[lastIdx];
-            found = YES;
-        }
-    }
-
-    free(sCols);
-    free(eCols);
-    return found;
+- (BOOL)findText:(NSString *)needle
+       backwards:(BOOL)backwards
+  fromVirtualRow:(NSUInteger)startRow
+             col:(int)startCol
+        matchRow:(NSUInteger *)outRow
+        startCol:(int *)outStartCol
+          endCol:(int *)outEndCol {
+    return [self findText:needle backwards:backwards fromVirtualRow:startRow col:startCol
+                 matchRow:outRow startCol:outStartCol endCol:outEndCol position:NULL];
 }
 
 - (BOOL)findText:(NSString *)needle
@@ -1864,98 +1821,45 @@ static BOOL lt_session_has_elevated_foreground(int masterFd, pid_t childPid) {
              col:(int)startCol
         matchRow:(NSUInteger *)outRow
         startCol:(int *)outStartCol
-          endCol:(int *)outEndCol {
-    if (!needle || [needle length] == 0) return NO;
-    NSUInteger total = [self totalVirtualRows];
-    if (total == 0) return NO;
-
-    if (startRow >= total) {
-        startRow = total - 1;
+          endCol:(int *)outEndCol
+        position:(NSRange *)position {
+    NSUInteger rowCount = [self totalVirtualRows];
+    if (position) *position = NSMakeRange(0, 0);
+    if (![needle length] || !rowCount) return NO;
+    startRow = MIN(startRow, rowCount - 1);
+    typedef struct { NSUInteger row, index; int first, last; } Hit;
+    Hit chosen = {0}, wrap = {0};
+    NSUInteger count = 0;
+    // Enumerate in document order so both directions use identical match boundaries.
+    for (NSUInteger row = 0; row < rowCount; row++) {
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        int *starts = NULL, *ends = NULL;
+        NSString *line = [self _buildSearchableRow:row charStartCols:&starts charEndCols:&ends];
+        NSUInteger length = [line length], offset = 0;
+        while (starts && ends && offset < length) {
+            NSRange r = [line rangeOfString:needle options:NSCaseInsensitiveSearch
+                                     range:NSMakeRange(offset, length - offset)];
+            if (r.location == NSNotFound || !r.length) break;
+            offset = NSMaxRange(r);
+            Hit hit = {row, ++count, starts[r.location], ends[offset - 1]};
+            if (backwards || !wrap.index) wrap = hit;
+            if (backwards) {
+                if (row < startRow || (row == startRow && hit.last <= startCol)) chosen = hit;
+            } else if (!chosen.index && (row > startRow || (row == startRow && hit.first >= startCol))) {
+                chosen = hit;
+            }
+        }
+        free(starts);
+        free(ends);
+        [pool drain];
     }
-
-    if (!backwards) {
-        // First check remainder of startRow (col >= startCol)
-        if ([self _findInVirtualRow:startRow
-                             needle:needle
-                          backwards:NO
-                         colCeiling:-1
-                           colFloor:startCol
-                           startCol:outStartCol
-                             endCol:outEndCol]) {
-            if (outRow) *outRow = startRow;
-            return YES;
-        }
-        // Scan forward wrapping around through all other rows, and finally startRow prefix
-        NSUInteger offset;
-        for (offset = 1; offset < total; offset++) {
-            NSUInteger r = (startRow + offset) % total;
-            if ([self _findInVirtualRow:r
-                                 needle:needle
-                              backwards:NO
-                             colCeiling:-1
-                               colFloor:-1
-                               startCol:outStartCol
-                                 endCol:outEndCol]) {
-                if (outRow) *outRow = r;
-                return YES;
-            }
-        }
-        if (startCol > 0) {
-            if ([self _findInVirtualRow:startRow
-                                 needle:needle
-                              backwards:NO
-                             colCeiling:(startCol - 1)
-                               colFloor:-1
-                               startCol:outStartCol
-                                 endCol:outEndCol]) {
-                if (outRow) *outRow = startRow;
-                return YES;
-            }
-        }
-    } else {
-        // Check prefix of startRow (col <= startCol)
-        if (startCol >= 0) {
-            if ([self _findInVirtualRow:startRow
-                                 needle:needle
-                              backwards:YES
-                             colCeiling:startCol
-                               colFloor:-1
-                               startCol:outStartCol
-                                 endCol:outEndCol]) {
-                if (outRow) *outRow = startRow;
-                return YES;
-            }
-        }
-        // Scan backward wrapping around
-        NSUInteger offset;
-        for (offset = 1; offset < total; offset++) {
-            NSUInteger r = (startRow + total - offset) % total;
-            if ([self _findInVirtualRow:r
-                                 needle:needle
-                              backwards:YES
-                             colCeiling:-1
-                               colFloor:-1
-                               startCol:outStartCol
-                                 endCol:outEndCol]) {
-                if (outRow) *outRow = r;
-                return YES;
-            }
-        }
-        if (startCol >= 0) {
-            if ([self _findInVirtualRow:startRow
-                                 needle:needle
-                              backwards:YES
-                             colCeiling:-1
-                               colFloor:(startCol + 1)
-                               startCol:outStartCol
-                                 endCol:outEndCol]) {
-                if (outRow) *outRow = startRow;
-                return YES;
-            }
-        }
-    }
-
-    return NO;
+    if (!count) return NO;
+    if (!chosen.index) chosen = wrap;
+    if (outRow) *outRow = chosen.row;
+    if (outStartCol) *outStartCol = chosen.first;
+    if (outEndCol) *outEndCol = chosen.last;
+    if (position) *position = NSMakeRange(chosen.index, count);
+    return YES;
 }
 
 @end

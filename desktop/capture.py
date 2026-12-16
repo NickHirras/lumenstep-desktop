@@ -476,6 +476,7 @@ def load_preferences(personal: bool, path: Path = CONFIG_FILE) -> dict:
         'mode': 'screen',
         'kind': 'screenshot',
         'pointer': True,
+        'clipboard': True,
         'deviceAudio': False,
         'micAudio': False,
         'webcam': False,
@@ -495,7 +496,7 @@ def load_preferences(personal: bool, path: Path = CONFIG_FILE) -> dict:
         defaults['mode'] = data['mode']
     if data.get('kind') in VALID_KINDS:
         defaults['kind'] = data['kind']
-    for key in ('pointer', 'deviceAudio', 'micAudio', 'webcam'):
+    for key in ('pointer', 'clipboard', 'deviceAudio', 'micAudio', 'webcam'):
         if isinstance(data.get(key), bool):
             defaults[key] = data[key]
     if data.get('delay') in VALID_DELAYS:
@@ -516,6 +517,7 @@ def save_preferences(personal: bool, prefs: dict, path: Path = CONFIG_FILE) -> N
             'mode': prefs['mode'],
             'kind': prefs['kind'],
             'pointer': bool(prefs['pointer']),
+            'clipboard': bool(prefs['clipboard']),
             'deviceAudio': bool(prefs['deviceAudio']),
             'micAudio': bool(prefs['micAudio']),
             'webcam': bool(prefs['webcam']),
@@ -1079,6 +1081,8 @@ class Capture:
             'mode': self.prefs['mode'],
             'kind': self.prefs['kind'],
             'pointer': bool(self.prefs['pointer']),
+            'clipboard': bool(self.prefs['clipboard']),
+            'clipboardAvailable': bool(shutil.which('wl-copy')),
             'deviceAudio': bool(self.prefs['deviceAudio']),
             'micAudio': bool(self.prefs['micAudio']),
             'webcam': bool(self.prefs['webcam']),
@@ -1122,7 +1126,7 @@ class Capture:
         elif key == 'kind' and value in VALID_KINDS:
             self.prefs['kind'] = value
             save_preferences(self.personal, self.prefs)
-        elif key in ('pointer', 'deviceAudio', 'micAudio', 'webcam'):
+        elif key in ('pointer', 'clipboard', 'deviceAudio', 'micAudio', 'webcam'):
             self.prefs[key] = bool(value)
             save_preferences(self.personal, self.prefs)
         elif key == 'delay' and value in VALID_DELAYS:
@@ -1269,6 +1273,7 @@ class Capture:
             tmp_path, mode=mode, pointer=pointer, region=region, output_name=output_name
         )
         shutter_wav = self._shutter_wav()
+        clipboard = self.prefs['clipboard']
 
         def worker():
             try:
@@ -1280,7 +1285,7 @@ class Capture:
                 tmp_path.unlink(missing_ok=True)
                 raise
             play_shutter_sound(shutter_wav)
-            if shutil.which('wl-copy'):
+            if clipboard and shutil.which('wl-copy'):
                 try:
                     with out_path.open('rb') as fp:
                         subprocess.Popen(

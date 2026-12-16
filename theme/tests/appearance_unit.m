@@ -264,6 +264,66 @@ static void spinRunLoop(double seconds) {
     }
 }
 
+@interface ModalSwitcher : NSObject {
+    const char *dir;
+    BOOL sawDark;
+}
+- (id)initWithDirectory:(const char *)path;
+- (void)switchDark:(NSTimer *)timer;
+- (void)check:(NSTimer *)timer;
+- (BOOL)sawDark;
+@end
+
+@implementation ModalSwitcher
+- (id)initWithDirectory:(const char *)path {
+    if ((self = [super init])) dir = path;
+    return self;
+}
+- (void)switchDark:(NSTimer *)timer { writeAtomicFile(dir, "dark 4263EB 0\n", 14); }
+- (void)check:(NSTimer *)timer {
+    sawDark = LMIsDark() &&
+        LMLuminance(colorToHex([[[NSApp modalWindow] backgroundColor]
+            colorUsingColorSpaceName:NSCalibratedRGBColorSpace])) < 0.05;
+    [NSApp stopModalWithCode:NSAlertDefaultReturn];
+    // The modal loop only rechecks its state after an event.
+    [NSApp postEvent:[NSEvent otherEventWithType:NSApplicationDefined location:NSZeroPoint
+        modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+}
+- (BOOL)sawDark { return sawDark; }
+@end
+
+// An open alert runs its own loop mode and must still follow the desktop.
+static void testModalAlertFollowsAppearance(const char *dir) {
+    ModalSwitcher *probe = [[[ModalSwitcher alloc] initWithDirectory:dir] autorelease];
+    NSRunLoop *loop = [NSRunLoop currentRunLoop];
+    NSTimer *change = [NSTimer timerWithTimeInterval:0.2 target:probe
+        selector:@selector(switchDark:) userInfo:nil repeats:NO];
+    NSTimer *check = [NSTimer timerWithTimeInterval:0.9 target:probe
+        selector:@selector(check:) userInfo:nil repeats:NO];
+    [loop addTimer:change forMode:NSModalPanelRunLoopMode];
+    [loop addTimer:check forMode:NSModalPanelRunLoopMode];
+    CHECK(!LMIsDark(), "alert opens in light mode");
+    NSRunAlertPanel(@"Closing...", @"Save this draft?", @"Yes", @"Cancel", @"No");
+    CHECK([probe sawDark], "open alert switched to dark");
+}
+
+static void testSearchGlyph(void) {
+    NSSearchField *field = [[[NSSearchField alloc] initWithFrame:NSMakeRect(0, 0, 180, 32)] autorelease];
+    NSSearchFieldCell *cell = [field cell];
+    NSRect bounds = [field bounds];
+    NSRect search = [cell searchButtonRectForBounds:bounds];
+    NSRect text = [cell searchTextRectForBounds:bounds];
+    NSRect cancel = [cell cancelButtonRectForBounds:bounds];
+    CHECK(NSMinX(search) > NSMinX(bounds) && NSMaxX(cancel) < NSMaxX(bounds),
+          "search and cancel buttons sit inside the bezel");
+    CHECK(NSMaxX(search) <= NSMinX(text) && NSMaxX(text) <= NSMinX(cancel),
+          "search editing area stays between button targets");
+    NSImage *glass = [[cell searchButtonCell] image];
+    CHECK([[[glass representations] lastObject] isKindOfClass:[NSCustomImageRep class]],
+          "search icon is drawn from the live palette");
+    CHECK([glass size].width <= 16, "search icon fits its 16-point column");
+}
+
 static void testLiveThemeWatcher(const char *themePath) {
     char tmpDir[] = "/tmp/lumen-appearance-test-XXXXXX";
     CHECK(mkdtemp(tmpDir) != NULL, "mkdtemp");
@@ -346,7 +406,13 @@ static void testLiveThemeWatcher(const char *themePath) {
     spinRunLoop(0.55);
     CHECK(!LMIsDark() && !LMIsTinted() && LMAccentHex() == 0x4263eb, "unlink restores default untinted light");
 
-    // 6. Clean deactivation to stock GNUstep theme
+    // 6. Native search icon and modal alerts
+    testSearchGlyph();
+    testModalAlertFollowsAppearance(tmpDir);
+    removeAppearanceFile(tmpDir);
+    spinRunLoop(0.55);
+
+    // 7. Clean deactivation to stock GNUstep theme
     [GSTheme setTheme:nil];
     [win close];
     [win release];

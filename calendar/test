@@ -2,9 +2,26 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 cd /out
+rt_dir=$(mktemp -d /tmp/lumen-cal-rt.XXXXXX)
+export XDG_RUNTIME_DIR="$rt_dir"
+set_appearance() {
+    printf '%s 4263eb 0\n' "$1" > "$XDG_RUNTIME_DIR/lumen-appearance.tmp"
+    mv "$XDG_RUNTIME_DIR/lumen-appearance.tmp" "$XDG_RUNTIME_DIR/lumen-appearance"
+}
+wait_no_editor() {
+    for _ in $(seq 1 25); do
+        if ! xdotool search --onlyvisible --name '^Edit appointment$' >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep .1
+    done
+    echo 'Edit appointment window did not close' >&2
+    return 1
+}
+set_appearance light
 LUMEN_CALENDAR_TEST_DATE=1 bash /demo/start >run.log 2>&1 &
 pid=$!
-trap 'kill -KILL "$pid" 2>/dev/null || true' EXIT
+trap 'kill -KILL "$pid" 2>/dev/null || true; rm -rf "$rt_dir"' EXIT
 win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
 grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
 grep -q 'AgendaDemo.bundle/AgendaDemo' "/proc/$pid/maps"
@@ -90,5 +107,31 @@ grep -q 'selected 2026-12-14, Creative review revised' restart.log
 click 445 494
 grep -q 'selected 2026-12-14, Proof delivery' restart.log
 grep -qa 'TRIGGER:-PT30M' "$HOME/GNUstep/Library/SimpleAgenda/Studio"
-if grep -Ei 'exception|unrecognized selector' run.log restart.log; then exit 1; fi
-echo 'Verified SimpleAgenda and Lumen: Month/Week/Day views, Today navigation, calendar filtering, event selection/editing/creation, reminders, and persistence across restart.'
+
+# Regression: close Edit appointment, toggle Light <-> Dark live, reopen, edit & save
+click 445 472
+xdotool key Return sleep .5
+editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
+grep -q 'Calendar appointment opened: 9:30 AM (45 min)' restart.log
+# Close via Cancel, then toggle Light <-> Dark while closed (verifying no SIGSEGV)
+xdotool mousemove --window "$editor" 284 387 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
+wait_no_editor
+kill -0 "$pid"
+set_appearance dark;  sleep .45; kill -0 "$pid"
+set_appearance light; sleep .45; kill -0 "$pid"
+set_appearance dark;  sleep .45; kill -0 "$pid"
+# Reopen in Dark mode, adjust duration via stepper, edit title, Save
+xdotool windowfocus "$win" sleep .2 key Return sleep .5
+editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
+xdotool windowfocus "$editor" type --delay 35 'Creative review dark'
+xdotool mousemove --window "$editor" 250 85 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .2
+grep -q 'Calendar appointment time: 9:30 AM (1 hr)' restart.log
+xdotool mousemove --window "$editor" 378 389 click 1 sleep .4
+wait_no_editor
+kill -0 "$pid"
+set_appearance light; sleep .45; kill -0 "$pid"
+click 445 472
+grep -q 'selected 2026-12-14, Creative review dark' restart.log
+
+if grep -Ei 'exception|unrecognized selector|segmentation' run.log restart.log; then exit 1; fi
+echo 'Verified SimpleAgenda and Lumen: Month/Week/Day views, Today navigation, calendar filtering, event selection/editing/creation, reminders, live Light/Dark appointment editor regression, and persistence across restart.'

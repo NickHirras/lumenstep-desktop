@@ -37,7 +37,7 @@ echo "[2/5] Verifying API/compilation compatibility with existing LumenKit consu
     gcc $FLAGS -MF /dev/null -fsyntax-only /work/calendar/AgendaDemo.m
     gcc $FLAGS -MF /dev/null -fsyntax-only /work/contacts/ContactsDemo.m
     FSNODE_FW=$(find /usr/lib -type d -name FSNode.framework -print -quit)
-    gcc $FLAGS -MF /dev/null -I "$FSNODE_FW/Versions/1/Headers" -fsyntax-only /work/files/FilesDemo.m
+    gcc $FLAGS $(pkg-config --cflags gio-2.0 gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0) -MF /dev/null -I "$FSNODE_FW/Versions/1/Headers" -fsyntax-only /work/files/FilesDemo.m
     gcc $FLAGS -MF /dev/null -fsyntax-only /work/gnumail/MailDemo.m
     gcc $FLAGS -MF /dev/null -fsyntax-only /work/store/StoreViews.m
 )

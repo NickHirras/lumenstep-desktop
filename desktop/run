@@ -91,7 +91,7 @@ while True:
     cp -r /desktop/config "$XDG_RUNTIME_DIR/input-config"
     mkdir -p "$HOME"/GNUstep/Library
     cp /seed/FieldNotes.rtf /desktop/FieldNotes.md /tmp
-    compositor=labwc
+    compositor=/opt/lumen/labwc-xwayland
     if [[ -n ${LUMEN_NATIVE:-} ]]; then compositor=/opt/lumen/labwc-native; fi
     LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen dbus-run-session -- "$compositor" -C "$XDG_RUNTIME_DIR/input-config" -S "bash /desktop/session" 2>/out/labwc.log || {
         tail -20 /out/labwc.log >&2

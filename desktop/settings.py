@@ -7,7 +7,7 @@ import shutil
 import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from gi.repository import Gtk, GLib, Gdk
+from gi.repository import Gtk, GLib, Gdk, GtkLayerShell as Layer
 import displays as D
 import media
 import power
@@ -160,6 +160,8 @@ class Settings:
             on_settings=lambda: self.show(1),
         )
         self.popover = self.media_popover.popover
+        self._panel_keyboard = None
+        self.popover.connect('closed', self._restore_panel_keyboard)
         self.refresh()
         GLib.timeout_add_seconds(4, self.refresh)
 
@@ -191,7 +193,17 @@ class Settings:
 
     def quick_sound(self):
         self.refresh()
+        # The layer-shell panel normally receives no keyboard events.
+        panel = self.sound.get_toplevel()
+        if self._panel_keyboard is None:
+            self._panel_keyboard = Layer.get_keyboard_mode(panel)
+            Layer.set_keyboard_mode(panel, Layer.KeyboardMode.EXCLUSIVE)
         self.media_popover.popup()
+
+    def _restore_panel_keyboard(self, *_):
+        if self._panel_keyboard is not None:
+            Layer.set_keyboard_mode(self.sound.get_toplevel(), self._panel_keyboard)
+            self._panel_keyboard = None
 
     def request(self, action):
         try:
@@ -682,9 +694,10 @@ class Outputs(D.DisplaysPane):
                 scale = scales.index(item.scale)
             data.update(names=[o.display_title() for o in outputs], selected=outputs.index(item),
                         enabled=item.enabled, scales=scales, scale=scale,
-                        modes=[f'{m.width} × {m.height}   {m.refresh:.2f} Hz' for m in modes],
+                        modes=[m.label() for m in modes],
                         mode=next((i for i,m in enumerate(modes) if m == item.active_mode()), -1),
-                        transforms=list(D.VALID_TRANSFORMS), transform=D.VALID_TRANSFORMS.index(item.transform),
+                        transforms=[D.transform_label(t) for t in D.VALID_TRANSFORMS],
+                        transform=D.VALID_TRANSFORMS.index(item.transform),
                         positions=[(o.name, o.x, o.y, *o.logical_size()) for o in outputs if o.enabled],
                         dirty=self.has_unsaved_changes())
         return data

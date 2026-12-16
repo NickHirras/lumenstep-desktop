@@ -18,6 +18,9 @@
   @public
     LEEditor *owner;
 }
+- (NSRect)lineRectAt:(NSUInteger)character; // page-relative, in view coordinates
+- (BOOL)selectionIsMatch;
+- (unsigned)matchFill:(NSRange)range;
 @end
 @interface LEEditor : NSObject {
   @public
@@ -38,6 +41,9 @@
     NSOperationQueue *queue;
     NSString *zeroQuery;
     NSUInteger zeroRevision, zeroLocation, zeroFlags;
+    // Find results on the page starting at matchBase, as absolute NSRanges.
+    NSData *matches;
+    NSUInteger matchBase;
 }
 - (void)layout;
 - (void)activate:(LETab *)next;
@@ -62,6 +68,7 @@
 - (NSMenu *)options:(NSString *)name;
 - (void)menus;
 - (void)recents:(NSString *)path;
+- (void)updateMatchCount:(id)sender;
 - (void)search:(NSString *)name;
 - (void)start;
 - (BOOL)save:(LETab *)target as:(BOOL)saveAs;

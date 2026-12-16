@@ -132,6 +132,7 @@
 - (void)resetFontSize:(id)sender;
 - (void)toggleSerifFont:(id)sender;
 - (void)cycleReaderTheme:(id)sender;
+- (void)setThemeAuto:(id)sender;
 - (void)setThemeLight:(id)sender;
 - (void)setThemeSepia:(id)sender;
 - (void)setThemeDark:(id)sender;

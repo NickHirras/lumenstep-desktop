@@ -229,15 +229,18 @@ static void testTitleScrollbackAndSearch(void) {
     NSUInteger total = [s totalVirtualRows];
     NSUInteger r1 = 0, r2 = 0;
     int sc1 = 0, ec1 = 0, sc2 = 0, ec2 = 0;
+    NSRange pos;
     BOOL f1 = [s findText:@"needle_token" backwards:YES fromVirtualRow:(total - 1) col:39
-                 matchRow:&r1 startCol:&sc1 endCol:&ec1];
+                 matchRow:&r1 startCol:&sc1 endCol:&ec1 position:&pos];
+    LT_ASSERT(NSEqualRanges(pos, NSMakeRange(2, 2)), "Expected 2 of 2");
     LT_ASSERT(f1, "Expected backward search to find first match");
     NSString *line1 = [s textInVirtualRow:r1 startCol:0 endCol:39 trimTrailing:YES];
     LT_ASSERT([line1 rangeOfString:@"HIST_LINE_075"].location != NSNotFound,
               "Expected match 1 on HIST_LINE_075, got '%s'", [line1 UTF8String]);
 
     BOOL f2 = [s findText:@"needle_token" backwards:YES fromVirtualRow:(r1 - 1) col:39
-                 matchRow:&r2 startCol:&sc2 endCol:&ec2];
+                 matchRow:&r2 startCol:&sc2 endCol:&ec2 position:&pos];
+    LT_ASSERT(NSEqualRanges(pos, NSMakeRange(1, 2)), "Expected 1 of 2");
     LT_ASSERT(f2 && r2 < [s scrollbackCount],
               "Expected second match inside scrollback buffer (r2=%lu sb=%lu)",
               (unsigned long)r2, (unsigned long)[s scrollbackCount]);

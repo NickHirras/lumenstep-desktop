@@ -57,6 +57,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     NSUInteger first = len ? [lm glyphIndexForPoint:NSMakePoint(0, MAX(0, NSMinY(visible) - o.y))
                                     inTextContainer:[v textContainer]]
                            : 0;
+    first = first < [lm numberOfGlyphs] ? [lm characterIndexForGlyphAtIndex:first] : len;
     NSUInteger line = [t->buffer lineAt:t->base + MIN(first, len)],
                current = [t->buffer lineAt:t->selection.location];
     for (; line < [t->buffer lineCount]; line++) {
@@ -64,10 +65,8 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
         if (start < t->base) continue;
         NSUInteger i = start - t->base;
         if (i > len) break;
-        NSRect r =
-            i < len ? [lm lineFragmentRectForGlyphAtIndex:i effectiveRange:NULL] : [lm extraLineFragmentRect];
-        if (!r.size.height) r = NSMakeRect(0, 0, 0, [[v font] pointSize] * 1.25);
-        r.origin.y += o.y - NSMinY(visible);
+        NSRect r = [v lineRectAt:i];
+        r.origin.y -= NSMinY(visible);
         if (r.origin.y > NSHeight([self bounds])) break;
         r.size.width = NSWidth([self bounds]) - 10;
         r.origin.x = 0;
@@ -212,21 +211,96 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
 - (BOOL)shouldDrawInsertionPoint {
     return (!owner || !owner->detached) && [super shouldDrawInsertionPoint];
 }
-- (void)drawViewBackgroundInRect:(NSRect)rect {
-    [super drawViewBackgroundInRect:rect];
+// Layout is indexed by glyph. Ligatures such as "fi" make later glyph indexes
+// smaller than character indexes, so always convert.
+// GNUstep does not declare glyphIndexForCharacterAtIndex:.
+- (NSRect)fragmentAt:(NSUInteger)character {
+    NSLayoutManager *lm = [self layoutManager];
+    NSRange glyphs = [lm glyphRangeForCharacterRange:NSMakeRange(character, 1) actualCharacterRange:NULL];
+    return [lm lineFragmentRectForGlyphAtIndex:glyphs.location effectiveRange:NULL];
+}
+- (NSRect)lineRectAt:(NSUInteger)character {
+    NSString *s = [self string];
+    NSUInteger len = [s length];
+    NSLayoutManager *lm = [self layoutManager];
+    CGFloat top = [self textContainerOrigin].y;
+    NSRect r = NSZeroRect;
+    if (character >= len && (!len || [s characterAtIndex:len - 1] == '\n')) {
+        // The empty line after a final newline owns no glyph.
+        if (len) r = [self fragmentAt:len - 1];
+        NSRect extra = [lm extraLineFragmentRect];
+        if (extra.size.height > 0 && NSMinY(extra) >= NSMaxY(r) - 1)
+            r = extra;
+        else
+            r = NSMakeRect(0, NSMaxY(r), 0, r.size.height ?: [[self font] pointSize] * 1.25);
+    } else
+        r = [self fragmentAt:MIN(character, len - 1)];
+    r.origin.y += top;
+    return r;
+}
+- (BOOL)selectionIsMatch {
+    if (!owner || !owner->tab || !owner->matches || owner->detached) return NO;
+    const NSRange *r = [owner->matches bytes];
+    NSUInteger n = [owner->matches length] / sizeof *r;
+    for (NSUInteger i = 0; i < n && r[i].location <= owner->tab->selection.location; i++)
+        if (NSEqualRanges(r[i], owner->tab->selection)) return YES;
+    return NO;
+}
+- (unsigned)matchFill:(NSRange)range {
+    if (!owner->detached && NSEqualRanges(range, owner->tab->selection))
+        return owner->palette.dark ? 0xffc338 : 0xffa600;
+    return owner->palette.dark ? 0x4d4023 : 0xffebb0;
+}
+// AppKit paints the selection over the view background. Tint it when it is the
+// current match. Nothing here touches the text storage, undo or dirty state.
+- (NSDictionary *)selectedTextAttributes {
+    NSDictionary *attributes = [super selectedTextAttributes];
+    if (![self selectionIsMatch]) return attributes;
+    NSMutableDictionary *current = [[attributes mutableCopy] autorelease];
+    [current setObject:LMRawColor([self matchFill:owner->tab->selection])
+                forKey:NSBackgroundColorAttributeName];
+    [current setObject:LMRawColor(0x241600) forKey:NSForegroundColorAttributeName];
+    return current;
+}
+- (void)drawMatchesInRect:(NSRect)rect {
+    if (!owner || !owner->tab || !owner->matches) return;
+    LETab *t = owner->tab;
+    NSLayoutManager *lm = [self layoutManager];
+    NSPoint o = [self textContainerOrigin];
+    NSRange shown = [lm glyphRangeForBoundingRect:NSOffsetRect(rect, -o.x, -o.y)
+                                  inTextContainer:[self textContainer]];
+    shown = [lm characterRangeForGlyphRange:shown actualGlyphRange:NULL];
+    shown = NSIntersectionRange(shown, NSMakeRange(0, [[self string] length]));
+    shown.location += t->base;
+    const NSRange *r = [owner->matches bytes];
+    NSUInteger n = [owner->matches length] / sizeof *r;
+    for (NSUInteger i = 0; i < n && r[i].location < NSMaxRange(shown); i++) {
+        NSRange hit = NSIntersectionRange(r[i], shown);
+        if (!hit.length) continue;
+        hit.location -= t->base;
+        NSUInteger count = 0;
+        NSRectArray rects = [lm rectArrayForCharacterRange:hit
+                              withinSelectedCharacterRange:NSMakeRange(NSNotFound, 0)
+                                           inTextContainer:[self textContainer]
+                                                 rectCount:&count];
+        for (NSUInteger j = 0; j < count; j++)
+            Fill(NSOffsetRect(rects[j], o.x, o.y), [self matchFill:r[i]], 2);
+    }
+}
+- (void)drawCurrentLineInRect:(NSRect)rect {
     if (!owner || !owner->tab || owner->detached || [self selectedRange].length ||
         [Preferences boolForKey:@"NoLineHighlight"])
         return;
-    NSUInteger caret = [self selectedRange].location;
-    NSLayoutManager *lm = [self layoutManager];
-    NSRect fragment = caret < [[self string] length] ? [lm lineFragmentRectForGlyphAtIndex:caret
-                                                                            effectiveRange:NULL]
-                                                     : [lm extraLineFragmentRect];
-    fragment.origin.y += [self textContainerOrigin].y;
+    NSRect fragment = [self lineRectAt:[self selectedRange].location];
     fragment.origin.x = 0;
     fragment.size.width = NSWidth([self bounds]);
     LMPalette p = owner->palette;
     Fill(NSIntersectionRect(rect, fragment), LMMixHex(p.controlBg, p.accentFill, p.dark ? .12 : .045), 0);
+}
+- (void)drawViewBackgroundInRect:(NSRect)rect {
+    [super drawViewBackgroundInRect:rect];
+    [self drawCurrentLineInRect:rect];
+    [self drawMatchesInRect:rect];
 }
 // AppKit owns a bounded slice. A selection may extend beyond that slice.
 - (BOOL)extendedSelection {
@@ -279,6 +353,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil], o = [self textContainerOrigin];
     NSUInteger i = [[self layoutManager] glyphIndexForPoint:NSMakePoint(p.x - o.x, p.y - o.y)
                                             inTextContainer:[self textContainer]];
+    if (i < [[self layoutManager] numberOfGlyphs]) i = [[self layoutManager] characterIndexForGlyphAtIndex:i];
     if (!NSLocationInRange(i, [self selectedRange]))
         [self setSelectedRange:NSMakeRange(MIN(i, [[self string] length]), 0)];
     return [owner context];

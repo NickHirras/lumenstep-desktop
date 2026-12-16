@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Original Staunton-inspired vector chess pieces crafted in AppKit NSBezierPath.
 #import "LCPieceArt.h"
+#import "../kit/LumenKit.h"
 #include <math.h>
 
 static NSColor *lcRGBA(int hex, CGFloat a) {
@@ -11,19 +12,28 @@ static NSColor *lcRGBA(int hex, CGFloat a) {
 }
 
 static void fillAndStrokeShape(NSBezierPath *path, LCColor color, CGFloat lineW, CGFloat alpha) {
+    BOOL dark = LMIsDark();
+    [path setLineJoinStyle:NSRoundLineJoinStyle];
+    [path setLineCapStyle:NSRoundLineCapStyle];
+
+    // Subtle crisp light outer rim on black pieces so they pop cleanly on dark squares & Dark Mode surfaces
+    if (color == LCColorBlack) {
+        [path setLineWidth:lineW + (dark ? 2.6 : 1.2)];
+        [lcRGBA(0xdce6f7, alpha * (dark ? 0.82 : 0.35)) setStroke];
+        [path stroke];
+    }
+
     NSGradient *grad = nil;
     if (color == LCColorWhite) {
         grad = [[[NSGradient alloc] initWithStartingColor:lcRGBA(0xfffefb, alpha)
                                               endingColor:lcRGBA(0xe2dac8, alpha)] autorelease];
     } else {
-        grad = [[[NSGradient alloc] initWithStartingColor:lcRGBA(0x434f65, alpha)
-                                              endingColor:lcRGBA(0x181d28, alpha)] autorelease];
+        grad = [[[NSGradient alloc] initWithStartingColor:lcRGBA(dark ? 0x52607a : 0x434f65, alpha)
+                                              endingColor:lcRGBA(dark ? 0x1d2331 : 0x181d28, alpha)] autorelease];
     }
     [grad drawInBezierPath:path angle:315.0];
 
     [path setLineWidth:lineW];
-    [path setLineJoinStyle:NSRoundLineJoinStyle];
-    [path setLineCapStyle:NSRoundLineCapStyle];
     [(color == LCColorWhite ? lcRGBA(0x1f2633, alpha) : lcRGBA(0x0c1018, alpha)) setStroke];
     [path stroke];
 }

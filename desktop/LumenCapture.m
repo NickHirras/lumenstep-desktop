@@ -221,7 +221,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
         // Standalone local preview state update
         NSMutableDictionary *copy = [[state mutableCopy] autorelease];
         if ([key isEqualToString:@"mode"] || [key isEqualToString:@"kind"] ||
-            [key isEqualToString:@"pointer"] || [key isEqualToString:@"deviceAudio"] ||
+            [key isEqualToString:@"pointer"] || [key isEqualToString:@"clipboard"] || [key isEqualToString:@"deviceAudio"] ||
             [key isEqualToString:@"micAudio"] || [key isEqualToString:@"webcam"] ||
             [key isEqualToString:@"delay"]) {
             [copy setObject:value forKey:key];
@@ -260,8 +260,12 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
 - (NSButton *)addSwitch:(NSString *)title key:(NSString *)key on:(BOOL)on frame:(NSRect)r {
     NSButton *b = [[[NSButton alloc] initWithFrame:r] autorelease];
     [b setButtonType:NSSwitchButton];
-    [b setTitle:title];
+    // An en space keeps the gap inside the clickable switch title.
+    [b setTitle:[@"\u2002" stringByAppendingString:title]];
     [b setFont:LMFont(13, YES)];
+    BOOL available=[key isEqualToString:@"pointer"] || number(state,[key stringByAppendingString:@"Available"]);
+    [b setEnabled:available];
+    on=on && available;
     [b setState:on ? NSOnState : NSOffState];
     [b setTag:(NSInteger)[actions count]];
     [actions addObject:key];
@@ -317,7 +321,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
         return;
     }
     if ([sender isKindOfClass:[NSButton class]] &&
-        ([key isEqualToString:@"pointer"] || [key isEqualToString:@"deviceAudio"] ||
+        ([key isEqualToString:@"pointer"] || [key isEqualToString:@"clipboard"] || [key isEqualToString:@"deviceAudio"] ||
          [key isEqualToString:@"micAudio"] || [key isEqualToString:@"webcam"])) {
         BOOL on = [(NSButton *)sender state] == NSOnState;
         [self send:key value:[NSNumber numberWithBool:on]];
@@ -370,7 +374,11 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
 
     // Capture Mouse Pointer / Touches (y = 264, h = 44)
     [self addSwitch:@"Capture Mouse Pointer / Touches" key:@"pointer"
-                 on:number(state, @"pointer") frame:NSMakeRect(34, 272, 340, 28)];
+                 on:number(state, @"pointer") frame:NSMakeRect(34, 272, 290, 28)];
+    if (!rec) {
+        [self addSwitch:@"Copy to clipboard" key:@"clipboard"
+                     on:number(state, @"clipboard") frame:NSMakeRect(332, 272, 178, 28)];
+    }
 
     CGFloat y = 316;
     if (rec) {
@@ -421,11 +429,12 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
         BOOL on = [mode isEqualToString:[modeKeys objectAtIndex:(NSUInteger)i]];
         LMFill(NSInsetRect(r, -1, -1), on ? 0x1766d8 : 0xd3dbe8, 12);
         LMFill(r, on ? 0xdceafd : 0xffffff, 11);
-        drawModeGlyph(i, NSMidX(r), NSMinY(r) + 30, on ? 0x175da4 : 0x52637e);
+        int selectedInk = pal.dark ? 0xffffff : 0x175da4;
+        drawModeGlyph(i, NSMidX(r), NSMinY(r) + 30, on ? selectedInk : 0x52637e);
         NSString *title = [modeNames objectAtIndex:(NSUInteger)i];
         NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(13, on), NSFontAttributeName,
-            LMColor(on ? 0x175da4 : 0x26354d), NSForegroundColorAttributeName, nil];
+            LMColor(on ? selectedInk : 0x26354d), NSForegroundColorAttributeName, nil];
         NSSize sz = [title sizeWithAttributes:attrs];
         [title drawAtPoint:NSMakePoint(NSMidX(r) - sz.width / 2.0, NSMinY(r) + 50) withAttributes:attrs];
     }
@@ -477,11 +486,12 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     for (int i = 0; i < 4; i++) {
         BOOL on = (curDelay == delays[i]);
         NSRect r = delayRects[i];
-        LMFill(r, on ? 0xdceafd : 0xeef2f7, 7);
+        [(on ? LMColorAccent() : LMRawColor(pal.surfaceAltBg)) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:r xRadius:7 yRadius:7] fill];
         NSString *t = [delayTitles objectAtIndex:(NSUInteger)i];
         NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(12.5, on), NSFontAttributeName,
-            LMColor(on ? 0x175da4 : 0x3b4b64), NSForegroundColorAttributeName, nil];
+            (on ? LMColorOnAccent() : LMColorInk()), NSForegroundColorAttributeName, nil];
         NSSize sz = [t sizeWithAttributes:attrs];
         [t drawAtPoint:NSMakePoint(NSMidX(r) - sz.width / 2.0, NSMidY(r) - sz.height / 2.0) withAttributes:attrs];
     }
@@ -500,7 +510,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
             BOOL ok = number(state, [avail objectAtIndex:(NSUInteger)i]);
             NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
                 LMFont(11.5, NO), NSFontAttributeName,
-                LMColor(ok ? 0x54637b : 0x8b95a5), NSForegroundColorAttributeName, nil];
+                (ok ? LMColorMuted() : LMRawColor(pal.disabledText)), NSForegroundColorAttributeName, nil];
             NSString *fit = LMFit(sub, 232, attrs);
             NSSize sz = [fit sizeWithAttributes:attrs];
             [fit drawAtPoint:NSMakePoint(508 - sz.width, y + 14) withAttributes:attrs];
@@ -511,7 +521,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     // 7. Save destination strip
     NSString *dir = shortPath(text(state, rec ? @"videosDir" : @"picturesDir"));
     NSString *destLabel = rec
-        ? [NSString stringWithFormat:@"Saves to %@  ·  MP4 Hybrid", dir]
+        ? [NSString stringWithFormat:@"Saves to %@  ·  MP4 Video", dir]
         : [NSString stringWithFormat:@"Saves to %@  ·  PNG", dir];
     LMLabel(destLabel, 24, footerY + 8, 396, 12.5, NO, 0x54637b);
 

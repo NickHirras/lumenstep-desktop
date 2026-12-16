@@ -464,6 +464,7 @@ class MediaPopover:
         self.popover.set_constrain_to(Gtk.PopoverConstraint.NONE)
         self.popover.get_style_context().add_class('media-popover')
         self.popover.connect('closed', self._on_closed)
+        self.popover.connect('key-press-event', self._on_key_press)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=14)
         root.set_size_request(320, -1)
@@ -530,6 +531,7 @@ class MediaPopover:
         self.input_mute_btn = self.mute_buttons['source']
         self.output_picker = self.pickers['sink']
         self.input_picker = self.pickers['source']
+        self.update({})
 
     def _build_audio_section(self, parent, *, kind, title, device_icon, mute_icon, empty_text):
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -576,6 +578,12 @@ class MediaPopover:
         for picker in self.pickers.values():
             if picker is not opened and picker.expanded:
                 picker.set_expanded(False)
+
+    def _on_key_press(self, _, event):
+        if event.keyval == Gdk.KEY_Escape:
+            self.popdown()
+            return True
+        return False
 
     def _on_closed(self, *_):
         self.anchor.set_has_tooltip(True)
@@ -663,8 +671,9 @@ class MediaPopover:
 
                 scale = self.scales[kind]
                 btn = self.mute_buttons[kind]
-                scale.set_sensitive(has_selected)
-                btn.set_sensitive(has_selected)
+                for control in (scale, btn):
+                    control.set_sensitive(has_selected)
+                    control.set_opacity(1.0 if has_selected else 0.45)
                 if not self.timers[kind]:
                     scale.set_value(volume or 0)
                 self._set_mute_visual(kind, muted, volume)

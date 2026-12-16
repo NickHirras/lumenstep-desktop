@@ -215,15 +215,116 @@ static void drawInspectorGlyph(CGFloat x, CGFloat y, int hex) {
     [p stroke];
 }
 
-static void drawRightAligned(NSString *text, NSRect rect, CGFloat size, BOOL bold, int hex) {
+static void drawRightAlignedColor(NSString *text, NSRect rect, CGFloat size, BOOL bold, NSColor *color) {
     if (![text length] || NSWidth(rect) < 4.0) return;
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(size, bold), NSFontAttributeName,
-        LMColor(hex), NSForegroundColorAttributeName, nil];
+        color, NSForegroundColorAttributeName, nil];
     NSString *fit = LMFit(text, NSWidth(rect), attrs);
     NSSize ts = [fit sizeWithAttributes:attrs];
     [fit drawAtPoint:NSMakePoint(NSMaxX(rect) - ts.width, NSMinY(rect)) withAttributes:attrs];
 }
+
+static void drawRightAligned(NSString *text, NSRect rect, CGFloat size, BOOL bold, int hex) {
+    drawRightAlignedColor(text, rect, size, bold, LMColor(hex));
+}
+
+static void drawLabelColor(NSString *text, CGFloat x, CGFloat y, CGFloat width,
+                           CGFloat size, BOOL bold, NSColor *color) {
+    if (![text length] || width < 1.0) return;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(size, bold), NSFontAttributeName,
+        color, NSForegroundColorAttributeName, nil];
+    [LMFit(text, width, attrs) drawInRect:NSMakeRect(x, y, width, size + 6.0) withAttributes:attrs];
+}
+
+// ============================================================================
+// LASearchFieldCell & LAFieldEditor (Themed placeholder & Dark Mode caret)
+// ============================================================================
+
+@interface LASearchFieldCell : NSSearchFieldCell {
+    NSString *laPlaceholder;
+}
+- (void)setLAPlaceholder:(NSString *)text;
+@end
+
+@implementation LASearchFieldCell
+- (void)dealloc {
+    [laPlaceholder release];
+    [super dealloc];
+}
+- (void)setLAPlaceholder:(NSString *)text {
+    [laPlaceholder release];
+    laPlaceholder = [text copy];
+    [super setPlaceholderString:nil];
+}
+- (NSString *)placeholderString {
+    return laPlaceholder ?: [super placeholderString];
+}
+- (void)drawInteriorWithFrame:(NSRect)cellFrame inView:(NSView *)controlView {
+    [super drawInteriorWithFrame:cellFrame inView:controlView];
+    if ([laPlaceholder length] && [[self stringValue] length] == 0) {
+        BOOL editing = [controlView isKindOfClass:[NSControl class]] &&
+                       ([(NSControl *)controlView currentEditor] != nil);
+        if (!editing) {
+            NSRect tr = [self searchTextRectForBounds:cellFrame];
+            if (NSWidth(tr) < 12.0) tr = NSInsetRect(cellFrame, 26.0, 2.0);
+            NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                [self font] ?: LMFont(12.5, NO), NSFontAttributeName,
+                LMColorMuted(), NSForegroundColorAttributeName, nil];
+            NSString *fit = LMFit(laPlaceholder, MAX(1.0, NSWidth(tr) - 4.0), attrs);
+            NSSize sz = [fit sizeWithAttributes:attrs];
+            CGFloat ty = NSMinY(tr) + floor((NSHeight(tr) - sz.height) * 0.5);
+            [fit drawAtPoint:NSMakePoint(NSMinX(tr) + 2.0, ty) withAttributes:attrs];
+        }
+    }
+}
+@end
+
+@interface LAFieldEditor : NSTextView {
+    NSString *placeholderText;
+}
+- (void)setPlaceholderText:(NSString *)text;
+- (void)applyThemeColors;
+@end
+
+@implementation LAFieldEditor
+- (void)dealloc {
+    [placeholderText release];
+    [super dealloc];
+}
+- (void)setPlaceholderText:(NSString *)text {
+    [placeholderText release];
+    placeholderText = [text copy];
+    [self setNeedsDisplay:YES];
+}
+- (void)applyThemeColors {
+    NSColor *ink = LMColorInk();
+    NSColor *bg = LMColorSurfaceBg();
+    [self setDrawsBackground:YES];
+    [self setBackgroundColor:bg];
+    [self setTextColor:ink];
+    [self setInsertionPointColor:ink];
+    NSMutableDictionary *typing = [NSMutableDictionary dictionaryWithDictionary:[self typingAttributes] ?: [NSDictionary dictionary]];
+    [typing setObject:ink forKey:NSForegroundColorAttributeName];
+    [self setTypingAttributes:typing];
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    if ([placeholderText length] && [[self string] length] == 0) {
+        NSRect b = [self bounds];
+        NSSize inset = [self textContainerInset];
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            [self font] ?: LMFont(12.5, NO), NSFontAttributeName,
+            LMColorMuted(), NSForegroundColorAttributeName, nil];
+        NSString *fit = LMFit(placeholderText, MAX(1.0, NSWidth(b) - inset.width * 2.0 - 6.0), attrs);
+        NSSize sz = [fit sizeWithAttributes:attrs];
+        CGFloat ty = floor((NSHeight(b) - sz.height) * 0.5);
+        [fit drawAtPoint:NSMakePoint(inset.width + 3.0, MAX(inset.height, ty)) withAttributes:attrs];
+    }
+}
+@end
 
 // Column layout helper shared by header and process rows
 typedef struct {
@@ -362,7 +463,7 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
 
     // State + PID + User pills
     int stateBg = ([p stateChar] == 'R') ? kGreenSoft : ([p stateChar] == 'D' ? kAmberSoft : kBlueSoft);
-    int stateFg = ([p stateChar] == 'R') ? kGreen : ([p stateChar] == 'D' ? kAmber : kBlueDark);
+    int stateFg = ([p stateChar] == 'R') ? kGreen : ([p stateChar] == 'D' ? kAmber : (LMIsDark() ? kWhite : kBlueDark));
     NSString *stTxt = [p stateLabel];
     NSDictionary *stAttrs = [NSDictionary dictionaryWithObject:LMFont(11.0, YES) forKey:NSFontAttributeName];
     CGFloat stW = ceil([stTxt sizeWithAttributes:stAttrs].width) + 16.0;
@@ -720,7 +821,8 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     BOOL inspOn = [controller isInspectorVisible];
     LMFill(inspectorBtnRect, inspOn ? kBlueSoft : kWhite, 8.0);
     drawStrokeRect(inspectorBtnRect, 8.0, inspOn ? kBlueBorder : kHair, 1.0);
-    drawInspectorGlyph(NSMinX(inspectorBtnRect) + 7.0, NSMinY(inspectorBtnRect) + 7.0, inspOn ? kBlue : kMuted);
+    drawInspectorGlyph(NSMinX(inspectorBtnRect) + 7.0, NSMinY(inspectorBtnRect) + 7.0,
+                       inspOn ? (LMIsDark() ? kWhite : kBlue) : kMuted);
 
     // Refresh Button
     LMFill(refreshBtnRect, kWhite, 8.0);
@@ -775,7 +877,8 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
         BOOL sel = ((int)curScope == i);
         LMFill(scopeRects[i], sel ? kBlueSoft : kWhite, 13.0);
         drawStrokeRect(scopeRects[i], 13.0, sel ? kBlueBorder : kHair, 1.0);
-        LMLabel(scopeLabels[i], sx + 11.0, tableAreaTop + 13.0, sw - 18.0, 11.5, YES, sel ? kBlueDark : kMuted);
+        LMLabel(scopeLabels[i], sx + 11.0, tableAreaTop + 13.0, sw - 18.0, 11.5, YES,
+                sel ? (LMIsDark() ? kWhite : kBlueDark) : kMuted);
         sx += sw + 8.0;
     }
 
@@ -900,6 +1003,7 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     LAColSpec cols[7];
     computeTableColumns(w, cols);
     int selPid = [controller selectedPID];
+    BOOL dark = LMIsDark();
 
     NSInteger firstRow = MAX(0, (NSInteger)floor(NSMinY(dirty) / kProcessRowH) - 1);
     NSInteger lastRow = MIN((NSInteger)[procs count] - 1, (NSInteger)ceil(NSMaxY(dirty) / kProcessRowH) + 1);
@@ -916,8 +1020,8 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
         }
 
         CGFloat ty = NSMinY(rowR) + 7.5;
-        int inkHex = sel ? kBlueDark : kInk;
-        int mutHex = sel ? kBlue : kMuted;
+        NSColor *inkColor = sel ? (dark ? LMRawColor(0xffffff) : LMColor(kBlueDark)) : LMColorInk();
+        NSColor *mutColor = sel ? (dark ? LMRawColor(0xe2eaff) : LMColor(kBlue)) : LMColorMuted();
 
         // State dot + Process name
         int dotHex = ([p stateChar] == 'R') ? kGreen :
@@ -925,31 +1029,45 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
                      (([p stateChar] == 'Z' || [p stateChar] == 'T') ? kRed : 0x9aa8bf));
         NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:
             NSMakeRect(cols[0].x + 2.0, NSMidY(rowR) - 3.5, 7.0, 7.0)];
-        [LMColor(dotHex) setFill];
+        if (sel && dark && dotHex == 0x9aa8bf) [LMRawColor(0xd0dcf5) setFill];
+        else [LMColor(dotHex) setFill];
         [dot fill];
 
-        LMLabel([p name], cols[0].x + 15.0, ty, cols[0].w - 18.0, 12.0, sel || ([p stateChar] == 'R'), inkHex);
-        drawRightAligned([NSString stringWithFormat:@"%d", [p pid]],
-                         NSMakeRect(cols[1].x, ty, cols[1].w, 18.0), 11.5, NO, mutHex);
-        LMLabel([p user], cols[2].x, ty, cols[2].w - 4.0, 11.5, NO, mutHex);
+        drawLabelColor([p name], cols[0].x + 15.0, ty, cols[0].w - 18.0, 12.0,
+                       sel || ([p stateChar] == 'R'), inkColor);
+        drawRightAlignedColor([NSString stringWithFormat:@"%d", [p pid]],
+                              NSMakeRect(cols[1].x, ty, cols[1].w, 18.0), 11.5, NO, mutColor);
+        drawLabelColor([p user], cols[2].x, ty, cols[2].w - 4.0, 11.5, NO, mutColor);
 
         // CPU % with subtle micro-bar
         if ([p cpuPercent] >= 0.2) {
             CGFloat barMax = MIN(42.0, cols[3].w - 38.0);
             CGFloat barW = MAX(2.0, barMax * (CGFloat)MIN(1.0, [p cpuPercent] / 100.0));
-            LMFill(NSMakeRect(cols[3].x, NSMidY(rowR) - 3.0, barW, 6.0),
-                   [p cpuPercent] >= 40.0 ? kAmber : kBlue, 3.0);
+            if (sel && dark) {
+                [([p cpuPercent] >= 40.0 ? LMRawColor(0xfcd34d) : LMRawColor(0xdbeafe)) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cols[3].x, NSMidY(rowR) - 3.0, barW, 6.0)
+                                                 xRadius:3.0 yRadius:3.0] fill];
+            } else {
+                LMFill(NSMakeRect(cols[3].x, NSMidY(rowR) - 3.0, barW, 6.0),
+                       [p cpuPercent] >= 40.0 ? kAmber : kBlue, 3.0);
+            }
         }
-        drawRightAligned([NSString stringWithFormat:@"%.1f%%", [p cpuPercent]],
-                         NSMakeRect(cols[3].x, ty, cols[3].w, 18.0), 11.5, [p cpuPercent] >= 5.0,
-                         [p cpuPercent] >= 40.0 ? kAmber : ([p cpuPercent] >= 5.0 ? kBlue : inkHex));
+        NSColor *cpuColor = inkColor;
+        if ([p cpuPercent] >= 40.0) {
+            cpuColor = (sel && dark) ? LMRawColor(0xfcd34d) : LMColor(kAmber);
+        } else if ([p cpuPercent] >= 5.0) {
+            cpuColor = (sel && dark) ? LMRawColor(0xffffff) : LMColor(kBlue);
+        }
+        drawRightAlignedColor([NSString stringWithFormat:@"%.1f%%", [p cpuPercent]],
+                              NSMakeRect(cols[3].x, ty, cols[3].w, 18.0), 11.5,
+                              sel || ([p cpuPercent] >= 5.0), cpuColor);
 
-        drawRightAligned([LAProcSampler formatBytes:[p rssBytes]],
-                         NSMakeRect(cols[4].x, ty, cols[4].w, 18.0), 11.5, NO, inkHex);
-        drawRightAligned([NSString stringWithFormat:@"%ld", (long)[p threads]],
-                         NSMakeRect(cols[5].x, ty, cols[5].w, 18.0), 11.5, NO, mutHex);
-        drawRightAligned([p formattedCPUTime],
-                         NSMakeRect(cols[6].x, ty, cols[6].w, 18.0), 11.5, NO, mutHex);
+        drawRightAlignedColor([LAProcSampler formatBytes:[p rssBytes]],
+                              NSMakeRect(cols[4].x, ty, cols[4].w, 18.0), 11.5, NO, inkColor);
+        drawRightAlignedColor([NSString stringWithFormat:@"%ld", (long)[p threads]],
+                              NSMakeRect(cols[5].x, ty, cols[5].w, 18.0), 11.5, NO, mutColor);
+        drawRightAlignedColor([p formattedCPUTime],
+                              NSMakeRect(cols[6].x, ty, cols[6].w, 18.0), 11.5, NO, mutColor);
     }
 }
 
@@ -1121,6 +1239,7 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
 
 @interface LAActivityController (Private)
 - (void)rebuildProcessList;
+- (void)applyAppearanceColors;
 @end
 
 @implementation LAActivityController
@@ -1144,6 +1263,7 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     [refreshTimer invalidate];
     [refreshTimer release];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [fieldEditor release];
     [sampler release];
     [window release];
     [searchQuery release];
@@ -1303,19 +1423,29 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
           backing:NSBackingStoreBuffered
             defer:NO];
     [w setLAController:self];
+    [w setDelegate:(id)self];
     [w setReleasedWhenClosed:NO];
     [w setMinSize:NSMakeSize(900, 500)];
     [w setTitle:@"Activity Monitor"];
     window = w;
+
+    fieldEditor = [[LAFieldEditor alloc] initWithFrame:NSZeroRect];
+    [fieldEditor setFieldEditor:YES];
 
     surface = [[[LAActivitySurfaceView alloc] initWithFrame:frame controller:self] autorelease];
     [window setContentView:surface];
 
     // Header Search Field
     searchField = [[[NSSearchField alloc] initWithFrame:NSMakeRect(260, 14, 220, 30)] autorelease];
+    LASearchFieldCell *sfCell = [[[LASearchFieldCell alloc] initTextCell:@""] autorelease];
+    [sfCell setEditable:YES];
+    [sfCell setSelectable:YES];
+    [sfCell setScrollable:YES];
+    [sfCell setBezeled:YES];
+    [sfCell setBezelStyle:NSTextFieldRoundedBezel];
+    [sfCell setLAPlaceholder:@"Filter processes…"];
+    [searchField setCell:sfCell];
     [searchField setFont:LMFont(12.5, NO)];
-    [searchField setTextColor:LMColor(kInk)];
-    [[searchField cell] setPlaceholderString:@"Filter processes, PID, user…"];
     [searchField setTarget:self];
     [searchField setAction:@selector(searchSubmitted:)];
     [surface addSubview:searchField];
@@ -1324,10 +1454,22 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
                                              selector:@selector(searchTextChanged:)
                                                  name:NSControlTextDidChangeNotification
                                                object:searchField];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(searchBeganEditing:)
+                                                 name:NSControlTextDidBeginEditingNotification
+                                               object:searchField];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(appearanceChanged:)
+                                                 name:LMAppearanceDidChangeNotification
+                                               object:nil];
 
     inspectorScroll = [[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
     [inspectorScroll setBorderType:NSNoBorder];
     [inspectorScroll setHasVerticalScroller:YES];
+    [inspectorScroll setDrawsBackground:YES];
+    [inspectorScroll setBackgroundColor:LMColorSurfaceBg()];
+    [[inspectorScroll contentView] setDrawsBackground:YES];
+    [[inspectorScroll contentView] setBackgroundColor:LMColorSurfaceBg()];
     [inspectorScroll setDocumentView:[[[LAInspectorView alloc] initWithController:self] autorelease]];
     [surface addSubview:inspectorScroll];
 
@@ -1338,7 +1480,9 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     [processScroll setHasHorizontalScroller:NO];
     [processScroll setAutohidesScrollers:NO];
     [processScroll setDrawsBackground:YES];
-    [processScroll setBackgroundColor:LMColor(kWhite)];
+    [processScroll setBackgroundColor:LMColorSurfaceBg()];
+    [[processScroll contentView] setDrawsBackground:YES];
+    [[processScroll contentView] setBackgroundColor:LMColorSurfaceBg()];
     processTable = [[[LAProcessTableView alloc] initWithFrame:NSMakeRect(0, 0, 844, 400) controller:self] autorelease];
     [processScroll setDocumentView:processTable];
     [surface addSubview:processScroll];
@@ -1350,7 +1494,9 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     [resourcesScroll setHasHorizontalScroller:NO];
     [resourcesScroll setAutohidesScrollers:NO];
     [resourcesScroll setDrawsBackground:YES];
-    [resourcesScroll setBackgroundColor:LMColor(kCanvasBg)];
+    [resourcesScroll setBackgroundColor:LMColorWindowBg()];
+    [[resourcesScroll contentView] setDrawsBackground:YES];
+    [[resourcesScroll contentView] setBackgroundColor:LMColorWindowBg()];
     resourcesView = [[[LAResourcesStageView alloc] initWithFrame:NSMakeRect(0, 0, 1164, 680) controller:self] autorelease];
     [resourcesScroll setDocumentView:resourcesView];
     [resourcesScroll setHidden:YES];
@@ -1364,6 +1510,7 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     if ([startupView isEqualToString:@"processes"]) viewMode = LAViewProcesses;
     else if ([startupView isEqualToString:@"resources"]) viewMode = LAViewResources;
 
+    [self applyAppearanceColors];
     [self rebuildProcessList];
     [self layoutMainWindow];
     [window center];
@@ -1702,6 +1849,75 @@ static int computeTableColumns(CGFloat totalW, LAColSpec out[7]) {
     bannerText = nil;
     bannerIsError = NO;
     [self layoutMainWindow];
+}
+
+- (void)applyAppearanceColors {
+    NSColor *ink = LMColorInk();
+    NSColor *surfaceBg = LMColorSurfaceBg();
+    NSColor *windowBg = LMColorWindowBg();
+
+    if (searchField) {
+        [searchField setDrawsBackground:YES];
+        [searchField setBackgroundColor:surfaceBg];
+        [searchField setTextColor:ink];
+        [searchField setNeedsDisplay:YES];
+    }
+    if (fieldEditor) {
+        [(LAFieldEditor *)fieldEditor applyThemeColors];
+    }
+    NSText *ed = [searchField currentEditor];
+    if ([ed isKindOfClass:[NSTextView class]]) {
+        NSTextView *tv = (NSTextView *)ed;
+        [tv setDrawsBackground:YES];
+        [tv setBackgroundColor:surfaceBg];
+        [tv setTextColor:ink];
+        [tv setInsertionPointColor:ink];
+        [tv setNeedsDisplay:YES];
+    }
+    if (inspectorScroll) {
+        [inspectorScroll setBackgroundColor:surfaceBg];
+        [[inspectorScroll contentView] setBackgroundColor:surfaceBg];
+    }
+    if (processScroll) {
+        [processScroll setBackgroundColor:surfaceBg];
+        [[processScroll contentView] setBackgroundColor:surfaceBg];
+    }
+    if (resourcesScroll) {
+        [resourcesScroll setBackgroundColor:windowBg];
+        [[resourcesScroll contentView] setBackgroundColor:windowBg];
+    }
+    [surface setNeedsDisplay:YES];
+    [processTable setNeedsDisplay:YES];
+    [resourcesView setNeedsDisplay:YES];
+    [[inspectorScroll documentView] setNeedsDisplay:YES];
+    [window setViewsNeedDisplay:YES];
+}
+
+- (void)appearanceChanged:(NSNotification *)note {
+    [self applyAppearanceColors];
+}
+
+- (id)windowWillReturnFieldEditor:(NSWindow *)sender toObject:(id)anObject {
+    if (anObject == searchField) {
+        LAFieldEditor *ed = (LAFieldEditor *)fieldEditor;
+        [ed setFont:LMFont(12.5, NO)];
+        [ed setPlaceholderText:@"Filter processes…"];
+        [ed applyThemeColors];
+        return ed;
+    }
+    return nil;
+}
+
+- (void)searchBeganEditing:(NSNotification *)note {
+    NSText *ed = [searchField currentEditor];
+    if ([ed isKindOfClass:[NSTextView class]]) {
+        NSTextView *tv = (NSTextView *)ed;
+        [tv setDrawsBackground:YES];
+        [tv setBackgroundColor:LMColorSurfaceBg()];
+        [tv setTextColor:LMColorInk()];
+        [tv setInsertionPointColor:LMColorInk()];
+        [tv setNeedsDisplay:YES];
+    }
 }
 
 - (void)searchTextChanged:(NSNotification *)note {

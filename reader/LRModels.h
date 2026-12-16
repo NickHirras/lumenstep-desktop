@@ -10,9 +10,10 @@ typedef enum {
 } LRArticleFilter;
 
 typedef enum {
-    LRThemeLight = 0,
-    LRThemeSepia = 1,
-    LRThemeDark = 2
+    LRThemeAuto = 0, // Follow the desktop's light or dark appearance
+    LRThemeLight = 1,
+    LRThemeSepia = 2,
+    LRThemeDark = 3
 } LRReaderTheme;
 
 @interface LRArticle : NSObject {

@@ -159,7 +159,9 @@ static void drawHeaderGlyph(LCGlyph g, CGFloat x, CGFloat y, int hex) {
 
 - (void)drawRect:(NSRect)dirtyRect {
     NSRect b = [self bounds];
-    [LMColor(kCardBg) setFill];
+    BOOL dark = LMIsDark();
+    LMPalette pal = LMPaletteCurrent();
+    [LMColorSurfaceBg() setFill];
     NSRectFill(b);
 
     NSArray *moves = [[controller game] moveHistory];
@@ -183,7 +185,12 @@ static void drawHeaderGlyph(LCGlyph g, CGFloat x, CGFloat y, int hex) {
         if (!NSIntersectsRect(rowR, dirtyRect)) continue;
 
         if ((r & 1) == 1) {
-            LMFill(rowR, 0xf7f9fd, 5.0);
+            if (dark) {
+                [LMRawColor(pal.surfaceAltBg) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:rowR xRadius:5.0 yRadius:5.0] fill];
+            } else {
+                LMFill(rowR, 0xf7f9fd, 5.0);
+            }
         }
 
         // Move number
@@ -198,7 +205,7 @@ static void drawHeaderGlyph(LCGlyph g, CGFloat x, CGFloat y, int hex) {
             BOOL selected = (activePly == (NSInteger)(wIdx + 1));
             if (selected) LMFill(cellR, kBlueSoft, 5.0);
             LMLabel([wRec san], NSMinX(cellR) + 7.0, y + 4.5, NSWidth(cellR) - 10.0,
-                    12.5, selected, selected ? kBlueDark : kInk);
+                    12.5, selected, selected ? (dark ? 0xffffff : kBlueDark) : kInk);
         }
 
         // Black ply (1-based ply = r*2 + 2)
@@ -209,7 +216,7 @@ static void drawHeaderGlyph(LCGlyph g, CGFloat x, CGFloat y, int hex) {
             BOOL selected = (activePly == (NSInteger)(bIdx + 1));
             if (selected) LMFill(cellR, kBlueSoft, 5.0);
             LMLabel([bRec san], NSMinX(cellR) + 7.0, y + 4.5, NSWidth(cellR) - 10.0,
-                    12.5, selected, selected ? kBlueDark : kInk);
+                    12.5, selected, selected ? (dark ? 0xffffff : kBlueDark) : kInk);
         }
     }
 }
@@ -508,7 +515,12 @@ typedef enum {
 
     // Circular piece avatar badge
     NSRect badgeR = NSMakeRect(NSMinX(r) + 8.0, NSMinY(r) + 6.0, 32.0, 32.0);
-    LMFill(badgeR, (side == LCColorWhite) ? 0xf0f4fb : 0xdfe6f2, 16.0);
+    if (LMIsDark()) {
+        [LMRawColor(side == LCColorWhite ? LMPaletteCurrent().surfaceAltBg : 0x9baac0) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:badgeR xRadius:16.0 yRadius:16.0] fill];
+    } else {
+        LMFill(badgeR, (side == LCColorWhite) ? 0xf0f4fb : 0xdfe6f2, 16.0);
+    }
     drawRoundedBorder(badgeR, 16.0, kHairStrong, 1.0);
     LCDrawChessPiece(LCPieceKing, side, NSInsetRect(badgeR, 3.0, 3.0), NO, 1.0);
 
@@ -556,7 +568,7 @@ typedef enum {
     } else if (isTurn) {
         NSRect pill = NSMakeRect(NSMaxX(r) - 82.0, NSMinY(r) + 10.0, 72.0, 24.0);
         LMFill(pill, kBlueSoft, 12.0);
-        drawCenteredLabel(@"To Move", pill, 11.0, YES, kBlueDark);
+        drawCenteredLabel(@"To Move", pill, 11.0, YES, LMIsDark() ? 0xffffff : kBlueDark);
     }
 }
 
@@ -639,22 +651,32 @@ typedef enum {
         statusBg = kGreenSoft;
         statusBorder = 0xa9dec2;
     } else if ([[controller game] sideToMove] == LCColorBlack) {
-        statusDot = 0x2c3548;
+        statusDot = LMIsDark() ? 0xb9c4d8 : 0x2c3548;
     }
 
     LMFill(statusCard, statusBg, 10.0);
     drawRoundedBorder(statusCard, 10.0, statusBorder, 1.0);
 
+    NSUInteger totalPlies = [[controller game] plyCount];
+    int fullMove = [[controller game] position].fullmoveNumber;
+    NSUInteger completedMoves = totalPlies / 2;
+    NSString *moveProgress = (totalPlies == 0)
+        ? @"Move 1 · Ready to play"
+        : ((completedMoves == 0)
+            ? [NSString stringWithFormat:@"Move %d", fullMove]
+            : [NSString stringWithFormat:@"Move %d · %lu %@ played",
+                fullMove, (unsigned long)completedMoves,
+                (completedMoves == 1) ? @"move" : @"moves"]);
+
     NSString *banner = [controller transientBannerText];
     NSString *mainStatus = reviewing
-        ? [NSString stringWithFormat:@"Reviewing ply %ld of %lu",
-            (long)[controller activeHighlightPly], (unsigned long)[[controller game] plyCount]]
+        ? [NSString stringWithFormat:@"Reviewing move %ld of %lu",
+            (long)(([controller activeHighlightPly] + 1) / 2),
+            (unsigned long)((totalPlies + 1) / 2)]
         : [[controller game] statusText];
     NSString *subStatus = banner ?: (reviewing
         ? @"Board locked while inspecting history"
-        : [NSString stringWithFormat:@"Move %d · %lu plies played",
-            [[controller game] position].fullmoveNumber,
-            (unsigned long)[[controller game] plyCount]]);
+        : moveProgress);
 
     LMFill(NSMakeRect(sbX + 12.0, statusY + 15.0, 10.0, 10.0), statusDot, 5.0);
     LMLabel(mainStatus, sbX + 29.0, statusY + 10.0, sbW - 40.0, 13.0, YES, kInk);
@@ -674,6 +696,8 @@ typedef enum {
     drawRoundedBorder(setupCard, 10.0, kHair, 1.0);
 
     if (vsComp) {
+        BOOL dark = LMIsDark();
+        LMPalette pal = LMPaletteCurrent();
         // Row 1: Play as White / Black
         LMLabel(@"Play as", sbX + 12.0, setupY + 17.0, 76.0, 12.0, YES, kMuted);
         NSRect rw = [self rectForControl:LCControlSideWhite];
@@ -681,11 +705,11 @@ typedef enum {
         BOOL playW = ([controller humanColor] == LCColorWhite);
         LMFill(rw, playW ? kBlueSoft : kPillBg, 7.0);
         if (playW) drawRoundedBorder(rw, 7.0, kBlueBorder, 1.0);
-        drawCenteredLabel(@"White", rw, 12.0, playW, playW ? kBlueDark : kMuted);
+        drawCenteredLabel(@"White", rw, 12.0, playW, playW ? (dark ? 0xffffff : kBlueDark) : kMuted);
 
         LMFill(rb, !playW ? kBlueSoft : kPillBg, 7.0);
         if (!playW) drawRoundedBorder(rb, 7.0, kBlueBorder, 1.0);
-        drawCenteredLabel(@"Black", rb, 12.0, !playW, !playW ? kBlueDark : kMuted);
+        drawCenteredLabel(@"Black", rb, 12.0, !playW, !playW ? (dark ? 0xffffff : kBlueDark) : kMuted);
 
         // Row 2: Difficulty stepper + engine indicator
         LMLabel(@"Strength", sbX + 12.0, setupY + 53.0, 76.0, 12.0, YES, kMuted);
@@ -694,13 +718,24 @@ typedef enum {
         BOOL canPrev = ([controller difficulty] > LCDifficultyBeginner);
         BOOL canNext = ([controller difficulty] < LCDifficultyMaster);
 
-        LMFill(dp, kPillBg, 6.0);
+        if (dark) {
+            [LMRawColor(pal.surfaceAltBg) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:dp xRadius:6.0 yRadius:6.0] fill];
+            [[NSBezierPath bezierPathWithRoundedRect:dn xRadius:6.0 yRadius:6.0] fill];
+        } else {
+            LMFill(dp, kPillBg, 6.0);
+            LMFill(dn, kPillBg, 6.0);
+        }
         drawCenteredLabel(@"−", dp, 14.0, YES, canPrev ? kInk : kSubtle);
-        LMFill(dn, kPillBg, 6.0);
         drawCenteredLabel(@"+", dn, 14.0, YES, canNext ? kInk : kSubtle);
 
         NSRect diffMid = NSMakeRect(NSMaxX(dp) + 4.0, NSMinY(dp), NSMinX(dn) - NSMaxX(dp) - 8.0, NSHeight(dp));
-        LMFill(diffMid, 0xf6f8fc, 6.0);
+        if (dark) {
+            [LMRawColor(pal.surfaceAltBg) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:diffMid xRadius:6.0 yRadius:6.0] fill];
+        } else {
+            LMFill(diffMid, 0xf6f8fc, 6.0);
+        }
         drawRoundedBorder(diffMid, 6.0, kHair, 1.0);
         drawCenteredLabel([LCUCIEngine displayNameForDifficulty:[controller difficulty]],
                           diffMid, 11.0, YES, kInk);
@@ -717,23 +752,34 @@ typedef enum {
 
     // Theme Swatches Row
     LCBoardTheme curTheme = [controller boardTheme];
+    BOOL darkMode = LMIsDark();
+    LMPalette curPal = LMPaletteCurrent();
     struct { LCControlID cid; LCBoardTheme theme; NSString *name; int swL; int swD; } themes[3] = {
-        { LCControlThemeSlate,  LCBoardThemeSlate,  @"Slate",  0xedf2f8, 0x6d84a8 },
-        { LCControlThemeWalnut, LCBoardThemeWalnut, @"Walnut", 0xf2e6d0, 0x9b6e4a },
-        { LCControlThemeSage,   LCBoardThemeSage,   @"Sage",   0xeeefe3, 0x6f9171 }
+        { LCControlThemeSlate,  LCBoardThemeSlate,  @"Slate",  darkMode ? 0xcbd5e4 : 0xedf2f8, darkMode ? 0x6f87ab : 0x6d84a8 },
+        { LCControlThemeWalnut, LCBoardThemeWalnut, @"Walnut", darkMode ? 0xdccab0 : 0xf2e6d0, darkMode ? 0x8c6445 : 0x9b6e4a },
+        { LCControlThemeSage,   LCBoardThemeSage,   @"Sage",   darkMode ? 0xd2d8c8 : 0xeeefe3, darkMode ? 0x6a8a6c : 0x6f9171 }
     };
     for (int i = 0; i < 3; i++) {
         NSRect tr = [self rectForControl:themes[i].cid];
         BOOL sel = (curTheme == themes[i].theme);
-        LMFill(tr, sel ? kBlueSoft : 0xf6f8fc, 7.0);
+        if (sel) {
+            LMFill(tr, kBlueSoft, 7.0);
+        } else if (darkMode) {
+            [LMRawColor(curPal.surfaceAltBg) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:tr xRadius:7.0 yRadius:7.0] fill];
+        } else {
+            LMFill(tr, 0xf6f8fc, 7.0);
+        }
         drawRoundedBorder(tr, 7.0, sel ? kBlueBorder : kHair, 1.0);
-        // Split mini color swatch
+        // Split mini color swatch (raw palette colors so they match the board)
         NSRect sw = NSMakeRect(NSMinX(tr) + 7.0, NSMinY(tr) + 8.0, 12.0, 12.0);
-        LMFill(NSMakeRect(NSMinX(sw), NSMinY(sw), 6.0, 12.0), themes[i].swL, 2.0);
-        LMFill(NSMakeRect(NSMinX(sw) + 6.0, NSMinY(sw), 6.0, 12.0), themes[i].swD, 2.0);
+        [LMRawColor((unsigned int)themes[i].swL) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(NSMinX(sw), NSMinY(sw), 6.0, 12.0) xRadius:2.0 yRadius:2.0] fill];
+        [LMRawColor((unsigned int)themes[i].swD) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(NSMinX(sw) + 6.0, NSMinY(sw), 6.0, 12.0) xRadius:2.0 yRadius:2.0] fill];
         drawRoundedBorder(sw, 2.5, kHairStrong, 0.8);
         LMLabel(themes[i].name, NSMinX(tr) + 23.0, NSMinY(tr) + 7.0, NSWidth(tr) - 26.0,
-                11.0, sel, sel ? kBlueDark : kMuted);
+                11.0, sel, sel ? (darkMode ? 0xffffff : kBlueDark) : kMuted);
     }
 
     // 3. Move History Card
@@ -885,7 +931,9 @@ typedef enum {
     [historyScroll setHasHorizontalScroller:NO];
     [historyScroll setAutohidesScrollers:NO];
     [historyScroll setDrawsBackground:YES];
-    [historyScroll setBackgroundColor:LMColor(kCardBg)];
+    [historyScroll setBackgroundColor:LMColorSurfaceBg()];
+    [[historyScroll contentView] setDrawsBackground:YES];
+    [[historyScroll contentView] setBackgroundColor:LMColorSurfaceBg()];
     [historyScroll setDocumentView:historyListView];
 
     LCContentView *root = [[LCContentView alloc] initWithFrame:NSMakeRect(0, 0, 1040, 720)
@@ -903,12 +951,29 @@ typedef enum {
         [LMHeaderClass() attachTo:surfaceView title:@"Chess" menuX:166];
     }
 
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(appearanceChanged:)
+                                                 name:LMAppearanceDidChangeNotification
+                                               object:nil];
+
     [(LCContentView *)surfaceView layoutSubviews];
     [self refreshUI];
     return self;
 }
 
+- (void)appearanceChanged:(NSNotification *)note {
+    NSColor *bg = LMColorSurfaceBg();
+    [historyScroll setBackgroundColor:bg];
+    [[historyScroll contentView] setBackgroundColor:bg];
+    [historyScroll setNeedsDisplay:YES];
+    [historyListView setNeedsDisplay:YES];
+    [boardView setNeedsDisplay:YES];
+    [surfaceView setNeedsDisplay:YES];
+    [window setViewsNeedDisplay:YES];
+}
+
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self shutdown];
     [bannerTimer invalidate];
     [transientBanner release];

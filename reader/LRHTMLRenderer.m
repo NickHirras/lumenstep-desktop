@@ -234,6 +234,35 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
     return out;
 }
 
++ (LRReaderTheme)resolvedTheme:(LRReaderTheme)theme {
+    if (theme != LRThemeAuto) return theme;
+    return LMIsDark() ? LRThemeDark : LRThemeLight;
+}
+
++ (LRReaderPalette)paletteForTheme:(LRReaderTheme)theme {
+    theme = [self resolvedTheme:theme];
+    if (theme == LRThemeSepia)
+        return (LRReaderPalette){ 0xfbf6ea, 0xefe7d6, 0xe2d6be, 0x32281e, 0x6f5e4b, 0x5c4b3a, 0x9c4a1a, 0xede3d2 };
+
+    LMPalette p = LMPaletteCurrent();
+    if (theme == LRThemeDark) {
+        LRReaderPalette dark = { 0x191f2c, 0x12161f, 0x283142, 0xe5ebf5, 0x9aa7be, 0xb9c5da, 0x7ab0ff, 0x2a3446 };
+        if (p.dark) dark.link = LMAccentForSurfaceText(p.accent, dark.paper, YES);
+        return dark;
+    }
+    LRReaderPalette light = { 0xffffff, 0xf6f8fc, 0xdfe5f0, 0x1e2636, 0x546075, 0x455269, 0x2266e3, 0xeef2f9 };
+    if (!p.dark) {
+        // Keep the user's accent and window tint when the desktop is light too.
+        NSRect pane = NSMakeRect(0, 0, 100, 100);
+        light.paper = LMMapFillHexForPalette(light.paper, pane, &p);
+        light.outer = LMMapFillHexForPalette(light.outer, pane, &p);
+        light.hair = LMMapLineHexForPalette(light.hair, &p);
+        light.link = LMMapForegroundHexForPalette(light.link, &p);
+        light.codeBg = LMMapFillHexForPalette(light.codeBg, pane, &p);
+    }
+    return light;
+}
+
 + (NSAttributedString *)attributedStringFromHTML:(NSString *)html
                                         fontSize:(CGFloat)fontSize
                                         useSerif:(BOOL)useSerif
@@ -242,24 +271,7 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
         return [[[NSAttributedString alloc] initWithString:@""] autorelease];
     }
 
-    int textHex = 0x1e2636;
-    int mutedHex = 0x546075;
-    int linkHex = 0x2266e3;
-    int codeBgHex = 0xeef2f9;
-    int quoteHex = 0x455269;
-    if (theme == LRThemeSepia) {
-        textHex = 0x32281e;
-        mutedHex = 0x6f5e4b;
-        linkHex = 0x9c4a1a;
-        codeBgHex = 0xede3d2;
-        quoteHex = 0x5c4b3a;
-    } else if (theme == LRThemeDark) {
-        textHex = 0xe2e8f4;
-        mutedHex = 0x9aa7be;
-        linkHex = 0x7ab0ff;
-        codeBgHex = 0x242c3b;
-        quoteHex = 0xb9c5da;
-    }
+    LRReaderPalette pal = [self paletteForTheme:theme];
 
     NSMutableAttributedString *result = [[[NSMutableAttributedString alloc] init] autorelease];
     NSUInteger len = [html length];
@@ -367,7 +379,7 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
                 [ps setParagraphSpacing:10.0];
                 NSDictionary *d = [NSDictionary dictionaryWithObjectsAndKeys:
                     lrReaderFont(fontSize - 2, NO, NO, NO, NO), NSFontAttributeName,
-                    LMColor(mutedHex), NSForegroundColorAttributeName,
+                    LMRawColor(pal.muted), NSForegroundColorAttributeName,
                     ps, NSParagraphStyleAttributeName, nil];
                 [result appendAttributedString:[[[NSAttributedString alloc] initWithString:@"────────────────────────\n\n" attributes:d] autorelease]];
                 atLineStart = YES;
@@ -450,7 +462,7 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
                     [ps setParagraphSpacing:4.0];
                     NSDictionary *ba = [NSDictionary dictionaryWithObjectsAndKeys:
                         lrReaderFont(fontSize, YES, NO, NO, useSerif), NSFontAttributeName,
-                        LMColor(linkHex), NSForegroundColorAttributeName,
+                        LMRawColor(pal.link), NSForegroundColorAttributeName,
                         ps, NSParagraphStyleAttributeName, nil];
                     [result appendAttributedString:[[[NSAttributedString alloc] initWithString:bullet attributes:ba] autorelease]];
                     atLineStart = NO;
@@ -478,7 +490,7 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
                     [ps setParagraphSpacing:8.0];
                     NSDictionary *ia = [NSDictionary dictionaryWithObjectsAndKeys:
                         lrReaderFont(MAX(11.0, fontSize - 2.0), NO, YES, NO, NO), NSFontAttributeName,
-                        LMColor(mutedHex), NSForegroundColorAttributeName,
+                        LMRawColor(pal.muted), NSForegroundColorAttributeName,
                         ps, NSParagraphStyleAttributeName, nil];
                     NSString *caption = [NSString stringWithFormat:@"[Image: %@]\n", alt];
                     [result appendAttributedString:[[[NSAttributedString alloc] initWithString:caption attributes:ia] autorelease]];
@@ -524,7 +536,7 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
         BOOL isBold = (boldDepth > 0);
         BOOL isItalic = (italicDepth > 0);
         BOOL isMono = (codeDepth > 0 || preDepth > 0);
-        int colorHex = textHex;
+        unsigned int textColor = pal.ink;
 
         if (headingLevel == 1) { sz = fontSize + 6.0; isBold = YES; }
         else if (headingLevel == 2) { sz = fontSize + 4.0; isBold = YES; }
@@ -533,11 +545,11 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
         else if (isMono) { sz = MAX(11.0, fontSize - 1.5); }
 
         if (quoteDepth > 0 && !activeLink) {
-            colorHex = quoteHex;
+            textColor = pal.quote;
             isItalic = YES;
         }
         if (activeLink) {
-            colorHex = linkHex;
+            textColor = pal.link;
         }
 
         NSMutableParagraphStyle *ps = [[[NSMutableParagraphStyle alloc] init] autorelease];
@@ -567,11 +579,11 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
 
         NSMutableDictionary *attrs = [NSMutableDictionary dictionaryWithObjectsAndKeys:
             lrReaderFont(sz, isBold, isItalic, isMono, useSerif), NSFontAttributeName,
-            LMColor(colorHex), NSForegroundColorAttributeName,
+            LMRawColor(textColor), NSForegroundColorAttributeName,
             ps, NSParagraphStyleAttributeName, nil];
 
         if (isMono) {
-            [attrs setObject:LMColor(codeBgHex) forKey:NSBackgroundColorAttributeName];
+            [attrs setObject:LMRawColor(pal.codeBg) forKey:NSBackgroundColorAttributeName];
         }
         if (underlineDepth > 0 || activeLink) {
             [attrs setObject:[NSNumber numberWithInt:NSUnderlineStyleSingle] forKey:NSUnderlineStyleAttributeName];
@@ -588,7 +600,7 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
             // Subtle quote bar prefix on blockquote lines
             NSDictionary *barAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
                 lrReaderFont(sz, YES, NO, NO, NO), NSFontAttributeName,
-                LMColor(linkHex), NSForegroundColorAttributeName,
+                LMRawColor(pal.link), NSForegroundColorAttributeName,
                 ps, NSParagraphStyleAttributeName, nil];
             [result appendAttributedString:[[[NSAttributedString alloc] initWithString:@"▎ " attributes:barAttrs] autorelease]];
         }

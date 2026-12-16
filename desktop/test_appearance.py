@@ -249,6 +249,25 @@ class AppearancePaneGtkTests(unittest.TestCase):
         _pump_gtk()
         return win, app_box, typo_box, pane
 
+    def test_hovered_parent_does_not_highlight_submenu_labels(self):
+        for scheme in ('light', 'dark'):
+            provider = Gtk.CssProvider()
+            provider.load_from_data(appearance.build_shell_css(scheme).encode())
+            palette = appearance.compute_palette(scheme)
+            for hovered in (False, True):
+                path = Gtk.WidgetPath()
+                for name in ('menu', 'menuitem', 'menu', 'menuitem', 'label'):
+                    index = path.append_type(Gtk.Widget)
+                    path.iter_set_object_name(index, name)
+                path.iter_set_state(1, Gtk.StateFlags.PRELIGHT)
+                if hovered:
+                    path.iter_set_state(3, Gtk.StateFlags.PRELIGHT)
+                context = Gtk.StyleContext()
+                context.set_path(path)
+                context.add_provider(provider, 800)
+                color = context.get_color(Gtk.StateFlags.NORMAL)
+                self.assertEqual(_rgba_to_rgb255(color), palette['accent_fg' if hovered else 'menu_fg'])
+
     def test_css_parses_cleanly_across_all_combinations(self):
         screen = Gdk.Screen.get_default()
         self.assertIsNotNone(screen)

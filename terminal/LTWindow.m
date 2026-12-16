@@ -878,6 +878,10 @@ static CGFloat ltHeaderHeight(void) {
                                              selector:@selector(queryFocusChanged:)
                                                  name:NSControlTextDidEndEditingNotification
                                                object:queryField];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(appearanceDidChange:)
+                                                 name:LMAppearanceDidChangeNotification
+                                               object:nil];
 
     prevBtn = [[LTHeaderIconButton alloc] initWithFrame:NSMakeRect(0, 7, 28, 28)
                                                   glyph:LTGlyphChevronUp
@@ -913,8 +917,29 @@ static CGFloat ltHeaderHeight(void) {
 - (NSTextField *)queryField { return queryField; }
 - (NSString *)queryText { return [queryField stringValue] ?: @""; }
 
+- (void)syncAppearance {
+    NSColor *ink = LMColor(kInk);
+    [queryField setTextColor:ink];
+    NSText *editor = [queryField currentEditor];
+    if (editor) {
+        [editor setTextColor:ink];
+        if ([editor respondsToSelector:@selector(setInsertionPointColor:)]) {
+            [(NSTextView *)editor setInsertionPointColor:ink];
+        }
+    }
+    [queryField setNeedsDisplay:YES];
+}
+
+- (void)appearanceDidChange:(NSNotification *)note {
+    (void)note;
+    [self syncAppearance];
+    [self setNeedsDisplay:YES];
+}
+
 - (void)focusQueryField {
+    [self syncAppearance];
     [[self window] makeFirstResponder:queryField];
+    [self syncAppearance];
     NSText *editor = [queryField currentEditor];
     if (editor) [editor selectAll:nil];
     [self setNeedsDisplay:YES];
@@ -930,7 +955,7 @@ static CGFloat ltHeaderHeight(void) {
 
 - (void)layoutControls {
     NSRect pr = [self pillRect];
-    [queryField setFrame:NSMakeRect(NSMinX(pr) + 32.0, NSMinY(pr) + 5.0, NSWidth(pr) - 42.0, 20.0)];
+    [queryField setFrame:NSMakeRect(NSMinX(pr) + 32.0, NSMinY(pr) + 5.0, NSWidth(pr) - 150.0, 20.0)];
     CGFloat bx = NSMaxX(pr) + 8.0;
     [prevBtn setFrame:NSMakeRect(bx, 7.0, 30.0, 30.0)];
     [nextBtn setFrame:NSMakeRect(bx + 34.0, 7.0, 30.0, 30.0)];
@@ -945,9 +970,7 @@ static CGFloat ltHeaderHeight(void) {
 
 - (void)queryTextChanged:(NSNotification *)note {
     NSString *q = [self queryText];
-    if ([q length] > 0) {
-        [controller performFindWithText:q backwards:NO];
-    }
+    [controller performFindWithText:q backwards:NO];
 }
 
 - (void)queryFocusChanged:(NSNotification *)note {
@@ -981,6 +1004,12 @@ static CGFloat ltHeaderHeight(void) {
     BOOL focused = ([queryField currentEditor] != nil);
     LMFill(pr, focused ? kBlue : kHairStrong, 8.0);
     LMFill(NSInsetRect(pr, 1, 1), kWhite, 7.0);
+    if ([[self queryText] length]) {
+        NSRange pos = [[controller activeTerminalView] findPosition];
+        NSString *label = pos.length ? [NSString stringWithFormat:@"%lu of %lu",
+            (unsigned long)pos.location, (unsigned long)pos.length] : @"No matches";
+        LMLabel(label, NSMaxX(pr) - 108, NSMinY(pr) + 8, 102, 11, NO, kMuted);
+    }
     drawLTGlyph(LTGlyphSearch, NSMinX(pr) + 9.0, NSMinY(pr) + 7.0,
                 focused ? kBlue : kMuted, 1.5);
 }
@@ -1220,10 +1249,11 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
         if (count > 1) {
             NSString *cntStr = [NSString stringWithFormat:@"%lu", (unsigned long)count];
             NSRect br = NSMakeRect(NSMaxX(pr) - 34.0, pillY + 5.0, 26.0, 18.0);
-            LMFill(br, 0xdce4f3, 9.0);
+            [[LMColorInk() colorWithAlphaComponent:0.12] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:br xRadius:9 yRadius:9] fill];
             NSDictionary *ba = [NSDictionary dictionaryWithObjectsAndKeys:
                 LMFont(10.5, YES), NSFontAttributeName,
-                LMColor(0x465570), NSForegroundColorAttributeName, nil];
+                LMColorInk(), NSForegroundColorAttributeName, nil];
             NSSize bs = [cntStr sizeWithAttributes:ba];
             [cntStr drawAtPoint:NSMakePoint(NSMinX(br) + floor((NSWidth(br) - bs.width) / 2.0),
                                             NSMinY(br) + floor((NSHeight(br) - bs.height) / 2.0) - 0.5)
@@ -1681,6 +1711,10 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     }
     [self syncChromeAndTitle];
 
+    if (findVisible) {
+        [[self activeTerminalView] findText:@"" backwards:NO];
+        [self performFindWithText:[findBar queryText] backwards:NO];
+    }
     // Keep keyboard focus in the terminal unless the Find field is actively being edited
     BOOL findFocused = (findVisible && [[findBar queryField] currentEditor] != nil);
     if (!findFocused) {
@@ -1855,8 +1889,8 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
 
 - (void)performFindWithText:(NSString *)text backwards:(BOOL)backwards {
     LTTerminalView *v = [self activeTerminalView];
-    if (!v || ![text length]) return;
     [v findText:text backwards:backwards];
+    [findBar setNeedsDisplay:YES];
     if (ltTestLogging()) {
         NSLog(@"LumenTerminal: find text=<%@> backwards=%d", text, backwards ? 1 : 0);
     }

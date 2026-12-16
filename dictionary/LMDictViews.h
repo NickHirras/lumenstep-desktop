@@ -29,7 +29,8 @@ typedef enum {
 @interface LMDictController : NSObject {
     NSWindow *window;
     LMDictSurfaceView *surface;
-    NSTextField *searchField;
+    NSSearchField *searchField;
+    NSTextView *fieldEditor;
     NSScrollView *scrollView;
     NSTextView *textView;
 
@@ -63,7 +64,7 @@ typedef enum {
 - (NSArray *)visibleSidebarItems;
 - (NSInteger)selectedRow;
 - (NSString *)statusToast;
-- (NSTextField *)searchField;
+- (NSSearchField *)searchField;
 - (NSScrollView *)scrollView;
 
 // Lookup & navigation

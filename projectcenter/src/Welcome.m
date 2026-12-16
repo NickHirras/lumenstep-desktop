@@ -95,18 +95,55 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
     static NSString *const notes[]={@"An app, tool, library or bundle",
         @"Choose an existing .pcproj folder",@"Build and run Tidewatch, a LumenKit app",@"Edit Fieldnotes in Gorm"};
     static const IconName icons[]={IconPlus,IconFolder,IconPlay,IconBuild};
+    BOOL dark=LMIsDark();
     int count=LPCCanOpenGorm(@"MainMenu.gorm") ? 4 : 3;
     for (int i=0; i<count; i++) {
         NSRect r=[self action:i];
         LMFill(r,0xe2e7ee,10);
         LMFill(NSInsetRect(r,1,1),0xffffff,9);
         LMFill(NSMakeRect(NSMinX(r)+11,NSMinY(r)+11,30,30),Selected,8);
-        LPCDrawIcon(icons[i],NSMinX(r)+18,NSMinY(r)+18,16,Blue);
+        LPCDrawIcon(icons[i],NSMinX(r)+18,NSMinY(r)+18,16,dark?0xffffff:Blue);
         LMLabel(titles[i],NSMinX(r)+54,NSMinY(r)+8,240,13,YES,Ink);
         LMLabel(notes[i],NSMinX(r)+54,NSMinY(r)+27,NSWidth(r)-60,11,NO,Muted);
     }
     LMLabel(@"Recent Projects",Split+28,68,200,12,YES,Muted);
-    if (![recents count]) LMLabel(@"Projects that you open appear here.",Split+28,98,w-Split-40,12,NO,Muted);
+    if (![recents count]) {
+        CGFloat paneW=w-Split;
+        CGFloat cardW=paneW-56, cardH=210;
+        CGFloat cardX=Split+28, cardY=floor((h-cardH)*0.5)+18;
+        NSRect emptyCard=NSMakeRect(cardX,cardY,cardW,cardH);
+        LMFill(emptyCard,Border,12);
+        LMFill(NSInsetRect(emptyCard,1,1),0xffffff,11);
+
+        CGFloat badgeSz=52;
+        NSRect badgeR=NSMakeRect(floor(NSMidX(emptyCard)-badgeSz*0.5),cardY+30,badgeSz,badgeSz);
+        LMFill(badgeR,Selected,14);
+        LPCDrawIcon(IconFolder,NSMinX(badgeR)+14,NSMinY(badgeR)+14,24,dark?0xffffff:Blue);
+
+        NSMutableParagraphStyle *centerPS=[[[NSMutableParagraphStyle alloc] init] autorelease];
+        [centerPS setAlignment:NSCenterTextAlignment];
+        [centerPS setLineSpacing:3.0];
+
+        NSDictionary *headAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(14,YES),NSFontAttributeName,
+            LMColorInk(),NSForegroundColorAttributeName,
+            centerPS,NSParagraphStyleAttributeName,nil];
+        [@"No Recent Projects" drawInRect:NSMakeRect(cardX+20,cardY+96,cardW-40,22) withAttributes:headAttrs];
+
+        NSDictionary *hintAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(12,NO),NSFontAttributeName,
+            LMColorMuted(),NSForegroundColorAttributeName,
+            centerPS,NSParagraphStyleAttributeName,nil];
+        [@"Projects you create or open will appear here for quick access."
+            drawInRect:NSMakeRect(cardX+28,cardY+124,cardW-56,38) withAttributes:hintAttrs];
+
+        NSDictionary *subAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(11,NO),NSFontAttributeName,
+            LMColor(Faint),NSForegroundColorAttributeName,
+            centerPS,NSParagraphStyleAttributeName,nil];
+        [@"Try “Explore the Sample” on the left to build Tidewatch."
+            drawInRect:NSMakeRect(cardX+24,cardY+168,cardW-48,24) withAttributes:subAttrs];
+    }
     for (NSUInteger i=0; i<[recents count]; i++) {
         NSString *path=[recents objectAtIndex:i];
         CGFloat y=RecentTop+i*RecentHeight;

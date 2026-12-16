@@ -4,6 +4,8 @@ Run `./lumen desktop-native` and click **Files** to use the native Wayland backe
 
 Run `./files/run live` from an X11 or XWayland session. Run `./files/run test` to exercise the viewer under Xvfb and capture `build/files/main.png`, `grid.png`, `search.png`, and `preview.png`. Run `bash files/run-verify` to compile the bundle and verify native Wayland interactions, `desktop/files-native-test`, `desktop/drag-test`, and `LUMEN_PERSONAL` persistence inside `localhost/lumen-desktop`.
 
+The Inspector shows your effective read and write access. In the sample Studio, sidebar folders such as Notes can be renamed or moved when their parent allows changes. The Studio root and installed session’s built-in locations remain protected.
+
 ## Features
 
 Debian's GWorkspace executable runs with the Lumen GNUstep theme and the `FilesDemo.bundle` AppKit plugin (`files/FilesDemo.m`, `files/FilesTypes.inc`, `files/FilesMedia.inc`, `files/FilesQuickLook.inc`):

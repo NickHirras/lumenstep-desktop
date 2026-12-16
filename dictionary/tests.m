@@ -3,6 +3,7 @@
 #import "NSScanner+Base64Encoding.h"
 #import "LMDictStore.h"
 #import "LMDictHistory.h"
+#import "LMDictFormatter.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -16,6 +17,20 @@ static void check(BOOL cond, const char *desc) {
         gFail++;
         fprintf(stderr, "FAIL: %s\n", desc);
     }
+}
+
+static NSString *clean(NSString *body) {
+    LMDictDefinition *def = [LMDictDefinition definitionWithHeadword:@"x" dictId:@"gcide" dictName:@"GCIDE"
+                                                          shortBadge:@"GCIDE" rawBody:body];
+    NSString *text = [LMDictFormatter plainTextForDefinitions:[NSArray arrayWithObject:def] word:nil];
+    return [[text substringFromIndex:[@"[GCIDE]\n" length]]
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+static void checkClean(NSString *body, NSString *expected) {
+    NSString *actual = clean(body);
+    check([actual isEqualToString:expected],
+          [[NSString stringWithFormat:@"clean \"%@\" gave \"%@\"", body, actual] UTF8String]);
 }
 
 int main(void) {
@@ -79,6 +94,21 @@ int main(void) {
     // Substring fallback search
     NSArray *subHits = [store searchQuery:@"rendipit" filterDictId:@"all" limit:20];
     check([subHits count] >= 1, "Substring search 'rendipit' finds matches");
+
+    // GCIDE etymologies with lost Greek words
+    NSString *algorithm = nil;
+    for (LMDictDefinition *d in [store lookupWord:@"algorithm" filterDictId:@"gcide"])
+        if ([[d rawBody] rangeOfString:@"Khow"].location != NSNotFound) algorithm = clean([d rawBody]);
+    check([algorithm rangeOfString:@"connection with Greek \u201cnumber\u201d.]"].location != NSNotFound,
+          "algorithm keeps the gloss of its lost Greek word");
+    check(algorithm && [algorithm rangeOfString:@"\n\n\n"].location == NSNotFound, "No runs of blank lines");
+    checkClean(@"n. [Gr. ???????????: cf. F.\n   calligraphie.]", @"n. [Greek: cf. F. calligraphie.]");
+    checkClean(@"n. [Gr. ? far off + ? sound.]", @"n. [Greek \u201cfar off\u201d + \u201csound\u201d.]");
+    checkClean(@"a. [Gr. ?, fr. ?. See {Anomia}.]", @"a. [Greek. See {Anomia}.]");
+    checkClean(@"n. [Gr. ?, ?, a quail.]", @"n. [Greek \u201ca quail\u201d.]");
+    checkClean(@"n. [L. labyrinthus, Gr. laby`rinthos:\n   cf. F. labyrinthe.]",
+               @"n. [L. labyrinthus, Gr. laby`rinthos:\n   cf. F. labyrinthe.]");
+    checkClean(@"Who will show us any good ? --Ps. iv. 6.", @"Who will show us any good ? --Ps. iv. 6.");
 
     // Plain uncompressed .dict test (using bundled fallback)
     LMDictStore *plainStore = [[[LMDictStore alloc] init] autorelease];

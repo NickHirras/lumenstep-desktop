@@ -215,6 +215,13 @@ def _pump_gtk(duration: float = 0.05) -> None:
 # ---------------------------------------------------------------------------
 
 class TestWlrRandrParsing(unittest.TestCase):
+    def test_native_display_labels(self):
+        for rate in (0, -1):
+            self.assertEqual(D.DisplayMode(1600, 1000, rate).label(), '1600 × 1000')
+        self.assertEqual(D.DisplayMode(1600, 1000, 60).label(), '1600 × 1000   60.00 Hz')
+        self.assertEqual([D.transform_label(t) for t in D.VALID_TRANSFORMS], [
+            'Normal', '90°', '180°', '270°', 'Flipped', 'Flipped 90°', 'Flipped 180°', 'Flipped 270°'])
+
     def test_parse_real_multi_monitor_json(self):
         outputs = D.parse_wlr_randr_json(SAMPLE_REAL_JSON)
         self.assertEqual([o.name for o in outputs], ['DP-1', 'HDMI-A-1'])

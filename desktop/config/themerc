@@ -17,7 +17,7 @@ window.active.shadow.color: #0b112679
 window.inactive.shadow.size: 31
 window.inactive.shadow.color: #10193639
 menu.width.min: 175
-menu.border.color: #d6dae3
+menu.border.color: #c7cbd8
 menu.items.padding.x: 14
 menu.items.padding.y: 7
 menu.items.bg.color: #fafbff

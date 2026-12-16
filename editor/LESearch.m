@@ -7,11 +7,16 @@
 @public
     LEEditor *owner;
     LEBuffer *snapshot;
-    NSString *pattern, *substitution, *problem, *value;
-    NSRange selection, result;
+    NSString *pattern, *substitution, *problem, *value, *label;
+    NSRange selection, result, page;
+    NSMutableData *matches;
     NSUInteger options, revision;
-    BOOL all, advance, previous;
+    BOOL all, advance, previous, countOnly, initial;
 }
+@end
+
+@interface LEEditor (Matches)
+- (void)checkMatchPage;
 @end
 
 @implementation LESearch
@@ -23,20 +28,35 @@
     [substitution release];
     [problem release];
     [value release];
+    [label release];
+    [matches release];
     [super dealloc];
 }
 
 - (void)deliver
 {
-    owner->busy = NO;
+    if (!countOnly) owner->busy = NO;
     [owner->find setNeedsDisplay:YES];
     if (owner->quitting || revision != owner->revision || options != owner->flags ||
-        !NSEqualRanges(selection, owner->tab->selection) ||
-        ![pattern isEqual:[owner->query stringValue]] ||
+        ![pattern isEqual:[owner->query stringValue]]) return;
+    // Highlights depend on the text and page, not on where the caret is now.
+    if (matches && !problem && owner->showFind && !owner->jumping) {
+        [owner->matches release];
+        owner->matches = [matches retain];
+        owner->matchBase = page.location;
+        [owner->text setNeedsDisplay:YES];
+        [owner checkMatchPage];
+    }
+    if (!NSEqualRanges(selection, owner->tab->selection) ||
         (substitution && ![substitution isEqual:[owner->replacement stringValue]])) return;
 
+    if (countOnly && (!owner->showFind || owner->jumping)) return;
+    if (countOnly && (!initial || owner->busy || problem || result.location == NSNotFound)) {
+        if (!owner->busy) [owner message:problem ?: label];
+        return;
+    }
     if (problem || result.location == NSNotFound) {
-        [owner message:problem ?: @"No matches"];
+        [owner message:problem ?: (label ?: @"No results")];
         return;
     }
     if (value) {
@@ -46,7 +66,7 @@
     } else {
         owner->tab->selection = result;
         owner->pending = YES;
-        [owner message:result.length ? nil : @"Zero-length match"];
+        [owner message:label];
     }
     [owner->zeroQuery release];
     owner->zeroQuery = result.length ? nil : [pattern copy];
@@ -64,10 +84,15 @@
         result = selection;
         if (substitution)
             value = [LEReplace(snapshot, &result, pattern, substitution, options, all, &error) retain];
-        if (!value && !error && !all) {
+        if (!countOnly && !value && !error && !all) {
             NSUInteger flags = options | (previous ? LEPrevious : 0) | (advance ? LEAdvance : 0);
             result = LEFind(snapshot, selection, pattern, flags, &error);
-        } else if (!value) result = NSMakeRange(NSNotFound, 0);
+        } else if (!countOnly && !value) result = NSMakeRange(NSNotFound, 0);
+        if (!error && !value) {
+            matches = [NSMutableData new];
+            label = [LEMatchLabel(snapshot, result, pattern, options, page, matches,
+                                  initial ? &result : NULL, &error) copy];
+        }
         problem = [error copy];
     } @catch (NSException *exception) {
         problem = [[exception reason] copy] ?: [@"Search failed" copy];
@@ -78,18 +103,53 @@
 @end
 
 @implementation LEEditor (Search)
+- (void)cancelCounts
+{
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(search:) object:@"Count"];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(search:) object:@"Initial"];
+}
+
+// Matches are kept for the loaded page only. Search again after it moves.
+- (void)checkMatchPage
+{
+    if (!matches || matchBase == tab->base) return;
+    [self cancelCounts];
+    [self performSelector:@selector(search:) withObject:@"Count" afterDelay:0.05];
+}
+
+- (void)updateMatchCount:(id)sender
+{
+    if (matches) {
+        [matches release];
+        matches = nil;
+        [text setNeedsDisplay:YES];
+    }
+    [self cancelCounts];
+    if (!showFind || jumping) return;
+    [self message:nil];
+    // Recount after edits without moving the insertion point.
+    if ([[query stringValue] length])
+        [self performSelector:@selector(search:) withObject:sender == text ? @"Count" : @"Initial" afterDelay:0.18];
+}
+
 - (void)search:(NSString *)name
 {
-    if (busy || !tab) return;
+    BOOL initial = [name isEqual:@"Initial"];
+    BOOL countOnly = initial || [name isEqual:@"Count"];
+    if ((!countOnly && busy) || !tab) return;
+    [self cancelCounts];
     if (![[query stringValue] length]) {
         [self message:@"Enter text to find"];
         [window makeFirstResponder:query];
         return;
     }
     LESearch *job = [LESearch new];
+    job->countOnly = countOnly;
+    job->initial = initial;
     job->owner = [self retain];
     job->snapshot = [tab->buffer mutableCopy];
     job->selection = tab->selection;
+    job->page = NSMakeRange(tab->base, pageLength);
     job->pattern = [[query stringValue] copy];
     job->options = flags;
     job->revision = revision;
@@ -99,7 +159,7 @@
                    zeroLocation == tab->selection.location && [zeroQuery isEqual:job->pattern];
     if (job->all || [name isEqual:@"Replace"])
         job->substitution = [[replacement stringValue] copy];
-    busy = YES;
+    if (!countOnly) busy = YES;
     [self message:nil];
     [queue addOperation:job];
     [job release];

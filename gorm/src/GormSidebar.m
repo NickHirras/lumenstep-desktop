@@ -167,10 +167,11 @@ static NSInteger orderTop(id a, id b, void *context) {
             if ([row->object isKindOfClass:[NSMenuItem class]]) shut=!shut;
             GormGlyph(shut?@"right":@"down",NSMakeRect(x-2,NSMidY(r)-5,10,10),GormMuted);
         }
-        GormGlyph(row->kind,NSMakeRect(x+12,NSMidY(r)-7,14,14),on?GormAccent:0x5d6d88);
+        BOOL dark=LMIsDark();
+        GormGlyph(row->kind,NSMakeRect(x+12,NSMidY(r)-7,14,14),on?(dark?0xffffff:GormAccent):0x5d6d88);
         CGFloat left=x+33, right=NSMaxX(r)-6;
         CGFloat wide=[row->title sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(12,on) forKey:NSFontAttributeName]].width;
-        LMLabel(row->title,left,NSMidY(r)-8,right-left,12,on,on?GormAccent:GormInk);
+        LMLabel(row->title,left,NSMidY(r)-8,right-left,12,on,on?(dark?0xffffff:GormAccent):GormInk);
         if (row->detail && left+wide+8<right-24) LMLabel(row->detail,left+wide+8,NSMidY(r)-7,right-left-wide-8,11,NO,0x94a0b3);
     }
 }
@@ -258,6 +259,28 @@ static NSInteger orderTop(id a, id b, void *context) {
         NSString *s=[[(NSButton *)view title] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
         if ([s length]) return s;
     }
+    if ([object isKindOfClass:[NSBox class]]) {
+        NSBox *box=(NSBox *)object;
+        NSRect bf=[box frame];
+        if ([box boxType]==NSBoxSeparator || NSHeight(bf)<=6.0 || NSWidth(bf)<=6.0)
+            return NSHeight(bf)>NSWidth(bf) ? @"V. Line" : @"H. Line";
+        if ([box titlePosition]==NSNoTitle) return @"Plain Box";
+        return @"Group Box";
+    }
+    if ([kind isEqual:@"label"] && [object isKindOfClass:[NSTextField class]]) {
+        NSTextField *tf=(NSTextField *)object;
+        CGFloat pt=[tf font] ? [[tf font] pointSize] : 12.0;
+        NSString *val=[[tf stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (pt>=15.0 || [val caseInsensitiveCompare:@"Title"]==NSOrderedSame) return @"Title";
+        if (pt>0.0 && pt<=10.5) return @"Small Label";
+        if ([tf alignment]==NSRightTextAlignment) return @"Right Label";
+        if ([tf alignment]==NSCenterTextAlignment) return @"Center Label";
+        if ([tf font] && [[[tf font] fontName] rangeOfString:@"Bold" options:NSCaseInsensitiveSearch].location!=NSNotFound)
+            return @"Bold Label";
+        return @"Label";
+    }
+    if ([object isKindOfClass:[NSSlider class]] && NSHeight([object frame])>NSWidth([object frame]))
+        return @"V. Slider";
     NSDictionary *names=[NSDictionary dictionaryWithObjectsAndKeys:@"Check Box",@"check", @"Radio Group",@"radio", @"Label",@"label",
         @"Color Well",@"color", @"Progress",@"progress", @"Custom View",@"view", nil];
     NSString *s=[names objectForKey:kind];
@@ -277,6 +300,7 @@ static NSInteger orderTop(id a, id b, void *context) {
     }
     for (IBPalette *palette in palettes) {
         NSMutableArray *section=[NSMutableArray arrayWithObject:[[palette originalWindow] title] ?: @"Other"];
+        NSMutableSet *seenNames=[NSMutableSet set];
         NSArray *views=[[[[palette originalWindow] contentView] subviews] sortedArrayUsingFunction:(NSInteger (*)(id,id,void *))reading context:NULL];
         for (NSView *view in views) {
             GormTile *tile=[[GormTile new] autorelease];
@@ -286,7 +310,21 @@ static NSInteger orderTop(id a, id b, void *context) {
             tile->kind=[([object isKindOfClass:[NSView class]] || [tile->type isEqual:IBMenuPboardType] ?
                 ([object isKindOfClass:[NSMenuItem class]] && [object hasSubmenu] ? @"menu" : GormKindForObject(object)) :
                 [tile->type isEqual:IBWindowPboardType] ? ([[(id)view title] isEqual:@"Drawer"] ? @"drawer" : @"window") : GormKindForObject(object)) copy];
-            tile->name=[[self nameOf:view object:object kind:tile->kind] copy];
+            NSString *baseName=[self nameOf:view object:object kind:tile->kind];
+            NSString *uniqueName=baseName;
+            if ([seenNames containsObject:uniqueName]) {
+                if ([tile->kind isEqual:@"label"]) uniqueName=@"Text Label";
+                else if ([tile->kind isEqual:@"box"]) uniqueName=@"Divider";
+                else if ([tile->kind isEqual:@"button"]) uniqueName=@"Push Button";
+                if ([seenNames containsObject:uniqueName]) {
+                    for (int suffix=2; suffix<=9; suffix++) {
+                        NSString *cand=[NSString stringWithFormat:@"%@ %d", baseName, suffix];
+                        if (![seenNames containsObject:cand]) { uniqueName=cand; break; }
+                    }
+                }
+            }
+            [seenNames addObject:uniqueName];
+            tile->name=[uniqueName copy];
             if ([filter length] && ![tile->name rangeOfString:filter options:NSCaseInsensitiveSearch].length &&
                 ![[object className] rangeOfString:filter options:NSCaseInsensitiveSearch].length) continue;
             NSUInteger i=[section count]-1;

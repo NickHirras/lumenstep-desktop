@@ -226,6 +226,7 @@
     if (Is("Go to Line…")) {
         revision++;
         showFind = jumping = YES;
+        [self updateMatchCount:nil];
         [self layout];
         [jump setIntegerValue:[tab->buffer lineAt:tab->selection.location] + 1];
         [jump selectText:nil];
@@ -247,6 +248,7 @@
         revision++;
         jumping = NO;
         showFind = Is("Find…");
+        [self updateMatchCount:nil];
         [self layout];
         [self message:nil];
         [window makeFirstResponder:showFind ? (NSResponder *)query : (NSResponder *)text];
@@ -259,6 +261,7 @@
     NSArray *options = List(@"Match Case", @"Whole Word", @"Regex", @"Wrap Around");
     if ([options containsObject:key]) {
         flags ^= 1 << [options indexOfObject:key];
+        [self updateMatchCount:nil];
         [find setNeedsDisplay:YES];
         return;
     }

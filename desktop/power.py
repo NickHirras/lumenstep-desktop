@@ -289,7 +289,7 @@ def format_lid(lid):
     """Return human-readable lid switch status text."""
     if not lid.get('present'):
         return 'Not present'
-    return lid.get('state') or 'Present (state unavailable)'
+    return lid.get('state') or 'Detected'
 
 
 def send_seat_control(action, runtime=None):

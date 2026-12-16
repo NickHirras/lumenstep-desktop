@@ -18,13 +18,13 @@ static NSArray *dropTypes(void) {
 }
 - (void)dealloc { [value release]; [super dealloc]; }
 - (void)drawRect:(NSRect)dirty {
-    unsigned tint=file?accent:0x008574;
-    fill([self bounds],12,dragging?0xe2eaff:0xf4f7fc);
-    fill(R(14,14,48,48),12,file?0xe1e9ff:0xd9f4ee);
+    Role tint=file?accent:teal;
+    fill([self bounds],12,dragging?selected:well);
+    fill(R(14,14,48,48),12,file?selected:tealSoft);
     icon(file?7:2,28,28,tint);
     [(file?[value lastPathComponent]:value) drawAtPoint:P(75,16) withAttributes:attrs(15,YES,ink)];
     [(file?@"Local file":@"Plain text") drawAtPoint:P(75,40) withAttributes:attrs(13,NO,muted)];
-    for (int x=0;x<2;x++) for (int y=0;y<3;y++) fill(R(305+x*6,30+y*6,3,3),1,0x8d9bb1);
+    for (int x=0;x<2;x++) for (int y=0;y<3;y++) fill(R(305+x*6,30+y*6,3,3),1,faint);
 }
 - (void)mouseDown:(NSEvent *)event { dragging=NO; }
 - (NSDragOperation)draggingSourceOperationMaskForLocal:(BOOL)local { return NSDragOperationCopy; }
@@ -62,13 +62,13 @@ static NSArray *dropTypes(void) {
 - (void)dealloc { [files release]; [text release]; [super dealloc]; }
 - (void)drawRect:(NSRect)dirty {
     NSRect box=NSInsetRect([self bounds],1,1);
-    fill(box,14,hover?0xe0eaff:0xf4f7ff);
+    fill(box,14,hover?selected:well);
     NSBezierPath *edge=[NSBezierPath bezierPathWithRoundedRect:box xRadius:14 yRadius:14];
     CGFloat dash[]={6,5};
     [edge setLineDash:dash count:2 phase:0]; [edge setLineWidth:1.5];
-    [color(hover?accent:0x9fb4ee) set]; [edge stroke];
-    fill(R(138,35,56,56),20,hover?accent:0xe0e9ff);
-    stroke("166 48 166 69|157 61 166 70 175 61|152 69 152 77 180 77 180 69",hover?paper:accent,2.6);
+    [color(hover?accent:accentEdge) set]; [edge stroke];
+    fill(R(138,35,56,56),20,hover?accentFill:selected);
+    stroke("166 48 166 69|157 61 166 70 175 61|152 69 152 77 180 77 180 69",hover?onAccent:accent,2.6);
     NSString *title=hover?@"Release to copy":files?@"Files received":text?@"Text received":@"Drop files or text here";
     NSDictionary *style=attrs(17,YES,ink);
     [title drawAtPoint:P(floor((332-[title sizeWithAttributes:style].width)/2),108) withAttributes:style];

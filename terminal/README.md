@@ -33,7 +33,7 @@ Hold a key to repeat it. Adjust the delay and rate in **System Settings → Inpu
 
 Selection starts at the shell cursor, or at the same column on the bottom visible row when scrolled back. It copies displayed text without moving the shell cursor. Typing or pasting dismisses the highlight and goes to the running program. Applications using the alternate screen, such as Neovim, receive Shift+Arrow directly.
 
-The Objective-C window uses GNUstep and LumenKit. Each tab uses `forkpty` and libvterm, with 10,000 lines of scrollback. Search works within individual rows. Inline graphics, bidirectional shaping and clickable OSC 8 links are unsupported.
+The Objective-C window uses GNUstep and LumenKit. Each tab uses `forkpty` and libvterm, with 10,000 lines of scrollback. Search works within individual rows. The Find bar shows the current match and total across the screen and scrollback, or “No matches”. Inline graphics, bidirectional shaping and clickable OSC 8 links are unsupported.
 
 ## Verification
 
