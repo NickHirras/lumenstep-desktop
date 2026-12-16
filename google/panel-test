@@ -41,11 +41,11 @@ import subprocess
 from unittest.mock import patch
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib
-with patch.object(Gtk, "main"):
-    from shell import desktop, OUT
+from shell import Desktop, OUT
 import os
 import threading
 import time
+desktop = Desktop()
 os.environ['LUMEN_SESSION_TEST'] = '1'
 profile_service = patch('user_profile.change', return_value=dict(login='guest', name='Robin Hill',
                                                          email='user@example.org', admin=False)).start()
@@ -284,21 +284,13 @@ def check():
             # Right-clicking a dock icon must keep the dock open while moving up into its menu.
             move('800 999')
             assert dock_visible()
-            pin_pos = []
             def find_pinned_icon():
-                dock_w = desktop.dock.get_allocated_width()
-                dock_h = desktop.dock.get_allocated_height()
-                for btn in desktop.dock.get_child().get_children():
-                    if getattr(btn, 'key', None) == pin_key:
-                        alloc = btn.get_allocation()
-                        pin_pos.append((int(800 - dock_w / 2 + alloc.x + alloc.width / 2), 1000 - 13 - dock_h))
-                        break
-            GLib.idle_add(find_pinned_icon)
-            for _ in range(20):
-                if pin_pos:
-                    break
-                time.sleep(.05)
-            px, dock_top = pin_pos[0]
+                dock = desktop.dock
+                # Drag previews put pinned buttons inside a separate container.
+                button = desktop.launcher._dock_widgets[pin_key].get_parent()
+                x, _ = button.translate_coordinates(dock, button.get_allocated_width() // 2, 0)
+                return 800 - dock.get_allocated_width() // 2 + x, 1000 - 13 - dock.get_allocated_height()
+            px, dock_top = ui_call(find_pinned_icon)
             move(f'{px} 945')
             move('rdown')
             move('rup')
