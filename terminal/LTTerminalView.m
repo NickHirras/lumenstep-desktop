@@ -1574,12 +1574,27 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     }
 
     mouseDownForwarded = NO;
-    keyboardSelection = NO;
     NSUInteger vrow = [self _topVisibleVirtualRow] + (NSUInteger)visRow;
     NSUInteger total = [session totalVirtualRows];
     if (total == 0) return;
     if (vrow >= total) vrow = total - 1;
 
+    // Wayland maps physical Control to Command. Respect application mouse capture above.
+    if (([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) &&
+        NSPointInRect(pt, NSMakeRect(padX, padY, cellWidth * [session cols], cellHeight * [session rows]))) {
+        NSString *url = [session webURLAtVirtualRow:vrow col:col];
+        if (url) {
+            @try {
+                [NSTask launchedTaskWithLaunchPath:@"/usr/bin/gio"
+                    arguments:[NSArray arrayWithObjects:@"open", @"--", url, nil]];
+            } @catch (NSException *exception) {
+                NSBeep();
+            }
+            return;
+        }
+    }
+
+    keyboardSelection = NO;
     NSInteger clicks = [event clickCount];
     if (clicks >= 3) {
         // Triple-click: select full line

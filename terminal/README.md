@@ -28,6 +28,7 @@ Hold a key to repeat it. Adjust the delay and rate in **System Settings → Inpu
 | Escape | Dismiss selection |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also Ctrl+Insert / Shift+Insert, middle-click, or right-click) |
 | Ctrl+C | Interrupt the foreground job |
+| Ctrl+Click | Open a visible HTTP or HTTPS URL in your default browser, including wrapped links in scrollback |
 | Ctrl+Shift+F | Find in scrollback |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in / out / reset |
 
@@ -37,7 +38,7 @@ The Objective-C window uses GNUstep and LumenKit. Each tab uses `forkpty` and li
 
 ## Verification
 
-Run `./lumen terminal-test` to build the desktop, start the application on isolated native Wayland, check the theme and global menu, execute shell commands, and verify PTY resizing. Then run the engine and AppKit tests using the built image.
+Run `./lumen terminal-test` to build the desktop, start the application on isolated native Wayland, check the theme and global menu, execute shell commands, and verify PTY resizing. The test registers a temporary HTTPS handler to verify that only Ctrl+Click opens a sample link. Then run the engine and AppKit tests using the built image.
 
 ```sh
 podman run --rm --init --network none -v "$PWD:/src:ro" localhost/lumen-desktop bash /src/terminal/tests/run_tests.sh

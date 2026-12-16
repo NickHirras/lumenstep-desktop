@@ -23,7 +23,7 @@
 
 typedef struct {
     int cols;
-    BOOL continuation;
+    BOOL continuesToNext;
     VTermScreenCell *cells;
 } LTScrollbackLine;
 
@@ -144,6 +144,7 @@ typedef struct {
 - (void)defaultBackgroundRed:(uint8_t *)r green:(uint8_t *)g blue:(uint8_t *)b;
 
 // Text extraction & search
+- (NSString *)webURLAtVirtualRow:(NSUInteger)row col:(int)col;
 - (NSString *)textInVirtualRow:(NSUInteger)vrow
                       startCol:(int)startCol
                         endCol:(int)endCol

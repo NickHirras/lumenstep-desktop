@@ -468,9 +468,26 @@ static void testElevatedPrivilegeDetection(void) {
     }
 }
 
+static void testWebURLs(void) {
+    LTSession *s = [[LTSession alloc] initWithRows:4 cols:32 maxScrollback:20];
+    const char *output = "界 (https://example.org/a_(b)?x=1&y=2#part).\r\n"
+                         "file:///tmp/test http://host:80\r\n"
+                         "next\r\nlast\r\n";
+    [s feedOutputBytes:output length:strlen(output)];
+    NSString *expected = @"https://example.org/a_(b)?x=1&y=2#part";
+    LT_ASSERT([[s webURLAtVirtualRow:0 col:4] isEqual:expected], "URL after wide glyph in scrollback");
+    LT_ASSERT([[s webURLAtVirtualRow:1 col:2] isEqual:expected], "Wrapped URL with query and fragment");
+    LT_ASSERT(![s webURLAtVirtualRow:0 col:3], "Opening delimiter outside URL");
+    LT_ASSERT(![s webURLAtVirtualRow:1 col:10], "Closing delimiter outside URL");
+    LT_ASSERT(![s webURLAtVirtualRow:2 col:4], "Ignore non-web schemes");
+    LT_ASSERT([[s webURLAtVirtualRow:2 col:20] isEqual:@"http://host:80"], "Respect hard newline");
+    [s release];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
 
+    testWebURLs();
     testColorsAndAttributes();
     testUnicodeAndWideChars();
     testTitleScrollbackAndSearch();

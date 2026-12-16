@@ -1414,6 +1414,8 @@ static BOOL lt_session_has_elevated_foreground(int masterFd, pid_t childPid) {
     }
     memcpy(copy, cells, (size_t)lineCols * sizeof(VTermScreenCell));
 
+    // libvterm has already shifted line info when it pushes the old top
+    // row. Row zero tells us whether the *next* row continues this one.
     BOOL cont = NO;
     if (vstate) {
         const VTermLineInfo *info = vterm_state_get_lineinfo(vstate, 0);
@@ -1436,7 +1438,7 @@ static BOOL lt_session_has_elevated_foreground(int masterFd, pid_t childPid) {
     }
 
     sbLines[slot].cols = lineCols;
-    sbLines[slot].continuation = cont;
+    sbLines[slot].continuesToNext = cont;
     sbLines[slot].cells = copy;
     pushedLinesBatch++;
     dirtyPending = YES;
@@ -1468,7 +1470,7 @@ static BOOL lt_session_has_elevated_foreground(int masterFd, pid_t childPid) {
         line->cells = NULL;
     }
     line->cols = 0;
-    line->continuation = NO;
+    line->continuesToNext = NO;
     sbCount--;
     dirtyPending = YES;
     return 1;
@@ -1558,7 +1560,7 @@ static BOOL lt_session_has_elevated_foreground(int masterFd, pid_t childPid) {
                 sbLines[slot].cells = NULL;
             }
             sbLines[slot].cols = 0;
-            sbLines[slot].continuation = NO;
+            sbLines[slot].continuesToNext = NO;
         }
     }
     sbHead = 0;
@@ -1597,9 +1599,10 @@ static BOOL lt_session_has_elevated_foreground(int masterFd, pid_t childPid) {
 }
 
 - (BOOL)isVirtualRowContinuation:(NSUInteger)vrow {
-    if (!altScreen && vrow < sbCount) {
-        NSUInteger slot = (sbHead + vrow) % sbCapacity;
-        return sbLines[slot].continuation;
+    if (!vrow) return NO;
+    if (!altScreen && vrow <= sbCount) {
+        NSUInteger slot = (sbHead + vrow - 1) % sbCapacity;
+        return sbLines[slot].continuesToNext;
     }
     NSUInteger screenRow = altScreen ? vrow : (vrow - sbCount);
     if (vstate && (int)screenRow >= 0 && (int)screenRow < rows) {
@@ -1807,6 +1810,63 @@ static BOOL lt_session_has_elevated_foreground(int masterFd, pid_t childPid) {
     *outStartCols = sCols;
     *outEndCols = eCols;
     return str;
+}
+
+- (NSString *)webURLAtVirtualRow:(NSUInteger)row col:(int)col {
+    // Join soft wraps only. Bound the work for very long unbroken output.
+    NSUInteger first = row, total = [self totalVirtualRows];
+    if (row >= total || col < 0 || col >= [self _lineLengthForVirtualRow:row]) return nil;
+    while (first && [self isVirtualRowContinuation:first]) {
+        if (row - first >= 256) return nil;
+        first--;
+    }
+    NSMutableString *line = [NSMutableString string];
+    NSUInteger index = NSNotFound;
+    for (NSUInteger r = first; r < total; r++) {
+        if (r != first && ![self isVirtualRowContinuation:r]) break;
+        if (r == row) {
+            // A wide glyph occupies two cells and combining marks share a cell.
+            int *starts, *ends;
+            NSString *text = [self _buildSearchableRow:r charStartCols:&starts charEndCols:&ends];
+            for (NSUInteger i = 0; i < [text length]; i++) {
+                if (starts[i] <= col && col <= ends[i]) {
+                    index = [line length] + i;
+                    break;
+                }
+            }
+            free(starts);
+            free(ends);
+            [line appendString:text];
+        } else {
+            [line appendString:[self textInVirtualRow:r startCol:0 endCol:INT_MAX trimTrailing:NO]];
+        }
+        if ([line length] > 16384) return nil;
+    }
+
+    NSRegularExpression *links = [NSRegularExpression
+        regularExpressionWithPattern:@"\\bhttps?://[^\\s<>\"'‘’“”{}`\\\\]+"
+        options:NSRegularExpressionCaseInsensitive error:NULL];
+    for (NSTextCheckingResult *match in [links matchesInString:line options:0 range:NSMakeRange(0, [line length])]) {
+        NSRange range = [match range];
+        if (!NSLocationInRange(index, range)) continue;
+        // Keep balanced delimiters in paths and IPv6 hosts, but stop at
+        // a closing delimiter from surrounding prose or Markdown.
+        int parens = 0, brackets = 0;
+        NSUInteger end = range.location;
+        for (; end < NSMaxRange(range); end++) {
+            unichar ch = [line characterAtIndex:end];
+            if (ch == '(') parens++;
+            if (ch == '[') brackets++;
+            if ((ch == ')' && --parens < 0) || (ch == ']' && --brackets < 0)) break;
+        }
+        NSCharacterSet *punctuation = [NSCharacterSet characterSetWithCharactersInString:@".,;:!?"];
+        while (end > range.location && [punctuation characterIsMember:[line characterAtIndex:end - 1]])
+            end--;
+        if (index >= end) return nil;
+        NSString *url = [line substringWithRange:NSMakeRange(range.location, end - range.location)];
+        return [[[NSURL URLWithString:url] host] length] ? url : nil;
+    }
+    return nil;
 }
 
 - (BOOL)findText:(NSString *)needle

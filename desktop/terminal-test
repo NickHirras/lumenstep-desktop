@@ -78,5 +78,34 @@ wtype -d 30 'stty size > /tmp/terminal-large' -k Return
 sleep .4
 test -s /tmp/terminal-large
 if cmp -s /tmp/terminal-size /tmp/terminal-large; then exit 1; fi
+# Register a disposable browser in the isolated session and check the exact URI.
+mkdir -p "$HOME/.local/share/applications"
+cat >/tmp/test-browser <<'BROWSER'
+#!/bin/sh
+printf '%s\n' "$@" >>/tmp/opened-links
+BROWSER
+chmod +x /tmp/test-browser
+cat >"$HOME/.local/share/applications/test-browser.desktop" <<'ENTRY'
+[Desktop Entry]
+Type=Application
+Name=Test Browser
+Exec=/tmp/test-browser %u
+MimeType=x-scheme-handler/https;
+ENTRY
+gio mime x-scheme-handler/https test-browser.desktop
+url='https://example.org/docs?one=1&two=2#section'
+wtype -d 15 "clear; echo '($url).'" -k Return
+sleep .5
+click 120 153
+test ! -e /tmp/opened-links
+wtype -M ctrl -s 1200 -m ctrl &
+modifier=$!
+sleep .3
+click 120 153
+wait "$modifier"
+test "$(cat /tmp/opened-links)" = "$url"
+wtype -d 15 'echo "Default browser received:"; cat /tmp/opened-links' -k Return
+sleep .4
+grim /out/terminal-link.png
 if grep -Ei 'exception|unrecognized selector' /out/Terminal.log; then exit 1; fi
-echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY, Shift+Arrow copy and paste, key repeat, rounded floating corners and square maximized corners' >/out/passed
+echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY, Ctrl+Click URL dispatch, Shift+Arrow copy and paste, key repeat, rounded floating corners and square maximized corners' >/out/passed
