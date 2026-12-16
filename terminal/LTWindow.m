@@ -2078,11 +2078,21 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     BOOL hasAlt = ((flags & NSAlternateKeyMask) != 0);
     unichar ch = [self normalizedCharacterForEvent:event];
 
-    // Also treat uppercase raw character as shifted in case backend omits NSShiftKeyMask
-    NSString *raw = [event charactersIgnoringModifiers];
-    if (!hasShift && [raw length] == 1) {
-        unichar rc = [raw characterAtIndex:0];
-        if (rc >= 'A' && rc <= 'Z') hasShift = YES;
+    BOOL findFocused = (findVisible && [[findBar queryField] currentEditor] != nil);
+    BOOL contextMenuOpen = [[[window firstResponder] className] isEqualToString:@"LTContextMenuView"];
+    if (contextMenuOpen && !hasCtrl && !hasAlt && !hasShift) {
+        return NO;
+    }
+
+    if (!findFocused && !contextMenuOpen && ch == NSInsertFunctionKey && !hasAlt) {
+        if (hasShift && !hasCtrl) {
+            [self pasteToActiveTerminal:nil];
+            return YES;
+        }
+        if (hasCtrl && !hasShift) {
+            [self copyFromActiveTerminal:nil];
+            return YES;
+        }
     }
 
     // Escape dismisses Find bar
@@ -2163,11 +2173,10 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
         }
     }
 
-    // Never let GNUstep's NSMenu steal plain Ctrl+<key> (like Ctrl+C, Ctrl+D, Ctrl+Z,
-    // Ctrl+L, Ctrl+W) from the active terminal session when the Find field isn't focused.
-    if ((flags & NSCommandKeyMask) && !hasShift && !hasAlt) {
-        BOOL findFocused = (findVisible && [[findBar queryField] currentEditor] != nil);
-        if (!findFocused) {
+    // Never let GNUstep's NSMenu steal Control+<key> chords (e.g. Ctrl+C, Ctrl+X,
+    // Ctrl+O, Ctrl+W, Ctrl+Shift+Arrow) from the active terminal session.
+    if ((flags & NSCommandKeyMask) != 0) {
+        if (!findFocused && !contextMenuOpen) {
             LTTerminalView *active = [self activeTerminalView];
             if (active) {
                 [active keyDown:event];

@@ -326,7 +326,7 @@ def logical_size(width: int, height: int, scale: float = 1.0, transform: str = '
 
 
 def parse_wlr_randr_json(raw: str) -> list[DisplayOutput]:
-    """Parse `wlr-randr --json` output (Debian trixie wlr-randr 0.4.1)."""
+    """Parse `wlr-randr --json` output (wlr-randr 0.4.1+)."""
     try:
         payload = json.loads(raw)
     except ValueError as exc:
@@ -771,7 +771,7 @@ def move_monitor_direction(target_name: str, direction: str, outputs: list[Displ
 # ---------------------------------------------------------------------------
 
 class WlrRandrBackend:
-    """Safe wrapper around Debian trixie `wlr-randr` (no shell invocation)."""
+    """Safe wrapper around `wlr-randr` (no shell invocation)."""
 
     def __init__(self, binary: str | None = None, timeout: float = 5.0):
         self._binary = binary
@@ -789,7 +789,7 @@ class WlrRandrBackend:
         exe = self.executable()
         if not exe:
             raise DisplayError('wlr-randr is not installed.')
-        cmd = [exe, *argv[1:]] if argv and argv[0] == 'wlr-randr' else [exe, *argv]
+        cmd = [exe, *argv[1:]] if argv and argv[0] in ('wlr-randr', exe) else [exe, *argv]
         env = dict(os.environ, LC_ALL='C.UTF-8', NO_COLOR='1')
         try:
             proc = subprocess.run(

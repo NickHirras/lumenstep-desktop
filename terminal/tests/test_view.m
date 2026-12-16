@@ -298,6 +298,87 @@ int main(void) {
               "Expected paste: + Enter to update title to 'PastedTitleOK', got '%s'",
               [[view terminalTitle] UTF8String]);
 
+    // 7b. Test Wayland-mapped Control keys (NSCommandKeyMask) for Ctrl+C, Ctrl+X, Ctrl+V
+    sendSyntheticText(view, win, @"sleep 25\r");
+    pumpRunLoopMs(200);
+    sendSyntheticKey(view, win, @"c", @"c", NSCommandKeyMask);
+    pumpRunLoopMs(200);
+    sendSyntheticText(view, win, @"printf '\\033]0;WaylandCtrlCOK\\007'\r");
+    LT_ASSERT(waitForTitle(view, @"WaylandCtrlCOK", 4000),
+              "Expected Wayland NSCommandKeyMask Ctrl+C to interrupt sleep, got '%s'",
+              [[view terminalTitle] UTF8String]);
+
+    sendSyntheticText(view, win,
+        @"stty raw -echo; b=$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \\n'); "
+         "stty sane; printf \"\\033]0;CtrlX_${b}\\007\"\r");
+    pumpRunLoopMs(200);
+    sendSyntheticKey(view, win, @"x", @"x", NSCommandKeyMask);
+    LT_ASSERT(waitForTitle(view, @"CtrlX_18", 4000),
+              "Expected Wayland NSCommandKeyMask Ctrl+X to send 0x18 (^X), got '%s'",
+              [[view terminalTitle] UTF8String]);
+    pumpRunLoopMs(150);
+
+    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [pb setString:@"SHOULD_NOT_PASTE" forType:NSStringPboardType];
+    sendSyntheticText(view, win,
+        @"stty raw -echo; b=$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \\n'); "
+         "stty sane; printf \"\\033]0;CtrlV_${b}\\007\"\r");
+    pumpRunLoopMs(200);
+    sendSyntheticKey(view, win, @"v", @"v", NSCommandKeyMask);
+    LT_ASSERT(waitForTitle(view, @"CtrlV_16", 4000),
+              "Expected Wayland NSCommandKeyMask Ctrl+V to send 0x16 instead of pasting, got '%s'",
+              [[view terminalTitle] UTF8String]);
+    pumpRunLoopMs(150);
+
+    // 7c. Test Shift+Insert paste
+    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [pb setString:@"printf '\\033]0;ShiftInsOK\\007'" forType:NSStringPboardType];
+    NSString *ins = [NSString stringWithFormat:@"%C", (unichar)NSInsertFunctionKey];
+    sendSyntheticKey(view, win, ins, ins, NSShiftKeyMask | NSFunctionKeyMask);
+    pumpRunLoopMs(120);
+    sendSyntheticText(view, win, @"\r");
+    LT_ASSERT(waitForTitle(view, @"ShiftInsOK", 4000),
+              "Expected Shift+Insert + Enter to update title to 'ShiftInsOK', got '%s'",
+              [[view terminalTitle] UTF8String]);
+
+    // 7d. Test right-click in-window context menu -> Paste
+    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [pb setString:@"printf '\\033]0;ContextPasteOK\\007'" forType:NSStringPboardType];
+    NSPoint menuWinPt = [view convertPoint:NSMakePoint(120, 120) toView:nil];
+    NSPoint pasteWinPt = [view convertPoint:NSMakePoint(160, 166) toView:nil];
+    NSEvent *rmd = [NSEvent mouseEventWithType:NSRightMouseDown
+                                      location:menuWinPt
+                                 modifierFlags:0
+                                     timestamp:0
+                                  windowNumber:[win windowNumber]
+                                       context:nil
+                                   eventNumber:10
+                                    clickCount:1
+                                      pressure:1.0];
+    [win sendEvent:rmd];
+    LT_ASSERT([[[win contentView] subviews] count] == 2,
+              "Expected context menu overlay subview on right-click (count=%lu)",
+              (unsigned long)[[[win contentView] subviews] count]);
+    [win display];
+    NSEvent *lmd = [NSEvent mouseEventWithType:NSLeftMouseDown
+                                      location:pasteWinPt
+                                 modifierFlags:0
+                                     timestamp:0
+                                  windowNumber:[win windowNumber]
+                                       context:nil
+                                   eventNumber:11
+                                    clickCount:1
+                                      pressure:1.0];
+    [win sendEvent:lmd];
+    LT_ASSERT([[[win contentView] subviews] count] == 1,
+              "Expected context menu overlay to dismiss after clicking Paste (count=%lu)",
+              (unsigned long)[[[win contentView] subviews] count]);
+    pumpRunLoopMs(120);
+    sendSyntheticText(view, win, @"\r");
+    LT_ASSERT(waitForTitle(view, @"ContextPasteOK", 4000),
+              "Expected right-click Paste + Enter to update title to 'ContextPasteOK', got '%s'",
+              [[view terminalTitle] UTF8String]);
+
     // 8. Test clearScrollback:
     [view clearScrollback:nil];
     [view display];

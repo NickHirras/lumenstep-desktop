@@ -26,7 +26,7 @@ Hold a key to repeat it. Adjust the delay and rate in **System Settings → Inpu
 | Shift+Left / Right | Extend or shrink selection by character |
 | Shift+Up / Down | Extend or shrink selection by row into scrollback |
 | Escape | Dismiss keyboard selection |
-| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also Ctrl+Insert / Shift+Insert, middle-click, or right-click) |
 | Ctrl+C | Interrupt the foreground job |
 | Ctrl+Shift+F | Find in scrollback |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in / out / reset |

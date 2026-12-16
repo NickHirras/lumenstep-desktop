@@ -91,6 +91,304 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     return YES;
 }
 
+@interface LTContextMenuView : NSView {
+    LTTerminalView *target; // unretained
+    NSRect box;
+    NSInteger hoverIndex;
+    BOOL canCopy;
+    BOOL canPaste;
+    BOOL canClear;
+    BOOL closing;
+}
++ (LTContextMenuView *)activeInWindow:(NSWindow *)win;
++ (void)dismissInWindow:(NSWindow *)win;
++ (void)openForTerminalView:(LTTerminalView *)tv
+              atWindowPoint:(NSPoint)winPt
+                    canCopy:(BOOL)allowCopy
+                   canPaste:(BOOL)allowPaste
+                   canClear:(BOOL)allowClear;
+- (void)dismiss;
+@end
+
+@implementation LTContextMenuView
+
++ (LTContextMenuView *)activeInWindow:(NSWindow *)win {
+    if (!win) return nil;
+    NSView *root = [win contentView];
+    if (!root) return nil;
+    NSArray *subs = [root subviews];
+    NSUInteger i;
+    for (i = [subs count]; i > 0; i--) {
+        NSView *v = [subs objectAtIndex:(i - 1)];
+        if ([v isKindOfClass:[LTContextMenuView class]]) {
+            return (LTContextMenuView *)v;
+        }
+    }
+    return nil;
+}
+
++ (void)dismissInWindow:(NSWindow *)win {
+    LTContextMenuView *menu = [self activeInWindow:win];
+    if (menu) {
+        [menu dismiss];
+    }
+}
+
++ (void)openForTerminalView:(LTTerminalView *)tv
+              atWindowPoint:(NSPoint)winPt
+                    canCopy:(BOOL)allowCopy
+                   canPaste:(BOOL)allowPaste
+                   canClear:(BOOL)allowClear {
+    if (!tv) return;
+    NSWindow *win = [tv window];
+    if (!win) return;
+    [self dismissInWindow:win];
+
+    NSView *root = [win contentView];
+    if (!root) return;
+
+    LTContextMenuView *menu = [[[LTContextMenuView alloc] initWithFrame:[root bounds]] autorelease];
+    menu->target = tv;
+    menu->canCopy = allowCopy;
+    menu->canPaste = allowPaste;
+    menu->canClear = allowClear;
+    menu->hoverIndex = -1;
+    menu->closing = NO;
+    [menu setAutoresizingMask:(NSViewWidthSizable | NSViewHeightSizable)];
+    [root addSubview:menu];
+
+    NSPoint pt = [menu convertPoint:winPt fromView:nil];
+    NSRect b = [menu bounds];
+    CGFloat w = 228.0;
+    CGFloat h = 100.0;
+    CGFloat minX = NSMinX(b) + 8.0;
+    CGFloat maxX = MAX(minX, NSMaxX(b) - 8.0 - w);
+    CGFloat minY = NSMinY(b) + 8.0;
+    CGFloat maxY = MAX(minY, NSMaxY(b) - 8.0 - h);
+    CGFloat x = pt.x;
+    CGFloat y = pt.y;
+    if (x > maxX) x = maxX;
+    if (x < minX) x = minX;
+    if (y > maxY) y = maxY;
+    if (y < minY) y = minY;
+    menu->box = NSMakeRect(floor(x), floor(y), w, h);
+
+    [win makeFirstResponder:menu];
+    [menu setNeedsDisplay:YES];
+}
+
+- (BOOL)isFlipped {
+    return YES;
+}
+
+- (BOOL)acceptsFirstResponder {
+    return YES;
+}
+
+- (BOOL)_isItemEnabled:(NSInteger)idx {
+    if (idx == 0) return canCopy;
+    if (idx == 1) return canPaste;
+    if (idx == 2) return canClear;
+    return NO;
+}
+
+- (NSRect)_rectForItem:(NSInteger)idx {
+    CGFloat yOffset = (idx == 0) ? 4.0 : ((idx == 1) ? 32.0 : 68.0);
+    return NSMakeRect(box.origin.x + 4.0, box.origin.y + yOffset, box.size.width - 8.0, 28.0);
+}
+
+- (NSInteger)_itemIndexAtPoint:(NSPoint)pt {
+    NSInteger i;
+    for (i = 0; i < 3; i++) {
+        if (NSPointInRect(pt, [self _rectForItem:i])) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+- (void)dismiss {
+    if (closing) return;
+    closing = YES;
+    [[self retain] autorelease];
+    NSWindow *win = [self window];
+    LTTerminalView *tv = target;
+    target = nil;
+    BOOL restoreFocus = (win && tv && [tv window] == win && [win firstResponder] == self);
+    [self removeFromSuperview];
+    if (restoreFocus) {
+        [win makeFirstResponder:tv];
+    }
+}
+
+- (BOOL)resignFirstResponder {
+    if (!closing) {
+        closing = YES;
+        target = nil;
+        [[self retain] autorelease];
+        [self removeFromSuperview];
+    }
+    return YES;
+}
+
+- (void)_activateItem:(NSInteger)idx {
+    if (![self _isItemEnabled:idx]) return;
+    LTTerminalView *tv = target;
+    [[tv retain] autorelease];
+    [self dismiss];
+    if (!tv) return;
+    if (idx == 0) {
+        [tv copy:tv];
+    } else if (idx == 1) {
+        [tv paste:tv];
+    } else if (idx == 2) {
+        [tv clearScrollback:tv];
+    }
+}
+
+- (void)_moveSelection:(NSInteger)delta {
+    NSInteger start = hoverIndex;
+    NSInteger step;
+    for (step = 1; step <= 3; step++) {
+        NSInteger cand = (start < 0)
+            ? ((delta > 0) ? (step - 1) : (3 - step))
+            : ((start + delta * step + 6) % 3);
+        if ([self _isItemEnabled:cand]) {
+            if (hoverIndex != cand) {
+                hoverIndex = cand;
+                [self setNeedsDisplay:YES];
+            }
+            return;
+        }
+    }
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+
+    [lt_color_rgba(0x00, 0x00, 0x00, 0.34) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(box, 0.0, 2.0)
+                                     xRadius:8.0
+                                     yRadius:8.0] fill];
+
+    [lt_color_rgb(0x38, 0x43, 0x59) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, -1.0, -1.0)
+                                     xRadius:8.0
+                                     yRadius:8.0] fill];
+
+    [lt_color_rgb(0x1E, 0x23, 0x30) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:box xRadius:7.0 yRadius:7.0] fill];
+
+    [lt_color_rgb(0x31, 0x3B, 0x4E) setFill];
+    NSRectFill(NSMakeRect(box.origin.x + 10.0, box.origin.y + 63.5, box.size.width - 20.0, 1.0));
+
+    NSString *titles[3] = { @"Copy", @"Paste", @"Clear Scrollback" };
+    NSString *hints[3]  = { @"Ctrl+Shift+C", @"Ctrl+Shift+V", @"Ctrl+Shift+K" };
+    NSFont *labelFont = [NSFont systemFontOfSize:12.5];
+    NSFont *hintFont = [NSFont systemFontOfSize:11.0];
+
+    NSInteger i;
+    for (i = 0; i < 3; i++) {
+        NSRect itemRect = [self _rectForItem:i];
+        BOOL enabled = [self _isItemEnabled:i];
+        BOOL hovered = (enabled && i == hoverIndex);
+
+        if (hovered) {
+            [lt_color_rgb(0x22, 0x66, 0xE3) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:itemRect xRadius:5.0 yRadius:5.0] fill];
+        }
+
+        NSColor *fg = hovered
+            ? lt_color_rgb(0xFF, 0xFF, 0xFF)
+            : (enabled ? lt_color_rgb(0xE6, 0xE9, 0xEF) : lt_color_rgb(0x6D, 0x77, 0x8A));
+        NSColor *hintFg = hovered
+            ? lt_color_rgba(0xFF, 0xFF, 0xFF, 0.85)
+            : (enabled ? lt_color_rgb(0x8B, 0x96, 0xAA) : lt_color_rgb(0x55, 0x5E, 0x70));
+
+        NSDictionary *labelAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            labelFont, NSFontAttributeName,
+            fg, NSForegroundColorAttributeName,
+            nil];
+        NSDictionary *hintAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            hintFont, NSFontAttributeName,
+            hintFg, NSForegroundColorAttributeName,
+            nil];
+
+        NSSize ls = [titles[i] sizeWithAttributes:labelAttrs];
+        NSSize hs = [hints[i] sizeWithAttributes:hintAttrs];
+        CGFloat ly = floor(itemRect.origin.y + (itemRect.size.height - ls.height) * 0.5) - 0.5;
+        CGFloat hy = floor(itemRect.origin.y + (itemRect.size.height - hs.height) * 0.5) - 0.5;
+        [titles[i] drawAtPoint:NSMakePoint(itemRect.origin.x + 10.0, ly) withAttributes:labelAttrs];
+        [hints[i] drawAtPoint:NSMakePoint(NSMaxX(itemRect) - hs.width - 10.0, hy)
+               withAttributes:hintAttrs];
+    }
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSInteger idx = [self _itemIndexAtPoint:pt];
+    NSInteger nextHover = [self _isItemEnabled:idx] ? idx : -1;
+    if (nextHover != hoverIndex) {
+        hoverIndex = nextHover;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    [self mouseMoved:event];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(pt, box)) {
+        [self dismiss];
+        return;
+    }
+    NSInteger idx = [self _itemIndexAtPoint:pt];
+    if ([self _isItemEnabled:idx]) {
+        [self _activateItem:idx];
+    }
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (NSPointInRect(pt, box)) {
+        [self mouseDown:event];
+        return;
+    }
+    LTTerminalView *tv = target;
+    [[tv retain] autorelease];
+    [self dismiss];
+    if (tv && [tv window]) {
+        [tv rightMouseDown:event];
+    }
+}
+
+- (void)keyDown:(NSEvent *)event {
+    NSString *unmod = [event charactersIgnoringModifiers];
+    unichar ch = ([unmod length] > 0) ? [unmod characterAtIndex:0] : 0;
+    if (ch == 27) {
+        [self dismiss];
+        return;
+    }
+    if (ch == '\r' || ch == '\n' || ch == ' ') {
+        if ([self _isItemEnabled:hoverIndex]) {
+            [self _activateItem:hoverIndex];
+        }
+        return;
+    }
+    if (ch == NSUpArrowFunctionKey) {
+        [self _moveSelection:-1];
+        return;
+    }
+    if (ch == NSDownArrowFunctionKey) {
+        [self _moveSelection:1];
+        return;
+    }
+}
+
+@end
+
 @interface LTTerminalView (Internal) <LTSessionDelegate>
 - (void)_reloadFontsForSize:(CGFloat)size;
 - (void)_updateGridSizeForBounds:(NSRect)bounds;
@@ -185,6 +483,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 }
 
 - (void)dealloc {
+    [LTContextMenuView dismissInWindow:[self window]];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self _stopBlinkTimer];
     [self _stopBellTimer];
@@ -218,6 +517,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 }
 
 - (void)stopShell {
+    [LTContextMenuView dismissInWindow:[self window]];
     [self _stopBlinkTimer];
     [self _stopBellTimer];
     if (session) {
@@ -236,6 +536,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 
 - (void)copy:(id)sender {
     (void)sender;
+    [LTContextMenuView dismissInWindow:[self window]];
     NSUInteger sRow = 0, eRow = 0;
     int sCol = 0, eCol = 0;
     if (![self _normalizedSelectionStartRow:&sRow startCol:&sCol endRow:&eRow endCol:&eCol]) {
@@ -252,6 +553,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 
 - (void)paste:(id)sender {
     (void)sender;
+    [LTContextMenuView dismissInWindow:[self window]];
     if (!session || ![session isRunning]) return;
 
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
@@ -268,6 +570,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 
 - (void)clearScrollback:(id)sender {
     (void)sender;
+    [LTContextMenuView dismissInWindow:[self window]];
     scrollOffset = 0;
     keyboardSelection = hasSelection = NO;
     hasFindMatch = NO;
@@ -506,6 +809,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 - (void)viewWillMoveToWindow:(NSWindow *)newWindow {
     NSWindow *oldWin = [self window];
     if (oldWin) {
+        [LTContextMenuView dismissInWindow:oldWin];
         [[NSNotificationCenter defaultCenter] removeObserver:self
                                                         name:NSWindowDidBecomeKeyNotification
                                                       object:oldWin];
@@ -547,6 +851,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 
 - (void)_windowDidResignKey:(NSNotification *)note {
     (void)note;
+    [LTContextMenuView dismissInWindow:[self window]];
     windowKey = NO;
     cursorBlinkPhaseOn = YES;
     if (viewFocused && session) {
@@ -958,9 +1263,9 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 
     NSEventModifierFlags mods = [event modifierFlags];
     BOOL shift = (mods & NSShiftKeyMask) != 0;
-    BOOL ctrl  = (mods & NSControlKeyMask) != 0;
+    // libgnustep-wayland maps the physical Control key to NSCommandKeyMask.
+    BOOL ctrl  = (mods & (NSControlKeyMask | NSCommandKeyMask)) != 0;
     BOOL alt   = (mods & NSAlternateKeyMask) != 0;
-    BOOL cmd   = (mods & NSCommandKeyMask) != 0;
     BOOL numpad = (mods & NSNumericPadKeyMask) != 0;
 
     NSString *chars = [event characters];
@@ -968,8 +1273,8 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     unichar ch = (chars && [chars length] > 0) ? [chars characterAtIndex:0] : 0;
     unichar uch = (unmod && [unmod length] > 0) ? [unmod characterAtIndex:0] : ch;
 
-    // Local clipboard shortcuts (Ctrl+Shift+C/V and Cmd+C/V)
-    if ((ctrl && shift && !alt) || (cmd && !ctrl && !alt)) {
+    // Local clipboard shortcuts (Ctrl+Shift+C/V and Ctrl+Insert / Shift+Insert)
+    if (ctrl && shift && !alt) {
         if (uch == 'c' || uch == 'C') {
             [self copy:self];
             return;
@@ -979,8 +1284,18 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
             return;
         }
     }
+    if (uch == NSInsertFunctionKey && !alt) {
+        if (shift && !ctrl) {
+            [self paste:self];
+            return;
+        }
+        if (ctrl && !shift) {
+            [self copy:self];
+            return;
+        }
+    }
 
-    if (shift && !ctrl && !alt && !cmd && ![session isAltScreen] &&
+    if (shift && !ctrl && !alt && ![session isAltScreen] &&
         (uch == NSLeftArrowFunctionKey || uch == NSRightArrowFunctionKey ||
          uch == NSUpArrowFunctionKey || uch == NSDownArrowFunctionKey)) {
         [self _extendSelection:uch];
@@ -988,7 +1303,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     }
     if (keyboardSelection) {
         [self _dismissKeyboardSelection];
-        if (!ctrl && !alt && !cmd && uch == 27) return;
+        if (!ctrl && !alt && uch == 27) return;
     }
 
     // Local scrollback shortcuts (Shift+PageUp/PageDown/Home/End)
@@ -1087,21 +1402,22 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
             [session sendUnichar:(uint32_t)tolower((int)uch) modifiers:cmod];
             return;
         }
-        char ctrlByte = -1;
+        int ctrlByte = -1;
         if (uch == ' ' || uch == '@' || uch == '2') ctrlByte = 0x00;
         else if (uch == '[' || uch == '3')          ctrlByte = 0x1B;
         else if (uch == '\\' || uch == '4')         ctrlByte = 0x1C;
         else if (uch == ']' || uch == '5')          ctrlByte = 0x1D;
         else if (uch == '^' || uch == '6')          ctrlByte = 0x1E;
         else if (uch == '_' || uch == '7' || uch == '/') ctrlByte = 0x1F;
-        else if (ch > 0 && ch < 0x20)               ctrlByte = (char)ch;
+        else if (ch > 0 && ch < 0x20)               ctrlByte = (int)ch;
 
         if (ctrlByte >= 0) {
+            char b = (char)ctrlByte;
             if (alt) {
-                char seq[2] = { 0x1B, ctrlByte };
+                char seq[2] = { 0x1B, b };
                 [session writeBytes:seq length:2];
             } else {
-                [session writeBytes:&ctrlByte length:1];
+                [session writeBytes:&b length:1];
             }
             return;
         }
@@ -1153,11 +1469,12 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     VTermModifier vmod = VTERM_MOD_NONE;
     if (mods & NSShiftKeyMask)     vmod = (VTermModifier)(vmod | VTERM_MOD_SHIFT);
     if (mods & NSAlternateKeyMask) vmod = (VTermModifier)(vmod | VTERM_MOD_ALT);
-    if (mods & NSControlKeyMask)   vmod = (VTermModifier)(vmod | VTERM_MOD_CTRL);
+    if (mods & (NSControlKeyMask | NSCommandKeyMask)) vmod = (VTermModifier)(vmod | VTERM_MOD_CTRL);
     return vmod;
 }
 
 - (void)mouseDown:(NSEvent *)event {
+    [LTContextMenuView dismissInWindow:[self window]];
     if ([self window]) {
         [[self window] makeFirstResponder:self];
     }
@@ -1329,6 +1646,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 }
 
 - (void)otherMouseDown:(NSEvent *)event {
+    [LTContextMenuView dismissInWindow:[self window]];
     if (!session || ![session isRunning]) return;
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
     int visRow = 0, col = 0;
@@ -1354,6 +1672,43 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
         VTermModifier vmod = [self _vtermModsFromEvent:event];
         [session sendMouseMoveRow:visRow col:col modifiers:vmod];
         [session sendMouseButton:2 pressed:NO modifiers:vmod];
+    }
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+    if ([self window]) {
+        [[self window] makeFirstResponder:self];
+    }
+    if (!session) return;
+
+    BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
+    if ([session isRunning] && [session mouseMode] != VTERM_PROP_MOUSE_NONE && !shift) {
+        NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+        int visRow = 0, col = 0;
+        [self _pointToGrid:pt outRow:&visRow outCol:&col];
+        VTermModifier vmod = [self _vtermModsFromEvent:event];
+        [session sendMouseMoveRow:visRow col:col modifiers:vmod];
+        [session sendMouseButton:3 pressed:YES modifiers:vmod];
+        return;
+    }
+
+    [LTContextMenuView openForTerminalView:self
+                             atWindowPoint:[event locationInWindow]
+                                   canCopy:hasSelection
+                                  canPaste:[session isRunning]
+                                  canClear:([session scrollbackCount] > 0)];
+}
+
+- (void)rightMouseUp:(NSEvent *)event {
+    if (!session || ![session isRunning]) return;
+    BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
+    if ([session mouseMode] != VTERM_PROP_MOUSE_NONE && !shift) {
+        NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+        int visRow = 0, col = 0;
+        [self _pointToGrid:pt outRow:&visRow outCol:&col];
+        VTermModifier vmod = [self _vtermModsFromEvent:event];
+        [session sendMouseMoveRow:visRow col:col modifiers:vmod];
+        [session sendMouseButton:3 pressed:NO modifiers:vmod];
     }
 }
 

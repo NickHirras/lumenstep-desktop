@@ -59,14 +59,14 @@
 -  wlconfig->event_serial = serial;
    struct window *window = wlconfig->keyboard_focus;
    if (!window || !wlconfig->xkb.state) return;
-@@ -220,5 +230,5 @@
+@@ -221,5 +231,5 @@
  			       characters:s
  	      charactersIgnoringModifiers:s
 -				isARepeat:NO
 +				isARepeat:repeat
  				  keyCode:code];
 
-@@ -229,8 +239,40 @@
+@@ -230,8 +240,40 @@
 
  static void
 +keyboard_handle_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
@@ -108,7 +108,7 @@
 +  config->repeatDelay = MAX(0, delay);
  }
 
-@@ -243,3 +285,12 @@
+@@ -244,3 +286,12 @@
  WaylandServer (KeyboardOps)
 
 +- (void)lumenRepeatKey:(NSTimer *)timer

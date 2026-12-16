@@ -2,6 +2,7 @@
 """Unit and headless GTK3/labwc integration tests for desktop/displays.py."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -327,6 +328,41 @@ class TestCommandBuilderAndSecurity(unittest.TestCase):
             kwargs = run_mock.call_args.kwargs
             self.assertIs(kwargs['shell'], False)
             self.assertIsInstance(run_mock.call_args.args[0], list)
+
+    def test_backend_dryrun_and_apply_omit_standalone_binary_arg(self):
+        desired = [o.clone() for o in self.outputs]
+        desired[0].current_mode = desired[0].modes[1]
+        desired[0].scale = 2.0
+        desired[1].enabled = False
+        expected_flags = [
+            '--output=DP-1', '--on', '--mode=3840x2160@59.951000Hz', '--pos=0,0', '--scale=2', '--transform=normal',
+            '--output=HDMI-A-1', '--off',
+        ]
+        fake_proc = subprocess.CompletedProcess(['/usr/bin/wlr-randr'], 0, '', '')
+
+        backends = [
+            ('explicit', D.WlrRandrBackend(binary='/usr/bin/wlr-randr'), nullcontext()),
+            ('which', D.WlrRandrBackend(), mock.patch('shutil.which', return_value='/usr/bin/wlr-randr')),
+        ]
+        for label, backend, ctx in backends:
+            with self.subTest(backend=label), ctx, mock.patch('subprocess.run', return_value=fake_proc) as run_mock:
+                backend.dryrun(desired, self.outputs)
+                dryrun_cmd = run_mock.call_args.args[0]
+                self.assertEqual(dryrun_cmd[0], '/usr/bin/wlr-randr')
+                self.assertTrue(all(arg.startswith('--') for arg in dryrun_cmd[1:]))
+                self.assertNotIn('/usr/bin/wlr-randr', dryrun_cmd[1:])
+                self.assertNotIn('wlr-randr', dryrun_cmd[1:])
+                self.assertEqual(dryrun_cmd, ['/usr/bin/wlr-randr', '--dryrun', *expected_flags])
+                self.assertIs(run_mock.call_args.kwargs['shell'], False)
+
+                backend.apply(desired, self.outputs)
+                apply_cmd = run_mock.call_args.args[0]
+                self.assertEqual(apply_cmd[0], '/usr/bin/wlr-randr')
+                self.assertTrue(all(arg.startswith('--') for arg in apply_cmd[1:]))
+                self.assertNotIn('/usr/bin/wlr-randr', apply_cmd[1:])
+                self.assertNotIn('wlr-randr', apply_cmd[1:])
+                self.assertEqual(apply_cmd, ['/usr/bin/wlr-randr', *expected_flags])
+                self.assertIs(run_mock.call_args.kwargs['shell'], False)
 
     def test_headless_zero_refresh_omits_at_hz(self):
         outputs = D.parse_wlr_randr_json(SAMPLE_DISABLED_HEADLESS_JSON)

@@ -3,14 +3,21 @@
 // Only the general text pasteboard is shared. Request payloads lazily.
 #import <Foundation/Foundation.h>
 #import <AppKit/NSPasteboard.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include "control-client.h"
 #include "control-code.c"
 
 #define UTF8 "text/plain;charset=utf-8"
+#define UTF8_X11 "UTF8_STRING"
 #define PLAIN "text/plain"
+#define TEXT_X11 "TEXT"
+#define STRING_X11 "STRING"
 #define LOCAL "application/x-lumen-gnustep-owner"
 
 @interface WaylandPbOwner : NSObject
@@ -24,8 +31,21 @@ static struct zwlr_data_control_manager_v1 *manager;
 static struct zwlr_data_control_device_v1 *device;
 static struct zwlr_data_control_offer_v1 *selection;
 static struct zwlr_data_control_source_v1 *current;
-static const char *incoming, *mime;
+static char *incoming, *mime;
+static int incomingRank;
 static BOOL importing;
+
+static int rankMime(const char *type)
+{
+    if (!type) return 0;
+    if (!strcmp(type, LOCAL)) return 100;
+    if (!strcmp(type, UTF8)) return 50;
+    if (!strcasecmp(type, UTF8)) return 40;
+    if (!strcmp(type, UTF8_X11)) return 30;
+    if (!strcmp(type, PLAIN)) return 20;
+    if (!strcmp(type, TEXT_X11) || !strcmp(type, STRING_X11)) return 10;
+    return 0;
+}
 
 static void global(void *ctx, struct wl_registry *registry, uint32_t name,
                    const char *interface, uint32_t version)
@@ -41,9 +61,12 @@ static const struct wl_registry_listener registryEvents = {global, removed};
 
 static void offered(void *ctx, struct zwlr_data_control_offer_v1 *offer, const char *type)
 {
-    if (!strcmp(type, LOCAL)) incoming = LOCAL;
-    else if (!strcmp(type, UTF8) && (!incoming || !strcmp(incoming, PLAIN))) incoming = UTF8;
-    else if (!strcmp(type, PLAIN) && !incoming) incoming = PLAIN;
+    int rank = rankMime(type);
+    if (rank > incomingRank) {
+        free(incoming);
+        incoming = strdup(type);
+        if (incoming) incomingRank = rank;
+    }
 }
 
 static const struct zwlr_data_control_offer_v1_listener offerEvents = {offered};
@@ -51,7 +74,9 @@ static const struct zwlr_data_control_offer_v1_listener offerEvents = {offered};
 static void offerCreated(void *ctx, struct zwlr_data_control_device_v1 *dev,
                          struct zwlr_data_control_offer_v1 *offer)
 {
+    free(incoming);
     incoming = NULL;
+    incomingRank = 0;
     zwlr_data_control_offer_v1_add_listener(offer, &offerEvents, NULL);
 }
 
@@ -60,8 +85,12 @@ static void selected(void *ctx, struct zwlr_data_control_device_v1 *dev,
 {
     if (selection) zwlr_data_control_offer_v1_destroy(selection);
     selection = offer;
+    free(mime);
     mime = offer ? incoming : NULL;
+    incoming = NULL;
+    incomingRank = 0;
     if (mime && !strcmp(mime, LOCAL)) {
+        free(mime);
         mime = NULL;
         return;
     }
@@ -133,6 +162,7 @@ static const struct zwlr_data_control_source_v1_listener sourceEvents = {sendTex
     if (wl_display_dispatch(display) < 0) {
         [[NSRunLoop currentRunLoop] removeEvent:data type:type forMode:mode all:YES];
         device = NULL;
+        _exit(0);
     } else wl_display_flush(display);
 }
 
@@ -178,12 +208,22 @@ static const struct zwlr_data_control_source_v1_listener sourceEvents = {sendTex
     NSTimeInterval limit = [NSDate timeIntervalSinceReferenceDate] + 1.5;
     while ([payload length] <= 8*1024*1024) {
         int ms = (limit - [NSDate timeIntervalSinceReferenceDate]) * 1000;
-        if (ms <= 0 || poll(&input, 1, ms) <= 0) break;
+        if (ms <= 0) break;
+        int ready = poll(&input, 1, ms);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (ready == 0) break;
         char buf[8192];
         ssize_t n = read(input.fd, buf, sizeof(buf));
-        if (n < 0) break;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
         if (!n) {
             NSString *text = [[[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding] autorelease];
+            if (!text) text = [[[NSString alloc] initWithData:payload encoding:NSISOLatin1StringEncoding] autorelease];
             if (text) [pb setString:text forType:type];
             break;
         }
