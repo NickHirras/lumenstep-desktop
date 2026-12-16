@@ -39,7 +39,7 @@ Open **System Settings → Users** in a personal session. The panel uses Account
 
 ## Launching applications
 
-Use **All Apps** or run `lumen-settings`, `lumen-files` or `lumen-textedit "my document.rtf"` in an installed session. The session adds private shortcuts for `TextEdit` and `SystemPreferences` to PATH. The latter opens System Settings. Debian’s binaries in /usr/bin remain available. The launcher suppresses duplicate stock entries when the corresponding LumenStep application is available.
+Use **All Apps** or run `lumen-settings`, `lumen-files` or `lumen-textedit "my document.rtf"` in an installed session. The session adds private shortcuts for `TextEdit` and `SystemPreferences`, plus a `gio open`-backed `xdg-open` wrapper, to PATH. `SystemPreferences` opens System Settings, and the `xdg-open` wrapper delegates graphical opens to `gio` so custom URI handlers with quoted `Exec=` paths work under `XDG_CURRENT_DESKTOP=LumenStep`. Debian’s binaries in /usr/bin remain available. The launcher suppresses duplicate stock entries when the corresponding LumenStep application is available.
 
 For other installed GNUstep applications try `lumen-gnustep ApplicationName` to request the Wayland backend. AddressManager, GNUMail, Gorm, GWorkspace, Preview, ProjectCenter, SimpleAgenda, SystemPreferences and TextEdit opened in a headless launch check. ViewPDF and Zipper needed a document, for example `lumen-gnustep ViewPDF manual.pdf`. These checks cover initial windows only. Cynthiune failed to load its interface. The launcher omits these last three standalone entries.
 

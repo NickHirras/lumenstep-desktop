@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Delegate graphical opens to gio so desktop entries with quoted Exec= paths
+# (such as custom URI scheme handlers in paths with spaces) work under
+# XDG_CURRENT_DESKTOP=LumenStep, where Debian's xdg-open uses its generic parser.
+set -eu
+
+target=""
+if [ "$#" -eq 1 ]; then
+    case "$1" in
+        -*) ;;
+        *) target="$1" ;;
+    esac
+elif [ "$#" -eq 2 ] && [ "$1" = "--" ]; then
+    target="$2"
+fi
+
+if [ -n "$target" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v gio >/dev/null 2>&1; then
+    exec gio open -- "$target"
+fi
+
+if [ -x /usr/bin/xdg-open ]; then
+    exec /usr/bin/xdg-open "$@"
+fi
+echo "xdg-open: no opener available for '${target:-$*}'" >&2
+exit 3

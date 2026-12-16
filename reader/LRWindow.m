@@ -1566,8 +1566,12 @@ static const CGFloat kArticleCardH = 92.0;
     (void)sender;
     LRArticle *art = [self selectedArticle];
     if (!art || ![LRStore isSafeWebURL:[art link]]) return;
-    NSString *opener = @"/usr/bin/xdg-open";
-    if ([[NSFileManager defaultManager] isExecutableFileAtPath:opener]) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *opener = @"/usr/lib/lumenstep/bin/xdg-open";
+    if (![fm isExecutableFileAtPath:opener]) {
+        opener = @"/usr/bin/xdg-open";
+    }
+    if ([fm isExecutableFileAtPath:opener]) {
         NS_DURING
             [NSTask launchedTaskWithLaunchPath:opener arguments:[NSArray arrayWithObject:[art link]]];
             [self setBanner:[NSString stringWithFormat:@"Opened %@ in browser", [art link]] isError:NO];

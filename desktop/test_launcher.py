@@ -6,6 +6,7 @@ import runpy
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -88,6 +89,58 @@ assert Pins(['first.desktop']).order == ['first.desktop']
                 self.assertNotIn('OnlyShowIn', entry.read_text())
                 ET.parse(root / 'usr/share/icons/hicolor/scalable/apps' / (name + '.svg'))
                 subprocess.run(['desktop-file-validate', entry], check=True)
+
+    def test_xdg_open_wrapper(self):
+        wrapper = LOGIN / 'xdg-open'
+        self.assertTrue(os.access(wrapper, os.X_OK))
+        subprocess.run(['sh', '-n', wrapper], check=True)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_dir = root / 'My App (Nightly)'
+            app_dir.mkdir()
+            received = root / 'received.txt'
+            handler = app_dir / 'handler'
+            handler.write_text(f'#!/bin/sh\nprintf "%s\\n" "$1" >> "{received}"\n')
+            handler.chmod(0o755)
+            apps = root / 'data/applications'
+            apps.mkdir(parents=True)
+            (apps / 'com.example.TestApp.desktop').write_text(
+                '[Desktop Entry]\nType=Application\nName=Test App (Nightly)\n'
+                f'Exec="{handler}" %U\nNoDisplay=true\n'
+                'MimeType=x-scheme-handler/lumentest;\n')
+            config = root / 'config'
+            config.mkdir()
+            (config / 'mimeapps.list').write_text(
+                '[Default Applications]\n'
+                'x-scheme-handler/lumentest=com.example.TestApp.desktop\n')
+            env = dict(os.environ, XDG_CURRENT_DESKTOP='LumenStep',
+                       WAYLAND_DISPLAY='wayland-test', DISPLAY='',
+                       XDG_CONFIG_HOME=str(config), XDG_CONFIG_DIRS=str(root / 'etc'),
+                       XDG_DATA_HOME=str(root / 'data'), XDG_DATA_DIRS=str(root / 'share'),
+                       BROWSER='false')
+            expected = [
+                'lumentest://oauth/callback?code=abc123',
+                'lumentest://oauth/callback?code=dash',
+            ]
+            for args in [[expected[0]], ['--', expected[1]]]:
+                subprocess.run([str(wrapper), *args], env=env, check=True)
+            deadline = time.monotonic() + 2.0
+            lines = []
+            while time.monotonic() < deadline:
+                if received.exists():
+                    lines = received.read_text().splitlines()
+                    if len(lines) >= len(expected):
+                        break
+                time.sleep(0.02)
+            self.assertEqual(lines, expected)
+            version = subprocess.run(
+                [str(wrapper), '--version'], env=env, check=True, capture_output=True, text=True)
+            self.assertIn('xdg-open', version.stdout)
+            headless = dict(env, WAYLAND_DISPLAY='', DISPLAY='', BROWSER='echo')
+            fallback = subprocess.run(
+                [str(wrapper), 'https://example.invalid'], env=headless,
+                check=True, capture_output=True, text=True)
+            self.assertEqual(fallback.stdout.strip(), 'https://example.invalid')
 
 
 if __name__ == '__main__':

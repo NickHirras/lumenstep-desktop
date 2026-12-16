@@ -32,6 +32,7 @@ mkdir "$LUMEN_RUN/out"
 SystemPreferences
 test -e "$LUMEN_RUN/out/show-settings"
 test "$(command -v TextEdit)" = "$root/bin/TextEdit"
+test "$(command -v xdg-open)" = "$root/bin/xdg-open"
 if [[ $1 == native ]]; then
     test -z "${DISPLAY:-}"
     TextEdit &
