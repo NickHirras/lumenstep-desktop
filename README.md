@@ -2,9 +2,9 @@
 
 LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell inside your existing session or try the GNUstep applications individually. The panel, wallpaper and dock use native Wayland surfaces. The native session runs GNUstep, Qt and GTK apps directly on Wayland. The mixed session keeps a private XWayland server for compatibility.
 
-[![Watch LumenStep in action, with Files open on the Wayland desktop](docs/video/poster.webp)](https://raw.githubusercontent.com/NickHirras/lumenstep-desktop/main/docs/video/lumenstep.mp4)
+[![Watch LumenStep in action, with Files open on the Wayland desktop](docs/video/poster.webp)](https://lumenstep.org/video/)
 
-[lumenstep.org](https://lumenstep.org/) · **[Watch the desktop tour](https://raw.githubusercontent.com/NickHirras/lumenstep-desktop/main/docs/video/lumenstep.mp4)** · Light and dark modes · Apps and developer tools · [Regenerate with `./lumen video`](docs/video/)
+[lumenstep.org](https://lumenstep.org/) · **[Watch the desktop tour](https://lumenstep.org/video/)** · Light and dark modes · Apps and developer tools
 
 [Reinstall, resume development and publish releases](docs/recovery.md) · [Contributor guide](AGENTS.md)
 
