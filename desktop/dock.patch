@@ -13,7 +13,19 @@
  	struct wl_listener map;
  	struct wl_listener unmap;
  	struct wl_listener surface_commit;
-@@ -36,6 +42,7 @@
+@@ -25,16 +31,19 @@
+ 	struct wlr_xdg_popup *wlr_popup;
+ 	struct wlr_scene_tree *scene_tree;
+ 	struct server *server;
++	bool want_keyboard_focus;
++	bool keyboard_focused;
+ 
+ 	/* To simplify moving popup nodes from the bottom to the top layer */
+ 	struct wlr_box output_toplevel_sx_box;
+ 
+ 	struct wl_listener commit;
+ 	struct wl_listener destroy;
+ 	struct wl_listener new_popup;
  	struct wl_listener reposition;
  };
  
@@ -49,12 +61,13 @@
  		 * We are not mixing the gamma state with
 --- a/src/layers.c
 +++ b/src/layers.c
-@@ -23,6 +23,84 @@
+@@ -23,6 +23,95 @@
  
  #define LAB_LAYERSHELL_VERSION 4
  
 +#include <time.h>
 +#include <wlr/types/wlr_cursor.h>
++#include "session-lock.h"
 +#include "view.h"
 +
 +/* Dodge without unmapping the client or changing the work area. A disabled
@@ -80,9 +93,19 @@
 +			.width = dock->surface->current.width + 16,
 +		};
 +		zone.height = bottom - zone.y;
++		/* Keep the dock open while a grabbed popup menu is active. */
++		bool menu_open = false;
++		struct wlr_xdg_popup *popup;
++		wl_list_for_each(popup, &dock->popups, link) {
++			if (popup->seat) {
++				menu_open = true;
++				break;
++			}
++		}
 +		struct wlr_cursor *cursor = server->seat.cursor;
 +		bool hover = wlr_box_contains_point(&zone, cursor->x, cursor->y);
-+		bool reveal = hover && (!layer->dock_hiding || cursor->y >= bottom - 2);
++		bool reveal = menu_open
++			|| (hover && (!layer->dock_hiding || cursor->y >= bottom - 2));
 +		bool overlap = false;
 +		struct view *view;
 +		wl_list_for_each(view, &server->views, link) {
@@ -134,7 +157,7 @@
  static void
  apply_override(struct output *output, struct wlr_box *usable_area)
  {
-@@ -50,6 +128,7 @@
+@@ -50,6 +139,7 @@
  			continue;
  		}
  		wlr_scene_layer_surface_v1_configure(scene, full_area, usable_area);
@@ -142,7 +165,7 @@
  	}
  }
  
-@@ -260,6 +339,15 @@
+@@ -260,6 +350,15 @@
  	if (committed & WLR_LAYER_SURFACE_V1_STATE_LAYER) {
  		wlr_scene_node_reparent(&layer->scene_layer_surface->tree->node,
  			output->layer_tree[layer_surface->current.layer]);
@@ -158,3 +181,101 @@
  	}
  	/* Process keyboard-interactivity change */
  	if (committed & WLR_LAYER_SURFACE_V1_STATE_KEYBOARD_INTERACTIVITY) {
+@@ -354,34 +453,80 @@
+ }
+ 
+ static void
++lumen_popup_focus_keyboard(struct server *server, struct wlr_surface *surface)
++{
++	if (!surface || server->session_lock_manager->locked) {
++		return;
++	}
++	struct seat *seat = &server->seat;
++	if (!wlr_seat_get_keyboard(seat->seat)) {
++		wlr_seat_set_keyboard(seat->seat, &seat->keyboard_group->keyboard);
++	}
++	struct wlr_keyboard *kb = &seat->keyboard_group->keyboard;
++	/* Bypass the active xdg_popup keyboard grab (whose enter handler is a
++	 * no-op) so keyboard events reach grabbed layer popups directly. */
++	wlr_seat_keyboard_enter(seat->seat, surface, NULL, 0, &kb->modifiers);
++}
++
++static void
+ popup_handle_destroy(struct wl_listener *listener, void *data)
+ {
+ 	struct lab_layer_popup *popup =
+ 		wl_container_of(listener, popup, destroy);
++	struct server *server = popup->server;
++	bool had_focus = popup->keyboard_focused;
++	struct wlr_surface *parent = popup->wlr_popup->parent;
+ 	wl_list_remove(&popup->destroy.link);
+ 	wl_list_remove(&popup->new_popup.link);
+ 	wl_list_remove(&popup->reposition.link);
+ 
+ 	/* Usually already removed unless there was no commit at all */
+ 	if (popup->commit.notify) {
+ 		wl_list_remove(&popup->commit.link);
+ 	}
+ 
+-	cursor_update_focus(popup->server);
++	cursor_update_focus(server);
++
++	if (had_focus && !server->session_lock_manager->locked) {
++		struct seat *seat = &server->seat;
++		struct wlr_xdg_popup *parent_popup = parent
++			? wlr_xdg_popup_try_from_wlr_surface(parent) : NULL;
++		if (parent_popup && parent_popup->seat
++				&& parent_popup->base->surface->mapped) {
++			lumen_popup_focus_keyboard(server, parent);
++		} else if (seat->focused_layer
++				&& seat->focused_layer->surface
++				&& seat->focused_layer->surface->mapped) {
++			seat_set_focus_layer(seat, seat->focused_layer);
++		} else {
++			desktop_focus_topmost_view(server);
++		}
++	}
+ 
+ 	free(popup);
+ }
+ 
+ static void
+ popup_handle_commit(struct wl_listener *listener, void *data)
+ {
+ 	struct lab_layer_popup *popup =
+ 		wl_container_of(listener, popup, commit);
+ 
+ 	if (popup->wlr_popup->base->initial_commit) {
+ 		wlr_xdg_popup_unconstrain_from_box(popup->wlr_popup,
+ 			&popup->output_toplevel_sx_box);
++	}
+ 
++	if (popup->want_keyboard_focus && !popup->keyboard_focused
++			&& popup->wlr_popup->seat
++			&& popup->wlr_popup->base->surface->mapped) {
++		lumen_popup_focus_keyboard(popup->server,
++			popup->wlr_popup->base->surface);
++		popup->keyboard_focused = true;
++	}
++
++	if (!popup->wlr_popup->base->initial_commit
++			&& popup->wlr_popup->base->surface->mapped) {
+ 		/* Prevent getting called over and over again */
+ 		wl_list_remove(&popup->commit.link);
+ 		popup->commit.notify = NULL;
+@@ -453,6 +598,7 @@
+ 
+ 	new_popup->output_toplevel_sx_box =
+ 		lab_layer_popup->output_toplevel_sx_box;
++	new_popup->want_keyboard_focus = lab_layer_popup->want_keyboard_focus;
+ }
+ 
+ /*
+@@ -518,6 +664,8 @@
+ 	}
+ 
+ 	popup->output_toplevel_sx_box = output_toplevel_sx_box;
++	popup->want_keyboard_focus =
++		!strcmp(surface->layer_surface->namespace, "lumenstep-dock");
+ 
+ 	if (surface->layer_surface->current.layer

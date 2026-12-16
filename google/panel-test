@@ -264,6 +264,14 @@ def check():
             assert json.loads(selection.read_text())['current'] == 'Dawn'
             click(702,335)
             print('Verified wallpaper gallery selection and profile persistence')
+            # Pin one app so we can exercise right-clicking a dock icon while dodging.
+            pin_key = next(k for k in sorted(desktop.launcher.catalog.apps) if k != 'org.lumenstep.settings.desktop')
+            GLib.idle_add(desktop.launcher.change, pin_key)
+            for _ in range(30):
+                if pin_key in desktop.launcher.pins.order:
+                    break
+                time.sleep(.05)
+            assert pin_key in desktop.launcher.pins.order
             subprocess.run(['wlrctl','toplevel','maximize','app_id:LumenSettings'], check=True)
             time.sleep(.4)
             assert not dock_visible()
@@ -273,9 +281,65 @@ def check():
             assert dock_visible()
             move('800 540')
             assert not dock_visible()
+            # Right-clicking a dock icon must keep the dock open while moving up into its menu.
+            move('800 999')
+            assert dock_visible()
+            pin_pos = []
+            def find_pinned_icon():
+                dock_w = desktop.dock.get_allocated_width()
+                dock_h = desktop.dock.get_allocated_height()
+                for btn in desktop.dock.get_child().get_children():
+                    if getattr(btn, 'key', None) == pin_key:
+                        alloc = btn.get_allocation()
+                        pin_pos.append((int(800 - dock_w / 2 + alloc.x + alloc.width / 2), 1000 - 13 - dock_h))
+                        break
+            GLib.idle_add(find_pinned_icon)
+            for _ in range(20):
+                if pin_pos:
+                    break
+                time.sleep(.05)
+            px, dock_top = pin_pos[0]
+            move(f'{px} 945')
+            move('rdown')
+            move('rup')
+            time.sleep(.25)
+            assert desktop.menu is not None and desktop.menu.get_visible(), 'Dock context menu did not open'
+            menu_h = []
+            GLib.idle_add(lambda: menu_h.append(desktop.menu.get_allocated_height()))
+            for _ in range(20):
+                if menu_h:
+                    break
+                time.sleep(.05)
+            mh = menu_h[0]
+            # Move well above the dock dodge zone into the top of the context menu.
+            move(f'{px + 20} {dock_top - mh + 18}')
+            assert dock_visible(), 'Dock hid while pointer moved up into its context menu'
+            assert desktop.menu.get_visible(), 'Dock context menu disappeared after moving up into it'
+            # Escape must close the focused context menu and let the dock hide without pointer movement.
+            subprocess.run(['wtype', '-s', '100', '-k', 'Escape', '-s', '100', '-k', 'Shift_L'], check=True)
+            time.sleep(.25)
+            assert not desktop.menu.get_visible(), 'Escape did not close dock context menu'
+            assert not dock_visible(), 'Dock did not hide after Escape dismissed context menu'
+            # Re-open the context menu, move pointer above the dock, and use Up + Return to unpin.
+            move('800 999')
+            assert dock_visible()
+            move(f'{px} 945')
+            move('rdown')
+            move('rup')
+            time.sleep(.25)
+            assert desktop.menu is not None and desktop.menu.get_visible(), 'Dock context menu did not re-open'
+            move(f'{px + 20} {dock_top - mh - 40}')
+            assert dock_visible(), 'Dock hid while context menu was open'
+            subprocess.run(['wtype', '-s', '100', '-k', 'Up', '-s', '100', '-k', 'Return', '-s', '100', '-k', 'Shift_L'], check=True)
+            for _ in range(30):
+                if pin_key not in desktop.launcher.pins.order:
+                    break
+                time.sleep(.05)
+            assert pin_key not in desktop.launcher.pins.order, 'Up + Return in context menu did not activate Remove from Dock'
+            assert not dock_visible(), 'Dock did not hide after keyboard-activating Remove from Dock'
             GLib.idle_add(desktop.preferences.update, 'dodge', 0)
             assert dock_visible()
-            print('Verified dock dodge, bottom-edge reveal and return to always visible')
+            print('Verified dock dodge, bottom-edge reveal, context menu hold/keyboard nav and return to always visible')
             subprocess.run(['wlr-randr','--output','HEADLESS-1','--custom-mode','1024x540'],check=True)
             time.sleep(.8)
             move('140 630')

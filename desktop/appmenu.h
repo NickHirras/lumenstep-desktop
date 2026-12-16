@@ -36,6 +36,7 @@ static void lumen_publish(void) {
 	if (!lumen.seat) return;
 	struct wlr_surface *surface = lumen.seat->keyboard_state.focused_surface;
 	if (surface) surface = wlr_surface_get_root_surface(surface);
+	if (surface && wlr_xdg_popup_try_from_wlr_surface(surface)) return;
 	char tmp[PATH_MAX + 8];
 	snprintf(tmp, sizeof(tmp), "%s.XXXXXX", lumen.snapshot);
 	int fd = mkstemp(tmp);
