@@ -9,33 +9,10 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
 <meta name="description" content="Explore an experimental Linux desktop with native GNUstep, GTK and Qt applications. Try it in a window or install on Debian 13.">
-<style>
-*{box-sizing:border-box}body{margin:0;background:#f6f8fc;color:#13213e;font:17px/1.6 system-ui,sans-serif}
-main,nav,footer{margin:auto;width:min(1100px,90%)}nav,footer{display:flex;align-items:center;justify-content:space-between;padding:24px 0}
-a{color:#1957bc;text-underline-offset:.25em}nav a,footer a{text-decoration:none;font-weight:550}
-strong{letter-spacing:-.04em;font-size:1.3rem}strong span{color:#2264d7;margin-right:8px}
-header{text-align:center;margin:clamp(32px,6vw,76px) auto 44px}
-h1,h2{letter-spacing:-.05em;line-height:1.1;text-wrap:balance}h1{font-size:clamp(2.8rem,6.3vw,5rem);margin:0 auto 22px;max-width:16ch}
-p{color:#465775;max-width:56ch;margin:0 auto 26px;text-wrap:pretty}
-.cta{display:inline-block;background:#195fd7;color:white;padding:10px 22px;border-radius:24px;text-decoration:none;font-weight:600}
-figure{margin:0 auto;text-align:center}video,img{display:block;width:100%;border-radius:14px;box-shadow:0 24px 62px #0a244d29}
-video{background:#101f43;aspect-ratio:8/5}figcaption{margin-top:26px;color:#526482;font-size:.92rem}
-section{display:grid;grid-template-columns:1fr 1.4fr;align-items:center;gap:6%;margin:92px 0}h2{font-size:clamp(2rem,4vw,3.2rem);margin:0 0 18px}
-footer{border-top:1px solid #cad5e4;color:#506185;font-size:.9rem}
-@media(max-width:720px){section{display:block;margin:54px 0}img{margin-top:28px}nav,footer{font-size:.85rem}header{margin-bottom:32px}}
-.install{text-align:center;margin:0 auto 50px;max-width:660px}
-.install h2{font-size:1.5rem;letter-spacing:-.025em;margin-bottom:16px}
-.install p{font-size:.95rem;margin:13px auto}
-.command{display:flex;align-items:center;background:#101f43;border-radius:14px;padding:10px 12px 10px 21px;box-shadow:0 8px 24px #142e641c;text-align:left;color:white;gap:12px}
-.command code{flex:1;overflow-wrap:anywhere;user-select:all;font:15px/1.6 ui-monospace,monospace}
-.command button{display:flex;align-items:center;gap:7px;cursor:pointer;color:white;border:1px solid #6783b9;background:#203a71;border-radius:9px;padding:9px 12px;font:600 14px system-ui}
-.command button:hover,.command button:focus-visible{background:#225dc5}
-.command button[hidden]{display:none}
-.install strong{font-size:inherit;letter-spacing:normal}.install a{font-size:.93rem}
-</style>
+<link rel="stylesheet" href="site.css">
 </head>
 <body>
-<nav><strong><span aria-hidden="true">✦</span>LumenStep</strong><a href="https://github.com/NickHirras/lumenstep-desktop">GitHub ↗</a></nav>
+<nav><strong><span aria-hidden="true">✦</span>LumenStep</strong><a href="apps/">Apps</a><a href="https://github.com/NickHirras/lumenstep-desktop">GitHub ↗</a></nav>
 <main>
 <header>
 <h1>A new desktop for Linux.</h1>
@@ -75,12 +52,20 @@ copyButton.addEventListener('click', async () => {
 </script>
 <figure>
 <video controls playsinline poster="video/poster.webp" preload="none" aria-label="Silent tour of LumenStep apps, light and dark themes, and developer tools"><source src="video/lumenstep.mp4" type="video/mp4"></video>
-<figcaption>Desktop tour · Fictional sample data · <a href="video/lumenstep.mp4" download>Download MP4</a></figcaption>
+<figcaption>Desktop tour · Sample data · <a href="apps/">Explore the apps</a> · <a href="video/lumenstep.mp4" download>Download MP4</a></figcaption>
 </figure>
 <section>
-<div><h2>Pick up where you left off.</h2><p>Keep documents, contacts and preferences in a personal profile, or explore a temporary workspace filled with sample projects.</p>
-<a href="https://github.com/NickHirras/lumenstep-desktop#install-the-debian-packages">Install on Debian 13 or Sid →</a></div>
-<img loading="lazy" src="screenshots/native-editor.png" alt="Editor showing the Markdown field journal">
+<div><h2>From a quick note to a finished draft.</h2>
+<p>Start typing in Editor and the first line names your tab. Keep research beside your Markdown draft, find a phrase across the document and pick up unsaved notes when you return.</p>
+<a href="apps/editor/">Take a closer look at Editor →</a></div>
+<a class="shot" href="apps/editor/"><img loading="lazy" src="screenshots/tour/editor.webp" alt="Editor highlighting matches in a field journal beside a new draft tab"></a>
+</section>
+<section>
+<div><h2>Meet the bundled apps.</h2>
+<p>Preview a file with Space, mark up a PDF or look up a colleague’s details. The menu at the top of the desktop follows the window you’re using.</p>
+<a class="cta" href="apps/">Browse the apps</a>
+<p class="more"><a href="apps/capture/">Explore Screenshot &amp; Recording →</a></p></div>
+<a class="shot" href="apps/#organize"><img loading="lazy" src="screenshots/tour/contacts.webp" alt="Contacts on the LumenStep desktop with its menu in the top panel"></a>
 </section>
 <section>
 <div><h2>Make room for your work.</h2><p>Arrange displays, adjust scaling and try a new resolution. If you can’t see the result, the desktop restores your previous layout automatically.</p>

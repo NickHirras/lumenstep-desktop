@@ -2,7 +2,7 @@
 
 Run `./lumen video` from the checkout with rootless Podman. The initial image build downloads wf-recorder and FFmpeg. Capture runs offline on a private 1600 × 1000 Wayland seat using the desktop’s fictional fixtures. It needs no host screen, microphone or personal profile.
 
-[record.py](record.py) drives a virtual pointer and keyboard. The tour previews a file with Space, navigates to the next document, opens a calendar event, searches Contacts, flags mail, visits the Store and edits a document. It switches from light to dark and back through the Appearance page, checking the live color setting after each change.
+[record.py](record.py) drives a virtual pointer and keyboard. The tour previews a file with Space, navigates to the next document, opens a calendar event, searches Contacts, flags mail, visits the Store, names a draft from its first line and finds both occurrences of “shore” in FieldNotes.md. It switches from light to dark and back through the Appearance page, checking the live color setting after each change. The final demonstration opens Screenshot & Recording with Print Screen, selects Window and switches to Record without starting a recording.
 
 The test shell exports its menu applications and Wayland IDs to `build/video/video-apps.json`. The recorder launches each through the shell and verifies that its window has focus. New menu entries automatically get a short take. Add a branch in the catalog loop or an entry in `targets` for a specific interaction. Terminal runs a colorized directory listing in its interactive shell. ProjectCenter and Gorm share a take that opens the Fieldnotes interface. Only use fictional data and actions that are safe in the disposable session.
 

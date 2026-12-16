@@ -127,10 +127,19 @@ with take('05-store'):
 with take('06-editor'):
     click(864, 945, .7)
     verify('LumenEditor')
-    click(827, 578)
-    check_call(['wtype', '-M', 'ctrl', '-k', 'a', '-m', 'ctrl', '-k', 'Right'])
-    check_call(['wtype', '-d', '92', ' The lake was still.'])
     move(1452, 746)
+    check_call(['wtype', '-M', 'ctrl', '-k', 't', '-m', 'ctrl'])
+    sleep(.35)
+    check_call(['wtype', '-d', '85', '# Shoreline notes'])
+    sleep(.8)
+    check_call(['wtype', '-M', 'ctrl', '-k', 'bracketleft', '-m', 'ctrl'])
+    sleep(.55)
+    check_call(['wtype', '-M', 'ctrl', '-k', 'f', '-m', 'ctrl'])
+    sleep(.3)
+    check_call(['wtype', '-d', '180', 'shore'])
+    sleep(1)
+
+
 def minimize():
     check_call(['wlrctl', 'toplevel', 'minimize', 'state:active'])
     sleep(.25)
@@ -214,11 +223,17 @@ for index, title in enumerate(catalog, 8):
     if title == 'ProjectCenter' and 'Gorm' in catalog:
         check_call(['wlrctl', 'toplevel', 'minimize', 'app_id:ProjectCenter'])
 move(142, 160)
+with take('98-capture'):
+    key('-k', 'Print')
+    verify('LumenCapture')
+    sleep(.8)
+    key('-k', '2')
+    key('-k', 'r')
+    sleep(.9)
+key('-k', 'Escape')
 with take('99-finale'):
-    click(70, 17)
-    click(100, 156)
     move(1598, 996)
-    sleep(1.8)
+    sleep(4.6)
 pointer.stdin.close()
 pointer.wait()
 (out / 'scenes').write_text(''.join(name+'\n' for name in scenes))

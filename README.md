@@ -133,22 +133,22 @@ Tap **Super** or click the grid in the dock to open **All Apps**. In the install
 
 | [Preview](preview/README.md) | [Reader](reader/README.md) | [Music](music/README.md) |
 | --- | --- | --- |
-| [![Preview · PDF search, markup, image adjustments and export](docs/screenshots/app-preview.png)](docs/screenshots/app-preview.png) | [![Reader · RSS and Atom subscriptions, saved articles and offline reading](docs/screenshots/app-reader.png)](docs/screenshots/app-reader.png) | [![Music · Albums, playlists and local audio playback](docs/screenshots/app-music.png)](docs/screenshots/app-music.png) |
+| [![Preview · PDF search, markup, image adjustments and export](docs/screenshots/tour/preview.webp)](docs/screenshots/tour/preview.webp) | [![Reader · RSS and Atom subscriptions, saved articles and offline reading](docs/screenshots/tour/reader.webp)](docs/screenshots/tour/reader.webp) | [![Music · Albums, playlists and local audio playback](docs/screenshots/tour/music.webp)](docs/screenshots/tour/music.webp) |
 | PDF search, markup, image adjustments and export<br>`./lumen preview` | RSS and Atom subscriptions, saved articles and offline reading<br>`./lumen reader` | Albums, playlists and local audio playback<br>`./lumen music` |
 
 | [Camera](camera/README.md) | [Fonts](fonts/README.md) | [Activity Monitor](activity/README.md) |
 | --- | --- | --- |
-| [![Camera · Browse photos and import selected images](docs/screenshots/app-camera.png)](docs/screenshots/app-camera.png) | [![Fonts · Specimens, glyphs and font collections](docs/screenshots/app-fonts.png)](docs/screenshots/app-fonts.png) | [![Activity Monitor · Process search, CPU and memory usage](docs/screenshots/app-activity.png)](docs/screenshots/app-activity.png) |
+| [![Camera · Browse photos and import selected images](docs/screenshots/tour/camera.webp)](docs/screenshots/tour/camera.webp) | [![Fonts · Specimens, glyphs and font collections](docs/screenshots/tour/fonts.webp)](docs/screenshots/tour/fonts.webp) | [![Activity Monitor · Process search, CPU and memory usage](docs/screenshots/tour/activity.webp)](docs/screenshots/tour/activity.webp) |
 | Browse photos and import selected images<br>`./lumen camera` | Specimens, glyphs and font collections<br>`./lumen fonts` | Process search, CPU and memory usage<br>`./lumen activity` |
 
 | [Calculator](calculator/README.md) | [Dictionary](dictionary/README.md) | [Chess](chess/README.md) |
 | --- | --- | --- |
-| [![Calculator · Scientific functions and calculation history](docs/screenshots/app-calculator.png)](docs/screenshots/app-calculator.png) | [![Dictionary · Offline WordNet and GCIDE lookup](docs/screenshots/app-dictionary.png)](docs/screenshots/app-dictionary.png) | [![Chess · Local games, hints and computer opponents](chess/screenshots/02-computer-midgame.png)](chess/screenshots/02-computer-midgame.png) |
+| [![Calculator · Scientific functions and calculation history](docs/screenshots/tour/calculator.webp)](docs/screenshots/tour/calculator.webp) | [![Dictionary · Offline WordNet and GCIDE lookup](docs/screenshots/tour/dictionary.webp)](docs/screenshots/tour/dictionary.webp) | [![Chess · Local games, hints and computer opponents](docs/screenshots/tour/chess.webp)](docs/screenshots/tour/chess.webp) |
 | Scientific functions and calculation history<br>`./lumen calculator` | Offline WordNet and GCIDE lookup<br>`./lumen dictionary` | Local games, hints and computer opponents<br>`./lumen chess` |
 
 | [Files](files/README.md) | [Calendar](calendar/README.md) | [Contacts](contacts/README.md) |
 | --- | --- | --- |
-| [![Files · Tabs, columns, favorites, Quick Look and an inspector](docs/screenshots/app-files.png)](docs/screenshots/app-files.png) | [![Calendar · Day, week and month views with reminders](docs/screenshots/app-calendar.png)](docs/screenshots/app-calendar.png) | [![Contacts · Favorites, lists, editable cards and vCards](docs/screenshots/app-contacts.png)](docs/screenshots/app-contacts.png) |
+| [![Files · Tabs, columns, favorites, Quick Look and an inspector](docs/screenshots/tour/files.webp)](docs/screenshots/tour/files.webp) | [![Calendar · Day, week and month views with reminders](docs/screenshots/tour/calendar.webp)](docs/screenshots/tour/calendar.webp) | [![Contacts · Favorites, lists, editable cards and vCards](docs/screenshots/tour/contacts.webp)](docs/screenshots/tour/contacts.webp) |
 | Tabs, columns, favorites, Quick Look and an inspector<br>`./lumen files` | Day, week and month views with reminders<br>`./lumen calendar` | Favorites, lists, editable cards and vCards<br>`./lumen contacts` |
 
 The demo runs offline with sample feeds, music and photos. Use a personal session for network feeds. Camera hardware access depends on device permissions and is unavailable in the isolated demo. Activity Monitor shows processes visible inside the session.
@@ -243,26 +243,13 @@ Run `./lumen desktop-test` on a headless Wayland output to exercise the shell. T
 
 ## Apps in action
 
-Open any screenshot at full size. These are live GNUstep windows captured on private test displays with fictional contacts, appointments and mail.
+[Browse the app gallery](https://lumenstep.org/apps/) or open a screenshot at full size. These are native Wayland sessions with fictional data.
 
-| [Files](docs/screenshots/files.png) | [Calendar](docs/screenshots/calendar.png) |
+| [Editor](https://lumenstep.org/apps/editor/) | [Screenshot & Recording](https://lumenstep.org/apps/capture/) |
 | --- | --- |
-| [![Files previewing the Afterglow landscape in the Studio folder](docs/screenshots/files.png)](docs/screenshots/files.png) | [![Calendar with Creative review selected and three events on the day's agenda](docs/screenshots/calendar.png)](docs/screenshots/calendar.png) |
-| **[Contacts](docs/screenshots/contacts.png)** | **[Mail](docs/screenshots/mail.png)** |
-| [![Contacts showing Avery Morgan's card, contact groups and studio details](docs/screenshots/contacts.png)](docs/screenshots/contacts.png) | [![Mail reading Maya Brooks’s message about the North Shore exhibition](docs/screenshots/mail.png)](docs/screenshots/mail.png) |
-| **[Editor](editor/README.md)** | **[PikoPixel](docs/screenshots/pikopixel.png)** |
-| [![Editor showing the Markdown field journal](docs/screenshots/native-editor.png)](docs/screenshots/native-editor.png) | [![PikoPixel editing Afterglow at four times magnification with tools, preview and layers visible](docs/screenshots/pikopixel.png)](docs/screenshots/pikopixel.png) |
-
-<details>
-<summary>Explore alternate views, filters, editing and search</summary>
-
-| Files · Switch to the icon grid | Calendar · Hide the Studio calendar |
-| --- | --- |
-| [![Studio folder in grid view](docs/screenshots/files-grid.png)](docs/screenshots/files-grid.png) | [![Personal and Travel events with Studio hidden](docs/screenshots/calendar-filter.png)](docs/screenshots/calendar-filter.png) |
-| **Contacts · Edit a card** | **Mail · Search for “palette”** |
-| [![Editing Avery's contact details](docs/screenshots/contacts-edit.png)](docs/screenshots/contacts-edit.png) | [![A single matching message from Ada Moore about the Afterglow palette](docs/screenshots/mail-search.png)](docs/screenshots/mail-search.png) |
-
-</details>
+| [![Editor highlighting matches in the field journal](docs/screenshots/tour/editor.webp)](docs/screenshots/tour/editor.webp) | [![Recording options over Editor](docs/screenshots/tour/record.webp)](docs/screenshots/tour/record.webp) |
+| **Contacts** | **Mail** |
+| [![Avery Morgan’s card on the desktop](docs/screenshots/tour/contacts.webp)](docs/screenshots/tour/contacts.webp) | [![Mail reading a message about the North Shore exhibition](docs/screenshots/tour/mail.webp)](docs/screenshots/tour/mail.webp) |
 
 ## Desktop applications
 
@@ -281,6 +268,8 @@ The Lumen theme styles GNUstep controls. [LumenKit](kit/LumenKit.h) supplies sha
 Run `./lumen suite-test` for all three tests in parallel on separate virtual displays. Each writes a screenshot named `main.png` in its own directory under `build/`. The demo profiles and files are for experimentation. Keep personal data outside them. Cleaning the build directory removes any profiles stored there.
 
 ### Refresh the screenshots
+
+Run `bash docs/apps/capture-gallery` with ImageMagick and rootless Podman to refresh the website and README app gallery. This uses a private 1360 × 920 Wayland desktop with the global menu and dock. Review the WebP files under `docs/screenshots/tour/` before committing.
 
 Run `./lumen screenshots` with Podman, Python 3, curl, tar and sha256sum installed. It runs the app and Wayland tests on private displays, then refreshes [the gallery](docs/screenshots) with metadata stripped. Review the images before committing. The command never captures your desktop or opens your personal documents.
 

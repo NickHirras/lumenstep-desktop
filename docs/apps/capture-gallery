@@ -1,0 +1,11 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# From the repository root, run bash docs/apps/capture-gallery with ImageMagick installed.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+bash desktop/run native-showcase-test
+mkdir -p docs/screenshots/tour
+for shot in build/desktop/showcase/*.png; do
+    name=$(basename "$shot" .png)
+    convert -limit thread 2 "$shot" -strip -quality 92 "docs/screenshots/tour/$name.webp"
+done

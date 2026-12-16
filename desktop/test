@@ -56,6 +56,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     if [[ -n ${LUMEN_UNRESPONSIVE_TEST:-} ]]; then source /desktop/unresponsive-test; exit 0; fi
     if [[ -n ${LUMEN_MEDIA_KEYS_TEST:-} ]]; then source /desktop/media-keys-test; exit 0; fi
     if [[ -n ${LUMEN_GORM_TEST:-} ]]; then source /desktop/gorm-test; fi
+    if [[ -n ${LUMEN_SHOWCASE:-} ]]; then source /desktop/showcase-test; exit 0; fi
     if [[ -n ${LUMEN_FAMILY_TEST:-} ]]; then source /desktop/family-test; fi
     # wl-paste expects all three standard file descriptors to be open.
     exec </dev/null

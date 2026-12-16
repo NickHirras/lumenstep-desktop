@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Capture one native window at a time, with its real panel menu and dock.
+wlr-randr --output "$(awk 'NR==1 {print $1}' /out/output.log)" --custom-mode 1360x920
+sleep .6
+point 1599 999  # pointer.py uses a fixed 1600 × 1000 coordinate space
+mkdir -p /out/showcase
+capture() {
+    sleep .6
+    expect_active "$id"
+    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    grim "/out/showcase/$1.png"
+}
+while read -r title; do
+    case "$title" in
+        Files) id=GWorkspace ;;
+        Calendar) id=SimpleAgenda ;;
+        Contacts) id=AddressManager ;;
+        Mail) id=GNUMail ;;
+        *) id=Lumen${title%% *} ;;
+    esac
+    echo "$title" >/out/.launch
+    mv /out/.launch /out/launch
+    expect_active "$id"
+    sleep 1
+    case "$title" in
+        Editor)
+            capture journal
+            wtype -M ctrl -k t -m ctrl -s 350 '# Shoreline notes'
+            sleep .6
+            wtype -M ctrl -k bracketleft -m ctrl -s 450 -M ctrl -k f -m ctrl -s 350 shore ;;
+        Terminal) wtype 'ls --color=always /opt' -k Return ;;
+        Calculator) wtype '128*24' -k Return ;;
+        Store) sleep 2 ;;
+    esac
+    name=${title%% *}
+    capture "${name,,}"
+    if [[ $title == Editor ]]; then
+        wtype -k Print
+        expect_active LumenCapture
+        sleep .7
+        grim /out/showcase/capture.png
+        wtype -k r
+        sleep .6
+        grim /out/showcase/record.png
+        wtype -k Escape
+        sleep .4
+    fi
+    wlrctl toplevel minimize "app_id:$id"
+    sleep .35
+done < <(printf '%s\n' Files Calendar Contacts Mail Store; cat /desktop/applications)
+echo 'Captured the native app gallery' >/out/passed
