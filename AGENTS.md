@@ -1,6 +1,18 @@
 # Working on LumenStep
 
-Read README.md and login/README.md first. See docs/recovery.md for a fresh Debian workstation, Actions artifacts and releases. Check the current branch, remotes and working tree before editing. A scratch checkout may have a local origin and a separate GitHub remote. Keep concurrent work on separate branches and preserve unrelated edits. Use reviewed changes for main. Never tag, publish or sign as a side effect of a test.
+Read README.md and login/README.md first. See docs/recovery.md for a fresh Debian workstation, Actions artifacts and releases. Check the current branch, remotes and working tree before editing. A scratch checkout may have a local origin and a separate GitHub remote. Keep concurrent work in separate worktrees and preserve unrelated edits. Never tag, publish or sign as a side effect of a test.
+
+## Local workflow
+
+These rules apply to every agent working on the maintainer's machine, including T3 Code threads. main is the development branch.
+
+- Start each task in a new worktree on a new branch from freshly fetched origin/main. If the thread already started in its own worktree, use that one. Leave the primary checkout and other worktrees alone, since they may hold work in progress.
+  `git fetch origin && git worktree add -b <branch> ~/.t3/worktrees/lumenstep-desktop/<name> origin/main`
+- When the work is done and validated, commit it, rebase onto the latest origin/main and run `git push origin HEAD:main`. This is standing approval to push finished work to main. Do not open pull requests. Never force-push main. If the rebase brought in overlapping changes, test again before pushing.
+- Validate before calling work complete. Run the relevant checks below and exercise the changed behavior itself, not only the build. If something could not be tested, say so.
+- Improve and simplify the code you touch as you go. Keep cleanups related to the task.
+- For visual changes, fixes and features, include screenshots in the final summary, with before and after views when useful. Capture them from the preview or test sessions with sample data, and keep them out of the repository unless the docs need them.
+- After the push, remove a worktree you created yourself and its branch. Leave worktrees managed by T3 Code in place.
 
 ## Architecture
 
