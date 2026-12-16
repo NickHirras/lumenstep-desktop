@@ -34,7 +34,7 @@ STYLE = b"""
 #library.dark row:selected {background:#314b74;}
 #library.dark .pin label {color:#b2d3ff;}
 #library scrolledwindow, #library viewport {background:transparent;}
-#dock button:drop(active) {background:rgba(255,255,255,.5);}
+#dock button.drop-slot {background:rgba(255,255,255,.19); box-shadow:inset 0 0 0 1px rgba(255,255,255,.42);}
 #dock .dock-sep {background:rgba(255,255,255,.34); min-width:1px; margin:8px 5px 12px;}
 """
 
@@ -119,6 +119,63 @@ def _draw_running_dot(ctx, width, height):
     ctx.set_source_rgb(1, 1, 1)
     ctx.arc(cx, cy, 2.4, 0, 6.29)
     ctx.fill()
+
+
+class PinnedApps(Gtk.Box):
+    """Move the source button as a placeholder while keeping the saved order intact."""
+
+    def __init__(self, keys, change, spacing):
+        super().__init__(spacing=spacing, homogeneous=True)
+        self.keys = keys
+        self.change = change
+        self.preview = None
+        self.targets = [Gtk.TargetEntry.new('application/x-lumenstep-pin', Gtk.TargetFlags.SAME_APP, 0)]
+        self.drag_dest_set(Gtk.DestDefaults.MOTION | Gtk.DestDefaults.DROP, self.targets, Gdk.DragAction.MOVE)
+        self.connect('drag-motion', self.motion)
+        self.connect('drag-leave', self.reset)
+        self.connect('drag-data-received', self.drop)
+
+    def bind_pin(self, button, key):
+        button.key = key
+        button.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, self.targets, Gdk.DragAction.MOVE)
+        button.connect('drag-data-get', lambda w, c, d, *_: d.set(d.get_target(), 8, key.encode()))
+        button.connect('drag-end', self.reset)
+
+    def slot(self, x):
+        # Use fixed slots so moving a button under the pointer can't change the target.
+        index = max(0, min(len(self.keys) - 1, x * len(self.keys) // self.get_allocated_width()))
+        if self.get_direction() == Gtk.TextDirection.RTL:
+            return len(self.keys) - 1 - index
+        return index
+
+    def motion(self, box, context, x, y, timestamp):
+        source = Gtk.drag_get_source_widget(context)
+        if source is None or source.get_parent() != self:
+            return False
+        index = self.slot(x)
+        if self.preview != (source, index):
+            self.preview = (source, index)
+            source.get_child().set_opacity(0)
+            source.get_style_context().add_class('drop-slot')
+            self.reorder_child(source, index)
+        return False
+
+    def reset(self, *_):
+        if self.preview:
+            source, _ = self.preview
+            self.preview = None
+            if source.get_parent() == self:
+                self.reorder_child(source, self.keys.index(source.key))
+                source.get_child().set_opacity(1)
+                source.get_style_context().remove_class('drop-slot')
+
+    def drop(self, box, context, x, y, data, info, timestamp):
+        source = Gtk.drag_get_source_widget(context)
+        self.reset()
+        if source is not None and source.get_parent() == self:
+            target = self.keys[self.slot(x)]
+            if source.key != target:
+                self.change(source.key, target)
 
 
 class Launcher:
@@ -462,13 +519,6 @@ class Launcher:
         self.desktop.show_menu(button, choices)
         return True
 
-    def drop(self, button, context, x, y, data, info, timestamp):
-        source = Gtk.drag_get_source_widget(context)
-        valid = source is not None and source.key in self.pins.order and button.key in self.pins.order
-        if valid and source != button:
-            self.change(source.key, button.key)
-        Gtk.drag_finish(context, valid, False, timestamp)
-
     def _is_running(self, group_key, builtin_name=None):
         if self._windows_by_key.get(group_key):
             return True
@@ -501,7 +551,6 @@ class Launcher:
         dock = self.desktop.dock.get_child()
         for button in dock.get_children():
             button.destroy()
-        targets = [Gtk.TargetEntry.new('application/x-lumenstep-pin', Gtk.TargetFlags.SAME_APP, 0)]
         self.desktop.buttons.clear()
         self._dock_widgets.clear()
         keys = self._pinned_keys()
@@ -511,7 +560,7 @@ class Launcher:
         width = Gdk.Display.get_default().get_monitor(0).get_geometry().width
         size = min(self.desktop.preferences.size, max(16, (width - 40 - sep_px) // total_slots - 14))
 
-        def add(title, icon, action):
+        def add(title, icon, action, parent=dock):
             button = Gtk.Button()
             button.set_tooltip_text(title)
             button.get_accessible().set_name(title)
@@ -520,26 +569,25 @@ class Launcher:
             widget.set_valign(Gtk.Align.FILL)
             button.add(widget)
             button.connect('clicked', action)
-            dock.add(button)
+            parent.add(button)
             return button
 
         add('All Apps  ·  Super', Gio.ThemedIcon.new('view-app-grid-symbolic'), self.toggle)
+        if keys:
+            pins = PinnedApps(keys, self.change, dock.get_spacing())
+            dock.add(pins)
         for key in keys:
             app = self.catalog.apps[key]
             icon = app.get_icon()
-            button = add(app.get_display_name(), icon, lambda _, k=key: self.activate_app(k))
+            button = add(app.get_display_name(), icon, lambda _, k=key: self.activate_app(k), pins)
             name = self.builtin(key)
             child = button.get_child()
             if name:
                 self.desktop.buttons[name] = child
             self._dock_widgets[key] = child
             child.connect_after('draw', self.running, key, name)
-            button.key = key
             button.connect('button-press-event', self.context, key)
-            button.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, targets, Gdk.DragAction.MOVE)
-            button.drag_dest_set(Gtk.DestDefaults.ALL, targets, Gdk.DragAction.MOVE)
-            button.connect('drag-data-get', lambda w, c, d, *_: d.set(d.get_target(), 8, w.key.encode()))
-            button.connect('drag-data-received', self.drop)
+            pins.bind_pin(button, key)
             if icon:
                 button.drag_source_set_icon_gicon(icon)
 

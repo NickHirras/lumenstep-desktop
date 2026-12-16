@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -53,6 +54,47 @@ assert Pins(['first.desktop']).order == ['first.desktop']
 """], cwd=HERE, env=dict(os.environ, XDG_MENU_PREFIX='lumenstep-', XDG_CURRENT_DESKTOP='LumenStep',
                          XDG_CONFIG_HOME=tmp, XDG_CONFIG_DIRS=tmp + '/etc',
                          XDG_DATA_HOME=tmp, XDG_DATA_DIRS=tmp + '/share'), check=True)
+
+    @unittest.skipUnless(shutil.which('xvfb-run') and shutil.which('xauth'), 'requires Xvfb and xauth')
+    def test_pin_preview(self):
+        with TemporaryDirectory() as tmp:
+            subprocess.run(['xvfb-run', '-a', sys.executable, '-B', '-c', """
+from unittest.mock import Mock, patch
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('GtkLayerShell', '0.1')
+from launcher import Gtk, PinnedApps
+
+change = Mock()
+window = Gtk.Window()
+window.set_default_size(300, 80)
+pins = PinnedApps(list('ABC'), change, 2)
+window.add(pins)
+for key in pins.keys:
+    button = Gtk.Button(label=key)
+    pins.add(button)
+    pins.bind_pin(button, key)
+window.show_all()
+
+def order():
+    return ''.join(b.key if b.get_child().get_opacity() else '_' for b in pins.get_children())
+
+with patch.object(Gtk, 'drag_get_source_widget', return_value=button):
+    for x, expected in [(50, '_AB'), (50, '_AB'), (150, 'A_B'), (250, 'AB_')]:
+        pins.motion(pins, None, x, 40, 0)
+        assert order() == expected, order()
+    pins.drop(pins, None, 250, 40, None, 0, 0)
+    assert order() == 'ABC'
+    pins.motion(pins, None, 50, 40, 0)
+    pins.reset()
+    assert order() == 'ABC'
+    change.assert_not_called()
+    pins.motion(pins, None, 50, 40, 0)
+    pins.drop(pins, None, 50, 40, None, 0, 0)
+    change.assert_called_once_with('C', 'A')
+window.destroy()
+"""], cwd=HERE, env=dict(os.environ, HOME=tmp, GDK_BACKEND='x11', XDG_CONFIG_HOME=tmp,
+                         DBUS_SESSION_BUS_ADDRESS='disabled:'), check=True)
 
     def test_stock_launchers(self):
         from unittest.mock import Mock
