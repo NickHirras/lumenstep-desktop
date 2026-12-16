@@ -504,6 +504,46 @@ grim /out/verify-context-menu.png
 wtype -k Escape
 sleep .3
 
+# 2j. Up-navigation UX: Ctrl+Up and Backspace go up and select the exited folder so Return re-enters it
+click 540 310   # Projects (shifted +220px right)
+sleep .3
+dblclick 750 288  # Enter Fieldwork
+sleep .3
+grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
+wtype -M ctrl -k Up -m ctrl  # Ctrl+Up -> Projects with Fieldwork selected
+sleep .3
+grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Projects, 1 items'
+wtype -k Return  # Pressing Return re-enters the selected Fieldwork folder
+sleep .3
+grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
+wtype -k BackSpace  # Backspace -> Projects with Fieldwork selected
+sleep .3
+grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Projects, 1 items'
+wtype -k Return  # Re-enter Fieldwork again
+sleep .3
+grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
+wtype -M ctrl -k Up -m ctrl  # -> Projects
+sleep .25
+wtype -M ctrl -k Up -m ctrl  # -> Studio (navigationRoot)
+sleep .25
+grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Studio,'
+wtype -M ctrl -k Up -m ctrl  # Already at navigationRoot -> no-op
+sleep .25
+grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Studio,'
+
+# Search field still consumes Backspace normally instead of navigating up
+click 540 310   # Projects
+sleep .25
+wtype -M ctrl -k f -m ctrl
+sleep .25
+wtype -d 40 'fieldx'
+sleep .25
+wtype -k BackSpace
+sleep .3
+grep -F 'query <field>' /out/Files.log | tail -1 | grep -Fq 'Files: Projects, 1 items, query <field>'
+wtype -k Escape
+sleep .25
+
 if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi
 if grep -l '^Xwayland$' /proc/[0-9]*/comm; then exit 1; fi
 echo 'Verified exact files-native-test + tabs, column/list/icon views, breadcrumbs, editable path bar, copy path, multi-select, cut/copy/paste/duplicate, inline rename, new folder, trash, hidden files, context menu, Quick Look, inspector, search, pinned favorites, and native Wayland drag/drop' >/out/passed

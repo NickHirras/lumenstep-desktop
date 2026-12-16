@@ -27,6 +27,7 @@
     BOOL inspectorVisible;
     BOOL showTabBar;
     BOOL showHidden;
+    BOOL restoreTabs;
 
     NSArray *items;
     FSNode *selection;
@@ -86,6 +87,7 @@
 - (void)refresh;
 - (void)select:(FSNode *)node;
 - (void)scrollSelectionIntoView:(NSUInteger)index;
+- (void)ensureColumnVisible;
 - (void)clearSearch:(id)sender;
 - (CGFloat)columnWidth;
 - (NSArray *)columnPaths;
@@ -94,6 +96,7 @@
 - (void)switchViewMode:(FilesViewMode)mode;
 - (void)applySortKey:(FilesSortKey)key toggleIfSame:(BOOL)toggle;
 - (void)navigate:(NSString *)path record:(BOOL)record;
+- (void)goUp:(id)sender;
 - (void)beginPathEdit:(id)sender;
 - (void)endPathEditAndFocusSelf:(BOOL)focusSelf;
 - (void)commitPathEdit:(id)sender;
@@ -109,6 +112,7 @@
 - (void)trashSelected:(id)sender;
 - (void)deleteSelectedPermanently:(id)sender;
 - (void)toggleHiddenFiles:(id)sender;
+- (void)toggleRestoreTabs:(id)sender;
 - (void)selectAll:(id)sender;
 - (void)updateTitleTrackingRect;
 - (void)setPrimarySelection:(FSNode *)node preserveSet:(BOOL)preserve;
@@ -178,6 +182,13 @@
     [defaults setBool:inspectorVisible forKey:@"LumenFilesInspectorVisible"];
     [defaults setBool:showTabBar forKey:@"LumenFilesShowTabBar"];
     [defaults setBool:showHidden forKey:@"LumenFilesShowHidden"];
+    [defaults setBool:restoreTabs forKey:@"LumenFilesRestoreTabs"];
+    FilesTab *active = [self activeTab];
+    if (active) {
+        [defaults setInteger:(NSInteger)active->viewMode forKey:@"LumenFilesViewMode"];
+        [defaults setInteger:(NSInteger)active->sortKey forKey:@"LumenFilesSortKey"];
+        [defaults setBool:active->sortAscending forKey:@"LumenFilesSortAscending"];
+    }
     [defaults setInteger:(NSInteger)activeTabIndex forKey:@"LumenFilesActiveTab"];
     NSMutableArray *serializedTabs = [NSMutableArray array];
     for (FilesTab *tab in tabs) {
@@ -199,6 +210,7 @@
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSFileManager *fm = [NSFileManager defaultManager];
 
+    restoreTabs = [defaults boolForKey:@"LumenFilesRestoreTabs"];
     if ([defaults objectForKey:@"LumenFilesInspectorVisible"] != nil) {
         inspectorVisible = [defaults boolForKey:@"LumenFilesInspectorVisible"];
     }
@@ -224,7 +236,48 @@
     }
 
     NSArray *savedTabs = [defaults arrayForKey:@"LumenFilesTabs"];
-    if ([savedTabs isKindOfClass:[NSArray class]] && [savedTabs count]) {
+    FilesTab *initialTab = [self activeTab];
+    if (initialTab) {
+        NSDictionary *fallbackDict = nil;
+        if ([savedTabs isKindOfClass:[NSArray class]] && [savedTabs count]) {
+            NSInteger savedActiveIdx = [defaults integerForKey:@"LumenFilesActiveTab"];
+            if (savedActiveIdx < 0 || (NSUInteger)savedActiveIdx >= [savedTabs count]) {
+                savedActiveIdx = 0;
+            }
+            id candidate = [savedTabs objectAtIndex:(NSUInteger)savedActiveIdx];
+            if ([candidate isKindOfClass:[NSDictionary class]]) {
+                fallbackDict = (NSDictionary *)candidate;
+            }
+        }
+        if ([defaults objectForKey:@"LumenFilesViewMode"] != nil) {
+            int v = (int)[defaults integerForKey:@"LumenFilesViewMode"];
+            if (v >= ViewList && v <= ViewColumns) initialTab->viewMode = (FilesViewMode)v;
+        } else if (fallbackDict) {
+            NSNumber *vm = [fallbackDict objectForKey:@"viewMode"];
+            if ([vm isKindOfClass:[NSNumber class]]) {
+                int v = [vm intValue];
+                if (v >= ViewList && v <= ViewColumns) initialTab->viewMode = (FilesViewMode)v;
+            }
+        }
+        if ([defaults objectForKey:@"LumenFilesSortKey"] != nil) {
+            int s = (int)[defaults integerForKey:@"LumenFilesSortKey"];
+            if (s >= SortByName && s <= SortByDate) initialTab->sortKey = (FilesSortKey)s;
+        } else if (fallbackDict) {
+            NSNumber *sk = [fallbackDict objectForKey:@"sortKey"];
+            if ([sk isKindOfClass:[NSNumber class]]) {
+                int s = [sk intValue];
+                if (s >= SortByName && s <= SortByDate) initialTab->sortKey = (FilesSortKey)s;
+            }
+        }
+        if ([defaults objectForKey:@"LumenFilesSortAscending"] != nil) {
+            initialTab->sortAscending = [defaults boolForKey:@"LumenFilesSortAscending"];
+        } else if (fallbackDict) {
+            NSNumber *sa = [fallbackDict objectForKey:@"sortAscending"];
+            if ([sa isKindOfClass:[NSNumber class]]) initialTab->sortAscending = [sa boolValue];
+        }
+    }
+
+    if (restoreTabs && [savedTabs isKindOfClass:[NSArray class]] && [savedTabs count]) {
         NSMutableArray *restored = [NSMutableArray array];
         for (id obj in savedTabs) {
             if (![obj isKindOfClass:[NSDictionary class]]) continue;
@@ -259,6 +312,16 @@
                 activeTabIndex = 0;
             }
         }
+    }
+
+    if (getenv("LUMEN_FILES_TEST")) {
+        FilesTab *cur = [self activeTab];
+        NSString *vmName = cur
+            ? (cur->viewMode == ViewColumns ? @"columns" : (cur->viewMode == ViewGrid ? @"grid" : @"list"))
+            : @"list";
+        NSLog(@"FilesState: tabs=%lu active=%lu view=%@ inspector=%@ restoreTabs=%@",
+              (unsigned long)[tabs count], (unsigned long)(activeTabIndex + 1),
+              vmName, inspectorVisible ? @"shown" : @"hidden", restoreTabs ? @"on" : @"off");
     }
 }
 
@@ -295,6 +358,7 @@
     inspectorVisible = YES;
     showTabBar = NO;
     showHidden = NO;
+    restoreTabs = NO;
     pinnedFavorites = [[NSMutableArray alloc] init];
     selectedPaths = [[NSMutableSet alloc] init];
     clipboardPaths = [[NSMutableArray alloc] init];
@@ -374,6 +438,7 @@
         [[viewer nodeView] showContentsOfNode:startNode];
     }
     [self refresh];
+    [self ensureColumnVisible];
     if ([[self currentPath] isEqual:documentsRoot()]) {
         for (FSNode *node in items) {
             if ([[node name] isEqual:@"Afterglow.png"]) {
@@ -2451,7 +2516,7 @@
     if (p.y < Toolbar && p.y >= 12 && p.y <= 51) {
         if (p.x < Rail + 47) { [self step:-1]; return; }
         if (p.x < Rail + 79) { [self step:1]; return; }
-        if (p.x < Rail + 113) { [self navigate:[[self currentPath] stringByDeletingLastPathComponent] record:YES]; return; }
+        if (p.x < Rail + 113) { [self goUp:self]; return; }
         if (titleHovered && NSPointInRect(p, [self titleCopyButtonRectForWidth:w])) {
             [self copyPathString:[self currentPath] label:@"Copied folder path"];
             return;
@@ -3291,7 +3356,25 @@
 
 - (void)goBack:(id)sender { [self step:-1]; }
 - (void)goForward:(id)sender { [self step:1]; }
-- (void)goUp:(id)sender { [self navigate:[[self currentPath] stringByDeletingLastPathComponent] record:YES]; }
+- (void)goUp:(id)sender
+{
+    NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
+    NSString *root = navigationRoot();
+    if (![cur length] || [cur isEqual:root]) return;
+    NSString *parent = [cur stringByDeletingLastPathComponent];
+    if (![parent length] || [parent isEqual:cur] || !isInsideRoot(parent)) return;
+    NSString *exited = [[cur copy] autorelease];
+    [self navigate:parent record:YES];
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        FSNode *n = [items objectAtIndex:i];
+        if ([[[n path] stringByResolvingSymlinksInPath] isEqual:exited]) {
+            [self select:n];
+            [self scrollSelectionIntoView:i];
+            [self ensureColumnVisible];
+            break;
+        }
+    }
+}
 - (void)goHome:(id)sender { [self navigate:documentsRoot() record:YES]; }
 
 // --- Editable Path Bar & Copy Path ---
@@ -4129,6 +4212,20 @@
     }
 }
 
+- (void)toggleRestoreTabs:(id)sender
+{
+    if (![self shouldPersist]) return;
+    restoreTabs = !restoreTabs;
+    [self persistState];
+    NSString *homeLabel = installedSession() ? @"Home" : [documentsRoot() lastPathComponent];
+    [self showStatus:restoreTabs
+        ? @"Will restore previous tabs on launch"
+        : [NSString stringWithFormat:@"Will start in %@ on launch", homeLabel]];
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesRestoreTabs: %@", restoreTabs ? @"on" : @"off");
+    }
+}
+
 - (BOOL)validateMenuItem:(NSMenuItem *)item
 {
     SEL action = [item action];
@@ -4190,6 +4287,10 @@
     if (sel_isEqual(action, @selector(toggleHiddenFiles:))) {
         [item setState:showHidden ? NSOnState : NSOffState];
     }
+    if (sel_isEqual(action, @selector(toggleRestoreTabs:))) {
+        [item setState:restoreTabs ? NSOnState : NSOffState];
+        return [self shouldPersist];
+    }
     if (sel_isEqual(action, @selector(setSortMode:))) {
         FilesSortKey sk = tab ? tab->sortKey : SortByName;
         [item setState:([item tag] == (NSInteger)sk) ? NSOnState : NSOffState];
@@ -4238,6 +4339,8 @@
             [[menu addItemWithTitle:@"Sort by Name" action:@selector(setSortMode:) keyEquivalent:@""] setTag:0];
             [[menu addItemWithTitle:@"Sort by Kind" action:@selector(setSortMode:) keyEquivalent:@""] setTag:1];
             [[menu addItemWithTitle:@"Sort by Date" action:@selector(setSortMode:) keyEquivalent:@""] setTag:2];
+            [menu addItem:[NSMenuItem separatorItem]];
+            [menu addItemWithTitle:@"Restore Previous Tabs" action:@selector(toggleRestoreTabs:) keyEquivalent:@""];
         } else {
             [menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@"["];
             [menu addItemWithTitle:@"Forward" action:@selector(goForward:) keyEquivalent:@"]"];
@@ -4326,6 +4429,10 @@
         if ([lower isEqual:@"["]) { [self step:-1]; return YES; }
         if ([lower isEqual:@"]"]) { [self step:1]; return YES; }
         if ([lower isEqual:@"y"]) { [self toggleQuickLook:self]; return YES; }
+        if (!shifted && [chars characterAtIndex:0] == NSUpArrowFunctionKey) {
+            [self goUp:self];
+            return YES;
+        }
         if ([chars characterAtIndex:0] == NSTabCharacter) {
             if (shifted) [self previousTab:self];
             else [self nextTab:self];
@@ -4419,15 +4526,7 @@
 
     if (c == NSLeftArrowFunctionKey) {
         if (vm == ViewColumns) {
-            NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
-            NSString *root = navigationRoot();
-            if (![cur isEqual:root]) {
-                NSString *parent = [cur stringByDeletingLastPathComponent];
-                [self navigate:parent record:YES];
-                for (FSNode *n in items) {
-                    if ([[[n path] stringByResolvingSymlinksInPath] isEqual:cur]) { [self select:n]; break; }
-                }
-            }
+            [self goUp:self];
             return;
         }
         if (vm == ViewGrid && selection && [items count]) {
@@ -4468,7 +4567,12 @@
     }
 
     if (c == NSDeleteCharacter || c == NSBackspaceCharacter) {
-        [self navigate:[[self currentPath] stringByDeletingLastPathComponent] record:YES];
+        [self goUp:self];
+        return;
+    }
+
+    if (c == NSUpArrowFunctionKey && (mods & (NSCommandKeyMask | NSControlKeyMask)) && !shifted) {
+        [self goUp:self];
         return;
     }
 
