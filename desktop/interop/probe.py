@@ -25,6 +25,8 @@ if adw:
 w = Gtk.Window()
 if version == '3.0':
     widgets = (Gtk.TreeView(), Gtk.Button(label='Add'))
+    hb = Gtk.HeaderBar(show_close_button=True)
+    w.set_titlebar(hb)
     box = Gtk.Box()
     w.add(box)
     for widget in widgets:
@@ -37,13 +39,30 @@ def background(widget):
     return '#%02x%02x%02x' % tuple(round(v*255) for v in (c.red, c.green, c.blue))
 
 
+def close_button_color(container):
+    found = []
+    def visit(child):
+        if found:
+            return
+        ctx = child.get_style_context()
+        if isinstance(child, Gtk.Button) and ctx.has_class('titlebutton') and ctx.has_class('close'):
+            found.append(background(child))
+        elif isinstance(child, Gtk.Container):
+            child.forall(visit)
+    container.forall(visit)
+    return found[0] if found else ''
+
+
 def report():
     if adw:
         w.set_title('Adw ' + str(Adw.StyleManager.get_default().get_dark()))
     else:
-        theme = Gtk.Settings.get_default().get_property('gtk-theme-name')
+        settings = Gtk.Settings.get_default()
+        theme = settings.get_property('gtk-theme-name')
+        layout = settings.get_property('gtk-decoration-layout')
         colors = ' '.join(map(background, widgets)) if version == '3.0' else ''
-        w.set_title(f'GTK{version[0]} {theme} {colors}')
+        close_bg = close_button_color(hb) if version == '3.0' else ''
+        w.set_title(f'GTK{version[0]} {theme} {layout} {colors} {close_bg}'.strip())
     return True
 GLib.timeout_add(250,report)
 w.present()

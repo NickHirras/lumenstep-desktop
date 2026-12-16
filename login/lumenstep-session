@@ -9,6 +9,7 @@ if (( EUID == 0 )) || [[ -z ${XDG_RUNTIME_DIR:-} || ! -d $XDG_RUNTIME_DIR || ! -
     exit 1
 fi
 previous_theme=
+previous_button_layout=
 unset LUMEN_INSTALLED LUMEN_PERSONAL LUMEN_PROFILE
 case ${1:-} in
     '') export LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 ;;
@@ -23,8 +24,11 @@ cleanup() {
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
     fi
-    if [[ -n ${previous_theme:-} && $(gsettings get org.gnome.desktop.interface gtk-theme) == *LumenStep-* ]]; then
+    if [[ -n ${previous_theme:-} && $(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null || :) == *LumenStep-* ]]; then
         gsettings set org.gnome.desktop.interface gtk-theme "$previous_theme" || :
+    fi
+    if [[ -n ${previous_button_layout:-} && $(gsettings get org.gnome.desktop.wm.preferences button-layout 2>/dev/null || :) == "'close,minimize,maximize:'" ]]; then
+        gsettings set org.gnome.desktop.wm.preferences button-layout "$previous_button_layout" || :
     fi
     if [[ -n $preview_config ]]; then rm -rf -- "$preview_config"; fi
     rm -rf -- "$runtime"
@@ -37,6 +41,7 @@ export LUMEN_RUN="$runtime" LUMEN_SESSION=1
 mkdir -p "$runtime/out"
 if [[ -n ${LUMEN_INSTALLED:-} ]]; then
     previous_theme=$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null || :)
+    previous_button_layout=$(gsettings get org.gnome.desktop.wm.preferences button-layout 2>/dev/null || :)
     cd "$HOME"
     export XDG_DATA_DIRS="$root:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"

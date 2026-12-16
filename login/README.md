@@ -162,7 +162,7 @@ The minimal session can start with no dock applications. Add application package
 
 ## Application appearance
 
-The installed desktop publishes its light/dark preference and GTK theme to the account’s shared dconf database. Other desktops using the same keys can see these changes. The session restores the prior GTK theme on normal logout. GTK 3 and 4 themes live under the session runtime directory. Qt 6 uses qt6-gtk-platformtheme to read GTK colors. Applications with their own styles may ignore them.
+The installed desktop publishes its light/dark preference, GTK theme and left-side window button layout (`close,minimize,maximize:`) to the account’s shared dconf database. Other desktops using the same keys can see these changes. The session restores the prior GTK theme and button layout on normal logout. GTK 3 and 4 themes live under the session runtime directory and style standard headerbar window buttons as Lumen traffic lights. Qt 6 uses qt6-gtk-platformtheme to read GTK colors. Applications with their own styles or custom window frames may ignore them.
 
 The GTK portal backend provides the color preference over the standard Settings interface. Browser tests use independent temporary profiles. The packages do not install a browser.
 

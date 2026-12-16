@@ -11,6 +11,7 @@ import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gio, GLib, Gtk
 from appearance import AppearancePane, compute_palette
+from toolkit import BUTTON_LAYOUT
 
 
 def verify(mode):
@@ -18,8 +19,9 @@ def verify(mode):
     theme = 'LumenStep-' + mode
     palette = compute_palette(mode)
     colors = ' '.join('#%02x%02x%02x' % palette[k] for k in ('card_bg', 'btn_bg'))
-    wanted = (colors, f'GTK3 {theme}', f'GTK4 {theme}', f'Adw {dark}',
-              'Qt Dark #151923' if dark else 'Qt Light #f3f5f9', 'BROWSER-' + mode.upper())
+    wanted = (colors, f'GTK3 {theme}', f'GTK4 {theme}', BUTTON_LAYOUT, '#ff6159',
+              f'Adw {dark}', 'Qt Dark #151923' if dark else 'Qt Light #f3f5f9',
+              'BROWSER-' + mode.upper())
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     end = time.monotonic() + 18
     while True:
@@ -29,13 +31,22 @@ def verify(mode):
             'org.freedesktop.portal.Settings', 'Read',
             GLib.Variant('(ss)', ('org.freedesktop.appearance', 'color-scheme')),
             None, Gio.DBusCallFlags.NONE, 5000, None).unpack()
+        layout, = bus.call_sync('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
+            'org.freedesktop.portal.Settings', 'Read',
+            GLib.Variant('(ss)', ('org.gnome.desktop.wm.preferences', 'button-layout')),
+            None, Gio.DBusCallFlags.NONE, 5000, None).unpack()
         windows = subprocess.check_output(['wlrctl', 'toplevel', 'list'], text=True)
-        if (scheme == (1 if dark else 2) and all(token in windows for token in wanted)
+        lines = windows.splitlines()
+        gtk3_ok = any(f'GTK3 {theme}' in line and BUTTON_LAYOUT in line and '#ff6159' in line for line in lines)
+        gtk4_ok = any(f'GTK4 {theme}' in line and BUTTON_LAYOUT in line for line in lines)
+        if (scheme == (1 if dark else 2) and layout == BUTTON_LAYOUT
+                and gtk3_ok and gtk4_ok
+                and all(token in windows for token in wanted)
                 and (dark or 'LumenStep-dark' not in windows)):
-            print(f'{mode}: portal {scheme}, ' + ', '.join(wanted))
+            print(f'{mode}: portal {scheme} layout {layout}, ' + ', '.join(wanted))
             return
         if time.monotonic() > end:
-            raise RuntimeError(f'Expected {mode}, got portal {scheme} and windows {windows}')
+            raise RuntimeError(f'Expected {mode}, got portal {scheme} layout {layout} and windows {windows}')
         time.sleep(.15)
 
 

@@ -99,7 +99,7 @@ In **System Settings → Appearance**, choose **Light**, **Dark** or **Auto**. A
 | --- | --- |
 | [![Dark GNUstep controls](docs/screenshots/controls-dark.png)](docs/screenshots/controls-dark.png) | [![Light GNUstep controls](docs/screenshots/controls-rose.png)](docs/screenshots/controls-rose.png) |
 
-**Other applications** can follow light and dark mode while running. Select the app’s system theme option. The native desktop publishes changes through GSettings, the XDG Settings portal and the Qt 6 GTK platform theme. **Network → Manage connections** opens the GTK 3 NetworkManager editor. Apps with a forced theme and sites without dark-mode styles may keep their own colors. GTK controls use Lumen colors and typography where supported.
+**Other applications** can follow light and dark mode while running. Select the app’s system theme option. The native desktop publishes changes through GSettings, the XDG Settings portal and the Qt 6 GTK platform theme, including left-side close, minimize and maximize button placement (`button-layout`) and Lumen traffic-light styling for GTK headerbar window controls. **Network → Manage connections** opens the GTK 3 NetworkManager editor. Apps with a forced theme, custom-drawn frames or sites without dark-mode styles may keep their own colors or button layout. GTK controls use Lumen colors and typography where supported.
 
 Run `bash desktop/toolkit-test` after building the desktop to check GTK 3, GTK 4, libadwaita, Qt 6 and Chromium on a private Wayland display. The optional `bash desktop/toolkit-test chrome` uses a read-only installation from `/opt/google/chrome` and a temporary browser profile. Both tests keep the clients open and check manual and scheduled changes against a local page using `prefers-color-scheme`.
 
