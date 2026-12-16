@@ -1,0 +1,656 @@
+diff --git a/include/osd.h b/include/osd.h
+index 8b20695..424503f 100644
+--- a/include/osd.h
++++ b/include/osd.h
+@@ -50,6 +50,20 @@ void osd_update(struct server *server);
+ /* Closes the OSD */
+ void osd_finish(struct server *server);
+ 
++/* Commits the currently selected view and closes the OSD */
++void osd_commit(struct server *server);
++
++/* Jump selection to first or last view in the window switcher */
++void osd_select_edge(struct server *server, bool last);
++
++/* Close or toggle minimize on the currently selected view */
++void osd_close_selected(struct server *server);
++void osd_toggle_minimize_selected(struct server *server);
++
++/* Private IPC bridge to the LumenStep shell window switcher */
++void lumen_switcher_init(struct server *server);
++void lumen_switcher_finish(struct server *server);
++
+ /* Notify OSD about a destroying view */
+ void osd_on_view_destroy(struct view *view);
+ 
+diff --git a/src/input/cursor.c b/src/input/cursor.c
+index 6c4b126..ce8cac4 100644
+--- a/src/input/cursor.c
++++ b/src/input/cursor.c
+@@ -2,6 +2,7 @@
+ #define _POSIX_C_SOURCE 200809L
+ #include <assert.h>
+ #include <linux/input-event-codes.h>
++#include <string.h>
+ #include <sys/time.h>
+ #include <time.h>
+ #include <wlr/types/wlr_cursor_shape_v1.h>
+@@ -24,6 +25,7 @@
+ #include "labwc.h"
+ #include "layers.h"
+ #include "menu/menu.h"
++#include "osd.h"
+ #include "regions.h"
+ #include "resistance.h"
+ #include "resize-outlines.h"
+@@ -488,6 +490,18 @@ process_cursor_motion_out_of_surface(struct server *server,
+  * Common logic shared by cursor_update_focus(), process_cursor_motion()
+  * and cursor_axis()
+  */
++static bool
++is_lumen_switcher_surface(struct cursor_context *ctx)
++{
++	if (!ctx->surface || ctx->type != LAB_SSD_LAYER_SURFACE) {
++		return false;
++	}
++	struct wlr_layer_surface_v1 *layer =
++		wlr_layer_surface_v1_try_from_wlr_surface(ctx->surface);
++	return layer && layer->namespace
++		&& !strcmp(layer->namespace, "lumenstep-switcher");
++}
++
+ static bool
+ cursor_update_common(struct server *server, struct cursor_context *ctx,
+ 		uint32_t time_msec, bool cursor_has_moved, double *sx, double *sy)
+@@ -497,6 +511,23 @@ cursor_update_common(struct server *server, struct cursor_context *ctx,
+ 
+ 	ssd_update_button_hover(ctx->node, server->ssd_hover_state);
+ 
++	if (server->input_mode == LAB_INPUT_STATE_WINDOW_SWITCHER) {
++		if (is_lumen_switcher_surface(ctx)) {
++			wlr_seat_pointer_notify_enter(wlr_seat, ctx->surface,
++				ctx->sx, ctx->sy);
++			seat->server_cursor = LAB_CURSOR_CLIENT;
++			if (cursor_has_moved) {
++				*sx = ctx->sx;
++				*sy = ctx->sy;
++				return true;
++			}
++			return false;
++		}
++		wlr_seat_pointer_notify_clear_focus(wlr_seat);
++		cursor_set(seat, LAB_CURSOR_DEFAULT);
++		return false;
++	}
++
+ 	if (server->input_mode != LAB_INPUT_STATE_PASSTHROUGH) {
+ 		/*
+ 		 * Prevent updating focus/cursor image during
+@@ -1031,6 +1062,17 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
+ 		seat_set_pressed(seat, &ctx);
+ 	}
+ 
++	if (server->input_mode == LAB_INPUT_STATE_WINDOW_SWITCHER) {
++		if (is_lumen_switcher_surface(&ctx)) {
++			wlr_seat_pointer_notify_enter(seat->seat, ctx.surface,
++				ctx.sx, ctx.sy);
++			return true;
++		}
++		osd_finish(server);
++		lab_set_add(&seat->bound_buttons, button);
++		return false;
++	}
++
+ 	if (server->input_mode == LAB_INPUT_STATE_MENU) {
+ 		/*
+ 		 * If menu was already opened on press, set a very small value
+diff --git a/src/input/keyboard.c b/src/input/keyboard.c
+index 0bf6e29..d001281 100644
+--- a/src/input/keyboard.c
++++ b/src/input/keyboard.c
+@@ -471,23 +471,43 @@ handle_cycle_view_key(struct server *server, struct keyinfo *keyinfo)
+ 
+ 	/* cycle to next */
+ 	for (int i = 0; i < keyinfo->translated.nr_syms; i++) {
+-		if (keyinfo->translated.syms[i] == XKB_KEY_Escape) {
++		xkb_keysym_t sym = keyinfo->translated.syms[i];
++		if (sym == XKB_KEY_Escape) {
+ 			/* Esc deactivates window switcher */
+ 			osd_finish(server);
+ 			return true;
+ 		}
+-		if (keyinfo->translated.syms[i] == XKB_KEY_Up
+-				|| keyinfo->translated.syms[i] == XKB_KEY_Left) {
++		if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
++			end_cycling(server);
++			return true;
++		}
++		if (sym == XKB_KEY_Up || sym == XKB_KEY_Left) {
+ 			/* Up/Left cycles the window backward */
+ 			osd_cycle(server, LAB_CYCLE_DIR_BACKWARD);
+ 			return true;
+ 		}
+-		if (keyinfo->translated.syms[i] == XKB_KEY_Down
+-				|| keyinfo->translated.syms[i] == XKB_KEY_Right) {
++		if (sym == XKB_KEY_Down || sym == XKB_KEY_Right) {
+ 			/* Down/Right cycles the window forward */
+ 			osd_cycle(server, LAB_CYCLE_DIR_FORWARD);
+ 			return true;
+ 		}
++		if (sym == XKB_KEY_Home) {
++			osd_select_edge(server, false);
++			return true;
++		}
++		if (sym == XKB_KEY_End) {
++			osd_select_edge(server, true);
++			return true;
++		}
++		if (sym == XKB_KEY_q || sym == XKB_KEY_Q) {
++			osd_close_selected(server);
++			return true;
++		}
++		if (sym == XKB_KEY_h || sym == XKB_KEY_H
++				|| sym == XKB_KEY_m || sym == XKB_KEY_M) {
++			osd_toggle_minimize_selected(server);
++			return true;
++		}
+ 	}
+ 	return false;
+ }
+diff --git a/src/osd.c b/src/osd.c
+index f411791..5f5d948 100644
+--- a/src/osd.c
++++ b/src/osd.c
+@@ -3,7 +3,16 @@
+ #include <assert.h>
+ #include <cairo.h>
+ #include <drm_fourcc.h>
++#include <errno.h>
++#include <fcntl.h>
+ #include <pango/pangocairo.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/un.h>
++#include <unistd.h>
+ #include <wlr/util/log.h>
+ #include <wlr/util/box.h>
+ #include "buffer.h"
+@@ -97,6 +106,9 @@ osd_on_view_destroy(struct view *view)
+ 		return;
+ 	}
+ 
++	/* Ensure a closing minimized window is excluded from the updated list. */
++	view->minimized = false;
++
+ 	if (osd_state->cycle_view == view) {
+ 		/*
+ 		 * If we are the current OSD selected view, cycle
+@@ -185,6 +197,8 @@ osd_cycle(struct server *server, enum lab_cycle_dir direction)
+ 	osd_update(server);
+ }
+ 
++static void lumen_switcher_send_hide(void);
++
+ void
+ osd_finish(struct server *server)
+ {
+@@ -206,10 +220,393 @@ osd_finish(struct server *server)
+ 		server->osd_state.preview_outline = NULL;
+ 	}
+ 
++	lumen_switcher_send_hide();
++
+ 	/* Hiding OSD may need a cursor change */
+ 	cursor_update_focus(server);
+ }
+ 
++static struct {
++	int listen_fd;
++	int client_fd;
++	struct wl_event_source *listen_source;
++	struct wl_event_source *client_source;
++	char socket_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
++	char rx_buf[256];
++	size_t rx_len;
++} lumen_switcher = {
++	.listen_fd = -1,
++	.client_fd = -1,
++};
++
++static void
++lumen_switcher_drop_client(void)
++{
++	if (lumen_switcher.client_source) {
++		wl_event_source_remove(lumen_switcher.client_source);
++		lumen_switcher.client_source = NULL;
++	}
++	if (lumen_switcher.client_fd >= 0) {
++		close(lumen_switcher.client_fd);
++		lumen_switcher.client_fd = -1;
++	}
++	lumen_switcher.rx_len = 0;
++}
++
++static void
++lumen_buf_add_json_str(struct buf *b, const char *s)
++{
++	buf_add_char(b, '"');
++	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
++		if (*p == '"' || *p == '\\') {
++			buf_add_char(b, '\\');
++			buf_add_char(b, (char)*p);
++		} else if (*p < 0x20) {
++			buf_add_fmt(b, "\\u%04x", *p);
++		} else {
++			buf_add_char(b, (char)*p);
++		}
++	}
++	buf_add_char(b, '"');
++}
++
++static bool
++lumen_switcher_send_raw(const char *data, size_t len)
++{
++	if (lumen_switcher.client_fd < 0) {
++		return false;
++	}
++	size_t off = 0;
++	while (off < len) {
++		ssize_t n = send(lumen_switcher.client_fd, data + off,
++			len - off, MSG_NOSIGNAL);
++		if (n < 0) {
++			if (errno == EINTR) {
++				continue;
++			}
++			lumen_switcher_drop_client();
++			return false;
++		}
++		if (n == 0) {
++			lumen_switcher_drop_client();
++			return false;
++		}
++		off += (size_t)n;
++	}
++	return true;
++}
++
++static bool
++lumen_switcher_send_show(struct server *server, struct wl_array *views)
++{
++	if (lumen_switcher.client_fd < 0) {
++		return false;
++	}
++
++	struct output *out = output_nearest_to_cursor(server);
++	if ((!out || !output_is_usable(out)) && server->active_view) {
++		out = server->active_view->output;
++	}
++	const char *out_name = (out && out->wlr_output && out->wlr_output->name)
++		? out->wlr_output->name : "";
++
++	int selected = 0;
++	int active = -1;
++	int idx = 0;
++	struct view **vp;
++	wl_array_for_each(vp, views) {
++		if (*vp == server->osd_state.cycle_view) {
++			selected = idx;
++		}
++		if (*vp == server->active_view) {
++			active = idx;
++		}
++		idx++;
++	}
++
++	struct buf b = BUF_INIT;
++	buf_add_fmt(&b, "{\"type\":\"show\",\"selected\":%d,\"active\":%d,\"output\":",
++		selected, active);
++	lumen_buf_add_json_str(&b, out_name);
++	buf_add(&b, ",\"windows\":[");
++
++	idx = 0;
++	wl_array_for_each(vp, views) {
++		struct view *v = *vp;
++		if (idx > 0) {
++			buf_add_char(&b, ',');
++		}
++		buf_add_fmt(&b, "{\"index\":%d,\"app_id\":", idx);
++		lumen_buf_add_json_str(&b, view_get_string_prop(v, "app_id"));
++		buf_add(&b, ",\"title\":");
++		lumen_buf_add_json_str(&b, view_get_string_prop(v, "title"));
++		buf_add_fmt(&b, ",\"minimized\":%s,\"maximized\":%s,\"focused\":%s}",
++			v->minimized ? "true" : "false",
++			v->maximized != VIEW_AXIS_NONE ? "true" : "false",
++			v == server->active_view ? "true" : "false");
++		idx++;
++	}
++	buf_add(&b, "]}\n");
++
++	bool ok = lumen_switcher_send_raw(b.data, (size_t)b.len);
++	buf_reset(&b);
++	return ok;
++}
++
++static void
++lumen_switcher_send_hide(void)
++{
++	static const char msg[] = "{\"type\":\"hide\"}\n";
++	lumen_switcher_send_raw(msg, sizeof(msg) - 1);
++}
++
++static struct view *
++lumen_switcher_view_at(struct server *server, int target)
++{
++	if (target < 0) {
++		return NULL;
++	}
++	struct wl_array views;
++	wl_array_init(&views);
++	view_array_append(server, &views, rc.window_switcher.criteria);
++	struct view *result = NULL;
++	int idx = 0;
++	struct view **vp;
++	wl_array_for_each(vp, &views) {
++		if (idx == target) {
++			result = *vp;
++			break;
++		}
++		idx++;
++	}
++	wl_array_release(&views);
++	return result;
++}
++
++void
++osd_commit(struct server *server)
++{
++	if (server->input_mode != LAB_INPUT_STATE_WINDOW_SWITCHER) {
++		return;
++	}
++	struct view *cycle_view = server->osd_state.cycle_view;
++	osd_finish(server);
++	if (cycle_view) {
++		desktop_focus_view(cycle_view, /*raise*/ true);
++	}
++}
++
++void
++osd_select_edge(struct server *server, bool last)
++{
++	if (server->input_mode != LAB_INPUT_STATE_WINDOW_SWITCHER) {
++		return;
++	}
++	struct wl_array views;
++	wl_array_init(&views);
++	view_array_append(server, &views, rc.window_switcher.criteria);
++	size_t count = wl_array_len(&views);
++	if (count > 0) {
++		struct view **items = views.data;
++		server->osd_state.cycle_view = items[last ? count - 1 : 0];
++		osd_update(server);
++	}
++	wl_array_release(&views);
++}
++
++void
++osd_close_selected(struct server *server)
++{
++	if (server->input_mode != LAB_INPUT_STATE_WINDOW_SWITCHER) {
++		return;
++	}
++	struct view *view = server->osd_state.cycle_view;
++	if (view) {
++		view_close(view);
++	}
++}
++
++void
++osd_toggle_minimize_selected(struct server *server)
++{
++	if (server->input_mode != LAB_INPUT_STATE_WINDOW_SWITCHER) {
++		return;
++	}
++	struct view *view = server->osd_state.cycle_view;
++	if (!view) {
++		return;
++	}
++	view_minimize(view, !view->minimized);
++	osd_update(server);
++}
++
++static void
++lumen_switcher_handle_cmd(struct server *server, const char *line)
++{
++	if (server->input_mode != LAB_INPUT_STATE_WINDOW_SWITCHER) {
++		return;
++	}
++	int idx = 0;
++	if (!strcmp(line, "cancel")) {
++		osd_finish(server);
++	} else if (sscanf(line, "select %d", &idx) == 1) {
++		struct view *v = lumen_switcher_view_at(server, idx);
++		if (v) {
++			server->osd_state.cycle_view = v;
++			osd_update(server);
++		}
++	} else if (sscanf(line, "commit %d", &idx) == 1) {
++		struct view *v = lumen_switcher_view_at(server, idx);
++		if (v) {
++			server->osd_state.cycle_view = v;
++			osd_commit(server);
++		}
++	} else if (sscanf(line, "close %d", &idx) == 1) {
++		struct view *v = lumen_switcher_view_at(server, idx);
++		if (v) {
++			view_close(v);
++		}
++	} else if (sscanf(line, "minimize %d", &idx) == 1) {
++		struct view *v = lumen_switcher_view_at(server, idx);
++		if (v) {
++			view_minimize(v, !v->minimized);
++			osd_update(server);
++		}
++	} else if (sscanf(line, "step %d", &idx) == 1 && idx != 0) {
++		osd_cycle(server, idx > 0
++			? LAB_CYCLE_DIR_FORWARD : LAB_CYCLE_DIR_BACKWARD);
++	}
++}
++
++static int
++lumen_switcher_client_event(int fd, uint32_t mask, void *data)
++{
++	struct server *server = data;
++	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
++		lumen_switcher_drop_client();
++		return 0;
++	}
++	for (;;) {
++		if (lumen_switcher.rx_len >= sizeof(lumen_switcher.rx_buf) - 1) {
++			lumen_switcher.rx_len = 0;
++		}
++		ssize_t n = read(fd, lumen_switcher.rx_buf + lumen_switcher.rx_len,
++			sizeof(lumen_switcher.rx_buf) - 1 - lumen_switcher.rx_len);
++		if (n < 0) {
++			if (errno == EINTR) {
++				continue;
++			}
++			if (errno == EAGAIN || errno == EWOULDBLOCK) {
++				break;
++			}
++			lumen_switcher_drop_client();
++			return 0;
++		}
++		if (n == 0) {
++			lumen_switcher_drop_client();
++			return 0;
++		}
++		lumen_switcher.rx_len += (size_t)n;
++		lumen_switcher.rx_buf[lumen_switcher.rx_len] = '\0';
++		char *start = lumen_switcher.rx_buf;
++		char *nl;
++		while ((nl = strchr(start, '\n')) != NULL) {
++			*nl = '\0';
++			lumen_switcher_handle_cmd(server, start);
++			start = nl + 1;
++		}
++		size_t rem = (size_t)(lumen_switcher.rx_buf + lumen_switcher.rx_len - start);
++		if (rem > 0 && start != lumen_switcher.rx_buf) {
++			memmove(lumen_switcher.rx_buf, start, rem);
++		}
++		lumen_switcher.rx_len = rem;
++	}
++	return 0;
++}
++
++static int
++lumen_switcher_accept(int fd, uint32_t mask, void *data)
++{
++	struct server *server = data;
++	if (!(mask & WL_EVENT_READABLE)) {
++		return 0;
++	}
++	int cfd = accept(fd, NULL, NULL);
++	if (cfd < 0) {
++		return 0;
++	}
++	int flags = fcntl(cfd, F_GETFL, 0);
++	if (flags >= 0) {
++		fcntl(cfd, F_SETFL, flags | O_NONBLOCK);
++	}
++	fcntl(cfd, F_SETFD, FD_CLOEXEC);
++	lumen_switcher_drop_client();
++	lumen_switcher.client_fd = cfd;
++	lumen_switcher.client_source = wl_event_loop_add_fd(
++		server->wl_event_loop, cfd,
++		WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR,
++		lumen_switcher_client_event, server);
++	return 0;
++}
++
++void
++lumen_switcher_init(struct server *server)
++{
++	if (!server || !server->wl_event_loop || !getenv("LUMEN_SESSION")) {
++		return;
++	}
++	const char *runtime = getenv("XDG_RUNTIME_DIR");
++	if (!runtime) {
++		return;
++	}
++	int n = snprintf(lumen_switcher.socket_path,
++		sizeof(lumen_switcher.socket_path),
++		"%s/lumen-switcher.sock", runtime);
++	if (n <= 0 || (size_t)n >= sizeof(lumen_switcher.socket_path)) {
++		lumen_switcher.socket_path[0] = '\0';
++		return;
++	}
++	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++	if (fd < 0) {
++		return;
++	}
++	unlink(lumen_switcher.socket_path);
++	struct sockaddr_un addr = {0};
++	addr.sun_family = AF_UNIX;
++	memcpy(addr.sun_path, lumen_switcher.socket_path, (size_t)n + 1);
++	if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0
++			|| chmod(lumen_switcher.socket_path, 0600) != 0
++			|| listen(fd, 4) != 0) {
++		close(fd);
++		unlink(lumen_switcher.socket_path);
++		lumen_switcher.socket_path[0] = '\0';
++		return;
++	}
++	lumen_switcher.listen_fd = fd;
++	lumen_switcher.listen_source = wl_event_loop_add_fd(
++		server->wl_event_loop, fd, WL_EVENT_READABLE,
++		lumen_switcher_accept, server);
++}
++
++void
++lumen_switcher_finish(struct server *server)
++{
++	(void)server;
++	lumen_switcher_drop_client();
++	if (lumen_switcher.listen_source) {
++		wl_event_source_remove(lumen_switcher.listen_source);
++		lumen_switcher.listen_source = NULL;
++	}
++	if (lumen_switcher.listen_fd >= 0) {
++		close(lumen_switcher.listen_fd);
++		lumen_switcher.listen_fd = -1;
++	}
++	if (lumen_switcher.socket_path[0]) {
++		unlink(lumen_switcher.socket_path);
++		lumen_switcher.socket_path[0] = '\0';
++	}
++}
++
+ static void
+ preview_cycled_view(struct view *view)
+ {
+@@ -442,7 +839,8 @@ osd_update(struct server *server)
+ 		goto out;
+ 	}
+ 
+-	if (rc.window_switcher.show && rc.theme->osd_window_switcher_width > 0) {
++	bool delegated = lumen_switcher_send_show(server, &views);
++	if (!delegated && rc.window_switcher.show && rc.theme->osd_window_switcher_width > 0) {
+ 		/* Display the actual OSD */
+ 		struct output *output;
+ 		wl_list_for_each(output, &server->outputs, link) {
+diff --git a/src/server.c b/src/server.c
+index 03fd5cd..14d4a6d 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -40,6 +40,7 @@
+ #include "input/keyboard.h"
+ #include "labwc.h"
+ #include "layers.h"
++#include "osd.h"
+ #include "magnifier.h"
+ #include "menu/menu.h"
+ #include "output-state.h"
+@@ -694,6 +695,7 @@ server_init(struct server *server)
+ 	server->tablet_manager = wlr_tablet_v2_create(server->wl_display);
+ 
+ 	layers_init(server);
++	lumen_switcher_init(server);
+ 
+ 	/* These get cleaned up automatically on display destroy */
+ 	struct wlr_xdg_foreign_registry *registry =
+@@ -751,6 +753,7 @@ server_finish(struct server *server)
+ 	if (sighup_source) {
+ 		wl_event_source_remove(sighup_source);
+ 	}
++	lumen_switcher_finish(server);
+ 	wl_display_destroy_clients(server->wl_display);
+ 	wlr_backend_destroy(server->backend);
+ 	wlr_allocator_destroy(server->allocator);
+diff --git a/src/view-impl-common.c b/src/view-impl-common.c
+index 0731122..d7eb0cc 100644
+--- a/src/view-impl-common.c
++++ b/src/view-impl-common.c
+@@ -28,7 +28,9 @@ view_impl_move_to_back(struct view *view)
+ void
+ view_impl_map(struct view *view)
+ {
+-	desktop_focus_view(view, /*raise*/ true);
++	if (view->server->input_mode != LAB_INPUT_STATE_WINDOW_SWITCHER) {
++		desktop_focus_view(view, /*raise*/ true);
++	}
+ 	view_update_title(view);
+ 	view_update_app_id(view);
+ 	if (!view->been_mapped) {
+@@ -63,7 +65,8 @@ void
+ view_impl_unmap(struct view *view)
+ {
+ 	struct server *server = view->server;
+-	if (view == server->active_view) {
++	if (view == server->active_view
++			&& server->input_mode != LAB_INPUT_STATE_WINDOW_SWITCHER) {
+ 		desktop_focus_topmost_view(server);
+ 	}
+ 	if (view == server->last_raised_view) {
