@@ -484,6 +484,9 @@ class UnresponsiveOverlay:
             return None
         n = display.get_n_monitors()
         if output_name:
+            matched = self.desktop.monitor_for_output(output_name)
+            if matched is not None:
+                return matched
             for i in range(n):
                 mon = display.get_monitor(i)
                 if mon is not None and (mon.get_model() == output_name

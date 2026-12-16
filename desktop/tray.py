@@ -42,10 +42,9 @@ OWNER_FLAGS = Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT | Gio.BusNameOwnerFlags.RE
 
 
 class Tray:
-    def __init__(self, bar, settings):
+    def __init__(self, settings):
         self.settings = settings
-        self.box = Gtk.Box()
-        bar.pack_end(self.box, False, False, 0)
+        self.boxes = []
         self.items = {}
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.bus.register_object(PATH, SPEC.interfaces[0], self.register, self.prop, None)
@@ -53,6 +52,15 @@ class Tray:
             self.bus, WATCHER, OWNER_FLAGS, self._on_watcher_acquired, None)
         self._host_id = Gio.bus_own_name_on_connection(
             self.bus, 'org.kde.StatusNotifierHost.lumenstep', OWNER_FLAGS, None, None)
+
+    def attach(self, bar):
+        box = Gtk.Box()
+        self.boxes.append(box)
+        box.connect('destroy', lambda b: self.boxes.remove(b))
+        bar.pack_end(box, False, False, 0)
+        for item in self.items.values():
+            item.attach(box)
+            item.refresh()
 
     def _on_watcher_acquired(self, bus, _name):
         try:
@@ -99,26 +107,36 @@ class Tray:
             self.bus.signal_unsubscribe(item.sub)
             if self.settings.network_applet is item:
                 self.settings.set_network_applet(None)
-            item.button.destroy()
+            if item.menu and item.menu.get_attach_widget():
+                item.menu.detach()
+            for button in list(item.buttons):
+                button.destroy()
             self.change(key, 'Unregistered')
 
 
 class Item:
     def __init__(self, tray, name, path):
         self.tray, self.name, self.path = tray, name, path
-        self.button = Gtk.Button()
-        self.button.set_no_show_all(True)
-        self.button.connect('clicked', lambda *_: self.activate(1))
-        self.button.connect('button-press-event', self.press)
-        self.button.connect('scroll-event', self.scroll)
-        self.button.add_events(Gdk.EventMask.SCROLL_MASK)
-        tray.box.pack_start(self.button, False, False, 0)
+        self.buttons = []
+        for box in tray.boxes:
+            self.attach(box)
         self.menu = None
         self.only_menu = False
         self.watch = Gio.bus_watch_name_on_connection(tray.bus, name, Gio.BusNameWatcherFlags.NONE,
                         self.refresh, lambda *_: tray.remove(self))
         self.sub = tray.bus.signal_subscribe(name, None, None, path, None,
                         Gio.DBusSignalFlags.NONE, self.refresh)
+
+    def attach(self, box):
+        button = Gtk.Button()
+        button.set_no_show_all(True)
+        button.connect('clicked', lambda b: self.activate(1, b))
+        button.connect('button-press-event', self.press)
+        button.connect('scroll-event', self.scroll)
+        button.add_events(Gdk.EventMask.SCROLL_MASK)
+        box.pack_start(button, False, False, 0)
+        self.buttons.append(button)
+        button.connect('destroy', lambda b: self.buttons.remove(b))
 
     def refresh(self, *_):
         self.tray.bus.call(self.name, self.path, 'org.freedesktop.DBus.Properties', 'GetAll',
@@ -144,13 +162,19 @@ class Item:
             # starts, changes connections or disappears.
             if status != 'Passive' and self.menu:
                 self.tray.settings.set_network_applet(self, network_symbol(icon))
-                self.button.hide()
+                for button in self.buttons:
+                    button.hide()
                 return
             if self.tray.settings.network_applet is self:
                 self.tray.settings.set_network_applet(None)
             if status == 'Passive':
-                self.button.hide()
+                for button in self.buttons:
+                    button.hide()
                 return
+        for button in self.buttons:
+            self.update_button(button, icon, props, prefix, status)
+
+    def update_button(self, button, icon, props, prefix, status):
         image = Gtk.Image()
         if icon and Gtk.IconTheme.get_default().has_icon(icon):
             image.set_from_icon_name(icon, Gtk.IconSize.MENU)
@@ -169,26 +193,30 @@ class Item:
                 image.set_from_pixbuf(pix.scale_simple(18, 18, GdkPixbuf.InterpType.BILINEAR))
             else:
                 image.set_from_icon_name('application-x-executable-symbolic', Gtk.IconSize.MENU)
-        self.button.set_image(image)
+        button.set_image(image)
         image.show()
-        self.button.set_tooltip_text(props.get('Title') or props.get('Id') or self.name)
-        self.button.set_visible(status != 'Passive')
+        button.set_tooltip_text(props.get('Title') or props.get('Id') or self.name)
+        button.set_visible(status != 'Passive')
 
     def send(self, method, args):
         self.tray.bus.call(self.name, self.path, ITEM, method, args, None,
                            Gio.DBusCallFlags.NO_AUTO_START, 2000, None, None)
 
     def activate(self, button, anchor=None):
-        if self.menu and (anchor or self.only_menu or button == 3):
+        if self.menu and (self.tray.settings.network_applet is self or self.only_menu or button == 3):
+            if self.menu.get_attach_widget() != anchor:
+                if self.menu.get_attach_widget():
+                    self.menu.detach()
+                self.menu.attach_to_widget(anchor, None)
             self.menu.show_all()
-            self.menu.popup_at_widget(anchor or self.button, Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, None)
+            self.menu.popup_at_widget(anchor, Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, None)
         else:
             self.send({1:'Activate', 2:'SecondaryActivate', 3:'ContextMenu'}[button],
                       GLib.Variant('(ii)', (0, 0)))
 
     def press(self, widget, event):
         if event.button in (2, 3):
-            self.activate(event.button)
+            self.activate(event.button, widget)
             return True
         return False
 

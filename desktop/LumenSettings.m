@@ -99,6 +99,20 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (void)fit;
 @end
 
+// Numbers match the order of the Monitor choice. The shell owns the geometry.
+// A drag uses one fixed transform and commits a connector and logical origin on release.
+@interface DisplayArrangement : NSView {
+    SettingsView *owner;
+    NSArray *positions, *names;
+    int selected, dragging;
+    NSRect landing;
+    NSPoint dragOrigin;
+    BOOL editable;
+}
+- (void)configure:(NSDictionary *)screens owner:(SettingsView *)view;
+@end
+
+@class DisplaySheet;
 @interface SettingsView : NSView <NSTextFieldDelegate> {
     NSDictionary *state;
     NSArray *titles, *keywords, *hints, *colors;
@@ -112,6 +126,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     BOOL browsing, lastBrowsing, waitingForMenu;
     NSScrollView *galleryScroll;
     WallpaperGrid *grid;
+    DisplayArrangement *arrangement;
+    DisplaySheet *sheet;
     NSPopUpButton *collection;
 }
 - (NSString *)message;
@@ -120,6 +136,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (void)drawPane:(NSView *)pane;
 - (void)clickPane:(NSView *)pane point:(NSPoint)p;
 - (void)applyUpdates;
+- (DisplaySheet *)displaySheet;
 - (void)search;
 - (BOOL)handleSearchKey:(NSEvent *)event;
 - (void)render;
@@ -225,6 +242,191 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 @end
 
+@implementation DisplayArrangement
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (BOOL)acceptsFirstResponder { return editable; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (void)dealloc { [positions release]; [names release]; [super dealloc]; }
+- (void)configure:(NSDictionary *)screens owner:(SettingsView *)view {
+    owner=view;
+    [positions release]; positions=[field(screens,@"positions") retain];
+    [names release]; names=[field(screens,@"names") retain];
+    selected=number(screens,@"selected");
+    editable=!number(screens,@"seconds");
+    dragging=-1;
+    [self setNeedsDisplay:YES];
+}
+// The bridge includes the menu index even when a disabled output has no tile.
+- (int)output:(int)i {
+    return [[[positions objectAtIndex:i] objectAtIndex:5] intValue];
+}
+- (NSRect)monitor:(int)i {
+    NSArray *o=[positions objectAtIndex:i];
+    return NSMakeRect([[o objectAtIndex:1] intValue],[[o objectAtIndex:2] intValue],
+                      [[o objectAtIndex:3] intValue],[[o objectAtIndex:4] intValue]);
+}
+- (NSRect)boundsExcept:(int)skip {
+    NSRect all=NSZeroRect;
+    for (int i=0;i<(int)[positions count];i++)
+        if (i!=skip) all=NSUnionRect(all,[self monitor:i]);
+    return all;
+}
+- (NSRect)place:(NSRect)r in:(NSRect)all {
+    CGFloat scale=MIN((NSWidth([self bounds])-36)/MAX(1,NSWidth(all)),(NSHeight([self bounds])-46)/MAX(1,NSHeight(all)));
+    return NSMakeRect(NSMidX([self bounds])+(NSMinX(r)-NSMidX(all))*scale,
+                      (NSHeight([self bounds])-24)/2+(NSMinY(r)-NSMidY(all))*scale,
+                      NSWidth(r)*scale,NSHeight(r)*scale);
+}
+// Snap to the closest exposed edge, preserving offsets along that edge.
+- (NSRect)landingNear:(NSPoint)point {
+    NSRect moving=[self monitor:dragging], best=moving;
+    CGFloat distance=CGFLOAT_MAX, w=NSWidth(moving), h=NSHeight(moving);
+    for (int i=0;i<(int)[positions count];i++) {
+        if (i==dragging) continue;
+        NSRect other=[self monitor:i];
+        CGFloat dx=MIN(64,MIN(w,NSWidth(other))), dy=MIN(64,MIN(h,NSHeight(other)));
+        CGFloat x=MAX(NSMinX(other)-w+dx,MIN(point.x,NSMaxX(other)-dx));
+        CGFloat y=MAX(NSMinY(other)-h+dy,MIN(point.y,NSMaxY(other)-dy));
+        CGFloat xs[]={NSMinX(other),NSMidX(other)-w/2,NSMaxX(other)-w};
+        CGFloat ys[]={NSMinY(other),NSMidY(other)-h/2,NSMaxY(other)-h};
+        for (int k=0;k<3;k++) {
+            if (fabs(xs[k]-x)<MIN(w,NSWidth(other))*0.08) x=xs[k];
+            if (fabs(ys[k]-y)<MIN(h,NSHeight(other))*0.08) y=ys[k];
+        }
+        NSPoint edges[]={{NSMaxX(other),y},{NSMinX(other)-w,y},{x,NSMaxY(other)},{x,NSMinY(other)-h}};
+        for (int k=0;k<4;k++) {
+            moving.origin=edges[k];
+            CGFloat d=hypot(point.x-moving.origin.x,point.y-moving.origin.y);
+            if (d>=distance) continue;
+            BOOL clear=YES;
+            for (int j=0;j<(int)[positions count];j++)
+                if (j!=dragging && NSIntersectsRect(moving,[self monitor:j])) { clear=NO; break; }
+            if (clear) { distance=d; best=moving; }
+        }
+    }
+    return best;
+}
+- (void)center:(NSString *)s in:(NSRect)r top:(CGFloat)top size:(CGFloat)size bold:(BOOL)bold color:(int)color {
+    CGFloat width=[s sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(size,bold)
+        forKey:NSFontAttributeName]].width+3;
+    width=MIN(width,MAX(1,NSWidth(r)-6));
+    LMLabel(s,NSMidX(r)-width/2,top,width,size,bold,color);
+}
+- (void)drawMonitor:(int)i in:(NSRect)r {
+    LMPalette p=LMPaletteCurrent();
+    int output=[self output:i];
+    BOOL on=dragging>=0 ? i==dragging : output==selected;
+    int color=on ? p.onAccent : p.ink;
+    if (NSWidth(r)<6 || NSHeight(r)<6) return;
+    r=NSInsetRect(r,2,2);
+    NSBezierPath *shape=[NSBezierPath bezierPathWithRoundedRect:r xRadius:7 yRadius:7];
+    [LMRawColor(on ? p.accentFill : p.surfaceAltBg) setFill]; [shape fill];
+    [LMRawColor(on ? p.accentFill : p.borderStrong) setStroke]; [shape setLineWidth:1]; [shape stroke];
+    NSString *name=[[positions objectAtIndex:i] objectAtIndex:0];
+    NSString *title=output<0 ? name : [names objectAtIndex:output];
+    NSString *suffix=[NSString stringWithFormat:@" (%@)",name];
+    if ([title hasSuffix:suffix]) title=[title substringToIndex:[title length]-[suffix length]];
+    NSString *label=output<0 ? @"–" : [NSString stringWithFormat:@"%d",output+1];
+    BOOL roomy=NSHeight(r)>=64 && NSWidth(r)>=70;
+    CGFloat size=roomy ? 25 : MAX(9,MIN(18,NSHeight(r)-10));
+    BOOL connector=roomy && NSHeight(r)>=80 && ![title isEqual:name];
+    CGFloat height=size+6+(roomy ? 17 : 0)+(connector ? 16 : 0);
+    CGFloat top=NSMidY(r)-height/2;
+    [self center:label in:r top:top size:size bold:YES color:color];
+    if (roomy) [self center:title in:r top:top+size+7 size:11 bold:YES color:color];
+    if (connector) [self center:name in:r top:top+size+23 size:10 bold:NO color:color];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    [LMColorWindowBg() set]; NSRectFill([self bounds]);
+    BOOL focused=[[self window] firstResponder]==self;
+    NSBezierPath *canvas=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds],1,1) xRadius:10 yRadius:10];
+    [LMColorSurfaceBg() setFill]; [canvas fill];
+    [(focused ? LMColorAccentText() : LMColorBorder()) setStroke];
+    [canvas setLineWidth:focused ? 2 : 1]; [canvas stroke];
+    [NSGraphicsContext saveGraphicsState]; [canvas addClip];
+    NSRect all=[self boundsExcept:-1];
+    for (int i=0;i<(int)[positions count];i++)
+        if (i!=dragging) [self drawMonitor:i in:[self place:[self monitor:i] in:all]];
+    if (dragging>=0) {
+        NSRect target=NSInsetRect([self place:landing in:all],3,3);
+        NSBezierPath *ghost=[NSBezierPath bezierPathWithRoundedRect:target xRadius:7 yRadius:7];
+        CGFloat dash[]={5,4};
+        [LMColorAccentSoft() setFill]; [ghost fill];
+        [ghost setLineDash:dash count:2 phase:0]; [ghost setLineWidth:2];
+        [LMColorAccentText() setStroke]; [ghost stroke];
+        NSRect moving=[self place:[self monitor:dragging] in:[self boundsExcept:-1]];
+        moving.origin=dragOrigin;
+        [self drawMonitor:dragging in:moving];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+    [self center:dragging>=0 ? @"Release to place the display. Press Esc to cancel." :
+        @"Drag a display to arrange it, or select one and use the arrow keys."
+        in:[self bounds] top:NSHeight([self bounds])-25 size:11 bold:NO color:p.muted];
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (!editable) return;
+    [[self window] makeFirstResponder:self];
+    NSPoint start=[self convertPoint:[event locationInWindow] fromView:nil];
+    NSRect all=[self boundsExcept:-1], from=NSZeroRect;
+    int hit=-1;
+    for (int i=0;i<(int)[positions count] && hit<0;i++) {
+        from=[self place:[self monitor:i] in:all];
+        if (NSPointInRect(start,from)) hit=i;
+    }
+    int output=hit<0 ? -1 : [self output:hit];
+    if (output<0) return;
+    NSRect original=[self monitor:hit];
+    CGFloat scale=NSWidth(from)/MAX(1,NSWidth(original));
+    BOOL canceled=NO;
+    // The event-tracking mode leaves socket updates queued until the drop,
+    // so a refresh can't rebuild the page under the pointer.
+    while (YES) {
+        event=[[self window] nextEventMatchingMask:NSLeftMouseDraggedMask|NSLeftMouseUpMask|NSKeyDownMask
+            untilDate:[NSDate distantFuture] inMode:NSEventTrackingRunLoopMode dequeue:YES];
+        if (!event) { canceled=YES; break; }
+        if ([event type]==NSKeyDown) {
+            if ([[event characters] isEqual:@"\033"]) { canceled=YES; break; }
+            continue;
+        }
+        NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
+        CGFloat dx=p.x-start.x, dy=p.y-start.y;
+        if (dragging>=0 || (hypot(dx,dy)>=5 && [positions count]>1)) {
+            dragging=hit;
+            dragOrigin=NSMakePoint(
+                MAX(2,MIN(NSWidth([self bounds])-NSWidth(from)-2,NSMinX(from)+dx)),
+                MAX(2,MIN(NSHeight([self bounds])-NSHeight(from)-2,NSMinY(from)+dy)));
+            landing=[self landingNear:NSMakePoint(NSMinX(original)+dx/scale,NSMinY(original)+dy/scale)];
+        }
+        if ([event type]==NSLeftMouseUp) break;
+        [self display]; [[self window] flushWindow];
+    }
+    BOOL move=!canceled && dragging>=0 && !NSEqualRects(landing,original);
+    dragging=-1;
+    [self setNeedsDisplay:YES];
+    if (canceled) return;
+    if (move) [owner send:@"display.place" value:[NSArray arrayWithObjects:
+        [[positions objectAtIndex:hit] objectAtIndex:0],
+        [NSNumber numberWithInt:round(NSMinX(landing))], [NSNumber numberWithInt:round(NSMinY(landing))],nil]];
+    else if (output!=selected) [owner send:@"display.select" value:[NSNumber numberWithInt:output]];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *keys=[event charactersIgnoringModifiers];
+    unichar key=[keys length] ? [keys characterAtIndex:0] : 0;
+    if (key=='\t' && !([event modifierFlags] & NSShiftKeyMask)) { [[self window] selectNextKeyView:self]; return; }
+    if (key=='\t' || key==NSBackTabCharacter) { [[self window] selectPreviousKeyView:self]; return; }
+    NSString *direction=key==NSLeftArrowFunctionKey ? @"left" : key==NSRightArrowFunctionKey ? @"right" :
+        key==NSUpArrowFunctionKey ? @"above" : key==NSDownArrowFunctionKey ? @"below" : nil;
+    if (editable && direction) { [owner send:@"display.move" value:direction]; return; }
+    if (editable && key>='1' && key<='9' && key-'1'<(int)[names count]) {
+        [owner send:@"display.select" value:[NSNumber numberWithInt:key-'1']]; return;
+    }
+    [super keyDown:event];
+}
+@end
+
 @implementation SettingsPane
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
@@ -236,10 +438,109 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 @end
 
+// Keep the confirmation on the owning Wayland surface even during a modeset.
+// The service owns the deadline. The animation only changes presentation.
+@interface DisplaySheet : NSView {
+    SettingsView *owner;
+    NSButton *revert, *keep;
+    int seconds;
+    CGFloat offset;
+    NSTimeInterval start;
+    BOOL resolved, keyboard, keepSelected;
+}
+- (void)present:(SettingsView *)view seconds:(int)value;
+- (void)update:(int)value;
+@end
+
+@implementation DisplaySheet
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)layoutButtons {
+    CGFloat x=floor(NSMidX([self bounds]));
+    [revert setFrame:NSMakeRect(x-138,91+offset,116,34)];
+    [keep setFrame:NSMakeRect(x-12,91+offset,150,34)];
+    [self setNeedsDisplay:YES];
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old { [self layoutButtons]; }
+- (void)slide {
+    if (![self superview]) return;
+    CGFloat t=MAX(0,1-([NSDate timeIntervalSinceReferenceDate]-start)/0.18);
+    offset=-148*t*t*t;
+    [self layoutButtons];
+    if (t>0) [self performSelector:@selector(slide) withObject:nil afterDelay:0.016];
+}
+- (void)present:(SettingsView *)view seconds:(int)value {
+    owner=view; seconds=value;
+    NSView *root=[[view window] contentView];
+    [self setFrame:[root bounds]];
+    [self setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
+    [root addSubview:self];
+    revert=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    keep=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [revert setTitle:@"Revert"]; [revert setKeyEquivalent:@"\r"];
+    [keep setTitle:@"Keep Changes"];
+    for (NSButton *b in [NSArray arrayWithObjects:revert,keep,nil]) {
+        [b setTarget:self]; [b setAction:@selector(resolve:)];
+        [self addSubview:b];
+    }
+    [[self window] makeFirstResponder:self];
+    start=[NSDate timeIntervalSinceReferenceDate];
+    [self slide];
+}
+- (void)update:(int)value {
+    if (seconds!=value) { seconds=value; [self setNeedsDisplay:YES]; }
+}
+- (void)resolve:(id)sender {
+    if (resolved) return;
+    resolved=YES;
+    [owner send:sender==keep ? @"display.keep" : @"display.revert" value:nil];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *key=[event charactersIgnoringModifiers];
+    if ([key isEqual:@"\033"]) [self resolve:revert];
+    else if ([key isEqual:@"\t"] || [key isEqual:@"\031"])
+    {
+        keepSelected=keyboard && !keepSelected; keyboard=YES;
+        [self setNeedsDisplay:YES];
+    }
+    else if ([key isEqual:@" "] || [key isEqual:@"\r"])
+        [self resolve:keepSelected ? keep : revert];
+}
+- (void)scrollWheel:(NSEvent *)event {}
+- (void)mouseDown:(NSEvent *)event {}
+- (void)drawRect:(NSRect)dirty {
+    [[NSColor colorWithCalibratedWhite:0 alpha:0.24] setFill];
+    NSRectFillUsingOperation([self bounds],NSCompositeSourceOver);
+    CGFloat x=floor(NSMidX([self bounds]))-200;
+    NSRect box=NSMakeRect(x,offset-16,400,162);
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow=[[[NSShadow alloc] init] autorelease];
+    [shadow setShadowOffset:NSMakeSize(0,-4)]; [shadow setShadowBlurRadius:12]; [shadow set];
+    [LMColorSurfaceBg() setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:box xRadius:14 yRadius:14] fill];
+    [NSGraphicsContext restoreGraphicsState];
+    LMPalette p=LMPaletteCurrent();
+    if (keyboard) {
+        [LMColorAccent() setStroke];
+        NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:
+            NSInsetRect([(keepSelected ? keep : revert) frame],-2,-2) xRadius:9 yRadius:9];
+        [ring setLineWidth:2]; [ring stroke];
+    }
+    drawCategory(3,x+23,offset+20,p.accentText);
+    LMLabel(@"Keep these display settings?",x+56,offset+17,335,18,YES,p.ink);
+    NSString *line=[NSString stringWithFormat:@"Previous settings return in %d second%@.",seconds,seconds==1 ? @"" : @"s"];
+    LMLabel(line,x+56,offset+46,335,13,NO,p.muted);
+    LMFill(NSMakeRect(x+24,offset+73,352,4),p.border,2);
+    LMFill(NSMakeRect(x+24,offset+73,352*MIN(1,seconds/15.0),4),p.accentFill,2);
+}
+@end
+
 @interface SettingsWindow : NSWindow
 @end
 @implementation SettingsWindow
 - (void)sendEvent:(NSEvent *)event {
+    DisplaySheet *sheet=[(SettingsView *)[(LMViewport *)[self contentView] surface] displaySheet];
+    if (sheet && [event type]==NSKeyDown) { [sheet keyDown:event]; return; }
     if ([event type]==NSKeyDown && ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask))) {
         NSString *key=[[event charactersIgnoringModifiers] lowercaseString];
         if ([key isEqual:@"f"]) { [(SettingsView *)[(LMViewport *)[self contentView] surface] search]; return; }
@@ -253,6 +554,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 @end
 
 @implementation SettingsView
+- (DisplaySheet *)displaySheet { return sheet; }
 - (NSString *)wallpaper { return text(state,@"wallpaper"); }
 - (BOOL)isFlipped { return YES; }
 - (id)add:(NSView *)view x:(int)x y:(int)top w:(int)width h:(int)height {
@@ -310,8 +612,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (id)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
     titles=[words(@"Network|Sound|Lock Screen|Displays|Appearance|Typography|Power|Desktop & Dock|Default Apps|Online Accounts|Input Devices|Users") retain];
-    keywords=[words(@"wireless wifi wi-fi internet address saved|audio sound media volume mute unmute speaker input output microphone mic headphones webcam camera video|security password idle|monitor resolution scale rotation arrangement refresh|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper backgrounds pictures startup icons login hide dodge visible fullscreen|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose|profile picture avatar name email password local account") retain];
-    hints=[words(@"Connections and internet access|Choose default audio and webcam devices and adjust levels|Protect your session when you step away|Select a monitor and apply changes to preview them|Choose your colors and schedule light and dark modes|Fonts and sizes for the desktop and Terminal|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect Google services and mount Drive in Files|Set keyboard and pointer preferences for supported devices|Manage your local account on this computer") retain];
+    keywords=[words(@"wireless wifi wi-fi internet address saved|audio sound media volume mute unmute speaker input output microphone mic headphones webcam camera video|security password idle|monitor resolution scale rotation arrangement refresh identify screen portrait landscape|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper backgrounds pictures startup icons login hide dodge visible fullscreen|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose|profile picture avatar name email password local account") retain];
+    hints=[words(@"Connections and internet access|Choose default audio and webcam devices and adjust levels|Protect your session when you step away|Arrange your monitors and apply changes to preview them|Choose your colors and schedule light and dark modes|Fonts and sizes for the desktop and Terminal|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect Google services and mount Drive in Files|Set keyboard and pointer preferences for supported devices|Manage your local account on this computer") retain];
     colors=[words(@"1766D8|4F46E5|0D9488|16A34A|D97706|E11D48|7C3AED|475569") retain];
     galleryScroll=[[GalleryScrollView alloc] initWithFrame:frame];
     [galleryScroll setBorderType:NSNoBorder];
@@ -321,6 +623,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [galleryScroll setVerticalLineScroll:42];
     grid=[WallpaperGrid new];
     [galleryScroll setDocumentView:grid];
+    arrangement=[DisplayArrangement new];
     visible=[NSMutableArray new]; actions=[NSMutableArray new]; rows=[NSMutableArray new];
     sidebar=[self pane]; content=[self pane];
     search=[[[NSTextField alloc] initWithFrame:NSMakeRect(16,26,186,31)] autorelease];
@@ -415,9 +718,20 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [pending replaceBytesInRange:NSMakeRange(0,n+1) withBytes:NULL length:0];
         if (![next isKindOfClass:[NSDictionary class]]) continue;
         if (field(next,@"previews")) { [grid receive:field(next,@"previews")]; continue; }
+        int seconds=number(field(next,@"screens"),@"seconds");
+        if (seconds) {
+            if (!sheet) {
+                sheet=[[[DisplaySheet alloc] initWithFrame:NSZeroRect] autorelease];
+                [sheet present:self seconds:seconds];
+            } else [sheet update:seconds];
+            continue;
+        }
+        if (sheet) {
+            [[self window] makeFirstResponder:nil];
+            [sheet removeFromSuperview]; sheet=nil;
+        }
         BOOL select=field(next,@"page")!=nil;
         if (select) { browsing=NO; page=number(next,@"page"); [search setStringValue:@""]; }
-        if (number(field(next,@"screens"),@"seconds")) { page=3; [search setStringValue:@""]; }
         NSDictionary *oldProfile=field(state,@"profile"), *newProfile=field(next,@"profile");
         BOOL unchanged=page==11 && !select && [oldProfile isEqual:newProfile];
         // A photo change or saving one field must not discard the other draft.
@@ -459,6 +773,12 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     if ([key isEqual:@"user.name"] || [key isEqual:@"user.email"]) {
         NSTextField *editor=[key isEqual:@"user.name"] ? profileName : profileEmail;
         [self send:key value:[editor stringValue]];
+        return;
+    }
+    if ([key hasPrefix:@"display.move."]) {
+        // Keep keyboard focus nearby when the next state rebuilds the buttons.
+        [[self window] makeFirstResponder:arrangement];
+        [self send:@"display.move" value:[key pathExtension]];
         return;
     }
     BOOL photo=[key isEqual:@"user.photo"];
@@ -520,7 +840,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 - (void)row:(NSString *)name detail:(NSString *)detail {
     [rows addObject:[NSArray arrayWithObjects:name,detail ?: @"",[NSNumber numberWithInt:y],nil]];
-    y+=page==10 ? 46 : 48;
+    y+=page==3 ? 45 : (page==10 ? 46 : 48);
 }
 - (NSButton *)button:(NSString *)name key:(NSString *)key x:(int)x w:(int)width {
     NSButton *b=[self add:[NSButton new] x:x y:y+4 w:width h:34];
@@ -692,13 +1012,34 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 - (void)displays {
     NSDictionary *d=field(state,@"screens");
-    if (number(d,@"seconds")) {
-        [self row:@"Keep these settings?" detail:[NSString stringWithFormat:@"Restoring in %d seconds",number(d,@"seconds")]];
-        [self button:@"Revert" key:@"display.revert" x:455 w:155];
-        [self button:@"Keep changes" key:@"display.keep" x:620 w:160]; return;
-    }
     if (!field(d,@"names")) { [self row:@"Displays" detail:@"No outputs available"]; return; }
-    [self choice:@"Monitor" key:@"display.select" items:field(d,@"names") index:number(d,@"selected")];
+    BOOL several=[field(d,@"names") count]>1;
+    y=13;
+    if (several) [self button:@"Identify" key:@"display.identify" x:435 w:90];
+    [[self button:@"Reset" key:@"display.reset" x:535 w:88] setEnabled:number(d,@"dirty")];
+    [[self button:@"Apply Changes" key:@"display.apply" x:633 w:159] setEnabled:number(d,@"dirty")];
+    y=80;
+    if ([field(d,@"positions") count]>1) {
+        [arrangement configure:d owner:self];
+        [arrangement setFrame:NSMakeRect(250-218,y,542,138)];
+        [[content documentView] addSubview:arrangement];
+        y+=144;
+        NSView *previous=arrangement;
+        for (int i=0;i<4;i++) {
+            NSString *side=[words(@"left|right|above|below") objectAtIndex:i];
+            NSButton *b=[self button:[side capitalizedString] key:[@"display.move." stringByAppendingString:side]
+                x:455+82*i w:78];
+            [b setEnabled:number(d,@"enabled") && !number(d,@"seconds")];
+            [b setToolTip:[NSString stringWithFormat:i<2 ? @"Move the selected display to the %@ of the others" :
+                @"Move the selected display %@ the others",side]];
+            [previous setNextKeyView:b]; previous=b;
+        }
+        [self row:@"Move selected display" detail:nil];
+    }
+    NSMutableArray *monitors=[NSMutableArray array];
+    for (NSString *name in field(d,@"names"))
+        [monitors addObject:several ? [NSString stringWithFormat:@"%d · %@",(int)[monitors count]+1,name] : name];
+    [self choice:@"Monitor" key:@"display.select" items:monitors index:number(d,@"selected")];
     [self check:@"Enable display" key:@"display.enable" on:number(d,@"enabled")];
     if (number(d,@"enabled")) {
         [self choice:@"Resolution and rate" key:@"display.mode" items:field(d,@"modes") index:number(d,@"mode")];
@@ -710,10 +1051,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         }
         [self choice:@"Scale" key:@"display.scale" items:scales index:number(d,@"scale")];
         [self choice:@"Orientation" key:@"display.transform" items:field(d,@"transforms") index:number(d,@"transform")];
-        if ([field(d,@"positions") count]>1) y+=100;
     }
-    [[self button:@"Reset" key:@"display.reset" x:455 w:144] setEnabled:number(d,@"dirty")];
-    [[self button:@"Apply changes" key:@"display.apply" x:608 w:171] setEnabled:number(d,@"dirty")];
 }
 - (void)backgrounds {
     NSDictionary *gallery=field(state,@"gallery");
@@ -737,6 +1075,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     // A choice menu lives above both scroll views. Drop its responder and
     // any focused editor before replacing the controls and action table.
     NSResponder *focus=[[self window] firstResponder];
+    BOOL arranging=focus==arrangement;
     if ([focus isKindOfClass:[LMChoiceMenu class]] ||
         ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isDescendantOf:[content documentView]]))
         [[self window] makeFirstResponder:nil];
@@ -837,6 +1176,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         NSUInteger i=[visible indexOfObject:[NSNumber numberWithInt:page]];
         if (i!=NSNotFound) [[sidebar documentView] scrollRectToVisible:NSMakeRect(0,43*i,1,43)];
     }
+    if (arranging && [arrangement superview]) [[self window] makeFirstResponder:arrangement];
     lastPage=page; lastTab=tab; lastBrowsing=browsing;
 }
 - (void)drawRect:(NSRect)dirty {
@@ -923,29 +1263,6 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [@"~/src  git:main  $  0O 1il  {} []" drawInRect:NSMakeRect(266,368,514,60)
             withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:mono ?: [NSFont userFixedPitchFontOfSize:13],
             NSFontAttributeName,LMColorInk(),NSForegroundColorAttributeName,nil]];
-    } else if (page==3) {
-        NSDictionary *d=field(state,@"screens");
-        NSArray *positions=field(d,@"positions");
-        if ([positions count]>1 && number(d,@"enabled") && !number(d,@"seconds")) {
-            NSRect bounds=NSZeroRect;
-            for (NSArray *o in positions) {
-                NSRect rect=NSMakeRect([[o objectAtIndex:1] intValue],[[o objectAtIndex:2] intValue],
-                    [[o objectAtIndex:3] intValue],[[o objectAtIndex:4] intValue]);
-                bounds=NSUnionRect(bounds,rect);
-            }
-            CGFloat scale=MIN(510/MAX(1,bounds.size.width),48/MAX(1,bounds.size.height));
-            for (NSArray *o in positions) {
-                CGFloat x=260+([[o objectAtIndex:1] intValue]-bounds.origin.x)*scale;
-                CGFloat top=333+([[o objectAtIndex:2] intValue]-bounds.origin.y)*scale;
-                CGFloat w=[[o objectAtIndex:3] intValue]*scale,h=[[o objectAtIndex:4] intValue]*scale;
-                LMFill(NSMakeRect(x,top,MAX(1,w-2),MAX(1,h-2)),0xdceafd,4);
-                LMLabel([o objectAtIndex:0],x+3,top+3,w-6,11,YES,0x175da4);
-            }
-            for (i=0;i<4;i++) {
-                LMFill(NSMakeRect(252+i*136,389,127,32),0xffffff,7);
-                LMLabel([words(@"Move left|Move right|Move above|Move below") objectAtIndex:i],268+i*136,396,106,13,YES,0x175da4);
-            }
-        }
     }
     LMLabel([self message],252,messageY,540,13,NO,0x596a86);
 }
@@ -972,9 +1289,6 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     if ([visible count] && page==4) {
         if (NSPointInRect(p,NSMakeRect(250,91,542,96))) [self send:@"mode" value:[NSNumber numberWithInt:(p.x-250)/184]];
         if (NSPointInRect(p,NSMakeRect(414,260,368,42))) [self send:@"accent" value:[colors objectAtIndex:(int)(p.x-414)/46]];
-    } else if (page==3 && [field(field(state,@"screens"),@"positions") count]>1 &&
-               NSPointInRect(p,NSMakeRect(252,389,536,32))) {
-        [self send:@"display.move" value:[words(@"left|right|above|below") objectAtIndex:(int)(p.x-252)/136]];
     }
 }
 @end

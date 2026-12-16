@@ -800,7 +800,7 @@ def draw_tray_icon(ctx, width: int, height: int, state: str, countdown: int = 0,
 class Capture:
     """Panel tray indicator, Print Screen listener, overlays, and capture orchestrator."""
 
-    def __init__(self, bar, desktop, root: Path, theme: str):
+    def __init__(self, desktop, root: Path, theme: str):
         self.desktop = desktop
         self.root = Path(root)
         self.theme = theme
@@ -836,15 +836,7 @@ class Capture:
         self.pool = ThreadPoolExecutor(max_workers=1)
 
         # Panel indicator near the clock alongside Sound/Network/Tray
-        self.button = Gtk.Button()
-        self.button.set_name('capture-indicator')
-        self.button.get_style_context().add_class('indicator')
-        self.button.get_accessible().set_name('Screenshot & Recording')
-        self.icon_image = Gtk.Image()
-        self.button.add(self.icon_image)
-        self.button.connect('clicked', lambda *_: self.on_trigger())
-        bar.pack_end(self.button, False, False, 0)
-        self._update_indicator_tooltip()
+        self.indicators = []
 
         # Monitor Print Screen trigger file (works in installed, preview, and nested sessions)
         self.trigger_file = self.out / 'show-capture'
@@ -895,34 +887,56 @@ class Capture:
         self._check_trigger_file()
         return True
 
+    def attach(self, bar):
+        button = Gtk.Button()
+        button.set_name('capture-indicator')
+        button.get_style_context().add_class('indicator')
+        button.get_accessible().set_name('Screenshot & Recording')
+        icon_image = Gtk.Image()
+        button.add(icon_image)
+        button.connect('clicked', lambda *_: self.on_trigger())
+        bar.pack_end(button, False, False, 0)
+        self.indicators.append(button)
+        button.connect('destroy', lambda b: self.indicators.remove(b))
+        button.connect('notify::scale-factor', lambda b, _: self._render_icon(b))
+        self._update_indicator_tooltip()
+
     def _render_indicator_icon(self):
+        for button in self.indicators:
+            self._render_icon(button)
+
+    def _render_icon(self, button):
         if cairo is None:
             return
-        scale = max(1, self.button.get_scale_factor())
+        scale = max(1, button.get_scale_factor())
         size = 22
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size * scale, size * scale)
         surf.set_device_scale(scale, scale)
         ctx = cairo.Context(surf)
         draw_tray_icon(ctx, size, size, self.state, self.countdown_left, self.pulse_phase)
-        self.icon_image.set_from_surface(surf)
+        button.get_child().set_from_surface(surf)
 
     def _update_indicator_tooltip(self):
-        ctx = self.button.get_style_context()
+        for button in self.indicators:
+            self._update_button(button)
+
+    def _update_button(self, button):
+        ctx = button.get_style_context()
         if self.state == 'recording':
             ctx.add_class('recording')
             elapsed = max(0, int(time.monotonic() - self.record_started_at))
             mm, ss = divmod(elapsed, 60)
-            self.button.set_tooltip_text(f'Recording {mm}:{ss:02d} — Click to stop')
+            button.set_tooltip_text(f'Recording {mm}:{ss:02d} — Click to stop')
         elif self.state == 'countdown':
             ctx.add_class('recording')
-            self.button.set_tooltip_text(f'Capturing in {self.countdown_left}s — Click to cancel')
+            button.set_tooltip_text(f'Capturing in {self.countdown_left}s — Click to cancel')
         elif self.state == 'capturing':
             ctx.add_class('recording')
-            self.button.set_tooltip_text('Capturing screenshot…')
+            button.set_tooltip_text('Capturing screenshot…')
         else:
             ctx.remove_class('recording')
-            self.button.set_tooltip_text('Screenshot & Screen Recording (Print Screen)')
-        self._render_indicator_icon()
+            button.set_tooltip_text('Screenshot & Screen Recording (Print Screen)')
+        self._render_icon(button)
 
     def _set_state(self, state: str, countdown: int = 0):
         self.state = state

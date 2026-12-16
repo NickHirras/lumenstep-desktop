@@ -99,7 +99,7 @@ class ShellRestartWindowReuseTests(unittest.TestCase):
     def _make_stub_desktop(self, live_windows):
         stub = types.SimpleNamespace()
         stub.apps = {}
-        stub.buttons = {}
+        stub.redraw_app = MagicMock()
         stub.accounts = None
         stub.accounts_panel = Path('/usr/lib/lumenstep/opt/LumenAccounts.app/LumenAccounts')
         stub.switcher = types.SimpleNamespace(
@@ -156,12 +156,10 @@ class ShellRestartIntegrationComponentTests(unittest.TestCase):
 
     def test_tray_owns_names_with_replace_flags_and_announces_host(self) -> None:
         bus = MagicMock()
-        bar = MagicMock()
         fake_settings = MagicMock()
-        with patch.object(tray.Gtk, 'Box', return_value=MagicMock()), \
-             patch.object(tray.Gio, 'bus_get_sync', return_value=bus), \
+        with patch.object(tray.Gio, 'bus_get_sync', return_value=bus), \
              patch.object(tray.Gio, 'bus_own_name_on_connection', return_value=1) as own:
-            instance = tray.Tray(bar, fake_settings)
+            instance = tray.Tray(fake_settings)
         expected = Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT | Gio.BusNameOwnerFlags.REPLACE
         self.assertEqual(own.call_count, 2)
         watcher_call = own.call_args_list[0]

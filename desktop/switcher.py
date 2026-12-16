@@ -1246,8 +1246,8 @@ class WindowSwitcher:
         if display is None:
             return None, 1280
         n = display.get_n_monitors()
-        chosen = None
-        if output_name:
+        chosen = self.desktop.monitor_for_output(output_name)
+        if output_name and chosen is None:
             for i in range(n):
                 mon = display.get_monitor(i)
                 model = getattr(mon, 'get_model', lambda: None)() or ''

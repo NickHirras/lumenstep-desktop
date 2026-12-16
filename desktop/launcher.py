@@ -188,7 +188,6 @@ class Launcher:
         self._windows_by_key = {}
         self._transient_order = []
         self._transient_meta = {}
-        self._dock_widgets = {}
         self._dock_signature = None
         css = Gtk.CssProvider()
         css.load_from_data(STYLE)
@@ -311,9 +310,7 @@ class Launcher:
 
         changed = old_running ^ new_running
         for key in changed:
-            widget = self._dock_widgets.get(key)
-            if widget is not None:
-                widget.queue_draw()
+            self.desktop.redraw_app(key)
 
     def dismiss(self, _, event):
         rect = self.box.get_allocation()
@@ -332,7 +329,7 @@ class Launcher:
         self.search.set_text('')
         self.search.grab_focus()
 
-    def toggle(self, *_):
+    def toggle(self, *_, target=None):
         if self.window.get_visible():
             self.window.hide()
             return
@@ -341,7 +338,12 @@ class Launcher:
             style.add_class('dark')
         else:
             style.remove_class('dark')
-        monitor = Gdk.Display.get_default().get_monitor(0).get_geometry()
+        if target is None:
+            target = next(iter(self.desktop.views), None)
+        if target is None:
+            return
+        Layer.set_monitor(self.window, target)
+        monitor = target.get_geometry()
         self.scroll.set_size_request(min(540, monitor.width - 80), min(390, monitor.height - 210))
         self.search.set_text('')
         self.filters()
@@ -548,16 +550,19 @@ class Launcher:
             _draw_running_dot(ctx, area.get_allocated_width(), area.get_allocated_height())
 
     def dock(self):
-        dock = self.desktop.dock.get_child()
+        for view in self.desktop.views.values():
+            self.build_dock(view)
+
+    def build_dock(self, view):
+        dock = view.dock.get_child()
         for button in dock.get_children():
             button.destroy()
-        self.desktop.buttons.clear()
-        self._dock_widgets.clear()
+        view.buttons.clear()
         keys = self._pinned_keys()
         transient = [k for k in self._transient_order if k in self._transient_meta and k not in keys and k != SETTINGS]
         total_slots = max(1, len(keys) + len(transient) + 2)
         sep_px = 12 if transient else 0
-        width = Gdk.Display.get_default().get_monitor(0).get_geometry().width
+        width = view.monitor.get_geometry().width
         size = min(self.desktop.preferences.size, max(16, (width - 40 - sep_px) // total_slots - 14))
 
         def add(title, icon, action, parent=dock):
@@ -572,7 +577,8 @@ class Launcher:
             parent.add(button)
             return button
 
-        add('All Apps  ·  Super', Gio.ThemedIcon.new('view-app-grid-symbolic'), self.toggle)
+        add('All Apps  ·  Super', Gio.ThemedIcon.new('view-app-grid-symbolic'),
+            lambda _: self.toggle(target=view.monitor))
         if keys:
             pins = PinnedApps(keys, self.change, dock.get_spacing())
             dock.add(pins)
@@ -583,8 +589,8 @@ class Launcher:
             name = self.builtin(key)
             child = button.get_child()
             if name:
-                self.desktop.buttons[name] = child
-            self._dock_widgets[key] = child
+                view.buttons[name] = child
+            view.buttons[key] = child
             child.connect_after('draw', self.running, key, name)
             button.connect('button-press-event', self.context, key)
             pins.bind_pin(button, key)
@@ -622,14 +628,14 @@ class Launcher:
                     button.connect('clicked', lambda _, k=group_key: self.activate_app(k))
                     dock.add(button)
                     child = area
-                self._dock_widgets[group_key] = child
+                view.buttons[group_key] = child
                 button.connect('button-press-event', self.transient_context, group_key)
 
         settings_btn = add('System Settings', Gio.ThemedIcon.new('preferences-system-symbolic'),
                            lambda _: self.desktop.settings.show())
         settings_child = settings_btn.get_child()
-        self._dock_widgets[SETTINGS] = settings_child
+        view.buttons[SETTINGS] = settings_child
         settings_child.connect_after('draw', self.running, SETTINGS, None)
         settings_btn.connect('button-press-event', self.settings_context)
-        self.desktop.dock.show_all()
-        self.desktop.dock.resize(1, 1)
+        view.dock.show_all()
+        view.dock.resize(1, 1)

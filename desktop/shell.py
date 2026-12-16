@@ -168,46 +168,27 @@ def control(*args):
     GLib.child_watch_add(proc.pid, lambda pid,status: setattr(proc,'returncode',os.waitstatus_to_exitcode(status)))
 
 
-class Desktop:
-    def __init__(self):
-        _install_css()
-        self.restart = is_restart()
-        os.environ.pop('LUMEN_SHELL_RESTART', None)
-        self.apps = {}
+class MonitorView:
+    """One set of layer surfaces per live GDK output, including identical monitors."""
+    def __init__(self, desktop, monitor):
+        self.desktop, self.monitor = desktop, monitor
         self.buttons = {}
-        self._dock_windows = {}
-        self._transient_windows = {}
-        self._transient_order = []
-        self._transient_meta = {}
-        self._transient_widgets = {}
-        self._dock_signature = None
-        self.gallery = backgrounds.Gallery(PERSONAL)
-        self.background = self.gallery.current
-        self.wall_pool = ThreadPoolExecutor(max_workers=1)
         self.requested_bg = None
         self.bg = None
-        self.menu = None
         edge = Layer.Edge
         self.wall = surface('background', Layer.Layer.BACKGROUND,
                             [edge.TOP, edge.BOTTOM, edge.LEFT, edge.RIGHT])
         Layer.set_exclusive_zone(self.wall,-1)
+        Layer.set_monitor(self.wall, monitor)
         self.wall.connect('draw', self.paint)
         self.wall.show_all()
         self.panel = surface('panel', Layer.Layer.TOP, [edge.LEFT,edge.TOP,edge.RIGHT])
+        Layer.set_monitor(self.panel, monitor)
         Layer.auto_exclusive_zone_enable(self.panel)
         bar = Gtk.Box(spacing=1)
         bar.set_name('bar')
         bar.set_size_request(-1, 36)
         self.panel.add(bar)
-        # Long app menus still need to leave room for indicators and time.
-        compact = Gtk.CssProvider()
-        compact.load_from_data(b"""
-            #bar.compact {padding:0 5px;}
-            #bar.compact menubar > menuitem {padding:0 5px; min-width:0;}
-            #bar.compact button {padding:0 5px;}
-        """)
-        Gtk.StyleContext.add_provider_for_screen(bar.get_screen(), compact, 830)
-
         def fit_panel(widget, rect):
             context = widget.get_style_context()
             if rect.width <= 1152:
@@ -216,29 +197,148 @@ class Desktop:
                 context.remove_class('compact')
             self.update_clock(rect.width)
 
+        button = Gtk.Button(label='✦  LumenStep')
+        button.set_name('logo')
+        button.connect('clicked', lambda btn: desktop.show_menu(btn, desktop.build_system_menu()))
+        bar.pack_start(button, False, False, 0)
+        self.commands = Gtk.Box()
+        bar.pack_start(self.commands,True,True,3)
+        self.clock = Gtk.Label()
+        bar.connect('size-allocate', fit_panel)
+        bar.pack_end(self.clock,False,False,7)
+        desktop.global_menu.attach(self.commands)
+        desktop.settings.attach(bar)
+        desktop.capture.attach(bar)
+        desktop.tray.attach(bar)
+        self.panel.show_all()
+        self.dock = surface('dock',Layer.Layer.TOP,[edge.BOTTOM])
+        Layer.set_margin(self.dock,edge.BOTTOM,13)
+        Layer.set_monitor(self.dock, monitor)
+        self.configure_dock()
+        dock = Gtk.Box(spacing=2)
+        dock.set_name('dock')
+        self.dock.add(dock)
+        self.badge = None
+        self.geometry_handler = monitor.connect('notify::geometry', self.resize)
+
+    def identify(self, number, name):
+        self.hide_badge()
+        badge = self.badge = surface('identify', Layer.Layer.OVERLAY, [])
+        Layer.set_monitor(badge, self.monitor)
+        Layer.set_exclusive_zone(badge, -1)
+        label = Gtk.Label()
+        label.set_markup(f'<span size="42000" weight="bold">{number}</span>\n'
+                         f'<b>{GLib.markup_escape_text(name)}</b>')
+        label.set_justify(Gtk.Justification.CENTER)
+        label.set_name('display-number')
+        badge.add(label)
+        badge.show_all()
+        self.hide_timer = GLib.timeout_add(3000, self.hide_badge)
+
+    def hide_badge(self):
+        if self.badge:
+            GLib.source_remove(self.hide_timer)
+            self.badge.destroy()
+            self.badge = None
+        return False
+
+    def resize(self, *_):
+        self.desktop.settings.displays.connection_changed()
+        if INSTALLED:
+            if hasattr(self.desktop, 'launcher'):
+                self.desktop.launcher.build_dock(self)
+        else:
+            self.desktop.build_dock(self)
+
+    def destroy(self):
+        self.hide_badge()
+        self.monitor.disconnect(self.geometry_handler)
+        self.requested_bg = None
+        for window in (self.panel, self.wall, self.dock):
+            window.destroy()
+
+    def paint(self, win, ctx):
+        w,h=win.get_allocated_width(),win.get_allocated_height()
+        request = self.desktop.background, w, h
+        if self.requested_bg != request:
+            self.requested_bg = request
+            if self.desktop.background in backgrounds.BUILTINS:
+                self.bg = backgrounds.render(*request)
+            else:
+                if not self.bg or (w,h) != (self.bg.get_width(),self.bg.get_height()):
+                    self.bg = wallpaper(w,h,False)
+                def ready(task):
+                    if request == self.requested_bg:
+                        if task.exception():
+                            self.bg = wallpaper(w,h,False)
+                        else:
+                            self.bg = task.result()
+                        self.wall.queue_draw()
+                job = self.desktop.wall_pool.submit(backgrounds.render, *request)
+                job.add_done_callback(lambda job: GLib.idle_add(ready, job))
+        ctx.set_source_surface(self.bg,0,0)
+        ctx.paint()
+        return True
+
+    def configure_dock(self):
+        # In overlay mode labwc reveals the dock at the edge, including
+        # above fullscreen clients. Never resize windows when revealing.
+        if self.desktop.can_dodge and self.desktop.preferences.dodge:
+            Layer.set_exclusive_zone(self.dock, -1)
+            Layer.set_layer(self.dock, Layer.Layer.OVERLAY)
+        else:
+            Layer.set_layer(self.dock, Layer.Layer.TOP)
+            Layer.auto_exclusive_zone_enable(self.dock)
+
+    def update_clock(self, width):
+        narrow = 1 < width <= 1152
+        self.clock.set_text(datetime.now().strftime('%-I:%M %p' if narrow else '%a  %b %-d     %-I:%M %p'))
+
+
+class Desktop:
+    def __init__(self):
+        _install_css()
+        self.restart = is_restart()
+        os.environ.pop('LUMEN_SHELL_RESTART', None)
+        self.apps = {}
+        self.views = {}
+        self._dock_windows = {}
+        self._transient_windows = {}
+        self._transient_order = []
+        self._transient_meta = {}
+        self._dock_signature = None
+        self.gallery = backgrounds.Gallery(PERSONAL)
+        self.background = self.gallery.current
+        self.wall_pool = ThreadPoolExecutor(max_workers=1)
+        self.menu = None
+        # Long app menus still need to leave room for indicators and time.
+        compact = Gtk.CssProvider()
+        compact.load_from_data(b"""
+            #display-number {color:white; background:rgba(14,29,58,.91); border-radius:18px;
+                             min-width:130px; padding:15px 24px 23px; font-size:15px;}
+            #bar.compact {padding:0 5px;}
+            #bar.compact menubar > menuitem {padding:0 5px; min-width:0;}
+            #bar.compact button {padding:0 5px;}
+        """)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), compact, 830)
+
         self.accounts = None
         self.accounts_panel = ROOT / 'opt/LumenAccounts.app/LumenAccounts'
         if INSTALLED:
             from drives import Drives
             self.drives = Drives()
-        button = Gtk.Button(label='✦  LumenStep')
-        button.set_name('logo')
-        button.connect('clicked', lambda btn: self.show_menu(btn, self.build_system_menu()))
-        bar.pack_start(button, False, False, 0)
-        self.commands = Gtk.Box()
-        bar.pack_start(self.commands,True,True,3)
-        self.global_menu = GlobalMenu(self.commands, {**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings', 'LumenAccounts':'Online Accounts', 'LumenCapture':'Screenshot & Recording'})
-        self.clock = Gtk.Label()
-        bar.connect('size-allocate', fit_panel)
-        bar.pack_end(self.clock,False,False,7)
+        self.global_menu = GlobalMenu({**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings', 'LumenAccounts':'Online Accounts', 'LumenCapture':'Screenshot & Recording'})
         self.preferences = Preferences(self, PERSONAL, PROGRAMS)
-        self.settings = Settings(bar, self, ROOT, THEME)
-        self.capture = Capture(bar, self, ROOT, THEME)
+        # A stable source for indicator updates even during a zero-output modeset.
+        self.indicators = Gtk.Box()
+        self.settings = Settings(self.indicators, self, ROOT, THEME)
+        self.indicators.show_all()
+        self.capture = Capture(self, ROOT, THEME)
         self.switcher = WindowSwitcher(self, surface)
         self.global_menu.resolver = self.switcher.resolver
         self.unresponsive = UnresponsiveOverlay(self, surface)
         self.media_keys = MediaKeys(self, surface)
-        self.tray = Tray(bar, self.settings)
+        self.tray = Tray(self.settings)
         self.activity_trigger = OUT / 'show-activity'
         self.activity_monitor = None
         if 'Activity Monitor' in PROGRAMS:
@@ -250,16 +350,14 @@ class Desktop:
             except GLib.Error:
                 pass
             GLib.timeout_add(300, self._poll_activity_trigger)
-        self.panel.show_all()
         if should_start_applet(NM, shutil.which('nm-applet'), restart=self.restart):
             GLib.timeout_add(800, self.start_applet)
-        self.dock = surface('dock',Layer.Layer.TOP,[edge.BOTTOM])
-        Layer.set_margin(self.dock,edge.BOTTOM,13)
         self.can_dodge = NATIVE
-        self.configure_dock()
-        dock = Gtk.Box(spacing=2)
-        dock.set_name('dock')
-        self.dock.add(dock)
+        display = Gdk.Display.get_default()
+        display.connect('monitor-added', self.monitor_added)
+        display.connect('monitor-removed', self.monitor_removed)
+        for i in range(display.get_n_monitors()):
+            self.monitor_added(display, display.get_monitor(i))
         if INSTALLED:
             from launcher import Launcher
             defaults = [f'org.lumenstep.{name.lower()}.desktop' for name in DOCK]
@@ -267,10 +365,7 @@ class Desktop:
                       for name in PROGRAMS}
             self.launcher = Launcher(self, surface, OUT, defaults, native)
         else:
-            self.rebuild_dock()
             self.switcher.add_windows_listener(self.on_windows_changed)
-        if DOCK:
-            self.dock.show_all()
         self.tick()
         (OUT / 'ready').touch()
         GLib.timeout_add_seconds(1,self.tick)
@@ -294,29 +389,46 @@ class Desktop:
         subprocess.Popen(['nm-applet', '--indicator'])
         return False
 
-    def paint(self, win, ctx):
-        w,h=win.get_allocated_width(),win.get_allocated_height()
-        request = self.background, w, h
-        if self.requested_bg != request:
-            self.requested_bg = request
-            if self.background in backgrounds.BUILTINS:
-                self.bg = backgrounds.render(*request)
-            else:
-                if not self.bg or (w,h) != (self.bg.get_width(),self.bg.get_height()):
-                    self.bg = wallpaper(w,h,False)
-                def ready(task):
-                    if request == self.requested_bg:
-                        if task.exception():
-                            self.bg = wallpaper(w,h,False)
-                            self.background = 'Dusk'
-                        else:
-                            self.bg = task.result()
-                        self.wall.queue_draw()
-                job = self.wall_pool.submit(backgrounds.render, *request)
-                job.add_done_callback(lambda job: GLib.idle_add(ready, job))
-        ctx.set_source_surface(self.bg,0,0)
-        ctx.paint()
-        return True
+    def monitor_for_output(self, name):
+        displays = self.settings.displays
+        for output in displays._applied_outputs or displays.live_outputs:
+            if output.name == name and output.enabled:
+                for monitor in self.views:
+                    rect = monitor.get_geometry()
+                    if (rect.x, rect.y) == (output.x, output.y):
+                        return monitor
+        return None
+
+    def identify(self, outputs):
+        # Use live geometry, never draft order or the (often identical) EDID model.
+        by_origin = {(o.x, o.y): (index, o.name) for index, o in enumerate(outputs, 1) if o.enabled}
+        for view in self.views.values():
+            rect = view.monitor.get_geometry()
+            match = by_origin.get((rect.x, rect.y))
+            if match:
+                view.identify(*match)
+
+    def monitor_added(self, display, monitor):
+        if monitor in self.views:
+            return
+        view = self.views[monitor] = MonitorView(self, monitor)
+        self.settings.displays.connection_changed()
+        if hasattr(self, 'launcher'):
+            self.launcher.build_dock(view)
+        elif not INSTALLED:
+            self.build_dock(view)
+
+    def monitor_removed(self, display, monitor):
+        view = self.views.pop(monitor, None)
+        if view:
+            if hasattr(self, 'launcher') and Layer.get_monitor(self.launcher.window) == monitor:
+                self.launcher.window.hide()
+            view.destroy()
+            self.settings.displays.connection_changed()
+
+    def configure_dock(self):
+        for view in self.views.values():
+            view.configure_dock()
 
     def toggle_scheme(self):
         appearance = self.settings.appearance
@@ -458,16 +570,6 @@ class Desktop:
         self.menu.show_all()
         self.menu.popup_at_widget(button,Gdk.Gravity.SOUTH_WEST,Gdk.Gravity.NORTH_WEST,None)
 
-    def configure_dock(self):
-        # In overlay mode labwc reveals the dock at the edge, including
-        # above fullscreen clients. Never resize windows when revealing.
-        if self.can_dodge and self.preferences.dodge:
-            Layer.set_exclusive_zone(self.dock, -1)
-            Layer.set_layer(self.dock, Layer.Layer.OVERLAY)
-        else:
-            Layer.set_layer(self.dock, Layer.Layer.TOP)
-            Layer.auto_exclusive_zone_enable(self.dock)
-
     def resize_dock(self, size):
         if INSTALLED:
             return self.launcher._sync_windows(rebuild=True)
@@ -559,9 +661,12 @@ class Desktop:
             self.rebuild_dock()
             return
         for name in old_running ^ new_running:
-            area = self.buttons.get(name)
-            if area is not None:
-                area.queue_draw()
+            self.redraw_app(name)
+
+    def redraw_app(self, name):
+        for view in self.views.values():
+            if name in view.buttons:
+                view.buttons[name].queue_draw()
 
     def _activate_dock_app(self, name):
         windows = self._dock_windows.get(name)
@@ -602,19 +707,19 @@ class Desktop:
         return True
 
     def rebuild_dock(self):
-        dock = self.dock.get_child()
+        for view in self.views.values():
+            self.build_dock(view)
+
+    def build_dock(self, view):
+        dock = view.dock.get_child()
         for child in dock.get_children():
             child.destroy()
-        self.buttons.clear()
-        self._transient_widgets.clear()
+        view.buttons.clear()
         size = self.preferences.size
         total_slots = max(1, len(DOCK) + len(self._transient_order))
         sep_px = 12 if self._transient_order else 0
-        display = Gdk.Display.get_default()
-        if display is not None and display.get_n_monitors() > 0:
-            width = display.get_monitor(0).get_geometry().width
-            size = min(size, max(16, (width - 40 - sep_px) // total_slots - 14))
-        self._dock_render_size = size
+        width = view.monitor.get_geometry().width
+        size = min(size, max(16, (width - 40 - sep_px) // total_slots - 14))
 
         for name in DOCK:
             button = Gtk.Button()
@@ -625,7 +730,7 @@ class Desktop:
             area.connect('draw', self.draw_icon, name)
             button.add(area)
             button.connect('clicked', lambda _, n=name: self._activate_dock_app(n))
-            self.buttons[name] = area
+            view.buttons[name] = area
             dock.pack_start(button, False, False, 0)
 
         if self._transient_order:
@@ -646,14 +751,14 @@ class Desktop:
                 button.add(area)
                 button.connect('clicked', lambda _, k=gkey: self._activate_transient_app(k))
                 button.connect('button-press-event', self._transient_context, gkey)
-                self._transient_widgets[gkey] = area
                 dock.pack_start(button, False, False, 0)
 
-        self.dock.show_all()
-        self.dock.resize(1, 1)
+        if DOCK:
+            view.dock.show_all()
+            view.dock.resize(1, 1)
 
     def draw_icon(self, area, ctx, name):
-        size = getattr(self, '_dock_render_size', self.preferences.size)
+        size = area.get_size_request()[0]
         scale = size / 52
         ctx.save()
         ctx.scale(scale, scale)
@@ -672,7 +777,7 @@ class Desktop:
             ctx.fill()
 
     def draw_transient_icon(self, area, ctx, gkey):
-        size = getattr(self, '_dock_render_size', self.preferences.size)
+        size = area.get_size_request()[0]
         meta = self._transient_meta.get(gkey) or {}
         app_id = meta.get('app_id', '')
         instance = meta.get('instance', '')
@@ -694,16 +799,13 @@ class Desktop:
             ctx.arc(w / 2.0, h - 4.0, 2.4, 0, 6.29)
             ctx.fill()
 
-    def update_clock(self, width):
-        narrow = 1 < width <= 1152
-        self.clock.set_text(datetime.now().strftime('%-I:%M %p' if narrow else '%a  %b %-d     %-I:%M %p'))
-
     def tick(self):
-        self.update_clock(self.panel.get_allocated_width())
+        for view in self.views.values():
+            view.update_clock(view.panel.get_allocated_width())
         for name,proc in list(self.apps.items()):
             if proc.poll() is not None:
                 del self.apps[name]
-                if name in self.buttons: self.buttons[name].queue_draw()
+                self.redraw_app(name)
         return True
 
     def open(self, name):
@@ -740,7 +842,7 @@ class Desktop:
                         if (shared / 'accounts.sock').is_socket():
                             env.update(LUMEN_GOOGLE='1', LUMEN_GOOGLE_DIR=str(shared.resolve()))
                 self.apps[name] = subprocess.Popen(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
-            if name in self.buttons: self.buttons[name].queue_draw()
+            self.redraw_app(name)
         return False
 
     def exercise(self):

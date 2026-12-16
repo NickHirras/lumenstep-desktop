@@ -87,6 +87,7 @@ _CSS_REGISTERED = False
 # Independent rollback watchdog executed in a detached Python child process.
 # Communicates exclusively over an anonymous OS pipe (JSON lines):
 #   {"cmd": "arm", "timeout": <float>, "argv": [...], "fallback_argv": [...]}
+#   {"cmd": "deadline", "at": <monotonic seconds>}
 #   {"cmd": "confirm"}
 #   {"cmd": "rollback"}
 # If the parent process crashes/exits (pipe EOF) or hangs past `timeout` while
@@ -118,7 +119,31 @@ def run_rollback():
                 env=env,
             )
             if res.returncode == 0:
+                # A compositor may auto-place a still-moving output while
+                # processing earlier heads. Reassert the saved positions once.
+                if sum(arg.startswith('--pos=') for arg in cmd) > 1:
+                    return subprocess.call(cmd, timeout=5, env=env)
                 return 0
+        except Exception:
+            pass
+    # The saved command can name an output unplugged during the preview.
+    # Retry only surviving connectors, never leaving a lone survivor off.
+    if fallback_argv and any(arg.startswith('--output=') for arg in fallback_argv):
+        try:
+            exe = fallback_argv[0]
+            live = json.loads(subprocess.check_output([exe, '--json'], timeout=3, env=env))
+            names = {out['name'] for out in live}
+            filtered = [exe]
+            include = False
+            for arg in fallback_argv[1:]:
+                if arg.startswith('--output='):
+                    include = arg.split('=', 1)[1] in names
+                if include:
+                    filtered.append(arg)
+            if '--on' not in filtered and names:
+                filtered = [exe, '--output=' + sorted(names)[0], '--on']
+            if names:
+                return subprocess.call(filtered, timeout=5, env=env)
         except Exception:
             pass
     return 1
@@ -156,6 +181,8 @@ try:
                 timeout = float(msg.get('timeout', 16.0))
                 deadline = time.monotonic() + max(0.05, timeout)
                 armed = True
+            elif cmd == 'deadline' and armed:
+                deadline = float(msg['at'])
             elif cmd == 'confirm':
                 armed = False
                 sys.exit(0)
@@ -881,8 +908,14 @@ def repack_monitors(outputs: list[DisplayOutput], anchor_name: str | None = None
 
     # Sort so anchor is placed first, followed by monitors closest to it in current order.
     ordered = sorted(enabled, key=lambda o: (0 if o.name == anchor_name else 1, o.x, o.y, o.name))
-    placed: list[DisplayOutput] = [ordered[0]]
-    for mon in ordered[1:]:
+    placed: list[DisplayOutput] = [ordered.pop(0)]
+    while ordered:
+        # Grow the connected group first. A valid L or T layout can look
+        # disconnected in coordinate order when its bridge sorts last.
+        mon = next((o for o in ordered if any(
+            _rects_touch(o.x, o.y, *o.logical_size(), p.x, p.y, *p.logical_size())
+            for p in placed)), ordered[0])
+        ordered.remove(mon)
         mw, mh = mon.logical_size()
         # Check if already valid & touching the placed set.
         overlaps = any(
@@ -1025,6 +1058,20 @@ class WlrRandrBackend:
             require_supported_modes=require_supported_modes,
         )
         self._run(argv)
+        # labwc can auto-place a head mid-transaction, leaving a gap after
+        # swapping three displays despite a successful wlr-randr exit status.
+        positions = {o.name: (o.x, o.y) for o in desired if o.enabled}
+        if len(positions) > 1:
+            for attempt in range(2):
+                current = {o.name: o for o in self.query()}
+                if any(name not in current for name in positions):
+                    raise DisplayError('A display was disconnected during the layout change.')
+                if all(current[name].enabled and (current[name].x, current[name].y) == pos
+                       for name, pos in positions.items()):
+                    return
+                if attempt == 0:
+                    self._run(argv)
+            raise DisplayError('The compositor could not restore the requested display positions.')
 
 
 # ---------------------------------------------------------------------------
@@ -1079,6 +1126,10 @@ class RollbackWatchdog:
             self._proc = proc
             self._wfd = w_fd
             self._write_locked(payload.encode('utf-8'))
+
+    def set_deadline(self, deadline: float) -> None:
+        with self._lock:
+            self._write_locked((json.dumps({'cmd': 'deadline', 'at': deadline}) + '\n').encode())
 
     def _write_locked(self, data: bytes) -> None:
         if self._wfd is None:
@@ -2114,26 +2165,40 @@ class DisplaysPane:
 
         try:
             self.backend.dryrun(desired, live)
-            self.backend.apply(desired, live)
-        except DisplayError:
-            # Attempt safe rollback to pre-restore live snapshot.
-            try:
-                self.backend.apply(live, live)
-            except DisplayError:
-                try:
-                    self.backend.apply(live, live, include_modes=False, require_supported_modes=False)
-                except DisplayError:
-                    pass
+            self._arm_rollback(live, 5 * getattr(self.backend, 'timeout', 5) + 2)
+        except (DisplayError, OSError) as exc:
+            self._show_banner(f'Could not start display restore: {exc}', error=True)
             return False
-
-        # Update cached state if UI is alive
+        try:
+            self.backend.apply(desired, live)
+            refreshed = self.backend.query()
+            if not self._matches_preview(desired, refreshed):
+                raise DisplayError('Connected displays changed during restore.')
+        except DisplayError as exc:
+            restored = self._execute_rollback_backend(live)
+            if self._watchdog:
+                if restored:
+                    self._watchdog.disarm()
+                else:
+                    self._watchdog.trigger_rollback()
+            self._show_banner(f'Could not restore saved display settings: {exc}', error=True)
+            return False
+        if self._watchdog:
+            self._watchdog.disarm()
         if not self._destroyed:
-            try:
-                refreshed = self.backend.query()
-                self._apply_queried_outputs(refreshed, self._revision, user_initiated=False)
-            except DisplayError:
-                pass
+            self._apply_queried_outputs(refreshed, self._revision, user_initiated=False)
         return True
+
+    @staticmethod
+    def _matches_preview(desired, live):
+        return hardware_signature(desired) == hardware_signature(live) and outputs_equivalent(desired, live)
+
+    def _arm_rollback(self, snapshot, timeout):
+        if self._watchdog:
+            def command(modes):
+                return self.backend.build_apply_argv(snapshot, snapshot, include_modes=modes,
+                                                     require_supported_modes=False)
+            self._watchdog.arm(command(True), timeout=timeout, fallback_argv=command(False))
 
     # ------------------------------------------------------------------
     # State & UI Synchronization
@@ -2514,42 +2579,39 @@ class DisplaysPane:
                 self.live_outputs,
                 require_supported_modes=True,
             )
+            enabled = [o for o in desired if o.enabled]
+            for i, a in enumerate(enabled):
+                for b in enabled[:i]:
+                    if _rects_overlap(a.x, a.y, *a.logical_size(), b.x, b.y, *b.logical_size()):
+                        raise DisplayError('Arrange displays so they do not overlap.')
             self.backend.dryrun(desired, self.live_outputs)
         except DisplayError as exc:
             self._show_banner(str(exc), error=True)
             return False
 
         rollback_snapshot = [o.clone() for o in self.live_outputs]
-        rollback_argv = self.backend.build_apply_argv(
-            rollback_snapshot,
-            rollback_snapshot,
-            include_modes=True,
-            require_supported_modes=False,
-        )
-        fallback_argv = self.backend.build_apply_argv(
-            rollback_snapshot,
-            rollback_snapshot,
-            include_modes=False,
-            require_supported_modes=False,
-        )
-
         self._applying = True
         self._update_action_buttons()
 
         try:
-            if self._watchdog is not None:
-                self._watchdog.arm(
-                    rollback_argv,
-                    timeout=self.confirm_seconds + self.watchdog_grace_seconds,
-                    fallback_argv=fallback_argv,
-                )
+            self._arm_rollback(rollback_snapshot, 5 * getattr(self.backend, 'timeout', 5) + 2)
             self.backend.apply(desired, self.live_outputs)
+            # A disabled head can advertise no modes until the compositor
+            # enables it. Pin its automatic choice for the Keep verification.
+            automatic = [o for o in desired if o.enabled and o.active_mode() is None]
+            if automatic:
+                actual = {o.name: o for o in self.backend.query()}
+                for output in automatic:
+                    output.current_mode = actual[output.name].active_mode()
         except Exception as exc:
             self._applying = False
             # Ensure immediate rollback if apply failed or partially mutated outputs.
-            self._execute_rollback_backend(rollback_snapshot)
+            restored = self._execute_rollback_backend(rollback_snapshot)
             if self._watchdog is not None:
-                self._watchdog.disarm()
+                if restored:
+                    self._watchdog.disarm()
+                else:
+                    self._watchdog.trigger_rollback()
             self._show_banner(f'Could not apply display settings: {exc}', error=True)
             self._update_action_buttons()
             return False
@@ -2558,6 +2620,8 @@ class DisplaysPane:
         self._rollback_outputs = rollback_snapshot
         self._applied_outputs = [o.clone() for o in desired]
         self._begin_confirmation()
+        if self._watchdog:
+            self._watchdog.set_deadline(self._confirm_deadline + self.watchdog_grace_seconds)
         return True
 
     def _begin_confirmation(self) -> None:
@@ -2646,21 +2710,21 @@ class DisplaysPane:
         """Confirm the applied display settings, disarm rollback, and persist if personal."""
         if not self._confirming:
             return False
-        self._confirming = False
-        self._close_confirm_dialog()
-
-        if self._watchdog is not None:
-            self._watchdog.disarm()
-
-        applied = self._applied_outputs or self.draft_outputs
-        self._rollback_outputs = None
-        self._applied_outputs = None
-
-        # Re-query live outputs so persisted state reflects actual verified hardware.
         try:
             current_live = self.backend.query()
         except DisplayError:
-            current_live = [o.clone() for o in applied]
+            current_live = []
+        if (time.monotonic() >= self._confirm_deadline
+                or not self._matches_preview(self._applied_outputs or [], current_live)
+                or (self._watchdog and not self._watchdog.active)):
+            self._revert_changes(reason='Display preview could not be verified. Previous settings restored.')
+            return False
+        self._confirming = False
+        self._close_confirm_dialog()
+        if self._watchdog:
+            self._watchdog.disarm()
+        self._rollback_outputs = None
+        self._applied_outputs = None
 
         self.live_outputs = [o.clone() for o in current_live]
         self.draft_outputs = [o.clone() for o in current_live]

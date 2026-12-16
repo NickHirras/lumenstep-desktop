@@ -22,4 +22,7 @@ podman run --rm --network none --userns=keep-id:uid=1000,gid=1000 --user 1000:10
     python3 -B /desktop/test_appearance.py -v
     python3 -B /desktop/test_power.py -v
     python3 -B /desktop/test_wifi.py -v
+    mkdir -p /tmp/shell-test
+    LUMEN_NATIVE=1 LUMEN_OUT=/tmp/shell-test python3 -B /desktop/test_monitor_views.py -v
+    python3 -B /desktop/test_shell_restart.py -v
 '

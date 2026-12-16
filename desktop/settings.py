@@ -165,9 +165,44 @@ class Settings:
         self.refresh()
         GLib.timeout_add_seconds(4, self.refresh)
 
-    def open_network(self):
+    def attach(self, bar):
+        # Keep one service model and media popover. Each panel needs its own
+        # button and image, with popups anchored to the actual click target.
+        def copy_indicator(source, action):
+            button = Gtk.Button()
+            button.set_no_show_all(True)
+            button.get_style_context().add_class('indicator')
+            button.get_accessible().set_name(source.get_accessible().get_name())
+            def sync(*_):
+                image = source.get_image()
+                button.set_image(Gtk.Image.new_from_icon_name(*image.get_icon_name()))
+                button.set_tooltip_text(source.get_tooltip_text())
+                button.set_visible(source.get_visible())
+            ids = [source.connect('notify::' + prop, sync)
+                   for prop in ('image', 'tooltip-text', 'visible')]
+            def detach(*_):
+                for handler in ids:
+                    source.disconnect(handler)
+                if self.media_popover.anchor == button:
+                    self.popover.hide()
+                    self._restore_panel_keyboard()
+                    self.popover.set_relative_to(self.sound)
+                    self.media_popover.anchor = self.sound
+            button.connect('destroy', detach)
+            button.connect('clicked', action)
+            bar.pack_end(button, False, False, 0)
+            sync()
+            return button
+        copy_indicator(self.battery, lambda _: self.show(6))
+        sound = copy_indicator(self.sound, self.quick_sound)
+        sound.add_events(Gdk.EventMask.SCROLL_MASK)
+        sound.connect('scroll-event', self.scroll)
+        network = copy_indicator(self.network, self.open_network)
+        network.connect('button-press-event', self.network_press)
+
+    def open_network(self, anchor=None):
         if self.network_applet:
-            self.network_applet.activate(1, self.network)
+            self.network_applet.activate(1, anchor or self.network)
         else:
             self.show()
 
@@ -191,22 +226,28 @@ class Settings:
         bar.pack_end(b, False, False, 0)
         return b
 
-    def quick_sound(self):
+    def quick_sound(self, anchor=None):
+        if anchor and anchor != self.media_popover.anchor:
+            self._restore_panel_keyboard()
+            self.media_popover.anchor = anchor
+            self.popover.set_relative_to(anchor)
         self.refresh()
         # Use ON_DEMAND so Escape works while focused without grabbing keyboard
         # focus away from other windows if the user clicks outside the popover.
-        panel = self.sound.get_toplevel()
+        panel = self.media_popover.anchor.get_toplevel()
         if self._panel_keyboard is None:
-            self._panel_keyboard = Layer.get_keyboard_mode(panel)
+            self._panel_keyboard = (panel, Layer.get_keyboard_mode(panel))
             Layer.set_keyboard_mode(panel, Layer.KeyboardMode.ON_DEMAND)
         self.media_popover.popup()
 
     def _restore_panel_keyboard(self, *_):
         if self._panel_keyboard is not None:
-            panel = self.sound.get_toplevel()
-            Layer.set_keyboard_mode(panel, self._panel_keyboard)
-            panel.queue_draw()
+            # The anchor may already be unparented during monitor removal.
+            panel, mode = self._panel_keyboard
             self._panel_keyboard = None
+            if not panel.in_destruction():
+                Layer.set_keyboard_mode(panel, mode)
+                panel.queue_draw()
 
     def request(self, action):
         try:
@@ -324,7 +365,7 @@ class Settings:
         self.sound.set_image(icon(media.volume_icon_name(volume, data['mute'], kind='sink')))
         self.sound.set_tooltip_text(media.format_tooltip(data))
         if self.popover.get_visible():
-            self.sound.set_has_tooltip(False)
+            self.media_popover.anchor.set_has_tooltip(False)
         self.media_popover.update(data)
         state = power.read_power_state()
         battery = state['battery']
@@ -498,7 +539,8 @@ class Settings:
                 result = task.result()
                 if action == 'pick' and self.desktop.background != result['current']:
                     self.desktop.background = result['current']
-                    self.desktop.wall.queue_draw()
+                    for view in self.desktop.views.values():
+                        view.wall.queue_draw()
                 if channel is self.channel:
                     self.gallery = result
             if channel is self.channel:
@@ -608,6 +650,8 @@ class Settings:
                 subprocess.Popen(['nm-connection-editor'])
             elif key in ('scan', 'saved', 'join', 'connect', 'forget') and NM:
                 self.wireless_task(key, value)
+            elif key == 'display.identify':
+                self.desktop.identify(self.displays.live_outputs)
             elif key.startswith('display.'):
                 self.displays.edit(key[8:], value)
             else:
@@ -655,8 +699,9 @@ class Outputs(D.DisplaysPane):
 
     def reset(self):
         self._revision += 1
-        self.live_outputs, self.draft_outputs = [], []
-        self.selected_name = None
+        # Retain live connector geometry for shell overlays when Settings closes.
+        self.draft_outputs = [o.clone() for o in self.live_outputs]
+        self.selected_name = next((o.name for o in self.live_outputs if o.enabled), None)
         self.message = ''
 
     def _set_unavailable_state(self):
@@ -667,11 +712,31 @@ class Outputs(D.DisplaysPane):
         if self._confirming:
             return
         if not D.outputs_equivalent(outputs, self.live_outputs) or D.hardware_signature(outputs) != D.hardware_signature(self.live_outputs):
+            had_draft = self.has_unsaved_changes()
             self.live_outputs = outputs
             self.draft_outputs = [o.clone() for o in outputs]
             self.selected_name = next((o.name for o in outputs if o.enabled), None)
-            self.message = ''
+            self.message = 'Displays changed. Review the current arrangement.' if had_draft else ''
         self.changed()
+
+    def connection_changed(self):
+        if self._debounce_id:
+            GLib.source_remove(self._debounce_id)
+        self._debounce_id = GLib.timeout_add(250, self.check_connection)
+
+    def check_connection(self):
+        self._debounce_id = 0
+        if self._confirming:
+            try:
+                live = self.backend.query()
+            except D.DisplayError:
+                live = []
+            if not self._matches_preview(self._applied_outputs, live):
+                self._revert_changes(reason='Display connection changed. Review the new arrangement.')
+                self.changed()
+        else:
+            self.refresh()
+        return False
 
     def _begin_confirmation(self):
         self._confirming = True
@@ -680,14 +745,19 @@ class Outputs(D.DisplaysPane):
         self._confirm_timer_id = GLib.timeout_add(250, self.tick)
 
     def tick(self):
+        previous = self._confirm_remaining
         running = self._on_confirm_tick()
-        self.changed()
+        if not running or previous != self._confirm_remaining:
+            self.changed()
         return running
 
     def snapshot(self):
         outputs = self.draft_outputs
         item = self.get_draft_output(self.selected_name)
         data = dict(message=self.message, seconds=self._confirm_remaining if self._confirming else 0)
+        if not item and outputs:
+            item = next((o for o in outputs if o.enabled), outputs[0])
+            self.selected_name = item.name
         if item:
             modes = item.modes
             options = D.scale_options_for_output(item)
@@ -702,7 +772,8 @@ class Outputs(D.DisplaysPane):
                         mode=next((i for i,m in enumerate(modes) if m == item.active_mode()), -1),
                         transforms=[D.transform_label(t) for t in D.VALID_TRANSFORMS],
                         transform=D.VALID_TRANSFORMS.index(item.transform),
-                        positions=[(o.name, o.x, o.y, *o.logical_size()) for o in outputs if o.enabled],
+                        positions=[(o.name, o.x, o.y, *o.logical_size(), i)
+                                   for i, o in enumerate(outputs) if o.enabled],
                         dirty=self.has_unsaved_changes())
         return data
 
@@ -725,6 +796,7 @@ class Outputs(D.DisplaysPane):
             if self.has_unsaved_changes():
                 self.apply_changes()
         elif item:
+            self.message = ''
             if key == 'enable':
                 if not value and sum(o.enabled for o in outputs) <= 1:
                     self.message = 'Keep at least one display enabled.'
@@ -740,7 +812,14 @@ class Outputs(D.DisplaysPane):
                 item.scale_num = self.snapshot()['scale_nums'][value]
             elif key == 'transform':
                 item.transform = D.VALID_TRANSFORMS[value]
+            elif key == 'place':
+                name, x, y = value
+                target = self.get_draft_output(name)
+                if target and target.enabled:
+                    self.selected_name = name
+                    D.place_monitor_adjacent(name, D.validate_coord(x), D.validate_coord(y), outputs)
+                    D.repack_monitors(outputs, name)
+                return
             elif key == 'move':
                 D.move_monitor_direction(item.name, value, outputs)
-                return
             D.repack_monitors(outputs, item.name if item.enabled else None)

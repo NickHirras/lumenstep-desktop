@@ -371,6 +371,18 @@ class TestCommandBuilderAndSecurity(unittest.TestCase):
                 self.assertEqual(apply_cmd, ['/usr/bin/wlr-randr', *expected_flags])
                 self.assertIs(run_mock.call_args.kwargs['shell'], False)
 
+    def test_retries_misplaced_outputs_once(self):
+        backend = D.WlrRandrBackend()
+        misplaced = [o.clone() for o in self.outputs]
+        misplaced[1].x += 1280
+        with mock.patch.object(backend, '_run') as run, mock.patch.object(
+                backend, 'query', side_effect=[misplaced, self.outputs]):
+            backend.apply(self.outputs)
+            self.assertEqual(run.call_count, 2)
+        with mock.patch.object(backend, '_run'), mock.patch.object(backend, 'query', return_value=misplaced):
+            with self.assertRaises(D.DisplayError):
+                backend.apply(self.outputs)
+
     def test_headless_zero_refresh_omits_at_hz(self):
         outputs = D.parse_wlr_randr_json(SAMPLE_DISABLED_HEADLESS_JSON)
         argv = D.build_wlr_randr_args(outputs, outputs)
@@ -640,6 +652,33 @@ class TestIndependentRollbackWatchdog(unittest.TestCase):
         time.sleep(0.6)
         self.assertFalse(self.marker.exists())
 
+    def test_deadline_tracks_the_actual_preview(self):
+        wd = D.RollbackWatchdog()
+        wd.arm(self._marker_argv(), timeout=0.25)
+        wd.set_deadline(time.monotonic() + 10)
+        time.sleep(0.45)
+        self.assertTrue(wd.active)
+        wd.disarm()
+        self.assertFalse(self.marker.exists())
+
+    def test_unplugged_output_during_independent_rollback(self):
+        fake = self.marker.with_name('randr')
+        fake.write_text("""#!/usr/bin/python3
+import json, sys, pathlib
+if sys.argv[1:] == ['--json']:
+    print(json.dumps([{'name':'DP-2'}]))
+elif sys.argv[1:] == ['--output=DP-2', '--on']:
+    pathlib.Path(__file__).with_name('rolled-back.txt').touch()
+else:
+    sys.exit(1)
+""")
+        fake.chmod(0o700)
+        cmd = [str(fake), '--output=DP-1', '--on', '--output=DP-2', '--off']
+        wd = D.RollbackWatchdog()
+        wd.arm(cmd, timeout=10, fallback_argv=cmd)
+        self.assertEqual(wd.trigger_rollback(), 0)
+        self.assertTrue(self.marker.exists())
+
     def test_explicit_rollback_runs_immediately(self):
         wd = D.RollbackWatchdog()
         wd.arm(self._marker_argv('explicit'), timeout=10.0)
@@ -838,6 +877,22 @@ class TestDisplaysPaneGTK(unittest.TestCase):
         self.assertTrue(pane.restore())
         self.assertEqual({o.name: o.scale for o in backend.outputs}['DP-1'], 2.0)
 
+    def test_keep_rejects_changed_hardware_and_failed_query(self):
+        outputs = D.parse_wlr_randr_json(SAMPLE_REAL_JSON)
+        pane, backend = self._make_pane(outputs)
+        for failure in ('serial', 'query'):
+            pane.select_output('HDMI-A-1')
+            pane.arrange_buttons['left'].clicked()
+            self.assertTrue(pane.apply_changes())
+            if failure == 'serial':
+                backend.outputs[0].serial = 'replacement'
+            else:
+                backend.fail_query = 'unavailable'
+            self.assertFalse(pane.confirm_changes())
+            self.assertFalse(self.cfg.exists())
+            self.assertFalse(pane._confirming)
+            self.assertTrue(D.outputs_equivalent(backend.outputs, outputs))
+
     def test_non_personal_never_persists_or_restores(self):
         outputs = D.parse_wlr_randr_json(SAMPLE_REAL_JSON)
         pane, backend = self._make_pane(outputs, personal=False, confirm_seconds=2)
@@ -965,6 +1020,16 @@ class TestDisplaysPaneGTK(unittest.TestCase):
         bridge.changed = lambda: None
         bridge.refresh(sync=True)
 
+        # Drag commits the connector, even if a different display was selected.
+        bridge.edit('place', ['HDMI-A-1', -1920, 100])
+        self.assertEqual(bridge.selected_name, 'HDMI-A-1')
+        self.assertEqual(bridge.get_draft_output('HDMI-A-1').y, 100)
+        self.assertTrue(bridge.has_unsaved_changes())
+        bridge.edit('enable', False)
+        self.assertEqual([p[5] for p in bridge.snapshot()['positions']], [0])
+        bridge.edit('reset', '')
+        bridge.edit('select', 0)
+
         # DP-1 (3840x2160) dynamically exposes exact hardware-aligned scales only.
         snap = bridge.snapshot()
         expected_nums = [120, 150, 160, 180, 200, 240, 300, 320, 360, 400]
@@ -1054,6 +1119,20 @@ class TestLiveLabwcWlrRandrIntegration(unittest.TestCase):
             '--output=HEADLESS-1', '--on', f'--custom-mode={mode1}', '--pos=0,0', '--scale=1', '--transform=normal',
             '--output=HEADLESS-2', '--on', f'--custom-mode={mode2}', f'--pos={x2},0', '--scale=1', '--transform=normal',
         ], check=True)
+
+    def test_settings_reenable_output_with_automatic_mode(self):
+        import settings
+        bridge = settings.Outputs(None, None, False, backend=self.backend)
+        bridge.changed = lambda: None
+        bridge.refresh(sync=True)
+        for enabled in (False, True):
+            bridge.edit('select', next(i for i, o in enumerate(bridge.draft_outputs)
+                                       if o.name == 'HEADLESS-2'))
+            bridge.edit('enable', enabled)
+            bridge.edit('apply', '')
+            self.assertTrue(bridge._confirming, bridge.message)
+            self.assertTrue(bridge.confirm_changes(), bridge.message)
+            self.assertEqual(bridge.get_draft_output('HEADLESS-2').enabled, enabled)
 
     def test_real_apply_revert_timeout_confirm_restore_and_external_detection(self):
         pane = D.DisplaysPane(

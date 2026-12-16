@@ -10,8 +10,8 @@ from registrar import Registrar
 
 
 class GlobalMenu:
-    def __init__(self, box, names, resolver=None):
-        self.box = box
+    def __init__(self, names, resolver=None):
+        self.views = []
         self.names = names
         self.resolver = resolver
         self.x = None
@@ -27,7 +27,6 @@ class GlobalMenu:
             self.monitor = None
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.current = None
-        self.client = None
         self.registrar = Registrar(self.bus, self.refresh)
         # The GTK module can publish its properties after the first focus event.
         GLib.timeout_add(250, self.refresh)
@@ -109,6 +108,32 @@ class GlobalMenu:
         if active == self.current:
             return True
         self.current = active
+        for view in self.views:
+            view.present(active)
+        return True
+
+    def attach(self, box):
+        view = MenuView(box, self.bus)
+        self.views.append(view)
+        def detach(*_):
+            self.views.remove(view)
+            view.present(None)
+        box.connect('destroy', detach)
+        view.present(self.current)
+
+
+class MenuView:
+    """GTK menu items belong to one parent. Share focus tracking and registration."""
+    def __init__(self, box, bus):
+        self.box, self.bus = box, bus
+        self.client = self.menu_root = None
+
+    def present(self, active):
+        self.current = active
+        if self.client:
+            self.client.disconnect_by_func(self.changed)
+        if self.menu_root:
+            self.menu_root.disconnect_by_func(self.structure_changed)
         for child in self.box.get_children():
             self.box.remove(child)
         self.client = None
