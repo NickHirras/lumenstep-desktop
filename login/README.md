@@ -53,7 +53,7 @@ Mouse, Touchpad and Pointing Stick have separate speeds. The compositor identifi
 
 ## Power
 
-System Settings → Power shows battery charge, AC power, brightness and lid information when the hardware exposes them. A panel indicator appears on systems with a battery. In an installed personal session the brightness slider and confirmed suspend requests go through the logged-in user’s seat service. Suspend requests require the screen locker to succeed first. Preview and nested sessions are read-only. Lid-close behavior stays under the existing logind policy. Physical backlight and sleep behavior still need hardware testing.
+System Settings → Power shows battery charge, AC power, brightness and lid information when the hardware exposes them. A panel indicator appears on systems with a battery. In an installed personal session the brightness slider, laptop screen/keyboard brightness keys and confirmed suspend requests go through the logged-in user’s seat service. Suspend requests require the screen locker to succeed first. Preview and nested sessions are read-only. Lid-close behavior stays under the existing logind policy. Physical backlight and sleep behavior still need hardware testing.
 
 ## Network, audio and locking
 

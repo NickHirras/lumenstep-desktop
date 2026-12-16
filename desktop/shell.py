@@ -19,6 +19,7 @@ from preferences import Preferences
 from switcher import WindowSwitcher
 from tray import Tray
 from unresponsive import UnresponsiveOverlay
+from media_keys import MediaKeys
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -185,6 +186,7 @@ class Desktop:
         self.capture = Capture(bar, self, ROOT, THEME)
         self.switcher = WindowSwitcher(self, surface)
         self.unresponsive = UnresponsiveOverlay(self, surface)
+        self.media_keys = MediaKeys(self, surface)
         self.tray = Tray(bar, self.settings)
         self.panel.show_all()
         if NM and shutil.which('nm-applet'):
@@ -301,6 +303,7 @@ class Desktop:
         self.capture.shutdown()
         self.switcher.shutdown()
         self.unresponsive.shutdown()
+        self.media_keys.shutdown()
         Gtk.main_quit()
 
     def show_menu(self, button, choices):

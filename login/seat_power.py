@@ -5,6 +5,7 @@ import re
 import subprocess
 
 BACKLIGHT = Path('/sys/class/backlight')
+LEDS = Path('/sys/class/leds')
 LOGIN = 'org.freedesktop.login1'
 MANAGER = '/org/freedesktop/login1'
 
@@ -34,6 +35,19 @@ def handle(request, lock, runtime):
             execute('busctl', '--system', 'call', LOGIN, MANAGER + '/session/self',
                     LOGIN + '.Session', 'SetBrightness', 'ssu',
                     'backlight', device.name, str(level))
+        elif re.fullmatch(rb'kbd-brightness (0|[1-9][0-9]?|100)', request):
+            percent = int(request.split()[1])
+            device = next(
+                p for p in sorted(LEDS.iterdir(), key=lambda p: p.name)
+                if 'kbd_backlight' in p.name and p.is_dir()
+            )
+            maximum = int((device / 'max_brightness').read_text())
+            if maximum < 1:
+                raise ValueError('Invalid keyboard brightness range')
+            level = 0 if percent == 0 else max(1, min(maximum, round(maximum * percent / 100)))
+            execute('busctl', '--system', 'call', LOGIN, MANAGER + '/session/self',
+                    LOGIN + '.Session', 'SetBrightness', 'ssu',
+                    'leds', device.name, str(level))
         else:
             raise ValueError('Invalid power request')
     except (OSError, ValueError, StopIteration, subprocess.SubprocessError):

@@ -1,0 +1,242 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Live headless Wayland integration test for LumenStep media & hardware keys.
+set -euo pipefail
+
+# 1. Run Python unit tests inside the desktop image environment.
+python3 /desktop/test_media_keys.py -v
+python3 /desktop/test_input_devices.py -v
+python3 /desktop/test_power.py -v
+
+# 2. Verify media-key binary and private socket permissions.
+test -x /usr/lib/lumenstep/media-key
+if /usr/lib/lumenstep/media-key "bad action!" 2>/dev/null; then
+    echo "Expected invalid action to be rejected" >&2
+    exit 1
+fi
+sock="$XDG_RUNTIME_DIR/media-keys.sock"
+test -S "$sock"
+mode=$(stat -c '%a' "$sock")
+test "$mode" = "600"
+
+# 3. Verify labwc parsed all XF86 keybinds without warnings.
+if grep -qiE 'invalid keybind|unknown keybind' /out/labwc.log; then
+    echo "labwc reported keybind errors:" >&2
+    grep -iE 'invalid keybind|unknown keybind' /out/labwc.log >&2
+    exit 1
+fi
+
+# 4. Start a mock MPRIS2 media player on the session bus.
+rm -f /out/mpris.log /out/media-keys-state.json
+python3 - <<'PY' >/out/mpris-service.log 2>&1 &
+import pathlib, gi
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib
+
+XML = """
+<node>
+  <interface name="org.mpris.MediaPlayer2">
+    <property name="Identity" type="s" access="read"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2.Player">
+    <method name="PlayPause"/>
+    <method name="Pause"/>
+    <method name="Stop"/>
+    <method name="Next"/>
+    <method name="Previous"/>
+    <property name="PlaybackStatus" type="s" access="read"/>
+    <property name="CanControl" type="b" access="read"/>
+    <property name="Metadata" type="a{sv}" access="read"/>
+  </interface>
+</node>
+"""
+
+log = pathlib.Path('/out/mpris.log')
+state = {'status': 'Playing'}
+
+def on_call(conn, sender, path, iface, method, params, invocation):
+    with log.open('a') as f:
+        f.write(method + '\n')
+    if method == 'PlayPause':
+        state['status'] = 'Paused' if state['status'] == 'Playing' else 'Playing'
+    elif method == 'Pause':
+        state['status'] = 'Paused'
+    elif method == 'Stop':
+        state['status'] = 'Stopped'
+    invocation.return_value(None)
+
+def on_get(conn, sender, path, iface, prop):
+    if prop == 'Identity':
+        return GLib.Variant('s', 'LumenTestPlayer')
+    if prop == 'PlaybackStatus':
+        return GLib.Variant('s', state['status'])
+    if prop == 'CanControl':
+        return GLib.Variant('b', True)
+    if prop == 'Metadata':
+        return GLib.Variant('a{sv}', {
+            'xesam:title': GLib.Variant('s', 'Blue in Green'),
+            'xesam:artist': GLib.Variant('as', ['Miles Davis']),
+        })
+    return None
+
+info = Gio.DBusNodeInfo.new_for_xml(XML)
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+for iface in info.interfaces:
+    bus.register_object('/org/mpris/MediaPlayer2', iface, on_call, on_get, None)
+Gio.bus_own_name_on_connection(bus, 'org.mpris.MediaPlayer2.lumentest', Gio.BusNameOwnerFlags.NONE, None, None)
+pathlib.Path('/out/mpris-ready').touch()
+GLib.MainLoop().run()
+PY
+mpris_pid=$!
+trap 'kill "$mpris_pid" 2>/dev/null || true' EXIT
+
+for _ in $(seq 1 40); do
+    [[ -e /out/mpris-ready ]] && break
+    sleep 0.05
+done
+test -e /out/mpris-ready
+
+wait_state() {
+    local expected_action=$1
+    for _ in $(seq 1 40); do
+        if [[ -s /out/media-keys-state.json ]] && python3 -c "
+import json, sys
+d = json.loads(open('/out/media-keys-state.json').read())
+sys.exit(0 if d.get('action') == sys.argv[1] else 1)
+" "$expected_action"; then
+            return 0
+        fi
+        sleep 0.05
+    done
+    echo "Timed out waiting for media-keys state action=$expected_action" >&2
+    cat /out/media-keys-state.json >&2 || true
+    exit 1
+}
+
+# Capture bare desktop baseline (no OSD visible) for pixel comparison.
+sleep 0.4
+grim /out/media-keys-baseline.png
+
+# 5. Test real XF86 screen brightness keys through labwc.
+wtype -k XF86MonBrightnessUp
+wait_state brightness-up
+python3 -c "
+import json
+d = json.loads(open('/out/media-keys-state.json').read())
+assert d['title'] == 'Brightness', d
+assert d['value_text'] == '55%', d
+"
+
+wtype -k XF86MonBrightnessUp
+sleep 0.15
+grim /out/media-keys-osd-light.png
+python3 -c "
+import json
+d = json.loads(open('/out/media-keys-state.json').read())
+assert d['value_text'] == '60%', d
+"
+
+wtype -k XF86MonBrightnessDown
+wait_state brightness-down
+python3 -c "
+import json
+d = json.loads(open('/out/media-keys-state.json').read())
+assert d['value_text'] == '55%', d
+"
+
+# 6. Test real XF86 keyboard backlight keys through labwc.
+wtype -k XF86KbdBrightnessUp
+wait_state kbd-brightness-up
+python3 -c "
+import json
+d = json.loads(open('/out/media-keys-state.json').read())
+assert d['title'] == 'Keyboard', d
+assert d['value_text'] == '100%', d
+"
+
+wtype -k XF86KbdLightOnOff
+wait_state kbd-brightness-toggle
+python3 -c "
+import json
+d = json.loads(open('/out/media-keys-state.json').read())
+assert d['value_text'] == 'Off', d
+"
+
+# Verify seat-control socket actually received the brightness datagrams.
+sleep 0.2
+grep -qx 'brightness 55' /out/seat-control.log
+grep -qx 'brightness 60' /out/seat-control.log
+grep -qx 'kbd-brightness 100' /out/seat-control.log
+grep -qx 'kbd-brightness 0' /out/seat-control.log
+
+# 7. Test real XF86 MPRIS media playback keys through labwc -> D-Bus.
+wtype -k XF86AudioPlay
+wait_state media-play-pause
+python3 -c "
+import json
+d = json.loads(open('/out/media-keys-state.json').read())
+assert d['title'] == 'Paused', d
+assert 'Blue in Green' in d['subtitle'], d
+"
+grep -qx 'PlayPause' /out/mpris.log
+
+wtype -k XF86AudioNext
+wait_state media-next
+python3 -c "
+import json
+d = json.loads(open('/out/media-keys-state.json').read())
+assert d['title'] == 'Next Track', d
+"
+grep -qx 'Next' /out/mpris.log
+
+# 8. Test XF86 volume & mic keys degrade cleanly without crashing when audio is absent.
+wtype -k XF86AudioRaiseVolume
+wait_state volume-up
+wtype -k XF86AudioMute
+wait_state volume-mute
+wtype -k XF86AudioMicMute
+wait_state mic-mute
+
+# 9. Switch to Dark mode and capture Dark OSD screenshot.
+click 60 18
+sleep 0.25
+click 60 56
+sleep 0.5
+wtype -k XF86MonBrightnessUp
+wait_state brightness-up
+sleep 0.15
+grim /out/media-keys-osd-dark.png
+
+# 10. Test XF86Display opens System Settings.
+wtype -k XF86Display
+for _ in $(seq 1 40); do
+    if wlrctl toplevel list | grep -q 'LumenSettings'; then
+        break
+    fi
+    sleep 0.1
+done
+wlrctl toplevel list | grep -q 'LumenSettings'
+
+# 11. Verify OSD rendered visibly over the desktop in the bottom-center region.
+python3 - <<'PY'
+from PIL import Image, ImageChops
+
+base = Image.open('/out/media-keys-baseline.png').convert('RGB')
+light = Image.open('/out/media-keys-osd-light.png').convert('RGB')
+dark = Image.open('/out/media-keys-osd-dark.png').convert('RGB')
+
+w, h = base.size
+# Bottom-center OSD region above the dock (y around h-104-74 .. h-104).
+box = (w // 2 - 140, h - 190, w // 2 + 140, h - 105)
+diff = ImageChops.difference(base.crop(box), light.crop(box))
+changed = sum(1 for r, g, b in diff.getdata() if r + g + b > 24)
+assert changed > 4000, f'Expected visible light OSD in {box}, changed={changed}'
+
+# Dark OSD crop should have lower average brightness than Light OSD crop.
+light_luma = sum(sum(p) for p in light.crop(box).getdata()) / (3 * len(list(light.crop(box).getdata())))
+dark_luma = sum(sum(p) for p in dark.crop(box).getdata()) / (3 * len(list(dark.crop(box).getdata())))
+assert dark_luma < light_luma - 15, f'Expected darker OSD in dark mode: light={light_luma:.1f} dark={dark_luma:.1f}'
+print(f'OSD verified: changed_pixels={changed}, light_luma={light_luma:.1f}, dark_luma={dark_luma:.1f}')
+PY
+
+echo "media-keys passed" > /out/passed

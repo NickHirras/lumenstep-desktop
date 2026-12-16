@@ -53,7 +53,7 @@ def run():
             if request == b'lock':
                 if subprocess.run([lock]).returncode:
                     (runtime / 'lock-failed').touch()
-            elif installed and (request == b'suspend' or request.startswith(b'brightness ')):
+            elif installed and (request == b'suspend' or request.startswith((b'brightness ', b'kbd-brightness '))):
                 seat_power.handle(request, lock, runtime)
             elif not installed and request in (b'dark', b'light'):
                 from desktop.input_devices import set_dark

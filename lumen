@@ -25,6 +25,7 @@ case $mode in
   capture-test) exec bash desktop/run native-capture-test ;;
   switcher-test) exec bash desktop/run native-switcher-test ;;
   unresponsive-test) exec bash desktop/run native-unresponsive-test ;;
+  media-keys-test) exec bash desktop/run native-media-keys-test ;;
   gorm-test) exec bash desktop/run native-gorm-test ;;
   gorm) export LUMEN_OPEN=Gorm; exec bash desktop/run native ;;
   projectcenter) export LUMEN_OPEN=ProjectCenter; exec bash desktop/run native ;;
@@ -147,6 +148,6 @@ case $mode in
     fi ;;
   test|build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|accounts|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|session-package|session-test|drag-test|apps-test|gorm-test|gorm|projectcenter|preview|reader|music|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|capture-test|switcher-test|unresponsive-test|store|store-sandbox|store-test]"; exit 1 ;;
+  *) echo "Usage: ./lumen [build|test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|accounts|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|session-package|session-test|drag-test|apps-test|gorm-test|gorm|projectcenter|preview|reader|music|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|capture-test|switcher-test|unresponsive-test|media-keys-test|store|store-sandbox|store-test]"; exit 1 ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"

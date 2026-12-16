@@ -168,6 +168,31 @@ def read_backlight(sysfs=SYS_ROOT):
     return {'device': device.name, 'percent': percent, 'raw': current, 'max': maximum}
 
 
+def read_kbd_backlight(sysfs=SYS_ROOT):
+    """Read the first sorted keyboard backlight LED under /sys/class/leds (read-only)."""
+    leds_dir = Path(sysfs) / 'class' / 'leds'
+    try:
+        entries = [
+            p for p in sorted(leds_dir.iterdir(), key=lambda p: p.name)
+            if p.is_dir() and 'kbd_backlight' in p.name
+        ]
+    except OSError:
+        return None
+    if not entries:
+        return None
+
+    device = entries[0]
+    maximum = _read_int(device / 'max_brightness')
+    if maximum is None or maximum <= 0:
+        return None
+    current = _read_int(device / 'brightness')
+    if current is None or current < 0:
+        return None
+
+    percent = max(0, min(100, round(current * 100 / maximum)))
+    return {'device': device.name, 'percent': percent, 'raw': current, 'max': maximum}
+
+
 def read_lid(sysfs=SYS_ROOT, procfs=PROC_ROOT):
     """Read lid open/closed state via ACPI procfs and lid switch presence via sysfs."""
     lid_dir = Path(procfs) / 'acpi' / 'button' / 'lid'

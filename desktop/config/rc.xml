@@ -15,7 +15,27 @@
     <keybind key="Super_L" onRelease="yes"><action name="Execute" command="/usr/lib/lumenstep/show-apps"/></keybind>
     <keybind key="Super_R" onRelease="yes"><action name="Execute" command="/usr/lib/lumenstep/show-apps"/></keybind>
     <keybind key="W-l"><action name="Execute" command="/usr/lib/lumenstep/lock"/></keybind>
+    <keybind key="XF86ScreenSaver"><action name="Execute" command="/usr/lib/lumenstep/lock"/></keybind>
     <keybind key="Print"><action name="Execute" command="/usr/lib/lumenstep/show-capture"/></keybind>
+    <keybind key="XF86AudioRaiseVolume" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key volume-up"/></keybind>
+    <keybind key="S-XF86AudioRaiseVolume" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key volume-up-fine"/></keybind>
+    <keybind key="XF86AudioLowerVolume" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key volume-down"/></keybind>
+    <keybind key="S-XF86AudioLowerVolume" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key volume-down-fine"/></keybind>
+    <keybind key="XF86AudioMute" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key volume-mute"/></keybind>
+    <keybind key="XF86AudioMicMute" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key mic-mute"/></keybind>
+    <keybind key="XF86MonBrightnessUp" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key brightness-up"/></keybind>
+    <keybind key="S-XF86MonBrightnessUp" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key brightness-up-fine"/></keybind>
+    <keybind key="XF86MonBrightnessDown" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key brightness-down"/></keybind>
+    <keybind key="S-XF86MonBrightnessDown" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key brightness-down-fine"/></keybind>
+    <keybind key="XF86KbdBrightnessUp" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key kbd-brightness-up"/></keybind>
+    <keybind key="XF86KbdBrightnessDown" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key kbd-brightness-down"/></keybind>
+    <keybind key="XF86KbdLightOnOff" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key kbd-brightness-toggle"/></keybind>
+    <keybind key="XF86AudioPlay" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key media-play-pause"/></keybind>
+    <keybind key="XF86AudioPause" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key media-pause"/></keybind>
+    <keybind key="XF86AudioStop" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key media-stop"/></keybind>
+    <keybind key="XF86AudioNext" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key media-next"/></keybind>
+    <keybind key="XF86AudioPrev" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key media-prev"/></keybind>
+    <keybind key="XF86Display"><action name="Execute" command="/usr/lib/lumenstep/media-key display-settings"/></keybind>
     <keybind key="F13"><action name="ShowMenu" menu="client-menu"><atCursor>yes</atCursor></action></keybind>
   </keyboard>
   <!-- Match the initial titles before the app integrations rename the windows. -->

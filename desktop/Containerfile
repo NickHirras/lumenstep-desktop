@@ -127,6 +127,8 @@ RUN bash desktop/build-settings && bash desktop/build-capture && python3 desktop
 COPY --from=screencopy /tmp/lumen-screencopy /opt/lumen/lumen-screencopy
 COPY login/show-capture /usr/lib/lumenstep/show-capture
 RUN chmod 755 /usr/lib/lumenstep/show-capture && apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+COPY desktop/lumen-media-key.c desktop/
+RUN mkdir -p /usr/lib/lumenstep && gcc -O2 -Wall -Wextra -o /usr/lib/lumenstep/media-key desktop/lumen-media-key.c && chmod 755 /usr/lib/lumenstep/media-key
 COPY desktop/art.py desktop/
 COPY login/greeter login/greeter/
 RUN bash login/greeter/build && chmod -R a+rX /seed /mail-seed /opt /work /usr/include/LumenStep /usr/lib/lumenstep

@@ -16,7 +16,10 @@ class SeatPowerTests(unittest.TestCase):
         self.marker = self.runtime / 'power-failed'
         self.devices = self.runtime / 'backlight'
         self.devices.mkdir()
+        self.leds = self.runtime / 'leds'
+        self.leds.mkdir()
         self.enterContext(patch.object(seat_power, 'BACKLIGHT', self.devices))
+        self.enterContext(patch.object(seat_power, 'LEDS', self.leds))
         self.run_command = self.enterContext(patch.object(seat_power, 'execute'))
 
     def send(self, data):
@@ -51,6 +54,29 @@ class SeatPowerTests(unittest.TestCase):
             self.send(f'brightness {percent}'.encode())
             self.assertEqual(self.run_command.call_args.args[-5:],
                              ('SetBrightness', 'ssu', 'backlight', 'gpu-a', expected))
+            self.assertFalse(self.marker.exists())
+
+    def test_keyboard_backlight_range_and_validation(self):
+        # Non-kbd LEDs are ignored.
+        capslock = self.leds / 'input0::capslock'
+        capslock.mkdir()
+        (capslock / 'max_brightness').write_text('1')
+        self.send(b'kbd-brightness 50')
+        self.assertTrue(self.marker.exists())
+        self.run_command.assert_not_called()
+
+        for request in (b'kbd-brightness -1', b'kbd-brightness 101', b'kbd-brightness 50 extra'):
+            self.send(request)
+            self.assertTrue(self.marker.exists())
+        self.run_command.assert_not_called()
+
+        kbd = self.leds / 'tpacpi::kbd_backlight'
+        kbd.mkdir()
+        (kbd / 'max_brightness').write_text('2')
+        for percent, expected in ((0, '0'), (50, '1'), (100, '2')):
+            self.send(f'kbd-brightness {percent}'.encode())
+            self.assertEqual(self.run_command.call_args.args[-5:],
+                             ('SetBrightness', 'ssu', 'leds', 'tpacpi::kbd_backlight', expected))
             self.assertFalse(self.marker.exists())
 
 
