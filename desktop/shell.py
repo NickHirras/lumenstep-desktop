@@ -45,7 +45,10 @@ NATIVE_APPS = {
         "bash", "store/start", "-GSBackend", "libgnustep-wayland"]),
 }
 # Additional applications live in the menu without widening the default dock.
-MENU_APPS = [name for name in (ROOT / 'desktop/applications').read_text().splitlines()
+_APPLICATIONS = ROOT / 'desktop/applications'
+if not _APPLICATIONS.is_file():
+    _APPLICATIONS = Path(__file__).resolve().parent / 'applications'
+MENU_APPS = [name for name in _APPLICATIONS.read_text().splitlines()
              if name not in NATIVE_APPS]
 for title in MENU_APPS:
     base = title.split()[0]
@@ -73,8 +76,7 @@ PROGRAMS = NATIVE_APPS if NATIVE else APPS
 DOCK = [name for name in NATIVE_APPS if name not in MENU_APPS] if NATIVE else APPS
 TEST = 'LUMEN_SESSION_TEST' in os.environ
 
-css = Gtk.CssProvider()
-css.load_from_data(b"""
+_STYLE_DATA = b"""
 window {background: transparent;}
 #bar {background: rgba(17,28,64,.82);padding: 0 14px;}
 #bar button > label, #bar > label {color: white; font: 13px Inter;}
@@ -103,8 +105,47 @@ menu > menuitem:hover > accel-label,
 menu > menuitem:hover > label > accelerator,
 menu > menuitem:hover > box > label > accelerator, menu > menuitem:hover > accelerator {color: white;}
 menuitem:hover {background: #166ce4; color:white;}
-""")
-Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 800)
+"""
+_CSS_INSTALLED = False
+
+
+def _install_css():
+    global _CSS_INSTALLED
+    if _CSS_INSTALLED:
+        return
+    screen = Gdk.Screen.get_default()
+    if screen is None:
+        return
+    provider = Gtk.CssProvider()
+    provider.load_from_data(_STYLE_DATA)
+    Gtk.StyleContext.add_provider_for_screen(screen, provider, 800)
+    _CSS_INSTALLED = True
+
+
+def is_restart(env=None):
+    environ = os.environ if env is None else env
+    return bool(environ.get('LUMEN_SHELL_RESTART'))
+
+
+def should_start_applet(nm_enabled, nm_applet_path, *, restart=False):
+    return bool(nm_enabled and nm_applet_path and not restart)
+
+
+def choose_startup_app(*, restart, test, lumen_open, personal, startup_pref,
+                       programs, native, welcome_exists):
+    if restart or test:
+        return None
+    if lumen_open in programs:
+        return lumen_open
+    if personal and startup_pref != 'Automatic':
+        return startup_pref if startup_pref in programs else None
+    if personal and 'Files' in programs and not welcome_exists:
+        return 'Files'
+    if 'Editor' in programs:
+        return 'Editor' if native else 'Files'
+    if 'Files' in programs:
+        return 'Files'
+    return None
 
 
 def surface(name, layer, edges):
@@ -128,6 +169,9 @@ def control(*args):
 
 class Desktop:
     def __init__(self):
+        _install_css()
+        self.restart = is_restart()
+        os.environ.pop('LUMEN_SHELL_RESTART', None)
         self.apps = {}
         self.buttons = {}
         self._dock_windows = {}
@@ -206,7 +250,7 @@ class Desktop:
                 pass
             GLib.timeout_add(300, self._poll_activity_trigger)
         self.panel.show_all()
-        if NM and shutil.which('nm-applet'):
+        if should_start_applet(NM, shutil.which('nm-applet'), restart=self.restart):
             GLib.timeout_add(800, self.start_applet)
         self.dock = surface('dock',Layer.Layer.TOP,[edge.BOTTOM])
         Layer.set_margin(self.dock,edge.BOTTOM,13)
@@ -230,18 +274,20 @@ class Desktop:
         (OUT / 'ready').touch()
         GLib.timeout_add_seconds(1,self.tick)
         if TEST:
-            GLib.timeout_add(600,self.exercise)
-        elif os.getenv('LUMEN_OPEN') in PROGRAMS:
-            GLib.timeout_add(500, self.open, os.environ['LUMEN_OPEN'])
-        elif PERSONAL and self.preferences.startup != 'Automatic':
-            if self.preferences.startup in PROGRAMS:
-                GLib.timeout_add(500,self.open,self.preferences.startup)
-        elif PERSONAL and 'Files' in PROGRAMS and not (DOCUMENTS / 'Welcome.md').is_file():
-            GLib.timeout_add(500,self.open,'Files')
-        elif 'Editor' in PROGRAMS:
-            GLib.timeout_add(500,self.open,'Editor' if NATIVE else 'Files')
-        elif 'Files' in PROGRAMS:
-            GLib.timeout_add(500,self.open,'Files')
+            GLib.timeout_add(600, self.exercise)
+        else:
+            startup_app = choose_startup_app(
+                restart=self.restart,
+                test=TEST,
+                lumen_open=os.getenv('LUMEN_OPEN'),
+                personal=PERSONAL,
+                startup_pref=self.preferences.startup,
+                programs=PROGRAMS,
+                native=NATIVE,
+                welcome_exists=(DOCUMENTS / 'Welcome.md').is_file(),
+            )
+            if startup_app:
+                GLib.timeout_add(500, self.open, startup_app)
 
     def start_applet(self):
         subprocess.Popen(['nm-applet', '--indicator'])
@@ -276,9 +322,33 @@ class Desktop:
         appearance.set_mode('light' if appearance.effective_scheme() == 'dark' else 'dark')
         self.settings.publish()
 
+    def _running_windows(self, ident):
+        target = (ident or '').strip().casefold()
+        if not target:
+            return []
+        switcher = getattr(self, 'switcher', None)
+        live = getattr(switcher, 'live_windows', None) or ()
+        return [
+            win for win in live
+            if (win.get('app_id') or '').strip().casefold() == target
+        ]
+
+    def _focus_existing(self, ident):
+        existing = self._running_windows(ident)
+        if not existing:
+            return False
+        target = self._pick_window(existing)
+        if target is not None:
+            self.focus_window(target)
+        else:
+            control('focus', 'app_id:' + ident)
+        return True
+
     def online_accounts(self):
         if self.accounts and self.accounts.poll() is None:
             control('focus', 'app_id:LumenAccounts')
+            return
+        if self._focus_existing('LumenAccounts'):
             return
         self.accounts = subprocess.Popen(
             [str(self.accounts_panel), '-GSBackend', 'libgnustep-wayland', '-GSTheme', THEME,
@@ -646,7 +716,9 @@ class Desktop:
         if NATIVE and TEST and name == 'Controls':
             argv = ['env', 'LUMEN_TEST=1', *argv]
         if name in self.apps and self.apps[name].poll() is None:
-            control('focus','app_id:'+ident)
+            control('focus', 'app_id:' + ident)
+        elif self._focus_existing(ident):
+            return False
         else:
             with (OUT / (name + '.log')).open('w') as log:
                 cwd = None
@@ -693,7 +765,12 @@ class Desktop:
         return False
 
 
-desktop = Desktop()
-Gtk.main()
-if TEST:
-    raise SystemExit(desktop.runner.wait())
+def main():
+    desktop = Desktop()
+    Gtk.main()
+    if TEST:
+        raise SystemExit(desktop.runner.wait())
+
+
+if __name__ == '__main__':
+    main()

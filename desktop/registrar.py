@@ -19,6 +19,9 @@ INTERFACE = Gio.DBusNodeInfo.new_for_xml('''
 </node>''')
 
 
+OWNER_FLAGS = Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT | Gio.BusNameOwnerFlags.REPLACE
+
+
 class Registrar:
     def __init__(self, bus, changed):
         self.bus = bus
@@ -30,7 +33,7 @@ class Registrar:
         bus.register_object(PATH, INTERFACE.interfaces[0], self.call, None, None)
         bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus',
             'NameOwnerChanged', '/org/freedesktop/DBus', None, Gio.DBusSignalFlags.NONE, self.owner)
-        Gio.bus_own_name_on_connection(bus, NAME, Gio.BusNameOwnerFlags.NONE, None, None)
+        self._name_id = Gio.bus_own_name_on_connection(bus, NAME, OWNER_FLAGS, None, None)
 
     def wayland_menu(self, pid):
         menus = {(owner, path) for (owner, _), (process, path) in self.qt_windows.items()

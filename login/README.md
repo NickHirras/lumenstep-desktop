@@ -13,6 +13,12 @@ LumenStep runs on amd64 Debian 13 or Sid as your normal Linux account. The deskt
 
 The normal login runs trusted applications directly on Debian. Open **All Apps → Terminal** for your account shell. Files starts in your home, with **File System** for browsing from `/`. Use **Space** for Quick Look. The desktop uses your existing user bus and system bus. Changes to documents, file associations, audio and networking can affect other desktops. Store transactions require administrator authorization via polkit. Review every change, including any packages APT proposes to remove.
 
+### Shell crash recovery
+
+In an installed **LumenStep** session, `login/installed-session` starts one-time session daemons (`gpbs`, `polkit-mate-authentication-agent-1`, `udiskie`) once and hands control to `login/shell_supervisor.py` to supervise `desktop/shell.py` while `login/seat.py` continues handling `seat-control` requests (`lock`, `suspend`, `brightness`, `idle`). If the GTK panel/dock shell exits abnormally (non-zero status or signal) while the Wayland display is still alive, the supervisor logs the crash reason, waits a short backoff, and restarts `desktop/shell.py` with `LUMEN_SHELL_RESTART=1` so the panel, wallpaper, dock, global menus and tray recover without closing running applications, wiping the GNUstep pasteboard, duplicating background daemons or re-opening the login startup app.
+
+Intentional logout (**LumenStep → Log out**, exit status `0`), a missing Wayland compositor socket, preview sessions, `LUMEN_SESSION_TEST` runs, or repeated failures (more than 3 restarts within 60 seconds) end the session cleanly instead of looping. Run `PYTHONPATH=login python3 -B -m unittest login/test_shell_supervisor.py` and `PYTHONPATH=desktop /usr/bin/python3 -B -m unittest desktop/test_shell_restart.py` to verify supervision and restart-safe shell behavior.
+
 ### Upgrading from 0.3
 
 Back up your home directory before upgrading and close the nested session. On first login, [the importer](migrate.py) recognizes a user-owned, private 0.3 profile with a valid marker. It copies missing documents, media, downloads, mailboxes, LumenStep preferences and GNUstep data to your account. Existing destinations win. The importer skips symbolic links and leaves the original profile intact. Look in `~/LumenStep/` for conflicting files, custom folders, or anything you want to recover manually. Check your imported data before deleting anything.

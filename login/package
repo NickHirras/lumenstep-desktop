@@ -146,6 +146,7 @@ install -Dm644 /opt/LumenGreeter.app/Resources/Dusk.png "$root/locker/Dusk.png"
 install -Dm755 login/installed-session "$root/installed-session"
 install -Dm644 login/seat.py "$root/seat.py"
 install -Dm644 login/seat_power.py "$root/seat_power.py"
+install -Dm644 login/shell_supervisor.py "$root/shell_supervisor.py"
 install -Dm755 login/start-shell "$root/start-shell"
 finish 'LumenStep minimal Wayland login session' compositor shell
 

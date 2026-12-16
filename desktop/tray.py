@@ -38,6 +38,9 @@ def network_symbol(icon):
             'nm-vpn-active-lock':'network-vpn'}.get(name)
 
 
+OWNER_FLAGS = Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT | Gio.BusNameOwnerFlags.REPLACE
+
+
 class Tray:
     def __init__(self, bar, settings):
         self.settings = settings
@@ -46,9 +49,16 @@ class Tray:
         self.items = {}
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.bus.register_object(PATH, SPEC.interfaces[0], self.register, self.prop, None)
-        Gio.bus_own_name_on_connection(self.bus, WATCHER, Gio.BusNameOwnerFlags.NONE, None, None)
-        Gio.bus_own_name_on_connection(self.bus, 'org.kde.StatusNotifierHost.lumenstep',
-                                       Gio.BusNameOwnerFlags.NONE, None, None)
+        self._watcher_id = Gio.bus_own_name_on_connection(
+            self.bus, WATCHER, OWNER_FLAGS, self._on_watcher_acquired, None)
+        self._host_id = Gio.bus_own_name_on_connection(
+            self.bus, 'org.kde.StatusNotifierHost.lumenstep', OWNER_FLAGS, None, None)
+
+    def _on_watcher_acquired(self, bus, _name):
+        try:
+            bus.emit_signal(None, PATH, WATCHER, 'StatusNotifierHostRegistered', None)
+        except GLib.Error:
+            pass
 
     def prop(self, bus, sender, path, interface, name):
         if name == 'RegisteredStatusNotifierItems':

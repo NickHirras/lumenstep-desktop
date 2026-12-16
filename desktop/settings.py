@@ -129,7 +129,7 @@ class Settings:
         self.appearance = ShellAppearance(None, None, PERSONAL)
         self.displays = Outputs(None, None, SEAT and PERSONAL)
         self.displays.changed = self.publish
-        if SEAT and PERSONAL:
+        if SEAT and PERSONAL and not (getattr(desktop, 'restart', False) or os.getenv('LUMEN_SHELL_RESTART')):
             self.displays.restore()
         self.battery = self.indicator(bar, 'battery', 'Power', lambda: self.show(6))
         self.battery.set_no_show_all(True)
