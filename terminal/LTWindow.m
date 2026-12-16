@@ -31,6 +31,7 @@ static const int kHairStrong = 0xcbd4e4;
 static const int kGreen = 0x1a8255;
 static const int kGreenMuted = 0x5e9e80;
 static const int kRed = 0xc93549;
+static const int kRedMuted = 0xc46b78;
 static const int kRedDark = 0xa92538;
 static const int kRedSoft = 0xfdebed;
 static const int kTermCanvas = 0x141820;
@@ -147,6 +148,7 @@ static CGFloat ltHeaderHeight(void) {
         title = [[NSString stringWithFormat:@"Shell %lu", (unsigned long)num] copy];
     }
     exited = [view hasExited];
+    elevated = [view isElevated];
     return self;
 }
 
@@ -174,6 +176,8 @@ static CGFloat ltHeaderHeight(void) {
 }
 - (BOOL)hasExited { return exited; }
 - (void)setExited:(BOOL)flag { exited = flag; }
+- (BOOL)isElevated { return elevated; }
+- (void)setElevated:(BOOL)flag { elevated = flag; }
 - (NSUInteger)tabNumber { return tabNumber; }
 
 @end
@@ -765,6 +769,8 @@ static CGFloat ltHeaderHeight(void) {
         int dotColor;
         if ([tab hasExited]) {
             dotColor = isActive ? 0x9aa5b8 : 0xb0bac9;
+        } else if ([tab isElevated]) {
+            dotColor = isActive ? kRed : kRedMuted;
         } else {
             dotColor = isActive ? kGreen : kGreenMuted;
         }
@@ -1204,7 +1210,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
         LMFill(pr, 0xdde4f0, 9.0);
         LMFill(NSInsetRect(pr, 1, 1), 0xedf1f9, 8.0);
 
-        int dotHex = [active hasExited] ? 0x9aa5b8 : kGreen;
+        int dotHex = [active hasExited] ? 0x9aa5b8 : ([active isElevated] ? kRed : kGreen);
         LMFill(NSMakeRect(pillX + 10.0, pillY + 10.5, 7.0, 7.0), dotHex, 3.5);
 
         CGFloat badgeReserve = (count > 1) ? 46.0 : 12.0;
@@ -1586,8 +1592,9 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     [view setFontSize:fontSize];
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-    [nc addObserver:self selector:@selector(terminalTitleDidChange:) name:@"LTTerminalTitleDidChange" object:view];
-    [nc addObserver:self selector:@selector(terminalDidExit:) name:@"LTTerminalDidExit" object:view];
+    [nc addObserver:self selector:@selector(terminalTitleDidChange:) name:LTTerminalTitleDidChange object:view];
+    [nc addObserver:self selector:@selector(terminalDidExit:) name:LTTerminalDidExit object:view];
+    [nc addObserver:self selector:@selector(terminalElevatedDidChange:) name:LTTerminalElevatedDidChange object:view];
 
     [terminalHost addSubview:view];
     [view startShell];
@@ -1615,10 +1622,33 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
         LTTerminalTab *tab = [tabs objectAtIndex:i];
         if ([tab terminalView] == view) {
             [tab setExited:YES];
+            [tab setElevated:NO];
             if (ltTestLogging()) {
                 NSLog(@"LumenTerminal: exited tab=%lu title=<%@>", (unsigned long)i, [tab title]);
             }
             [self syncChromeAndTitle];
+            return;
+        }
+    }
+}
+
+- (void)terminalElevatedDidChange:(NSNotification *)note {
+    LTTerminalView *view = [note object];
+    for (NSUInteger i = 0; i < [tabs count]; i++) {
+        LTTerminalTab *tab = [tabs objectAtIndex:i];
+        if ([tab terminalView] == view) {
+            BOOL next = [view isElevated];
+            if ([tab isElevated] != next) {
+                [tab setElevated:next];
+                if (ltTestLogging()) {
+                    NSLog(@"LumenTerminal: elevated tab=%lu elevated=%d",
+                          (unsigned long)i, next ? 1 : 0);
+                }
+                [tabStrip setNeedsDisplay:YES];
+                if ((NSInteger)i == activeIndex) {
+                    [surface setNeedsDisplay:YES];
+                }
+            }
             return;
         }
     }
@@ -1689,6 +1719,7 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
     LTTerminalView *fresh = [self createTerminalViewAndStart];
     [tab setTerminalView:fresh];
     [tab setExited:NO];
+    [tab setElevated:[fresh isElevated]];
     NSString *freshTitle = [fresh terminalTitle];
     if ([freshTitle length] > 0) [tab setTitle:freshTitle];
     [self selectTabAtIndex:activeIndex];

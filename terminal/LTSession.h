@@ -18,6 +18,7 @@
 - (void)terminalSessionDidBell:(LTSession *)session;
 - (void)terminalSessionDidExit:(LTSession *)session status:(int)status;
 - (void)terminalSession:(LTSession *)session didChangeAltScreen:(BOOL)altScreen;
+- (void)terminalSession:(LTSession *)session didChangeElevated:(BOOL)elevated;
 @end
 
 typedef struct {
@@ -40,6 +41,7 @@ typedef struct {
     BOOL started;
     BOOL running;
     BOOL exited;
+    BOOL elevated;
     int exitStatus;
 
     BOOL watchingRead;
@@ -89,6 +91,8 @@ typedef struct {
 - (void)stopAndNotify:(BOOL)notify;
 - (BOOL)isRunning;
 - (BOOL)hasExited;
+- (BOOL)isElevated;
++ (BOOL)isProcStatusElevated:(NSString *)statusText exePath:(NSString *)exePath;
 - (int)exitStatus;
 - (pid_t)childPid;
 - (int)masterFd;

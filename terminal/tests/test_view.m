@@ -24,12 +24,16 @@ static int gFailed = 0;
 @public
     int titleNotifCount;
     int exitNotifCount;
+    int elevatedNotifCount;
     id lastTitleObject;
     id lastExitObject;
+    id lastElevatedObject;
+    BOOL lastElevatedState;
     NSString *lastTitle;
 }
 - (void)onTitleChange:(NSNotification *)note;
 - (void)onExit:(NSNotification *)note;
+- (void)onElevatedChange:(NSNotification *)note;
 @end
 
 @implementation ViewObserver
@@ -46,6 +50,11 @@ static int gFailed = 0;
 - (void)onExit:(NSNotification *)note {
     exitNotifCount++;
     lastExitObject = [note object];
+}
+- (void)onElevatedChange:(NSNotification *)note {
+    elevatedNotifCount++;
+    lastElevatedObject = [note object];
+    lastElevatedState = [(LTTerminalView *)[note object] isElevated];
 }
 @end
 
@@ -132,15 +141,22 @@ int main(void) {
                                              selector:@selector(onExit:)
                                                  name:LTTerminalDidExit
                                                object:view];
+    [[NSNotificationCenter defaultCenter] addObserver:obs
+                                             selector:@selector(onElevatedChange:)
+                                                 name:LTTerminalElevatedDidChange
+                                               object:view];
 
     // 1. Verify initial state before startShell
     LT_ASSERT([[view terminalTitle] isEqualToString:@"Terminal"],
               "Expected initial title 'Terminal', got '%s'", [[view terminalTitle] UTF8String]);
     LT_ASSERT(![view hasExited], "Expected hasExited=NO before startShell");
+    LT_ASSERT(![view isElevated], "Expected isElevated=NO before startShell");
 
     // 2. Start real interactive shell
     [view startShell];
     pumpRunLoopMs(350);
+    LT_ASSERT([view isElevated] == (geteuid() == 0),
+              "Expected isElevated=%d matching euid=%u", (geteuid() == 0), (unsigned)geteuid());
 
     // 3. Trigger OSC title change + ANSI color + Unicode via keyboard events
     sendSyntheticText(view, win,
@@ -394,6 +410,7 @@ int main(void) {
               "Expected LTTerminalDidExit notification with object==view (count=%d)",
               obs->exitNotifCount);
     LT_ASSERT([view hasExited], "Expected hasExited=YES after shell exit");
+    LT_ASSERT(![view isElevated], "Expected isElevated=NO after shell exit");
 
     // 10. Verify stopShell on an active second view tears down cleanly
     LTTerminalView *view2 = [[LTTerminalView alloc] initWithFrame:NSMakeRect(0, 0, 640, 400)];

@@ -6,7 +6,7 @@ Choose **All Apps → Terminal** in LumenStep or run `./lumen terminal` from the
 
 ## Where commands run
 
-**All Apps → Terminal** uses your normal account shell, home directory, devices and permissions in the installed desktop. New tabs and windows use the same environment. Run `pwd`, `id` and `echo "$HOME"` to check the current context. Normal authorization rules apply, including for `sudo` where configured. Save work before logging out.
+**All Apps → Terminal** uses your normal account shell, home directory, devices and permissions in the installed desktop. New tabs and windows use the same environment. Run `pwd`, `id` and `echo "$HOME"` to check the current context. Normal authorization rules apply, including for `sudo` where configured. Each tab’s status dot is green while a session is running, turns red while a foreground process runs with elevated privileges (such as `sudo`, `su`, `doas`, `pkexec`, or `run0`), and turns gray after the shell exits. Save work before logging out.
 
 Nested development sessions and the optional Preview login use isolated homes. The nested personal directory maps to `~/LumenStep/` on the host.
 

@@ -15,6 +15,7 @@
     LTTerminalView *terminalView;
     NSString *title;
     BOOL exited;
+    BOOL elevated;
     NSUInteger tabNumber;
 }
 - (id)initWithView:(LTTerminalView *)view tabNumber:(NSUInteger)num;
@@ -24,6 +25,8 @@
 - (void)setTitle:(NSString *)newTitle;
 - (BOOL)hasExited;
 - (void)setExited:(BOOL)flag;
+- (BOOL)isElevated;
+- (void)setElevated:(BOOL)flag;
 - (NSUInteger)tabNumber;
 @end
 

@@ -6,11 +6,13 @@
 #import "LTSession.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pty.h>
 #include <pwd.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -72,6 +74,8 @@ static const uint8_t LTPalette16[16][3] = {
 - (void)_updateWriteWatcher;
 - (void)_handleEOFOrExit;
 - (void)_flushDirtyNotifications;
+- (void)_setElevated:(BOOL)next notify:(BOOL)notify;
+- (void)_refreshElevatedStateNotify:(BOOL)notify;
 @end
 
 @implementation LTWeakTimerTarget
@@ -268,6 +272,251 @@ static void lt_free_str_array(char **arr) {
     free(arr);
 }
 
+static BOOL lt_exe_is_systemd_run(const char *exe) {
+    if (!exe || exe[0] == '\0') return NO;
+    size_t len = strlen(exe);
+    static const char kDeleted[] = " (deleted)";
+    size_t delLen = sizeof(kDeleted) - 1;
+    if (len > delLen && memcmp(exe + len - delLen, kDeleted, delLen) == 0) {
+        len -= delLen;
+    }
+    static const char kTarget[] = "systemd-run";
+    size_t targetLen = sizeof(kTarget) - 1;
+    if (len < targetLen) return NO;
+    if (memcmp(exe + len - targetLen, kTarget, targetLen) != 0) return NO;
+    return (len == targetLen || exe[len - targetLen - 1] == '/');
+}
+
+static BOOL lt_parse_proc_status_elevated(const char *buf, size_t len,
+                                          const char *exePath, BOOL *outNeedExe) {
+    if (outNeedExe) *outNeedExe = NO;
+    if (!buf || len == 0) return NO;
+
+    char comm[64];
+    comm[0] = '\0';
+
+    const char *p = buf;
+    const char *end = buf + len;
+    while (p < end) {
+        const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *lineEnd = nl ? nl : end;
+        size_t lineLen = (size_t)(lineEnd - p);
+
+        if (lineLen > 5 && memcmp(p, "Name:", 5) == 0) {
+            const char *v = p + 5;
+            while (v < lineEnd && (*v == ' ' || *v == '\t')) v++;
+            const char *ve = lineEnd;
+            while (ve > v && (ve[-1] == '\r' || ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+            size_t clen = (size_t)(ve - v);
+            if (clen >= sizeof(comm)) clen = sizeof(comm) - 1;
+            memcpy(comm, v, clen);
+            comm[clen] = '\0';
+        } else if (lineLen > 4 && memcmp(p, "Uid:", 4) == 0) {
+            const char *v = p + 4;
+            int field;
+            for (field = 0; field < 4; field++) {
+                while (v < lineEnd && (*v == ' ' || *v == '\t')) v++;
+                if (v >= lineEnd || !isdigit((unsigned char)*v)) break;
+                unsigned long uidVal = 0;
+                while (v < lineEnd && isdigit((unsigned char)*v)) {
+                    if (uidVal < 1000000000UL) {
+                        uidVal = uidVal * 10UL + (unsigned long)(*v - '0');
+                    }
+                    v++;
+                }
+                if (v < lineEnd && *v != ' ' && *v != '\t' && *v != '\r') {
+                    break;
+                }
+                if (uidVal == 0) {
+                    return YES;
+                }
+            }
+        }
+
+        p = nl ? (nl + 1) : end;
+    }
+
+    if (strcmp(comm, "run0") == 0) {
+        if (exePath) {
+            return lt_exe_is_systemd_run(exePath);
+        }
+        if (outNeedExe) {
+            *outNeedExe = YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL lt_pid_is_elevated(pid_t pid, pid_t shellPid) {
+    if (pid <= 0) return NO;
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%ld/status", (long)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        // Under hidepid=1/2, an elevated foreground process may be hidden from /proc.
+        if ((errno == EACCES || errno == ENOENT) && pid != shellPid &&
+            kill(pid, 0) == -1 && errno == EPERM) {
+            return YES;
+        }
+        return NO;
+    }
+
+    char buf[4096];
+    size_t total = 0;
+    while (total < sizeof(buf) - 1) {
+        ssize_t n = read(fd, buf + total, sizeof(buf) - 1 - total);
+        if (n > 0) {
+            total += (size_t)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+    close(fd);
+    buf[total] = '\0';
+
+    BOOL needExe = NO;
+    if (lt_parse_proc_status_elevated(buf, total, NULL, &needExe)) {
+        return YES;
+    }
+    if (needExe) {
+        char exeLink[64];
+        char exeBuf[512];
+        snprintf(exeLink, sizeof(exeLink), "/proc/%ld/exe", (long)pid);
+        ssize_t rlen = readlink(exeLink, exeBuf, sizeof(exeBuf) - 1);
+        if (rlen > 0) {
+            exeBuf[rlen] = '\0';
+            return lt_exe_is_systemd_run(exeBuf);
+        }
+    }
+    return NO;
+}
+
+static int lt_collect_child_pids(pid_t pid, pid_t *outPids, int maxOut) {
+    if (pid <= 0 || !outPids || maxOut <= 0) return 0;
+    char taskDirPath[64];
+    snprintf(taskDirPath, sizeof(taskDirPath), "/proc/%ld/task", (long)pid);
+    DIR *dir = opendir(taskDirPath);
+    if (!dir) return 0;
+
+    int count = 0;
+    struct dirent *ent;
+    while (count < maxOut && (ent = readdir(dir)) != NULL) {
+        if (!isdigit((unsigned char)ent->d_name[0])) continue;
+        char childPath[128];
+        int plen = snprintf(childPath, sizeof(childPath), "/proc/%ld/task/%s/children",
+                            (long)pid, ent->d_name);
+        if (plen <= 0 || (size_t)plen >= sizeof(childPath)) continue;
+
+        int fd = open(childPath, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        char buf[2048];
+        size_t total = 0;
+        while (total < sizeof(buf) - 1) {
+            ssize_t n = read(fd, buf + total, sizeof(buf) - 1 - total);
+            if (n > 0) total += (size_t)n;
+            else if (n < 0 && errno == EINTR) continue;
+            else break;
+        }
+        close(fd);
+        buf[total] = '\0';
+
+        const char *cur = buf;
+        while (count < maxOut && *cur != '\0') {
+            while (*cur == ' ' || *cur == '\t' || *cur == '\n' || *cur == '\r') cur++;
+            if (!isdigit((unsigned char)*cur)) break;
+            char *endptr = NULL;
+            long val = strtol(cur, &endptr, 10);
+            if (endptr == cur) break;
+            cur = endptr;
+            if (val > 0) {
+                pid_t cpid = (pid_t)val;
+                BOOL dup = NO;
+                int j;
+                for (j = 0; j < count; j++) {
+                    if (outPids[j] == cpid) {
+                        dup = YES;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    outPids[count++] = cpid;
+                }
+            }
+        }
+    }
+    closedir(dir);
+    return count;
+}
+
+static BOOL lt_session_has_elevated_foreground(int masterFd, pid_t childPid) {
+    if (masterFd < 0 || childPid <= 0) return NO;
+
+    pid_t fgPgrp = tcgetpgrp(masterFd);
+    if (fgPgrp <= 0) {
+        fgPgrp = childPid;
+    }
+
+    // Fast path: check the foreground process group leader directly.
+    if (lt_pid_is_elevated(fgPgrp, childPid)) {
+        return YES;
+    }
+
+    // Walk the tab's descendant tree (bounded) to catch pipelines
+    // (e.g. `echo hi | sudo tee ...`), dead pipeline leaders, non-job-control
+    // subshells (`sh -c "sudo ..."`), and foreground nested-PTY wrappers.
+    enum { kMaxScan = 128 };
+    pid_t queue[kMaxScan];
+    BOOL inFg[kMaxScan];
+    int qHead = 0;
+    int qTail = 0;
+
+    queue[qTail] = childPid;
+    inFg[qTail] = (getpgid(childPid) == fgPgrp);
+    qTail++;
+    if (fgPgrp != childPid && qTail < kMaxScan) {
+        queue[qTail] = fgPgrp;
+        inFg[qTail] = YES;
+        qTail++;
+    }
+
+    while (qHead < qTail) {
+        pid_t pid = queue[qHead];
+        BOOL nodeInFg = inFg[qHead];
+        qHead++;
+
+        if (nodeInFg && pid != fgPgrp) {
+            if (lt_pid_is_elevated(pid, childPid)) {
+                return YES;
+            }
+        }
+
+        BOOL childInheritsFg = (pid != childPid && nodeInFg);
+        pid_t children[64];
+        int nChildren = lt_collect_child_pids(pid, children, 64);
+        int i;
+        for (i = 0; i < nChildren && qTail < kMaxScan; i++) {
+            pid_t cpid = children[i];
+            BOOL seen = NO;
+            int j;
+            for (j = 0; j < qTail; j++) {
+                if (queue[j] == cpid) {
+                    seen = YES;
+                    break;
+                }
+            }
+            if (seen) continue;
+            pid_t cpgid = getpgid(cpid);
+            queue[qTail] = cpid;
+            inFg[qTail] = childInheritsFg || (cpgid > 0 && cpgid == fgPgrp);
+            qTail++;
+        }
+    }
+
+    return NO;
+}
+
 @implementation LTSession
 
 - (void)_initVTermWithRows:(int)r cols:(int)c {
@@ -327,6 +576,7 @@ static void lt_free_str_array(char **arr) {
         started = NO;
         running = NO;
         exited = NO;
+        elevated = NO;
         exitStatus = 0;
         watchingRead = NO;
         watchingWrite = NO;
@@ -528,6 +778,7 @@ static void lt_free_str_array(char **arr) {
     started = YES;
     running = YES;
     exited = NO;
+    elevated = NO;
     exitStatus = 0;
     [pendingWriteData setLength:0];
 
@@ -550,6 +801,7 @@ static void lt_free_str_array(char **arr) {
                                        userInfo:nil
                                         repeats:YES] retain];
     [rl addTimer:reapTimer forMode:NSDefaultRunLoopMode];
+    [self _refreshElevatedStateNotify:YES];
 
     return YES;
 }
@@ -668,6 +920,7 @@ static void lt_free_str_array(char **arr) {
     if (started) {
         exited = YES;
     }
+    [self _setElevated:NO notify:(notify && wasRunning)];
 
     if (notify && wasRunning && delegate &&
         [delegate respondsToSelector:@selector(terminalSessionDidExit:status:)]) {
@@ -681,6 +934,34 @@ static void lt_free_str_array(char **arr) {
 
 - (BOOL)hasExited {
     return exited;
+}
+
+- (BOOL)isElevated {
+    return running && elevated;
+}
+
++ (BOOL)isProcStatusElevated:(NSString *)statusText exePath:(NSString *)exePath {
+    if (!statusText || [statusText length] == 0) return NO;
+    const char *utf8 = [statusText UTF8String];
+    if (!utf8) return NO;
+    const char *exeUtf8 = (exePath && [exePath length] > 0) ? [exePath UTF8String] : NULL;
+    return lt_parse_proc_status_elevated(utf8, strlen(utf8), exeUtf8, NULL);
+}
+
+- (void)_setElevated:(BOOL)next notify:(BOOL)notify {
+    if (elevated == next) return;
+    elevated = next;
+    if (notify && delegate &&
+        [delegate respondsToSelector:@selector(terminalSession:didChangeElevated:)]) {
+        [delegate terminalSession:self didChangeElevated:elevated];
+    }
+}
+
+- (void)_refreshElevatedStateNotify:(BOOL)notify {
+    BOOL next = (running && masterFd >= 0 && childPid > 0)
+        ? lt_session_has_elevated_foreground(masterFd, childPid)
+        : NO;
+    [self _setElevated:next notify:notify];
 }
 
 - (int)exitStatus {
@@ -940,6 +1221,7 @@ static void lt_free_str_array(char **arr) {
 
     running = NO;
     exited = YES;
+    [self _setElevated:NO notify:YES];
 
     if (delegate && [delegate respondsToSelector:@selector(terminalSessionDidExit:status:)]) {
         [delegate terminalSessionDidExit:self status:exitStatus];
@@ -964,6 +1246,8 @@ static void lt_free_str_array(char **arr) {
         if (running) {
             [self _handleEOFOrExit];
         }
+    } else {
+        [self _refreshElevatedStateNotify:YES];
     }
 }
 

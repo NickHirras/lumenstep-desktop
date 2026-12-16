@@ -14,7 +14,7 @@ objc_flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Wextra -Wno-expansi
 base_libs="$(gnustep-config --base-libs) -lvterm -lutil"
 gui_libs="$(gnustep-config --gui-libs) -lvterm -lutil"
 
-echo "=== [1/2] Building and running LTSession headless engine tests ==="
+echo "=== [1/3] Building and running LTSession headless engine tests ==="
 gcc $objc_flags \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/tests/test_session.m" \
@@ -23,7 +23,7 @@ gcc $objc_flags \
 
 "$build_dir/test_session"
 
-echo "=== [2/2] Building and running LTTerminalView AppKit tests under Xvfb ==="
+echo "=== [2/3] Building and running LTTerminalView AppKit tests under Xvfb ==="
 gcc $objc_flags \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/LTTerminalView.m" \
@@ -32,4 +32,15 @@ gcc $objc_flags \
     -o "$build_dir/test_view"
 
 xvfb-run -a "$build_dir/test_view"
-echo "=== All LumenStep Terminal engine tests PASSED ==="
+
+echo "=== [3/3] Building and running LTWindow status indicator tests under Xvfb ==="
+gcc $objc_flags -Wno-unused-parameter -I"$repo_dir/terminal" \
+    "$repo_dir/terminal/LTSession.m" \
+    "$repo_dir/terminal/LTTerminalView.m" \
+    "$repo_dir/terminal/LTWindow.m" \
+    "$repo_dir/terminal/tests/test_window.m" \
+    $gui_libs \
+    -o "$build_dir/test_window"
+
+xvfb-run -a "$build_dir/test_window"
+echo "=== All LumenStep Terminal tests PASSED ==="

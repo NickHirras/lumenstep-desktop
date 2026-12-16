@@ -30,6 +30,8 @@ static int gFailed = 0;
     int exitCount;
     int bellCount;
     int clearScrollbackCount;
+    int elevatedChangeCount;
+    BOOL lastElevated;
     NSUInteger pushedLinesTotal;
     NSString *lastTitle;
     int lastExitStatus;
@@ -67,6 +69,11 @@ static int gFailed = 0;
     (void)session;
     exitCount++;
     lastExitStatus = status;
+}
+- (void)terminalSession:(LTSession *)session didChangeElevated:(BOOL)elevated {
+    (void)session;
+    elevatedChangeCount++;
+    lastElevated = elevated;
 }
 @end
 
@@ -316,6 +323,147 @@ static void testStubbornChildCleanup(void) {
     [s release];
 }
 
+static void testElevatedPrivilegeDetection(void) {
+    printf("[Test] Elevated privilege detection (/proc status parser & live PTY)...\n");
+
+    // 1. Pure parser unit tests
+    LT_ASSERT(![LTSession isProcStatusElevated:@"Name:\tbash\nUid:\t1000\t1000\t1000\t1000\n"
+                                       exePath:@"/usr/bin/bash"],
+              "Normal UID 1000 process must not be elevated");
+    LT_ASSERT([LTSession isProcStatusElevated:@"Name:\tsudo\nUid:\t1000\t0\t0\t0\n"
+                                      exePath:nil],
+              "Setuid-root process (euid=0) must be elevated");
+    LT_ASSERT([LTSession isProcStatusElevated:@"Name:\tbash\nUid:\t0\t0\t0\t0\n"
+                                      exePath:nil],
+              "Root shell (uid=0) must be elevated");
+    LT_ASSERT([LTSession isProcStatusElevated:@"Name:\tsudo\nUid:\t1000\t1000\t0\t1000\n"
+                                      exePath:nil],
+              "Saved setuid-root (suid=0) must be elevated");
+    LT_ASSERT([LTSession isProcStatusElevated:@"Name:\ttool\nUid:\t1000\t1000\t1000\t0\n"
+                                      exePath:nil],
+              "Filesystem uid=0 must be elevated");
+    LT_ASSERT([LTSession isProcStatusElevated:@"Name:\trun0\nUid:\t1000\t1000\t1000\t1000\n"
+                                      exePath:@"/usr/bin/systemd-run"],
+              "run0 backed by /usr/bin/systemd-run must be elevated");
+    LT_ASSERT([LTSession isProcStatusElevated:@"Name:\trun0\nUid:\t1000\t1000\t1000\t1000\n"
+                                      exePath:@"/usr/bin/systemd-run (deleted)"],
+              "run0 backed by upgraded systemd-run (deleted) must be elevated");
+    LT_ASSERT(![LTSession isProcStatusElevated:@"Name:\trun0\nUid:\t1000\t1000\t1000\t1000\n"
+                                       exePath:@"/usr/local/bin/run0"],
+              "Arbitrary binary named run0 must not be elevated");
+    LT_ASSERT(![LTSession isProcStatusElevated:@"Name:\trun0\nUid:\t1000\t1000\t1000\t1000\n"
+                                       exePath:nil],
+              "run0 without verified systemd-run exe must not be elevated");
+    LT_ASSERT(![LTSession isProcStatusElevated:@"Name:\tsh\nUid:\tfoo\t0abc\t1000\t1000\n"
+                                       exePath:nil],
+              "Malformed Uid line must not falsely report elevated");
+    LT_ASSERT(![LTSession isProcStatusElevated:@"" exePath:nil],
+              "Empty status must not report elevated");
+
+    // 2. Live PTY session test
+    if (geteuid() == 0) {
+        // Container root: root shell is elevated, clears to NO on exit.
+        TestDelegate *del = [[TestDelegate alloc] init];
+        LTSession *rootSess = [[LTSession alloc] initWithRows:24 cols:80 maxScrollback:100];
+        [rootSess setDelegate:del];
+        LT_ASSERT(![rootSess isElevated], "Unstarted session must not be elevated");
+        LT_ASSERT([rootSess startWithShell:@"/bin/sh" arguments:nil workingDirectory:@"/tmp"],
+                  "Expected root /bin/sh to start");
+        [rootSess writeString:@"echo ROOT_READY\r"];
+        LT_ASSERT(waitForText(rootSess, @"ROOT_READY", 3000), "Expected root shell ready");
+        [rootSess pollIO];
+        LT_ASSERT([rootSess isElevated], "Expected root shell session to report isElevated=YES");
+        LT_ASSERT(del->elevatedChangeCount >= 1 && del->lastElevated == YES,
+                  "Expected delegate notification for elevated=YES");
+
+        [rootSess writeString:@"exit 0\r"];
+        LT_ASSERT(waitForExit(rootSess, 3000), "Expected root shell to exit");
+        LT_ASSERT(![rootSess isElevated], "Expected exited root session to report isElevated=NO");
+        LT_ASSERT(del->lastElevated == NO, "Expected delegate notification for elevated=NO on exit");
+        [rootSess setDelegate:nil];
+        [rootSess release];
+        [del release];
+
+        // Drop privileges with setpriv to verify a live non-root PTY session reports NO,
+        // and verify live YES -> NO -> YES foreground privilege transitions in interactive bash.
+        if (access("/usr/bin/setpriv", X_OK) == 0) {
+            LTSession *userSess = [[LTSession alloc] initWithRows:24 cols:80 maxScrollback:100];
+            NSArray *args = [NSArray arrayWithObjects:
+                @"--reuid=1000", @"--regid=1000", @"--clear-groups", @"/bin/sh", nil];
+            LT_ASSERT([userSess startWithShell:@"/usr/bin/setpriv"
+                                     arguments:args
+                              workingDirectory:@"/tmp"],
+                      "Expected setpriv non-root shell to start");
+            [userSess writeString:@"echo USER_SHELL_READY\r"];
+            LT_ASSERT(waitForText(userSess, @"USER_SHELL_READY", 3000),
+                      "Expected non-root shell ready");
+            [userSess pollIO];
+            LT_ASSERT(![userSess isElevated],
+                      "Expected non-root UID 1000 PTY session to report isElevated=NO");
+            [userSess stop];
+            [userSess release];
+
+            TestDelegate *tDel = [[TestDelegate alloc] init];
+            LTSession *transSess = [[LTSession alloc] initWithRows:24 cols:80 maxScrollback:100];
+            [transSess setDelegate:tDel];
+            NSArray *bashArgs = [NSArray arrayWithObjects:@"--norc", @"--noprofile", @"-i", nil];
+            LT_ASSERT([transSess startWithShell:@"/bin/bash"
+                                      arguments:bashArgs
+                               workingDirectory:@"/tmp"],
+                      "Expected interactive root bash to start");
+            [transSess writeString:@"echo TRANS_READY\r"];
+            LT_ASSERT(waitForText(transSess, @"TRANS_READY", 3000),
+                      "Expected interactive root bash ready");
+            [transSess pollIO];
+            LT_ASSERT([transSess isElevated], "Expected root bash prompt to report isElevated=YES");
+
+            // Run a foreground non-root job -> foreground pgrp drops to UID 1000 -> isElevated=NO
+            [transSess writeString:@"setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'echo CHILD_1000; sleep 10'\r"];
+            LT_ASSERT(waitForText(transSess, @"CHILD_1000", 3000),
+                      "Expected non-root foreground child to start");
+            [transSess pollIO];
+            LT_ASSERT(![transSess isElevated],
+                      "Expected foreground UID 1000 job in root bash to report isElevated=NO");
+            LT_ASSERT(tDel->lastElevated == NO,
+                      "Expected delegate callback transitioning to elevated=NO");
+
+            // Interrupt with Ctrl+C -> foreground returns to root bash -> isElevated=YES
+            [transSess sendUnichar:'c' modifiers:VTERM_MOD_CTRL];
+            usleep(150000);
+            [transSess writeString:@"echo BACK_TO_ROOT\r"];
+            LT_ASSERT(waitForText(transSess, @"BACK_TO_ROOT", 3000),
+                      "Expected prompt to return to root bash after Ctrl+C");
+            [transSess pollIO];
+            LT_ASSERT([transSess isElevated],
+                      "Expected returning to root bash prompt to report isElevated=YES");
+            LT_ASSERT(tDel->lastElevated == YES,
+                      "Expected delegate callback transitioning back to elevated=YES");
+
+            [transSess stop];
+            [transSess setDelegate:nil];
+            [transSess release];
+            [tDel release];
+        }
+    } else {
+        // Non-root user: normal shell & normal foreground commands must report isElevated=NO.
+        TestDelegate *del = [[TestDelegate alloc] init];
+        LTSession *userSess = [[LTSession alloc] initWithRows:24 cols:80 maxScrollback:100];
+        [userSess setDelegate:del];
+        LT_ASSERT([userSess startWithShell:@"/bin/sh" arguments:nil workingDirectory:@"/tmp"],
+                  "Expected non-root /bin/sh to start");
+        [userSess writeString:@"echo NONROOT_READY\r"];
+        LT_ASSERT(waitForText(userSess, @"NONROOT_READY", 3000), "Expected non-root shell ready");
+        [userSess pollIO];
+        LT_ASSERT(![userSess isElevated], "Expected non-root shell to report isElevated=NO");
+        LT_ASSERT(del->elevatedChangeCount == 0, "Expected 0 elevated transitions for normal shell");
+        [userSess stop];
+        LT_ASSERT(![userSess isElevated], "Expected stopped session to report isElevated=NO");
+        [userSess setDelegate:nil];
+        [userSess release];
+        [del release];
+    }
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
 
@@ -324,6 +472,7 @@ int main(void) {
     testTitleScrollbackAndSearch();
     testInteractiveShellResizeCtrlAndExit();
     testStubbornChildCleanup();
+    testElevatedPrivilegeDetection();
 
     printf("LTSession tests complete: %d passed, %d failed\n", gPassed, gFailed);
     [pool release];

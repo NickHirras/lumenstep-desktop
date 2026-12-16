@@ -12,6 +12,7 @@
 
 NSString *const LTTerminalTitleDidChange = @"LTTerminalTitleDidChange";
 NSString *const LTTerminalDidExit = @"LTTerminalDidExit";
+NSString *const LTTerminalElevatedDidChange = @"LTTerminalElevatedDidChange";
 
 static const NSUInteger LTDefaultMaxScrollback = 10000;
 #import "LTFontSettings.h"
@@ -534,6 +535,10 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     return session ? [session hasExited] : NO;
 }
 
+- (BOOL)isElevated {
+    return session ? [session isElevated] : NO;
+}
+
 - (void)copy:(id)sender {
     (void)sender;
     [LTContextMenuView dismissInWindow:[self window]];
@@ -1051,6 +1056,13 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
     [self _stopBlinkTimer];
     [self setNeedsDisplay:YES];
     [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalDidExit
+                                                        object:self];
+}
+
+- (void)terminalSession:(LTSession *)s didChangeElevated:(BOOL)isElevated {
+    (void)s;
+    (void)isElevated;
+    [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalElevatedDidChange
                                                         object:self];
 }
 

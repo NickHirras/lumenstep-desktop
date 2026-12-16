@@ -7,6 +7,7 @@
 
 extern NSString *const LTTerminalTitleDidChange;
 extern NSString *const LTTerminalDidExit;
+extern NSString *const LTTerminalElevatedDidChange;
 
 @class LTSession;
 
@@ -67,6 +68,7 @@ extern NSString *const LTTerminalDidExit;
 - (void)stopShell;
 - (NSString *)terminalTitle;
 - (BOOL)hasExited;
+- (BOOL)isElevated;
 - (void)copy:(id)sender;
 - (void)paste:(id)sender;
 - (void)clearScrollback:(id)sender;
