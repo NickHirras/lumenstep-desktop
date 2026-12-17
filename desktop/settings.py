@@ -34,6 +34,14 @@ audio_devices = media.audio_devices
 audio_request = media.audio_request
 
 
+_INDICATOR_CSS = b"""
+#bar button > image,
+#bar button > box > image,
+#bar button > widget > box > image {color:white;}
+#bar button.indicator {padding:0 6px;}
+"""
+
+
 def status(selected_webcam=None):
     data = dict(device='', ip='', gateway='', connection='', internet='Unknown', wireless=None,
                 volume=None, mute=False, input_volume=None, input_mute=False)
@@ -140,10 +148,7 @@ class Settings:
         self.selected_webcam = media.load_selected_webcam(PERSONAL)
         self.data = {}
         css = Gtk.CssProvider()
-        css.load_from_data(b"""
-        #bar button image {color:white;}
-        #bar button.indicator {padding:0 6px;}
-        """)
+        css.load_from_data(_INDICATOR_CSS)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 801)
         self.sound = self.indicator(bar, 'audio-volume-high', 'Media controls', self.quick_sound)
         self.sound.add_events(Gdk.EventMask.SCROLL_MASK)

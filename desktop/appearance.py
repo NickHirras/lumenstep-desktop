@@ -761,13 +761,19 @@ def build_shell_css(
     font-weight: bold;
     font-size: {logo_size}px;
 }}
-#bar button.indicator label {{
+#bar button.indicator > label,
+#bar button.indicator > box > label,
+#bar button.indicator > widget > box > label {{
     color: {c['panel_fg']};
     font-family: {css_family};
     font-size: {indicator_size}px;
 }}
-#bar button image,
-#bar button.indicator image {{
+#bar button > image,
+#bar button > box > image,
+#bar button > widget > box > image,
+#bar button.indicator > image,
+#bar button.indicator > box > image,
+#bar button.indicator > widget > box > image {{
     color: {c['panel_fg']};
 }}
 #bar button:hover,

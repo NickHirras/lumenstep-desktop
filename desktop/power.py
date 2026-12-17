@@ -10,6 +10,15 @@ from gi.repository import Gtk, GLib, Gdk
 SYS_ROOT = Path('/sys')
 PROC_ROOT = Path('/proc')
 _CSS_SCREENS = set()
+_STYLE_DATA = b"""
+#bar button.indicator > label,
+#bar button.indicator > box > label,
+#bar button.indicator > widget > box > label {color:white; font:12px Inter;}
+#bar button.indicator > image,
+#bar button.indicator > box > image,
+#bar button.indicator > widget > box > image {color:white;}
+#preferences .power-warning {color:#9a3412; font:13px Inter;}
+"""
 
 
 def _ensure_css():
@@ -17,11 +26,7 @@ def _ensure_css():
     if screen is None or screen in _CSS_SCREENS:
         return
     provider = Gtk.CssProvider()
-    provider.load_from_data(b"""
-    #bar button.indicator label {color:white; font:12px Inter;}
-    #bar button.indicator image {color:white;}
-    #preferences .power-warning {color:#9a3412; font:13px Inter;}
-    """)
+    provider.load_from_data(_STYLE_DATA)
     Gtk.StyleContext.add_provider_for_screen(screen, provider, 802)
     _CSS_SCREENS.add(screen)
 

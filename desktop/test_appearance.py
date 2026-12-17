@@ -554,6 +554,151 @@ class AppearancePaneGtkTests(unittest.TestCase):
         sub_pad = sub_ctx.get_padding(sub_ctx.get_state())
         self.assertEqual((sub_pad.left, sub_pad.right), (16, 16))
 
+    def test_attached_panel_indicator_menu_keeps_light_and_dark_contrast(self):
+        # StatusNotifier menus (such as nm-applet) attach to panel indicator/tray buttons
+        # under #bar. Panel indicator rules must not bleed white panel_fg or indicator_size
+        # into attached menus or their submenus while keeping panel icons/labels styled.
+        gi.require_version('GtkLayerShell', '0.1')
+        import power
+        import settings
+        import shell
+
+        screen = Gdk.Screen.get_default()
+        base_providers = []
+        for prio, css in (
+            (800, shell._STYLE_DATA),
+            (801, settings._INDICATOR_CSS),
+            (802, power._STYLE_DATA),
+        ):
+            p = Gtk.CssProvider()
+            p.load_from_data(css)
+            Gtk.StyleContext.add_provider_for_screen(screen, p, prio)
+            base_providers.append(p)
+
+        menus = []
+        try:
+            _win, _app_box, _typo_box, pane = self._make_settings_shell(personal=False)
+            self.assertEqual(pane._css_errors, [])
+
+            panel_win = Gtk.Window()
+            bar = Gtk.Box()
+            bar.set_name('bar')
+
+            net_btn = Gtk.Button()
+            net_btn.get_style_context().add_class('indicator')
+            net_img = Gtk.Image.new_from_icon_name('network-wireless-signal-excellent-symbolic', Gtk.IconSize.MENU)
+            net_btn.set_image(net_img)
+            bar.pack_end(net_btn, False, False, 0)
+
+            bat_btn = Gtk.Button()
+            bat_btn.get_style_context().add_class('indicator')
+            bat_box = Gtk.Box(spacing=4)
+            bat_img = Gtk.Image.new_from_icon_name('battery-good-symbolic', Gtk.IconSize.MENU)
+            bat_lbl = Gtk.Label(label='85%')
+            bat_box.pack_start(bat_img, False, False, 0)
+            bat_box.pack_start(bat_lbl, False, False, 0)
+            bat_btn.add(bat_box)
+            bar.pack_end(bat_btn, False, False, 0)
+
+            cap_btn = Gtk.Button()
+            cap_btn.get_style_context().add_class('indicator')
+            cap_img = Gtk.Image.new_from_icon_name('camera-photo-symbolic', Gtk.IconSize.MENU)
+            cap_btn.add(cap_img)
+            bar.pack_end(cap_btn, False, False, 0)
+
+            tray_btn = Gtk.Button()
+            tray_img = Gtk.Image.new_from_icon_name('application-x-executable-symbolic', Gtk.IconSize.MENU)
+            tray_btn.set_image(tray_img)
+            bar.pack_end(tray_btn, False, False, 0)
+
+            panel_win.add(bar)
+
+            # Menu attached to #bar button.indicator (NetworkManager applet path)
+            net_menu = Gtk.Menu()
+            net_menu.attach_to_widget(net_btn, None)
+            menus.append(net_menu)
+
+            mi_header = Gtk.MenuItem(label='Wi-Fi Networks')
+            mi_header.set_sensitive(False)
+            net_menu.append(mi_header)
+
+            mi_net = Gtk.MenuItem()
+            mi_net_box = Gtk.Box(spacing=6)
+            mi_net_img = Gtk.Image.new_from_icon_name('network-wireless-signal-excellent-symbolic', Gtk.IconSize.MENU)
+            mi_net_lbl = Gtk.Label(label='homeweb')
+            mi_net_box.pack_start(mi_net_img, False, False, 0)
+            mi_net_box.pack_start(mi_net_lbl, False, False, 0)
+            mi_net.add(mi_net_box)
+            net_menu.append(mi_net)
+
+            mi_check = Gtk.CheckMenuItem(label='Enable Wi-Fi')
+            mi_check.set_active(True)
+            net_menu.append(mi_check)
+
+            submenu = Gtk.Menu()
+            mi_sub = Gtk.MenuItem(label='Guest Wi-Fi')
+            submenu.append(mi_sub)
+            mi_parent = Gtk.MenuItem(label='Available networks')
+            mi_parent.set_submenu(submenu)
+            net_menu.append(mi_parent)
+
+            # Menu attached to plain #bar button (other tray items)
+            tray_menu = Gtk.Menu()
+            tray_menu.attach_to_widget(tray_btn, None)
+            menus.append(tray_menu)
+            tray_mi = Gtk.MenuItem()
+            tray_mi_box = Gtk.Box(spacing=6)
+            tray_mi_img = Gtk.Image.new_from_icon_name('dialog-information-symbolic', Gtk.IconSize.MENU)
+            tray_mi_lbl = Gtk.Label(label='Tray Action')
+            tray_mi_box.pack_start(tray_mi_img, False, False, 0)
+            tray_mi_box.pack_start(tray_mi_lbl, False, False, 0)
+            tray_mi.add(tray_mi_box)
+            tray_menu.append(tray_mi)
+
+            panel_win.show_all()
+            net_menu.show_all()
+            submenu.show_all()
+            tray_menu.show_all()
+            self._windows.append(panel_win)
+            _pump_gtk()
+
+            for scheme, tinted in (('light', False), ('light', True), ('dark', False)):
+                pane.set_mode(scheme)
+                pane.set_tinted(tinted)
+                _pump_gtk()
+                pal = appearance.compute_palette(scheme, pane.effective_accent(), tinted)
+
+                # Panel indicator icons & labels remain styled with panel_fg.
+                for w in (net_btn.get_image(), bat_img, bat_lbl, cap_img, tray_btn.get_image()):
+                    self.assertEqual(_rgba_to_rgb255(_fg_rgba(w)), pal['panel_fg'])
+
+                # Menu background and all attached menu labels/icons match menu palette.
+                menu_bg = _rgba_to_rgb255(_bg_rgba(net_menu))
+                self.assertEqual(menu_bg, pal['menu_bg'])
+                for w in (mi_net_lbl, mi_net_img, mi_check.get_child(), mi_sub.get_child(),
+                          tray_mi_lbl, tray_mi_img):
+                    fg = _rgba_to_rgb255(_fg_rgba(w))
+                    self.assertEqual(fg, pal['menu_fg'])
+                    self.assertGreaterEqual(appearance.contrast_ratio(menu_bg, fg), 7.0)
+
+                # Disabled section header keeps fg_disabled (never white panel_fg in light mode).
+                self.assertEqual(_rgba_to_rgb255(_fg_rgba(mi_header.get_child())), pal['fg_disabled'])
+
+                # Menu labels keep the menu font size, not indicator_size.
+                menu_font_px = mi_net_lbl.get_style_context().get_property(
+                    'font', mi_net_lbl.get_style_context().get_state()
+                ).get_size() / 1024.0
+                bat_font_px = bat_lbl.get_style_context().get_property(
+                    'font', bat_lbl.get_style_context().get_state()
+                ).get_size() / 1024.0
+                self.assertGreater(menu_font_px, bat_font_px)
+        finally:
+            for menu in menus:
+                if menu.get_attach_widget():
+                    menu.detach()
+            for p in base_providers:
+                Gtk.StyleContext.remove_provider_for_screen(screen, p)
+
 
 if __name__ == '__main__':
     unittest.main()
