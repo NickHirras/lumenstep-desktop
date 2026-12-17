@@ -188,7 +188,22 @@ index f411791..5f5d948 100644
  	if (osd_state->cycle_view == view) {
  		/*
  		 * If we are the current OSD selected view, cycle
-@@ -185,6 +197,8 @@ osd_cycle(struct server *server, enum lab_cycle_dir direction)
+@@ -167,6 +179,14 @@ osd_begin(struct server *server, enum lab_cycle_dir direction)
+ 		return;
+ 	}
+ 
++	/* The shell dismisses this popup when cycling starts. Restore normal
++	 * focus first so Escape returns to the app, and a quick commit need
++	 * not wait for the client's layer-shell round trip. */
++	struct wlr_layer_surface_v1 *layer = server->seat.focused_layer;
++	if (layer && !strcmp(layer->namespace, "lumenstep-menu")) {
++		seat_set_focus_layer(&server->seat, NULL);
++	}
++
+ 	server->osd_state.cycle_view = get_next_cycle_view(server,
+ 		server->osd_state.cycle_view, direction);
+ 
+@@ -185,6 +205,8 @@ osd_cycle(struct server *server, enum lab_cycle_dir direction)
  	osd_update(server);
  }
  
@@ -197,7 +212,7 @@ index f411791..5f5d948 100644
  void
  osd_finish(struct server *server)
  {
-@@ -206,10 +220,393 @@ osd_finish(struct server *server)
+@@ -206,10 +228,393 @@ osd_finish(struct server *server)
  		server->osd_state.preview_outline = NULL;
  	}
  
@@ -591,7 +606,7 @@ index f411791..5f5d948 100644
  static void
  preview_cycled_view(struct view *view)
  {
-@@ -442,7 +839,8 @@ osd_update(struct server *server)
+@@ -442,7 +847,8 @@ osd_update(struct server *server)
  		goto out;
  	}
  

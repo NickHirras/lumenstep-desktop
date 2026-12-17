@@ -61,28 +61,38 @@
 }
 - (NSMenu *)context {
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Editor"] autorelease];
-    if ([self spell]) {
-        NSRange word = LEWordAt([text string], [text selectedRange].location);
-        if (word.location != NSNotFound) {
-            NSString *value = [[text string] substringWithRange:word];
-            if (LEMisspelled(value))
-                for (NSString *guess in LESuggestions(value)) {
-                    id item = [self add:guess to:menu key:nil];
-                    [item setRepresentedObject:[NSValue valueWithRange:word]];
-                }
-        }
-    }
+    [self add:@"Undo" to:menu key:@"z"];
+    [self add:@"Redo" to:menu key:@"Z"];
+    [menu addItem:[NSMenuItem separatorItem]];
     [self editing:menu];
     [self add:@"Word Wrap" to:menu key:nil];
     for (NSString *name in List(@"Zoom", @"Encoding", @"Line Endings", @"Language"))
         [self submenu:[self options:name] in:menu];
+    if ([self spell]) {
+        NSRange word = LEWordAt([text string], [text selectedRange].location);
+        if (word.location != NSNotFound) {
+            NSString *value = [[text string] substringWithRange:word];
+            NSArray *suggestions = LESuggestions(value);
+            if ([suggestions count]) {
+                [menu addItem:[NSMenuItem separatorItem]];
+                for (NSString *guess in suggestions) {
+                    id item = [self add:guess to:menu key:nil];
+                    [item setRepresentedObject:[NSValue valueWithRange:word]];
+                }
+            }
+        }
+    }
     return menu;
 }
 - (void)menus {
     NSMenu *main = [[[NSMenu alloc] initWithTitle:@"Editor"] autorelease];
     NSMenu *file = [self options:@"File"], *edit = [self options:@"Edit"], *view = [self options:@"View"],
            *settings = [self options:@"Settings"];
-    for (NSMenu *m in List(file, edit, view, settings))
+    NSMenu *app = [self options:@"Editor"];
+    [self submenu:settings in:app];
+    [app addItem:[NSMenuItem separatorItem]];
+    [self add:@"Quit Editor" to:app key:@"q"];
+    for (NSMenu *m in List(app, file, edit, view))
         [self submenu:m in:main];
     [self add:@"New Tab" to:file key:@"n"];
     [self add:@"Open…" to:file key:@"o"];
@@ -94,7 +104,6 @@
     [self add:@"Save As…" to:file key:@"S"];
     [self add:@"Export Plain Text…" to:file key:nil];
     [self add:@"Close Tab" to:file key:@"w"];
-    [self add:@"Quit Editor" to:file key:@"q"];
     [self add:@"Undo" to:edit key:@"z"];
     [self add:@"Redo" to:edit key:@"Z"];
     [self editing:edit];

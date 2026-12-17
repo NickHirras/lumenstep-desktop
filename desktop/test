@@ -122,7 +122,15 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     click 337 55
     python3 /desktop/check-editor-menu.py Formatted
     click 827 578
-    wtype -M ctrl -k a -k c -m ctrl
+    wtype -M ctrl -k a -m ctrl
+    # Copy through Editor's own context menu on native Wayland. This must
+    # preserve the selection and leave the keyboard shortcut usable.
+    point 580 413
+    echo rdown >&3; sleep .08; echo rup >&3; sleep .35
+    grim -g '330,260 700x565' /out/editor-context.png
+    click 640 526
+    timeout 3 wl-paste -n | grep 'The light before sunrise'
+    wtype -M ctrl -k c -m ctrl
     sleep .4
     timeout 3 wl-paste -n | grep 'The light before sunrise'
     wtype -k Right ' Roundtrip'

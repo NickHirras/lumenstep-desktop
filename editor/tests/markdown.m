@@ -28,7 +28,9 @@ int main(void) {
     [c->text insertText:@"What are we doing...\n"];
     assert([c->mode isEqual:@"Plain Text"] && [c->toolbar isHidden]);
     [c command:@"New Tab"];
-    NSMenu *settings = [[[NSApp mainMenu] itemWithTitle:@"Settings"] submenu];
+    NSMenu *app = [[[NSApp mainMenu] itemWithTitle:@"Editor"] submenu];
+    assert([app itemWithTitle:@"Quit Editor"]);
+    NSMenu *settings = [[app itemWithTitle:@"Settings"] submenu];
     assert(![settings itemWithTitle:@"Delay"]);
     NSMenu *save = [[settings itemWithTitle:@"Auto Save"] submenu];
     NSMenu *delay = [[save itemWithTitle:@"After Delay"] submenu];

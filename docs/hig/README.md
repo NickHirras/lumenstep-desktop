@@ -137,8 +137,9 @@ Keep a **36-unit panel per output**. All panels follow keyboard focus. The leadi
 | Focus | Leading panel | Hit targets |
 | --- | --- | --- |
 | Desktop, no app | ✦ **LumenStep** | One system menu button |
-| Mail with a usable app menu | ✦ **Mail** · File · Edit · View · Message | Star opens the system menu. Mail opens About, Settings… and Quit |
-| App without a usable app menu | ✦ **Mail** · File · Edit · View | Star and name form one system menu button. Keep any remaining exports. Drop a disabled name placeholder |
+| Mail | ✦ **Mail** · File · Edit · Message · Window | Star opens the system menu. Mail opens Reading Settings…, Accounts… and Quit Mail |
+| Files | ✦ **Files** · File · View · Go | Star opens the system menu. Files opens Quit Files |
+| App without a usable app menu | ✦ **Example** · File · Edit · View | Star and name form one system menu button. Keep any remaining exports. Drop a disabled name placeholder |
 | App without exports | ✦ **Firefox** | Star and name open the system menu. App commands stay in the client |
 
 Apply this rule in [AppKit](../../desktop/native_panel.py) and [GTK](../../desktop/shell.py). Expose “LumenStep system menu” and the separate app menu to assistive technology when both exist. Keep the star reachable with Super+F10. Never accept app-provided power or session commands in the system menu.
@@ -147,7 +148,7 @@ Follow the menus with flexible space, tray overflow, device indicators, clock an
 
 Native order is **App · File · Edit · View · domain menus · Window · Help**. Omit empty groups. App holds About, Settings… and Quit. Use the object vocabulary of the app, such as Message and Mailbox. Window includes Minimize, Maximize or Restore, Full Screen and the window list. Put shortcuts in their own column. Show checks for persistent choices, disable unavailable actions in place and use an ellipsis only when more input is required. “Save” stays “Save” even if the first save will need a name.
 
-Build one `NSMenu` command tree with target/action, responder-chain routing and validation. Reuse it for the toolbar and shortcuts. The panel renders the focused surface's commands. A panel popup borrows focus without changing its command owner. On a real focus change, discard the old menu and cancel outstanding actions. Revalidate at dispatch. A disconnected bridge must never send a command to the previous window.
+Build one `NSMenu` command tree with target/action, responder-chain routing and validation. Reuse it for the toolbar and shortcuts. The panel renders the focused surface's commands. A single enabled Quit command is enough for a separate app menu. A panel popup borrows focus without changing its command owner. Starting Alt+Tab closes the popup and its submenus. Releasing Alt updates the panel to the chosen window. Escape keeps the original window and leaves the menu closed. On a real focus change, discard the old menu and cancel outstanding actions. Revalidate at dispatch. A disconnected bridge must never send a command to the previous window.
 
 **Rejected** — A fixed LumenStep wordmark beside every app name repeats the desktop identity. A menu row in every native window consumes a line of the document and duplicates the panel. Keep a local version for loss of service.
 

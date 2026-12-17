@@ -419,7 +419,16 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     }
     return [super shouldChangeTextInRange:range replacementString:value];
 }
+// Opt in to the theme's in-window menu on Wayland. Keep the same AppKit
+// command tree for systems that present the menu in a separate window.
+- (NSMenu *)lumenTextMenuForEvent:(NSEvent *)event {
+    return [self menuForEvent:event];
+}
 - (NSMenu *)menuForEvent:(NSEvent *)event {
+    if (owner->detached) {
+        owner->detached = NO;
+        owner->tab->selection = NSMakeRange(owner->tab->base, 0);
+    }
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil], o = [self textContainerOrigin];
     NSUInteger i = [[self layoutManager] glyphIndexForPoint:NSMakePoint(p.x - o.x, p.y - o.y)
                                             inTextContainer:[self textContainer]];

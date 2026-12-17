@@ -427,6 +427,8 @@ static double animationTime(void) {
         sendEvent([NSDictionary dictionaryWithObject:@"pong" forKey:@"kind"]);
     } else if ([kind hasPrefix:@"launcher"]) {
         [launcher receive:message];
+    } else if ([kind isEqual:@"panelDismiss"]) {
+        [panel close];
     } else if ([kind hasPrefix:@"panel"]) {
         [panel receive:message];
     } else if ([kind isEqual:@"mediaControls"] || [kind isEqual:@"controlCapture"]) {

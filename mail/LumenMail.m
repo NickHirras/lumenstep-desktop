@@ -3236,16 +3236,21 @@ static void LMQuitSignal(int sig) {
 - (void)installMainMenu {
     NSMenu *main = [[[NSMenu alloc] initWithTitle:@"Mail"] autorelease];
     NSUInteger cmd = NSCommandKeyMask, cmdShift = NSCommandKeyMask | NSShiftKeyMask;
-    NSMenu *app = [[[NSMenu alloc] initWithTitle:@"File"] autorelease];
-    [[main addItemWithTitle:@"File" action:NULL keyEquivalent:@""] setSubmenu:app];
-    [self item:@"New Message" in:app action:@selector(composeMessage:) target:controller key:@"n" mask:cmd];
-    [self item:@"Get New Mail" in:app action:@selector(refreshMail:) target:controller key:@"N" mask:cmdShift];
-    [app addItem:[NSMenuItem separatorItem]];
-    [self item:@"Open Local Mail" in:app action:@selector(openLocalMail:) target:controller key:@"" mask:0];
+    // Match GNUstep's application name so it reuses the first submenu.
+    NSString *name = [[NSProcessInfo processInfo] processName];
+    NSMenu *app = [[[NSMenu alloc] initWithTitle:name] autorelease];
+    [[main addItemWithTitle:name action:NULL keyEquivalent:@""] setSubmenu:app];
     [self item:@"Reading Settings…" in:app action:@selector(readingSettings:) target:controller key:@"," mask:cmd];
     [self item:@"Accounts…" in:app action:@selector(openAccountSettings:) target:controller key:@"" mask:0];
     [app addItem:[NSMenuItem separatorItem]];
     [self item:@"Quit Mail" in:app action:@selector(terminate:) target:NSApp key:@"q" mask:cmd];
+
+    NSMenu *file = [[[NSMenu alloc] initWithTitle:@"File"] autorelease];
+    [[main addItemWithTitle:@"File" action:NULL keyEquivalent:@""] setSubmenu:file];
+    [self item:@"New Message" in:file action:@selector(composeMessage:) target:controller key:@"n" mask:cmd];
+    [self item:@"Get New Mail" in:file action:@selector(refreshMail:) target:controller key:@"N" mask:cmdShift];
+    [file addItem:[NSMenuItem separatorItem]];
+    [self item:@"Open Local Mail" in:file action:@selector(openLocalMail:) target:controller key:@"" mask:0];
 
     NSMenu *edit = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
     [[main addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:edit];

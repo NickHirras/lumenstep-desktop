@@ -473,6 +473,7 @@ static LMAppearance applicationAppearance(void) {
 // A document renderer can opt in to the standard read-only selection menu.
 @interface NSView (LMDocumentSelection)
 - (BOOL)lumenSelectableDocument;
+- (NSMenu *)lumenTextMenuForEvent:(NSEvent *)event;
 @end
 
 static BOOL selectableDocument(NSView *view) {
@@ -529,6 +530,9 @@ static BOOL textShortcut(NSWindow *window, NSEvent *event) {
 @interface LMTextMenu : NSView {
     NSTextView *editor;
     NSArray *items;
+    NSMenu *root, *branch;
+    NSPoint anchor;
+    CGFloat offset, height;
     NSInteger hot;
     BOOL wasTracking;
 }
@@ -542,6 +546,7 @@ static LMTextMenu *activeTextMenu;
 - (void)dealloc {
     if (activeTextMenu == self) activeTextMenu = nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [root release];
     [items release];
     [editor release];
     [super dealloc];
@@ -553,17 +558,46 @@ static LMTextMenu *activeTextMenu;
     [[self window] setAcceptsMouseMovedEvents:wasTracking];
     [self removeFromSuperview];
 }
+// Keep the application's original NSMenuItems alive for validation and
+// responder-chain dispatch. Submenus replace the list in the same window.
+- (CGFloat)rowY:(NSInteger)index {
+    CGFloat y = 5;
+    for (NSInteger i=0; i<index; i++)
+        y += [[items objectAtIndex:i] isSeparatorItem] ? 9 : 30;
+    return y;
+}
+- (void)showBranch:(NSMenu *)menu {
+    branch = menu;
+    if (menu) {
+        [menu update];
+        [items release];
+        NSMutableArray *rows = [NSMutableArray arrayWithArray:[menu itemArray]];
+        if (menu != root) {
+            NSString *back = [@"‹  " stringByAppendingString:[menu title]];
+            [rows insertObject:[[[NSMenuItem alloc] initWithTitle:back action:NULL keyEquivalent:@""] autorelease]
+                       atIndex:0];
+        }
+        items = [rows copy];
+    }
+    NSView *host = [[editor window] contentView];
+    NSRect b = [host bounds];
+    height = [self rowY:[items count]] + 5;
+    CGFloat w = MIN(menu ? 248 : 184, NSWidth(b)), h = MIN(height, NSHeight(b));
+    NSPoint p = anchor;
+    if (![host isFlipped]) p.y -= h;
+    [self setFrame:R(MAX(NSMinX(b), MIN(p.x, NSMaxX(b)-w)), MAX(NSMinY(b), MIN(p.y, NSMaxY(b)-h)), w, h)];
+    offset = 0;
+    hot = -1;
+    [self setNeedsDisplay:YES];
+}
 - (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event {
     NSWindow *window = [view window];
     NSView *host = [window contentView];
-    NSRect b = [host bounds];
-    NSPoint p = [host convertPoint:[event locationInWindow] fromView:nil];
-    CGFloat w = MIN(184, NSWidth(b)), h = 10 + 30 * [commands count];
-    if (![host isFlipped]) p.y -= h;
-    [self setFrame:R(MAX(NSMinX(b), MIN(p.x, NSMaxX(b)-w)), MAX(NSMinY(b), MIN(p.y, NSMaxY(b)-h)), w, h)];
-    items = [commands copy];
+    anchor = [host convertPoint:[event locationInWindow] fromView:nil];
     editor = [view retain];
-    hot = -1;
+    if (commands) items = [commands copy];
+    else root = [[view lumenTextMenuForEvent:event] retain];
+    [self showBranch:root];
     activeTextMenu = self;
     [host addSubview:self];
     wasTracking = [window acceptsMouseMovedEvents];
@@ -578,16 +612,30 @@ static LMTextMenu *activeTextMenu;
     LMPalette p = LMPaletteCurrent();
     NSRect b = [self bounds];
     pill(b, 9, p.controlBg, p.borderStrong, YES);
+    CGFloat y = 5 - offset;
     NSInteger i = 0;
     for (NSMenuItem *item in items) {
-        CGFloat y = 5 + i*30;
-        BOOL selected = hot == i && [item isEnabled];
+        BOOL selected = hot == i++ && [item isEnabled];
+        if ([item isSeparatorItem]) {
+            [rgb(p.borderStrong) setFill];
+            NSRectFill(R(10, y+4, NSWidth(b)-20, 1));
+            y += 9;
+            continue;
+        }
         if (selected) pillOpt(R(5,y,NSWidth(b)-10,30), 6, p.accentFill, 0);
         unsigned int color = selected ? p.onAccent : [item isEnabled] ? p.ink : p.disabledText;
-        LMLabel([item title], 15, y+6, NSWidth(b)-88, 13, NO, color);
-        LMLabel([@"Ctrl+" stringByAppendingString:[item keyEquivalent]], NSWidth(b)-62, y+7, 57, 12, NO,
-                selected ? p.onAccent : [item isEnabled] ? p.muted : p.disabledText);
-        i++;
+        CGFloat left = root ? 25 : 15;
+        if ([item state] == NSOnState) LMLabel(@"✓", 8, y+6, 17, 13, NO, color);
+        NSString *key = [item keyEquivalent];
+        if ([item submenu]) LMLabel(@"›", NSWidth(b)-22, y+3, 17, 17, NO, color);
+        else if ([key length]) {
+            BOOL shift = root && ![key isEqual:[key lowercaseString]];
+            NSString *shortcut = [(shift ? @"Ctrl+Shift+" : @"Ctrl+") stringByAppendingString:[key uppercaseString]];
+            LMLabel(shortcut, NSWidth(b)-(shift ? 95 : 62), y+7, shift ? 90 : 57, 12, NO,
+                    selected ? p.onAccent : [item isEnabled] ? p.muted : p.disabledText);
+        }
+        LMLabel([item title], left, y+6, NSWidth(b)-left-([key length] ? 75 : 26), 13, NO, color);
+        y += 30;
     }
 }
 - (BOOL)consume:(NSEvent *)event {
@@ -599,15 +647,23 @@ static LMTextMenu *activeTextMenu;
         case NSKeyDown: {
             NSString *key = [event charactersIgnoringModifiers];
             unichar c = [key length] ? [key characterAtIndex:0] : 0;
+            if (branch != root && c == NSLeftArrowFunctionKey) {
+                [self showBranch:[branch supermenu]];
+                return YES;
+            }
             if (c == NSDownArrowFunctionKey || c == NSUpArrowFunctionKey) {
                 NSInteger step = c == NSDownArrowFunctionKey ? 1 : -1;
                 if (hot < 0 && step < 0) hot = 0;
                 for (NSInteger i=0; i<n; i++) {
                     hot = (hot + step + n) % n;
-                    if ([[items objectAtIndex:hot] isEnabled]) break;
+                    NSMenuItem *item = [items objectAtIndex:hot];
+                    if (![item isSeparatorItem] && [item isEnabled]) break;
                 }
+                CGFloat y = [self rowY:hot];
+                offset = MAX(y + 35 - NSHeight([self bounds]), MIN(offset, y - 5));
                 [self setNeedsDisplay:YES]; return YES;
             }
+            if (c == NSRightArrowFunctionKey && hot >= 0 && [[items objectAtIndex:hot] submenu]) break;
             if (c != '\r' && c != ' ') { [self dismiss:nil]; return c == 27; }
             break;
         }
@@ -615,7 +671,15 @@ static LMTextMenu *activeTextMenu;
         case NSLeftMouseDown: case NSLeftMouseUp: case NSRightMouseDown: {
             NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
             BOOL inside = [event window] == [self window] && NSPointInRect(p, [self bounds]);
-            hot = inside ? floor((p.y-5)/30) : -1;
+            hot = -1;
+            if (inside) {
+                CGFloat y = 5 - offset;
+                for (NSInteger i=0; i<n; i++) {
+                    BOOL separator = [[items objectAtIndex:i] isSeparatorItem];
+                    if (!separator && p.y >= y && p.y < y+30) { hot = i; break; }
+                    y += separator ? 9 : 30;
+                }
+            }
             [self setNeedsDisplay:YES];
             if ([event type] == NSRightMouseDown) { [self dismiss:nil]; return NO; }
             if ([event type] == NSLeftMouseDown && !inside) { [self dismiss:nil]; return YES; }
@@ -623,10 +687,25 @@ static LMTextMenu *activeTextMenu;
             break;
         }
         case NSRightMouseUp: return YES;
-        case NSScrollWheel: [self dismiss:nil]; return NO;
+        case NSScrollWheel:
+            if (height <= NSHeight([self bounds])) { [self dismiss:nil]; return NO; }
+            offset = MAX(0, MIN(height - NSHeight([self bounds]), offset - 30*[event deltaY]));
+            hot = -1;
+            [self setNeedsDisplay:YES];
+            return YES;
         default: return NO;
     }
     NSMenuItem *item = hot >= 0 && hot < n ? [items objectAtIndex:hot] : nil;
+    if (item && root) {
+        if (branch != root && hot == 0) { [self showBranch:[branch supermenu]]; return YES; }
+        [branch update];
+        if (![item isEnabled]) return YES;
+        if ([item submenu]) { [self showBranch:[item submenu]]; return YES; }
+        NSInteger index = [branch indexOfItem:item];
+        [self dismiss:nil];
+        if (index >= 0) [branch performActionForItemAtIndex:index];
+        return YES;
+    }
     [self dismiss:nil];
     if ([item isEnabled] && canEditText(editor, [item action]))
         [editor performSelector:[item action] withObject:nil];
@@ -647,8 +726,14 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
     } else if ([hit isKindOfClass:[NSTextView class]] || selectableDocument(hit)) {
         editor = (id)hit;
     }
-    if (!standardEditor(editor)) return NO;
+    BOOL custom = [editor respondsToSelector:@selector(lumenTextMenuForEvent:)];
+    if (!custom && !standardEditor(editor)) return NO;
     if ([window firstResponder] != editor && ![window makeFirstResponder:editor]) return NO;
+    LMTextMenu *popup = [[[LMTextMenu alloc] initWithFrame:NSZeroRect] autorelease];
+    if (custom) {
+        [popup open:nil editor:editor event:event];
+        return YES;
+    }
     NSMutableArray *menu = [NSMutableArray array];
     NSString *keys[] = {@"X", @"C", @"V", @"A"};
     NSString *titles[] = {@"Cut", @"Copy", @"Paste", @"Select All"};
@@ -660,7 +745,6 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
         [menu addObject:item];
         [item setEnabled:canEditText(editor, actions[i])];
     }
-    LMTextMenu *popup = [[[LMTextMenu alloc] initWithFrame:NSZeroRect] autorelease];
     [popup open:menu editor:editor event:event];
     return YES;
 }

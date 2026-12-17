@@ -47,6 +47,10 @@ with subprocess.Popen(['wtype', '-M', 'alt', '-k', 'Tab', '-s', '400',
     assert keys.wait(timeout=2) == 0
 PY
     expect_active GNUMail
+    # A panel popup borrows keyboard focus. Alt+Tab must release its grab
+    # even if the user never clicks outside or presses Escape.
+    click 32 18
+    test ! -s "$XDG_RUNTIME_DIR/lumen-active"
 fi
 
 # 3. Hold Alt+Tab (1 step -> AddressManager), capture Light mode desktop screenshot.
@@ -56,15 +60,25 @@ sleep 0.45
 grim /out/switcher-light.png
 wait "$wpid"
 expect_active AddressManager
+if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
+    grep -aq AddressManager "$XDG_RUNTIME_DIR/lumen-active"
+fi
 
 # 4. Hold Alt+Tab + Tab (2 steps -> SimpleAgenda) and verify focus commits on release.
 wtype -M alt -k Tab -s 220 -k Tab -s 350 -m alt
 expect_active SimpleAgenda
 
 # 5. Hold Alt+Tab + Escape -> must cancel and keep SimpleAgenda active.
+if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
+    click 32 18
+    test ! -s "$XDG_RUNTIME_DIR/lumen-active"
+fi
 wtype -M alt -k Tab -s 250 -k Escape -s 150 -m alt
 sleep 0.25
 expect_active SimpleAgenda
+if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
+    grep -aq SimpleAgenda "$XDG_RUNTIME_DIR/lumen-active"
+fi
 
 # 6. Hold Alt+Tab + M -> minimizes highlighted window (AddressManager), capture badge!
 wtype -M alt -k Tab -s 250 -k m -s 750 -k Escape -m alt &

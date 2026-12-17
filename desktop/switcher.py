@@ -1307,6 +1307,9 @@ class WindowSwitcher:
 
         self.layout = compute_layout(len(windows), mon_w, has_duplicates=has_dups)
         if not was_active:
+            # A quick Alt+Tab can finish before the delayed overlay appears.
+            if self.desktop.layers:
+                self.desktop.layers.send('panelDismiss')
             self.anim_sel = float(self.selected)
             self.scroll = self.layout.target_scroll_for(self.selected, 0.0)
             self.target_scroll = self.scroll
