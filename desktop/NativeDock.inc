@@ -5,12 +5,6 @@ typedef struct {
     CGFloat x, velocity, target;
 } DockMotion;
 
-static double dockTime(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return now.tv_sec + now.tv_nsec * 1e-9;
-}
-
 @interface Dock : NSView {
     NSDictionary *state;
     NSMutableArray *images;
@@ -102,7 +96,7 @@ static double dockTime(void) {
     return [[[state objectForKey:@"tiles"] objectAtIndex:i] objectForKey:@"key"];
 }
 - (void)step:(NSTimer *)sender {
-    double now = dockTime();
+    double now = animationTime();
     double dt = now - lastFrame, decay = exp(-32 * dt);
     lastFrame = now;
     BOOL moving = NO;
@@ -130,7 +124,7 @@ static double dockTime(void) {
             if (!dragging || i != pressed) motion[i].x = motion[i].target;
         [self setNeedsDisplay:YES];
     } else if (!timer) {
-        lastFrame = dockTime();
+        lastFrame = animationTime();
         timer = [NSTimer scheduledTimerWithTimeInterval:1.0/60 target:self
             selector:@selector(step:) userInfo:nil repeats:YES];
     }

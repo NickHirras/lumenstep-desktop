@@ -21,6 +21,34 @@ native_launch GNUMail
 expect_active GNUMail
 sleep 0.5
 
+# Check the AppKit ring itself while Alt is still held. A correct title and
+# final focus can hide a ring that only advances on whole-second ticks.
+if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
+    python3 - <<'PY'
+from io import BytesIO
+import subprocess
+import time
+from PIL import Image
+
+start = time.monotonic()
+with subprocess.Popen(['wtype', '-M', 'alt', '-k', 'Tab', '-s', '400',
+                       '-k', 'Tab', '-s', '300', '-k', 'Tab', '-s', '300',
+                       '-M', 'shift', '-k', 'Tab', '-m', 'shift', '-s', '300',
+                       '-k', 'Escape', '-m', 'alt']) as keys:
+    for deadline, center in ((.25, 692), (.58, 800), (.88, 908), (1.18, 800)):
+        time.sleep(max(0, start + deadline - time.monotonic()))
+        # Sample the blue top edge above the icons on the 1600x1000 output.
+        strip = subprocess.check_output(['grim', '-t', 'ppm', '-g', '540,408 520x6', '-'])
+        pixels = Image.open(BytesIO(strip)).load()
+        xs = [x + 540 for x in range(520)
+              if any(pixels[x, y][2] - pixels[x, y][0] > 110 for y in range(6))]
+        actual = (min(xs) + max(xs)) / 2 if xs else None
+        assert actual is not None and abs(actual - center) < 3, (actual, center)
+    assert keys.wait(timeout=2) == 0
+PY
+    expect_active GNUMail
+fi
+
 # 3. Hold Alt+Tab (1 step -> AddressManager), capture Light mode desktop screenshot.
 wtype -M alt -k Tab -s 900 -m alt &
 wpid=$!

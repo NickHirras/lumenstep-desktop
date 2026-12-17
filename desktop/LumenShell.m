@@ -294,6 +294,14 @@ static void shellRound(NSRect r, NSColor *fill) {
 }
 @end
 
+// GNUstep's systemUptime reports whole seconds. Animations need subsecond
+// elapsed time independent of wall-clock adjustments.
+static double animationTime(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec * 1e-9;
+}
+
 #include "NativeDock.inc"
 #include "NativeControls.inc"
 #include "NativePanel.inc"

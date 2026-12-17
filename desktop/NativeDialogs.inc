@@ -96,13 +96,32 @@ static NSBezierPath *dialogBox(NSRect box, CGFloat radius, NSColor *fill) {
     NSMutableArray *icons;
     NSRect plate, strip;
     int tileWidth, tileHeight, step, selected, iconSize;
-    CGFloat scroll, goal, position;
+    CGFloat scroll, goal, position, startScroll, startPosition;
     NSTimer *timer;
-    NSTimeInterval last;
+    double started;
 }
 @end
 
 @implementation SwitcherView
+- (void)stopAnimation {
+    [timer invalidate];
+    timer = nil;
+}
+- (void)viewWillMoveToWindow:(NSWindow *)window {
+    if (!window) [self stopAnimation];
+    [super viewWillMoveToWindow:window];
+}
+- (void)animate:(NSTimer *)source {
+    // Ease the ring and the strip together over 100 ms. Retarget from the
+    // last drawn position when Tab repeats or the direction changes.
+    double elapsed = animationTime() - started;
+    double left = MAX(0, 1 - elapsed / .100);
+    double weight = left * left * left;
+    position = selected + (startPosition - selected) * weight;
+    scroll = goal + (startScroll - goal) * weight;
+    if (left == 0) [self stopAnimation];
+    [self setNeedsDisplay:YES];
+}
 - (void)update:(NSDictionary *)message {
     [super update:message];
     BOOL initial = tiles == nil;
@@ -126,30 +145,24 @@ static NSBezierPath *dialogBox(NSRect box, CGFloat radius, NSColor *fill) {
     int stripHeight = tileHeight + number(layout,@"label_h");
     strip = NSMakeRect(number(layout,@"strip_x"),h-number(layout,@"strip_y")-stripHeight,
         number(layout,@"strip_view_w"),stripHeight);
+    int previous = selected;
+    CGFloat previousGoal = goal;
     selected = number(state,@"selected");
     goal = number(state,@"scroll");
-    if (initial || !number(state,@"animate")) {
+    // Wrap directly from end to end instead of sweeping through unrelated apps.
+    if (initial || !number(state,@"animate") || abs(selected - previous) > 1) {
+        [self stopAnimation];
         position = selected;
         scroll = goal;
-    } else if (!timer) {
-        last = [NSProcessInfo processInfo].systemUptime;
-        timer = [NSTimer scheduledTimerWithTimeInterval:1.0/60 target:self
+    } else if (selected != previous || goal != previousGoal) {
+        startPosition = position;
+        startScroll = scroll;
+        // Paint the first step with the new title, before the first timer tick.
+        started = animationTime() - 1.0/60;
+        if (!timer) timer = [NSTimer scheduledTimerWithTimeInterval:1.0/60 target:self
             selector:@selector(animate:) userInfo:nil repeats:YES];
+        [self animate:timer];
     }
-}
-- (void)animate:(NSTimer *)source {
-    NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
-    double f = 1-exp(-26*(now-last));
-    last = now;
-    position += (selected-position)*f;
-    scroll += (goal-scroll)*f;
-    if (![self window] || (fabs(selected-position)<.004 && fabs(goal-scroll)<.35)) {
-        position = selected;
-        scroll = goal;
-        [timer invalidate];
-        timer = nil;
-    }
-    [self setNeedsDisplay:YES];
 }
 - (NSRect)tile:(CGFloat)index {
     return NSMakeRect(NSMinX(strip)+index*step-scroll, NSMaxY(strip)-tileHeight, tileWidth, tileHeight);
