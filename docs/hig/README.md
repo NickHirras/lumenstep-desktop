@@ -1,21 +1,21 @@
 # LumenStep Human Interface Guidelines
 
-**Version 1.1 · Native Wayland desktop · Design standard**
+**Version 1.2 · Native Wayland desktop · Design standard**
 
 Open two drafts in Mail. Minimize one, switch to Editor, then come back tomorrow on a smaller screen. You should recognize the same draft by name, find the insertion point where you left it and know whether anything was sent. A desktop earns trust in that sequence.
 
-This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. In particular, the split window controls, shared window list, clipboard history, scrolling physics, desktop power commands and recovery requirements below are adoption work. HIG version numbers are independent of package releases.
+This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. The split window controls, shared window list, clipboard history, scrolling physics, desktop power commands and recovery requirements below are adoption work. Version 1.2 adds stable feedback and a toolkit integration standard. Current Mail still shows a startup banner, and current GTK themes still use traffic lights. HIG version numbers are independent of package releases.
 
 [Principles and motion](#1-principles-and-motion) · [Window controls](#2-window-controls) · [Dialogs](#3-dialogs-and-feedback) · [Shell](#4-shell-and-compatibility) · [Layouts](#5-app-layouts) · [Continuity](#6-save-and-resume) · [Type and symbols](#7-type-icons-and-cursors) · [Input](#8-input-and-accessibility) · [Tokens](#9-design-tokens) · [Acceptance](#acceptance-tests)
 
-**Interaction reference** · [System menu](#global-commands) · [Login and power](#sign-in-lock-and-leave) · [Selection and right-click](#text-selection) · [Clipboard](#copy-cut-and-paste) · [History](#clipboard-history) · [Drag and drop](#drag-and-drop) · [Scrolling](#scrolling)
+**Interaction reference** · [Stable feedback](#feedback-must-never-move-the-work) · [Other toolkits](#making-other-apps-feel-at-home) · [System menu](#global-commands) · [Login and power](#sign-in-lock-and-leave) · [Selection and right-click](#text-selection) · [Clipboard](#copy-cut-and-paste) · [History](#clipboard-history) · [Drag and drop](#drag-and-drop) · [Scrolling](#scrolling)
 
 ## 1. Principles and motion
 
 1. **Name the thing being acted on.** Show the document, mailbox or selection in the header. “Delete 3 drafts” survives an interruption better than “Are you sure?”
 2. **Keep a place for every window.** Moving, minimizing, filtering and resizing preserve identity, selection and scroll position. Close ends a window's place. Quit preserves unfinished work.
 3. **Put authority in one place.** The app owns the command and its enabled state. The shell owns window placement. A menu, shortcut and toolbar button reach the same action.
-4. **Show the consequence at the source.** A pressed control responds immediately. A failed save stays beside the document. A background event earns a notification only when someone needs to know.
+4. **Show the consequence at the source.** Keep the work stationary when feedback appears or disappears. A pressed control responds immediately. A failed save stays beside the document. A background event earns a notification only when someone needs to know.
 5. **Give the work the most space.** Keep surfaces quiet, spend color on decisions and let content keep its own colors. Core views have no unsolicited assistant, generated summary, prompt field or suggestion feed.
 
 ### Light, depth and color
@@ -85,16 +85,14 @@ Implement the row once per window. Share measurements between [LumenHeader](../.
 
 ## 3. Dialogs and feedback
 
-Use the smallest scope that can resolve the task. Apply these rules in order.
+Use the smallest scope that can resolve the task. Route non-blocking updates by [what changed](#feedback-must-never-move-the-work).
 
 | Situation | Required surface | Example |
 | --- | --- | --- |
-| The person can keep working, including while correcting a problem | Inline field message or persistent banner in the affected pane | “Draft is on this computer. Reconnect to sync.” |
 | A reversible choice belongs to one visible control | Popover tied to that control | Zoom level, sort order, filter |
 | A task needs prolonged editing or comparison with other windows | Independent, modeless window | Compose, app Settings |
 | A single window needs an answer before it can proceed | Sheet attached immediately below its header | Save As, discard changes, review Mail link destination |
 | No usable parent exists and the entire operation must wait | One detached modal owned by the requesting app or shell | Logout confirmation, startup recovery that cannot continue |
-| An action finished and the result is otherwise invisible | Non-blocking window toast | “3 messages archived” with Undo |
 
 **Sheet.** Center on the owner, flush with the bottom of the header, square at the join. Clip the entrance there. Use an in-window overlay above content without moving the document or changing its scroll offset. Never center a floating alert over the page. Width is the lesser of 440 and owner width minus 32, or 720 capped the same way for file panels. Leave 16 below. Scroll the body if needed, keeping actions reachable. Dim owner content with black at 18% light or 40% dark. Block owner edits, tab changes and conflicting menu actions. Moving or minimizing carries the sheet. Other windows remain live.
 
@@ -104,9 +102,31 @@ Use the smallest scope that can resolve the task. Apply these rules in order.
 
 **Popover.** Prefer below the anchor with a 4-unit gap. Flip above, then slide within the work area. Cap width at 320 or available width minus 16, whichever is smaller. Escape, anchor loss and outside press dismiss without committing pending changes. Restore focus on Escape. Outside press must not activate a covered destructive control.
 
-**Toast.** One per window, bottom center, 16 from the content edge, width up to 360 with 16 side margins. Coalesce repeats. Dismiss after 4 seconds of unpaused time, pause on hover, focus or inactive owner. Announce politely without taking focus. Undo must also remain in Edit. Never put an error, mandatory action or unique recovery path on a timer.
-
 **Rejected** — An app-wide alert for every decision prevents checking another message while deciding what to do with this one.
+
+### Feedback must never move the work
+
+**Opening, updating, dismissing or expiring a notice must cause zero layout shift.** The control under the pointer stays there. Keep the caret, selection, scroll anchor, pane bounds and window size unchanged. This applies from the first frame, including launch, reconnect and session restore. Never insert a temporary row above the content, even with a smooth transition.
+
+Choose the surface by what changed. A change to the work itself can move content. Archiving removes a row. The confirmation that follows must move nothing.
+
+| What happened | Where it belongs | Lifetime |
+| --- | --- | --- |
+| An existing condition is still true | Count, label or status mark on the affected object | As long as true |
+| An operation needs attention while work can continue | Persistent status at its source, with a named action to review or retry | Until resolved |
+| A foreground action succeeded and the result needs confirmation | One bottom-center overlay when the change would otherwise be easy to miss | 4 seconds of unpaused time |
+| Something new happened in the background that merits interruption | One [system notification](#tray-and-notifications) | Shell policy |
+| A window cannot proceed without a decision | Sheet attached to that window | Until answered |
+
+**Mail is the reference case.** Opening Mail with a saved, unsent draft produces no announcement. Show the count on the existing **Unsent Drafts** row under **On this computer**. At zero, leave the row in place and hide only the number. Reserve the trailing count column, cap the visual value at 99+ and expose the exact count in the accessible name. In compact Mail keep the count beside the same folder in Folders. Opening the row lists the drafts. Never replay “You have 1 unsent draft” on launch or focus, even as a toast.
+
+A **failed send** needs different treatment. Keep the message, mark it “Send failed” in its row and expose Review from the composer. If delivery is uncertain, say so and let the user check Sent before retrying. A sync problem stays on its account with a Retry action. Use an existing status area or a fixed-size indicator with keyboard-accessible details. Provide the full reason in text. Announce a new failure once. Never let a later success hide an unresolved failure. Do not reserve a blank window-wide strip for occasional notices.
+
+**Toast.** Draw in the window overlay layer, outside layout and scroll containers. Center it 16 units above the bottom content edge with 16 side margins and a maximum width of 360. Use the [140 ms entrance and 120 ms dismissal](#motion-has-a-destination). Coalesce related updates. Never stack toasts or replay a backlog. Pause the timer while hovered, while the toast contains focus or while the owner is inactive. Announce politely without taking focus. Never put a new action under a stationary pointer. A press and release must start and end on the same visible action. Never pass a click through an opaque toast to a hidden control. Keep the caret, focus and any sheet unobstructed. If there is no safe space, omit the toast and keep the result available at its source.
+
+For “3 messages archived” offer Undo in the toast and keep Undo in Edit after expiry. A missed toast must cost nothing. Never time out an error, required action or sole recovery path. Suppress duplicate system notifications for foreground actions.
+
+**Rejected** — A timed banner can disappear before someone reads it and move the next click to another target. Extending the timer leaves both problems intact.
 
 ## 4. Shell and compatibility
 
@@ -173,7 +193,7 @@ The shell hosts [StatusNotifierItem](https://specifications.freedesktop.org/stat
 
 Use one session notification server implementing [org.freedesktop.Notifications](https://specifications.freedesktop.org/notification/latest/protocol.html). Respect an existing owner such as Mako. Apps send background events through Notify, or the Notification portal when sandboxed. Check capabilities before relying on actions, update a single job with the returned replacement ID and clear it on completion. Reconnect on daemon changes. Only explicit activation opens the referenced object. Missing service or action support leaves the event in the app's activity view.
 
-For a LumenStep host, group by app under the clock, newest first. Low urgency goes to history silently, normal shows one 6-second banner at the top trailing edge, critical remains until resolved or dismissed. Honor explicit expiry, including zero for persistent. Do Not Disturb suppresses banners and sound except critical system failures. Hide bodies on the lock screen. Keep history in memory for the session, respect transient hints and offer Clear. Never repeat a foreground toast as a notification.
+For a LumenStep host, group by app under the clock, newest first. Low urgency goes to history silently, normal shows one 6-second banner at the top trailing edge, critical remains until resolved or dismissed. Honor explicit expiry, including zero for persistent. Do Not Disturb suppresses banners and sound except critical system failures. Hide bodies on the lock screen. Keep history in memory for the session, respect transient hints and offer Clear. Render banners in a shell overlay without changing the work area, moving windows or stealing focus. Never repeat a foreground toast as a notification.
 
 **Rejected** — A permanent icon per background app competes with network, audio and battery. A private notification bus would exclude ordinary Linux apps. Notifications report events. Tray items expose ongoing controls.
 
@@ -189,11 +209,42 @@ For a LumenStep host, group by app under the clock, newest first. Low urgency go
 | Qt Wayland | Honor SSD negotiation and custom client frames. Publish palette and font hints through platform integration | Prefer bound AppMenu. Accept a process match only for one unambiguous menu. Otherwise keep the local menu |
 | XWayland, optional mixed session | Respect managed window hints, CSD and undecorated popups. Apply compositor frame only to windows that need it | Match active XID through registrar or GTK X11 properties. With no reliable match show only app identity and system commands in the panel |
 
-Prefer a surface binding over process inference. Never scrape pixels, rewrite third-party actions, forcibly hide a foreign menu or inject buttons into a client frame. Track native export availability through focus changes and shell restarts. Restore the local menu immediately on host loss, removing it only after a new host can present commands. Honor user theme overrides. Publish light/dark through existing GTK settings, Qt integration and the XDG Settings portal. Restore session-owned overrides on logout. Foreign font, scale, icon and control differences are acceptable.
+Prefer a surface binding over process inference. Never scrape pixels, rewrite third-party actions, forcibly hide a foreign menu or inject buttons into a client frame. Track native export availability through focus changes and shell restarts. Restore the local menu immediately on host loss, removing it only after a new host can present commands. Honor user theme overrides. Publish light/dark through existing GTK settings, Qt integration and the XDG Settings portal. Restore session-owned overrides on logout. Accept differences in client-owned controls after applying the supported system preferences.
 
 Use [XDG portals](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html) for sandboxed file access, opening external resources and brokered capture or sharing. Use native Open/Save sheets for ordinary unsandboxed document access. Pass an exported [parent identifier](https://flatpak.github.io/xdg-desktop-portal/docs/window-identifiers.html) when available, keep it alive through the asynchronous response and revoke it afterward. Handle cancellation quietly. On denial or missing backend, explain the unavailable operation inline and preserve work. Never bypass a denied grant. A portal backend's presence does not guarantee every interface.
 
 **Rejected** — Forcing a desktop skin onto CSD clients creates duplicate controls and can hide the only route to commands.
+
+### Making other apps feel at home
+
+**Ship matching GTK and Qt styles, one shared icon theme and one cursor family with the desktop.** A freshly installed application using system defaults should pick them up on first launch without a setup wizard. Preserve explicit user and application choices. Keep the shell, window behavior and system dialogs familiar even when a client paints every pixel itself.
+
+#### One appearance source
+
+Resolve [the design tokens](tokens.json) against the user's current font, text scale, accent, tint, light/dark schedule, contrast and motion preferences once. Supply those roles to AppKit, compositor artwork, both shells and toolkit adapters. Generate toolkit resources from those roles. Keep the token names stable across releases. Keep foreground/background pairs together, including selected, inactive and disabled states.
+
+| Surface | LumenStep implementation | Boundary |
+| --- | --- | --- |
+| [GTK 3](https://docs.gtk.org/gtk3/class.CssProvider.html) and [GTK 4](https://docs.gtk.org/gtk4/class.CssProvider.html) | Generate separate named GTK 3 and 4 themes from the same roles. Style standard headers, entries, buttons, lists, menus, dialogs, scrollbars, selection and focus. Supply 1× and 2× window glyphs | Respect the app's own CSS and negotiated frame. Preserve visible focus, hit areas and legible controls even when assets fail |
+| [Libadwaita](https://gnome.pages.gitlab.gnome.org/libadwaita/doc/1-latest/styles-and-appearance.html) | Publish scheme, high contrast and accent preferences where supported. Accept the toolkit's closest supported accent | Keep its own widget geometry, adaptive navigation and header bars. Never force GTK CSS over them |
+| Qt 6 Widgets | Keep the GTK platform theme for platform settings. Ship a Lumen [QStyle plugin](https://doc.qt.io/qt-6/qstyleplugin.html) based on [QProxyStyle](https://doc.qt.io/qt-6/qproxystyle.html) over Fusion for standard widget metrics and painting. Use the current QPalette for live colors | Select the style only for compatible system Qt 6 installations. Fall back to the platform palette when unavailable. Never load a plugin into an incompatible bundled Qt |
+| Qt 5 Widgets and [Qt Quick Controls](https://doc.qt.io/qt-6/qtquickcontrols-styles.html) | Supply system palette, fonts, icons, cursors and dialog preferences through available platform integration | Keep the runtime's own style. A Widgets plugin cannot guarantee the appearance of QML controls |
+| [Electron](https://www.electronjs.org/docs/latest/api/native-theme) | Publish system appearance. Test a client with `nativeTheme.themeSource = 'system'` and a renderer listening for `prefers-color-scheme` changes | The app owns its HTML, custom title bar, embedded editor and theme switch |
+| [Chrome and Chromium](https://support.google.com/chrome/answer/9275525?hl=en&co=GENIE.Platform%3DDesktop) | Support device appearance and the browser's GTK integration where available. Test window controls, browser UI and a local page independently | Respect custom browser themes. Never recolor page content |
+| [Firefox](https://support.mozilla.org/en-US/kb/use-themes-change-look-of-firefox) | Target the System theme. Verify browser chrome separately from [website appearance](https://support.mozilla.org/en-US/kb/change-website-appearance-settings-firefox) | Leave profile preferences, extensions and custom themes untouched |
+
+Map `window` and `ink` to GTK window colors and Qt Window/WindowText. Use `canvas` and `ink` for editable Base/Text, `raised` and `ink` for Button/ButtonText. Derive Highlight/HighlightedText together from the selection wash and ink. Keep text selection visible in toolkits without a leading stroke. Keep accent fills for primary actions distinct from selection. Preserve the user's content fonts, artwork and syntax highlighting.
+
+**Icons and cursors.** Install a single [freedesktop icon theme](https://specifications.freedesktop.org/icon-theme/latest/) named LumenStep. Share standard action, place, device, MIME and status names across GTK and Qt. Include symbolic variants for recolorable UI and full-color variants for other consumers. Start with Open, Save, Copy, Paste, Undo, Search, Back, Forward, Home, Folder, Trash and common device states. Inherit Adwaita, then hicolor for missing assets. Keep third-party app branding. Match the launcher, dock and switcher by desktop ID. Publish the same [cursor family and size](#7-type-icons-and-cursors) to the compositor, Wayland clients and XWayland, including common Xcursor aliases. If an action icon still cannot be found, show its text label.
+
+#### Delivery and fallback
+
+1. **Publish before launching apps.** Use [the session environment](../../desktop/toolkit-env) and [toolkit publisher](../../desktop/toolkit.py). Write complete theme assets before switching names. Propagate the same settings to menu launches, file associations and D-Bus activated clients. Republish on change. Keep open windows, selection and scroll position intact. A client that only reads settings at startup picks them up on its next launch. Never restart it to apply a theme.
+2. **Use the [Settings portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Settings.html).** Publish `org.freedesktop.appearance` preferences supported by the backend. Use `color-scheme` 1 for dark and 2 for light, `accent-color` as normalized sRGB, and the supported contrast and reduced-motion keys. Keep the effective scheme in sync with GSettings. A missing key means the app uses its fallback. Never misrepresent a preference as enforced styling.
+3. **Respect isolation.** Use supported runtime theme extensions for [Flatpak](https://docs.flatpak.org/en/latest/desktop-integration.html). When assets are unavailable, retain portal preferences and the runtime theme. Never grant extra filesystem access for appearance. Preview and nested sessions publish only within their own environments. Keep shared settings changes reversible. On logout restore only values the session still owns, preserving intervening user changes.
+4. **Integrate the workflow.** Apply [frame and menu ownership](#frame-and-menu-ownership), window switching, launcher identity, notifications, file choosers and open-with behavior consistently. Test clipboard text, drag offers, scaling and keyboard focus across toolkit boundaries. Never add a second toast, scroll multiplier or animation to a foreign client's own feedback.
+
+**Rejected** — Shipping a stylesheet per popular app ties desktop updates to private UI structures. Never rewrite `gtk.css` in the user's profile, inject Electron CSS, modify Firefox `userChrome.css`, force browser flags or install an extension behind the user's back. For apps with an official theme import format, offer user-installed color presets generated from the same tokens. Keep those presets outside the default integration path.
 
 ## 5. App layouts
 
@@ -214,7 +265,7 @@ At **680–871** hide navigation behind a labeled Folders button opening a popov
 
 **Below 680** show one page at a time, Folders → Inbox → Message, with a visible Back command named for the previous page. Reopen at the current depth. Never select the first row merely because the width changed.
 
-Use 36-unit single-line rows and 72-unit message rows. In Mail show sender and time, subject, then one preview line. Use a dot plus semibold sender for unread. On selection update the reader in place. Keep focus in the list for arrow navigation. Return enters detail. Escape from detail returns to that row after transient UI closes. When deleting a row select its next sibling, then previous, then show an empty state. Retain scroll and selection per folder. Discard late responses for a previous selection.
+Use [persistent folder counts](#feedback-must-never-move-the-work) for unread mail and saved drafts. Use 36-unit single-line rows and 72-unit message rows. In Mail show sender and time, subject, then one preview line. Use a dot plus semibold sender for unread. On selection update the reader in place. Keep focus in the list for arrow navigation. Return enters detail. Escape from detail returns to that row after transient UI closes. When deleting a row select its next sibling, then previous, then show an empty state. Retain scroll and selection per folder. Discard late responses for a previous selection.
 
 ### Documents and inspectors
 
@@ -450,6 +501,8 @@ Use fictional data on private displays. These are adoption criteria. Existing te
 
 | Exercise | Pass condition |
 | --- | --- |
+| Launch [Mail](../../mail/LumenMail.m) with one saved draft. Park the pointer over a row. Wait 12 seconds, reconnect, switch away and back, then clear the last draft | No startup notice. The count follows the draft. The Drafts row remains. With fixture messages held constant, the same point hits the same message throughout |
+| Archive a message, then compare layout immediately after removal, during confirmation and after expiry. Repeat with a failed send and an unrelated success | Zero change to pane frames, scroll offset, active selection or hit targets from feedback. Undo remains in Edit. The failed send stays discoverable |
 | Drag forward and backward across a soft wrap in Editor, Mail and Terminal scrollback. Extend with Shift, then right-click inside and copy twice | Only the moving end changes. No broken graphemes. The range survives both pulses. A failed Cut leaves the source intact |
 | Copy A, select B, paste over B, then Undo. Repeat with a changed target while waiting for data | Ctrl+V inserts A. Undo restores B selected. The stale request inserts nothing. Middle click uses PRIMARY independently |
 | Opt into history, copy 21 unique short strings and a sensitive offer, recall an older entry, then lock | Only the newest 20 eligible entries appear. Native recall inserts once without replacing the current clipboard. After unlock history is empty |
@@ -462,11 +515,16 @@ Use fictional data on private displays. These are adoption criteria. Existing te
 | Resize Mail through 872, 871, 680, 679 and 320, then back. Repeat at double text size | Three, two, two, one, one panes at default size. Larger type collapses before clipping. Same message and scroll anchor throughout |
 | Interrupt Editor after a completed checkpoint. Modify the source externally. Restart with workspace restore off | Latest committed untitled text and dirty version recover on app launch, external bytes unchanged. A failed subsequent write remains visible |
 | Log out with two windows, unplug a monitor, restore, move one displaced window and reconnect | Only the untouched window returns. Restarting the panel produces no duplicate windows |
+| Install a stock GTK 3, GTK 4 and Qt 6 Widgets app into a fresh test session. Launch from All Apps and Files. Switch scheme, accent, contrast and scale while open | No app setup required. Check controls, focus, selection, dialogs and icons against the same token roles. No double scaling or missing glyphs |
+| Test libadwaita, Qt Quick, Qt 5, Electron, Chromium, Chrome and Firefox with system defaults, then with explicit overrides | Check the frame, app controls and embedded or web content separately. Supported preferences reach clients. Explicit themes survive. Never infer a matching frame from a web media query |
+| Remove the custom theme from a sandbox fixture, then end the session after changing one shared preference externally | Portal changes still arrive. No added permissions. Generic icons resolve. Logout preserves the external change and removes session overrides |
 | Alternate GNUstep, GTK, Qt and XWayland windows. Kill the exporter during a menu operation | Exactly one frame each. No action reaches a stale owner. Native commands remain reachable. A missing tray or portal never strands work |
 | Zoom a marked point ten steps in and out at 1.25×. Repeat on a wrapped paragraph | Within one logical unit before boundary clamping on canvas. Same character remains under the pointer after reflow |
 | Check light, dark, black/white custom seeds, reduced motion, high contrast, RTL and Orca | Contrast floors hold. No moving transitions in reduced motion. Every action is named, reachable, visibly focused and cancellable where applicable |
 
 Start with `./lumen editor-test` and `./lumen mail-test`. Exercise actual native Mail with the [connected app fixtures](../connected-apps.md). Use `./lumen desktop-native-test` and `./lumen desktop-mixed-test` for menu routing. After building the appropriate images and packages use `bash desktop/restore-test`, `bash desktop/toolkit-test`, `bash login/test-layout` and `bash login/test-xwayland`. Repeat shell interactions with `LUMEN_SHELL_UI=appkit`. Run `./lumen wayland-test` and `./lumen drag-test` for transport fixtures, then `bash login/greeter/test` after packaging for mock login. Use a disposable VM for session transitions. Verify physical touchpad and assistive technology separately.
+
+**Toolkit coverage today.** [The existing probe](../../desktop/interop/run.py) exercises the current GTK 3/4 themes and controls, libadwaita scheme, Qt 6 palette, portal and Chromium page preference. Run `bash desktop/toolkit-test chrome` for Chrome with a temporary profile. These tests still expect traffic lights. Replace those expectations alongside the split controls. Extend the fixtures to cover the remaining rows above. Record each client version and compare the same sample window in light, dark and high contrast on Trixie and Sid.
 
 ## Design lineage
 
