@@ -20,6 +20,8 @@ If the Terminal app crashes, reopen it. Terminal checks for surviving local shel
 
 For local foreground jobs lasting at least ten seconds, Terminal marks a background tab **Finished** when the shell gets control again. It also requests a desktop notification, including for a job left running with **Keep Running**. Delivery depends on the desktop notification service. This detects a return to the prompt and cannot tell whether the command succeeded.
 
+When you [reopen apps at login](../login/README.md#reopen-apps-at-login), Terminal checks for detached local sessions and reconnects to those that survived. Other panes open fresh local shells in their last available folders. Remote panes start locally at home. Terminal does not replay commands or enable lingering for you.
+
 ### Panes and saved workspaces
 
 Use **Sessions → Split Right** or **Split Below** to divide the focused pane. Drag a divider to resize, click a pane to focus it, or use **Next Pane**. Each new local tab or split starts in the active local shell’s folder when available.

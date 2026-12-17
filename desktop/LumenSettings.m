@@ -36,7 +36,7 @@ static const SettingsPage settingsPages[] = {
     {5, Personalization, @"Fonts & Text Size", @"Fonts and sizes for the desktop and Terminal",
      @"typography typeface family desktop system terminal monospace nerd larger smaller bigger restore defaults"},
     {7, Personalization, @"Desktop & Dock", @"Choose a wallpaper and customize your dock",
-     @"wallpaper backgrounds pictures browse collection gallery add folder icons size small medium large visibility hide auto-hide autohide dodge windows always visible fullscreen startup open at login"},
+     @"wallpaper backgrounds pictures browse collection gallery add folder icons size small medium large visibility hide auto-hide autohide dodge windows always visible fullscreen startup open at login restore previous session reopen windows"},
     {8, Personalization, @"Default Apps", @"Choose which applications open files and links",
      @"applications associations open with plain text pdf jpeg jpg png web links email browser files"},
 
@@ -1442,7 +1442,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [self choice:@"Dock icons" key:@"size" items:words(@"Small|Medium|Large") index:number(state,@"size")];
             if (field(state,@"dodge"))
                 [self choice:@"Dock visibility" key:@"dodge" items:words(@"Always visible|Dodge windows") index:number(state,@"dodge")];
-            if (personal) [self choice:@"Open at login" key:@"startup" items:field(state,@"startups") index:number(state,@"startup")];
+            if (personal) [self choice:@"When I log in" key:@"startup" items:field(state,@"startups") index:number(state,@"startup")];
             break;
         case 8:
             for (NSString *key in words(@"Plain text|PDF|JPEG|PNG|Web links|Email")) {

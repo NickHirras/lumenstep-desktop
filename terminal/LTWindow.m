@@ -1834,9 +1834,9 @@ static LTModalPillButton *makeLTPillButton(NSView *parent, NSString *title, NSRe
         for (NSDictionary *pane in [savedTab objectForKey:@"panes"]) {
             NSString *host = [pane objectForKey:@"host"];
             NSString *sid = reconnect ? [pane objectForKey:@"id"] : nil;
-            if (reconnect && ![sid length]) continue;
+            // Missing IDs in a login layout request a fresh local shell.
             NSString *cwd = [host length] ? nil : [pane objectForKey:@"cwd"];
-            [views addObject:[self createPane:sid host:(reconnect && [host length] ? host : nil)
+            [views addObject:[self createPane:sid host:([sid length] && [host length] ? host : nil)
                                     directory:[cwd length] ? cwd : nil]];
         }
         if (![views count]) continue;

@@ -409,8 +409,8 @@
     [self loadLumenTheme];
     [LTTerminalView enablePersistentSessions];
     [self installMainMenu];
-    workspace = [[LTWorkspace alloc] initWithDelegate:self];
     if (!getenv("LUMEN_CHANGE_PASSWORD")) {
+        workspace = [[LTWorkspace alloc] initWithDelegate:self];
         NSArray *live = [LTSessionStore sessionsForHost:nil error:NULL];
         [self restoreLayouts:[workspace recoverableWindows:live] reconnect:YES];
     }

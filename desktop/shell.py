@@ -16,7 +16,8 @@ from concurrent.futures import ThreadPoolExecutor
 from menus import GlobalMenu
 from settings import Settings, NM, SEAT
 from capture import Capture
-from preferences import Preferences
+from preferences import Preferences, RESTORE
+import session_restore
 from switcher import WindowSwitcher
 from tray import Tray
 from unresponsive import UnresponsiveOverlay
@@ -87,6 +88,10 @@ window {background: transparent;}
 #bar button:hover, #dock button:hover {background: rgba(255,255,255,.19);}
 #dock {background: rgba(225,237,255,.29); border: 1px solid rgba(255,255,255,.45);
    border-radius: 23px; padding: 4px 8px;}
+#restore {background:rgba(17,28,64,.95); padding:10px 14px; border-radius:14px;}
+#restore label {color:white; font:14px Inter;}
+#restore button {padding:6px 12px; border:0; border-radius:8px; background:#2769cb; box-shadow:none;}
+#restore button:hover {background:#3582ed;}
 #dock button {padding: 0 6px; border-radius: 15px;}
 #dock .dock-sep {background: rgba(255,255,255,.34); min-width: 1px; margin: 0 5px;}
 #bar menubar {background:transparent; border:none; box-shadow:none; padding:0;}
@@ -365,12 +370,18 @@ class Desktop:
             self.launcher = Launcher(self, surface, OUT, defaults, native)
         else:
             self.switcher.add_windows_listener(self.on_windows_changed)
+        self.workspace = session_restore.Workspace(self, PROGRAMS)
         self.tick()
         (OUT / 'ready').touch()
         GLib.timeout_add_seconds(1,self.tick)
         if TEST:
             GLib.timeout_add(600, self.exercise)
         else:
+            state = session_restore.consume() if PERSONAL and not self.restart else None
+            if state is not None and os.getenv('LUMEN_OPEN') not in PROGRAMS:
+                if state['windows']:
+                    self.offer_restore(state)
+                return
             startup_app = choose_startup_app(
                 restart=self.restart,
                 test=TEST,
@@ -383,6 +394,32 @@ class Desktop:
             )
             if startup_app:
                 GLib.timeout_add(500, self.open, startup_app)
+
+    def offer_restore(self, state):
+        prompt = surface('restore', Layer.Layer.OVERLAY, [Layer.Edge.TOP])
+        Layer.set_margin(prompt, Layer.Edge.TOP, 20)
+        Layer.set_keyboard_mode(prompt, Layer.KeyboardMode.EXCLUSIVE)
+        row = Gtk.Box(spacing=18)
+        row.set_name('restore')
+        row.add(Gtk.Label(label='Reopening your apps…'))
+        skip = Gtk.Button(label='Start fresh')
+        row.add(skip)
+        prompt.add(row)
+
+        def resume():
+            prompt.destroy()
+            self.workspace.restore(state)
+            return False
+
+        def cancel(*_):
+            GLib.source_remove(timer)
+            prompt.destroy()
+            return True
+
+        timer = GLib.timeout_add(3000, resume)
+        skip.connect('clicked', cancel)
+        prompt.connect('key-press-event', lambda _, e: e.keyval == Gdk.KEY_Escape and cancel())
+        prompt.show_all()
 
     def start_applet(self):
         subprocess.Popen(['nm-applet', '--indicator'])
@@ -486,14 +523,33 @@ class Desktop:
             dialog = Gtk.MessageDialog(modal=True, message_type=Gtk.MessageType.WARNING,
                                        text='End this session?')
             dialog.format_secondary_text('Open apps will close. Save your changes before logging out.')
+            reopen = Gtk.CheckButton.new_with_mnemonic('_Reopen apps when I log back in')
+            reopen.set_active(self.preferences.startup == RESTORE)
+            dialog.get_message_area().add(reopen)
+            reopen.show()
             dialog.add_button('_Cancel', Gtk.ResponseType.CANCEL)
             dialog.set_title('Log out of LumenStep')
             dialog.add_button('Log _out', Gtk.ResponseType.ACCEPT).set_use_underline(True)
             dialog.set_default_response(Gtk.ResponseType.CANCEL)
             answer = dialog.run()
+            remember = reopen.get_active()
             dialog.destroy()
             if answer != Gtk.ResponseType.ACCEPT:
                 return
+            if remember:
+                self.switcher.snapshot_session(self.save_and_logout)
+                return
+        self.end_session()
+
+    def save_and_logout(self, windows):
+        try:
+            session_restore.save(self.workspace.snapshot(windows))
+        except (ValueError, OSError) as error:
+            self.settings.error(f'Could not save your session. {error}')
+            return
+        self.end_session()
+
+    def end_session(self):
         self.capture.shutdown()
         self.switcher.shutdown()
         self.unresponsive.shutdown()
@@ -789,7 +845,7 @@ class Desktop:
                 self.redraw_app(name)
         return True
 
-    def open(self, name):
+    def open(self, name, *, restore_env=None):
         ident,argv=PROGRAMS[name]
         if NATIVE and TEST and name == 'Calendar':
             argv = ['env', 'LUMEN_CALENDAR_TEST_DATE=1', *argv]
@@ -811,7 +867,7 @@ class Desktop:
                     index = argv.index('bash') + 1 if 'bash' in argv else 0
                     argv[index] = os.path.abspath(argv[index])
                     cwd = Path.home()
-                if name == 'Editor':
+                if name == 'Editor' and restore_env is None:
                     sample = DOCUMENTS / 'Welcome.md' if PERSONAL else Path('/tmp/FieldNotes.md')
                     if sample.is_file():
                         argv = [*argv, '-LumenWelcome', str(sample)]
@@ -823,6 +879,8 @@ class Desktop:
                     env = dict(os.environ, LUMEN_PERSONAL='1', LUMEN_INSTALLED='1',
                                LUMEN_RUN=os.path.join(os.environ['XDG_RUNTIME_DIR'], name),
                                LUMEN_CALENDAR_TEST_DATE='1', TZ='America/Chicago')
+                if restore_env:
+                    env = dict(env or os.environ, **restore_env)
                 self.apps[name] = subprocess.Popen(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
             self.redraw_app(name)
         return False

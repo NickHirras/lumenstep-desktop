@@ -1,0 +1,41 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Share only a throwaway personal profile between otherwise independent logins.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=$PWD/build/restore
+mkdir -p "$out"
+profile=$(mktemp -d)
+trap 'rm -rf "$profile"' EXIT
+mkdir -p "$profile"/{Documents/Projects,.config,GNUstep/Library}
+echo '{"startup":"Restore my previous session"}' > "$profile/.config/lumenstep-desktop.json"
+for phase in save restore resized skip; do
+    outputs=1
+    if [[ $phase == save ]]; then outputs=2; fi
+    if [[ $phase == skip || $phase == resized ]]; then cp "$out/state.json" "$profile/.local/state/lumenstep/session.json"; fi
+    podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$profile:/home/lumen" -v "$out:/out" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e LUMEN_SESSION=1 -e LUMEN_NATIVE=1 -e LUMEN_DESKTOP=1 -e LUMEN_PERSONAL=1 -e LUMEN_FILES_TEST=1 \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS="$outputs" \
+        -e GDK_BACKEND=wayland -e NO_AT_BRIDGE=1 -e PHASE="$phase" \
+        localhost/lumen-desktop dbus-run-session -- bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        python3 /desktop/decorations.py
+        LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /desktop/config >/out/"$PHASE".log 2>&1 &
+        export WAYLAND_DISPLAY=wayland-0
+        for i in {1..50}; do if wlr-randr >/dev/null 2>&1; then break; fi; sleep .1; done
+        source /desktop/toolkit-env
+        wlr-randr --output HEADLESS-1 --custom-mode 1600x1000 --pos 0,0
+        if [[ $PHASE == resized ]]; then
+            wlr-randr --output HEADLESS-1 --custom-mode 1366x900
+        elif [[ $PHASE == save ]]; then
+            wlr-randr --output HEADLESS-2 --custom-mode 1280x800 --pos 1600,0
+        fi
+        export PATH="/opt/lumen:$PATH"
+        gpbs --no-fork >/out/pasteboard.log 2>&1 &
+        cd /work
+        if [[ $PHASE == save ]]; then python3 -B /desktop/test_session_restore.py; fi
+        timeout 35 python3 -Bu /desktop/restore-check.py
+    '
+done

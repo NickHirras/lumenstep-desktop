@@ -5,6 +5,7 @@ from pathlib import Path
 from gi.repository import Gio
 
 PROFILE = Path.home() / '.config/lumenstep-desktop.json'
+RESTORE = 'Restore my previous session'
 SIZES = {'Small': 38, 'Medium': 45, 'Large': 52}
 
 
@@ -18,7 +19,7 @@ def load(personal, programs):
                 if app == 'TextEdit':
                     app = 'Editor'
                 return (size if size in SIZES.values() else 52,
-                        app if isinstance(app, str) and app in (*programs, 'None') else 'Automatic',
+                        app if isinstance(app, str) and app in (*programs, 'None', RESTORE) else 'Automatic',
                         data.get('dodge') is True)
         except (ValueError, OSError):
             pass
@@ -29,7 +30,7 @@ class Preferences:
     def __init__(self, desktop, personal, programs):
         self.desktop, self.personal = desktop, personal
         self.size, self.startup, self.dodge = load(personal, programs)
-        self.startups = ['Automatic', 'None', *programs]
+        self.startups = ['Automatic', 'None', RESTORE, *programs]
         self.choices = {}
 
     def defaults(self):

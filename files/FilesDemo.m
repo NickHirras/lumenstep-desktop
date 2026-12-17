@@ -195,7 +195,14 @@
     }
     [defaults setInteger:(NSInteger)activeTabIndex forKey:@"LumenFilesActiveTab"];
     NSMutableArray *serializedTabs = [NSMutableArray array];
+    NSMutableArray *navigation = [NSMutableArray array];
     for (FilesTab *tab in tabs) {
+        // Keep a bounded slice on both sides of the current folder.
+        NSUInteger first = MAX(0, tab->historyIndex - 16);
+        NSRange range = NSMakeRange(first, MIN(33, [tab->history count] - first));
+        [navigation addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            [tab->history subarrayWithRange:range], @"history",
+            [NSNumber numberWithInteger:tab->historyIndex - first], @"historyIndex", nil]];
         NSDictionary *entry = [NSDictionary dictionaryWithObjectsAndKeys:
             tab->currentPath ?: documentsRoot(), @"path",
             [NSNumber numberWithInt:(int)tab->viewMode], @"viewMode",
@@ -203,6 +210,15 @@
             [NSNumber numberWithBool:tab->sortAscending], @"sortAscending",
             nil];
         [serializedTabs addObject:entry];
+    }
+    // Keep navigation history in the private login runtime. Only the shell
+    // carries it across an explicitly requested session restore.
+    NSString *runtime = [[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_RUNTIME_DIR"];
+    if ([runtime isAbsolutePath] && getenv("LUMEN_DESKTOP")) {
+        NSString *name = [NSString stringWithFormat:@"lumen-files-%d.plist", getpid()];
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:navigation
+            format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
+        [data writeToFile:[runtime stringByAppendingPathComponent:name] atomically:YES];
     }
     [defaults setObject:serializedTabs forKey:@"LumenFilesTabs"];
     [defaults synchronize];
@@ -281,9 +297,24 @@
         }
     }
 
-    if (restoreTabs && [savedTabs isKindOfClass:[NSArray class]] && [savedTabs count]) {
+    const char *token = getenv("LUMEN_FILES_LAYOUT");
+    NSArray *navigation = nil;
+    if (token) {
+        NSString *name = [NSString stringWithUTF8String:token];
+        NSString *runtime = [[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_RUNTIME_DIR"];
+        if ([runtime isAbsolutePath] && [name hasPrefix:@"login-"] && [name isEqual:[name lastPathComponent]]) {
+            NSString *path = [runtime stringByAppendingPathComponent:name];
+            navigation = [NSArray arrayWithContentsOfFile:path];
+            [fm removeItemAtPath:path error:NULL];
+        }
+        unsetenv("LUMEN_FILES_LAYOUT");
+    }
+    if ((restoreTabs || navigation) && [savedTabs isKindOfClass:[NSArray class]] && [savedTabs count]) {
         NSMutableArray *restored = [NSMutableArray array];
+        NSUInteger originalIndex = 0;
+        NSInteger savedActive = [defaults integerForKey:@"LumenFilesActiveTab"];
         for (id obj in savedTabs) {
+            NSUInteger i = originalIndex++;
             if (![obj isKindOfClass:[NSDictionary class]]) continue;
             NSDictionary *d = (NSDictionary *)obj;
             NSString *p = [d objectForKey:@"path"];
@@ -292,6 +323,21 @@
             BOOL isDir = NO;
             if (!isInsideRoot(real) || ![fm fileExistsAtPath:real isDirectory:&isDir] || !isDir) continue;
             FilesTab *tab = [[[FilesTab alloc] initWithPath:real] autorelease];
+            id record = i < [navigation count] ? [navigation objectAtIndex:i] : nil;
+            if (![record isKindOfClass:[NSDictionary class]]) record = nil;
+            NSArray *history = [record objectForKey:@"history"];
+            NSNumber *index = [record objectForKey:@"historyIndex"];
+            if ([history isKindOfClass:[NSArray class]] && [history count] <= 33 &&
+                [index isKindOfClass:[NSNumber class]] && [index unsignedIntegerValue] < [history count] &&
+                [[history objectAtIndex:[index unsignedIntegerValue]] isEqual:real]) {
+                BOOL valid = YES;
+                for (id path in history)
+                    if (![path isKindOfClass:[NSString class]] || !isInsideRoot(path)) { valid = NO; break; }
+                if (valid) {
+                    [tab->history setArray:history];
+                    tab->historyIndex = [index integerValue];
+                }
+            }
             NSNumber *vm = [d objectForKey:@"viewMode"];
             if ([vm isKindOfClass:[NSNumber class]]) {
                 int v = [vm intValue];
@@ -304,18 +350,13 @@
             }
             NSNumber *sa = [d objectForKey:@"sortAscending"];
             if ([sa isKindOfClass:[NSNumber class]]) tab->sortAscending = [sa boolValue];
+            if (i == (NSUInteger)savedActive) activeTabIndex = [restored count];
             [restored addObject:tab];
             if ([restored count] >= 8) break;
         }
-        if ([restored count]) {
-            [tabs setArray:restored];
-            NSInteger savedActive = [defaults integerForKey:@"LumenFilesActiveTab"];
-            if (savedActive >= 0 && (NSUInteger)savedActive < [tabs count]) {
-                activeTabIndex = (NSUInteger)savedActive;
-            } else {
-                activeTabIndex = 0;
-            }
-        }
+        if ([restored count]) [tabs setArray:restored];
+        // A second logout can happen before the user navigates again.
+        if (navigation) [self persistState];
     }
 
     if (getenv("LUMEN_FILES_TEST")) {

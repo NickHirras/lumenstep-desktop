@@ -1,0 +1,55 @@
+--- a/src/osd.c
++++ b/src/osd.c
+@@ -391,4 +391,6 @@
+ 
+-void
+-lumen_switcher_publish_windows(struct server *server)
++#include "session-windows.h"
++
++static void
++publish_windows(struct server *server, bool session)
+ {
+@@ -402,3 +404,3 @@
+ 	struct buf b = BUF_INIT;
+-	buf_add(&b, "{\"type\":\"windows\",\"windows\":[");
++	buf_add_fmt(&b, "{\"type\":\"%s\",\"windows\":[", session ? "session" : "windows");
+ 	int idx = 0;
+@@ -415,2 +417,8 @@
+ 		lumen_buf_add_json_str(&b, lumen_view_instance(v));
++		if (v != view_get_root(v)) {
++			buf_add(&b, ",\"transient\":true");
++		}
++		if (session) {
++			session_append_geometry(&b, v);
++		}
+ 		buf_add(&b, ",\"title\":");
+@@ -427,2 +435,7 @@
+ 
++	if (session) {
++		lumen_switcher_send_raw(b.data, (size_t)b.len);
++		buf_reset(&b);
++		return;
++	}
+ 	if (lumen_switcher.last_windows_json
+@@ -443,2 +456,8 @@
+ 
++void
++lumen_switcher_publish_windows(struct server *server)
++{
++	publish_windows(server, false);
++}
++
+ static void
+@@ -569,2 +588,12 @@
+ 	unsigned long long view_id = 0;
++	int offset = 0;
++	if (!strcmp(line, "session_windows")) {
++		publish_windows(server, true);
++		return;
++	}
++	if (sscanf(line, "restore_view %llu %n", &view_id, &offset) == 1 && offset) {
++		session_restore_view(lumen_switcher_find_view_by_id(server, view_id), line + offset);
++		lumen_switcher_schedule_publish(server);
++		return;
++	}
+ 	if (!strcmp(line, "list_windows")) {

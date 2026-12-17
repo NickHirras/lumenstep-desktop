@@ -13,6 +13,16 @@ LumenStep runs on amd64 Debian 13 or Sid as your normal Linux account. The deskt
 
 The normal login runs trusted applications directly on Debian. Open **All Apps → Terminal** for your account shell. Files starts in your home, with **File System** for browsing from `/`. Use **Space** for Quick Look. The desktop uses your existing user bus and system bus. Changes to documents, file associations, audio and networking can affect other desktops. Store transactions require administrator authorization via polkit. Review every change, including any packages APT proposes to remove.
 
+### Reopen apps at login
+
+In a personal session, choose **System Settings → Desktop & Dock → When I log in → Restore my previous session**. The default remains **Automatic**. With apps open, use **Reopen apps when I log back in** in the logout dialog to change the choice for one login. At the next login, click **Start fresh** or press **Esc** during the three-second prompt to skip reopening everything.
+
+Save your work before logging out. LumenStep takes a snapshot when you confirm logout. Unexpected shutdowns and crashes do not create one. Each recognized app launches once. Files restores its tabs and recent folder navigation, Editor uses its own draft recovery, Mail remembers the selected mailbox, and [Terminal](../terminal/README.md#keep-a-session-running) restores its local layout. Browsers and other registered applications decide which documents, tabs and windows to reopen. The shell skips transient dialogs, unresponsive windows, Lumen Camera, the capture tool and password terminals.
+
+The desktop matches returning windows by app. It scales positions and sizes to the usable area on a matching monitor, preserves maximized and minimized states and uses normal placement on an available display if a monitor is gone. Apps with multiple windows can reopen them in a different order. A window with a large minimum size can exceed the screen.
+
+The private, unencrypted snapshot in `$XDG_STATE_HOME/lumenstep/session.json` (normally `~/.local/state/lumenstep/session.json`) can include app identifiers, display and window geometry, folder paths and local Terminal session IDs. The shell consumes it before launching apps. It stores no window titles, shell commands or terminal output. Preview ignores it. Run `bash desktop/restore-test` after building the desktop to exercise logout, new logins with changed displays and the bypass in isolated containers.
+
 ### Shell crash recovery
 
 In an installed **LumenStep** session, `login/installed-session` starts one-time session daemons (`gpbs`, `polkit-mate-authentication-agent-1`, `udiskie`) once and hands control to `login/shell_supervisor.py` to supervise `desktop/shell.py` while `login/seat.py` continues handling `seat-control` requests (`lock`, `suspend`, `brightness`, `idle`). If the GTK panel/dock shell exits abnormally (non-zero status or signal) while the Wayland display is still alive, the supervisor logs the crash reason, waits a short backoff, and restarts `desktop/shell.py` with `LUMEN_SHELL_RESTART=1` so the panel, wallpaper, dock, global menus and tray recover without closing running applications, wiping the GNUstep pasteboard, duplicating background daemons or re-opening the login startup app.

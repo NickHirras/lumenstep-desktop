@@ -40,24 +40,37 @@
 - (void)checkpoint:(NSArray *)layouts {
     if (!recoveryFile || [layouts isEqual:lastSnapshot]) return;
     if (![layouts count]) { [self discard]; return; }
-    if ([layouts writeToFile:recoveryFile atomically:YES]) {
+    // The shell reads this private checkpoint only on an opted-in logout.
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:layouts
+        format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
+    if ([data writeToFile:recoveryFile atomically:YES]) {
         [lastSnapshot release];
         lastSnapshot = [layouts copy];
     }
 }
 
 - (NSArray *)recoverableWindows:(NSArray *)sessions {
-    if (!recoveryFile || !sessions) return nil;
+    if (!recoveryFile) return nil;
+    // A login layout may mix surviving local sessions with fresh shells.
+    // Claim it before launching any children and never reconnect remote hosts.
+    const char *token = getenv("LUMEN_TERMINAL_LAYOUT");
+    NSString *login = token ? [NSString stringWithUTF8String:token] : nil;
+    unsetenv("LUMEN_TERMINAL_LAYOUT");
+    if (!sessions && !login) return nil;
     NSMutableSet *available = [NSMutableSet set];
     for (NSDictionary *info in sessions)
         if (![[info objectForKey:@"attached"] boolValue]) [available addObject:[info objectForKey:@"id"]];
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *dir = [recoveryFile stringByDeletingLastPathComponent];
     NSMutableArray *restore = [NSMutableArray array];
-    for (NSString *file in [fm contentsOfDirectoryAtPath:dir error:NULL]) {
-        if (![[file pathExtension] isEqual:@"plist"]) continue;
-        int pid = [file intValue];
-        if (pid <= 0 || !kill(pid, 0) || errno != ESRCH) continue;
+    BOOL resume = [login hasPrefix:@"login-"] && [login isEqual:[login lastPathComponent]];
+    NSArray *files = resume ? [NSArray arrayWithObject:login] : [fm contentsOfDirectoryAtPath:dir error:NULL];
+    for (NSString *file in files) {
+        if (!resume) {
+            if (![[file pathExtension] isEqual:@"plist"]) continue;
+            int pid = [file intValue];
+            if (pid <= 0 || !kill(pid, 0) || errno != ESRCH) continue;
+        }
         NSString *path = [dir stringByAppendingPathComponent:file];
         NSString *claim = [path stringByAppendingFormat:@".%d", getpid()];
         if (![fm moveItemAtPath:path toPath:claim error:NULL]) continue;
@@ -67,9 +80,16 @@
                 NSMutableArray *panes = [NSMutableArray array];
                 for (NSDictionary *pane in [tab objectForKey:@"panes"]) {
                     NSString *sid = [pane objectForKey:@"id"];
-                    if ([[pane objectForKey:@"host"] length] || ![available containsObject:sid]) continue;
-                    [panes addObject:pane];
-                    [available removeObject:sid];
+                    if ([sid length] && ![[pane objectForKey:@"host"] length] && [available containsObject:sid]) {
+                        [panes addObject:pane];
+                        [available removeObject:sid];
+                    } else if (resume) {
+                        NSString *cwd = [pane objectForKey:@"cwd"];
+                        BOOL directory = NO;
+                        if (![cwd isAbsolutePath] || ![fm fileExistsAtPath:cwd isDirectory:&directory] || !directory)
+                            cwd = NSHomeDirectory();
+                        [panes addObject:[NSDictionary dictionaryWithObject:cwd forKey:@"cwd"]];
+                    }
                 }
                 if (![panes count]) continue;
                 NSMutableDictionary *saved = [[tab mutableCopy] autorelease];

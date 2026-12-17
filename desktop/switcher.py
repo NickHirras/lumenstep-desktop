@@ -430,7 +430,7 @@ class AppResolver:
         catalog = getattr(launcher, 'catalog', None) if launcher else None
         return getattr(catalog, 'apps', {}) if catalog else {}
 
-    def _match_in_catalog(self, ident: str, apps: dict, *, allow_fallback: bool) -> tuple[str | None, object | None]:
+    def match_catalog_entry(self, ident: str, apps: dict, *, allow_fallback: bool) -> tuple[str | None, object | None]:
         if not ident:
             return None, None
         aid_cf = ident.casefold()
@@ -500,17 +500,17 @@ class AppResolver:
 
         # On XWayland, WM_CLASS instance (e.g. crx_<id>) is more specific than class (Google-chrome).
         if apps and inst and inst.casefold() != aid.casefold():
-            key, info = self._match_in_catalog(inst, apps, allow_fallback=False)
+            key, info = self.match_catalog_entry(inst, apps, allow_fallback=False)
             if key:
                 return key, info
 
         if apps and aid:
-            key, info = self._match_in_catalog(aid, apps, allow_fallback=True)
+            key, info = self.match_catalog_entry(aid, apps, allow_fallback=True)
             if key:
                 return key, info
 
         if apps and inst and inst.casefold() != aid.casefold():
-            key, info = self._match_in_catalog(inst, apps, allow_fallback=True)
+            key, info = self.match_catalog_entry(inst, apps, allow_fallback=True)
             if key:
                 return key, info
 
@@ -1064,6 +1064,7 @@ class WindowSwitcher:
         self.windows: list[dict] = []
         self.live_windows: list[dict] = []
         self._window_listeners: list = []
+        self._snapshot_callback = self._snapshot_timeout = None
         self.selected = 0
         self.active = -1
         self.output_name = ''
@@ -1160,6 +1161,28 @@ class WindowSwitcher:
         if self.live_windows:
             callback(list(self.live_windows))
 
+    def remove_windows_listener(self, callback):
+        if callback in self._window_listeners:
+            self._window_listeners.remove(callback)
+
+    def snapshot_session(self, callback):
+        if self._snapshot_callback:
+            return
+        self._snapshot_callback = callback
+        if self.send_command('session_windows'):
+            self._snapshot_timeout = GLib.timeout_add(750, self._complete_snapshot, None)
+        else:
+            self._complete_snapshot(None)
+
+    def _complete_snapshot(self, windows):
+        if self._snapshot_timeout and windows is not None:
+            GLib.source_remove(self._snapshot_timeout)
+        self._snapshot_timeout = None
+        callback, self._snapshot_callback = self._snapshot_callback, None
+        if callback:
+            callback(self.live_windows if windows is None else windows)
+        return False
+
     def send_command(self, line: str) -> bool:
         if self.sock is None:
             return False
@@ -1216,6 +1239,8 @@ class WindowSwitcher:
         kind = msg.get('type')
         if kind == 'hide':
             self._hide_now()
+        elif kind == 'session' and isinstance(msg.get('windows'), list):
+            self._complete_snapshot(msg['windows'])
         elif kind == 'windows':
             windows = msg.get('windows')
             if isinstance(windows, list):

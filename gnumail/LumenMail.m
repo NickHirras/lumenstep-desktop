@@ -2098,7 +2098,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [attachmentStates removeAllObjects];
     refreshing = NO;
     if (mode != 0) page = LMPageMessages;
-    if (![sid isEqual:LMDraftsSource]) [[NSUserDefaults standardUserDefaults] setObject:sid forKey:@"LumenMailLastSource"];
+    if (![sid isEqual:LMDraftsSource]) {
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        [defaults setObject:sid forKey:@"LumenMailLastSource"];
+        [defaults synchronize];
+    }
     if ([sid isEqual:LMDraftsSource]) { loadingList = NO; [self reloadDraftRows]; }
     else [self requestListLimit:50];
     [[listScroll contentView] scrollToPoint:NSZeroPoint];

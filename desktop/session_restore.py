@@ -1,0 +1,222 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""One-shot, personal-login workspace. Only catalog IDs and built-ins can launch."""
+from collections import defaultdict
+import json
+import os
+from pathlib import Path
+import plistlib
+from tempfile import NamedTemporaryFile
+from xml.parsers.expat import ExpatError
+
+from gi.repository import GLib
+
+STATE = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'lumenstep/session.json'
+RUNTIME = Path(os.environ.get('XDG_RUNTIME_DIR', '/nonexistent'))
+TERMINAL = RUNTIME / 'lumen-terminal'
+MAX_BYTES = 4 * 1024 * 1024
+EXCLUDED = {'lumencamera', 'lumencapture', 'org.lumenstep.camera', 'org.lumenstep.capture'}
+
+
+def save(state, path=STATE):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    data = json.dumps(state, allow_nan=False).encode()
+    if len(data) > MAX_BYTES:
+        raise ValueError('Session exceeds size limit')
+    with NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        try:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+def consume(path=STATE):
+    """Unlink before parsing or starting anything, including on a failed restore."""
+    try:
+        with path.open('rb') as f:
+            path.unlink()
+            data = f.read(MAX_BYTES + 1)
+            if len(data) > MAX_BYTES:
+                return None
+            state = json.loads(data)
+        if isinstance(state, dict) and state.get('version') == 1 and isinstance(state.get('windows'), list):
+            return state
+    except FileNotFoundError:
+        pass
+    except (ValueError, OSError, RecursionError) as error:
+        print('Skipping saved session:', error)
+    return None
+
+
+def app_layout(app, pid):
+    # A Settings password PTY deliberately has no workspace checkpoint.
+    if type(pid) is not int or pid <= 0:
+        return []
+    try:
+        path = TERMINAL / f'{pid}.plist' if app == 'Terminal' else RUNTIME / f'lumen-files-{pid}.plist'
+        with path.open('rb') as f:
+            layouts = plistlib.loads(f.read(MAX_BYTES))
+        if not isinstance(layouts, list):
+            return []
+        if app == 'Files':
+            return layouts
+        for window in layouts:
+            for tab in window['tabs']:
+                for pane in tab['panes']:
+                    if pane.pop('host', ''):
+                        pane.clear()  # Remote panes become new local shells.
+        return layouts
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, ExpatError,
+            RecursionError, plistlib.InvalidFileException):
+        return []
+
+
+def prepare_layout(app, layouts):
+    directory = TERMINAL if app == 'Terminal' else RUNTIME
+    directory.mkdir(mode=0o700, exist_ok=True)
+    if not isinstance(layouts, list):
+        raise ValueError('Invalid app layout')
+    data = plistlib.dumps(layouts)
+    with NamedTemporaryFile(dir=directory, prefix='login-', delete=False) as f:
+        f.write(data)
+        return Path(f.name).name
+
+
+def valid_placement(box):
+    return (isinstance(box, list) and len(box) == 7 and
+            all(type(n) is int for n in box) and 0 <= box[0] <= 0xffffffff and
+            all(-1000000 <= n <= 1000000 for n in box[1:]) and
+            min(box[1], box[2], box[5], box[6]) > 0)
+
+
+class Workspace:
+    def __init__(self, desktop, programs):
+        self.desktop = desktop
+        self.switcher = desktop.switcher
+        self.builtins = {ident.casefold(): name for name, (ident, _) in programs.items()
+                         if ident.casefold() not in EXCLUDED}
+        self.builtins['lumensettings'] = 'System Settings'
+        self.launcher = getattr(desktop, 'launcher', None)
+        self.pending = defaultdict(list)
+        self.seen = set()
+        self.scheduled = False
+        self.front = None
+
+    def identify(self, window):
+        aid = window.get('app_id', '').casefold()
+        if not aid or window.get('transient') or aid in EXCLUDED:
+            return None
+        if aid in self.builtins:
+            return self.builtins[aid]
+        if self.launcher:
+            # Never use the switcher's fuzzy icon/name guesses to start a program.
+            for ident in (window.get('instance'), aid):
+                key, _ = self.switcher.resolver.match_catalog_entry(
+                    ident, self.launcher.catalog.apps, allow_fallback=False)
+                if key and not key.startswith('org.lumenstep.'):
+                    return key
+            # Some GTK clients report just "mousepad" for org.xfce.mousepad.
+            # Require both the ID suffix and executable, with no ambiguity.
+            if '.' not in aid:
+                matches = [key for key, info in self.launcher.catalog.apps.items()
+                           if not key.startswith('org.lumenstep.')
+                           and key.casefold().endswith(f'.{aid}.desktop')
+                           and Path(info.get_executable() or '').name.casefold() == aid]
+                if len(matches) == 1:
+                    return matches[0]
+        return None
+
+    def snapshot(self, windows):
+        result = dict(version=1, windows=[], terminal=[])
+        processes = {}
+        # labwc lists the front window first. Save in creation order to
+        # match multi-window clients even when their focus order changes.
+        front = next((w for w in windows if not w.get('minimized') and self.identify(w)), None)
+        for win in sorted(windows, key=lambda w: w.get('id', 0)):
+            key = self.identify(win)
+            if not key or win.get('unresponsive'):
+                continue
+            if key == 'Files':
+                result['files'] = app_layout(key, win.get('pid'))
+            if key == 'Terminal':
+                pid = win.get('pid')
+                if pid not in processes:
+                    processes[pid] = app_layout(key, pid)
+                    result['terminal'].extend(processes[pid])
+                if not processes[pid]:
+                    continue
+            result['windows'].append(dict(app=key, placement=win.get('placement'), front=win is front,
+                                          minimized=bool(win.get('minimized')),
+                                          maximized=bool(win.get('maximized'))))
+        return result
+
+    def restore(self, state):
+        catalog = self.launcher.catalog.apps if self.launcher else {}
+        for win in state['windows']:
+            if not isinstance(win, dict) or not isinstance(win.get('app'), str):
+                continue
+            key = win['app']
+            if key in self.builtins.values() or (key in catalog and not key.startswith('org.lumenstep.')):
+                self.pending[key].append(win)
+        existing = {self.identify(w) for w in self.switcher.live_windows}
+        for key in existing:
+            self.pending.pop(key, None)
+        if not self.pending:
+            return
+        self.switcher.add_windows_listener(self.schedule)
+        GLib.timeout_add_seconds(15, self.finish)
+        for key in list(self.pending):
+            try:
+                if key == 'System Settings':
+                    self.desktop.settings.show()
+                elif key in self.builtins.values():
+                    env = {}
+                    if key in ('Files', 'Terminal'):
+                        env[f'LUMEN_{key.upper()}_LAYOUT'] = prepare_layout(key, state.get(key.lower(), []))
+                    self.desktop.open(key, restore_env=env)
+                else:
+                    self.launcher.launch(key)
+            except (ValueError, TypeError, OverflowError, RecursionError, OSError, GLib.Error) as error:
+                print('Skipping unavailable login app:', key, error)
+                self.pending.pop(key, None)
+
+    def schedule(self, windows):
+        # Files and other clients briefly map a startup window before their
+        # actual document windows. Only place views that survived startup.
+        if not self.scheduled:
+            self.scheduled = True
+            GLib.timeout_add(500, self.place)
+
+    def place(self):
+        self.scheduled = False
+        windows = self.switcher.live_windows
+        for window in sorted(windows, key=lambda w: w['id']):
+            wid = window['id']
+            if wid in self.seen:
+                continue
+            key = self.identify(window)
+            if key not in self.pending:
+                continue
+            self.seen.add(wid)
+            saved = self.pending[key].pop(0)
+            if not self.pending[key]:
+                del self.pending[key]
+            if saved.get('front') is True and not saved.get('minimized'):
+                self.front = wid
+            box = saved.get('placement')
+            if valid_placement(box):
+                args = [wid, *box, int(saved.get('maximized') is True), int(saved.get('minimized') is True)]
+                self.switcher.send_command('restore_view ' + ' '.join(map(str, args)))
+        if not self.pending:
+            # Avoid taking focus from an unrelated app started during login.
+            if self.front and all(w['id'] in self.seen for w in windows if w.get('focused')):
+                self.switcher.focus_view(self.front)
+            self.finish()
+
+    def finish(self):
+        self.front = None
+        self.pending.clear()
+        self.switcher.remove_windows_listener(self.schedule)
+        return False
