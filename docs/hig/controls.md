@@ -25,6 +25,10 @@ Center the visual mark inside the larger target. Use 20-unit checkbox and radio 
 
 **Menus.** Put the frequent command first within each group. Use a rule between groups. Keep temporarily unavailable items in place. Reserve separate columns for checks, labels, shortcuts and submenu arrows. Up and Down move among enabled items, Home and End reach the bounds, typing a prefix finds a label. The arrow toward a submenu opens it. The opposite arrow returns. Return invokes once. Escape closes one level. Mirror horizontal navigation in RTL. Follow the [popover dismissal rules](README.md#3-dialogs-and-feedback) for outside clicks.
 
+**Cascading context menus.** Keep the parent in place and its row highlighted. Open an adjacent column on click, arrow key or 100 ms of hover. Align the first item with the parent row, slide vertically to fit and flip the column and arrow together at an edge. Leave 8 units inside the host and scroll long columns independently. Allow 300 ms to cross intervening rows when the pointer is headed into an open child. Reset a typed prefix after 750 ms of inactivity.
+
+**Acceptance.** Select text in Editor, right-click, hover Lines and move diagonally into its last command. Lines stays open. Move directly to Markdown and its commands appear alongside the same parent. Press Escape once and choose Copy. The original selection reaches the clipboard. Repeat at the right edge and with Shift+F10 and the arrow keys.
+
 **Rejected** — A different custom toggle for every inspector forces the user to rediscover when a change takes effect. A switch always takes effect immediately.
 
 ## Forms and records

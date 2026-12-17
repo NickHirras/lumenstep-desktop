@@ -267,7 +267,7 @@
  }
  
  static void
-@@ -150,41 +162,45 @@
+@@ -150,41 +162,46 @@
  
  static void
  keyboard_handle_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
@@ -310,6 +310,7 @@
 +      case XKB_KEY_Insert: case XKB_KEY_KP_Insert: special = NSInsertFunctionKey; break;
 +      case XKB_KEY_Tab: case XKB_KEY_ISO_Left_Tab: special = NSTabCharacter; break;
 +      case XKB_KEY_Escape: special = 27; break;
++      case XKB_KEY_Menu: special = NSMenuFunctionKey; break;
 +      case XKB_KEY_Left: case XKB_KEY_KP_Left: special = NSLeftArrowFunctionKey; break;
 +      case XKB_KEY_Right: case XKB_KEY_KP_Right: special = NSRightArrowFunctionKey; break;
 +      case XKB_KEY_Up: case XKB_KEY_KP_Up: special = NSUpArrowFunctionKey; break;
@@ -344,7 +345,7 @@
    NSEventType eventType;
  
    if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
-@@ -198,7 +214,7 @@
+@@ -198,7 +215,7 @@
  
    NSEvent *ev = [NSEvent keyEventWithType:eventType
  				 location:NSZeroPoint

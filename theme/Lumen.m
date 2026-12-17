@@ -525,15 +525,118 @@ static BOOL textShortcut(NSWindow *window, NSEvent *event) {
     return YES;
 }
 
-// Keep the popup on the same surface as its editor. A separate GNUstep
-// menu window does not always appear on a native Wayland seat.
+// Keep context menus in the editor's Wayland surface. Each column retains its
+// own scroll position, highlight and original AppKit targets for validation.
+static const CGFloat LMMenuRow = 32, LMMenuRule = 9, LMMenuPad = 5;
+static const NSTimeInterval LMMenuHover = .10, LMMenuGrace = .30, LMMenuPrefix = .75;
+
+@interface LMTextMenuPane : NSView {
+@public
+    NSMenu *menu;
+    NSArray *items;
+    NSInteger hot;
+    CGFloat offset, height;
+    BOOL opensLeft;
+}
+@end
+
+@implementation LMTextMenuPane
+- (BOOL)isFlipped { return YES; }
+- (NSString *)accessibilityRole { return NSAccessibilityMenuRole; }
+- (NSString *)accessibilityLabel { return [menu title] ?: @"Edit"; }
+- (NSArray *)accessibilityChildren { return items; }
+- (NSArray *)accessibilitySelectedChildren {
+    return hot < 0 ? [NSArray array] : [NSArray arrayWithObject:[items objectAtIndex:hot]];
+}
+- (void)dealloc {
+    [menu release];
+    [items release];
+    [super dealloc];
+}
+- (CGFloat)rowY:(NSInteger)index {
+    CGFloat y = LMMenuPad - offset;
+    for (NSInteger i=0; i<index; i++)
+        y += [[items objectAtIndex:i] isSeparatorItem] ? LMMenuRule : LMMenuRow;
+    return y;
+}
+- (NSMenuItem *)enabledItem:(NSInteger)i {
+    if (i < 0 || i >= [items count]) return nil;
+    NSMenuItem *item = [items objectAtIndex:i];
+    return ![item isSeparatorItem] && [item isEnabled] ? item : nil;
+}
+- (NSInteger)rowAt:(CGFloat)point {
+    CGFloat y = LMMenuPad - offset;
+    for (NSInteger i=0; i<[items count]; i++) {
+        BOOL separator = [[items objectAtIndex:i] isSeparatorItem];
+        if (!separator && point >= y && point < y+LMMenuRow) return i;
+        y += separator ? LMMenuRule : LMMenuRow;
+    }
+    return -1;
+}
+- (void)highlight:(NSInteger)index reveal:(BOOL)reveal {
+    if (hot == index && !reveal) return;
+    hot = index;
+    if (reveal && hot >= 0) {
+        CGFloat y = [self rowY:hot];
+        offset += MAX(y+LMMenuRow+LMMenuPad-NSHeight([self bounds]), MIN(0, y-LMMenuPad));
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)step:(NSInteger)step from:(NSInteger)start prefix:(NSString *)prefix {
+    NSInteger count = [items count];
+    for (NSInteger i=0; i<count; ++i) {
+        start = (start + step + count) % count;
+        NSMenuItem *item = [self enabledItem:start];
+        if (item && (!prefix || [[[item title] lowercaseString] hasPrefix:prefix])) {
+            [self highlight:start reveal:YES];
+            break;
+        }
+    }
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    pill(b, 12, p.controlBg, p.borderStrong, YES);
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(NSInsetRect(b, 0, LMMenuPad-1));
+    CGFloat y = LMMenuPad - offset, w = NSWidth(b);
+    NSInteger i = 0;
+    for (NSMenuItem *item in items) {
+        BOOL selected = hot == i++ && [item isEnabled];
+        if ([item isSeparatorItem]) {
+            [rgb(p.borderStrong) setFill];
+            NSRectFill(R(12, y+4, w-24, 1));
+            y += LMMenuRule;
+            continue;
+        }
+        if (selected) pillOpt(R(LMMenuPad,y,w-2*LMMenuPad,LMMenuRow), 6, p.accentFill, 0);
+        unsigned int color = selected ? p.onAccent : [item isEnabled] ? p.ink : p.disabledText;
+        CGFloat left = menu ? 26 : 15, right = 26;
+        if ([item state] == NSOnState) LMLabel(@"✓", 8, y+7, 17, 13, NO, color);
+        NSString *key = [item keyEquivalent];
+        if ([item submenu]) LMLabel(opensLeft ? @"‹" : @"›", w-22, y+4, 17, 17, NO, color);
+        else if ([key length]) {
+            BOOL shift = menu && ![key isEqual:[key lowercaseString]];
+            NSString *shortcut = [(shift ? @"Ctrl+Shift+" : @"Ctrl+") stringByAppendingString:[key uppercaseString]];
+            right = shift ? 98 : 64;
+            LMLabel(shortcut, w-right, y+8, right-6, 12, NO, selected ? p.onAccent : [item isEnabled] ? p.muted : p.disabledText);
+        }
+        LMLabel([item title], left, y+6, w-left-right, 14, NO, color);
+        y += LMMenuRow;
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
+// A flipped overlay keeps pointer coordinates independent of the host's
+// orientation. The editor remains first responder for the whole cascade.
 @interface LMTextMenu : NSView {
     NSTextView *editor;
-    NSArray *items;
-    NSMenu *root, *branch;
-    NSPoint anchor;
-    CGFloat offset, height;
-    NSInteger hot;
+    LMTextMenuPane *pending;
+    NSInteger pendingRow;
+    NSPoint lastPoint;
+    NSString *prefix;
+    NSTimeInterval lastKey;
     BOOL wasTracking;
 }
 - (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event;
@@ -546,169 +649,197 @@ static LMTextMenu *activeTextMenu;
 - (void)dealloc {
     if (activeTextMenu == self) activeTextMenu = nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [root release];
-    [items release];
+    [prefix release];
     [editor release];
     [super dealloc];
+}
+- (void)cancelHover {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    pending = nil;
 }
 - (void)dismiss:(NSNotification *)notification {
     if (activeTextMenu != self) return;
     activeTextMenu = nil;
+    [self cancelHover];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [[self window] setAcceptsMouseMovedEvents:wasTracking];
+    [NSCursor pop];
     [self removeFromSuperview];
 }
-// Keep the application's original NSMenuItems alive for validation and
-// responder-chain dispatch. Submenus replace the list in the same window.
-- (CGFloat)rowY:(NSInteger)index {
-    CGFloat y = 5;
-    for (NSInteger i=0; i<index; i++)
-        y += [[items objectAtIndex:i] isSeparatorItem] ? 9 : 30;
-    return y;
+- (void)trimAfter:(LMTextMenuPane *)pane {
+    [self cancelHover];
+    while ([[self subviews] count] && [[self subviews] lastObject] != pane)
+        [[[self subviews] lastObject] removeFromSuperview];
 }
-- (void)showBranch:(NSMenu *)menu {
-    branch = menu;
-    if (menu) {
-        [menu update];
-        [items release];
-        NSMutableArray *rows = [NSMutableArray arrayWithArray:[menu itemArray]];
-        if (menu != root) {
-            NSString *back = [@"‹  " stringByAppendingString:[menu title]];
-            [rows insertObject:[[[NSMenuItem alloc] initWithTitle:back action:NULL keyEquivalent:@""] autorelease]
-                       atIndex:0];
-        }
-        items = [rows copy];
-    }
-    NSView *host = [[editor window] contentView];
-    NSRect b = [host bounds];
-    height = [self rowY:[items count]] + 5;
-    CGFloat w = MIN(menu ? 248 : 184, NSWidth(b)), h = MIN(height, NSHeight(b));
-    NSPoint p = anchor;
-    if (![host isFlipped]) p.y -= h;
-    [self setFrame:R(MAX(NSMinX(b), MIN(p.x, NSMaxX(b)-w)), MAX(NSMinY(b), MIN(p.y, NSMaxY(b)-h)), w, h)];
-    offset = 0;
-    hot = -1;
-    [self setNeedsDisplay:YES];
+- (LMTextMenuPane *)addMenu:(NSMenu *)menu commands:(NSArray *)commands at:(NSPoint)point {
+    [menu update];
+    LMTextMenuPane *pane = [[[LMTextMenuPane alloc] initWithFrame:NSZeroRect] autorelease];
+    pane->menu = [menu retain];
+    pane->items = [(commands ?: [menu itemArray]) copy];
+    pane->hot = -1;
+    pane->height = [pane rowY:[pane->items count]] + LMMenuPad;
+    NSRect b = NSInsetRect([self bounds], 8, 8);
+    CGFloat w = menu ? MIN(248, floor(NSWidth(b)/2)) : MIN(184, NSWidth(b));
+    CGFloat h = MIN(pane->height, NSHeight(b));
+    CGFloat x = MAX(NSMinX(b), MIN(point.x, NSMaxX(b)-w));
+    CGFloat y = MAX(NSMinY(b), MIN(point.y, NSMaxY(b)-h));
+    // Reserve a full neighboring column, even for a central click in a
+    // compact window. Never shift the parent when a child is revealed.
+    BOOL rtl = menu && [editor userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
+    if (![[self subviews] count] && menu && x-NSMinX(b) < w && NSMaxX(b)-x < 2*w)
+        x = rtl ? NSMinX(b)+w : NSMaxX(b)-2*w;
+    pane->opensLeft = rtl ? x-NSMinX(b) >= w : NSMaxX(b)-x < 2*w;
+    [pane setFrame:R(x,y,w,h)];
+    [self addSubview:pane];
+    return pane;
 }
 - (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event {
     NSWindow *window = [view window];
     NSView *host = [window contentView];
-    anchor = [host convertPoint:[event locationInWindow] fromView:nil];
     editor = [view retain];
-    if (commands) items = [commands copy];
-    else root = [[view lumenTextMenuForEvent:event] retain];
-    [self showBranch:root];
-    activeTextMenu = self;
+    [self setFrame:[host bounds]];
     [host addSubview:self];
+    activeTextMenu = self;
     wasTracking = [window acceptsMouseMovedEvents];
     [window setAcceptsMouseMovedEvents:YES];
+    [[NSCursor arrowCursor] push];
+    NSPoint anchor = [self convertPoint:[event locationInWindow] fromView:nil];
+    if ([event type] == NSKeyDown) {
+        NSRect caret = [[view layoutManager] insertionPointRectForCharacterIndex:NSMaxRange([view selectedRange])
+                                                               inTextContainer:[view textContainer]];
+        NSPoint origin = [view textContainerOrigin];
+        anchor = [self convertPoint:NSMakePoint(origin.x+NSMinX(caret), origin.y+NSMaxY(caret)) fromView:view];
+    }
+    NSMenu *menu = commands ? nil : [view lumenTextMenuForEvent:event];
+    LMTextMenuPane *pane = [self addMenu:menu commands:commands at:anchor];
+    if ([event type] == NSKeyDown) [pane step:1 from:-1 prefix:nil];
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     for (NSString *name in [NSArray arrayWithObjects:NSWindowDidResignKeyNotification, NSWindowDidResizeNotification,
                              NSWindowWillCloseNotification, nil])
         [nc addObserver:self selector:@selector(dismiss:) name:name object:window];
     [nc addObserver:self selector:@selector(dismiss:) name:NSTextDidEndEditingNotification object:view];
 }
-- (void)drawRect:(NSRect)dirty {
-    LMPalette p = LMPaletteCurrent();
-    NSRect b = [self bounds];
-    pill(b, 9, p.controlBg, p.borderStrong, YES);
-    CGFloat y = 5 - offset;
-    NSInteger i = 0;
-    for (NSMenuItem *item in items) {
-        BOOL selected = hot == i++ && [item isEnabled];
-        if ([item isSeparatorItem]) {
-            [rgb(p.borderStrong) setFill];
-            NSRectFill(R(10, y+4, NSWidth(b)-20, 1));
-            y += 9;
-            continue;
-        }
-        if (selected) pillOpt(R(5,y,NSWidth(b)-10,30), 6, p.accentFill, 0);
-        unsigned int color = selected ? p.onAccent : [item isEnabled] ? p.ink : p.disabledText;
-        CGFloat left = root ? 25 : 15;
-        if ([item state] == NSOnState) LMLabel(@"✓", 8, y+6, 17, 13, NO, color);
-        NSString *key = [item keyEquivalent];
-        if ([item submenu]) LMLabel(@"›", NSWidth(b)-22, y+3, 17, 17, NO, color);
-        else if ([key length]) {
-            BOOL shift = root && ![key isEqual:[key lowercaseString]];
-            NSString *shortcut = [(shift ? @"Ctrl+Shift+" : @"Ctrl+") stringByAppendingString:[key uppercaseString]];
-            LMLabel(shortcut, NSWidth(b)-(shift ? 95 : 62), y+7, shift ? 90 : 57, 12, NO,
-                    selected ? p.onAccent : [item isEnabled] ? p.muted : p.disabledText);
-        }
-        LMLabel([item title], left, y+6, NSWidth(b)-left-([key length] ? 75 : 26), 13, NO, color);
-        y += 30;
+- (void)expand:(LMTextMenuPane *)pane keyboard:(BOOL)keyboard {
+    NSMenu *submenu = [[pane enabledItem:pane->hot] submenu];
+    if (!submenu) return;
+    [self trimAfter:pane];
+    NSRect frame = [pane frame];
+    NSPoint p = NSMakePoint(pane->opensLeft ? NSMinX(frame)-NSWidth(frame) : NSMaxX(frame),
+                            NSMinY(frame)+[pane rowY:pane->hot]-LMMenuPad);
+    LMTextMenuPane *child = [self addMenu:submenu commands:nil at:p];
+    if (keyboard) [child step:1 from:-1 prefix:nil];
+}
+- (void)revealHover:(id)sender {
+    LMTextMenuPane *pane = pending;
+    if (!pane) return;
+    if ([[self window] firstResponder] != editor) { [self dismiss:nil]; return; }
+    [self trimAfter:pane];
+    [pane highlight:pendingRow reveal:NO];
+    [self expand:pane keyboard:NO];
+}
+- (void)hover:(LMTextMenuPane *)pane row:(NSInteger)row point:(NSPoint)p {
+    BOOL hasChild = pane != [[self subviews] lastObject];
+    BOOL approaching = NO;
+    if (hasChild && NSPointInRect(lastPoint, [pane frame]) && p.x != lastPoint.x) {
+        // Project the pointer's path onto the facing edge of the child.
+        NSUInteger index = [[self subviews] indexOfObjectIdenticalTo:pane];
+        NSRect child = [[[self subviews] objectAtIndex:index+1] frame];
+        CGFloat edge = pane->opensLeft ? NSMaxX(child) : NSMinX(child);
+        CGFloat t = (edge - p.x) / (p.x - lastPoint.x);
+        CGFloat y = p.y + t * (p.y - lastPoint.y);
+        approaching = t >= 0 && y >= NSMinY(child) && y <= NSMaxY(child);
     }
+    lastPoint = p;
+    if (pending == pane && pendingRow == row) return;
+    [self cancelHover];
+    if (hasChild && (row < 0 || pane->hot == row)) return;
+    if (!hasChild) {
+        [pane highlight:row reveal:NO];
+        if (![[pane enabledItem:row] submenu]) return;
+    }
+    pending = pane;
+    pendingRow = row;
+    [self performSelector:@selector(revealHover:) withObject:nil afterDelay:approaching ? LMMenuGrace : LMMenuHover];
+}
+- (void)activate:(LMTextMenuPane *)pane keyboard:(BOOL)keyboard {
+    NSMenuItem *item = [pane enabledItem:pane->hot];
+    if (!item) return;
+    if ([item submenu]) { [self expand:pane keyboard:keyboard]; return; }
+    [pane->menu update];
+    if (![item isEnabled]) return;
+    [self dismiss:nil];
+    if (pane->menu) {
+        NSInteger index = [pane->menu indexOfItem:item];
+        if (index >= 0) [pane->menu performActionForItemAtIndex:index];
+    } else if (canEditText(editor, [item action])) {
+        [editor performSelector:[item action] withObject:nil];
+    }
+}
+- (BOOL)key:(NSEvent *)event {
+    [self cancelHover];
+    LMTextMenuPane *pane = [[self subviews] lastObject];
+    NSString *key = [event charactersIgnoringModifiers];
+    unichar c = [key length] ? [key characterAtIndex:0] : 0;
+    if (c == 27 || c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey) {
+        NSUInteger count = [[self subviews] count];
+        LMTextMenuPane *parent = count > 1 ? [[self subviews] objectAtIndex:count-2] : nil;
+        BOOL left = c == NSLeftArrowFunctionKey;
+        if (parent && (c == 27 || left != parent->opensLeft)) [pane removeFromSuperview];
+        else if (c == 27) [self dismiss:nil];
+        else if (left == pane->opensLeft) [self expand:pane keyboard:YES];
+    } else if (c == NSDownArrowFunctionKey || c == NSUpArrowFunctionKey || c == NSHomeFunctionKey || c == NSEndFunctionKey) {
+        NSInteger step = c == NSUpArrowFunctionKey || c == NSEndFunctionKey ? -1 : 1;
+        NSInteger from = c == NSHomeFunctionKey || c == NSEndFunctionKey ? -1 : pane->hot;
+        [pane step:step from:from < 0 && step < 0 ? 0 : from prefix:nil];
+    } else if (c == '\r' || c == ' ') {
+        [self activate:pane keyboard:YES];
+    } else if (c >= 32 && c < 0xf700 && !([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask|NSAlternateKeyMask))) {
+        NSString *start = [event timestamp]-lastKey < LMMenuPrefix ? prefix : nil;
+        NSString *next = [(start ?: @"") stringByAppendingString:[key lowercaseString]];
+        [prefix release];
+        prefix = [next copy];
+        lastKey = [event timestamp];
+        [pane step:1 from:-1 prefix:prefix];
+        return YES;
+    } else {
+        [self dismiss:nil];
+        return NO;
+    }
+    [prefix release];
+    prefix = nil;
+    return YES;
 }
 - (BOOL)consume:(NSEvent *)event {
     if ([editor window] != [self window] || [[self window] firstResponder] != editor) {
         [self dismiss:nil]; return NO;
     }
-    NSInteger n = [items count];
-    switch ([event type]) {
-        case NSKeyDown: {
-            NSString *key = [event charactersIgnoringModifiers];
-            unichar c = [key length] ? [key characterAtIndex:0] : 0;
-            if (branch != root && c == NSLeftArrowFunctionKey) {
-                [self showBranch:[branch supermenu]];
-                return YES;
-            }
-            if (c == NSDownArrowFunctionKey || c == NSUpArrowFunctionKey) {
-                NSInteger step = c == NSDownArrowFunctionKey ? 1 : -1;
-                if (hot < 0 && step < 0) hot = 0;
-                for (NSInteger i=0; i<n; i++) {
-                    hot = (hot + step + n) % n;
-                    NSMenuItem *item = [items objectAtIndex:hot];
-                    if (![item isSeparatorItem] && [item isEnabled]) break;
-                }
-                CGFloat y = [self rowY:hot];
-                offset = MAX(y + 35 - NSHeight([self bounds]), MIN(offset, y - 5));
-                [self setNeedsDisplay:YES]; return YES;
-            }
-            if (c == NSRightArrowFunctionKey && hot >= 0 && [[items objectAtIndex:hot] submenu]) break;
-            if (c != '\r' && c != ' ') { [self dismiss:nil]; return c == 27; }
-            break;
-        }
-        case NSMouseMoved: case NSRightMouseDragged: case NSLeftMouseDragged:
-        case NSLeftMouseDown: case NSLeftMouseUp: case NSRightMouseDown: {
-            NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-            BOOL inside = [event window] == [self window] && NSPointInRect(p, [self bounds]);
-            hot = -1;
-            if (inside) {
-                CGFloat y = 5 - offset;
-                for (NSInteger i=0; i<n; i++) {
-                    BOOL separator = [[items objectAtIndex:i] isSeparatorItem];
-                    if (!separator && p.y >= y && p.y < y+30) { hot = i; break; }
-                    y += separator ? 9 : 30;
-                }
-            }
-            [self setNeedsDisplay:YES];
-            if ([event type] == NSRightMouseDown) { [self dismiss:nil]; return NO; }
-            if ([event type] == NSLeftMouseDown && !inside) { [self dismiss:nil]; return YES; }
-            if ([event type] != NSLeftMouseUp) return YES;
-            break;
-        }
-        case NSRightMouseUp: return YES;
-        case NSScrollWheel:
-            if (height <= NSHeight([self bounds])) { [self dismiss:nil]; return NO; }
-            offset = MAX(0, MIN(height - NSHeight([self bounds]), offset - 30*[event deltaY]));
-            hot = -1;
-            [self setNeedsDisplay:YES];
+    NSEventType type = [event type];
+    if (type == NSKeyDown) return [self key:event];
+    if (type == NSRightMouseDown) { [self dismiss:nil]; return NO; }
+    if (type == NSRightMouseUp) return YES;
+    BOOL move = type == NSMouseMoved || type == NSRightMouseDragged || type == NSLeftMouseDragged;
+    if (!move && type != NSLeftMouseDown && type != NSLeftMouseUp && type != NSScrollWheel) return NO;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    for (LMTextMenuPane *pane in [[self subviews] reverseObjectEnumerator]) {
+        if ([event window] != [self window] || !NSPointInRect(p, [pane frame])) continue;
+        NSInteger row = [pane rowAt:p.y-NSMinY([pane frame])];
+        if (move) { [self hover:pane row:row point:p]; return YES; }
+        if (type != NSScrollWheel && pane != [[self subviews] lastObject] && pane->hot == row) {
+            [self cancelHover];
             return YES;
-        default: return NO;
-    }
-    NSMenuItem *item = hot >= 0 && hot < n ? [items objectAtIndex:hot] : nil;
-    if (item && root) {
-        if (branch != root && hot == 0) { [self showBranch:[branch supermenu]]; return YES; }
-        [branch update];
-        if (![item isEnabled]) return YES;
-        if ([item submenu]) { [self showBranch:[item submenu]]; return YES; }
-        NSInteger index = [branch indexOfItem:item];
-        [self dismiss:nil];
-        if (index >= 0) [branch performActionForItemAtIndex:index];
+        }
+        [self trimAfter:pane];
+        if (type == NSScrollWheel) {
+            pane->offset = MAX(0, MIN(pane->height-NSHeight([pane frame]), pane->offset-LMMenuRow*[event deltaY]));
+            [pane highlight:-1 reveal:NO];
+        } else {
+            [pane highlight:row reveal:NO];
+            if (type == NSLeftMouseUp) [self activate:pane keyboard:NO];
+        }
         return YES;
     }
-    [self dismiss:nil];
-    if ([item isEnabled] && canEditText(editor, [item action]))
-        [editor performSelector:[item action] withObject:nil];
+    [self cancelHover];
+    if (type == NSLeftMouseDown || type == NSScrollWheel) [self dismiss:nil];
     return YES;
 }
 @end
@@ -716,7 +847,7 @@ static LMTextMenu *activeTextMenu;
 static BOOL textMenu(NSWindow *window, NSEvent *event) {
     NSView *content = [window contentView];
     NSPoint point = [[content superview] convertPoint:[event locationInWindow] fromView:nil];
-    NSView *hit = [content hitTest:point];
+    NSView *hit = [event type] == NSKeyDown ? (id)[window firstResponder] : [content hitTest:point];
     NSTextView *editor = nil;
     if ([hit isKindOfClass:[NSTextField class]]) {
         NSTextField *field = (id)hit;
@@ -760,7 +891,14 @@ static IMP applicationSendEvent;
         [popup release];
         if (consumed) return;
     }
-    if ([event type] == NSKeyDown && textShortcut([event window], event)) return;
+    if ([event type] == NSKeyDown) {
+        NSString *key = [event charactersIgnoringModifiers];
+        unichar c = [key length] ? [key characterAtIndex:0] : 0;
+        if ((c == NSMenuFunctionKey || (c == NSF10FunctionKey && ([event modifierFlags] & NSShiftKeyMask))) &&
+            [[[event window] firstResponder] isKindOfClass:[NSTextView class]] &&
+            textMenu([event window], event)) return;
+        if (textShortcut([event window], event)) return;
+    }
     if ([event type] == NSRightMouseDown && textMenu([event window], event)) return;
     ((void (*)(id,SEL,id))applicationSendEvent)(self, @selector(sendEvent:), event);
 }

@@ -422,6 +422,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
 // Opt in to the theme's in-window menu on Wayland. Keep the same AppKit
 // command tree for systems that present the menu in a separate window.
 - (NSMenu *)lumenTextMenuForEvent:(NSEvent *)event {
+    if ([event type] == NSKeyDown) return [owner context];
     return [self menuForEvent:event];
 }
 - (NSMenu *)menuForEvent:(NSEvent *)event {

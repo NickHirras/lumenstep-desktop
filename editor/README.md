@@ -6,7 +6,7 @@ Open **Editor → Settings** for application preferences. **Editor → Quit Edit
 
 ## Working with text
 
-Right-click inside a selection to keep it and open editing commands. A right-click outside the selection moves the caret. Use the arrow keys to navigate, Enter to choose an action or Escape to dismiss the menu.
+Right-click inside a selection to keep it and open editing commands. A right-click outside the selection moves the caret. You can also press Shift+F10 or the Menu key. Hover or click **Lines**, **Markdown** or another submenu to see its commands beside the original menu. Move directly to a different row to switch submenus. Use the arrow keys to navigate, type the start of a command to highlight it, press Enter to choose it or Escape to close one level.
 
 | Action | Shortcut |
 | --- | --- |
