@@ -1,12 +1,14 @@
 # LumenStep Human Interface Guidelines
 
-**Version 1.0 · Native Wayland desktop · Design standard**
+**Version 1.1 · Native Wayland desktop · Design standard**
 
 Open two drafts in Mail. Minimize one, switch to Editor, then come back tomorrow on a smaller screen. You should recognize the same draft by name, find the insertion point where you left it and know whether anything was sent. A desktop earns trust in that sequence.
 
-This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. In particular, the split window controls, shared window list, recovery deadlines and accessibility requirements below are adoption work. HIG version numbers are independent of package releases.
+This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. In particular, the split window controls, shared window list, clipboard history, scrolling physics, desktop power commands and recovery requirements below are adoption work. HIG version numbers are independent of package releases.
 
 [Principles and motion](#1-principles-and-motion) · [Window controls](#2-window-controls) · [Dialogs](#3-dialogs-and-feedback) · [Shell](#4-shell-and-compatibility) · [Layouts](#5-app-layouts) · [Continuity](#6-save-and-resume) · [Type and symbols](#7-type-icons-and-cursors) · [Input](#8-input-and-accessibility) · [Tokens](#9-design-tokens) · [Acceptance](#acceptance-tests)
+
+**Interaction reference** · [System menu](#global-commands) · [Login and power](#sign-in-lock-and-leave) · [Selection and right-click](#text-selection) · [Clipboard](#copy-cut-and-paste) · [History](#clipboard-history) · [Drag and drop](#drag-and-drop) · [Scrolling](#scrolling)
 
 ## 1. Principles and motion
 
@@ -110,13 +112,41 @@ Use the smallest scope that can resolve the task. Apply these rules in order.
 
 ### Global commands
 
-Keep a **36-unit panel per output**. From leading to trailing place the LumenStep system menu, focused application name, exported menus, flexible space, tray overflow, device indicators, clock and notification access. All panels follow the same keyboard focus. Show the focused app name even when it exports nothing. With no focused window keep only the system and status groups. On narrow outputs move whole trailing menus into More, then fold status items into one status menu. Keep every command reachable.
+Keep a **36-unit panel per output**. All panels follow keyboard focus. The leading star is permanent. **Replace the LumenStep label with the focused app's display name.** Show it once, in bold. Use the app identity, never the document title. The name changes on activation, not pointer movement. Keep it stable while a menu, picker or app sheet borrows focus.
+
+| Focus | Leading panel | Hit targets |
+| --- | --- | --- |
+| Desktop, no app | ✦ **LumenStep** | One system menu button |
+| Mail with a usable app menu | ✦ **Mail** · File · Edit · View · Message | Star opens the system menu. Mail opens About, Settings… and Quit |
+| App without a usable app menu | ✦ **Mail** · File · Edit · View | Star and name form one system menu button. Keep any remaining exports. Drop a disabled name placeholder |
+| App without exports | ✦ **Firefox** | Star and name open the system menu. App commands stay in the client |
+
+Apply this rule in [AppKit](../../desktop/native_panel.py) and [GTK](../../desktop/shell.py). Expose “LumenStep system menu” and the separate app menu to assistive technology when both exist. Keep the star reachable with Super+F10. Never accept app-provided power or session commands in the system menu.
+
+Follow the menus with flexible space, tray overflow, device indicators, clock and notification access. On narrow outputs move whole trailing menus into More, then fold status items into one status menu. Keep every command reachable.
 
 Native order is **App · File · Edit · View · domain menus · Window · Help**. Omit empty groups. App holds About, Settings… and Quit. Use the object vocabulary of the app, such as Message and Mailbox. Window includes Minimize, Maximize or Restore, Full Screen and the window list. Put shortcuts in their own column. Show checks for persistent choices, disable unavailable actions in place and use an ellipsis only when more input is required. “Save” stays “Save” even if the first save will need a name.
 
 Build one `NSMenu` command tree with target/action, responder-chain routing and validation. Reuse it for the toolbar and shortcuts. The panel renders the focused surface's commands. A panel popup borrows focus without changing its command owner. On a real focus change, discard the old menu and cancel outstanding actions. Revalidate at dispatch. A disconnected bridge must never send a command to the previous window.
 
-**Rejected** — A menu row in every native window consumes a line of the document and duplicates the panel. Keep a local version for loss of service.
+**Rejected** — A fixed LumenStep wordmark beside every app name repeats the desktop identity. A menu row in every native window consumes a line of the document and duplicates the panel. Keep a local version for loss of service.
+
+### Sign in, lock and leave
+
+**Restart and Shut Down belong in the desktop.** Nobody should have to log out to reach them. The star always opens the system menu. Put System Settings…, Clipboard History…, Activity Monitor and appearance controls above a divider. End the installed personal session menu with **Lock Screen · Suspend · Log Out…**, then a divider, then **Restart… · Shut Down…**. Keep Quit in the app menu. Show unavailable hardware actions disabled with the reason. Preview offers Log Out and nested sessions offer End Nested Session. Neither exposes host power commands.
+
+**Sign in.** Show one focused [greeter](../../login/greeter/LumenGreeter.m) on the primary output and quiet wallpaper elsewhere. Use a single column with account chooser, Other User, session, keyboard layout and Sign In. Show the chosen session before authentication. Label Preview as temporary. Keep Caps Lock and layout visible when typing. Submit each greetd prompt with Return. Disable duplicate submits while waiting. On failure clear secrets, keep account and layout, announce the error and focus the retry field. Escape cancels the conversation. Clear abandoned prompts after 90 seconds. Never offer clipboard history, drag, suggestions or last-session content here.
+
+Show **Restart…** and **Shut Down…** at the greeter before authentication. Keep them separate from Sign In. Use the same policy checks and confirmation as the desktop, without the reopen option. Never expose other users' names, window titles or work. Lock is different from logout. Super+L locks immediately on every output. Unlock resumes the existing session without running startup again. Require a successful lock before suspend.
+
+**Leaving the desktop.** The shell owns one detached confirmation centered on the initiating output. Use the requested verb throughout, including the title and final button. “Log out of LumenStep?” ends only this login. “Restart this computer?” and “Shut down this computer?” affect everyone. Cancel has default focus. Return on Cancel and Escape do nothing to the session. No countdown, forced close or automatic retry.
+
+1. Check availability and identify blockers. For machine power, warn about other sessions and inhibitors. Show **Reopen apps when I log back in** with the [startup preference](#shell-responsibilities) as its initial value. This choice affects window replay only.
+2. After explicit confirmation, ask native apps to prepare. Flush drafts and report readiness against their current revisions. Keep windows open. List failed saves, running jobs and nonresponders with **Review**. Review returns to the affected window, preserving the intended action. Keep the session running until resolved. Warn that uncooperative foreign apps may lose unsaved changes. Do not imply their documents have been saved.
+3. Recheck for edits, new windows, other logins and blockers before committing. Invalidate stale readiness. If risk increased, ask again. Stage the restore decision while the windows still exist. A checkpoint failure offers Retry and Cancel. Clear private clipboard state at session end.
+4. For Log Out, commit the decision and end the session normally. For Restart and Shut Down, keep the current session alive through authorization. Route the exact action through the installed [seat service](../../login/seat.py) to [logind](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html). Check `CanReboot` or `CanPowerOff`. Allow a policy challenge through the system agent. Respect inhibitors. Never force, bypass authorization or log out as a fallback. On denial, cancellation or service failure restore the previous replay decision, resume checkpointing and show the reason in the still-running desktop.
+
+**Rejected** — Requiring logout first closes the very apps needed to resolve a blocked shutdown. A power menu in the greeter alone also makes restarting unnecessarily disruptive.
 
 ### Dock and window list
 
@@ -267,17 +297,109 @@ The compositor reserves shell accelerators. In AppKit use the backend's Control-
 | Shell | Super, Super+Space, Super+L | All Apps on unchorded release, next input layout, lock |
 | Shell | Alt+Tab / Alt+Shift+Tab | Cycle windows by recency, release Alt to commit, Escape to cancel |
 | Shell | Super+F10, Super+F9 | Focus panel, focus dock. Arrows move, Return opens, Escape returns |
+| Shell | Super+V | Open Clipboard History |
 | Shell | Print, Ctrl+Shift+Esc | Capture controls, Activity Monitor |
 | Window | Alt+Space, Alt+F4, F11 | Window menu, request whole-window close, toggle full screen |
 | App | F10, Shift+F10 | Focus app menu, open selection context menu |
 | App | Ctrl+N / Ctrl+Shift+N, Ctrl+O | New object / window, Open |
 | App | Ctrl+S / Ctrl+Shift+S, Ctrl+W, Ctrl+Q, Ctrl+Comma | Save / Save As, close tab or window, Quit, Settings |
 | Selection | Ctrl+Z / Ctrl+Shift+Z, Ctrl+X/C/V/A | Undo / Redo, Cut, Copy, Paste, Select All |
+| Editing | Ctrl+Shift+V | Paste as Plain Text in editors, Paste in Terminal |
 | Navigation | Ctrl+F, F3 / Shift+F3, Alt+Left/Right | Find, next / previous match, Back / Forward outside text editing |
 | Navigation | Ctrl+T, Ctrl+Tab / Ctrl+Shift+Tab, F6 / Shift+F6 | New tab, next / previous tab, next / previous region |
 | View | Ctrl++ (also Ctrl+=), Ctrl+-, Ctrl+0, Ctrl+9 | Zoom in, out, actual size, fit whole object |
 
 Tab and Shift+Tab move in reading order. Arrows move within a compound control, Space toggles, Return activates and Escape unwinds one layer. Use F6 to leave a text editor that consumes Tab. Keep Back distinct from Undo. Provide menu access to all commands and a non-drag route to reorder, resize and move. Never make a gesture the only path.
+
+### Text selection
+
+**A mouse selection is a keyboard selection.** Press at the start, drag to the end, release and press Shift+Left to trim the last character of a forward selection in left-to-right text. Keep holding Shift and move past the starting point to select in reverse. No mode switch or extra click.
+
+Store an anchor and a moving end in document coordinates. Derive the ordered half-open range for drawing and editing. A sorted `NSRange` alone loses direction. Preserve both ends across soft wrapping, page loads, zoom and temporary focus changes. When they meet, keep the anchor through the next extension. Expose selection changes to assistive technology.
+
+| Input | Result |
+| --- | --- |
+| Single press outside the selection and drag | Set the anchor at the nearest insertion boundary. Extend immediately by grapheme. Release keeps the moving end active |
+| Double click, triple click | Select a word, then a logical paragraph. Extend a drag by the same unit. For fixed-layout text without paragraphs use a rendered line |
+| Shift+click | Move the active end to that point, keeping the anchor |
+| Shift+Left/Right, Ctrl+Shift+Left/Right | Extend by one visual grapheme or one word using the text layout engine. Never split combining marks, emoji sequences or surrogate pairs |
+| Shift+Up/Down, Shift+Home/End | Extend by a visual line at the remembered horizontal position, or to the start/end of this visual line |
+| Ctrl+Shift+Home/End | Extend to the start/end of the entire document, including unloaded pages |
+| Plain Left/Right | Collapse to the corresponding visual edge without moving another character |
+| Ctrl+A | Select all of the focused field, document or list. In a message body select the message text, never the mailbox |
+
+Use the system multi-click interval. A drag over a link selects text. Follow the link only on a click released on the same link without extending a selection. Preserve the highlight when a menu opens. Show inactive selection when focus leaves and restore its active end on return. Keep selection paint separate from search matches and authored formatting.
+
+**Context menu.** Secondary click inside the range keeps it. Outside it, place the caret at the hit point and clear the old range. Secondary click alone never pastes or opens a link. Shift+F10 and the Menu key open at the active end without moving it. Escape returns focus to the same control.
+
+* Editable text uses **Undo · Redo** / **Cut · Copy · Paste · Paste as Plain Text · Paste from History…** / **Select All**. Separate groups with rules. Disable invalid actions in place. Append document actions after these groups.
+* Read-only selectable text uses **Copy · Select All**. Add Copy Link Address on links. Password fields allow Paste and Select All, suppress export, history, drag and previews.
+* Terminal uses Ctrl+Shift+C/V for its local clipboard. Preserve the PTY's Ctrl+C and Ctrl+V. Extend an existing local selection with Shift+arrows in normal scrollback. Respect application mouse reporting and alternate-screen keys. Shift+drag overrides mouse reporting for local selection.
+
+**Rejected** — Resetting the anchor when switching devices forces people to repeat a long selection just to correct one character.
+
+### Copy, cut and paste
+
+**Copy keeps the selection.** Once the pasteboard accepts the data, strengthen the existing selection wash by 12 percentage points, then ease back to its resting value over **250 ms** with the direct curve. Use the original base, preserve text contrast and never invert the glyphs. Repeated copies restart one pulse. Never clear the range, scroll, play a sound or show a toast. Announce “Copied” once without reading the contents. With reduced motion show a stationary check beside the active end for 750 ms. Use that same check at the invoker for Copy Link Address when no range is visible. Clear the cue when its target changes.
+
+* **Copy** publishes an immutable snapshot. Empty range disables Copy and Cut. A failed write leaves the selection and document intact, with a local error and no success cue.
+* **Cut** deletes only after successful publication. Place the caret at the former start. **Paste** replaces exactly the current selection or inserts at the caret. End just after the insertion. Each action is one undo step. Undo restores the prior selection and leaves the clipboard alone.
+* **Ctrl+Shift+V** inserts plain text in editors. Normal Paste chooses the richest safe representation the destination supports. Text sources always offer UTF-8 plain text. Never execute embedded content or fetch remote resources on paste. Preserve meaningful whitespace. A plain field never imports markup styling. Terminal uses its standard paste path, including bracketed paste when enabled.
+* Validate advertised types without reading clipboard contents when building menus. Retrieve asynchronously on demand. Bind the request to the originating document, revision and selection. Abort on target change, stale offer, timeout or unsupported data. Keep existing content on failure. Do not delete the selection while waiting.
+
+**Linux selections.** Keep the explicit clipboard and [PRIMARY](https://wayland.app/protocols/primary-selection-unstable-v1) independent. On a supporting seat, completing a nonempty ordinary text selection updates PRIMARY only. Middle click in editable text inserts PRIMARY at the pointer without replacing a different selection. A missing PRIMARY is a no-op. Never substitute the regular clipboard. No pulse or history entry for merely selecting text. Preserve middle-click commands on tabs and links. Secure fields never participate in PRIMARY. Treat a password paste as private even when the clipboard source did not flag it.
+
+**Rejected** — A toast on every copy obscures work. Clearing the highlight breaks correction and repeat copying. Automatically replacing Ctrl+V's contents on selection makes it impossible to select a paste target safely.
+
+### Clipboard history
+
+**Super+V** opens the shell's searchable history for this seat. The star menu and **Edit → Paste from History…** reach the same picker. History starts **off**. First use offers **Enable Clipboard History** with an explanation that copied text, including unmarked secrets from other apps, may be retained. Record only future eligible copies and cuts. Never backfill the current clipboard.
+
+* Keep at most **20** distinct plain-text entries, newest first, up to **64 KiB** of UTF-8 each. Skip oversized entries whole. Deduplicate by exact contents. Retain in session memory only. Exclude PRIMARY, drags, secure and private sources, sensitive-marked offers and history's own republished offers. Never sync, serialize, index for All Apps or log contents. No clipboard bridge across the host, personal, Preview and demo boundaries.
+* Open beside the invoking caret when known, otherwise centered on the active output. Give focus to local search. Show two lines of preview per entry. Arrows navigate. Delete removes the selected entry. Offer Clear History and Turn Off. Clear History preserves the independent current clipboard. Lock, logout, disabling history and service exit purge the list and query. Suspend collection while locked. Escape restores focus without changing the clipboard.
+* For a participating native destination, **Return pastes once** through its normal plain-text action at the captured insertion range. Revalidate the original target after focus returns. Cancel if it changed. Keep the current clipboard intact. For a foreign or unknown destination, label the action **Copy** and show “Paste in the app with its usual shortcut.” Return copies that entry to the regular clipboard. Never simulate keystrokes. Offer Copy explicitly in the native picker too.
+* One trusted session service observes eligible offers. Only the shell renders the list. Apps receive the selected item only on explicit user action. Do not enable history for a seat without the required clipboard access.
+
+**Rejected** — Persistent automatic collection would make copying a password an invisible storage decision.
+
+### Drag and drop
+
+Pressing inside selected text defers collapsing the range. Release without moving places the caret. Move **6 logical units** from the press to lift the selection. The same threshold starts a row or file drag. Press outside selected text starts ordinary selection immediately. Shift+drag always extends text. Use a small noninteractive drag image with item type, count and operation. Avoid text snippets and private thumbnails.
+
+| Destination | Default action |
+| --- | --- |
+| Same editable document or reorderable list | Move in one undo step. Dropping inside the original span is a no-op. Ctrl requests Copy where supported |
+| Different document or app | Copy. A source never loses data on an ordinary cross-app drop |
+| Within Files, to another folder | Move on the same volume, copy across volumes. Ctrl requests Copy. Shift explicitly requests Move across volumes with verified copy before removal |
+| Read-only or unsupported destination | Reject. A named import target such as Mail attachments may explicitly accept a copy |
+
+Show a text insertion caret, row insertion line or outlined destination, plus a copy badge or forbidden pointer as appropriate. Update when modifiers change. Never silently substitute Move for Copy. During selection or drag, within 24 units of a scroll edge ramp linearly from zero to 720 units/s at the edge. Use elapsed time, stop on exit or release and never coast. Escape or target loss cancels with the original selection intact.
+
+Use a separate drag pasteboard. Negotiate UTF-8 text and `text/uri-list` for accessible files. Reject unsupported schemes, unavailable grants and unsafe targets. Dropping a file never executes or installs it. Commit only after accepted data arrives. For a negotiated [Wayland move](https://wayland.app/protocols/wayland), the source waits for final Move and successful completion before removal. When completion cannot be guaranteed, advertise Copy only. Never change either clipboard on drag. Provide Cut/Copy/Paste and keyboard reorder commands for the same tasks.
+
+**Rejected** — Moving by default between apps makes a mistaken drop destructive. A destination preview must tell the truth before release.
+
+### Scrolling
+
+**One wheel notch moves 72 logical units** at the default text scale. That is three body lines, two compact rows or one Mail message. Use the same logical distance across native panes. Multiply by the system text scale once, independent of document zoom and display pixel density. Cap one step at 75% of a short viewport. A terminal accumulates fractional rows until a whole row can move. Do not round each small event up.
+
+| Source | Native behavior |
+| --- | --- |
+| Wheel | Apply distance on the next frame. Four quick notches travel exactly as far as four slow ones. More events per second give faster travel. No velocity multiplier, synthetic inertia or delayed queue |
+| High-resolution wheel | Sum signed fractions. Four +30 value120 events equal one +120. A reversal takes effect immediately. Keep fractional offsets through painting |
+| Touchpad | Follow both axes under the fingers 1:1 in logical surface units. On a flick, coast in the release direction and slow continuously to rest |
+| Continuous or unknown source | Apply the delivered continuous deltas once. Never infer a wheel from magnitude or invent a fling without a reliable finger stop |
+| Keyboard and scrollbar | Page Up/Down moves 90% of the viewport with overlap. Dragging the thumb tracks the pointer directly. Text editing keys retain their selection semantics |
+
+Route a gesture to the deepest scrollable view under the pointer without moving keyboard focus. Keep that destination for the sequence. Clamp at boundaries. Never transfer momentum to an adjacent pane, bounce a document or scroll behind a sheet. Shift+vertical wheel pans horizontally when supported. Ctrl+scroll over zoomable content belongs exclusively to [zoom](#zoom-without-losing-the-point).
+
+**Normalize once in the backend.** Combine both axes per [Wayland pointer frame](https://wayland.app/protocols/wayland). For a wheel prefer `axis_value120 / 120`, then `axis_discrete`, then the backend's calibrated wheel fallback (15 axis units per detent for the current wlroots path). Never add the companion axis value a second time. Preserve source, timestamp, unrounded delta and per-axis stop. Apply direction settings once. Respect the toolkit's delivered momentum on foreign clients. The compositor must never accelerate them again.
+
+**Flick physics.** Per axis, estimate release velocity from signed displacement in the last 80 ms divided by elapsed seconds, including any pause before finger lift. Use the available gesture span if shorter. Require two distinct sample times. On finger `axis_stop` ignore speeds below 120 units/s and clamp to ±3600 units/s. For initial velocity `v₀` use `v(t) = v₀ × exp(−t / 0.24)`. Integrate from the release offset with `Δs(t) = v₀ × 0.24 × (1 − exp(−t / 0.24))`. Time is monotonic seconds. Stop at 12 units/s or the boundary, whichever comes first. Clamp elapsed time to the exact stop instant so refresh rate does not change travel.
+
+A fresh scroll, pointer press, navigation key, new drag, zoom, focus loss or view replacement cancels momentum immediately. Reduced motion keeps direct scrolling and disables coasting. Never fling a volume control, menu choice, zoom level or mouse-reporting terminal program.
+
+**Rejected** — Per-app multipliers mean the same notch skips several messages in one view and barely moves the next. Frame-by-frame friction changes the stopping point on a faster monitor.
 
 ### Zoom without losing the point
 
@@ -286,6 +408,12 @@ Two-finger scroll pans the surface under the pointer. Respect the system's scrol
 * Let `p` be pointer position relative to viewport, `s` the scroll offset in scaled units and `z` the current scale. Capture object coordinate `a = (s + p) / z`. For a [Wayland pinch](https://wayland.app/protocols/pointer-gestures-unstable-v1) use the start scale times the cumulative magnification. Restore the initial scale and anchor on cancellation. For wheel and keyboard use `z′ = z × 1.1^steps`, positive for zoom in. One wheel detent is one step, 120 units on a value120 axis. For continuous Ctrl+scroll without detents use 100 logical units per step. Keep fractions and consume only one representation per event.
 * Clamp to 25–800% for canvases and 50–400% for text. Apply `s′ = a × z′ − p` then clamp to scroll limits. For example, an offset of 300, pointer 100 and scale 1 give offset 340 at 1.1. The same point remains at 100.
 * For reflowing text capture the character and its viewport displacement, relayout, then scroll that anchor back into place. Keyboard zoom anchors on a visible caret, otherwise viewport center. Reset means 100% of the user's baseline. Preserve per-document zoom. Never scale the application chrome as document content.
+
+### Shared implementation
+
+Keep one selection and edit-command implementation in LumenKit for custom views. Adapt standard AppKit controls in [the theme](../../theme/Lumen.m) to the same behavior. Bind mouse, keys, menus and accessibility actions to those commands. Share one scroll controller across native views. App adapters supply document coordinates, text boundaries, viewport limits and edit capabilities. They must not introduce their own wheel gains, decay timers or Copy animations.
+
+Start from [Terminal's selection and flash](../../terminal/LTTerminalView.m), [Editor's document ranges](../../editor/LEViews.m) and [Mail's reader](../../gnumail/LMDocumentView.m). The [Wayland scroll bridge](../../wayland/scroll.patch) needs richer events before flicks can work. Extend the [pasteboard](../../wayland/WaylandPasteboard.m) and [drag transport](../../wayland/WaylandDrag.inc) separately. GTK, Qt and XWayland clients retain toolkit selection, menus and scrolling. Test interchange and focus handoff without injecting native feedback into those clients.
 
 ### Access is part of the control
 
@@ -309,6 +437,7 @@ Use 32 × 32 minimum pointer targets and 44 × 44 for touch controls. For coarse
 | `palette`, `accent`, `opacity` | sRGB #RRGGBB and fractions from 0 to 1. Use source-over on the named base. Apply shell opacity only to its background |
 | `shadow` | [x, y, blur radius, spread, black alpha] with positive y downward |
 | `motion`, `time` | [milliseconds, curve key], cubic Bézier control points and integer millisecond deadlines. Reduced motion changes transitions only |
+| `clipboard`, `drag`, `scroll` | UTF-8 byte limits, logical distances, speeds in units/s and timing in ms. Convert ms to seconds before integrating motion |
 | `zoom` | Unitless scale factors. 1 is actual size |
 
 For example, `type.action` maps to a 14-unit Inter Semibold face on a 20-unit line. `motion.sheet` maps to `220ms cubic-bezier(0.16, 1, 0.3, 1)`. For a property list, preserve dictionaries, arrays, real numbers, integers and booleans. Use semantic keys in Objective-C, including for custom drawing.
@@ -321,6 +450,13 @@ Use fictional data on private displays. These are adoption criteria. Existing te
 
 | Exercise | Pass condition |
 | --- | --- |
+| Drag forward and backward across a soft wrap in Editor, Mail and Terminal scrollback. Extend with Shift, then right-click inside and copy twice | Only the moving end changes. No broken graphemes. The range survives both pulses. A failed Cut leaves the source intact |
+| Copy A, select B, paste over B, then Undo. Repeat with a changed target while waiting for data | Ctrl+V inserts A. Undo restores B selected. The stale request inserts nothing. Middle click uses PRIMARY independently |
+| Opt into history, copy 21 unique short strings and a sensitive offer, recall an older entry, then lock | Only the newest 20 eligible entries appear. Native recall inserts once without replacing the current clipboard. After unlock history is empty |
+| Drag text within a document, then to another app. Cancel and simulate a failed move | Internal move undoes in one step. External copy leaves the source. No failed drop removes data or changes the clipboard |
+| Replay four +30 wheel samples, then four full clicks at two cadences. Flick at 1000 units/s at 60 and 120 Hz | 72 units, then 288 units at either cadence in a large default viewport. Flick coasts 237.12 units at either refresh rate. Reduced motion adds zero |
+| Switch from desktop to Mail to a client without exports in both shells | One bold name throughout. Star opens system actions every time. No stale command or duplicated name |
+| With mock greetd and logind, cancel login, block logout on a failed flush, introduce a second session and deny restart | Secrets clear. The blocker can be reviewed. New risk requires reconfirmation. Denial keeps the desktop and previous restore decision intact |
 | Open Editor and two Mail drafts with the same subject. Minimize the second. Use only the keyboard to restore it from the dock | The same row is identifiable from title, Window and dock. Only the second draft comes forward. No send or close |
 | Open a Mail link sheet, switch to Editor, cancel back in Mail | Editor works, no browser opens, the message stays put and focus returns to the link |
 | Resize Mail through 872, 871, 680, 679 and 320, then back. Repeat at double text size | Three, two, two, one, one panes at default size. Larger type collapses before clipping. Same message and scroll anchor throughout |
@@ -330,7 +466,7 @@ Use fictional data on private displays. These are adoption criteria. Existing te
 | Zoom a marked point ten steps in and out at 1.25×. Repeat on a wrapped paragraph | Within one logical unit before boundary clamping on canvas. Same character remains under the pointer after reflow |
 | Check light, dark, black/white custom seeds, reduced motion, high contrast, RTL and Orca | Contrast floors hold. No moving transitions in reduced motion. Every action is named, reachable, visibly focused and cancellable where applicable |
 
-Start with `./lumen editor-test` and `./lumen mail-test`. Exercise actual native Mail with the [connected app fixtures](../connected-apps.md). Use `./lumen desktop-native-test` and `./lumen desktop-mixed-test` for menu routing. After building the appropriate images and packages use `bash desktop/restore-test`, `bash desktop/toolkit-test`, `bash login/test-layout` and `bash login/test-xwayland`. Repeat shell interactions with `LUMEN_SHELL_UI=appkit`. Verify physical touchpad and assistive technology separately.
+Start with `./lumen editor-test` and `./lumen mail-test`. Exercise actual native Mail with the [connected app fixtures](../connected-apps.md). Use `./lumen desktop-native-test` and `./lumen desktop-mixed-test` for menu routing. After building the appropriate images and packages use `bash desktop/restore-test`, `bash desktop/toolkit-test`, `bash login/test-layout` and `bash login/test-xwayland`. Repeat shell interactions with `LUMEN_SHELL_UI=appkit`. Run `./lumen wayland-test` and `./lumen drag-test` for transport fixtures, then `bash login/greeter/test` after packaging for mock login. Use a disposable VM for session transitions. Verify physical touchpad and assistive technology separately.
 
 ## Design lineage
 
