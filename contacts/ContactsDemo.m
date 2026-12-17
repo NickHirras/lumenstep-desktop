@@ -673,6 +673,8 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
 - (void)cancelNewGroup;
 - (void)connectMenu:(NSMenu *)menu;
 - (void)loadMoreOnlineContacts;
+- (NSUInteger)firstVisibleRowForY:(CGFloat)minY;
+- (void)clearSearch:(id)sender;
 - (void)performOnlineSearch;
 - (void)requestOnlineSources;
 - (void)switchToOnlineSource:(NSDictionary *)source;
@@ -801,9 +803,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             if (editing) { [self cancelEdit:nil]; return; }
             if (creatingGroup) { [self cancelNewGroup]; return; }
             if ([[search stringValue] length]) {
-                [search setStringValue:@""];
-                if ([self isOnlineMode]) [self performOnlineSearch];
-                else [self reloadContacts];
+                [self clearSearch:nil];
                 return;
             }
         }
@@ -877,6 +877,9 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     search = [[[NSSearchField alloc] initWithFrame:NSZeroRect] autorelease];
     [[search cell] setPlaceholderString:@"Search contacts"];
     [search setFont:LMFont(13, NO)];
+    NSButtonCell *searchCancel = [[search cell] cancelButtonCell];
+    [searchCancel setTarget:self];
+    [searchCancel setAction:@selector(clearSearch:)];
     [search setDelegate:(id)self];
     [self addSubview:search];
 
@@ -1080,17 +1083,25 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [self fetchOnlineListReset:YES preserveScroll:NO];
 }
 
-- (void)searchSubmitted:(id)sender {
+- (void)clearSearch:(id)sender {
+    // GNUstep keeps an independent field editor while the search has focus.
+    // Clearing just the cell leaves the old query visible and editable.
+    [[search currentEditor] setString:@""];
+    [search setStringValue:@""];
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(performOnlineSearch) object:nil];
     if ([self isOnlineMode]) [self performOnlineSearch];
-    else [self reloadContacts];
+    else {
+        [[listScroll contentView] scrollToPoint:NSZeroPoint];
+        [self reloadContacts];
+    }
 }
 
 - (void)listBoundsChanged:(NSNotification *)notification {
     if (![self isOnlineMode] || !onlineMore || onlineLoading || onlineLoadingMore || onlineError) return;
     NSRect visibleRect = [[listScroll contentView] bounds];
-    CGFloat contentH = NSHeight([list bounds]);
-    if (contentH > 0 && NSMaxY(visibleRect) >= contentH - 220) {
+    // Keep half a page ahead of the viewport, with at most one fetch in flight.
+    NSUInteger end = [self firstVisibleRowForY:NSMaxY(visibleRect)];
+    if (end + OnlinePageSize / 2 >= [onlineRows count]) {
         [self loadMoreOnlineContacts];
     }
 }
@@ -1501,7 +1512,8 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [sidebarView setFrameSize:NSMakeSize(NSWidth([[sidebarScroll contentView] bounds]),
         MAX(sidebarAvail, sidebarContentHeight))];
 
-    [search setFrame:NSMakeRect(SidebarWidth+15, 18, [self contactListWidth]-30, 29)];
+    // Use Lumen's standard centered field metrics for both the cell and editor.
+    [search setFrame:NSMakeRect(SidebarWidth+15, (ToolbarHeight-32)/2, [self contactListWidth]-30, 32)];
     if ([self isOnlineMode]) {
         NSString *bname = jsonString(activeOnlineSource, @"name");
         [[search cell] setPlaceholderString:[bname length] ?
@@ -1738,7 +1750,9 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     if ([notification object] == search) {
         if ([self isOnlineMode]) {
             [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(performOnlineSearch) object:nil];
-            NSString *q = [[search stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            NSString *text = [[search currentEditor] string] ?: [search stringValue];
+            NSString *q = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if ([q isEqualToString:onlineListQuery]) return;
             if (![q length]) [self performOnlineSearch];
             else [self performSelector:@selector(performOnlineSearch) withObject:nil afterDelay:0.15];
         } else {
@@ -2164,8 +2178,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     }
     NSString *q = [[search stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if ([q length]) {
-        [search setStringValue:@""];
-        [self performOnlineSearch];
+        [self clearSearch:sender];
         return;
     }
     if (![self onlineSourceIsReadOnly]) {

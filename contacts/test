@@ -67,6 +67,9 @@ xdotool type --delay 65 'maya'
 xdotool sleep .25
 grep -q 'Contacts view: 1 visible' run.log
 import -window "$win" search.png
+line=$(wc -l <run.log)
+click 456 54
+tail -n "+$((line+1))" run.log | grep -F 'Contacts view: 12 visible'
 click 82 190
 grep -q 'Contacts view: 2 visible' run.log
 click 83 146

@@ -237,6 +237,8 @@ def main():
             elif op == "list":
                 src = req.get("source", "")
                 offset = max(0, int(req.get("offset", 0)))
+                if offset and os.getenv("LUMEN_TEST_SLOW_PAGES"):
+                    time.sleep(1)
                 limit = max(1, min(200, int(req.get("limit", 100))))
                 q = (req.get("q") or "").strip().casefold()
                 with lock:

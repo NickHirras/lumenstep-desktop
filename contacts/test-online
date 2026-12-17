@@ -18,9 +18,9 @@ click() {
 }
 
 wait_log() {
-    local file=$1 pattern=$2
+    local file=$1 pattern=$2 start=${3:-1}
     for _ in $(seq 1 40); do
-        if grep -qE "$pattern" "$file" 2>/dev/null; then return 0; fi
+        if tail -n "+$start" "$file" 2>/dev/null | grep -E "$pattern" >/dev/null; then return 0; fi
         sleep .15
     done
     echo "TIMEOUT waiting for pattern '$pattern' in $file" >&2
@@ -49,7 +49,7 @@ echo "$LUMEN_TEST_APPEARANCE 4263eb 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
 # Seed a few local contacts so both Local & Online coexist cleanly
 /opt/contacts-seed
 
-python3 /source/contacts/online-hub.py full >/out/server-full.log 2>&1 &
+LUMEN_TEST_SLOW_PAGES=1 python3 /source/contacts/online-hub.py full >/out/server-full.log 2>&1 &
 srv_pid=$!
 trap 'kill -KILL "${app_pid:-}" "${srv_pid:-}" 2>/dev/null || true' EXIT
 for _ in $(seq 1 30); do [[ -f "$LUMEN_RUN/server.ready" ]] && break; sleep .1; done
@@ -79,12 +79,9 @@ wait_log /out/full-app.log 'Online contact detail loaded: Aara Abbott'
 sleep .3
 import -window "$win" /out/02-online-10k-book.png
 
-# 3. Scroll / page through 10,000 contacts (scroll list down to bottom to trigger auto-paging!)
+# 3. Stop halfway through the first page. The next 100 should already be on their way.
 xdotool mousemove --window "$win" 340 420 sleep .1
-for _ in $(seq 1 110); do
-    xdotool click --window "$win" 5
-    sleep .01
-done
+xdotool click --window "$win" --repeat 45 --delay 20 5
 wait_log /out/full-app.log 'Online contacts paged: \+100 \(now 200, more 1\)'
 sleep .35
 import -window "$win" /out/03-online-paged.png
@@ -96,17 +93,26 @@ wait_log /out/full-app.log 'Online contact detail loaded: Linnea Holm'
 sleep .35
 import -window "$win" /out/04-online-search.png
 
-# 5. Search with no matches -> empty state + click "Clear search"
-click 317 54
-xdotool key ctrl+a BackSpace type --delay 35 'zzzznohit'
+# Click the field's cancel button while the text editor is still active.
+# Only count log messages from this click, not the original book selection.
+line=$(wc -l </out/full-app.log)
+click 456 54
+wait_log /out/full-app.log 'Online contacts view: 100 loaded \(total 10000, more 1\)' "$((line+1))"
+import -window "$win" /out/04-online-cleared.png
+
+# 5. Type again without re-focusing or deleting any leftover editor text.
+xdotool type 'z'
+sleep .4
+xdotool type --delay 35 'zzznohit'
 wait_log /out/full-app.log 'Online contacts view: 0 loaded \(total 0, more 0\)'
 sleep .35
 import -window "$win" /out/05-online-search-empty.png
 
 # Click "Clear search" button at card x=40..166 (winX = 486 + 100 = 586), y=266 (winY = 266 + 26 = 292)
+line=$(wc -l </out/full-app.log)
 click 586 292
-wait_log /out/full-app.log 'Online contacts view: 100 loaded \(total 10000, more 1\)'
-wait_log /out/full-app.log 'Online contact detail loaded: Aara Abbott'
+wait_log /out/full-app.log 'Online contacts view: 100 loaded \(total 10000, more 1\)' "$((line+1))"
+wait_log /out/full-app.log 'Online contact detail loaded: Aara Abbott' "$((line+1))"
 
 # 6. Edit Aara Abbott -> view host review form & queue edit
 click 1040 126
@@ -253,6 +259,9 @@ assert paged, "Expected paged list request with offset >= 100"
 # Verify search request occurred
 searched = [e for e in events if e["req"]["op"] == "list" and e["req"].get("q", "").lower() == "linnea holm"]
 assert searched, "Expected search list request for 'linnea holm'"
+queries = [e["req"].get("q") for e in events if e["req"]["op"] == "list"]
+assert "zzzznohit" in queries, ("Stale editor text after clearing search", queries)
+assert "z" in queries, ("Missing single-character search", queries)
 # Verify create, edit, delete write requests conformed strictly to contract
 writes = {e["req"]["action"]: e["req"] for e in events if e["req"]["op"] == "write"}
 assert set(writes.keys()) == {"create", "edit", "delete"}, writes
