@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 import unittest
 
-from native_panel import Dbusmenu, Gio, GLib, Menu, NativePanel, label
+from native_panel import Dbusmenu, Gio, GLib, Menu, NativePanel, label, panel_items
 
 
 class MenuTest(unittest.TestCase):
@@ -132,6 +132,25 @@ class MenuTest(unittest.TestCase):
         panel.present(focus.current)
         self.assertFalse(panel.activate_after_grab(menu, key, deadline))
         self.assertEqual(clicks, [True])
+
+    def test_system_star_and_app_label(self):
+        system = [dict(id='settings', title='Settings')]
+        file = dict(id='file', title='File', children=[])
+        self.assertEqual(panel_items(system, None, [file]),
+                         [dict(id='system', title='LumenStep', bold=True, children=system)])
+        star, menu = panel_items(system, 'Mail', [file])
+        self.assertEqual(star, dict(id='system', title='Mail', bold=True, children=system))
+        self.assertIs(menu, file)
+        placeholder = dict(id='mail', title='LumenMail', disabled=True, children=[])
+        self.assertEqual(panel_items(system, 'Mail', [placeholder, file]), [star, menu])
+
+    def test_exported_app_menu_remains_interactive(self):
+        for alias in ('App', 'GWorkspace', 'Files'):
+            app = dict(id='app', title=alias, children=[dict(title='Quit')])
+            star, title = panel_items([], 'Files', [app])
+            self.assertEqual(star['title'], '')
+            self.assertEqual(title, dict(app, title='Files', bold=True))
+            self.assertEqual(app['title'], alias)
 
     def test_mnemonics(self):
         self.assertEqual(label('_File__name'), 'File_name')

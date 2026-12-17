@@ -35,11 +35,12 @@
    BOOL ignoreMouse;
 --- a/Source/wayland/WaylandServer.m
 +++ b/Source/wayland/WaylandServer.m
-@@ -46,6 +46,19 @@
+@@ -46,6 +46,20 @@
  #include <sys/mman.h>
  
  #include "wayland/WaylandServer.h"
 +#include <Foundation/NSProcessInfo.h>
++#include "WaylandRead.h"
 +#include "appmenu-client.h"
 +#include "appmenu-code.c"
 +#include "decoration-client.h"
@@ -83,7 +84,10 @@
    if (!wlconfig->compositor)
      {
        [NSException raise:NSWindowServerCommunicationException
-@@ -231,6 +256,7 @@
+@@ -229,8 +255,9 @@
+-      if (wl_display_dispatch(wlconfig->display) == -1)
++      if (dispatchReady(wlconfig->display) == -1)
+         {
          [NSException raise:NSWindowServerCommunicationException
                  format:@"Connection to Wayland Server lost"];
          }

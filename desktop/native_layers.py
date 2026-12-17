@@ -47,7 +47,9 @@ class NativeLayers:
             with child:
                 self.process = subprocess.Popen([
                     str(root / 'opt/LumenShell.app/LumenShell'), '-GSBackend', 'libgnustep-wayland',
-                    '-GSTheme', theme, '-GSSuppressAppIcon', 'YES'], stdin=child, env=env)
+                    # Cairo's hinted advances differ between the logical
+                    # layout and 2x layer buffers, leaving gaps between runs.
+                    '-GSFontHinting', '17', '-GSTheme', theme, '-GSSuppressAppIcon', 'YES'], stdin=child, env=env)
         except OSError:
             self.channel.close()
             raise

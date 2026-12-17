@@ -16,6 +16,12 @@ click() {
     echo down >&3; sleep .06; echo up >&3
     sleep .35
 }
+# Click a menu heading at its GTK or AppKit position on the test output.
+menu_heading() {
+    local x=$1
+    if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then x=$2; fi
+    click "$x" 18
+}
 expect_active() {
     for _ in {1..50}; do
         if wlrctl toplevel list state:active | grep -q "^$1:"; then return; fi
@@ -91,7 +97,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     sleep .4
     test "$(timeout 3 wl-paste -n)" = "North Shore — Café"
     wl-paste --list-types | grep -q application/x-lumen-gnustep-owner
-    click 238 17
+    menu_heading 238 154
     point 260 86
     grim /out/native-gallery.png
     click 260 86
@@ -108,10 +114,10 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     point 1450 700
     grim /out/native-editor.png
     python3 /desktop/check-editor-menu.py Formatted
-    click 307 18
+    menu_heading 307 226
     click 337 86
     python3 /desktop/check-editor-menu.py Source
-    click 307 18
+    menu_heading 307 226
     grim /out/native-editor-checkmarks.png
     click 337 55
     python3 /desktop/check-editor-menu.py Formatted
@@ -149,7 +155,16 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
         point 821 218
         point 998 185
         echo up >&3; sleep .3
-        click 262 18
+        menu_heading 262 158
+        if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
+            # Cross back over the app name. It shares the star's system menu
+            # in both editors. Returning to File must restore its own popup.
+            point 70 18
+            grim -t ppm -g '20,50 108x24' "/out/$app-name.ppm"
+            point 32 18
+            grim -t ppm -g '20,50 108x24' - | cmp - "/out/$app-name.ppm"
+            point 158 18
+        fi
         point 304 55
         grim "/out/native-$app-drop.png"
         click 282 55
@@ -163,7 +178,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
         expect_active "$app"
         click 921 411
         if [[ $app == mousepad ]]; then
-            click 287 18
+            menu_heading 287 200
             click 349 185   # Edit → Paste
         else
             wtype -M ctrl -k v -m ctrl
@@ -172,9 +187,9 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
         wtype -d 25 " $app"
         sleep .25
         if [[ $app == mousepad ]]; then
-            click 287 18
+            menu_heading 287 200
             click 349 314   # Edit → Select All
-            click 287 18
+            menu_heading 287 200
             click 349 155   # Edit → Copy
         else
             wtype -M ctrl -k a -s 200 -k c -m ctrl

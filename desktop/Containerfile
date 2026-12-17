@@ -140,7 +140,8 @@ COPY login/show-activity /usr/lib/lumenstep/show-activity
 RUN chmod 755 /usr/lib/lumenstep/show-activity
 
 # Build Mail after Poppler is available for the native reading pane.
-RUN apt-get update && apt-get install -y --no-install-recommends weasyprint python3-html5lib python3-tinycss2 bubblewrap && rm -rf /var/lib/apt/lists/*
+# Keep the final package index for the offline Store and its .deb drop test.
+RUN apt-get update && apt-get install -y --no-install-recommends weasyprint python3-html5lib python3-tinycss2 bubblewrap
 COPY gnumail gnumail
 RUN bash gnumail/build.sh && cp -r build/mail/MailDemo.bundle /opt/ && python3 gnumail/seed.py /mail-seed && \
     chmod -R a+rX /work/gnumail /opt/MailDemo.bundle /mail-seed

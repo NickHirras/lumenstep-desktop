@@ -198,6 +198,25 @@ class Menu:
             self.submenus[key](GLib.Variant('b', event == 'opened'))
 
 
+def panel_items(system, name, rows):
+    """Keep the star available and give the bar a single application title."""
+    star = dict(title=name or 'LumenStep', id='system', bold=True, children=system)
+    if not name:
+        return [star]
+    rows = [row for row in rows if not row.get('separator')]
+    aliases = (name, 'Lumen '+name, 'AddressManager', 'SimpleAgenda', 'GNUMail',
+               'LumenMail', 'GWorkspace', 'Gallery', 'Lumen Store', 'Info', 'App')
+    if rows and rows[0].get('title') in aliases:
+        # AppKit can prepend a disabled placeholder (e.g. LumenMail).
+        # Fold it into the star so both share one hit area and popup anchor.
+        if rows[0].get('disabled'):
+            rows.pop(0)
+        else:
+            star['title'] = ''
+            rows[0] = dict(rows[0], title=name, bold=True)
+    return [star, *rows]
+
+
 class NativePanel:
     def __init__(self, layers):
         self.layers = layers
@@ -291,18 +310,8 @@ class NativePanel:
             'panel_fg', 'menu_bg', 'menu_border', 'menu_fg', 'menu_accel',
             'fg_disabled', 'accent', 'accent_fg')}
         colors['panel'] = palette['panel_fill']
-        items = [dict(title='LumenStep', id='system', bold=True,
-                      children=self.system_rows(palette['scheme'] == 'dark'))]
-        if self.current:
-            name = self.current[1]
-            rows = self.active.rows()
-            aliases = (name, 'Lumen '+name, 'AddressManager', 'SimpleAgenda', 'GNUMail',
-                       'LumenMail', 'GWorkspace', 'Gallery', 'Lumen Store', 'Info')
-            if rows and rows[0].get('title') in aliases:
-                rows[0].update(title=name, bold=True)
-            else:
-                items.append(dict(title=name, bold=True))
-            items.extend(r for r in rows if not r.get('separator'))
+        items = panel_items(self.system_rows(palette['scheme'] == 'dark'),
+                            self.current[1] if self.current else None, self.active.rows())
         now = datetime.now()
         state = dict(items=items, colors=colors, epoch=self.epoch,
                      clock=now.strftime('%a  %b %-d     %-I:%M %p'), shortClock=now.strftime('%-I:%M %p'),

@@ -40,18 +40,18 @@ grep -q 'Drop received /tmp/FieldNotes.rtf' /out/Controls.log
 point 1599 999
 grim /out/drag-result.png
 native_launch LumenEditor
-# Move Editor by its title bar to expose the Controls drag source.
+# Drag the empty header past the tab strip to expose the Controls source.
 read -r x y < <(python3 - "$XDG_RUNTIME_DIR/lumen-windows" <<'PYTHON'
 import json, sys
 with open(sys.argv[1]) as snapshot:
     editor = next(w for w in json.load(snapshot) if w['app_id'] == 'LumenEditor')
-print(editor['x'] + 260, editor['y'] + 16)
+print(editor['x'] + 600, editor['y'] + 16)
 PYTHON
 )
 point "$x" "$y"
 echo down >&3; sleep .15
 point "$((x + 30))" "$y"
-point 1070 "$y"
+point 1410 "$y"
 echo up >&3; sleep .4
 grim /out/drag-windows.png
 drag 660 447 1450 514

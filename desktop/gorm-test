@@ -26,9 +26,9 @@ grim /out/editing.png
 wtype -s 200 "Sandhill Crane"
 wtype -k Return
 sleep .4
-click 307 17
+menu_heading 307 153
 grim /out/gorm-menu.png
-click 310 176 # Document → Save
+click 265 176 # Document → Save
 sleep 2
 grim /out/gorm-saved.png
 test "$before" != "$(sha256sum "$file")"

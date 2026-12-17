@@ -235,10 +235,11 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         }
         NSRect rect = NSMakeRect(x,0,w,36);
         [self addHit:item rect:rect depth:0];
-        if ([self highlight:item depth:0]) {
+        // Disabled and action-only titles must never move another menu.
+        BOOL open = [path count] && [[path objectAtIndex:0] isEqual:item];
+        if (open) start = x;
+        if (open || (!popup && [self highlight:item depth:0]))
             shellRound(NSInsetRect(rect,0,2),hover);
-            start = x;
-        }
         if (!popup) {
             if (logo) panelStar(x+pad+8,ink);
             shellText(title, NSMakeRect(x+pad+inset,0,w-2*pad-inset,36),font);
@@ -498,7 +499,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 }
 - (void)open:(NSDictionary *)item on:(NSString *)name {
     [self close];
-    if (![bars objectForKey:name]) return;
+    LayerWindow *bar = [bars objectForKey:name];
+    if (!bar) return;
+    [(PanelView *)[bar contentView] select:nil];
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"panelPopup",@"kind",
         [NSNumber numberWithBool:YES], @"active", nil]);
     PanelView *view = [[PanelView alloc] initFor:self menu:item];

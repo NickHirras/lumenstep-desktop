@@ -26,7 +26,7 @@ wlrctl toplevel list state:active | grep -q '^GWorkspace: Field Notes.rtf'
 grim /out/native-rtf.png
 wlrctl toplevel close state:active
 sleep .7
-click 258 17
+menu_heading 258 174
 click 294 86
 grep -Fq 'FilesView: grid' /out/Files.log
 grim /out/native-files-grid.png

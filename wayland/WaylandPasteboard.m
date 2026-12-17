@@ -11,6 +11,7 @@
 #include <strings.h>
 #include <unistd.h>
 #include "control-client.h"
+#include "WaylandRead.h"
 #include "control-code.c"
 
 #define UTF8 "text/plain;charset=utf-8"
@@ -159,7 +160,7 @@ static const struct zwlr_data_control_source_v1_listener sourceEvents = {sendTex
 
 - (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode
 {
-    if (wl_display_dispatch(display) < 0) {
+    if (dispatchReady(display) < 0) {
         [[NSRunLoop currentRunLoop] removeEvent:data type:type forMode:mode all:YES];
         device = NULL;
         _exit(0);

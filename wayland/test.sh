@@ -10,6 +10,9 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
         -o /tmp/scroll-test /tests/scroll-test.m Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
         $(gnustep-config --gui-libs)
     /tmp/scroll-test
+    gcc $(gnustep-config --objc-flags) -ITools /tests/test-pasteboard.m -o /tmp/test-pasteboard \
+        $(gnustep-config --gui-libs) -lwayland-client
+    /tmp/test-pasteboard
 )
 weston --backend=x11 --renderer=pixman --width=1440 --height=960 \
     --socket="$WAYLAND_DISPLAY" --idle-time=0 --no-config >/out/weston.log 2>&1 &

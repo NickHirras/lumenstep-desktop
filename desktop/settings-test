@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
-click 67 18
+click 32 18
 click 95 56
 sleep .5
 expect_active LumenSettings
@@ -59,7 +59,7 @@ wtype -M ctrl -M shift -k Escape -m shift -m ctrl
 expect_active LumenActivity
 wlrctl toplevel minimize app_id:LumenActivity
 sleep .3
-click 67 18
+click 32 18
 click 100 86
 expect_active LumenActivity
 test "$(wlrctl toplevel list | grep -c '^LumenActivity:')" -eq 1

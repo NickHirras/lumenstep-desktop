@@ -37,7 +37,7 @@ logout() {
     if [[ -e /mnt/appkit ]]; then pgrep -ax -u tester LumenShell; fi
     local y=226
     if grep -q lumen.profile=session /proc/cmdline; then y=166; fi
-    { echo '68 18'; sleep .25; echo down; sleep .1; echo up; sleep .6;
+    { echo '32 18'; sleep .25; echo down; sleep .1; echo up; sleep .6;
       echo "92 $y"; sleep .25; echo down; sleep .1; echo up; sleep .4; } | guest python3 /mnt/pointer.py
     if [[ ${1:-} == confirm ]] || grep -q lumen.profile=desktop /proc/cmdline; then
         sleep .5
@@ -134,7 +134,7 @@ sleep 2
 if pgrep -a -u tester swaylock; then exit 1; fi
 echo LUMEN_LOCK_PASS
 guest grim - >/dev/virtio-ports/org.lumenstep.capture
-click 68 18
+click 32 18
 click 100 56
 sleep 1
 guest wlrctl toplevel list state:active | grep "System Settings"
@@ -207,7 +207,7 @@ if grep -q lumen.profile=session /proc/cmdline; then
     fi
     network -g IP4.ADDRESS device show "$radio" | grep '^192\.168\.88\.'
     network -g connection.permissions connection show 'Lumen Studio' | grep tester
-    click 68 18
+    click 32 18
     click 100 56
     sleep 5
     guest grim - >/dev/virtio-ports/org.lumenstep.wifi
@@ -221,7 +221,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     guest wtype -M ctrl -k s -m ctrl
     sleep 1
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
-    click 68 18
+    click 32 18
     click 100 56
     sleep 1
     guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'wallpaper'
@@ -262,7 +262,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
         done
         grep -q 'restoring GTK surfaces' "$logs/session.log"
         kill -0 "$shellpid"
-        click 68 18
+        click 32 18
         click 100 56
         sleep 1
         guest wlrctl toplevel list state:active | grep 'System Settings'
@@ -303,7 +303,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
         x=$((x+64))
     done
     test -z "$(pgrep -x Xwayland || true)"
-    click 68 18
+    click 32 18
     click 100 56
     sleep .8
     guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'accent'
@@ -360,7 +360,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     grep -Fx 'dark E11D48 1' /run/user/1000/lumen-appearance
     echo LUMEN_APPEARANCE_PASS
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
-    click 68 18
+    click 32 18
     click 100 156
     grep -Fx 'light E11D48 1' /run/user/1000/lumen-appearance
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
