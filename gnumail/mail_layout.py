@@ -49,7 +49,7 @@ def supervise(data):
         sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
         from mail_pictures import fetch_pictures
         images = fetch_pictures(list(pictures.urls))
-    payload = {'markup': data['markup'], 'inline': data.get('inline', {}),
+    payload = {'markup': data['markup'], 'inline': data.get('inline', {}), 'requested': data.get('pictures') is True,
                'images': {url: base64.b64encode(blob).decode() for url, blob in images.items()}}
     args = ['/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
             '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib',
@@ -167,6 +167,8 @@ def render(data):
                     alt = ' '.join(el.attrib.get('alt', '').split())[:96]
                     el.tag = 'span'
                     el.attrib.clear()
+                    # Keep fallback labels readable inside narrow table columns.
+                    el.set('style', 'font: 12px/1.25 sans-serif; overflow-wrap: normal')
                     el.text = alt
     # Image-only newsletters still need a way to request the artwork.
     body = tree.find('body')
@@ -174,7 +176,8 @@ def render(data):
         candidates = PictureList()
         candidates.feed(data['markup'])
         if candidates.urls:
-            body.text = 'This message contains only remote pictures.'
+            body.text = ('Pictures are unavailable.' if data.get('requested') else
+                         'This message contains only remote pictures. You can enable them in Reading Settings.')
     # Re-serialize to keep the parser's wrappers and selector matching in sync.
     markup = html5lib.serialize(tree, omit_optional_tags=False, quote_attr_values='always')
 

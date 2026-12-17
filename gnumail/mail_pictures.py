@@ -90,6 +90,10 @@ def _raster(mime, data):
     return False
 
 
+class _TemporaryFailure(Exception):
+    pass
+
+
 class _Batch:
     def __init__(self):
         self.deadline = time.monotonic() + TIME_LIMIT
@@ -124,53 +128,86 @@ class _Batch:
         data = response.read(limit)
         with self.lock:
             self.remaining += limit - len(data)
-        if ((length is None and len(data) == limit) or (length and length != len(data))
-                or not _raster(mime, data)):
+        if length and length != len(data):
+            raise _TemporaryFailure
+        if (length is None and len(data) == limit) or not _raster(mime, data):
             return None
         return data
 
-    def fetch(self, url):
+    def fetch(self, url, idle):
         for hop in range(MAX_REDIRECTS + 1):
             if time.monotonic() >= self.deadline:
                 return None
             host, target = _target(url)
-            # Pre-connect to the checked numeric endpoint. Keep the original
-            # DNS name for SNI, certificate verification and the Host header.
-            conn = http.client.HTTPSConnection(host, context=self.context)
-            conn.auto_open = False
-            try:
+            # A worker keeps just one verified connection for this message.
+            # Redirects and retries always start with fresh DNS and TLS checks.
+            conn = idle.pop(host, None) if not hop else None
+            while idle:
+                idle.popitem()[1].close()
+            if conn is None:
+                conn = http.client.HTTPSConnection(host, context=self.context)
+                conn.auto_open = False
                 conn.sock = _connect(host, self.context, self.deadline)
-                if time.monotonic() >= self.deadline:
+            try:
+                left = self.deadline - time.monotonic()
+                if left <= 0:
                     return None
-                conn.request("GET", target, headers={"Accept": ", ".join(TYPES), "Connection": "close"})
+                conn.sock.settimeout(min(1.5, left))
+                conn.request("GET", target, headers={"Accept": ", ".join(TYPES)})
                 with conn.getresponse() as response:
                     if time.monotonic() >= self.deadline:
                         return None
                     if response.status == 200:
-                        return self.body(response)
+                        data = self.body(response)
+                        if data and response.isclosed() and conn.sock is not None:
+                            idle[host] = conn
+                        return data
+                    if response.status in (408, 502, 503, 504) and response.getheader("Retry-After") is None:
+                        raise _TemporaryFailure
                     location = response.getheader("Location")
                     if (response.status not in (301, 302, 303, 307, 308)
                             or hop == MAX_REDIRECTS or not _clean(location)):
                         return None
                     url = urljoin(url, location)
             finally:
-                conn.close()
+                if not idle:
+                    conn.close()
 
     def run(self, jobs):
-        while time.monotonic() < self.deadline:
-            with self.lock:
-                if not jobs or not self.remaining:
-                    return
-                url = jobs.pop()
-            try:
-                data = self.fetch(url)
-            except Exception:
-                # Even unexpected parser errors must not send user URLs to
-                # threading.excepthook or prevent processing the next item.
-                continue
-            if data:
+        idle = {}
+        try:
+            while time.monotonic() < self.deadline:
                 with self.lock:
-                    self.results[url] = data
+                    if not jobs or not self.remaining:
+                        return
+                    url, retry_at = jobs.pop()
+                if retry_at:
+                    while idle:
+                        idle.popitem()[1].close()
+                    time.sleep(max(0, retry_at - time.monotonic()))
+                try:
+                    data = self.fetch(url, idle)
+                except ssl.SSLError:
+                    continue
+                except (OSError, http.client.IncompleteRead, _TemporaryFailure) as exc:
+                    if isinstance(exc, socket.gaierror) and exc.errno != socket.EAI_AGAIN:
+                        continue
+                    # Give new pictures priority over a single delayed retry.
+                    # The original deadline and byte budget cover both attempts.
+                    when = time.monotonic() + 0.12
+                    if not retry_at and when < self.deadline:
+                        with self.lock:
+                            jobs.insert(0, (url, when))
+                    continue
+                except Exception:
+                    # Never expose user URLs to threading.excepthook.
+                    continue
+                if data:
+                    with self.lock:
+                        self.results[url] = data
+        finally:
+            for conn in idle.values():
+                conn.close()
 
 
 def fetch_pictures(urls: list[str]) -> dict[str, bytes]:
@@ -187,7 +224,7 @@ def fetch_pictures(urls: list[str]) -> dict[str, bytes]:
         batch = _Batch()
     except OSError:
         return {}
-    jobs = list(reversed(unique))
+    jobs = [(url, None) for url in reversed(unique)]
     # DNS has no portable per-call timeout. Daemon workers let the one-shot
     # helper exit even if a resolver or a slow HTTP header is still pending.
     threads = [threading.Thread(target=batch.run, args=(jobs,), daemon=True)

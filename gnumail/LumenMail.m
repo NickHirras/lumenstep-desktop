@@ -305,7 +305,7 @@ typedef enum { LMPillSecondary = 0, LMPillPrimary, LMPillGhost, LMPillActive, LM
 typedef enum { LMPhaseLoading = 0, LMPhaseReady, LMPhaseNoAccounts, LMPhaseError, LMPhaseUnavailable } LMPhase;
 typedef enum { LMPageMailboxes = 0, LMPageMessages, LMPageMessage } LMPage;
 
-@class LMReadingPanel, LMComposer, LMSurface, LMSidebarView, LMListView, LMReaderHeader, LMBodyText, LMWindow;
+@class LMReaderPulse, LMReadingPanel, LMComposer, LMSurface, LMSidebarView, LMListView, LMReaderHeader, LMBodyText, LMWindow;
 
 static NSString *const LMDraftsSource = @"local:drafts";
 
@@ -319,6 +319,7 @@ static NSString *const LMDraftsSource = @"local:drafts";
     LMSidebarView *sidebarView;
     LMListView *listView;
     LMReaderHeader *readerHeader;
+    LMReaderPulse *pulse;
     LMBodyText *bodyText;
     LMDocumentView *documentView;
     NSOperationQueue *layouts;
@@ -430,7 +431,6 @@ static NSString *const LMDraftsSource = @"local:drafts";
 - (void)showText:(id)sender;
 - (void)readingSettings:(id)sender;
 - (void)changePictures:(NSButton *)sender;
-- (void)loadPictures:(id)sender;
 - (void)startLayout;
 - (void)clearLayout;
 - (BOOL)handlePanelKey:(NSEvent *)event;
@@ -639,7 +639,6 @@ static NSString *const LMDraftsSource = @"local:drafts";
     CGFloat pad, laidOutWidth;
     NSRect avatarRect;
     CGFloat nameY, noteY;
-    LMPill *loadBtn;
 }
 - (id)initWithController:(LMMailController *)c;
 - (CGFloat)relayoutForWidth:(CGFloat)width;
@@ -650,8 +649,6 @@ static NSString *const LMDraftsSource = @"local:drafts";
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
     controller = c;
     chips = [[NSMutableArray alloc] init];
-    loadBtn = [[[LMPill alloc] initWithTitle:@"Load Pictures" style:LMPillSecondary glyph:LMGNone target:c action:@selector(loadPictures:)] autorelease];
-    [self addSubview:loadBtn];
     return self;
 }
 - (void)dealloc { [subjectLines release]; [chips release]; [super dealloc]; }
@@ -693,15 +690,6 @@ static NSString *const LMDraftsSource = @"local:drafts";
         }
         y = rowTop + 30 + 14;
     }
-    BOOL notice = [row objectForKey:@"pictureNotice"] != nil;
-    [loadBtn setHidden:!notice];
-    if (notice) {
-        BOOL waiting = [row objectForKey:@"gettingPictures"] != nil;
-        [loadBtn setEnabled:!waiting];
-        [loadBtn setTitle:waiting ? @"Loading…" : @"Load Pictures"];
-        [loadBtn setFrame:NSMakeRect(width-pad-115, y, 115, 28)];
-        y += 38;
-    }
     if (LMailBool([row objectForKey:@"restricted"])) y += 26;
     return y + 4;
 }
@@ -738,10 +726,6 @@ static NSString *const LMDraftsSource = @"local:drafts";
         LMLabel(sz, NSMinX(r) + 36 + nameW + 8, NSMinY(r) + 8.5, 80, 11.5, NO, kMutedLight);
         LMDrawGlyph(LMGDownload, NSMaxX(r) - 26, NSMinY(r) + 7, kMuted, 1.3);
     }
-    if (![loadBtn isHidden]) {
-        CGFloat top = NSMinY([loadBtn frame]);
-        LMLabel([row objectForKey:@"pictureNotice"], pad, top+6, w - pad*2 - 122, 12.5, NO, kMuted);
-    }
     if (LMailBool([row objectForKey:@"restricted"])) {
         LMDrawGlyph(LMGLock, pad - 2, h - 33, kMutedLight, 1.3);
         LMLabel(@"This message is read-only.", pad + 20, h - 31, w - pad * 2, 12, NO, kMutedLight);
@@ -757,6 +741,46 @@ static NSString *const LMDraftsSource = @"local:drafts";
             return;
         }
     }
+}
+@end
+
+// The fetch and layout share a single indicator. Only the dots animate,
+// after a short delay so cached messages open without a flash.
+@interface LMReaderPulse : NSView {
+    NSTimer *timer;
+    NSTimeInterval start;
+}
+- (void)setRunning:(BOOL)running;
+@end
+
+@implementation LMReaderPulse
+- (BOOL)isFlipped { return YES; }
+- (void)setRunning:(BOOL)running {
+    if (running == (timer != nil)) return;
+    if (running) {
+        start = [NSDate timeIntervalSinceReferenceDate] + 0.18;
+        timer = [NSTimer scheduledTimerWithTimeInterval:1.0/24 target:self
+                    selector:@selector(tick:) userInfo:nil repeats:YES];
+    } else {
+        [timer invalidate];
+        timer = nil;
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)tick:(NSTimer *)sender {
+    if ([[self window] isVisible]) [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    NSTimeInterval elapsed = [NSDate timeIntervalSinceReferenceDate] - start;
+    if (!timer || elapsed < 0) return;
+    for (int i = 0; i < 3; i++) {
+        CGFloat strength = .5 + .5 * cos(elapsed * 5.0 - i * 1.15);
+        CGFloat radius = 2.4 + strength * .9;
+        [[LMColorAccentText() colorWithAlphaComponent:.3 + .7 * strength] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(4 + i*10 - radius, 12 - radius,
+                                                          radius*2, radius*2)] fill];
+    }
+    LMLabel(@"Loading message", 38, 4, 142, 13, NO, kMuted);
 }
 @end
 
@@ -836,7 +860,7 @@ static BOOL LMAutoPictures(void) {
     done = [[[LMPill alloc] initWithTitle:@"Done" style:LMPillPrimary glyph:LMGNone target:owner action:@selector(readingSettings:)] autorelease];
     pictures = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     [pictures setButtonType:NSSwitchButton];
-    [pictures setTitle:@"Load remote pictures automatically"];
+    [pictures setTitle:@"Always show remote pictures"];
     [pictures setFont:LMFont(13, YES)];
     [pictures setTarget:owner];
     [pictures setAction:@selector(changePictures:)];
@@ -856,7 +880,7 @@ static BOOL LMAutoPictures(void) {
     [plain setGlyph:LMPreferHTML() ? LMGNone : LMGCheck];
     [pictures setFrame:NSMakeRect(x+20,y+147,330,26)];
     [pictures setEnabled:LMPreferHTML()];
-    [pictures setState:LMAutoPictures() ? NSOnState : NSOffState];
+    [pictures setState:LMPreferHTML() && LMAutoPictures() ? NSOnState : NSOffState];
     [self setNeedsDisplay:YES];
 }
 - (void)drawRect:(NSRect)dirty {
@@ -866,12 +890,13 @@ static BOOL LMAutoPictures(void) {
     LMFill(card,kHairStrong,14);
     LMFill(NSInsetRect(card,1,1),kWhite,13);
     LMLabel(@"Reading Settings",x+19,y+17,250,17,YES,kInk);
-    LMLabel(LMPreferHTML() ? @"Use the original layout whenever available." : @"Show text only, without pictures or formatting.",
+    LMLabel(LMPreferHTML() ? @"Use the original layout when available." : @"Show text only, without pictures or formatting.",
             x+20,y+108,330,12.5,NO,kMuted);
     LMLine(x+20,y+137,x+350,y+137,kHair,1);
-    LMLabel(@"Remote pictures can reveal your IP address",x+21,y+179,332,12.5,NO,kMuted);
-    LMLabel(@"and when you open a message. Leave this off",x+21,y+197,332,12.5,NO,kMuted);
-    LMLabel(@"to load them only when you choose.",x+21,y+215,332,12.5,NO,kMuted);
+    LMLabel(LMPreferHTML() ? @"Applies to all senders across your accounts." : @"Plain text never loads pictures.",
+            x+21,y+179,332,12.5,NO,kMuted);
+    LMLabel(@"Loading remote pictures can reveal your IP",x+21,y+197,332,12.5,NO,kMuted);
+    LMLabel(@"address and when you open a message.",x+21,y+215,332,12.5,NO,kMuted);
 }
 - (void)mouseDown:(NSEvent *)event {
     if (!NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil],card))
@@ -1422,6 +1447,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [client invalidate]; [client release];
+    [pulse setRunning:NO];
     [layouts cancelAllOperations]; [layouts release]; [layoutJob release];
     [documentCache release]; [documentView release]; [bodyText release];
     [searchTimer invalidate];
@@ -1619,6 +1645,8 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [bodyText setAutoresizingMask:NSViewWidthSizable];
     [bodyText setTextContainerInset:NSMakeSize(24, 18)];
     [[bodyText textContainer] setWidthTracksTextView:YES];
+    pulse = [[[LMReaderPulse alloc] initWithFrame:NSZeroRect] autorelease];
+    [surface addSubview:pulse];
     bodyScroll = [self scrollViewWithDocument:bodyText];
     [[bodyScroll contentView] setCopiesOnScroll:NO];
 
@@ -1712,6 +1740,8 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 
 - (void)windowWillClose:(NSNotification *)n {
     if ([n object] != window) return;
+    [pulse setRunning:NO];
+    [layoutJob cancel];
     for (LMComposer *c in [NSArray arrayWithArray:composers]) [c saveDraftNow];
 }
 
@@ -1854,6 +1884,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     BOOL showMessage = showReader && selectedRow != nil;
     BOOL draftView = [self isDraftView];
     NSArray *toolbar = [NSArray arrayWithObjects:backBtn, replyBtn, forwardBtn, readBtn, starBtn, prevBtn, nextBtn, editDraftBtn, discardDraftBtn, nil];
+    BOOL waiting = showMessage && (bodyLoading || layoutJob);
+    [pulse setRunning:waiting];
+    [pulse setHidden:!waiting];
     if (!showMessage) {
         for (NSView *v in toolbar) LMPlace(v, NSZeroRect, NO);
         LMPlace(readerHeader, NSZeroRect, NO);
@@ -1901,7 +1934,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         CGFloat hh = [readerHeader relayoutForWidth:rw];
         LMPlace(readerHeader, NSMakeRect(rx, hy, rw, hh), YES);
         [readerHeader setNeedsDisplay:YES];
-        LMPlace(bodyScroll, NSMakeRect(rx, hy + hh, rw, MAX(40, topY + bodyH - hy - hh)), YES);
+        if (waiting) [pulse setFrame:NSMakeRect(rx + (rw >= 640 ? 28 : 18), hy + hh + 18, 186, 26)];
+        LMPlace(bodyScroll, NSMakeRect(rx, hy + hh, rw, MAX(40, topY + bodyH - hy - hh)), !waiting);
         if ([bodyScroll documentView] == documentView) {
             CGFloat width = MAX(1, [bodyScroll contentSize].width);
             [documentView fitWidth:width];
@@ -2380,7 +2414,6 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     // downloading alternatives or pictures while comparing settings.
     if (!selectedId || [self isDraftView]) return;
     if (previousHTML != LMPreferHTML()) {
-        [selectedRow removeObjectForKey:@"once"];
         if (!bodyLoading && !LMailBool([selectedRow objectForKey:@"hasHTML"])) return;
         [self clearLayout];
         bodyLoading = YES;
@@ -2388,7 +2421,6 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         [self requestBodyFor:selectedId];
     } else if (previousPictures != LMAutoPictures() && LMPreferHTML() &&
                !bodyLoading && [selectedRow objectForKey:@"markup"]) {
-        [selectedRow removeObjectForKey:@"once"];
         [self clearLayout];
     } else return;
     [self renderBody];
@@ -2414,14 +2446,6 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [readingPanel update];
     LMTrace(@"Automatic pictures: %d", LMAutoPictures());
     [documentCache removeAllObjects];
-
-}
-
-- (void)loadPictures:(id)sender {
-    if (!LMPreferHTML() || ![selectedRow objectForKey:@"markup"] || layoutJob) return;
-    [selectedRow setObject:[NSNumber numberWithBool:YES] forKey:@"once"];
-    [self startLayout];
-    [self layoutAll];
 }
 
 - (void)clearLayout {
@@ -2433,13 +2457,10 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [documentView clearDocument];
     [selectedRow removeObjectForKey:@"layoutReady"];
     [selectedRow removeObjectForKey:@"layoutFailed"];
-    [selectedRow removeObjectForKey:@"pictureNotice"];
-    [selectedRow removeObjectForKey:@"gettingPictures"];
 }
 
 - (void)displayLayout:(NSDictionary *)result {
     BOOL ready = [[result objectForKey:@"pdf"] length] && [documentView loadPDF:[result objectForKey:@"pdf"]];
-    [selectedRow removeObjectForKey:@"gettingPictures"];
     if (!ready) {
         [selectedRow setObject:@"yes" forKey:@"layoutFailed"];
         if ([bodyScroll documentView] != documentView) {
@@ -2452,32 +2473,26 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [selectedRow setObject:@"yes" forKey:@"layoutReady"];
     NSInteger remote = [[result objectForKey:@"remote"] integerValue];
     NSInteger loaded = [[result objectForKey:@"loaded"] integerValue];
-    [selectedRow removeObjectForKey:@"pictureNotice"];
-    if (remote > loaded) {
-        BOOL tried = LMAutoPictures() || [selectedRow objectForKey:@"once"];
-        [selectedRow setObject:tried ? @"Some pictures couldn’t load" : @"Remote pictures hidden" forKey:@"pictureNotice"];
-    }
     NSPoint pos = [bodyScroll documentView] == documentView ? [[bodyScroll contentView] bounds].origin : NSZeroPoint;
     if ([bodyScroll documentView] != documentView) [bodyScroll setDocumentView:documentView];
     [self layoutAll];
     NSClipView *clip = [bodyScroll contentView];
     [clip scrollToPoint:[clip constrainScrollPoint:pos]];
     [bodyScroll reflectScrolledClipView:clip];
-    LMTrace(@"Mail format: HTML remote=%ld loaded=%ld", (long)remote, (long)loaded);
+    LMTrace(@"Mail format: HTML remote=%ld loaded=%ld automatic=%d", (long)remote, (long)loaded, LMAutoPictures());
 }
 
 - (void)layoutFinished:(LMLayoutJob *)job {
     if (job != layoutJob) return;
     NSDictionary *result = [[[job result] retain] autorelease];
-    if (result && ![selectedRow objectForKey:@"once"] &&
-        (!LMAutoPictures() || [[result objectForKey:@"loaded"] isEqual:[result objectForKey:@"remote"]]))
+    if (result && (!LMAutoPictures() || [[result objectForKey:@"loaded"] isEqual:[result objectForKey:@"remote"]]))
         [documentCache setObject:result forKey:[job key] cost:[[result objectForKey:@"pdf"] length]];
     [layoutJob release]; layoutJob = nil;
     [self displayLayout:result];
 }
 
 - (void)startLayout {
-    BOOL allow = LMAutoPictures() || [selectedRow objectForKey:@"once"];
+    BOOL allow = LMAutoPictures();
     NSArray *key = [NSArray arrayWithObjects:[self selectedSourceId], selectedId,
                      [NSNumber numberWithBool:allow], nil];
     NSDictionary *cached = [documentCache objectForKey:key];
@@ -2486,7 +2501,6 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         [self displayLayout:cached];
         return;
     }
-    if (allow) [selectedRow setObject:@"yes" forKey:@"gettingPictures"];
     layoutJob = [[LMLayoutJob alloc] initWithTarget:self key:key row:selectedRow pictures:allow];
     [layouts addOperation:layoutJob];
 }
@@ -2519,6 +2533,10 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         if (!layoutJob) [self startLayout];
         if ([selectedRow objectForKey:@"layoutReady"]) return;
     }
+    if (bodyLoading || layoutJob) {
+        if (layoutJob) LMTrace(@"Mail reader: waiting for HTML");
+        return;
+    }
     NSMutableAttributedString *out = [[[NSMutableAttributedString alloc] init] autorelease];
     NSMutableParagraphStyle *para = [[[NSMutableParagraphStyle alloc] init] autorelease];
     [para setLineSpacing:3.5];
@@ -2535,9 +2553,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         [[bodyText textStorage] setAttributedString:out];
         return;
     }
-    if (bodyLoading) [out appendAttributedString:[[[NSAttributedString alloc] initWithString:@"Loading message…" attributes:dim] autorelease]];
-    else if (bodyError) [out appendAttributedString:[[[NSAttributedString alloc] initWithString:bodyError attributes:dim] autorelease]];
+    if (bodyError) [out appendAttributedString:[[[NSAttributedString alloc] initWithString:bodyError attributes:dim] autorelease]];
     else {
+        LMTrace(@"Mail reader: showing text");
         NSString *text = LMailString([selectedRow objectForKey:@"detail"]);
         BOOL clipped = LMailBool([selectedRow objectForKey:@"truncated"]);
         if ([text length] > 200000) { text = [text substringToIndex:200000]; clipped = YES; }

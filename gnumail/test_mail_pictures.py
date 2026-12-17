@@ -52,9 +52,8 @@ class FakeSocket:
         self.session.requests.append(data)
 
     def makefile(self, mode):
-        if not self.session.responses:
-            raise OSError
-        return io.BytesIO(self.session.responses.pop(0))
+        data = self.session.responses.pop(0) if self.session.responses else b""
+        return io.BytesIO(data)
 
 
 class PictureTests(unittest.TestCase):
@@ -168,6 +167,32 @@ class PictureTests(unittest.TestCase):
             self.assertEqual(len(pictures.fetch_pictures([URL + str(i) for i in range(8)])), 2)
         with patch.object(pictures, "MAX_PICTURES", 3):
             self.assertEqual(len(pictures.fetch_pictures([URL + str(i) for i in range(8)])), 3)
+
+    @patch.object(pictures, "WORKERS", 1)
+    def test_only_missing_images_are_retried(self):
+        urls = [f"https://media.example.org/day/{day}" for day in range(7)]
+        self.responses = [response(status=503), b""] + [response()] * 7
+        self.assertEqual(pictures.fetch_pictures(urls), dict.fromkeys(urls, PNG))
+        paths = [request.split()[1] for request in self.requests]
+        self.assertEqual(paths, [f"/day/{i}".encode() for i in [0, 1, 2, 3, 4, 5, 6, 0, 1]])
+        # The five consecutive successful downloads shared one connection.
+        self.assertEqual(len(self.connects), 5)
+
+    def test_no_retries_for_denied_or_invalid_content(self):
+        for item in (response(status=404), response(status=429),
+                     response(status=503, extra="Retry-After: 20\r\n"),
+                     response(mime="text/html"), response(b"invalid")):
+            self.responses = [item, response()]
+            self.assertEqual(pictures.fetch_pictures([URL]), {})
+            self.assertEqual(len(self.responses), 1)
+        self.responses = [response(status=502)] * 3
+        self.assertEqual(pictures.fetch_pictures([URL]), {})
+        self.assertEqual(len(self.responses), 1)
+
+    def test_timeout_retries_on_a_fresh_connection(self):
+        self.tls.side_effect = [TimeoutError(), FakeSocket(self)]
+        self.assertEqual(pictures.fetch_pictures([URL]), {URL: PNG})
+        self.assertEqual(self.dns.call_count, 2)
 
     def test_dns_deadline_preserves_completed_results(self):
         release = threading.Event()

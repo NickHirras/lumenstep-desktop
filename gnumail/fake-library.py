@@ -185,6 +185,9 @@ def handle(req):
     op = req.get("op")
     if op == "sources":
         return {"sources": [] if STATE["empty"] else STATE["sources"]}
+    if op == "test-delay-next":
+        STATE["delay"] = True
+        return {"status": "ok"}
     if op == "test-empty":
         STATE["empty"] = bool(req.get("value", True))
         return {"status": "ok"}
@@ -208,6 +211,8 @@ def handle(req):
         return {"rows": [public(r, False) for r in page], "more": offset + limit < len(rows),
                 "status": "Synced · 2 min ago", "total": len(rows)}
     if op == "get":
+        if STATE.pop("delay", False):
+            time.sleep(1.8)
         for r in rows:
             if r["id"] == req.get("id"):
                 result = public(r, True)

@@ -64,6 +64,19 @@ class Layout(unittest.TestCase):
         self.assertEqual(meta, dict(remote=1, loaded=1))
         self.assertEqual(len(page.get_image_mapping()), 1)
 
+    @patch("mail_pictures.WORKERS", 1)
+    def test_seven_images_recover_with_no_user_action(self):
+        from test_mail_pictures import FakeSocket, response
+        # Use synthetic HTTP exchanges, then decode and lay out real images.
+        self.responses = [response(status=503), response(status=504)] + [response(picture())] * 7
+        self.requests = []
+        self.enterContext(patch("mail_pictures._connect", side_effect=lambda *_: FakeSocket(self)))
+        markup = '<table><tr>' + ''.join(f'<td><img width="64" alt="Day" src="{URL}?day={i}"></td>'
+                                          for i in range(7)) + '</tr></table>'
+        meta, page = self.page(dict(markup=markup, pictures=True))
+        self.assertEqual(meta, dict(remote=7, loaded=7))
+        self.assertEqual(len(page.get_image_mapping()), 7)
+
     def test_broken_picture_keeps_text(self):
         meta, page = self.page(dict(markup='<div>Report<img alt="Chart" src="cid:x">',
                                     inline={"x": "not an image"}))

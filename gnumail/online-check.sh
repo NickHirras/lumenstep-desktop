@@ -84,9 +84,14 @@ run_session() {
     shot 01-inbox
 
     # ---- 2. Open an unread message: body and attachments with no implicit writes -----------
+    fake '{"op":"test-delay-next"}' >/dev/null
     mark; click 440 194
+    shot 02-loading
+    shot 02-pulse
     expect 'Mail body: loaded attachments=2'
-    expect 'Mail format: HTML remote=1 loaded=0'
+    expect 'Mail reader: waiting for HTML'
+    expect 'Mail format: HTML remote=1 loaded=0 automatic=0'
+    if tail -n +"$((MARK+1))" "$LOG" | grep -q 'Mail reader: showing text'; then exit 1; fi
     sleep .3
     expect_writes read 0
     mark; click 1028 77
@@ -94,9 +99,6 @@ run_session() {
     expect_writes read 1
     shot 02-message
     shot 02-html
-    # A failed picture is local to the message. Loading once must not opt in.
-    mark; click 1179 272; expect 'Mail format: HTML remote=1 loaded=0'
-    shot 02-picture-unavailable
     mark; click 1045 26; expect 'Reading settings: open'
     shot 02-reading
     mark; click 1185 140; expect 'Reading preference: text'
@@ -350,13 +352,21 @@ dark_session() {
     shot 31-dark-prefs
     mark; click 983 215; expect 'Automatic pictures: 1'
     shot 31-dark-enabled
-    mark; click 1215 85; expect 'Mail format: HTML remote=1 loaded=0'
+    mark; click 1215 85; expect 'Mail format: HTML remote=1 loaded=0 automatic=1'
+    shot 31-dark-automatic
     quit_app
     launch
     expect 'Reading defaults: HTML pictures=1'
+    fake '{"op":"test-delay-next"}' >/dev/null
+    mark; click 440 194
+    shot 31-dark-loading
+    expect 'Mail format: HTML remote=1 loaded=0 automatic=1'
+    if tail -n +"$((MARK+1))" "$LOG" | grep -q 'Mail reader: showing text'; then exit 1; fi
+    shot 31-dark-reopened
     click 1045 26
     mark; click 983 215; expect 'Automatic pictures: 0'
-    click 1185 140; click 1215 85
+    mark; click 1215 85; expect 'Mail format: HTML remote=1 loaded=0 automatic=0'
+    click 1045 26; click 1185 140; click 1215 85
     quit_app
     launch
     expect 'Reading defaults: text pictures=0'
