@@ -186,7 +186,8 @@ class MonitorView:
         Layer.set_exclusive_zone(self.wall,-1)
         Layer.set_monitor(self.wall, monitor)
         self.wall.connect('draw', self.paint)
-        self.wall.show_all()
+        if not desktop.layers:
+            self.wall.show_all()
         self.panel = surface('panel', Layer.Layer.TOP, [edge.LEFT,edge.TOP,edge.RIGHT])
         Layer.set_monitor(self.panel, monitor)
         Layer.auto_exclusive_zone_enable(self.panel)
@@ -306,6 +307,7 @@ class Desktop:
         self.restart = is_restart()
         os.environ.pop('LUMEN_SHELL_RESTART', None)
         self.apps = {}
+        self.layers = None
         self.views = {}
         self._dock_windows = {}
         self._transient_windows = {}
@@ -357,6 +359,13 @@ class Desktop:
         if should_start_applet(NM, shutil.which('nm-applet'), restart=self.restart):
             GLib.timeout_add(800, self.start_applet)
         self.can_dodge = NATIVE
+        if (os.getenv('LUMEN_SHELL_UI') == 'appkit' and NATIVE and not PERSONAL
+                and not INSTALLED and 'LUMEN_LOGIN' not in os.environ):
+            from native_layers import NativeLayers
+            try:
+                self.layers = NativeLayers(self, DOCK, THEME)
+            except OSError as error:
+                print('Using GTK surfaces:', error, flush=True)
         display = Gdk.Display.get_default()
         display.connect('monitor-added', self.monitor_added)
         display.connect('monitor-removed', self.monitor_removed)
@@ -443,6 +452,9 @@ class Desktop:
         return None
 
     def identify(self, outputs):
+        if self.layers:
+            self.layers.send('identify', numbers={o.name: i for i, o in enumerate(outputs, 1) if o.enabled})
+            return
         # Use live geometry, never draft order or the (often identical) EDID model.
         by_origin = {(o.x, o.y): (index, o.name) for index, o in enumerate(outputs, 1) if o.enabled}
         for view in self.views.values():
@@ -470,6 +482,8 @@ class Desktop:
             self.settings.displays.connection_changed()
 
     def configure_dock(self):
+        if self.layers:
+            self.layers.dock()
         for view in self.views.values():
             view.configure_dock()
 
@@ -727,6 +741,8 @@ class Desktop:
             self.redraw_app(name)
 
     def redraw_app(self, name):
+        if self.layers:
+            return self.layers.dock()
         for view in self.views.values():
             if name in view.buttons:
                 view.buttons[name].queue_draw()
@@ -774,6 +790,8 @@ class Desktop:
             self.build_dock(view)
 
     def build_dock(self, view):
+        if self.layers:
+            return self.layers.dock()
         dock = view.dock.get_child()
         for child in dock.get_children():
             child.destroy()
@@ -864,6 +882,8 @@ class Desktop:
             self._draw_running_dot(ctx, w, h)
 
     def tick(self):
+        if self.layers:
+            self.layers.tick()
         for view in self.views.values():
             view.update_clock(view.panel.get_allocated_width())
         for name,proc in list(self.apps.items()):
@@ -937,8 +957,15 @@ class Desktop:
 
 def main():
     desktop = Desktop()
-    Gtk.main()
+    try:
+        Gtk.main()
+    finally:
+        if desktop.layers:
+            desktop.layers.stop()
     if TEST:
+        if os.getenv('LUMEN_SHELL_UI') == 'appkit' and not desktop.layers:
+            (OUT / 'passed').unlink(missing_ok=True)
+            raise SystemExit('AppKit layers did not survive the desktop test')
         raise SystemExit(desktop.runner.wait())
 
 

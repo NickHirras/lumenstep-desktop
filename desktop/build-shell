@@ -1,0 +1,7 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+app=${1:-/opt/LumenShell.app}
+mkdir -p "$app/Resources"
+echo '{ NSExecutable = LumenShell; NSPrincipalClass = NSApplication; }' >"$app/Resources/Info-gnustep.plist"
+gcc $(gnustep-config --objc-flags) -std=gnu11 -o "$app/LumenShell" desktop/LumenShell.m $(gnustep-config --gui-libs)

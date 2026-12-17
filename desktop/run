@@ -42,6 +42,7 @@ if [[ $mode == native-personal ]]; then
     source login/profile
     opts+=(-e LUMEN_PERSONAL=1 -v "$LUMEN_PROFILE:/home/lumen")
 fi
+if [[ $mode == native || $mode == native-test || $mode == native-media-keys-test ]]; then opts+=(-e LUMEN_SHELL_UI); fi
 if [[ -n ${LUMEN_OPEN:-} ]]; then opts+=(-e LUMEN_OPEN); fi
 if [[ $mode == native-terminal-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1 -e LUMEN_TERMINAL_TEST=1); fi
 if [[ $mode == native-capture-test ]]; then opts+=(-e LUMEN_CAPTURE_TEST=1); fi

@@ -557,6 +557,8 @@ class Settings:
                 result = task.result()
                 if action == 'pick' and self.desktop.background != result['current']:
                     self.desktop.background = result['current']
+                    if self.desktop.layers:
+                        self.desktop.layers.update_wallpaper()
                     for view in self.desktop.views.values():
                         view.wall.queue_draw()
                 if channel is self.channel:

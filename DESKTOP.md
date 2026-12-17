@@ -19,6 +19,33 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. The [repository]
 - **Native testing** runs `./lumen desktop-test` with labwc 0.8.3 built using `-Dxwayland=disabled`, the XWayland executable masked and `DISPLAY` unset. The [application tests](desktop/native-apps-test) verify the loaded backend and theme, revise a stored appointment, create a contact, flag and filter local mail, switch folders and check the body of an unsent message. The suite also tests an AppKit menu action, pointer and keyboard input, a UTF-8 clipboard round trip, maximization, saving Markdown and switching Editor tabs, then invokes File → New in Qt and GTK. The mixed `./lumen desktop-mixed-test` also switches from a native Qt window back to GNUstep.
 - **The individual launchers** build isolated demos. Interactive demos use the X display, which means XWayland in our Wayland session. Xvfb provides automated test displays. Neither mode installs a login session.
 
+## AppKit shell migration
+
+Try the experimental layers with `LUMEN_SHELL_UI=appkit ./lumen desktop`. Omit the variable for the GTK desktop. The experiment runs only in the disposable native Podman session. Personal, mixed, Preview and installed sessions keep their current shell. The helper is built into the development image and is not shipped in the login packages.
+
+[GNUstep Back](wayland/layers.patch) already supports layer-shell for some AppKit window levels. Those roles use a fixed top-left anchor and a one-pixel reservation. [DesktopLayers](wayland/DesktopLayers.inc) adds an explicit role before a borderless window is ordered front. Only the helper requests version 4 output names. The compositor supplies the logical wallpaper dimensions, including rotation and scaling. The dock reserves its own height and labwc adds the bottom margin. Dodge mode uses the existing `lumenstep-dock` overlay without a reservation. These surfaces never request keyboard focus. The backend still draws at one pixel per logical point, so scaled outputs can look soft.
+
+[The AppKit process](desktop/LumenShell.m) owns wallpaper and dock windows on each output, hover labels, display identification badges and the media key overlay. [The bridge](desktop/native_layers.py) sends settings, icon assets and wallpaper images over an inherited socket pair. The existing artwork and image decoders stay shared with Settings. Each message is a JSON line followed, where specified, by `length` bytes of PNG data. Dock clicks return an application key. The shell resolves it against the current pinned and running applications and handles launch or focus. The helper exits on EOF. If it exits, stalls or cannot use the required protocols, the session restores GTK surfaces without restarting applications.
+
+### Verification
+
+Run these checks from the project root. The native desktop and media tests require the helper to survive. The display test also kills it deliberately and checks GTK recovery.
+
+```sh
+LUMEN_SHELL_UI=appkit ./lumen desktop-native-test
+LUMEN_SHELL_UI=appkit ./lumen media-keys-test
+bash desktop/displays-test
+```
+
+The desktop test exercises GNUstep, GTK and Qt clients, including live Editor checkmarks and menu actions. The two-output test checks hotplug, 90° rotation at 1.5×, live wallpaper and dock settings. It saves `build/layers/identify.png`.
+
+### Remaining stages
+
+1. Finish dock interaction and accessibility. Transient right-click menus still require GTK. Integrate the installed launcher, pin reordering, drag and drop and All Apps before enabling the experiment outside the disposable session.
+2. Move the panel and global menu views to AppKit. Keep compositor focus tracking and the registrar in the service. Exercise DBusMenu and GMenu action groups, dynamic submenus, shortcuts, disabled items, checkmarks and popup grabs across toolkits and XWayland.
+3. Port tray, quick controls, capture, switcher, force-quit and restore views. Keep their service connections and the existing Settings socket separate. Check keyboard navigation and dismissals on monitor removal.
+4. Exercise mixed DPI, native buffer scaling, input methods and multi-seat hardware. Package the helper and test crash recovery with the installed supervisor, Preview isolation and both Debian suites before changing the default.
+
 ## Native GNUstep
 
 `./lumen desktop` loads the [patched Wayland/Cairo bundle](wayland/backend.patch) for Files, Calendar, Contacts, Mail, Editor, Controls and Store. The mixed session keeps the packaged X11 backend for its six GNUstep apps. The separate Weston smoke test exercises the gallery without LumenStep’s compositor or global menu.

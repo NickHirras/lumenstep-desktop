@@ -107,6 +107,14 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     native_launch LumenEditor
     point 1450 700
     grim /out/native-editor.png
+    python3 /desktop/check-editor-menu.py Formatted
+    click 307 18
+    click 337 86
+    python3 /desktop/check-editor-menu.py Source
+    click 307 18
+    grim /out/native-editor-checkmarks.png
+    click 337 55
+    python3 /desktop/check-editor-menu.py Formatted
     click 827 578
     wtype -M ctrl -k a -k c -m ctrl
     sleep .4

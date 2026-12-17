@@ -253,6 +253,8 @@ Use **System Settings → Desktop & Dock → Browse** to choose a wallpaper and 
 
 [Wallpaper](docs/screenshots/wallpaper.png) · [Two applications together](docs/screenshots/windows.png) · [Desktop roadmap](DESKTOP.md)
 
+Try the [experimental AppKit shell surfaces](DESKTOP.md#appkit-shell-migration) with `LUMEN_SHELL_UI=appkit ./lumen desktop`. This replaces the wallpaper, dock, display numbers and media overlay in the disposable demo. The GTK panel and menus stay active. Omit the variable to use the full GTK shell. Installed sessions are unchanged.
+
 Run `./lumen desktop-test` on a headless Wayland output to exercise the shell. Test output is in `build/desktop/`. Use `./lumen files` or another individual command below for X11 or XWayland.
 
 ## Apps in action

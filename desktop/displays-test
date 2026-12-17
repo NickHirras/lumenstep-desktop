@@ -4,7 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 -B login/test_seat_power.py
+mkdir -p build/layers
 podman run --rm --network none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -v "$PWD/desktop:/desktop:ro" \
+    -v "$PWD/build/layers:/out" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
     -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=2 -e WLR_RENDERER=pixman \
     -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \
     -e LUMEN_SESSION=1 -e LUMEN_PODMAN_INTEGRATION=1 localhost/lumen-desktop dbus-run-session -- bash -ec '
@@ -18,6 +20,8 @@ podman run --rm --network none --userns=keep-id:uid=1000,gid=1000 --user 1000:10
         sleep .1
     done
     wlr-randr || { cat /tmp/display-test.log; exit 1; }
+    # Exercise the default headless modes before the other suites set custom modes.
+    LUMEN_OUT=/out LUMEN_NATIVE=1 LUMEN_SHELL_UI=appkit python3 -B /desktop/test_native_layers.py -v
     python3 -B /desktop/test_displays.py -v
     python3 -B /desktop/test_capture.py -v
     python3 -B /desktop/test_appearance.py -v

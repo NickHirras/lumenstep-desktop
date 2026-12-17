@@ -1,0 +1,88 @@
+--- a/Headers/wayland/WaylandServer.h
++++ b/Headers/wayland/WaylandServer.h
+@@ -150,6 +150,7 @@
+   char	       *make;
+   char	       *model;
+ 
++  char *connector;
+   void *user_data;
+ };
+ 
+--- a/Source/wayland/WaylandServer+Output.m
++++ b/Source/wayland/WaylandServer+Output.m
+@@ -26,6 +26,7 @@
+ */
+ 
+ #include "wayland/WaylandServer.h"
++#include <Foundation/NSNotification.h>
+ 
+ static void
+ handle_geometry(void *data, struct wl_output *wl_output, int x, int y,
+@@ -52,6 +53,8 @@
+ handle_done(void *data, struct wl_output *wl_output)
+ {
+   NSDebugLog(@"handle_done");
++  if (((struct output *)data)->connector)
++    [[NSNotificationCenter defaultCenter] postNotificationName:@"GSDesktopOutputsChanged" object:nil];
+ }
+ 
+ static void
+@@ -84,5 +87,13 @@
+     }
+ }
+ 
++static void handle_name(void *data, struct wl_output *proxy, const char *name)
++{
++  struct output *output = data;
++  output->connector = strdup(name);
++}
++
++static void handle_description(void *data, struct wl_output *proxy, const char *text) {}
++
+ const struct wl_output_listener output_listener
+-  = {handle_geometry, handle_mode, handle_done, handle_scale};
++  = {handle_geometry, handle_mode, handle_done, handle_scale, handle_name, handle_description};
+--- a/Source/wayland/WaylandServer.m
++++ b/Source/wayland/WaylandServer.m
+@@ -52,6 +52,7 @@
+ #include "decoration-client.h"
+ #include "decoration-code.c"
+ #include "WaylandDrag.inc"
++#include "DesktopLayers.inc"
+ 
+ // Labwc honors server-side mode in the nested desktop.
+ static void decoration_mode(void *data, struct zxdg_toplevel_decoration_v1 *decoration,
+@@ -134,7 +135,8 @@
+       output->wlconfig = wlconfig;
+       output->scale = 1;
+       output->output
+-	= wl_registry_bind(registry, name, &wl_output_interface, 2);
++	= wl_registry_bind(registry, name, &wl_output_interface,
++                           getenv("LUMEN_LAYER_CLIENT") ? MIN(version, 4) : 2);
+       output->server_output_id = name;
+       NSDebugLog(@"wayland: found output interface");
+       wl_list_insert(wlconfig->output_list.prev, &output->link);
+@@ -153,7 +155,22 @@
+ }
+ 
+ static void handle_global_remove(void *data, struct wl_registry *registry,
+-                                 uint32_t name) {}
++                                 uint32_t name)
++{
++  WaylandConfig *config = data;
++  struct output *output;
++  wl_list_for_each(output, &config->output_list, link)
++    if (output->server_output_id == name && output->connector)
++      {
++        // Existing AppKit windows can still refer to this screen.
++        wl_output_release(output->output);
++        output->output = NULL;
++        free(output->connector);
++        output->connector = NULL;
++        [[NSNotificationCenter defaultCenter] postNotificationName:@"GSDesktopOutputsChanged" object:nil];
++        break;
++      }
++}
+ 
+ static const struct wl_registry_listener registry_listener = {
+     handle_global, handle_global_remove};

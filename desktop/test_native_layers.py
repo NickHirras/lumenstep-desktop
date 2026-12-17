@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""AppKit shell integration on the private two-output labwc in displays-test."""
+from io import BytesIO
+import os
+import subprocess
+import time
+import unittest
+from unittest.mock import patch
+
+
+@unittest.skipUnless(os.getenv('LUMEN_PODMAN_INTEGRATION'), 'Requires isolated headless labwc')
+class LayerTest(unittest.TestCase):
+    def test_layers(self):
+        from PIL import Image, ImageChops
+        import shell
+        from settings import D
+
+        def wait_for(condition):
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                while shell.Gtk.events_pending():
+                    shell.Gtk.main_iteration_do(False)
+                result = condition()
+                if result:
+                    return result
+                time.sleep(.04)
+            self.fail(f'Timed out waiting for {condition}')
+
+        def capture(output):
+            frame = subprocess.check_output(['grim', '-o', output, '-s', '1', '-'])
+            return Image.open(BytesIO(frame)).convert('RGB')
+
+        def has_dock(image):
+            # White envelope centered in the middle tile on both outputs.
+            w, h = image.size
+            tile = image.crop((w//2-22, h-72, w//2+22, h-32))
+            return sum(min(pixel) > 220 for pixel in tile.getdata()) > 50
+
+        backend = D.WlrRandrBackend()
+        live = backend.query()
+        outputs = {'HEADLESS-1', 'HEADLESS-2'}
+        self.assertEqual({o.name for o in live}, outputs)
+        self.addCleanup(backend.apply, live, live, include_modes=False)
+        with patch.object(shell, 'choose_startup_app', return_value=None):
+            desktop = shell.Desktop()
+        layers = desktop.layers
+        self.assertIsNotNone(layers)
+        self.addCleanup(lambda: desktop.layers and desktop.layers.stop())
+        wait_for(lambda: layers.sizes.keys() == outputs)
+        for view in desktop.views.values():
+            self.assertFalse(view.wall.get_mapped() or view.dock.get_mapped())
+            self.assertTrue(view.panel.get_mapped())
+        self.assertFalse(subprocess.check_output(['wlrctl', 'toplevel', 'list']).strip())
+        for output in outputs:
+            wait_for(lambda: has_dock(capture(output)))
+        wait_for(lambda: all(capture(output).getpixel((100, 200))[0] > 30 for output in outputs))
+        before = capture('HEADLESS-1')
+        desktop.identify(live)
+        wait_for(lambda: ImageChops.difference(before, capture('HEADLESS-1'))
+                 .crop((565, 310, 715, 410)).getbbox())
+        subprocess.run(['grim', '-s', '1', str(shell.OUT/'identify.png')], check=True)
+        subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--off'], check=True)
+        wait_for(lambda: layers.sizes.keys() == {'HEADLESS-2'})
+        subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--on', '--transform', '90',
+                        '--pos', '1280,0', '--scale', '1.5'], check=True)
+        wait_for(lambda: layers.sizes.get('HEADLESS-1') == (480, 853))
+        wait_for(lambda: has_dock(capture('HEADLESS-1')))
+        desktop.background = 'Dawn'
+        layers.update_wallpaper()
+        wait_for(lambda: capture('HEADLESS-2').getpixel((100, 200))[0] > 120)
+        large = capture('HEADLESS-2')
+        desktop.preferences.update('size', 0)
+        desktop.preferences.update('dodge', 1)
+        wait_for(lambda: ImageChops.difference(large, capture('HEADLESS-2'))
+                 .crop((410, 645, 455, 690)).getbbox() and has_dock(capture('HEADLESS-2')))
+        self.assertIs(desktop.layers, layers)
+        layers.process.kill()
+        wait_for(lambda: desktop.layers is None and len(desktop.views) == 2 and all(
+            v.bg and v.panel.get_mapped() and v.dock.get_mapped() and v.wall.get_mapped()
+            for v in desktop.views.values()))
+        self.assertEqual(len(desktop.global_menu.views), 2)
+        self.assertTrue(all(v.buttons for v in desktop.views.values()))
+
+
+if __name__ == '__main__':
+    unittest.main()

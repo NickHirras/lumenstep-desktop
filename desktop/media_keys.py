@@ -681,6 +681,10 @@ class MediaOsd:
         return True
 
     def show(self, state: OsdState) -> None:
+        layers = getattr(self.desktop, 'layers', None)
+        if layers:
+            layers.show_osd(state, self.timeout_ms)
+            return
         self.state = state
         if self._hide_timer:
             GLib.source_remove(self._hide_timer)

@@ -607,6 +607,8 @@ def compute_palette(
         'panel_hover': panel_hover,
         'dock_bg': _css_rgba(dock_rgb, dock_alpha),
         'dock_rgb': dock_rgb,
+        'dock_fill': (*dock_rgb, dock_alpha),
+        'dock_rim': (*dock_border_rgb, dock_border_alpha),
         'dock_border': _css_rgba(dock_border_rgb, dock_border_alpha),
         'dock_hover': dock_hover,
         'menu_bg': menu_bg,
