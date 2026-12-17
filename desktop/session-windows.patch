@@ -1,6 +1,156 @@
+--- a/include/view.h
++++ b/include/view.h
+@@ -159,4 +159,10 @@
+ };
+ 
++struct lumen_placement {
++	unsigned output_id;
++	int width, height;
++	struct wlr_box box;
++};
++
+ struct view {
+ 	struct server *server;
+@@ -214,4 +220,5 @@
+ 
+ 	uint64_t lumen_id;
++	struct lumen_placement displaced;
+ 	bool unresponsive;
+ 	bool unresponsive_close_requested;
+@@ -582,4 +589,7 @@
+ void view_set_decorations(struct view *view, enum ssd_mode mode, bool force_ssd);
+ void view_toggle_fullscreen(struct view *view);
++void lumen_output_leaving(struct output *output);
++void lumen_schedule_return(struct server *server);
++void lumen_return_view(struct view *view, struct output *output, struct wlr_box box);
+ void view_invalidate_last_layout_geometry(struct view *view);
+ void view_adjust_for_layout_change(struct view *view);
+--- a/src/output.c
++++ b/src/output.c
+@@ -166,4 +166,5 @@
+ 	struct output *output = wl_container_of(listener, output, destroy);
+ 	struct seat *seat = &output->server->seat;
++	lumen_output_leaving(output);
+ 	regions_evacuate_output(output);
+ 	regions_destroy(seat, &output->regions);
+@@ -664,4 +665,5 @@
+ 			}
+ 		} else if (was_in_layout) {
++			lumen_output_leaving(output);
+ 			regions_evacuate_output(output);
+ 
+--- a/src/view.c
++++ b/src/view.c
+@@ -1816,4 +1816,21 @@
+ 	view->last_layout_geometry.width = 0;
+ 	view->last_layout_geometry.height = 0;
++	view->displaced.width = 0;
++}
++
++void
++lumen_return_view(struct view *view, struct output *output, struct wlr_box box)
++{
++	view_invalidate_last_layout_geometry(view);
++	if (view->tiled_region) {
++		view_evacuate_region(view);
++	}
++	view_set_output(view, output);
++	if (view_is_floating(view)) {
++		view_move_resize(view, box);
++	} else {
++		view->natural_geometry = box;
++		view_apply_special_geometry(view);
++	}
+ }
+ 
+@@ -1883,4 +1900,11 @@
+ 	}
+ 
++	if (view->displaced.width) {
++		/* Absolute coordinates could point at an unrelated display. */
++		view->last_layout_geometry.width = 0;
++		if (is_floating && output_is_usable(view->output)) {
++			view_constrain_size_to_that_of_usable_area(view);
++		}
++	}
+ 	view_update_outputs(view);
+ }
+--- a/src/desktop.c
++++ b/src/desktop.c
+@@ -38,4 +38,5 @@
+ 		}
+ 	}
++	lumen_schedule_return(server);
+ }
+ 
+--- a/src/interactive.c
++++ b/src/interactive.c
+@@ -130,4 +130,5 @@
+ 	}
+ 
++	view->displaced.width = 0;
+ 	server->grabbed_view = view;
+ 	/* Remember view and cursor positions at start of move/resize */
+--- a/src/action.c
++++ b/src/action.c
+@@ -930,4 +930,5 @@
+ 		case ACTION_TYPE_MOVE_TO_EDGE:
+ 			if (view) {
++				view_invalidate_last_layout_geometry(view);
+ 				/* Config parsing makes sure that direction is a valid direction */
+ 				enum view_edge edge = action_get_int(action, "direction", 0);
+@@ -939,4 +940,5 @@
+ 		case ACTION_TYPE_SNAP_TO_EDGE:
+ 			if (view) {
++				view_invalidate_last_layout_geometry(view);
+ 				/* Config parsing makes sure that direction is a valid direction */
+ 				enum view_edge edge = action_get_int(action, "direction", 0);
+@@ -957,4 +959,5 @@
+ 		case ACTION_TYPE_GROW_TO_EDGE:
+ 			if (view) {
++				view_invalidate_last_layout_geometry(view);
+ 				/* Config parsing makes sure that direction is a valid direction */
+ 				enum view_edge edge = action_get_int(action, "direction", 0);
+@@ -964,4 +967,5 @@
+ 		case ACTION_TYPE_SHRINK_TO_EDGE:
+ 			if (view) {
++				view_invalidate_last_layout_geometry(view);
+ 				/* Config parsing makes sure that direction is a valid direction */
+ 				enum view_edge edge = action_get_int(action, "direction", 0);
+@@ -1088,4 +1092,5 @@
+ 		case ACTION_TYPE_RESIZE_RELATIVE:
+ 			if (view) {
++				view_invalidate_last_layout_geometry(view);
+ 				int left = action_get_int(action, "left", 0);
+ 				int right = action_get_int(action, "right", 0);
+@@ -1097,4 +1102,5 @@
+ 		case ACTION_TYPE_MOVETO:
+ 			if (view) {
++				view_invalidate_last_layout_geometry(view);
+ 				int x = action_get_int(action, "x", 0);
+ 				int y = action_get_int(action, "y", 0);
+@@ -1105,4 +1111,5 @@
+ 		case ACTION_TYPE_RESIZETO:
+ 			if (view) {
++				view_invalidate_last_layout_geometry(view);
+ 				int width = action_get_int(action, "width", 0);
+ 				int height = action_get_int(action, "height", 0);
+@@ -1125,4 +1132,5 @@
+ 		case ACTION_TYPE_MOVE_RELATIVE:
+ 			if (view) {
++				view_invalidate_last_layout_geometry(view);
+ 				int x = action_get_int(action, "x", 0);
+ 				int y = action_get_int(action, "y", 0);
+@@ -1277,4 +1285,5 @@
+ 		case ACTION_TYPE_AUTO_PLACE:
+ 			if (view) {
++				view_invalidate_last_layout_geometry(view);
+ 				enum view_placement_policy policy =
+ 					action_get_int(action, "policy", LAB_PLACE_AUTOMATIC);
 --- a/src/osd.c
 +++ b/src/osd.c
-@@ -391,4 +391,6 @@
+@@ -390,6 +390,8 @@
+ }
  
 -void
 -lumen_switcher_publish_windows(struct server *server)
@@ -9,12 +159,16 @@
 +static void
 +publish_windows(struct server *server, bool session)
  {
-@@ -402,3 +404,3 @@
+ 	if (lumen_switcher.client_fd < 0 || !server) {
+@@ -401,5 +403,5 @@
+ 
  	struct buf b = BUF_INIT;
 -	buf_add(&b, "{\"type\":\"windows\",\"windows\":[");
 +	buf_add_fmt(&b, "{\"type\":\"%s\",\"windows\":[", session ? "session" : "windows");
  	int idx = 0;
-@@ -415,2 +417,8 @@
+ 	struct view **vp;
+@@ -414,4 +416,10 @@
+ 		buf_add(&b, ",\"instance\":");
  		lumen_buf_add_json_str(&b, lumen_view_instance(v));
 +		if (v != view_get_root(v)) {
 +			buf_add(&b, ",\"transient\":true");
@@ -23,7 +177,9 @@
 +			session_append_geometry(&b, v);
 +		}
  		buf_add(&b, ",\"title\":");
-@@ -427,2 +435,7 @@
+ 		lumen_buf_add_json_str(&b, view_get_string_prop(v, "title"));
+@@ -426,4 +434,9 @@
+ 	wl_array_release(&views);
  
 +	if (session) {
 +		lumen_switcher_send_raw(b.data, (size_t)b.len);
@@ -31,7 +187,9 @@
 +		return;
 +	}
  	if (lumen_switcher.last_windows_json
-@@ -443,2 +456,8 @@
+ 			&& strcmp(lumen_switcher.last_windows_json, b.data) == 0) {
+@@ -442,4 +455,10 @@
+ }
  
 +void
 +lumen_switcher_publish_windows(struct server *server)
@@ -40,7 +198,9 @@
 +}
 +
  static void
-@@ -569,2 +588,12 @@
+ lumen_switcher_idle_publish(void *data)
+@@ -568,4 +587,14 @@
+ {
  	unsigned long long view_id = 0;
 +	int offset = 0;
 +	if (!strcmp(line, "session_windows")) {
@@ -53,3 +213,13 @@
 +		return;
 +	}
  	if (!strcmp(line, "list_windows")) {
+ 		free(lumen_switcher.last_windows_json);
+@@ -744,4 +773,8 @@
+ lumen_switcher_finish(struct server *server)
+ {
++	if (return_timer) {
++		wl_event_source_remove(return_timer);
++		return_timer = NULL;
++	}
+ 	(void)server;
+ 	lumen_switcher_drop_client();

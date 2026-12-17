@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """One-shot, personal-login workspace. Only catalog IDs and built-ins can launch."""
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ STATE = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') /
 RUNTIME = Path(os.environ.get('XDG_RUNTIME_DIR', '/nonexistent'))
 TERMINAL = RUNTIME / 'lumen-terminal'
 MAX_BYTES = 4 * 1024 * 1024
+CHECKPOINT_SECONDS = 30
 EXCLUDED = {'lumencamera', 'lumencapture', 'org.lumenstep.camera', 'org.lumenstep.capture'}
 
 
@@ -28,21 +30,39 @@ def save(state, path=STATE):
             f.flush()
             os.fsync(f.fileno())
             os.replace(f.name, path)
+            sync_directory(path.parent)
         finally:
             Path(f.name).unlink(missing_ok=True)
 
 
-def consume(path=STATE):
+def sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def discard(path=STATE):
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    sync_directory(path.parent)
+
+
+def consume(path=STATE, *, recover=False):
     """Unlink before parsing or starting anything, including on a failed restore."""
     try:
         with path.open('rb') as f:
-            path.unlink()
+            discard(path)
             data = f.read(MAX_BYTES + 1)
             if len(data) > MAX_BYTES:
                 return None
             state = json.loads(data)
         if isinstance(state, dict) and state.get('version') == 1 and isinstance(state.get('windows'), list):
-            return state
+            if recover or not state.get('checkpoint'):
+                return state
     except FileNotFoundError:
         pass
     except (ValueError, OSError, RecursionError) as error:
@@ -92,7 +112,7 @@ def valid_placement(box):
 
 
 class Workspace:
-    def __init__(self, desktop, programs):
+    def __init__(self, desktop, programs, path=STATE):
         self.desktop = desktop
         self.switcher = desktop.switcher
         self.builtins = {ident.casefold(): name for name, (ident, _) in programs.items()
@@ -103,6 +123,48 @@ class Workspace:
         self.seen = set()
         self.scheduled = False
         self.front = None
+        self.path = path
+        self.timer = self.writer = self.last_checkpoint = None
+
+    def start_checkpoints(self):
+        if not self.timer:
+            self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix='workspace')
+            self.timer = GLib.timeout_add_seconds(CHECKPOINT_SECONDS, self.checkpoint)
+
+    def stop_checkpoints(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = None
+            # A late write must never undo an opt-out or an explicit logout.
+            self.writer.shutdown(wait=True)
+            self.writer = self.last_checkpoint = None
+
+    def forget(self):
+        self.stop_checkpoints()
+        discard(self.path)
+
+    def checkpoint(self):
+        if not self.pending:
+            self.switcher.snapshot_session(self.capture_checkpoint)
+        return True
+
+    def capture_checkpoint(self, windows):
+        # A timed-out compositor request isn't an empty workspace.
+        if self.writer and windows is not None:
+            self.writer.submit(self.write_checkpoint, self.snapshot(windows))
+
+    def write_checkpoint(self, state):
+        # Keep serialization and durable writes off the shell's UI thread.
+        if state == self.last_checkpoint:
+            return
+        try:
+            if state['windows']:
+                save(dict(state, checkpoint=True), self.path)
+            else:
+                discard(self.path)
+            self.last_checkpoint = state
+        except (ValueError, OSError, TypeError, RecursionError) as error:
+            print('Could not checkpoint workspace:', error)
 
     def identify(self, window):
         aid = window.get('app_id', '').casefold()
@@ -147,7 +209,8 @@ class Workspace:
                     result['terminal'].extend(processes[pid])
                 if not processes[pid]:
                     continue
-            result['windows'].append(dict(app=key, placement=win.get('placement'), front=win is front,
+            placement = win.get('return_placement') or win.get('placement')
+            result['windows'].append(dict(app=key, placement=placement, front=win is front,
                                           minimized=bool(win.get('minimized')),
                                           maximized=bool(win.get('maximized'))))
         return result

@@ -12,6 +12,8 @@ from session_restore import STATE, app_layout
 phase = os.environ['PHASE']
 assert os.environ.get('WLR_BACKENDS') == 'headless' and Path.home() == Path('/home/lumen')
 shell.GLib.set_prgname("LumenStep")
+if phase == 'crash':
+    shell.session_restore.CHECKPOINT_SECONDS = 2
 desktop = shell.Desktop()
 
 
@@ -43,7 +45,75 @@ def keys(*args):
     wait(.8)
 
 
-if phase == 'save':
+def display(*args):
+    subprocess.run(['wlr-randr', '--output', 'HEADLESS-2', *args], check=True)
+    wait(1.5)
+    return snapshot()
+
+
+if phase == 'crash':
+    wait(.6)
+    subprocess.run(['wlrctl', 'pointer', 'move', '2000', '0'], check=True)
+    for name in ('Files', 'Terminal', 'Editor'):
+        desktop.open(name)
+        wait(1)
+    windows = snapshot()
+    for app, flags in [('GWorkspace', '1 0'), ('LumenEditor', '0 1')]:
+        win = windows[app]
+        desktop.switcher.send_command(f"restore_view {win['id']} " + ' '.join(map(str, win['placement'])) + ' ' + flags)
+    wait(.8)
+    original = snapshot()
+    target = original['LumenTerminal']['placement'][0]
+    assert all(w['placement'][0] == target for w in original.values()), original
+    away = display('--off')
+    for app, win in away.items():
+        assert win['placement'][0] != target, away
+        assert win['return_placement'] == original[app]['placement'], (away, original)
+    capture('disconnected')
+    back = display('--on', '--custom-mode', '1280x800', '--pos', '0,0',
+                   '--output', 'HEADLESS-1', '--pos', '1280,0')
+    for app, win in back.items():
+        assert win['placement'] == original[app]['placement'], (back, original)
+        assert 'return_placement' not in win
+    assert back['GWorkspace']['maximized'] and back['LumenEditor']['minimized']
+    subprocess.run(['grim', '/out/reconnected.png'], check=True)
+    away = display('--off', '--output', 'HEADLESS-1', '--pos', '0,0')
+    desktop.switcher.focus_view(away['LumenTerminal']['id'])
+    wait(.3)
+    keys('-k', 'F10')
+    moved = snapshot()
+    assert 'return_placement' not in moved['LumenTerminal'], moved
+    back = display('--on', '--custom-mode', '1280x800', '--pos', '1600,0')
+    assert back['LumenTerminal']['placement'] == moved['LumenTerminal']['placement'], back
+    assert back['GWorkspace']['placement'][0] == target, back
+    display('--off')
+    wait(3)
+    state = json.loads(STATE.read_text())
+    assert state['checkpoint'] and len(state['windows']) == 3, state
+    for win in state['windows']:
+        assert (win['placement'][0] == target) == (win['app'] != 'Terminal'), state
+    print('Verified live reconnection and checkpoint')
+    os._exit(0)  # No logout or shell shutdown hooks.
+elif phase == 'recover':
+    wait(.8)
+    assert not STATE.exists()
+    capture('recovery')
+    wait(6)
+    away = snapshot()
+    assert set(away) == {'LumenEditor', 'LumenTerminal', 'GWorkspace'}, away
+    local = away['LumenTerminal']['placement'][0]
+    back = display('--on', '--custom-mode', '1440x900', '--pos', '1600,0')
+    assert back['LumenTerminal']['placement'][0] == local, back
+    for app in ('GWorkspace', 'LumenEditor'):
+        assert back[app]['placement'][0] == away[app]['return_placement'][0] != local, back
+    assert back['GWorkspace']['maximized'] and back['LumenEditor']['minimized']
+    subprocess.run(['grim', '/out/recovered.png'], check=True)
+    desktop.workspace.checkpoint()
+    wait(3, STATE.exists)
+    desktop.preferences.update('startup', desktop.preferences.startups.index('None'))
+    assert not STATE.exists() and not desktop.workspace.timer
+    desktop.switcher.shutdown()
+elif phase == 'save':
     wait(.6)
     desktop.settings.show(7)
     wait(1.5)

@@ -1064,7 +1064,8 @@ class WindowSwitcher:
         self.windows: list[dict] = []
         self.live_windows: list[dict] = []
         self._window_listeners: list = []
-        self._snapshot_callback = self._snapshot_timeout = None
+        self._snapshot_callbacks = []
+        self._snapshot_timeout = None
         self.selected = 0
         self.active = -1
         self.output_name = ''
@@ -1166,9 +1167,10 @@ class WindowSwitcher:
             self._window_listeners.remove(callback)
 
     def snapshot_session(self, callback):
-        if self._snapshot_callback:
+        # Logout can share an in-flight checkpoint request.
+        self._snapshot_callbacks.append(callback)
+        if len(self._snapshot_callbacks) > 1:
             return
-        self._snapshot_callback = callback
         if self.send_command('session_windows'):
             self._snapshot_timeout = GLib.timeout_add(750, self._complete_snapshot, None)
         else:
@@ -1178,9 +1180,9 @@ class WindowSwitcher:
         if self._snapshot_timeout and windows is not None:
             GLib.source_remove(self._snapshot_timeout)
         self._snapshot_timeout = None
-        callback, self._snapshot_callback = self._snapshot_callback, None
-        if callback:
-            callback(self.live_windows if windows is None else windows)
+        callbacks, self._snapshot_callbacks = self._snapshot_callbacks, []
+        for callback in callbacks:
+            callback(windows)
         return False
 
     def send_command(self, line: str) -> bool:

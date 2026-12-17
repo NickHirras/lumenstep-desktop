@@ -70,3 +70,5 @@ class Preferences:
         if self.personal:
             PROFILE.parent.mkdir(parents=True, exist_ok=True)
             PROFILE.write_text(json.dumps(dict(size=self.size, startup=self.startup, dodge=self.dodge)) + '\n')
+            if key == 'startup':
+                self.desktop.startup_changed()

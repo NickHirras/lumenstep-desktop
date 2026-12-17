@@ -377,7 +377,13 @@ class Desktop:
         if TEST:
             GLib.timeout_add(600, self.exercise)
         else:
-            state = session_restore.consume() if PERSONAL and not self.restart else None
+            state = None
+            if PERSONAL:
+                recover = self.preferences.startup == RESTORE
+                if not self.restart:
+                    state = session_restore.consume(recover=recover)
+                if recover:
+                    self.workspace.start_checkpoints()
             if state is not None and os.getenv('LUMEN_OPEN') not in PROGRAMS:
                 if state['windows']:
                     self.offer_restore(state)
@@ -401,7 +407,8 @@ class Desktop:
         Layer.set_keyboard_mode(prompt, Layer.KeyboardMode.EXCLUSIVE)
         row = Gtk.Box(spacing=18)
         row.set_name('restore')
-        row.add(Gtk.Label(label='Reopening your apps…'))
+        label = 'Recovering apps after an interrupted session…' if state.get('checkpoint') else 'Reopening your apps…'
+        row.add(Gtk.Label(label=label))
         skip = Gtk.Button(label='Start fresh')
         row.add(skip)
         prompt.add(row)
@@ -518,6 +525,13 @@ class Desktop:
                 return
         self.open('Activity Monitor')
 
+    def startup_changed(self):
+        if PERSONAL and not TEST:
+            if self.preferences.startup == RESTORE:
+                self.workspace.start_checkpoints()
+            else:
+                self.workspace.forget()
+
     def logout(self):
         if PERSONAL and subprocess.check_output(['wlrctl', 'toplevel', 'list']).strip():
             dialog = Gtk.MessageDialog(modal=True, message_type=Gtk.MessageType.WARNING,
@@ -537,14 +551,27 @@ class Desktop:
             if answer != Gtk.ResponseType.ACCEPT:
                 return
             if remember:
+                self.workspace.stop_checkpoints()
                 self.switcher.snapshot_session(self.save_and_logout)
+                return
+        if PERSONAL and not TEST:
+            try:
+                self.workspace.forget()
+            except OSError as error:
+                self.settings.error(f'Could not clear your session. {error}')
+                if self.preferences.startup == RESTORE:
+                    self.workspace.start_checkpoints()
                 return
         self.end_session()
 
     def save_and_logout(self, windows):
         try:
+            if windows is None:
+                windows = self.switcher.live_windows
             session_restore.save(self.workspace.snapshot(windows))
         except (ValueError, OSError) as error:
+            if self.preferences.startup == RESTORE:
+                self.workspace.start_checkpoints()
             self.settings.error(f'Could not save your session. {error}')
             return
         self.end_session()

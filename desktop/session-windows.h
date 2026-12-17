@@ -23,57 +23,49 @@ session_output_id(struct output *out)
 static void
 session_append_geometry(struct buf *b, struct view *v)
 {
+	buf_add_fmt(b, ",\"pid\":%d", v->impl->get_pid ? (int)v->impl->get_pid(v) : -1);
+	struct lumen_placement *p = &v->displaced;
+	if (p->width) {
+		buf_add_fmt(b, ",\"return_placement\":[%u,%d,%d,%d,%d,%d,%d]",
+			p->output_id, p->width, p->height, p->box.x, p->box.y,
+			p->box.width, p->box.height);
+	}
 	if (!output_is_usable(v->output)) {
 		return;
 	}
 	struct wlr_box area = output_usable_area_in_layout_coords(v->output);
 	struct wlr_box box = v->current;
-	if (v->maximized && !wlr_box_empty(&v->natural_geometry)) {
+	if (!view_is_floating(v) && !wlr_box_empty(&v->natural_geometry)) {
 		box = v->natural_geometry;
 	}
-	buf_add_fmt(b, ",\"pid\":%d,\"placement\":[%u,%d,%d,%d,%d,%d,%d]",
-		v->impl->get_pid ? (int)v->impl->get_pid(v) : -1,
+	buf_add_fmt(b, ",\"placement\":[%u,%d,%d,%d,%d,%d,%d]",
 		session_output_id(v->output), area.width, area.height,
 		box.x - area.x, box.y - area.y, box.width, box.height);
 }
 
-static void
-session_restore_view(struct view *v, const char *args)
+static struct output *
+session_find_output(struct server *server, unsigned id)
 {
-	unsigned output_id;
-	int width, height, x, y, w, h, maximized, minimized;
-	if (!v || v->fullscreen || v != view_get_root(v)
-			|| sscanf(args, "%u %d %d %d %d %d %d %d %d", &output_id,
-				&width, &height, &x, &y, &w, &h, &maximized, &minimized) != 9
-			|| width < 1 || height < 1 || w < 1 || h < 1) {
-		return;
-	}
-	struct output *out = v->output, *candidate;
-	bool matched = false;
-	wl_list_for_each(candidate, &v->server->outputs, link) {
-		if (output_is_usable(candidate) && session_output_id(candidate) == output_id) {
-			out = candidate;
-			matched = true;
-			break;
+	struct output *out;
+	wl_list_for_each(out, &server->outputs, link) {
+		if (output_is_usable(out) && session_output_id(out) == id) {
+			return out;
 		}
 	}
-	if (!output_is_usable(out)) {
-		return;
-	}
-	struct wlr_box area = output_usable_area_in_layout_coords(out);
-	if (wlr_box_empty(&area)) {
-		return;
-	}
-	/* If the display disappeared, keep the compositor's initial placement. */
+	return NULL;
+}
+
+static struct wlr_box
+session_fit(struct view *v, struct wlr_box area, const struct lumen_placement *p)
+{
+	/* On a temporary display, keep the compositor's initial placement. */
 	struct wlr_box box = v->current;
-	if (matched) {
-		box.x = area.x + (int64_t)MAX(0, MIN(x, width)) * area.width / width;
-		box.y = area.y + (int64_t)MAX(0, MIN(y, height)) * area.height / height;
-		box.width = (int64_t)MIN(w, width) * area.width / width;
-		box.height = (int64_t)MIN(h, height) * area.height / height;
+	if (p) {
+		box.x = area.x + (int64_t)MAX(0, MIN(p->box.x, p->width)) * area.width / p->width;
+		box.y = area.y + (int64_t)MAX(0, MIN(p->box.y, p->height)) * area.height / p->height;
+		box.width = (int64_t)MIN(p->box.width, p->width) * area.width / p->width;
+		box.height = (int64_t)MIN(p->box.height, p->height) * area.height / p->height;
 	}
-	view_set_untiled(v);
-	view_maximize(v, VIEW_AXIS_NONE, false);
 	struct border m = ssd_get_margin(v->ssd);
 	box.width = MIN(box.width, area.width - m.left - m.right);
 	box.height = MIN(box.height, area.height - m.top - m.bottom);
@@ -81,6 +73,102 @@ session_restore_view(struct view *v, const char *args)
 	/* Even if client minimums exceed the screen, keep the controls reachable. */
 	box.x = MAX(area.x + m.left, MIN(box.x, area.x + area.width - box.width - m.right));
 	box.y = MAX(area.y + m.top, MIN(box.y, area.y + area.height - box.height - m.bottom));
+	return box;
+}
+
+void
+lumen_output_leaving(struct output *out)
+{
+	if (!out->scene_output || lumen_switcher.listen_fd < 0) {
+		return;
+	}
+	struct wlr_box area = output_usable_area_in_layout_coords(out);
+	if (wlr_box_empty(&area)) {
+		return;
+	}
+	struct view *v;
+	wl_list_for_each(v, &out->server->views, link) {
+		if (v->output != out || v->displaced.width || v != view_get_root(v)
+				|| (!v->mapped && !v->minimized) || wlr_box_empty(&v->pending)) {
+			continue;
+		}
+		struct wlr_box box = v->pending;
+		if (!view_is_floating(v) && !wlr_box_empty(&v->natural_geometry)) {
+			box = v->natural_geometry;
+		}
+		box.x -= area.x;
+		box.y -= area.y;
+		v->displaced = (struct lumen_placement){
+			session_output_id(out), area.width, area.height, box
+		};
+	}
+}
+
+/* Wait for the shell's panels and the new usable area to settle. Keep no
+ * references to outputs or windows across disconnects. */
+static struct wl_event_source *return_timer;
+
+static int
+session_return_windows(void *data)
+{
+	struct server *server = data;
+	struct view *v;
+	wl_list_for_each(v, &server->views, link) {
+		struct lumen_placement *p = &v->displaced;
+		if (!p->width) {
+			continue;
+		}
+		struct output *out = session_find_output(server, p->output_id);
+		if (out) {
+			struct wlr_box area = output_usable_area_in_layout_coords(out);
+			if (!wlr_box_empty(&area)) {
+				lumen_return_view(v, out, session_fit(v, area, p));
+			}
+		}
+	}
+	return 0;
+}
+
+void
+lumen_schedule_return(struct server *server)
+{
+	if (lumen_switcher.listen_fd < 0) {
+		return;
+	}
+	if (!return_timer) {
+		return_timer = wl_event_loop_add_timer(server->wl_event_loop,
+			session_return_windows, server);
+	}
+	if (return_timer) {
+		wl_event_source_timer_update(return_timer, 400);
+	}
+}
+
+static void
+session_restore_view(struct view *v, const char *args)
+{
+	struct lumen_placement p;
+	int maximized, minimized;
+	if (!v || v->fullscreen || v != view_get_root(v)
+			|| sscanf(args, "%u %d %d %d %d %d %d %d %d", &p.output_id,
+				&p.width, &p.height, &p.box.x, &p.box.y, &p.box.width,
+				&p.box.height, &maximized, &minimized) != 9
+			|| p.width < 1 || p.height < 1 || wlr_box_empty(&p.box)) {
+		return;
+	}
+	struct output *target = session_find_output(v->server, p.output_id);
+	struct output *out = target ? target : v->output;
+	if (!output_is_usable(out)) {
+		return;
+	}
+	struct wlr_box area = output_usable_area_in_layout_coords(out);
+	if (wlr_box_empty(&area)) {
+		return;
+	}
+	view_invalidate_last_layout_geometry(v);
+	view_set_untiled(v);
+	view_maximize(v, VIEW_AXIS_NONE, false);
+	struct wlr_box box = session_fit(v, area, target ? &p : NULL);
 	view_set_output(v, out);
 	if (maximized) {
 		v->natural_geometry = box;
@@ -89,4 +177,7 @@ session_restore_view(struct view *v, const char *args)
 		view_move_resize(v, box);
 	}
 	view_minimize(v, minimized != 0);
+	if (!target) {
+		v->displaced = p;
+	}
 }

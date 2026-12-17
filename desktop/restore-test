@@ -9,9 +9,9 @@ profile=$(mktemp -d)
 trap 'rm -rf "$profile"' EXIT
 mkdir -p "$profile"/{Documents/Projects,.config,GNUstep/Library}
 echo '{"startup":"Restore my previous session"}' > "$profile/.config/lumenstep-desktop.json"
-for phase in save restore resized skip; do
+for phase in save restore resized skip crash recover; do
     outputs=1
-    if [[ $phase == save ]]; then outputs=2; fi
+    if [[ $phase == save || $phase == crash || $phase == recover ]]; then outputs=2; fi
     if [[ $phase == skip || $phase == resized ]]; then cp "$out/state.json" "$profile/.local/state/lumenstep/session.json"; fi
     podman run --rm --init --network none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
         -v "$PWD/desktop:/desktop:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
@@ -22,14 +22,18 @@ for phase in save restore resized skip; do
         localhost/lumen-desktop dbus-run-session -- bash -ec '
         mkdir -m700 "$XDG_RUNTIME_DIR"
         python3 /desktop/decorations.py
-        LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /desktop/config >/out/"$PHASE".log 2>&1 &
+        cp -r /desktop/config /tmp/config
+        sed -i "/<keyboard>/a<keybind key=\"F10\"><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
+        LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/config >/out/"$PHASE".log 2>&1 &
         export WAYLAND_DISPLAY=wayland-0
         for i in {1..50}; do if wlr-randr >/dev/null 2>&1; then break; fi; sleep .1; done
         source /desktop/toolkit-env
         wlr-randr --output HEADLESS-1 --custom-mode 1600x1000 --pos 0,0
         if [[ $PHASE == resized ]]; then
             wlr-randr --output HEADLESS-1 --custom-mode 1366x900
-        elif [[ $PHASE == save ]]; then
+        elif [[ $PHASE == recover ]]; then
+            wlr-randr --output HEADLESS-2 --off
+        elif [[ $PHASE == save || $PHASE == crash ]]; then
             wlr-randr --output HEADLESS-2 --custom-mode 1280x800 --pos 1600,0
         fi
         export PATH="/opt/lumen:$PATH"

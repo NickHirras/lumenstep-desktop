@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import preferences
 import session_restore as session
-from switcher import AppResolver
+from switcher import AppResolver, WindowSwitcher
 
 PROGRAMS = {'Editor': ('LumenEditor', []), 'Camera': ('LumenCamera', []),
             'Terminal': ('LumenTerminal', []), 'Files': ('GWorkspace', [])}
@@ -26,7 +26,9 @@ class RestoreTests(unittest.TestCase):
         self.desktop.switcher.live_windows = []
         self.desktop.switcher.resolver = AppResolver()
         self.desktop.launcher.catalog.apps = {'org.example.browser.desktop': SimpleNamespace(get_executable=lambda: 'other')}
-        self.workspace = session.Workspace(self.desktop, PROGRAMS)
+        self.path = self.root / 'state/session.json'
+        self.workspace = session.Workspace(self.desktop, PROGRAMS, self.path)
+        self.addCleanup(self.workspace.stop_checkpoints)
 
     def test_private_one_use(self):
         path = self.root / 'state/session.json'
@@ -46,8 +48,61 @@ class RestoreTests(unittest.TestCase):
             prefs = preferences.Preferences(self.desktop, True, PROGRAMS)
             self.assertEqual(prefs.startup, 'Automatic')
             prefs.update('startup', prefs.startups.index(preferences.RESTORE))
+            self.desktop.startup_changed.assert_called_once()
             self.assertEqual(preferences.load(True, PROGRAMS)[1], preferences.RESTORE)
             self.assertEqual(preferences.load(False, PROGRAMS)[1], 'Automatic')
+
+    def test_periodic_recovery(self):
+        windows = [dict(app_id='LumenEditor', placement=BOX, title='private')]
+        workspace = self.workspace
+        workspace.start_checkpoints()
+        workspace.pending['Files'].append({})
+        workspace.checkpoint()
+        self.desktop.switcher.snapshot_session.assert_not_called()
+        workspace.pending.clear()
+        workspace.checkpoint()
+        callback = self.desktop.switcher.snapshot_session.call_args.args[0]
+        with patch.object(session, 'save', wraps=session.save) as save:
+            callback(windows)
+            callback(windows)
+            callback(None)  # An unavailable compositor must preserve the last good file.
+            workspace.stop_checkpoints()
+            save.assert_called_once()
+        self.assertNotIn('private', self.path.read_text())
+        state = session.consume(self.path, recover=True)
+        self.assertTrue(state.pop('checkpoint'))
+        self.assertEqual(state, workspace.snapshot(windows))
+        self.assertIsNone(session.consume(self.path, recover=True))
+
+    def test_empty_or_disabled_checkpoint(self):
+        workspace = self.workspace
+        windows = [dict(app_id='LumenEditor', placement=BOX)]
+        workspace.start_checkpoints()
+        workspace.capture_checkpoint(windows)
+        workspace.capture_checkpoint([])
+        workspace.stop_checkpoints()
+        self.assertFalse(self.path.exists())
+        workspace.start_checkpoints()
+        workspace.capture_checkpoint(windows)
+        workspace.forget()
+        workspace.capture_checkpoint(windows)  # Reply arrives after opt-out.
+        self.assertFalse(self.path.exists())
+        workspace.write_checkpoint(workspace.snapshot(windows))
+        self.assertTrue(self.path.exists())
+        self.assertIsNone(session.consume(self.path, recover=False))
+        self.assertFalse(self.path.exists())
+
+    def test_logout_during_checkpoint(self):
+        switcher = WindowSwitcher.__new__(WindowSwitcher)
+        switcher._snapshot_callbacks = []
+        switcher.send_command = Mock(return_value=True)
+        checkpoint, logout = Mock(), Mock()
+        switcher.snapshot_session(checkpoint)
+        switcher.snapshot_session(logout)
+        switcher.send_command.assert_called_once_with('session_windows')
+        switcher._complete_snapshot([])
+        checkpoint.assert_called_once_with([])
+        logout.assert_called_once_with([])
 
     def test_logout_overrides_and_cancel(self):
         import shell
@@ -67,6 +122,8 @@ class RestoreTests(unittest.TestCase):
                 toggle.set_active.assert_called_with(pref == preferences.RESTORE)
                 self.assertEqual(desktop.switcher.snapshot_session.called, reopen and accept)
                 self.assertEqual(desktop.end_session.called, not reopen and accept)
+                self.assertEqual(desktop.workspace.forget.called, not reopen and accept)
+                self.assertEqual(desktop.workspace.stop_checkpoints.called, reopen and accept)
                 self.assertEqual(desktop.preferences.startup, pref)
 
     def test_exclusions(self):

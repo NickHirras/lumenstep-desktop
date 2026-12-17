@@ -15,7 +15,8 @@ import wifi
 import input_devices
 import user_profile
 from online_accounts import OnlineAccounts
-from preferences import SIZES
+from preferences import RESTORE, SIZES
+from session_restore import CHECKPOINT_SECONDS
 import appearance as A
 import threading
 import time
@@ -490,6 +491,7 @@ class Settings:
                     idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=self.desktop.background, gallery=self.gallery,
                     dodge=int(prefs.dodge) if self.desktop.can_dodge else None,
                     size=list(SIZES.values()).index(prefs.size), startups=prefs.startups,
+                    checkpointSeconds=CHECKPOINT_SECONDS if prefs.startup == RESTORE else 0,
                     startup=prefs.startups.index(prefs.startup), screens=self.displays.snapshot(),
                     networks=[f'{name}   {level}%   {sec or "Open"}' for (name, sec), (_, level, _) in self.networks],
                     saved=[name for name, _ in self.saved])
