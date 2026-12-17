@@ -1,0 +1,70 @@
+# Shared workflows
+
+Part of the [LumenStep HIG](README.md). Use the same rules for an ordinary file copy, a long render and a queued invitation. Keep [controls](controls.md) consistent across apps. Apply [sheets and feedback](README.md#3-dialogs-and-feedback) at the smallest scope that can handle the decision.
+
+[Jobs](#jobs-and-partial-completion) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs)
+
+## Jobs and partial completion
+
+**Always tell the user which part succeeded.** Save, transfer, delivery and cleanup have separate outcomes. “Event saved. One of two invitations sent.” is a useful result. “Something went wrong” is insufficient.
+
+* Capture the authorized scope, source revision, destination, recipients and a stable operation ID before starting. Use one ID per item or delivery within the job. Record transitions durably for recoverable work. Keep secrets out of the record. A repeated click or late callback cannot submit another copy.
+* Provide **Window → Activity** for apps with background work. Open one modeless list per app. Group by operation with active and blocked work above completed work. Put progress and the next action at the source too. Show completed, skipped, failed, pending and unknown counts. Show running items within pending. Each item belongs to one count. Expose totals, states and item reasons to assistive technology.
+* **Cancel** stops pending work and requests cancellation of running items. Keep the row at Canceling until the worker responds. Report canceled items under skipped with the reason. Retain completed results. If the outcome cannot be established, record it as unknown. Closing Activity only closes the view.
+* **Retry Failed** operates only on confirmed failures with unchanged inputs. Check the target again. Reconcile uncertain outcomes with the provider or local evidence before offering a separate explicit retry that names the duplication risk. Never include unknowns in bulk retry. If the operation left a partial result, show which step remains. Never repeat a completed step.
+* Closing the source view leaves accepted background work in Activity. Before quitting or logging out, pause recoverable local jobs at a verified checkpoint. Surface work that would be lost through the [session blocker review](README.md#sign-in-lock-and-leave). Restore the status and offer Resume. A restored desktop never starts a job on its own.
+
+**Scope.** Default to the selected objects. When a command can extend to a series, new recipients or a larger set, show scope and consequence together before committing. For a repeating appointment default to **This occurrence** each time. Expanding to the series requires an explicit action. Name the outward step **Send Update**. Do not ask again when the initiating control already showed this exact scope and effect.
+
+**Rejected** — A single success flag for a batch loses the evidence needed to retry safely.
+
+## Open, save and export
+
+Use one [file sheet](README.md#3-dialogs-and-feedback) for native file commands. A [portal-owned picker](README.md#frame-and-menu-ownership) replaces the sheet when required. Respect its grants and cancellation. Never layer two pickers. Keep the owner and draft intact until the command succeeds.
+
+| File command | Contract |
+| --- | --- |
+| Open… · Ctrl+O | Show places, current path, contents, type filter and Open. Ctrl+L edits location. Return enters a folder or accepts a supported file. Make multiple selection explicit. Name the number of files on Open |
+| Save · Ctrl+S | Write the current editable revision to its destination. First save opens Save As. Mark only that revision clean |
+| Save As… · Ctrl+Shift+S | Start in the current folder or the last usable folder for this command. Select the suggested stem, leave the extension visible. Show name, destination and compatible formats. Successful completion rebinds the document to the new file |
+| Save a Copy… | Write a separately editable copy. Keep the original path, undo history, dirty state and recovery draft |
+| Export… | Create a derivative. Show format, destination, relevant options and what will be lost, such as layers or audio tracks. Preview the result and estimated size when known. Leave the original in exactly the same state as Save a Copy |
+
+Keep the format and filename extension consistent. Ask for correction inline if the typed extension conflicts. Keep settings, selection and destination on failure. Stage output and verify it before atomic local replacement. If the destination cannot support safe replacement, offer a new name. Never damage a previous export to make room for a new one. Converting an untitled document into a derivative leaves it untitled.
+
+## Collisions and moves
+
+**File Cut marks a pending move.** Show a pending state on the source. Escape before Paste, clipboard replacement or ownership loss clears unused marks. Keep every source intact until its own move succeeds. When a destination cannot confirm a move, offer an explicitly labeled copy and leave the source alone. For a cross-volume move, verify and commit the destination, then remove only the unchanged source. If removal fails, say “Copied. Original remains.” Offer to retry removal after revalidation. Never recopy it.
+
+For an unrelated existing destination, keep the current sheet and replace its body with the comparison. Show both paths, types, sizes and modification times. Default to **Keep Both**, preview the available numbered name and reserve it safely. Offer **Replace** only for compatible replaceable targets. **Skip** omits one batch item. **Cancel** stops remaining work. Never replace a folder tree implicitly. A batch action must name the counted matching conflicts it covers. Never extend it to later conflicts or remember it for another job. A changed target invalidates the approval. Use the [separate source conflict rule](README.md#app-responsibilities) for an externally edited original.
+
+## Print
+
+**File → Print… · Ctrl+P** opens a single owner-bound print panel. Use the [Print portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Print.html) in a sandbox. Show destination, page preview and count, range, copies, paper, orientation and supported duplex controls. Recompute the preview and validate the range on changes. Supply textual page information without depending on the preview. Freeze the submitted revision on Print. Acknowledge **Queued** once the spooler accepts the job. Reserve **Printed** for confirmed completion. On lost acknowledgement offer **Check Queue** before another submission. Keep the queue reference in Activity.
+
+## Accounts and permissions
+
+Open **System Settings → Online Accounts** for shared account setup and repair. Keep authentication in its service. Carry the initiating app, account, object, revision, focus and pending operation across the handoff. On cancellation return to the work with its draft intact. On success recheck identity, permissions and source version. Refresh reads. Never switch accounts, send a message or commit a pending edit on the strength of sign-in alone. Follow [connected app isolation](../connected-apps.md).
+
+**External links.** Open ordinary web links in the default browser without a chooser. For untrusted content that displays one destination but targets another, or invokes an unexpected external handler, use an owner-bound review sheet. Show the actual destination as selectable text, name the handler and default to Cancel. Escape restores the source link. Block unsupported or unsafe actions. Apply the same review to outbound links in messages and embedded documents.
+
+**Site access.** Present a request in trusted app controls only for the active requesting document. Name the requesting origin, embedding site when different, and capability. Default to no grant. **Allow Once** ends with that document's use. Only an explicit remembered permission survives, scoped to site, embedding context, capability and profile, revocable in Settings. Private sessions never persist grants. Discard pending decisions on navigation, tab closure or loss of active context. Verify the same document again when an asynchronous result arrives. A service-owned picker remains authoritative. Show ongoing use and a keyboard-accessible Stop even after switching tabs.
+
+## Outbox and delivery
+
+| State | What may happen next |
+| --- | --- |
+| Draft | Local recovery only. Send applies to the visible revision, sending identity, attachments and recipients |
+| Queued | Offline **Send When Online** authorizes one attempt for that frozen revision on reconnect during this session. Show Cancel in Outbox. Editing revokes the queued authorization |
+| Sending | Prevent duplicate submission. Record which recipients have confirmed results. If interrupted after dispatch, treat unconfirmed results as unknown |
+| Sent | Show success only for confirmed acceptance. Do not imply that a recipient read it |
+| Failed | Keep the reason, Review and Retry Failed at the source. Leave successful recipients untouched |
+| Delivery unknown | Offer Check Sent or the equivalent provider status. Never automatically repeat the operation |
+
+After relaunch, keep unsent authorized work visibly paused in Outbox until **Resume Sending**. Never promote recovered drafts to the queue. Never resume an in-flight submission with an unknown outcome. If the provider cannot distinguish per-recipient results, report uncertainty for the unresolved set. Apply the same rules to invitation updates and chat posts.
+
+**Rejected** — Treating reconnect as blanket permission to submit drafts makes a network change capable of sending work the user was still editing.
+
+## Project inputs
+
+Track each referenced asset by identity and version independently of its path. Preserve timing, placement and edits with an offline placeholder if a drive disappears. **Locate Original** verifies the expected source. **Replace Source…** names the affected occurrences and requires an explicit choice. Never silently substitute a same-named file or cached preview. Block final output while required inputs are missing. Keep the previous export intact and return to the saved range and settings when the source is available.

@@ -1,0 +1,105 @@
+# Controls and navigation
+
+Part of the [LumenStep HIG](README.md). Use these rules for native apps. Implement common behavior once in [LumenKit](../../kit/LumenKit.h) and the theme. Use [tokens.json](tokens.json) for sizing and color. Keep AppKit target/action, keyboard equivalents and accessible actions on the same command path.
+
+[Controls](#standard-controls) · [Forms](#forms-and-records) · [Selection](#collection-selection) · [Search](#search-and-return) · [Tabs](#tabs-and-navigation) · [Conversations](#live-conversations-and-feeds) · [Playback](#playback-and-precision-editing) · [Workflows](workflows.md)
+
+## Standard controls
+
+Give every control a target at least 32 wide and 32 high. For touch both minima are 44. Expand further for text. Use 8-unit corners, 12 horizontal padding for labeled buttons, 8 between icon and text and 8 between adjacent controls. Give fields a 1-unit outline on canvas. Use the [header focus, hover, press and disabled treatments](README.md#one-row-two-ends) throughout. Keep selection visible when focus moves. A focus ring and a check can coexist.
+
+Center the visual mark inside the larger target. Use 20-unit checkbox and radio marks, a 36 × 20 switch track with a 16-unit thumb inset by 2, and a 4-unit slider track with a 16-unit thumb. The entire associated label activates a checkbox, radio or switch. Draw unchecked marks with the outline role. For checked marks use the accent fill with a white check or center dot. Keep off and on positions distinct in monochrome.
+
+| Need | Control and appearance | Interaction |
+| --- | --- | --- |
+| Commit one action | Verb button. Fill the primary action with accent and use white text. Other buttons use ink on a raised surface with an outline. Reserve danger ink for destructive acts | Space activates on release. In a sheet Return follows the [safe default](README.md#3-dialogs-and-feedback) after the editor has handled it. Elsewhere Return invokes the focused button. Ignore key repeat for submission |
+| Change a setting immediately | Switch with a persistent label and visible thumb position | Space toggles. Announce pending changes and revert failures with the reason |
+| Select an independent option in a form | Square checkbox. Mixed values use a dash | Space cycles unchecked and checked. First activation from mixed checks the entire selection |
+| Choose exactly one form value | Radio group for two to four short, visible options. Otherwise use a [choice menu](../../kit/LumenChoice.h) showing the current value | One Tab stop. Arrows select within a radio group. Space opens a choice menu. Arrows highlight, Return commits and Escape preserves the old value |
+| Change the view of the same objects | Joined segments with selected fill and an explicit selected state. Keep all labels on one line or collapse the whole set to a choice menu | Arrow keys switch views. Preserve focus, selection and scroll anchor by identity |
+| Reveal additional detail | Labeled disclosure with a turning chevron and expanded state | Space toggles. Before collapsing, return any focus inside to the disclosure |
+| Set a bounded value | Slider plus an editable numeric value with unit, range and step | Arrows change one step. Home and End reach bounds. Enter an exact value without dragging |
+| Show work in progress | Labeled progress bar in the operation's own row. Use a stationary activity symbol with reduced motion | Show activity after 300 ms. Switch to completed and total units when known. Announce milestones, failure and completion, never every tick |
+
+**Continuous edits.** Bind the gesture to its starting document, object, revision and value. Preview live without writing intermediate values to the document. Release or confirm to commit one undo step. Group key repeats until key-up. Escape, loss of the target or canceled capture restores the initial preview. Discard stale preview renders. Expose value, unit, limits and increment actions through AT-SPI.
+
+**Menus.** Put the frequent command first within each group. Use a rule between groups. Keep temporarily unavailable items in place. Reserve separate columns for checks, labels, shortcuts and submenu arrows. Up and Down move among enabled items, Home and End reach the bounds, typing a prefix finds a label. The arrow toward a submenu opens it. The opposite arrow returns. Return invokes once. Escape closes one level. Mirror horizontal navigation in RTL. Follow the [popover dismissal rules](README.md#3-dialogs-and-feedback) for outside clicks.
+
+**Rejected** — A different custom toggle for every inspector forces the user to rediscover when a change takes effect. A switch always takes effect immediately.
+
+## Forms and records
+
+Use one column of persistent labels above fields. Place a label 4 units from its field, 16 between fields and 24 between groups. Link the label, help and error to the field. State required fields before submission. Allow pasting and intermediate invalid values. Validate on leaving a changed field and again on submission. Show the remedy at the field and focus the first invalid control on submit. Keep entered values, scroll the error into view and announce it once. Never submit on focus loss.
+
+* **Suggestions and recipients.** Keep keyboard focus in the field. IME composition takes precedence. Up and Down highlight suggestions, Return accepts the highlight or commits a typed value, Escape dismisses suggestions first. Consume that event before the enclosing form can act. Expose the active suggestion and its distinguishing value, such as the full address. At an empty boundary Backspace selects the preceding token, a second removes it. Arrows move among tokens. Return edits a selected token. Keep invalid tokens editable with the reason. Block submission until corrected.
+* **Dates and times.** Offer localized typing and a calendar picker. Show and announce the effective time zone for timed events. Keep all-day values as local calendar dates. Never silently normalize a nonexistent wall time. Explain the gap. For a repeated time, offer both instants with distinct UTC offsets and require a choice. Preserve the chosen instant and zone on reopening.
+* **Editing a record.** Bind a draft to account, collection, object and base revision. Preserve incomplete edits privately on navigation, filtering and compact layout changes. Return to the same field and insertion point. Save validates and checks the current source revision. On divergence keep both versions and show Review Changes. Discard affects only the named draft. Follow [recovery exclusions](README.md#app-responsibilities) for secrets.
+
+**Rejected** — A placeholder disappears as soon as someone needs to check the expected value. Keep the label visible even when a field is full.
+
+## Collection selection
+
+Lists, trees, tables and grids have one Tab stop per collection. Track focused ID, selected IDs and range anchor separately. Expose them through AT-SPI with row or cell coordinates, count, expanded state and current sort. Keep ordinary [text selection](README.md#text-selection) inside inline editors.
+
+| Input | Result |
+| --- | --- |
+| Click or plain arrow | Focus and select one item, resetting the anchor. In a grid move spatially. Home and End reach the collection bounds |
+| Shift+click or Shift+arrow | Select the inclusive range from the fixed anchor in displayed reading order. Shrink on reversal |
+| Ctrl+click or Ctrl+Space | Toggle one item in a multiple selection and make it the new anchor. Ctrl+arrows move focus alone |
+| Ctrl+A | Select all matching items in the named scope. For paged data explicitly offer all matching results after selecting the loaded set. Show the affected count |
+| Secondary click | Preserve a selected group when hit inside it. Outside, target only the hit item. Empty space offers background actions only. Shift+F10 applies the same rule at focus |
+| Return | Enter the focused item. Open a document, enter a folder or show the items in a calendar cell. Escape leaves the nested control. Back restores the originating collection |
+| Tree arrows | Toward children expands a branch, then enters its first child. Toward the parent collapses or goes up |
+| Column header | Activate to sort, activate again to reverse. Announce the direction. Preserve equal rows in stable order. Offer resizing from the keyboard |
+
+Use 36-unit compact rows at default scale, expanding for text and touch. Double-click to open an item in a library. A single click in a list with a reader updates its preview without moving focus. Keep stable identities through sorting, paging, changes from another client and grid reflow. Retain the focused item's viewport offset when possible. On removal choose the next surviving sibling, then previous. Keep other selected siblings. Never retarget an operation already in progress. Enter on a focused cell containing several appointments opens its agenda. Expose the date and count. When the grid cannot fit accessible targets, show the agenda for that date with the same occurrence focused.
+
+## Search and return
+
+**Ctrl+F** searches the current document or collection. Name the scope beside the query and keep filters visible and removable. Preserve location, view, focus, selection, anchor and scroll before the first query. In a collection, only visible results participate in commands. Tag requests with tab, scope, filters and query generation. Drop stale replies. Distinguish searching, partial or offline results, no matches and failure. Preserve usable results on refresh. In documents, Enter and Shift+Enter step through matches and announce position and total.
+
+Escape first unwinds suggestions or composition, then exits search. Clearing collection search restores the original context. Opening a result and going Back restores the results at that item. If the object vanished, restore the nearest survivor. A hidden selection must never receive a destructive command.
+
+**Rejected** — Indexing selection by row number lets a late search response turn Copy or Delete into a command on the wrong object.
+
+## Tabs and navigation
+
+**A resource can appear more than once.** Give each occurrence its own stable ID. Two visits to a page, two clips from a recording and two queue entries for a song share a source. Each can have a different position, history and selection. The [document rule](README.md#documents-and-inspectors) still directs Open to an existing editable file.
+
+* Keep tabs in visible order. Ctrl+T creates a tab after the active one. Ctrl+Tab and Ctrl+Shift+Tab wrap in order. Ctrl+W closes the active tab, then selects its next sibling or its previous sibling at the end. Closing the last tab closes its document window. Use the owner's [dirty document sheet](README.md#app-responsibilities) before closing edited work. Closing the window addresses all its tabs.
+* Show titles, a selected underline, modified or playing state and a Close target. Distinguish equal names with context, then a stable ordinal. Announce position and total. With overflow scroll the strip to the active tab and offer a searchable list. Provide Move Tab Left and Move Tab Right commands alongside dragging. Keep keyboard focus in the originating region on switching, falling back to the view when that region is unavailable. A browser keeps its tab strip visible with one tab.
+* In a navigation view, Ctrl+L edits location. Outside text editing Alt+Left goes Back and Alt+Right goes Forward. Keep typed, pending and committed locations distinct. Show the committed origin in app-owned chrome independently of the content title. Show the pending destination with loading status. Escape cancels a pending navigation and restores the committed location. A failed read preserves the last usable view, identifies the attempted destination separately and offers Retry after revalidation.
+* In embedded content, the host reserves F6 and Shift+F6 to traverse regions, tab switching and window commands. A page cannot trap these shortcuts. Return to the last valid focus inside each region. Ordinary typing stays in the focused editor. Announce the active document when switching tabs.
+* Restore per-tab order, navigation position and viewport anchor. Keep private tabs and sensitive form data out of history and recovery. Restore entries requiring submission, live capture or a fresh grant to an inactive return page with an explicit next action. Never replay the original request on startup.
+
+## Live conversations and feeds
+
+**Follow the live end only while the reader is there.** A selection, scroll away or navigation to an older item suspends following. Anchor the first visible item by ID and offset during arrivals, loading older pages, image reflow and text resizing. On removal use the nearest surviving neighbor. Put **Jump to Latest** with the pending count in an existing toolbar slot. Activating it returns to the end and resumes following. Never scroll a selection away as content arrives.
+
+Give each conversation one Tab stop. Up and Down move among messages, Return enters links and actions and Escape returns to the same message. F6 cycles navigation, conversation, open thread and composer. Expose author, time, text, mention and reply state by ID. When recycling rows keep the accessible focus on the same object and materialize it on request. Coalesce speech during bursts. Keep each message individually reachable.
+
+**Unread belongs to the app.** Track unread items per account, conversation and thread. Direct mentions are a subset. Advance read state for messages actually presented in the active, visible conversation or by an explicit Mark Read. Never infer reading from background loading, jumping over messages or [notification history](README.md#notification-history). Mark All Read stops at the captured set. Newer arrivals stay unread.
+
+Open replies in a trailing pane when it fits the [detail and inspector minima](README.md#documents-and-inspectors), otherwise use a page with Back. Label the destination beside the composer. Keep separate drafts per workspace, conversation and thread root. On access loss, block submission and explain why. Preserve the user's own text where account policy permits. Never redirect it to the main channel. In a multiline chat composer Return inserts a line break and Ctrl+Return sends. Show the shortcut on Send. Composition and suggestions consume their keys first.
+
+**Rejected** — Moving every reader to the newest message interrupts anyone who is still reading an older one.
+
+## Playback and precision editing
+
+**Playing, focused and selected are independent states.** Show a play glyph and accessible Playing state on the active occurrence. Browsing or filtering the library never starts a track. Reordering the queue preserves the active occurrence and position. Play Next inserts directly after it. Expose reorder and removal commands without dragging.
+
+| Focus | Space | Left and Right | Accessible value |
+| --- | --- | --- | --- |
+| Playback surface or seek bar | Play or pause | Seek 5 seconds, clamped to available media | Elapsed and total time. Nonseekable streams have read-only status |
+| Editing timeline | Play or pause | Step one project frame while paused. Pause before stepping | Playhead, frame rate, start, exclusive end and duration |
+| Text, button or other control | Local editing or activation | Local navigation | Normal control value |
+
+Use the [continuous edit rule](#standard-controls) for scrubbing and trimming. Bind a seek to the playing occurrence. A track change cancels any pending seek. Release commits the chosen position. Escape cancels. Announce deliberate changes and stops, with no speech on automatic ticks. Keep the playhead visible during following. Suspend following while the user inspects another location.
+
+Use project frame boundaries for precision edits. At 25 frames per second the range `[100,150)` exports frames 100 through 149, exactly 2 seconds. Show the duration and label the end as exclusive. Treat linked audio and video edits as one undo step. If adjacent handles would overlap, preserve accurate geometry. Provide a single accessible target for the cluster which lists the objects in order, with separate named Start and End controls for the chosen object. Apply the same technique to crowded plots and calendars.
+
+**Hardware keys.** Route each key once through the [shell](../../desktop/media_keys.py) to the most recently started still-playing controllable session. Otherwise use the last controlled paused session. When recency is unavailable break ties by stable bus name within a state. Respect [MPRIS capabilities](https://specifications.freedesktop.org/mpris/latest/Player_Interface.html). Disable unavailable commands. Never forward a rejected key to a second player. Menus and player controls use the same command state.
+
+Coordinate with the audio service to pause private playback before unexpected headphone loss can route it to speakers. Keep the queue and position. Identify the lost output beside Resume. Reconnection and restart stay silent until explicit playback.
+
+**Rejected** — Letting window focus select the hardware media target can leave music playing while Pause reaches a different app.
