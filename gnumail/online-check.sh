@@ -392,6 +392,47 @@ dark_session() {
     rm -f "$XDG_RUNTIME_DIR/lumen-appearance"
 }
 
+link_session() {
+    : >/tmp/mail-opened
+    launch
+    expect 'Mail view: Inbox rows=50'
+    mark; click 440 194; expect 'Mail format: HTML'
+    shot link-source
+    mark; click 740 795; expect 'Mail link: asking'
+    shot link-ask
+    xdotool key Escape; expect 'Mail link: closed'
+    test ! -s /tmp/mail-opened
+    mark; click 740 795; expect 'Mail link: asking'
+    xdotool key Return; expect 'Mail link: sent to browser'
+    mark; click 740 795; expect 'Mail link: asking'
+    test "$(wc -l </tmp/mail-opened)" = 1
+    size 420 500; shot link-small
+    size 1280 820
+    mark; click 679 230; expect 'Mail links: direct'
+    expect 'Mail link: sent to browser'
+    test "$(wc -l </tmp/mail-opened)" = 2
+    quit_app
+    launch
+    expect 'Mail view: Inbox rows=50'
+    mark; click 440 194; expect 'Mail format: HTML'
+    mark; click 740 795; expect 'Mail link: sent to browser'
+    test "$(wc -l </tmp/mail-opened)" = 3
+    click 1045 26; shot link-settings
+    click 1215 85
+    touch /tmp/browser-offline
+    mark; click 740 795; expect 'Mail link: failed'
+    shot link-error
+    rm /tmp/browser-offline
+    mark; xdotool key Return; expect 'Mail link: sent to browser'
+    click 1045 26
+    mark; click 990 373; expect 'Mail links: ask'
+    click 1215 85
+    mark; click 740 795; expect 'Mail link: asking'
+    click 473 230; expect 'Mail link: closed'
+    test "$(wc -l </tmp/mail-opened)" = 4
+    quit_app
+}
+
 progressive_session() {
     # Use a private copy so only this test has a delayed picture transport.
     # The real renderer, pipe, main-thread delivery and cache stay in use.
@@ -460,5 +501,7 @@ states_session
 echo "States passed"
 dark_session
 echo "Dark passed"
+link_session
+echo "Browser link choices passed"
 progressive_session
 echo "Progressive HTML passed"

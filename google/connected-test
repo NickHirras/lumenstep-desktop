@@ -82,6 +82,13 @@ for app in calendar contacts files mail; do
     if [[ $app == mail ]]; then
         grep -q '^Mail format: HTML remote=1 loaded=0' "$XDG_RUNTIME_DIR/mail.log"
         grim "$XDG_RUNTIME_DIR/mail-html-dark.png"
+        click 913 883  # View exhibition details
+        grep -q '^Mail link: asking' "$XDG_RUNTIME_DIR/mail.log"
+        grim "$XDG_RUNTIME_DIR/mail-link-dark.png"
+        wtype -k Escape
+        sleep .4
+        grep -q '^Mail link: closed' "$XDG_RUNTIME_DIR/mail.log"
+        if grep -q '^Mail link: sent' "$XDG_RUNTIME_DIR/mail.log"; then exit 1; fi
         click 1205 109
         grep -q '^Reading settings: open' "$XDG_RUNTIME_DIR/mail.log"
         grim "$XDG_RUNTIME_DIR/mail-reading-dark.png"

@@ -1,0 +1,7 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Mounted as xdg-open only inside the network-disabled Mail test.
+set -eu
+[[ $# == 1 && $1 == 'https://gallery.example.invalid/visit?campaign=sample' ]]
+[[ ! -e /tmp/browser-offline ]]
+echo opened >>/tmp/mail-opened

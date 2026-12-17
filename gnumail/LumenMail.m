@@ -100,7 +100,7 @@ static void LMDrawAvatar(NSString *name, NSRect r) {
 typedef enum {
     LMGNone = 0, LMGInbox, LMGSent, LMGDrafts, LMGArchive, LMGTrash, LMGFolder, LMGStar, LMGStarFilled,
     LMGCompose, LMGReply, LMGForward, LMGRefresh, LMGBack, LMGSidebar, LMGClip, LMGMail, LMGDownload,
-    LMGGear, LMGWarning, LMGLock, LMGPrev, LMGNext, LMGCheck, LMGEdit
+    LMGGear, LMGWarning, LMGLock, LMGPrev, LMGNext, LMGCheck, LMGEdit, LMGExternal
 } LMGlyph;
 
 static void LMDrawGlyphColor(LMGlyph g, CGFloat x, CGFloat y, NSColor *color, CGFloat width) {
@@ -201,6 +201,10 @@ static void LMDrawGlyphColor(LMGlyph g, CGFloat x, CGFloat y, NSColor *color, CG
             [p appendBezierPathWithArcWithCenter:NSMakePoint(x + 8, y + 5.4) radius:2.4 startAngle:180 endAngle:360 clockwise:NO];
             L(10.4, 7.2);
             break;
+        case LMGExternal:
+            M(7,3); L(2,3); L(2,14); L(13,14); L(13,9);
+            M(7,9); L(14,2); M(9,2); L(14,2); L(14,7);
+            break;
         case LMGCheck:
             M(3, 8.4); L(6.4, 11.8); L(13, 4.4);
             break;
@@ -265,7 +269,7 @@ typedef enum { LMPillSecondary = 0, LMPillPrimary, LMPillGhost, LMPillActive, LM
     int bg = kWhite, border = kHairStrong, fg = kInk;
     switch (style) {
         case LMPillPrimary: bg = pressed ? kBlueDark : kBlue; border = bg; fg = kWhite; break;
-        case LMPillActive: bg = pressed ? 0xd2e3ff : kBlueSoft; border = kBlueBorder; fg = kBlueDark; break;
+        case LMPillActive: bg = pressed ? 0xd2e3ff : kBlueSoft; border = kBlueBorder; fg = LMIsDark() ? kInk : kBlueDark; break;
         case LMPillAmber: bg = kAmberSoft; border = 0xf5c96e; fg = 0xb45309; break;
         case LMPillDanger: bg = pressed ? 0xf9d3d8 : kRedSoft; border = 0xf0aab3; fg = kRed; break;
         case LMPillGhost: bg = pressed ? 0xe4eaf5 : -1; border = -1; fg = kMuted; break;
@@ -307,7 +311,7 @@ typedef enum { LMPillSecondary = 0, LMPillPrimary, LMPillGhost, LMPillActive, LM
 typedef enum { LMPhaseLoading = 0, LMPhaseReady, LMPhaseNoAccounts, LMPhaseError, LMPhaseUnavailable } LMPhase;
 typedef enum { LMPageMailboxes = 0, LMPageMessages, LMPageMessage } LMPage;
 
-@class LMReaderPulse, LMReadingPanel, LMComposer, LMSurface, LMSidebarView, LMListView, LMReaderHeader, LMBodyText, LMWindow;
+@class LMLinkSheet, LMReaderPulse, LMReadingPanel, LMComposer, LMSurface, LMSidebarView, LMListView, LMReaderHeader, LMBodyText, LMWindow;
 
 static NSString *const LMDraftsSource = @"local:drafts";
 
@@ -329,6 +333,8 @@ static NSString *const LMDraftsSource = @"local:drafts";
     LMLayoutJob *layoutJob;
     LMPill *readingBtn;
     LMReadingPanel *readingPanel;
+    LMLinkSheet *linkSheet;
+    NSTask *browserTask;
     BOOL previousHTML, previousPictures;
     NSScrollView *sidebarScroll, *listScroll, *bodyScroll;
     NSSearchField *searchField;
@@ -433,6 +439,7 @@ static NSString *const LMDraftsSource = @"local:drafts";
 - (void)showText:(id)sender;
 - (void)readingSettings:(id)sender;
 - (void)changePictures:(NSButton *)sender;
+- (void)launchLink:(NSString *)address;
 - (void)startLayout;
 - (void)clearLayout;
 - (BOOL)handlePanelKey:(NSEvent *)event;
@@ -842,9 +849,136 @@ static BOOL LMAutoPictures(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenMailRemotePictures"];
 }
 
+static BOOL LMDirectLinks(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenMailDirectLinks"];
+}
+
+static void LMSetDirectLinks(BOOL direct) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setBool:direct forKey:@"LumenMailDirectLinks"];
+    [defaults synchronize];
+    LMTrace(@"Mail links: %@", direct ? @"direct" : @"ask");
+}
+
+// A window-local sheet above the reader. It never shifts the message or
+// replaces another notification, and holds only the link actually clicked.
+@interface LMLinkSheet : NSView {
+    LMMailController *controller;
+    LMPill *cancel, *always, *open;
+    NSString *link, *destination;
+    NSRect card;
+    NSInteger choice;
+    BOOL failed;
+}
+- (id)initWithController:(LMMailController *)owner;
+- (void)present:(NSString *)address failed:(BOOL)error;
+- (void)dismiss;
+- (void)update;
+- (void)handleKey:(NSEvent *)event;
+@end
+
+@implementation LMLinkSheet
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (id)initWithController:(LMMailController *)owner {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    controller = owner;
+    cancel = [[[LMPill alloc] initWithTitle:@"Cancel" style:LMPillSecondary glyph:LMGNone target:self action:@selector(chosen:)] autorelease];
+    always = [[[LMPill alloc] initWithTitle:@"Always Open" style:LMPillSecondary glyph:LMGNone target:self action:@selector(chosen:)] autorelease];
+    open = [[[LMPill alloc] initWithTitle:@"Open Once" style:LMPillPrimary glyph:LMGNone target:self action:@selector(chosen:)] autorelease];
+    [self addSubview:cancel]; [self addSubview:always]; [self addSubview:open];
+    [self setHidden:YES];
+    return self;
+}
+- (void)dealloc {
+    [link release]; [destination release]; [super dealloc];
+}
+- (void)present:(NSString *)address failed:(BOOL)error {
+    if (link) return;
+    failed = error;
+    [always setHidden:failed];
+    [open setTitle:failed ? @"Try Again" : @"Open Once"];
+    link = [address copy];
+    NSURL *url = [NSURL URLWithString:address];
+    NSString *port = [url port] ? [NSString stringWithFormat:@":%@",[url port]] : @"";
+    destination = [[NSString alloc] initWithFormat:@"%@://%@%@",[url scheme],[url host],port];
+    choice = 2;
+    [self update];
+    [self setHidden:NO];
+    [[self window] makeFirstResponder:self];
+    LMTrace(@"Mail link: %@", failed ? @"failed" : @"asking");
+}
+- (void)dismiss {
+    if (!link) return;
+    [[self window] makeFirstResponder:nil];
+    [self setHidden:YES];
+    [link release]; link = nil;
+    [destination release]; destination = nil;
+    LMTrace(@"Mail link: closed");
+}
+- (void)chosen:(id)sender {
+    if (!link) return;
+    NSString *address = [[link retain] autorelease];
+    [self dismiss];
+    if (sender == always) LMSetDirectLinks(YES);
+    if (sender != cancel) [controller launchLink:address];
+}
+- (void)handleKey:(NSEvent *)event {
+    NSString *key = [event charactersIgnoringModifiers];
+    if ([key length] != 1) return;
+    unichar c = [key characterAtIndex:0];
+    if (c == 27) [self chosen:cancel];
+    else if (c == '\r' || c == ' ' || c == '\n') {
+        if (![event isARepeat]) [self chosen:choice == 0 ? cancel : choice == 1 ? always : open];
+    } else if (c == '\t' || c == NSBackTabCharacter || c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey) {
+        BOOL back = ([event modifierFlags] & NSShiftKeyMask) || c == NSLeftArrowFunctionKey || c == NSBackTabCharacter;
+        choice = failed ? 2 - choice : (choice + (back ? 2 : 1)) % 3;
+        [self update];
+    }
+}
+- (void)update {
+    CGFloat w = MIN(448,NSWidth([self bounds])-24);
+    CGFloat x = floor((NSWidth([self bounds])-w)/2), y = LMHeaderHeight()+6;
+    card = NSMakeRect(x,y,w,210);
+    [cancel setFrame:NSMakeRect(x+20,y+156,78,34)];
+    [always setFrame:NSMakeRect(x+w-240,y+156,110,34)];
+    [open setFrame:NSMakeRect(x+w-122,y+156,102,34)];
+    [cancel setStyle:choice == 0 ? LMPillPrimary : LMPillSecondary];
+    [always setStyle:choice == 1 ? LMPillPrimary : LMPillSecondary];
+    [open setStyle:choice == 2 ? LMPillPrimary : LMPillSecondary];
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    [[NSColor colorWithCalibratedWhite:0 alpha:.36] set];
+    NSRectFillUsingOperation([self bounds],NSCompositeSourceOver);
+    CGFloat x = NSMinX(card), y = NSMinY(card), w = NSWidth(card);
+    LMFill(card,kHairStrong,15);
+    LMFill(NSInsetRect(card,1,1),kWhite,14);
+    LMLabel(failed ? @"Couldn’t open the link" : @"Open in your browser?",x+21,y+18,w-42,18,YES,kInk);
+    LMFill(NSMakeRect(x+20,y+53,w-40,36),kHeaderBg,8);
+    LMDrawGlyph(LMGExternal,x+31,y+63,kMuted,1.5);
+    // Preserve the domain suffix for long tracking hosts.
+    NSString *shown = destination;
+    if (LMTextWidth(shown,13,YES) > w-90) {
+        NSUInteger start = [shown length];
+        while (start) {
+            NSUInteger next = [shown rangeOfComposedCharacterSequenceAtIndex:start-1].location;
+            if (LMTextWidth([shown substringFromIndex:next],13,YES) >= w-108) break;
+            start = next;
+        }
+        shown = [@"…" stringByAppendingString:[shown substringFromIndex:start]];
+    }
+    LMLabel(shown,x+56,y+62,w-90,13,YES,kInk);
+    LMLabel(failed ? @"Check your default browser and try again." : @"Always Open skips this question for all senders.",x+21,y+102,w-42,12.5,NO,kMuted);
+    if (!failed) LMLabel(@"You can change this in Reading Settings.",x+21,y+121,w-42,12.5,NO,kMuted);
+}
+- (void)mouseDown:(NSEvent *)event {}
+- (void)scrollWheel:(NSEvent *)event {}
+@end
+
 @interface LMReadingPanel : NSView {
     LMMailController *controller;
-    LMPill *html, *plain, *done;
+    LMPill *html, *plain, *done, *ask, *direct;
     NSButton *pictures;
     NSRect card;
 }
@@ -866,13 +1000,22 @@ static BOOL LMAutoPictures(void) {
     [pictures setFont:LMFont(13, YES)];
     [pictures setTarget:owner];
     [pictures setAction:@selector(changePictures:)];
+    ask = [[[LMPill alloc] initWithTitle:@"Ask First" style:LMPillSecondary glyph:LMGNone target:self action:@selector(changeLinks:)] autorelease];
+    direct = [[[LMPill alloc] initWithTitle:@"Open Directly" style:LMPillSecondary glyph:LMGNone target:self action:@selector(changeLinks:)] autorelease];
+    [self addSubview:ask]; [self addSubview:direct];
     [self addSubview:html]; [self addSubview:plain];
     [self addSubview:pictures]; [self addSubview:done];
     return self;
 }
 - (void)update {
     CGFloat x = MAX(10, NSWidth([self bounds])-384), y = LMHeaderHeight()+6;
-    card = NSMakeRect(x,y,370,244);
+    card = NSMakeRect(x,y,370,354);
+    [ask setFrame:NSMakeRect(x+19,y+300,162,34)];
+    [direct setFrame:NSMakeRect(x+189,y+300,162,34)];
+    [ask setStyle:LMDirectLinks() ? LMPillSecondary : LMPillActive];
+    [direct setStyle:LMDirectLinks() ? LMPillActive : LMPillSecondary];
+    [ask setGlyph:LMDirectLinks() ? LMGNone : LMGCheck];
+    [direct setGlyph:LMDirectLinks() ? LMGCheck : LMGNone];
     [done setFrame:NSMakeRect(x+290,y+15,62,28)];
     [html setFrame:NSMakeRect(x+19,y+64,162,34)];
     [plain setFrame:NSMakeRect(x+189,y+64,162,34)];
@@ -899,6 +1042,12 @@ static BOOL LMAutoPictures(void) {
             x+21,y+179,332,12.5,NO,kMuted);
     LMLabel(@"Loading remote pictures can reveal your IP",x+21,y+197,332,12.5,NO,kMuted);
     LMLabel(@"address and when you open a message.",x+21,y+215,332,12.5,NO,kMuted);
+    LMLine(x+20,y+248,x+350,y+248,kHair,1);
+    LMLabel(@"Links you click in Mail",x+20,y+265,332,13,YES,kInk);
+}
+- (void)changeLinks:(id)sender {
+    LMSetDirectLinks(sender == direct);
+    [self update];
 }
 - (void)mouseDown:(NSEvent *)event {
     if (!NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil],card))
@@ -1451,6 +1600,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [client invalidate]; [client release];
     [pulse setRunning:NO];
     [layouts cancelAllOperations]; [layouts release]; [layoutJob release];
+    [browserTask release];
     [documentCache release]; [documentView release]; [bodyText release];
     [searchTimer invalidate];
     [drafts release]; [composers release]; [window release];
@@ -1681,10 +1831,13 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 
     readingBtn = [self pill:@"Reading" style:LMPillSecondary glyph:LMGGear action:@selector(readingSettings:)];
     [readingBtn setToolTip:@"Reading Settings"];
+    [composeBtn setToolTip:@"Compose"];
     if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Mail" menuX:196];
     readingPanel = [[[LMReadingPanel alloc] initWithController:self] autorelease];
     [readingPanel setHidden:YES];
     [surface addSubview:readingPanel];
+    linkSheet = [[[LMLinkSheet alloc] initWithController:self] autorelease];
+    [surface addSubview:linkSheet];
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
@@ -1788,12 +1941,16 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     mode = newMode;
     BOOL ready = phase == LMPhaseReady;
     CGFloat btnY = floor((hdrH - 30.0) / 2.0);
-    LMPlace(composeBtn, NSMakeRect(w - 14 - 112, btnY, 112, 30), YES);
-    LMPlace(refreshBtn, NSMakeRect(w - 14 - 112 - 8 - 34, btnY, 34, 30), client != nil);
+    CGFloat composeWidth = w >= 452 ? 112 : 34;
+    [composeBtn setTitle:w >= 452 ? @"Compose" : @""];
+    LMPlace(composeBtn, NSMakeRect(w - 14 - composeWidth, btnY, composeWidth, 30), YES);
+    LMPlace(refreshBtn, NSMakeRect(w - 56 - composeWidth, btnY, 34, 30), client != nil);
     [composeBtn setEnabled:client != nil && [[self senderSources] count] > 0];
     [readingBtn setTitle:w >= 560 ? @"Reading" : @""];
     CGFloat readingWidth = w >= 560 ? 96 : 34;
-    LMPlace(readingBtn, NSMakeRect(w - 176 - readingWidth, btnY, readingWidth, 30), w >= 452);
+    LMPlace(readingBtn, NSMakeRect(w - 64 - composeWidth - readingWidth, btnY, readingWidth, 30), YES);
+    [linkSheet setFrame:b];
+    if (![linkSheet isHidden]) [linkSheet update];
     [readingPanel setFrame:b];
     if (![readingPanel isHidden]) [readingPanel update];
 
@@ -2171,6 +2328,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (BOOL)handleWheel:(NSEvent *)event {
+    if (![linkSheet isHidden] || ![readingPanel isHidden]) return YES;
     for (NSScrollView *scroll in [NSArray arrayWithObjects:listScroll, bodyScroll, nil]) {
         if ([scroll isHiddenOrHasHiddenAncestor] ||
             !NSPointInRect([scroll convertPoint:[event locationInWindow] fromView:nil], [scroll bounds])) continue;
@@ -2313,7 +2471,6 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         return;
     }
     [self clearLayout];
-    if (bannerAction == @selector(confirmLink:)) [self dismissBanner:nil];
     [selectedId release]; selectedId = [rid copy];
     [selectedRow release]; selectedRow = [[NSMutableDictionary alloc] initWithDictionary:row];
     [bodyError release]; bodyError = nil;
@@ -2401,6 +2558,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 // ---- Reading pane -----------------------------------------------------------
 
 - (void)readingSettings:(id)sender {
+    if (![linkSheet isHidden]) return;
     BOOL visible = [readingPanel isHidden];
     [readingPanel setHidden:!visible];
     [readingBtn setStyle:visible ? LMPillActive : LMPillSecondary];
@@ -2450,7 +2608,15 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [documentCache removeAllObjects];
 }
 
+- (void)forgetBrowserTask {
+    if (!browserTask) return;
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:NSTaskDidTerminateNotification object:browserTask];
+    [browserTask release]; browserTask = nil;
+}
+
 - (void)clearLayout {
+    [self forgetBrowserTask];
+    [linkSheet dismiss];
     [layoutJob cancel]; [layoutJob release]; layoutJob = nil;
     if ([bodyScroll documentView] == documentView) {
         if ([window firstResponder] == documentView) [window makeFirstResponder:listView];
@@ -2517,20 +2683,35 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     NSURL *url = [NSURL URLWithString:link];
     if (![[url host] length] || [url user] || [url password] ||
         !([[url scheme] isEqual:@"https"] || [[url scheme] isEqual:@"http"])) return;
-    [selectedRow setObject:link forKey:@"pendingLink"];
-    [self setBannerText:[NSString stringWithFormat:@"Open %@ in your browser?", [url host]]
-                   kind:0 actionTitle:@"Open" action:@selector(confirmLink:)];
+    if (![linkSheet isHidden] || ![readingPanel isHidden]) return;
+    [self forgetBrowserTask];
+    if (LMDirectLinks()) [self launchLink:link];
+    else [linkSheet present:link failed:NO];
 }
 
-- (void)confirmLink:(id)sender {
-    NSString *link = [selectedRow objectForKey:@"pendingLink"];
-    if (!link) return;
+- (void)launchLink:(NSString *)address {
+    NSTask *task = browserTask = [NSTask new];
+    [task setLaunchPath:@"/usr/bin/xdg-open"];
+    [task setArguments:[NSArray arrayWithObject:address]];
+    [task setStandardError:[NSFileHandle fileHandleWithNullDevice]];
+    [task setStandardOutput:[NSFileHandle fileHandleWithNullDevice]];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(browserFinished:)
+        name:NSTaskDidTerminateNotification object:task];
     @try {
-        [NSTask launchedTaskWithLaunchPath:@"/usr/bin/xdg-open" arguments:[NSArray arrayWithObject:link]];
+        [task launch];
+        LMTrace(@"Mail link: sent to browser");
     } @catch (NSException *exception) {
-        [self showBanner:@"Couldn’t open your browser." kind:1];
+        [self forgetBrowserTask];
+        [linkSheet present:address failed:YES];
     }
-    [selectedRow removeObjectForKey:@"pendingLink"];
+}
+
+- (void)browserFinished:(NSNotification *)note {
+    NSTask *task = [note object];
+    if (task != browserTask) return;
+    if ([task terminationStatus] != 0 && [readingPanel isHidden] && [linkSheet isHidden])
+        [linkSheet present:[[task arguments] firstObject] failed:YES];
+    [self forgetBrowserTask];
 }
 
 - (void)renderBody {
@@ -2899,6 +3080,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 // ---- Keyboard and menus -------------------------------------------------------
 
 - (BOOL)handlePanelKey:(NSEvent *)event {
+    if (![linkSheet isHidden]) { [linkSheet handleKey:event]; return YES; }
     if ([readingPanel isHidden]) return NO;
     NSString *key = [event charactersIgnoringModifiers];
     if ([key isEqual:@"\033"] || [key isEqual:@"\r"]) { [self readingSettings:nil]; return YES; }
@@ -2936,6 +3118,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (![linkSheet isHidden]) return NO;
     SEL a = [item action];
     BOOL ready = phase == LMPhaseReady;
     BOOL message = ready && selectedRow != nil && ![self isDraftView];
