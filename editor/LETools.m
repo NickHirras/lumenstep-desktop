@@ -11,7 +11,7 @@ NSArray *LELineCommands(void)
 NSArray *LEMarkdownCommands(void)
 {
     return [NSArray arrayWithObjects:@"Heading", @"Bold", @"Italic", @"Bulleted List",
-            @"Numbered List", @"Nested List", @"Table", nil];
+            @"Numbered List", @"Nested List", @"Link", @"Table", nil];
 }
 
 static NSUInteger start(NSString *s, NSUInteger p)
@@ -37,6 +37,15 @@ NSString *LETransform(NSString *s, NSRange *range, NSString *cmd)
     if ([cmd isEqual:@"Bold"] || [cmd isEqual:@"Italic"]) {
         NSString *mark = [cmd isEqual:@"Bold"] ? @"**" : @"*";
         NSString *body = range->length ? [s substringWithRange:*range] : cmd;
+        NSUInteger width = [mark length];
+        NSUInteger stars = 0;
+        while (stars < 3 && stars < range->location && NSMaxRange(*range)+stars < [s length] &&
+               [s characterAtIndex:range->location-stars-1] == '*' &&
+               [s characterAtIndex:NSMaxRange(*range)+stars] == '*') stars++;
+        if (range->length && (stars & width)) {
+            *range = NSMakeRange(range->location-width, range->length+2*width);
+            return body;
+        }
         return [NSString stringWithFormat:@"%@%@%@", mark, body, mark];
     }
 
@@ -77,8 +86,13 @@ NSString *LETransform(NSString *s, NSRange *range, NSString *cmd)
             NSUInteger p = [line length];
             while (p && [[NSCharacterSet whitespaceCharacterSet] characterIsMember:[line characterAtIndex:p - 1]]) --p;
             [out appendString:[line substringToIndex:p]];
-        } else if ([cmd isEqual:@"Heading"]) [out appendFormat:@"# %@", line];
-        else if ([cmd isEqual:@"Bulleted List"]) [out appendFormat:@"- %@", line];
+        } else if ([cmd isEqual:@"Heading"]) {
+            NSUInteger level = 0;
+            while (level < [line length] && [line characterAtIndex:level] == '#') level++;
+            if (level && level <= 6 && [line length] > level && [line characterAtIndex:level] == ' ')
+                [out appendString:[line substringFromIndex:level+1]];
+            else [out appendFormat:@"# %@", line];
+        } else if ([cmd isEqual:@"Bulleted List"]) [out appendFormat:@"- %@", line];
         else if ([cmd isEqual:@"Nested List"]) [out appendFormat:@"    - %@", line];
         else if ([cmd isEqual:@"Numbered List"]) [out appendFormat:@"%lu. %@", (unsigned long)i, line];
         else if (table) [out appendFormat:@"| %@ |   |", [line stringByReplacingOccurrencesOfString:@"|" withString:@"\\|"]];
@@ -493,12 +507,13 @@ NSString *LEReplace(NSString *text, NSRange *range, NSString *query, NSString *r
 NSString *LEStripMarkdown(NSString *text)
 {
     NSArray *patterns = [NSArray arrayWithObjects:
+        @"\\[([^\\]\\n]+)\\]\\([^()\\n]+\\)",
         @"(?m)^([ \\t]*)(?:#{1,6}|[-*+]|\\d+\\.)[ \\t]+",
         @"\\*\\*([^*\\n]+)\\*\\*",
         @"(?<!\\w)\\*([^*\\n]+)\\*(?!\\w)",
         @"(?m)^\\|(?: *:?-{3,}:? *\\|)+ *(?:\\n|$)",
         nil];
-    NSArray *templates = [NSArray arrayWithObjects:@"$1", @"$1", @"$1", @"", nil];
+    NSArray *templates = [NSArray arrayWithObjects:@"$1", @"$1", @"$1", @"$1", @"", nil];
     NSUInteger i = 0;
     for (NSString *pattern in patterns) {
         NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:NULL];

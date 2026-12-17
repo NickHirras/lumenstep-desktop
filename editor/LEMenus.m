@@ -19,7 +19,7 @@
     if ([name isEqual:@"Appearance"]) items = List(@"System", @"Light", @"Dark");
     if ([name isEqual:@"Auto Save"])
         items = List(@"Off", @"After Delay", @"On Focus Change", @"On Window Blur / Close");
-    if ([name isEqual:@"Delay"])
+    if ([name isEqual:@"After Delay"])
         items = List(@"1 second", @"2 seconds", @"3 seconds", @"4 seconds", @"5 seconds");
     if ([name isEqual:@"Lines"]) items = LELineCommands();
     if ([name isEqual:@"Markdown"]) items = LEMarkdownCommands();
@@ -27,8 +27,12 @@
         for (NSString *n in LEZooms())
             [self add:[n stringByAppendingString:@"%"] to:menu key:nil];
     }
-    for (NSString *value in items)
-        [self add:value to:menu key:nil];
+    for (NSString *value in items) {
+        if ([value isEqual:@"After Delay"])
+            [self submenu:[self options:value] in:menu];
+        else
+            [self add:value to:menu key:nil];
+    }
     return menu;
 }
 - (void)recents:(NSString *)path {
@@ -96,6 +100,8 @@
     [self editing:edit];
     [self add:@"Find…" to:edit key:@"f"];
     [self add:@"Go to Line…" to:edit key:@"g"];
+    [self add:@"Formatted" to:view key:nil];
+    [self add:@"Source" to:view key:nil];
     [self add:@"Word Wrap" to:view key:nil];
     [self add:@"Line Numbers" to:view key:nil];
     [self add:@"Zoom In" to:view key:@"="];
@@ -105,7 +111,7 @@
     [self add:@"Next Tab" to:view key:@"]"];
     for (NSString *name in List(@"Zoom", @"Encoding", @"Line Endings", @"Language"))
         [self submenu:[self options:name] in:view];
-    for (NSString *name in List(@"Appearance", @"Auto Save", @"Delay", @"Default Zoom"))
+    for (NSString *name in List(@"Appearance", @"Auto Save", @"Default Zoom"))
         [self submenu:[self options:name] in:settings];
     for (NSString *name in List(@"Show Line Numbers by Default", @"Wrap by Default", @"Indent Wrapped Lines",
                                 @"Highlight Current Line", @"Syntax Highlighting", @"Spelling",
@@ -140,7 +146,16 @@
     if ([group isEqual:@"Zoom"]) on = [key integerValue] == tab->zoom;
     if ([group isEqual:@"Default Zoom"])
         on = [key integerValue] == ([Preferences integerForKey:@"Zoom"] ?: 100);
-    if ([group isEqual:@"Delay"]) on = [key integerValue] == ([Preferences integerForKey:@"Delay"] ?: 2);
+    if ([group isEqual:@"After Delay"])
+        on = [[Preferences stringForKey:@"Auto Save"] isEqual:@"After Delay"] &&
+             [key integerValue] == ([Preferences integerForKey:@"Delay"] ?: 2);
+    if ([key isEqual:@"Formatted"] || [key isEqual:@"Source"]) {
+        if (![self offersFormatting] || ![mode isEqual:@"Markdown"]) {
+            [item setState:NSOffState];
+            return NO;
+        }
+        on = [key isEqual:@"Source"] == tab->sourceView;
+    }
     if ([group isEqual:@"Auto Save"]) on = [key isEqual:[Preferences stringForKey:group] ?: @"Off"];
     if ([group isEqual:@"Appearance"])
         on = [key isEqual:[Preferences stringForKey:@"LumenApplicationAppearance"] ?: @"System"];
@@ -157,7 +172,7 @@
     }
     if ([item representedObject]) {
         NSRange word = [[item representedObject] rangeValue];
-        word.location += tab->base;
+        word = [self documentRange:word];
         [tab edit:word with:key];
         [self modified];
         [self showSelection];
@@ -168,6 +183,37 @@
         return;
     }
     [self command:key];
+}
+- (void)finishLink:(id)sender {
+    [NSApp stopModalWithCode:[sender tag]];
+}
+- (NSString *)linkAddress {
+    NSPanel *panel = [[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,410,108)
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO] autorelease];
+    [panel setTitle:@"Link address"];
+    NSTextField *field = [[[NSTextField alloc] initWithFrame:NSMakeRect(16,62,378,28)] autorelease];
+    [[field cell] setPlaceholderString:@"https://example.org"];
+    [field setTag:NSOKButton];
+    [field setTarget:self];
+    [field setAction:@selector(finishLink:)];
+    [[panel contentView] addSubview:field];
+    for (NSInteger i = 0; i < 2; i++) {
+        NSButton *button = [[[NSButton alloc] initWithFrame:NSMakeRect(188+104*i,16,100,30)] autorelease];
+        [button setTitle:i ? @"Insert Link" : @"Cancel"];
+        [button setTag:i ? NSOKButton : NSCancelButton];
+        [button setKeyEquivalent:i ? @"\r" : @"\033"];
+        [button setTarget:self];
+        [button setAction:@selector(finishLink:)];
+        [[panel contentView] addSubview:button];
+    }
+    [panel center];
+    [panel setInitialFirstResponder:field];
+    [panel makeKeyAndOrderFront:nil];
+    [field selectText:nil];
+    NSInteger result = [NSApp runModalForWindow:panel];
+    [panel orderOut:nil];
+    if (result != NSOKButton) return nil;
+    return [[field stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 - (void)command:(NSString *)key {
 #define Is(s) [key isEqual:@s]
@@ -276,6 +322,13 @@
     if ([Preferences boolForKey:@"NoFormatting"] &&
         (Is("Export Plain Text…") || [LEMarkdownCommands() containsObject:key]))
         return;
+    if (Is("Formatted") || Is("Source")) {
+        if (![self offersFormatting] || ![mode isEqual:@"Markdown"]) return;
+        tab->sourceView = Is("Source");
+        pending = YES;
+        [self showSelection];
+        return;
+    }
     if (Is("Export Plain Text…")) {
         LEBuffer *b = [[[LEBuffer alloc] initWithString:LEStripMarkdown(tab->buffer)] autorelease];
         LETab *copy = [[[LETab alloc] initWithBuffer:b path:nil] autorelease];
@@ -284,9 +337,27 @@
     }
     if ([LELineCommands() containsObject:key] || [LEMarkdownCommands() containsObject:key]) {
         NSRange range = tab->selection;
-        NSString *value = LETransform(tab->buffer, &range, key);
+        if (markdown && !range.length && !detached) range = [self documentRange:[text selectedRange]];
+        NSString *value;
+        NSRange selected = NSMakeRange(0, 0);
+        if (Is("Link")) {
+            NSString *url = [self linkAddress];
+            if (![url length]) return;
+            NSString *label = range.length ? [tab->buffer substringWithRange:range] : @"Link";
+            if (!range.length) selected = NSMakeRange(range.location + 1, [label length]);
+            value = F(@"[%@](%@)", label, url);
+        } else {
+            NSUInteger length = range.length;
+            value = LETransform(tab->buffer, &range, key);
+            if (Is("Bold") || Is("Italic")) {
+                // Keep the word selected so another click can toggle or combine styles.
+                NSUInteger body = length ?: [key length];
+                selected = NSMakeRange(range.location + ([value length] - body) / 2, body);
+            }
+        }
         if (value) {
             [tab edit:range with:value];
+            if (selected.length) tab->selection = selected;
             [self modified];
             if ([LEMarkdownCommands() containsObject:key] && [mode isEqual:@"Plain Text"]) {
                 [tab->language release];
@@ -318,12 +389,16 @@
         if ([key isEqual:tab->buffer.eol]) return;
         tab->buffer.eol = key;
         [self modified];
-    } else if ([key hasSuffix:@"second"] || [key hasSuffix:@"seconds"])
-        [Preferences setInteger:[key integerValue] forKey:@"Delay"];
-    else if (Is("System") || Is("Light") || Is("Dark"))
+    } else if (Is("System") || Is("Light") || Is("Dark"))
         [Preferences setObject:key forKey:@"LumenApplicationAppearance"];
-    else
+    else {
+        if ([key hasSuffix:@"second"] || [key hasSuffix:@"seconds"]) {
+            [Preferences setInteger:[key integerValue] forKey:@"Delay"];
+            key = @"After Delay";
+        }
         [Preferences setObject:key forKey:@"Auto Save"];
+        for (LETab *target in tabs) [self scheduleSave:target];
+    }
     [self refresh];
 #undef Is
 }

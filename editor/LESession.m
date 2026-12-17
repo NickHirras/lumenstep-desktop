@@ -154,6 +154,7 @@ static BOOL Sync(NSString *path)
             b.encoding = encoding ?: @"UTF-8";
             b.eol = [record objectForKey:@"eol"] ?: @"LF";
         }
+        t->sourceView = [[record objectForKey:@"sourceView"] boolValue];
         t->language = [[record objectForKey:@"language"] copy];
         t->zoom = [record objectForKey:@"zoom"] ? [[record objectForKey:@"zoom"] integerValue] : 100;
         t->wrap = [[record objectForKey:@"wrap"] boolValue];
@@ -174,6 +175,7 @@ static BOOL Sync(NSString *path)
     NSMutableDictionary *r = [NSMutableDictionary dictionary];
     [r setValue:t->path forKey:@"path"];
     [r setValue:draft forKey:@"draft"];
+    [r setValue:[NSNumber numberWithBool:t->sourceView] forKey:@"sourceView"];
     [r setValue:t->language forKey:@"language"];
     [r setValue:t->buffer.encoding forKey:@"encoding"];
     [r setValue:t->buffer.eol forKey:@"eol"];

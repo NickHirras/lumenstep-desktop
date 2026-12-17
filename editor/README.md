@@ -19,13 +19,23 @@ Drag tabs to reorder them. The dot marks unsaved changes. Click the line and col
 
 Find counts matches in the current tab on a worker thread as you type. The first match at or after the caret is selected while you type in Find. Previous and Next move the gold highlight between matches. Other matches on the page have a softer amber tint. Tints are drawn behind the text and never modify the document. “No results” means the pattern matched nowhere in the tab. **Replace** changes a matching selection or finds the next match. **Replace All** covers the entire tab. Regular expressions support capture references such as `$1`. Escape dismisses the bar and invalidates pending results.
 
-Use **Edit → Lines** to work with selected lines. **Edit → Markdown** inserts formatting as text. Save as `.md` to keep it. **File → Export Plain Text** writes a separate copy without the supported markup. Export handles the editor's lightweight subset, not every Markdown extension. Disable Markdown formatting in Settings to turn those commands off. Spelling and autocorrect are opt-in for Plain Text and Markdown.
+Use **Edit → Lines** to work with selected lines. Spelling and autocorrect are opt-in for Plain Text and Markdown.
+
+## Markdown
+
+Open a `.md` file or choose **View → Language → Markdown**. Pasting recognizable Markdown into an empty, untitled tab with Automatic language also selects Markdown. Examples include a heading, a pair of list items, bold text or a table. Choose **Plain Text** before pasting to keep the text literal.
+
+**Formatted** opens by default. Edit headings, emphasis, lists, link labels and table cells directly. Use the toolbar or **Edit → Markdown** to apply formatting. **Ctrl+B** toggles bold, **Ctrl+I** toggles italic and **Ctrl+K** inserts a link. With no selection, type over the selected placeholder. Save a new Markdown tab as `.md` to keep the same behavior when reopening it.
+
+Switch between **Formatted** and **Source** in the status bar or the **View** menu. The choice stays with the tab. Both views edit the same Markdown text. Switching views leaves the file and undo history unchanged. Find, line and character counts, recovery and saving use the source. Use **Source** to edit link addresses, table structure or syntax outside the supported subset. Tables use tab stops and very wide cells can wrap. Formatting context can be incomplete where a long document crosses a layout page.
+
+Turn off **Settings → Markdown Formatting** to hide the toolbar and view switch, disable paste detection and commands, and always show source. Syntax highlighting has its own setting. **File → Export Plain Text** saves a separate copy with common Markdown markers removed.
 
 ## Saving and recovery
 
 New documents use UTF-8 without a BOM and LF. Open recognizes UTF-8 and UTF-16 BOMs and falls back to Latin-1 for invalid UTF-8 without a BOM. Use **File → Open with Encoding** for a different interpretation. The status bar controls conversion on the next save. Mixed line endings normalize to the first detected style. Editor refuses lossy conversion, unsafe replacement of linked files, and writes when the original changed on disk. Use **Save As** to keep a separate version. Atomic replacement preserves the group, ordinary permission bits, user extended attributes and POSIX access ACL. Special permission bits and security capabilities are not transferred.
 
-Auto Save defaults to **Off**. Settings offers a delay of one to five seconds, focus changes, or window blur and close. Explicitly closing a dirty tab offers a chance to save before discarding it. Quitting keeps untitled drafts. Recovery operates independently of Auto Save.
+Auto Save defaults to **Off**. Choose **Settings → Auto Save → After Delay → 1–5 seconds** to set the interval and enable delayed saving together. You can also save on focus changes or window blur and close. Explicitly closing a dirty tab offers a chance to save before discarding it. Quitting keeps untitled drafts. Recovery operates independently of Auto Save.
 
 The private `LumenEditor` folder in GNUstep Application Support contains a session manifest and unencrypted drafts. Editor checks for changes every 750 ms while the event loop is running. An abrupt exit may lose work since the last successful checkpoint. Recovery writes complete drafts and syncs a new manifest before removing obsolete drafts. The lock keeps one session writer per account. Subsequent launches forward open requests. Preview sessions discard their temporary home on logout.
 

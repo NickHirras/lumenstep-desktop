@@ -34,6 +34,10 @@
             return YES;
         }
         if ([self firstResponder] == c->text) {
+            if ([c offersFormatting] && [List(@"b", @"i", @"k") containsObject:s]) {
+                [c command:[s isEqual:@"b"] ? @"Bold" : [s isEqual:@"i"] ? @"Italic" : @"Link"];
+                return YES;
+            }
             if ([s isEqual:@"z"] || [s isEqual:@"y"]) {
                 [c command:[s isEqual:@"z"] ? @"Undo" : @"Redo"];
                 return YES;

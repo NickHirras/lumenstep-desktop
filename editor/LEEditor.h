@@ -2,6 +2,7 @@
 #pragma once
 #import "LESession.h"
 #import "LETools.h"
+#import "LEMarkdown.h"
 #import "../kit/LumenKit.h"
 #define F(...) [NSString stringWithFormat:__VA_ARGS__]
 #define List(...) [NSArray arrayWithObjects:__VA_ARGS__, nil]
@@ -28,7 +29,8 @@
     NSMutableArray *tabs;
     LETab *tab;
     NSWindow *window;
-    LEPanel *surface, *strip, *status, *gutter, *find;
+    LEPanel *surface, *strip, *status, *gutter, *find, *toolbar;
+    LEMarkdown *markdown;
     NSScrollView *scroll;
     NSScroller *overview;
     LEText *text;
@@ -45,6 +47,8 @@
     NSData *matches;
     NSUInteger matchBase;
 }
+- (BOOL)offersFormatting;
+- (NSRange)documentRange:(NSRange)range;
 - (void)layout;
 - (void)activate:(LETab *)next;
 - (void)zoom:(NSInteger)percent at:(NSPoint)point;
@@ -56,6 +60,8 @@
 - (void)message:(NSString *)value;
 - (void)build;
 - (void)modified;
+- (BOOL)autocorrectBefore:(NSUInteger)offset inserted:(NSString *)insert;
+- (void)scheduleSave:(LETab *)target;
 @end
 @interface LEEditor (Commands)
 - (void)closeTab;

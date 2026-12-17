@@ -51,6 +51,7 @@ int main(void)
     scratch->zoom = 175;
     scratch->wrap = NO;
     scratch->numbers = YES;
+    scratch->sourceView = YES;
     scratch->language = [@"Markdown" copy];
     assert([[scratch title] isEqual:@"hello"] && [[file title] isEqual:@"文書.txt"]);
     file->buffer.eol = @"CRLF";
@@ -89,7 +90,7 @@ int main(void)
     assert(b->dirty && !b->path && [b->buffer isEqual:scratch->buffer]);
     assert(NSEqualRanges(b->selection, scratch->selection) && b->base == 2);
     assert(NSEqualPoints(b->scroll, scratch->scroll));
-    assert([b->language isEqual:@"Markdown"] && b->zoom == 175 && !b->wrap && b->numbers);
+    assert(b->sourceView && [b->language isEqual:@"Markdown"] && b->zoom == 175 && !b->wrap && b->numbers);
 
     // Discard one draft. A temporarily unavailable file remains in the session.
     assert([s checkpoint:[NSArray arrayWithObject:b] active:b error:NULL]);

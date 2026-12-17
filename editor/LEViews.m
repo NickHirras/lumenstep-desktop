@@ -14,15 +14,18 @@ static void Fill(NSRect r, unsigned color, CGFloat radius) {
     else
         NSRectFill(r);
 }
-static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color, int align) {
+static void FontLabel(NSString *s, NSRect r, NSFont *font, unsigned color, int align) {
     NSDictionary *attrs =
-        [NSDictionary dictionaryWithObjectsAndKeys:LMFont(size, bold), NSFontAttributeName, LMRawColor(color),
+        [NSDictionary dictionaryWithObjectsAndKeys:font, NSFontAttributeName, LMRawColor(color),
                                                    NSForegroundColorAttributeName, nil];
     s = LMFit(s, r.size.width, attrs);
     NSSize z = [s sizeWithAttributes:attrs];
     [s drawAtPoint:NSMakePoint(floor(r.origin.x + align * (r.size.width - z.width) / 2),
                                floor(NSMidY(r) - z.height / 2))
         withAttributes:attrs];
+}
+static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color, int align) {
+    FontLabel(s, r, LMFont(size, bold), color, align);
 }
 @implementation LEPanel
 - (BOOL)isFlipped {
@@ -89,6 +92,28 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
         [self numbers];
         return;
     }
+    if (self == c->toolbar) {
+        CGFloat x = 14;
+        for (NSString *cmd in LEMarkdownCommands()) {
+            if ([cmd isEqual:@"Nested List"]) continue;
+            if ([cmd isEqual:@"Bulleted List"] || [cmd isEqual:@"Link"]) {
+                Fill(NSMakeRect(x+4, 10, 1, 18), p.border, 0);
+                x += 13;
+            }
+            NSString *label = [cmd isEqual:@"Bulleted List"] ? @"•  Bullets" :
+                              [cmd isEqual:@"Numbered List"] ? @"1.  Numbers" : cmd;
+            CGFloat width = [label sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(13, YES)
+                                                forKey:NSFontAttributeName]].width + 24;
+            NSRect rect = NSMakeRect(x, 6, width, 26);
+            NSFont *font = LMFont(13, [cmd isEqual:@"Bold"] || [cmd isEqual:@"Heading"]);
+            if ([cmd isEqual:@"Italic"]) font = [NSFont fontWithName:@"Inter-Italic" size:13] ?: font;
+            FontLabel(label, rect, font, p.ink, 1);
+            [self hit:cmd rect:rect];
+            x += width + 2;
+        }
+        Fill(NSMakeRect(0, h-1, w, 1), p.border, 0);
+        return;
+    }
     if (self == c->strip) {
         CGFloat x = 12;
         NSUInteger n = [c->tabs count], index = [c->tabs indexOfObject:t];
@@ -150,8 +175,15 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
         [self hit:@"Go to Line…" rect:NSMakeRect(0, 0, 164, h)];
         NSString *count = t->selection.length ? F(@"%lu selected", (unsigned long)t->selection.length)
                                               : F(@"%lu characters", (unsigned long)[t->buffer length]);
-        Label(!c->showFind && [c->notice length] ? c->notice : count,
-              NSMakeRect(166, 0, w - 560 - (t->zoom != 100 ? 50 : 0), h), 12, NO, p.mutedStrong, 0);
+        CGFloat edge = w - (t->zoom != 100 ? 445 : 393);
+        if ([c offersFormatting] && [c->mode isEqual:@"Markdown"]) {
+            edge -= 162;
+            [self button:@"Formatted" action:@"Formatted" x:edge y:4 w:91 on:c->markdown != nil];
+            [self button:@"Source" action:@"Source" x:edge+92 y:4 w:65 on:c->markdown == nil];
+        }
+        if (edge > 214)
+            Label(!c->showFind && [c->notice length] ? c->notice : count,
+                  NSMakeRect(166, 0, edge - 170, h), 12, NO, p.mutedStrong, 0);
         if (t->zoom != 100) [self button:@"Reset" action:@"Reset Zoom" x:w - 445 y:4 w:50 on:NO];
         [self button:@"−" action:@"Zoom Out" x:w - 393 y:4 w:26 on:NO];
         [self button:F(@"%ld%%", (long)t->zoom) action:@"Zoom" x:w - 366 y:4 w:54 on:t->zoom != 100];
@@ -271,13 +303,15 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
                                   inTextContainer:[self textContainer]];
     shown = [lm characterRangeForGlyphRange:shown actualGlyphRange:NULL];
     shown = NSIntersectionRange(shown, NSMakeRange(0, [[self string] length]));
-    shown.location += t->base;
+    shown = [owner documentRange:shown];
     const NSRange *r = [owner->matches bytes];
     NSUInteger n = [owner->matches length] / sizeof *r;
     for (NSUInteger i = 0; i < n && r[i].location < NSMaxRange(shown); i++) {
         NSRange hit = NSIntersectionRange(r[i], shown);
         if (!hit.length) continue;
         hit.location -= t->base;
+        if (owner->markdown) hit = [owner->markdown displayRange:hit];
+        if (!hit.length) continue;
         NSUInteger count = 0;
         NSRectArray rects = [lm rectArrayForCharacterRange:hit
                               withinSelectedCharacterRange:NSMakeRange(NSNotFound, 0)
@@ -288,7 +322,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     }
 }
 - (void)drawCurrentLineInRect:(NSRect)rect {
-    if (!owner || !owner->tab || owner->detached || [self selectedRange].length ||
+    if (!owner || !owner->tab || owner->detached || owner->markdown || [self selectedRange].length ||
         [Preferences boolForKey:@"NoLineHighlight"])
         return;
     NSRect fragment = [self lineRectAt:[self selectedRange].location];
@@ -324,6 +358,16 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
 }
 - (void)paste:(id)sender {
     if (owner->detached) [owner showSelection];
+    LETab *t = owner->tab;
+    if (!t->path && !t->language && ![t->buffer length] && [owner offersFormatting]) {
+        NSString *s = [[NSPasteboard generalPasteboard] stringForType:NSStringPboardType];
+        if ([s length] && LELooksLikeMarkdown(s)) {
+            t->language = [@"Markdown" copy];
+            [self insertText:s];
+            [owner showSelection];
+            return;
+        }
+    }
     [super paste:sender];
 }
 - (void)cut:(id)sender {
@@ -338,13 +382,39 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     [owner showSelection];
 }
 - (BOOL)shouldChangeTextInRange:(NSRange)range replacementString:(NSString *)value {
-    if (!owner->loading && [self extendedSelection] && NSEqualRanges(range, [self selectedRange]) && value) {
+    if (!owner || owner->loading || !value)
+        return [super shouldChangeTextInRange:range replacementString:value];
+    BOOL extended = [self extendedSelection] && NSEqualRanges(range, [self selectedRange]);
+    if (extended || owner->markdown) {
         value = [[value stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
             stringByReplacingOccurrencesOfString:@"\r"
                                       withString:@"\n"];
-        [owner->tab edit:owner->tab->selection with:value];
+        LETab *t = owner->tab;
+        NSRange edit = t->selection;
+        if (!extended && !NSEqualRanges(edit, NSMakeRange(0, [t->buffer length]))) {
+            edit = [owner->markdown editRange:range replacement:&value];
+            if (edit.location == NSNotFound) return NO;
+            edit.location += t->base;
+            // Preserve the side of a hidden closing delimiter while typing
+            // over a styled selection, until a space or a new line ends it.
+            if (!range.length && range.location && !t->selection.length &&
+                t->selection.location < edit.location && [value length] &&
+                ![[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:[value characterAtIndex:0]]) {
+                NSRange previous = [owner documentRange:NSMakeRange(range.location-1, 1)];
+                if (NSMaxRange(previous) == t->selection.location &&
+                    [t->buffer characterAtIndex:previous.location] != '\n')
+                    edit = t->selection;
+            }
+        }
+        [t edit:edit with:value];
+        if (!extended) [owner autocorrectBefore:range.location inserted:value];
         [owner modified];
-        [owner showSelection];
+        if (extended || t->selection.location >= t->base + owner->pageLength)
+            [owner showSelection];
+        else {
+            [owner refresh];
+            [self scrollRangeToVisible:[self selectedRange]];
+        }
         return NO;
     }
     return [super shouldChangeTextInRange:range replacementString:value];
@@ -382,7 +452,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
         return;
     }
     if ([event deltaY] < 0 && NSMaxY([self visibleRect]) >= NSHeight([self bounds]) - 1 &&
-            owner -> tab -> base + [[self string] length] < [owner->tab->buffer length]) {
+            owner->tab->base + owner->pageLength < [owner->tab->buffer length]) {
         [owner browse:owner->tab->base + owner->pageLength];
         return;
     }
@@ -415,7 +485,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
             return;
         }
         if (!r.length && NSMaxRange(r) == [[self string] length] &&
-            NSMaxRange(r) + owner->tab->base < [owner->tab->buffer length] &&
+            owner->pageLength + owner->tab->base < [owner->tab->buffer length] &&
             (ch == NSDownArrowFunctionKey || ch == NSRightArrowFunctionKey || ch == NSPageDownFunctionKey ||
              ch == NSDeleteFunctionKey)) {
             [owner page:1];

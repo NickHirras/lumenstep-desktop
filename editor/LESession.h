@@ -11,7 +11,7 @@
  NSPoint scroll;
  NSUInteger base;
  NSInteger zoom;
- BOOL wrap,numbers,dirty,changed;
+ BOOL wrap,numbers,dirty,changed,sourceView;
  NSUndoManager *history;
  NSTimer *timer;
 }

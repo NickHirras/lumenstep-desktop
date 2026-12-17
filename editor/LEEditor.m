@@ -19,19 +19,34 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
 - (void)checkMatchPage;
 @end
 @implementation LEEditor
+- (BOOL)offersFormatting {
+    return tab && ![Preferences boolForKey:@"NoFormatting"] &&
+        ([mode isEqual:@"Markdown"] || (!tab->path && !tab->language && [mode isEqual:@"Plain Text"]));
+}
+- (NSRange)documentRange:(NSRange)range {
+    if (markdown) range = [markdown sourceRange:range];
+    if (range.location != NSNotFound) range.location += tab->base;
+    return range;
+}
 - (void)layout {
     if (!scroll) return;
     CGFloat w = NSWidth([surface bounds]), h = NSHeight([surface bounds]);
-    CGFloat left = tab && tab->numbers
+    CGFloat left = tab && tab->numbers && !markdown
                        ? MAX(52, 18 + 10 * [F(@"%lu", (unsigned long)[tab->buffer lineCount]) length])
                        : 0;
     CGFloat top = jumping ? 97 : showFind ? 128 : 59;
     CGFloat reserved = LMHeaderClass() ? 187 : 0;
     [strip setFrame:NSMakeRect(reserved, 0, w - reserved, 59)];
     [status setFrame:NSMakeRect(0, h - 34, w, 34)];
-    [gutter setFrame:NSMakeRect(0, top, left, h - top - 34)];
     [find setHidden:!showFind];
     [find setFrame:NSMakeRect(0, 59, w, top - 59)];
+    [toolbar setHidden:![self offersFormatting]];
+    if (![toolbar isHidden]) {
+        [toolbar setFrame:NSMakeRect(0, top, w, 38)];
+        [toolbar setNeedsDisplay:YES];
+        top += 38;
+    }
+    [gutter setFrame:NSMakeRect(0, top, left, h - top - 34)];
     [query setHidden:jumping];
     [replacement setHidden:jumping];
     [jump setHidden:!jumping];
@@ -68,6 +83,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     status = panel(self, surface);
     gutter = panel(self, surface);
     find = panel(self, surface);
+    toolbar = panel(self, surface);
     query = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     replacement = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     jump = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
@@ -188,8 +204,10 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     // Ligatures make glyph and character indexes diverge.
     visible = [lm characterRangeForGlyphRange:visible actualGlyphRange:NULL];
     visible = NSIntersectionRange(visible, NSMakeRange(0, [[text string] length]));
-    [self indent:visible];
-    LEHighlight(lm, visible, [Preferences boolForKey:@"NoHighlight"] ? @"Plain Text" : mode, palette.dark);
+    if (!markdown) {
+        [self indent:visible];
+        LEHighlight(lm, visible, [Preferences boolForKey:@"NoHighlight"] ? @"Plain Text" : mode, palette.dark);
+    }
     LESpellHighlight(lm, visible, [self spell]);
 }
 - (void)scrub:(NSScroller *)sender {
@@ -229,8 +247,8 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
 }
 - (void)textViewDidChangeSelection:(NSNotification *)note {
     if (loading || !tab) return;
-    NSRange s = [text selectedRange];
-    s.location += tab->base;
+    NSRange s = [self documentRange:[text selectedRange]];
+    if (s.location == NSNotFound) return;
     if (NSMaxRange(s) > [tab->buffer length]) return;
     if (tab->selection.length > pageLength && tab->selection.location == s.location &&
         NSMaxRange(s) == tab->base + pageLength)
@@ -249,6 +267,11 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     palette = LMPaletteForAppearance(a);
     [mode release];
     mode = [(tab->language ?: LEDetect(tab->path, tab->buffer)) copy];
+    [markdown release];
+    markdown = nil;
+    if ([mode isEqual:@"Markdown"] && !tab->sourceView && [self offersFormatting])
+        markdown = [[LEMarkdown alloc] initWithPage:pageText zoom:tab->zoom palette:palette];
+    [text setTextContainerInset:NSMakeSize(markdown ? 28 : 10, markdown ? 19 : 15)];
     [self layout];
     [scroll setHasHorizontalScroller:!tab->wrap];
     NSSize size = [scroll contentSize];
@@ -256,7 +279,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [text setAutoresizingMask:tab->wrap ? NSViewWidthSizable : NSViewNotSizable];
     [text setMinSize:size];
     [text setFrameSize:size];
-    [[text textContainer] setContainerSize:NSMakeSize(tab->wrap ? size.width - 20 : 10000000, 10000000)];
+    [[text textContainer] setContainerSize:NSMakeSize(tab->wrap ? size.width - (markdown ? 56 : 20) : 10000000, 10000000)];
     [[text textContainer] setWidthTracksTextView:tab->wrap];
     NSFont *font = [NSFont userFixedPitchFontOfSize:14. * tab->zoom / 100.];
     [text setFont:font];
@@ -302,9 +325,15 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     s.length = MIN(s.length, pageLength - s.location);
     [pageText release];
     pageText = [[b substringWithRange:NSMakeRange(base, end - base)] retain];
-    [text setString:pageText];
-    [[text textStorage] removeAttribute:NSParagraphStyleAttributeName range:NSMakeRange(0, pageLength)];
     [self style];
+    if (markdown) {
+        [[text textStorage] setAttributedString:[markdown display]];
+        s = [markdown displayRange:s];
+    } else {
+        [[text textStorage] setAttributedString:[[[NSAttributedString alloc] initWithString:pageText
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:[text font], NSFontAttributeName,
+                LMRawColor(palette.ink), NSForegroundColorAttributeName, nil]] autorelease]];
+    }
     [text setSelectedRange:s];
     if (restore)
         [text scrollPoint:tab->scroll];
@@ -333,7 +362,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [self refresh];
 }
 - (void)page:(NSInteger)direction {
-    NSUInteger boundary = direction > 0 ? tab->base + [[text string] length] : tab->base;
+    NSUInteger boundary = direction > 0 ? tab->base + pageLength : tab->base;
     tab->selection = NSMakeRange(boundary, 0);
     [self showSelection];
 }
@@ -366,17 +395,45 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [strip setNeedsDisplay:YES];
     [status setNeedsDisplay:YES];
     [gutter setNeedsDisplay:YES];
-    [tab->timer invalidate];
-    tab->timer = nil;
-    if (tab->path && [[Preferences stringForKey:@"Auto Save"] isEqual:@"After Delay"])
-        tab->timer = [NSTimer scheduledTimerWithTimeInterval:[Preferences integerForKey:@"Delay"] ?: 2
-                                                      target:self
-                                                    selector:@selector(delayed:)
-                                                    userInfo:tab
-                                                     repeats:NO];
+    [self scheduleSave:tab];
+}
+- (void)scheduleSave:(LETab *)target {
+    [target->timer invalidate];
+    target->timer = nil;
+    if (target->dirty && target->path && [[Preferences stringForKey:@"Auto Save"] isEqual:@"After Delay"])
+        target->timer = [NSTimer scheduledTimerWithTimeInterval:[Preferences integerForKey:@"Delay"] ?: 2
+                                                        target:self
+                                                      selector:@selector(delayed:)
+                                                      userInfo:target
+                                                       repeats:NO];
+}
+// Called after the source edit. In formatted mode the old display still
+// supplies the word before the space, including its source mapping.
+- (BOOL)autocorrectBefore:(NSUInteger)offset inserted:(NSString *)insert {
+    if (!offset || [insert length] != 1 || ![self spell] || ![Preferences boolForKey:@"Autocorrect"] ||
+        ![[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:[insert characterAtIndex:0]])
+        return NO;
+    NSString *s = [text string];
+    NSRange word = LEWordAt(s, offset - 1);
+    if (word.location == NSNotFound || NSMaxRange(word) != offset) return NO;
+    NSRange original = [self documentRange:word];
+    // A word spanning hidden markup cannot be replaced as a single run.
+    if (original.length != word.length || NSMaxRange(original) >= tab->selection.location) return NO;
+    NSString *guess = [LESuggestions([s substringWithRange:word]) firstObject];
+    if (!guess) return NO;
+    NSUInteger trailing = tab->selection.location - NSMaxRange(original);
+    [tab edit:original with:guess];
+    tab->selection.location += trailing;
+    return YES;
 }
 - (void)textDidChange:(NSNotification *)note {
     if (loading) return;
+    // Formatted edits are applied in shouldChangeTextInRange: before AppKit
+    // can change the projection. Never diff projected text against source.
+    if (markdown) {
+        [self showSelection];
+        return;
+    }
     NSString *s = [text string];
     LEBuffer *b = tab->buffer;
     // Compare against the previous page, never against the rest of the file.
@@ -407,28 +464,17 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     }
     [self modified];
     [self textViewDidChangeSelection:nil];
-    if ([self spell] && [Preferences boolForKey:@"Autocorrect"] && [insert length] == 1 && a &&
-        [[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:[insert characterAtIndex:0]]) {
-        NSRange word = LEWordAt(s, a - 1);
-        if (word.location != NSNotFound && NSMaxRange(word) == a) {
-            NSString *value = [s substringWithRange:word];
-            NSString *guess = LEMisspelled(value) ? [LESuggestions(value) firstObject] : nil;
-            if (guess) {
-                word.location += tab->base;
-                [tab edit:word with:guess];
-                tab->selection.location++;
-                [self showSelection];
-                return;
-            }
-        }
+    if ([self autocorrectBefore:a inserted:insert]) {
+        [self showSelection];
+        return;
     }
     if (new > PageSize * 2 || !new || ([b length] > PageSize) == [ overview isHidden ])
         [self showSelection];
     else if (tab->selection.location < 128 && !tab->language) {
         NSString *detected = LEDetect(tab->path, b);
         if (![detected isEqual:mode]) {
-            [mode release];
-            mode = [detected copy];
+            [self refresh];
+            return;
         }
         [self scrolled:nil];
     } else
