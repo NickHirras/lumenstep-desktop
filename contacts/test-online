@@ -114,7 +114,7 @@ click 586 292
 wait_log /out/full-app.log 'Online contacts view: 100 loaded \(total 10000, more 1\)' "$((line+1))"
 wait_log /out/full-app.log 'Online contact detail loaded: Aara Abbott' "$((line+1))"
 
-# 6. Edit Aara Abbott -> view host review form & queue edit
+# 6. Edit Aara Abbott and preserve existing work details
 click 1040 126
 sleep .35
 import -window "$win" /out/06-online-edit-form.png
@@ -123,13 +123,13 @@ import -window "$win" /out/06-online-edit-form.png
 click 760 366
 xdotool key Home shift+End type --delay 30 '+1 (503) 555-9999'
 sleep .15
-# Click "Queue save" button (bottom right of card: x = 486 + cw - 98 ~ 1018, y = 674)
+# Click Save (bottom right of card: x = 486 + cw - 98 ~ 1018, y = 674)
 click 1018 674
-wait_log /out/full-app.log 'Online contact write accepted \(edit\): Queued for host review'
+wait_log /out/full-app.log 'Online contact write accepted \(edit\): Changes saved'
 sleep .35
-import -window "$win" /out/07-online-edit-queued.png
+import -window "$win" /out/07-online-edit-saved.png
 
-# 7. Create a new online contact -> fill fields & submit for host review
+# 7. Create a new online contact with optional work details
 click 1038 54
 sleep .3
 # Field 0 (First name): y = 166 + 15 + 26 = 207
@@ -146,15 +146,22 @@ click 760 366
 xdotool type --delay 20 '+46 8 555 0101'
 sleep .2
 import -window "$win" /out/08-online-create.png
+click 600 418
+xdotool type --delay 20 'North Shore Press'
+click 760 472
+xdotool type --delay 20 'Designer'
+import -window "$win" /out/08-online-work.png
 click 1018 674
-wait_log /out/full-app.log 'Online contact write accepted \(create\): Queued for host review'
+click 1018 674
+import -window "$win" /out/08-online-saving.png
+wait_log /out/full-app.log 'Online contact write accepted \(create\): Contact created'
 sleep .25
 
 # 8. Delete online contact -> open Edit & click Delete (x = 486 + 185 = 671, y = 674)
 click 1040 126
 sleep .25
 click 671 674
-wait_log /out/full-app.log 'Online contact write accepted \(delete\): Queued for host review'
+wait_log /out/full-app.log 'Online contact write accepted \(delete\): Contact deleted'
 sleep .25
 
 # 9. Test live accountsChanged refresh (retains selection & updates Aara Abbott's job/notes)
@@ -266,11 +273,14 @@ assert "z" in queries, ("Missing single-character search", queries)
 writes = {e["req"]["action"]: e["req"] for e in events if e["req"]["op"] == "write"}
 assert set(writes.keys()) == {"create", "edit", "delete"}, writes
 assert "id" not in writes["create"] and "version" not in writes["create"]
-assert writes["create"]["values"] == ["Soren", "Lindqvist", "soren@northshore.example", "+46 8 555 0101"]
+assert writes["create"]["values"] == ["Soren", "Lindqvist", "soren@northshore.example", "+46 8 555 0101", "North Shore Press", "Designer"]
 assert writes["edit"]["id"] == "c-00001" and writes["edit"]["version"] == "v1-c-00001"
 assert writes["edit"]["values"][3] == "+1 (503) 555-9999"
 assert writes["delete"]["id"] == "c-00001" and writes["delete"]["version"] == "v1-c-00001"
-assert "values" not in writes["delete"]
+assert writes["edit"]["values"][4:] == ["North Shore Press", "Principal Designer"]
+assert writes["edit"]["contactSave"] is True and writes["create"]["contactSave"] is True
+assert "values" not in writes["delete"] and "contactSave" not in writes["delete"]
+assert sum(e["req"]["op"] == "write" for e in events) == 3
 print(f"Protocol assertions PASSED ({len(events)} requests: sources, 10k list/paging, search, get, create/edit/delete writes, accountsChanged).")
 PY
 

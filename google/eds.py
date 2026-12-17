@@ -3,12 +3,13 @@
 import hashlib
 import time
 from datetime import datetime, timezone
+from functools import cached_property
 
 import gi
 for namespace, version in (("Goa", "1.0"), ("EDataServer", "1.2"), ("EBook", "1.2"),
                            ("EBookContacts", "1.2"), ("ECal", "2.0"), ("ICalGLib", "3.0")):
     gi.require_version(namespace, version)
-from gi.repository import Goa, EDataServer as E, EBook, EBookContacts as B, ECal, ICalGLib as I
+from gi.repository import Goa, EDataServer as E, EBook, EBookContacts as B, ECal, ICalGLib as I, GLib
 
 from launch import row
 from model import Conflict, times, validate
@@ -33,14 +34,15 @@ def contact_vcard(card):
 
 def contact_record(card):
     p = card.props
-    name = p.full_name or p.email_1 or p.mobile_phone or "(Unnamed)"
+    name = (p.full_name or p.org or p.email_1 or p.mobile_phone
+            or p.home_phone or p.business_phone or "(Unnamed)")
     values = [v or "" for v in [p.given_name, p.family_name, p.email_1, p.mobile_phone]]
     result = row(name, p.email_1 or p.mobile_phone or "", name, p.email_1, p.email_2,
                  p.email_3, p.email_4, p.mobile_phone, p.home_phone, p.business_phone)
     # EDS can reorder UID and TEL parameters between list and get.
     revision = next((line for line in contact_vcard(card).splitlines()
                      if line.startswith("REV:")), "")
-    return dict(result, id=p.id, version=digest(repr((revision, values, result))), values=values)
+    return dict(result, id=p.id, version=digest(repr((revision, values, result, p.org, p.title))), values=values)
 
 
 def date_text(t, component, kind):
@@ -85,6 +87,15 @@ class AddressBook:
     def __init__(self, source):
         self.client = EBook.BookClient.connect_sync(source, 3, None)
 
+    @cached_property
+    def supports_work(self):
+        try:
+            # Some introspection builds include literal quotes in the constant.
+            ok, names = self.client.get_backend_property_sync("supported-fields", None)
+            return bool(ok and names and {"org", "title"} <= set(names.split(",")))
+        except GLib.Error:
+            return False
+
     def pull(self):
         _, cards = self.client.get_contacts_sync('(contains "x-evolution-any-field" "")', None)
         return sorted((contact_record(card) for card in cards), key=lambda r: r["title"].casefold())
@@ -100,9 +111,19 @@ class AddressBook:
         else:
             card = B.Contact.new()
         p = card.props
-        if not old or old["values"][:2] != values[:2]:
+        derived_name = old and not any(old["values"][:2]) and p.full_name in (
+            p.org, p.email_1, p.mobile_phone, None, "")
+        if len(values) == 6:
+            if not self.supports_work:
+                raise Conflict()
+            if (p.org or "") != values[4]:
+                p.org = values[4] or None
+            if (p.title or "") != values[5]:
+                p.title = values[5] or None
+        if not old or old["values"][:2] != values[:2] or derived_name:
+            p.full_name = " ".join(values[:2]).strip() or p.org or values[2] or values[3]
+            # Setting FN can infer names from an organization or email.
             p.given_name, p.family_name = values[:2]
-            p.full_name = " ".join(values[:2]).strip() or values[2] or values[3]
             p.file_as = p.full_name
         if not old or values[2] != old["values"][2]:
             p.email_1 = values[2] or None

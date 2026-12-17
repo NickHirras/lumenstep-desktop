@@ -31,12 +31,14 @@ def times(values):
     return [{key: t.isoformat()} for t in (start, end)]
 
 
-def validate(service, action, values, old):
+def validate(service, action, values, old, *, contact_work=False):
     if action not in ACTIONS[service] or not isinstance(values, list):
         raise ValueError()
     if action not in ("create", "send") and (not old or old.get("restricted")):
         raise Conflict()
     expected = len(FORMS[service]) if action in ("edit", "create", "send") else 0
+    if contact_work and service == "contacts" and action in ("create", "edit"):
+        expected += 2
     if len(values) != expected:
         raise ValueError()
     for i, v in enumerate(values):
@@ -56,7 +58,7 @@ def validate(service, action, values, old):
             raise ValueError()
         if not values[2].strip():
             raise ValueError()
-    elif not any(v.strip() for v in values):
+    elif not any(v.strip() for v in values[:5]):  # A job title alone cannot identify a contact.
         raise ValueError()
     if action == "edit" and values == old["values"]:
         raise ValueError()

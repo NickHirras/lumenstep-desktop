@@ -21,18 +21,32 @@ from library_eds import Book
 from model import ACTIONS, FORMS
 from profiles import ROOT, Notice, accounts, control, password, private, save, settings
 
+CONTACTS_HOST = "/usr/bin/AddressManager"
+CONTACTS_BUNDLE = "/usr/lib/lumenstep/opt/ContactsDemo.bundle/ContactsDemo"
 MAIL_EXECUTABLE = "/usr/lib/lumenstep/opt/MailDemo.bundle/LumenMail"
 
 
-def mail_peer(connection):
-    """Only the installed composer can confirm a send in its own window."""
+def installed_peer(connection, executable, bundle=None):
+    """Check the socket peer, including the installed plug-in for shared hosts."""
     if connection is None:
         return False
     try:
         credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII"))
         pid, uid, _ = struct.unpack("iII", credentials)
-        return uid == os.getuid() and os.path.samefile(f"/proc/{pid}/exe", MAIL_EXECUTABLE)
-    except (OSError, AttributeError, struct.error):
+        if uid != os.getuid() or not os.path.samefile(f"/proc/{pid}/exe", executable):
+            return False
+        if not bundle:
+            return True
+        # AddressManager can also run without the LumenStep Contacts UI.
+        info = os.stat(bundle)
+        device = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}"
+        with open(f"/proc/{pid}/maps", "rb") as mappings:
+            for line in mappings:
+                _, perms, _, dev, inode, *_ = line.split(maxsplit=5)
+                if b"x" in perms and dev == device.encode() and int(inode) == info.st_ino:
+                    return True
+        return False
+    except (OSError, AttributeError, struct.error, ValueError):
         # An unavailable peer or a replaced binary still gets host review.
         return False
 
@@ -68,6 +82,8 @@ def review(source, req):
     if action in ("create", "edit", "send"):
         fields = FORMS[source.service]
         values = req["values"]
+        if source.service == "contacts" and len(values) == 6:
+            fields = fields + ["Company", "Job title"]
         if len(fields) != len(values) or not all(isinstance(value, str) for value in values):
             raise Notice("Check the fields before continuing.")
         for label, value in zip(fields, values):
@@ -247,10 +263,14 @@ class Library:
     def write(self, source, req, *, connection=None):
         if source.info["readonly"]:
             raise Notice("This source is read-only.")
-        # Older composers promise a review step. Require both the explicit
-        # Send action from a new composer and an independently checked peer.
-        confirmed = (source.service == "mail" and req["action"] == "send"
-                     and req.pop("composerSend", False) is True and mail_peer(connection))
+        # Older clients promise a separate review. Only recognize explicit
+        # commits from the corresponding installed editor. Always review deletes.
+        confirmed = False
+        if source.service == "mail" and req["action"] == "send":
+            confirmed = req.pop("composerSend", False) is True and installed_peer(connection, MAIL_EXECUTABLE)
+        elif source.service == "contacts" and req["action"] in ("create", "edit"):
+            confirmed = req.pop("contactSave", False) is True and installed_peer(
+                connection, CONTACTS_HOST, CONTACTS_BUNDLE)
         if not confirmed and not review(source, req):
             raise Notice("Change cancelled.")
         self.verify(source)
@@ -292,6 +312,8 @@ class Library:
         if source.service in ("contacts", "calendar") and "rows" in result:
             readonly = source.backend.backend().client.is_readonly()
             source.info["readonly"] = result["readonly"] = readonly
+            if source.service == "contacts":
+                result["workFields"] = source.info["workFields"] = source.backend.backend().supports_work
         for row in result.get("rows", []):
             row["source"] = source.info["source"]
         if "row" in result:

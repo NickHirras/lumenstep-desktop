@@ -105,11 +105,17 @@ class Book:
             old = self.get(req["id"])
             if old["version"] != req["version"]:
                 raise Conflict()
-        validate(self.service, action, values, old)
+        work = self.service == "contacts" and isinstance(values, list) and len(values) == 6
+        if work and old:
+            old = dict(old, values=old["values"] + [old["company"], old["job"]])
+        validate(self.service, action, values, old, contact_work=work)
         backend = self.backend()
         if backend.client.is_readonly():
             raise Conflict()
         backend.push(action, values, old)
         with self.lock:
             self.loaded = 0
+        if self.service == "contacts":
+            return {"status": {"create": "Contact created", "edit": "Changes saved",
+                               "delete": "Contact deleted"}[action]}
         return {"status": "Saved in Evolution. Server confirmation may follow."}

@@ -189,7 +189,8 @@ class LibraryTests(unittest.TestCase):
             with socket.socket(socket.AF_UNIX) as connection:
                 connection.settimeout(5)
                 connection.connect(path)
-                request = dict(service="mail", source=self.ident, **fields)
+                request = dict(service="mail", source=self.ident)
+                request.update(fields)
                 connection.sendall(json.dumps(request).encode() + b"\n")
                 with connection.makefile() as stream:
                     reply = json.loads(stream.readline())
@@ -219,6 +220,29 @@ class LibraryTests(unittest.TestCase):
             self.assertIn("disconnected", self.socket_request(**send, composerSend=True)["error"])
         self.backend.request.assert_called_once()
         self.assertEqual(review.call_count, 3)
+
+    @patch.object(hub.Library, "verify")
+    @patch.object(hub, "review", return_value=False)
+    def test_only_installed_contact_editor_can_commit_directly(self, review, verify):
+        book = hub.make_source("a", self.item, "contacts", "book", "Personal", self.backend)
+        self.library.catalog["contacts"][book.info["source"]] = book
+        self.backend.request.return_value = {"status": "Saved"}
+        req = dict(service="contacts", source=book.info["source"], op="write", action="create",
+                   values=["Maya", "Reed", "", "", "Studio", "Designer"])
+        with patch.object(hub, "CONTACTS_HOST", sys.executable):
+            # The host alone is insufficient without the installed bundle.
+            self.assertIn("cancelled", self.socket_request(**req, contactSave=True)["error"])
+            with patch.object(hub, "CONTACTS_BUNDLE", sys.executable):
+                self.assertIn("cancelled", self.socket_request(**req)["error"])
+                self.assertEqual(self.socket_request(**req, contactSave=True)["status"], "Saved")
+                req.update(id="1", version="revision", action="edit", contactSave=True)
+                self.assertEqual(self.socket_request(**req)["status"], "Saved")
+                req.update(action="delete")
+                del req["values"]
+                self.assertIn("cancelled", self.socket_request(**req)["error"])
+        self.assertEqual(review.call_count, 3)
+        self.assertEqual(self.backend.request.call_count, 2)
+        self.assertEqual(verify.call_count, 7)
 
     @patch.object(hub, "MAIL_EXECUTABLE", sys.executable)
     @patch.object(hub, "review", return_value=False)

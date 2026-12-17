@@ -164,6 +164,7 @@ def main():
             {
                 "source": "src-primary",
                 "name": "Personal",
+                "workFields": True,
                 "account": "avery@northshore.example",
                 "readonly": False,
                 "status": "Synced",
@@ -287,24 +288,25 @@ def main():
                 elif src == "src-dir":
                     resp = {"error": "This address book is read-only."}
                 elif action == "create":
-                    if not isinstance(vals, list) or len(vals) != 4 or not any(v.strip() for v in vals):
+                    if not isinstance(vals, list) or len(vals) not in (4, 6) or not any(v.strip() for v in vals):
                         resp = {"error": "Invalid contact values."}
                     else:
-                        resp = {"status": "Queued for host review — new contact pending approval"}
+                        time.sleep(1.4)
+                        resp = {"status": "Contact created"}
                 elif action == "edit":
                     if not req.get("id") or not req.get("version"):
                         resp = {"error": "Missing id or version."}
-                    elif not isinstance(vals, list) or len(vals) != 4:
+                    elif not isinstance(vals, list) or len(vals) not in (4, 6):
                         resp = {"error": "Invalid contact values."}
                     else:
-                        resp = {"status": "Queued for host review — edit pending approval"}
+                        resp = {"status": "Changes saved"}
                 elif action == "delete":
                     if not req.get("id") or not req.get("version"):
                         resp = {"error": "Missing id or version."}
                     elif "values" in req:
                         resp = {"error": "Delete request must omit values."}
                     else:
-                        resp = {"status": "Queued for host review — delete pending approval"}
+                        resp = {"status": "Contact deleted"}
                 else:
                     resp = {"error": f"Unsupported action: {action}"}
             else:

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from library_eds import Book
-from eds import AddressBook, Calendar, E, ECal, I, Conflict
+from eds import B, AddressBook, Calendar, E, ECal, I, Conflict
 
 
 class EvolutionTests(unittest.TestCase):
@@ -61,6 +61,52 @@ END:VEVENT
         self.assertTrue(all(row["restricted"] for row in rows))
         self.assertEqual([datetime.fromtimestamp(row["start"], timezone.utc).hour for row in rows], [14, 13, 13])
         self.assertEqual([row["end"] - row["start"] for row in rows], [3600] * 3)
+
+    def test_contact_work_details(self):
+        people = Book("contacts", self.registry.ref_default_address_book())
+        backend = people.backend()
+        self.assertTrue(backend.supports_work)
+        base = ["Lake", "Reed", "lake@example.invalid", "+1234"]
+        query = dict(op="list", limit=10, offset=0, q="reed")
+        people.request(dict(op="write", action="create", values=base + ["Studio", "Editor"]))
+        row, = people.request(query)["rows"]
+        uid = row["id"]
+        self.addCleanup(backend.client.remove_contact_by_uid_sync, uid, B.BookOperationFlags.NONE, None)
+        self.assertEqual((row["company"], row["job"]), ("Studio", "Editor"))
+        card = backend.client.get_contact_sync(uid, None)[1]
+        card.props.email_2 = "team@example.invalid"
+        card.props.home_phone = "+5678"
+        card.props.note = "Keep this note."
+        backend.client.modify_contact_sync(card, B.BookOperationFlags.CONFLICT_FAIL, None)
+        def edit(previous, values):
+            people.request(dict(op="write", action="edit", id=uid, version=previous["version"], values=values))
+            return people.get(uid)
+        with self.assertRaises(Conflict):
+            edit(row, base + ["Studio", "Manager"])
+        original = people.get(uid)
+        updated = edit(original, base + ["Studio", "Manager"])
+        self.assertEqual(updated["job"], "Manager")
+        with self.assertRaises(Conflict):
+            edit(original, base + ["Other", "Manager"])
+        legacy = edit(updated, ["Sam", *base[1:]])
+        self.assertEqual((legacy["company"], legacy["job"]), ("Studio", "Manager"))
+        cleared = edit(legacy, [*legacy["values"], "", ""])
+        self.assertFalse(cleared["company"] or cleared["job"])
+        self.assertIn("team@example.invalid", cleared["emails"])
+        self.assertIn("+5678", cleared["phones"])
+        self.assertEqual(cleared["notes"], "Keep this note.")
+
+    def test_business_without_person(self):
+        people = Book("contacts", self.registry.ref_default_address_book())
+        base = ["", "", "", ""]
+        people.request(dict(op="write", action="create", values=base + ["North Shore Press", ""]))
+        row, = people.people(dict(offset=0, limit=1))["rows"]
+        self.addCleanup(people.backend().client.remove_contact_by_uid_sync,
+                        row["id"], B.BookOperationFlags.NONE, None)
+        self.assertEqual(row["values"], base)
+        people.request(dict(op="write", action="edit", id=row["id"], version=row["version"],
+                            values=base + ["South Shore Press", ""]))
+        self.assertEqual(people.get(row["id"])["title"], "South Shore Press")
 
     def test_installed_library(self):
         people = Book("contacts", self.registry.ref_default_address_book())
