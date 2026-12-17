@@ -222,6 +222,33 @@ def window_at_point(windows: list[dict], x: float, y: float) -> dict | None:
     return None
 
 
+def match_window(windows: list[dict], target: dict | None) -> dict | None:
+    """Find the closest live window matching `target` (disambiguates identical titles across displays)."""
+    if not target or not windows:
+        return None
+    tx, ty = int(target.get('x', 0)), int(target.get('y', 0))
+    tw, th = int(target.get('width', 0)), int(target.get('height', 0))
+
+    def distance(win: dict) -> int:
+        return (
+            abs(int(win['x']) - tx)
+            + abs(int(win['y']) - ty)
+            + abs(int(win['width']) - tw)
+            + abs(int(win['height']) - th)
+        )
+
+    exact_title = [
+        w for w in windows
+        if w.get('app_id') == target.get('app_id') and w.get('title') == target.get('title')
+    ]
+    if exact_title:
+        return min(exact_title, key=distance)
+    same_app = [w for w in windows if target.get('app_id') and w.get('app_id') == target.get('app_id')]
+    if same_app:
+        return min(same_app, key=distance)
+    return None
+
+
 def discover_webcams(sysfs_root: str | Path = '/sys/class/video4linux') -> list[dict]:
     """Passively enumerate V4L2 video nodes via sysfs without opening hardware."""
     return media.discover_webcams(sysfs_root)
@@ -653,11 +680,13 @@ class CaptureOverlay:
             Gdk.EventMask.BUTTON_PRESS_MASK
             | Gdk.EventMask.BUTTON_RELEASE_MASK
             | Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.ENTER_NOTIFY_MASK
             | Gdk.EventMask.KEY_PRESS_MASK
         )
         win.connect('draw', self._draw, monitor)
         win.connect('button-press-event', self._press, monitor)
         win.connect('motion-notify-event', self._motion, monitor)
+        win.connect('enter-notify-event', self._motion, monitor)
         win.connect('button-release-event', self._release, monitor)
         win.connect('key-press-event', self._key)
         win.connect('realize', self._realize)
@@ -1174,12 +1203,7 @@ class Capture:
         self.audio = discover_audio_sources()
         self.webcams = discover_webcams()
         if self.selected_window:
-            match = next(
-                (w for w in self.windows if w['app_id'] == self.selected_window.get('app_id')
-                 and w['title'] == self.selected_window.get('title')),
-                None
-            )
-            self.selected_window = match
+            self.selected_window = match_window(self.windows, self.selected_window)
         if self.selected_output and not any(o['name'] == self.selected_output for o in self.outputs):
             self.selected_output = None
 
@@ -1361,6 +1385,7 @@ class Capture:
         self.close_dialog()
 
         def open_overlay():
+            self.windows = parse_windows_snapshot(self.runtime / 'lumen-windows')
             def on_picked(result):
                 self.overlay = None
                 if result is None:
@@ -1430,14 +1455,9 @@ class Capture:
             live = parse_windows_snapshot(self.runtime / 'lumen-windows')
             target = self.selected_window
             if target:
-                fresh = next(
-                    (w for w in live if w['app_id'] == target['app_id'] and w['title'] == target['title']),
-                    None
-                )
+                fresh = match_window(live, target)
                 if fresh:
                     target = fresh
-                elif live:
-                    target = next((w for w in live if w['app_id'] == target['app_id']), target)
             if not target:
                 return None, None
             region = clamp_region_to_outputs(
@@ -1499,6 +1519,7 @@ class Capture:
                 self.last_saved = str(saved)
                 self.status_note = f'Saved {saved.name}'
                 self.selected_region = None
+                self.selected_window = None
                 send_notification('Screenshot saved', str(saved), 'camera-photo-symbolic')
             self.publish()
 
@@ -1669,6 +1690,7 @@ class Capture:
                 self.last_saved = str(saved)
                 self.status_note = f'Saved {saved.name}'
                 self.selected_region = None
+                self.selected_window = None
                 send_notification('Screen recording saved', str(saved), 'camera-video-symbolic')
             else:
                 self.status_note = 'Screen recording ended without a saved video.'

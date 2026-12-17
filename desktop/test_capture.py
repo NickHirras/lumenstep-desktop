@@ -98,6 +98,22 @@ class CaptureUnitTests(unittest.TestCase):
             self.assertEqual(capture.window_at_point(wins, 150, 200)['app_id'], 'GWorkspace')
             self.assertIsNone(capture.window_at_point(wins, 10, 10))
 
+    def test_match_window_disambiguates_duplicate_titles_across_displays(self):
+        live = [
+            {'app_id': 'LumenTerminal', 'title': 'Terminal', 'label': 'LumenTerminal — Terminal',
+             'x': 120, 'y': 90, 'width': 640, 'height': 420, 'active': True},
+            {'app_id': 'LumenTerminal', 'title': 'Terminal', 'label': 'LumenTerminal — Terminal',
+             'x': 1620, 'y': 210, 'width': 780, 'height': 500, 'active': False},
+        ]
+        # Slightly moved window on DP-9 still matches DP-9, not eDP-1 (even though eDP-1 is topmost).
+        picked_dp9 = dict(live[1], x=1610, y=205)
+        self.assertEqual(capture.match_window(live, picked_dp9), live[1])
+        picked_edp1 = dict(live[0], x=125, y=92)
+        self.assertEqual(capture.match_window(live, picked_edp1), live[0])
+        # Title changed on DP-9 still falls back to nearest matching app_id.
+        renamed_dp9 = dict(live[1], title='bash — old')
+        self.assertEqual(capture.match_window(live, renamed_dp9), live[1])
+
     def test_grim_command_modes_and_pointer(self):
         c1 = capture.build_grim_command('/tmp/a.png', mode='screen', pointer=True)
         self.assertEqual(c1, ['grim', '-c', '/tmp/a.png'])
@@ -453,20 +469,118 @@ class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
             self.assertAlmostEqual(int(pw_s), round(rw * 4 / 3), delta=4)
             self.assertAlmostEqual(int(ph_s), round(rh * 4 / 3), delta=4)
 
-        # 3. Window picking on HEADLESS-2 uses global coordinates cleanly.
-        win_h2 = {'app_id': 'Files', 'title': 'Pictures', 'label': 'Files — Pictures',
-                  'x': 1500, 'y': 200, 'width': 600, 'height': 420, 'active': True}
-        win_picked = []
-        overlay_w = capture.CaptureOverlay('window', [win_h2], win_picked.append, outputs=outputs)
-        self._pump(0.2)
-        move(1800, 400)
-        self._pump(0.08)
-        button(True)
-        self._pump(0.06)
-        button(False)
-        self.assertTrue(self._wait_for(lambda: len(win_picked) == 1), 'Window overlay did not finish')
-        self.assertEqual(win_picked[0], win_h2)
-        self._pump(0.15)
+        # 3. Real live windows across both displays (with identical titles!) verify:
+        #    - labwc lumen-windows global coordinates on mixed scales
+        #    - immediate hover highlight on cross-monitor enter-notify-event
+        #    - exact window disambiguation & pixel-accurate grim capture on BOTH displays
+        with tempfile.TemporaryDirectory() as win_tmp:
+            helper_py = Path(win_tmp) / 'win.py'
+            helper_py.write_text(
+                'import gi, sys\n'
+                'gi.require_version("Gtk", "3.0")\n'
+                'from gi.repository import Gtk\n'
+                'title, r, g, b, w, h = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), '
+                'float(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6])\n'
+                'win = Gtk.Window(title=title)\n'
+                'win.set_default_size(w, h)\n'
+                'da = Gtk.DrawingArea()\n'
+                'def draw(_w, ctx):\n'
+                '    ctx.set_source_rgb(r, g, b); ctx.paint(); return True\n'
+                'da.connect("draw", draw)\n'
+                'win.add(da)\n'
+                'win.show_all()\n'
+                'Gtk.main()\n',
+                encoding='utf-8',
+            )
+            snap_path = Path(os.environ['XDG_RUNTIME_DIR']) / 'lumen-windows'
+
+            # Open identically-titled green window on HEADLESS-1 and orange window on HEADLESS-2.
+            move(400, 300)
+            self._pump(0.1)
+            p_left = subprocess.Popen(['python3', str(helper_py), 'Shared Window', '0.12', '0.68', '0.28', '420', '280'])
+            self.addCleanup(lambda: (p_left.terminate(), p_left.wait(timeout=5)))
+            self.assertTrue(
+                self._wait_for(lambda: len(capture.parse_windows_snapshot(snap_path)) >= 1),
+                'Left test window did not appear in lumen-windows',
+            )
+            self._pump(0.25)
+
+            move(2000, 400)
+            self._pump(0.1)
+            p_right = subprocess.Popen(['python3', str(helper_py), 'Shared Window', '0.92', '0.45', '0.12', '540', '360'])
+            self.addCleanup(lambda: (p_right.terminate(), p_right.wait(timeout=5)))
+            self.assertTrue(
+                self._wait_for(lambda: len(capture.parse_windows_snapshot(snap_path)) >= 2),
+                'Right test window did not appear in lumen-windows',
+            )
+            self._pump(0.25)
+
+            live_wins = capture.parse_windows_snapshot(snap_path)
+            win_left = next((w for w in live_wins if w['x'] < 1280), None)
+            win_right = next((w for w in live_wins if w['x'] >= 1280), None)
+            self.assertIsNotNone(win_left, f'Expected window on HEADLESS-1 in {live_wins}')
+            self.assertIsNotNone(win_right, f'Expected window on HEADLESS-2 in {live_wins}')
+
+            # Pick right window (on HEADLESS-2 @ 1.333x) and verify exact orange pixels.
+            win_picked_r = []
+            overlay_wr = capture.CaptureOverlay('window', live_wins, win_picked_r.append, outputs=outputs)
+            self._pump(0.2)
+            move(win_right['x'] + win_right['width'] // 2, win_right['y'] + win_right['height'] // 2)
+            self.assertTrue(
+                self._wait_for(lambda: overlay_wr.hovered_window == win_right),
+                f'Expected hover on HEADLESS-2 window, got {overlay_wr.hovered_window}',
+            )
+            button(True)
+            self._pump(0.06)
+            button(False)
+            self.assertTrue(self._wait_for(lambda: len(win_picked_r) == 1), 'Right window overlay did not finish')
+            self.assertEqual(win_picked_r[0], win_right)
+            self.assertEqual(capture.match_window(live_wins, win_picked_r[0]), win_right)
+            self._pump(0.2)
+
+            r_region = capture.clamp_region_to_outputs(
+                (win_right['x'], win_right['y'], win_right['width'], win_right['height']), outputs
+            )
+            r_shot = Path(win_tmp) / 'win-right.png'
+            subprocess.run(capture.build_grim_command(r_shot, mode='window', pointer=False, region=r_region), check=True)
+            im_r = Image.open(r_shot).convert('RGBA')
+            self.assertAlmostEqual(im_r.width, round(r_region[2] * 4 / 3), delta=4)
+            self.assertAlmostEqual(im_r.height, round(r_region[3] * 4 / 3), delta=4)
+            r_px = list(im_r.getdata())
+            self.assertEqual(sum(1 for _, _, _, a in r_px if a < 250), 0)
+            self.assertGreater(sum(1 for r, g, b, _ in r_px if r > 200 and 80 < g < 160 and b < 70), len(r_px) * 0.6)
+            self.assertEqual(sum(1 for r, g, b, _ in r_px if g > 140 and r < 60 and b < 100), 0)
+
+            # Pick left window (on HEADLESS-1 @ 1.5x) via cross-monitor jump (enter-notify-event)
+            # and verify immediate hover highlight + exact green pixels.
+            win_picked_l = []
+            overlay_wl = capture.CaptureOverlay('window', live_wins, win_picked_l.append, outputs=outputs)
+            self._pump(0.2)
+            move(win_left['x'] + win_left['width'] // 2, win_left['y'] + win_left['height'] // 2)
+            self.assertTrue(
+                self._wait_for(lambda: overlay_wl.hovered_window == win_left),
+                f'Expected hover on HEADLESS-1 window via enter-notify, got {overlay_wl.hovered_window}',
+            )
+            button(True)
+            self._pump(0.06)
+            button(False)
+            self.assertTrue(self._wait_for(lambda: len(win_picked_l) == 1), 'Left window overlay did not finish')
+            self.assertEqual(win_picked_l[0], win_left)
+            self.assertEqual(capture.match_window(live_wins, win_picked_l[0]), win_left)
+            self._pump(0.2)
+
+            l_region = capture.clamp_region_to_outputs(
+                (win_left['x'], win_left['y'], win_left['width'], win_left['height']), outputs
+            )
+            l_shot = Path(win_tmp) / 'win-left.png'
+            subprocess.run(capture.build_grim_command(l_shot, mode='window', pointer=False, region=l_region), check=True)
+            im_l = Image.open(l_shot).convert('RGBA')
+            self.assertAlmostEqual(im_l.width, round(l_region[2] * 3 / 2), delta=4)
+            self.assertAlmostEqual(im_l.height, round(l_region[3] * 3 / 2), delta=4)
+            l_px = list(im_l.getdata())
+            self.assertEqual(sum(1 for _, _, _, a in l_px if a < 250), 0)
+            self.assertGreater(sum(1 for r, g, b, _ in l_px if g > 140 and r < 60 and b < 100), len(l_px) * 0.6)
+            self.assertEqual(sum(1 for r, g, b, _ in l_px if r > 200 and 80 < g < 160 and b < 70), 0)
 
         # 4. Pressing Escape cancels cleanly even after pointer activity on HEADLESS-1.
         # Prime the headless seat's keyboard capability once so GTK binds wl_keyboard
