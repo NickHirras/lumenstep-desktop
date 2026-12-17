@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Private bridge for the opt-in AppKit layers in the disposable desktop."""
-import base64
+"""Private bridge for the opt-in AppKit layers."""
 from contextlib import suppress
 from io import BytesIO
 import json
+import os
 import queue
 import socket
 import subprocess
@@ -14,7 +14,11 @@ import cairo
 from gi.repository import GLib
 
 import backgrounds
-from art import icon, wallpaper
+from native_controls import NativeControls
+from native_panel import NativePanel
+from native_dialogs import NativeDialogs
+from native_launcher import NativeLauncher
+from art import wallpaper
 
 
 def png(surface):
@@ -24,23 +28,30 @@ def png(surface):
 
 
 class NativeLayers:
-    def __init__(self, desktop, pinned, theme):
+    def __init__(self, desktop, theme, root, programs):
         self.desktop = desktop
-        self.pinned = list(pinned)
+        self.programs = programs
+        self.controls = NativeControls(self)
+        self.dialogs = NativeDialogs(self)
+        self.launcher = NativeLauncher(self)
         self.sizes = {}
+        self.scales = {}
         self.background = desktop.background
-        self.signature = None
         self.pending = queue.Queue(maxsize=32)
         self.last_reply = time.monotonic()
+        env = os.environ.copy()
+        if (root / 'runtime.conf').is_file():
+            env['GNUSTEP_CONFIG_FILE'] = str(root / 'runtime.conf')
         self.channel, child = socket.socketpair()
         try:
             with child:
                 self.process = subprocess.Popen([
-                    '/opt/LumenShell.app/LumenShell', '-GSBackend', 'libgnustep-wayland',
-                    '-GSTheme', theme, '-GSSuppressAppIcon', 'YES'], stdin=child)
+                    str(root / 'opt/LumenShell.app/LumenShell'), '-GSBackend', 'libgnustep-wayland',
+                    '-GSTheme', theme, '-GSSuppressAppIcon', 'YES'], stdin=child, env=env)
         except OSError:
             self.channel.close()
             raise
+        self.panel = NativePanel(self)
         threading.Thread(target=self.listen, daemon=True).start()
         threading.Thread(target=self.write, daemon=True).start()
 
@@ -78,40 +89,48 @@ class NativeLayers:
             return
         self.last_reply = time.monotonic()
         kind = message.get('kind')
-        if kind == 'size':
+        if kind.startswith('panel'):
+            self.panel.dispatch(message)
+        elif kind in ('mediaControls', 'controlCapture'):
+            self.controls.dispatch(message)
+        elif kind.startswith('dialog'):
+            self.dialogs.dispatch(message)
+        elif kind == 'size':
             output = message['output']
             size = message['width'], message['height']
-            if min(size) < 1 or max(size) > 16384 or size[0] * size[1] > 40000000:
+            scale = message.get('scale', 1)
+            if (not 1 <= scale <= 4 or min(size) < 1 or max(size) * scale > 16384
+                    or size[0] * size[1] * scale**2 > 40000000):
                 self.failed()
                 return
+            self.scales[output] = scale
             self.sizes[output] = size
             self.render(output, size)
         elif kind == 'removed':
             self.sizes.pop(message['output'], None)
-        elif kind == 'activate':
-            key = message.get('key')
-            if key in self.pinned:
-                self.desktop._activate_dock_app(key)
-            elif key in self.desktop._transient_windows:
-                self.desktop._activate_transient_app(key)
+            self.scales.pop(message['output'], None)
+        elif kind in ('activate', 'reorder') or kind.startswith('launcher'):
+            self.launcher.dispatch(message)
 
     def render(self, output, size):
         name = self.background
+        scale = self.scales[output]
+        pixels = tuple(n * scale for n in size)
 
         def asset():
             try:
-                image = backgrounds.render(name, *size)
+                image = backgrounds.render(name, *pixels)
             except backgrounds.ERRORS:
-                image = wallpaper(*size, False)
+                image = wallpaper(*pixels, False)
             return png(image)
 
         def ready(job):
             if (self.desktop.layers is self and self.background == name
-                    and self.sizes.get(output) == size):
+                    and self.sizes.get(output) == size and self.scales.get(output) == scale):
                 if job.exception():
                     self.failed()
                 else:
-                    self.send('wallpaper', job.result(), output=output, width=size[0], height=size[1])
+                    self.send('wallpaper', job.result(), output=output, width=size[0], height=size[1], scale=scale)
 
         job = self.desktop.wall_pool.submit(asset)
         job.add_done_callback(lambda job: GLib.idle_add(ready, job))
@@ -122,31 +141,7 @@ class NativeLayers:
             self.render(output, size)
 
     def dock(self):
-        d = self.desktop
-        appearance = d.settings.appearance
-        running = [k for k in self.pinned if k in d.apps or d._dock_windows.get(k)]
-        signature = (tuple(d._transient_order), running, d.preferences.size, d.preferences.dodge,
-                     appearance.effective_scheme(), appearance.effective_accent(), appearance.state['tinted'])
-        if self.signature == signature:
-            return
-        self.signature = signature
-        palette = appearance.effective_palette()
-        tiles = []
-        for key in self.pinned + d._transient_order:
-            if key in self.pinned:
-                image = cairo.ImageSurface(cairo.FORMAT_ARGB32, 52, 52)
-                icon(cairo.Context(image), key)
-                title = key
-            else:
-                meta = d._transient_meta[key]
-                resolver = d.switcher.resolver
-                title = resolver.display_name(meta['app_id'], meta['title'], meta['instance'])
-                image = resolver.icon_surface(meta['app_id'], title, 52, 1, meta['instance'])
-            tiles.append(dict(key=key, title=title, image=base64.b64encode(png(image)).decode(),
-                              running=key in running or key not in self.pinned))
-        self.send('dock', tiles=tiles, pinned=len(self.pinned), size=d.preferences.size,
-                  dodge=d.preferences.dodge, fill=palette['dock_fill'], border=palette['dock_rim'],
-                  dark=palette['scheme'] == 'dark')
+        self.launcher.dock()
 
     def show_osd(self, state, timeout):
         from media_keys import _load_symbolic_surface, _draw_fallback_icon
@@ -169,6 +164,8 @@ class NativeLayers:
             self.failed()
             return
         self.send('ping')
+        self.controls.tick()
+        self.panel.tick()
         self.dock()
 
     def failed(self):
@@ -176,11 +173,16 @@ class NativeLayers:
             print('AppKit layers unavailable, restoring GTK surfaces', flush=True)
             self.desktop.layers = None
             self.stop()
+            self.dialogs.fallback()
+            self.controls.fallback()
             for view in self.desktop.views.values():
+                self.desktop.global_menu.attach(view.commands)
+                view.panel.show_all()
                 view.wall.show_all()
-                self.desktop.build_dock(view)
+                getattr(self.desktop, "launcher", self.desktop).build_dock(view)
 
     def stop(self):
+        self.panel.stop()
         with suppress(OSError):
             self.channel.shutdown(socket.SHUT_RDWR)
         self.channel.close()

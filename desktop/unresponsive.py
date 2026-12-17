@@ -456,7 +456,7 @@ class UnresponsiveOverlay:
 
     def on_theme_changed(self) -> None:
         self.resolver.clear_cache()
-        if self.prompt is not None and self.window.get_visible():
+        if self.prompt is not None:
             self._refresh_layout()
             self.area.queue_draw()
 
@@ -516,6 +516,9 @@ class UnresponsiveOverlay:
             self.layout.surface_w, self.layout.surface_h,
             out_w, out_h,
         )
+        if self.desktop.layers:
+            self.desktop.layers.dialogs.prompt(self, left, top)
+            return
         Layer.set_margin(self.window, Layer.Edge.LEFT, left)
         Layer.set_margin(self.window, Layer.Edge.TOP, top)
 
@@ -542,12 +545,19 @@ class UnresponsiveOverlay:
         )
         self.hover = ''
         self.pressed = ''
+        self._present()
+
+    def _present(self) -> None:
         self._refresh_layout()
+        if self.desktop.layers:
+            return
         self.window.show()
         self.area.grab_focus()
         self.area.queue_draw()
 
     def _hide(self) -> None:
+        if self.desktop.layers:
+            self.desktop.layers.dialogs.hide('force')
         self.prompt = None
         self.layout = None
         self.hover = ''

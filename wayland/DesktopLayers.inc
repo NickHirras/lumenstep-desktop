@@ -4,6 +4,7 @@
 @interface NSWindow (DesktopLayer)
 - (void)layerConfigured:(NSSize)size;
 - (void)layerClosed;
+- (void)layerEnteredOutput:(NSString *)name;
 @end
 
 static void desktopConfigure(void *data, struct zwlr_layer_surface_v1 *role,
@@ -30,6 +31,28 @@ static const struct zwlr_layer_surface_v1_listener desktopListener = {
   .configure = desktopConfigure, .closed = desktopClosed
 };
 
+// For roles without an explicit connector, labwc chooses the output.
+// The first enter may arrive after the first configure and buffer attach.
+static void desktopEnter(void *data, struct wl_surface *surface, struct wl_output *proxy)
+{
+  struct window *window = data;
+  struct output *output;
+  wl_list_for_each(output, &window->wlconfig->output_list, link)
+    if (output->output == proxy && output->connector)
+      {
+        window->output = output;
+        [GSWindowWithNumber(window->window_id) layerEnteredOutput:
+          [NSString stringWithUTF8String:output->connector]];
+        break;
+      }
+}
+
+static void desktopLeave(void *data, struct wl_surface *surface, struct wl_output *proxy) {}
+
+static const struct wl_surface_listener desktopSurfaceListener = {
+  .enter = desktopEnter, .leave = desktopLeave
+};
+
 @implementation WaylandServer (DesktopLayers)
 - (NSArray *)desktopOutputs
 {
@@ -40,6 +63,36 @@ static const struct zwlr_layer_surface_v1_listener desktopListener = {
     if (output->connector && output->output)
       [names addObject:[NSString stringWithUTF8String:output->connector]];
   return names;
+}
+
+// One integer scale per layer, chosen before AppKit sets up the Cairo
+// surface. Fractional outputs advertise the ceiling via wl_output.scale.
+// Limit extra pixels on large canvases and older wl_surface versions.
+- (int)desktopBufferScaleForWindow:(int)win size:(NSSize)size
+{
+  struct window *window = get_window_with_id(wlconfig, win);
+  if (!window || !window->layer_surface || !window->surface) return 1;
+  int scale = wl_surface_get_version(window->surface) >= 3
+    ? MAX(1, MIN(4, window->output->scale)) : 1;
+  while (scale > 1 && (size.width * scale > 16384 || size.height * scale > 16384 ||
+                       size.width * size.height * scale * scale > 40000000))
+    scale--;
+  window->desktop_scale = scale;
+  return scale;
+}
+
+// Passive layers never request keyboard focus. Menus and search grab it
+// only while open. The small unresponsive-app prompt takes focus on click.
+- (void)desktopKeyboard:(unsigned)mode forWindow:(int)win top:(int)top left:(int)left
+{
+  struct window *window = get_window_with_id(wlconfig, win);
+  if (!window || !window->layer_surface) return;
+  struct zwlr_layer_surface_v1 *role = window->layer_surface;
+  if (top >= 0) zwlr_layer_surface_v1_set_margin(role, top, 0, 0, left);
+  if (mode == 2 && zwlr_layer_surface_v1_get_version(role) < 4) mode = 0;
+  zwlr_layer_surface_v1_set_keyboard_interactivity(role, mode);
+  wl_surface_commit(window->surface);
+  wl_display_flush(wlconfig->display);
 }
 
 // Assign the role before orderFront: so the surface can never be an xdg
@@ -61,7 +114,10 @@ static const struct zwlr_layer_surface_v1_listener desktopListener = {
       window->output = output;
       if (window->surface) wl_surface_destroy(window->surface);
       window->surface = wl_compositor_create_surface(wlconfig->compositor);
-      wl_surface_set_user_data(window->surface, window);
+      if (name)
+        wl_surface_set_user_data(window->surface, window);
+      else
+        wl_surface_add_listener(window->surface, &desktopSurfaceListener, window);
       struct zwlr_layer_surface_v1 *role = zwlr_layer_shell_v1_get_layer_surface(
         wlconfig->layer_shell, window->surface, name ? output->output : NULL, layer, [space UTF8String]);
       window->layer_surface = role;

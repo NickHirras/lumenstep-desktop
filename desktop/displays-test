@@ -22,6 +22,9 @@ podman run --rm --network none --userns=keep-id:uid=1000,gid=1000 --user 1000:10
     wlr-randr || { cat /tmp/display-test.log; exit 1; }
     # Exercise the default headless modes before the other suites set custom modes.
     LUMEN_OUT=/out LUMEN_NATIVE=1 LUMEN_SHELL_UI=appkit python3 -B /desktop/test_native_layers.py -v
+    python3 -B /desktop/test_native_controls.py -v
+    python3 -B /desktop/test_native_panel.py -v
+    python3 -B /desktop/test_native_launcher.py -v
     python3 -B /desktop/test_displays.py -v
     python3 -B /desktop/test_capture.py -v
     python3 -B /desktop/test_appearance.py -v

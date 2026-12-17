@@ -603,6 +603,7 @@ def compute_palette(
         'fg_disabled': fg_disabled,
         'panel_bg': _css_rgba(panel_rgb, panel_alpha),
         'panel_rgb': panel_rgb,
+        'panel_fill': (*panel_rgb, panel_alpha),
         'panel_fg': panel_fg,
         'panel_hover': panel_hover,
         'dock_bg': _css_rgba(dock_rgb, dock_alpha),

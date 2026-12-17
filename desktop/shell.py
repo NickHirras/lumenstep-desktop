@@ -212,11 +212,13 @@ class MonitorView:
         self.clock = Gtk.Label()
         bar.connect('size-allocate', fit_panel)
         bar.pack_end(self.clock,False,False,7)
-        desktop.global_menu.attach(self.commands)
+        if not desktop.layers:
+            desktop.global_menu.attach(self.commands)
         desktop.settings.attach(bar)
         desktop.capture.attach(bar)
         desktop.tray.attach(bar)
-        self.panel.show_all()
+        if not desktop.layers:
+            self.panel.show_all()
         self.dock = surface('dock',Layer.Layer.TOP,[edge.BOTTOM])
         Layer.set_margin(self.dock,edge.BOTTOM,13)
         Layer.set_monitor(self.dock, monitor)
@@ -307,6 +309,7 @@ class Desktop:
         self.restart = is_restart()
         os.environ.pop('LUMEN_SHELL_RESTART', None)
         self.apps = {}
+        self.dock_names = list(DOCK)
         self.layers = None
         self.views = {}
         self._dock_windows = {}
@@ -359,11 +362,10 @@ class Desktop:
         if should_start_applet(NM, shutil.which('nm-applet'), restart=self.restart):
             GLib.timeout_add(800, self.start_applet)
         self.can_dodge = NATIVE
-        if (os.getenv('LUMEN_SHELL_UI') == 'appkit' and NATIVE and not PERSONAL
-                and not INSTALLED and 'LUMEN_LOGIN' not in os.environ):
+        if os.getenv('LUMEN_SHELL_UI') == 'appkit' and NATIVE:
             from native_layers import NativeLayers
             try:
-                self.layers = NativeLayers(self, DOCK, THEME)
+                self.layers = NativeLayers(self, THEME, ROOT, PROGRAMS)
             except OSError as error:
                 print('Using GTK surfaces:', error, flush=True)
         display = Gdk.Display.get_default()
@@ -377,8 +379,14 @@ class Desktop:
             native = {f'org.lumenstep.{name.split()[0].lower()}.desktop': name
                       for name in PROGRAMS}
             self.launcher = Launcher(self, surface, OUT, defaults, native)
+            self.launcher.dock()
         else:
             self.switcher.add_windows_listener(self.on_windows_changed)
+            if self.layers:
+                self.apps_trigger = OUT / 'show-apps'
+                self.apps_monitor = Gio.File.new_for_path(str(self.apps_trigger)).monitor_file(
+                    Gio.FileMonitorFlags.NONE, None)
+                self.apps_monitor.connect('changed', self._check_apps_trigger)
         self.workspace = session_restore.Workspace(self, PROGRAMS)
         self.tick()
         (OUT / 'ready').touch()
@@ -411,6 +419,8 @@ class Desktop:
                 GLib.timeout_add(500, self.open, startup_app)
 
     def offer_restore(self, state):
+        if self.layers:
+            return self.layers.dialogs.offer_restore(state)
         prompt = surface('restore', Layer.Layer.OVERLAY, [Layer.Edge.TOP])
         Layer.set_margin(prompt, Layer.Edge.TOP, 20)
         Layer.set_keyboard_mode(prompt, Layer.KeyboardMode.EXCLUSIVE)
@@ -517,6 +527,12 @@ class Desktop:
     def online_accounts(self):
         self.settings.show(9)
 
+    def _check_apps_trigger(self, *_):
+        if self.apps_trigger.exists():
+            self.apps_trigger.unlink(missing_ok=True)
+            if self.layers:
+                self.layers.launcher.toggle()
+
     def _check_activity_trigger(self, *_):
         if self.activity_trigger.exists():
             self.activity_trigger.unlink(missing_ok=True)
@@ -547,7 +563,10 @@ class Desktop:
                 self.workspace.forget()
 
     def logout(self):
+        remember = False
         if PERSONAL and subprocess.check_output(['wlrctl', 'toplevel', 'list']).strip():
+            if self.layers:
+                return self.layers.dialogs.offer_logout(self.preferences.startup == RESTORE)
             dialog = Gtk.MessageDialog(modal=True, message_type=Gtk.MessageType.WARNING,
                                        text='End this session?')
             dialog.format_secondary_text('Open apps will close. Save your changes before logging out.')
@@ -564,10 +583,13 @@ class Desktop:
             dialog.destroy()
             if answer != Gtk.ResponseType.ACCEPT:
                 return
-            if remember:
-                self.workspace.stop_checkpoints()
-                self.switcher.snapshot_session(self.save_and_logout)
-                return
+        self.confirm_logout(remember)
+
+    def confirm_logout(self, remember):
+        if remember:
+            self.workspace.stop_checkpoints()
+            self.switcher.snapshot_session(self.save_and_logout)
+            return
         if PERSONAL and not TEST:
             try:
                 self.workspace.forget()
@@ -690,7 +712,7 @@ class Desktop:
         return windows[0]
 
     def on_windows_changed(self, windows):
-        dock_ident_to_name = {PROGRAMS[name][0].casefold(): name for name in DOCK}
+        dock_ident_to_name = {PROGRAMS[name][0].casefold(): name for name in self.dock_names}
         old_running = {k for k, ws in self._dock_windows.items() if ws}
         dock_windows = {}
         transient_windows = {}
@@ -797,12 +819,12 @@ class Desktop:
             child.destroy()
         view.buttons.clear()
         size = self.preferences.size
-        total_slots = max(1, len(DOCK) + len(self._transient_order))
+        total_slots = max(1, len(self.dock_names) + len(self._transient_order))
         sep_px = 12 if self._transient_order else 0
         width = view.monitor.get_geometry().width
         size = min(size, max(16, (width - 40 - sep_px) // total_slots - 14))
 
-        for name in DOCK:
+        for name in self.dock_names:
             button = Gtk.Button()
             button.set_tooltip_text(name)
             button.get_accessible().set_name(name)
@@ -835,7 +857,7 @@ class Desktop:
                 button.connect('button-press-event', self._transient_context, gkey)
                 dock.pack_start(button, False, False, 0)
 
-        if DOCK:
+        if self.dock_names or self._transient_order:
             view.dock.show_all()
             view.dock.resize(1, 1)
 
@@ -860,7 +882,12 @@ class Desktop:
         ctx.save()
         ctx.translate((w - size) / 2.0, (h - size) / 2.0)
         ctx.scale(scale, scale)
-        icon(ctx, name)
+        if name in DOCK:
+            icon(ctx, name)
+        else:
+            surface = self.switcher.resolver.icon_surface(name, name, 52)
+            ctx.set_source_surface(surface, 0, 0)
+            ctx.paint()
         ctx.restore()
         if name in self.apps or self._dock_windows.get(name):
             self._draw_running_dot(ctx, w, h)

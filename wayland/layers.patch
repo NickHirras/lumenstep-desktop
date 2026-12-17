@@ -52,7 +52,16 @@
  
  // Labwc honors server-side mode in the nested desktop.
  static void decoration_mode(void *data, struct zxdg_toplevel_decoration_v1 *decoration,
-@@ -134,7 +135,8 @@
+@@ -124,6 +125,7 @@
+   else if (strcmp(interface, zwlr_layer_shell_v1_interface.name) == 0)
+     {
+       wlconfig->layer_shell
+-	= wl_registry_bind(registry, name, &zwlr_layer_shell_v1_interface, 1);
++	= wl_registry_bind(registry, name, &zwlr_layer_shell_v1_interface,
++                           getenv("LUMEN_LAYER_CLIENT") ? MIN(version, 4) : 1);
+       NSDebugLog(@"wayland: found wlr-layer_shell interface");
+     }
+@@ -134,7 +136,8 @@
        output->wlconfig = wlconfig;
        output->scale = 1;
        output->output
@@ -62,7 +71,7 @@
        output->server_output_id = name;
        NSDebugLog(@"wayland: found output interface");
        wl_list_insert(wlconfig->output_list.prev, &output->link);
-@@ -153,7 +155,22 @@
+@@ -153,7 +156,22 @@
  }
  
  static void handle_global_remove(void *data, struct wl_registry *registry,
@@ -86,3 +95,23 @@
  
  static const struct wl_registry_listener registry_listener = {
      handle_global, handle_global_remove};
+--- a/Source/wayland/protocols/wlr-layer-shell-unstable-v1.xml
++++ b/Source/wayland/protocols/wlr-layer-shell-unstable-v1.xml
+@@ -25,7 +25,7 @@
+     THIS SOFTWARE.
+   </copyright>
+ 
+-  <interface name="zwlr_layer_shell_v1" version="3">
++  <interface name="zwlr_layer_shell_v1" version="4">
+     <description summary="create surfaces that are layers of the desktop">
+       Clients can use this interface to assign the surface_layer role to
+       wl_surfaces. Such surfaces are assigned to a "layer" of the output and
+@@ -94,7 +94,7 @@
+     </request>
+   </interface>
+ 
+-  <interface name="zwlr_layer_surface_v1" version="3">
++  <interface name="zwlr_layer_surface_v1" version="4">
+     <description summary="layer metadata interface">
+       An interface that may be implemented by a wl_surface, for surfaces that
+       are designed to be rendered as a layer of a stacked desktop-like

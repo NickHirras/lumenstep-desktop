@@ -9,7 +9,7 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. The [repository]
 - **Lumen** is a GNUstep theme. It changes how standard controls draw.
 - **LumenKit** currently supplies shared AppKit drawing functions in [kit/LumenKit.h](kit/LumenKit.h). It has no X11 dependencies of its own. The GNUstep backend handles communication with the display server.
 - **App integrations** arrange the controls and connect them to each application's own data and actions. They depend on the versions in the container images. The standalone demos use fixtures. In the personal session, Files opens Documents, Contacts and Calendar use local stores, and Mail opens local folders.
-- **The nested shell** uses GTK 3, gtk-layer-shell and Cairo to draw three Wayland surfaces under labwc. It launches apps and uses the foreign toplevel protocol through wlrctl to focus and manage windows. The personal desktop has network access. The demo stays offline. Use `./lumen desktop` for a temporary demo or `./lumen personal` for the [persistent profile](login/README.md).
+- **The nested shell** runs under labwc with either GTK 3 or the opt-in AppKit shell. It launches apps and uses the foreign toplevel protocol through wlrctl to focus and manage windows. The personal desktop has network access. The demo stays offline. Use `./lumen desktop` for a temporary demo or `./lumen personal` for the [persistent profile](login/README.md).
 - **System Settings** runs as a [GNUstep application](desktop/LumenSettings.m). The [shell service](desktop/settings.py) passes JSON state and accepts a fixed set of commands over an inherited Unix socket pair. The application owns navigation, search and editing. The shell owns live appearance, display rollback, audio, networking and the connection to the login seat.
 - **Unified headers** combine window controls and app tools in Files, Calendar, Contacts and Mail. The [AppKit header](desktop/LumenHeader.m) loads inside LumenStep. Native Files, Calendar, Contacts, Mail and Store use xdg-shell for interactive moves, maximize, minimize and the window menu. The other backend uses XWayland and the session’s F13 binding. The [window rules](desktop/config/rc.xml) match initial titles so secondary windows keep their own title bars. Check these titles when upgrading the Debian apps.
 - **Window decorations** share [Cairo artwork](desktop/decorations.py) and the [labwc theme](desktop/config/themerc). Labwc supplies shadows, invisible resize areas and rounded title bars. A [patch](desktop/rounded.patch) to the private wlroots 0.18.2 build clips Wayland toplevels and XWayland windows during compositing and hit testing. The [corner code](desktop/corners.h) blends edge pixels at the session’s 1× scale. The unified header sets WM_WINDOW_ROLE to `lumen-unified` to request rounded upper corners. Other clients keep their compositor title bar. Maximized and full-screen surfaces skip clipping.
@@ -21,30 +21,39 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. The [repository]
 
 ## AppKit shell migration
 
-Try the experimental layers with `LUMEN_SHELL_UI=appkit ./lumen desktop`. Omit the variable for the GTK desktop. The experiment runs only in the disposable native Podman session. Personal, mixed, Preview and installed sessions keep their current shell. The helper is built into the development image and is not shipped in the login packages.
+Try the native shell in the disposable desktop with `LUMEN_SHELL_UI=appkit ./lumen desktop`. The [installed session](login/README.md#choosing-the-shell) also has an opt-in switch. GTK remains the default and the recovery path. You can change shells without converting your saved settings or pins.
 
-[GNUstep Back](wayland/layers.patch) already supports layer-shell for some AppKit window levels. Those roles use a fixed top-left anchor and a one-pixel reservation. [DesktopLayers](wayland/DesktopLayers.inc) adds an explicit role before a borderless window is ordered front. Only the helper requests version 4 output names. The compositor supplies the logical wallpaper dimensions, including rotation and scaling. The dock reserves its own height and labwc adds the bottom margin. Dodge mode uses the existing `lumenstep-dock` overlay without a reservation. These surfaces never request keyboard focus. The backend still draws at one pixel per logical point, so scaled outputs can look soft.
+### Who owns each surface
 
-[The AppKit process](desktop/LumenShell.m) owns wallpaper and dock windows on each output, hover labels, display identification badges and the media key overlay. [The bridge](desktop/native_layers.py) sends settings, icon assets and wallpaper images over an inherited socket pair. The existing artwork and image decoders stay shared with Settings. Each message is a JSON line followed, where specified, by `length` bytes of PNG data. Dock clicks return an application key. The shell resolves it against the current pinned and running applications and handles launch or focus. The helper exits on EOF. If it exits, stalls or cannot use the required protocols, the session restores GTK surfaces without restarting applications.
+- [LumenShell](desktop/LumenShell.m) creates borderless GNUstep windows and uses LumenKit for drawing. [DesktopLayers](wayland/DesktopLayers.inc) assigns a Wayland layer role before each window is ordered front. The compositor supplies the logical output sizes. The panel reserves 36 points. In fixed mode the dock reserves its height plus the bottom margin. In dodge mode labwc moves the overlay as windows approach the bottom edge.
+- The [panel](desktop/NativePanel.inc) renders menus, submenus, shortcuts, disabled rows and checkmarks. [The menu bridge](desktop/native_panel.py) follows compositor focus and the existing registrar, observes DBusMenu and GMenu, and invokes the matching action. A popup can temporarily take keyboard focus. GTK clipboard actions wait for the original window to regain focus and re-enable the action.
+- The [dock](desktop/NativeDock.inc) and [All Apps](desktop/NativeLauncher.inc) send application IDs and selections back to the [launcher service](desktop/native_launcher.py). Installed sessions use the existing menu catalog, window groups and atomic pin store. The demo uses its bundled applications and an in-memory order. The [dock guide](docs/app-launcher.md) covers keyboard and pointer controls.
+- [Status and quick controls](desktop/NativeControls.inc) draw tray items, device controls and capture selection overlays. [Transient views](desktop/NativeDialogs.inc) handle the application switcher, Force Quit, logout and session restore. Capture, sound, networking, power, settings, notifications from tray applications and session management keep their existing service connections. System Settings and Screenshot & Recording remain separate AppKit processes.
+- [The bridge](desktop/native_layers.py) uses an inherited socket pair. Each JSON line can be followed by a length-delimited image. Blocking I/O runs outside both UI loops. The helper exits on EOF. If the helper dies, stalls or lacks a required protocol, the service restores GTK in place. Restarting the service itself remains the installed supervisor's job.
 
 ### Verification
 
-Run these checks from the project root. The native desktop and media tests require the helper to survive. The display test also kills it deliberately and checks GTK recovery.
+Run these checks from the project root. The native desktop tests require the helper to survive. The two-output test also kills it deliberately to exercise recovery.
 
 ```sh
-LUMEN_SHELL_UI=appkit ./lumen desktop-native-test
-LUMEN_SHELL_UI=appkit ./lumen media-keys-test
+export LUMEN_SHELL_UI=appkit
+./lumen desktop-native-test
+./lumen media-keys-test
+./lumen switcher-test
+./lumen unresponsive-test
+./lumen capture-test
 bash desktop/displays-test
+bash desktop/restore-test
+./lumen session-test trixie
+./lumen session-test sid
+LUMEN_TEST_FRESH=1 ./lumen session-test trixie
 ```
 
-The desktop test exercises GNUstep, GTK and Qt clients, including live Editor checkmarks and menu actions. The two-output test checks hotplug, 90° rotation at 1.5×, live wallpaper and dock settings. It saves `build/layers/identify.png`.
+The desktop test exercises GNUstep, GTK and Qt actions, live Editor checkmarks and clipboard transfers. Display tests cover hotplug, rotation, mixed scales, exclusive zones, drag cancellation, search, pinning and the fallback. The VM checks cover a packaged shell on the login seat. Unset `LUMEN_SHELL_UI` to run the GTK path.
 
-### Remaining stages
+### Before changing the default
 
-1. Finish dock interaction and accessibility. Transient right-click menus still require GTK. Integrate the installed launcher, pin reordering, drag and drop and All Apps before enabling the experiment outside the disposable session.
-2. Move the panel and global menu views to AppKit. Keep compositor focus tracking and the registrar in the service. Exercise DBusMenu and GMenu action groups, dynamic submenus, shortcuts, disabled items, checkmarks and popup grabs across toolkits and XWayland.
-3. Port tray, quick controls, capture, switcher, force-quit and restore views. Keep their service connections and the existing Settings socket separate. Check keyboard navigation and dismissals on monitor removal.
-4. Exercise mixed DPI, native buffer scaling, input methods and multi-seat hardware. Package the helper and test crash recovery with the installed supervisor, Preview isolation and both Debian suites before changing the default.
+The [scaled backing store](wayland/layer-scale.patch) uses the output's integer buffer scale and lets the compositor downsample for fractional scales. It caps extra pixels on large outputs. Test physical mixed-DPI displays, multiple seats and input methods before switching the default. The custom AppKit views have keyboard controls, but screen-reader support and composed input need further work. The service still uses GObject, GTK models, icon resolution, Cairo artwork and unmapped fallback views.
 
 ## Native GNUstep
 

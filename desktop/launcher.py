@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Search, browse and pin applications in the installed session."""
+import math
 from pathlib import Path
+import time
 import subprocess
 
+import cairo
 from gi.repository import Gtk, Gdk, Gio, GLib, GtkLayerShell as Layer, Pango
 from catalog import Catalog, Pins
 
@@ -129,6 +132,8 @@ class PinnedApps(Gtk.Box):
         self.keys = keys
         self.change = change
         self.preview = None
+        self.drift = {}
+        self.ticking = False
         self.targets = [Gtk.TargetEntry.new('application/x-lumenstep-pin', Gtk.TargetFlags.SAME_APP, 0)]
         self.drag_dest_set(Gtk.DestDefaults.MOTION | Gtk.DestDefaults.DROP, self.targets, Gdk.DragAction.MOVE)
         self.connect('drag-motion', self.motion)
@@ -139,7 +144,20 @@ class PinnedApps(Gtk.Box):
         button.key = key
         button.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, self.targets, Gdk.DragAction.MOVE)
         button.connect('drag-data-get', lambda w, c, d, *_: d.set(d.get_target(), 8, key.encode()))
+        button.connect('drag-begin', self.lift)
         button.connect('drag-end', self.reset)
+
+    def lift(self, button, context):
+        # Use the button's actual artwork (including the running dot) at
+        # dock scale. Keep its center under the pointer as the slot moves.
+        child = button.get_child()
+        width, height = child.get_allocated_width(), child.get_allocated_height()
+        scale = child.get_scale_factor()
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width*scale, height*scale)
+        surface.set_device_scale(scale, scale)
+        child.draw(cairo.Context(surface))
+        surface.set_device_offset(-width*scale//2, -(height//2+5)*scale)
+        Gtk.drag_set_icon_surface(context, surface)
 
     def slot(self, x):
         # Use fixed slots so moving a button under the pointer can't change the target.
@@ -147,6 +165,54 @@ class PinnedApps(Gtk.Box):
         if self.get_direction() == Gtk.TextDirection.RTL:
             return len(self.keys) - 1 - index
         return index
+
+    def animate(self):
+        if self.drift and not self.ticking:
+            self.last_tick = time.monotonic()
+            self.ticking = True
+            self.add_tick_callback(self.advance)
+
+    def advance(self, widget, clock):
+        now = time.monotonic()
+        dt = now - self.last_tick
+        self.last_tick = now
+        # Closed-form critically damped spring in slot units. Keep velocity
+        # across reversals and use elapsed time even if a frame was skipped.
+        decay = math.exp(-32 * dt)
+        for key, (x, velocity) in list(self.drift.items()):
+            delta = (velocity + 32 * x) * dt
+            x, velocity = (x + delta) * decay, (velocity - 32 * delta) * decay
+            if abs(x) < .003 and abs(velocity) < .1:
+                del self.drift[key]
+            else:
+                self.drift[key] = x, velocity
+        self.queue_draw()
+        self.ticking = bool(self.drift)
+        return self.ticking
+
+    def do_draw(self, ctx):
+        if not self.drift:
+            return Gtk.Box.do_draw(self, ctx)
+        step = (self.get_allocated_width() + self.get_spacing()) / len(self.keys)
+        if self.get_direction() == Gtk.TextDirection.RTL:
+            step = -step
+        for button in self.get_children():
+            ctx.save()
+            ctx.translate(round(self.drift.get(button.key, (0, 0))[0] * step), 0)
+            self.propagate_draw(button, ctx)
+            ctx.restore()
+        return False
+
+    def move_gap(self, source, index):
+        before = {child: i for i, child in enumerate(self.get_children())}
+        self.reorder_child(source, index)
+        self.drift.pop(source.key, None)
+        if self.get_settings().get_property('gtk-enable-animations'):
+            for i, child in enumerate(self.get_children()):
+                if child != source and i != before[child]:
+                    x, velocity = self.drift.get(child.key, (0, 0))
+                    self.drift[child.key] = (x + before[child] - i, velocity)
+            self.animate()
 
     def motion(self, box, context, x, y, timestamp):
         source = Gtk.drag_get_source_widget(context)
@@ -157,7 +223,7 @@ class PinnedApps(Gtk.Box):
             self.preview = (source, index)
             source.get_child().set_opacity(0)
             source.get_style_context().add_class('drop-slot')
-            self.reorder_child(source, index)
+            self.move_gap(source, index)
         return False
 
     def reset(self, *_):
@@ -165,17 +231,22 @@ class PinnedApps(Gtk.Box):
             source, _ = self.preview
             self.preview = None
             if source.get_parent() == self:
-                self.reorder_child(source, self.keys.index(source.key))
+                self.move_gap(source, self.keys.index(source.key))
                 source.get_child().set_opacity(1)
                 source.get_style_context().remove_class('drop-slot')
 
     def drop(self, box, context, x, y, data, info, timestamp):
         source = Gtk.drag_get_source_widget(context)
-        self.reset()
         if source is not None and source.get_parent() == self:
-            target = self.keys[self.slot(x)]
-            if source.key != target:
-                self.change(source.key, target)
+            index = self.slot(x)
+            target = self.keys[index]
+            if source.key != target and self.change(source.key, target) is not False:
+                # drag-leave can precede drag-data-received. Retarget the
+                # same spring in either case and finish it after the rebuild.
+                self.keys.remove(source.key)
+                self.keys.insert(index, source.key)
+                self.move_gap(source, index)
+        self.reset()
 
 
 class Launcher:
@@ -233,7 +304,6 @@ class Launcher:
         self.hint = Gtk.Label()
         self.hint.set_name('hint')
         self.box.add(self.hint)
-        self.dock()
         self.request = out / 'show-apps'
         self.monitor = Gio.File.new_for_path(str(self.request)).monitor_file(Gio.FileMonitorFlags.NONE, None)
         self.monitor.connect('changed', self.requested)
@@ -268,6 +338,8 @@ class Launcher:
         self.catalog.tree.connect('changed', self.refresh)
         if getattr(self.desktop, 'switcher', None) is not None:
             self.desktop.switcher.resolver.clear_cache()
+        if self.desktop.layers:
+            self.desktop.layers.launcher.refresh()
         self._sync_windows(rebuild=True)
         if self.window.get_visible():
             self.filters()
@@ -335,6 +407,8 @@ class Launcher:
         self.search.grab_focus()
 
     def toggle(self, *_, target=None):
+        if self.desktop.layers:
+            return self.desktop.layers.launcher.toggle()
         if self.window.get_visible():
             self.window.hide()
             return
@@ -401,8 +475,16 @@ class Launcher:
         if key == Gdk.KEY_Escape:
             self.window.hide()
         elif ctrl and key in (Gdk.KEY_Left, Gdk.KEY_Right):
-            index = self.categories.get_active() + (1 if key == Gdk.KEY_Right else -1)
-            self.categories.set_active(index % (1 + len(self.catalog.groups)))
+            direction = 1 if key == Gdk.KEY_Right else -1
+            if event.state & Gdk.ModifierType.SHIFT_MASK:
+                pins = self._pinned_keys()
+                if row and row.key in pins:
+                    index = pins.index(row.key) + direction
+                    if 0 <= index < len(pins):
+                        self.change(row.key, pins[index])
+            else:
+                index = self.categories.get_active() + direction
+                self.categories.set_active(index % (1 + len(self.catalog.groups)))
         elif row and row.key != SETTINGS and ctrl and key == Gdk.KEY_p:
             self.change(row.key, button=row.pin)
         elif self.search.has_focus() and row and key in (Gdk.KEY_Up, Gdk.KEY_Down):
@@ -456,9 +538,11 @@ class Launcher:
             self.pins.change(key, target)
         except OSError as error:
             self.desktop.settings.error(str(error))
-            return
+            return False
         if button:
             button.set_label(self.pin_label(key))
+        # Also called directly as a one-shot GLib idle callback. Returning
+        # True would toggle the pin again on every main loop iteration.
         GLib.idle_add(self._sync_windows_idle)
 
     def _sync_windows_idle(self):
@@ -481,50 +565,23 @@ class Launcher:
                           lambda w=win: self.desktop.focus_window(w)))
         return items
 
-    def context(self, button, event, key):
-        if event.button != 3:
-            return False
+    def menu_items(self, key):
         windows = list(self._windows_by_key.get(key) or ())
         choices = self._window_menu_items(windows)
-        if windows:
-            choices.append(('New Window', lambda: self.launch(key, new_window=True)))
-        else:
-            choices.append(('Open', lambda: self.launch(key)))
-        choices.append(('Remove from Dock', lambda: self.change(key)))
+        if key != SETTINGS and key in self.catalog.apps:
+            choices.append(('New Window' if windows else 'Open',
+                            lambda: self.launch(key, new_window=bool(windows))))
+            choices.append((self.pin_label(key), lambda: self.change(key)))
         if windows:
             close_label = 'Close All' if len(windows) > 1 else 'Close'
-            choices.append((close_label, lambda ws=windows: [self.desktop.close_window(w) for w in ws]))
-        self.desktop.show_menu(button, choices)
-        return True
+            choices.append((close_label, lambda: [self.desktop.close_window(w) for w in windows]))
+        return choices
 
-    def transient_context(self, button, event, group_key):
-        if event.button != 3:
-            return False
-        windows = list(self._windows_by_key.get(group_key) or ())
-        meta = self._transient_meta.get(group_key) or {}
-        desktop_key = meta.get('desktop_key')
-        choices = self._window_menu_items(windows)
-        if desktop_key and desktop_key in self.catalog.apps:
-            choices.append(('New Window', lambda k=desktop_key: self.launch(k, new_window=True)))
-            choices.append(('Pin to Dock', lambda k=desktop_key: self.change(k)))
-        if windows:
-            close_label = 'Close All' if len(windows) > 1 else 'Close'
-            choices.append((close_label, lambda ws=windows: [self.desktop.close_window(w) for w in ws]))
-        if choices:
+    def context(self, button, event, key):
+        if event.button == 3 and (choices := self.menu_items(key)):
             self.desktop.show_menu(button, choices)
             return True
         return False
-
-    def settings_context(self, button, event):
-        if event.button != 3:
-            return False
-        windows = list(self._windows_by_key.get(SETTINGS) or ())
-        if not windows:
-            return False
-        choices = self._window_menu_items(windows)
-        choices.append(('Close', lambda ws=windows: [self.desktop.close_window(w) for w in ws]))
-        self.desktop.show_menu(button, choices)
-        return True
 
     def _is_running(self, group_key, builtin_name=None):
         if self._windows_by_key.get(group_key):
@@ -559,8 +616,13 @@ class Launcher:
             self.build_dock(view)
 
     def build_dock(self, view):
+        if self.desktop.layers:
+            return self.desktop.layers.dock()
         dock = view.dock.get_child()
+        drift = {}
         for button in dock.get_children():
+            if isinstance(button, PinnedApps):
+                drift = button.drift.copy()
             button.destroy()
         view.buttons.clear()
         keys = self._pinned_keys()
@@ -587,6 +649,8 @@ class Launcher:
         if keys:
             pins = PinnedApps(keys, self.change, dock.get_spacing())
             dock.add(pins)
+            pins.drift = drift
+            pins.animate()
         for key in keys:
             app = self.catalog.apps[key]
             icon = app.get_icon()
@@ -599,8 +663,6 @@ class Launcher:
             child.connect_after('draw', self.running, key, name)
             button.connect('button-press-event', self.context, key)
             pins.bind_pin(button, key)
-            if icon:
-                button.drag_source_set_icon_gicon(icon)
 
         if transient:
             sep = Gtk.Box()
@@ -635,13 +697,13 @@ class Launcher:
                     dock.add(button)
                     child = area
                 view.buttons[group_key] = child
-                button.connect('button-press-event', self.transient_context, group_key)
+                button.connect('button-press-event', self.context, group_key)
 
         settings_btn = add('System Settings', Gio.ThemedIcon.new('preferences-system-symbolic'),
                            lambda _: self.desktop.settings.show())
         settings_child = settings_btn.get_child()
         view.buttons[SETTINGS] = settings_child
         settings_child.connect_after('draw', self.running, SETTINGS, None)
-        settings_btn.connect('button-press-event', self.settings_context)
+        settings_btn.connect('button-press-event', self.context, SETTINGS)
         view.dock.show_all()
         view.dock.resize(1, 1)

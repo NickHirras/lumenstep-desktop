@@ -5,6 +5,9 @@ set -eu
 root=/usr/lib/lumenstep
 export LUMEN_LOGIN=1 LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_OUT="$LUMEN_RUN/out"
 export GDK_BACKEND=wayland PYTHONDONTWRITEBYTECODE=1
+if [[ -z ${LUMEN_SHELL_UI:-} && -f ${XDG_CONFIG_HOME:-$HOME/.config}/lumenstep/appkit-shell ]]; then
+    export LUMEN_SHELL_UI=appkit
+fi
 export PATH="$root/bin:$PATH"
 source "$root/desktop/toolkit-env"
 if [[ -n ${DISPLAY:-} ]]; then

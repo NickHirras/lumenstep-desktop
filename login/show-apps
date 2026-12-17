@@ -1,7 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # This directory belongs to one compositor instance, even for concurrent logins.
-[ "${LUMEN_INSTALLED:-}" = 1 ] && [ -n "${LUMEN_RUN:-}" ] || exit 1
+if [ "${LUMEN_INSTALLED:-}" != 1 ]; then
+    # Preview and the offline desktop have a fixture catalog in AppKit.
+    [ "${LUMEN_SHELL_UI:-}" = appkit ] && [ "${0##*/}" = show-apps ] && [ "$#" = 0 ] || exit 1
+    out=${LUMEN_OUT:-${LUMEN_RUN:+$LUMEN_RUN/out}}
+    exec touch "${out:-/out}/show-apps"
+fi
+[ -n "${LUMEN_RUN:-}" ] || exit 1
 case "${0##*/}" in
     lumen-settings|SystemPreferences) set -- --settings ;;
 esac

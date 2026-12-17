@@ -5,9 +5,9 @@ The shortcut fires on release, so you can still use Super with another key.
 The grid at the left of the dock opens the same view.
 
 - Type a name, keyword or description. Use ↑ and ↓ to select a result, Enter to open it and Esc to close the launcher.
-- Pick a category from the menu or cycle through categories with Ctrl+← and Ctrl+→.
+- Click the category control or cycle through categories with Ctrl+← and Ctrl+→.
 - Click **Pin to Dock** or press Ctrl+P to toggle the selected app. Right-click a pinned icon to open, focus, start a new window, close, or remove it from the dock. Removing a pin leaves the application installed.
-- Drag a pinned icon along the dock. Other pins move aside to show where it will land. Release to save the new order or press Esc to cancel. All Apps and System Settings stay at the ends of the dock.
+- Drag a pinned icon along the dock. Neighbors slide aside as the icon crosses each slot. Reverse direction midway and they glide back from their current positions. Turning off GTK animations also disables this motion in the AppKit shell. Release to save the new order or press Esc to cancel. All Apps and System Settings stay fixed. For keyboard reordering, select a pinned app in All Apps and press Ctrl+Shift+← or Ctrl+Shift+→.
 - Running applications appear in the dock automatically. Pinned apps display a white running dot underneath when open; unpinned running apps (including additional LumenStep apps like Calculator and Terminal, third-party apps, and Chromium/Chrome installed web apps) appear in a transient section separated by a divider until their last window closes. Click any running icon to focus, unminimize, or cycle through its windows, or right-click a transient icon to pin or close it.
 
 The first layout uses installed favorites. Changes are saved as an ordered list of desktop file IDs in

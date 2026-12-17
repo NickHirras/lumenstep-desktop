@@ -49,7 +49,7 @@ class LayerTest(unittest.TestCase):
         wait_for(lambda: layers.sizes.keys() == outputs)
         for view in desktop.views.values():
             self.assertFalse(view.wall.get_mapped() or view.dock.get_mapped())
-            self.assertTrue(view.panel.get_mapped())
+            self.assertFalse(view.panel.get_mapped())
         self.assertFalse(subprocess.check_output(['wlrctl', 'toplevel', 'list']).strip())
         for output in outputs:
             wait_for(lambda: has_dock(capture(output)))
@@ -61,6 +61,63 @@ class LayerTest(unittest.TestCase):
         subprocess.run(['grim', '-s', '1', str(shell.OUT/'identify.png')], check=True)
         subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--off'], check=True)
         wait_for(lambda: layers.sizes.keys() == {'HEADLESS-2'})
+
+        # Drive the actual AppKit window, including cancellation and a
+        # reversal. pointer.py normalizes absolute positions to 1600x1000.
+        pointer = subprocess.Popen(['python3', '/desktop/pointer.py'], stdin=subprocess.PIPE, text=True)
+        self.addCleanup(pointer.wait, 3)
+        self.addCleanup(pointer.stdin.close)
+
+        def pump(seconds):
+            until = time.monotonic() + seconds
+            wait_for(lambda: time.monotonic() >= until)
+
+        def point(cmd):
+            print(cmd, file=pointer.stdin, flush=True)
+            pump(.065)
+
+        def tile(i):
+            point(f'{round((640 + (i-3)*66)*1600/1280)} 928')
+
+        before_order = desktop.dock_names.copy()
+        subprocess.run(['wtype', '-k', 'Shift_L'], check=True)
+        tile(0)
+        point('down')
+        tile(2)
+        tile(1)
+        point('up')
+        wait_for(lambda: desktop.dock_names[:2] == before_order[1::-1])
+        pump(.3)
+        tile(1)
+        point('down')
+        tile(3)
+        subprocess.run(['wtype', '-s', '120', '-k', 'Escape'], check=True)
+        pump(.15)
+        point('up')
+        pump(.3)
+        self.assertEqual(desktop.dock_names[:2], before_order[1::-1])
+        tile(1)
+        point('down')
+        tile(0)
+        point('up')
+        wait_for(lambda: desktop.dock_names == before_order)
+        tile(-1)
+        point('down')
+        point('up')
+        wait_for(lambda: layers.launcher.search is not None)
+        pump(.3)
+        subprocess.run(['wtype', '-s', '120', 'term'], check=True)
+        wait_for(lambda: layers.launcher.search['query'] == 'term')
+        subprocess.run(['wtype', '-s', '120', '-M', 'ctrl', '-k', 'p', '-m', 'ctrl'], check=True)
+        wait_for(lambda: 'Terminal' in desktop.dock_names)
+        subprocess.run(['wtype', '-s', '120', '-M', 'ctrl', '-M', 'shift', '-k', 'Left',
+                        '-m', 'shift', '-m', 'ctrl'], check=True)
+        wait_for(lambda: desktop.dock_names[-2] == 'Terminal')
+        subprocess.run(['wtype', '-s', '120', '-M', 'ctrl', '-k', 'p', '-m', 'ctrl'], check=True)
+        wait_for(lambda: desktop.dock_names == before_order)
+        subprocess.run(['wtype', '-s', '120', '-k', 'Escape'], check=True)
+        wait_for(lambda: layers.launcher.search is None)
+        self.assertFalse(subprocess.check_output(['wlrctl', 'toplevel', 'list']).strip())
 
         # Measure the change in work area, independent of the client frame.
         # A small dock frees 14 points. Dodge also frees the bottom margin.
@@ -86,6 +143,7 @@ class LayerTest(unittest.TestCase):
         subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--on', '--transform', '90',
                         '--pos', '1280,0', '--scale', '1.5'], check=True)
         wait_for(lambda: layers.sizes.get('HEADLESS-1') == (480, 853))
+        wait_for(lambda: layers.scales == {'HEADLESS-1': 2, 'HEADLESS-2': 1})
         wait_for(lambda: has_dock(capture('HEADLESS-1')))
         desktop.background = 'Dawn'
         layers.update_wallpaper()

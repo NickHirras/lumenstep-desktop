@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Installed launcher contract with an in-memory catalog and no real profile."""
+import unittest
+from unittest.mock import Mock, patch
+
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('GtkLayerShell', '0.1')
+from native_launcher import NativeLauncher, GRID, SETTINGS
+
+
+class NativeLauncherTest(unittest.TestCase):
+    def setUp(self):
+        self.layers = Mock(sizes={'screen': (1600, 1000)}, scales={'screen': 1})
+        self.desktop = self.layers.desktop
+        self.desktop.layers = self.layers
+        self.desktop.dock_names = []
+        self.apps = self.desktop.launcher
+        self.keys = [f'app{i}.desktop' for i in range(25)]
+        self.apps.catalog.apps = dict.fromkeys(self.keys + [SETTINGS])
+        self.apps.catalog.groups = {'Other': self.keys}
+        self.apps.catalog.search.return_value = self.keys
+        self.apps._pinned_keys.return_value = self.keys[:3]
+        self.launcher = NativeLauncher(self.layers)
+        self.launcher.tile = Mock(side_effect=lambda key: dict(key=key))
+        self.launcher.dock = Mock()
+
+    def test_ranked_pages_and_key_bursts(self):
+        self.launcher.dispatch(dict(kind='activate', key=GRID, output='screen'))
+        message = self.layers.send.call_args.kwargs
+        self.assertTrue(message['show'])
+        self.assertEqual(message['total'], 25)
+        self.assertEqual(len(message['rows']), 10)
+        self.assertTrue(message['rows'][2]['pinned'])
+        self.assertFalse(message['rows'][3]['pinned'])
+        with patch('native_launcher.GLib.idle_add') as idle:
+            for seq, query in enumerate(('a', 'ab', 'abc'), 1):
+                self.launcher.dispatch(dict(kind='launcherQuery', query=query, sequence=seq, group=1, start=22))
+            idle.assert_called_once()
+            idle.call_args.args[0]()
+        self.apps.catalog.search.assert_called_with('abc', 'Other')
+        message = self.layers.send.call_args.kwargs
+        self.assertEqual(message['sequence'], 3)
+        self.assertFalse(message['show'])
+        self.assertEqual([row['key'] for row in message['rows']], self.keys[22:])
+
+    def test_stale_catalog_and_fixed_tiles(self):
+        self.launcher.toggle()
+        self.launcher.dispatch(dict(kind='launcherPin', key=SETTINGS))
+        self.launcher.dispatch(dict(kind='reorder', key=self.keys[0], target=SETTINGS))
+        self.launcher.dispatch(dict(kind='reorder', key=self.keys[4], target=self.keys[0]))
+        self.launcher.dispatch(dict(kind='launcherMove', key=self.keys[0], direction=-1))
+        self.apps.change.assert_not_called()
+        self.launcher.dispatch(dict(kind='launcherMove', key=self.keys[0], direction=1))
+        self.apps.change.assert_called_once_with(self.keys[0], self.keys[1])
+        del self.apps.catalog.apps[self.keys[0]]
+        self.launcher.dispatch(dict(kind='launcherOpen', key=self.keys[0]))
+        self.apps.launch.assert_not_called()
+        self.launcher.dispatch(dict(kind='launcherOpen', key=self.keys[1]))
+        self.apps.launch.assert_called_once_with(self.keys[1])
+        self.assertIsNone(self.launcher.search)
+
+    def test_menu_actions_expire_at_next_open_or_dismissal(self):
+        action = Mock()
+        self.apps.menu_items.return_value = [('New Window', action)]
+        request = dict(kind='launcherContext', key=self.keys[0], output='screen', offset=20, bottom=100)
+        self.launcher.dispatch(request)
+        first = self.layers.send.call_args.kwargs['generation']
+        self.launcher.dispatch(request)
+        second = self.layers.send.call_args.kwargs['generation']
+        self.launcher.dispatch(dict(kind='launcherAction', index=0, generation=first))
+        self.launcher.dispatch(dict(kind='launcherAction', index=-1, generation=second))
+        action.assert_not_called()
+        self.launcher.dispatch(dict(kind='launcherAction', index=0, generation=second))
+        self.launcher.dispatch(dict(kind='launcherAction', index=0, generation=second))
+        action.assert_called_once()
+        self.launcher.dispatch(request)
+        self.launcher.dispatch(dict(kind='launcherClosed'))
+        self.launcher.dispatch(dict(kind='launcherAction', index=0, generation=second+1))
+        action.assert_called_once()
+
+
+if __name__ == '__main__':
+    unittest.main()

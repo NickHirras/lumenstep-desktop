@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+--- a/Headers/wayland/WaylandServer.h
++++ b/Headers/wayland/WaylandServer.h
+@@ -193,6 +193,7 @@
+   struct zwlr_layer_surface_v1 *layer_surface;
+   struct output		*output;
+   CairoSurface		       *wcs;
++  int desktop_scale; // nonzero only on explicit shell layer surfaces
+ };
+ 
+ struct window *get_window_with_id(WaylandConfig *wlconfig, int winid);
+--- a/Source/wayland/WaylandServer.m
++++ b/Source/wayland/WaylandServer.m
+@@ -113,7 +113,8 @@
+   else if (strcmp(interface, wl_compositor_interface.name) == 0)
+     {
+       wlconfig->compositor
+-	= wl_registry_bind(registry, name, &wl_compositor_interface, 1);
++	= wl_registry_bind(registry, name, &wl_compositor_interface,
++                           getenv("LUMEN_LAYER_CLIENT") ? MIN(version, 3) : 1);
+       NSDebugLog(@"wayland: found compositor interface");
+     }
+   else if (strcmp(interface, wl_shm_interface.name) == 0)
+--- a/Source/cairo/WaylandCairoShmSurface.m
++++ b/Source/cairo/WaylandCairoShmSurface.m
+@@ -212,7 +212,8 @@
+ 
+   // Draw into a private persistent Cairo image surface and copy completed frames
+   // into a non-busy wl_shm buffer on flush so resizes never show empty or torn buffers.
+-  _surface = cairo_image_surface_create(cairo_fmt, width, height);
++  int scale = window->desktop_scale ?: 1;
++  _surface = cairo_image_surface_create(cairo_fmt, width * scale, height * scale);
+   if (_surface == NULL || cairo_surface_status(_surface) != CAIRO_STATUS_SUCCESS)
+     {
+       if (_surface)
+@@ -224,6 +225,7 @@
+       return nil;
+     }
+ 
++  if (scale > 1) cairo_surface_set_device_scale(_surface, scale, scale);
+   window->buffer_drawn = NO;
+   window->buffer_needs_attach = NO;
+   window->wcs = self;
+@@ -262,8 +264,11 @@
+     {
+       return NSZeroSize;
+     }
+-  return NSMakeSize(cairo_image_surface_get_width(_surface),
+-		    cairo_image_surface_get_height(_surface));
++  // CairoGState computes its transform using logical point dimensions.
++  double sx, sy;
++  cairo_surface_get_device_scale(_surface, &sx, &sy);
++  return NSMakeSize(cairo_image_surface_get_width(_surface) / sx,
++		    cairo_image_surface_get_height(_surface) / sy);
+ }
+ 
+ - (struct pool_buffer *)acquireBufferForWidth:(int)width
+@@ -331,14 +336,15 @@
+   if (width <= 0 || height <= 0) return;
+ 
+   // Ignore flushes for a stale surface after a resize already changed window size.
+-  if (width != (int)window->width || height != (int)window->height)
++  int scale = window->desktop_scale ?: 1;
++  if (width != (int)window->width * scale || height != (int)window->height * scale)
+     {
+       return;
+     }
+ 
+   // Wait for the full window redraw after a resize before presenting the new buffer.
+   if (window->resize_pending &&
+-      (NSWidth(rect) + 1.0 < width || NSHeight(rect) + 1.0 < height))
++      (NSWidth(rect) + 1.0 < window->width || NSHeight(rect) + 1.0 < window->height))
+     {
+       return;
+     }
+@@ -384,8 +390,10 @@
+     }
+ 
+   buf->busy = true;
++  if (window->desktop_scale && wl_surface_get_version(window->surface) >= 3)
++    wl_surface_set_buffer_scale(window->surface, scale);
+   wl_surface_attach(window->surface, buf->buffer, 0, 0);
+-  wl_surface_damage(window->surface, 0, 0, width, height);
++  wl_surface_damage(window->surface, 0, 0, window->width, window->height);
+   wl_surface_commit(window->surface);
+   wl_display_flush(window->wlconfig->display);
+ }

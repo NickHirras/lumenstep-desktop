@@ -2,6 +2,7 @@
 #import "../kit/LumenKit.h"
 #import <GNUstepGUI/GSDisplayServer.h>
 #include <sys/socket.h>
+#include <time.h>
 
 // The inherited socket carries events only. App identifiers are opaque keys
 // resolved by the service, never commands supplied by the view.
@@ -17,6 +18,8 @@ static int number(NSDictionary *message, NSString *key) {
 
 @interface GSDisplayServer (DesktopLayers)
 - (NSArray *)desktopOutputs;
+- (int)desktopBufferScaleForWindow:(int)win size:(NSSize)size;
+- (void)desktopKeyboard:(unsigned)mode forWindow:(int)win top:(int)top left:(int)left;
 - (BOOL)setDesktopLayer:(unsigned)layer forWindow:(int)win output:(NSString *)name
               namespace:(NSString *)space anchors:(unsigned)anchors
                    size:(NSSize)size zone:(int)zone bottom:(int)margin
@@ -28,10 +31,16 @@ enum { Background = 0, Top = 2, Overlay = 3, BottomEdge = 2, AllEdges = 15 };
 @interface LayerWindow : NSWindow {
     NSString *output;
     NSSize configured;
+    int bufferScale;
+    BOOL keyboard;
 }
 - (id)initOn:(NSString *)name view:(NSView *)view role:(NSString *)role
        layer:(unsigned)layer anchors:(unsigned)anchors zone:(int)zone bottom:(int)margin;
 - (NSString *)output;
+- (int)bufferScale;
+- (void)refreshBufferScale;
+- (void)setKeyboardActive:(BOOL)active;
+- (void)setTop:(int)top left:(int)left keyboardOnDemand:(BOOL)onDemand;
 @end
 
 @implementation LayerWindow
@@ -46,9 +55,12 @@ enum { Background = 0, Top = 2, Overlay = 3, BottomEdge = 2, AllEdges = 15 };
     [self setBackgroundColor:[NSColor clearColor]];
     [self setContentView:view];
     NSSize size = anchors == AllEdges ? NSZeroSize : [view bounds].size;
+    if ((anchors & 12) == 12) size.width = 0;
+    BOOL passive = [role isEqual:@"lumenstep-background"] || [role isEqual:@"lumenstep-identify"] ||
+                   [role isEqual:@"lumenstep-tooltip"] || [role isEqual:@"lumenstep-osd"];
     if (![GSCurrentServer() setDesktopLayer:layer forWindow:[self windowNumber] output:name
           namespace:role anchors:anchors size:size zone:zone bottom:margin
-          clickThrough:![role isEqual:@"lumenstep-dock"]]) {
+          clickThrough:passive]) {
         NSLog(@"Cannot assign %@ on %@", role, name);
         exit(1);
     }
@@ -56,26 +68,64 @@ enum { Background = 0, Top = 2, Overlay = 3, BottomEdge = 2, AllEdges = 15 };
     return self;
 }
 - (NSString *)output { return output; }
-- (void)sendEvent:(NSEvent *)event {
-    // These panels never become key. Route pointer tracking to their view.
-    if ([self acceptsMouseMovedEvents]) {
-        switch ([event type]) {
-            case NSMouseEntered:
-            case NSMouseMoved: [[self contentView] mouseMoved:event]; return;
-            case NSMouseExited: [[self contentView] mouseExited:event]; return;
-            default: break;
-        }
-    }
-    [super sendEvent:event];
+- (void)setKeyboardActive:(BOOL)active {
+    keyboard = active;
+    [GSCurrentServer() desktopKeyboard:active forWindow:[self windowNumber] top:-1 left:0];
 }
-- (BOOL)canBecomeKeyWindow { return NO; }
+- (void)setTop:(int)top left:(int)left keyboardOnDemand:(BOOL)onDemand {
+    keyboard = onDemand;
+    [GSCurrentServer() desktopKeyboard:onDemand ? 2 : 0 forWindow:[self windowNumber] top:top left:left];
+}
+- (void)sendEvent:(NSEvent *)event {
+    // Each layer owns a single custom view. Avoid AppKit changing the key
+    // window when a non-activating panel receives a pointer event.
+    NSView *view = [self contentView];
+    switch ([event type]) {
+        case NSKeyDown: if (keyboard) [view keyDown:event]; return;
+        case NSKeyUp: return;
+        case NSLeftMouseDown: [view mouseDown:event]; return;
+        case NSLeftMouseUp: [view mouseUp:event]; return;
+        case NSLeftMouseDragged: [view mouseDragged:event]; return;
+        case NSRightMouseDown: [view rightMouseDown:event]; return;
+        case NSRightMouseUp: [view rightMouseUp:event]; return;
+        case NSOtherMouseDown: [view otherMouseDown:event]; return;
+        case NSOtherMouseUp: [view otherMouseUp:event]; return;
+        case NSScrollWheel: [view scrollWheel:event]; return;
+        case NSMouseEntered:
+        case NSMouseMoved: [view mouseMoved:event]; return;
+        case NSMouseExited: [view mouseExited:event]; return;
+        default: [super sendEvent:event];
+    }
+}
+- (BOOL)canBecomeKeyWindow { return keyboard; }
 - (BOOL)canBecomeMainWindow { return NO; }
+- (int)bufferScale { return bufferScale; }
 - (void)layerConfigured:(NSSize)size {
-    if (NSEqualSizes(configured, size)) return;
+    GSDisplayServer *server = GSCurrentServer();
+    int scale = [server respondsToSelector:@selector(desktopBufferScaleForWindow:size:)]
+        ? [server desktopBufferScaleForWindow:[self windowNumber] size:size] : 1;
+    if (NSEqualSizes(configured, size) && bufferScale == scale) return;
     configured = size;
-    if (!NSEqualSizes([self frame].size, size)) [self setContentSize:size];
+    BOOL newScale = MAX(1,bufferScale) != scale;
+    bufferScale = scale;
+    if (!NSEqualSizes([self frame].size, size)) {
+        [self setContentSize:size];
+    } else if (newScale) {
+        // A panel or dock can keep its point size across a scale change.
+        // In that case AppKit won't rebuild its Cairo backing store for us.
+        [server setWindowdevice:[self windowNumber] forContext:[self graphicsContext]];
+        [[self graphicsContext] GSReplaceGState:[self gState]];
+    }
     [self display];
     [[NSNotificationCenter defaultCenter] postNotificationName:@"LayerConfigured" object:self];
+}
+- (void)refreshBufferScale {
+    if ([self isVisible] && configured.width > 0) [self layerConfigured:configured];
+}
+- (void)layerEnteredOutput:(NSString *)name {
+    [output release];
+    output = [name copy];
+    [self performSelector:@selector(refreshBufferScale) withObject:nil afterDelay:0];
 }
 - (void)layerClosed {
     [self performSelector:@selector(close) withObject:nil afterDelay:0];
@@ -143,6 +193,22 @@ static NSColor *rgba(NSArray *values) {
     return [NSColor colorWithCalibratedRed:[[values objectAtIndex:0] doubleValue]/255
         green:[[values objectAtIndex:1] doubleValue]/255 blue:[[values objectAtIndex:2] doubleValue]/255
         alpha:[[values objectAtIndex:3] doubleValue]];
+}
+
+static NSDictionary *shellFont(int size, BOOL bold, NSColor *ink) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:LMFont(size, bold), NSFontAttributeName,
+            ink, NSForegroundColorAttributeName, nil];
+}
+
+static void shellText(NSString *s, NSRect r, NSDictionary *font) {
+    if (![s length]) return;
+    [LMFit(s, r.size.width, font) drawAtPoint:NSMakePoint(round(r.origin.x),
+        round(NSMidY(r)-[s sizeWithAttributes:font].height/2)) withAttributes:font];
+}
+
+static void shellRound(NSRect r, NSColor *fill) {
+    [fill setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:6 yRadius:6] fill];
 }
 
 @interface MediaPill : NSView {
@@ -228,130 +294,17 @@ static NSColor *rgba(NSArray *values) {
 }
 @end
 
-@interface Dock : NSView {
-    NSDictionary *state;
-    NSMutableArray *images;
-    int size, pinned, hover, pressed;
-    BOOL separated;
-    LayerWindow *tip;
-}
-- (id)initWithState:(NSDictionary *)message width:(CGFloat)width;
-@end
-@implementation Dock
-- (id)initWithState:(NSDictionary *)message width:(CGFloat)width {
-    NSArray *tiles = [message objectForKey:@"tiles"];
-    int count = [tiles count];
-    pinned = number(message, @"pinned");
-    separated = count > pinned;
-    int gap = separated ? 13 : 0;
-    size = MIN(number(message, @"size"), MAX(16, (int)(width-40-gap)/MAX(1,count)-14));
-    self = [super initWithFrame:NSMakeRect(0,0,16+count*(size+14)+gap,size+26)];
-    state = [message retain];
-    images = [NSMutableArray new];
-    for (NSDictionary *tile in tiles) {
-        NSData *data = [[NSData alloc] initWithBase64EncodedString:[tile objectForKey:@"image"] options:0];
-        NSImage *icon = [[NSImage alloc] initWithData:data];
-        [images addObject:icon];
-        [icon release];
-        [data release];
-    }
-    hover = pressed = -1;
-    return self;
-}
-- (BOOL)dodge { return number(state, @"dodge") != 0; }
-- (NSRect)slot:(int)i {
-    return NSMakeRect(9+i*(size+14)+(i>=pinned ? 13 : 0), 5, size+12, size+16);
-}
-- (int)hit:(NSEvent *)event {
-    NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
-    for (int i=0; i<[images count]; i++)
-        if (NSPointInRect(point, [self slot:i])) return i;
-    return -1;
-}
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (void)hideTip {
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showTip) object:nil];
-    [tip close];
-    [tip release];
-    tip = nil;
-}
-- (void)showTip {
-    if (hover < 0 || ![[self window] isVisible]) return;
-    NSDictionary *tile = [[state objectForKey:@"tiles"] objectAtIndex:hover];
-    DockTip *view = [[DockTip alloc] initWithTitle:[tile objectForKey:@"title"]
-        center:NSMidX([self slot:hover]) width:[self bounds].size.width];
-    tip = [[LayerWindow alloc] initOn:[(LayerWindow *)[self window] output] view:view
-        role:@"lumenstep-tooltip" layer:Overlay anchors:BottomEdge zone:-1 bottom:[self bounds].size.height+21];
-    [view release];
-}
-- (void)viewWillMoveToWindow:(NSWindow *)window {
-    [self hideTip];
-    [super viewWillMoveToWindow:window];
-}
-- (void)mouseMoved:(NSEvent *)event {
-    int next = [self hit:event];
-    if (next != hover) {
-        [self hideTip];
-        hover = next;
-        if (hover >= 0) [self performSelector:@selector(showTip) withObject:nil afterDelay:.45];
-        [self setNeedsDisplay:YES];
-    }
-}
-- (void)mouseExited:(NSEvent *)event {
-    [self hideTip];
-    hover = -1;
-    [self setNeedsDisplay:YES];
-}
-- (void)mouseDown:(NSEvent *)event {
-    [self hideTip];
-    pressed = [self hit:event];
-}
-- (void)mouseUp:(NSEvent *)event {
-    if (pressed >= 0 && pressed == [self hit:event]) {
-        NSDictionary *tile = [[state objectForKey:@"tiles"] objectAtIndex:pressed];
-        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"activate", @"kind",
-                   [tile objectForKey:@"key"], @"key", nil]);
-    }
-    pressed = -1;
-}
-- (void)drawRect:(NSRect)rect {
-    NSRectFillUsingOperation(rect, NSCompositeClear);
-    NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds],.5,.5)
-                                                          xRadius:23 yRadius:23];
-    [rgba([state objectForKey:@"fill"]) setFill];
-    [plate fill];
-    [rgba([state objectForKey:@"border"]) setStroke];
-    [plate stroke];
-    if (separated) {
-        CGFloat x = NSMinX([self slot:pinned])-7.5;
-        [NSBezierPath strokeLineFromPoint:NSMakePoint(x,16) toPoint:NSMakePoint(x,size+10)];
-    }
-    for (int i=0; i<[images count]; i++) {
-        NSRect slot = [self slot:i];
-        if (i == hover) {
-            [[NSColor colorWithCalibratedWhite:1 alpha:number(state, @"dark") ? .16 : .19] setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:slot xRadius:15 yRadius:15] fill];
-        }
-        [[images objectAtIndex:i] drawInRect:NSInsetRect(slot,6,8) fromRect:NSZeroRect
-                                   operation:NSCompositeSourceOver fraction:1];
-        if (number([[state objectForKey:@"tiles"] objectAtIndex:i], @"running")) {
-            NSRect dot = NSMakeRect(NSMidX(slot)-3,5,6,6);
-            [[NSColor colorWithCalibratedWhite:0 alpha:.28] setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
-            [[NSColor whiteColor] setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(dot,.6,.6)] fill];
-        }
-    }
-}
-- (void)dealloc {
-    [state release];
-    [self hideTip];
-    [images release];
-    [super dealloc];
-}
-@end
+#include "NativeDock.inc"
+#include "NativeControls.inc"
+#include "NativePanel.inc"
+#include "NativeLauncher.inc"
+#include "NativeDialogs.inc"
 
 @interface Shell : NSObject {
+    NativeLauncher *launcher;
+    NativePanel *panel;
+    NativeControls *controls;
+    NativeDialogs *dialogs;
     NSMutableDictionary *walls, *docks, *badges;
     NSDictionary *dockState;
     LayerWindow *osd;
@@ -369,6 +322,7 @@ static NSColor *rgba(NSArray *values) {
     LayerWindow *current = [docks objectForKey:name];
     if (current && NSEqualSizes([current frame].size, [view frame].size) &&
         [(Dock *)[current contentView] dodge] == dodge) {
+        [view continueMotionFrom:(Dock *)[current contentView]];
         [current setContentView:view];
         [current display];
         [view release];
@@ -387,6 +341,7 @@ static NSColor *rgba(NSArray *values) {
     if (![[window contentView] isKindOfClass:[Wallpaper class]]) return;
     NSSize size = [window frame].size;
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"size", @"kind", [window output], @"output",
+        [NSNumber numberWithInt:[window bufferScale]], @"scale",
         [NSNumber numberWithInt:size.width], @"width", [NSNumber numberWithInt:size.height], @"height", nil]);
     [self performSelector:@selector(showDock:) withObject:[window output] afterDelay:0];
 }
@@ -410,6 +365,12 @@ static NSColor *rgba(NSArray *values) {
         [win release];
         [wall release];
     }
+    for (NSWindow *window in [NSApp windows])
+        if ([window isKindOfClass:[LayerWindow class]]) [(LayerWindow *)window refreshBufferScale];
+    [launcher syncOutputs:walls];
+    [panel syncOutputs:walls];
+    [controls syncOutputs:walls];
+    [dialogs syncOutputs:walls];
 }
 - (void)outputsChanged:(NSNotification *)note {
     [self performSelector:@selector(syncOutputs) withObject:nil afterDelay:0];
@@ -456,9 +417,18 @@ static NSColor *rgba(NSArray *values) {
     NSString *kind = [message objectForKey:@"kind"];
     if ([kind isEqual:@"ping"]) {
         sendEvent([NSDictionary dictionaryWithObject:@"pong" forKey:@"kind"]);
+    } else if ([kind hasPrefix:@"launcher"]) {
+        [launcher receive:message];
+    } else if ([kind hasPrefix:@"panel"]) {
+        [panel receive:message];
+    } else if ([kind isEqual:@"mediaControls"] || [kind isEqual:@"controlCapture"]) {
+        [controls receive:message];
+    } else if ([kind hasPrefix:@"dialog"]) {
+        [dialogs receive:message];
     } else if ([kind isEqual:@"wallpaper"]) {
         LayerWindow *wall = [walls objectForKey:[message objectForKey:@"output"]];
-        if (!wall || !NSEqualSizes([wall frame].size,
+        if (!wall || (number(message, @"scale") && number(message, @"scale") != [wall bufferScale]) ||
+            !NSEqualSizes([wall frame].size,
                 NSMakeSize(number(message, @"width"), number(message, @"height")))) return;
         NSImage *image = [[NSImage alloc] initWithData:[message objectForKey:@"data"]];
         if (!image) exit(1);
@@ -500,6 +470,10 @@ static NSColor *rgba(NSArray *values) {
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     if (![GSCurrentServer() respondsToSelector:@selector(desktopOutputs)] ||
         ![[GSCurrentServer() desktopOutputs] count]) exit(1);
+    launcher = [NativeLauncher new];
+    panel = [NativePanel new];
+    controls = [NativeControls new];
+    dialogs = [NativeDialogs new];
     walls = [NSMutableDictionary new];
     docks = [NSMutableDictionary new];
     badges = [NSMutableDictionary new];

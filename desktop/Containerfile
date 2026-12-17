@@ -145,5 +145,6 @@ COPY gnumail gnumail
 RUN bash gnumail/build.sh && cp -r build/mail/MailDemo.bundle /opt/ && python3 gnumail/seed.py /mail-seed && \
     chmod -R a+rX /work/gnumail /opt/MailDemo.bundle /mail-seed
 
-COPY desktop/LumenShell.m desktop/build-shell desktop/
-RUN bash desktop/build-shell
+COPY desktop/LumenShell.m desktop/Native*.inc desktop/build-shell desktop/
+COPY login/show-apps /usr/lib/lumenstep/show-apps
+RUN chmod 755 /usr/lib/lumenstep/show-apps && bash desktop/build-shell

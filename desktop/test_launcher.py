@@ -105,6 +105,82 @@ window.destroy()
 """], cwd=HERE, env=dict(os.environ, HOME=tmp, GDK_BACKEND='x11', XDG_CONFIG_HOME=tmp,
                          DBUS_SESSION_BUS_ADDRESS='disabled:'), check=True)
 
+    @unittest.skipUnless(shutil.which('xvfb-run') and shutil.which('xauth'), 'requires Xvfb and xauth')
+    def test_pin_motion(self):
+        with TemporaryDirectory() as tmp:
+            subprocess.run(['xvfb-run', '-a', sys.executable, '-B', '-c', """
+from unittest.mock import Mock, patch
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('GtkLayerShell', '0.1')
+from launcher import Gtk, PinnedApps
+import cairo
+import time
+
+window = Gtk.OffscreenWindow()
+window.set_default_size(300, 80)
+pins = PinnedApps(list('ABC'), Mock(return_value=None), 0)
+window.add(pins)
+for key in pins.keys:
+    button = Gtk.Button()
+    child = Gtk.DrawingArea()
+    child.set_size_request(26, 26)
+    child.set_halign(Gtk.Align.CENTER)
+    if key == 'A':
+        def paint(_, ctx):
+            ctx.set_source_rgb(1, 0, 1)
+            ctx.paint()
+        child.connect('draw', paint)
+    button.add(child)
+    pins.add(button)
+    pins.bind_pin(button, key)
+window.show_all()
+
+def frame():
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+    pb = window.get_pixbuf()
+    data = pb.get_pixels()
+    line = 40 * pb.get_rowstride()
+    xs = [x for x in range(300)
+          if data[line+x*4:line+x*4+3] == bytes((255, 0, 255))]
+    assert xs, 'moving icon disappeared'
+    return (min(xs) + max(xs)) / 2
+
+def follow():
+    t = time.monotonic()
+    positions = []
+    while time.monotonic() - t < .4:
+        positions.append(frame())
+        time.sleep(.006)
+    return positions
+
+origin = frame()
+with patch.object(Gtk, 'drag_get_source_widget', return_value=button):
+    pins.motion(pins, None, 50, 40, 0)
+    forward = follow()
+    assert len(set(forward)) >= 4 and abs(forward[-1]-origin-100) < 2, forward
+    assert not pins.ticking
+    pins.reset()
+    reverse = follow()
+    assert len(set(reverse)) >= 4 and reverse[-1] == origin, reverse
+    pins.motion(pins, None, 50, 40, 0)
+    time.sleep(.05)
+    frame()
+    x, speed = pins.drift['A']
+    pins.motion(pins, None, 250, 40, 0)
+    assert pins.drift['A'] == (1+x, speed)
+    pins.reset()
+    follow()
+    pins.get_settings().set_property('gtk-enable-animations', False)
+    pins.motion(pins, None, 50, 40, 0)
+    assert not pins.ticking
+    pins.drop(pins, None, 50, 40, None, 0, 0)
+    assert pins.keys == list('CAB')
+window.destroy()
+"""], cwd=HERE, env=dict(os.environ, HOME=tmp, GDK_BACKEND='x11', XDG_CONFIG_HOME=tmp,
+                         DBUS_SESSION_BUS_ADDRESS='disabled:'), check=True)
+
     def test_stock_launchers(self):
         from unittest.mock import Mock
         from catalog import native_entries

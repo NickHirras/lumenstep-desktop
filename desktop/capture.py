@@ -1126,6 +1126,9 @@ class Capture:
     def _update_indicator_tooltip(self):
         for button in self.indicators:
             self._update_button(button)
+        layers = getattr(self.desktop, "layers", None)
+        if layers:
+            layers.panel.changed()
 
     def _update_button(self, button):
         ctx = button.get_style_context()
@@ -1400,7 +1403,11 @@ class Capture:
                     GLib.timeout_add(180, self._schedule_or_execute)
                 else:
                     self.show_dialog()
-            self.overlay = CaptureOverlay(pick_mode, self.windows, on_picked, outputs=self.outputs)
+            layers = getattr(self.desktop, 'layers', None)
+            if layers and self.outputs and {o['name'] for o in self.outputs} == layers.sizes.keys():
+                self.overlay = layers.controls.start_pick(pick_mode, self.windows, self.outputs, on_picked)
+            else:
+                self.overlay = CaptureOverlay(pick_mode, self.windows, on_picked, outputs=self.outputs)
             return False
 
         GLib.timeout_add(140, open_overlay)

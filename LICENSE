@@ -18,7 +18,8 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 See LICENSES/LGPL-2.1-or-later.txt.
 
 The additions to wayland/backend.patch, wayland/WaylandDrag.inc,
-wayland/layers.patch and wayland/DesktopLayers.inc use LGPL-2.1-or-later.
+wayland/layers.patch, wayland/layer-scale.patch and wayland/DesktopLayers.inc
+use LGPL-2.1-or-later.
 wayland/WaylandPasteboard.m uses GPL-3.0-or-later with the GNUstep
 pasteboard server. See LICENSES/GPL-3.0-or-later.txt.
 

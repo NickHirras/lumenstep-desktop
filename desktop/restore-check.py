@@ -148,6 +148,10 @@ elif phase == 'save':
 
     def accept():
         capture('logout')
+        if desktop.layers:
+            assert 'logout' in desktop.layers.dialogs.visible
+            subprocess.Popen(['wtype', '-k', 'Shift_L', '-s', '150', '-k', 'Tab', '-k', 'Return'])
+            return False
         dialog = next(w for w in shell.Gtk.Window.list_toplevels() if isinstance(w, shell.Gtk.MessageDialog))
         dialog.response(shell.Gtk.ResponseType.ACCEPT)
         return False
@@ -165,7 +169,7 @@ else:
     wait(.8)
     assert not STATE.exists()
     if phase == 'skip':
-        keys('-k', 'Escape')
+        keys('-k', 'Shift_L', '-s', '150', '-k', 'Escape')
         wait(3)
         assert not desktop.switcher.live_windows
     else:
@@ -200,4 +204,6 @@ else:
         history = app_layout('Files', windows['GWorkspace']['pid'])
         assert history == saved['files'], history
     desktop.switcher.shutdown()
+if os.getenv('LUMEN_SHELL_UI') == 'appkit':
+    assert desktop.layers, 'AppKit helper unavailable'
 print('Verified', phase)

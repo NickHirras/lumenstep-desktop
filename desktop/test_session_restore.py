@@ -113,6 +113,8 @@ class RestoreTests(unittest.TestCase):
             for pref, reopen, accept in [('None', True, True), (preferences.RESTORE, False, True),
                                          (preferences.RESTORE, True, False)]:
                 desktop = Mock()
+                desktop.layers = None
+                desktop.confirm_logout = lambda remember: shell.Desktop.confirm_logout(desktop, remember)
                 desktop.preferences.startup = pref
                 toggle = checkbox.return_value
                 toggle.get_active.return_value = reopen
@@ -176,6 +178,53 @@ class RestoreTests(unittest.TestCase):
             self.assertNotIn('secret', json.dumps(state))
             self.assertIn('/work', json.dumps(state))
             self.assertFalse(session.app_layout('Terminal', 43))
+
+
+class NativeDialogTests(unittest.TestCase):
+    def setUp(self):
+        from appearance import compute_palette, DEFAULT_ACCENT
+        from native_dialogs import NativeDialogs
+        self.layers = Mock()
+        self.desktop = self.layers.desktop
+        appearance = self.desktop.settings.appearance
+        appearance.state = {'font_family': 'Inter'}
+        appearance.effective_palette.return_value = compute_palette('light', DEFAULT_ACCENT, False)
+        self.dialogs = NativeDialogs(self.layers)
+
+    def test_stale_confirmation_cannot_quit_new_target(self):
+        self.dialogs.show('force')
+        old = self.dialogs.serial
+        self.dialogs.hide('force')
+        self.dialogs.show('force')
+        self.dialogs.dispatch(dict(name='force', action='primary', serial=old))
+        self.desktop.unresponsive._activate_primary.assert_not_called()
+        self.dialogs.dispatch(dict(name='force', action='primary', serial=self.dialogs.serial))
+        self.desktop.unresponsive._activate_primary.assert_called_once()
+
+    def test_fallback_with_restore_pending(self):
+        state = {'windows': [{'app': 'Example', 'private': 'secret'}]}
+        self.dialogs.offer_restore(state)
+        self.assertNotIn('secret', repr(self.layers.send.call_args))
+        self.assertIsNone(self.dialogs.timer)
+        with patch('native_dialogs.GLib.timeout_add', return_value=42) as start, \
+                patch('native_dialogs.GLib.source_remove') as stop:
+            for _ in range(2):
+                self.dialogs.dispatch(dict(name='restore', action='shown', serial=self.dialogs.serial))
+            start.assert_called_once_with(3000, self.dialogs.resume)
+            self.dialogs.fallback()
+            stop.assert_called_once_with(42)
+        self.desktop.offer_restore.assert_called_once_with(state)
+        self.desktop.workspace.restore.assert_not_called()
+
+    def test_cancelled_logout_cannot_be_accepted_later(self):
+        self.dialogs.offer_logout(True)
+        serial = self.dialogs.serial
+        self.dialogs.dispatch(dict(name='logout', serial=serial, action='cancel'))
+        self.dialogs.dispatch(dict(name='logout', serial=serial, action='primary', remember=1))
+        self.desktop.confirm_logout.assert_not_called()
+        self.dialogs.offer_logout(True)
+        self.dialogs.dispatch(dict(name='logout', serial=self.dialogs.serial, action='primary', remember=0))
+        self.desktop.confirm_logout.assert_called_once_with(False)
 
 
 if __name__ == '__main__':

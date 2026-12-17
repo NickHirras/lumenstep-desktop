@@ -1341,12 +1341,17 @@ class WindowSwitcher:
             return False
         if 'LUMEN_SESSION_TEST' in os.environ or 'LUMEN_SWITCHER_INSTANT' in os.environ:
             self.opacity = 1.0
+        if self.desktop.layers:
+            self.desktop.layers.dialogs.switcher(self)
+            return False
         self.window.show()
         self._start_anim()
         self.area.queue_draw()
         return False
 
     def _hide_now(self) -> None:
+        if self.desktop.layers:
+            self.desktop.layers.dialogs.hide('switcher')
         self.session_active = False
         self._cancel_delay()
         if self.anim_source is not None:

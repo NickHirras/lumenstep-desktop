@@ -1,0 +1,362 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Translate the focused client's live menu models into AppKit panel rows."""
+from datetime import datetime
+from functools import partial
+import os
+
+import gi
+gi.require_version('Dbusmenu', '0.4')
+gi.require_version('Gtk', '3.0')
+from gi.repository import Dbusmenu, Gio, GLib, Gtk
+
+
+def label(text):
+    # Preserve escaped underscores while stripping GTK mnemonics.
+    return (text or '').replace('__', '\0').replace('_', '').replace('\0', '_')[:256]
+
+
+def shortcut(keys):
+    names = {'Control': 'Ctrl', 'Return': 'Enter', 'space': 'Space'}
+    return '+'.join(names.get(k, k.upper() if len(k) == 1 else k) for k in keys if isinstance(k, str))
+
+
+class Menu:
+    """One imported tree. Keep actions in the service, indexed by opaque IDs."""
+    def __init__(self, panel, prefix):
+        self.panel = panel
+        self.prefix = prefix
+        self.client = self.model = self.cache = None
+        self.groups = {}
+        self.connections = []
+        self.actions = {}
+        self.grabbed = set()
+        self.submenus = {}
+        self.observed = set()
+
+    def listen(self, obj, *signals):
+        for name in signals:
+            self.connections.append((obj, obj.connect(name, self.panel.changed)))
+
+    def stop(self):
+        for obj, handler in self.connections:
+            obj.disconnect(handler)
+        self.connections.clear()
+        self.actions.clear()
+        self.submenus.clear()
+        for obj in self.observed:
+            obj.disconnect_by_func(self.panel.changed)
+        self.observed.clear()
+        self.client = self.model = self.cache = None
+        self.groups.clear()
+
+    def dbus(self, name, path):
+        self.client = Dbusmenu.Client.new(name, path)
+        self.listen(self.client, 'root-changed', 'layout-updated')
+
+    def gtk(self, name, path, app_menu, app, window):
+        bus = self.panel.global_menu.bus
+        self.model = Gio.Menu()
+        if app_menu and GLib.Variant.is_object_path(app_menu):
+            self.model.append_submenu('App', Gio.DBusMenuModel.get(bus, name, app_menu))
+        if path and GLib.Variant.is_object_path(path):
+            self.model.append_section(None, Gio.DBusMenuModel.get(bus, name, path))
+        for key, obj in [('app', app), ('win', window)]:
+            if obj and GLib.Variant.is_object_path(obj):
+                group = Gio.DBusActionGroup.get(bus, name, obj)
+                self.groups[key] = group
+                self.listen(group, 'action-added', 'action-removed', 'action-state-changed',
+                            'action-enabled-changed')
+
+    def dbus_rows(self, root, depth=0):
+        rows = []
+        if root is None or depth > 10:
+            return rows
+        for item in root.get_children():
+            if not self.budget:
+                break
+            self.budget -= 1
+            self.watched.add(item)
+            if item.property_exist('visible') and not item.property_get_bool('visible'):
+                continue
+            if item.property_get('type') == 'separator':
+                if rows and not rows[-1].get('separator'):
+                    rows.append(dict(separator=True))
+                continue
+            key = f'{self.prefix}:{item.get_id()}'
+            row = dict(id=key, title=label(item.property_get('label')),
+                       disabled=item.property_exist('enabled') and not item.property_get_bool('enabled'))
+            if item.property_get('toggle-type'):
+                row['toggle'] = item.property_get('toggle-type')
+                row['checked'] = item.property_get_int('toggle-state')
+            accel = item.property_get_variant('shortcut')
+            if accel is not None and accel.get_type_string() == 'aas' and accel.n_children():
+                row['shortcut'] = shortcut(accel.unpack()[0])
+            if item.property_get('children-display') == 'submenu' or item.get_children():
+                row['children'] = self.dbus_rows(item, depth+1)
+            if not row['disabled']:
+                self.actions[key] = item
+            rows.append(row)
+        if rows and rows[-1].get('separator'):
+            rows.pop()
+        return rows
+
+    def gtk_rows(self, model, path='', depth=0, namespace=''):
+        rows = []
+        if depth > 10:
+            return rows
+        self.watched.add(model)
+        for i in range(model.get_n_items()):
+            if not self.budget:
+                break
+            self.budget -= 1
+            branch = f'{path}/{i}'
+
+            def attr(name):
+                value = model.get_item_attribute_value(i, name, GLib.VariantType('s'))
+                return value.unpack() if value is not None else ''
+
+            prefix = attr('action-namespace')
+            nested = namespace + (prefix+'.' if prefix else '')
+            section = model.get_item_link(i, 'section')
+            if section:
+                children = self.gtk_rows(section, branch, depth+1, nested)
+                if children:
+                    if rows:
+                        rows.append(dict(separator=True))
+                    rows.extend(children)
+                continue
+
+            action = attr('action')
+            target = model.get_item_attribute_value(i, 'target', None)
+            key = f'{self.prefix}{branch}:{hash((action, str(target)))}'
+            row = dict(id=key, title=label(attr('label')))
+            sub = model.get_item_link(i, 'submenu')
+            if sub:
+                row['children'] = self.gtk_rows(sub, branch, depth+1, nested)
+                if attr('submenu-action'):
+                    scope, _, name = (namespace + attr('submenu-action')).partition('.')
+                    group = self.groups.get(scope)
+                    if group and group.has_action(name):
+                        self.submenus[key] = partial(group.change_action_state, name)
+            if attr('accel'):
+                row['shortcut'] = Gtk.accelerator_get_label(*Gtk.accelerator_parse(attr('accel')))
+            if action:
+                scope, _, name = (namespace + action).partition('.')
+                group = self.groups.get(scope)
+                missing = not group or not group.has_action(name)
+                row['disabled'] = missing or (not group.get_action_enabled(name) and key not in self.grabbed)
+                hidden = attr('hidden-when')
+                if (hidden == 'action-missing' and missing or hidden == 'action-disabled' and row['disabled']):
+                    continue
+                if not missing:
+                    state = group.get_action_state(name)
+                    if state is not None:
+                        if target is not None:
+                            row.update(toggle='radio', checked=int(state.equal(target)))
+                        elif state.get_type_string() == 'b':
+                            row.update(toggle='checkmark', checked=int(state.unpack()))
+                    if not row['disabled']:
+                        self.actions[key] = partial(group.activate_action, name, target)
+            elif not sub:
+                row['disabled'] = True
+            rows.append(row)
+        return rows
+
+    def rows(self):
+        if self.cache is not None:
+            return self.cache
+        self.actions.clear()
+        self.submenus.clear()
+        self.watched = set()
+        self.budget = 2048
+        if self.client:
+            rows = self.dbus_rows(self.client.get_root())
+        elif self.model:
+            rows = self.gtk_rows(self.model)
+        else:
+            return []
+        # DBusMenu sends property updates independently of layout updates.
+        for obj in self.observed - self.watched:
+            obj.disconnect_by_func(self.panel.changed)
+        for obj in self.watched - self.observed:
+            obj.connect('property-changed' if self.client else 'items-changed', self.panel.changed)
+        self.observed = self.watched
+        self.cache = rows
+        return rows
+
+    def dispatch(self, key, event):
+        if self.cache is None:
+            self.rows()
+        action = self.actions.get(key)
+        if isinstance(action, Dbusmenu.Menuitem):
+            if event == 'opened':
+                action.send_about_to_show(None, None)
+            action.handle_event(event, GLib.Variant('i', 0), 0)
+        elif action and event == 'clicked':
+            action()
+        elif key in self.submenus and event in ('opened', 'closed'):
+            self.submenus[key](GLib.Variant('b', event == 'opened'))
+
+
+class NativePanel:
+    def __init__(self, layers):
+        self.layers = layers
+        self.desktop = layers.desktop
+        self.global_menu = self.desktop.global_menu
+        self.current = self.signature = self.tray_key = None
+        self.active = Menu(self, 'app')
+        self.tray = Menu(self, 'tray')
+        self.pending = self.epoch = self.unfocus = 0
+        self.popup = False
+        self.global_menu.views.append(self)
+        self.present(self.global_menu.current)
+
+    def stop(self):
+        self.global_menu.views.remove(self)
+        self.active.stop()
+        self.tray.stop()
+        if self.pending:
+            GLib.source_remove(self.pending)
+        if self.unfocus:
+            GLib.source_remove(self.unfocus)
+
+    def present(self, active):
+        # A layer-shell keyboard grab temporarily clears the focused toplevel.
+        # The compositor and helper sockets can become readable in either order.
+        if active is None and self.current:
+            if not self.unfocus:
+                self.unfocus = GLib.timeout_add(100, self.check_focus)
+            return
+        self.set_focus(active)
+
+    def check_focus(self):
+        self.unfocus = 0
+        if not self.popup and not self.layers.controls.output:
+            self.set_focus(self.global_menu.current)
+
+    def set_focus(self, active):
+        if active == self.current:
+            return
+        self.current = active
+        self.epoch += 1
+        self.active.stop()
+        self.active = Menu(self, str(self.epoch))
+        if active:
+            xid, name, kind, *source = active
+            if 'LUMEN_SESSION_TEST' in os.environ:
+                print('Active menu', name, kind, xid)
+            if kind == 'DBusMenu':
+                self.active.dbus(*source)
+            elif kind == 'GMenu':
+                self.active.gtk(*source)
+        self.changed()
+
+    def changed(self, *_):
+        self.active.cache = self.tray.cache = None
+        if not self.pending:
+            self.pending = GLib.idle_add(self.refresh)
+
+    def system_rows(self, dark):
+        self.system = {}
+        rows = []
+        for i, (title, action) in enumerate(self.desktop.build_system_menu()):
+            if action is None:
+                rows.append(dict(separator=True))
+                continue
+            title = title or ('Switch to Light Mode' if dark else 'Switch to Dark Mode')
+            title, _, accel = title.partition('     ')
+            key = f'system:{i}'
+            row = dict(id=key, title=title, shortcut=accel)
+            if action == self.desktop.build_apps_submenu:
+                row['children'] = []
+                for name in sorted(self.layers.programs, key=str.casefold):
+                    item = f'launch:{name}'
+                    self.system[item] = partial(self.desktop.open, name)
+                    row['children'].append(dict(id=item, title=name))
+            else:
+                self.system[key] = action
+            rows.append(row)
+        return rows
+
+    def tick(self):
+        if self.global_menu.current != self.current and not self.popup:
+            self.present(self.global_menu.current)
+        if not self.pending:
+            self.refresh()
+
+    def refresh(self):
+        self.pending = 0
+        palette = self.desktop.settings.appearance.effective_palette()
+        colors = {name: (*palette[name], 1) for name in (
+            'panel_fg', 'menu_bg', 'menu_border', 'menu_fg', 'menu_accel',
+            'fg_disabled', 'accent', 'accent_fg')}
+        colors['panel'] = palette['panel_fill']
+        items = [dict(title='LumenStep', id='system', bold=True,
+                      children=self.system_rows(palette['scheme'] == 'dark'))]
+        if self.current:
+            name = self.current[1]
+            rows = self.active.rows()
+            aliases = (name, 'Lumen '+name, 'AddressManager', 'SimpleAgenda', 'GNUMail',
+                       'LumenMail', 'GWorkspace', 'Gallery', 'Lumen Store', 'Info')
+            if rows and rows[0].get('title') in aliases:
+                rows[0].update(title=name, bold=True)
+            else:
+                items.append(dict(title=name, bold=True))
+            items.extend(r for r in rows if not r.get('separator'))
+        now = datetime.now()
+        state = dict(items=items, colors=colors, epoch=self.epoch,
+                     clock=now.strftime('%a  %b %-d     %-I:%M %p'), shortClock=now.strftime('%-I:%M %p'),
+                     indicators=self.layers.controls.indicators())
+        if self.tray_key:
+            state.update(tray=self.tray.rows(), trayKey=self.tray_key)
+        if self.signature != state:
+            self.signature = state
+            self.layers.send('panel', **state)
+
+    def dispatch(self, message):
+        kind = message['kind']
+        if kind == 'panelIndicator':
+            source = self.layers.controls.dispatch(message)
+            if source:
+                self.tray.stop()
+                self.tray_key = message['key']
+                self.tray = Menu(self, 'tray:'+self.tray_key)
+                self.tray.dbus(*source)
+                if self.pending:
+                    GLib.source_remove(self.pending)
+                self.refresh()
+                self.layers.send('panelTray', output=message['output'], key=self.tray_key)
+        elif kind == 'panelPopup':
+            self.popup = message['active']
+            # GTK editors revoke selection/clipboard actions while another
+            # surface holds keyboard focus. Keep their pre-grab presentation.
+            self.active.grabbed = set(self.active.actions) if self.popup else set()
+            if not self.popup:
+                self.changed()
+                self.tray.stop()
+                self.tray_key = None
+        elif kind == 'panelAction':
+            key, event = message['id'], message['event']
+            if event not in ('opened', 'closed', 'clicked'):
+                return
+            if key in self.system and event == 'clicked':
+                self.system[key]()
+            elif self.tray_key and key.startswith('tray:'):
+                self.tray.dispatch(key, event)
+            elif self.global_menu.current in (None, self.current):
+                if self.popup and self.active.model and event == 'clicked':
+                    GLib.timeout_add(25, self.activate_after_grab, self.active, key,
+                                     GLib.get_monotonic_time() + 300000)
+                else:
+                    self.active.dispatch(key, event)
+
+    def activate_after_grab(self, menu, key, deadline):
+        if (menu is not self.active or self not in self.global_menu.views
+                or GLib.get_monotonic_time() >= deadline):
+            return False
+        if not self.popup and self.current == self.global_menu.current:
+            menu.rows()
+            if key in menu.actions:
+                menu.dispatch(key, 'clicked')
+                return False
+        return True

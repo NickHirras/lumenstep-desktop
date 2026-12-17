@@ -17,6 +17,8 @@ mkdir -p "$out/input"
     bash login/archive --test "$key"
 )
 cp login/{vm-install,vm-check,vm-wifi} desktop/pointer.py "$out/input/"
+rm -f "$out/input/appkit"
+if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then touch "$out/input/appkit"; fi
 truncate -s 32M "$out/input.raw"
 /usr/sbin/mkfs.ext4 -q -F -d "$out/input" "$out/input.raw"
 cd "$out"

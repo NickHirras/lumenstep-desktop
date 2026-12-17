@@ -1,0 +1,222 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Adapt the existing status notifier, capture and Settings services to AppKit."""
+import base64
+from functools import lru_cache
+from io import BytesIO
+
+import cairo
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gdk, GLib, Gtk
+
+from capture import clamp_region_to_outputs, draw_tray_icon
+
+
+def artwork(surface):
+    data = BytesIO()
+    surface.write_to_png(data)
+    return base64.b64encode(data.getvalue()).decode('ascii')
+
+
+@lru_cache(maxsize=32)
+def camera_icon(state, countdown, phase):
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
+    surface.set_device_scale(2, 2)
+    draw_tray_icon(cairo.Context(surface), 22, 22, state, countdown, phase)
+    return artwork(surface)
+
+
+@lru_cache(maxsize=128)
+def themed_icon(name):
+    # Preserve full-colour app icons. Only symbolic glyphs use the bar's ink.
+    info = Gtk.IconTheme.get_default().lookup_icon_for_scale(
+        name, 18, 2, Gtk.IconLookupFlags.FORCE_SIZE)
+    if info:
+        try:
+            white = Gdk.RGBA(1, 1, 1, 1)
+            pix, _ = info.load_symbolic(white, white, white, white)
+            return artwork(Gdk.cairo_surface_create_from_pixbuf(pix, 2, None))
+        except GLib.Error:
+            pass
+    if name != 'application-x-executable-symbolic':
+        return themed_icon('application-x-executable-symbolic')
+    return ''
+
+
+def indicator(key, button):
+    image = button.get_image()
+    if image.get_storage_type() == Gtk.ImageType.PIXBUF:
+        # Tray.Item already validated the SNI pixmap and converted ARGB to RGBA.
+        icon = artwork(Gdk.cairo_surface_create_from_pixbuf(image.get_pixbuf(), 1, None))
+    else:
+        icon = themed_icon(image.get_icon_name()[0])
+    return dict(key=key, title=button.get_tooltip_text() or '', image=icon, size=18)
+
+
+def media_sections(data):
+    result = []
+    for kind, title, empty in (('sink', 'Output', 'No audio output'),
+                               ('source', 'Input', 'No microphone'),
+                               ('webcam', 'Webcam', 'No camera')):
+        group = data.get(kind) or {}
+        devices = [dict(id=d['id'], label=d['label']) for d in group.get('devices', ())]
+        selected = group.get('selected') or {}
+        result.append(dict(key=kind, title=title, devices=devices, selected=selected.get('id', ''),
+                           label=selected.get('label') or ('Choose device' if devices else empty),
+                           volume=selected.get('volume', 0), mute=bool(selected.get('mute'))))
+    return result
+
+
+class NativePick:
+    """One selection. Return only a known window or a bounded logical region."""
+    def __init__(self, controls, mode, windows, outputs, done):
+        self.controls = controls
+        self.mode, self.windows, self.outputs, self.done = mode, windows, outputs, done
+        controls.pick = self
+        controls.pick_id += 1
+        controls.layers.send('controlCapture', serial=controls.pick_id, mode=mode,
+                             windows=windows if mode == 'window' else [], outputs=outputs)
+
+    def _finish(self, result):
+        controls = self.controls
+        if controls.pick is self:
+            controls.pick = None
+            if controls.desktop.layers is controls.layers:
+                controls.layers.send('controlCapture', mode='hide')
+            GLib.idle_add(self.done, result)
+
+    def receive(self, message):
+        if message.get('serial') != self.controls.pick_id:
+            return
+        index = message.get('index', -1)
+        region = message.get('region', [])
+        if self.mode == 'window' and type(index) is int and 0 <= index < len(self.windows):
+            self._finish(self.windows[index])
+        elif self.mode == 'selection' and len(region) == 4 and all(type(v) is int for v in region):
+            rect = clamp_region_to_outputs(region, self.outputs)
+            self._finish(rect if min(rect[2:]) >= 8 else None)
+        else:
+            self._finish(None)
+
+
+class NativeControls:
+    def __init__(self, layers):
+        self.layers = layers
+        self.desktop = layers.desktop
+        self.output = self.sections = None
+        self.serial = self.pick_id = 0
+        self.pick = None
+
+    def start_pick(self, mode, windows, outputs, done):
+        return NativePick(self, mode, windows, outputs, done)
+
+    def fallback(self):
+        self.output = None
+        if self.pick:
+            self.pick._finish(None)
+
+    def indicators(self):
+        # Use the primary GTK mirrors as a read-only view of the services. They
+        # remain unmapped, ready for fallback if the native process goes away.
+        d = self.desktop
+        settings = d.settings
+        icons = []
+        for key, item in d.tray.items.items():
+            if item.buttons and item.buttons[0].get_visible():
+                icons.append(indicator(key, item.buttons[0]))
+        capture = d.capture
+        if capture.indicators:
+            icons.append(dict(key='capture', title=capture.indicators[0].get_tooltip_text(), size=22,
+                              image=camera_icon(capture.state, capture.countdown_left, capture.pulse_phase)))
+        for key in ('network', 'sound', 'battery'):
+            button = getattr(settings, key)
+            if button.get_visible():
+                icons.append(indicator(key, button))
+        return icons
+
+    def tick(self):
+        if self.output is None:
+            return
+        if self.output not in self.layers.sizes:
+            self.output = None
+            return
+        sections = media_sections(self.desktop.settings.data)
+        if sections != self.sections:
+            self.sections = sections
+            self.layers.send('mediaControls', output=self.output, x=self.anchor,
+                             serial=self.serial, sections=sections)
+
+    def dispatch(self, message):
+        if message['kind'] == 'controlCapture':
+            if self.pick:
+                self.pick.receive(message)
+            return
+        if message['kind'] == 'mediaControls':
+            self.media_action(message)
+            return
+        settings = self.desktop.settings
+        key = message['key']
+        button = message['button']
+        if button not in (1, 2, 3, 4, 5):
+            return
+        if key == 'sound':
+            if button == 1:
+                self.serial += 1
+                self.output = message['output']
+                self.anchor = message['x']
+                self.sections = None
+                self.tick()
+                settings.refresh()
+            elif button in (4, 5):
+                settings.media_popover.step_output_volume(5 if button == 4 else -5)
+        elif key == 'capture':
+            if button == 1:
+                self.desktop.capture.on_trigger()
+        elif key == 'battery':
+            if button == 1:
+                settings.show(6)
+        elif key == 'network':
+            if button == 1 and settings.network_applet:
+                item = settings.network_applet
+                return item.name, item.menu_path
+            if button in (1, 3):
+                settings.show()
+        else:
+            item = self.desktop.tray.items.get(key)
+            if not item or not item.buttons or not item.buttons[0].get_visible():
+                return
+            if button in (4, 5):
+                item.send('Scroll', GLib.Variant('(is)', (120 if button == 4 else -120, 'vertical')))
+            elif item.menu and (item.only_menu or button == 3):
+                return item.name, item.menu_path
+            else:
+                item.activate(button)
+
+    def media_action(self, message):
+        if self.output is None or message.get('serial') != self.serial:
+            return
+        settings = self.desktop.settings
+        action = message['action']
+        if action in ('dismiss', 'settings'):
+            self.output = None
+            if action == 'settings':
+                settings.show(1)
+            return
+
+        kind, device = message['key'], message['device']
+        group = settings.data.get(kind) or {}
+        if action == 'device' and kind in ('sink', 'source', 'webcam'):
+            if any(d['id'] == device for d in group.get('devices', ())):
+                settings.set_media_device(kind, device)
+            return
+
+        # A hotplug or default-device change during a drag must never direct
+        # the edit to a different microphone or speaker.
+        if kind not in ('sink', 'source') or device != (group.get('selected') or {}).get('id'):
+            return
+        value = message['value']
+        if action == 'volume' and type(value) is int and 0 <= value <= 100:
+            settings.set_media_volume(kind, value)
+        elif action == 'mute' and type(value) is bool:
+            settings.set_media_mute(kind, value)

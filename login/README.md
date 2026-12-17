@@ -29,7 +29,7 @@ The private, unencrypted snapshot in `$XDG_STATE_HOME/lumenstep/session.json` (n
 
 ### Shell crash recovery
 
-In an installed **LumenStep** session, `login/installed-session` starts one-time session daemons (`gpbs`, `polkit-mate-authentication-agent-1`, `udiskie`) once and hands control to `login/shell_supervisor.py` to supervise `desktop/shell.py` while `login/seat.py` continues handling `seat-control` requests (`lock`, `suspend`, `brightness`, `idle`). If the GTK panel/dock shell exits abnormally (non-zero status or signal) while the Wayland display is still alive, the supervisor logs the crash reason, waits a short backoff, and restarts `desktop/shell.py` with `LUMEN_SHELL_RESTART=1` so the panel, wallpaper, dock, global menus and tray recover without closing running applications, wiping the GNUstep pasteboard, duplicating background daemons or re-opening the login startup app.
+In an installed **LumenStep** session, `login/installed-session` starts one-time session daemons (`gpbs`, `polkit-mate-authentication-agent-1`, `udiskie`) once and hands control to `login/shell_supervisor.py` to supervise `desktop/shell.py` while `login/seat.py` continues handling `seat-control` requests (`lock`, `suspend`, `brightness`, `idle`). If the shell service exits abnormally (non-zero status or signal) while the Wayland display is still alive, the supervisor logs the crash reason, waits a short backoff, and restarts `desktop/shell.py` with `LUMEN_SHELL_RESTART=1` so the panel, wallpaper, dock, global menus and tray recover without closing running applications, wiping the GNUstep pasteboard, duplicating background daemons or re-opening the login startup app.
 
 Intentional logout (**LumenStep → Log out**, exit status `0`), a missing Wayland compositor socket, preview sessions, `LUMEN_SESSION_TEST` runs, or repeated failures (more than 3 restarts within 60 seconds) end the session cleanly instead of looping. Run `PYTHONPATH=login python3 -B -m unittest login/test_shell_supervisor.py` and `PYTHONPATH=desktop /usr/bin/python3 -B -m unittest desktop/test_shell_restart.py` to verify supervision and restart-safe shell behavior.
 
@@ -38,6 +38,23 @@ Intentional logout (**LumenStep → Log out**, exit status `0`), a missing Wayla
 Back up your home directory before upgrading and close the nested session. On first login, [the importer](migrate.py) recognizes a user-owned, private 0.3 profile with a valid marker. It copies missing documents, media, downloads, mailboxes, LumenStep preferences and GNUstep data to your account. Existing destinations win. The importer skips symbolic links and leaves the original profile intact. Look in `~/LumenStep/` for conflicting files, custom folders, or anything you want to recover manually. Check your imported data before deleting anything.
 
 The marker `~/.lumenstep-imported-v1` prevents future logins from restoring deleted items. The nested profile and installed desktop then evolve independently. Save your work before logout. Back up your normal home including hidden application data.
+
+## Choosing the shell
+
+GTK is the default. To try the packaged GNUstep AppKit shell on the next **LumenStep** login, run the following as your own user and log out and back in.
+
+```sh
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/lumenstep"
+touch "${XDG_CONFIG_HOME:-$HOME/.config}/lumenstep/appkit-shell"
+```
+
+To return to GTK, remove the opt-in file and log in again.
+
+```sh
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/lumenstep/appkit-shell"
+```
+
+Both shells use the same settings, app catalog and dock pins. The login environment can override the file with `LUMEN_SHELL_UI=gtk` or `LUMEN_SHELL_UI=appkit`. Preview ignores the account file. Its private session can receive the environment switch. If the native helper fails, the running service brings back the GTK surfaces and leaves apps open. The [migration notes](../DESKTOP.md#appkit-shell-migration) describe the architecture and remaining hardware and accessibility checks.
 
 ## Online Accounts
 
@@ -134,7 +151,7 @@ Run these from the checkout on an amd64 Linux machine with rootless Podman and P
 
 The first command writes local packages under `build/packages/` without installing anything. The second rebuilds them and requires QEMU for x86-64, e2fsprogs, GnuPG, dpkg-dev and gzip. KVM is recommended. The Debian image build needs internet access. The guests use a restricted QEMU network for DHCP and a virtual audio sink. They cannot reach the public internet and use cached Debian packages. Allow several GB for images and the sparse disk in `build/login/`.
 
-For a clean account without an old profile, run `LUMEN_TEST_FRESH=1 ./lumen session-test trixie`. This checks navigation from home to the filesystem root and Documents, then signs in to Preview and checks filesystem and network isolation.
+Prefix the VM commands with `LUMEN_SHELL_UI=appkit` to exercise the packaged native shell, including drag reordering and recovery. For a clean account without an old profile, run `LUMEN_TEST_FRESH=1 ./lumen session-test trixie`. This checks navigation from home to the filesystem root and Documents, then signs in to Preview and checks filesystem and network isolation.
 
 The minimal guest also creates two simulated Wi-Fi radios with the kernel’s `mac80211_hwsim` module. One runs a private WPA2 access point. The other joins using the active test account on the system bus, checks its DHCP address and verifies that the saved profile belongs to that user. The test uses only guest devices and a disposable password.
 

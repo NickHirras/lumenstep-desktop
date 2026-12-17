@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Check the AppKit service boundary and isolated two-output pointer interaction."""
+import os
+from pathlib import Path
+import subprocess
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from native_controls import NativeControls
+
+
+class ControlTests(unittest.TestCase):
+    def setUp(self):
+        self.layers = Mock(sizes={'screen': (1280, 720)})
+        self.controls = NativeControls(self.layers)
+        self.desktop = self.layers.desktop
+        self.desktop.layers = self.layers
+        self.settings = self.desktop.settings
+        self.mic = dict(id='mic', label='Studio microphone', volume=80, mute=False)
+        self.settings.data = dict(source=dict(selected=self.mic, devices=[self.mic]),
+                                  webcam=dict(devices=[dict(id='cam', label='Webcam')]))
+
+    def indicator(self, key, button=1):
+        return self.controls.dispatch(dict(kind='panelIndicator', key=key, button=button,
+                                           x=1050, output='screen'))
+
+    def test_status_notifier(self):
+        item = Mock(menu=True, menu_path='/Menu', only_menu=False, buttons=[Mock()])
+        item.name = ':1.42'
+        key = item.name + '/Item'
+        self.desktop.tray.items = {key: item}
+        self.indicator(key)
+        self.indicator(key, 2)
+        self.assertEqual([c.args for c in item.activate.call_args_list], [(1,), (2,)])
+        self.assertEqual(self.indicator(key, 3), (item.name, '/Menu'))
+        self.indicator(key, 5)
+        method, args = item.send.call_args.args
+        self.assertEqual((method, args.unpack()), ('Scroll', (-120, 'vertical')))
+        item.only_menu = True
+        self.assertEqual(self.indicator(key), (item.name, '/Menu'))
+        item.buttons[0].get_visible.return_value = False
+        self.assertIsNone(self.indicator(key))
+        self.desktop.tray.items.clear()
+        self.assertIsNone(self.indicator(key))
+
+    def test_shortcuts(self):
+        self.indicator('sound', 4)
+        self.settings.media_popover.step_output_volume.assert_called_once_with(5)
+        self.indicator('battery')
+        self.settings.show.assert_called_once_with(6)
+        self.indicator('network', 3)
+        self.settings.show.assert_called_with()
+        self.indicator('capture')
+        self.desktop.capture.on_trigger.assert_called_once_with()
+
+    def test_media_edits_and_stale_devices(self):
+        self.indicator('sound')
+        kind, = self.layers.send.call_args.args
+        self.assertEqual(kind, 'mediaControls')
+        self.controls.tick()
+        self.layers.send.assert_called_once()
+        action = dict(kind=kind, serial=1, key='source', device='mic', action='volume', value=50)
+        self.controls.dispatch(action)
+        self.settings.set_media_volume.assert_called_once_with('source', 50)
+        self.controls.dispatch(dict(action, value=101))
+        self.controls.dispatch(dict(action, device='unknown'))
+        self.controls.dispatch(dict(action, action='mute', value=True))
+        self.settings.set_media_mute.assert_called_once_with('source', True)
+        self.controls.dispatch(dict(action, key='webcam', action='device', device='cam'))
+        self.controls.dispatch(dict(action, key='webcam', action='device', device='missing'))
+        self.settings.set_media_device.assert_called_once_with('webcam', 'cam')
+        self.settings.data['source']['selected'] = None
+        self.controls.dispatch(action)
+        self.controls.tick()
+        self.assertEqual(self.layers.send.call_args.kwargs['sections'][1]['selected'], '')
+        self.settings.set_media_volume.assert_called_once()
+        self.indicator('sound')
+        self.controls.dispatch(dict(action, action='dismiss'))
+        self.assertEqual(self.controls.output, 'screen')
+        self.layers.sizes.clear()
+        self.controls.tick()
+        self.assertIsNone(self.controls.output)
+
+    def test_capture_keeps_the_service_snapshot_and_cancels_once(self):
+        done = Mock()
+        outputs = [dict(x=0, y=0, width=1280, height=720)]
+        window = dict(label='Sample')
+        with patch('native_controls.GLib.idle_add', side_effect=lambda fn, *args: fn(*args)):
+            self.controls.start_pick('selection', [], outputs, done)
+            self.controls.dispatch(dict(kind='controlCapture', serial=1, region=[-20, 30, 80, 90]))
+            done.assert_called_once_with((0, 30, 60, 90))
+            done.reset_mock()
+            self.controls.start_pick('window', [window], outputs, done)
+            self.controls.dispatch(dict(kind='controlCapture', serial=1, index=0))
+            done.assert_not_called()
+            self.controls.dispatch(dict(kind='controlCapture', serial=2, index=0))
+            self.assertIs(done.call_args.args[0], window)
+            done.reset_mock()
+            self.controls.start_pick('selection', [], outputs, done)
+            self.desktop.layers = None
+            self.controls.fallback()
+            self.controls.fallback()
+            done.assert_called_once_with(None)
+
+
+@unittest.skipUnless(os.environ.get('LUMEN_PODMAN_INTEGRATION'), 'Requires private headless labwc')
+class ControlIntegration(unittest.TestCase):
+    def test_media_and_capture(self):
+        import capture
+        with patch.dict(os.environ, LUMEN_NATIVE='1', LUMEN_SHELL_UI='appkit'):
+            import shell
+            with patch.object(shell, 'choose_startup_app', return_value=None):
+                desktop = shell.Desktop()
+        layers = desktop.layers
+        self.assertIsNotNone(layers)
+        self.addCleanup(lambda: desktop.layers and desktop.layers.stop())
+
+        def pump(delay=.12, condition=None):
+            deadline = time.monotonic() + delay
+            while time.monotonic() < deadline:
+                while shell.Gtk.events_pending():
+                    shell.Gtk.main_iteration_do(False)
+                if condition and condition():
+                    return
+                time.sleep(.01)
+            if condition:
+                self.assertTrue(condition())
+
+        pump(5, lambda: len(layers.sizes) == 2 and not desktop.settings.pending)
+        pointer = subprocess.Popen(['python3', str(Path(__file__).with_name('pointer.py'))],
+                                   text=True, stdin=subprocess.PIPE)
+        self.addCleanup(pointer.wait, 3)
+        self.addCleanup(pointer.stdin.close)
+
+        def move(command):
+            print(command, file=pointer.stdin, flush=True)
+            pump()
+
+        outputs = capture.discover_outputs()
+        self.assertEqual(len(outputs), 2)
+        left, right = sorted(outputs, key=lambda out: out['x'])
+        self.assertEqual(left['x']+left['width'], right['x'])
+        self.assertEqual((left['width'], left['height']), (right['width'], right['height']))
+
+        with patch.object(desktop.settings, 'refresh'), patch.object(desktop.settings, 'set_media_volume') as set_volume:
+            speaker = dict(id='speaker', label='Headphones', volume=35, mute=False)
+            desktop.settings.data = dict(sink=dict(devices=[speaker], selected=speaker))
+            layers.controls.dispatch(dict(kind='panelIndicator', key='sound', x=450, button=1,
+                                          output=right['name']))
+            # Wait for the layer to map before the first synthetic keyboard
+            # appears. A key sent before the exclusive grab goes to the client.
+            from io import BytesIO
+            from PIL import Image
+
+            def card_visible():
+                frame = subprocess.check_output(['grim', '-o', right['name'], '-s', '1', '-'])
+                return min(Image.open(BytesIO(frame)).getpixel((315, 86))[:3]) > 210
+
+            pump(5, card_visible)
+            subprocess.run(['wtype', '-s', '120', '-k', 'Tab', '-s', '100', '-k', 'Tab',
+                            '-s', '100', '-k', 'Right'], check=True)
+            pump(2, lambda: set_volume.called)
+            set_volume.assert_called_once_with('sink', 40)
+            subprocess.run(['wtype', '-s', '80', '-k', 'Escape'], check=True)
+            pump(2, lambda: layers.controls.output is None)
+
+        picked = []
+        layers.controls.start_pick('selection', [], outputs, picked.append)
+        pump(.4)
+        for command in ('900 200', 'down', '1200 600', 'up'):
+            move(command)
+        pump(2, lambda: bool(picked))
+        w, h = right['width'], right['height']
+        self.assertIsNotNone(picked[0])
+        for actual, expected in zip(picked[0], (right['x']+w/8, right['y']+h/5, w*3/8, h*2/5)):
+            self.assertAlmostEqual(actual, expected, delta=2)
+        layers.controls.start_pick('window', [], outputs, picked.append)
+        pump(.35)
+        subprocess.run(['wtype', '-s', '80', '-k', 'Escape'], check=True)
+        pump(2, lambda: len(picked) == 2)
+        self.assertIsNone(picked[1])
+
+
+if __name__ == '__main__':
+    unittest.main()

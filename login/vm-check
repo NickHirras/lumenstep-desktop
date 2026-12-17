@@ -34,6 +34,7 @@ wait_login() {
 }
 logout() {
     # Use the menu to log out, exercising the complete desktop lifecycle.
+    if [[ -e /mnt/appkit ]]; then pgrep -ax -u tester LumenShell; fi
     local y=226
     if grep -q lumen.profile=session /proc/cmdline; then y=166; fi
     { echo '68 18'; sleep .25; echo down; sleep .1; echo up; sleep .6;
@@ -41,7 +42,11 @@ logout() {
     if [[ ${1:-} == confirm ]] || grep -q lumen.profile=desktop /proc/cmdline; then
         sleep .5
         guest wlrctl toplevel list state:active
-        click 910 529 || true
+        if [[ -e /mnt/appkit ]]; then
+            guest wtype -k Tab -k Return || true
+        else
+            click 910 529 || true
+        fi
     fi
     for _ in {1..30}; do [[ ! -d $runtime ]] && break; sleep .3; done
     if [[ -d $runtime ]]; then guest wlrctl toplevel list; fi
@@ -154,7 +159,7 @@ if grep -q lumen.profile=session /proc/cmdline; then
         audio get-sink-mute @DEFAULT_SINK@ | grep "$expected"
     done
     echo LUMEN_AUDIO_PASS
-    click 475 380
+    click 475 657  # Lock Screen
     sleep .6
     guest grim - >/dev/virtio-ports/org.lumenstep.security
     click 1072 320
@@ -169,7 +174,7 @@ if grep -q lumen.profile=session /proc/cmdline; then
     idle=$(pgrep -a -u tester swayidle)
     [[ $idle == *before-sleep* && $idle != *timeout* ]]
     echo LUMEN_NEVER_PASS
-    click 478 426
+    click 478 374  # Displays
     sleep 1
     guest grim - >/dev/virtio-ports/org.lumenstep.displays
     guest wlrctl toplevel list state:active | grep 'System Settings'
@@ -229,6 +234,49 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     guest wlrctl toplevel close app_id:LumenSettings
     sleep .6
     test -S "$runtime/library.sock"
+    if [[ -e /mnt/appkit ]]; then
+        pgrep -ax -u tester LumenShell
+        # Drag Files one slot right and back using the real compositor.
+        for x in 602 668; do
+            { echo "$x 945"; sleep .2; echo down; sleep .1; echo "$((1270-x)) 945";
+              sleep .3; echo up; sleep .4; } | guest python3 /mnt/pointer.py
+            expected=files
+            if [[ $x = 602 ]]; then expected=calendar; fi
+            grep -q "^\[\"org.lumenstep.$expected.desktop\"" "$profile/.config/lumenstep/dock.json"
+        done
+        echo LUMEN_APPKIT_REORDER_PASS
+        # Super opens the installed catalog. Keep the account's custom order
+        # while the helper and then its service are restarted independently.
+        guest wtype -k Super_L
+        sleep .5
+        guest wtype -d 65 'calculator' -k Return
+        sleep 1
+        guest wlrctl toplevel list state:active | grep '^LumenCalculator:'
+        guest wlrctl toplevel close state:active
+        sleep .6
+        helper=$(pgrep -x -u tester LumenShell)
+        kill -KILL "$helper"
+        for _ in {1..40}; do
+            if grep -q 'restoring GTK surfaces' "$logs/session.log"; then break; fi
+            sleep .1
+        done
+        grep -q 'restoring GTK surfaces' "$logs/session.log"
+        kill -0 "$shellpid"
+        click 68 18
+        click 100 56
+        sleep 1
+        guest wlrctl toplevel list state:active | grep 'System Settings'
+        guest wlrctl toplevel close state:active
+        kill -KILL "$shellpid"
+        for _ in {1..60}; do
+            if pgrep -x -u tester LumenShell; then break; fi
+            sleep .2
+        done
+        sleep 1
+        pgrep -ax -u tester LumenShell
+        guest wlrctl toplevel list | grep '^LumenEditor:'
+        echo LUMEN_APPKIT_RECOVERY_PASS
+    fi
     # Launch each packaged application from the dock on the 1600x1000 virtual seat.
     x=608
     for app in GWorkspace SimpleAgenda AddressManager LumenMail LumenEditor Gallery LumenStore; do
