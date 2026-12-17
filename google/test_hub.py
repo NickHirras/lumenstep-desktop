@@ -52,7 +52,8 @@ class LibraryTests(unittest.TestCase):
 
     def test_authenticated_inbox_through_library(self):
         from test_mailbox_service import ImapServer, Folder, Msg, ME, TOKEN, build, ms
-        server = ImapServer({"INBOX": Folder(9, [Msg(8, build("Studio notes", body="Bring prints."))])})
+        message = build("Studio notes", body="Bring prints.", html="<strong>Bring prints.</strong>")
+        server = ImapServer({"INBOX": Folder(9, [Msg(8, message)])})
         self.addCleanup(server.stop)
         config = dict(email=ME, username=ME, protocol="imap", host="127.0.0.1", port=server.port,
                       smtp_host="127.0.0.1", smtp_port=1, security="none", smtp_security="none",
@@ -65,6 +66,12 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(row["title"], "Studio notes")
         opened = self.command("get", id=row["id"])["row"]
         self.assertIn("Bring prints.", opened["detail"])
+        self.assertTrue(opened["hasHTML"])
+        self.assertNotIn("formatted", opened)
+        rich = self.command("get", id=row["id"], format="html")["row"]
+        self.assertEqual(rich["formatted"][0]["text"], "Bring prints.")
+        self.assertTrue(rich["formatted"][0]["bold"])
+        self.assertEqual(self.command("get", id=row["id"])["row"], opened)
         self.assertEqual(server.stores, 0)
         with patch.object(hub, "review", return_value=True):
             reply = self.command("write", action="star", id=row["id"], version=opened["version"])

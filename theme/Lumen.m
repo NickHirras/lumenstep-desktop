@@ -470,7 +470,205 @@ static LMAppearance applicationAppearance(void) {
     return appearance;
 }
 
+// Handle standard AppKit field editors even when the application has no
+// Edit menu. Leave custom editors, terminal emulators and their bindings alone.
+static BOOL standardEditor(NSTextView *editor) {
+    if (![editor isKindOfClass:[NSTextView class]] || ![editor isSelectable]) return NO;
+    if ([editor isFieldEditor]) return YES;
+    return [editor methodForSelector:@selector(menuForEvent:)] ==
+           [NSTextView instanceMethodForSelector:@selector(menuForEvent:)] &&
+           [editor methodForSelector:@selector(rightMouseDown:)] ==
+           [NSTextView instanceMethodForSelector:@selector(rightMouseDown:)];
+}
+
+static BOOL protectedEditor(NSTextView *editor) {
+    if ([[editor delegate] isKindOfClass:[NSSecureTextField class]]) return YES;
+    for (NSView *v = editor; v; v = [v superview])
+        if ([v isKindOfClass:[NSSecureTextField class]]) return YES;
+    return NO;
+}
+
+static BOOL canEditText(NSTextView *editor, SEL action) {
+    if (sel_isEqual(action, @selector(selectAll:))) return [[editor string] length] > 0;
+    if (sel_isEqual(action, @selector(paste:))) return [editor isEditable];
+    if (protectedEditor(editor) || ![editor selectedRange].length) return NO;
+    return [editor isEditable] || sel_isEqual(action, @selector(copy:));
+}
+
+static BOOL textShortcut(NSWindow *window, NSEvent *event) {
+    NSUInteger flags = [event modifierFlags];
+    if (!(flags & (NSCommandKeyMask | NSControlKeyMask)) ||
+        (flags & (NSAlternateKeyMask | NSShiftKeyMask))) return NO;
+    NSTextView *editor = (id)[window firstResponder];
+    if (!standardEditor(editor)) return NO;
+    NSString *key = [[event charactersIgnoringModifiers] lowercaseString];
+    SEL action = NULL;
+    if ([key isEqual:@"a"]) action = @selector(selectAll:);
+    if ([key isEqual:@"c"]) action = @selector(copy:);
+    if ([key isEqual:@"x"]) action = @selector(cut:);
+    if ([key isEqual:@"v"]) action = @selector(paste:);
+    if (!action) return NO;
+    if (canEditText(editor, action)) [editor performSelector:action withObject:nil];
+    return YES;
+}
+
+// Keep the popup on the same surface as its editor. A separate GNUstep
+// menu window does not always appear on a native Wayland seat.
+@interface LMTextMenu : NSView {
+    NSTextView *editor;
+    NSArray *items;
+    NSInteger hot;
+    BOOL wasTracking;
+}
+- (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event;
+- (BOOL)consume:(NSEvent *)event;
+@end
+
+static LMTextMenu *activeTextMenu;
+@implementation LMTextMenu
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc {
+    if (activeTextMenu == self) activeTextMenu = nil;
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [items release];
+    [editor release];
+    [super dealloc];
+}
+- (void)dismiss:(NSNotification *)notification {
+    if (activeTextMenu != self) return;
+    activeTextMenu = nil;
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [[self window] setAcceptsMouseMovedEvents:wasTracking];
+    [self removeFromSuperview];
+}
+- (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event {
+    NSWindow *window = [view window];
+    NSView *host = [window contentView];
+    NSRect b = [host bounds];
+    NSPoint p = [host convertPoint:[event locationInWindow] fromView:nil];
+    CGFloat w = MIN(184, NSWidth(b)), h = 10 + 30 * [commands count];
+    if (![host isFlipped]) p.y -= h;
+    [self setFrame:R(MAX(NSMinX(b), MIN(p.x, NSMaxX(b)-w)), MAX(NSMinY(b), MIN(p.y, NSMaxY(b)-h)), w, h)];
+    items = [commands copy];
+    editor = [view retain];
+    hot = -1;
+    activeTextMenu = self;
+    [host addSubview:self];
+    wasTracking = [window acceptsMouseMovedEvents];
+    [window setAcceptsMouseMovedEvents:YES];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    for (NSString *name in [NSArray arrayWithObjects:NSWindowDidResignKeyNotification, NSWindowDidResizeNotification,
+                             NSWindowWillCloseNotification, nil])
+        [nc addObserver:self selector:@selector(dismiss:) name:name object:window];
+    [nc addObserver:self selector:@selector(dismiss:) name:NSTextDidEndEditingNotification object:view];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    pill(b, 9, p.controlBg, p.borderStrong, YES);
+    NSInteger i = 0;
+    for (NSMenuItem *item in items) {
+        CGFloat y = 5 + i*30;
+        BOOL selected = hot == i && [item isEnabled];
+        if (selected) pillOpt(R(5,y,NSWidth(b)-10,30), 6, p.accentFill, 0);
+        unsigned int color = selected ? p.onAccent : [item isEnabled] ? p.ink : p.disabledText;
+        LMLabel([item title], 15, y+6, NSWidth(b)-88, 13, NO, color);
+        LMLabel([@"Ctrl+" stringByAppendingString:[item keyEquivalent]], NSWidth(b)-62, y+7, 57, 12, NO,
+                selected ? p.onAccent : [item isEnabled] ? p.muted : p.disabledText);
+        i++;
+    }
+}
+- (BOOL)consume:(NSEvent *)event {
+    if ([editor window] != [self window] || [[self window] firstResponder] != editor) {
+        [self dismiss:nil]; return NO;
+    }
+    NSInteger n = [items count];
+    switch ([event type]) {
+        case NSKeyDown: {
+            NSString *key = [event charactersIgnoringModifiers];
+            unichar c = [key length] ? [key characterAtIndex:0] : 0;
+            if (c == NSDownArrowFunctionKey || c == NSUpArrowFunctionKey) {
+                NSInteger step = c == NSDownArrowFunctionKey ? 1 : -1;
+                if (hot < 0 && step < 0) hot = 0;
+                for (NSInteger i=0; i<n; i++) {
+                    hot = (hot + step + n) % n;
+                    if ([[items objectAtIndex:hot] isEnabled]) break;
+                }
+                [self setNeedsDisplay:YES]; return YES;
+            }
+            if (c != '\r' && c != ' ') { [self dismiss:nil]; return c == 27; }
+            break;
+        }
+        case NSMouseMoved: case NSRightMouseDragged: case NSLeftMouseDragged:
+        case NSLeftMouseDown: case NSLeftMouseUp: case NSRightMouseDown: {
+            NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+            BOOL inside = [event window] == [self window] && NSPointInRect(p, [self bounds]);
+            hot = inside ? floor((p.y-5)/30) : -1;
+            [self setNeedsDisplay:YES];
+            if ([event type] == NSRightMouseDown) { [self dismiss:nil]; return NO; }
+            if ([event type] == NSLeftMouseDown && !inside) { [self dismiss:nil]; return YES; }
+            if ([event type] != NSLeftMouseUp) return YES;
+            break;
+        }
+        case NSRightMouseUp: return YES;
+        case NSScrollWheel: [self dismiss:nil]; return NO;
+        default: return NO;
+    }
+    NSMenuItem *item = hot >= 0 && hot < n ? [items objectAtIndex:hot] : nil;
+    [self dismiss:nil];
+    if ([item isEnabled] && canEditText(editor, [item action]))
+        [editor performSelector:[item action] withObject:nil];
+    return YES;
+}
+@end
+
+static BOOL textMenu(NSWindow *window, NSEvent *event) {
+    NSView *content = [window contentView];
+    NSPoint point = [[content superview] convertPoint:[event locationInWindow] fromView:nil];
+    NSView *hit = [content hitTest:point];
+    NSTextView *editor = nil;
+    if ([hit isKindOfClass:[NSTextField class]]) {
+        NSTextField *field = (id)hit;
+        if (![field isEnabled] || ![field isSelectable] || [field menu]) return NO;
+        if (![field currentEditor] && ![window makeFirstResponder:field]) return NO;
+        editor = (id)[field currentEditor];
+    } else if ([hit isKindOfClass:[NSTextView class]]) {
+        editor = (id)hit;
+    }
+    if (!standardEditor(editor)) return NO;
+    if ([window firstResponder] != editor && ![window makeFirstResponder:editor]) return NO;
+    NSMutableArray *menu = [NSMutableArray array];
+    NSString *keys[] = {@"X", @"C", @"V", @"A"};
+    NSString *titles[] = {@"Cut", @"Copy", @"Paste", @"Select All"};
+    SEL actions[] = {@selector(cut:), @selector(copy:), @selector(paste:), @selector(selectAll:)};
+    for (int i = 0; i < 4; i++) {
+        if (i < 2 && protectedEditor(editor)) continue;
+        if ((i == 0 || i == 2) && ![editor isEditable]) continue;
+        NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:titles[i] action:actions[i] keyEquivalent:keys[i]] autorelease];
+        [menu addObject:item];
+        [item setEnabled:canEditText(editor, actions[i])];
+    }
+    LMTextMenu *popup = [[[LMTextMenu alloc] initWithFrame:NSZeroRect] autorelease];
+    [popup open:menu editor:editor event:event];
+    return YES;
+}
+
+// Loading the theme explicitly after GNUstep has already activated it can
+// make overriddenMethod:for: return the override itself. Keep the initial IMP.
+static IMP applicationSendEvent;
 @implementation LumenTheme
+- (void)_overrideNSApplicationMethod_sendEvent:(NSEvent *)event {
+    if (activeTextMenu) {
+        LMTextMenu *popup = [activeTextMenu retain];
+        BOOL consumed = [popup consume:event];
+        [popup release];
+        if (consumed) return;
+    }
+    if ([event type] == NSKeyDown && textShortcut([event window], event)) return;
+    if ([event type] == NSRightMouseDown && textMenu([event window], event)) return;
+    ((void (*)(id,SEL,id))applicationSendEvent)(self, @selector(sendEvent:), event);
+}
+
 - (id)_overrideNSFontPanelMethod_init {
     IMP init = [[GSTheme theme] overriddenMethod:@selector(init) for:self];
     NSFontPanel *panel = ((id (*)(id,SEL))init)(self,@selector(init));
@@ -644,6 +842,8 @@ static LMAppearance applicationAppearance(void) {
 }
 
 - (void)activate {
+    if (!applicationSendEvent)
+        applicationSendEvent = [NSApplication instanceMethodForSelector:@selector(sendEvent:)];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(stylePanel:)
         name:NSWindowDidBecomeKeyNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(stylePanel:)
@@ -667,6 +867,7 @@ static LMAppearance applicationAppearance(void) {
 }
 
 - (void)deactivate {
+    [activeTextMenu dismiss:nil];
     [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidBecomeKeyNotification object:nil];
     [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidUpdateNotification object:nil];
     if (!refreshing) {

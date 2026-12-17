@@ -1,26 +1,193 @@
+--- a/Headers/wayland/WaylandServer.h
++++ b/Headers/wayland/WaylandServer.h
+@@ -58,5 +58,10 @@
+   enum wl_pointer_button_state button_state;
+
+-  uint32_t axis_source;
++  struct scroll_frame
++  {
++    double value[2];
++    uint32_t time[2];
++    BOOL wheel;
++  } scroll;
+
+   uint32_t	 serial;
+--- a/Source/wayland/WaylandServer.m
++++ b/Source/wayland/WaylandServer.m
+@@ -146,5 +146,5 @@
+       wlconfig->pointer.wlpointer = NULL;
+       wlconfig->seat
+-	= wl_registry_bind(wlconfig->registry, name, &wl_seat_interface, MIN(version, 4));
++	= wl_registry_bind(wlconfig->registry, name, &wl_seat_interface, MIN(version, WL_POINTER_FRAME_SINCE_VERSION));
+       wlconfig->seat_version = wl_seat_get_version(wlconfig->seat);
+       NSDebugLog(@"wayland: found seat interface");
+--- a/Source/wayland/WaylandServer+Seat.m
++++ b/Source/wayland/WaylandServer+Seat.m
+@@ -40,4 +40,5 @@
+   if ((caps & WL_SEAT_CAPABILITY_POINTER) && !wlconfig->pointer.wlpointer)
+     {
++      wlconfig->pointer.scroll = (struct scroll_frame){0};
+       wlconfig->pointer.wlpointer = wl_seat_get_pointer(seat);
+       wl_pointer_set_user_data(wlconfig->pointer.wlpointer, wlconfig);
 --- a/Source/wayland/WaylandServer+Cursor.m
 +++ b/Source/wayland/WaylandServer+Cursor.m
-@@ -485,5 +485,6 @@
- 
+@@ -420,8 +420,57 @@
+ }
+
+-// Discrete step information for scroll and other axes.
++/* Let controls opt into wheel-specific behavior without changing the
++   deltas seen by NSScrollView, Terminal, or other existing consumers. */
++@interface LumenWheelEvent : NSEvent
++- (BOOL)lumenIsMouseWheel;
++@end
++
++@implementation LumenWheelEvent
++- (BOOL)lumenIsMouseWheel { return YES; }
++@end
++
++static void
++post_scroll(WaylandConfig *config, uint32_t time, uint32_t axis,
++            double value, BOOL wheel)
++{
++  struct window *window = config->pointer.focus;
++  if (!window || window->ignoreMouse || !value)
++    return;
++
++  [(WaylandServer *)GSCurrentServer() initializeMouseIfRequired];
++  NSPoint location = NSMakePoint(config->pointer.x, window->height - config->pointer.y);
++  /* Wayland uses positive down/right (15 per detent on wlroots).
++     AppKit uses positive up/left. Keep fractional touchpad input. */
++  CGFloat lines = -value * config->mouse_scroll_multiplier / 15.0;
++  Class eventClass = wheel ? [LumenWheelEvent class] : [NSEvent class];
++  NSEvent *event = [eventClass mouseEventWithType:NSScrollWheel
++                                        location:location
++                                   modifierFlags:config->modifiers
++                                       timestamp:time / 1000.0
++                                    windowNumber:window->window_id
++                                         context:GSCurrentContext()
++                                     eventNumber:time
++                                      clickCount:1
++                                        pressure:1.0
++                                    buttonNumber:0
++                                          deltaX:axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL ? lines : 0
++                                          deltaY:axis == WL_POINTER_AXIS_VERTICAL_SCROLL ? lines : 0
++                                          deltaZ:0.0];
++  [GSCurrentServer() postEvent:event atStart:NO];
++}
++
++/* An optional axis_source belongs to the entire frame. It may arrive
++   after the movement, and must never carry over into a later frame. */
+ static void
+ pointer_handle_frame(void *data, struct wl_pointer *pointer)
+-{}
++{
++  WaylandConfig *config = data;
++  struct scroll_frame frame = config->pointer.scroll;
++  config->pointer.scroll = (struct scroll_frame){0};
++  uint32_t axis;
++  for (axis = 0; axis < 2; axis++)
++    if (frame.value[axis])
++      post_scroll(config, frame.time[axis], axis, frame.value[axis], frame.wheel);
++}
+
+ // Source information for scroll and other axes.
+@@ -431,5 +480,5 @@
+ {
+   WaylandConfig *wlconfig = data;
+-  wlconfig->pointer.axis_source = axis_source;
++  wlconfig->pointer.scroll.wheel = (axis_source == WL_POINTER_AXIS_SOURCE_WHEEL);
+ }
+
+@@ -446,78 +495,20 @@
+ {}
+
+-// Scroll and other axis notifications.
+ static void
+ pointer_handle_axis(void *data, struct wl_pointer *pointer, uint32_t time,
+-		    uint32_t axis, wl_fixed_t value)
+-{
+-  WaylandConfig	*wlconfig = data;
+-  NSEvent		  *event;
+-  NSEventType	     eventType;
+-  NSPoint	     eventLocation;
+-  NSGraphicsContext *gcontext;
+-  unsigned int	     eventFlags;
+-  float		     deltaX = 0.0;
+-  float		     deltaY = 0.0;
+-  int		     clickCount = 1;
+-  int		     buttonNumber;
+-
+-  struct window *window = wlconfig->pointer.focus;
+-  if (!window || window->ignoreMouse)
+-    {
+-      return;
+-    }
+-
+-  [(WaylandServer *)GSCurrentServer() initializeMouseIfRequired];
+-
+-  gcontext = GSCurrentContext();
+-  eventLocation
+-    = NSMakePoint(wlconfig->pointer.x, window->height - wlconfig->pointer.y);
+-  eventFlags = wlconfig->modifiers;
+-
+-  if (wlconfig->pointer.axis_source != WL_POINTER_AXIS_SOURCE_WHEEL)
+-  {
+-    //axis_source == WL POINTER AXIS SOURCE FINGER
+-    //axis_source == WL POINTER AXIS SOURCE CONTINUOUS
+-    // XXX the scroll is from trackpad we should calculate
+-    // the momentumPhase
+-    NSDebugLog(@"touch scroll");
+-  }
+-
 -  //float mouse_scroll_multiplier = wlconfig->mouse_scroll_multiplier;
 -  /* For smooth-scroll events, we're not doing any cross-event or delta
 -     calculations, as is done in button event handling. */
-+  /* Wayland reports positive down/right in pixels (15 per wheel detent).
-+     AppKit expects positive up/left in lines. Keep fractional trackpad input. */
-+  float lines = -wl_fixed_to_double(value) * wlconfig->mouse_scroll_multiplier / 15.0;
-+  eventType = NSScrollWheel;
-   switch (axis)
-@@ -491,7 +492,9 @@
-     case WL_POINTER_AXIS_VERTICAL_SCROLL:
+-  switch (axis)
+-    {
+-    case WL_POINTER_AXIS_VERTICAL_SCROLL:
 -      eventType = NSScrollWheel;
 -      deltaY = wl_fixed_to_double(value) * wlconfig->mouse_scroll_multiplier;
-+      deltaY = lines;
-+      break;
-     case WL_POINTER_AXIS_HORIZONTAL_SCROLL:
+-    case WL_POINTER_AXIS_HORIZONTAL_SCROLL:
 -      eventType = NSScrollWheel;
 -      deltaX = wl_fixed_to_double(value) * wlconfig->mouse_scroll_multiplier;
-+      deltaX = lines;
-+      break;
-+    default:
+-    }
+-
+-  /* FIXME: X11 backend uses the XGetPointerMapping()-returned values from
+-     its map_return argument as constants for buttonNumber. As the variant
+-     with buttonNumber: seems to be a GNUstep extension, and the value
+-     internal, it might be ok to just not provide any value here.
+-     If this is truly correct, please update this comment to document
+-     the correctness of doing so. */
+-  buttonNumber = 0;
+-
+-  event = [NSEvent mouseEventWithType:eventType
+-			     location:eventLocation
+-			modifierFlags:eventFlags
+-			    timestamp:(NSTimeInterval) time / 1000.0
+-			 windowNumber:(int) window->window_id
+-			      context:gcontext
+-			  eventNumber:time
+-			   clickCount:clickCount
+-			     pressure:1.0
+-			 buttonNumber:buttonNumber
+-			       deltaX:deltaX
+-			       deltaY:deltaY
+-			       deltaZ:0.];
+-
+-  [GSCurrentServer() postEvent:event atStart:NO];
++                    uint32_t axis, wl_fixed_t value)
++{
++  WaylandConfig *config = data;
++  if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL && axis != WL_POINTER_AXIS_HORIZONTAL_SCROLL)
++    return;
++
++  if (config->seat_version < WL_POINTER_FRAME_SINCE_VERSION)
++    {
++      post_scroll(config, time, axis, wl_fixed_to_double(value), NO);
 +      return;
-     }
++    }
++
++  config->pointer.scroll.value[axis] += wl_fixed_to_double(value);
++  config->pointer.scroll.time[axis] = time;
+ }
+

@@ -30,7 +30,17 @@ while True:
 
 for line in sys.stdin:
     now = int(time.monotonic()*1000) & 0xffffffff
-    if line.strip() in ('scroll-down', 'scroll-up'):
+    if line.strip() in ('wheel-down', 'wheel-up', 'finger-down', 'finger-up'):
+        # Identical motion, different axis_source. Only a wheel has detents.
+        source = 0 if line.startswith('wheel-') else 1
+        step = 1 if line.strip().endswith('-down') else -1
+        delta = (256 * 15 * step) & 0xffffffff
+        send(5, 5, source)
+        if source == 0:
+            send(5, 7, now, 0, delta, step & 0xffffffff)  # axis_discrete
+        else:
+            send(5, 3, now, 0, delta)  # axis
+    elif line.strip() in ('scroll-down', 'scroll-up'):
         send(5, 3, now, 0, (256 * (15 if line.strip() == 'scroll-down' else -15)) & 0xffffffff)
     elif line.strip() in ('down', 'up'):
         send(5, 2, now, 0x110, int(line.strip() == 'down'))

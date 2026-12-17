@@ -92,6 +92,12 @@ run_session() {
     expect 'Mail write: read ok'
     expect_writes read 1
     shot 02-message
+    mark; click 770 273
+    expect 'Mail format: HTML runs=9'
+    shot 02-html
+    mark; click 693 273
+    expect 'Mail format: text'
+    expect_writes read 1
     sleep .3
 
     # ---- 3. Save a received attachment ---------------------------------------
@@ -141,7 +147,7 @@ run_session() {
     expect 'Mail search: set'
     expect 'Mail view: Inbox rows=12 more=0'
     shot 06-search
-    mark; xdotool key Escape
+    mark; click 622 128
     expect 'Mail search: cleared'
     expect 'Mail view: Inbox rows=50 more=1'
     mark; click 440 128
@@ -325,6 +331,9 @@ dark_session() {
     expect 'Mail view: Inbox rows=50'
     mark; click 440 194; expect 'Mail body: loaded'
     sleep .5; shot 31-dark
+    mark; click 770 273; expect 'Mail format: HTML runs=9'
+    shot 31-dark-html
+    mark; click 693 273; expect 'Mail format: text'
     mark; xdotool key c; expect 'Mail compose: open new'
     composer
     type_text 'maya.brooks@example.invalid'

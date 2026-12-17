@@ -307,6 +307,48 @@ static void testModalAlertFollowsAppearance(const char *dir) {
     CHECK([probe sawDark], "open alert switched to dark");
 }
 
+static void editingKey(NSWindow *window, NSString *key) {
+    [NSApp sendEvent:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint
+        modifierFlags:NSControlKeyMask timestamp:0 windowNumber:[window windowNumber]
+        context:nil characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:0]];
+}
+
+static void testTextEditing(NSWindow *win) {
+    NSPasteboard *board = [NSPasteboard generalPasteboard];
+    [board declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [board setString:@"sample" forType:NSStringPboardType];
+    NSRect r = NSMakeRect(10, 100, 230, 36);
+    NSSecureTextField *password = [[[NSSecureTextField alloc] initWithFrame:r] autorelease];
+    [[win contentView] addSubview:password];
+    [password setStringValue:@"private"];
+    [win makeFirstResponder:password];
+    editingKey(win, @"a");
+    CHECK([[password currentEditor] selectedRange].length == 7, "select all in password editor");
+    editingKey(win, @"c");
+    editingKey(win, @"x");
+    CHECK([[board stringForType:NSStringPboardType] isEqual:@"sample"], "password never copied");
+    CHECK([[[password currentEditor] string] isEqual:@"private"], "password never cut");
+    editingKey(win, @"v");
+    CHECK([[[password currentEditor] string] isEqual:@"sample"], "paste into password editor");
+    [win makeFirstResponder:nil];
+    [password removeFromSuperview];
+
+    NSTextView *text = [[[NSTextView alloc] initWithFrame:r] autorelease];
+    [[win contentView] addSubview:text];
+    [text setString:@"read only"];
+    [text setEditable:NO];
+    [text setSelectable:YES];
+    [win makeFirstResponder:text];
+    editingKey(win, @"a");
+    editingKey(win, @"v");
+    editingKey(win, @"x");
+    CHECK([[text string] isEqual:@"read only"], "read-only text stays intact");
+    editingKey(win, @"c");
+    CHECK([[board stringForType:NSStringPboardType] isEqual:@"read only"], "copy from read-only text");
+    [win makeFirstResponder:nil];
+    [text removeFromSuperview];
+}
+
 static void testSearchGlyph(void) {
     NSSearchField *field = [[[NSSearchField alloc] initWithFrame:NSMakeRect(0, 0, 180, 32)] autorelease];
     NSSearchFieldCell *cell = [field cell];
@@ -408,6 +450,7 @@ static void testLiveThemeWatcher(const char *themePath) {
 
     // 6. Native search icon and modal alerts
     testSearchGlyph();
+    testTextEditing(win);
     testModalAlertFollowsAppearance(tmpDir);
     removeAppearanceFile(tmpDir);
     spinRunLoop(0.55);

@@ -4,6 +4,13 @@
 set -euo pipefail
 export HOME=/tmp XDG_RUNTIME_DIR=/tmp/runtime WAYLAND_DISPLAY=lumen-test
 mkdir -m700 "$XDG_RUNTIME_DIR"
+(
+    cd /tmp/gnustep-back-0.32.0
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -IHeaders -I. $(pkg-config --cflags cairo) \
+        -o /tmp/scroll-test /tests/scroll-test.m Source/libgnustep-wayland-*.bundle/libgnustep-wayland-??? \
+        $(gnustep-config --gui-libs)
+    /tmp/scroll-test
+)
 weston --backend=x11 --renderer=pixman --width=1440 --height=960 \
     --socket="$WAYLAND_DISPLAY" --idle-time=0 --no-config >/out/weston.log 2>&1 &
 server=$!

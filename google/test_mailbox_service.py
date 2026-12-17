@@ -547,6 +547,67 @@ class Helpers(unittest.TestCase):
         self.assertNotIn("color", text)
         self.assertIn("kept", ms.html_to_text("<head><title>x</title><body>kept"))
 
+    def test_html_styles_and_boundaries(self):
+        parser = ms.MailHTML()
+        runs = parser.parse(
+            "<h2>Update</h2><p>Hello <b>there <i>again</i></b>.</p>"
+            "<blockquote>First<br>Second</blockquote><ul><li>one</li><li>two</li></ul>"
+            "<pre>x\n    y</pre><table><tr><td>City</td><td>London</td></tr></table>")
+        self.assertFalse(parser.truncated)
+        self.assertEqual("".join(r["text"] for r in runs),
+                         "Update\n\nHello there again.\n\nFirst\nSecond\n\n• one\n• two\n\nx\n    y\n\nCity London")
+        self.assertEqual(runs[0]["heading"], 2)
+        self.assertTrue(any(r["bold"] and r["italic"] and "again" in r["text"] for r in runs))
+        self.assertTrue(any(r["quote"] and "First\nSecond" in r["text"] for r in runs))
+        self.assertTrue(any(r["code"] and "    y" in r["text"] for r in runs))
+        self.assertFalse(any(r["heading"] for r in runs[1:]))
+
+    def test_html_inert_runs(self):
+        markup = (
+            '<div hidden>trap</div><p style="DISPLAY: none !important">trap</p>'
+            '<style>.trap {color:red}</style><script>alert("trap")</script>'
+            '<span style="font-size:0px">trap</span><span style="visibility: hidden">trap</span>'
+            '<img src="https://trap.invalid"><iframe src="file:///trap">trap</iframe>'
+            '<a onclick="trap()" href="https://example.invalid/path?q=1&amp;p=2"><b>Caf&eacute;</b> ☕</a>')
+        for url in ("javascript:trap()", "file:///trap", "https://x@y.invalid", "http://[bad",
+                    "https://", "https://bad.invalid:999999", "https://bad\\path", "https://evil&#x202e;host",
+                    "data:text/plain,trap", "//example.invalid", "https://x.invalid/" + "a" * 2050):
+            markup += f'<a href="{url}"> text</a>'
+        runs = ms.MailHTML().parse(markup)
+        self.assertNotIn("trap", json.dumps(runs))
+        self.assertEqual({r["link"] for r in runs if "link" in r}, {"https://example.invalid/path?q=1&p=2"})
+        self.assertTrue(all(set(r) <= {"text", "bold", "italic", "heading", "code", "quote", "link"}
+                            for r in runs))
+        self.assertIn("Café ☕ (https://example.invalid/path?q=1&p=2)", ms.readable_text(runs))
+
+    def test_html_limits(self):
+        for markup in ("<div>" * 5000, "<b>A</b>B" * 10000):
+            parser = ms.MailHTML(12)
+            runs = parser.parse("hello" + markup)
+            self.assertTrue(parser.truncated)
+            self.assertLessEqual(len(runs), 12)
+            self.assertTrue(ms.readable_text(runs).startswith("hello"))
+        parser = ms.MailHTML(remaining=50)
+        runs = parser.parse('<a href="https://example.invalid/long-path">one<b>two</b></a>')
+        self.assertTrue(parser.truncated)
+        self.assertEqual([r["text"] for r in runs], ["one"])
+
+    def test_empty_alternatives_limit(self):
+        message = message_from_bytes(build("Empty", body=""), policy=policy.SMTP)
+        for _ in range(ms.MAX_TEXT_FETCHES * 2):
+            message.add_alternative("<img>", subtype="html")
+        struct, registry = ms.email_structure(message)
+        requests = []
+
+        def fetch(leaf, limit):
+            requests.append(leaf["path"])
+            return registry[leaf["path"]][:limit], False
+
+        result = ms.render_message(struct, fetch, formatted=True)
+        self.assertEqual(len(requests), ms.MAX_TEXT_FETCHES)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["formatted"], [])
+
     def test_structure_parser(self):
         # The nested example from RFC 3501 section 7.4.2.
         raw = ('(((("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" 1152 23)'
@@ -758,6 +819,58 @@ class ImapTests(Base):
         self.assertFalse(any("BODY[" in l.replace("BODY.PEEK[", "") for l in server.log))
         fetches = [l for l in server.log if l.startswith("UID FETCH") and "BODY.PEEK[1" in l]
         self.assertEqual(len(fetches), 1)                             # only the plain part was fetched
+        self.assertTrue(row["hasHTML"])
+        self.assertNotIn("formatted", row)
+        self.assertNotIn("BODY.PEEK[2]", " ".join(server.log))
+        server.log.clear()
+        rich = box.request("INBOX", {"op": "get", "id": "7:1", "format": "html"})["row"]
+        self.assertTrue(rich["hasHTML"])
+        self.assertEqual(rich["detail"], "HTML version")
+        self.assertTrue(rich["formatted"][-1]["bold"])
+        self.assertEqual(rich["version"], row["version"])
+        self.assertIn("BODY.PEEK[2]", " ".join(server.log))
+        self.assertNotIn("BODY.PEEK[1]", " ".join(server.log))
+        self.assertEqual(inbox.msgs[0].flags, set())
+
+    def test_html_alternative_inside_related_skips_resources(self):
+        message = message_from_bytes(build("Alt", body="Local only", html="<h1>Report</h1><img src='cid:logo'>"),
+                                     policy=policy.SMTP)
+        message.get_payload(1).add_related(b"image", maintype="image", subtype="png", cid="<logo>")
+        message.add_attachment("Attachment", subtype="html", filename="report.html")
+        server = self.server(Folder(7, [Msg(1, message.as_bytes())]))
+        box = self.mailbox(server)
+        row = box.request("INBOX", {"op": "get", "id": "7:1", "format": "html"})["row"]
+        self.assertEqual(row["detail"], "Report")
+        self.assertEqual(row["formatted"][0]["heading"], 1)
+        self.assertEqual([(a["part"], a["name"]) for a in row["attachments"]], [("2", "report.html")])
+        self.assertEqual(re.findall(r"BODY\.PEEK\[([\d.]+)\]", " ".join(server.log)), ["1.2.1"])
+
+    def test_no_toggle_for_html_attachment(self):
+        message = message_from_bytes(build("Text only", body="Read me"), policy=policy.SMTP)
+        message.add_attachment("<h2>File</h2>", subtype="html", filename="details.html")
+        box = self.mailbox(self.server(Folder(7, [Msg(1, message.as_bytes())])))
+        row = box.request("INBOX", {"op": "get", "id": "7:1"})["row"]
+        self.assertFalse(row["hasHTML"])
+        self.assertEqual(row["detail"], "Read me")
+        self.assertEqual(row["attachments"][0]["name"], "details.html")
+
+    def test_empty_html_keeps_plain_fallback(self):
+        message = build("Image", body="Plain version",
+                        html='<img src="https://trap.invalid"><div hidden>trap</div>')
+        box = self.mailbox(self.server(Folder(7, [Msg(1, message)])))
+        row = box.request("INBOX", {"op": "get", "id": "7:1", "format": "html"})["row"]
+        self.assertFalse(row["html"])
+        self.assertEqual(row["formatted"], [])
+        self.assertEqual(row["detail"], "Plain version")
+
+    def test_html_run_cap_does_not_drop_attachments(self):
+        raw = build("Long", html="<b>A</b>B" * 40, attachments=[("file.bin", b"x")])
+        box = self.mailbox(self.server(Folder(7, [Msg(1, raw)])))
+        with patch.object(ms, "MAX_FORMAT_RUNS", 10):
+            row = box.request("INBOX", {"op": "get", "id": "7:1", "format": "html"})["row"]
+        self.assertTrue(row["truncated"])
+        self.assertEqual(len(row["formatted"]), 10)
+        self.assertEqual(row["attachments"][0]["name"], "file.bin")
 
     def test_get_html_only_and_html_fallback(self):
         html = '<html><body><script>steal()</script><p>Hi <a href="https://example.invalid/a">link</a></p><img src="https://t.invalid/x.gif"></body></html>'
@@ -1042,6 +1155,11 @@ class PopTests(Base):
         html = ("UID006", build("Html", body=None, html="<p>Only <i>html</i></p>"))
         self.msgs.append(html)
         self.assertEqual(box.request("INBOX", {"op": "get", "id": "UID006"})["row"]["detail"], "Only html")
+        rich = box.request("INBOX", {"op": "get", "id": "UID006", "format": "html"})["row"]
+        self.assertTrue(rich["hasHTML"])
+        self.assertEqual(rich["detail"], "Only html")
+        self.assertTrue(rich["formatted"][-1]["italic"])
+        self.assertFalse(any(l.startswith("DELE") for l in server.log))
 
     def test_flags_are_local_and_verified(self):
         server = self.server()

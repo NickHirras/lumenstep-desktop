@@ -416,6 +416,10 @@ static NSString *const LMDraftsSource = @"local:drafts";
 - (void)dismissBanner:(id)sender;
 - (void)pageBody:(id)sender;
 - (BOOL)handleKey:(NSEvent *)event;
+- (BOOL)handleWheel:(NSEvent *)event;
+- (void)showHTML:(id)sender;
+- (void)showText:(id)sender;
+- (void)handleHTML:(NSDictionary *)reply;
 - (void)composerClosed:(LMComposer *)composer;
 - (void)sendFromComposer:(LMComposer *)composer source:(NSString *)sid values:(NSArray *)values;
 - (NSArray *)senderSources;
@@ -621,6 +625,7 @@ static NSString *const LMDraftsSource = @"local:drafts";
     CGFloat pad, laidOutWidth;
     NSRect avatarRect;
     CGFloat nameY, noteY;
+    LMPill *textMode, *htmlMode;
 }
 - (id)initWithController:(LMMailController *)c;
 - (CGFloat)relayoutForWidth:(CGFloat)width;
@@ -631,6 +636,10 @@ static NSString *const LMDraftsSource = @"local:drafts";
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
     controller = c;
     chips = [[NSMutableArray alloc] init];
+    textMode = [[[LMPill alloc] initWithTitle:@"Text" style:LMPillActive glyph:LMGNone target:c action:@selector(showText:)] autorelease];
+    htmlMode = [[[LMPill alloc] initWithTitle:@"HTML" style:LMPillSecondary glyph:LMGNone target:c action:@selector(showHTML:)] autorelease];
+    [self addSubview:textMode];
+    [self addSubview:htmlMode];
     return self;
 }
 - (void)dealloc { [subjectLines release]; [chips release]; [super dealloc]; }
@@ -672,6 +681,17 @@ static NSString *const LMDraftsSource = @"local:drafts";
         }
         y = rowTop + 30 + 14;
     }
+    BOOL available = LMailBool([row objectForKey:@"hasHTML"]);
+    [textMode setHidden:!available];
+    [htmlMode setHidden:!available];
+    if (available) {
+        BOOL html = LMailBool([row objectForKey:@"showHTML"]);
+        [textMode setStyle:html ? LMPillSecondary : LMPillActive];
+        [htmlMode setStyle:html ? LMPillActive : LMPillSecondary];
+        [textMode setFrame:NSMakeRect(pad, y, 58, 28)];
+        [htmlMode setFrame:NSMakeRect(pad + 64, y, 66, 28)];
+        y += 40;
+    }
     if (LMailBool([row objectForKey:@"restricted"])) y += 26;
     return y + 4;
 }
@@ -707,6 +727,11 @@ static NSString *const LMDraftsSource = @"local:drafts";
         NSString *sz = state == 1 ? @"Saving…" : [chip objectForKey:@"size"];
         LMLabel(sz, NSMinX(r) + 36 + nameW + 8, NSMinY(r) + 8.5, 80, 11.5, NO, kMutedLight);
         LMDrawGlyph(LMGDownload, NSMaxX(r) - 26, NSMinY(r) + 7, kMuted, 1.3);
+    }
+    if (![htmlMode isHidden] && LMailBool([row objectForKey:@"showHTML"])) {
+        BOOL loading = LMailBool([row objectForKey:@"formatLoading"]);
+        LMLabel(loading ? @"Loading HTML…" : @"Remote images blocked", pad + 144,
+                NSMinY([htmlMode frame]) + 6, w - pad * 2 - 144, 12, NO, kMuted);
     }
     if (LMailBool([row objectForKey:@"restricted"])) {
         LMDrawGlyph(LMGLock, pad - 2, h - 33, kMutedLight, 1.3);
@@ -855,7 +880,17 @@ static CGFloat LMDrawEmpty(NSRect r, LMGlyph glyph, NSString *title, NSString *d
 }
 - (void)setMailController:(LMMailController *)c;
 @end
+// Only Wayland events with an explicit wheel source opt in. Precision
+// scrolling, other backends and older compositors use normal AppKit dispatch.
+@interface NSEvent (LumenWheel)
+- (BOOL)lumenIsMouseWheel;
+@end
 @implementation LMWindow
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type] == NSScrollWheel && [event respondsToSelector:@selector(lumenIsMouseWheel)] &&
+        [event lumenIsMouseWheel] && [event deltaY] && [mailController handleWheel:event]) return;
+    [super sendEvent:event];
+}
 - (void)setMailController:(LMMailController *)c { mailController = c; }
 - (void)keyDown:(NSEvent *)event {
     if ([mailController handleKey:event]) return;
@@ -1345,7 +1380,9 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 
 - (NSString *)countText {
     if (total <= 0) return [rows count] ? [NSString stringWithFormat:@"%lu messages", (unsigned long)[rows count]] : @"";
-    return [NSString stringWithFormat:total == 1 ? @"%lld message" : @"%lld messages", total];
+    NSString *unit = [query length] ? (total == 1 ? @"match" : @"matches") : (total == 1 ? @"message" : @"messages");
+    NSString *number = [NSNumberFormatter localizedStringFromNumber:[NSNumber numberWithLongLong:total] numberStyle:NSNumberFormatterDecimalStyle];
+    return [NSString stringWithFormat:@"%@ %@", number, unit];
 }
 
 - (NSString *)sourceSubtitle {
@@ -1356,6 +1393,11 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     else {
         if (!loadingList && [rows count] && total > 0) [parts addObject:[self countText]];
         NSString *status = [listStatus length] ? listStatus : LMailString([source objectForKey:@"status"]);
+        // A page range repeats the total. Preserve server notices such as POP search limits.
+        if ([status hasPrefix:@"Showing "] || [status integerValue] > 0) {
+            NSRange note = [status rangeOfString:@"; "];
+            status = note.location == NSNotFound ? nil : [status substringFromIndex:NSMaxRange(note)];
+        }
         if (loadingList) status = refreshing ? @"Refreshing…" : @"Loading…";
         if ([status length]) [parts addObject:status];
     }
@@ -1492,8 +1534,9 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     searchField = [[[NSSearchField alloc] initWithFrame:NSMakeRect(0, 0, 300, 28)] autorelease];
     [searchField setFont:LMFont(12.5, NO)];
     [[searchField cell] setPlaceholderString:@"Search this mailbox"];
-    [searchField setTarget:self];
-    [searchField setAction:@selector(searchSubmitted:)];
+    NSButtonCell *cancel = [[searchField cell] cancelButtonCell];
+    [cancel setTarget:self];
+    [cancel setAction:@selector(clearSearch:)];
     [searchField setDelegate:(id)self];
     [surface addSubview:searchField];
 
@@ -1684,7 +1727,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         CGFloat lw = NSWidth(listRect), lx = NSMinX(listRect);
         BOOL back = mode != 0 && ready && page != LMPageMailboxes;
         LMPlace(mailboxesBtn, NSMakeRect(lx + 10, topY + 11, 34, 30), back);
-        LMPlace(searchField, NSMakeRect(lx + 14, topY + 62, lw - 29, 28), ready);
+        LMPlace(searchField, NSMakeRect(lx + 14, topY + 60, lw - 29, 32), ready);
         LMPlace(listScroll, NSMakeRect(lx, topY + kListHeaderH, lw - 1, bodyH - kListHeaderH), ready && ([rows count] > 0));
         [self reloadListView];
         emptyTitle = [self emptyActionTitle];
@@ -1980,10 +2023,28 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [listView setNeedsDisplay:YES];
 }
 
+- (BOOL)handleWheel:(NSEvent *)event {
+    for (NSScrollView *scroll in [NSArray arrayWithObjects:listScroll, bodyScroll, nil]) {
+        if ([scroll isHiddenOrHasHiddenAncestor] ||
+            !NSPointInRect([scroll convertPoint:[event locationInWindow] fromView:nil], [scroll bounds])) continue;
+        NSClipView *clip = [scroll contentView];
+        NSPoint p = [clip bounds].origin;
+        CGFloat oldY = p.y;
+        CGFloat step = MIN(scroll == listScroll ? 3 * kRowH : 144, NSHeight([clip bounds]) * 0.75);
+        p.y -= step * [event deltaY];
+        p = [clip constrainScrollPoint:p];
+        [clip scrollToPoint:p];
+        [scroll reflectScrolledClipView:clip];
+        LMTrace(@"Mail wheel %@: %.0f", scroll == listScroll ? @"list" : @"reader", p.y - oldY);
+        return YES;
+    }
+    return NO;
+}
+
 - (void)listScrolled:(NSNotification *)n {
     if (!hasMore || loadingMore || loadingList) return;
     NSRect visible = [[listScroll contentView] bounds];
-    if (NSMaxY(visible) > [listView contentHeight] - 320) [self loadMore];
+    if (NSMaxY(visible) > [listView contentHeight] - 20 * kRowH) [self loadMore];
 }
 
 - (void)accountReply:(NSDictionary *)reply tag:(NSString *)tag {
@@ -1992,6 +2053,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     else if ([tag isEqual:@"list"]) [self handleList:reply];
     else if ([tag isEqual:@"more"]) [self handleMore:reply];
     else if ([tag isEqual:@"get"]) [self handleBody:reply];
+    else if ([tag isEqual:@"html"]) [self handleHTML:reply];
     else if ([tag hasPrefix:@"ver:"]) [self handleVersion:reply];
     else if ([tag hasPrefix:@"w:"]) [self handleWrite:reply tag:tag];
 }
@@ -2182,6 +2244,81 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
 // ---- Reading pane -----------------------------------------------------------
 
+- (void)showText:(id)sender {
+    if (![selectedRow objectForKey:@"showHTML"]) return;
+    [selectedRow removeObjectForKey:@"showHTML"];
+    [self renderBody];
+    [self layoutAll];
+    LMTrace(@"Mail format: text");
+}
+
+- (void)showHTML:(id)sender {
+    if (!LMailBool([selectedRow objectForKey:@"hasHTML"]) || [selectedRow objectForKey:@"showHTML"]) return;
+    [selectedRow setObject:[NSNumber numberWithBool:YES] forKey:@"showHTML"];
+    if ([selectedRow objectForKey:@"formatted"]) {
+        [self renderBody];
+    } else if (![selectedRow objectForKey:@"formatLoading"]) {
+        [selectedRow setObject:[NSNumber numberWithBool:YES] forKey:@"formatLoading"];
+        [client request:[NSDictionary dictionaryWithObjectsAndKeys:@"get", @"op", @"html", @"format",
+            [self selectedSourceId], @"source", selectedId, @"id", nil] tag:@"html"];
+    }
+    [self layoutAll];
+}
+
+- (void)handleHTML:(NSDictionary *)reply {
+    if (![selectedRow objectForKey:@"formatLoading"]) return;
+    [selectedRow removeObjectForKey:@"formatLoading"];
+    NSDictionary *row = [reply objectForKey:@"row"];
+    BOOL current = [row isKindOfClass:[NSDictionary class]] && [[row objectForKey:@"id"] isEqual:selectedId] &&
+        [[row objectForKey:@"source"] isEqual:[self selectedSourceId]];
+    NSArray *runs = current ? [row objectForKey:@"formatted"] : nil;
+    if ([runs isKindOfClass:[NSArray class]] && [runs count]) {
+        // Keep the original detail for plain reading, replies and forwards.
+        [selectedRow setObject:runs forKey:@"formatted"];
+        if (LMailBool([row objectForKey:@"truncated"]))
+            [selectedRow setObject:[NSNumber numberWithBool:YES] forKey:@"htmlTruncated"];
+        if ([selectedRow objectForKey:@"showHTML"]) [self renderBody];
+    } else if ([selectedRow objectForKey:@"showHTML"]) {
+        [selectedRow removeObjectForKey:@"showHTML"];
+        [self showBanner:LMErrorText(reply) ?: @"No readable HTML was found. Showing text." kind:1];
+    }
+    [self layoutAll];
+}
+
+// Only the service's inert text runs reach AppKit. No HTML importer, remote
+// attachments or automatic link handling. Show each destination as text.
+- (void)appendRuns:(NSArray *)runs to:(NSMutableAttributedString *)output
+             plain:(NSDictionary *)plain quote:(NSDictionary *)quote dim:(NSDictionary *)dim {
+    NSString *link = nil;
+    NSUInteger linkStart = 0;
+    for (NSUInteger i = 0; i <= [runs count]; i++) {
+        NSDictionary *run = i < [runs count] ? [runs objectAtIndex:i] : nil;
+        if (run && ![run isKindOfClass:[NSDictionary class]]) continue;
+        NSString *next = [run objectForKey:@"link"];
+        if (![next isKindOfClass:[NSString class]]) next = nil;
+        if (link != next && ![link isEqual:next]) {
+            if (link && ![[[output string] substringFromIndex:linkStart] isEqual:link])
+                [output appendAttributedString:[[[NSAttributedString alloc] initWithString:
+                    [NSString stringWithFormat:@" (%@)", link] attributes:dim] autorelease]];
+            link = next;
+            linkStart = [output length];
+        }
+        if (!run) break;
+        NSString *text = LMailString([run objectForKey:@"text"]);
+        NSInteger heading = LMailNumber([run objectForKey:@"heading"]);
+        BOOL bold = heading || LMailBool([run objectForKey:@"bold"]);
+        NSFont *font = LMFont(heading ? MAX(15, 24 - heading * 2) : 14.5, bold);
+        if (LMailBool([run objectForKey:@"code"])) font = [NSFont userFixedPitchFontOfSize:14] ?: font;
+        if (LMailBool([run objectForKey:@"italic"]))
+            font = [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSItalicFontMask] ?: font;
+        NSMutableDictionary *attrs = [NSMutableDictionary dictionaryWithDictionary:
+            LMailBool([run objectForKey:@"quote"]) ? quote : plain];
+        [attrs setObject:font forKey:NSFontAttributeName];
+        [output appendAttributedString:[[[NSAttributedString alloc] initWithString:text attributes:attrs] autorelease]];
+    }
+    LMTrace(@"Mail format: HTML runs=%lu", (unsigned long)[runs count]);
+}
+
 - (void)renderBody {
     NSMutableAttributedString *out = [[[NSMutableAttributedString alloc] init] autorelease];
     NSMutableParagraphStyle *para = [[[NSMutableParagraphStyle alloc] init] autorelease];
@@ -2201,9 +2338,13 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     }
     if (bodyLoading) [out appendAttributedString:[[[NSAttributedString alloc] initWithString:@"Loading message…" attributes:dim] autorelease]];
     else if (bodyError) [out appendAttributedString:[[[NSAttributedString alloc] initWithString:bodyError attributes:dim] autorelease]];
-    else {
+    else if ([selectedRow objectForKey:@"showHTML"] && [selectedRow objectForKey:@"formatted"]) {
+        [self appendRuns:[selectedRow objectForKey:@"formatted"] to:out plain:plain quote:quote dim:dim];
+        if ([selectedRow objectForKey:@"htmlTruncated"])
+            [out appendAttributedString:[[[NSAttributedString alloc] initWithString:@"\n\n… The rest of this long message isn’t shown." attributes:dim] autorelease]];
+    } else {
         NSString *text = LMailString([selectedRow objectForKey:@"detail"]);
-        BOOL clipped = NO;
+        BOOL clipped = LMailBool([selectedRow objectForKey:@"truncated"]);
         if ([text length] > 200000) { text = [text substringToIndex:200000]; clipped = YES; }
         if (![[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]) {
             [out appendAttributedString:[[[NSAttributedString alloc] initWithString:@"This message has no text." attributes:dim] autorelease]];
@@ -2468,9 +2609,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     searchTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 target:self selector:@selector(searchFired:) userInfo:nil repeats:NO];
 }
 
-- (void)searchSubmitted:(id)sender { [self searchFired:nil]; }
-
 - (void)searchFired:(NSTimer *)timer {
+    [searchTimer invalidate];
     searchTimer = nil;
     NSString *text = [[searchField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if ([text isEqual:query] || phase != LMPhaseReady) return;
@@ -2488,12 +2628,14 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (void)clearSearch:(id)sender {
+    [[searchField currentEditor] setString:@""];
     [searchField setStringValue:@""];
     [self searchFired:nil];
     [window makeFirstResponder:listView];
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)tv doCommandBySelector:(SEL)command {
+    if (control == searchField && sel_isEqual(command, @selector(insertNewline:))) { [self searchFired:nil]; return YES; }
     if (control == searchField && (command == @selector(cancelOperation:) || command == @selector(complete:))) { [self clearSearch:nil]; return YES; }
     if (control == searchField && command == @selector(moveDown:)) { [window makeFirstResponder:listView]; return YES; }
     return NO;
@@ -2626,7 +2768,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
     NSMenu *edit = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
     [[main addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:edit];
+    [self item:@"Cut" in:edit action:@selector(cut:) target:nil key:@"x" mask:cmd];
     [self item:@"Copy" in:edit action:@selector(copy:) target:nil key:@"c" mask:cmd];
+    [self item:@"Paste" in:edit action:@selector(paste:) target:nil key:@"v" mask:cmd];
     [self item:@"Select All" in:edit action:@selector(selectAll:) target:nil key:@"a" mask:cmd];
     [edit addItem:[NSMenuItem separatorItem]];
     [self item:@"Search Mailbox" in:edit action:@selector(focusSearch:) target:controller key:@"f" mask:cmd];

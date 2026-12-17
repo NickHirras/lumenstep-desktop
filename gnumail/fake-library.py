@@ -159,7 +159,22 @@ def handle(req):
     if op == "get":
         for r in rows:
             if r["id"] == req.get("id"):
-                return {"row": public(r, True)}
+                result = public(r, True)
+                if r["id"] == "m0":
+                    result["hasHTML"] = True
+                    if req.get("format") == "html":
+                        result["formatted"] = [
+                            {"text": "North Shore exhibition\n\n", "heading": 1},
+                            {"text": "Hi Alex,\n\nThe gallery confirmed our dates for the "},
+                            {"text": "North Shore exhibition", "bold": True},
+                            {"text": ". We have the whole west room, including the wall that catches the afternoon light.\n\n"},
+                            {"text": "Can you bring the first print of "},
+                            {"text": "Afterglow", "italic": True},
+                            {"text": " to the studio on Friday?\n\n"},
+                            {"text": "Do we know the opening date yet?\nI can start framing next week.\n\n", "quote": True},
+                            {"text": "See you there,\nMaya"},
+                        ]
+                return {"row": result}
         return {"error": "That message is no longer available."}
     if op == "attachment":
         names = dict((a, n) for n, a in STATE["attachments"].get(req.get("id"), []))
