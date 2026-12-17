@@ -486,7 +486,7 @@ static NSInteger reading(id a, id b, void *context) {
     pressed=tile;
     [self display];
     BOOL twice=[e clickCount]==2;
-    while (hypot(p.x-start.x,p.y-start.y)<GormLift) {
+    while (hypot(p.x-start.x,p.y-start.y)<LMDragThreshold) {
         e=[[self window] nextEventMatchingMask:NSLeftMouseUpMask|NSLeftMouseDraggedMask];
         if ([e type]==NSLeftMouseUp) break;
         p=[self convertPoint:[e locationInWindow] fromView:nil];

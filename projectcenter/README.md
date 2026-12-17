@@ -33,7 +33,7 @@ edits and highlights files, and runs `make`, the product and `gdb`.
 
 Choose **New visual app…** on the welcome screen or in the File menu. Name the project and choose **Create**. Gorm opens the new project's own window. The name field and output label already connect to the [controller](template/Visual/AppController.m).
 
-1. Double-click Sam in Gorm, type Robin and press Return. Drag a control from the library to add it. Control-drag from a button to the controller to connect an action.
+1. Double-click Sam in Gorm, type Robin and press Return. Drag a control from the Library and use [Gorm’s guides](../gorm/README.md#place-a-control) to align it. Or press Ctrl+F, type a control name and press Return to insert it into free space. Control-drag from a button to the controller to connect an action.
 2. Press **Ctrl+S** in Gorm. Switch to ProjectCenter and press **Ctrl+R**. Click **Greet** and check for “Hello, Robin!”
 3. Choose **Project → Design in Gorm**, click **Design** or press **Ctrl+Shift+D**. The selected interface takes precedence over the project's main interface. Save in Gorm before running again. ProjectCenter builds the version on disk.
 4. For a larger example, choose **Fieldnotes** on the welcome screen. Open **Interfaces → MainMenu.gorm** and choose **Open in Gorm**.

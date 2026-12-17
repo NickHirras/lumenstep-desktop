@@ -31,6 +31,12 @@ Center the visual mark inside the larger target. Use 20-unit checkbox and radio 
 
 **Rejected** — A different custom toggle for every inspector forces the user to rediscover when a change takes effect. A switch always takes effect immediately.
 
+## Visual interface editing
+
+When dragging a new control from the Library, preview its actual frame, dimensions, aligned edges or centers and spacing. A warning names an overlap and leaves placement under the designer’s control. Shift suppresses snapping. Escape abandons the drag. Preserve the frames of existing objects. Provide a keyboard path through Library search, selection and insertion. If no space is free, keep the design unchanged and explain how to place the control.
+
+**Acceptance.** In [Gorm](../../gorm/README.md#place-a-control), drag a button next to a sibling. Verify the 8-unit gap in the saved archive. Try an overlapping drop and cancel. Insert a different control with Ctrl+F and Return, connect an action and run the saved app. Verify the original controls still respond.
+
 ## Forms and records
 
 Start with [LMForm](../../kit/README.md#declare-a-form) for single-column text forms. Use one column of persistent labels above fields. Place a label 4 units from its field, 16 between fields and 24 between groups. Link the label, help and error to the field. State required fields before submission. Allow pasting and intermediate invalid values. Validate on leaving a changed field and again on submission. Show the remedy at the field and focus the first invalid control on submit. Keep entered values, scroll the error into view and announce it once. Never submit on focus loss.

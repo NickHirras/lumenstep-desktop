@@ -12,10 +12,11 @@ case $mode in build|test|screenshots|live) ;; *) usage ;; esac
 mkdir -p "$out"
 
 build() {
+    python3 kit/tokens.py --check
     podman image exists localhost/lumen-dev || { echo "Build localhost/lumen-dev first with: ./lumen build" >&2; exit 1; }
     podman image exists localhost/lumen-desktop || { echo "Build localhost/lumen-desktop first with: bash desktop/run native-test" >&2; exit 1; }
     podman build -q -t "$tools" -f gorm/Containerfile gorm >/dev/null
-    podman run --rm -v "$out:/out" -v "$PWD/gorm:/gorm:ro" -v "$PWD/kit:/kit:ro" -v "$PWD/docs/hig:/hig:ro" "$tools" bash -ec '
+    podman run --rm -v "$out:/out" -v "$PWD/gorm:/gorm:ro" -v "$PWD/kit:/kit:ro" "$tools" bash -ec '
         rm -rf /out/tree && cp -a /src /out/tree
         cd /out/tree && patch -s -p1 </gorm/gorm.patch
         bash /gorm/compile'

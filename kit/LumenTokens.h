@@ -122,6 +122,9 @@ enum {
     LMTimeActivityDelay = 300,
     LMTimeWorkspace = 30000,
     LMTimeDisplayRevert = 15000,
+    LMDragThreshold = 6,
+    LMDragEdgeWidth = 24,
+    LMDragEdgeSpeedMax = 720,
 };
 
 static const double LMStrokeIcon = 1.75;

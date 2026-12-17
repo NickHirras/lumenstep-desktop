@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "GormWorkspaceParts.h"
 #import "GormViewEditor.h"
-#import "GormMetrics.h"
+#import "LumenTokens.h"
 #import "GormViewWindow.h"
 #import "GormAbstractDelegate.h"
 #import "GormViewWithSubviewsEditor.h"
@@ -266,7 +266,7 @@ static void restyle(NSView *view) {
     [test setAutoresizingMask:NSViewMinXMargin];
     [self addSubview:test];
 
-    search=[[[NSTextField alloc] initWithFrame:NSMakeRect(12,split+36,Left-25,GormTarget)] autorelease];
+    search=[[[NSTextField alloc] initWithFrame:NSMakeRect(12,split+36,Left-25,LMSizeControl)] autorelease];
     [[search cell] setPlaceholderString:@"Search controls   Ctrl+F"];
     [search setFont:LMFont(14,NO)];
     [search setToolTip:@"Search controls (Ctrl+F). Use Up and Down to choose, Return to insert."];

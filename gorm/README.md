@@ -88,7 +88,7 @@ Look in `build/gorm/test/shots/` for the preview, saved design and running app.
 | `Containerfile` | Toolchain and the checksum-verified Debian source for 1.5.0-1 |
 | `gorm.patch` | Changes to upstream files |
 | `src/` | Workspace, canvas, navigator, library and in-app dragging |
-| `compile` | Reads [HIG dimensions](../docs/hig/tokens.json) at build time and stages Gorm inside the toolchain image |
+| `compile` | Uses the [generated HIG header](../kit/LumenTokens.h) at build time and stages Gorm inside the toolchain image |
 | `tests/edit` | Drives the editor with a pointer and keyboard |
 | `tests/check.m` | Loads the saved file in a program without Gorm and clicks its buttons |
 

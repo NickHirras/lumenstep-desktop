@@ -15,10 +15,11 @@ The two starters are independent. Gorm edits archived AppKit controls. It cannot
 | Need | Use | App responsibility |
 | --- | --- | --- |
 | Live appearance and custom drawing | [LumenKit.h](LumenKit.h) · `LMPaletteCurrent()`, `LMRawColor`, `LMFont`, `LMAppearanceDidChangeNotification` | Resolve semantic roles again when notified. Preserve authored content colors. The older hex mapping helpers support existing apps. |
-| Spacing, size, type, palette and time | [LumenTokens.h](LumenTokens.h) | Use named constants. `LMSpace4` means index 4 of the spacing scale. Timings are milliseconds. Convert once at the timer boundary. |
+| Spacing, size, type, palette, time and drag metrics | [LumenTokens.h](LumenTokens.h) | Use named constants. `LMSpace4` means index 4 of the spacing scale. Timings are milliseconds. Convert once at the timer boundary. |
 | Pane geometry and inspector mode | [LumenLayout.h](LumenLayout.h) · `LMColumns`, `LMPageInset` | Supply measured minima, compact depth and preferred widths. Implement the visible navigation, keyboard commands, dividers and return path. |
 | Labeled text entry and consistent validation | [LumenForm.h](LumenForm.h) and [LumenForm.inc](LumenForm.inc) · `LMForm` | Provide field definitions, synchronous validation and a single submit command. Supply text scale and coarse input with `setTextScale:touch:`. |
 | Choice menu within a Wayland surface | [LumenChoice.h](LumenChoice.h) · `LMChoice` | Supply items and target/action. ProjectCenter uses this for template selection. |
+| Visual placement in Gorm | [GormPlacement.h](../gorm/src/GormPlacement.h) | Designer-only geometry uses the same generated tokens. Save regular AppKit frames. Keep designer code out of the built app. |
 | Existing fixed-size content that needs a scroll fallback | [LumenViewport.h](LumenViewport.h) · `LMViewport` | In-tree only. Prefer reflow for new forms. |
 | Shared panels, menus, title bar and native input | [Theme](../theme/Lumen.m), [menus](../desktop/LumenMenus.m), [header](../desktop/LumenHeader.m), [Wayland](../wayland/) | Use AppKit controls and one command target. Let the backend translate shortcuts. |
 

@@ -63,7 +63,7 @@
 }
 
 static CGFloat edgeSpeed(CGFloat distance) {
-    return GormEdgeSpeed*MAX(0,1-distance/GormEdge);
+    return LMDragEdgeSpeedMax*MAX(0,1-distance/LMDragEdgeWidth);
 }
 static NSPoint scrollVelocity(NSView *canvas, NSPoint point) {
     NSRect r=[canvas visibleRect];
@@ -246,9 +246,9 @@ static NSPoint scrollVelocity(NSView *canvas, NSPoint point) {
         NSSize size=[badge sizeWithAttributes:attrs];
         CGFloat w=ceil(size.width)+24, h=ceil(size.height)+8;
         CGFloat x=MAX(0,MIN(floor(NSMidX(r)-w/2),NSWidth([self bounds])-w));
-        CGFloat y=NSMaxY(r)+GormGap;
-        if (y+h>NSHeight([self bounds]) || (guideParent && NSMinY(r)-NSMinY(guideArea)<h+GormGap))
-            y=MAX(0,NSMinY(r)-GormGap-h);
+        CGFloat y=NSMaxY(r)+LMSpace2;
+        if (y+h>NSHeight([self bounds]) || (guideParent && NSMinY(r)-NSMinY(guideArea)<h+LMSpace2))
+            y=MAX(0,NSMinY(r)-LMSpace2-h);
         NSBezierPath *pill=[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x,y,w,h) xRadius:8 yRadius:8];
         [LMColorSurfaceBg() setFill];
         [pill fill];

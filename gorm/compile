@@ -3,17 +3,7 @@
 # Runs inside the build image: builds /out/tree and stages an isolated copy in /out/root.
 set -euo pipefail
 cd /out/tree
-cp /gorm/src/*.[hm] /kit/LumenKit.h GormCore/
-# Resolve the shared HIG metrics at build time. Shipping an edited interface
-# does not require Gorm, a custom control class or a tokens file at runtime.
-perl -MJSON::PP -0777 -we '
-    use warnings FATAL => "uninitialized";
-    my $t=decode_json(<>);
-    my $d=$t->{drag};
-    printf "enum { GormTarget=%d, GormGap=%d, GormInset=%d, GormLift=%d, GormEdge=%d, GormEdgeSpeed=%d };\n",
-        $t->{size}{control}, $t->{space}[2], $t->{layout}{pageInset},
-        $d->{threshold}, $d->{edgeWidth}, $d->{edgeSpeedMax};
-' /hig/tokens.json >GormCore/GormMetrics.h
+cp /gorm/src/*.[hm] /kit/LumenKit.h /kit/LumenTokens.h GormCore/
 export GNUSTEP_MAKEFILES; GNUSTEP_MAKEFILES=$(gnustep-config --variable=GNUSTEP_MAKEFILES)
 if ! make -j"${LUMEN_JOBS:-4}" >/out/make.log 2>&1; then grep -n 'error\|Error' /out/make.log | head -40; exit 1; fi
 rm -rf /out/root

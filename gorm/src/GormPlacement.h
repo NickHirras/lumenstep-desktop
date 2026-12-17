@@ -4,7 +4,7 @@
 #pragma once
 #import <AppKit/AppKit.h>
 
-#import "GormMetrics.h"
+#import "LumenTokens.h"
 
 static inline NSSize GormControlSize(NSView *view) {
     NSSize size=[view frame].size;
@@ -12,10 +12,10 @@ static inline NSSize GormControlSize(NSView *view) {
         ([view isKindOfClass:[NSTextField class]] && [(NSTextField *)view isEditable]) ||
         [view isKindOfClass:[NSSlider class]] || [view isKindOfClass:[NSStepper class]] ||
         [view isKindOfClass:[NSColorWell class]]) {
-        size.height=MAX(size.height,GormTarget);
-        size.width=MAX(size.width,GormTarget);
+        size.height=MAX(size.height,LMSizeControl);
+        size.width=MAX(size.width,LMSizeControl);
         if ([view isKindOfClass:[NSButton class]] && [(NSButton *)view isBordered])
-            size.width=MAX(size.width,2*GormTarget+2*GormGap);
+            size.width=MAX(size.width,2*LMSizeControl+2*LMSpace2);
     }
     return size;
 }
@@ -37,13 +37,13 @@ static inline void GormTryGuide(GormAxis *axis, CGFloat line, CGFloat offset) {
 static inline void GormAlign(GormAxis *axis, CGFloat low, CGFloat high, BOOL adjacent) {
     GormTryGuide(axis,(low+high)/2,axis->length/2);
     // Centre neighbouring controls with slightly different heights.
-    if (fabs(high-low-axis->length)>GormLift) {
+    if (fabs(high-low-axis->length)>LMDragThreshold) {
         GormTryGuide(axis,low,0);
         GormTryGuide(axis,high,axis->length);
     }
     if (adjacent) {
-        GormTryGuide(axis,low-GormGap,axis->length);
-        GormTryGuide(axis,high+GormGap,0);
+        GormTryGuide(axis,low-LMSpace2,axis->length);
+        GormTryGuide(axis,high+LMSpace2,0);
     }
 }
 
@@ -51,16 +51,16 @@ static inline NSRect GormPlace(NSView *parent, NSSize size, NSPoint center, BOOL
     NSRect b=[parent bounds];
     if (size.width>NSWidth(b) || size.height>NSHeight(b)) return NSZeroRect;
     CGFloat left=round(center.x-size.width/2), bottom=round(center.y-size.height/2);
-    GormAxis x={left,size.width,NSMinX(b),NSMaxX(b),GormLift+1,NAN,MIN(MAX(left,NSMinX(b)),NSMaxX(b)-size.width)};
-    GormAxis y={bottom,size.height,NSMinY(b),NSMaxY(b),GormLift+1,NAN,MIN(MAX(bottom,NSMinY(b)),NSMaxY(b)-size.height)};
+    GormAxis x={left,size.width,NSMinX(b),NSMaxX(b),LMDragThreshold+1,NAN,MIN(MAX(left,NSMinX(b)),NSMaxX(b)-size.width)};
+    GormAxis y={bottom,size.height,NSMinY(b),NSMaxY(b),LMDragThreshold+1,NAN,MIN(MAX(bottom,NSMinY(b)),NSMaxY(b)-size.height)};
     if (snap) {
         for (NSView *sibling in [parent subviews]) {
             NSRect r=[sibling frame];
             GormAlign(&x,NSMinX(r),NSMaxX(r),bottom<NSMaxY(r) && bottom+size.height>NSMinY(r));
             GormAlign(&y,NSMinY(r),NSMaxY(r),left<NSMaxX(r) && left+size.width>NSMinX(r));
         }
-        GormAlign(&x,x.min+GormInset,x.max-GormInset,NO);
-        GormAlign(&y,y.min+GormInset,y.max-GormInset,NO);
+        GormAlign(&x,x.min+LMLayoutPageInset,x.max-LMLayoutPageInset,NO);
+        GormAlign(&y,y.min+LMLayoutPageInset,y.max-LMLayoutPageInset,NO);
     }
     *guides=NSMakePoint(x.line,y.line);
     return NSMakeRect(x.result,y.result,size.width,size.height);
@@ -69,15 +69,15 @@ static inline NSRect GormPlace(NSView *parent, NSSize size, NSPoint center, BOOL
 // Scan in reading order. Skip straight over occupied spans, including
 // editor wrappers, and relax margins before giving up on a small window.
 static inline NSRect GormFreeSpace(NSView *parent, NSSize size) {
-    for (int inset=GormInset; inset>=0; inset-=GormGap) {
+    for (int inset=LMLayoutPageInset; inset>=0; inset-=LMSpace2) {
         NSRect b=NSInsetRect([parent bounds],inset,inset);
-        for (CGFloat row=0; row+size.height<=NSHeight(b); row+=GormGap) {
+        for (CGFloat row=0; row+size.height<=NSHeight(b); row+=LMSpace2) {
             CGFloat y=[parent isFlipped] ? NSMinY(b)+row : NSMaxY(b)-size.height-row;
             NSRect candidate=NSMakeRect(NSMinX(b),y,size.width,size.height);
             while (NSMaxX(candidate)<=NSMaxX(b)) {
                 CGFloat next=NSMinX(candidate);
                 for (NSView *sibling in [parent subviews]) {
-                    NSRect occupied=NSInsetRect([sibling frame],-GormGap,-GormGap);
+                    NSRect occupied=NSInsetRect([sibling frame],-LMSpace2,-LMSpace2);
                     if (NSIntersectsRect(occupied,candidate)) next=MAX(next,ceil(NSMaxX(occupied)));
                 }
                 if (next==NSMinX(candidate)) return candidate;

@@ -559,7 +559,7 @@ Use 32 × 32 minimum pointer targets and 44 × 44 for touch controls. For coarse
 
 ## 9. Design tokens
 
-**[tokens.json](tokens.json) is the normative numeric source.** Consume it as data in LumenKit, the theme, compositor artwork and shell renderers. The [token generator](../../kit/tokens.py) compiles spacing, size, layout, stroke, radius, type, palette and time into [LumenTokens.h](../../kit/LumenTokens.h). Run `python3 kit/tokens.py` after edits. Other token families and legacy renderers still need adoption. Map roles into [LMPalette](../../kit/LumenKit.h), [the GNUstep theme](../../theme/Lumen.m) and [shell appearance](../../desktop/appearance.py). Resolve once per appearance change. Keep instance-specific state in the view. Do not fork palettes per app.
+**[tokens.json](tokens.json) is the normative numeric source.** Consume it as data in LumenKit, the theme, compositor artwork and shell renderers. The [token generator](../../kit/tokens.py) compiles spacing, size, layout, stroke, radius, type, palette, time and drag metrics into [LumenTokens.h](../../kit/LumenTokens.h). Run `python3 kit/tokens.py` after edits. Other token families and legacy renderers still need adoption. Map roles into [LMPalette](../../kit/LumenKit.h), [the GNUstep theme](../../theme/Lumen.m) and [shell appearance](../../desktop/appearance.py). Resolve once per appearance change. Keep instance-specific state in the view. Do not fork palettes per app.
 
 | JSON key | Interpretation |
 | --- | --- |
