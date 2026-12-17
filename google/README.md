@@ -40,7 +40,9 @@ This is online filesystem access. Saves upload in the background and can change 
 
 ## Confirmation, storage and recovery
 
-Review the account, destination and contents of online Mail, Contacts and Calendar changes in **Confirm Change**. Closing the confirmation cancels the request. EDS may accept a change locally before the server confirms it. Check uncertain results against the provider, especially Sent. The library records attempted changes before submission and blocks duplicate unconfirmed requests. It does not automatically replay them.
+In the installed Mail composer, check **From**, **To** and the message, then click **Send** once. While the button reads **Sending…**, the draft stays on this computer. Mail removes it when the outgoing server accepts the message. If sending fails, the draft stays available.
+
+**Confirm Change** still appears for Mail flag changes, Contacts and Calendar changes, and sends outside the recognized Mail composer. Closing that window cancels the request. EDS may accept a change locally before the server confirms it. Check uncertain results against the provider, especially Sent. The library records attempted changes before submission and blocks duplicate unconfirmed requests. It does not automatically replay them.
 
 Recent pages and identifiers for unconfirmed changes are plaintext under the private directory `~/.local/share/lumenstep/library/`. Mail drafts are under `$XDG_STATE_HOME/lumenstep/mail/drafts/` (normally `~/.local/state/lumenstep/mail/drafts/`). EDS, GOA and GVfs manage additional state. Other programs running as you can read local data, including temporary Drive credentials while mounted. Protect the Linux account and disk. The account service and local snapshots used by older builds are separate. Check old pending changes before retiring that data.
 
@@ -140,7 +142,7 @@ Results can be incomplete at these limits. Details are capped at 32,768 characte
 
 ## Offline checks
 
-After `./lumen packages both`, run `bash google/check` and `LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test`. These exercise the packaged bridge, disposable Evolution sources, loopback IMAP, POP and SMTP servers, GOA routing, Drive fixtures and native windows. Run `bash google/connected-test` for packaged Wayland windows with synthetic accounts. Run `bash google/review-test` to exercise approval and cancellation. The individual app scripts are `bash gnumail/online-test`, `bash calendar/online-test`, `bash contacts/online-test`, `bash files/drive-ui-test` and `bash desktop/accounts-ui-test`. Real Google sign-in, delivery and Drive access require the maintainer walkthrough.
+After `./lumen packages both`, run `bash google/check` and `LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test`. These exercise the packaged bridge, disposable Evolution sources, loopback IMAP, POP and SMTP servers, GOA routing, Drive fixtures and native windows. Run `bash google/connected-test` for packaged Wayland windows with synthetic accounts. Run `bash google/review-test` to exercise approval and cancellation. The individual app scripts are `bash mail/online-test`, `bash calendar/online-test`, `bash contacts/online-test`, `bash files/drive-ui-test` and `bash desktop/accounts-ui-test`. Real Google sign-in, delivery and Drive access require the maintainer walkthrough.
 
 Use synthetic fixtures only. No personal account or live Google API requests are involved. The last two commands require a local `localhost/lumen-desktop` image and the built theme.
 
@@ -155,4 +157,4 @@ The tests cover OAuth and keyring mocks, SDK request construction, stale writes,
 
 ## Timing the HTML reader
 
-Pipe a decoded UTF-8 HTML body into `gnumail/diagnose-layout.py` to measure layout independently of mailbox retrieval. It uses the checkout’s Mail helper, without opening Mail or accessing any account. It reports only elapsed time and picture counts. It does not include separate MIME attachments. Remote pictures stay off by default. Passing `--load-pictures` sends requests over the current connection to the message’s image hosts and can reveal that you opened the message. Use synthetic input for automated tests.
+Pipe a decoded UTF-8 HTML body into `mail/diagnose-layout.py` to measure layout independently of mailbox retrieval. It uses the checkout’s Mail helper, without opening Mail or accessing any account. It reports only elapsed time and picture counts. It does not include separate MIME attachments. Remote pictures stay off by default. Passing `--load-pictures` sends requests over the current connection to the message’s image hosts and can reveal that you opened the message. Use synthetic input for automated tests.

@@ -33,7 +33,7 @@ APPS = {
     'Files': ('GWorkspace', ['bash', 'files/start']),
     'Calendar': ('SimpleAgenda', ['bash', 'calendar/start']),
     'Contacts': ('AddressManager', ['bash', 'contacts/start']),
-    'Mail': ('LumenMail' if INSTALLED or 'LUMEN_VIDEO' in os.environ else 'GNUMail', ['bash', 'gnumail/start']),
+    'Mail': ('LumenMail' if INSTALLED or 'LUMEN_VIDEO' in os.environ else 'GNUMail', ['bash', 'mail/start']),
     'Editor': ('LumenEditor', ['bash', 'editor/start']),
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
 }

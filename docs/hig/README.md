@@ -250,7 +250,7 @@ Use sentence case for labels and explicit verbs for actions. Include one useful 
 | Quit or log out | Flush and retain unfinished drafts, including untitled work. Remove clean closed windows from the restore set |
 | Relaunch after interruption | Read the newest valid generation, reattach unchanged sources and open newer drafts marked modified. Present orphaned drafts under Recovered with Save As. Deduplicate explicit open requests by identity |
 
-Clear recovery data only after durable save of the matching revision or explicit discard. Commit removal from the recovery manifest before acknowledging discard. Empty untouched tabs need no recovery. See [Editor recovery](../../editor/README.md#saving-and-recovery) and [Mail's composer](../../gnumail/LumenMail.m).
+Clear recovery data only after durable save of the matching revision or explicit discard. Commit removal from the recovery manifest before acknowledging discard. Empty untouched tabs need no recovery. See [Editor recovery](../../editor/README.md#saving-and-recovery) and [Mail's composer](../../mail/LumenMail.m).
 
 ### Shell responsibilities
 
@@ -413,7 +413,7 @@ Two-finger scroll pans the surface under the pointer. Respect the system's scrol
 
 Keep one selection and edit-command implementation in LumenKit for custom views. Adapt standard AppKit controls in [the theme](../../theme/Lumen.m) to the same behavior. Bind mouse, keys, menus and accessibility actions to those commands. Share one scroll controller across native views. App adapters supply document coordinates, text boundaries, viewport limits and edit capabilities. They must not introduce their own wheel gains, decay timers or Copy animations.
 
-Start from [Terminal's selection and flash](../../terminal/LTTerminalView.m), [Editor's document ranges](../../editor/LEViews.m) and [Mail's reader](../../gnumail/LMDocumentView.m). The [Wayland scroll bridge](../../wayland/scroll.patch) needs richer events before flicks can work. Extend the [pasteboard](../../wayland/WaylandPasteboard.m) and [drag transport](../../wayland/WaylandDrag.inc) separately. GTK, Qt and XWayland clients retain toolkit selection, menus and scrolling. Test interchange and focus handoff without injecting native feedback into those clients.
+Start from [Terminal's selection and flash](../../terminal/LTTerminalView.m), [Editor's document ranges](../../editor/LEViews.m) and [Mail's reader](../../mail/LMDocumentView.m). The [Wayland scroll bridge](../../wayland/scroll.patch) needs richer events before flicks can work. Extend the [pasteboard](../../wayland/WaylandPasteboard.m) and [drag transport](../../wayland/WaylandDrag.inc) separately. GTK, Qt and XWayland clients retain toolkit selection, menus and scrolling. Test interchange and focus handoff without injecting native feedback into those clients.
 
 ### Access is part of the control
 

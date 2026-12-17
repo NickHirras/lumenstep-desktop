@@ -42,7 +42,7 @@ for mode in light dark; do
     bash desktop/accounts-ui-test
     LUMEN_CALENDAR_OUT="$PWD/build/calendar-online/$mode" bash calendar/online-test
     bash contacts/online-test
-    bash gnumail/online-test
+    bash mail/online-test
     bash files/drive-ui-test
 done
 ```

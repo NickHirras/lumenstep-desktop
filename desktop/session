@@ -45,7 +45,7 @@ wlr-randr
 echo "X display ${DISPLAY:-disabled}, Wayland $WAYLAND_DISPLAY"
 if [[ -n ${LUMEN_VIDEO:-} && -n ${LUMEN_SESSION_TEST:-} ]]; then
     mkdir -p "$XDG_RUNTIME_DIR"/{Mail,Contacts,Calendar}
-    python3 -IB /work/gnumail/fake-library.py "$XDG_RUNTIME_DIR/Mail/library.sock" &
+    python3 -IB /work/mail/fake-library.py "$XDG_RUNTIME_DIR/Mail/library.sock" &
     LUMEN_RUN="$XDG_RUNTIME_DIR/Calendar" TZ=America/Chicago python3 -IB /work/calendar/online-hub.py &
     LUMEN_RUN="$XDG_RUNTIME_DIR/Contacts" python3 -IB /work/contacts/online-hub.py full &
 fi

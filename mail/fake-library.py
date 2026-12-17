@@ -241,13 +241,14 @@ def handle(req):
                 return {"error": "The mail service refused this message."}
             if "REJECT" in values[1]:
                 return {"status": "rejected"}
-            if "REVIEW" in values[1]:
-                time.sleep(1.5)
+            if req.get("composerSend") is not True:
+                return {"error": "Missing composer confirmation."}
+            time.sleep(2)
             account = source.split(":", 1)[1].split("/")[0]
             sent = STATE["rows"][source_id(account, "sent")]
             STATE["counter"] += 1
             sent.insert(0, row(source_id(account, "sent"), "n%d" % STATE["counter"], values[1], values[0], "Just now", False, False, values[2]))
-            return {"status": "Review on host"}
+            return {"status": "Message sent to " + values[0]}
         for r in rows:
             if r["id"] == req.get("id"):
                 if r["restricted"] or STATE["sources"] and any(s["source"] == source and s["readonly"] for s in STATE["sources"]):

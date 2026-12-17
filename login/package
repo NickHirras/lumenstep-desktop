@@ -163,18 +163,17 @@ finish 'LumenStep AppKit controls gallery' runtime
 
 for app in calendar contacts files mail store; do
     begin "$app"
-    src=$app
     mkdir -p "$root/opt"
     case $app in
         calendar) cp -r /opt/AgendaDemo.bundle "$root/opt/" ;;
         contacts) cp -r /opt/{ContactsDemo.bundle,contacts-seed} "$root/opt/" ;;
         files) cp -r /opt/FilesDemo.bundle "$root/opt/" ;;
-        mail) src=gnumail; cp -r /mail-seed "$root/"; cp -r /opt/MailDemo.bundle "$root/opt/" ;;
+        mail) cp -r /mail-seed "$root/"; cp -r /opt/MailDemo.bundle "$root/opt/" ;;
         store) cp -r /opt/LumenStore.app "$root/opt/"
             install -Dm755 /work/build/store/lumen-store-helper "$dest/usr/libexec/lumen-store-helper"
             install -Dm644 store/org.lumenstep.store.policy "$dest/usr/share/polkit-1/actions/org.lumenstep.store.policy" ;;
     esac
-    install -Dm755 "$src/start" "$root/work/$src/start"
+    install -Dm755 "$app/start" "$root/work/$app/start"
     finish "LumenStep ${app^} application integration" runtime
 done
 extra=()

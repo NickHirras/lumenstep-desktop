@@ -3,6 +3,7 @@
 import json
 import os
 import socket
+import sys
 import tempfile
 import threading
 import unittest
@@ -178,9 +179,9 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(result["rows"][-1]["title"], "9999")
         self.assertEqual(book.request(dict(op="list", offset=0, limit=25, q="9999"))["total"], 1)
 
-    def test_socket_framing(self):
+    def socket_request(self, **fields):
         path = str(self.root / "test.sock")
-        self.backend.request.return_value = {"rows": [dict(title="x"*131072)]}
+        Path(path).unlink(missing_ok=True)
         with hub.Server(path, hub.Handler) as server:
             server.library = self.library
             worker = threading.Thread(target=server.handle_request)
@@ -188,12 +189,47 @@ class LibraryTests(unittest.TestCase):
             with socket.socket(socket.AF_UNIX) as connection:
                 connection.settimeout(5)
                 connection.connect(path)
-                request = dict(op="list", service="mail", source=self.ident)
+                request = dict(service="mail", source=self.ident, **fields)
                 connection.sendall(json.dumps(request).encode() + b"\n")
                 with connection.makefile() as stream:
                     reply = json.loads(stream.readline())
-                self.assertEqual(len(reply["rows"][0]["title"]), 131072)
             worker.join(5)
+        return reply
+
+    def test_socket_framing(self):
+        self.backend.request.return_value = {"rows": [dict(title="x"*131072)]}
+        reply = self.socket_request(op="list")
+        self.assertEqual(len(reply["rows"][0]["title"]), 131072)
+
+    @patch.object(hub, "review", return_value=False)
+    def test_only_explicit_composer_send_skips_review(self, review):
+        send = dict(op="write", action="send", values=["to@example.invalid", "Hi", "Body"])
+        # A socket client cannot opt itself into direct sending.
+        self.assertIn("cancelled", self.socket_request(**send, composerSend=True)["error"])
+        with patch.object(hub, "MAIL_EXECUTABLE", sys.executable):
+            self.assertIn("cancelled", self.socket_request(**send)["error"])
+            flag = self.socket_request(op="write", action="star", composerSend=True)
+            self.assertIn("cancelled", flag["error"])
+            self.backend.request.assert_not_called()
+            self.backend.request.return_value = {"status": "Sent"}
+            self.assertEqual(self.socket_request(**send, composerSend=True), {"status": "Sent"})
+            self.source.info["readonly"] = True
+            self.assertIn("read-only", self.socket_request(**send, composerSend=True)["error"])
+            self.item["enabled"] = []
+            self.assertIn("disconnected", self.socket_request(**send, composerSend=True)["error"])
+        self.backend.request.assert_called_once()
+        self.assertEqual(review.call_count, 3)
+
+    @patch.object(hub, "MAIL_EXECUTABLE", sys.executable)
+    @patch.object(hub, "review", return_value=False)
+    def test_composer_send_uncertain_delivery(self, review):
+        send = dict(op="write", action="send", composerSend=True,
+                    values=["to@example.invalid", "Hi", "Body"])
+        self.backend.request.return_value = {"error": "Check Sent", "uncertain": True}
+        self.assertTrue(self.socket_request(**send)["uncertain"])
+        self.assertIn("unconfirmed", self.socket_request(**send)["error"])
+        review.assert_not_called()
+        self.backend.request.assert_called_once()
 
     @patch.object(profiles, "accounts", return_value={})
     @patch.object(profiles, "keyring")

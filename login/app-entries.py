@@ -32,8 +32,7 @@ def install(package, dest):
     title, categories, keywords, types = APPS[package]
     root = '/usr/lib/lumenstep'
     work = root + '/work'
-    source = 'gnumail' if package == 'mail' else package
-    command = f'{work}/{source}/start-installed'
+    command = f'{work}/{package}/start-installed'
     if package == 'controls':
         command = (f'{work}/build/Gallery.app/Gallery '
                    '-GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle')

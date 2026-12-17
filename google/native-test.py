@@ -42,7 +42,7 @@ def activate(app, label):
 
 for folder, app, title in [("calendar", "SimpleAgenda", "Google Calendar"),
                            ("contacts", "AddressManager", "Google Contacts"),
-                           ("gnumail", "GNUMail", "Gmail Inbox and Sent")]:
+                           ("mail", "GNUMail", "Gmail Inbox and Sent")]:
     process = subprocess.Popen(["bash", folder + "/start"])
     activate(app, title)
     for _ in range(50):

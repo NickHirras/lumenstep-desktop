@@ -22,7 +22,7 @@ if (( UID == 0 )); then
     cp /src/google/connected-test /tmp/
     cp /src/calendar/online-hub.py /tmp/calendar.py.fixture
     cp /src/contacts/online-hub.py /tmp/contacts.py.fixture
-    cp /src/{gnumail/fake-library.py,desktop/pointer.py} /tmp/
+    cp /src/{mail/fake-library.py,desktop/pointer.py} /tmp/
     sed -i '/<keyboard>/a <keybind key="F10"><action name="ResizeTo" width="760" height="495"/><action name="MoveTo" x="100" y="100"/></keybind>' "$root/desktop/config/rc.xml"
     chmod 644 /tmp/{connected-test,*.fixture,fake-library.py,pointer.py}
     runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" XDG_DATA_DIRS="$root:/usr/local/share:/usr/share" \

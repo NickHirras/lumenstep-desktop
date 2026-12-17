@@ -3,9 +3,11 @@
 import contextlib
 import json
 import os
+import socket
 import socketserver
 import signal
 import sqlite3
+import struct
 import subprocess
 import sys
 import threading
@@ -18,6 +20,21 @@ from eds import E, Conflict, digest, sources
 from library_eds import Book
 from model import ACTIONS, FORMS
 from profiles import ROOT, Notice, accounts, control, password, private, save, settings
+
+MAIL_EXECUTABLE = "/usr/lib/lumenstep/opt/MailDemo.bundle/LumenMail"
+
+
+def mail_peer(connection):
+    """Only the installed composer can confirm a send in its own window."""
+    if connection is None:
+        return False
+    try:
+        credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII"))
+        pid, uid, _ = struct.unpack("iII", credentials)
+        return uid == os.getuid() and os.path.samefile(f"/proc/{pid}/exe", MAIL_EXECUTABLE)
+    except (OSError, AttributeError, struct.error):
+        # An unavailable peer or a replaced binary still gets host review.
+        return False
 
 
 def notify(runtime):
@@ -227,10 +244,14 @@ class Library:
                 db.execute("CREATE TABLE IF NOT EXISTS writes (id TEXT PRIMARY KEY, state TEXT, request TEXT)")
             yield db
 
-    def write(self, source, req):
+    def write(self, source, req, *, connection=None):
         if source.info["readonly"]:
             raise Notice("This source is read-only.")
-        if not review(source, req):
+        # Older composers promise a review step. Require both the explicit
+        # Send action from a new composer and an independently checked peer.
+        confirmed = (source.service == "mail" and req["action"] == "send"
+                     and req.pop("composerSend", False) is True and mail_peer(connection))
+        if not confirmed and not review(source, req):
             raise Notice("Change cancelled.")
         self.verify(source)
         # Client metadata and page offsets must not change the identity of
@@ -318,7 +339,7 @@ class Library:
         result["status"] = "Cached · " + time.strftime("%H:%M", time.localtime(old[0]))
         return result
 
-    def request(self, req):
+    def request(self, req, *, connection=None):
         service, op = req["service"], req["op"]
         if op == "sources":
             return self.list_sources(service)
@@ -327,7 +348,7 @@ class Library:
             raise Notice("Source unavailable. Select the account again.")
         self.verify(source)
         if op == "write":
-            return self.write(source, req)
+            return self.write(source, req, connection=connection)
         if op == "list":
             req["limit"] = min(2000 if service == "calendar" else 200, max(1, int(req.get("limit", 100))))
             req["offset"] = max(0, int(req.get("offset", 0)))
@@ -345,7 +366,7 @@ class Handler(socketserver.StreamRequestHandler):
             line = self.rfile.readline(131073)
             if len(line) > 131072 or not line.endswith(b"\n"):
                 return
-            reply = self.server.library.request(json.loads(line))
+            reply = self.server.library.request(json.loads(line), connection=self.connection)
         except Notice as error:
             reply = {"error": str(error)}
         except Exception as error:

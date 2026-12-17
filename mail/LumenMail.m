@@ -2,7 +2,7 @@
 // LumenMail: the installed personal Mail app. A native AppKit client for the
 // account library (kit/AccountClient.h) with mailboxes, a paged message
 // list, search, a reading pane, received attachments, compose with draft
-// recovery and host-reviewed sending. It never reads mail files or credentials.
+// recovery and single-click sending. It never reads mail files or credentials.
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>
 #import "../kit/LumenKit.h"
@@ -429,6 +429,7 @@ static NSString *const LMDraftsSource = @"local:drafts";
 - (void)showMessages:(id)sender;
 - (void)openLocalMail:(id)sender;
 - (void)openAccountSettings:(id)sender;
+- (BOOL)selectedDraftIsSending;
 - (void)editDraft:(id)sender;
 - (void)discardDraft:(id)sender;
 - (void)dismissBanner:(id)sender;
@@ -1156,7 +1157,7 @@ static void LMSetDirectLinks(BOOL direct) {
 @end
 
 // ============================================================================
-// LMComposer: one compose window with autosaved draft and host-reviewed send
+// LMComposer: one compose window with autosaved draft and single-click send
 // ============================================================================
 
 @class LMComposeSurface;
@@ -1204,6 +1205,7 @@ static void LMSetDirectLinks(BOOL direct) {
     LMComposer *composer;
 }
 - (id)initWithComposer:(LMComposer *)c;
+- (CGFloat)footerHeight;
 @end
 
 @implementation LMComposeSurface
@@ -1211,6 +1213,17 @@ static void LMSetDirectLinks(BOOL direct) {
     if (!(self = [super initWithFrame:NSMakeRect(0, 0, 680, 600)])) return nil;
     composer = c;
     return self;
+}
+- (NSArray *)statusLines {
+    BOOL error = [composer statusIsError];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(12.5, error) forKey:NSFontAttributeName];
+    // Give delivery errors the full width above the actions, including
+    // instructions to check Sent when delivery is uncertain.
+    CGFloat width = NSWidth([self bounds]) - 44 - (error ? 20 : 300);
+    return LMWrap([composer statusText], width, attrs, error ? 5 : 3);
+}
+- (CGFloat)footerHeight {
+    return 64 + ([composer statusIsError] ? 17 * [[self statusLines] count] + 6 : 0);
 }
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
@@ -1223,13 +1236,18 @@ static void LMSetDirectLinks(BOOL direct) {
         LMLine(20, y + 43.5, w - 20, y + 43.5, kHair, 1.0);
     }
     if (![composer showsFromChoice]) LMLabel([composer fromText], 88, 6 + 13, w - 110, 14, NO, kMuted);
-    LMFill(NSMakeRect(0, h - 64, w, 64), kHeaderBg, 0);
-    LMLine(0, h - 63.5, w, h - 63.5, kHair, 1.0);
-    NSString *status = [composer statusText];
+    CGFloat footer = [self footerHeight];
+    LMFill(NSMakeRect(0, h - footer, w, footer), kHeaderBg, 0);
+    LMLine(0, h - footer + .5, w, h - footer + .5, kHair, 1.0);
+    NSArray *lines = [self statusLines];
     BOOL error = [composer statusIsError];
-    if ([status length]) {
-        LMDrawGlyph(error ? LMGWarning : LMGMail, 20, h - 42, error ? kRed : kMuted, 1.4);
-        LMLabel(status, 44, h - 41, w - 44 - 300, 12.5, error, error ? kRed : kMuted);
+    if ([lines count]) {
+        CGFloat y = error ? h - footer + 12 : h - 32 - floor(8.5 * [lines count]);
+        LMDrawGlyph(error ? LMGWarning : LMGMail, 20, y - 1, error ? kRed : kMuted, 1.4);
+        for (NSString *line in lines) {
+            LMLabel(line, 44, y, w - 64, 12.5, error, error ? kRed : kMuted);
+            y += 17;
+        }
     }
 }
 @end
@@ -1262,7 +1280,7 @@ static void LMSetDirectLinks(BOOL direct) {
     sourceId = nil;
     for (NSDictionary *s in senders) if ([[s objectForKey:@"source"] isEqual:wanted]) sourceId = [wanted copy];
     if (!sourceId) sourceId = [[controller defaultSenderSourceId] copy];
-    status = [@"Sending asks you to review the message first." copy];
+    status = [@"Drafts save automatically on this computer." copy];
 
     NSUInteger mask = NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask;
     LMComposeWindow *win = [[LMComposeWindow alloc] initWithContentRect:NSMakeRect(160, 140, 680, 600) styleMask:mask
@@ -1392,7 +1410,7 @@ static void LMSetDirectLinks(BOOL direct) {
     [fromChoice setFrame:NSMakeRect(84, 10, MIN(380, w - 110), 28)];
     [toField setFrame:NSMakeRect(88, 6 + 44 + 10, w - 110, 24)];
     [subjectField setFrame:NSMakeRect(88, 6 + 88 + 10, w - 110, 24)];
-    [bodyScroll setFrame:NSMakeRect(0, 6 + 132 + 1, w, MAX(60, h - 64 - 139))];
+    [bodyScroll setFrame:NSMakeRect(0, 6 + 132 + 1, w, MAX(60, h - [surface footerHeight] - 139))];
     [bodyView setMinSize:NSMakeSize(w, 0)];
     [bodyView setFrameSize:NSMakeSize(w, NSHeight([bodyView frame]))];
     [bodyScroll setHasHorizontalScroller:NO];
@@ -1418,7 +1436,7 @@ static void LMSetDirectLinks(BOOL direct) {
     [status release];
     status = [text copy];
     statusError = error;
-    [surface setNeedsDisplay:YES];
+    [self layoutAll];
 }
 
 - (void)fromChanged:(id)sender {
@@ -1432,7 +1450,7 @@ static void LMSetDirectLinks(BOOL direct) {
 - (void)contentChanged:(NSNotification *)n {
     dirty = YES;
     [self updateTitle];
-    if (statusError && !sending) [self setStatus:@"Sending asks you to review the message first." error:NO];
+    if (statusError && !sending) [self setStatus:@"Drafts save automatically on this computer." error:NO];
     [self resetDiscard];
 }
 
@@ -1461,6 +1479,7 @@ static void LMSetDirectLinks(BOOL direct) {
     [subjectField setEditable:e];
     [bodyView setEditable:e];
     [fromChoice setEnabled:e];
+    [discardBtn setEnabled:e];
 }
 
 - (void)send:(id)sender {
@@ -1474,11 +1493,12 @@ static void LMSetDirectLinks(BOOL direct) {
         return;
     }
     [self saveDraftNow];
+    [self resetDiscard];
     sending = YES;
     [self setEditable:NO];
-    [sendBtn setTitle:@"In review…"];
+    [sendBtn setTitle:@"Sending…"];
     [sendBtn setEnabled:NO];
-    [self setStatus:@"Waiting for your approval in the review prompt." error:NO];
+    [self setStatus:@"" error:NO];
     [controller sendFromComposer:self source:sourceId values:[NSArray arrayWithObjects:address, subject, body, nil]];
 }
 
@@ -2060,6 +2080,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         if (showBack) left += 112;
         for (NSView *v in toolbar) if (v != backBtn) LMPlace(v, NSZeroRect, NO);
         if (draftView) {
+            BOOL editable = ![self selectedDraftIsSending];
+            [editDraftBtn setEnabled:editable];
+            [discardDraftBtn setEnabled:editable];
             LMPlace(editDraftBtn, NSMakeRect(left, ty, 120, 30), YES);
             LMPlace(discardDraftBtn, NSMakeRect(left + 128, ty, 100, 30), YES);
         } else {
@@ -2838,6 +2861,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             NSString *msg = err ?: [NSString stringWithFormat:@"The message wasn’t sent (%@).", [status length] ? status : @"no reason given"];
             LMTrace(@"Mail send: failed");
             [composer sendFailed:msg];
+            if ([self isDraftView]) [self layoutAll];
             if (![[composer window] isVisible]) [self showBanner:msg kind:1];
             return;
         }
@@ -2978,15 +3002,24 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         LMailForwardSubject(LMailString([selectedRow objectForKey:@"title"])), @"subject", body, @"body", nil] focusBody:NO how:@"forward"];
 }
 
+// The compose window may have closed while SMTP is still in flight.
+- (BOOL)selectedDraftIsSending {
+    for (NSDictionary *ctx in [pendingWrites objectEnumerator]) {
+        LMComposer *composer = [ctx objectForKey:@"composer"];
+        if ([composer isSending] && [[composer identifier] isEqual:selectedId]) return YES;
+    }
+    return NO;
+}
+
 - (void)editDraft:(id)sender {
-    if (![self isDraftView] || !selectedId) return;
+    if (![self isDraftView] || !selectedId || [self selectedDraftIsSending]) return;
     for (LMComposer *c in composers) if ([[c identifier] isEqual:selectedId]) { [[c window] makeKeyAndOrderFront:nil]; return; }
     for (NSDictionary *d in [drafts allDrafts])
         if ([LMailString([d objectForKey:@"id"]) isEqual:selectedId]) { [self openComposerWithDraft:d focusBody:YES how:@"draft"]; return; }
 }
 
 - (void)discardDraft:(id)sender {
-    if (![self isDraftView] || !selectedId) return;
+    if (![self isDraftView] || !selectedId || [self selectedDraftIsSending]) return;
     for (LMComposer *c in [NSArray arrayWithArray:composers])
         if ([[c identifier] isEqual:selectedId]) { [[c window] close]; }
     [drafts removeDraftWithIdentifier:selectedId];
@@ -3003,7 +3036,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 - (void)sendFromComposer:(LMComposer *)composer source:(NSString *)sid values:(NSArray *)values {
     if (!client || ![sid length]) { [composer sendFailed:@"No account is available to send this message."]; return; }
     NSString *tag = [self writeTag:[NSDictionary dictionaryWithObjectsAndKeys:@"send", @"kind", composer, @"composer", nil]];
-    [client request:[NSDictionary dictionaryWithObjectsAndKeys:@"write", @"op", sid, @"source", @"send", @"action", values, @"values", nil] tag:tag];
+    [client request:[NSDictionary dictionaryWithObjectsAndKeys:@"write", @"op", sid, @"source", @"send", @"action",
+        [NSNumber numberWithBool:YES], @"composerSend", values, @"values", nil] tag:tag];
+    if ([self isDraftView]) [self layoutAll];
     LMTrace(@"Mail send: requested");
 }
 
@@ -3055,9 +3090,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (env && env[0] == '/') [candidates addObject:[NSString stringWithUTF8String:env]];
     NSString *exe = [[NSBundle mainBundle] executablePath] ?: [[[NSProcessInfo processInfo] arguments] objectAtIndex:0];
     NSString *exeDir = [exe stringByDeletingLastPathComponent];
-    [candidates addObject:[exeDir stringByAppendingPathComponent:@"../../work/gnumail/start"]];
-    [candidates addObject:[exeDir stringByAppendingPathComponent:@"../../../gnumail/start"]];
-    [candidates addObject:@"/work/gnumail/start"];
+    [candidates addObject:[exeDir stringByAppendingPathComponent:@"../../work/mail/start"]];
+    [candidates addObject:[exeDir stringByAppendingPathComponent:@"../../../mail/start"]];
+    [candidates addObject:@"/work/mail/start"];
     for (NSString *start in candidates) {
         if (![fm isExecutableFileAtPath:start] && ![fm isReadableFileAtPath:start]) continue;
         NSTask *task = [[[NSTask alloc] init] autorelease];

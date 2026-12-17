@@ -106,14 +106,14 @@ case $mode in
   mail|mail-test)
     ./lumen build
     image=localhost/lumen-mail
-    podman build -q -f gnumail/Containerfile -t "$image" .
+    podman build -q -f mail/Containerfile -t "$image" .
     mkdir -p build/mail
-    python3 gnumail/seed.py build/mail/seed
-    podman run --rm --network=none -v "$PWD/gnumail:/work/gnumail:ro" -v "$PWD/kit:/work/kit:ro" \
-      -v "$PWD/build/mail:/work/build/mail" "$image" bash gnumail/build.sh
+    python3 mail/seed.py build/mail/seed
+    podman run --rm --network=none -v "$PWD/mail:/work/mail:ro" -v "$PWD/kit:/work/kit:ro" \
+      -v "$PWD/build/mail:/work/build/mail" "$image" bash mail/build.sh
     opts=(--rm --init --network=none -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
       -v "$PWD/build/mail/MailDemo.bundle:/opt/MailDemo.bundle:ro"
-      -v "$PWD/gnumail:/demo:ro" -v "$PWD/build/mail/seed:/seed:ro")
+      -v "$PWD/mail:/demo:ro" -v "$PWD/build/mail/seed:/seed:ro")
     if [[ $mode == mail-test ]]; then
       mkdir -p build/mail/results
       exec podman run "${opts[@]}" -v "$PWD/build/mail/results:/out" "$image" \

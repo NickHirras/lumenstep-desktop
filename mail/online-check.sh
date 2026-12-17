@@ -18,7 +18,7 @@ app_pid=
 cleanup() { kill "$app_pid" "$fake_pid" 2>/dev/null || true; }
 trap cleanup EXIT
 start_fake() {
-    python3 -I /work/gnumail/fake-library.py "$SOCK" "$OUT/writes.jsonl" >>"$OUT/fake.log" 2>&1 &
+    python3 -I /work/mail/fake-library.py "$SOCK" "$OUT/writes.jsonl" >>"$OUT/fake.log" 2>&1 &
     fake_pid=$!
     for _ in {1..50}; do [[ -S $SOCK ]] && return; sleep .1; done
     echo "fake library did not start" >&2; exit 1
@@ -199,27 +199,28 @@ composer() { CW=$(timeout 10 xdotool search --sync --onlyvisible --name '^New me
 drafts_count() { find "$LUMEN_MAIL_DATA_DIR/drafts" -name 'draft-*.json' 2>/dev/null | wc -l; }
 
 compose_session() {
-    # ---- 10. New message: validation, host review wait, accepted send ------------
+    # ---- 10. New message: validation, duplicate click during delivery, accepted send ------------
     mark; click 1210 26
     expect 'Mail compose: open new'
     composer
     shot 11-compose "$CW"
-    type_text 'REVIEW first message'    # lands in To until Tab; fix below
+    type_text 'invalid address'    # lands in To until Tab; fix below
     xdotool key Tab; type_text 'Plans for Friday'
     xdotool key Tab; type_text $'Hello Maya,\nThe prints are ready.'
     mark; click 585 568 "$CW"
     expect 'Mail send: invalid'
     shot 12-compose-invalid "$CW"
     click 220 72 "$CW"; xdotool key ctrl+a ctrl+k; type_text 'Maya Brooks <maya.brooks@example.invalid>'
-    click 220 116 "$CW"; xdotool key ctrl+a ctrl+k; type_text 'REVIEW Plans for Friday'
     sleep 2.5
     [[ $(drafts_count) = 1 ]]           # autosaved while typing
     mark; click 585 568 "$CW"
     expect 'Mail send: requested'
-    sleep .5; shot 13-compose-review "$CW"
+    click 585 568 "$CW"   # Send is disabled while waiting for SMTP
+    shot 13-compose-sending "$CW"
     expect 'Mail send: accepted'
+    expect_writes send 1
     sleep .6
-    grep -q '"maya.brooks@example.invalid", "REVIEW Plans for Friday", "Hello Maya' "$OUT/writes.jsonl"
+    grep -q '"maya.brooks@example.invalid", "Plans for Friday", "Hello Maya' "$OUT/writes.jsonl"
     [[ $(drafts_count) = 0 ]]           # accepted sends leave no draft behind
     shot 14-sent-banner
     dismiss
@@ -468,7 +469,7 @@ PY
 launcher_session() {
     # The installed personal launcher starts LumenMail; LUMEN_MAIL_LEGACY keeps GNUMail on local mailboxes.
     : >"$LOG"
-    bash /work/gnumail/start >>"$LOG" 2>&1 &
+    bash /work/mail/start >>"$LOG" 2>&1 &
     app_pid=$!
     MARK=0; expect 'Mail started'
     # The trace precedes the first event loop. Let AppKit finish opening the
@@ -477,7 +478,7 @@ launcher_session() {
     sleep .6
     quit_app
     : >"$LOG"
-    LUMEN_MAIL_LEGACY=1 bash /work/gnumail/start >>"$LOG" 2>&1 &
+    LUMEN_MAIL_LEGACY=1 bash /work/mail/start >>"$LOG" 2>&1 &
     app_pid=$!
     # Transient startup windows can vanish during a single XQueryTree walk.
     timeout 25 bash -c 'until xdotool search --onlyvisible --name "^Local - Inbox$" >/dev/null 2>&1; do sleep .2; done'
