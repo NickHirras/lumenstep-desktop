@@ -8,6 +8,8 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell in
 
 [Reinstall, resume development and publish releases](docs/recovery.md) · [Contributor guide](AGENTS.md)
 
+[Human Interface Guidelines v1.0](docs/hig/README.md) · [Design tokens](docs/hig/tokens.json) · Design targets for native apps and the shell.
+
 ## Try it in a window
 
 On Linux, start from a Wayland session with Git, Python 3, rootless Podman and slirp4netns installed. The first build downloads Debian 13 packages and sources.
