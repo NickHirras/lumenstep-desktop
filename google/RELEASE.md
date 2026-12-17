@@ -4,6 +4,10 @@ Standard releases use GOA. Skip this checklist for normal builds. The GitHub wor
 
 The production project is [lumenstep-desktop](https://console.cloud.google.com/auth/overview?project=lumenstep-desktop). Use [lumenstep-desktop-dev](https://console.cloud.google.com/auth/overview?project=lumenstep-desktop-dev) for testing. Both need Gmail, People and Google Calendar APIs. Keep billing off for the Standard Tier and monitor project quotas. A shared registration gives each user a separate Google grant. Quota exhaustion can throttle the entire project.
 
+## Drive registration
+
+To test Drive alone, enable the Google Drive API in the development project, add your test account to the consent audience and create a Desktop app client. Store its downloaded JSON outside the checkout at `~/.config/lumenstep/google-client.json` with permissions `0600`. Select Drive in Online Accounts. The mount requires the [restricted full Drive scope](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) to access existing folders and files. Include that scope in verification before distributing a registered build with Drive. Sign-in is separate from other services and uses rclone’s loopback redirect.
+
 ## Google Console steps
 
 1. [Google requires manual registration](https://developers.google.com/identity/protocols/oauth2/resources/best-practices). Configure external branding, support and developer contacts, the verified domain `lumenstep.org`, the homepage and the privacy policy at `https://lumenstep.org/privacy/`. Review the policy and publish the site changes before submitting those URLs. Confirm site ownership with the project owner in Search Console.

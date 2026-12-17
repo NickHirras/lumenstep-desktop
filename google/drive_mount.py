@@ -6,6 +6,8 @@ import fcntl
 import http.client
 import json
 import os
+import re
+import stat
 import subprocess
 import tempfile
 import time
@@ -41,13 +43,46 @@ def check_identity(path, email):
         connection.close()
 
 
+PACKAGED_CLIENT = Path("/usr/lib/lumenstep/google/google-client.json")
+
+
+def configure_client(path):
+    # Only use a Desktop registration. rclone supplies the authorization
+    # endpoints and owns the loopback callback. Never pass credentials in argv.
+    local = Path.home() / ".config/lumenstep/google-client.json"
+    for candidate in (local, PACKAGED_CLIENT):
+        try:
+            fd = os.open(candidate, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_size > 16384
+                    or (candidate == local and (info.st_uid != os.getuid() or info.st_mode & 0o077))):
+                raise ValueError()
+            client = json.loads(stream.read(16385))["installed"]
+        ident, secret = client["client_id"], client["client_secret"]
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{1,256}\.apps\.googleusercontent\.com", ident)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{16,256}", secret)):
+            raise ValueError()
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as config:
+            config.write(f"[lumen]\ntype = drive\nclient_id = {ident}\nclient_secret = {secret}\n")
+        return True
+    return False
+
+
 def authorize(key, email):
     # This is a separate, user-initiated Drive consent. rclone owns the transfer session.
     with tempfile.TemporaryDirectory(dir=os.environ["LUMEN_RUN"]) as work:
         path = Path(work) / "rclone.conf"
         try:
-            subprocess.run(["/usr/bin/rclone", "--config", str(path), "config", "create",
-                            "lumen", "drive", "scope", "drive", "config_is_local", "true"],
+            registered = configure_client(path)
+        except (KeyError, ValueError, TypeError, OSError, RecursionError):
+            raise Notice("Check the Google Desktop client file and its permissions.") from None
+        action = ["update", "lumen"] if registered else ["create", "lumen", "drive"]
+        try:
+            subprocess.run(["/usr/bin/rclone", "--config", str(path), "config", *action,
+                            "scope", "drive", "config_is_local", "true"],
                            env=environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=165, check=True)
             check_identity(path, email)

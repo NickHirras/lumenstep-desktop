@@ -393,6 +393,58 @@ class LibraryTests(unittest.TestCase):
         with self.assertRaises(Notice):
             profiles.control(dict(request, host="https://wrong/"))
 
+    @patch.object(drive_mount, "keyring")
+    @patch.object(drive_mount, "check_identity")
+    @patch.object(drive_mount.subprocess, "run")
+    def test_drive_registration(self, run, check, ring):
+        local = self.root / ".config/lumenstep/google-client.json"
+        local.parent.mkdir(parents=True)
+        packaged = self.root / "packaged.json"
+        secret = "synthetic-client-secret"
+        def register(path, name):
+            path.write_text(json.dumps({"installed": {"client_id": name + ".apps.googleusercontent.com",
+                                                       "client_secret": secret}}))
+            path.chmod(0o600)
+
+        def launch(argv, **options):
+            self.assertNotIn(secret, repr((argv, options)))
+            path = Path(argv[2])
+            if expected:
+                self.assertEqual(argv[4], "update")
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertIn(f"client_id = {expected}.apps.googleusercontent.com\n", path.read_text())
+                self.assertIn(f"client_secret = {secret}\n", path.read_text())
+            else:
+                self.assertEqual(argv[4], "create")
+                self.assertFalse(path.exists())
+            path.write_bytes(b"synthetic config")
+
+        run.side_effect = launch
+        with patch.dict(os.environ, HOME=str(self.root), LUMEN_RUN=str(self.root)), \
+                patch.object(drive_mount, "PACKAGED_CLIENT", packaged):
+            for expected in (None, "package", "local"):
+                if expected:
+                    register(packaged if expected == "package" else local, expected)
+                drive_mount.authorize("sample", "user@example.test")
+                path, address = check.call_args.args
+                self.assertEqual(address, "user@example.test")
+                self.assertFalse(path.exists())
+                ring().create_item.assert_called_with("LumenStep Drive", drive_mount.attributes("sample"),
+                                                      b"synthetic config", replace=True)
+            local.chmod(0o644)
+            with self.assertRaises(Notice):
+                drive_mount.authorize("sample", "user@example.test")
+            register(local, "unsafe\nscope = drive")
+            with self.assertRaises(Notice):
+                drive_mount.authorize("sample", "user@example.test")
+            local.unlink()
+            local.symlink_to(packaged)
+            with self.assertRaises(Notice):
+                drive_mount.authorize("sample", "user@example.test")
+            self.assertEqual(run.call_count, 3)
+            self.assertEqual(check.call_count, 3)
+            self.assertEqual(ring().create_item.call_count, 3)
+
     @patch.object(drive_mount.http.client, "HTTPSConnection")
     def test_drive_must_match(self, connection):
         path = self.root / "config"

@@ -46,6 +46,8 @@ Mail lays out a selectable, static copy in an offline worker. Scripts, interacti
 
 ### Drive and large folders
 
+New connections use the Google Desktop registration at `~/.config/lumenstep/google-client.json` (regular file owned by you, mode 600), then the optional packaged registration if the local file is absent. Enable Drive for that project first. If neither exists, sign-in relies on [rclone’s shared client](https://rclone.org/drive/#making-your-own-client-id), which Google can rate-limit. A 403 for the shared client affects Drive independently of Contacts, Calendar and Mail. Existing connections retain their original registration. See [registration setup](RELEASE.md).
+
 The desktop manages one [rclone mount](https://rclone.org/commands/rclone_mount/) per enabled Google account. It uses separate keyring items, private runtime configurations, FUSE mount points and persistent write caches. Existing personal rclone remotes are untouched. Existing GVfs Google mounts can also appear in Files. The installed packages include rclone and FUSE on Debian 13 and Sid.
 
 This is online filesystem access. Saves upload in the background and can change remote content without a separate approval window. Check important transfers online before signing out, disabling Drive or removing the account. Avoid editing the same file concurrently on two devices. Pending writes can resume when the same account reconnects. Do not erase the transfer cache while changes may be pending.
