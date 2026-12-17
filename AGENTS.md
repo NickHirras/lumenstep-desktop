@@ -15,6 +15,15 @@ These rules apply to every agent working on the maintainer's machine, including 
 - For visual changes, fixes and features, include screenshots in the final summary, with before and after views when useful. Capture them from the preview or test sessions with sample data, and keep them out of the repository unless the docs need them.
 - After the push, remove a worktree you created yourself and its branch. Leave worktrees managed by T3 Code in place.
 
+## Human Interface Guidelines
+
+The current [LumenStep HIG](docs/hig/README.md) is the required design standard for all new and changed user-facing behavior, including fixes to existing apps, Settings, the greeter, both shell renderers and the compositor.
+
+- Before designing, implementing or reviewing a change, read the applicable HIG sections, [Controls and navigation](docs/hig/controls.md) and [Shared workflows](docs/hig/workflows.md). Where shipped behavior differs, follow the HIG for the affected interaction. Keep unrelated migration work out of scope.
+- Reuse or extend [LumenKit](kit/LumenKit.h), the theme and the appropriate shared shell or backend component. Implement common controls and interactions once. Use [design tokens](docs/hig/tokens.json) through shared styles. Avoid app-local copies of colors, dimensions, timings and input behavior.
+- For GTK, Qt, browser and XWayland integration, follow the [frame and menu ownership](docs/hig/README.md#frame-and-menu-ownership) and [toolkit compatibility](docs/hig/README.md#making-other-apps-feel-at-home) rules. Respect client-owned UI and user overrides.
+- If a reusable pattern is missing, define it in the HIG with an acceptance case and any new tokens in the same change. Keep app-specific details in the app. Flag conflicts and explain any unavoidable deviation in the final summary.
+
 ## Architecture
 
 - Build user-facing applications and preferences in Objective-C with GNUstep AppKit. Reuse kit/LumenKit.h and the existing theme, global menu and Wayland conventions. System Settings lives in desktop/LumenSettings.m. The GTK shell launches it and keeps the service bridge in desktop/settings.py. Use the existing private socket pair for new settings. Keep shell integration and service bridges separate from app UI.
@@ -27,6 +36,8 @@ These rules apply to every agent working on the maintainer's machine, including 
 The production installer lives in `docs/install.sh`. Pages deploys the latest signed archive with the website. See `docs/recovery.md` for release and rotation details. Use only disposable signing keys for tests.
 
 Run commands from the project root as a normal user. First builds need network access. Use the narrowest test first, then exercise packaging or the native session for cross-cutting changes.
+
+For user-facing changes, run the relevant [HIG acceptance tests](docs/hig/README.md#acceptance-tests) and [app walkthroughs](docs/hig/README.md#app-walkthroughs) with disposable data. Check pointer and keyboard paths, focus and accessibility, compact layouts, scaling, light and dark appearance, reduced motion and failure recovery as applicable. Exercise shared changes in a second consumer where available. Add or update regression coverage for changed behavior. Report the scenarios exercised and any gaps.
 
 - Theme and example app — `./lumen build`, `./lumen test`
 - App tests — `./lumen files-test`, `./lumen contacts-test`, `./lumen calendar-test`, `./lumen mail-test`
