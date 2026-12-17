@@ -46,6 +46,41 @@ class CaptureUnitTests(unittest.TestCase):
         self.assertEqual(capture.even_dimensions(841, 523), (840, 522))
         self.assertEqual(capture.even_dimensions(1, 1), (2, 2))
 
+    def test_multi_monitor_region_helpers(self):
+        outputs = [
+            {'name': 'eDP-1', 'x': 0, 'y': 0, 'width': 1280, 'height': 720},
+            {'name': 'DP-9', 'x': 1280, 'y': 0, 'width': 1920, 'height': 1080},
+        ]
+        # Dock selection near bottom of DP-9 stays in global DP-9 coordinates.
+        self.assertEqual(
+            capture.region_from_points((1840.2, 960.4), (2640.8, 1068.2), outputs),
+            (1840, 960, 801, 108),
+        )
+        # Reverse drag (bottom-right to top-left) overhanging into dead space below eDP-1
+        # trims cleanly to DP-9's left edge instead of capturing transparent space.
+        self.assertEqual(
+            capture.region_from_points((1600.0, 1050.0), (1260.0, 950.0), outputs),
+            (1280, 950, 320, 100),
+        )
+        # Selection intentionally spanning both monitors preserves both halves.
+        self.assertEqual(
+            capture.region_from_points((1100.0, 200.0), (1500.0, 500.0), outputs),
+            (1100, 200, 400, 300),
+        )
+        # Negative output positions are supported.
+        neg_outputs = [
+            {'name': 'DP-1', 'x': -1280, 'y': 0, 'width': 1280, 'height': 720},
+            {'name': 'DP-9', 'x': 0, 'y': 0, 'width': 1920, 'height': 1080},
+        ]
+        self.assertEqual(
+            capture.clamp_region_to_outputs((-1300, 100, 300, 200), neg_outputs),
+            (-1280, 100, 280, 200),
+        )
+        # primary_output_for_region selects the output with the largest overlap.
+        self.assertEqual(capture.primary_output_for_region((1840, 960, 800, 108), outputs), 'DP-9')
+        self.assertEqual(capture.primary_output_for_region((1200, 100, 400, 900), outputs), 'DP-9')
+        self.assertEqual(capture.primary_output_for_region((200, 100, 400, 300), outputs), 'eDP-1')
+
     def test_windows_snapshot_parsing_and_hit_test(self):
         with tempfile.TemporaryDirectory() as tmp:
             snap = Path(tmp) / 'lumen-windows'
@@ -225,6 +260,244 @@ class CaptureUnitTests(unittest.TestCase):
             ))
             self.assertEqual(probe2['streams'][0]['codec_name'], 'h264')
             self.assertGreater(float(probe2['format']['duration']), 0.5)
+
+
+@unittest.skipUnless(
+    os.getenv('LUMEN_PODMAN_INTEGRATION') and capture.Gtk is not None,
+    'Requires isolated two-output headless labwc',
+)
+class MultiMonitorCaptureIntegrationTests(unittest.TestCase):
+    """Exercise CaptureOverlay, grim, and lumen-screencopy across mixed-scale dual displays."""
+
+    def setUp(self):
+        self.orig = capture.discover_outputs()
+        self.assertGreaterEqual(len(self.orig), 2, 'Expected two headless outputs')
+        # HEADLESS-1: 1920x1080 @ 1.5 -> logical 1280x720 at (0, 0)
+        # HEADLESS-2: 2560x1440 @ 1.333333 -> logical 1920x1080 at (1280, 0)
+        subprocess.run([
+            'wlr-randr',
+            '--output', 'HEADLESS-1', '--custom-mode', '1920x1080', '--scale', '1.5', '--pos', '0,0',
+            '--output', 'HEADLESS-2', '--custom-mode', '2560x1440', '--scale', '1.333333', '--pos', '1280,0',
+        ], check=True)
+        self._pump(0.25)
+
+    def tearDown(self):
+        cmd = ['wlr-randr']
+        for out in self.orig:
+            cmd.extend([
+                '--output', out['name'],
+                '--on', '--pos', f"{out['x']},{out['y']}",
+                '--scale', f"{out['scale']:.6f}",
+            ])
+        subprocess.run(cmd, check=False)
+        self._pump(0.15)
+
+    @staticmethod
+    def _pump(seconds: float):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            while capture.Gtk.events_pending():
+                capture.Gtk.main_iteration_do(False)
+            time.sleep(0.01)
+
+    @staticmethod
+    def _wait_for(predicate, timeout: float = 4.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            while capture.Gtk.events_pending():
+                capture.Gtk.main_iteration_do(False)
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return False
+
+    @staticmethod
+    def _virtual_pointer():
+        import socket
+        import struct
+
+        sock = socket.socket(socket.AF_UNIX)
+        sock.connect(os.path.join(os.environ['XDG_RUNTIME_DIR'], os.environ['WAYLAND_DISPLAY']))
+
+        def send(obj, opcode, *words):
+            sock.sendall(struct.pack(f'={len(words)+2}I', obj, (8 + 4 * len(words)) << 16 | opcode, *words))
+
+        send(1, 1, 2)
+        send(1, 0, 3)
+        iface = b'zwlr_virtual_pointer_manager_v1\0'
+        while True:
+            obj, hdr = struct.unpack('=II', sock.recv(8, socket.MSG_WAITALL))
+            data = sock.recv((hdr >> 16) - 8, socket.MSG_WAITALL)
+            if obj == 3:
+                break
+            if obj == 2 and data[8:8 + len(iface)] == iface:
+                name, = struct.unpack_from('=I', data)
+                padded = iface.ljust((len(iface) + 3) & ~3, b'\0')
+                send(2, 0, name, len(iface), *struct.unpack(f'={len(padded)//4}I', padded), 1, 4)
+                send(4, 0, 0, 5)
+
+        def move(x, y):
+            now = int(time.monotonic() * 1000) & 0xffffffff
+            send(5, 1, now, int(x), int(y), 3200, 1080)
+            send(5, 4)
+
+        def button(down):
+            now = int(time.monotonic() * 1000) & 0xffffffff
+            send(5, 2, now, 0x110, 1 if down else 0)
+            send(5, 4)
+
+        return sock, move, button
+
+    def test_selection_window_and_escape_on_mixed_scale_dual_displays(self):
+        import cairo
+        from PIL import Image
+
+        outputs = capture.discover_outputs()
+        by_name = {o['name']: o for o in outputs}
+        self.assertEqual((by_name['HEADLESS-1']['x'], by_name['HEADLESS-1']['width'], by_name['HEADLESS-1']['height']), (0, 1280, 720))
+        self.assertEqual((by_name['HEADLESS-2']['x'], by_name['HEADLESS-2']['width'], by_name['HEADLESS-2']['height']), (1280, 1920, 1080))
+
+        # Paint a distinct solid background on each monitor + a bright orange dock bar
+        # at the bottom center of HEADLESS-2 so pixel verification proves exact alignment.
+        display = capture.Gdk.Display.get_default()
+        markers = []
+        for i in range(display.get_n_monitors()):
+            mon = display.get_monitor(i)
+            geo = mon.get_geometry()
+            is_h2 = (geo.x == 1280)
+            bg = capture.Gtk.Window()
+            capture.Layer.init_for_window(bg)
+            capture.Layer.set_monitor(bg, mon)
+            capture.Layer.set_layer(bg, capture.Layer.Layer.BACKGROUND)
+            capture.Layer.set_exclusive_zone(bg, -1)
+            for edge in (capture.Layer.Edge.TOP, capture.Layer.Edge.BOTTOM,
+                         capture.Layer.Edge.LEFT, capture.Layer.Edge.RIGHT):
+                capture.Layer.set_anchor(bg, edge, True)
+            bg.set_app_paintable(True)
+
+            def draw_bg(widget, ctx, h2=is_h2):
+                w = widget.get_allocated_width()
+                h = widget.get_allocated_height()
+                if h2:
+                    ctx.set_source_rgb(0.10, 0.16, 0.34)
+                    ctx.paint()
+                    # Simulated dock at bottom center of HEADLESS-2: local x=560..1360, y=990..1056
+                    ctx.set_source_rgb(0.95, 0.52, 0.12)
+                    ctx.rectangle(560, 990, 800, 66)
+                    ctx.fill()
+                else:
+                    ctx.set_source_rgb(0.12, 0.65, 0.25)
+                    ctx.paint()
+                return True
+
+            bg.connect('draw', draw_bg)
+            bg.show_all()
+            markers.append(bg)
+        self.addCleanup(lambda: [w.destroy() for w in markers])
+        self._pump(0.25)
+
+        sock, move, button = self._virtual_pointer()
+        self.addCleanup(sock.close)
+
+        # 1. Selection around the dock at the bottom of HEADLESS-2 (global 1820..2660, 976..1068)
+        picked = []
+        overlay = capture.CaptureOverlay('selection', [], picked.append, outputs=outputs)
+        self.assertEqual(len(overlay.surfaces), 2)
+        self.assertEqual(sum(1 for s in overlay.surfaces if s['exclusive']), 1)
+        self._pump(0.25)
+
+        move(1820, 976)
+        self._pump(0.08)
+        button(True)
+        self._pump(0.08)
+        move(2660, 1068)
+        self._pump(0.12)
+        button(False)
+        self.assertTrue(self._wait_for(lambda: len(picked) == 1), 'Selection overlay did not finish')
+        self._pump(0.2)
+
+        region = picked[0]
+        self.assertIsNotNone(region)
+        rx, ry, rw, rh = region
+        self.assertAlmostEqual(rx, 1820, delta=2)
+        self.assertAlmostEqual(ry, 976, delta=2)
+        self.assertAlmostEqual(rw, 840, delta=4)
+        self.assertAlmostEqual(rh, 92, delta=4)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            shot = Path(tmp) / 'dock-selection.png'
+            cmd = capture.build_grim_command(shot, mode='selection', pointer=False, region=region)
+            subprocess.run(cmd, check=True)
+            im = Image.open(shot).convert('RGBA')
+            # 1.3333x physical resolution: ~1120 x 123
+            self.assertAlmostEqual(im.width, round(rw * 4 / 3), delta=4)
+            self.assertAlmostEqual(im.height, round(rh * 4 / 3), delta=4)
+            pixels = list(im.getdata())
+            # Must have zero transparent dead-space pixels and capture the orange dock bar.
+            transparent = sum(1 for _, _, _, a in pixels if a < 250)
+            orange = sum(1 for r, g, b, a in pixels if a > 250 and r > 200 and 100 < g < 170 and b < 70)
+            green = sum(1 for r, g, b, a in pixels if a > 250 and g > 130 and r < 60 and b < 90)
+            self.assertEqual(transparent, 0, 'Selection bled into transparent dead space')
+            self.assertGreater(orange, len(pixels) * 0.4, f'Expected orange dock pixels, got {orange}/{len(pixels)}')
+            self.assertEqual(green, 0, 'Selection captured pixels from HEADLESS-1 instead of HEADLESS-2')
+
+        # 2. Screencopy probe for the same global region on HEADLESS-2
+        helper = Path('/opt/lumen/lumen-screencopy')
+        if helper.is_file():
+            sc_out = capture.primary_output_for_region(region, outputs)
+            self.assertEqual(sc_out, 'HEADLESS-2')
+            probe_cmd = capture.build_screencopy_command(
+                helper, pointer=False, fps=30, region=region, output_name=sc_out, probe=True
+            )
+            pw_s, ph_s, _ = subprocess.check_output(probe_cmd, text=True, timeout=5).strip().split()
+            self.assertAlmostEqual(int(pw_s), round(rw * 4 / 3), delta=4)
+            self.assertAlmostEqual(int(ph_s), round(rh * 4 / 3), delta=4)
+
+        # 3. Window picking on HEADLESS-2 uses global coordinates cleanly.
+        win_h2 = {'app_id': 'Files', 'title': 'Pictures', 'label': 'Files — Pictures',
+                  'x': 1500, 'y': 200, 'width': 600, 'height': 420, 'active': True}
+        win_picked = []
+        overlay_w = capture.CaptureOverlay('window', [win_h2], win_picked.append, outputs=outputs)
+        self._pump(0.2)
+        move(1800, 400)
+        self._pump(0.08)
+        button(True)
+        self._pump(0.06)
+        button(False)
+        self.assertTrue(self._wait_for(lambda: len(win_picked) == 1), 'Window overlay did not finish')
+        self.assertEqual(win_picked[0], win_h2)
+        self._pump(0.15)
+
+        # 4. Pressing Escape cancels cleanly even after pointer activity on HEADLESS-1.
+        # Prime the headless seat's keyboard capability once so GTK binds wl_keyboard
+        # (a real desktop always has a physical keyboard on the seat).
+        subprocess.run(['wtype', '-k', 'Shift_L'], check=True)
+        self._pump(0.1)
+        cancelled = []
+
+        def on_cancel(res):
+            cancelled.append(res)
+            capture.Gtk.main_quit()
+
+        overlay_esc = capture.CaptureOverlay('selection', [], on_cancel, outputs=outputs)
+        move_id = capture.GLib.timeout_add(150, lambda: (move(300, 200), False)[1])
+        esc_procs = []
+        esc_id = capture.GLib.timeout_add(
+            260, lambda: (esc_procs.append(subprocess.Popen(['wtype', '-k', 'Escape'])), False)[1]
+        )
+        timeout_id = capture.GLib.timeout_add(
+            2000, lambda: (overlay_esc._finish('TIMEOUT'), False)[1]
+        )
+        capture.Gtk.main()
+        for src_id in (move_id, esc_id, timeout_id):
+            try:
+                capture.GLib.source_remove(src_id)
+            except Exception:
+                pass
+        for proc in esc_procs:
+            proc.wait(timeout=5)
+        self.assertEqual(cancelled, [None], 'Escape did not cancel multi-monitor overlay')
+        self._pump(0.15)
 
 
 if __name__ == '__main__':

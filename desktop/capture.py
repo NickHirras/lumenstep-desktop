@@ -106,6 +106,69 @@ def clamp_region(region: tuple[int, int, int, int], bounds: tuple[int, int, int,
     return (x, y, w, h)
 
 
+def rect_intersects(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> bool:
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    return aw > 0 and ah > 0 and bw > 0 and bh > 0 and ax < bx + bw and ax + aw > bx and ay < by + bh and ay + ah > by
+
+
+def clamp_region_to_outputs(
+    region: tuple[int, int, int, int],
+    outputs: list[dict] | None,
+) -> tuple[int, int, int, int]:
+    """Clamp a global logical region to the bounding box of the outputs it intersects."""
+    norm = clamp_region(region, None)
+    if not outputs or norm[2] <= 0 or norm[3] <= 0:
+        return norm
+    hits = [
+        o for o in outputs
+        if rect_intersects(norm, (o['x'], o['y'], o['width'], o['height']))
+    ]
+    pool = hits or outputs
+    min_x = min(int(o['x']) for o in pool)
+    min_y = min(int(o['y']) for o in pool)
+    max_x = max(int(o['x']) + int(o['width']) for o in pool)
+    max_y = max(int(o['y']) + int(o['height']) for o in pool)
+    return clamp_region(norm, (min_x, min_y, max_x - min_x, max_y - min_y))
+
+
+def region_from_points(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    outputs: list[dict] | None = None,
+) -> tuple[int, int, int, int]:
+    """Build a normalized global logical region from two global pointer coordinates."""
+    x1 = int(round(min(start[0], end[0])))
+    y1 = int(round(min(start[1], end[1])))
+    x2 = int(round(max(start[0], end[0])))
+    y2 = int(round(max(start[1], end[1])))
+    return clamp_region_to_outputs((x1, y1, max(0, x2 - x1), max(0, y2 - y1)), outputs)
+
+
+def primary_output_for_region(
+    region: tuple[int, int, int, int],
+    outputs: list[dict] | None,
+) -> str | None:
+    """Return the name of the output with the largest overlap with global `region`."""
+    if not outputs:
+        return None
+    rx, ry, rw, rh = clamp_region(region, None)
+    best_name = None
+    best_area = 0
+    for out in outputs:
+        ox, oy, ow, oh = int(out['x']), int(out['y']), int(out['width']), int(out['height'])
+        ix = max(0, min(rx + rw, ox + ow) - max(rx, ox))
+        iy = max(0, min(ry + rh, oy + oh) - max(ry, oy))
+        area = ix * iy
+        if area > best_area and out.get('name'):
+            best_area = area
+            best_name = str(out['name'])
+    return best_name
+
+
 def even_dimensions(width: int, height: int) -> tuple[int, int]:
     w = max(2, int(width) & ~1)
     h = max(2, int(height) & ~1)
@@ -533,44 +596,122 @@ def save_preferences(personal: bool, prefs: dict, path: Path = CONFIG_FILE) -> N
 
 
 class CaptureOverlay:
-    """Fullscreen Wayland layer-shell overlay for area selection and window picking."""
+    """Fullscreen Wayland layer-shell overlay across all monitors for area and window picking."""
 
-    def __init__(self, mode: str, windows: list[dict], on_done):
+    def __init__(self, mode: str, windows: list[dict], on_done, outputs: list[dict] | None = None):
         self.mode = mode  # 'selection' or 'window'
         self.windows = windows
+        self.outputs = list(outputs or [])
         self.on_done = on_done
         self.finished = False
         self.dragging = False
         self.start = (0.0, 0.0)
         self.current = (0.0, 0.0)
         self.hovered_window = None
+        self.surfaces: list[dict] = []
+        self._display = Gdk.Display.get_default() if Gdk is not None else None
+        self._display_signals: list[int] = []
 
-        self.win = Gtk.Window()
-        Layer.init_for_window(self.win)
-        Layer.set_namespace(self.win, 'lumenstep-capture-overlay')
-        Layer.set_layer(self.win, Layer.Layer.OVERLAY)
-        Layer.set_exclusive_zone(self.win, -1)
-        Layer.set_keyboard_mode(self.win, Layer.KeyboardMode.EXCLUSIVE)
+        monitors = []
+        if self._display is not None:
+            monitors = [self._display.get_monitor(i) for i in range(self._display.get_n_monitors())]
+            self._display_signals.append(self._display.connect('monitor-added', self._on_monitor_added))
+            self._display_signals.append(self._display.connect('monitor-removed', self._on_monitor_removed))
+
+        if monitors:
+            for idx, monitor in enumerate(monitors):
+                self._add_surface(monitor, exclusive=(idx == 0))
+        else:
+            self._add_surface(None, exclusive=True)
+
+    @property
+    def win(self):
+        return self.surfaces[0]['win'] if self.surfaces else None
+
+    def _add_surface(self, monitor, *, exclusive: bool):
+        win = Gtk.Window()
+        Layer.init_for_window(win)
+        Layer.set_namespace(win, 'lumenstep-capture-overlay')
+        if monitor is not None:
+            Layer.set_monitor(win, monitor)
+        Layer.set_layer(win, Layer.Layer.OVERLAY)
+        Layer.set_exclusive_zone(win, -1)
+        # Only one layer surface may hold exclusive keyboard focus in labwc;
+        # giving EXCLUSIVE to multiple surfaces causes focus oscillation.
+        Layer.set_keyboard_mode(
+            win,
+            Layer.KeyboardMode.EXCLUSIVE if exclusive else Layer.KeyboardMode.NONE,
+        )
         for edge in (Layer.Edge.TOP, Layer.Edge.BOTTOM, Layer.Edge.LEFT, Layer.Edge.RIGHT):
-            Layer.set_anchor(self.win, edge, True)
-        self.win.set_app_paintable(True)
-        visual = self.win.get_screen().get_rgba_visual()
+            Layer.set_anchor(win, edge, True)
+        win.set_app_paintable(True)
+        visual = win.get_screen().get_rgba_visual()
         if visual:
-            self.win.set_visual(visual)
+            win.set_visual(visual)
 
-        self.win.add_events(
+        win.add_events(
             Gdk.EventMask.BUTTON_PRESS_MASK
             | Gdk.EventMask.BUTTON_RELEASE_MASK
             | Gdk.EventMask.POINTER_MOTION_MASK
             | Gdk.EventMask.KEY_PRESS_MASK
         )
-        self.win.connect('draw', self._draw)
-        self.win.connect('button-press-event', self._press)
-        self.win.connect('motion-notify-event', self._motion)
-        self.win.connect('button-release-event', self._release)
-        self.win.connect('key-press-event', self._key)
-        self.win.connect('realize', self._realize)
-        self.win.show_all()
+        win.connect('draw', self._draw, monitor)
+        win.connect('button-press-event', self._press, monitor)
+        win.connect('motion-notify-event', self._motion, monitor)
+        win.connect('button-release-event', self._release, monitor)
+        win.connect('key-press-event', self._key)
+        win.connect('realize', self._realize)
+        win.show_all()
+        self.surfaces.append({'win': win, 'monitor': monitor, 'exclusive': exclusive})
+
+    def _on_monitor_added(self, _display, monitor):
+        if self.finished:
+            return
+        if any(s['monitor'] == monitor for s in self.surfaces):
+            return
+        has_exclusive = any(s['exclusive'] for s in self.surfaces)
+        self._add_surface(monitor, exclusive=not has_exclusive)
+
+    def _on_monitor_removed(self, _display, monitor):
+        if self.finished:
+            return
+        removed = [s for s in self.surfaces if s['monitor'] == monitor]
+        if not removed:
+            return
+        was_exclusive = any(s['exclusive'] for s in removed)
+        self.surfaces = [s for s in self.surfaces if s['monitor'] != monitor]
+        for entry in removed:
+            entry['win'].hide()
+            entry['win'].destroy()
+        if was_exclusive and self.surfaces:
+            self.surfaces[0]['exclusive'] = True
+            Layer.set_keyboard_mode(self.surfaces[0]['win'], Layer.KeyboardMode.EXCLUSIVE)
+
+    def _monitor_geometry(self, monitor, widget=None) -> tuple[int, int, int, int]:
+        if monitor is not None:
+            geo = monitor.get_geometry()
+            return (int(geo.x), int(geo.y), int(geo.width), int(geo.height))
+        width = widget.get_allocated_width() if widget is not None else 0
+        height = widget.get_allocated_height() if widget is not None else 0
+        return (0, 0, width, height)
+
+    def _event_global(self, monitor, event) -> tuple[float, float]:
+        mx, my, _, _ = self._monitor_geometry(monitor)
+        return (mx + float(event.x), my + float(event.y))
+
+    def _output_bounds(self) -> list[dict]:
+        bounds = []
+        for entry in self.surfaces:
+            mon = entry['monitor']
+            if mon is not None:
+                mx, my, mw, mh = self._monitor_geometry(mon)
+                if mw > 0 and mh > 0:
+                    bounds.append({'x': mx, 'y': my, 'width': mw, 'height': mh})
+        return bounds or self.outputs
+
+    def _queue_draw_all(self):
+        for entry in self.surfaces:
+            entry['win'].queue_draw()
 
     def _realize(self, widget):
         cursor_name = 'crosshair' if self.mode == 'selection' else 'pointer'
@@ -585,11 +726,21 @@ class CaptureOverlay:
         if self.finished:
             return
         self.finished = True
-        self.win.hide()
+        if self._display is not None:
+            for sig in self._display_signals:
+                self._display.disconnect(sig)
+            self._display_signals.clear()
+        windows = [entry['win'] for entry in self.surfaces]
+        self.surfaces.clear()
+        for win in windows:
+            win.hide()
+
         def cleanup():
-            self.win.destroy()
+            for win in windows:
+                win.destroy()
             self.on_done(result)
             return False
+
         GLib.idle_add(cleanup)
 
     def _key(self, _widget, event):
@@ -601,60 +752,61 @@ class CaptureOverlay:
             return True
         return False
 
-    def _press(self, _widget, event):
+    def _press(self, _widget, event, monitor):
         if event.button == 3:
             self._finish(None)
             return True
         if event.button != 1:
             return False
+        gx, gy = self._event_global(monitor, event)
         if self.mode == 'window':
-            self.hovered_window = window_at_point(self.windows, event.x, event.y)
+            self.hovered_window = window_at_point(self.windows, gx, gy)
             self.dragging = True
+            self._queue_draw_all()
             return True
         self.dragging = True
-        self.start = (event.x, event.y)
-        self.current = (event.x, event.y)
-        self.win.queue_draw()
+        self.start = (gx, gy)
+        self.current = (gx, gy)
+        self._queue_draw_all()
         return True
 
-    def _motion(self, _widget, event):
+    def _motion(self, _widget, event, monitor):
+        gx, gy = self._event_global(monitor, event)
         if self.mode == 'window':
-            hit = window_at_point(self.windows, event.x, event.y)
+            hit = window_at_point(self.windows, gx, gy)
             if hit != self.hovered_window:
                 self.hovered_window = hit
-                self.win.queue_draw()
+                self._queue_draw_all()
         elif self.dragging:
-            self.current = (event.x, event.y)
-            self.win.queue_draw()
+            self.current = (gx, gy)
+            self._queue_draw_all()
         return True
 
-    def _release(self, _widget, event):
+    def _release(self, _widget, event, monitor):
         if not self.dragging or event.button != 1:
             return False
         self.dragging = False
+        gx, gy = self._event_global(monitor, event)
         if self.mode == 'window':
-            hit = window_at_point(self.windows, event.x, event.y) or self.hovered_window
+            hit = window_at_point(self.windows, gx, gy) or self.hovered_window
             self._finish(hit)
             return True
-        self.current = (event.x, event.y)
-        x = int(round(min(self.start[0], self.current[0])))
-        y = int(round(min(self.start[1], self.current[1])))
-        w = int(round(abs(self.current[0] - self.start[0])))
-        h = int(round(abs(self.current[1] - self.start[1])))
-        if w >= 8 and h >= 8:
-            self._finish((x, y, w, h))
+        self.current = (gx, gy)
+        region = region_from_points(self.start, self.current, self._output_bounds())
+        if region[2] >= 8 and region[3] >= 8:
+            self._finish(region)
         else:
-            self.win.queue_draw()
+            self._queue_draw_all()
         return True
 
-    def _draw_pill(self, ctx, text: str, cx: float, cy: float):
+    def _draw_pill(self, ctx, text: str, cx: float, cy: float, max_w: float, max_h: float):
         ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         ctx.set_font_size(13)
         ext = ctx.text_extents(text)
         pw = ext.width + 24
         ph = 30
-        px = max(12, cx - pw / 2)
-        py = max(12, cy - ph / 2)
+        px = max(12.0, min(max_w - pw - 12.0, cx - pw / 2)) if max_w > pw + 24 else 12.0
+        py = max(12.0, min(max_h - ph - 12.0, cy - ph / 2)) if max_h > ph + 24 else 12.0
         r = 15
         ctx.new_sub_path()
         ctx.arc(px + pw - r, py + r, r, -math.pi / 2, 0)
@@ -671,9 +823,30 @@ class CaptureOverlay:
         ctx.move_to(px + 12, py + 20)
         ctx.show_text(text)
 
-    def _draw(self, widget, ctx):
+    def _owns_pill(self, rect: tuple[float, float, float, float], monitor, width: int, height: int) -> bool:
+        if len(self.surfaces) <= 1:
+            return True
+        gx, gy, gw, gh = rect
+        cx, cy = gx + gw / 2.0, gy + gh / 2.0
+        mx, my, _, _ = self._monitor_geometry(monitor)
+        if mx <= cx < mx + width and my <= cy < my + height:
+            return True
+        # If the global center lies in dead space between outputs, let the first
+        # intersecting monitor surface draw the pill once.
+        for entry in self.surfaces:
+            ex, ey, ew, eh = self._monitor_geometry(entry['monitor'], entry['win'])
+            if ex <= cx < ex + ew and ey <= cy < ey + eh:
+                return False
+        for entry in self.surfaces:
+            ex, ey, ew, eh = self._monitor_geometry(entry['monitor'], entry['win'])
+            if rect_intersects(rect, (ex, ey, ew, eh)):
+                return entry['monitor'] == monitor
+        return False
+
+    def _draw(self, widget, ctx, monitor):
         width = widget.get_allocated_width()
         height = widget.get_allocated_height()
+        mx, my, _, _ = self._monitor_geometry(monitor, widget)
         ctx.set_operator(cairo.OPERATOR_SOURCE)
         ctx.set_source_rgba(0.05, 0.08, 0.16, 0.44)
         ctx.paint()
@@ -681,20 +854,24 @@ class CaptureOverlay:
         rect = None
         pill = None
         if self.mode == 'selection' and self.dragging:
-            x = min(self.start[0], self.current[0])
-            y = min(self.start[1], self.current[1])
-            w = abs(self.current[0] - self.start[0])
-            h = abs(self.current[1] - self.start[1])
-            if w >= 2 and h >= 2:
-                rect = (x, y, w, h)
-                pill = f'{int(round(w))} × {int(round(h))}'
+            gx = min(self.start[0], self.current[0])
+            gy = min(self.start[1], self.current[1])
+            gw = abs(self.current[0] - self.start[0])
+            gh = abs(self.current[1] - self.start[1])
+            if gw >= 2 and gh >= 2:
+                rect = (gx, gy, gw, gh)
+                pill = f'{int(round(gw))} × {int(round(gh))}'
         elif self.mode == 'window' and self.hovered_window:
             w = self.hovered_window
             rect = (w['x'], w['y'], w['width'], w['height'])
             pill = f"{w['label']}  ·  {w['width']} × {w['height']}"
 
-        if rect:
-            x, y, w, h = rect
+        if rect and rect_intersects(rect, (mx, my, width, height)):
+            gx, gy, gw, gh = rect
+            x = gx - mx
+            y = gy - my
+            w = gw
+            h = gh
             ctx.set_operator(cairo.OPERATOR_CLEAR)
             ctx.rectangle(x, y, w, h)
             ctx.fill()
@@ -715,11 +892,12 @@ class CaptureOverlay:
                     for hy in (y, y + h):
                         ctx.arc(hx, hy, 4.5, 0, math.tau)
                         ctx.fill()
-            if pill:
-                cy = y - 22 if y >= 96 else y + 24
+            if pill and self._owns_pill(rect, monitor, width, height):
+                vy = max(0.0, y)
+                cy = vy - 22 if vy >= 96 else vy + 24
                 if cy > height - 24:
-                    cy = y + 24
-                self._draw_pill(ctx, pill, x + w / 2, cy)
+                    cy = vy + 24
+                self._draw_pill(ctx, pill, x + w / 2.0, cy, width, height)
 
         ctx.set_operator(cairo.OPERATOR_OVER)
         hint = (
@@ -727,7 +905,7 @@ class CaptureOverlay:
             if self.mode == 'selection'
             else 'Click a window to capture  ·  Esc to cancel'
         )
-        self._draw_pill(ctx, hint, width / 2, 54)
+        self._draw_pill(ctx, hint, width / 2, 54, width, height)
         return True
 
 
@@ -1197,7 +1375,7 @@ class Capture:
                     GLib.timeout_add(180, self._schedule_or_execute)
                 else:
                     self.show_dialog()
-            self.overlay = CaptureOverlay(pick_mode, self.windows, on_picked)
+            self.overlay = CaptureOverlay(pick_mode, self.windows, on_picked, outputs=self.outputs)
             return False
 
         GLib.timeout_add(140, open_overlay)
@@ -1243,7 +1421,10 @@ class Capture:
     def _resolve_target_region(self) -> tuple[tuple[int, int, int, int] | None, str | None]:
         mode = self.prefs['mode']
         if mode == 'selection':
-            return self.selected_region, None
+            if not self.selected_region:
+                return None, None
+            region = clamp_region_to_outputs(self.selected_region, self.outputs)
+            return (region if region[2] >= 2 and region[3] >= 2 else None), None
         if mode == 'window':
             # Re-read live window position right before capture in case it moved.
             live = parse_windows_snapshot(self.runtime / 'lumen-windows')
@@ -1259,14 +1440,10 @@ class Capture:
                     target = next((w for w in live if w['app_id'] == target['app_id']), target)
             if not target:
                 return None, None
-            bounds = None
-            if self.outputs:
-                min_x = min(o['x'] for o in self.outputs)
-                min_y = min(o['y'] for o in self.outputs)
-                max_x = max(o['x'] + o['width'] for o in self.outputs)
-                max_y = max(o['y'] + o['height'] for o in self.outputs)
-                bounds = (min_x, min_y, max_x - min_x, max_y - min_y)
-            region = clamp_region((target['x'], target['y'], target['width'], target['height']), bounds)
+            region = clamp_region_to_outputs(
+                (target['x'], target['y'], target['width'], target['height']),
+                self.outputs,
+            )
             return (region if region[2] >= 2 and region[3] >= 2 else None), None
         return None, self.selected_output
 
@@ -1343,6 +1520,8 @@ class Capture:
             return
 
         region, output_name = self._resolve_target_region()
+        if region is not None and output_name is None:
+            output_name = primary_output_for_region(region, self.outputs)
         pointer = bool(self.prefs['pointer'])
         fps = 30
 

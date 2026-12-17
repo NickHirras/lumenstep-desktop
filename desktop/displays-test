@@ -19,6 +19,7 @@ podman run --rm --network none --userns=keep-id:uid=1000,gid=1000 --user 1000:10
     done
     wlr-randr || { cat /tmp/display-test.log; exit 1; }
     python3 -B /desktop/test_displays.py -v
+    python3 -B /desktop/test_capture.py -v
     python3 -B /desktop/test_appearance.py -v
     python3 -B /desktop/test_power.py -v
     python3 -B /desktop/test_wifi.py -v
