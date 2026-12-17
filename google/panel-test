@@ -211,7 +211,7 @@ def check():
             assert 'no' in audio('get-source-mute','mic2')
             print('Verified native microphone selection, level and mute')
             import xml.etree.ElementTree as ET
-            click(482,725)
+            click(482,410)
             assert (OUT/'settings-page').read_text() == 'Input Devices'
             click(932,501)
             click(815,330)
@@ -337,7 +337,11 @@ def check():
             move('140 630')
             for _ in range(9):
                 move('scroll-down')
-            click(140,690)
+            click(140,790)  # Last row after scrolling to the bottom
+            assert (OUT/'settings-page').read_text() == 'Users'
+            for _ in range(9):
+                move('scroll-up')
+            click(140,495)  # Input Devices near the top
             assert (OUT/'settings-page').read_text() == 'Input Devices'
             click(1075,322)  # Touchpad in the centered settings pane
             move('900 630')

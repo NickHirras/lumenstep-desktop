@@ -165,15 +165,15 @@ def key(*args):
     sleep(.35)
 
 
-# Select Appearance via Settings search, leaving actual app windows behind it.
+# Select Theme & Colors via Settings search, leaving actual app windows behind it.
 minimize()  # Reveal Store so its surfaces change alongside Settings.
 click(67, 18)
 click(95, 56)
 verify('LumenSettings')
 key('-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-d', '60', 'accent')
 click(580, 709)
-if (out / 'settings-page').read_text() != 'Appearance':
-    raise RuntimeError('Appearance page did not open')
+if (out / 'settings-page').read_text() != 'Theme & Colors':
+    raise RuntimeError('Theme & Colors page did not open')
 appearance = Path(os.environ['XDG_RUNTIME_DIR']) / 'lumen-appearance'
 with take('07-appearance'):
     click(898, 346, .75)

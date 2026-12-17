@@ -5,28 +5,38 @@ click 67 18
 click 95 56
 sleep .5
 expect_active LumenSettings
-wtype -s 250 -M ctrl -k f -m ctrl -s 200 -d 50 'wallpaper'
-sleep .5
-grep -Fx 'Desktop & Dock' /out/settings-page
+search_settings() {
+    wtype -M ctrl -k f -m ctrl -s 200 -d 45 "$1"
+    sleep .45
+    grep -Fx "$2" /out/settings-page
+}
+search_settings 'wallpaper' 'Desktop & Dock'
 grim /out/settings-dock.png
-wtype -M ctrl -k a -m ctrl -s 200 -d 50 'monitor'
-sleep .8
-grep -Fx 'Displays' /out/settings-page
+search_settings 'text size' 'Fonts & Text Size'
+search_settings 'dock size' 'Desktop & Dock'
+search_settings 'dark mode' 'Theme & Colors'
+search_settings 'typography' 'Fonts & Text Size'
+search_settings 'appearance' 'Theme & Colors'
+search_settings 'monitor' 'Displays'
 grim /out/settings-displays.png
-wtype -M ctrl -k a -m ctrl -s 200 -d 50 'app default'
-sleep .5
-grep -Fx 'Default Apps' /out/settings-page
+search_settings 'app default' 'Default Apps'
 grim /out/settings-defaults.png
 wtype -k Escape -s 250 -k Up
 sleep .5
 grep -Fx 'Desktop & Dock' /out/settings-page
+wtype -k Up
+sleep .25
+grep -Fx 'Fonts & Text Size' /out/settings-page
+wtype -k Up
+sleep .25
+grep -Fx 'Theme & Colors' /out/settings-page
+grim /out/settings-groups.png
 wtype -d 50 'zzzz'
 sleep .3
+test ! -s /out/settings-page
 grim /out/settings-empty.png
 wtype -k Escape -s 250
-wtype -M ctrl -k a -m ctrl -s 200 -d 50 'accent'
-sleep .5
-grep -Fx Appearance /out/settings-page
+search_settings 'accent' 'Theme & Colors'
 click 580 709
 sleep .4
 point 1599 999
@@ -40,9 +50,7 @@ grim /out/settings-dark.png
 click 1075 346
 point 1599 999
 grim /out/settings-auto.png
-wtype -M ctrl -k f -m ctrl -s 200 -d 50 'font'
-sleep .6
-grep -Fx Typography /out/settings-page
+search_settings 'font' 'Fonts & Text Size'
 grim /out/settings-typography.png
 if grep -E 'Traceback|Gtk-CRITICAL' /out/labwc.log; then exit 1; fi
 wlrctl toplevel close state:active

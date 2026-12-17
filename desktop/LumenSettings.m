@@ -13,6 +13,68 @@ static int number(NSDictionary *d, NSString *key) { return [field(d,key) intValu
 static NSString *text(NSDictionary *d, NSString *key) { return field(d,key) ?: @""; }
 static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",value]; }
 
+// Display order is independent of the page IDs used by settings.py and shell shortcuts.
+typedef enum { Hardware, Personalization, System, Accounts } SettingsGroup;
+typedef struct {
+    int page;
+    SettingsGroup group;
+    NSString *title, *hint, *keywords;
+} SettingsPage;
+
+static const SettingsPage settingsPages[] = {
+    {0, Hardware, @"Network", @"Connections and internet access",
+     @"wireless wifi wi-fi enable scan for nearby saved networks manage connections join forget ipv4 address gateway internet ethernet"},
+    {1, Hardware, @"Sound", @"Choose default audio and webcam devices and adjust levels",
+     @"audio media volume mute unmute speakers input output device level microphone mic headphones webcam camera video"},
+    {3, Hardware, @"Displays", @"Arrange your monitors and apply changes to preview them",
+     @"monitors resolution and refresh rate scale scaling rotation rotate orientation arrangement layout identify screen portrait landscape move selected enable apply changes reset"},
+    {10, Hardware, @"Input Devices", @"Set keyboard and pointer preferences for supported devices",
+     @""},
+
+    {4, Personalization, @"Theme & Colors", @"Choose your colors and schedule light and dark modes",
+     @"appearance light dark mode automatic schedule set start times accent custom hex colours apply tint window surfaces restore defaults"},
+    {5, Personalization, @"Fonts & Text Size", @"Fonts and sizes for the desktop and Terminal",
+     @"typography typeface family desktop system terminal monospace nerd larger smaller bigger restore defaults"},
+    {7, Personalization, @"Desktop & Dock", @"Choose a wallpaper and customize your dock",
+     @"wallpaper backgrounds pictures browse collection gallery add folder icons size small medium large visibility hide auto-hide autohide dodge windows always visible fullscreen startup open at login"},
+    {8, Personalization, @"Default Apps", @"Choose which applications open files and links",
+     @"applications associations open with plain text pdf jpeg jpg png web links email browser files"},
+
+    {6, System, @"Power", @"Battery, display brightness and sleep",
+     @"battery suspend brightness lid sleep backlight energy"},
+    {2, System, @"Lock Screen", @"Protect your session when you step away",
+     @"security password idle automatic delay timeout lock after now never"},
+
+    {9, Accounts, @"Online Accounts", @"Connect accounts and choose which apps can use them",
+     @"google gmail contacts calendar drive disconnect imap pop email webdav caldav carddav files sign in sync add remove incoming outgoing server protocol"},
+    {11, Accounts, @"Users", @"Manage your local account on this computer",
+     @"profile choose picture photo avatar full name email change password local account login administrator"}
+};
+
+// Keep tab-specific terms together so a search can open the matching controls.
+static NSString *const inputTerms[] = {
+    @"keyboard primary second switch layouts compose key repeat rate delay typing",
+    @"mouse pointer speed acceleration primary button scroll direction natural traditional left right handed",
+    @"touchpad trackpad pointer speed primary button scroll direction natural traditional left right handed "
+     "method two fingers edge secondary click tap to disable while typing when a mouse is connected",
+    @"pointing stick trackpoint pointer speed acceleration"
+};
+
+static BOOL matchesSearch(NSArray *terms, NSString *title, NSString *keywords) {
+    NSString *index=keywords ? [NSString stringWithFormat:@"%@ %@",title,keywords] : title;
+    for (NSString *word in terms) {
+        if ([word length] && [index rangeOfString:word options:NSCaseInsensitiveSearch].location==NSNotFound) return NO;
+    }
+    return YES;
+}
+
+enum { SidebarRowHeight=37, SidebarGap=12, PageCount=sizeof(settingsPages)/sizeof(settingsPages[0]) };
+typedef struct {
+    const SettingsPage *item;
+    int top;
+    BOOL divider;
+} SidebarRow;
+
 // Small outline symbols share the sidebar label color in both appearances.
 static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [NSGraphicsContext saveGraphicsState];
@@ -115,8 +177,10 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 @class DisplaySheet;
 @interface SettingsView : NSView <NSTextFieldDelegate> {
     NSDictionary *state;
-    NSArray *titles, *keywords, *hints, *colors;
-    NSMutableArray *visible, *actions, *rows, *accountItems, *formFields;
+    NSArray *colors;
+    SidebarRow visible[PageCount];
+    int visibleCount, sidebarHeight;
+    NSMutableArray *actions, *rows, *accountItems, *formFields;
     NSMutableDictionary *draft;
     NSString *formError;
     int formProtocol, lastAdded;
@@ -586,7 +650,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     CGFloat width=browsing ? available : MIN(607,available);
     [content setFrame:NSMakeRect(218+floor((available-width)/2),0,width,h)];
     for (NSScrollView *scroll in [NSArray arrayWithObjects:sidebar,content,nil]) {
-        CGFloat height=scroll==sidebar ? 43*[visible count]+6 : pageHeight;
+        CGFloat height=scroll==sidebar ? sidebarHeight : pageHeight;
         NSView *doc=[scroll documentView];
         [doc setFrameSize:NSMakeSize([scroll contentSize].width, MAX(height,NSHeight([scroll bounds])))];
         [scroll tile];
@@ -617,9 +681,6 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 - (id)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
-    titles=[words(@"Network|Sound|Lock Screen|Displays|Appearance|Typography|Power|Desktop & Dock|Default Apps|Online Accounts|Input Devices|Users") retain];
-    keywords=[words(@"wireless wifi wi-fi internet address saved|audio sound media volume mute unmute speaker input output microphone mic headphones webcam camera video|security password idle|monitor resolution scale rotation arrangement refresh identify screen portrait landscape|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper backgrounds pictures startup icons login hide dodge visible fullscreen|associations email browser files|google gmail contacts calendar drive online accounts account connect imap pop mail webdav caldav carddav files sign|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose|profile picture avatar name email password local account") retain];
-    hints=[words(@"Connections and internet access|Choose default audio and webcam devices and adjust levels|Protect your session when you step away|Arrange your monitors and apply changes to preview them|Choose your colors and schedule light and dark modes|Fonts and sizes for the desktop and Terminal|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect accounts and choose which apps can use them|Set keyboard and pointer preferences for supported devices|Manage your local account on this computer") retain];
     colors=[words(@"1766D8|4F46E5|0D9488|16A34A|D97706|E11D48|7C3AED|475569") retain];
     galleryScroll=[[GalleryScrollView alloc] initWithFrame:frame];
     [galleryScroll setBorderType:NSNoBorder];
@@ -630,7 +691,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     grid=[WallpaperGrid new];
     [galleryScroll setDocumentView:grid];
     arrangement=[DisplayArrangement new];
-    visible=[NSMutableArray new]; actions=[NSMutableArray new]; rows=[NSMutableArray new];
+    actions=[NSMutableArray new]; rows=[NSMutableArray new];
     accountItems=[NSMutableArray new]; draft=[NSMutableDictionary new];
     sidebar=[self pane]; content=[self pane];
     search=[[[NSTextField alloc] initWithFrame:NSMakeRect(16,26,186,31)] autorelease];
@@ -652,31 +713,51 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [self send:@"accounts.refresh" value:nil];
 }
 - (void)search { [[self window] makeFirstResponder:search]; [search selectText:nil]; }
-- (void)filter {
-    [visible removeAllObjects];
-    NSArray *query=[[search stringValue] componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    for (int i=0;i<[titles count];i++) {
-        if (i==9 && !number(state,@"accounts")) continue;
-        if (i==10 && ![field(state,@"inputs") count]) continue;
-        NSString *terms=[NSString stringWithFormat:@"%@ %@",[titles objectAtIndex:i],[keywords objectAtIndex:i]];
-        BOOL match=YES;
-        for (NSString *word in query) {
-            if ([word length] && [terms rangeOfString:word options:NSCaseInsensitiveSearch].location==NSNotFound) {
-                match=NO; break;
+- (int)selectedRow {
+    for (int i=0;i<visibleCount;i++) if (visible[i].item->page==page) return i;
+    return -1;
+}
+- (void)revealSelection {
+    int i=[self selectedRow];
+    if (i>=0) [[sidebar documentView] scrollRectToVisible:NSMakeRect(0,visible[i].top,1,SidebarRowHeight)];
+}
+- (void)filterForSearchChange:(BOOL)searchChanged {
+    visibleCount=0;
+    sidebarHeight=2;
+    NSString *query=[[search stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSArray *terms=[query componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    int titleMatch=-1;
+    for (int i=0;i<PageCount;i++) {
+        const SettingsPage *item=&settingsPages[i];
+        if (item->page==9 && !number(state,@"accounts")) continue;
+        if (item->page==10 && ![field(state,@"inputs") count]) continue;
+        if ([query length] && item->page==10) {
+            int match=-1;
+            for (int t=0;t<4;t++) {
+                if (matchesSearch(terms,item->title,inputTerms[t])) { match=t; break; }
             }
-        }
-        if (match) [visible addObject:[NSNumber numberWithInt:i]];
+            if (match<0) continue;
+            if (searchChanged) tab=match;
+        } else if ([query length] && !matchesSearch(terms,item->title,item->keywords)) continue;
+        // Prefer a page name over a keyword hit, e.g. "default" over "Restore defaults".
+        if (searchChanged && [query length] && titleMatch<0 && matchesSearch(terms,item->title,nil))
+            titleMatch=item->page;
+        // Search is one compact list, even when matches span several groups.
+        BOOL divider=![query length] && visibleCount && visible[visibleCount-1].item->group!=item->group;
+        if (divider) sidebarHeight+=SidebarGap;
+        visible[visibleCount++]=(SidebarRow){item,sidebarHeight,divider};
+        sidebarHeight+=SidebarRowHeight;
     }
-    if ([visible count] && ![visible containsObject:[NSNumber numberWithInt:page]])
-        page=[[visible objectAtIndex:0] intValue];
+    sidebarHeight+=2;
+    if (titleMatch>=0) page=titleMatch;
+    else if (visibleCount && [self selectedRow]<0) page=visible[0].item->page;
     [self render];
+    if (searchChanged) [self revealSelection];
 }
 - (void)clearSearch:(id)sender {
     [[self window] makeFirstResponder:nil];
     [search setStringValue:@""];
-    [self filter];
-    NSUInteger index=[visible indexOfObject:[NSNumber numberWithInt:page]];
-    if (index!=NSNotFound) [[sidebar documentView] scrollRectToVisible:NSMakeRect(0,index*43,1,43)];
+    [self filterForSearchChange:YES];
     [self search];
 }
 - (BOOL)handleSearchKey:(NSEvent *)event {
@@ -686,11 +767,11 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     unichar key=[keys characterAtIndex:0];
     if (key==27) { [self clearSearch:nil]; return YES; }
     if (key!=NSUpArrowFunctionKey && key!=NSDownArrowFunctionKey) return NO;
-    NSInteger index=[visible indexOfObject:[NSNumber numberWithInt:page]];
-    if (index==NSNotFound) return YES;
+    int index=[self selectedRow];
+    if (index<0) return YES;
     index+=key==NSUpArrowFunctionKey ? -1 : 1;
-    if (index>=0 && index<[visible count]) {
-        browsing=NO; page=[[visible objectAtIndex:index] intValue]; [self render];
+    if (index>=0 && index<visibleCount) {
+        browsing=NO; page=visible[index].item->page; [self render];
     }
     return YES;
 }
@@ -701,17 +782,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [draft setObject:[edited stringValue] forKey:[[self formKeys] objectAtIndex:[edited tag]-1000]];
         return;
     }
-    if ([note object]==search) {
-        NSString *q=[[search stringValue] lowercaseString];
-        if ([q length]>=3) {
-            if ([@"touchpad" hasPrefix:q]) tab=2;
-            else if ([@"mouse" hasPrefix:q]) tab=1;
-            else if ([@"pointing stick" hasPrefix:q] || [@"trackpoint" hasPrefix:q]) tab=3;
-            else if ([@"keyboard" hasPrefix:q]) tab=0;
-        }
-        [self filter];
-        [[sidebar documentView] scrollPoint:NSZeroPoint];
-    }
+    if ([note object]==search) [self filterForSearchChange:YES];
 }
 - (void)received:(NSNotification *)note {
     NSData *data=[[note userInfo] objectForKey:NSFileHandleNotificationDataItem];
@@ -768,7 +839,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         int added=number(field(state,@"online"),@"added");
         if (added!=lastAdded) { lastAdded=added; adding=NO; [draft removeAllObjects]; [formError release]; formError=nil; }
         if (unchanged) continue;
-        [self filter];
+        [self filterForSearchChange:select];
         if (draftName) [profileName setStringValue:draftName];
         if (draftEmail) [profileEmail setStringValue:draftEmail];
         if (select) [[self window] makeKeyAndOrderFront:nil];
@@ -1313,18 +1384,19 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     }
     profileName=profileEmail=nil;
     collection=nil; [old release]; [rows removeAllObjects]; [actions removeAllObjects]; [accountItems removeAllObjects];
-    if (page!=7 || ![visible count]) browsing=NO;
+    if (page!=7 || !visibleCount) browsing=NO;
     y=91; [self setNeedsDisplay:YES];
-    if (![visible count]) {
+    if (getenv("LUMEN_SESSION_TEST")) {
+        NSString *path=[NSString stringWithFormat:@"%s/settings-page",getenv("LUMEN_OUT") ?: "/out"];
+        NSString *title=visibleCount ? visible[[self selectedRow]].item->title : @"";
+        [title writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
+    if (!visibleCount) {
         NSButton *clear=[self add:[NSButton new] x:252 y:105 w:145 h:34];
         [clear setTitle:@"Clear search"]; [clear setTarget:self]; [clear setAction:@selector(clearSearch:)];
         pageHeight=155; [self layoutPanes];
         [[content documentView] scrollPoint:NSZeroPoint];
         return;
-    }
-    if (getenv("LUMEN_SESSION_TEST")) {
-        NSString *path=[NSString stringWithFormat:@"%s/settings-page",getenv("LUMEN_OUT") ?: "/out"];
-        [[titles objectAtIndex:page] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
     BOOL personal=number(state,@"personal"), seat=number(state,@"seat");
     switch (page) {
@@ -1400,8 +1472,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [self layoutPanes];
     if (page!=lastPage || tab!=lastTab || browsing!=lastBrowsing) {
         [[content documentView] scrollPoint:NSZeroPoint];
-        NSUInteger i=[visible indexOfObject:[NSNumber numberWithInt:page]];
-        if (i!=NSNotFound) [[sidebar documentView] scrollRectToVisible:NSMakeRect(0,43*i,1,43)];
+        [self revealSelection];
     }
     if (arranging && [arrangement superview]) [[self window] makeFirstResponder:arrangement];
     if (page==9 && lastPage!=9 && number(state,@"accounts")) [self send:@"accounts.refresh" value:nil];
@@ -1419,27 +1490,32 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     if (!state) return;
     LMPalette palette=LMPaletteCurrent();
     if (nav) {
-        int i=0;
-        for (NSNumber *index in visible) {
-            int n=[index intValue], top=3+43*i++;
-            BOOL selected=n==page;
-            if (selected) LMFill(NSMakeRect(11,top,NSWidth([pane bounds])-22,37),0xdceafd,8);
+        CGFloat width=NSWidth([pane bounds]);
+        for (int i=0;i<visibleCount;i++) {
+            SidebarRow row=visible[i];
+            if (row.divider) {
+                [LMColorBorder() setFill];
+                NSRectFill(NSMakeRect(20,row.top-SidebarGap/2,width-40,1));
+            }
+            BOOL selected=row.item->page==page;
+            if (selected) LMFill(NSMakeRect(11,row.top+2,width-22,SidebarRowHeight-4),0xdceafd,8);
             int highlight=LMIsDark() ? palette.onAccent : palette.accentText;
-            drawCategory(n,21,top+9,selected ? highlight : palette.muted);
-            LMLabel([titles objectAtIndex:n],49,top+9,NSWidth([pane bounds])-60,14,selected,selected ? highlight : palette.ink);
+            drawCategory(row.item->page,21,row.top+9,selected ? highlight : palette.muted);
+            LMLabel(row.item->title,49,row.top+9,width-60,14,selected,selected ? highlight : palette.ink);
         }
         return;
     }
     NSAffineTransform *offset=[NSAffineTransform transform];
     [offset translateXBy:-218 yBy:0]; [offset concat];
     int i;
-    if (![visible count]) {
+    if (!visibleCount) {
         LMLabel(@"No matching settings",252,30,500,21,YES,palette.ink);
         LMLabel(@"Try a shorter search, or press Esc to show all settings.",252,66,525,14,NO,0x566682);
         return;
     }
-    LMLabel(browsing ? @"Wallpaper" : [titles objectAtIndex:page],251,19,520,24,YES,palette.ink);
-    LMLabel(browsing ? [@"Current background  ·  " stringByAppendingString:[text(state,@"wallpaper") lastPathComponent]] : [hints objectAtIndex:page],252,54,540,13,NO,0x566682);
+    const SettingsPage *item=visible[[self selectedRow]].item;
+    LMLabel(browsing ? @"Wallpaper" : item->title,251,19,520,24,YES,palette.ink);
+    LMLabel(browsing ? [@"Current background  ·  " stringByAppendingString:[text(state,@"wallpaper") lastPathComponent]] : item->hint,252,54,540,13,NO,0x566682);
     if (page==11) [self drawProfile];
     for (NSArray *row in rows) {
         int top=[[row objectAtIndex:2] intValue];
@@ -1508,15 +1584,17 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 - (void)clickPane:(NSView *)pane point:(NSPoint)p {
     if (pane==[sidebar documentView]) {
-        if (p.y<3) return;
-        int i=(p.y-3)/43;
-        if (i<[visible count]) { browsing=NO; page=[[visible objectAtIndex:i] intValue]; [self render]; }
+        for (int i=0;i<visibleCount;i++) {
+            if (p.y<visible[i].top || p.y>=visible[i].top+SidebarRowHeight) continue;
+            browsing=NO; page=visible[i].item->page; [self render];
+            break;
+        }
         return;
     }
-    if (![visible count]) return;
+    if (!visibleCount) return;
     p.x+=218;
     if (browsing) return;
-    if ([visible count] && page==4) {
+    if (page==4) {
         if (NSPointInRect(p,NSMakeRect(250,91,542,96))) [self send:@"mode" value:[NSNumber numberWithInt:(p.x-250)/184]];
         if (NSPointInRect(p,NSMakeRect(414,260,368,42))) [self send:@"accent" value:[colors objectAtIndex:(int)(p.x-414)/46]];
     }
