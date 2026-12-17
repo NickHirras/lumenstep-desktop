@@ -2812,6 +2812,21 @@ static void refreshSwitchButton(NSButton *btn, NSString *title) {
     [btn setNeedsDisplay:YES];
 }
 
+static void themeAppointmentField(NSTextField *field, NSColor *bg, NSColor *fg) {
+    [field setDrawsBackground:YES];
+    [field setBackgroundColor:bg];
+    [field setTextColor:fg];
+    // The active field draws through the window's shared editor.
+    NSWindow *window=[field window];
+    NSTextView *editor=[window isVisible]?(NSTextView *)[field currentEditor]:nil;
+    if ([editor isKindOfClass:[NSTextView class]] && [editor window]==window) {
+        [editor setBackgroundColor:bg];
+        [editor setTextColor:fg];
+        [editor setInsertionPointColor:fg];
+    }
+    [field setNeedsDisplay:YES];
+}
+
 static void themeAppointmentTextView(NSScrollView *sv) {
     NSColor *bg=LMColorSurfaceBg();
     NSColor *fg=LMColorInk();
@@ -3381,19 +3396,7 @@ static void styleAppointmentWindow(NSWindow *window, BOOL allowHidden) {
                     }
                 }
                 if ([tf isHidden]) continue;
-                [tf setDrawsBackground:YES];
-                [tf setBackgroundColor:fieldBg];
-                [tf setTextColor:inkColor];
-                if ([window isVisible]) {
-                    NSText *curEditor=[tf currentEditor];
-                    if ([curEditor isKindOfClass:[NSTextView class]] && [(NSView *)curEditor window]==window) {
-                        NSTextView *etv=(NSTextView *)curEditor;
-                        [etv setBackgroundColor:fieldBg];
-                        [etv setTextColor:inkColor];
-                        [etv setInsertionPointColor:inkColor];
-                    }
-                }
-                [tf setNeedsDisplay:YES];
+                themeAppointmentField(tf,fieldBg,inkColor);
             }
         }
     }
@@ -3675,10 +3678,7 @@ static void installAppointmentDialogHook(void) {
     for (NSTextField *label in labels) { [label setTextColor:dim]; [label setNeedsDisplay:YES]; }
     [detailLabel setTextColor:fg];
     for (NSTextField *field in [NSArray arrayWithObjects:titleField,locationField,startDayField,endDayField,nil]) {
-        [field setDrawsBackground:YES];
-        [field setBackgroundColor:bg];
-        [field setTextColor:fg];
-        [field setNeedsDisplay:YES];
+        themeAppointmentField(field,bg,fg);
     }
     for (NSPopUpButton *pop in [NSArray arrayWithObjects:calendarPop,startHour,startMinute,startPeriod,endHour,endMinute,endPeriod,nil])
         refreshPopUpChevron(pop);

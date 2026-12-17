@@ -246,6 +246,16 @@ shot 19-week-dark
 click 1233 31
 ed=$(editor 'New event')
 import -window "$ed" 20-editor-dark.png
+type_text 'Evening walk'
+set_appearance light; sleep .8
+import -window "$ed" 20a-focused-light.png
+set_appearance dark; sleep .8
+import -window "$ed" 20b-focused-dark.png
+# The active field editor should match the other fields after a live switch.
+for mode in light dark; do
+    file=$(echo 20?-focused-"$mode".png)
+    convert "$file" -format '%[fx:abs(p{380,54}.r-p{380,236}.r)<0.1]' info: | grep -qx 1
+done
 key Escape
 sleep .5
 xdotool windowfocus "$win"; sleep .3
