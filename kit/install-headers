@@ -1,0 +1,7 @@
+#!/bin/bash
+# SPDX-License-Identifier: LGPL-2.1-or-later
+set -eu
+destination=$(realpath -m "${1:?LumenStep include directory}")
+cd "$(dirname "$0")"
+install -Dm644 -t "$destination" LumenKit.h LumenChoice.h \
+    LumenTokens.h LumenLayout.h LumenForm.h LumenForm.inc

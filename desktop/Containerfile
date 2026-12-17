@@ -113,12 +113,12 @@ COPY chess chess
 RUN set -e; for app in preview reader music camera fonts activity calculator dictionary chess; do \
     bash "$app/build.sh"; cp -r "build/$app/"*.app /opt/; done
 RUN apt-get update && apt-get install -y --no-install-recommends projectcenter.app=0.7.0-2+b2 make gobjc gnustep-make libgnustep-gui-dev
-COPY kit/LumenKit.h /usr/include/LumenStep/LumenKit.h
+RUN bash kit/install-headers /usr/include/LumenStep
+COPY gorm/sample /work/gorm/sample
 COPY projectcenter /work/projectcenter
 RUN OUT=/opt bash projectcenter/build.sh
 COPY --from=localhost/lumen-gorm-stage:latest /out/root/usr/local/ /usr/local/
 COPY gorm/start /work/gorm/start
-COPY gorm/sample /work/gorm/sample
 RUN apt-get update && apt-get install -y --no-install-recommends libvterm-dev tmux openssh-client libnotify-bin libaspell-dev aspell-en
 COPY terminal/install-font /tmp/install-font
 RUN bash /tmp/install-font

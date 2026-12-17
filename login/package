@@ -152,9 +152,8 @@ install -Dm755 login/start-shell "$root/start-shell"
 finish 'LumenStep minimal Wayland login session' compositor shell
 
 begin kit-dev all
-install -Dm644 kit/LumenKit.h "$dest/usr/include/LumenStep/LumenKit.h"
-install -Dm644 kit/LumenChoice.h "$dest/usr/include/LumenStep/LumenChoice.h"
-finish 'LumenKit Objective-C header for GNUstep developers' runtime
+bash kit/install-headers "$dest/usr/include/LumenStep"
+finish 'LumenKit Objective-C headers for GNUstep developers' runtime
 
 begin controls
 mkdir -p "$root/work/build"

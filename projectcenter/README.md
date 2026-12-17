@@ -16,7 +16,7 @@ edits and highlights files, and runs `make`, the product and `gdb`.
 | Editor | Tabs, line numbers, issue markers, find and replace, symbol menu, comment toggle |
 | Toolbar | Run, Stop, Build, status with issue counts, search, lower panel, project settings |
 | Lower panel | Issues, build log, program output, project search. Choose a row to open its line |
-| New Project | A LumenKit application, or the upstream application, tool, library, framework and bundle |
+| New Project | LumenKit form, visual app with Gorm, GNUstep application, tool, library, framework or bundle |
 
 | Shortcut | Action | Shortcut | Action |
 | --- | --- | --- | --- |
@@ -29,11 +29,22 @@ edits and highlights files, and runs `make`, the product and `gdb`.
 | Ctrl+S, Ctrl+Shift+S | Save, save all | Ctrl+1 to Ctrl+4 | Lower panel tabs |
 | Ctrl+[ and Ctrl+] | Previous and next tab | Ctrl+I | Project settings |
 
-**Explore the Sample** on the welcome window copies `sample/Tidewatch` to
+## Create an app
+
+Choose **New visual app…** on the welcome screen or in the File menu. Name the project and choose **Create**. Gorm opens the new project's own window. The name field and output label already connect to the [controller](template/Visual/AppController.m).
+
+1. Double-click Sam in Gorm, type Robin and press Return. Drag a control from the library to add it. Control-drag from a button to the controller to connect an action.
+2. Press **Ctrl+S** in Gorm. Switch to ProjectCenter and press **Ctrl+R**. Click **Greet** and check for “Hello, Robin!”
+3. Choose **Project → Design in Gorm**, click **Design** or press **Ctrl+Shift+D**. The selected interface takes precedence over the project's main interface. Save in Gorm before running again. ProjectCenter builds the version on disk.
+4. For a larger example, choose **Fieldnotes** on the welcome screen. Open **Interfaces → MainMenu.gorm** and choose **Open in Gorm**.
+
+Prefer code for the layout? **New project… → LumenKit form** builds a reading time calculator. Its [controller](template/Application/AppController.m) declares labels, help, validation and the calculation. Read the [LumenKit guide](../kit/README.md) for setup, layout and adoption in existing apps. Only archived controls are editable in Gorm.
+
+**Tidewatch** on the welcome window copies `sample/Tidewatch` to
 `~/Documents/Projects` and opens it. Tidewatch is a small LumenKit application
 that plots a day of tide levels. It also builds with `make` alone.
 
-With [Gorm](../gorm/README.md) installed, **Design an Interface** opens a personal copy of Fieldnotes. Select **Interfaces → MainMenu.gorm** and click **Open in Gorm**. Save the interface, then return to ProjectCenter and click **Run**.
+Install [Gorm](../gorm/README.md) for visual editing. The form and Tidewatch need only ProjectCenter and the developer headers.
 
 ## Build, start and test
 
@@ -52,7 +63,7 @@ The test uses a virtual pointer and keyboard on a headless native Wayland
 session. It edits the sample, breaks it, follows the compiler error back to its
 line, fixes it, and runs the edited application. It also creates a project with
 a new class, builds and runs it, and checks that Escape in the save panel keeps
-unsaved work. Logs and images go to `build/projectcenter/`.
+unsaved work. It edits the visual starter in Gorm and exercises the saved connections in the built app resource. Logs and images go to `build/projectcenter/`.
 
 ## Install
 
@@ -62,10 +73,10 @@ Follow the [Debian installation guide](../login/README.md) and install the optio
 
 1. Install `projectcenter.app` (0.7.0), `make`, `gobjc`, `gnustep-make` and
    `libgnustep-gui-dev`. `gdb` and `gorm.app` are optional.
-2. Put `kit/LumenKit.h` at `/usr/include/LumenStep/LumenKit.h`. The plug-in,
-   the sample and new LumenKit projects include it from there.
+2. In the build image run `bash kit/install-headers /usr/include/LumenStep`.
+   The plug-in and both templates use the public include directory.
 3. Run `OUT=/opt projectcenter/build.sh`. It writes
-   `/opt/ProjectCenterLumen.bundle`, with the sample and the project template inside.
+   `/opt/ProjectCenterLumen.bundle`, with the sample and both project templates inside.
 4. Start with `projectcenter/start [project folder]`. `LUMEN_THEME` and
    `LUMEN_PROJECTCENTER_BUNDLE` override the theme and bundle paths.
 5. Add this rule to the labwc configuration. Without it, windows get a second title bar.
@@ -106,7 +117,7 @@ The plug-in depends on the private layout of ProjectCenter 0.7.0, so
 | `src/Workspace.m`, `Navigator.m`, `Editor.m`, `Panel.m` | The project window |
 | `src/Welcome.m`, `NewFile.m`, `Commands.m`, `Menu.m` | Other windows, main menu, menu drawing |
 | `src/Core.m`, `Core.h` | Icons, compiler message and symbol parsing, colors |
-| `sample/`, `template/` | Tidewatch and the LumenKit project template |
+| `sample/`, `template/`, `src/Visual.m` | Tidewatch, starter sources and the Gorm archive writer |
 | `run`, `session`, `test.sh`, `window_rules.py` | Container scripts |
 
 ## License

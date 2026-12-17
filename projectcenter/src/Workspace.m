@@ -9,28 +9,56 @@ static NSString *const OpenFilesKey=@"LumenOpenFiles";
 
 // Files the source editor cannot show -------------------------------------
 
+static NSString *gormLauncher(void) {
+    return getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/work/gorm/start-installed" : @"/work/gorm/start";
+}
+
 BOOL LPCCanOpenGorm(NSString *path) {
     return [[[path pathExtension] lowercaseString] isEqual:@"gorm"] &&
-        [[NSFileManager defaultManager] fileExistsAtPath:(getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/work/gorm/start" : @"/work/gorm/start")];
+        [[NSFileManager defaultManager] isReadableFileAtPath:gormLauncher()];
 }
 
 void LPCOpenExternal(NSString *path) {
-    if (LPCCanOpenGorm(path)) {
-        [NSTask launchedTaskWithLaunchPath:@"/bin/bash"
-            arguments:[NSArray arrayWithObjects:(getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/work/gorm/start" : @"/work/gorm/start"),path,nil]];
-    } else [[NSWorkspace sharedWorkspace] openFile:path];
+    if (!LPCCanOpenGorm(path)) { [[NSWorkspace sharedWorkspace] openFile:path]; return; }
+    // Repeated Design commands must not create competing writers for one archive.
+    static NSMutableDictionary *designers;
+    if (!designers) designers=[NSMutableDictionary new];
+    for (NSString *file in [designers allKeys])
+        if (![[designers objectForKey:file] isRunning]) [designers removeObjectForKey:file];
+    NSString *file=[path stringByResolvingSymlinksInPath];
+    if ([designers objectForKey:file]) {
+        NSString *title=[NSString stringWithFormat:@"title:%@ — Gorm",[file lastPathComponent]];
+        if ([[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/bin/wlrctl"])
+            [NSTask launchedTaskWithLaunchPath:@"/usr/bin/wlrctl" arguments:
+                [NSArray arrayWithObjects:@"toplevel",@"focus",@"app_id:Gorm",title,nil]];
+        return;
+    }
+    NSTask *task=[NSTask launchedTaskWithLaunchPath:@"/bin/bash"
+        arguments:[NSArray arrayWithObjects:gormLauncher(),path,nil]];
+    [designers setObject:task forKey:file];
 }
 
 @interface LPCPreview : NSView {
 @public
     NSString *path;
     NSImage *image;
+
 }
 @end
 @implementation LPCPreview
 - (void)dealloc { [path release]; [image release]; [super dealloc]; }
 - (BOOL)isFlipped { return YES; }
-- (NSRect)button { return NSMakeRect(NSMidX([self bounds])-76,NSMidY([self bounds])+76,152,34); }
+- (void)open:(id)sender { LPCOpenExternal(path); }
+- (void)installButton {
+    if (image || ![[NSFileManager defaultManager] fileExistsAtPath:path]) return;
+    NSButton *openButton=[[[NSButton alloc] initWithFrame:NSMakeRect(NSMidX([self bounds])-88,
+        NSMidY([self bounds])+76,176,LMSizeControl)] autorelease];
+    [openButton setAutoresizingMask:NSViewMinXMargin|NSViewMaxXMargin|NSViewMinYMargin|NSViewMaxYMargin];
+    [openButton setTitle:LPCCanOpenGorm(path) ? @"Open in Gorm" : @"Open in Default App"];
+    [openButton setFont:LMFont(LMTypeActionSize,YES)];
+    [openButton setTarget:self]; [openButton setAction:@selector(open:)];
+    [self addSubview:openButton];
+}
 - (void)centered:(NSString *)text y:(CGFloat)y size:(CGFloat)size bold:(BOOL)bold color:(int)color {
     CGFloat width=ceil([text sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(size,bold)
         forKey:NSFontAttributeName]].width)+4;
@@ -53,15 +81,15 @@ void LPCOpenExternal(NSString *path) {
     }
     LPCDrawFileTile(path,x-28,y-84,56);
     [self centered:[path lastPathComponent] y:y-10 size:16 bold:YES color:Ink];
-    [self centered:info ? [NSString stringWithFormat:@"%llu bytes. ProjectCenter edits this type in another app.",
-        [info fileSize]] : @"This file is missing from the project folder." y:y+18 size:12 bold:NO color:Muted];
-    if (!info) return;
-    LMFill([self button],Blue,8);
-    [self centered:LPCCanOpenGorm(path) ? @"Open in Gorm" : @"Open in Default App" y:NSMinY([self button])+9 size:12 bold:YES color:0xffffff];
-}
-- (void)mouseDown:(NSEvent *)event {
-    if (!image && NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil],[self button]))
-        LPCOpenExternal(path);
+    if (info && LPCCanOpenGorm(path)) {
+        [self centered:@"Drag controls onto the window in Gorm. Control-drag to connect an action."
+            y:y+20 size:LMTypeLabelSize bold:NO color:Muted];
+        [self centered:@"Save in Gorm, then press Ctrl+R here to run the app."
+            y:y+44 size:LMTypeLabelSize bold:NO color:Muted];
+    } else {
+        [self centered:info ? [NSString stringWithFormat:@"%llu bytes. ProjectCenter edits this type in another app.",
+            [info fileSize]] : @"This file is missing from the project folder." y:y+18 size:12 bold:NO color:Muted];
+    }
 }
 @end
 
@@ -123,6 +151,13 @@ void LPCOpenExternal(NSString *path) {
     [host setAutoresizingMask:NSViewNotSizable];
     [host setHidden:NO];
     [self addSubview:host];
+    designButton=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [designButton setTitle:@"Design"];
+    [designButton setFont:LMFont(LMTypeLabelSize,NO)];
+    [designButton setToolTip:@"Open interface in Gorm (Ctrl+Shift+D)"];
+    [designButton setTarget:self];
+    [designButton setAction:@selector(design:)];
+    [self addSubview:designButton];
     navigator=[[[LPCNavigator alloc] initWithFrame:NSMakeRect(0,Toolbar,Rail,400) workspace:self] autorelease];
     tabs=[[[LPCTabs alloc] initWithFrame:NSMakeRect(Rail,Toolbar,400,TabHeight) workspace:self] autorelease];
     findBar=[[[LPCFindBar alloc] initWithFrame:NSMakeRect(Rail,0,700,FindHeight) workspace:self] autorelease];
@@ -212,6 +247,21 @@ void LPCOpenExternal(NSString *path) {
     [self layout];
 }
 
+- (NSString *)designPath {
+    if (!project) return nil;
+    NSString *path=[self activePath];
+    if (![[[path pathExtension] lowercaseString] isEqual:@"gorm"]) {
+        NSString *main=[[project projectDict] objectForKey:PCMainInterfaceFile];
+        if (![main length]) return nil;
+        path=[project pathForFile:main forKey:PCInterfaces];
+    }
+    return LPCCanOpenGorm(path) && [[NSFileManager defaultManager] fileExistsAtPath:path] ? path : nil;
+}
+- (void)design:(id)sender {
+    NSString *path=[self designPath];
+    if (path) LPCOpenExternal(path);
+}
+
 - (void)layout {
     CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]), x=sidebarHidden?0:Rail;
     [navigator setHidden:sidebarHidden];
@@ -238,7 +288,15 @@ void LPCOpenExternal(NSString *path) {
     toolRects[ToolInfo]=NSMakeRect(w-14-size,y,size,size);
     toolRects[ToolPanel]=NSMakeRect(w-14-2*size-4,y,size,size);
     toolRects[ToolSearch]=NSMakeRect(w-14-3*size-8,y,size,size);
-    CGFloat left=NSMaxX(toolRects[ToolBuild])+16, right=NSMinX(toolRects[ToolSearch])-16, width=MIN(460,right-left);
+    CGFloat left=NSMaxX(toolRects[ToolBuild])+LMSpace4, right=NSMinX(toolRects[ToolSearch])-LMSpace4;
+    BOOL design=[self designPath] && right-left>LMLayoutListMin;
+    [designButton setHidden:!design];
+    if (design) {
+        CGFloat width=ceil([[designButton cell] cellSize].width)+2*LMSpace3;
+        [designButton setFrame:NSMakeRect(left,y,width,size)];
+        left+=width+LMSpace4;
+    }
+    CGFloat width=MIN(460,right-left);
     toolRects[ToolStatus]=NSMakeRect(left+(right-left-width)/2,y,width,size);
     toolRects[ToolSymbols]=NSMakeRect(w-330,Toolbar+TabHeight,318,JumpHeight);
     [self removeAllToolTips];
@@ -431,6 +489,7 @@ void LPCOpenExternal(NSString *path) {
         if ([[NSImage imageFileTypes] containsObject:[[path pathExtension] lowercaseString]])
             view->image=[[NSImage alloc] initWithContentsOfFile:path];
         if (view->image && [view->image size].width<1) { [view->image release]; view->image=nil; }
+        [view installButton];
         [self addSubview:view positioned:NSWindowBelow relativeTo:navigator];
         preview=view;
         if (![files containsObject:path]) [files addObject:path];
@@ -527,7 +586,7 @@ void LPCOpenExternal(NSString *path) {
     if (index!=NSNotFound) [files replaceObjectAtIndex:index withObject:[info objectForKey:@"NewFile"]];
     [tabs setNeedsDisplay:YES];
 }
-- (void)projectChanged:(NSNotification *)note { [navigator reload]; [self setNeedsDisplay:YES]; }
+- (void)projectChanged:(NSNotification *)note { [navigator reload]; [self layout]; [self setNeedsDisplay:YES]; }
 
 - (void)saveOpenFiles {
     if (!project) return;

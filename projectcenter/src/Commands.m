@@ -59,6 +59,7 @@
 
     m=[self submenu:@"File" in:main];
     [self add:@"New Project…" to:m action:@selector(newProject:) key:@"N" target:self];
+    [self add:@"New Visual App…" to:m action:@selector(newVisual:) key:@"" target:self];
     [self add:@"Open Project…" to:m action:@selector(openProject:) key:@"o" target:self];
     [self add:@"Open Sample Project" to:m action:@selector(openSample:) key:@"" target:self];
     [m addItem:[NSMenuItem separatorItem]];
@@ -106,6 +107,7 @@
 
     m=[self submenu:@"Project" in:main];
     [self add:@"Run" to:m action:@selector(run:) key:@"r" target:self];
+    [self add:@"Design in Gorm" to:m action:@selector(design:) key:@"D" target:self];
     [self add:@"Build" to:m action:@selector(build:) key:@"b" target:self];
     [self add:@"Stop" to:m action:@selector(stop:) key:@"." target:self];
     [self add:@"Clean" to:m action:@selector(clean:) key:@"K" target:self];
@@ -135,7 +137,9 @@
         sel_isEqual(action,@selector(openSample:))) return YES;
     if (sel_isEqual(action,@selector(undoEdit:))) return [[self undoManager] canUndo];
     if (sel_isEqual(action,@selector(redoEdit:))) return [[self undoManager] canRedo];
+    if (sel_isEqual(action,@selector(newVisual:))) return LPCCanOpenGorm(@"MainMenu.gorm");
     if (!space) return NO;
+    if (sel_isEqual(action,@selector(design:))) return [space designPath]!=nil;
     BOOL busy=[space phase]==PhaseBuilding || [space phase]==PhaseCleaning;
     if (sel_isEqual(action,@selector(run:)) || sel_isEqual(action,@selector(debug:))) return !busy && [[space project] isExecutable];
     if (sel_isEqual(action,@selector(build:)) || sel_isEqual(action,@selector(clean:))) return !busy;
@@ -157,6 +161,8 @@
 - (void)redoEdit:(id)sender { [[self undoManager] redo]; }
 
 - (void)showWelcome:(id)sender { [LPCWelcome show]; }
+- (void)newVisual:(id)sender { [LPCNewProject showVisual]; }
+- (void)design:(id)sender { [[LPCWorkspace current] design:sender]; }
 - (void)newProject:(id)sender { [LPCNewProject show]; }
 - (void)openProject:(id)sender { [LPCManager() openProject]; if ([[LPCManager() loadedProjects] count]) [LPCWelcome hide]; }
 - (void)openSample:(id)sender { [LPCWelcome openSample]; }

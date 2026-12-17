@@ -63,9 +63,11 @@ resize behavior. These are ordinary AppKit frames in the archive.
 
 ## ProjectCenter projects
 
+Choose **New visual app…** in [ProjectCenter](../projectcenter/README.md#create-an-app) to start with an editable window, two connected outlets and a working Greet button. Edit the field, save in Gorm and press **Ctrl+R** in ProjectCenter. **Ctrl+Shift+D** returns to the designer. The [LumenKit guide](../kit/README.md) describes how to combine archived views and code.
+
 `sample/Fieldnotes` is a small application whose window, menu and connections
 all come from `Resources/MainMenu.gorm`. It has a `GNUmakefile` and a
-ProjectCenter project. Choose **Design an Interface** on the ProjectCenter welcome screen. Select **Interfaces → MainMenu.gorm** and click **Open in Gorm**. Save changes before running the project. Fieldnotes writes observations to `~/Documents/Observations.csv` inside the session. The `./lumen gorm-test` command tests this workflow in a disposable desktop.
+ProjectCenter project. Choose **Fieldnotes** on the ProjectCenter welcome screen. Select **Interfaces → MainMenu.gorm** and click **Open in Gorm**. Save changes before running the project. Fieldnotes writes observations to `~/Documents/Observations.csv` inside the session. The `./lumen gorm-test` command tests this workflow in a disposable desktop.
 
 ### Try the complete edit
 

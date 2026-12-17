@@ -135,6 +135,10 @@ wait_for 5 "the new class" test -f "$projects/Harborlog/Logbook.m"
 sleep 1
 key ctrl r
 wait_for 40 "the new application" pgrep -x Harborlog
+wait_for 10 "the new form window" window "Harborlog: Harborlog"
+sleep .6
+key Return
+shot template
 [[ -f $projects/Harborlog/Logbook.h ]] || fail "the header was not created"
 grep -q Logbook.m "$projects/Harborlog/GNUmakefile" || fail "the class is not in the makefile"
 compgen -G "$projects/Harborlog/obj/*/Logbook.m.o" >/dev/null || fail "the new class was not compiled"
@@ -176,6 +180,57 @@ shot dark 2
 key ctrl q
 wait_for 10 "ProjectCenter to quit" gone ProjectCenter
 pass "a project opens from the command line, in light and dark"
+
+# Create a visual app, edit the real object archive and run the saved result.
+start
+wait_for 15 welcome window "Welcome — ProjectCenter"
+sleep 1
+click 580 430
+wait_for 5 "the visual project form" window "New Project — ProjectCenter"
+sleep .5
+key ctrl a
+wtype Sunshine
+shot visual-creator .4 "480,258 640x520"
+key Return
+wait_for 15 "the interface in Gorm" window "MainMenu.gorm — Gorm"
+sleep 1
+visual="$projects/Sunshine"
+archive="$visual/Resources/MainMenu.gorm/objects.gorm"
+before=$(sha256sum "$archive")
+echo "800 491" >&3
+sleep .1
+for step in down up down up; do echo "$step" >&3; sleep .04; done
+sleep .5
+wtype -s 200 "Robin"
+key Return
+key ctrl s
+sleep 1
+shot visual-saved .6 "0,0 1600x1000"
+[[ $before != "$(sha256sum "$archive")" ]] || fail "Gorm did not save the edit"
+wlrctl toplevel minimize app_id:Gorm
+sleep .6
+shot visual-editor
+key ctrl+shift D
+sleep .6
+[[ $(pgrep -xc Gorm) == 1 ]] || fail "Design opened a second copy of the same interface"
+wlrctl toplevel minimize app_id:Gorm
+sleep .6
+key ctrl r
+wait_for 30 "the visual application" window "Sunshine: Sunshine"
+sleep .6
+click 663 533
+shot visual-greet
+gcc $(gnustep-config --objc-flags) -std=gnu11 -I"$visual" -o /tmp/check-interface \
+    /src/projectcenter/test-interface.m "$visual/AppController.m" $(gnustep-config --gui-libs)
+timeout 10 /tmp/check-interface "$visual/Sunshine.app/Resources/MainMenu.gorm" \
+    -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
+    || fail "the built interface lost its edited value or connections"
+pass "the visual template opens in Gorm, saves, runs and calls its connected action"
+pkill -x Sunshine
+pkill -x Gorm
+wait_for 10 "the visual application to stop" gone Sunshine
+key ctrl q
+wait_for 10 "ProjectCenter to quit" gone ProjectCenter
 
 if grep -aE "Uncaught|exception|has no " /out/projectcenter.log; then fail "ProjectCenter logged an error"; fi
 printf 'ProjectCenter session test passed:\n' >/out/passed

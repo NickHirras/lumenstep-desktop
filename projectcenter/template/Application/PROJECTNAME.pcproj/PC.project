@@ -3,13 +3,13 @@
     APP_DOCUMENT_BASED = NO;
     APP_TYPE = NONE;
     BUNDLE_IDENTIFIER = "";
-    CLASS_FILES = ("AppController.m", "CanvasView.m");
+    CLASS_FILES = ("AppController.m");
     COMPILEROPTIONS = "";
     CPPOPTIONS = "";
     CREATION_DATE = "CREATIONDATE";
     DOCU_FILES = ();
     FRAMEWORKS = ();
-    HEADER_FILES = ("AppController.h", "CanvasView.h");
+    HEADER_FILES = ("AppController.h");
     IMAGES = ();
     INSTALLDIR = "$(HOME)/GNUstep";
     INTERFACES = ();

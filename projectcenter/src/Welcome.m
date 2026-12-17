@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "Core.h"
+#import <LumenStep/LumenForm.inc>
+#import <LumenStep/LumenChoice.h>
 
-static const CGFloat Split=400, RecentTop=96, RecentHeight=52;
+static const CGFloat Split=LMLayoutDetailMin;
 static NSWindow *welcome, *creator;
 
 NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
@@ -14,6 +16,41 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
     [window center];
     return window;
 }
+
+@interface LPCStartButton : NSButton {
+@public
+    NSString *detail;
+    IconName icon;
+    BOOL primary;
+}
+@end
+@implementation LPCStartButton
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (NSString *)accessibilityLabel { return [self title]; }
+- (NSString *)accessibilityHelp { return detail; }
+- (void)dealloc { [detail release]; [super dealloc]; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    BOOL down=[[self cell] isHighlighted], focus=[[self window] firstResponder]==self;
+    NSRect r=[self bounds];
+    CGFloat x=LMSpace3, textX=x+LMSizeIcon+LMSpace3;
+    if (primary || down) {
+        [LMRawColor(primary ? (down ? p.accentPressed : p.accentFill) : p.accentSoft) set];
+        [[NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    }
+    if (focus) {
+        [LMRawColor(primary ? p.onAccent : p.accentText) set];
+        NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r,LMStrokeFocusGap,LMStrokeFocusGap)
+            xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
+        [ring setLineWidth:LMStrokeFocus]; [ring stroke];
+    }
+    LPCDrawIcon(icon,x,NSMidY(r)-LMSizeIcon/2,LMSizeIcon,primary ? p.onAccent : p.accentText);
+    CGFloat width=NSWidth(r)-textX-LMSpace3, y=NSMidY(r)-(LMTypeActionHeight+LMTypeCaptionHeight)/2;
+    LMLabel([self title],textX,y,width,LMTypeActionSize,YES,primary ? p.onAccent : p.ink);
+    LMLabel(detail,textX,y+LMTypeActionHeight,width,LMTypeCaptionSize,NO,primary ? p.onAccent : p.mutedStrong);
+}
+@end
 
 @implementation LPCWelcome
 
@@ -52,130 +89,118 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
 }
 + (void)hide { [welcome orderOut:nil]; }
 
+- (LPCStartButton *)button:(NSString *)title detail:(NSString *)detail icon:(IconName)icon
+                    frame:(NSRect)frame action:(SEL)action {
+    LPCStartButton *button=[[[LPCStartButton alloc] initWithFrame:frame] autorelease];
+    [button setTitle:title];
+    button->detail=[detail copy];
+    button->icon=icon;
+    [button setToolTip:detail];
+    [button setTarget:self];
+    [button setAction:action];
+    [self addSubview:button];
+    return button;
+}
 - (id)initWithFrame:(NSRect)frame {
-    if ((self=[super initWithFrame:frame])) hover=-1;
+    if (!(self=[super initWithFrame:frame])) return nil;
+    hasGorm=LPCCanOpenGorm(@"MainMenu.gorm");
+    CGFloat x=LMLayoutPageInset, width=Split-2*x;
+    actions=[NSMutableArray new];
+    if (hasGorm) {
+        LPCStartButton *visual=[self button:@"New visual app…" detail:@"Design a working window in Gorm"
+            icon:IconPlus frame:NSMakeRect(x,136,width,56) action:@selector(newVisual:)];
+        visual->primary=YES;
+        [actions addObject:visual];
+    }
+    [actions addObject:[self button:@"New project…" detail:@"Choose a LumenKit form, tool or library"
+        icon:IconBuild frame:NSMakeRect(x,200,width,56) action:@selector(newProject:)]];
+    [actions addObject:[self button:@"Open project…" detail:@"Choose an existing project folder"
+        icon:IconFolder frame:NSMakeRect(x,260,width,56) action:@selector(openProject:)]];
+    [actions addObject:[self button:@"Tidewatch" detail:@"Build and run a tide chart"
+        icon:IconPlay frame:NSMakeRect(x,364,width,56) action:@selector(openSample:)]];
+    if (hasGorm) [actions addObject:[self button:@"Fieldnotes" detail:@"Edit a data entry form in Gorm"
+        icon:IconNote frame:NSMakeRect(x,424,width,56) action:@selector(openFieldnotes:)]];
     return self;
 }
 - (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (void)dealloc { [recents release]; [super dealloc]; }
-
+- (void)dealloc { [actions release]; [recents release]; [super dealloc]; }
+- (void)newVisual:(id)sender { [LPCNewProject showVisual]; }
+- (void)newProject:(id)sender { [LPCNewProject show]; }
+- (void)openProject:(id)sender {
+    [LPCManager() openProject];
+    if ([[LPCManager() loadedProjects] count]) [LPCWelcome hide];
+}
+- (void)openSample:(id)sender { [LPCWelcome openSample]; }
+- (void)openFieldnotes:(id)sender {
+    [LPCWelcome openSampleFrom:(getenv("LUMEN_INSTALLED") ?
+        @"/usr/lib/lumenstep/work/gorm/sample/Fieldnotes" : @"/work/gorm/sample/Fieldnotes")];
+}
+- (void)openRecent:(NSButton *)sender { [LPCWelcome openProjectAt:[recents objectAtIndex:[sender tag]]]; }
 - (void)reload {
+    NSRange previousRecents=NSMakeRange([actions count]-[recents count],[recents count]);
+    for (NSButton *button in [actions subarrayWithRange:previousRecents]) [button removeFromSuperview];
+    [actions removeObjectsInRange:previousRecents];
     NSMutableArray *found=[NSMutableArray array];
     for (NSURL *url in [[NSDocumentController sharedDocumentController] recentDocumentURLs]) {
         NSString *path=[url path];
         if ([[path pathExtension] isEqual:@"pcproj"]) path=[path stringByDeletingLastPathComponent];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:path] && ![found containsObject:path] && [found count]<7)
-            [found addObject:path];
+        if (![[NSFileManager defaultManager] fileExistsAtPath:path] || [found containsObject:path]) continue;
+        NSUInteger i=[found count];
+        NSButton *button=[self button:[path lastPathComponent]
+            detail:[[path stringByDeletingLastPathComponent] stringByAbbreviatingWithTildeInPath] icon:IconFolder
+            frame:NSMakeRect(Split+LMSpace3,104+i*56,NSWidth([self bounds])-Split-2*LMSpace3,56)
+            action:@selector(openRecent:)];
+        [button setTag:i];
+        [actions addObject:button];
+        [found addObject:path];
+        if ([found count]==7) break;
     }
     [recents release];
     recents=[found copy];
+    NSButton *previous=[actions lastObject];
+    for (NSButton *button in actions) { [previous setNextKeyView:button]; previous=button; }
+    [[self window] setInitialFirstResponder:[actions firstObject]];
     [self setNeedsDisplay:YES];
 }
-
 - (BOOL)windowShouldClose:(id)sender {
-    // The welcome window is the last thing on screen when no project is open.
     if (![[LPCManager() loadedProjects] count]) [NSApp performSelector:@selector(terminate:) withObject:nil afterDelay:0];
     return YES;
 }
-
-- (NSRect)action:(int)index { return NSMakeRect(40,246+index*62,Split-80,52); }
 - (void)drawRect:(NSRect)dirty {
-    CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]);
-    LMFill([self bounds],0xffffff,0);
-    LMFill(NSMakeRect(Split,0,w-Split,h),Side,0);
-    LMFill(NSMakeRect(Split,0,1,h),Border,0);
-    LMFill(NSMakeRect(40,86,64,64),Blue,15);
-    LPCDrawIcon(IconBuild,53,99,38,0xffffff);
-    LMLabel(@"ProjectCenter",40,166,Split-60,25,YES,Ink);
-    NSString *version=[[[NSBundle mainBundle] infoDictionary] objectForKey:@"ApplicationRelease"];
-    LMLabel([NSString stringWithFormat:@"GNUstep development%@%@",version?@"  ·  version ":@"",version?:@""],
-        41,202,Split-60,13,NO,Muted);
-    static NSString *const titles[]={@"Create a Project",@"Open a Project",@"Explore the Sample",@"Design an Interface"};
-    static NSString *const notes[]={@"An app, tool, library or bundle",
-        @"Choose an existing .pcproj folder",@"Build and run Tidewatch, a LumenKit app",@"Edit Fieldnotes in Gorm"};
-    static const IconName icons[]={IconPlus,IconFolder,IconPlay,IconBuild};
-    BOOL dark=LMIsDark();
-    int count=LPCCanOpenGorm(@"MainMenu.gorm") ? 4 : 3;
-    for (int i=0; i<count; i++) {
-        NSRect r=[self action:i];
-        LMFill(r,0xe2e7ee,10);
-        LMFill(NSInsetRect(r,1,1),0xffffff,9);
-        LMFill(NSMakeRect(NSMinX(r)+11,NSMinY(r)+11,30,30),Selected,8);
-        LPCDrawIcon(icons[i],NSMinX(r)+18,NSMinY(r)+18,16,dark?0xffffff:Blue);
-        LMLabel(titles[i],NSMinX(r)+54,NSMinY(r)+8,240,13,YES,Ink);
-        LMLabel(notes[i],NSMinX(r)+54,NSMinY(r)+27,NSWidth(r)-60,11,NO,Muted);
-    }
-    LMLabel(@"Recent Projects",Split+28,68,200,12,YES,Muted);
-    if (![recents count]) {
-        CGFloat paneW=w-Split;
-        CGFloat cardW=paneW-56, cardH=210;
-        CGFloat cardX=Split+28, cardY=floor((h-cardH)*0.5)+18;
-        NSRect emptyCard=NSMakeRect(cardX,cardY,cardW,cardH);
-        LMFill(emptyCard,Border,12);
-        LMFill(NSInsetRect(emptyCard,1,1),0xffffff,11);
-
-        CGFloat badgeSz=52;
-        NSRect badgeR=NSMakeRect(floor(NSMidX(emptyCard)-badgeSz*0.5),cardY+30,badgeSz,badgeSz);
-        LMFill(badgeR,Selected,14);
-        LPCDrawIcon(IconFolder,NSMinX(badgeR)+14,NSMinY(badgeR)+14,24,dark?0xffffff:Blue);
-
-        NSMutableParagraphStyle *centerPS=[[[NSMutableParagraphStyle alloc] init] autorelease];
-        [centerPS setAlignment:NSCenterTextAlignment];
-        [centerPS setLineSpacing:3.0];
-
-        NSDictionary *headAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(14,YES),NSFontAttributeName,
-            LMColorInk(),NSForegroundColorAttributeName,
-            centerPS,NSParagraphStyleAttributeName,nil];
-        [@"No Recent Projects" drawInRect:NSMakeRect(cardX+20,cardY+96,cardW-40,22) withAttributes:headAttrs];
-
-        NSDictionary *hintAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(12,NO),NSFontAttributeName,
-            LMColorMuted(),NSForegroundColorAttributeName,
-            centerPS,NSParagraphStyleAttributeName,nil];
-        [@"Projects you create or open will appear here for quick access."
-            drawInRect:NSMakeRect(cardX+28,cardY+124,cardW-56,38) withAttributes:hintAttrs];
-
-        NSDictionary *subAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(11,NO),NSFontAttributeName,
-            LMColor(Faint),NSForegroundColorAttributeName,
-            centerPS,NSParagraphStyleAttributeName,nil];
-        [@"Try “Explore the Sample” on the left to build Tidewatch."
-            drawInRect:NSMakeRect(cardX+24,cardY+168,cardW-48,24) withAttributes:subAttrs];
-    }
-    for (NSUInteger i=0; i<[recents count]; i++) {
-        NSString *path=[recents objectAtIndex:i];
-        CGFloat y=RecentTop+i*RecentHeight;
-        LMFill(NSMakeRect(Split+18,y,w-Split-36,RecentHeight-5),0xf9fbfd,8);
-        LMFill(NSMakeRect(Split+28,y+9,29,29),0xdceafd,8);
-        LPCDrawIcon(IconBuild,Split+34,y+15,17,Blue);
-        LMLabel([path lastPathComponent],Split+68,y+6,w-Split-100,13,YES,Ink);
-        LMLabel([[path stringByDeletingLastPathComponent] stringByAbbreviatingWithTildeInPath],
-            Split+68,y+25,w-Split-100,11,NO,Muted);
-    }
-}
-- (void)mouseUp:(NSEvent *)event {
-    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
-    if (NSPointInRect(p,[self action:0])) [LPCNewProject show];
-    else if (NSPointInRect(p,[self action:1])) { [LPCManager() openProject]; if ([[LPCManager() loadedProjects] count]) [LPCWelcome hide]; }
-    else if (NSPointInRect(p,[self action:2])) [LPCWelcome openSample];
-    else if (NSPointInRect(p,[self action:3]) && LPCCanOpenGorm(@"MainMenu.gorm"))
-        [LPCWelcome openSampleFrom:(getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/work/gorm/sample/Fieldnotes" : @"/work/gorm/sample/Fieldnotes")];
-    else if (p.x>Split && p.y>=RecentTop) {
-        NSUInteger index=(p.y-RecentTop)/RecentHeight;
-        if (index<[recents count]) [LPCWelcome openProjectAt:[recents objectAtIndex:index]];
+    LMPalette p=LMPaletteCurrent();
+    CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]), inset=LMLayoutPageInset;
+    [LMRawColor(p.dark ? LMPaletteDarkCanvas : LMPaletteLightCanvas) set]; NSRectFill([self bounds]);
+    [LMRawColor(p.sidebarBg) set]; NSRectFill(NSMakeRect(Split,0,w-Split,h));
+    [LMRawColor(p.border) set]; NSRectFill(NSMakeRect(Split-LMStrokeRule,0,LMStrokeRule,h));
+    LMLabel(@"ProjectCenter",inset,76,Split-2*inset,LMTypeTitleSize,YES,p.ink);
+    LMLabel(@"Sample projects",inset,332,Split-2*inset,LMTypeLabelSize,YES,p.mutedStrong);
+    CGFloat x=Split+inset, width=w-x-inset;
+    LMLabel(@"Recent projects",x,76,width,LMTypeHeadingSize,YES,p.ink);
+    if ([recents count]) return;
+    LMLabel(@"Projects you open will appear here.",x,112,width,LMTypeLabelSize,NO,p.mutedStrong);
+    if (!hasGorm) return;
+    LMLabel(@"Your first visual app",x,202,width,LMTypeHeadingSize,YES,p.ink);
+    NSString *steps[]={@"Create a visual app and give it a name.",
+        @"Drag controls from the library in Gorm.", @"Save, then return here and press Ctrl+R."};
+    for (int i=0; i<3; i++) {
+        CGFloat y=248+i*48;
+        LMLabel([NSString stringWithFormat:@"%d",i+1],x,y,LMSizeIcon,LMTypeActionSize,YES,p.accentText);
+        LMLabel(steps[i],x+inset,y,width-inset,LMTypeLabelSize,NO,p.ink);
     }
 }
 @end
 
 // New project --------------------------------------------------------------
 
-static NSString *const types[]={@"LumenKit Application",@"Application",@"Tool",@"Library",@"Framework",@"Bundle"};
-static NSString *const details[]={@"A starter window, ready to run",@"A window built with a Gorm interface file",
-    @"A command-line program",@"A shared library with public headers",@"A framework with headers and resources",
-    @"A loadable plug-in"};
-static const int tints[]={Blue,0x8a63c8,0x2b9188,0xc7772b,0xbf5b87,0x5f7389};
+static NSString *const types[]={@"LumenKit Application", @"Visual Application", @"Application",
+    @"Tool", @"Library", @"Framework", @"Bundle"};
+static NSString *const titles[]={@"LumenKit form", @"Visual app with Gorm", @"GNUstep application",
+    @"Command-line tool", @"Library", @"Framework", @"Bundle"};
+static NSString *const details[]={@"Build a reading time calculator with two fields and a shared form.",
+    @"Design a window in Gorm. The Greet button already calls AppController.",
+    @"Start from the standard GNUstep application template.",
+    @"Run a program in the terminal.", @"Share code through public headers.",
+    @"Package a library with its resources.", @"Add a plug-in to an application."};
 
 void LPCDrawCard(NSRect r, BOOL selected) {
     CGFloat edge=selected ? 2 : 1;
@@ -183,29 +208,79 @@ void LPCDrawCard(NSRect r, BOOL selected) {
     LMFill(NSInsetRect(r,edge,edge),selected?0xf2f7fe:0xffffff,9);
 }
 
+// Both starters share the project manifest. Only their controllers and
+// startup paths differ. Never interpret a binary Gorm archive as source text.
+static BOOL writeStarter(NSString *path, NSString *name, BOOL visual) {
+    NSFileManager *files=[NSFileManager defaultManager];
+    NSString *root=[[[NSBundle bundleForClass:[LPCNewProject class]] resourcePath]
+        stringByAppendingPathComponent:@"Templates"];
+    NSString *source=[root stringByAppendingPathComponent:@"Application"];
+    NSString *variant=visual ? [root stringByAppendingPathComponent:@"Visual"] : source;
+    if (![files createDirectoryAtPath:path withIntermediateDirectories:NO attributes:nil error:NULL]) return NO;
+    for (NSString *item in [files subpathsAtPath:source]) {
+        NSString *from=[source stringByAppendingPathComponent:item];
+        if ([item hasSuffix:@".m"] || [item hasSuffix:@".h"]) from=[variant stringByAppendingPathComponent:item];
+        NSString *to=[path stringByAppendingPathComponent:
+            [item stringByReplacingOccurrencesOfString:@"PROJECTNAME" withString:name]];
+        BOOL directory=NO;
+        if (![files fileExistsAtPath:from isDirectory:&directory]) return NO;
+        if (directory) {
+            if (![files createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:NULL]) return NO;
+            continue;
+        }
+        NSString *text=[NSString stringWithContentsOfFile:from encoding:NSUTF8StringEncoding error:NULL];
+        text=[text stringByReplacingOccurrencesOfString:@"PROJECTNAME" withString:name];
+        text=[text stringByReplacingOccurrencesOfString:@"CREATIONDATE" withString:[[NSCalendarDate date] description]];
+        if (![text writeToFile:to atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return NO;
+    }
+    if (!visual) return YES;
+    NSString *pc=[path stringByAppendingPathComponent:[name stringByAppendingString:@".pcproj/PC.project"]];
+    NSString *info=[path stringByAppendingPathComponent:[name stringByAppendingString:@"Info.plist"]];
+    NSMutableDictionary *manifest=[NSMutableDictionary dictionaryWithContentsOfFile:pc];
+    NSMutableDictionary *plist=[NSMutableDictionary dictionaryWithContentsOfFile:info];
+    [manifest setObject:@"GORM" forKey:@"APP_TYPE"];
+    [manifest setObject:@"MainMenu.gorm" forKey:PCMainInterfaceFile];
+    [manifest setObject:[NSArray arrayWithObject:@"MainMenu.gorm"] forKey:PCInterfaces];
+    [plist setObject:@"MainMenu.gorm" forKey:@"NSMainNibFile"];
+    NSString *resources=[path stringByAppendingPathComponent:@"Resources"];
+    return [manifest writeToFile:pc atomically:YES] && [plist writeToFile:info atomically:YES] &&
+        [files copyItemAtPath:[variant stringByAppendingPathComponent:@"Resources"] toPath:resources error:NULL] &&
+        LPCWriteInterface([resources stringByAppendingPathComponent:@"MainMenu.gorm"], name);
+}
+
+static BOOL validProjectName(NSString *value) {
+    NSCharacterSet *allowed=[NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"];
+    return [value length] && [value rangeOfCharacterFromSet:[allowed invertedSet]].length==0 &&
+        isalpha([value characterAtIndex:0]);
+}
+static BOOL validFolder(NSString *folder) {
+    return [folder isAbsolutePath] && ![folder rangeOfCharacterFromSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]].length;
+}
+
 @implementation LPCNewProject
 
-+ (void)show {
++ (void)showType:(NSInteger)type {
     if (!creator) {
-        LPCNewProject *view=[[[LPCNewProject alloc] initWithFrame:NSMakeRect(0,0,700,520)] autorelease];
+        LPCNewProject *view=[[[LPCNewProject alloc] initWithFrame:NSMakeRect(0,0,LMLayoutSettingsWidth,520)] autorelease];
         creator=LPCPanelWindow(view,@"New Project — ProjectCenter");
         [LMHeaderClass() attachTo:view title:@"New Project" menuX:NSWidth([view bounds])-38];
     }
+    LPCNewProject *view=(id)[creator delegate];
+    [view->kind selectItemAtIndex:type];
+    [view updateTemplate:view->kind];
     [creator makeKeyAndOrderFront:nil];
-    [(LPCNewProject *)[creator delegate] focusName];
+    [view focusName];
 }
-
++ (void)show { [self showType:0]; }
++ (void)showVisual { [self showType:1]; }
 + (PCProject *)createNamed:(NSString *)name inFolder:(NSString *)folder type:(NSString *)type error:(NSString **)error {
     NSFileManager *files=[NSFileManager defaultManager];
-    NSMutableCharacterSet *allowed=[[[NSCharacterSet characterSetWithCharactersInString:
-        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"] mutableCopy] autorelease];
     folder=[folder stringByExpandingTildeInPath];
     NSString *path=[folder stringByAppendingPathComponent:name], *problem=nil;
-    if (![name length]) problem=@"Enter a name for the project.";
-    else if ([name rangeOfCharacterFromSet:[allowed invertedSet]].length || !isalpha([name characterAtIndex:0]))
-        problem=@"Start with a letter. Use only letters, digits, - and _.";
-    else if (![folder isAbsolutePath] || [folder rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].length)
-        problem=@"GNUstep Make needs a folder path without spaces.";
+    if (!validProjectName(name)) problem=@"Choose a valid project name.";
+    else if (!validFolder(folder)) problem=@"Choose a valid folder.";
     else if ([files fileExistsAtPath:path]) problem=@"This folder already has an item with that name.";
     if (problem) { if (error) *error=problem; return nil; }
     if (![files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL]) {
@@ -214,23 +289,10 @@ void LPCDrawCard(NSRect r, BOOL selected) {
     }
     PCProjectManager *manager=LPCManager();
     PCProject *project=nil;
-    if ([type isEqual:types[0]]) {
-        NSString *source=[[[NSBundle bundleForClass:self] resourcePath] stringByAppendingPathComponent:@"Templates/Application"];
-        [files createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:NULL];
-        for (NSString *item in [files subpathsAtPath:source]) {
-            BOOL directory=NO;
-            NSString *from=[source stringByAppendingPathComponent:item];
-            NSString *to=[path stringByAppendingPathComponent:
-                [item stringByReplacingOccurrencesOfString:@"PROJECTNAME" withString:name]];
-            [files fileExistsAtPath:from isDirectory:&directory];
-            if (directory) { [files createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:NULL]; continue; }
-            NSString *text=[NSString stringWithContentsOfFile:from encoding:NSUTF8StringEncoding error:NULL];
-            text=[text stringByReplacingOccurrencesOfString:@"PROJECTNAME" withString:name];
-            text=[text stringByReplacingOccurrencesOfString:@"CREATIONDATE" withString:[[NSCalendarDate date] description]];
-            if (![text writeToFile:to atomically:YES encoding:NSUTF8StringEncoding error:NULL]) {
-                if (error) *error=@"The project files could not be written.";
-                return nil;
-            }
+    if ([type isEqual:types[0]] || [type isEqual:types[1]]) {
+        if (!writeStarter(path,name,[type isEqual:types[1]])) {
+            if (error) *error=@"Couldn’t write the template. Check the folder and try a new name.";
+            return nil;
         }
         project=[manager openProjectAt:path makeActive:YES];
         // Saving writes the makefiles from the project description.
@@ -248,78 +310,74 @@ void LPCDrawCard(NSRect r, BOOL selected) {
     return project;
 }
 
-- (NSTextField *)field:(NSRect)frame value:(NSString *)value {
-    NSTextField *field=[[[NSTextField alloc] initWithFrame:frame] autorelease];
-    [field setStringValue:value];
-    [field setFont:LMFont(13,NO)];
-    [self addSubview:field];
-    return field;
-}
-- (NSButton *)button:(NSRect)frame title:(NSString *)title action:(SEL)action {
-    NSButton *button=[[[NSButton alloc] initWithFrame:frame] autorelease];
-    [button setTitle:title];
-    [button setFont:LMFont(13,NO)];
-    [button setTarget:self];
-    [button setAction:action];
-    [self addSubview:button];
-    return button;
+- (void)updateTemplate:(id)sender {
+    NSInteger index=[kind indexOfSelectedItem];
+    NSString *help=details[index];
+    if (index==1 && !LPCCanOpenGorm(@"MainMenu.gorm"))
+        help=@"You can run the app now. Install lumenstep-gorm to edit its window.";
+    [form setLeadingControl:kind help:help];
 }
 - (id)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
-    name=[self field:NSMakeRect(130,322,530,34) value:@"MyApp"];
-    folder=[self field:NSMakeRect(130,368,420,34) value:@"~/Documents/Projects"];
-    [self button:NSMakeRect(560,368,100,34) title:@"Choose…" action:@selector(chooseFolder:)];
-    error=[[[NSTextField alloc] initWithFrame:NSMakeRect(130,412,530,20)] autorelease];
-    [error setBezeled:NO]; [error setEditable:NO]; [error setSelectable:NO]; [error setDrawsBackground:NO];
-    [error setFont:LMFont(12,NO)];
-    [error setTextColor:LMColor(Red)];
-    [self addSubview:error];
-    [self button:NSMakeRect(440,462,100,36) title:@"Cancel" action:@selector(cancel:)];
-    [[self button:NSMakeRect(550,462,110,36) title:@"Create" action:@selector(create:)] setKeyEquivalent:@"\r"];
-    [name setNextKeyView:folder];
-    [folder setNextKeyView:name];
+    NSRect body=[self bounds];
+    body.origin.y=LMSizeHeader;
+    body.size.height-=LMSizeHeader;
+    form=[[[LMForm alloc] initWithFrame:body title:@"Project template" action:@"Create"
+        resultExample:@"Couldn’t write the template. Check the folder and try a new name." delegate:self] autorelease];
+    [form setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    [self addSubview:form];
+    kind=[[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+    for (NSUInteger i=0; i<sizeof(types)/sizeof(*types); i++) [kind addItemWithTitle:titles[i]];
+    [kind setToolTip:@"Project template"];
+    [kind setTarget:self];
+    [kind setAction:@selector(updateTemplate:)];
+    [self updateTemplate:kind];
+    [form addField:@"name" label:@"Project name" required:YES value:@"MyApp"
+        help:@"This is also the name of the project folder."
+        remedy:@"Start with a letter. Use letters, digits, hyphens or underscores."];
+    [form addField:@"folder" label:@"Parent folder" required:YES value:@"~/Documents/Projects"
+        help:@"Choose where to create the project."
+        remedy:@"Use an absolute path without spaces, or choose a folder."];
+    [form addAction:@"Choose folder…" target:self selector:@selector(chooseFolder:)];
+    NSButton *cancel=[form addAction:@"Cancel" target:self selector:@selector(cancel:)];
+    [cancel setKeyEquivalent:@"\033"];
     return self;
 }
 - (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (void)focusName { [error setStringValue:@""]; [[self window] makeFirstResponder:name]; [name selectText:nil]; }
-- (NSRect)card:(int)index { return NSMakeRect(40+(index%2)*315,76+(index/2)*76,305,66); }
-
-- (void)drawRect:(NSRect)dirty {
-    LMFill([self bounds],0xffffff,0);
-    for (int i=0; i<6; i++) {
-        NSRect r=[self card:i];
-        LPCDrawCard(r,i==type);
-        LMFill(NSMakeRect(NSMinX(r)+14,NSMinY(r)+17,32,32),tints[i],8);
-        NSString *letter=[types[i] substringToIndex:1];
-        LMLabel(letter,NSMinX(r)+25,NSMinY(r)+23,20,15,YES,0xffffff);
-        LMLabel(types[i],NSMinX(r)+60,NSMinY(r)+14,230,13,YES,Ink);
-        LMLabel(details[i],NSMinX(r)+60,NSMinY(r)+35,238,11,NO,Muted);
-    }
-    LMLabel(@"Name",40,330,80,13,NO,Ink);
-    LMLabel(@"Folder",40,376,80,13,NO,Ink);
+- (void)focusName {
+    [form showResult:@""];
+    [[form fieldForKey:@"name"] selectText:nil];
 }
-- (void)mouseDown:(NSEvent *)event {
-    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
-    for (int i=0; i<6; i++) if (NSPointInRect(p,[self card:i])) type=i;
-    [self setNeedsDisplay:YES];
+- (BOOL)form:(LMForm *)sender acceptsValue:(NSString *)value forKey:(NSString *)key {
+    if ([key isEqual:@"name"]) return validProjectName(value);
+    return validFolder([value stringByExpandingTildeInPath]);
 }
 - (void)chooseFolder:(id)sender {
     NSOpenPanel *panel=[NSOpenPanel openPanel];
     [panel setCanChooseDirectories:YES];
     [panel setCanChooseFiles:NO];
     [panel setAllowsMultipleSelection:NO];
-    if ([panel runModalForDirectory:[[folder stringValue] stringByExpandingTildeInPath] file:nil types:nil]==NSOKButton)
-        [folder setStringValue:[[[panel filenames] lastObject] stringByAbbreviatingWithTildeInPath]];
+    if ([panel runModalForDirectory:[[form stringForKey:@"folder"] stringByExpandingTildeInPath] file:nil types:nil]==NSOKButton)
+        [[form fieldForKey:@"folder"] setStringValue:[[[panel filenames] lastObject] stringByAbbreviatingWithTildeInPath]];
 }
 - (void)cancel:(id)sender { [[self window] orderOut:nil]; }
-- (void)create:(id)sender {
+- (void)submitForm:(LMForm *)sender {
     NSString *problem=nil;
-    if (![LPCNewProject createNamed:[name stringValue] inFolder:[folder stringValue] type:types[type] error:&problem]) {
-        [error setStringValue:problem ?: @""];
+    NSInteger index=[kind indexOfSelectedItem];
+    PCProject *created=[LPCNewProject createNamed:[form stringForKey:@"name"]
+        inFolder:[form stringForKey:@"folder"] type:types[index] error:&problem];
+    if (!created) {
+        [form showResult:problem];
+        [[form fieldForKey:@"name"] selectText:nil];
         return;
     }
     [[self window] orderOut:nil];
     [LPCWelcome hide];
+    if (index==1) {
+        LPCWorkspace *space=[LPCWorkspace workspaceForProject:created];
+        NSString *path=[[created projectPath] stringByAppendingPathComponent:@"Resources/MainMenu.gorm"];
+        [space openFile:path category:nil];
+        if (LPCCanOpenGorm(path)) [space design:self];
+    }
 }
 @end

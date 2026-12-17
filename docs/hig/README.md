@@ -8,7 +8,7 @@ This is the target for new and existing native apps, the compositor and both she
 
 [Principles and motion](#1-principles-and-motion) · [Window controls](#2-window-controls) · [Dialogs](#3-dialogs-and-feedback) · [Shell](#4-shell-and-compatibility) · [Layouts](#5-app-layouts) · [Continuity](#6-save-and-resume) · [Type and symbols](#7-type-icons-and-cursors) · [Input](#8-input-and-accessibility) · [Tokens](#9-design-tokens) · [Acceptance](#acceptance-tests)
 
-**Native app chapters**
+**Native app chapters** · [LumenKit components, starters and regression checks](../../kit/README.md)
 
 * [Controls and navigation](controls.md) · [Forms](controls.md#forms-and-records) · [Collection selection](controls.md#collection-selection) · [Tabs](controls.md#tabs-and-navigation) · [Conversations](controls.md#live-conversations-and-feeds) · [Media](controls.md#playback-and-precision-editing)
 * [Shared workflows](workflows.md) · [Jobs and retries](workflows.md#jobs-and-partial-completion) · [File commands](workflows.md#open-save-and-export) · [Print](workflows.md#print) · [Permissions](workflows.md#accounts-and-permissions) · [Outbox](workflows.md#outbox-and-delivery)
@@ -559,7 +559,7 @@ Use 32 × 32 minimum pointer targets and 44 × 44 for touch controls. For coarse
 
 ## 9. Design tokens
 
-**[tokens.json](tokens.json) is the normative numeric source.** Consume it as data in LumenKit, the theme, compositor artwork and shell renderers. The file is a handoff for implementation and is not loaded by existing builds. Map roles into [LMPalette](../../kit/LumenKit.h), [the GNUstep theme](../../theme/Lumen.m) and [shell appearance](../../desktop/appearance.py). Resolve once per appearance change. Keep instance-specific state in the view. Do not fork palettes per app.
+**[tokens.json](tokens.json) is the normative numeric source.** Consume it as data in LumenKit, the theme, compositor artwork and shell renderers. The [token generator](../../kit/tokens.py) compiles spacing, size, layout, stroke, radius, type, palette and time into [LumenTokens.h](../../kit/LumenTokens.h). Run `python3 kit/tokens.py` after edits. Other token families and legacy renderers still need adoption. Map roles into [LMPalette](../../kit/LumenKit.h), [the GNUstep theme](../../theme/Lumen.m) and [shell appearance](../../desktop/appearance.py). Resolve once per appearance change. Keep instance-specific state in the view. Do not fork palettes per app.
 
 | JSON key | Interpretation |
 | --- | --- |
@@ -629,6 +629,8 @@ Use each row as an end-to-end check. Run it by keyboard with Orca and repeat wit
 | **Team chat.** Start with 500 messages, three mentions and six unread threads. Clear notifications. Read one thread with one mention. Anchor message 240, append 100 and prepend 200. Revoke access during a reply | Two mentions and five unread threads remain. Message 240 keeps its viewport offset and selection. The reply cannot reach another destination |
 
 ### Verification fixtures
+
+For new forms and pane geometry, run `./lumen kit-test`. Use [the native starters](../../projectcenter/README.md) to verify changes in a generated project. Edit a field to an invalid value and Tab away. The remedy must fit without shifting the next field or button. Submit, correct the focused field and retry. In the visual starter, change Sam to Robin in Gorm, save, build and click Greet. Verify “Hello, Robin!” and that Design returns to the open designer.
 
 Start with `./lumen editor-test` and `./lumen mail-test`. Exercise actual native Mail with the [connected app fixtures](../connected-apps.md). Use `./lumen desktop-native-test` and `./lumen desktop-mixed-test` for menu routing. After building the appropriate images and packages use `bash desktop/restore-test`, `bash desktop/toolkit-test`, `bash login/test-layout` and `bash login/test-xwayland`. Repeat shell interactions with `LUMEN_SHELL_UI=appkit`. Run `./lumen wayland-test` and `./lumen drag-test` for transport fixtures, then `bash login/greeter/test` after packaging for mock login. Use a disposable VM for session transitions. Verify physical touchpad and assistive technology separately.
 

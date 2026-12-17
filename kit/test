@@ -1,0 +1,44 @@
+#!/bin/bash
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Compile like an external client. The only LumenStep include directory is staged.
+set -euo pipefail
+out=build/kit
+mkdir -p "$out"
+stage=$(mktemp -d)
+export XDG_RUNTIME_DIR=$stage
+bash kit/install-headers "$stage/LumenStep"
+compile() {
+    # shellcheck disable=SC2046
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -Werror -I"$stage" "$@" $(gnustep-config --gui-libs)
+}
+compile -o "$out/probe" kit/probe.m
+compile -o "$out/Reading" projectcenter/template/Application/*.m
+opts=(-GSTheme "$PWD/build/Lumen.theme" -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle)
+timeout 15 "$out/probe" "${opts[@]}" 2>"$out/probe.log" || { cat "$out/probe.log"; exit 1; }
+"$out/Reading" "${opts[@]}" >"$out/reading.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+win=$(timeout 8 xdotool search --sync --onlyvisible --name '^PROJECTNAME$' | head -1)
+xdotool windowfocus "$win"
+shot() { sleep .45; import -window "$win" "$out/$1.png"; }
+shot normal
+xdotool key 0 Tab
+shot invalid
+xdotool mousemove --window "$win" 65 270 sleep .1 mousedown 1 sleep .1 mouseup 1
+shot focused
+xdotool type 450
+xdotool key Return
+shot result
+echo 'dark 4263eb 0' >"$stage/lumen-appearance"
+xdotool windowsize "$win" 320 370
+sleep .5
+shot compact
+# Check the rendered error, focus handoff, result and live dark canvas.
+measure() { convert "$out/$1.png" -crop "$2" -format "%[fx:$3]" info:; }
+awk -v error="$(measure invalid 270x16+16+132 'mean.r-mean.g')" \
+    -v focus="$(measure focused 300x2+40+96 'mean.b-mean.r')" \
+    -v result="$(measure result 160x24+16+304 'mean')" \
+    -v dark="$(measure compact 320x370+0+0 'mean')" \
+    'BEGIN {exit !(error > 0.02 && focus > 0.2 && result < 0.97 && dark < 0.35)}'
+if grep -Eiq 'exception|unrecognized selector' "$out/reading.log"; then cat "$out/reading.log"; exit 1; fi
+echo "LumenKit template interaction and live appearance passed"

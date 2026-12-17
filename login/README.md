@@ -192,9 +192,9 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, and Qt/GTK Wayland integration |
 | `lumenstep-terminal` | Terminal using the session’s home and shell, included in both metapackages |
 | `lumenstep-developer` | Developer metapackage for the session, Terminal, ProjectCenter, Gorm, build tools and headers |
-| `lumenstep-projectcenter` | LumenStep interface for Debian ProjectCenter 0.7.0, sample and template |
+| `lumenstep-projectcenter` | LumenStep interface for Debian ProjectCenter 0.7.0, sample, form and visual app templates |
 | `lumenstep-gorm` | Gorm 1.5.0 visual interface builder and Fieldnotes sample |
-| `lumenstep-kit-dev` | Optional LumenKit header |
+| `lumenstep-kit-dev` | Optional [LumenKit development headers](../kit/README.md) for appearance, forms, layout and tokens |
 | `lumenstep-archive` | Optional APT source and dedicated public key |
 
 The minimal session can start with no dock applications. Add application packages to extend it. The patched libraries live under `/usr/lib/lumenstep`. Only Preview requires unprivileged user namespaces.

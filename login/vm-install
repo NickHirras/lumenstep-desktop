@@ -43,6 +43,7 @@ apt-get -y --no-install-recommends install "lumenstep-$profile"
 if [[ $profile = desktop ]]; then
     apt-get -y --no-install-recommends install lumenstep-developer
     test -r /usr/include/LumenStep/LumenKit.h
+    test -r /usr/include/LumenStep/LumenForm.inc
     local_lib=/usr/lib/lumenstep/local/lib
     LD_LIBRARY_PATH="$local_lib" ldd "$local_lib/GNUstep/Applications/Gorm.app/Gorm" >/tmp/gorm-linked
     if grep "not found" /tmp/gorm-linked; then exit 1; fi

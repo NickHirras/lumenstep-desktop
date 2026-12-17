@@ -11,6 +11,7 @@
 #import <ProjectCenter/PCFileManager.h>
 #import <ProjectCenter/PCDefines.h>
 #import <LumenStep/LumenKit.h>
+#import <LumenStep/LumenForm.h>
 #import <objc/runtime.h>
 
 enum {
@@ -25,6 +26,7 @@ typedef enum {
     IconPrevious, IconNext, IconTrash, IconLibrary, IconNote
 } IconName;
 
+BOOL LPCWriteInterface(NSString *directory, NSString *name);
 BOOL LPCCanOpenGorm(NSString *path);
 void LPCOpenExternal(NSString *path);
 void LPCDrawIcon(IconName name, CGFloat x, CGFloat y, CGFloat size, int color);
@@ -147,6 +149,7 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning } Phase;
     NSMutableArray *issues;
     NSArray *matches, *symbols;
     NSView *preview;
+    NSButton *designButton;
     NSString *status, *symbolName;
     NSMutableData *outBuffer, *errorBuffer, *runOutput, *runErrors;
     NSDate *started;
@@ -170,6 +173,8 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning } Phase;
 - (NSArray *)symbols;
 - (Phase)phase;
 - (NSString *)activePath;
+- (NSString *)designPath;
+- (void)design:(id)sender;
 - (NSInteger)errorCount;
 - (NSInteger)warningCount;
 
@@ -212,7 +217,8 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning } Phase;
 @end
 
 @interface LPCWelcome : NSView {
-    NSInteger hover;
+    NSMutableArray *actions;
+    BOOL hasGorm;
     NSArray *recents;
 }
 + (void)show;
@@ -222,12 +228,14 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning } Phase;
 + (void)openSample;
 @end
 
-@interface LPCNewProject : NSView {
-    NSTextField *name, *folder, *error;
-    NSInteger type;
+@interface LPCNewProject : NSView <LMFormDelegate> {
+    LMForm *form;
+    NSPopUpButton *kind;
 }
 + (void)show;
++ (void)showVisual;
 - (void)focusName;
+- (void)updateTemplate:(id)sender;
 + (PCProject *)createNamed:(NSString *)name inFolder:(NSString *)folder type:(NSString *)type error:(NSString **)error;
 @end
 

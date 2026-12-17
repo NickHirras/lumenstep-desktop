@@ -3,7 +3,7 @@ FLAGS := $(shell gnustep-config --objc-flags) -std=gnu11
 LIBS := $(shell gnustep-config --gui-libs)
 T := build/Lumen.theme
 A := build/Gallery.app
-.PHONY: build test run clean
+.PHONY: build test kit-test run clean
 build: $(T)/Lumen $(A)/Gallery
 $(T)/Lumen: theme/Lumen.m theme/Info-gnustep.plist theme/images.sh kit/LumenKit.h
 	mkdir -p $(T)/Resources/ThemeImages
@@ -17,7 +17,9 @@ $(A)/Gallery: gallery/main.m kit/LumenKit.h kit/LumenViewport.h gallery/DragDrop
 	gcc $(FLAGS) -o $@ $< $(LIBS)
 run: build
 	$(A)/Gallery
-test: build
+kit-test: $(T)/Lumen
+	xvfb-run -a bash kit/test
+test: build kit-test
 	gcc $(FLAGS) -o build/probe gallery/probe.m $(LIBS)
 	xvfb-run -a -s '-screen 0 1280x900x24' bash test.sh
 clean:

@@ -1,6 +1,6 @@
-#import <AppKit/AppKit.h>
+#import <LumenStep/LumenForm.h>
 
-@interface AppController : NSObject {
+@interface AppController : NSObject <LMFormDelegate> {
     NSWindow *window;
 }
 @end

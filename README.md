@@ -8,7 +8,7 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell in
 
 [Reinstall, resume development and publish releases](docs/recovery.md) · [Contributor guide](AGENTS.md)
 
-[Human Interface Guidelines v1.5](docs/hig/README.md) · [Design tokens](docs/hig/tokens.json) · Design targets for native apps and the shell.
+[Human Interface Guidelines v1.5](docs/hig/README.md) · [Design tokens](docs/hig/tokens.json) · [Build an app with LumenKit](kit/README.md) · Design targets for native apps and the shell.
 
 ## Try it in a window
 
@@ -165,11 +165,11 @@ Open **All Apps → Terminal** for your normal login shell and home directory. N
 
 [![Lumen Terminal showing Debian and the installed apps on Wayland](docs/screenshots/terminal.png)](terminal/README.md)
 
-Open **All Apps → ProjectCenter** or run `./lumen projectcenter` for a disposable session. Choose **Explore the Sample**, then **Run** to compile and launch Tidewatch, a small LumenKit chart app. Use `./lumen personal` to keep projects in `~/LumenStep/Documents/Projects` between sessions. Avoid spaces in project paths.
+Open **All Apps → ProjectCenter** or run `./lumen projectcenter` for a disposable session. Choose **New visual app…** for a window you can edit in Gorm. Choose **New project… → LumenKit form** for a working reading time calculator in Objective-C. Choose **Tidewatch** to build the sample chart app. Use `./lumen personal` to keep projects in `~/LumenStep/Documents/Projects` between sessions. Avoid spaces in project paths.
 
 [![ProjectCenter running Tidewatch on the LumenStep desktop](docs/screenshots/projectcenter.png)](projectcenter/README.md)
 
-**Design a window with [Gorm](gorm/README.md)**. In ProjectCenter’s welcome window, choose **Design an Interface**. Select **Interfaces → MainMenu.gorm**, then **Open in Gorm**. Double-click the species field to edit it, press Return, and choose **Document → Save** in the panel. Switch back to ProjectCenter and click **Run**. The Fieldnotes app opens with your change.
+**Design a window with [Gorm](gorm/README.md)**. For a new visual app, edit the name field in Gorm, save with **Ctrl+S**, then return to ProjectCenter and press **Ctrl+R**. Click **Greet** to try the connected action. Use **Design** or **Ctrl+Shift+D** to return to Gorm. For a larger example, choose **Fieldnotes** on the welcome screen. Select **Interfaces → MainMenu.gorm**, then **Open in Gorm**. Double-click the species field to edit it, press Return, and choose **Document → Save** in the panel. Switch back to ProjectCenter and click **Run**. The Fieldnotes app opens with your change.
 
 | Gorm · Edit and save the interface | Fieldnotes · Run the edited app |
 | --- | --- |
@@ -352,7 +352,8 @@ See [Vienna on GNUstep](vienna/README.md) for the pinned upstream build attempt,
 From this directory, run `./lumen` in an X11 or XWayland session. The first launch builds the development image if necessary. The app needs a 1080 × 716 content area plus window decorations. Close the window to quit.
 
 - `./lumen build` builds the two bundles without opening a window.
-- `./lumen test` runs a separate theme-loading probe and the interactive gallery under Xvfb. Screenshots, logs and a contact sheet named `pages.png` go into `build/`. The headless backend may log window decoration offset warnings because Xvfb has no window manager.
+- `./lumen kit-test` checks the [LumenKit headers](kit/README.md), layout, form behavior and generated tokens.
+- `./lumen test` includes the kit checks and runs a separate theme-loading probe and the interactive gallery under Xvfb. Screenshots, logs and a contact sheet named `pages.png` go into `build/`. The headless backend may log window decoration offset warnings because Xvfb has no window manager.
 - `./lumen clean` removes generated files in `build/`. Close the app before cleaning.
 
 The launcher mounts this directory read/write. Interactive mode also shares the X socket and reads the session authority file, so run only trusted code. The running container has networking disabled. No GNUstep defaults are installed on the host. The container image remains cached as `localhost/lumen-dev`.

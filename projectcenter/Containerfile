@@ -4,6 +4,8 @@ FROM localhost/lumen-desktop:latest
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
     projectcenter.app=0.7.0-2+b2 make && rm -rf /var/lib/apt/lists/*
-COPY kit/LumenKit.h /usr/include/LumenStep/LumenKit.h
+COPY kit /src/kit
+RUN bash /src/kit/install-headers /usr/include/LumenStep
+COPY gorm/sample/Fieldnotes/Resources/MainMenu.gorm/data.info /src/gorm/sample/Fieldnotes/Resources/MainMenu.gorm/data.info
 COPY projectcenter /src/projectcenter
-RUN OUT=/opt bash /src/projectcenter/build.sh
+RUN chmod -R a+rX /src/projectcenter && OUT=/opt bash /src/projectcenter/build.sh

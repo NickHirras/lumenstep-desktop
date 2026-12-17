@@ -21,4 +21,7 @@ gcc $(gnustep-config --objc-flags) -std=gnu11 -O2 -Wall -Wno-deprecated-declarat
     -o "$bundle/ProjectCenterLumen" "$here"/src/*.m $(gnustep-config --gui-libs)
 mkdir -p "$bundle/Resources/Samples" "$bundle/Resources/Templates"
 cp -r "$here/sample/Tidewatch" "$bundle/Resources/Samples/"
-cp -r "$here/template/Application" "$bundle/Resources/Templates/"
+cp -r "$here/template/Application" "$here/template/Visual" "$bundle/Resources/Templates/"
+# Gorm's archive version and encoding preferences are identical for both projects.
+install -m644 "$here/../gorm/sample/Fieldnotes/Resources/MainMenu.gorm/data.info" \
+    "$bundle/Resources/Templates/Visual/Resources/MainMenu.gorm/data.info"

@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#pragma once
+#import "LumenTokens.h"
+#import <AppKit/AppKit.h>
+#include <math.h>
+
+// The owner keeps the selected objects, compact page and preferred widths.
+// Never persist a temporary collapse or a width clamped by a small window.
+typedef enum { LMNavigation, LMList, LMDetail } LMPane;
+typedef enum { LMInspectorHidden, LMInspectorDocked, LMInspectorOverlay, LMInspectorPage } LMInspectorMode;
+typedef struct {
+    NSRect navigation, list, detail, inspector;
+    LMInspectorMode inspectorMode;
+} LMLayout;
+
+static inline CGFloat LMPageInset(CGFloat width) {
+    return width < LMLayoutListMin + LMLayoutDetailMin ? LMLayoutCompactInset : LMLayoutPageInset;
+}
+
+static inline CGFloat LMPreferredWidth(CGFloat saved, CGFloat initial, CGFloat min, CGFloat max) {
+    if (!isfinite(saved) || saved <= 0) return initial;
+    return MIN(max, MAX(min, saved));
+}
+
+// NSZeroRect denotes a hidden pane. Dividers are inside the preceding pane.
+// Pass measured minima for enlarged text. Zero selects the standard minimum.
+typedef struct {
+    BOOL hasNavigation, hasList, inspector, rtl;
+    LMPane page;
+    CGFloat navigationWidth, listWidth;
+    CGFloat navigationMin, listMin, detailMin;
+} LMColumnOptions;
+
+static inline LMLayout LMColumns(NSRect bounds, LMColumnOptions options) {
+    BOOL hasNavigation = options.hasNavigation, hasList = options.hasList;
+    BOOL rtl = options.rtl;
+    LMLayout result = {0};
+    CGFloat width = NSWidth(bounds), height = NSHeight(bounds);
+    CGFloat navMin = MAX(options.navigationMin, LMLayoutNavigationMin);
+    CGFloat listMin = MAX(options.listMin, LMLayoutListMin);
+    CGFloat detailMin = MAX(options.detailMin, LMLayoutDetailMin);
+    CGFloat required = detailMin + (hasList ? listMin : 0) + (hasNavigation ? navMin : 0);
+    if (options.inspector) {
+        CGFloat extent = LMLayoutInspector;
+        if (width < LMLayoutInspectorOverlayMin) {
+            result.inspectorMode = LMInspectorPage;
+            result.inspector = bounds;
+            return result;
+        }
+        if (width >= required + extent) {
+            result.inspectorMode = LMInspectorDocked;
+            width -= extent;
+        } else {
+            result.inspectorMode = LMInspectorOverlay;
+            extent = MIN(extent, width - LMLayoutCompactInset);
+        }
+        CGFloat x = rtl ? NSMinX(bounds) : NSMaxX(bounds) - extent;
+        result.inspector = NSMakeRect(x, NSMinY(bounds), extent, height);
+        if (rtl && result.inspectorMode == LMInspectorDocked) bounds.origin.x += extent;
+    }
+
+    CGFloat nav = 0, list = 0;
+    if (hasList && width >= listMin + detailMin) {
+        CGFloat preferred = LMPreferredWidth(options.listWidth, LMLayoutListInitial, LMLayoutListMin, LMLayoutListMax);
+        list = MIN(MAX(listMin, preferred), width - detailMin);
+    }
+    if (hasNavigation && width >= required) {
+        // Preserve detail first, shrinking navigation before the list.
+        if (hasList) list = MIN(list, width - detailMin - navMin);
+        CGFloat preferred = LMPreferredWidth(options.navigationWidth, LMLayoutNavigationInitial,
+                                            LMLayoutNavigationMin, LMLayoutNavigationMax);
+        nav = MIN(MAX(navMin, preferred), width - detailMin - list);
+    }
+    if (!nav && !list) {
+        if (options.page == LMNavigation && hasNavigation) nav = width;
+        if (options.page == LMList && hasList) list = width;
+    }
+    CGFloat detail = width - nav - list;
+    CGFloat x = NSMinX(bounds), y = NSMinY(bounds);
+    if (nav) result.navigation = NSMakeRect(x + (rtl ? width - nav : 0), y, nav, height);
+    if (list) result.list = NSMakeRect(x + (rtl ? detail : nav), y, list, height);
+    if (detail) result.detail = NSMakeRect(x + (rtl ? 0 : nav + list), y, detail, height);
+    return result;
+}

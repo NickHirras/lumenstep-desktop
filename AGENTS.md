@@ -20,6 +20,7 @@ These rules apply to every agent working on the maintainer's machine, including 
 The current [LumenStep HIG](docs/hig/README.md) is the required design standard for all new and changed user-facing behavior, including fixes to existing apps, Settings, the greeter, both shell renderers and the compositor.
 
 - Before designing, implementing or reviewing a change, read the applicable HIG sections, [Controls and navigation](docs/hig/controls.md) and [Shared workflows](docs/hig/workflows.md). Where shipped behavior differs, follow the HIG for the affected interaction. Keep unrelated migration work out of scope.
+- Read the [LumenKit component map and examples](kit/README.md) before building or refactoring native UI. Start with the ProjectCenter form or visual template where applicable. Use LMForm for single-column text forms, LMColumns for pane geometry and LumenTokens.h for generated HIG values. Keep model identity, command state and persistence in the app. Gorm owns archived views and connections. Avoid duplicating them in code.
 - Reuse or extend [LumenKit](kit/LumenKit.h), the theme and the appropriate shared shell or backend component. Implement common controls and interactions once. Use [design tokens](docs/hig/tokens.json) through shared styles. Avoid app-local copies of colors, dimensions, timings and input behavior.
 - For GTK, Qt, browser and XWayland integration, follow the [frame and menu ownership](docs/hig/README.md#frame-and-menu-ownership) and [toolkit compatibility](docs/hig/README.md#making-other-apps-feel-at-home) rules. Respect client-owned UI and user overrides.
 - If a reusable pattern is missing, define it in the HIG with an acceptance case and any new tokens in the same change. Keep app-specific details in the app. Flag conflicts and explain any unavoidable deviation in the final summary.
@@ -39,6 +40,7 @@ Run commands from the project root as a normal user. First builds need network a
 
 For user-facing changes, run the relevant [HIG acceptance tests](docs/hig/README.md#acceptance-tests) and [app walkthroughs](docs/hig/README.md#app-walkthroughs) with disposable data. Check pointer and keyboard paths, focus and accessibility, compact layouts, scaling, light and dark appearance, reduced motion and failure recovery as applicable. Exercise shared changes in a second consumer where available. Add or update regression coverage for changed behavior. Report the scenarios exercised and any gaps.
 
+- LumenKit and templates — edit docs/hig/tokens.json first and run `python3 kit/tokens.py` to refresh the public header. Keep kit/install-headers in sync. Run `./lumen kit-test` for form, layout and token checks and `projectcenter/run test` for the native create, design, save and run cycle.
 - Theme and example app — `./lumen build`, `./lumen test`
 - App tests — `./lumen files-test`, `./lumen contacts-test`, `./lumen calendar-test`, `./lumen mail-test`
 - Window layout and compatibility — after packaging, run `bash login/test-layout` for default, compact and maximized captures and `bash login/test-xwayland` for both compositor modes.

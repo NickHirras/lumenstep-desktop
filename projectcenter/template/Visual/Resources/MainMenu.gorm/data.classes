@@ -1,0 +1,4 @@
+{
+    AppController = { Actions = ("greet:"); Outlets = (nameField, message); Super = NSObject; };
+    FirstResponder = { Actions = ("greet:"); Super = NSObject; };
+}
