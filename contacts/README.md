@@ -16,6 +16,8 @@ Debian's AddressManager executable runs with the Lumen GNUstep theme and the `Co
 
 Selecting an online book or returning to Contacts asks Evolution Data Server to sync that book in the background. Clicking the same book again also requests a check. A short cooldown combines repeated requests. One follow-up checks for changes made during that cooldown. Contacts then relies on local address-book notifications while idle. The selected card updates in place. An open edit form keeps your input until you save or cancel.
 
+For Google accounts, pausing on a card also checks its individual version on an unmetered connection. This can show an edit from another device before the whole address book catches up. If that happens, wait for the address book to sync before deleting the contact.
+
 Use **×** to clear a search and type another name immediately. Contacts fetches the next 100 online results when about 50 rows remain below the visible list.
 
 Local test screenshots and vCards go to `build/contacts/`. Run `bash contacts/online-test` and `LUMEN_TEST_APPEARANCE=dark bash contacts/online-test` for the 10,000-contact fixture. These tests delay the next page by one second and check that clearing a search restores the full book. Captures go to `build/contacts-online/` and `build/contacts-online-dark/`.

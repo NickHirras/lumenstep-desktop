@@ -23,6 +23,7 @@ python3 -B test_launch.py
 python3 -B test_accounts.py
 python3 -B test_goa.py
 python3 -B test_hub.py
+python3 -B test_google_card.py
 timeout 30 dbus-run-session -- bash client-test
 python3 -B test_mailbox_service.py
 python3 -B /src/mail/test_mail_pictures.py

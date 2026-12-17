@@ -24,7 +24,11 @@ A working browser, session D-Bus and unlocked keyring are required for Google si
 
 Contacts listens for address-book revisions from Evolution Data Server (EDS). A change invalidates the affected book’s search index and cached pages. The two-minute library notification lets open apps reread data. It does not request a provider sync for every address book.
 
-Selecting an online book or returning to Contacts requests an EDS refresh for that book, with one follow-up after 80 seconds while the window is visible. Repeated requests share a per-book cooldown of 60–70 seconds. Reported failures increase it exponentially up to about 15 minutes. Search, paging and incoming revisions request no additional provider refresh. EDS also manages its own background sync schedule. Changes can take time to reach the desktop.
+Selecting an online book or returning to Contacts requests an EDS refresh for that book, with one follow-up after 80 seconds while the window is visible. Repeated requests share a per-book cooldown of 60–70 seconds. Reported failures increase it exponentially up to about 15 minutes. Search, paging and incoming revisions do not refresh the whole book. EDS also manages its own background sync schedule.
+
+Google can report an unchanged collection while an individual card has changed. After a selection settles for 1.2 seconds, and on the foreground checks above, Contacts can revalidate just that Google card. It uses the existing GOA account and a conditional HTTPS read. Repeated reads of the same card have a 30-second cooldown. Metered connections skip this extra check. There is no repeating per-card timer.
+
+The service looks up the card’s resource path and version in the matching EDS cache in read-only mode. This optional check depends on the EDS cache format. If the mapping is unavailable, has pending local changes or does not match the account, regular EDS sync continues. Up to 32 corrected cards per book stay in memory and are used only while their original EDS version matches. Edits go through EDS with the newer card and its server version. Deleting a corrected card must wait for EDS to catch up because its delete operation only accepts the local identifier.
 
 ### Reading messages
 

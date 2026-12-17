@@ -201,7 +201,7 @@ done <desktop/applications
 begin accounts
 mkdir -p "$root/google"
 bash google/build-review "$root/LumenReview"
-install -m644 google/{sync_service,model,eds,launch,profiles,hub,library_eds,mailbox_service,drive_mount}.py "$root/google/"
+install -m644 google/{sync_service,model,eds,launch,profiles,hub,library_eds,google_card,mailbox_service,drive_mount}.py "$root/google/"
 install -m644 google/README.md "$doc/README.md"
 finish 'Online Accounts for mail, calendars, contacts and Google Drive' runtime
 

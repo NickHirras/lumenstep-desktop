@@ -1119,12 +1119,26 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     }
 }
 
+- (void)checkVisibleCard {
+    if (![self isOnlineMode] || editing || ![[self window] isVisible] || [[self window] isMiniaturized]) return;
+    NSString *source = jsonString(activeOnlineSource, @"source");
+    if ([source length] && [selectedOnlineId length])
+        [accountClient request:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"checkCard", @"op", source, @"source", selectedOnlineId, @"id", nil] tag:@"checkCard"];
+}
+
+- (void)scheduleCardCheck {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkVisibleCard) object:nil];
+    [self performSelector:@selector(checkVisibleCard) withObject:nil afterDelay:1.2];
+}
+
 - (void)syncSelectedBook {
     if (![self isOnlineMode] || editing || ![[self window] isVisible] || [[self window] isMiniaturized]) return;
     NSString *source = jsonString(activeOnlineSource, @"source");
     if ([source length])
         [accountClient request:[NSDictionary dictionaryWithObjectsAndKeys:
             @"sync", @"op", source, @"source", nil] tag:@"sync"];
+    [self scheduleCardCheck];
 }
 
 - (void)checkSelectedBook {
@@ -1162,7 +1176,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     if (![reply isKindOfClass:[NSDictionary class]]) return;
     NSString *err = jsonString(reply, @"error");
 
-    if ([tag isEqualToString:@"sync"]) return; // Revisions arrive separately, including delayed sync.
+    if ([tag isEqualToString:@"sync"] || [tag isEqualToString:@"checkCard"]) return; // Revisions arrive separately.
     if ([tag isEqualToString:@"sources"]) {
         onlineSourcesLoaded = YES;
         if ([err length]) {
@@ -1272,6 +1286,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             [selectedOnlineId release];
             selectedOnlineId = selectedOnlineRow ? [jsonString(selectedOnlineRow, @"id") copy] : nil;
             if (selectedOnlineRow) [self fetchOnlineDetailForRow:selectedOnlineRow];
+            if (selectedOnlineRow && !pendingRefreshPreserveScroll) [self scheduleCardCheck];
         }
 
         [self rebuildRowPositions];
@@ -1939,6 +1954,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             [selectedOnlineId release]; selectedOnlineId = [rid copy];
             [self fetchOnlineDetailForRow:row];
         }
+        [self scheduleCardCheck];
         [notice release]; notice = nil;
         noticeIsError = NO; noticeIsPositive = NO;
         [list scrollRectToVisible:NSMakeRect(0, [[rowPositions objectAtIndex:index] doubleValue] - 20, 1, 70)];

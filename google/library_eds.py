@@ -8,6 +8,7 @@ from datetime import datetime
 
 from eds import AddressBook, Calendar, Conflict, contact_record, event_record, validate
 from gi.repository import GObject
+from google_card import GoogleCards
 from profiles import Notice
 
 
@@ -41,6 +42,7 @@ class Book:
         self.lock = threading.Lock()
         self.connect_lock = threading.Lock()
         self.connection = None
+        self.cards = GoogleCards() if service == "contacts" else None
         self.changed = threading.Event()
         self.sync_lock = threading.Lock()
         self.next_sync = 0
@@ -90,7 +92,8 @@ class Book:
             if not self.loaded or time.monotonic() - self.loaded > 90:
                 client = self.backend().client
                 _, cards = client.get_contacts_sync('(contains "x-evolution-any-field" "")', None)
-                rows = sorted(map(contact, cards), key=lambda row: (folded(row["title"]), row["id"]))
+                rows = sorted((contact(self.cards.current(card)) for card in cards),
+                              key=lambda row: (folded(row["title"]), row["id"]))
                 self.people_index = [(item, folded(" ".join([item["detail"], item["company"],
                                                              item["job"], item["notes"]])))
                                      for item in rows]
@@ -125,10 +128,14 @@ class Book:
         client.generate_instances_sync(start, end, None, collect, None)
         return page(sorted(rows, key=lambda row: (row["start"], row["id"])), req)
 
+    def awaiting_sync(self, uid):
+        local = self.backend().client.get_contact_sync(uid, None)[1]
+        return self.cards.current(local) is not local
+
     def get(self, uid):
         client = self.backend().client
         if self.service == "contacts":
-            return contact(client.get_contact_sync(uid, None)[1])
+            return contact(self.cards.current(client.get_contact_sync(uid, None)[1]))
         return event_record(client.get_object_sync(uid, None, None)[1])
 
     def request(self, req):
@@ -151,7 +158,10 @@ class Book:
         backend = self.backend()
         if backend.client.is_readonly():
             raise Conflict()
-        backend.push(action, values, old)
+        if old and self.cards:
+            backend.push(action, values, old, current=self.cards.current)
+        else:
+            backend.push(action, values, old)
         with self.lock:
             self.loaded = 0
         if self.service == "contacts":

@@ -100,10 +100,18 @@ class AddressBook:
         _, cards = self.client.get_contacts_sync('(contains "x-evolution-any-field" "")', None)
         return sorted((contact_record(card) for card in cards), key=lambda r: r["title"].casefold())
 
-    def push(self, action, values, old):
+    def push(self, action, values, old, *, current=None):
         flags = B.BookOperationFlags.CONFLICT_FAIL
         if old:
             _, card = self.client.get_contact_sync(old["id"], None)
+            if current:
+                fresh = current(card)
+                if fresh is not card:
+                    # EDS delete takes only a UID and would use the old ETag.
+                    # Modify accepts a full vCard and checks its supplied ETag.
+                    if action == "delete":
+                        raise Conflict()
+                    card = fresh.duplicate()
             if contact_record(card)["version"] != old["version"]:
                 raise Conflict()
             if action == "delete":

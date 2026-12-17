@@ -233,7 +233,7 @@ def main():
             op = req.get("op")
             if req.get("service") != "contacts":
                 resp = {"error": "Unexpected service"}
-            elif op == "sync":
+            elif op in ("sync", "checkCard"):
                 resp = {}
             elif op == "sources":
                 resp = {"sources": sources}

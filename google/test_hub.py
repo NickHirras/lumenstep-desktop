@@ -51,6 +51,28 @@ class LibraryTests(unittest.TestCase):
         other = hub.make_source("b", self.item, "mail", "inbox", "Inbox", self.backend)
         self.assertNotEqual(self.ident, other.info["source"])
 
+    @patch.object(hub.E.SourceRegistry, "new_sync")
+    @patch.object(hub, "sources")
+    def test_card_check_needs_matching_enabled_google_source(self, sources, registry):
+        account = Mock()
+        hub.accounts.return_value = {"a": (self.item, account)}
+        src = hub.make_source("a", self.item, "contacts", "book", "Personal", self.backend)
+        self.library.catalog["contacts"][src.info["source"]] = src
+        req = dict(service="contacts", source=src.info["source"], op="checkCard", id="card")
+        with self.assertRaises(Notice):
+            self.library.request(req)
+        self.item.update(enabled=["contacts"], provider="WebDAV")
+        sources.return_value = [Mock()]
+        with self.assertRaises(Notice):
+            self.library.request(req)
+        sources.return_value[0].get_uid.return_value = "book"
+        self.library.request(req)
+        self.backend.cards.check.assert_not_called()
+        self.item["provider"] = "Google"
+        self.library.request(req)
+        self.backend.cards.check.assert_called_once_with(self.backend, "card", account)
+        self.backend.sync_contacts.assert_not_called()
+
     def test_contact_sync_on_demand_with_cooldown(self):
         book = Book("contacts", None)
         book.connection = Mock()
@@ -297,6 +319,7 @@ class LibraryTests(unittest.TestCase):
                 req.update(id="1", version="revision", action="edit", contactSave=True)
                 self.assertEqual(self.socket_request(**req)["status"], "Saved")
                 req.update(action="delete")
+                self.backend.awaiting_sync.return_value = False
                 del req["values"]
                 self.assertIn("cancelled", self.socket_request(**req)["error"])
         self.assertEqual(review.call_count, 3)

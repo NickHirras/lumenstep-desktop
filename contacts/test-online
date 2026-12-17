@@ -261,6 +261,8 @@ assert "sources" in ops, ops
 # should not turn into repeated sync requests for the same book.
 syncs = [e["req"]["source"] for e in events if e["req"]["op"] == "sync"]
 assert syncs.count("src-primary") == 1, syncs
+checks = [e["req"] for e in events if e["req"]["op"] == "checkCard"]
+assert checks and all(c["id"] and c["source"] for c in checks), checks
 assert "list" in ops, ops
 assert "get" in ops, ops
 assert "write" in ops, ops

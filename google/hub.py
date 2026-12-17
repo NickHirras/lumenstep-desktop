@@ -251,6 +251,8 @@ class Library:
             registry = E.SourceRegistry.new_sync(None)
             if source.uid not in {s.get_uid() for s in sources(registry, obj.get_account().props.id, extension)}:
                 raise Notice("This source is no longer available.")
+        if source.service == "contacts" and item.get("provider") == "Google":
+            return obj
 
     @contextlib.contextmanager
     def database(self, key):
@@ -264,6 +266,8 @@ class Library:
     def write(self, source, req, *, connection=None):
         if source.info["readonly"]:
             raise Notice("This source is read-only.")
+        if source.service == "contacts" and req["action"] == "delete" and source.backend.awaiting_sync(req["id"]):
+            raise Notice("Google has a newer copy. Wait for the address book to sync before deleting this contact.")
         # Older clients promise a separate review. Only recognize explicit
         # commits from the corresponding installed editor. Always review deletes.
         confirmed = False
@@ -390,7 +394,12 @@ class Library:
         source = self.catalog[service].get(req["source"])
         if source is None:
             raise Notice("Source unavailable. Select the account again.")
-        self.verify(source)
+        google = self.verify(source)
+        if op == "checkCard" and service == "contacts":
+            uid = req.get("id")
+            if google and isinstance(uid, str) and uid:
+                source.backend.cards.check(source.backend, uid, google)
+            return {}
         if op == "write":
             return self.write(source, req, connection=connection)
         if op == "sync" and service == "contacts":
