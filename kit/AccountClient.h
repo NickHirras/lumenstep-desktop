@@ -38,9 +38,10 @@
 - (NSString *)revision {
     NSString *global=[NSString stringWithContentsOfFile:[directory stringByAppendingPathComponent:@"library.changed"]
                                               encoding:NSUTF8StringEncoding error:NULL] ?: @"";
-    // A contact revision should not wake Mail or Calendar.
-    if (![serviceName isEqual:@"contacts"]) return global;
-    NSString *local=[NSString stringWithContentsOfFile:[directory stringByAppendingPathComponent:@"library.contacts.changed"]
+    // A source revision wakes only clients using that service.
+    if (![serviceName isEqual:@"contacts"] && ![serviceName isEqual:@"calendar"]) return global;
+    NSString *marker=[NSString stringWithFormat:@"library.%@.changed",serviceName];
+    NSString *local=[NSString stringWithContentsOfFile:[directory stringByAppendingPathComponent:marker]
                                              encoding:NSUTF8StringEncoding error:NULL] ?: @"";
     return [NSString stringWithFormat:@"%@/%@",global,local];
 }

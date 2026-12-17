@@ -55,6 +55,7 @@ found = [r for r in found if r.get("op") == "write" and r.get("action") == actio
 if not found:
     sys.exit("no %s write for %r" % (action, title))
 r = found[-1]
+assert r.get("calendarSave", False) == (action != "delete"), r
 if action != "delete":
     if len(sys.argv) > 4 and r["values"][1] != sys.argv[4]: sys.exit("start %r" % r["values"][1])
     if len(sys.argv) > 5 and r["values"][2] != sys.argv[5]: sys.exit("end %r" % r["values"][2])
@@ -162,6 +163,20 @@ shot 09-edited
 click 1233 31
 ed=$(editor 'New event')
 import -window "$ed" 10-new-event.png
+# The list stays on the editor surface. Escape dismisses just the menu.
+editor_click() { xdotool mousemove --window "$ed" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3; }
+editor_click 394 90
+import -window "$ed" 10a-calendar-menu.png
+key Down; key Escape
+editor_click 394 90
+editor_click 220 152
+import -window "$ed" 10b-calendar-choice.png
+editor_click 394 90
+key Home; key Return
+editor_click 256 164
+import -window "$ed" 10c-hour-menu.png
+key Down; key Escape
+editor_click 190 55
 type_text 'Planning poker'
 key Return
 waitlog run.log 'Calendar write accepted: Event created in Work.'
@@ -169,6 +184,10 @@ expect_write create 'Planning poker' 2026-12-14T10:00:00-05:00 2026-12-14T11:00:
 sleep .6
 shot 11-created-toast
 xdotool windowfocus "$win"; sleep .3; key Escape
+waitlog "$LUMEN_RUN/hub.log" '"op": "sync"'
+before=$(count_log run.log 'Calendar loaded Work')
+echo new-revision >"$LUMEN_RUN/library.calendar.changed"
+waitmore run.log 'Calendar loaded Work' "$before"
 
 # Delete asks twice: the first Delete only arms the confirmation.
 click 600 462

@@ -52,18 +52,17 @@ class Book:
         with self.connect_lock:
             if self.connection is None:
                 self.connection = (AddressBook if self.service == "contacts" else Calendar)(self.source)
-                if self.service == "contacts":
-                    # Connect before the first read. A provider refresh can finish
-                    # later, and another client can change the same EDS book.
-                    changed = self.changed
-                    def on_property(client, name, value):
-                        if name == "revision":
-                            changed.set()
-                    # BookClient.connect is a constructor, not signal hookup.
-                    GObject.Object.connect(self.connection.client, "backend-property-changed", on_property)
+                # Connect before the first read. A provider refresh can finish
+                # later, and another client can change the same EDS source.
+                changed = self.changed
+                def on_property(client, name, value):
+                    if name == "revision":
+                        changed.set()
+                # BookClient.connect is a constructor, not signal hookup.
+                GObject.Object.connect(self.connection.client, "backend-property-changed", on_property)
             return self.connection
 
-    def sync_contacts(self):
+    def sync_source(self):
         # Only explicit foreground activity requests provider I/O. Local reads,
         # service notifications and typing in the search field never request it.
         if not self.sync_lock.acquire(blocking=False):
@@ -75,7 +74,7 @@ class Book:
                 client = self.backend().client
                 if client.check_refresh_supported() and client.is_online():
                     if not client.refresh_sync(None):
-                        raise Notice("Could not refresh this address book.")
+                        raise Notice("Could not refresh this source.")
             except Exception:
                 self.failures = min(5, self.failures + 1)
                 raise

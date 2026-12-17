@@ -217,6 +217,8 @@ class Handler(socketserver.StreamRequestHandler):
             reply = {"error": "Unknown service."}
         elif request.get("op") == "sources":
             reply = sources()
+        elif request.get("op") == "sync":
+            reply = {}
         elif request.get("op") == "list":
             reply = listing(request)
         elif request.get("op") == "write":

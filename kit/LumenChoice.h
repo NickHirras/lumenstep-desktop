@@ -33,12 +33,18 @@
     [self setFrame:[root bounds]];
     [root addSubview:self];
     NSRect r=[self convertRect:[sender bounds] fromView:sender];
-    NSInteger capacity=MAX(1,(NSInteger)((NSHeight([self bounds])-24)/31));
+    // Keep the field visible, including in short appointment editors.
+    CGFloat below=NSHeight([self bounds])-NSMaxY(r)-9, above=NSMinY(r)-9;
+    BOOL up=below<MIN(11,[sender numberOfItems])*31+8 && above>below;
+    NSInteger capacity=MAX(1,(NSInteger)(((up?above:below)-8)/31));
     count=MIN(MIN(11,capacity),[sender numberOfItems]);
     highlight=MAX(0,[sender indexOfSelectedItem]);
     first=MAX(0,MIN(highlight-count/2,[sender numberOfItems]-count));
     CGFloat height=count*31+8;
-    box=NSMakeRect(r.origin.x,MAX(8,MIN(NSMaxY(r)+1,NSHeight([self bounds])-height-8)),r.size.width,height);
+    CGFloat width=MIN(MAX(NSWidth(r),88),NSWidth([self bounds])-16);
+    CGFloat x=MAX(8,MIN(NSMinX(r),NSWidth([self bounds])-width-8));
+    CGFloat y=up?NSMinY(r)-height-1:NSMaxY(r)+1;
+    box=NSMakeRect(x,MAX(8,MIN(y,NSHeight([self bounds])-height-8)),width,height);
     [[self window] makeFirstResponder:self];
 }
 - (void)dealloc { [button release]; [super dealloc]; }

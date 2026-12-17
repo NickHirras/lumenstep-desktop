@@ -20,6 +20,10 @@ A working browser, session D-Bus and unlocked keyring are required for Google si
 | Calendar | See online and local events in the same month, week and day views. Show or hide individual calendars. Create or change personal events on writable calendars. Recurrences, meetings with attendees or organizers and protected events are read-only here. Local reminders remain available. |
 | Files | Choose a Google Drive by its account address. Folder search stays in the open directory. Open a file or press Space to fetch it. Supported Google document shortcuts open in the browser. |
 
+### Calendar updates
+
+Calendar reads the visible dates from Evolution and reloads them when Evolution reports changes. Returning to the window requests a refresh for the selected event’s calendar or the last calendar used for creation if it is online and visible. There is one follow-up after 80 seconds to catch delayed edits. The service throttles requests per calendar and backs off on errors. Other calendars use Evolution’s normal schedule. Loading a cached month is no guarantee of a completed server sync.
+
 ### Address book updates
 
 Contacts listens for address-book revisions from Evolution Data Server (EDS). A change invalidates the affected book’s search index and cached pages. The two-minute library notification lets open apps reread data. It does not request a provider sync for every address book.
@@ -52,7 +56,7 @@ This is online filesystem access. Saves upload in the background and can change 
 
 In the installed Mail composer, check **From**, **To** and the message, then click **Send** once. While the button reads **Sending…**, the draft stays on this computer. Mail removes it when the outgoing server accepts the message. If sending fails, the draft stays available.
 
-**Confirm Change** still appears for Mail flag changes, contact deletions, Calendar changes, and saves or sends outside the recognized Contacts editor or Mail composer. Closing that window cancels the request. EDS may accept a change locally before the server confirms it. Check uncertain results against the provider, especially Sent. The library records attempted changes before submission and blocks duplicate unconfirmed requests. It does not automatically replay them.
+**Confirm Change** still appears for Mail flag changes, contact and event deletions, and saves or sends outside the recognized Contacts, Calendar and Mail editors. Closing that window cancels the request. EDS may accept a change locally before the server confirms it. Check uncertain results against the provider, especially Sent. The library records attempted changes before submission and blocks duplicate unconfirmed requests. It does not automatically replay them.
 
 Recent pages and identifiers for unconfirmed changes are plaintext under the private directory `~/.local/share/lumenstep/library/`. Mail drafts are under `$XDG_STATE_HOME/lumenstep/mail/drafts/` (normally `~/.local/state/lumenstep/mail/drafts/`). EDS, GOA and GVfs manage additional state. Other programs running as you can read local data, including temporary Drive credentials while mounted. Protect the Linux account and disk. The account service and local snapshots used by older builds are separate. Check old pending changes before retiring that data.
 

@@ -71,7 +71,7 @@ class LibraryTests(unittest.TestCase):
         self.item["provider"] = "Google"
         self.library.request(req)
         self.backend.cards.check.assert_called_once_with(self.backend, "card", account)
-        self.backend.sync_contacts.assert_not_called()
+        self.backend.sync_source.assert_not_called()
 
     def test_contact_sync_on_demand_with_cooldown(self):
         book = Book("contacts", None)
@@ -104,6 +104,25 @@ class LibraryTests(unittest.TestCase):
             self.library.request(req)
             self.assertEqual(client.refresh_sync.call_count, 3)
 
+    def test_calendar_sync_and_revision(self):
+        book = Book("calendar", None)
+        book.connection = Mock()
+        book.connection.client.is_readonly.return_value = False
+        src = hub.make_source("a", self.item, "calendar", "schedule", "Personal", book)
+        self.library.catalog["calendar"][src.info["source"]] = src
+        req = dict(service="calendar", source=src.info["source"])
+        book.request = Mock(side_effect=[dict(rows=[dict(title="First")]), dict(rows=[dict(title="Renamed")])])
+        with patch.object(self.library, "verify"):
+            self.assertEqual(self.library.request(dict(req, op="list"))["rows"][0]["title"], "First")
+            for _ in range(2):
+                self.library.request(dict(req, op="sync"))
+            book.connection.client.refresh_sync.assert_called_once_with(None)
+            book.changed.set()
+            self.library.source_changes("calendar")
+            self.assertTrue((self.root / "library.calendar.changed").is_file())
+            self.assertFalse((self.root / "library.contacts.changed").exists())
+            self.assertEqual(self.library.request(dict(req, op="list"))["rows"][0]["title"], "Renamed")
+
     def test_contact_change_expires_only_that_book(self):
         # Warm the list and selected detail and retain an unrelated Mail page.
         self.backend.request.return_value = dict(rows=[dict(id="mail")])
@@ -122,7 +141,7 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(read("get", id="1")["row"]["job"], "Junior")
             book.loaded = 12
             book.changed.set()
-            self.library.contact_changes()
+            self.library.source_changes("contacts")
             self.assertEqual(book.loaded, 0)
             self.assertTrue((self.root / "library.contacts.changed").exists())
             self.assertFalse((self.root / "library.changed").exists())
@@ -320,6 +339,29 @@ class LibraryTests(unittest.TestCase):
                 self.assertEqual(self.socket_request(**req)["status"], "Saved")
                 req.update(action="delete")
                 self.backend.awaiting_sync.return_value = False
+                del req["values"]
+                self.assertIn("cancelled", self.socket_request(**req)["error"])
+        self.assertEqual(review.call_count, 3)
+        self.assertEqual(self.backend.request.call_count, 2)
+        self.assertEqual(verify.call_count, 7)
+
+    @patch.object(hub.Library, "verify")
+    @patch.object(hub, "review", return_value=False)
+    def test_only_installed_calendar_editor_can_commit_directly(self, review, verify):
+        book = hub.make_source("a", self.item, "calendar", "schedule", "Personal", self.backend)
+        self.library.catalog["calendar"][book.info["source"]] = book
+        self.backend.request.return_value = {"status": "Saved"}
+        req = dict(service="calendar", source=book.info["source"], op="write", action="create",
+                   values=["Design", "2026-12-10", "2026-12-11", "Studio"])
+        with patch.object(hub, "CALENDAR_HOST", sys.executable):
+            # The host alone is insufficient without the installed bundle.
+            self.assertIn("cancelled", self.socket_request(**req, calendarSave=True)["error"])
+            with patch.object(hub, "CALENDAR_BUNDLE", sys.executable):
+                self.assertIn("cancelled", self.socket_request(**req)["error"])
+                self.assertEqual(self.socket_request(**req, calendarSave=True)["status"], "Saved")
+                req.update(id="1", version="revision", action="edit", calendarSave=True)
+                self.assertEqual(self.socket_request(**req)["status"], "Saved")
+                req.update(action="delete")
                 del req["values"]
                 self.assertIn("cancelled", self.socket_request(**req)["error"])
         self.assertEqual(review.call_count, 3)

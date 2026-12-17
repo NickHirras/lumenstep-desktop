@@ -24,6 +24,8 @@ from profiles import ROOT, Notice, accounts, control, password, private, save, s
 
 CONTACTS_HOST = "/usr/bin/AddressManager"
 CONTACTS_BUNDLE = "/usr/lib/lumenstep/opt/ContactsDemo.bundle/ContactsDemo"
+CALENDAR_HOST = "/usr/bin/SimpleAgenda"
+CALENDAR_BUNDLE = "/usr/lib/lumenstep/opt/AgendaDemo.bundle/AgendaDemo"
 MAIL_EXECUTABLE = "/usr/lib/lumenstep/opt/MailDemo.bundle/LumenMail"
 
 
@@ -276,6 +278,9 @@ class Library:
         elif source.service == "contacts" and req["action"] in ("create", "edit"):
             confirmed = req.pop("contactSave", False) is True and installed_peer(
                 connection, CONTACTS_HOST, CONTACTS_BUNDLE)
+        elif source.service == "calendar" and req["action"] in ("create", "edit"):
+            confirmed = req.pop("calendarSave", False) is True and installed_peer(
+                connection, CALENDAR_HOST, CALENDAR_BUNDLE)
         if not confirmed and not review(source, req):
             raise Notice("Change cancelled.")
         self.verify(source)
@@ -325,10 +330,10 @@ class Library:
             result["row"]["source"] = source.info["source"]
         return result
 
-    def contact_changes(self):
-        # Coalesce revision bursts. Keep the socket loop responsive while an
-        # index is being built, and invalidate only the affected address book.
-        for ident, source in list(self.catalog["contacts"].items()):
+    def source_changes(self, service):
+        # Coalesce revision bursts. Keep the socket loop responsive while a
+        # list is being built, and invalidate only the affected source.
+        for ident, source in list(self.catalog[service].items()):
             book = source.backend
             if not book.changed.is_set() or not book.lock.acquire(blocking=False):
                 continue
@@ -338,10 +343,10 @@ class Library:
                 with self.guard, self.database(source.account) as db, db:
                     self.generation[source.account] = self.generation.get(source.account, 0) + 1
                     db.execute("DELETE FROM pages WHERE source=?", (ident,))
-                save(self.runtime / "library.contacts.changed", uuid.uuid4().hex)
+                save(self.runtime / f"library.{service}.changed", uuid.uuid4().hex)
             except (OSError, sqlite3.Error) as error:
                 book.changed.set()
-                report("contacts", error)
+                report(service, error)
             finally:
                 book.lock.release()
 
@@ -402,8 +407,8 @@ class Library:
             return {}
         if op == "write":
             return self.write(source, req, connection=connection)
-        if op == "sync" and service == "contacts":
-            source.backend.sync_contacts()
+        if op == "sync" and service in ("contacts", "calendar"):
+            source.backend.sync_source()
             return {}
         if op == "list":
             req["limit"] = min(2000 if service == "calendar" else 200, max(1, int(req.get("limit", 100))))
@@ -476,7 +481,8 @@ def serve(runtime):
             for _ in range(64):
                 if not context.iteration(False):
                     break
-            library.contact_changes()
+            library.source_changes("contacts")
+            library.source_changes("calendar")
             config = ROOT / "accounts.json"
             control_revision = runtime / "accounts.updated"
             stamp = tuple(f.stat().st_mtime_ns if f.exists() else 0 for f in (config, control_revision))

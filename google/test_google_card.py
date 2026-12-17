@@ -70,7 +70,7 @@ class CardTests(unittest.TestCase):
         self.assertTrue(self.book.changed.is_set())
         self.assertEqual(self.connection.request.call_args.args, ("GET", PATH))
         self.assertEqual(self.connection.request.call_args.kwargs["headers"]["If-None-Match"], '"' + OLD + '"')
-        self.book.loaded = 0  # hub.contact_changes
+        self.book.loaded = 0  # hub.source_changes
         row, = self.book.people(query)["rows"]
         self.assertEqual(row, self.book.get("local"))
         self.assertEqual(row["id"], "local")

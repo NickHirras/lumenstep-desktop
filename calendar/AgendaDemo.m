@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import "../kit/LumenKit.h"
+#import "../kit/LumenChoice.h"
 #import "../kit/GoogleView.h"
 #import "../kit/AccountClient.h"
 
@@ -198,7 +199,6 @@ static BOOL storeHiddenKey(NSString *key, BOOL set, BOOL hide) {
     NSDictionary *byDay;
     NSUInteger offset, pages;
     NSTimeInterval requestStart, requestEnd, loadedStart, loadedEnd;
-    NSDate *updated;
 }
 - (BOOL)visible;
 - (void)setVisible:(BOOL)visible;
@@ -247,7 +247,7 @@ static CalendarPalette itemPalette(AgendaItem *item) {
 @implementation AgendaCalendar
 - (void)dealloc {
     [key release]; [name release]; [account release]; [status release]; [kind release]; [error release];
-    [pending release]; [byDay release]; [updated release];
+    [pending release]; [byDay release];
     [super dealloc];
 }
 - (BOOL)visible {
@@ -619,6 +619,7 @@ static void wrappedLabel(NSString *text, CGFloat x, CGFloat y, CGFloat width, CG
 - (BOOL)loading;
 - (void)setRangeFrom:(NSTimeInterval)start to:(NSTimeInterval)end;
 - (void)refresh;
+- (void)syncCalendar:(NSString *)key;
 - (void)retryFailed;
 - (NSArray *)itemsOn:(NSCalendarDate *)day;
 - (void)writeCalendar:(AgendaCalendar *)calendar action:(NSString *)action item:(AgendaItem *)item
@@ -668,6 +669,15 @@ static void wrappedLabel(NSString *text, CGFloat x, CGFloat y, CGFloat width, CG
     rangeStart=start; rangeEnd=end;
     if (!sourcesLoaded) return;
     for (AgendaCalendar *calendar in calendars) [self fetch:calendar];
+}
+- (void)syncCalendar:(NSString *)key {
+    if (![key length]) return;
+    for (AgendaCalendar *calendar in calendars) {
+        if (![calendar->key isEqual:key] || ![calendar visible]) continue;
+        NSDictionary *request=[NSDictionary dictionaryWithObjectsAndKeys:@"sync",@"op",key,@"source",nil];
+        [client request:request tag:@"sync"];
+        break;
+    }
 }
 - (void)refresh {
     forceFetch=YES;
@@ -770,7 +780,6 @@ static void wrappedLabel(NSString *text, CGFloat x, CGFloat y, CGFloat width, CG
     [calendar->pending release]; calendar->pending=nil;
     calendar->loadedStart=calendar->requestStart; calendar->loadedEnd=calendar->requestEnd;
     calendar->loaded=YES; calendar->loading=NO;
-    [calendar->updated release]; calendar->updated=[[NSDate date] retain];
 }
 - (void)listReply:(NSDictionary *)reply tag:(NSString *)tag {
     NSUInteger sid=(NSUInteger)[[tag substringFromIndex:4] longLongValue];
@@ -828,7 +837,10 @@ static void wrappedLabel(NSString *text, CGFloat x, CGFloat y, CGFloat width, CG
         id version=[[item row] objectForKey:@"version"];
         if (version) [request setObject:version forKey:@"version"];
     }
-    if (values) [request setObject:values forKey:@"values"];
+    if (values) {
+        [request setObject:values forKey:@"values"];
+        [request setObject:[NSNumber numberWithBool:YES] forKey:@"calendarSave"];
+    }
     NSString *tag=[NSString stringWithFormat:@"write%lu",(unsigned long)++serial];
     [writes setObject:[NSDictionary dictionaryWithObjectsAndKeys:target?:[NSNull null],@"target",
         NSStringFromSelector(selector),@"selector",calendar,@"calendar",action,@"action",nil] forKey:tag];
@@ -1441,6 +1453,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         if ([LMAccountClient available]) {
             accounts=[[AgendaAccounts alloc] initWithDelegate:self];
             [self syncRange];
+            [center addObserver:self selector:@selector(calendarFocused:) name:NSWindowDidBecomeKeyNotification object:nil];
             [accounts connect];
         }
     }
@@ -1706,7 +1719,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         NSArray *members=[group objectForKey:@"calendars"];
         if (grouped) {
             NSString *status=@"";
-            for (AgendaCalendar *calendar in members) if (calendar->online && calendar->loading) status=@"Syncing…";
+            for (AgendaCalendar *calendar in members) if (calendar->online && calendar->loading) status=@"Loading…";
             for (AgendaCalendar *calendar in members) if (calendar->error) { status=@"Unavailable"; break; }
             [rows addObject:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInt:SideGroup],@"kind",
                 [NSNumber numberWithDouble:y],@"y",[NSNumber numberWithDouble:23],@"h",[group objectForKey:@"title"],@"text",status,@"status",nil]];
@@ -2119,7 +2132,19 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 - (void)menuNextDay:(id)sender { [self selectDay:shift(selectedDay,0,1) event:nil]; }
 - (void)menuPrevWeek:(id)sender { [self selectDay:shift(selectedDay,0,-7) event:nil]; }
 - (void)menuNextWeek:(id)sender { [self selectDay:shift(selectedDay,0,7) event:nil]; }
-- (void)menuRefresh:(id)sender { [accounts refresh]; }
+- (void)syncActiveCalendar {
+    if (![[self window] isVisible] || [[self window] isMiniaturized] || eventEditor) return;
+    AgendaCalendar *selected=[selectedEvent isOnline]?[selectedEvent calendar]:nil;
+    NSString *last=[[NSUserDefaults standardUserDefaults] stringForKey:@"LumenCalendarLastWritable"];
+    [accounts syncCalendar:selected?selected->key:last];
+}
+- (void)calendarFocused:(NSNotification *)note {
+    if ([note object]!=[self window]) return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(syncActiveCalendar) object:nil];
+    [self performSelector:@selector(syncActiveCalendar) withObject:nil afterDelay:0.4];
+    [self performSelector:@selector(syncActiveCalendar) withObject:nil afterDelay:80];
+}
+- (void)menuRefresh:(id)sender { [self syncActiveCalendar]; [accounts refresh]; }
 
 - (void)connectMenu:(NSMenu *)menu {
     for (NSMenuItem *item in [menu itemArray]) {
@@ -2330,15 +2355,12 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     if (available<90) return;
     NSString *text;
     int dot=0x3c9b81;
-    NSDate *latest=nil;
     BOOL failed=NO;
     for (AgendaCalendar *calendar in [accounts calendars]) {
         if (calendar->error) failed=YES;
-        if (calendar->updated && (!latest || [calendar->updated compare:latest]==NSOrderedDescending)) latest=calendar->updated;
     }
-    if ([accounts loading]) { text=@"Syncing…"; dot=0x507ed1; }
+    if ([accounts loading]) { text=@"Loading…"; dot=0x507ed1; }
     else if (failed) { text=@"Some calendars unavailable"; dot=0xd63e4c; }
-    else if (latest) text=[NSString stringWithFormat:@"Updated %@",clockText(calDate([latest timeIntervalSince1970]))];
     else return;
     LMFill(NSMakeRect(x,29,7,7),dot,3.5);
     LMLabel(text,x+14,25,available-14,11,NO,muted);
@@ -2890,7 +2912,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
 
 @implementation LMAppointmentTimeController
 - (NSPopUpButton *)makePopUp:(NSRect)frame action:(SEL)action {
-    NSPopUpButton *pop=[[[NSPopUpButton alloc] initWithFrame:frame pullsDown:NO] autorelease];
+    NSPopUpButton *pop=[[[LMChoice alloc] initWithFrame:frame pullsDown:NO] autorelease];
     [pop setFont:LMFont(12.5,NO)];
     [pop setTarget:self];
     [pop setAction:action];
@@ -3414,6 +3436,14 @@ static void installAppointmentDialogHook(void) {
 @interface AgendaEditorView : NSView
 @end
 @implementation AgendaEditorView
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    id responder=[[self window] firstResponder];
+    if ([responder isKindOfClass:[LMChoiceMenu class]]) {
+        [responder keyDown:event];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
     [LMColorWindowBg() setFill];
@@ -3440,7 +3470,7 @@ static void installAppointmentDialogHook(void) {
 }
 
 - (NSPopUpButton *)popupAt:(NSRect)frame action:(SEL)action {
-    NSPopUpButton *pop=[[[NSPopUpButton alloc] initWithFrame:frame pullsDown:NO] autorelease];
+    NSPopUpButton *pop=[[[LMChoice alloc] initWithFrame:frame pullsDown:NO] autorelease];
     [pop setFont:LMFont(12.5,NO)];
     [pop setTarget:self];
     [pop setAction:action];
