@@ -1,14 +1,14 @@
 # LumenStep Human Interface Guidelines
 
-**Version 1.3 · Native Wayland desktop · Design standard**
+**Version 1.4 · Native Wayland desktop · Design standard**
 
 Open two drafts in Mail. Minimize one, switch to Editor, then come back tomorrow on a smaller screen. You should recognize the same draft by name, find the insertion point where you left it and know whether anything was sent. A desktop earns trust in that sequence.
 
-This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. The split window controls, shared window list, clipboard history, scrolling physics, desktop power commands and recovery requirements below are adoption work. Version 1.3 defines [how the desktop remembers choices](#defaults-and-remembered-choices) and retires the [current logout checkbox and timed login prompt](../../login/README.md#reopen-apps-at-login). HIG version numbers are independent of package releases.
+This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. The split window controls, shared window list, clipboard history, scrolling physics, desktop power commands and recovery requirements below are adoption work. Version 1.4 defines [panel notifications](#desktop-notifications) and [notification history](#notification-history). HIG version numbers are independent of package releases.
 
 [Principles and motion](#1-principles-and-motion) · [Window controls](#2-window-controls) · [Dialogs](#3-dialogs-and-feedback) · [Shell](#4-shell-and-compatibility) · [Layouts](#5-app-layouts) · [Continuity](#6-save-and-resume) · [Type and symbols](#7-type-icons-and-cursors) · [Input](#8-input-and-accessibility) · [Tokens](#9-design-tokens) · [Acceptance](#acceptance-tests)
 
-**Interaction reference** · [Defaults](#defaults-and-remembered-choices) · [Stable feedback](#feedback-must-never-move-the-work) · [Other toolkits](#making-other-apps-feel-at-home) · [System menu](#global-commands) · [Login and power](#sign-in-lock-and-leave) · [Selection and right-click](#text-selection) · [Clipboard](#copy-cut-and-paste) · [History](#clipboard-history) · [Drag and drop](#drag-and-drop) · [Scrolling](#scrolling)
+**Interaction reference** · [Notifications](#desktop-notifications) · [History and grouping](#notification-history) · [Defaults](#defaults-and-remembered-choices) · [Stable feedback](#feedback-must-never-move-the-work) · [Other toolkits](#making-other-apps-feel-at-home) · [System menu](#global-commands) · [Login and power](#sign-in-lock-and-leave) · [Selection and right-click](#text-selection) · [Clipboard](#copy-cut-and-paste) · [Clipboard history](#clipboard-history) · [Drag and drop](#drag-and-drop) · [Scrolling](#scrolling)
 
 ## 1. Principles and motion
 
@@ -115,7 +115,7 @@ Choose the surface by what changed. A change to the work itself can move content
 | An existing condition is still true | Count, label or status mark on the affected object | As long as true |
 | An operation needs attention while work can continue | Persistent status at its source, with a named action to review or retry | Until resolved |
 | A foreground action succeeded and the result needs confirmation | One bottom-center overlay when the change would otherwise be easy to miss | 4 seconds of unpaused time |
-| Something new happened in the background that merits interruption | One [system notification](#tray-and-notifications) | Shell policy |
+| A new background event matters outside this window | One [system notification](#desktop-notifications) | Shell policy |
 | A window cannot proceed without a decision | Sheet attached to that window | Until answered |
 
 **Mail is the reference case.** Opening Mail with a saved, unsent draft produces no announcement. Show the count on the existing **Unsent Drafts** row under **On this computer**. At zero, leave the row in place and hide only the number. Reserve the trailing count column, cap the visual value at 99+ and expose the exact count in the accessible name. In compact Mail keep the count beside the same folder in Folders. Opening the row lists the drafts. Never replay “You have 1 unsent draft” on launch or focus, even as a toast.
@@ -192,11 +192,60 @@ Tap Super on release without a chord to toggle **All Apps** on the active output
 
 The shell hosts [StatusNotifierItem](https://specifications.freedesktop.org/status-notifier-item/latest/status-notifier-item.html) and AppIndicator via the session watcher in [tray.py](../../desktop/tray.py). Hide Passive, put Active in overflow, promote NeedsAttention to the panel with a static badge until cleared. System indicators keep fixed locations. Deduplicate by bus owner and object path, remove vanished owners and display a named fallback if artwork fails. Primary invokes Activate unless ItemIsMenu requests its menu. Secondary opens exported DBusMenu or ContextMenu. Middle invokes SecondaryActivate. Forward supported scroll. Give each item a keyboard name, Return and Shift+F10. Never require a tray to reopen an app. Legacy XEmbed needs an external bridge.
 
-Use one session notification server implementing [org.freedesktop.Notifications](https://specifications.freedesktop.org/notification/latest/protocol.html). Respect an existing owner such as Mako. Apps send background events through Notify, or the Notification portal when sandboxed. Check capabilities before relying on actions, update a single job with the returned replacement ID and clear it on completion. Reconnect on daemon changes. Only explicit activation opens the referenced object. Missing service or action support leaves the event in the app's activity view.
+#### Desktop notifications
 
-For a LumenStep host, group by app under the clock, newest first. Low urgency goes to history silently, normal shows one 6-second banner at the top trailing edge, critical remains until resolved or dismissed. Honor explicit expiry, including zero for persistent. Do Not Disturb suppresses banners and sound except critical system failures. Hide bodies on the lock screen. Keep history in memory for the session, respect transient hints and offer Clear. Render banners in a shell overlay without changing the work area, moving windows or stealing focus. Never repeat a foreground toast as a notification.
+**An incoming notification gets zero pixels of the workspace.** Use the empty space in the existing panel for a brief cue. Keep a fixed indicator beside the clock. Only a deliberate action opens the list. This applies to critical events too. Never raise a window, take focus, move a menu, reveal a hidden panel or cover the control someone is reaching for.
 
-**Rejected** — A permanent icon per background app competes with network, audio and battery. A private notification bus would exclude ordinary Linux apps. Notifications report events. Tray items expose ongoing controls.
+**The reference case.** While you edit a gallery plan, Maya emails a proof. The panel reads **Mail · New message**. Eleven more replies arrive. The words fade once, the indicator stays marked and the paragraph under your pointer never moves. Open Notifications later and find **North Shore exhibition · 12 messages**. A failed backup from an hour ago still sits above that conversation. Fix it and the failure disappears.
+
+| Event | What appears by default |
+| --- | --- |
+| Foreground save, existing draft, routine sync or progress tick | Keep it [at the source](#feedback-must-never-move-the-work). No new notification |
+| Low urgency, such as a completed background command | History only, silent |
+| New background message | One silent panel cue and a new activity dot. Keep names and message text in the list |
+| A job is blocked, such as a failed backup | One cue if eligible. Keep a static exclamation mark and a **Needs attention** entry with the next step |
+| A reminder the user set comes due, or the system detects imminent loss of work | Brief panel cue and one soft chime. Keep the condition visible in **Needs attention** while current |
+
+**Panel.** Reserve one 32-unit Notifications button beside the clock on every panel. It opens history in every state. Keep it visible even when other indicators fold into the status menu. **Cooldown never delays the indicator.** Update the button on the next frame, including during Do Not Disturb. Keep each mark until its own condition clears.
+
+| State | Button beside the clock |
+| --- | --- |
+| Caught up | Outline bell |
+| New groups | Filled bell with a 6-unit accent dot at the upper trailing corner |
+| Needs attention | Warning triangle with an exclamation mark |
+| Both | Warning triangle **and** the dot. Reviewing new groups removes only the dot |
+
+Use a contrasting gap around the dot, preserve the shapes in high contrast and expose both counts in the accessible name, such as “Notifications, 2 need attention, 3 new groups”. No bouncing, pulsing or badge counter.
+
+**Brief cue.** In the existing flexible gap on the keyboard-focused output, align a single line to the trailing edge with 8 units clear on each side. Use a 20-unit source icon, action text and a light accent wash. Fit 160–320 units, shortening to the app name as needed. If less space is available, use only the indicator. Never collapse other commands to fit a cue.
+
+Fade in for 140 ms, hold for 6 seconds, fade out for 120 ms. Use the enter and exit curves without travel. Reduced motion switches instantly. The text is passive. Never add a temporary hit target. Announce the cue once through a polite live region, with an assertive announcement reserved for imminent system danger. A visible cue stays on its original output. Remove it if space disappears.
+
+**Cooldown.** Use monotonic time across all outputs. Give ordinary events at most one cue start every **30 seconds across the desktop**. After one cue from a source, require **2 minutes of silence from that source** before it earns another. While that interval is active each new ordinary event from the source restarts it, even when suppressed. A source without an active interval starts one only when shown. Key by application identity across accounts and windows. Use one shared fallback for unidentified senders. Replacements, progress and low urgency never start a cue or extend either timer. Never queue suppressed cues, extend the visible line or read out a burst. Update history immediately.
+
+Only shell-verified system hazards and scheduled reminders explicitly requested by the user can bypass the ordinary cooldown. Give them one shared 30-second interval, one cue per incident and no repeats. Replace an ordinary cue in place. Hold back ordinary cues until the next global interval after a priority cue. Never infer this privilege from an app name, icon, message text or critical urgency hint. An app reporting critical urgency still gets a persistent entry and the indicator. A chime follows the same limits even on a narrow panel. Respect mute and requests for silence.
+
+**Do Not Disturb and privacy.** Suppress cues, sounds and live announcements while locked, presenting, sharing a screen, using a full-screen app, interacting with a panel menu or reading Notifications. Hide the list and its previews on lock or when sharing begins. Never show private content on the lock screen. Do Not Disturb uses the same quiet behavior. Keep the static indicator on visible unlocked panels. While sharing, redact the list on captured outputs. Ending a quiet period never plays a backlog. Provide Do Not Disturb in the list. In **System Settings → Notifications** remember per-app **Panel and history** (default), **History only** or **Off**, plus a global chime switch. History only suppresses cues and sound while preserving marks. Off drops events from that app. Never ask on first delivery.
+
+#### Notification history
+
+**Click the indicator beside the clock or press Super+N.** Open one 400-unit list below the panel on the invoking output, capped to the work area with 8-unit margins. Escape or the same shortcut closes it and restores focus. Use Up and Down to browse, Right and Left to expand and collapse groups, Return for the live default action and Delete to dismiss. A disclosure only expands. Show the source, subject, local time, group count and one useful next action. Keep full text and any additional actions inside the expanded row.
+
+1. **Needs attention** holds unresolved problems and due reminders. Put imminent system hazards first, then soonest deadlines, then most recently changed. Opening the list never clears this section.
+2. **New** holds unseen ordinary events, newest group first. Mark a group seen when expanded, activated or explicitly marked seen. Move it to Earlier on refresh. **Mark all seen** covers only the current snapshot. Reading a notification never marks mail read.
+3. **Earlier** holds seen items and quiet activity, newest first. Separate days by local date. **Clear earlier** leaves new and unresolved items alone. Dismissing an alert never deletes a message, cancels work or resolves the problem in its app.
+
+Within each section group by source, account and stable conversation, job or reminder ID. Update a job in place. Count distinct messages in a thread and show the latest sender and preview when expanded. Without a stable key, collapse under the app with distinct children. Never guess relationships from matching titles. Offer source filtering and local search of retained text. Freeze order, focus and scroll position while open. Reserve a fixed header action for **Show new activity**. Refresh on request or next open. Disable withdrawn actions immediately.
+
+Keep history only in session memory. Drop it at logout. Retain the latest 200 ordinary entries, evicting the oldest seen first. Never evict live persistent requests to meet the history limit. Bound outstanding requests separately per sender and reject excess requests before accepting them. Honor transient requests without archival. Keep the underlying task and recovery path in the app. Dismissal removes the entry. A sender withdrawal removes it everywhere. Resolution clears the condition even if the user never opened the list.
+
+#### Linux delivery
+
+Use one [freedesktop notification server](https://specifications.freedesktop.org/notification/latest/protocol.html) per session. Ship the LumenStep host by default. Respect an existing owner such as [Mako](../../login/README.md). When another host owns delivery, its presentation and history rules apply. Never mirror or intercept its traffic. Native, GTK, Qt and browser clients use Notify or the [Notification portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Notification.html) for sandboxed delivery. Check capabilities, reconnect on owner changes and keep recovery available in the app even without a server.
+
+The cue timer controls presentation only. Replace a live notification atomically by ID. Honor [expiry and closure](https://specifications.freedesktop.org/notification/latest/protocol.html), including zero for no expiry. Use session retention for normal default-timeout messages and keep [critical](https://specifications.freedesktop.org/notification/latest/urgency-levels.html) requests live until dismissed or withdrawn by default. Respect [resident, transient and suppress-sound hints](https://specifications.freedesktop.org/notification/latest/hints.html). After explicit expiry retain at most an inert history entry. Never invoke an invalid ID. Only explicit activation may open the referenced object. Never duplicate an app toast.
+
+**Rejected** — Even one corner banner can cover the next click. Stacking them makes the busiest hour the least usable. A chronological feed alone lets twelve replies bury the one problem that still needs a decision. Permanent tray icons compete with device indicators and a private delivery bus excludes ordinary Linux clients.
 
 ### Frame and menu ownership
 
@@ -366,6 +415,7 @@ The compositor reserves shell accelerators. In AppKit use the backend's Control-
 | Shell | Super, Super+Space, Super+L | All Apps on unchorded release, next input layout, lock |
 | Shell | Alt+Tab / Alt+Shift+Tab | Cycle windows by recency, release Alt to commit, Escape to cancel |
 | Shell | Super+F10, Super+F9 | Focus panel, focus dock. Arrows move, Return opens, Escape returns |
+| Shell | Super+N | Toggle Notifications |
 | Shell | Super+V | Open Clipboard History |
 | Shell | Print, Ctrl+Shift+Esc | Capture controls, Activity Monitor |
 | Window | Alt+Space, Alt+F4, F11 | Window menu, request whole-window close, toggle full screen |
@@ -506,6 +556,7 @@ Use 32 × 32 minimum pointer targets and 44 × 44 for touch controls. For coarse
 | `palette`, `accent`, `opacity` | sRGB #RRGGBB and fractions from 0 to 1. Use source-over on the named base. Apply shell opacity only to its background |
 | `shadow` | [x, y, blur radius, spread, black alpha] with positive y downward |
 | `motion`, `time` | [milliseconds, curve key], cubic Bézier control points and integer millisecond deadlines. Reduced motion changes transitions only |
+| `notification` | Cue and list widths in logical units, cooldowns in milliseconds, ordinary history capacity in entries. `time.notification` is the visible hold |
 | `clipboard`, `drag`, `scroll` | UTF-8 byte limits, logical distances, speeds in units/s and timing in ms. Convert ms to seconds before integrating motion |
 | `zoom` | Unitless scale factors. 1 is actual size |
 
@@ -520,6 +571,10 @@ Use fictional data on private displays. These are adoption criteria. Existing te
 | Exercise | Pass condition |
 | --- | --- |
 | Launch [Mail](../../mail/LumenMail.m) with one saved draft. Park the pointer over a row. Wait 12 seconds, reconnect, switch away and back, then clear the last draft | No startup notice. The count follows the draft. The Drafts row remains. With fixture messages held constant, the same point hits the same message throughout |
+| Edit a paragraph and deliver 12 messages from one thread over 20 seconds. Keep Mail busy every minute for an hour | One cue, one thread, no sound or workspace overlap. Menu and caret coordinates stay fixed. No replay when traffic stops |
+| Send normal events from A at 0 and 20 seconds, B at 29 and 30, A at 139 and 259 | Only A at 0, B at 30 and A at 259 get cues. Replacements never retrigger a cue |
+| Deliver a blocked backup, then a flood of messages during screen sharing. Stop sharing and open Notifications | No previews, speech, sound or replay. The backup stays first. The button shows both marks. Mark all seen removes the dot. Clear earlier preserves the warning. Resolution restores the outline bell |
+| Open a group by keyboard. Inject an arrival, a replacement and a withdrawal. Test transient, explicit expiry, zero timeout and a second host | Focus stays put. No stale action, duplicate presentation or archived transient. Expiring the cue alone leaves a live item usable |
 | Archive a message, then compare layout immediately after removal, during confirmation and after expiry. Repeat with a failed send and an unrelated success | Zero change to pane frames, scroll offset, active selection or hit targets from feedback. Undo remains in Edit. The failed send stays discoverable |
 | Drag forward and backward across a soft wrap in Editor, Mail and Terminal scrollback. Extend with Shift, then right-click inside and copy twice | Only the moving end changes. No broken graphemes. The range survives both pulses. A failed Cut leaves the source intact |
 | Copy A, select B, paste over B, then Undo. Repeat with a changed target while waiting for data | Ctrl+V inserts A. Undo restores B selected. The stale request inserts nothing. Middle click uses PRIMARY independently |
