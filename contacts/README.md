@@ -4,6 +4,8 @@ Run `./lumen desktop-native` and click Contacts to use the native Wayland backen
 
 The contact list, detail card and edit form scroll independently in short windows. Scroll the right pane to reach list membership and the Done button. After building the desktop image, run `bash desktop/compact-test` for a disposable Wayland check of the Contacts and Calendar panes and the Camera and Activity Monitor inspectors. Before and after screenshots go to `build/compact/`.
 
+Close the main window with the header button or Ctrl+W. Contacts quits through AddressManager so it can finish saving. If you have an unfinished contact or list, save or cancel it first. The native `google/connected-test` checks the header button, and `contacts/online-test` checks keyboard close, unsaved fields and reopening.
+
 Debian's AddressManager executable runs with the Lumen GNUstep theme and the `ContactsDemo.bundle` AppKit bundle (`contacts/ContactsDemo.m`), backed by `libAddresses` (`ADAddressBook`, `ADPerson`, `ADGroup`, `ADVCFConverter`). Demo seeding (`contacts/Seed.m`) runs only when `LUMEN_PERSONAL` is unset and the address book is empty:
 
 - **Group sidebar & list management**: Filter by `All Contacts`, sorted `ADGroup` lists (`Family`, `Friends`, `Studio`, plus custom lists), or `Favorites`. Create new lists inline via `+ New list` in the sidebar footer.

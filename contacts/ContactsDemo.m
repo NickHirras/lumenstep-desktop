@@ -595,8 +595,7 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
 }
 @end
 
-@interface ContactsSurface : NSView
-    <LMAccountObserver>
+@interface ContactsSurface : NSView <LMAccountObserver, NSWindowDelegate>
 {
     ADAddressBook *book;
     id controller;
@@ -617,6 +616,7 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
     ContactButton *emptyPrimaryButton, *emptySecondaryButton;
     NSTextField *groupField;
     NSMutableArray *fields;
+    NSArray *originalEdits;
     NSMutableSet *editGroupIDs;
     NSData *pendingPhotoData;
     NSImage *pendingPhotoImage;
@@ -782,6 +782,15 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSUInteger mods = [event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask | NSAlternateKeyMask | NSShiftKeyMask);
+    if (mods == NSControlKeyMask && [[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"]) {
+        [[self window] performClose:self];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+
 - (BOOL)isOnlineMode {
     return activeOnlineSource != nil;
 }
@@ -835,6 +844,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [rowPositions release];
     [rowInitials release];
     [fields release];
+    [originalEdits release];
     [editGroupIDs release];
     [pendingPhotoData release];
     [pendingPhotoImage release];
@@ -2779,6 +2789,36 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [card scrollRectToVisible:NSUnionRect([[fields objectAtIndex:4] frame], [[fields lastObject] frame])];
 }
 
+- (NSArray *)editValues {
+    NSMutableArray *values = [NSMutableArray array];
+    for (NSTextField *field in fields)
+        [values addObject:[NSString stringWithString:([[field currentEditor] string] ?: [field stringValue])]];
+    if (editingOnline) {
+        // Revealing the optional work fields alone isn't an edit.
+        while ([values count] < 6) [values addObject:@""];
+    } else {
+        [values addObject:[NSNumber numberWithBool:editFavorite]];
+        [values addObject:[NSSet setWithSet:editGroupIDs]];
+    }
+    return values;
+}
+
+- (BOOL)windowShouldClose:(id)sender {
+    if (saving || onlineWriting) return NO;
+    if (editing && (photoModified || ![originalEdits isEqual:[self editValues]])) {
+        [self showNotice:@"Save or cancel your edits before closing."];
+        [card scrollRectToVisible:[done frame]];
+        return NO;
+    }
+    if (creatingGroup && [([[groupField currentEditor] string] ?: [groupField stringValue]) length]) {
+        [self showNotice:@"Finish or cancel the new list before closing."];
+        return NO;
+    }
+    // AddressManager owns the address book and can cancel termination.
+    [NSApp terminate:sender];
+    return NO;
+}
+
 - (void)showEditForm {
     editing = YES;
     editingOnline = [self isOnlineMode];
@@ -2803,6 +2843,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         for (NSUInteger i = 1; i < [fields count]; i++)
             [[fields objectAtIndex:i - 1] setNextKeyView:[fields objectAtIndex:i]];
         [[fields lastObject] setNextKeyView:[fields firstObject]];
+        originalEdits = [[self editValues] copy];
         [self layoutControls];
         [card scrollPoint:NSZeroPoint];
         [[self window] makeFirstResponder:[fields firstObject]];
@@ -2840,6 +2881,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     for (NSUInteger i = 1; i < [fields count]; i++)
         [[fields objectAtIndex:i-1] setNextKeyView:[fields objectAtIndex:i]];
     [[fields lastObject] setNextKeyView:[fields firstObject]];
+    originalEdits = [[self editValues] copy];
     [self layoutControls];
     [card scrollPoint:NSZeroPoint];
     [[self window] makeFirstResponder:[fields firstObject]];
@@ -2866,6 +2908,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)closeEditForm {
+    [originalEdits release]; originalEdits = nil;
     [[self window] makeFirstResponder:list];
     for (NSTextField *field in fields) [field removeFromSuperview];
     [fields removeAllObjects];
@@ -3174,7 +3217,10 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         if ([item hasSubmenu]) [self connectMenu:[item submenu]];
         SEL action = [item action];
         if (!action) continue;
-        if (sel_isEqual(action,@selector(doEditPerson:)) ||
+        if (sel_isEqual(action,@selector(terminate:))) {
+            [item setTarget:[self window]];
+            [item setAction:@selector(performClose:)];
+        } else if (sel_isEqual(action,@selector(doEditPerson:)) ||
             sel_isEqual(action,@selector(doTogglePersonEditable:))) {
             [item setTarget:self];
             [item setAction:@selector(beginEdit:)];
@@ -3214,17 +3260,20 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 - (void)install {
     id controller = [NSApp delegate];
     NSBrowser *browser = [controller valueForKey:@"groupsBrowser"];
-    NSWindow *window = [browser window];
-    if (!window) return;
-    if (getenv("LUMEN_NATIVE")) [window orderOut:nil];
-    NSRect screen = [[window screen] visibleFrame];
+    NSWindow *host = [browser window];
+    if (!host) return;
+    NSRect screen = [[host screen] visibleFrame];
+    [host orderOut:nil];
+    // AddressManager's nib omits NSClosableWindowMask. GNUstep fixes the
+    // style at construction, so leave its browser in the hidden host window.
     CGFloat width = MIN(1116, NSWidth(screen)-36), height = MIN(704, NSHeight(screen)-74);
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,width,height)
+        styleMask:[host styleMask] | NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [window setContentMinSize:NSMakeSize(750,440)];
-    [window setContentSize:NSMakeSize(width,height)];
     [window center];
     NSView *root = [window contentView];
-    for (NSView *view in [root subviews]) [view setHidden:YES];
     ContactsSurface *surface = [[[ContactsSurface alloc] initWithFrame:[root bounds]] autorelease];
+    [window setDelegate:surface];
     [surface setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [root addSubview:surface];
     [surface installWithController:controller];

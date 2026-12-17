@@ -156,8 +156,17 @@ EXPECTED
         done
     done
     echo 'light 1766D8 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
-    kill "$pid"
-    wait "$pid" || :
+    if [[ $app == contacts ]]; then
+        # Exercise the header itself, not a synthetic request to quit. The
+        # original AddressManager main window ignored performClose: entirely.
+        click 21 65
+        timeout 5 tail --pid="$pid" -f /dev/null
+        wait "$pid"
+        if wlrctl toplevel list | grep -q "^$ident:"; then exit 1; fi
+    else
+        kill "$pid"
+        wait "$pid" || :
+    fi
     if grep -Ei 'uncaught exception|unrecognized selector' "$XDG_RUNTIME_DIR/$app.log"; then exit 1; fi
 done
 for mode in light dark; do
