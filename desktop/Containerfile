@@ -15,16 +15,15 @@ COPY kit kit
 COPY contacts contacts
 COPY calendar calendar
 COPY files files
-COPY gnumail gnumail
 COPY pikopixel/afterglow.py /tmp/afterglow.py
 RUN mkdir -p build/contacts/ContactsDemo.bundle/Resources /seed /mail-seed /theme /opt/AgendaDemo.bundle/Resources && \
-    bash contacts/build && bash files/compile && bash gnumail/build.sh && \
-    cp -r build/contacts/ContactsDemo.bundle build/files/FilesDemo.bundle build/mail/MailDemo.bundle /opt/ && \
+    bash contacts/build && bash files/compile && \
+    cp -r build/contacts/ContactsDemo.bundle build/files/FilesDemo.bundle /opt/ && \
     cp build/contacts/seed /opt/contacts-seed && \
     echo '{ NSExecutable = AgendaDemo; NSPrincipalClass = AgendaDemo; }' >/opt/AgendaDemo.bundle/Resources/Info-gnustep.plist && \
     gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/AgendaDemo.bundle/AgendaDemo calendar/AgendaDemo.m $(gnustep-config --gui-libs) && \
     python3 /tmp/afterglow.py /seed/Afterglow.png && cp files/FieldNotes.rtf /seed/ && \
-    python3 gnumail/seed.py /mail-seed && ln -s /work/build/Lumen.theme /theme/Lumen.theme
+    ln -s /work/build/Lumen.theme /theme/Lumen.theme
 FROM docker.io/library/debian:trixie-slim AS toolchain
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libwlroots-0.18-dev meson gcc pkg-config curl ca-certificates bzip2 patch wayland-protocols xwayland
@@ -139,3 +138,9 @@ COPY login/greeter login/greeter/
 RUN bash login/greeter/build && chmod -R a+rX /seed /mail-seed /opt /work /usr/include/LumenStep /usr/lib/lumenstep
 COPY login/show-activity /usr/lib/lumenstep/show-activity
 RUN chmod 755 /usr/lib/lumenstep/show-activity
+
+# Build Mail after Poppler is available for the native reading pane.
+RUN apt-get update && apt-get install -y --no-install-recommends weasyprint python3-html5lib python3-tinycss2 bubblewrap && rm -rf /var/lib/apt/lists/*
+COPY gnumail gnumail
+RUN bash gnumail/build.sh && cp -r build/mail/MailDemo.bundle /opt/ && python3 gnumail/seed.py /mail-seed && \
+    chmod -R a+rX /work/gnumail /opt/MailDemo.bundle /mail-seed

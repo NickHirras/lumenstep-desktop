@@ -18,6 +18,57 @@ SOCK = sys.argv[1]
 LOG = sys.argv[2] if len(sys.argv) > 2 else None
 LOCK = threading.Lock()
 
+def lake_picture():
+    """Small original landscape for the embedded-picture fixture."""
+    import math
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data +
+                struct.pack(">I", zlib.crc32(tag + data)))
+
+    pixels = bytearray()
+    for y in range(200):
+        pixels.append(0)
+        for x in range(640):
+            rgb = (250, 160 + y // 2, 138 + y // 4)
+            if (x - 440)**2 + (y - 86)**2 < 46**2:
+                rgb = (255, 247, 192)
+            if y > 84 + math.sin(x/61)*29 + math.sin(x/23)*12:
+                rgb = (162, 112, 140)
+            if y > 98 + math.sin(x/43 - 2)*24 + math.sin(x/27)*8:
+                rgb = (65, 82, 122)
+            if y > 134:
+                rgb = (109 + y//3, 171, 176)
+                if y % 4 == 0 and abs(x-440+12*math.cos(y)) < y//4:
+                    rgb = (255, 215, 160)
+            if y > 92 + x/3 + 10*math.cos(x/10) or y > 130 + (640-x)/2 + 6*math.sin(x/12):
+                rgb = (24, 57, 77)
+            pixels.extend(rgb)
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 640, 200, 8, 2, 0, 0, 0)) +
+           chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+    return base64.b64encode(png).decode()
+
+
+LAKE = lake_picture()
+EXHIBITION = """<!DOCTYPE html>
+<html><body style="margin:0;background:#fcf6ed;color:#18394d">
+<table width="100%" cellspacing="0" cellpadding="0">
+<tr><td style="padding:24px 32px;font-size:13px;letter-spacing:3px"><b>NORTH SHORE</b></td>
+<td align="right" style="padding:24px 32px;font-size:13px">EXHIBITION  /  04</td></tr>
+<tr><td colspan="2"><img src="cid:lake" width="660" style="display:block;width:100%" alt="Afterglow"></td></tr>
+<tr><td colspan="2" style="padding:20px 32px 26px">
+<div style="font:40px Georgia,serif">The light on the lake</div>
+<p style="line-height:1.6">Hi Alex, the gallery confirmed our dates for the North Shore exhibition.
+We have the whole west room, including the wall that catches the afternoon light.</p>
+<table width="100%" style="background:#e3edea;border-radius:12px" cellpadding="16">
+<tr><td><b>Friday, October 16</b><br>3:00 pm</td><td><b>West room</b><br>North Shore Gallery</td></tr></table>
+<p>Can you bring the first print of <i>Afterglow</i> to the studio on Friday?</p>
+<p><a href="https://gallery.example.invalid/visit?campaign=sample">View exhibition details</a></p>
+<p>See you there,<br>Maya</p><img src="https://gallery.example.invalid/mark.png" alt=""></td></tr></table></body></html>"""
+
+
 PEOPLE = [
     ("Maya Brooks", "maya.brooks"), ("Jon Bell", "jon.bell"), ("Ella Park", "ella.park"),
     ("Theo Reed", "theo.reed"), ("Nina Young", "nina.young"), ("Sam Rivera", "sam.rivera"),
@@ -163,17 +214,10 @@ def handle(req):
                 if r["id"] == "m0":
                     result["hasHTML"] = True
                     if req.get("format") == "html":
-                        result["formatted"] = [
-                            {"text": "North Shore exhibition\n\n", "heading": 1},
-                            {"text": "Hi Alex,\n\nThe gallery confirmed our dates for the "},
-                            {"text": "North Shore exhibition", "bold": True},
-                            {"text": ". We have the whole west room, including the wall that catches the afternoon light.\n\n"},
-                            {"text": "Can you bring the first print of "},
-                            {"text": "Afterglow", "italic": True},
-                            {"text": " to the studio on Friday?\n\n"},
-                            {"text": "Do we know the opening date yet?\nI can start framing next week.\n\n", "quote": True},
-                            {"text": "See you there,\nMaya"},
-                        ]
+                        result["markup"] = EXHIBITION
+                        result["inlineImages"] = {"lake": LAKE}
+                elif r["id"] == "m2" and req.get("format") == "html":
+                    result.update(hasHTML=True, markup="<html><div hidden>Malformed")
                 return {"row": result}
         return {"error": "That message is no longer available."}
     if op == "attachment":

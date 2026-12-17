@@ -86,17 +86,30 @@ run_session() {
     # ---- 2. Open an unread message: body and attachments with no implicit writes -----------
     mark; click 440 194
     expect 'Mail body: loaded attachments=2'
+    expect 'Mail format: HTML remote=1 loaded=0'
     sleep .3
     expect_writes read 0
     mark; click 1028 77
     expect 'Mail write: read ok'
     expect_writes read 1
     shot 02-message
-    mark; click 770 273
-    expect 'Mail format: HTML runs=9'
     shot 02-html
-    mark; click 693 273
-    expect 'Mail format: text'
+    # A failed picture is local to the message. Loading once must not opt in.
+    mark; click 1179 272; expect 'Mail format: HTML remote=1 loaded=0'
+    shot 02-picture-unavailable
+    mark; click 1045 26; expect 'Reading settings: open'
+    shot 02-reading
+    mark; click 1185 140; expect 'Reading preference: text'
+    shot 02-reading-plain
+    mark; click 1215 85; expect 'Mail body: loaded'
+    shot 02-plain
+    click 1045 26
+    mark; click 984 140; expect 'Reading preference: HTML'
+    mark; click 1215 85; expect 'Mail layout: cached'
+    # Malformed markup must fall back locally, leaving the list in place.
+    mark; click 440 354; expect 'Mail layout: text fallback'
+    shot 02-fallback
+    mark; click 440 194; expect 'Mail layout: cached'
     expect_writes read 1
     sleep .3
 
@@ -331,9 +344,28 @@ dark_session() {
     expect 'Mail view: Inbox rows=50'
     mark; click 440 194; expect 'Mail body: loaded'
     sleep .5; shot 31-dark
-    mark; click 770 273; expect 'Mail format: HTML runs=9'
+    expect 'Mail format: HTML remote=1 loaded=0'
     shot 31-dark-html
-    mark; click 693 273; expect 'Mail format: text'
+    click 1045 26
+    shot 31-dark-prefs
+    mark; click 983 215; expect 'Automatic pictures: 1'
+    shot 31-dark-enabled
+    mark; click 1215 85; expect 'Mail format: HTML remote=1 loaded=0'
+    quit_app
+    launch
+    expect 'Reading defaults: HTML pictures=1'
+    click 1045 26
+    mark; click 983 215; expect 'Automatic pictures: 0'
+    click 1185 140; click 1215 85
+    quit_app
+    launch
+    expect 'Reading defaults: text pictures=0'
+    mark; click 440 194; expect 'Mail body: loaded'
+    shot 31-dark-plain
+    click 1045 26; click 984 140
+    mark; click 1215 85; expect 'Mail format: HTML remote=1 loaded=0'
+    mark; click 440 354; expect 'Mail layout: text fallback'
+    shot 31-dark-fallback
     mark; xdotool key c; expect 'Mail compose: open new'
     composer
     type_text 'maya.brooks@example.invalid'

@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Round-trip synthetic newsletters through the isolated Mail renderer."""
+import base64
+from io import BytesIO
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import gi
+gi.require_version("Poppler", "0.18")
+from gi.repository import GLib, Poppler
+from PIL import Image
+from mail_layout import supervise
+
+
+def picture():
+    out = BytesIO()
+    Image.new("RGB", (260, 110), "teal").save(out, "PNG")
+    return out.getvalue()
+
+
+URL = "https://photos.example.invalid/banner.png"
+
+
+class Layout(unittest.TestCase):
+    def page(self, data):
+        meta, pdf = supervise(data)
+        doc = Poppler.Document.new_from_bytes(GLib.Bytes.new(pdf), None)
+        self.assertEqual(doc.get_n_pages(), 1)
+        page = doc.get_page(0)
+        self.assertLess(page.get_size()[1], 800)
+        return meta, page
+
+    def test_inline_and_links(self):
+        markup = """<style>@import 'https://other.example.invalid/a.css';
+                    @media screen { .stats {background:#eef} }</style>
+                    <script>bad script</script><table class="stats" width="600"><tr>
+                    <td><img src="cid:chart%40report"></td><td><b>Weekly report</b>
+                    <a href="https://example.invalid/report">Read more</a>
+                    <a href="file:///etc/passwd">local</a>
+                    <a href="javascript:void(0)">blocked</a></td></tr></table>
+                    <img src="file:///etc/passwd"><img src="cid:missing">"""
+        meta, page = self.page(dict(markup=markup, inline={"chart@report": base64.b64encode(picture()).decode()}))
+        self.assertEqual(meta, dict(remote=0, loaded=0))
+        self.assertIn("Weekly report", page.get_text())
+        self.assertNotIn("script", page.get_text())
+        self.assertNotIn("https:", page.get_text())
+        self.assertEqual(len(page.get_image_mapping()), 1)
+        links = page.get_link_mapping()
+        self.assertEqual(len(links), 1)
+        action = links[0].action
+        self.assertEqual(action.uri.uri, "https://example.invalid/report")
+
+    @patch("mail_pictures.fetch_pictures")
+    def test_remote_consent(self, fetch):
+        data = dict(markup=f'<img src="{URL}"><img width="1" src="{URL}?pixel">')
+        meta, page = self.page(data)
+        fetch.assert_not_called()
+        self.assertEqual(meta, dict(remote=1, loaded=0))
+        self.assertFalse(page.get_image_mapping())
+        fetch.return_value = {URL: picture()}
+        meta, page = self.page(dict(data, pictures=True))
+        fetch.assert_called_once_with([URL])
+        self.assertEqual(meta, dict(remote=1, loaded=1))
+        self.assertEqual(len(page.get_image_mapping()), 1)
+
+    def test_broken_picture_keeps_text(self):
+        meta, page = self.page(dict(markup='<div>Report<img alt="Chart" src="cid:x">',
+                                    inline={"x": "not an image"}))
+        self.assertIn("Report", page.get_text())
+        self.assertIn("Chart", page.get_text())
+        self.assertFalse(page.get_image_mapping())
+
+    def test_unreadable_falls_back(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            supervise(dict(markup="<html><div hidden>Malformed"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -30,6 +30,7 @@ import mailbox_service as ms
 TOKEN = "ya29.fixture-token-never-leak"
 PASSWORD = "hunter2-fixture-password"
 ME = "tester@example.invalid"
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 
 
 # ------------------------------------------------------------------- fixtures
@@ -73,7 +74,10 @@ def encoded_payload(part):
 def structure(part):
     if part.is_multipart() and part.get_content_maintype() == "multipart":
         kids = "".join(structure(p) for p in part.get_payload())
-        return f'({kids} "{part.get_content_subtype().upper()}" NIL NIL NIL)'
+        begin = part.get_param("start")
+        params = f'("START" "{begin}")' if begin else "NIL"
+        disp = '("ATTACHMENT" NIL)' if part.get_content_disposition() == "attachment" else "NIL"
+        return f'({kids} "{part.get_content_subtype().upper()}" {params} {disp} NIL)'
     kind, sub = part.get_content_maintype().upper(), part.get_content_subtype().upper()
     params = " ".join(f'"{k.upper()}" "{v}"' for k, v in part.get_params()[1:]) or ""
     params = f"({params})" if params else "NIL"
@@ -547,22 +551,19 @@ class Helpers(unittest.TestCase):
         self.assertNotIn("color", text)
         self.assertIn("kept", ms.html_to_text("<head><title>x</title><body>kept"))
 
-    def test_html_styles_and_boundaries(self):
+    def test_html_text_boundaries(self):
         parser = ms.MailHTML()
-        runs = parser.parse(
+        text = parser.parse(
             "<h2>Update</h2><p>Hello <b>there <i>again</i></b>.</p>"
             "<blockquote>First<br>Second</blockquote><ul><li>one</li><li>two</li></ul>"
             "<pre>x\n    y</pre><table><tr><td>City</td><td>London</td></tr></table>")
         self.assertFalse(parser.truncated)
-        self.assertEqual("".join(r["text"] for r in runs),
+        self.assertEqual(text,
                          "Update\n\nHello there again.\n\nFirst\nSecond\n\n• one\n• two\n\nx\n    y\n\nCity London")
-        self.assertEqual(runs[0]["heading"], 2)
-        self.assertTrue(any(r["bold"] and r["italic"] and "again" in r["text"] for r in runs))
-        self.assertTrue(any(r["quote"] and "First\nSecond" in r["text"] for r in runs))
-        self.assertTrue(any(r["code"] and "    y" in r["text"] for r in runs))
-        self.assertFalse(any(r["heading"] for r in runs[1:]))
+        self.assertEqual(ms.html_to_text('<div>First</div>' + '<div>&nbsp;</div>' * 50 + 'Second'),
+                         'First\nSecond')
 
-    def test_html_inert_runs(self):
+    def test_html_inert_fallback(self):
         markup = (
             '<div hidden>trap</div><p style="DISPLAY: none !important">trap</p>'
             '<style>.trap {color:red}</style><script>alert("trap")</script>'
@@ -573,24 +574,42 @@ class Helpers(unittest.TestCase):
                     "https://", "https://bad.invalid:999999", "https://bad\\path", "https://evil&#x202e;host",
                     "data:text/plain,trap", "//example.invalid", "https://x.invalid/" + "a" * 2050):
             markup += f'<a href="{url}"> text</a>'
-        runs = ms.MailHTML().parse(markup)
-        self.assertNotIn("trap", json.dumps(runs))
-        self.assertEqual({r["link"] for r in runs if "link" in r}, {"https://example.invalid/path?q=1&p=2"})
-        self.assertTrue(all(set(r) <= {"text", "bold", "italic", "heading", "code", "quote", "link"}
-                            for r in runs))
-        self.assertIn("Café ☕ (https://example.invalid/path?q=1&p=2)", ms.readable_text(runs))
+        text = ms.html_to_text(markup)
+        self.assertNotIn("trap", text)
+        self.assertEqual(text.count("http"), 1)
+        self.assertIn("Café ☕ (https://example.invalid/path?q=1&p=2)", text)
+        self.assertEqual(ms.html_to_text('<a href="https://example.invalid/' + 'x' * 200 + '">Report</a>'),
+                         'Report')
 
     def test_html_limits(self):
         for markup in ("<div>" * 5000, "<b>A</b>B" * 10000):
-            parser = ms.MailHTML(12)
-            runs = parser.parse("hello" + markup)
+            parser = ms.MailHTML(remaining=12)
+            text = parser.parse("hello" + markup)
             self.assertTrue(parser.truncated)
-            self.assertLessEqual(len(runs), 12)
-            self.assertTrue(ms.readable_text(runs).startswith("hello"))
-        parser = ms.MailHTML(remaining=50)
-        runs = parser.parse('<a href="https://example.invalid/long-path">one<b>two</b></a>')
-        self.assertTrue(parser.truncated)
-        self.assertEqual([r["text"] for r in runs], ["one"])
+            self.assertLessEqual(len(text), 12)
+            self.assertTrue(text.startswith("hello"))
+
+    def test_inline_references(self):
+        parser = ms.MailHTML()
+        parser.parse("""<head><style>div {background-image:url('cid:banner')}</style></head>
+                        <table background="cid:table"><tr><td style="background:url(CID:hero)">
+                        <img src="cid:logo%40example.invalid"><img src="cid:logo%40example.invalid">
+                        <img src="//cdn.invalid/cid:fake"><img hidden src="cid:hidden"><a href="cid:file">foo</a>
+                        <img src="cid:bad%0aid"><img src="cid:"><img src="cid:bad id">
+                        </td></tr></table>""")
+        self.assertEqual(parser.references, {"banner", "table", "hero", "logo@example.invalid"})
+
+    def test_html_does_not_hide_separate_inline_text(self):
+        message = EmailMessage(policy=policy.SMTP)
+        message.set_content("<p>Report</p>", subtype="html")
+        message.make_mixed()
+        footer = EmailMessage(policy=policy.SMTP)
+        footer.set_content("List footer")
+        message.attach(footer)
+        struct, registry = ms.email_structure(message)
+        result = ms.render_message(struct, lambda leaf, _: (registry[leaf["path"]], False), formatted=True)
+        self.assertNotIn("markup", result)
+        self.assertEqual(result["detail"], "Report\n\nList footer")
 
     def test_empty_alternatives_limit(self):
         message = message_from_bytes(build("Empty", body=""), policy=policy.SMTP)
@@ -606,7 +625,7 @@ class Helpers(unittest.TestCase):
         result = ms.render_message(struct, fetch, formatted=True)
         self.assertEqual(len(requests), ms.MAX_TEXT_FETCHES)
         self.assertTrue(result["truncated"])
-        self.assertEqual(result["formatted"], [])
+        self.assertNotIn("markup", result)
 
     def test_structure_parser(self):
         # The nested example from RFC 3501 section 7.4.2.
@@ -622,8 +641,7 @@ class Helpers(unittest.TestCase):
         self.assertEqual([x["path"] for x in ms.leaves(struct)], ["1.1.1", "1.1.2", "1.2", "2"])
         texts, attachments = ms.collect(struct)
         self.assertEqual([e["node"]["subtype"] for e in texts], ["plain"])
-        self.assertEqual([e["subtype"] for e in texts[0]["fallback"]] if False else
-                         [n["subtype"] for n in texts[0]["fallback"]], ["html"])
+        self.assertEqual([n["subtype"] for n in texts[0]["fallback"]], ["html"])
         self.assertEqual([ms.leaf_info(a) for a in attachments],
                          [{"part": "2", "name": "r\xe9sum\xe9.pdf", "type": "application/pdf", "size": 4096}])
 
@@ -820,56 +838,132 @@ class ImapTests(Base):
         fetches = [l for l in server.log if l.startswith("UID FETCH") and "BODY.PEEK[1" in l]
         self.assertEqual(len(fetches), 1)                             # only the plain part was fetched
         self.assertTrue(row["hasHTML"])
-        self.assertNotIn("formatted", row)
+        self.assertNotIn("markup", row)
+        self.assertNotIn("inlineImages", row)
         self.assertNotIn("BODY.PEEK[2]", " ".join(server.log))
         server.log.clear()
         rich = box.request("INBOX", {"op": "get", "id": "7:1", "format": "html"})["row"]
         self.assertTrue(rich["hasHTML"])
         self.assertEqual(rich["detail"], "HTML version")
-        self.assertTrue(rich["formatted"][-1]["bold"])
+        self.assertEqual(rich["markup"].strip(), "<p>HTML <b>version</b></p>")
+        self.assertEqual(rich["inlineImages"], {})
         self.assertEqual(rich["version"], row["version"])
         self.assertIn("BODY.PEEK[2]", " ".join(server.log))
         self.assertNotIn("BODY.PEEK[1]", " ".join(server.log))
         self.assertEqual(inbox.msgs[0].flags, set())
 
-    def test_html_alternative_inside_related_skips_resources(self):
-        message = message_from_bytes(build("Alt", body="Local only", html="<h1>Report</h1><img src='cid:logo'>"),
-                                     policy=policy.SMTP)
-        message.get_payload(1).add_related(b"image", maintype="image", subtype="png", cid="<logo>")
+    def test_html_alternative_batches_only_its_related_pictures(self):
+        markup = ("<h1>Report</h1><img src='cid:logo'><img src='cid:logo'>"
+                  "<img src='cid:chart%40example.invalid'><img src='cid:file'><img src='cid:svg'>"
+                  "<img src='cid:outside'><img src='https://remote.invalid/photo.png'>")
+        message = message_from_bytes(build("Alt", body="Local only", html=markup), policy=policy.SMTP)
+        html = message.get_payload(1)
+        for cid in ("logo", "unreferenced", "chart@example.invalid"):
+            html.add_related(PNG, maintype="image", subtype="png", cid=f"<{cid}>")
+        html.add_related(b"<svg/>", maintype="image", subtype="svg+xml", cid="<svg>")
+        html.add_related(PNG, maintype="image", subtype="png", cid="<file>",
+                         disposition="attachment", filename="attached.png")
         message.add_attachment("Attachment", subtype="html", filename="report.html")
+        message.add_attachment(PNG, maintype="image", subtype="png", cid="<outside>", disposition="inline")
         server = self.server(Folder(7, [Msg(1, message.as_bytes())]))
         box = self.mailbox(server)
+        plain = box.request("INBOX", {"op": "get", "id": "7:1"})["row"]
+        self.assertEqual(plain["detail"], "Local only")
+        self.assertNotIn("inlineImages", plain)
+        self.assertNotIn("BODY.PEEK[1.2.", " ".join(server.log))
+        server.log.clear()
         row = box.request("INBOX", {"op": "get", "id": "7:1", "format": "html"})["row"]
         self.assertEqual(row["detail"], "Report")
-        self.assertEqual(row["formatted"][0]["heading"], 1)
-        self.assertEqual([(a["part"], a["name"]) for a in row["attachments"]], [("2", "report.html")])
-        self.assertEqual(re.findall(r"BODY\.PEEK\[([\d.]+)\]", " ".join(server.log)), ["1.2.1"])
+        self.assertEqual(row["markup"].strip(), markup)
+        self.assertEqual({k: base64.b64decode(v) for k, v in row["inlineImages"].items()},
+                         {"logo": PNG, "chart@example.invalid": PNG})
+        self.assertEqual([(a["part"], a["name"]) for a in row["attachments"]],
+                         [("1.2.6", "attached.png"), ("2", "report.html"), ("3", "attachment")])
+        fetches = [re.findall(r"BODY\.PEEK\[([\d.]+)\]", cmd) for cmd in server.log if "BODY.PEEK[1" in cmd]
+        self.assertEqual(fetches, [["1.2.1"], ["1.2.2", "1.2.4"]])
+        self.assertEqual(server.stores, 0)
+
+    def test_inline_picture_caps_and_invalid_data(self):
+        markup = "<p>Report</p>" + "".join(f'<img src="cid:pic{n}">' for n in range(5))
+        message = message_from_bytes(build("Test", body=None, html=markup), policy=policy.SMTP)
+        for n, data in enumerate((b"<script>", PNG * 10, PNG, PNG, PNG)):
+            message.add_related(data, maintype="image", subtype="png", cid=f"<pic{n}>")
+        server = self.server(Folder(7, [Msg(1, message.as_bytes())]))
+        box = self.mailbox(server)
+        for limits in ({"MAX_INLINE_PARTS": 2}, {"INLINE_TOTAL_MAX": 120}):
+            server.log.clear()
+            with patch.multiple(ms, INLINE_PART_MAX=110, **limits):
+                row = box.request("INBOX", {"op": "get", "id": "7:1", "format": "html"})["row"]
+            self.assertEqual(row["inlineImages"], {"pic2": base64.b64encode(PNG).decode()})
+            self.assertEqual(re.findall(r"BODY\.PEEK\[([\d.]+)\]", " ".join(server.log)), ["1", "2", "4"])
+
+    def test_missing_inline_images_keep_message(self):
+        message = message_from_bytes(build("News", body=None, html='<p>News</p><img src="cid:art">'),
+                                     policy=policy.SMTP)
+        message.add_related(PNG, maintype="image", subtype="png", cid="<art>")
+        box = self.mailbox(self.server(Folder(7, [Msg(1, message.as_bytes())])))
+        fetch = ms.Imap.fetch
+
+        def refused(conn, spec, items, by_uid=True):
+            if "BODY.PEEK[2]" in items:
+                raise ms.MailError("No such part")
+            return fetch(conn, spec, items, by_uid)
+
+        with patch.object(ms.Imap, "fetch", refused):
+            row = box.request("INBOX", {"op": "get", "id": "7:1", "format": "html"})["row"]
+        self.assertEqual(row["detail"], "News")
+        self.assertEqual(row["inlineImages"], {})
+        self.assertIn("cid:art", row["markup"])
 
     def test_no_toggle_for_html_attachment(self):
         message = message_from_bytes(build("Text only", body="Read me"), policy=policy.SMTP)
         message.add_attachment("<h2>File</h2>", subtype="html", filename="details.html")
-        box = self.mailbox(self.server(Folder(7, [Msg(1, message.as_bytes())])))
-        row = box.request("INBOX", {"op": "get", "id": "7:1"})["row"]
+        attachment = message_from_bytes(build("File", html="<p>Other document</p>"), policy=policy.SMTP)
+        attachment["Content-Disposition"] = "attachment"
+        message.attach(attachment)
+        server = self.server(Folder(7, [Msg(1, message.as_bytes())]))
+        box = self.mailbox(server)
+        row = box.request("INBOX", {"op": "get", "id": "7:1", "format": "html"})["row"]
         self.assertFalse(row["hasHTML"])
+        self.assertNotIn("markup", row)
         self.assertEqual(row["detail"], "Read me")
         self.assertEqual(row["attachments"][0]["name"], "details.html")
+        self.assertEqual(re.findall(r"BODY\.PEEK\[([\d.]+)\]", " ".join(server.log)), ["1"])
+
+    def test_image_only_related_named_root(self):
+        message = message_from_bytes(build("Alt", body=None, html='<img src="cid:ad" alt="Concert program">'),
+                                     policy=policy.SMTP)
+        message.add_related(PNG, maintype="image", subtype="png", cid="<ad>")
+        message.get_payload(0)["Content-ID"] = "<main>"
+        message.get_payload().reverse()
+        message.set_param("start", "<main>")
+        server = self.server(Folder(7, [Msg(1, message.as_bytes())]))
+        box = self.mailbox(server)
+        plain = box.request("INBOX", {"op": "get", "id": "7:1"})["row"]
+        self.assertEqual(plain["detail"], "Concert program")
+        self.assertNotIn("BODY.PEEK[1]", " ".join(server.log))
+        rich = box.request("INBOX", {"op": "get", "id": "7:1", "format": "html"})["row"]
+        self.assertEqual(rich["detail"], "Concert program")
+        self.assertEqual(rich["inlineImages"], {"ad": base64.b64encode(PNG).decode()})
 
     def test_empty_html_keeps_plain_fallback(self):
         message = build("Image", body="Plain version",
-                        html='<img src="https://trap.invalid"><div hidden>trap</div>')
+                        html='<img src="https://trap.invalid" alt="Artwork"><div hidden>trap</div>')
         box = self.mailbox(self.server(Folder(7, [Msg(1, message)])))
         row = box.request("INBOX", {"op": "get", "id": "7:1", "format": "html"})["row"]
         self.assertFalse(row["html"])
-        self.assertEqual(row["formatted"], [])
+        self.assertIn("https://trap.invalid", row["markup"])
+        self.assertEqual(row["inlineImages"], {})
         self.assertEqual(row["detail"], "Plain version")
 
-    def test_html_run_cap_does_not_drop_attachments(self):
+    def test_html_size_cap_does_not_drop_attachments(self):
         raw = build("Long", html="<b>A</b>B" * 40, attachments=[("file.bin", b"x")])
         box = self.mailbox(self.server(Folder(7, [Msg(1, raw)])))
-        with patch.object(ms, "MAX_FORMAT_RUNS", 10):
+        with patch.object(ms, "TEXT_PART_MAX", 100):
             row = box.request("INBOX", {"op": "get", "id": "7:1", "format": "html"})["row"]
         self.assertTrue(row["truncated"])
-        self.assertEqual(len(row["formatted"]), 10)
+        self.assertNotIn("markup", row)
+        self.assertIn("A", row["detail"])
         self.assertEqual(row["attachments"][0]["name"], "file.bin")
 
     def test_get_html_only_and_html_fallback(self):
@@ -1158,7 +1252,20 @@ class PopTests(Base):
         rich = box.request("INBOX", {"op": "get", "id": "UID006", "format": "html"})["row"]
         self.assertTrue(rich["hasHTML"])
         self.assertEqual(rich["detail"], "Only html")
-        self.assertTrue(rich["formatted"][-1]["italic"])
+        self.assertEqual(rich["markup"].strip(), "<p>Only <i>html</i></p>")
+        self.assertFalse(any(l.startswith("DELE") for l in server.log))
+
+    def test_pop_related_images(self):
+        server = self.server()
+        message = message_from_bytes(build("News", body=None, html='<img src="cid:art">'), policy=policy.SMTP)
+        message.add_related(PNG, maintype="image", subtype="png", cid="<art>")
+        message.add_related(PNG, maintype="image", subtype="png", cid="<skip>")
+        self.msgs.append(("UID005", message.as_bytes()))
+        box = self.mailbox(server, "pop")
+        rich = box.request("INBOX", {"op": "get", "id": "UID005", "format": "html"})["row"]
+        self.assertEqual(rich["markup"].strip(), '<img src="cid:art">')
+        self.assertEqual(rich["inlineImages"], {"art": base64.b64encode(PNG).decode()})
+        self.assertEqual(sum(line.startswith("RETR ") for line in server.log), 1)
         self.assertFalse(any(l.startswith("DELE") for l in server.log))
 
     def test_flags_are_local_and_verified(self):

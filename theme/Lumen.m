@@ -470,9 +470,19 @@ static LMAppearance applicationAppearance(void) {
     return appearance;
 }
 
+// A document renderer can opt in to the standard read-only selection menu.
+@interface NSView (LMDocumentSelection)
+- (BOOL)lumenSelectableDocument;
+@end
+
+static BOOL selectableDocument(NSView *view) {
+    return [view respondsToSelector:@selector(lumenSelectableDocument)] && [view lumenSelectableDocument];
+}
+
 // Handle standard AppKit field editors even when the application has no
 // Edit menu. Leave custom editors, terminal emulators and their bindings alone.
 static BOOL standardEditor(NSTextView *editor) {
+    if (selectableDocument(editor)) return YES;
     if (![editor isKindOfClass:[NSTextView class]] || ![editor isSelectable]) return NO;
     if ([editor isFieldEditor]) return YES;
     return [editor methodForSelector:@selector(menuForEvent:)] ==
@@ -490,6 +500,8 @@ static BOOL protectedEditor(NSTextView *editor) {
 
 static BOOL canEditText(NSTextView *editor, SEL action) {
     if (sel_isEqual(action, @selector(selectAll:))) return [[editor string] length] > 0;
+    if (selectableDocument(editor))
+        return sel_isEqual(action, @selector(copy:)) && [editor selectedRange].length > 0;
     if (sel_isEqual(action, @selector(paste:))) return [editor isEditable];
     if (protectedEditor(editor) || ![editor selectedRange].length) return NO;
     return [editor isEditable] || sel_isEqual(action, @selector(copy:));
@@ -632,7 +644,7 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
         if (![field isEnabled] || ![field isSelectable] || [field menu]) return NO;
         if (![field currentEditor] && ![window makeFirstResponder:field]) return NO;
         editor = (id)[field currentEditor];
-    } else if ([hit isKindOfClass:[NSTextView class]]) {
+    } else if ([hit isKindOfClass:[NSTextView class]] || selectableDocument(hit)) {
         editor = (id)hit;
     }
     if (!standardEditor(editor)) return NO;
@@ -642,7 +654,7 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
     NSString *titles[] = {@"Cut", @"Copy", @"Paste", @"Select All"};
     SEL actions[] = {@selector(cut:), @selector(copy:), @selector(paste:), @selector(selectAll:)};
     for (int i = 0; i < 4; i++) {
-        if (i < 2 && protectedEditor(editor)) continue;
+        if (i < 2 && !selectableDocument(editor) && protectedEditor(editor)) continue;
         if ((i == 0 || i == 2) && ![editor isEditable]) continue;
         NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:titles[i] action:actions[i] keyEquivalent:keys[i]] autorelease];
         [menu addObject:item];

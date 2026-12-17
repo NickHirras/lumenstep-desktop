@@ -14,7 +14,8 @@ Reads never change server state: IMAP uses EXAMINE and BODY.PEEK, POP3 never
 issues DELE.  Large mailboxes are paged newest first with bounded FETCHes of
 headers only; bodies and attachments are fetched per part with size caps.
 The default get returns plain detail and hasHTML. A get with format="html"
-returns native text runs under formatted, never a document to be executed.
+also supplies untrusted markup and referenced MIME pictures to the isolated
+renderer. This service never follows URLs or decodes pixels.
 Writes (read/unread/star/unstar/send) must be called only after the host has
 shown the user an approval.  Flag changes check the row version, then re-read
 the flags and report success only when the server confirms them.  Uncertain
@@ -48,7 +49,9 @@ HEADER_BYTES = 4096           # header block fetched per row
 TEXT_PART_MAX = 384 << 10     # per displayed text part
 TEXT_TOTAL_MAX = 768 << 10    # all displayed text of one message
 MAX_TEXT_FETCHES = 12         # cap round trips even for many empty MIME alternatives
-MAX_FORMAT_RUNS = 2048        # bound the native attributed string layout cost
+MAX_INLINE_PARTS = 16         # all in one bounded IMAP FETCH
+INLINE_PART_MAX = 512 << 10   # before transfer decoding on IMAP
+INLINE_TOTAL_MAX = 1536 << 10
 ATTACHMENT_MAX = 25 << 20     # decoded attachment size
 CHUNK = 1 << 20
 PAGE_MAX = 200
@@ -212,8 +215,8 @@ def mail_row(source, rid, version, head, kind, unread, star, **extra):
 
 
 def web_link(value):
-    """Keep only absolute HTTP(S) destinations, without credentials or hidden controls."""
-    if not value or len(value) > 2048 or clean(value) != value or re.search(r'[\s\\<>"\x00-\x1f]', value):
+    """Keep short HTTP(S) destinations in the text fallback, omit long tracking URLs."""
+    if not value or len(value) > 80 or clean(value) != value or re.search(r'[\s\\<>"\x00-\x1f]', value):
         return None
     try:
         url = urllib.parse.urlsplit(value)
@@ -225,27 +228,45 @@ def web_link(value):
     return None
 
 
+def content_id(value):
+    """Normalized Content-ID, without the MIME delimiters."""
+    cid = text_of(value).strip()
+    if cid.startswith("<") and cid.endswith(">"):
+        cid = cid[1:-1]
+    return cid if re.fullmatch(r"[\x21-\x7e]{1,255}", cid) and "<" not in cid and ">" not in cid else None
+
+
 class MailHTML(html.parser.HTMLParser):
-    """Translate message markup into inert native text runs. Never instantiate a web view."""
+    """Extract fallback text and CID references. Not an HTML sanitizer."""
     SKIP = {"script", "style", "head", "title", "template", "noscript", "svg", "iframe",
             "object", "audio", "video", "button", "select", "textarea", "canvas"}
     VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
             "meta", "param", "source", "track", "wbr"}
     LINE = {"br", "tr", "li", "div", "section", "article", "hr", "header", "footer"}
     PARAGRAPH = {"p", "table", "ul", "ol", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6"}
-    NORMAL = dict(bold=False, italic=False, heading=0, quote=False, code=False)
     HIDDEN = re.compile(r"(?:^|;)(?:display:none|visibility:hidden|mso-hide:all|"
                         r"(?:opacity|font-size|max-height):0(?:px|pt|em|%)?)(?:!important)?(?:;|$)")
+    CSS_IMAGE = re.compile(r"""url\(\s*["']?(cid:[^"'\s)]+)""", re.I)
 
-    def __init__(self, limit=MAX_FORMAT_RUNS, remaining=TEXT_TOTAL_MAX):
+    def __init__(self, remaining=TEXT_TOTAL_MAX):
         super().__init__(convert_charrefs=True)
         self.stack = []
-        self.style = self.NORMAL
-        self.hidden = self.pre = self.truncated = False
+        self.hidden = self.pre = self.truncated = self.pictures = False
         self.pending = ""
-        self.runs = []
-        self.limit = limit
+        self.parts = []
+        self.alt = []
+        self.references = set()
         self.remaining = remaining
+
+    def image(self, url):
+        url = (url or "").strip()
+        if url[:4].lower() == "cid:":
+            cid = content_id(urllib.parse.unquote(url[4:]))
+            if cid:
+                self.references.add(cid)
+                self.pictures = True
+        elif url.lower().startswith(("https://", "http://", "data:image/", "//")):
+            self.pictures = True
 
     def boundary(self, tag):
         if tag in self.PARAGRAPH:
@@ -258,56 +279,60 @@ class MailHTML(html.parser.HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag == "body" and self.hidden:
             self.handle_endtag("head")  # tolerate an omitted </head>
-        if tag in self.VOID:
-            if not self.hidden:
-                self.boundary(tag)
-            return
-        # These tags commonly omit their optional closing tags in newsletters.
         if self.stack and tag in ("li", "p", "tr", "td", "th") and self.stack[-1][0] == tag:
             self.handle_endtag(tag)
         if len(self.stack) >= 96:
             raise ValueError("HTML nesting limit")
-        self.stack.append((tag, self.style, self.hidden, self.pre))
-        if self.hidden:
-            return
         attrs = dict(attrs)
-        css = "".join((attrs.get("style") or "").lower().split())
-        self.hidden = tag in self.SKIP or "hidden" in attrs or bool(self.HIDDEN.search(css))
-        if self.hidden:
+        style = attrs.get("style") or ""
+        hidden = self.hidden or tag in self.SKIP or "hidden" in attrs or bool(
+            self.HIDDEN.search("".join(style.lower().split())))
+        if not hidden:
+            self.boundary(tag)
+            if tag == "img":
+                self.image(attrs.get("src"))
+                label = clean(attrs.get("alt") or "", 120)
+                if label and label not in self.alt and len(self.alt) < 12:
+                    self.alt.append(label)
+            if "background" in attrs:
+                self.image(attrs["background"])
+            for url in self.CSS_IMAGE.findall(style):
+                self.image(url)
+        if tag in self.VOID:
             return
-        self.boundary(tag)
-        self.style = self.style.copy()
-        if tag in ("strong", "b", "th") or re.search(r"(?:^|;)font-weight:(?:bold|[6-9]00)", css):
-            self.style["bold"] = True
-        if tag in ("em", "i", "cite") or "font-style:italic" in css:
-            self.style["italic"] = True
-        if tag in ("pre", "code", "kbd", "samp"):
-            self.style["code"] = True
+        link = web_link(attrs.get("href")) if tag == "a" and not hidden else None
+        self.stack.append((tag, self.hidden, self.pre, link, len(self.parts)))
+        self.hidden = hidden
         if tag == "pre":
             self.pre = True
-        if tag == "blockquote":
-            self.style["quote"] = True
-        if re.fullmatch("h[1-6]", tag):
-            self.style["heading"] = int(tag[1])
-        if tag == "a":
-            self.style.pop("link", None)
-            link = web_link(attrs.get("href"))
-            if link:
-                self.style["link"] = link
         if tag == "li":
             self.handle_data("• ")
 
     def handle_endtag(self, tag):
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:
+                _, hidden, pre, link, start = self.stack[i]
                 if not self.hidden:
                     self.boundary(tag)
-                _, self.style, self.hidden, self.pre = self.stack[i]
+                    if link and len(self.parts) > start and "".join(self.parts[start:]).strip() != link:
+                        self.append(" (" + link + ")")
+                self.hidden, self.pre = hidden, pre
                 del self.stack[i:]
                 break
 
+    def append(self, text):
+        if len(text) > self.remaining:
+            self.parts.append(text[:self.remaining])
+            self.remaining = 0
+            raise ValueError("HTML text limit")
+        self.parts.append(text)
+        self.remaining -= len(text)
+
     def handle_data(self, data):
         if self.hidden:
+            if self.stack and self.stack[-1][0] == "style":
+                for url in self.CSS_IMAGE.findall(data):
+                    self.image(url)
             return
         text = clean(data, multiline=True).replace("\xa0", " ")
         if not self.pre:
@@ -316,19 +341,10 @@ class MailHTML(html.parser.HTMLParser):
             text = " ".join(text.split())
         if not text:
             return
-        if self.runs:
+        if self.parts:
             text = self.pending + text
         self.pending = " " if not self.pre and data[-1:].isspace() else ""
-        # Group equal styles without re-copying the accumulated text on each tag.
-        if not self.runs or self.runs[-1][0] != self.style:
-            if len(self.runs) >= self.limit:
-                raise ValueError("HTML run limit")
-            self.remaining -= len(self.style.get("link", ""))
-            self.runs.append((self.style, []))
-        self.remaining -= len(text)
-        if self.remaining < 0:
-            raise ValueError("HTML size limit")
-        self.runs[-1][1].append(text)
+        self.append(text)
 
     def parse(self, markup):
         try:
@@ -336,23 +352,11 @@ class MailHTML(html.parser.HTMLParser):
             self.close()
         except (ValueError, AssertionError):
             self.truncated = True
-        return [dict(style, text="".join(parts)) for style, parts in self.runs if parts]
-
-
-def readable_text(runs):
-    """Expose destinations in plain text even when an anchor spans multiple styles."""
-    parts, link, start = [], None, 0
-    for run in [*runs, {}]:
-        if link != run.get("link"):
-            if link and "".join(parts[start:]).strip() != link:
-                parts.append(" (" + link[:200] + ")")
-            link, start = run.get("link"), len(parts)
-        parts.append(run.get("text", ""))
-    return "".join(parts).strip()
+        return "".join(self.parts).strip()
 
 
 def html_to_text(markup):
-    return readable_text(MailHTML().parse(markup))
+    return MailHTML().parse(markup)
 
 
 def decode_transfer(data, encoding):
@@ -408,7 +412,10 @@ def parse_body(item, path="", depth=0, budget=None):
                                    depth + 1, budget))
             i += 1
         sub = text_of(item[i]).lower() if i < len(item) else "mixed"
-        return {"multi": True, "subtype": sub, "children": kids}
+        params = params_of(item[i + 1]) if sub == "related" and i + 1 < len(item) else {}
+        disposition = item[i + 2] if i + 2 < len(item) else None
+        return {"multi": True, "subtype": sub, "children": kids, "start": content_id(params.get("start")),
+                "disp": text_of(disposition[0]).lower() if isinstance(disposition, list) and disposition else None}
     kind, sub = text_of(item[0]).lower(), text_of(item[1]).lower()
     params = params_of(item[2])
     index = 9 if kind == "text" else 11 if (kind, sub) == ("message", "rfc822") else 8
@@ -424,7 +431,7 @@ def parse_body(item, path="", depth=0, budget=None):
     name = dparams.get("filename") or params.get("name")
     return {"multi": False, "path": path or "1", "type": kind, "subtype": sub,
             "charset": params.get("charset"), "enc": text_of(item[5]).lower(),
-            "size": size, "disp": disp, "name": name, "cid": item[3] is not None}
+            "size": size, "disp": disp, "name": name, "cid": content_id(item[3])}
 
 
 def leaves(node):
@@ -442,17 +449,32 @@ def leaf_info(node):
             "type": clean(ctype, 100), "size": node["size"]}
 
 
-def collect(node, parent=None, preferred="plain"):
-    """(text entries, attachment leaves) shown for a node."""
+def collect(node, preferred="plain", related=()):
+    """Pair each selectable text part with pictures from its own related branch."""
+    if node.get("disp") == "attachment":
+        return [], list(leaves(node))
     if not node["multi"]:
         is_text = node["type"] == "text" and node["subtype"] in ("plain", "html")
-        if is_text and node["disp"] != "attachment" and not node["name"]:
-            return [{"node": node, "fallback": []}], []
-        if node["cid"] and node["disp"] != "attachment" and parent == "related":
-            return [], []
+        if is_text and not node["name"]:
+            return [{"node": dict(node, related=related), "fallback": []}], []
         return [], [node]
     sub = node["subtype"]
-    kids = [collect(c, sub, preferred) for c in node["children"]]
+    if sub == "related" and node["children"]:
+        children = node["children"]
+        start = node.get("start")
+        root = next((c for c in children if start and c.get("cid") == start), children[0])
+        resources, attachments = [], []
+        for child in children:
+            if child is root:
+                continue
+            for leaf in leaves(child):
+                if leaf["disp"] == "attachment" or not leaf["cid"]:
+                    attachments.append(leaf)
+                elif child is leaf and leaf["type"] == "image":
+                    resources.append(leaf)
+        entries, files = collect(root, preferred, tuple(resources) + related)
+        return entries, files + attachments
+    kids = [collect(c, preferred, related) for c in node["children"]]
     attachments = [a for _, atts in kids for a in atts]
     if sub == "alternative":
         pick = next((k for k in kids if any(e["node"]["subtype"] == preferred for e in k[0])),
@@ -466,19 +488,48 @@ def collect(node, parent=None, preferred="plain"):
     return [e for texts, _ in kids for e in texts][:6], attachments
 
 
-def render_message(struct, fetch_part, formatted=False):
-    """Read bounded text parts, requesting the HTML alternative only on demand."""
+def inline_images(related, references, fetch_images):
+    """Select by Content-ID, but request only locally generated part numbers."""
+    selected = {}
+    budget = INLINE_TOTAL_MAX
+    for leaf in related:
+        cid, size = leaf["cid"], leaf["size"]
+        if (cid in references and cid not in selected and 0 < size <= min(INLINE_PART_MAX, budget)
+                and leaf["subtype"] in ("jpeg", "jpg", "png", "gif", "webp")):
+            selected[cid] = leaf
+            budget -= size
+            if len(selected) >= MAX_INLINE_PARTS:
+                break
+    if not selected:
+        return {}
+    parts = fetch_images(selected.values())
+    images = {}
+    for cid, leaf in selected.items():
+        data = parts.get(leaf["path"])
+        if not isinstance(data, bytes) or len(data) != leaf["size"]:
+            continue
+        data = decode_transfer(data, leaf["enc"])
+        # Do not pass HTML or SVG disguised as an image to the renderer.
+        if (data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a"))
+                or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")):
+            images[cid] = base64.b64encode(data).decode("ascii")
+    return images
+
+
+def render_message(struct, fetch_part, formatted=False, fetch_images=None):
+    """Prefer the requested alternative, deriving fallback text from the same bytes."""
     texts, attachments = collect(struct, preferred="html" if formatted else "plain")
     has_html = any(leaf["subtype"] == "html" for entry in texts
                    for leaf in [entry["node"], *entry["fallback"]])
     budget = remaining = TEXT_TOTAL_MAX
     fetches = 0
     truncated = from_html = False
-    runs, pieces = [], []
+    pieces = []
+    document = None
     for entry in texts:
+        alt = []
         for leaf in [entry["node"], *entry["fallback"]]:
-            if (fetches >= MAX_TEXT_FETCHES or budget <= 0 or remaining <= 0
-                    or len(runs) >= MAX_FORMAT_RUNS):
+            if fetches >= MAX_TEXT_FETCHES or budget <= 0 or remaining <= 0:
                 truncated = True
                 break
             fetches += 1
@@ -487,11 +538,17 @@ def render_message(struct, fetch_part, formatted=False):
             truncated |= cut
             text = decode_bytes(data, leaf["charset"])
             if leaf["subtype"] == "html":
-                parser = MailHTML(MAX_FORMAT_RUNS - len(runs), remaining)
-                part = parser.parse(text)
+                parser = MailHTML(remaining)
+                fallback = parser.parse(text)
                 remaining = parser.remaining
                 truncated |= parser.truncated
-                text = readable_text(part)
+                # Image-only newsletters can have a useful plain alternative.
+                # Preserve the original markup even when we need that fallback.
+                if formatted and document is None and (fallback or parser.pictures):
+                    document = text, leaf["related"], parser.references
+                if not alt:
+                    alt = parser.alt
+                text = fallback
                 if text:
                     from_html = True
             else:
@@ -499,19 +556,22 @@ def render_message(struct, fetch_part, formatted=False):
                 truncated |= len(text) > remaining
                 text = text[:remaining]
                 remaining -= len(text)
-                part = [dict(MailHTML.NORMAL, text=text)]
             if text:
                 pieces.append(text)
-                if formatted:
-                    if runs:
-                        part[0]["text"] = "\n\n" + part[0]["text"]
-                    runs.extend(part)
                 break
+        else:
+            if alt:
+                pieces.append("\n".join(alt))
+                from_html = True
     detail = "\n\n".join(pieces)
     result = dict(detail=detail, preview=clean(detail, 140), truncated=truncated, html=from_html,
                   hasHTML=has_html, attachments=[leaf_info(a) for a in attachments[:100]])
-    if formatted:
-        result["formatted"] = runs if from_html else []
+    # A single layout must not cover up another inline message part (for
+    # example a mailing list footer), or hide the truncation notice.
+    if document and len(texts) == 1 and not truncated:
+        markup, related, references = document
+        result["markup"] = markup
+        result["inlineImages"] = inline_images(related, references, fetch_images) if fetch_images else {}
     return result
 
 
@@ -1085,7 +1145,8 @@ def email_structure(msg):
         if depth < 8 and part.get_content_maintype() == "multipart" and part.is_multipart():
             kids = [walk(child, f"{path}.{i}" if path else str(i), depth + 1)
                     for i, child in enumerate(part.iter_parts(), 1)]
-            return {"multi": True, "subtype": part.get_content_subtype(), "children": kids}
+            return {"multi": True, "subtype": part.get_content_subtype(), "children": kids,
+                    "start": content_id(part.get_param("start")), "disp": part.get_content_disposition()}
         try:
             if part.get_content_type() == "message/rfc822":
                 data = part.get_payload(0).as_bytes()
@@ -1099,7 +1160,7 @@ def email_structure(msg):
                 "subtype": part.get_content_subtype(), "charset": part.get_content_charset(),
                 "enc": "", "size": len(data), "disp": part.get_content_disposition(),
                 "name": decode_words(str(name)) if name else None,
-                "cid": part["content-id"] is not None}
+                "cid": content_id(part["content-id"])}
 
     return walk(msg, "", 0), registry
 
@@ -1441,10 +1502,24 @@ class Mailbox:
                 return b"", False
             data = b""
             for _, m in conn.fetch(str(uid), f"BODY.PEEK[{leaf['path']}]<0.{want}>"):
-                if isinstance(m.get(leaf["path"]), bytes):
+                if m.get("UID") == str(uid) and isinstance(m.get(leaf["path"]), bytes):
                     data = m[leaf["path"]]
-            return decode_transfer(data, leaf["enc"]), size > want
-        return {"row": {**row, **render_message(struct, part, formatted)}}
+            return decode_transfer(data[:want], leaf["enc"]), size > want or len(data) > want
+
+        def images(selected):
+            items = " ".join(f"BODY.PEEK[{leaf['path']}]<0.{leaf['size']}>" for leaf in selected)
+            parts = {}
+            try:
+                for _, result in conn.fetch(str(uid), items):
+                    if result.get("UID") == str(uid):
+                        parts.update(result)
+            except Lost:
+                self._drop()  # the message itself is already complete
+            except MailError:
+                pass
+            return parts
+
+        return {"row": {**row, **render_message(struct, part, formatted, images)}}
 
     # ---------------------------------------------------------------- attachment
     def _attachment(self, folder, req):
@@ -1666,7 +1741,7 @@ class Mailbox:
         def part(leaf, limit):
             data = registry.get(leaf["path"], b"")
             return data[:limit], len(data) > limit
-        return {"row": {**row, **render_message(struct, part, formatted)}}
+        return {"row": {**row, **render_message(struct, part, formatted, lambda _: registry)}}
 
     def _pop_attachment(self, conn, uidl, part):
         _, msg = self._pop_message(conn, uidl)

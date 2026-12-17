@@ -15,4 +15,6 @@ podman run --pull=never --rm --init --network=none -e LUMEN_TEST_APPEARANCE -v "
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out/mail:/work/build/mail:ro" \
     -v "$PWD/$out/results:/out" "$image" \
     bash -ec 'gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Wno-unused -I/work/gnumail -o /tmp/core-test /work/gnumail/core-test.m /work/gnumail/LMailCore.m $(gnustep-config --base-libs) && /tmp/core-test &&
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Wno-unused -o /tmp/document-test /work/gnumail/LMDocumentView.m /work/gnumail/document-test.m $(pkg-config --cflags --libs poppler-glib cairo) $(gnustep-config --gui-libs) &&
+        xvfb-run -a /tmp/document-test &&
         xvfb-run -a -s "-screen 0 1440x960x24" bash /work/gnumail/online-check.sh'

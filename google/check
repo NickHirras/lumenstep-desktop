@@ -25,6 +25,8 @@ python3 -B test_goa.py
 python3 -B test_hub.py
 timeout 30 dbus-run-session -- bash client-test
 python3 -B test_mailbox_service.py
+python3 -B /src/gnumail/test_mail_pictures.py
+python3 -B /src/gnumail/test_mail_layout.py
 python3 -B test_release.py
 framework=$(find /usr/lib -type d -name FSNode.framework -print -quit)
 gcc $(gnustep-config --objc-flags) -Wno-unused-function -std=gnu11 -I "$framework/Versions/1/Headers" -o /tmp/drive-test /src/files/drive-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0)

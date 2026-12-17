@@ -80,11 +80,15 @@ for app in calendar contacts files mail; do
         grim "$XDG_RUNTIME_DIR/$app-$mode.png"
     done
     if [[ $app == mail ]]; then
-        click 927 360
-        grep -q '^Mail format: HTML runs=9' "$XDG_RUNTIME_DIR/mail.log"
+        grep -q '^Mail format: HTML remote=1 loaded=0' "$XDG_RUNTIME_DIR/mail.log"
         grim "$XDG_RUNTIME_DIR/mail-html-dark.png"
-        click 856 360
-        grep -q '^Mail format: text' "$XDG_RUNTIME_DIR/mail.log"
+        click 1205 109
+        grep -q '^Reading settings: open' "$XDG_RUNTIME_DIR/mail.log"
+        grim "$XDG_RUNTIME_DIR/mail-reading-dark.png"
+        click 1340 221
+        grep -q '^Reading preference: text' "$XDG_RUNTIME_DIR/mail.log"
+        click 1376 170
+        grep -q '^Reading settings: closed' "$XDG_RUNTIME_DIR/mail.log"
         click 554 365  # m1 has enough text to scroll the reader
         grep -q '^Mail selected: m1$' "$XDG_RUNTIME_DIR/mail.log"
         # With the same vertical delta, only a physical wheel gets a full

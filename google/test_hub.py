@@ -67,10 +67,10 @@ class LibraryTests(unittest.TestCase):
         opened = self.command("get", id=row["id"])["row"]
         self.assertIn("Bring prints.", opened["detail"])
         self.assertTrue(opened["hasHTML"])
-        self.assertNotIn("formatted", opened)
+        self.assertNotIn("markup", opened)
         rich = self.command("get", id=row["id"], format="html")["row"]
-        self.assertEqual(rich["formatted"][0]["text"], "Bring prints.")
-        self.assertTrue(rich["formatted"][0]["bold"])
+        self.assertEqual(rich["markup"].strip(), "<strong>Bring prints.</strong>")
+        self.assertEqual(rich["inlineImages"], {})
         self.assertEqual(self.command("get", id=row["id"])["row"], opened)
         self.assertEqual(server.stores, 0)
         with patch.object(hub, "review", return_value=True):

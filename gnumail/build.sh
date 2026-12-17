@@ -9,4 +9,5 @@ gcc $flags -std=gnu11 -shared -o "$bundle/MailDemo" gnumail/MailDemo.m $(gnustep
 # LumenMail is the installed personal Mail app. It ships beside the GNUMail
 # plug-in so both reach installs and test images through /opt/MailDemo.bundle.
 gcc $flags -std=gnu11 -Wall -Wno-unused-function -Ikit -Ignumail -o "$bundle/LumenMail" \
-    gnumail/LumenMail.m gnumail/LMailCore.m $(gnustep-config --gui-libs)
+    gnumail/LumenMail.m gnumail/LMailCore.m gnumail/LMDocumentView.m gnumail/LMLayoutJob.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs poppler-glib cairo)
+install -m644 gnumail/{mail_layout,mail_pictures}.py "$bundle/Resources/"

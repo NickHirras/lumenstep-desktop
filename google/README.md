@@ -14,11 +14,19 @@ A working browser, session D-Bus and unlocked keyring are required for Google si
 
 | App | Behavior |
 | --- | --- |
-| Mail | Browse IMAP folders, including Gmail’s All Mail when exposed by IMAP. Newest headers arrive first. Scroll for older pages or search the selected mailbox on the server. Bodies and attachments load on demand. Reading leaves flags unchanged. Use Mark Read or Mark Unread and Star to change them. Compose, reply and forward send plain text to one recipient. Drafts stay local. Mail opens in Text. When a message includes HTML, select HTML to load its formatted text on demand. Headings, lists, quotes and emphasis use native fonts and colors. Links show their destinations as text. Images, scripts and external resources stay disabled. Switch back to Text without another download. Sending attachments is unavailable. Individual downloads are limited to 25 MB. SMTP delivery does not guarantee an automatic Sent copy on independent servers. |
+| Mail | Browse IMAP folders, including Gmail’s All Mail when exposed by IMAP. Newest headers arrive first. Scroll for older pages or search the selected mailbox on the server. Bodies and attachments load on demand. Reading leaves flags unchanged. Use Mark Read or Mark Unread and Star to change them. Compose, reply and forward send plain text to one recipient. Drafts stay local. Choose HTML or Plain Text in **Reading**. Sending attachments is unavailable. Individual downloads are limited to 25 MB. SMTP delivery does not guarantee an automatic Sent copy on independent servers. |
 | POP | Browse by page with a local header cache. Search covers the latest 200 messages. Read and star state stay on this computer. LumenStep does not delete mail from the server. |
 | Contacts | Select an address book under its account. Search across that book and export a card. Online changes cover first and last names, primary email and mobile. Lists, favorites, photos and importing vCards remain local features. |
 | Calendar | See online and local events in the same month, week and day views. Show or hide individual calendars. Create or change personal events on writable calendars. Recurrences, meetings with attendees or organizers and protected events are read-only here. Local reminders remain available. |
 | Files | Choose a Google Drive by its account address. Folder search stays in the open directory. Open a file or press Space to fetch it. Supported Google document shortcuts open in the browser. |
+
+### Reading messages
+
+Mail uses HTML by default when a message has it. Choose **Reading** in the toolbar or **Mail → Reading Settings** to set a preference for all accounts. **Plain Text** uses the sender’s text version when available. Mail remembers both choices across restarts.
+
+Pictures included in the message can appear immediately in HTML. Remote pictures stay hidden until you choose **Load Pictures** for the open message or enable **Load remote pictures automatically** in Reading Settings. Loading a picture contacts its host directly and can reveal your IP address and when you opened the message. The option applies to every sender, including senders you don’t know.
+
+Mail lays out a static copy in an offline worker. You can select text and follow web links after confirming the destination. Scripts, interactive forms, external stylesheets and remote fonts are disabled. The picture downloader accepts public HTTPS sources for PNG, JPEG, GIF and WebP, with limits of 32 pictures, 2 MiB each and 8 MiB in total. Animations show a single frame. Complex layouts can differ from a browser. If Mail can’t render a message, it quietly shows the available text and leaves your preference unchanged.
 
 ### Drive and large folders
 
