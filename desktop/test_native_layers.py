@@ -61,6 +61,28 @@ class LayerTest(unittest.TestCase):
         subprocess.run(['grim', '-s', '1', str(shell.OUT/'identify.png')], check=True)
         subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--off'], check=True)
         wait_for(lambda: layers.sizes.keys() == {'HEADLESS-2'})
+
+        # Measure the change in work area, independent of the client frame.
+        # A small dock frees 14 points. Dodge also frees the bottom margin.
+        client = shell.Gtk.Window(title='Work area probe')
+        client.set_decorated(False)
+        client.maximize()
+        client.show()
+        try:
+            wait_for(lambda: client.get_allocated_width() == 1280)
+            baseline = client.get_allocated_height()
+            desktop.preferences.update('size', 0)
+            wait_for(lambda: client.get_allocated_height() == baseline + 14)
+            desktop.preferences.update('dodge', 1)
+            wait_for(lambda: client.get_allocated_height() == baseline + 78 + 13)
+            desktop.preferences.update('dodge', 0)
+            desktop.preferences.update('size', 2)
+            wait_for(lambda: client.get_allocated_height() == baseline)
+            self.assertIn(b'Work area probe', subprocess.check_output(
+                ['wlrctl', 'toplevel', 'list', 'state:active']))
+        finally:
+            client.destroy()
+        wait_for(lambda: not desktop._transient_order)
         subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--on', '--transform', '90',
                         '--pos', '1280,0', '--scale', '1.5'], check=True)
         wait_for(lambda: layers.sizes.get('HEADLESS-1') == (480, 853))
@@ -68,11 +90,6 @@ class LayerTest(unittest.TestCase):
         desktop.background = 'Dawn'
         layers.update_wallpaper()
         wait_for(lambda: capture('HEADLESS-2').getpixel((100, 200))[0] > 120)
-        large = capture('HEADLESS-2')
-        desktop.preferences.update('size', 0)
-        desktop.preferences.update('dodge', 1)
-        wait_for(lambda: ImageChops.difference(large, capture('HEADLESS-2'))
-                 .crop((410, 645, 455, 690)).getbbox() and has_dock(capture('HEADLESS-2')))
         self.assertIs(desktop.layers, layers)
         layers.process.kill()
         wait_for(lambda: desktop.layers is None and len(desktop.views) == 2 and all(
