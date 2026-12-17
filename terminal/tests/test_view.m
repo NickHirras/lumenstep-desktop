@@ -325,28 +325,33 @@ int main(void) {
     sendSyntheticText(view, win, @"printf '\\033]0;SelectionKeysOK\\007'\r");
     LT_ASSERT(waitForTitle(view, @"SelectionKeysOK", 2000), "Shell input works after dismissal");
 
-    // Select live input without sending the modified arrows to the shell.
-    sendSyntheticText(view, win, @"printf 'keyboard'");
-    pumpRunLoopMs(200);
+    // With no selection, primary-screen apps receive Shift+Arrow directly.
     NSString *left = [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey];
     NSString *right = [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey];
     NSString *up = [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey];
     NSString *down = [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey];
-    for (int k=0;k<9;k++) sendSyntheticKey(view,win,left,left,NSShiftKeyMask);
-    sendSyntheticKey(view,win,right,right,NSShiftKeyMask);
-    sendSyntheticKey(view,win,up,up,NSShiftKeyMask);
+    sendSyntheticText(view, win,
+        @"printf '\\033]0;PrimaryReady\\007'; read -rs -t 3 -n 6 key; "
+         "if [ \"$key\" = \"$(printf '\\033[1;2A')\" ]; then "
+         "printf '\\033]0;PrimaryPassed\\007'; fi\r");
+    LT_ASSERT(waitForTitle(view, @"PrimaryReady", 2000), "Ready for primary Shift+Up");
+    sendSyntheticKey(view, win, up, up, NSShiftKeyMask);
+    LT_ASSERT(waitForTitle(view, @"PrimaryPassed", 4000), "Primary screen receives Shift+Up with no selection");
+
+    // Once a mouse selection exists, Shift+Arrow adjusts it across columns and rows.
+    [view mouseDown:md];
+    [view mouseDragged:mg];
+    [view mouseUp:mu];
+    sendSyntheticKey(view, win, down, down, NSShiftKeyMask);
     [view copy:nil];
-    LT_ASSERT([[pb stringForType:NSStringPboardType] containsString:@"\n"], "Shift+Up crosses rows");
-    sendSyntheticKey(view,win,down,down,NSShiftKeyMask);
-    sendSyntheticKey(view,win,left,left,NSShiftKeyMask);
-    sendSyntheticKey(view,win,@"C",@"c",NSControlKeyMask|NSShiftKeyMask);
-    LT_ASSERT([[pb stringForType:NSStringPboardType] isEqual:@"keyboard'"], "Shift+Arrow selection copied");
-    sendSyntheticKey(view,win,@"\033",@"\033",0);
+    LT_ASSERT([[pb stringForType:NSStringPboardType] containsString:@"\n"], "Shift+Down crosses rows on active selection");
+    sendSyntheticKey(view, win, up, up, NSShiftKeyMask);
+    sendSyntheticKey(view, win, right, right, NSShiftKeyMask);
+    sendSyntheticKey(view, win, left, left, NSShiftKeyMask);
+    sendSyntheticKey(view, win, @"\033", @"\033", 0);
     [pb setString:@"cleared" forType:NSStringPboardType];
     [view copy:nil];
     LT_ASSERT([[pb stringForType:NSStringPboardType] isEqual:@"cleared"], "Escape clears selection");
-    sendSyntheticKey(view,win,@"\x15",@"u",NSControlKeyMask);
-    pumpRunLoopMs(100);
 
     // Alternate-screen applications must still receive the modified key.
     sendSyntheticText(view, win,

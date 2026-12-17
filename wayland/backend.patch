@@ -302,18 +302,18 @@
 +    {
 +      case XKB_KEY_Return: case XKB_KEY_KP_Enter: special = NSCarriageReturnCharacter; break;
 +      case XKB_KEY_BackSpace: special = NSDeleteCharacter; break;
-+      case XKB_KEY_Delete: special = NSDeleteFunctionKey; break;
++      case XKB_KEY_Delete: case XKB_KEY_KP_Delete: special = NSDeleteFunctionKey; break;
 +      case XKB_KEY_Insert: case XKB_KEY_KP_Insert: special = NSInsertFunctionKey; break;
 +      case XKB_KEY_Tab: case XKB_KEY_ISO_Left_Tab: special = NSTabCharacter; break;
 +      case XKB_KEY_Escape: special = 27; break;
-+      case XKB_KEY_Left: special = NSLeftArrowFunctionKey; break;
-+      case XKB_KEY_Right: special = NSRightArrowFunctionKey; break;
-+      case XKB_KEY_Up: special = NSUpArrowFunctionKey; break;
-+      case XKB_KEY_Down: special = NSDownArrowFunctionKey; break;
-+      case XKB_KEY_Home: special = NSHomeFunctionKey; break;
-+      case XKB_KEY_End: special = NSEndFunctionKey; break;
-+      case XKB_KEY_Page_Up: special = NSPageUpFunctionKey; break;
-+      case XKB_KEY_Page_Down: special = NSPageDownFunctionKey; break;
++      case XKB_KEY_Left: case XKB_KEY_KP_Left: special = NSLeftArrowFunctionKey; break;
++      case XKB_KEY_Right: case XKB_KEY_KP_Right: special = NSRightArrowFunctionKey; break;
++      case XKB_KEY_Up: case XKB_KEY_KP_Up: special = NSUpArrowFunctionKey; break;
++      case XKB_KEY_Down: case XKB_KEY_KP_Down: special = NSDownArrowFunctionKey; break;
++      case XKB_KEY_Home: case XKB_KEY_KP_Home: special = NSHomeFunctionKey; break;
++      case XKB_KEY_End: case XKB_KEY_KP_End: special = NSEndFunctionKey; break;
++      case XKB_KEY_Page_Up: case XKB_KEY_KP_Page_Up: special = NSPageUpFunctionKey; break;
++      case XKB_KEY_Page_Down: case XKB_KEY_KP_Page_Down: special = NSPageDownFunctionKey; break;
 +      default:
 +        if (sym >= XKB_KEY_F1 && sym <= XKB_KEY_F35)
 +          special = NSF1FunctionKey + sym - XKB_KEY_F1;

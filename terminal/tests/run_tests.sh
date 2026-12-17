@@ -14,7 +14,7 @@ objc_flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Wextra -Wno-expansi
 base_libs="$(gnustep-config --base-libs) -lvterm -lutil"
 gui_libs="$(gnustep-config --gui-libs) -lvterm -lutil"
 
-echo "=== [1/3] Building and running LTSession headless engine tests ==="
+echo "=== [1/4] Building and running LTSession headless engine tests ==="
 gcc $objc_flags \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/tests/test_session.m" \
@@ -23,7 +23,7 @@ gcc $objc_flags \
 
 "$build_dir/test_session"
 
-echo "=== [2/3] Building and running LTTerminalView AppKit tests under Xvfb ==="
+echo "=== [2/4] Building and running LTTerminalView AppKit tests under Xvfb ==="
 gcc $objc_flags \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/LTTerminalView.m" \
@@ -34,7 +34,7 @@ gcc $objc_flags \
 
 xvfb-run -a "$build_dir/test_view"
 
-echo "=== [3/3] Building and running LTWindow status indicator tests under Xvfb ==="
+echo "=== [3/4] Building and running LTWindow status indicator tests under Xvfb ==="
 gcc $objc_flags -Wno-unused-parameter -I"$repo_dir/terminal" \
     "$repo_dir/terminal/LTSession.m" \
     "$repo_dir/terminal/LTTerminalView.m" \
@@ -45,5 +45,16 @@ gcc $objc_flags -Wno-unused-parameter -I"$repo_dir/terminal" \
     -o "$build_dir/test_window"
 
 xvfb-run -a "$build_dir/test_window"
+
+echo "=== [4/4] Building and running TUI input conformance tests under Xvfb ==="
+gcc $objc_flags \
+    "$repo_dir/terminal/LTSession.m" \
+    "$repo_dir/terminal/LTTerminalView.m" \
+    "$repo_dir/terminal/LTSessionStore.m" \
+    "$repo_dir/terminal/tests/test_conformance.m" \
+    $gui_libs \
+    -o "$build_dir/test_conformance"
+
+xvfb-run -a "$build_dir/test_conformance"
 bash "$repo_dir/terminal/tests/run_store_tests.sh"
 echo "=== All LumenStep Terminal tests PASSED ==="

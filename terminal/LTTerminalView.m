@@ -1419,19 +1419,14 @@ static BOOL persistentSessions;
 // translate the half-open range to the inclusive cells used for mouse copying.
 - (void)_extendSelection:(unichar)arrow {
     NSInteger cols = [session cols], rows = [session totalVirtualRows];
-    if (cols <= 0 || rows <= 0 || selecting) return;
+    if (!hasSelection || cols <= 0 || rows <= 0 || selecting) return;
     NSInteger limit = cols * rows;
-    if (hasSelection && !keyboardSelection) {
+    if (!keyboardSelection) {
         // Mouse endpoints include both cells. Keep the last moved edge active.
         NSInteger anchor = selAnchorRow * cols + selAnchorCol;
         NSInteger end = selEndRow * cols + selEndCol;
         keyboardAnchor = anchor + (anchor > end);
         keyboardCaret = end + (end >= anchor);
-    } else if (!hasSelection) {
-        VTermPos cursor = [session cursorPos];
-        NSInteger row = scrollOffset ? [self _topVisibleVirtualRow] + [session rows] - 1
-                                     : [session scrollbackCount] + cursor.row;
-        keyboardAnchor = keyboardCaret = MIN(limit, MAX(0, row * cols + cursor.col));
     }
     NSInteger delta = arrow == NSLeftArrowFunctionKey ? -1 : arrow == NSRightArrowFunctionKey ? 1 :
                       arrow == NSUpArrowFunctionKey ? -cols : cols;
@@ -1537,12 +1532,11 @@ static BOOL persistentSessions;
                  uch == NSUpArrowFunctionKey || uch == NSDownArrowFunctionKey;
     BOOL pageKey = uch == NSPageUpFunctionKey || uch == NSPageDownFunctionKey ||
                    uch == NSHomeFunctionKey || uch == NSEndFunctionKey;
-    if (shift && !ctrl && !alt && (arrow || pageKey) &&
-        (hasSelection || (![self paneUsesAlternateScreen] && !(arrow && [sessionHost length])))) {
-        if (arrow) {
-            [self _extendSelection:uch];
-            return;
-        }
+    if (shift && !ctrl && !alt && arrow && hasSelection) {
+        [self _extendSelection:uch];
+        return;
+    }
+    if (shift && !ctrl && !alt && pageKey && (hasSelection || ![self paneUsesAlternateScreen])) {
         NSUInteger page = (NSUInteger)([session rows] > 2 ? [session rows] - 1 : 1);
         if (uch == NSPageUpFunctionKey) {
             scrollOffset += page;

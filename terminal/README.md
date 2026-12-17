@@ -56,8 +56,9 @@ Hold a key to repeat it. Adjust the delay and rate in **System Settings → Inpu
 | Ctrl+Shift+S / Ctrl+Shift+O | Save / open workspace |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Shift+Click | Move the nearest edge of a selection to the clicked character |
-| Shift+Left / Right | Extend or shrink selection by character |
-| Shift+Up / Down | Extend or shrink selection by row into scrollback |
+| Shift+Left / Right | Extend or shrink an active selection by character |
+| Shift+Up / Down | Extend or shrink an active selection by row into scrollback |
+| Shift+PgUp / PgDn | Scroll scrollback by page (Shift+Home / End jumps to top / bottom) |
 | Escape | Dismiss selection |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also Ctrl+Insert / Shift+Insert, middle-click, or right-click) |
 | Ctrl+C | Interrupt the foreground job |
@@ -65,7 +66,7 @@ Hold a key to repeat it. Adjust the delay and rate in **System Settings → Inpu
 | Ctrl+Shift+F | Find in scrollback |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in / out / reset |
 
-After a mouse drag or Shift+Click, Shift+Arrow adjusts the edge you just moved. With no selection, keyboard selection starts at the shell cursor, or at the same column on the bottom visible row when scrolled back. It copies displayed text without moving the shell cursor. Copying briefly flashes the highlight and keeps the selection. Typing or pasting dismisses a mouse or keyboard selection and goes to the running program. Escape only dismisses the selection. Scrolling keeps it. With no selection, local alternate-screen programs such as Neovim and remote shells receive Shift+Arrow directly.
+After a mouse drag or Shift+Click, Shift+Arrow adjusts the edge you just moved. With no selection, Shift+Arrow is forwarded directly to the running program (including primary-screen TUI apps). Copying briefly flashes the highlight and keeps the selection. Typing or pasting dismisses a selection and goes to the running program. Escape only dismisses the selection. Scrolling keeps it. When a TUI app enables mouse reporting, clicks and wheel scrolling go to the app; hold Shift to bypass back to native selection and scrollback.
 
 The Objective-C window uses GNUstep and LumenKit. Each pane uses `forkpty` and libvterm, with 10,000 lines of scrollback. Search works within individual rows. The Find bar shows the current match and total across the screen and scrollback, or “No matches”. Inline graphics, bidirectional shaping and clickable OSC 8 links are unsupported.
 

@@ -24,16 +24,24 @@ sleep .4
 wtype -s 150 -d 25 'abc' -P BackSpace -s 1050 -p BackSpace -s 150 'ok' -k Return
 sleep .5
 grep -qx ok /out/erased
-# Shift+Left copies the suffix without editing the PTY input or emitting CSI.
-wtype -s 150 -d 15 'read -r line; echo "$line" >/out/selection' -k Return
+# With no selection, Shift+Up reaches the running program as CSI 1;2A.
+cat >/tmp/read-shift-up.py <<'PY'
+import os, tty, termios, select
+old = termios.tcgetattr(0)
+tty.setraw(0)
+try:
+    buf = b''
+    while len(buf) < 6 and select.select([0], [], [], 2.0)[0]:
+        buf += os.read(0, 6 - len(buf))
+finally:
+    termios.tcsetattr(0, termios.TCSADRAIN, old)
+open('/out/selection', 'wb').write(b'ok\n' if buf == b'\x1b[1;2A' else buf + b'\n')
+PY
+wtype -s 150 -d 15 'python3 /tmp/read-shift-up.py' -k Return
 sleep .4
-wtype -s 150 -d 40 'prefixABC' -s 300 -M shift -k Left -k Left -k Left -m shift
-sleep .2
-wtype -M ctrl -M shift -k c -m shift -m ctrl
-sleep .3
-wtype -M ctrl -M shift -k v -m shift -m ctrl -s 300 -k Return
+wtype -s 150 -M shift -k Up -m shift
 sleep .5
-grep -qx prefixABCABC /out/selection
+grep -qx ok /out/selection
 wtype -d 30 'tty > /tmp/terminal-tty; stty size > /tmp/terminal-size' -k Return
 sleep 1
 grep -E '^/dev/pts/[0-9]+$' /tmp/terminal-tty || { grim /out/terminal-failure.png; exit 1; }
