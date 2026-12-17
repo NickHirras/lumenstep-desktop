@@ -26,7 +26,7 @@ Mail uses HTML by default when a message has it. Choose **Reading** in the toolb
 
 Pictures included in the message can appear immediately in HTML. Enable **Always show remote pictures** in Reading Settings to load them automatically in HTML. Leave it off to keep them hidden. Plain Text skips all pictures and remembers your setting for the next time you choose HTML. Loading a picture contacts its host directly and can reveal your IP address and when you opened the message. The option applies to every sender, including senders you don’t know.
 
-Mail lays out a static copy in an offline worker. You can select text and follow web links after confirming the destination. Scripts, interactive forms, external stylesheets and remote fonts are disabled. The picture downloader accepts public HTTPS sources for PNG, JPEG, GIF and WebP, with limits of 32 pictures, 2 MiB each and 8 MiB in total. Mail retries temporary network failures once within the same five-second download window. Unavailable pictures fall back to their descriptions. Animations show a single frame. Complex layouts can differ from a browser. If Mail can’t render a message, it quietly shows the available text and leaves your preference unchanged.
+Mail lays out a static copy in an offline worker. You can select text and follow web links after confirming the destination. Scripts, interactive forms, external stylesheets and remote fonts are disabled. The picture downloader accepts public HTTPS sources for PNG, JPEG, GIF and WebP, with limits of 32 pictures, 2 MiB each and 8 MiB in total. If pictures take a while, Mail shows the HTML first and fills in pictures automatically as a group, keeping your scroll position. Downloads have an eight-second budget including one retry for temporary failures. Unavailable pictures fall back to their descriptions. Animations show a single frame. Complex layouts can differ from a browser. If Mail can’t render a message, it quietly shows the available text and leaves your preference unchanged.
 
 ### Drive and large folders
 
@@ -150,3 +150,7 @@ bash google/build-test
 ```
 
 The tests cover OAuth and keyring mocks, SDK request construction, stale writes, host denial, crash recovery, cached reads, the real rootless Podman socket boundary, native forms in Xvfb and menu activation on headless Wayland with XWayland masked. Live Google sign-in, system keyring interaction, host confirmation dialogs and real account changes still require manual verification.
+
+### Timing the HTML reader
+
+Pipe a decoded UTF-8 HTML body into `gnumail/diagnose-layout.py` to measure layout independently of mailbox retrieval. It uses the checkout’s Mail helper, without opening Mail or accessing any account. It reports only elapsed time and picture counts. It does not include separate MIME attachments. Remote pictures stay off by default. Passing `--load-pictures` sends requests over the current connection to the message’s image hosts and can reveal that you opened the message. Use synthetic input for automated tests.

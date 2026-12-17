@@ -1,10 +1,10 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""One message in, one static, selectable document out. No mailbox credentials.
+"""One message in, static, selectable HTML layouts out. No mailbox credentials.
 
 The supervisor can retrieve HTTPS pictures only on explicit request. All CSS,
 font, image decoding and document layout run in a separate offline namespace.
-The protocol is a JSON header line followed by PDF bytes on a private pipe.
+Each frame has a JSON header line followed by counted PDF bytes on a private pipe.
 """
 import base64
 from html.parser import HTMLParser
@@ -18,6 +18,8 @@ from urllib.parse import unquote, urlsplit
 
 MAX_INPUT = 6 << 20
 MAX_PDF = 12 << 20
+# A single translucent gray pixel. It occupies the original image's box.
+PLACEHOLDER = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPombVFAQAFiwH76lMoaQAAAABJRU5ErkJggg=='
 
 
 class PictureList(HTMLParser):
@@ -40,7 +42,7 @@ class PictureList(HTMLParser):
             self.urls[value] = None
 
 
-def supervise(data):
+def supervise(data, emit=None):
     pictures = PictureList()
     pictures.feed(data['markup'])
     pictures.close()
@@ -48,8 +50,21 @@ def supervise(data):
     if data.get('pictures') is True and pictures.urls:
         sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
         from mail_pictures import fetch_pictures
-        images = fetch_pictures(list(pictures.urls))
+        def preview(snapshot):
+            try:
+                frame = layout(data, snapshot, len(pictures.urls), pending=True)
+            except (ValueError, subprocess.SubprocessError):
+                return  # An image-only message may need its pictures first.
+            emit(*frame)
+
+        options = {'preview': preview} if emit else {}
+        images = fetch_pictures(list(pictures.urls), **options)
+    return layout(data, images, len(pictures.urls))
+
+
+def layout(data, images, remote, pending=False):
     payload = {'markup': data['markup'], 'inline': data.get('inline', {}), 'requested': data.get('pictures') is True,
+               'pending': pending,
                'images': {url: base64.b64encode(blob).decode() for url, blob in images.items()}}
     args = ['/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
             '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib',
@@ -64,7 +79,7 @@ def supervise(data):
     header, pdf = done.stdout.split(b'\n', 1)
     if not pdf.startswith(b'%PDF-') or len(pdf) > MAX_PDF:
         raise ValueError('Document unavailable')
-    return dict(remote=len(pictures.urls), loaded=int(header)), pdf
+    return dict(remote=remote, loaded=int(header)), pdf
 
 
 def raster(blob):
@@ -79,7 +94,7 @@ def raster(blob):
         result = BytesIO()
         im = im.convert('RGBA' if im.has_transparency_data else 'RGB')
         im.info.clear()
-        im.save(result, 'PNG')
+        im.save(result, 'PNG', compress_level=1)
         return result.getvalue()
 
 
@@ -164,6 +179,12 @@ def render(data):
             if tag == 'img':
                 src = el.attrib.get('src', '').strip()
                 if not picture(src):
+                    if data.get('pending') and src.lower().startswith('https://'):
+                        # Keep the sender's geometry for fixed-size charts.
+                        # Don't flash broken-image labels while loading.
+                        if all(re.fullmatch(r'[1-9][0-9]{0,3}', el.get(k, '')) for k in ('width', 'height')):
+                            el.set('src', 'data:image/png;base64,' + PLACEHOLDER)
+                            continue
                     alt = ' '.join(el.attrib.get('alt', '').split())[:96]
                     el.tag = 'span'
                     el.attrib.clear()
@@ -175,7 +196,7 @@ def render(data):
     if body is not None and not ''.join(body.itertext()).strip() and not pictures:
         candidates = PictureList()
         candidates.feed(data['markup'])
-        if candidates.urls:
+        if candidates.urls and not data.get('pending'):
             body.text = ('Pictures are unavailable.' if data.get('requested') else
                          'This message contains only remote pictures. You can enable them in Reading Settings.')
     # Re-serialize to keep the parser's wrappers and selector matching in sync.
@@ -226,6 +247,12 @@ def render(data):
     return len(loaded), pdf
 
 
+def send_frame(meta, pdf, partial=True):
+    header = dict(meta, size=len(pdf), partial=partial)
+    sys.stdout.buffer.write(json.dumps(header).encode() + b'\n' + pdf)
+    sys.stdout.buffer.flush()
+
+
 def main():
     offline = sys.argv[1:] == ['--offline']
     if offline:
@@ -233,8 +260,11 @@ def main():
         resource.setrlimit(resource.RLIMIT_CPU, (6, 7))
         resource.setrlimit(resource.RLIMIT_FSIZE, (16 << 20,) * 2)
     data = json.loads(sys.stdin.buffer.read((24 << 20) if offline else MAX_INPUT))
-    header, pdf = (render if offline else supervise)(data)
-    sys.stdout.buffer.write(json.dumps(header).encode() + b'\n' + pdf)
+    if offline:
+        header, pdf = render(data)
+        sys.stdout.buffer.write(json.dumps(header).encode() + b'\n' + pdf)
+    else:
+        send_frame(*supervise(data, emit=send_frame), partial=False)
 
 
 if __name__ == '__main__':

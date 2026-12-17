@@ -3,6 +3,7 @@
 import base64
 from io import BytesIO
 import subprocess
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -83,6 +84,32 @@ class Layout(unittest.TestCase):
         self.assertIn("Report", page.get_text())
         self.assertIn("Chart", page.get_text())
         self.assertFalse(page.get_image_mapping())
+
+    def test_slow_pictures_do_not_block_reading(self):
+        # Hold two downloads until the early PDF is actually readable.
+        from mail_pictures import _Batch
+        release = threading.Event()
+        art = picture()
+        def download(batch, url, idle, retry):
+            if url.endswith(('0', '1')):
+                release.wait(5)
+            return art
+
+        frames = []
+        def capture(meta, pdf):
+            doc = Poppler.Document.new_from_bytes(GLib.Bytes.new(pdf), None)
+            page = doc.get_page(0)
+            self.assertIn('Weekly report', page.get_text())
+            self.assertNotIn('Goal percentage', page.get_text())
+            frames.append((meta, page.get_size()))
+            release.set()
+
+        markup = '<h2>Weekly report</h2>' + ''.join(
+            f'<img width="64" height="64" alt="Goal percentage" src="{URL}?day={i}">' for i in range(7))
+        with patch.object(_Batch, 'fetch', download):
+            capture(*supervise(dict(markup=markup, pictures=True), emit=capture))
+        self.assertEqual([m for m, _ in frames], [dict(remote=7, loaded=i) for i in (5, 7)])
+        self.assertEqual(frames[0][1], frames[1][1])
 
     def test_unreadable_falls_back(self):
         with self.assertRaises(subprocess.CalledProcessError):

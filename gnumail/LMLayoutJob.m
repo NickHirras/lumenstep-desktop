@@ -1,6 +1,42 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMLayoutJob.h"
 
+#include <errno.h>
+#include <unistd.h>
+
+static BOOL readBytes(int fd, unsigned char *bytes, NSUInteger length) {
+    while (length) {
+        ssize_t n = read(fd, bytes, length);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return NO;
+        bytes += n;
+        length -= n;
+    }
+    return YES;
+}
+
+// The helper emits at most one early layout and one final layout. Read
+// exactly one frame without waiting for the download workers to exit.
+static NSDictionary *readLayout(int fd) {
+    unsigned char line[256];
+    NSUInteger i = 0;
+    while (i < sizeof(line) && readBytes(fd, &line[i], 1)) {
+        if (line[i] == '\n') {
+            NSData *header = [NSData dataWithBytes:line length:i];
+            id meta = [NSJSONSerialization JSONObjectWithData:header options:NSJSONReadingMutableContainers error:NULL];
+            if (![meta isKindOfClass:[NSMutableDictionary class]]) return nil;
+            NSInteger size = [[meta objectForKey:@"size"] integerValue];
+            if (size < 5 || size > (12 << 20)) return nil;
+            NSMutableData *pdf = [NSMutableData dataWithLength:size];
+            if (!readBytes(fd, [pdf mutableBytes], size) || memcmp([pdf bytes], "%PDF-", 5)) return nil;
+            [meta setObject:pdf forKey:@"pdf"];
+            return meta;
+        }
+        i++;
+    }
+    return nil;
+}
+
 @implementation LMLayoutJob
 - (id)initWithTarget:(id)target key:(NSArray *)identifier row:(NSDictionary *)row pictures:(BOOL)allow {
     if (!(self = [super init])) return nil;
@@ -53,20 +89,19 @@
             if (worker) {
                 @try { [[input fileHandleForWriting] writeData:json]; }
                 @finally { [[input fileHandleForWriting] closeFile]; }
-                NSData *data = [[output fileHandleForReading] readDataToEndOfFile];
-                [task waitUntilExit];
-                if (![self isCancelled] && [task terminationStatus] == 0 && [data length] > 5) {
-                    const char *p = [data bytes], *end = memchr(p, '\n', MIN(256, [data length]));
-                    if (end && end - p + 6 <= [data length] && memcmp(end + 1, "%PDF-", 5) == 0) {
-                        NSData *header = [data subdataWithRange:NSMakeRange(0, end - p)];
-                        id meta = [NSJSONSerialization JSONObjectWithData:header options:0 error:NULL];
-                        if ([meta isKindOfClass:[NSDictionary class]]) {
-                            NSMutableDictionary *reply = [meta mutableCopy];
-                            NSUInteger start = end - p + 1;
-                            [reply setObject:[data subdataWithRange:NSMakeRange(start, [data length] - start)] forKey:@"pdf"];
-                            result = reply;
-                        }
-                    }
+                int fd = [[output fileHandleForReading] fileDescriptor];
+                NSDictionary *frame = readLayout(fd);
+                if ([[frame objectForKey:@"partial"] boolValue] && ![self isCancelled]) {
+                    result = [frame retain];
+                    [receiver performSelectorOnMainThread:@selector(layoutProgress:) withObject:self waitUntilDone:YES];
+                    [result release]; result = nil;
+                    frame = readLayout(fd);
+                }
+                if (!frame || [[frame objectForKey:@"partial"] boolValue]) {
+                    if ([task isRunning]) [task terminate];
+                } else {
+                    [task waitUntilExit];
+                    if ([task terminationStatus] == 0) result = [frame retain];
                 }
             }
         }

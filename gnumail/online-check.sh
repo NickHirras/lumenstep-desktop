@@ -61,7 +61,13 @@ quit_app() {
         kill -KILL "$app_pid" 2>/dev/null || true
         exit 1
     fi
-    wait "$app_pid" 2>/dev/null || true
+    local status=0
+    wait "$app_pid" 2>/dev/null || status=$?
+    if (( status != 0 && status != 143 )); then
+        echo "Mail exited unexpectedly ($status)" >&2
+        tail -50 "$LOG" >&2
+        exit 1
+    fi
 }
 dismiss() { click 1228 72; }
 click() { xdotool mousemove --window "${3:-$WIN}" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3; }
@@ -386,6 +392,38 @@ dark_session() {
     rm -f "$XDG_RUNTIME_DIR/lumen-appearance"
 }
 
+progressive_session() {
+    # Use a private copy so only this test has a delayed picture transport.
+    # The real renderer, pipe, main-thread delivery and cache stay in use.
+    cp -r "$(dirname "$APP")" /tmp/progressive-mail
+    APP=/tmp/progressive-mail/LumenMail
+    cat >>/tmp/progressive-mail/Resources/mail_pictures.py <<'PY'
+def delayed(self, url, idle, retry):
+    from io import BytesIO
+    from pathlib import Path
+    from PIL import Image
+    while not Path('/tmp/picture-ready').exists() and time.monotonic() < self.deadline:
+        time.sleep(0.03)
+    out = BytesIO()
+    Image.new('RGB', (96, 36), 'teal').save(out, 'PNG')
+    return out.getvalue()
+_Batch.fetch = delayed
+PY
+    launch -LumenMailRemotePictures YES
+    expect 'Mail view: Inbox rows=50'
+    mark; click 440 194; expect 'Mail format: HTML remote=1 loaded=0 automatic=1'
+    # Leaving the message during the first layout must cancel its download.
+    mark; click 440 274; expect 'Mail reader: showing text'
+    mark; click 440 194; expect 'Mail format: HTML remote=1 loaded=0 automatic=1'
+    if tail -n +"$((MARK+1))" "$LOG" | grep -q 'Mail reader: showing text'; then exit 1; fi
+    mark; touch /tmp/picture-ready
+    expect 'Mail format: HTML remote=1 loaded=1 automatic=1'
+    click 440 274
+    mark; click 440 194; expect 'Mail layout: cached'
+    expect 'Mail format: HTML remote=1 loaded=1 automatic=1'
+    quit_app
+}
+
 launcher_session() {
     # The installed personal launcher starts LumenMail; LUMEN_MAIL_LEGACY keeps GNUMail on local mailboxes.
     : >"$LOG"
@@ -422,3 +460,5 @@ states_session
 echo "States passed"
 dark_session
 echo "Dark passed"
+progressive_session
+echo "Progressive HTML passed"

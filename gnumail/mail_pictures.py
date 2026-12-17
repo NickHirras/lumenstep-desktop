@@ -4,6 +4,7 @@
 Runs in the one-shot Mail layout helper. No account, browser or cookie state
 is shared. The offline renderer must still decode and normalize these bytes.
 """
+from concurrent.futures import Future
 import http.client
 import ipaddress
 import re
@@ -18,7 +19,8 @@ MAX_IMAGE = 2 << 20
 MAX_TOTAL = 8 << 20
 MAX_REDIRECTS = 3
 WORKERS = 4
-TIME_LIMIT = 5.0
+TIME_LIMIT = 8.0
+DNS_WAIT = 0.65
 HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}")
 IPV6_UNICAST = ipaddress.ip_network("2000::/3")
 TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
@@ -60,8 +62,8 @@ def _addresses(host):
     return addresses.items()
 
 
-def _connect(host, context, deadline):
-    for family, address in _addresses(host):
+def _connect(host, context, deadline, resolve):
+    for family, address in resolve(host):
         left = deadline - time.monotonic()
         if left <= 0:
             break
@@ -100,10 +102,37 @@ class _Batch:
         self.remaining = MAX_TOTAL
         self.lock = threading.Lock()
         self.results = {}
+        self.lookups = {}
         # No SSLKEYLOGFILE, custom proxy, cookie jar or user certificate store.
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         self.context.load_verify_locations("/etc/ssl/certs/ca-certificates.crt")
         self.context.set_alpn_protocols(["http/1.1"])
+
+    def resolve(self, host, retry):
+        # A newsletter often has dozens of images on one host. Pin a single
+        # validated answer per host and attempt, only within this message.
+        # getaddrinfo can take longer than the entire batch. Let the first
+        # attempt time out independently so a fresh lookup can still run.
+        def lookup():
+            try:
+                answer.set_result(tuple(_addresses(host)))
+            except Exception as exc:
+                answer.set_exception(exc)
+
+        with self.lock:
+            # Once recovery has begun, later pictures use that lookup too.
+            retry = retry or (host, True) in self.lookups
+            answer = self.lookups.get((host, retry))
+            if answer is None:
+                answer = self.lookups[host, retry] = Future()
+                threading.Thread(target=lookup, daemon=True).start()
+        left = max(0, self.deadline - time.monotonic())
+        try:
+            return answer.result(timeout=left if retry else min(left, DNS_WAIT))
+        except TimeoutError:
+            if retry or time.monotonic() >= self.deadline:
+                raise
+            return self.resolve(host, True)
 
     def body(self, response):
         mime = response.headers.get_content_type()
@@ -116,25 +145,30 @@ class _Batch:
                 return None
             length = int(length)
 
-        # Charge before reading, even for malformed or interrupted downloads.
-        # Without Content-Length, reserve one extra byte to detect overflow.
-        with self.lock:
-            if length and length > self.remaining:
-                return None
-            limit = min(length or MAX_IMAGE + 1, self.remaining)
-            if not limit:
-                return None
-            self.remaining -= limit
-        data = response.read(limit)
-        with self.lock:
-            self.remaining += limit - len(data)
+        # Charge before reading, even for interrupted downloads. Reserving a
+        # full 2 MiB per chunked response can starve the other workers.
+        data = bytearray()
+        while len(data) < (length or MAX_IMAGE + 1):
+            with self.lock:
+                if length and length - len(data) > self.remaining:
+                    return None
+                limit = min(65536, (length or MAX_IMAGE + 1) - len(data), self.remaining)
+                if not limit:
+                    return None
+                self.remaining -= limit
+            chunk = response.read(limit)
+            with self.lock:
+                self.remaining += limit - len(chunk)
+            data.extend(chunk)
+            if len(chunk) < limit:
+                break
         if length and length != len(data):
             raise _TemporaryFailure
-        if (length is None and len(data) == limit) or not _raster(mime, data):
+        if len(data) > MAX_IMAGE or not _raster(mime, data):
             return None
-        return data
+        return bytes(data)
 
-    def fetch(self, url, idle):
+    def fetch(self, url, idle, retry=False):
         for hop in range(MAX_REDIRECTS + 1):
             if time.monotonic() >= self.deadline:
                 return None
@@ -147,7 +181,8 @@ class _Batch:
             if conn is None:
                 conn = http.client.HTTPSConnection(host, context=self.context)
                 conn.auto_open = False
-                conn.sock = _connect(host, self.context, self.deadline)
+                resolve = _addresses if hop else lambda name: self.resolve(name, retry)
+                conn.sock = _connect(host, self.context, self.deadline, resolve)
             try:
                 left = self.deadline - time.monotonic()
                 if left <= 0:
@@ -186,7 +221,7 @@ class _Batch:
                         idle.popitem()[1].close()
                     time.sleep(max(0, retry_at - time.monotonic()))
                 try:
-                    data = self.fetch(url, idle)
+                    data = self.fetch(url, idle, retry_at is not None)
                 except ssl.SSLError:
                     continue
                 except (OSError, http.client.IncompleteRead, _TemporaryFailure) as exc:
@@ -210,7 +245,7 @@ class _Batch:
                 conn.close()
 
 
-def fetch_pictures(urls: list[str]) -> dict[str, bytes]:
+def fetch_pictures(urls: list[str], *, preview=None) -> dict[str, bytes]:
     """Return successful downloads by original URL, dropping individual failures."""
     unique = {}
     for url in urls:
@@ -231,6 +266,16 @@ def fetch_pictures(urls: list[str]) -> dict[str, bytes]:
                for _ in range(min(WORKERS, len(jobs)))]
     for thread in threads:
         thread.start()
+    if preview:
+        # Give fast hosts one round trip. If a host stalls, lay out the
+        # message on the calling thread while the same downloads continue.
+        until = min(batch.deadline, time.monotonic() + 0.35)
+        for thread in threads:
+            thread.join(max(0, until - time.monotonic()))
+        if any(thread.is_alive() for thread in threads):
+            with batch.lock:
+                snapshot = batch.results.copy()
+            preview(snapshot)
     for thread in threads:
         thread.join(max(0, batch.deadline - time.monotonic()))
     with batch.lock:

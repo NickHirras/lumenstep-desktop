@@ -91,6 +91,8 @@ int main(void) {
     CHECK(NSMaxY([view visibleRect]) >= NSHeight([view frame])-1);
     [view fitWidth:360];
     CHECK(NSHeight([view frame]) == 16400);
+    CHECK(![view loadPDF:[@"broken replacement" dataUsingEncoding:NSUTF8StringEncoding]]);
+    CHECK(NSHeight([view frame]) == 16400);
     [view clearDocument];
     CHECK(NSHeight([view frame]) == 1);
     CHECK(![view loadPDF:[@"invalid data" dataUsingEncoding:NSUTF8StringEncoding]]);

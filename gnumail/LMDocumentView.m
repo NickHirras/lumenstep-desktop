@@ -61,22 +61,22 @@ enum { TileHeight = 384 };
 }
 
 - (BOOL)loadPDF:(NSData *)data {
-    if (![data length] || [data length] > 32 * 1024 * 1024) {
-        [self clearDocument];
+    // Keep the readable first layout if a later image update is invalid.
+    if (![data length] || [data length] > 32 * 1024 * 1024) return NO;
+    GBytes *bytes = g_bytes_new([data bytes], [data length]);
+    PopplerDocument *next = poppler_document_new_from_bytes(bytes, NULL, NULL);
+    g_bytes_unref(bytes);
+    PopplerPage *first = next && poppler_document_get_n_pages(next) == 1 ? poppler_document_get_page(next, 0) : NULL;
+    double w = 0, h = 0;
+    if (first) poppler_page_get_size(first, &w, &h);
+    if (!(w >= 1 && w <= 4096 && h >= 1 && h <= 24000)) {
+        if (first) g_object_unref(first);
+        if (next) g_object_unref(next);
         return NO;
     }
     [self discardPage];
-    GBytes *bytes = g_bytes_new([data bytes], [data length]);
-    document = poppler_document_new_from_bytes(bytes, NULL, NULL);
-    g_bytes_unref(bytes);
-    if (document && poppler_document_get_n_pages(document) == 1)
-        page = poppler_document_get_page(document, 0);
-    double w = 0, h = 0;
-    if (page) poppler_page_get_size(page, &w, &h);
-    if (!(w >= 1 && w <= 4096 && h >= 1 && h <= 24000)) {
-        [self clearDocument];
-        return NO;
-    }
+    document = next;
+    page = first;
     paper = NSMakeSize(w, h);
     NSMutableArray *actions = [NSMutableArray array];
     GList *mappings = poppler_page_get_link_mapping(page);

@@ -194,6 +194,28 @@ class PictureTests(unittest.TestCase):
         self.assertEqual(pictures.fetch_pictures([URL]), {URL: PNG})
         self.assertEqual(self.dns.call_count, 2)
 
+    def test_busy_host_shares_one_lookup_and_recovers_when_it_stalls(self):
+        urls = [URL + str(i) for i in range(21)]
+        self.responses = [response()] * len(urls)
+        release = threading.Event()
+        first = threading.Event()
+
+        def lookup(host, port, **kw):
+            if not first.is_set():
+                first.set()
+                release.wait(3)
+            return self.resolve(host, port, **kw)
+
+        self.dns.side_effect = lookup
+        try:
+            with patch.object(pictures, "DNS_WAIT", 0.1), patch.object(pictures, "TIME_LIMIT", 1.5):
+                result = pictures.fetch_pictures(urls)
+            self.assertEqual(result, dict.fromkeys(urls, PNG))
+            self.assertEqual(self.dns.call_count, 2)
+            self.assertEqual(len(self.requests), len(urls))
+        finally:
+            release.set()
+
     def test_dns_deadline_preserves_completed_results(self):
         release = threading.Event()
         done = threading.Event()

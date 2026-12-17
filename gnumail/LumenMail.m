@@ -14,6 +14,8 @@
 #include <math.h>
 #include <execinfo.h>
 #include <signal.h>
+#include <errno.h>
+#include <fcntl.h>
 
 // ============================================================================
 // Palette and metrics. Hex values are the light-theme design; LumenKit maps
@@ -1884,7 +1886,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     BOOL showMessage = showReader && selectedRow != nil;
     BOOL draftView = [self isDraftView];
     NSArray *toolbar = [NSArray arrayWithObjects:backBtn, replyBtn, forwardBtn, readBtn, starBtn, prevBtn, nextBtn, editDraftBtn, discardDraftBtn, nil];
-    BOOL waiting = showMessage && (bodyLoading || layoutJob);
+    BOOL waiting = showMessage && (bodyLoading || (layoutJob && ![selectedRow objectForKey:@"layoutReady"]));
     [pulse setRunning:waiting];
     [pulse setHidden:!waiting];
     if (!showMessage) {
@@ -2459,36 +2461,42 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [selectedRow removeObjectForKey:@"layoutFailed"];
 }
 
-- (void)displayLayout:(NSDictionary *)result {
+- (BOOL)displayLayout:(NSDictionary *)result {
+    NSPoint pos = [bodyScroll documentView] == documentView ? [[bodyScroll contentView] bounds].origin : NSZeroPoint;
     BOOL ready = [[result objectForKey:@"pdf"] length] && [documentView loadPDF:[result objectForKey:@"pdf"]];
     if (!ready) {
+        if ([selectedRow objectForKey:@"layoutReady"] || [[result objectForKey:@"partial"] boolValue]) return NO;
         [selectedRow setObject:@"yes" forKey:@"layoutFailed"];
         if ([bodyScroll documentView] != documentView) {
             [self renderBody];
             LMTrace(@"Mail layout: text fallback");
         }
         [self layoutAll];
-        return;
+        return NO;
     }
     [selectedRow setObject:@"yes" forKey:@"layoutReady"];
     NSInteger remote = [[result objectForKey:@"remote"] integerValue];
     NSInteger loaded = [[result objectForKey:@"loaded"] integerValue];
-    NSPoint pos = [bodyScroll documentView] == documentView ? [[bodyScroll contentView] bounds].origin : NSZeroPoint;
     if ([bodyScroll documentView] != documentView) [bodyScroll setDocumentView:documentView];
     [self layoutAll];
     NSClipView *clip = [bodyScroll contentView];
     [clip scrollToPoint:[clip constrainScrollPoint:pos]];
     [bodyScroll reflectScrolledClipView:clip];
     LMTrace(@"Mail format: HTML remote=%ld loaded=%ld automatic=%d", (long)remote, (long)loaded, LMAutoPictures());
+    return YES;
+}
+
+- (void)layoutProgress:(LMLayoutJob *)job {
+    if (job == layoutJob) [self displayLayout:[job result]];
 }
 
 - (void)layoutFinished:(LMLayoutJob *)job {
     if (job != layoutJob) return;
     NSDictionary *result = [[[job result] retain] autorelease];
-    if (result && (!LMAutoPictures() || [[result objectForKey:@"loaded"] isEqual:[result objectForKey:@"remote"]]))
+    [layoutJob autorelease]; layoutJob = nil;
+    if ([self displayLayout:result] &&
+        (!LMAutoPictures() || [[result objectForKey:@"loaded"] isEqual:[result objectForKey:@"remote"]]))
         [documentCache setObject:result forKey:[job key] cost:[[result objectForKey:@"pdf"] length]];
-    [layoutJob release]; layoutJob = nil;
-    [self displayLayout:result];
 }
 
 - (void)startLayout {
@@ -2944,14 +2952,38 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 // Application
 // ============================================================================
 
+// GNUstep's default SIGTERM handler can tear down the graphics backend in
+// the middle of drawing a row. Wake the main loop and quit between events.
+static volatile sig_atomic_t quitFD = -1;
+static void LMQuitSignal(int sig) {
+    int saved = errno;
+    if (quitFD >= 0) {
+        ssize_t n;
+        do { n = write(quitFD, "q", 1); } while (n < 0 && errno == EINTR);
+    }
+    errno = saved;
+}
+
 @interface LMAppDelegate : NSObject {
     LMMailController *controller;
     GSTheme *lumenTheme;
+    NSPipe *quitPipe;
 }
 @end
 
 @implementation LMAppDelegate
-- (void)dealloc { [controller release]; [lumenTheme release]; [super dealloc]; }
+- (void)dealloc {
+    signal(SIGTERM, SIG_DFL);
+    quitFD = -1;
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [quitPipe release];
+    [controller release]; [lumenTheme release]; [super dealloc];
+}
+
+- (void)quitRequested:(NSNotification *)notification {
+    LMTrace(@"Mail shutdown: main loop");
+    [NSApp terminate:self];
+}
 
 - (void)loadLumenTheme {
     // Activating the same GSTheme twice chains button-cell overrides to themselves.
@@ -3030,6 +3062,18 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     controller = [[LMMailController alloc] init];
     [self installMainMenu];
     [controller startApplication];
+    quitPipe = [[NSPipe pipe] retain];
+    NSFileHandle *reader = [quitPipe fileHandleForReading];
+    int fd = [[quitPipe fileHandleForWriting] fileDescriptor];
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) == 0) {
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        fcntl([reader fileDescriptor], F_SETFD, FD_CLOEXEC);
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(quitRequested:)
+            name:NSFileHandleDataAvailableNotification object:reader];
+        [reader waitForDataInBackgroundAndNotify];
+        quitFD = fd;
+        signal(SIGTERM, LMQuitSignal);
+    }
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app { return YES; }
