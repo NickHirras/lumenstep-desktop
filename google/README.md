@@ -20,6 +20,12 @@ A working browser, session D-Bus and unlocked keyring are required for Google si
 | Calendar | See online and local events in the same month, week and day views. Show or hide individual calendars. Create or change personal events on writable calendars. Recurrences, meetings with attendees or organizers and protected events are read-only here. Local reminders remain available. |
 | Files | Choose a Google Drive by its account address. Folder search stays in the open directory. Open a file or press Space to fetch it. Supported Google document shortcuts open in the browser. |
 
+### Address book updates
+
+Contacts listens for address-book revisions from Evolution Data Server (EDS). A change invalidates the affected book’s search index and cached pages. The two-minute library notification lets open apps reread data. It does not request a provider sync for every address book.
+
+Selecting an online book or returning to Contacts requests an EDS refresh for that book, with one follow-up after 80 seconds while the window is visible. Repeated requests share a per-book cooldown of 60–70 seconds. Reported failures increase it exponentially up to about 15 minutes. Search, paging and incoming revisions request no additional provider refresh. EDS also manages its own background sync schedule. Changes can take time to reach the desktop.
+
 ### Reading messages
 
 Mail uses HTML by default when a message has it. Choose **Reading** in the toolbar or **Mail → Reading Settings** to set a preference for all accounts. **Plain Text** uses the sender’s text version when available. Mail remembers both choices across restarts.

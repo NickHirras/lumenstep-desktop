@@ -51,6 +51,65 @@ class LibraryTests(unittest.TestCase):
         other = hub.make_source("b", self.item, "mail", "inbox", "Inbox", self.backend)
         self.assertNotEqual(self.ident, other.info["source"])
 
+    def test_contact_sync_on_demand_with_cooldown(self):
+        book = Book("contacts", None)
+        book.connection = Mock()
+        client = book.connection.client
+        src = hub.make_source("a", self.item, "contacts", "book", "Personal", book)
+        self.library.catalog["contacts"][src.info["source"]] = src
+        req = dict(service="contacts", source=src.info["source"], op="sync")
+        # Access is checked even when another request already scheduled a sync.
+        with self.assertRaises(Notice):
+            self.library.request(req)
+        client.refresh_sync.assert_not_called()
+        with patch.object(self.library, "verify"), patch("library_eds.time.monotonic", return_value=10) as clock:
+            self.library.request(req)
+            self.library.request(req)
+            client.refresh_sync.assert_called_once_with(None)
+            clock.return_value = 90
+            client.refresh_sync.return_value = False
+            with self.assertRaises(Notice):
+                self.library.request(req)
+            clock.return_value = 180
+            self.library.request(req)
+            self.assertEqual(client.refresh_sync.call_count, 2)
+            clock.return_value = 250
+            client.refresh_sync.return_value = True
+            self.library.request(req)
+            self.assertEqual(client.refresh_sync.call_count, 3)
+            clock.return_value = 330
+            client.check_refresh_supported.return_value = False
+            self.library.request(req)
+            self.assertEqual(client.refresh_sync.call_count, 3)
+
+    def test_contact_change_expires_only_that_book(self):
+        # Warm the list and selected detail and retain an unrelated Mail page.
+        self.backend.request.return_value = dict(rows=[dict(id="mail")])
+        self.command("list")
+        book = Book("contacts", None)
+        book.connection = Mock(supports_work=True)
+        book.connection.client.is_readonly.return_value = False
+        book.request = Mock(side_effect=[dict(rows=[]), dict(row=dict(id="1", job="Junior")),
+                                         dict(rows=[dict(id="1")]), dict(row=dict(id="1", job="Senior"))])
+        src = hub.make_source("a", self.item, "contacts", "book", "Personal", book)
+        self.library.catalog["contacts"][src.info["source"]] = src
+        def read(op, **kw):
+            return self.library.request(dict(service="contacts", source=src.info["source"], op=op, **kw))
+        with patch.object(self.library, "verify"):
+            self.assertFalse(read("list", q="Senior")["rows"])
+            self.assertEqual(read("get", id="1")["row"]["job"], "Junior")
+            book.loaded = 12
+            book.changed.set()
+            self.library.contact_changes()
+            self.assertEqual(book.loaded, 0)
+            self.assertTrue((self.root / "library.contacts.changed").exists())
+            self.assertFalse((self.root / "library.changed").exists())
+            self.assertTrue(read("list", q="Senior")["rows"])
+            self.assertEqual(read("get", id="1")["row"]["job"], "Senior")
+            book.connection.client.refresh_sync.assert_not_called()
+            self.command("list")
+            self.backend.request.assert_called_once()
+
     def test_authenticated_inbox_through_library(self):
         from test_mailbox_service import ImapServer, Folder, Msg, ME, TOKEN, build, ms
         message = build("Studio notes", body="Bring prints.", html="<strong>Bring prints.</strong>")

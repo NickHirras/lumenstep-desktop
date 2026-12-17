@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Read a calendar interval or a page of an address book. Keep EDS as the writer."""
+import random
 import threading
 import time
 import unicodedata
 from datetime import datetime
 
 from eds import AddressBook, Calendar, Conflict, contact_record, event_record, validate
+from gi.repository import GObject
 from profiles import Notice
 
 
@@ -39,12 +41,49 @@ class Book:
         self.lock = threading.Lock()
         self.connect_lock = threading.Lock()
         self.connection = None
+        self.changed = threading.Event()
+        self.sync_lock = threading.Lock()
+        self.next_sync = 0
+        self.failures = 0
 
     def backend(self):
         with self.connect_lock:
             if self.connection is None:
                 self.connection = (AddressBook if self.service == "contacts" else Calendar)(self.source)
+                if self.service == "contacts":
+                    # Connect before the first read. A provider refresh can finish
+                    # later, and another client can change the same EDS book.
+                    changed = self.changed
+                    def on_property(client, name, value):
+                        if name == "revision":
+                            changed.set()
+                    # BookClient.connect is a constructor, not signal hookup.
+                    GObject.Object.connect(self.connection.client, "backend-property-changed", on_property)
             return self.connection
+
+    def sync_contacts(self):
+        # Only explicit foreground activity requests provider I/O. Local reads,
+        # service notifications and typing in the search field never request it.
+        if not self.sync_lock.acquire(blocking=False):
+            return
+        try:
+            if time.monotonic() < self.next_sync:
+                return
+            try:
+                client = self.backend().client
+                if client.check_refresh_supported() and client.is_online():
+                    if not client.refresh_sync(None):
+                        raise Notice("Could not refresh this address book.")
+            except Exception:
+                self.failures = min(5, self.failures + 1)
+                raise
+            else:
+                self.failures = 0
+            finally:
+                delay = min(900, 60 * 2 ** self.failures)
+                self.next_sync = time.monotonic() + delay + random.uniform(0, 10)
+        finally:
+            self.sync_lock.release()
 
     def people(self, req):
         with self.lock:

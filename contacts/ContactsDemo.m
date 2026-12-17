@@ -651,6 +651,7 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
     NSString *onlineListSource;
     NSString *onlineListQuery;
     BOOL pendingRefreshPreserveScroll;
+    BOOL deferredContactRefresh;
     CGFloat savedOnlineScrollY;
 
     NSDictionary *selectedOnlineRow;
@@ -947,6 +948,8 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     onlineAvailable = [LMAccountClient available];
     if (onlineAvailable) {
         accountClient = [[LMAccountClient alloc] initWithService:@"contacts" target:self];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(contactsFocused:)
+                                                     name:NSWindowDidBecomeKeyNotification object:nil];
     }
 
     [self reloadContacts];
@@ -1116,10 +1119,32 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     }
 }
 
+- (void)syncSelectedBook {
+    if (![self isOnlineMode] || editing || ![[self window] isVisible] || [[self window] isMiniaturized]) return;
+    NSString *source = jsonString(activeOnlineSource, @"source");
+    if ([source length])
+        [accountClient request:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"sync", @"op", source, @"source", nil] tag:@"sync"];
+}
+
+- (void)checkSelectedBook {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(syncSelectedBook) object:nil];
+    if (![self isOnlineMode] || editing) return;
+    // Let rapid switches settle. One follow-up catches a quick web edit
+    // during the service cooldown. Neither query repeats on an idle desktop.
+    [self performSelector:@selector(syncSelectedBook) withObject:nil afterDelay:0.4];
+    [self performSelector:@selector(syncSelectedBook) withObject:nil afterDelay:80];
+}
+
+- (void)contactsFocused:(NSNotification *)note {
+    if ([note object] == [self window]) [self checkSelectedBook];
+}
+
 - (void)accountsChanged {
     if (!onlineAvailable) return;
     ContactLog(@"Online accounts changed: refreshing");
     [self requestOnlineSources];
+    if ([self isOnlineMode] && editing) deferredContactRefresh = YES;
     if ([self isOnlineMode] && !editing) {
         savedOnlineScrollY = [[listScroll contentView] bounds].origin.y;
         // A refresh page is bounded. Never drop the tail of a long list
@@ -1137,6 +1162,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     if (![reply isKindOfClass:[NSDictionary class]]) return;
     NSString *err = jsonString(reply, @"error");
 
+    if ([tag isEqualToString:@"sync"]) return; // Revisions arrive separately, including delayed sync.
     if ([tag isEqualToString:@"sources"]) {
         onlineSourcesLoaded = YES;
         if ([err length]) {
@@ -1240,7 +1266,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         }
         if (matchedRow) {
             [selectedOnlineRow release]; selectedOnlineRow = [matchedRow retain];
-        } else if (!pendingRefreshPreserveScroll || ![selectedOnlineDetail isKindOfClass:[NSDictionary class]]) {
+        } else if (!pendingRefreshPreserveScroll || !onlineMore || ![selectedOnlineDetail isKindOfClass:[NSDictionary class]]) {
             [selectedOnlineRow release]; selectedOnlineRow = [[onlineRows firstObject] retain];
             [selectedOnlineDetail release]; selectedOnlineDetail = nil;
             [selectedOnlineId release];
@@ -1857,9 +1883,9 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
                     ? [NSString stringWithFormat:@"Load more (%@ of %@)", formatNumber((NSInteger)count), formatNumber(onlineTotal)]
                     : [NSString stringWithFormat:@"Load more (%@ loaded)", formatNumber((NSInteger)count)];
                 LMLabel(moreText, 24, r.origin.y + 8, NSWidth(r) - 24, 12, YES, blue);
-            } else {
+            } else if (count > 1) {
                 NSString *endText = [onlineListQuery length]
-                    ? [NSString stringWithFormat:@"End of %@ %@", formatNumber((NSInteger)count), count == 1 ? @"match" : @"matches"]
+                    ? [NSString stringWithFormat:@"End of %@ matches", formatNumber((NSInteger)count)]
                     : [NSString stringWithFormat:@"All %@ contacts loaded", formatNumber((NSInteger)count)];
                 LMLabel(endText, 19, r.origin.y + 8, width - 38, 11.5, NO, muted);
             }
@@ -2146,6 +2172,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     BOOL same = activeOnlineSource && [jsonString(activeOnlineSource, @"source") isEqualToString:newId];
     [activeOnlineSource release];
     activeOnlineSource = [source retain];
+    [self checkSelectedBook];
     favoritesOnly = NO;
     group = nil;
     [notice release]; notice = nil;
@@ -2838,8 +2865,13 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     creating = NO;
     [search setEnabled:YES];
     [add setEnabled:YES];
-    if (wasOnline) [self layoutControls];
-    else [self reloadContacts];
+    if (wasOnline) {
+        [self layoutControls];
+        if (deferredContactRefresh) {
+            deferredContactRefresh = NO;
+            [self performSelector:@selector(accountsChanged) withObject:nil afterDelay:0];
+        }
+    } else [self reloadContacts];
 }
 
 - (void)cancelEdit:(id)sender {

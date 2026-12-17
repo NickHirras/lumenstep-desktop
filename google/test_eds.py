@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Only run against a disposable container's private D-Bus and temporary HOME."""
 import os
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from library_eds import Book
-from eds import B, AddressBook, Calendar, E, ECal, I, Conflict
+from eds import GLib, B, AddressBook, Calendar, E, ECal, I, Conflict
 
 
 class EvolutionTests(unittest.TestCase):
@@ -95,6 +96,31 @@ END:VEVENT
         self.assertIn("team@example.invalid", cleared["emails"])
         self.assertIn("+5678", cleared["phones"])
         self.assertEqual(cleared["notes"], "Keep this note.")
+
+    def test_contact_revision_from_another_client(self):
+        source = self.registry.ref_default_address_book()
+        people = Book("contacts", source)
+        base = ["Sam", "River", "sam@example.invalid", ""]
+        people.request(dict(op="write", action="create", values=base + ["Studio", "Editor"]))
+        row, = people.people(dict(offset=0, limit=10))["rows"]
+        other = AddressBook(source).client
+        self.addCleanup(other.remove_contact_by_uid_sync, row["id"], B.BookOperationFlags.NONE, None)
+        card = other.get_contact_sync(row["id"], None)[1]
+        card.props.title = "Senior Editor"
+        card.props.email_2 = "team@example.invalid"
+        context = GLib.MainContext.default()
+        while context.iteration(False):
+            pass
+        people.changed.clear()
+        other.modify_contact_sync(card, B.BookOperationFlags.CONFLICT_FAIL, None)
+        end = time.monotonic() + 5
+        while not people.changed.is_set() and time.monotonic() < end:
+            context.iteration(False)
+            time.sleep(.02)
+        self.assertTrue(people.changed.is_set())
+        latest = people.get(row["id"])
+        self.assertEqual(latest["job"], "Senior Editor")
+        self.assertIn("team@example.invalid", latest["emails"])
 
     def test_business_without_person(self):
         people = Book("contacts", self.registry.ref_default_address_book())

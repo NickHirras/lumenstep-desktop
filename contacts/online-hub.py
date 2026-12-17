@@ -215,7 +215,7 @@ def main():
                         row["version"] = "v2-c-00001"
                         row["job"] = "Staff Typography Director"
                         row["notes"] = "Updated via live sync notification (accountsChanged)."
-                (run_dir / "library.changed").write_text(str(time.time()), encoding="utf-8")
+                (run_dir / "library.contacts.changed").write_text(str(time.time()), encoding="utf-8")
 
     threading.Thread(target=watcher, daemon=True).start()
 
@@ -233,6 +233,8 @@ def main():
             op = req.get("op")
             if req.get("service") != "contacts":
                 resp = {"error": "Unexpected service"}
+            elif op == "sync":
+                resp = {}
             elif op == "sources":
                 resp = {"sources": sources}
             elif op == "list":

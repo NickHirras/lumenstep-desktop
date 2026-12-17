@@ -36,8 +36,13 @@
           atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 }
 - (NSString *)revision {
-    return [NSString stringWithContentsOfFile:[directory stringByAppendingPathComponent:@"library.changed"]
-                                     encoding:NSUTF8StringEncoding error:NULL] ?: @"";
+    NSString *global=[NSString stringWithContentsOfFile:[directory stringByAppendingPathComponent:@"library.changed"]
+                                              encoding:NSUTF8StringEncoding error:NULL] ?: @"";
+    // A contact revision should not wake Mail or Calendar.
+    if (![serviceName isEqual:@"contacts"]) return global;
+    NSString *local=[NSString stringWithContentsOfFile:[directory stringByAppendingPathComponent:@"library.contacts.changed"]
+                                             encoding:NSUTF8StringEncoding error:NULL] ?: @"";
+    return [NSString stringWithFormat:@"%@/%@",global,local];
 }
 - (void)check:(NSTimer *)timer {
     NSString *fresh=[self revision];

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from eds import E, Conflict, digest, sources
+from gi.repository import GLib
 from library_eds import Book
 from model import ACTIONS, FORMS
 from profiles import ROOT, Notice, accounts, control, password, private, save, settings
@@ -320,6 +321,26 @@ class Library:
             result["row"]["source"] = source.info["source"]
         return result
 
+    def contact_changes(self):
+        # Coalesce revision bursts. Keep the socket loop responsive while an
+        # index is being built, and invalidate only the affected address book.
+        for ident, source in list(self.catalog["contacts"].items()):
+            book = source.backend
+            if not book.changed.is_set() or not book.lock.acquire(blocking=False):
+                continue
+            try:
+                book.changed.clear()
+                book.loaded = 0
+                with self.guard, self.database(source.account) as db, db:
+                    self.generation[source.account] = self.generation.get(source.account, 0) + 1
+                    db.execute("DELETE FROM pages WHERE source=?", (ident,))
+                save(self.runtime / "library.contacts.changed", uuid.uuid4().hex)
+            except (OSError, sqlite3.Error) as error:
+                book.changed.set()
+                report("contacts", error)
+            finally:
+                book.lock.release()
+
     def cached(self, source, req):
         force = req.pop("refresh", False) is True
         key = digest(json.dumps(req, sort_keys=True))
@@ -358,7 +379,8 @@ class Library:
                 self.busy.add(key)
                 threading.Thread(target=background, daemon=True).start()
         result = json.loads(old[1])
-        result["status"] = "Cached · " + time.strftime("%H:%M", time.localtime(old[0]))
+        if source.service != "contacts":
+            result["status"] = "Cached · " + time.strftime("%H:%M", time.localtime(old[0]))
         return result
 
     def request(self, req, *, connection=None):
@@ -371,6 +393,9 @@ class Library:
         self.verify(source)
         if op == "write":
             return self.write(source, req, connection=connection)
+        if op == "sync" and service == "contacts":
+            source.backend.sync_contacts()
+            return {}
         if op == "list":
             req["limit"] = min(2000 if service == "calendar" else 200, max(1, int(req.get("limit", 100))))
             req["offset"] = max(0, int(req.get("offset", 0)))
@@ -433,10 +458,16 @@ def serve(runtime):
         library = server.library = Library(runtime)
         server.timeout = 1
         changed = None
+        context = GLib.MainContext.default()
         next_refresh = time.monotonic() + 120
         notify(runtime)
         while not stop.is_set() and runtime.is_dir():
             server.handle_request()
+            # EDS queues backend-property-changed on the default context.
+            for _ in range(64):
+                if not context.iteration(False):
+                    break
+            library.contact_changes()
             config = ROOT / "accounts.json"
             control_revision = runtime / "accounts.updated"
             stamp = tuple(f.stat().st_mtime_ns if f.exists() else 0 for f in (config, control_revision))
