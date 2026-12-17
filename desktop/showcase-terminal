@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run inside the disposable gallery session. Use the same journal as Editor.
+terminal_key() {
+    wtype -M ctrl -M shift -k "$1" -m shift -m ctrl
+    sleep .6
+}
+terminal_line() {
+    wtype -d 8 "$1" -k Return
+    sleep .3
+}
+terminal_prompt() {
+    terminal_line "printf '\033]0;$1\007'; PS1=\$(printf '\033[1;36m$2\033[0m $ '); clear"
+}
+
+mkdir -p "$HOME/FieldNotes"/{readings,archive}
+cd "$HOME/FieldNotes"
+cp /tmp/FieldNotes.md journal.md
+cat >readings/shore.csv <<'DATA'
+Time,Wind,Air,Water
+06:00,NW,6.2,9.8
+06:15,NW,6.4,9.8
+06:30,W,6.8,9.9
+06:45,W,7.1,9.9
+07:00,W,7.5,10.0
+DATA
+
+terminal_line 'cd FieldNotes'
+terminal_prompt 'Field Notes' '~/FieldNotes'
+terminal_line 'ls -F --color=always'
+terminal_line 'fmt -w 46 journal.md'
+terminal_key d
+terminal_line 'cd readings'
+terminal_prompt 'Shore readings' 'readings'
+terminal_line 'column -t -s, shore.csv'
+terminal_key e
+terminal_line 'cd ..'
+terminal_prompt 'Field Notes' '~/FieldNotes'
+terminal_line 'tar czvf archive/shore.tgz *.md readings'
+terminal_line 'ls -lh archive'
+terminal_key t
+terminal_line 'cd readings'
+terminal_prompt 'Live readings' 'readings'
+terminal_line 'tail -f shore.csv'
+wtype -M ctrl -k Tab -m ctrl
+capture terminal
+terminal_key s
+terminal_line 'Field Notes'
+terminal_key o
+capture terminal-workspace "370,278 620x310"
+wtype -k Escape
+sleep .5
+wtype -M ctrl -k Tab -m ctrl
+sleep .5
+terminal_key w
+capture terminal-keep "370,262 620x342"
+wtype -k Return
+sleep .7
+echo '07:15,SW,7.8,10.0' >>readings/shore.csv
+sleep 1.2  # let tail read the new line before opening its preview
+terminal_key m
+sleep .6
+capture terminal-sessions "270,108 820x650"
+wlrctl toplevel close 'title:Running Sessions'
+sleep .5

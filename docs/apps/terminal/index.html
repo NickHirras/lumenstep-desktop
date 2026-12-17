@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Terminal — LumenStep</title>
+<meta name="description" content="Keep a command running after you close a tab. Resume local and SSH sessions, work in split panes and save a project layout in LumenStep Terminal.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+<nav><strong><a href="../../"><span aria-hidden="true">✦</span>LumenStep</a></strong><a href="../../apps/">Apps</a><a href="../../video/">Tour</a></nav>
+<main>
+<header>
+<h1>Terminal</h1>
+<p>Leave a command running when you close Terminal. Return to the same shell, with its working directory, variables and programs intact.</p>
+<div class="links"><a href="#resume">Resume a session</a><a href="#workspace">Save a workspace</a><a href="#ssh">Connect over SSH</a></div>
+</header>
+<figure>
+<a class="shot" href="../../screenshots/tour/terminal.webp"><img src="../../screenshots/tour/terminal.webp" width="1360" height="920" alt="Field Notes tab split into a journal on the left, weather readings above an archive command on the right, and a second tab for live readings"></a>
+<figcaption>Development preview · <a href="https://github.com/NickHirras/lumenstep-desktop#try-it-in-a-window">Try the latest code in a window ↗</a></figcaption>
+</figure>
+<section id="resume">
+<div><h2>Keep a command running.</h2>
+<p>The Live readings tab uses <code>tail -f</code> to follow weather readings from the shore of Lake Superior. Close the tab and choose <b>Keep Running</b>. The next reading still comes through.</p>
+<p>Even after you quit and reopen Terminal, <kbd>Ctrl+Shift+R</kbd> brings back the last local session you left running. Check the box in the dialog to skip the prompt next time.</p></div>
+<a class="shot" href="../../screenshots/tour/terminal-keep.webp"><img loading="lazy" src="../../screenshots/tour/terminal-keep.webp" width="620" height="342" alt="Close Tab offers End Session, Cancel and Keep Running, with an option to remember the choice"></a>
+</section>
+<section>
+<div><h2>See what changed.</h2>
+<p>Press <kbd>Ctrl+Shift+M</kbd> for <b>Running Sessions</b>. Select a shell to see its folder, current command and recent output. The preview shows the 07:15 reading that arrived while the tab was closed.</p>
+<p>Choose <b>Resume</b> to pick up where you left off. Give the session a name to find it later, or choose <b>End Session</b> to stop its programs and discard the output.</p>
+<p>When a long local command finishes in the background, Terminal can send a desktop notification.</p></div>
+<a class="shot" href="../../screenshots/tour/terminal-sessions.webp"><img loading="lazy" src="../../screenshots/tour/terminal-sessions.webp" width="820" height="650" alt="Running Sessions shows tail running in the background alongside three open shells, with a preview of shore.csv"></a>
+</section>
+<section id="workspace">
+<div><h2>Save the layout for tomorrow.</h2>
+<p>Keep the journal on the left and the readings on the right. Press <kbd>Ctrl+Shift+D</kbd> to split right or <kbd>Ctrl+Shift+E</kbd> to split below. Drag a divider to resize the panes.</p>
+<p>Use <kbd>Ctrl+Shift+S</kbd> to save the windows, tabs, panes and folders as “Field Notes”. Open it with <kbd>Ctrl+Shift+O</kbd> for fresh shells in that layout, even after a restart. Opening a workspace starts remote panes locally and never replays commands.</p></div>
+<a class="shot" href="../../screenshots/tour/terminal-workspace.webp"><img loading="lazy" src="../../screenshots/tour/terminal-workspace.webp" width="620" height="310" alt="Open Workspace with Field Notes selected and a reminder that remote panes start locally"></a>
+</section>
+<h2>More ways to use Terminal</h2>
+<div class="gallery">
+<article id="ssh"><h3>On another computer</h3>
+<p>Enter an SSH alias or <code>user@host</code> in Running Sessions and choose <b>Connect</b>. Start a <b>New SSH Session</b> there, then disconnect. From another computer, connect to the same account and select the session. The host must stay online and have tmux installed. Set up SSH on each computer first so it recognizes the host and can sign in without a prompt.</p></article>
+<article><h3>After an app crash</h3>
+<p>Reopen Terminal to recover surviving local shells and their split panes. A private tmux server keeps the processes alive. You use Terminal’s menus and shortcuts, and your personal tmux configuration stays separate.</p></article>
+<article><h3>After logout</h3>
+<p>On an installed desktop, <b>Sessions → Keep Sessions After Logout</b> enables systemd lingering for your whole account. Other user services can also continue after logout. End existing sessions first so the next shell starts with this setting. Restarting the computer ends running commands.</p></article>
+<article><h3>Search, select and open links</h3>
+<p>Search scrollback with <kbd>Ctrl+Shift+F</kbd>. Hold <kbd>Ctrl</kbd> and click a web address to open it in your default browser. If a selection falls short, hold <kbd>Shift</kbd> and click to move the nearest edge, then use <kbd>Shift+Arrow</kbd> to fine-tune it.</p></article>
+</div>
+</main>
+<footer><a href="../../apps/#develop">Developer tools</a><a href="https://github.com/NickHirras/lumenstep-desktop/tree/main/terminal">Terminal guide ↗</a></footer>
+</body>
+</html>

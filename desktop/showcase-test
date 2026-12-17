@@ -8,7 +8,7 @@ capture() {
     sleep .6
     expect_active "$id"
     grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
-    grim "/out/showcase/$1.png"
+    grim ${2:+-g "$2"} "/out/showcase/$1.png"
 }
 while read -r title; do
     case "$title" in
@@ -28,12 +28,12 @@ while read -r title; do
             wtype -M ctrl -k t -m ctrl -s 350 '# Shoreline notes'
             sleep .6
             wtype -M ctrl -k bracketleft -m ctrl -s 450 -M ctrl -k f -m ctrl -s 350 shore ;;
-        Terminal) wtype 'ls --color=always /opt' -k Return ;;
+        Terminal) (source /desktop/showcase-terminal) ;;
         Calculator) wtype '128*24' -k Return ;;
         Store) sleep 2 ;;
     esac
     name=${title%% *}
-    capture "${name,,}"
+    if [[ $title != Terminal ]]; then capture "${name,,}"; fi
     if [[ $title == Editor ]]; then
         wtype -k Print
         expect_active LumenCapture
