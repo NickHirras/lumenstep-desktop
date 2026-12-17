@@ -784,7 +784,9 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     NSUInteger mods = [event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask | NSAlternateKeyMask | NSShiftKeyMask);
-    if (mods == NSControlKeyMask && [[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"]) {
+    // The native Wayland backend reports physical Ctrl as Command.
+    if ((mods == NSControlKeyMask || mods == NSCommandKeyMask) &&
+        [[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"]) {
         [[self window] performClose:self];
         return YES;
     }
@@ -2806,6 +2808,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 - (BOOL)windowShouldClose:(id)sender {
     if (saving || onlineWriting) return NO;
     if (editing && (photoModified || ![originalEdits isEqual:[self editValues]])) {
+        ContactLog(@"Contacts close deferred for unsaved edits");
         [self showNotice:@"Save or cancel your edits before closing."];
         [card scrollRectToVisible:[done frame]];
         return NO;

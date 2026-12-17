@@ -74,6 +74,15 @@ for app in calendar contacts files mail; do
     if [[ $app == files ]]; then click 321 499; fi
     if [[ $app == mail ]]; then click 554 282; fi
     echo '118 80' | python3 -IB /tmp/pointer.py
+    if [[ $app == contacts ]]; then
+        click 1260 166  # New contact
+        wtype -s 200 -d 50 'Taylor'
+        wtype -s 250 -M ctrl -k w -m ctrl
+        sleep .5
+        grep -q 'Contacts close deferred for unsaved edits' "$XDG_RUNTIME_DIR/contacts.log"
+        grim "$XDG_RUNTIME_DIR/contacts-close-with-edits.png"
+        click 812 789  # Cancel
+    fi
     for mode in light dark; do
         echo "$mode 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
         sleep 1.3
