@@ -1468,19 +1468,32 @@ static BOOL persistentSessions;
 // The outer client stays on the primary screen for native scrollback. Ask
 // the local server about the inner program only for ambiguous input, caching
 // across key repeats and wheel events. Never block input on an SSH request.
+- (void)_refreshPaneMode {
+    if (!sessionID || [sessionHost length] || ![session isRunning]) return;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - modeCheckedAt <= 0.35) return;
+    modeCheckedAt = now;
+    for (NSDictionary *info in [LTSessionStore sessionsForHost:nil error:NULL]) {
+        if (![[info objectForKey:@"id"] isEqual:sessionID]) continue;
+        paneAlternate = [[info objectForKey:@"alternate"] boolValue];
+        paneMouse = [[info objectForKey:@"mouse"] boolValue];
+        break;
+    }
+}
+
 - (BOOL)paneUsesAlternateScreen {
     if ([session isAltScreen]) return YES;
     if (!sessionID || [sessionHost length] || ![session isRunning]) return NO;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - modeCheckedAt > 0.35) {
-        modeCheckedAt = now;
-        for (NSDictionary *info in [LTSessionStore sessionsForHost:nil error:NULL]) {
-            if (![[info objectForKey:@"id"] isEqual:sessionID]) continue;
-            paneAlternate = [[info objectForKey:@"alternate"] boolValue];
-            break;
-        }
-    }
+    [self _refreshPaneMode];
     return paneAlternate;
+}
+
+- (BOOL)paneUsesMouseReporting {
+    if (!session || ![session isRunning] || [session mouseMode] == VTERM_PROP_MOUSE_NONE) return NO;
+    if (!sessionID) return YES;
+    if ([sessionHost length]) return NO;
+    [self _refreshPaneMode];
+    return paneMouse;
 }
 
 - (void)keyDown:(NSEvent *)event {
@@ -1724,7 +1737,7 @@ static BOOL persistentSessions;
     [self _pointToGrid:pt outRow:&visRow outCol:&col];
     BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
 
-    if ([session mouseMode] != VTERM_PROP_MOUSE_NONE && !shift && [session isRunning]) {
+    if ([self paneUsesMouseReporting] && !shift) {
         mouseDownForwarded = YES;
         lastMouseRow = visRow;
         lastMouseCol = col;
@@ -1916,7 +1929,7 @@ static BOOL persistentSessions;
     [self _pointToGrid:pt outRow:&visRow outCol:&col];
     BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
 
-    if ([session mouseMode] != VTERM_PROP_MOUSE_NONE && !shift) {
+    if ([self paneUsesMouseReporting] && !shift) {
         VTermModifier vmod = [self _vtermModsFromEvent:event];
         [session sendMouseMoveRow:visRow col:col modifiers:vmod];
         [session sendMouseButton:2 pressed:YES modifiers:vmod];
@@ -1928,7 +1941,8 @@ static BOOL persistentSessions;
 
 - (void)otherMouseUp:(NSEvent *)event {
     if (!session || ![session isRunning]) return;
-    if ([session mouseMode] != VTERM_PROP_MOUSE_NONE) {
+    BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
+    if ([self paneUsesMouseReporting] && !shift) {
         NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
         int visRow = 0, col = 0;
         [self _pointToGrid:pt outRow:&visRow outCol:&col];
@@ -1945,7 +1959,7 @@ static BOOL persistentSessions;
     if (!session) return;
 
     BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
-    if ([session isRunning] && [session mouseMode] != VTERM_PROP_MOUSE_NONE && !shift) {
+    if ([self paneUsesMouseReporting] && !shift) {
         NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
         int visRow = 0, col = 0;
         [self _pointToGrid:pt outRow:&visRow outCol:&col];
@@ -1965,7 +1979,7 @@ static BOOL persistentSessions;
 - (void)rightMouseUp:(NSEvent *)event {
     if (!session || ![session isRunning]) return;
     BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
-    if ([session mouseMode] != VTERM_PROP_MOUSE_NONE && !shift) {
+    if ([self paneUsesMouseReporting] && !shift) {
         NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
         int visRow = 0, col = 0;
         [self _pointToGrid:pt outRow:&visRow outCol:&col];
@@ -1981,7 +1995,7 @@ static BOOL persistentSessions;
     if (fabs(dy) < 0.001) return;
 
     BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
-    if ([session mouseMode] != VTERM_PROP_MOUSE_NONE && !shift && [session isRunning]) {
+    if ([self paneUsesMouseReporting] && !shift) {
         NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
         int visRow = 0, col = 0;
         [self _pointToGrid:pt outRow:&visRow outCol:&col];

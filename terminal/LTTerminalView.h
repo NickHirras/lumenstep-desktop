@@ -16,7 +16,7 @@ extern NSString *const LTTerminalElevatedDidChange;
     NSString *sessionID, *sessionHost, *customName, *initialDirectory;
     pid_t panePid, jobGroup;
     NSTimeInterval jobStart, modeCheckedAt;
-    BOOL jobFinished, paneAlternate;
+    BOOL jobFinished, paneAlternate, paneMouse;
 
     // Typography & cell grid metrics
     CGFloat fontSize;

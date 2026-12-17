@@ -100,7 +100,16 @@ static NSString *query(NSArray *args, NSString *host, NSString **error) {
         @";", @"set", @"-s", @"focus-events", @"on",
         @";", @"set", @"-g", @"status", @"off",
         @";", @"set", @"-g", @"prefix", @"None",
-        @";", @"set", @"-g", @"mouse", @"off",
+        @";", @"set", @"-g", @"mouse", @"on",
+        @";", @"bind-key", @"-T", @"root", @"MouseDown1Pane", @"if-shell", @"-F", @"#{mouse_any_flag}", @"send-keys -M", @"",
+        @";", @"bind-key", @"-T", @"root", @"MouseDrag1Pane", @"if-shell", @"-F", @"#{mouse_any_flag}", @"send-keys -M", @"",
+        @";", @"bind-key", @"-T", @"root", @"MouseDown2Pane", @"if-shell", @"-F", @"#{mouse_any_flag}", @"send-keys -M", @"",
+        @";", @"bind-key", @"-T", @"root", @"MouseDown3Pane", @"if-shell", @"-F", @"#{mouse_any_flag}", @"send-keys -M", @"",
+        @";", @"bind-key", @"-T", @"root", @"WheelUpPane", @"if-shell", @"-F", @"#{mouse_any_flag}", @"send-keys -M", @"",
+        @";", @"bind-key", @"-T", @"root", @"WheelDownPane", @"if-shell", @"-F", @"#{mouse_any_flag}", @"send-keys -M", @"",
+        @";", @"bind-key", @"-T", @"root", @"DoubleClick1Pane", @"if-shell", @"-F", @"#{mouse_any_flag}", @"send-keys -M", @"",
+        @";", @"bind-key", @"-T", @"root", @"TripleClick1Pane", @"if-shell", @"-F", @"#{mouse_any_flag}", @"send-keys -M", @"",
+        @";", @"unbind-key", @"-T", @"root", @"M-MouseDown3Pane",
         @";", @"set", @"-g", @"history-limit", @"10000",
         @";", @"set", @"-g", @"set-titles", @"on",
         @";", @"set", @"-g", @"set-titles-string",
@@ -145,7 +154,8 @@ static NSString *decodedField(NSString *text) {
     if (error) *error = nil;
     NSString *format = @"#{session_name}|#{session_attached}|#{session_created}|#{session_activity}|"
         "#{pane_pid}|#{pane_tty}|#{@lumen-detached}|#{@lumen-name}|"
-        "#{s/%/%25/;s/[|]/%7C/:pane_current_command}|#{s/%/%25/;s/[|]/%7C/:pane_current_path}|#{alternate_on}|#{@lumen-finished}";
+        "#{s/%/%25/;s/[|]/%7C/:pane_current_command}|#{s/%/%25/;s/[|]/%7C/:pane_current_path}|"
+        "#{alternate_on}|#{@lumen-finished}|#{mouse_any_flag}";
     NSString *failure = nil;
     NSString *output = query([NSArray arrayWithObjects:@"list-sessions", @"-F", format, nil], host, &failure);
     if (!output) {
@@ -158,7 +168,7 @@ static NSString *decodedField(NSString *text) {
     NSMutableArray *sessions = [NSMutableArray array];
     for (NSString *line in [output componentsSeparatedByString:@"\n"]) {
         NSArray *fields = [line componentsSeparatedByString:@"|"];
-        if ([fields count] != 12 || !validID([fields firstObject])) continue;
+        if ([fields count] != 13 || !validID([fields firstObject])) continue;
         NSData *data = [[[NSData alloc] initWithBase64EncodedString:[fields objectAtIndex:7] options:0] autorelease];
         NSString *custom = data ? [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease] : nil;
         NSString *cmd = decodedField([fields objectAtIndex:8]);
@@ -175,6 +185,7 @@ static NSString *decodedField(NSString *text) {
             [fields objectAtIndex:5], @"tty",
             [NSNumber numberWithDouble:[[fields objectAtIndex:6] doubleValue]], @"detached",
             [NSNumber numberWithBool:[[fields objectAtIndex:10] intValue] != 0], @"alternate",
+            [NSNumber numberWithBool:[[fields objectAtIndex:12] intValue] != 0], @"mouse",
             cmd, @"command", cwd, @"cwd", finished ? @"Finished" : shell ? @"Shell idle" : @"Running", @"status", nil];
         if ([custom length]) [info setObject:custom forKey:@"customName"];
         [sessions addObject:info];

@@ -77,6 +77,21 @@ int main(int argc, char **argv) {
     [a writeString:@"\r"];
     waitForOutput(a, @"WORKING-back");
     CHECK(![[info(sid, host, YES) objectForKey:@"alternate"] boolValue]);
+    CHECK(![[info(sid, host, YES) objectForKey:@"mouse"] boolValue]);
+    CHECK([a mouseMode] != VTERM_PROP_MOUSE_NONE);
+    // Mouse reporting apps must receive wheel events through tmux without
+    // turning on tmux mouse capture for ordinary primary-screen shells.
+    [a writeString:@"printf '\\033[?1000h\\033[?1006h%s-mouse' \"$token\"; "
+                   @"stty raw -echo; seq=$(dd bs=1 count=10 2>/dev/null); stty sane; "
+                   @"printf '\\033[?1006l\\033[?1000l'; "
+                   @"[ \"$seq\" = \"$(printf '\\033[<64;5;3M')\" ] && echo \"$token-wheel-ok\"\r"];
+    waitForOutput(a, @"WORKING-mouse");
+    CHECK([[info(sid, host, YES) objectForKey:@"mouse"] boolValue]);
+    [a sendMouseMoveRow:2 col:4 modifiers:VTERM_MOD_NONE];
+    [a sendMouseButton:4 pressed:YES modifiers:VTERM_MOD_NONE];
+    [a sendMouseButton:4 pressed:NO modifiers:VTERM_MOD_NONE];
+    waitForOutput(a, @"WORKING-wheel-ok");
+    CHECK(![[info(sid, host, YES) objectForKey:@"mouse"] boolValue]);
     // Ctrl+B must reach readline, and Ctrl+C must interrupt the child.
     [a writeString:@"echo $token-24\0023\r"];
     waitForOutput(a, @"WORKING-234");
