@@ -2,7 +2,7 @@
 
 Part of the [LumenStep HIG](README.md). Use the same rules for an ordinary file copy, a long render and a queued invitation. Keep [controls](controls.md) consistent across apps. Apply [sheets and feedback](README.md#3-dialogs-and-feedback) at the smallest scope that can handle the decision.
 
-[Jobs](#jobs-and-partial-completion) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs)
+[Jobs](#jobs-and-partial-completion) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Device continuity](#continue-on-another-device)
 
 ## Jobs and partial completion
 
@@ -68,3 +68,21 @@ After relaunch, keep unsent authorized work visibly paused in Outbox until **Res
 ## Project inputs
 
 Track each referenced asset by identity and version independently of its path. Preserve timing, placement and edits with an offline placeholder if a drive disappears. **Locate Original** verifies the expected source. **Replace Source…** names the affected occurrences and requires an explicit choice. Never silently substitute a same-named file or cached preview. Block final output while required inputs are missing. Keep the previous export intact and return to the saved range and settings when the source is available.
+
+## Continue on another device
+
+**Move the place in the work, with the user's permission.** Someone reading a document on a phone can open it at the same paragraph on the desktop. This is an optional capability. [Local recovery](README.md#6-save-and-resume) works independently.
+
+1. **Pair.** Start in **System Settings → Devices → Continuity**. Default off. Require confirmation of the peer identity on both unlocked devices. Remember approved devices and participating apps until revoked. Pairing alone starts no transfers. Keep Preview, demos and nested sessions isolated.
+2. **Offer.** Use **File → Continue on Another Device…** or [Actions](actions.md). Show the eligible object, destination, receiving app and data to be shared. Choosing the named device with the scope visible authorizes that offer once. With no paired device, provide a direct path to setup only on invocation.
+3. **Receive.** Show **Continue from Phone** using the actual device name in the destination app's dock menu and in Actions on the unlocked desktop. Use a single pending offer per source and object. Make it reachable without an existing dock pin. Never open a window, play sound or show an unsolicited banner. Accept or dismiss explicitly. Expire after 5 minutes from issue. Suppress private details while locked or sharing.
+4. **Resume.** The receiving app resolves the item with its own signed-in account and current permissions. Focus the matching view if already open. Restore the semantic anchor, such as a paragraph, thread or playback position. A video opens paused. If the local view has unsaved edits, keep it intact and offer [Open Beside](README.md#open-beside). Never overwrite or merge silently.
+5. **Recover.** If the revision changed, resolve a stable anchor against the new version. If it cannot be located, explain and offer Open from Start. On missing content, mismatched accounts or access loss, offer Review Access. When the receiving app is absent, offer an explicit browser fallback only for a validated public or account-authorized web destination. Cancel leaves the source untouched.
+
+**Transfer contract.** Use an authenticated, encrypted channel bound to the paired devices. Send a versioned offer ID, source and destination identities, app ID, opaque resource reference, revision, typed anchor and expiry. Reject wrong recipients, expired offers and replay. Recheck pairing and access on acceptance. Unpairing cancels outstanding offers. Delete pending state after use, dismissal, expiry, revocation or logout. A failed send never queues a later background transfer.
+
+Exclude passwords, bearer links, credentials, private tabs, clipboard data, unsaved drafts and local paths. Never ship raw session snapshots, file contents or authority to send, execute or resume a transaction. For local-only files, offer a separate explicit file transfer. Evaluate [KDE Connect](https://kdeconnect.kde.org/) first as a transport. Require the full contract before adoption. Google's [Continue On](https://developer.android.com/develop/better-together/continue-on) illustrates the experience on Android. LumenStep requires its own interoperable adapter.
+
+**Acceptance.** With disposable paired peers, resume a paragraph after reflow and a video at its timestamp. Test an unpinned receiving app, missing app, stale revision and a locally modified document. Revoke the pairing mid-transfer, accept a duplicate offer and advance the test clock to expiry. No stale access, auto-play, duplicate window or overwritten work. With continuity disabled, local recovery still passes.
+
+**Rejected** — Mirroring the last active window would reveal private activity on another screen and tie continuation to the sender's window size.

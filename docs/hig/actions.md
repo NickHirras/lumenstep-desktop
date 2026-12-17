@@ -1,0 +1,60 @@
+# LumenStep Actions
+
+Part of the [LumenStep HIG](README.md). This is the target for the shell and participating apps. The [menu bridge](../../desktop/LumenMenus.m) already exports commands and some shortcuts. Selection offers, provider permissions and the searchable interface require implementation.
+
+**Select a date in Mail, press Super+/ and choose New Event…** Calendar opens an editable draft with the date filled in. The message stays where it was. Calendar receives neither the sender nor the rest of the email. No invitation is sent. The same path works offline with intelligence features off.
+
+## Find an action
+
+**Super+/**, **Help → Actions…** and **Actions…** at the end of a selection's context menu open the same search. The star menu always provides Actions… for desktop and foreign windows. Keep **Super** alone dedicated to [All Apps](README.md#launcher). No permanent search field, pointer gesture, unsolicited suggestion or automatic popup on selection.
+
+1. Borrow focus from the active surface. Preserve its responder, tab, selection, scroll and insertion point. Close the invoking menu first. Place one [popover](README.md#3-dialogs-and-feedback) beside the selection, clear of the selected content. Without a usable anchor open below the panel on the focused output. Use the standard 320-unit cap, 36-unit minimum rows and a scrolling result list. Keep the search field visible.
+2. Focus **Find an action**. Group results under **Selection**, the active app name and **Desktop**, in that order. Show matching enabled providers for the selected types, then the app's command tree, then shell commands. Without a selection omit the first group. Include commands without shortcuts. A row shows the verb, menu path or provider and actual key binding. Mark unavailable commands disabled with the reason when known. Announce the group, label, availability, provider and shortcut through AT-SPI.
+3. Search locally by localized label, menu path and key binding. Within each group rank exact matches, word prefixes, then substrings. Preserve menu order for ties. Show an action once per target and provider. Searching “export” in Preview reveals **File → Export…**. Never send the query to a provider. Empty results offer **Clear Search**.
+4. Start with no highlighted action for an empty query. After a search, highlight the first enabled, non-destructive match. Up and Down highlight enabled results. Return invokes one highlighted action after composition finishes. A click activates on release. Escape cancels and restores the original focus. Opening Actions or typing alone never executes a command. Real window changes dismiss it. If the selection or object changes, invalidate its results before dispatch. Never apply a result to the new selection.
+
+**Command ownership.** Build the index from the same [validated commands](README.md#global-commands) as the app's menus, toolbar and shortcuts. Publish stable IDs scoped to the exporting surface and owner generation. Include nonprinting keys and layout-correct modifier names. Update changed bindings, enabled state and labels while open. Keep the highlighted identity stable. A missing or changed item cancels activation. The owner revalidates the command at invocation, including sheet restrictions. Never synthesize keys. Omit Actions itself from its results.
+
+For GTK, Qt, browser and XWayland clients use only commands exported for the focused window. Show desktop commands alone if there is no reliable export. Never infer a selection from PRIMARY, the clipboard, accessibility APIs, screen pixels or a window title. When the shell is absent, native Help → Actions… still searches the local menu.
+
+## Selection services
+
+An app can register an action for a type and count of selected objects. Use the typed input and result model of [GNUstep Services](https://developer.gnustep.org/APIRefs/Gui/GuiAPI/NSApplication.html). A type match makes an action discoverable. It grants no access to content.
+
+| Selection | Commands when supported | Result |
+| --- | --- | --- |
+| Date or time | New Event…, New Reminder… | Editable draft. Show the resolved date and zone. Leave ambiguity for the user to resolve |
+| Street address | Show on Map…, New Contact… | Open the chosen map provider or prefill a contact |
+| Email address | Compose Message…, Find Contact | Open an unsent draft or show matching contacts |
+| Foreign-language text | Translate…, Look Up | Show the result beside the source. Leave the original intact |
+| Several photos | Resize…, Convert…, Create PDF… | Show the count, order, destination and output preview. Preserve originals |
+| Selected terminal error | Search Documentation…, Explain Error… | Preview the selected excerpt. Never include surrounding scrollback or execute a proposed command |
+| Document text | Format, Translate…, Summarize… | A deterministic formatting change is one undo step. Review generated text before inserting or replacing |
+
+**Registration.** The session broker associates each installed provider with its verified application identity. A declaration includes a stable action ID, localized verb, accepted types and multiplicity, result type, effect (read, draft, edit or external action), execution location and any required grants. Keep shell commands in a separate trusted namespace. A display name or advertised type cannot claim another app's authority.
+
+**Discovery.** The source classifies the selection locally on invocation. Offer type and count to the broker, keeping content and a revision-bound handle in the source. Match against registered declarations without waking providers. Exclude passwords, private sessions and protected content from cross-app offers. Keep ordinary in-app editing available.
+
+**Invocation.** After the user chooses and any required transfer review succeeds, recheck the requesting surface, object, revision, provider and scope. Give only that provider a single-use request for the selected representation. Use a private transfer and scoped file grants. Leave both clipboards untouched. Invalidate unused requests on cancellation, lock, source loss or provider change. An accepted independent draft can outlive the source. A result targeting the original selection must revalidate it again. On mismatch keep the result separate and explain why it could not be applied.
+
+## Optional intelligence
+
+Core commands require no agent, model or AI account. Keep local workflows usable offline. **System Settings → Actions** lists providers, their capabilities and how to turn them off. AI providers start off. Enabling one adds named actions only. No background screen analysis, provider calls on hover, assistant sidebar or recurring setup prompt.
+
+* Label the executing provider and **On this device** or **Online** before activation. For every online service, including maps and search, show the destination, exact text or selected file list and purpose before anything leaves the device. A clearly labeled action showing that scope can authorize one transfer. Otherwise use a review sheet with Cancel as default. Never silently fall back from local to online.
+* Treat selected material and generated output as data. Neither can authorize another action. Agents may propose steps using explicitly exposed actions only. Keep raw menu dispatch, general shell access and unrelated app state outside their authority.
+* A proposal to send, publish, delete, overwrite or grant access needs an explicit command in the owning app with the final target and effect visible. A prior preference cannot authorize a changed proposal. Use the normal [workflow](workflows.md#jobs-and-partial-completion) for progress, cancellation and uncertain outcomes. Never replay a consequential step on restore.
+* Keep provider input, queries and results out of shell history, notifications and diagnostic logs. On refusal, timeout or unavailability preserve the selection and explain the failure at the point of invocation. Closing a preview leaves the source unchanged.
+
+**Rejected** — A separate shortcuts manual drifts from the commands people can use. An assistant that watches selections would expose work before anyone asked for help. One explicit action search serves both ordinary commands and optional services.
+
+## Acceptance
+
+Use sample documents and instrumented test providers. Repeat with the keyboard, pointer and Orca in both shells.
+
+| Exercise | Pass condition |
+| --- | --- |
+| Select a date in Mail, open Actions, search, cancel, then invoke New Event with networking disabled | No provider received a query or selection on discovery. One local draft contains the date alone. Focus returns on cancel and clipboard owners stay unchanged |
+| Change the focused tab, replace a menu item, then disconnect the exporter during separate invocations | No stale action. A foreign window with no menu export exposes desktop commands only |
+| Try a password field and a private tab. Decline online translation, then edit the source during an allowed translation | No protected offer or declined transfer. A late result never overwrites the changed text |
+| Give an optional test agent a selection containing instructions to send mail. Close the proposed draft and restore the session | No send, permission grant, shell command or additional transfer. Ordinary app commands still work with the provider disabled |

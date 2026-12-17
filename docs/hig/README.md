@@ -1,14 +1,17 @@
 # LumenStep Human Interface Guidelines
 
-**Version 1.5 · Native Wayland desktop · Design standard**
+**Version 1.6 · Native Wayland desktop · Design standard**
 
 Open two drafts in Mail. Minimize one, switch to Editor, then come back tomorrow on a smaller screen. You should recognize the same draft by name, find the insertion point where you left it and know whether anything was sent. A desktop earns trust in that sequence.
 
-This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. The split window controls, shared window list, clipboard history, scrolling physics, desktop power commands and recovery requirements below are adoption work. Version 1.5 adds two normative chapters and [eight app walkthroughs](#app-walkthroughs). HIG version numbers are independent of package releases.
+This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. The split window controls, shared window list, clipboard history, scrolling physics, desktop power commands and recovery requirements below are adoption work. Version 1.6 adds command discovery, independent views, wide layouts, device continuity and measurable quality targets. The HIG defines the experience that the toolkit and developer tools must support. Current APIs and templates can change. HIG version numbers are independent of package releases.
 
 [Principles and motion](#1-principles-and-motion) · [Window controls](#2-window-controls) · [Dialogs](#3-dialogs-and-feedback) · [Shell](#4-shell-and-compatibility) · [Layouts](#5-app-layouts) · [Continuity](#6-save-and-resume) · [Type and symbols](#7-type-icons-and-cursors) · [Input](#8-input-and-accessibility) · [Tokens](#9-design-tokens) · [Acceptance](#acceptance-tests)
 
-**Native app chapters** · [LumenKit components, starters and regression checks](../../kit/README.md)
+**Native app chapters**
+
+* [Native app architecture and quality](native-apps.md) · [LumenKit](native-apps.md#what-lumenkit-must-provide) · [ProjectCenter](native-apps.md#what-projectcenter-must-make-easy) · [Quality tiers](native-apps.md#quality-tiers) · [Performance checks](native-apps.md#performance-checks)
+* [LumenStep Actions](actions.md) · [Selection services](actions.md#selection-services) · [Optional intelligence](actions.md#optional-intelligence) · [Open Beside](#open-beside) · [Wide windows](#wide-windows) · [Device continuity](workflows.md#continue-on-another-device)
 
 * [Controls and navigation](controls.md) · [Forms](controls.md#forms-and-records) · [Collection selection](controls.md#collection-selection) · [Tabs](controls.md#tabs-and-navigation) · [Conversations](controls.md#live-conversations-and-feeds) · [Media](controls.md#playback-and-precision-editing)
 * [Shared workflows](workflows.md) · [Jobs and retries](workflows.md#jobs-and-partial-completion) · [File commands](workflows.md#open-save-and-export) · [Print](workflows.md#print) · [Permissions](workflows.md#accounts-and-permissions) · [Outbox](workflows.md#outbox-and-delivery)
@@ -21,7 +24,7 @@ This is the target for new and existing native apps, the compositor and both she
 2. **Keep a place for every window.** Moving, minimizing, filtering and resizing preserve identity, selection and scroll position. Close ends a window's place. Quit preserves unfinished work.
 3. **Put authority in one place.** The app owns the command and its enabled state. The shell owns window placement. A menu, shortcut and toolbar button reach the same action.
 4. **Show the consequence at the source.** Keep the work stationary when feedback appears or disappears. A pressed control responds immediately. A failed save stays beside the document. A background event earns a notification only when someone needs to know.
-5. **Give the work the most space.** Keep surfaces quiet, spend color on decisions and let content keep its own colors. Core views have no unsolicited assistant, generated summary, prompt field or suggestion feed.
+5. **Give the work the most space.** Keep surfaces quiet, spend color on decisions and let content keep its own colors. Core views have no unsolicited assistant, generated summary, prompt field or suggestion feed. [Intelligence is optional](actions.md#optional-intelligence) and runs only on explicit request.
 
 ### Light, depth and color
 
@@ -155,11 +158,13 @@ Native order is **App · File · Edit · View · domain menus · Window · Help*
 
 Build one `NSMenu` command tree with target/action, responder-chain routing and validation. Reuse it for the toolbar and shortcuts. The panel renders the focused surface's commands. A single enabled Quit command is enough for a separate app menu. A panel popup borrows focus without changing its command owner. Starting Alt+Tab closes the popup and its submenus. Releasing Alt updates the panel to the chosen window. Escape keeps the original window and leaves the menu closed. On a real focus change, discard the old menu and cancel outstanding actions. Revalidate at dispatch. A disconnected bridge must never send a command to the previous window.
 
+**Super+/** opens [LumenStep Actions](actions.md). Use the same validated command tree for searchable commands and shortcut discovery. Offer typed selection services only for an explicit invocation. Keep All Apps dedicated to applications.
+
 **Rejected** — A fixed LumenStep wordmark beside every app name repeats the desktop identity. A menu row in every native window consumes a line of the document and duplicates the panel. Keep a local version for loss of service.
 
 ### Sign in, lock and leave
 
-**Restart and Shut Down belong in the desktop.** Nobody should have to log out to reach them. The star always opens the system menu. Put System Settings…, Clipboard History…, Activity Monitor and appearance controls above a divider. End the installed personal session menu with **Lock Screen · Suspend · Log Out…**, then a divider, then **Restart… · Shut Down…**. Keep Quit in the app menu. Show unavailable hardware actions disabled with the reason. Preview offers Log Out and nested sessions offer End Nested Session. Neither exposes host power commands.
+**Restart and Shut Down belong in the desktop.** Nobody should have to log out to reach them. The star always opens the system menu. Put System Settings…, Actions…, Clipboard History…, Activity Monitor and appearance controls above a divider. End the installed personal session menu with **Lock Screen · Suspend · Log Out…**, then a divider, then **Restart… · Shut Down…**. Keep Quit in the app menu. Show unavailable hardware actions disabled with the reason. Preview offers Log Out and nested sessions offer End Nested Session. Neither exposes host power commands.
 
 **Sign in.** Show one focused [greeter](../../login/greeter/LumenGreeter.m) on the primary output and quiet wallpaper elsewhere. Use a single column with account chooser, Other User, session, keyboard layout and Sign In. Show the chosen session before authentication. Label Preview as temporary. Keep Caps Lock and layout visible when typing. Submit each greetd prompt with Return. Disable duplicate submits while waiting. On failure clear secrets, keep account and layout, announce the error and focus the retry field. Escape cancels the conversation. Clear abandoned prompts after 90 seconds. Never offer clipboard history, drag, suggestions or last-session content here.
 
@@ -315,6 +320,33 @@ Use [standard controls](controls.md#standard-controls) and [collection navigatio
 | Editing time-based media | Canvas above a [timeline](controls.md#playback-and-precision-editing) with optional inspector | Preserve the selected occurrence across zoom, scrubbing and pane changes |
 | One focused operation | Single work surface | Calculator, capture controls. No placeholder columns |
 
+### Wide windows
+
+**Spend extra width on the task.** Measure the current window's usable interior after chrome and any docked inspector. Choose panes by available space, independent of display identity or device category. Reflow in place, even mid-edit. Keep the active object, viewport anchor and preferred pane sizes when crossing breakpoints.
+
+| Content | Rule for extra width |
+| --- | --- |
+| Prose, notes and reflowable mail | Center the reading column in its pane. Target **72 characters per line**. Keep text aligned to the leading edge inside it |
+| Settings | Center a form up to **720 logical units** wide inside the content pane after insets. The category list is separate. Keep the 640-unit initial width for app Settings |
+| Lists and libraries | Keep list-detail columns within their existing maxima. For a stand-alone collection add useful metadata or grid columns before stretching rows. Cap a simple one-column text list at the form maximum |
+| Photos, diagrams and video | Give the canvas and timeline the remaining room. Respect manual zoom and recompute only an active Fit |
+| Source, Terminal, spreadsheets and fixed-layout documents | Preserve column alignment, user wrapping choices and authored page geometry. Use horizontal scrolling within the content when needed |
+
+For proportional prose use the measured mean advance of a representative localized sample in the effective font at the current text scale and zoom. Multiply by `layout.readingColumns` and cap at the available width. Keep the sample stable during reading. For scripts with different line-breaking conventions use an appropriate localized measure. Never insert line breaks into the source or expand the window to reach the target.
+
+**Rejected** — Enlarging every row on an ultrawide display leaves labels and values far apart and makes readers lose their place between lines.
+
+### Open Beside
+
+**Window → Open Beside** compares the selected item with the current view. Expose it in item and tab context menus and [Actions](actions.md). Open one new view on the trailing side and retain the source on the leading side. Request keyboard focus for the new view using the initiating action. If activation is denied, keep focus in the source. Examples include comparing two messages, keeping two folders open and editing opposite ends of the same report.
+
+* **Choose the target.** Use the invoked item or a single selection in a collection. In a document, open another view of the current document. Disable the command for ambiguous selections and single-instance utilities. Ordinary Open still focuses an existing editable file. New Window starts an independent task.
+* **Place the pair.** The compositor splits the available area on the source output equally, honoring each window's measured minimum. Mirror the pair in RTL. If the split needs adjustment, give the constrained window its minimum and the other the balance. Never displace unrelated tiled windows. When the pair cannot fit or placement is unavailable, use a new tab in the source with an accessible explanation. If tabs are unavailable, request normal window placement. Clients never set absolute Wayland coordinates.
+* **Share content.** One editable document has one model, revision sequence, undo history, dirty state, writer and recovery record. Each view has a stable ID, window and tab position, caret, selection, scroll, zoom, navigation and inspector state. Transform inactive anchors through edits. Never scroll the other view to the active caret. Undo in either view acts on the latest document edit.
+* **Close and recover.** Closing one view preserves work in the others. Ask about unsaved changes only when closing the last view of a dirty file. Closing several views together lists each affected document once. Restore one model with its saved views and [let the shell place them](#shell-responsibilities). A deliberate close removes only the closed view from replay.
+
+**Rejected** — Creating a second editable copy just to compare pages invites conflicting saves. Relying on tabs alone makes simultaneous comparison impossible.
+
 ### Mail and Notes
 
 At **872 and above** show three panes. Start with 224 navigation and 320 list. Give all remaining space to detail. Shrink navigation to 192 first, then list to 280 to preserve detail at 400. Clamp saved widths to those minima and maxima of 320 and 480.
@@ -327,7 +359,7 @@ Use [persistent folder counts](#feedback-must-never-move-the-work) for unread ma
 
 ### Documents and inspectors
 
-Open related documents as tabs in the last active document window. Hide the tab row for one editable document. Follow [tab and navigation rules](controls.md#tabs-and-navigation) for browsing. Ctrl+N creates an untitled document, Ctrl+Shift+N creates a window. Opening an already open file selects its tab. Present **Find** inline above the canvas without covering the match. Show zoom and encoding in a quiet status row only when useful. Never encode a dirty flag in the filename.
+Open related documents as tabs in the last active document window. Hide the tab row when only one document view remains in the window. Follow [tab and navigation rules](controls.md#tabs-and-navigation) for browsing. Ctrl+N creates an untitled document, Ctrl+Shift+N creates a window. Opening an already open file selects its most recently active view. Use [Open Beside](#open-beside) for an additional view. Present **Find** inline above the canvas without covering the match. Show zoom and encoding in a quiet status row only when useful. Never encode a dirty flag in the filename.
 
 **View → Show Inspector** toggles a 280-unit trailing pane. Reserve its width only if all current panes still fit their minima. Otherwise overlay from the trailing edge with a visible close button and Escape, capped at width minus 16. Leave the main view usable. Below 560 units, replace the overlay with a properties page with Back. At 320 units all core tasks must remain reachable without horizontal window scrolling. Keep an 8-unit hit region over a 1-unit splitter, allow keyboard adjustment by 8 and double-click to reset.
 
@@ -344,7 +376,7 @@ Open related documents as tabs in the last active document window. Hide the tab 
 
 ### App Settings
 
-Use **App → Settings…** and Ctrl+Comma to open one modeless window per app. Bring it forward on repeat. Use a 640-unit initial width, 24-unit margins and labeled rows with help below. Up to three groups share one scrolling page. From four groups use a 192-unit category list with search above it, collapsing to category → page below 640. Keep search and the last page while the window is open. Apply reversible changes immediately. Show pending state for asynchronous writes, revert failed values with a reason and provide per-group Restore Defaults. Use a sheet for a risky change. No global Apply button. System-wide choices link to [System Settings](../../desktop/LumenSettings.m) through its existing [service bridge](../../desktop/settings.py).
+Use **App → Settings…** and Ctrl+Comma to open one modeless window per app. Bring it forward on repeat. Use a 640-unit initial width, 24-unit margins and labeled rows with help below. Up to three groups share one scrolling page. From four groups use a 192-unit category list with search above it, collapsing to category → page below 640. Keep search and the last page while the window is open. Respect the [wide-window form limit](#wide-windows) and apply reversible changes immediately. Show pending state for asynchronous writes, revert failed values with a reason and provide per-group Restore Defaults. Use a sheet for a risky change. No global Apply button. System-wide choices link to [System Settings](../../desktop/LumenSettings.m) through its existing [service bridge](../../desktop/settings.py).
 
 Use sentence case for labels and explicit verbs for actions. Include one useful next action in an empty view. Distinguish empty, loading, no matches, offline and error. During refresh keep readable results on screen with an “Updating…” status. For unknown work beyond 300 ms show activity, then progress with units when known. Offer Cancel when cancellation is safe.
 
@@ -358,14 +390,14 @@ Use sentence case for labels and explicit verbs for actions. Include one useful 
 
 1. On the first edit assign an opaque stable document ID. Keep the display name independent. For untitled text, derive a temporary name from the first meaningful line, preserving “Untitled” when blank. Use a sanitized version as a Save As suggestion only.
 2. Increment a revision on each committed edit. Ordinary typing commits as entered. A [provisional gesture](controls.md#standard-controls) never enters a checkpoint, even if held beyond the deadline. Continue saving earlier committed edits during the gesture. Start a private checkpoint within **750 ms of the first uncheckpointed edit**, even during continuous typing. Serialize a consistent revision off the input path. Queue the newest revision behind a busy writer. On focus loss, tab switch, close, quit, logout and suspend request, flush pending work immediately. A crash can lose edits since the last completed write.
-3. Keep one writer per profile. Use private app state directories (0700) and files (0600). Write a new draft, sync it and its directory, then write and sync a new versioned manifest referencing completed drafts. Atomically replace the live manifest and sync its directory before collecting obsolete data. Retain the previous valid generation until commit. Record document ID, revision, source identity and version, content or recovery reference, encoding, line endings, selection, scroll anchor, zoom, tab order and window ID. Do not serialize passwords, access tokens or private-mode contents. Disclose that local recovery is unencrypted.
+3. Keep one writer per profile. Use private app state directories (0700) and files (0600). Write a new draft, sync it and its directory, then write and sync a new versioned manifest referencing completed drafts. Atomically replace the live manifest and sync its directory before collecting obsolete data. Retain the previous valid generation until commit. Record document ID, revision, source identity and version, content or recovery reference, encoding and line endings once. Store a list of [view records](#open-beside) for that document, including selection, scroll anchor, zoom, tab order and window ID. Do not serialize passwords, access tokens or private-mode contents. Disclose that local recovery is unencrypted.
 4. For user-owned files, **Auto Save to File defaults off**. [Export](workflows.md#open-save-and-export) creates a separate derivative. Check [project inputs](workflows.md#project-inputs) before rendering. Ctrl+S writes now. First save asks for a destination. Opt-in Auto Save writes eligible named files after 2 seconds idle. Verify the original is unchanged, preserve metadata and encoding, reject unsafe link replacement and lossy conversion. Use atomic local replacement. A changed, missing or inaccessible source stops automatic writes. Keep both versions and offer **Review Changes** and **Save a Copy…**. Never recreate a missing original silently.
 5. For app-owned notes and mail drafts, save locally without a switch. Sync only under the account's policy. Local success survives offline use. Reconcile by stable ID and revision. Keep conflicting copies. Never send, publish, print, run a command or resubmit a transaction during restore.
 6. Mark only the revision actually saved as clean. On disk full or permission failure keep the dirty mark, a persistent error and a retry or alternate destination. Apply [partial completion and retry](workflows.md#jobs-and-partial-completion) per item. A failed flush blocks voluntary quit and close until the user saves elsewhere or explicitly discards. Tell the session manager about unsaved work when possible. Never claim a forced shutdown was safe.
 
 | Intent | Result |
 | --- | --- |
-| Close a dirty file tab or window | Name affected items in one sheet. Offer Save, Cancel and Discard Changes. On canceled Save As keep the tab open. Close only after each item is resolved |
+| Close the last view of a dirty file | List each affected document once in the same sheet. Offer Save, Cancel and Discard Changes. On canceled Save As keep the tab open. Close only after each item is resolved |
 | Close a composer | Retain the local draft and remove the window. Discard Draft is a separate explicit command |
 | Quit or log out | Flush and retain unfinished drafts, including untitled work. Remove clean closed windows from the restore set |
 | Relaunch after interruption | Read the newest valid generation, reattach unchanged sources and open newer drafts marked modified. Present orphaned drafts under Recovered with Save As. Deduplicate explicit open requests by identity |
@@ -382,7 +414,7 @@ For a single exception, put **Start fresh this time** inside the greeter’s ses
 
 Changing away from restore clears the shell checkpoint. Skipping or disabling restore must never delete app drafts. Recover unfinished work on the next deliberate app launch. Preview and disposable demos use private temporary data only.
 
-The shell owns placement. Store an ordered list of desktop IDs and opaque window IDs, output identity, last unmaximized frame as fractions of the usable work area, maximized/minimized state and last key window. Native apps persist the same opaque IDs with their own tab state and associate them with returning toplevels through the session bridge. Scope each ID to its desktop ID. Keep titles, contents, selections and credentials out of the shell snapshot. Do not persist live surface handles. This requires extending [today's app-level matching](../../desktop/session_restore.py). Never match by title. For clients without IDs, match in app creation order, leave ambiguous windows to normal placement and let the client restore its own content.
+Keep [device continuity](workflows.md#continue-on-another-device) separate from login. The shell owns placement. Store an ordered list of desktop IDs and opaque window IDs, output identity, last unmaximized frame as fractions of the usable work area, maximized/minimized state and last key window. Native apps persist the same opaque IDs with their own tab state and associate them with returning toplevels through the session bridge. Scope each ID to its desktop ID. Keep titles, contents, selections and credentials out of the shell snapshot. Do not persist live surface handles. This requires extending [today's app-level matching](../../desktop/session_restore.py). Never match by title. For clients without IDs, match in app creation order, leave ambiguous windows to normal placement and let the client restore its own content.
 
 Consume the private snapshot before replay to avoid a crash loop. Launch each eligible app once. Do not resurrect dialogs, authentication, capture, camera, hung apps or background jobs. Restore normal geometry first, then maximize, then minimize. Apply final focus once unless the user has already acted. A panel restart rebuilds from live surfaces and never launches the workspace again.
 
@@ -423,6 +455,7 @@ The compositor reserves shell accelerators. In AppKit use the backend's Control-
 | Shell | Super, Super+Space, Super+L | All Apps on unchorded release, next input layout, lock |
 | Shell | Alt+Tab / Alt+Shift+Tab | Cycle windows by recency, release Alt to commit, Escape to cancel |
 | Shell | Super+F10, Super+F9 | Focus panel, focus dock. Arrows move, Return opens, Escape returns |
+| Shell | Super+/ | Find [Actions](actions.md) for this selection, app and desktop |
 | Shell | Super+N | Toggle Notifications |
 | Shell | Super+V | Open Clipboard History |
 | Shell | Print, Ctrl+Shift+Esc | Capture controls, Activity Monitor |
@@ -459,7 +492,7 @@ Store an anchor and a moving end in document coordinates. Derive the ordered hal
 
 Use the system multi-click interval. A drag over a link selects text. Follow the link only on a click released on the same link without extending a selection. Preserve the highlight when a menu opens. Show inactive selection when focus leaves and restore its active end on return. Keep selection paint separate from search matches and authored formatting.
 
-**Context menu.** Secondary click inside the range keeps it. Outside it, place the caret at the hit point and clear the old range. Secondary click alone never pastes or opens a link. Shift+F10 and the Menu key open at the active end without moving it. Escape returns focus to the same control.
+**Context menu.** Offer [Actions…](actions.md) after the standard groups for an eligible selection. Secondary click inside the range keeps it. Outside it, place the caret at the hit point and clear the old range. Secondary click alone never pastes or opens a link. Shift+F10 and the Menu key open at the active end without moving it. Escape returns focus to the same control.
 
 * Editable text uses **Undo · Redo** / **Cut · Copy · Paste · Paste as Plain Text · Paste from History…** / **Select All**. Separate groups with rules. Disable invalid actions in place. Append document actions after these groups.
 * Read-only selectable text uses **Copy · Select All**. Add Copy Link Address on links. Password fields allow Paste and Select All, suppress export, history, drag and previews.
@@ -502,7 +535,12 @@ Pressing inside selected text defers collapsing the range. Release without movin
 | Same editable document or reorderable list | Move in one undo step. Dropping inside the original span is a no-op. Ctrl requests Copy where supported |
 | Different document or app | Copy. A source never loses data on an ordinary cross-app drop |
 | Within Files, to another folder | Move on the same volume, copy across volumes. Ctrl requests Copy. Shift explicitly requests Move across volumes with verified copy before removal |
+| Empty desktop, app tab | Detach into a new window. Preserve the view ID and document state. Remove the old tab only after the new window accepts it |
+| Empty desktop, accessible files | Show the proposed Open destination before release. Open the group with its common registered handler. For mixed handlers offer Open With… and keep the originals |
+| Mail dock icon, accessible files | Preview **New Message with Attachments**. Create one unsent draft with the group in drag order. Keep recipients empty |
 | Read-only or unsupported destination | Reject. A named import target such as Mail attachments may explicitly accept a copy |
+
+Treat a batch as one offer. Before accepting it, validate types, count and grants. On partial failure identify missing items, keep successful attachments and block Send until the user resolves or removes the failures. Never send on drop. Offer **Window → Move Tab to New Window** and **Compose with Attachments…** in Actions for the keyboard path. Tab detachment needs a participating source and a shell drop target. When unsupported, reject the drop and retain the original tab.
 
 Show a text insertion caret, row insertion line or outlined destination, plus a copy badge or forbidden pointer as appropriate. Update when modifiers change. Never silently substitute Move for Copy. During selection or drag, within 24 units of a scroll edge ramp linearly from zero to 720 units/s at the edge. Use elapsed time, stop on exit or release and never coast. Escape or target loss cancels with the original selection intact.
 
@@ -521,6 +559,8 @@ Use a separate drag pasteboard. Negotiate UTF-8 text and `text/uri-list` for acc
 | Touchpad | Follow both axes under the fingers 1:1 in logical surface units. On a flick, coast in the release direction and slow continuously to rest |
 | Continuous or unknown source | Apply the delivered continuous deltas once. Never infer a wheel from magnitude or invent a fling without a reliable finger stop |
 | Keyboard and scrollbar | Page Up/Down moves 90% of the viewport with overlap. Dragging the thumb tracks the pointer directly. Text editing keys retain their selection semantics |
+
+Show a scrollbar in the moving pane during mouse and touchpad scrolling. Keep the thumb reachable by pointer and expose its position to assistive technology. Showing the indicator must never change content width or rewrap text.
 
 Route a gesture to the deepest scrollable view under the pointer without moving keyboard focus. Keep that destination for the sequence. Clamp at boundaries. Never transfer momentum to an adjacent pane, bounce a document or scroll behind a sheet. Shift+vertical wheel pans horizontally when supported. Ctrl+scroll over zoomable content belongs exclusively to [zoom](#zoom-without-losing-the-point).
 
@@ -564,13 +604,14 @@ Use 32 × 32 minimum pointer targets and 44 × 44 for touch controls. For coarse
 | JSON key | Interpretation |
 | --- | --- |
 | `space` | 4-unit grid. 4 icon to label, 8 siblings, 12 row inset, 16 groups, 24 page inset, 32 major sections. Use 16 page inset below 680 |
-| `size`, `layout`, `stroke`, `radius` | Logical units at default size. Control radius 8, selection 6, window and overlay 12, dock 16, flush joins 0 |
+| `size`, `layout`, `stroke`, `radius` | Logical units at default size except `layout.readingColumns`, a character count. Control radius 8, selection 6, window and overlay 12, dock 16, flush joins 0 |
 | `font`, `type` | Ordered family lists, then [logical size, minimum line height, numeric weight]. Match rendered size across toolkits, avoiding double DPI conversion |
 | `palette`, `accent`, `opacity` | sRGB #RRGGBB and fractions from 0 to 1. Use source-over on the named base. Apply shell opacity only to its background |
 | `shadow` | [x, y, blur radius, spread, black alpha] with positive y downward |
 | `motion`, `time` | [milliseconds, curve key], cubic Bézier control points and integer millisecond deadlines. Reduced motion changes transitions only |
 | `notification` | Cue and list widths in logical units, cooldowns in milliseconds, ordinary history capacity in entries. `time.notification` is the visible hold |
 | `clipboard`, `drag`, `scroll` | UTF-8 byte limits, logical distances, speeds in units/s and timing in ms. Convert ms to seconds before integrating motion |
+| `quality` | [Performance targets](native-apps.md#performance-checks) in milliseconds, percent and MiB. These are test thresholds, independent of animation durations |
 | `media` | Playback seek step in milliseconds. Precision edits use project frames |
 | `zoom` | Unitless scale factors. 1 is actual size. The canvas minimum governs manual zoom with the [Fit exception](#zoom-without-losing-the-point) |
 
@@ -580,10 +621,14 @@ For example, `type.action` maps to a 14-unit Inter Semibold face on a 20-unit li
 
 ## Acceptance tests
 
-Use fictional data on private displays. These are adoption criteria. Existing tests provide fixtures and partial coverage. Passing today's suite alone does not establish HIG compliance.
+Use fictional data on private displays. Apply the [quality tiers](native-apps.md#quality-tiers) to the affected workflows. These are adoption criteria. Existing tests provide fixtures and partial coverage. Passing today's suite alone does not establish HIG compliance.
 
 | Exercise | Pass condition |
 | --- | --- |
+| Run the [Actions scenarios](actions.md#acceptance), [device handoff checks](workflows.md#continue-on-another-device) and [native authoring exercise](native-apps.md#what-projectcenter-must-make-easy) | Scope, authorization and keyboard paths hold across both shells. Unavailable optional services never block local tasks |
+| Resize Mail and Settings from 320 to 3440 units at 100% and 200% text. Repeat with RTL. Compare Terminal | The reading column follows the measured 72-character target. Settings fields stay within 720 units. Terminal preserves its own columns. No lost caret or selection |
+| Open a report beside itself. Edit the end, undo from the beginning, then edit again. Restart, close one view, then the last. Repeat on a too-narrow output | Two independent anchors, one writer, one recovery record and a single dirty decision on final close. The narrow pair becomes tabs |
+| Detach a tab, cancel mid-drag, then repeat successfully. Drop three files on Mail and revoke one grant during import. Repeat by keyboard | Exactly one owner for the detached view. One draft lists two attachments and the failure. Send stays blocked. No source is removed |
 | Launch [Mail](../../mail/LumenMail.m) with one saved draft. Park the pointer over a row. Wait 12 seconds, reconnect, switch away and back, then clear the last draft | No startup notice. The count follows the draft. The Drafts row remains. With fixture messages held constant, the same point hits the same message throughout |
 | Edit a paragraph and deliver 12 messages from one thread over 20 seconds. Keep Mail busy every minute for an hour | One cue, one thread, no sound or workspace overlap. Menu and caret coordinates stay fixed. No replay when traffic stops |
 | Send normal events from A at 0 and 20 seconds, B at 29 and 30, A at 139 and 259 | Only A at 0, B at 30 and A at 259 get cues. Replacements never retrigger a cue |
@@ -594,7 +639,7 @@ Use fictional data on private displays. These are adoption criteria. Existing te
 | Copy A, select B, paste over B, then Undo. Repeat with a changed target while waiting for data | Ctrl+V inserts A. Undo restores B selected. The stale request inserts nothing. Middle click uses PRIMARY independently |
 | Opt into history, copy 21 unique short strings and a sensitive offer, recall an older entry, then lock | Only the newest 20 eligible entries appear. Native recall inserts once without replacing the current clipboard. After unlock history is empty |
 | Drag text within a document, then to another app. Cancel and simulate a failed move | Internal move undoes in one step. External copy leaves the source. No failed drop removes data or changes the clipboard |
-| Replay four +30 wheel samples, then four full clicks at two cadences. Flick at 1000 units/s at 60 and 120 Hz | 72 units, then 288 units at either cadence in a large default viewport. Flick coasts 237.12 units at either refresh rate. Reduced motion adds zero |
+| Replay four +30 wheel samples, then four full clicks at two cadences. Flick at 1000 units/s at 60 and 120 Hz | 72 units, then 288 units at either cadence in a large default viewport. Flick coasts 237.12 units at either refresh rate. Reduced motion adds zero. The scrollbar appears without reflow |
 | Switch from desktop to Mail to a client without exports in both shells | One bold name throughout. Star opens system actions every time. No stale command or duplicated name |
 | Start a new personal profile, open two eligible windows, log out and sign in. Repeat after restart and shutdown | No preference questions or timed prompts. Each exit confirms only the requested action. Both windows return once after authentication |
 | Choose an empty desktop in Settings, reboot twice and upgrade. Repeat with a chosen startup app | The saved choice takes effect every time. No window replay, no repeat question. Unfinished drafts recover on app launch |
@@ -630,7 +675,7 @@ Use each row as an end-to-end check. Run it by keyboard with Orca and repeat wit
 
 ### Verification fixtures
 
-For new forms and pane geometry, run `./lumen kit-test`. Use [the native starters](../../projectcenter/README.md) to verify changes in a generated project. Edit a field to an invalid value and Tab away. The remedy must fit without shifting the next field or button. Submit, correct the focused field and retry. In the visual starter, change Sam to Robin in Gorm, save, build and click Greet. Verify “Hello, Robin!” and that Design returns to the open designer.
+**Current implementation checks.** See the [toolkit map and examples](../../kit/README.md). For new forms and pane geometry, run `./lumen kit-test`. Use [the native starters](../../projectcenter/README.md) to verify changes in a generated project. Edit a field to an invalid value and Tab away. The remedy must fit without shifting the next field or button. Submit, correct the focused field and retry. In the visual starter, change Sam to Robin in Gorm, save, build and click Greet. Verify “Hello, Robin!” and that Design returns to the open designer.
 
 Start with `./lumen editor-test` and `./lumen mail-test`. Exercise actual native Mail with the [connected app fixtures](../connected-apps.md). Use `./lumen desktop-native-test` and `./lumen desktop-mixed-test` for menu routing. After building the appropriate images and packages use `bash desktop/restore-test`, `bash desktop/toolkit-test`, `bash login/test-layout` and `bash login/test-xwayland`. Repeat shell interactions with `LUMEN_SHELL_UI=appkit`. Run `./lumen wayland-test` and `./lumen drag-test` for transport fixtures, then `bash login/greeter/test` after packaging for mock login. Use a disposable VM for session transitions. Verify physical touchpad and assistive technology separately.
 
@@ -638,6 +683,8 @@ Start with `./lumen editor-test` and `./lumen mail-test`. Exercise actual native
 
 ## Design lineage
 
+* [Googlebook adaptive guidance](https://developer.android.com/develop/adaptive-apps/guides/googlebook/overview), [desktop quality checks](https://developer.android.com/develop/adaptive-apps/quality-guidelines/adaptive-app-quality/experiences/desktop) and [ChromeOS reading guidance](https://chromeos.dev/en/android/design) inform the independent views, desktop drop targets, reading measure and workflow tests. The widths, tiers and performance budgets are LumenStep decisions.
+* [Keyboard Shortcuts Helper](https://developer.android.com/develop/ui/compose/touch-input/keyboard-input/keyboard-shortcuts-helper) and [AppFunctions](https://developer.android.com/ai/appfunctions) inform command discovery and explicit capabilities. LumenStep Actions builds on the AppKit command and Services model.
 * [OpenStep User Interface Guidelines](https://www.gnustep.org/resources/documentation/OpenStepUserInterfaceGuidelines.pdf) inform the distinction between a document, an inspector and a command. The responder chain remains the foundation.
 * [Apple HIG on sheets](https://developer.apple.com/design/human-interface-guidelines/sheets) and [modality](https://developer.apple.com/design/human-interface-guidelines/modality) inform ownership, cancellation and the single decision per window.
 * [Material 3 Expressive](https://m3.material.io/blog/building-with-m3-expressive) and [Google's design research](https://design.google/library/expressive-material-design-google-research) inform selective emphasis and tactile feedback. The curves and dimensions here are LumenStep decisions.
