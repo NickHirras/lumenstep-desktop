@@ -37,11 +37,32 @@ int main(int argc, const char **argv) {
     expect([[window title] isEqual:@"New Observation"], @"window title");
     expect([[[NSApp mainMenu] itemArray] count] == 4, @"main menu has four items");
     NSView *content = [window contentView];
+    NSUInteger added=0;
+    BOOL clear=YES;
+    for (NSView *view in [content subviews]) {
+        if (![view isKindOfClass:[NSButton class]] || ![[(NSButton *)view title] isEqual:@"Button"]) continue;
+        added++;
+        NSRect frame=[view frame];
+        if (!NSContainsRect([content bounds],frame) || NSHeight(frame)<32) clear=NO;
+        for (NSView *other in [content subviews])
+            if (view!=other && NSIntersectsRect(NSInsetRect(frame,-8,-8),[other frame])) clear=NO;
+    }
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"CheckInsertion"]) {
+        expect(added==2 && clear, @"double-click and keyboard insertions leave space around both buttons");
+        [pool release];
+        return failures ? 1 : 0;
+    }
+    expect(added==0, @"Escape cancels a drag without adding a button");
     NSTextField *species = fieldWith(content, @"Sandhill Crane");
     expect(species != nil, @"species text edited in Gorm");
 
     NSButton *reset = buttonNamed(content, @"Start Over");
     expect(reset != nil, @"button added from the library");
+    NSRect frame=[reset frame], neighbor=[buttonNamed(content, @"Needs identification review") frame];
+    printf("Button %s, review checkbox %s\n",[NSStringFromRect(frame) UTF8String],[NSStringFromRect(neighbor) UTF8String]);
+    expect(NSHeight(frame)==32 && NSWidth(frame)==80, @"new button keeps preview dimensions");
+    expect(NSMinX(neighbor)-NSMaxX(frame)==8 && NSMidY(frame)==NSMidY(neighbor),
+        @"saved button snaps to the row with an eight-point gap");
     expect([[reset target] isKindOfClass:[ObservationController class]], @"new button targets the controller");
     expect([reset action] == @selector(clearForm:), @"new button sends clearForm:");
 

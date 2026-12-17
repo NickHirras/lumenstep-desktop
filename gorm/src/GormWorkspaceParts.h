@@ -9,7 +9,10 @@
 @interface GormOverlay : NSView {
     @public
     NSImage *image;
-    NSPoint origin, cursor;
+    NSPoint origin, cursor, guides;
+    NSView *guideParent;
+    NSString *badge;
+    BOOL forbidden;
     BOOL linking;
     id source, destination;
     GormDocument *document;
@@ -66,10 +69,15 @@
     NSMutableArray *sections;
     NSString *filter;
     id pressed;
+    NSString *dragName, *message;
+    NSUInteger match;
     NSPasteboard *board;
 }
 - (id)initWithWorkspace:(GormWorkspace *)owner;
 - (void)setFilter:(NSString *)text;
 - (void)reload;
 - (NSUInteger)count;
+- (NSString *)dragName;
+- (void)moveMatch:(NSInteger)step;
+- (void)insertMatch:(id)sender;
 @end

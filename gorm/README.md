@@ -35,17 +35,49 @@ Without a file, `start` opens a new application document. `LUMEN_THEME` and
 
 | To do this | Do this |
 | --- | --- |
-| Add a control, window or menu | Drag it from the library |
+| Add a control, window or menu | Drag it from the Library |
+| Find and insert a control | In Design, press Ctrl+F, type a name, choose with Up or Down and press Return |
+| Insert in open space | Double-click a Library control |
+| Place freely or cancel | Hold Shift to ignore guides during a Library drag. Press Escape to cancel |
 | Edit a title, menu item or pop-up | Double-click it |
 | Connect an outlet or action | Control-drag from the sender to the object, choose a name, click Connect |
 | Nudge or delete the selection | Arrow keys, Delete |
 | Try the interface | Test, then Stop Testing |
+
+## Place a control
+
+Drag **Button** from the Library onto a window. The preview shows the native
+control and its size in points. Move close to an edge or center of a nearby
+control to align them. For a row of buttons, bring the new button beside an
+existing one until the guides show the same center line and an 8-point gap.
+The window also offers guides at its center and 24 points inside each edge.
+**Overlap** warns when the proposed frame covers another object, including
+an empty label. You can still drop there deliberately.
+Pause at a scroll edge to reveal more of a large window. Release to insert.
+
+Return in search and double-click look for space from the top left. If there's
+no room, enlarge the window or drag to a position you choose. The Size inspector
+and arrow keys can refine placement. The guides apply to new controls in a
+free-form view. Existing controls keep their sizes and Gorm's own move and
+resize behavior. These are ordinary AppKit frames in the archive.
 
 ## ProjectCenter projects
 
 `sample/Fieldnotes` is a small application whose window, menu and connections
 all come from `Resources/MainMenu.gorm`. It has a `GNUmakefile` and a
 ProjectCenter project. Choose **Design an Interface** on the ProjectCenter welcome screen. Select **Interfaces → MainMenu.gorm** and click **Open in Gorm**. Save changes before running the project. Fieldnotes writes observations to `~/Documents/Observations.csv` inside the session. The `./lumen gorm-test` command tests this workflow in a disposable desktop.
+
+### Try the complete edit
+
+1. Open a copy of Fieldnotes and fold **New Observation** in the navigator to reveal **ObservationController(0)**.
+2. Drag a button just left of **Needs identification review**. Double-click its title, type **Start Over** and press Return.
+3. Control-drag from the new button to **ObservationController(0)**. Select **clearForm:** and click **Connect**.
+4. Save, then run Fieldnotes in ProjectCenter. Click **Start Over** to clear Species and Location. Enter a species and click **Save Observation**.
+
+Run `gorm/run build` followed by `gorm/run test` for the native Wayland check.
+It uses a disposable project, checks the saved geometry and connections in
+a separate AppKit process and launches Fieldnotes with the edited resource.
+Look in `build/gorm/test/shots/` for the preview, saved design and running app.
 
 ## Source
 
@@ -54,7 +86,7 @@ ProjectCenter project. Choose **Design an Interface** on the ProjectCenter welco
 | `Containerfile` | Toolchain and the checksum-verified Debian source for 1.5.0-1 |
 | `gorm.patch` | Changes to upstream files |
 | `src/` | Workspace, canvas, navigator, library and in-app dragging |
-| `compile` | Builds and stages Gorm inside the toolchain image |
+| `compile` | Reads [HIG dimensions](../docs/hig/tokens.json) at build time and stages Gorm inside the toolchain image |
 | `tests/edit` | Drives the editor with a pointer and keyboard |
 | `tests/check.m` | Loads the saved file in a program without Gorm and clicks its buttons |
 

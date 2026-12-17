@@ -3,4 +3,5 @@ FROM localhost/lumen-gorm-build
 COPY gorm/src /gorm/src
 COPY gorm/compile gorm/gorm.patch /gorm/
 COPY kit/LumenKit.h /kit/
+COPY docs/hig/tokens.json /hig/tokens.json
 RUN mkdir /out && cp -a /src /out/tree && cd /out/tree && patch -s -p1 </gorm/gorm.patch && bash /gorm/compile

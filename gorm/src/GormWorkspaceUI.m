@@ -76,7 +76,7 @@ void GormGlyph(NSString *k, NSRect r, int hex) {
     [t translateXBy:NSMinX(r) yBy:NSMinY(r)];
     [t scaleBy:NSWidth(r)/16];
     [t concat];
-    [LMColor(hex) set];
+    [(hex==GormAccent ? LMColorAccentText() : LMColor(hex)) set];
     if ([k isEqual:@"window"]) { [box(1.5,2.5,13,11,2) stroke]; line(2,6,14,6); dot(4,4.4,.7); dot(6.2,4.4,.7); }
     else if ([k isEqual:@"drawer"]) { [box(1.5,2.5,9,11,1.5) stroke]; [box(10.5,4.5,4,7,1) stroke]; }
     else if ([k isEqual:@"menu"]) { [box(1.5,1.5,13,3.6,1.2) stroke]; [box(3.5,5.2,8,9,1.2) stroke]; line(5.7,8.4,9.3,8.4); line(5.7,11,9.3,11); }

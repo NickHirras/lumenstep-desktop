@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "GormWorkspaceParts.h"
 #import "GormViewEditor.h"
+#import "GormPlacement.h"
 
 @interface GormRow : NSObject {
     @public
@@ -244,11 +245,34 @@ static NSInteger orderTop(id a, id b, void *context) {
     filter=@"";
     return self;
 }
-- (void)dealloc { [sections release]; [filter release]; [board release]; [super dealloc]; }
+- (void)dealloc { [sections release]; [filter release]; [message release]; [dragName release]; [board release]; [super dealloc]; }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (void)setFilter:(NSString *)text { ASSIGNCOPY(filter,text); [self reload]; }
+- (NSString *)dragName { return dragName; }
+- (void)setFilter:(NSString *)text {
+    ASSIGNCOPY(filter,text);
+    DESTROY(message);
+    match=0;
+    [self reload];
+    [self scrollPoint:NSZeroPoint];
+}
+- (GormTile *)currentTile {
+    NSUInteger i=match;
+    for (NSArray *section in sections) {
+        if (i<[section count]-1) return [section objectAtIndex:i+1];
+        i-=[section count]-1;
+    }
+    return nil;
+}
+- (void)moveMatch:(NSInteger)step {
+    DESTROY(message);
+    if (step<0 && match>0) match--;
+    if (step>0 && match+1<[self count]) match++;
+    GormTile *tile=[self currentTile];
+    if (tile) [self scrollRectToVisible:NSInsetRect(tile->rect,-2,-2)];
+    [self setNeedsDisplay:YES];
+}
 - (NSUInteger)count {
     NSUInteger n=0;
     for (NSArray *section in sections) n+=[section count]-1;
@@ -345,20 +369,38 @@ static NSInteger reading(id a, id b, void *context) {
 }
 - (void)drawRect:(NSRect)dirty {
     LMFill(dirty,GormSide,0);
-    if (![sections count]) LMLabel(@"No matching items",16,14,200,12,NO,GormMuted);
+    LMPalette palette=LMPaletteCurrent();
+    GormTile *current=[filter length] && [workspace->search currentEditor] ? [self currentTile] : nil;
+    if (![sections count]) LMLabel(@"No matching items",16,14,200,12,NO,palette.mutedStrong);
     for (NSArray *section in sections) {
         GormTile *first=[section objectAtIndex:1];
-        LMLabel([[section objectAtIndex:0] uppercaseString],16,NSMinY(first->rect)-19,200,10,YES,0x8592a7);
+        NSString *heading=[[section objectAtIndex:0] uppercaseString];
+        if (section==[sections firstObject] && message) heading=message;
+        LMLabel(heading,16,NSMinY(first->rect)-20,NSWidth([self bounds])-20,12,YES,
+                heading==message ? palette.critical : palette.mutedStrong);
         for (NSUInteger i=1;i<[section count];i++) {
             GormTile *tile=[section objectAtIndex:i];
             NSRect r=tile->rect;
             if (!NSIntersectsRect(r,dirty)) continue;
-            LMFill(r,tile==pressed?0x9db8ef:0xdde4ef,8);
-            LMFill(NSInsetRect(r,1,1),tile==pressed?GormTint:0xffffff,7);
-            GormGlyph(tile->kind,NSMakeRect(NSMidX(r)-10,NSMinY(r)+9,20,20),0x3f6fd0);
-            NSDictionary *font=[NSDictionary dictionaryWithObject:LMFont(10,NO) forKey:NSFontAttributeName];
-            NSString *s=LMFit(tile->name,NSWidth(r)-6,font);
-            LMLabel(s,NSMidX(r)-[s sizeWithAttributes:font].width/2,NSMaxY(r)-20,NSWidth(r),10,NO,0x46556e);
+            BOOL on=tile==current || tile==pressed;
+            if (tile==current) LMFill(NSInsetRect(r,-1,-1),palette.accentFill,8);
+            LMFill(r,on?palette.accentFill:palette.border,8);
+            LMFill(NSInsetRect(r,1,1),on?palette.accentSoft:palette.controlBg,7);
+            NSDictionary *font=[NSDictionary dictionaryWithObject:LMFont(12,NO) forKey:NSFontAttributeName];
+            CGFloat width=NSWidth(r)-6;
+            NSArray *lines=[NSArray arrayWithObject:tile->name];
+            NSRange space=[tile->name rangeOfString:@" "];
+            if ([tile->name sizeWithAttributes:font].width>width && space.length)
+                lines=[NSArray arrayWithObjects:[tile->name substringToIndex:space.location],
+                    [tile->name substringFromIndex:NSMaxRange(space)],nil];
+            BOOL wrapped=[lines count]>1;
+            GormGlyph(tile->kind,NSMakeRect(NSMidX(r)-10,NSMinY(r)+(wrapped?4:9),20,20),GormAccent);
+            CGFloat y=NSMinY(r)+(wrapped?24:36);
+            for (NSString *line in lines) {
+                NSString *s=LMFit(line,width,font);
+                LMLabel(s,NSMidX(r)-[s sizeWithAttributes:font].width/2,y,NSWidth(r),12,NO,palette.ink);
+                y+=16;
+            }
         }
     }
 }
@@ -370,22 +412,70 @@ static NSInteger reading(id a, id b, void *context) {
     NSImage *image=[[[NSImage alloc] initWithSize:r.size] autorelease];
     NSView *root=[[window contentView] superview];
     [root display];
+    // A larger control may now overlap a neighbour in the hidden palette.
+    // Paint this view last so only its own content appears in the drag.
+    [tile->view displayRectIgnoringOpacity:[tile->view bounds]];
     [root lockFocus];
     NSBitmapImageRep *rep=[[[NSBitmapImageRep alloc] initWithFocusedViewRect:r] autorelease];
     [root unlockFocus];
     if (rep) [image addRepresentation:rep];
     return image;
 }
-- (void)insert:(GormTile *)tile {
-    if (![tile->type isEqual:IBViewPboardType]) {
-        [self draggedImage:nil endedAt:NSZeroPoint deposited:NO];
-        return;
-    }
+- (void)showMessage:(NSString *)text {
+    ASSIGNCOPY(message,text);
+    [self scrollPoint:NSZeroPoint];
+    [self setNeedsDisplay:YES];
+    NSBeep();
+}
+- (void)useTile:(GormTile *)tile dragEvent:(NSEvent *)event {
+    DESTROY(message);
+    if (!tile) { NSBeep(); return; }
+    id object=[IBPalette objectForView:tile->view];
+    BOOL control=[tile->type isEqual:IBViewPboardType] && [object isKindOfClass:[NSView class]];
+    NSSize original=control ? [object frame].size : NSZeroSize;
+    NSSize size=control ? GormControlSize(object) : NSZeroSize;
     id editor=[workspace contentEditor];
-    if (!editor) return;
-    NSRect box=[[editor editedObject] bounds], r=[tile->view bounds];
-    r.origin=NSMakePoint(floor(NSMidX(box)-NSWidth(r)/2),floor(NSMidY(box)-NSHeight(r)/2));
-    [GormLocalDrag drop:board on:editor imageRect:[[editor editedObject] convertRect:r toView:nil] window:[self window]];
+    NSView *parent=nil;
+    NSRect r=NSZeroRect;
+    if (!event && control) {
+        if (workspace->page || ![editor isKindOfClass:[GormViewWithSubviewsEditor class]]) {
+            [self showMessage:@"Open a window in Design first"];
+            return;
+        }
+        parent=[editor editedObject];
+        r=GormFreeSpace(parent,size);
+        if (NSIsEmptyRect(r)) { [self showMessage:@"Make space or drag to place"]; return; }
+    }
+    ASSIGN(board,[NSPasteboard pasteboardWithName:NSDragPboard]);
+    NSImage *image=nil;
+    // Capture and archive the same native prototype. Restore it before
+    // entering the event loop, even when the pasteboard refuses the copy.
+    BOOL resize=control && !NSEqualSizes(original,size);
+    @try {
+        if (resize) [object setFrameSize:size];
+        if (![workspace->document copyObject:object type:tile->type toPasteboard:board]) return;
+        if (event) image=[self pictureOf:tile];
+    } @finally {
+        if (resize) [object setFrameSize:original];
+    }
+    if (event) {
+        ASSIGNCOPY(dragName,control ? tile->name : nil);
+        NSPoint base=[event locationInWindow];
+        [GormLocalDrag dragImage:image at:NSMakePoint(floor(base.x-[image size].width/2),floor(base.y-[image size].height/2))
+            event:event pasteboard:board source:self window:[self window]];
+        DESTROY(dragName);
+    } else if (control) {
+        if ([GormLocalDrag drop:board on:editor frame:r window:[self window]]) {
+            [parent scrollRectToVisible:r];
+            [[self window] makeFirstResponder:editor];
+        }
+    } else [self draggedImage:nil endedAt:NSZeroPoint deposited:NO];
+}
+- (void)insertMatch:(id)sender {
+    NSEvent *e=[NSApp currentEvent];
+    if (![filter length] || ([e type]==NSKeyDown && [e isARepeat])) return;
+    [self useTile:[self currentTile] dragEvent:nil];
+    [self setNeedsDisplay:YES];
 }
 - (void)mouseDown:(NSEvent *)e {
     NSPoint start=[self convertPoint:[e locationInWindow] fromView:nil], p=start;
@@ -395,9 +485,8 @@ static NSInteger reading(id a, id b, void *context) {
     if (!tile) return;
     pressed=tile;
     [self display];
-    ASSIGN(board,[NSPasteboard pasteboardWithName:NSDragPboard]);
     BOOL twice=[e clickCount]==2;
-    while (hypot(p.x-start.x,p.y-start.y)<4) {
+    while (hypot(p.x-start.x,p.y-start.y)<GormLift) {
         e=[[self window] nextEventMatchingMask:NSLeftMouseUpMask|NSLeftMouseDraggedMask];
         if ([e type]==NSLeftMouseUp) break;
         p=[self convertPoint:[e locationInWindow] fromView:nil];
@@ -406,12 +495,7 @@ static NSInteger reading(id a, id b, void *context) {
     [self setNeedsDisplay:YES];
     BOOL drag=[e type]!=NSLeftMouseUp;
     if (!drag && !twice) return;
-    [workspace->document copyObject:[IBPalette objectForView:tile->view] type:tile->type toPasteboard:board];
-    if (!drag) { [self insert:tile]; return; }
-    NSImage *image=[self pictureOf:tile];
-    NSPoint base=[e locationInWindow];
-    [GormLocalDrag dragImage:image at:NSMakePoint(floor(base.x-[image size].width/2),floor(base.y-[image size].height/2))
-        event:e pasteboard:board source:self window:[self window]];
+    [self useTile:tile dragEvent:drag ? e : nil];
 }
 - (NSDragOperation)draggingSourceOperationMaskForLocal:(BOOL)flag { return NSDragOperationCopy; }
 // As in Gorm, windows and menus are made when nothing else takes the drop.

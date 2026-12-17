@@ -15,7 +15,7 @@ build() {
     podman image exists localhost/lumen-dev || { echo "Build localhost/lumen-dev first with: ./lumen build" >&2; exit 1; }
     podman image exists localhost/lumen-desktop || { echo "Build localhost/lumen-desktop first with: bash desktop/run native-test" >&2; exit 1; }
     podman build -q -t "$tools" -f gorm/Containerfile gorm >/dev/null
-    podman run --rm -v "$out:/out" -v "$PWD/gorm:/gorm:ro" -v "$PWD/kit:/kit:ro" "$tools" bash -ec '
+    podman run --rm -v "$out:/out" -v "$PWD/gorm:/gorm:ro" -v "$PWD/kit:/kit:ro" -v "$PWD/docs/hig:/hig:ro" "$tools" bash -ec '
         rm -rf /out/tree && cp -a /src /out/tree
         cd /out/tree && patch -s -p1 </gorm/gorm.patch
         bash /gorm/compile'
@@ -35,9 +35,11 @@ cp -r build/Lumen.theme "$stage/Lumen.theme"
 cp -r gorm/start gorm/tests "$stage/"
 python3 gorm/window_rule.py "$stage/config/rc.xml"
 
-opts=(--rm --init --name "lumen-gorm-$mode-$$" --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 --network=none
+opts=(--rm --init --name "lumen-gorm-$mode-$$" "--userns=keep-id:uid=1000,gid=1000" --user 1000:1000 --network=none
     -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_RENDERER=pixman -e LUMEN_NATIVE=1 -e LUMEN_DESKTOP=1
     -e LD_LIBRARY_PATH=/opt/lumen -v "$stage:/stage:ro" -v "$stage/Lumen.theme:/work/build/Lumen.theme:ro")
+# The shell inside the container expands the runtime directory and test script.
+# shellcheck disable=SC2016
 session='mkdir -m700 "$XDG_RUNTIME_DIR"; mkdir -p "$HOME/GNUstep/Library"
     python3 /stage/decorations.py
     exec dbus-run-session -- /opt/lumen/labwc-native -C /stage/config -S "bash $0"'

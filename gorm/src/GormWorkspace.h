@@ -22,7 +22,7 @@
 }
 + (void)dragImage:(NSImage *)image at:(NSPoint)base event:(NSEvent *)event
     pasteboard:(NSPasteboard *)board source:(id)source window:(NSWindow *)window;
-+ (BOOL)drop:(NSPasteboard *)board on:(id)target imageRect:(NSRect)rect window:(NSWindow *)window;
++ (BOOL)drop:(NSPasteboard *)board on:(id)target frame:(NSRect)rect window:(NSWindow *)window;
 + (void)linkFrom:(id)object view:(NSView *)view document:(GormDocument *)document event:(NSEvent *)event;
 @end
 

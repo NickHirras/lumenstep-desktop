@@ -51,13 +51,18 @@ click 136 276
 
 # Change a value, add a button from the library and name it.
 double 800 384; wtype -s 200 "Sandhill Crane"; wtype -k Return; sleep .3
-drag 165 658 570 690
-double 570 690; wtype -s 200 "Start Over"; wtype -k Return; sleep .3
+# Cancel one drag over a valid target, then cross the empty status
+# label and place beside the review checkbox.
+p 165 658; p down; p 280 670; p 570 690; wtype -k Escape; p up; shot cancelled
+p 165 658; p down; p 289 664; p 530 667; p 629 720; p 735 733; shot placement
+p 592 678; shot aligned
+p up; shot dropped
+double 590 678; wtype -s 200 "Start Over"; wtype -k Return; sleep .3
 
 # Control-drag from the button to the controller and connect.
-click 570 690
-p 570 690; wtype -M ctrl -s 2600 -m ctrl & sleep .4
-drag 570 690 200 432; sleep 2.2
+click 590 678
+p 590 678; wtype -M ctrl -s 2600 -m ctrl & sleep .4
+drag 590 678 200 432; sleep 2.2
 click 1415 698; shot connections
 
 click 787 148; shot classes
@@ -78,19 +83,59 @@ stop
 timeout 40 /out/check "$file" -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme >/out/check.log 2>&1 || failed=1
 grep -E '^(ok|FAIL)' /out/check.log >>/out/result || { echo "FAIL the saved interface could not be checked" >>/out/result; failed=1; }
 
-# The saved file opens again in a new process.
+# Run the built Fieldnotes app with the edited native resource.
+app=/out/Fieldnotes/Fieldnotes.app
+cp -r "$file" "$app/Resources/" || failed=1
+check "the app uses the saved archive" cmp "$file/objects.gorm" "$app/Resources/MainMenu.gorm/objects.gorm"
+"$app/Fieldnotes" -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme >/out/app.log 2>&1 & sample=$!
+sleep 2
+check "Fieldnotes opens the edited window" titled 'New Observation'
+shot running
+click 612 640 # Start Over clears the fields and focuses Species.
+wtype 'Great Egret'; sleep .3
+click 969 693 # Save Observation
+check "the running app clears the form and saves a new observation" grep -q '"Great Egret","","Maya Torres",1,' "$HOME/Documents/Observations.csv"
+kill "$sample"; wait "$sample" 2>/dev/null
+
+# Reopen a second copy so the app project keeps the completed design.
+mkdir /out/reopened
+cp -r "$file" /out/reopened/ || failed=1
+file=/out/reopened/MainMenu.gorm
 start "$file"
 check "reopens the saved file" titled 'MainMenu.gorm — Gorm'
 click 800 384; shot design
 # The running editor follows the desktop's dark appearance.
 printf 'dark 7C3AED 0\n' >"$XDG_RUNTIME_DIR/lumen-appearance"; shot dark 4
-rm "$XDG_RUNTIME_DIR/lumen-appearance"
 check "stays open through an appearance change" kill -0 "$gorm"
+# Double-click and keyboard insertion should find distinct open spaces.
+double 165 658
+key f; sleep .3; wtype "Button"; sleep .3; wtype -k Down; shot search
+wtype -k Up; sleep .3; wtype -k Return; shot keyboard
+key s; sleep 1
 stop
+timeout 40 /out/check "$file" -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme -CheckInsertion YES >/out/insert.log 2>&1 || failed=1
+grep -E '^(ok|FAIL)' /out/insert.log >>/out/result || failed=1
 
+rm "$XDG_RUNTIME_DIR/lumen-appearance"
 # Without a file there is a new application document.
 start
 check "starts a new document" titled 'Untitled'
 shot new
 check "new document stays open" kill -0 "$gorm"
+stop
+
+# At 150% the canvas is narrower than the default document. Keep the
+# pointer at the right edge, then move back into the window and cancel.
+wlr-randr --output HEADLESS-1 --scale 1.5; sleep 1
+start
+shot compact
+# Compare only the title strip of the document, away from the pointer.
+grim -g '310,178 400x24' /out/before-scroll.png || failed=1
+p 72 856; p down; p 270 704; p 670 680; p 1122 640; shot edge 1
+p 802 635; shot compactdrag
+grim -g '310,178 400x24' /out/after-scroll.png || failed=1
+check "edge scrolling reveals more of the document" test "$(md5sum </out/before-scroll.png)" != "$(md5sum </out/after-scroll.png)"
+wtype -k Escape; p up
+check "stays open after a scaled drag" kill -0 "$gorm"
 stop

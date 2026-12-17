@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "GormWorkspaceParts.h"
 #import "GormViewEditor.h"
+#import "GormMetrics.h"
 #import "GormViewWindow.h"
 #import "GormAbstractDelegate.h"
 #import "GormViewWithSubviewsEditor.h"
@@ -265,9 +266,12 @@ static void restyle(NSView *view) {
     [test setAutoresizingMask:NSViewMinXMargin];
     [self addSubview:test];
 
-    search=[[[NSTextField alloc] initWithFrame:NSMakeRect(12,split+42,Left-25,26)] autorelease];
-    [[search cell] setPlaceholderString:@"Search controls"];
-    [search setFont:LMFont(12,NO)];
+    search=[[[NSTextField alloc] initWithFrame:NSMakeRect(12,split+36,Left-25,GormTarget)] autorelease];
+    [[search cell] setPlaceholderString:@"Search controls   Ctrl+F"];
+    [search setFont:LMFont(14,NO)];
+    [search setToolTip:@"Search controls (Ctrl+F). Use Up and Down to choose, Return to insert."];
+    [search setTarget:library];
+    [search setAction:@selector(insertMatch:)];
     [search setDelegate:(id)self];
     [search setAutoresizingMask:NSViewMinYMargin];
     [self addSubview:search];
@@ -394,6 +398,28 @@ static void restyle(NSView *view) {
 }
 - (void)clipChanged:(NSNotification *)note { [canvas tile]; [self reloadSoon]; }
 - (void)libraryChanged:(NSNotification *)note { [library reload]; [self setNeedsDisplay:YES]; }
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) &&
+        !([event modifierFlags] & (NSShiftKeyMask|NSAlternateKeyMask)) &&
+        [[event charactersIgnoringModifiers] isEqual:@"f"] && page==0) {
+        [search selectText:self];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)command {
+    if (control!=search || ![[search stringValue] length]) return NO;
+    if (sel_isEqual(command,@selector(moveUp:))) [library moveMatch:-1];
+    else if (sel_isEqual(command,@selector(moveDown:))) [library moveMatch:1];
+    else if (sel_isEqual(command,@selector(cancelOperation:)) || sel_isEqual(command,@selector(complete:))) {
+        [search setStringValue:@""];
+        [library setFilter:@""];
+        [self setNeedsDisplay:YES];
+    } else return NO;
+    return YES;
+}
+- (void)controlTextDidBeginEditing:(NSNotification *)note { [library setNeedsDisplay:YES]; }
+- (void)controlTextDidEndEditing:(NSNotification *)note { [library setNeedsDisplay:YES]; }
 - (void)controlTextDidChange:(NSNotification *)note { [library setFilter:[search stringValue]]; [self setNeedsDisplay:YES]; }
 
 - (void)selectionChanged:(NSNotification *)note {
