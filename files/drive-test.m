@@ -19,6 +19,19 @@ int main(void) {
     assert([driveRoot(manifest) isEqual:dir] && !driveRoot([dir stringByAppendingString:@"2"]));
     loadDriveNames(dir);
     assert([[driveNames objectForKey:manifest] isEqual:@"drives.json"]);
+    NSString *other=[dir stringByAppendingString:@"-work"];
+    NSDictionary *work=[NSDictionary dictionaryWithObjectsAndKeys:other,@"path",@"rclone",@"provider",nil];
+    NSDictionary *both=[NSDictionary dictionaryWithObjectsAndKeys:mount,label,work,@"Google Drive · Work",nil];
+    assert([[NSJSONSerialization dataWithJSONObject:both options:0 error:NULL] writeToFile:manifest atomically:YES]);
+    assert(updateDriveRoots() && [driveRoot(other) isEqual:other] && [driveRoot(manifest) isEqual:dir]);
+    assert([displayPathName(other) isEqual:@"Google Drive · Work"]);
+    NSString *doc=[dir stringByAppendingPathComponent:@"Plan.url"];
+    assert([@"[InternetShortcut]\r\nURL=https://docs.google.com/document/d/123\r\n"
+        writeToFile:doc atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([[[driveDocumentURL(doc) host] lowercaseString] isEqual:@"docs.google.com"]);
+    assert([@"URL=https://drive.google.com.evil.invalid/" writeToFile:doc atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert(!driveDocumentURL(doc));
+    assert([[NSFileManager defaultManager] removeItemAtPath:doc error:NULL]);
     assert([[NSFileManager defaultManager] removeItemAtPath:manifest error:NULL]);
     assert(updateDriveRoots() && ![favorites() containsObject:label]);
     [pool drain];

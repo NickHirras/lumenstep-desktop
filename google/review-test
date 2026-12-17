@@ -1,0 +1,11 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p build/review
+podman run --init --rm --network=none -v "$PWD:/source:ro" -v "$PWD/build/review:/out" \
+    "${LUMEN_TEST_IMAGE:-localhost/lumen-goa-test}" bash -ec '
+    cd /source
+    bash google/build-review /tmp/LumenReview
+    export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d)
+    xvfb-run -a bash /source/google/test-review'

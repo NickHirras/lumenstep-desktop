@@ -1,0 +1,18 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Builds LumenMail and exercises it against a synthetic account service in a
+# disposable container. Output and screenshots go to ignored build/mail-online/.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+test -f build/Lumen.theme/Lumen || { echo "Build the Lumen theme first with ./lumen build" >&2; exit 1; }
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-goa-test}
+out=build/mail-online
+if [[ ${LUMEN_TEST_APPEARANCE:-} == dark ]]; then out+=-dark; fi
+mkdir -p "$out/mail" "$out/results"
+podman run --pull=never --rm --network=none -v "$PWD/gnumail:/work/gnumail:ro" -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/$out/mail:/work/build/mail" "$image" bash -ec 'cd /work && bash gnumail/build.sh'
+podman run --pull=never --rm --init --network=none -e LUMEN_TEST_APPEARANCE -v "$PWD/gnumail:/work/gnumail:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out/mail:/work/build/mail:ro" \
+    -v "$PWD/$out/results:/out" "$image" \
+    bash -ec 'gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Wno-unused -I/work/gnumail -o /tmp/core-test /work/gnumail/core-test.m /work/gnumail/LMailCore.m $(gnustep-config --base-libs) && /tmp/core-test &&
+        xvfb-run -a -s "-screen 0 1440x960x24" bash /work/gnumail/online-check.sh'

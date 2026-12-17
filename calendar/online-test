@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Exercises online calendars against a synthetic hub. No network, real account or real home is used.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-goa-test}
+podman image exists "$image" || { echo "Build $image first: LUMEN_TEST_IMAGE=$image bash google/build-test" >&2; exit 1; }
+[[ -f build/Lumen.theme/Lumen ]] || ./lumen build
+out=${LUMEN_CALENDAR_OUT:-$PWD/build/calendar-online/run}
+mkdir -p "$out"
+podman run --pull=never --rm --init --network=none -e LUMEN_TEST_APPEARANCE --tz=America/Toronto -e TZ=America/Toronto -e LUMEN_ONLINE_ONLY="${1:-}" \
+    -v "$PWD/calendar:/demo:ro" -v "$PWD/kit:/kit:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out:/out" "$image" bash -ec '
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/AgendaDemo.bundle/AgendaDemo /demo/AgendaDemo.m $(gnustep-config --gui-libs)
+    xvfb-run -a -s "-screen 0 1440x960x24" bash /demo/test-online'

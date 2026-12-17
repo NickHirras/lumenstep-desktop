@@ -1,0 +1,20 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+for mode in light dark; do
+    echo "$mode 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+    for action in cancel approve; do
+        /tmp/LumenReview -GSTheme /source/build/Lumen.theme -GSSuppressAppIcon YES \
+          -NSInterfaceStyleDefault NSWindows95InterfaceStyle >/tmp/reply <<'JSON' &
+{"heading":"Send this message?","source":"Inbox","account":"alex@studio.example","action":"Send","detail":"To    sam@home.example\nSubject    North Shore exhibition\n\nHi Sam,\n\nI can bring the prints by the studio on Friday. Does 3 pm work for you?\n\nAlex"}
+JSON
+        pid=$!
+        win=$(timeout 8 xdotool search --sync --onlyvisible --name '^Confirm Change$' | head -1)
+        xdotool windowfocus "$win" sleep .4
+        import -window "$win" /out/"$mode".png
+        if [[ $action == cancel ]]; then xdotool key Escape; else xdotool mousemove --window "$win" 460 355 sleep .2 mousedown 1 sleep .14 mouseup 1; fi
+        timeout 5 tail --pid="$pid" -f /dev/null
+        wait "$pid"
+        if [[ $action == cancel ]]; then test ! -s /tmp/reply; else grep -qx approved /tmp/reply; fi
+    done
+done

@@ -1,0 +1,35 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Optional, unprivileged local FUSE check. No network remotes or personal config.
+set -euo pipefail
+rclone=${RCLONE_BINARY:-rclone}
+base=$(mktemp -d)
+export HOME=$base XDG_CONFIG_HOME=$base/.config XDG_CACHE_HOME=$base/.cache
+for name in ${!RCLONE_@}; do unset "$name"; done
+finish() {
+    for name in work personal; do
+        if mountpoint -q "$base/$name"; then fusermount3 -u "$base/$name" || return; fi
+    done
+    # No recursive removal under either mount point.
+    rmdir "$base"/{work,personal} 2>/dev/null || return
+    rm -rf -- "$base"
+}
+trap finish EXIT
+for name in work personal; do
+    mkdir "$base/$name" "$base/$name-data"
+    echo "$name" > "$base/$name-data/notes.txt"
+    "$rclone" --config "$base/$name.conf" config create lumen local
+    "$rclone" --config "$base/$name.conf" mount "lumen:$base/$name-data" "$base/$name" \
+        --drive-export-formats url --drive-use-trash --cache-dir "$base/$name-cache" \
+        --vfs-cache-mode writes --vfs-write-back 3s --umask 077 --timeout 30s --contimeout 10s &
+    for i in {1..60}; do mountpoint -q "$base/$name" && break; sleep .1; done
+    mountpoint -q "$base/$name"
+    grep -qx "$name" "$base/$name/notes.txt"
+done
+echo changed > "$base/work/notes.txt"
+for i in {1..80}; do grep -qx changed "$base/work-data/notes.txt" && break; sleep .1; done
+grep -qx changed "$base/work-data/notes.txt"
+grep -qx personal "$base/personal-data/notes.txt"
+fusermount3 -u "$base/work"
+grep -qx personal "$base/personal/notes.txt"
+echo 'Two mounts, isolated writes and disconnect passed'

@@ -20,7 +20,7 @@ cd lumenstep-desktop
 
 The personal window has network access. Use your host desktop to manage Wi-Fi, sound and screen locking. **Your work lives in `~/LumenStep/`.** Edit the welcome page in Editor, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a plain text or Markdown file to open it in Editor. Files can preview RTF documents. Use an installed rich-text application to edit them. To preview a file, select it and press **Space**. Use **System Settings → Desktop & Dock → Browse** to choose a wallpaper. Save changes before ending the session.
 
-For the fictional data shown in the tour, run `./lumen desktop`. This disposable demo runs all seven dock apps on native Wayland. The dots show which programs are running. Press **Super** to launch by name. Use the window controls to minimize, maximize or close a window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
+Run `./lumen desktop` for a disposable Wayland demo with local sample data. The [recorded tour](docs/video/README.md) also uses simulated online accounts to demonstrate Mail, Contacts and Calendar. The dots under the seven dock apps show which programs are running. Press **Super** to launch by name. Use the window controls to minimize, maximize or close a window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
 
 ## Install the Debian packages
 
@@ -193,7 +193,7 @@ Open **Files** from the first dock icon. Browse Studio, search for Afterglow, sw
 
 [![GWorkspace Files on native Wayland with Afterglow selected in Studio](docs/screenshots/native-files.png)](docs/screenshots/native-files.png)
 
-**Calendar**, **Contacts** and **Mail** run SimpleAgenda, AddressManager and GNUMail with the native GNUstep backend. Their menus follow the focused window, including the appointment and message editors.
+The offline preview of **Calendar**, **Contacts** and **Mail** uses SimpleAgenda, AddressManager and GNUMail with the native GNUstep backend. Their menus follow the focused window, including the appointment and message editors.
 
 | Calendar | Contacts |
 | --- | --- |
@@ -203,7 +203,21 @@ Open **Files** from the first dock icon. Browse Studio, search for Afterglow, sw
 
 Select an event and press Return to [edit an appointment](docs/screenshots/native-appointment.png). In Contacts, search for Maya or add a person. In Mail, search for “palette” or compose a draft. Mail uses fictional local folders with sending disabled. The desktop session discards changes when it closes.
 
-Use [Online Accounts](google/README.md) for Google Mail, Contacts and Calendar sync and mounted Google Drive in Files on Debian 13. The standard demo needs no account.
+### Connected apps on the development branch
+
+In a personal login, open **System Settings → Online Accounts**. Connect Google or a compatible WebDAV account, or enter your incoming and outgoing mail servers. Open apps pick up account changes automatically. These features are awaiting live validation before the next package release. The screenshots use fictional data.
+
+| [Mail](google/README.md) | [Calendar](calendar/README.md) |
+| --- | --- |
+| [![A message with two attachments open in Mail](docs/screenshots/tour/mail.webp)](docs/screenshots/tour/mail.webp) | [![Multiple calendars in a busy December](docs/screenshots/tour/calendar.webp)](docs/screenshots/tour/calendar.webp) |
+| Search an IMAP mailbox while older messages are still off this computer. Read a message, save an attachment and return to a draft after restarting. | Show several calendars together. Select a busy day for its agenda or open Week to see overlapping appointments. |
+| **[Contacts](contacts/README.md)** | **[Files](files/README.md)** |
+| [![Contacts with a personal address book selected](docs/screenshots/tour/contacts.webp)](docs/screenshots/tour/contacts.webp) | [![Files showing two Google Drive locations](docs/screenshots/tour/files.webp)](docs/screenshots/tour/files.webp) |
+| Search a whole address book, including entries outside the current page. Check the account on a card before editing. | Enable Drive separately for each account. Pick a location by email address, browse folders and open Google documents in the browser. |
+
+See [account setup and limitations](google/README.md) for POP, SMTP, CalDAV, CardDAV, Drive consent and local storage. The [verification plan](docs/connected-apps.md) covers large accounts, failure recovery and the pre-release walkthrough.
+
+### More offline demo features
 
 Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edit the display name and copy it into another app. The GNUstep pasteboard server shares UTF-8 text with the nested Wayland session. Rich text and images are outside the clipboard bridge’s scope.
 
@@ -249,7 +263,7 @@ Run `./lumen desktop-test` on a headless Wayland output to exercise the shell. T
 | --- | --- |
 | [![Editor highlighting matches in the field journal](docs/screenshots/tour/editor.webp)](docs/screenshots/tour/editor.webp) | [![Recording options over Editor](docs/screenshots/tour/record.webp)](docs/screenshots/tour/record.webp) |
 | **Contacts** | **Mail** |
-| [![Avery Morgan’s card on the desktop](docs/screenshots/tour/contacts.webp)](docs/screenshots/tour/contacts.webp) | [![Mail reading a message about the North Shore exhibition](docs/screenshots/tour/mail.webp)](docs/screenshots/tour/mail.webp) |
+| [![An online address book with 10,000 contacts](docs/screenshots/tour/contacts.webp)](docs/screenshots/tour/contacts.webp) | [![Mail reading a message about the North Shore exhibition](docs/screenshots/tour/mail.webp)](docs/screenshots/tour/mail.webp) |
 
 ## Desktop applications
 

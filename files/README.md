@@ -31,3 +31,9 @@ Debian's GWorkspace executable runs with the Lumen GNUstep theme and the `FilesD
 In an installed LumenStep login, Files starts in your home directory. **File System** opens `/`. The sidebar uses XDG user folders, `/media`, `/mnt`, the GVfs mount directory and local Trash when available. **File → Move to Trash** uses GIO. Remote shares must already be mounted. Hidden entries are off by default (`Ctrl+H` or **View → Show Hidden Files** toggles them) and symbolic links remain filtered from ordinary listings. Recursive search from `/` is limited to its immediate children.
 
 Nested personal sessions use their own Documents folder. The offline demo starts in a temporary `/tmp/Studio` workspace.
+
+## Google Drive
+
+In an installed personal session, enable **Drive** for a Google account in **System Settings → Online Accounts**. A second browser sign-in authorizes rclone. Use the address shown on the account card. Each Drive appears separately in Locations with its email address. The desktop manages the mounts, so you can leave personal rclone configurations alone.
+
+Search filters the open folder. Select a file to inspect its metadata, then open it or press Space to download its content. Supported Google document shortcuts open in the browser. Saves upload in the background. Check important transfers online before disconnecting. Resolve duplicate names in the same folder in the web interface. See [Online Accounts](../google/README.md) for permissions, storage and recovery.

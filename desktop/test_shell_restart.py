@@ -100,8 +100,7 @@ class ShellRestartWindowReuseTests(unittest.TestCase):
         stub = types.SimpleNamespace()
         stub.apps = {}
         stub.redraw_app = MagicMock()
-        stub.accounts = None
-        stub.accounts_panel = Path('/usr/lib/lumenstep/opt/LumenAccounts.app/LumenAccounts')
+        stub.settings = MagicMock()
         stub.switcher = types.SimpleNamespace(
             live_windows=list(live_windows),
             focus_view=MagicMock(return_value=True),
@@ -136,14 +135,10 @@ class ShellRestartWindowReuseTests(unittest.TestCase):
             popen.assert_called_once()
             self.assertIs(stub.apps['Files'], fake_proc)
 
-    def test_online_accounts_focuses_existing_window_after_restart(self) -> None:
-        stub = self._make_stub_desktop([
-            {'id': 99, 'app_id': 'LumenAccounts', 'title': 'Online Accounts', 'focused': False, 'minimized': False},
-        ])
-        with patch.object(shell.subprocess, 'Popen') as popen:
-            shell.Desktop.online_accounts(stub)
-        popen.assert_not_called()
-        stub.switcher.focus_view.assert_called_once_with(99)
+    def test_online_accounts_opens_embedded_settings(self) -> None:
+        stub = self._make_stub_desktop([])
+        shell.Desktop.online_accounts(stub)
+        stub.settings.show.assert_called_once_with(9)
 
 
 class ShellRestartIntegrationComponentTests(unittest.TestCase):

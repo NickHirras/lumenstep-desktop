@@ -115,6 +115,6 @@ vt = 7
 command = "/usr/sbin/agreety --cmd /bin/bash"
 user = "_greetd"
 [initial_session]
-command = "$cmd > /home/tester/launch.log 2>&1"
+command = "env LUMEN_FIXTURE_LOG=1 $cmd > /home/tester/launch.log 2>&1"
 user = "tester"
 CFG

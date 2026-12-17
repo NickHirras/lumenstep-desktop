@@ -1,6 +1,16 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
+# Local mailboxes remain accessible in GNUMail. The preview and the
+# optional developer snapshot also use that offline reader.
+if [[ -n ${LUMEN_INSTALLED:-} && -n ${LUMEN_PERSONAL:-} &&
+      -z ${LUMEN_GOOGLE:-} && -z ${LUMEN_MAIL_LEGACY:-} ]]; then
+    export LUMEN_MAIL_START="$(realpath "$0")"
+    backend=()
+    if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
+    exec /opt/MailDemo.bundle/LumenMail "${backend[@]}" -GSTheme /work/build/Lumen.theme \
+        -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle "$@"
+fi
 mail=/tmp/Mailboxes
 account=Studio
 identity='NAME="Alex Morgan";EMAILADDR="alex@example.invalid";'

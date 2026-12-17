@@ -3,6 +3,9 @@
 #import <objc/runtime.h>
 #import "../kit/LumenKit.h"
 #import "../kit/GoogleView.h"
+#import "../kit/AccountClient.h"
+
+#define CalendarLog(...) do { if (!getenv("LUMEN_INSTALLED") || getenv("LUMEN_FIXTURE_LOG")) NSLog(__VA_ARGS__); } while (0)
 
 // The Debian app owns the event model, stores, alarms, selection and editor.
 @interface NSObject (SimpleAgendaAPI)
@@ -13,6 +16,8 @@
 - (id)initWithStartDate:(id)date duration:(int)minutes title:(NSString *)title;
 - (NSSet *)visibleAppointmentsForDay:(id)date;
 - (id)storeForName:(NSString *)name;
+- (id)storeEnumerator;
+- (id)defaultStore;
 - (void)synchronise;
 - (void)add:(id)event;
 - (void)remove:(id)event;
@@ -23,6 +28,7 @@
 - (id)store;
 - (BOOL)displayed;
 - (void)setDisplayed:(BOOL)value;
+- (BOOL)writable;
 - (NSString *)summary;
 - (id)text;
 - (NSCalendarDate *)calendarDate;
@@ -57,7 +63,8 @@ static const CGFloat side=233, gridTop=150, timeGutter=58, hourHeight=56;
 
 typedef enum { AgendaMonthView=0, AgendaWeekView=1, AgendaDayView=2 } AgendaViewMode;
 
-static NSArray *calendarNames(void) {
+// The preview build and its tests ship three demo calendars.
+static NSArray *legacyCalendarNames(void) {
     return [NSArray arrayWithObjects:@"Studio", @"Personal", @"Travel", nil];
 }
 
@@ -78,25 +85,295 @@ static BOOL sameDay(NSCalendarDate *a, NSCalendarDate *b) {
     return [a dayOfCommonEra]==[b dayOfCommonEra];
 }
 
-static id agendaDate(NSCalendarDate *date, BOOL time) {
-    return [NSClassFromString(@"Date") dateWithCalendarDate:date withTime:time];
+static NSCalendarDate *midnight(NSCalendarDate *day) {
+    return atDate(day,[day dayOfMonth],0,0);
 }
 
-static NSUInteger calendarIndex(id store) {
-    NSUInteger index=[calendarNames() indexOfObject:[store description]];
-    return index==NSNotFound?0:index;
+static NSCalendarDate *calDate(NSTimeInterval seconds) {
+    NSCalendarDate *date=[[[NSCalendarDate alloc] initWithTimeIntervalSinceReferenceDate:seconds-NSTimeIntervalSince1970] autorelease];
+    [date setTimeZone:[NSTimeZone localTimeZone]];
+    return date;
+}
+
+static NSCalendarDate *parseDay(NSString *text) {
+    int year=0, month=0, day=0;
+    if (sscanf([text UTF8String],"%d-%d-%d",&year,&month,&day)!=3) return nil;
+    if (year<1900 || year>2200 || month<1 || month>12 || day<1 || day>31) return nil;
+    NSCalendarDate *date=[NSCalendarDate dateWithYear:year month:month day:day hour:0 minute:0 second:0
+      timeZone:[NSTimeZone localTimeZone]];
+    return [date dayOfMonth]==day && [date monthOfYear]==month ? date : nil;
+}
+
+static NSString *isoDay(NSCalendarDate *day) {
+    return [NSString stringWithFormat:@"%04ld-%02ld-%02ld",(long)[day yearOfCommonEra],(long)[day monthOfYear],(long)[day dayOfMonth]];
+}
+
+static NSString *isoMoment(NSCalendarDate *date) {
+    int offset=(int)[[date timeZone] secondsFromGMTForDate:date];
+    char sign=offset<0?'-':'+';
+    offset=abs(offset);
+    return [NSString stringWithFormat:@"%@T%02ld:%02ld:%02ld%c%02d:%02d",isoDay(date),(long)[date hourOfDay],
+        (long)[date minuteOfHour],(long)[date secondOfMinute],sign,offset/3600,(offset%3600)/60];
 }
 
 typedef struct { int mark, fill, text, selected, darkText; } CalendarPalette;
 static const CalendarPalette palettes[]={
     {0x507ed1,0xeaf1ff,0x2c5194,0xd8e6fc,0xe1efff},
     {0xae67bd,0xf5eafa,0x704280,0xeedaf7,0xf5e6ff},
-    {0x3c9b81,0xe6f4ef,0x266e5b,0xd6ece4,0xd9fff0}
+    {0x3c9b81,0xe6f4ef,0x266e5b,0xd6ece4,0xd9fff0},
+    {0xd9822b,0xfdf1e3,0x8a4f10,0xf9e1c4,0xffeed8},
+    {0xd0506e,0xfdeaf0,0x8e2a45,0xf8d5e0,0xffe3ec},
+    {0x2b9db8,0xe3f4f8,0x17687d,0xcbe9f1,0xd6f6ff},
+    {0x7d8f2c,0xf0f4df,0x56631a,0xe3ebc2,0xf1f8d0},
+    {0x6a5fd0,0xeeecfb,0x453b9a,0xdcd8f6,0xebe8ff},
+    {0xb5703a,0xf6ece4,0x7a4620,0xecd9c8,0xfae9d8},
+    {0x667389,0xeceff3,0x434d5e,0xdce1e8,0xe4e9f1}
 };
+#define PaletteCount (sizeof(palettes)/sizeof(*palettes))
 
 static int eventLabelColor(CalendarPalette palette) {
     return LMIsDark() ? palette.darkText : palette.text;
 }
+
+// Calendar colors and online visibility are remembered per calendar key.
+static NSString *const kColorsKey=@"LumenCalendarColors", *const kHiddenKey=@"LumenCalendarHidden";
+static NSMutableDictionary *colorMap(void) {
+    static NSMutableDictionary *map=nil;
+    if (!map) {
+        NSDictionary *saved=[[NSUserDefaults standardUserDefaults] dictionaryForKey:kColorsKey];
+        map=[[NSMutableDictionary alloc] initWithDictionary:saved?:[NSDictionary dictionary]];
+    }
+    return map;
+}
+
+// The Address Book store lists contact birthdays; the preview never offered it as a calendar.
+static NSString *storeDisplayName(id store) {
+    return [NSStringFromClass([store class]) isEqualToString:@"ABStore"] ? @"Birthdays" : [store description];
+}
+
+static NSUInteger colorIndexForKey(NSString *key, NSIndexSet *reserved) {
+    if ([key hasPrefix:@"local:"]) {
+        NSUInteger legacy=[legacyCalendarNames() indexOfObject:[key substringFromIndex:6]];
+        if (legacy!=NSNotFound && ![colorMap() objectForKey:key]) return legacy;
+        if (legacy==NSNotFound && ![LMAccountClient available]) return 0;
+    }
+    NSNumber *known=[colorMap() objectForKey:key];
+    if (known) return [known unsignedIntegerValue]%PaletteCount;
+    NSUInteger counts[PaletteCount]={0};
+    for (NSNumber *number in [colorMap() allValues]) counts[[number unsignedIntegerValue]%PaletteCount]++;
+    for (NSUInteger i=0;i<PaletteCount;i++) if ([reserved containsIndex:i]) counts[i]++;
+    NSUInteger best=0;
+    for (NSUInteger i=1;i<PaletteCount;i++) if (counts[i]<counts[best]) best=i;
+    [colorMap() setObject:[NSNumber numberWithUnsignedInteger:best] forKey:key];
+    [[NSUserDefaults standardUserDefaults] setObject:colorMap() forKey:kColorsKey];
+    return best;
+}
+
+static void setColorIndexForKey(NSString *key, NSUInteger index) {
+    [colorMap() setObject:[NSNumber numberWithUnsignedInteger:index%PaletteCount] forKey:key];
+    [[NSUserDefaults standardUserDefaults] setObject:colorMap() forKey:kColorsKey];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+}
+
+static BOOL storeHiddenKey(NSString *key, BOOL set, BOOL hide) {
+    NSMutableArray *hidden=[NSMutableArray arrayWithArray:[[NSUserDefaults standardUserDefaults] arrayForKey:kHiddenKey]?:[NSArray array]];
+    BOOL present=[hidden containsObject:key];
+    if (!set) return present;
+    if (hide && !present) [hidden addObject:key];
+    if (!hide && present) [hidden removeObject:key];
+    [[NSUserDefaults standardUserDefaults] setObject:hidden forKey:kHiddenKey];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    return hide;
+}
+
+// ---- Unified calendar entries and events ----
+
+@interface AgendaCalendar : NSObject {
+@public
+    NSString *key, *name, *account, *status, *kind, *error;
+    BOOL online, readonly, loading, loaded, hidden;
+    NSUInteger sid, colorIndex;
+    id store;
+    NSMutableArray *pending;
+    NSDictionary *byDay;
+    NSUInteger offset, pages;
+    NSTimeInterval requestStart, requestEnd, loadedStart, loadedEnd;
+    NSDate *updated;
+}
+- (BOOL)visible;
+- (void)setVisible:(BOOL)visible;
+- (BOOL)writable;
+@end
+
+@interface AgendaItem : NSObject {
+@public
+    id event;
+    NSDictionary *row;
+    AgendaCalendar *calendar;
+    NSString *itemKey, *rowTitle, *rowLocation, *rowNotes;
+    NSCalendarDate *rowStart;
+    int rowMinutes;
+    BOOL rowAllDay, rowRestricted;
+}
++ (AgendaItem *)localEvent:(id)event;
++ (AgendaItem *)onlineRow:(NSDictionary *)row calendar:(AgendaCalendar *)calendar;
+- (BOOL)isOnline;
+- (BOOL)editable;
+- (BOOL)restricted;
+- (id)event;
+- (NSDictionary *)row;
+- (AgendaCalendar *)calendar;
+- (NSString *)summary;
+- (BOOL)allDay;
+- (BOOL)hasAlarms;
+- (NSCalendarDate *)start;
+- (int)durationMinutes;
+- (NSString *)location;
+- (NSString *)notes;
+- (NSString *)calendarKey;
+- (NSString *)calendarName;
+- (NSString *)accountName;
+- (NSString *)itemKey;
+- (NSUInteger)colorIndex;
+- (BOOL)occursOnDay:(NSCalendarDate *)day;
+- (int)startMinuteOnDay:(NSCalendarDate *)day;
+- (int)endMinuteOnDay:(NSCalendarDate *)day;
+@end
+
+static CalendarPalette itemPalette(AgendaItem *item) {
+    return palettes[[item colorIndex]%PaletteCount];
+}
+
+@implementation AgendaCalendar
+- (void)dealloc {
+    [key release]; [name release]; [account release]; [status release]; [kind release]; [error release];
+    [pending release]; [byDay release]; [updated release];
+    [super dealloc];
+}
+- (BOOL)visible {
+    return online ? !hidden : [store displayed];
+}
+- (void)setVisible:(BOOL)visible {
+    if (online) { hidden=!visible; storeHiddenKey(key,YES,hidden); }
+    else [store setDisplayed:visible];
+}
+- (BOOL)writable {
+    if (online) return !readonly;
+    return ![store respondsToSelector:@selector(writable)] || [store writable];
+}
+@end
+
+@implementation AgendaItem
++ (AgendaItem *)localEvent:(id)event {
+    AgendaItem *item=[[[AgendaItem alloc] init] autorelease];
+    item->event=[event retain];
+    NSString *uid=[event UID];
+    item->itemKey=[[NSString stringWithFormat:@"local:%@",uid?:[NSString stringWithFormat:@"%p",event]] retain];
+    return item;
+}
++ (AgendaItem *)onlineRow:(NSDictionary *)row calendar:(AgendaCalendar *)calendar {
+    NSString *identifier=[row objectForKey:@"id"];
+    if (![identifier isKindOfClass:[NSString class]]) return nil;
+    AgendaItem *item=[[[AgendaItem alloc] init] autorelease];
+    item->row=[row retain];
+    item->calendar=calendar;
+    item->itemKey=[[NSString stringWithFormat:@"%@\x1f%@",calendar->key,identifier] retain];
+    NSArray *values=[row objectForKey:@"values"];
+    if (![values isKindOfClass:[NSArray class]]) values=[NSArray array];
+    NSString *title=[row objectForKey:@"title"];
+    if (![title isKindOfClass:[NSString class]] || ![title length])
+        title=[values count] && [[values objectAtIndex:0] isKindOfClass:[NSString class]]?[values objectAtIndex:0]:@"";
+    item->rowTitle=[([title length]?title:@"(No title)") retain];
+    NSString *where=[values count]>3 ? [values objectAtIndex:3] : nil;
+    item->rowLocation=[([where isKindOfClass:[NSString class]]?where:@"") retain];
+    NSString *detail=[row objectForKey:@"detail"];
+    item->rowNotes=[([detail isKindOfClass:[NSString class]]?detail:@"") retain];
+    item->rowRestricted=[[row objectForKey:@"restricted"] boolValue];
+    item->rowAllDay=[[row objectForKey:@"allDay"] boolValue];
+    NSTimeInterval from=[[row objectForKey:@"start"] doubleValue], to=[[row objectForKey:@"end"] doubleValue];
+    if (item->rowAllDay) {
+        NSCalendarDate *first=[values count]>1 && [[values objectAtIndex:1] isKindOfClass:[NSString class]]?parseDay([values objectAtIndex:1]):nil;
+        NSCalendarDate *last=[values count]>2 && [[values objectAtIndex:2] isKindOfClass:[NSString class]]?parseDay([values objectAtIndex:2]):nil;
+        if (!first) first=midnight(calDate(from));
+        if (!last) last=midnight(calDate(to));
+        NSInteger days=[last dayOfCommonEra]-[first dayOfCommonEra];
+        if (days<1) days=1;
+        item->rowStart=[first retain];
+        item->rowMinutes=(int)MIN(days,3660)*1440;
+    } else {
+        item->rowStart=[calDate(from) retain];
+        item->rowMinutes=to>from ? (int)MIN((to-from)/60.0,3660*1440) : 0;
+    }
+    return item;
+}
+- (void)dealloc {
+    [event release]; [row release]; [itemKey release]; [rowTitle release]; [rowLocation release];
+    [rowNotes release]; [rowStart release];
+    [super dealloc];
+}
+- (BOOL)isEqual:(id)other {
+    return other==self || ([other isKindOfClass:[AgendaItem class]] && [itemKey isEqual:((AgendaItem *)other)->itemKey]);
+}
+- (NSUInteger)hash { return [itemKey hash]; }
+- (BOOL)isOnline { return row!=nil; }
+- (BOOL)restricted { return rowRestricted; }
+- (BOOL)editable { return !row || (!rowRestricted && !calendar->readonly); }
+- (id)event { return event; }
+- (NSDictionary *)row { return row; }
+- (AgendaCalendar *)calendar { return calendar; }
+- (NSString *)summary { return row?rowTitle:[event summary]; }
+- (BOOL)allDay { return row?rowAllDay:[event allDay]; }
+- (BOOL)hasAlarms { return row?NO:[event hasAlarms]; }
+- (NSCalendarDate *)start { return row?rowStart:[[event startDate] calendarDate]; }
+- (int)durationMinutes {
+    if (row) return rowMinutes;
+    id value=[event valueForKey:@"duration"];
+    return value?[value intValue]:0;
+}
+- (NSString *)location {
+    if (row) return rowLocation;
+    id value=[event valueForKey:@"location"];
+    return [value isKindOfClass:[NSString class]]?value:@"";
+}
+- (NSString *)notes {
+    if (row) return rowNotes;
+    id raw=[event text];
+    if ([raw isKindOfClass:[NSAttributedString class]]) return [raw string];
+    if ([raw isKindOfClass:[NSString class]]) return raw;
+    return @"";
+}
+- (NSString *)calendarKey {
+    return row?calendar->key:[NSString stringWithFormat:@"local:%@",[[event store] description]];
+}
+- (NSString *)calendarName { return row?calendar->name:storeDisplayName([event store]); }
+- (NSString *)accountName { return row?calendar->account:@""; }
+- (NSString *)itemKey { return itemKey; }
+- (NSUInteger)colorIndex {
+    if (row) return calendar->colorIndex;
+    return colorIndexForKey([self calendarKey],nil);
+}
+- (BOOL)occursOnDay:(NSCalendarDate *)day {
+    NSCalendarDate *first=midnight(day), *next=shift(first,0,1);
+    NSCalendarDate *begin=[self start];
+    if ([self allDay]) {
+        NSCalendarDate *startDay=midnight(begin);
+        NSCalendarDate *endDay=shift(startDay,0,MAX(1,[self durationMinutes]/1440));
+        return [startDay compare:next]==NSOrderedAscending && [endDay compare:first]==NSOrderedDescending;
+    }
+    NSCalendarDate *finish=[begin dateByAddingYears:0 months:0 days:0 hours:0 minutes:[self durationMinutes] seconds:0];
+    return [begin compare:next]==NSOrderedAscending && ([finish compare:first]==NSOrderedDescending || sameDay(begin,day));
+}
+- (int)startMinuteOnDay:(NSCalendarDate *)day {
+    NSCalendarDate *begin=[self start];
+    return sameDay(begin,day) ? (int)([begin hourOfDay]*60+[begin minuteOfHour]) : 0;
+}
+- (int)endMinuteOnDay:(NSCalendarDate *)day {
+    NSCalendarDate *begin=[self start];
+    NSCalendarDate *finish=[begin dateByAddingYears:0 months:0 days:0 hours:0 minutes:[self durationMinutes] seconds:0];
+    if ([finish dayOfCommonEra]>[day dayOfCommonEra]) return 24*60;
+    return (int)([finish hourOfDay]*60+[finish minuteOfHour]);
+}
+@end
 
 static NSString *reminderLabelForOffset(double seconds) {
     NSInteger mins=(NSInteger)llround(-seconds/60.0);
@@ -106,9 +383,9 @@ static NSString *reminderLabelForOffset(double seconds) {
     return [NSString stringWithFormat:@"%ldm before",(long)mins];
 }
 
-static NSString *reminderCompact(id event) {
-    if (!event || ![event hasAlarms]) return nil;
-    NSArray *alarms=[event alarms];
+static NSString *reminderCompact(AgendaItem *item) {
+    if (!item || ![item hasAlarms]) return nil;
+    NSArray *alarms=[[item event] alarms];
     if (![alarms count]) return nil;
     id alarm=[alarms objectAtIndex:0];
     if ([alarm isAbsoluteTrigger]) return @"Alert";
@@ -119,9 +396,9 @@ static NSString *reminderCompact(id event) {
     return [NSString stringWithFormat:@"%ldm",(long)mins];
 }
 
-static NSString *reminderSummary(id event) {
-    if (!event || ![event hasAlarms]) return nil;
-    NSArray *alarms=[event alarms];
+static NSString *reminderSummary(AgendaItem *item) {
+    if (!item || ![item hasAlarms]) return nil;
+    NSArray *alarms=[[item event] alarms];
     if (![alarms count]) return nil;
     id alarm=[alarms objectAtIndex:0];
     if ([alarm isAbsoluteTrigger]) {
@@ -133,50 +410,35 @@ static NSString *reminderSummary(id event) {
     return reminderLabelForOffset([alarm relativeTrigger]);
 }
 
-static NSInteger eventReminderMinutes(id event) {
-    if (!event || ![event hasAlarms]) return -1;
-    NSArray *alarms=[event alarms];
+static NSInteger eventReminderMinutes(AgendaItem *item) {
+    if (!item || ![item hasAlarms]) return -1;
+    NSArray *alarms=[[item event] alarms];
     if (![alarms count]) return -1;
     id alarm=[alarms objectAtIndex:0];
     if ([alarm isAbsoluteTrigger]) return -2;
     return (NSInteger)llround(-[alarm relativeTrigger]/60.0);
 }
 
-static NSString *eventTime(id event) {
-    if ([event allDay]) return @"All day";
-    NSCalendarDate *start=[[event startDate] calendarDate];
-    NSString *time=format(start,@"%I:%M %p");
+static NSString *clockText(NSCalendarDate *date) {
+    NSString *time=format(date,@"%I:%M %p");
     return [time hasPrefix:@"0"]?[time substringFromIndex:1]:time;
 }
 
-static int eventDuration(id event) {
-    id v=[event valueForKey:@"duration"];
-    return v?[v intValue]:0;
+static NSString *eventTime(AgendaItem *item) {
+    return [item allDay] ? @"All day" : clockText([item start]);
 }
 
-static NSString *eventLocation(id event) {
-    id v=[event valueForKey:@"location"];
-    return [v isKindOfClass:[NSString class]]?v:@"";
-}
+static int eventDuration(AgendaItem *item) { return [item durationMinutes]; }
+static NSString *eventLocation(AgendaItem *item) { return [item location]; }
+static NSString *eventNotes(AgendaItem *item) { return [item notes]; }
 
-static NSString *eventTimeRange(id event) {
-    if ([event allDay]) return @"All day";
-    NSCalendarDate *start=[[event startDate] calendarDate];
-    int dur=eventDuration(event);
-    if (dur<=0) return eventTime(event);
+static NSString *eventTimeRange(AgendaItem *item) {
+    if ([item allDay]) return @"All day";
+    NSCalendarDate *start=[item start];
+    int dur=eventDuration(item);
+    if (dur<=0) return eventTime(item);
     NSCalendarDate *end=[start dateByAddingYears:0 months:0 days:0 hours:0 minutes:dur seconds:0];
-    NSString *s=format(start,@"%I:%M %p");
-    NSString *e=format(end,@"%I:%M %p");
-    if ([s hasPrefix:@"0"]) s=[s substringFromIndex:1];
-    if ([e hasPrefix:@"0"]) e=[e substringFromIndex:1];
-    return [NSString stringWithFormat:@"%@ – %@",s,e];
-}
-
-static NSString *eventNotes(id event) {
-    id raw=[event text];
-    if ([raw isKindOfClass:[NSAttributedString class]]) return [raw string];
-    if ([raw isKindOfClass:[NSString class]]) return raw;
-    return @"";
+    return [NSString stringWithFormat:@"%@ – %@",clockText(start),clockText(end)];
 }
 
 static void seedCalendars(id manager, NSCalendarDate *month) {
@@ -215,7 +477,7 @@ static void seedCalendars(id manager, NSCalendarDate *month) {
         NSCalendarDate *day=shift(month,0,samples[i].day-1);
         NSCalendarDate *start=atDate(day,[day dayOfMonth],samples[i].hour,samples[i].minute);
         NSString *title=[NSString stringWithUTF8String:samples[i].title];
-        id event=[[NSClassFromString(@"Event") alloc] initWithStartDate:agendaDate(start,!samples[i].allDay)
+        id event=[[NSClassFromString(@"Event") alloc] initWithStartDate:[NSClassFromString(@"Date") dateWithCalendarDate:start withTime:!samples[i].allDay]
             duration:samples[i].duration title:title];
         [event setAllDay:samples[i].allDay];
         [event setLocation:[NSString stringWithUTF8String:samples[i].location]];
@@ -224,12 +486,16 @@ static void seedCalendars(id manager, NSCalendarDate *month) {
             [alarm setRelativeTrigger:-(double)samples[i].reminderMinutes*60.0];
             [event addAlarm:alarm];
         }
-        [[manager storeForName:[calendarNames() objectAtIndex:samples[i].calendar]] add:event];
+        [[manager storeForName:[legacyCalendarNames() objectAtIndex:samples[i].calendar]] add:event];
         [event release];
     }
     [manager synchronise];
     [defaults setBool:YES forKey:@"LumenCalendarSeeded"];
     [defaults synchronize];
+}
+
+static id agendaDate(NSCalendarDate *date, BOOL time) {
+    return [NSClassFromString(@"Date") dateWithCalendarDate:date withTime:time];
 }
 
 enum { CalendarIcon, PlusIcon, PreviousIcon, NextIcon, BellIcon, CloseIcon };
@@ -273,6 +539,30 @@ static void miniBell(CGFloat x, CGFloat y, int color) {
     [path stroke];
 }
 
+// Marks events the account does not allow to be changed.
+static void miniLock(CGFloat x, CGFloat y, int color) {
+    NSBezierPath *path=[NSBezierPath bezierPath];
+    [path setLineWidth:1.15];
+    [path setLineJoinStyle:NSRoundLineJoinStyle];
+    [path appendBezierPathWithRect:NSMakeRect(x+2,y+5,7,5)];
+    [path moveToPoint:NSMakePoint(x+3.5,y+5)];
+    [path lineToPoint:NSMakePoint(x+3.5,y+3.5)];
+    [path curveToPoint:NSMakePoint(x+7.5,y+3.5) controlPoint1:NSMakePoint(x+3.5,y+0.4) controlPoint2:NSMakePoint(x+7.5,y+0.4)];
+    [path lineToPoint:NSMakePoint(x+7.5,y+5)];
+    [LMColor(color) setStroke];
+    [path stroke];
+}
+
+static void wrappedLabel(NSString *text, CGFloat x, CGFloat y, CGFloat width, CGFloat height, CGFloat size, int hex) {
+    if (![text length]) return;
+    LMPalette p=LMPaletteCurrent();
+    NSMutableParagraphStyle *style=[[[NSMutableParagraphStyle alloc] init] autorelease];
+    [style setLineBreakMode:NSLineBreakByWordWrapping];
+    NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(size,NO),NSFontAttributeName,
+        LMRawColor(LMMapForegroundHexForPalette(hex,&p)),NSForegroundColorAttributeName,style,NSParagraphStyleAttributeName,nil];
+    [text drawInRect:NSMakeRect(x,y,width,height) withAttributes:attrs];
+}
+
 @interface AgendaButton : NSButton {
 @public
     NSInteger symbol;
@@ -299,9 +589,273 @@ static void miniBell(CGFloat x, CGFloat y, int color) {
 }
 @end
 
+// ---- Online accounts ----
+
+@interface NSObject (AgendaOnlineDelegate)
+- (void)onlineChanged;
+- (void)showToast:(NSString *)text error:(BOOL)failed;
+@end
+
+@interface AgendaAccounts : NSObject <LMAccountObserver> {
+    LMAccountClient *client;
+    id delegate;
+    NSMutableArray *calendars;
+    NSString *sourcesError;
+    BOOL sourcesLoaded, sourcesLoading, forceFetch;
+    NSTimeInterval rangeStart, rangeEnd;
+    NSUInteger serial;
+    NSMutableDictionary *writes;
+    NSTimer *timer;
+}
+- (id)initWithDelegate:(id)owner;
+- (void)connect;
+- (void)reloadSources;
+- (void)fetch:(AgendaCalendar *)calendar;
+- (NSUInteger)countEvents:(AgendaCalendar *)calendar;
+- (void)invalidate;
+- (NSArray *)calendars;
+- (NSString *)sourcesError;
+- (BOOL)loadedSources;
+- (BOOL)loading;
+- (void)setRangeFrom:(NSTimeInterval)start to:(NSTimeInterval)end;
+- (void)refresh;
+- (void)retryFailed;
+- (NSArray *)itemsOn:(NSCalendarDate *)day;
+- (void)writeCalendar:(AgendaCalendar *)calendar action:(NSString *)action item:(AgendaItem *)item
+    values:(NSArray *)values target:(id)target selector:(SEL)selector;
+@end
+
+@implementation AgendaAccounts
+- (id)initWithDelegate:(id)owner {
+    if ((self=[super init])) {
+        delegate=owner;
+        client=[[LMAccountClient alloc] initWithService:@"calendar" target:self];
+        calendars=[[NSMutableArray alloc] init];
+        writes=[[NSMutableDictionary alloc] init];
+    }
+    return self;
+}
+- (void)dealloc {
+    [self invalidate];
+    [client release]; [calendars release]; [sourcesError release]; [writes release];
+    [super dealloc];
+}
+- (void)invalidate {
+    delegate=nil;
+    [timer invalidate]; timer=nil;
+    [client invalidate];
+}
+- (NSArray *)calendars { return calendars; }
+- (NSString *)sourcesError { return sourcesError; }
+- (BOOL)loadedSources { return sourcesLoaded; }
+- (BOOL)loading {
+    if (sourcesLoading) return YES;
+    for (AgendaCalendar *calendar in calendars) if (calendar->loading) return YES;
+    return NO;
+}
+- (void)connect {
+    [self reloadSources];
+    // Remote changes made elsewhere appear without a manual refresh.
+    timer=[NSTimer scheduledTimerWithTimeInterval:300 target:self selector:@selector(refresh) userInfo:nil repeats:YES];
+}
+- (void)reloadSources {
+    sourcesLoading=YES;
+    [client request:[NSDictionary dictionaryWithObject:@"sources" forKey:@"op"] tag:@"sources"];
+    [delegate onlineChanged];
+}
+- (void)setRangeFrom:(NSTimeInterval)start to:(NSTimeInterval)end {
+    if (start==rangeStart && end==rangeEnd) return;
+    rangeStart=start; rangeEnd=end;
+    if (!sourcesLoaded) return;
+    for (AgendaCalendar *calendar in calendars) [self fetch:calendar];
+}
+- (void)refresh {
+    forceFetch=YES;
+    [self reloadSources];
+}
+- (void)retryFailed {
+    BOOL again=sourcesError!=nil;
+    for (AgendaCalendar *calendar in calendars) if (calendar->error) [self fetch:calendar];
+    if (again) [self reloadSources]; else [delegate onlineChanged];
+}
+- (void)accountsChanged {
+    CalendarLog(@"Calendar accounts changed");
+    [self refresh];
+}
+- (void)sendList:(AgendaCalendar *)calendar {
+    NSDictionary *request=[NSDictionary dictionaryWithObjectsAndKeys:@"list",@"op",calendar->key,@"source",
+        [NSNumber numberWithUnsignedInteger:calendar->offset],@"offset",[NSNumber numberWithInt:2000],@"limit",
+        [NSNumber numberWithLongLong:(long long)calendar->requestStart],@"start",
+        [NSNumber numberWithLongLong:(long long)calendar->requestEnd],@"end",nil];
+    [client request:request tag:[NSString stringWithFormat:@"list%lu",(unsigned long)calendar->sid]];
+}
+- (void)fetch:(AgendaCalendar *)calendar {
+    if (rangeEnd<=rangeStart) return;
+    calendar->requestStart=rangeStart; calendar->requestEnd=rangeEnd;
+    calendar->offset=0; calendar->pages=0;
+    [calendar->pending release]; calendar->pending=[[NSMutableArray alloc] init];
+    calendar->loading=YES;
+    [calendar->error release]; calendar->error=nil;
+    CalendarLog(@"Calendar fetch %@ %@ to %@",calendar->name,format(calDate(rangeStart),@"%Y-%m-%d"),format(calDate(rangeEnd),@"%Y-%m-%d"));
+    [self sendList:calendar];
+    [delegate onlineChanged];
+}
+- (void)sourcesReply:(NSDictionary *)reply {
+    sourcesLoading=NO;
+    NSString *failure=[reply objectForKey:@"error"];
+    NSArray *list=[reply objectForKey:@"sources"];
+    if ([failure isKindOfClass:[NSString class]] || ![list isKindOfClass:[NSArray class]]) {
+        [sourcesError release];
+        sourcesError=[([failure isKindOfClass:[NSString class]]?failure:@"Online Accounts returned an unexpected answer.") copy];
+        CalendarLog(@"Calendar sources error: %@",sourcesError);
+        [delegate onlineChanged];
+        return;
+    }
+    [sourcesError release]; sourcesError=nil;
+    NSMutableArray *fresh=[NSMutableArray array];
+    BOOL force=forceFetch;
+    forceFetch=NO;
+    static NSUInteger nextSid=1;
+    for (NSDictionary *source in list) {
+        if (![source isKindOfClass:[NSDictionary class]]) continue;
+        NSString *key=[source objectForKey:@"source"];
+        if (![key isKindOfClass:[NSString class]] || ![key length]) continue;
+        AgendaCalendar *calendar=nil;
+        for (AgendaCalendar *known in calendars) if ([known->key isEqual:key]) { calendar=known; break; }
+        if (!calendar) {
+            calendar=[[[AgendaCalendar alloc] init] autorelease];
+            calendar->online=YES; calendar->sid=nextSid++;
+            calendar->key=[key copy];
+            calendar->colorIndex=colorIndexForKey(key,nil);
+            calendar->hidden=storeHiddenKey(key,NO,NO);
+        }
+        id value;
+        [calendar->name release]; value=[source objectForKey:@"name"];
+        calendar->name=[([value isKindOfClass:[NSString class]]&&[value length]?value:@"Calendar") copy];
+        [calendar->account release]; value=[source objectForKey:@"account"];
+        calendar->account=[([value isKindOfClass:[NSString class]]?value:@"") copy];
+        [calendar->status release]; value=[source objectForKey:@"status"];
+        calendar->status=[([value isKindOfClass:[NSString class]]?value:@"") copy];
+        [calendar->kind release]; value=[source objectForKey:@"kind"];
+        calendar->kind=[([value isKindOfClass:[NSString class]]?value:@"") copy];
+        calendar->readonly=[[source objectForKey:@"readonly"] boolValue];
+        [fresh addObject:calendar];
+    }
+    [calendars setArray:fresh];
+    sourcesLoaded=YES;
+    CalendarLog(@"Calendar sources: %lu",(unsigned long)[calendars count]);
+    for (AgendaCalendar *calendar in calendars) {
+        if (force || !calendar->loaded || calendar->loadedStart!=rangeStart || calendar->loadedEnd!=rangeEnd) [self fetch:calendar];
+    }
+    [delegate onlineChanged];
+}
+- (void)commit:(AgendaCalendar *)calendar {
+    NSMutableDictionary *days=[NSMutableDictionary dictionary];
+    NSInteger from=[calDate(calendar->requestStart) dayOfCommonEra], to=[calDate(calendar->requestEnd-1) dayOfCommonEra];
+    for (AgendaItem *item in calendar->pending) {
+        NSCalendarDate *begin=[item start];
+        NSInteger first=[begin dayOfCommonEra];
+        NSCalendarDate *finish=[begin dateByAddingYears:0 months:0 days:0 hours:0 minutes:MAX(0,[item durationMinutes]-([item allDay]?0:1)) seconds:0];
+        NSInteger last=[item allDay]?first+MAX(1,[item durationMinutes]/1440)-1:[finish dayOfCommonEra];
+        if (first<from) first=from;
+        if (last>to) last=to;
+        for (NSInteger day=first;day<=last;day++) {
+            NSNumber *key=[NSNumber numberWithInteger:day];
+            NSMutableArray *list=[days objectForKey:key];
+            if (!list) { list=[NSMutableArray array]; [days setObject:list forKey:key]; }
+            [list addObject:item];
+        }
+    }
+    [calendar->byDay release]; calendar->byDay=[days retain];
+    [calendar->pending release]; calendar->pending=nil;
+    calendar->loadedStart=calendar->requestStart; calendar->loadedEnd=calendar->requestEnd;
+    calendar->loaded=YES; calendar->loading=NO;
+    [calendar->updated release]; calendar->updated=[[NSDate date] retain];
+}
+- (void)listReply:(NSDictionary *)reply tag:(NSString *)tag {
+    NSUInteger sid=(NSUInteger)[[tag substringFromIndex:4] longLongValue];
+    AgendaCalendar *calendar=nil;
+    for (AgendaCalendar *known in calendars) if (known->sid==sid) { calendar=known; break; }
+    if (!calendar) return;
+    if ([reply objectForKey:@"readonly"]) calendar->readonly=[[reply objectForKey:@"readonly"] boolValue];
+    NSString *failure=[reply objectForKey:@"error"];
+    NSArray *rows=[reply objectForKey:@"rows"];
+    if ([failure isKindOfClass:[NSString class]] || ![rows isKindOfClass:[NSArray class]]) {
+        calendar->loading=NO;
+        [calendar->error release];
+        calendar->error=[([failure isKindOfClass:[NSString class]]?failure:@"The calendar returned an unexpected answer.") copy];
+        [calendar->pending release]; calendar->pending=nil;
+        CalendarLog(@"Calendar load failed: %@ — %@",calendar->name,calendar->error);
+        [delegate onlineChanged];
+        return;
+    }
+    for (NSDictionary *row in rows) {
+        if (![row isKindOfClass:[NSDictionary class]]) continue;
+        AgendaItem *item=[AgendaItem onlineRow:row calendar:calendar];
+        if (item) [calendar->pending addObject:item];
+    }
+    if ([[reply objectForKey:@"more"] boolValue] && [rows count] && ++calendar->pages<100) {
+        calendar->offset+=[rows count];
+        [self sendList:calendar];
+        return;
+    }
+    [self commit:calendar];
+    CalendarLog(@"Calendar loaded %@: %lu events",calendar->name,(unsigned long)[self countEvents:calendar]);
+    [delegate onlineChanged];
+}
+- (NSUInteger)countEvents:(AgendaCalendar *)calendar {
+    NSMutableSet *seen=[NSMutableSet set];
+    for (NSArray *list in [calendar->byDay allValues]) [seen addObjectsFromArray:list];
+    return [seen count];
+}
+- (NSArray *)itemsOn:(NSCalendarDate *)day {
+    NSNumber *key=[NSNumber numberWithInteger:[day dayOfCommonEra]];
+    NSMutableArray *list=nil;
+    for (AgendaCalendar *calendar in calendars) {
+        NSArray *found=[calendar->byDay objectForKey:key];
+        if (!found || ![calendar visible]) continue;
+        if (!list) list=[NSMutableArray array];
+        [list addObjectsFromArray:found];
+    }
+    return list;
+}
+- (void)writeCalendar:(AgendaCalendar *)calendar action:(NSString *)action item:(AgendaItem *)item
+    values:(NSArray *)values target:(id)target selector:(SEL)selector {
+    NSMutableDictionary *request=[NSMutableDictionary dictionaryWithObjectsAndKeys:@"write",@"op",
+        calendar->key,@"source",action,@"action",nil];
+    if (item) {
+        [request setObject:[[item row] objectForKey:@"id"] forKey:@"id"];
+        id version=[[item row] objectForKey:@"version"];
+        if (version) [request setObject:version forKey:@"version"];
+    }
+    if (values) [request setObject:values forKey:@"values"];
+    NSString *tag=[NSString stringWithFormat:@"write%lu",(unsigned long)++serial];
+    [writes setObject:[NSDictionary dictionaryWithObjectsAndKeys:target?:[NSNull null],@"target",
+        NSStringFromSelector(selector),@"selector",calendar,@"calendar",action,@"action",nil] forKey:tag];
+    CalendarLog(@"Calendar write %@ in %@",action,calendar->name);
+    [client request:request tag:tag];
+}
+- (void)writeReply:(NSDictionary *)reply tag:(NSString *)tag {
+    NSDictionary *job=[[[writes objectForKey:tag] retain] autorelease];
+    [writes removeObjectForKey:tag];
+    if (!job) return;
+    id target=[job objectForKey:@"target"];
+    BOOL failed=[reply objectForKey:@"error"]!=nil;
+    CalendarLog(@"Calendar write %@: %@",failed?@"failed":@"accepted",failed?[reply objectForKey:@"error"]:[reply objectForKey:@"status"]);
+    if (target!=(id)[NSNull null]) [target performSelector:NSSelectorFromString([job objectForKey:@"selector"]) withObject:reply];
+    AgendaCalendar *calendar=[job objectForKey:@"calendar"];
+    if ([calendars containsObject:calendar]) [self fetch:calendar];
+}
+- (void)accountReply:(NSDictionary *)reply tag:(NSString *)tag {
+    if ([tag isEqualToString:@"sources"]) [self sourcesReply:reply];
+    else if ([tag hasPrefix:@"list"]) [self listReply:reply tag:tag];
+    else if ([tag hasPrefix:@"write"]) [self writeReply:reply tag:tag];
+}
+@end
+
 typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 
-@class AgendaSurface;
+@class AgendaSurface, AgendaEventEditor;
 
 @interface AgendaTimelineView : NSView {
     AgendaSurface *surface;
@@ -320,26 +874,30 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 @interface AgendaSurface : NSView {
     id controller, manager;
     NSCalendarDate *today, *month, *selectedDay;
-    id selectedEvent;
+    AgendaItem *selectedEvent;
     AgendaViewMode viewMode;
     NSMutableArray *buttons;
     AgendaButton *reminderButton;
     NSScrollView *sidebarScroll, *timelineScroll;
     AgendaTimelineView *timelineView;
     AgendaRemindersPopover *remindersPopover;
-    BOOL remindersOpen;
-    id activeReminderEvent;
+    BOOL remindersOpen, confirmingDelete;
+    AgendaItem *activeReminderEvent;
     NSString *activeReminderText;
+    AgendaAccounts *accounts;
+    NSString *toastText;
+    BOOL toastFailed;
+    AgendaEventEditor *eventEditor;
 }
 - (id)initWithFrame:(NSRect)frame controller:(id)anApp manager:(id)aManager day:(NSCalendarDate *)day;
 - (void)drawSidebarContent;
-- (void)selectDay:(NSCalendarDate *)day event:(id)event;
+- (void)selectDay:(NSCalendarDate *)day event:(AgendaItem *)event;
 - (void)setViewMode:(AgendaViewMode)mode;
 - (AgendaViewMode)viewMode;
 - (NSCalendarDate *)today;
 - (NSCalendarDate *)selectedDay;
 - (NSCalendarDate *)month;
-- (id)selectedEvent;
+- (AgendaItem *)selectedEvent;
 - (id)controller;
 - (id)manager;
 - (NSArray *)eventsOn:(NSCalendarDate *)day;
@@ -347,42 +905,67 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (NSArray *)allDayEventsOn:(NSCalendarDate *)day;
 - (NSCalendarDate *)weekStartFor:(NSCalendarDate *)day;
 - (NSArray *)upcomingRemindersLimit:(NSUInteger)limit;
-- (void)applyReminderMinutes:(NSInteger)minutes toEvent:(id)event;
+- (void)applyReminderMinutes:(NSInteger)minutes toEvent:(AgendaItem *)event;
 - (void)openCustomAlarmsForSelected:(id)sender;
 - (void)closeRemindersPopover;
-- (void)timelineSelectDay:(NSCalendarDate *)day event:(id)event clickCount:(NSInteger)clicks minute:(NSInteger)minute;
+- (void)timelineSelectDay:(NSCalendarDate *)day event:(AgendaItem *)event clickCount:(NSInteger)clicks minute:(NSInteger)minute;
+- (void)openDay:(NSCalendarDate *)day;
 - (void)connectMenu:(NSMenu *)menu;
+- (AgendaAccounts *)accounts;
+- (CGFloat)bannerHeight;
+- (void)layoutControls;
+- (void)syncRange;
+- (NSCalendarDate *)firstVisibleDay;
+- (NSUInteger)weeksShown;
+- (void)presentEditorFor:(AgendaItem *)item day:(NSCalendarDate *)day minute:(NSInteger)minute;
+- (void)revealSelectedEvent;
+- (void)showToast:(NSString *)text error:(BOOL)failed;
+- (NSArray *)writableCalendars;
+- (NSArray *)localCalendars;
+- (BOOL)createLocalEventIn:(AgendaCalendar *)calendar title:(NSString *)title start:(NSCalendarDate *)start
+    minutes:(int)minutes allDay:(BOOL)allDay location:(NSString *)location;
+- (void)editorClosed:(AgendaEventEditor *)editor;
 @end
 
-static NSComparisonResult compareEvents(id a, id b, void *unused) {
+static NSComparisonResult compareItems(AgendaItem *a, AgendaItem *b, void *context) {
     if ([a allDay]!=[b allDay]) return [a allDay]?NSOrderedAscending:NSOrderedDescending;
-    NSComparisonResult order=[[[a startDate] calendarDate] compare:[[b startDate] calendarDate]];
+    int x=[a startMinuteOnDay:(NSCalendarDate *)context], y=[b startMinuteOnDay:(NSCalendarDate *)context];
+    if (x!=y) return x<y?NSOrderedAscending:NSOrderedDescending;
+    NSComparisonResult order=[[a start] compare:[b start]];
     return order==NSOrderedSame?[[a summary] compare:[b summary]]:order;
 }
 
+// A positioned timed event. Events past the lane limit collapse into one "+N" chip.
 typedef struct {
-    id event;
+    AgendaItem *event;
     int startMin;
     int endMin;
     NSUInteger lane;
     NSUInteger laneCount;
+    NSUInteger overflow;
+    CGFloat reserve;
 } TimelineSlot;
+static const CGFloat chipWidth=34;
 
-static NSUInteger layoutTimedEvents(NSArray *events, TimelineSlot *slots, NSUInteger maxSlots) {
-    NSUInteger count=MIN([events count], maxSlots);
+// slots needs room for 2*count+1 entries; returns the number of entries written.
+static NSUInteger layoutTimedEvents(NSArray *events, NSCalendarDate *day, NSUInteger maxLanes, TimelineSlot *slots) {
+    NSUInteger count=[events count];
     for (NSUInteger i=0;i<count;i++) {
-        id ev=[events objectAtIndex:i];
-        NSCalendarDate *sd=[[ev startDate] calendarDate];
-        int start=(int)([sd hourOfDay]*60+[sd minuteOfHour]);
-        int dur=eventDuration(ev);
-        if (dur<25) dur=30;
-        int end=MIN(24*60, start+dur);
+        AgendaItem *ev=[events objectAtIndex:i];
+        int start=[ev startMinuteOnDay:day];
+        int end=[ev endMinuteOnDay:day];
+        if (end-start<25) end=start+30;
+        if (end>24*60) end=24*60;
+        if (start>=end) start=MAX(0,end-30);
         slots[i].event=ev;
         slots[i].startMin=start;
         slots[i].endMin=end;
         slots[i].lane=0;
         slots[i].laneCount=1;
+        slots[i].overflow=0;
+        slots[i].reserve=0;
     }
+    NSUInteger total=count;
     NSUInteger i=0;
     while (i<count) {
         NSUInteger clusterEnd=i+1;
@@ -391,22 +974,60 @@ static NSUInteger layoutTimedEvents(NSArray *events, TimelineSlot *slots, NSUInt
             if (slots[clusterEnd].endMin>maxEnd) maxEnd=slots[clusterEnd].endMin;
             clusterEnd++;
         }
-        int laneEnds[16];
+        int laneEnds[64];
         NSUInteger numLanes=0;
         for (NSUInteger j=i;j<clusterEnd;j++) {
             NSUInteger chosen=numLanes;
             for (NSUInteger l=0;l<numLanes;l++) {
                 if (laneEnds[l]<=slots[j].startMin) { chosen=l; break; }
             }
-            if (chosen==numLanes && numLanes<16) numLanes++;
-            if (chosen>=16) chosen=15;
+            if (chosen==numLanes && numLanes<64) numLanes++;
+            if (chosen>=64) chosen=63;
             laneEnds[chosen]=slots[j].endMin;
             slots[j].lane=chosen;
         }
-        for (NSUInteger j=i;j<clusterEnd;j++) slots[j].laneCount=MAX(1,numLanes);
+        BOOL crowded=numLanes>maxLanes;
+        NSUInteger shown=crowded?MAX(1,maxLanes-1):numLanes;
+        NSUInteger hidden=0;
+        int chipStart=24*60;
+        for (NSUInteger j=i;j<clusterEnd;j++) {
+            if (crowded && slots[j].lane>=shown) {
+                hidden++;
+                chipStart=MIN(chipStart,slots[j].startMin);
+                slots[j].event=nil;
+            } else {
+                slots[j].laneCount=MAX(1,shown);
+                slots[j].reserve=crowded?chipWidth+4:0;
+            }
+        }
+        if (hidden) {
+            slots[total].event=nil;
+            slots[total].startMin=chipStart;
+            slots[total].endMin=MIN(24*60,chipStart+30);
+            slots[total].lane=0;
+            slots[total].laneCount=1;
+            slots[total].overflow=hidden;
+            slots[total].reserve=0;
+            total++;
+        }
         i=clusterEnd;
     }
-    return count;
+    return total;
+}
+
+static NSRect slotRect(const TimelineSlot *slot, CGFloat colX, CGFloat colWidth) {
+    if (slot->overflow) return NSMakeRect(colX+colWidth-5-chipWidth,(slot->startMin/60.0)*hourHeight+1,chipWidth,20);
+    CGFloat laneW=(colWidth-10-slot->reserve)/slot->laneCount;
+    CGFloat ex=colX+5+slot->lane*laneW;
+    CGFloat ew=MAX(24,laneW-(slot->laneCount>1?3:0));
+    CGFloat ey=(slot->startMin/60.0)*hourHeight+1;
+    CGFloat eh=MAX(24,((slot->endMin-slot->startMin)/60.0)*hourHeight-2);
+    return NSMakeRect(ex,ey,ew,eh);
+}
+
+// Lanes shown beside the "+N" chip; narrower columns show fewer overlapping events.
+static NSUInteger timelineMaxLanes(CGFloat colWidth) {
+    return MAX(2,MIN(8,(NSUInteger)(MAX(0,colWidth-10)/65)));
 }
 
 @implementation AgendaTimelineView
@@ -459,7 +1080,7 @@ static NSUInteger layoutTimedEvents(NSArray *events, TimelineSlot *slots, NSUInt
     for (int h=0;h<24;h++) {
         CGFloat y=h*hourHeight;
         LMLine(timeGutter,y+.5,width,y+.5,rule,1);
-        LMLine(timeGutter,y+hourHeight/2+.5,width,y+hourHeight/2+.5,0xf2f4f8,1);
+        LMLine(timeGutter,y+hourHeight/2+.5,width,y+hourHeight/2+.5,themePal.dark?0xe6eaf0:0xf2f4f8,1);
         if (h>0) {
             int hr12=h%12; if (hr12==0) hr12=12;
             NSString *ampm=h<12?@"AM":@"PM";
@@ -473,35 +1094,39 @@ static NSUInteger layoutTimedEvents(NSArray *events, TimelineSlot *slots, NSUInt
 
     // Events per column
     BOOL dayMode=(cols==1);
-    id sel=[surface selectedEvent];
+    AgendaItem *sel=[surface selectedEvent];
     for (NSUInteger c=0;c<cols;c++) {
         NSCalendarDate *day=[self dayForColumn:c];
         NSArray *events=[surface timedEventsOn:day];
-        TimelineSlot slots[64];
-        NSUInteger n=layoutTimedEvents(events,slots,64);
+        TimelineSlot *slots=malloc(sizeof(TimelineSlot)*(2*[events count]+1));
+        NSUInteger n=layoutTimedEvents(events,day,timelineMaxLanes(colWidth),slots);
         CGFloat colX=timeGutter+c*colWidth;
         for (NSUInteger i=0;i<n;i++) {
-            id ev=slots[i].event;
-            CalendarPalette pal=palettes[calendarIndex([ev store])];
-            CGFloat laneW=(colWidth-10)/slots[i].laneCount;
-            CGFloat ex=colX+5+slots[i].lane*laneW;
-            CGFloat ew=MAX(24,laneW-(slots[i].laneCount>1?3:0));
-            CGFloat ey=(slots[i].startMin/60.0)*hourHeight+1;
-            CGFloat eh=MAX(24,((slots[i].endMin-slots[i].startMin)/60.0)*hourHeight-2);
-            BOOL chosen=(ev==sel);
-            NSRect card=NSMakeRect(ex,ey,ew,eh);
+            NSRect card=slotRect(&slots[i],colX,colWidth);
+            if (slots[i].overflow) {
+                LMFill(card,0xd4dae4,6);
+                LMFill(NSInsetRect(card,1,1),0xf2f4f8,5);
+                LMLabel([NSString stringWithFormat:@"+%lu",(unsigned long)slots[i].overflow],NSMinX(card)+6,NSMinY(card)+3,NSWidth(card)-8,11,YES,muted);
+                continue;
+            }
+            AgendaItem *ev=slots[i].event;
+            if (!ev) continue;
+            CalendarPalette pal=itemPalette(ev);
+            CGFloat ex=NSMinX(card), ey=NSMinY(card), ew=NSWidth(card), eh=NSHeight(card);
+            BOOL chosen=[ev isEqual:sel];
             if (chosen) LMFill(card,pal.mark,6);
             LMFill(chosen?NSInsetRect(card,1.5,1.5):card,chosen?pal.selected:pal.fill,chosen?5:6);
             LMFill(NSMakeRect(ex+3,ey+4,3.5,MAX(10,eh-8)),pal.mark,1.75);
 
-            BOOL hasBell=[ev hasAlarms];
+            BOOL locked=[ev isOnline] && ![ev editable];
+            BOOL hasBell=[ev hasAlarms] || locked;
             NSString *remText=dayMode?reminderSummary(ev):nil;
             CGFloat remW=remText?72:0;
             CGFloat textX=ex+11, textW=ew-(hasBell?(26+remW):16);
             LMLabel([ev summary],textX,ey+4,textW,dayMode?12.5:11,YES,eventLabelColor(pal));
             if (hasBell) {
                 if (remText && ew>180) LMLabel(remText,ex+ew-remW-16,ey+5,remW-2,10.5,YES,pal.mark);
-                miniBell(ex+ew-15,ey+5,pal.mark);
+                if (locked) miniLock(ex+ew-15,ey+5,pal.mark); else miniBell(ex+ew-15,ey+5,pal.mark);
             }
             if (eh>=36) {
                 NSString *loc=eventLocation(ev);
@@ -510,15 +1135,17 @@ static NSUInteger layoutTimedEvents(NSArray *events, TimelineSlot *slots, NSUInt
                 LMLabel(sub,textX,ey+(dayMode?22:19),ew-16,dayMode?11:10,NO,muted);
             }
             if (dayMode && eh>=58) {
-                NSString *storeName=[[ev store] description];
+                NSString *storeName=[ev calendarName];
                 NSString *rem=reminderSummary(ev);
                 NSString *meta=rem?[NSString stringWithFormat:@"%@  ·  Reminder: %@",storeName,rem]:storeName;
+                if (locked) meta=[meta stringByAppendingString:@"  ·  Read only"];
                 LMLabel(meta,textX,ey+39,ew-16,10.5,YES,pal.mark);
                 NSString *notes=eventNotes(ev);
                 if (eh>=80 && [notes length])
                     LMLabel(notes,textX,ey+57,ew-18,11,NO,ink);
             }
         }
+        free(slots);
     }
 
     // Current time indicator line on Today
@@ -544,18 +1171,21 @@ static NSUInteger layoutTimedEvents(NSArray *events, TimelineSlot *slots, NSUInt
     NSUInteger col=MIN(cols-1,(NSUInteger)((pt.x-timeGutter)/colWidth));
     NSCalendarDate *day=[self dayForColumn:col];
     NSArray *events=[surface timedEventsOn:day];
-    TimelineSlot slots[64];
-    NSUInteger n=layoutTimedEvents(events,slots,64);
+    TimelineSlot *slots=malloc(sizeof(TimelineSlot)*(2*[events count]+1));
+    NSUInteger n=layoutTimedEvents(events,day,timelineMaxLanes(colWidth),slots);
     CGFloat colX=timeGutter+col*colWidth;
-    id hit=nil;
+    AgendaItem *hit=nil;
+    BOOL chip=NO;
     for (NSUInteger i=0;i<n;i++) {
-        CGFloat laneW=(colWidth-10)/slots[i].laneCount;
-        CGFloat ex=colX+5+slots[i].lane*laneW;
-        CGFloat ew=MAX(24,laneW-(slots[i].laneCount>1?3:0));
-        CGFloat ey=(slots[i].startMin/60.0)*hourHeight+1;
-        CGFloat eh=MAX(24,((slots[i].endMin-slots[i].startMin)/60.0)*hourHeight-2);
-        if (NSPointInRect(pt,NSMakeRect(ex,ey,ew,eh))) { hit=slots[i].event; break; }
+        if (!slots[i].event && !slots[i].overflow) continue;
+        if (NSPointInRect(pt,slotRect(&slots[i],colX,colWidth))) {
+            hit=slots[i].event;
+            chip=slots[i].overflow>0;
+            break;
+        }
     }
+    free(slots);
+    if (chip) { [surface openDay:day]; return; }
     NSInteger minute=(NSInteger)((pt.y/hourHeight)*60.0);
     minute=(minute/30)*30;
     if (minute<0) minute=0;
@@ -597,10 +1227,12 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     glyph(CloseIcon,w-33,11,muted);
     LMLine(14,40,w-14,40,rule,1);
 
-    id sel=[surface selectedEvent];
+    AgendaItem *sel=[surface selectedEvent];
+    BOOL online=[sel isOnline];
+    if (online) sel=nil;
     CGFloat y=48;
     if (sel) {
-        CalendarPalette pal=palettes[calendarIndex([sel store])];
+        CalendarPalette pal=itemPalette(sel);
         LMFill(NSMakeRect(16,y+4,4,28),pal.mark,2);
         LMLabel([sel summary],27,y,w-43,12.5,YES,ink);
         NSString *rem=reminderSummary(sel);
@@ -621,7 +1253,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
         LMLabel(@"Configure custom alarms…",28,y+6,w-56,11,YES,0x2c5194);
         y+=36;
     } else {
-        LMLabel(@"Select an event to set a reminder.",16,y+4,w-32,11.5,NO,muted);
+        LMLabel(online?@"Reminders are not available for online events.":@"Select an event to set a reminder.",16,y+4,w-32,11.5,NO,muted);
         y+=32;
     }
     LMLine(14,y,w-14,y,rule,1);
@@ -635,9 +1267,9 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     for (NSUInteger i=0;i<[upcoming count];i++) {
         if (y+36>NSHeight(b)-8) break;
         NSDictionary *item=[upcoming objectAtIndex:i];
-        id ev=[item objectForKey:@"event"];
+        AgendaItem *ev=[item objectForKey:@"event"];
         NSCalendarDate *day=[item objectForKey:@"day"];
-        CalendarPalette pal=palettes[calendarIndex([ev store])];
+        CalendarPalette pal=itemPalette(ev);
         LMFill(NSMakeRect(14,y,w-28,34),0xf8f9fc,6);
         LMFill(NSMakeRect(19,y+7,3,20),pal.mark,1.5);
         LMLabel([ev summary],28,y+3,w-110,11.5,YES,ink);
@@ -656,7 +1288,8 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
         [surface closeRemindersPopover];
         return;
     }
-    id sel=[surface selectedEvent];
+    AgendaItem *sel=[surface selectedEvent];
+    if ([sel isOnline]) sel=nil;
     CGFloat y=48;
     if (sel) {
         y+=42;
@@ -701,7 +1334,40 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 - (void)mouseDown:(NSEvent *)event {
     [[[self enclosingScrollView] superview] mouseDown:event];
 }
+- (void)rightMouseDown:(NSEvent *)event {
+    [[[self enclosingScrollView] superview] rightMouseDown:event];
+}
 @end
+
+@interface AgendaEventEditor : NSObject {
+    AgendaSurface *surface;
+    AgendaItem *item;
+    NSArray *targets;
+    NSCalendarDate *seedDay;
+    NSInteger seedMinute;
+    NSWindow *window;
+    NSTextField *titleField, *locationField, *startDayField, *endDayField, *messageLabel, *detailLabel;
+    NSPopUpButton *calendarPop, *startHour, *startMinute, *startPeriod, *endHour, *endMinute, *endPeriod;
+    NSButton *allDayButton, *saveButton, *cancelButton, *deleteButton;
+    NSMutableArray *labels, *chrome;
+    NSCalendarDate *lastStart;
+    BOOL readOnly, saving, syncing, armed;
+}
+- (id)initWithSurface:(AgendaSurface *)owner item:(AgendaItem *)event day:(NSCalendarDate *)day minute:(NSInteger)minute;
+- (void)show;
+- (void)bringToFront;
+- (void)close;
+- (void)seedControls;
+- (void)applyTheme;
+- (void)updateEnabled;
+@end
+
+static NSComparisonResult compareStores(id a, id b, void *context) {
+    NSArray *legacy=legacyCalendarNames();
+    NSUInteger x=[legacy indexOfObject:[a description]], y=[legacy indexOfObject:[b description]];
+    if (x!=y) return x<y?NSOrderedAscending:NSOrderedDescending;
+    return [[a description] compare:[b description]];
+}
 
 @implementation AgendaSurface
 - (BOOL)isFlipped { return YES; }
@@ -770,6 +1436,13 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
         [center addObserver:self selector:@selector(storeChanged:) name:@"SAStatusChangedForStore" object:nil];
         [center addObserver:self selector:@selector(reminderFired:) name:@"SAEventReminderWillRun" object:nil];
         [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+
+        // Online calendars exist only in an installed personal session.
+        if ([LMAccountClient available]) {
+            accounts=[[AgendaAccounts alloc] initWithDelegate:self];
+            [self syncRange];
+            [accounts connect];
+        }
     }
     return self;
 }
@@ -784,6 +1457,10 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    [accounts invalidate];
+    [eventEditor close];
+    [eventEditor release]; [accounts release]; [toastText release];
     [buttons release]; [today release]; [month release]; [selectedDay release]; [selectedEvent release];
     [activeReminderEvent release]; [activeReminderText release];
     [super dealloc];
@@ -793,51 +1470,203 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 - (NSCalendarDate *)today { return today; }
 - (NSCalendarDate *)selectedDay { return selectedDay; }
 - (NSCalendarDate *)month { return month; }
-- (id)selectedEvent { return selectedEvent; }
+- (AgendaItem *)selectedEvent { return selectedEvent; }
 - (id)controller { return controller; }
 - (id)manager { return manager; }
+- (AgendaAccounts *)accounts { return accounts; }
 
 - (NSCalendarDate *)weekStartFor:(NSCalendarDate *)day {
     return shift(day,0,-[day dayOfWeek]);
 }
 
+// ---- Events and calendars ----
+
+- (NSArray *)localCalendars {
+    NSMutableArray *stores=[NSMutableArray array];
+    for (id entry in [manager storeEnumerator]) {
+        id store=[entry isKindOfClass:[NSString class]]?[manager storeForName:entry]:entry;
+        if (store && ![stores containsObject:store]) [stores addObject:store];
+    }
+    if (![stores count])
+        for (NSString *name in legacyCalendarNames()) {
+            id store=[manager storeForName:name];
+            if (store) [stores addObject:store];
+        }
+    [stores sortUsingFunction:compareStores context:NULL];
+    NSMutableArray *list=[NSMutableArray array];
+    for (id store in stores) {
+        if ([NSStringFromClass([store class]) isEqualToString:@"ABStore"]) continue;
+        AgendaCalendar *calendar=[[[AgendaCalendar alloc] init] autorelease];
+        calendar->store=store;
+        calendar->name=[storeDisplayName(store) copy];
+        calendar->key=[[NSString stringWithFormat:@"local:%@",[store description]] retain];
+        calendar->colorIndex=colorIndexForKey(calendar->key,nil);
+        [list addObject:calendar];
+    }
+    return list;
+}
+
+- (NSArray *)writableCalendars {
+    NSMutableArray *list=[NSMutableArray array];
+    for (AgendaCalendar *calendar in [accounts calendars]) if ([calendar writable]) [list addObject:calendar];
+    for (AgendaCalendar *calendar in [self localCalendars]) if ([calendar writable]) [list addObject:calendar];
+    return list;
+}
+
+- (BOOL)usesOnlineEditor {
+    for (AgendaCalendar *calendar in [accounts calendars]) if ([calendar writable]) return YES;
+    return NO;
+}
+
 - (NSArray *)eventsOn:(NSCalendarDate *)day {
-    NSSet *events=[manager visibleAppointmentsForDay:agendaDate(day,NO)];
-    return [[events allObjects] sortedArrayUsingFunction:compareEvents context:NULL];
+    NSMutableArray *list=[NSMutableArray array];
+    for (id event in [manager visibleAppointmentsForDay:agendaDate(day,NO)]) [list addObject:[AgendaItem localEvent:event]];
+    NSArray *online=[accounts itemsOn:day];
+    if (online) [list addObjectsFromArray:online];
+    [list sortUsingFunction:compareItems context:day];
+    return list;
 }
 
 - (NSArray *)timedEventsOn:(NSCalendarDate *)day {
     NSMutableArray *list=[NSMutableArray array];
-    for (id ev in [self eventsOn:day])
+    for (AgendaItem *ev in [self eventsOn:day])
         if (![ev allDay]) [list addObject:ev];
     return list;
 }
 
 - (NSArray *)allDayEventsOn:(NSCalendarDate *)day {
     NSMutableArray *list=[NSMutableArray array];
-    for (id ev in [self eventsOn:day])
+    for (AgendaItem *ev in [self eventsOn:day])
         if ([ev allDay]) [list addObject:ev];
     return list;
 }
 
-- (BOOL)hasVisibleAllDayEvents {
-    if (viewMode==AgendaDayView) return [[self allDayEventsOn:selectedDay] count]>0;
+// ---- All-day strip: one row per overlapping event, three rows at most ----
+
+- (NSArray *)allDayCells {
+    if (viewMode==AgendaMonthView) return [NSArray array];
+    CGFloat width=NSWidth([self bounds]), top=gridTop+[self bannerHeight];
+    NSMutableArray *cells=[NSMutableArray array];
     if (viewMode==AgendaWeekView) {
         NSCalendarDate *start=[self weekStartFor:selectedDay];
-        for (int i=0;i<7;i++)
-            if ([[self allDayEventsOn:shift(start,0,i)] count]>0) return YES;
+        CGFloat colWidth=(width-side-timeGutter-16)/7;
+        NSUInteger rows=0;
+        NSMutableArray *columns=[NSMutableArray array];
+        for (int col=0;col<7;col++) {
+            NSArray *list=[self allDayEventsOn:shift(start,0,col)];
+            [columns addObject:list];
+            rows=MAX(rows,[list count]);
+        }
+        rows=MIN(rows,3);
+        for (int col=0;col<7;col++) {
+            NSArray *list=[columns objectAtIndex:col];
+            CGFloat x=side+timeGutter+col*colWidth+4;
+            NSUInteger shown=[list count]>rows?rows-1:[list count];
+            for (NSUInteger r=0;r<shown;r++)
+                [cells addObject:[NSDictionary dictionaryWithObjectsAndKeys:[list objectAtIndex:r],@"item",
+                    [NSValue valueWithRect:NSMakeRect(x,top+6+25*r,colWidth-8,22)],@"rect",shift(start,0,col),@"day",nil]];
+            if ([list count]>rows)
+                [cells addObject:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithUnsignedInteger:[list count]-shown],@"more",
+                    [NSValue valueWithRect:NSMakeRect(x,top+6+25*(rows-1),colWidth-8,22)],@"rect",shift(start,0,col),@"day",nil]];
+        }
+        return cells;
     }
-    return NO;
+    NSArray *list=[self allDayEventsOn:selectedDay];
+    CGFloat first=side+timeGutter+6, cx=first;
+    NSUInteger row=0, placed=0;
+    for (AgendaItem *ev in list) {
+        CGFloat pw=MIN(240,MAX(130,36+[[ev summary] sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11,YES) forKey:NSFontAttributeName]].width));
+        if (cx+pw>width-16 && cx>first) { row++; cx=first; }
+        if (row>=3) break;
+        [cells addObject:[NSDictionary dictionaryWithObjectsAndKeys:ev,@"item",
+            [NSValue valueWithRect:NSMakeRect(cx,top+6+25*row,pw,22)],@"rect",selectedDay,@"day",nil]];
+        cx+=pw+8; placed++;
+    }
+    if (placed<[list count]) {
+        NSDictionary *last=[cells lastObject];
+        NSRect r=[[last objectForKey:@"rect"] rectValue];
+        [cells removeLastObject];
+        [cells addObject:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithUnsignedInteger:[list count]-placed+1],@"more",
+            [NSValue valueWithRect:NSMakeRect(NSMinX(r),NSMinY(r),MAX(90,NSWidth(r)),22)],@"rect",selectedDay,@"day",nil]];
+    }
+    return cells;
+}
+
+- (CGFloat)allDayStripHeight {
+    NSArray *cells=[self allDayCells];
+    if (![cells count]) return 0;
+    CGFloat bottom=0, top=gridTop+[self bannerHeight];
+    for (NSDictionary *cell in cells) bottom=MAX(bottom,NSMaxY([[cell objectForKey:@"rect"] rectValue]));
+    return bottom-top+6;
+}
+
+- (BOOL)hasVisibleAllDayEvents {
+    return [self allDayStripHeight]>0;
+}
+
+// ---- Banners and sync status ----
+
+- (NSString *)bannerMessage:(BOOL *)failed retry:(BOOL *)retry {
+    *failed=NO; *retry=NO;
+    if (toastText) { *failed=toastFailed; return toastText; }
+    if (!accounts) return nil;
+    if ([accounts sourcesError]) {
+        *failed=YES; *retry=YES;
+        return [NSString stringWithFormat:@"Couldn’t reach online calendars. %@",[accounts sourcesError]];
+    }
+    NSMutableArray *bad=[NSMutableArray array];
+    for (AgendaCalendar *calendar in [accounts calendars]) if (calendar->error) [bad addObject:calendar];
+    if ([bad count]) {
+        AgendaCalendar *first=[bad objectAtIndex:0];
+        *failed=YES; *retry=YES;
+        NSString *more=[bad count]>1?[NSString stringWithFormat:@" (+%lu more)",(unsigned long)([bad count]-1)]:@"";
+        return [NSString stringWithFormat:@"Couldn’t load “%@”: %@%@",first->name,first->error,more];
+    }
+    return nil;
+}
+
+- (CGFloat)statusBannerHeight {
+    BOOL failed, retry;
+    return [self bannerMessage:&failed retry:&retry]?34:0;
 }
 
 - (CGFloat)bannerHeight {
-    return activeReminderEvent?38:0;
+    return [self statusBannerHeight]+(activeReminderEvent?38:0);
 }
 
-- (CGFloat)timelineTop {
-    CGFloat top=gridTop+[self bannerHeight];
-    if ([self hasVisibleAllDayEvents]) top+=34;
-    return top;
+- (void)showToast:(NSString *)text error:(BOOL)failed {
+    [toastText release]; toastText=[text copy]; toastFailed=failed;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(clearToast) object:nil];
+    [self performSelector:@selector(clearToast) withObject:nil afterDelay:failed?9:4];
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)clearToast {
+    [toastText release]; toastText=nil;
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+    [timelineView setNeedsDisplay:YES];
+}
+
+- (void)onlineChanged {
+    if ([selectedEvent isOnline]) {
+        NSArray *now=[self eventsOn:selectedDay];
+        NSUInteger index=[now indexOfObject:selectedEvent];
+        if (index==NSNotFound) { [selectedEvent release]; selectedEvent=nil; confirmingDelete=NO; }
+        else { [selectedEvent release]; selectedEvent=[[now objectAtIndex:index] retain]; }
+    }
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+    [timelineView setNeedsDisplay:YES];
+    [[sidebarScroll documentView] setNeedsDisplay:YES];
+}
+
+- (void)syncRange {
+    if (!accounts) return;
+    NSCalendarDate *first=midnight([self firstVisibleDay]);
+    NSCalendarDate *end=shift(first,0,7*[self weeksShown]);
+    [accounts setRangeFrom:[first timeIntervalSince1970] to:[end timeIntervalSince1970]];
 }
 
 - (void)updateReminderBadge {
@@ -847,12 +1676,84 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     [reminderButton setNeedsDisplay:YES];
 }
 
+- (CGFloat)timelineTop {
+    return gridTop+[self bannerHeight]+[self allDayStripHeight];
+}
+
+// ---- Sidebar layout shared by drawing, hit testing and scrolling ----
+
+typedef enum { SideGroup, SideCalendar, SideNote } SideKind;
+static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
+
+- (NSArray *)calendarRows:(CGFloat *)endY {
+    NSMutableArray *rows=[NSMutableArray array];
+    NSArray *locals=[self localCalendars];
+    NSArray *online=accounts?[accounts calendars]:[NSArray array];
+    BOOL grouped=[online count]>0;
+    CGFloat y=grouped?317:321;
+    NSMutableArray *groups=[NSMutableArray array];
+    if (grouped) {
+        [groups addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"On this computer",@"title",locals,@"calendars",nil]];
+        NSMutableArray *names=[NSMutableArray array];
+        for (AgendaCalendar *calendar in online) if (![names containsObject:calendar->account]) [names addObject:calendar->account];
+        for (NSString *name in names) {
+            NSMutableArray *members=[NSMutableArray array];
+            for (AgendaCalendar *calendar in online) if ([calendar->account isEqual:name]) [members addObject:calendar];
+            [groups addObject:[NSDictionary dictionaryWithObjectsAndKeys:[name length]?name:@"Online calendars",@"title",members,@"calendars",nil]];
+        }
+    } else [groups addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"",@"title",locals,@"calendars",nil]];
+    for (NSDictionary *group in groups) {
+        NSArray *members=[group objectForKey:@"calendars"];
+        if (grouped) {
+            NSString *status=@"";
+            for (AgendaCalendar *calendar in members) if (calendar->online && calendar->loading) status=@"Syncing…";
+            for (AgendaCalendar *calendar in members) if (calendar->error) { status=@"Unavailable"; break; }
+            [rows addObject:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInt:SideGroup],@"kind",
+                [NSNumber numberWithDouble:y],@"y",[NSNumber numberWithDouble:23],@"h",[group objectForKey:@"title"],@"text",status,@"status",nil]];
+            y+=23;
+        }
+        for (AgendaCalendar *calendar in members) {
+            // Grouped lists are denser so several accounts leave room for the day's agenda.
+            CGFloat rowHeight=grouped?27:31;
+            [rows addObject:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInt:SideCalendar],@"kind",
+                [NSNumber numberWithDouble:y],@"y",[NSNumber numberWithDouble:rowHeight],@"h",calendar,@"calendar",nil]];
+            y+=rowHeight;
+        }
+    }
+    if (accounts) {
+        NSString *text=nil, *action=nil;
+        CGFloat height=0;
+        if ([accounts sourcesError] && ![online count]) { text=@"Online calendars could not be loaded."; action=SideRetry; height=76; }
+        else if (![accounts loadedSources]) { text=@"Loading online calendars…"; height=30; }
+        else if (![online count]) { text=@"Add a Google account in Settings to see its calendars here."; action=SideSettings; height=84; }
+        if (text) {
+            [rows addObject:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInt:SideNote],@"kind",
+                [NSNumber numberWithDouble:y],@"y",[NSNumber numberWithDouble:height],@"h",text,@"text",action?:(NSString *)@"",@"action",nil]];
+            y+=height;
+        }
+    }
+    if (endY) *endY=y;
+    return rows;
+}
+
+- (CGFloat)agendaRowHeight:(AgendaItem *)event {
+    return [event isOnline] && [event isEqual:selectedEvent] ? 60 : 45;
+}
+
+- (CGFloat)agendaListTop {
+    CGFloat endY;
+    [self calendarRows:&endY];
+    return endY+12+71;
+}
+
 - (void)layoutControls {
     CGFloat width=NSWidth([self bounds]), height=NSHeight([self bounds]);
     // Keep the header and selected-event actions pinned while scrolling.
     CGFloat available=MAX(1,height-62-(selectedEvent ? 54 : 0));
-    NSUInteger count=selectedDay ? [[self eventsOn:selectedDay] count] : 0;
-    CGFloat needed=497-62+MAX(1,count)*45+10;
+    CGFloat needed=[self agendaListTop]-62+10;
+    NSArray *events=selectedDay ? [self eventsOn:selectedDay] : [NSArray array];
+    if (![events count]) needed+=45;
+    for (AgendaItem *event in events) needed+=[self agendaRowHeight:event];
     [sidebarScroll setFrame:NSMakeRect(0,62,side-1,available)];
     [sidebarScroll setHasVerticalScroller:needed>available];
     [[sidebarScroll documentView] setFrameSize:NSMakeSize([sidebarScroll contentSize].width,MAX(needed,available))];
@@ -889,8 +1790,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     int earliest=8*60;
     NSArray *events=[self timedEventsOn:selectedDay];
     if ([events count]) {
-        NSCalendarDate *sd=[[[events objectAtIndex:0] startDate] calendarDate];
-        int first=(int)([sd hourOfDay]*60+[sd minuteOfHour]);
+        int first=[[events objectAtIndex:0] startMinuteOnDay:selectedDay];
         if (first<earliest) earliest=MAX(0,first-30);
     }
     CGFloat targetY=MAX(0,(earliest/60.0-0.5)*hourHeight);
@@ -910,7 +1810,12 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     [self scrollTimelineToSensibleHour];
     [self setNeedsDisplay:YES];
     static NSString *const names[]={@"Month",@"Week",@"Day"};
-    NSLog(@"Calendar view: %@, selected %@",names[mode],format(selectedDay,@"%Y-%m-%d"));
+    CalendarLog(@"Calendar view: %@, selected %@",names[mode],format(selectedDay,@"%Y-%m-%d"));
+}
+
+- (void)openDay:(NSCalendarDate *)day {
+    [self selectDay:day event:nil];
+    [self setViewMode:AgendaDayView];
 }
 
 - (NSUInteger)weeksShown {
@@ -923,22 +1828,39 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     return shift(month,0,-[month dayOfWeek]);
 }
 
-- (void)selectDay:(NSCalendarDate *)day event:(id)event {
+- (void)selectDay:(NSCalendarDate *)day event:(AgendaItem *)event {
     NSCalendarDate *first=atDate(day,1,0,0);
     [first retain]; [month release]; month=first;
     [day retain]; [selectedDay release]; selectedDay=day;
     [event retain]; [selectedEvent release]; selectedEvent=event;
+    confirmingDelete=NO;
     id selection=[NSClassFromString(@"SelectionManager") globalManager];
     [selection clear];
-    if (event) [selection select:event];
+    if ([event event]) [selection select:[event event]];
     [[controller valueForKey:@"calendar"] setDate:agendaDate(day,NO)];
     [[self window] setTitle:@"Calendar — SimpleAgenda"];
+    [self syncRange];
     [self layoutControls];
+    [self revealSelectedEvent];
     if (remindersOpen) [remindersPopover reloadUpcoming];
     [self setNeedsDisplay:YES];
     [timelineView setNeedsDisplay:YES];
-    NSLog(@"Calendar month %@, selected %@%@",format(month,@"%Y-%m"),format(day,@"%Y-%m-%d"),
+    CalendarLog(@"Calendar month %@, selected %@%@",format(month,@"%Y-%m"),format(day,@"%Y-%m-%d"),
         event?[NSString stringWithFormat:@", %@",[event summary]]:@"");
+}
+
+// A selection made in the grid can sit below the visible part of a long agenda.
+- (void)revealSelectedEvent {
+    if (!selectedEvent) return;
+    CGFloat y=[self agendaListTop];
+    for (AgendaItem *item in [self eventsOn:selectedDay]) {
+        CGFloat rowHeight=[self agendaRowHeight:item];
+        if ([item isEqual:selectedEvent]) {
+            [[sidebarScroll documentView] scrollRectToVisible:NSMakeRect(0,y-62-6,side,rowHeight+12)];
+            return;
+        }
+        y+=rowHeight;
+    }
 }
 
 - (BOOL)ownsHeaderPoint:(NSPoint)point {
@@ -952,10 +1874,9 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     NSCalendarDate *base=atDate(selectedDay,[selectedDay dayOfMonth],0,0);
     for (int offset=0;offset<45 && [list count]<limit;offset++) {
         NSCalendarDate *d=shift(base,0,offset);
-        for (id ev in [self eventsOn:d]) {
+        for (AgendaItem *ev in [self eventsOn:d]) {
             if (![ev hasAlarms]) continue;
-            NSString *uid=[ev UID]?:[NSString stringWithFormat:@"%p",ev];
-            NSString *key=[NSString stringWithFormat:@"%@-%@",uid,format(d,@"%Y%m%d")];
+            NSString *key=[NSString stringWithFormat:@"%@-%@",[ev itemKey],format(d,@"%Y%m%d")];
             if ([seen containsObject:key]) continue;
             [seen addObject:key];
             [list addObject:[NSDictionary dictionaryWithObjectsAndKeys:ev,@"event",d,@"day",nil]];
@@ -965,7 +1886,8 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     return list;
 }
 
-- (void)applyReminderMinutes:(NSInteger)minutes toEvent:(id)event {
+- (void)applyReminderMinutes:(NSInteger)minutes toEvent:(AgendaItem *)item {
+    id event=[item event];
     if (!event) return;
     if (minutes<0) {
         [event setAlarms:[NSArray array]];
@@ -984,24 +1906,25 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     [self updateReminderBadge];
     [self setNeedsDisplay:YES];
     [timelineView setNeedsDisplay:YES];
-    NSLog(@"Calendar reminder: %@ -> %@",[event summary],minutes<0?@"None":reminderLabelForOffset(-(double)minutes*60.0));
+    CalendarLog(@"Calendar reminder: %@ -> %@",[event summary],minutes<0?@"None":reminderLabelForOffset(-(double)minutes*60.0));
 }
 
 - (void)openCustomAlarmsForSelected:(id)sender {
-    if (!selectedEvent) return;
+    id event=[selectedEvent event];
+    if (!event) return;
     [self closeRemindersPopover];
-    NSArray *edited=[NSClassFromString(@"AlarmEditor") editAlarms:[selectedEvent alarms]];
+    NSArray *edited=[NSClassFromString(@"AlarmEditor") editAlarms:[event alarms]];
     if (edited) {
-        [selectedEvent setAlarms:edited];
-        [[selectedEvent store] update:selectedEvent];
+        [event setAlarms:edited];
+        [[event store] update:event];
         id alarmMgr=[NSClassFromString(@"AlarmManager") globalManager];
-        if (alarmMgr) [alarmMgr setAlarmsForElement:selectedEvent];
+        if (alarmMgr) [alarmMgr setAlarmsForElement:event];
         [manager synchronise];
         [self updateReminderBadge];
         [self setNeedsDisplay:YES];
         [timelineView setNeedsDisplay:YES];
-        NSLog(@"Calendar reminder updated via editor: %@ (%lu alarms)",
-            [selectedEvent summary],(unsigned long)[[selectedEvent alarms] count]);
+        CalendarLog(@"Calendar reminder updated via editor: %@ (%lu alarms)",
+            [event summary],(unsigned long)[[event alarms] count]);
     }
 }
 
@@ -1027,13 +1950,14 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     }
     id ev=[note object];
     if (!ev) return;
+    AgendaItem *item=[ev isKindOfClass:[AgendaItem class]]?ev:[AgendaItem localEvent:ev];
     [activeReminderEvent release];
-    activeReminderEvent=[ev retain];
+    activeReminderEvent=[item retain];
     [activeReminderText release];
-    activeReminderText=[[NSString stringWithFormat:@"Reminder: %@ (%@)",[ev summary],eventTime(ev)] retain];
+    activeReminderText=[[NSString stringWithFormat:@"Reminder: %@ (%@)",[item summary],eventTime(item)] retain];
     [self layoutControls];
     [self setNeedsDisplay:YES];
-    NSLog(@"Calendar reminder alert: %@",[ev summary]);
+    CalendarLog(@"Calendar reminder alert: %@",[item summary]);
 }
 
 - (void)dismissReminderBanner {
@@ -1045,11 +1969,11 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 
 - (void)snoozeReminderBanner {
     if (activeReminderEvent) {
-        id ev=[activeReminderEvent retain];
+        id ev=[[activeReminderEvent event] retain];
         [self dismissReminderBanner];
         [self performSelector:@selector(retriggerReminder:) withObject:ev afterDelay:300.0];
         [ev release];
-        NSLog(@"Calendar reminder snoozed 5m");
+        CalendarLog(@"Calendar reminder snoozed 5m");
     }
 }
 
@@ -1057,10 +1981,75 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     [self reminderFired:[NSNotification notificationWithName:@"SAEventReminderWillRun" object:ev]];
 }
 
+// ---- Create, edit and delete ----
+
+- (void)newEventAtMinute:(NSInteger)minute {
+    if ([self usesOnlineEditor]) { [self presentEditorFor:nil day:selectedDay minute:minute]; return; }
+    if (minute>=0 && [controller respondsToSelector:@selector(viewCreateEventFrom:to:)])
+        [controller viewCreateEventFrom:(int)minute to:(int)MIN(24*60,minute+60)];
+    else [controller addAppointment:self];
+}
+
+- (void)editSelected {
+    if (!selectedEvent) { [self newEventAtMinute:-1]; return; }
+    if ([selectedEvent isOnline]) [self presentEditorFor:selectedEvent day:nil minute:0];
+    else [controller editAppointment:self];
+}
+
+- (void)presentEditorFor:(AgendaItem *)item day:(NSCalendarDate *)day minute:(NSInteger)minute {
+    if (eventEditor) { [eventEditor bringToFront]; return; }
+    eventEditor=[[AgendaEventEditor alloc] initWithSurface:self item:item day:day minute:minute];
+    [eventEditor show];
+}
+
+- (void)editorClosed:(AgendaEventEditor *)editor {
+    if (eventEditor!=editor) return;
+    [eventEditor release]; eventEditor=nil;
+    [[self window] makeKeyAndOrderFront:nil];
+    [[self window] makeFirstResponder:self];
+}
+
+- (BOOL)createLocalEventIn:(AgendaCalendar *)calendar title:(NSString *)title start:(NSCalendarDate *)start
+    minutes:(int)minutes allDay:(BOOL)allDay location:(NSString *)location {
+    if (!calendar->store) return NO;
+    id event=[[NSClassFromString(@"Event") alloc] initWithStartDate:agendaDate(start,!allDay) duration:minutes title:title];
+    [event setAllDay:allDay];
+    [event setLocation:location?:@""];
+    [calendar->store add:event];
+    [event release];
+    [manager synchronise];
+    [self selectDay:midnight(start) event:nil];
+    CalendarLog(@"Calendar local event created: %@ in %@",title,calendar->name);
+    return YES;
+}
+
+- (void)deleteFinished:(NSDictionary *)reply {
+    NSString *failure=[reply objectForKey:@"error"];
+    if (failure) [self showToast:failure error:YES];
+    else {
+        NSString *status=[reply objectForKey:@"status"];
+        [self showToast:[status isKindOfClass:[NSString class]]&&[status length]?status:@"Event deleted." error:NO];
+    }
+}
+
 - (void)deleteSelectedEvent:(id)sender {
     if (!selectedEvent) return;
+    if ([selectedEvent isOnline]) {
+        if (![selectedEvent editable]) { [self showToast:@"This event is read-only and can’t be deleted." error:YES]; return; }
+        if (!confirmingDelete) {
+            confirmingDelete=YES;
+            [self layoutControls];
+            [self setNeedsDisplay:YES];
+            return;
+        }
+        AgendaItem *item=[[selectedEvent retain] autorelease];
+        CalendarLog(@"Calendar online event delete: %@",[item summary]);
+        [accounts writeCalendar:[item calendar] action:@"delete" item:item values:nil target:self selector:@selector(deleteFinished:)];
+        [self selectDay:selectedDay event:nil];
+        return;
+    }
     NSString *title=[[[selectedEvent summary] copy] autorelease];
-    id ev=[selectedEvent retain];
+    id ev=[[selectedEvent event] retain];
     [self selectDay:selectedDay event:nil];
     [[ev store] remove:ev];
     [manager synchronise];
@@ -1068,18 +2057,16 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     [self layoutControls];
     [self setNeedsDisplay:YES];
     [timelineView setNeedsDisplay:YES];
-    NSLog(@"Calendar event deleted: %@",title);
+    CalendarLog(@"Calendar event deleted: %@",title);
 }
 
-- (void)timelineSelectDay:(NSCalendarDate *)day event:(id)event clickCount:(NSInteger)clicks minute:(NSInteger)minute {
+- (void)timelineSelectDay:(NSCalendarDate *)day event:(AgendaItem *)event clickCount:(NSInteger)clicks minute:(NSInteger)minute {
     [self closeRemindersPopover];
     [[self window] makeFirstResponder:self];
     [self selectDay:day event:event];
     if (clicks>1) {
-        if (event) [controller editAppointment:self];
-        else if ([controller respondsToSelector:@selector(viewCreateEventFrom:to:)])
-            [controller viewCreateEventFrom:(int)minute to:(int)MIN(24*60,minute+60)];
-        else [controller addAppointment:self];
+        if (event) [self editSelected];
+        else [self newEventAtMinute:minute];
     }
 }
 
@@ -1122,7 +2109,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
             [self scrollTimelineToSensibleHour];
             break;
         case NewEvent:
-            [controller addAppointment:sender];
+            [self newEventAtMinute:-1];
             break;
     }
 }
@@ -1132,6 +2119,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 - (void)menuNextDay:(id)sender { [self selectDay:shift(selectedDay,0,1) event:nil]; }
 - (void)menuPrevWeek:(id)sender { [self selectDay:shift(selectedDay,0,-7) event:nil]; }
 - (void)menuNextWeek:(id)sender { [self selectDay:shift(selectedDay,0,7) event:nil]; }
+- (void)menuRefresh:(id)sender { [accounts refresh]; }
 
 - (void)connectMenu:(NSMenu *)menu {
     for (NSMenuItem *item in [menu itemArray]) {
@@ -1144,6 +2132,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
         else if (sel_isEqual(action,@selector(previousWeek:))) { [item setTarget:self]; [item setAction:@selector(menuPrevWeek:)]; }
         else if (sel_isEqual(action,@selector(nextWeek:))) { [item setTarget:self]; [item setAction:@selector(menuNextWeek:)]; }
         else if (sel_isEqual(action,@selector(delAppointment:))) { [item setTarget:self]; [item setAction:@selector(deleteSelectedEvent:)]; }
+        else if (sel_isEqual(action,@selector(reloadAll:)) && accounts) { [item setTarget:self]; [item setAction:@selector(menuRefresh:)]; }
     }
 }
 
@@ -1152,8 +2141,10 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     if (![text length]) return;
     unichar ch=[text characterAtIndex:0];
     if (ch==27) {
+        if (confirmingDelete) { confirmingDelete=NO; [self layoutControls]; [self setNeedsDisplay:YES]; return; }
         if (remindersOpen) { [self closeRemindersPopover]; return; }
         if (activeReminderEvent) { [self dismissReminderBanner]; return; }
+        if (toastText) { [self clearToast]; return; }
     }
     NSInteger delta=0;
     switch (ch) {
@@ -1172,13 +2163,14 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
             if (selectedEvent) { [self deleteSelectedEvent:self]; return; }
             return;
         case '\r':
-            if (selectedEvent) [controller editAppointment:self];
-            else [controller addAppointment:self];
+            [self editSelected];
             return;
         default: [super keyDown:event]; return;
     }
     [self selectDay:shift(selectedDay,0,delta) event:nil];
 }
+
+// ---- Drawing ----
 
 - (void)drawMiniCalendar {
     LMLabel(format(month,@"%B %Y"),19,82,195,14,YES,ink);
@@ -1199,6 +2191,46 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     }
 }
 
+- (void)drawCalendarRows:(NSArray *)rows width:(CGFloat)width {
+    for (NSDictionary *row in rows) {
+        CGFloat y=[[row objectForKey:@"y"] doubleValue], h=[[row objectForKey:@"h"] doubleValue];
+        switch ([[row objectForKey:@"kind"] intValue]) {
+            case SideGroup: {
+                NSString *status=[row objectForKey:@"status"];
+                LMLabel([row objectForKey:@"text"],19,y+6,width-([status length]?100:48),10.5,YES,muted);
+                if ([status length]) LMLabel(status,width-80,y+6,64,10,NO,[status isEqual:@"Unavailable"]?red:light);
+                break;
+            }
+            case SideCalendar: {
+                AgendaCalendar *calendar=[row objectForKey:@"calendar"];
+                BOOL shown=[calendar visible];
+                CalendarPalette palette=palettes[calendar->colorIndex%PaletteCount];
+                LMFill(NSMakeRect(19,y+5,15,15),shown?palette.mark:0xc2c9d3,4);
+                if (shown) {
+                    LMLine(22,y+12,25,y+15,paper,1.4);
+                    LMLine(25,y+15,31,y+9,paper,1.4);
+                } else LMFill(NSMakeRect(20,y+6,13,13),sidebar,3);
+                BOOL marked=calendar->online && (calendar->readonly || calendar->error);
+                LMLabel(calendar->name,45,y+3,marked?144:164,13,NO,shown?ink:muted);
+                if (calendar->online && calendar->error) LMFill(NSMakeRect(width-27,y+8,7,7),red,3.5);
+                else if (calendar->online && calendar->readonly) miniLock(width-31,y+5,light);
+                break;
+            }
+            default: {
+                wrappedLabel([row objectForKey:@"text"],19,y+4,width-38,h-30,11.5,muted);
+                NSString *action=[row objectForKey:@"action"];
+                if ([action length]) {
+                    BOOL settings=[action isEqual:SideSettings];
+                    NSRect button=NSMakeRect(19,y+h-30,settings?122:70,24);
+                    LMFill(button,0xd9dfe9,6);
+                    LMFill(NSInsetRect(button,1,1),paper,5);
+                    LMLabel(settings?@"Add account…":@"Retry",NSMinX(button)+12,NSMinY(button)+6,NSWidth(button)-18,11,YES,0x2c5194);
+                }
+            }
+        }
+    }
+}
+
 - (void)drawSidebarContent {
     NSRect bounds=[[sidebarScroll documentView] bounds];
     CGFloat width=NSWidth(bounds);
@@ -1208,40 +2240,49 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     [self drawMiniCalendar];
     LMLine(17,278,width-17,278,0xdfe4ec,1);
     LMLabel(@"Calendars",19,295,190,12,YES,muted);
-    NSArray *names=calendarNames();
-    for (NSUInteger i=0;i<[names count];i++) {
-        NSString *name=[names objectAtIndex:i];
-        BOOL shown=[[manager storeForName:name] displayed];
-        CalendarPalette palette=palettes[i];
-        CGFloat y=321+31*i;
-        LMFill(NSMakeRect(19,y+5,15,15),shown?palette.mark:0xc2c9d3,4);
-        if (shown) {
-            LMLine(22,y+12,25,y+15,paper,1.4);
-            LMLine(25,y+15,31,y+9,paper,1.4);
-        } else LMFill(NSMakeRect(20,y+6,13,13),sidebar,3);
-        LMLabel(name,45,y+3,164,13,NO,shown?ink:muted);
-    }
-    LMLine(17,426,width-17,426,0xdfe4ec,1);
-    LMLabel(format(selectedDay,@"%A"),19,443,186,12,YES,red);
+    CGFloat endY;
+    NSArray *rows=[self calendarRows:&endY];
+    [self drawCalendarRows:rows width:width];
+    CGFloat divider=endY+12;
+    LMLine(17,divider,width-17,divider,0xdfe4ec,1);
+    LMLabel(format(selectedDay,@"%A"),19,divider+17,186,12,YES,red);
     NSString *dayLabel=[NSString stringWithFormat:@"%@ %ld",format(selectedDay,@"%B"),(long)[selectedDay dayOfMonth]];
-    LMLabel(dayLabel,18,460,194,24,YES,ink);
+    LMLabel(dayLabel,18,divider+34,194,24,YES,ink);
     NSArray *events=[self eventsOn:selectedDay];
-    if (![events count]) LMLabel(@"No events scheduled",19,501,192,12,NO,muted);
-    CGFloat y=497;
-    for (id event in events) {
-        CalendarPalette colors=palettes[calendarIndex([event store])];
-        if (event==selectedEvent) LMFill(NSMakeRect(12,y-3,width-24,45),colors.selected,7);
-        LMFill(NSMakeRect(19,y+4,3,27),colors.mark,1.5);
-        BOOL hasBell=[event hasAlarms];
+    CGFloat y=divider+71;
+    if (![events count]) {
+        BOOL waiting=[accounts loading];
+        LMLabel(waiting?@"Loading events…":@"No events scheduled",19,y+4,192,12,NO,muted);
+    }
+    for (AgendaItem *event in events) {
+        CalendarPalette colors=itemPalette(event);
+        CGFloat rowHeight=[self agendaRowHeight:event];
+        BOOL chosen=[event isEqual:selectedEvent];
+        if (chosen) LMFill(NSMakeRect(12,y-3,width-24,rowHeight),colors.selected,7);
+        LMFill(NSMakeRect(19,y+4,3,rowHeight-18),colors.mark,1.5);
+        BOOL locked=[event isOnline] && ![event editable];
+        BOOL hasBell=[event hasAlarms] || locked;
         LMLabel([event summary],31,y,hasBell?166:183,12,YES,ink);
-        if (hasBell) miniBell(width-31,y+3,colors.mark);
+        if (locked) miniLock(width-31,y+3,colors.mark); else if (hasBell) miniBell(width-31,y+3,colors.mark);
         NSString *loc=eventLocation(event);
         NSString *rem=reminderCompact(event);
         NSString *detail=[loc length]?[NSString stringWithFormat:@"%@ · %@",eventTime(event),loc]:eventTime(event);
         if (rem) detail=[NSString stringWithFormat:@"%@ · %@",detail,rem];
         LMLabel(detail,31,y+18,186,10,NO,muted);
-        y+=45;
+        if ([event isOnline] && chosen) {
+            NSString *where=[[event accountName] length]?[NSString stringWithFormat:@"%@ · %@",[event calendarName],[event accountName]]:[event calendarName];
+            if (locked) where=[where stringByAppendingString:@" · Read only"];
+            LMLabel(where,31,y+33,186,10,YES,colors.mark);
+        }
+        y+=rowHeight;
     }
+}
+
+- (void)drawActionButtonAt:(CGFloat)x width:(CGFloat)w y:(CGFloat)fy label:(NSString *)label color:(int)color fill:(int)fill {
+    LMFill(NSMakeRect(x,fy,w,26),fill==paper?0xd9dfe9:fill,6);
+    LMFill(NSMakeRect(x+1,fy+1,w-2,24),fill,5);
+    NSSize sz=[label sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11,YES) forKey:NSFontAttributeName]];
+    LMLabel(label,x+(w-sz.width)/2,fy+5,w-4,11,YES,color);
 }
 
 - (void)drawSidebar {
@@ -1254,13 +2295,15 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     if (selectedEvent) {
         CGFloat fy=height-44;
         LMLine(17,fy-8,side-17,fy-8,0xdfe4ec,1);
-        static NSString *const labels[]={@"Edit",@"Reminder",@"Delete"};
-        CGFloat bx[]={14,76,154}, bw[]={56,72,65};
-        for (int i=0;i<3;i++) {
-            LMFill(NSMakeRect(bx[i],fy,bw[i],26),0xd9dfe9,6);
-            LMFill(NSMakeRect(bx[i]+1,fy+1,bw[i]-2,24),paper,5);
-            NSSize sz=[labels[i] sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11,YES) forKey:NSFontAttributeName]];
-            LMLabel(labels[i],bx[i]+(bw[i]-sz.width)/2,fy+5,bw[i]-4,11,YES,i==2?red:ink);
+        BOOL online=[selectedEvent isOnline], editable=[selectedEvent editable];
+        if (confirmingDelete) {
+            [self drawActionButtonAt:14 width:70 y:fy label:@"Cancel" color:ink fill:paper];
+            LMLabel(@"Delete?",96,fy+6,56,11,YES,red);
+            [self drawActionButtonAt:154 width:65 y:fy label:@"Delete" color:paper fill:red];
+        } else {
+            [self drawActionButtonAt:14 width:56 y:fy label:online&&!editable?@"View":@"Edit" color:ink fill:paper];
+            [self drawActionButtonAt:76 width:72 y:fy label:@"Reminder" color:online?light:ink fill:paper];
+            [self drawActionButtonAt:154 width:65 y:fy label:@"Delete" color:online&&!editable?light:red fill:paper];
         }
     }
 }
@@ -1281,18 +2324,60 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     }
 }
 
+- (void)drawSyncChip {
+    if (![[accounts calendars] count]) return;
+    CGFloat x=side+224, available=NSWidth([self bounds])-213-x-10;
+    if (available<90) return;
+    NSString *text;
+    int dot=0x3c9b81;
+    NSDate *latest=nil;
+    BOOL failed=NO;
+    for (AgendaCalendar *calendar in [accounts calendars]) {
+        if (calendar->error) failed=YES;
+        if (calendar->updated && (!latest || [calendar->updated compare:latest]==NSOrderedDescending)) latest=calendar->updated;
+    }
+    if ([accounts loading]) { text=@"Syncing…"; dot=0x507ed1; }
+    else if (failed) { text=@"Some calendars unavailable"; dot=0xd63e4c; }
+    else if (latest) text=[NSString stringWithFormat:@"Updated %@",clockText(calDate([latest timeIntervalSince1970]))];
+    else return;
+    LMFill(NSMakeRect(x,29,7,7),dot,3.5);
+    LMLabel(text,x+14,25,available-14,11,NO,muted);
+}
+
+- (void)drawStatusBanner {
+    BOOL failed, retry;
+    NSString *text=[self bannerMessage:&failed retry:&retry];
+    if (!text) return;
+    CGFloat width=NSWidth([self bounds]);
+    LMFill(NSMakeRect(side+1,62,width-side-1,34),failed?0xfff1f3:0xedf7f1,0);
+    LMLine(side+1,95.5,width,95.5,failed?0xf1cfd5:0xcde5d5,1);
+    LMFill(NSMakeRect(side+17,75,8,8),failed?red:0x3c9b81,4);
+    LMLabel(text,side+36,72,width-side-(retry?240:150),12,YES,ink);
+    if (retry) {
+        LMFill(NSMakeRect(width-170,67,78,25),0xe6ccd1,6);
+        LMFill(NSMakeRect(width-169,68,76,23),paper,5);
+        LMLabel(@"Settings",width-158,73,60,11,YES,ink);
+        LMFill(NSMakeRect(width-84,67,68,25),red,6);
+        LMLabel(@"Retry",width-72,73,52,11,YES,paper);
+    } else {
+        LMFill(NSMakeRect(width-84,67,68,25),0xd9dfe9,6);
+        LMFill(NSMakeRect(width-83,68,66,23),paper,5);
+        LMLabel(@"Dismiss",width-72,73,52,11,YES,ink);
+    }
+}
+
 - (void)drawReminderBanner {
     if (!activeReminderEvent) return;
-    CGFloat width=NSWidth([self bounds]);
-    LMFill(NSMakeRect(side+1,62,width-side-1,38),0xfff1f3,0);
-    LMLine(side+1,99.5,width,99.5,0xf1cfd5,1);
-    miniBell(side+20,75,red);
-    LMLabel(activeReminderText?:@"Event reminder",side+38,73,width-side-220,12.5,YES,ink);
-    LMFill(NSMakeRect(width-170,68,78,25),0xe6ccd1,6);
-    LMFill(NSMakeRect(width-169,69,76,23),paper,5);
-    LMLabel(@"Snooze 5m",width-160,74,64,11,YES,ink);
-    LMFill(NSMakeRect(width-84,68,68,25),red,6);
-    LMLabel(@"Dismiss",width-72,74,52,11,YES,paper);
+    CGFloat width=NSWidth([self bounds]), base=62+[self statusBannerHeight];
+    LMFill(NSMakeRect(side+1,base,width-side-1,38),0xfff1f3,0);
+    LMLine(side+1,base+37.5,width,base+37.5,0xf1cfd5,1);
+    miniBell(side+20,base+13,red);
+    LMLabel(activeReminderText?:@"Event reminder",side+38,base+11,width-side-220,12.5,YES,ink);
+    LMFill(NSMakeRect(width-170,base+6,78,25),0xe6ccd1,6);
+    LMFill(NSMakeRect(width-169,base+7,76,23),paper,5);
+    LMLabel(@"Snooze 5m",width-160,base+12,64,11,YES,ink);
+    LMFill(NSMakeRect(width-84,base+6,68,25),red,6);
+    LMLabel(@"Dismiss",width-72,base+12,52,11,YES,paper);
 }
 
 - (CGFloat)dayHeight {
@@ -1348,17 +2433,19 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
         BOOL overflow=[events count]>capacity;
         NSUInteger eventSlots=overflow?capacity-1:capacity;
         for (NSUInteger n=0;n<MIN(eventSlots,[events count]);n++) {
-            id event=[events objectAtIndex:n];
-            CalendarPalette colors=palettes[calendarIndex([event store])];
+            AgendaItem *event=[events objectAtIndex:n];
+            CalendarPalette colors=itemPalette(event);
             CGFloat eventY=y+34+22*n;
-            BOOL allDay=[event allDay], chosen=event==selectedEvent, hasBell=[event hasAlarms];
+            BOOL allDay=[event allDay], chosen=[event isEqual:selectedEvent];
+            BOOL locked=[event isOnline] && ![event editable], hasBell=[event hasAlarms] || locked;
             LMFill(NSMakeRect(x+5,eventY,colWidth-10,19),chosen?colors.selected:colors.fill,5);
             LMFill(NSMakeRect(x+10,eventY+5,allDay?3:5,allDay?9:5),colors.mark,allDay?1.5:2.5);
             LMLabel([event summary],x+20,eventY+2,colWidth-(hasBell?42:28),10,allDay||chosen,eventLabelColor(colors));
-            if (hasBell) miniBell(x+colWidth-20,eventY+4,colors.mark);
+            if (locked) miniLock(x+colWidth-20,eventY+4,colors.mark);
+            else if (hasBell) miniBell(x+colWidth-20,eventY+4,colors.mark);
         }
-        if (overflow) LMLabel([NSString stringWithFormat:@"+%lu more",(unsigned long)([events count]-eventSlots)],
-          x+11,y+35+22*eventSlots,colWidth-17,10,YES,muted);
+        if (overflow) LMLabel([NSString stringWithFormat:eventSlots?@"+%lu more":@"%lu events",(unsigned long)([events count]-eventSlots)],
+          x+11,y+35+22*eventSlots,colWidth-17,10,YES,0x2c5194);
     }
 }
 
@@ -1390,11 +2477,12 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
                     LMFill(NSMakeRect(x+4,114+yOffset,colWidth-8,30),0xfcebef,8);
                 }
             }
-            LMLabel(weekNames[col],x+12,121+yOffset,36,11.5,YES,col==0||col==6?light:muted);
-            if (now) LMFill(NSMakeRect(x+46,117+yOffset,24,24),red,12);
+            BOOL compact=colWidth<82;
+            LMLabel(weekNames[col],x+(compact?2:12),121+yOffset,32,compact?10:11.5,YES,col==0||col==6?light:muted);
+            if (now) LMFill(NSMakeRect(x+(compact?29:46),117+yOffset,24,24),red,12);
             NSInteger num=[d dayOfMonth];
             LMLabel([NSString stringWithFormat:@"%ld",(long)num],
-                x+(now?(num<10?55:51):50),121+yOffset,28,12,now||sel,now?paper:ink);
+                x+(now?(num<10?55:51):50)-(compact?17:0),121+yOffset,28,12,now||sel,now?paper:ink);
         }
     } else {
         NSString *title=[NSString stringWithFormat:@"%@, %@ %ld",format(selectedDay,@"%A"),format(selectedDay,@"%B"),(long)[selectedDay dayOfMonth]];
@@ -1403,7 +2491,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
         LMLabel(format(selectedDay,@"%Y"),side+32+tw,77+yOffset,85,25,NO,muted);
         NSArray *all=[self eventsOn:selectedDay];
         NSUInteger remCount=0;
-        for (id ev in all) if ([ev hasAlarms]) remCount++;
+        for (AgendaItem *ev in all) if ([ev hasAlarms]) remCount++;
         NSString *sub=[NSString stringWithFormat:@"%lu %@%@",
             (unsigned long)[all count],[all count]==1?@"event":@"events",
             remCount?[NSString stringWithFormat:@"  ·  %lu %@", (unsigned long)remCount, remCount==1?@"reminder":@"reminders"]:@""];
@@ -1416,36 +2504,28 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     LMLine(side+1,top-.5,width,top-.5,rule,1);
 
     // All-day strip when applicable
-    if ([self hasVisibleAllDayEvents]) {
-        LMFill(NSMakeRect(side+1,top,width-side-1,34),0xfafbfd,0);
+    NSArray *cells=[self allDayCells];
+    if ([cells count]) {
+        CGFloat strip=[self allDayStripHeight];
+        LMFill(NSMakeRect(side+1,top,width-side-1,strip),0xfafbfd,0);
         LMLabel(@"All day",side+8,top+10,timeGutter-12,10,YES,muted);
-        if (viewMode==AgendaWeekView) {
-            NSCalendarDate *start=[self weekStartFor:selectedDay];
-            CGFloat colWidth=(width-side-timeGutter-16)/7;
-            for (int col=0;col<7;col++) {
-                NSArray *ad=[self allDayEventsOn:shift(start,0,col)];
-                if (![ad count]) continue;
-                id ev=[ad objectAtIndex:0];
-                CalendarPalette pal=palettes[calendarIndex([ev store])];
-                CGFloat x=side+timeGutter+col*colWidth+4;
-                LMFill(NSMakeRect(x,top+6,colWidth-8,22),ev==selectedEvent?pal.selected:pal.fill,5);
-                LMFill(NSMakeRect(x+5,top+11,3,12),pal.mark,1.5);
-                LMLabel([ev summary],x+13,top+9,colWidth-24,10.5,YES,eventLabelColor(pal));
+        for (NSDictionary *cell in cells) {
+            NSRect r=[[cell objectForKey:@"rect"] rectValue];
+            AgendaItem *ev=[cell objectForKey:@"item"];
+            if (!ev) {
+                LMFill(r,0xe3e7ee,5);
+                LMFill(NSInsetRect(r,1,1),0xf2f4f8,4);
+                LMLabel([NSString stringWithFormat:@"+%@ more",[cell objectForKey:@"more"]],NSMinX(r)+9,NSMinY(r)+3,NSWidth(r)-14,10.5,YES,muted);
+                continue;
             }
-        } else {
-            NSArray *ad=[self allDayEventsOn:selectedDay];
-            CGFloat cx=side+timeGutter+6;
-            for (id ev in ad) {
-                CalendarPalette pal=palettes[calendarIndex([ev store])];
-                CGFloat pw=MIN(240,MAX(130,36+[[ev summary] sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11,YES) forKey:NSFontAttributeName]].width));
-                if (cx+pw>width-16) break;
-                LMFill(NSMakeRect(cx,top+6,pw,22),ev==selectedEvent?pal.selected:pal.fill,5);
-                LMFill(NSMakeRect(cx+5,top+11,3,12),pal.mark,1.5);
-                LMLabel([ev summary],cx+14,top+9,pw-22,11,YES,eventLabelColor(pal));
-                cx+=pw+8;
-            }
+            CalendarPalette pal=itemPalette(ev);
+            LMFill(r,[ev isEqual:selectedEvent]?pal.selected:pal.fill,5);
+            LMFill(NSMakeRect(NSMinX(r)+5,NSMinY(r)+5,3,12),pal.mark,1.5);
+            BOOL locked=[ev isOnline] && ![ev editable];
+            LMLabel([ev summary],NSMinX(r)+13,NSMinY(r)+3,NSWidth(r)-(locked?36:24),10.5,YES,eventLabelColor(pal));
+            if (locked) miniLock(NSMaxX(r)-15,NSMinY(r)+5,pal.mark);
         }
-        LMLine(side+1,top+33.5,width,top+33.5,rule,1);
+        LMLine(side+1,top+strip-.5,width,top+strip-.5,rule,1);
     }
 }
 
@@ -1458,9 +2538,44 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     LMLine(0,61.5,width,61.5,0xe0e4ec,1);
     [self drawSidebar];
     [self drawViewSwitcher];
+    [self drawSyncChip];
+    [self drawStatusBanner];
     [self drawReminderBanner];
     if (viewMode==AgendaMonthView) [self drawMonthGrid];
     else [self drawWeekOrDayHeader];
+}
+
+// ---- Mouse ----
+
+- (void)cycleColorAt:(NSPoint)point {
+    if (point.x>=side || !NSPointInRect(point,[sidebarScroll frame])) return;
+    point=[[sidebarScroll documentView] convertPoint:point fromView:self];
+    point.y+=62;
+    for (NSDictionary *row in [self calendarRows:NULL]) {
+        CGFloat y=[[row objectForKey:@"y"] doubleValue], h=[[row objectForKey:@"h"] doubleValue];
+        AgendaCalendar *calendar=[row objectForKey:@"calendar"];
+        if (!calendar || point.y<y || point.y>=y+h) continue;
+        setColorIndexForKey(calendar->key,calendar->colorIndex+1);
+        calendar->colorIndex=colorIndexForKey(calendar->key,nil);
+        CalendarLog(@"Calendar %@ color %lu",calendar->name,(unsigned long)calendar->colorIndex);
+        [self setNeedsDisplay:YES];
+        [timelineView setNeedsDisplay:YES];
+        [[sidebarScroll documentView] setNeedsDisplay:YES];
+        return;
+    }
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+    [self cycleColorAt:[self convertPoint:[event locationInWindow] fromView:nil]];
+}
+
+- (void)setCalendar:(AgendaCalendar *)calendar visible:(BOOL)visible {
+    [calendar setVisible:visible];
+    CalendarLog(@"Calendar %@ %@",calendar->name,visible?@"visible":@"hidden");
+    if (selectedEvent && ![[self eventsOn:selectedDay] containsObject:selectedEvent]) [self selectDay:selectedDay event:nil];
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+    [timelineView setNeedsDisplay:YES];
 }
 
 - (void)mouseDown:(NSEvent *)event {
@@ -1480,8 +2595,22 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
         return;
     }
 
+    // Account and status banner actions
+    CGFloat statusHeight=[self statusBannerHeight];
+    if (statusHeight && point.x>=side && point.y>=62 && point.y<62+statusHeight) {
+        CGFloat width=NSWidth([self bounds]);
+        BOOL failed, retry;
+        [self bannerMessage:&failed retry:&retry];
+        if (point.x>=width-84 && point.x<=width-16) {
+            if (retry) [accounts retryFailed];
+            [self clearToast];
+        } else if (retry && point.x>=width-170 && point.x<=width-92) { CalendarLog(@"Calendar opening account settings"); [LMAccountClient openSettings]; }
+        return;
+    }
+
     // Reminder banner actions
-    if (activeReminderEvent && point.x>=side && point.y>=62 && point.y<100) {
+    CGFloat reminderTop=62+statusHeight;
+    if (activeReminderEvent && point.x>=side && point.y>=reminderTop && point.y<reminderTop+38) {
         CGFloat width=NSWidth([self bounds]);
         if (point.x>=width-84 && point.x<=width-16) { [self dismissReminderBanner]; return; }
         if (point.x>=width-170 && point.x<=width-92) { [self snoozeReminderBanner]; return; }
@@ -1491,31 +2620,48 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     if (point.x<side) {
         CGFloat height=NSHeight([self bounds]);
         if (selectedEvent && point.y>=height-46 && point.y<=height-14) {
-            if (point.x>=14 && point.x<70) [controller editAppointment:self];
-            else if (point.x>=76 && point.x<148) [self toggleRemindersPopover:self];
+            BOOL online=[selectedEvent isOnline];
+            if (confirmingDelete) {
+                if (point.x>=14 && point.x<84) { confirmingDelete=NO; [self layoutControls]; [self setNeedsDisplay:YES]; }
+                else if (point.x>=154 && point.x<219) [self deleteSelectedEvent:self];
+                return;
+            }
+            if (point.x>=14 && point.x<70) [self editSelected];
+            else if (point.x>=76 && point.x<148) { if (!online) [self toggleRemindersPopover:self]; }
             else if (point.x>=154 && point.x<219) [self deleteSelectedEvent:self];
             return;
         }
         if (!NSPointInRect(point,[sidebarScroll frame])) return;
         point=[[sidebarScroll documentView] convertPoint:[event locationInWindow] fromView:nil];
         point.y+=62;
+        CGFloat endY;
+        NSArray *rows=[self calendarRows:&endY];
         if (point.x>=18 && point.x<214 && point.y>=132 && point.y<132+23*[self weeksShown]) {
             NSInteger day=((NSInteger)(point.y-132)/23)*7+(NSInteger)(point.x-18)/28;
             [self selectDay:shift([self firstVisibleDay],0,day) event:nil];
-        } else if (point.y>=321 && point.y<414) {
-            NSUInteger index=(point.y-321)/31;
-            id store=[manager storeForName:[calendarNames() objectAtIndex:index]];
-            [store setDisplayed:![store displayed]];
-            NSLog(@"Calendar %@ %@",[store description],[store displayed]?@"visible":@"hidden");
-            [self layoutControls];
-            [self setNeedsDisplay:YES];
-            [timelineView setNeedsDisplay:YES];
-        } else if (point.y>=497) {
-            NSArray *events=[self eventsOn:selectedDay];
-            NSUInteger index=(point.y-497)/45;
-            if (index<[events count]) {
-                [self selectDay:selectedDay event:[events objectAtIndex:index]];
-                if ([event clickCount]>1) [controller editAppointment:self];
+        } else if (point.y>=317 && point.y<endY) {
+            for (NSDictionary *row in rows) {
+                CGFloat y=[[row objectForKey:@"y"] doubleValue], h=[[row objectForKey:@"h"] doubleValue];
+                if (point.y<y || point.y>=y+h) continue;
+                AgendaCalendar *calendar=[row objectForKey:@"calendar"];
+                if (calendar) [self setCalendar:calendar visible:![calendar visible]];
+                NSString *action=[row objectForKey:@"action"];
+                if ([action length] && point.y>=y+h-32 && point.x<150) {
+                    if ([action isEqual:SideSettings]) { CalendarLog(@"Calendar opening account settings"); [LMAccountClient openSettings]; }
+                    else [accounts retryFailed];
+                }
+                break;
+            }
+        } else if (point.y>=endY+12+71) {
+            CGFloat y=endY+12+71;
+            for (AgendaItem *item in [self eventsOn:selectedDay]) {
+                CGFloat rowHeight=[self agendaRowHeight:item];
+                if (point.y<y+rowHeight) {
+                    [self selectDay:selectedDay event:item];
+                    if ([event clickCount]>1) [self editSelected];
+                    break;
+                }
+                y+=rowHeight;
             }
         }
         return;
@@ -1535,27 +2681,20 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
             return;
         }
         // All-day strip clicks
-        if ([self hasVisibleAllDayEvents] && point.y>=top && point.y<top+34 && point.x>=side+timeGutter) {
+        CGFloat strip=[self allDayStripHeight];
+        if (strip>0 && point.y>=top && point.y<top+strip && point.x>=side+timeGutter) {
+            for (NSDictionary *cell in [self allDayCells]) {
+                if (!NSPointInRect(point,[[cell objectForKey:@"rect"] rectValue])) continue;
+                AgendaItem *hit=[cell objectForKey:@"item"];
+                if (!hit) { [self openDay:[cell objectForKey:@"day"]]; return; }
+                [self selectDay:[cell objectForKey:@"day"] event:hit];
+                if ([event clickCount]>1) [self editSelected];
+                return;
+            }
             if (viewMode==AgendaWeekView) {
                 CGFloat colWidth=(width-side-timeGutter-16)/7;
                 NSUInteger col=MIN(6,(NSUInteger)((point.x-side-timeGutter)/colWidth));
-                NSCalendarDate *d=shift([self weekStartFor:selectedDay],0,(NSInteger)col);
-                NSArray *ad=[self allDayEventsOn:d];
-                id hit=[ad count]?[ad objectAtIndex:0]:nil;
-                [self selectDay:d event:hit];
-                if (hit && [event clickCount]>1) [controller editAppointment:self];
-            } else {
-                NSArray *ad=[self allDayEventsOn:selectedDay];
-                CGFloat cx=side+timeGutter+6;
-                for (id ev in ad) {
-                    CGFloat pw=MIN(240,MAX(130,36+[[ev summary] sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11,YES) forKey:NSFontAttributeName]].width));
-                    if (point.x>=cx && point.x<=cx+pw) {
-                        [self selectDay:selectedDay event:ev];
-                        if ([event clickCount]>1) [controller editAppointment:self];
-                        return;
-                    }
-                    cx+=pw+8;
-                }
+                [self selectDay:shift([self weekStartFor:selectedDay],0,(NSInteger)col) event:nil];
             }
             return;
         }
@@ -1570,20 +2709,21 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     CGFloat within=point.y-top-row*rowHeight;
     NSArray *events=[self eventsOn:day];
     NSUInteger cap=[self eventCapacity];
-    NSUInteger slots=[events count]>cap?cap-1:cap;
-    id selected=nil;
+    BOOL crowded=[events count]>cap;
+    NSUInteger slots=crowded?cap-1:cap;
+    AgendaItem *selected=nil;
     if (within>=34) {
         NSUInteger index=(within-34)/22;
         if (index<slots && index<[events count]) selected=[events objectAtIndex:index];
+        else if (crowded && index==slots) { [self openDay:day]; return; }
     }
     [self selectDay:day event:selected];
     if ([event clickCount]>1) {
-        if (selected) [controller editAppointment:self];
-        else if (within<34 || [events count]<=cap) [controller addAppointment:self];
+        if (selected) [self editSelected];
+        else if (within<34 || [events count]<=cap) [self newEventAtMinute:-1];
     }
 }
 @end
-
 // ---- Modernized Light/Dark styling & locale time controls for Edit Appointment ----
 
 static NSMutableSet *styledAppointmentWindows(void) {
@@ -1990,7 +3130,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
     [self selectDurationMinutes:durMin];
     [self updateEndLabelAndState];
     BOOL allDay=(allDayBtn && [allDayBtn state]==NSOnState);
-    NSLog(@"Calendar appointment opened: %@ (%@)%@",
+    CalendarLog(@"Calendar appointment opened: %@ (%@)%@",
         lmFormatClockMinutes(startMin), lmFormatDurationMinutes(durMin), allDay?@" [All day]":@"");
     syncing=NO;
 }
@@ -2009,7 +3149,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
         if (durText) [durText takeFloatValueFrom:durSlider];
     }
     [self updateEndLabelAndState];
-    NSLog(@"Calendar appointment time: %@ (%@)",lmFormatClockMinutes(startMin),lmFormatDurationMinutes(durMin));
+    CalendarLog(@"Calendar appointment time: %@ (%@)",lmFormatClockMinutes(startMin),lmFormatDurationMinutes(durMin));
 }
 
 - (void)startTimeChanged:(id)sender {
@@ -2035,7 +3175,7 @@ static void themeAppointmentTextView(NSScrollView *sv) {
         [origAllDayTarget performSelector:origAllDayAction withObject:sender];
     }
     [self updateEndLabelAndState];
-    NSLog(@"Calendar appointment all-day: %@",([allDayBtn state]==NSOnState)?@"ON":@"OFF");
+    CalendarLog(@"Calendar appointment all-day: %@",([allDayBtn state]==NSOnState)?@"ON":@"OFF");
 }
 
 - (void)detach {
@@ -2269,6 +3409,394 @@ static void installAppointmentDialogHook(void) {
     }
 }
 
+// ---- Event editor for online calendars (and local creation beside them) ----
+
+@interface AgendaEditorView : NSView
+@end
+@implementation AgendaEditorView
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    [LMColorWindowBg() setFill];
+    NSRectFill(dirty);
+}
+@end
+
+@implementation AgendaEventEditor
+- (NSTextField *)labelAt:(NSRect)frame text:(NSString *)text align:(NSTextAlignment)align bold:(BOOL)bold {
+    NSTextField *field=[[[NSTextField alloc] initWithFrame:frame] autorelease];
+    [field setStringValue:text?:@""];
+    [field setEditable:NO]; [field setSelectable:NO]; [field setBezeled:NO]; [field setDrawsBackground:NO];
+    [field setAlignment:align];
+    [field setFont:LMFont(12.5,bold)];
+    return field;
+}
+
+- (NSTextField *)fieldAt:(NSRect)frame text:(NSString *)text {
+    NSTextField *field=[[[NSTextField alloc] initWithFrame:frame] autorelease];
+    [field setStringValue:text?:@""];
+    [field setFont:LMFont(13,NO)];
+    [field setEditable:!readOnly];
+    return field;
+}
+
+- (NSPopUpButton *)popupAt:(NSRect)frame action:(SEL)action {
+    NSPopUpButton *pop=[[[NSPopUpButton alloc] initWithFrame:frame pullsDown:NO] autorelease];
+    [pop setFont:LMFont(12.5,NO)];
+    [pop setTarget:self];
+    [pop setAction:action];
+    return pop;
+}
+
+- (void)fillHours:(NSPopUpButton *)hour minutes:(NSPopUpButton *)minute period:(NSPopUpButton *)period {
+    for (int h=1;h<=12;h++) { [hour addItemWithTitle:[NSString stringWithFormat:@"%d",h]]; [[hour lastItem] setTag:h]; }
+    for (int m=0;m<60;m+=5) { [minute addItemWithTitle:[NSString stringWithFormat:@"%02d",m]]; [[minute lastItem] setTag:m]; }
+    [period addItemWithTitle:@"AM"]; [[period lastItem] setTag:0];
+    [period addItemWithTitle:@"PM"]; [[period lastItem] setTag:1];
+}
+
+- (void)selectMinute:(int)value in:(NSPopUpButton *)pop {
+    if ([pop indexOfItemWithTag:value]==-1) {
+        NSInteger at=[pop numberOfItems];
+        for (NSInteger i=0;i<[pop numberOfItems];i++) if ([[pop itemAtIndex:i] tag]>value) { at=i; break; }
+        [pop insertItemWithTitle:[NSString stringWithFormat:@"%02d",value] atIndex:at];
+        [[pop itemAtIndex:at] setTag:value];
+    }
+    [pop selectItemWithTag:value];
+}
+
+- (void)setTimeOf:(NSCalendarDate *)date hour:(NSPopUpButton *)hour minute:(NSPopUpButton *)minute period:(NSPopUpButton *)period {
+    int h24=(int)[date hourOfDay], h12=h24%12;
+    [hour selectItemWithTag:h12==0?12:h12];
+    [self selectMinute:(int)[date minuteOfHour] in:minute];
+    [period selectItemWithTag:h24>=12?1:0];
+}
+
+- (NSCalendarDate *)dateFromDay:(NSString *)text hour:(NSPopUpButton *)hour minute:(NSPopUpButton *)minute period:(NSPopUpButton *)period timed:(BOOL)timed {
+    NSCalendarDate *day=parseDay([text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]);
+    if (!day || !timed) return day;
+    int h12=(int)[[hour selectedItem] tag]%12, m=(int)[[minute selectedItem] tag];
+    int h24=h12+([[period selectedItem] tag]==1?12:0);
+    return atDate(day,[day dayOfMonth],h24,m);
+}
+
+- (id)initWithSurface:(AgendaSurface *)owner item:(AgendaItem *)event day:(NSCalendarDate *)day minute:(NSInteger)minute {
+    if (!(self=[super init])) return nil;
+    surface=owner;
+    item=[event retain];
+    readOnly=event && ![event editable];
+    targets=event?nil:[[owner writableCalendars] retain];
+    seedDay=[(day?:[owner selectedDay]) retain];
+    seedMinute=minute;
+    labels=[[NSMutableArray alloc] init];
+    chrome=[[NSMutableArray alloc] init];
+
+    BOOL hasDetail=[[event notes] length]>0;
+    CGFloat height=hasDetail?388:336;
+    window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,432,height)
+        styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [window setReleasedWhenClosed:NO];
+    [window setTitle:!event?@"New event":readOnly?@"Event details":@"Edit event"];
+    [window setDelegate:(id)self];
+    NSView *content=[[[AgendaEditorView alloc] initWithFrame:NSMakeRect(0,0,432,height)] autorelease];
+    [window setContentView:content];
+
+    NSString *names[]={@"Title",@"Calendar",@"",@"Starts",@"Ends",@"Location"};
+    CGFloat rows[]={20,56,0,128,164,202};
+    for (int i=0;i<6;i++) {
+        if (!rows[i] || ![names[i] length]) continue;
+        NSTextField *label=[self labelAt:NSMakeRect(10,rows[i]+4,80,20) text:names[i] align:NSRightTextAlignment bold:YES];
+        [content addSubview:label]; [labels addObject:label];
+    }
+
+    titleField=[self fieldAt:NSMakeRect(98,20,318,26) text:[event summary]];
+    [titleField setTarget:self]; [titleField setAction:@selector(save:)];
+    [content addSubview:titleField];
+
+    calendarPop=[self popupAt:NSMakeRect(98,56,318,26) action:@selector(calendarChanged:)];
+    if (event) {
+        NSString *name=[event accountName].length?[NSString stringWithFormat:@"%@ — %@",[event calendarName],[event accountName]]:[event calendarName];
+        [calendarPop addItemWithTitle:name];
+        [calendarPop setEnabled:NO];
+    } else {
+        for (AgendaCalendar *calendar in targets) {
+            NSString *title=calendar->online && [calendar->account length]?[NSString stringWithFormat:@"%@ — %@",calendar->name,calendar->account]:calendar->name;
+            [calendarPop addItemWithTitle:title];
+        }
+        NSString *last=[[NSUserDefaults standardUserDefaults] stringForKey:@"LumenCalendarLastWritable"];
+        for (NSUInteger i=0;i<[targets count];i++)
+            if ([((AgendaCalendar *)[targets objectAtIndex:i])->key isEqual:last]) [calendarPop selectItemAtIndex:i];
+    }
+    [content addSubview:calendarPop];
+
+    allDayButton=[[[NSButton alloc] initWithFrame:NSMakeRect(98,92,120,22)] autorelease];
+    [allDayButton setTarget:self]; [allDayButton setAction:@selector(allDayChanged:)];
+    refreshSwitchButton(allDayButton,@"All day");
+    [allDayButton setEnabled:!readOnly];
+    [content addSubview:allDayButton];
+
+    startDayField=[self fieldAt:NSMakeRect(98,128,112,26) text:@""];
+    endDayField=[self fieldAt:NSMakeRect(98,164,112,26) text:@""];
+    [startDayField setDelegate:(id)self]; [endDayField setDelegate:(id)self];
+    [content addSubview:startDayField]; [content addSubview:endDayField];
+    NSPopUpButton **pops[]={&startHour,&startMinute,&startPeriod,&endHour,&endMinute,&endPeriod};
+    CGFloat rowY[]={128,128,128,164,164,164}, popX[]={214,282,346,214,282,346}, popW[]={58,58,70,58,58,70};
+    for (int i=0;i<6;i++) {
+        *pops[i]=[self popupAt:NSMakeRect(popX[i],rowY[i],popW[i],26) action:i<3?@selector(startChanged:):@selector(endChanged:)];
+        [content addSubview:*pops[i]];
+    }
+    [self fillHours:startHour minutes:startMinute period:startPeriod];
+    [self fillHours:endHour minutes:endMinute period:endPeriod];
+    for (int row=0;row<2;row++) {
+        NSTextField *colon=[self labelAt:NSMakeRect(272,rowY[row*3]+3,10,20) text:@":" align:NSCenterTextAlignment bold:YES];
+        [content addSubview:colon]; [labels addObject:colon];
+    }
+
+    locationField=[self fieldAt:NSMakeRect(98,202,318,26) text:[event location]];
+    [content addSubview:locationField];
+
+    CGFloat y=240;
+    if (hasDetail) {
+        NSTextField *label=[self labelAt:NSMakeRect(10,y+2,80,20) text:@"Details" align:NSRightTextAlignment bold:YES];
+        [content addSubview:label]; [labels addObject:label];
+        detailLabel=[self labelAt:NSMakeRect(98,y+2,318,50) text:[event notes] align:NSLeftTextAlignment bold:NO];
+        [[detailLabel cell] setWraps:YES];
+        [content addSubview:detailLabel];
+        y+=58;
+    }
+    messageLabel=[self labelAt:NSMakeRect(98,y,318,34) text:@"" align:NSLeftTextAlignment bold:NO];
+    [[messageLabel cell] setWraps:YES];
+    [messageLabel setFont:LMFont(11.5,NO)];
+    [content addSubview:messageLabel];
+    if (readOnly) [messageLabel setStringValue:[event restricted]?@"This event is restricted by its owner and can’t be changed here.":@"This calendar is read only."];
+
+    CGFloat by=height-46;
+    cancelButton=[[[NSButton alloc] initWithFrame:NSMakeRect(238,by,84,28)] autorelease];
+    [cancelButton setTitle:readOnly?@"Close":@"Cancel"]; [cancelButton setKeyEquivalent:@"\033"];
+    [cancelButton setTarget:self]; [cancelButton setAction:@selector(cancel:)];
+    [content addSubview:cancelButton];
+    saveButton=[[[NSButton alloc] initWithFrame:NSMakeRect(332,by,84,28)] autorelease];
+    [saveButton setTitle:@"Save"]; [saveButton setKeyEquivalent:@"\r"];
+    [saveButton setTarget:self]; [saveButton setAction:@selector(save:)];
+    [saveButton setEnabled:!readOnly];
+    if (readOnly) [saveButton setHidden:YES];
+    [content addSubview:saveButton];
+    if (event && !readOnly) {
+        deleteButton=[[[NSButton alloc] initWithFrame:NSMakeRect(16,by,84,28)] autorelease];
+        [deleteButton setTitle:@"Delete"];
+        [deleteButton setTarget:self]; [deleteButton setAction:@selector(remove:)];
+        [content addSubview:deleteButton];
+    }
+
+    [self seedControls];
+    [self applyTheme];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+    return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [item release]; [targets release]; [seedDay release]; [window release]; [labels release]; [chrome release]; [lastStart release];
+    [super dealloc];
+}
+
+- (void)seedControls {
+    NSCalendarDate *start, *end;
+    BOOL allDay=NO;
+    if (item) {
+        allDay=[item allDay];
+        start=[item start];
+        if (allDay) {
+            end=shift(midnight(start),0,MAX(1,[item durationMinutes]/1440)-1);
+        } else {
+            int dur=MAX(1,[item durationMinutes]);
+            end=[start dateByAddingYears:0 months:0 days:0 hours:0 minutes:dur seconds:0];
+        }
+    } else {
+        NSInteger minute=seedMinute>=0?seedMinute:(getenv("LUMEN_CALENDAR_TEST_DATE")?10*60:(NSInteger)([[NSCalendarDate calendarDate] hourOfDay]*60+60));
+        if (minute>=23*60) minute=23*60;
+        minute=(minute/30)*30;
+        start=atDate(seedDay,[seedDay dayOfMonth],(int)(minute/60),(int)(minute%60));
+        end=[start dateByAddingYears:0 months:0 days:0 hours:1 minutes:0 seconds:0];
+    }
+    syncing=YES;
+    [allDayButton setState:allDay?NSOnState:NSOffState];
+    [startDayField setStringValue:isoDay(start)];
+    [endDayField setStringValue:isoDay(end)];
+    [self setTimeOf:start hour:startHour minute:startMinute period:startPeriod];
+    [self setTimeOf:end hour:endHour minute:endMinute period:endPeriod];
+    syncing=NO;
+    lastStart=[start retain];
+    [self updateEnabled];
+}
+
+- (void)updateEnabled {
+    BOOL allDay=[allDayButton state]==NSOnState;
+    BOOL timed=!allDay && !readOnly && !saving;
+    for (NSPopUpButton *pop in [NSArray arrayWithObjects:startHour,startMinute,startPeriod,endHour,endMinute,endPeriod,nil]) {
+        [pop setEnabled:timed];
+        [pop setHidden:allDay];
+    }
+    [self applyTheme];
+}
+
+- (void)applyTheme {
+    NSColor *bg=LMColorSurfaceBg(), *fg=LMColorInk(), *dim=LMColorMuted();
+    [window setBackgroundColor:LMColorWindowBg()];
+    for (NSTextField *label in labels) { [label setTextColor:dim]; [label setNeedsDisplay:YES]; }
+    [detailLabel setTextColor:fg];
+    for (NSTextField *field in [NSArray arrayWithObjects:titleField,locationField,startDayField,endDayField,nil]) {
+        [field setDrawsBackground:YES];
+        [field setBackgroundColor:bg];
+        [field setTextColor:fg];
+        [field setNeedsDisplay:YES];
+    }
+    for (NSPopUpButton *pop in [NSArray arrayWithObjects:calendarPop,startHour,startMinute,startPeriod,endHour,endMinute,endPeriod,nil])
+        refreshPopUpChevron(pop);
+    refreshSwitchButton(allDayButton,@"All day");
+    [[window contentView] setNeedsDisplay:YES];
+}
+
+- (void)appearanceChanged:(NSNotification *)note { [self applyTheme]; }
+
+- (void)show {
+    [window center];
+    [window makeKeyAndOrderFront:nil];
+    [window makeFirstResponder:titleField];
+    CalendarLog(@"Calendar editor opened: %@",item?[item summary]:@"new event");
+}
+
+- (void)bringToFront { [window makeKeyAndOrderFront:nil]; }
+
+- (void)close {
+    if (!window) return;
+    NSWindow *closing=window;
+    window=nil;
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [closing setDelegate:nil];
+    [closing orderOut:nil];
+    [closing autorelease];
+    AgendaSurface *owner=surface;
+    surface=nil;
+    [owner editorClosed:self];
+}
+
+- (void)windowWillClose:(NSNotification *)note {
+    [self close];
+}
+
+- (void)cancel:(id)sender { [self close]; }
+
+- (void)calendarChanged:(id)sender {}
+
+- (void)allDayChanged:(id)sender {
+    [self updateEnabled];
+}
+
+// Moving the start keeps the duration, as in most calendars.
+- (void)startChanged:(id)sender {
+    if (syncing) return;
+    BOOL allDay=[allDayButton state]==NSOnState;
+    NSCalendarDate *start=[self dateFromDay:[startDayField stringValue] hour:startHour minute:startMinute period:startPeriod timed:!allDay];
+    NSCalendarDate *end=[self dateFromDay:[endDayField stringValue] hour:endHour minute:endMinute period:endPeriod timed:!allDay];
+    if (!start || !end || !lastStart) return;
+    NSTimeInterval delta=[start timeIntervalSinceDate:lastStart];
+    NSCalendarDate *moved=allDay?shift(end,0,(NSInteger)llround(delta/86400.0)):[end dateByAddingYears:0 months:0 days:0 hours:0 minutes:0 seconds:(int)delta];
+    [lastStart release]; lastStart=[start retain];
+    syncing=YES;
+    [endDayField setStringValue:isoDay(moved)];
+    [self setTimeOf:moved hour:endHour minute:endMinute period:endPeriod];
+    syncing=NO;
+}
+
+- (void)endChanged:(id)sender {}
+
+- (void)controlTextDidEndEditing:(NSNotification *)note {
+    if ([note object]==startDayField) [self startChanged:nil];
+}
+
+- (void)setBusy:(BOOL)busy message:(NSString *)text failed:(BOOL)failed {
+    saving=busy;
+    [saveButton setEnabled:!busy && !readOnly];
+    [deleteButton setEnabled:!busy];
+    [titleField setEditable:!busy && !readOnly];
+    [locationField setEditable:!busy && !readOnly];
+    [startDayField setEditable:!busy && !readOnly];
+    [endDayField setEditable:!busy && !readOnly];
+    [allDayButton setEnabled:!busy && !readOnly];
+    [messageLabel setStringValue:text?:@""];
+    [messageLabel setTextColor:failed?LMRawColor(0xd63e4c):LMColorMuted()];
+    [self updateEnabled];
+}
+
+- (NSString *)gather:(NSString **)title start:(NSCalendarDate **)start end:(NSCalendarDate **)end allDay:(BOOL *)allDay {
+    *allDay=[allDayButton state]==NSOnState;
+    *title=[[titleField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![*title length]) return @"Enter a title for the event.";
+    if ([*title length]>512 || [[locationField stringValue] length]>512) return @"The title and location can be 512 characters at most.";
+    *start=[self dateFromDay:[startDayField stringValue] hour:startHour minute:startMinute period:startPeriod timed:!*allDay];
+    *end=[self dateFromDay:[endDayField stringValue] hour:endHour minute:endMinute period:endPeriod timed:!*allDay];
+    if (!*start || !*end) return @"Enter dates as year-month-day, for example 2026-12-14.";
+    if (*allDay) {
+        if ([*end compare:*start]==NSOrderedAscending) return @"The last day can’t be before the first day.";
+        *end=shift(*end,0,1);
+    } else if ([*end compare:*start]!=NSOrderedDescending) return @"The event must end after it starts.";
+    return nil;
+}
+
+- (void)save:(id)sender {
+    if (readOnly) { [self close]; return; }
+    if (saving) return;
+    NSString *title; NSCalendarDate *start, *end; BOOL allDay;
+    NSString *problem=[self gather:&title start:&start end:&end allDay:&allDay];
+    if (problem) { [self setBusy:NO message:problem failed:YES]; return; }
+    NSString *location=[[locationField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    AgendaCalendar *target=item?[item calendar]:[targets objectAtIndex:MAX(0,[calendarPop indexOfSelectedItem])];
+    if (!item) {
+        [[NSUserDefaults standardUserDefaults] setObject:target->key forKey:@"LumenCalendarLastWritable"];
+    }
+    int minutes=(int)MAX(1,llround([end timeIntervalSinceDate:start]/60.0));
+    if (item && [item isOnline] && [title isEqual:[item summary]] && [location isEqual:[item location]] && allDay==[item allDay]
+        && [start isEqual:[item start]] && minutes==[item durationMinutes]) { [self close]; return; }
+    if (!target->online) {
+        AgendaSurface *owner=surface;
+        if ([owner createLocalEventIn:target title:title start:start minutes:allDay?(int)MAX(1440,minutes):minutes allDay:allDay location:location]) [self close];
+        else [self setBusy:NO message:@"The calendar could not store this event." failed:YES];
+        return;
+    }
+    NSArray *values=[NSArray arrayWithObjects:title,allDay?isoDay(start):isoMoment(start),allDay?isoDay(end):isoMoment(end),location,nil];
+    [self setBusy:YES message:@"Saving…" failed:NO];
+    [[surface accounts] writeCalendar:target action:item?@"edit":@"create" item:item values:values target:self selector:@selector(writeFinished:)];
+}
+
+- (void)remove:(id)sender {
+    if (saving || !item) return;
+    if (!armed) {
+        armed=YES;
+        [deleteButton setTitle:@"Confirm"];
+        [messageLabel setStringValue:@"Click Confirm to delete this event from the calendar."];
+        [messageLabel setTextColor:LMRawColor(0xd63e4c)];
+        return;
+    }
+    [self setBusy:YES message:@"Deleting…" failed:NO];
+    [[surface accounts] writeCalendar:[item calendar] action:@"delete" item:item values:nil target:self selector:@selector(writeFinished:)];
+}
+
+- (void)writeFinished:(NSDictionary *)reply {
+    AgendaSurface *owner=surface;
+    NSString *failure=[reply objectForKey:@"error"];
+    if (failure) {
+        if (!window) { [owner showToast:failure error:YES]; return; }
+        armed=NO;
+        [deleteButton setTitle:@"Delete"];
+        [self setBusy:NO message:failure failed:YES];
+        return;
+    }
+    NSString *status=[reply objectForKey:@"status"];
+    [self close];
+    [owner showToast:[status isKindOfClass:[NSString class]]&&[status length]?status:@"Change sent to the calendar." error:NO];
+}
+@end
+
 @interface AgendaDemo : NSObject
 @end
 
@@ -2317,7 +3845,7 @@ static void installAppointmentDialogHook(void) {
     // its final native toplevel only after the replacement surface is ready.
     BOOL native=getenv("LUMEN_NATIVE")!=NULL;
     if (native) [window orderOut:nil];
-    [window setContentMinSize:NSMakeSize(900,500)];
+    [window setContentMinSize:NSMakeSize(735,440)];
     [window setContentSize:NSMakeSize(MIN(1260,NSWidth(screen)-36),MIN(790,NSHeight(screen)-105))];
     [window setResizeIncrements:NSMakeSize(1,1)];
     NSView *root=[window contentView];

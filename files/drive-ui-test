@@ -1,0 +1,47 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode=${LUMEN_TEST_APPEARANCE:-light}
+case $mode in light) out=build/drive-ui ;; dark) out=build/drive-ui-dark ;; *) exit 2 ;; esac
+mkdir -p "$out"
+podman run -e LUMEN_TEST_APPEARANCE="$mode" --init -i --rm -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" --network=none -v "$PWD:/source:ro" -v "$PWD/$out:/out" \
+ "${LUMEN_TEST_IMAGE:-localhost/lumen-goa-test}" xvfb-run -a -s '-screen 0 1440x960x24' bash -e <<'TEST'
+cd /work
+cp -r /source/{files,kit} .
+bash files/compile
+cp -r build/files/FilesDemo.bundle /opt/
+export LUMEN_FILES_TEST=1 LUMEN_DESKTOP=1 LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 LUMEN_RUN=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) HOME=$(mktemp -d)
+echo "$LUMEN_TEST_APPEARANCE 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+mkdir -p /tmp/work/{Projects,Design,Archive} /tmp/home/{Pictures,Travel}
+echo 'Field notes' > /tmp/work/'Field notes.txt'
+echo 'URL=https://docs.google.com/document/d/example' > /tmp/work/'Design review.url'
+echo '{"Google Drive · alex@studio.example":{"provider":"rclone","path":"/tmp/work"},"Google Drive · sam@home.example":{"provider":"rclone","path":"/tmp/home"}}' > "$LUMEN_RUN/drives.json"
+bash files/start >/out/files.log 2>&1 &
+win=$(timeout 15 xdotool search --sync --onlyvisible --name '^Files' | head -1)
+test -n "$win"
+xdotool windowfocus "$win" sleep .6 mousemove --window "$win" 89 286 click 1 sleep .7
+import -window "$win" /out/drive.png
+xdotool mousemove --window "$win" 90 320 click 1 sleep .7
+import -window "$win" /out/other.png
+# Exercise a large root and search beyond the first screen. Switching away
+# and back forces a new enumeration through the same code as a mounted Drive.
+xdotool mousemove --window "$win" 89 286 click 1 sleep .6
+python3 -c 'from pathlib import Path
+for i in range(9998): Path(f"/tmp/home/Archive-{i:05d}.txt").touch()'
+xdotool mousemove --window "$win" 90 320 click 1
+for _ in {1..150}; do grep -Fq '10000 items, query <>' /out/files.log && break; sleep .1; done
+grep -F '10000 items, query <>' /out/files.log
+xdotool mousemove --window "$win" 980 30 click 1 sleep .2 type --delay 70 '09997'
+for _ in {1..150}; do grep -Fq '1 items, query <09997>' /out/files.log && break; sleep .1; done
+grep -F '1 items, query <09997>' /out/files.log
+import -window "$win" /out/search.png
+xdotool key Escape sleep .8
+echo '{}' > "$LUMEN_RUN/drives.json"
+sleep 3.2
+import -window "$win" /out/removed.png
+grep -F 'Files: Google Drive · alex@studio.example, 5 items' /out/files.log
+grep -F 'Files: Google Drive · sam@home.example, 2 items' /out/files.log
+if grep 'Files: ' /out/files.log | tail -1 | grep -F 'Google Drive'; then exit 1; fi
+! grep -Ei 'uncaught|exception' /out/files.log
+TEST

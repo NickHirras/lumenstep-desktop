@@ -14,6 +14,7 @@ import power
 import wifi
 import input_devices
 import user_profile
+from online_accounts import OnlineAccounts
 from preferences import SIZES
 import appearance as A
 import threading
@@ -26,6 +27,9 @@ RUNTIME = Path(os.getenv('LUMEN_RUN', os.environ['XDG_RUNTIME_DIR']))
 TERMINAL = Path.home() / '.config/lumenstep-terminal.json'
 IDLE = Path.home() / '.config/lumenstep-idle'
 DELAYS = (60, 300, 600, 900, 1800, 0)
+# Names accepted by show() and by the show-settings request file.
+PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
+             desktop=7, defaults=8, accounts=9, input=10, users=11)
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
 
@@ -129,6 +133,9 @@ class Settings:
                        and (RUNTIME / "input-config/rc.xml").is_file() else None)
         self.process = self.channel = None
         self.last = None
+        # Accounts belong to the installed personal session. Preview stays offline.
+        self.online = OnlineAccounts(PERSONAL and os.getenv('LUMEN_INSTALLED') == '1', GLib.idle_add,
+                                     lambda: self.publish() if self.channel else None)
         self.profile = {}
         self.profile_busy = False
         self.gallery = {}
@@ -392,7 +399,11 @@ class Settings:
         return False
 
     def show(self, page=0):
+        if isinstance(page, str):
+            page = PAGES.get(page.strip().lower(), 0)
         self.popover.popdown()
+        if page == PAGES['accounts']:
+            self.online.refresh()
         if self.channel and self.process.poll() is None:
             self.publish(page)
             subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
@@ -471,8 +482,8 @@ class Settings:
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
                     inputs=self.inputs.snapshot() if self.inputs else {},
-                    seat=SEAT, manager=bool(NM), accounts=bool(os.getenv('LUMEN_INSTALLED')
-                    and self.desktop.accounts_panel.exists()), note=self.note, defaults=self.defaults,
+                    seat=SEAT, manager=bool(NM), accounts=self.online.enabled, online=self.online.snapshot(),
+                    note=self.note, defaults=self.defaults,
                     brightness=(state['backlight'] or {}).get('percent'),
                     lid=power.format_lid(state['lid']), battery=power.format_battery(state['battery']),
                     idle=DELAYS.index(delay) if delay in DELAYS else 2,
@@ -632,8 +643,8 @@ class Settings:
                 self.note = 'Restart Terminal to apply its new font.'
             elif key == 'resetTheme':
                 a.reset()
-            elif key == 'accounts' and self.desktop.accounts_panel.exists() and os.getenv('LUMEN_INSTALLED'):
-                self.desktop.online_accounts()
+            elif key.startswith('accounts.'):
+                self.online.action(key[9:], value)
             elif key == 'lock' and SEAT:
                 self.lock()
             elif key == 'idle' and SEAT and PERSONAL:

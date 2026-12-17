@@ -1,3 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 FROM localhost/lumen-desktop:latest
-RUN apt-get update && apt-get install -y --no-install-recommends wf-recorder ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends wf-recorder ffmpeg mesa-va-drivers && rm -rf /var/lib/apt/lists/*
+# The connected Mail fixture follows the installed path for desktop bundles.
+RUN mkdir -p /usr/lib/lumenstep/opt && ln -s /opt/LumenHeader.bundle /opt/LumenMenus.bundle /usr/lib/lumenstep/opt/

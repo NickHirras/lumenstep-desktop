@@ -1,28 +1,40 @@
 # Online Accounts for LumenStep
 
-The full Debian desktop includes **lumenstep-accounts**. It uses GNOME Online Accounts (GOA) and Evolution Data Server (EDS) without installing the GNOME desktop shell. No LumenStep Google Cloud registration or user-created API key is required. Google and the distribution's provider can still impose access policies and quotas. The demo and preview stay offline.
+In a full personal LumenStep session the account service starts at login. Open **System Settings → Online Accounts**. You can leave the apps open while connecting. The first discovery of calendars and address books may take a few minutes. The disposable preview and standard demo stay offline.
 
-## Connect in an installed session
+## Connect an account
 
-1. Sign in to **LumenStep**. You need a working default web browser, user D-Bus and an unlocked Secret Service keyring. Open **System Settings → Online Accounts → Open Online Accounts** or select **Online Accounts** from the LumenStep menu.
-2. In the GNUstep panel choose **Manage Accounts**, add Google in the system provider dialog and complete consent. Return and choose **Reload**. Pick the account, enable only the services you want and reload when Evolution has populated its sources. These switches affect every app that uses the same GOA account.
-3. Select the calendar and address book. Choose **Start sync** and open or restart Mail, Contacts and Calendar. Use each app's **Google** menu. Existing windows stay tied to their original account. Use **Sync now** to request a refresh and **Reload** to see status. The worker refreshes every five minutes. Closing the panel leaves it running. Start it explicitly each login.
-4. For Drive, enable **Google Drive** and select **Mount in Files**. Mounted Google volumes appear in the Files sidebar. This works independently of starting sync. Debian 13's GVfs package includes the Google backend. Sid's tested gvfs-backends 1.62.0 lacks it. **Backend missing** means local Drive browsing is unavailable. Check the GVfs FUSE mount under `$XDG_RUNTIME_DIR/gvfs` and the user session if mounting fails.
+- **Google, CalDAV or CardDAV** opens the distribution’s account tool. Choose Google or the compatible WebDAV provider and complete sign-in. Google uses your browser. GNOME Online Accounts (GOA) owns these credentials. Check the system provider if a service is missing or disabled. LumenStep uses Evolution Data Server (EDS) to discover the address books and calendars associated with each account.
+- **Add Mail Account** accepts a TLS mail server and SMTP server with a shared username and password. The incoming login is checked before the password goes into Secret Service. SMTP is checked when sending. Default ports are 993 for IMAP, 995 for POP and 587 for SMTP. Ports 143, 110, 587 and 25 require STARTTLS or STLS. Other ports use TLS on connection. Use Google sign-in for Gmail.
+- The switches on each card control access in LumenStep. Select **Drive** to authorize rclone separately in the browser. Choose the same Google identity shown on the card. You can connect more than one Drive.
 
-| Service | What you can do |
+A working browser, session D-Bus and unlocked keyring are required for Google sign-in. The normal desktop needs no Google Cloud project or API keys. Google or a Workspace administrator can restrict available services.
+
+## Work with connected data
+
+| App | Behavior |
 | --- | --- |
-| Mail | View up to 25 recent Inbox and 10 Sent messages, send plain text to one recipient, mark read or unread and toggle stars. Camel uses Gmail IMAP and SMTP over TLS with GOA OAuth. Messages above 12 MiB are skipped. No attachment editor or full mailbox mirror. |
-| Contacts | View the chosen Evolution book. Create, edit or delete a contact. Edits cover names, first email and mobile phone. |
-| Calendar | See the next 30 days, create events and edit or delete supported personal events. Recurrences and meetings with attendees or organizers are protected. Use ISO dates with an exclusive end or timestamps with timezone offsets. |
-| Drive | Browse the mounted filesystem and copy files subject to GVfs permissions. This is online access. There is no offline mirror. Native Google document formats and some filesystem operations may be unsupported. Files operations can change remote data immediately, outside the sync approval queue. |
+| Mail | Browse IMAP folders, including Gmail’s All Mail when exposed by IMAP. Newest headers arrive first. Scroll for older pages or search the selected mailbox on the server. Bodies and attachments load on demand. Reading leaves flags unchanged. Use Mark Read or Mark Unread and Star to change them. Compose, reply and forward send plain text to one recipient. Drafts stay local. HTML appears as text and links are shown as text. Sending attachments is unavailable. Individual downloads are limited to 25 MB. SMTP delivery does not guarantee an automatic Sent copy on independent servers. |
+| POP | Browse by page with a local header cache. Search covers the latest 200 messages. Read and star state stay on this computer. LumenStep does not delete mail from the server. |
+| Contacts | Select an address book under its account. Search across that book and export a card. Online changes cover first and last names, primary email and mobile. Lists, favorites, photos and importing vCards remain local features. |
+| Calendar | See online and local events in the same month, week and day views. Show or hide individual calendars. Create or change personal events on writable calendars. Recurrences, meetings with attendees or organizers and protected events are read-only here. Local reminders remain available. |
+| Files | Choose a Google Drive by its account address. Folder search stays in the open directory. Open a file or press Space to fetch it. Supported Google document shortcuts open in the browser. |
 
-## Data and recovery
+### Drive and large folders
 
-One account and source selection syncs at a time. Stop sync before switching. LumenStep asks you to review each queued mail, contact or calendar change. Check the account, target and values. Evolution can accept changes into its local cache before Google's server confirms them. If a result is unknown, check Google before re-entering it. Attempted changes are never blindly replayed by LumenStep. Evolution manages its own synchronization.
+The desktop manages one [rclone mount](https://rclone.org/commands/rclone_mount/) per enabled Google account. It uses separate keyring items, private runtime configurations, FUSE mount points and persistent write caches. Existing personal rclone remotes are untouched. Existing GVfs Google mounts can also appear in Files. The installed packages include rclone and FUSE on Debian 13 and Sid.
 
-GOA owns the login and keyring. LumenStep stores plaintext snapshots, Camel data and queues under `~/.local/share/lumenstep/online-accounts/goa/`, separated by account and selection. Protect your user account and disk. The private session directory contains a socket, snapshots and mount metadata. Other processes running as you can access those files. EDS and GVfs can maintain their own caches.
+This is online filesystem access. Saves upload in the background and can change remote content without a separate approval window. Check important transfers online before signing out, disabling Drive or removing the account. Avoid editing the same file concurrently on two devices. Pending writes can resume when the same account reconnects. Do not erase the transfer cache while changes may be pending.
 
-**Stop sync** ends the LumenStep worker. Close app windows to clear displayed data. Drive mounts and other apps using GOA are independent. **Remove account** in the panel disconnects that GOA account system-wide and erases its LumenStep cache and pending queue. Removing an account externally may leave caches. Neither removes the originals at Google. Review access separately in [Google Account connections](https://myaccount.google.com/connections).
+[Drive allows duplicate names](https://rclone.org/drive/#limitations) that a path-based filesystem cannot reliably distinguish within a folder. Resolve these in the Google web interface before changing either item. Use the web interface for sharing, version history, full-Drive search and native Google document editing. Large transfers or uncached previews can take time.
+
+## Confirmation, storage and recovery
+
+Review the account, destination and contents of online Mail, Contacts and Calendar changes in **Confirm Change**. Closing the confirmation cancels the request. EDS may accept a change locally before the server confirms it. Check uncertain results against the provider, especially Sent. The library records attempted changes before submission and blocks duplicate unconfirmed requests. It does not automatically replay them.
+
+Recent pages and identifiers for unconfirmed changes are plaintext under the private directory `~/.local/share/lumenstep/library/`. Mail drafts are under `$XDG_STATE_HOME/lumenstep/mail/drafts/` (normally `~/.local/state/lumenstep/mail/drafts/`). EDS, GOA and GVfs manage additional state. Other programs running as you can read local data, including temporary Drive credentials while mounted. Protect the Linux account and disk. The account service and local snapshots used by older builds are separate. Check old pending changes before retiring that data.
+
+**Disconnect** disables GOA services in LumenStep. The underlying GOA account remains available to other applications. Disconnecting an independent mail account removes its configuration and password. Disabling Drive removes its dedicated keyring entry. Cached pages, drafts and transfer data may remain. Disconnecting does not delete provider data. Manage system accounts through the provider tool and review or revoke grants separately in [Google Account connections](https://myaccount.google.com/connections).
 
 ## Optional direct Google API client
 
@@ -118,7 +130,7 @@ Results can be incomplete at these limits. Details are capped at 32,768 characte
 
 ## Offline checks
 
-After `./lumen packages both`, run `bash google/check` and `LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test`. These exercise the packaged bridge, disposable Evolution sources, fake Camel credentials, GOA routing, Drive fixtures and native windows. Real Google sign-in and a live Drive mount need separate verification.
+After `./lumen packages both`, run `bash google/check` and `LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test`. These exercise the packaged bridge, disposable Evolution sources, loopback IMAP, POP and SMTP servers, GOA routing, Drive fixtures and native windows. Run `bash google/connected-test` for packaged Wayland windows with synthetic accounts. Run `bash google/review-test` to exercise approval and cancellation. The individual app scripts are `bash gnumail/online-test`, `bash calendar/online-test`, `bash contacts/online-test`, `bash files/drive-ui-test` and `bash desktop/accounts-ui-test`. Real Google sign-in, delivery and Drive access require the maintainer walkthrough.
 
 Use synthetic fixtures only. No personal account or live Google API requests are involved. The last two commands require a local `localhost/lumen-desktop` image and the built theme.
 

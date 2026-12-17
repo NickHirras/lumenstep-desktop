@@ -205,6 +205,7 @@ static BOOL isCodeExtension(NSString *ext)
 static NSString *kind(FSNode *node)
 {
     if ([node isDirectory]) return @"Folder";
+    if (driveRoot([node path]) && [extension(node) isEqual:@"url"]) return @"Web shortcut";
     NSDictionary *types = [NSDictionary dictionaryWithObjectsAndKeys:
         @"PNG image", @"png",
         @"JPEG image", @"jpg",
@@ -316,7 +317,8 @@ static NSString *relativeDisplayPath(NSString *path)
 {
     NSString *root = [documentsRoot() stringByResolvingSymlinksInPath];
     NSString *real = [path stringByResolvingSymlinksInPath];
-    NSString *rootName = [root lastPathComponent];
+    root = driveRoot(real) ?: root;
+    NSString *rootName = displayPathName(root);
     if ([real isEqual:root]) return rootName;
     if ([real hasPrefix:[root stringByAppendingString:@"/"]]) {
         NSString *rel = [real substringFromIndex:[root length] + 1];

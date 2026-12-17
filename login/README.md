@@ -27,7 +27,7 @@ The marker `~/.lumenstep-imported-v1` prevents future logins from restoring dele
 
 ## Online Accounts
 
-The full desktop includes Online Accounts. In a normal login open **System Settings → Online Accounts** to connect Google using GNOME Online Accounts. You need a browser and an unlocked keyring. Start sync and reopen Mail, Contacts and Calendar. Mount Drive separately. Preview stays offline. See `/usr/share/doc/lumenstep-accounts/README.md`.
+The full desktop starts the account service at login. Open **System Settings → Online Accounts** to connect Google, a compatible WebDAV calendar or address book, or an IMAP or POP mailbox with SMTP. Google sign-in needs a browser and an unlocked keyring. Open apps update automatically. Enable **Drive** on each Google account and complete its separate rclone sign-in to see that address in Files. Preview stays offline. See [Online Accounts](../google/README.md) or `/usr/share/doc/lumenstep-accounts/README.md` for limitations and recovery.
 
 ## Lumen Greeter
 
@@ -148,12 +148,12 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | Package | Contents |
 | --- | --- |
 | `lumenstep-session` | Login entries, seat launcher and optional isolated preview |
-| `lumenstep-accounts` | Native Online Accounts panel, GOA and Evolution bridge, GVfs mounts |
+| `lumenstep-accounts` | Online Accounts service, GOA and Evolution, mail protocols and rclone mounts |
 | `lumenstep-google` | Optional standalone Google SDK client for developers |
 | `lumenstep-compositor` | Private labwc and patched wlroots |
 | `lumenstep-shell` | Panel, application menus, dock, wallpaper, decorations, screenshot/screencast applet and sample data |
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menu bridge and Lumen |
-| `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Integrations with Debian's GWorkspace, SimpleAgenda, AddressManager and GNUMail |
+| `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | GWorkspace, SimpleAgenda, AddressManager and native LumenMail with GNUMail for local mailboxes |
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |
 | `lumenstep-controls`, `-store` | Controls gallery and Store |
 | `lumenstep-greeter` | GNUstep login on Wayland using greetd and the system PAM policy |

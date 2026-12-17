@@ -6,12 +6,23 @@ import signal
 import socketserver
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 
 from model import FORMS, Conflict, validate
+
+
+def log_error(service, op, exc):
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+    tb = traceback.extract_tb(getattr(exc, "__traceback__", None))
+    where = f"{Path(tb[-1].filename).name}:{tb[-1].lineno}" if tb else "unknown"
+    # Exceptions may include message bodies, file names or credentials.
+    print(f"[{stamp}] {service} {op} failed ({type(exc).__name__} at {where})",
+          file=sys.stderr, flush=True)
 
 
 def atomic(path, data):
@@ -103,7 +114,8 @@ class Sync:
                 self.db.execute("INSERT OR REPLACE INTO snapshots VALUES(?,?,?)",
                                 (service, stamp, json.dumps(rows)))
             self.status[service] = "Synced"
-        except Exception:
+        except Exception as exc:
+            log_error(service, "pull", exc)
             self.status[service] = "Refresh failed · cached data"
         self.publish(service)
 
@@ -123,6 +135,7 @@ class Sync:
             try:
                 self.google.push(service, action, **payload)
             except Exception as exc:
+                log_error(service, f"push:{action}", exc)
                 state = "unknown"
                 if isinstance(exc, Conflict):
                     state = "conflict"

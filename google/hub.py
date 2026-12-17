@@ -1,0 +1,431 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Per-login library. No GOA credentials, keyring handles or EDS objects cross the socket."""
+import contextlib
+import json
+import os
+import socketserver
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from eds import E, Conflict, digest, sources
+from library_eds import Book
+from model import ACTIONS, FORMS
+from profiles import ROOT, Notice, accounts, control, password, private, save, settings
+
+
+def notify(runtime):
+    save(runtime / "library.changed", uuid.uuid4().hex)
+
+
+def review(source, req):
+    """Present verified target data and proposed values through a private pipe."""
+    action = req["action"]
+    if action not in ACTIONS[source.service]:
+        raise Notice("That change is unavailable.")
+    noun = {"mail": "message", "calendar": "event", "contacts": "contact"}[source.service]
+    prompts = {"send": ("Send this message?", "Send"),
+               "create": (f"Create this {noun}?", "Create"),
+               "edit": (f"Save changes to this {noun}?", "Save"),
+               "delete": (f"Delete this {noun}?", "Delete"),
+               "read": ("Mark this message as read?", "Mark Read"),
+               "unread": ("Mark this message as unread?", "Mark Unread"),
+               "star": ("Star this message?", "Star"),
+               "unstar": ("Remove this star?", "Remove Star")}
+    heading, button = prompts[action]
+    details = []
+    if action not in ("create", "send"):
+        existing = source.query(dict(op="get", id=req["id"], source=source.info["source"])).get("row")
+        if not existing or existing.get("restricted") or existing["version"] != req["version"]:
+            raise Notice("This item changed or is read-only. Refresh the list before editing.")
+        details.append(existing["title"])
+        if existing.get("subtitle"):
+            details.append(existing["subtitle"])
+        details.append("")
+    if action in ("create", "edit", "send"):
+        fields = FORMS[source.service]
+        values = req["values"]
+        if len(fields) != len(values) or not all(isinstance(value, str) for value in values):
+            raise Notice("Check the fields before continuing.")
+        for label, value in zip(fields, values):
+            details.append(("" if label != "Message" else "\n") +
+                           (f"{label}    {value or '—'}" if label != "Message" else value))
+    data = dict(account=source.info["account"], source=source.info["name"], heading=heading,
+                action=button, detail="\n".join(details))
+    root = "/usr/lib/lumenstep"
+    try:
+        result = subprocess.run([root + "/LumenReview", "-GSTheme", root + "/work/build/Lumen.theme",
+                                 "-GSBackend", "libgnustep-wayland", "-GSSuppressAppIcon", "YES",
+                                 "-NSInterfaceStyleDefault", "NSWindows95InterfaceStyle"],
+                                env=dict(os.environ, GNUSTEP_CONFIG_FILE=root + "/runtime.conf"),
+                                input=json.dumps(data).encode(), stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=150, check=True)
+    except (OSError, subprocess.SubprocessError):
+        raise Notice("Could not complete confirmation. No changes were made.") from None
+    return result.stdout.strip() == b"approved"
+
+
+@dataclass
+class Source:
+    account: str
+    service: str
+    uid: str
+    info: dict
+    backend: object
+
+    def query(self, req):
+        if self.service == "mail":
+            return self.backend.request(self.uid, req)
+        return self.backend.request(req)
+
+
+def make_source(key, account, service, uid, name, backend, kind="", readonly=False):
+    ident = digest(json.dumps([key, service, uid]))
+    info = dict(source=ident, account=account["email"], name=name, kind=kind,
+                readonly=readonly, status="Sign in again" if account["attention"] else "")
+    return Source(key, service, uid, info, backend)
+
+
+def mail_client(key, account, obj, config):
+    from mailbox_service import Mailbox
+    if obj:
+        email = obj.get_mail().props.email_address
+        server = dict(email=email, username=email, protocol="imap", host="imap.gmail.com", port=993,
+                      smtp_host="smtp.gmail.com", smtp_port=465,
+                      oauth=lambda: obj.get_oauth2_based().call_get_access_token_sync(None)[0])
+    else:
+        server = dict(config["servers"][key], password=lambda: password(key))
+    folder = ROOT / key / "mail"
+    private(folder)
+    return Mailbox(server, folder)
+
+
+def discover(service, found, config, previous, schedule=None):
+    registry = None
+    rows, issues = {}, []
+    for key, (account, obj) in found.items():
+        if service not in account["enabled"]:
+            continue
+        def add(uid, name, backend, kind="", readonly=False):
+            source = make_source(key, account, service, uid, name, backend, kind, readonly)
+            ident = source.info["source"]
+            if ident in previous and service in ("calendar", "contacts"):
+                source.backend = previous[ident].backend
+            rows[ident] = source
+        try:
+            if service == "mail":
+                # Return a usable inbox immediately, even while another account
+                # is timing out. Refresh the folder catalog independently.
+                client = next((s.backend for s in previous.values() if s.account == key), None)
+                if not client:
+                    client = mail_client(key, account, obj, config)
+                path = ROOT / key / "mail" / "folders.json"
+                try:
+                    folders = json.loads(path.read_bytes())
+                except (FileNotFoundError, ValueError):
+                    folders = [dict(id="INBOX", name="Inbox", kind="inbox")]
+                if schedule:
+                    schedule(key, client, path, folders)
+                for folder in folders:
+                    add(folder["id"], folder["name"], client, folder["kind"], folder.get("readonly", False))
+            else:
+                if registry is None:
+                    registry = E.SourceRegistry.new_sync(None)
+                extension = (E.SOURCE_EXTENSION_CALENDAR if service == "calendar"
+                             else E.SOURCE_EXTENSION_ADDRESS_BOOK)
+                books = list(sources(registry, obj.get_account().props.id, extension))
+                if not books:
+                    issues.append("Waiting for Evolution to discover sources.")
+                for book in books:
+                    add(book.get_uid(), book.get_display_name(), Book(service, book),
+                        service)
+        except Exception as error:
+            report(service, error)
+            issues.append("Check sign-in and your connection for " + account["email"] + ".")
+            if service == "mail":
+                for ident, source in previous.items():
+                    if source.account == key:
+                        rows[ident] = source
+    return rows, issues
+
+
+def report(service, error):
+    # Never log server replies, request data, identities, tokens or exception text.
+    print("Online Accounts", service, type(error).__name__, file=sys.stderr, flush=True)
+
+
+class Library:
+    def __init__(self, runtime):
+        self.runtime = runtime
+        self.guard = threading.Lock()
+        self.locks = {s: threading.Lock() for s in ("mail", "contacts", "calendar")}
+        self.catalog = {s: {} for s in self.locks}
+        self.updated = {}
+        self.issues = {}
+        self.busy = set()
+        self.generation = {}
+        self.discovering = set()
+
+    def schedule_folders(self, key, client, path, previous):
+        # Called with the mail catalog lock held.
+        if key in self.discovering:
+            return
+        self.discovering.add(key)
+
+        def worker():
+            try:
+                folders = client.folders()
+                if folders and folders != previous:
+                    save(path, folders)
+                    with self.locks["mail"]:
+                        self.updated.pop("mail", None)
+                    notify(self.runtime)
+            except Exception as error:
+                report("folders", error)
+            finally:
+                with self.locks["mail"]:
+                    self.discovering.discard(key)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def list_sources(self, service):
+        with self.locks[service]:
+            if time.monotonic() - self.updated.get(service, -1000) >= 30:
+                config = settings()
+                items, issues = discover(service, accounts(config), config, self.catalog[service], self.schedule_folders)
+                self.catalog[service] = items
+                self.updated[service] = time.monotonic()
+                self.issues[service] = issues
+            items = self.catalog[service]
+            result = {"sources": [s.info for s in items.values()]}
+            if self.issues[service]:
+                result["status" if items else "error"] = self.issues[service][0]
+            return result
+
+    def verify(self, source):
+        item, obj = accounts(settings()).get(source.account, ({}, None))
+        if source.service not in item.get("enabled", []):
+            raise Notice("This account has been disconnected.")
+        if source.service in ("contacts", "calendar"):
+            extension = (E.SOURCE_EXTENSION_CALENDAR if source.service == "calendar"
+                         else E.SOURCE_EXTENSION_ADDRESS_BOOK)
+            registry = E.SourceRegistry.new_sync(None)
+            if source.uid not in {s.get_uid() for s in sources(registry, obj.get_account().props.id, extension)}:
+                raise Notice("This source is no longer available.")
+
+    @contextlib.contextmanager
+    def database(self, key):
+        private(ROOT / key)
+        with contextlib.closing(sqlite3.connect(ROOT / key / "library.sqlite", timeout=5)) as db:
+            with db:
+                db.execute("CREATE TABLE IF NOT EXISTS pages (id TEXT PRIMARY KEY, source TEXT, stamp REAL, reply BLOB)")
+                db.execute("CREATE TABLE IF NOT EXISTS writes (id TEXT PRIMARY KEY, state TEXT, request TEXT)")
+            yield db
+
+    def write(self, source, req):
+        if source.info["readonly"]:
+            raise Notice("This source is read-only.")
+        if not review(source, req):
+            raise Notice("Change cancelled.")
+        self.verify(source)
+        # Client metadata and page offsets must not change the identity of
+        # a previously attempted mutation. Never retain a second plaintext
+        # copy of a message body in the uncertainty ledger.
+        mutation = {k: req.get(k) for k in ("service", "source", "action", "id", "version", "values")}
+        key = digest(json.dumps(mutation, sort_keys=True))
+        with self.database(source.account) as db:
+            try:
+                with db:
+                    db.execute("INSERT INTO writes VALUES (?, 'attempted', ?)", (key, req["action"]))
+            except sqlite3.IntegrityError:
+                raise Notice("A previous attempt is unconfirmed. Check the service before trying again.") from None
+            try:
+                result = source.query(req)
+                if result.get("error"):
+                    if not result.get("uncertain"):
+                        with db:
+                            db.execute("DELETE FROM writes WHERE id=?", (key,))
+                    return result
+            except (Conflict, ValueError):
+                with db:
+                    db.execute("DELETE FROM writes WHERE id=?", (key,))
+                raise Notice("The item changed or the fields are invalid. Reopen it before saving.") from None
+            except Exception as error:
+                report(source.service, error)
+                raise Notice("Could not confirm the change. Check the service before trying again.") from None
+            with self.guard, db:
+                self.generation[source.account] = self.generation.get(source.account, 0) + 1
+                db.execute("DELETE FROM writes WHERE id=?", (key,))
+                # A flag can appear in several labels. Sending also changes Sent.
+                db.execute("DELETE FROM pages")
+        notify(self.runtime)
+        return result
+
+    def read(self, source, req):
+        result = source.query(req)
+        if source.service in ("contacts", "calendar") and "rows" in result:
+            readonly = source.backend.backend().client.is_readonly()
+            source.info["readonly"] = result["readonly"] = readonly
+        for row in result.get("rows", []):
+            row["source"] = source.info["source"]
+        if "row" in result:
+            result["row"]["source"] = source.info["source"]
+        return result
+
+    def cached(self, source, req):
+        force = req.pop("refresh", False) is True
+        key = digest(json.dumps(req, sort_keys=True))
+        with self.database(source.account) as db:
+            old = db.execute("SELECT stamp,reply FROM pages WHERE id=?", (key,)).fetchone()
+        if old and not force and time.time() - old[0] < 45:
+            return json.loads(old[1])
+        def refresh():
+            with self.guard:
+                generation = self.generation.get(source.account, 0)
+            result = self.read(source, req)
+            if "error" not in result:
+                raw = json.dumps(result, ensure_ascii=False).encode()
+                if len(raw) < 4 * 1024 * 1024:
+                    with self.guard, self.database(source.account) as db, db:
+                        if generation != self.generation.get(source.account, 0):
+                            return result
+                        db.execute("INSERT OR REPLACE INTO pages VALUES(?,?,?,?)",
+                                   (key, source.info["source"], time.time(), raw))
+                        db.execute("DELETE FROM pages WHERE id IN (SELECT id FROM pages ORDER BY stamp DESC LIMIT -1 OFFSET 200)")
+                    if old and raw != old[1]:
+                        notify(self.runtime)
+            return result
+        if not old or force:
+            return refresh()
+        def background():
+            try:
+                refresh()
+            except Exception as error:
+                report(source.service, error)
+            finally:
+                with self.guard:
+                    self.busy.discard(key)
+        with self.guard:
+            if key not in self.busy and len(self.busy) < 4:
+                self.busy.add(key)
+                threading.Thread(target=background, daemon=True).start()
+        result = json.loads(old[1])
+        result["status"] = "Cached · " + time.strftime("%H:%M", time.localtime(old[0]))
+        return result
+
+    def request(self, req):
+        service, op = req["service"], req["op"]
+        if op == "sources":
+            return self.list_sources(service)
+        source = self.catalog[service].get(req["source"])
+        if source is None:
+            raise Notice("Source unavailable. Select the account again.")
+        self.verify(source)
+        if op == "write":
+            return self.write(source, req)
+        if op == "list":
+            req["limit"] = min(2000 if service == "calendar" else 200, max(1, int(req.get("limit", 100))))
+            req["offset"] = max(0, int(req.get("offset", 0)))
+        if op not in ("list", "get", "attachment"):
+            raise Notice("That action is unavailable.")
+        if op == "attachment":
+            return self.read(source, req)
+        return self.cached(source, req)
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.connection.settimeout(30)
+        try:
+            line = self.rfile.readline(131073)
+            if len(line) > 131072 or not line.endswith(b"\n"):
+                return
+            reply = self.server.library.request(json.loads(line))
+        except Notice as error:
+            reply = {"error": str(error)}
+        except Exception as error:
+            report("request", error)
+            reply = {"error": "Could not load this item. Check your connection and account settings."}
+        with contextlib.suppress(OSError):
+            self.wfile.write(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+    request_queue_size = 32
+
+
+def mount_loop(runtime, stop):
+    from drive_mount import Mounts
+    mounts = Mounts(runtime)
+    try:
+        while not stop.is_set() and runtime.is_dir():
+            try:
+                config = settings()
+                desired = config.get("drives", {})
+                if desired:
+                    found = accounts(config)
+                    desired = {k: v for k, v in desired.items() if k in found and found[k][0]["email"] == v and "files" in found[k][0]["enabled"]}
+                mounts.update(desired)
+            except Exception as error:
+                report("mount", error)
+            stop.wait(4)
+    finally:
+        mounts.update({})
+
+
+def serve(runtime):
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    mounts = threading.Thread(target=mount_loop, args=(runtime, stop), daemon=True)
+    mounts.start()
+    path = runtime / "library.sock"
+    path.unlink(missing_ok=True)
+    with Server(str(path), Handler) as server:
+        library = server.library = Library(runtime)
+        server.timeout = 1
+        changed = None
+        next_refresh = time.monotonic() + 120
+        notify(runtime)
+        while not stop.is_set() and runtime.is_dir():
+            server.handle_request()
+            config = ROOT / "accounts.json"
+            control_revision = runtime / "accounts.updated"
+            stamp = tuple(f.stat().st_mtime_ns if f.exists() else 0 for f in (config, control_revision))
+            if any(library.issues.get(s) and time.monotonic() - when > 30
+                   for s, when in list(library.updated.items())):
+                next_refresh = 0
+            if stamp != changed or time.monotonic() >= next_refresh:
+                changed = stamp
+                library.updated.clear()
+                next_refresh = time.monotonic() + 120
+                notify(runtime)
+    stop.set()
+    mounts.join(12)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if os.getenv("LUMEN_INSTALLED") != "1" or os.getenv("LUMEN_PERSONAL") != "1":
+        raise SystemExit("Only available in an installed personal session.")
+    if sys.argv[1:] == ["control"]:
+        try:
+            result = control(json.load(sys.stdin))
+            revision = Path(os.environ["LUMEN_RUN"]) / "accounts.updated"
+            signature = digest(json.dumps(result, sort_keys=True))
+            if not revision.exists() or json.loads(revision.read_bytes()) != signature:
+                save(revision, signature)
+        except Notice as exc:
+            result = {"error": str(exc)}
+        except Exception as exc:
+            report("settings", exc)
+            result = {"error": "Check account settings and unlock your keyring."}
+        print(json.dumps(result))
+    else:
+        private(ROOT)
+        serve(Path(os.environ["LUMEN_RUN"]))

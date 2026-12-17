@@ -32,7 +32,7 @@ APPS = {
     'Files': ('GWorkspace', ['bash', 'files/start']),
     'Calendar': ('SimpleAgenda', ['bash', 'calendar/start']),
     'Contacts': ('AddressManager', ['bash', 'contacts/start']),
-    'Mail': ('GNUMail', ['bash', 'gnumail/start']),
+    'Mail': ('LumenMail' if INSTALLED or 'LUMEN_VIDEO' in os.environ else 'GNUMail', ['bash', 'gnumail/start']),
     'Editor': ('LumenEditor', ['bash', 'editor/start']),
     'Controls': ('Gallery', ['build/Gallery.app/Gallery', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle']),
 }
@@ -322,12 +322,11 @@ class Desktop:
         """)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), compact, 830)
 
-        self.accounts = None
-        self.accounts_panel = ROOT / 'opt/LumenAccounts.app/LumenAccounts'
+        self.accounts_hub = ROOT / 'google/hub.py'
         if INSTALLED:
             from drives import Drives
             self.drives = Drives()
-        self.global_menu = GlobalMenu({**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings', 'LumenAccounts':'Online Accounts', 'LumenCapture':'Screenshot & Recording'})
+        self.global_menu = GlobalMenu({**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings', 'LumenCapture':'Screenshot & Recording'})
         self.preferences = Preferences(self, PERSONAL, PROGRAMS)
         # A stable source for indicator updates even during a zero-output modeset.
         self.indicators = Gtk.Box()
@@ -458,24 +457,7 @@ class Desktop:
         return True
 
     def online_accounts(self):
-        if self.accounts and self.accounts.poll() is None:
-            control('focus', 'app_id:LumenAccounts')
-            return
-        if self._focus_existing('LumenAccounts'):
-            return
-        self.accounts = subprocess.Popen(
-            [str(self.accounts_panel), '-GSBackend', 'libgnustep-wayland', '-GSTheme', THEME,
-             '-GSSuppressAppIcon', 'YES'],
-            env=dict(os.environ, GNUSTEP_CONFIG_FILE=str(ROOT / 'runtime.conf')))
-        GLib.timeout_add(500, self.check_accounts, self.accounts)
-
-    def check_accounts(self, process):
-        if process.poll() is None:
-            return True
-        if process.returncode > 0:
-            subprocess.Popen(['zenity', '--error', '--title=Online Accounts',
-                              '--text=Could not open the Online Accounts panel.'])
-        return False
+        self.settings.show(9)
 
     def _check_activity_trigger(self, *_):
         if self.activity_trigger.exists():
@@ -512,8 +494,6 @@ class Desktop:
             dialog.destroy()
             if answer != Gtk.ResponseType.ACCEPT:
                 return
-        if self.accounts and self.accounts.poll() is None:
-            self.accounts.terminate()
         self.capture.shutdown()
         self.switcher.shutdown()
         self.unresponsive.shutdown()
@@ -535,7 +515,7 @@ class Desktop:
 
     def build_system_menu(self):
         choices = [('System Settings…', lambda: self.settings.show())]
-        if INSTALLED and self.accounts_panel.is_file():
+        if INSTALLED and self.accounts_hub.is_file():
             choices.append(('Online Accounts…', self.online_accounts))
         if 'Activity Monitor' in PROGRAMS:
             choices.append(('Activity Monitor     Ctrl+Shift+Esc', self.open_activity))
@@ -838,10 +818,11 @@ class Desktop:
                 env = None
                 if INSTALLED:
                     env = dict(os.environ, GNUSTEP_CONFIG_FILE=str(ROOT / 'runtime.conf'))
-                    if name in ('Mail', 'Contacts', 'Calendar'):
-                        shared = Path(os.environ['LUMEN_RUN']) / 'online-accounts'
-                        if (shared / 'accounts.sock').is_socket():
-                            env.update(LUMEN_GOOGLE='1', LUMEN_GOOGLE_DIR=str(shared.resolve()))
+                elif TEST and 'LUMEN_VIDEO' in os.environ and name in ('Mail', 'Calendar', 'Contacts'):
+                    # Each client has an isolated fixture socket in the offline video seat.
+                    env = dict(os.environ, LUMEN_PERSONAL='1', LUMEN_INSTALLED='1',
+                               LUMEN_RUN=os.path.join(os.environ['XDG_RUNTIME_DIR'], name),
+                               LUMEN_CALENDAR_TEST_DATE='1', TZ='America/Chicago')
                 self.apps[name] = subprocess.Popen(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
             self.redraw_app(name)
         return False

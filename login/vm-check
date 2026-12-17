@@ -228,9 +228,10 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
     guest wlrctl toplevel close app_id:LumenSettings
     sleep .6
+    test -S "$runtime/library.sock"
     # Launch each packaged application from the dock on the 1600x1000 virtual seat.
     x=608
-    for app in GWorkspace SimpleAgenda AddressManager GNUMail LumenEditor Gallery LumenStore; do
+    for app in GWorkspace SimpleAgenda AddressManager LumenMail LumenEditor Gallery LumenStore; do
         { echo "$x 945"; sleep .2; echo down; sleep .1; echo up; sleep .3; } | guest python3 /mnt/pointer.py
         # Some GNUstep apps remap their first window when attaching the header.
         sleep .8
@@ -282,7 +283,7 @@ grep -qx older "$profile/LumenStep/Documents/existing"
 if grep -q lumen.profile=desktop /proc/cmdline; then
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
-    test -f "$profile/Mailboxes/Inbox"
+    # The new reader only opens the legacy mailbox on request.
     test ! -s "$profile/Mailboxes/Inbox"
     # The single Terminal starts directly in the account home.
     echo '{"startup":"Terminal"}' >"$profile/.config/lumenstep-desktop.json"

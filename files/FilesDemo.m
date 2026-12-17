@@ -83,6 +83,8 @@
 
     NSString *statusMessage;
     NSTimer *statusTimer;
+    NSUInteger remoteNavigation;
+    NSOperationQueue *directoryReads;
 }
 - (id)initWithFrame:(NSRect)frame viewer:(id)controller;
 - (void)refresh;
@@ -97,6 +99,7 @@
 - (void)switchViewMode:(FilesViewMode)mode;
 - (void)applySortKey:(FilesSortKey)key toggleIfSame:(BOOL)toggle;
 - (void)navigate:(NSString *)path record:(BOOL)record;
+- (void)enterDirectory:(NSString *)path record:(BOOL)record;
 - (void)goUp:(id)sender;
 - (void)beginPathEdit:(id)sender;
 - (void)endPathEditAndFocusSelf:(BOOL)focusSelf;
@@ -162,7 +165,7 @@
 
 - (CGFloat)inspectorWidth
 {
-    return inspectorVisible ? Preview : 0;
+    return inspectorVisible && NSWidth([self bounds]) >= 875 ? Preview : 0;
 }
 
 - (CGFloat)bodyWidth
@@ -453,6 +456,7 @@
 
 - (void)dealloc
 {
+    [directoryReads release];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     if (titleTrackTag) [self removeTrackingRect:titleTrackTag];
     [statusTimer invalidate];
@@ -517,6 +521,7 @@
 - (void)collectRecursiveMatchesInPath:(NSString *)dirPath query:(NSString *)query into:(NSMutableArray *)results depth:(int)depth
 {
     if (installedSession() && depth > 0 && [[self currentPath] isEqual:@"/"]) return;
+    if (driveRoot(dirPath)) return;
     if (depth > 8 || [results count] >= 500) return;
     for (FSNode *node in [self rawSubnodesOfPath:dirPath]) {
         if ([node isLink] || (!showHidden && [[node name] hasPrefix:@"."]) || !isStrictlyInsideRoot([node path])) continue;
@@ -532,9 +537,10 @@
 - (void)checkDrives:(NSTimer *)timer
 {
     if (!installedSession()) { [timer invalidate]; return; }
-    NSString *oldRoot=driveRoot([self currentPath]);
+    BOOL wasDrive=driveRoot([self currentPath]) != nil;
     if (updateDriveRoots()) {
-        if (oldRoot && !driveRoot([self currentPath])) [self navigate:NSHomeDirectory() record:YES];
+        remoteNavigation++;
+        if (wasDrive && !driveRoot([self currentPath])) [self navigate:NSHomeDirectory() record:YES];
         [self setNeedsDisplay:YES];
     }
 }
@@ -550,6 +556,10 @@
     }
 
     NSMutableArray *visible = [NSMutableArray array];
+    if (tab && tab->searchRecursive && driveRoot([self currentPath])) {
+        tab->searchRecursive = NO;
+        [self showStatus:@"Drive searches this folder only"];
+    }
     if ([query length] && tab && tab->searchRecursive) {
         [self collectRecursiveMatchesInPath:[self currentPath] query:query into:visible depth:0];
     } else {
@@ -844,7 +854,10 @@
             [[viewer nodeView] selectRepsOfSubnodes:[NSArray arrayWithObject:node]];
         }
         NSString *ext = extension(node);
-        if (![node isDirectory] && isImageExtension(ext)) {
+        if (driveRoot([node path])) {
+            // Selecting a cloud item should never download its contents.
+            // Space or Open explicitly requests the file.
+        } else if (![node isDirectory] && isImageExtension(ext)) {
             thumbnail = [[NSImage alloc] initWithContentsOfFile:[node path]];
         } else if (![node isDirectory] && isMediaExtension(ext)) {
             if (!(previewWindow && [previewWindow isVisible])) {
@@ -943,7 +956,51 @@
     }
 }
 
+// Prime rclone's directory cache off the main thread. GWorkspace and
+// its FSNode viewer must only be touched on the main AppKit thread.
+- (void)readRemoteDirectory:(NSArray *)job
+{
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    BOOL ok = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:[job objectAtIndex:0] error:NULL] != nil;
+    [self performSelectorOnMainThread:@selector(directoryReady:) withObject:
+        [job arrayByAddingObject:[NSNumber numberWithBool:ok]] waitUntilDone:NO];
+    [pool drain];
+}
+
+- (void)directoryReady:(NSArray *)job
+{
+    if (remoteNavigation != [[job objectAtIndex:2] unsignedIntegerValue]) return;
+    NSString *path = [job objectAtIndex:0];
+    if (!driveRoot(path) || ![[job lastObject] boolValue]) {
+        [self showStatus:@"Could not open Drive. Check your connection."];
+        return;
+    }
+    [self showStatus:nil];
+    [self enterDirectory:path record:[[job objectAtIndex:1] boolValue]];
+}
+
 - (void)navigate:(NSString *)path record:(BOOL)record
+{
+    remoteNavigation++;
+    [directoryReads cancelAllOperations];
+    if (driveRoot(path)) {
+        if (!directoryReads) {
+            directoryReads = [NSOperationQueue new];
+            [directoryReads setMaxConcurrentOperationCount:2];
+        }
+        [self showStatus:@"Opening Drive…"];
+        NSArray *job = [NSArray arrayWithObjects:path,[NSNumber numberWithBool:record],
+            [NSNumber numberWithUnsignedInteger:remoteNavigation],nil];
+        NSInvocationOperation *op = [[NSInvocationOperation alloc] initWithTarget:self
+            selector:@selector(readRemoteDirectory:) object:job];
+        [directoryReads addOperation:op];
+        [op release];
+        return;
+    }
+    [self enterDirectory:path record:record];
+}
+
+- (void)enterDirectory:(NSString *)path record:(BOOL)record
 {
     if (![path length]) return;
     [self dismissContextMenu];
@@ -993,6 +1050,7 @@
 - (void)selectTabAtIndex:(NSUInteger)index
 {
     if (index >= [tabs count] || index == activeTabIndex) return;
+    remoteNavigation++;
     activeTabIndex = index;
     FilesTab *tab = [self activeTab];
     FSNode *node = [NSClassFromString(@"FSNode") nodeWithPath:tab->currentPath];
@@ -1275,6 +1333,13 @@
     }
     if ([selection isLink] || !isStrictlyInsideRoot(path)) return;
     NSString *ext = [[path pathExtension] lowercaseString];
+    if (installedSession() && sender != nil && [ext isEqual:@"url"] && driveRoot(path)) {
+        NSURL *url=driveDocumentURL(path);
+        if (url) [NSTask launchedTaskWithLaunchPath:@"/usr/bin/gio"
+               arguments:[NSArray arrayWithObjects:@"open", @"--", [url absoluteString], nil]];
+        else NSRunAlertPanel(@"Cannot open this shortcut", @"Only links to Google Docs and Drive can open here.", @"OK", nil, nil);
+        return;
+    }
     if (getenv("LUMEN_PERSONAL") && sender != nil &&
         ([ext isEqual:@"txt"] || isMarkdownExtension(ext))) {
         NSString *launcher = installedSession() ? @"/usr/bin/lumen-editor" : @"/work/editor/start";
@@ -1308,8 +1373,8 @@
 - (NSArray *)columnPaths
 {
     NSMutableArray *chain = [NSMutableArray array];
-    NSString *root = navigationRoot();
     NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
+    NSString *root = driveRoot(cur) ?: navigationRoot();
     FilesTab *tab = [self activeTab];
     if (tab && [tab->searchQuery length] > 0) {
         [chain addObject:cur];
@@ -1321,7 +1386,7 @@
 
     [chain addObject:root];
     if (![cur isEqual:root] && (installedSession() || [cur hasPrefix:[root stringByAppendingString:@"/"]])) {
-        NSString *rel = [cur substringFromIndex:installedSession() ? 1 : [root length] + 1];
+        NSString *rel = [cur substringFromIndex:[root isEqual:@"/"] ? 1 : [root length] + 1];
         NSString *accum = root;
         for (NSString *part in [rel pathComponents]) {
             if (![part length] || [part isEqual:@"/"]) continue;
@@ -1371,14 +1436,14 @@
 {
     NSMutableArray *result = [NSMutableArray array];
     CGFloat y = height - Footer;
-    NSString *root = navigationRoot();
     NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
-
+    NSString *remote = driveRoot(cur);
+    NSString *root = remote ?: navigationRoot();
     NSMutableArray *allParts = [NSMutableArray array];
     [allParts addObject:[NSDictionary dictionaryWithObjectsAndKeys:
-        [root lastPathComponent], @"name", root, @"path", nil]];
+        remote ? displayPathName(remote) : [root lastPathComponent], @"name", root, @"path", nil]];
     if (![cur isEqual:root] && (installedSession() || [cur hasPrefix:[root stringByAppendingString:@"/"]])) {
-        NSString *rel = [cur substringFromIndex:installedSession() ? 1 : [root length] + 1];
+        NSString *rel = [cur substringFromIndex:[root isEqual:@"/"] ? 1 : [root length] + 1];
         NSString *accum = root;
         for (NSString *part in [rel pathComponents]) {
             if (![part length] || [part isEqual:@"/"]) continue;
@@ -1448,6 +1513,7 @@
     CGFloat w = NSWidth([self bounds]);
     NSString *title = displayPathName([self currentPath]) ?: @"";
     CGFloat titleW = [title sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(21, YES) forKey:NSFontAttributeName]].width;
+    if (w < 865 || driveRoot([self currentPath])) return NSZeroRect;
     // Keep the scope control clear of New Tab even at minimum width.
     CGFloat x = MIN(Rail + 128 + titleW + 14, w - 538);
     return NSMakeRect(x, 18, 158, 27);
@@ -1457,7 +1523,7 @@
 {
     NSString *query = [searchField stringValue] ?: @"";
     CGFloat x = Rail + 16;
-    CGFloat titleMaxW = [query length] ? NSMinX([self searchScopeRect]) - (x + 120) : (width - x - 486);
+    CGFloat titleMaxW = ([query length] && !NSIsEmptyRect([self searchScopeRect])) ? NSMinX([self searchScopeRect]) - (x + 120) : (width - x - 486);
     if (titleMaxW < 48) return NSZeroRect;
     NSString *title = displayPathName([self currentPath]) ?: @"";
     CGFloat titleW = [title sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(21, YES) forKey:NSFontAttributeName]].width;
@@ -1470,7 +1536,7 @@
     NSRect tr = [self titleHitRectForWidth:width];
     if (NSIsEmptyRect(tr)) return NSZeroRect;
     NSString *query = [searchField stringValue] ?: @"";
-    CGFloat rightLimit = [query length] ? NSMinX([self searchScopeRect]) - 6 : (width - 379);
+    CGFloat rightLimit = ([query length] && !NSIsEmptyRect([self searchScopeRect])) ? NSMinX([self searchScopeRect]) - 6 : (width - 379);
     CGFloat bx = NSMaxX(tr) + 4;
     if (bx + 26 > rightLimit) return NSZeroRect;
     return NSMakeRect(bx, 19, 26, 25);
@@ -1480,7 +1546,7 @@
 {
     CGFloat left = Rail + 120;
     CGFloat right = width - 383;
-    return NSMakeRect(left, 15, MAX(120, right - left), 33);
+    return NSMakeRect(left, 15, MAX(52, right - left), 33);
 }
 
 - (NSRect)pathBarCopyRectForWidth:(CGFloat)width
@@ -1593,13 +1659,21 @@
         NSString *path = [favoritePath(name) stringByResolvingSymlinksInPath];
         CGFloat y = favoriteY(i);
         NSRect pill = NSMakeRect(11, y, Rail - 23, 31);
-        BOOL active = [[[self currentPath] stringByResolvingSymlinksInPath] isEqual:path];
+        BOOL remote = [driveRoots objectForKey:name] != nil;
+        BOOL active = remote ? [driveRoot([self currentPath]) isEqual:path] :
+            [[[self currentPath] stringByResolvingSymlinksInPath] isEqual:path];
         if (active) LMFill(pill, 0xdceafd, 7);
         if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:path] && NSPointInRect(NSMakePoint(20, y + 10), dropTargetRect)) {
             [self drawDropOutline:pill radius:7];
         }
         glyph(i < 5 ? icons[i] : Folder, 21, y + 7, active ? Blue : 0x55718d);
-        LMLabel(name, 47, y + 6, Rail - 56, 13, active, active ? 0x175da4 : Ink);
+        if (remote && [name hasPrefix:@"Google Drive · "]) {
+            NSString *account = [name substringFromIndex:[@"Google Drive · " length]];
+            LMLabel(@"Google Drive", 47, y, Rail - 56, 12, YES, active ? 0x175da4 : Ink);
+            LMLabel(account, 47, y + 15, Rail - 56, 10, NO, active ? 0x175da4 : Muted);
+        } else {
+            LMLabel(name, 47, y + 6, Rail - 56, 13, active, active ? 0x175da4 : Ink);
+        }
     }
 
     // Custom Pinned Favorites section (below Archive, never shifts default items 0..4)
@@ -1644,7 +1718,7 @@
     CGFloat x = Rail + 16;
     glyph(Back, x + 6, 23, (tab && tab->historyIndex > 0) ? Ink : 0xaab5c4);
     glyph(Forward, x + 37, 23, (tab && tab->historyIndex + 1 < (NSInteger)[tab->history count]) ? Ink : 0xaab5c4);
-    glyph(Up, x + 68, 23, [[[self currentPath] stringByResolvingSymlinksInPath] isEqual:navigationRoot()] ? 0xaab5c4 : Ink);
+    glyph(Up, x + 68, 23, [[[self currentPath] stringByResolvingSymlinksInPath] isEqual:(driveRoot([self currentPath]) ?: navigationRoot())] ? 0xaab5c4 : Ink);
     LMLine(x + 96, 19, x + 96, 43, Border, 1);
 
     if (pathEditing) {
@@ -1659,7 +1733,7 @@
         NSRect copyR = [self pathBarCopyRectForWidth:width];
         glyph(Copy, NSMinX(copyR) + 5, 23, Muted);
     } else {
-        CGFloat titleMaxW = [query length] ? NSMinX([self searchScopeRect]) - (x + 120) : (width - x - 486);
+        CGFloat titleMaxW = ([query length] && !NSIsEmptyRect([self searchScopeRect])) ? NSMinX([self searchScopeRect]) - (x + 120) : (width - x - 486);
         NSRect tr = [self titleHitRectForWidth:width];
         if (titleHovered && !NSIsEmptyRect(tr)) {
             LMFill(tr, 0xeaf0f7, 7);
@@ -1669,10 +1743,12 @@
                 glyph(Copy, NSMinX(copyR) + 5, NSMinY(copyR) + 4.5, Muted);
             }
         }
-        if (titleMaxW >= 48) LMLabel(displayPathName([self currentPath]), x + 112, 17, titleMaxW, 21, YES, Ink);
+        BOOL shortDriveTitle = titleMaxW < 126 && [[self currentPath] isEqual:driveRoot([self currentPath])];
+        if (titleMaxW >= 48) LMLabel(shortDriveTitle ? @"Drive" : displayPathName([self currentPath]),
+            x + 112, shortDriveTitle ? 21 : 17, titleMaxW, shortDriveTitle ? 15 : 21, YES, Ink);
 
         // Search scope segmented pill (visible only while searching)
-        if ([query length] > 0) {
+        if ([query length] > 0 && !NSIsEmptyRect([self searchScopeRect])) {
             NSRect sr = [self searchScopeRect];
             LMFill(sr, 0xeaf0f7, 7);
             BOOL rec = tab && tab->searchRecursive;
@@ -1690,8 +1766,8 @@
     glyph(Plus, width - 364.5, 23, Ink);
 
     // Inspector toggle button at [w-337, w-308]
-    LMFill(NSMakeRect(width - 337, 15, 29, 33), inspectorVisible ? 0xdceafd : 0xeaf0f7, 8);
-    glyph(SidebarRight, width - 330.5, 23, inspectorVisible ? Blue : Muted);
+    LMFill(NSMakeRect(width - 337, 15, 29, 33), [self inspectorWidth] ? 0xdceafd : 0xeaf0f7, 8);
+    glyph(SidebarRight, width - 330.5, 23, [self inspectorWidth] ? Blue : Muted);
 
     // 3-way View Switcher: Columns [w-301..w-271], List [w-271..w-241], Grid [w-241..w-212]
     // Preserves exact List (w-269) and Grid (w-241) pill coordinates for all desktop tests!
@@ -1915,7 +1991,7 @@
         LMLabel(searching ? @"No matching items" : @"This folder is empty",
                 left + 54, y - 2, w - 100, 16, YES, Ink);
         NSString *hint = !searching ? @"Drag files here to add them to this folder." :
-            (tab && tab->searchRecursive ? @"Try a shorter search, or press Esc to clear." :
+            ((driveRoot([self currentPath]) || (tab && tab->searchRecursive)) ? @"Try a shorter search, or press Esc to clear." :
                                           @"Try Subfolders, or press Esc to clear.");
         LMLabel(hint, left + 54, y + 23, w - 100, 13, NO, Muted);
     }
@@ -1923,7 +1999,14 @@
     BOOL showRelFolder = tab && tab->searchRecursive && [tab->searchQuery length] > 0;
     NSString *curReal = [[self currentPath] stringByResolvingSymlinksInPath];
 
-    for (NSUInteger i = 0; i < [items count]; i++) {
+    // Limit layout work to the viewport, including partially visible rows.
+    NSUInteger across = gridView ? [self columns] : 1;
+    CGFloat step = gridView ? 124 : 43;
+    CGFloat startY = contentTop + (gridView ? 15 : 37) - (tab ? tab->scrollOffset : 0);
+    NSUInteger first = (NSUInteger)MAX(0, floor((top - startY) / step)) * across;
+    NSUInteger end = (NSUInteger)MAX(0, ceil((height - Footer - startY) / step)) * across;
+    end = MIN(end, [items count]);
+    for (NSUInteger i = first; i < end; i++) {
         FSNode *node = [items objectAtIndex:i];
         NSRect r = [self itemRect:i];
         if (NSMaxY(r) <= top || NSMinY(r) >= height - Footer) continue;
@@ -1965,7 +2048,7 @@
 
 - (void)drawInspector:(CGFloat)width height:(CGFloat)height
 {
-    if (!inspectorVisible) return;
+    if (![self inspectorWidth]) return;
     CGFloat top = [self contentTop];
     CGFloat x = width - Preview, inset = 17;
     LMFill(NSMakeRect(x, top, Preview, height - top - Footer), 0xf8fafd, 0);
@@ -2061,8 +2144,12 @@
         return;
     }
 
-    LMLabel(displayNodeName(inspected), x + inset, y, Preview - 2 * inset, 16, YES, Ink);
-    LMLabel(kind(inspected), x + inset, y + 24, Preview - 2 * inset, 12, NO, Muted);
+    BOOL atDrive = [[inspected path] isEqual:driveRoot([inspected path])];
+    NSString *label = displayNodeName(inspected);
+    BOOL showAccount = atDrive && [label hasPrefix:@"Google Drive · "];
+    LMLabel(showAccount ? @"Google Drive" : label, x + inset, y, Preview - 2 * inset, 16, YES, Ink);
+    LMLabel(showAccount ? [label substringFromIndex:[@"Google Drive · " length]] : kind(inspected),
+            x + inset, y + 24, Preview - 2 * inset, 12, NO, Muted);
     LMLine(x + inset, y + 48, width - inset, y + 48, Border, 1);
     LMLabel(@"Information", x + inset, y + 59, Preview - 2 * inset, 12, YES, Ink);
 
@@ -2072,14 +2159,17 @@
     rowY += 23;
 
     LMLabel(@"Size", x + inset, rowY, 78, 12, NO, Muted);
-    NSString *sizeStr = [inspected isDirectory]
+    NSString *sizeStr = [inspected isDirectory] && driveRoot([inspected path])
+        ? (selection ? @"On Drive" : [NSString stringWithFormat:@"%lu visible", (unsigned long)[items count]])
+        : [inspected isDirectory]
         ? [NSString stringWithFormat:@"%lu items", (unsigned long)[[self sortedSubnodesOfPath:[inspected path]] count]]
         : ([[inspected sizeDescription] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @"—");
     LMLabel(sizeStr, x + 100, rowY, Preview - 114, 12, NO, Ink);
     rowY += 23;
 
     LMLabel(@"Where", x + inset, rowY, 78, 12, NO, Muted);
-    NSString *wherePath = [[inspected path] isEqual:documentsRoot()]
+    NSString *wherePath = [[inspected path] isEqual:driveRoot([inspected path])]
+        ? @"Google Drive" : [[inspected path] isEqual:documentsRoot()]
         ? [documentsRoot() lastPathComponent]
         : relativeDisplayPath([[inspected path] stringByDeletingLastPathComponent]);
     LMLabel(wherePath, x + 100, rowY, Preview - 114, 12, NO, Ink);
@@ -2141,7 +2231,7 @@
     LMLine(Rail, y, width, y, Border, 1);
 
     NSRect rootIconRect = NSMakeRect(Rail + 13, y + 4, 24, Footer - 8);
-    if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:navigationRoot()] &&
+    if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:(driveRoot([self currentPath]) ?: navigationRoot())] &&
         NSIntersectsRect(rootIconRect, dropTargetRect)) {
         [self drawDropOutline:rootIconRect radius:5];
     }
@@ -2175,6 +2265,9 @@
     } else {
         rightText = [NSString stringWithFormat:@"%lu %@", (unsigned long)[items count], [items count] == 1 ? @"item" : @"items"];
         NSUInteger selCount = [selectedPaths count] ? [selectedPaths count] : (selection ? 1 : 0);
+        if (!selCount && driveRoot([self currentPath])) {
+            rightText = [rightText stringByAppendingString:@"  ·  Cloud storage"];
+        }
         if (selCount > 0) {
             rightText = [rightText stringByAppendingFormat:@"  ·  %lu selected", (unsigned long)selCount];
         }
@@ -2596,7 +2689,7 @@
     }
 
     // 5. Inspector clicks
-    if (inspectorVisible && p.x >= w - Preview) {
+    if ([self inspectorWidth] && p.x >= w - Preview) {
         if ([selectedPaths count] <= 1) {
             NSRect qlRect = [self inspectorQuickLookRect:w height:h];
             if (NSPointInRect(p, qlRect)) {
@@ -3043,7 +3136,7 @@
     // 3. Footer breadcrumb targets
     if (p.y >= h - Footer) {
         if (p.x >= Rail + 12 && p.x < Rail + 38) {
-            NSString *dest = navigationRoot();
+            NSString *dest = driveRoot([self currentPath]) ?: navigationRoot();
             if ([self canDropPaths:paths intoDirectory:dest]) {
                 dropTargetKind = DropTargetFolder;
                 dropTargetPath = [dest copy];
@@ -3308,6 +3401,10 @@
 
 - (void)toggleInspector:(id)sender
 {
+    if (NSWidth([self bounds]) < 875) {
+        [self showStatus:@"Widen the window to show the inspector"];
+        return;
+    }
     inspectorVisible = !inspectorVisible;
     [self ensureColumnVisible];
     [self persistState];
@@ -3360,7 +3457,7 @@
 - (void)goUp:(id)sender
 {
     NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
-    NSString *root = navigationRoot();
+    NSString *root = driveRoot(cur) ?: navigationRoot();
     if (![cur length] || [cur isEqual:root]) return;
     NSString *parent = [cur stringByDeletingLastPathComponent];
     if (![parent length] || [parent isEqual:cur] || !isInsideRoot(parent)) return;
@@ -4244,7 +4341,7 @@
     if (sel_isEqual(action, @selector(goBack:))) return tab && tab->historyIndex > 0;
     if (sel_isEqual(action, @selector(goForward:))) return tab && tab->historyIndex + 1 < (NSInteger)[tab->history count];
     if (sel_isEqual(action, @selector(goUp:))) {
-        return ![[[self currentPath] stringByResolvingSymlinksInPath] isEqual:navigationRoot()];
+        return ![[[self currentPath] stringByResolvingSymlinksInPath] isEqual:(driveRoot([self currentPath]) ?: navigationRoot())];
     }
     if (sel_isEqual(action, @selector(openSelected:))) return singleSel;
     if (sel_isEqual(action, @selector(toggleQuickLook:))) return YES;
@@ -4638,7 +4735,7 @@ static void showStudio(id manager, SEL command)
     // Keep the native node view in its scroll hierarchy so the viewer can
     // handle file notifications and sync its selection and folder state.
     for (NSView *subview in [content subviews]) [subview setHidden:YES];
-    [win setMinSize:NSMakeSize(890, 575)];
+    [win setMinSize:NSMakeSize(750, 440)];
     [win setResizeIncrements:NSMakeSize(1, 1)];
     [win setContentSize:NSMakeSize(1110, 645)];
     [win setTitle:getenv("LUMEN_DESKTOP") ? @"Files" : @"GWorkspace"];

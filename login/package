@@ -127,7 +127,7 @@ ln -s /usr/lib/lumenstep/show-apps "$dest/usr/bin/lumen-settings"
 ln -s /usr/bin/lumen-settings "$root/bin/SystemPreferences"
 install -Dm644 login/org.lumenstep.settings.desktop "$root/applications/org.lumenstep.settings.desktop"
 install -Dm644 desktop/lumenstep-applications.menu "$dest/etc/xdg/menus/lumenstep-applications.menu"
-cp desktop/{launcher,catalog}.py "$root/desktop/"
+cp desktop/{launcher,catalog,online_accounts}.py "$root/desktop/"
 cp -r desktop/{config,applications,input_devices.py,user_profile.py,settings.py,media.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,app_logs.py,backgrounds.py,power.py,wifi.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,switcher.py,unresponsive.py,session,Welcome.md,FieldNotes.md,Fieldwork.txt,sample-package} "$root/desktop/"
 install -m644 desktop/capture.py desktop/shutter.py desktop/media_keys.py "$root/desktop/"
 python3 desktop/shutter.py "$root/desktop/shutter.wav"
@@ -200,11 +200,11 @@ while read -r base _; do
     finish "LumenStep $base application" runtime
 done <desktop/applications
 begin accounts
-bash google/build-panel "$root/opt/LumenAccounts.app"
 mkdir -p "$root/google"
-install -m644 google/{sync_service,model,eds,goa_control,launch}.py "$root/google/"
+bash google/build-review "$root/LumenReview"
+install -m644 google/{sync_service,model,eds,launch,profiles,hub,library_eds,mailbox_service,drive_mount}.py "$root/google/"
 install -m644 google/README.md "$doc/README.md"
-finish 'Online Accounts for Google via GNOME Online Accounts and Evolution' runtime
+finish 'Online Accounts for mail, calendars, contacts and Google Drive' runtime
 
 begin google all
 install -Dm755 google/installed "$dest/usr/bin/lumenstep-accounts"

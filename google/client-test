@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+test "$LUMEN_DISPOSABLE_EDS" = 1
+export LUMEN_PERSONAL=1
+gcc $(gnustep-config --objc-flags) -std=gnu11 -o /tmp/client-test client-test.m $(gnustep-config --gui-libs)
+python3 -B -E -s hub.py &
+pid=$!
+trap 'kill "$pid"; wait "$pid"' EXIT
+for _ in {1..50}; do
+    if test -S "$LUMEN_RUN/library.sock"; then break; fi
+    sleep .1
+done
+/tmp/client-test

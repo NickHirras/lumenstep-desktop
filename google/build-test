@@ -7,7 +7,6 @@ podman run --pull=never --rm --init --network=none -v "$PWD:/source:ro" \
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" --security-opt mask=/usr/bin/Xwayland \
     "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
     cp -r /source/{calendar,contacts,gnumail,kit,google} .
-    bash google/build-panel
     mkdir -p /usr/lib/lumenstep
     cp -r google /usr/lib/lumenstep/
     mkdir -p build/contacts/ContactsDemo.bundle/Resources

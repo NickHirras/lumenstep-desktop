@@ -54,9 +54,10 @@ def verify(app):
 def take(name):
     print('Recording', name, flush=True)
     with (out / (name+'.log')).open('w') as log:
-        recorder = Popen(['wf-recorder', '-y', '-D', '-r', '24', '-c', 'libx264',
-                          '-p', 'preset=ultrafast', '-p', 'crf=12', '-p', 'threads=4',
-                          '-x', 'yuv420p', '-f', str(out / (name+'.mkv'))],
+        device = os.getenv('LUMEN_VIDEO_DEVICE')
+        codec = (['-c', 'h264_vaapi', '-d', device, '-p', 'qp=18'] if device else
+                 ['-c', 'libx264', '-p', 'preset=ultrafast', '-p', 'crf=12', '-p', 'threads=4', '-x', 'yuv420p'])
+        recorder = Popen(['wf-recorder', '-y', '-D', '-r', '24', *codec, '-f', str(out / (name+'.mkv'))],
                          stdout=log, stderr=log)
         try:
             sleep(.48)
@@ -72,7 +73,7 @@ def take(name):
 
 # Warm the apps before filming to avoid recording startup or transient stock windows.
 apps = [(608,'GWorkspace'),(672,'SimpleAgenda'),(736,'AddressManager'),
-        (800,'GNUMail'),(864,'LumenEditor'),(992,'LumenStore')]
+        (800,'LumenMail'),(864,'LumenEditor'),(992,'LumenStore')]
 for x, app in apps:
     click(x, 945, 1.25)
     verify(app)
@@ -100,7 +101,7 @@ check_call(['wtype', '-k', 'Escape'])
 with take('02-calendar'):
     click(672, 945, .7)
     verify('SimpleAgenda')
-    click(615, 550, .7)
+    click(620, 588, .65)
     check_call(['wtype', '-k', 'Return'])
     sleep(.45)
     verify('SimpleAgenda')
@@ -110,15 +111,21 @@ sleep(.7)
 with take('03-contacts'):
     click(736, 945, .65)
     verify('AddressManager')
-    click(550, 376)
     click(560, 175)
-    check_call(['wtype', '-d', '130', 'maya'])
+    check_call(['wtype', '-d', '125', 'linnea holm'])
     move(990, 524)
+    sleep(.4)
 with take('04-mail'):
     click(800, 945, .7)
-    verify('GNUMail')
-    click(531, 275, .7)
-    click(882, 103, .5)
+    verify('LumenMail')
+    click(554, 356, .7)
+    click(552, 280, .7)
+    check_call(['grim', '/out/connected-mail.png'])
+    check_call(['wtype', '-M', 'ctrl', '-k', 'r', '-m', 'ctrl'])
+    sleep(.9)
+    check_call(['grim', '/out/connected-reply.png'])
+    check_call(['wtype', '-k', 'Escape'])
+    sleep(.4)
     move(1020, 480)
 with take('05-store'):
     click(992, 945, .85)

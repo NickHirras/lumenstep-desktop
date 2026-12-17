@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Only run against a disposable container's private D-Bus and temporary HOME."""
 import os
-import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 
-from eds import AddressBook, Calendar, E, Camel, Mail, Conflict, compose, mail_record
+from library_eds import Book
+from eds import AddressBook, Calendar, E, ECal, I, Conflict
 
 
 class EvolutionTests(unittest.TestCase):
@@ -39,19 +38,50 @@ class EvolutionTests(unittest.TestCase):
         for fmt, delta in [("%Y-%m-%d", timedelta(days=1)), ("%Y-%m-%dT%H:%M:%SZ", timedelta(hours=1))]:
             self.exercise(cal, ["Event", now.strftime(fmt), (now + delta).strftime(fmt), "Room"])
 
-    def test_camel(self):
-        sender = "test@example.invalid"
-        obj = SimpleNamespace(get_mail=lambda: SimpleNamespace(props=SimpleNamespace(email_address=sender)),
-            get_oauth2_based=lambda: SimpleNamespace(call_get_access_token_sync=lambda c: ("fixture", 3600)))
-        with tempfile.TemporaryDirectory() as path:
-            mail = Mail(obj, Path(path))
-            for name, svc in [("imap", mail.store), ("smtp", mail.smtp)]:
-                sasl = Camel.Sasl.new(name, "XOAUTH2", svc)
-                self.assertIn(b"Bearer fixture", bytes(sasl.challenge_sync(None, None)))
-            msg = compose(sender, ["recipient@example.invalid", "Hello", "Body"])
-            self.assertIn("Body", mail_record(msg, "inbox", "3", 0)["detail"])
-            self.assertIsNotNone(msg.get_recipients(Camel.RECIPIENT_TYPE_TO))
+    def test_repeated_meeting_across_daylight_saving(self):
+        events = Book("calendar", self.registry.ref_default_calendar())
+        client = events.backend().client
+        flags = ECal.OperationFlags.DISABLE_ITIP_MESSAGE
+        event = I.Component.new_from_string("""BEGIN:VEVENT
+UID:lumen-weekly-dst-test
+SUMMARY:Weekly studio meeting
+DTSTART;TZID=America/New_York:20260301T090000
+DTEND;TZID=America/New_York:20260301T100000
+RRULE:FREQ=WEEKLY;COUNT=3
+END:VEVENT
+""")
+        _, uid = client.create_object_sync(event, flags, None)
+        self.addCleanup(client.remove_object_sync, uid, None, ECal.ObjModType.ALL, flags, None)
+        start = datetime(2026, 3, 1, tzinfo=timezone.utc)
+        query = dict(op="list", start=start.timestamp(), end=(start + timedelta(days=20)).timestamp(),
+                     offset=0, limit=10)
+        rows = events.request(query)["rows"]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(len({row["id"] for row in rows}), 3)
+        self.assertTrue(all(row["restricted"] for row in rows))
+        self.assertEqual([datetime.fromtimestamp(row["start"], timezone.utc).hour for row in rows], [14, 13, 13])
+        self.assertEqual([row["end"] - row["start"] for row in rows], [3600] * 3)
 
+    def test_installed_library(self):
+        people = Book("contacts", self.registry.ref_default_address_book())
+        people.request(dict(op="write", action="create", values=["Zoë", "Smith", "", "+1234"]))
+        request = dict(op="list", limit=10, offset=0, q="zoe")
+        person, = people.request(request)["rows"]
+        self.assertEqual(person["phones"], ["+1234"])
+        people.request(dict(op="write", action="delete", id=person["id"], version=person["version"]))
+        self.assertEqual(people.request(request)["rows"], [])
+
+        events = Book("calendar", self.registry.ref_default_calendar())
+        start = datetime(2014, 1, 3, 15, 0, tzinfo=timezone.utc)
+        end = start + timedelta(hours=2)
+        events.request(dict(op="write", action="create",
+                            values=["Past appointment", start.isoformat(), end.isoformat(), ""]))
+        query = dict(op="list", start=start.timestamp(), end=end.timestamp(), offset=0, limit=10)
+        event, = events.request(query)["rows"]
+        self.assertEqual(event["start"], start.timestamp())
+        self.assertEqual(event["end"], end.timestamp())
+        events.request(dict(op="write", action="delete", id=event["id"], version=event["version"]))
+        self.assertEqual(events.request(query)["rows"], [])
 
 if __name__ == "__main__":
     unittest.main()

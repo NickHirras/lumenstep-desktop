@@ -1,0 +1,226 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Run with /usr/bin/python3 desktop/test_online_accounts.py. Uses a stand-in hub and no real account."""
+import json
+import os
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+
+import online_accounts as O
+
+# A stand-in for hub.py. It records each request and answers from a canned account list.
+FAKE_HUB = '''
+import json, os, sys
+request = json.load(sys.stdin)
+log = os.environ["FAKE_HUB_LOG"]
+with open(log, "a") as out:
+    out.write(json.dumps(request) + "\\n")
+state = json.load(open(log + ".state"))
+op = request["op"]
+if op == "toggle":
+    for a in state["accounts"]:
+        if a["id"] == request["id"]:
+            a["enabled"] = [s for s in a["enabled"] if s != request["service"]] + (
+                [request["service"]] if request["enabled"] else [])
+elif op == "remove":
+    state["accounts"] = [a for a in state["accounts"] if a["id"] != request["id"]]
+elif op == "add":
+    if request["password"] == "wrong":
+        print(json.dumps({"error": "Could not sign in."}))
+        sys.exit(0)
+    state["accounts"].append(dict(id="new", email=request["email"], provider=request["protocol"].upper(),
+        enabled=["mail"], available=["mail"], attention=False, status="Syncing…"))
+json.dump(state, open(log + ".state", "w"))
+print(json.dumps(state))
+'''
+ACCOUNT = dict(id='google:1', email='robin@example.invalid', provider='Google', enabled=['mail'],
+               available=['mail', 'calendar', 'contacts', 'files'], attention=False, status='Up to date')
+FORM = dict(email='robin@example.invalid', username='', protocol='imap', host='imap.example.invalid',
+            port='', smtp_host='smtp.example.invalid', smtp_port='', password='secret value')
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.hub = root / 'hub.py'
+        self.hub.write_text(FAKE_HUB)
+        self.log = root / 'log'
+        Path(str(self.log) + '.state').write_text(json.dumps(dict(accounts=[ACCOUNT])))
+        os.environ['FAKE_HUB_LOG'] = str(self.log)
+        self.addCleanup(os.environ.pop, 'FAKE_HUB_LOG')
+        self.published = 0
+
+    def requests(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def model(self, enabled=True):
+        def publish():
+            self.published += 1
+        model = O.OnlineAccounts(enabled, lambda fn, *args: fn(*args), publish, hub=str(self.hub), consent='absent-cmd')
+        self.addCleanup(model.close)
+        return model
+
+    def settle(self, model):
+        # The worker has one thread. A read queued last finishes after every earlier request.
+        model.pool.submit(lambda: None).result(5)
+
+
+class HubTests(Fixture):
+    def test_reply_and_failures(self):
+        self.assertEqual(O.hub_call(dict(op='list'), 5, str(self.hub))['accounts'][0]['id'], 'google:1')
+        self.assertIn('not installed', O.hub_call(dict(op='list'), 5, '/nonexistent/hub.py')['error'])
+        broken = Path(self.tmp.name) / 'broken.py'
+        broken.write_text('import sys; print("[1]"); sys.exit(3)')
+        self.assertEqual(O.hub_call(dict(op='list'), 5, str(broken))['error'], O.FAILED)
+        slow = Path(self.tmp.name) / 'slow.py'
+        slow.write_text('import time; time.sleep(5)')
+        self.assertEqual(O.hub_call(dict(op='list'), .3, str(slow))['error'], O.FAILED)
+
+    def test_password_stays_off_argv_and_environment(self):
+        spy = Path(self.tmp.name) / 'spy.py'
+        spy.write_text('import json, os, sys\nraw = sys.stdin.read()\n'
+                       'open(os.environ["FAKE_HUB_LOG"], "w").write(json.dumps(dict(argv=sys.argv, env=dict(os.environ))))\n'
+                       'print("{}")')
+        O.hub_call(dict(op='add', password='hunter2-unique'), 5, str(spy))
+        seen = self.log.read_text()
+        self.assertNotIn('hunter2-unique', seen)
+        self.assertIn('control', json.loads(seen)['argv'])
+
+
+class ValidationTests(unittest.TestCase):
+    def test_account_rows_are_cleaned(self):
+        row = O.clean_account(dict(id='x', email='a@b.invalid', provider='IMAP', enabled=['mail', 'bogus'],
+                                   available='nope', attention=1, status='s' * 500))
+        self.assertEqual((row['enabled'], row['available'], row['attention']), (['mail'], [], True))
+        self.assertEqual(len(row['status']), 160)
+        self.assertIsNone(O.clean_account(dict(email='no id')))
+        self.assertIsNone(O.clean_account('text'))
+
+    def test_form_defaults_and_errors(self):
+        request = O.mail_request(dict(FORM))
+        self.assertEqual((request['port'], request['smtp_port'], request['username']), (993, 587, 'robin@example.invalid'))
+        self.assertEqual(O.mail_request(dict(FORM, protocol='POP'))['port'], 995)
+        for change in (dict(email='nobody'), dict(email='a b@c'), dict(protocol='ftp'), dict(host=''),
+                       dict(smtp_host='a b'), dict(password=''), dict(port='0'), dict(smtp_port='70000'),
+                       dict(host='user@host'), dict(port='9x'), dict(host='https://imap.example.invalid'),
+                       dict(password='line\nbreak')):
+            with self.assertRaises(ValueError, msg=change):
+                O.mail_request(dict(FORM, **change))
+        with self.assertRaises(ValueError):
+            O.mail_request('text')
+
+
+class ModelTests(Fixture):
+    def test_disabled_model_ignores_everything(self):
+        model = self.model(enabled=False)
+        model.action('refresh', '')
+        model.action('add', dict(FORM))
+        self.assertFalse(self.log.exists() and self.requests())
+        self.assertFalse(model.snapshot()['loaded'])
+
+    def test_refresh_toggle_and_remove(self):
+        model = self.model()
+        model.action('refresh', '')
+        self.settle(model)
+        self.assertTrue(model.snapshot()['loaded'])
+        model.action('toggle', [ACCOUNT['id'], 'calendar', True])
+        # The switch moves before the service answers.
+        self.assertEqual(model.snapshot()['accounts'][0]['enabled'], ['mail', 'calendar'])
+        self.settle(model)
+        self.assertEqual(model.snapshot()['accounts'][0]['enabled'], ['mail', 'calendar'])
+        self.assertEqual(self.requests()[-1], dict(op='toggle', id='google:1', service='calendar', enabled=True))
+        model.action('toggle', [ACCOUNT['id'], 'calendar', 0])
+        self.settle(model)
+        self.assertEqual(model.snapshot()['accounts'][0]['enabled'], ['mail'])
+        for bad in ([ACCOUNT['id'], 'weather', True], ['other', 'mail', True], [ACCOUNT['id'], 'mail', 'yes']):
+            with self.assertRaises(ValueError):
+                model.action('toggle', bad)
+        model.action('remove', ACCOUNT['id'])
+        self.settle(model)
+        self.assertEqual(model.snapshot()['accounts'], [])
+        self.assertEqual(model.snapshot()['note'], 'Account disconnected from LumenStep.')
+        with self.assertRaises(ValueError):
+            model.action('remove', ACCOUNT['id'])
+
+    def test_add_sends_password_once_and_reports_success(self):
+        model = self.model()
+        model.action('refresh', '')
+        self.settle(model)
+        form = dict(FORM)
+        model.action('add', form)
+        self.assertNotIn('password', form)
+        self.settle(model)
+        sent = [r for r in self.requests() if r['op'] == 'add'][0]
+        self.assertEqual((sent['host'], sent['port'], sent['smtp_port'], sent['password']),
+                         ('imap.example.invalid', 993, 587, 'secret value'))
+        snap = model.snapshot()
+        self.assertEqual((snap['added'], snap['error'], snap['note']), (1, '', 'Account added.'))
+        self.assertEqual([a['id'] for a in snap['accounts']], ['google:1', 'new'])
+
+    def test_add_failure_and_local_validation(self):
+        model = self.model()
+        model.action('refresh', '')
+        self.settle(model)
+        model.action('add', dict(FORM, password='wrong'))
+        self.settle(model)
+        self.settle(model)  # The reload queued by the failed add
+        snap = model.snapshot()
+        self.assertEqual((snap['added'], snap['error'], snap['note']), (0, 'Could not sign in.', ''))
+        # The error survives the reload that follows it, and the list is current.
+        self.assertEqual([r['op'] for r in self.requests()][-2:], ['add', 'list'])
+        self.assertEqual(len(snap['accounts']), 1)
+        model.action('refresh', '')
+        self.settle(model)
+        self.assertEqual(model.snapshot()['error'], 'Could not sign in.')
+        model.action('add', dict(FORM, email='bad'))
+        self.assertEqual(model.snapshot()['error'], 'Enter a complete email address.')
+        self.assertEqual(len([r for r in self.requests() if r['op'] == 'add']), 1)
+
+    def test_stale_read_is_dropped(self):
+        model = self.model()
+        model.action('refresh', '')
+        model.writes += 1  # A write started after the read began.
+        self.settle(model)
+        self.assertFalse(model.snapshot()['loaded'])
+
+    def test_refresh_waits_for_writes_and_unavailable_hub(self):
+        model = self.model()
+        model.hub = '/nonexistent/hub.py'
+        model.action('refresh', '')
+        self.settle(model)
+        snap = model.snapshot()
+        self.assertTrue(snap['loaded'])
+        self.assertEqual((snap['accounts'], snap['error']), ([], O.UNAVAILABLE))
+
+    def test_consent_without_the_tool(self):
+        model = self.model()
+        model.action('consent', '')
+        self.assertIn('gnome-online-accounts-gtk', model.snapshot()['error'])
+        self.assertFalse(model.snapshot()['consent'])
+
+    def test_consent_runs_one_window_and_refreshes_after_it_closes(self):
+        tool = Path(self.tmp.name) / 'fake-consent'
+        tool.write_text('#!/bin/sh\nsleep .4\n')
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+        model = self.model()
+        model.consent_command = str(tool)
+        model.action('consent', '')
+        first = model.consent_process
+        self.assertTrue(model.snapshot()['consent'])
+        model.action('consent', '')
+        self.assertIs(model.consent_process, first)
+        first.wait(5)
+        for _ in range(50):
+            if model.snapshot()['loaded']:
+                break
+            self.settle(model)
+            import time
+            time.sleep(.05)
+        self.assertTrue(model.snapshot()['loaded'])
+
+
+if __name__ == '__main__':
+    unittest.main()

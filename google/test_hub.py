@@ -1,0 +1,218 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Offline library invariants. All stores, credentials and transports are synthetic."""
+import json
+import os
+import socket
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import drive_mount
+import hub
+import profiles
+from library_eds import Book
+from profiles import Notice
+
+
+class LibraryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for module in (profiles, hub, drive_mount):
+            patcher = patch.object(module, "ROOT", self.root)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.library = hub.Library(self.root)
+        self.backend = Mock()
+        self.item = dict(email="one@example.invalid", attention=False, enabled=["mail"])
+        self.source = hub.make_source("a", self.item, "mail", "inbox", "Inbox", self.backend)
+        self.ident = self.source.info["source"]
+        self.library.catalog["mail"][self.ident] = self.source
+        self.accounts = patch.object(hub, "accounts", return_value={"a": (self.item, None)})
+        self.accounts.start()
+        self.addCleanup(self.accounts.stop)
+
+    def command(self, op, **kw):
+        return self.library.request(dict(service="mail", source=self.ident, op=op, **kw))
+
+    def test_cache_is_scoped_and_access_revocable(self):
+        self.backend.request.return_value = dict(rows=[dict(id="one")])
+        self.assertTrue(self.command("list", limit=100000)["rows"])
+        self.assertEqual(self.backend.request.call_args.args[1]["limit"], 200)
+        self.command("list", limit=200)
+        self.backend.request.assert_called_once()
+        self.item["enabled"] = []
+        with self.assertRaises(Notice):
+            self.command("list", limit=200)
+        other = hub.make_source("b", self.item, "mail", "inbox", "Inbox", self.backend)
+        self.assertNotEqual(self.ident, other.info["source"])
+
+    def test_authenticated_inbox_through_library(self):
+        from test_mailbox_service import ImapServer, Folder, Msg, ME, TOKEN, build, ms
+        server = ImapServer({"INBOX": Folder(9, [Msg(8, build("Studio notes", body="Bring prints."))])})
+        self.addCleanup(server.stop)
+        config = dict(email=ME, username=ME, protocol="imap", host="127.0.0.1", port=server.port,
+                      smtp_host="127.0.0.1", smtp_port=1, security="none", smtp_security="none",
+                      oauth=lambda: TOKEN, timeout=5)
+        self.source.uid = "INBOX"
+        self.source.backend = ms.Mailbox(config, self.root / "inbox")
+        self.addCleanup(self.source.backend.close)
+        row, = self.command("list")["rows"]
+        self.assertEqual(row["source"], self.ident)
+        self.assertEqual(row["title"], "Studio notes")
+        opened = self.command("get", id=row["id"])["row"]
+        self.assertIn("Bring prints.", opened["detail"])
+        self.assertEqual(server.stores, 0)
+        with patch.object(hub, "review", return_value=True):
+            reply = self.command("write", action="star", id=row["id"], version=opened["version"])
+        self.assertNotIn("error", reply)
+        self.assertTrue(self.command("list")["rows"][0]["star"])
+        self.assertEqual(server.stores, 1)
+
+    def test_manual_refresh_bypasses_cache(self):
+        self.backend.request.side_effect = [{"rows": [{"id": "a"}]}, {"rows": [{"id": "b"}]}]
+        self.assertEqual(self.command("list")["rows"][0]["id"], "a")
+        self.assertEqual(self.command("list", refresh=True)["rows"][0]["id"], "b")
+        self.assertEqual(self.command("list")["rows"][0]["id"], "b")
+        self.assertEqual(self.backend.request.call_count, 2)
+
+    @patch.object(hub, "review", return_value=True)
+    def test_uncertain_delivery_not_replayed(self, review):
+        self.backend.request.side_effect = TimeoutError()
+        for attempt in range(2):
+            with self.assertRaises(Notice):
+                self.command("write", action="send", attempt=attempt, values=["to@example.invalid", "Hi", "Body"])
+        self.backend.request.assert_called_once()
+
+    @patch.object(hub, "review", return_value=False)
+    def test_cancelled_write(self, review):
+        with self.assertRaises(Notice):
+            self.command("write", action="read", id="1", version="2")
+        self.backend.request.assert_not_called()
+
+    @patch.object(hub, "review", return_value=True)
+    def test_confirmed_failure_is_retryable(self, review):
+        self.backend.request.side_effect = [{"error": "Nothing was sent."}, {"status": "Sent"}]
+        req = dict(action="send", values=["to@example.invalid", "Hi", "Body"])
+        self.assertIn("error", self.command("write", **req))
+        self.assertEqual(self.command("write", **req), {"status": "Sent"})
+
+    @patch.object(hub, "mail_client")
+    def test_folder_timeout_does_not_block_another_account(self, client):
+        gate = threading.Event()
+        other = threading.Event()
+        self.addCleanup(gate.set)
+        a, b = Mock(), Mock()
+        def folders():
+            other.set()
+            return []
+        a.folders.side_effect = lambda: gate.wait(3) and []
+        b.folders.side_effect = folders
+        client.side_effect = [a, b]
+        with patch.object(hub, "accounts", return_value={
+                "one": (self.item, None), "two": (dict(self.item, email="two@example.invalid"), None)}):
+            sources = self.library.list_sources("mail")["sources"]
+        self.assertTrue(other.wait(1))
+        self.assertEqual([s["account"] for s in sources], ["one@example.invalid", "two@example.invalid"])
+        gate.set()
+
+    @patch.object(drive_mount, "keyring")
+    @patch.object(drive_mount.subprocess, "Popen")
+    def test_two_drive_mounts(self, launch, keyring):
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.root)):
+            mounts = drive_mount.Mounts(self.root / "login")
+        mounts.manifest.parent.mkdir()
+        secrets = {"a": Mock(), "b": Mock()}
+        for key, item in secrets.items():
+            item.get_secret.return_value = ("config " + key).encode()
+        keyring.return_value.search_items.side_effect = lambda a: [secrets[a["account"]]]
+        launch.side_effect = lambda *a, **kw: Mock(poll=lambda: None)
+        with patch.object(Path, "is_mount", return_value=True):
+            mounts.update(dict(a="alex@work.example", b="alex@home.example"))
+        self.assertEqual(len(json.loads(mounts.manifest.read_bytes())), 2)
+        self.assertEqual(len(launch.call_args_list), 2)
+        self.assertNotEqual(mounts.active["a"][1], mounts.active["b"][1])
+        for key, (_, path, config, _) in mounts.active.items():
+            self.assertFalse(path.is_relative_to(mounts.manifest.parent))
+            self.assertEqual(config.read_text(), "config " + key)
+            self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+        a, b = mounts.active["a"], mounts.active["b"]
+        mounts.update(dict(b="alex@home.example"))
+        a[0].terminate.assert_called_once()
+        b[0].terminate.assert_not_called()
+        self.assertFalse(a[2].exists())
+        mounts.update({})
+        self.assertFalse(b[2].exists())
+
+    @patch.object(hub.subprocess, "run")
+    def test_explicit_review(self, run):
+        request = dict(action="send", values=["to@example.invalid", "Notes", "Private message"])
+        run.return_value.stdout = b""
+        self.assertFalse(hub.review(self.source, request))
+        run.return_value.stdout = b"approved\n"
+        self.assertTrue(hub.review(self.source, request))
+        self.assertNotIn("Private message", str(run.call_args.args))
+        self.assertIn(b"Private message", run.call_args.kwargs["input"])
+        self.backend.request.return_value = dict(row=dict(version="new"))
+        with self.assertRaises(Notice):
+            hub.review(self.source, dict(action="read", id="1", version="old"))
+        self.assertEqual(run.call_count, 2)
+
+    def test_deep_search(self):
+        book = Book("contacts", None)
+        import time
+        book.loaded = time.monotonic()
+        book.people_index = [({"title": str(i)}, "contact " + str(i)) for i in range(10000)]
+        result = book.request(dict(op="list", offset=9900, limit=100))
+        self.assertFalse(result["more"])
+        self.assertEqual(result["rows"][-1]["title"], "9999")
+        self.assertEqual(book.request(dict(op="list", offset=0, limit=25, q="9999"))["total"], 1)
+
+    def test_socket_framing(self):
+        path = str(self.root / "test.sock")
+        self.backend.request.return_value = {"rows": [dict(title="x"*131072)]}
+        with hub.Server(path, hub.Handler) as server:
+            server.library = self.library
+            worker = threading.Thread(target=server.handle_request)
+            worker.start()
+            with socket.socket(socket.AF_UNIX) as connection:
+                connection.settimeout(5)
+                connection.connect(path)
+                request = dict(op="list", service="mail", source=self.ident)
+                connection.sendall(json.dumps(request).encode() + b"\n")
+                with connection.makefile() as stream:
+                    reply = json.loads(stream.readline())
+                self.assertEqual(len(reply["rows"][0]["title"]), 131072)
+            worker.join(5)
+
+    @patch.object(profiles, "accounts", return_value={})
+    @patch.object(profiles, "keyring")
+    @patch("mailbox_service.Mailbox")
+    def test_no_password_in_preferences(self, mailbox, keyring, accounts):
+        request = dict(op="add", host="in.example.invalid", port=993, username="me",
+                       protocol="imap", email="me@example.invalid", password="private-only",
+                       smtp_host="out.example.invalid", smtp_port=465)
+        with patch.dict(os.environ, LUMEN_RUN=str(self.root)):
+            profiles.control(request)
+        self.assertNotIn("private-only", (self.root / "accounts.json").read_text())
+        keyring.return_value.create_item.assert_called_once()
+        with self.assertRaises(Notice):
+            profiles.control(dict(request, host="https://wrong/"))
+
+    @patch.object(drive_mount.http.client, "HTTPSConnection")
+    def test_drive_must_match(self, connection):
+        path = self.root / "config"
+        path.write_text('[lumen]\ntoken = {"access_token":"fixture"}\n')
+        response = connection.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = b'{"user":{"emailAddress":"one@example.invalid"}}'
+        drive_mount.check_identity(path, "one@example.invalid")
+        with self.assertRaises(Notice):
+            drive_mount.check_identity(path, "two@example.invalid")
+
+
+if __name__ == "__main__":
+    unittest.main()

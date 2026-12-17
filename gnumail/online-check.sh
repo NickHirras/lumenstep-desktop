@@ -1,0 +1,373 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Runs inside the test container: drives LumenMail against fake-library.py under
+# Xvfb with xdotool. Uses only synthetic data, a private HOME and a private bus.
+set -euo pipefail
+OUT=/out
+APP=/work/build/mail/MailDemo.bundle/LumenMail
+export HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/run LUMEN_RUN=/tmp/run LUMEN_INSTALLED=1 LUMEN_PERSONAL=1
+export LUMEN_MAIL_TRACE=1 LUMEN_MAIL_DATA_DIR=/tmp/maildata
+rm -rf "$HOME" "$LUMEN_MAIL_DATA_DIR" "$XDG_RUNTIME_DIR" "$OUT"/*.png "$OUT"/*.log "$OUT"/*.jsonl
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$OUT"
+chmod 700 "$XDG_RUNTIME_DIR"
+echo "${LUMEN_TEST_APPEARANCE:-light} 4263eb 0" >"$XDG_RUNTIME_DIR/lumen-appearance"
+SOCK=$LUMEN_RUN/library.sock
+
+fake_pid=
+app_pid=
+cleanup() { kill "$app_pid" "$fake_pid" 2>/dev/null || true; }
+trap cleanup EXIT
+start_fake() {
+    python3 -I /work/gnumail/fake-library.py "$SOCK" "$OUT/writes.jsonl" >>"$OUT/fake.log" 2>&1 &
+    fake_pid=$!
+    for _ in {1..50}; do [[ -S $SOCK ]] && return; sleep .1; done
+    echo "fake library did not start" >&2; exit 1
+}
+fake() {
+    python3 -I -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+s.sendall((sys.argv[2] + "\n").encode()); print(s.makefile().readline().strip())' "$SOCK" "$1"
+}
+changed() { echo "$RANDOM$RANDOM" >"$LUMEN_RUN/library.changed"; }
+
+APPENV=(env)
+LOG=$OUT/run.log; : >"$LOG"
+mark() { MARK=$(wc -l <"$LOG"); }
+# Waits for a trace line after the last mark.
+expect() {
+    for _ in $(seq 1 ${2:-80}); do
+        if tail -n +"$((MARK + 1))" "$LOG" | grep -Eq -- "$1"; then return 0; fi
+        sleep .1
+    done
+    echo "TIMEOUT waiting for: $1" >&2
+    tail -20 "$LOG" >&2
+    exit 1
+}
+launch() {
+    : >"$LOG"
+    "${APPENV[@]}" "$APP" -GSTheme /work/build/Lumen.theme -NSInterfaceStyleDefault NSWindows95InterfaceStyle "$@" >>"$LOG" 2>&1 &
+    app_pid=$!
+    MARK=0
+    expect 'Mail started' 150
+    sleep .6
+    WIN=$(timeout 15 xdotool search --sync --onlyvisible --name '^Mail$' | tail -1)
+    xdotool windowfocus "$WIN"
+    sleep .3
+}
+quit_app() {
+    kill "$app_pid" 2>/dev/null || true
+    if ! timeout 8 tail --pid="$app_pid" -s .1 -f /dev/null; then
+        echo 'Mail did not exit cleanly' >&2
+        kill -KILL "$app_pid" 2>/dev/null || true
+        exit 1
+    fi
+    wait "$app_pid" 2>/dev/null || true
+}
+dismiss() { click 1228 72; }
+click() { xdotool mousemove --window "${3:-$WIN}" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3; }
+shot() { sleep .25; import -window "${2:-$WIN}" "$OUT/$1.png"; }
+type_text() { xdotool type --delay 35 -- "$1"; sleep .15; }
+size() { xdotool windowsize "$WIN" "$1" "$2"; sleep .6; }
+expect_writes() {
+    local n; n=$(writes "$1")
+    [[ $n = "$2" ]] || { echo "expected $2 '$1' write(s), saw $n" >&2; exit 1; }
+}
+writes() { if [[ ! -f $OUT/writes.jsonl ]]; then echo 0; return; fi; grep -c "\"action\": \"$1\"" "$OUT/writes.jsonl" || true; }
+
+run_session() {
+    start_fake
+    # ---- 1. Start: sources, first page, default selection -----------------
+    mark
+    launch
+    expect 'Mail sources: 2 accounts, 10 sources'
+    expect 'Mail view: Inbox rows=50 more=1 total=130'
+    shot 01-inbox
+
+    # ---- 2. Open an unread message: body and attachments with no implicit writes -----------
+    mark; click 440 194
+    expect 'Mail body: loaded attachments=2'
+    sleep .3
+    expect_writes read 0
+    mark; click 1028 77
+    expect 'Mail write: read ok'
+    expect_writes read 1
+    shot 02-message
+    sleep .3
+
+    # ---- 3. Save a received attachment ---------------------------------------
+    mark; click 770 230
+    expect 'Mail attachment: saved hanging-plan.txt'
+    grep -q 'Synthetic attachment' "$HOME/Downloads/hanging-plan.txt"
+    shot 03-attachment
+    mark; click 770 270
+    expect 'Mail attachment: saved hanging-plan \(2\).txt'
+    click 1228 72
+
+    # ---- 4. Star and unread from the toolbar ----------------------------------
+    mark; click 1142 77
+    expect 'Mail write: star ok'
+    shot 04-starred
+    mark; click 1142 77
+    expect 'Mail write: unstar ok'
+    mark; click 1028 77
+    expect 'Mail write: unread ok'
+    mark; click 1028 77
+    expect 'Mail write: read ok'
+
+    # ---- 5. Keyboard: j/k move, s stars, u toggles ----------------------------
+    mark; xdotool key j; expect 'Mail selected: m1'
+    expect 'Mail body: loaded'
+    mark; xdotool key k; expect 'Mail selected: m0'
+    mark; xdotool key s; expect 'Mail write: star ok'
+    mark; xdotool key s; expect 'Mail write: unstar ok'
+
+    # ---- 6. Paging by scrolling the list ----------------------------------------
+    mark
+    xdotool mousemove --window "$WIN" 440 400
+    for _ in {1..10}; do
+        xdotool click --repeat 200 --delay 4 5
+        tail -n +"$((MARK + 1))" "$LOG" | grep -q 'rows=130 more=0' && break
+    done
+    expect 'Mail view: Inbox rows=100 more=1'
+    expect 'Mail view: Inbox rows=130 more=0'
+    shot 05-paged-end
+    xdotool mousemove --window "$WIN" 440 400
+    xdotool click --repeat 900 --delay 2 4
+    sleep .4
+
+    # ---- 7. Search ------------------------------------------------------------------
+    mark; click 440 128
+    type_text 'gallery'
+    expect 'Mail search: set'
+    expect 'Mail view: Inbox rows=12 more=0'
+    shot 06-search
+    mark; xdotool key Escape
+    expect 'Mail search: cleared'
+    expect 'Mail view: Inbox rows=50 more=1'
+    mark; click 440 128
+    type_text 'zzzzzz'
+    expect 'Mail view: Inbox rows=0'
+    shot 07-no-results
+    mark; xdotool key Escape; expect 'Mail view: Inbox rows=50'
+
+    # ---- 8. Other mailboxes and a read-only mailbox ---------------------------------
+    mark; click 100 146; expect 'Mail view: Sent rows=1'
+    shot 08-sent
+    mark; click 100 471; expect 'Mail view: Team Shared rows=1'
+    mark; click 440 194; expect 'Mail body: loaded'
+    mark; xdotool key s; sleep .6
+    shot 09-readonly
+    dismiss
+    expect_writes star 2   # the read-only mailbox sent nothing
+    mark; click 100 110; expect 'Mail view: Inbox rows=50'
+
+    # ---- 9. Refresh when the service reports a change --------------------------------
+    fake '{"op":"test-add","source":"mail:alex@example.invalid/inbox","title":"A brand new message"}' >/dev/null
+    mark; changed
+    expect 'Mail view: Inbox rows=50 more=1 total=131'
+    shot 10-refreshed
+}
+
+composer() { CW=$(timeout 10 xdotool search --sync --onlyvisible --name '^New message' | tail -1); xdotool windowfocus "$CW"; sleep .4; }
+drafts_count() { find "$LUMEN_MAIL_DATA_DIR/drafts" -name 'draft-*.json' 2>/dev/null | wc -l; }
+
+compose_session() {
+    # ---- 10. New message: validation, host review wait, accepted send ------------
+    mark; click 1210 26
+    expect 'Mail compose: open new'
+    composer
+    shot 11-compose "$CW"
+    type_text 'REVIEW first message'    # lands in To until Tab; fix below
+    xdotool key Tab; type_text 'Plans for Friday'
+    xdotool key Tab; type_text $'Hello Maya,\nThe prints are ready.'
+    mark; click 585 568 "$CW"
+    expect 'Mail send: invalid'
+    shot 12-compose-invalid "$CW"
+    click 220 72 "$CW"; xdotool key ctrl+a ctrl+k; type_text 'Maya Brooks <maya.brooks@example.invalid>'
+    click 220 116 "$CW"; xdotool key ctrl+a ctrl+k; type_text 'REVIEW Plans for Friday'
+    sleep 2.5
+    [[ $(drafts_count) = 1 ]]           # autosaved while typing
+    mark; click 585 568 "$CW"
+    expect 'Mail send: requested'
+    sleep .5; shot 13-compose-review "$CW"
+    expect 'Mail send: accepted'
+    sleep .6
+    grep -q '"maya.brooks@example.invalid", "REVIEW Plans for Friday", "Hello Maya' "$OUT/writes.jsonl"
+    [[ $(drafts_count) = 0 ]]           # accepted sends leave no draft behind
+    shot 14-sent-banner
+    dismiss
+
+    # ---- 11. A refused send keeps the window and the draft --------------------------
+    mark; xdotool key c; expect 'Mail compose: open new'
+    composer
+    type_text 'maya.brooks@example.invalid'
+    xdotool key Tab; type_text 'BOUNCE this one'
+    xdotool key Tab; type_text 'Body text'
+    mark; click 585 568 "$CW"
+    expect 'Mail send: failed'
+    sleep .3; shot 15-compose-refused "$CW"
+    [[ $(drafts_count) = 1 ]]
+    click 446 568 "$CW"; click 446 568 "$CW"   # Discard asks to confirm
+    sleep .6
+    [[ $(drafts_count) = 0 ]]
+
+    # ---- 12. Reply and forward prefill ------------------------------------------------
+    click 100 110; sleep .5
+    mark; click 440 194; expect 'Mail body: loaded'
+    sleep .4
+    mark; click 708 77; expect 'Mail compose: open reply'
+    composer
+    shot 16-reply "$CW"
+    click 446 568 "$CW"; click 446 568 "$CW"; sleep .5
+    xdotool windowfocus "$WIN"; sleep .3
+    mark; click 811 77; expect 'Mail compose: open forward'
+    composer
+    shot 17-forward "$CW"
+    click 446 568 "$CW"; click 446 568 "$CW"; sleep .5
+    xdotool windowfocus "$WIN"
+    [[ $(drafts_count) = 0 ]]
+}
+
+local_and_settings() {
+    mkdir -p "$LUMEN_RUN/out"
+    printf '#!/bin/bash\ntouch /tmp/local-mail-started\n' >/tmp/local-start; chmod +x /tmp/local-start
+    export LUMEN_MAIL_START=/tmp/local-start
+}
+
+recovery_session() {
+    # ---- 13. Draft recovery after a crash ------------------------------------------
+    mark; xdotool key c; expect 'Mail compose: open new'
+    composer
+    type_text 'ada.moore@example.invalid'
+    xdotool key Tab; type_text 'Unfinished thought'
+    xdotool key Tab; type_text 'Half a sentence that never got sent'
+    sleep 3
+    [[ $(drafts_count) = 1 ]]
+    kill -9 "$app_pid"; wait "$app_pid" 2>/dev/null || true
+    launch
+    expect 'Mail started: available=1 drafts=1'
+    expect 'Mail view: Inbox rows=50'
+    shot 18-recovered
+    mark; click 1140 72
+    expect 'Mail view: Unsent Drafts rows=1'
+    mark; click 440 194; expect 'Mail selected'
+    shot 19-drafts
+    mark; click 725 77
+    expect 'Mail compose: open draft'
+    composer
+    shot 20-draft-resumed "$CW"
+    grep -q 'Half a sentence that never got sent' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
+    click 446 568 "$CW"; click 446 568 "$CW"; sleep .6
+    [[ $(drafts_count) = 0 ]]
+    xdotool windowfocus "$WIN"; sleep .3
+    shot 21-drafts-empty
+    # Sidebar footer: Local Mail launches the original launcher, Accounts opens Settings.
+    rm -f /tmp/local-mail-started "$LUMEN_RUN/out/show-settings"
+    mark; click 60 793
+    for _ in {1..40}; do [[ -e /tmp/local-mail-started ]] && break; sleep .1; done
+    [[ -e /tmp/local-mail-started ]]
+    mark; click 170 793
+    for _ in {1..40}; do [[ -e $LUMEN_RUN/out/show-settings ]] && break; sleep .1; done
+    [[ -e $LUMEN_RUN/out/show-settings ]]
+}
+
+layout_session() {
+    mark; click 100 110; expect 'Mail view: Inbox rows=50'
+    mark; size 900 700; expect 'Mail layout: medium'
+    mark; click 190 194; expect 'Mail body: loaded'
+    shot 22-medium
+    click 27 78; sleep .4
+    shot 23-medium-mailboxes
+    mark; click 100 146; expect 'Mail view: Sent'
+    mark; size 520 760; expect 'Mail layout: compact'
+    shot 24-compact-list
+    mark; click 260 194; expect 'Mail body: loaded'
+    shot 25-compact-message
+    click 66 77; sleep .4
+    click 27 78; sleep .4
+    shot 26-compact-mailboxes
+    size 420 500; shot 27-smallest
+    mark; size 1280 820; expect 'Mail layout: wide'
+    mark; click 100 110; expect 'Mail view: Inbox rows=50'   # the last mailbox is remembered across launches
+}
+
+states_session() {
+    # ---- No accounts, service errors and an unavailable session ---------------------
+    fake '{"op":"test-empty","value":true}' >/dev/null
+    mark; changed; expect 'Mail sources: 0 accounts'
+    sleep .3; shot 28-no-accounts
+    rm -f "$LUMEN_RUN/out/show-settings"
+    click 441 474; sleep .5
+    [[ -e $LUMEN_RUN/out/show-settings ]]
+    fake '{"op":"test-empty","value":false}' >/dev/null
+    mark; changed; expect 'Mail view: Inbox rows=50'
+    quit_app
+    kill "$fake_pid"; wait "$fake_pid" 2>/dev/null || true; rm -f "$SOCK"
+    launch
+    sleep 1.5; shot 29-service-down
+    start_fake
+    mark; click 441 474; expect 'Mail view: Inbox rows=50'
+    quit_app
+    APPENV=(env -u LUMEN_INSTALLED)
+    launch
+    sleep .8; shot 30-unavailable
+    rm -f /tmp/local-mail-started
+    click 441 493
+    for _ in {1..40}; do [[ -e /tmp/local-mail-started ]] && break; sleep .1; done
+    [[ -e /tmp/local-mail-started ]]
+    quit_app
+    APPENV=(env)
+}
+
+dark_session() {
+    echo 'dark 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+    launch
+    expect 'Mail view: Inbox rows=50'
+    mark; click 440 194; expect 'Mail body: loaded'
+    sleep .5; shot 31-dark
+    mark; xdotool key c; expect 'Mail compose: open new'
+    composer
+    type_text 'maya.brooks@example.invalid'
+    xdotool key Tab; type_text 'Dark mode check'
+    sleep .3; shot 32-dark-compose "$CW"
+    click 446 568 "$CW"; click 446 568 "$CW"; sleep .5
+    quit_app
+    rm -f "$XDG_RUNTIME_DIR/lumen-appearance"
+}
+
+launcher_session() {
+    # The installed personal launcher starts LumenMail; LUMEN_MAIL_LEGACY keeps GNUMail on local mailboxes.
+    : >"$LOG"
+    bash /work/gnumail/start >>"$LOG" 2>&1 &
+    app_pid=$!
+    MARK=0; expect 'Mail started'
+    # The trace precedes the first event loop. Let AppKit finish opening the
+    # window before terminating this instance and testing the local launcher.
+    timeout 15 xdotool search --sync --onlyvisible --name '^Mail$' >/dev/null
+    sleep .6
+    quit_app
+    : >"$LOG"
+    LUMEN_MAIL_LEGACY=1 bash /work/gnumail/start >>"$LOG" 2>&1 &
+    app_pid=$!
+    # Transient startup windows can vanish during a single XQueryTree walk.
+    timeout 25 bash -c 'until xdotool search --onlyvisible --name "^Local - Inbox$" >/dev/null 2>&1; do sleep .2; done'
+    ! grep -q 'Mail started' "$LOG"
+    pkill -f GNUMail || true
+    sleep .5
+}
+
+launcher_session
+echo "Launcher passed"
+run_session
+echo "Session 1 passed"
+local_and_settings
+compose_session
+echo "Compose passed"
+recovery_session
+echo "Recovery passed"
+layout_session
+echo "Layout passed"
+states_session
+echo "States passed"
+dark_session
+echo "Dark passed"

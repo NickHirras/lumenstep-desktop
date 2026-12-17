@@ -55,22 +55,3 @@ for folder, app, title in [("calendar", "SimpleAgenda", "Google Calendar"),
         raise AssertionError(windows)
     process.terminate()
     process.wait(timeout=5)
-
-panel = subprocess.Popen(["build/online/LumenAccounts.app/LumenAccounts",
-                          "-GSBackend", "libgnustep-wayland", "-GSTheme", "/work/build/Lumen.theme",
-                          "-GSSuppressAppIcon", "YES"],
-                         env=dict(os.environ, LUMEN_INSTALLED="1", LUMEN_RUN=os.environ["XDG_RUNTIME_DIR"]))
-try:
-    for _ in range(60):
-        time.sleep(.1)
-        windows = subprocess.check_output(["wlrctl", "toplevel", "list"], text=True)
-        if "System Settings — Online Accounts" in windows:
-            time.sleep(1)
-            assert panel.poll() is None
-            print("Verified Online Accounts", flush=True)
-            break
-    else:
-        raise AssertionError(windows)
-finally:
-    panel.terminate()
-    panel.wait(timeout=5)

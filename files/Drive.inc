@@ -36,6 +36,9 @@ static void loadDriveNames(NSString *path)
     if (!root) return;
     for (NSDictionary *mount in [driveRoots allValues]) {
         if (![[mount objectForKey:@"path"] isEqual:root]) continue;
+        // FUSE already exposes regular names for rclone. A second directory
+        // enumeration through GIO doubles the work on a large remote folder.
+        if ([[mount objectForKey:@"provider"] isEqual:@"rclone"]) return;
         GFile *base=g_file_new_for_uri([[mount objectForKey:@"uri"] UTF8String]);
         GFile *dir=[root isEqual:path] ? g_object_ref(base) :
             g_file_resolve_relative_path(base,[[path substringFromIndex:[root length]+1] UTF8String]);
@@ -68,4 +71,26 @@ static NSString *displayPathName(NSString *path)
 static NSString *displayNodeName(FSNode *item)
 {
     return [driveNames objectForKey:[item path]] ?: [item name];
+}
+
+// rclone exports native Google documents as Internet shortcuts. Only open
+// recognized Google HTTPS URLs, never commands from a remote file.
+static NSURL *driveDocumentURL(NSString *path)
+{
+    if (!driveRoot(path) || ![[[path pathExtension] lowercaseString] isEqual:@"url"]) return nil;
+    NSFileHandle *handle=[NSFileHandle fileHandleForReadingAtPath:path];
+    if (!handle) return nil;
+    NSData *bytes=nil;
+    @try { bytes=[handle readDataOfLength:8193]; }
+    @catch (NSException *error) { return nil; }
+    @finally { [handle closeFile]; }
+    if ([bytes length]>8192) return nil;
+    NSString *text=[[[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding] autorelease];
+    for (NSString *line in [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        if (![line hasPrefix:@"URL="]) continue;
+        NSString *link=[line substringFromIndex:4];
+        if (![link hasPrefix:@"https://docs.google.com/"] && ![link hasPrefix:@"https://drive.google.com/"]) return nil;
+        return [NSURL URLWithString:link];
+    }
+    return nil;
 }

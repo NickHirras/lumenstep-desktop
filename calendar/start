@@ -2,15 +2,29 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 mkdir -p "$HOME"/GNUstep/Library
-for name in Studio Personal Travel; do
+if [[ -n ${LUMEN_PERSONAL:-} ]]; then
+    # An installed session lists only calendars that already hold the user's events or tasks (SimpleAgenda
+    # archives them as binary plists naming the Event or Task class). A fresh one gets a single empty Local
+    # calendar, never the preview's demo names. Empty store files are left alone, only not listed.
+    stores=()
+    for file in "$HOME"/GNUstep/Library/SimpleAgenda/*; do
+        name=${file##*/}
+        if [[ -f $file && $name =~ ^[A-Za-z0-9_-]+$ ]] && grep -qaE 'Event|Task|^BEGIN:V(EVENT|TODO)' "$file"; then stores+=("$name"); fi
+    done
+    if (( ${#stores[@]} == 0 )); then stores=(Local); fi
+else
+    stores=(Studio Personal Travel)
+fi
+for name in "${stores[@]}"; do
     if ! defaults read SimpleAgenda "$name" > /dev/null 2>&1; then
         defaults write SimpleAgenda "$name" "{ storeClass = LocalStore; storeFilename = $name; }"
     fi
 done
+list=$(IFS=,; echo "${stores[*]}")
 backend=()
 if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
 exec SimpleAgenda "${backend[@]}" -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
     -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
     -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
     -GSAppKitUserBundles '("/opt/AgendaDemo.bundle")' \
-    -stores '(Studio,Personal,Travel)' -defaultStore Studio
+    -stores "($list)" -defaultStore "${stores[0]}"

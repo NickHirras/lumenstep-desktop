@@ -1,0 +1,108 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run packaged applications on a private Wayland seat. Only fixture directories
+# and local socket servers are mounted into this container.
+set -euo pipefail
+if [[ $0 != /src/google/connected-test && $0 != /tmp/connected-test ]]; then
+    cd "$(dirname "$0")/.."
+    source login/suite
+    mkdir -p build/connected
+    exec podman run --rm --init --network=none --security-opt mask=/usr/bin/Xwayland \
+        -v "$PWD:/src:ro" -v "$packages:/packages:ro" -v "$PWD/build/connected:/out" \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-goa-test}" bash /src/google/connected-test
+fi
+root=/usr/lib/lumenstep
+if (( UID == 0 )); then
+    for app in accounts session compositor theme runtime shell contacts mail files calendar; do
+        dpkg-deb -x "/packages/lumenstep-$app"_*.deb /
+    done
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor || true
+    runtime=$(mktemp -d)
+    chown lumen "$runtime"
+    cp /src/google/connected-test /tmp/
+    cp /src/calendar/online-hub.py /tmp/calendar.py.fixture
+    cp /src/contacts/online-hub.py /tmp/contacts.py.fixture
+    cp /src/{gnumail/fake-library.py,desktop/pointer.py} /tmp/
+    sed -i '/<keyboard>/a <keybind key="F10"><action name="ResizeTo" width="760" height="495"/><action name="MoveTo" x="100" y="100"/></keybind>' "$root/desktop/config/rc.xml"
+    chmod 644 /tmp/{connected-test,*.fixture,fake-library.py,pointer.py}
+    runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" XDG_DATA_DIRS="$root:/usr/local/share:/usr/share" \
+        LUMEN_SESSION=1 WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH="$root/opt/lumen" timeout 110 dbus-run-session -- \
+        "$root/opt/lumen/labwc-native" -C "$root/desktop/config" -S "bash /tmp/connected-test"
+    cp "$runtime"/*.{png,log} /out/
+    test -e "$runtime/passed"
+    if grep -E 'G_TYPE_CHECK_INSTANCE|invalid \(NULL\) class pointer|Traceback' "$runtime/shell.log"; then exit 1; fi
+    exit
+fi
+unset LD_LIBRARY_PATH
+trap 'labwc -e' EXIT
+cd "$root/work"
+export GDK_BACKEND=wayland GNUSTEP_CONFIG_FILE=$root/runtime.conf LUMEN_RUN="$XDG_RUNTIME_DIR"
+export LUMEN_NATIVE=1 LUMEN_SESSION=1 LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 LUMEN_DESKTOP=1 LUMEN_LOGIN=1
+export LUMEN_OUT="$LUMEN_RUN/out" LUMEN_CALENDAR_TEST_DATE=1 LUMEN_FIXTURE_LOG=1
+mkdir -p "$LUMEN_OUT" "$HOME/GNUstep/Library" "$HOME/Documents"
+wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
+"$root/opt/lumen/gpbs" --no-fork >"$LUMEN_RUN/pasteboard.log" 2>&1 &
+LUMEN_SHELL_RESTART=1 python3 -Bu "$root/desktop/shell.py" >"$LUMEN_RUN/shell.log" 2>&1 &
+sleep 2
+for app in calendar contacts files mail; do
+    dir="$XDG_RUNTIME_DIR/$app"
+    mkdir -p "$dir/out"
+    case $app in
+        calendar) LUMEN_RUN="$dir" python3 -IB /tmp/calendar.py.fixture & ident=SimpleAgenda ;;
+        contacts) LUMEN_RUN="$dir" python3 -IB /tmp/contacts.py.fixture full & ident=AddressManager ;;
+        mail) python3 -IB /tmp/fake-library.py "$dir/library.sock" & ident=LumenMail ;;
+        files)
+            mkdir -p /tmp/work/{Projects,Design,Archive} /tmp/home/{Pictures,Travel}
+            echo 'Field notes' > /tmp/work/'Field notes.txt'
+            echo 'URL=https://docs.google.com/document/d/example' > /tmp/work/'Design review.url'
+            echo '{"Google Drive · alex@studio.example":{"provider":"rclone","path":"/tmp/work"},"Google Drive · sam@home.example":{"provider":"rclone","path":"/tmp/home"}}' > "$dir/drives.json"
+            ident=GWorkspace ;;
+    esac
+    sleep .4
+    LUMEN_RUN="$dir" "lumen-$app" >"$XDG_RUNTIME_DIR/$app.log" 2>&1 &
+    pid=$!
+    sleep 2
+    wlrctl toplevel list state:active | grep "^$ident:"
+    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    click() {
+        { echo "$1 $2"; sleep .16; echo down; sleep .14; echo up; sleep .1; } | python3 -IB /tmp/pointer.py
+        sleep .7
+    }
+    if [[ $app == files ]]; then click 321 499; fi
+    if [[ $app == mail ]]; then click 554 282; fi
+    echo '118 80' | python3 -IB /tmp/pointer.py
+    for mode in light dark; do
+        echo "$mode 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+        sleep 1.3
+        grim "$XDG_RUNTIME_DIR/$app-$mode.png"
+    done
+    wtype -k F10
+    for size in compact maximized; do
+        if [[ $size == maximized ]]; then wlrctl toplevel maximize state:active; fi
+        for mode in dark light; do
+            echo "$mode 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+            sleep 1.25
+            grim "$XDG_RUNTIME_DIR/$app-$size-$mode.png"
+        done
+    done
+    echo 'light 1766D8 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+    kill "$pid"
+    wait "$pid" || :
+    if grep -Ei 'uncaught exception|unrecognized selector' "$XDG_RUNTIME_DIR/$app.log"; then exit 1; fi
+done
+for mode in light dark; do
+    echo "$mode 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+    "$root/LumenReview" -GSTheme "$root/work/build/Lumen.theme" -GSBackend libgnustep-wayland \
+        -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle >/tmp/reply <<'JSON' &
+{"heading":"Send this message?","source":"Inbox","account":"alex@studio.example","action":"Send","detail":"To    sam@home.example\nSubject    North Shore exhibition\n\nHi Sam,\n\nI can bring the prints by the studio on Friday. Does 3 pm work for you?\n\nAlex"}
+JSON
+    pid=$!
+    sleep 1.4
+    wlrctl toplevel list state:active | grep 'Confirm Change'
+    grim "$XDG_RUNTIME_DIR/review-$mode.png"
+    wtype -k Escape
+    timeout 5 tail --pid="$pid" -f /dev/null
+    wait "$pid"
+    test ! -s /tmp/reply
+done
+touch "$XDG_RUNTIME_DIR/passed"

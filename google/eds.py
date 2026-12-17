@@ -3,16 +3,12 @@
 import hashlib
 import time
 from datetime import datetime, timezone
-from email import policy
-from email.message import EmailMessage
-from email.parser import BytesParser
 
 import gi
 for namespace, version in (("Goa", "1.0"), ("EDataServer", "1.2"), ("EBook", "1.2"),
-                           ("EBookContacts", "1.2"), ("ECal", "2.0"), ("ICalGLib", "3.0"),
-                           ("Camel", "1.2")):
+                           ("EBookContacts", "1.2"), ("ECal", "2.0"), ("ICalGLib", "3.0")):
     gi.require_version(namespace, version)
-from gi.repository import Goa, EDataServer as E, EBook, EBookContacts as B, ECal, ICalGLib as I, Camel
+from gi.repository import Goa, EDataServer as E, EBook, EBookContacts as B, ECal, ICalGLib as I
 
 from launch import row
 from model import Conflict, times, validate
@@ -30,6 +26,11 @@ def sources(registry, account_id, extension):
             yield source
 
 
+def contact_vcard(card):
+    fmt = getattr(B, "VCardFormat", None)
+    return card.to_string(fmt(1)) if fmt else card.to_string()
+
+
 def contact_record(card):
     p = card.props
     name = p.full_name or p.email_1 or p.mobile_phone or "(Unnamed)"
@@ -37,15 +38,28 @@ def contact_record(card):
     result = row(name, p.email_1 or p.mobile_phone or "", name, p.email_1, p.email_2,
                  p.email_3, p.email_4, p.mobile_phone, p.home_phone, p.business_phone)
     # EDS can reorder UID and TEL parameters between list and get.
-    revision = next((line for line in card.to_string(B.VCardFormat(1)).splitlines()
+    revision = next((line for line in contact_vcard(card).splitlines()
                      if line.startswith("REV:")), "")
     return dict(result, id=p.id, version=digest(repr((revision, values, result))), values=values)
 
 
-def date_text(t):
+def date_text(t, component, kind):
     if t.is_date():
         return f"{t.get_year():04}-{t.get_month():02}-{t.get_day():02}"
-    return datetime.fromtimestamp(t.as_timet(), timezone.utc).astimezone().isoformat()
+    # as_timet() interprets the wall clock as UTC even for a zoned time.
+    # Stored VEVENTs can carry a TZID without a resolved VTIMEZONE object.
+    prop = component.get_first_property(kind)
+    tzid = prop.get_parameter_as_string("TZID") if prop else None
+    zone = t.get_timezone()
+    if not zone and tzid:
+        zone = (component.get_timezone(tzid) or I.Timezone.get_builtin_timezone(tzid)
+                or I.Timezone.get_builtin_timezone_from_tzid(tzid))
+    if not zone and not t.is_utc():
+        # Floating events follow the local clock, including its DST rules.
+        return datetime(t.get_year(), t.get_month(), t.get_day(), t.get_hour(),
+                        t.get_minute(), t.get_second()).astimezone().isoformat()
+    stamp = t.as_timet_with_zone(zone or I.Timezone.get_utc_timezone())
+    return datetime.fromtimestamp(stamp, timezone.utc).astimezone().isoformat()
 
 
 def ical_date(spec):
@@ -57,7 +71,8 @@ def ical_date(spec):
 
 def event_record(component):
     title, address = component.get_summary() or "", component.get_location() or ""
-    start, end = map(date_text, (component.get_dtstart(), component.get_dtend()))
+    start = date_text(component.get_dtstart(), component, I.PropertyKind.DTSTART_PROPERTY)
+    end = date_text(component.get_dtend(), component, I.PropertyKind.DTEND_PROPERTY)
     when = start + " to " + end + (" (end exclusive)" if len(start) == 10 else "")
     result = row(title or "(Busy)", when, title, when, address, component.get_description())
     restricted = any(component.count_properties(getattr(I.PropertyKind, key + "_PROPERTY"))
@@ -135,105 +150,3 @@ class Calendar:
         if old:
             return self.client.modify_object_sync(component, ECal.ObjModType.ALL, flags, None)
         return self.client.create_object_sync(component, flags, None)
-
-
-class MailSession(Camel.Session):
-    def do_get_oauth2_access_token_sync(self, service, cancellable):
-        token, expiry = self.oauth.call_get_access_token_sync(cancellable)
-        return True, token, expiry
-
-    def do_authenticate_sync(self, service, mechanism, cancellable):
-        return service.authenticate_sync("XOAUTH2", cancellable) == Camel.AuthenticationResult.ACCEPTED
-
-
-def compose(sender, values):
-    letter = EmailMessage(policy=policy.SMTP)
-    letter["From"], letter["To"], letter["Subject"] = sender, values[0], values[1]
-    letter.set_content(values[2])
-    mime = Camel.MimeMessage.new()
-    mime.construct_from_stream_sync(Camel.StreamMem.new_with_buffer(letter.as_bytes()), None)
-    return mime
-
-
-def mail_record(mime, mailbox, uid, flags):
-    stream = Camel.StreamMem.new()
-    mime.write_to_stream_sync(stream, None)
-    raw = bytes(stream.get_byte_array())
-    msg = BytesParser(policy=policy.default).parsebytes(raw)
-    body = msg.get_body(preferencelist=("plain",))
-    text = body.get_content(errors="replace") if body else "[No plain text body]"
-    unread = not bool(flags & Camel.MessageFlags.SEEN)
-    star = bool(flags & Camel.MessageFlags.FLAGGED)
-    address = str(msg.get("To" if mailbox == "sent" else "From", ""))
-    subject = str(msg.get("Subject", "(No subject)"))
-    prefix = ("[Sent] " if mailbox == "sent" else "") + ("★ " if star else "") + ("● " if unread else "")
-    result = row(prefix + subject, address, subject, address, str(msg.get("Date", "")), "\n" + text)
-    return dict(result, id=mailbox + ":" + uid, version=hashlib.sha256(raw).hexdigest(),
-                unread=unread, star=star)
-
-
-def sent_folder(info):
-    while info:
-        if (info.flags & Camel.FOLDER_TYPE_MASK) == Camel.FolderInfoFlags.TYPE_SENT:
-            return info.full_name
-        child = sent_folder(info.child)
-        if child:
-            return child
-        info = info.next
-
-
-class Mail:
-    def __init__(self, obj, cache):
-        self.email = obj.get_mail().props.email_address
-        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-        Camel.init(str(cache), True)
-        Camel.provider_init()
-        self.session = MailSession(user_data_dir=str(cache), user_cache_dir=str(cache / "cache"))
-        self.session.oauth = obj.get_oauth2_based()
-        self.store = self.service("imapx", "imap.gmail.com", 993, Camel.ProviderType.STORE)
-        self.smtp = self.service("smtp", "smtp.gmail.com", 465, Camel.ProviderType.TRANSPORT)
-
-    def service(self, protocol, host, port, kind):
-        svc = self.session.add_service(protocol, protocol, kind)
-        p = svc.ref_settings().props
-        p.host, p.port, p.user = host, port, self.email
-        p.security_method = Camel.NetworkSecurityMethod.SSL_ON_ALTERNATE_PORT
-        p.auth_mechanism = "XOAUTH2"
-        if protocol == "imapx":
-            p.use_idle = False
-        return svc
-
-    def folders(self):
-        self.store.connect_sync(None)
-        result = {"inbox": self.store.get_inbox_folder_sync(None)}
-        flags = Camel.StoreGetFolderInfoFlags.RECURSIVE
-        name = sent_folder(self.store.get_folder_info_sync(None, flags, None))
-        if name:
-            result["sent"] = self.store.get_folder_sync(name, Camel.StoreGetFolderFlags.NONE, None)
-        return result
-
-    def pull(self):
-        rows = []
-        for mailbox, folder in self.folders().items():
-            folder.refresh_info_sync(None)
-            for uid in sorted(folder.get_uids(), key=int, reverse=True)[:(25 if mailbox == "inbox" else 10)]:
-                info = folder.get_message_info(uid)
-                if info and info.get_size() <= 12 * 1024 * 1024:
-                    rows.append(mail_record(folder.get_message_sync(uid, None), mailbox, uid,
-                                            folder.get_message_flags(uid)))
-        return rows
-
-    def push(self, action, values, old):
-        if action == "send":
-            msg = compose(self.email, values)
-            self.smtp.connect_sync(None)
-            return self.smtp.send_to_sync(msg, msg.get_from(), msg.get_recipients(Camel.RECIPIENT_TYPE_TO), None)
-        mailbox, uid = old["id"].split(":", 1)
-        folder = self.folders()[mailbox]
-        folder.refresh_info_sync(None)
-        current = mail_record(folder.get_message_sync(uid, None), mailbox, uid, folder.get_message_flags(uid))
-        if current["version"] != old["version"]:
-            raise Conflict()
-        mask = Camel.MessageFlags.SEEN if action in ("read", "unread") else Camel.MessageFlags.FLAGGED
-        folder.set_message_flags(uid, int(mask), int(mask) if action in ("read", "star") else 0)
-        return folder.synchronize_sync(False, None)

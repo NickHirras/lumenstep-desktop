@@ -1,0 +1,268 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+
+mkdir -p /work/build/contacts/ContactsDemo.bundle/Resources
+cp -r /source/kit /source/contacts /work/
+cd /work
+bash contacts/build
+rm -rf /opt/ContactsDemo.bundle /opt/contacts-seed
+cp -r /work/build/contacts/ContactsDemo.bundle /opt/ContactsDemo.bundle
+cp /work/build/contacts/seed /opt/contacts-seed
+
+export LUMEN_INSTALLED=1 LUMEN_FIXTURE_LOG=1
+export LUMEN_PERSONAL=1
+
+click() {
+    xdotool mousemove --window "$win" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
+}
+
+wait_log() {
+    local file=$1 pattern=$2
+    for _ in $(seq 1 40); do
+        if grep -qE "$pattern" "$file" 2>/dev/null; then return 0; fi
+        sleep .15
+    done
+    echo "TIMEOUT waiting for pattern '$pattern' in $file" >&2
+    tail -n 30 "$file" >&2
+    return 1
+}
+
+launch_contacts() {
+    local log=$1
+    AddressManager -GSTheme /theme/Lumen.theme -GSSuppressAppIcon YES \
+        -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+        -GSAppKitUserBundles '("/opt/ContactsDemo.bundle")' >"$log" 2>&1 &
+    app_pid=$!
+    win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Contacts$' | head -1)
+    xdotool windowfocus "$win" sleep .4
+}
+
+# =====================================================================
+# SUITE 1: Multi-account online sources (10,000 contacts + readonly + empty)
+# =====================================================================
+export HOME=/tmp/home-online-full
+export LUMEN_RUN=/tmp/run-online-full
+export XDG_RUNTIME_DIR=/tmp/xdg-light
+mkdir -p "$HOME" "$LUMEN_RUN/out" "$XDG_RUNTIME_DIR"
+echo "$LUMEN_TEST_APPEARANCE 4263eb 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+# Seed a few local contacts so both Local & Online coexist cleanly
+/opt/contacts-seed
+
+python3 /source/contacts/online-hub.py full >/out/server-full.log 2>&1 &
+srv_pid=$!
+trap 'kill -KILL "${app_pid:-}" "${srv_pid:-}" 2>/dev/null || true' EXIT
+for _ in $(seq 1 30); do [[ -f "$LUMEN_RUN/server.ready" ]] && break; sleep .1; done
+
+launch_contacts /out/full-app.log
+wait_log /out/full-app.log 'Online sources loaded: 3'
+sleep .35
+import -window "$win" /out/01-local-with-online-sidebar.png
+
+# Sidebar coordinates:
+# Window titlebar ~26px.
+# Local has 3 groups (Family, Friends, Studio):
+#   All Contacts: y=108..145
+#   Groups: 151, 194, 237
+#   Favorites: y=294..331 (docY=230)
+#   Online accounts header: docY=288 (winY=352+26=378)
+#   Account 1 email (avery@northshore.example): docY=314..336 (winY=378..400 + 26)
+#   Book 1 "Personal": docY=336..373 (contentY=400..437 -> winY ~442)
+#   Book 2 "Studio Directory": docY=377..414 (contentY=441..478 -> winY ~484)
+#   Account 2 email (team@lumenfield.example): docY=424..446
+#   Book 3 "Project Leads": docY=446..483 (contentY=510..547 -> winY ~553)
+
+# 2. Click "Personal" (10,000 contacts)
+click 90 442
+wait_log /out/full-app.log 'Online contacts view: 100 loaded \(total 10000, more 1\)'
+wait_log /out/full-app.log 'Online contact detail loaded: Aara Abbott'
+sleep .3
+import -window "$win" /out/02-online-10k-book.png
+
+# 3. Scroll / page through 10,000 contacts (scroll list down to bottom to trigger auto-paging!)
+xdotool mousemove --window "$win" 340 420 sleep .1
+for _ in $(seq 1 110); do
+    xdotool click --window "$win" 5
+    sleep .01
+done
+wait_log /out/full-app.log 'Online contacts paged: \+100 \(now 200, more 1\)'
+sleep .35
+import -window "$win" /out/03-online-paged.png
+
+# 4. Search across 10,000 contacts for "linnea holm"
+click 317 54
+xdotool type --delay 45 'linnea holm'
+wait_log /out/full-app.log 'Online contact detail loaded: Linnea Holm'
+sleep .35
+import -window "$win" /out/04-online-search.png
+
+# 5. Search with no matches -> empty state + click "Clear search"
+click 317 54
+xdotool key ctrl+a BackSpace type --delay 35 'zzzznohit'
+wait_log /out/full-app.log 'Online contacts view: 0 loaded \(total 0, more 0\)'
+sleep .35
+import -window "$win" /out/05-online-search-empty.png
+
+# Click "Clear search" button at card x=40..166 (winX = 486 + 100 = 586), y=266 (winY = 266 + 26 = 292)
+click 586 292
+wait_log /out/full-app.log 'Online contacts view: 100 loaded \(total 10000, more 1\)'
+wait_log /out/full-app.log 'Online contact detail loaded: Aara Abbott'
+
+# 6. Edit Aara Abbott -> view host review form & queue edit
+click 1040 126
+sleep .35
+import -window "$win" /out/06-online-edit-form.png
+
+# Edit phone field (4th field: fieldTop = 166 + 3*53 = 325 -> winY = 325 + 15 + 26 = 366)
+click 760 366
+xdotool key Home shift+End type --delay 30 '+1 (503) 555-9999'
+sleep .15
+# Click "Queue save" button (bottom right of card: x = 486 + cw - 98 ~ 1018, y = 674)
+click 1018 674
+wait_log /out/full-app.log 'Online contact write accepted \(edit\): Queued for host review'
+sleep .35
+import -window "$win" /out/07-online-edit-queued.png
+
+# 7. Create a new online contact -> fill fields & submit for host review
+click 1038 54
+sleep .3
+# Field 0 (First name): y = 166 + 15 + 26 = 207
+click 760 207
+xdotool type --delay 25 'Soren'
+# Field 1 (Last name): y = 219 + 15 + 26 = 260
+click 760 260
+xdotool type --delay 25 'Lindqvist'
+# Field 2 (Email): y = 272 + 15 + 26 = 313
+click 760 313
+xdotool type --delay 20 'soren@northshore.example'
+# Field 3 (Phone): y = 325 + 15 + 26 = 366
+click 760 366
+xdotool type --delay 20 '+46 8 555 0101'
+sleep .2
+import -window "$win" /out/08-online-create.png
+click 1018 674
+wait_log /out/full-app.log 'Online contact write accepted \(create\): Queued for host review'
+sleep .25
+
+# 8. Delete online contact -> open Edit & click Delete (x = 486 + 185 = 671, y = 674)
+click 1040 126
+sleep .25
+click 671 674
+wait_log /out/full-app.log 'Online contact write accepted \(delete\): Queued for host review'
+sleep .25
+
+# 9. Test live accountsChanged refresh (retains selection & updates Aara Abbott's job/notes)
+touch "$LUMEN_RUN/mutate.trigger"
+wait_log /out/full-app.log 'Online accounts changed: refreshing'
+sleep .8
+
+# 10. Click read-only book "Studio Directory" (winY ~484)
+click 90 484
+wait_log /out/full-app.log 'Online source selected: Studio Directory'
+wait_log /out/full-app.log 'Online contact detail loaded: Amara Okafor'
+sleep .35
+import -window "$win" /out/09-online-readonly.png
+
+# Verify vCard export works on online contact (Export vCard button aligned right when Edit is hidden: x=1058, y=128)
+rm -f /out/amara-okafor.vcf
+click 1058 128
+p=$(timeout 5 xdotool search --sync --onlyvisible --name '^Export Amara Okafor$' | head -1)
+xdotool windowfocus "$p" sleep .25
+xdotool mousemove --window "$p" 220 355 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .15
+xdotool key Home shift+End BackSpace type --delay 20 '/out/amara-okafor.vcf'
+xdotool sleep .15 key Return sleep .4
+grep -q 'BEGIN:VCARD' /out/amara-okafor.vcf
+grep -q 'Okafor;Amara' /out/amara-okafor.vcf
+grep -q 'amara.okafor@northshore.example' /out/amara-okafor.vcf
+
+# 11. Click empty online book "Project Leads" (winY ~553)
+click 90 553
+wait_log /out/full-app.log 'Online source selected: Project Leads'
+wait_log /out/full-app.log 'Online contacts view: 0 loaded \(total 0, more 0\)'
+sleep .35
+import -window "$win" /out/10-online-empty-book.png
+
+# Click "Online Accounts…" button in empty state (x = 486 + 174 + 76 = 736, y = 266 + 26 = 292)
+click 736 292
+wait_log /out/full-app.log 'Online accounts settings opened'
+grep -qx 'accounts' "$LUMEN_RUN/out/show-settings"
+
+# Copy server request log for inspection
+cp "$LUMEN_RUN/server-requests.jsonl" /out/server-requests.jsonl
+
+# 12. Dark Mode capture with 10,000-contact book open!
+echo 'dark 4263eb 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+kill -KILL "$app_pid"
+wait "$app_pid" 2>/dev/null || true
+launch_contacts /out/dark-app.log
+wait_log /out/dark-app.log 'Online sources loaded: 3'
+click 90 442
+wait_log /out/dark-app.log 'Online contact detail loaded: Aara Abbott'
+sleep .4
+import -window "$win" /out/12-online-dark-mode.png
+
+kill -KILL "$app_pid" "$srv_pid" 2>/dev/null || true
+wait "$app_pid" "$srv_pid" 2>/dev/null || true
+
+# =====================================================================
+# SUITE 2: Zero configured online accounts empty sidebar state
+# =====================================================================
+export HOME=/tmp/home-online-empty
+export LUMEN_RUN=/tmp/run-online-empty
+export XDG_RUNTIME_DIR=/tmp/xdg-light2
+mkdir -p "$HOME" "$LUMEN_RUN/out" "$XDG_RUNTIME_DIR"
+echo "$LUMEN_TEST_APPEARANCE 4263eb 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+/opt/contacts-seed
+
+python3 /source/contacts/online-hub.py empty >/out/server-empty.log 2>&1 &
+srv_pid=$!
+for _ in $(seq 1 30); do [[ -f "$LUMEN_RUN/server.ready" ]] && break; sleep .1; done
+
+launch_contacts /out/empty-app.log
+wait_log /out/empty-app.log 'Online sources loaded: 0'
+sleep .35
+import -window "$win" /out/11-no-accounts-empty.png
+
+# Click "Online Accounts…" button inside the empty sidebar card (docY=314+58=372 -> contentY=436 -> winY ~474)
+click 100 474
+wait_log /out/empty-app.log 'Online accounts settings opened'
+grep -qx 'accounts' "$LUMEN_RUN/out/show-settings"
+
+kill -KILL "$app_pid" "$srv_pid" 2>/dev/null || true
+wait "$app_pid" "$srv_pid" 2>/dev/null || true
+
+# =====================================================================
+# Protocol & Error Assertions
+# =====================================================================
+if grep -Ei 'exception|unrecognized selector' /out/full-app.log /out/dark-app.log /out/empty-app.log; then
+    echo "FOUND OBJECTIVE-C EXCEPTION IN LOGS!" >&2
+    exit 1
+fi
+
+python3 - /out/server-requests.jsonl <<'PY'
+import json, sys
+events = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+ops = [e["req"]["op"] for e in events]
+assert "sources" in ops, ops
+assert "list" in ops, ops
+assert "get" in ops, ops
+assert "write" in ops, ops
+# Verify paging request offset >= 100 occurred
+paged = [e for e in events if e["req"]["op"] == "list" and e["req"].get("offset", 0) >= 100]
+assert paged, "Expected paged list request with offset >= 100"
+# Verify search request occurred
+searched = [e for e in events if e["req"]["op"] == "list" and e["req"].get("q", "").lower() == "linnea holm"]
+assert searched, "Expected search list request for 'linnea holm'"
+# Verify create, edit, delete write requests conformed strictly to contract
+writes = {e["req"]["action"]: e["req"] for e in events if e["req"]["op"] == "write"}
+assert set(writes.keys()) == {"create", "edit", "delete"}, writes
+assert "id" not in writes["create"] and "version" not in writes["create"]
+assert writes["create"]["values"] == ["Soren", "Lindqvist", "soren@northshore.example", "+46 8 555 0101"]
+assert writes["edit"]["id"] == "c-00001" and writes["edit"]["version"] == "v1-c-00001"
+assert writes["edit"]["values"][3] == "+1 (503) 555-9999"
+assert writes["delete"]["id"] == "c-00001" and writes["delete"]["version"] == "v1-c-00001"
+assert "values" not in writes["delete"]
+print(f"Protocol assertions PASSED ({len(events)} requests: sources, 10k list/paging, search, get, create/edit/delete writes, accountsChanged).")
+PY
+
+printf '%s\n' 'ALL SYNTHETIC ONLINE CONTACTS TESTS PASSED!'

@@ -136,8 +136,10 @@ class MenuView:
             self.menu_root.disconnect_by_func(self.structure_changed)
         for child in self.box.get_children():
             self.box.remove(child)
-        self.client = None
+        # The root's signal handlers refer to the D-Bus client during teardown.
+        # Release it while the client is still alive, including on rapid app switches.
         self.menu_root = None
+        self.client = None
         if not active:
             return True
         xid, name, kind, *source = active
@@ -195,7 +197,7 @@ class MenuView:
         for i, item in enumerate(items):
             if i == 0:
                 first = item.get_label() or ''
-                if first.replace('_','') in (name, 'Lumen '+name, 'AddressManager', 'SimpleAgenda', 'GNUMail', 'GWorkspace', 'Gallery', 'Lumen Store', 'Info'):
+                if first.replace('_','') in (name, 'Lumen '+name, 'AddressManager', 'SimpleAgenda', 'GNUMail', 'LumenMail', 'GWorkspace', 'Gallery', 'Lumen Store', 'Info'):
                     item.set_label(name)
                     item.set_name('active-app')
                 elif len(self.box.get_children()) == 1:

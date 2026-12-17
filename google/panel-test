@@ -108,9 +108,14 @@ def check():
                     time.sleep(.1)
                 raise AssertionError('Timed out waiting for media state update')
 
-            sound_x = ui_call(lambda: (
-                lambda b: b.x + b.width // 2
-            )(desktop.settings.sound.get_allocation()))
+            def sound_center():
+                # The model button lives in an unmapped box. Click its actual panel copy.
+                bar = next(iter(desktop.views.values())).panel.get_child()
+                button = next(b for b in bar.get_children()
+                              if b.get_accessible().get_name() == 'Media controls')
+                bounds = button.get_allocation()
+                return bounds.x + bounds.width // 2
+            sound_x = ui_call(sound_center)
             click(sound_x, 18)
             time.sleep(.4)
 
@@ -121,8 +126,8 @@ def check():
                 rel = widget.translate_coordinates(pop, wa.width // 2, wa.height // 2)
                 assert rel is not None, 'Widget not mapped inside popover'
                 # Gtk.Popover on GtkLayerShell anchors centered below self.sound (36 px panel).
-                panel_w = desktop.panel.get_allocated_width()
-                panel_h = desktop.panel.get_allocated_height()
+                panel_w = next(iter(desktop.views.values())).panel.get_allocated_width()
+                panel_h = next(iter(desktop.views.values())).panel.get_allocated_height()
                 pop_x = max(0, min(panel_w - pa.width, sound_x - pa.width // 2))
                 return pop_x + rel[0], panel_h + rel[1]
 
@@ -225,16 +230,11 @@ def check():
         time.sleep(.6)
         subprocess.run(['grim',str(OUT/'panel.png')],check=True)
         assert (OUT/'settings-page').read_text() == 'Online Accounts', (OUT/'settings-page').read_text()
-        with subprocess.Popen(['python3','/src/desktop/pointer.py'],stdin=subprocess.PIPE,text=True) as pointer:
-            for event in ['745 323', 'down', 'up']:
-                print(event,file=pointer.stdin,flush=True)
-                time.sleep(.2)
-        wait_for('System Settings — Online Accounts')
-        print('Verified native System Settings search and Online Accounts launch')
-        # Return to Settings, then exercise the same dock and scroll paths a
-        # user follows. The virtual pointer always uses a 1600 x 1000 grid.
-        subprocess.run(['wlrctl', 'toplevel', 'close', 'app_id:LumenAccounts'], check=True)
+        GLib.idle_add(desktop.online_accounts)
         time.sleep(.4)
+        assert (OUT/'settings-page').read_text() == 'Online Accounts'
+        assert 'LumenAccounts:' not in subprocess.check_output(['wlrctl', 'toplevel', 'list'], text=True)
+        print('Verified Online Accounts in the native System Settings window')
         GLib.idle_add(desktop.settings.show, 7)
         time.sleep(.8)
         with subprocess.Popen(['python3','/src/desktop/pointer.py'],stdin=subprocess.PIPE,text=True) as pointer:
@@ -285,9 +285,9 @@ def check():
             move('800 999')
             assert dock_visible()
             def find_pinned_icon():
-                dock = desktop.dock
+                dock = next(iter(desktop.views.values())).dock
                 # Drag previews put pinned buttons inside a separate container.
-                button = desktop.launcher._dock_widgets[pin_key].get_parent()
+                button = next(iter(desktop.views.values())).buttons[pin_key].get_parent()
                 x, _ = button.translate_coordinates(dock, button.get_allocated_width() // 2, 0)
                 return 800 - dock.get_allocated_width() // 2 + x, 1000 - 13 - dock.get_allocated_height()
             px, dock_top = ui_call(find_pinned_icon)
@@ -356,7 +356,7 @@ def check():
         GLib.idle_add(Gtk.main_quit)
 threading.Thread(target=check, daemon=True).start()
 Gtk.main()
-for process in (desktop.accounts, desktop.settings.process):
+for process in (desktop.settings.process,):
     if process:
         process.terminate()
 PY

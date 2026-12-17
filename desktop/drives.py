@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Publish GVfs mount points to the native Files sidebar, without credentials."""
+"""Publish GVfs and rclone mount points to the native Files sidebar, without credentials."""
 import json
 import os
 from pathlib import Path
@@ -39,6 +39,12 @@ class Drives:
 
     def update(self, *_):
         current = locations(self.monitor.get_mounts(), self.fuse)
+        try:
+            mounts = json.loads((self.path.parent / "drive-mounts.json").read_text())
+            if isinstance(mounts, dict):
+                current.update(mounts)
+        except (OSError, ValueError):
+            pass
         if current != self.last:
             temp = self.path.with_suffix(".tmp")
             temp.write_text(json.dumps(current))

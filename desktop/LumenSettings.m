@@ -116,7 +116,11 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 @interface SettingsView : NSView <NSTextFieldDelegate> {
     NSDictionary *state;
     NSArray *titles, *keywords, *hints, *colors;
-    NSMutableArray *visible, *actions, *rows;
+    NSMutableArray *visible, *actions, *rows, *accountItems, *formFields;
+    NSMutableDictionary *draft;
+    NSString *formError;
+    int formProtocol, lastAdded;
+    BOOL adding;
     NSMutableData *pending;
     NSTextField *profileName, *profileEmail, *search, *custom, *light, *dark, *password;
     NSPopUpButton *networks, *saved;
@@ -140,6 +144,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (void)search;
 - (BOOL)handleSearchKey:(NSEvent *)event;
 - (void)render;
+- (void)submitAccount;
+- (void)accountAction:(NSString *)key sender:(NSControl *)sender;
 @end
 
 @implementation WallpaperGrid
@@ -612,8 +618,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (id)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
     titles=[words(@"Network|Sound|Lock Screen|Displays|Appearance|Typography|Power|Desktop & Dock|Default Apps|Online Accounts|Input Devices|Users") retain];
-    keywords=[words(@"wireless wifi wi-fi internet address saved|audio sound media volume mute unmute speaker input output microphone mic headphones webcam camera video|security password idle|monitor resolution scale rotation arrangement refresh identify screen portrait landscape|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper backgrounds pictures startup icons login hide dodge visible fullscreen|associations email browser files|google gmail contacts calendar drive|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose|profile picture avatar name email password local account") retain];
-    hints=[words(@"Connections and internet access|Choose default audio and webcam devices and adjust levels|Protect your session when you step away|Arrange your monitors and apply changes to preview them|Choose your colors and schedule light and dark modes|Fonts and sizes for the desktop and Terminal|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect Google services and mount Drive in Files|Set keyboard and pointer preferences for supported devices|Manage your local account on this computer") retain];
+    keywords=[words(@"wireless wifi wi-fi internet address saved|audio sound media volume mute unmute speaker input output microphone mic headphones webcam camera video|security password idle|monitor resolution scale rotation arrangement refresh identify screen portrait landscape|theme light dark color accent schedule tint|font typeface size terminal monospace nerd|battery suspend brightness lid sleep|wallpaper backgrounds pictures startup icons login hide dodge visible fullscreen|associations email browser files|google gmail contacts calendar drive online accounts account connect imap pop mail webdav caldav carddav files sign|keyboard mouse touchpad pointing stick trackpoint scroll typing layout compose|profile picture avatar name email password local account") retain];
+    hints=[words(@"Connections and internet access|Choose default audio and webcam devices and adjust levels|Protect your session when you step away|Arrange your monitors and apply changes to preview them|Choose your colors and schedule light and dark modes|Fonts and sizes for the desktop and Terminal|Battery, display brightness and sleep|Choose a wallpaper and customize your dock|Choose which applications open files and links|Connect accounts and choose which apps can use them|Set keyboard and pointer preferences for supported devices|Manage your local account on this computer") retain];
     colors=[words(@"1766D8|4F46E5|0D9488|16A34A|D97706|E11D48|7C3AED|475569") retain];
     galleryScroll=[[GalleryScrollView alloc] initWithFrame:frame];
     [galleryScroll setBorderType:NSNoBorder];
@@ -625,6 +631,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [galleryScroll setDocumentView:grid];
     arrangement=[DisplayArrangement new];
     visible=[NSMutableArray new]; actions=[NSMutableArray new]; rows=[NSMutableArray new];
+    accountItems=[NSMutableArray new]; draft=[NSMutableDictionary new];
     sidebar=[self pane]; content=[self pane];
     search=[[[NSTextField alloc] initWithFrame:NSMakeRect(16,26,186,31)] autorelease];
     [self addSubview:search];
@@ -636,7 +643,13 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(received:)
         name:NSFileHandleReadCompletionNotification object:[NSFileHandle fileHandleWithStandardInput]];
     [[NSFileHandle fileHandleWithStandardInput] readInBackgroundAndNotify];
+    // The service reconciles accounts itself. The page only reloads what it shows.
+    [NSTimer scheduledTimerWithTimeInterval:6 target:self selector:@selector(pollAccounts:) userInfo:nil repeats:YES];
     return self;
+}
+- (void)pollAccounts:(NSTimer *)timer {
+    if (page==9 && number(state,@"accounts") && [[self window] isVisible] && ![[self window] isMiniaturized])
+        [self send:@"accounts.refresh" value:nil];
 }
 - (void)search { [[self window] makeFirstResponder:search]; [search selectText:nil]; }
 - (void)filter {
@@ -681,7 +694,13 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     }
     return YES;
 }
+- (NSArray *)formKeys { return words(@"email|username|host|port|smtp_host|smtp_port|password"); }
 - (void)controlTextDidChange:(NSNotification *)note {
+    NSTextField *edited=[note object];
+    if ([edited isKindOfClass:[NSTextField class]] && [edited tag]>=1000 && [edited tag]<1007) {
+        [draft setObject:[edited stringValue] forKey:[[self formKeys] objectAtIndex:[edited tag]-1000]];
+        return;
+    }
     if ([note object]==search) {
         NSString *q=[[search stringValue] lowercaseString];
         if ([q length]>=3) {
@@ -733,7 +752,9 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         BOOL select=field(next,@"page")!=nil;
         if (select) { browsing=NO; page=number(next,@"page"); [search setStringValue:@""]; }
         NSDictionary *oldProfile=field(state,@"profile"), *newProfile=field(next,@"profile");
-        BOOL unchanged=page==11 && !select && [oldProfile isEqual:newProfile];
+        BOOL unchanged=!select && ((page==11 && [oldProfile isEqual:newProfile]) ||
+            (page==9 && number(state,@"accounts")==number(next,@"accounts") &&
+             [field(state,@"online") isEqual:field(next,@"online")]));
         // A photo change or saving one field must not discard the other draft.
         NSString *draftName=nil, *draftEmail=nil;
         if (!unchanged && page==11 && lastPage==11 && profileName) {
@@ -743,6 +764,9 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
                 draftEmail=[[[profileEmail stringValue] copy] autorelease];
         }
         [state release]; state=[next retain];
+        // A new account closes the form. A failed attempt leaves it open for another try.
+        int added=number(field(state,@"online"),@"added");
+        if (added!=lastAdded) { lastAdded=added; adding=NO; [draft removeAllObjects]; [formError release]; formError=nil; }
         if (unchanged) continue;
         [self filter];
         if (draftName) [profileName setStringValue:draftName];
@@ -764,6 +788,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 - (void)action:(NSControl *)sender {
     NSString *key=[actions objectAtIndex:[sender tag]];
+    if ([key hasPrefix:@"accounts."]) { [self accountAction:key sender:sender]; return; }
     if ([key isEqual:@"browse"] || [key isEqual:@"back"]) {
         browsing=[key isEqual:@"browse"];
         if (browsing) [self send:@"gallery.open" value:@""];
@@ -1070,21 +1095,224 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     if (number(gallery,@"total")) [[content documentView] addSubview:galleryScroll];
     else [self row:@"No backgrounds" detail:@"Try another collection or add images."];
 }
+// Online Accounts. The shell owns every credential and service call. This page
+// draws the list it publishes and sends small requests back over the private socket.
+// The form's fields persist across page rebuilds. Replacing a field while it is
+// being edited ends the edit, and GNUstep then stops delivering the socket's
+// read notifications to this window.
+- (NSTextField *)formField:(int)i placeholder:(NSString *)placeholder x:(int)x width:(int)w secure:(BOOL)secure {
+    if (!formFields) formFields=[NSMutableArray new];
+    while ((int)[formFields count]<=i) {
+        NSTextField *created=(int)[formFields count]==6 ? [NSSecureTextField new] : [NSTextField new];
+        [created setTag:1000+(int)[formFields count]]; [created setDelegate:self];
+        // Return in the last field adds the account.
+        if ([created tag]==1006) { [created setTarget:self]; [created setAction:@selector(submitAccount)]; }
+        [formFields addObject:created]; [created release];
+    }
+    NSTextField *t=[formFields objectAtIndex:i];
+    NSString *value=[draft objectForKey:[[self formKeys] objectAtIndex:i]] ?: @"";
+    if (![[t stringValue] isEqual:value]) [t setStringValue:value];
+    [[t cell] setPlaceholderString:placeholder];
+    [t setFrame:NSMakeRect(x-218,y+6,w,30)];
+    if (![t superview]) [[content documentView] addSubview:t];
+    return t;
+}
+- (void)mailForm {
+    BOOL busy=number(field(state,@"online"),@"busy");
+    NSString *portHint=formProtocol ? @"995" : @"993";
+    [self formField:0 placeholder:@"name@example.com" x:455 width:324 secure:NO];
+    [self row:@"Email address" detail:nil];
+    [self formField:1 placeholder:@"Same as email address" x:455 width:324 secure:NO];
+    [self row:@"User name" detail:nil];
+    [self choice:@"Protocol" key:@"accounts.protocol" items:words(@"IMAP|POP") index:formProtocol];
+    [self formField:2 placeholder:formProtocol ? @"pop.example.com" : @"imap.example.com" x:455 width:226 secure:NO];
+    [self formField:3 placeholder:portHint x:689 width:90 secure:NO];
+    [self row:@"Incoming server" detail:nil];
+    [self formField:4 placeholder:@"smtp.example.com" x:455 width:226 secure:NO];
+    [self formField:5 placeholder:@"587" x:689 width:90 secure:NO];
+    [self row:@"Outgoing server" detail:nil];
+    [self formField:6 placeholder:@"Account password" x:455 width:324 secure:YES];
+    [self row:@"Password" detail:nil];
+    // Tab walks the fields in reading order and wraps around.
+    NSView *first=nil, *previous=nil;
+    for (int i=0;i<7;i++) {
+        NSView *next=[[content documentView] viewWithTag:1000+i];
+        if (!first) first=next;
+        [previous setNextKeyView:next]; previous=next;
+    }
+    [previous setNextKeyView:first];
+    [self button:@"Cancel" key:@"accounts.cancel" x:520 w:120];
+    [[self button:busy ? @"Adding…" : @"Add Account" key:@"accounts.submit" x:648 w:144] setEnabled:!busy];
+    y+=48;
+    [accountItems addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"text",@"kind",[NSNumber numberWithInt:y],@"y",
+        @"The password goes straight to the account service. Settings doesn't keep it.",@"text",nil]];
+    y+=34;
+}
+- (void)onlineAccounts {
+    NSDictionary *online=field(state,@"online");
+    NSArray *list=field(online,@"accounts");
+    BOOL busy=number(online,@"busy"), consent=number(online,@"consent");
+    NSString *error=[formError length] ? formError : text(online,@"error");
+    if ([error length]) {
+        // One line of 12-point text fits 500 points. Longer messages wrap to a second line.
+        CGFloat width=[error sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(12,NO) forKey:NSFontAttributeName]].width;
+        int height=width>490 ? 56 : 40;
+        [accountItems addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"error",@"kind",[NSNumber numberWithInt:y],@"y",
+            [NSNumber numberWithInt:height],@"h",error,@"text",nil]];
+        y+=height+8;
+    }
+    if (adding) [self mailForm];
+    if (!number(online,@"loaded")) [self row:@"Accounts" detail:@"Loading…"];
+    else if (![list count] && !adding) [self row:@"No accounts" detail:@"Add one below"];
+    NSArray *services=words(@"mail|calendar|contacts|files"), *names=words(@"Mail|Calendar|Contacts|Drive");
+    for (int i=0;i<(int)[list count];i++) {
+        NSDictionary *account=[list objectAtIndex:i];
+        NSArray *enabled=field(account,@"enabled"), *available=field(account,@"available");
+        [accountItems addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"card",@"kind",[NSNumber numberWithInt:y],@"y",
+            [NSNumber numberWithInt:i],@"index",nil]];
+        NSButton *remove=[self add:[NSButton new] x:664 y:y+10 w:116 h:30];
+        [remove setTitle:@"Disconnect…"]; [remove setEnabled:!busy];
+        [remove setToolTip:@"Stop using this account in LumenStep. The account itself is not deleted."];
+        [self bind:remove key:[NSString stringWithFormat:@"accounts.remove.%d",i]];
+        for (int j=0;j<4;j++) {
+            NSString *service=[services objectAtIndex:j];
+            NSButton *b=[self add:[NSButton new] x:266+j*128 y:y+58 w:122 h:30];
+            [b setButtonType:NSSwitchButton]; [b setTitle:[names objectAtIndex:j]];
+            BOOL offered=[available containsObject:service];
+            [b setState:offered && [enabled containsObject:service] ? NSOnState : NSOffState];
+            [b setEnabled:offered && !busy];
+            if (offered && [service isEqual:@"files"])
+                [b setToolTip:@"Connect Google Drive to Files using rclone. Sign in separately in your browser."];
+            if (!offered) [b setToolTip:@"This account doesn't offer this service."];
+            [self bind:b key:[NSString stringWithFormat:@"accounts.toggle.%d.%@",i,service]];
+        }
+        y+=108;
+    }
+    if (adding) return;
+    y+=8;
+    [accountItems addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"heading",@"kind",[NSNumber numberWithInt:y],@"y",
+        @"Add an account",@"text",consent ? @"Finish in the sign-in window. This page updates when you're done." :
+        @"Google and CalDAV or CardDAV accounts open a secure sign-in window in your browser.",@"detail",nil]];
+    y+=48;
+    [[self button:@"Add Google, CalDAV or CardDAV…" key:@"accounts.consent" x:250 w:300] setEnabled:!consent && !busy];
+    [[self button:@"Add Mail Account…" key:@"accounts.mail" x:558 w:234] setEnabled:!busy];
+    y+=48;
+}
+- (void)submitAccount {
+    NSString *email=[[draft objectForKey:@"email"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if ([email rangeOfString:@"@"].location==NSNotFound || ![[draft objectForKey:@"host"] length] ||
+        ![[draft objectForKey:@"smtp_host"] length] || ![[draft objectForKey:@"password"] length]) {
+        [formError release]; formError=[@"Enter your email address, both server names and your password." retain];
+        [self render];
+        return;
+    }
+    [formError release]; formError=nil;
+    NSMutableDictionary *form=[NSMutableDictionary dictionaryWithDictionary:draft];
+    [form setObject:formProtocol ? @"pop" : @"imap" forKey:@"protocol"];
+    [self send:@"accounts.add" value:form];
+    // Don't keep the password after handing it over.
+    [draft removeObjectForKey:@"password"];
+    [form removeAllObjects];
+    [self render];
+}
+- (void)accountAction:(NSString *)key sender:(NSControl *)sender {
+    NSArray *list=field(field(state,@"online"),@"accounts");
+    NSArray *parts=[key componentsSeparatedByString:@"."];
+    NSString *op=[parts count]>1 ? [parts objectAtIndex:1] : @"";
+    NSDictionary *account=nil;
+    int index=[parts count]>2 ? [[parts objectAtIndex:2] intValue] : -1;
+    if (index>=0 && index<(int)[list count]) account=[list objectAtIndex:index];
+    if ([op isEqual:@"toggle"] && account && [parts count]>3) {
+        [self send:@"accounts.toggle" value:[NSArray arrayWithObjects:field(account,@"id"),[parts objectAtIndex:3],
+            [NSNumber numberWithBool:[(NSButton *)sender state]==NSOnState],nil]];
+    } else if ([op isEqual:@"remove"] && account) {
+        if (NSRunAlertPanel(@"Disconnect this account?",
+            @"%@ will no longer appear in LumenStep apps. The account and its data stay with the provider and in other apps.",
+            @"Cancel",@"Disconnect",nil,text(account,@"email"))!=NSAlertAlternateReturn) return;
+        [self send:@"accounts.remove" value:field(account,@"id")];
+    } else if ([op isEqual:@"consent"]) [self send:@"accounts.consent" value:nil];
+    else if ([op isEqual:@"mail"]) {
+        adding=YES; [formError release]; formError=nil;
+        [self render];
+        [[content documentView] scrollPoint:NSZeroPoint];
+    } else if ([op isEqual:@"cancel"]) {
+        adding=NO; [draft removeAllObjects]; [formError release]; formError=nil;
+        [self render];
+    } else if ([op isEqual:@"protocol"]) {
+        formProtocol=(int)[(NSPopUpButton *)sender indexOfSelectedItem];
+        [self render];
+    } else if ([op isEqual:@"submit"]) [self submitAccount];
+}
+- (void)drawAccounts:(LMPalette)palette {
+    NSArray *list=field(field(state,@"online"),@"accounts");
+    for (NSDictionary *item in accountItems) {
+        NSString *kind=text(item,@"kind");
+        int top=number(item,@"y");
+        if ([kind isEqual:@"error"]) {
+            NSRect box=NSMakeRect(250,top,542,number(item,@"h"));
+            [LMRawColor(LMMixHex(palette.controlBg,palette.warning,0.16)) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:box xRadius:8 yRadius:8] fill];
+            [text(item,@"text") drawInRect:NSMakeRect(266,top+10,510,number(item,@"h")-14) withAttributes:[NSDictionary
+                dictionaryWithObjectsAndKeys:LMFont(12,NO),NSFontAttributeName,LMColorInk(),NSForegroundColorAttributeName,nil]];
+        } else if ([kind isEqual:@"heading"]) {
+            LMLabel(text(item,@"text"),252,top,520,13,YES,palette.ink);
+            LMLabel(text(item,@"detail"),252,top+22,540,12,NO,palette.muted);
+        } else if ([kind isEqual:@"text"]) {
+            LMLabel(text(item,@"text"),252,top,540,12,NO,palette.muted);
+        } else if ([kind isEqual:@"card"]) {
+            int index=number(item,@"index");
+            if (index>=(int)[list count]) continue;
+            NSDictionary *account=[list objectAtIndex:index];
+            NSString *provider=text(account,@"provider"), *status=text(account,@"status");
+            BOOL attention=number(account,@"attention");
+            LMFill(NSMakeRect(250,top,542,100),0xffffff,8);
+            // Brand colors stay fixed so a provider is recognizable in both appearances.
+            unsigned int tint=[provider isEqual:@"Google"] ? 0x1766D8 : [provider isEqual:@"IMAP"] ? 0x0D9488 :
+                [provider isEqual:@"POP"] ? 0xB45309 : 0x7C3AED;
+            NSRect badge=NSMakeRect(266,top+11,30,30);
+            [LMRawColor(tint) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:badge] fill];
+            NSString *letter=[provider length] ? [[provider substringToIndex:1] uppercaseString] : @"?";
+            NSDictionary *white=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(14,YES),NSFontAttributeName,
+                [NSColor whiteColor],NSForegroundColorAttributeName,nil];
+            NSSize size=[letter sizeWithAttributes:white];
+            [letter drawAtPoint:NSMakePoint(NSMidX(badge)-floor(size.width/2),NSMidY(badge)-floor(size.height/2)) withAttributes:white];
+            LMLabel(text(account,@"email"),308,top+10,346,13,YES,palette.ink);
+            NSString *line=[status length] ? [NSString stringWithFormat:@"%@  ·  %@",provider,status] : provider;
+            CGFloat left=308;
+            if (attention) {
+                [LMRawColor(palette.warning) setFill];
+                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(308,top+31,8,8)] fill];
+                left=322;
+            }
+            LMLabel(line,left,top+27,664-left,12,NO,attention ? palette.warning : palette.muted);
+            LMLine(266,top+50,776,top+50,0xe2e8f2,1);
+        }
+    }
+}
 - (void)render {
     if (!state) return;
     // A choice menu lives above both scroll views. Drop its responder and
     // any focused editor before replacing the controls and action table.
     NSResponder *focus=[[self window] firstResponder];
     BOOL arranging=focus==arrangement;
+    // The add-account form keeps its fields, and the caret, through a refresh.
+    BOOL keepForm=page==9 && adding;
+    BOOL editingForm=keepForm && [focus isKindOfClass:[NSText class]] && [formFields containsObject:[(NSText *)focus delegate]];
     if ([focus isKindOfClass:[LMChoiceMenu class]] ||
-        ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isDescendantOf:[content documentView]]))
+        (!editingForm && [focus isKindOfClass:[NSView class]] && [(NSView *)focus isDescendantOf:[content documentView]]))
         [[self window] makeFirstResponder:nil];
     for (NSView *overlay in [[[[[self window] contentView] subviews] copy] autorelease])
         if ([overlay isKindOfClass:[LMChoiceMenu class]]) [overlay removeFromSuperview];
     NSArray *old=[[[content documentView] subviews] copy];
-    for (NSView *v in old) [v removeFromSuperview];
+    for (NSView *v in old) if (!keepForm || ![formFields containsObject:v]) [v removeFromSuperview];
+    // Don't keep a typed password in a hidden field or in the draft.
+    if (!keepForm) {
+        for (NSTextField *f in formFields) if ([[f stringValue] length]) [f setStringValue:@""];
+        [draft removeObjectForKey:@"password"];
+    }
     profileName=profileEmail=nil;
-    collection=nil; [old release]; [rows removeAllObjects]; [actions removeAllObjects];
+    collection=nil; [old release]; [rows removeAllObjects]; [actions removeAllObjects]; [accountItems removeAllObjects];
     if (page!=7 || ![visible count]) browsing=NO;
     y=91; [self setNeedsDisplay:YES];
     if (![visible count]) {
@@ -1163,8 +1391,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             break;
         case 11: [self users]; break;
         case 10: [self inputDevices]; break;
-        case 9:
-            [self button:@"Open Online Accounts…" key:@"accounts" x:250 w:242]; break;
+        case 9: [self onlineAccounts]; break;
     }
     CGFloat bottom=y;
     for (NSView *v in [[content documentView] subviews]) if (v!=galleryScroll) bottom=MAX(bottom,NSMaxY([v frame]));
@@ -1177,6 +1404,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         if (i!=NSNotFound) [[sidebar documentView] scrollRectToVisible:NSMakeRect(0,43*i,1,43)];
     }
     if (arranging && [arrangement superview]) [[self window] makeFirstResponder:arrangement];
+    if (page==9 && lastPage!=9 && number(state,@"accounts")) [self send:@"accounts.refresh" value:nil];
     lastPage=page; lastTab=tab; lastBrowsing=browsing;
 }
 - (void)drawRect:(NSRect)dirty {
@@ -1222,6 +1450,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             forKey:NSFontAttributeName]].width+3);
         LMLabel(value,778-width,top+12,width,13,NO,0x54637b);
     }
+    if (page==9) [self drawAccounts:palette];
     if (page==7 && !browsing) {
         LMLabel([text(state,@"wallpaper") lastPathComponent],395,103,238,13,NO,0x54637b);
     } else if (page==4) {
@@ -1268,6 +1497,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 - (NSString *)message {
     NSString *message=text(state,@"note");
+    if (page==9) return text(field(state,@"online"),@"note");
     if (page==11) return [field(state,@"profile") count] ? text(field(state,@"profile"),@"status") :
         @"Sign in to the installed desktop to manage your local profile.";
     if (browsing) return message;

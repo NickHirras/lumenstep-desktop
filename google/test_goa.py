@@ -6,8 +6,9 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
-import goa_control as control
-from eds import Goa, sources, Conflict
+import eds
+import profiles
+from eds import Goa, contact_vcard, sources
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop"))
 from drives import locations
@@ -18,18 +19,16 @@ class Routing(unittest.TestCase):
         obj = Goa.ObjectSkeleton.new("/org/gnome/OnlineAccounts/Accounts/test")
         account = Goa.AccountSkeleton.new()
         account.props.id = "fixture"
-        account.props.identity = "tester@example.invalid"
+        account.props.identity = account.props.presentation_identity = "tester@example.invalid"
+        account.props.provider_type = "google"
         obj.set_account(account)
         obj.set_mail(Goa.MailSkeleton.new())
-        self.assertEqual(control.enabled(obj), ["mail"])
-        backend = control.Evolution(obj, {}, None)
-        account.props.mail_disabled = True
-        with patch.object(control, "profiles", return_value={"fixture": obj}):
-            with self.assertRaises(Conflict):
-                backend.pull("mail")
-        with patch.object(control, "profiles", return_value={}):
-            with self.assertRaises(Conflict):
-                backend.pull("mail")
+        with patch.object(Goa.Client, "new_sync") as client:
+            client.return_value.get_accounts.return_value = [obj]
+            key, = profiles.accounts({"servers": {}, "disabled": {}})
+            self.assertEqual(profiles.accounts({"servers": {}, "disabled": {}})[key][0]["enabled"], ["mail"])
+            account.props.mail_disabled = True
+            self.assertEqual(profiles.accounts({"servers": {}, "disabled": {}})[key][0]["enabled"], [])
 
     def test_selection(self):
         registry = Mock()
@@ -50,6 +49,18 @@ class Routing(unittest.TestCase):
         result = locations(mounts, Path("/runtime/gvfs"))
         self.assertEqual([item["path"] for item in result.values()], [path, path + "2"])
 
+    def test_contact_vcard_compat(self):
+        old_card = Mock()
+        old_card.to_string.return_value = "BEGIN:VCARD\nREV:1\nEND:VCARD"
+        with patch.object(eds, "B", NS(VCardFormat=lambda n: ("fmt", n))):
+            self.assertIn("REV:1", contact_vcard(old_card))
+        old_card.to_string.assert_called_once_with(("fmt", 1))
+
+        new_card = Mock()
+        new_card.to_string.return_value = "BEGIN:VCARD\nREV:2\nEND:VCARD"
+        with patch.object(eds, "B", NS()):
+            self.assertIn("REV:2", contact_vcard(new_card))
+        new_card.to_string.assert_called_once_with()
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,7 @@ from gi.repository import Gio, GLib, GMenu
 
 # Only handle Debian entries we tested. Local overrides keep their own Exec.
 STOCK = {
-    'AddressManager': 'contacts', 'GNUMail': 'mail', 'GWorkspace': 'files',
+    'AddressManager': 'contacts', 'GNUMail': 'mail', 'LumenMail': 'mail', 'GWorkspace': 'files',
     'Gorm': 'gorm', 'Preview': 'preview', 'ProjectCenter': 'projectcenter',
     'SimpleAgenda': 'calendar', 'SystemPreferences': 'settings',
 }

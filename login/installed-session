@@ -29,5 +29,8 @@ if [[ -x /usr/libexec/polkit-mate-authentication-agent-1 ]]; then
     /usr/libexec/polkit-mate-authentication-agent-1 &
 fi
 if command -v udiskie >/dev/null; then udiskie --no-tray & fi
+if [[ -f "$root/google/hub.py" ]]; then
+    /usr/bin/python3 -B -E -s "$root/google/hub.py" &
+fi
 cd "$root/work"
 exec python3 -u "$root/shell_supervisor.py" -- python3 -u "$root/desktop/shell.py"

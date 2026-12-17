@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Pure mail helpers shared by LumenMail and its headless tests: address and
+// message validation, reply text, safe attachment names and draft recovery.
+#import <Foundation/Foundation.h>
+
+// Dictionary values from the account service may be NSNull or numbers.
+NSString *LMailString(id value);
+BOOL LMailBool(id value);
+long long LMailNumber(id value);
+
+// "Name <a@b.example>" -> "Name"; a bare address stays as is.
+NSString *LMailDisplayName(NSString *sender);
+// Bare address from "Name <a@b.example>" or "a@b.example", nil when invalid or
+// when the field holds more than one recipient. *problem receives a sentence.
+NSString *LMailRecipient(NSString *field, NSString **problem);
+// Same rules as google/model.py. Returns nil when the message may be sent,
+// else a human sentence. Cleaned text is returned through the out parameters.
+NSString *LMailPrepareSend(NSString *to, NSString *subject, NSString *body,
+                           NSString **address, NSString **cleanSubject, NSString **cleanBody);
+NSString *LMailInitials(NSString *name);
+NSString *LMailSize(long long bytes);
+NSString *LMailReplySubject(NSString *subject);
+NSString *LMailForwardSubject(NSString *subject);
+NSString *LMailQuote(NSString *body, NSString *sender, NSString *date);
+NSString *LMailForwardBody(NSString *body, NSString *sender, NSString *subject, NSString *date);
+// One line of body text for list previews.
+NSString *LMailCollapse(NSString *text);
+// A file name that cannot escape a directory or hide itself.
+NSString *LMailSafeFilename(NSString *name);
+NSString *LMailUniquePath(NSString *directory, NSString *name);
+NSData *LMailDecodeBase64(NSString *text);
+// The person's home directory: $HOME when it is set, else the account's.
+NSString *LMailHome(void);
+// Statuses from the account service that mean the write did not go through.
+BOOL LMailStatusFailed(NSString *status);
+
+// Unsent messages are kept as private JSON files so that a crash, a closed
+// window or a failed send never loses what the person typed.
+@interface LMailDraftStore : NSObject {
+    NSString *directory;
+}
++ (NSString *)defaultDirectory;
++ (NSString *)newIdentifier;
+- (id)initWithDirectory:(NSString *)path;
+- (NSString *)directory;
+// Newest first. Each draft: id, source, from, to, subject, body, updated.
+- (NSArray *)allDrafts;
+- (BOOL)saveDraft:(NSDictionary *)draft;
+- (void)removeDraftWithIdentifier:(NSString *)identifier;
+@end

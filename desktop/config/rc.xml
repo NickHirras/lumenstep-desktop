@@ -92,6 +92,9 @@
     <windowRule identifier="SimpleAgenda" title="SimpleAgenda">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="LumenMail" title="Mail">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="GNUMail" title="Local - Inbox">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
