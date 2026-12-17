@@ -74,7 +74,9 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
             if ([item submenu]) {
                 dbusmenu_menuitem_property_set(wire,"children-display","submenu");
                 syncMenu([item submenu],wire);
-            } else if ([item state] || dbusmenu_menuitem_property_get(wire,"toggle-type")) {
+            } else if ([item state] || dbusmenu_menuitem_property_get(wire,"toggle-type") ||
+                       ([item respondsToSelector:@selector(changesState)] && [item changesState])) {
+                // GNUstep can declare a checkbox before it has ever been selected.
                 dbusmenu_menuitem_property_set(wire,"toggle-type","checkmark");
                 dbusmenu_menuitem_property_set_int(wire,"toggle-state",[item state]);
             }

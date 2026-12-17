@@ -9,21 +9,38 @@ static void paste(LEEditor *editor, NSString *s) {
     [editor->text paste:nil];
 }
 
+static void checkDelays(NSMenu *delay, NSInteger seconds) {
+    [delay update];
+    assert([delay numberOfItems] == 5);
+    for (NSMenuItem *item in [delay itemArray]) {
+        assert([item changesState]);
+        assert([item state] == ([[item title] integerValue] == seconds ? NSOnState : NSOffState));
+    }
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
     LEEditor *c = [LEEditor new];
     [c build];
     [c command:@"New Tab"];
+    assert([c->toolbar isHidden]);
+    [c->text insertText:@"What are we doing...\n"];
+    assert([c->mode isEqual:@"Plain Text"] && [c->toolbar isHidden]);
+    [c command:@"New Tab"];
     NSMenu *settings = [[[NSApp mainMenu] itemWithTitle:@"Settings"] submenu];
     assert(![settings itemWithTitle:@"Delay"]);
     NSMenu *save = [[settings itemWithTitle:@"Auto Save"] submenu];
     NSMenu *delay = [[save itemWithTitle:@"After Delay"] submenu];
-    assert([delay numberOfItems] == 5);
+    checkDelays(delay, 0);
+    [c action:[delay itemWithTitle:@"2 seconds"]];
+    checkDelays(delay, 2);
     [c action:[delay itemWithTitle:@"3 seconds"]];
+    checkDelays(delay, 3);
     assert([Preferences integerForKey:@"Delay"] == 3);
     assert([[Preferences stringForKey:@"Auto Save"] isEqual:@"After Delay"]);
     [c command:@"Off"];
+    checkDelays(delay, 0);
 
     assert(!LELooksLikeMarkdown(@"This is #1.\nHello world."));
     assert(LELooksLikeMarkdown(@"- first\n- second"));
@@ -47,7 +64,7 @@ int main(void) {
     [v setSelectedRange:[[v string] rangeOfString:@"sky"]];
     assert(NSEqualRanges(t->selection, [source rangeOfString:@"sky"]));
     [c command:@"Source"];
-    assert(!c->markdown && [[v string] isEqual:source]);
+    assert(!c->markdown && ![c->toolbar isHidden] && [[v string] isEqual:source]);
     [c command:@"Formatted"];
     assert(NSEqualRanges([v selectedRange], [[v string] rangeOfString:@"sky"]));
     [v insertText:@"sea"];
@@ -73,7 +90,9 @@ int main(void) {
     assert([t->buffer isEqual:@"Now**ab**"]);
     [c command:@"Source"];
     [c command:@"New Tab"];
+    assert([c->toolbar isHidden]);
     [c command:@"Previous Tab"];
+    assert(c->tab == t && ![c->toolbar isHidden]);
     assert(!c->markdown && [[v string] isEqual:t->buffer]);
     [c command:@"Formatted"];
     [v setSelectedRange:[[v string] rangeOfString:@"ab"]];
@@ -112,9 +131,9 @@ int main(void) {
     [c command:@"New Tab"];
     [c command:@"Plain Text"];
     paste(c, source);
-    assert(!c->markdown && [c->mode isEqual:@"Plain Text"]);
+    assert(!c->markdown && [c->mode isEqual:@"Plain Text"] && [c->toolbar isHidden]);
     [c command:@"Markdown"];
-    assert(c->markdown);
+    assert(c->markdown && ![c->toolbar isHidden]);
     [c command:@"Markdown Formatting"];
     assert(!c->markdown && [[v string] isEqual:source]);
     [c command:@"Markdown Formatting"];

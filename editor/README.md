@@ -23,7 +23,7 @@ Use **Edit → Lines** to work with selected lines. Spelling and autocorrect are
 
 ## Markdown
 
-Open a `.md` file or choose **View → Language → Markdown**. Pasting recognizable Markdown into an empty, untitled tab with Automatic language also selects Markdown. Examples include a heading, a pair of list items, bold text or a table. Choose **Plain Text** before pasting to keep the text literal.
+The formatting toolbar appears only in Markdown tabs. Open a `.md` file or choose **View → Language → Markdown**. Pasting recognizable Markdown into an empty, untitled tab with Automatic language also selects Markdown. Examples include a heading, a pair of list items, bold text or a table. Choose **Plain Text** before pasting to keep the text literal.
 
 **Formatted** opens by default. Edit headings, emphasis, lists, link labels and table cells directly. Use the toolbar or **Edit → Markdown** to apply formatting. **Ctrl+B** toggles bold, **Ctrl+I** toggles italic and **Ctrl+K** inserts a link. With no selection, type over the selected placeholder. Save a new Markdown tab as `.md` to keep the same behavior when reopening it.
 

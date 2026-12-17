@@ -132,35 +132,36 @@
 - (BOOL)validateMenuItem:(id)item {
     if (!tab) return YES;
     NSString *key = [item title], *group = [[item menu] title], *pref = [self preference:key];
-    BOOL on = NO;
-    if (pref) on = [Preferences boolForKey:pref] ^ ([pref hasPrefix:@"No"] || [pref hasPrefix:@"Hide"]);
-    if ([key isEqual:@"Word Wrap"]) on = tab->wrap;
-    if ([key isEqual:@"Line Numbers"]) on = tab->numbers;
     if ([key isEqual:@"Undo"]) return [tab->history canUndo];
     if ([key isEqual:@"Redo"]) return [tab->history canRedo];
     if ([group isEqual:@"Markdown"] || [key isEqual:@"Export Plain Text…"])
         return ![Preferences boolForKey:@"NoFormatting"];
-    if ([group isEqual:@"Language"]) on = [key isEqual:tab->language ?: @"Automatic"];
-    if ([group isEqual:@"Encoding"]) on = [key isEqual:tab->buffer.encoding];
-    if ([group isEqual:@"Line Endings"]) on = [key isEqual:tab->buffer.eol];
-    if ([group isEqual:@"Zoom"]) on = [key integerValue] == tab->zoom;
-    if ([group isEqual:@"Default Zoom"])
+
+    BOOL on, enabled = YES;
+    if (pref) on = [Preferences boolForKey:pref] ^ ([pref hasPrefix:@"No"] || [pref hasPrefix:@"Hide"]);
+    else if ([key isEqual:@"Word Wrap"]) on = tab->wrap;
+    else if ([key isEqual:@"Line Numbers"]) on = tab->numbers;
+    else if ([group isEqual:@"Language"]) on = [key isEqual:tab->language ?: @"Automatic"];
+    else if ([group isEqual:@"Encoding"]) on = [key isEqual:tab->buffer.encoding];
+    else if ([group isEqual:@"Line Endings"]) on = [key isEqual:tab->buffer.eol];
+    else if ([group isEqual:@"Zoom"]) on = [key integerValue] == tab->zoom;
+    else if ([group isEqual:@"Default Zoom"])
         on = [key integerValue] == ([Preferences integerForKey:@"Zoom"] ?: 100);
-    if ([group isEqual:@"After Delay"])
+    else if ([group isEqual:@"After Delay"])
         on = [[Preferences stringForKey:@"Auto Save"] isEqual:@"After Delay"] &&
              [key integerValue] == ([Preferences integerForKey:@"Delay"] ?: 2);
-    if ([key isEqual:@"Formatted"] || [key isEqual:@"Source"]) {
-        if (![self offersFormatting] || ![mode isEqual:@"Markdown"]) {
-            [item setState:NSOffState];
-            return NO;
-        }
-        on = [key isEqual:@"Source"] == tab->sourceView;
-    }
-    if ([group isEqual:@"Auto Save"]) on = [key isEqual:[Preferences stringForKey:group] ?: @"Off"];
-    if ([group isEqual:@"Appearance"])
+    else if ([key isEqual:@"Formatted"] || [key isEqual:@"Source"]) {
+        enabled = [self showsMarkdownControls];
+        on = enabled && ([key isEqual:@"Source"] == tab->sourceView);
+    } else if ([group isEqual:@"Auto Save"]) on = [key isEqual:[Preferences stringForKey:group] ?: @"Off"];
+    else if ([group isEqual:@"Appearance"])
         on = [key isEqual:[Preferences stringForKey:@"LumenApplicationAppearance"] ?: @"System"];
+    else return YES;
+
+    // GNUstep otherwise marks an item as checkable only after its first state change.
+    if (![item changesState]) [item setChangesState:YES];
     [item setState:on ? NSOnState : NSOffState];
-    return YES;
+    return enabled;
 }
 - (void)action:(id)item {
     NSString *group = [[item menu] title], *key = [item title];
@@ -323,7 +324,7 @@
         (Is("Export Plain Text…") || [LEMarkdownCommands() containsObject:key]))
         return;
     if (Is("Formatted") || Is("Source")) {
-        if (![self offersFormatting] || ![mode isEqual:@"Markdown"]) return;
+        if (![self showsMarkdownControls]) return;
         tab->sourceView = Is("Source");
         pending = YES;
         [self showSelection];

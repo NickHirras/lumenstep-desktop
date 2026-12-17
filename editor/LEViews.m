@@ -176,7 +176,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
         NSString *count = t->selection.length ? F(@"%lu selected", (unsigned long)t->selection.length)
                                               : F(@"%lu characters", (unsigned long)[t->buffer length]);
         CGFloat edge = w - (t->zoom != 100 ? 445 : 393);
-        if ([c offersFormatting] && [c->mode isEqual:@"Markdown"]) {
+        if ([c showsMarkdownControls]) {
             edge -= 162;
             [self button:@"Formatted" action:@"Formatted" x:edge y:4 w:91 on:c->markdown != nil];
             [self button:@"Source" action:@"Source" x:edge+92 y:4 w:65 on:c->markdown == nil];

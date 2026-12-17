@@ -48,6 +48,7 @@
     NSUInteger matchBase;
 }
 - (BOOL)offersFormatting;
+- (BOOL)showsMarkdownControls;
 - (NSRange)documentRange:(NSRange)range;
 - (void)layout;
 - (void)activate:(LETab *)next;

@@ -23,6 +23,11 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     return tab && ![Preferences boolForKey:@"NoFormatting"] &&
         ([mode isEqual:@"Markdown"] || (!tab->path && !tab->language && [mode isEqual:@"Plain Text"]));
 }
+// A paste or shortcut can start Markdown in an untitled tab. Show the
+// toolbar and view switch only once the tab is actually in Markdown mode.
+- (BOOL)showsMarkdownControls {
+    return [mode isEqual:@"Markdown"] && [self offersFormatting];
+}
 - (NSRange)documentRange:(NSRange)range {
     if (markdown) range = [markdown sourceRange:range];
     if (range.location != NSNotFound) range.location += tab->base;
@@ -40,7 +45,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [status setFrame:NSMakeRect(0, h - 34, w, 34)];
     [find setHidden:!showFind];
     [find setFrame:NSMakeRect(0, 59, w, top - 59)];
-    [toolbar setHidden:![self offersFormatting]];
+    [toolbar setHidden:![self showsMarkdownControls]];
     if (![toolbar isHidden]) {
         [toolbar setFrame:NSMakeRect(0, top, w, 38)];
         [toolbar setNeedsDisplay:YES];
@@ -269,7 +274,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     mode = [(tab->language ?: LEDetect(tab->path, tab->buffer)) copy];
     [markdown release];
     markdown = nil;
-    if ([mode isEqual:@"Markdown"] && !tab->sourceView && [self offersFormatting])
+    if (!tab->sourceView && [self showsMarkdownControls])
         markdown = [[LEMarkdown alloc] initWithPage:pageText zoom:tab->zoom palette:palette];
     [text setTextContainerInset:NSMakeSize(markdown ? 28 : 10, markdown ? 19 : 15)];
     [self layout];
