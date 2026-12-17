@@ -86,9 +86,9 @@ window {background: transparent;}
    padding: 0 10px; min-height: 0; min-width: 0; border-radius: 7px; text-shadow:none;}
 #bar button:hover, #dock button:hover {background: rgba(255,255,255,.19);}
 #dock {background: rgba(225,237,255,.29); border: 1px solid rgba(255,255,255,.45);
-   border-radius: 23px; padding: 6px 8px 3px;}
-#dock button {padding: 4px 6px 0; border-radius: 15px;}
-#dock .dock-sep {background: rgba(255,255,255,.34); min-width: 1px; margin: 8px 5px 12px;}
+   border-radius: 23px; padding: 4px 8px;}
+#dock button {padding: 0 6px; border-radius: 15px;}
+#dock .dock-sep {background: rgba(255,255,255,.34); min-width: 1px; margin: 0 5px;}
 #bar menubar {background:transparent; border:none; box-shadow:none; padding:0;}
 #bar menubar > menuitem {padding:0 10px; min-width:0; border-radius:6px;}
 #bar menubar > menuitem > check, #bar menubar > menuitem > radio {min-width:0; min-height:0; margin:0; padding:0; border:none;}
@@ -726,7 +726,7 @@ class Desktop:
             button.set_tooltip_text(name)
             button.get_accessible().set_name(name)
             area = Gtk.DrawingArea()
-            area.set_size_request(size, size + 10)
+            area.set_size_request(size, size + 16)
             area.connect('draw', self.draw_icon, name)
             button.add(area)
             button.connect('clicked', lambda _, n=name: self._activate_dock_app(n))
@@ -736,7 +736,8 @@ class Desktop:
         if self._transient_order:
             sep = Gtk.Box()
             sep.get_style_context().add_class('dock-sep')
-            sep.set_size_request(1, max(16, size - 6))
+            sep.set_valign(Gtk.Align.CENTER)
+            sep.set_size_request(1, max(12, size - 6))
             dock.pack_start(sep, False, False, 0)
             for gkey in self._transient_order:
                 meta = self._transient_meta.get(gkey) or {}
@@ -746,7 +747,7 @@ class Desktop:
                 button.set_tooltip_text(title)
                 button.get_accessible().set_name(title)
                 area = Gtk.DrawingArea()
-                area.set_size_request(size, size + 10)
+                area.set_size_request(size, size + 16)
                 area.connect('draw', self.draw_transient_icon, gkey)
                 button.add(area)
                 button.connect('clicked', lambda _, k=gkey: self._activate_transient_app(k))
@@ -757,24 +758,31 @@ class Desktop:
             view.dock.show_all()
             view.dock.resize(1, 1)
 
+    @staticmethod
+    def _draw_running_dot(ctx, w, h):
+        cx = w / 2.0
+        cy = h - 3.0
+        ctx.new_sub_path()
+        ctx.set_source_rgba(0, 0, 0, 0.28)
+        ctx.arc(cx, cy, 3.0, 0, 6.29)
+        ctx.fill()
+        ctx.new_sub_path()
+        ctx.set_source_rgb(1, 1, 1)
+        ctx.arc(cx, cy, 2.4, 0, 6.29)
+        ctx.fill()
+
     def draw_icon(self, area, ctx, name):
         size = area.get_size_request()[0]
+        w = area.get_allocated_width()
+        h = area.get_allocated_height()
         scale = size / 52
         ctx.save()
+        ctx.translate((w - size) / 2.0, (h - size) / 2.0)
         ctx.scale(scale, scale)
         icon(ctx, name)
         ctx.restore()
         if name in self.apps or self._dock_windows.get(name):
-            w = area.get_allocated_width()
-            h = area.get_allocated_height()
-            ctx.new_sub_path()
-            ctx.set_source_rgba(0, 0, 0, 0.28)
-            ctx.arc(w / 2.0, h - 4.0, 3.0, 0, 6.29)
-            ctx.fill()
-            ctx.new_sub_path()
-            ctx.set_source_rgb(1, 1, 1)
-            ctx.arc(w / 2.0, h - 4.0, 2.4, 0, 6.29)
-            ctx.fill()
+            self._draw_running_dot(ctx, w, h)
 
     def draw_transient_icon(self, area, ctx, gkey):
         size = area.get_size_request()[0]
@@ -787,17 +795,10 @@ class Desktop:
         surf = self.switcher.resolver.icon_surface(app_id, name, size, scale, instance)
         w = area.get_allocated_width()
         h = area.get_allocated_height()
-        ctx.set_source_surface(surf, (w - size) / 2.0, 0)
+        ctx.set_source_surface(surf, (w - size) / 2.0, (h - size) / 2.0)
         ctx.paint()
         if self._transient_windows.get(gkey):
-            ctx.new_sub_path()
-            ctx.set_source_rgba(0, 0, 0, 0.28)
-            ctx.arc(w / 2.0, h - 4.0, 3.0, 0, 6.29)
-            ctx.fill()
-            ctx.new_sub_path()
-            ctx.set_source_rgb(1, 1, 1)
-            ctx.arc(w / 2.0, h - 4.0, 2.4, 0, 6.29)
-            ctx.fill()
+            self._draw_running_dot(ctx, w, h)
 
     def tick(self):
         for view in self.views.values():

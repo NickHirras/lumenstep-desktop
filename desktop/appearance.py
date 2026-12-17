@@ -780,7 +780,7 @@ def build_shell_css(
     background: {c['dock_bg']};
     border: 1px solid {c['dock_border']};
     border-radius: 23px;
-    padding: 6px 8px 3px;
+    padding: 4px 8px;
 }}
 #dock button:hover {{
     background: {c['dock_hover']};
@@ -788,7 +788,7 @@ def build_shell_css(
 #dock .dock-sep {{
     background: {c['dock_border']};
     min-width: 1px;
-    margin: 8px 5px 12px;
+    margin: 0 5px;
 }}
 
 /* Menus */

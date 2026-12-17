@@ -35,7 +35,7 @@ STYLE = b"""
 #library.dark .pin label {color:#b2d3ff;}
 #library scrolledwindow, #library viewport {background:transparent;}
 #dock button.drop-slot {background:rgba(255,255,255,.19); box-shadow:inset 0 0 0 1px rgba(255,255,255,.42);}
-#dock .dock-sep {background:rgba(255,255,255,.34); min-width:1px; margin:8px 5px 12px;}
+#dock .dock-sep {background:rgba(255,255,255,.34); min-width:1px; margin:0 5px;}
 """
 
 
@@ -110,7 +110,7 @@ def group_running_windows(windows, resolver, pinned_keys, prev_order=(), *, skip
 
 def _draw_running_dot(ctx, width, height):
     cx = width / 2.0
-    cy = height - 4.0
+    cy = height - 3.0
     ctx.new_sub_path()
     ctx.set_source_rgba(0, 0, 0, 0.28)
     ctx.arc(cx, cy, 3.0, 0, 6.29)
@@ -543,7 +543,7 @@ class Launcher:
             w = area.get_allocated_width()
             h = area.get_allocated_height()
             x = (w - size) / 2.0
-            y = max(0.0, (h - 8.0 - size) / 2.0)
+            y = (h - size) / 2.0
             ctx.set_source_surface(surf, x, y)
             ctx.paint()
         if self._is_running(group_key):
@@ -570,7 +570,7 @@ class Launcher:
             button.set_tooltip_text(title)
             button.get_accessible().set_name(title)
             widget = image(icon, size)
-            widget.set_size_request(size, size + 10)
+            widget.set_size_request(size, size + 16)
             widget.set_valign(Gtk.Align.FILL)
             button.add(widget)
             button.connect('clicked', action)
@@ -600,7 +600,8 @@ class Launcher:
         if transient:
             sep = Gtk.Box()
             sep.get_style_context().add_class('dock-sep')
-            sep.set_size_request(1, max(16, size - 6))
+            sep.set_valign(Gtk.Align.CENTER)
+            sep.set_size_request(1, max(12, size - 6))
             dock.add(sep)
             resolver = getattr(getattr(self.desktop, 'switcher', None), 'resolver', None)
             for group_key in transient:
@@ -622,7 +623,7 @@ class Launcher:
                     button.set_tooltip_text(title)
                     button.get_accessible().set_name(title)
                     area = Gtk.DrawingArea()
-                    area.set_size_request(size, size + 10)
+                    area.set_size_request(size, size + 16)
                     area.connect('draw', self._draw_fallback_icon, group_key, size)
                     button.add(area)
                     button.connect('clicked', lambda _, k=group_key: self.activate_app(k))

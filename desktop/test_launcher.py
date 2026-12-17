@@ -295,6 +295,139 @@ window.destroy()
         self.assertEqual(pick_window_to_focus([w3, w2])['id'], 11)
         self.assertEqual(pick_window_to_focus([w3])['id'], 12)
 
+    @unittest.skipUnless(shutil.which('xvfb-run') and shutil.which('xauth'), 'requires Xvfb and xauth')
+    def test_dock_icon_vertical_centering(self):
+        with TemporaryDirectory() as tmp:
+            subprocess.run(['xvfb-run', '-a', sys.executable, '-B', '-c', """
+from types import SimpleNamespace
+import cairo
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+gi.require_version('GdkPixbuf', '2.0')
+gi.require_version('GtkLayerShell', '0.1')
+from gi.repository import Gtk, Gdk, GdkPixbuf
+import appearance
+import launcher
+import shell
+
+screen = Gdk.Screen.get_default()
+for priority, data in (
+    (800, shell._STYLE_DATA),
+    (810, launcher.STYLE),
+    (820, appearance.build_shell_css(appearance.compute_palette('dark', '1766D8', False), 'Inter', 14).encode()),
+):
+    provider = Gtk.CssProvider()
+    provider.load_from_data(data)
+    Gtk.StyleContext.add_provider_for_screen(screen, provider, priority)
+
+for size in (38, 45, 52):
+    win = Gtk.OffscreenWindow()
+    outer = Gtk.Box()
+    outer.set_margin_top(16)
+    outer.set_margin_bottom(16)
+    outer.set_margin_start(16)
+    outer.set_margin_end(16)
+    win.add(outer)
+
+    dock = Gtk.Box(spacing=2)
+    dock.set_name('dock')
+    outer.add(dock)
+
+    # 1. Gtk.Image dock icon (launcher.py add() path) with bright magenta square.
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    c = cairo.Context(surf)
+    c.set_source_rgb(1.0, 0.0, 1.0)
+    c.paint()
+    pb_icon = Gdk.pixbuf_get_from_surface(surf, 0, 0, size, size)
+
+    img_btn = Gtk.Button()
+    img = Gtk.Image.new_from_pixbuf(pb_icon)
+    img.set_size_request(size, size + 16)
+    img.set_valign(Gtk.Align.FILL)
+    img.connect_after('draw', lambda w, ctx: launcher._draw_running_dot(
+        ctx, w.get_allocated_width(), w.get_allocated_height()))
+    img_btn.add(img)
+    dock.pack_start(img_btn, False, False, 0)
+
+    # 2. Separator between pinned and transient apps.
+    sep = Gtk.Box()
+    sep.get_style_context().add_class('dock-sep')
+    sep.set_valign(Gtk.Align.CENTER)
+    sep.set_size_request(1, max(12, size - 6))
+    dock.pack_start(sep, False, False, 0)
+
+    # 3. Fallback DrawingArea icon (launcher.py _draw_fallback_icon path).
+    fb_surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    fc = cairo.Context(fb_surf)
+    fc.set_source_rgb(0.0, 1.0, 0.0)
+    fc.paint()
+    fake_launcher = SimpleNamespace(
+        _transient_meta={'app:test': {'app_id': 'test', 'instance': '', 'title': 'Test'}},
+        desktop=SimpleNamespace(switcher=SimpleNamespace(resolver=SimpleNamespace(
+            display_name=lambda *_: 'Test',
+            icon_surface=lambda *_: fb_surf,
+        ))),
+        _is_running=lambda *_: True,
+    )
+    fb_btn = Gtk.Button()
+    fb_area = Gtk.DrawingArea()
+    fb_area.set_size_request(size, size + 16)
+    fb_area.connect('draw', lambda a, ctx, fl=fake_launcher, s=size: launcher.Launcher._draw_fallback_icon(fl, a, ctx, 'app:test', s))
+    fb_btn.add(fb_area)
+    dock.pack_start(fb_btn, False, False, 0)
+
+    win.show_all()
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+
+    pb = win.get_pixbuf()
+    rs, nc = pb.get_rowstride(), pb.get_n_channels()
+    data = pb.get_pixels()
+    dock_a = dock.get_allocation()
+    img_a = img.get_allocation()
+    fb_a = fb_area.get_allocation()
+    sep_a = sep.get_allocation()
+
+    def col_span(x, pred):
+        ys = []
+        for y in range(dock_a.y, dock_a.y + dock_a.height):
+            i = y * rs + x * nc
+            if pred(data[i], data[i + 1], data[i + 2]):
+                ys.append(y)
+        return min(ys), max(ys)
+
+    # Check magenta Gtk.Image icon vertical centering inside dock.
+    img_cx = img_a.x + img_a.width // 2
+    img_top, img_bot = col_span(img_cx, lambda r, g, b: r > 220 and b > 220 and g < 40)
+    top_gap = img_top - dock_a.y
+    bot_gap = (dock_a.y + dock_a.height - 1) - img_bot
+    assert img_bot - img_top + 1 == size, (size, img_top, img_bot)
+    assert abs(top_gap - bot_gap) <= 1, f'size={size}: top_gap={top_gap} != bot_gap={bot_gap}'
+
+    # Check green fallback DrawingArea icon matches Gtk.Image vertical bounds exactly.
+    fb_cx = fb_a.x + fb_a.width // 2
+    fb_top, fb_bot = col_span(fb_cx, lambda r, g, b: g > 220 and r < 40 and b < 40)
+    assert (fb_top, fb_bot) == (img_top, img_bot), (size, (fb_top, fb_bot), (img_top, img_bot))
+
+    # Check running dot lies strictly below icon and strictly above dock bottom border.
+    dot_ys = [
+        y for y in range(img_bot + 1, dock_a.y + dock_a.height - 1)
+        if tuple(data[y * rs + img_cx * nc : y * rs + img_cx * nc + 4]) == (255, 255, 255, 255)
+    ]
+    assert dot_ys, f'size={size}: running dot not found below icon'
+    assert min(dot_ys) >= img_bot + 3, f'size={size}: dot overlaps icon ({min(dot_ys)} vs {img_bot})'
+    assert max(dot_ys) <= dock_a.y + dock_a.height - 5, f'size={size}: dot too close to border'
+
+    # Check separator is vertically centered inside dock.
+    sep_top_gap = sep_a.y - dock_a.y
+    sep_bot_gap = (dock_a.y + dock_a.height) - (sep_a.y + sep_a.height)
+    assert abs(sep_top_gap - sep_bot_gap) <= 1, (size, sep_top_gap, sep_bot_gap)
+
+    win.destroy()
+"""], cwd=HERE, env=dict(os.environ, HOME=tmp, GDK_BACKEND='x11', XDG_CONFIG_HOME=tmp,
+                         DBUS_SESSION_BUS_ADDRESS='disabled:'), check=True)
+
 
 if __name__ == '__main__':
     unittest.main()
