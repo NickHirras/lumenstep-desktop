@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import "LumenReader.h"
+#import "LumenSelection.h"
 #import "LumenScroll.inc"
 
 @implementation LMArticle
@@ -233,17 +234,7 @@ static LMScrollView *LMReaderScroll(NSView *owner, NSView *document) {
     NSInteger previous = MAX(0, [list selectedRow]);
     NSString *replacement = selectedKey;
     if (selectedKey && ![keys containsObject:selectedKey]) {
-        // Resolve against the old order, even if the update also sorted the list.
-        for (NSInteger row = previous + 1; row < (NSInteger)[articles count]; row++) {
-            NSString *key = [[articles objectAtIndex:row] key];
-            if ([keys containsObject:key]) { replacement = key; break; }
-        }
-        if (replacement == selectedKey) {
-            for (NSInteger row = previous - 1; row >= 0; row--) {
-                NSString *key = [[articles objectAtIndex:row] key];
-                if ([keys containsObject:key]) { replacement = key; break; }
-            }
-        }
+        replacement = LMCollectionNeighborKey([articles valueForKey:@"key"], previous, keys);
     }
     NSArray *old = articles;
     articles = [items copy];

@@ -631,6 +631,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [[self window] setDefaultButtonCell:[saveButton cell]];
     [saveButton setKeyEquivalent:@"\r"];
     [[self window] makeFirstResponder:saveButton];
+    if ([saveButton superview] == [body documentView])
+        [[body documentView] scrollRectToVisible:[saveButton frame]];
 }
 - (BOOL)choseSave { return choseSave; }
 - (BOOL)confirmed { return confirmed; }

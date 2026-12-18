@@ -49,9 +49,9 @@ The [installer](install-headers) lists the public files in `lumenstep-kit-dev`. 
 
 ## Custom list and grid selection
 
-Use `[selection publish:orderedKeys]` after each model change. Supply the whole filtered result, including scrolled-out rows. Use the same key when an item changes position. When removing a focused item, the model finds a surviving neighbor in the previous order. Copy the model to save a navigation visit. Keep a new model for a different directory or account.
+Use `[selection publish:orderedKeys]` after each model change. Supply the whole filtered result, including scrolled-out rows. Use the same key when an item changes position. When removing a focused item, the model finds a surviving neighbor in the previous order. Use `replaceSelection:` for accessibility requests that leave keyboard focus and the range anchor intact. Use `setIndexes:` when restoring a selection and moving focus to its first row. Copy the model to save a navigation visit. Keep a new model for a different directory or account.
 
-Pass one flipped `LMCollectionLayout` to `LMCollectionRect`, `LMCollectionIndexAtPoint` and `LMCollectionMove`. Include scrolling in its origin and gaps in its stride. Send a resulting index to `selectIndex:extend:toggle:` for plain, range and toggle selection. Use `focusIndex:` to move independently and `contextIndex:` for secondary click. `LMCollectionDrawSelection` takes selection and focus independently. The app scrolls, updates accessibility and resolves commands against the current snapshot. See the [standalone tests](selection-test.m) and [Files view](../files/FilesCollection.inc).
+Pass one flipped `LMCollectionLayout` to `LMCollectionRect`, `LMCollectionIndexAtPoint` and `LMCollectionMove`. Include scrolling in its origin and gaps in its stride. Send a resulting index to `selectIndex:extend:toggle:` for plain, range and toggle selection. Use `focusIndex:` to move independently and `contextIndex:` for secondary click. `LMCollectionDrawSelection` takes selection and focus independently. The app scrolls, updates accessibility and resolves commands against the current snapshot. See the [standalone tests](selection-test.m).
 
 ## Motion and interaction
 

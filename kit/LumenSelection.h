@@ -3,10 +3,12 @@
 #import "LumenKit.h"
 
 // One model per collection view. Publish immutable, ordered, unique keys.
-// Only visible items belong to this snapshot, including offscreen rows.
+// Include all filtered results, even when scrolled out of the viewport.
 @interface LMSelection : NSObject <NSCopying> {
     NSArray *keys;
     NSMutableSet *selected;
+    NSSet *selectionSnapshot;
+    NSIndexSet *indexSnapshot;
     NSString *focus, *anchor;
 }
 - (NSArray *)keys;
@@ -16,11 +18,26 @@
 - (NSUInteger)focusIndex;
 - (NSIndexSet *)indexes;
 - (void)publish:(NSArray *)orderedKeys;
+// For selection-only requests from assistive clients. Preserve focus and anchor.
+- (BOOL)replaceSelection:(NSIndexSet *)indexes;
+// For restoring a whole view. Focus and anchor follow the first selected item.
 - (BOOL)setIndexes:(NSIndexSet *)indexes;
 - (BOOL)focusIndex:(NSUInteger)index;
 - (BOOL)contextIndex:(NSUInteger)index;
 - (BOOL)selectIndex:(NSUInteger)index extend:(BOOL)extend toggle:(BOOL)toggle;
 @end
+
+// After removal, follow the next surviving sibling, then the previous one.
+// Resolve in the old order so a concurrent sort cannot redirect focus.
+static inline NSString *LMCollectionNeighborKey(NSArray *prior, NSUInteger removed, NSSet *survivors)
+{
+    if (removed >= [prior count]) return nil;
+    for (NSUInteger i = removed + 1; i < [prior count]; i++)
+        if ([survivors containsObject:[prior objectAtIndex:i]]) return [prior objectAtIndex:i];
+    for (NSUInteger i = removed; i > 0; i--)
+        if ([survivors containsObject:[prior objectAtIndex:i-1]]) return [prior objectAtIndex:i-1];
+    return nil;
+}
 
 // Uniform list or grid, flipped coordinates. origin already includes scroll.
 // stride includes the gaps. NSNotFound represents background.

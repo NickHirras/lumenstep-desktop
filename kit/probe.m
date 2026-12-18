@@ -490,10 +490,26 @@ static void reviewGeometry(void) {
     assert([cancel superview] == [save superview] && !NSIntersectsRect([cancel frame],[save frame]));
     [save sendAction:[save action] to:[save target]];
     assert([sheet choseSave] && ![sheet confirmed] && contact->cancellations == 2);
+    for (int escape = 0; escape < 2; escape++) {
+        sheet = [LMReview presentIn:owner header:0 title:@"Name already in use" explanation:text
+            confirm:@"Skip" target:contact action:@selector(reviewEnded:)];
+        [sheet offerSafeDefault:@"Keep Both"];
+        [sheet setTextScale:2 touch:YES rightToLeft:YES];
+        NSButton *primary = (NSButton *)[owner firstResponder];
+        assert([[primary title] isEqual:@"Keep Both"] && [owner defaultButtonCell] == [primary cell]);
+        assert(!NSIsEmptyRect([primary visibleRect]));
+        NSString *key = escape ? @"\033" : @"\r";
+        NSEvent *event = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0
+            timestamp:0 windowNumber:[owner windowNumber] context:nil characters:key
+            charactersIgnoringModifiers:key isARepeat:NO keyCode:0];
+        assert([sheet performKeyEquivalent:event]);
+        assert([sheet choseSave] == !escape && ![sheet confirmed]);
+        assert(![LMReview activeIn:owner] && ![sheet performKeyEquivalent:event]);
+    }
     sheet = [LMReview presentIn:owner header:0 title:@"Close?" explanation:text
         confirm:@"Discard" target:contact action:@selector(reviewEnded:)];
     [owner close];
-    assert(![sheet superview] && contact->cancellations == 3);
+    assert(![sheet superview] && contact->cancellations == 5);
     [owner release];
     [contact release];
 }
@@ -642,6 +658,15 @@ static void motionTests(void) {
     return NO;
 }
 - (void)show {
+    if (replies >= 5) {
+        LMReview *collision = [LMReview presentIn:owner header:LMSizeHeader title:@"A contact already exists"
+            explanation:@"Keep both contacts in Personal or skip the incoming contact."
+            confirm:@"Skip" target:self action:@selector(ended:)];
+        [collision offerSafeDefault:@"Keep Both"];
+        NSButton *primary = (NSButton *)[owner firstResponder];
+        assert([[primary title] isEqual:@"Keep Both"] && [owner defaultButtonCell] == [primary cell]);
+        return;
+    }
     LMReview *sheet = [LMReview presentIn:owner header:LMSizeHeader title:@"Stop importing contacts?"
         explanation:@"The remaining contacts will be skipped. Contacts already imported will stay in Personal."
         confirm:@"Stop Import" target:self action:@selector(ended:)];
@@ -665,8 +690,9 @@ static void motionTests(void) {
     assert([[[form primaryButton] keyEquivalent] isEqual:@"\r"]);
     assert([name currentEditor] && NSEqualRanges([[name currentEditor] selectedRange], NSMakeRange(2, 3)));
     replies++;
-    assert([sheet confirmed] == (replies >= 4));
-    if (replies == 5) {
+    assert([sheet confirmed] == (replies == 4 || replies == 5));
+    assert([sheet choseSave] == (replies == 6));
+    if (replies == 7) {
         [self performSelector:@selector(checkExit:) withObject:sheet afterDelay:.3];
         return;
     }

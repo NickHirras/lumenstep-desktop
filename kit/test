@@ -109,6 +109,9 @@ xdotool windowsize "$win" 320 360
 sleep .5
 shot review-compact
 xdotool mousemove --window "$win" 80 192 sleep .1 mousedown 1 sleep .1 mouseup 1
+shot review-keep-both
+# Return accepts the safe default. Escape cancels a second identical review.
+xdotool key Return sleep .4 key Escape
 timeout 4 tail --pid="$pid" -f /dev/null || { cat "$out/review.log"; exit 1; }
 wait "$pid" || { cat "$out/review.log"; exit 1; }
 awk -v header="$(measure review 80x36+570+8 'mean')" \

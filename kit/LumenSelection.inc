@@ -4,52 +4,64 @@
 @implementation LMSelection
 - (id)init
 {
-    if ((self = [super init])) selected = [NSMutableSet new];
+    if ((self = [super init])) {
+        keys = [NSArray new];
+        selected = [NSMutableSet new];
+    }
     return self;
 }
 - (void)dealloc
 {
+    [selectionSnapshot release]; [indexSnapshot release];
     [keys release]; [selected release]; [focus release]; [anchor release];
     [super dealloc];
 }
 - (id)copyWithZone:(NSZone *)zone
 {
     LMSelection *snapshot = [[LMSelection allocWithZone:zone] init];
-    snapshot->keys = [keys copy];
+    [snapshot->keys release]; snapshot->keys = [keys copy];
     [snapshot->selected setSet:selected];
     snapshot->focus = [focus copy];
     snapshot->anchor = [anchor copy];
     return snapshot;
 }
 - (NSArray *)keys { return keys; }
-- (NSSet *)selectedKeys { return selected; }
+- (void)invalidateSelectionCache
+{
+    [selectionSnapshot release]; selectionSnapshot = nil;
+    [indexSnapshot release]; indexSnapshot = nil;
+}
+- (NSSet *)selectedKeys
+{
+    if (!selectionSnapshot) selectionSnapshot = [selected copy];
+    return selectionSnapshot;
+}
 - (NSString *)focusedKey { return focus; }
 - (NSString *)anchorKey { return anchor; }
 - (NSUInteger)focusIndex { return focus ? [keys indexOfObject:focus] : NSNotFound; }
 - (NSIndexSet *)indexes
 {
+    if (indexSnapshot) return indexSnapshot;
     NSMutableIndexSet *result = [NSMutableIndexSet indexSet];
     NSUInteger i = 0;
     for (NSString *key in keys) {
         if ([selected containsObject:key]) [result addIndex:i];
         i++;
     }
-    return result;
+    indexSnapshot = [result copy];
+    return indexSnapshot;
 }
 - (void)publish:(NSArray *)orderedKeys
 {
+    if (!orderedKeys) orderedKeys = [NSArray array];
+    if ([keys isEqualToArray:orderedKeys]) return;
     NSSet *present = [NSSet setWithArray:orderedKeys];
+    NSParameterAssert([present count] == [orderedKeys count]);
+    [self invalidateSelectionCache];
     BOOL lostSelection = [selected count] > 0;
     [selected intersectSet:present];
     if (focus && ![present containsObject:focus]) {
-        // Find a surviving neighbor in the previous order. Never silently
-        // select a new arrival occupying the old row.
-        NSUInteger old = [self focusIndex];
-        NSString *neighbor = nil;
-        for (NSUInteger i = old; i < [keys count]; i++)
-            if ([present containsObject:[keys objectAtIndex:i]]) { neighbor = [keys objectAtIndex:i]; break; }
-        for (NSUInteger i = old; !neighbor && i > 0; i--)
-            if ([present containsObject:[keys objectAtIndex:i-1]]) neighbor = [keys objectAtIndex:i-1];
+        NSString *neighbor = LMCollectionNeighborKey(keys, [self focusIndex], present);
         [focus release]; focus = [neighbor copy];
         if (focus && lostSelection && ![selected count]) [selected addObject:focus];
     }
@@ -65,13 +77,21 @@
     [focus release]; focus = [[keys objectAtIndex:index] copy];
     return YES;
 }
-- (BOOL)setIndexes:(NSIndexSet *)indexes
+- (BOOL)replaceSelection:(NSIndexSet *)indexes
 {
-    if ([indexes count] && [indexes lastIndex] >= [keys count]) return NO;
+    if (!indexes || ([indexes count] && [indexes lastIndex] >= [keys count])) return NO;
+    // The caller may be passing our own cached indexes.
     [selected removeAllObjects];
     for (NSUInteger i = [indexes firstIndex]; i != NSNotFound; i = [indexes indexGreaterThanIndex:i])
         [selected addObject:[keys objectAtIndex:i]];
-    if ([indexes count]) [self focusIndex:[indexes firstIndex]];
+    [self invalidateSelectionCache];
+    return YES;
+}
+- (BOOL)setIndexes:(NSIndexSet *)indexes
+{
+    NSUInteger first = [indexes firstIndex];
+    if (![self replaceSelection:indexes]) return NO;
+    if (first != NSNotFound) [self focusIndex:first];
     else { [focus release]; focus = nil; }
     [anchor release]; anchor = [focus copy];
     return YES;
@@ -79,6 +99,7 @@
 - (BOOL)selectIndex:(NSUInteger)index extend:(BOOL)extend toggle:(BOOL)toggle
 {
     if (index >= [keys count]) return NO;
+    [self invalidateSelectionCache];
     if (extend && !anchor) anchor = [focus copy];
     [self focusIndex:index];
     if (!extend || !anchor) { [anchor release]; anchor = [focus copy]; }
@@ -140,11 +161,13 @@ NSUInteger LMCollectionMove(LMCollectionLayout l, NSUInteger index, unichar key)
 void LMCollectionDrawSelection(NSRect rect, BOOL selected, BOOL focused, LMPalette p)
 {
     if (!selected && !focused) return;
-    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect,1,1)
+    [NSGraphicsContext saveGraphicsState];
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect,LMStrokeFocus/2.0,LMStrokeFocus/2.0)
         xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
     if (selected) { [LMRawColor(p.accentSoft) setFill]; [shape fill]; }
     if (focused) {
         [LMRawColor(p.accentFocus) setStroke];
         [shape setLineWidth:LMStrokeFocus]; [shape stroke];
     }
+    [NSGraphicsContext restoreGraphicsState];
 }
