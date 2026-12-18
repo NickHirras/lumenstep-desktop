@@ -9,7 +9,32 @@
 #import <LumenStep/LumenReader.inc>
 #import <LumenStep/LumenUtility.inc>
 #import <LumenStep/LumenTransition.inc>
+#import <LumenStep/LumenIcons.h>
+#import <LumenStep/LumenAccessibleCollection.h>
 #include <assert.h>
+
+static void icons(void) {
+    NSRect square = NSMakeRect(12, 7, LMSizeIcon, LMSizeIcon);
+    for (LMIcon icon = LMIconBack; icon <= LMIconCheck; icon++) {
+        NSBezierPath *path = LMIconPath(icon, square, NO);
+        assert([path elementCount] && NSContainsRect(square, NSInsetRect([path bounds],
+            -LMStrokeIcon/2, -LMStrokeIcon/2)));
+        assert([path lineWidth] == LMStrokeIcon);
+        assert([path lineCapStyle] == NSRoundLineCapStyle);
+        assert([path lineJoinStyle] == NSRoundLineJoinStyle);
+    }
+    NSPoint left[3], right[3];
+    for (NSUInteger i=0; i<3; i++) {
+        [LMIconPath(LMIconBack, square, YES) elementAtIndex:i associatedPoints:left];
+        [LMIconPath(LMIconForward, square, NO) elementAtIndex:i associatedPoints:right];
+        assert(NSEqualPoints(left[0],right[0]));
+    }
+    assert(NSEqualRects([LMIconPath(LMIconAudio, square, YES) bounds],
+                        [LMIconPath(LMIconAudio, square, NO) bounds]));
+    NSBezierPath *large = LMIconPath(LMIconFolder, NSMakeRect(5,10,60,40), NO);
+    assert([large lineWidth] == 2*LMStrokeIcon && NSMidX([large bounds]) == 35);
+    assert([LMIconPath(LMIconFolder, NSZeroRect, NO) isEmpty]);
+}
 
 // Use the backend's event contract on the test display. Deliberately give
 // AppKit's legacy deltas and the wheel companion unrelated values.
@@ -821,6 +846,7 @@ static void testDocumentViews(void) {
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
+    icons();
     testDocumentViews();
     if (getenv("LM_REVIEW_PROBE")) [[ReviewProbe new] run];
     [[[ExpressionProbe new] autorelease] run];

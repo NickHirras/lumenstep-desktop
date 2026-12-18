@@ -2,7 +2,7 @@
 // Alternate window presentation for Debian AddressManager 0.5.
 #import <AppKit/AppKit.h>
 #import <Addresses/Addresses.h>
-#import "../kit/LumenKit.h"
+#import "../kit/LumenIcons.h"
 #import "../kit/GoogleView.h"
 #import "../kit/AccountClient.h"
 
@@ -381,6 +381,7 @@ static void glyph(Glyph kind, CGFloat x, CGFloat y, int color) {
         drawStarPath(x + 9.5, y + 9.5, 7.2, 3.3, color, kind == StarFilledIcon);
         return;
     }
+    NSRect symbol = NSMakeRect(x,y,LMSizeIcon,LMSizeIcon);
     [LMColor(color) setStroke];
     NSBezierPath *line = [NSBezierPath bezierPath];
     [line setLineWidth:1.45];
@@ -412,15 +413,12 @@ static void glyph(Glyph kind, CGFloat x, CGFloat y, int color) {
             OVAL(6,2.5,7,7); MOVE(3.5,17); LINE(3.5,14.5);
             LINE(6,12); LINE(13,12); LINE(15.5,14.5); LINE(15.5,17);
             break;
-        case SearchIcon:
-            OVAL(2,2,10.7,10.7); MOVE(11.5,11.5); LINE(16.5,16.5); break;
-        case Plus:
-            MOVE(4,9.5); LINE(15,9.5); MOVE(9.5,4); LINE(9.5,15); break;
+        case SearchIcon: LMDrawIcon(LMIconSearch, symbol, LMColor(color), NO); return;
+        case Plus: LMDrawIcon(LMIconPlus, symbol, LMColor(color), NO); return;
         case Pencil:
             MOVE(3,15.5); LINE(4,11.5); LINE(12.8,2.7); LINE(16.1,6);
             LINE(7.3,14.8); LINE(3,15.5); MOVE(11.2,4.3); LINE(14.5,7.6); break;
-        case CopyIcon:
-            RECT(6,2.5,9.5,12,1.5); MOVE(12,16.8); LINE(3,16.8); LINE(3,6); break;
+        case CopyIcon: LMDrawIcon(LMIconCopy, symbol, LMColor(color), NO); return;
         case ExportIcon:
             MOVE(6.5,7); LINE(3,7); LINE(3,17); LINE(16,17); LINE(16,7); LINE(12.5,7);
             MOVE(9.5,12); LINE(9.5,1.8); MOVE(6.5,4.8); LINE(9.5,1.8); LINE(12.5,4.8);
@@ -429,21 +427,14 @@ static void glyph(Glyph kind, CGFloat x, CGFloat y, int color) {
             MOVE(6.5,7); LINE(3,7); LINE(3,17); LINE(16,17); LINE(16,7); LINE(12.5,7);
             MOVE(9.5,1.8); LINE(9.5,12.2); MOVE(6.5,9.2); LINE(9.5,12.2); LINE(12.5,9.2);
             break;
-        case CloseIcon:
-            MOVE(5.5,5.5); LINE(13.5,13.5); MOVE(13.5,5.5); LINE(5.5,13.5); break;
+        case CloseIcon: LMDrawIcon(LMIconClose, symbol, LMColor(color), NO); return;
         case CameraIcon:
             RECT(2.5,5.5,14,10.5,2);
             MOVE(6.5,5.5); LINE(7.5,3.5); LINE(11.5,3.5); LINE(12.5,5.5);
             OVAL(7,8.2,5,5);
             break;
-        case TrashIcon:
-            MOVE(4,5.5); LINE(15,5.5); MOVE(7.5,5.5); LINE(7.5,3.5); LINE(11.5,3.5); LINE(11.5,5.5);
-            MOVE(5.5,5.5); LINE(6.2,16); LINE(12.8,16); LINE(13.5,5.5);
-            MOVE(8.2,8.5); LINE(8.2,13.2); MOVE(10.8,8.5); LINE(10.8,13.2);
-            break;
-        case CheckIcon:
-            MOVE(3.5,10.0); LINE(7.5,14.0); LINE(15.5,5.5);
-            break;
+        case TrashIcon: LMDrawIcon(LMIconTrash, symbol, LMColor(color), NO); return;
+        case CheckIcon: LMDrawIcon(LMIconCheck, symbol, LMColor(color), NO); return;
         case CloudIcon:
             MOVE(5.5,14.5); LINE(14,14.5);
             [line curveToPoint:NSMakePoint(x+14.5,y+8.2) controlPoint1:NSMakePoint(x+17.5,y+14.5) controlPoint2:NSMakePoint(x+17.8,y+8.5)];

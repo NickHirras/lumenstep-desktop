@@ -20,6 +20,8 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 | Single-selection list and plain-text detail | [LumenReader.h](LumenReader.h) and [LumenReader.inc](LumenReader.inc) · `LMReader`, `LMArticle` | Supply ordered local snapshots, unique keys and a localized reading sample. Use `showReader:` and `showList:` for menu commands. |
 | Private utility recovery | [LumenCheckpoint.h](LumenCheckpoint.h) and [LumenCheckpoint.inc](LumenCheckpoint.inc) | One bounded, private property list per owner. Use a document workflow for user files. |
 | Model-owned Copy and Cut | [LumenClipboard.h](LumenClipboard.h) | Publish plain text and use the theme’s selection pulse or invoker check. |
+| Toolbar symbols and file illustrations | [LumenIcons.h](LumenIcons.h) · `LMDrawIcon`, `LMDrawFileIcon` | Supply the symbol, bounds, text color and layout direction. Resolve file types and thumbnails in the app. |
+| Accessible custom rows and tiles | [LumenAccessibleCollection.h](LumenAccessibleCollection.h) · `LMAccessibleCollection` | Expose an ordered snapshot and route requests through the same commands as keyboard input. |
 | Document windows | [LumenUtility.h](LumenUtility.h) · `LMDocumentWindow` | Use automatic lifetime registration, shared geometry and wheel routing with an app-owned Close and Quit policy. Implement `lumenDocumentTitle` for an in-window title independent of the shell title. |
 | Shared document views | [LumenDocument.h](LumenDocument.h) · `LMDocumentViewState` | Keep one instance per logical view. Store each view state under one document identity. |
 | Open Beside | [LumenBeside.h](LumenBeside.h) · `LMCanOpenBeside`, `LMPlaceBeside` | Let the compositor place the new window. Fall back to a linked tab when unavailable. |
@@ -147,6 +149,23 @@ Call `LMCopyPlainText(text, input, NSZeroRect)` for an editor selection. Pass a 
 Set the content minimum and call `[window restoreUtilityGeometry:savedGeometry]` before ordering front. Put `[window utilityGeometry]` in the next checkpoint. LumenKit keeps the pre-maximize content dimensions and leaves placement to the compositor. The maximize fallback uses the same full-width heuristic as the native header. Use `LMUtilitySplitForSize` for measured workspace minima, large text and a mirrored trailing pane. Save the user’s pane preference independently of temporary compact reflow.
 
 Import `LumenCheckpoint.inc` once. Create one `LMCheckpoint` per private path with `initWithPath:byteLimit:`. Submit an immutable property-list dictionary on the main thread with `enqueue:` within `LMTimeCheckpoint` of the first unsaved edit and on focus loss. The serial writer coalesces pending revisions, serializes off the event path and replaces the file from a private temporary file in its directory. Observe `LMCheckpointDidFinish` on the store and inspect `failed` on the main thread. Use `flush:` for explicit saves and final close. It waits for active writes, supersedes queued work and returns success synchronously. On failure keep the work in memory, offer retry and protect Close with `LMReview`. Validate all fields on read and exclude secrets. The application owns the schema, revisions of the data format and recovery policy.
+
+## Share symbols and expose drawn items
+
+In a flipped AppKit view, center the symbol inside the control’s larger hit target. Use the same foreground as its label. The symbol follows its box as the view scales. Only directional symbols mirror. Give the control an accessible action name and tooltip.
+
+```objc
+#import <LumenStep/LumenIcons.h>
+
+NSRect box = NSMakeRect(NSMidX(target) - LMSizeIcon/2, NSMidY(target) - LMSizeIcon/2,
+                        LMSizeIcon, LMSizeIcon);
+BOOL rtl = [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
+LMDrawIcon(LMIconBack, box, LMColorInk(), rtl);
+```
+
+For a custom collection, adopt `LMAccessibleCollection` on the owning view. Publish one immutable array of unique string IDs in display order. Keep it available between changes so an assistive client can request one item without rebuilding every row. Names are localized descriptions, independent of private IDs. Return local visible bounds for each item and `NSZeroRect` offscreen. Virtual items precede real accessible subviews such as a search field.
+
+Resolve indexes against that same snapshot. Selection replacement accepts the empty set. Focusing an item reveals it while preserving the selected group. Activation runs the focused-item command for the requested ID alone. Reject invalid requests and honor disabled states. Call `LMAccessibilityCollectionDidChange(self)` on the main thread after updating the snapshot, focus, selection or viewport. Coalesce related changes into one notification once all queries agree.
 
 ## Keep a reader in place
 

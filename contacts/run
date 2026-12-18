@@ -12,7 +12,7 @@ podman build -q -f contacts/Containerfile -t "$image" contacts
 mkdir -p build/contacts/ContactsDemo.bundle/Resources
 bundle=build/contacts/ContactsDemo.bundle/ContactsDemo
 seed=build/contacts/seed
-for source in contacts/Containerfile contacts/build contacts/ContactsDemo.m contacts/Seed.m kit/LumenKit.h kit/AccountClient.h; do
+for source in contacts/Containerfile contacts/build contacts/ContactsDemo.m contacts/Seed.m kit/LumenKit.h kit/LumenIcons.h kit/LumenTokens.h kit/AccountClient.h; do
     if [[ ! -f $bundle || ! -x $seed || $source -nt $bundle || $source -nt $seed ]]; then
         podman run --rm --network=none -v "$PWD/contacts:/work/contacts:ro" \
             -v "$PWD/kit:/work/kit:ro" -v "$PWD/build/contacts:/work/build/contacts" "$image" bash contacts/build

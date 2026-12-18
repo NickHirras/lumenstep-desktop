@@ -3,6 +3,7 @@
 
 static BOOL installedSession(void) { return getenv("LUMEN_INSTALLED") != NULL; }
 
+#import "../kit/LumenIcons.h"
 #import "Drive.inc"
 
 static NSString *documentsRoot(void)
@@ -49,9 +50,13 @@ static const CGFloat Rail = 192, Preview = 266, Toolbar = 63, Footer = 32, TabBa
 static const int Ink = 0x242c39, Muted = 0x697488, Blue = 0x1272ce, Border = 0xe2e7ee;
 
 typedef enum {
-    Back, Forward, Up, Home, Folder, Image, Document, Archive,
-    List, Grid, Columns, Search, Chevron, Plus, SidebarRight, Close, Pin, Package,
-    Video, Audio, Copy
+    Back = LMIconBack, Forward = LMIconForward, Up = LMIconUp,
+    Home = LMIconHome, Folder = LMIconFolder, Image = LMIconImage,
+    Document = LMIconDocument, Archive = LMIconArchive, List = LMIconList,
+    Grid = LMIconGrid, Columns = LMIconColumns, Search = LMIconSearch,
+    Chevron = LMIconChevron, Plus = LMIconPlus, SidebarRight = LMIconSidebarTrailing,
+    Close = LMIconClose, Pin = LMIconPin, Package = LMIconPackage,
+    Video = LMIconVideo, Audio = LMIconAudio, Copy = LMIconCopy
 } Glyph;
 
 typedef enum {
@@ -83,63 +88,10 @@ static void stroke(NSBezierPath *path, int color, CGFloat width)
 
 static void glyph(Glyph kind, CGFloat x, CGFloat y, int color)
 {
-    NSBezierPath *p = [NSBezierPath bezierPath];
-#define M(a,b) [p moveToPoint:NSMakePoint(x+(a), y+(b))]
-#define L(a,b) [p lineToPoint:NSMakePoint(x+(a), y+(b))]
-    switch (kind) {
-        case Back: M(10,3); L(5,8); L(10,13); break;
-        case Forward: case Chevron: M(6,3); L(11,8); L(6,13); break;
-        case Up: M(3,9); L(8,4); L(13,9); M(8,4); L(8,14); break;
-        case Home: M(1,8); L(8,2); L(15,8); M(3,7); L(3,14); L(13,14); L(13,7); break;
-        case Folder: M(1,13); L(1,3); L(6,3); L(8,5); L(15,5); L(15,13); [p closePath]; break;
-        case Image: [p appendBezierPathWithRoundedRect:NSMakeRect(x+1,y+2,14,12) xRadius:2 yRadius:2];
-            M(2,12); L(6,8); L(9,11); L(11,9); L(14,12);
-            [p appendBezierPathWithOvalInRect:NSMakeRect(x+10,y+5,2,2)]; break;
-        case Document: M(3,1); L(9,1); L(13,5); L(13,15); L(3,15); [p closePath];
-            M(9,1); L(9,5); L(13,5); M(5.5,8); L(10.5,8); M(5.5,11); L(10.5,11); break;
-        case Archive: M(2,6); L(2,14); L(14,14); L(14,6); M(6,9); L(10,9);
-            [p appendBezierPathWithRect:NSMakeRect(x+1,y+2,14,4)]; break;
-        case List:
-            for (int i=0; i<3; i++) { M(2,4+i*4); L(3,4+i*4); M(6,4+i*4); L(14,4+i*4); }
-            break;
-        case Grid:
-            for (int i=0; i<4; i++) [p appendBezierPathWithRoundedRect:NSMakeRect(x+2+(i%2)*7,y+2+(i/2)*7,5,5) xRadius:1 yRadius:1];
-            break;
-        case Columns:
-            [p appendBezierPathWithRoundedRect:NSMakeRect(x+1.5,y+2,13,12) xRadius:1.5 yRadius:1.5];
-            M(6,2); L(6,14); M(10.5,2); L(10.5,14);
-            break;
-        case Search:
-            [p appendBezierPathWithOvalInRect:NSMakeRect(x+2,y+2,8,8)]; M(9,9); L(14,14); break;
-        case Plus:
-            M(8,3); L(8,13); M(3,8); L(13,8); break;
-        case SidebarRight:
-            [p appendBezierPathWithRoundedRect:NSMakeRect(x+1.5,y+2.5,13,11) xRadius:2 yRadius:2];
-            M(10.5,2.5); L(10.5,13.5);
-            break;
-        case Close:
-            M(4.5,4.5); L(11.5,11.5); M(11.5,4.5); L(4.5,11.5); break;
-        case Pin:
-            M(8,2); L(11,5); L(9.5,9.5); L(12,11); L(4,11); L(6.5,9.5); L(5,5); [p closePath];
-            M(8,11); L(8,14.5); break;
-        case Package:
-            M(8,1.5); L(14,4.5); L(14,11.5); L(8,14.5); L(2,11.5); L(2,4.5); [p closePath];
-            M(2,4.5); L(8,7.5); L(14,4.5); M(8,7.5); L(8,14.5); break;
-        case Video:
-            [p appendBezierPathWithRoundedRect:NSMakeRect(x+1,y+2.5,14,11) xRadius:2 yRadius:2];
-            M(6.4,5.4); L(11.4,8); L(6.4,10.6); [p closePath]; break;
-        case Audio:
-            M(5.8,11.8); L(5.8,4.0); L(12.8,2.8); L(12.8,10.6);
-            [p appendBezierPathWithOvalInRect:NSMakeRect(x+2.6,y+10.4,3.4,2.6)];
-            [p appendBezierPathWithOvalInRect:NSMakeRect(x+9.6,y+9.2,3.4,2.6)]; break;
-        case Copy:
-            [p appendBezierPathWithRoundedRect:NSMakeRect(x+5.5,y+5.0,8.5,9.5) xRadius:1.6 yRadius:1.6];
-            M(4.0,11.5); L(3.2,11.5); L(2.2,10.5); L(2.2,3.0); L(3.2,2.0); L(10.0,2.0); L(11.0,3.0); L(11.0,3.6);
-            break;
-    }
-#undef M
-#undef L
-    stroke(p, color, 1.45);
+    // Existing call sites pass the origin of the 16-unit live area.
+    CGFloat inset = (LMSizeIcon - 16) / 2.0;
+    BOOL rtl = [[NSView focusView] userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
+    LMDrawIcon((LMIcon)kind, NSMakeRect(x-inset,y-inset,LMSizeIcon,LMSizeIcon), LMColor(color), rtl);
 }
 
 static NSString *extension(FSNode *node)
@@ -272,26 +224,7 @@ static Glyph nodeGlyph(FSNode *node)
 
 static void nodeIcon(FSNode *node, CGFloat x, CGFloat y, CGFloat size)
 {
-    Glyph g = nodeGlyph(node);
-    int fill = g==Folder ? 0xe1efff
-             : (g==Image ? 0xeee9ff
-             : (g==Video ? 0xfbe9ec
-             : (g==Audio ? 0xe4f5f4
-             : (g==Package ? 0xe6f4ec : 0xeaf0f6))));
-    int ink  = g==Folder ? Blue
-             : (g==Image ? 0x6f50bf
-             : (g==Video ? 0xc63a5c
-             : (g==Audio ? 0x167c78
-             : (g==Package ? 0x1d7a4c : 0x52708b))));
-    LMFill(NSMakeRect(x,y,size,size),fill,size>40?12:(size<24?5:6));
-    CGFloat factor = size>40 ? 2.0 : (size<24 ? 0.78 : 1.0);
-    [NSGraphicsContext saveGraphicsState];
-    NSAffineTransform *transform=[NSAffineTransform transform];
-    [transform translateXBy:x+(size-16*factor)/2 yBy:y+(size-16*factor)/2];
-    [transform scaleBy:factor];
-    [transform concat];
-    glyph(g,0,0,ink);
-    [NSGraphicsContext restoreGraphicsState];
+    LMDrawFileIcon((LMIcon)nodeGlyph(node), NSMakeRect(x,y,size,size));
 }
 
 static NSString *formatDate(FSNode *node, BOOL full)

@@ -1,25 +1,10 @@
 # Accessible native collections
 
 A painted list or grid can expose virtual items without a child view per row.
-Implement the selectors below on its first-responder view. The bridge discovers
-them at runtime. Keep the model, focus, range anchor and selection in the app.
-No ATK or D-Bus dependency is needed in the client.
-
-```objc
-- (NSString *)accessibilityLabel;
-- (NSArray *)lumenAccessibilityItemIDs;
-- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i;
-- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i;
-- (NSIndexSet *)lumenAccessibilitySelection;
-- (NSUInteger)lumenAccessibilityFocusIndex;
-- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes;
-- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i;
-- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i;
-
-// Optional
-- (BOOL)lumenAccessibilityIsGrid;                   // defaults to NO
-- (BOOL)lumenAccessibilityAllowsMultipleSelection;  // defaults to YES
-```
+Adopt [`LMAccessibleCollection`](../kit/LumenAccessibleCollection.h) on the
+first-responder view. Existing bundles implementing all required selectors
+also work through runtime discovery. The app supplies the model and does
+not need an ATK or D-Bus dependency.
 
 * Return an immutable array of unique, stable NSString IDs in displayed reading
   order. Reuse the array until the order or membership changes. Include loaded
@@ -39,8 +24,7 @@ No ATK or D-Bus dependency is needed in the client.
   consistent change to items, names, geometry, selection or focus.
 
 ```objc
-[[NSNotificationCenter defaultCenter]
-    postNotificationName:@"LumenAccessibilityCollectionChanged" object:self];
+LMAccessibilityCollectionDidChange(self);
 ```
 
 AT-SPI reports a list box with list items or icons. Its virtual items occupy

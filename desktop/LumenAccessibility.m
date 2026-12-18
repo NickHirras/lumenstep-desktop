@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // AppKit owns the UI. ATK supplies the Linux accessibility interfaces and
 // libatk-bridge handles registration, client caches and AT-SPI wire events.
-#import <AppKit/AppKit.h>
+#import "../kit/LumenAccessibleCollection.h"
 #include <atk/atk.h>
 #include <atk-bridge.h>
 
@@ -14,18 +14,6 @@
 - (BOOL)accessibilitySelected;
 - (BOOL)accessibilityExpanded;
 - (BOOL)accessibilityRequired;
-
-// Painted collections. See accessibility-collections.md for the view contract.
-- (NSArray *)lumenAccessibilityItemIDs;
-- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i;
-- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i;
-- (NSIndexSet *)lumenAccessibilitySelection;
-- (NSUInteger)lumenAccessibilityFocusIndex;
-- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes;
-- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i;
-- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i;
-- (BOOL)lumenAccessibilityIsGrid;
-- (BOOL)lumenAccessibilityAllowsMultipleSelection;
 @end
 
 // Parents own their children. Keep the reverse link weak, and disconnect
@@ -399,7 +387,17 @@ static void updateText(LMNode *node) {
 }
 
 static BOOL customCollection(id v) {
-    return [v respondsToSelector:@selector(lumenAccessibilityItemIDs)];
+    // Allow existing bundles to implement the informal version. A partial
+    // implementation cannot safely receive requests from the bridge.
+    return [v respondsToSelector:@selector(lumenAccessibilityItemIDs)] &&
+        [v respondsToSelector:@selector(accessibilityLabel)] &&
+        [v respondsToSelector:@selector(lumenAccessibilityLabelAtIndex:)] &&
+        [v respondsToSelector:@selector(lumenAccessibilityFrameAtIndex:)] &&
+        [v respondsToSelector:@selector(lumenAccessibilitySelection)] &&
+        [v respondsToSelector:@selector(lumenAccessibilityFocusIndex)] &&
+        [v respondsToSelector:@selector(lumenAccessibilitySetSelection:)] &&
+        [v respondsToSelector:@selector(lumenAccessibilityFocusAtIndex:)] &&
+        [v respondsToSelector:@selector(lumenAccessibilityActivateAtIndex:)];
 }
 static AtkRole roleFor(id view) {
     if ([view isKindOfClass:[NSWindow class]])
@@ -906,7 +904,7 @@ static void ensureTree(void) {
     for (NSString *notification in [NSArray arrayWithObjects:NSWindowDidUpdateNotification,
             NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowWillCloseNotification,
             NSTextDidChangeNotification, NSTextViewDidChangeSelectionNotification,
-            NSTableViewSelectionDidChangeNotification, @"LumenAccessibilityCollectionChanged", nil])
+            NSTableViewSelectionDidChangeNotification, LMAccessibilityCollectionChangedNotification, nil])
         [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(changed:) name:notification object:nil];
 }
 - (void)changed:(NSNotification *)notification {

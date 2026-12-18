@@ -348,7 +348,8 @@ See [Vienna on GNUstep](vienna/README.md) for the pinned upstream build attempt,
 From this directory, run `./lumen` in an X11 or XWayland session. The first launch builds the development image if necessary. The initial 1080 × 716 layout narrows to a single pane. Use **All controls** to return to the list in a narrow window. Close the window to quit.
 
 - `./lumen build` builds the two bundles without opening a window.
-- `./lumen kit-test` checks the [LumenKit headers](kit/README.md), layout, form behavior, reader navigation, activity ownership and generated tokens.
+- `./lumen kit-test` checks the [LumenKit headers](kit/README.md), icon geometry, layout, form behavior, reader navigation, activity ownership and generated tokens.
+- `bash desktop/accessibility-test` checks the AT-SPI bridge with Orca in a disposable Wayland session. It covers Calculator, Editor, password privacy and [accessible lists, grids and tables](desktop/accessibility-collections.md).
 - `./lumen test` includes the kit checks and runs a separate theme-loading probe and the interactive gallery under Xvfb. Screenshots, logs and a contact sheet named `pages.png` go into `build/`. The headless backend may log window decoration offset warnings because Xvfb has no window manager.
 - `./lumen clean` removes generated files in `build/`. Close the app before cleaning.
 

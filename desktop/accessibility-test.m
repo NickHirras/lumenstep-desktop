@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#import <AppKit/AppKit.h>
+#import "../kit/LumenAccessibleCollection.h"
 
 // Just three visible items in a potentially large model. Never publish the
 // private identifiers. Real controls can coexist with the painted rows.
-@interface Collection : NSView {
+@interface Collection : NSView <LMAccessibleCollection> {
     NSArray *ids;
     NSIndexSet *selection;
     NSUInteger cursor, first, largeQueries;
@@ -50,7 +50,7 @@
 - (BOOL)lumenAccessibilityIsGrid { return grid; }
 - (void)changed {
     [self setNeedsDisplay:YES];
-    [[NSNotificationCenter defaultCenter] postNotificationName:@"LumenAccessibilityCollectionChanged" object:self];
+    LMAccessibilityCollectionDidChange(self);
 }
 - (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
     [selection release];

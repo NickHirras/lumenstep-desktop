@@ -19,6 +19,11 @@ click() {
     echo down >&3; sleep .06; echo up >&3
     sleep .35
 }
+menu_heading() {
+    local x=$1
+    if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then x=$2; fi
+    click "$x" 18
+}
 rclick() {
     point "$1" "$2"
     echo rdown >&3; sleep .06; echo rup >&3
