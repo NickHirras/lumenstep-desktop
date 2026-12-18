@@ -74,19 +74,13 @@ def gtk3_controls_info(container):
     cx, cy = bw // 2, bh // 2
     ci = cy * stride + cx * 4
     color = '#%02x%02x%02x' % (data[ci + 2], data[ci + 1], data[ci])
-    xs, ys = [], []
-    for y in range(bh):
-        for x in range(bw):
-            if data[y * stride + x * 4 + 3] > 128:
-                xs.append(x)
-                ys.append(y)
-    dot = f'{max(xs) - min(xs) + 1}x{max(ys) - min(ys) + 1}' if xs else '0x0'
-    minimize = buttons.get('minimize')
-    pitch = ''
-    if minimize:
-        m = minimize.get_allocation()
-        pitch = f'@{round((m.x + m.width / 2) - (alloc.x + alloc.width / 2))}'
-    return f'{color} {dot}{pitch}'
+    minimize, maximize = buttons.get('minimize'), buttons.get('maximize')
+    if not minimize or not maximize:
+        return ''
+    left, right = minimize.get_allocation(), maximize.get_allocation()
+    if left.x + left.width <= right.x and right.x + right.width < alloc.x and min(bw, bh) >= 32:
+        return f'{color} split'
+    return 'overlap'
 
 
 def gtk4_controls_info(header):
@@ -111,8 +105,14 @@ def gtk4_controls_info(header):
     ok2, r2 = minimize.compute_bounds(header)
     if not (ok1 and ok2 and img and r1.get_width() > 0):
         return ''
-    pitch = round((r2.get_x() + r2.get_width() / 2) - (r1.get_x() + r1.get_width() / 2))
-    return f'{img.get_width()}x{img.get_height()}@{pitch}'
+    maximize = buttons.get('maximize')
+    if not maximize:
+        return ''
+    ok3, r3 = maximize.compute_bounds(header)
+    if (ok3 and r2.get_x()+r2.get_width() <= r3.get_x() and r3.get_x()+r3.get_width() < r1.get_x()
+            and min(r1.get_width(), r1.get_height()) >= 32):
+        return 'split'
+    return 'overlap'
 
 
 def report():

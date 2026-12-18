@@ -8,7 +8,7 @@ if [[ ${1:-} = chrome ]]; then
     test -x /opt/google/chrome/chrome || { echo 'Google Chrome is not installed in /opt/google/chrome' >&2; exit 1; }
     browser=(-v /opt/google/chrome:/opt/google/chrome:ro -e BROWSER=/opt/google/chrome/chrome)
 fi
-podman run "${browser[@]}" --rm --network=none --user 1000:1000 --init -v "$PWD/desktop:/desktop:ro" \
+podman run "${browser[@]}" --rm --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 --init -v "$PWD/desktop:/desktop:ro" \
     -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_BACKENDS=headless \
     -e WLR_RENDERER=pixman -e WLR_HEADLESS_OUTPUTS=1 -e NO_AT_BRIDGE=1 \
     -e LUMEN_SESSION=1 -e LUMEN_NATIVE=1 -e GDK_BACKEND=wayland \

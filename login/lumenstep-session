@@ -27,7 +27,7 @@ cleanup() {
     if [[ -n ${previous_theme:-} && $(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null || :) == *LumenStep-* ]]; then
         gsettings set org.gnome.desktop.interface gtk-theme "$previous_theme" || :
     fi
-    if [[ -n ${previous_button_layout:-} && $(gsettings get org.gnome.desktop.wm.preferences button-layout 2>/dev/null || :) == "'close,minimize,maximize:'" ]]; then
+    if [[ -n ${previous_button_layout:-} && $(gsettings get org.gnome.desktop.wm.preferences button-layout 2>/dev/null || :) == "'minimize,maximize:close'" ]]; then
         gsettings set org.gnome.desktop.wm.preferences button-layout "$previous_button_layout" || :
     fi
     if [[ -n $preview_config ]]; then rm -rf -- "$preview_config"; fi

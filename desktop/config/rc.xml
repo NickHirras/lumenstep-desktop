@@ -7,7 +7,7 @@
     <font><name>Inter</name><size>10</size><weight>bold</weight></font>
     <font place="MenuItem"><name>Inter</name><size>10</size><weight>normal</weight></font>
     <dropShadows>yes</dropShadows>
-    <titlebar><layout>close,iconify,max:menu</layout></titlebar>
+    <titlebar><layout>iconify,max:close</layout></titlebar>
   </theme>
   <windowSwitcher show="yes" preview="no" outlines="no"/>
   <keyboard>
@@ -37,6 +37,7 @@
     <keybind key="XF86AudioNext" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key media-next"/></keybind>
     <keybind key="XF86AudioPrev" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key media-prev"/></keybind>
     <keybind key="XF86Display"><action name="Execute" command="/usr/lib/lumenstep/media-key display-settings"/></keybind>
+    <keybind key="A-space"><action name="ShowMenu" menu="client-menu"/></keybind>
     <keybind key="F13"><action name="ShowMenu" menu="client-menu"><atCursor>yes</atCursor></action></keybind>
   </keyboard>
   <!-- Match the initial titles before the app integrations rename the windows. -->
@@ -63,6 +64,9 @@
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
     <windowRule identifier="LumenActivity" title="Activity Monitor">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="Gallery" title="Lumen — GNUstep Control Gallery">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
     <windowRule identifier="LumenCalculator" title="Calculator">

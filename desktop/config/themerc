@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 border.width: 0
-window.titlebar.padding.width: 9
-window.titlebar.padding.height: 6
-window.button.width: 24
-window.button.height: 24
+window.titlebar.padding.width: 8
+window.titlebar.padding.height: 8
+window.button.width: 32
+window.button.height: 32
 window.button.spacing: 0
-window.active.title.bg.color: #fafbfc
-window.active.label.text.color: #252935
+window.active.title.bg.color: #f6f8fc
+window.active.label.text.color: #202b43
 window.active.border.color: #cdd2dd
 window.inactive.title.bg.color: #eff1f5
-window.inactive.label.text.color: #777e8b
+window.inactive.label.text.color: #45526a
 window.inactive.border.color: #d2d6de
-window.label.text.justify: center
+window.label.text.justify: left
 window.active.shadow.size: 54
 window.active.shadow.color: #0b112679
 window.inactive.shadow.size: 31

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenKit.h"
+#import "../kit/LumenTokens.h"
 #import "../kit/LumenViewport.h"
 #import <GNUstepGUI/GSDisplayServer.h>
 #include <X11/Xlib.h>
@@ -17,21 +18,202 @@
 - (BOOL)ownsHeaderPoint:(NSPoint)point;
 @end
 
+enum { Minimize, Maximize, Title, Close, ButtonCount };
+enum { ChevronWidth = LMSpace4 };
+
+@interface LMHeaderButton : NSButton {
+    NSTrackingRectTag tracking;
+    BOOL hover, armed, spaceDown;
+}
+@end
+
 @interface LumenHeader : NSView {
-    BOOL hover;
-    BOOL menuHover;
-    NSTrackingRectTag controlsTag;
-    NSTrackingRectTag menuTag;
-    NSInteger pressed;
+    LMHeaderButton *buttons[ButtonCount];
+    NSString *name;
     NSMenu *commands;
-    NSString *title;
-    CGFloat menuX, caretX;
+    CGFloat legacyMenuX;
+    BOOL moving, maximized, modified, rtl;
+}
+- (BOOL)rightToLeft;
+- (void)layoutButtons;
+- (void)activate:(LMHeaderButton *)button;
+- (void)showMenu:(NSEvent *)event;
+- (NSRect)target:(LMHeaderButton *)button;
+@end
+
+static NSDictionary *titleStyle(NSColor *ink) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeActionSize, YES),
+        NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
+}
+
+// Keep whole composed characters on both sides of the ellipsis. Reserve the
+// extension first, then expand the stem around the middle.
+static NSString *fitTitle(NSString *text, CGFloat width, NSDictionary *style) {
+    if ([text sizeWithAttributes:style].width <= width) return text;
+    NSString *suffix = [text pathExtension];
+    if (suffix.length) suffix = [@"." stringByAppendingString:suffix];
+    NSString *result = [@"…" stringByAppendingString:suffix];
+    if ([result sizeWithAttributes:style].width > width) {
+        result = @"…";
+        suffix = @"";
+    }
+    NSUInteger left = 0, right = text.length - suffix.length;
+    while (left < right) {
+        if (left <= text.length - right)
+            left = NSMaxRange([text rangeOfComposedCharacterSequenceAtIndex:left]);
+        else
+            right = [text rangeOfComposedCharacterSequenceAtIndex:right - 1].location;
+        NSString *trial = [NSString stringWithFormat:@"%@…%@", [text substringToIndex:left],
+                            [text substringFromIndex:right]];
+        if ([trial sizeWithAttributes:style].width > width) break;
+        result = trial;
+    }
+    return [result sizeWithAttributes:style].width <= width ? result : @"";
+}
+
+static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    [path setLineWidth:LMStrokeIcon];
+    [path setLineCapStyle:NSRoundLineCapStyle];
+    [path setLineJoinStyle:NSRoundLineJoinStyle];
+    CGFloat x = center.x - LMSizeIcon/2, y = center.y - LMSizeIcon/2;
+    if (kind == Minimize || kind == Title) {
+        [path moveToPoint:NSMakePoint(x+5, y+7)];
+        [path lineToPoint:NSMakePoint(x+10, y+12)];
+        [path lineToPoint:NSMakePoint(x+15, y+7)];
+        if (kind == Minimize) {
+            [path moveToPoint:NSMakePoint(x+4, y+16)];
+            [path lineToPoint:NSMakePoint(x+16, y+16)];
+        }
+    } else if (kind == Maximize) {
+        [path moveToPoint:NSMakePoint(x+(restore ? 9 : 4), y+(restore ? 4 : 9))];
+        [path lineToPoint:NSMakePoint(x+(restore ? 9 : 4), y+(restore ? 9 : 4))];
+        [path lineToPoint:NSMakePoint(x+(restore ? 4 : 9), y+(restore ? 9 : 4))];
+        [path moveToPoint:NSMakePoint(x+(restore ? 16 : 11), y+(restore ? 11 : 16))];
+        [path lineToPoint:NSMakePoint(x+(restore ? 11 : 16), y+(restore ? 11 : 16))];
+        [path lineToPoint:NSMakePoint(x+(restore ? 11 : 16), y+(restore ? 16 : 11))];
+    } else {
+        [path moveToPoint:NSMakePoint(x+5, y+5)];
+        [path lineToPoint:NSMakePoint(x+15, y+15)];
+        [path moveToPoint:NSMakePoint(x+15, y+5)];
+        [path lineToPoint:NSMakePoint(x+5, y+15)];
+    }
+    [path stroke];
+}
+
+@implementation LMHeaderButton
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+// Leave the initial key view to the application, especially when Return
+// submits an edit. Once visible the header participates in keyboard focus.
+- (BOOL)acceptsFirstResponder { return [self isEnabled]; }
+- (BOOL)canBecomeKeyView { return [[NSApp currentEvent] type] == NSKeyDown && [super canBecomeKeyView]; }
+- (NSString *)accessibilityLabel { return [self toolTip]; }
+- (void)cancelPress {
+    armed = spaceDown = hover = NO;
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)becomeFirstResponder {
+    [[self superview] setNeedsDisplay:YES];
+    return YES;
+}
+- (BOOL)resignFirstResponder {
+    spaceDown = NO;
+    [[self superview] setNeedsDisplay:YES];
+    return YES;
+}
+- (void)setFrame:(NSRect)frame {
+    if (tracking && NSEqualRects(frame, [self frame])) return;
+    if (tracking) [self removeTrackingRect:tracking];
+    [super setFrame:frame];
+    hover = NO;
+    tracking = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)mouseEntered:(NSEvent *)event { hover = YES; [self setNeedsDisplay:YES]; }
+- (void)mouseExited:(NSEvent *)event { hover = NO; [self setNeedsDisplay:YES]; }
+- (BOOL)inside:(NSEvent *)event {
+    LumenHeader *bar = (LumenHeader *)[self superview];
+    return NSMouseInRect([bar convertPoint:event.locationInWindow fromView:nil], [bar target:self], YES);
+}
+- (void)mouseDown:(NSEvent *)event {
+    armed = [self isEnabled] && [self inside:event];
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (armed && ![self inside:event]) {
+        armed = NO;
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseUp:(NSEvent *)event {
+    BOOL fire = armed && [self inside:event];
+    armed = NO;
+    [self setNeedsDisplay:YES];
+    if (fire) [self sendAction:[self action] to:[self target]];
+}
+- (void)rightMouseDown:(NSEvent *)event {
+    [(LumenHeader *)[self superview] showMenu:event];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *key = [event charactersIgnoringModifiers];
+    if ([key isEqual:@" "] || [key isEqual:@"\r"]) {
+        if ([event isARepeat]) return;
+        if ([key isEqual:@" "]) { spaceDown = YES; [self setNeedsDisplay:YES]; }
+        else [self sendAction:[self action] to:[self target]];
+    } else [super keyDown:event];
+}
+- (void)keyUp:(NSEvent *)event {
+    if (spaceDown && [[event charactersIgnoringModifiers] isEqual:@" "]) {
+        spaceDown = NO;
+        [self setNeedsDisplay:YES];
+        [self sendAction:[self action] to:[self target]];
+    } else [super keyUp:event];
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRect r = [self bounds];
+    NSInteger kind = [self tag];
+    LMPalette p = LMPaletteCurrent();
+    BOOL active = [[self window] isKeyWindow], pressed = armed || spaceDown;
+    NSColor *ink = LMRawColor(p.dark ? LMPaletteDarkInk : LMPaletteLightInk);
+    NSColor *color = active ? ink : LMRawColor(p.dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary);
+    if (![self isEnabled]) color = [ink colorWithAlphaComponent:.46];
+    else if (hover || pressed) {
+        if (kind == Close) color = LMRawColor(p.dark ? LMPaletteDarkDanger : LMPaletteLightDanger);
+        [[(kind == Close ? color : ink) colorWithAlphaComponent:pressed ? .12 : .06] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    }
+    [color setStroke];
+    NSPoint center = NSMakePoint(NSMidX(r), NSMidY(r));
+    if (kind == Title) {
+        BOOL rtl = [(LumenHeader *)[self superview] rightToLeft];
+        BOOL modified = [[self window] isDocumentEdited];
+        CGFloat dot = modified ? LMSpace3 : 0;
+        NSDictionary *style = titleStyle(color);
+        NSString *label = fitTitle([self title], NSWidth(r)-ChevronWidth-dot, style);
+        NSSize size = [label sizeWithAttributes:style];
+        CGFloat x = rtl ? NSWidth(r)-dot-size.width : dot;
+        if (modified) {
+            [color setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(rtl ? NSWidth(r)-8 : 2, center.y-3, 6, 6)] fill];
+        }
+        [label drawAtPoint:NSMakePoint(x, floor(center.y-size.height/2)) withAttributes:style];
+        if (active) {
+            [LMColorAccent() setFill];
+            NSRectFill(NSMakeRect(x, NSHeight(r)-LMSpace1, ceil(size.width), LMStrokeFocus));
+        }
+        center.x = rtl ? ChevronWidth/2 : NSWidth(r)-ChevronWidth/2;
+    }
+    glyph(kind, kind == Maximize && [[self title] isEqual:@"Restore"], center);
 }
 @end
 
 @implementation LumenHeader
++ (void)attachTo:(NSView *)surface title:(NSString *)name {
+    [self attachTo:surface title:name menuX:0];
+}
 + (void)attachTo:(NSView *)surface title:(NSString *)name menuX:(CGFloat)x {
     NSWindow *window = [surface window];
+    if (!window || ([window respondsToSelector:@selector(sheetParent)] && [window sheetParent])) return;
     NSSize min=[window contentMinSize];
     if (!(window.styleMask & NSResizableWindowMask) && min.width<100)
         min=[[window contentView] bounds].size;
@@ -50,165 +232,142 @@
             XA_STRING, 8, PropModeReplace, (const unsigned char *)role, sizeof(role) - 1);
         XCloseDisplay(display);
     }
-    LumenHeader *bar = [[[self alloc] initWithFrame:NSMakeRect(0, 0, NSWidth([surface bounds]), 59)] autorelease];
+    CGFloat height = x ? 59 : LMSizeHeader;
+    NSRect bounds = [surface bounds];
+    CGFloat y = [surface isFlipped] ? NSMinY(bounds) : NSMaxY(bounds)-height;
+    LumenHeader *bar = [[[self alloc] initWithFrame:NSMakeRect(NSMinX(bounds), y, NSWidth(bounds), height)] autorelease];
     [bar setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
-    bar->title = [name copy];
-    bar->menuX = x;
-    bar->caretX = 96 + ceil([name sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(13, YES)
-        forKey:NSFontAttributeName]].width);
+    bar->legacyMenuX = x;
+    bar->name = [(name.length ? name : [[NSProcessInfo processInfo] processName]) copy];
     if ([NSApp mainMenu] && ![GSCurrentServer() respondsToSelector:@selector(moveToplevel:)]) {
         bar->commands = [[NSApp mainMenu] retain];
         [window setMenu:nil];
     }
     [surface addSubview:bar positioned:NSWindowBelow relativeTo:nil];
-    bar->controlsTag = [bar addTrackingRect:NSMakeRect(9, 18, 72, 24) owner:bar userData:(void *)1 assumeInside:NO];
-    bar->menuTag = [bar addTrackingRect:NSMakeRect(x - 12, 18, 24, 24) owner:bar userData:(void *)2 assumeInside:NO];
+    NSString *labels[] = {@"Minimize", @"Maximize", bar->name, @"Close"};
+    NSUInteger masks[] = {NSMiniaturizableWindowMask, NSResizableWindowMask, 0, NSClosableWindowMask};
+    for (NSInteger i = 0; i < ButtonCount; i++) {
+        LMHeaderButton *b = [[[LMHeaderButton alloc] initWithFrame:NSZeroRect] autorelease];
+        bar->buttons[i] = b;
+        [b setTag:i];
+        [b setTitle:labels[i]];
+        [b setToolTip:labels[i]];
+        [b setBordered:NO];
+        [b setTarget:bar];
+        [b setAction:@selector(activate:)];
+        [b setEnabled:!masks[i] || (window.styleMask & masks[i]) != 0];
+        [bar addSubview:b];
+    }
+    [bar layoutButtons];
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-    [center addObserver:bar selector:@selector(focus:) name:NSWindowDidBecomeKeyNotification object:window];
-    [center addObserver:bar selector:@selector(focus:) name:NSWindowDidResignKeyNotification object:window];
-    [center addObserver:bar selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
-    [center addObserver:bar selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
-    [center addObserver:bar selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
+    for (NSString *event in [NSArray arrayWithObjects:NSWindowDidBecomeKeyNotification,
+            NSWindowDidResignKeyNotification, NSWindowDidResizeNotification, nil])
+        [center addObserver:bar selector:@selector(refresh:) name:event object:window];
+    [center addObserver:bar selector:@selector(update:) name:NSWindowDidUpdateNotification object:window];
+    [center addObserver:bar selector:@selector(refresh:) name:LMAppearanceDidChangeNotification object:nil];
+    [center addObserver:bar selector:@selector(refresh:) name:@"GSThemeDidActivateNotification" object:nil];
+    [center addObserver:bar selector:@selector(refresh:) name:NSSystemColorsDidChangeNotification object:nil];
 }
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [title release];
+    [name release];
     [commands release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [self layoutButtons];
+}
+- (BOOL)rightToLeft { return rtl; }
+- (NSString *)displayTitle {
+    // GNUstep initializes representedFilename to the literal "Window".
+    NSString *file = [[self window] representedFilename];
+    return !legacyMenuX && [file isAbsolutePath] ? [file lastPathComponent] : name;
+}
+- (void)layoutButtons {
+    NSWindow *win = [self window];
+    CGFloat width = NSWidth([self bounds]), inset = LMSizeHeaderInset, side = LMSizeTarget;
+    CGFloat y = round((NSHeight([self bounds])-side)/2);
+    // Legacy surfaces only reserve through menuX+12. Reuse that slot for
+    // Close and leave the rest of the 59-unit toolbar to the application.
+    CGFloat end = legacyMenuX ? MIN(width-inset, legacyMenuX+LMSpace3) : width-inset;
+    CGFloat start = inset + 2*side + LMSpace2, close = end-side;
+    rtl = !legacyMenuX && [[self superview] userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
+    maximized = [win screen] && NSWidth([win frame]) >= NSWidth([[win screen] frame])-2;
+    modified = [win isDocumentEdited];
+    NSString *title = [self displayTitle];
+    NSString *sizeAction = maximized ? @"Restore" : @"Maximize";
+    if (![[buttons[Maximize] title] isEqual:sizeAction]) {
+        [buttons[Maximize] setTitle:sizeAction];
+        [buttons[Maximize] setToolTip:sizeAction];
+    }
+    if (![[buttons[Title] title] isEqual:title]) [buttons[Title] setTitle:title];
+    NSString *help = modified ? [title stringByAppendingString:@" (Modified)"] : title;
+    if (![[buttons[Title] toolTip] isEqual:help]) [buttons[Title] setToolTip:help];
+    CGFloat desired = ceil([title sizeWithAttributes:titleStyle(LMColorInk())].width) + ChevronWidth
+        + (modified ? LMSpace3 : 0);
+    CGFloat available = close-start-(legacyMenuX ? LMSpace2 : LMSpace4 + LMSizeDragMin);
+    CGFloat label = MAX(0, MIN(MAX(side, desired), available));
+    NSRect frames[] = {NSMakeRect(inset, y, side, side), NSMakeRect(inset+side, y, side, side),
+        NSMakeRect(start, y, label, side), NSMakeRect(close, y, side, side)};
+    for (NSInteger i = 0; i < ButtonCount; i++) {
+        if (rtl) frames[i].origin.x = width - NSMaxX(frames[i]);
+        [buttons[i] setFrame:frames[i]];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (void)refresh:(NSNotification *)note {
+    if ([[note name] isEqual:NSWindowDidResignKeyNotification]) {
+        for (NSInteger i = 0; i < ButtonCount; i++) [buttons[i] cancelPress];
+    }
+    [self layoutButtons];
+}
+- (void)update:(NSNotification *)note {
+    NSWindow *win = [self window];
+    if (modified != [win isDocumentEdited] || ![[buttons[Title] title] isEqual:[self displayTitle]])
+        [self layoutButtons];
+}
+- (NSRect)target:(LMHeaderButton *)button {
+    NSRect r = [button frame];
+    if (maximized && (button == buttons[Minimize] || (button == buttons[Close] && !legacyMenuX))) {
+        r.size.height = NSMaxY(r);
+        r.origin.y = 0;
+        if ((button == buttons[Minimize]) != rtl) r.origin.x = 0;
+        r.size.width += LMSizeHeaderInset;
+    }
+    return r;
+}
 - (NSView *)hitTest:(NSPoint)p {
     NSView *parent = [self superview];
-    if ([parent respondsToSelector:@selector(ownsHeaderPoint:)] && [parent ownsHeaderPoint:p]) return nil;
-    return [super hitTest:p];
-}
-- (void)focus:(NSNotification *)note {
-    if (![[self window] isKeyWindow]) {
-        hover = NO;
-        menuHover = NO;
+    if (legacyMenuX && [parent respondsToSelector:@selector(ownsHeaderPoint:)] && [parent ownsHeaderPoint:p]) return nil;
+    NSView *hit = [super hitTest:p];
+    if (hit == self && maximized) {
+        NSPoint local = [self convertPoint:p fromView:parent];
+        for (NSInteger i = 0; i < ButtonCount; i++)
+            if (NSMouseInRect(local, [self target:buttons[i]], YES)) return buttons[i];
     }
-    [self setNeedsDisplay:YES];
+    return hit;
 }
-- (void)appearanceChanged:(NSNotification *)note {
-    [self setNeedsDisplay:YES];
-}
-- (void)mouseEntered:(NSEvent *)event {
-    if ([event trackingNumber] == menuTag) menuHover = YES;
-    else hover = YES;
-    [self setNeedsDisplay:YES];
-}
-- (void)mouseExited:(NSEvent *)event {
-    if ([event trackingNumber] == menuTag) menuHover = NO;
-    else hover = NO;
-    [self setNeedsDisplay:YES];
-}
-
-static void drawTrafficLight(CGFloat cx, CGFloat cy, int kind, BOOL maximized,
-                             BOOL active, BOOL hovered, const LMPalette *p) {
-    static const unsigned int fills[3] = { 0xff6159, 0xffbe35, 0x32c858 };
-    static const unsigned int edges[3] = { 0xdf4b43, 0xe3a31a, 0x21ad46 };
-    static const unsigned int marks[3] = { 0x781710, 0x784500, 0x075725 };
-    unsigned int fill = fills[kind], edge = edges[kind];
-    if (!active && !hovered) {
-        fill = p->dark ? p->border : 0xcbd0d9;
-        edge = p->dark ? p->borderStrong : 0xbdc2cb;
-    }
-    NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 6.6, cy - 6.6, 13.2, 13.2)];
-    [LMRawColor(fill) setFill];
-    [dot fill];
-    [LMRawColor(edge) setStroke];
-    [dot setLineWidth:0.8];
-    [dot stroke];
-    if (!hovered) return;
-
-    [LMRawColor(marks[kind]) setStroke];
-    [LMRawColor(marks[kind]) setFill];
-    if (kind == 0) {
-        NSBezierPath *x = [NSBezierPath bezierPath];
-        [x setLineWidth:1.6];
-        [x setLineCapStyle:NSRoundLineCapStyle];
-        [x moveToPoint:NSMakePoint(cx - 2.7, cy - 2.7)];
-        [x lineToPoint:NSMakePoint(cx + 2.7, cy + 2.7)];
-        [x moveToPoint:NSMakePoint(cx - 2.7, cy + 2.7)];
-        [x lineToPoint:NSMakePoint(cx + 2.7, cy - 2.7)];
-        [x stroke];
-    } else if (kind == 1) {
-        NSBezierPath *m = [NSBezierPath bezierPath];
-        [m setLineWidth:1.6];
-        [m setLineCapStyle:NSRoundLineCapStyle];
-        [m moveToPoint:NSMakePoint(cx - 3.5, cy)];
-        [m lineToPoint:NSMakePoint(cx + 3.5, cy)];
-        [m stroke];
-    } else if (!maximized) {
-        for (int s = -1; s <= 1; s += 2) {
-            NSBezierPath *tri = [NSBezierPath bezierPath];
-            [tri moveToPoint:NSMakePoint(cx + s * (-3.4), cy + s * (-3.4))];
-            [tri lineToPoint:NSMakePoint(cx + s * 1.6, cy + s * (-3.4))];
-            [tri lineToPoint:NSMakePoint(cx + s * (-3.4), cy + s * 1.6)];
-            [tri closePath];
-            [tri fill];
-        }
-    } else {
-        for (int s = -1; s <= 1; s += 2) {
-            NSBezierPath *tri = [NSBezierPath bezierPath];
-            [tri moveToPoint:NSMakePoint(cx + s * (-0.7), cy + s * (-0.7))];
-            [tri lineToPoint:NSMakePoint(cx + s * (-0.7), cy + s * (-4.5))];
-            [tri lineToPoint:NSMakePoint(cx + s * (-4.5), cy + s * (-0.7))];
-            [tri closePath];
-            [tri fill];
-        }
-    }
-}
-
-static void drawMenuButton(CGFloat cx, CGFloat cy, BOOL active, BOOL hovered, const LMPalette *p) {
-    if (hovered) {
-        unsigned int pillBg = p->dark ? p->surfaceAltBg : 0xdfe5ed;
-        [LMRawColor(pillBg) setFill];
-        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 11.0, cy - 11.0, 22.0, 22.0)] fill];
-    }
-    unsigned int dotColor = (active || hovered)
-        ? (p->dark ? p->mutedStrong : 0x465061)
-        : (p->dark ? p->disabledText : 0x8c94a1);
-    [LMRawColor(dotColor) setFill];
-    for (int k = -1; k <= 1; k++) {
-        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx + k * 5.0 - 1.55, cy - 1.55, 3.1, 3.1)] fill];
-    }
-}
-
 - (void)drawRect:(NSRect)dirty {
-    LMPalette p = LMPaletteCurrent();
-    BOOL key = [[self window] isKeyWindow];
-    BOOL maximized = NO;
-    if ([[self window] screen]) {
-        maximized = NSWidth([[self window] frame]) >= NSWidth([[[self window] screen] frame]) - 2;
+    if (!legacyMenuX) {
+        [LMColorHeaderBg() setFill];
+        NSRectFill([self bounds]);
+        [LMColorBorder() setFill];
+        NSRectFill(NSMakeRect(0, LMSizeHeader-LMStrokeRule, NSWidth([self bounds]), LMStrokeRule));
     }
-    for (int i = 0; i < 3; i++) {
-        drawTrafficLight(9 + 24 * i + 12, 30, i, maximized, key, hover, &p);
-    }
-    drawMenuButton(menuX, 30, key, menuHover, &p);
-
-    if ([title length] > 0 && menuX - 99 >= 1) {
-        unsigned int titleHex = key ? p.headerInk : p.muted;
-        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(13, YES), NSFontAttributeName,
-            LMRawColor(titleHex), NSForegroundColorAttributeName, nil];
-        [LMFit(title, menuX - 99, attrs) drawInRect:NSMakeRect(91, 21, menuX - 99, 19) withAttributes:attrs];
-    }
-    if (commands) {
-        CGFloat dy = [[self window] menu] ? -1.5 : 1.5;
-        unsigned int caretHex = key ? (p.dark ? p.mutedStrong : 0x637287) : p.disabledText;
-        NSBezierPath *caret = [NSBezierPath bezierPath];
-        [caret setLineWidth:1.4];
-        [caret setLineCapStyle:NSRoundLineCapStyle];
-        [caret moveToPoint:NSMakePoint(caretX, 30 - dy)];
-        [caret lineToPoint:NSMakePoint(caretX + 3, 30 + dy)];
-        [caret lineToPoint:NSMakePoint(caretX + 6, 30 - dy)];
-        [LMRawColor(caretHex) setStroke];
-        [caret stroke];
+    if (![[self window] isKeyWindow]) return;
+    for (NSInteger i = 0; i < ButtonCount; i++) {
+        if ([[self window] firstResponder] != buttons[i]) continue;
+        CGFloat d = LMStrokeFocusGap + LMStrokeFocus/2;
+        NSRect ring = NSInsetRect([buttons[i] frame], -d, -d);
+        NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:ring
+            xRadius:LMRadiusControl+d yRadius:LMRadiusControl+d];
+        [LMColorAccent() setStroke];
+        [path setLineWidth:LMStrokeFocus];
+        [path stroke];
     }
 }
-
 - (void)requestMove:(BOOL)move {
     GSDisplayServer *server = GSCurrentServer();
     if ([server respondsToSelector:@selector(moveToplevel:)]) {
@@ -239,45 +398,52 @@ static void drawMenuButton(CGFloat cx, CGFloat cy, BOOL active, BOOL hovered, co
     XSendEvent(display, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &e);
     XCloseDisplay(display);
 }
-- (NSInteger)button:(NSEvent *)event {
-    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    if (p.y < 17 || p.y > 43) return 0;
-    if (p.x >= 9 && p.x < 81) return 1 + (int)(p.x - 9) / 24;
-    if (fabs(p.x - menuX) < 12) return 4;
-    return commands && p.x >= 86 && p.x <= caretX + 10 ? 5 : 0;
-}
-- (void)mouseDown:(NSEvent *)event {
-    pressed = [self button:event];
-    if (pressed == 4 && [GSCurrentServer() respondsToSelector:@selector(showWindowMenu:atPoint:)]) {
-        pressed = -1;
-        [GSCurrentServer() showWindowMenu:(int)[[self window] windowNumber] atPoint:[event locationInWindow]];
+- (void)showMenu:(NSEvent *)event {
+    if ([GSCurrentServer() respondsToSelector:@selector(showWindowMenu:atPoint:)]) {
+        NSRect title = [buttons[Title] frame];
+        NSPoint anchor = NSMakePoint(NSMinX(title), NSHeight([self bounds]));
+        NSPoint point = event.type == NSRightMouseDown ? event.locationInWindow
+            : [self convertPoint:anchor toView:nil];
+        [GSCurrentServer() showWindowMenu:(int)[[self window] windowNumber] atPoint:point];
     }
-    if (!pressed && [event clickCount] == 2) [self requestMove:NO];
+    else [NSTask launchedTaskWithLaunchPath:@"/usr/bin/wtype"
+        arguments:[NSArray arrayWithObjects:@"-k", @"F13", nil]];
+}
+- (void)rightMouseDown:(NSEvent *)event { [self showMenu:event]; }
+- (void)mouseDown:(NSEvent *)event {
+    moving = NO;
+    if ([event clickCount] == 2 && [buttons[Maximize] isEnabled]) {
+        moving = YES;
+        [self requestMove:NO];
+    }
 }
 - (void)mouseDragged:(NSEvent *)event {
-    if (!pressed) { pressed = -1; [self requestMove:YES]; }
+    if (!moving) { moving = YES; [self requestMove:YES]; }
 }
-- (void)mouseUp:(NSEvent *)event {
-    if (pressed != [self button:event]) return;
-    // A geometry change can move the tracking rectangle away from a stationary pointer.
-    if (pressed == 2 || pressed == 3) { hover = NO; [self setNeedsDisplay:YES]; }
-    if (pressed == 5) {
-        NSWindow *window = [self window];
-        [window setMenu:[window menu] ? nil : commands];
-        [self setNeedsDisplay:YES];
-        return;
-    }
-    switch (pressed) {
-        case 1: [[self window] performClose:self]; break;
-        case 2:
+- (void)activate:(LMHeaderButton *)button {
+    if (![button isEnabled]) return;
+    NSWindow *win = [self window];
+    switch ([button tag]) {
+        case Close: [win performClose:self]; break;
+        case Minimize:
             // Let the compositor keep the live surface for dock restoration.
             if ([GSCurrentServer() respondsToSelector:@selector(moveToplevel:)])
-                [GSCurrentServer() miniwindow:(int)[[self window] windowNumber]];
-            else [[self window] miniaturize:self];
+                [GSCurrentServer() miniwindow:(int)[win windowNumber]];
+            else [win miniaturize:self];
             break;
-        case 3: [self requestMove:NO]; break;
-        case 4: [NSTask launchedTaskWithLaunchPath:@"/usr/bin/wtype"
-            arguments:[NSArray arrayWithObjects:@"-k", @"F13", nil]]; break;
+        case Maximize: [self requestMove:NO]; break;
+        case Title: [self showMenu:[NSApp currentEvent]]; break;
     }
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    // XWayland still provides an optional in-window AppKit command bar.
+    NSString *key = [event charactersIgnoringModifiers];
+    NSUInteger modifiers = NSShiftKeyMask|NSControlKeyMask|NSAlternateKeyMask|NSCommandKeyMask;
+    if (commands && !([event modifierFlags] & modifiers) && key.length && [key characterAtIndex:0] == NSF10FunctionKey) {
+        NSWindow *win = [self window];
+        [win setMenu:[win menu] ? nil : commands];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
 }
 @end

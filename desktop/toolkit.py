@@ -3,17 +3,11 @@
 import os
 from pathlib import Path
 from gi.repository import Gio
+from decorations import GLYPHS, ICON, STROKE, TARGET, color
 
 INTERFACE = 'org.gnome.desktop.interface'
 WM_PREFERENCES = 'org.gnome.desktop.wm.preferences'
-BUTTON_LAYOUT = 'close,minimize,maximize:'
-# Traffic-light fill, edge, pressed fill, pressed edge and hover glyph colors.
-# Keep these in sync with desktop/decorations.py and desktop/LumenHeader.m.
-TRAFFIC_LIGHTS = (
-    ('close', '#ff6159', '#df4b43', '#e55149', '#c83e36', '#781710'),
-    ('minimize', '#ffbe35', '#e3a31a', '#e5a624', '#c98d12', '#784500'),
-    ('maximize', '#32c858', '#21ad46', '#25b048', '#19943a', '#075725'),
-)
+BUTTON_LAYOUT = 'minimize,maximize:close'
 
 
 def replace(path, text):
@@ -24,64 +18,20 @@ def replace(path, text):
     temporary.replace(path)
 
 
-def traffic_light_svg(kind, fill, edge, mark=None, toggled=False, scale=1):
-    """Build a 16x16 logical SVG with a centered 14px Lumen traffic-light dot.
-
-    Keeping a 1px transparent inset inside the 16x16 box ensures GTK 3, GTK 4
-    and Chromium's NavButtonProviderGtk (which always allocates at least a
-    16x16 icon box) all render an exact 14px circle matching desktop/decorations.py
-    and desktop/LumenHeader.m.
-    """
-    glyph = ''
-    if mark:
-        if kind == 'close':
-            glyph = (
-                f'<path d="M5.3 5.3 L10.7 10.7 M5.3 10.7 L10.7 5.3" '
-                f'stroke="{mark}" stroke-width="1.6" stroke-linecap="round" fill="none"/>'
-            )
-        elif kind == 'minimize':
-            glyph = (
-                f'<path d="M4.5 8 L11.5 8" '
-                f'stroke="{mark}" stroke-width="1.6" stroke-linecap="round" fill="none"/>'
-            )
-        elif kind == 'maximize' and not toggled:
-            glyph = (
-                f'<polygon points="4.6,4.6 9.6,4.6 4.6,9.6" fill="{mark}"/>'
-                f'<polygon points="11.4,11.4 6.4,11.4 11.4,6.4" fill="{mark}"/>'
-            )
-        else:
-            glyph = (
-                f'<polygon points="7.3,7.3 7.3,3.5 3.5,7.3" fill="{mark}"/>'
-                f'<polygon points="8.7,8.7 8.7,12.5 12.5,8.7" fill="{mark}"/>'
-            )
-    size = 16 * scale
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" '
-        'viewBox="0 0 16 16">'
-        f'<circle cx="8" cy="8" r="6.6" fill="{fill}" stroke="{edge}" stroke-width="0.8"/>'
-        f'{glyph}</svg>\n'
-    )
-
-
 def write_window_control_assets(directory, dark):
     assets = directory / 'assets'
-    muted_fill, muted_edge = ('#586278', '#485368') if dark else ('#cbd0d9', '#bdc2cb')
-    specs = [('backdrop', 'close', muted_fill, muted_edge, None, False)]
-    for kind, fill, edge, active_fill, active_edge, mark in TRAFFIC_LIGHTS:
-        specs.extend((
-            (kind, kind, fill, edge, None, False),
-            (f'{kind}-hover', kind, fill, edge, mark, False),
-            (f'{kind}-active', kind, active_fill, active_edge, mark, False),
-        ))
-        if kind == 'maximize':
-            specs.extend((
-                (f'{kind}-toggled-hover', kind, fill, edge, mark, True),
-                (f'{kind}-toggled-active', kind, active_fill, active_edge, mark, True),
-            ))
-    for name, kind, fill, edge, mark, toggled in specs:
-        for scale, suffix in ((1, ''), (2, '@2')):
-            svg = traffic_light_svg(kind, fill, edge, mark=mark, toggled=toggled, scale=scale)
-            replace(assets / f'{name}{suffix}.svg', svg)
+    for kind, segments in GLYPHS.items():
+        path = ' '.join('M' + ' L'.join(f'{x} {y}' for x, y in segment) for segment in segments)
+        for state in ('', '-backdrop', '-hover'):
+            stroke = color(kind, state != '-backdrop', state == '-hover', dark)
+            for scale, suffix in ((1, ''), (2, '@2')):
+                size = ICON * scale
+                svg = (
+                    f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" '
+                    f'viewBox="0 0 {ICON} {ICON}"><path d="{path}" fill="none" stroke="{stroke}" '
+                    f'stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round"/></svg>\n'
+                )
+                replace(assets / f'{kind}{state}{suffix}.svg', svg)
 
 
 def _scaled_asset(name):
@@ -89,140 +39,48 @@ def _scaled_asset(name):
 
 
 def window_controls_css(dark, version):
-    rules = []
+    # Limit the style to GTK's standard decoration buttons. Leave the
+    # toolkit's keyboard outline and the app's own header controls intact.
     if version == 3:
-        prefixes = (
-            'headerbar button.titlebutton',
-            'headerbar.default-decoration button.titlebutton',
-            '.titlebar button.titlebutton',
-            '.titlebar.default-decoration button.titlebutton',
-        )
-        base = ', '.join(f'{p}.{k}' for k, *_ in TRAFFIC_LIGHTS for p in prefixes)
-        backdrop = ', '.join(f'{p}.{k}:backdrop' for k, *_ in TRAFFIC_LIGHTS for p in prefixes)
-        # 16px button + 2px horizontal margin + 6px headerbar spacing = 24px pitch.
-        rules.append(f'''{base} {{
-  min-width: 16px; min-height: 16px; padding: 0; margin: 0 1px;
-  border: none; border-radius: 0; outline: none;
-  background-color: transparent; background-position: center;
-  background-repeat: no-repeat; background-size: 16px 16px;
-  box-shadow: none; text-shadow: none; -gtk-icon-shadow: none;
-  color: transparent; transition: none;
-}}''')
-        for kind, *_ in TRAFFIC_LIGHTS:
-            normal = ', '.join(f'{p}.{kind}' for p in prefixes)
-            rules.append(f'''{normal} {{
-  background-image: {_scaled_asset(kind)}; color: transparent;
-}}''')
-        rules.append(f'''{backdrop} {{
-  background-image: {_scaled_asset('backdrop')}; color: transparent;
-}}''')
-        for kind, *_ in TRAFFIC_LIGHTS:
-            hover = ', '.join(
-                f'{p}.{kind}{state}'
-                for p in prefixes for state in (':hover', ':backdrop:hover')
-            )
-            active = ', '.join(
-                f'{p}.{kind}{state}'
-                for p in prefixes for state in (':active', ':backdrop:active')
-            )
-            rules.append(f'''{hover} {{
-  background-image: {_scaled_asset(f'{kind}-hover')};
-  background-color: transparent; color: transparent;
-}}
-{active} {{
-  background-image: {_scaled_asset(f'{kind}-active')};
-  background-color: transparent; color: transparent;
-}}''')
-            if kind == 'maximize':
-                m_hover = ', '.join(
-                    f'.maximized {p}.{kind}{state}'
-                    for p in prefixes for state in (':hover', ':backdrop:hover')
-                )
-                m_active = ', '.join(
-                    f'.maximized {p}.{kind}{state}'
-                    for p in prefixes for state in (':active', ':backdrop:active')
-                )
-                rules.append(f'''{m_hover} {{
-  background-image: {_scaled_asset(f'{kind}-toggled-hover')};
-  background-color: transparent; color: transparent;
-}}
-{m_active} {{
-  background-image: {_scaled_asset(f'{kind}-toggled-active')};
-  background-color: transparent; color: transparent;
-}}''')
-        return '\n'.join(rules) + '\n'
+        prefixes = ('headerbar button.titlebutton', '.titlebar button.titlebutton',
+                    'headerbar.default-decoration button.titlebutton',
+                    '.titlebar.default-decoration button.titlebutton')
+        child = ''
+        rules = []
+    else:
+        prefixes = ('windowcontrols > button', 'windowcontrols > button.titlebutton',
+                    'windowcontrols > button:not(.flat):not(.destructive-action):not(.titlebutton)')
+        child = ' > image'
+        rules = ['windowcontrols { border-spacing: 0; }']
+    for kind in ('minimize', 'maximize', 'close'):
+        def selectors(state='', image=False, prefix=''):
+            return ', '.join(f'{prefix}{base}.{kind}{state}{child if image else ""}' for base in prefixes)
 
-    # GTK 4 renders the circular surface on windowcontrols > button > image.
-    # Match both native GTK 4 buttons (beating the generic :not(...) chain) and
-    # Chromium's GTK 4 synthetic windowcontrols > button.titlebutton nodes.
-    # 18px button + 6px border-spacing = 24px pitch across GTK 4 and Chromium.
-    btn_sels = []
-    btn_states = []
-    for k, *_ in TRAFFIC_LIGHTS:
-        for base_sel in (
-            f'windowcontrols > button.{k}:not(.flat):not(.destructive-action):not(.titlebutton)',
-            f'windowcontrols > button.titlebutton.{k}',
-            f'headerbar.default-decoration windowcontrols > button.{k}:not(.flat):not(.destructive-action):not(.titlebutton)',
-            f'headerbar.default-decoration windowcontrols > button.titlebutton.{k}',
-        ):
-            btn_sels.append(base_sel)
-            for s in (':hover', ':active', ':checked', ':focus', ':backdrop'):
-                btn_states.append(f'{base_sel}{s}')
-    btn_sel = ', '.join(btn_sels)
-    btn_state_sel = ', '.join(btn_states)
-    rules.append(f'''windowcontrols {{ border-spacing: 6px; padding: 0 4px; }}
-headerbar windowcontrols.start {{ margin-left: 4px; }}
-headerbar windowcontrols.start > button:first-child {{ padding-left: 0; }}
-headerbar windowcontrols.end > button:last-child {{ padding-right: 0; }}
-{btn_sel},
-{btn_state_sel} {{
-  min-width: 18px; min-height: 18px; padding: 0; margin: 0;
+        rules.append(f'''{selectors()}, {selectors(':backdrop')} {{
+  min-width: {TARGET}px; min-height: {TARGET}px; padding: 0; margin: 0;
+  border: none; border-radius: 8px;
   background-color: transparent; background-image: none;
-  border: none; border-radius: 0; box-shadow: none; outline: none;
+  box-shadow: none; text-shadow: none; -gtk-icon-shadow: none;
 }}
-windowcontrols > button.close > image,
-windowcontrols > button.minimize > image,
-windowcontrols > button.maximize > image {{
-  min-width: 16px; min-height: 16px; padding: 0; margin: 0;
-  border: none; border-radius: 0;
-  background-color: transparent; background-position: center;
-  background-repeat: no-repeat; background-size: 16px 16px;
-  box-shadow: none; -gtk-icon-size: 16px;
+{selectors(image=True)} {{
+  background-position: center; background-repeat: no-repeat; background-size: {ICON}px {ICON}px;
   color: transparent; transition: none;
 }}''')
-    for kind, *_ in TRAFFIC_LIGHTS:
-        rules.append(f'''windowcontrols > button.{kind} > image {{
-  background-image: {_scaled_asset(kind)}; color: transparent;
+        if child:
+            rules.append(f'''{selectors(image=True)} {{
+  min-width: {ICON}px; min-height: {ICON}px; -gtk-icon-size: {ICON}px;
+  border: none; padding: 0; margin: 0; box-shadow: none; background-color: transparent;
 }}''')
-    backdrop = ', '.join(f'windowcontrols > button.{k}:backdrop > image' for k, *_ in TRAFFIC_LIGHTS)
-    rules.append(f'''{backdrop} {{
-  background-image: {_scaled_asset('backdrop')}; color: transparent;
+        wash = color(kind, True, True, dark)
+        for state, fraction in ((':hover', '.06'), (':active', '.12')):
+            rules.append(f'''{selectors(state)}, {selectors(':backdrop'+state)} {{
+  background-color: alpha({wash}, {fraction});
 }}''')
-    for kind, *_ in TRAFFIC_LIGHTS:
-        rules.append(f'''windowcontrols:hover > button.{kind} > image,
-windowcontrols > button.{kind}:hover > image,
-windowcontrols:hover > button.{kind}:backdrop > image,
-windowcontrols > button.{kind}:backdrop:hover > image {{
-  background-image: {_scaled_asset(f'{kind}-hover')};
-  background-color: transparent; color: transparent;
-}}
-windowcontrols > button.{kind}:active > image,
-windowcontrols > button.{kind}:backdrop:active > image {{
-  background-image: {_scaled_asset(f'{kind}-active')};
-  background-color: transparent; color: transparent;
-}}''')
-        if kind == 'maximize':
-            rules.append(f'''window.maximized windowcontrols:hover > button.{kind} > image,
-window.maximized windowcontrols > button.{kind}:hover > image,
-window.maximized windowcontrols:hover > button.{kind}:backdrop > image,
-window.maximized windowcontrols > button.{kind}:backdrop:hover > image {{
-  background-image: {_scaled_asset(f'{kind}-toggled-hover')};
-  background-color: transparent; color: transparent;
-}}
-window.maximized windowcontrols > button.{kind}:active > image,
-window.maximized windowcontrols > button.{kind}:backdrop:active > image {{
-  background-image: {_scaled_asset(f'{kind}-toggled-active')};
-  background-color: transparent; color: transparent;
+        for prefix, glyph in [('', kind)] + ([('window.maximized ', 'restore')] if kind == 'maximize' else []):
+            for state, variant in (('', ''), (':backdrop', '-backdrop'), (':hover', '-hover'),
+                                   (':backdrop:hover', '-hover')):
+                rules.append(f'''{selectors(state, True, prefix)} {{
+  background-image: {_scaled_asset(glyph+variant)};
 }}''')
     return '\n'.join(rules) + '\n'
 

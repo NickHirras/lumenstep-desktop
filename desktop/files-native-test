@@ -10,7 +10,14 @@ expect_active GWorkspace
 grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
 point 1599 999
 grim /out/native-files.png
-test "$(convert /out/native-files.png -format '%[hex:p{266,198}]' info:)" = FF6159
+# The legacy Files header reserves through x=178. Close is in the old
+# menu slot, and must cancel even when a drag returns to that button.
+point 407 204
+echo down >&3; sleep .08
+point 485 204
+point 407 204
+echo up >&3; sleep .3
+expect_active GWorkspace
 click 320 310
 grep -Fq 'Files: Projects, 1 items' /out/Files.log
 click 320 279
@@ -30,20 +37,21 @@ menu_heading 258 174
 click 294 86
 grep -Fq 'FilesView: grid' /out/Files.log
 grim /out/native-files-grid.png
-click 314 198
+click 301 204
 sleep .5
 grim /out/native-files-max.png
-test "$(convert /out/native-files-max.png -format '%[hex:p{21,66}]' info:)" = FF6159
-click 69 67
+# The Restore corners turn inward after maximize.
+test "$(convert /out/native-files-max.png -format '%[fx:p{50,60}.r>0.7 && p{55,61}.r<0.55 && p{24,72}.r<0.55]' info:)" = 1
+click 56 66
 sleep .5
-click 411 198
+click 350 204
 grim /out/native-files-menu.png
 wtype -k Escape
 sleep .4
-click 290 198
+click 269 204
 sleep .6
 if wlrctl toplevel list state:active | grep -q '^GWorkspace:'; then exit 1; fi
 native_launch GWorkspace
-click 266 198
+click 407 204
 sleep .7
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi

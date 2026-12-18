@@ -19,7 +19,8 @@ def verify(mode):
     theme = 'LumenStep-' + mode
     palette = compute_palette(mode)
     colors = ' '.join('#%02x%02x%02x' % palette[k] for k in ('card_bg', 'btn_bg'))
-    wanted = (colors, f'GTK3 {theme}', f'GTK4 {theme}', BUTTON_LAYOUT, '#ff6159',
+    ink = '#e8edf6' if dark else '#202b43'
+    wanted = (colors, f'GTK3 {theme}', f'GTK4 {theme}', BUTTON_LAYOUT, ink,
               f'Adw {dark}', 'Qt Dark #151923' if dark else 'Qt Light #f3f5f9',
               'BROWSER-' + mode.upper())
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
@@ -38,11 +39,11 @@ def verify(mode):
         windows = subprocess.check_output(['wlrctl', 'toplevel', 'list'], text=True)
         lines = windows.splitlines()
         gtk3_ok = any(
-            f'GTK3 {theme}' in line and BUTTON_LAYOUT in line and '#ff6159 14x14@24' in line
+            f'GTK3 {theme}' in line and BUTTON_LAYOUT in line and f'{ink} split' in line
             for line in lines
         )
         gtk4_ok = any(
-            f'GTK4 {theme}' in line and BUTTON_LAYOUT in line and '16x16@24' in line
+            f'GTK4 {theme}' in line and BUTTON_LAYOUT in line and 'split' in line
             for line in lines
         )
         if (scheme == (1 if dark else 2) and layout == BUTTON_LAYOUT

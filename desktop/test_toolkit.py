@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import xml.etree.ElementTree as ET
 
 import gi
 gi.require_version('Gtk', '3.0')
@@ -15,6 +16,7 @@ from gi.repository import Gtk
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import appearance
+import decorations
 import toolkit
 
 
@@ -30,8 +32,29 @@ class _FakeSettings:
 
 
 class ToolkitTests(unittest.TestCase):
-    def test_gtk3_css_parses_cleanly_with_traffic_lights(self):
-        for scheme, muted in (('light', '#cbd0d9'), ('dark', '#586278')):
+    def test_compositor_layout_and_glyphs(self):
+        config = Path(__file__).parent / 'config'
+        tree = ET.parse(config / 'rc.xml')
+        self.assertEqual(tree.findtext('theme/titlebar/layout'), 'iconify,max:close')
+        theme = dict(line.split(': ', 1) for line in (config / 'themerc').read_text().splitlines()
+                     if line.startswith('window.'))
+        for dimension in ('width', 'height'):
+            self.assertEqual(int(theme[f'window.button.{dimension}']), decorations.TARGET)
+            self.assertEqual(int(theme[f'window.titlebar.padding.{dimension}']), 8)
+        self.assertEqual(theme['window.button.spacing'], '0')
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / 'labwc'
+            with mock.patch.object(decorations, 'THEME', directory):
+                decorations.build()
+            for name in ('iconify', 'max', 'max_toggled', 'close'):
+                for state in ('active', 'inactive'):
+                    asset = directory / f'{name}-{state}.png'
+                    surface = decorations.cairo.ImageSurface.create_from_png(str(asset))
+                    self.assertEqual((surface.get_width(), surface.get_height()), (32, 32))
+                    self.assertTrue(any(surface.get_data()))
+
+    def test_gtk3_css_parses_cleanly_with_split_controls(self):
+        for scheme, muted in (('light', '#45526a'), ('dark', '#b8c5db')):
             palette = appearance.compute_palette(scheme)
             css = toolkit.gtk_css(palette, 'Inter', 13, 3)
             with tempfile.TemporaryDirectory() as tmp:
@@ -44,41 +67,41 @@ class ToolkitTests(unittest.TestCase):
                 provider.connect('parsing-error', lambda _p, _s, err: errors.append(str(err)))
                 provider.load_from_path(str(css_file))
                 self.assertEqual(errors, [], f'GTK3 CSS parse errors in {scheme}: {errors}')
-                backdrop_svg = (directory / 'assets' / 'backdrop.svg').read_text()
+                backdrop_svg = (directory / 'assets' / 'close-backdrop.svg').read_text()
                 self.assertIn(muted, backdrop_svg)
-                self.assertIn('width="16" height="16" viewBox="0 0 16 16"', backdrop_svg)
-                self.assertIn('r="6.6"', backdrop_svg)
-                self.assertIn('stroke-width="0.8"', backdrop_svg)
+                self.assertIn('width="20" height="20" viewBox="0 0 20 20"', backdrop_svg)
+                self.assertIn('stroke-width="1.75"', backdrop_svg)
                 close_hover_2x = (directory / 'assets' / 'close-hover@2.svg').read_text()
-                self.assertIn('width="32" height="32" viewBox="0 0 16 16"', close_hover_2x)
-                self.assertIn('#ff6159', close_hover_2x)
-                self.assertIn('#781710', close_hover_2x)
-                for kind, fill, _edge, active_fill, _active_edge, mark in toolkit.TRAFFIC_LIGHTS:
-                    self.assertIn(fill, (directory / 'assets' / f'{kind}.svg').read_text())
-                    self.assertIn(mark, (directory / 'assets' / f'{kind}-hover.svg').read_text())
-                    self.assertIn(active_fill, (directory / 'assets' / f'{kind}-active.svg').read_text())
+                self.assertIn('width="40" height="40" viewBox="0 0 20 20"', close_hover_2x)
+                self.assertIn('#ac2039' if scheme == 'light' else '#ff9ba9', close_hover_2x)
+                for kind, path in (('minimize', 'M5 7 L10 12 L15 7 M4 16 L16 16'),
+                                   ('maximize', 'M4 9 L4 4 L9 4 M11 16 L16 16 L16 11'),
+                                   ('restore', 'M9 4 L9 9 L4 9 M16 11 L11 11 L11 16'),
+                                   ('close', 'M5 5 L15 15 M15 5 L5 15')):
+                    for suffix in ('', '-hover', '-backdrop'):
+                        asset = directory / 'assets' / f'{kind}{suffix}.svg'
+                        self.assertIn(path, asset.read_text())
             self.assertIn('headerbar button.titlebutton.close:hover', css)
             self.assertIn('headerbar button.titlebutton.close:backdrop', css)
             self.assertIn('headerbar.default-decoration button.titlebutton.close', css)
-            self.assertIn('background-size: 16px 16px;', css)
+            self.assertIn('background-size: 20px 20px;', css)
             self.assertIn('-gtk-scaled(url("assets/close.svg"), url("assets/close@2.svg"))', css)
 
-    def test_gtk4_css_contains_windowcontrols_traffic_lights(self):
+    def test_gtk4_css_contains_windowcontrols_split_controls(self):
         for scheme in ('light', 'dark'):
             palette = appearance.compute_palette(scheme)
             css = toolkit.gtk_css(palette, 'Inter', 13, 4)
             for token in (
-                'windowcontrols { border-spacing: 6px; padding: 0 4px; }',
-                'headerbar windowcontrols.start { margin-left: 4px; }',
+                'windowcontrols { border-spacing: 0; }',
                 'windowcontrols > button.titlebutton.close',
                 'windowcontrols > button.close > image',
                 'windowcontrols > button.minimize > image',
                 'windowcontrols > button.maximize > image',
-                'min-width: 18px; min-height: 18px;',
-                'background-size: 16px 16px;',
+                'min-width: 32px; min-height: 32px;',
+                'background-size: 20px 20px;',
                 '-gtk-scaled(url("assets/close.svg"), url("assets/close@2.svg"))',
-                '-gtk-scaled(url("assets/backdrop.svg"), url("assets/backdrop@2.svg"))',
-                '-gtk-scaled(url("assets/maximize-toggled-hover.svg"), url("assets/maximize-toggled-hover@2.svg"))',
+                '-gtk-scaled(url("assets/close-backdrop.svg"), url("assets/close-backdrop@2.svg"))',
+                '-gtk-scaled(url("assets/restore-hover.svg"), url("assets/restore-hover@2.svg"))',
             ):
                 self.assertIn(token, css)
 
@@ -112,7 +135,7 @@ class ToolkitTests(unittest.TestCase):
 
             self.assertEqual(interface_store['color-scheme'], 'prefer-dark')
             self.assertEqual(interface_store['gtk-theme'], 'LumenStep-dark-B')
-            self.assertEqual(wm_store['button-layout'], 'close,minimize,maximize:')
+            self.assertEqual(wm_store['button-layout'], 'minimize,maximize:close')
             sync_mock.assert_called_once()
             for version in (3, 4):
                 theme_dir = Path(runtime) / 'lumen-config' / 'themes' / 'LumenStep-dark-B' / f'gtk-{version}.0'
@@ -123,14 +146,14 @@ class ToolkitTests(unittest.TestCase):
                 self.assertEqual(css_file.read_text(), dark_css_file.read_text())
                 self.assertIn('assets/close.svg', css_file.read_text())
                 for asset in (
-                    'close.svg', 'close@2.svg', 'close-hover.svg', 'close-active.svg',
-                    'minimize.svg', 'maximize.svg', 'maximize-toggled-hover.svg',
-                    'backdrop.svg', 'backdrop@2.svg',
+                    'close.svg', 'close@2.svg', 'close-hover.svg', 'restore.svg',
+                    'minimize.svg', 'maximize.svg', 'restore-hover.svg',
+                    'close-backdrop.svg', 'close-backdrop@2.svg',
                 ):
                     asset_file = theme_dir / 'assets' / asset
                     self.assertTrue(asset_file.is_file(), f'Missing generated {asset_file}')
-                self.assertIn('#ff6159', (theme_dir / 'assets' / 'close.svg').read_text())
-                self.assertIn('#586278', (theme_dir / 'assets' / 'backdrop.svg').read_text())
+                self.assertIn('#e8edf6', (theme_dir / 'assets' / 'close.svg').read_text())
+                self.assertIn('#b8c5db', (theme_dir / 'assets' / 'close-backdrop.svg').read_text())
 
     def test_publish_noop_without_session(self):
         palette = appearance.compute_palette('light')

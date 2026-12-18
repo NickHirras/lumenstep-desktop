@@ -278,10 +278,11 @@ geometry() {
         awk -F= '/^X=/{x=$2} /^Y=/{y=$2} /^WIDTH=/{print x,y,$2;exit}')
     bar=$((Y+30))
 }
-# Verify the theme itself loaded, even if fallback labwc buttons still work.
-lights() {
+# Sample the two always-visible size glyphs. The bottom line and the
+# upper-left corner must have contrast even without hover.
+header_marks() {
     local x=$2 y=$3
-    convert "$1" -format "%[hex:p{$((x+21)),${y}}] %[hex:p{$((x+45)),${y}}] %[hex:p{$((x+69)),${y}}]" info:
+    convert "$1" -format "%[fx:p{$((x+24)),$((y+6))}.r<0.55 && p{$((x+50)),$((y-6))}.r<0.55 && p{$((x+40)),${y}}.r>0.7]" info:
 }
 # Floating corners must expose the background at both ends of each side.
 rounded() {
@@ -301,25 +302,25 @@ registered() {
 geometry '^Files$'
 registered
 rounded /out/files.png
-test "$(lights /out/files.png "$X" "$bar")" = 'FF6159 FFBE35 32C858'
-point "$((X+21))" "$bar"
+test "$(header_marks /out/files.png "$X" "$bar")" = 1
+point "$((X+162))" "$bar"
 grim /out/hover.png
 # Dispatch an actual menu action through the panel and back to AppKit.
-click 343 18
-point 368 87
+click 258 18
+point 294 87
 grim /out/global-menu.png
-click 355 88
+click 294 86
 grim /out/grid.png
-test "$(convert /out/grid.png -format '%[hex:p{960,168}]' info:)" != "$(convert /out/files.png -format '%[hex:p{960,168}]' info:)"
+test "$(convert /out/grid.png -format '%[hex:p{943,168}]' info:)" != "$(convert /out/files.png -format '%[hex:p{943,168}]' info:)"
 click 914 170
-click "$((X+166))" "$bar"
+click "$((X+105))" "$bar"
 grim /out/window-menu.png
-# Minimize from the menu, restore, then exercise the amber button directly.
-click "$((X+189))" "$((Y+45))"
+# Minimize from the menu, restore, then exercise Minimize directly.
+click "$((X+128))" "$((Y+45))"
 if wlrctl toplevel list state:active | grep -q "^GWorkspace:"; then exit 1; fi
 launch 641 GWorkspace
 geometry '^Files$'
-click "$((X+45))" "$bar"
+click "$((X+24))" "$bar"
 if wlrctl toplevel list state:active | grep -q "^GWorkspace:"; then exit 1; fi
 launch 641 GWorkspace
 # Drag a blank part of the toolbar through XWayland and labwc.
@@ -334,14 +335,14 @@ echo up >&3
 sleep .3
 geometry '^Files$'
 test "$X" -gt "$oldX"
-point "$((X+425))" "$bar"
+point "$((X+520))" "$bar"
 for _ in 1 2; do
     echo down >&3; sleep .05; echo up >&3; sleep .06
 done
 sleep .6
 geometry '^Files$'
 test "$WIDTH" -eq 1600
-click "$((X+69))" "$bar"
+click "$((X+56))" "$bar"
 sleep .6
 geometry '^Files$'
 test "$WIDTH" -eq 1110
@@ -351,19 +352,19 @@ capture_header() {
     grim "/out/$2.png"
     registered
     rounded "/out/$2.png"
-    test "$(lights "/out/$2.png" "$X" "$bar")" = 'FF6159 FFBE35 32C858'
-    test "$(lights "/out/$2.png" "$X" "$((Y-18))")" != 'FF6159 FFBE35 32C858'
+    test "$(header_marks "/out/$2.png" "$X" "$bar")" = 1
+    test "$(header_marks "/out/$2.png" "$X" "$((Y-18))")" != 1
 }
 launch 707 SimpleAgenda
 sleep .6
 capture_header '^Calendar' calendar
 launch 771 AddressManager
 capture_header '^Contacts$' contacts
-click "$((X+128))" "$bar"
+xdotool key F10; sleep .4
 grim /out/commands.png
 geometry '^Contacts$'
-test "$(lights /out/commands.png "$X" "$((bar+21))")" = 'FF6159 FFBE35 32C858'
-click "$((X+128))" "$((bar+21))"
+test "$(header_marks /out/commands.png "$X" "$((bar+21))")" = 1
+xdotool key F10; sleep .4
 capture_header '^Contacts$' collapsed
 launch 834 GNUMail
 capture_header '^Local - Inbox$' mail
@@ -393,7 +394,7 @@ xdotool search --onlyvisible --name '^Files$' windowmove %@ 43 203
 point 1599 999
 sleep .4
 grim /out/desktop.png
-test "$(lights /out/desktop.png 445 115)" = 'CBD0D9 CBD0D9 CBD0D9'
+test "$(header_marks /out/desktop.png 445 115)" = 1
 expect_active GWorkspace
 wlrctl toplevel maximize state:active
 sleep 1.5
@@ -404,15 +405,15 @@ xdotool search --onlyvisible --name '^Files$' getwindowgeometry --shell %@ | tee
 grep -q '^WIDTH=1600$' /out/geometry.log
 geometry '^Files$'
 test "$(convert /out/max.png -format "%[hex:p{$X,$Y}]" info:)" = 'EEF2F7'
-click "$((X+69))" "$bar"
+click "$((X+56))" "$bar"
 sleep .6
 geometry '^Files$'
 test "$WIDTH" -eq 1110
-click "$((X+69))" "$bar"
+click "$((X+56))" "$bar"
 sleep .6
 geometry '^Files$'
 test "$WIDTH" -eq 1600
-click "$((X+21))" "$bar"
+click "$((X+162))" "$bar"
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
 # Switch from a native Qt surface back to an existing XWayland document.
 env -u DISPLAY QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=gtk3 featherpad "/tmp/Studio/Launch Checklist.txt" >/out/mixed-qt.log 2>&1 &
