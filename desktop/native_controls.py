@@ -127,8 +127,9 @@ class NativeControls:
                 icons.append(indicator(key, item.buttons[0]))
         capture = d.capture
         if capture.indicators:
-            icons.append(dict(key='capture', title=capture.indicators[0].get_tooltip_text(), size=22,
-                              image=camera_icon(capture.state, capture.countdown_left, capture.pulse_phase)))
+            state, caption, title = capture.indicator()
+            icons.append(dict(key='capture', title=title, text=caption, size=22,
+                              image=camera_icon(state, capture.countdown_left, False)))
         for key in ('network', 'sound', 'battery'):
             button = getattr(settings, key)
             if button.get_visible():

@@ -11,7 +11,7 @@ static NSRect pickRect(NSDictionary *rect) {
     NSPoint start;
     NSRect selection;
     BOOL windowMode, dragging;
-    int hover;
+    int hover, pressedWindow;
 }
 - (void)show:(NSDictionary *)message;
 - (void)hide;
@@ -129,9 +129,43 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
     NSString *text = [event charactersIgnoringModifiers];
     if (![text length]) return;
     unichar key = [text characterAtIndex:0];
-    if (key == 27) [self cancel];
-    if (windowMode && hover >= 0 && (key == '\r' || key == '\n' || key == NSEnterCharacter))
-        [self finish:YES];
+    if (key == 27) { [self cancel]; return; }
+    if (!state || dragging) return;
+    if (key == '\r' || key == '\n' || key == NSEnterCharacter) {
+        if (!NSIsEmptyRect(selection)) [self finish:YES];
+        return;
+    }
+    int dx = (key == NSRightArrowFunctionKey) - (key == NSLeftArrowFunctionKey);
+    int dy = (key == NSDownArrowFunctionKey) - (key == NSUpArrowFunctionKey);
+    if (!dx && !dy) return;
+    if (windowMode) {
+        NSArray *windows = [state objectForKey:@"windows"];
+        int count = [windows count];
+        if (!count) return;
+        hover = hover < 0 ? 0 : (hover + count + dx + dy) % count;
+        selection = pickRect([windows objectAtIndex:hover]);
+    } else {
+        NSArray *outputs = [state objectForKey:@"outputs"];
+        NSRect rect = selection;
+        if (NSIsEmptyRect(rect)) {
+            rect = pickRect([outputs firstObject]);
+            rect = NSInsetRect(rect,floor(NSWidth(rect)/4),floor(NSHeight(rect)/4));
+            rect.size.width = floor(NSWidth(pickRect([outputs firstObject]))/2);
+            rect.size.height = floor(NSHeight(pickRect([outputs firstObject]))/2);
+        }
+        int step = [event modifierFlags] & NSControlKeyMask ? 1 : 8;
+        if ([event modifierFlags] & NSShiftKeyMask) {
+            rect.size.width = MAX(8,NSWidth(rect)+dx*step);
+            rect.size.height = MAX(8,NSHeight(rect)+dy*step);
+        } else rect = NSOffsetRect(rect,dx*step,dy*step);
+        NSRect bounds = NSZeroRect;
+        for (NSDictionary *info in outputs) {
+            NSRect output = pickRect(info);
+            if (NSIntersectsRect(rect,output)) bounds = NSUnionRect(bounds,output);
+        }
+        if (NSContainsRect(bounds,rect)) selection = rect;
+    }
+    for (LayerWindow *window in [surfaces allValues]) [[window contentView] setNeedsDisplay:YES];
 }
 - (void)pointer:(NSPoint)p type:(NSEventType)type {
     if (!state) return;
@@ -160,13 +194,14 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
         selection = NSMakeRect(round(MIN(start.x,p.x)), round(MIN(start.y,p.y)),
                                fabs(round(start.x)-round(p.x)), fabs(round(start.y)-round(p.y)));
     }
+    if (type == NSLeftMouseDown) pressedWindow = hover;
     if (type == NSLeftMouseUp && dragging) {
         dragging = NO;
-        if (windowMode || (selection.size.width >= 8 && selection.size.height >= 8)) {
+        if (windowMode ? hover >= 0 && hover == pressedWindow : MIN(NSWidth(selection),NSHeight(selection)) >= 8) {
             [self finish:YES];
             return;
         }
-        selection = NSZeroRect;
+        if (!windowMode) selection = NSZeroRect;
     }
     if (!NSEqualRects(old, selection))
         for (LayerWindow *window in [surfaces allValues]) [[window contentView] setNeedsDisplay:YES];
@@ -207,8 +242,8 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
             pickLabel(text, NSMakePoint(NSMidX(rect), MAX(92, NSMinY(rect)-22)), frame.size);
         }
     }
-    pickLabel(windowMode ? @"Click a window to capture  ·  Esc to cancel"
-                         : @"Drag to select an area  ·  Esc to cancel",
+    pickLabel(windowMode ? @"Click a window or use arrows and Enter  ·  Esc to cancel"
+                         : @"Drag or use arrows  ·  Shift to resize  ·  Enter to accept  ·  Esc to cancel",
               NSMakePoint(frame.size.width/2,54), frame.size);
 }
 @end

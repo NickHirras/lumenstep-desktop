@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock, patch
 import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -179,6 +180,53 @@ class CaptureUnitTests(unittest.TestCase):
             self.assertEqual(preview['mode'], 'screen')
             self.assertEqual(preview['delay'], 0)
 
+    def test_missing_default_never_selects_first_input(self):
+        devices = [{'name': 'usb.monitor'}, {'name': 'headset'}]
+        with patch('capture.shutil.which', return_value='pactl'), patch(
+            'capture.subprocess.check_output', side_effect=[json.dumps(devices), 'other', '']
+        ):
+            found = capture.discover_audio_sources()
+        self.assertIsNone(found['device_id'])
+        self.assertIsNone(found['mic_id'])
+
+    def test_changed_input_after_delay_rejects_recording(self):
+        service = capture.Capture.__new__(capture.Capture)
+        service.prefs = dict(deviceAudio=True, webcam=False, micAudio=True, pointer=False)
+        service.audio = dict(device_id='speakers.monitor', mic_id='headset')
+        service.inputs = service._enabled_inputs(service.audio, None)
+        service.outputs = []
+        service.stopped = False
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        service.runtime = Path(tmp.name)
+        service._set_state = Mock()
+        service._failed = Mock()
+        service._launch_recording = Mock()
+        service._helper_binary = Mock(return_value=Mock())
+        service._resolve_target_region = Mock(return_value=(None, 'Display'))
+        service._active_webcam = Mock(return_value=None)
+        service.pool = Mock()
+        future = service.pool.submit.return_value
+        future.exception.return_value = None
+        future.result.return_value = (800, 600, 'bgr0', '', dict(service.audio, mic_id='other'), [])
+        with patch('capture.shutil.which', return_value='ffmpeg'), patch('capture.discover_webcams', return_value=[]), \
+                patch('capture.GLib') as glib:
+            glib.idle_add.side_effect = lambda callback, *args: callback(*args)
+            service._start_recording(None, 'Display')
+            future.add_done_callback.call_args.args[0](future)
+        service._failed.assert_called_once()
+        service._launch_recording.assert_not_called()
+
+    def test_window_loss_does_not_capture_another_window(self):
+        service = capture.Capture.__new__(capture.Capture)
+        service.prefs = dict(mode='window')
+        service.selected_window = dict(app_id='Editor', title='Notes')
+        with tempfile.TemporaryDirectory() as tmp:
+            service.runtime = Path(tmp)
+            (service.runtime / 'lumen-windows').write_text(json.dumps([
+                dict(app_id='Editor', title='Other', x=0, y=0, width=400, height=400)]))
+            self.assertEqual(service._resolve_target_region(), (None, None))
+
     def test_shutter_wav_synthesis(self):
         with tempfile.TemporaryDirectory() as tmp:
             wav_path = Path(tmp) / 'shutter.wav'
@@ -248,6 +296,7 @@ class CaptureUnitTests(unittest.TestCase):
             ))
             self.assertEqual(probe['streams'][0]['codec_name'], 'h264')
             self.assertEqual(probe['streams'][0]['width'], 320)
+            self.assertTrue(capture.usable_recording(clean_mp4))
 
             # 2. Sudden SIGKILL mid-recording -> Hybrid MP4 must still be valid & readable!
             crashed_mp4 = Path(tmp) / 'crashed.mp4'

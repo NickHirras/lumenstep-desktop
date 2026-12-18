@@ -108,8 +108,8 @@ read -r cx cy < <(python3 -c "
 import json
 wins = json.load(open('$XDG_RUNTIME_DIR/lumen-windows'))
 w = next(x for x in wins if x['app_id'] == 'LumenCapture')
-# Content starts below ~32px SSD titlebar; 3s pill is at x=299+32=331, y=219+15=234 inside content
-print(w['x'] + 331, w['y'] + 266)
+# Delay control, second segment. The compositor includes a 48-unit title bar.
+print(w['x'] + 247, w['y'] + 264)
 ")
 click "$cx" "$cy"
 sleep 0.3
@@ -143,7 +143,7 @@ grim /out/capture-tray-recording.png
 read -r rx ry rcount < <(python3 -c "
 from PIL import Image
 im = Image.open('/out/capture-tray-recording.png')
-pts = [(x, y) for y in range(4, 32) for x in range(1260, 1420)
+pts = [(x, y) for y in range(4, 32) for x in range(1040, 1420)
        if (lambda r,g,b,*_: r > 180 and g < 90 and b < 90)(*im.getpixel((x, y)))]
 assert len(pts) > 40, f'Expected red tray icon pixels, found {len(pts)}'
 print(sum(p[0] for p in pts)//len(pts), sum(p[1] for p in pts)//len(pts), len(pts))

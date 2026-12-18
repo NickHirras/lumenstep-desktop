@@ -337,16 +337,12 @@ def discover_audio_sources() -> dict:
     monitors = [s for s in sources if is_monitor(s)]
     mics = [s for s in sources if not is_monitor(s)]
 
-    preferred_mon = next((s for s in monitors if s.get('name') == default_sink + '.monitor'), None)
-    if not preferred_mon and monitors:
-        preferred_mon = monitors[0]
+    preferred_mon = next((s for s in monitors if default_sink and s.get('name') == default_sink + '.monitor'), None)
     if preferred_mon:
         info['device_id'] = preferred_mon.get('name')
         info['device_label'] = preferred_mon.get('description') or preferred_mon.get('name') or ''
 
-    preferred_mic = next((s for s in mics if s.get('name') == default_source), None)
-    if not preferred_mic and mics:
-        preferred_mic = mics[0]
+    preferred_mic = next((s for s in mics if default_source and s.get('name') == default_source), None)
     if preferred_mic:
         info['mic_id'] = preferred_mic.get('name')
         info['mic_label'] = preferred_mic.get('description') or preferred_mic.get('name') or ''
@@ -429,7 +425,7 @@ def build_ffmpeg_command(
 ) -> list[str]:
     """Build an FFmpeg command producing a crash-safe Hybrid MP4 from raw screencopy stdin."""
     cmd = [
-        ffmpeg_bin, '-hide_banner', '-loglevel', 'warning', '-y',
+        ffmpeg_bin, '-hide_banner', '-loglevel', 'warning', '-n',
         '-f', 'rawvideo',
         '-pixel_format', pixfmt,
         '-video_size', f'{int(width)}x{int(height)}',
@@ -491,7 +487,7 @@ def build_ffmpeg_command(
         cmd.extend(['-map', audio_map])
 
     cmd.extend([
-        '-c:v', 'libx264',
+        '-c:v', 'libx264', '-threads', '6',
         '-preset', 'veryfast',
         '-tune', 'zerolatency',
         '-crf', '22',
@@ -540,34 +536,23 @@ def play_shutter_sound(wav_path: Path) -> bool:
     return False
 
 
-def send_notification(title: str, body: str, icon_name: str = 'camera-photo-symbolic') -> None:
-    if Gio is None or GLib is None:
-        return
+def usable_recording(path: Path) -> bool:
+    """Only a finalized movie with a readable video track may become the last capture."""
     try:
-        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        bus.call(
-            'org.freedesktop.Notifications',
-            '/org/freedesktop/Notifications',
-            'org.freedesktop.Notifications',
-            'Notify',
-            GLib.Variant('(susssasa{sv}i)', (
-                'LumenStep Capture', 0, icon_name, title, body, [], {}, 4500
-            )),
-            None,
-            Gio.DBusCallFlags.NO_AUTO_START,
-            1000,
-            None,
-            None,
-        )
-    except (GLib.Error, OSError):
-        pass
+        seconds = subprocess.check_output([
+            'ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+            'stream=duration', '-of', 'csv=p=0', str(path),
+        ], stderr=subprocess.DEVNULL, text=True, timeout=5)
+        return float(seconds) > 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
 
 
 def load_preferences(personal: bool, path: Path = CONFIG_FILE) -> dict:
     defaults = {
         'mode': 'screen',
         'kind': 'screenshot',
-        'pointer': True,
+        'pointer': True, 'sound': True,
         'clipboard': True,
         'deviceAudio': False,
         'micAudio': False,
@@ -588,7 +573,7 @@ def load_preferences(personal: bool, path: Path = CONFIG_FILE) -> dict:
         defaults['mode'] = data['mode']
     if data.get('kind') in VALID_KINDS:
         defaults['kind'] = data['kind']
-    for key in ('pointer', 'clipboard', 'deviceAudio', 'micAudio', 'webcam'):
+    for key in ('pointer', 'sound', 'clipboard', 'deviceAudio', 'micAudio', 'webcam'):
         if isinstance(data.get(key), bool):
             defaults[key] = data[key]
     if data.get('delay') in VALID_DELAYS:
@@ -609,6 +594,7 @@ def save_preferences(personal: bool, prefs: dict, path: Path = CONFIG_FILE) -> N
             'mode': prefs['mode'],
             'kind': prefs['kind'],
             'pointer': bool(prefs['pointer']),
+            'sound': bool(prefs['sound']),
             'clipboard': bool(prefs['clipboard']),
             'deviceAudio': bool(prefs['deviceAudio']),
             'micAudio': bool(prefs['micAudio']),
@@ -634,7 +620,8 @@ class CaptureOverlay:
         self.dragging = False
         self.start = (0.0, 0.0)
         self.current = (0.0, 0.0)
-        self.hovered_window = None
+        self.keyboard_area = False
+        self.pressed_window = self.hovered_window = None
         self.surfaces: list[dict] = []
         self._display = Gdk.Display.get_default() if Gdk is not None else None
         self._display_signals: list[int] = []
@@ -776,10 +763,45 @@ class CaptureOverlay:
         if event.keyval == Gdk.KEY_Escape:
             self._finish(None)
             return True
-        if self.mode == 'window' and event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and self.hovered_window:
-            self._finish(self.hovered_window)
+        if self.dragging:
             return True
-        return False
+        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            if self.hovered_window:
+                self._finish(self.hovered_window)
+            elif self.keyboard_area:
+                self._finish(region_from_points(self.start, self.current, self._output_bounds()))
+            return True
+        direction = {Gdk.KEY_Left: (-1, 0), Gdk.KEY_Right: (1, 0),
+                     Gdk.KEY_Up: (0, -1), Gdk.KEY_Down: (0, 1)}.get(event.keyval)
+        if not direction:
+            return False
+        dx, dy = direction
+        if self.mode == 'window':
+            if self.windows:
+                index = self.windows.index(self.hovered_window) if self.hovered_window else -1
+                self.hovered_window = self.windows[(index + dx + dy) % len(self.windows) if index >= 0 else 0]
+        else:
+            outputs = self._output_bounds()
+            if not outputs:
+                return True
+            if not self.keyboard_area:
+                o = outputs[0]
+                x, y = o['x'] + o['width']//4, o['y'] + o['height']//4
+                w, h = o['width']//2, o['height']//2
+            else:
+                x, y = self.start
+                w, h = self.current[0]-x, self.current[1]-y
+            step = 1 if event.state & Gdk.ModifierType.CONTROL_MASK else 8
+            if event.state & Gdk.ModifierType.SHIFT_MASK:
+                w, h = max(8, w+dx*step), max(8, h+dy*step)
+            else:
+                x, y = x+dx*step, y+dy*step
+            rect = (x, y, w, h)
+            if rect == clamp_region_to_outputs(rect, outputs) and primary_output_for_region(rect, outputs):
+                self.start, self.current = (x, y), (x+w, y+h)
+                self.keyboard_area = True
+        self._queue_draw_all()
+        return True
 
     def _press(self, _widget, event, monitor):
         if event.button == 3:
@@ -788,8 +810,9 @@ class CaptureOverlay:
         if event.button != 1:
             return False
         gx, gy = self._event_global(monitor, event)
+        self.keyboard_area = False
         if self.mode == 'window':
-            self.hovered_window = window_at_point(self.windows, gx, gy)
+            self.pressed_window = self.hovered_window = window_at_point(self.windows, gx, gy)
             self.dragging = True
             self._queue_draw_all()
             return True
@@ -817,8 +840,9 @@ class CaptureOverlay:
         self.dragging = False
         gx, gy = self._event_global(monitor, event)
         if self.mode == 'window':
-            hit = window_at_point(self.windows, gx, gy) or self.hovered_window
-            self._finish(hit)
+            hit = window_at_point(self.windows, gx, gy)
+            if hit and hit is self.pressed_window:
+                self._finish(hit)
             return True
         self.current = (gx, gy)
         region = region_from_points(self.start, self.current, self._output_bounds())
@@ -831,6 +855,11 @@ class CaptureOverlay:
     def _draw_pill(self, ctx, text: str, cx: float, cy: float, max_w: float, max_h: float):
         ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         ctx.set_font_size(13)
+        text = text[:256]
+        if ctx.text_extents(text).width > max_w-48:
+            while text and ctx.text_extents(text+'…').width > max_w-48:
+                text = text[:-1]
+            text += '…'
         ext = ctx.text_extents(text)
         pw = ext.width + 24
         ph = 30
@@ -882,7 +911,7 @@ class CaptureOverlay:
 
         rect = None
         pill = None
-        if self.mode == 'selection' and self.dragging:
+        if self.mode == 'selection' and (self.dragging or self.keyboard_area):
             gx = min(self.start[0], self.current[0])
             gy = min(self.start[1], self.current[1])
             gw = abs(self.current[0] - self.start[0])
@@ -930,9 +959,9 @@ class CaptureOverlay:
 
         ctx.set_operator(cairo.OPERATOR_OVER)
         hint = (
-            'Drag to select an area  ·  Esc to cancel'
+            'Drag or use arrows  ·  Shift to resize  ·  Enter to accept  ·  Esc to cancel'
             if self.mode == 'selection'
-            else 'Click a window to capture  ·  Esc to cancel'
+            else 'Click a window or use arrows and Enter  ·  Esc to cancel'
         )
         self._draw_pill(ctx, hint, width / 2, 54, width, height)
         return True
@@ -945,6 +974,23 @@ def draw_tray_icon(ctx, width: int, height: int, state: str, countdown: int = 0,
     cx, cy = width / 2.0, height / 2.0
     ctx.set_line_cap(cairo.LINE_CAP_ROUND)
     ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+
+    if state in ('saved', 'error'):
+        ctx.set_source_rgb(1, 1, 1)
+        ctx.set_line_width(2.4)
+        if state == 'saved':
+            ctx.move_to(cx-7, cy)
+            ctx.line_to(cx-2, cy+5)
+            ctx.line_to(cx+7, cy-5)
+        else:
+            ctx.arc(cx, cy, 9, 0, math.tau)
+            ctx.stroke()
+            ctx.move_to(cx, cy-5)
+            ctx.line_to(cx, cy+1)
+            ctx.move_to(cx, cy+5)
+            ctx.line_to(cx, cy+5)
+        ctx.stroke()
+        return
 
     if state == 'countdown':
         r = min(width, height) * 0.44
@@ -1017,11 +1063,17 @@ class Capture:
         self.out = Path(os.getenv('LUMEN_OUT', '/out'))
 
         self.prefs = load_preferences(self.personal)
-        self.state = 'idle'  # idle | countdown | capturing | recording
+        self.state = 'idle'
+        self.error = False
+        self.feedback_timer = 0
+        self.pending_timer = 0
+        self.preparing = None
+        self.deadline = 0.0
+        self.inputs = {}
+        self.stopped = False
         self.countdown_left = 0
         self.countdown_timer = 0
-        self.pulse_timer = 0
-        self.pulse_phase = False
+        self.elapsed_timer = 0
         self.record_started_at = 0.0
 
         self.selected_region: tuple[int, int, int, int] | None = None
@@ -1100,7 +1152,13 @@ class Capture:
         button.get_style_context().add_class('indicator')
         button.get_accessible().set_name('Screenshot & Recording')
         icon_image = Gtk.Image()
-        button.add(icon_image)
+        row = Gtk.Box(spacing=4)
+        row.pack_start(icon_image, False, False, 0)
+        button.caption = Gtk.Label()
+        button.caption.set_no_show_all(True)
+        row.pack_start(button.caption, False, False, 0)
+        button.icon = icon_image
+        button.add(row)
         button.connect('clicked', lambda *_: self.on_trigger())
         bar.pack_end(button, False, False, 0)
         self.indicators.append(button)
@@ -1108,9 +1166,31 @@ class Capture:
         button.connect('notify::scale-factor', lambda b, _: self._render_icon(b))
         self._update_indicator_tooltip()
 
-    def _render_indicator_icon(self):
-        for button in self.indicators:
-            self._render_icon(button)
+    def indicator(self):
+        """Same stop target and status on every GTK and AppKit output."""
+        if self.state == 'recording':
+            elapsed = max(0, int(time.monotonic() - self.record_started_at))
+            mm, ss = divmod(elapsed, 60)
+            active = ' · '.join(name for key, name in (
+                ('deviceAudio', 'Audio'), ('micAudio', 'Mic'), ('webcam', 'Cam')) if self.inputs.get(key))
+            clock = f'{mm:02d}:{ss:02d}'
+            return 'recording', f'{clock}  {active}'.strip(), f'Stop recording · {clock} {active} (Print Screen)'
+        if self.state == 'countdown':
+            verb = 'Recording' if self.prefs['kind'] == 'recording' else 'Screenshot'
+            return 'countdown', 'Cancel', f'{verb} in {self.countdown_left} s · Cancel (Print Screen)'
+        if self.state == 'saving':
+            return 'idle', 'Saving…', 'Saving recording'
+        if self.state == 'capturing':
+            return 'capturing', '', 'Taking screenshot'
+        if self.preparing:
+            return 'idle', 'Cancel', 'Preparing recording · Cancel (Print Screen)'
+        if self.state in ('pending', 'picking'):
+            return 'idle', '', 'Cancel capture (Print Screen)'
+        if self.error:
+            return 'error', '', 'Capture needs attention (Print Screen)'
+        if self.feedback_timer:
+            return 'saved', '', 'Capture saved (Print Screen)'
+        return 'idle', '', 'Screenshots & Recording (Print Screen)'
 
     def _render_icon(self, button):
         if cairo is None:
@@ -1120,8 +1200,8 @@ class Capture:
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size * scale, size * scale)
         surf.set_device_scale(scale, scale)
         ctx = cairo.Context(surf)
-        draw_tray_icon(ctx, size, size, self.state, self.countdown_left, self.pulse_phase)
-        button.get_child().set_from_surface(surf)
+        draw_tray_icon(ctx, size, size, self.indicator()[0], self.countdown_left)
+        button.icon.set_from_surface(surf)
 
     def _update_indicator_tooltip(self):
         for button in self.indicators:
@@ -1131,21 +1211,11 @@ class Capture:
             layers.panel.changed()
 
     def _update_button(self, button):
-        ctx = button.get_style_context()
-        if self.state == 'recording':
-            ctx.add_class('recording')
-            elapsed = max(0, int(time.monotonic() - self.record_started_at))
-            mm, ss = divmod(elapsed, 60)
-            button.set_tooltip_text(f'Recording {mm}:{ss:02d} — Click to stop')
-        elif self.state == 'countdown':
-            ctx.add_class('recording')
-            button.set_tooltip_text(f'Capturing in {self.countdown_left}s — Click to cancel')
-        elif self.state == 'capturing':
-            ctx.add_class('recording')
-            button.set_tooltip_text('Capturing screenshot…')
-        else:
-            ctx.remove_class('recording')
-            button.set_tooltip_text('Screenshot & Screen Recording (Print Screen)')
+        _, caption, title = self.indicator()
+        button.caption.set_text(caption)
+        button.caption.set_visible(bool(caption))
+        button.set_tooltip_text(title)
+        button.get_accessible().set_name(title)
         self._render_icon(button)
 
     def _set_state(self, state: str, countdown: int = 0):
@@ -1155,13 +1225,12 @@ class Capture:
         self.countdown_left = countdown
         if 'LUMEN_SESSION_TEST' in os.environ:
             print(f'Capture state -> {state} {countdown}', flush=True)
-        if self.pulse_timer:
-            GLib.source_remove(self.pulse_timer)
-            self.pulse_timer = 0
+        if self.elapsed_timer:
+            GLib.source_remove(self.elapsed_timer)
+            self.elapsed_timer = 0
         if state == 'recording':
             self.record_started_at = time.monotonic()
-            self.pulse_phase = False
-            self.pulse_timer = GLib.timeout_add(700, self._pulse_tick)
+            self.elapsed_timer = GLib.timeout_add(1000, self._elapsed_tick)
         self._update_indicator_tooltip()
         # Publish lightweight state file for diagnostics/tests
         try:
@@ -1171,13 +1240,44 @@ class Capture:
         except OSError:
             pass
 
-    def _pulse_tick(self):
-        if self.state != 'recording':
-            self.pulse_timer = 0
-            return False
-        self.pulse_phase = not self.pulse_phase
+    def _elapsed_tick(self):
         self._update_indicator_tooltip()
         return True
+
+    def _end_feedback(self):
+        self.feedback_timer = 0
+        self._update_indicator_tooltip()
+        return False
+
+    def _saved(self, saved: Path):
+        self.last_saved = str(saved)
+        self.status_note = f'Saved {saved.name}'
+        self.error = False
+        self.selected_region = None
+        self.selected_window = None
+        if self.feedback_timer:
+            GLib.source_remove(self.feedback_timer)
+        self.feedback_timer = GLib.timeout_add(1500, self._end_feedback)
+        self._set_state('idle')
+        self.publish()
+
+    def _failed(self, reason):
+        self.status_note = reason
+        self.error = True
+        self._set_state('idle')
+        self.publish()
+
+    def _last_action(self, key: str, path: Path):
+        self._failed('This capture action is unavailable.')
+
+    def _after_unmap(self, milliseconds, callback):
+        def ready():
+            self.pending_timer = 0
+            callback()
+            return False
+
+        self._set_state('pending')
+        self.pending_timer = GLib.timeout_add(milliseconds, ready)
 
     def on_trigger(self):
         """Handle app tray icon press or Print Screen key press."""
@@ -1187,12 +1287,24 @@ class Capture:
         if self.state == 'countdown':
             self.cancel_countdown()
             return
-        if self.state == 'capturing':
+        if self.preparing:
+            self.preparing.cancel()
+            self.preparing = None
+            self._set_state('idle')
+            return
+        if self.pending_timer:
+            GLib.source_remove(self.pending_timer)
+            self.pending_timer = 0
+            self._set_state('idle')
             return
         if self.overlay is not None:
             self.overlay._finish(None)
             return
-        self.show_dialog()
+        if self.state == 'idle' and not (self.runtime / 'locked').exists():
+            if self.feedback_timer:
+                GLib.source_remove(self.feedback_timer)
+                self._end_feedback()
+            self.show_dialog()
 
     def cancel_countdown(self):
         if self.countdown_timer:
@@ -1205,21 +1317,26 @@ class Capture:
     def _refresh_environment(self):
         self.windows = parse_windows_snapshot(self.runtime / 'lumen-windows')
         self.outputs = discover_outputs()
-        self.audio = discover_audio_sources()
         self.webcams = discover_webcams()
+        self.camera = self._active_webcam()
         if self.selected_window:
-            self.selected_window = match_window(self.windows, self.selected_window)
+            fresh = match_window(self.windows, self.selected_window)
+            self.selected_window = fresh if fresh and fresh['title'] == self.selected_window['title'] else None
         if self.selected_output and not any(o['name'] == self.selected_output for o in self.outputs):
             self.selected_output = None
 
     def show_dialog(self):
-        self._refresh_environment()
+        if self.stopped:
+            return
         if self.channel and self.process and self.process.poll() is None:
             self.publish()
             subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenCapture'])
             return
         if self.channel:
             self._closed(self.channel)
+        self._refresh_environment()
+        self.audio = dict(device_id=None, mic_id=None, device_label='Checking…', mic_label='Checking…')
+        self.checking_audio = True
         env = dict(os.environ)
         if self.installed:
             env['GNUSTEP_CONFIG_FILE'] = str(self.root / 'runtime.conf')
@@ -1236,6 +1353,14 @@ class Capture:
         self.channel = with_child
         threading.Thread(target=self._listen, args=(with_child,), daemon=True).start()
         self.publish()
+
+        def audio_ready(future):
+            if with_child is self.channel:
+                self.checking_audio = False
+                self.audio = future.result()
+                self.publish()
+
+        self.pool.submit(discover_audio_sources).add_done_callback(lambda f: GLib.idle_add(audio_ready, f))
 
     def close_dialog(self):
         if self.channel:
@@ -1288,10 +1413,12 @@ class Capture:
                 if w == self.selected_window:
                     win_index = i
                     break
-        out_names = ['All displays'] + [o['label'] for o in self.outputs]
+        out_names = [o['label'] for o in self.outputs]
+        if self.prefs['kind'] == 'screenshot' and len(out_names) > 1:
+            out_names.insert(0, 'All displays')
         out_index = 0
         if self.selected_output:
-            for i, o in enumerate(self.outputs, 1):
+            for i, o in enumerate(self.outputs, len(out_names)-len(self.outputs)):
                 if o['name'] == self.selected_output:
                     out_index = i
                     break
@@ -1299,11 +1426,14 @@ class Capture:
         if self.selected_region:
             rx, ry, rw, rh = self.selected_region
             region_text = f'{rw} × {rh} at ({rx}, {ry})'
-        active_cam = self._active_webcam()
+        active_cam = self.camera
         return {
+            'error': self.error,
+            'checkingAudio': self.checking_audio,
             'mode': self.prefs['mode'],
             'kind': self.prefs['kind'],
             'pointer': bool(self.prefs['pointer']),
+            'sound': bool(self.prefs['sound']),
             'clipboard': bool(self.prefs['clipboard']),
             'clipboardAvailable': bool(shutil.which('wl-copy')),
             'deviceAudio': bool(self.prefs['deviceAudio']),
@@ -1316,14 +1446,14 @@ class Capture:
             'hasRegion': self.selected_region is not None,
             'windows': [w['label'] for w in self.windows],
             'windowIndex': win_index,
-            'outputs': out_names,
+            'outputs': out_names or ['No display available'],
             'outputIndex': out_index,
             'deviceAudioAvailable': bool(self.audio['device_id']),
-            'deviceAudioLabel': self.audio['device_label'] or 'No audio output detected',
+            'deviceAudioLabel': self.audio['device_label'] or 'No audio output',
             'micAudioAvailable': bool(self.audio['mic_id']),
-            'micAudioLabel': self.audio['mic_label'] or 'No microphone detected',
+            'micAudioLabel': self.audio['mic_label'] or 'No microphone',
             'webcamAvailable': bool(active_cam),
-            'webcamLabel': active_cam['name'] if active_cam else 'No webcam detected',
+            'webcamLabel': active_cam['name'] if active_cam else 'No webcam',
             'state': self.state,
             'note': self.status_note,
             'lastSaved': self.last_saved,
@@ -1342,23 +1472,38 @@ class Capture:
         if channel is not self.channel or not isinstance(message, list) or len(message) != 2:
             return
         key, value = message
+        if self.state != 'idle':
+            return
+        if self.error:
+            self.error = False
+            self._update_indicator_tooltip()
         self.status_note = ''
+        if key in ('editLast', 'copyLast', 'revealLast'):
+            if self.last_saved and value == self.last_saved and Path(value).is_file():
+                self._last_action(key, Path(value))
+            else:
+                self._failed('Capture unavailable. Check the save folder.')
+            return
         if key == 'mode' and value in VALID_MODES:
             self.prefs['mode'] = value
             save_preferences(self.personal, self.prefs)
         elif key == 'kind' and value in VALID_KINDS:
             self.prefs['kind'] = value
             save_preferences(self.personal, self.prefs)
-        elif key in ('pointer', 'clipboard', 'deviceAudio', 'micAudio', 'webcam'):
+        elif key in ('pointer', 'sound', 'clipboard', 'deviceAudio', 'micAudio', 'webcam'):
             self.prefs[key] = bool(value)
             save_preferences(self.personal, self.prefs)
         elif key == 'delay' and value in VALID_DELAYS:
             self.prefs['delay'] = int(value)
             save_preferences(self.personal, self.prefs)
         elif key == 'windowIndex' and isinstance(value, int):
-            if 0 <= value < len(self.windows):
+            if value == -1:
+                self.selected_window = None
+            elif 0 <= value < len(self.windows):
                 self.selected_window = self.windows[value]
         elif key == 'outputIndex' and isinstance(value, int):
+            if self.prefs['kind'] == 'recording' or len(self.outputs) <= 1:
+                value += 1
             if value == 0:
                 self.selected_output = None
             elif 1 <= value <= len(self.outputs):
@@ -1386,14 +1531,18 @@ class Capture:
         self.publish()
 
     def _start_interactive_pick(self, pick_mode: str, *, auto_capture: bool):
-        self._refresh_environment()
         self.close_dialog()
 
         def open_overlay():
+            self._set_state('picking')
             self.windows = parse_windows_snapshot(self.runtime / 'lumen-windows')
+
             def on_picked(result):
                 self.overlay = None
+                if self.stopped:
+                    return
                 if result is None:
+                    self._set_state('idle')
                     self.show_dialog()
                     return
                 if pick_mode == 'selection':
@@ -1402,8 +1551,9 @@ class Capture:
                     self.selected_window = result
                 if auto_capture:
                     # Wait for the overlay surface to unmap before grabbing pixels.
-                    GLib.timeout_add(180, self._schedule_or_execute)
+                    self._after_unmap(180, self._schedule_or_execute)
                 else:
+                    self._set_state('idle')
                     self.show_dialog()
             layers = getattr(self.desktop, 'layers', None)
             if layers and self.outputs and {o['name'] for o in self.outputs} == layers.sizes.keys():
@@ -1412,15 +1562,27 @@ class Capture:
                 self.overlay = CaptureOverlay(pick_mode, self.windows, on_picked, outputs=self.outputs)
             return False
 
-        GLib.timeout_add(140, open_overlay)
+        self._after_unmap(140, open_overlay)
+
+    def _enabled_inputs(self, audio, camera):
+        values = {'deviceAudio': audio['device_id'], 'micAudio': audio['mic_id'], 'webcam': camera}
+        return {key: value for key, value in values.items() if self.prefs[key] and value}
 
     def _begin_requested_capture(self):
+        if self.prefs['kind'] == 'recording':
+            if self.checking_audio:
+                self.status_note = 'Checking audio inputs. Try again in a moment.'
+                self.publish()
+                return
+            self.inputs = self._enabled_inputs(self.audio, self.camera)
+        if not self.outputs:
+            self._failed('No display found. Reopen capture after connecting one.')
+            return
         mode = self.prefs['mode']
         if mode == 'selection' and self.selected_region is None:
             self._start_interactive_pick('selection', auto_capture=True)
             return
         if mode == 'window' and self.selected_window is None:
-            self._refresh_environment()
             if self.windows:
                 self._start_interactive_pick('window', auto_capture=True)
                 return
@@ -1429,13 +1591,14 @@ class Capture:
             return
         self.close_dialog()
         # Allow the dialog to close cleanly before capturing pixels.
-        GLib.timeout_add(180, self._schedule_or_execute)
+        self._after_unmap(180, self._schedule_or_execute)
 
     def _schedule_or_execute(self):
         delay = int(self.prefs['delay'])
         if delay > 0:
             self._set_state('countdown', delay)
-            self.countdown_timer = GLib.timeout_add_seconds(1, self._countdown_tick)
+            self.deadline = time.monotonic() + delay
+            self.countdown_timer = GLib.timeout_add(100, self._countdown_tick)
         else:
             self._execute_capture()
         return False
@@ -1444,12 +1607,14 @@ class Capture:
         if self.state != 'countdown':
             self.countdown_timer = 0
             return False
-        self.countdown_left -= 1
-        if self.countdown_left <= 0:
+        left = math.ceil(self.deadline - time.monotonic())
+        if left == self.countdown_left:
+            return True
+        if left <= 0:
             self.countdown_timer = 0
             self._execute_capture()
             return False
-        self._set_state('countdown', self.countdown_left)
+        self._set_state('countdown', left)
         return True
 
     def _resolve_target_region(self) -> tuple[tuple[int, int, int, int] | None, str | None]:
@@ -1465,8 +1630,7 @@ class Capture:
             target = self.selected_window
             if target:
                 fresh = match_window(live, target)
-                if fresh:
-                    target = fresh
+                target = fresh if fresh and fresh['title'] == target['title'] else None
             if not target:
                 return None, None
             region = clamp_region_to_outputs(
@@ -1474,32 +1638,49 @@ class Capture:
                 self.outputs,
             )
             return (region if region[2] >= 2 and region[3] >= 2 else None), None
+        if self.prefs['kind'] == 'recording' or len(self.outputs) == 1:
+            return None, self.selected_output or self.outputs[0]['name']
         return None, self.selected_output
 
     def _execute_capture(self):
+        if self.stopped or (self.runtime / 'locked').exists():
+            self._set_state('idle')
+            return
+        if self.outputs != discover_outputs():
+            self.selected_region = None
+            self.selected_output = None
+            self._failed('Displays changed. Choose the target again.')
+            return
+        region, output = self._resolve_target_region()
+        if self.prefs['mode'] != 'screen' and (not region or not primary_output_for_region(region, self.outputs)):
+            self.selected_region = self.selected_window = None
+            self._failed('Target unavailable. Choose another window or area.')
+            return
         # Commit removal of private previews before the first captured frame.
         if alerts := getattr(self.desktop, 'notifications', None):
             alerts.stop_cue()
             alerts.hide()
             Gdk.Display.get_default().sync()
-        if self.prefs['kind'] == 'screenshot':
-            self._take_screenshot()
-        else:
-            self._start_recording()
+        try:
+            if self.prefs['kind'] == 'screenshot':
+                self._take_screenshot(region, output)
+            else:
+                self._start_recording(region, output)
+        except OSError:
+            self._failed('Cannot write to the save folder. Choose another folder.')
 
-    def _take_screenshot(self):
-        self._set_state('capturing', 0)
+    def _take_screenshot(self, region, output_name):
+        self._set_state('capturing')
         mode = self.prefs['mode']
         pointer = bool(self.prefs['pointer'])
-        region, output_name = self._resolve_target_region()
         target_dir = Path(self.prefs['picturesDir'])
         target_dir.mkdir(parents=True, exist_ok=True)
         out_path = unique_capture_path(target_dir, 'screenshot')
-        tmp_path = out_path.with_name('.' + out_path.name + '.part')
+        tmp_path = out_path.with_name('.' + out_path.name + '.' + os.urandom(8).hex() + '.part')
         cmd = build_grim_command(
             tmp_path, mode=mode, pointer=pointer, region=region, output_name=output_name
         )
-        shutter_wav = self._shutter_wav()
+        shutter_wav = self._shutter_wav() if self.prefs['sound'] else None
         clipboard = self.prefs['clipboard']
 
         def worker():
@@ -1507,11 +1688,16 @@ class Capture:
                 res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
                 if res.returncode != 0 or not tmp_path.is_file():
                     raise RuntimeError((res.stderr or 'Screenshot capture failed.').strip())
+                if not tmp_path.stat().st_size:
+                    raise RuntimeError('Empty screenshot')
+                if out_path.exists():
+                    raise FileExistsError(out_path)
                 os.replace(tmp_path, out_path)
             except Exception:
                 tmp_path.unlink(missing_ok=True)
                 raise
-            play_shutter_sound(shutter_wav)
+            if shutter_wav:
+                play_shutter_sound(shutter_wav)
             if clipboard and shutil.which('wl-copy'):
                 try:
                     with out_path.open('rb') as fp:
@@ -1524,67 +1710,70 @@ class Capture:
             return out_path
 
         def done(future):
-            self._set_state('idle', 0)
             if future.exception():
-                self.status_note = f'Screenshot failed: {future.exception()}'
-                send_notification('Screenshot failed', str(future.exception()), 'dialog-error-symbolic')
+                self._failed('Screenshot failed. Check the target and save folder.')
             else:
-                saved = future.result()
-                self.last_saved = str(saved)
-                self.status_note = f'Saved {saved.name}'
-                self.selected_region = None
-                self.selected_window = None
-                send_notification('Screenshot saved', str(saved), 'camera-photo-symbolic')
-            self.publish()
+                self._saved(future.result())
 
         self.pool.submit(worker).add_done_callback(lambda f: GLib.idle_add(done, f))
 
-    def _start_recording(self):
+    def _start_recording(self, region, output_name):
         helper = self._helper_binary()
-        if not helper.is_file():
-            self._set_state('idle', 0)
-            self.status_note = 'Screen capture helper is not installed.'
-            send_notification('Recording failed', self.status_note, 'dialog-error-symbolic')
-            self.publish()
-            return
-        if not shutil.which('ffmpeg'):
-            self._set_state('idle', 0)
-            self.status_note = 'FFmpeg is required for screen recordings.'
-            send_notification('Recording failed', self.status_note, 'dialog-error-symbolic')
-            self.publish()
+        if not helper.is_file() or not shutil.which('ffmpeg'):
+            self._failed('Recording tools unavailable. Check the desktop installation.')
             return
 
-        region, output_name = self._resolve_target_region()
         if region is not None and output_name is None:
             output_name = primary_output_for_region(region, self.outputs)
         pointer = bool(self.prefs['pointer'])
         fps = 30
 
-        # Probe actual pixel dimensions and format from Wayland screencopy
-        probe_cmd = build_screencopy_command(
+        # Probe and query defaults off the shell thread. No sensor is opened
+        # until the user's exact choices have been checked on the main loop.
+        probe = build_screencopy_command(
             helper, pointer=pointer, fps=fps, region=region, output_name=output_name, probe=True
         )
-        try:
-            probe_out = subprocess.check_output(probe_cmd, text=True, timeout=5, stderr=subprocess.PIPE).strip()
-            pw_s, ph_s, pixfmt = probe_out.split()
-            width, height = int(pw_s), int(ph_s)
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            self._set_state('idle', 0)
-            self.status_note = f'Could not start recording: {exc}'
-            send_notification('Recording failed', self.status_note, 'dialog-error-symbolic')
-            self.publish()
-            return
+        check_audio = self.prefs['deviceAudio'] or self.prefs['micAudio']
 
-        self._refresh_environment()
-        device_audio = self.audio['device_id'] if self.prefs['deviceAudio'] else None
-        mic_audio = self.audio['mic_id'] if self.prefs['micAudio'] else None
-        active_cam = self._active_webcam()
-        webcam_device = active_cam['device'] if (self.prefs['webcam'] and active_cam) else None
+        def prepare():
+            flags = ffmpeg_hybrid_movflags()
+            audio = discover_audio_sources() if check_audio else self.audio
+            raw = subprocess.check_output(probe, text=True, timeout=5, stderr=subprocess.PIPE)
+            w, h, pixfmt = raw.strip().split()
+            return int(w), int(h), pixfmt, flags, audio, discover_outputs()
+
+        def ready(future):
+            if self.stopped or future is not self.preparing:
+                return
+            self.preparing = None
+            if future.exception():
+                self._failed('Cannot record this target. Choose another display or area.')
+                return
+            width, height, pixfmt, flags, audio, outputs = future.result()
+            if (self.runtime / 'locked').exists() or outputs != self.outputs or region != self._resolve_target_region()[0]:
+                self._failed('Target changed. Review the display or area.')
+                return
+            self.webcams = discover_webcams()
+            if self.inputs != self._enabled_inputs(audio, self._active_webcam()):
+                self._failed('Recording inputs changed. Review audio and webcam before starting.')
+                return
+            try:
+                self._launch_recording(helper, region, output_name, pointer, fps, width, height, pixfmt, flags)
+            except OSError:
+                self._failed('Cannot write to the save folder. Choose another folder.')
+
+        self.preparing = self.pool.submit(prepare)
+        self._set_state('pending')
+        self.preparing.add_done_callback(lambda f: GLib.idle_add(ready, f))
+
+    def _launch_recording(self, helper, region, output_name, pointer, fps, width, height, pixfmt, hybrid_flags):
+        device_audio = self.inputs.get('deviceAudio')
+        mic_audio = self.inputs.get('micAudio')
+        webcam_device = (self.inputs.get('webcam') or {}).get('device')
 
         target_dir = Path(self.prefs['videosDir'])
         target_dir.mkdir(parents=True, exist_ok=True)
         out_path = unique_capture_path(target_dir, 'recording')
-        hybrid_flags = ffmpeg_hybrid_movflags()
 
         sc_cmd = build_screencopy_command(
             helper, pointer=pointer, fps=fps, region=region, output_name=output_name, probe=False
@@ -1614,11 +1803,9 @@ class Capture:
             if self.screencopy_proc.stdout:
                 self.screencopy_proc.stdout.close()
             log_file.close()
-        except OSError as exc:
+        except OSError:
             self._cleanup_recording_procs()
-            self._set_state('idle', 0)
-            self.status_note = f'Could not start recording: {exc}'
-            self.publish()
+            self._failed('Cannot start recording. Check inputs and the save folder.')
             return
 
         self.active_record_path = out_path
@@ -1628,11 +1815,14 @@ class Capture:
     def _watch_recording(self):
         if self.state != 'recording':
             return False
-        if self.ffmpeg_proc and self.ffmpeg_proc.poll() is not None:
+        if (self.runtime / 'locked').exists():
             self.stop_recording()
             return False
+        if self.ffmpeg_proc and self.ffmpeg_proc.poll() is not None:
+            self.stop_recording(interrupted=True)
+            return False
         if self.screencopy_proc and self.screencopy_proc.poll() is not None:
-            self.stop_recording()
+            self.stop_recording(interrupted=True)
             return False
         return True
 
@@ -1662,11 +1852,19 @@ class Capture:
                     ff.kill()
                     ff.wait()
 
-    def stop_recording(self):
+    def stop_recording(self, interrupted=False):
         if 'LUMEN_SESSION_TEST' in os.environ:
             print(f'Capture stop_recording called (state={self.state})', flush=True)
-        if self.state != 'recording' and not self.ffmpeg_proc and not self.screencopy_proc:
+        if self.state != 'recording':
             return
+        if self.screencopy_proc and self.screencopy_proc.poll() is None:
+            try:
+                self.screencopy_proc.send_signal(signal.SIGINT)
+            except OSError:
+                pass
+        else:
+            interrupted = True
+        self._set_state('saving')
         out_path = self.active_record_path
         self.active_record_path = None
         sc = self.screencopy_proc
@@ -1676,10 +1874,6 @@ class Capture:
 
         def finalize():
             if sc and sc.poll() is None:
-                try:
-                    sc.send_signal(signal.SIGINT)
-                except OSError:
-                    pass
                 try:
                     sc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
@@ -1695,25 +1889,24 @@ class Capture:
                     except (OSError, subprocess.TimeoutExpired):
                         ff.kill()
                         ff.wait()
-            return out_path
+            if (not interrupted and ff and ff.returncode == 0 and sc and sc.returncode == 0
+                    and out_path and usable_recording(out_path)):
+                return out_path
+            return None
 
         def done(future):
-            self._set_state('idle', 0)
             saved = future.result() if not future.exception() else None
-            if saved and saved.is_file() and saved.stat().st_size > 0:
-                self.last_saved = str(saved)
-                self.status_note = f'Saved {saved.name}'
-                self.selected_region = None
-                self.selected_window = None
-                send_notification('Screen recording saved', str(saved), 'camera-video-symbolic')
+            if saved:
+                self._saved(saved)
             else:
-                self.status_note = 'Screen recording ended without a saved video.'
-                send_notification('Recording incomplete', self.status_note, 'dialog-warning-symbolic')
-            self.publish()
+                self._failed('Recording incomplete. Check the save folder for a recoverable file.')
 
         self.pool.submit(finalize).add_done_callback(lambda f: GLib.idle_add(done, f))
 
     def shutdown(self):
+        self.stopped = True
+        if self.pending_timer:
+            GLib.source_remove(self.pending_timer)
         if self.countdown_timer:
             GLib.source_remove(self.countdown_timer)
             self.countdown_timer = 0

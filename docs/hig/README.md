@@ -158,6 +158,8 @@ For “3 messages archived” offer [Undo](safety.md#undo-and-redo) in the toast
 
 ## 4. Shell and compatibility
 
+[Screen capture](capture.md) covers Print Screen, area and window selection, recording indicators and recovery.
+
 ### Global commands
 
 Keep a **36-unit panel per output**. All panels follow keyboard focus. The leading star is permanent. **Replace the LumenStep label with the focused app's display name.** Show it once, in bold. Use the app identity, never the document title. The name changes on activation, not pointer movement. Keep it stable while a menu, picker or app sheet borrows focus.

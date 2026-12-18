@@ -358,6 +358,7 @@ static struct out_info *pick_output(struct capture_state *st, const char *wanted
             return info;
         }
     }
+    if (wanted && wanted[0]) return NULL; // Never substitute a disconnected display.
     if (has_region) {
         wl_list_for_each(info, &st->outputs, link) {
             if (cx >= info->x && cx < info->x + info->width &&

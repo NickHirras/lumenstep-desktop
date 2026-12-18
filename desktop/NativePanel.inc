@@ -105,7 +105,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star;
+    PanelButton *bell, *star, *camera;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -140,6 +140,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         bell = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [self addSubview:star];
         [self addSubview:bell];
+        camera = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [self addSubview:camera];
         status = [[[PanelStatus alloc] initWithFrame:NSZeroRect] autorelease];
         [self addSubview:status];
     }
@@ -238,6 +240,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     CGFloat end = width - (compact ? 11 : 21) - ceil([clock sizeWithAttributes:normal].width);
     if (!popup) shellText(clock, NSMakeRect(end,0,width-end,36), normal);
     end -= 7;
+    BOOL hasCamera = NO;
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {
         int size = number(item, @"size") ?: 18;
         NSString *title = [item objectForKey:@"text"];
@@ -263,12 +266,17 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         if ([[item objectForKey:@"key"] isEqual:@"notifications"]) {
             [bell setFrame:rect];
             [bell setLabel:[item objectForKey:@"title"]];
+        } else if ([[item objectForKey:@"key"] isEqual:@"capture"]) {
+            hasCamera = YES;
+            [camera setFrame:rect];
+            [camera setLabel:[item objectForKey:@"title"]];
         }
         NSRect image = NSMakeRect(end+(number(item,@"width") ? (total-size)/2 : (compact ? 5 : 10)), (36-size)/2, size, size);
         [icon drawInRect:image fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1
             respectFlipped:YES hints:nil];
         shellText(title,NSMakeRect(NSMaxX(image)+5,0,total-size,36),normal);
     }
+    [camera setHidden:!hasCamera];
     CGFloat x = compact ? 5 : 14;
     NSArray *items = [state objectForKey:@"items"];
     for (int i=0; i<[items count]; ++i) {
