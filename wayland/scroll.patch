@@ -102,7 +102,7 @@
    [(WaylandServer *)GSCurrentServer() initializeMouseIfRequired];
  
    gcontext = GSCurrentContext();
-@@ -419,115 +425,465 @@ pointer_handle_button(void *data, struct wl_pointer *pointer, uint32_t serial,
+@@ -419,115 +425,472 @@ pointer_handle_button(void *data, struct wl_pointer *pointer, uint32_t serial,
  
  }
  
@@ -304,6 +304,13 @@
 +}
 +
 +static BOOL
++scroll_reduced_motion(void)
++{
++  return [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenReducedMotion"]
++         || [[[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_REDUCED_MOTION"] boolValue];
++}
++
++static BOOL
 +window_accepts_momentum(struct window *window)
 +{
 +  id owner = [NSApp windowWithWindowNumber:window->window_id];
@@ -331,7 +338,7 @@
 +  if (!window || window->ignoreMouse || config->pointer.captured
 +      || config->pointer.button_state == WL_POINTER_BUTTON_STATE_PRESSED
 +      || (config->modifiers & (NSControlKeyMask | NSCommandKeyMask))
-+      || [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenReduceMotion"]
++      || scroll_reduced_motion()
 +      || !window_accepts_momentum(window))
 +    return;
 +  scroll_stop_momentum(state);
@@ -365,7 +372,7 @@
 +  if (!state->momentum)
 +    return NO;
 +  if (!window || window != config->pointer.focus || window->ignoreMouse
-+      || config->pointer.captured)
++      || config->pointer.captured || scroll_reduced_motion())
 +    {
 +      WLScrollCancel(config);
 +      return NO;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import "LumenReader.h"
+#import "LumenScroll.inc"
 
 @implementation LMArticle
 + (instancetype)articleWithKey:(NSString *)identifier title:(NSString *)heading body:(NSString *)text {
@@ -73,8 +74,8 @@ static NSTextField *LMReaderHeading(NSView *owner, NSString *name) {
     return label;
 }
 
-static NSScrollView *LMReaderScroll(NSView *owner, NSView *document) {
-    NSScrollView *scroll = [[[NSScrollView alloc] initWithFrame:[owner bounds]] autorelease];
+static LMScrollView *LMReaderScroll(NSView *owner, NSView *document) {
+    LMScrollView *scroll = [[[LMScrollView alloc] initWithFrame:[owner bounds]] autorelease];
     [scroll setBorderType:NSNoBorder];
     [scroll setHasVerticalScroller:YES];
     [scroll setDocumentView:document];
@@ -196,6 +197,7 @@ static NSScrollView *LMReaderScroll(NSView *owner, NSView *document) {
     BOOL retitle = ![[title stringValue] isEqual:label];
     if (retitle) [title setStringValue:label];
     if (changed || ![[text string] isEqual:body]) {
+        [reader resetScroll];
         [text setString:body];
         anchor = 0; anchorOffset = restoredY = 0;
         [text setSelectedRange:NSMakeRange(0, 0)];
@@ -360,6 +362,8 @@ static NSScrollView *LMReaderScroll(NSView *owner, NSView *document) {
     [self captureAnchor];
     scale = value > 0 ? value : 1;
     rtl = mirror;
+    [collection setScrollTextScale:scale];
+    [reader setScrollTextScale:scale];
     [heading setFont:LMFont(LMTypeHeadingSize * scale, YES)];
     [title setFont:[heading font]];
     [text setFont:LMFont(LMTypeBodySize * scale, NO)];

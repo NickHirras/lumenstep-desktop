@@ -4,6 +4,101 @@
 #import <LumenStep/LumenUtility.inc>
 #include <assert.h>
 
+// Use the backend's event contract on the test display. Deliberately give
+// AppKit's legacy deltas and the wheel companion unrelated values.
+@interface TestScroll : NSEvent {
+@public
+    double x, y;
+    BOOL wheel, momentum;
+}
+@end
+@implementation TestScroll
+- (BOOL)lumenIsMouseWheel { return wheel; }
+- (BOOL)lumenIsMomentum { return momentum; }
+- (NSUInteger)lumenScrollSource { return wheel ? 1 : 2; }
+- (double)lumenDetentsX { return x; }
+- (double)lumenDetentsY { return y; }
+- (double)lumenSurfaceDeltaX { return wheel ? 15 : x; }
+- (double)lumenSurfaceDeltaY { return wheel ? 15 : y; }
+@end
+
+static TestScroll *scrollEvent(NSView *pane, BOOL wheel, double x, double y, NSUInteger flags) {
+    NSPoint point = NSMakePoint(NSMidX([pane bounds]), NSMidY([pane bounds]));
+    TestScroll *event = (TestScroll *)[TestScroll mouseEventWithType:NSScrollWheel
+        location:[pane convertPoint:point toView:nil] modifierFlags:flags timestamp:1
+        windowNumber:[[pane window] windowNumber] context:nil eventNumber:1 clickCount:1
+        pressure:1 buttonNumber:0 deltaX:0 deltaY:-1 deltaZ:0];
+    event->wheel = wheel;
+    event->x = x; event->y = y;
+    return event;
+}
+
+static void scrolling(void) {
+    NSRect bounds = NSMakeRect(0,0,320,300);
+    LMUtilityWindow *owner = [[LMUtilityWindow alloc] initWithContentRect:bounds
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [owner setReleasedWhenClosed:NO];
+    LMScrollView *pane = [[[LMScrollView alloc] initWithFrame:bounds] autorelease];
+    [owner setContentView:pane];
+    [pane setHasVerticalScroller:YES];
+    [pane setHasHorizontalScroller:YES];
+    NSRect large = NSMakeRect(0,0,1500,2400);
+    [pane setDocumentView:[[[LMFormPage alloc] initWithFrame:large] autorelease]];
+    [owner makeKeyAndOrderFront:nil];
+    NSClipView *clip = [pane contentView];
+    NSResponder *focus = [owner firstResponder];
+    assert(![owner lumenAcceptsScrollMomentum]);
+    for (int i=0; i<4; i++) [owner sendEvent:scrollEvent(pane, YES, 0, -.25, 0)];
+    assert(NSMinY([clip bounds]) == 72 && ![owner lumenAcceptsScrollMomentum]);
+    [owner sendEvent:scrollEvent(pane, YES, 0, -4, 0)];
+    assert(NSMinY([clip bounds]) == 360);
+    [owner sendEvent:scrollEvent(pane, YES, 0, -1, NSShiftKeyMask)];
+    assert(NSMinX([clip bounds]) == 72 && NSMinY([clip bounds]) == 360);
+    [pane setScrollTextScale:2];
+    [owner sendEvent:scrollEvent(pane, YES, 0, 1, 0)];
+    assert(NSMinY([clip bounds]) == 216);
+    for (int i=0; i<8; i++) [owner sendEvent:scrollEvent(pane, NO, -.125, -.25, 0)];
+    assert(NSMinX([clip bounds]) == 73 && NSMinY([clip bounds]) == 218);
+    assert([owner lumenAcceptsScrollMomentum]);
+    TestScroll *coast = scrollEvent(pane, NO, 0, -10, 0);
+    coast->momentum = YES;
+    [owner sendEvent:coast];
+    assert(NSMinY([clip bounds]) == 228 && [owner firstResponder] == focus);
+
+    NSView *cover = [[[NSView alloc] initWithFrame:[pane bounds]] autorelease];
+    [pane addSubview:cover];
+    assert(![owner lumenAcceptsScrollMomentum]);
+    [cover removeFromSuperview];
+    NSScrollView *foreign = [[[NSScrollView alloc] initWithFrame:[clip bounds]] autorelease];
+    [[pane documentView] addSubview:foreign];
+    assert(![owner lumenAcceptsScrollMomentum]);
+    [owner sendEvent:coast];
+    [foreign removeFromSuperview];
+    assert(NSMinY([clip bounds]) == 228 && ![owner lumenAcceptsScrollMomentum]);
+    [owner sendEvent:scrollEvent(pane, NO, 0, -2, 0)];
+    assert([owner lumenAcceptsScrollMomentum]);
+    [pane setDocumentView:[[[LMFormPage alloc] initWithFrame:large] autorelease]];
+    [owner sendEvent:coast];
+    assert(![owner lumenAcceptsScrollMomentum] && NSMinY([clip bounds]) == 0);
+    [owner setContentSize:NSMakeSize(320,96)];
+    [owner sendEvent:scrollEvent(pane, YES, 0, -1, 0)];
+    assert(fabs(NSMinY([clip bounds]) - NSHeight([clip bounds]) * .75) < 1);
+    [owner sendEvent:scrollEvent(pane, NO, 0, 500, 0)];
+    [owner sendEvent:scrollEvent(pane, NO, 0, -1, 0)];
+    assert(NSMinY([clip bounds]) == 1);
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LumenReducedMotion"];
+    [owner sendEvent:coast];
+    [owner sendEvent:scrollEvent(pane, NO, 0, -5, 0)];
+    assert(![owner lumenAcceptsScrollMomentum] && NSMinY([clip bounds]) == 6);
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReducedMotion"];
+    [owner sendEvent:[NSEvent mouseEventWithType:NSScrollWheel location:NSMakePoint(80,40)
+        modifierFlags:0 timestamp:1 windowNumber:[owner windowNumber] context:nil eventNumber:1
+        clickCount:1 pressure:1 buttonNumber:0 deltaX:0 deltaY:-1 deltaZ:0]];
+    assert(![owner lumenAcceptsScrollMomentum] && NSMinY([clip bounds]) > 6);
+    [owner close];
+    [owner release];
+}
+
 static LMLayout columns(CGFloat width, LMColumnOptions options) {
     return LMColumns(NSMakeRect(10, 20, width, 400), options);
 }
@@ -100,6 +195,8 @@ static void forms(void) {
     assert(![form hasHorizontalScroller]);
     [form setTextScale:2 touch:YES];
     assert(NSHeight([name frame]) >= 44 && [form hasVerticalScroller]);
+    [form scrollWheel:scrollEvent(form, YES, 0, -.25, 0)];
+    assert(NSMinY([[form contentView] bounds]) == 36);
     NSRect original = [email frame], button = [[email nextKeyView] frame];
     [form submit:nil];
     assert(!contact->submissions && [name currentEditor]);
@@ -170,6 +267,9 @@ static void readers(void) {
     assert([[(LMReaderText *)text accessibilityLabel] isEqual:@"Lake"]);
     [view showReader:nil];
     [text setSelectedRange:NSMakeRange(523, 7)];
+    assert([sidebar isKindOfClass:[LMScrollView class]]);
+    [owner sendEvent:scrollEvent([text enclosingScrollView], YES, 0, -1, 0)];
+    assert(NSMinY([text visibleRect]) == 72 && [owner firstResponder] == text);
     [text scrollPoint:NSMakePoint(0, 331)];
     CGFloat original = NSMinY([text visibleRect]);
     assert(original > 300);
@@ -198,6 +298,12 @@ static void readers(void) {
     assert([[view selectedKey] isEqual:@"c"] && [list rowHeight] >= LMSizeTouchTarget);
     [view setArticles:[NSArray arrayWithObjects:b,a,nil]];
     assert([[view selectedKey] isEqual:@"b"] && [[text string] isEqual:@"South"]);
+    NSMutableArray *many = [NSMutableArray array];
+    for (int i=0; i<50; i++) [many addObject:[LMArticle articleWithKey:[NSString stringWithFormat:@"%d", i] title:@"Lake" body:body]];
+    [view setArticles:many];
+    [list scrollPoint:NSZeroPoint];
+    [owner sendEvent:scrollEvent(sidebar, YES, 0, -1, 0)];
+    assert(NSMinY([[sidebar contentView] bounds]) == 144 && [owner firstResponder] == text);
     [view setArticles:[NSArray array]];
     assert(![view selectedKey] && ![[text string] isEqual:body]);
     [view showReader:nil];
@@ -291,6 +397,10 @@ static void reviewGeometry(void) {
     [owner setContentSize:NSMakeSize(320,220)];
     assert([cancel enclosingScrollView] && [owner firstResponder] == cancel);
     assert(!NSIsEmptyRect([cancel visibleRect]));
+    NSScrollView *body = [cancel enclosingScrollView];
+    CGFloat y = NSMinY([[body contentView] bounds]);
+    [body scrollWheel:scrollEvent(body, NO, 0, 12, 0)];
+    assert(NSMinY([[body contentView] bounds]) == y - 12 && [owner firstResponder] == cancel);
     [owner setContentSize:NSMakeSize(680,410)];
     assert([cancel superview] == surface && [owner firstResponder] == cancel);
     [sheet cancel:nil];
@@ -397,11 +507,12 @@ int main(void) {
     if (getenv("LM_REVIEW_PROBE")) [[ReviewProbe new] run];
     motionTests();
     layouts();
+    scrolling();
     forms();
     reviewGeometry();
     readers();
     lifetime();
     [pool drain];
-    puts("LumenKit layout, reader, form, focus and lifetime checks passed");
+    puts("LumenKit layout, scrolling, reader, form, focus and lifetime checks passed");
     return 0;
 }

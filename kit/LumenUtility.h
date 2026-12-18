@@ -4,5 +4,9 @@
 
 // Only for non-document utilities with no windowless work. Use the normal
 // window delegate's windowShouldClose: for any owner-specific decisions.
-@interface LMUtilityWindow : NSWindow
+@interface LMUtilityWindow : NSWindow {
+    NSScrollView *scrollPane; // Non-owning. Cleared on detach or document replacement.
+    NSPoint scrollLocation;
+}
+- (BOOL)lumenAcceptsScrollMomentum;
 @end

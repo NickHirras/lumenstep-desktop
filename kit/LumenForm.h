@@ -3,6 +3,7 @@
 #import "LumenKit.h"
 #import "LumenLayout.h"
 #import "LumenMotion.h"
+#import "LumenScroll.h"
 
 // Import LumenForm.inc in exactly one implementation file per executable.
 @class LMForm;
@@ -14,7 +15,7 @@
 
 // A single-column form. Validation is synchronous and must be side-effect free.
 // The delegate owns the form. Give each field a unique, stable key.
-@interface LMForm : NSScrollView <NSTextFieldDelegate> {
+@interface LMForm : LMScrollView <NSTextFieldDelegate> {
     id<LMFormDelegate> formDelegate;
     NSMutableArray *inputs;
     NSTextField *heading, *result;
@@ -46,7 +47,7 @@
 // to disable conflicting app commands. Revalidate the target on confirmation.
 @interface LMReview : NSView {
     NSView *panel, *previous;
-    NSScrollView *body;
+    LMScrollView *body;
     NSTextField *heading, *explanation;
     NSButton *cancelButton, *confirmButton;
     NSButtonCell *previousDefault;

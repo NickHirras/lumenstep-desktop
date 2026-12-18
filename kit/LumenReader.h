@@ -2,6 +2,7 @@
 #pragma once
 #import "LumenKit.h"
 #import "LumenLayout.h"
+#import "LumenScroll.h"
 
 // An immutable snapshot of local, plain-text content. Keys survive title
 // changes and reordering. One LMReader owns the navigation of one window.
@@ -20,7 +21,7 @@
     NSString *selectedKey, *sample;
     NSTableView *list;
     NSTextView *text;
-    NSScrollView *collection, *reader;
+    LMScrollView *collection, *reader;
     NSTextField *heading, *title;
     NSButton *back;
     LMPane page;

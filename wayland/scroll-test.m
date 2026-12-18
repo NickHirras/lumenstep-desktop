@@ -123,7 +123,15 @@ int main(void) {
     config.pointer.x = 100;
     config.pointer.y = 50;
     NSApp = (NSApplication *)[FakeApp new];
-    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReduceMotion"];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReducedMotion"];
+
+    if ([[[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_REDUCED_MOTION"] boolValue]) {
+        drag(&config, Y, 1000, 10, 20);
+        assert(!config.pointer.scroll.momentum && count == 20);
+        [pool drain];
+        puts("Verified reduced-motion environment preserves direct input and blocks flicks.");
+        return 0;
+    }
 
     assert(WL_SCROLL_SEAT_VERSION >= 8 && pointer_listener.axis_value120);
 
@@ -358,10 +366,13 @@ int main(void) {
     drag(&config, Y, 1000, 10, 20);
     assert(!config.pointer.scroll.momentum);
     config.modifiers = 0;
-    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LumenReduceMotion"];
+    drag(&config, Y, 1000, 10, 20);
+    assert(config.pointer.scroll.momentum);
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LumenReducedMotion"];
+    assert(!WLScrollMomentumAdvance(&config, config.pointer.scroll.start + .1));
     drag(&config, Y, 1000, 10, 20);
     assert(!config.pointer.scroll.momentum);
-    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReduceMotion"];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReducedMotion"];
     config.pointer.button_state = WL_POINTER_BUTTON_STATE_PRESSED;
     drag(&config, Y, 1000, 10, 20);
     assert(!config.pointer.scroll.momentum);

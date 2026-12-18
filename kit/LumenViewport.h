@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
-#import <AppKit/AppKit.h>
+#import "LumenScroll.inc"
 
 // A compositor can force a tiled window below its requested minimum. Let
 // normal layouts expand, and scroll only the dimensions that no longer fit.
@@ -10,7 +10,7 @@
 - (BOOL)isFlipped { return YES; }
 @end
 
-@interface LMViewport : NSScrollView {
+@interface LMViewport : LMScrollView {
     NSSize minimum;
     CGFloat limit;
     NSView *surface;

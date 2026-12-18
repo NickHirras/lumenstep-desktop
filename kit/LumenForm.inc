@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import "LumenForm.h"
+#import "LumenScroll.inc"
 #import "LumenField.inc"
 
 @interface LMFormPage : NSView
@@ -237,6 +238,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 - (void)setTextScale:(CGFloat)scale touch:(BOOL)coarse {
     textScale = scale > 0 ? scale : 1;
+    [self setScrollTextScale:textScale];
     touch = coarse;
     [heading setFont:LMFont(LMTypeTitleSize * textScale, YES)];
     [result setFont:LMFont(LMTypeHeadingSize * textScale, YES)];
@@ -474,6 +476,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     textScale = scale > 0 ? scale : 1;
     touch = coarse;
     rtl = rightToLeft;
+    [body setScrollTextScale:textScale];
     [heading setFont:LMFont(LMTypeHeadingSize * textScale, YES)];
     [explanation setFont:LMFont(LMTypeBodySize * textScale, NO)];
     [heading setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
@@ -554,7 +557,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     sheet->panel = surface;
     [surface setAutoresizesSubviews:NO];
     [sheet addSubview:surface];
-    NSScrollView *scroll = [[[NSScrollView alloc] initWithFrame:frame] autorelease];
+    LMScrollView *scroll = [[[LMScrollView alloc] initWithFrame:frame] autorelease];
     sheet->body = scroll;
     [scroll setBorderType:NSNoBorder];
     [scroll setDrawsBackground:NO];
@@ -647,7 +650,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     CGFloat delta, line = LMTypeBodyHeight * textScale;
     NSView *page = [body documentView];
     NSRect visible = [page visibleRect];
-    CGFloat step = MAX(line, NSHeight(visible) - line);
+    CGFloat step = LMScrollPageFraction * NSHeight(visible);
     switch ([key characterAtIndex:0]) {
         case NSPageUpFunctionKey: delta = -step; break;
         case NSPageDownFunctionKey: delta = step; break;
