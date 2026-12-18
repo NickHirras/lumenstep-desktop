@@ -60,10 +60,14 @@ def media_sections(data):
                                ('source', 'Input', 'No microphone'),
                                ('webcam', 'Webcam', 'No camera')):
         group = data.get(kind) or {}
-        devices = [dict(id=d['id'], label=d['label']) for d in group.get('devices', ())]
+        devices = [dict(id=d['id'], label=d['label'], available=d.get('available', True))
+                   for d in group.get('devices', ())]
         selected = group.get('selected') or {}
         result.append(dict(key=kind, title=title, devices=devices, selected=selected.get('id', ''),
                            label=selected.get('label') or ('Choose device' if devices else empty),
+                           instance=selected['index'] if type(selected.get('index')) is int else -1,
+                           canTest=bool(group.get('can_test')), testing=bool(group.get('testing')),
+                           available=selected.get('available', True), error=group.get('error', ''),
                            volume=selected.get('volume', 0), mute=bool(selected.get('mute'))))
     return result
 
@@ -113,6 +117,7 @@ class NativeControls:
 
     def fallback(self):
         self.output = None
+        self.desktop.settings.stop_microphone()
         if self.pick:
             self.pick._finish(None)
 
@@ -141,6 +146,7 @@ class NativeControls:
             return
         if self.output not in self.layers.sizes:
             self.output = None
+            self.desktop.settings.stop_microphone()
             return
         sections = media_sections(self.desktop.settings.data)
         if sections != self.sections:
@@ -163,6 +169,7 @@ class NativeControls:
             return
         if key == 'sound':
             if button == 1:
+                settings.stop_microphone()
                 self.serial += 1
                 self.output = message['output']
                 self.anchor = message['x']
@@ -201,6 +208,7 @@ class NativeControls:
         action = message['action']
         if action in ('dismiss', 'settings'):
             self.output = None
+            settings.stop_microphone()
             if action == 'settings':
                 settings.show(1)
             return
@@ -208,13 +216,22 @@ class NativeControls:
         kind, device = message['key'], message['device']
         group = settings.data.get(kind) or {}
         if action == 'device' and kind in ('sink', 'source', 'webcam'):
-            if any(d['id'] == device for d in group.get('devices', ())):
+            if any(d['id'] == device and d.get('available', True) for d in group.get('devices', ())):
                 settings.set_media_device(kind, device)
             return
 
         # A hotplug or default-device change during a drag must never direct
         # the edit to a different microphone or speaker.
         if kind not in ('sink', 'source') or device != (group.get('selected') or {}).get('id'):
+            return
+        if not device or not group['selected'].get('available', True):
+            return
+        if action in ('test', 'stopTest') and kind == 'source':
+            if action == 'stopTest':
+                settings.stop_microphone()
+            elif (group.get('can_test') and not group.get('testing')
+                  and message.get('value') == group['selected'].get('index')):
+                settings.test_microphone()
             return
         value = message['value']
         if action == 'volume' and type(value) is int and 0 <= value <= 100:

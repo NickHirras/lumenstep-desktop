@@ -41,6 +41,33 @@ int main(void) {
     [size setEnabled:NO];
     assert(![size adjustForKey:NSLeftArrowFunctionKey] && target->commits==4);
     [size release];
+
+    target->commits = 0;
+    LMLevelSlider *level = [[LMLevelSlider alloc] initWithFrame:NSMakeRect(0,0,200,36)];
+    [[window contentView] addSubview:level];
+    [level setTarget:target]; [level setAction:@selector(seek:)];
+    [level displayLevel:32 muted:NO identity:@"one"];
+    [level mouseDown:e];
+    [level displayLevel:12 muted:YES identity:@"two"];
+    [level mouseUp:e];
+    assert(![level isEditingLevel] && [level intValue]==12 && target->commits==0);
+    assert([level lumenAccessibilitySetValue:120] && [level intValue]==100);
+    assert([[level accessibilityValue] isEqual:@"100%, muted"]);
+    [level displayLevel:0 muted:NO identity:nil];
+    assert(![level lumenAccessibilitySetValue:1] && target->commits==1);
+    [level release];
+
+    LMPeakMeter *signal = [[LMPeakMeter alloc] initWithFrame:NSMakeRect(0,0,200,32)];
+    [signal observePeak:1 at:1];
+    [signal observePeak:0 at:1.2];
+    assert([signal peak]==1 && [signal level]<1);
+    [signal observePeak:0 at:2.5];
+    assert([signal peak]==0 && [signal level]==0);
+    [signal observePeak:NAN at:3];
+    assert([signal peak]==0);
+    [signal reset];
+    assert([[signal accessibilityValue] isEqual:@"Waiting for signal"]);
+    [signal release];
     [time release]; [target release]; [window close]; [pool drain];
     return 0;
 }

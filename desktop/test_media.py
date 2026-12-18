@@ -95,6 +95,40 @@ class MediaLogicTests(unittest.TestCase):
         info = media.audio_devices('sink', runner=runner)
         self.assertEqual([d['label'] for d in info['devices']], ['USB Audio (usb1)', 'USB Audio (usb2)'])
 
+    def test_display_ports_are_distinct_and_never_retarget_commands(self):
+        items = []
+        for i in range(4):
+            port = f'hdmi-output-{i}'
+            items.append(dict(
+                name=f'alsa_output.pci.0000.hdmi-stereo-extra{i}',
+                description='Radeon High Definition Audio Controller Digital Stereo',
+                active_port=port, ports=[dict(name=port, description='HDMI / DisplayPort',
+                    availability='no' if i == 1 else 'unknown',
+                    properties={'device.product.name': 'Studio Display'} if i == 3 else {})]))
+        group = media.audio_devices('sink', runner=lambda *args:
+                                    items[3]['name'] if len(args) == 2 else json.dumps(items))
+        labels = media.audio_labels(items[::-1])
+        self.assertEqual([labels[d['id']] for d in group['devices']],
+                         ['HDMI / DP 1', 'HDMI / DP 2', 'HDMI / DP 3', 'HDMI / DP 4 · Studio Display'])
+        self.assertEqual(group['selected']['label'], labels[items[3]['name']])
+        self.assertEqual(media.audio_request({'sink': group}, 'sink.volume', 39)[2], items[3]['name'])
+        with self.assertRaises(ValueError):
+            media.audio_request({'sink': group}, 'sink.device', items[1]['name'])
+        for item in items:
+            del item['active_port']
+        self.assertEqual(media.audio_labels(items)[items[2]['name']], 'HDMI / DP 3')
+
+    def test_long_duplicate_names_and_missing_metadata(self):
+        items = [dict(name=f'alsa_input.usb-device-{i}', description='Very long USB conferencing device Analog Stereo')
+                 for i in range(4)]
+        labels = media.audio_labels(items)
+        self.assertEqual(labels, media.audio_labels(items[::-1]))
+        self.assertEqual(len({label[:8] for label in labels.values()}), 4)
+        self.assertNotIn('alsa_input', ' '.join(labels.values()))
+        self.assertEqual(media.audio_labels([dict(name='fallback')]), {'fallback': 'fallback'})
+        self.assertIn('Input: 0%', media.format_tooltip(dict(source=dict(
+            selected=dict(label='USB', volume=0, mute=False)))))
+
     def test_audio_request_validation(self):
         data = {
             'sink': {
@@ -282,20 +316,20 @@ class MediaPopoverWidgetTests(unittest.TestCase):
         pop.update(sample)
         self.assertEqual(round(pop.output_scale.get_value()), 60)
         self.assertEqual(round(pop.input_scale.get_value()), 75)
-        self.assertEqual(pop.mute_labels['sink'].get_text(), 'Mute')
-        self.assertEqual(pop.mute_labels['source'].get_text(), 'Mute')
+        self.assertEqual(pop.mute_buttons['sink'].get_accessible().get_name(), 'Mute output')
+        self.assertEqual(pop.mute_buttons['source'].get_accessible().get_name(), 'Mute input')
 
         # Toggle output mute -> Unmute, then back -> Mute
         pop.output_mute_btn.clicked()
-        self.assertEqual(pop.mute_labels['sink'].get_text(), 'Unmute')
+        self.assertEqual(pop.mute_buttons['sink'].get_accessible().get_name(), 'Unmute output')
         self.assertEqual(events[-1], ('mute', 'sink', True))
         pop.output_mute_btn.clicked()
-        self.assertEqual(pop.mute_labels['sink'].get_text(), 'Mute')
+        self.assertEqual(pop.mute_buttons['sink'].get_accessible().get_name(), 'Mute output')
         self.assertEqual(events[-1], ('mute', 'sink', False))
 
         # Toggle input mute
         pop.input_mute_btn.clicked()
-        self.assertEqual(pop.mute_labels['source'].get_text(), 'Unmute')
+        self.assertEqual(pop.mute_buttons['source'].get_accessible().get_name(), 'Unmute input')
         self.assertEqual(events[-1], ('mute', 'source', True))
 
         # Accordion device pickers + device selection
@@ -318,6 +352,17 @@ class MediaPopoverWidgetTests(unittest.TestCase):
         cam_rows = pop.webcam_picker.list_box.get_children()
         cam_rows[1].clicked()
         self.assertEqual(events[-1], ('dev', 'webcam', '/dev/video2'))
+
+        # A poll replacing the source during a drag cannot inherit that edit.
+        pop._press(pop.input_scale, None, 'source')
+        pop.input_scale.set_value(2)
+        sample['source']['selected'] = sample['source']['devices'][1]
+        pop.update(sample)
+        pop._release(pop.input_scale, None, 'source')
+        self.assertFalse(any(event[0] == 'vol' for event in events))
+        self.assertEqual(pop.input_scale.get_value(), 90)
+        pop.input_scale.set_value(62)
+        self.assertEqual(events[-1], ('vol', 'source', 62))
 
         # Empty/unavailable state disables controls gracefully
         pop.update({'volume': None, 'mute': False, 'webcam': {'devices': [], 'selected': None}})

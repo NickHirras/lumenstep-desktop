@@ -266,6 +266,8 @@ Tap Super on release without a chord to toggle **All Apps** on the active output
 
 The shell hosts [StatusNotifierItem](https://specifications.freedesktop.org/status-notifier-item/latest/status-notifier-item.html) and AppIndicator via the session watcher in [tray.py](../../desktop/tray.py). Hide Passive, put Active in overflow, promote NeedsAttention to the panel with a static badge until cleared. System indicators keep fixed locations. Deduplicate by bus owner and object path, remove vanished owners and display a named fallback if artwork fails. Primary invokes Activate unless ItemIsMenu requests its menu. Secondary opens exported DBusMenu or ContextMenu. Middle invokes SecondaryActivate. Forward supported scroll. Give each item a keyboard name, Return and Shift+F10. Never require a tray to reopen an app. Legacy XEmbed needs an external bridge.
 
+[Media Controls](media-controls.md) covers the speaker, gain sliders, inline device choices and opt-in microphone test.
+
 #### Desktop notifications
 
 **An incoming notification gets zero pixels of the workspace.** Use the empty space in the existing panel for a brief cue. Keep a fixed indicator beside the clock. Only a deliberate action opens the list. This applies to critical events too. Never raise a window, take focus, move a menu, reveal a hidden panel or cover the control someone is reaching for.

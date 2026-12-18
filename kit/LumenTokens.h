@@ -150,6 +150,9 @@ enum {
     LMDragEdgeWidth = 24,
     LMDragEdgeSpeedMax = 720,
     LMMediaSeekStepMs = 5000,
+    LMMediaPeakHoldMs = 450,
+    LMMediaPeakDecayMs = 650,
+    LMMediaLevelTicks = 20,
     LMAccentSeed = 0x4263eb,
 };
 

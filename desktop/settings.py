@@ -182,6 +182,10 @@ class Settings:
         self.battery.set_no_show_all(True)
         self.battery.hide()
         self.pool = ThreadPoolExecutor(max_workers=1)
+        self.media_errors = {}
+        self.level_writes = {}
+        self.mic_test = None
+        self.mic_timer = 0
         self.pending = self.updating = False
         self.revision = 0
         self.selected_webcam = media.load_selected_webcam(PERSONAL)
@@ -201,11 +205,14 @@ class Settings:
             on_volume=self.set_media_volume,
             on_mute=self.set_media_mute,
             on_device=self.set_media_device,
+            on_test=self.test_microphone,
             on_settings=lambda: self.show(1),
         )
         self.popover = self.media_popover.popover
         self._panel_keyboard = None
         self.popover.connect('closed', self._restore_panel_keyboard)
+        self.popover.connect('closed', lambda *_: self.stop_microphone())
+        self.popover.connect('hide', lambda *_: self.stop_microphone())
         self.refresh()
         GLib.timeout_add_seconds(4, self.refresh)
 
@@ -322,37 +329,139 @@ class Settings:
         self.pool.submit(run)
         return False
 
-    def set_media_volume(self, kind, value):
+    def publish_media(self):
+        self.media_popover.update(self.data)
+        layers = getattr(self.desktop, 'layers', None)
+        if layers:
+            layers.controls.tick()
+
+    def stop_microphone(self, error=''):
+        if not self.mic_test:
+            return
+        process, _, _ = self.mic_test
+        self.mic_test = None
+        if self.mic_timer:
+            GLib.source_remove(self.mic_timer)
+            self.mic_timer = 0
+        if process.poll() is None:
+            process.kill()
+        process.stdout.close()
+        self.pool.submit(process.wait)
+        source = self.data.get('source', {})
+        source.pop('testing', None)
+        if error:
+            source['error'] = error
+        self.publish_media()
+
+    def test_microphone(self):
+        if self.mic_test:
+            self.stop_microphone()
+            return
+        source = self.data.get('source') or {}
+        device = source.get('selected') or {}
+        if (not AUDIO or not source.get('can_test') or device.get('mute', True)
+                or not device.get('available', True) or (RUNTIME / 'locked').exists()):
+            return
+        try:
+            process = subprocess.Popen(['/usr/lib/lumenstep/mic-peak', device['id'],
+                                        str(device['index']), str(RUNTIME)],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, bufsize=0)
+        except OSError:
+            source['error'] = 'Test unavailable'
+            self.publish_media()
+            return
+        os.set_blocking(process.stdout.fileno(), False)
+        self.mic_test = process, device['id'], device['index']
+        source['testing'] = True
+        source.pop('error', None)
+        self.publish_media()
+        deadline = time.monotonic()+9
+        last = time.monotonic()
+        def read_peak():
+            nonlocal last
+            now = time.monotonic()
+            sample = process.stdout.read(256)
+            if sample == b'' or now-last > 1 or now >= deadline:
+                self.mic_timer = 0
+                self.stop_microphone('' if now >= deadline else 'Test stopped · Check input')
+                return False
+            if sample:
+                last = now
+                level = max(sample)
+                layers = getattr(self.desktop, 'layers', None)
+                if layers and layers.controls.output is not None:
+                    layers.send('mediaControls', serial=layers.controls.serial, peak=level)
+                else:
+                    self.media_popover.show_peak(level)
+            return True
+        self.mic_timer = GLib.timeout_add(33, read_peak)
+
+    def _media_change(self, kind, action, value):
         if not AUDIO:
             return
         try:
-            cmd = audio_request(self.data, f'{kind}.volume', value)
+            # Resolve a concrete device now. Never retry on a new default.
+            cmd = audio_request(self.data, f'{kind}.{action}', value)
         except ValueError:
-            target = '@DEFAULT_SINK@' if kind == 'sink' else '@DEFAULT_SOURCE@'
-            cmd = ('pactl', f'set-{kind}-volume', target, f'{value}%')
-        self.change(*cmd)
+            self.refresh()
+            return
+        self.revision += 1
+        if kind == 'source' and action in ('mute', 'device'):
+            self.stop_microphone()
+        group = self.data[kind]
+        group.pop('error', None)
+        self.media_errors.pop(kind, None)
+        if action == 'device':
+            group['selected'] = next(d for d in group['devices'] if d['id'] == value)
+        else:
+            group['selected'][action] = value
+        current = group['selected']
+        if kind == 'sink':
+            self.data.update(volume=current['volume'], mute=current['mute'])
+            self.sound.set_image(icon(media.volume_icon_name(current['volume'], current['mute'])))
+        else:
+            self.data.update(input_volume=current['volume'], input_mute=current['mute'])
+        self.sound.set_tooltip_text(media.format_tooltip(self.data))
+        self.publish_media()
+
+        def finish(success):
+            if not success:
+                self.media_errors[kind] = 'Change failed · Try again'
+            else:
+                self.media_errors.pop(kind, None)
+            self.refresh_once()
+
+        def run():
+            try:
+                command(*cmd)
+            except (OSError, subprocess.SubprocessError):
+                GLib.idle_add(finish, False)
+            else:
+                GLib.idle_add(finish, True)
+
+        # A busy status worker must not play back every intermediate step.
+        # Cancel only a queued volume write to the same concrete device.
+        if action == 'volume':
+            pending = self.level_writes.get(kind)
+            if pending and pending[0] == current['id']:
+                pending[1].cancel()
+            self.level_writes[kind] = current['id'], self.pool.submit(run)
+        else:
+            self.level_writes.pop(kind, None)
+            self.pool.submit(run)
+
+    def set_media_volume(self, kind, value):
+        self._media_change(kind, 'volume', value)
 
     def set_media_mute(self, kind, muted):
-        if not AUDIO:
-            return
-        try:
-            cmd = audio_request(self.data, f'{kind}.mute', 1 if muted else 0)
-        except ValueError:
-            target = '@DEFAULT_SINK@' if kind == 'sink' else '@DEFAULT_SOURCE@'
-            cmd = ('pactl', f'set-{kind}-mute', target, '1' if muted else '0')
-        self.change(*cmd)
+        self._media_change(kind, 'mute', muted)
 
     def set_media_device(self, kind, device_id):
         if kind == 'webcam':
             self.select_webcam(device_id)
-            return
-        if not AUDIO:
-            return
-        try:
-            cmd = audio_request(self.data, f'{kind}.device', device_id)
-        except ValueError:
-            return
-        self.change(*cmd)
+        else:
+            self._media_change(kind, 'device', device_id)
 
     def select_webcam(self, device_id):
         group = self.data.get('webcam') or {}
@@ -362,7 +471,7 @@ class Settings:
         self.selected_webcam = device_id
         group['selected'] = chosen
         media.save_selected_webcam(PERSONAL, device_id)
-        self.media_popover.update(self.data)
+        self.publish_media()
         self.sound.set_tooltip_text(media.format_tooltip(self.data))
         capture = getattr(self.desktop, 'capture', None)
         if capture is not None and getattr(capture, 'channel', None) is not None:
@@ -397,6 +506,19 @@ class Settings:
         if revision != self.revision:
             return self.refresh_once()
         self.updating = True
+        source = data.get('source') or {}
+        device = source.get('selected') or {}
+        source['can_test'] = (AUDIO and type(device.get('index')) is int
+                              and os.access('/usr/lib/lumenstep/mic-peak', os.X_OK))
+        if self.mic_test:
+            if (self.mic_test[1:] != (device.get('id'), device.get('index'))
+                    or device.get('mute', True) or not device.get('available', True)):
+                self.stop_microphone()
+            else:
+                source['testing'] = True
+        for kind, error in self.media_errors.items():
+            if kind in data:
+                data[kind]['error'] = error
         self.data = data
         dev = data['device']
         title = data['connection'] or dev or ('Offline preview' if not PERSONAL else 'No default route')
@@ -410,7 +532,7 @@ class Settings:
         self.sound.set_tooltip_text(media.format_tooltip(data))
         if self.popover.get_visible():
             self.media_popover.anchor.set_has_tooltip(False)
-        self.media_popover.update(data)
+        self.publish_media()
         state = power.read_power_state()
         battery = state['battery']
         self.battery.set_visible(battery['present'])
@@ -791,6 +913,8 @@ class Settings:
             elif key == 'suspend' and SEAT and PERSONAL:
                 self.request(b'suspend')
             elif key.startswith(('sink.', 'source.')) and AUDIO:
+                if key in ('source.device', 'source.mute'):
+                    self.stop_microphone()
                 return self.change(*audio_request(self.data, key, value))
             elif key == 'webcam.device':
                 return self.select_webcam(value)

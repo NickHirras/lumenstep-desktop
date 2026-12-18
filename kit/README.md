@@ -75,6 +75,10 @@ Give `LMPlaybackTime` a seek action that reads `doubleValue` in seconds and a se
 
 For volume use `LMTransportSlider` with a percentage range and a paired numeric field. Both sliders expose AT-SPI values, bounds, step and increment/decrement actions through the native bridge. The default step is one unit. Playback uses `LMMediaSeekStepMs`. See [Music](../music/LMViews.m) and the [external-client test](transport-test.m).
 
+For a route with a percentage readout use `LMLevelSlider` from the same transport files. Set a descriptive tool tip, target and action. Call `displayLevel:muted:identity:` with a stable route and instance key, or nil for unavailable. On capture loss call `cancelLevel`. The action receives a 0–100 integer on release, exact entry, arrow or accessibility adjustment. Mute remains the caller’s separate command.
+
+For a measured signal send `observePeak:at:` to `LMPeakMeter` with a linear 0–1 peak and a monotonic timestamp in seconds. Call `reset` when stopping or changing inputs. The meter requests no samples or timers. The owner controls permission, capture and lifetime. See [Media Controls](../docs/hig/media-controls.md) and [the external client tests](transport-test.m).
+
 ## A drawn list with one selection
 
 For a list such as Mail’s folders or message previews, subclass `LMRowList`. Import `LumenSelection.inc` and `LumenRowList.inc` once in the executable. Give the list an `accessibilityLabel`. Override `rectForRow:` and `lumenAccessibilityLabelAtIndex:` with the visible row’s geometry and full spoken name. Exclude section headers from the ordered keys. Include the account and collection in keys when object identifiers are only unique within a source.

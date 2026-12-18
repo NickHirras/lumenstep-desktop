@@ -27,3 +27,30 @@ typedef enum { LMTransportPlay, LMTransportPause, LMTransportPrevious, LMTranspo
 }
 - (void)setSymbol:(LMTransportSymbol)value name:(NSString *)name;
 @end
+
+// A graduated percentage slider. Supply the route's stable identity, or nil
+// when unavailable. A drag previews locally and sends one action on release.
+@interface LMLevelSlider : LMTransportSlider {
+    id route;
+    BOOL trackingLevel, muted;
+    NSInteger confirmed, digits, draft;
+    LMSpring position, grip;
+    NSTimeInterval requested;
+}
+- (void)displayLevel:(NSInteger)value muted:(BOOL)state identity:(id)key;
+- (void)cancelLevel;
+- (BOOL)isEditingLevel;
+@end
+
+// Feed normalized sample peaks while a visible measurement is active.
+// A missing sample is distinct from a measured zero. Reset on source change.
+@interface LMPeakMeter : NSView {
+    double level, peak;
+    NSTimeInterval last, hold;
+    BOOL measured;
+}
+- (void)observePeak:(double)value at:(NSTimeInterval)time;
+- (void)reset;
+- (double)level;
+- (double)peak;
+@end

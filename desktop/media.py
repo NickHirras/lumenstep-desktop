@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 try:
     import gi
@@ -39,6 +40,67 @@ def command(*args, timeout=5):
     ).strip()
 
 
+def _route(item):
+    """Use the active Pulse port, never the order of connectors or displays."""
+    props = item.get('properties') or {}
+    active = item.get('active_port') or ''
+    if isinstance(active, dict):
+        active = active.get('name', '')
+    port = next((p for p in item.get('ports') or [] if p.get('name') == active), {})
+    description = item.get('description') or props.get('node.description') or item['name']
+    label = description
+    port_title = port.get('description') or ''
+    product = (port.get('properties') or {}).get('device.product.name')
+    profile = props.get('device.profile.name') or item['name'].rsplit('.', 1)[-1]
+    hdmi = re.search(r'hdmi-output-(\d+)', active)
+    extra = re.search(r'hdmi-[\w-]*extra(\d+)', profile)
+    port_number = re.search(r'(?:HDMI|DisplayPort)\s*([0-9]+)', port_title)
+    if hdmi or extra or profile.startswith('hdmi-') or 'HDMI' in port_title:
+        # Pulse numbers hdmi-output-0 and hdmi-stereo-extra1 from zero.
+        # These are audio routes, not necessarily physical HDMI sockets.
+        number = int(port_number.group(1)) if port_number else 1
+        if hdmi or extra:
+            number = int((hdmi or extra).group(1)) + 1
+        route = f'HDMI / DP {number}'
+        if not product:
+            product = props.get('alsa.name') or props.get('api.alsa.pcm.name')
+        if product and re.match(r'^(?:HDMI|DisplayPort|DP)(?:\s*\d+)?$', product, re.I):
+            product = None
+        label = f'{route} · {product}' if product else route
+    elif port_title and port_title.lower() in ('speakers', 'headphones', 'internal microphone'):
+        label = re.sub(r'\s+(?:Analog Stereo|Digital Stereo|Stereo|Mono)$', '', description)
+        if port_title.lower() not in label.lower():
+            label = f'{port_title} · {label}'
+    else:
+        label = re.sub(r'\s+Analog Stereo$', '', description)
+    return dict(label=label, available=port.get('availability') not in
+                ('no', 'not available', 'unavailable'))
+
+
+def _distinguish(devices):
+    # Keep a distinguishing prefix even when the UI only fits a few words.
+    # Sort IDs for fallback numbering so a reordered poll keeps its labels.
+    groups = {}
+    for device in devices:
+        groups.setdefault(device['label'][:22].casefold(), []).append(device)
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        for index, device in enumerate(sorted(group, key=lambda d: d['id']), 1):
+            key, label = device['id'], device['label']
+            if len(label) + len(key) < 21:
+                device['label'] = f'{label} ({key})'
+            else:
+                device['label'] = f'{index} · {label}'
+
+
+def audio_labels(items: list[dict]) -> dict[str, str]:
+    """Map filtered pactl JSON items to the same labels as Sound settings."""
+    devices = [dict(id=item['name'], **_route(item)) for item in items]
+    _distinguish(devices)
+    return {d['id']: d['label'] for d in devices}
+
+
 def audio_devices(kind: str, *, runner=command) -> dict:
     """List PulseAudio/PipeWire sinks or microphone sources (excluding monitors)."""
     if kind not in ('sink', 'source'):
@@ -49,8 +111,8 @@ def audio_devices(kind: str, *, runner=command) -> dict:
         name = item['name']
         if kind == 'source' and (
             name.endswith('.monitor')
-            or item.get('properties', {}).get('device.class') == 'monitor'
-            or item.get('monitor_of_sink') not in (None, 'n/a', 4294967295)
+            or (item.get('properties') or {}).get('device.class') == 'monitor'
+            or item.get('monitor_of_sink') not in (None, 'n/a', 4294967295, '4294967295')
         ):
             continue
         vol_map = item.get('volume') or {}
@@ -58,16 +120,12 @@ def audio_devices(kind: str, *, runner=command) -> dict:
         percent = max(0, min(100, round(raw_vol * 100 / 65536)))
         available.append(dict(
             id=name,
-            label=item.get('description') or name,
+            **_route(item),
+            index=item.get('index'),
             volume=percent,
             mute=bool(item.get('mute')),
         ))
-    counts: dict[str, int] = {}
-    for device in available:
-        counts[device['label']] = counts.get(device['label'], 0) + 1
-    for device in available:
-        if counts[device['label']] > 1 and device['label'] != device['id']:
-            device['label'] = f"{device['label']} ({device['id']})"
+    _distinguish(available)
     selected = next((d for d in available if d['id'] == default), None)
     return dict(devices=available, selected=selected)
 
@@ -80,11 +138,11 @@ def audio_request(data: dict, key: str, value) -> tuple[str, ...]:
     group = data.get(kind) or {}
     devices = group.get('devices') or []
     if action == 'device':
-        if not any(d['id'] == value for d in devices):
+        if not any(d['id'] == value and d.get('available', True) for d in devices):
             raise ValueError(f'Unknown {kind} device: {value}')
         return 'pactl', 'set-default-' + kind, str(value)
     selected = group.get('selected')
-    if not selected:
+    if not selected or not selected.get('available', True):
         raise ValueError(f'No selected {kind} device')
     name = selected['id']
     if action == 'volume' and isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -162,7 +220,9 @@ def discover_webcams(
     found = []
     for item in raw_found:
         label = item['name']
-        if counts[label] > 1:
+        if counts[label] > 1 and len(label)>18:
+            label = f"{item['node']} · {label}"
+        elif counts[label] > 1:
             label = f"{label} ({item['node']})"
         found.append({
             'id': item['device'],
@@ -297,7 +357,7 @@ def format_tooltip(data: dict) -> str:
     mute = bool(data.get('mute'))
     if vol is None and not sink:
         lines.append('Output: Unavailable')
-    elif mute or not vol:
+    elif mute:
         name = f" ({sink['label']})" if sink else ''
         lines.append(f'Output: Muted{name}')
     else:
@@ -306,7 +366,7 @@ def format_tooltip(data: dict) -> str:
 
     source = (data.get('source') or {}).get('selected')
     if source:
-        if source.get('mute') or not source.get('volume'):
+        if source.get('mute'):
             lines.append(f"Input: Muted ({source['label']})")
         else:
             lines.append(f"Input: {source['volume']}% ({source['label']})")
@@ -347,23 +407,34 @@ class _DevicePicker:
         self.icon = _symbolic_icon(icon_name)
         self.label = Gtk.Label(label=empty_text, xalign=0)
         self.label.set_ellipsize(Pango.EllipsizeMode.END)
-        self.label.set_max_width_chars(28)
+        self.label.set_max_width_chars(22)
         self.chevron = _symbolic_icon('pan-down')
         self.chevron.set_no_show_all(True)
-        btn_row.pack_start(self.icon, False, False, 0)
-        btn_row.pack_start(self.label, True, True, 0)
+        self.title = {'sink': 'Output', 'source': 'Input', 'webcam': 'Webcam'}[kind]
+        self.caption = Gtk.Label(label=self.title, xalign=0)
+        self.caption.get_style_context().add_class('media-section-title')
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        text.pack_start(self.caption, False, False, 0)
+        text.pack_start(self.label, False, False, 0)
+        if kind == 'webcam':
+            self.icon.set_size_request(40, -1)
+            btn_row.pack_start(self.icon, False, False, 0)
+        btn_row.pack_start(text, True, True, 0)
         btn_row.pack_end(self.chevron, False, False, 0)
         self.button.add(btn_row)
         self.box.pack_start(self.button, False, False, 0)
 
         self.revealer = Gtk.Revealer()
         self.revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-        self.revealer.set_transition_duration(120)
+        from notifications import TOKENS
+        animate = (Gtk.Settings.get_default().get_property('gtk-enable-animations')
+                   and os.getenv('LUMEN_REDUCED_MOTION', '').lower() not in ('yes', '1', 'true'))
+        self.revealer.set_transition_duration(TOKENS['motion']['value'][0] if animate else 0)
 
         self.scroller = Gtk.ScrolledWindow()
         self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroller.set_propagate_natural_height(True)
-        self.scroller.set_max_content_height(152)
+        self.scroller.set_max_content_height(6 * TOKENS['size']['row'])
         self.scroller.get_style_context().add_class('media-device-scroll')
 
         self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -378,8 +449,16 @@ class _DevicePicker:
         self.set_expanded(not self.expanded)
         if self.expanded and self.on_expand:
             self.on_expand(self)
+            self._focus(self.selected_id)
+
+    def _focus(self, key):
+        rows = [row for row in self.list_box.get_children() if row.get_sensitive()]
+        if rows:
+            next((row for row in rows if row.device_id == key), rows[0]).grab_focus()
 
     def set_expanded(self, expanded: bool):
+        if not expanded and self.expanded:
+            self.button.grab_focus()
         self.expanded = bool(expanded and self.devices)
         self.revealer.set_reveal_child(self.expanded)
         self.chevron.set_from_icon_name(
@@ -407,17 +486,23 @@ class _DevicePicker:
             self.label.set_text(self.empty_text)
             self.icon.set_from_icon_name((fallback_icon or self.icon_name) + '-symbolic', Gtk.IconSize.MENU)
 
+        status = group.get('error')
+        if not status and selected:
+            status = 'Offline' if not selected.get('available', True) else 'Muted' if selected.get('mute') else ''
+        self.caption.set_text(f'{self.title} · {status}' if status else self.title)
+        self.button.get_accessible().set_name(f'{self.caption.get_text()}, {self.label.get_text()}')
         has_devices = bool(devices)
         self.button.set_sensitive(has_devices)
         self.chevron.set_visible(has_devices)
         if not has_devices and self.expanded:
             self.set_expanded(False)
 
-        signature = [(d['id'], d['label']) for d in devices]
-        prev_signature = [(d['id'], d['label']) for d in self.devices]
+        signature = [(d['id'], d['label'], d.get('available', True)) for d in devices]
+        prev_signature = [(d['id'], d['label'], d.get('available', True)) for d in self.devices]
         if signature == prev_signature and selected_id == self.selected_id:
             return
 
+        focused = next((row.device_id for row in self.list_box.get_children() if row.has_focus()), None)
         self.devices = devices
         self.selected_id = selected_id
         for child in list(self.list_box.get_children()):
@@ -430,11 +515,14 @@ class _DevicePicker:
             item.get_style_context().add_class('media-device-row')
             if active:
                 item.get_style_context().add_class('active')
-            item.get_accessible().set_name(device['label'])
+            item.device_id = device['id']
+            item.set_sensitive(device.get('available', True))
+            title = device['label'] if item.get_sensitive() else 'Offline · ' + device['label']
+            item.get_accessible().set_name(title + (', selected' if active else ''))
             row_box = Gtk.Box(spacing=8)
             check = _symbolic_icon('object-select')
             check.set_opacity(1.0 if active else 0.0)
-            name = Gtk.Label(label=device['label'], xalign=0)
+            name = Gtk.Label(label=title, xalign=0)
             name.set_ellipsize(Pango.EllipsizeMode.END)
             name.set_max_width_chars(28)
             row_box.pack_start(check, False, False, 0)
@@ -444,19 +532,22 @@ class _DevicePicker:
             self.list_box.pack_start(item, False, False, 0)
 
         self.list_box.show_all()
+        if self.expanded and focused:
+            self._focus(focused)
 
 
 class MediaPopover:
     """Top-panel Media Controls popover: Output, Input, and Webcam selection + volume & mute."""
 
-    def __init__(self, anchor, *, on_volume, on_mute, on_device, on_settings):
+    def __init__(self, anchor, *, on_volume, on_mute, on_device, on_settings, on_test=None):
         self.anchor = anchor
         self.on_volume = on_volume
         self.on_mute = on_mute
         self.on_device = on_device
         self.on_settings = on_settings
         self.updating = False
-        self.timers: dict[str, int] = {'sink': 0, 'source': 0}
+        self.dragging = {}
+        self.confirmed = {}
         self.muted_state: dict[str, bool] = {'sink': False, 'source': False}
 
         self.popover = Gtk.Popover.new(anchor)
@@ -474,7 +565,6 @@ class MediaPopover:
         self.scales: dict[str, Gtk.Scale] = {}
         self.mute_buttons: dict[str, Gtk.Button] = {}
         self.mute_icons: dict[str, Gtk.Image] = {}
-        self.mute_labels: dict[str, Gtk.Label] = {}
 
         # 1. Output (speakers / headphones)
         self._build_audio_section(
@@ -498,17 +588,23 @@ class MediaPopover:
             empty_text='No microphone available',
         )
 
+        self.test_row = Gtk.Box(spacing=8)
+        self.test_button = Gtk.Button(label='Test microphone')
+        self.test_button.connect('clicked', lambda *_: on_test and on_test())
+        self.test_button.set_tooltip_text('Measure peaks for up to 9 seconds. Nothing is saved or played.')
+        self.test_row.pack_start(self.test_button, False, False, 0)
+        self.signal = Gtk.LevelBar.new_for_interval(0, 1)
+        self.signal.set_valign(Gtk.Align.CENTER)
+        self.signal.set_size_request(120, 16)
+        self.signal.connect('draw', self._draw_signal)
+        self.last_peak = self.hold = self.peak = 0
+        self.signal.get_accessible().set_name('Microphone signal')
+        self.test_row.pack_start(self.signal, True, True, 0)
+        self.test_row.show_all()
+        self.test_row.set_no_show_all(True)
+        self.signal.set_no_show_all(True)
+        root.pack_start(self.test_row, False, False, 0)
         root.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
-
-        # 3. Webcam
-        cam_header = Gtk.Box(spacing=8)
-        cam_title = Gtk.Label(label='Webcam', xalign=0)
-        cam_title.get_style_context().add_class('media-section-title')
-        self.webcam_note = Gtk.Label(label='No webcam', xalign=1)
-        self.webcam_note.get_style_context().add_class('note')
-        cam_header.pack_start(cam_title, True, True, 0)
-        cam_header.pack_end(self.webcam_note, False, False, 0)
-        root.pack_start(cam_header, False, False, 0)
 
         self.webcam_picker = _DevicePicker(
             'webcam', 'camera-web', 'No webcam detected', self._select_device, self._accordion
@@ -518,10 +614,10 @@ class MediaPopover:
 
         root.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
 
-        # 4. Settings footer
-        self.settings_button = Gtk.Button(label='Sound & Media settings…')
+        # Settings footer
+        self.settings_button = Gtk.Button(label='Sound settings…')
         self.settings_button.get_style_context().add_class('media-settings-btn')
-        self.settings_button.connect('clicked', lambda *_: self.on_settings())
+        self.settings_button.connect('clicked', self._settings)
         root.pack_start(self.settings_button, False, False, 0)
 
         # Convenient aliases for tests and callers
@@ -537,42 +633,62 @@ class MediaPopover:
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
 
         header = Gtk.Box(spacing=8)
-        heading = Gtk.Label(label=title, xalign=0)
-        heading.get_style_context().add_class('media-section-title')
-        header.pack_start(heading, True, True, 0)
-
+        picker = _DevicePicker(kind, device_icon, empty_text, self._select_device, self._accordion)
+        picker.box.remove(picker.button)
         mute_btn = Gtk.Button()
         mute_btn.get_style_context().add_class('media-mute')
         mute_btn.get_accessible().set_name(f'Mute {title.lower()}')
-        mute_row = Gtk.Box(spacing=5)
         m_icon = _symbolic_icon(mute_icon)
-        m_label = Gtk.Label(label='Mute')
-        mute_row.pack_start(m_icon, False, False, 0)
-        mute_row.pack_start(m_label, False, False, 0)
-        mute_btn.add(mute_row)
+        mute_btn.set_size_request(44, 44)
+        mute_btn.add(m_icon)
         mute_btn.connect('clicked', lambda _, k=kind: self._toggle_mute(k))
-        header.pack_end(mute_btn, False, False, 0)
+        header.pack_start(mute_btn, False, False, 0)
+        header.pack_start(picker.button, True, True, 0)
         section.pack_start(header, False, False, 0)
 
         scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
-        scale.set_draw_value(True)
-        scale.set_value_pos(Gtk.PositionType.RIGHT)
+        scale.set_draw_value(False)
         scale.set_hexpand(True)
-        scale.set_size_request(240, -1)
-        scale.get_accessible().set_name(f'{title} volume')
-        scale.connect('format-value', lambda _, v: f'{v:.0f}%')
+        scale.set_size_request(150, 32)
+        scale.get_accessible().set_name('Output volume' if kind == 'sink' else 'Input gain')
         scale.connect('value-changed', lambda w, k=kind: self._scale_changed(k, w))
-        section.pack_start(scale, False, False, 0)
+        scale.connect('button-press-event', self._press, kind)
+        scale.connect('button-release-event', self._release, kind)
+        value = Gtk.Entry(width_chars=3, max_length=3, xalign=1)
+        value.set_input_purpose(Gtk.InputPurpose.DIGITS)
+        def restore(*_):
+            value.set_text(str(round(scale.get_value())) if scale.get_sensitive() else '–')
+            return False
+        def apply(*_):
+            text = value.get_text()
+            if text.isdecimal() and int(text) <= 100:
+                scale.set_value(int(text))
+                scale.grab_focus()
+            restore()
+        scale.connect('value-changed', restore)
+        scale.connect('notify::sensitive', restore)
+        value.connect('activate', apply)
+        value.connect('focus-out-event', restore)
+        restore()
+        value.get_accessible().set_name(f'{title} percent')
+        scale.bind_property('sensitive', value, 'sensitive')
+        line = Gtk.Box(spacing=4)
+        line.pack_start(scale, True, True, 0)
+        line.pack_start(value, False, False, 0)
+        line.pack_start(Gtk.Label(label='%'), False, False, 0)
+        section.pack_start(line, False, False, 0)
 
-        picker = _DevicePicker(kind, device_icon, empty_text, self._select_device, self._accordion)
         section.pack_start(picker.box, False, False, 0)
 
         self.scales[kind] = scale
         self.mute_buttons[kind] = mute_btn
         self.mute_icons[kind] = m_icon
-        self.mute_labels[kind] = m_label
         self.pickers[kind] = picker
         parent.pack_start(section, False, False, 0)
+
+    def _settings(self, *_):
+        self.popdown()
+        self.on_settings()
 
     def _accordion(self, opened: _DevicePicker):
         for picker in self.pickers.values():
@@ -581,11 +697,23 @@ class MediaPopover:
 
     def _on_key_press(self, _, event):
         if event.keyval == Gdk.KEY_Escape:
+            if self.dragging:
+                for kind in self.dragging:
+                    self.dragging[kind] = None
+                    self.scales[kind].set_value(self.confirmed[kind])
+                return True
+            for picker in self.pickers.values():
+                if picker.expanded:
+                    picker.set_expanded(False)
+                    return True
             self.popdown()
             return True
         return False
 
     def _on_closed(self, *_):
+        for kind in self.dragging:
+            self.scales[kind].set_value(self.confirmed[kind])
+        self.dragging.clear()
         self.anchor.set_has_tooltip(True)
         for picker in self.pickers.values():
             if picker.expanded:
@@ -597,12 +725,10 @@ class MediaPopover:
         ctx = btn.get_style_context()
         if muted:
             ctx.add_class('muted')
-            self.mute_labels[kind].set_text('Unmute')
             btn.set_tooltip_text(f"Unmute {'output' if kind == 'sink' else 'microphone'}")
             btn.get_accessible().set_name(f"Unmute {'output' if kind == 'sink' else 'input'}")
         else:
             ctx.remove_class('muted')
-            self.mute_labels[kind].set_text('Mute')
             btn.set_tooltip_text(f"Mute {'output' if kind == 'sink' else 'microphone'}")
             btn.get_accessible().set_name(f"Mute {'output' if kind == 'sink' else 'input'}")
         self.mute_icons[kind].set_from_icon_name(
@@ -616,31 +742,69 @@ class MediaPopover:
             scale_ctx.remove_class('muted')
 
     def _toggle_mute(self, kind: str):
-        if self.updating:
+        if self.updating or not self.mute_buttons[kind].get_sensitive():
             return
         new_muted = not self.muted_state[kind]
         self._set_mute_visual(kind, new_muted, round(self.scales[kind].get_value()))
         self.on_mute(kind, new_muted)
 
     def _scale_changed(self, kind: str, scale):
-        if self.updating:
+        if self.updating or not scale.get_sensitive():
             return
         level = max(0, min(100, round(scale.get_value())))
         self.mute_icons[kind].set_from_icon_name(
             volume_icon_name(level, self.muted_state[kind], kind=kind) + '-symbolic',
             Gtk.IconSize.MENU,
         )
-        if self.timers[kind]:
-            GLib.source_remove(self.timers[kind])
-        self.timers[kind] = GLib.timeout_add(90, self._commit_volume, kind, level)
+        if kind not in self.dragging:
+            self.on_volume(kind, level)
 
-    def _commit_volume(self, kind: str, level: int):
-        self.timers[kind] = 0
-        self.on_volume(kind, level)
+    def _press(self, scale, event, kind):
+        self.dragging[kind] = self.pickers[kind].selected_id
         return False
 
+    def _release(self, scale, event, kind):
+        device = self.dragging.pop(kind, None)
+        if device and device == self.pickers[kind].selected_id:
+            self.on_volume(kind, round(scale.get_value()))
+        else:
+            self.updating = True
+            scale.set_value(self.confirmed[kind])
+            self.updating = False
+        return False
+
+    def show_peak(self, value):
+        from notifications import TOKENS
+        now = time.monotonic()
+        sample = value / 255
+        rate = 1000 / TOKENS['media']['peakDecayMs']
+        level = max(sample, self.signal.get_value() - (now-self.last_peak)*rate)
+        if sample >= self.peak:
+            self.peak = sample
+            self.hold = now + TOKENS['media']['peakHoldMs']/1000
+        elif now > self.hold:
+            self.peak = max(level, self.peak - (now-max(self.last_peak, self.hold))*rate)
+        self.last_peak = now
+        animate = self.input_picker.revealer.get_transition_duration()
+        self.signal.set_value(level if animate else sample)
+        self.signal.queue_draw()
+
+    def _draw_signal(self, widget, context):
+        from notifications import TOKENS
+        count = TOKENS['media']['levelTicks']
+        width = widget.get_allocated_width()/count
+        color = widget.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+        for i in range(count):
+            held = i < self.peak*count <= i+1
+            alpha = 1 if held else .8 if i < widget.get_value()*count else .15
+            context.set_source_rgba(color.red, color.green, color.blue, alpha)
+            context.rectangle(round(i*width), 0, int(width)-2, widget.get_allocated_height())
+            context.fill()
+        return True
+
     def _select_device(self, kind: str, device_id: str):
-        if self.updating:
+        if (self.updating or not any(d['id'] == device_id and d.get('available', True)
+                                    for d in self.pickers[kind].devices)):
             return
         self.on_device(kind, device_id)
 
@@ -654,6 +818,11 @@ class MediaPopover:
     def popup(self):
         self.anchor.set_has_tooltip(False)
         self.popover.show_all()
+        monitor = self.anchor.get_display().get_monitor_at_window(self.anchor.get_window())
+        if monitor:
+            space = monitor.get_geometry().height - self.popover.get_preferred_height()[1] - 64
+            for picker in self.pickers.values():
+                picker.scroller.set_max_content_height(max(36, min(216, space)))
         self.popover.popup()
 
     def popdown(self):
@@ -665,28 +834,33 @@ class MediaPopover:
             for kind in ('sink', 'source'):
                 group = data.get(kind) or {}
                 selected = group.get('selected')
-                has_selected = selected is not None
+                has_selected = selected is not None and selected.get('available', True)
                 volume = selected['volume'] if has_selected else None
                 muted = bool(selected['mute']) if has_selected else False
 
+                self.confirmed[kind] = volume or 0
                 scale = self.scales[kind]
                 btn = self.mute_buttons[kind]
                 for control in (scale, btn):
                     control.set_sensitive(has_selected)
                     control.set_opacity(1.0 if has_selected else 0.45)
-                if not self.timers[kind]:
+                if kind in self.dragging and (not has_selected or self.dragging[kind] != selected['id']):
+                    self.dragging[kind] = None
+                if not self.dragging.get(kind):
                     scale.set_value(volume or 0)
                 self._set_mute_visual(kind, muted, volume)
                 self.pickers[kind].update(group)
 
             cam_group = data.get('webcam') or {}
-            cams = cam_group.get('devices') or []
-            if not cams:
-                self.webcam_note.set_text('Unavailable')
-            elif len(cams) == 1:
-                self.webcam_note.set_text('1 device')
-            else:
-                self.webcam_note.set_text(f'{len(cams)} devices')
+            source = data.get('source') or {}
+            testing = bool(source.get('testing'))
+            self.test_row.set_visible(bool(source.get('can_test')))
+            self.test_button.set_label('Stop test' if testing else 'Test microphone')
+            self.test_button.set_sensitive(testing or (self.input_scale.get_sensitive() and not self.muted_state['source']))
+            self.signal.set_visible(testing)
+            if not testing:
+                self.signal.set_value(0)
+                self.last_peak = self.hold = self.peak = 0
             self.webcam_picker.update(cam_group, fallback_icon='camera-disabled')
         finally:
             self.updating = False

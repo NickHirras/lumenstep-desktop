@@ -957,13 +957,16 @@ popover button.media-mute.muted label,
 popover button.media-mute.muted image {{
     color: {c['error_fg']};
 }}
+popover button.media-settings-btn,
 popover button.media-selector {{
-    background: {c['card_bg']};
+    background: transparent;
     color: {c['fg']};
-    border: 1px solid {c['card_border']};
+    font-weight: 600;
+    border: 1px solid transparent;
     border-radius: 8px;
     padding: 6px 10px;
 }}
+popover button.media-settings-btn:hover,
 popover button.media-selector:hover {{
     background: {c['btn_bg']};
 }}
@@ -978,6 +981,10 @@ popover button.media-selector:disabled {{
 popover button.media-selector:disabled label,
 popover button.media-selector:disabled image {{
     color: {c['disabled_fg']};
+}}
+popover button.media-selector label.media-section-title {{
+    color: {c['fg_note']};
+    font-weight: 400;
 }}
 popover .media-device-scroll {{
     background: {c['card_bg']};

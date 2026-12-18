@@ -82,6 +82,22 @@ class ControlTests(unittest.TestCase):
         self.controls.tick()
         self.assertIsNone(self.controls.output)
 
+    def test_microphone_test_requires_current_instance_and_stops_on_dismiss(self):
+        self.mic['index'] = 32
+        self.settings.data['source']['can_test'] = True
+        self.indicator('sound')
+        self.settings.stop_microphone.reset_mock()
+        message = dict(kind='mediaControls', action='test', key='source', device='mic', serial=1, value=32)
+        self.controls.dispatch(dict(message, device='removed'))
+        self.controls.dispatch(dict(message, value=31))
+        self.settings.test_microphone.assert_not_called()
+        self.controls.dispatch(message)
+        self.settings.test_microphone.assert_called_once()
+        self.controls.dispatch(dict(message, action='dismiss'))
+        self.settings.stop_microphone.assert_called_once()
+        self.controls.dispatch(message)
+        self.settings.test_microphone.assert_called_once()
+
     def test_capture_keeps_the_service_snapshot_and_cancels_once(self):
         done = Mock()
         outputs = [dict(x=0, y=0, width=1280, height=720)]
@@ -106,6 +122,34 @@ class ControlTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('LUMEN_PODMAN_INTEGRATION'), 'Requires private headless labwc')
 class ControlIntegration(unittest.TestCase):
+    def test_failed_change_refreshes_without_retrying_on_default(self):
+        import settings
+        service = settings.Settings.__new__(settings.Settings)
+        service.media_errors, service.level_writes = {}, {}
+        service.mic_test, service.revision = None, 0
+        service.desktop, service.sound, service.media_popover = Mock(), Mock(), Mock()
+        service.pool, service.refresh_once = Mock(), Mock()
+        service.pool.submit.side_effect = lambda job: job()
+        device = dict(id='usb', label='Studio', volume=62, mute=True)
+        service.data = dict(source=dict(devices=[device], selected=device))
+        with patch.object(settings, 'AUDIO', True), patch.object(settings, 'command') as command, \
+                patch.object(settings.GLib, 'idle_add', side_effect=lambda fn, *args: fn(*args)):
+            command.side_effect = OSError('unplugged')
+            service.set_media_volume('source', 20)
+            command.assert_called_once_with('pactl', 'set-source-volume', 'usb', '20%')
+            self.assertTrue(device['mute'])
+            self.assertIn('source', service.media_errors)
+            service.refresh_once.assert_called_once()
+            service.data['source']['selected'] = None
+            service.refresh = Mock()
+            service.set_media_mute('source', False)
+            command.assert_called_once()
+            service.data['source']['selected'] = device
+            command.side_effect = None
+            service.set_media_mute('source', False)
+            self.assertNotIn('source', service.media_errors)
+            command.assert_called_with('pactl', 'set-source-mute', 'usb', '0')
+
     def test_media_and_capture(self):
         import capture
         with patch.dict(os.environ, LUMEN_NATIVE='1', LUMEN_SHELL_UI='appkit'):
@@ -161,7 +205,28 @@ class ControlIntegration(unittest.TestCase):
             subprocess.run(['wtype', '-s', '120', '-k', 'Tab', '-s', '100', '-k', 'Tab',
                             '-s', '100', '-k', 'Right'], check=True)
             pump(2, lambda: set_volume.called)
-            set_volume.assert_called_once_with('sink', 40)
+            set_volume.assert_called_once_with('sink', 36)
+            subprocess.run(['wtype', '-s', '80', '64', '-k', 'Return'], check=True)
+            pump(2, lambda: set_volume.call_count == 2)
+            set_volume.assert_called_with('sink', 64)
+            # Right output, center of the output slider. Only release sends
+            # an edit. A new default invalidates the gesture before release.
+            def point(x, y):
+                move(f"{round(800+800*x/right['width'])} {round(1000*y/right['height'])}")
+
+            point(375, 126)
+            move('down')
+            point(470, 126)
+            self.assertEqual(set_volume.call_count, 2)
+            move('up')
+            pump(2, lambda: set_volume.call_count == 3)
+            move('down')
+            replacement = dict(speaker, id='replacement')
+            desktop.settings.data['sink'] = dict(devices=[replacement], selected=replacement)
+            layers.controls.tick()
+            pump(.25)
+            move('up')
+            self.assertEqual(set_volume.call_count, 3)
             subprocess.run(['wtype', '-s', '80', '-k', 'Escape'], check=True)
             pump(2, lambda: layers.controls.output is None)
 

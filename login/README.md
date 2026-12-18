@@ -106,6 +106,8 @@ System Settings → Power shows battery charge, AC power, brightness and lid inf
 
 Use the top-panel **Media Controls** popover or **System Settings → Sound** to choose the default output, microphone and webcam devices and adjust output and microphone volume and mute/unmute separately. Playback monitors are excluded from microphone choices. Webcam enumeration reads V4L2 sysfs passively without opening `/dev/video*` hardware, persists personal selections to `~/.config/lumenstep-media.json` and requests WirePlumber's default video source when available. Some applications keep their own device selection.
 
+Open the panel speaker and choose **Test microphone** to check the selected unmuted input for up to nine seconds. The test displays signal peaks without saving or playing audio. Choose **Stop test** or close the panel to end it early. Changing or muting the input, unplugging it or locking the session also ends the check. The test requires a local PulseAudio-compatible service with a verifiable device identity.
+
 [Music](../music/README.md) uses the PulseAudio service and keeps the selected output during playback. To switch outputs, pause, select the new default and resume. Reconnecting a lost output leaves Music paused.
 
 In an installed personal session, open **System Settings → Network → Scan for Wi-Fi** to scan and join a visible open or WPA personal network. Use **Saved networks** to reconnect or forget a profile. New connections request a user-private profile. Use **Manage connections…** for hidden networks and enterprise authentication.

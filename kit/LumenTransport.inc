@@ -118,3 +118,190 @@ static NSString *LMPlaybackClock(double seconds) {
     [path closePath]; [path fill];
 }
 @end
+
+@implementation LMLevelSlider
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        [self setMinValue:0];
+        [self setMaxValue:100];
+        [self setEnabled:NO];
+    }
+    return self;
+}
+- (void)dealloc { [route release]; [super dealloc]; }
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isEditingLevel { return trackingLevel || digits; }
+- (void)cancelLevel {
+    trackingLevel = NO;
+    digits = 0;
+    [self setIntegerValue:confirmed];
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)resignFirstResponder { [self cancelLevel]; return YES; }
+- (void)displayLevel:(NSInteger)value muted:(BOOL)state identity:(id)key {
+    confirmed = MAX(0, MIN(100, value));
+    if (![key isEqual:route]) {
+        [key retain]; [route release]; route = key;
+        [self cancelLevel];
+        LMSpringTarget(&position, confirmed, LMMotionNow(), YES);
+    }
+    [self setEnabled:route != nil];
+    muted = state;
+    if (![self isEditingLevel]) [self setIntegerValue:confirmed];
+    [self setNeedsDisplay:YES];
+}
+- (NSString *)accessibilityLabel { return [self toolTip]; }
+- (NSString *)accessibilityValue {
+    return [NSString stringWithFormat:@"%ld%%%@", (long)[self integerValue], muted ? @", muted" : @""];
+}
+- (BOOL)lumenAccessibilitySetValue:(double)value {
+    if (![self isEnabled] || !isfinite(value) || trackingLevel) return NO;
+    digits = 0;
+    confirmed = round(MAX(0, MIN(100, value)));
+    return [super lumenAccessibilitySetValue:confirmed];
+}
+- (NSRect)rail {
+    NSRect b = NSInsetRect([self bounds], LMSpace3, 0);
+    return NSMakeRect(NSMinX(b), NSMidY(b)-LMSizeSliderTrack/2,
+                      MAX(1, NSWidth(b)-LMSpace9-LMSpace2), LMSizeSliderTrack);
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (!trackingLevel) return;
+    NSRect r = [self rail];
+    CGFloat x = [self convertPoint:[event locationInWindow] fromView:nil].x;
+    [self setIntegerValue:round(MAX(0, MIN(100, (x-NSMinX(r))*100/NSWidth(r))))];
+    LMSpringTarget(&position, [self integerValue], LMMotionNow(), YES);
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (![self isEnabled]) return;
+    [[self window] makeFirstResponder:self];
+    if ([self convertPoint:[event locationInWindow] fromView:nil].x > NSMaxX([self rail])+LMSpace4) {
+        digits = -1;  // Select the number for replacement without changing gain.
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    digits = 0;
+    trackingLevel = YES;
+    [self mouseDragged:event];
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (!trackingLevel) return;
+    [self mouseDragged:event];
+    trackingLevel = NO;
+    [self lumenAccessibilitySetValue:[self integerValue]];
+    [self setNeedsDisplay:YES];
+}
+- (void)scrollWheel:(NSEvent *)event {
+    if ([event deltaY]) [self lumenAccessibilitySetValue:[self integerValue]+([event deltaY]>0 ? 5 : -5)];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *keys = [event charactersIgnoringModifiers];
+    if (![keys length] || ![self isEnabled]) return;
+    unichar c = [keys characterAtIndex:0];
+    if (c == 27) [self cancelLevel];
+    else if (trackingLevel) return;
+    else if (c >= '0' && c <= '9') {
+        if (digits <= 0 || digits == 3) digits = draft = 0;
+        draft = MIN(100, draft*10+c-'0');
+        digits++;
+    } else if (c == NSDeleteCharacter || c == NSBackspaceCharacter) {
+        if (digits > 0) { digits--; draft /= 10; }
+    } else if (c == '\r' || c == '\n') {
+        if (digits > 0) [self lumenAccessibilitySetValue:draft];
+        else digits = -1;
+    } else [super keyDown:event];
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    BOOL enabled = [self isEnabled], reduced = LMReducedMotion();
+    NSTimeInterval now = LMMotionNow();
+    LMSpringTarget(&position, [self integerValue], now, trackingLevel || reduced);
+    LMSpringTarget(&grip, trackingLevel, now, reduced);
+    if (position.end || grip.end) LMRequestFrame(self, &requested);
+    NSRect r = [self rail];
+    CGFloat x = round(NSMinX(r)+NSWidth(r)*position.value/100.);
+    CGFloat y = NSMidY(r), radius = NSHeight(r)/2;
+    NSColor *ink = muted ? LMColorMuted() : LMColorAccent();
+    [LMRawColor(p.track) set];
+    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] fill];
+    if (enabled) {
+        [ink set];
+        NSRect fill = r; fill.size.width = x-NSMinX(r);
+        if (!NSIsEmptyRect(fill)) [[NSBezierPath bezierPathWithRoundedRect:fill xRadius:radius yRadius:radius] fill];
+        // Fixed graduations indicate gain. Only the thumb responds to pressure.
+        for (int i=0; i<=LMMediaLevelTicks; i++) {
+            CGFloat tick = round(NSMinX(r)+NSWidth(r)*i/LMMediaLevelTicks);
+            [(tick <= x ? ink : LMRawColor(p.outline)) set];
+            NSRectFill(NSMakeRect(tick,y+LMSpace1,LMStrokeRule,i%5 ? 2 : 4));
+        }
+        CGFloat d = LMSizeThumb+LMSpace1*grip.value;
+        NSRect thumb = NSMakeRect(x-d/2,y-d/2,d,d);
+        [ink set];
+        [[NSBezierPath bezierPathWithOvalInRect:thumb] fill];
+        [LMColorSurfaceBg() set];
+        [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(thumb,LMSpace1,LMSpace1)] fill];
+    }
+    NSString *label = enabled ? [NSString stringWithFormat:@"%ld%%",
+        (long)(digits>0 ? draft : [self integerValue])] : @"–";
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeActionSize,YES),
+        NSFontAttributeName, digits ? LMColorAccentText() : (enabled ? LMColorInk() : LMColorMuted()),
+        NSForegroundColorAttributeName, nil];
+    NSSize size = [label sizeWithAttributes:attrs];
+    if (digits) {
+        [LMColorAccentSoft() set];
+        NSRect field = NSMakeRect(NSMaxX(r)+LMSpace4,y-LMSpace3,LMSpace9,LMSpace6);
+        [[NSBezierPath bezierPathWithRoundedRect:field xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
+    }
+    [label drawAtPoint:NSMakePoint(NSMaxX([self bounds])-LMSpace2-ceil(size.width),round(y-size.height/2))
+         withAttributes:attrs];
+    if ([[self window] firstResponder] == self) {
+        NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds],1,1)
+            xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        [outline setLineWidth:LMStrokeFocus]; [LMColorAccentText() set]; [outline stroke];
+    }
+}
+@end
+
+@implementation LMPeakMeter
+- (NSString *)accessibilityRole { return NSAccessibilityProgressIndicatorRole; }
+- (void)reset {
+    measured = NO;
+    last = hold = level = peak = 0;
+    [self setNeedsDisplay:YES];
+}
+- (double)level { return level; }
+- (double)peak { return peak; }
+- (NSString *)accessibilityLabel { return [self toolTip]; }
+- (NSString *)accessibilityValue {
+    return measured ? [NSString stringWithFormat:@"Peak %.0f%%",100*peak] : @"Waiting for signal";
+}
+- (void)observePeak:(double)value at:(NSTimeInterval)time {
+    if (!isfinite(value) || !isfinite(time) || time < last) return;
+    double sample = MAX(0, MIN(1, value)), rate = 1000./LMMediaPeakDecayMs;
+    double previous = level, marker = peak;
+    level = LMReducedMotion() ? sample : MAX(sample,level-(time-last)*rate);
+    if (sample >= peak) {
+        peak = sample;
+        hold = time+LMMediaPeakHoldMs/1000.;
+    } else if (time > hold) {
+        peak = MAX(level,peak-(time-MAX(last,hold))*rate);
+    }
+    if (!measured || previous != level || marker != peak) [self setNeedsDisplay:YES];
+    last = time;
+    measured = YES;
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRect b = [self bounds];
+    CGFloat step = NSWidth(b)/LMMediaLevelTicks;
+    for (int i=0; i<LMMediaLevelTicks; i++) {
+        BOOL held = measured && peak>0 && i==ceil(peak*LMMediaLevelTicks)-1;
+        [(held ? LMColorInk() : i<level*LMMediaLevelTicks ?
+          LMRawColor(LMPaletteCurrent().success) : LMRawColor(LMPaletteCurrent().track)) set];
+        NSRect cell = NSMakeRect(round(i*step),NSMidY(b)-LMSpace2,MAX(1,floor(step)-2),LMSpace4);
+        [[NSBezierPath bezierPathWithRoundedRect:cell xRadius:2 yRadius:2] fill];
+    }
+}
+@end

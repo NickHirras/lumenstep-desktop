@@ -1,0 +1,30 @@
+# Media Controls
+
+Open the panel speaker to adjust sound or choose a device. Keep output first, input second and webcam last. Leave Sound settings within reach. Scrolling the speaker changes output by five percentage points. A zero setting and a muted device are different states.
+
+## Adjust a level
+
+Give each audio route a separate mute target, device disclosure and graduated slider with an editable percentage. Keep the gain visible while muted. Mark mute in words and on the symbol. Never unmute on a gain change. Use a check for the selected device and an independent ring for keyboard focus.
+
+Use [LMLevelSlider](../../kit/LumenTransport.h) for a percentage with one-point precision. The thumb follows the pointer exactly. Its grip grows by one track thickness on press and settles on release. Keyboard and external changes update the number immediately and retarget the [shared spring](README.md#one-action-one-moving-detail) from its current position and velocity. Start a new device at its own value. Stop requesting frames at rest. Reduced motion places everything directly.
+
+Bind a drag to its starting device and instance. Release commits once. Escape cancels the preview. Left and Right change one point, Home and End reach the limits and typing a percentage followed by Return commits the exact setting. Expose the name, range, value and increment actions through AT-SPI.
+
+## Switch devices
+
+Open one list inline below its controls. Clip the rows at the moving edge and move adjoining controls with that edge. Keep text at its resting size. Reverse in place. Scroll a long list to the current route. Up and Down move focus, Return selects and Escape returns to the disclosure without a change.
+
+Lead with the active port and connected display when known. HDMI / DP numbers identify audio routes and need not match socket markings. Never infer a display from enumeration order. Give remaining collisions a short distinguishing prefix. Keep the full device ID as the command target. Keep disconnected ports visible and disabled. On hotplug retain focus by identity, cancel stale edits and refresh after failures. Never retry a failed edit on the next default.
+
+## Test a microphone
+
+Opening the panel reads metadata only. Exclude playback monitors. The camera chooser never opens a video device. Only **Test microphone** starts sampling, with the selected, unmuted microphone pinned for that check. Offer **Stop test** in the same place. Stop on dismissal, mute, input change, disconnect, lock, error or timeout. Never record to disk, play back, change gain or unmute for a test.
+
+The percentage describes configured gain. Show measured signal separately, only during the test. Use [LMPeakMeter](../../kit/LumenTransport.h) with linear, normalized peak observations. Rise immediately, decay a full scale in 650 ms and hold the peak marker for 450 ms before decay. With reduced motion show the sampled level directly. Reset when measurement ends. Keep missing data distinct from silence and avoid announcing each sample.
+
+## Acceptance
+
+* Present four Radeon outputs, including one unavailable port, alongside a USB device. The first words distinguish all routes. Reorder them during selection and check the committed ID.
+* Drag, reverse and release. Repeat while changing the default. Check for one write in the first case and none in the second. Try typing 64, muting, adjusting, unmuting and handling a failed write.
+* Use the keyboard and AT-SPI in both appearances and at 2× with 480 logical units of height. Check that selection, focus, status and settings remain reachable with reduced motion.
+* With a private sound server verify no new stream on open. Test a known signal, mute, lock, remove the source and close the panel in separate runs. Confirm no surviving stream and no transfer to another input.

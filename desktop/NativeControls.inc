@@ -259,10 +259,184 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
 - (void)close:(NSString *)action;
 @end
 
+#import "../kit/LumenBar.inc"
+#import "../kit/LumenTransport.inc"
+
+static void mediaText(NSString *text, NSRect box, CGFloat size, BOOL bold, NSColor *color) {
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(size,bold),
+        NSFontAttributeName,color,NSForegroundColorAttributeName,nil];
+    NSString *fit = LMFit(text, NSWidth(box), attrs);
+    [fit drawAtPoint:NSMakePoint(NSMinX(box),round(NSMidY(box)-[fit sizeWithAttributes:attrs].height/2))
+      withAttributes:attrs];
+}
+
+static void mediaStroke(NSPoint a, NSPoint b) {
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    [path moveToPoint:a]; [path lineToPoint:b];
+    [path setLineWidth:2]; [path setLineCapStyle:NSRoundLineCapStyle]; [path stroke];
+}
+
+static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *transform = [NSAffineTransform transform];
+    [transform translateXBy:center.x yBy:center.y]; [transform scaleBy:scale]; [transform concat];
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    if (kind == 0) {
+        NSPoint points[] = {{-10,-4},{-6,-4},{0,-9},{0,9},{-6,4},{-10,4}};
+        [path appendBezierPathWithPoints:points count:6]; [path closePath]; [path fill];
+        if (!muted) {
+            for (int r=5; r<=10; r+=5) {
+                NSBezierPath *wave = [NSBezierPath bezierPath];
+                [wave appendBezierPathWithArcWithCenter:NSZeroPoint radius:r startAngle:-45 endAngle:45];
+                [wave setLineWidth:2]; [wave setLineCapStyle:NSRoundLineCapStyle]; [wave stroke];
+            }
+        } else {
+            mediaStroke(NSMakePoint(4,-3),NSMakePoint(10,3));
+            mediaStroke(NSMakePoint(4,3),NSMakePoint(10,-3));
+        }
+    } else if (kind == 1) {
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(-3,-10,6,13) xRadius:3 yRadius:3] fill];
+        [path appendBezierPathWithArcWithCenter:NSMakePoint(0,-1) radius:7 startAngle:0 endAngle:180];
+        [path setLineWidth:2]; [path stroke];
+        mediaStroke(NSMakePoint(0,6),NSMakePoint(0,10));
+        if (muted) mediaStroke(NSMakePoint(-9,9),NSMakePoint(9,-9));
+    } else if (kind == 2) {
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(-10,-7,14,14) xRadius:3 yRadius:3] fill];
+        NSPoint points[] = {{6,-3},{11,-6},{11,6},{6,3}};
+        [path appendBezierPathWithPoints:points count:4]; [path closePath]; [path fill];
+    } else {
+        for (int i=-1; i<=1; i++) {
+            mediaStroke(NSMakePoint(-8,i*6),NSMakePoint(8,i*6));
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(i ? -6 : 1,i*6-2.5,5,5)] fill];
+        }
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+// The layer owns the pointer grab, but the actual controls remain present
+// for AppKit focus and the AT-SPI bridge, with the same frames and actions.
+@interface MediaButton : NSButton {
+@public
+    BOOL over, held;
+    LMControlMotion motion;
+}
+@end
+@implementation MediaButton
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return [self isEnabled]; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)accessibilityPerformPress {
+    if (![self isEnabled]) return NO;
+    return [self sendAction:[self action] to:[self target]];
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRect b = [self bounds];
+    BOOL enabled = [self isEnabled];
+    LMControlUpdate(&motion,self,enabled,over,held,[self state]==NSOnState);
+    NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,1,1)
+        xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    if (motion.wash.value) {
+        [[LMColorAccentText() colorWithAlphaComponent:motion.wash.value] set]; [body fill];
+    }
+    if ([[self window] firstResponder] == self) {
+        [LMColorAccentText() set]; [body setLineWidth:LMStrokeFocus]; [body stroke];
+    }
+    if ([self tag] == 0 || [self tag] == 3) {
+        BOOL muted = [self state] == NSOnState;
+        NSColor *ink = !enabled ? LMColorMuted() : muted ? LMRawColor(LMPaletteCurrent().critical) : LMColorAccentText();
+        [[ink colorWithAlphaComponent:LMOpacityPressed] set];
+        [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(b,4,4)] fill];
+        [ink set];
+        mediaSymbol([self tag]/3,NSMakePoint(NSMidX(b),NSMidY(b)),muted,1-motion.press.value*LMSpringCompression);
+    } else if ([self tag] == 8) {
+        mediaText([self title], NSInsetRect(b,LMSpace3,0), LMTypeActionSize,YES,
+                  enabled ? LMColorAccentText() : LMColorMuted());
+    } else if ([self tag] == 7) {
+        [LMColorAccentText() set];
+        mediaSymbol(3,NSMakePoint(LMSpace5,NSMidY(b)),NO,1);
+        mediaText([self title],NSMakeRect(LMSpace8,0,NSWidth(b)-LMSpace8,NSHeight(b)),
+                  LMTypeActionSize,YES,LMColorAccentText());
+    }
+}
+@end
+
+@interface MediaRoute : MediaButton
+@end
+@implementation MediaRoute
+- (BOOL)accessibilityExpanded { return [self state] == NSOnState; }
+- (NSString *)accessibilityLabel {
+    return [NSString stringWithFormat:@"%@, %@",[self toolTip],[self title]];
+}
+- (void)drawRect:(NSRect)dirty {
+    // Route headings own the disclosure, separate from the adjacent mute.
+    NSRect b = [self bounds];
+    [super drawRect:dirty];
+    CGFloat x = LMSpace2;
+    if ([self tag] == 6) {
+        [LMColorMuted() set]; mediaSymbol(2,NSMakePoint(LMSpace6,NSMidY(b)),NO,1);
+        x += LMSizeHeader+LMSpace2;
+    }
+    CGFloat w = NSWidth(b)-x-LMSpace7;
+    mediaText([self toolTip],NSMakeRect(x,4,w,LMTypeCaptionHeight),LMTypeCaptionSize,NO,LMColorMuted());
+    mediaText([self title],NSMakeRect(x,20,w,LMTypeBodyHeight),LMTypeBodySize,YES,
+              [self isEnabled] ? LMColorInk() : LMColorMuted());
+    if ([self isEnabled]) {
+        [LMColorAccentText() set];
+        CGFloat y = NSMidY(b), d = 3-6*motion.thumb.value;
+        mediaStroke(NSMakePoint(NSWidth(b)-22,y-d), NSMakePoint(NSWidth(b)-16,y+d));
+        mediaStroke(NSMakePoint(NSWidth(b)-16,y+d), NSMakePoint(NSWidth(b)-10,y-d));
+    }
+}
+@end
+
+@interface MediaOption : MediaButton {
+@public NSString *device;
+}
+@end
+@implementation MediaOption
+- (void)dealloc { [device release]; [super dealloc]; }
+- (BOOL)accessibilitySelected { return [self state] == NSOnState; }
+- (void)drawRect:(NSRect)dirty {
+    NSRect b = [self bounds];
+    BOOL chosen = [self accessibilitySelected];
+    if (chosen) {
+        [LMColorAccentSoft() set];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,1,1)
+            xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+        [LMColorAccentText() set];
+        mediaStroke(NSMakePoint(12,18),NSMakePoint(16,22));
+        mediaStroke(NSMakePoint(16,22),NSMakePoint(24,13));
+    }
+    [super drawRect:dirty];
+    NSColor *ink = ![self isEnabled] ? LMColorMuted() : chosen ? LMColorAccentText() : LMColorInk();
+    mediaText([self title],NSMakeRect(LMSpace8,0,NSWidth(b)-LMSpace9,NSHeight(b)),LMTypeLabelSize,chosen,ink);
+}
+@end
+
+@interface MediaList : NSView
+{ int section; }
+- (void)setTag:(int)value;
+@end
+@implementation MediaList
+- (void)setTag:(int)value { section = value; }
+- (NSInteger)tag { return section; }
+- (BOOL)isFlipped { return YES; }
+@end
+
 @interface MediaCard : NSView {
     NativeControls *owner;
     NSArray *sections;
-    int serial, anchor, focus, hover, picker, first, drag;
+    int serial, anchor, picker, first;
+    NSControl *rows[9];
+    LMPeakMeter *meter;
+    MediaList *list;
+    MediaButton *hover, *pressed;
+    LMLevelSlider *drag;
+    LMSpring reveal[3];
+    NSTimer *frame;
+    NSRect card;
+    CGFloat lines[3], baseHeight;
 }
 - (void)update:(NSDictionary *)message;
 - (id)initWithOwner:(NativeControls *)controller;
@@ -302,269 +476,329 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
     [view update:message];
     popup = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-menu"
         layer:Overlay anchors:AllEdges zone:-1 bottom:0];
+    [popup setTitle:@"Media Controls"];
     [popup setAcceptsMouseMovedEvents:YES];
     [popup setKeyboardActive:YES];
+    [popup makeFirstResponder:view];
     [view release];
 }
 @end
 
 @implementation MediaCard
+- (BOOL)acceptsFirstResponder { return YES; }
 - (id)initWithOwner:(NativeControls *)controller {
-    self = [super initWithFrame:NSMakeRect(0, 0, 2, 2)];
+    self = [super initWithFrame:NSMakeRect(0,0,2,2)];
     owner = controller;
-    picker = hover = drag = focus = -1;
+    picker = -1;
+    for (int i=0; i<9; i++) {
+        Class cls = i==1 || i==4 ? [LMLevelSlider class] :
+            i==2 || i==5 || i==6 ? [MediaRoute class] : [MediaButton class];
+        NSControl *row = [[cls alloc] initWithFrame:NSMakeRect(0,0,LMSizePopover,LMSizeRow)];
+        [row setTarget:self]; [row setAction:@selector(activate:)]; [row setTag:i];
+        [self addSubview:row]; rows[i] = row; [row release];
+    }
+    [(NSButton *)rows[7] setTitle:@"Sound settings…"];
+    meter = [[LMPeakMeter alloc] initWithFrame:NSZeroRect];
+    [meter setToolTip:@"Microphone signal"];
+    [self addSubview:meter]; [meter release];
+    list = [[MediaList alloc] initWithFrame:NSZeroRect];
+    [self addSubview:list]; [list release];
     return self;
 }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (NSDictionary *)section:(int)i { return [sections objectAtIndex:i]; }
 - (NSArray *)devices { return [[self section:picker] objectForKey:@"devices"]; }
-- (int)rowCount { return picker < 0 ? 8 : 1+(int)[[self devices] count]; }
-- (void)update:(NSDictionary *)message {
-    serial = number(message, @"serial");
-    anchor = number(message, @"x");
-    NSArray *updates = [message objectForKey:@"sections"];
-    NSMutableArray *next = [NSMutableArray array];
-    for (NSDictionary *section in updates) [next addObject:[[section mutableCopy] autorelease]];
-    // Ignore intermediate server levels while the thumb is held. A change
-    // of default device, on the other hand, cancels the drag immediately.
-    if (drag >= 0) {
-        NSDictionary *old = [self section:drag/3];
-        NSMutableDictionary *fresh = [next objectAtIndex:drag/3];
-        if ([[old objectForKey:@"selected"] isEqual:[fresh objectForKey:@"selected"]])
-            [fresh setObject:[old objectForKey:@"volume"] forKey:@"volume"];
-        else drag = -1;
+- (int)capacity {
+    CGFloat space = NSHeight([self bounds])-LMSizePanel-2*LMSpace2-baseHeight;
+    return MAX(1,MIN(7,(int)(space/LMSizeRow)));
+}
+- (void)arrange {
+    CGFloat width = MIN(LMSizeToast,NSWidth([self bounds])-LMSpace4);
+    if (width < 1) return;
+    CGFloat left = round(MAX(LMSpace2,MIN(anchor-width/2,NSWidth([self bounds])-width-LMSpace2)));
+    BOOL compact = NSHeight([self bounds]) < LMSizeSheet+4*LMSizeRow;
+    CGFloat gap = compact ? LMSpace1 : LMSpace2;
+    CGFloat x = left+LMSpace3, y = LMSizePanel+LMSpace2+(compact ? LMSpace1 : LMSpace3), w = width-2*LMSpace3;
+    CGFloat expansion = 0;
+    BOOL moving = NO;
+    for (int i=0; i<3; i++) {
+        if (i < 2) {
+            [rows[3*i] setFrame:NSMakeRect(x,y,LMSizeHeader,LMSizeHeader)];
+            [rows[3*i+2] setFrame:NSMakeRect(x+LMSizeHeader+LMSpace2,y,w-LMSizeHeader-LMSpace2,LMSizeHeader)];
+            y += LMSizeHeader+(compact ? 0 : LMSpace1);
+            CGFloat railHeight = compact ? LMSizeTarget : LMSizeRow;
+            [rows[3*i+1] setFrame:NSMakeRect(x,y,w,railHeight)];
+            y += railHeight;
+            if (i == 1 && ![rows[8] isHidden]) {
+                CGFloat testWidth = [meter isHidden] ? w : LMSizeHeader*2+LMSpace3;
+                [rows[8] setFrame:NSMakeRect(x,y,testWidth,LMSizeTarget)];
+                if (![meter isHidden])
+                    [meter setFrame:NSMakeRect(x+testWidth+LMSpace2,y,w-testWidth-LMSpace4,LMSizeTarget)];
+                y += LMSizeTarget;
+            }
+        } else {
+            [rows[6] setFrame:NSMakeRect(x,y,w,LMSizeHeader)];
+            y += LMSizeHeader;
+        }
+        moving |= LMSpringAdvance(&reveal[i], LMMotionNow());
+        CGFloat h = round(reveal[i].value);
+        if (i == picker || (picker < 0 && [list tag] == i)) {
+            [list setFrame:NSMakeRect(x,y,w,h)];
+            BOOL overflow = [[list subviews] count]>[self capacity];
+            int index = 0;
+            for (MediaOption *option in [list subviews]) {
+                int offset = index++ - first;
+                [option setFrame:NSMakeRect(0,offset*LMSizeRow,w-(overflow ? LMSpace2 : 0),LMSizeRow)];
+                [option setHidden:offset<0 || offset*LMSizeRow>=h];
+            }
+        }
+        expansion += h;
+        y += h+gap;
+        lines[i] = y;
+        y += gap;
     }
-    if (picker >= 0 && ![[self devices] isEqual:[[next objectAtIndex:picker] objectForKey:@"devices"]])
-        picker = first = focus = hover = -1;
-    [sections release];
-    sections = [next retain];
-    [self setNeedsDisplay:YES];
+    [rows[7] setFrame:NSMakeRect(x,y,w,LMSizeRow)];
+    NSRect oldCard = card;
+    CGFloat top = LMSizePanel+LMSpace2;
+    card = NSMakeRect(left,top,width,y+LMSizeRow+gap-top);
+    baseHeight = NSHeight(card)-expansion;
+    [self setNeedsDisplayInRect:NSInsetRect(NSUnionRect(oldCard,card),-LMSpace6,-LMSpace6)];
+    if (moving && !frame)
+        frame = [NSTimer scheduledTimerWithTimeInterval:1./60 target:self selector:@selector(advance:)
+                                               userInfo:nil repeats:NO];
 }
-- (NSRect)card {
-    CGFloat width = MIN(346, [self bounds].size.width-16);
-    CGFloat x = MAX(8, MIN(anchor-width/2, [self bounds].size.width-width-8));
-    return NSMakeRect(round(x), 43, width, 326);
-}
-// The first two sections have a mute button, a volume track and a device
-// chooser each. Both hit testing and keyboard navigation use the same order.
-- (NSRect)row:(int)i {
-    NSRect r = NSInsetRect([self card], 14, 0);
-    CGFloat x = r.origin.x, y = r.origin.y+10, w = r.size.width;
-    if (picker >= 0) {
-        if (i == 0) return NSMakeRect(x, y, w, 30);
-        if (i <= first || i > first+8) return NSZeroRect;
-        return NSMakeRect(x, y+36+(i-1-first)*33, w, 32);
+- (void)advance:(NSTimer *)timer { frame = nil; if ([[self window] isVisible]) [self arrange]; }
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    [self arrange];
+    if (picker>=0) {
+        int limit = [self capacity];
+        first = MIN(first,MAX(0,(int)[[self devices] count]-limit));
+        LMSpringTarget(&reveal[picker],MIN(limit,(int)[[self devices] count])*LMSizeRow,LMMotionNow(),YES);
+        [self arrange];
     }
-    y += (i/3)*99;
-    if (i == 7) return NSMakeRect(x, y+73, w, 34);
-    if (i == 6 || i%3 == 2) return NSMakeRect(x, y+(i == 6 ? 26 : 56), w, 30);
-    if (i%3 == 1) return NSMakeRect(x, y+26, w-44, 28);
-    return NSMakeRect(x+w-76, y, 76, 26);
-}
-- (BOOL)enabled:(int)i {
-    if (picker >= 0 || i == 7) return YES;
-    NSDictionary *group = [self section:i/3];
-    if (i == 6 || i%3 == 2) return [[group objectForKey:@"devices"] count] > 0;
-    return [[group objectForKey:@"selected"] length] > 0;
-}
-- (int)hit:(NSPoint)p {
-    for (int i=0; i<[self rowCount]; i++)
-        if (NSPointInRect(p, [self row:i]) && [self enabled:i]) return i;
-    return -1;
 }
 - (void)drawRect:(NSRect)rect {
     NSRectFillUsingOperation(rect, NSCompositeClear);
-    NSRect card = [self card];
     if (NSIsEmptyRect(card)) return;
-    NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:card xRadius:18 yRadius:18];
+    NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
     [NSGraphicsContext saveGraphicsState];
     NSShadow *shadow = [[[NSShadow alloc] init] autorelease];
-    [shadow setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:.24]];
-    [shadow setShadowOffset:NSMakeSize(0,-3)];
-    [shadow setShadowBlurRadius:9];
-    [shadow set];
-    [LMColorSurfaceBg() setFill];
-    [body fill];
+    [shadow setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:.22]];
+    [shadow setShadowOffset:NSMakeSize(0,-3)]; [shadow setShadowBlurRadius:LMSpace3]; [shadow set];
+    [LMColorSurfaceBg() set]; [body fill];
     [NSGraphicsContext restoreGraphicsState];
-    [LMColorBorder() setStroke];
-    [body stroke];
-    CGFloat x = card.origin.x+16, y = card.origin.y+14, w = card.size.width-32;
-    if (picker < 0) {
-        for (int j=0; j<3; j++) {
-            LMLabel([[self section:j] objectForKey:@"title"], x, y+j*99, w-88, 15, YES, 0x192237);
-            CGFloat line = y+j*99+(j == 2 ? 61 : 89);
-            LMLine(x, line, x+w, line, 0xe1e6ed, 1);
-        }
+    if (picker >= 0 && [[self devices] count]>[self capacity]) {
+        NSRect box = [list frame];
+        CGFloat unit = NSHeight(box)/[[self devices] count];
+        [LMColorMuted() set];
+        NSRectFill(NSMakeRect(NSMaxX(box)-LMSpace1,NSMinY(box)+unit*first,3,unit*[self capacity]));
     }
-    for (int i=0; i<[self rowCount]; i++) {
-        NSRect box = [self row:i];
-        if (NSIsEmptyRect(box)) continue;
-        BOOL enabled = [self enabled:i], active = i == focus || i == hover;
-        NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:box xRadius:9 yRadius:9];
-        if (active) {
-            [LMColorAccentSoft() setFill];
-            [shape fill];
-            if (i == focus) {
-                [LMColorAccentText() setStroke];
-                [shape stroke];
-            }
-        }
-        x = box.origin.x+9;
-        y = NSMidY(box)-10;
-        w = box.size.width-18;
-        if (picker >= 0) {
-            NSDictionary *group = [self section:picker];
-            if (i == 0) {
-                NSString *title = [NSString stringWithFormat:@"‹   %@ devices", [group objectForKey:@"title"]];
-                LMLabel(title, x, y, w, 14, YES, 0x1766d8);
-            } else {
-                NSDictionary *dev = [[self devices] objectAtIndex:i-1];
-                BOOL selected = [[dev objectForKey:@"id"] isEqual:[group objectForKey:@"selected"]];
-                LMLabel([dev objectForKey:@"label"], x, y, w-24, 14, selected, 0x192237);
-                if (selected) LMLabel(@"✓", x+w-17, y, 18, 15, YES, 0x1766d8);
-            }
-        } else if (i == 7) {
-            LMLabel(@"Sound & Media settings…", x, y, w, 14, YES, 0x1766d8);
-        } else {
-            NSDictionary *group = [self section:i/3];
-            BOOL muted = number(group, @"mute");
-            if (i == 6 || i%3 == 2) {
-                [LMColorBorder() setStroke];
-                if (!active) [shape stroke];
-                LMLabel([group objectForKey:@"label"], x, y+1, w-20, 13, NO, enabled ? 0x192237 : 0x626c80);
-                if (enabled) LMLabel(@"›", x+w-10, y-4, 18, 19, NO, 0x626c80);
-            } else if (i%3 == 1) {
-                int value = number(group, @"volume");
-                CGFloat length = box.size.width-16;
-                LMFill(NSMakeRect(x-1, y+7, length, 6), 0xe1e6ed, 3);
-                if (enabled) {
-                    CGFloat pos = round(length*value/100.);
-                    NSRect fill = NSMakeRect(x-1, y+7, pos, 6);
-                    [(muted ? LMColorMuted() : LMColorAccent()) setFill];
-                    [[NSBezierPath bezierPathWithRoundedRect:fill xRadius:3 yRadius:3] fill];
-                    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-8+pos, y+3, 14, 14)] fill];
-                    LMLabel([NSString stringWithFormat:@"%d%%", value], NSMaxX(box)+4, y+1, 44, 13, NO, 0x192237);
-                }
-            } else {
-                LMLabel(muted ? @"Unmute" : @"Mute", x, y+1, w, 13, YES, enabled ? 0x1766d8 : 0x626c80);
-            }
-        }
-    }
+    [LMColorBorder() set]; [body stroke];
+    for (int i=0; i<3; i++)
+        NSRectFill(NSMakeRect(NSMinX(card)+LMSpace4,lines[i],NSWidth(card)-2*LMSpace4,LMStrokeRule));
 }
 - (void)send:(NSString *)action section:(int)i device:(NSString *)device value:(NSNumber *)value {
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
         @"mediaControls", @"kind", action, @"action", [NSNumber numberWithInt:serial], @"serial",
         [[self section:i] objectForKey:@"key"], @"key", device, @"device", value, @"value", nil]);
 }
-- (void)setLevel:(int)value row:(int)i commit:(BOOL)commit {
-    NSMutableDictionary *group = [sections objectAtIndex:i/3];
-    NSNumber *level = [NSNumber numberWithInt:MAX(0, MIN(100, value))];
-    [group setObject:level forKey:@"volume"];
-    [self setNeedsDisplay:YES];
-    if (commit) [self send:@"volume" section:i/3 device:[group objectForKey:@"selected"] value:level];
+- (void)clearPointer {
+    if (pressed) { pressed->held = NO; [pressed setNeedsDisplay:YES]; pressed = nil; }
+    if (hover) { hover->over = NO; [hover setNeedsDisplay:YES]; hover = nil; }
 }
-- (void)moveThumb:(NSPoint)p commit:(BOOL)commit {
-    NSRect box = [self row:drag];
-    [self setLevel:round(100*(p.x-box.origin.x-8)/(box.size.width-16)) row:drag commit:commit];
-}
-- (void)activate:(int)i {
-    if (i < 0 || ![self enabled:i]) return;
+- (void)showPicker:(int)index focusing:(NSString *)key {
+    [self clearPointer];
     if (picker >= 0) {
-        if (i > 0) {
-            NSString *device = [[[self devices] objectAtIndex:i-1] objectForKey:@"id"];
-            [self send:@"device" section:picker device:device value:nil];
-        }
-        focus = MIN(6,picker*3+2);
-        picker = -1;
-    } else if (i == 7) {
-        [owner close:@"settings"];
-        return;
-    } else if (i == 6 || i%3 == 2) {
-        picker = i/3;
-        focus = 1;
-        for (NSDictionary *device in [self devices]) {
-            if ([[device objectForKey:@"id"] isEqual:[[self section:picker] objectForKey:@"selected"]]) break;
-            focus++;
-        }
-        if (focus >= [self rowCount]) focus = 1;
-        first = MAX(0, focus-8);
-    } else if (i%3 == 0) {
-        NSMutableDictionary *group = [sections objectAtIndex:i/3];
-        NSNumber *muted = [NSNumber numberWithBool:!number(group, @"mute")];
-        [group setObject:muted forKey:@"mute"];
-        [self send:@"mute" section:i/3 device:[group objectForKey:@"selected"] value:muted];
+        [[self window] makeFirstResponder:rows[MIN(picker*3+2,6)]];
+        [(NSButton *)rows[MIN(picker*3+2,6)] setState:NSOffState];
     }
-    hover = -1;
-    [self setNeedsDisplay:YES];
+    picker = index;
+    int count = 0;
+    MediaOption *focus = nil;
+    if (index >= 0) {
+        [list setTag:index];
+        [(NSButton *)rows[MIN(index*3+2,6)] setState:NSOnState];
+        while ([[list subviews] count]) [[[list subviews] lastObject] removeFromSuperview];
+        NSString *selected = [[self section:index] objectForKey:@"selected"];
+        for (NSDictionary *d in [self devices]) {
+            MediaOption *option = [[MediaOption alloc] initWithFrame:NSMakeRect(0,0,LMSizePopover,LMSizeRow)];
+            option->device = [[d objectForKey:@"id"] copy];
+            [option setTag:9+count++];
+            [option setState:[option->device isEqual:selected] ? NSOnState : NSOffState];
+            [option setEnabled:number(d,@"available")];
+            NSString *label = [d objectForKey:@"label"];
+            [option setTitle:[option isEnabled] ? label : [@"Offline · " stringByAppendingString:label]];
+            [option setTarget:self]; [option setAction:@selector(activate:)];
+            if ([option isEnabled] && (!focus || [option->device isEqual:key ?: selected])) focus = option;
+            [list addSubview:option]; [option release];
+        }
+        first = MAX(0,(int)[focus tag]-8-[self capacity]);
+    }
+    for (int i=0; i<3; i++)
+        LMSpringTarget(&reveal[i], i==index ? MIN([self capacity],count)*LMSizeRow : 0,
+                       LMMotionNow(), LMReducedMotion());
+    [self arrange];
+    if (focus) [[self window] makeFirstResponder:focus];
+}
+- (void)update:(NSDictionary *)message {
+    if ([message objectForKey:@"peak"]) {
+        if (![meter isHidden]) [meter observePeak:number(message,@"peak")/255. at:LMMotionNow()];
+        return;
+    }
+    serial = number(message,@"serial");
+    anchor = number(message,@"x");
+    NSArray *next = [message objectForKey:@"sections"];
+    BOOL rebuild = picker >= 0 && (![[self devices] isEqual:[[next objectAtIndex:picker] objectForKey:@"devices"]] ||
+        ![[[self section:picker] objectForKey:@"selected"] isEqual:[[next objectAtIndex:picker] objectForKey:@"selected"]]);
+    if (pressed && ![sections isEqual:next]) [self clearPointer];
+    [sections release]; sections = [next retain];
+    for (int i=0; i<3; i++) {
+        NSDictionary *group = [self section:i];
+        NSString *title = [group objectForKey:@"title"], *key = [group objectForKey:@"selected"];
+        BOOL enabled = [key length] && number(group,@"available"), muted = number(group,@"mute");
+        MediaRoute *route = (MediaRoute *)rows[MIN(i*3+2,6)];
+        [route setTitle:[group objectForKey:@"label"]];
+        [route setEnabled:[[group objectForKey:@"devices"] count] > 0];
+        NSString *error = [group objectForKey:@"error"];
+        NSString *status = [error length] ? error : !number(group,@"available") ? @"Offline" : muted ? @"Muted" : nil;
+        [route setToolTip:status ? [NSString stringWithFormat:@"%@ · %@",title,status] : title];
+        if (i == 2) continue;
+        if (i == 1) {
+            BOOL testing = number(group,@"testing");
+            [rows[8] setHidden:!number(group,@"canTest")];
+            [rows[8] setToolTip:testing ? @"Microphone test running" : @"Measures signal for up to 9 seconds. Nothing is saved or played."];
+            [rows[8] setEnabled:testing || (enabled && !muted)];
+            [(NSButton *)rows[8] setTitle:testing ? @"Stop test" : @"Test microphone"];
+            if (!testing) [meter reset];
+            [meter setHidden:!testing];
+        }
+        NSButton *mute = (NSButton *)rows[i*3];
+        [mute setTitle:[NSString stringWithFormat:@"%@ %@",muted ? @"Unmute" : @"Mute",[title lowercaseString]]];
+        [mute setEnabled:enabled]; [mute setState:muted ? NSOnState : NSOffState];
+        LMLevelSlider *level = (LMLevelSlider *)rows[i*3+1];
+        [level setToolTip:i ? @"Input gain" : @"Output volume"];
+        NSArray *identity = [NSArray arrayWithObjects:key,[group objectForKey:@"instance"],nil];
+        [level displayLevel:number(group,@"volume") muted:muted identity:enabled ? identity : nil];
+        if (drag == level && ![level isEditingLevel]) drag = nil;
+    }
+    if (rebuild) {
+        id target = [[self window] firstResponder];
+        NSString *key = [target isKindOfClass:[MediaOption class]] ? ((MediaOption *)target)->device : nil;
+        [self showPicker:[[self devices] count] ? picker : -1 focusing:[[key copy] autorelease]];
+    }
+    [self arrange];
+}
+- (void)activate:(NSControl *)sender {
+    if (![sender isEnabled] || (sender==rows[8] && [sender isHidden])) return;
+    int tag = [sender tag], i = tag/3;
+    if (sender == rows[8]) {
+        NSDictionary *source = [self section:1];
+        [self send:number(source,@"testing") ? @"stopTest" : @"test" section:1
+            device:[source objectForKey:@"selected"] value:[source objectForKey:@"instance"]];
+    } else if (tag >= 9) {
+        if (picker < 0 || [sender superview]!=list) return;
+        [self send:@"device" section:picker device:((MediaOption *)sender)->device value:nil];
+        [self showPicker:-1 focusing:nil];
+    } else if (tag == 7) [owner close:@"settings"];
+    else if (tag == 6 || tag%3 == 2) [self showPicker:picker==i ? -1 : i focusing:nil];
+    else {
+        NSDictionary *group = [self section:i];
+        NSString *key = [group objectForKey:@"selected"];
+        if (tag%3 == 1)
+            [self send:@"volume" section:i device:key value:[NSNumber numberWithInt:[sender intValue]]];
+        else {
+            NSButton *button = (NSButton *)sender;
+            [button setState:![button state]];
+            [self send:@"mute" section:i device:key value:[NSNumber numberWithBool:[button state]]];
+        }
+    }
+}
+- (NSControl *)hit:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (picker>=0 && NSPointInRect(p,[list frame])) {
+        NSPoint point = [list convertPoint:p fromView:self];
+        for (NSControl *option in [list subviews])
+            if ([option isEnabled] && ![option isHidden] && NSPointInRect(point,[option frame])) return option;
+    }
+    for (int i=0; i<9; i++)
+        if (![rows[i] isHidden] && [rows[i] isEnabled] && NSPointInRect(p,[rows[i] frame])) return rows[i];
+    return nil;
 }
 - (void)mouseDown:(NSEvent *)event {
-    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    if (!NSPointInRect(p, [self card])) {
-        [owner close:@"dismiss"];
-        return;
+    if (!NSPointInRect([self convertPoint:[event locationInWindow] fromView:nil],card)) {
+        [owner close:@"dismiss"]; return;
     }
-    focus = [self hit:p];
-    if (picker < 0 && (focus == 1 || focus == 4)) {
-        drag = focus;
-        [self moveThumb:p commit:NO];
-    } else [self activate:focus];
+    NSControl *row = [self hit:event];
+    if (!row) return;
+    [[self window] makeFirstResponder:row];
+    if ([row isKindOfClass:[LMLevelSlider class]]) {
+        drag = (LMLevelSlider *)row; [drag mouseDown:event];
+    } else {
+        pressed = (MediaButton *)row; pressed->held = YES; [pressed setNeedsDisplay:YES];
+    }
 }
-- (void)rightMouseDown:(NSEvent *)event { [owner close:@"dismiss"]; }
-- (void)mouseDragged:(NSEvent *)event {
-    if (drag >= 0) [self moveThumb:[self convertPoint:[event locationInWindow] fromView:nil] commit:NO];
-}
+- (void)mouseDragged:(NSEvent *)event { [drag mouseDragged:event]; }
 - (void)mouseUp:(NSEvent *)event {
-    if (drag >= 0) [self moveThumb:[self convertPoint:[event locationInWindow] fromView:nil] commit:YES];
-    drag = -1;
+    [drag mouseUp:event]; drag = nil;
+    MediaButton *button = pressed;
+    [self clearPointer];
+    if (button && button == [self hit:event]) [self activate:button];
 }
 - (void)mouseMoved:(NSEvent *)event {
-    int i = [self hit:[self convertPoint:[event locationInWindow] fromView:nil]];
-    if (i != hover) {
-        hover = i;
-        [self setNeedsDisplay:YES];
-    }
+    NSControl *hit = [self hit:event];
+    MediaButton *button = [hit isKindOfClass:[MediaButton class]] ? (MediaButton *)hit : nil;
+    if (button == hover) return;
+    if (hover) { hover->over = NO; [hover setNeedsDisplay:YES]; }
+    hover = button;
+    if (hover) { hover->over = YES; [hover setNeedsDisplay:YES]; }
 }
+- (void)rightMouseDown:(NSEvent *)event { [owner close:@"dismiss"]; }
 - (void)scrollWheel:(NSEvent *)event {
-    if (![event deltaY] || drag >= 0) return;
-    int direction = [event deltaY] > 0 ? 1 : -1;
-    if (picker >= 0) {
-        first = MAX(0, MIN(first-direction, [self rowCount]-9));
-        hover = focus = -1;
-        [self setNeedsDisplay:YES];
-    } else {
-        int i = [self hit:[self convertPoint:[event locationInWindow] fromView:nil]];
-        if (i == 1 || i == 4)
-            [self setLevel:number([self section:i/3], @"volume")+5*direction row:i commit:YES];
+    if (![event deltaY] || drag) return;
+    NSControl *row = [self hit:event];
+    if ([row isKindOfClass:[LMLevelSlider class]]) [row scrollWheel:event];
+    else if (picker>=0) {
+        first = MAX(0,MIN((int)[[self devices] count]-[self capacity], first+([event deltaY]>0 ? -1 : 1)));
+        [self clearPointer]; [self arrange];
+        id target = [[self window] firstResponder];
+        if ([target isKindOfClass:[MediaOption class]] && [target isHidden])
+            [[self window] makeFirstResponder:rows[MIN(6,picker*3+2)]];
     }
 }
 - (void)keyDown:(NSEvent *)event {
     NSString *keys = [event charactersIgnoringModifiers];
     if (![keys length]) return;
     unichar c = [keys characterAtIndex:0];
+    id target = [[self window] firstResponder];
+    BOOL level = [target isKindOfClass:[LMLevelSlider class]];
     if (c == 27) {
-        if (picker >= 0) [self activate:0];
+        if (level && [target isEditingLevel]) { [target cancelLevel]; drag = nil; }
+        else if (picker>=0) [self showPicker:-1 focusing:nil];
         else [owner close:@"dismiss"];
-    } else if (drag < 0) {
-        if (c == '\t' || c == NSBackTabCharacter || c == NSDownArrowFunctionKey || c == NSUpArrowFunctionKey) {
-            int dir = (c == NSUpArrowFunctionKey || c == NSBackTabCharacter ||
-                       (c == '\t' && ([event modifierFlags] & NSShiftKeyMask))) ? -1 : 1;
-            if (focus < 0 && dir < 0) focus = 0;
-            do { focus = (focus+dir+[self rowCount])%[self rowCount]; } while (![self enabled:focus]);
-            if (picker >= 0 && focus > 0) first = MAX(focus-8, MIN(first, focus-1));
-            hover = -1;
-            [self setNeedsDisplay:YES];
-        } else if (c == '\r' || c == '\n' || c == ' ') {
-            [self activate:focus];
-        } else if (picker < 0 && (focus == 1 || focus == 4) && [self enabled:focus] &&
-                   (c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey)) {
-            int level = number([self section:focus/3], @"volume");
-            [self setLevel:level+(c == NSLeftArrowFunctionKey ? -5 : 5) row:focus commit:YES];
-        }
+    } else if (!drag) {
+        if (c=='\t' || c==NSBackTabCharacter || c==NSDownArrowFunctionKey || c==NSUpArrowFunctionKey) {
+            int dir = c==NSUpArrowFunctionKey || c==NSBackTabCharacter ||
+                (c=='\t' && ([event modifierFlags]&NSShiftKeyMask)) ? -1 : 1;
+            NSArray *options = [list subviews];
+            int order[] = {0,1,2,3,4,8,5,6,7};
+            int count = picker<0 ? 9 : (int)[options count];
+            int index = -1;
+            if (picker<0) {
+                for (int j=0; j<count; j++) if (rows[order[j]]==target) index = j;
+            } else if ([target isKindOfClass:[MediaOption class]]) index = [target tag]-9;
+            if (index<0 || index>=count) index = dir<0 ? 0 : -1;
+            for (int attempt=0; attempt<count; attempt++) {
+                index = (index+dir+count)%count;
+                NSControl *row = picker<0 ? rows[order[index]] : [options objectAtIndex:index];
+                if (![row isEnabled] || (picker<0 && [row isHidden])) continue;
+                if (picker>=0) { first = MAX(index+1-[self capacity],MIN(first,index)); [self arrange]; }
+                [[self window] makeFirstResponder:row]; break;
+            }
+        } else if (level) [target keyDown:event];
+        else if ((c=='\r' || c=='\n' || c==' ') && [target isKindOfClass:[MediaButton class]] &&
+                 ![event isARepeat]) [self activate:target];
     }
 }
-- (void)dealloc {
-    [sections release];
-    [super dealloc];
-}
+- (void)dealloc { [frame invalidate]; [sections release]; [super dealloc]; }
 @end
