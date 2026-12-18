@@ -94,26 +94,37 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
 // Native delegates can checkpoint privately or hold the session for review.
 @interface NSObject (LumenSessionReview)
 - (BOOL)lumenPrepareSessionExit;
+- (BOOL)lumenValidateSessionExit;
 + (id)shared;
 - (NSArray *)activities;
 @end
 
 static guint64 editRevision;
+static BOOL sessionDelegateReady(id delegate, BOOL prepare) {
+    // Preparing can write a checkpoint. Validation only samples live blockers
+    // that may change without an edit, such as a new foreground PTY job.
+    if (prepare && [delegate respondsToSelector:@selector(lumenPrepareSessionExit)])
+        return [delegate lumenPrepareSessionExit];
+    if (!prepare && [delegate respondsToSelector:@selector(lumenValidateSessionExit)])
+        return [delegate lumenValidateSessionExit];
+    return YES;
+}
+
 static void prepareSession(GDBusConnection *bus, const gchar *sender, const gchar *path,
                            const gchar *interface, const gchar *method, GVariant *args,
                            GDBusMethodInvocation *reply, gpointer data) {
     BOOL ready = ![NSApp modalWindow] && ![[[NSClassFromString(@"LMLifetime") shared] activities] count];
     BOOL prepare = !strcmp(method,"Prepare");
     id app = [NSApp delegate];
-    if (ready && prepare && [app respondsToSelector:@selector(lumenPrepareSessionExit)])
-        ready = [app lumenPrepareSessionExit];
+    if (ready) ready = sessionDelegateReady(app, prepare);
     for (NSWindow *window in [NSApp windows]) {
         if (!ready) break;
         if (![window isVisible] && ![window isMiniaturized]) continue;
         id owner = [window delegate];
-        if (owner != app && [owner respondsToSelector:@selector(lumenPrepareSessionExit)]) {
-            if (prepare) ready = [owner lumenPrepareSessionExit];
-        } else if ([window isDocumentEdited] && ![app respondsToSelector:@selector(lumenPrepareSessionExit)])
+        if (owner != app && !sessionDelegateReady(owner, prepare))
+            ready = NO;
+        if ([window isDocumentEdited] && ![owner respondsToSelector:@selector(lumenPrepareSessionExit)]
+                && ![app respondsToSelector:@selector(lumenPrepareSessionExit)])
             ready = NO;
     }
     g_dbus_method_invocation_return_value(reply,g_variant_new("(bt)",ready,editRevision));

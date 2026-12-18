@@ -230,7 +230,8 @@ class SessionExit:
             return self.error('Could not check app readiness. Your session is still open.')
         if result[0]:
             self.review = result[0]
-            name = (self.review.get('app_id') or 'An app')[:48]
+            ident = self.review.get('app_id')
+            name = self.desktop.switcher.resolver.display_name(ident)[:48] if ident else 'An app'
             self.dialog('Review before continuing', f'{name} is still working or needs attention. '
                         'Review it and try again. No windows have been closed.', 'Review')
             return
