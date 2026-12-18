@@ -163,7 +163,9 @@ class Settings:
         self.displays.changed = self.publish
         if SEAT and PERSONAL and not (getattr(desktop, 'restart', False) or os.getenv('LUMEN_SHELL_RESTART')):
             self.displays.restore()
-        self.battery = self.indicator(bar, 'battery', 'Power', lambda: self.show(6))
+        self.power_controls = status_controls.PowerControls(self, lambda: bool(
+            PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1' and (RUNTIME / 'seat-control').is_socket()))
+        self.battery = self.indicator(bar, 'battery', 'Power', lambda: self.power_controls.open(self.battery))
         self.battery.set_no_show_all(True)
         self.battery.hide()
         self.pool = ThreadPoolExecutor(max_workers=1)
@@ -229,7 +231,8 @@ class Settings:
             bar.pack_end(button, False, False, 0)
             sync()
             return button
-        copy_indicator(self.battery, lambda _: self.show(6))
+        battery = copy_indicator(self.battery, self.power_controls.open)
+        battery.connect('button-press-event', self.power_press)
         sound = copy_indicator(self.sound, self.quick_sound)
         sound.add_events(Gdk.EventMask.SCROLL_MASK)
         sound.connect('scroll-event', self.scroll)
@@ -238,10 +241,15 @@ class Settings:
 
     def open_network(self, anchor=None):
         if self.network_applet:
-            status_controls.network_footer(self.network_applet.menu, self)
-            self.network_applet.activate(1, anchor or self.network)
+            status_controls.open_network(self, anchor or self.network)
         else:
             self.show()
+
+    def power_press(self, widget, event):
+        if event.button == 3:
+            self.show(6)
+            return True
+        return False
 
     def network_press(self, widget, event):
         if event.button == 3:
@@ -250,6 +258,13 @@ class Settings:
         return False
 
     def set_network_applet(self, applet, symbol=None):
+        if self.network_applet and applet is not self.network_applet:
+            menu = self.network_applet.menu
+            if menu and menu.get_visible():
+                menu.popdown()
+            layers = getattr(self.desktop, 'layers', None)
+            if layers and layers.panel.tray_key == 'network':
+                layers.send('panelDismiss')
         self.network_applet = applet
         self.applet_symbol = symbol if symbol and Gtk.IconTheme.get_default().has_icon(symbol+'-symbolic') else None
         self.network.set_image(icon(self.applet_symbol or self.network_symbol))
@@ -506,6 +521,11 @@ class Settings:
             if kind in data:
                 data[kind]['error'] = error
         self.data = data
+        if not wifi.can_scan(data):
+            self.networks = []
+        menu = self.network_applet.menu if self.network_applet else None
+        if menu and menu.get_visible():
+            status_controls.update_network_detail(menu, data)
         dev = data['device']
         title = data['connection'] or dev or ('Offline preview' if not PERSONAL else 'No default route')
         symbol = 'network-wireless' if data.get('deviceType') == 'wifi' or dev.startswith('wl') else 'network-wired'
@@ -521,7 +541,8 @@ class Settings:
         state = power.read_power_state()
         battery = state['battery']
         self.battery.set_visible(battery['present'])
-        self.battery.set_tooltip_text(power.format_battery(battery))
+        self.battery.set_tooltip_text('Power · ' + power.format_battery(battery))
+        self.power_controls.update(state)
         if battery['present']:
             self.battery.set_image(Gtk.Image.new_from_icon_name(
                 power.battery_icon_name(battery['capacity'], battery['status']), Gtk.IconSize.MENU))
@@ -706,7 +727,8 @@ class Settings:
                 self.note = 'NetworkManager could not finish. Check access and try again.'
             elif key in ('scan', 'saved'):
                 setattr(self, 'networks' if key == 'scan' else 'saved', result.result())
-                self.note = 'Select a network.' if result.result() else 'No networks found.'
+                self.note = 'Select a network.' if result.result() else (
+                    'No saved Wi-Fi networks.' if key == 'saved' else 'No networks found. Try scanning again.')
             else:
                 self.note = 'Network updated.'
                 self.saved = self.networks = []

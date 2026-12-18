@@ -93,7 +93,7 @@ class NativeLayers:
         kind = message.get('kind')
         if kind.startswith('panel'):
             self.panel.dispatch(message)
-        elif kind in ('mediaControls', 'controlCapture'):
+        elif kind in ('mediaControls', 'controlCapture', 'powerControls'):
             self.controls.dispatch(message)
         elif kind.startswith('dialog'):
             self.dialogs.dispatch(message)

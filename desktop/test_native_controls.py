@@ -48,11 +48,22 @@ class ControlTests(unittest.TestCase):
         self.indicator('sound', 4)
         self.settings.media_popover.step_output_volume.assert_called_once_with(5)
         self.indicator('battery')
+        self.settings.power_controls.native.assert_called_once()
+        self.indicator('battery', 3)
         self.settings.show.assert_called_once_with(6)
         self.indicator('network', 3)
         self.settings.show.assert_called_with()
         self.indicator('capture')
         self.desktop.capture.on_trigger.assert_called_once_with()
+
+    def test_network_provider_and_direct_fallback(self):
+        self.settings.network_applet = Mock(menu_path='/Menu')
+        self.settings.network_applet.name = ':1.111'
+        self.assertEqual(self.indicator('network'), (':1.111', '/Menu'))
+        self.settings.show.assert_not_called()
+        self.settings.network_applet = None
+        self.indicator('network')
+        self.settings.show.assert_called_once_with()
 
     def test_media_edits_and_stale_devices(self):
         self.indicator('sound')

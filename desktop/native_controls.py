@@ -155,6 +155,9 @@ class NativeControls:
                              serial=self.serial, sections=sections)
 
     def dispatch(self, message):
+        if message['kind'] == 'powerControls':
+            self.desktop.settings.power_controls.native(self.layers, message)
+            return
         if message['kind'] == 'controlCapture':
             if self.pick:
                 self.pick.receive(message)
@@ -183,6 +186,8 @@ class NativeControls:
                 self.desktop.capture.on_trigger()
         elif key == 'battery':
             if button == 1:
+                settings.power_controls.native(self.layers, message)
+            elif button == 3:
                 settings.show(6)
         elif key == 'network':
             if button == 1 and settings.network_applet:

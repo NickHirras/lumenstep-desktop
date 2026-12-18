@@ -83,5 +83,67 @@ class NetworkTests(unittest.TestCase):
                 s.wireless_task('saved', '')
 
 
+class PowerTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = Mock()
+        self.layers = self.settings.desktop.layers
+        self.layers.sizes = {'Left': (640, 360)}
+        self.allowed = Mock(return_value=True)
+        self.controls = controls.PowerControls(self.settings, self.allowed)
+        self.light = dict(device='panel', percent=45)
+        self.state = dict(battery=dict(present=True, capacity=68, status='Discharging', ac_online=False),
+                          backlight=self.light)
+        self.enterContext(patch.object(controls.power, 'read_power_state', return_value=self.state))
+        self.open()
+
+    def open(self):
+        self.controls.native(self.layers, dict(kind='panelIndicator', x=420, output='Left'))
+
+    def send(self, **changes):
+        action = dict(kind='powerControls', action='brightness', serial=1, device='panel', value=46)
+        self.controls.native(self.layers, dict(action, **changes))
+
+    def test_live_state_read_only_and_dismissal(self):
+        self.assertTrue(self.layers.send.call_args.kwargs['editable'])
+        self.assertEqual(self.layers.send.call_args.kwargs['source'], 'On battery')
+        self.allowed.return_value = False
+        self.controls.update(self.state)
+        self.assertFalse(self.layers.send.call_args.kwargs['editable'])
+        self.send()
+        self.assertFalse(self.controls.timer)
+        self.state['battery']['present'] = False
+        self.controls.update(self.state)
+        self.assertFalse(self.layers.send.call_args.kwargs['present'])
+        self.assertIsNone(self.controls.output)
+        self.send(action='settings')
+        self.settings.show.assert_not_called()
+
+    def test_stale_panel_and_unknown_actions(self):
+        for change in (dict(value=True), dict(value=0), dict(value=101), dict(device='other'),
+                       dict(action='suspend'), dict(serial=0)):
+            self.send(**change)
+        self.assertFalse(self.controls.timer)
+        self.open()
+        self.send(action='settings')
+        self.settings.show.assert_not_called()
+        self.send(action='settings', serial=2)
+        self.settings.show.assert_called_once_with(6)
+        self.settings.request.assert_not_called()
+
+    def test_recheck_device_and_access_at_commit(self):
+        with patch.object(controls.GLib, 'timeout_add', return_value=1) as schedule:
+            self.send()
+            _, commit, device, value = schedule.call_args.args
+            self.light['device'] = 'replacement'
+            commit(device, value)
+            self.light['device'] = device
+            self.allowed.return_value = False
+            commit(device, value)
+            self.settings.request.assert_not_called()
+            self.allowed.return_value = True
+            commit(device, value)
+            self.settings.request.assert_called_once_with(b'brightness 46')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -100,7 +100,7 @@ In an installed personal session, use the **star menu → Restart…** or **Shut
 
 Save your work before leaving. The shell checks participating native windows for pending edits and jobs. **Review** returns to the affected app. After resolving the problem, choose the action again. Apps without a session participant, including foreign apps, handle recovery themselves. A saved window layout does not guarantee their changes were saved.
 
-System Settings → Power shows battery charge, AC power, brightness and lid information when the hardware exposes them. A panel indicator appears on systems with a battery. In an installed personal session the brightness slider, laptop screen/keyboard brightness keys and confirmed suspend requests go through the logged-in user’s seat service. Suspend requests require the screen locker to succeed first. Preview and nested sessions are read-only. Lid-close behavior stays under the existing logind policy. Physical backlight and sleep behavior still need hardware testing.
+System Settings → Power shows battery charge, AC power, brightness and lid information when the hardware exposes them. On systems with a battery, click its indicator for charge, power source and display brightness. Use the arrow keys to adjust brightness or Tab to type a percentage and press Return. Escape dismisses the popover. Choose **Power Settings…** or right-click the indicator to open the full page. In an installed personal session the brightness slider, laptop screen/keyboard brightness keys and confirmed suspend requests go through the logged-in user’s seat service. Suspend requests require the screen locker to succeed first. Preview and nested sessions are read-only. Lid-close behavior stays under the existing logind policy. Physical backlight and sleep behavior still need hardware testing.
 
 ## Network, audio and locking
 
@@ -109,6 +109,8 @@ Use the top-panel **Media Controls** popover or **System Settings → Sound** to
 Open the panel speaker and choose **Test microphone** to check the selected unmuted input for up to nine seconds. The test displays signal peaks without saving or playing audio. Choose **Stop test** or close the panel to end it early. Changing or muting the input, unplugging it or locking the session also ends the check. The test requires a local PulseAudio-compatible service with a verifiable device identity.
 
 [Music](../music/README.md) uses the PulseAudio service and keeps the selected output during playback. To switch outputs, pause, select the new default and resume. Reconnecting a lost output leaves Music paused.
+
+The network indicator keeps NetworkManager’s menu, including VPN and provider-specific choices. Choose **Network Settings…** at the end of the menu or right-click the indicator. If the applet is unavailable, clicking opens the page directly.
 
 In an installed personal session, open **System Settings → Network → Scan for Wi-Fi** to scan and join a visible open or WPA personal network. Use **Saved networks** to reconnect or forget a profile. New connections request a user-private profile. Use **Manage connections…** for hidden networks and enterprise authentication.
 

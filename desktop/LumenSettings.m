@@ -1263,6 +1263,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     motionError=nil;
     NSString *key=[[controls allKeysForObject:sender] firstObject];
     if (!key || [key isEqual:@"profiles"] || [key isEqual:@"typing"]) return;
+    if ([key isEqual:@"password"]) key=@"join";
     if ([key isEqual:@"nearby"]) {
         [[controls objectForKey:@"password"] setStringValue:@""];
         [self render];
@@ -1529,7 +1530,9 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         ([text(state,@"device") length] ? text(state,@"device") : @"Offline")];
     [self row:@"IPv4 address" detail:[text(state,@"ip") length] ? text(state,@"ip") : @"—"];
     [self row:@"Gateway" detail:[text(state,@"gateway") length] ? text(state,@"gateway") : @"—"];
-    [self row:@"Internet" detail:text(state,@"internet")];
+    NSString *internet=text(state,@"internet");
+    [self row:@"Internet" detail:[internet isEqual:@"Portal"] ? @"Sign-in required" :
+        [internet isEqual:@"Full"] ? @"Connected" : [internet isEqual:@"None"] ? @"No access" : internet];
     if (!number(state,@"manager")) {
         [self help:number(state,@"seat") ? @"NetworkManager is unavailable." : @"Use the host computer to manage connections."];
         return;
@@ -1539,7 +1542,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         NSSwitch *radio=[self check:@"Enable Wi-Fi" key:@"wireless" on:number(state,@"wireless")];
         [radio setEnabled:!busy && number(state,@"wifiHardware") && number(state,@"wifiAllowed")];
         if (!number(state,@"wifiHardware")) [self help:@"Wi-Fi is blocked. Check the hardware switch or airplane mode."];
-        else if (!number(state,@"wifiAllowed")) [self help:@"You don’t have permission to switch Wi-Fi on or off."];
+        else if (!number(state,@"wifiAllowed")) [self help:@"Switching Wi-Fi requires permission. Check NetworkManager access."];
         else if (!number(state,@"wireless")) [self help:@"Turn on Wi-Fi to scan or connect."];
     } else [self help:@"No Wi-Fi adapter available."];
     NSButton *scan=[self button:@"Scan for Wi-Fi" key:@"scan"];

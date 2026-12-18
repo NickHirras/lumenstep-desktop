@@ -267,7 +267,7 @@ class NativePanel:
 
     def check_focus(self):
         self.unfocus = 0
-        if not self.popup and not self.layers.controls.output:
+        if not self.popup and not self.layers.controls.output and not self.desktop.settings.power_controls.output:
             self.set_focus(self.global_menu.current)
 
     def set_focus(self, active):
@@ -311,7 +311,8 @@ class NativePanel:
         return rows
 
     def tick(self):
-        if self.global_menu.current != self.current and not self.popup:
+        if (self.global_menu.current != self.current and not self.popup
+                and not self.desktop.settings.power_controls.output):
             self.present(self.global_menu.current)
         if not self.pending:
             self.refresh()

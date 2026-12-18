@@ -209,7 +209,7 @@ class Notifications(Store):
                 or (self.runtime/'locked').exists() or self.focused().get('fullscreen')
                 or Gtk.grab_get_current() or (d.menu and d.menu.get_visible())
                 or d.settings.popover.get_visible()
-                or (d.layers and (d.layers.panel.popup or d.layers.controls.output)))
+                or (d.layers and (d.layers.panel.popup or d.layers.controls.output or d.settings.power_controls.output)))
 
     def request(self, *args):
         if len(args) == 1 or args[1].get_basename() in (

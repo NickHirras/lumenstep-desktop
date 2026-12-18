@@ -28,6 +28,10 @@ static int number(NSDictionary *message, NSString *key) {
 
 enum { Background = 0, Top = 2, Overlay = 3, BottomEdge = 2, AllEdges = 15 };
 
+@interface NSView (LayerControls)
+- (BOOL)consumeLayerEvent:(NSEvent *)event;
+@end
+
 @interface LayerWindow : NSWindow {
     NSString *output;
     NSSize configured;
@@ -80,6 +84,10 @@ enum { Background = 0, Top = 2, Overlay = 3, BottomEdge = 2, AllEdges = 15 };
     // Each layer owns a single custom view. Avoid AppKit changing the key
     // window when a non-activating panel receives a pointer event.
     NSView *view = [self contentView];
+    if ([view respondsToSelector:@selector(consumeLayerEvent:)]) {
+        if (![view consumeLayerEvent:event]) [super sendEvent:event];
+        return;
+    }
     switch ([event type]) {
         case NSKeyDown: if (keyboard) [view keyDown:event]; return;
         case NSKeyUp: return;
@@ -305,6 +313,7 @@ static double animationTime(void) {
 #import "../kit/LumenAccessibleCollection.h"
 #include "NativeDock.inc"
 #include "NativeControls.inc"
+#include "NativePowerControls.inc"
 #include "NativePanel.inc"
 #include "NativeLauncher.inc"
 #include "NativeDialogs.inc"
@@ -313,6 +322,7 @@ static double animationTime(void) {
     NativeLauncher *launcher;
     NativePanel *panel;
     NativeControls *controls;
+    PowerControls *power;
     NativeDialogs *dialogs;
     NSMutableDictionary *walls, *docks, *badges;
     NSDictionary *dockState;
@@ -384,6 +394,7 @@ static double animationTime(void) {
     [launcher syncOutputs:walls];
     [panel syncOutputs:walls];
     [controls syncOutputs:walls];
+    [power syncOutputs:walls];
     [dialogs syncOutputs:walls];
 }
 - (void)outputsChanged:(NSNotification *)note {
@@ -439,6 +450,9 @@ static double animationTime(void) {
         [panel close];
     } else if ([kind hasPrefix:@"panel"]) {
         [panel receive:message];
+    } else if ([kind isEqual:@"powerControls"]) {
+        if (!power) power = [PowerControls new];
+        [power receive:message];
     } else if ([kind isEqual:@"mediaControls"] || [kind isEqual:@"controlCapture"]) {
         [controls receive:message];
     } else if ([kind hasPrefix:@"dialog"]) {

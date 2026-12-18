@@ -202,14 +202,14 @@ class Item:
         self.tray.bus.call(self.name, self.path, ITEM, method, args, None,
                            Gio.DBusCallFlags.NO_AUTO_START, 2000, None, None)
 
-    def activate(self, button, anchor=None):
+    def activate(self, button, anchor=None, event=None):
         if self.menu and (self.tray.settings.network_applet is self or self.only_menu or button == 3):
             if self.menu.get_attach_widget() != anchor:
                 if self.menu.get_attach_widget():
                     self.menu.detach()
                 self.menu.attach_to_widget(anchor, None)
             self.menu.show_all()
-            self.menu.popup_at_widget(anchor, Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, None)
+            self.menu.popup_at_widget(anchor, Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, event)
         else:
             self.send({1:'Activate', 2:'SecondaryActivate', 3:'ContextMenu'}[button],
                       GLib.Variant('(ii)', (0, 0)))
