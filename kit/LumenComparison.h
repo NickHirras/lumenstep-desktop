@@ -30,4 +30,6 @@
 - (BOOL)handleKey:(NSEvent *)event;
 - (void)focusSelection;
 - (void)refreshAppearance;
+// Show a review or copy result in the existing subtitle without shifting the panes.
+- (void)setStatus:(NSString *)message;
 @end

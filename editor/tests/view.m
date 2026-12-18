@@ -10,13 +10,13 @@ static void SpinUntilMatches(LEEditor *c) {
 }
 // Blank lines after "fi" and "fl" ligatures used to borrow the next line's rect.
 static void CheckLineRects(LEEditor *c, NSString *source) {
-    [c->tab->buffer setString:source];
+    [c->tab->doc->buffer setString:source];
     c->tab->selection = NSMakeRange(0, 0);
     [c refresh];
     CGFloat bottom = 0;
-    NSUInteger lines = [c->tab->buffer lineCount];
+    NSUInteger lines = [c->tab->doc->buffer lineCount];
     for (NSUInteger i = 0; i < lines; i++) {
-        NSRect r = [c->text lineRectAt:[c->tab->buffer startOfLine:i]];
+        NSRect r = [c->text lineRectAt:[c->tab->doc->buffer startOfLine:i]];
         assert(NSHeight(r) > 8 && NSMinY(r) >= bottom - 1);
         assert(!i || NSMinY(r) - bottom < NSHeight(r)); // no line skipped
         bottom = NSMaxY(r);
@@ -40,8 +40,8 @@ static void CheckCleared(LEEditor *c) {
 }
 static void CheckFind(LEEditor *c) {
     LETab *t = c->tab;
-    BOOL dirty = t->dirty;
-    NSUInteger undo = [[t->history valueForKey:@"canUndo"] boolValue];
+    BOOL dirty = t->doc->dirty;
+    NSUInteger undo = [[t->doc->history valueForKey:@"canUndo"] boolValue];
     NSAttributedString *before = [[[c->text textStorage] copy] autorelease];
     t->selection = NSMakeRange(10, 0);
     [c showSelection];
@@ -53,9 +53,9 @@ static void CheckFind(LEEditor *c) {
     const NSRange *r = [c->matches bytes];
     assert(count == 12);
     for (NSUInteger i = 0; i < count; i++)
-        assert([[[t->buffer substringWithRange:r[i]] lowercaseString] isEqual:@"the"]);
+        assert([[[t->doc->buffer substringWithRange:r[i]] lowercaseString] isEqual:@"the"]);
     NSRange first = r[1], second = r[2];
-    assert([t->buffer lineAt:first.location] == [t->buffer lineAt:second.location]);
+    assert([t->doc->buffer lineAt:first.location] == [t->doc->buffer lineAt:second.location]);
     for (NSString *theme in List(@"Light", @"Dark", @"Light")) {
         [c command:theme];
         assert(c->palette.dark == [theme isEqual:@"Dark"]);
@@ -67,7 +67,7 @@ static void CheckFind(LEEditor *c) {
         SpinUntilMatches(c);
         CheckHighlight(c, first, second);
     }
-    assert(t->dirty == dirty && [[t->history valueForKey:@"canUndo"] boolValue] == undo);
+    assert(t->doc->dirty == dirty && [[t->doc->history valueForKey:@"canUndo"] boolValue] == undo);
     assert([[[c->text textStorage] string] isEqual:[before string]]);
     for (NSUInteger i = 0; i < [before length]; i++)
         assert(![[c->text textStorage] attribute:NSBackgroundColorAttributeName atIndex:i effectiveRange:NULL]);
@@ -80,7 +80,7 @@ static void CheckFind(LEEditor *c) {
     [c command:@"Hide Find"];
     CheckCleared(c);
     // A page change must fetch the new page's matches.
-    [t->buffer setString:[@"" stringByPaddingToLength:200000 withString:@"the line\n" startingAtIndex:0]];
+    [t->doc->buffer setString:[@"" stringByPaddingToLength:200000 withString:@"the line\n" startingAtIndex:0]];
     t->selection = NSMakeRange(0, 0);
     [c showSelection];
     [c command:@"Find…"];
@@ -114,15 +114,15 @@ int main(void) {
     CheckLineRects(c, @"");
     CheckLineRects(c, notes);
     CheckFind(c);
-    assert(!c->tab->dirty);
+    assert(!c->tab->doc->dirty);
     [c command:@"New Tab"];
     LETab *t = c->tab;
     [c command:@"Undo"];
     [c command:@"UTF-8"];
     [c command:@"LF"];
-    assert(!t->dirty);
+    assert(!t->doc->dirty);
     NSString *source = [@"" stringByPaddingToLength:900000 withString:@"12345678\n" startingAtIndex:0];
-    [t->buffer appendString:source];
+    [t->doc->buffer appendString:source];
     [c refresh];
     assert([[c->text string] length] <= 32768);
     [c command:@"Go to Line…"];
@@ -134,19 +134,19 @@ int main(void) {
     [c showSelection];
     assert(!c->detached);
     [c->text insertText:@"🙂"];
-    assert([t->buffer length] == 900002 && t->dirty);
+    assert([t->doc->buffer length] == 900002 && t->doc->dirty);
     [c command:@"Undo"];
-    assert([source isEqual:t->buffer]);
+    assert([source isEqual:t->doc->buffer]);
     [c->text selectAll:nil];
     assert(t->selection.length == 900000 && [[c->text string] length] <= 32768);
     [c->text insertText:@"replacement"];
-    assert([t->buffer isEqual:@"replacement"]);
+    assert([t->doc->buffer isEqual:@"replacement"]);
     [c command:@"Undo"];
-    assert([source isEqual:t->buffer]);
+    assert([source isEqual:t->doc->buffer]);
     [c command:@"New Tab"];
     assert([[c->tab title] isEqual:@"Untitled"]);
     [c->text insertText:@"ab\r\ncd\ref"];
-    assert([c->tab->buffer isEqual:@"ab\ncd\nef"]);
+    assert([c->tab->doc->buffer isEqual:@"ab\ncd\nef"]);
     assert([[c->tab title] isEqual:@"ab"]);
     [c command:@"Word Wrap"];
     [c command:@"Line Numbers"];

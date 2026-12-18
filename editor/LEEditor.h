@@ -9,8 +9,11 @@
 #import "../kit/LumenForm.h"
 #define F(...) [NSString stringWithFormat:__VA_ARGS__]
 #define List(...) [NSArray arrayWithObjects:__VA_ARGS__, nil]
+#import "../kit/LumenVersions.h"
+#import "../kit/LumenComparison.h"
+#import "../kit/LumenTransition.h"
 @class LEEditor;
-@interface LEWindow : LMWindow
+@interface LEWindow : LMDocumentWindow
 @end
 @interface LEPanel : NSView {
   @public
@@ -34,8 +37,18 @@
 - (BOOL)selectionIsMatch;
 - (unsigned)matchFill:(NSRange)range;
 @end
-@interface LEEditor : NSObject {
+@interface LEEditor : NSObject <LMTransitionLayout> {
   @public
+    LEEditor *root, *front;
+    NSMutableArray *windows;
+    NSString *windowID;
+    LMVersions *versions;
+    LMComparison *comparison;
+    NSResponder *returnFocus;
+    NSArray *reviewed;
+    NSUInteger comparedRevision;
+    LMDisclosure *reveal;
+    LMRevealView *findClip;
     LESession *session;
     NSMutableArray *tabs;
     LETab *tab;
@@ -48,8 +61,9 @@
     NSTextField *query, *replacement, *jump;
     LMPalette palette;
     BOOL replacing, closing;
+    NSDictionary *closingRevisions;
     NSArray *closingTabs;
-    NSString *recoveryError;
+    NSString *recoveryError, *historyError;
     BOOL detached, jumping, loading, showFind, quitting, pending, busy, saving;
     NSUInteger pageLength, flags, revision, firstTab;
     NSString *notice, *mode, *pageText;
@@ -86,7 +100,24 @@
 @interface LEEditor (Navigation)
 - (BOOL)navigateBars:(NSEvent *)event;
 @end
+@interface LEEditor (Workspace)
+- (LEEditor *)anotherWindow;
+- (void)retireWindow;
+- (void)restoreWindows:(NSArray *)items active:(NSUInteger)index;
+- (void)openWindowFor:(LETab *)item beside:(BOOL)beside;
+- (NSArray *)allTabs;
+- (void)refreshPeers:(LEDocument *)document;
+@end
+@interface LEEditor (Versions)
+- (void)showHistory;
+- (void)endHistory;
+- (void)comparisonCommand:(NSString *)command version:(NSString *)identifier;
+- (BOOL)preserveWorkingCopy:(NSString *)reason;
+- (NSString *)prepareSave:(LETab *)item file:(NSString *)file automatic:(BOOL)automatic error:(NSString **)error;
+@end
 @interface LEEditor (Commands)
+- (BOOL)autoSave:(LETab *)item;
+- (void)requestClose:(NSArray *)targets;
 - (void)closeWindow;
 - (void)closeTab;
 - (BOOL)spell;

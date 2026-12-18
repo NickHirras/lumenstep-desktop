@@ -44,3 +44,16 @@
 // Direct manipulation or a scrubber. Fraction is normalized time before easing.
 - (void)seek:(double)time;
 @end
+
+// Animate a disclosure between arbitrary heights (e.g. hidden, Find,
+// Find and Replace). Reversals start at the current painted edge.
+@interface LMDisclosure : NSObject <LMTransitionLayout> {
+    LMTransition *motion;
+    id<LMTransitionLayout> owner;
+    CGFloat start, end, height;
+}
+- (id)initWithLayoutDelegate:(id<LMTransitionLayout>)delegate;
+- (void)setHeight:(CGFloat)destination animated:(BOOL)animated;
+- (CGFloat)height;
+- (void)invalidate;
+@end

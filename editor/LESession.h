@@ -3,19 +3,28 @@
 #import "LEBuffer.h"
 #import <AppKit/AppKit.h>
 #define Preferences [NSUserDefaults standardUserDefaults]
-@interface LETab : NSObject {
+#import "../kit/LumenDocument.h"
+@interface LEDocument : NSObject {
 @public
- LEBuffer *buffer;
- NSString *path,*language,*draft,*identity,*saveError;
- NSUInteger editRevision;
- NSRange selection;
- NSPoint scroll;
- NSUInteger base;
- NSInteger zoom;
- BOOL wrap,numbers,dirty,changed,sourceView;
- NSUndoManager *history;
- NSTimer *timer;
+    LEBuffer *buffer;
+    NSString *path, *draft, *identity, *saveError, *versionKey, *diskEncoding;
+    NSUInteger editRevision, editEnd;
+    BOOL dirty, changed, requiresSave, pendingBinding;
+    NSUndoManager *history;
+    NSTimer *timer;
+    NSMutableArray *views; // non-owning, main thread only
 }
+- (void)replaceText:(NSString *)text encoding:(NSString *)encoding eol:(NSString *)eol;
+@end
+@interface LETab : LMDocumentViewState {
+@public
+    LEDocument *doc;
+    NSString *language;
+    NSInteger zoom;
+    BOOL wrap, numbers, sourceView;
+}
+- (LETab *)linkedView;
+- (LETab *)recoverySnapshotSharing:(LEDocument *)snapshot;
 - (id)initWithBuffer:(LEBuffer *)text path:(NSString *)file;
 - (void)edit:(NSRange)range with:(NSString *)value;
 - (NSString *)title;

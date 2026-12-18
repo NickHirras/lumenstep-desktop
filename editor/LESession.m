@@ -7,73 +7,123 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#import "../kit/LumenDocument.inc"
+
+@implementation LEDocument
+- (void)edit:(NSRange)range with:(NSString *)value {
+    NSRange inserted = NSMakeRange(range.location,[value length]);
+    [[history prepareWithInvocationTarget:self] edit:inserted with:[buffer substringWithRange:range]];
+    [buffer replaceCharactersInRange:range withString:value];
+    for (NSValue *ref in views)
+        [[ref nonretainedObjectValue] applyEdit:range replacementLength:inserted.length];
+    editEnd = NSMaxRange(inserted);
+    editRevision++;
+    dirty = changed = YES;
+}
+// A restore is a single inverse, including encoding and line endings.
+- (void)replaceText:(NSString *)text encoding:(NSString *)encoding eol:(NSString *)eol {
+    NSRange all = NSMakeRange(0,[buffer length]);
+    [[history prepareWithInvocationTarget:self] replaceText:[buffer substringWithRange:all]
+        encoding:buffer.encoding eol:buffer.eol];
+    [history disableUndoRegistration];
+    @try { [self edit:all with:text]; }
+    @finally { [history enableUndoRegistration]; }
+    buffer.encoding = encoding;
+    buffer.eol = eol;
+    requiresSave = YES;
+}
+- (void)dealloc {
+    [timer invalidate];
+    [history release];
+    [buffer release];
+    [path release];
+    [draft release];
+    [identity release];
+    [versionKey release];
+    [diskEncoding release];
+    [views release];
+    [saveError release];
+    [super dealloc];
+}
+@end
+
 @implementation LETab
-- (id)initWithBuffer:(LEBuffer *)text path:(NSString *)file
-{
+- (id)initWithDocument:(LEDocument *)document {
     if ((self = [super init])) {
-        buffer = [text retain];
-        identity = [[[NSUUID UUID] UUIDString] copy];
-        path = [file copy];
-        history = [NSUndoManager new];
-        [history setLevelsOfUndo:500];
+        doc = [document retain];
+        [doc->views addObject:[NSValue valueWithNonretainedObject:self]];
         zoom = MAX(50, MIN(400, ([Preferences integerForKey:@"Zoom"] ?: 100)));
         wrap = ![Preferences boolForKey:@"NoWrap"];
         numbers = ![Preferences boolForKey:@"HideNumbers"];
     }
     return self;
 }
-
-- (NSString *)title { return [path lastPathComponent] ?: LEScratchTitle(buffer); }
-
-// Snapshot only value state. LEBuffer shares its immutable pieces. Never
-// carry a timer, undo target, or an AppKit object across the writer boundary.
-- (LETab *)recoverySnapshot
-{
-    LETab *copy = [[[LETab alloc] init] autorelease];
-    copy->identity = [identity copy];
-    copy->path = [path copy];
+- (id)initWithBuffer:(LEBuffer *)text path:(NSString *)file {
+    LEDocument *document = [[LEDocument new] autorelease];
+    document->buffer = [text retain];
+    document->diskEncoding = [text.encoding copy];
+    document->identity = [[[NSUUID UUID] UUIDString] copy];
+    document->path = [file copy];
+    document->history = [NSUndoManager new];
+    document->views = [NSMutableArray new];
+    [document->history setLevelsOfUndo:500];
+    return [self initWithDocument:document];
+}
+- (NSString *)title { return [doc->path lastPathComponent] ?: LEScratchTitle(doc->buffer); }
+- (LETab *)viewWithDocument:(LEDocument *)document {
+    LETab *copy = [[[LETab alloc] initWithDocument:document] autorelease];
     copy->language = [language copy];
-    copy->draft = [draft copy];
-    copy->buffer = [buffer mutableCopy];
-    copy->editRevision = editRevision;
-    copy->selection = selection;
-    copy->scroll = scroll;
-    copy->base = base;
     copy->zoom = zoom;
     copy->wrap = wrap;
     copy->numbers = numbers;
-    copy->dirty = dirty;
-    copy->changed = changed;
     copy->sourceView = sourceView;
+    copy->selection = selection;
+    copy->scroll = scroll;
+    copy->base = base;
+    copy->anchored = anchored;
+    copy->viewportAnchor = viewportAnchor;
+    copy->viewportInset = viewportInset;
     return copy;
 }
-- (void)adoptCheckpoint:(LETab *)snapshot
-{
-    if (![identity isEqual:snapshot->identity] || editRevision != snapshot->editRevision) return;
-    [draft release];
-    draft = [snapshot->draft copy];
-    changed = NO;
+- (LETab *)linkedView { return [self viewWithDocument:doc]; }
+- (LETab *)recoverySnapshot { return [self recoverySnapshotSharing:nil]; }
+// Share only immutable pieces with the writer. No AppKit objects, timers or undo targets.
+- (LETab *)recoverySnapshotSharing:(LEDocument *)snapshot {
+    if (!snapshot) {
+        snapshot = [[LEDocument new] autorelease];
+        snapshot->identity = [doc->identity copy];
+        snapshot->versionKey = [doc->versionKey copy];
+        snapshot->diskEncoding = [doc->diskEncoding copy];
+        snapshot->path = [doc->path copy];
+        snapshot->draft = [doc->draft copy];
+        snapshot->buffer = [doc->buffer mutableCopy];
+        snapshot->editRevision = doc->editRevision;
+        snapshot->dirty = doc->dirty;
+        snapshot->changed = doc->changed;
+        snapshot->requiresSave = doc->requiresSave;
+        snapshot->pendingBinding = doc->pendingBinding;
+    }
+    LETab *copy = [self viewWithDocument:snapshot];
+    [copy restoreViewState:[self viewState] length:[doc->buffer length]];
+    return copy;
 }
-- (void)edit:(NSRange)range with:(NSString *)value
-{
-    NSRange inserted = NSMakeRange(range.location, [value length]);
-    [[history prepareWithInvocationTarget:self] edit:inserted with:[buffer substringWithRange:range]];
-    [buffer replaceCharactersInRange:range withString:value];
-    selection = NSMakeRange(NSMaxRange(inserted), 0);
-    editRevision++;
-    dirty = changed = YES;
+- (void)adoptCheckpoint:(LETab *)snapshot {
+    if (![doc->identity isEqual:snapshot->doc->identity] || doc->editRevision != snapshot->doc->editRevision) return;
+    [doc->draft release];
+    doc->draft = [snapshot->doc->draft copy];
+    doc->changed = NO;
 }
-
-- (void)dealloc
-{
-    [timer invalidate];
-    [history release];
-    [buffer release];
-    [path release];
+- (void)edit:(NSRange)range with:(NSString *)value {
+    NSUInteger original = base;
+    [doc edit:range with:value];
+    base = original;
+    selection = NSMakeRange(doc->editEnd,0);
+}
+- (void)dealloc {
+    [doc->views removeObject:[NSValue valueWithNonretainedObject:self]];
+    if (![doc->views count]) [doc->history removeAllActions];
+    [doc release];
     [language release];
-    [draft release];
-    [identity release];
-    [saveError release];
     [super dealloc];
 }
 @end
@@ -166,7 +216,7 @@ static BOOL Sync(NSString *path)
         if (draft) {
             if (IsDraft(draft)) b = [LEBuffer openPath:[self file:draft] encoding:@"UTF-8" error:&error];
         } else if (path) {
-            b = [LEBuffer openPath:path encoding:encoding error:&error];
+            b = [LEBuffer openPath:path encoding:[record objectForKey:@"diskEncoding"] ?: encoding error:&error];
         } else {
             b = [[[LEBuffer alloc] initWithString:@""] autorelease];
         }
@@ -178,8 +228,10 @@ static BOOL Sync(NSString *path)
         }
         LETab *t = [[[LETab alloc] initWithBuffer:b path:path] autorelease];
         if (draft) {
-            t->dirty = YES;
-            t->draft = [draft copy];
+            t->doc->dirty = YES;
+            [t->doc->diskEncoding release];
+            t->doc->diskEncoding = [[record objectForKey:@"diskEncoding"] copy];
+            t->doc->draft = [draft copy];
             // Missing metadata must never turn a recovered file into an
             // unconditional overwrite. A conflicted draft can use Save As.
             b.fingerprint = path ? ([record objectForKey:@"fingerprint"] ?: @"unknown") : nil;
@@ -191,48 +243,62 @@ static BOOL Sync(NSString *path)
         NSString *identifier = [record objectForKey:@"id"];
         if ([identifier isKindOfClass:[NSString class]] && [identifier length] == 36 &&
             ![identities containsObject:identifier]) {
-            [t->identity release];
-            t->identity = [identifier copy];
+            [t->doc->identity release];
+            t->doc->identity = [identifier copy];
         }
-        [identities addObject:t->identity];
-        t->editRevision = [[record objectForKey:@"revision"] unsignedIntegerValue];
-        t->sourceView = [[record objectForKey:@"sourceView"] boolValue];
-        t->language = [[record objectForKey:@"language"] copy];
-        t->zoom = [record objectForKey:@"zoom"] ? [[record objectForKey:@"zoom"] integerValue] : 100;
-        t->zoom = MAX(50, MIN(400,t->zoom));
-        t->wrap = [[record objectForKey:@"wrap"] boolValue];
-        t->numbers = [[record objectForKey:@"numbers"] boolValue];
-        t->selection = NSRangeFromString([record objectForKey:@"selection"]);
-        t->selection.location = MIN(t->selection.location, [b length]);
-        t->selection.length = MIN(t->selection.length, [b length] - t->selection.location);
-        t->scroll = NSPointFromString([record objectForKey:@"scroll"]);
-        t->base = MIN([[record objectForKey:@"base"] unsignedIntegerValue], [b length]);
-        if (index && [[record objectForKey:@"active"] boolValue]) *index = [tabs count];
-        [tabs addObject:t];
+        [identities addObject:t->doc->identity];
+        t->doc->editRevision = [[record objectForKey:@"revision"] unsignedIntegerValue];
+        t->doc->pendingBinding = [[record objectForKey:@"pendingBinding"] boolValue] &&
+            [b.fingerprint isEqual:[record objectForKey:@"fingerprint"]];
+        if (draft || !path || t->doc->pendingBinding)
+            t->doc->versionKey = [[record objectForKey:@"versionKey"] copy];
+        if (t->doc->pendingBinding) t->doc->saveError = [@"Saved. Retry linking version history." copy];
+        t->doc->requiresSave = draft && [[record objectForKey:@"requiresSave"] boolValue];
+        NSArray *states = [record objectForKey:@"views"];
+        if (![states isKindOfClass:[NSArray class]] || ![states count]) states = [NSArray arrayWithObject:record];
+        LEDocument *document = t->doc;
+        for (NSDictionary *state in states) {
+            if (!t) t = [[[LETab alloc] initWithDocument:document] autorelease];
+            [t restoreViewState:state length:[b length]];
+            t->sourceView = [[state objectForKey:@"sourceView"] boolValue];
+            t->language = [[state objectForKey:@"language"] copy];
+            t->zoom = [state objectForKey:@"zoom"] ? [[state objectForKey:@"zoom"] integerValue] : 100;
+            t->zoom = MAX(50, MIN(400,t->zoom));
+            t->wrap = [[state objectForKey:@"wrap"] boolValue];
+            t->numbers = [[state objectForKey:@"numbers"] boolValue];
+            if (index && [[state objectForKey:@"active"] boolValue]) *index = [tabs count];
+            [tabs addObject:t];
+            t = nil;
+        }
     }
     return tabs;
 }
 
-- (NSDictionary *)record:(LETab *)t draft:(NSString *)draft active:(BOOL)active
-{
-    NSMutableDictionary *r = [NSMutableDictionary dictionary];
-    [r setValue:[NSNumber numberWithInt:1] forKey:@"version"];
-    [r setValue:t->identity forKey:@"id"];
-    [r setValue:[NSNumber numberWithUnsignedInteger:t->editRevision] forKey:@"revision"];
-    [r setValue:t->path forKey:@"path"];
-    [r setValue:draft forKey:@"draft"];
+- (NSDictionary *)viewRecord:(LETab *)t active:(BOOL)active {
+    NSMutableDictionary *r = [NSMutableDictionary dictionaryWithDictionary:[t viewState]];
     [r setValue:[NSNumber numberWithBool:t->sourceView] forKey:@"sourceView"];
     [r setValue:t->language forKey:@"language"];
-    [r setValue:t->buffer.encoding forKey:@"encoding"];
-    [r setValue:t->buffer.eol forKey:@"eol"];
-    [r setValue:t->buffer.fingerprint forKey:@"fingerprint"];
     [r setValue:[NSNumber numberWithInteger:t->zoom] forKey:@"zoom"];
     [r setValue:[NSNumber numberWithBool:t->wrap] forKey:@"wrap"];
     [r setValue:[NSNumber numberWithBool:t->numbers] forKey:@"numbers"];
     [r setValue:[NSNumber numberWithBool:active] forKey:@"active"];
-    [r setValue:NSStringFromRange(t->selection) forKey:@"selection"];
-    [r setValue:NSStringFromPoint(t->scroll) forKey:@"scroll"];
-    [r setValue:[NSNumber numberWithUnsignedInteger:t->base] forKey:@"base"];
+    return r;
+}
+- (NSDictionary *)record:(LETab *)t draft:(NSString *)draft {
+    NSMutableDictionary *r = [NSMutableDictionary dictionary];
+    [r setValue:[NSNumber numberWithInt:2] forKey:@"version"];
+    [r setValue:t->doc->identity forKey:@"id"];
+    [r setValue:t->doc->versionKey forKey:@"versionKey"];
+    [r setValue:t->doc->diskEncoding forKey:@"diskEncoding"];
+    [r setValue:[NSNumber numberWithBool:t->doc->pendingBinding] forKey:@"pendingBinding"];
+    [r setValue:[NSNumber numberWithBool:t->doc->requiresSave] forKey:@"requiresSave"];
+    [r setValue:[NSNumber numberWithUnsignedInteger:t->doc->editRevision] forKey:@"revision"];
+    [r setValue:t->doc->path forKey:@"path"];
+    [r setValue:draft forKey:@"draft"];
+    [r setValue:t->doc->buffer.encoding forKey:@"encoding"];
+    [r setValue:t->doc->buffer.eol forKey:@"eol"];
+    [r setValue:t->doc->buffer.fingerprint forKey:@"fingerprint"];
+    [r setValue:[NSMutableArray array] forKey:@"views"];
     return r;
 }
 
@@ -248,14 +314,23 @@ static BOOL Sync(NSString *path)
         if (error) *error = @"Cannot read previous session. Recovery data was left intact.";
         return NO;
     }
+    NSMutableDictionary *documents = [NSMutableDictionary dictionary];
     for (LETab *t in tabs) {
-        NSString *draft = t->dirty ? t->draft : nil;
-        if (t->dirty && (!draft || t->changed || ![[NSFileManager defaultManager] fileExistsAtPath:[self file:draft]])) {
+        NSDictionary *record = [documents objectForKey:t->doc->identity];
+        if (record) {
+            [[record objectForKey:@"views"] addObject:[self viewRecord:t active:t == active]];
+            continue;
+        }
+        NSString *draft = t->doc->dirty ? t->doc->draft : nil;
+        if (t->doc->dirty && (!draft || t->doc->changed || ![[NSFileManager defaultManager] fileExistsAtPath:[self file:draft]])) {
             draft = [@"draft-" stringByAppendingString:[[NSUUID UUID] UUIDString]];
-            if (![t->buffer writeDraft:[self file:draft] error:error]) goto failed;
+            if (![t->doc->buffer writeDraft:[self file:draft] error:error]) goto failed;
             [created addObject:draft];
         }
-        [records addObject:[self record:t draft:draft active:t == active]];
+        record = [self record:t draft:draft];
+        [[record objectForKey:@"views"] addObject:[self viewRecord:t active:t == active]];
+        [documents setObject:record forKey:t->doc->identity];
+        [records addObject:record];
     }
     [records addObjectsFromArray:unavailable];
     if (!Sync(directory) || ![records writeToFile:stage atomically:NO] ||
@@ -269,11 +344,10 @@ static BOOL Sync(NSString *path)
         if (error) *error = @"Unable to sync the recovery session.";
         return NO; // Either generation may be needed after a power loss.
     }
-    NSUInteger i = 0;
     for (LETab *t in tabs) {
-        [t->draft release];
-        t->draft = [[[records objectAtIndex:i++] objectForKey:@"draft"] copy];
-        t->changed = NO;
+        [t->doc->draft release];
+        t->doc->draft = [[[documents objectForKey:t->doc->identity] objectForKey:@"draft"] copy];
+        t->doc->changed = NO;
     }
     NSMutableSet *keep = [NSMutableSet set];
     for (NSDictionary *record in records) {

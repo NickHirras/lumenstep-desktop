@@ -172,3 +172,36 @@
     [[NSRunLoop currentRunLoop] addTimer:clock forMode:NSModalPanelRunLoopMode];
 }
 @end
+
+@implementation LMDisclosure
+- (id)initWithLayoutDelegate:(id<LMTransitionLayout>)delegate {
+    if ((self = [super init])) {
+        owner = delegate;
+        motion = [[LMTransition alloc] initWithMotion:LMMotionValue];
+        [motion setLayoutDelegate:self];
+    }
+    return self;
+}
+- (void)invalidate {
+    [motion stop];
+    [motion setLayoutDelegate:nil];
+    owner = nil;
+}
+- (void)dealloc {
+    [self invalidate];
+    [motion release];
+    [super dealloc];
+}
+- (CGFloat)height { return height; }
+- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
+    height = round(start+(end-start)*progress);
+    [owner transition:change layoutAtProgress:progress];
+}
+- (void)setHeight:(CGFloat)destination animated:(BOOL)animated {
+    if (destination == end && (animated || height == end)) return;
+    start = height;
+    end = MAX(0,destination);
+    [motion seek:0];
+    [motion setExpanded:YES animated:animated && start != end];
+}
+@end

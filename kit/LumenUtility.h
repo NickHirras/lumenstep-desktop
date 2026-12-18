@@ -15,6 +15,11 @@
 - (NSDictionary *)utilityGeometry;
 @end
 
+// Register independent, session-owned windows when they appear. The app
+// still owns tab routing, the final save review and the decision to close.
+@interface LMDocumentWindow : LMWindow
+@end
+
 // Only for non-document utilities with no windowless work.
-@interface LMUtilityWindow : LMWindow
+@interface LMUtilityWindow : LMDocumentWindow
 @end

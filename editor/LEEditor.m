@@ -2,6 +2,7 @@
 #import "LEEditor.h"
 #import "LESpeller.h"
 #import "../kit/LumenLayout.h"
+#import "../kit/LumenTransition.inc"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
 
@@ -24,7 +25,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
 @implementation LEEditor
 - (BOOL)offersFormatting {
     return tab && ![Preferences boolForKey:@"NoFormatting"] &&
-        ([mode isEqual:@"Markdown"] || (!tab->path && !tab->language && [mode isEqual:@"Plain Text"]));
+        ([mode isEqual:@"Markdown"] || (!tab->doc->path && !tab->language && [mode isEqual:@"Plain Text"]));
 }
 // A paste or shortcut can start Markdown in an untitled tab. Show the
 // toolbar and view switch only once the tab is actually in Markdown mode.
@@ -42,9 +43,10 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     BOOL duplicate = NO;
     for (LETab *other in tabs) {
         if (other == item || ![[other title] isEqual:title]) continue;
-        if (item->path) return F(@"%@ · %@",title,[item->path stringByDeletingLastPathComponent]);
+        if (other->doc == item->doc) return F(@"%@ · View %lu",title,(unsigned long)[tabs indexOfObject:item]+1);
+        if (item->doc->path) return F(@"%@ · %@",title,[item->doc->path stringByDeletingLastPathComponent]);
         duplicate = YES;
-        if ([other->identity compare:item->identity] == NSOrderedAscending) ordinal++;
+        if ([other->doc->identity compare:item->doc->identity] == NSOrderedAscending) ordinal++;
     }
     return duplicate ? F(@"%@ · %lu",title,(unsigned long)ordinal) : title;
 }
@@ -60,20 +62,36 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
 - (void)updateChrome {
     if (!tab) return;
     if (LMHeaderClass()) {
-        [window setDocumentEdited:tab->dirty];
-        [window setRepresentedFilename:tab->path ?: @""];
+        [window setDocumentEdited:tab->doc->dirty];
+        [window setRepresentedFilename:tab->doc->path ?: @""];
         // Never publish the contents of a scratch document to window-list clients.
-        NSString *title = F(@"Editor — %@",[tab->path lastPathComponent] ?: @"Untitled");
+        NSString *title = F(@"Editor — %@",[tab->doc->path lastPathComponent] ?: @"Untitled");
         if (![title isEqual:[window title]]) [window setTitle:title];
     }
     [strip arrange];
     [status arrange];
 }
+- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
+    if (!tab || comparison) return;
+    CGFloat edge = [reveal height];
+    NSRect clip = [findClip frame];
+    clip.size.height = edge;
+    [findClip setFrame:clip];
+    [findClip setHidden:edge == 0 && !showFind];
+    [find setHidden:[findClip isHidden]];
+    CGFloat bottom = NSMinY([status frame]);
+    for (NSView *view in List(scroll,gutter,overview)) {
+        NSRect frame = [view frame];
+        frame.origin.y = NSMaxY(clip);
+        frame.size.height = MAX(1,bottom-frame.origin.y);
+        [view setFrame:frame];
+    }
+}
 - (void)layout {
-    if (!scroll) return;
+    if (!scroll || comparison) return;
     CGFloat w = NSWidth([surface bounds]), h = NSHeight([surface bounds]);
     CGFloat left = tab && tab->numbers && !markdown
-        ? MAX(LMSpace9, LMSpace5 + 10 * [F(@"%lu", (unsigned long)[tab->buffer lineCount]) length]) : 0;
+        ? MAX(LMSpace9, LMSpace5 + 10 * [F(@"%lu", (unsigned long)[tab->doc->buffer lineCount]) length]) : 0;
     CGFloat top = LMHeaderClass() ? LMSizeHeader : 0;
     BOOL multiple = [tabs count] > 1;
     [strip setHidden:!multiple];
@@ -82,12 +100,16 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [toolbar setHidden:![self showsMarkdownControls]];
     [toolbar setFrame:NSMakeRect(0,top,w,[toolbar isHidden] ? 0 : LMSizeTouchTarget)];
     top += NSHeight([toolbar frame]);
-    [find setHidden:!showFind];
+    [findClip setAcceptingInput:showFind];
+    [find setHidden:!showFind && ![reveal height]];
     CGFloat findHeight = !showFind ? 0 : LMSizeTouchTarget * (replacing && !jumping ? 2 : 1);
-    [find setFrame:NSMakeRect(0,top,w,findHeight)];
-    top += findHeight;
+    [reveal setHeight:findHeight animated:[window isVisible] && !loading];
+    [findClip setHidden:!showFind && ![reveal height]];
+    [findClip setFrame:NSMakeRect(0,top,w,[reveal height])];
+    [find setFrame:NSMakeRect(0,0,w,MAX(findHeight,[reveal height]))];
+    top += [reveal height];
     [status setFrame:NSMakeRect(0,h-LMSizeRow,w,LMSizeRow)];
-    BOOL large = tab && [tab->buffer length] > PageSize;
+    BOOL large = tab && [tab->doc->buffer length] > PageSize;
     CGFloat right = large ? [NSScroller scrollerWidth] : 0;
     [overview setHidden:!large];
     [scroll setHasVerticalScroller:!large];
@@ -114,6 +136,12 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [self updateChrome];
 }
 - (void)build {
+    if (!root) {
+        root = front = self;
+        windows = [NSMutableArray new];
+    }
+    [root->windows addObject:self];
+    windowID = [[[NSUUID UUID] UUIDString] copy];
     tabs = [NSMutableArray new];
     flags = LEWrap;
     queue = [NSOperationQueue new];
@@ -131,7 +159,10 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     strip = panel(self, surface);
     status = panel(self, surface);
     gutter = panel(self, surface);
-    find = panel(self, surface);
+    reveal = [[LMDisclosure alloc] initWithLayoutDelegate:self];
+    findClip = [[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
+    [surface addSubview:findClip];
+    find = panel(self, findClip);
     toolbar = panel(self, surface);
     query = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
     replacement = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
@@ -173,7 +204,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [text setDelegate:self];
     [window setDelegate:self];
     [self layout];
-    [self menus];
+    if (root == self) [self menus];
     [LMHeaderClass() attachTo:surface title:@"Editor"];
     [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,LMLayoutCompactMin)];
     [window center];
@@ -197,7 +228,8 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [self search:@"Replace"];
 }
 - (void)theme:(id)sender {
-    if (tab && !loading) [self refresh];
+    if (comparison) [comparison refreshAppearance];
+    else if (tab && !loading) [self refresh];
 }
 - (void)message:(NSString *)value {
     [notice release];
@@ -218,14 +250,14 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     CGFloat space = [@" " sizeWithAttributes:[NSDictionary dictionaryWithObject:[text font]
                                                                          forKey:NSFontAttributeName]]
                         .width;
-    NSUInteger line = [tab->buffer lineAt:tab->base + visible.location];
+    NSUInteger line = [tab->doc->buffer lineAt:tab->base + visible.location];
     [store beginEditing];
-    while (line < [tab->buffer lineCount]) {
-        NSUInteger start = [tab->buffer startOfLine:line++];
+    while (line < [tab->doc->buffer lineCount]) {
+        NSUInteger start = [tab->doc->buffer startOfLine:line++];
         if (start < tab->base) continue;
         NSUInteger i = start - tab->base;
         if (i >= NSMaxRange(visible)) break;
-        NSUInteger end = MIN([s length], [tab->buffer startOfLine:line] - tab->base);
+        NSUInteger end = MIN([s length], [tab->doc->buffer startOfLine:line] - tab->base);
         NSUInteger columns = 0;
         for (NSUInteger j = i; j < end && columns < 128; j++) {
             unichar ch = [s characterAtIndex:j];
@@ -266,7 +298,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
 - (void)scrub:(NSScroller *)sender {
     NSInteger part = [sender hitPart];
     if (part == NSScrollerKnob || part == NSScrollerKnobSlot) {
-        [self browse:(NSUInteger)([sender doubleValue] * [tab->buffer length])];
+        [self browse:(NSUInteger)([sender doubleValue] * [tab->doc->buffer length])];
     } else {
         CGFloat step = (part == NSScrollerIncrementLine || part == NSScrollerDecrementLine)
                            ? [[text font] pointSize] * 1.25
@@ -276,7 +308,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
         if (step < 0 && pt.y <= 0 && tab->base)
             [self browse:tab->base - 1];
         else if (step > 0 && NSMaxY([text visibleRect]) >= NSHeight([text bounds]) - 1 &&
-                 tab->base + pageLength < [tab->buffer length])
+                 tab->base + pageLength < [tab->doc->buffer length])
             [self browse:tab->base + pageLength];
         else
             [text scrollPoint:NSMakePoint(pt.x, MAX(0, pt.y + step))];
@@ -285,9 +317,23 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
 - (void)scrolled:(NSNotification *)note {
     if (loading || !tab) return;
     tab->scroll = [text visibleRect].origin;
+    // Track the character under the leading edge, including partially visible lines.
+    tab->anchored = NO;
+    if (tab->scroll.y > 0 && [[text string] length]) {
+        NSPoint point = [text textContainerOrigin];
+        NSLayoutManager *manager = [text layoutManager];
+        NSUInteger glyph = [manager glyphIndexForPoint:NSMakePoint(0,MAX(0,tab->scroll.y-point.y))
+            inTextContainer:[text textContainer]];
+        if (glyph < [manager numberOfGlyphs]) {
+            NSUInteger offset = [manager characterIndexForGlyphAtIndex:glyph];
+            tab->viewportAnchor = [self documentRange:NSMakeRange(offset,0)].location;
+            tab->viewportInset = tab->scroll.y-NSMinY([text lineRectAt:offset]);
+            tab->anchored = YES;
+        }
+    }
     pending = YES;
     if (![overview isHidden]) {
-        CGFloat height = MAX(1, NSHeight([text bounds])), n = MAX(1, [tab->buffer length]);
+        CGFloat height = MAX(1, NSHeight([text bounds])), n = MAX(1, [tab->doc->buffer length]);
         CGFloat visible = pageLength * MIN(1, NSHeight([text visibleRect]) / height);
         [overview
              setFloatValue:MIN(1, (tab->base + pageLength * tab->scroll.y / height) / MAX(1, n - visible))
@@ -302,7 +348,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     if (loading || !tab) return;
     NSRange s = [self documentRange:[text selectedRange]];
     if (s.location == NSNotFound) return;
-    if (NSMaxRange(s) > [tab->buffer length]) return;
+    if (NSMaxRange(s) > [tab->doc->buffer length]) return;
     if (tab->selection.length > pageLength && tab->selection.location == s.location &&
         NSMaxRange(s) == tab->base + pageLength)
         return;
@@ -319,7 +365,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     if ([theme isEqual:@"Dark"] || [theme isEqual:@"Light"]) a.dark = [theme isEqual:@"Dark"];
     palette = LMPaletteForAppearance(a);
     [mode release];
-    mode = [(tab->language ?: LEDetect(tab->path, tab->buffer)) copy];
+    mode = [(tab->language ?: LEDetect(tab->doc->path, tab->doc->buffer)) copy];
     [markdown release];
     markdown = nil;
     if (!tab->sourceView && [self showsMarkdownControls])
@@ -348,7 +394,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
 }
 - (void)loadPage:(BOOL)restore {
     loading = YES;
-    LEBuffer *b = tab->buffer;
+    LEBuffer *b = tab->doc->buffer;
     NSUInteger n = [b length];
     NSRange s = tab->selection;
     s.location = MIN(s.location, n);
@@ -388,8 +434,16 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
                 LMRawColor(palette.ink), NSForegroundColorAttributeName, nil]] autorelease]];
     }
     [text setSelectedRange:s];
-    if (restore)
-        [text scrollPoint:tab->scroll];
+    if (restore) {
+        NSPoint origin = tab->scroll;
+        if (tab->anchored && tab->viewportAnchor >= base && tab->viewportAnchor < end) {
+            NSRange anchor = NSMakeRange(tab->viewportAnchor-base,0);
+            if (markdown) anchor = [markdown displayRange:anchor];
+            if (anchor.location < [[text string] length])
+                origin.y = MAX(0,NSMinY([text lineRectAt:anchor.location])+tab->viewportInset);
+        }
+        [text scrollPoint:origin];
+    }
     else
         [text scrollRangeToVisible:NSMakeRange(s.location, 0)];
     loading = NO;
@@ -443,26 +497,27 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
 }
 - (void)delayed:(NSTimer *)sender {
     LETab *t = [sender userInfo];
-    t->timer = nil;
-    if (!closingTabs && [tabs containsObject:t] && t->dirty && !t->saveError &&
+    t->doc->timer = nil;
+    if (!closingTabs && [tabs containsObject:t] && t->doc->dirty && !t->doc->saveError &&
         [[Preferences stringForKey:@"Auto Save"] isEqual:@"After Delay"])
-        [self save:t as:NO];
+        [self autoSave:t];
 }
 - (void)modified {
-    tab->dirty = YES;
+    tab->doc->dirty = YES;
     pending = YES;
     revision++;
     [self message:nil];
     [self updateMatchCount:text];
     [self updateChrome];
     [gutter setNeedsDisplay:YES];
+    [self refreshPeers:tab->doc];
     [self scheduleSave:tab];
 }
 - (void)scheduleSave:(LETab *)target {
-    [target->timer invalidate];
-    target->timer = nil;
-    if (target->dirty && !target->saveError && target->path && [[Preferences stringForKey:@"Auto Save"] isEqual:@"After Delay"])
-        target->timer = [NSTimer scheduledTimerWithTimeInterval:[Preferences integerForKey:@"Delay"] ?: 2
+    [target->doc->timer invalidate];
+    target->doc->timer = nil;
+    if (!target->doc->requiresSave && target->doc->dirty && !target->doc->saveError && target->doc->path && [[Preferences stringForKey:@"Auto Save"] isEqual:@"After Delay"])
+        target->doc->timer = [NSTimer scheduledTimerWithTimeInterval:[Preferences integerForKey:@"Delay"] ?: 2
                                                         target:self
                                                       selector:@selector(delayed:)
                                                       userInfo:target
@@ -496,7 +551,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
         return;
     }
     NSString *s = [text string];
-    LEBuffer *b = tab->buffer;
+    LEBuffer *b = tab->doc->buffer;
     // Compare against the previous page, never against the rest of the file.
     NSUInteger old = pageLength, new = [ s length ], a = 0, z = 0;
     while (a < MIN(old, new) && [s characterAtIndex:a] == [pageText characterAtIndex:a])
@@ -523,16 +578,17 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
         [self showSelection];
         return;
     }
-    [self modified];
     [self textViewDidChangeSelection:nil];
     if ([self autocorrectBefore:a inserted:insert]) {
+        [self modified];
         [self showSelection];
         return;
     }
+    [self modified];
     if (new > PageSize * 2 || !new || ([b length] > PageSize) == [ overview isHidden ])
         [self showSelection];
     else if (tab->selection.location < 128 && !tab->language) {
-        NSString *detected = LEDetect(tab->path, b);
+        NSString *detected = LEDetect(tab->doc->path, b);
         if (![detected isEqual:mode]) {
             [self refresh];
             return;
@@ -543,12 +599,14 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
 }
 - (void)focusLost {
     if (pending && tab && session && !closingTabs && !saving && !loading && !quitting) [self checkpoint];
-    if (!closingTabs && tab && tab->dirty && !tab->saveError && tab->path &&
+    if (!closingTabs && tab && tab->doc->dirty && !tab->doc->saveError && tab->doc->path &&
         [[Preferences stringForKey:@"Auto Save"] isEqual:@"On Focus Change"] && !saving)
-        [self save:tab as:NO];
+        [self autoSave:tab];
 }
 - (void)activate:(LETab *)next {
     if (tab != next) {
+        [historyError release];
+        historyError = nil;
         [self focusLost];
         [(LMScrollView *)scroll resetScroll];
         text->zoomSteps = 0;

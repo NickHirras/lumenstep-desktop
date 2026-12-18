@@ -507,7 +507,7 @@ static BOOL PreserveAttributes(int source, int stage)
     BOOL exists = fstatat(dir, dest, &st, AT_SYMLINK_NOFOLLOW) == 0;
     if (!exists && errno != ENOENT) goto ioError;
     NSString *before = exists ? Fingerprint(st) : nil;
-    if (!draft && _fingerprint && ![_fingerprint isEqual:before]) goto changed;
+    if (!draft && _fingerprint && ![_fingerprint isEqual:(before ?: @"")]) goto changed;
     if (exists) {
         if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_uid != geteuid()) {
             Fail(error, @"Cannot safely replace a link, special file or another user's file. Use Save As.");

@@ -411,6 +411,8 @@ For proportional prose use the measured mean advance of a representative localiz
 * **Share content.** One editable document has one model, revision sequence, undo history, dirty state, writer and recovery record. Each view has a stable ID, window and tab position, caret, selection, scroll, zoom, navigation and inspector state. Transform inactive anchors through edits. Never scroll the other view to the active caret. Undo in either view acts on the latest document edit.
 * **Close and recover.** Closing one view preserves work in the others. Ask about unsaved changes only when closing the last view of a dirty file. Closing several views together lists each affected document once. Restore one model with its saved views and [let the shell place them](#shell-responsibilities). A deliberate close removes only the closed view from replay.
 
+Use [LumenKit linked views](../../kit/README.md#linked-views-and-local-versions) for native implementations. **Acceptance.** In Editor, open the same Markdown file beside itself. Show Source in one view and Formatted in the other. Edit a heading in Source, undo it from Formatted and change zoom in just one view. Quit and reopen. Both views recover from one draft. Repeat without compositor placement support and verify a linked tab opens with a spoken explanation.
+
 **Rejected** — Creating a second editable copy just to compare pages invites conflicting saves. Relying on tabs alone makes simultaneous comparison impossible.
 
 ### Mail and Notes

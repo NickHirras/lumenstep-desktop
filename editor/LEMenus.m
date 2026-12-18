@@ -43,6 +43,7 @@ static NSArray *findOptions(void) {
     return menu;
 }
 - (void)recents:(NSString *)path {
+    if (root != self) { [root recents:path]; return; }
     NSMutableArray *files =
         [NSMutableArray arrayWithArray:[Preferences arrayForKey:@"Recent"] ?: [NSArray array]];
     if (path) {
@@ -73,7 +74,8 @@ static NSArray *findOptions(void) {
     [menu addItem:[NSMenuItem separatorItem]];
     [self editing:menu];
     [self add:@"Word Wrap" to:menu key:nil];
-    for (NSString *name in List(@"Zoom", @"Encoding", @"Line Endings", @"Language"))
+    // File conversion is available in View and in the status bar.
+    for (NSString *name in List(@"Zoom", @"Language"))
         [self submenu:[self options:name] in:menu];
     if ([self spell]) {
         NSRange word = LEWordAt([text string], [text selectedRange].location);
@@ -89,6 +91,9 @@ static NSArray *findOptions(void) {
             }
         }
     }
+    [menu addItem:[NSMenuItem separatorItem]];
+    [self add:@"Open Beside" to:menu key:nil];
+    [self add:@"Version History" to:menu key:nil];
     return menu;
 }
 - (void)menus {
@@ -110,6 +115,13 @@ static NSArray *findOptions(void) {
     [self add:@"Save" to:file key:@"s"];
     [self add:@"Save As…" to:file key:@"S"];
     [self add:@"Save a Copy…" to:file key:nil];
+    [self add:@"Version History" to:file key:@"H"];
+    NSMenu *windowsMenu = [self options:@"Window"];
+    [self submenu:windowsMenu in:main];
+    [self add:@"New Window" to:windowsMenu key:@"N"];
+    id beside = [self add:@"Open Beside" to:windowsMenu key:@"n"];
+    [beside setKeyEquivalentModifierMask:NSCommandKeyMask|NSAlternateKeyMask];
+    [self add:@"Move Tab to New Window" to:windowsMenu key:nil];
     [self add:@"Close Window" to:file key:@"W"];
     [self add:@"Export Plain Text…" to:file key:nil];
     [self add:@"Close Tab" to:file key:@"w"];
@@ -151,11 +163,14 @@ static NSArray *findOptions(void) {
     return nil;
 }
 - (BOOL)validateMenuItem:(id)item {
+    if (self == root && front && front != self) return [front validateMenuItem:item];
+    if (comparison) return NO;
+    if ([[item title] isEqual:@"Move Tab to New Window"]) return [tabs count] > 1 && !busy && ![LMReview activeIn:window];
     if ([LMReview activeIn:window]) return NO;
     if (!tab) return YES;
     NSString *key = [item title], *group = [[item menu] title], *pref = [self preference:key];
-    if ([key isEqual:@"Undo"]) return [tab->history canUndo];
-    if ([key isEqual:@"Redo"]) return [tab->history canRedo];
+    if ([key isEqual:@"Undo"]) return [tab->doc->history canUndo];
+    if ([key isEqual:@"Redo"]) return [tab->doc->history canRedo];
     if ([group isEqual:@"Markdown"] || [key isEqual:@"Export Plain Text…"])
         return ![Preferences boolForKey:@"NoFormatting"];
 
@@ -167,8 +182,8 @@ static NSArray *findOptions(void) {
     else if ([key isEqual:@"Word Wrap"]) on = tab->wrap;
     else if ([key isEqual:@"Line Numbers"]) on = tab->numbers;
     else if ([group isEqual:@"Language"]) on = [key isEqual:tab->language ?: @"Automatic"];
-    else if ([group isEqual:@"Encoding"]) on = [key isEqual:tab->buffer.encoding];
-    else if ([group isEqual:@"Line Endings"]) on = [key isEqual:tab->buffer.eol];
+    else if ([group isEqual:@"Encoding"]) on = [key isEqual:tab->doc->buffer.encoding];
+    else if ([group isEqual:@"Line Endings"]) on = [key isEqual:tab->doc->buffer.eol];
     else if ([group isEqual:@"Zoom"]) on = [key integerValue] == tab->zoom;
     else if ([group isEqual:@"Default Zoom"])
         on = [key integerValue] == ([Preferences integerForKey:@"Zoom"] ?: 100);
@@ -189,6 +204,8 @@ static NSArray *findOptions(void) {
     return enabled;
 }
 - (void)action:(id)item {
+    if (self == root && front && front != self) { [front action:item]; return; }
+    if (comparison) return;
     if ([LMReview activeIn:window]) return;
     NSString *group = [[item menu] title], *key = [item title];
     if ([group isEqual:@"Open with Encoding"]) {
@@ -245,6 +262,13 @@ static NSArray *findOptions(void) {
 - (void)command:(NSString *)key {
 #define Is(s) [key isEqual:@s]
     if ([LMReview activeIn:window]) return;
+    if (comparison) { if (Is("Close Tab")) [self endHistory]; return; }
+    if (Is("Version History")) { [self showHistory]; return; }
+    if (Is("New Window")) { [self openWindowFor:nil beside:NO]; return; }
+    if (Is("Move Tab to New Window") || Is("Open Beside")) {
+        [self openWindowFor:tab beside:Is("Open Beside")];
+        return;
+    }
     NSString *pref = [self preference:key];
     if (Is("New Tab")) {
         LETab *t = [[[LETab alloc] initWithBuffer:[[[LEBuffer alloc] initWithString:@""] autorelease]
@@ -281,7 +305,7 @@ static NSArray *findOptions(void) {
     }
     if (Is("Close Window")) { [self closeWindow]; return; }
     if (Is("Save a Copy…")) {
-        LEBuffer *buffer = [[tab->buffer mutableCopy] autorelease];
+        LEBuffer *buffer = [[tab->doc->buffer mutableCopy] autorelease];
         LETab *copy = [[[LETab alloc] initWithBuffer:buffer path:nil] autorelease];
         if ([self save:copy as:YES]) [self message:@"Copy saved"];
         return;
@@ -300,11 +324,12 @@ static NSArray *findOptions(void) {
         return;
     }
     if (Is("Undo") || Is("Redo")) {
-        if (Is("Undo") ? ![tab->history canUndo] : ![tab->history canRedo]) return;
+        if (Is("Undo") ? ![tab->doc->history canUndo] : ![tab->doc->history canRedo]) return;
         if (Is("Undo"))
-            [tab->history undo];
+            [tab->doc->history undo];
         else
-            [tab->history redo];
+            [tab->doc->history redo];
+        tab->selection = NSMakeRange(tab->doc->editEnd,0);
         [self modified];
         [self showSelection];
         return;
@@ -314,19 +339,19 @@ static NSArray *findOptions(void) {
         showFind = jumping = YES;
         [self updateMatchCount:nil];
         [self layout];
-        [jump setIntegerValue:[tab->buffer lineAt:tab->selection.location] + 1];
+        [jump setIntegerValue:[tab->doc->buffer lineAt:tab->selection.location] + 1];
         [jump selectText:nil];
         return;
     }
     if (Is("Go")) {
         NSInteger line = [jump integerValue];
-        if (line < 1 || line > [tab->buffer lineCount]) {
+        if (line < 1 || line > [tab->doc->buffer lineCount]) {
             NSBeep();
             [jump selectText:nil];
             return;
         }
         [self command:@"Hide Find"];
-        tab->selection = NSMakeRange([tab->buffer startOfLine:line - 1], 0);
+        tab->selection = NSMakeRange([tab->doc->buffer startOfLine:line - 1], 0);
         [self showSelection];
         return;
     }
@@ -388,7 +413,7 @@ static NSArray *findOptions(void) {
         return;
     }
     if (Is("Export Plain Text…")) {
-        LEBuffer *b = [[[LEBuffer alloc] initWithString:LEStripMarkdown(tab->buffer)] autorelease];
+        LEBuffer *b = [[[LEBuffer alloc] initWithString:LEStripMarkdown(tab->doc->buffer)] autorelease];
         LETab *copy = [[[LETab alloc] initWithBuffer:b path:nil] autorelease];
         [self save:copy as:YES];
         return;
@@ -401,12 +426,12 @@ static NSArray *findOptions(void) {
         if (Is("Link")) {
             NSString *url = [self linkAddress];
             if (![url length]) return;
-            NSString *label = range.length ? [tab->buffer substringWithRange:range] : @"Link";
+            NSString *label = range.length ? [tab->doc->buffer substringWithRange:range] : @"Link";
             if (!range.length) selected = NSMakeRange(range.location + 1, [label length]);
             value = F(@"[%@](%@)", label, url);
         } else {
             NSUInteger length = range.length;
-            value = LETransform(tab->buffer, &range, key);
+            value = LETransform(tab->doc->buffer, &range, key);
             if (Is("Bold") || Is("Italic")) {
                 // Keep the word selected so another click can toggle or combine styles.
                 NSUInteger body = length ?: [key length];
@@ -414,6 +439,8 @@ static NSArray *findOptions(void) {
             }
         }
         if (value) {
+            if (([LELineCommands() containsObject:key] || [value rangeOfString:@"\n"].length) &&
+                ![self preserveWorkingCopy:F(@"Before %@",key)]) return;
             [tab edit:range with:value];
             if (selected.length) tab->selection = selected;
             [self modified];
@@ -435,17 +462,19 @@ static NSArray *findOptions(void) {
         [tab->language release];
         tab->language = Is("Automatic") ? nil : [key copy];
     } else if ([[LEBuffer encodings] containsObject:key]) {
-        if ([key isEqual:tab->buffer.encoding]) return;
-        if (![tab->buffer canEncode:key]) {
+        if ([key isEqual:tab->doc->buffer.encoding]) return;
+        if (![tab->doc->buffer canEncode:key]) {
             NSRunAlertPanel(@"Cannot convert without losing text", @"Choose a different encoding.", @"OK",
                             nil, nil);
             return;
         }
-        tab->buffer.encoding = key;
+        tab->doc->editRevision++;
+        tab->doc->buffer.encoding = key;
         [self modified];
     } else if (Is("CR") || Is("LF") || Is("CRLF")) {
-        if ([key isEqual:tab->buffer.eol]) return;
-        tab->buffer.eol = key;
+        if ([key isEqual:tab->doc->buffer.eol]) return;
+        tab->doc->editRevision++;
+        tab->doc->buffer.eol = key;
         [self modified];
     } else if (Is("System") || Is("Light") || Is("Dark"))
         [Preferences setObject:key forKey:@"LumenApplicationAppearance"];
@@ -455,7 +484,8 @@ static NSArray *findOptions(void) {
             key = @"After Delay";
         }
         [Preferences setObject:key forKey:@"Auto Save"];
-        for (LETab *target in tabs) [self scheduleSave:target];
+        for (LEEditor *peer in root->windows)
+            for (LETab *target in peer->tabs) [peer scheduleSave:target];
     }
     [self refresh];
 #undef Is

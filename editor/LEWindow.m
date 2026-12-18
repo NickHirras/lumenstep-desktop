@@ -13,7 +13,7 @@
     id focus = [window firstResponder];
     NSMutableArray *regions = [NSMutableArray arrayWithObject:List(text)];
     for (LEPanel *bar in List(status,strip,toolbar,find))
-        if (![bar isHidden] && [bar->order count]) [regions addObject:bar->order];
+        if (![bar isHiddenOrHasHiddenAncestor] && [bar->order count]) [regions addObject:bar->order];
     for (NSArray *items in regions) {
         for (id control in items) {
             if (control != focus && (![control isKindOfClass:[NSTextField class]] || [control currentEditor] != focus)) continue;
@@ -48,6 +48,13 @@
     if (!c || !c->tab) return [super performKeyEquivalent:event];
     NSString *s = [[event charactersIgnoringModifiers] lowercaseString];
     NSUInteger flags = [event modifierFlags];
+    if (c->comparison) {
+        if ([c->comparison handleKey:event]) return YES;
+        if (!(flags & (NSCommandKeyMask|NSControlKeyMask))) return NO;
+        if ([s isEqual:@"w"] || [s isEqual:@"h"]) [c endHistory];
+        if ([s isEqual:@"q"]) [NSApp terminate:self];
+        return YES;
+    }
     if ([s length] == 1 && [s characterAtIndex:0] == 27 && c->showFind) {
         [c command:@"Hide Find"];
         return YES;
@@ -63,7 +70,11 @@
             return YES;
         }
         if ([s isEqual:@"w"] && shift) { [c closeWindow]; return YES; }
-        if ([s isEqual:@"h"]) { [c command:@"Replace…"]; return YES; }
+        if ([s isEqual:@"h"]) { [c command:shift ? @"Version History" : @"Replace…"]; return YES; }
+        if ([s isEqual:@"n"] && (shift || (flags & NSAlternateKeyMask))) {
+            [c command:shift ? @"New Window" : @"Open Beside"];
+            return YES;
+        }
         if ([s isEqual:@"s"] && shift) {
             [c command:@"Save As…"];
             return YES;
@@ -83,6 +94,16 @@
             return YES;
         }
         if ([self firstResponder] == c->text) {
+            if ([s length] == 1 && ([s characterAtIndex:0] == NSHomeFunctionKey ||
+                                    [s characterAtIndex:0] == NSEndFunctionKey)) {
+                BOOL start = [s characterAtIndex:0] == NSHomeFunctionKey;
+                NSRange range = c->tab->selection;
+                NSUInteger length = [c->tab->doc->buffer length];
+                c->tab->selection = !shift ? NSMakeRange(start ? 0 : length,0) :
+                    (start ? NSMakeRange(0,NSMaxRange(range)) : NSMakeRange(range.location,length-range.location));
+                [c showSelection];
+                return YES;
+            }
             if ([c offersFormatting] && [List(@"b", @"i", @"k") containsObject:s]) {
                 [c command:[s isEqual:@"b"] ? @"Bold" : [s isEqual:@"i"] ? @"Italic" : @"Link"];
                 return YES;
@@ -114,7 +135,7 @@
 - (void)sendEvent:(NSEvent *)event {
     if ([event type] == NSKeyDown) {
         LEEditor *editor = [self delegate];
-        if ([LMReview activeIn:self] || ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) ||
+        if ((editor && editor->comparison) || [LMReview activeIn:self] || ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) ||
             [[event charactersIgnoringModifiers] isEqual:@"\033"]) {
             if ([self performKeyEquivalent:event]) return;
         } else if ([editor navigateBars:event]) return;

@@ -34,6 +34,26 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
 }
 @end
 @implementation LETabButton
+- (NSRect)lumenContextMenuAnchor { return [self bounds]; }
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event {
+    LEEditor *editor = ((LEPanel *)[self superview])->owner;
+    if ([LMReview activeIn:editor->window] || editor->comparison) return nil;
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Tab"] autorelease];
+    for (NSString *name in List(@"Open Beside",@"Move Tab to New Window",@"Version History",@"Close Tab")) {
+        id item = [menu addItemWithTitle:name action:@selector(tabAction:) keyEquivalent:@""];
+        [item setTarget:self];
+        [item setRepresentedObject:[editor->tabs objectAtIndex:[self tag]]];
+    }
+    return menu;
+}
+- (void)tabAction:(id)sender {
+    LEEditor *editor = ((LEPanel *)[self superview])->owner;
+    LETab *item = [sender representedObject];
+    if (![editor->tabs containsObject:item] || [LMReview activeIn:editor->window] || editor->comparison) return;
+    if ([[sender title] isEqual:@"Close Tab"]) [editor requestClose:List(item)];
+    else if ([[sender title] isEqual:@"Version History"]) { [editor activate:item]; [editor showHistory]; }
+    else [editor openWindowFor:item beside:[[sender title] isEqual:@"Open Beside"]];
+}
 - (void)mouseDown:(NSEvent *)event {
     LEPanel *panel = (LEPanel *)[self superview];
     start = [event locationInWindow];
@@ -115,7 +135,11 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
         [button showMenu:menu];
     } else if ([List(@"Markdown",@"Find Options",@"Zoom",@"Encoding",@"Line Endings",@"Language",@"Document") containsObject:key]) {
         [button showMenu:[owner options:key]];
-    } else if ([key isEqual:@"Retry"]) [owner checkpoint];
+    } else if ([key isEqual:@"Retry"]) {
+        if (owner->root->recoveryError) [owner checkpoint];
+        else if (owner->historyError) [owner showHistory];
+        else [owner command:@"Save"];
+    }
     else [owner command:key];
 }
 - (void)mark:(NSRect)rect index:(NSUInteger)index {
@@ -145,9 +169,9 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
         NSUInteger slot = i-c->firstTab;
         LMBarButton *b = [self add:F(@"tab:%lu",(unsigned long)slot) label:title x:x y:LMSpace1
             width:width-LMSizeTarget on:item==c->tab];
-        [b setTabDirty:item->dirty];
+        [b setTabDirty:item->doc->dirty];
         [b setTag:i];
-        [b setToolTip:F(@"%@, %lu of %lu%@",title,(unsigned long)i+1,(unsigned long)n,item->dirty ? @", unsaved" : @"")];
+        [b setToolTip:F(@"%@, %lu of %lu%@",title,(unsigned long)i+1,(unsigned long)n,item->doc->dirty ? @", unsaved" : @"")];
         b = [self add:F(@"close:%lu",(unsigned long)slot) label:@"×" x:x+width-LMSizeTarget y:LMSpace1 width:LMSizeTarget on:NO];
         [b setTag:i];
         [b setToolTip:F(@"Close %@",title)];
@@ -221,19 +245,21 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     LEEditor *c = owner;
     LETab *t = c->tab;
     CGFloat y = (LMSizeRow-LMSizeTarget)/2;
-    if (c->recoveryError || t->saveError) {
-        NSString *action = c->recoveryError ? @"Retry" : @"Save As…";
-        [self add:action label:action x:w-104 y:y width:96 on:YES];
-        NSString *problem = c->recoveryError ?: t->saveError;
-        info = [(w >= LMLayoutInspectorOverlayMin ? F(@"Could not save. %@",problem) : problem) copy];
+    if (c->root->recoveryError || c->historyError || t->doc->saveError) {
+        BOOL copy = !c->root->recoveryError && !t->doc->pendingBinding;
+        [self add:@"Retry" label:@"Retry" x:w-72 y:y width:64 on:YES];
+        if (copy) [self add:@"Save a Copy…" label:w < LMLayoutDetailMin ? @"Copy…" : @"Save a Copy…"
+            x:w-72-(w < LMLayoutDetailMin ? 72 : 120) y:y width:w < LMLayoutDetailMin ? 72 : 120 on:NO];
+        NSString *problem = c->root->recoveryError ?: c->historyError ?: t->doc->saveError;
+        info = [problem copy];
         [self setToolTip:problem];
-        caption = NSMakeRect(12,y,w-124,LMSizeTarget);
+        caption = NSMakeRect(12,y,w-92-(copy ? (w < LMLayoutDetailMin ? 72 : 120) : 0),LMSizeTarget);
         return;
     }
     if ([self toolTip]) [self setToolTip:nil];
-    NSUInteger line = [t->buffer lineAt:t->selection.location];
+    NSUInteger line = [t->doc->buffer lineAt:t->selection.location];
     NSString *position = F(@"Ln %lu, Col %lu",(unsigned long)line+1,
-        (unsigned long)(t->selection.location-[t->buffer startOfLine:line])+1);
+        (unsigned long)(t->selection.location-[t->doc->buffer startOfLine:line])+1);
     BOOL compact = w < 650;
     CGFloat x = w-LMSpace2-56-68-(compact ? 36 : 92+54+108);
     if (w < LMLayoutDetailMin && c->showFind && c->notice) {
@@ -245,7 +271,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
             caption = NSMakeRect(140,y,x-148,LMSizeTarget);
             if (!c->showFind || w < 648) info = [c->notice copy];
             if (!info && t->selection.length) info = [F(@"%lu selected",(unsigned long)t->selection.length) copy];
-            if (!info) info = [F(@"%lu characters",(unsigned long)[t->buffer length]) copy];
+            if (!info) info = [F(@"%lu characters",(unsigned long)[t->doc->buffer length]) copy];
         }
     }
     [self add:@"Find…" label:@"Find" x:x y:y width:56 on:c->showFind && !c->jumping];
@@ -254,8 +280,8 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     x += 68;
     if (compact) [self add:@"Document" label:@"…" x:x y:y width:36 on:NO];
     else {
-        [self add:@"Encoding" label:t->buffer.encoding x:x y:y width:92 on:NO];
-        [self add:@"Line Endings" label:t->buffer.eol x:x+92 y:y width:54 on:NO];
+        [self add:@"Encoding" label:t->doc->buffer.encoding x:x y:y width:92 on:NO];
+        [self add:@"Line Endings" label:t->doc->buffer.eol x:x+92 y:y width:54 on:NO];
         [self add:@"Language" label:(c->mode ?: @"Plain Text") x:x+146 y:y width:108 on:NO];
     }
 }
@@ -285,10 +311,10 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
                                     inTextContainer:[v textContainer]]
                            : 0;
     first = first < [lm numberOfGlyphs] ? [lm characterIndexForGlyphAtIndex:first] : len;
-    NSUInteger line = [t->buffer lineAt:t->base + MIN(first, len)],
-               current = [t->buffer lineAt:t->selection.location];
-    for (; line < [t->buffer lineCount]; line++) {
-        NSUInteger start = [t->buffer startOfLine:line];
+    NSUInteger line = [t->doc->buffer lineAt:t->base + MIN(first, len)],
+               current = [t->doc->buffer lineAt:t->selection.location];
+    for (; line < [t->doc->buffer lineCount]; line++) {
+        NSUInteger start = [t->doc->buffer startOfLine:line];
         if (start < t->base) continue;
         NSUInteger i = start - t->base;
         if (i > len) break;
@@ -324,7 +350,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
 }
 - (NSString *)accessibilityHelp {
     if (!owner || !owner->tab) return nil;
-    return owner->recoveryError ?: owner->tab->saveError ?: owner->notice;
+    return owner->root->recoveryError ?: owner->historyError ?: owner->tab->doc->saveError ?: owner->notice;
 }
 - (BOOL)shouldDrawInsertionPoint {
     return (!owner || !owner->detached) && [super shouldDrawInsertionPoint];
@@ -429,13 +455,13 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
            NSMaxRange(t->selection) > t->base + owner->pageLength;
 }
 - (void)selectAll:(id)sender {
-    owner->tab->selection = NSMakeRange(0, [owner->tab->buffer length]);
+    owner->tab->selection = NSMakeRange(0, [owner->tab->doc->buffer length]);
     [owner showSelection];
 }
 - (BOOL)copySelection {
     if (owner->detached) [owner showSelection];
     NSString *value = [self extendedSelection]
-        ? [owner->tab->buffer substringWithRange:owner->tab->selection]
+        ? [owner->tab->doc->buffer substringWithRange:owner->tab->selection]
         : [[self string] substringWithRange:[self selectedRange]];
     return LMCopyPlainText(value,self,NSZeroRect);
 }
@@ -443,7 +469,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
 - (void)paste:(id)sender {
     if (owner->detached) [owner showSelection];
     LETab *t = owner->tab;
-    if (!t->path && !t->language && ![t->buffer length] && [owner offersFormatting]) {
+    if (!t->doc->path && !t->language && ![t->doc->buffer length] && [owner offersFormatting]) {
         NSString *s = [[NSPasteboard generalPasteboard] stringForType:NSStringPboardType];
         if ([s length] && LELooksLikeMarkdown(s)) {
             t->language = [@"Markdown" copy];
@@ -467,7 +493,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
                                       withString:@"\n"];
         LETab *t = owner->tab;
         NSRange edit = t->selection;
-        if (!extended && !NSEqualRanges(edit, NSMakeRange(0, [t->buffer length]))) {
+        if (!extended && !NSEqualRanges(edit, NSMakeRange(0, [t->doc->buffer length]))) {
             edit = [owner->markdown editRange:range replacement:&value];
             if (edit.location == NSNotFound) return NO;
             edit.location += t->base;
@@ -478,7 +504,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
                 ![[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:[value characterAtIndex:0]]) {
                 NSRange previous = [owner documentRange:NSMakeRange(range.location-1, 1)];
                 if (NSMaxRange(previous) == t->selection.location &&
-                    [t->buffer characterAtIndex:previous.location] != '\n')
+                    [t->doc->buffer characterAtIndex:previous.location] != '\n')
                     edit = t->selection;
             }
         }
@@ -544,7 +570,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
         return;
     }
     if ([event deltaY] < 0 && NSMaxY([self visibleRect]) >= NSHeight([self bounds]) - 1 &&
-            owner->tab->base + owner->pageLength < [owner->tab->buffer length]) {
+            owner->tab->base + owner->pageLength < [owner->tab->doc->buffer length]) {
         [owner browse:owner->tab->base + owner->pageLength];
         return;
     }
@@ -578,7 +604,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
             return;
         }
         if (!r.length && NSMaxRange(r) == [[self string] length] &&
-            owner->pageLength + owner->tab->base < [owner->tab->buffer length] &&
+            owner->pageLength + owner->tab->base < [owner->tab->doc->buffer length] &&
             (ch == NSDownArrowFunctionKey || ch == NSRightArrowFunctionKey || ch == NSPageDownFunctionKey ||
              ch == NSDeleteFunctionKey)) {
             [owner page:1];

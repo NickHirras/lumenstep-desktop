@@ -83,6 +83,66 @@ click() {
 }
 finish() { timeout 6 tail --pid="$pid" -f /dev/null; wait "$pid"; }
 state="$HOME/GNUstep/Library/ApplicationSupport/LumenEditor"
+# Preserve two disk revisions, then restore an earlier one without writing through.
+cat >/tmp/Fieldwork.md <<'TEXT'
+# North Shore
+
+**Lake Superior**   /   Field journal
+
+## 06:18   Breakwater
+The lake was still. Light caught the tops of the pines.
+
+## 07:05   Old boathouse
+The water rose a handspan overnight.
+
+## Equipment
+- Field recorder and windscreen
+- Two spare batteries
+- Survey poles and a folding rule
+TEXT
+launch /tmp/Fieldwork.md
+wtype -M ctrl -k End -m ctrl -s 150 -k Return "## 08:20   Lighthouse" -s 200 -M ctrl -k s -m ctrl -s 500
+grep -q Lighthouse /tmp/Fieldwork.md
+wtype -k Return "A freighter appeared through the mist." -s 250 -M ctrl -M shift -k h -m shift -m ctrl -s 550
+grim -g '320,189 960x670' history.png
+click 1188 835
+grep -q Lighthouse /tmp/Fieldwork.md
+wtype -M ctrl -k a -k c -m ctrl -s 250
+if timeout 3 wl-paste -n </dev/null | grep -q Lighthouse; then exit 1; fi
+wtype -M ctrl -k z -m ctrl -s 350
+wtype -M ctrl -k a -k c -m ctrl -s 250
+timeout 3 wl-paste -n </dev/null | grep -q freighter
+wtype -k Left -s 250 -M ctrl -M alt -k n -m alt -m ctrl -s 900
+grim beside.png
+wlrctl toplevel list
+if [[ $(wlrctl toplevel list | grep -c '^LumenEditor:') == 2 ]]; then
+    click 1550 69
+    click 1120 115
+    wtype -M ctrl -k Home -m ctrl -s 200 -k End -s 120 ' survey' -s 350
+    grim beside-edit.png
+    wtype -M ctrl -k q -m ctrl
+    finish
+    test "$(grep -c 'viewID =' "$state/Session.plist")" = 2
+    test "$(grep -c 'draft =' "$state/Session.plist")" = 1
+    launch
+    test "$(wlrctl toplevel list | grep -c '^LumenEditor:')" = 2
+    wtype -M ctrl -k w -m ctrl -s 500
+    test "$(wlrctl toplevel list | grep -c '^LumenEditor:')" = 1
+    wtype -M ctrl -k s -m ctrl -s 500
+    grep -q 'survey' /tmp/Fieldwork.md
+else
+    grep -q 'viewID =' "$state/Session.plist"
+    test "$(grep -c 'viewID =' "$state/Session.plist")" = 2
+    wtype -M ctrl -k w -k s -m ctrl -s 500
+fi
+grep -q freighter /tmp/Fieldwork.md
+wtype -M ctrl -M shift -k n -m shift -m ctrl -s 500
+wlrctl toplevel list state:active | grep Untitled
+wtype -M ctrl -k w -m ctrl -s 450
+wlrctl toplevel list state:active | grep Fieldwork
+wtype -M ctrl -k w -m ctrl
+finish
+defaults write LumenEditor EditorWindow '{width = 960; height = 670;}'
 launch /tmp/Shoreline.md
 grim -g '320,189 960x670' document.png
 wtype -k F6 -s 250 -k Return -s 300
@@ -144,4 +204,4 @@ finish
 grep -lFx "Survey log at sunrise" "$state"/draft-*
 if grep -Ei "exception|unrecognized selector" editor.log; then exit 1; fi
 grep -lFx "A second draft" "$state"/draft-*
-echo 'Editor native controls, clipboard, compact Find, draft restore, close and conflict recovery passed' >passed
+echo 'Editor history, linked views, window lifetime, clipboard, compact Find, draft restore and conflict recovery passed' >passed

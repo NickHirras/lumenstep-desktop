@@ -30,15 +30,16 @@ static NSArray *arguments(void) {
     if ([result count] == 3) {
         [recoveryError release];
         recoveryError = [[result lastObject] copy];
-        pending = YES;
-        [status arrange];
-        NSAccessibilityPostNotificationWithUserInfo(text,NSAccessibilityAnnouncementRequestedNotification,
+        if (!front) return;
+        front->pending = YES;
+        [front->status arrange];
+        NSAccessibilityPostNotificationWithUserInfo(front->text,NSAccessibilityAnnouncementRequestedNotification,
             [NSDictionary dictionaryWithObject:recoveryError forKey:NSAccessibilityAnnouncementKey]);
         return;
     }
     NSDictionary *snapshots = [result lastObject];
-    for (LETab *item in tabs) {
-        LETab *snapshot = [snapshots objectForKey:item->identity];
+    for (LETab *item in [self allTabs]) {
+        LETab *snapshot = [snapshots objectForKey:item->doc->identity];
         if (snapshot) [item adoptCheckpoint:snapshot];
     }
 }
@@ -49,22 +50,28 @@ static NSArray *arguments(void) {
     BOOL ok = [session checkpoint:copies active:[copies objectAtIndex:[[request lastObject] unsignedIntegerValue]]
         error:&error];
     NSMutableDictionary *snapshots = [NSMutableDictionary dictionary];
-    for (LETab *copy in copies) [snapshots setObject:copy forKey:copy->identity];
+    for (LETab *copy in copies) [snapshots setObject:copy forKey:copy->doc->identity];
     NSArray *result = [NSArray arrayWithObjects:[request firstObject],snapshots,
         ok ? nil : (error ?: @"Draft storage unavailable"),nil];
     [self performSelectorOnMainThread:@selector(finishWrite:) withObject:result waitUntilDone:NO];
     [pool drain];
 }
 - (void)enqueueCheckpoint {
-    if (writing || !tab) return;
+    if (writing || !front || !front->tab) return;
+    NSArray *items = [self allTabs];
+    NSMutableDictionary *models = [NSMutableDictionary dictionary];
     NSMutableArray *copies = [NSMutableArray array];
-    for (LETab *item in tabs) [copies addObject:[item recoverySnapshot]];
+    for (LETab *item in items) {
+        LETab *copy = [item recoverySnapshotSharing:[models objectForKey:item->doc->identity]];
+        [models setObject:copy->doc forKey:item->doc->identity];
+        [copies addObject:copy];
+    }
     NSArray *request = List([NSNumber numberWithUnsignedInteger:++writeGeneration],copies,
-        [NSNumber numberWithUnsignedInteger:[tabs indexOfObject:tab]]);
+        [NSNumber numberWithUnsignedInteger:[items indexOfObject:front->tab]]);
     NSInvocationOperation *work = [[NSInvocationOperation alloc] initWithTarget:self
         selector:@selector(writeSnapshot:) object:request];
     writing = YES;
-    pending = NO;
+    for (LEEditor *peer in windows) peer->pending = NO;
     [writer addOperation:work];
     [work release];
 }
@@ -74,54 +81,57 @@ static NSArray *arguments(void) {
     writing = NO;
 }
 - (BOOL)checkpoint {
+    if (root != self) return [root checkpoint];
+    if (!front) return YES;
     [self drainWriter];
     NSString *error = nil;
     [recoveryError release];
     recoveryError = nil;
-    if (session && ![session checkpoint:tabs active:tab error:&error]) {
+    if (session && ![session checkpoint:[self allTabs] active:front->tab error:&error]) {
         recoveryError = [error ?: @"Draft storage unavailable" copy];
-        [self message:error];
+        [front message:error];
         return NO;
     }
-    [status arrange];
-    pending = NO;
+    for (LEEditor *peer in windows) { peer->pending = NO; [peer->status arrange]; }
     return YES;
 }
 - (void)tick:(NSTimer *)sender {
-    if (saving || quitting) return;
-    if (pending && !recoveryError) [self enqueueCheckpoint];
-    if (closingTabs || [NSApp modalWindow]) return;
+    if (quitting || !front || [NSApp modalWindow]) return;
+    for (LEEditor *peer in windows)
+        if (peer->pending && !recoveryError) { [self enqueueCheckpoint]; break; }
+    if (front->comparison || [LMReview activeIn:front->window]) return;
     for (NSArray *paths in [session requests]) {
         for (NSString *path in paths)
-            [self open:path];
+            [front open:path];
         [NSApp activateIgnoringOtherApps:YES];
-        [window makeKeyAndOrderFront:nil];
+        [front->window makeKeyAndOrderFront:nil];
     }
 }
 - (void)start {
-    NSString *root = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask,
+    NSString *support = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask,
                                                           YES) firstObject];
-    session = [[LESession alloc] initAt:[root stringByAppendingPathComponent:@"LumenEditor"]];
+    session = [[LESession alloc] initAt:[support stringByAppendingPathComponent:@"LumenEditor"]];
     if (!session)
-        [NSException raise:@"Editor" format:@"Cannot create private recovery folder under %@", root];
+        [NSException raise:@"Editor" format:@"Cannot create private recovery folder under %@", support];
     if ([session forward:arguments()]) {
         [NSApp terminate:nil];
         return;
     }
+    versions = [[LMVersions alloc] initAt:[support stringByAppendingPathComponent:@"LumenEditor/Versions"]];
     writer = [NSOperationQueue new];
     [writer setMaxConcurrentOperationCount:1];
     [self build];
     [(LEWindow *)window restoreUtilityGeometry:[Preferences dictionaryForKey:@"EditorWindow"]];
     NSMutableArray *errors = [NSMutableArray array];
     NSUInteger index = 0;
-    [tabs addObjectsFromArray:[session restore:&index errors:errors]];
-    if ([tabs count]) [self activate:[tabs objectAtIndex:index]];
+    NSArray *restored = [session restore:&index errors:errors];
+    [self restoreWindows:restored active:index];
     for (NSString *file in arguments())
-        [self open:file];
+        [front open:file];
     NSString *welcome = [[NSUserDefaults standardUserDefaults] stringForKey:@"LumenWelcome"];
     if (!tab && [welcome isAbsolutePath]) [self open:welcome];
     if (!tab) [self command:@"New Tab"];
-    [window makeKeyAndOrderFront:nil];
+    [front->window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     if ([errors count])
         NSRunAlertPanel(@"Some tabs could not reopen", @"%@", @"OK", nil, nil,
@@ -149,9 +159,10 @@ static NSArray *arguments(void) {
         NSRunAlertPanel(@"Rich text document", @"Preview this file in Files or use a rich-text editor.", @"OK", nil, nil);
         return;
     }
-    for (LETab *t in tabs)
-        if ([t->path isEqual:path]) {
-            [self activate:t];
+    for (LEEditor *peer in root->windows)
+        for (LETab *t in peer->tabs) if ([t->doc->path isEqual:path]) {
+            if (![LMReview activeIn:peer->window] && !peer->comparison) [peer activate:t];
+            [peer->window makeKeyAndOrderFront:nil];
             return;
         }
     NSString *error = nil;
@@ -165,15 +176,29 @@ static NSArray *arguments(void) {
     [self activate:t];
     [self recents:path];
 }
-- (BOOL)save:(LETab *)target as:(BOOL)saveAs {
+- (BOOL)save:(LETab *)target as:(BOOL)saveAs automatic:(BOOL)automatic {
     if (saving) return NO;
+    LEDocument *doc = target->doc;
+    if (!saveAs && doc->pendingBinding) {
+        if (![root->versions bindKey:doc->versionKey toPath:doc->path fingerprint:doc->buffer.fingerprint error:NULL])
+            return NO;
+        doc->pendingBinding = NO;
+        [doc->saveError release];
+        doc->saveError = nil;
+        if (!doc->dirty) {
+            doc->requiresSave = NO;
+            [self updateChrome];
+            [self refreshPeers:doc];
+            return [self checkpoint];
+        }
+    }
     saving = YES;
     @try {
-        NSString *file = target->path, *error = nil;
+        NSString *file = target->doc->path, *error = nil;
         if (saveAs || !file || [[[file pathExtension] lowercaseString] isEqual:@"rtf"]) {
             NSSavePanel *panel = [NSSavePanel savePanel];
             NSString *name = file ? [file lastPathComponent]
-                                  : LEScratchFilename(target->buffer, target->language);
+                                  : LEScratchFilename(target->doc->buffer, target->language);
             if ([panel runModalForDirectory:[file stringByDeletingLastPathComponent] file:name] != NSOKButton)
                 return NO;
             file = [[panel filename] stringByStandardizingPath];
@@ -183,76 +208,130 @@ static NSArray *arguments(void) {
             }
             file = [[[file stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath]
                 stringByAppendingPathComponent:[file lastPathComponent]];
-            for (LETab *other in tabs)
-                if (other != target && [other->path isEqual:file]) {
+            for (LETab *other in [self allTabs])
+                if (other->doc != target->doc && [other->doc->path isEqual:file]) {
                     NSRunAlertPanel(@"File already open", @"Choose another name to protect the other tab.",
                                     @"OK", nil, nil);
                     return NO;
                 }
         }
-        LEBuffer *b = target->buffer;
+        LEBuffer *b = target->doc->buffer;
         NSString *stamp = [[b.fingerprint retain] autorelease];
-        if (![file isEqual:target->path]) b.fingerprint = nil;
-        if (![b savePath:file error:&error]) {
+        NSString *key = [self prepareSave:target file:file automatic:automatic error:&error];
+        if (!key || ![b savePath:file error:&error]) {
             b.fingerprint = stamp;
-            [target->saveError release];
-            target->saveError = [(error ?: @"Could not save file") copy];
-            if (![tabs containsObject:target]) [self message:F(@"Copy failed. %@",target->saveError)];
-            else [self updateChrome];
+            [target->doc->saveError release];
+            target->doc->saveError = [(error ?: @"Could not save file") copy];
+            if (![tabs containsObject:target]) [self message:F(@"Copy failed. %@",target->doc->saveError)];
+            else { [self updateChrome]; [self refreshPeers:target->doc]; }
             NSAccessibilityPostNotificationWithUserInfo(text,NSAccessibilityAnnouncementRequestedNotification,
-                [NSDictionary dictionaryWithObject:F(@"Could not save %@. %@",[target title],target->saveError)
+                [NSDictionary dictionaryWithObject:F(@"Could not save %@. %@",[target title],target->doc->saveError)
                                             forKey:NSAccessibilityAnnouncementKey]);
             return NO;
         }
+        key = [key copy];
+        [target->doc->versionKey release];
+        target->doc->versionKey = key;
+        [doc->diskEncoding release];
+        doc->diskEncoding = [b.encoding copy];
+        BOOL bound = !root->versions || [root->versions bindKey:key toPath:file fingerprint:b.fingerprint error:&error];
         file = [file copy];
-        [target->path release];
-        target->path = file;
-        [target->saveError release];
-        target->saveError = nil;
-        target->dirty = NO;
-        [target->timer invalidate];
-        target->timer = nil;
+        [target->doc->path release];
+        target->doc->path = file;
+        [target->doc->saveError release];
+        target->doc->saveError = bound ? nil : [F(@"Saved. History unavailable. %@",error) copy];
+        target->doc->pendingBinding = !bound;
+        target->doc->requiresSave = !bound;
+        target->doc->dirty = NO;
+        [target->doc->timer invalidate];
+        target->doc->timer = nil;
         [self recents:file];
+        [self refreshPeers:target->doc];
         [strip arrange];
         if (target == tab) {
             [self refresh];
-            [self message:@"Saved"];
+            [self message:bound ? @"Saved" : target->doc->saveError];
         }
         pending = YES;
-        [self checkpoint];
-        return YES;
+        return [self checkpoint] && bound;
     } @finally {
         saving = NO;
     }
 }
-// Close commits the surviving set first. A failed checkpoint leaves the window intact.
+- (BOOL)save:(LETab *)target as:(BOOL)saveAs {
+    return [self save:target as:saveAs automatic:NO];
+}
+- (BOOL)autoSave:(LETab *)item {
+    if (item->doc->requiresSave || !item->doc->dirty) return NO;
+    for (LEEditor *peer in root->windows)
+        if (peer->comparison && peer->tab->doc == item->doc) return NO;
+    return [self save:item as:NO automatic:YES];
+}
+- (NSArray *)lastViews:(NSArray *)targets {
+    NSMutableSet *seen = [NSMutableSet set];
+    NSMutableArray *last = [NSMutableArray array];
+    for (LETab *item in [self allTabs])
+        if (![targets containsObject:item]) [seen addObject:item->doc];
+    for (LETab *item in targets) {
+        if ([seen containsObject:item->doc]) continue;
+        [seen addObject:item->doc];
+        [last addObject:item];
+    }
+    return last;
+}
+// Commit every surviving window before dropping a view or releasing its timer.
 - (void)removeTabs:(NSArray *)targets {
     NSMutableArray *keep = [NSMutableArray arrayWithArray:tabs];
     [keep removeObjectsInArray:targets];
     NSUInteger index = [tabs indexOfObject:tab];
     LETab *next = [keep containsObject:tab] ? tab :
         ([keep count] ? [keep objectAtIndex:MIN(index,[keep count]-1)] : nil);
+    NSMutableArray *remaining = [NSMutableArray arrayWithArray:[self allTabs]];
+    [remaining removeObjectsInArray:targets];
+    if (next) next->selectedInWindow = YES;
+    LETab *active = [remaining containsObject:root->front->tab] ? root->front->tab : (next ?: [remaining lastObject]);
     NSString *error = nil;
-    [self drainWriter];
-    if (session && ![session checkpoint:keep active:next error:&error]) {
-        [recoveryError release];
-        recoveryError = [error ?: @"Could not update recovery storage" copy];
+    [root drainWriter];
+    if (session && ![session checkpoint:remaining active:active error:&error]) {
+        [root->recoveryError release];
+        root->recoveryError = [error ?: @"Could not update recovery storage" copy];
         [status arrange];
         return;
     }
+    for (LETab *item in [self lastViews:targets]) {
+        if (!item->doc->path && item->doc->versionKey &&
+            ![root->versions clear:item->doc->versionKey error:&error]) {
+            // An untitled document loses its only handle to local versions.
+            // Keep the draft and the view reachable until deletion succeeds.
+            [self checkpoint];
+            [self activate:item];
+            [self message:error];
+            return;
+        }
+    }
     for (LETab *item in targets) {
-        [item->timer invalidate];
-        item->timer = nil;
+        [item->doc->timer invalidate];
+        item->doc->timer = nil;
+        for (LEEditor *peer in root->windows)
+            for (LETab *view in peer->tabs)
+                if (view->doc == item->doc && [remaining containsObject:view]) [peer scheduleSave:view];
     }
     tab = nil;
     [tabs setArray:keep];
-    [recoveryError release];
-    recoveryError = nil;
+    [root->recoveryError release];
+    root->recoveryError = nil;
     if (next) [self activate:next];
     else {
-        closing = YES;
-        [NSApp terminate:self];
+        [Preferences setObject:[(LEWindow *)window utilityGeometry] forKey:@"EditorWindow"];
+        [self retireWindow];
     }
+}
+- (NSDictionary *)closeState:(NSArray *)targets {
+    NSMutableDictionary *state = [NSMutableDictionary dictionary];
+    for (LETab *item in [self lastViews:targets])
+        if (item->doc->dirty) [state setObject:[NSNumber numberWithUnsignedInteger:item->doc->editRevision]
+                                       forKey:item->doc->identity];
+    return state;
 }
 - (void)closeDecision:(LMReview *)sheet {
     NSArray *targets = [closingTabs autorelease];
@@ -261,9 +340,13 @@ static NSArray *arguments(void) {
         for (LETab *item in targets) [self scheduleSave:item];
         return;
     }
-    for (LETab *item in targets) {
+    if (![closingRevisions isEqual:[self closeState:targets]]) {
+        [self requestClose:targets];
+        return;
+    }
+    for (LETab *item in [self lastViews:targets]) {
         if (![tabs containsObject:item]) return;
-        if ([sheet choseSave] && item->dirty && ![self save:item as:item->saveError != nil]) {
+        if ([sheet choseSave] && item->doc->dirty && ![self save:item as:item->doc->saveError != nil]) {
             [self activate:item];
             return;
         }
@@ -274,17 +357,23 @@ static NSArray *arguments(void) {
     if (saving || quitting || ![targets count]) return;
     LMReview *active = [LMReview activeIn:window];
     if (active) { [active cancel:nil]; return; }
+    if (comparison) { [self endHistory]; return; }
     if (busy) { [self message:@"Finish the current search before closing"]; return; }
     NSMutableArray *dirty = [NSMutableArray array];
     NSString *policy = [Preferences stringForKey:@"Auto Save"];
-    for (LETab *item in targets) {
-        if (!item->dirty) continue;
-        if (item->path && !item->saveError && [policy length] && ![policy isEqual:@"Off"]
-            && [self save:item as:NO]) continue;
+    for (LETab *item in [self lastViews:targets]) {
+        if (!item->doc->dirty && item->doc->pendingBinding && ![self save:item as:NO]) { [self activate:item]; return; }
+        if (!item->doc->dirty) continue;
+        if (item->doc->path && !item->doc->saveError && [policy length] && ![policy isEqual:@"Off"]
+            && [self autoSave:item]) continue;
+        [item->doc->timer invalidate];
+        item->doc->timer = nil;
         [dirty addObject:[self titleForTab:item]];
     }
     if (![dirty count]) { [self removeTabs:targets]; return; }
     BOOL many = [dirty count] > 1;
+    [closingRevisions release];
+    closingRevisions = [[self closeState:targets] copy];
     closingTabs = [targets copy];
     LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
         title:many ? F(@"Save changes to %lu documents?",(unsigned long)[dirty count]) :
@@ -300,7 +389,7 @@ static NSArray *arguments(void) {
 - (void)saveOnBlur {
     if ([[Preferences stringForKey:@"Auto Save"] isEqual:@"On Window Blur / Close"])
         for (LETab *t in tabs)
-            if (t->path && t->dirty && !t->saveError) [self save:t as:NO];
+            if (t->doc->path && t->doc->dirty && !t->doc->saveError) [self autoSave:t];
 }
 - (void)windowDidResignKey:(NSNotification *)note {
     if (!tab || saving || quitting || closingTabs) return;
@@ -313,12 +402,13 @@ static NSArray *arguments(void) {
     return NO;
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(id)sender {
-    if (!tabs) return NSTerminateNow;
-    if (saving || quitting || closingTabs || busy) return NSTerminateCancel;
-    [Preferences setObject:[(LEWindow *)window utilityGeometry] forKey:@"EditorWindow"];
-    if (closing) return NSTerminateNow;
+    if (!front) return NSTerminateNow;
+    if (quitting) return NSTerminateCancel;
+    for (LEEditor *peer in windows)
+        if (peer->saving || [LMReview activeIn:peer->window] || peer->busy) return NSTerminateCancel;
+    [Preferences setObject:[(LEWindow *)front->window utilityGeometry] forKey:@"EditorWindow"];
     quitting = YES;
-    [self saveOnBlur];
+    for (LEEditor *peer in windows) [peer saveOnBlur];
     if (![self checkpoint]) {
         quitting = NO;
         return NSTerminateCancel;

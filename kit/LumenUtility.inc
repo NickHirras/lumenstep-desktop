@@ -98,11 +98,14 @@
 }
 @end
 
-@implementation LMUtilityWindow
+@implementation LMDocumentWindow
 - (void)orderWindow:(NSWindowOrderingMode)place relativeTo:(NSInteger)other {
     if (place != NSWindowOut) [[LMLifetime shared] openWindow:self];
     [super orderWindow:place relativeTo:other];
 }
+@end
+
+@implementation LMUtilityWindow
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     NSUInteger flags = [event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask | NSShiftKeyMask | NSAlternateKeyMask);
     // Both shortcuts address this window in a utility without document tabs.

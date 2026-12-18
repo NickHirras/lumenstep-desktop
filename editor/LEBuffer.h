@@ -15,6 +15,7 @@
 + (instancetype)openPath:(NSString *)path encoding:(NSString *)name error:(NSString **)error;
 - (BOOL)canEncode:(NSString *)name;
 // Set fingerprint to nil only for an explicit Save As with replacement confirmed.
+// An empty fingerprint requires a new destination, even after a save panel.
 - (BOOL)savePath:(NSString *)path error:(NSString **)error;
 - (BOOL)writeDraft:(NSString *)path error:(NSString **)error;
 // Zero based. startOfLine: returns length for lines past EOF.

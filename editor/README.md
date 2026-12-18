@@ -2,7 +2,7 @@
 
 Open **All Apps → Editor** or run `lumen-editor` with one or more existing files. Files opens plain text and Markdown here in personal sessions. Preview RTF in Files and use a separate rich-text application to edit it. Existing RTF documents remain untouched when upgrading. Editor runs locally and uses GNUstep AppKit, LumenKit and the installed US English Aspell dictionary.
 
-Open **Editor → Settings** for application preferences. **File → Close Tab** removes the current document from the session. Close the last tab to exit. **Editor → Quit Editor** keeps the open documents and their drafts for next time. The window remembers its size and maximized state. The compositor chooses where it opens.
+Open **Editor → Settings** for application preferences. **File → Close Tab** removes the current view from the session. Close the last window to exit. **Editor → Quit Editor** keeps the open documents and their drafts for next time. The window remembers its size and maximized state. The compositor chooses where it opens.
 
 ## Working with text
 
@@ -11,6 +11,9 @@ Right-click inside a selection to keep it and open editing commands. A right-cli
 | Action | Shortcut |
 | --- | --- |
 | New tab, open, close tab | Ctrl+N or Ctrl+T, Ctrl+O, Ctrl+W |
+| New window, Open Beside | Ctrl+Shift+N, Ctrl+Alt+N |
+| Version History | Ctrl+Shift+H |
+| Start or end of document | Ctrl+Home, Ctrl+End. Hold Shift to extend the selection |
 | Next or previous tab | Ctrl+Tab or Ctrl+Shift+Tab. Ctrl+] and Ctrl+[ also work |
 | Move tab left or right | Ctrl+Shift+Page Up or Ctrl+Shift+Page Down |
 | Change region, then move between controls | F6 or Shift+F6, then Tab or Shift+Tab |
@@ -22,7 +25,7 @@ Right-click inside a selection to keep it and open editing commands. A right-cli
 
 An unsaved tab takes its name from the first line containing a letter or number, without Markdown list or heading markers. It stays “Untitled” until there is one. Save suggests the same text as a filename, replacing characters that Linux, Windows or common USB formats reject. Once saved, the tab shows the filename.
 
-A single document uses the header for its name. Opening a second document reveals the tab strip. New tabs open after the current tab. Drag tabs to reorder them or use **View → Move Tab Left** and **Move Tab Right**. Open **All Tabs** at the right and type the start of a name to jump to it. The dot marks unsaved changes. Click the line and column in the status bar to jump to a physical line. Soft wraps leave the text unchanged. Click zoom, encoding, line ending or language to change it for this tab. Hold Ctrl while scrolling to zoom at the pointer. Pinch requires a backend that sends magnification events.
+A single document uses the header for its name. Opening a second document reveals the tab strip. New tabs open after the current tab. Drag tabs to reorder them or use **View → Move Tab Left** and **Move Tab Right**. Open **All Tabs** at the right and type the start of a name to jump to it. The dot marks unsaved changes. Click the line and column in the status bar to jump to a physical line. Soft wraps leave the text unchanged. Zoom and language belong to the view. Encoding and line endings apply to the whole document. Hold Ctrl while scrolling to zoom at the pointer. Pinch requires a backend that sends magnification events.
 
 **Find** searches this document. Return moves forward and Shift+Return moves back. **Aa** opens the case, word, regular expression and wrapping options. Use **Replace** or the compact + button to reveal the second row.
 
@@ -40,16 +43,28 @@ Switch between **Formatted** and **Source** in the formatting bar or the **View*
 
 Turn off **Editor → Settings → Markdown Formatting** to hide the toolbar and view switch, disable paste detection and commands, and always show source. Syntax highlighting has its own setting. **File → Export Plain Text** saves a separate copy with common Markdown markers removed.
 
+## Working across windows
+
+Use **Window → Open Beside** to edit the same document in two places. For Markdown, try **Formatted** on one side and **Source** on the other. The views share text, Undo, file destination and save status. Each keeps its own selection, scroll position, zoom and formatting view. When the compositor cannot place the pair, Editor opens a linked tab. Right-click a tab for the same action. **Move Tab to New Window** takes a tab out of a group. **New Window** starts a fresh document.
+
+Closing a view asks about changes only when the last view of that document closes. Quit remembers the windows and tab order. The session contains one draft per edited document. A second request to open the same file brings an existing view forward.
+
+## Version history
+
+**File → Version History** compares the current source with earlier local versions. Press Up or Down to browse. Added and removed lines carry signs as well as color. On narrow windows choose Earlier or Current. Copy selected text or save an earlier version separately. Escape returns to the working document. **Restore This Version** first records the working copy, including unsaved changes. If another view edited it during preview, review the updated comparison and choose Restore again. Undo reverses the whole restore. Explicitly save when ready. Auto Save stays paused for the restored revision until you do.
+
+History keeps up to 20 distinct previous versions, including the text before changed saves, Replace All and restores. Automatic saves take a milestone at most once per 15 minutes. **Clear History…** permanently removes this document's local versions after review. Draft recovery is independent. Files are identified by path and the last saved file fingerprint. External replacement or moving a file outside Editor can start a fresh history.
+
 ## Saving and recovery
 
 New documents use UTF-8 without a BOM and LF. Open recognizes UTF-8 and UTF-16 BOMs and falls back to Latin-1 for invalid UTF-8 without a BOM. Use **File → Open with Encoding** for a different interpretation. The status bar controls conversion on the next save. Mixed line endings normalize to the first detected style. Editor refuses lossy conversion, unsafe replacement of linked files, and writes when the original changed on disk. A failed save stays in the status row. **Save As** moves the tab to a different destination. **Save a Copy** writes a separate file and leaves the original tab, its unsaved changes and its destination intact. Atomic replacement preserves the group, ordinary permission bits, user extended attributes and POSIX access ACL. Special permission bits and security capabilities are not transferred.
 
 Auto Save defaults to **Off**. Choose **Editor → Settings → Auto Save → After Delay → 1–5 seconds** to set the interval and enable delayed saving together. You can also save on focus changes or window blur and close. Closing edited documents gathers them into a single review. Choose **Save** or **Save All**, **Cancel** or **Discard Changes**. Return and Escape cancel. Use Tab and Space to choose another action. Canceling a destination picker keeps all affected tabs open. Quitting keeps named and untitled drafts. Recovery operates independently of Auto Save.
 
-The private `LumenEditor` folder in GNUstep Application Support contains a session manifest and unencrypted drafts. Editor checks for changes every 750 ms while the event loop is running. An abrupt exit may lose work since the last successful checkpoint. Recovery writes complete drafts and syncs a new manifest before removing obsolete drafts. The lock keeps one session writer per account. Subsequent launches forward open requests. Preview sessions discard their temporary home on logout.
+The private `LumenEditor` folder in GNUstep Application Support contains a session manifest, unencrypted drafts and a private, unencrypted Versions directory. These local copies do not protect against drive failure. Editor checks for changes every 750 ms while the event loop is running. An abrupt exit may lose work since the last successful checkpoint. Recovery writes complete drafts and syncs a new manifest before removing obsolete drafts. The lock keeps one session writer per account. Subsequent launches forward open requests. Preview sessions discard their temporary home on logout.
 
 ## Implementation and verification
 
-LEBuffer decodes chunks into indexed pieces of up to 16,384 UTF-16 units. ASCII and Latin-1 pieces use single-byte storage. Each piece indexes its own line breaks. The text view loads a window of about 32,768 units and translates selections into document offsets. Counts and columns use AppKit UTF-16 units. Layout and token coloring are bounded. Very long multiline tokens can miss context. The document itself resides in memory. Large selections copied to the clipboard, regex searches, replace-all, undo and export can require additional memory. Regular recovery writes run on a serial worker using snapshots of the indexed pieces. While it writes, typing advances the live revision. The worker can clear the pending draft flag only for the revision it wrote. Opening and explicitly saving files, flushing work at focus changes and committing a close or quit can still block on storage.
+LEBuffer decodes chunks into indexed pieces of up to 16,384 UTF-16 units. ASCII and Latin-1 pieces use single-byte storage. Each piece indexes its own line breaks. The text view loads a window of about 32,768 units and translates selections into document offsets. Counts and columns use AppKit UTF-16 units. Layout and token coloring are bounded. Very long multiline tokens can miss context. The document itself resides in memory. Large selections copied to the clipboard, regex searches, replace-all, undo and export can require additional memory. Regular recovery writes run on a serial worker using snapshots of the indexed pieces. While it writes, typing advances the live revision. The worker can clear the pending draft flag only for the revision it wrote. Version storage and comparison run synchronously and can require memory for whole documents. Opening and explicitly saving files, flushing work at focus changes and committing a close or quit can still block on storage.
 
-Run `./lumen editor-test` with Podman. The test image builds Editor and the Lumen theme, tests the buffer, session, tools, spelling and views, then drives the app under Xvfb. It kills and relaunches a disposable instance, checks draft contents and selection, exercises save policies and edits across page boundaries. With the desktop image built, run `bash editor/wayland-test` for headless native Wayland interactions and screenshots and `bash desktop/accessibility-test` for the AT-SPI and Orca tests. The accessible text is the displayed page. Run `./lumen editor` for an interactive nested Wayland session and `./lumen apps-test` for the desktop launcher checks.
+Run `./lumen editor-test` with Podman. The test image builds Editor and the Lumen theme, tests the buffer, session, tools, spelling and views, then drives the app under Xvfb. It kills and relaunches a disposable instance, checks draft contents and selection, exercises save policies and edits across page boundaries. With the desktop image built, run `bash editor/wayland-test` for headless native Wayland interactions and screenshots, `bash desktop/beside-test` for multi-output placement and `bash desktop/accessibility-test` for the AT-SPI and Orca tests. The accessible text is the displayed page. Run `./lumen editor` for an interactive nested Wayland session and `./lumen apps-test` for the desktop launcher checks.

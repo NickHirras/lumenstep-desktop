@@ -77,7 +77,7 @@ def has(node, state):
 
 
 def keys(*args):
-    subprocess.run(['wtype', *args], check=True)
+    subprocess.run(['wtype', '-s', '120', *args], check=True)
 
 
 def capture(name):
@@ -154,6 +154,22 @@ assert Atspi.Action.do_action(cancel, 0)
 wait_for(lambda: not find(editor, role=Role.DIALOG) and find(editor, role=Role.TEXT))
 assert Text.get_text(find(editor, role=Role.TEXT), 0, -1) == 'Ax café\nNext line'
 print('Editor focus, Unicode, selection, editing, Find, Replace and review isolation passed')
+
+keys('-M', 'ctrl', '-k', 's', '-m', 'ctrl')
+wait_for(lambda: sample.read_text() == 'Ax café\nNext line')
+keys('-M', 'ctrl', '-M', 'shift', '-k', 'h', '-m', 'shift', '-m', 'ctrl')
+restore = wait_for(lambda: find(editor, name='Restore This Version'))
+panes = wait_for(lambda: [o for o in tree(editor) if o.get_role() == Role.TEXT])
+assert len(panes) == 2 and all(not has(pane, State.EDITABLE) for pane in panes)
+assert {Text.get_text(pane, 0, -1) for pane in panes} == {content, sample.read_text()}
+assert not find(editor, name='Find…')
+capture('versions')
+assert Atspi.Action.do_action(restore, 0)
+wait_for(lambda: not find(editor, name='Restore This Version'))
+document = wait_for(lambda: find(editor, role=Role.TEXT))
+wait_for(lambda: has(document, State.FOCUSED) and Text.get_text(document, 0, -1) == content)
+assert sample.read_text() == 'Ax café\nNext line'
+print('Read-only comparison, accessible restore, focus return and unchanged disk passed')
 
 fixture = launch('SecureFixture', 'SecureFixture')
 password = wait_for(lambda: find(fixture, role=Role.PASSWORD_TEXT))

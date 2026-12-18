@@ -36,6 +36,7 @@
 - (void)deliver
 {
     if (!countOnly) owner->busy = NO;
+    if (owner->closing || owner->comparison) return;
     [owner->find setNeedsDisplay:YES];
     if (owner->closingTabs || owner->quitting || revision != owner->revision || options != owner->flags ||
         ![pattern isEqual:[owner->query stringValue]]) return;
@@ -60,6 +61,7 @@
         return;
     }
     if (value) {
+        if (all && ![owner preserveWorkingCopy:@"Before Replace All"]) return;
         [owner->tab edit:result with:value];
         [owner modified];
         [owner message:all ? @"Replaced all" : @"Replaced"];
@@ -147,7 +149,7 @@
     job->countOnly = countOnly;
     job->initial = initial;
     job->owner = [self retain];
-    job->snapshot = [tab->buffer mutableCopy];
+    job->snapshot = [tab->doc->buffer mutableCopy];
     job->selection = tab->selection;
     job->page = NSMakeRange(tab->base, pageLength);
     job->pattern = [[query stringValue] copy];

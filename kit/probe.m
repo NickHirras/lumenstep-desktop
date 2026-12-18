@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import <LumenStep/LumenExpression.inc>
+#import <LumenStep/LumenDocument.inc>
+#import <LumenStep/LumenBeside.inc>
 #import <LumenStep/LumenBar.inc>
 #import <LumenStep/LumenCheckpoint.inc>
 #import <LumenStep/LumenClipboard.h>
@@ -788,9 +790,38 @@ static void motionTests(void) {
 }
 @end
 
+static void testDocumentViews(void) {
+    LMDocumentViewState *v = [[LMDocumentViewState new] autorelease];
+    [v placeInWindow:@"left" index:2 selected:YES geometry:nil];
+    v->selection = NSMakeRange(20,4);
+    v->base = 10;
+    v->anchored = YES;
+    v->viewportAnchor = 15;
+    v->viewportInset = 3;
+    [v applyEdit:NSMakeRange(5,2) replacementLength:4];
+    assert(v->base == 12 && v->viewportAnchor == 17 && v->selection.location == 22);
+    [v applyEdit:NSMakeRange(22,0) replacementLength:1];
+    [v applyEdit:NSMakeRange(27,0) replacementLength:1];
+    assert(NSEqualRanges(v->selection,NSMakeRange(23,4)));
+    LMDocumentViewState *copy = [[LMDocumentViewState new] autorelease];
+    [copy restoreViewState:[v viewState] length:26];
+    assert(copy->selection.length == 3 && [copy->viewID isEqual:v->viewID]);
+    assert(copy->viewportInset == 3 && copy->selectedInWindow && copy->tabIndex == 2);
+    [copy applyEdit:NSMakeRange(1,25) replacementLength:2];
+    assert(NSEqualRanges(copy->selection,NSMakeRange(3,0)));
+    assert(!LMCanOpenBeside(nil,NSZeroSize));
+    LMDisclosure *disclosure = [[LMDisclosure alloc] initWithLayoutDelegate:nil];
+    [disclosure setHeight:44 animated:NO];
+    [disclosure setHeight:88 animated:YES];
+    [disclosure setHeight:0 animated:NO];
+    assert([disclosure height] == 0);
+    [disclosure release];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
+    testDocumentViews();
     if (getenv("LM_REVIEW_PROBE")) [[ReviewProbe new] run];
     [[[ExpressionProbe new] autorelease] run];
     motionTests();

@@ -106,7 +106,9 @@ A document bar is a set of named controls. Give every action its own focus targe
 
 Use a single moving underline per tab or mode group. Move its leading edge faster than its trailing edge. Reversing direction preserves both positions and velocities. Update selection, command routing and accessible state immediately. Resize and reduced motion place the underline at the destination directly.
 
-**Acceptance.** Open a second document, switch twice during motion and activate Close by keyboard. Only the selected document enters review. Cancel restores the previous focus and selection. At 320 units reach both hidden and visible tabs, the formatting menu, Find options and Replace by keyboard. With a screen reader, open the close sheet and confirm that underlying document controls leave the active accessibility tree until dismissal.
+Find, Replace and Go to Line share one disclosure below the document bars. Use the 180 ms value motion for the clipping edge and the adjoining viewport. Keep the controls at full size, give focus immediately and retarget from the painted height. With reduced motion, go straight to the measured height. Preserve the document selection when dismissing the bar.
+
+**Acceptance.** Open Find, switch to Replace mid-reveal, then press Escape. The field accepts typing immediately, the viewport follows one edge without a gap and focus returns to the text. Repeat with reduced motion. Open a second document, switch twice during motion and activate Close by keyboard. Only the selected document enters review. Cancel restores the previous focus and selection. At 320 units reach both hidden and visible tabs, the formatting menu, Find options and Replace by keyboard. With a screen reader, open the close sheet and confirm that underlying document controls leave the active accessibility tree until dismissal.
 
 ## Live conversations and feeds
 

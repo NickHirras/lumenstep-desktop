@@ -21,6 +21,7 @@ static void waitForResult(LEEditor *editor)
 static void searchTests(void)
 {
     SearchFixture *editor = [SearchFixture new];
+    editor->root = editor;
     editor->queue = [NSOperationQueue new];
     LEBuffer *doc = [[LEBuffer alloc] initWithString:
         [@"" stringByPaddingToLength:65535 withString:@" " startingAtIndex:0]];

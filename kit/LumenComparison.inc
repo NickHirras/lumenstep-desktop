@@ -404,6 +404,13 @@ static BOOL LMRevisionDiff(NSString *before, NSString *after, NSMutableArray *re
     if (refocus) [self focusSelection];
 }
 
+- (void)setStatus:(NSString *)message {
+    [scope release];
+    scope = [message copy];
+    [self setNeedsDisplay:YES];
+    NSAccessibilityPostNotificationWithUserInfo(self,NSAccessibilityAnnouncementRequestedNotification,
+        [NSDictionary dictionaryWithObject:message forKey:NSAccessibilityAnnouncementKey]);
+}
 - (void)refreshAppearance {
     [history setBackgroundColor:LMColorSidebarBg()];
     for (int i = 0; i < 2; i++) [texts[i] style];

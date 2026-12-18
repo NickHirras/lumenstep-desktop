@@ -47,6 +47,8 @@ Give editable documents, projects and app-owned records a history that survives 
 4. Scope history to the [private profile](README.md#app-responsibilities), account and object. Respect access revocation, private mode, provider retention and storage restrictions. Show the available range and whether history is local or provider-owned. Offer **Clear History…** for local versions with the permanent loss review. Purging an object also purges its app-managed history. Keep secrets out. History on one device cannot recover a lost drive.
 5. If a required version cannot be stored, keep the original and the working copy. Offer **Retry** and **Save a Copy…**. If the source forbids retaining history, disclose that limit before a destructive replacement. Never silently shorten the promised recovery window under storage pressure.
 
+Use [LumenKit local versions and comparison](../../kit/README.md#linked-views-and-local-versions) for native text documents. A restore holds automatic publication until explicit Save, including after relaunch. If another view changes the object during preview, tell the user what changed and require a new Restore action. A failed history binding after successful file replacement must report that the file was saved and offer to retry the binding.
+
 ## Working through an outage
 
 **Show usable local content immediately.** Refresh in the background. Keep the current selection, scroll anchor and unsent edits. Distinguish an empty result from a partial cache. For example, show “Searching downloaded messages” with the last successful sync time. Disable only commands that require missing data or live authority. Give the reason at the command. An unavailable preview, calendar or search index must leave unrelated work usable.
