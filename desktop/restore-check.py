@@ -90,8 +90,8 @@ if phase == 'crash':
     assert back['GWorkspace']['placement'][0] == target, back
     display('--off')
     wait(3)
-    assert desktop.leaving.revisions, 'No native session participants replied'
-    assert before['LumenEditor']['pid'] in desktop.leaving.revisions
+    # Periodic checkpoints must survive a crash without any logout handshake.
+    assert desktop.leaving.pending is None
     state = json.loads(STATE.read_text())
     assert state['checkpoint'] and len(state['windows']) == 3, state
     for win in state['windows']:
