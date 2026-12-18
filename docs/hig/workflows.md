@@ -2,7 +2,7 @@
 
 Part of the [LumenStep HIG](README.md). Use the same rules for an ordinary file copy, a long render and a queued invitation. Keep [controls](controls.md) consistent across apps. Apply [sheets and feedback](README.md#3-dialogs-and-feedback) at the smallest scope that can handle the decision.
 
-[Jobs](#jobs-and-partial-completion) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Device continuity](#continue-on-another-device)
+[Jobs](#jobs-and-partial-completion) · [Review](#review-a-changing-target) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Device continuity](#continue-on-another-device)
 
 Follow [Protect the work](safety.md) for Undo, Trash, version history and offline changes. A notification can offer a shortcut to recovery. The owning app keeps the recovery command available.
 
@@ -23,6 +23,22 @@ On panel restart republish the live set by ID without restarting work. On worker
 **Scope.** Default to the selected objects. When a command can extend to a series, new recipients or a larger set, show scope and consequence together before committing. For a repeating appointment default to **This occurrence** each time. Expanding to the series requires an explicit action. Name the outward step **Send Update**. Do not ask again when the initiating control already showed this exact scope and effect.
 
 **Rejected** — A single success flag for a batch loses the evidence needed to retry safely.
+
+## Review a changing target
+
+**The user approves the specific action they saw.** Freeze the target, input and consequences when opening the [review sheet](README.md#3-dialogs-and-feedback). Keep the owning view visible. Cancel and Escape leave the target untouched. A new row under the pointer, a clipboard update or a late callback cannot change what the primary button does.
+
+Recheck identity, permissions and effects at dispatch, including after authentication. Do this where the action is applied. A cosmetic change or a new CPU sample needs no question. If the target vanished, stop and explain. If the effects changed, show the differences and require a fresh decision. Never reinterpret an approval as permission to act on a replacement.
+
+| Situation | Required behavior |
+| --- | --- |
+| Paste into a command session | Send ordinary single-line text directly. Review line breaks, including a trailing return, and control sequences that could execute input or escape paste mode. Reveal invisible controls and the destination pane. Keep Cancel focused. Reject unsafe framing bytes. Send the reviewed text once to the original live session, respecting bracketed paste. Never append Return or log the payload. |
+| End a process | Show the process name, owner and PID. Bind the action to that process instance, including its start time. **Quit** requests orderly exit. Offer **Force Quit** separately with an explicit loss warning. Never escalate on a timeout. Recheck the instance even when sampling is paused. |
+| Apply software changes | Inspection, search and dropping a package have no installation side effects. Review the destination system, package origin, versions and added or removed dependencies. Surface removals before approval. Distinguish an offline preview from a change to the installed system. Request system authorization only for the approved plan. A canceled prompt makes no changes. |
+
+After dispatch, distinguish an accepted request from a verified result. If contact with a worker is lost, reconcile actual state before offering another attempt. Keep the next safe action in the owning view. Only offer Undo when the app can really reverse the change.
+
+**Rejected** — A permanent “Don’t ask again” for an irreversible operation grants future actions a scope the user has never seen. Remember ordinary preferences separately.
 
 ## Open, save and export
 

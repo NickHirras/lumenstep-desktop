@@ -2,7 +2,7 @@
 
 Part of the [LumenStep HIG](README.md). Use these rules for native apps. Implement common behavior once in [LumenKit](../../kit/LumenKit.h) and the theme. Use [tokens.json](tokens.json) for sizing and color. Keep AppKit target/action, keyboard equivalents and accessible actions on the same command path.
 
-[Controls](#standard-controls) · [Forms](#forms-and-records) · [Selection](#collection-selection) · [Search](#search-and-return) · [Tabs](#tabs-and-navigation) · [Conversations](#live-conversations-and-feeds) · [Playback](#playback-and-precision-editing) · [Workflows](workflows.md)
+[Controls](#standard-controls) · [Forms](#forms-and-records) · [Selection](#collection-selection) · [Live measurements](#live-measurements) · [Search](#search-and-return) · [Tabs](#tabs-and-navigation) · [Conversations](#live-conversations-and-feeds) · [Playback](#playback-and-precision-editing) · [Workflows](workflows.md)
 
 ## Standard controls
 
@@ -113,6 +113,20 @@ Use 36-unit compact rows at default scale, expanding for text and touch. Double-
 **Acceptance.** Select three photos, move focus to a fourth with Ctrl+arrow, open it and browse to the last image. Return to the grid at 320 units. The last image is visible and the same three remain selected. Disconnect one selected source file during import. Show the failure and copied count without moving the grid. Retry after reconnection and check that completed copies remain unique.
 
 **Acceptance for drawn collections.** Select two items, move focus to a third with Ctrl+arrow and change from list to grid. A screen reader must report the same selected pair and the third item at its new position. Activate the third item alone. Return, remove it and verify the next surviving sibling receives focus. A request for the removed item must never open its replacement. Keep real controls such as a search field separately reachable. Native custom views use [LumenKit’s collection contract](../../kit/README.md#share-symbols-and-expose-drawn-items).
+
+## Live measurements
+
+**Put the current value, unit and observation period next to the trace.** A chart answers “what changed?” A [progress indicator](#progress-that-shows-what-is-known) answers “how much is done?” Never use a looping wave to stand in for samples.
+
+* Time runs left to right. Keep the latest sample at the right edge and leave unused history blank. Show one reading as a point. Leave a gap for a missing reading. A measured zero sits on the baseline. Never smooth across a gap or animate a guessed value between readings.
+* Use the same time span and scale for comparable traces. Label the denominator for percentages. In Activity Monitor, distinguish the share of the whole CPU from per-process usage where one core is 100%. Keep a fixed baseline for bounded values. Label scale changes for unbounded rates.
+* Pause holds both the values and their time reference. Keep **Paused** and **Resume** visible. On resume, show elapsed gaps or start a new series. When the sampling interval changes, start a new series unless actual timestamps allow correct resampling. Resizing never adds samples.
+* Keep the numeric equivalent available at compact widths. Expose a concise accessible name, current value and time range. Announce a pause, a sampling failure or a return to live data once. Avoid announcing every refresh. Label series directly so color is never required.
+* Keep selection, keyboard focus and the viewport anchored by item identity during resorting. A press and release must resolve to the same item. If a process exits between them, cancel the command. A paused view still needs [a fresh identity check](workflows.md#review-a-changing-target).
+
+**Acceptance.** Feed an empty series, one zero, a gap and a peak, then fill the history and roll it over. Resize halfway through, pause, change the interval and resume. Check that the newest measurement remains aligned with its label and that the gap never reads as zero. Repeat with reduced motion.
+
+**Rejected** — Stretching two readings across the full chart makes a newly opened monitor look as if it already has a minute of history.
 
 ## Search and return
 
