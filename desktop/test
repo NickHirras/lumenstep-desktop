@@ -79,6 +79,12 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     sleep .5
     native_launch Gallery
     grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    # Super+F10 must take keyboard focus before Return can activate a client.
+    wtype -M logo -k F10 -m logo -s 650 -k l -s 250 -k Return -s 550
+    grim /out/session-review.png
+    if grep -q "Pressed Primary" /out/Controls.log; then exit 1; fi
+    wtype -k Escape -s 450
+    expect_active Gallery
     click 600 364
     grep -q 'Pressed Primary' /out/Controls.log
     click 1100 386
@@ -102,7 +108,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     sleep .4
     test "$(timeout 3 wl-paste -n)" = "North Shore — Café"
     wl-paste --list-types | grep -q application/x-lumen-gnustep-owner
-    menu_heading 285 264
+    menu_heading 214 200
     point 300 86
     grim /out/native-gallery.png
     click 300 86
@@ -119,10 +125,10 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     point 1450 700
     grim /out/native-editor.png
     python3 /desktop/check-editor-menu.py Formatted
-    menu_heading 307 226
+    menu_heading 238 226
     click 337 86
     python3 /desktop/check-editor-menu.py Source
-    menu_heading 307 226
+    menu_heading 238 226
     grim /out/native-editor-checkmarks.png
     click 337 55
     python3 /desktop/check-editor-menu.py Formatted
@@ -198,7 +204,7 @@ PY
         point 821 218
         point 998 185
         echo up >&3; sleep .3
-        menu_heading 262 158
+        menu_heading 161 158
         if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then
             # Cross back over the app name. It shares the star's system menu
             # in both editors. Returning to File must restore its own popup.
@@ -208,9 +214,9 @@ PY
             grim -t ppm -g '20,50 108x24' - | cmp - "/out/$app-name.ppm"
             point 158 18
         fi
-        point 304 55
+        point 235 55
         grim "/out/native-$app-drop.png"
-        click 282 55
+        click 235 55
         wlrctl toplevel list state:active | tee "/out/native-$app-title"
         grep -q "^$app: Untitled" "/out/native-$app-title"
     done
@@ -221,8 +227,8 @@ PY
         expect_active "$app"
         click 921 411
         if [[ $app == mousepad ]]; then
-            menu_heading 287 200
-            click 349 185   # Edit → Paste
+            menu_heading 199 200
+            click 263 185   # Edit → Paste
         else
             wtype -M ctrl -k v -m ctrl
         fi
@@ -230,10 +236,10 @@ PY
         wtype -d 25 " $app"
         sleep .25
         if [[ $app == mousepad ]]; then
-            menu_heading 287 200
-            click 349 314   # Edit → Select All
-            menu_heading 287 200
-            click 349 155   # Edit → Copy
+            menu_heading 199 200
+            click 263 314   # Edit → Select All
+            menu_heading 199 200
+            click 263 155   # Edit → Copy
         else
             wtype -M ctrl -k a -s 200 -k c -m ctrl
         fi
@@ -307,7 +313,7 @@ test "$(header_marks /out/files.png "$X" "$bar")" = 1
 point "$((X+162))" "$bar"
 grim /out/hover.png
 # Dispatch an actual menu action through the panel and back to AppKit.
-click 301 18
+click 230 18
 point 325 87
 grim /out/global-menu.png
 click 325 86
@@ -384,9 +390,9 @@ for id in Gallery GWorkspace SimpleAgenda AddressManager LumenEditor GNUMail; do
 done
 launch 660 GWorkspace
 registered
-click 1302 20
+wtype -k Super_L -s 650
 grim /out/apps.png
-click 1595 556
+wtype -k Escape -s 450
 for name in GNUMail LumenEditor SimpleAgenda Gallery; do
     wlrctl toplevel minimize "app_id:$name"
 done
@@ -422,8 +428,8 @@ qt_pid=$!
 expect_active featherpad
 sleep .8
 check_qt_menu
-click 262 18
-click 282 55
+click 161 18
+click 235 55
 wlrctl toplevel list state:active | grep -q '^featherpad: Untitled'
 wlrctl toplevel close state:active
 wait "$qt_pid"
@@ -438,10 +444,10 @@ for app in featherpad mousepad; do
     # Start with a named document so New can be verified by the title.
     xdotool getactivewindow windowmove %@ 579 193
     sleep .3
-    click 262 18
-    point 304 55
+    click 161 18
+    point 235 55
     grim "/out/$app-drop.png"
-    click 282 55
+    click 235 55
     grim "/out/$app-new.png"
     xdotool getactivewindow getwindowname | tee "/out/$app-title"
     grep -q "^Untitled" "/out/$app-title"

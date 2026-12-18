@@ -536,19 +536,6 @@ class Desktop:
         self.media_keys.shutdown()
         Gtk.main_quit()
 
-    def build_apps_submenu(self):
-        # Preview and nested sessions have no installed-app launcher.
-        apps = Gtk.Menu()
-        for name in sorted(PROGRAMS, key=str.casefold):
-            item = Gtk.MenuItem(label=name)
-            item.connect('activate', lambda _, app=name: self.open(app))
-            apps.append(item)
-        apps.append(Gtk.SeparatorMenuItem())
-        settings = Gtk.MenuItem(label='System Settings')
-        settings.connect('activate', lambda _: self.settings.show())
-        apps.append(settings)
-        return apps
-
     def build_system_menu(self):
         self.leaving.refresh()
         choices = [('System Settings…', lambda: self.settings.show())]
@@ -556,8 +543,7 @@ class Desktop:
             choices.append(('Online Accounts…', self.online_accounts))
         if 'Activity Monitor' in PROGRAMS:
             choices.append(('Activity Monitor     Ctrl+Shift+Esc', self.open_activity))
-        if not INSTALLED:
-            choices.append(('All Apps', self.build_apps_submenu))
+        choices.append(('All Apps', self.launcher.toggle))
         choices.append((None, None))
         choices.append((None, self.toggle_scheme))
         choices.append((None, None))
@@ -621,8 +607,6 @@ class Desktop:
             item = Gtk.MenuItem(label=label)
             if fn is None:
                 item.set_sensitive(False)
-            elif fn == self.build_apps_submenu:
-                item.set_submenu(fn())
             else:
                 item.connect('activate', lambda _, action=fn: action())
             self.menu.append(item)

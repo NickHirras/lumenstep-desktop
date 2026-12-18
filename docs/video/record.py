@@ -85,10 +85,10 @@ with take('01-desktop'):
     sleep(1.35)
     click(632, 960, .75)
     verify('GWorkspace')
-    move(345, 17)
+    move(225, 17)
     check_call(['grim', '/out/poster.png'])
-    click(345, 17)
-    click(356, 86)
+    click(225, 17)
+    click(292, 86)
     move(965, 506)
 check_call(['wtype', '-k', 'Escape', '-M', 'ctrl', '-k', '1', '-m', 'ctrl'])
 with take('01-quicklook'):

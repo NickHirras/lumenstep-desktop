@@ -137,6 +137,7 @@ class Notifications(Store):
         GLib.timeout_add(200, self.poll)
 
     def attach(self, view, bar):
+        view.panel.connect("focus-in-event", self.panel_focused)
         view.cue = Gtk.DrawingArea()
         view.cue.set_has_window(False)
         view.cue.connect('draw', self.draw, view.monitor)
@@ -334,12 +335,23 @@ class Notifications(Store):
             self.release_panel()
             self.panel_focus = view.panel
             Layer.set_keyboard_mode(view.panel, Layer.KeyboardMode.EXCLUSIVE)
-            star = view.panel.get_child().get_children()[0]
-            star.grab_focus()
-            star.clicked()
-            self.desktop.menu.connect('deactivate', lambda *_: self.release_panel())
-            self.desktop.menu.select_first(True)
+            # The change takes effect on the next layer commit. Grabbing a
+            # popup before keyboard enter sends Return to the previous app.
             view.panel.queue_draw()
+            if view.panel.has_toplevel_focus():
+                self.panel_focused(view.panel)
+
+    def panel_focused(self, panel, event=None):
+        if panel != self.panel_focus:
+            return False
+        if self.desktop.menu and self.desktop.menu.get_visible():
+            return False
+        star = panel.get_child().get_children()[0]
+        star.grab_focus()
+        star.clicked()
+        self.desktop.menu.connect('deactivate', lambda *_: self.release_panel())
+        self.desktop.menu.select_first(True)
+        return False
 
 
 

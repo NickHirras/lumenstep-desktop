@@ -261,7 +261,13 @@ class SessionExit:
             else:
                 workspace.forget()
         except (OSError, ValueError, TypeError, RecursionError) as error:
-            return self.error(f'Could not update your workspace. {error}')
+            if self.desktop.preferences.startup == RESTORE:
+                workspace.start_checkpoints()
+            # Retry repeats preparation and validation, including any edits
+            # made while the disk was unavailable. Never retry a power call.
+            self.dialog('Could not update your workspace',
+                        f'Your session is still open. {error}', 'Retry')
+            return
         if self.pending == self.logout_action:
             self.desktop.end_session()
         else:

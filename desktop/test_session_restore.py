@@ -143,6 +143,23 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(self.workspace.path.exists(), pref == preferences.RESTORE)
             desktop.preferences.update.assert_not_called()
 
+    def test_checkpoint_failure_allows_cancel_or_fresh_preparation(self):
+        from session_exit import SessionExit
+        leave = SessionExit(self.desktop, True, True, False)
+        leave.dialog = Mock()
+        self.desktop.preferences.startup = preferences.RESTORE
+        self.desktop.switcher.live_windows = []
+        with patch.object(session, 'save', side_effect=OSError('disk full')):
+            for retry in (False, True):
+                leave.request('logout')
+                leave.commit([])
+                self.assertEqual(leave.dialog.call_args.args[-1], 'Retry')
+                self.desktop.end_session.assert_not_called()
+                self.desktop.switcher.snapshot_session.assert_not_called()
+                leave.answer(retry)
+        self.desktop.switcher.snapshot_session.assert_called_once_with(leave.prepare)
+        self.assertEqual(self.desktop.workspace.start_checkpoints.call_count, 2)
+
     def test_power_denial_cannot_end_or_disable_recovery(self):
         from session_exit import SessionExit
         for personal, seat, installed in [(False, True, False), (True, False, False), (False, False, False)]:

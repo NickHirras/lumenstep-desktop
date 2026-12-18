@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import json
+import socket
 import subprocess
+import threading
 import tempfile
 import unittest
 from pathlib import Path
@@ -90,6 +93,27 @@ class MachinePowerTests(unittest.TestCase):
             return self.answers.get(method, ())
         self.enterContext(patch.object(seat_power, 'logind', fake))
         self.execute = self.enterContext(patch.object(seat_power, 'execute'))
+
+    def test_private_channel_rechecks_policy_before_dispatch(self):
+        server, client = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        thread = threading.Thread(target=seat_power.serve, args=(server, 'lock'), daemon=True)
+        thread.start()
+        with client:
+            client.settimeout(2)
+            def send(serial, **request):
+                client.send(json.dumps(dict(serial=serial, **request)).encode())
+                reply = json.loads(client.recv(1024))
+                self.assertEqual(reply['serial'], serial)
+                return reply
+            revision = send(1, action='shutdown')['revision']
+            self.answers['CanPowerOff'] = ('no',)
+            self.assertIn('error', send(2, action='shutdown', confirm=revision))
+            self.assertIn('error', send(3, action='Hibernate'))
+            self.assertFalse(any(interactive for _, interactive in self.calls))
+            self.assertIn('revision', send(4, action='restart'))
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.execute.assert_not_called()
 
     def test_confirm_and_recheck(self):
         for action, method in [('restart', 'Reboot'), ('shutdown', 'PowerOff')]:

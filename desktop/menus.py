@@ -210,13 +210,15 @@ class MenuView:
             self.bar.remove(old)
         name = self.current[1]
         self.label(name)
-        for i, item in enumerate(items):
-            if i == 0 and is_application_menu(name, (item.get_label() or '').replace('_','')):
+        first = True
+        for item in items:
+            if first and is_application_menu(name, (item.get_label() or '').replace('_','')):
                 if not item.get_sensitive():
                     continue
                 item.set_label(name)
                 item.set_name('active-app')
                 self.label('')
+            first = False
             submenu = item.get_submenu()
             if (self.current[-1] == '/org/lumenstep/MenuBar' and submenu
                     and (item.get_label() or '').replace('_', '') == 'Window'

@@ -222,14 +222,14 @@ def panel_items(system, name, rows):
     if not name:
         return [star]
     rows = [row for row in rows if not row.get('separator')]
-    if rows and is_application_menu(name, rows[0].get('title')):
-        # AppKit can prepend a disabled placeholder (e.g. LumenMail).
-        # Fold it into the star so both share one hit area and popup anchor.
-        if rows[0].get('disabled'):
-            rows.pop(0)
-        else:
+    # AppKit can prepend a disabled process label before the real app
+    # menu (Gallery → Controls) or before File (LumenMail).
+    while rows and is_application_menu(name, rows[0].get('title')):
+        if not rows[0].get('disabled'):
             star['title'] = ''
             rows[0] = dict(rows[0], title=name, bold=True)
+            break
+        rows.pop(0)
     return [star, *rows]
 
 
@@ -305,14 +305,7 @@ class NativePanel:
             title, _, accel = title.partition('     ')
             key = f'system:{i}'
             row = dict(id=key, title=title, shortcut=accel)
-            if action == self.desktop.build_apps_submenu:
-                row['children'] = []
-                for name in sorted(self.layers.programs, key=str.casefold):
-                    item = f'launch:{name}'
-                    self.system[item] = partial(self.desktop.open, name)
-                    row['children'].append(dict(id=item, title=name))
-            else:
-                self.system[key] = action
+            self.system[key] = action
             rows.append(row)
         return rows
 

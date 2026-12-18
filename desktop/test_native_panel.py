@@ -152,6 +152,12 @@ class MenuTest(unittest.TestCase):
             self.assertEqual(title, dict(app, title='Files', bold=True))
             self.assertEqual(app['title'], alias)
 
+    def test_process_placeholder_before_real_app_menu(self):
+        app = dict(id='controls', title='Controls', children=[dict(title='Quit')])
+        star, title = panel_items([], 'Controls', [dict(title='Gallery', disabled=True), app])
+        self.assertEqual(star['title'], '')
+        self.assertEqual(title, dict(app, bold=True))
+
     def test_mnemonics(self):
         self.assertEqual(label('_File__name'), 'File_name')
 
