@@ -75,7 +75,11 @@ grep -q "Motion 180 ms ×5" build/gallery.log
 import -window "$win" build/motion.png
 click 666 146
 sleep 1.2
-grep -q "Motion 220 ms ×5" build/gallery.log
+grep -q "Motion 220 ms ×5 Sheet" build/gallery.log
+click 772 146
+sleep .54
+grep -q "Motion 220 ms ×5 Mode" build/gallery.log
+import -window "$win" build/motion-mode.png
 grep -q "Page 13 Lumen" build/gallery.log
 click 80 600
 click 320 228

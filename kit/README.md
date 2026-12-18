@@ -27,6 +27,7 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 | Choice menu within a Wayland surface | [LumenChoice.h](LumenChoice.h) · `LMChoice` | Supply items and target/action. ProjectCenter uses this for template selection. |
 | Visual placement in Gorm | [GormPlacement.h](../gorm/src/GormPlacement.h) | Designer-only geometry uses the same generated tokens. Save regular AppKit frames. Keep designer code out of the built app. |
 | Press, release, switches and custom movement | [LumenMotion.h](LumenMotion.h) · `LMControlUpdate`, `LMSpringTarget`, `LMMotionStart` | Standard AppKit buttons and switches get feedback through the theme. Keep the model immediate and animate the painted detail only. |
+| Coordinated layout changes | [LumenTransition.h](LumenTransition.h) and [LumenTransition.inc](LumenTransition.inc) · `LMTransition`, `LMRevealView`, `LMSelectionMark` | [Declare the two layouts](#change-layout-as-one-action), update commands and keep focus on a surviving view. |
 | Scrollable content | [LumenScroll.h](LumenScroll.h) and [LumenScroll.inc](LumenScroll.inc) · `LMScrollView` | Pass system text scale through `setScrollTextScale:`. LMUtilityWindow limits finger coasting to the receiving pane. |
 | Existing fixed-size content that needs a scroll fallback | [LumenViewport.h](LumenViewport.h) · `LMViewport` | In-tree only. Prefer reflow for new forms. |
 | Shared panels, menus, title bar and native input | [Theme](../theme/Lumen.m), [menus](../desktop/LumenMenus.m), [header](../desktop/LumenHeader.m), [Wayland](../wayland/) | Use AppKit controls and one command target. Let the backend translate shortcuts. |
@@ -40,6 +41,29 @@ Open **Controls → Motion** to replay the actual sampled response. Use **Slow m
 * Let the theme draw standard buttons, checkboxes, radio controls and switches. For a custom key, store a zero-initialized `LMControlMotion` in the view. During drawing call `LMControlUpdate(&motion, self, enabled, hovered, pressed, on)`. Blend the wash by `motion.wash.value` and scale just the symbol by `1 - LMSpringCompression * motion.press.value`. The helper schedules another paint while moving. See [Calculator](../calculator/LMCalcViews.m).
 * For pane markers, start `LMMotionStart(&marker, destination, LMMotionReorder, LMReducedMotion())` when selection changes. Advance with `LMMotionTick(&marker)` and paint `marker.value` even on the final tick. Request another frame only while running. Never delay focus, selection or commands.
 * Present a single `LMReview` in its owner. Pass the reserved header height, then set `setTextScale:touch:rightToLeft:`. Gate commands with `[LMReview activeIn:window]`. Owner Close cancels the review and returns NO from `windowShouldClose:`. See [the working examples](../gallery/Workflows.inc).
+
+### Change layout as one action
+
+Use [LMTransition](LumenTransition.h) for two stable layouts. Store the group on the owning view. Import `<LumenStep/LumenTransition.inc>` in one implementation file. A mode change uses `[LMTransition new]` (220 ms). An ordinary sidebar or inspector uses `initWithMotion:LMMotionReorder` (180 ms). The app chooses the participating views, endpoints, physical edge and named preset. LumenKit owns timing, clipping, reversal, rounding and reduced motion.
+
+```objc
+// In layout, after measuring both arrangements with LMColumns.
+// inspector is an LMRevealView with its children laid out at full size.
+[change stop];
+[change release];
+change = [[LMTransition alloc] initWithMotion:LMMotionReorder];
+[change move:editor from:closed.detail to:open.detail];
+[change reveal:inspector frame:open.inspector edge:NSMaxXEdge];
+[change setExpanded:showInspector animated:NO];
+
+// In the command handler, after updating selection, focus and commands.
+[change setExpanded:showInspector animated:YES];
+```
+
+* Keep the group alive between commands. Rebuild it on geometry changes and stop and release it on teardown. It retains its views. Omit anchors such as the result, active document heading or History. Keep one owner for each frame.
+* Place a decorative `LMSelectionMark` behind transparent mode buttons and move it with the same group. Give each button a selected state. For a keypad, `LMGridCell(rect, columns, rows, index, gap)` returns a row-major cell with aligned edges. See [Calculator](../calculator/LMCalcViews.m).
+* `LMRevealView` is flipped. Position children in its open local coordinates. Pass the open frame in the parent’s coordinates. Resolve leading and trailing edges for writing direction. On collapse the panel stops accepting clicks immediately. Move focus out and retire keyboard and accessibility actions in the command handler.
+* Reversing retraces the painted path. Repeating a destination keeps its deadline. Use `seek:` only for direct manipulation or a preview. It stops playback and takes normalized time from 0 to 1 before easing. Try **Controls → Motion → Mode** and drag the slider to inspect the two panes.
 
 ## Declare a form
 

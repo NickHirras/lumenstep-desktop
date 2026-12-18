@@ -16,6 +16,8 @@ Calculator is a GNUstep AppKit utility based on EdenMath. It uses LumenKit for t
 | Use history | Ctrl+H shows or hides History. Up and Down from the calculation recall expressions. In the sidebar click a result to insert it or double-click to edit the expression. On the compact page select a row and choose **Use result** or **Edit expression**. With a row focused, Return uses the result and Space edits the expression. |
 | Use memory | M+ adds the current value, M− subtracts it, MR recalls it and MC clears it. |
 
+The [shared mode transition](../kit/README.md#change-layout-as-one-action) keeps the expression, result and History in place. The scientific keys slide out at the left while the same number keys expand. Reverse the change at any point with Ctrl+2. At compact widths the selector still moves, and **Functions** and **Numbers** share one grid. Reduced motion goes straight to the destination.
+
 The latest 100 calculations, last answer, memory and angle unit are saved in `$XDG_CONFIG_HOME/lumenstep/calculator.plist` (normally under `~/.config`). Undo history belongs to the running session. Clearing History and clearing memory are separate, reversible actions. The app does not log expressions or clipboard contents.
 
 The recursive-descent parser supports precedence, right-associative powers, implicit multiplication (`2pi`, `3(4+5)`), scientific notation, factorials, percentages, roots, logs, permutations, combinations and trigonometry in degrees, radians and gradians. Use **2nd** for alternate functions. Parser limits are 1,024 bytes and 64 levels of nesting. A failed calculation leaves the expression available for correction.

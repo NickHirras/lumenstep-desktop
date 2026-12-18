@@ -1,4 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#import "../kit/LumenTransition.inc"
+
+// A small split view beside the duration shows the geometry at the playhead.
+@interface MotionPane : NSView @end
+@implementation MotionPane
+- (void)drawRect:(NSRect)dirty {
+    NSRect b=[self bounds];
+    BOOL source=[[self superview] isKindOfClass:[LMRevealView class]];
+    fill(b,LMRadiusSelection,source?accentFill:selected);
+    for (int i=0;i<2;i++)
+        fill(R(LMSpace2,LMSpace2+i*LMSpace2,(NSWidth(b)-2*LMSpace2)*(i?.62:1),LMSpace1),
+             LMStrokeFocus,source?onAccent:accent);
+}
+@end
+
 // Plot the actual kit response. The time scale is local to this instrument,
 // leaving the buttons, switches and the rest of the app at desktop speed.
 @interface MotionPlot : Card {
@@ -9,6 +24,8 @@
     NSSlider *scrubber;
     double start, seconds, position;
     NSTimer *timer;
+    NSView *sample;
+    LMTransition *split;
 }
 - (void)build;
 @end
@@ -18,6 +35,7 @@
         case 1: return LMMotionRelease;
         case 2: return LMMotionReorder;
         case 3: return LMMotionSheet;
+        case 4: return LMMotionMode;
         default: return (LMMotionSpec){.milliseconds=LMSpringSettleMs};
     }
 }
@@ -27,6 +45,15 @@
     LMSpringTarget(&spring,1,0,NO);
     LMSpringAdvance(&spring,fraction*LMSpringSettleMs/1000);
     return spring.value;
+}
+- (void)dealloc {
+    [split release];
+    [super dealloc];
+}
+- (void)presentSample {
+    [sample setHidden:[curve selectedSegment]!=4];
+    if (![sample isHidden]) [split seek:position];
+    [self setNeedsDisplay:YES];
 }
 - (void)stop {
     [timer invalidate];
@@ -40,7 +67,7 @@
     position=seconds?MIN(1,(LMMotionNow()-start)/seconds):1;
     if (position==1) [self stop];
     [scrubber setDoubleValue:position];
-    [self setNeedsDisplay:YES];
+    [self presentSample];
 }
 - (void)replay:(id)sender {
     [self stop];
@@ -51,18 +78,18 @@
     if (seconds) timer=[NSTimer scheduledTimerWithTimeInterval:1./60 target:self
         selector:@selector(advance:) userInfo:nil repeats:YES];
     [self advance:nil];
-    if (getenv("LUMEN_TEST")) NSLog(@"Motion %.0f ms ×%d",ms,seconds?([slow state]?5:1):0);
+    if (getenv("LUMEN_TEST")) NSLog(@"Motion %.0f ms ×%d %@",ms,seconds?([slow state]?5:1):0,[curve labelForSegment:[curve selectedSegment]]);
 }
 - (void)scrub:(id)sender {
     [self stop];
     position=[scrubber doubleValue];
-    [self setNeedsDisplay:YES];
+    [self presentSample];
 }
 - (void)build {
     curve=add(self,[NSSegmentedControl class],NSZeroRect);
-    [curve setSegmentCount:4];
-    NSArray *names=items(@"Switch|Release|Pane|Sheet");
-    for (int i=0;i<4;i++) [curve setLabel:[names objectAtIndex:i] forSegment:i];
+    [curve setSegmentCount:5];
+    NSArray *names=items(@"Switch|Release|Pane|Sheet|Mode");
+    for (int i=0;i<5;i++) [curve setLabel:[names objectAtIndex:i] forSegment:i];
     [curve setSelectedSegment:0];
     [curve setTarget:self]; [curve setAction:@selector(replay:)];
     slow=toggle(self,0,0,NO);
@@ -76,15 +103,24 @@
     [scrubber setMaxValue:1]; [scrubber setDoubleValue:1]; [scrubber setContinuous:YES];
     [scrubber setTarget:self]; [scrubber setAction:@selector(scrub:)];
     [scrubber setToolTip:@"Scrub through the response"];
+    sample=add(self,[NSView class],NSZeroRect);
+    LMRevealView *panel=add(sample,[LMRevealView class],NSZeroRect);
+    add(panel,[MotionPane class],R(0,0,44,28));
+    NSView *work=add(sample,[MotionPane class],NSZeroRect);
+    split=[LMTransition new];
+    [split reveal:panel frame:R(0,0,44,28) edge:NSMinXEdge];
+    [split move:work from:R(0,0,120,28) to:R(48,0,72,28)];
     position=1;
+    [self presentSample];
 }
 - (void)fitSample:(NSRect)rect {
     [self setFrame:rect];
     CGFloat w=NSWidth(rect), h=NSHeight(rect), space=w-32;
-    CGFloat controls=MIN(space,440);
+    CGFloat controls=MIN(space,550);
     [curve setFrame:R(16,8,controls,36)];
-    for (int i=0;i<4;i++) [curve setWidth:floor(controls/4) forSegment:i];
-    [duration setFrame:R(16,62,150,36)];
+    for (int i=0;i<5;i++) [curve setWidth:floor(controls/5) forSegment:i];
+    [duration setFrame:R(16,62,130,36)];
+    [sample setFrame:R(w-136,66,120,28)];
     [scrubber setFrame:R(16,h-108,space,32)];
     [play setFrame:R(16,h-56,100,36)];
     [slow setFrame:R(w-62,h-54,46,32)];

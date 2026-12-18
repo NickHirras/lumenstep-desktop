@@ -4,6 +4,18 @@
 #import <AppKit/AppKit.h>
 #include <math.h>
 
+// Row-major slots. Round the boundaries, never accumulate rounded widths.
+static inline NSRect LMGridCell(NSRect area, NSUInteger columns, NSUInteger rows,
+                                NSUInteger index, CGFloat gap) {
+    if (!columns || index / columns >= rows || gap < 0) return NSZeroRect;
+    CGFloat dx = (NSWidth(area)+gap)/columns, dy = (NSHeight(area)+gap)/rows;
+    if (dx <= gap || dy <= gap) return NSZeroRect;
+    NSUInteger col = index % columns, row = index / columns;
+    CGFloat x = round(col*dx), y = round(row*dy);
+    return NSMakeRect(NSMinX(area)+x, NSMinY(area)+y,
+                      round((col+1)*dx)-x-gap, round((row+1)*dy)-y-gap);
+}
+
 // The owner keeps the selected objects, compact page and preferred widths.
 // Never persist a temporary collapse or a width clamped by a small window.
 typedef enum { LMNavigation, LMList, LMDetail } LMPane;

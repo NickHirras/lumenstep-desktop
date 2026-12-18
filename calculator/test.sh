@@ -24,6 +24,7 @@ if [[ ${1:-} != session ]]; then
         mkdir -p "$HOME/GNUstep/Library"
         python3 /desktop/decorations.py
         cp -r /desktop/config /tmp/config
+        sed -i "/<keyboard>/a <keybind key=\"F9\"><action name=\"ResizeTo\" width=\"680\" height=\"540\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"320\" height=\"540\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
         LD_LIBRARY_PATH=/opt/lumen LUMEN_SESSION=1 timeout 60 dbus-run-session -- /opt/lumen/labwc-native \
             -C /tmp/config -S "bash /work/calculator/test.sh session" 2>build/calculator/labwc.log'
@@ -48,7 +49,7 @@ click() {
     echo down >&3
     sleep .08
     echo up >&3
-    sleep .2
+    sleep "${3:-.2}"
 }
 launch() {
     bash /work/calculator/start >>calculator.log 2>&1 &
@@ -88,10 +89,31 @@ wtype '1/0' -k Return -s 250
 grim -g '336,214 928x608' calculator-error.png
 wtype -k BackSpace '4' -k Return -s 250
 expect_copy 0.25
-wtype -M ctrl -k 1 -m ctrl -s 200 '125*8' -k Return -s 250
+# Interrupt a mode change with the keyboard. Entry and the result stay live.
+wtype -M ctrl -k 1 -s 95 -k 2 -m ctrl -s 300
+expect_copy 0.25
+click 403 300 .05
+wtype -d 30 '125*8' -k Return -s 250
 grim -g '336,214 928x608' calculator-standard.png
 expect_copy 1000
-wtype -M ctrl -k 2 -m ctrl -s 200 -k F10 -s 400
+# The original numeric keys follow the new frames. Exercise the revealed bank too.
+click 420 590
+expect_copy 7
+click 500 300
+wtype -s 100
+click 386 590
+wtype -k Return -s 200
+expect_copy 49
+wtype -M ctrl -k z -m ctrl -s 150 -k Escape -s 150
+# With room for History and one bank, changing mode must keep the sidebar.
+echo "1500 850" >&3
+wtype -k F9 -s 400
+grim -g '504,156 272x460' history-scientific.png
+wtype -M ctrl -k 1 -m ctrl -s 300
+grim -g '504,156 272x460' history-standard.png
+cmp history-scientific.png history-standard.png
+# Interrupt another transition with a resize, then return to Scientific.
+wtype -M ctrl -k 2 -m ctrl -s 60 -k F10 -s 400
 echo "1500 850" >&3
 wtype '72+9' -s 250
 grim -g '100,100 320x540' calculator-compact.png
@@ -122,8 +144,9 @@ grim -g '100,100 320x540' calculator-dark.png
 wtype -M ctrl -k w -m ctrl
 wait "$pid"
 sleep .3
+export LUMEN_REDUCED_MOTION=YES
 launch
-wtype -k Up -s 150
+wtype -M ctrl -k 1 -k 2 -m ctrl -k Up -s 150
 grim -g "336,214 928x608" calculator-scientific-dark.png
 expect_copy 0.25
 # Paste groups as one command. Verify both memory and a live output scale change.
@@ -140,4 +163,4 @@ expect_copy 42
 wlrctl toplevel close app_id:LumenCalculator
 wait "$pid"
 if grep -Ei 'exception|unrecognized selector' calculator.log; then exit 1; fi
-echo 'Verified Wayland, theme, DBusMenu, calculation, clipboard, undo/redo, error correction, compact keys, history, relaunch and clean last-window exit' >passed
+echo 'Verified Wayland, theme, DBusMenu, calculation, clipboard, undo/redo, error correction, reversible modes, compact keys, history, reduced motion, relaunch and clean last-window exit' >passed

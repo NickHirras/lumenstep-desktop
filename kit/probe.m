@@ -2,6 +2,7 @@
 #import <LumenStep/LumenForm.inc>
 #import <LumenStep/LumenReader.inc>
 #import <LumenStep/LumenUtility.inc>
+#import <LumenStep/LumenTransition.inc>
 #include <assert.h>
 
 // Use the backend's event contract on the test display. Deliberately give
@@ -421,6 +422,41 @@ static void reviewGeometry(void) {
     [contact release];
 }
 
+static void layoutTransitions(void) {
+    NSRect odd = NSMakeRect(12,20,617,311);
+    NSRect a = LMGridCell(odd,4,5,18,8), b = LMGridCell(odd,4,5,19,8);
+    assert(NSMaxX(a)+8 == NSMinX(b) && NSMaxX(b)==NSMaxX(odd) && NSMaxY(b)==NSMaxY(odd));
+    assert(NSIsEmptyRect(LMGridCell(odd,4,5,20,8)));
+    LMTransition *group = [LMTransition new];
+    LMRevealView *bank = [[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
+    NSButton *button = [[[NSButton alloc] initWithFrame:NSMakeRect(0,0,100,40)] autorelease];
+    [bank addSubview:button];
+    NSView *work = [[[NSView alloc] initWithFrame:NSZeroRect] autorelease];
+    NSRect closed = NSMakeRect(0,0,300,40), open = NSMakeRect(100,0,200,40);
+    [group move:work from:closed to:open];
+    [group reveal:bank frame:NSMakeRect(0,0,100,40) edge:NSMinXEdge];
+    [group setExpanded:NO animated:YES];
+    assert([bank isHidden] && NSEqualRects([work frame],closed) && ![group isRunning]);
+    [group seek:.5];
+    NSRect mid = [work frame];
+    assert(NSMinX(mid)==50 && NSMaxX(mid)==300 && NSMaxX([bank frame])==50);
+    assert(NSMinX([bank bounds])==50 && NSWidth([button frame])==100 && ![bank isHidden]);
+    [group setExpanded:NO animated:YES];
+    assert([group isRunning] && NSEqualRects(mid,[work frame]));
+    assert(![bank hitTest:NSMakePoint(25,20)]);
+    [group setExpanded:YES animated:YES];
+    assert([group isRunning] && NSEqualRects(mid,[work frame]));
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.3]];
+    assert(![group isRunning] && NSEqualRects([work frame],open));
+    assert(NSMinX([bank bounds])==0 && ![bank isHidden]);
+    NSUserDefaults *prefs = [NSUserDefaults standardUserDefaults];
+    [prefs setBool:YES forKey:@"LumenReducedMotion"];
+    [group setExpanded:NO animated:YES];
+    assert(![group isRunning] && [bank isHidden] && NSEqualRects([work frame],closed));
+    [prefs removeObjectForKey:@"LumenReducedMotion"];
+    [group release];
+}
+
 static void motionTests(void) {
     // Analytical integration must give the same position at any refresh
     // rate, and a second command must inherit both position and velocity.
@@ -527,6 +563,7 @@ int main(void) {
     [NSApplication sharedApplication];
     if (getenv("LM_REVIEW_PROBE")) [[ReviewProbe new] run];
     motionTests();
+    layoutTransitions();
     layouts();
     scrolling();
     forms();

@@ -170,6 +170,7 @@ typedef struct { double milliseconds, x1, y1, x2, y2; } LMMotionSpec;
 static const LMMotionSpec LMMotionPress = {80, 0.2, 0, 0, 1};
 static const LMMotionSpec LMMotionRelease = {160, 0.2, 1.35, 0.35, 1};
 static const LMMotionSpec LMMotionHover = {100, 0.2, 0, 0, 1};
+static const LMMotionSpec LMMotionMode = {220, 0.4, 0, 0.6, 1};
 static const LMMotionSpec LMMotionPopover = {140, 0.16, 1, 0.3, 1};
 static const LMMotionSpec LMMotionReorder = {180, 0.4, 0, 0.2, 1};
 static const LMMotionSpec LMMotionSheet = {220, 0.16, 1, 0.3, 1};
