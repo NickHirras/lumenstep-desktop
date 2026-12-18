@@ -211,7 +211,7 @@ waitmore run.log 'selected 2026-12-15, Customer demo' "$hits"
 key Return
 ed=$(editor 'Edit event')
 type_text 'Unsaved title'
-editor_click 54 379
+editor_click 54 455
 review=$(editor 'Confirm Change')
 write_count 3
 import -window "$review" 12-delete-confirm.png
@@ -219,7 +219,7 @@ key Escape
 waitlog run.log 'Calendar write cancelled'
 xdotool windowfocus "$ed"; sleep .3
 import -window "$ed" 12a-editor-after-cancel.png
-editor_click 276 379
+editor_click 276 455
 xdotool windowfocus "$win"; sleep .4
 shot 12b-selection
 

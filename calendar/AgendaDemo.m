@@ -33,6 +33,8 @@
 - (id)elementWithUID:(NSString *)uid;
 - (id)element;
 - (id)rrule;
+- (void)setUID:(NSString *)value;
+- (id)initWithFrequency:(int)freq count:(int)count;
 - (void)setRRule:(id)rule;
 - (void)setSummary:(NSString *)title;
 - (void)setStartDate:(id)date;
@@ -110,12 +112,8 @@ static NSCalendarDate *calDate(NSTimeInterval seconds) {
 }
 
 static NSCalendarDate *parseDay(NSString *text) {
-    int year=0, month=0, day=0;
-    if (sscanf([text UTF8String],"%d-%d-%d",&year,&month,&day)!=3) return nil;
-    if (year<1900 || year>2200 || month<1 || month>12 || day<1 || day>31) return nil;
-    NSCalendarDate *date=[NSCalendarDate dateWithYear:year month:month day:day hour:0 minute:0 second:0
-      timeZone:[NSTimeZone localTimeZone]];
-    return [date dayOfMonth]==day && [date monthOfYear]==month ? date : nil;
+    NSCalendarDate *day=LMParseCivilDay(text);
+    return day && [day yearOfCommonEra]>=1900 && [day yearOfCommonEra]<=2200 ? midnight(day):nil;
 }
 
 static NSString *isoDay(NSCalendarDate *day) {
@@ -198,6 +196,13 @@ static BOOL storeHiddenKey(NSString *key, BOOL set, BOOL hide) {
     [[NSUserDefaults standardUserDefaults] setObject:hidden forKey:kHiddenKey];
     [[NSUserDefaults standardUserDefaults] synchronize];
     return hide;
+}
+
+// SimpleAgenda stores a rule on a single Event. A detached local occurrence
+// has a deterministic UID in that same store. Only its original date is
+// shadowed. Removing the exception reveals the unmodified rule again.
+static NSString *occurrenceUID(id event, NSCalendarDate *day) {
+    return [NSString stringWithFormat:@"LumenOccurrence-%@-%@",isoDay(day),[event UID]];
 }
 
 // ---- Unified calendar entries and events ----
@@ -337,7 +342,7 @@ static CalendarPalette itemPalette(AgendaItem *item) {
 - (NSString *)summary { return row?rowTitle:[event summary]; }
 - (BOOL)allDay { return row?rowAllDay:[event allDay]; }
 - (BOOL)hasAlarms { return row?NO:[event hasAlarms]; }
-- (NSCalendarDate *)start { return row?rowStart:[[event startDate] calendarDate]; }
+- (NSCalendarDate *)start { return rowStart?:[[event startDate] calendarDate]; }
 - (int)durationMinutes {
     if (row) return rowMinutes;
     id value=[event valueForKey:@"duration"];
@@ -1418,7 +1423,12 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     NSButton *allDayButton, *saveButton, *cancelButton, *deleteButton;
     NSMutableArray *labels, *chrome;
     NSCalendarDate *lastStart;
-    BOOL readOnly, saving, syncing;
+    NSTextField *dateTarget;
+    NSPopUpButton *zonePop, *startFold, *endFold;
+    AgendaCalendar *source;
+    NSString *baseAccount;
+    NSData *baseLocal;
+    BOOL readOnly, saving, syncing, deleting;
 }
 - (id)initWithSurface:(AgendaSurface *)owner item:(AgendaItem *)event day:(NSCalendarDate *)day minute:(NSInteger)minute;
 - (void)show;
@@ -1427,6 +1437,8 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
 - (void)seedControls;
 - (void)applyTheme;
 - (void)updateEnabled;
+- (void)startChanged:(id)sender;
+- (void)endChanged:(id)sender;
 @end
 
 static NSComparisonResult compareStores(id a, id b, void *context) {
@@ -1623,7 +1635,18 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 
 - (NSArray *)eventsOn:(NSCalendarDate *)day {
     NSMutableArray *list=[NSMutableArray array];
-    for (id event in [manager visibleAppointmentsForDay:agendaDate(day,NO)]) [list addObject:[AgendaItem localEvent:event]];
+    for (id event in [manager visibleAppointmentsForDay:agendaDate(day,NO)]) {
+        AgendaItem *local=[AgendaItem localEvent:event];
+        if ([event rrule]) {
+            NSString *uid=occurrenceUID(event,day);
+            if ([[event store] elementWithUID:uid]) continue;
+            NSCalendarDate *time=[local start];
+            local->rowStart=[atDate(day,[day dayOfMonth],[time hourOfDay],[time minuteOfHour]) retain];
+            [local->itemKey release];
+            local->itemKey=[[NSString stringWithFormat:@"series:%@:%@",[local calendarKey],uid] copy];
+        }
+        [list addObject:local];
+    }
     NSArray *online=[accounts itemsOn:day];
     if (online) [list addObjectsFromArray:online];
     [list sortUsingFunction:compareItems context:day];
@@ -2172,7 +2195,8 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
 - (void)editSelected {
     if (!selectedEvent) { [self newEventAtMinute:-1]; return; }
-    if ([selectedEvent isOnline]) [self presentEditorFor:selectedEvent day:nil minute:0];
+    if ([[selectedEvent event] rrule] || [selectedEvent isOnline] || [[NSUserDefaults standardUserDefaults] objectForKey:
+        [@"LumenCalendarZone." stringByAppendingString:[selectedEvent itemKey]]]) [self presentEditorFor:selectedEvent day:nil minute:0];
     else [controller editAppointment:self];
 }
 
@@ -2319,11 +2343,16 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         else if (sel_isEqual(action,@selector(nextDay:))) { [item setTarget:self]; [item setAction:@selector(menuNextDay:)]; }
         else if (sel_isEqual(action,@selector(previousWeek:))) { [item setTarget:self]; [item setAction:@selector(menuPrevWeek:)]; }
         else if (sel_isEqual(action,@selector(nextWeek:))) { [item setTarget:self]; [item setAction:@selector(menuNextWeek:)]; }
+        else if (sel_isEqual(action,@selector(editAppointment:))) { [item setTarget:self]; [item setAction:@selector(openSelected:)]; }
         else if (sel_isEqual(action,@selector(delAppointment:))) { [item setTarget:self]; [item setAction:@selector(deleteSelectedEvent:)]; }
         else if (sel_isEqual(action,@selector(reloadAll:)) && accounts) { [item setTarget:self]; [item setAction:@selector(menuRefresh:)]; }
     }
 }
 
+- (void)openSelected:(id)sender { [self editSelected]; }
+- (void)editSeries:(id)sender {
+    if ([[selectedEvent event] rrule]) [controller editAppointment:self];
+}
 - (void)advancedNew:(id)sender { [self presentEditorFor:nil day:selectedDay minute:-1]; }
 - (void)addCalendarMenu {
     NSMenu *main=[NSApp mainMenu];
@@ -2336,6 +2365,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     NSMenu *commands=[[[NSMenu alloc] initWithTitle:@"View"] autorelease];
     [view setSubmenu:commands];
     [[commands addItemWithTitle:@"New Event with Time Zone…" action:@selector(advancedNew:) keyEquivalent:@"n"] setTarget:self];
+    [[commands addItemWithTitle:@"Edit Entire Local Series…" action:@selector(editSeries:) keyEquivalent:@""] setTarget:self];
     trashMenu=(id)[commands addItemWithTitle:@"Trash" action:NULL keyEquivalent:@""];
     [self updateTrash];
 }
@@ -2403,6 +2433,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         case NSDeleteFunctionKey:
             if (selectedEvent && ![event isARepeat]) [self deleteSelectedEvent:self];
             return;
+        case 'e': case 'E': [self presentEditorFor:selectedEvent day:selectedDay minute:-1]; return;
         case 'n': case 'N': [self presentEditorFor:nil day:selectedDay minute:-1]; return;
         case '\r':
             if (!selectedEvent && [[self eventsOn:selectedDay] count]) [self enterAgenda:0];
@@ -3731,7 +3762,7 @@ static void installAppointmentDialogHook(void) {
 @implementation AgendaEditorView
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     id responder=[[self window] firstResponder];
-    if ([responder isKindOfClass:[LMChoiceMenu class]]) {
+    if ([responder isKindOfClass:[LMChoiceMenu class]] || [responder isKindOfClass:[LMDatePicker class]]) {
         [responder keyDown:event];
         return YES;
     }
@@ -3794,19 +3825,19 @@ static void installAppointmentDialogHook(void) {
     [period selectItemWithTag:h24>=12?1:0];
 }
 
-- (NSCalendarDate *)dateFromDay:(NSString *)text hour:(NSPopUpButton *)hour minute:(NSPopUpButton *)minute period:(NSPopUpButton *)period timed:(BOOL)timed {
-    NSCalendarDate *day=parseDay([text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]);
-    if (!day || !timed) return day;
-    int h12=(int)[[hour selectedItem] tag]%12, m=(int)[[minute selectedItem] tag];
-    int h24=h12+([[period selectedItem] tag]==1?12:0);
-    return atDate(day,[day dayOfMonth],h24,m);
-}
+#include "AgendaTime.inc"
 
 - (id)initWithSurface:(AgendaSurface *)owner item:(AgendaItem *)event day:(NSCalendarDate *)day minute:(NSInteger)minute {
     if (!(self=[super init])) return nil;
     surface=owner;
     item=[event retain];
-    readOnly=event && ![event editable];
+    source=[[event calendar] retain];
+    baseAccount=[[event accountName] copy];
+    if ([event event]) {
+        for (AgendaCalendar *local in [owner localCalendars]) if (local->store==[[event event] store]) source=[local retain];
+        baseLocal=[eventArchive([event event]) retain];
+    }
+    readOnly=event && (![event editable] || ![source writable]);
     targets=event?nil:[[owner writableCalendars] retain];
     seedDay=[(day?:[owner selectedDay]) retain];
     seedMinute=minute;
@@ -3814,13 +3845,13 @@ static void installAppointmentDialogHook(void) {
     chrome=[[NSMutableArray alloc] init];
 
     BOOL hasDetail=[[event notes] length]>0;
-    CGFloat height=hasDetail?388:336;
-    window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,432,height)
+    CGFloat height=hasDetail?464:412;
+    window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,470,height)
         styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [window setReleasedWhenClosed:NO];
     [window setTitle:!event?@"New event":readOnly?@"Event details":@"Edit event"];
     [window setDelegate:(id)self];
-    NSView *content=[[[AgendaEditorView alloc] initWithFrame:NSMakeRect(0,0,432,height)] autorelease];
+    NSView *content=[[[AgendaEditorView alloc] initWithFrame:NSMakeRect(0,0,470,height)] autorelease];
     [window setContentView:content];
 
     NSString *names[]={@"Title",@"Calendar",@"",@"Starts",@"Ends",@"Location"};
@@ -3877,7 +3908,10 @@ static void installAppointmentDialogHook(void) {
     locationField=[self fieldAt:NSMakeRect(98,202,318,26) text:[event location]];
     [content addSubview:locationField];
 
-    CGFloat y=240;
+    [self installDateControls:content];
+    [titleField setToolTip:@"Title (required)"]; [locationField setToolTip:@"Location"];
+    [startDayField setToolTip:@"Start date"]; [endDayField setToolTip:@"Last date"];
+    CGFloat y=312;
     if (hasDetail) {
         NSTextField *label=[self labelAt:NSMakeRect(10,y+2,80,20) text:@"Details" align:NSRightTextAlignment bold:YES];
         [content addSubview:label]; [labels addObject:label];
@@ -3890,6 +3924,7 @@ static void installAppointmentDialogHook(void) {
     [[messageLabel cell] setWraps:YES];
     [messageLabel setFont:LMFont(11.5,NO)];
     [content addSubview:messageLabel];
+    if ([[event event] rrule]) [messageLabel setStringValue:@"This occurrence only. The rest of the series stays unchanged."];
     if (readOnly) [messageLabel setStringValue:[event restricted]?@"This event is restricted by its owner and can’t be changed here.":@"This calendar is read only."];
 
     CGFloat by=height-46;
@@ -3903,7 +3938,7 @@ static void installAppointmentDialogHook(void) {
     [saveButton setEnabled:!readOnly];
     if (readOnly) [saveButton setHidden:YES];
     [content addSubview:saveButton];
-    if (event && !readOnly) {
+    if ([event isOnline] && !readOnly) {
         deleteButton=[[[NSButton alloc] initWithFrame:NSMakeRect(16,by,84,28)] autorelease];
         [deleteButton setTitle:@"Delete"];
         [deleteButton setTarget:self]; [deleteButton setAction:@selector(remove:)];
@@ -3918,6 +3953,7 @@ static void installAppointmentDialogHook(void) {
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [source release]; [baseAccount release]; [baseLocal release];
     [item release]; [targets release]; [seedDay release]; [window release]; [labels release]; [chrome release]; [lastStart release];
     [super dealloc];
 }
@@ -3932,7 +3968,14 @@ static void installAppointmentDialogHook(void) {
             end=shift(midnight(start),0,MAX(1,[item durationMinutes]/1440)-1);
         } else {
             int dur=MAX(1,[item durationMinutes]);
-            end=[start dateByAddingYears:0 months:0 days:0 hours:0 minutes:dur seconds:0];
+            NSDictionary *context=[[NSUserDefaults standardUserDefaults] dictionaryForKey:[@"LumenCalendarZone." stringByAppendingString:[item itemKey]]];
+            if ([[context objectForKey:@"wall"] isEqual:format(start,@"%Y-%m-%d %H:%M")]) {
+                NSString *name=[context objectForKey:@"zone"];
+                if ([zonePop indexOfItemWithTitle:name]>=0) [zonePop selectItemWithTitle:name];
+                if ([item event]) start=calDate([[context objectForKey:@"instant"] doubleValue]);
+            }
+            start=LMInZone(start,[self zone]);
+            end=LMInZone([start addTimeInterval:dur*60],[self zone]);
         }
     } else {
         NSInteger minute=seedMinute>=0?seedMinute:(getenv("LUMEN_CALENDAR_TEST_DATE")?10*60:(NSInteger)([[NSCalendarDate calendarDate] hourOfDay]*60+60));
@@ -3947,6 +3990,8 @@ static void installAppointmentDialogHook(void) {
     [endDayField setStringValue:isoDay(end)];
     [self setTimeOf:start hour:startHour minute:startMinute period:startPeriod];
     [self setTimeOf:end hour:endHour minute:endMinute period:endPeriod];
+    [self refreshOffsets:YES preserving:item?start:nil];
+    [self refreshOffsets:NO preserving:item?end:nil];
     syncing=NO;
     lastStart=[start retain];
     [self updateEnabled];
@@ -3955,6 +4000,11 @@ static void installAppointmentDialogHook(void) {
 - (void)updateEnabled {
     BOOL allDay=[allDayButton state]==NSOnState;
     BOOL timed=!allDay && !readOnly && !saving;
+    [zonePop setEnabled:timed]; [zonePop setHidden:allDay];
+    for (NSButton *button in chrome) [button setEnabled:!readOnly && !saving];
+    [calendarPop setEnabled:!item && !saving];
+    [startFold setEnabled:timed]; [endFold setEnabled:timed];
+    for (NSTextField *label in labels) if ([[label stringValue] isEqual:@"Time zone"] || [[label stringValue] isEqual:@":"]) [label setHidden:allDay];
     for (NSPopUpButton *pop in [NSArray arrayWithObjects:startHour,startMinute,startPeriod,endHour,endMinute,endPeriod,nil]) {
         [pop setEnabled:timed];
         [pop setHidden:allDay];
@@ -3970,7 +4020,7 @@ static void installAppointmentDialogHook(void) {
     for (NSTextField *field in [NSArray arrayWithObjects:titleField,locationField,startDayField,endDayField,nil]) {
         themeAppointmentField(field,bg,fg);
     }
-    for (NSPopUpButton *pop in [NSArray arrayWithObjects:calendarPop,startHour,startMinute,startPeriod,endHour,endMinute,endPeriod,nil])
+    for (NSPopUpButton *pop in [NSArray arrayWithObjects:zonePop,calendarPop,startHour,startMinute,startPeriod,endHour,endMinute,endPeriod,nil])
         refreshPopUpChevron(pop);
     refreshSwitchButton(allDayButton,@"All day");
     [[window contentView] setNeedsDisplay:YES];
@@ -3979,9 +4029,11 @@ static void installAppointmentDialogHook(void) {
 - (void)appearanceChanged:(NSNotification *)note { [self applyTheme]; }
 
 - (void)show {
+    [[LMLifetime shared] openWindow:window];
     [window center];
     [window makeKeyAndOrderFront:nil];
     [window makeFirstResponder:titleField];
+    CalendarLog(@"Calendar editor time: %@ %@",isoMoment(lastStart),[[self zone] name]);
     CalendarLog(@"Calendar editor opened: %@",item?[item summary]:@"new event");
 }
 
@@ -3993,6 +4045,7 @@ static void installAppointmentDialogHook(void) {
     window=nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [closing setDelegate:nil];
+    [[LMLifetime shared] retireWindow:closing];
     [closing orderOut:nil];
     [closing autorelease];
     AgendaSurface *owner=surface;
@@ -4004,11 +4057,13 @@ static void installAppointmentDialogHook(void) {
     [self close];
 }
 
-- (void)cancel:(id)sender { [self close]; }
+- (BOOL)windowShouldClose:(id)sender { return !saving; }
+- (void)cancel:(id)sender { if (!saving) [self close]; }
 
 - (void)calendarChanged:(id)sender {}
 
 - (void)allDayChanged:(id)sender {
+    [self zoneChanged:sender];
     [self updateEnabled];
 }
 
@@ -4016,26 +4071,32 @@ static void installAppointmentDialogHook(void) {
 - (void)startChanged:(id)sender {
     if (syncing) return;
     BOOL allDay=[allDayButton state]==NSOnState;
-    NSCalendarDate *start=[self dateFromDay:[startDayField stringValue] hour:startHour minute:startMinute period:startPeriod timed:!allDay];
-    NSCalendarDate *end=[self dateFromDay:[endDayField stringValue] hour:endHour minute:endMinute period:endPeriod timed:!allDay];
+    if (sender!=startFold) [self refreshOffsets:YES preserving:nil];
+    NSCalendarDate *start=[self resolveStart:YES];
+    NSCalendarDate *end=[self resolveStart:NO];
     if (!start || !end || !lastStart) return;
     NSTimeInterval delta=[start timeIntervalSinceDate:lastStart];
-    NSCalendarDate *moved=allDay?shift(end,0,(NSInteger)llround(delta/86400.0)):[end dateByAddingYears:0 months:0 days:0 hours:0 minutes:0 seconds:(int)delta];
+    NSCalendarDate *moved=allDay?shift(end,0,[start dayOfCommonEra]-[lastStart dayOfCommonEra]):
+        LMInZone([end addTimeInterval:delta],[self zone]);
     [lastStart release]; lastStart=[start retain];
     syncing=YES;
     [endDayField setStringValue:isoDay(moved)];
     [self setTimeOf:moved hour:endHour minute:endMinute period:endPeriod];
+    [self refreshOffsets:NO preserving:moved];
     syncing=NO;
 }
 
-- (void)endChanged:(id)sender {}
+- (void)endChanged:(id)sender { if (sender!=endFold) [self refreshOffsets:NO preserving:nil]; }
 
 - (void)controlTextDidEndEditing:(NSNotification *)note {
     if ([note object]==startDayField) [self startChanged:nil];
+    if ([note object]==endDayField) [self endChanged:nil];
 }
 
 - (void)setBusy:(BOOL)busy message:(NSString *)text failed:(BOOL)failed {
     saving=busy;
+    if (failed) CalendarLog(@"Calendar editor error: %@",text);
+    [cancelButton setEnabled:!busy];
     [saveButton setEnabled:!busy && !readOnly];
     [deleteButton setEnabled:!busy];
     [titleField setEditable:!busy && !readOnly];
@@ -4051,11 +4112,12 @@ static void installAppointmentDialogHook(void) {
 - (NSString *)gather:(NSString **)title start:(NSCalendarDate **)start end:(NSCalendarDate **)end allDay:(BOOL *)allDay {
     *allDay=[allDayButton state]==NSOnState;
     *title=[[titleField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (![*title length]) return @"Enter a title for the event.";
+    if (![*title length]) { [window makeFirstResponder:titleField]; return @"Enter a title for the event."; }
     if ([*title length]>512 || [[locationField stringValue] length]>512) return @"The title and location can be 512 characters at most.";
-    *start=[self dateFromDay:[startDayField stringValue] hour:startHour minute:startMinute period:startPeriod timed:!*allDay];
-    *end=[self dateFromDay:[endDayField stringValue] hour:endHour minute:endMinute period:endPeriod timed:!*allDay];
-    if (!*start || !*end) return @"Enter dates as year-month-day, for example 2026-12-14.";
+    *start=[self resolveStart:YES];
+    *end=[self resolveStart:NO];
+    if (!*start) return [self timeProblem:YES];
+    if (!*end) return [self timeProblem:NO];
     if (*allDay) {
         if ([*end compare:*start]==NSOrderedAscending) return @"The last day can’t be before the first day.";
         *end=shift(*end,0,1);
@@ -4063,25 +4125,69 @@ static void installAppointmentDialogHook(void) {
     return nil;
 }
 
+- (void)rememberZone:(NSCalendarDate *)start forItem:(AgendaItem *)event {
+    if (!event || !start) return;
+    NSString *key=[@"LumenCalendarZone." stringByAppendingString:[event itemKey]];
+    NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
+    if ([allDayButton state]==NSOnState) [defaults removeObjectForKey:key];
+    else [defaults setObject:[NSDictionary dictionaryWithObjectsAndKeys:[[self zone] name],@"zone",
+        format(calDate([start timeIntervalSince1970]),@"%Y-%m-%d %H:%M"),@"wall",
+        [NSNumber numberWithDouble:[start timeIntervalSince1970]],@"instant",nil] forKey:key];
+    [defaults synchronize];
+}
+
 - (void)save:(id)sender {
+    CalendarLog(@"Calendar editor submitted");
     if (readOnly) { [self close]; return; }
     if (saving) return;
     NSString *title; NSCalendarDate *start, *end; BOOL allDay;
     NSString *problem=[self gather:&title start:&start end:&end allDay:&allDay];
-    if (problem) { [self setBusy:NO message:problem failed:YES]; return; }
+    if (problem) { CalendarLog(@"Calendar validation: %@",problem); [self setBusy:NO message:problem failed:YES]; return; }
     NSString *location=[[locationField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    AgendaCalendar *target=item?[item calendar]:[targets objectAtIndex:MAX(0,[calendarPop indexOfSelectedItem])];
+    if (!item && [calendarPop indexOfSelectedItem]<0) { [self setBusy:NO message:@"Choose a writable calendar." failed:YES]; return; }
+    AgendaCalendar *target=item?source:[targets objectAtIndex:[calendarPop indexOfSelectedItem]];
+    if (![target writable] || (target->online && (![[[surface accounts] calendars] containsObject:target] ||
+        (item && ![baseAccount isEqual:target->account])))) {
+        [self setBusy:NO message:@"This calendar changed. Keep these edits and check the account." failed:YES]; return;
+    }
     if (!item) {
         [[NSUserDefaults standardUserDefaults] setObject:target->key forKey:@"LumenCalendarLastWritable"];
     }
-    int minutes=(int)MAX(1,llround([end timeIntervalSinceDate:start]/60.0));
+    int minutes=allDay?1440*([end dayOfCommonEra]-[start dayOfCommonEra]):(int)MAX(1,llround([end timeIntervalSinceDate:start]/60.0));
     if (item && [item isOnline] && [title isEqual:[item summary]] && [location isEqual:[item location]] && allDay==[item allDay]
         && [start isEqual:[item start]] && minutes==[item durationMinutes]) { [self close]; return; }
     if (!target->online) {
-        AgendaSurface *owner=surface;
-        if ([owner createLocalEventIn:target title:title start:start minutes:allDay?(int)MAX(1440,minutes):minutes allDay:allDay location:location]) [self close];
-        else [self setBusy:NO message:@"The calendar could not store this event." failed:YES];
-        return;
+        if (allDay && minutes!=1440) {
+            [self setBusy:NO message:@"Local all-day events cover one date. Choose the same last date." failed:YES]; return;
+        }
+        NSCalendarDate *local=allDay?start:calDate([start timeIntervalSince1970]);
+        if (item) {
+            id ev=[item event];
+            BOOL detach=[ev rrule]!=nil;
+            NSString *exceptionID=detach?occurrenceUID(ev,[item start]):nil;
+            if ([target->store elementWithUID:[ev UID]]!=ev || ![eventArchive(ev) isEqual:baseLocal] ||
+                (detach && [target->store elementWithUID:exceptionID])) {
+                [self setBusy:NO message:@"The event changed or repeats. Your draft is still here." failed:YES]; return;
+            }
+            if (detach) {
+                ev=unarchiveEvent(baseLocal);
+                if (!ev) { [self setBusy:NO message:@"Couldn’t copy the occurrence." failed:YES]; return; }
+                [ev setUID:exceptionID]; [ev setRRule:nil];
+            }
+            [ev setSummary:title]; [ev setLocation:location]; [ev setStartDate:agendaDate(local,!allDay)];
+            [ev setAllDay:allDay]; [(NSObject *)ev setDuration:minutes];
+            if (detach) [target->store add:ev]; else [target->store update:ev];
+            [[surface manager] synchronise];
+            [surface recordChange:ev previous:detach?nil:baseLocal name:detach?@"Edit Occurrence":@"Edit Event"];
+            [surface selectDay:midnight(local) event:[AgendaItem localEvent:ev]];
+        } else if (![surface createLocalEventIn:target title:title start:local minutes:minutes allDay:allDay location:location]) {
+            [self setBusy:NO message:@"The calendar could not store this event." failed:YES]; return;
+        }
+        if ([target->store modified]) {
+            [self setBusy:NO message:@"The event is in memory only. Check storage before closing." failed:YES]; return;
+        }
+        [self rememberZone:start forItem:[surface selectedEvent]];
+        [self close]; return;
     }
     NSArray *values=[NSArray arrayWithObjects:title,allDay?isoDay(start):isoMoment(start),allDay?isoDay(end):isoMoment(end),location,nil];
     [self setBusy:YES message:@"Saving…" failed:NO];
@@ -4090,6 +4196,7 @@ static void installAppointmentDialogHook(void) {
 
 - (void)remove:(id)sender {
     if (saving || !item || readOnly || [[surface accounts] deletePending]) return;
+    deleting=YES;
     [self setBusy:YES message:@"Waiting for confirmation…" failed:NO];
     [[surface accounts] writeCalendar:[item calendar] action:@"delete" item:item values:nil target:self selector:@selector(writeFinished:)];
 }
@@ -4098,6 +4205,7 @@ static void installAppointmentDialogHook(void) {
     AgendaSurface *owner=surface;
     NSString *failure=[reply objectForKey:@"error"];
     if (failure) {
+        deleting=NO;
         if (reviewCancelled(reply)) {
             if (window) [self setBusy:NO message:nil failed:NO];
             return;
@@ -4107,6 +4215,7 @@ static void installAppointmentDialogHook(void) {
         return;
     }
     NSString *status=[reply objectForKey:@"status"];
+    if (item && !deleting) [self rememberZone:[self resolveStart:YES] forItem:item];
     [self close];
     [owner showToast:[status isKindOfClass:[NSString class]]&&[status length]?status:@"Change sent to the calendar." error:NO];
 }
@@ -4153,6 +4262,19 @@ static void installAppointmentDialogHook(void) {
     if (getenv("LUMEN_CALENDAR_TEST_DATE"))
         today=[NSCalendarDate dateWithYear:2026 month:12 day:14 hour:0 minute:0 second:0
           timeZone:[NSTimeZone localTimeZone]];
+#ifdef CALENDAR_TEST_FIXTURES
+    if (getenv("LUMEN_CALENDAR_CIVIL_DAY")) today=parseDay([NSString stringWithUTF8String:getenv("LUMEN_CALENDAR_CIVIL_DAY")]);
+    if (getenv("LUMEN_CALENDAR_SERIES")) {
+        id store=[manager defaultStore];
+        if (![store elementWithUID:@"sample-series"]) {
+            id ev=[[NSClassFromString(@"Event") alloc] initWithStartDate:agendaDate(atDate(today,12,11,0),YES)
+                duration:60 title:@"Five sessions"];
+            [ev setUID:@"sample-series"];
+            [ev setRRule:[[[NSClassFromString(@"RecurrenceRule") alloc] initWithFrequency:3 count:5] autorelease]];
+            [store add:ev]; [manager synchronise]; [ev release];
+        }
+    }
+#endif
     today=atDate(today,[today dayOfMonth],0,0);
     if (!getenv("LUMEN_PERSONAL")) seedCalendars(manager,atDate(today,1,0,0));
     NSRect screen=[[window screen] visibleFrame];
@@ -4171,6 +4293,12 @@ static void installAppointmentDialogHook(void) {
     [root addSubview:surface];
 #ifdef CALENDAR_TEST_FIXTURES
     if (getenv("LUMEN_CALENDAR_ALARM_TEST")) [surface testReminders];
+    if (getenv("LUMEN_CALENDAR_SERIES")) {
+        for (NSInteger i=-2;i<=2;i++) {
+            NSArray *events=[surface eventsOn:shift(today,0,i)];
+            CalendarLog(@"Series day %ld count %lu: %@",(long)i+3,(unsigned long)[events count],[[events firstObject] summary]);
+        }
+    }
 #endif
     [surface connectMenu:[NSApp mainMenu]];
     [surface addCalendarMenu];

@@ -32,6 +32,9 @@ podman run --rm --network=none -e "FIXTURE_FLAGS=$fixture_flags" -v "$PWD/calend
 args=(--rm --init --network=none --tz=local -v "$out/AgendaDemo.bundle:/opt/AgendaDemo.bundle:ro"
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/calendar:/demo:ro")
 if [[ $mode == test ]]; then
+    mkdir -p "$out/dates"
+    podman run "${args[@]}" --tz=America/Toronto -e TZ=America/Toronto -v "$out/dates:/out" "$image" \
+        xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test-dates
     exec podman run "${args[@]}" -v "$out:/out" "$image" \
         xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test
 fi

@@ -1,0 +1,95 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd /out
+export LUMEN_PERSONAL=1 LUMEN_CALENDAR_TEST_DATE=1 LUMEN_CALENDAR_SERIES=1
+export XDG_RUNTIME_DIR=/tmp/dates
+mkdir -m700 "$XDG_RUNTIME_DIR"
+export TZ=America/Toronto
+launch() {
+    bash /demo/start >"$1.log" 2>&1 &
+    pid=$!
+    win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
+    xdotool windowfocus "$win" sleep .5
+}
+quit() {
+    kill -TERM "$pid"
+    timeout 5 tail --pid="$pid" -f /dev/null
+    wait "$pid" || true
+}
+editor() {
+    ed=$(timeout 6 xdotool search --sync --onlyvisible --name "^$1$" |head -1)
+    xdotool windowfocus "$ed" sleep .25
+}
+click() { xdotool mousemove --window "$ed" "$1" "$2" sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .35; }
+shot() { import -window "$ed" "$1.png"; }
+type() { xdotool type --delay 22 -- "$1"; sleep .2; }
+date_field() {
+    click 140 162
+    xdotool key Home shift+End
+    type "$1"
+    xdotool key Tab sleep .2
+}
+launch dates
+xdotool key Return Return sleep .45
+editor 'Edit event'
+type 'Third session'
+shot occurrence
+xdotool key Return
+sleep .5
+quit
+launch series
+for n in 1 2 4 5; do grep -q "Series day $n count 1: Five sessions" series.log; done
+grep -q 'Series day 3 count 1: Third session' series.log
+unset LUMEN_CALENDAR_SERIES
+xdotool key n
+editor 'New event'
+type 'DST exercise'
+click 437 163
+shot picker
+xdotool key Right Escape
+date_field '2026-03-08'
+click 253 163
+xdotool key Home Down Return
+click 375 404
+shot gap
+grep -q 'doesn’t exist' series.log
+date_field '2026-11-01'
+click 254 163
+xdotool key Home Return
+click 313 163
+xdotool key Home Down Down Down Down Down Down Return
+click 375 404
+grep -q 'occurs twice' series.log
+click 239 309
+shot fold
+xdotool key End Return sleep .3
+shot chosen
+click 375 404
+sleep .5
+grep -q 'Calendar local event created: DST exercise' series.log
+quit
+export LUMEN_CALENDAR_CIVIL_DAY=2026-11-01
+launch fold
+xdotool key Return Return sleep .3
+editor 'Edit event'
+shot reopened
+grep -q 'Calendar editor time: 2026-11-01T01:30:00-05:00 America/Toronto' fold.log
+xdotool key Escape sleep .4 windowfocus "$win" key n
+editor 'New event'
+type 'Local Sunday'
+click 111 124
+date_field '2026-03-08'
+shot all-day
+click 375 404
+sleep .6
+grep -q 'Calendar local event created: Local Sunday' fold.log
+quit
+export LUMEN_CALENDAR_CIVIL_DAY=2026-03-08
+launch all-day
+xdotool key Return sleep .3
+grep -q 'selected 2026-03-08, Local Sunday' all-day.log
+xdotool key Right sleep .3
+grep -q "Calendar month 2026-03, selected 2026-03-09" all-day.log
+quit
+echo 'Verified local occurrence exceptions, DST gap, fold, reopening and civil dates'
