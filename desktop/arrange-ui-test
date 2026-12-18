@@ -10,6 +10,7 @@ if [[ ${1:-} != session ]]; then
         rm -f "$out/passed"
         opts=()
         if [[ $mode != mixed ]]; then opts+=(-e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland); fi
+        if [[ $mode == mixed ]]; then opts+=(-e WAYLAND_DEBUG=server); fi
         if [[ $mode == appkit ]]; then opts+=(-e LUMEN_SHELL_UI=appkit -e LUMEN_REDUCED_MOTION=1); fi
         podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
             -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless \
@@ -70,7 +71,8 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     shot menu
     wtype -k Escape
 fi
-wtype -M logo -k z -m logo
+# Hold the first shortcut while XWayland binds the virtual keyboard.
+wtype -M logo -P z -s 120 -p z -m logo
 shot palette
 wtype -k Return
 shot offer
@@ -78,6 +80,12 @@ expect_active LumenEditor
 wtype -k Tab -s 180 -k Return
 shot pair
 expect_active GWorkspace
+if [[ -z ${LUMEN_NATIVE:-} ]]; then
+    # No normal keys have gone to either app. A held key on enter would
+    # repeat in Editor or Files without its compositor-bound release.
+    grep -Eq 'wl_keyboard[#@].*\.enter\(.*array\[0\]' /out/labwc.log
+    if grep -E 'wl_keyboard[#@].*\.enter\(.*array\[[1-9]' /out/labwc.log; then exit 1; fi
+fi
 point 800 540
 echo down >&3; sleep .1; point 820 540; echo up >&3
 shot resize

@@ -44,8 +44,8 @@ RUN cd types/seat && \
     for proto in appmenu gtk; do wayland-scanner server-header "$proto.xml" "$proto-server.h" && \
         wayland-scanner private-code "$proto.xml" "$proto-code.c" || exit 1; done
 COPY desktop/appmenu.h types/seat/
-COPY desktop/appmenu.patch /tmp/
-RUN patch -p1 < /tmp/appmenu.patch && \
+COPY desktop/appmenu.patch desktop/keyboard-enter.patch /tmp/
+RUN patch -p1 < /tmp/appmenu.patch && patch -p1 < /tmp/keyboard-enter.patch && \
     ninja -C out -j 8 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
 FROM toolchain AS native
 WORKDIR /native

@@ -1,0 +1,18 @@
+--- a/types/seat/wlr_seat_keyboard.c
++++ b/types/seat/wlr_seat_keyboard.c
+@@ -429,6 +429,15 @@
+ 		struct wl_array keys;
+ 		wl_array_init(&keys);
+ 		for (size_t i = 0; i < num_keycodes; ++i) {
++			/* A new keyboard resource can bind while Super+Z or Return
++			 * is held. Match labwc's regular focus-enter filtering, or
++			 * XWayland receives a key without its matching release. */
++			extern bool key_state_corresponding_press_event_was_bound(uint32_t)
++				__attribute__((weak));
++			if (key_state_corresponding_press_event_was_bound &&
++					key_state_corresponding_press_event_was_bound(keycodes[i])) {
++				continue;
++			}
+ 			uint32_t *p = wl_array_add(&keys, sizeof(uint32_t));
+ 			if (!p) {
+ 				wlr_log(WLR_ERROR, "Cannot allocate memory, skipping keycode: %" PRIu32 "\n",
