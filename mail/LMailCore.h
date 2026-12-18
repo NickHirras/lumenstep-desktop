@@ -27,7 +27,7 @@ NSString *LMailForwardBody(NSString *body, NSString *sender, NSString *subject, 
 NSString *LMailCollapse(NSString *text);
 // A file name that cannot escape a directory or hide itself.
 NSString *LMailSafeFilename(NSString *name);
-NSString *LMailUniquePath(NSString *directory, NSString *name);
+NSString *LMailSaveAttachment(NSString *directory, NSString *name, NSData *data);
 NSData *LMailDecodeBase64(NSString *text);
 // The person's home directory: $HOME when it is set, else the account's.
 NSString *LMailHome(void);
@@ -46,5 +46,5 @@ BOOL LMailStatusFailed(NSString *status);
 // Newest first. Each draft: id, source, from, to, subject, body, updated.
 - (NSArray *)allDrafts;
 - (BOOL)saveDraft:(NSDictionary *)draft;
-- (void)removeDraftWithIdentifier:(NSString *)identifier;
+- (BOOL)removeDraftWithIdentifier:(NSString *)identifier;
 @end

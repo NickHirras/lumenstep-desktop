@@ -40,6 +40,7 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 | Choice menu within a Wayland surface | [LumenChoice.h](LumenChoice.h) · `LMChoice` | Supply items and target/action. ProjectCenter uses this for template selection. |
 | Visual placement in Gorm | [GormPlacement.h](../gorm/src/GormPlacement.h) | Designer-only geometry uses the same generated tokens. Save regular AppKit frames. Keep designer code out of the built app. |
 | Configurable list headers | [LMTableColumns](LumenTableColumns.h) | Stable field order, pinned identity, widths, overflow and a property-list snapshot. |
+| Drawn, single-selection lists | [LMRowList](LumenRowList.h) | Publish stable row keys. Supply names, frames, selection and activation. The kit handles keyboard movement, focus and accessibility. |
 | Measured and unknown work | [LMProgress](LumenProgress.h) | Confirmed units, traveling wave and accessible counts. The owner supplies the operation, result and recovery. |
 | Press, release, switches and custom movement | [LumenMotion.h](LumenMotion.h) · `LMControlUpdate`, `LMSpringTarget`, `LMMotionStart` | Standard AppKit buttons and switches get feedback through the theme. Keep the model immediate and animate the painted detail only. |
 | Coordinated layout changes | [LumenTransition.h](LumenTransition.h) and [LumenTransition.inc](LumenTransition.inc) · `LMTransition`, `LMRevealView`, `LMSelectionMark` | [Declare the two layouts](#change-layout-as-one-action), update commands and keep focus on a surviving view. |
@@ -48,6 +49,14 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 | Shared panels, menus, title bar and native input | [Theme](../theme/Lumen.m), [menus](../desktop/LumenMenus.m), [header](../desktop/LumenHeader.m), [Wayland](../wayland/) | Use AppKit controls and one command target. Let the backend translate shortcuts. |
 
 The [installer](install-headers) lists the public files in `lumenstep-kit-dev`. They live in `/usr/include/LumenStep` in developer installs. In-tree apps can import headers from `kit/`. This is source integration with GNUstep. There is no additional library to link. Import declarations in headers and **import each implementation file once per executable**. LumenUtility.inc includes LumenLifetime.inc. LumenForm.inc includes LumenField.inc. LumenForm.inc, LumenReader.inc and LumenViewport.h import LumenScroll.inc. Keep them together in one implementation file. LumenChoice.h also defines classes, so include it in only one implementation file. Avoid compiling duplicate classes into multiple bundles loaded in the same process.
+
+## A drawn list with one selection
+
+For a list such as Mail’s folders or message previews, subclass `LMRowList`. Import `LumenSelection.inc` and `LumenRowList.inc` once in the executable. Give the list an `accessibilityLabel`. Override `rectForRow:` and `lumenAccessibilityLabelAtIndex:` with the visible row’s geometry and full spoken name. Exclude section headers from the ordered keys. Include the account and collection in keys when object identifiers are only unique within a source.
+
+After replacing the rows or changing selection, call `publishRows:selected:` with the complete ordered keys and the selected key or nil. In drawing, use `drawSelectionForRow:inRect:` before the content. Implement `selectRow:` for arrows and accessibility selection, including `NSNotFound` for clearing where supported. Implement `activateRow:` to open a particular item on Return. Both hooks must return whether the command was accepted. The owner still handles pointer hit testing, nested controls and navigation back from detail.
+
+**Check focus independently.** Select the first message, focus the second through AT-SPI or Ctrl+Down, then press Return. Only the second message opens. Reorder the same keys and check that focus follows the object. The [row list probe](row-list-test.m) covers reorder, invalid requests and clearing. [Mail’s private Wayland test](../mail/native-test) drives a real assistive client.
 
 ## Custom list and grid selection
 

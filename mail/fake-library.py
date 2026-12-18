@@ -185,6 +185,9 @@ def handle(req):
     op = req.get("op")
     if op == "sources":
         return {"sources": [] if STATE["empty"] else STATE["sources"]}
+    if op == "test-delay-attachment":
+        STATE["delayAttachment"] = True
+        return {"status": "ok"}
     if op == "test-delay-next":
         STATE["delay"] = True
         return {"status": "ok"}
@@ -226,6 +229,8 @@ def handle(req):
                 return {"row": result}
         return {"error": "That message is no longer available."}
     if op == "attachment":
+        if STATE.pop("delayAttachment", False):
+            time.sleep(2)
         names = dict((a, n) for n, a in STATE["attachments"].get(req.get("id"), []))
         if req.get("part") not in names:
             return {"error": "That attachment is no longer available."}
@@ -248,6 +253,8 @@ def handle(req):
             sent = STATE["rows"][source_id(account, "sent")]
             STATE["counter"] += 1
             sent.insert(0, row(source_id(account, "sent"), "n%d" % STATE["counter"], values[1], values[0], "Just now", False, False, values[2]))
+            if values[1] == "LOSE ACK":
+                return {"error": "Could not confirm delivery.", "uncertain": True}
             return {"status": "Message sent to " + values[0]}
         for r in rows:
             if r["id"] == req.get("id"):

@@ -10,6 +10,7 @@
     struct _cairo_region *highlight;
     NSCache *tiles;
     NSArray *links;
+    NSUInteger focusedLink;
     NSSize paper;
     CGFloat zoom, left;
     NSPoint anchor;
@@ -17,6 +18,7 @@
     NSString *text, *selection;
 }
 - (void)setController:(id)c;
+- (NSString *)string;
 - (BOOL)loadPDF:(NSData *)data;
 - (void)fitWidth:(CGFloat)width;
 - (void)clearDocument;

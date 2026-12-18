@@ -69,7 +69,7 @@ quit_app() {
         exit 1
     fi
 }
-dismiss() { click 1228 72; }
+dismiss() { click 1228 802; }
 click() { xdotool mousemove --window "${3:-$WIN}" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3; }
 shot() { sleep .25; import -window "${2:-$WIN}" "$OUT/$1.png"; }
 type_text() { xdotool type --delay 35 -- "$1"; sleep .15; }
@@ -126,9 +126,9 @@ run_session() {
     expect 'Mail attachment: saved hanging-plan.txt'
     grep -q 'Synthetic attachment' "$HOME/Downloads/hanging-plan.txt"
     shot 03-attachment
-    mark; click 770 270
+    mark; click 770 230
     expect 'Mail attachment: saved hanging-plan \(2\).txt'
-    click 1228 72
+    click 1228 802
 
     # ---- 4. Star and unread from the toolbar ----------------------------------
     mark; click 1142 77
@@ -168,14 +168,15 @@ run_session() {
     expect 'Mail search: set'
     expect 'Mail view: Inbox rows=12 more=0'
     shot 06-search
-    mark; click 622 128
+    mark; click 515 128
     expect 'Mail search: cleared'
-    expect 'Mail view: Inbox rows=50 more=1'
+    expect "Mail selected: m0"
+    expect 'Mail view: Inbox rows=130 more=0'
     mark; click 440 128
     type_text 'zzzzzz'
     expect 'Mail view: Inbox rows=0'
     shot 07-no-results
-    mark; xdotool key Escape; expect 'Mail view: Inbox rows=50'
+    mark; xdotool key Escape; expect 'Mail view: Inbox rows=130'
 
     # ---- 8. Other mailboxes and a read-only mailbox ---------------------------------
     mark; click 100 146; expect 'Mail view: Sent rows=1'
@@ -186,12 +187,12 @@ run_session() {
     shot 09-readonly
     dismiss
     expect_writes star 2   # the read-only mailbox sent nothing
-    mark; click 100 110; expect 'Mail view: Inbox rows=50'
+    mark; click 100 110; expect 'Mail view: Inbox rows=130'
 
     # ---- 9. Refresh when the service reports a change --------------------------------
     fake '{"op":"test-add","source":"mail:alex@example.invalid/inbox","title":"A brand new message"}' >/dev/null
     mark; changed
-    expect 'Mail view: Inbox rows=50 more=1 total=131'
+    expect 'Mail view: Inbox rows=130 more=1 total=131'
     shot 10-refreshed
 }
 
@@ -241,14 +242,14 @@ compose_session() {
 
     # ---- 12. Reply and forward prefill ------------------------------------------------
     click 100 110; sleep .5
-    mark; click 440 194; expect 'Mail body: loaded'
+    mark; click 440 265; expect "Mail body: loaded"
     sleep .4
-    mark; click 708 77; expect 'Mail compose: open reply'
+    mark; click 597 77; expect 'Mail compose: open reply'
     composer
     shot 16-reply "$CW"
     click 446 568 "$CW"; click 446 568 "$CW"; sleep .5
     xdotool windowfocus "$WIN"; sleep .3
-    mark; click 811 77; expect 'Mail compose: open forward'
+    mark; click 693 77; expect 'Mail compose: open forward'
     composer
     shot 17-forward "$CW"
     click 446 568 "$CW"; click 446 568 "$CW"; sleep .5
@@ -276,11 +277,11 @@ recovery_session() {
     expect 'Mail started: available=1 drafts=1'
     expect 'Mail view: Inbox rows=50'
     shot 18-recovered
-    mark; click 1140 72
+    mark; click 105 545
     expect 'Mail view: Unsent Drafts rows=1'
     mark; click 440 194; expect 'Mail selected'
     shot 19-drafts
-    mark; click 725 77
+    mark; click 620 77
     expect 'Mail compose: open draft'
     composer
     shot 20-draft-resumed "$CW"
@@ -289,32 +290,38 @@ recovery_session() {
     [[ $(drafts_count) = 0 ]]
     xdotool windowfocus "$WIN"; sleep .3
     shot 21-drafts-empty
+    mark; xdotool key ctrl+z; expect 'Mail view: Unsent Drafts rows=1'
+    mark; click 440 194; expect 'Mail selected'
+    mark; click 748 77; expect 'Mail view: Unsent Drafts rows=0'
+    [[ $(drafts_count) = 0 ]]
     # Sidebar footer: Local Mail launches the original launcher, Accounts opens Settings.
     rm -f /tmp/local-mail-started "$LUMEN_RUN/out/show-settings"
-    mark; click 60 793
+    mark; click 60 758
     for _ in {1..40}; do [[ -e /tmp/local-mail-started ]] && break; sleep .1; done
     [[ -e /tmp/local-mail-started ]]
-    mark; click 170 793
+    mark; click 170 758
     for _ in {1..40}; do [[ -e $LUMEN_RUN/out/show-settings ]] && break; sleep .1; done
     [[ -e $LUMEN_RUN/out/show-settings ]]
 }
 
 layout_session() {
     mark; click 100 110; expect 'Mail view: Inbox rows=50'
-    mark; size 900 700; expect 'Mail layout: medium'
+    size 872 700; shot 22-wide
+    mark; size 871 700; expect 'Mail layout: medium'
     mark; click 190 194; expect 'Mail body: loaded'
+    size 680 700
     shot 22-medium
     click 27 78; sleep .4
     shot 23-medium-mailboxes
     mark; click 100 146; expect 'Mail view: Sent'
-    mark; size 520 760; expect 'Mail layout: compact'
+    mark; size 679 760; expect 'Mail layout: compact'
     shot 24-compact-list
     mark; click 260 194; expect 'Mail body: loaded'
     shot 25-compact-message
     click 66 77; sleep .4
     click 27 78; sleep .4
     shot 26-compact-mailboxes
-    size 420 500; shot 27-smallest
+    size 320 500; shot 27-smallest
     mark; size 1280 820; expect 'Mail layout: wide'
     mark; click 100 110; expect 'Mail view: Inbox rows=50'   # the last mailbox is remembered across launches
 }
@@ -325,7 +332,7 @@ states_session() {
     mark; changed; expect 'Mail sources: 0 accounts'
     sleep .3; shot 28-no-accounts
     rm -f "$LUMEN_RUN/out/show-settings"
-    click 441 474; sleep .5
+    click 384 464; sleep .5
     [[ -e $LUMEN_RUN/out/show-settings ]]
     fake '{"op":"test-empty","value":false}' >/dev/null
     mark; changed; expect 'Mail view: Inbox rows=50'
@@ -334,13 +341,13 @@ states_session() {
     launch
     sleep 1.5; shot 29-service-down
     start_fake
-    mark; click 441 474; expect 'Mail view: Inbox rows=50'
+    mark; click 384 464; expect 'Mail view: Inbox rows=50'
     quit_app
     APPENV=(env -u LUMEN_INSTALLED)
     launch
     sleep .8; shot 30-unavailable
     rm -f /tmp/local-mail-started
-    click 441 493
+    click 384 483
     for _ in {1..40}; do [[ -e /tmp/local-mail-started ]] && break; sleep .1; done
     [[ -e /tmp/local-mail-started ]]
     quit_app
@@ -398,16 +405,17 @@ link_session() {
     launch
     expect 'Mail view: Inbox rows=50'
     mark; click 440 194; expect 'Mail format: HTML'
+    xdotool mousemove --window "$WIN" 740 700 click --repeat 8 5
     shot link-source
-    mark; click 740 795; expect 'Mail link: asking'
+    mark; xdotool key Return Tab Return; expect 'Mail link: asking'
     shot link-ask
     xdotool key Escape; expect 'Mail link: closed'
     test ! -s /tmp/mail-opened
-    mark; click 740 795; expect 'Mail link: asking'
+    mark; click 740 713; expect 'Mail link: asking'
     xdotool key Return; expect 'Mail link: sent to browser'
-    mark; click 740 795; expect 'Mail link: asking'
+    mark; click 740 713; expect 'Mail link: asking'
     test "$(wc -l </tmp/mail-opened)" = 1
-    size 420 500; shot link-small
+    size 320 500; shot link-small
     size 1280 820
     mark; click 679 230; expect 'Mail links: direct'
     expect 'Mail link: sent to browser'
@@ -416,19 +424,20 @@ link_session() {
     launch
     expect 'Mail view: Inbox rows=50'
     mark; click 440 194; expect 'Mail format: HTML'
-    mark; click 740 795; expect 'Mail link: sent to browser'
+    xdotool mousemove --window "$WIN" 740 700 click --repeat 8 5
+    mark; click 740 713; expect 'Mail link: sent to browser'
     test "$(wc -l </tmp/mail-opened)" = 3
     click 1045 26; shot link-settings
     click 1215 85
     touch /tmp/browser-offline
-    mark; click 740 795; expect 'Mail link: failed'
+    mark; click 740 713; expect 'Mail link: failed'
     shot link-error
     rm /tmp/browser-offline
     mark; xdotool key Return; expect 'Mail link: sent to browser'
     click 1045 26
     mark; click 990 373; expect 'Mail links: ask'
     click 1215 85
-    mark; click 740 795; expect 'Mail link: asking'
+    mark; click 740 713; expect 'Mail link: asking'
     click 473 230; expect 'Mail link: closed'
     test "$(wc -l </tmp/mail-opened)" = 4
     quit_app
@@ -487,6 +496,57 @@ launcher_session() {
     sleep .5
 }
 
+outbox_session() {
+    local before
+    before=$(writes send)
+    launch
+    mark; xdotool key c; expect 'Mail compose: open new'
+    composer
+    type_text 'ada@example.invalid'
+    xdotool key Tab; type_text 'LOSE ACK'
+    xdotool key Tab; type_text 'Synthetic delivery'
+    click 330 568 "$CW"
+    sleep .5
+    grep -q '"paused"' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
+    quit_app
+    launch
+    mark; changed; expect 'Mail sources:'
+    expect_writes send "$before"
+    mark; click 100 581; expect 'Mail view: Outbox rows=1'
+    mark; xdotool key Down Return; expect 'Mail compose: open draft'
+    composer
+    shot outbox-paused "$CW"
+    mark; click 585 568 "$CW"; expect 'Mail send: failed'
+    grep -q '"unknown"' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
+    shot outbox-unknown "$CW"
+    quit_app
+    launch
+    mark; click 100 581; expect 'Mail view: Outbox rows=1'
+    mark; xdotool key Down Return; expect 'Mail compose: open draft'
+    composer
+    mark; click 585 568 "$CW"; expect 'Mail view: Sent'
+    expect_writes send "$((before+1))"
+    quit_app
+}
+
+attachment_close_session() {
+    launch
+    # Check Sent above persists the last mailbox.
+    click 105 110
+    expect 'Mail view: Inbox rows=50'
+    mark; click 440 194; expect 'Mail format: HTML'
+    fake '{"op":"test-delay-attachment"}' >/dev/null
+    mark; click 770 230
+    xdotool key ctrl+w
+    sleep .4
+    kill -0 "$app_pid"
+    if xdotool search --onlyvisible --name '^Mail$' >/dev/null; then exit 1; fi
+    expect 'Mail attachment: saved hanging-plan'
+    timeout 5 tail --pid="$app_pid" -s .1 -f /dev/null
+    wait "$app_pid"
+    app_pid=
+}
+
 launcher_session
 echo "Launcher passed"
 run_session
@@ -506,3 +566,7 @@ link_session
 echo "Browser link choices passed"
 progressive_session
 echo "Progressive HTML passed"
+outbox_session
+echo "Paused Outbox, lost acknowledgement and Check Sent passed"
+attachment_close_session
+echo "Attachment completion after last window closed passed"

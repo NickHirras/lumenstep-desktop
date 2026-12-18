@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#pragma once
+#import "LumenAccessibleCollection.h"
+#import "LumenSelection.h"
+
+// A single-selection, drawn list. Publish the model before notifying clients.
+// Section headings are not rows. The owner decides what activation opens.
+@interface LMRowList : NSView <LMAccessibleCollection> {
+    LMSelection *rowSelection;
+}
+- (void)publishRows:(NSArray *)keys selected:(NSString *)key;
+- (void)drawSelectionForRow:(NSUInteger)i inRect:(NSRect)rect;
+// Override these five hooks. NSNotFound requests deselection.
+- (NSString *)accessibilityLabel;
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i;
+- (NSRect)rectForRow:(NSUInteger)i;
+- (BOOL)selectRow:(NSUInteger)i;
+- (BOOL)activateRow:(NSUInteger)i;
+@end

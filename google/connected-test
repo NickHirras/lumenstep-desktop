@@ -91,7 +91,8 @@ for app in calendar contacts files mail; do
     if [[ $app == mail ]]; then
         grep -q '^Mail format: HTML remote=1 loaded=0' "$XDG_RUNTIME_DIR/mail.log"
         grim "$XDG_RUNTIME_DIR/mail-html-dark.png"
-        click 913 883  # View exhibition details
+        wtype -k Return -s 200 -k Tab -s 200 -k Return  # View exhibition details
+        sleep .5
         grep -q '^Mail link: asking' "$XDG_RUNTIME_DIR/mail.log"
         grim "$XDG_RUNTIME_DIR/mail-link-dark.png"
         wtype -k Escape
@@ -109,7 +110,7 @@ for app in calendar contacts files mail; do
         grep -q '^Mail selected: m1$' "$XDG_RUNTIME_DIR/mail.log"
         # With the same vertical delta, only a physical wheel gets a full
         # step. The final wheel-up clamps at the top, measuring how far
-        # ordinary AppKit scrolling moved for finger-down.
+        # LumenKit scrolling moved for finger-down.
         for x in 554 1100; do
             {
                 echo "$x 540"
@@ -121,12 +122,12 @@ for app in calendar contacts files mail; do
             } | python3 -IB /tmp/pointer.py
         done
         diff -u - <(grep '^Mail wheel ' "$XDG_RUNTIME_DIR/mail.log") <<'EXPECTED'
-Mail wheel list: 240
-Mail wheel list: -240
-Mail wheel list: -10
-Mail wheel reader: 144
-Mail wheel reader: -144
-Mail wheel reader: -10
+Mail wheel list: 72
+Mail wheel list: -72
+Mail wheel list: -15
+Mail wheel reader: 72
+Mail wheel reader: -72
+Mail wheel reader: -15
 EXPECTED
         click 554 282
         # Verify paste reaches the field editor AND updates the debounced query.
@@ -149,7 +150,7 @@ EXPECTED
             grep -q 'Inbox rows=12 more=0' <(grep '^Mail view:' "$log" | tail -1)
             wtype -M ctrl -k a -k c -m ctrl
             sleep .25
-            click 782 214  # search cancel
+            click 675 214  # search cancel
             grep -q 'Inbox rows=50 more=1' <(grep '^Mail view:' "$log" | tail -1)
             click 552 214
         done

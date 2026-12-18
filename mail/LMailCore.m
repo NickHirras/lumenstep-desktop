@@ -4,6 +4,8 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
 
 static const NSUInteger LMailBodyLimit = 32000;
 static const NSUInteger LMailFieldLimit = 512;
@@ -208,16 +210,40 @@ NSString *LMailSafeFilename(NSString *name) {
     return [s length] ? s : @"attachment";
 }
 
-NSString *LMailUniquePath(NSString *directory, NSString *name) {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *safe = LMailSafeFilename(name), *stem = [safe stringByDeletingPathExtension], *ext = [safe pathExtension];
-    NSString *path = [directory stringByAppendingPathComponent:safe];
-    for (int n = 2; [fm fileExistsAtPath:path] && n < 1000; n++) {
-        NSString *file = [NSString stringWithFormat:@"%@ (%d)", stem, n];
-        if ([ext length]) file = [file stringByAppendingPathExtension:ext];
-        path = [directory stringByAppendingPathComponent:file];
+static BOOL writeAndClose(int fd, NSData *data) {
+    const unsigned char *bytes = [data bytes];
+    NSUInteger left = [data length];
+    while (left) {
+        ssize_t n = write(fd,bytes,left);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        bytes += n;
+        left -= n;
     }
-    return path;
+    BOOL ok = !left && fsync(fd) == 0;
+    return close(fd) == 0 && ok;
+}
+
+NSString *LMailSaveAttachment(NSString *directory, NSString *name, NSData *data) {
+    if (!data) return nil;
+    NSString *safe = LMailSafeFilename(name), *stem = [safe stringByDeletingPathExtension], *ext = [safe pathExtension];
+    for (int n = 1; n < 1000; n++) {
+        NSString *file = safe;
+        if (n > 1) {
+            file = [NSString stringWithFormat:@"%@ (%d)", stem, n];
+            if ([ext length]) file = [file stringByAppendingPathExtension:ext];
+        }
+        NSString *path = [directory stringByAppendingPathComponent:file];
+        int fd = open([path fileSystemRepresentation],O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC,0600);
+        if (fd < 0) {
+            if (errno == EEXIST) continue;
+            return nil;
+        }
+        if (writeAndClose(fd,data)) return path;
+        unlink([path fileSystemRepresentation]);
+        return nil;
+    }
+    return nil;
 }
 
 NSData *LMailDecodeBase64(NSString *text) {
@@ -286,12 +312,11 @@ BOOL LMailStatusFailed(NSString *status) {
 }
 
 + (NSString *)newIdentifier {
-    static unsigned counter;
-    return [NSString stringWithFormat:@"%lx-%x-%x", (long)time(NULL), (unsigned)getpid(), ++counter + (unsigned)(random() & 0xff)];
+    return [[[NSUUID UUID] UUIDString] lowercaseString];
 }
 
 static BOOL validIdentifier(NSString *s) {
-    if (![s length] || [s length] > 64) return NO;
+    if (![s isKindOfClass:[NSString class]] || ![s length] || [s length] > 64) return NO;
     NSCharacterSet *ok = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef-"];
     return ![[s stringByTrimmingCharactersInSet:ok] length];
 }
@@ -320,10 +345,12 @@ static NSInteger newestFirst(id a, id b, void *context) {
         if (![file hasPrefix:@"draft-"] || ![file hasSuffix:@".json"]) continue;
         NSString *path = [directory stringByAppendingPathComponent:file];
         NSDictionary *attrs = [fm attributesOfItemAtPath:path error:NULL];
-        if ([[attrs objectForKey:NSFileSize] unsignedLongLongValue] > 200000) continue;
+        if ([[attrs objectForKey:NSFileSize] unsignedLongLongValue] > 8 * 1024 * 1024) continue;
         NSData *data = [NSData dataWithContentsOfFile:path];
         id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
         if (![parsed isKindOfClass:[NSDictionary class]] || !validIdentifier([parsed objectForKey:@"id"])) continue;
+        if (![[self pathFor:[parsed objectForKey:@"id"]] isEqual:path] ||
+            ![[parsed objectForKey:@"updated"] isKindOfClass:[NSNumber class]]) continue;
         [drafts addObject:parsed];
     }
     [drafts sortUsingFunction:newestFirst context:NULL];
@@ -337,32 +364,34 @@ static NSInteger newestFirst(id a, id b, void *context) {
     for (NSString *key in [NSArray arrayWithObjects:@"to", @"subject", @"body", nil]) {
         if ([trim(LMailString([draft objectForKey:key])) length]) empty = NO;
     }
-    if (empty) { [self removeDraftWithIdentifier:identifier]; return YES; }
+    if (empty) return [self removeDraftWithIdentifier:identifier];
     NSFileManager *fm = [NSFileManager defaultManager];
     NSDictionary *private = [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700] forKey:NSFilePosixPermissions];
     if (![fm fileExistsAtPath:directory] &&
         ![fm createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:private error:NULL]) return NO;
     NSMutableDictionary *entry = [NSMutableDictionary dictionary];
-    for (NSString *key in [NSArray arrayWithObjects:@"id", @"source", @"from", @"to", @"subject", @"body", nil]) {
+    for (NSString *key in [NSArray arrayWithObjects:@"id", @"source", @"from", @"to", @"subject", @"body", @"delivery", @"reason", nil]) {
         NSString *v = LMailString([draft objectForKey:key]);
-        if ([key isEqualToString:@"body"] && [v length] > 100000) v = [v substringToIndex:100000];
         [entry setObject:v forKey:key];
     }
+    [entry setObject:[NSNumber numberWithLongLong:MAX(0,LMailNumber([draft objectForKey:@"caret"]))] forKey:@"caret"];
     [entry setObject:[NSNumber numberWithDouble:[[NSDate date] timeIntervalSince1970]] forKey:@"updated"];
     NSData *data = [NSJSONSerialization dataWithJSONObject:entry options:0 error:NULL];
-    NSString *temp = [[self pathFor:identifier] stringByAppendingString:@".tmp"];
-    if (!data || ![fm createFileAtPath:temp contents:data attributes:
-                   [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0600] forKey:NSFilePosixPermissions]]) return NO;
-    // rename() replaces atomically; NSFileManager's move would refuse an existing target.
-    if (rename([temp fileSystemRepresentation], [[self pathFor:identifier] fileSystemRepresentation]) != 0) {
-        [fm removeItemAtPath:temp error:NULL];
+    if (!data || [data length] > 8 * 1024 * 1024) return NO;
+    NSString *path = [self pathFor:identifier];
+    NSString *temp = [path stringByAppendingFormat:@".%@",[LMailDraftStore newIdentifier]];
+    int fd = open([temp fileSystemRepresentation], O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC,0600);
+    if (fd < 0) return NO;
+    if (!writeAndClose(fd,data) || rename([temp fileSystemRepresentation],[path fileSystemRepresentation])) {
+        unlink([temp fileSystemRepresentation]);
         return NO;
     }
     return YES;
 }
 
-- (void)removeDraftWithIdentifier:(NSString *)identifier {
-    if (validIdentifier(identifier)) [[NSFileManager defaultManager] removeItemAtPath:[self pathFor:identifier] error:NULL];
+- (BOOL)removeDraftWithIdentifier:(NSString *)identifier {
+    if (!validIdentifier(identifier)) return NO;
+    return !unlink([[self pathFor:identifier] fileSystemRepresentation]) || errno == ENOENT;
 }
 
 @end

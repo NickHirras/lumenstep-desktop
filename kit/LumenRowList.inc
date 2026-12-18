@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#pragma once
+#import "LumenRowList.h"
+
+@implementation LMRowList
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) rowSelection = [LMSelection new];
+    return self;
+}
+- (void)dealloc { [rowSelection release]; [super dealloc]; }
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (void)publishRows:(NSArray *)keys selected:(NSString *)key {
+    BOOL changed = ![[rowSelection keys] isEqual:keys];
+    [rowSelection publish:keys];
+    NSUInteger i = key ? [keys indexOfObject:key] : NSNotFound;
+    if ([[rowSelection indexes] firstIndex] != i) {
+        [rowSelection setIndexes:i == NSNotFound ? [NSIndexSet indexSet] : [NSIndexSet indexSetWithIndex:i]];
+        changed = YES;
+    }
+    [self setNeedsDisplay:YES];
+    if (changed) LMAccessibilityCollectionDidChange(self);
+}
+- (void)drawSelectionForRow:(NSUInteger)i inRect:(NSRect)rect {
+    BOOL focused = [[self window] firstResponder] == self && [[self window] isKeyWindow];
+    LMCollectionDrawSelection(rect, [[rowSelection indexes] containsIndex:i],
+        focused && [rowSelection focusIndex] == i, LMPaletteCurrent());
+}
+- (NSString *)accessibilityLabel { return [self toolTip]; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i { return nil; }
+- (NSRect)rectForRow:(NSUInteger)i { return NSZeroRect; }
+- (BOOL)selectRow:(NSUInteger)i { return NO; }
+- (BOOL)activateRow:(NSUInteger)i { return [self selectRow:i]; }
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
+- (NSArray *)lumenAccessibilityItemIDs { return [rowSelection keys]; }
+- (NSIndexSet *)lumenAccessibilitySelection { return [rowSelection indexes]; }
+- (NSUInteger)lumenAccessibilityFocusIndex { return [rowSelection focusIndex]; }
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i {
+    if (i >= [[rowSelection keys] count]) return NSZeroRect;
+    return NSIntersectionRect([self visibleRect], [self rectForRow:i]);
+}
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
+    if (!indexes || [indexes count] > 1 || ([indexes count] && [indexes firstIndex] >= [[rowSelection keys] count])) return NO;
+    return [self selectRow:[indexes firstIndex]];
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
+    if (i >= [[rowSelection keys] count] || [self isHiddenOrHasHiddenAncestor] ||
+        ![[self window] makeFirstResponder:self]) return NO;
+    [rowSelection focusIndex:i];
+    [self scrollRectToVisible:[self rectForRow:i]];
+    [self setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(self);
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    return [self lumenAccessibilityFocusAtIndex:i] && [self activateRow:i];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [event charactersIgnoringModifiers];
+    unichar c = [chars length] == 1 ? [chars characterAtIndex:0] : 0;
+    NSUInteger i = [rowSelection focusIndex];
+    if (!([event modifierFlags] & (NSCommandKeyMask|NSAlternateKeyMask))) {
+        if (c == NSUpArrowFunctionKey || c == NSDownArrowFunctionKey || c == NSHomeFunctionKey || c == NSEndFunctionKey) {
+            LMCollectionLayout layout = { .columns = 1, .count = [[rowSelection keys] count] };
+            NSUInteger next = LMCollectionMove(layout,i,c);
+            if ([self lumenAccessibilityFocusAtIndex:next] && !([event modifierFlags] & NSControlKeyMask))
+                [self selectRow:next];
+            return;
+        }
+        if (c == '\r' || c == '\003') {
+            if (i != NSNotFound && ![event isARepeat]) [self activateRow:i];
+            return;
+        }
+    }
+    [super keyDown:event];
+}
+@end

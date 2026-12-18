@@ -1,0 +1,130 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Private native seat with the same AT-SPI image as desktop/accessibility-test.
+set -euo pipefail
+if [[ $0 != /tmp/test/mail/native-test ]]; then
+    cd "$(dirname "$0")/.."
+    mkdir -p build/mail-native
+    exec podman run --pull=never --rm --init --network=none --security-opt mask=/usr/bin/Xwayland \
+        -v "$PWD:/src:ro" -v "$PWD/build/mail-native:/out" "${LUMEN_TEST_IMAGE:?Use the desktop accessibility test image}" bash -ec '
+        mkdir /tmp/test
+        cd /tmp/test
+        cp -r /src/{kit,desktop,mail} .
+        bash desktop/build-accessibility
+        bash mail/build.sh
+        mkdir -p /usr/lib/lumenstep
+        ln -s /opt /usr/lib/lumenstep/opt
+        cp -r build/mail/MailDemo.bundle /opt/
+        cp -r /src/build/Lumen.theme /work/build/
+        chmod -R a+rX /opt/MailDemo.bundle /work/build/Lumen.theme /opt/LumenAccessibility.bundle .
+        runtime=$(mktemp -d)
+        chown lumen "$runtime"
+        runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH=/opt/lumen \
+            timeout 60 dbus-run-session -- /opt/lumen/labwc-native -C "$PWD/desktop/config" -S "bash $PWD/mail/native-test"
+        cp "$runtime"/*.log /out/
+        cp "$runtime"/*.png /out/
+        test -f "$runtime/passed"'
+fi
+# Keep the headless seat's keyboard present between input and AT-SPI commands.
+wtype -s 60000 &
+keyboard=$!
+trap 'kill "$keyboard" 2>/dev/null || true; /opt/lumen/labwc-native --exit' EXIT
+cd /tmp/test
+export PATH=/opt/lumen:$PATH LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_SESSION=1 LUMEN_PERSONAL=1
+export LUMEN_INSTALLED=1 LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_MAIL_TRACE=1 LUMEN_MAIL_DATA_DIR="$XDG_RUNTIME_DIR/sample"
+export NO_AT_BRIDGE=0 GTK_A11Y=atspi
+gpbs --no-fork >/tmp/gpbs.log 2>&1 &
+wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
+python3 -IB mail/fake-library.py "$LUMEN_RUN/library.sock" "$LUMEN_RUN/writes.log" &
+mkdir -p "$LUMEN_MAIL_DATA_DIR/drafts"
+echo '{"id":"aa","updated":1770000000,"subject":"Print proofs","body":"Review by Friday","source":"mail:alex@example.invalid/inbox"}' >"$LUMEN_MAIL_DATA_DIR/drafts/draft-aa.json"
+sleep .4
+bash mail/start >"$LUMEN_RUN/mail.log" 2>&1 &
+pid=$!
+wait_for_mail() {
+    for attempt in {1..100}; do
+        if grep -q "$1" "$LUMEN_RUN/mail.log"; then return; fi
+        sleep .1
+    done
+    tail -20 "$LUMEN_RUN/mail.log" >&2
+    exit 1
+}
+wait_for_mail '^Mail view: Inbox rows=50'
+sleep 1
+wtype -s 300 -k Down
+wait_for_mail '^Mail format: HTML'
+sleep .5
+# With one recovered draft, a full refresh and the expiry of any old
+# startup timer must leave the same message and pointer target in place.
+echo '554 365' | python3 -IB desktop/pointer.py
+sleep .4
+grim "$LUMEN_RUN/reader.png"
+echo refresh >"$LUMEN_RUN/library.changed"
+sleep 12
+test "$(grep -c '^Mail sources:' "$LUMEN_RUN/mail.log")" -ge 2
+grim "$LUMEN_RUN/refreshed.png"
+cmp "$LUMEN_RUN/reader.png" "$LUMEN_RUN/refreshed.png"
+python3 -IB - >"$LUMEN_RUN/atspi.log" <<'PY'
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+Atspi.init()
+
+def walk(node):
+    yield node
+    for index in range(node.get_child_count()):
+        child = node.get_child_at_index(index)
+        if child:
+            yield from walk(child)
+
+nodes = list(walk(Atspi.get_desktop(0)))
+names = [node.get_name() for node in nodes]
+for node, name in zip(nodes, names):
+    print(node.get_role_name(), name[:120])
+assert "On this computer, Unsent Drafts, 1" in names
+assert "Search this mailbox" in names and "Compose" in names
+assert any(name.startswith("Save hanging-plan.txt") for name in names)
+inbox = nodes[names.index("Inbox")]
+assert inbox.get_child_count() == 50
+assert inbox.get_child_at_index(0).get_state_set().contains(Atspi.StateType.SELECTED)
+assert inbox.get_child_at_index(1).get_component_iface().grab_focus()
+assert inbox.get_child_at_index(0).get_state_set().contains(Atspi.StateType.SELECTED)
+PY
+wtype -k Return
+sleep .6
+grep -q '^Mail selected: m1$' "$LUMEN_RUN/mail.log"
+for x in 554 1100; do
+    {
+        echo "$x 540"
+        for gesture in wheel-down wheel-up finger-down wheel-up; do
+            sleep .2
+            echo "$gesture"
+        done
+        sleep .2
+    } | python3 -IB desktop/pointer.py
+done
+for pane in list reader; do
+    grep -qx "Mail wheel $pane: 72" "$LUMEN_RUN/mail.log"
+    grep -qx "Mail wheel $pane: -15" "$LUMEN_RUN/mail.log"
+done
+wtype -k Escape -s 150 -k Up
+sleep 1
+echo 'dark 4263eb 0' >"$LUMEN_RUN/lumen-appearance"
+sleep 1.5
+grim "$LUMEN_RUN/dark.png"
+wtype -k Return -s 200 -k Tab -s 200 -k Return
+sleep .6
+grep -q '^Mail link: asking' "$LUMEN_RUN/mail.log"
+wtype -k Escape
+sleep .3
+grep -q '^Mail link: closed' "$LUMEN_RUN/mail.log"
+wtype -M ctrl -k n -m ctrl
+sleep .7
+grim "$LUMEN_RUN/composer.png"
+wtype -M ctrl -k w -m ctrl
+sleep 1
+wtype -M ctrl -k w -m ctrl
+timeout 5 tail --pid="$pid" -s .1 -f /dev/null
+wait "$pid"
+test ! -s "$LUMEN_RUN/writes.log"
+touch "$LUMEN_RUN/passed"

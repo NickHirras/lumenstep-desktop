@@ -15,6 +15,7 @@
 enum { TileHeight = 384 };
 
 @implementation LMDocumentView
+- (NSString *)accessibilityLabel { return [self string]; }
 - (id)initWithFrame:(NSRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
     tiles = [[NSCache alloc] init];
@@ -38,6 +39,7 @@ enum { TileHeight = 384 };
     [self resetSelection];
     tracking = dragging = NO;
     [text release]; text = nil;
+    focusedLink = NSNotFound;
     [links release]; links = nil;
     [tiles removeAllObjects];
     if (page) g_object_unref(page);
@@ -162,6 +164,13 @@ enum { TileHeight = 384 };
     return img;
 }
 
+- (NSRect)linkRect:(NSUInteger)index {
+    NSRect r = [[[links objectAtIndex:index] objectAtIndex:0] rectValue];
+    return NSMakeRect(left+r.origin.x*zoom,r.origin.y*zoom,r.size.width*zoom,r.size.height*zoom);
+}
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+
 - (void)drawRect:(NSRect)dirty {
     [[NSColor whiteColor] setFill];
     NSRectFill(dirty);
@@ -174,6 +183,12 @@ enum { TileHeight = 384 };
         NSSize size = [image size];
         [image drawInRect:NSMakeRect(left, y, size.width, size.height) fromRect:NSZeroRect
                 operation:NSCompositeCopy fraction:1 respectFlipped:YES hints:nil];
+    }
+    if (focusedLink < [links count] && [[self window] firstResponder] == self) {
+        [LMColorAccentText() setStroke];
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRect:NSInsetRect([self linkRect:focusedLink],-3,-3)];
+        [ring setLineWidth:LMStrokeFocus];
+        [ring stroke];
     }
     if (highlight) {
         [[LMColorAccent() colorWithAlphaComponent:.3] setFill];
@@ -215,6 +230,7 @@ enum { TileHeight = 384 };
 - (void)mouseDown:(NSEvent *)event {
     if (!page) return;
     [[self window] makeFirstResponder:self];
+    focusedLink = NSNotFound;
     anchor = [self paperPoint:event];
     tracking = YES;
     dragging = [event clickCount] > 1;
@@ -243,6 +259,7 @@ enum { TileHeight = 384 };
     for (NSArray *link in links) {
         NSRect r = [[link objectAtIndex:0] rectValue];
         if (NSPointInRect(anchor, r) && NSPointInRect(p, r)) {
+            focusedLink = [links indexOfObjectIdenticalTo:link];
             [controller openDocumentLink:[link objectAtIndex:1]];
             return;
         }
@@ -293,6 +310,19 @@ enum { TileHeight = 384 };
         if (c == 'c') { [self copy:nil]; return; }
         if (c == 'a') { [self selectAll:nil]; return; }
     } else {
+        if ((c == '\t' || c == NSBackTabCharacter) && [links count]) {
+            BOOL back = c == NSBackTabCharacter || ([event modifierFlags] & NSShiftKeyMask);
+            NSUInteger count = [links count];
+            if (focusedLink >= count) focusedLink = back ? count-1 : 0;
+            else focusedLink = (focusedLink + (back ? count-1 : 1)) % count;
+            [self scrollRectToVisible:NSInsetRect([self linkRect:focusedLink],-6,-6)];
+            [self setNeedsDisplay:YES];
+            return;
+        }
+        if (c == '\r' && focusedLink < [links count]) {
+            if (![event isARepeat]) [controller openDocumentLink:[[links objectAtIndex:focusedLink] objectAtIndex:1]];
+            return;
+        }
         switch (c) {
             case ' ': case NSPageDownFunctionKey: [self pageDown:nil]; return;
             case NSPageUpFunctionKey: [self moveBy:-NSHeight([self visibleRect]) * .9]; return;
