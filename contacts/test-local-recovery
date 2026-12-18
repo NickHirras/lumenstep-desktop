@@ -94,7 +94,10 @@ xdotool key ctrl+w
 timeout 5 tail --pid="$pid" -f /dev/null
 wait "$pid"
 /tmp/recovery age
-for kind in future nested broken; do
+cp "$path" /tmp/pristine
+cases=(future nested scalar multi broken)
+for kind in "${cases[@]}"; do
+    cp /tmp/pristine "$path"
     path=$(/tmp/recovery "$kind")
     cp "$path" /tmp/expected
     open_contacts
@@ -112,8 +115,8 @@ for kind in future nested broken; do
     wait "$pid"
     cmp "$path" /tmp/expected
 done
-test "$(grep -c 'Recovery file protected' more.log)" = 6
-test "$(grep -c 'Edit blocked by protected recovery' more.log)" = 3
-test "$(grep -c 'Protected recovery remained read-only on focus loss' more.log)" -ge 3
+test "$(grep -c 'Recovery file protected' more.log)" -eq $((2 * ${#cases[@]}))
+test "$(grep -c 'Edit blocked by protected recovery' more.log)" -eq ${#cases[@]}
+test "$(grep -c 'Protected recovery remained read-only on focus loss' more.log)" -ge ${#cases[@]}
 if grep -Ei 'exception|unrecognized selector' more.log; then exit 1; fi
 echo 'Local save rejection, retry, undo, redo, Trash expiry, draft recovery and protected files passed'

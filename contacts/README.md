@@ -32,7 +32,7 @@ An unconfirmed save or deletion needs an independent check of the original accou
 
 ## Disposable checks
 
-* `./contacts/run test` covers local actions and relaunch. A test-only bundle rejects saves. The recovery fixture also verifies Undo and Redo across Trash operations, 29- and 31-day samples, unreadable files, malformed nested data and newer formats. Screenshots and vCards go to `build/contacts/`.
+* `./contacts/run test` covers local actions and relaunch. A test-only bundle rejects saves. The recovery fixture also verifies Undo and Redo across Trash operations, 29- and 31-day samples, unreadable files, malformed names, addresses and lists, and newer formats. Screenshots and vCards go to `build/contacts/`.
 * `bash contacts/online-test` and `LUMEN_TEST_APPEARANCE=dark bash contacts/online-test` exercise 10,000 synthetic contacts. Captures go to `build/contacts-online/` and `build/contacts-online-dark/`.
 * `CONTACTS_RECOVERY_ONLY=1 bash contacts/online-test` checks duplicate names, reverse ordering, a fourth page search round trip, access changes, conflicting fields and a dropped acknowledgement followed by a stale cache and relaunch. The fixture asserts the complete outgoing values and exactly one mutation.
 * Set `LUMEN_TEST_IMAGE` to a private desktop image with the accessibility test dependencies and run `bash contacts/native-test` for native Wayland pointer and keyboard checks, AT-SPI and Orca focus, compact editing and a dark, scaled, reduced-motion relaunch. Captures go to `build/contacts-native/`.

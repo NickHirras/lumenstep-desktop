@@ -69,16 +69,39 @@
     return YES;
 }
 
+// Validate before creating a writer. Even pruning an unrelated expired
+// entry would overwrite the only copy of a malformed record.
+- (BOOL)validContactValue:(id)value type:(ADPropertyType)type {
+    switch (type & ~ADMultiValueMask) {
+        case ADStringProperty: return [value isKindOfClass:[NSString class]];
+        case ADIntegerProperty:
+        case ADRealProperty: return [value isKindOfClass:[NSNumber class]];
+        case ADDateProperty: return [value isKindOfClass:[NSDate class]];
+        case ADArrayProperty: return [value isKindOfClass:[NSArray class]];
+        case ADDictionaryProperty: return [value isKindOfClass:[NSDictionary class]];
+        case ADDataProperty: return [value isKindOfClass:[NSData class]];
+        default: return NO;
+    }
+}
+
 - (BOOL)validSnapshot:(id)snapshot {
     if (![snapshot isKindOfClass:[NSDictionary class]] || ![self stringArray:[snapshot objectForKey:@"lists"]]) return NO;
     NSDictionary *record = [snapshot objectForKey:@"record"];
     if (![jsonString(record,ADUIDProperty) length]) return NO;
+    id favorite = [record objectForKey:FavoriteProperty];
+    if (favorite && ![favorite isKindOfClass:[NSString class]]) return NO;
     for (NSString *key in [ADPerson properties]) {
         id values = [record objectForKey:key];
-        if (!values || !([ADPerson typeOfProperty:key] & ADMultiValueMask)) continue;
+        if (!values) continue;
+        ADPropertyType type = [ADPerson typeOfProperty:key];
+        if (!(type & ADMultiValueMask)) {
+            if (![self validContactValue:values type:type]) return NO;
+            continue;
+        }
         if (![values isKindOfClass:[NSArray class]]) return NO;
         for (id pair in values)
-            if (![pair isKindOfClass:[NSDictionary class]] || ![pair objectForKey:@"Value"] ||
+            if (![pair isKindOfClass:[NSDictionary class]] ||
+                ![self validContactValue:[pair objectForKey:@"Value"] type:type] ||
                 ![[pair objectForKey:@"Label"] isKindOfClass:[NSString class]]) return NO;
     }
     return YES;

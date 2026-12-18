@@ -23,6 +23,16 @@ int main(int argc, char **argv) {
         return [trash count]!=1 || ![[[trash lastObject] objectForKey:@"name"] isEqual:@"Adrian Morgan"];
     } else if ([op isEqual:@"empty"]) {
         return !state || [trash count]!=0;
+    } else if ([op isEqual:@"scalar"] || [op isEqual:@"multi"]) {
+        NSMutableDictionary *record = [[[trash lastObject] objectForKey:@"snapshot"] objectForKey:@"record"];
+        if ([op isEqual:@"scalar"]) {
+            if (![[record objectForKey:@"FirstName"] isKindOfClass:[NSString class]]) return 5;
+            [record setObject:[NSArray arrayWithObject:@"Wrong type"] forKey:@"FirstName"];
+        } else {
+            NSMutableDictionary *email = [[record objectForKey:@"Email"] lastObject];
+            if (![[email objectForKey:@"Value"] isKindOfClass:[NSString class]]) return 6;
+            [email setObject:[NSNumber numberWithInt:4] forKey:@"Value"];
+        }
     } else if ([op isEqual:@"nested"]) {
         [state setObject:[NSNumber numberWithInt:1] forKey:@"schema"];
         NSMutableDictionary *entry = [[state objectForKey:@"trash"] lastObject];
