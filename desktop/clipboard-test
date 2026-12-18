@@ -33,6 +33,7 @@ for renderer in ${LUMEN_CLIPBOARD_RENDERERS:-gtk appkit}; do
     -e LUMEN_CLIPBOARD_TEST=1 -e LUMEN_REDUCED_MOTION=1 "$image" nice -n 15 dbus-run-session -- bash -ec '
         mkdir -m700 "$XDG_RUNTIME_DIR"
         cp -r /desktop/config /tmp/config
+        python3 /desktop/decorations.py
         LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/config >/out/labwc.log 2>&1 &
         export WAYLAND_DISPLAY=wayland-0
         for i in {1..60}; do wlr-randr >/dev/null 2>&1 && break; sleep .1; done
