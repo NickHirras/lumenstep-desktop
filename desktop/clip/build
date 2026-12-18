@@ -1,0 +1,9 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+app=${1:-/opt/LumenClip.app}
+mkdir -p "$app/Resources"
+echo '{ NSExecutable = LumenClip; NSPrincipalClass = NSApplication; ApplicationName = "Clip"; }' >"$app/Resources/Info-gnustep.plist"
+install -m644 desktop/clip/clip.py "$app/Resources/"
+gcc $(gnustep-config --objc-flags) -std=gnu11 -Ikit -o "$app/LumenClip" desktop/clip/LumenClip.m $(gnustep-config --gui-libs)
+rm -f "$app/LumenClip.d"
