@@ -116,7 +116,7 @@ Use the top-panel **Media Controls** popover or **System Settings → Sound** to
 
 Open the panel speaker and choose **Test microphone** to check the selected unmuted input for up to nine seconds. The test displays signal peaks without saving or playing audio. Choose **Stop test** or close the panel to end it early. Changing or muting the input, unplugging it or locking the session also ends the check. The test requires a local PulseAudio-compatible service with a verifiable device identity.
 
-[Listen](../music/README.md) plays local music, DRM-free audiobooks, podcasts and internet radio. It keeps the `lumenstep-music` package, launcher pins and saved data from Music. It uses the PulseAudio service and keeps the selected output during playback. To switch outputs, pause, select the new default and resume. Reconnecting a lost output leaves Listen paused.
+[Listen](../music/README.md) plays local music, DRM-free audiobooks, podcasts and internet radio. Services connects to Navidrome, Jellyfin and Audiobookshelf and opens subscription players in the browser. Open Now Playing from the desktop sound menu for compatible media controls. Listen keeps the `lumenstep-music` package, launcher pins and saved data from Music. It uses the PulseAudio service and keeps the selected output during playback. To switch outputs, pause, select the new default and resume. Reconnecting a lost output leaves Listen paused.
 
 The network indicator keeps NetworkManager’s menu, including VPN and provider-specific choices. Choose **Network Settings…** at the end of the menu or right-click the indicator. If the applet is unavailable, clicking opens the page directly.
 

@@ -12,6 +12,7 @@
     [listen->show release]; listen->show=nil;
 }
 - (NSArray *)sourceRows {
+    if (activeSection==LMViewServices) return [self serviceRows];
     if (activeSection==LMViewBooks) return [listen ordered:listen->books results:nil];
     if (activeSection==LMViewHome) return [listen home:library];
     if (activeSection==LMViewRadio) return [listen ordered:listen->favorites results:listen->stations];
@@ -25,6 +26,15 @@
     return files;
 }
 - (NSString *)sourceSummary {
+    if (activeSection==LMViewServices) {
+        if (!serverAccount) {
+            if (!getenv("LUMEN_PERSONAL")) return @"Offline preview · Services require a personal session";
+            return compact?@"Web players and personal servers":@"Sign in on the official site or connect to your own server";
+        }
+        if (!serverShelf && [[serverAccount objectForKey:@"service"] isEqual:@"Audiobookshelf"]) return @"Choose a library to browse its books";
+        return [NSString stringWithFormat:@"%@  ·  Page %ld  ·  Press Return to search the server",
+            [serverTerm length]?serverTerm:@"Library",(long)serverPage+1];
+    }
     if (openBook) return [NSString stringWithFormat:@"%@  ·  %@  ·  %@",viewingMarks?@"Bookmarks":@"Chapters",
         [listen detail:openBook],[openBook byline]];
     if (activeSection==LMViewBooks) return @"Choose a DRM-free book or a folder of chapters";
@@ -38,6 +48,7 @@
     return @"Search Apple Podcasts or paste a feed URL and press Return";
 }
 - (void)sourceButtons:(NSString **)names commands:(SEL *)commands {
+    if (activeSection==LMViewServices) { [self serviceButtons:names commands:commands]; return; }
     if (activeSection==LMViewBooks) { [self bookButtons:names commands:commands]; return; }
     LMTrack *t=selectedTrack;
     BOOL sub=[listen->subscriptions containsObject:listen->show?:[t path]?:@""];
@@ -105,6 +116,12 @@
     if (worker) { [self showToast:@"Finish or cancel the current task first"]; return; }
     NSDictionary *request=[NSDictionary dictionaryWithObjectsAndKeys:action,@"action",term?:@"",@"term",
         [item source]?:[NSDictionary dictionary],@"item",[library dataDirectory],@"directory",nil];
+    if ([action isEqual:@"server"]) {
+        NSMutableDictionary *query=[NSMutableDictionary dictionaryWithDictionary:request];
+        [query setObject:serverAccount forKey:@"account"];
+        [query setObject:[NSNumber numberWithInteger:requestedPage] forKey:@"page"];
+        request=query;
+    }
     worker=sourceWorker(request);
     if (!worker) { [self sourceMessage:@"Could not start Listen helper"]; return; }
     lookupText=[searchQuery copy];
@@ -188,6 +205,14 @@
     BOOL current=[lookupText isEqual:searchQuery];
     BOOL canceled=stopping; stopping=NO;
     [self finishSource];
+    if ([op isEqual:@"server"]) {
+        [self layoutViews];
+        if (canceled) { [self showToast:@"Canceled"]; return; }
+        if (!result) { [self sourceMessage:@"Library unavailable · Check address, credentials and access, then retry"]; return; }
+        if (serverAccount && (activeSection!=LMViewServices || !current)) return;
+        [self acceptServer:result item:item];
+        return;
+    }
     if (canceled && !result && !([op isEqual:@"download"] && [item downloaded])) {
         [self updateTransfer:@"Canceled · No new items" failed:NO];
         [self reloadUI]; [self showToast:@"Canceled"];
@@ -279,6 +304,7 @@
 - (void)openSelection:(id)sender {
     LMTrack *t=selectedTrack;
     if (!t) return;
+    if ([t isNavigation]) { [self openService:t]; return; }
     if (openBook) { [self playPoint:sender]; return; }
     if ([t isBook] && activeSection==LMViewBooks) { [self showChapters:sender]; return; }
     if ([t isShow]) {
@@ -290,6 +316,8 @@
         if (![tracks count] || [listen->subscriptions containsObject:listen->show]) [self refreshShow:nil];
     } else if ([t path] && [[t path] isEqual:[[engine currentTrack] path]]) {
         if (![engine isPlaying]) [self togglePlayPause:nil];
+    } else if (activeSection==LMViewServices) {
+        [self playTrack:t inContext:tracks];
     } else if (![t source]) {
         [self playTrack:t inContext:[library allTracks]];
     } else {

@@ -216,10 +216,12 @@ class NativeControls:
             return
         settings = self.desktop.settings
         action = message['action']
-        if action in ('dismiss', 'settings'):
+        if action in ('dismiss', 'settings', 'playing'):
             self.output = None
             settings.stop_microphone()
-            if action == 'settings':
+            if action == 'playing':
+                self.desktop.media_keys.playing.show()
+            elif action == 'settings':
                 settings.show(1)
             return
 

@@ -23,10 +23,11 @@ podman build --jobs 2 -q -t "$image" -f music/Containerfile . >/dev/null
 # Compile LumenListen.app (and test binary) inside disposable container
 podman run --rm --network=none \
     -v "$PWD/music:/work/music:ro" \
+    -v "$PWD/desktop:/work/desktop:ro" \
     -v "$PWD/kit:/work/kit:ro" \
     -v "$PWD/build/music:/work/build/music" \
     -w /work \
-    "$image" bash music/build.sh --with-tests
+    "$image" bash -c 'bash music/build.sh --with-tests && bash desktop/build-now-playing /work/build/music/LumenNowPlaying.app'
 
 if [[ "$mode" == build ]]; then
     exit 0

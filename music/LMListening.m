@@ -177,6 +177,8 @@ static BOOL validBook(NSDictionary *record) {
     return [rows array];
 }
 - (NSString *)detail:(LMTrack *)t {
+    if ([t isNavigation]) return [[t source] objectForKey:@"detail"]?:([[[t source] objectForKey:@"kind"] isEqual:@"shelf"]?@"Browse":@"Chapters");
+    if ([[[t source] objectForKey:@"kind"] isEqual:@"song"]) return [t formattedDuration];
     if ([t isShow]) return [subscriptions containsObject:[t path]]?@"Subscribed":@"Podcast";
     if ([t isStation]) return [favorites containsObject:[t path]]?@"Favorite radio":@"Radio";
     NSNumber *value=[positions objectForKey:[t path]];

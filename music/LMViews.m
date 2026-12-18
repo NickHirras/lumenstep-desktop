@@ -34,7 +34,7 @@ static void place(NSView *v, NSRect frame) {
 }
 
 static NSArray *sections(void) {
-    return [NSArray arrayWithObjects:@"Listen Now",@"Podcasts",@"Radio",@"Downloads",@"Audiobooks",@"All Songs",@"Albums",@"Artists",@"Up Next",nil];
+    return [NSArray arrayWithObjects:@"Listen Now",@"Podcasts",@"Radio",@"Downloads",@"Audiobooks",@"Services",@"All Songs",@"Albums",@"Artists",@"Up Next",nil];
 }
 static void strokePath(NSBezierPath *p, int hex, CGFloat width) {
     [p setLineWidth:width];
@@ -115,7 +115,7 @@ typedef enum {
     MGArtist,
     MGQueue,
     MGPlaylist,
-    MGPlay, MGHome, MGPodcast, MGRadio, MGDownload, MGBook,
+    MGPlay, MGHome, MGPodcast, MGRadio, MGDownload, MGBook, MGServices,
 } MusicGlyph;
 
 static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
@@ -124,6 +124,12 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
     NSBezierPath *p = [NSBezierPath bezierPath];
 
     switch (g) {
+        case MGServices:
+            for (int i=-1;i<=1;i+=2) {
+                [p appendBezierPathWithOvalInRect:NSMakeRect(cx-5+3*i,cy-5,10,10)];
+            }
+            strokePath(p,hex,1.5);
+            return;
         case MGBook:
             for (int i=-1;i<=1;i+=2) {
                 LMLine(cx,cy+6,cx+7*i,cy+4,hex,1.6);
@@ -217,7 +223,27 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
         NSRectFill(NSMakeRect(spine+2,NSMinY(rect),1,NSHeight(rect)));
         return;
     }
-    if (![t source]) { drawAlbumArtwork(rect,[t album],radius); return; }
+    if ([[[t source] objectForKey:@"kind"] isEqual:@"portal"]) {
+        LMPalette palette=LMPaletteCurrent();
+        NSBezierPath *tile=[NSBezierPath bezierPathWithRoundedRect:rect xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        [[LMRawColor(palette.accentText) colorWithAlphaComponent:LMOpacityPressed] set]; [tile fill];
+        if ([[[t source] objectForKey:@"url"] length]) {
+            CGFloat x=NSMidX(rect), y=NSMidY(rect);
+            [LMRawColor(palette.accentText) set];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-10,y-10,20,20)] stroke];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-5,y-10,10,20)] stroke];
+            LMLine(x-10,y,x+10,y,palette.accentText,1.5);
+        } else {
+            for (int i=-1;i<=1;i+=2) {
+                CGFloat x=NSMidX(rect)-10,y=NSMidY(rect)+5*i;
+                [LMRawColor(palette.accentText) set];
+                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x,y-4,20,8) xRadius:2 yRadius:2] stroke];
+                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x+3,y-1.5,3,3)] fill];
+            }
+        }
+        return;
+    }
+    if (![t source] || [t isNavigation] || [[t source] objectForKey:@"server"]) { drawAlbumArtwork(rect,[t album],radius); return; }
     // Keep the same identity in the home grid, detail list and transport.
     unsigned seed=0;
     for (NSUInteger i=0;i<[[t album] length];i++) seed=seed*31+[[t album] characterAtIndex:i];
@@ -389,11 +415,12 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
     } else if (![items count]) {
         NSString *empty=c->viewingMarks?@"Choose Add Bookmark while listening to save a passage":
             c->activeSection==LMViewBooks?@"Add a book to start listening":
+            c->activeSection==LMViewServices?@"No results · Try a different search":
             c->activeSection==LMViewRadio?@"Find Stations to browse live radio":
             c->activeSection==LMViewShows?(c->listen->show?@"Refresh to load episodes":@"Enter a show name or paste a feed URL"):
             c->activeSection==LMViewDownloads?@"Downloaded episodes appear here":
             home?@"Choose Podcasts or Radio to start listening":@"No songs here";
-        label([c->searchQuery length]?@"No local matches · Esc to clear":empty,
+        label([c->searchQuery length] && c->activeSection!=LMViewServices?@"No local matches · Esc to clear":empty,
             NSInsetRect([self visibleRect],LMSpace4,0),body,NO,p.mutedStrong);
     }
     if (side && [c->engine currentTrack]) {
@@ -413,7 +440,7 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
         BOOL selected = [[rowSelection indexes] containsIndex:i];
         unsigned ink = selected?p.accentText:p.ink;
         if (side) {
-            MusicGlyph glyphs[]={MGHome,MGPodcast,MGRadio,MGDownload,MGBook,MGNote,MGAlbums,MGArtist,MGQueue,MGPlaylist};
+            MusicGlyph glyphs[]={MGHome,MGPodcast,MGRadio,MGDownload,MGBook,MGServices,MGNote,MGAlbums,MGArtist,MGQueue,MGPlaylist};
             drawGlyph(glyphs[MIN(i,LMViewPlaylist)],NSMakeRect(x,y-10,20,20),ink);
             label(item,NSMakeRect(x+28,r.origin.y,right-x-28,r.size.height),body,selected,ink);
         } else if (c->openBook) {
@@ -470,7 +497,8 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
             if (right-x>340*s) {
                 label(detail,NSMakeRect(right-172*s,y-12*s,172*s,24*s),small,YES,p.accentText);
                 right-=180*s;
-            } else detail=[NSString stringWithFormat:@"%@ · %@",detail,[item artist]];
+            } else if (![[[item source] objectForKey:@"kind"] isEqual:@"portal"])
+                detail=[NSString stringWithFormat:@"%@ · %@",detail,[item artist]];
             label([item title],NSMakeRect(x,y-21*s,right-x,22*s),body,YES,ink);
             label(NSWidth(r)>340*s+74?[item artist]:detail,NSMakeRect(x,y+s,right-x,20*s),small,NO,p.mutedStrong);
         } else if (albums) {
@@ -576,7 +604,7 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
     NSString *mode=c->repeatMode==LMRepeatOne?@"Repeat 1":c->repeatMode==LMRepeatAll?@"Repeat all":@"Repeat";
     [repeat configure:mode label:mode selected:c->repeatMode!=LMRepeatOff palette:p];
     LMTrack *track=[c->engine currentTrack];
-    BOOL remote=[track source]!=nil;
+    BOOL remote=[track isSpoken] || [track isStation];
     [shuffle setAction:remote?@selector(changeSpeed:):@selector(toggleShuffle:)];
     [shuffle setEnabled:![track isStation]];
     [repeat setAction:remote?@selector(sleepTimer:):@selector(cycleRepeatMode:)];
@@ -763,6 +791,7 @@ static BOOL isBookPath(NSString *file) {
 
 #import "LMOnline.inc"
 #import "LMBooks.inc"
+#import "LMServices.inc"
 
 @implementation LMMusicController
 - (id)init {
@@ -798,6 +827,8 @@ static BOOL isBookPath(NSString *file) {
 }
 - (void)dealloc {
     [self shutdown];
+    [serverWindow setDelegate:nil]; [serverWindow release]; [serverType release]; [serverAccount removeAllObjects];
+    [serverAccount release]; [serverRows release]; [serverShelf release]; [serverKey release]; [serverTerm release];
     [openBook release]; [bookmarkTarget release]; [lastChapter release];
     [notesID release]; [listen release]; [transferWindow release]; [notesWindow release]; [sleepUntil release]; [sourceError release];
     [library release]; [engine release]; [playbackQueue release]; [queueIDs release];
@@ -1136,6 +1167,7 @@ static BOOL isBookPath(NSString *file) {
 }
 - (void)focusSearch:(id)sender { [window makeFirstResponder:searchField]; [searchField selectText:nil]; }
 - (void)searchSubmitted:(id)sender {
+    if (activeSection==LMViewServices && serverAccount && (serverShelf || ![[serverAccount objectForKey:@"service"] isEqual:@"Audiobookshelf"])) [self searchServer:sender];
     if (activeSection==LMViewRadio || (activeSection==LMViewShows && !listen->show)) [self findSources:sender];
     [window makeFirstResponder:stageView];
 }
@@ -1157,6 +1189,8 @@ static BOOL isBookPath(NSString *file) {
     [stageView scrollPoint:NSMakePoint(0,[searchQuery length]?0:searchOffset)];
 }
 - (NSArray *)visibleTracks {
+    if (activeSection==LMViewServices && serverAccount &&
+        (serverShelf || ![[serverAccount objectForKey:@"service"] isEqual:@"Audiobookshelf"])) return serverRows;
     if (activeSection<LMViewAllSongs) return [library tracksMatchingQuery:searchQuery source:[self sourceRows] sortMode:LMSortOriginal];
     NSArray *source = [library allTracks];
     if (activeSection == LMViewQueue) {
@@ -1186,6 +1220,7 @@ static BOOL isBookPath(NSString *file) {
     NSString *name=selectedAlbumFilter?:selectedArtistFilter?:[activePlaylist name];
     if (openBook) name=[openBook title];
     if (listen->show) name=[[listen->catalog objectForKey:listen->show] title];
+    if (activeSection==LMViewServices && serverAccount) name=[serverShelf title]?:[serverAccount objectForKey:@"service"];
     if (!name) name=[sections() objectAtIndex:activeSection];
     [sectionName release]; sectionName=[name copy];
     NSMutableArray *names=[NSMutableArray arrayWithArray:sections()];
@@ -1232,6 +1267,9 @@ static BOOL isBookPath(NSString *file) {
     [self selectTrack:openBook?:(!albums&&!artists&&!stageView->welcome&&key?[list objectAtIndex:[ids indexOfObject:key]]:nil)];
     [[searchField cell] setPlaceholderString:[NSString stringWithFormat:@"Search %@",sectionName]];
     if (openBook) [[searchField cell] setPlaceholderString:viewingMarks?@"Search bookmarks":@"Search chapters"];
+    if (activeSection==LMViewServices && serverAccount &&
+        (serverShelf || ![[serverAccount objectForKey:@"service"] isEqual:@"Audiobookshelf"]))
+        [[searchField cell] setPlaceholderString:@"Search server and press Return"];
     if (activeSection==LMViewRadio) [[searchField cell] setPlaceholderString:@"Find stations or paste stream URL"];
     if (activeSection==LMViewShows && !listen->show) [[searchField cell] setPlaceholderString:@"Find shows or paste feed URL"];
     [searchField setToolTip:[[searchField cell] placeholderString]];
@@ -1300,10 +1338,18 @@ static BOOL isBookPath(NSString *file) {
     LMTrack *book=[engine currentTrack];
     if ([book isBook] && [book chapterAt:[engine positionSeconds]]!=[[[book source] objectForKey:@"chapters"] lastObject]) return YES;
     return queueIndex>=0 && (queueIndex+1<(NSInteger)[queueIDs count] ||
-        (![[engine currentTrack] source] && (repeatMode==LMRepeatAll || (shuffleEnabled && [queueIDs count]>1))));
+        ([[engine currentTrack] isSong] && (repeatMode==LMRepeatAll || (shuffleEnabled && [queueIDs count]>1))));
 }
 - (BOOL)allowed:(SEL)a {
     NSInteger i=[self chosen];
+    if (sel_isEqual(a,@selector(disconnectServer:))) return serverAccount && !worker;
+    if (sel_isEqual(a,@selector(libraries:))) return activeSection==LMViewServices && serverShelf && !worker;
+    if (sel_isEqual(a,@selector(searchServer:))) return activeSection==LMViewServices && serverAccount && !worker;
+    if (sel_isEqual(a,@selector(previousPage:)) || sel_isEqual(a,@selector(nextPage:))) {
+        BOOL books=[[serverAccount objectForKey:@"service"] isEqual:@"Audiobookshelf"];
+        return activeSection==LMViewServices && serverAccount && !worker && (!books || serverShelf) &&
+            (sel_isEqual(a,@selector(previousPage:))?serverPage>0:[serverRows count]>=100 && !(books && [serverTerm length]));
+    }
     if (sel_isEqual(a,@selector(removeBook:))) return activeSection==LMViewBooks && !openBook && selectedTrack;
     if (sel_isEqual(a,@selector(addBook:)) || sel_isEqual(a,@selector(addBookFolder:))) return !worker;
     if (sel_isEqual(a,@selector(showChapters:)) || sel_isEqual(a,@selector(showBookmarks:)))
@@ -1316,7 +1362,7 @@ static BOOL isBookPath(NSString *file) {
         return [[engine currentTrack] isBook] && !newPlaylistBarVisible &&
             (!openBook || [[openBook path] isEqual:[[engine currentTrack] path]]);
     if (sel_isEqual(a,@selector(changeSpeed:))) return [[engine currentTrack] isSpoken];
-    if (sel_isEqual(a,@selector(openSelection:))) return selectedTrack && (!worker || ![selectedTrack isShow]);
+    if (sel_isEqual(a,@selector(openSelection:))) return selectedTrack && (!worker || (![selectedTrack isShow] && ![selectedTrack isNavigation]));
     if (sel_isEqual(a,@selector(topic:)) || sel_isEqual(a,@selector(findSources:))) return !worker && (activeSection==LMViewRadio || (activeSection==LMViewShows && !listen->show));
     if (sel_isEqual(a,@selector(toggleSaved:))) return listen->show || [selectedTrack isStation] || (!worker && [selectedTrack isShow]);
     if (sel_isEqual(a,@selector(saveEpisode:))) return !worker && [selectedTrack isEpisode];
@@ -1329,14 +1375,14 @@ static BOOL isBookPath(NSString *file) {
     if (sel_isEqual(a,@selector(toggleInspector:))) return dirtyTags || inspectorVisible || (selectedTrack && ![selectedTrack source]);
     if (sel_isEqual(a,@selector(skipBack:)) || sel_isEqual(a,@selector(skipAhead:))) return [[engine currentTrack] isSpoken];
     if (sel_isEqual(a,@selector(addToPlaylist:))) return selectedTrack && ![selectedTrack source];
-    if (sel_isEqual(a,@selector(favorite:))) return selectedTrack && ![selectedTrack isSpoken] && ![selectedTrack isShow];
-    if (sel_isEqual(a,@selector(toggleShuffle:)) || sel_isEqual(a,@selector(cycleRepeatMode:))) return ![[engine currentTrack] source];
+    if (sel_isEqual(a,@selector(favorite:))) return selectedTrack && (![selectedTrack source] || [selectedTrack isStation]);
+    if (sel_isEqual(a,@selector(toggleShuffle:)) || sel_isEqual(a,@selector(cycleRepeatMode:))) return ![engine currentTrack] || [[engine currentTrack] isSong];
     if ((sel_isEqual(a,@selector(seekForward:)) || sel_isEqual(a,@selector(seekBackward:)) ||
         sel_isEqual(a,@selector(previousTrack:))) && [[engine currentTrack] isStation]) return NO;
     if (sel_isEqual(a,@selector(nextTrack:))) return [self canNext];
     if (sel_isEqual(a,@selector(previousTrack:)) || sel_isEqual(a,@selector(stopPlayback:)) ||
         sel_isEqual(a,@selector(seekForward:)) || sel_isEqual(a,@selector(seekBackward:))) return [engine currentTrack]!=nil;
-    if (sel_isEqual(a,@selector(togglePlayPause:))) return [engine currentTrack] || queueIndex>=0 || ([tracks count] && ![selectedTrack isShow]);
+    if (sel_isEqual(a,@selector(togglePlayPause:))) return [engine currentTrack] || queueIndex>=0 || ([tracks count] && ![selectedTrack isNavigation] && ![selectedTrack isShow]);
     if (sel_isEqual(a,@selector(moveUp:))) return i>=0 && ![[visibleIDs firstObject] isEqual:[stageView selected]];
     if (sel_isEqual(a,@selector(moveDown:))) return i>=0 && ![[visibleIDs lastObject] isEqual:[stageView selected]];
     if (sel_isEqual(a,@selector(removeEntry:))) return i>=0;
@@ -1345,7 +1391,7 @@ static BOOL isBookPath(NSString *file) {
     if (sel_isEqual(a,@selector(saveInspectorMetadata:))) return dirtyTags;
     if (sel_isEqual(a,@selector(cycleSortMode:))) return activeSection>=LMViewAllSongs && activeSection!=LMViewQueue;
     if (sel_isEqual(a,@selector(playAllVisible:)) || sel_isEqual(a,@selector(shuffleAllVisible:))) return activeSection>=LMViewAllSongs && [tracks count]>0;
-    if (sel_isEqual(a,@selector(enqueue:)) || sel_isEqual(a,@selector(playNext:))) return selectedTrack && ![selectedTrack isShow];
+    if (sel_isEqual(a,@selector(enqueue:)) || sel_isEqual(a,@selector(playNext:))) return selectedTrack && ![selectedTrack isNavigation] && ![selectedTrack isShow];
     return YES;
 }
 - (BOOL)validateMenuItem:(id)item {
@@ -1385,7 +1431,7 @@ static BOOL isBookPath(NSString *file) {
     if (viewingMarks) [self changeBookmarkHistory:YES]; else [self restoreFrom:future into:history];
 }
 - (void)insertAt:(NSUInteger)i {
-    if (!selectedTrack || [selectedTrack isShow]) return;
+    if (!selectedTrack || [selectedTrack isNavigation] || [selectedTrack isShow]) return;
     [self remember];
     [playbackQueue insertObject:selectedTrack atIndex:i]; [queueIDs insertObject:newID() atIndex:i];
     [self reloadUI]; [self showToast:[NSString stringWithFormat:@"Queued %@",[selectedTrack title]]];
@@ -1430,8 +1476,15 @@ static BOOL isBookPath(NSString *file) {
 - (void)loadIndex:(NSInteger)i context:(NSArray *)context play:(BOOL)play {
     NSArray *list=context?:playbackQueue;
     if (i<0 || i>=(NSInteger)[list count]) return;
-    restoring=YES;
     LMTrack *target=[list objectAtIndex:i];
+    if ([target isNavigation]) return;
+    if ([[target source] objectForKey:@"server"]) {
+        if (![[[target source] objectForKey:@"server"] isEqual:serverKey]) {
+            [self showToast:@"Connect to this library in Services first"]; return;
+        }
+        [target setAccount:serverAccount];
+    }
+    restoring=YES;
     [self rememberProgress];
     if (![target source] && ![target fileRevision]) [target reloadMetadata];
     BOOL retry=!context && i==queueIndex && ![engine currentTrack];
@@ -1478,7 +1531,7 @@ static BOOL isBookPath(NSString *file) {
 - (void)togglePlayPause:(id)sender {
     [error release]; error=nil;
     if (![engine currentTrack] && queueIndex>=0) [self loadIndex:queueIndex context:nil play:YES];
-    else if (![engine currentTrack] && activeSection<LMViewAllSongs) { if (![selectedTrack isShow]) [self openSelection:sender]; }
+    else if (![engine currentTrack] && activeSection<LMViewAllSongs) { if (![selectedTrack isNavigation] && ![selectedTrack isShow]) [self openSelection:sender]; }
     else if (![engine currentTrack]) [self playAllVisible:sender];
     else {
         LMTrack *book=[engine currentTrack];
@@ -1505,7 +1558,7 @@ static BOOL isBookPath(NSString *file) {
 - (void)advance:(BOOL)play {
     if (![self canNext]) return;
     NSUInteger n=[queueIDs count];
-    NSUInteger step=shuffleEnabled && ![[engine currentTrack] source] && n>1?1+arc4random_uniform(n-1):1;
+    NSUInteger step=shuffleEnabled && [[engine currentTrack] isSong] && n>1?1+arc4random_uniform(n-1):1;
     [self loadIndex:(queueIndex+step)%n context:nil play:play];
 }
 - (void)nextTrack:(id)sender {
@@ -1538,7 +1591,7 @@ static BOOL isBookPath(NSString *file) {
             [[NSFileManager defaultManager] removeItemAtPath:[t downloadPath] error:NULL];
         [self reloadUI];
     }
-    if (repeatMode==LMRepeatOne && ![t source]) [self loadIndex:queueIndex context:nil play:YES];
+    if (repeatMode==LMRepeatOne && [t isSong]) [self loadIndex:queueIndex context:nil play:YES];
     else if ([self canNext]) [self advance:YES];
     else [self updatePlayer];
 }
@@ -1780,7 +1833,10 @@ static BOOL isBookPath(NSString *file) {
     if ([playbackQueue count]) {
         if (!resume) queueIndex=0;
         pendingPosition=resume?[[state objectForKey:@"time"] doubleValue]:0;
-        if ([engine loadTrack:[playbackQueue objectAtIndex:queueIndex] autoPlay:NO error:NULL]) {
+        LMTrack *queued=[playbackQueue objectAtIndex:queueIndex];
+        if ([[queued source] objectForKey:@"server"]) {
+            [self showToast:@"Reconnect in Services to resume this queue"];
+        } else if ([engine loadTrack:queued autoPlay:NO error:NULL]) {
             BOOL book=[[engine currentTrack] isBook];
             [engine setSpokenSpeed:book?listen->bookSpeed:listen->speed];
             if (resume) [engine seekToSeconds:pendingPosition];
@@ -1790,6 +1846,7 @@ static BOOL isBookPath(NSString *file) {
     }
     NSString *view=[defaults stringForKey:@"StartView"];
     if ([view isEqual:@"songs"] || [view isEqual:@"inspector"]) activeSection=LMViewAllSongs;
+    if ([view isEqual:@"services"]) activeSection=LMViewServices;
     if ([view isEqual:@"books"]) activeSection=LMViewBooks;
     if ([view isEqual:@"albums"]) activeSection=LMViewAlbums;
     if ([view isEqual:@"artists"]) activeSection=LMViewArtists;
@@ -1833,13 +1890,19 @@ static BOOL isBookPath(NSString *file) {
 }
 - (void)closePlayer:(id)sender { [[NSApp keyWindow] performClose:sender]; }
 - (BOOL)windowShouldClose:(id)owner {
+    if (owner==serverWindow) return YES;
     if (![self saveState]) return NO;
     if (owner==window && worker && !transfer) [self cancelSource:nil];
     if (owner==mini && [engine isPlaying]) { [self performSelector:@selector(raisePlayer:) withObject:nil afterDelay:0]; return NO; }
     return YES;
 }
 - (void)windowWillClose:(NSNotification *)note {
+    if ([note object]==serverWindow) {
+        [[serverForm fieldForKey:@"secret"] setStringValue:@""];
+        return;
+    }
     if ([note object]!=window) return;
+    [serverWindow close];
     if (transfer) [self showTransfer:nil];
     if (!activity) return;
     // Until the shell exports live jobs, leave a modeless controller reachable.

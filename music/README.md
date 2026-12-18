@@ -6,6 +6,30 @@ Listen plays local music, DRM-free audiobooks, podcast episodes and live radio t
 
 Press **Ctrl+0** to return home. With an empty library, choose Podcasts, Radio, Audiobooks or Add Folder. After listening, home shows recent plays, the latest episodes from subscriptions, favorite stations and music from different albums. Arrows select a card and Return opens it. Double-click does the same. Starting a new source replaces Up Next. Use Play Next or Add to Queue for individual episodes.
 
+### Services and Now Playing
+
+**Ctrl+/** opens Services. Spotify, Apple Music, YouTube Music and Audible open their official sites in your default browser. Sign in there. Playback, regional availability, offline access, subscription requirements and browser support are up to the provider. Web sign-in and protected audio stay in that player. The offline preview never launches sites or connects to servers.
+
+Choose **Now Playing** from the desktop sound menu or press **Ctrl+;** in Listen. This independent player window works even when Listen is closed. It shows the active MPRIS player, title, artist, available artwork and supported transport controls. **Ctrl+P** toggles playback. Use **Output…** to open the shared sound settings. In Automatic mode the most recently started playing session wins. Choosing a player directs both the window and hardware keys to that session until you select Automatic, close the window or the player disappears. Some browsers expose only the active media tab. Missing artwork and unavailable seeking are expected for some players.
+
+The window closes on lock. Playback keys work while locked by default, with no track information in the key overlay. Clear **Allow playback keys while locked** to disable those commands while locked. The preference survives closing the window. Other applications control their own audio routing and responses to device loss.
+
+### Personal servers
+
+From Services choose a server and enter its trusted HTTPS address, including any base path. A certificate trusted by the system is required. Redirects are refused. Only one server is connected at a time. **Ctrl+F**, type and Return searches the server. Return on a song plays from the selected result. Use the Browse menu for page controls or **Disconnect Server** at narrow widths.
+
+* **Navidrome** uses your username and password with the [Subsonic API](https://www.navidrome.org/docs/developers/subsonic-api/). Each request uses a fresh salt. Enable compatible password authentication on the server.
+* **Jellyfin** exchanges your username and password for a session token. Music playback uses the original file. Neither music adapter requests transcoding. Lists load 100 songs at a time.
+* **Audiobookshelf** uses a bearer API token. Choose a book library, open a book and play a chapter. Listen uses the [Audiobookshelf API](https://api.audiobookshelf.org/) and requires file download permission for ranged playback. Search returns up to 100 matches. Bookmarks and position are local to Listen. Listen does not update the server’s listening history.
+
+Use **Disconnect** to stop that server’s stream and forget local credentials. Quit also clears the local session. Server-side tokens may remain valid. Manage those on the server. Listen keeps titles, media identifiers, queue entries and book progress locally for recovery. Reconnect to the same library before resuming. Listen never starts a saved stream on launch.
+
+### Official playback options
+
+The shipped integration uses the provider’s player and desktop MPRIS controls where available. [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist) offers Linux playback and optional local control for personal integrations. Spotify instructs developers to send users to its own download page and prohibits redistributing the binary. A future opt-in adapter could control an independently installed player after [Spotify policy](https://developer.spotify.com/policy) review. Listen does not install or launch Soloist.
+
+[MusicKit](https://developer.apple.com/musickit/) provides web playback with subscriber authorization. A hosted integration would need a registered media identifier, [signed developer tokens](https://developer.apple.com/documentation/applemusicapi/generating-developer-tokens), secure key management and playback testing in the target browser. The desktop package ships no provider keys or web playback SDK. There is no native subscription catalogue, DRM decryption or cross-service queue.
+
 ### Audiobooks
 
 Press **Ctrl+8** and choose **Add Book** for a single file or **Add Folder** for a book split across files. The installed launcher also accepts a folder or M4B file, for example `lumen-listen "/path/to/book folder"`. Listen reads M4B, M4A, MP3, FLAC, Ogg, Opus and WAV files in place. Folder imports include subfolders and sort numbers naturally so chapter 2 precedes chapter 10. Embedded chapter names and times take precedence. Files without chapters each form one chapter. The first file supplies the author and narrator when tagged. Listen uses the composer tag as a fallback for narration.
@@ -51,13 +75,13 @@ Listen accepts RSS feeds with audio enclosures and keeps up to 100 episodes per 
 
 Listen requests a non-movable output stream before submitting PCM. Automatic track changes and seeks retain the sink name, index and port. Losing the stream or changing its port pauses playback. Choose an output in Sound & Media and explicitly resume. There is no automatic fallback to ALSA, another sink or silence during personal playback. A server that retasks a port on the same sink can deliver samples before reporting a change. Separate sink removal is tested. Physical jack switching and PipeWire policy need hardware verification.
 
-The shell chooses one MPRIS player for each hardware key. Listen publishes playback state, title, artist and transport capabilities. Raise returns to the library. The shell does not yet display LumenKit activities in its notification panel.
+The shell chooses one MPRIS player for each hardware key. Listen publishes playback state, occurrence identity, title, artist, generated artwork, duration, position and transport capabilities. Raise returns to the library. The shell does not yet display LumenKit activities in its notification panel.
 
 ## Build and verify
 
 Run `bash music/run build` or `./lumen listen-test` from the project root with the desktop image available. The standalone build uses GNUstep, libsndfile, TagLib C bindings, libpulse and GIO. The isolated Python helper uses defusedxml, PyAV and FFmpeg’s ffprobe for local book metadata. It sends decoded PCM to the same output engine as local tracks. The test image includes PulseAudio, Orca and pyatspi. It receives no host audio sockets or devices.
 
-A loopback-only fixture server supplies directory searches, subscriptions, chapter data, radio metadata and audio. The test stops the server before checking downloaded playback after restart. The test synthesizes a chaptered M4B, a multipart MP3 book and FLAC, Ogg and WAV tracks, runs decoder and playlist checks, then starts a private Wayland session. It records both null-sink monitors, removes the headphone sink and checks the speaker monitor for silence. It also tests duplicate reorder, keyboard and pointer commands, AT-SPI slider actions, Orca focus, media keys with a focused paused video fixture, close, reopen, recovery and failed writes. Look under `build/music/` for captures and logs. Orca runs with speech and braille disabled.
+A loopback-only fixture server supplies directory searches, subscriptions, chapter data, radio metadata, all three personal server protocols and audio. A disposable browser handler records the four official URLs without visiting them. Tests exercise app and desktop playback, stale seeks, lock-marker privacy, secret masking, authentication recovery, range reads and multipart streaming. The test stops the server before checking downloaded playback after restart. The test synthesizes a chaptered M4B, a multipart MP3 book and FLAC, Ogg and WAV tracks, runs decoder and playlist checks, then starts a private Wayland session. It records both null-sink monitors, removes the headphone sink and checks the speaker monitor for silence. It also tests duplicate reorder, keyboard and pointer commands, AT-SPI slider actions, Orca focus, media keys with a focused paused video fixture, close, reopen, recovery and failed writes. Look under `build/music/` for captures and logs. Orca runs with speech and braille disabled.
 
 Local music file coverage depends on libsndfile. Typical builds support FLAC, Ogg Vorbis, Opus, MP3, WAV, AIFF and AU. The separate audiobook decoder supports unprotected AAC in M4B and M4A. Sleeves are deterministic drawings based on album, book, station or show names.
 

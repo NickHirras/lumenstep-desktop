@@ -65,6 +65,14 @@ class ControlTests(unittest.TestCase):
         self.indicator('network')
         self.settings.show.assert_called_once_with()
 
+    def test_now_playing_closes_panel_once(self):
+        self.indicator('sound')
+        event = dict(kind='mediaControls', serial=1, action='playing')
+        self.controls.dispatch(event)
+        self.controls.dispatch(event)
+        self.desktop.media_keys.playing.show.assert_called_once_with()
+        self.assertIsNone(self.controls.output)
+
     def test_media_edits_and_stale_devices(self):
         self.indicator('sound')
         kind, = self.layers.send.call_args.args
@@ -240,6 +248,17 @@ class ControlIntegration(unittest.TestCase):
             self.assertEqual(set_volume.call_count, 3)
             subprocess.run(['wtype', '-s', '80', '-k', 'Escape'], check=True)
             pump(2, lambda: layers.controls.output is None)
+
+            # From a fresh panel, travel backwards through Settings to Now Playing.
+            with patch.object(desktop.media_keys.playing, 'show') as show:
+                layers.controls.dispatch(dict(kind='panelIndicator', key='sound', x=450, button=1,
+                                              output=right['name']))
+                pump(5, card_visible)
+                subprocess.run(['wtype', '-s', '120', '-k', 'Up', '-s', '100', '-k', 'Up',
+                                '-s', '100', '-k', 'Return'], check=True)
+                pump(2, lambda: show.called)
+                show.assert_called_once_with()
+                self.assertIsNone(layers.controls.output)
 
         picked = []
         layers.controls.start_pick('selection', [], outputs, picked.append)

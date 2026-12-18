@@ -377,7 +377,7 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
         [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(b,4,4)] fill];
         [ink set];
         mediaSymbol([self tag]/3,NSMakePoint(NSMidX(b),NSMidY(b)),muted,1-motion.press.value*LMSpringCompression);
-    } else if ([self tag] == 8) {
+    } else if ([self tag] == 8 || [self tag] == 9) {
         mediaText([self title], NSInsetRect(b,LMSpace3,0), LMTypeActionSize,YES,
                   enabled ? LMColorAccentText() : LMColorMuted());
     } else if ([self tag] == 7) {
@@ -456,7 +456,7 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
     NativeControls *owner;
     NSArray *sections;
     int serial, anchor, picker, first;
-    NSControl *rows[9];
+    NSControl *rows[10];
     LMPeakMeter *meter;
     MediaList *list;
     MediaButton *hover, *pressed;
@@ -518,14 +518,15 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
     self = [super initWithFrame:NSMakeRect(0,0,2,2)];
     owner = controller;
     picker = -1;
-    for (int i=0; i<9; i++) {
+    for (int i=0; i<10; i++) {
         Class cls = i==1 || i==4 ? [LMLevelSlider class] :
             i==2 || i==5 || i==6 ? [MediaRoute class] : [MediaButton class];
         NSControl *row = [[cls alloc] initWithFrame:NSMakeRect(0,0,LMSizePopover,LMSizeRow)];
         [row setTarget:self]; [row setAction:@selector(activate:)]; [row setTag:i];
         [self addSubview:row]; rows[i] = row; [row release];
     }
-    [(NSButton *)rows[7] setTitle:@"Sound settings…"];
+    [(NSButton *)rows[9] setTitle:@"Now Playing"];
+    [(NSButton *)rows[7] setTitle:@"Settings…"];
     meter = [[LMPeakMeter alloc] initWithFrame:NSZeroRect];
     [meter setToolTip:@"Microphone signal"];
     [self addSubview:meter]; [meter release];
@@ -586,7 +587,8 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
         lines[i] = y;
         y += gap;
     }
-    [rows[7] setFrame:NSMakeRect(x,y,w,LMSizeRow)];
+    [rows[9] setFrame:NSMakeRect(x,y,w/2,LMSizeRow)];
+    [rows[7] setFrame:NSMakeRect(x+w/2,y,w/2,LMSizeRow)];
     NSRect oldCard = card;
     CGFloat top = LMSizePanel+LMSpace2;
     card = NSMakeRect(left,top,width,y+LMSizeRow+gap-top);
@@ -720,7 +722,8 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
 - (void)activate:(NSControl *)sender {
     if (![sender isEnabled] || (sender==rows[8] && [sender isHidden])) return;
     int tag = [sender tag], i = tag/3;
-    if (sender == rows[8]) {
+    if (sender == rows[9]) [owner close:@"playing"];
+    else if (sender == rows[8]) {
         NSDictionary *source = [self section:1];
         [self send:number(source,@"testing") ? @"stopTest" : @"test" section:1
             device:[source objectForKey:@"selected"] value:[source objectForKey:@"instance"]];
@@ -749,7 +752,7 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
         for (NSControl *option in [list subviews])
             if ([option isEnabled] && ![option isHidden] && NSPointInRect(point,[option frame])) return option;
     }
-    for (int i=0; i<9; i++)
+    for (int i=0; i<10; i++)
         if (![rows[i] isHidden] && [rows[i] isEnabled] && NSPointInRect(p,[rows[i] frame])) return rows[i];
     return nil;
 }
@@ -809,8 +812,8 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
             int dir = c==NSUpArrowFunctionKey || c==NSBackTabCharacter ||
                 (c=='\t' && ([event modifierFlags]&NSShiftKeyMask)) ? -1 : 1;
             NSArray *options = [list subviews];
-            int order[] = {0,1,2,3,4,8,5,6,7};
-            int count = picker<0 ? 9 : (int)[options count];
+            int order[] = {0,1,2,3,4,8,5,6,9,7};
+            int count = picker<0 ? 10 : (int)[options count];
             int index = -1;
             if (picker<0) {
                 for (int j=0; j<count; j++) if (rows[order[j]]==target) index = j;

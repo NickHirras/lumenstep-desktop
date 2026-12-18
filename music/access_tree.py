@@ -18,5 +18,5 @@ def visit(item):
             visit(child)
 
 for app in spi.Registry.getDesktop(0):
-    if 'listen' in app.name.lower():
+    if 'listen' in app.name.lower() or 'nowplaying' in app.name.lower().replace(' ', ''):
         visit(app)

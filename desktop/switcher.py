@@ -48,6 +48,7 @@ BUILTIN_APPS: dict[str, tuple[str, str]] = {
     'LumenStore': ('Store', 'Store'),
     'LumenPreview': ('Preview', 'preview'),
     'LumenReader': ('Reader', 'reader'),
+    'LumenNowPlaying': ('Now Playing', 'music'),
     'LumenListen': ('Listen', 'music'),
     'LumenCamera': ('Camera', 'camera'),
     'LumenFonts': ('Fonts', 'fonts'),

@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """One bounded lookup, download or decoder per child. Requests arrive on stdin."""
+import contextlib
+import io
 import email.utils
 import hashlib
 import html
@@ -380,22 +382,235 @@ def book(root):
                 narrator=narrator, duration=offset, parts=parts, chapters=chapters)
 
 
-def decode(item, path, start, speed):
+class LibraryServer:
+    """One user-selected HTTPS origin. Never follow redirects or media URLs."""
+    def __init__(self, account):
+        if DEMO:
+            raise ValueError()
+        self.account = account.copy()
+        self.kind = account['service']
+        self.base = check(account['address'].rstrip('/'))
+        self.fixture = (TEST and self.base.hostname == '127.0.0.1'
+                        and self.base.port == urlsplit(TEST).port and self.base.scheme == 'http')
+        if (self.base.scheme != 'https' and not self.fixture) or self.base.query or self.base.fragment:
+            raise ValueError()
+        if self.kind not in ('Navidrome', 'Jellyfin', 'Audiobookshelf'):
+            raise ValueError()
+        if self.kind == 'Jellyfin' and 'token' not in account:
+            response = self.json('/Users/AuthenticateByName',
+                                 body=dict(Username=account['user'], Pw=self.account.pop('secret')))
+            self.account.update(token=response['AccessToken'], uid=response['User']['Id'])
+        self.key = identity(json.dumps([self.kind, self.base.geturl(), account.get('user', '')]))
+
+    def open(self, path, params=None, body=None, offset=None):
+        headers = {'User-Agent': 'LumenStep Listen/1'}
+        params = dict(params or {})
+        account = self.account
+        if self.kind == 'Navidrome':
+            salt = os.urandom(16).hex()
+            token = hashlib.md5((account['secret'] + salt).encode()).hexdigest()
+            params.update(u=account['user'], t=token, s=salt, v='1.16.1', c='Listen', f='json')
+        elif self.kind == 'Jellyfin':
+            headers['Authorization'] = ('MediaBrowser Client="Listen", Device="LumenStep", '
+                                        f'DeviceId="{account["device"]}", Version="1"')
+            if 'token' in account:
+                headers['Authorization'] += f', Token="{account["token"]}"'
+        else:
+            headers['Authorization'] = 'Bearer ' + account['secret']
+        if offset is not None:
+            headers['Range'] = f'bytes={offset}-'
+        if body is not None:
+            headers['Content-Type'] = 'application/json'
+            body = json.dumps(body).encode()
+        connection = http.client.HTTPConnection if self.fixture else http.client.HTTPSConnection
+        with contextlib.closing(connection(self.base.hostname, self.base.port, timeout=12)) as client:
+            uri = self.base.path + path + ('?' + urlencode(params) if params else '')
+            headers['Connection'] = 'close'
+            client.request('POST' if body else 'GET', uri, body, headers)
+            response = client.getresponse()
+            if response.status not in (200, 206):
+                response.close()
+                raise ValueError()
+            return response
+
+    def json(self, path, params=None, body=None):
+        with self.open(path, params, body) as response:
+            raw = response.read(8388609)
+            if len(raw) > 8388608:
+                raise ValueError()
+            return json.loads(raw)
+
+    def row(self, kind, key, title, artist='', duration=0, **extra):
+        key = identifier(key)
+        if not math.isfinite(duration) or not 0 <= duration <= 864000:
+            raise ValueError()
+        return dict(kind=kind, url='', server=self.key, remote=key, service=self.kind,
+                    id=identity(self.key + ':' + kind + ':' + key), title=clean(title) or 'Untitled',
+                    artist=clean(artist), duration=duration, **extra)
+
+    def browse(self, term, item, page):
+        limit = 100
+        offset = page * limit
+        if self.kind == 'Navidrome':
+            reply = self.json('/rest/search3.view', dict(query=term, songCount=limit,
+                              songOffset=offset, artistCount=0, albumCount=0))['subsonic-response']
+            if reply['status'] != 'ok':
+                raise ValueError()
+            return [self.row('song', r['id'], r['title'], r.get('artist'), r.get('duration', 0),
+                             album=clean(r.get('album'))) for r in (reply.get('searchResult3') or {}).get('song', [])]
+        if self.kind == 'Jellyfin':
+            rows = self.json('/Items', dict(UserId=self.account['uid'], Recursive='true',
+                             IncludeItemTypes='Audio', Limit=limit, StartIndex=offset,
+                             SortBy='SortName', SearchTerm=term))['Items']
+            return [self.row('song', r['Id'], r['Name'], ', '.join(r.get('Artists') or []),
+                             r.get('RunTimeTicks', 0)/1e7, album=clean(r.get('Album'))) for r in rows]
+        if not item:
+            return [self.row('shelf', r['id'], r['name'], 'Audiobook library')
+                    for r in self.json('/api/libraries')['libraries'] if r.get('mediaType') == 'book']
+        key = identifier(item['remote'])
+        if item['kind'] == 'volume':
+            return [self.expand(key)]
+        if term:
+            result = self.json(f'/api/libraries/{key}/search', dict(q=term, limit=limit))
+            rows = [r['libraryItem'] for r in result.get('book', [])]
+        else:
+            rows = self.json(f'/api/libraries/{key}/items', dict(limit=limit, page=page,
+                             sort='media.metadata.title'))['results']
+        return [self.volume(r) for r in rows]
+
+    def volume(self, item):
+        meta = item['media']['metadata']
+        author = meta.get('authorName') or ', '.join(a['name'] for a in meta.get('authors', []))
+        return self.row('volume', item['id'], meta['title'], author)
+
+    def expand(self, key):
+        item = self.json(f'/api/items/{key}', dict(expanded=1))
+        book = self.volume(item)
+        media = item['media']
+        total = 0.
+        parts = []
+        # Expanded audio tracks can carry only a playback URL. Use the
+        # indexed file list for inodes and ignore server-supplied URLs.
+        files = media.get('audioFiles') or media['tracks']
+        for track in sorted(files, key=lambda entry: entry.get('index', 0)):
+            if track.get('exclude') or track.get('isExcluded'):
+                continue
+            duration = float(track['duration'])
+            if duration <= 0 or not math.isfinite(duration) or total + duration > 864000:
+                raise ValueError()
+            parts.append(dict(ino=identifier(str(track['ino'])), start=total, duration=duration))
+            total += duration
+        if not parts or len(parts) > 2000:
+            raise ValueError()
+        cuts = {float(c['start']): clean(c.get('title')) for c in media.get('chapters', [])
+                if 0 <= float(c['start']) < total}
+        if not cuts:
+            cuts = {p['start']: '' for p in parts}
+        cuts.setdefault(0., '')
+        times = sorted(cuts) + [total]
+        chapters = [dict(start=t, end=times[i+1], title=cuts[t] or f'Chapter {i+1}', id=f'chapter-{i}')
+                    for i, t in enumerate(times[:-1])]
+        meta = media['metadata']
+        narrator = meta.get('narratorName') or ', '.join(meta.get('narrators') or [])
+        return self.row('book', key, book['title'], book['artist'], total, parts=parts,
+                        chapters=chapters, narrator=clean(narrator))
+
+    def stream(self, item, part=None):
+        if self.key != item['server']:
+            raise ValueError()
+        key = identifier(item['remote'])
+        if self.kind == 'Navidrome':
+            return RangeStream(self, '/rest/stream.view', dict(id=key, format='raw'))
+        if self.kind == 'Jellyfin':
+            return RangeStream(self, f'/Audio/{key}/stream', dict(static='true'))
+        return RangeStream(self, f'/api/items/{key}/file/{identifier(part["ino"])}/download', {})
+
+
+def identifier(value):
+    if not re.fullmatch(r'[a-zA-Z0-9_-]{1,256}', value):
+        raise ValueError()
+    return value
+
+
+class RangeStream(io.RawIOBase):
+    """Keep one HTTP response open for sequential reads. Reopen only on a seek."""
+    def __init__(self, server, path, params):
+        self.server, self.path, self.params = server, path, params
+        self.offset = 0
+        self.response = None
+        self.size = None
+        self.reopen()
+
+    def reopen(self):
+        response = self.server.open(self.path, self.params, offset=self.offset)
+        self.response = response
+        if response.status == 206:
+            span = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', response.getheader('Content-Range', ''))
+            if not span or int(span[1]) != self.offset or int(span[2])+1 != int(span[3]):
+                raise ValueError()
+            self.size = int(span[3])
+        elif self.offset:
+            raise ValueError()
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return self.size is not None
+
+    def tell(self):
+        return self.offset
+
+    def read(self, size=-1):
+        if self.offset == self.size:
+            return b''
+        if self.response is None:
+            self.reopen()
+        chunk = self.response.read(size)
+        if not chunk and self.size is not None and self.offset < self.size:
+            raise OSError()
+        self.offset += len(chunk)
+        return chunk
+
+    def seek(self, offset, whence=0):
+        if not self.seekable():
+            raise OSError()
+        target = (0, self.offset, self.size)[whence] + offset
+        if not 0 <= target <= self.size:
+            raise OSError()
+        if target != self.offset and self.response:
+            self.response.close()
+            self.response = None
+        self.offset = target
+        return target
+
+    def close(self):
+        if self.response:
+            self.response.close()
+        super().close()
+
+
+def decode(item, path, start, speed, account=None):
+    server = LibraryServer(account) if 'server' in item else None
     if item['kind'] == 'book':
         for part in item['parts']:
             local = max(0., start - part['start'])
             if round(local * 48000) >= round(part['duration'] * 48000):
                 continue
-            file = Path(part['file'])
-            if not file.is_file() or revision(file) != part['revision']:
-                raise ValueError()
-            with file.open('rb') as source:
+            if server:
+                stream = server.stream(item, part)
+            else:
+                file = Path(part['file'])
+                if not file.is_file() or revision(file) != part['revision']:
+                    raise ValueError()
+                stream = file.open('rb')
+            with stream as source:
                 # Honor the indexed part boundaries across encoder padding
                 # and tempo filter latency, even for books with many files.
                 frames = round((part['duration'] - local) * 48000 / speed)
                 decode_source(source, local, speed, frames)
     else:
-        with source_for(item, path) as source:
+        with (server.stream(item) if server else source_for(item, path)) as source:
             decode_source(source, start, speed)
     # Only a clean end has a trailing byte after the complete stereo frames.
     sys.stdout.buffer.write(b'!')
@@ -410,7 +625,7 @@ def decode_source(source, start, speed, remaining=None):
         skip = int(start * 48000)
         # Seek near the requested time, then trim from the first actual PTS.
         # Long books must not decode hours of discarded audio to resume.
-        seeking = remaining is not None and start > 2
+        seeking = start > 2 and (remaining is not None or isinstance(source, RangeStream)) and source.seekable()
         origin = stream.start_time or 0
         if seeking:
             container.seek(origin + int((start - 1) / stream.time_base), stream=stream)
@@ -479,6 +694,10 @@ def decode_source(source, start, speed, remaining=None):
 
 def run(request):
     action = request['action']
+    if action == 'server':
+        server = LibraryServer(request['account'])
+        rows = server.browse(request['term'], request['item'], request['page'])
+        return dict(account=server.account, server=server.key, records=rows, page=request['page'])
     if action == 'book':
         return [book(request['term'])]
     if action == 'samples':
@@ -508,7 +727,7 @@ def run(request):
             download(item, path)
         return []
     if action == 'decode':
-        decode(item, path, request['start'], request['speed'])
+        decode(item, path, request['start'], request['speed'], request.get('account'))
         return None
     raise ValueError()
 

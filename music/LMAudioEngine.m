@@ -70,7 +70,7 @@ static void startDecoder(LMAudioImpl *st, LMTrack *track) {
     st->timeout=outputClock()+35;
     st->elapsed=st->currentFrame;
     st->decoder=sourceWorker([NSDictionary dictionaryWithObjectsAndKeys:
-        @"decode",@"action",[track source],@"item",[track cacheDirectory],@"directory",
+        @"decode",@"action",[track account]?:[NSDictionary dictionary],@"account",[track source],@"item",[track cacheDirectory],@"directory",
         [NSNumber numberWithDouble:st->currentFrame/48000.],@"start",
         [NSNumber numberWithDouble:st->live?1:st->speed],@"speed",nil]);
 }
@@ -313,7 +313,7 @@ notify: {
     } else {
         if ([delegate respondsToSelector:@selector(audioEngine:didEncounterError:)])
             [delegate audioEngine:self didEncounterError:st->streamError?
-                ([currentTrack isBook]?@"Book unavailable · Restore the files or add the book again":@"Stream unavailable · Check connection or source, then retry"):[NSString stringWithFormat:
+                ([[currentTrack source] objectForKey:@"server"]?@"Stream unavailable · Reconnect in Services or check server access":[currentTrack isBook]?@"Book unavailable · Restore the files or add the book again":@"Stream unavailable · Check connection or source, then retry"):[NSString stringWithFormat:
                 @"%@ unavailable · Check output, then Resume",activeDriverName]];
         [self _notifyStateChanged];
     }
@@ -346,6 +346,7 @@ notify: {
     pthread_mutex_lock(&st->lock);
     closeStreamsLocked(st);
     st->remote=[track source]!=nil; st->live=[track isStation];
+    if (![track isSpoken]) st->speed=1;
     if (st->remote && autoPlay) startDecoder(st,track);
     st->framesRendered=0;
     st->sf = newSF;

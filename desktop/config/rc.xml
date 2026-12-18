@@ -68,6 +68,13 @@
     <windowRule identifier="LumenReader" title="Lumen Reader">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="LumenNowPlaying" title="Now Playing">
+      <action name="SetDecorations" decorations="border"/>
+      <action name="ToggleAlwaysOnTop"/>
+    </windowRule>
+    <windowRule identifier="LumenListen" title="Connect to Library">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="LumenListen" title="Listen">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

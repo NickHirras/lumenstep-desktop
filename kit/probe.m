@@ -306,6 +306,11 @@ static void forms(void) {
     [review cancel:nil];
     [review cancel:nil];
     assert(contact->cancellations == 1 && [name currentEditor]);
+    NSTextField *secret=[form addSecureField:@"secret" label:@"Password" help:@"" remedy:@"Enter password."];
+    assert([[secret cell] isKindOfClass:[NSSecureTextFieldCell class]]);
+    assert(![[form stringForKey:@"secret"] length]);
+    [secret setStringValue:@"  spaces  "];
+    assert([[form stringForKey:@"secret"] isEqual:@"  spaces  "]);
     [form release]; [owner release];
 
     for (int i=0; i<32; i++) {

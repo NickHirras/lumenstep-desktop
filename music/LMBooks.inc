@@ -73,6 +73,7 @@
     if (time>=[openBook duration]) { [self showToast:@"This bookmark is past the end of this edition"]; return; }
     if (![[openBook path] isEqual:[[engine currentTrack] path]])
         [self loadIndex:0 context:[NSArray arrayWithObject:openBook] play:NO];
+    if (![[openBook path] isEqual:[[engine currentTrack] path]]) return;
     [error release]; error=nil;
     generation++; [engine seekToSeconds:time];
     if (![engine isPlaying]) [engine play];

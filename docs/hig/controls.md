@@ -212,7 +212,7 @@ Use project frame boundaries for precision edits. At 25 frames per second the ra
 
 When playback continues after the last window closes, expose these commands in [Activities](README.md#activities). Pause saves the queue and position before [automatic exit](README.md#purposeful-lifetime).
 
-**Hardware keys.** Route each key once through the [shell](../../desktop/media_keys.py) to the most recently started still-playing controllable session. Otherwise use the last controlled paused session. When recency is unavailable break ties by stable bus name within a state. Respect [MPRIS capabilities](https://specifications.freedesktop.org/mpris/latest/Player_Interface.html). Disable unavailable commands. Never forward a rejected key to a second player. Menus and player controls use the same command state.
+**Hardware keys.** In automatic mode, route each key once through the [shell](../../desktop/media_keys.py) to the most recently started still-playing controllable session. Otherwise use the last controlled paused session. When recency is unavailable break ties by stable bus name within a state. Respect [MPRIS capabilities](https://specifications.freedesktop.org/mpris/latest/Player_Interface.html). Disable unavailable commands. Never forward a rejected key to a second player. An explicit choice in [Now Playing](media-controls.md#now-playing) overrides automatic routing for the lifetime of the selected session and window. Menus and player controls use the same command state.
 
 Coordinate with the audio service to pause private playback before unexpected headphone loss can route it to speakers. Keep the queue and position. Identify the lost output beside Resume. Reconnection and restart stay silent until explicit playback.
 

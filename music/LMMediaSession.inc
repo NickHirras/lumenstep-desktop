@@ -11,6 +11,26 @@ typedef struct {
     LMPlaybackState previous;
 } MusicSession;
 
+static void sleeve(NSRect rect, LMTrack *t, CGFloat radius);
+
+static NSString *sessionTrack(LMMusicController *c) {
+    return [NSString stringWithFormat:@"/org/mpris/MediaPlayer2/track/t%lu",(unsigned long)c->generation];
+}
+static NSString *sessionArtwork(LMTrack *track) {
+    static NSString *last, *uri;
+    if (![[track path] isEqual:last]) {
+        [last release]; last=[[track path] copy];
+        NSImage *image=[[NSImage alloc] initWithSize:NSMakeSize(128,128)];
+        [image lockFocus];
+        sleeve(NSMakeRect(0,0,128,128),track,0);
+        NSBitmapImageRep *rep=[[NSBitmapImageRep alloc] initWithFocusedViewRect:NSMakeRect(0,0,128,128)];
+        [image unlockFocus]; [image release];
+        NSData *png=[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
+        [rep release]; [uri release];
+        uri=png?[[@"data:image/png;base64," stringByAppendingString:[png base64EncodedStringWithOptions:0]] copy]:nil;
+    }
+    return uri;
+}
 static GVariant *property(GDBusConnection *bus,const gchar *sender,const gchar *path,const gchar *interface,
                           const gchar *name,GError **error,gpointer data) {
     LMMusicController *c=data;
@@ -18,10 +38,17 @@ static GVariant *property(GDBusConnection *bus,const gchar *sender,const gchar *
     LMTrack *track=[engine currentTrack];
     if (!strcmp(name,"Identity")) return g_variant_new_string("Listen");
     if (!strcmp(name,"PlaybackStatus")) return g_variant_new_string([engine isPlaying]?"Playing":[engine isPaused]?"Paused":"Stopped");
+    if (!strcmp(name,"Position")) return g_variant_new_int64([engine positionSeconds]*G_USEC_PER_SEC);
+    if (!strcmp(name,"CanSeek")) return g_variant_new_boolean(track && ![track isStation] && [engine durationSeconds]>0);
     if (!strcmp(name,"Metadata")) {
         GVariantBuilder meta;
         g_variant_builder_init(&meta,G_VARIANT_TYPE_VARDICT);
         if (track) {
+            g_variant_builder_add(&meta,"{sv}","mpris:trackid",g_variant_new_object_path([sessionTrack(c) UTF8String]));
+            if ([engine durationSeconds]>0)
+                g_variant_builder_add(&meta,"{sv}","mpris:length",g_variant_new_int64([engine durationSeconds]*G_USEC_PER_SEC));
+            NSString *art=sessionArtwork(track);
+            if (art) g_variant_builder_add(&meta,"{sv}","mpris:artUrl",g_variant_new_string([art UTF8String]));
             g_variant_builder_add(&meta,"{sv}","xesam:title",g_variant_new_string([([engine liveTitle]?:[track title]) UTF8String]));
             const char *artists[]={[([engine liveTitle]?[track title]:[track artist]) UTF8String],NULL};
             g_variant_builder_add(&meta,"{sv}","xesam:artist",g_variant_new_strv(artists,-1));
@@ -38,6 +65,18 @@ static void method(GDBusConnection *bus,const gchar *sender,const gchar *path,co
                    const gchar *name,GVariant *params,GDBusMethodInvocation *call,gpointer data) {
     LMMusicController *c=data;
     if (!strcmp(name,"Raise")) [c raisePlayer:nil];
+    else if (!strcmp(name,"SetPosition") || !strcmp(name,"Seek")) {
+        const gchar *key=NULL;
+        gint64 usec;
+        if (!strcmp(name,"Seek")) g_variant_get(params,"(x)",&usec);
+        else g_variant_get(params,"(&ox)",&key,&usec);
+        double position=(double)usec/G_USEC_PER_SEC;
+        if (!key) position=MAX(0,position+[c->engine positionSeconds]);
+        if ((!key || !strcmp(key,[sessionTrack(c) UTF8String])) && ![[c->engine currentTrack] isStation] &&
+            position>=0 && position<[c->engine durationSeconds] && [c->engine seekToSeconds:position])
+            g_dbus_connection_emit_signal(bus,NULL,MPRIS_PATH,PLAYER_IFACE,"Seeked",
+                g_variant_new("(x)",(gint64)(position*G_USEC_PER_SEC)),NULL);
+    }
     else if (!strcmp(name,"Next")) [c nextTrack:nil];
     else if (!strcmp(name,"Previous")) [c previousTrack:nil];
     else if (!strcmp(name,"Stop")) [c stopPlayback:nil];
@@ -49,7 +88,7 @@ static void publishSession(MusicSession *session,LMMusicController *c) {
     if (!session) return;
     GVariantBuilder props;
     g_variant_builder_init(&props,G_VARIANT_TYPE_VARDICT);
-    const char *names[]={"PlaybackStatus","Metadata","CanGoNext","CanGoPrevious","CanPlay","CanPause",NULL};
+    const char *names[]={"PlaybackStatus","Metadata","CanGoNext","CanGoPrevious","CanPlay","CanPause","CanSeek",NULL};
     for (int i=session->previous==[c->engine state]?1:0;names[i];i++)
         g_variant_builder_add(&props,"{sv}",names[i],property(NULL,NULL,NULL,NULL,names[i],NULL,c));
     session->previous=[c->engine state];
@@ -66,6 +105,9 @@ static MusicSession *startSession(LMMusicController *c) {
         "<method name='Raise'/><property name='Identity' type='s' access='read'/>"
         "<property name='CanRaise' type='b' access='read'/></interface>"
         "<interface name='" PLAYER_IFACE "'><method name='Play'/><method name='PlayPause'/>"
+        "<method name='SetPosition'><arg type='o' direction='in'/><arg type='x' direction='in'/></method>"
+        "<method name='Seek'><arg type='x' direction='in'/></method><signal name='Seeked'><arg type='x'/></signal>"
+        "<property name='Position' type='x' access='read'/>"
         "<method name='Pause'/><method name='Stop'/><method name='Next'/><method name='Previous'/>"
         "<property name='PlaybackStatus' type='s' access='read'/><property name='Metadata' type='a{sv}' access='read'/>"
         "<property name='CanGoPrevious' type='b' access='read'/><property name='CanGoNext' type='b' access='read'/>"

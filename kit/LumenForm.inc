@@ -184,6 +184,17 @@ static void LMAnnounce(NSView *view, NSString *text) {
     return input;
 }
 
+- (NSTextField *)addSecureField:(NSString *)key label:(NSString *)label
+                          help:(NSString *)help remedy:(NSString *)remedy {
+    NSTextField *field=[self addField:key label:label required:YES value:@"" help:help remedy:remedy];
+    NSSecureTextFieldCell *cell=[[[NSSecureTextFieldCell alloc] initTextCell:@""] autorelease];
+    [cell setEditable:YES]; [cell setSelectable:YES]; [cell setBezeled:YES]; [cell setEchosBullets:YES];
+    [cell setScrollable:YES]; [cell setFont:[field font]];
+    [field setCell:cell];
+    [self refreshColors:nil];
+    return field;
+}
+
 - (CGFloat)arrangeWithWidth:(CGFloat)available {
     CGFloat inset = LMPageInset(NSWidth([self bounds]));
     CGFloat width = LMFormWidth(available, inset);

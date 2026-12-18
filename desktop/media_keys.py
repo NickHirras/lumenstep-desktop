@@ -114,6 +114,7 @@ ICON_SIZE = 26
 BAR_HEIGHT = 6
 
 VALID_ACTIONS = frozenset({
+    'now-playing',
     'volume-up',
     'volume-up-fine',
     'volume-down',
@@ -246,6 +247,7 @@ class MprisController:
         self._timeout_ms = timeout_ms
         self._last_bus_name: str | None = None
         self._started = {}
+        self.pinned = None
         self._watch = None
         if Gio is not None and GLib is not None and bus_getter is None:
             bus = self._bus()
@@ -322,6 +324,8 @@ class MprisController:
                 pass
 
             meta = props.get('Metadata') or {}
+            if not isinstance(meta, dict):
+                continue
             title = meta.get('xesam:title') if isinstance(meta.get('xesam:title'), str) else ''
             raw_artist = meta.get('xesam:artist')
             if isinstance(raw_artist, (list, tuple)):
@@ -342,9 +346,20 @@ class MprisController:
             })
         return players
 
+    def choose(self, players):
+        if self.pinned:
+            for player in players:
+                if player.get('owner') == self.pinned and player['can_control']:
+                    return player
+            self.pinned = None
+        return select_mpris_player(players, preferred=self._last_bus_name)
+
     def control(self, action: str) -> OsdState:
+        pinned = self.pinned
         players = self.discover_players()
-        target = select_mpris_player(players, preferred=self._last_bus_name)
+        target = self.choose(players)
+        if pinned and (not target or target.get('owner') != pinned):
+            return OsdState(icon='media-playback-start', title='Player unavailable', muted=True)
         if target is None:
             icon_map = {
                 'media-play-pause': 'media-playback-start',
@@ -781,6 +796,8 @@ class MediaKeys:
             lambda payload: power.send_seat_control(payload, self.runtime)
         )
         self.mpris = mpris or MprisController()
+        from now_playing import NowPlaying
+        self.playing = NowPlaying(self)
         self.osd = osd if osd is not None else (
             MediaOsd(desktop, surface_factory) if surface_factory is not None else None
         )
@@ -896,6 +913,8 @@ class MediaKeys:
             self._handle_kbd_backlight('down')
         elif action == 'kbd-brightness-toggle':
             self._handle_kbd_backlight('toggle')
+        elif action == 'now-playing':
+            self.playing.show()
         elif action.startswith('media-'):
             self._handle_mpris(action)
         elif action == 'display-settings':
@@ -1329,6 +1348,10 @@ class MediaKeys:
     # ---- MPRIS media playback ----
 
     def _handle_mpris(self, action: str) -> None:
+        locked = self.runtime / 'locked'
+        if locked.exists() and self.playing.preference.exists():
+            return
+
         def done(fut):
             try:
                 state = fut.result()
@@ -1339,7 +1362,8 @@ class MediaKeys:
                     subtitle='No active media player',
                     muted=True,
                 )
-            self._show_osd(state)
+            if not locked.exists():
+                self._show_osd(state)
 
         fut = self._pool.submit(self.mpris.control, action)
         if GLib is not None:
@@ -1370,6 +1394,7 @@ class MediaKeys:
             pass
         if self.osd is not None:
             self.osd.shutdown()
+        self.playing.close()
         if isinstance(self.mpris, MprisController):
             self.mpris.shutdown()
         self._pool.shutdown(wait=False)

@@ -98,6 +98,36 @@ class MediaKeyStepTests(unittest.TestCase):
         pct, rem = media_keys.step_kbd_backlight(30, 77, 255, 'up', 100)
         self.assertEqual((pct, rem), (40, 40))
 
+    def test_pinned_player_and_track_identity(self):
+        import now_playing
+        client = media_keys.MprisController(bus_getter=lambda: object())
+        client._call = mock.Mock()
+        props = dict(CanSeek=True, Position=0, CanPlay=False,
+                     Metadata={'mpris:trackid': '/track/one', 'mpris:length': 25000000})
+        first = dict(can_control=True, status='Paused', owner=':1.12', identity='Browser',
+                     title='Song', artist='Singer', capabilities=props)
+        second = dict(first, owner=':1.15', status='Playing')
+        players = [first, second]
+        self.assertIs(client.choose(players), second)
+        self.assertTrue(now_playing.perform(client, players, dict(action='select', owner=':1.12')))
+        self.assertIs(client.choose(players), first)
+        seek = dict(action='seek', track='/track/one', owner=':1.12', value=6)
+        self.assertFalse(now_playing.perform(client, players, dict(seek, action='toggle')))
+        self.assertFalse(now_playing.perform(client, players, dict(seek, value=26)))
+        self.assertFalse(now_playing.perform(client, players, dict(seek, track='/track/two')))
+        self.assertFalse(now_playing.perform(client, [second], seek))
+        client._call.assert_not_called()
+        self.assertTrue(now_playing.perform(client, players, seek))
+        self.assertEqual(client._call.call_args.args[-1].unpack(), ('/track/one', 6000000))
+        client.discover_players = mock.Mock(return_value=[second])
+        client._call.reset_mock()
+        client.control('media-play-pause')
+        client._call.assert_not_called()
+        self.assertIs(client.choose([second]), second)
+        self.assertIsNone(client.pinned)
+        self.assertFalse(now_playing.artwork('https://example.invalid/cover.png'))
+        self.assertFalse(now_playing.artwork('file:///etc/passwd'))
+
     def test_select_mpris_player_priority(self):
         players = [
             {'bus_name': 'org.mpris.MediaPlayer2.vlc', 'status': 'Stopped', 'can_control': True},
@@ -199,6 +229,18 @@ class MediaKeysControllerTests(unittest.TestCase):
             state_file=self.root / 'state.json',
         )
         self.addCleanup(self.ctrl.shutdown)
+
+    def test_locked_playback_privacy(self):
+        (self.runtime / 'locked').touch()
+        self.ctrl.playing.preference = self.root / 'disabled'
+        self.ctrl.playing.preference.touch()
+        with mock.patch.object(self.ctrl.mpris, 'control') as command:
+            self.ctrl.handle('media-next')
+            command.assert_not_called()
+            self.ctrl.playing.preference.unlink()
+            self.ctrl.handle('media-next')
+            command.assert_called_once_with('media-next')
+            self.assertFalse(self.osd.history)
 
     def test_volume_and_mute_actions_update_state_and_osd(self):
         self.assertTrue(self.ctrl.handle('volume-up'))

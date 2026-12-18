@@ -24,6 +24,7 @@ headphones() {
     pactl set-default-sink phones
 }
 headphones
+export LUMEN_NOW_PLAYING_BIN=/out/LumenNowPlaying.app/LumenNowPlaying
 python3 -u /desktop/shell.py >"$OUT/shell.log" 2>&1 &
 shell=$!
 Xvfb :72 -screen 0 800x600x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
@@ -50,7 +51,7 @@ click() {
     sleep .35
 }
 key() { wtype -k "$1"; sleep .22; }
-ctrl() { wtype -M ctrl -k "$1" -m ctrl; sleep .26; }
+ctrl() { wtype -s 80 -M ctrl -k "$1" -m ctrl; sleep .26; }
 shot() { sleep .28; grim "$OUT/music-$1.png"; }
 dump() { python3 /work/music/access_tree.py >"$OUT/$1.txt"; }
 state() {
@@ -98,7 +99,7 @@ ctrl 1
 ctrl i
 shot inspector
 ctrl i
-click 326 471
+click 326 507
 shot albums
 dump albums
 grep -q 'list box Albums' /out/albums.txt
@@ -230,7 +231,7 @@ wait "$pid"
 export LUMEN_PERSONAL=1 LUMEN_LISTEN_FIXTURES=http://127.0.0.1:17432 LUMEN_MUSIC_DATA_DIR=/tmp/Online
 python3 -B /work/music/test_sources.py >/out/fixture.log 2>&1 &
 server=$!
-for i in {1..30}; do test ! -f /tmp/listen-ready || break; sleep .1; done
+for i in {1..120}; do test ! -f /tmp/listen-ready || break; sleep .1; done
 test -f /tmp/listen-ready
 echo 'light 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
 unset LUMEN_REDUCED_MOTION
@@ -332,6 +333,7 @@ sleep .4
 shot listen
 ctrl q
 wait "$pid"
+source /work/music/services-test
 kill "$server"
 launch
 state Paused
@@ -389,7 +391,11 @@ click 762 240
 dump chapters
 grep -q 'Chapter The crossing, 0:12' /out/chapters.txt
 state Paused
+# Let the pointer button finish its action before sending the shortcut.
+sleep .35
 ctrl f
+dump chapter-focus
+grep -q 'entry Search chapters.*focused' /out/chapter-focus.txt
 wtype 'cross'
 key Return
 dump filteredbook
@@ -499,4 +505,4 @@ grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > "$OUT/focus.log
 grep -q 'Night Express' "$OUT/focus.log"
 grep -q 'Bookmark Harbor bell' "$OUT/focus.log"
 if grep -Ei 'exception|unrecognized selector|segfault' "$OUT/music-main.log"; then exit 1; fi
-echo "Listen passed on Wayland with AT-SPI, Orca focus, isolated outputs, media keys, podcasts, streaming radio, audiobooks, bookmarks, chapter sleep and offline recovery" > "$OUT/passed"
+echo "Listen passed on Wayland with AT-SPI, Orca focus, isolated outputs, media keys, podcasts, streaming radio, service links, personal servers, Now Playing, audiobooks, bookmarks, chapter sleep and offline recovery" > "$OUT/passed"

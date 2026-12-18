@@ -541,7 +541,7 @@ class _DevicePicker:
 class MediaPopover:
     """Top-panel Media Controls popover: Output, Input, and Webcam selection + volume & mute."""
 
-    def __init__(self, anchor, *, on_volume, on_mute, on_device, on_settings, on_test=None):
+    def __init__(self, anchor, *, on_volume, on_mute, on_device, on_settings, on_test=None, on_playing=None):
         self.anchor = anchor
         self.on_volume = on_volume
         self.on_mute = on_mute
@@ -620,7 +620,15 @@ class MediaPopover:
         self.settings_button = Gtk.Button(label='Sound settings…')
         self.settings_button.get_style_context().add_class('media-settings-btn')
         self.settings_button.connect('clicked', self._settings)
-        root.pack_start(self.settings_button, False, False, 0)
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        if on_playing:
+            playing = Gtk.Button(label='Now Playing')
+            playing.get_style_context().add_class('media-settings-btn')
+            playing.connect('clicked', lambda *_: (self.popdown(), on_playing()))
+            footer.pack_start(playing, True, True, 0)
+            self.settings_button.set_label('Settings…')
+        footer.pack_start(self.settings_button, True, True, 0)
+        root.pack_start(footer, False, False, 0)
 
         # Convenient aliases for tests and callers
         self.output_scale = self.scales['sink']

@@ -194,6 +194,7 @@ class Settings:
             on_device=self.set_media_device,
             on_test=self.test_microphone,
             on_settings=lambda: self.show(1),
+            on_playing=lambda: self.desktop.media_keys.playing.show(),
         )
         self.popover = self.media_popover.popover
         self._panel_keyboard = None

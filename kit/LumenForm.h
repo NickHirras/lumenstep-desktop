@@ -31,6 +31,8 @@
       resultExample:(NSString *)example delegate:(id<LMFormDelegate>)delegate;
 - (NSTextField *)addField:(NSString *)key label:(NSString *)label required:(BOOL)required
                     value:(NSString *)value help:(NSString *)help remedy:(NSString *)remedy;
+- (NSTextField *)addSecureField:(NSString *)key label:(NSString *)label
+                          help:(NSString *)help remedy:(NSString *)remedy;
 - (NSTextField *)fieldForKey:(NSString *)key;
 - (NSString *)stringForKey:(NSString *)key;
 - (void)setTextScale:(CGFloat)scale touch:(BOOL)coarse;

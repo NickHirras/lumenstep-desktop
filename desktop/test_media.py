@@ -282,8 +282,13 @@ class MediaPopoverWidgetTests(unittest.TestCase):
             on_mute=lambda k, m: events.append(('mute', k, m)),
             on_device=lambda k, d: events.append(('dev', k, d)),
             on_settings=lambda: events.append(('settings',)),
+            on_playing=lambda: events.append(('playing',)),
         )
 
+        playing, settings = pop.settings_button.get_parent().get_children()
+        playing.clicked()
+        self.assertEqual(events.pop(), ('playing',))
+        self.assertIs(settings, pop.settings_button)
         for control in (*pop.scales.values(), *pop.mute_buttons.values()):
             self.assertFalse(control.get_sensitive())
             self.assertLess(control.get_opacity(), 1.0)

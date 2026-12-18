@@ -22,7 +22,16 @@ Opening the panel reads metadata only. Exclude playback monitors. The camera cho
 
 The percentage describes configured gain. Show measured signal separately, only during the test. Use [LMPeakMeter](../../kit/LumenTransport.h) with linear, normalized peak observations. Rise immediately, decay a full scale in 650 ms and hold the peak marker for 450 ms before decay. With reduced motion show the sampled level directly. Reset when measurement ends. Keep missing data distinct from silence and avoid announcing each sample.
 
+## Now Playing
+
+Keep a single independent transport window reachable from either sound menu renderer. Display the current player and allow an explicit choice among controllable MPRIS sessions. Automatic routing resumes on dismissal or player loss. Address the unique player owner and bind the time rail to that owner and track. Discard a stale seek. Keep unavailable commands disabled and reserve space for status. Never fetch artwork from the network on behalf of a player.
+
+Close the window on lock and suppress identifying feedback. Offer a persistent choice to disable playback keys while locked. Keep output changes in the shared device chooser. Switching players must never start, pause or reroute audio by itself.
+
 ## Acceptance
+
+* Start two players, pin the paused one and verify only that player receives the next key. Change tracks during a seek and remove the selected player during a command. Verify no redirected command. Lock with keys allowed and disabled and check privacy in both cases.
+* Enter a fixture password in a secure form. Verify keyboard order, masking, validation and the AT-SPI password role. Inspect the tree and saved state for the fixture string after dismissal.
 
 * Present four Radeon outputs, including one unavailable port, alongside a USB device. The first words distinguish all routes. Reorder them during selection and check the committed ID.
 * Drag, reverse and release. Repeat while changing the default. Check for one write in the first case and none in the second. Try typing 64, muting, adjusting, unmuting and handling a failed write.

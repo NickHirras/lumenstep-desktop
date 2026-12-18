@@ -197,6 +197,8 @@ Recompute frames after a resize or text scale change. Reveal the row only when m
 
 ## Declare a form
 
+Use `addSecureField:label:help:remedy:` for a required password or token. It starts empty, uses an `NSSecureTextFieldCell` and follows the same focus order and validation as other fields. Read the untrimmed value through `stringForKey:` on submit. Clear it on dismissal and keep it out of help, validation messages, logs and recovery state. See [Listen’s server connection](../music/LMServices.inc).
+
 A controller adopts `LMFormDelegate`. Give the delegate a lifetime at least as long as the form. The form stores a non-owning reference. This example assumes `window` is the app's content window.
 
 ```objc

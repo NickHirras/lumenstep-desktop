@@ -66,17 +66,24 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
     t->source=[item copy]; t->cacheDirectory=[directory copy];
     t->path=[key copy]; t->title=[[item objectForKey:@"title"] copy];
     t->artist=[[item objectForKey:@"artist"] copy];
-    t->album=[([t isEpisode]?t->artist:t->title) copy];
-    t->format=[([t isBook]?@"Audiobook":[t isEpisode]?@"Podcast":[t isStation]?@"Radio":@"Show") copy];
+    t->album=[([[item objectForKey:@"album"] length]?[item objectForKey:@"album"]:[t isEpisode]?t->artist:t->title) copy];
+    t->format=[([t isBook]?@"Audiobook":[t isEpisode]?@"Podcast":[t isStation]?@"Radio":[item objectForKey:@"service"]?:@"Show") copy];
     if ([item objectForKey:@"duration"]) t->duration=[[item objectForKey:@"duration"] doubleValue];
     return t;
 }
 - (NSDictionary *)source { return source; }
+- (NSDictionary *)account { return account; }
+- (void)setAccount:(NSDictionary *)value { [value retain]; [account release]; account=value; }
+- (BOOL)isNavigation {
+    NSString *kind=[source objectForKey:@"kind"];
+    return [kind isEqual:@"portal"] || [kind isEqual:@"shelf"] || [kind isEqual:@"volume"];
+}
 - (NSString *)cacheDirectory { return cacheDirectory; }
 - (BOOL)isStation { return [[source objectForKey:@"kind"] isEqual:@"station"]; }
 - (BOOL)isShow { return [[source objectForKey:@"kind"] isEqual:@"show"]; }
 - (BOOL)isEpisode { return [[source objectForKey:@"kind"] isEqual:@"episode"]; }
 - (BOOL)isBook { return [[source objectForKey:@"kind"] isEqual:@"book"]; }
+- (BOOL)isSong { return !source || [[source objectForKey:@"kind"] isEqual:@"song"]; }
 - (BOOL)isSpoken { return [self isBook] || [self isEpisode]; }
 - (NSString *)byline {
     NSString *narrator=[source objectForKey:@"narrator"];
@@ -127,7 +134,7 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
 - (NSString *)fileRevision { return fileRevision; }
 
 - (void)dealloc {
-    [source release]; [cacheDirectory release];
+    [account release]; [source release]; [cacheDirectory release];
     [fileRevision release];
     [path release];
     [title release];

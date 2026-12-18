@@ -7,7 +7,7 @@
 #import "LMAudioEngine.h"
 
 typedef enum {
-    LMViewHome, LMViewShows, LMViewRadio, LMViewDownloads, LMViewBooks,
+    LMViewHome, LMViewShows, LMViewRadio, LMViewDownloads, LMViewBooks, LMViewServices,
     LMViewAllSongs,
     LMViewAlbums,
     LMViewArtists,
@@ -21,7 +21,7 @@ typedef enum {
     LMRepeatOne
 } LMRepeatMode;
 
-@class LMProgress, LMTransferStatus, LMMusicController, MusicList, PlayerBar, LMBarButton, LMActivity, LMCheckpoint, LMBarField;
+@class LMForm, LMProgress, LMTransferStatus, LMMusicController, MusicList, PlayerBar, LMBarButton, LMActivity, LMCheckpoint, LMBarField;
 
 @interface LMMusicController : NSObject <LMAudioEngineDelegate, NSWindowDelegate> {
 @public
@@ -47,6 +47,13 @@ typedef enum {
     LMActivity *activity;
     LMCheckpoint *checkpoint;
     LMListening *listen;
+    NSWindow *serverWindow;
+    LMForm *serverForm;
+    NSString *serverType, *serverKey, *serverTerm;
+    NSMutableDictionary *serverAccount;
+    NSArray *serverRows;
+    LMTrack *serverShelf;
+    NSInteger serverPage, requestedPage;
     LMTrack *openBook;
     BOOL viewingMarks;
     NSString *bookmarkTarget, *lastChapter;
@@ -161,6 +168,20 @@ typedef enum {
 - (void)checkpointSoon;
 - (void)focusRegion:(BOOL)reverse;
 - (void)escape;
+@end
+
+@interface LMMusicController (Services)
+- (void)goServices:(id)sender;
+- (void)nowPlaying:(id)sender;
+- (NSArray *)serviceRows;
+- (void)serviceButtons:(NSString **)names commands:(SEL *)commands;
+- (void)openService:(LMTrack *)track;
+- (void)acceptServer:(NSDictionary *)result item:(LMTrack *)item;
+- (void)searchServer:(id)sender;
+- (void)disconnectServer:(id)sender;
+- (void)nextPage:(id)sender;
+- (void)previousPage:(id)sender;
+- (void)libraries:(id)sender;
 @end
 
 @interface LMMusicController (Sources)

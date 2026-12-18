@@ -5,7 +5,7 @@
 #import <Foundation/Foundation.h>
 
 @interface LMTrack : NSObject {
-    NSDictionary *source;
+    NSDictionary *source, *account;
     NSString *cacheDirectory;
     NSString *path;
     NSString *fileRevision;
@@ -26,10 +26,14 @@
 
 + (LMTrack *)source:(NSDictionary *)item directory:(NSString *)directory;
 - (NSDictionary *)source;
+- (NSDictionary *)account;
+- (void)setAccount:(NSDictionary *)value;
+- (BOOL)isNavigation;
 - (NSString *)cacheDirectory;
 - (BOOL)isEpisode;
 - (BOOL)isBook;
 - (BOOL)isSpoken;
+- (BOOL)isSong;
 - (NSString *)byline;
 - (NSDictionary *)chapterAt:(double)seconds;
 - (BOOL)isStation;

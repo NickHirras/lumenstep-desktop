@@ -126,6 +126,12 @@
     [self addItemTo:online title:@"Podcasts" action:@selector(goShows:) target:controller keyEquivalent:@"5" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Radio" action:@selector(goRadio:) target:controller keyEquivalent:@"6" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Downloads" action:@selector(goDownloads:) target:controller keyEquivalent:@"7" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Services" action:@selector(goServices:) target:controller keyEquivalent:@"/" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Server Libraries" action:@selector(libraries:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:online title:@"Previous Server Page" action:@selector(previousPage:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:online title:@"Next Server Page" action:@selector(nextPage:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:online title:@"Disconnect Server" action:@selector(disconnectServer:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:online title:@"Now Playing" action:@selector(nowPlaying:) target:controller keyEquivalent:@";" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Audiobooks" action:@selector(goBooks:) target:controller keyEquivalent:@"8" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Add Audiobook…" action:@selector(addBook:) target:controller keyEquivalent:@"" modifierMask:0];
     [self addItemTo:online title:@"Add Audiobook Folder…" action:@selector(addBookFolder:) target:controller keyEquivalent:@"" modifierMask:0];

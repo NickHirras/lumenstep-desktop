@@ -2,6 +2,7 @@
 #pragma once
 #import "LMModels.h"
 #include <gio/gio.h>
+#include <sys/mman.h>
 
 // Keep credentials out of argv. Feed the worker from an anonymous file so an
 // arbitrarily long request cannot block the UI waiting for a pipe reader.
@@ -9,8 +10,10 @@ static GSubprocess *sourceWorker(NSDictionary *request) {
     NSString *script=[[NSBundle mainBundle] pathForResource:@"sources" ofType:@"py"];
     NSData *bytes=[NSJSONSerialization dataWithJSONObject:request options:0 error:NULL];
     if (!bytes || !script) return NULL;
-    FILE *input=tmpfile();
-    if (!input) return NULL;
+    int fd=memfd_create("listen-request",MFD_CLOEXEC);
+    if (fd<0) return NULL;
+    FILE *input=fdopen(fd,"w+");
+    if (!input) { close(fd); return NULL; }
     if (fwrite([bytes bytes],1,[bytes length],input)!=[bytes length] || fseek(input,0,SEEK_SET)) {
         fclose(input); return NULL;
     }
