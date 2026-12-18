@@ -4,6 +4,12 @@
     if (!person) return nil;
     NSMutableDictionary *record = [NSMutableDictionary dictionaryWithDictionary:[person contentDictionary]];
     [record removeObjectForKey:ADModificationDateProperty];
+    // Merely reading an absent multi-value materializes an empty array.
+    // Drawing a card must not look like a concurrent edit to history.
+    for (NSString *key in [record allKeys]) {
+        id value = [record objectForKey:key];
+        if ([value isKindOfClass:[NSArray class]] && ![value count]) [record removeObjectForKey:key];
+    }
     NSMutableArray *lists = [NSMutableArray array];
     for (ADGroup *item in [book groups])
         if ([[[item members] valueForKey:@"uniqueId"] containsObject:[person uniqueId]]) [lists addObject:[item uniqueId]];
@@ -59,26 +65,46 @@
 
 - (void)applyHistory:(NSDictionary *)snapshot expected:(NSDictionary *)expected name:(NSString *)name {
     NSString *uid = [[(expected ?: snapshot) objectForKey:@"record"] objectForKey:ADUIDProperty];
-    ADPerson *person = (ADPerson *)[book recordForUniqueId:uid];
+    // recordForUniqueId: can return a cached, removed person until relaunch.
+    // Only the current people collection can establish membership.
+    NSArray *people = [book people];
+    NSUInteger index = [[people valueForKey:@"uniqueId"] indexOfObject:uid];
+    ADPerson *person = index==NSNotFound ? nil : [people objectAtIndex:index];
     if ((person && (![person isKindOfClass:[ADPerson class]] || [person readOnly])) ||
         (expected ? ![expected isEqual:[self localSnapshot:person]] : person!=nil)) {
         [self showNotice:@"The contact changed. Review it before editing." isError:YES isPositive:NO];
         return;
     }
+    // Undoing a restore and redoing a delete are both new removals.
+    // Publish the recovery copy before mutating libAddresses in either case.
+    if (!snapshot && ![self preserveInTrash:expected name:personName(person)]) return;
     saving = YES;
     ADPerson *result = [self restoreLocal:snapshot to:person];
     if ((snapshot && !result) || ![book save]) {
-        [self restoreLocal:expected to:result];
+        ADPerson *reverted = [self restoreLocal:expected to:result];
+        // A compensating insertion gets a new UID. Make it durable before
+        // dropping the backup or allowing a draft to refer to that identity.
+        BOOL rolledBack = snapshot || (reverted && [book save]);
         saving = NO;
-        [self showNotice:@"Couldn’t save. The previous contact is unchanged." isError:YES isPositive:NO];
+        if (!snapshot) {
+            if (rolledBack) rolledBack = [self clearTrashSnapshot:expected];
+            selection = reverted;
+            [self reloadContacts];
+        }
+        [self showNotice:rolledBack ? @"Couldn’t save. Review the contact and try again." :
+            @"Couldn’t confirm recovery. Check the contact and Trash." isError:YES isPositive:NO];
         return;
     }
     saving = NO;
-    if (snapshot && !expected) [self clearTrashSnapshot:snapshot];
+    BOOL cleared = !snapshot || expected || [self clearTrashSnapshot:snapshot];
     [self remember:expected current:result name:name];
     [self switchToLocalGroup:nil favorites:NO];
-    if (result) [self chooseRow:[visible indexOfObjectIdenticalTo:result]];
-    [self showNotice:[history isUndoing] ? @"Change undone" : @"Change restored"];
+    if (result) {
+        NSUInteger i = [[visible valueForKey:@"uniqueId"] indexOfObject:[result uniqueId]];
+        if (i!=NSNotFound) { [list lumenAccessibilityFocusAtIndex:i]; [self chooseRow:i]; }
+    }
+    if (cleared) [self showNotice:[history isUndoing] ? @"Change undone" : @"Change restored"];
+    else [self showNotice:@"Restored. Couldn’t remove the backup from Trash." isError:YES isPositive:NO];
 }
 
 - (NSUndoManager *)currentHistory {
@@ -89,7 +115,22 @@
 - (void)undoContact:(id)sender { if ([[self currentHistory] canUndo]) [[self currentHistory] undo]; }
 - (void)redoContact:(id)sender { if ([[self currentHistory] canRedo]) [[self currentHistory] redo]; }
 
+- (NSDate *)expiration:(NSDictionary *)entry {
+    return [[entry objectForKey:@"date"] dateByAddingTimeInterval:30*24*60*60];
+}
+- (void)expireTrash {
+    NSArray *entries = [recovery objectForKey:@"trash"];
+    NSMutableArray *kept = [NSMutableArray array];
+    for (NSDictionary *entry in entries)
+        if ([[self expiration:entry] timeIntervalSinceNow]>0) [kept addObject:entry];
+    if ([kept count] == [entries count]) return;
+    [recovery setObject:[NSArray arrayWithArray:kept] forKey:@"trash"];
+    if (![store flush:recovery])
+        [self showNotice:@"Couldn’t remove expired Trash entries. Free space and reopen." isError:YES isPositive:NO];
+}
+
 - (BOOL)preserveInTrash:(NSDictionary *)snapshot name:(NSString *)name {
+    [self expireTrash];
     NSArray *before = [recovery objectForKey:@"trash"] ?: [NSArray array];
     NSDictionary *entry = [NSDictionary dictionaryWithObjectsAndKeys:snapshot,@"snapshot",name,@"name",
         [NSDate date],@"date",nil];
@@ -97,30 +138,32 @@
     [recovery setObject:[before arrayByAddingObject:entry] forKey:@"trash"];
     if ([store flush:recovery]) return YES;
     [recovery setObject:[[recovery objectForKey:@"trash"] subarrayWithRange:NSMakeRange(0,count)] forKey:@"trash"];
+    ContactLog(@"Removal blocked by unavailable Trash");
     [self showNotice:@"Trash unavailable. Free space before deleting." isError:YES isPositive:NO];
     return NO;
 }
 
-- (void)clearTrashSnapshot:(NSDictionary *)snapshot {
+- (BOOL)clearTrashSnapshot:(NSDictionary *)snapshot {
     NSMutableArray *remaining = [NSMutableArray array];
     for (NSDictionary *entry in [recovery objectForKey:@"trash"])
         if (![[entry objectForKey:@"snapshot"] isEqual:snapshot]) [remaining addObject:entry];
     [recovery setObject:[NSArray arrayWithArray:remaining] forKey:@"trash"];
-    [store flush:recovery];
+    return [store flush:recovery];
 }
 
 - (void)showTrash:(id)sender {
     if (![self canBrowse]) return;
+    [self expireTrash];
     NSArray *entries = [recovery objectForKey:@"trash"];
     if (![entries count]) {
         [LMReview presentIn:[self window] header:ToolbarHeight title:@"Trash is empty"
             explanation:@"Deleted local contacts appear here." confirm:@"OK" target:self action:@selector(dismissTrash:)];
         return;
     }
-    if (sender != self) trashIndex = [entries count]-1;
+    if (sender != self || trashIndex<0 || (NSUInteger)trashIndex>=[entries count]) trashIndex = [entries count]-1;
     [trashTarget release]; trashTarget = [[entries objectAtIndex:trashIndex] retain];
-    NSString *message = [NSString stringWithFormat:@"%@\nLocal address book\nDeleted %@\n%ld of %lu",
-        [trashTarget objectForKey:@"name"],[trashTarget objectForKey:@"date"],(long)trashIndex+1,(unsigned long)[entries count]];
+    NSString *message = [NSString stringWithFormat:@"%@\nLocal address book\nDeleted %@\nExpires %@\n%ld of %lu",
+        [trashTarget objectForKey:@"name"],[trashTarget objectForKey:@"date"],[self expiration:trashTarget],(long)trashIndex+1,(unsigned long)[entries count]];
     LMReview *sheet = [LMReview presentIn:[self window] header:ToolbarHeight title:@"Trash"
         explanation:message confirm:@"Restore" target:self action:@selector(restoreFromTrash:)];
     if ([entries count]>1) [sheet offerSafeDefault:@"Next"];
@@ -131,6 +174,10 @@
         if (--trashIndex<0) trashIndex = [[recovery objectForKey:@"trash"] count]-1;
         [self showTrash:self];
     } else if ([review confirmed]) {
+        [self expireTrash];
+        if (![[recovery objectForKey:@"trash"] containsObject:trashTarget]) {
+            [self showNotice:@"This Trash entry expired."]; return;
+        }
         NSDictionary *snapshot = [trashTarget objectForKey:@"snapshot"];
         [self applyHistory:snapshot expected:nil name:@"Restore Contact"];
     }

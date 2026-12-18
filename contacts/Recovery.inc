@@ -43,6 +43,7 @@
 
 - (BOOL)checkpoint:(BOOL)sync {
     if (!editing || restoring) return YES;
+    if (!store) return NO;
     BOOL dirty = uncertain || photoModified || ![originalEdits isEqual:[self editValues]];
     NSString *key = editingOnline ? @"online" : @"local";
     if (dirty) [recovery setObject:[self draft] forKey:key];
@@ -57,18 +58,111 @@
     if ([store failed] && editing)
         [self showNotice:@"Draft not saved. Free space and save again." isError:YES isPositive:NO];
 }
-- (void)windowDidResignKey:(NSNotification *)note { [self checkpoint:YES]; }
+- (void)windowDidResignKey:(NSNotification *)note {
+    [self checkpoint:YES];
+    if (!store) ContactLog(@"Protected recovery remained read-only on focus loss");
+}
+
+- (BOOL)stringArray:(id)items {
+    if (![items isKindOfClass:[NSArray class]]) return NO;
+    for (id item in items) if (![item isKindOfClass:[NSString class]]) return NO;
+    return YES;
+}
+
+- (BOOL)validSnapshot:(id)snapshot {
+    if (![snapshot isKindOfClass:[NSDictionary class]] || ![self stringArray:[snapshot objectForKey:@"lists"]]) return NO;
+    NSDictionary *record = [snapshot objectForKey:@"record"];
+    if (![jsonString(record,ADUIDProperty) length]) return NO;
+    for (NSString *key in [ADPerson properties]) {
+        id values = [record objectForKey:key];
+        if (!values || !([ADPerson typeOfProperty:key] & ADMultiValueMask)) continue;
+        if (![values isKindOfClass:[NSArray class]]) return NO;
+        for (id pair in values)
+            if (![pair isKindOfClass:[NSDictionary class]] || ![pair objectForKey:@"Value"] ||
+                ![[pair objectForKey:@"Label"] isKindOfClass:[NSString class]]) return NO;
+    }
+    return YES;
+}
+
+- (BOOL)validDraft:(id)item online:(BOOL)online {
+    if (![item isKindOfClass:[NSDictionary class]]) return NO;
+    NSArray *values = [item objectForKey:@"values"];
+    id base = [item objectForKey:@"base"];
+    BOOL fresh = jsonBool(item,@"new");
+    if (![self stringArray:values] || (fresh ? base!=nil : ![base isKindOfClass:[NSDictionary class]])) return NO;
+    for (NSString *key in [NSArray arrayWithObjects:@"new",@"unknown",@"focus",nil])
+        if (![[item objectForKey:key] isKindOfClass:[NSNumber class]]) return NO;
+    if (!online) return ![item objectForKey:@"source"] && [values count]==7 &&
+        [self stringArray:[item objectForKey:@"lists"]] && (fresh || [self validSnapshot:base]);
+    if (![jsonString(item,@"source") length] || ![[item objectForKey:@"account"] isKindOfClass:[NSString class]]) return NO;
+    if (!fresh && (![jsonString(base,@"version") length] || ![jsonString(base,@"id") length] ||
+        ![jsonString(base,@"source") isEqual:jsonString(item,@"source")])) return NO;
+    for (NSString *key in [NSArray arrayWithObjects:@"emails",@"phones",@"values",nil])
+        if ([base objectForKey:key] && ![self stringArray:[base objectForKey:key]]) return NO;
+    NSUInteger emails = [jsonStringList(base,@"emails") count];
+    NSUInteger count = 4 + (emails>1 ? MIN(3,emails-1) : 0);
+    return [values count]==count || [values count]==count+2;
+}
+
+- (BOOL)validRecovery:(id)saved {
+    if (![saved isKindOfClass:[NSDictionary class]] ||
+        ![[saved objectForKey:@"schema"] isEqual:[NSNumber numberWithInt:1]]) return NO;
+    if ([saved objectForKey:@"local"] && ![self validDraft:[saved objectForKey:@"local"] online:NO]) return NO;
+    if ([saved objectForKey:@"online"] && ![self validDraft:[saved objectForKey:@"online"] online:YES]) return NO;
+    id deletion = [saved objectForKey:@"deletion"];
+    if (deletion && (![jsonString(deletion,@"source") length] || ![jsonString(deletion,@"id") length] ||
+        ![jsonString(deletion,@"version") length])) return NO;
+    id entries = [saved objectForKey:@"trash"];
+    if (entries && ![entries isKindOfClass:[NSArray class]]) return NO;
+    for (id entry in entries)
+        if (![entry isKindOfClass:[NSDictionary class]] ||
+            ![[entry objectForKey:@"date"] isKindOfClass:[NSDate class]] ||
+            ![[entry objectForKey:@"name"] isKindOfClass:[NSString class]] ||
+            ![self validSnapshot:[entry objectForKey:@"snapshot"]]) return NO;
+    return YES;
+}
+
+- (void)explainRecovery {
+    [LMReview presentIn:[self window] header:ToolbarHeight title:@"Editing paused"
+        explanation:@"Contacts can’t read its recovery file. It may come from a newer version. "
+        @"You can still browse and export. Your recovery file will stay untouched.\n\n"
+        @"Check permissions or reopen in a compatible version.\n~/.local/state/lumenstep/contacts/recovery.plist"
+        confirm:@"Close Contacts" target:self action:@selector(finishExplanation:)];
+}
+
+- (void)finishExplanation:(LMReview *)review {
+    if ([review confirmed]) [[self window] performClose:self];
+}
+
+- (BOOL)workFieldsBlocked {
+    return editingOnline && [fields count]==6+extraEmailCount && !jsonBool(activeOnlineSource,@"workFields");
+}
 
 - (void)startRecovery {
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state/lumenstep/contacts/recovery.plist"];
+    struct stat info;
+    BOOL exists = lstat([path fileSystemRepresentation],&info)==0;
+    BOOL missing = !exists && errno == ENOENT;
+    id saved = nil;
+    if (exists && S_ISREG(info.st_mode) && info.st_size>0 && info.st_size<=32*1024*1024) {
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if ([data length]) saved = [NSPropertyListSerialization propertyListWithData:data
+            options:NSPropertyListImmutable format:NULL error:NULL];
+    }
+    if (!missing && ![self validRecovery:saved]) {
+        // No writer for an unknown schema or an unreadable file, including on Close.
+        [self showNotice:@"Recovery file unreadable or newer than Contacts. Editing paused." isError:YES isPositive:NO];
+        ContactLog(@"Recovery file protected");
+        [self performSelector:@selector(explainRecovery) withObject:nil afterDelay:0];
+        [self layoutControls];
+        return;
+    }
     store = [[LMCheckpoint alloc] initWithPath:path byteLimit:32*1024*1024];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(checkpointFinished:)
         name:LMCheckpointDidFinish object:store];
-    NSData *data = [NSData dataWithContentsOfFile:path];
-    id saved = [data length] ? [NSPropertyListSerialization propertyListWithData:data
-        options:NSPropertyListImmutable format:NULL error:NULL] : nil;
     recovery = [saved isKindOfClass:[NSDictionary class]] ? [saved mutableCopy] : [NSMutableDictionary new];
     [recovery setObject:[NSNumber numberWithInt:1] forKey:@"schema"];
+    [self expireTrash];
     [self restoreDraft];
     [self layoutControls];
 }
@@ -81,8 +175,7 @@
     BOOL online = [source length]>0, fresh = jsonBool(draft,@"new");
     NSArray *values = [draft objectForKey:@"values"];
     NSDictionary *base = [draft objectForKey:@"base"];
-    if (![values isKindOfClass:[NSArray class]] || (!fresh && ![base isKindOfClass:[NSDictionary class]])) return;
-    for (id value in values) if (![value isKindOfClass:[NSString class]]) return;
+    if (![self validDraft:draft online:online]) return;
     if (online) {
         NSDictionary *match = nil;
         for (NSDictionary *bookInfo in onlineSources)
@@ -92,10 +185,6 @@
             [self showNotice:@"Online draft paused. Check the original account." isError:YES isPositive:NO];
             return;
         }
-        NSUInteger emails = [jsonStringList(base,@"emails") count];
-        NSUInteger count = 4 + (emails>1 ? MIN(3,emails-1) : 0);
-        if (([values count]!=count && [values count]!=count+2) ||
-            (!fresh && (![jsonString(base,@"version") length] || ![jsonString(base,@"id") length]))) return;
         [activeOnlineSource release]; activeOnlineSource = [match retain];
         [selectedOnlineId release]; selectedOnlineId = [jsonString(base,@"id") copy];
         [selectedOnlineDetail release]; selectedOnlineDetail = [base copy];
@@ -112,7 +201,7 @@
         [self rebuildRowPositions];
         deferredContactRefresh = YES;
     } else {
-        if ([values count]!=7 || ![[draft objectForKey:@"lists"] isKindOfClass:[NSArray class]]) return;
+        if (activeOnlineSource) [self switchToLocalGroup:nil favorites:NO];
         if (!fresh) {
             ADRecord *person = [book recordForUniqueId:jsonString([base objectForKey:@"record"],ADUIDProperty)];
             if (![person isKindOfClass:[ADPerson class]]) {
@@ -125,8 +214,16 @@
     restoring = YES;
     creating = fresh;
     [self showEditForm];
-    if (online && [fields count]<[values count]) [self addWorkDetails:nil];
-    for (NSUInteger i=0;i<MIN([fields count],[values count]);i++)
+    if (online && [fields count]<[values count]) {
+        // The stored shape owns recovery, even if the provider now hides work fields.
+        [self addWorkDetails:nil];
+        NSMutableArray *original = [NSMutableArray arrayWithArray:originalEdits];
+        [original replaceObjectAtIndex:4+extraEmailCount withObject:jsonString(base,@"company")];
+        [original replaceObjectAtIndex:5+extraEmailCount withObject:jsonString(base,@"job")];
+        [originalEdits release]; originalEdits = [original copy];
+    }
+    NSAssert([fields count]==[values count],@"Recovery must preserve every field");
+    for (NSUInteger i=0;i<[values count];i++)
         [[fields objectAtIndex:i] setStringValue:[values objectAtIndex:i]];
     if (!online) {
         [localBase release]; localBase = [base copy];
@@ -152,6 +249,7 @@
     restoring = NO;
     [self showNotice:uncertain ? @"Save unconfirmed. Check the account before discarding." :
         @"Recovered draft on this device. Review before saving." isError:uncertain isPositive:NO];
+    if (!uncertain && [self workFieldsBlocked]) [self showNotice:@"Work fields unavailable. Copy your draft or check account access." isError:YES isPositive:NO];
     ContactLog(@"Recovered contact draft, unknown %d",uncertain);
 }
 
@@ -218,7 +316,8 @@
         if ([items isKindOfClass:[NSArray class]]) for (NSDictionary *item in items)
             if ([source isEqual:jsonString(item,@"source")] &&
                 [jsonString(activeOnlineSource,@"account") isEqual:jsonString(item,@"account")]) match = item;
-        if (!match || jsonBool(match,@"readonly") || isWarningStatus(jsonString(match,@"status"))) {
+        if (!match || jsonBool(match,@"readonly") || isWarningStatus(jsonString(match,@"status")) ||
+            ([fields count]==6+extraEmailCount && !jsonBool(match,@"workFields"))) {
             [self stopChecking:@"Check access to the original address book. Draft kept locally."];
             return;
         }

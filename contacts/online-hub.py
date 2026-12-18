@@ -253,6 +253,10 @@ def main():
                 resp = {"sources": [dict(item) for item in sources]}
                 if scenario == "account":
                     resp["sources"][0]["account"] = "someone-else@example.invalid"
+                elif scenario == "cold":
+                    del resp["sources"][0]["workFields"]
+                elif scenario == "no-work":
+                    resp["sources"][0]["workFields"] = False
                 elif scenario == "restricted":
                     resp["sources"][0]["readonly"] = True
             elif op == "list":
@@ -290,6 +294,8 @@ def main():
                             "status": "Synced",
                             "total": len(filtered),
                         }
+                        if scenario == "cold":
+                            resp["workFields"] = True
             elif op == "get":
                 src = req.get("source", "")
                 rid = req.get("id", "")

@@ -1,20 +1,16 @@
 # Contacts (AddressManager)
 
-Run `./lumen desktop-native` and click Contacts to use the native Wayland backend. Run `./contacts/run live` from an X11 or XWayland session, or `./contacts/run test` to exercise all features and persistence under Xvfb.
+Run `./lumen desktop-native` and click Contacts to use the native Wayland backend. Run `./contacts/run live` from an X11 or XWayland session, or `./contacts/run test` for local interactions and persistence under Xvfb.
 
-The contact list, detail card and edit form scroll independently in short windows. Scroll the right pane to reach list membership and the Done button. After building the desktop image, run `bash desktop/compact-test` for a disposable Wayland check of the Contacts and Calendar panes and the Camera and Activity Monitor inspectors. Before and after screenshots go to `build/compact/`.
+The three panes collapse to a list and card or one page at a time. Each pane scrolls independently, with Save and Cancel kept in reach. F6 moves between panes. Use the arrows to select a contact, Ctrl+Down to move focus without changing selection, and Return to open the focused card. Tab moves through fields and controls. Ctrl+F searches, Ctrl+N creates, Ctrl+E edits and Ctrl+S saves. Escape clears search, returns to the previous page or cancels editing. Ctrl+W closes through AddressManager. Resolve unfinished edits and new lists before closing.
 
-Close the main window with the header button or Ctrl+W. Contacts quits through AddressManager so it can finish saving. If you have an unfinished contact or list, save or cancel it first. The native `google/connected-test` checks the header button, and `contacts/online-test` checks keyboard close, unsaved fields and reopening.
+Debian's AddressManager executable loads the Lumen GNUstep theme and the `ContactsDemo.bundle` AppKit bundle. Contacts uses `ADAddressBook`, `ADPerson`, `ADGroup` and `ADVCFConverter` from libAddresses. Demo seeding runs only when `LUMEN_PERSONAL` is unset and the address book is empty.
 
-Debian's AddressManager executable runs with the Lumen GNUstep theme and the `ContactsDemo.bundle` AppKit bundle (`contacts/ContactsDemo.m`), backed by `libAddresses` (`ADAddressBook`, `ADPerson`, `ADGroup`, `ADVCFConverter`). Demo seeding (`contacts/Seed.m`) runs only when `LUMEN_PERSONAL` is unset and the address book is empty:
-
-- **Group sidebar & list management**: Filter by `All Contacts`, sorted `ADGroup` lists (`Family`, `Friends`, `Studio`, plus custom lists), or `Favorites`. Create new lists inline via `+ New list` in the sidebar footer.
-- **Quick search**: Live case- and diacritic-insensitive filtering across name, company, job title, email, phone, notes, and address (`/` focuses search, `Escape` clears).
-- **Avatars**: Renders circular aspect-fill contact photos stored in `ADImageProperty` across the list, detail card, and edit header, falling back to pastel initials avatars when no photo is set. Choose or clear a photo in edit mode (`Photo…`).
-- **Card editing**: Edit or create contacts (name, job title, company, email, phone, notes), toggle favorite status, assign/unassign list memberships via clickable chips, attach or remove a photo, or delete an existing contact. Changes persist via `[ADAddressBook save]`.
-- **Favorites**: Star contacts directly from the detail card or edit form (persisted via `LumenFavorite` on `ADPerson`), with star indicators in the contact list and a dedicated `Favorites` sidebar filter.
-- **vCard import & export**: Export the selected contact to `.vcf` (including embedded photo data via `ADVCFConverter`, or RFC 2426 vCard 3.0 for online contacts) using the toolbar/card export button or `Person → Export…`, and import single- or multi-contact `.vcf` files into the local book via `Import` or `Person → Import…`.
-- **Online address books** appear below Favorites, grouped by account. Select a book and type to search it, including records outside the current page. The card shows its owning account, multiple email addresses, phone numbers, job title, organization and notes. A lock indicates a read-only directory. Choose **Create** or **Save** to apply changes directly to the displayed account. Deleting a contact still asks for confirmation. Start with a name, primary email or mobile number. **Add work details** reveals Company and Job title when the book supports both. Existing work details appear automatically in the editor. Imports, photos, lists and favorites stay local. See [Online Accounts](../google/README.md).
+* **Lists and Favorites** filter the local address book. Create a list in the sidebar footer. Star a contact from its card or editor and use the checkboxes to update list membership.
+* **Search** matches local names, companies, job titles, email addresses, phone numbers, notes and addresses regardless of case or diacritics.
+* **Contact cards** show names, work details, contact methods, notes, lists and photos. Copy individual values from the card. In the editor, choose or clear a local photo. Initials stand in for missing photos.
+* **Import and Export** work with vCards. Import one or more contacts into the local book. Export the selected contact from its card or the Person menu. Local exports use `ADVCFConverter` with photo data. Online exports use vCard 3.0.
+* **Online address books** appear below Favorites, grouped by account. Select a book and type to search it, including records outside the current page. The card shows its owning account, multiple email addresses, phone numbers, job title, organization and notes. A lock indicates a read-only directory. Choose **Create** or **Save** to apply changes directly to the displayed account. Deleting a contact still asks for confirmation. Start with a name, primary email or mobile number. **Add work details** reveals Company and Job title when the book supports both. Existing work details appear automatically in the editor. Imports, photos, lists and favorites stay local. See [Online Accounts](../google/README.md).
 
 Selecting an online book or returning to Contacts asks Evolution Data Server to sync that book in the background. Clicking the same book again also requests a check. A short cooldown combines repeated requests. One follow-up checks for changes made during that cooldown. Contacts then relies on local address-book notifications while idle. The selected card updates in place. An open edit form keeps your input until you save or cancel.
 
@@ -24,4 +20,19 @@ Use the trash button on a writable online card and confirm once. For a verified 
 
 Use **×** to clear a search and type another name immediately. Contacts fetches the next 100 online results when about 50 rows remain below the visible list.
 
-Local test screenshots and vCards go to `build/contacts/`. Run `bash contacts/online-test` and `LUMEN_TEST_APPEARANCE=dark bash contacts/online-test` for the 10,000-contact fixture. These tests delay the next page by one second and check that clearing a search restores the full book. Captures go to `build/contacts-online/` and `build/contacts-online-dark/`.
+## Recovery
+
+Use Ctrl+Z and Ctrl+Shift+Z to undo and redo local contact changes while the window is open. The Trash button and View → Trash show deleted local contacts, including their expiry. Deleting, redoing a delete and undoing a restore first save a recovery copy. Restore recreates the contact in the local book and restores memberships in surviving lists. libAddresses assigns a fresh ID. Entries expire after 30 days. Contacts checks expiry at launch and when using Trash. It does not run a background cleanup service. The account provider controls online retention.
+
+Contacts stores drafts and local Trash together in a private, unencrypted checkpoint at `~/.local/state/lumenstep/contacts/recovery.plist`. The file can contain personal information and photos. If the file is unreadable or its format is unsupported, Contacts explains how to reopen it and allows browsing and export without replacing the file.
+
+An online draft stays with its original account and address book. Save checks access, record identity and revision. If the server changed another field, review the merged draft. When both versions changed the same field, choose which value to keep. Save again after review. If a book loses support for work details, Company and Job title remain available to copy. Save stays disabled. You can close and reopen with the draft intact.
+
+An unconfirmed save or deletion needs an independent check of the original account. Use Review to inspect the local copy or open Online Accounts. Discard Copy removes only that local recovery record. Opening Contacts, signing in or receiving a refresh does not repeat a write.
+
+## Disposable checks
+
+* `./contacts/run test` covers local actions and relaunch. A test-only bundle rejects saves. The recovery fixture also verifies Undo and Redo across Trash operations, 29- and 31-day samples, unreadable files, malformed nested data and newer formats. Screenshots and vCards go to `build/contacts/`.
+* `bash contacts/online-test` and `LUMEN_TEST_APPEARANCE=dark bash contacts/online-test` exercise 10,000 synthetic contacts. Captures go to `build/contacts-online/` and `build/contacts-online-dark/`.
+* `CONTACTS_RECOVERY_ONLY=1 bash contacts/online-test` checks duplicate names, reverse ordering, a fourth page search round trip, access changes, conflicting fields and a dropped acknowledgement followed by a stale cache and relaunch. The fixture asserts the complete outgoing values and exactly one mutation.
+* Set `LUMEN_TEST_IMAGE` to a private desktop image with the accessibility test dependencies and run `bash contacts/native-test` for native Wayland pointer and keyboard checks, AT-SPI and Orca focus, compact editing and a dark, scaled, reduced-motion relaunch. Captures go to `build/contacts-native/`.

@@ -4,6 +4,7 @@ set -euo pipefail
 mkdir -p /tmp/Fault.bundle/Resources
 echo '{ NSExecutable = Fault; NSPrincipalClass = ContactSaveFixture; }' >/tmp/Fault.bundle/Resources/Info-gnustep.plist
 gcc $(gnustep-config --objc-flags) -shared -o /tmp/Fault.bundle/Fault /demo/FailSave.m -lAddresses $(gnustep-config --base-libs)
+gcc $(gnustep-config --objc-flags) -o /tmp/recovery /demo/RecoveryFixture.m $(gnustep-config --base-libs)
 trap 'kill -KILL "${pid:-}" 2>/dev/null || true' EXIT
 cd /out
 open_contacts() {
@@ -38,16 +39,45 @@ shot redosave
 grep "Contact selected:" more.log | tail -1 | grep "Adrian Morgan"
 click 892 128
 shot deleted
-grep -q "Contacts view: 11 visible" more.log
+expect_count() { grep "Contacts view:" more.log | tail -1 | grep "$1 visible"; }
+expect_count 11
+xdotool key ctrl+z sleep .5
+shot undoremoval
+expect_count 12
+xdotool key ctrl+shift+z sleep .5
+expect_count 11
+shot redeleted
 xdotool key ctrl+w
 timeout 5 tail --pid="$pid" -f /dev/null
 wait "$pid"
+path=$(/tmp/recovery age)
 open_contacts
+/tmp/recovery pruned
 click 171 700
 shot trash
-click 413 259
+click 413 277
 shot restored
-grep "Contacts view:" more.log | tail -1 | grep "12 visible"
+expect_count 12
+xdotool key ctrl+z sleep .5
+shot undoremoval
+expect_count 11
+xdotool key ctrl+shift+z sleep .5
+expect_count 12
+/tmp/recovery empty
+# Force rename to fail. Undo Restore must stop before removing the person.
+mv "$path" "$path.saved"
+mkdir "$path"
+xdotool key ctrl+z sleep .5
+grep -q "Removal blocked by unavailable Trash" more.log
+expect_count 12
+shot trash-unavailable
+rmdir "$path"
+mv "$path.saved" "$path"
+touch /tmp/contacts-refuse-save
+click 892 128
+expect_count 12
+/tmp/recovery empty
+test "$(grep -c 'Fixture refused save' more.log)" = 2
 xdotool key ctrl+e sleep .4 type --delay 40 Recovered
 sleep .6
 kill -KILL "$pid"
@@ -58,8 +88,32 @@ xdotool key ctrl+s sleep .3
 shot localrecoverysaved
 grep -q 'Recovered contact draft, unknown 0' more.log
 grep -q 'Contact saved: Recovered Morgan' more.log
-if grep -Ei 'exception|unrecognized selector' more.log; then exit 1; fi
+click 892 128
+expect_count 11
 xdotool key ctrl+w
 timeout 5 tail --pid="$pid" -f /dev/null
 wait "$pid"
-echo 'Local save rejection, retry, undo, redo, Trash, draft recovery and clean close passed'
+/tmp/recovery age
+for kind in future nested broken; do
+    path=$(/tmp/recovery "$kind")
+    cp "$path" /tmp/expected
+    open_contacts
+    shot "protected-$kind"
+    xdotool key Escape sleep .35 key ctrl+e sleep .25 key Escape sleep .4
+    xdotool windowfocus 0 sleep .35 windowfocus "$win" sleep .3
+    click 310 180
+    shot after-loss
+    xdotool key ctrl+w
+    timeout 5 tail --pid="$pid" -f /dev/null
+    wait "$pid"
+    open_contacts
+    click 410 334
+    timeout 5 tail --pid="$pid" -f /dev/null
+    wait "$pid"
+    cmp "$path" /tmp/expected
+done
+test "$(grep -c 'Recovery file protected' more.log)" = 6
+test "$(grep -c 'Edit blocked by protected recovery' more.log)" = 3
+test "$(grep -c 'Protected recovery remained read-only on focus loss' more.log)" -ge 3
+if grep -Ei 'exception|unrecognized selector' more.log; then exit 1; fi
+echo 'Local save rejection, retry, undo, redo, Trash expiry, draft recovery and protected files passed'

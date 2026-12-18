@@ -184,10 +184,11 @@
     CGFloat w = LMFormWidth(cw,small ? LMLayoutCompactInset : LMSpace8);
     CGFloat x = floor((cw-w)/2), end = x+w;
     [edit setHidden:editing || !writable];
-    [edit setEnabled:!onlineWriting];
+    [edit setEnabled:store && !onlineWriting];
     [edit setFrame:NSMakeRect(end-76,24,76,LMSizeControl)];
     [exportButton setHidden:editing || !present];
     [exportButton setFrame:NSMakeRect(end-(writable ? 116 : 32),24,32,32)];
+    [favoriteButton setEnabled:store!=nil];
     [favoriteButton setHidden:editing || online || !writable];
     [favoriteButton setFrame:NSMakeRect(end-156,24,32,32)];
     [favoriteButton setWarmActive:isFavorite(selection)];
@@ -197,7 +198,7 @@
     [deleteButton setFrame:NSMakeRect(end-(online ? 156 : 196),24,32,32)];
     [deleteButton setIcon:TrashIcon only:YES prominent:NO];
     [deleteButton setToolTip:online ? @"Delete contact…" : @"Move to Trash"];
-    [deleteButton setEnabled:!onlineWriting && (!online || ![recovery objectForKey:@"deletion"])];
+    [deleteButton setEnabled:store && !onlineWriting && (!online || ![recovery objectForKey:@"deletion"])];
     BOOL photo = [self editHasPhoto];
     [photoButton setHidden:!editing || online];
     [editFavoriteButton setHidden:!editing || online];
@@ -334,6 +335,8 @@
     [self rebuildSidebarLayout];
     [sidebarScroll setHidden:!nav];
     [trash setHidden:!nav || editing || creatingGroup];
+    [newGroupButton setEnabled:store!=nil];
+    [trash setEnabled:store!=nil];
     [newGroupButton setHidden:!nav || editing || creatingGroup];
     [groupField setHidden:!nav || editing || !creatingGroup];
     if (nav) {
@@ -363,12 +366,12 @@
         [list setFrameSize:NSMakeSize(NSWidth([[listScroll contentView] bounds]),MAX(NSHeight([[listScroll contentView] bounds]),doc))];
     }
     [add setHidden:!rows || editing];
-    [add setEnabled:!creatingGroup && !onlineWriting && ![self onlineSourceIsReadOnly]];
+    [add setEnabled:store && !creatingGroup && !onlineWriting && ![self onlineSourceIsReadOnly]];
     [add setToolTip:[self onlineSourceIsReadOnly] ? @"Read-only address book" : @"New contact"];
     [add setIcon:Plus only:single prominent:YES];
     [add setFrame:single ? NSMakeRect(width-56,74,36,32) : NSMakeRect(width-145,16,124,32)];
     [importButton setHidden:!rows || editing || single];
-    [importButton setEnabled:!activeOnlineSource && !creatingGroup];
+    [importButton setEnabled:store && !activeOnlineSource && !creatingGroup];
     [importButton setFrame:NSMakeRect(width-243,16,90,32)];
 
     [cardScroll setHidden:!detail];
@@ -377,7 +380,7 @@
     [cancel setEnabled:!onlineWriting];
     [cancel setTitle:uncertain ? @"Review" : @"Cancel"];
     [cancel setToolTip:[cancel title]];
-    [done setEnabled:!onlineWriting && !uncertain && ![self onlineSourceIsReadOnly]];
+    [done setEnabled:!onlineWriting && !uncertain && ![self workFieldsBlocked] && ![self onlineSourceIsReadOnly]];
     [done setTitle:onlineWriting ? @"Saving…" : creating ? @"Create" : @"Save"];
     [done setToolTip:[done title]];
     [cancel setFrame:NSMakeRect(dx+(dw<460 ? 16 : 40),height-58,92,32)];

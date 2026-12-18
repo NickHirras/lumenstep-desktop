@@ -40,6 +40,8 @@ sleep .5
 click 336 185
 wait_log "$log" "Online contacts view: 1 loaded"
 click 1040 126
+click 760 522
+xdotool key Home shift+End type --delay 20 'Draft Studio'
 click 760 459
 xdotool key Home shift+End type --delay 20 '503-555-0111'
 for state in offline account restricted restricted-row wrong-book; do
@@ -68,9 +70,20 @@ xdotool key Escape
 sleep .4
 kill -KILL "$app_pid"
 wait "$app_pid" 2>/dev/null || true
+echo no-work >"$LUMEN_RUN/response"
+log=/out/no-work.log
+launch_contacts "$log"
+wait_log "$log" 'Recovered contact draft, unknown 0'
+xdotool key ctrl+s sleep .4
+wait_log "$log" 'Save blocked for unavailable work fields'
+import -window "$win" /out/no-work.png
+close_contacts
+echo cold >"$LUMEN_RUN/response"
 log=/out/recovery.log
 launch_contacts "$log"
 wait_log "$log" 'Recovered contact draft, unknown 0'
+wait_log "$log" 'Recovered work capability 1'
+rm "$LUMEN_RUN/response"
 xdotool key ctrl+s
 wait_log "$log" 'Review contact field Mobile'
 sleep .4
@@ -104,6 +117,7 @@ writes = [e['req'] for e in events if e['req']['op']=='write']
 assert len(writes)==1 and writes[0]['id']=='c-00001' and writes[0]['source']=='src-primary', writes
 assert writes[0]['values'][3]=='503-555-0111', writes
 assert writes[0]['version']=='v3-c-00001', writes
+assert writes[0]['values'][4]=='Draft Studio', writes
 assert writes[0]['values'][5]=='Updated independently', writes
 print('Offline, source changes, conflict review, draft restart and lost acknowledgement passed')
 PY

@@ -621,7 +621,7 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
     NSArray *onlineSources;
     NSString *sourcesError;
     NSMutableDictionary *sourceTotals;
-    NSDictionary *activeOnlineSource;
+    NSDictionary *activeOnlineSource, *capabilityBook;
 
     NSMutableArray *onlineRows;
     NSMutableSet *onlineRowIds;
@@ -679,7 +679,10 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
 - (void)applyHistory:(NSDictionary *)snapshot expected:(NSDictionary *)expected name:(NSString *)name;
 - (void)undoContact:(id)sender;
 - (void)showTrash:(id)sender;
-- (void)clearTrashSnapshot:(NSDictionary *)snapshot;
+- (BOOL)clearTrashSnapshot:(NSDictionary *)snapshot;
+- (BOOL)preserveInTrash:(NSDictionary *)snapshot name:(NSString *)name;
+- (void)expireTrash;
+- (BOOL)workFieldsBlocked;
 - (void)deleteSelectedContact:(id)sender;
 - (void)redoContact:(id)sender;
 - (void)chooseRow:(NSInteger)index;
@@ -840,7 +843,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [accountClient invalidate];
     [accountClient release];
     accountClient = nil;
-    [trashTarget release];
+    [trashTarget release]; [capabilityBook release];
     [recovery release]; [store release]; [localBase release]; [history release];
     [reviewRow release]; [serverValues release]; [merged release]; [conflicts release];
     [members release]; [detailLabels release]; [detailValues release]; [copyButtons release];
@@ -1207,6 +1210,19 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     if (![reply isKindOfClass:[NSDictionary class]]) return;
     NSString *err = jsonString(reply, @"error");
 
+    if ([tag isEqual:@"recoveryCapabilities"]) {
+        BOOL current = editingOnline && !disconnected && capabilityBook == activeOnlineSource;
+        [capabilityBook release]; capabilityBook = nil;
+        if (!current || [err length] || ![reply objectForKey:@"workFields"]) return;
+        NSMutableDictionary *bookInfo = (NSMutableDictionary *)activeOnlineSource;
+        [bookInfo setObject:[reply objectForKey:@"workFields"] forKey:@"workFields"];
+        if ([reply objectForKey:@"readonly"]) [bookInfo setObject:[reply objectForKey:@"readonly"] forKey:@"readonly"];
+        if (![self workFieldsBlocked] && ![self onlineSourceIsReadOnly])
+            [self showNotice:@"Work details available. Review your draft before saving."];
+        [self layoutControls];
+        ContactLog(@"Recovered work capability %d",jsonBool(bookInfo,@"workFields"));
+        return;
+    }
     if ([tag isEqual:@"verifyBook"] || [tag isEqual:@"verifyRow"]) {
         [self checkReply:reply book:[tag isEqual:@"verifyBook"]];
         return;
@@ -1246,7 +1262,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
                 }
                 disconnected = !matched;
                 if (matched) {
-                    if (![matched objectForKey:@"workFields"] && [activeOnlineSource objectForKey:@"workFields"])
+                    if (!editingOnline && ![matched objectForKey:@"workFields"] && [activeOnlineSource objectForKey:@"workFields"])
                         [(NSMutableDictionary *)matched setObject:[activeOnlineSource objectForKey:@"workFields"] forKey:@"workFields"];
                     [activeOnlineSource release];
                     activeOnlineSource = [matched retain];
@@ -1268,6 +1284,17 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             }
         }
         if (!editing && [recovery objectForKey:@"online"]) [self restoreDraft];
+        if ([self workFieldsBlocked] && !uncertain && !disconnected) {
+            [self showNotice:@"Work fields unavailable. Copy your draft or check account access." isError:YES isPositive:NO];
+            // On a cold account service, only the first list read discovers
+            // work-field support. Never use its rows to replace the open draft.
+            if (![activeOnlineSource objectForKey:@"workFields"] && ![err length] && capabilityBook!=activeOnlineSource) {
+                [capabilityBook release]; capabilityBook = [activeOnlineSource retain];
+                [accountClient request:[NSDictionary dictionaryWithObjectsAndKeys:@"list",@"op",
+                    jsonString(capabilityBook,@"source"),@"source",[NSNumber numberWithInt:1],@"limit",nil]
+                    tag:@"recoveryCapabilities"];
+            }
+        }
         [self layoutControls];
         return;
     }
@@ -2257,6 +2284,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 // ---- Local actions & editing ----
 
 - (void)toggleFavorite:(id)sender {
+    if (!store) return;
     if (editing || [self isOnlineMode] || !selection || [selection readOnly]) return;
     NSDictionary *prior = [self localSnapshot:selection];
     BOOL next = !isFavorite(selection);
@@ -2312,6 +2340,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)beginNewGroup:(id)sender {
+    if (!store) return;
     if (editing || onlineWriting) return;
     creatingGroup = YES;
     page = LMNavigation;
@@ -2359,7 +2388,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)addWorkDetails:(id)sender {
-    if (!editingOnline || onlineWriting || [fields count] != 4 + extraEmailCount || !jsonBool(activeOnlineSource, @"workFields")) return;
+    if (!editingOnline || onlineWriting || [fields count] != 4 + extraEmailCount || (!restoring && !jsonBool(activeOnlineSource, @"workFields"))) return;
     for (NSUInteger i = 0; i < 2; i++) {
         LMLabeledField *field = [[[LMLabeledField alloc] initWithFrame:NSZeroRect] autorelease];
         [field setDelegate:(id)self];
@@ -2369,6 +2398,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         [fields addObject:field];
     }
     [[fields lastObject] setNextKeyView:[fields firstObject]];
+    if (restoring) return;
     [self layoutControls];
     [[self window] makeFirstResponder:[fields objectAtIndex:4 + extraEmailCount]];
     [card scrollRectToVisible:NSUnionRect([[fields objectAtIndex:4 + extraEmailCount] frame], [[fields lastObject] frame])];
@@ -2392,7 +2422,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     LMReview *review = [LMReview activeIn:[self window]];
     if (review) { [review cancel:nil]; return NO; }
     if (saving || onlineWriting || ![self checkpoint:YES]) return NO;
-    if (uncertain) { [NSApp terminate:sender]; return NO; }
+    if (uncertain || [self workFieldsBlocked]) { [NSApp terminate:sender]; return NO; }
     if (editing && (photoModified || ![originalEdits isEqual:[self editValues]])) {
         ContactLog(@"Contacts close deferred for unsaved edits");
         [self showNotice:@"Save or cancel your edits before closing."];
@@ -2420,7 +2450,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     if (editingOnline) {
         // A delayed detail response must never change the revision behind this form.
         editingRow = creating ? nil : [[self currentOnlineContact] copy];
-        BOOL work = jsonBool(activeOnlineSource, @"workFields") &&
+        BOOL work = !restoring && jsonBool(activeOnlineSource, @"workFields") &&
             ([jsonString(editingRow, @"company") length] || [jsonString(editingRow, @"job") length]);
         NSMutableArray *vals = [NSMutableArray arrayWithArray:onlineEditorValues(editingRow, work)];
         NSArray *emails = jsonStringList(editingRow, @"emails");
@@ -2486,6 +2516,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (void)beginNew:(id)sender {
     if (editing || onlineWriting || creatingGroup || [LMReview activeIn:[self window]]) return;
+    if (!store) { ContactLog(@"Edit blocked by protected recovery"); [self explainRecovery]; return; }
     if ([recovery objectForKey:activeOnlineSource ? @"online" : @"local"]) { [self restoreDraft]; return; }
     if ([self isOnlineMode] && [self onlineSourceIsReadOnly]) return;
     creating = YES;
@@ -2494,6 +2525,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (void)beginEdit:(id)sender {
     if (editing || onlineWriting || creatingGroup || [LMReview activeIn:[self window]]) return;
+    if (!store) { ContactLog(@"Edit blocked by protected recovery"); [self explainRecovery]; return; }
     if ([recovery objectForKey:activeOnlineSource ? @"online" : @"local"]) { [self restoreDraft]; return; }
     if ([self isOnlineMode]) {
         if (![self onlineContactCanEdit:[self currentOnlineContact]]) return;
@@ -2554,6 +2586,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)deleteSelectedContact:(id)sender {
+    if (!store) return;
     if (editing || onlineWriting || [LMReview activeIn:[self window]]) return;
     if ([self isOnlineMode]) {
         if (![onlineRows containsObject:selectedOnlineRow] ||
@@ -2598,10 +2631,12 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [self removeLocal:selection];
     if (![book save]) {
         selection = [self restoreLocal:prior to:nil];
+        BOOL rolledBack = selection && [book save];
         saving = NO;
-        [self clearTrashSnapshot:prior];
+        if (rolledBack) rolledBack = [self clearTrashSnapshot:prior];
         [self reloadContacts];
-        [self showNotice:@"Couldn’t delete. Try again." isError:YES isPositive:NO];
+        [self showNotice:rolledBack ? @"Couldn’t delete. Try again." :
+            @"Couldn’t confirm recovery. Check the contact and Trash." isError:YES isPositive:NO];
         return;
     }
     saving = NO;
@@ -2619,6 +2654,11 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [[self window] makeFirstResponder:nil];
 
     if (editingOnline) {
+        if ([self workFieldsBlocked]) {
+            [self showNotice:@"Work fields unavailable. Copy your draft or check account access." isError:YES isPositive:NO];
+            ContactLog(@"Save blocked for unavailable work fields");
+            return;
+        }
         if (onlineWriting || !activeOnlineSource || [self onlineSourceIsReadOnly]) {
             [self showNotice:@"Check access to this address book. Draft kept locally." isError:YES isPositive:NO];
             return;
@@ -2803,6 +2843,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)importVCard:(id)sender {
+    if (!store) return;
     if (editing || [self isOnlineMode]) return;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setCanChooseDirectories:NO];
@@ -2869,6 +2910,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     if (sel_isEqual(action,@selector(commitEdits:))) return editing && [done isEnabled];
     if (![self canBrowse]) return NO;
     if (sel_isEqual(action,@selector(beginNew:))) return [add isEnabled];
+    if (!store) return sel_isEqual(action,@selector(exportContact:));
     if (sel_isEqual(action,@selector(importVCard:))) return !activeOnlineSource;
     if (sel_isEqual(action,@selector(deleteSelectedContact:)) || sel_isEqual(action,@selector(beginEdit:)))
         return activeOnlineSource ? [self onlineContactCanEdit:[self currentOnlineContact]] : selection && ![selection readOnly];
@@ -2880,9 +2922,12 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         [[menu insertItemWithTitle:@"Undo" action:@selector(undoContact:) keyEquivalent:@"" atIndex:0] setTarget:self];
         [[menu insertItemWithTitle:@"Redo" action:@selector(redoContact:) keyEquivalent:@"" atIndex:1] setTarget:self];
     }
-    if ([[menu title] isEqual:@"Person"]) {
+    if ([[menu title] isEqual:@"Person"])
         [[menu addItemWithTitle:@"Save Contact" action:@selector(commitEdits:) keyEquivalent:@"s"] setTarget:self];
-        [[menu addItemWithTitle:@"Trash" action:@selector(showTrash:) keyEquivalent:@""] setTarget:self];
+    if (menu == [NSApp mainMenu]) {
+        NSMenu *view = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
+        [menu setSubmenu:view forItem:[menu addItemWithTitle:@"View" action:NULL keyEquivalent:@""]];
+        [[view addItemWithTitle:@"Trash" action:@selector(showTrash:) keyEquivalent:@""] setTarget:self];
     }
     for (NSMenuItem *item in [menu itemArray]) {
         if ([item hasSubmenu]) [self connectMenu:[item submenu]];
