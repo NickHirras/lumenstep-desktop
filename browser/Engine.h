@@ -5,12 +5,14 @@
 extern "C" {
 #endif
 
-// One window, one browser. CEF and AppKit share the main thread.
+// Each tab has a stable ID. CEF and AppKit share the main thread.
 enum Action { Back, Forward, Reload, Stop, Copy, Paste, Cut, SelectAll, Undo, Redo };
 enum Modifiers { Shift = 1, Control = 2, Alt = 4 };
 enum Pointer { Move, Leave, Down, Up, Wheel };
 int engineStart(int argc, char **argv);
-bool engineOpen(const char *url);
+bool engineOpen(int key, const char *url);
+void engineSelect(int key);
+void engineClose(int key);
 void enginePump(void);
 void engineShutdown(void);
 void engineLoad(const char *url);
@@ -23,10 +25,10 @@ void engineKey(bool down, int mods, int key, int character);
 
 void pagePaint(const void *pixels, int width, int height, bool popup, int x, int y);
 void pageCursor(bool text, bool link);
-void pageTitle(const char *title);
-void pageAddress(const char *url, bool committed);
-void pageState(bool loading, bool back, bool forward);
-void pageError(const char *message, const char *url);
+void pageTitle(int key, const char *title);
+void pageAddress(int key, const char *url, bool committed);
+void pageState(int key, bool loading, bool back, bool forward);
+void pageError(int key, const char *message, const char *url);
 #ifdef __cplusplus
 }
 #endif

@@ -1,16 +1,30 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LumenUtility.inc"
-#import "LumenBar.inc"
+#import "LumenTabSidebar.inc"
 #import "LumenMenu.h"
 #import "Engine.h"
 
-static LMUtilityWindow *window;
+@interface WebTab : NSObject {
+@public
+    int key;
+    NSString *title, *address, *message, *pending;
+    BOOL loading, canBack, canForward;
+}
+@end
+@implementation WebTab
+- (void)dealloc {
+    [title release]; [address release]; [message release]; [pending release];
+    [super dealloc];
+}
+@end
+
+static NSMutableArray *tabs;
+static WebTab *active;
+static LMTabSidebar *sidebar;
+static LMDocumentWindow *window;
 static LMBarField *location;
-static LMBarButton *back, *forward, *refresh, *tab, *closeTab;
-static LMBarMark *mark;
+static LMBarButton *back, *forward, *refresh;
 static NSTextField *status;
-static NSString *committed, *failure;
-static BOOL busy;
 static void restoreAddress(void);
 
 static int modifiers(NSEvent *event) {
@@ -116,42 +130,70 @@ void pagePaint(const void *pixels, int w, int h, bool popup, int x, int y) {
     [web setNeedsDisplay:YES];
 }
 
+static WebTab *lookup(int key) {
+    for (WebTab *item in tabs) if (item->key == key) return item;
+    return nil;
+}
+static void publishTabs(void) {
+    NSMutableArray *ids = [NSMutableArray array], *labels = [NSMutableArray array];
+    for (WebTab *item in tabs) {
+        [ids addObject:[NSNumber numberWithInt:item->key]];
+        NSString *name = [item->title length] ? item->title : @"New Tab";
+        if ([labels containsObject:name])
+            name = [NSString stringWithFormat:@"%@ (%d)",name,item->key];
+        [labels addObject:name];
+    }
+    [sidebar setIDs:ids titles:labels selected:active ? active->key : 0];
+}
 static void restoreAddress(void) {
-    [location setStringValue:committed ?: @""];
-    [status setStringValue:failure ?: @""];
+    if (!active) return;
+    [location setStringValue:active->address ?: @""];
+    [status setStringValue:active->message ?: active->pending ?: active->title ?: @""];
+}
+static void navigation(void) {
+    [back setEnabled:active->canBack]; [forward setEnabled:active->canForward];
+    [refresh configure:active->loading ? @"Stop" : @"Reload" label:active->loading ? @"×" : @"↻"
+             selected:NO palette:LMPaletteCurrent()];
+    if (![location currentEditor]) restoreAddress();
 }
 void pageCursor(bool text, bool link) {
     NSCursor *cursor = text ? [NSCursor IBeamCursor] : link ? [NSCursor pointingHandCursor] : [NSCursor arrowCursor];
     [cursor set];
 }
-void pageTitle(const char *title) {
-    [tab configure:@"Current tab" label:[NSString stringWithUTF8String:title]
-          selected:YES palette:LMPaletteCurrent()];
+void pageTitle(int key, const char *title) {
+    WebTab *item = lookup(key);
+    if (!item) return;
+    [item->title release]; item->title = [[NSString alloc] initWithUTF8String:title];
+    publishTabs();
+    if (item == active && ![location currentEditor]) restoreAddress();
     if (getenv("BROWSER_TEST")) fprintf(stderr,"Title %s\n",title);
 }
-void pageAddress(const char *url, bool isCommitted) {
-    NSString *address = [NSString stringWithUTF8String:url];
-    if (!isCommitted) {
-        [failure release]; failure = nil;
-        [status setStringValue:[@"Loading  " stringByAppendingString:address]];
-    } else {
-        [committed release]; committed = [address copy];
-        if ([location currentEditor]) [status setStringValue:committed];
-        else restoreAddress();
-    }
+void pageAddress(int key, const char *url, bool isCommitted) {
+    WebTab *item = lookup(key);
+    if (!item) return;
+    [item->message release]; item->message = nil;
+    [item->pending release]; item->pending = nil;
+    if (isCommitted) {
+        [item->address release]; item->address = [[NSString alloc] initWithUTF8String:url];
+    } else item->pending = [[NSString alloc] initWithFormat:@"Loading  %s",url];
+    if (item != active) return;
+    if ([location currentEditor]) [status setStringValue:item->address ?: @""];
+    else restoreAddress();
 }
-void pageError(const char *message, const char *url) {
-    [failure release];
-    failure = [[NSString alloc] initWithFormat:@"%s  %s",message,url];
-    [status setStringValue:failure];
+void pageError(int key, const char *message, const char *url) {
+    WebTab *item = lookup(key);
+    if (!item) return;
+    [item->message release];
+    item->message = [[NSString alloc] initWithFormat:@"%s  %s",message,url];
+    if (item == active) [status setStringValue:item->message];
     if (getenv("BROWSER_TEST")) fprintf(stderr,"Error %s\n",message);
 }
-void pageState(bool loading, bool canBack, bool canForward) {
-    busy = loading;
-    [back setEnabled:canBack]; [forward setEnabled:canForward];
-    [refresh configure:busy ? @"Stop" : @"Reload" label:busy ? @"×" : @"↻"
-             selected:NO palette:LMPaletteCurrent()];
-    if (!busy && ![location currentEditor]) restoreAddress();
+void pageState(int key, bool loading, bool canBack, bool canForward) {
+    WebTab *item = lookup(key);
+    if (!item) return;
+    item->loading = loading; item->canBack = canBack; item->canForward = canForward;
+    if (!loading) { [item->pending release]; item->pending = nil; }
+    if (item == active) navigation();
 }
 
 @interface Surface : NSView
@@ -163,15 +205,77 @@ void pageState(bool loading, bool canBack, bool canForward) {
 }
 @end
 
-@interface Browser : NSObject <NSTextFieldDelegate>
+@interface Browser : NSObject <NSTextFieldDelegate, LMTabSidebarDelegate>
+- (void)windowDidResize:(NSNotification *)note;
+- (void)focus:(id)sender;
+- (void)showPage:(id)sender;
 @end
 @implementation Browser
+- (void)tabSidebarLayoutChanged:(LMTabSidebar *)sender { [self windowDidResize:nil]; }
+- (void)selectTabID:(NSInteger)key {
+    WebTab *item = lookup(key);
+    if (!item || item == active) return;
+    BOOL editing = [location currentEditor] != nil;
+    [window makeFirstResponder:nil];
+    active = item;
+    // Clear both surfaces before showing the next origin in the address field.
+    pagePaint(NULL,0,0,false,0,0);
+    pagePaint(NULL,0,0,true,0,0);
+    engineSelect(item->key);
+    publishTabs(); navigation();
+    if (editing) [self focus:nil]; else [self showPage:nil];
+    if (getenv("BROWSER_TEST")) fprintf(stderr,"Active %ld of %lu id %d %s\n",
+        (long)[tabs indexOfObject:item]+1,(unsigned long)[tabs count],item->key,
+        [item->address UTF8String] ?: "");
+}
+- (void)newTab:(id)sender {
+    static int serial;
+    WebTab *item = [[[WebTab alloc] init] autorelease];
+    item->key = ++serial;
+    [tabs insertObject:item atIndex:active ? [tabs indexOfObject:active]+1 : 0];
+    if (!engineOpen(item->key,getenv("BROWSER_TEST") ? "http://127.0.0.1:8765/" : "https://lumenstep.org/apps/")) {
+        [tabs removeObject:item]; publishTabs();
+        [status setStringValue:@"Could not create tab"];
+        return;
+    }
+    [self selectTabID:item->key];
+    if (sender) [self focus:self];
+}
+- (void)closeTabID:(NSInteger)key {
+    WebTab *item = lookup(key);
+    if (!item) return;
+    if ([tabs count] == 1) { [window performClose:self]; return; }
+    NSInteger index = [tabs indexOfObject:item];
+    if (active == item) {
+        WebTab *next = [tabs objectAtIndex:index+1 < [tabs count] ? index+1 : index-1];
+        [self selectTabID:next->key];
+    }
+    [tabs removeObject:item];
+    publishTabs();
+    engineClose(key);
+    if (getenv("BROWSER_TEST")) fprintf(stderr,"Closed %ld active %d\n",(long)key,active->key);
+}
+- (void)closeCurrent:(id)sender { [self closeTabID:active->key]; }
+- (void)cycle:(NSInteger)delta {
+    NSInteger count = [tabs count], pos = [tabs indexOfObject:active];
+    WebTab *next = [tabs objectAtIndex:(pos+delta+count)%count];
+    [self selectTabID:next->key];
+}
+- (void)moveTab:(NSInteger)delta {
+    NSInteger pos = [tabs indexOfObject:active];
+    if (pos+delta < 0 || pos+delta >= [tabs count]) return;
+    [tabs exchangeObjectAtIndex:pos withObjectAtIndex:pos+delta];
+    if (getenv("BROWSER_TEST")) fprintf(stderr,"Moved %d to %ld\n",active->key,(long)(pos+delta+1));
+    publishTabs();
+}
+- (void)moveUp:(id)sender { [self moveTab:-1]; }
+- (void)moveDown:(id)sender { [self moveTab:1]; }
 - (void)controlTextDidBeginEditing:(NSNotification *)note {
-    [status setStringValue:committed ?: @""];
+    [status setStringValue:active->address ?: @""];
 }
 - (void)focus:(id)sender {
     [window makeFirstResponder:location]; [location selectText:self];
-    [status setStringValue:committed ?: @""];
+    [status setStringValue:active->address ?: @""];
 }
 - (void)showPage:(id)sender { [window makeFirstResponder:web]; restoreAddress(); }
 - (void)go:(id)sender {
@@ -184,7 +288,7 @@ void pageState(bool loading, bool canBack, bool canForward) {
 }
 - (void)previous:(id)sender { engineAction(Back); }
 - (void)next:(id)sender { engineAction(Forward); }
-- (void)reload:(id)sender { engineAction(busy ? Stop : Reload); }
+- (void)reload:(id)sender { engineAction(active->loading ? Stop : Reload); }
 - (void)pump:(NSTimer *)timer { enginePump(); }
 - (void)windowDidResize:(NSNotification *)note {
     NSRect r = [[window contentView] bounds];
@@ -199,13 +303,10 @@ void pageState(bool loading, bool canBack, bool canForward) {
     [refresh setFrame:NSMakeRect(x,y,size,size)]; x += size + gap;
     [location setFrame:NSMakeRect(x,y,w-x-(compact ? gap : LMSpace10),size)];
     y += size + gap;
-    [tab setFrame:NSMakeRect(gap,y,w-2*gap-size,size)];
-    [closeTab setFrame:NSMakeRect(w-gap-size,y,size,size)];
-    [mark setFrame:[tab frame]];
-    [mark selectRect:[mark bounds] color:LMPaletteCurrent().accentText animated:NO];
-    y += size;
-    [status setFrame:NSMakeRect(gap,h-LMSpace6,w-2*gap,LMSpace5)];
-    [web setFrame:NSMakeRect(0,y,w,h-y-LMSpace6)];
+    NSRect page = [sidebar layoutIn:NSMakeRect(0,y,w,h-y) minimumPage:LMLayoutDetailMin];
+    [status setFrame:NSMakeRect(NSMinX(page)+gap,h-LMSpace6,NSWidth(page)-2*gap,LMSpace5)];
+    page.size.height -= LMSpace6;
+    [web setFrame:page];
     if (getenv("BROWSER_TEST")) fprintf(stderr,"Viewport %.0fx%.0f\n",NSWidth([web bounds]),NSHeight([web bounds]));
     engineResize(NSWidth([web bounds]),NSHeight([web bounds]));
 }
@@ -220,12 +321,12 @@ void pageState(bool loading, bool canBack, bool canForward) {
     LMPalette p = LMPaletteCurrent();
     for (id control in [[window contentView] subviews]) {
         if ([control isKindOfClass:[LMBarButton class]])
-            [control configure:[control command] label:[control title] selected:control == tab palette:p];
+            [control configure:[control command] label:[control title] selected:NO palette:p];
     }
     [location setBackgroundColor:LMColorSurfaceBg()];
     [location setTextColor:LMColorInk()];
     [status setTextColor:LMColorMuted()];
-    [mark selectRect:[mark bounds] color:p.accentText animated:NO];
+    publishTabs();
     [[window contentView] setNeedsDisplay:YES];
     engineAppearance(p.dark);
 }
@@ -235,7 +336,7 @@ void pageState(bool loading, bool canBack, bool canForward) {
     [[menu addItemWithTitle:@"Back" action:@selector(previous:) keyEquivalent:@""] setTarget:self];
     [[menu addItemWithTitle:@"Forward" action:@selector(next:) keyEquivalent:@""] setTarget:self];
     [[menu addItemWithTitle:@"Reload" action:@selector(reload:) keyEquivalent:@"r"] setTarget:self];
-    window = [[LMUtilityWindow alloc] initWithContentRect:NSMakeRect(0,0,1040,720)
+    window = [[LMDocumentWindow alloc] initWithContentRect:NSMakeRect(0,0,1040,720)
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Browser"]; [window setReleasedWhenClosed:NO];
@@ -252,23 +353,25 @@ void pageState(bool loading, bool canBack, bool canForward) {
     [location setDelegate:self];
     [location setTarget:self]; [location setAction:@selector(go:)];
     [surface addSubview:location];
-    tab = [self button:@"Current tab" text:@"New Page" action:@selector(showPage:)];
-    [tab setTabDirty:NO];
-    closeTab = [self button:@"Close tab" text:@"×" action:@selector(performClose:)];
-    [closeTab setTarget:window];
-    mark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
-    [surface addSubview:mark];
     status = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     [status setBezeled:NO]; [status setEditable:NO]; [status setBordered:NO]; [status setDrawsBackground:NO];
     [status setFont:LMFont(LMTypeLabelSize,NO)];
     [surface addSubview:status];
     web = [[LMWebView alloc] initWithFrame:NSZeroRect];
     [surface addSubview:web];
+    tabs = [NSMutableArray new];
+    sidebar = [[LMTabSidebar alloc] initWithOwner:self];
+    [surface addSubview:sidebar];
+    NSMenu *tabMenu = LMSubmenu([NSApp mainMenu],@"Tabs");
+    [[tabMenu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"t"] setTarget:self];
+    [[tabMenu addItemWithTitle:@"Close Tab" action:@selector(closeCurrent:) keyEquivalent:@""] setTarget:self];
+    [[tabMenu addItemWithTitle:@"Move Tab Up" action:@selector(moveUp:) keyEquivalent:@""] setTarget:self];
+    [[tabMenu addItemWithTitle:@"Move Tab Down" action:@selector(moveDown:) keyEquivalent:@""] setTarget:self];
+    [[tabMenu addItemWithTitle:@"Pin or Collapse Tabs" action:@selector(togglePin:) keyEquivalent:@"b"] setTarget:sidebar];
     [window setDelegate:self]; [self windowDidResize:nil];
     [window center]; [window makeKeyAndOrderFront:self];
-    if (!engineOpen(getenv("BROWSER_TEST") ? "http://127.0.0.1:8765/" : "https://lumenstep.org/apps/")) {
-        fprintf(stderr,"Could not create browser\n"); [NSApp terminate:nil]; return;
-    }
+    [self newTab:nil];
+    if (!active) { [NSApp terminate:nil]; return; }
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearance:)
         name:LMAppearanceDidChangeNotification object:nil];
     [self appearance:nil];
@@ -286,7 +389,8 @@ void pageState(bool loading, bool canBack, bool canForward) {
 @end
 @implementation BrowserApplication
 - (void)sendEvent:(NSEvent *)event {
-    if ([event type] == NSKeyDown && window) {
+    if ([event type] == NSMouseMoved) [sidebar trackPointer:event];
+    if ([event type] == NSKeyDown && active) {
         NSString *key = [[event charactersIgnoringModifiers] lowercaseString];
         int mods = modifiers(event);
         unichar c = [key length] ? [key characterAtIndex:0] : 0;
@@ -297,11 +401,21 @@ void pageState(bool loading, bool canBack, bool canForward) {
         }
         if (mods == Control && c == 'l') { [owner focus:self]; return; }
         if (mods == Control && c == 'r') { [owner reload:self]; return; }
-        if (mods == Control && c == 'w') { [window performClose:self]; return; }
+        if (mods == Control && c == 't') { [owner newTab:self]; return; }
+        if (mods == Control && c == 'w') { [owner closeCurrent:self]; return; }
+        if (mods == (Control|Shift) && c == 'w') { [window performClose:self]; return; }
+        if (mods == (Control|Shift) && c == 'l') { [sidebar focusSelection]; return; }
+        if (mods == Control && c == 'b') { [sidebar togglePin:self]; return; }
+        if ((mods & Control) && (c == NSTabCharacter || c == NSBackTabCharacter)) {
+            [owner cycle:(mods & Shift) ? -1 : 1]; return;
+        }
+        if (mods == (Control|Shift) && (c == NSUpArrowFunctionKey || c == NSDownArrowFunctionKey)) {
+            [owner moveTab:c == NSUpArrowFunctionKey ? -1 : 1]; return;
+        }
         if (mods == Control && c == 'q') { [self terminate:self]; return; }
-        if (c == 27 && (busy || [location currentEditor])) {
-            if (busy) engineAction(Stop);
-            [owner showPage:self]; return;
+        if (c == 27 && (active->loading || [location currentEditor] || [sidebar isExpanded])) {
+            if (active->loading) engineAction(Stop);
+            [owner showPage:self]; [sidebar dismiss]; return;
         }
         if (mods == Alt && ![location currentEditor]) {
             if (c == NSLeftArrowFunctionKey) { engineAction(Back); return; }

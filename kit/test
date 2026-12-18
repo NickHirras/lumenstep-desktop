@@ -15,7 +15,7 @@ compile -o "$out/probe" kit/probe.m
 compile -o "$out/Reading" projectcenter/template/Application/*.m
 compile -o "$out/Guide" projectcenter/template/Application/main.m projectcenter/template/Reader/AppController.m
 opts=(-GSTheme "$PWD/build/Lumen.theme" -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle)
-for name in date people selection preferences row-list table-columns progress chart versions transport comparison segments; do
+for name in date people selection preferences row-list table-columns progress chart versions transport comparison segments tab-sidebar; do
     compile -o "$out/$name-test" "kit/$name-test.m"
     timeout 30 "$out/$name-test" "${opts[@]}"
 done

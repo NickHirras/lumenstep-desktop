@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "Engine.h"
+#include <map>
 #include "include/cef_app.h"
 #include "include/cef_browser.h"
 #include "include/cef_client.h"
 #include "include/cef_parser.h"
 
 namespace {
+std::map<int, CefRefPtr<CefBrowser>> browsers;
 CefRefPtr<CefBrowser> current;
+int active;
 CefRect bounds(0, 0, 1, 1);
 
 bool allowed(const CefString& url) {
@@ -22,8 +25,10 @@ class Client final : public CefClient, public CefRenderHandler,
                      public CefLoadHandler, public CefRequestHandler,
                      public CefPermissionHandler, public CefDownloadHandler,
                      public CefContextMenuHandler, public CefDialogHandler, public CefJSDialogHandler {
+    const int key;
     CefRect popup;
 public:
+    explicit Client(int id) : key(id) {}
     CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
     CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
@@ -38,49 +43,52 @@ public:
 
     bool OnCursorChange(CefRefPtr<CefBrowser>, CefCursorHandle, cef_cursor_type_t cursor,
                         const CefCursorInfo&) override {
-        pageCursor(cursor == CT_IBEAM, cursor == CT_HAND);
+        if (active == key) pageCursor(cursor == CT_IBEAM, cursor == CT_HAND);
         return true;
     }
     void GetViewRect(CefRefPtr<CefBrowser>, CefRect& rect) override { rect = bounds; }
     void OnPopupSize(CefRefPtr<CefBrowser>, const CefRect& rect) override { popup = rect; }
     void OnPopupShow(CefRefPtr<CefBrowser>, bool show) override {
-        if (!show) pagePaint(nullptr, 0, 0, true, 0, 0);
+        if (active == key && !show) pagePaint(nullptr, 0, 0, true, 0, 0);
     }
     void OnPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList&,
                  const void *data, int w, int h) override {
-        pagePaint(data, w, h, type == PET_POPUP, popup.x, popup.y);
+        if (active == key) pagePaint(data, w, h, type == PET_POPUP, popup.x, popup.y);
     }
     void OnTitleChange(CefRefPtr<CefBrowser>, const CefString& title) override {
-        pageTitle(title.ToString().c_str());
+        pageTitle(key, title.ToString().c_str());
     }
     void OnAddressChange(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
                          const CefString& url) override {
-        if (frame->IsMain()) pageAddress(url.ToString().c_str(), true);
+        if (frame->IsMain()) pageAddress(key, url.ToString().c_str(), true);
     }
     void OnLoadingStateChange(CefRefPtr<CefBrowser>, bool loading, bool back, bool forward) override {
-        pageState(loading, back, forward);
+        pageState(key, loading, back, forward);
     }
     bool OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
                         CefRefPtr<CefRequest> request, bool, bool) override {
         if (!frame->IsMain()) return false;
         auto url = request->GetURL();
         if (!allowed(url)) {
-            pageError("Only HTTP and HTTPS addresses are supported", "");
+            pageError(key, "Only HTTP and HTTPS addresses are supported", "");
             return true;
         }
-        pageAddress(url.ToString().c_str(), false);
+        pageAddress(key, url.ToString().c_str(), false);
         return false;
     }
     void OnLoadError(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, ErrorCode code,
                      const CefString& error, const CefString& url) override {
         if (frame->IsMain() && code != ERR_ABORTED)
-            pageError(error.ToString().c_str(), url.ToString().c_str());
+            pageError(key, error.ToString().c_str(), url.ToString().c_str());
     }
     void OnRenderProcessTerminated(CefRefPtr<CefBrowser>, TerminationStatus, int,
                                    const CefString&) override {
-        pageError("Page process stopped. Reload to recover.", "");
+        pageError(key, "Page process stopped. Reload to recover.", "");
     }
-    void OnBeforeClose(CefRefPtr<CefBrowser>) override { current = nullptr; }
+    void OnBeforeClose(CefRefPtr<CefBrowser>) override {
+        browsers.erase(key);
+        if (active == key) { current = nullptr; active = 0; }
+    }
 
     // The prototype has no trusted UI for these requests.
     bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString&,
@@ -133,25 +141,46 @@ int engineStart(int argc, char **argv) {
     return CefInitialize(args, settings, nullptr, nullptr) ? -1 : CefGetExitCode();
 }
 
-bool engineOpen(const char *url) {
+bool engineOpen(int key, const char *url) {
     if (!allowed(url)) return false;
     CefWindowInfo window;
     window.SetAsWindowless(0);
     CefBrowserSettings settings;
     settings.windowless_frame_rate = 60;
     settings.background_color = CefColorSetARGB(255, 255, 255, 255);
-    current = CefBrowserHost::CreateBrowserSync(window, new Client, url, settings, nullptr, nullptr);
-    return !!current;
+    auto browser = CefBrowserHost::CreateBrowserSync(window, new Client(key), url, settings, nullptr, nullptr);
+    if (!browser) return false;
+    browsers.emplace(key, browser);
+    return true;
+}
+void engineSelect(int key) {
+    if (current) {
+        current->GetHost()->SetFocus(false);
+        current->GetHost()->WasHidden(true);
+    }
+    active = key;
+    current = browsers.at(key);
+    auto host = current->GetHost();
+    host->WasHidden(false);
+    host->WasResized();
+    host->Invalidate(PET_VIEW);
+}
+void engineClose(int key) {
+    auto found = browsers.find(key);
+    if (found != browsers.end()) found->second->GetHost()->CloseBrowser(true);
 }
 
 void enginePump() { CefDoMessageLoopWork(); }
 void engineShutdown() {
-    if (current) current->GetHost()->CloseBrowser(true);
-    while (current) CefDoMessageLoopWork();
+    // Hold references across synchronous and deferred OnBeforeClose callbacks.
+    auto closing = browsers;
+    for (const auto& [key, browser] : closing) browser->GetHost()->CloseBrowser(true);
+    closing.clear();
+    while (!browsers.empty()) CefDoMessageLoopWork();
     CefShutdown();
 }
 void engineLoad(const char *url) {
-    if (!allowed(url)) pageError("Enter an HTTP or HTTPS address without credentials", "");
+    if (!allowed(url)) pageError(active, "Enter an HTTP or HTTPS address without credentials", "");
     else if (current) current->GetMainFrame()->LoadURL(url);
 }
 void engineAction(Action action) {

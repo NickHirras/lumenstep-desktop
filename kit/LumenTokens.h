@@ -141,6 +141,8 @@ enum {
     LMTimeSubmenuHover = 100,
     LMTimeSubmenuGrace = 300,
     LMTimeMenuPrefix = 750,
+    LMTimeSidebarReveal = 180,
+    LMTimeSidebarDismiss = 300,
     LMTimeHandoffExpiry = 300000,
     LMTimeActivityDelay = 300,
     LMTimeProgressCycle = 1000,

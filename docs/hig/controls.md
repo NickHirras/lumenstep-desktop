@@ -152,6 +152,14 @@ Escape first unwinds suggestions or composition, then exits search. Clearing col
 * In embedded content, the host reserves F6 and Shift+F6 to traverse regions, tab switching and window commands. A page cannot trap these shortcuts. Return to the last valid focus inside each region. Ordinary typing stays in the focused editor. Announce the active document when switching tabs.
 * Restore per-tab order, navigation position and viewport anchor. Keep private tabs and sensitive form data out of history and recovery. Restore entries requiring submission, live capture or a fresh grant to an inactive return page with an explicit next action. Never replay the original request on startup.
 
+### Vertical tabs
+
+A vertical strip may stand in for the horizontal strip. Leave one short, stable target per occurrence in the collapsed strip. Keep New Tab and the pin command reachable without hover. Show each full title, position and Close action when expanded. Use a distinct underline on the selected tab.
+
+Pause over the strip for 180 ms to reveal names over the page. Hold it open while focus or the pointer is inside, then dismiss after 300 ms. Escape dismisses a temporary reveal. Pinning reserves space only when the remaining page meets its minimum. Preserve the preference across compact layouts. Use the shared popover motion and respect reduced motion.
+
+**Acceptance.** Open two visits to the same URL. Reveal the strip without moving either page, pin it, resize to compact width and back, and close the inactive visit. The selected page keeps its history and scroll position. Reach titles and close the active tab from the keyboard.
+
 ### Sidebar Favorites
 
 Use one **Favorites** list for shortcuts. Seed it once on first use. People can add, remove and reorder every entry, including the defaults. Append a new shortcut once. Distinguish destinations by identity and show enough context to tell equal names apart. Keep system destinations and mounted services under **Locations**. Removing a shortcut leaves the destination, current view and mount intact.
