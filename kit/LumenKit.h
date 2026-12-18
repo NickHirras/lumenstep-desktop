@@ -122,6 +122,29 @@ static inline int lmHexVal(unsigned char c) {
     return -1;
 }
 
+// Keep authored RGB values independent of semantic palette remapping.
+static inline NSColor *LMColorFromHex(NSString *text) {
+    NSString *s = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([s hasPrefix:@"#"]) s = [s substringFromIndex:1];
+    NSUInteger length = [s length];
+    if (length != 3 && length != 6) return nil;
+    unsigned value = 0;
+    for (NSUInteger i=0; i<length; i++) {
+        unichar ch = [s characterAtIndex:i];
+        int digit = ch < 128 ? lmHexVal(ch) : -1;
+        if (digit < 0) return nil;
+        value = length == 3 ? value*256 + digit*17 : value*16 + digit;
+    }
+    return LMRawColor(value);
+}
+
+static inline NSString *LMHexFromColor(NSColor *color) {
+    NSColor *c = [color colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+    return c ? [NSString stringWithFormat:@"#%02X%02X%02X",
+        (unsigned)round([c redComponent]*255), (unsigned)round([c greenComponent]*255),
+        (unsigned)round([c blueComponent]*255)] : nil;
+}
+
 // Parse a single ASCII line: "<light|dark> <RRGGBB> <0|1>" with optional trailing newline.
 static inline BOOL LMAppearanceParseLine(const char *buf, size_t len, LMAppearance *out) {
     if (!buf || !out || len == 0 || len > 128) return NO;

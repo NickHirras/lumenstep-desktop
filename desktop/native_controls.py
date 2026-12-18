@@ -97,6 +97,11 @@ class NativePick:
         region = message.get('region', [])
         if self.mode == 'window' and type(index) is int and 0 <= index < len(self.windows):
             self._finish(self.windows[index])
+        elif self.mode == 'color' and len(region) == 4 and all(type(v) is int for v in region):
+            if region[2:] == [1, 1]:
+                self.done(tuple(region))  # Hold the transparent surface until readback.
+            else:
+                self._finish(None)
         elif self.mode == 'selection' and len(region) == 4 and all(type(v) is int for v in region):
             rect = clamp_region_to_outputs(region, self.outputs)
             self._finish(rect if min(rect[2:]) >= 8 else None)

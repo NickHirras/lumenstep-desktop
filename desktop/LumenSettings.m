@@ -105,7 +105,7 @@ static const Destination destinations[]={
     {10,@"input.stick.accelProfile",@"Stick acceleration",@"trackpoint pointing pointer",3},
     {4,@"mode.1",@"Dark mode",@"light automatic appearance"},
     {4,@"light",@"Start times",@"automatic schedule light dark"},
-    {4,@"custom",@"Accent color",@"custom hex colour"},
+    {4,@"custom",@"Accent color",@"custom hex colour wheel picker eyedropper sample"},
     {4,@"tint",@"Tint window surfaces",@"tinted"},
     {4,@"motion",@"Reduce motion",@"reduced animation animations accessibility movement"},
     {5,@"family",@"Font family",@"typeface typography"},
@@ -323,7 +323,9 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     NSButton *back;
     NSMutableDictionary *controls, *nextControls;
     NSMutableArray *order;
-    NSString *motionError, *accountID;
+    NSString *appearanceError, *accountID;
+    NSColorPanel *accentPanel;
+    BOOL syncingAccent;
     NSArray *decision;
 
     NSMutableDictionary *draft;
@@ -331,7 +333,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     int formProtocol, lastAdded;
     BOOL adding;
     NSMutableData *pending;
-    NSTextField *profileName, *profileEmail, *search, *custom, *light, *dark, *password;
+    NSTextField *profileName, *profileEmail, *search, *light, *dark, *password;
+    LMLabeledField *custom;
     NSPopUpButton *networks, *saved;
     LMScrollView *sidebar, *content, *feedback;
     int page, tab, lastPage, lastTab;
@@ -1157,6 +1160,50 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     return NO;
 }
 - (NSArray *)formKeys { return words(@"email|username|host|port|smtp_host|smtp_port|password"); }
+- (void)showAccent:(NSColor *)color onButton:(NSButton *)button {
+    if (!color) return;
+    CGFloat size=LMSizeIcon;
+    NSImage *image=[[[NSImage alloc] initWithSize:NSMakeSize(size,size)] autorelease];
+    [image lockFocus];
+    NSBezierPath *dot=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(1,1,size-2,size-2)];
+    [color setFill]; [dot fill];
+    [LMColorBorder() setStroke]; [dot stroke];
+    [image unlockFocus];
+    [button setImage:image]; [button setImagePosition:NSImageLeft];
+    [button setToolTip:[NSString stringWithFormat:@"Choose a custom accent color (%@)",LMHexFromColor(color)]];
+    if (accentPanel && ![LMHexFromColor([accentPanel color]) isEqual:LMHexFromColor(color)]) {
+        syncingAccent=YES;
+        [accentPanel setColor:color];
+        syncingAccent=NO;
+    }
+}
+- (void)accentChanged:(NSNotification *)note {
+    if (syncingAccent || !accentPanel) return;
+    NSColor *color=[accentPanel color];
+    NSString *hex=LMHexFromColor(color);
+    if (!hex) return;
+    [custom setStringValue:hex]; [custom setTag:1];
+    [self showAccent:color onButton:[controls objectForKey:@"picker"]];
+}
+- (void)accentClosed:(NSNotification *)note {
+    NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
+    [center removeObserver:self name:NSColorPanelColorDidChangeNotification object:accentPanel];
+    [center removeObserver:self name:NSWindowWillCloseNotification object:accentPanel];
+    accentPanel=nil;
+}
+- (void)chooseAccent {
+    [[self window] makeFirstResponder:[controls objectForKey:@"picker"]];
+    if (!accentPanel) {
+        accentPanel=[NSColorPanel sharedColorPanel];
+        [accentPanel setShowsAlpha:NO];
+        [accentPanel setMode:NSWheelModeColorPanel];
+        [accentPanel setColor:LMColorFromHex([custom stringValue]) ?: LMColorFromHex(text(state,@"accent"))];
+        NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
+        [center addObserver:self selector:@selector(accentChanged:) name:NSColorPanelColorDidChangeNotification object:accentPanel];
+        [center addObserver:self selector:@selector(accentClosed:) name:NSWindowWillCloseNotification object:accentPanel];
+    }
+    [accentPanel makeKeyAndOrderFront:nil];
+}
 - (void)controlTextDidChange:(NSNotification *)note {
     NSTextField *edited=[note object];
     if ([edited isKindOfClass:[NSTextField class]] && [edited tag]>=1000 && [edited tag]<1007) {
@@ -1164,7 +1211,11 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         return;
     }
     if ([note object]==search) [self filterForSearchChange:YES];
-    else [edited setTag:1];
+    else {
+        [edited setTag:1];
+        if (edited==custom)
+            [self showAccent:LMColorFromHex([custom currentValue]) onButton:[controls objectForKey:@"picker"]];
+    }
 }
 - (void)received:(NSNotification *)note {
     NSData *data=[[note userInfo] objectForKey:NSFileHandleNotificationDataItem];
@@ -1246,6 +1297,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (BOOL)windowShouldClose:(id)sender {
     LMReview *review=[LMReview activeIn:[self window]];
     if (review) { [review cancel:self]; return NO; }
+    [accentPanel close];
     return YES;
 }
 - (void)review:(LMReview *)review {
@@ -1271,7 +1323,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     }
 }
 - (void)action:(NSControl *)sender {
-    motionError=nil;
+    appearanceError=nil;
     NSString *key=[[controls allKeysForObject:sender] firstObject];
     if (!key || [key isEqual:@"profiles"] || [key isEqual:@"typing"]) return;
     if ([key isEqual:@"password"]) key=@"join";
@@ -1287,15 +1339,19 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         NSMutableDictionary *global=[NSMutableDictionary dictionaryWithDictionary:old];
         [global setObject:[NSNumber numberWithBool:[(NSSwitch *)sender state]==NSOnState] forKey:@"LumenReducedMotion"];
         [defaults setPersistentDomain:global forName:NSGlobalDomain];
-        motionError=nil;
         if (![defaults synchronize]) {
             [defaults setPersistentDomain:old forName:NSGlobalDomain];
-            motionError=@"Could not save Reduce motion. Check your home folder permissions.";
+            appearanceError=@"Could not save Reduce motion. Check your home folder permissions.";
         }
         [self render]; return;
     }
     if ([key hasPrefix:@"mode."]) { [self send:@"mode" value:[NSNumber numberWithInt:[[key pathExtension] intValue]]]; return; }
-    if ([key hasPrefix:@"swatch."]) { [custom setTag:0]; [self send:@"accent" value:[key pathExtension]]; return; }
+    if ([key isEqual:@"picker"]) { [self chooseAccent]; return; }
+    if ([key isEqual:@"resetTheme"] || [key hasPrefix:@"swatch."]) {
+        if ([custom currentEditor]) [[self window] makeFirstResponder:sender];
+        [custom setTag:0];
+    }
+    if ([key hasPrefix:@"swatch."]) { [self send:@"accent" value:[key pathExtension]]; return; }
     if ([key hasPrefix:@"delivery."]) {
         NSString *mode=[words(@"panel|history|off") objectAtIndex:[(NSPopUpButton *)sender indexOfSelectedItem]];
         [self send:@"notifications" value:[NSArray arrayWithObjects:[key substringFromIndex:9],mode,nil]]; return;
@@ -1366,7 +1422,16 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     }
     if ([key isEqual:@"tab"]) { tab=[(NSPopUpButton *)sender indexOfSelectedItem]; [self render]; return; }
     id value=@"";
-    if ([key isEqual:@"accent"]) [custom setTag:0];
+    if ([key isEqual:@"accent"]) {
+        NSString *hex=LMHexFromColor(LMColorFromHex([custom currentValue]));
+        if (!hex) {
+            appearanceError=@"Enter a hex color such as #1766D8.";
+            [self render]; [self focusControl:custom]; return;
+        }
+        [[self window] makeFirstResponder:[controls objectForKey:@"accent"]];
+        [custom setStringValue:hex]; [custom setTag:0];
+        [self send:key value:hex]; return;
+    }
     if ([key isEqual:@"schedule"]) { [light setTag:0]; [dark setTag:0]; }
     if ([key isEqual:@"join"]) {
         if ([networks indexOfSelectedItem]<0) return;
@@ -1384,8 +1449,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     } else if ([key isEqual:@"suspend"]) {
         [self review:@"Suspend this computer?" reason:@"Save your work before suspending." confirm:@"Suspend" request:[NSArray arrayWithObject:key]];
         return;
-    } else if ([key isEqual:@"accent"]) value=[custom stringValue];
-    else if ([key isEqual:@"schedule"]) value=[NSArray arrayWithObjects:[light stringValue],[dark stringValue],nil];
+    } else if ([key isEqual:@"schedule"]) value=[NSArray arrayWithObjects:[light stringValue],[dark stringValue],nil];
     else if ([sender isKindOfClass:[NSPopUpButton class]]) {
         NSInteger i=[(NSPopUpButton *)sender indexOfSelectedItem];
         if (i<0) return;
@@ -1826,8 +1890,14 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [b setState:[hex isEqual:text(state,@"accent")]]; [b setNeedsDisplay:YES]; [options addObject:b];
     }
     [form addRow:nil controls:options]->height=LMSpace8;
-    custom=[self input:text(state,@"accent") key:@"custom"];
-    [form addRow:@"Custom hex color" controls:[NSArray arrayWithObjects:custom,[self button:@"Apply color" key:@"accent"],nil]]->gap=LMSpace4;
+    NSButton *picker=[self button:@"Choose…" key:@"picker"];
+    custom=(LMLabeledField *)[self input:[@"#" stringByAppendingString:text(state,@"accent")] key:@"custom"];
+    [custom setToolTip:@"Enter a hex color such as #1766D8"];
+    [self showAccent:LMColorFromHex([custom currentValue]) onButton:picker];
+    LMPreferenceRow *row=[form addRow:@"Custom color" controls:[NSArray arrayWithObjects:
+        picker,custom,[self button:@"Apply color" key:@"accent"],nil]];
+    [custom setFieldLabel:row->label];
+    row->gap=LMSpace4;
     [self check:@"Tint window surfaces" key:@"tint" on:number(state,@"tinted")];
     [self buttons:[NSArray arrayWithObject:[self button:@"Restore theme defaults" key:@"resetTheme"]]];
 
@@ -1883,6 +1953,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [list publishRows:ids selected:visibleCount ? [ids objectAtIndex:selected] : nil];
     [back setTitle:filtering ? @"‹ Search results" : @"‹ All Settings"];
     if (page!=7 || !visibleCount) browsing=NO;
+    if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; appearanceError=nil; }
     BOOL changed=page!=lastPage || tab!=lastTab || browsing!=lastBrowsing;
     id focus=[[self window] firstResponder];
     if ([focus isKindOfClass:[NSText class]]) focus=[focus delegate];
@@ -2042,7 +2113,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 - (NSString *)message {
     if (!visibleCount) return @"";
-    if (page==4 && motionError) return motionError;
+    if (page==4 && appearanceError) return appearanceError;
     if (page==9) {
         NSDictionary *online=field(state,@"online");
         if ([formError length]) return formError;

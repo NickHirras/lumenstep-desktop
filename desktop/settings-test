@@ -43,6 +43,28 @@ search_settings 'accent' 'Theme & Colors'
 sleep .4
 point 1599 999
 grim /out/settings-light.png
+# Custom colors stay local through typing, the wheel and screen sampling.
+wtype -k Return -s 150 -d 40 '13ab6f'
+click 853 561
+sleep .4
+grim /out/settings-picker.png
+click 725 483
+click 669 331
+test "$(lumen-capture status)" = picking
+wtype -k Escape -s 450
+test "$(lumen-capture status)" = idle
+click 669 331
+test "$(lumen-capture status)" = picking
+click 1087 517  # center of the purple preset, outside the panel
+sleep .65
+test "$(lumen-capture status)" = idle
+grep -Fx 'light 1766D8 0' "$XDG_RUNTIME_DIR/lumen-appearance"
+click 956 282
+click 1131 561
+sleep .7
+grep -Fx 'light 7C3AED 0' "$XDG_RUNTIME_DIR/lumen-appearance"
+wtype -M ctrl -k z -m ctrl -s 350
+grep -Fx 'light 1766D8 0' "$XDG_RUNTIME_DIR/lumen-appearance"
 click 900 325
 click 1000 509
 click 645 598
@@ -72,7 +94,7 @@ expect_active LumenActivity
 wlrctl toplevel minimize app_id:LumenActivity
 sleep .3
 click 32 18
-click 100 86
+click 100 120  # Activity Monitor follows Clipboard History.
 expect_active LumenActivity
 test "$(wlrctl toplevel list | grep -c '^LumenActivity:')" -eq 1
 wlrctl toplevel close app_id:LumenActivity

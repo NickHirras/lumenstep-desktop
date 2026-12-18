@@ -95,7 +95,7 @@ The gallery looks in the system and user XDG data directories under `backgrounds
 
 **✦ → Switch to Dark Mode** (or **Switch to Light Mode**) sets a manual appearance without changing the wallpaper. Choose **Automatic** again in **Theme & Colors** to resume the saved schedule.
 
-In **System Settings → Theme & Colors**, choose **Light**, **Dark** or **Automatic**. Automatic switches at 07:00 and 19:00 local time by default. Set your own times, including schedules that cross midnight. Choose a preset or custom accent, and enable **Tint window surfaces** to blend the color into the panel, dock and Settings window.
+In **System Settings → Theme & Colors**, choose **Light**, **Dark** or **Automatic**. Automatic switches at 07:00 and 19:00 local time by default. Set your own times, including schedules that cross midnight. Choose a preset to apply it immediately. For a custom accent, type a hex value with or without `#`, or select **Choose…** to open the color wheel. **Sample** lets you pick a color anywhere on the desktop. Close the picker and select **Apply color** to use the draft. Enable **Tint window surfaces** to blend the color into the panel, dock and Settings window.
 
 [![Dark settings with a coral accent and tinted surfaces](docs/screenshots/settings-dark.png)](docs/screenshots/settings-dark.png)
 

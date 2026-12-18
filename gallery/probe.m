@@ -37,9 +37,12 @@ int main(void) {
     [hex setStringValue:@"#12ab34"];
     [hex sendAction:[hex action] to:[hex target]];
     if (![[hex stringValue] isEqual:@"#12AB34"] || fabs([colors alpha]-.5)>.01) return 6;
+    [hex setStringValue:@"  1aF  "];
+    [hex sendAction:[hex action] to:[hex target]];
+    if (![[hex stringValue] isEqual:@"#11AAFF"] || fabs([colors alpha]-.5)>.01) return 8;
     [hex setStringValue:@"oops"];
     [hex sendAction:[hex action] to:[hex target]];
-    if (![[hex stringValue] isEqual:@"#12AB34"]) return 7;
+    if (![[hex stringValue] isEqual:@"#11AAFF"]) return 7;
     NSForm *form=[[NSForm alloc] initWithFrame:NSMakeRect(0,0,280,76)];
     [[form addEntry:@"Name"] setStringValue:@"Native controls"];
     [form addEntry:@"Email"];

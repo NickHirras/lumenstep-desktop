@@ -975,7 +975,7 @@ class Settings:
         except (TypeError, ValueError, KeyError, IndexError, OSError, GLib.Error, D.DisplayError):
             self.note = {
                 'notifications': 'Could not save notification preferences. Check the notification service and try again.',
-                'accent': 'Use six hexadecimal digits, for example 1766D8.',
+                'accent': 'Use six hexadecimal digits, for example #1766D8.',
                 'schedule': 'Use 24-hour times from 00:00 to 23:59.',
             }.get(key, 'Could not apply this setting. Check the value and availability.')
         self.publish()

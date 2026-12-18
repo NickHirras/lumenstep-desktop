@@ -137,6 +137,24 @@ class CaptureUnitTests(unittest.TestCase):
         renamed_dp9 = dict(live[1], title='bash — old')
         self.assertEqual(capture.match_window(live, renamed_dp9), live[1])
 
+    def test_sample_color_requires_one_visible_pixel_and_unchanged_outputs(self):
+        outputs = [dict(x=-800, y=10, width=800, height=450, scale=1.5)]
+        with patch('capture.discover_outputs', return_value=outputs) as layout, \
+                patch('capture.subprocess.check_output', return_value=b'P6\n1 1\n255\n\x00\n\xff') as read:
+            self.assertEqual(capture.sample_color((-1, 10, 1, 1), outputs), '#000AFF')
+            read.assert_called_once_with(['grim', '-s', '1', '-g', '-1,10 1x1', '-t', 'ppm', '-'], timeout=3)
+            for region in [(0, 10, 1, 1), (-800, 9, 1, 1), (-8, 10, 2, 1)]:
+                with self.assertRaises(ValueError):
+                    capture.sample_color(region, outputs)
+            layout.return_value = []
+            with self.assertRaises(ValueError):
+                capture.sample_color((-800, 10, 1, 1), outputs)
+            self.assertEqual(read.call_count, 1)
+            layout.return_value = outputs
+            read.return_value = b'P6\n1 1\n255\n\xff'
+            with self.assertRaises(ValueError):
+                capture.sample_color((-800, 10, 1, 1), outputs)
+
     def test_grim_command_modes_and_pointer(self):
         c1 = capture.build_grim_command('/tmp/a.png', mode='screen', pointer=True)
         self.assertEqual(c1, ['grim', '-c', '/tmp/a.png'])

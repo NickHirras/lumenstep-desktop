@@ -64,6 +64,38 @@ class Session(unittest.TestCase):
         time.sleep(.45)
         return proc
 
+    def test_pick_color(self):
+        # Give GTK a keyboard capability on the synthetic seat before mapping.
+        subprocess.run(["wtype", "-k", "Shift_L"], check=True)
+
+        def pick():
+            proc = subprocess.Popen([CLIENT, 'pick-color', '--json'], stdout=subprocess.PIPE, text=True)
+            self.addCleanup(proc.communicate, timeout=5)
+            self.addCleanup(proc.terminate)
+            self.wait_state('picking')
+            time.sleep(.35)
+            return proc
+
+        proc = pick()
+        self.cli('pick-color', success=False)
+        subprocess.run(['wtype', '-k', 'Escape'], check=True)
+        self.assertEqual(json.loads(proc.communicate(timeout=5)[0]), {'cancelled': True})
+        proc = pick()
+        proc.terminate()
+        proc.wait(timeout=5)
+        self.wait_state('idle')
+        proc = pick()
+        subprocess.run(['wtype', '-k', 'Right', '-k', 'Return'], check=True)
+        self.assertRegex(json.loads(proc.communicate(timeout=5)[0])['color'], '^#[0-9A-F]{6}$')
+        proc = pick()
+        lock = Path(os.getenv('LUMEN_RUN') or os.environ['XDG_RUNTIME_DIR']) / 'locked'
+        lock.touch(exist_ok=False)
+        try:
+            self.assertEqual(json.loads(proc.communicate(timeout=5)[0]), {'cancelled': True})
+        finally:
+            lock.unlink()
+        self.wait_state('idle')
+
     def test_capture(self):
         self.assertEqual(endpoint().stat().st_mode & 0o777, 0o600)
         output, = self.cli('outputs')['outputs']

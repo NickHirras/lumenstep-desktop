@@ -84,6 +84,7 @@ class CaptureServer:
         self.glib = glib
         self.owner = self.previous = None
         self.duration = self.timer = 0
+        self.color_reply = None
         self.clients = {}
         self.waiters = set()
         self.path = endpoint()
@@ -181,7 +182,7 @@ class CaptureServer:
         command = message.get('command')
         if controller.locked():
             raise ValueError('Session locked. Unlock before using capture.')
-        if command in ('status', 'outputs', 'stop') and len(message) != 1:
+        if command in ('status', 'outputs', 'stop', 'pick-color') and len(message) != 1:
             raise ValueError('Unexpected capture options.')
         if command == 'status':
             self._reply(peer, state='dialog' if controller.channel else controller.state)
@@ -195,7 +196,7 @@ class CaptureServer:
             self.waiters.add(peer)
             self._stop()
             return
-        if command not in ('screenshot', 'record') or message.keys() - {
+        if command not in ('screenshot', 'record', 'pick-color') or message.keys() - {
                 'command', 'output', 'region', 'duration', 'pointer', 'copy'}:
             raise ValueError('Unsupported capture request.')
         if controller.state != 'idle' or controller.channel or controller.overlay or self.waiters:
@@ -207,6 +208,14 @@ class CaptureServer:
                                      or not 0 < duration <= 86400):
             raise ValueError('Recording duration must be positive and at most 86400 seconds.')
         outputs = discover_outputs()
+        if command == 'pick-color':
+            if not outputs:
+                raise ValueError('No active display.')
+            self.owner = peer
+            self.waiters.add(peer)
+            self.color_reply = {'cancelled': True}
+            controller.pick_color(outputs)
+            return
         output, region = target(message, outputs)
         self.previous = (controller.prefs, controller.selected_region, controller.selected_window,
                          controller.selected_output, controller.outputs, controller.inputs)
@@ -228,7 +237,7 @@ class CaptureServer:
     def _stop(self):
         if self.capture.state == 'recording':
             self.capture.stop_recording()
-        elif self.capture.preparing:
+        elif self.capture.preparing or self.color_reply is not None:
             self.capture.on_trigger()
 
     def _deadline(self):
@@ -237,6 +246,13 @@ class CaptureServer:
         return False
 
     def changed(self, state):
+        if self.color_reply is not None:
+            if state == 'idle':
+                if self.owner in self.clients:
+                    reply = {'cancelled': True} if self.capture.locked() else self.color_reply
+                    self._reply(self.owner, **reply)
+                self.owner = self.color_reply = None
+            return
         if not self.previous and not self.waiters:
             return
         if state == 'recording' and self.duration:
@@ -308,6 +324,7 @@ def main():
     commands = parser.add_subparsers(required=True, dest='command')
     for name, help_text in [('screenshot', 'save a PNG'), ('record', 'record an MP4 until Ctrl+C or Stop'),
                             ('stop', 'finish the active recording'), ('status', 'show the current state'),
+                            ('pick-color', 'select a screen color as #RRGGBB'),
                             ('outputs', 'list active displays in logical coordinates')]:
         sub = commands.add_parser(name, help=help_text)
         sub.add_argument('--json', action='store_true', default=argparse.SUPPRESS)
@@ -334,9 +351,11 @@ def main():
         if 'path' in result:
             print(result['path'])
         print('lumen-capture:', result['error'], file=sys.stderr)
+    elif 'color' in result:
+        print(result['color'])
     elif 'outputs' in result:
         for o in result['outputs']:
             print(o['name'], o['x'], o['y'], o['width'], o['height'])
-    else:
+    elif not result.get('cancelled'):
         print(result.get('path') or result['state'])
-    return int('error' in result)
+    return 130 if result.get('cancelled') else int('error' in result)

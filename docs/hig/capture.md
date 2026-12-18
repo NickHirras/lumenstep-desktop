@@ -10,6 +10,12 @@ Part of the [LumenStep HIG](README.md). The camera in the panel and **Print Scre
 * Dim the outside of the target, leave the inside clear and show its dimensions while dragging. Release to accept. A click must begin and end on the same window. Arrows cycle windows or move a centered area in eight-unit steps. Shift with an arrow adjusts the far edge. Add Ctrl for one unit. Enter accepts. Escape or a secondary click returns to the utility without starting capture.
 * Show what is included and where the file goes. Keep pointer and touch visibility and automatic copying in both modes. Offer shutter sound for screenshots. Show device audio, microphone and webcam separately with their source names, availability and checked states for video. Recheck the actual input identities after a delay. Never start with a substitute device or expand a missing target to the desktop.
 
+## Sample a color
+
+Use **Sample** in the shared Colors panel. Show a high-contrast outline around one logical pixel on the undimmed desktop. A click selects it. Arrows move by one unit and Return accepts. Escape, a secondary click, locking or closing the owner cancels. Keep the target clear of the pointer and instructions. Return only the RGB value to the requesting panel, preserving opacity, capture preferences, files and the clipboard.
+
+Pair a visible swatch with an editable `#RRGGBB` value for a custom accent. Accept pasted values with or without `#`. Keep the swatch, field and picker in sync. **Apply color** commits one reversible change.
+
 ## During and after capture
 
 Remove the utility and picker before capture. Suppress notification previews. Count down against elapsed time and keep Cancel at the camera. During recording show a stop square, elapsed time and the enabled inputs. Do not blink or announce every tick. Press Print Screen or activate the indicator once to cancel the countdown or stop recording. Stop input before finalizing the file. Keep the seat busy through finalization.
@@ -27,3 +33,4 @@ Show a brief check on success. On failure mark the indicator and give the reason
 3. Use a synthetic microphone and webcam. Change the default during a countdown. Verify that recording cannot start with the replacement. Cancel a second countdown and stop a third run from the other display. A second press during saving must not start new work.
 4. Make the save directory unwritable. Reopen from the marked camera and choose another folder. The last successful result survives the failure. Verify that a successful retry clears the error without opening a review window.
 5. Edit and copy a crop, then close with edits pending. Check the copied dimensions and original bytes. Paste a completed recording with spaces and Unicode in its path into Files. A failed or interrupted recording must leave the clipboard intact.
+6. Sample a known swatch from another window with each shell renderer. Verify the exact RGB value. Cancel a second pick, then apply and undo the first color. No file or clipboard entry appears. Repeat with a keyboard and check that a locked session cannot return a sample.

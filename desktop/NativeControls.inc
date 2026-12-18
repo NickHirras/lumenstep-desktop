@@ -10,7 +10,7 @@ static NSRect pickRect(NSDictionary *rect) {
     NSMutableDictionary *surfaces;
     NSPoint start;
     NSRect selection;
-    BOOL windowMode, dragging;
+    BOOL windowMode, colorMode, sampling, dragging;
     int hover, pressedWindow;
 }
 - (void)show:(NSDictionary *)message;
@@ -92,7 +92,13 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
             [NSNumber numberWithInt:selection.origin.x], [NSNumber numberWithInt:selection.origin.y],
             [NSNumber numberWithInt:selection.size.width], [NSNumber numberWithInt:selection.size.height], nil]
                   forKey:@"region"];
-    [self hide];
+    if (colorMode && accept) {
+        // Keep a transparent input surface until the service reads the pixel.
+        // Unmapping now would put the underlying client's cursor on the target.
+        sampling = YES;
+        [GSCurrentServer() hidecursor];
+        for (LayerWindow *window in [surfaces allValues]) [[window contentView] setNeedsDisplay:YES];
+    } else [self hide];
     sendEvent(reply);
 }
 - (void)cancel { [self finish:NO]; }
@@ -106,9 +112,15 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
     if ([[message objectForKey:@"mode"] isEqual:@"hide"]) return;
     state = [message retain];
     windowMode = [[message objectForKey:@"mode"] isEqual:@"window"];
+    sampling = NO;
+    colorMode = [[message objectForKey:@"mode"] isEqual:@"color"];
     hover = -1;
     dragging = NO;
     selection = NSZeroRect;
+    if (colorMode) {
+        NSRect first = pickRect([[state objectForKey:@"outputs"] firstObject]);
+        selection = NSMakeRect(floor(NSMidX(first)),floor(NSMidY(first)),1,1);
+    }
     surfaces = [NSMutableDictionary new];
     NSArray *names = [GSCurrentServer() desktopOutputs];
     for (NSDictionary *output in [message objectForKey:@"outputs"]) {
@@ -130,7 +142,7 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
     if (![text length]) return;
     unichar key = [text characterAtIndex:0];
     if (key == 27) { [self cancel]; return; }
-    if (!state || dragging) return;
+    if (!state || dragging || sampling) return;
     if (key == '\r' || key == '\n' || key == NSEnterCharacter) {
         if (!NSIsEmptyRect(selection)) [self finish:YES];
         return;
@@ -153,8 +165,8 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
             rect.size.width = floor(NSWidth(pickRect([outputs firstObject]))/2);
             rect.size.height = floor(NSHeight(pickRect([outputs firstObject]))/2);
         }
-        int step = [event modifierFlags] & NSControlKeyMask ? 1 : 8;
-        if ([event modifierFlags] & NSShiftKeyMask) {
+        int step = colorMode || ([event modifierFlags] & NSControlKeyMask) ? 1 : 8;
+        if (!colorMode && ([event modifierFlags] & NSShiftKeyMask)) {
             rect.size.width = MAX(8,NSWidth(rect)+dx*step);
             rect.size.height = MAX(8,NSHeight(rect)+dy*step);
         } else rect = NSOffsetRect(rect,dx*step,dy*step);
@@ -169,15 +181,19 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
 }
 - (void)pointer:(NSPoint)p type:(NSEventType)type {
     if (!state) return;
+    if (colorMode) [GSCurrentServer() hidecursor];
+    if (sampling) return;
     if (type == NSLeftMouseDown) {
         dragging = YES;
         start = p;
     }
-    if (type == NSMouseMoved)
+    if (type == NSMouseMoved && !colorMode)
         [(windowMode ? [NSCursor pointingHandCursor] : [NSCursor crosshairCursor]) set];
-    if (!dragging && !windowMode) return;
+    if (!dragging && !windowMode && !colorMode) return;
     NSRect old = selection;
-    if (windowMode) {
+    if (colorMode) {
+        selection = NSMakeRect(floor(p.x),floor(p.y),1,1);
+    } else if (windowMode) {
         hover = -1;
         selection = NSZeroRect;
         int index = 0;
@@ -197,7 +213,7 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
     if (type == NSLeftMouseDown) pressedWindow = hover;
     if (type == NSLeftMouseUp && dragging) {
         dragging = NO;
-        if (windowMode ? hover >= 0 && hover == pressedWindow : MIN(NSWidth(selection),NSHeight(selection)) >= 8) {
+        if (windowMode ? hover >= 0 && hover == pressedWindow : colorMode || MIN(NSWidth(selection),NSHeight(selection)) >= 8) {
             [self finish:YES];
             return;
         }
@@ -207,6 +223,18 @@ static void pickLabel(NSString *text, NSPoint center, NSSize size) {
         for (LayerWindow *window in [surfaces allValues]) [[window contentView] setNeedsDisplay:YES];
 }
 - (void)drawOn:(NSString *)output frame:(NSRect)frame {
+    if (colorMode) {
+        NSRectFillUsingOperation(NSMakeRect(0,0,NSWidth(frame),NSHeight(frame)), NSCompositeClear);
+        if (sampling) return;
+        NSRect pixel = NSOffsetRect(selection, -frame.origin.x, -frame.origin.y);
+        [[NSColor blackColor] setStroke];
+        [NSBezierPath strokeRect:NSInsetRect(pixel,-6,-6)];
+        [[NSColor whiteColor] setStroke];
+        [NSBezierPath strokeRect:NSInsetRect(pixel,-5,-5)];
+        pickLabel(@"Pick a color  ·  Arrows and Enter  ·  Esc to cancel",
+                  NSMakePoint(NSWidth(frame)/2, NSMinY(pixel)<100 ? NSHeight(frame)-54 : 54), frame.size);
+        return;
+    }
     [[LMRawColor(0x0d1429) colorWithAlphaComponent:.44] setFill];
     NSRectFillUsingOperation(NSMakeRect(0,0,frame.size.width,frame.size.height), NSCompositeCopy);
     if (NSIntersectsRect(selection, frame)) {

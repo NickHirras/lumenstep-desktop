@@ -318,6 +318,20 @@ def discover_outputs() -> list[dict]:
         return []
 
 
+def sample_color(region, outputs):
+    """Read exactly one logical pixel without cursor, file or clipboard."""
+    x, y, w, h = region
+    if (w, h) != (1, 1) or not any(o['x'] <= x < o['x'] + o['width'] and
+                                  o['y'] <= y < o['y'] + o['height'] for o in outputs):
+        raise ValueError('Invalid sample point')
+    if discover_outputs() != outputs:
+        raise ValueError('Display layout changed')
+    data = subprocess.check_output(['grim', '-s', '1', '-g', f'{x},{y} 1x1', '-t', 'ppm', '-'], timeout=3)
+    if not re.fullmatch(rb'P6\s+1\s+1\s+255\s...', data, re.DOTALL):
+        raise ValueError('Expected one RGB pixel')
+    return '#' + data[-3:].hex().upper()
+
+
 def discover_audio_sources() -> dict:
     """Query PulseAudio/PipeWire default monitor (device audio) and microphone."""
     info = {
@@ -631,17 +645,21 @@ def save_preferences(personal: bool, prefs: dict, path: Path = CONFIG_FILE) -> N
 
 
 class CaptureOverlay:
-    """Fullscreen Wayland layer-shell overlay across all monitors for area and window picking."""
+    """Wayland layer surfaces for area, window and color picking across monitors."""
 
     def __init__(self, mode: str, windows: list[dict], on_done, outputs: list[dict] | None = None):
-        self.mode = mode  # 'selection' or 'window'
+        self.mode = mode  # 'selection', 'color' or 'window'
         self.windows = windows
         self.outputs = list(outputs or [])
         self.on_done = on_done
         self.finished = False
+        self.sampling = False
         self.dragging = False
         self.start = (0.0, 0.0)
-        self.current = (0.0, 0.0)
+        self.current = (0, 0)
+        if mode == 'color' and outputs:
+            o = outputs[0]
+            self.current = (o['x'] + o['width']//2, o['y'] + o['height']//2)
         self.keyboard_area = False
         self.pressed_window = self.hovered_window = None
         self.surfaces: list[dict] = []
@@ -752,9 +770,10 @@ class CaptureOverlay:
             entry['win'].queue_draw()
 
     def _realize(self, widget):
-        cursor_name = 'crosshair' if self.mode == 'selection' else 'pointer'
+        cursor_name = 'pointer' if self.mode == 'window' else 'crosshair'
         try:
-            cursor = Gdk.Cursor.new_from_name(widget.get_display(), cursor_name)
+            cursor = (Gdk.Cursor.new_for_display(widget.get_display(), Gdk.CursorType.BLANK_CURSOR)
+                      if self.mode == 'color' else Gdk.Cursor.new_from_name(widget.get_display(), cursor_name))
             if cursor and widget.get_window():
                 widget.get_window().set_cursor(cursor)
         except Exception:
@@ -762,6 +781,12 @@ class CaptureOverlay:
 
     def _finish(self, result):
         if self.finished:
+            return
+        if self.mode == 'color' and result:
+            if not self.sampling:
+                self.sampling = True
+                self._queue_draw_all()
+                self.on_done(result)
             return
         self.finished = True
         if self._display is not None:
@@ -788,7 +813,9 @@ class CaptureOverlay:
         if self.dragging:
             return True
         if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-            if self.hovered_window:
+            if self.mode == 'color':
+                self._finish((*self.current, 1, 1))
+            elif self.hovered_window:
                 self._finish(self.hovered_window)
             elif self.keyboard_area:
                 self._finish(region_from_points(self.start, self.current, self._output_bounds()))
@@ -798,6 +825,14 @@ class CaptureOverlay:
         if not direction:
             return False
         dx, dy = direction
+        if self.mode == 'color':
+            x, y = self.current
+            point = x + dx, y + dy
+            if any(o['x'] <= point[0] < o['x'] + o['width'] and o['y'] <= point[1] < o['y'] + o['height']
+                   for o in self._output_bounds()):
+                self.current = point
+                self._queue_draw_all()
+            return True
         if self.mode == 'window':
             if self.windows:
                 index = self.windows.index(self.hovered_window) if self.hovered_window else -1
@@ -834,6 +869,9 @@ class CaptureOverlay:
             return False
         gx, gy = self._event_global(monitor, event)
         self.keyboard_area = False
+        if self.mode == 'color':
+            self.dragging = True
+            return True
         if self.mode == 'window':
             self.pressed_window = self.hovered_window = window_at_point(self.windows, gx, gy)
             self.dragging = True
@@ -847,7 +885,10 @@ class CaptureOverlay:
 
     def _motion(self, _widget, event, monitor):
         gx, gy = self._event_global(monitor, event)
-        if self.mode == 'window':
+        if self.mode == 'color':
+            self.current = (math.floor(gx), math.floor(gy))
+            self._queue_draw_all()
+        elif self.mode == 'window':
             hit = window_at_point(self.windows, gx, gy)
             if hit != self.hovered_window:
                 self.hovered_window = hit
@@ -862,6 +903,9 @@ class CaptureOverlay:
             return False
         self.dragging = False
         gx, gy = self._event_global(monitor, event)
+        if self.mode == 'color':
+            self._finish((math.floor(gx), math.floor(gy), 1, 1))
+            return True
         if self.mode == 'window':
             hit = window_at_point(self.windows, gx, gy)
             if hit and hit is self.pressed_window:
@@ -929,6 +973,21 @@ class CaptureOverlay:
         height = widget.get_allocated_height()
         mx, my, _, _ = self._monitor_geometry(monitor, widget)
         ctx.set_operator(cairo.OPERATOR_SOURCE)
+        if self.mode == 'color':
+            ctx.set_source_rgba(0, 0, 0, 0)
+            ctx.paint()
+            if self.sampling:
+                return True
+            ctx.set_operator(cairo.OPERATOR_OVER)
+            x, y = self.current[0]-mx, self.current[1]-my
+            for size, value in [(6, 0), (5, 1)]:
+                ctx.set_source_rgb(value, value, value)
+                ctx.rectangle(x-size+.5, y-size+.5, 2*size, 2*size)
+                ctx.set_line_width(1)
+                ctx.stroke()
+            self._draw_pill(ctx, 'Pick a color  ·  Arrows and Enter  ·  Esc to cancel',
+                            width/2, height-54 if y < 100 else 54, width, height)
+            return True
         ctx.set_source_rgba(0.05, 0.08, 0.16, 0.44)
         ctx.paint()
 
@@ -1156,7 +1215,8 @@ class Capture:
         if event == Gio.FileMonitorEvent.CREATED or self.locked():
             if self.state == 'recording':
                 self.stop_recording()
-            elif self.preparing or self.pending_timer or self.state == 'countdown':
+            elif self.preparing or self.pending_timer or self.state == 'countdown' or (
+                    self.overlay and self.overlay.mode == 'color'):
                 self.on_trigger()
 
     def _helper_binary(self) -> Path:
@@ -1443,6 +1503,9 @@ class Capture:
         if self.state == 'countdown':
             self.cancel_countdown()
             return
+        if self.overlay is not None:
+            self.overlay._finish(None)
+            return
         if self.preparing:
             self.preparing.cancel()
             self.preparing = None
@@ -1452,9 +1515,6 @@ class Capture:
             GLib.source_remove(self.pending_timer)
             self.pending_timer = 0
             self._set_state('idle')
-            return
-        if self.overlay is not None:
-            self.overlay._finish(None)
             return
         if self.state == 'idle' and not self.locked():
             if self.feedback_timer:
@@ -1686,6 +1746,56 @@ class Capture:
             return
         self.publish()
 
+    def _open_picker(self, mode, windows, outputs, done):
+        layers = getattr(self.desktop, 'layers', None)
+        if layers and outputs and {o['name'] for o in outputs} == layers.sizes.keys():
+            self.overlay = layers.controls.start_pick(mode, windows, outputs, done)
+        else:
+            self.overlay = CaptureOverlay(mode, windows, done, outputs=outputs)
+
+    def pick_color(self, outputs):
+        # Keep the input grab while reading. Even with grim's cursor flag off,
+        # a software cursor can otherwise become part of the sampled pixel.
+        def ready(future):
+            if self.stopped or self.preparing is not future:
+                return False
+            self.preparing = None
+            if not self.locked():
+                if future.exception():
+                    self.cli.color_reply = {'error': 'Could not sample this display. Try again.'}
+                else:
+                    self.cli.color_reply = {'color': future.result()}
+            self.overlay._finish(None)
+            return False
+
+        def picked(region):
+            if self.stopped:
+                return
+            if region is None:
+                self.overlay = None
+                if self.pending_timer or self.preparing:
+                    self.on_trigger()
+                else:
+                    self._set_state('idle')
+                return
+            if self.state != 'picking':
+                return
+            if self.locked() or self.cli.owner not in self.cli.clients:
+                self.overlay._finish(None)
+                return
+
+            def read_pixel():
+                if self.locked():
+                    self.overlay._finish(None)
+                    return
+                self.preparing = self.pool.submit(sample_color, region, outputs)
+                self.preparing.add_done_callback(lambda f: GLib.idle_add(ready, f))
+
+            self._after_unmap(80, read_pixel)
+
+        self._set_state('picking')
+        self._open_picker('color', [], outputs, picked)
+
     def _start_interactive_pick(self, pick_mode: str, *, auto_capture: bool):
         self.close_dialog()
 
@@ -1711,11 +1821,7 @@ class Capture:
                 else:
                     self._set_state('idle')
                     self.show_dialog()
-            layers = getattr(self.desktop, 'layers', None)
-            if layers and self.outputs and {o['name'] for o in self.outputs} == layers.sizes.keys():
-                self.overlay = layers.controls.start_pick(pick_mode, self.windows, self.outputs, on_picked)
-            else:
-                self.overlay = CaptureOverlay(pick_mode, self.windows, on_picked, outputs=self.outputs)
+            self._open_picker(pick_mode, self.windows, self.outputs, on_picked)
             return False
 
         self._after_unmap(140, open_overlay)

@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
+#define _GNU_SOURCE
 #import <AppKit/AppKit.h>
 #import <AppKit/NSSwitch.h>
 #import <GNUstepGUI/GSTheme.h>
 #import <GNUstepGUI/GSTrackingRect.h>
 #include <dlfcn.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <signal.h>
 #import "../kit/LumenMotion.h"
 #import "../kit/LumenKit.h"
 
@@ -461,34 +465,87 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 }
 @end
 
-@interface LMHexField : NSTextField
+@interface LMHexField : NSTextField {
+    pid_t sample;
+    NSFileHandle *sampleOutput;
+    NSButton *sampleButton;
+}
+- (void)cancelSample:(NSNotification *)note;
 - (void)refresh:(NSNotification *)note;
 @end
 @implementation LMHexField
 - (void)dealloc {
+    [self cancelSample:nil];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [super dealloc];
 }
 - (void)refresh:(NSNotification *)note {
-    NSColor *c = [[(NSColorPanel *)[self window] color] colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
-    [self setStringValue:c ? [NSString stringWithFormat:@"#%02X%02X%02X",
-        (unsigned)round([c redComponent]*255),(unsigned)round([c greenComponent]*255),
-        (unsigned)round([c blueComponent]*255)] : @""];
+    [self setStringValue:LMHexFromColor([(NSColorPanel *)[self window] color]) ?: @""];
 }
 - (void)applyHex:(id)sender {
-    NSString *s = [[self stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([s hasPrefix:@"#"]) s = [s substringFromIndex:1];
-    unsigned value;
-    NSScanner *scan = [NSScanner scannerWithString:s];
-    [scan setCharactersToBeSkipped:nil];
-    if ([s length] != 6 || [s rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:
-        @"0123456789abcdefABCDEF"] invertedSet]].location != NSNotFound || ![scan scanHexInt:&value]) {
+    NSColor *color = LMColorFromHex([self stringValue]);
+    if (!color) {
         NSBeep();
         [self refresh:nil];
         return;
     }
     NSColorPanel *panel = (NSColorPanel *)[self window];
-    [panel setColor:[rgb(value) colorWithAlphaComponent:[panel alpha]]];
+    [panel setColor:[color colorWithAlphaComponent:[panel alpha]]];
+    [self refresh:nil];
+}
+
+// The stock magnifier waits for events from other clients, which Wayland
+// never delivers. Let the session's capture service own the pointer grab.
+- (void)cancelSample:(NSNotification *)note {
+    if (!sample) return;
+    [[NSNotificationCenter defaultCenter] removeObserver:self
+        name:NSFileHandleReadToEndOfFileCompletionNotification object:sampleOutput];
+    if ([note object] != sampleOutput)
+        kill(sample, SIGTERM);
+    while (waitpid(sample, NULL, 0)<0 && errno==EINTR) {}
+    sample = 0;
+    [sampleOutput release]; sampleOutput = nil;
+    [sampleButton setEnabled:YES];
+    [sampleButton release]; sampleButton = nil;
+}
+- (void)sampleDone:(NSNotification *)note {
+    NSColorPanel *panel = (NSColorPanel *)[self window];
+    NSData *data = [[note userInfo] objectForKey:NSFileHandleNotificationDataItem];
+    NSDictionary *reply = [data length] ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+    NSButton *button = [[sampleButton retain] autorelease];
+    [self cancelSample:note];
+    if (![panel isVisible]) return;
+    NSColor *color = LMColorFromHex([reply objectForKey:@"color"]);
+    if (color) [panel setColor:[color colorWithAlphaComponent:[panel alpha]]];
+    else if (![[reply objectForKey:@"cancelled"] boolValue]) {
+        [button setTitle:@"Retry"];
+        [button setToolTip:[reply objectForKey:@"error"] ?: @"Screen sampling unavailable"];
+        NSBeep();
+    }
+}
+- (void)pick:(id)sender {
+    if (sample) return;
+    // Repeated NSTask launches interfere with GNUstep's background reads
+    // from stdin (including the Settings service socket). Isolate the child.
+    NSPipe *pipe = [NSPipe pipe];
+    posix_spawn_file_actions_t actions;
+    if (!pipe || posix_spawn_file_actions_init(&actions)) { NSBeep(); return; }
+    char *args[] = {"/usr/bin/lumen-capture", "pick-color", "--json", NULL};
+    int error = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        || posix_spawn_file_actions_adddup2(&actions, [[pipe fileHandleForWriting] fileDescriptor], STDOUT_FILENO)
+        || posix_spawn_file_actions_addclosefrom_np(&actions, 3)
+        || posix_spawn(&sample, args[0], &actions, NULL, args, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    [[pipe fileHandleForWriting] closeFile];
+    if (error) { sample = 0; NSBeep(); return; }
+    sampleButton = [sender retain];
+    [sender setTitle:@"Sample"];
+    [sender setToolTip:@"Pick a color from the screen"];
+    [sender setEnabled:NO];
+    sampleOutput = [[pipe fileHandleForReading] retain];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sampleDone:)
+        name:NSFileHandleReadToEndOfFileCompletionNotification object:sampleOutput];
+    [sampleOutput readToEndOfFileInBackgroundAndNotify];
 }
 @end
 
@@ -503,13 +560,21 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
     [self setContentMinSize:NSMakeSize(324,320)];
     [self setContentSize:NSMakeSize(360,400)];
     CGFloat w = NSWidth([_topView bounds]), y = NSMaxY([_topView bounds])-40;
+    LMHexField *hex = [[[LMHexField alloc] initWithFrame:R(w-106,y,96,30)] autorelease];
+    if (getenv("WAYLAND_DISPLAY")) {
+        [_magnifyButton setTarget:hex];
+        [_magnifyButton setAction:@selector(pick:)];
+        [_magnifyButton setEnabled:[[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/bin/lumen-capture"]];
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        [center addObserver:hex selector:@selector(cancelSample:) name:NSWindowWillCloseNotification object:self];
+        [center addObserver:hex selector:@selector(cancelSample:) name:NSApplicationWillTerminateNotification object:nil];
+    }
     [_magnifyButton setImagePosition:NSNoImage];
     [_magnifyButton setTitle:@"Sample"];
-    [_magnifyButton setToolTip:@"Pick a color from the screen"];
+    [_magnifyButton setToolTip:[_magnifyButton isEnabled] ? @"Pick a color from the screen" : @"Requires LumenStep screen capture"];
     [_magnifyButton setFrame:R(10,y,78,30)];
     [_colorWell setFrame:R(96,y,w-210,30)];
     [_colorWell setBordered:YES];
-    LMHexField *hex = [[[LMHexField alloc] initWithFrame:R(w-106,y,96,30)] autorelease];
     [hex setAutoresizingMask:NSViewMinXMargin|NSViewMinYMargin];
     [hex setAlignment:NSCenterTextAlignment];
     [hex setFont:[NSFont userFixedPitchFontOfSize:13]];
