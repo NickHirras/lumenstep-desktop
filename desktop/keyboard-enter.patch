@@ -16,3 +16,21 @@
  			uint32_t *p = wl_array_add(&keys, sizeof(uint32_t));
  			if (!p) {
  				wlr_log(WLR_ERROR, "Cannot allocate memory, skipping keycode: %" PRIu32 "\n",
+--- a/types/data_device/wlr_drag.c
++++ b/types/data_device/wlr_drag.c
+@@ -340,9 +340,12 @@
+ 
+ static void drag_handle_keyboard_modifiers(struct wlr_seat_keyboard_grab *grab,
+ 		const struct wlr_keyboard_modifiers *modifiers) {
+-	//struct wlr_keyboard *keyboard = grab->seat->keyboard_state.keyboard;
+-	// TODO change the dnd action based on what modifier is pressed on the
+-	// keyboard
++	// The focused source needs modifier changes even when the pointer is
++	// still. Keep the keyboard grab and never forward ordinary key events.
++	struct wlr_drag *drag = grab->data;
++	if (drag->seat_client == grab->seat->keyboard_state.focused_client) {
++		wlr_seat_keyboard_send_modifiers(grab->seat, modifiers);
++	}
+ }
+ 
+ static void drag_handle_keyboard_cancel(struct wlr_seat_keyboard_grab *grab) {

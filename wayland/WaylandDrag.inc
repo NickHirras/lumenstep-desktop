@@ -228,6 +228,15 @@ static void dragMotion(void *ctx, struct wl_data_device *dev, uint32_t time,
   if (d->entered) [d notify:GSAppKitDraggingUpdate];
 }
 
+// A modifier can change the destination action with no pointer motion.
+// Keep the wire offer copy-only. Files owns any in-process move.
+void WLDragModifiersChanged(WaylandConfig *config)
+{
+  GSWaylandDrag *d = config->drag;
+  if (d && d->entered && d->offer && !d->dropped && !strcmp(d->offer->mime, DND_FILES))
+    [d notify:GSAppKitDraggingUpdate];
+}
+
 static void dragDrop(void *ctx, struct wl_data_device *dev)
 {
   GSWaylandDrag *d = ctx;
@@ -286,6 +295,7 @@ static const struct wl_data_source_listener sourceEvents = {
 
 - (NSWindow *)draggingDestinationWindow { return destination ? GSWindowWithNumber(destination) : nil; }
 - (NSPoint)draggingLocation { return location; }
+- (NSUInteger)lumenDraggingModifierFlags { return config->modifiers; }
 - (NSInteger)draggingSequenceNumber { return sequence; }
 - (NSDragOperation)draggingSourceOperationMask { return NSDragOperationCopy; }
 - (NSPasteboard *)draggingPasteboard { return board; }

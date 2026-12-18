@@ -267,7 +267,12 @@
  }
  
  static void
-@@ -150,41 +162,46 @@
+@@ -147,44 +159,51 @@
+   if (mask & wlconfig->xkb.shift_mask)
+     wlconfig->modifiers |= NSShiftKeyMask;
++  extern void WLDragModifiersChanged(WaylandConfig *);
++  WLDragModifiersChanged(wlconfig);
+ }
  
  static void
  keyboard_handle_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
@@ -345,7 +350,7 @@
    NSEventType eventType;
  
    if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
-@@ -198,7 +215,7 @@
+@@ -198,7 +217,7 @@
  
    NSEvent *ev = [NSEvent keyEventWithType:eventType
  				 location:NSZeroPoint

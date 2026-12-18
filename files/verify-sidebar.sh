@@ -50,14 +50,15 @@ done
 echo 'light 1766D8 1' >"$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .5
 
-# Drag onto the middle of Documents itself, then re-drop the same folder
-# at the end. Both drops are shortcut-only, with exactly one Android.
 # A mixed selection cannot transfer the file or bookmark just the folder.
 click 530 302
 wtype -M ctrl -k End -k space -m ctrl
 sleep .35
 drag 530 302 320 431 mixed
 if grep -q 'FilesPin: pinned Android' /out/Files.log; then exit 1; fi
+
+# Drag onto Documents itself, then re-drop the same folder at the end.
+# Both drops are shortcut-only, with exactly one Android.
 click 530 302
 drag 530 302 320 431 add
 grep -Fq 'FilesPin: pinned Android (count=6)' /out/Files.log
@@ -109,5 +110,36 @@ grep 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Android, 1 it
 click 320 330
 grep 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Archive, 1 items'
 grep -qx sample Android/Sdk/example
+click 320 364   # Studio is now third
+
+# Hold the pointer still over a content row. Ctrl must change the visible
+# action immediately in both directions, even without a motion event.
+point 530 302
+echo down >&3
+sleep .15
+point 549 302
+point 570 302
+point 530 432
+sleep .4
+grim /out/stationary-move.png
+wtype -M ctrl -s 1350 -m ctrl &
+ctrl=$!
+sleep .5
+grim /out/stationary-copy.png
+wait "$ctrl"
+sleep .4
+grim /out/stationary-released.png
+footer() { convert "$1" -crop 220x24+1120+800 +repage -format '%#' info:; }
+test "$(footer /out/stationary-move.png)" != "$(footer /out/stationary-copy.png)"
+test "$(footer /out/stationary-move.png)" = "$(footer /out/stationary-released.png)"
+# The operation committed with Ctrl held must keep the original.
+wtype -M ctrl -s 1350 -m ctrl &
+ctrl=$!
+sleep .5
+echo up >&3
+wait "$ctrl"
+grep -Fq 'FilesDrop: copy Android -> Documents' /out/Files.log
+grep -qx sample Documents/Android/Sdk/example
+grep -qx sample Android/Sdk/example
 if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi
-echo 'Verified active names, Favorites insertion, reorder, rejection, folder move and Undo' >/out/passed
+echo 'Verified active names, Favorites insertion, reorder, rejection, move, Undo and stationary Ctrl copy' >/out/passed

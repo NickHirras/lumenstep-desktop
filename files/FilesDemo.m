@@ -30,6 +30,10 @@
 - (void)unselectAllReps;
 @end
 
+@interface NSObject (FilesDragModifiers)
+- (NSUInteger)lumenDraggingModifierFlags;
+@end
+
 @interface FilesDemo : NSView <NSTextFieldDelegate, LMAccessibleCollection, LMTransitionLayout>
 {
     id viewer;
@@ -3150,9 +3154,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 // Resolve once for the whole batch so the verb shown before release
 // matches the operation queued for every item.
-- (BOOL)shouldMoveDrop:(NSArray *)paths
+- (BOOL)shouldMoveDrop:(NSArray *)paths sender:(id<NSDraggingInfo>)sender
 {
-    NSUInteger mods = [[NSApp currentEvent] modifierFlags];
+    // Native Wayland dispatches drag updates directly to the destination
+    // window. NSApp.currentEvent may still be the original pointer press.
+    NSUInteger mods = [(id)sender respondsToSelector:@selector(lumenDraggingModifierFlags)]
+        ? [(id)sender lumenDraggingModifierFlags] : [[NSApp currentEvent] modifierFlags];
     if (![activeDragPaths isEqual:paths] || (mods & (NSAlternateKeyMask|NSControlKeyMask|NSCommandKeyMask))) return NO;
     if (mods & NSShiftKeyMask) return YES;
     struct stat src,dst;
@@ -3168,7 +3175,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSArray *paths = [self pathsFromDragInfo:sender];
     [self resolveDropAtPoint:p paths:paths];
     if (dropTargetKind == DropTargetFolder) {
-        dropMove = [self shouldMoveDrop:paths];
+        dropMove = [self shouldMoveDrop:paths sender:sender];
         dropHint = [[NSString alloc] initWithFormat:dropMove ? @"Move to %@" : @"Copy to %@",
                     [self favoriteName:dropTargetPath]];
     }
@@ -3205,7 +3212,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self resolveDropAtPoint:p paths:paths];
     BOOL valid = preview == dropTargetKind && preview != DropTargetNone;
     if (valid && preview == DropTargetFolder)
-        valid = [dest isEqual:dropTargetPath] && move == [self shouldMoveDrop:paths];
+        valid = [dest isEqual:dropTargetPath] && move == [self shouldMoveDrop:paths sender:sender];
     else if (valid) valid = slot == insertion;
     [self clearDrop];
     [self setNeedsDisplay:YES];
