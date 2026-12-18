@@ -42,9 +42,6 @@
   </keyboard>
   <!-- Match the initial titles before the app integrations rename the windows. -->
   <windowRules>
-    <windowRule identifier="Gallery" title="Lumen — GNUstep Control Gallery">
-      <action name="SetDecorations" decorations="border"/>
-    </windowRule>
     <windowRule identifier="Gorm" title="* — Gorm">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

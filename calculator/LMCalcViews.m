@@ -3,7 +3,7 @@
 #include <math.h>
 
 #import "../kit/LumenUtility.inc"
-#import "../kit/LumenTokens.h"
+#import "../kit/LumenMotion.h"
 #import <objc/runtime.h>
 
 typedef enum {
@@ -156,6 +156,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 // keyboard focus and leaves an eight-point gap between adjacent key faces.
 @interface LMCalcKey : NSButton {
     BOOL hover, held;
+    LMControlMotion motion;
 }
 - (void)setHovered:(BOOL)over;
 @end
@@ -223,8 +224,9 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
         (p.dark ? LMPaletteDarkAccentText : LMPaletteLightAccentText) : p.accentText;
     if (op || selected) { bg = p.accentSoft; fg = LMAccentForSurfaceText(accent, bg, p.dark); }
     if (primary) { bg = LMAccentForSurfaceText(p.accentFill, p.onAccent, NO); fg = p.onAccent; }
+    LMControlUpdate(&motion, self, [self isEnabled], hover, down, NO);
     if (![self isEnabled]) fg = p.disabledText;
-    else if (down || hover) bg = LMMixHex(bg, primary ? 0 : p.ink, down ? .14 : .07);
+    else bg = LMMixHex(bg, primary ? 0 : p.ink, motion.wash.value);
 
     NSRect box = NSInsetRect([self bounds], ring, ring);
     if (segment) {
@@ -241,7 +243,11 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
         [LMRawColor(p.segmentedBg) set];
         NSRectFill(join);
     }
-    if (!toolbar || primary || ((down || hover) && [self isEnabled]) || selected)
+    if (key) {
+        CGFloat inset = NSHeight(box) * LMSpringCompression * motion.press.value / 2;
+        box = NSInsetRect(box, inset, inset);
+    }
+    if (!toolbar || primary || motion.wash.value || selected)
         paint(box, LMRadiusControl, bg, selected ? accent : p.border,
               primary || toolbar || (segment && !selected) ? 0 : LMStrokeRule);
     if ([[self window] firstResponder] == self && [[self window] isKeyWindow])

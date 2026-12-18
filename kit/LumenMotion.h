@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 #import "LumenTokens.h"
-#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #include <time.h>
+#include <math.h>
 
 // Keep one zero-initialized value per animated property. Change command state
 // immediately, start from the last painted value and redraw on each tick.
@@ -65,4 +66,91 @@ static inline BOOL LMMotionTick(LMMotion *motion) {
     motion->value = motion->start + (motion->destination - motion->start)
         * LMMotionProgress(motion->spec, elapsed);
     return YES;
+}
+
+// A critically damped, normalized track. Keep velocity in track lengths per
+// second. Integrating from elapsed time avoids frame-rate dependent friction.
+typedef struct {
+    double value, velocity, destination;
+    NSTimeInterval updated, end;
+} LMSpring;
+
+static inline BOOL LMSpringAdvance(LMSpring *spring, NSTimeInterval now) {
+    if (!spring->end) return NO;
+    if (now >= spring->end) {
+        spring->value = spring->destination;
+        spring->velocity = spring->end = 0;
+        return NO;
+    }
+    double t = MAX(0, now - spring->updated);
+    double offset = spring->value - spring->destination;
+    double speed = spring->velocity + LMSpringFrequency * offset;
+    double decay = exp(-LMSpringFrequency * t);
+    spring->value = spring->destination + (offset + speed * t) * decay;
+    spring->velocity = (spring->velocity - LMSpringFrequency * speed * t) * decay;
+    spring->updated = now;
+    return YES;
+}
+
+static inline void LMSpringTarget(LMSpring *spring, double destination,
+                                  NSTimeInterval now, BOOL reduced) {
+    LMSpringAdvance(spring, now);
+    if (reduced) {
+        *spring = (LMSpring){.value=destination, .destination=destination};
+    } else if (spring->destination != destination) {
+        spring->destination = destination;
+        spring->updated = now;
+        spring->end = now + LMSpringSettleMs / 1000;
+    }
+}
+
+// Views request one redraw at a time. Run while AppKit tracks a press as
+// well as in the ordinary event loop. No timer runs on a resting surface.
+static inline void LMRequestFrame(id view) {
+    SEL redraw = @selector(setNeedsDisplay:);
+    NSInvocation *call = [NSInvocation invocationWithMethodSignature:[view methodSignatureForSelector:redraw]];
+    BOOL yes = YES;
+    [call setTarget:view];
+    [call setSelector:redraw];
+    [call setArgument:&yes atIndex:2];
+    [call retainArguments];
+    NSTimer *timer = [NSTimer timerWithTimeInterval:1.0/60 invocation:call repeats:NO];
+    NSRunLoop *loop = [NSRunLoop currentRunLoop];
+    [loop addTimer:timer forMode:NSDefaultRunLoopMode];
+    [loop addTimer:timer forMode:NSEventTrackingRunLoopMode];
+    [loop addTimer:timer forMode:NSModalPanelRunLoopMode];
+}
+
+typedef struct {
+    LMMotion wash, press;
+    LMSpring thumb;
+    NSTimeInterval requested;
+    BOOL initialized;
+} LMControlMotion;
+
+// One zero-initialized instance per control, never per shared cell. The
+// caller paints the face and glyph only. Hit testing always uses the frame.
+static inline void LMControlUpdate(LMControlMotion *m, id view, BOOL enabled,
+                                   BOOL hover, BOOL pressed, BOOL on) {
+    double wash = !enabled ? 0 : pressed ? LMOpacityPressed : hover ? LMOpacityHover : 0;
+    double pressure = enabled && pressed;
+    double now = LMMotionNow();
+    BOOL changed = wash != m->wash.destination || pressure != m->press.destination
+        || on != m->thumb.destination;
+    if (changed || !m->initialized) {
+        BOOL instant = !m->initialized || !enabled || LMReducedMotion();
+        if (wash != m->wash.destination)
+            LMMotionStart(&m->wash, wash, pressure ? LMMotionPress : LMMotionHover, instant);
+        if (pressure != m->press.destination)
+            LMMotionStart(&m->press, pressure, pressure ? LMMotionPress : LMMotionRelease, instant);
+        LMSpringTarget(&m->thumb, on, now, instant);
+        m->initialized = YES;
+    }
+    BOOL active = LMMotionTick(&m->wash);
+    active |= LMMotionTick(&m->press);
+    active |= LMSpringAdvance(&m->thumb, now);
+    if (active && now - m->requested > 0.001) {
+        LMRequestFrame(view);
+        m->requested = now;
+    }
 }

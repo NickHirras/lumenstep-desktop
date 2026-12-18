@@ -4,6 +4,7 @@
 #import <GNUstepGUI/GSTheme.h>
 #import <GNUstepGUI/GSTrackingRect.h>
 #import "../kit/LumenTokens.h"
+#import "../kit/LumenMotion.h"
 #import "../kit/LumenKit.h"
 
 #define R NSMakeRect
@@ -33,10 +34,19 @@ static void pillOpt(NSRect r, CGFloat radius, unsigned int fill, unsigned int ed
 // GNUstep sends tracking events synchronously, even when mouse-moved events
 // are disabled. Keep the rectangle on the view so it dies with the control.
 // A class owner outlives theme switches and never retains a view or its cell.
+// The view already owns a tracking rectangle. Keep the visual state there
+// so replacing a cell or destroying a window can never leave a stale map key.
+@interface LMControlRect : GSTrackingRect {
+@public
+    LMControlMotion motion;
+}
+@end
+@implementation LMControlRect @end
 @interface LMControlTracking : NSObject
 @end
 @interface NSView (LMControlTracking)
 - (BOOL)lmPointerInside;
+- (LMControlMotion *)lmMotion;
 - (void)lmPointerChanged:(BOOL)inside;
 @end
 @implementation LMControlTracking
@@ -44,6 +54,11 @@ static void pillOpt(NSRect r, CGFloat radius, unsigned int fill, unsigned int ed
 + (void)mouseExited:(NSEvent *)event { [(NSView *)[event userData] lmPointerChanged:NO]; }
 @end
 @implementation NSView (LMControlTracking)
+- (LMControlMotion *)lmMotion {
+    for (LMControlRect *rect in _tracking_rects)
+        if ([rect isKindOfClass:[LMControlRect class]]) return &rect->motion;
+    return NULL;
+}
 - (void)lmPointerChanged:(BOOL)inside {
     for (GSTrackingRect *rect in _tracking_rects) {
         if ([rect owner] != [LMControlTracking class]) continue;
@@ -66,7 +81,19 @@ static void pillOpt(NSRect r, CGFloat radius, unsigned int fill, unsigned int ed
     }
     NSPoint point = [self convertPoint:[[self window] mouseLocationOutsideOfEventStream] fromView:nil];
     BOOL inside = [self mouse:point inRect:[self visibleRect]];
-    [self addTrackingRect:[self bounds] owner:[LMControlTracking class] userData:self assumeInside:inside];
+    NSTrackingRectTag number = [self addTrackingRect:[self bounds] owner:[LMControlTracking class]
+                                            userData:self assumeInside:inside];
+    // Keep AppKit's allocated tag and owner. GNUstep stores these in the
+    // protected tracking array, which also owns removal and invalidation.
+    for (NSUInteger i = 0; i < [_tracking_rects count]; i++) {
+        GSTrackingRect *rect = [_tracking_rects objectAtIndex:i];
+        if ([rect tag] != number || [rect owner] != [LMControlTracking class]) continue;
+        LMControlRect *motion = [[LMControlRect alloc] initWithRect:[self bounds] tag:number
+            owner:[rect owner] userData:self inside:inside];
+        [_tracking_rects replaceObjectAtIndex:i withObject:motion];
+        [motion release];
+        break;
+    }
     return inside;
 }
 @end
@@ -1271,9 +1298,14 @@ static BOOL primaryButton(NSCell *cell, NSView *view) {
 }
 
 static CGFloat buttonWash(NSCell *cell, NSView *view) {
-    if (![cell isEnabled]) return 0;
-    if ([cell isHighlighted]) return LMOpacityPressed;
-    return [view isKindOfClass:[NSButton class]] && [view lmPointerInside] ? LMOpacityHover : 0;
+    BOOL interactive = [view isKindOfClass:[NSButton class]] && [cell isEnabled];
+    BOOL hover = interactive && [view lmPointerInside];
+    LMControlMotion *motion = [view lmMotion];
+    if (motion && [[NSGraphicsContext currentContext] isDrawingToScreen]) {
+        LMControlUpdate(motion, view, interactive, hover, [cell isHighlighted], NO);
+        return motion->wash.value;
+    }
+    return [cell isEnabled] && [cell isHighlighted] ? LMOpacityPressed : 0;
 }
 
 - (void)drawButton:(NSRect)r in:(NSCell *)cell view:(NSView *)view style:(int)style state:(GSThemeControlState)s {
@@ -1348,7 +1380,13 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
     if (radio || image == [NSImage imageNamed:@"NSSwitch"] || image == [NSImage imageNamed:@"NSHighlightedSwitch"]) {
         CGFloat size = MIN(LMSizeChoiceMark, MIN(NSWidth(frame), NSHeight(frame)));
         NSRect mark = R(floor(NSMidX(frame)-size/2), floor(NSMidY(frame)-size/2), size, size);
-        choiceMark(mark, radio, [cell state], [cell isEnabled], buttonWash(cell, view), [view isFlipped]);
+        CGFloat wash = buttonWash(cell, view);
+        LMControlMotion *motion = [view lmMotion];
+        if (motion) {
+            CGFloat inset = size * LMSpringCompression * motion->press.value / 2;
+            mark = NSInsetRect(mark, inset, inset);
+        }
+        choiceMark(mark, radio, [cell state], [cell isEnabled], wash, [view isFlipped]);
         return;
     }
     ((void(*)(id, SEL, id, NSRect, id))buttonDrawImage)(cell, @selector(drawImage:withFrame:inView:),
@@ -1526,11 +1564,17 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
     if (interactive && [[v window] isKeyWindow] && [[v window] firstResponder] == v)
         ring(r, LMRadiusControl, p.accentFocus);
     BOOL hover = interactive && [v lmPointerInside];
-    unsigned track = s ? p.accentFill : p.switchOffBg;
-    if (hover) track = LMMixHex(track, 0, LMOpacityHover);
+    LMControlMotion *motion = interactive ? [v lmMotion] : NULL;
+    CGFloat fraction = s ? 1 : 0;
+    if (motion) {
+        LMControlUpdate(motion, v, e, hover, NO, s != NSOffState);
+        fraction = motion->thumb.value;
+    }
+    unsigned track = LMMixHex(p.switchOffBg, p.accentFill, fraction);
+    if (motion) track = LMMixHex(track, 0, motion->wash.value);
     if (!e) track = p.disabledText;
     pill(b, h/2, track, p.outline, e && LMContrastRatio(track, p.controlBg) < 3);
-    pillOpt(R(NSMinX(b)+inset+(s ? w-h : 0), NSMinY(b)+inset, thumb, thumb), thumb/2,
+    pillOpt(R(NSMinX(b)+inset+fraction*(w-h), NSMinY(b)+inset, thumb, thumb), thumb/2,
             e ? (s || !p.dark ? p.onAccent : p.canvas) : p.controlBg, 0);
 }
 

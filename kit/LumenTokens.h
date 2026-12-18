@@ -159,6 +159,9 @@ static const double LMScrollDecayMs = 240;
 static const double LMScrollLaunchMin = 120;
 static const double LMScrollLaunchMax = 3600;
 static const double LMScrollStopSpeed = 12;
+static const double LMSpringFrequency = 38;
+static const double LMSpringSettleMs = 180;
+static const double LMSpringCompression = 0.06;
 
 typedef struct { double milliseconds, x1, y1, x2, y2; } LMMotionSpec;
 static const LMMotionSpec LMMotionPress = {80, 0.2, 0, 0, 1};
