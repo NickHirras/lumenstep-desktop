@@ -45,6 +45,7 @@ static const SettingsPage settingsPages[] = {
     {8, Personalization, @"Default Apps", @"Choose which applications open files and links",
      @"applications associations open with plain text pdf jpeg jpg png web links email browser files"},
 
+    {13, System, @"Clipboard", @"Find and reuse text you copied earlier", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
     {6, System, @"Power", @"Battery, display brightness and sleep",
      @"battery suspend brightness lid sleep backlight energy"},
@@ -125,6 +126,7 @@ static const Destination destinations[]={
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
+    {13,@"clipboard",@"Clipboard History",@"copy paste remember text super v"},
     {12,@"chime",@"Play a chime",@"sound alerts reminders"},
     {12,@"delivery",@"App delivery",@"panel history only off"},
     {9,@"accounts.consent",@"Add Google or DAV",@"drive cloud calendar contacts webdav caldav carddav"},
@@ -187,6 +189,10 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         case 8:
             for (int i=0;i<4;i++) [path appendBezierPathWithRoundedRect:NSMakeRect(2+9*(i%2),2+9*(i/2),7,7) xRadius:2 yRadius:2];
             break;
+        case 13:
+            [path appendBezierPathWithRoundedRect:NSMakeRect(3,3,14,16) xRadius:2 yRadius:2];
+            LMFill(NSMakeRect(6,1,8,5),color,2);
+            LMLine(6,10,14,10,color,1.6); LMLine(6,14,11,14,color,1.6); break;
         case 12:
             [path moveToPoint:NSMakePoint(3,14)];
             [path curveToPoint:NSMakePoint(10,3) controlPoint1:NSMakePoint(6,11) controlPoint2:NSMakePoint(2,3)];
@@ -1960,6 +1966,18 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             }
             if (![order count]) [self row:@"File associations" detail:@"No registered applications"];
             break;
+        case 13: {
+            NSDictionary *history=field(state,@"clipboard");
+            NSSwitch *toggle=[self check:@"Clipboard History" key:@"clipboard" on:number(history,@"enabled")];
+            [toggle setEnabled:number(history,@"available") || number(history,@"enabled")];
+            [self help:@"Keep the last 20 pieces of text you copy or cut on this computer. Super+V opens the list."];
+            [self help:@"Passwords and other secrets can appear if an app doesn’t mark them as private."];
+            [self help:@"Locking the screen, logging out or turning this off clears the list. Your usual clipboard stays separate."];
+            if (!number(history,@"available")) [self help:@"Clipboard access is unavailable. Open history to try again."];
+            if ([text(history,@"error") length]) [self help:text(history,@"error")];
+            [self buttons:[NSArray arrayWithObject:[self button:@"Open Clipboard History…" key:@"clipboard.show"]]];
+            break;
+        }
         case 12: [self notifications]; break;
         case 11: [self users]; break;
         case 10: [self inputDevices]; break;

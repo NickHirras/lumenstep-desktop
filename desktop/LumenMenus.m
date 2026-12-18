@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/stat.h>
+#include <glib-unix.h>
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSDisplayServer.h>
 #include <gio/gio.h>
@@ -40,7 +46,138 @@ static void shortcut(NSMenuItem *item, DbusmenuMenuitem *wire) {
     dbusmenu_menuitem_property_set_variant(wire,"shortcut",g_variant_new_array(G_VARIANT_TYPE("as"),&combo,1));
 }
 
+// Only accept a one-shot selection from the installed seat helper. An
+// abstract socket has no filesystem state. Never expose a paste action or
+// the selection itself on the shared menu/session bus.
+@interface NSTextView (HistoryDestination)
+- (id)lumenInsertionIdentity;
+- (BOOL)lumenPrivate;
+@end
+
+static BOOL privateEditor(NSTextView *view) {
+    if (![view isKindOfClass:[NSTextView class]]) return NO;
+    if ([view isKindOfClass:NSClassFromString(@"NSSecureTextView")] ||
+        [[view delegate] isKindOfClass:[NSSecureTextField class]] ||
+        ([view respondsToSelector:@selector(lumenPrivate)] && [view lumenPrivate])) return YES;
+    for (NSView *v=view; v; v=[v superview])
+        if ([v isKindOfClass:[NSSecureTextField class]]) return YES;
+    return NO;
+}
+
+static BOOL acceptsHistory(NSTextView *view) {
+    return [view isKindOfClass:[NSTextView class]] && [view isEditable] &&
+           ![view hasMarkedText] && !privateEditor(view);
+}
+
+@implementation NSTextView (HistoryCommand)
+- (void)lumenPasteFromHistory:(id)sender {
+    if (acceptsHistory(self)) {
+        const char *out = getenv("LUMEN_OUT") ?: "/out";
+        char *request = g_build_filename(out, "show-clipboard", NULL);
+        int fd = open(request, O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK, 0600);
+        if (fd >= 0) close(fd);
+        g_free(request);
+    }
+}
+@end
+
+static uint64_t textRevision;
+static NSInteger keyboardFocus;
+@interface LMInsertion : NSObject {
+@public
+    NSTextView *view;
+    NSWindow *window;
+    id delegate, identity;
+    NSRange range;
+    uint64_t revision;
+}
+@end
+@implementation LMInsertion
+- (void)dealloc {
+    [view release]; [window release]; [identity release]; [super dealloc];
+}
+@end
+
+static gboolean insertHistory(int fd, GIOCondition flags, gpointer context) {
+    LMInsertion *request=context;
+    NSTextView *view=request->view;
+    char bytes[65537];
+    ssize_t n=recv(fd,bytes,sizeof(bytes),MSG_DONTWAIT);
+    close(fd);
+    if (n > 0 && n < sizeof(bytes) && [NSApp keyWindow]==request->window &&
+        keyboardFocus==[request->window windowNumber] &&
+        [request->window firstResponder]==view && [view window]==request->window &&
+        [view delegate]==request->delegate && textRevision==request->revision &&
+        NSEqualRanges(request->range,[view selectedRange]) && acceptsHistory(view) &&
+        (!request->identity || [request->identity isEqual:[view lumenInsertionIdentity]])) {
+        NSString *value=[[[NSString alloc] initWithBytes:bytes length:n encoding:NSUTF8StringEncoding] autorelease];
+        if ([value length]) {
+            [view breakUndoCoalescing];
+            [view insertText:value];
+            [view breakUndoCoalescing];
+        }
+    }
+    [request release];
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean captureHistory(int listener, GIOCondition flags, gpointer unused) {
+    int fd=accept4(listener,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC);
+    if (fd<0) return G_SOURCE_CONTINUE;
+    struct ucred peer;
+    socklen_t size=sizeof(peer);
+    char path[64];
+    struct stat actual, expected;
+    const char *binary=getenv("LUMEN_INSTALLED")
+        ? "/usr/lib/lumenstep/opt/LumenClipboard.app/clipboard-seat" : "/opt/LumenClipboard.app/clipboard-seat";
+    if (getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&peer,&size) || peer.uid!=getuid()) goto reject;
+    snprintf(path,sizeof(path),"/proc/%d/exe",peer.pid);
+    if (stat(path,&actual) || stat(binary,&expected) ||
+        actual.st_dev!=expected.st_dev || actual.st_ino!=expected.st_ino) goto reject;
+    NSWindow *window=[NSApp keyWindow];
+    NSTextView *view=(id)[window firstResponder];
+    if (privateEditor(view)) { send(fd,"X",1,MSG_NOSIGNAL); goto reject; }
+    if (!acceptsHistory(view)) goto reject;
+    LMInsertion *request=[LMInsertion new];
+    request->window=[window retain];
+    request->view=[view retain];
+    request->delegate=[view delegate];
+    request->range=[view selectedRange];
+    request->revision=textRevision;
+    if ([view respondsToSelector:@selector(lumenInsertionIdentity)]) {
+        request->identity=[[view lumenInsertionIdentity] retain];
+        if (!request->identity) { [request release]; goto reject; }
+    }
+    if (send(fd,"P",1,MSG_NOSIGNAL)!=1) { [request release]; goto reject; }
+    g_unix_fd_add(fd,G_IO_IN|G_IO_HUP|G_IO_ERR,insertHistory,request);
+    return G_SOURCE_CONTINUE;
+reject:
+    close(fd);
+    return G_SOURCE_CONTINUE;
+}
+
+static void registerHistory(void) {
+    int fd=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
+    if (fd<0) return;
+    struct sockaddr_un addr={.sun_family=AF_UNIX};
+    int n=snprintf(addr.sun_path+1,sizeof(addr.sun_path)-1,"lumen-paste-%d",getpid());
+    if (bind(fd,(void *)&addr,offsetof(struct sockaddr_un,sun_path)+1+n) || listen(fd,2)) {
+        close(fd);
+        return;
+    }
+    g_unix_fd_add(fd,G_IO_IN,captureHistory,NULL);
+}
+
 static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
+    if ([[menu title] isEqual:@"Edit"] && [menu indexOfItemWithTarget:nil andAction:@selector(lumenPasteFromHistory:)]<0) {
+        for (NSMenuItem *item in [menu itemArray]) {
+            if (sel_isEqual([item action], @selector(paste:))) {
+                [menu insertItemWithTitle:@"Paste from History…" action:@selector(lumenPasteFromHistory:)
+                            keyEquivalent:@"" atIndex:[menu indexOfItem:item]+1];
+                break;
+            }
+        }
+    }
     [menu update];
     GList *old=dbusmenu_menuitem_get_children(parent);
     NSArray *items=[menu itemArray];
@@ -72,7 +209,10 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
         } else {
             NSString *label=[[item title] stringByReplacingOccurrencesOfString:@"_" withString:@"__"];
             dbusmenu_menuitem_property_set(wire,"label",[label UTF8String]);
-            dbusmenu_menuitem_property_set_bool(wire,"enabled",[item isEnabled]);
+            BOOL enabled=[item isEnabled];
+            if (sel_isEqual([item action], @selector(lumenPasteFromHistory:)))
+                enabled=acceptsHistory((id)[[NSApp keyWindow] firstResponder]);
+            dbusmenu_menuitem_property_set_bool(wire,"enabled",enabled);
             if ([item submenu]) {
                 dbusmenu_menuitem_property_set(wire,"children-display","submenu");
                 syncMenu([item submenu],wire);
@@ -162,6 +302,11 @@ static void registerSession(GDBusConnection *bus) {
     bridge->bus=g_bus_get_sync(G_BUS_TYPE_SESSION,NULL,NULL);
     if (!bridge->bus) return;
     registerSession(bridge->bus);
+    registerHistory();
+    [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(focusChanged:)
+        name:@"LumenKeyboardFocus" object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(changedSelection:)
+        name:NSTextViewDidChangeSelectionNotification object:nil];
     for (NSString *event in [NSArray arrayWithObjects:NSTextDidChangeNotification, NSControlTextDidChangeNotification,
                               NSWindowWillCloseNotification, NSWindowDidBecomeKeyNotification,
                               @"LumenSessionRevisionChanged",nil])
@@ -172,7 +317,12 @@ static void registerSession(GDBusConnection *bus) {
     [NSTimer scheduledTimerWithTimeInterval:.04 target:bridge selector:@selector(pump:)
         userInfo:nil repeats:YES];
 }
-- (void)edited:(NSNotification *)notice { editRevision++; }
+- (void)focusChanged:(NSNotification *)notice { keyboardFocus=[[notice object] integerValue]; }
+- (void)changedSelection:(NSNotification *)notice { textRevision++; }
+- (void)edited:(NSNotification *)notice {
+    editRevision++;
+    if (![[notice name] isEqual:NSWindowDidBecomeKeyNotification]) textRevision++;
+}
 - (void)pump:(NSTimer *)timer {
     // Dispatch GDBus callbacks on the AppKit thread without starving user input.
     for (int n=0;n<32 && g_main_context_iteration(NULL,FALSE);n++) {}

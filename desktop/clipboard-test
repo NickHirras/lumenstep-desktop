@@ -1,0 +1,46 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only disposable test profiles and private headless seats.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+out=$PWD/build/clipboard
+mkdir -p "$out"
+run=(podman run --rm --init --network=none --cpus=3 --userns=keep-id:uid=1000,gid=1000
+    --user 1000:1000 -e HOME=/home/lumen -v "$PWD/desktop:/desktop:ro" -v "$out:/out")
+"${run[@]}" -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
+    -v "$PWD/theme:/work/theme:ro" -v "$PWD/Makefile:/work/Makefile:ro" \
+    -v "$PWD/editor:/work/editor:ro" -v "$PWD/wayland:/work/wayland:ro" \
+    -v "$out:/work/build" "$image" nice -n 15 bash -ec '
+    cp -r /opt/LumenMenus.bundle /out/
+    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /out/LumenMenus.bundle/LumenMenus \
+        desktop/LumenMenus.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
+    make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen
+    bash desktop/build-settings /out/LumenSettings.app
+    bash editor/build.sh
+    bash desktop/build-clipboard /out/LumenClipboard.app
+    xml=wayland/wlr-data-control-unstable-v1.xml
+    wayland-scanner client-header "$xml" /tmp/control.h
+    wayland-scanner private-code "$xml" /tmp/control.c
+    gcc -Wall -I/tmp desktop/clipboard-fixture.c /tmp/control.c -o /out/offer $(pkg-config --cflags --libs wayland-client glib-2.0)'
+for renderer in ${LUMEN_CLIPBOARD_RENDERERS:-gtk appkit}; do
+    "${run[@]}" -e LUMEN_SHELL_UI="$renderer" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
+    -v "$out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out/LumenClipboard.app:/opt/LumenClipboard.app:ro" -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" \
+    -v "$out/editor/LumenEditor.app:/opt/LumenEditor.app:ro" -v "$PWD/login/show-notifications:/usr/lib/lumenstep/show-notifications:ro" \
+    -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
+    -e GDK_BACKEND=wayland -e LUMEN_NATIVE=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e LUMEN_CLIPBOARD_TEST=1 -e LUMEN_REDUCED_MOTION=1 "$image" nice -n 15 dbus-run-session -- bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        cp -r /desktop/config /tmp/config
+        LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/config >/out/labwc.log 2>&1 &
+        export WAYLAND_DISPLAY=wayland-0
+        for i in {1..60}; do wlr-randr >/dev/null 2>&1 && break; sleep .1; done
+        wlr-randr --output HEADLESS-1 --custom-mode 1440x900
+        source /desktop/toolkit-env
+        export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
+        mkdir -p "$HOME/GNUstep/Library"
+        /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+        export PYTHONPATH=/desktop
+        python3 -u -B /desktop/test_clipboard.py -v'
+done

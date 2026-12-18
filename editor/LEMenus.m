@@ -62,6 +62,8 @@ static NSArray *findOptions(void) {
     [menu addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
     [menu addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
     [menu addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    if ([NSTextView instancesRespondToSelector:@selector(lumenPasteFromHistory:)])
+        [menu addItemWithTitle:@"Paste from History…" action:@selector(lumenPasteFromHistory:) keyEquivalent:@""];
     [menu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
     [menu addItem:[NSMenuItem separatorItem]];
     for (NSString *name in List(@"Lines", @"Markdown"))

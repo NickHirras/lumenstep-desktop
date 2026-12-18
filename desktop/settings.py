@@ -31,7 +31,7 @@ IDLE = Path.home() / '.config/lumenstep-idle'
 DELAYS = (60, 300, 600, 900, 1800, 0)
 # Names accepted by show() and by the show-settings request file.
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
-             desktop=7, defaults=8, accounts=9, input=10, users=11, notifications=12)
+             desktop=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13)
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
 
@@ -47,7 +47,7 @@ def setting_page(key):
     prefix = key.partition('.')[0]
     if prefix in ('sink', 'source', 'webcam'):
         return PAGES['sound']
-    if prefix in ('display', 'input', 'accounts', 'user', 'notifications'):
+    if prefix in ('display', 'input', 'accounts', 'user', 'notifications', 'clipboard'):
         return PAGES[{'display': 'displays', 'user': 'users'}.get(prefix, prefix)]
     if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme'):
         return PAGES['appearance']
@@ -657,12 +657,14 @@ class Settings:
             return
         prefs = self.desktop.preferences
         state = power.read_power_state()
+        history = getattr(self.desktop, "clipboard", None)
         data = dict(self.data, **self.appearance.state, fonts=self.fonts, personal=PERSONAL, profile=self.profile,
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
                     inputs=self.inputs.snapshot() if self.inputs else {},
                     seat=SEAT, accounts=self.online.enabled, online=self.online.snapshot(),
                     note=self.note, notePage=self.note_page, defaults=self.defaults,
+                    clipboard=dict(enabled=history.enabled, available=history.available, error=history.error) if history else {},
                     notifications=self.notification_preferences(), canUndo=bool(self.undo), canRedo=bool(self.redo),
                     brightness=(state['backlight'] or {}).get('percent'),
                     lid=power.format_lid(state['lid']), battery=power.format_battery(state['battery']),
@@ -930,6 +932,10 @@ class Settings:
                 self.reverse_edit(key == 'redo')
             elif before is not None:
                 self.edit(key, value, before)
+            elif key == 'clipboard':
+                self.desktop.clipboard.set_enabled(value)
+            elif key == 'clipboard.show':
+                self.desktop.clipboard.show()
             elif key.startswith('accounts.'):
                 self.online.action(key[9:], value)
             elif key == 'lock' and SEAT:

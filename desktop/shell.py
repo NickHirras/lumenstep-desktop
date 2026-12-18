@@ -23,6 +23,7 @@ from switcher import WindowSwitcher
 from arrangements import PaletteWindow
 from tray import Tray
 from notification_ui import Notifications
+from clipboard import Clipboard
 from unresponsive import UnresponsiveOverlay
 from media_keys import MediaKeys
 
@@ -345,6 +346,7 @@ class Desktop:
         self.media_keys = MediaKeys(self, surface)
         self.tray = Tray(self.settings)
         self.notifications = Notifications(self, OUT, PERSONAL)
+        self.clipboard = Clipboard(self, ROOT, OUT, THEME, PERSONAL)
         self.activity_trigger = OUT / 'show-activity'
         self.activity_monitor = None
         if 'Activity Monitor' in PROGRAMS:
@@ -538,7 +540,8 @@ class Desktop:
 
     def build_system_menu(self):
         self.leaving.refresh()
-        choices = [('System Settings…', lambda: self.settings.show())]
+        choices = [('System Settings…', lambda: self.settings.show()),
+                   ('Clipboard History…     Super+V', self.clipboard.show)]
         if INSTALLED and self.accounts_hub.is_file():
             choices.append(('Online Accounts…', self.online_accounts))
         if 'Activity Monitor' in PROGRAMS:

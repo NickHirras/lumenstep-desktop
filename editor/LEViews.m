@@ -459,14 +459,22 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     owner->tab->selection = NSMakeRange(0, [owner->tab->doc->buffer length]);
     [owner showSelection];
 }
-- (BOOL)copySelection {
+// GNUstep reserves copySelection for PRIMARY when the range changes.
+- (BOOL)publishEditorSelection {
     if (owner->detached) [owner showSelection];
     NSString *value = [self extendedSelection]
         ? [owner->tab->doc->buffer substringWithRange:owner->tab->selection]
         : [[self string] substringWithRange:[self selectedRange]];
     return LMCopyPlainText(value,self,NSZeroRect);
 }
-- (void)copy:(id)sender { [self copySelection]; }
+- (void)copy:(id)sender { [self publishEditorSelection]; }
+// A tab change can reuse the very same NSTextView and page-relative range.
+- (id)lumenInsertionIdentity {
+    LETab *tab = owner->tab;
+    if (!tab || owner->detached || owner->loading) return nil;
+    return List(tab, tab->doc, [NSNumber numberWithUnsignedInteger:tab->doc->editRevision],
+                [NSValue valueWithRange:tab->selection], [NSNumber numberWithUnsignedInteger:tab->base]);
+}
 - (void)paste:(id)sender {
     if (owner->detached) [owner showSelection];
     LETab *t = owner->tab;
@@ -482,7 +490,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     [super paste:sender];
 }
 - (void)cut:(id)sender {
-    if ([self isEditable] && [self copySelection]) [self insertText:@""];
+    if ([self isEditable] && [self publishEditorSelection]) [self insertText:@""];
 }
 - (BOOL)shouldChangeTextInRange:(NSRange)range replacementString:(NSString *)value {
     if (!owner || owner->loading || !value)

@@ -835,6 +835,8 @@ static BOOL canEditText(NSTextView *editor, SEL action) {
         return sel_isEqual(action, @selector(copy:)) && [editor selectedRange].length > 0;
     BOOL paste = sel_isEqual(action, @selector(paste:));
     if (protectedEditor(editor) && !paste) return NO;
+    if (sel_isEqual(action, @selector(lumenPasteFromHistory:)))
+        return [editor isEditable] && [editor respondsToSelector:action];
     if (paste || sel_isEqual(action, @selector(pasteAsPlainText:))) {
         if (![editor isEditable]) return NO;
         NSArray *types = paste && [editor isRichText] ? [editor readablePasteboardTypes] :
@@ -1268,8 +1270,7 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
     if (editable) addTextItem(menu, editor, @"Paste", @selector(paste:), @"v");
     if (editable && !secure) {
         addTextItem(menu, editor, @"Paste as Plain Text", @selector(pasteAsPlainText:), @"V");
-        // The session history picker isn't available yet.
-        addTextItem(menu, editor, @"Paste from History…", NULL, @"");
+        addTextItem(menu, editor, @"Paste from History…", @selector(lumenPasteFromHistory:), @"");
         [menu addObject:[NSMenuItem separatorItem]];
     }
     addTextItem(menu, editor, @"Select All", @selector(selectAll:), @"a");
@@ -1280,7 +1281,7 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
 // Loading the theme explicitly after GNUstep has already activated it can
 // make overriddenMethod:for: return the override itself. Keep the initial IMP.
 static IMP applicationSendEvent, buttonDrawTitle, buttonDrawImage, buttonCellSize, fieldBackground;
-static IMP textMouseDown, textUndoManager, textCopy, textCut, textDidMoveToWindow;
+static IMP textMouseDown, textUndoManager, textCopy, textCut, textPaste, textDidMoveToWindow;
 @implementation LumenTheme
 - (void)lumenOpenMenuFrom:(NSView *)source {
     NSWindow *window = [source window];
@@ -1301,6 +1302,7 @@ static IMP textMouseDown, textUndoManager, textCopy, textCut, textDidMoveToWindo
     textDidMoveToWindow = [NSTextView instanceMethodForSelector:@selector(viewDidMoveToWindow)];
     textCopy = [NSTextView instanceMethodForSelector:@selector(copy:)];
     textCut = [NSTextView instanceMethodForSelector:@selector(cut:)];
+    textPaste = [NSTextView instanceMethodForSelector:@selector(paste:)];
 }
 
 - (void)_overrideNSTextViewMethod_viewDidMoveToWindow {
@@ -1376,6 +1378,20 @@ static void publishText(NSTextView *editor, BOOL cut, id sender) {
 }
 
 - (void)_overrideNSTextViewMethod_copy:(id)sender { publishText((id)self, NO, sender); }
+- (void)_overrideNSTextViewMethod_paste:(id)sender {
+    // A password field knows more than an unmarked source. Ask the seat to
+    // forget its current offer without sending the password or changing Paste.
+    if (getenv("LUMEN_DESKTOP") && protectedEditor((NSTextView *)self)) {
+        const char *runtime = getenv("LUMEN_RUN") ?: getenv("XDG_RUNTIME_DIR");
+        if (runtime) {
+            NSString *directory = [NSString stringWithUTF8String:runtime];
+            NSString *marker = [directory stringByAppendingPathComponent:@"clipboard-private"];
+            int fd = open([marker fileSystemRepresentation], O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, 0600);
+            if (fd >= 0) { close(fd); unlink([marker fileSystemRepresentation]); }
+        }
+    }
+    ((void (*)(id,SEL,id))textPaste)(self, @selector(paste:), sender);
+}
 - (void)_overrideNSTextViewMethod_cut:(id)sender { publishText((id)self, YES, sender); }
 
 - (void)_overrideNSApplicationMethod_sendEvent:(NSEvent *)event {

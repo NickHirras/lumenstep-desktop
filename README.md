@@ -223,6 +223,14 @@ In a personal login, open **System Settings → Online Accounts**. Connect Googl
 
 See [account setup and limitations](google/README.md) for POP, SMTP, CalDAV, CardDAV, Drive consent and local storage. The [verification plan](docs/connected-apps.md) covers large accounts, failure recovery and the pre-release walkthrough.
 
+### Reuse copied text
+
+Press **Super+V** or choose **✦ → Clipboard History…**. Choose **Enable Clipboard History** to remember the next things you copy or cut. You can change the same switch in **System Settings → Clipboard**.
+
+Type part of a phrase, choose a result with the arrow keys and press **Return**. In Editor and other participating text fields, **Paste** replaces the selection and leaves your usual clipboard alone. When you see **Copy**, press Return and then paste in the app with its usual shortcut. **Escape** goes back without changing anything.
+
+History starts off. It keeps up to 20 different pieces of plain text in memory. Locking the screen, signing out or turning history off empties the list. **Delete** removes one item. **Clear History** leaves the current clipboard available. Apps can mark sensitive copies as private, but unmarked passwords can appear. [What’s included and how to check it](docs/clipboard.md)
+
 ### More offline demo features
 
 Launch **Controls** from the dock. Try **View → Buttons** in the panel, or edit the display name and copy it into another app. The GNUstep pasteboard server shares UTF-8 text with the nested Wayland session. Rich text and images are outside the clipboard bridge’s scope.
