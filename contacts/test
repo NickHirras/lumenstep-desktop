@@ -101,7 +101,7 @@ click 83 146
 
 # Edit Alex Parker: assign Family group + attach custom photo avatar
 click 1040 126
-click 666 546
+click 540 644
 click 1029 128
 panel_open 'Choose Contact Photo' '/tmp/sample-avatar.png'
 grep -q 'Contact photo staged: /tmp/sample-avatar.png' run.log

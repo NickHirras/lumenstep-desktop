@@ -127,9 +127,9 @@ sleep .35
 import -window "$win" /out/06-online-edit-form.png
 
 # The secondary email is editable and the phone field follows it.
-click 760 366
+click 760 389
 xdotool key Home shift+End type --delay 30 'studio@northshore.example'
-click 760 419
+click 760 459
 xdotool key Home shift+End type --delay 30 '+1 (503) 555-9999'
 sleep .15
 # Click Save (bottom right of card: x = 486 + cw - 98 ~ 1018, y = 674)
@@ -149,19 +149,19 @@ xdotool key ctrl+w sleep .3
 kill -0 "$app_pid"
 import -window "$win" /out/08-close-with-edits.png
 # Field 1 (Last name): y = 219 + 15 + 26 = 260
-click 760 260
+click 760 264
 xdotool type --delay 25 'Lindqvist'
 # Field 2 (Email): y = 272 + 15 + 26 = 313
-click 760 313
+click 760 328
 xdotool type --delay 20 'soren@northshore.example'
 # Field 3 (Phone): y = 325 + 15 + 26 = 366
-click 760 366
+click 760 389
 xdotool type --delay 20 '+46 8 555 0101'
 sleep .2
 import -window "$win" /out/08-online-create.png
-click 600 418
+click 600 456
 xdotool type --delay 20 'North Shore Press'
-click 760 472
+click 760 526
 xdotool type --delay 20 'Designer'
 import -window "$win" /out/08-online-work.png
 click 1018 674

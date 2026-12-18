@@ -3,6 +3,13 @@
 #import <AppKit/AppKit.h>
 #import <Addresses/Addresses.h>
 #import "../kit/LumenIcons.h"
+#import "../kit/LumenPeople.h"
+#import "../kit/LumenLayout.h"
+#import "../kit/LumenAccessibleCollection.h"
+#import "../kit/LumenSelection.inc"
+#import "../kit/LumenClipboard.h"
+#import "../kit/LumenForm.inc"
+#import "../kit/LumenCheckpoint.inc"
 #import "../kit/GoogleView.h"
 #import "../kit/AccountClient.h"
 
@@ -10,7 +17,7 @@
 #define ContactLog(...) do { if (!getenv("LUMEN_INSTALLED") || getenv("LUMEN_FIXTURE_LOG")) NSLog(__VA_ARGS__); } while (0)
 
 enum {
-    SidebarWidth = 201,
+
     ToolbarHeight = 64,
     SidebarHeaderHeight = 64,
     SidebarFooterHeight = 54,
@@ -19,8 +26,7 @@ enum {
 
 static const int ink = 0x20242c, muted = 0x676f7e, blue = 0x1569df, hair = 0xe3e7ee;
 static const int amber = 0xd98a0b, amberFill = 0xfff6dc, amberBorder = 0xebd398;
-static const int danger = 0xc23b45, dangerFill = 0xfff3f4, dangerBorder = 0xebc6ca;
-static const int successGreen = 0x1f7a4c, successFill = 0xeaf7f0, successBorder = 0xb9e0cb;
+static const int danger = 0xc23b45;
 static NSString *const FavoriteProperty = @"LumenFavorite";
 
 @interface NSObject (AddressManagerController)
@@ -317,14 +323,6 @@ static CGFloat drawWrappedLabel(NSString *text, CGFloat x, CGFloat y, CGFloat wi
     }
     return [lines count] * lineH;
 }
-static CGFloat measureWrappedHeight(NSString *text, CGFloat width, CGFloat fontSize, BOOL bold, NSUInteger maxLines) {
-    if (![text length] || width < 20) return 0;
-    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(fontSize, bold) forKey:NSFontAttributeName];
-    NSArray *lines = wrapLines(text, width, attrs, maxLines);
-    CGFloat lineH = floor(fontSize * 1.42 + 1);
-    return [lines count] * lineH;
-}
-
 static NSImage *personPhoto(ADPerson *person) {
     if (!person) return nil;
     static NSMutableDictionary *cache = nil;
@@ -475,43 +473,7 @@ static void glyph(Glyph kind, CGFloat x, CGFloat y, int color) {
 }
 
 static void drawAvatarWithName(NSString *displayName, NSImage *photo, CGFloat x, CGFloat y, CGFloat diameter) {
-    NSRect frame = NSMakeRect(x, y, diameter, diameter);
-    if (photo && [photo size].width > 0 && [photo size].height > 0) {
-        NSSize sz = [photo size];
-        CGFloat side = MIN(sz.width, sz.height);
-        NSRect src = NSMakeRect((sz.width - side) / 2.0, (sz.height - side) / 2.0, side, side);
-        [NSGraphicsContext saveGraphicsState];
-        NSBezierPath *clip = [NSBezierPath bezierPathWithOvalInRect:frame];
-        [clip addClip];
-        [photo drawInRect:frame fromRect:src operation:NSCompositeSourceOver fraction:1.0 respectFlipped:YES hints:nil];
-        [NSGraphicsContext restoreGraphicsState];
-        [clip setLineWidth:1.0];
-        [LMColor(0xd5dce6) setStroke];
-        [clip stroke];
-        return;
-    }
-
-    NSString *name = [displayName length] ? displayName : @"New Contact";
-    NSArray *parts = [name componentsSeparatedByString:@" "];
-    NSMutableString *initials = [NSMutableString string];
-    for (NSString *part in parts) {
-        if ([part length] && [initials length] < 2)
-            [initials appendString:[[part substringWithRange:[part rangeOfComposedCharacterSequenceAtIndex:0]] uppercaseString]];
-    }
-    if (![initials length]) [initials appendString:@"?"];
-    int accents[][2] = {{0xdeebff,0x3562b2}, {0xe8e2f8,0x7351a6},
-                        {0xd8eeeb,0x347f77}, {0xf6e4d7,0x985b36}, {0xf1e1eb,0x965981}};
-    NSUInteger index = [name isEqual:@"Avery Morgan"] ? 0 : [name hash] % 5;
-    if (diameter >= 70) {
-        NSGradient *gradient = [[[NSGradient alloc] initWithStartingColor:LMColor(0xeaf3ff)
-                         endingColor:LMColor(accents[index][0])] autorelease];
-        [gradient drawInBezierPath:[NSBezierPath bezierPathWithOvalInRect:frame] angle:75];
-    } else LMFill(frame, accents[index][0], diameter / 2);
-
-    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(diameter * .32, YES), NSFontAttributeName, LMColor(accents[index][1]), NSForegroundColorAttributeName, nil];
-    NSSize size = [initials sizeWithAttributes:attrs];
-    [initials drawAtPoint:NSMakePoint(x + (diameter-size.width)/2, y + (diameter-size.height)/2) withAttributes:attrs];
+    LMDrawPersonAvatar(displayName, photo, NSMakeRect(x,y,diameter,diameter));
 }
 
 static void drawAvatar(ADPerson *person, NSImage *overridePhoto, BOOL forceNoPhoto, CGFloat x, CGFloat y, CGFloat diameter) {
@@ -536,6 +498,10 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
 @end
 
 @implementation ContactButton
+- (NSString *)accessibilityLabel { return [self toolTip] ?: [self title]; }
+- (BOOL)acceptsFirstResponder { return [self isEnabled]; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
 - (BOOL)isFlipped { return YES; }
 - (void)setIcon:(Glyph)value only:(BOOL)only prominent:(BOOL)primary {
     icon = value;
@@ -579,6 +545,7 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
                (down ? 0xe5ebf3 : 0xf6f8fb);
     LMFill(frame, border, 7);
     LMFill(NSInsetRect(frame, 1, 1), fill, 6);
+    if ([[self window] firstResponder] == self) LMCollectionDrawSelection(frame,NO,YES,LMPaletteCurrent());
     int color = prominent ? 0xffffff : warmActive ? amber : destructive ? danger : 0x4a586d;
     CGFloat x = iconOnly ? (NSWidth(frame)-19)/2 : 10;
     glyph(icon, x, (NSHeight(frame)-19)/2, color);
@@ -586,6 +553,7 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
 }
 @end
 
+@class ContactCollection;
 @interface ContactsSurface : NSView <LMAccountObserver, NSWindowDelegate>
 {
     ADAddressBook *book;
@@ -598,11 +566,24 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
     NSMutableArray *rowInitials;
     NSTextField *search;
     NSScrollView *sidebarScroll, *listScroll, *cardScroll;
-    NSView *sidebarView;
+    ContactCollection *sidebarView, *list;
+    CGFloat SidebarWidth;
+    LMLayout panes;
+    LMPane page;
+    ContactButton *back, *remedy;
+    NSTextField *feedback;
+    NSArray *rowKeys;
+    NSMutableArray *members, *detailLabels, *copyButtons;
+    NSArray *detailValues;
+    NSString *searchAnchor;
+    CGFloat searchOffset;
+    BOOL searchActive;
+    NSRect avatarFrame;
+    NSMutableArray *keyOrder;
     NSView *card;
-    NSView *list;
+
     ContactButton *add, *importButton, *edit, *exportButton, *favoriteButton;
-    ContactButton *copyEmail, *copyPhone, *cancel, *done, *deleteButton;
+    ContactButton *cancel, *done, *deleteButton;
     ContactButton *photoButton, *clearPhotoButton, *editFavoriteButton, *newGroupButton;
     ContactButton *emptyPrimaryButton, *emptySecondaryButton;
     NSTextField *groupField;
@@ -659,9 +640,19 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
     CGFloat sidebarContentHeight;
     NSRect loadMoreRowRect;
     BOOL hasLoadMoreRow;
-    CGFloat onlineCopyEmailY, onlineCopyPhoneY;
+
 }
 - (void)installWithController:(id)value;
+- (BOOL)canBrowse;
+- (NSRect)frameAt:(NSUInteger)index books:(BOOL)books;
+- (NSString *)labelAt:(NSUInteger)index books:(BOOL)books;
+- (void)selectIndex:(NSUInteger)i books:(BOOL)books enter:(BOOL)enter;
+- (void)commitEdits:(id)sender;
+- (void)beginEdit:(id)sender;
+- (void)goBack:(id)sender;
+- (void)updateStatus;
+- (void)showPage:(LMPane)destination;
+- (void)advanceFocus:(BOOL)reverse;
 - (void)chooseRow:(NSInteger)index;
 - (void)moveSelection:(NSInteger)delta;
 - (void)cancelEdit:(id)sender;
@@ -688,23 +679,7 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
 - (void)beginNew:(id)sender;
 @end
 
-@interface ContactSidebar : NSView {
-    ContactsSurface *surface;
-}
-- (id)initWithSurface:(ContactsSurface *)value;
-@end
-
-@implementation ContactSidebar
-- (id)initWithSurface:(ContactsSurface *)value {
-    if ((self = [super initWithFrame:NSZeroRect])) surface = value;
-    return self;
-}
-- (BOOL)isFlipped { return YES; }
-- (void)drawRect:(NSRect)dirty { [surface renderSidebar]; }
-- (void)mouseDown:(NSEvent *)event {
-    [surface sidebarClick:[self convertPoint:[event locationInWindow] fromView:nil]];
-}
-@end
+#import "Collections.inc"
 
 @interface ContactCard : NSView
 @end
@@ -716,45 +691,6 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
 }
 - (void)mouseDown:(NSEvent *)event {
     [[[self enclosingScrollView] superview] mouseDown:event];
-}
-@end
-
-@interface ContactList : NSView {
-    ContactsSurface *surface;
-}
-- (id)initWithSurface:(ContactsSurface *)value;
-@end
-
-@implementation ContactList
-- (id)initWithSurface:(ContactsSurface *)value {
-    if ((self = [super initWithFrame:NSZeroRect])) surface = value;
-    return self;
-}
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstResponder { return YES; }
-- (void)drawRect:(NSRect)dirty { [surface renderListInRect:dirty]; }
-- (void)mouseDown:(NSEvent *)event {
-    [[self window] makeFirstResponder:self];
-    [surface listClick:[self convertPoint:[event locationInWindow] fromView:nil]];
-}
-- (void)keyDown:(NSEvent *)event {
-    NSString *chars = [event charactersIgnoringModifiers];
-    if ([chars length]) {
-        unichar key = [chars characterAtIndex:0];
-        if (key == NSDownArrowFunctionKey || key == NSUpArrowFunctionKey) {
-            [surface moveSelection:key == NSDownArrowFunctionKey ? 1 : -1];
-            return;
-        }
-        if (key == NSPageDownFunctionKey || key == NSPageUpFunctionKey) {
-            [surface moveSelection:key == NSPageDownFunctionKey ? 10 : -10];
-            return;
-        }
-        if (key == NSHomeFunctionKey) {
-            [surface chooseRow:0];
-            return;
-        }
-    }
-    [super keyDown:event];
 }
 @end
 
@@ -778,6 +714,36 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     NSUInteger mods = [event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask | NSAlternateKeyMask | NSShiftKeyMask);
+    if ([LMReview activeIn:[self window]]) return [super performKeyEquivalent:event];
+    NSString *chars = [[event charactersIgnoringModifiers] lowercaseString];
+    unichar key = [chars length] ? [chars characterAtIndex:0] : 0;
+    BOOL ctrl = mods==NSCommandKeyMask || mods==NSControlKeyMask;
+    if (ctrl && key=='s' && editing) { if (![event isARepeat]) [self commitEdits:nil]; return YES; }
+    if (ctrl && key=='n') { if (![event isARepeat]) [self beginNew:nil]; return YES; }
+    if (ctrl && key=='e') { [self beginEdit:nil]; return YES; }
+    if (ctrl && key=='f' && [self canBrowse]) {
+        [self showPage:LMList]; [[self window] makeFirstResponder:search]; [search selectText:self]; return YES;
+    }
+    if (key==NSTabCharacter || key==NSBackTabCharacter) {
+        [self advanceFocus:key==NSBackTabCharacter || (mods&NSShiftKeyMask)];
+        return YES;
+    }
+    id responder = [[self window] firstResponder];
+    if (key==NSF6FunctionKey && [self canBrowse]) {
+        [self showPage:responder==sidebarView ? LMList : responder==list ? LMDetail : LMNavigation]; return YES;
+    }
+    if (key==27) {
+        if (editing) [self cancelEdit:nil];
+        else if (creatingGroup) [self cancelNewGroup];
+        else if ([[search stringValue] length]) [self clearSearch:nil];
+        else [self goBack:nil];
+        return YES;
+    }
+    if (key=='\r' && [search currentEditor]) { [self showPage:LMList]; return YES; }
+    if (key=='\r' && [responder isKindOfClass:[NSButton class]]) {
+        if (![event isARepeat]) [responder performClick:self];
+        return YES;
+    }
     // The native Wayland backend reports physical Ctrl as Command.
     if ((mods == NSControlKeyMask || mods == NSCommandKeyMask) &&
         [[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"]) {
@@ -835,6 +801,8 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [accountClient invalidate];
     [accountClient release];
     accountClient = nil;
+    [members release]; [detailLabels release]; [detailValues release]; [copyButtons release];
+    [keyOrder release]; [rowKeys release]; [searchAnchor release];
     [visible release];
     [groups release];
     [rowPositions release];
@@ -867,6 +835,11 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)installWithController:(id)value {
+    page = LMList;
+    members = [NSMutableArray new];
+    detailLabels = [NSMutableArray new];
+    copyButtons = [NSMutableArray new];
+    keyOrder = [NSMutableArray new];
     controller = value;
     book = [ADAddressBook sharedAddressBook];
     rowPositions = [NSMutableArray new];
@@ -879,7 +852,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     sidebarTargets = [NSMutableArray new];
     onlineTotal = -1;
 
-    sidebarView = [[[ContactSidebar alloc] initWithSurface:self] autorelease];
+    sidebarView = [[[ContactCollection alloc] initWithSurface:self books:YES] autorelease];
     sidebarScroll = [[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
     [sidebarScroll setBorderType:NSNoBorder];
     [sidebarScroll setHasVerticalScroller:YES];
@@ -900,7 +873,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [search setDelegate:(id)self];
     [self addSubview:search];
 
-    list = [[[ContactList alloc] initWithSurface:self] autorelease];
+    list = [[[ContactCollection alloc] initWithSurface:self books:NO] autorelease];
     listScroll = [[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
     [listScroll setBorderType:NSNoBorder];
     [listScroll setHasVerticalScroller:YES];
@@ -919,8 +892,10 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     edit = button(self, @"Edit", Pencil, NO, NO, @selector(beginEdit:));
     exportButton = button(self, @"Export vCard", ExportIcon, YES, NO, @selector(exportContact:));
     favoriteButton = button(self, @"Toggle favorite", StarIcon, YES, NO, @selector(toggleFavorite:));
-    copyEmail = button(self, @"Copy email address", CopyIcon, YES, NO, @selector(copyEmail:));
-    copyPhone = button(self, @"Copy phone number", CopyIcon, YES, NO, @selector(copyPhone:));
+    back = button(self, @"Lists", Book, NO, NO, @selector(goBack:));
+    feedback = LMFormLabel(self, @"");
+    [feedback setFont:LMFont(LMTypeCaptionSize,YES)];
+    remedy = button(self, @"Review", InfoIcon, NO, NO, @selector(reviewStatus:));
     addWork = button(self, @"Add work details", Plus, NO, NO, @selector(addWorkDetails:));
     done = button(self, @"Done", CheckIcon, NO, YES, @selector(commitEdits:));
     cancel = button(self, @"Cancel", CloseIcon, NO, NO, @selector(cancelEdit:));
@@ -939,7 +914,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [cardScroll setDocumentView:card];
     [self addSubview:cardScroll];
     for (NSView *v in [NSArray arrayWithObjects:edit, exportButton, favoriteButton,
-         copyEmail, copyPhone, done, cancel, deleteButton, addWork, photoButton, clearPhotoButton,
+         deleteButton, addWork, photoButton, clearPhotoButton,
          editFavoriteButton, emptyPrimaryButton, emptySecondaryButton, nil])
         [card addSubview:v];
 
@@ -975,10 +950,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)appearanceChanged:(NSNotification *)notification {
-    [self setNeedsDisplay:YES];
-    [sidebarView setNeedsDisplay:YES];
-    [list setNeedsDisplay:YES];
-    [card setNeedsDisplay:YES];
+    [self layoutControls];
 }
 
 - (void)bookChanged:(NSNotification *)notification {
@@ -1109,11 +1081,19 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [[search currentEditor] setString:@""];
     [search setStringValue:@""];
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(performOnlineSearch) object:nil];
-    if ([self isOnlineMode]) [self performOnlineSearch];
-    else {
-        [[listScroll contentView] scrollToPoint:NSZeroPoint];
+    if ([self isOnlineMode]) {
+        [selectedOnlineRow release]; selectedOnlineRow = nil;
+        [selectedOnlineDetail release]; selectedOnlineDetail = nil;
+        [selectedOnlineId release]; selectedOnlineId = [searchAnchor copy];
+        savedOnlineScrollY = searchOffset;
+        [self fetchOnlineListReset:YES preserveScroll:YES];
+    } else {
+        if (searchAnchor) selection = (ADPerson *)[book recordForUniqueId:searchAnchor];
         [self reloadContacts];
+        [[listScroll contentView] scrollToPoint:NSMakePoint(0,searchOffset)];
     }
+    searchActive = NO;
+    [searchAnchor release]; searchAnchor = nil;
 }
 
 - (void)listBoundsChanged:(NSNotification *)notification {
@@ -1260,7 +1240,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         for (id item in rows) {
             if (![item isKindOfClass:[NSDictionary class]]) continue;
             NSString *rid = jsonString(item, @"id");
-            if ([rid length] && [onlineRowIds containsObject:rid]) continue;
+            if (![rid length] || [onlineRowIds containsObject:rid]) continue;
             if ([rid length]) [onlineRowIds addObject:rid];
             [onlineRows addObject:item];
         }
@@ -1293,6 +1273,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         }
         if (matchedRow) {
             [selectedOnlineRow release]; selectedOnlineRow = [matchedRow retain];
+            if (!selectedOnlineDetail) [self fetchOnlineDetailForRow:matchedRow];
         } else if (!pendingRefreshPreserveScroll || !onlineMore || ![selectedOnlineDetail isKindOfClass:[NSDictionary class]]) {
             [selectedOnlineRow release]; selectedOnlineRow = [[onlineRows firstObject] retain];
             [selectedOnlineDetail release]; selectedOnlineDetail = nil;
@@ -1331,7 +1312,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         for (id item in rows) {
             if (![item isKindOfClass:[NSDictionary class]]) continue;
             NSString *rid = jsonString(item, @"id");
-            if ([rid length] && [onlineRowIds containsObject:rid]) continue;
+            if (![rid length] || [onlineRowIds containsObject:rid]) continue;
             if ([rid length]) [onlineRowIds addObject:rid];
             [onlineRows addObject:item];
             added++;
@@ -1423,6 +1404,14 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 // ---- Row layout (shared O(N) builder, O(log N) viewport rendering & click) ----
 
 - (void)rebuildRowPositions {
+    NSMutableArray *keys = [NSMutableArray array];
+    if ([self isOnlineMode]) {
+        for (NSDictionary *row in onlineRows)
+            [keys addObject:[NSString stringWithFormat:@"book/%@/%@",jsonString(activeOnlineSource,@"source"),jsonString(row,@"id")]];
+    } else {
+        for (ADPerson *person in visible) [keys addObject:[@"local/" stringByAppendingString:[person uniqueId]]];
+    }
+    [rowKeys release]; rowKeys = [keys copy];
     [rowPositions removeAllObjects];
     [rowInitials removeAllObjects];
     NSString *last = nil;
@@ -1466,7 +1455,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 // ---- Sidebar layout & targets ----
 
 - (CGFloat)contactListWidth {
-    return MIN(284, MAX(180, NSWidth([self bounds]) - 660));
+    return NSWidth(panes.list);
 }
 
 - (void)rebuildSidebarLayout {
@@ -1557,231 +1546,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 // ---- Card height & layout ----
 
-- (CGFloat)onlineCardRequiredHeightForWidth:(CGFloat)cw {
-    CGFloat contentW = MAX(180, cw - 80);
-    if (editing && editingOnline) return MAX(610, 220 + 53 * [fields count]);
-    NSDictionary *row = [self currentOnlineContact];
-    if (!row) return 480;
-    CGFloat y = 240;
-    NSArray *emails = onlineRowEmails(row);
-    y += 46 + (MAX((NSUInteger)1, [emails count]) - 1) * 26;
-    y += 22;
-    NSArray *phones = onlineRowPhones(row);
-    y += 46 + (MAX((NSUInteger)1, [phones count]) - 1) * 26;
-    y += 22;
-    NSString *notes = jsonString(row, @"notes");
-    if ([notes length]) {
-        CGFloat nh = measureWrappedHeight(notes, contentW, 14, NO, 12);
-        y += 24 + nh + 28;
-    } else if (![emails count] && ![phones count]) {
-        NSString *detailText = jsonString(row, @"detail");
-        if ([detailText length] && ![detailText isEqualToString:onlineRowTitle(row)]) {
-            CGFloat dh = measureWrappedHeight(detailText, contentW, 13.5, NO, 10);
-            y += 24 + dh + 28;
-        }
-    }
-    // Account section + notice room
-    y += 88;
-    return y - ToolbarHeight + 36;
-}
-
-- (void)layoutControls {
-    CGFloat width = NSWidth([self bounds]), height = NSHeight([self bounds]);
-    CGFloat detail = SidebarWidth + [self contactListWidth];
-
-    [self rebuildSidebarLayout];
-    CGFloat sidebarAvail = MAX(1, height - SidebarHeaderHeight - SidebarFooterHeight);
-    [sidebarScroll setFrame:NSMakeRect(0, SidebarHeaderHeight, SidebarWidth, sidebarAvail)];
-    [sidebarScroll setHasVerticalScroller:sidebarContentHeight > sidebarAvail];
-    [sidebarView setFrameSize:NSMakeSize(NSWidth([[sidebarScroll contentView] bounds]),
-        MAX(sidebarAvail, sidebarContentHeight))];
-
-    // Use Lumen's standard centered field metrics for both the cell and editor.
-    [search setFrame:NSMakeRect(SidebarWidth+15, (ToolbarHeight-32)/2, [self contactListWidth]-30, 32)];
-    if ([self isOnlineMode]) {
-        NSString *bname = jsonString(activeOnlineSource, @"name");
-        [[search cell] setPlaceholderString:[bname length] ?
-            [NSString stringWithFormat:@"Search %@…", bname] : @"Search online book…"];
-    } else {
-        [[search cell] setPlaceholderString:@"Search contacts"];
-    }
-
-    [listScroll setFrame:NSMakeRect(SidebarWidth+1, 118, [self contactListWidth]-1, MAX(1,height-118))];
-    CGFloat listDocH = [self listDocumentHeight];
-    [listScroll setHasVerticalScroller:listDocH > height-118];
-    [list setFrameSize:NSMakeSize(NSWidth([[listScroll contentView] bounds]),
-        MAX(NSHeight([[listScroll contentView] bounds]), listDocH))];
-
-    [add setFrame:NSMakeRect(width-145, 16, 121, 31)];
-    [importButton setFrame:NSMakeRect(width-243, 16, 90, 31)];
-
-    CGFloat available = MAX(1, height-ToolbarHeight);
-    CGFloat minCardH = 650 - ToolbarHeight;
-    if ([self isOnlineMode]) minCardH = MAX(minCardH, [self onlineCardRequiredHeightForWidth:MAX(1, width - detail - 1)]);
-    CGFloat ch = MAX(minCardH, available);
-    [cardScroll setFrame:NSMakeRect(detail+1, ToolbarHeight, MAX(1,width-detail-1), available)];
-    [cardScroll setHasVerticalScroller:ch > available];
-    CGFloat cw = [cardScroll contentSize].width;
-    [card setFrameSize:NSMakeSize(cw,ch)];
-
-    [edit setFrame:NSMakeRect(cw-115, 89-ToolbarHeight, 75, 30)];
-    BOOL editVisible = [self isOnlineMode]
-        ? (!editing && [self currentOnlineContact] && [self onlineContactCanEdit:[self currentOnlineContact]])
-        : (!editing && selection && ![selection readOnly]);
-    [exportButton setFrame:NSMakeRect(editVisible ? cw-155 : cw-72, 89-ToolbarHeight, 32, 30)];
-    [favoriteButton setFrame:NSMakeRect(cw-195, 89-ToolbarHeight, 32, 30)];
-
-    // Position copy buttons dynamically for online multi-value cards, exact for local
-    if ([self isOnlineMode]) {
-        NSDictionary *row = [self currentOnlineContact];
-        NSArray *emails = onlineRowEmails(row);
-        onlineCopyEmailY = 244;
-        CGFloat emailExtra = (MAX((NSUInteger)1, [emails count]) - 1) * 26;
-        onlineCopyPhoneY = 311 + emailExtra;
-        [copyEmail setFrame:NSMakeRect(cw-72, onlineCopyEmailY-ToolbarHeight, 31, 29)];
-        [copyPhone setFrame:NSMakeRect(cw-72, onlineCopyPhoneY-ToolbarHeight, 31, 29)];
-    } else {
-        [copyEmail setFrame:NSMakeRect(cw-72, 244-ToolbarHeight, 31, 29)];
-        [copyPhone setFrame:NSMakeRect(cw-72, 311-ToolbarHeight, 31, 29)];
-    }
-
-    BOOL compactCard = cw < 402;
-    [cancel setFrame:NSMakeRect(compactCard ? 14 : 40, ch-66, compactCard ? 75 : 92, 32)];
-    BOOL onCard = [self isOnlineMode] && !editing;
-    [deleteButton setIcon:TrashIcon only:onCard prominent:NO];
-    [deleteButton setToolTip:@"Delete contact…"];
-    [deleteButton setFrame:onCard ? NSMakeRect(cw-195, 89-ToolbarHeight, 32, 30) : NSMakeRect(compactCard ? 97 : 142, ch-66, 86, 32)];
-    CGFloat doneW = editingOnline ? 116 : 86;
-    [done setFrame:NSMakeRect(cw-(compactCard ? 14 : 40)-doneW, ch-66, doneW, 32)];
-    BOOL committing = onlineWriting && ![pendingWriteAction isEqual:@"delete"];
-    NSString *action = creating ? @"Create" : @"Save";
-    [done setTitle:editingOnline ? (committing ? @"Saving…" : action) : @"Done"];
-    [done setToolTip:editingOnline && creating ? @"Create contact" : @"Save changes"];
-    [cancel setEnabled:!editingOnline || !onlineWriting];
-    [addWork setHidden:!editingOnline || [fields count] != 4 + extraEmailCount || !jsonBool(activeOnlineSource, @"workFields")];
-    [addWork setFrame:NSMakeRect(40, 378 + 53 * extraEmailCount - ToolbarHeight, MIN(174, cw - 80), 32)];
-    [addWork setEnabled:!onlineWriting];
-    if (editingOnline) {
-        for (NSTextField *field in fields)
-            if ([field isEditable] == onlineWriting) [field setEditable:!onlineWriting];
-    }
-
-    BOOL hasPhoto = [self editHasPhoto];
-    if (hasPhoto) {
-        [clearPhotoButton setFrame:NSMakeRect(cw-72, 89-ToolbarHeight, 32, 30)];
-        [photoButton setFrame:NSMakeRect(cw-170, 89-ToolbarHeight, 92, 30)];
-        [editFavoriteButton setFrame:NSMakeRect(cw-210, 89-ToolbarHeight, 32, 30)];
-    } else {
-        [photoButton setFrame:NSMakeRect(cw-132, 89-ToolbarHeight, 92, 30)];
-        [editFavoriteButton setFrame:NSMakeRect(cw-172, 89-ToolbarHeight, 32, 30)];
-    }
-    [newGroupButton setFrame:NSMakeRect(14, height-44, SidebarWidth-28, 30)];
-    [groupField setFrame:NSMakeRect(14, height-44, SidebarWidth-28, 29)];
-
-    BOOL online = [self isOnlineMode];
-    BOOL canCreateOnline = online && ![self onlineSourceIsReadOnly];
-    [add setEnabled:!editing && !onlineWriting && (!online || canCreateOnline)];
-    [add setToolTip:online && !canCreateOnline ? @"This online address book is read-only" : @"New contact"];
-    [importButton setEnabled:!editing && !online];
-    [importButton setToolTip:online ? @"Switch to Local address book to import vCards" : @"Import"];
-
-    if (online) {
-        NSDictionary *cur = [self currentOnlineContact];
-        BOOL canEdit = [self onlineContactCanEdit:cur];
-        BOOL hasEmail = [onlineRowEmails(cur) count] > 0;
-        BOOL hasPhone = [onlineRowPhones(cur) count] > 0;
-        [edit setHidden:editing || !cur || !canEdit];
-        [exportButton setHidden:editing || !cur];
-        [favoriteButton setHidden:YES];
-        [copyEmail setHidden:editing || !cur || !hasEmail];
-        [copyPhone setHidden:editing || !cur || !hasPhone];
-        [cancel setHidden:!editing];
-        [done setHidden:!editing];
-        [done setEnabled:!onlineWriting && ![self onlineSourceIsReadOnly]];
-        [deleteButton setHidden:creating || !cur || !canEdit];
-        [edit setEnabled:!onlineWriting];
-        [deleteButton setEnabled:!onlineWriting];
-        [photoButton setHidden:YES];
-        [clearPhotoButton setHidden:YES];
-        [editFavoriteButton setHidden:YES];
-
-        // Configure empty/error state buttons on the card
-        BOOL showEmptyState = !editing && !cur && !onlineLoading;
-        if (showEmptyState) {
-            CGFloat btnY = 266 - ToolbarHeight;
-            if ([onlineError length]) {
-                [emptyPrimaryButton setTitle:@"Retry"];
-                [emptyPrimaryButton setIcon:RefreshIcon only:NO prominent:YES];
-                [emptyPrimaryButton setFrame:NSMakeRect(40, btnY, 94, 32)];
-                [emptyPrimaryButton setHidden:NO];
-                [emptySecondaryButton setTitle:@"Online Accounts…"];
-                [emptySecondaryButton setIcon:SettingsIcon only:NO prominent:NO];
-                [emptySecondaryButton setFrame:NSMakeRect(144, btnY, 174, 32)];
-                [emptySecondaryButton setHidden:NO];
-            } else if ([[search stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].length > 0) {
-                [emptyPrimaryButton setTitle:@"Clear search"];
-                [emptyPrimaryButton setIcon:CloseIcon only:NO prominent:YES];
-                [emptyPrimaryButton setFrame:NSMakeRect(40, btnY, 126, 32)];
-                [emptyPrimaryButton setHidden:NO];
-                [emptySecondaryButton setHidden:YES];
-            } else {
-                if (canCreateOnline) {
-                    [emptyPrimaryButton setTitle:@"New contact"];
-                    [emptyPrimaryButton setIcon:Plus only:NO prominent:YES];
-                    [emptyPrimaryButton setFrame:NSMakeRect(40, btnY, 124, 32)];
-                    [emptyPrimaryButton setHidden:NO];
-                    [emptySecondaryButton setTitle:@"Online Accounts…"];
-                    [emptySecondaryButton setIcon:SettingsIcon only:NO prominent:NO];
-                    [emptySecondaryButton setFrame:NSMakeRect(174, btnY, 174, 32)];
-                    [emptySecondaryButton setHidden:NO];
-                } else {
-                    [emptyPrimaryButton setHidden:YES];
-                    [emptySecondaryButton setTitle:@"Online Accounts…"];
-                    [emptySecondaryButton setIcon:SettingsIcon only:NO prominent:NO];
-                    [emptySecondaryButton setFrame:NSMakeRect(40, btnY, 174, 32)];
-                    [emptySecondaryButton setHidden:NO];
-                }
-            }
-        } else {
-            [emptyPrimaryButton setHidden:YES];
-            [emptySecondaryButton setHidden:YES];
-        }
-    } else {
-        BOOL fav = isFavorite(selection);
-        [favoriteButton setIcon:fav ? StarFilledIcon : StarIcon only:YES prominent:NO];
-        [favoriteButton setWarmActive:fav];
-        [editFavoriteButton setIcon:editFavorite ? StarFilledIcon : StarIcon only:YES prominent:NO];
-        [editFavoriteButton setWarmActive:editFavorite];
-
-        [edit setHidden:editing || !selection || [selection readOnly]];
-        [exportButton setHidden:editing || !selection];
-        [favoriteButton setHidden:editing || !selection || [selection readOnly]];
-        [copyEmail setHidden:editing || ![primaryText(selection, ADEmailProperty) length]];
-        [copyPhone setHidden:editing || ![primaryText(selection, ADPhoneProperty) length]];
-        [cancel setHidden:!editing];
-        [done setHidden:!editing];
-        [done setEnabled:YES];
-        [deleteButton setHidden:!editing || creating || !selection || [selection readOnly]];
-        [deleteButton setEnabled:YES];
-        [photoButton setHidden:!editing];
-        [clearPhotoButton setHidden:!editing || !hasPhoto];
-        [editFavoriteButton setHidden:!editing];
-        [emptyPrimaryButton setHidden:YES];
-        [emptySecondaryButton setHidden:YES];
-    }
-
-    [newGroupButton setHidden:editing || creatingGroup];
-    [groupField setHidden:editing || !creatingGroup];
-
-    CGFloat fieldTop = editingOnline ? (166 - ToolbarHeight) : (146 - ToolbarHeight);
-    for (NSUInteger i = 0; i < [fields count]; i++)
-        [[fields objectAtIndex:i] setFrame:NSMakeRect(151, fieldTop + i*53, cw-191, 30)];
-
-    [self setNeedsDisplay:YES];
-    [sidebarView setNeedsDisplay:YES];
-    [list setNeedsDisplay:YES];
-    [card setNeedsDisplay:YES];
-}
+#import "Presentation.inc"
 
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     [super resizeSubviewsWithOldSize:oldSize];
@@ -1846,6 +1611,14 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (void)controlTextDidChange:(NSNotification *)notification {
     if ([notification object] == search) {
+        NSString *query = [[search currentEditor] string] ?: [search stringValue];
+        if (!searchActive && [query length]) {
+            searchActive = YES;
+            searchOffset = NSMinY([[listScroll contentView] bounds]);
+            [searchAnchor release];
+            searchAnchor = [([self isOnlineMode] ? selectedOnlineId : [selection uniqueId]) copy];
+        }
+        if (searchActive && ![query length]) { [self clearSearch:nil]; return; }
         if ([self isOnlineMode]) {
             [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(performOnlineSearch) object:nil];
             NSString *text = [[search currentEditor] string] ?: [search stringValue];
@@ -1917,7 +1690,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             int nameHex = isSelected ? (pal.dark ? 0xffffff : 0x1d5fb8) : ink;
             int subHex = (isSelected && pal.dark) ? 0xd8e2f3 : muted;
             LMLabel(name, 58, y + 7, width - 70, 14, YES, nameHex);
-            LMLabel(onlineRowSubtitle(row), 58, y + 26, width - 70, 11.5, NO, subHex);
+            LMLabel([onlineRowEmails(row) firstObject] ?: onlineRowSubtitle(row), 58, y + 26, width - 70, 11.5, NO, subHex);
         }
 
         if (hasLoadMoreRow && NSIntersectsRect(dirty, NSInsetRect(loadMoreRowRect, -4, -4))) {
@@ -1970,7 +1743,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         int subHex = (isSelected && pal.dark) ? 0xd8e2f3 : muted;
         LMLabel(name, 58, y+7, width-(fav ? 92 : 70), 14, YES, nameHex);
         if (fav) drawStarPath(width-26, y+16, 5.2, 2.3, amber, YES);
-        NSString *subtitle = property(person, ADOrganizationProperty);
+        NSString *subtitle = [multiEntries(person,ADEmailProperty) firstObject] ?: property(person, ADOrganizationProperty);
         LMLabel(subtitle, 58, y+26, width-70, 11.5, NO, subHex);
     }
 }
@@ -2045,7 +1818,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         CGFloat y = [[rowPositions objectAtIndex:i] doubleValue];
         if (y > point.y) break;
         if (point.y >= y && point.y < y + 47) {
-            [self chooseRow:(NSInteger)i];
+            [self selectIndex:i books:NO enter:NSIsEmptyRect(panes.detail)];
             return;
         }
     }
@@ -2203,6 +1976,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [notice release]; notice = nil;
     noticeIsError = NO; noticeIsPositive = NO;
 
+    searchActive = NO;
     favoritesOnly = favs;
     group = targetGroup;
     [controller selectGroup:group];
@@ -2228,6 +2002,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [notice release]; notice = nil;
     noticeIsError = NO; noticeIsPositive = NO;
     if (!same) {
+        searchActive = NO;
         [search setStringValue:@""];
         [selectedOnlineRow release]; selectedOnlineRow = nil;
         [selectedOnlineDetail release]; selectedOnlineDetail = nil;
@@ -2286,331 +2061,6 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     }
 }
 
-- (void)mouseDown:(NSEvent *)event {
-    NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
-    if (editing) {
-        if (editingOnline) return;
-        point = [card convertPoint:[event locationInWindow] fromView:nil];
-        point.y += ToolbarHeight;
-        CGFloat width = NSWidth([card bounds]);
-        // Clickable group membership chips in Edit mode (y = 509..535)
-        if (point.x >= 151 && point.y >= 507 && point.y <= 537 && [groups count]) {
-            CGFloat chipX = 151;
-            for (ADGroup *item in groups) {
-                NSString *name = property(item, ADGroupNameProperty);
-                CGFloat chipW = MIN(132, 26 + [name sizeWithAttributes:
-                    [NSDictionary dictionaryWithObject:LMFont(12, YES) forKey:NSFontAttributeName]].width);
-                if (chipX + chipW > width - 40) break;
-                if (point.x >= chipX && point.x <= chipX + chipW) {
-                    NSString *uid = [item uniqueId];
-                    if ([editGroupIDs containsObject:uid]) [editGroupIDs removeObject:uid];
-                    else [editGroupIDs addObject:uid];
-                    [card setNeedsDisplay:YES];
-                    return;
-                }
-                chipX += chipW + 8;
-            }
-        }
-        return;
-    }
-
-    if (creatingGroup && (point.x >= SidebarWidth || point.y < NSHeight([self bounds]) - 56))
-        [self cancelNewGroup];
-}
-
-// ---- Card Drawing (Local & Online) ----
-
-- (void)drawPill:(NSString *)text x:(CGFloat)x y:(CGFloat)y bg:(int)bgHex fg:(int)fgHex border:(int)borderHex outWidth:(CGFloat *)outW {
-    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(11.5, YES) forKey:NSFontAttributeName];
-    CGFloat w = MIN(260, 20 + [text sizeWithAttributes:attrs].width);
-    NSRect r = NSMakeRect(x, y, w, 23);
-    if (borderHex >= 0) {
-        LMFill(r, borderHex, 7);
-        LMFill(NSInsetRect(r, 1, 1), bgHex, 6);
-    } else {
-        LMFill(r, bgHex, 7);
-    }
-    LMLabel(text, x + 10, y + 3.5, w - 18, 11.5, YES, fgHex);
-    if (outW) *outW = w;
-}
-
-- (void)drawOnlineCardAt:(CGFloat)x width:(CGFloat)width {
-    if (editing && editingOnline) {
-        LMLabel(creating ? @"New contact" : @"Edit contact", x, 93, width - 80, width < 420 ? 18 : 25, YES, ink);
-        NSString *acct = jsonString(activeOnlineSource, @"account");
-        NSString *bname = jsonString(activeOnlineSource, @"name");
-        NSString *sub = [acct length] ? [NSString stringWithFormat:@"%@ · %@", bname, acct] : bname;
-        LMLabel(sub, x, 128, width - 80, 12.5, NO, muted);
-
-        if (!creating) drawAvatarWithName(onlineRowTitle(editingRow), nil, x + width - 44, 88, 42);
-        NSString *labels[] = {@"First name", @"Last name", @"Email", @"Mobile", @"Company", @"Job title"};
-        for (NSUInteger i = 0; i < [fields count]; i++) {
-            NSString *label = i < 3 ? labels[i] : i < 3 + extraEmailCount
-                ? [NSString stringWithFormat:@"Email %lu", (unsigned long)i - 1] : labels[i - extraEmailCount];
-            LMLabel(label, x, 171 + i * 53, 105, 13, NO, muted);
-        }
-
-        if (notice) {
-            CGFloat ny = NSHeight([card bounds]) + ToolbarHeight - 106;
-            NSRect nr = NSMakeRect(x, ny, width, 30);
-            LMFill(nr, noticeIsError ? dangerBorder : 0xcbdcf7, 7);
-            LMFill(NSInsetRect(nr, 1, 1), noticeIsError ? dangerFill : 0xf3f7ff, 6);
-            LMLabel(notice, x + 12, ny + 6, width - 24, 12.5, YES, noticeIsError ? danger : 0x194e99);
-        }
-        return;
-    }
-
-    if (onlineLoading && ![onlineRows count]) {
-        LMFill(NSMakeRect(x, 114, 52, 52), 0xeef3fb, 26);
-        glyph(CloudIcon, x + 16.5, 130.5, blue);
-        LMLabel(@"Loading contacts…", x, 182, width, 22, YES, ink);
-        NSString *acct = jsonString(activeOnlineSource, @"account");
-        LMLabel([acct length] ? [NSString stringWithFormat:@"Fetching %@ from %@", jsonString(activeOnlineSource, @"name"), acct]
-                              : @"Fetching address book…",
-                x, 214, width, 13.5, NO, muted);
-        return;
-    }
-
-    NSDictionary *row = [self currentOnlineContact];
-    if (!row) {
-        if ([onlineError length]) {
-            LMFill(NSMakeRect(x, 114, 52, 52), dangerFill, 26);
-            glyph(InfoIcon, x + 16.5, 130.5, danger);
-            LMLabel(@"Could not load contacts", x, 182, width, 22, YES, ink);
-            drawWrappedLabel(onlineError, x, 214, width, 13.5, NO, muted, 3);
-            return;
-        }
-        NSString *q = [[search stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if ([q length]) {
-            LMFill(NSMakeRect(x, 114, 52, 52), 0xeef3fb, 26);
-            glyph(SearchIcon, x + 16.5, 130.5, blue);
-            LMLabel(@"No matching contacts", x, 182, width, 22, YES, ink);
-            NSString *msg = [NSString stringWithFormat:@"No contacts in %@ match “%@”.",
-                jsonString(activeOnlineSource, @"name"), q];
-            drawWrappedLabel(msg, x, 214, width, 13.5, NO, muted, 2);
-            return;
-        }
-        LMFill(NSMakeRect(x, 114, 52, 52), 0xeef3fb, 26);
-        glyph(Book, x + 16.5, 130.5, blue);
-        LMLabel(@"This address book is empty", x, 182, width, 22, YES, ink);
-        NSString *acct = jsonString(activeOnlineSource, @"account");
-        NSString *msg = [self onlineSourceIsReadOnly]
-            ? ([acct length] ? [NSString stringWithFormat:@"Synced contacts from %@ will appear here.", acct]
-                             : @"Synced contacts will appear here.")
-            : @"Add a contact here or check Online Accounts in Settings.";
-        drawWrappedLabel(msg, x, 214, width, 13.5, NO, muted, 2);
-        return;
-    }
-
-    NSString *title = onlineRowTitle(row);
-    drawAvatarWithName(title, nil, x, 101, 80);
-    BOOL stack = width < 490;
-    LMLabel(title, x + 99, stack ? 118 : 104, stack ? width - 100 : width - 280, width < 340 ? 20 : 26, YES, ink);
-
-    NSString *job = jsonString(row, @"job");
-    NSString *company = jsonString(row, @"company");
-    NSString *line1 = [job length] ? job : company;
-    NSString *line2 = ([job length] && [company length] && ![job isEqualToString:company]) ? company : @"";
-    if ([line1 length]) LMLabel(line1, x + 100, stack ? 152 : 140, width - 110, 14, NO, muted);
-    if ([line2 length]) LMLabel(line2, x + 100, stack ? 171 : 160, width - 110, 13, NO, muted);
-
-    // Subtle source & read-only pills under header
-    CGFloat pillY = [line2 length] ? (stack ? 191 : 182) : ([line1 length] ? (stack ? 174 : 166) : (stack ? 154 : 144));
-    CGFloat pillX = x + 100;
-    CGFloat pw = 0;
-    NSString *bookPill = jsonString(activeOnlineSource, @"name");
-    if ([bookPill length]) {
-        [self drawPill:bookPill x:pillX y:pillY bg:0xeaf2ff fg:0x1d5fb8 border:-1 outWidth:&pw];
-        pillX += pw + 8;
-    }
-    if ([self onlineSourceIsReadOnly] || jsonBool(row, @"restricted")) {
-        [self drawPill:@"Read-only" x:pillX y:pillY bg:0xf1f4f9 fg:muted border:0xdce2ec outWidth:&pw];
-    }
-
-    LMFill(NSMakeRect(x, 216, width, 1), hair, 0);
-
-    // Emails
-    NSArray *emails = onlineRowEmails(row);
-    CGFloat y = 240;
-    LMLabel([emails count] > 1 ? @"Email addresses" : @"Email", x, y, width, 12, YES, muted);
-    if ([emails count]) {
-        for (NSUInteger i = 0; i < [emails count]; i++) {
-            LMLabel([emails objectAtIndex:i], x, y + 21 + i * 26, width - (i == 0 ? 42 : 0), 15, NO, blue);
-        }
-        y += 46 + ([emails count] - 1) * 26;
-    } else {
-        LMLabel(@"—", x, y + 21, width - 42, 15, NO, muted);
-        y += 46;
-    }
-    LMFill(NSMakeRect(x, y, width, 1), hair, 0);
-    y += 21;
-
-    // Phones
-    NSArray *phones = onlineRowPhones(row);
-    LMLabel([phones count] > 1 ? @"Phone numbers" : @"Phone", x, y, width, 12, YES, muted);
-    if ([phones count]) {
-        for (NSUInteger i = 0; i < [phones count]; i++) {
-            LMLabel([phones objectAtIndex:i], x, y + 21 + i * 26, width - (i == 0 ? 42 : 0), 15, NO, ink);
-        }
-        y += 46 + ([phones count] - 1) * 26;
-    } else {
-        LMLabel(@"—", x, y + 21, width - 42, 15, NO, muted);
-        y += 46;
-    }
-    LMFill(NSMakeRect(x, y, width, 1), hair, 0);
-    y += 21;
-
-    // Notes or fallback detail
-    NSString *notes = jsonString(row, @"notes");
-    if ([notes length]) {
-        LMLabel(@"Notes", x, y, width, 12, YES, muted);
-        CGFloat nh = drawWrappedLabel(notes, x, y + 22, width, 14, NO, ink, 12);
-        y += 22 + nh + 14;
-        LMFill(NSMakeRect(x, y, width, 1), hair, 0);
-        y += 21;
-    } else if (![emails count] && ![phones count]) {
-        NSString *detailText = jsonString(row, @"detail");
-        if ([detailText length] && ![detailText isEqualToString:title]) {
-            LMLabel(@"Details", x, y, width, 12, YES, muted);
-            CGFloat dh = drawWrappedLabel(detailText, x, y + 22, width, 13.5, NO, ink, 10);
-            y += 22 + dh + 14;
-            LMFill(NSMakeRect(x, y, width, 1), hair, 0);
-            y += 21;
-        }
-    }
-
-    // Account metadata footer
-    NSString *acct = jsonString(activeOnlineSource, @"account");
-    NSString *srcStatus = [onlineStatus length] ? onlineStatus : jsonString(activeOnlineSource, @"status");
-    LMLabel(@"Account", x, y, width, 12, YES, muted);
-    NSString *acctLine = [acct length]
-        ? [NSString stringWithFormat:@"%@ · %@", acct, jsonString(activeOnlineSource, @"name")]
-        : jsonString(activeOnlineSource, @"name");
-    LMLabel(acctLine, x, y + 20, width, 13.5, NO, ink);
-    if ([srcStatus length]) {
-        LMLabel(srcStatus, x, y + 40, width, 12, NO, isWarningStatus(srcStatus) ? amber : muted);
-    }
-}
-
-- (void)drawCardAt:(CGFloat)x width:(CGFloat)width {
-    if ([self isOnlineMode]) {
-        [self drawOnlineCardAt:x width:width];
-        return;
-    }
-    if (editing) {
-        LMLabel(creating ? @"New contact" : @"Edit contact", x, 93, width-226, width < 420 ? 18 : 25, YES, ink);
-        NSImage *preview = photoModified ? pendingPhotoImage : nil;
-        CGFloat avatarX = NSWidth([card bounds]) - ([self editHasPhoto] ? 260 : 222);
-        drawAvatar(creating ? nil : selection, preview, photoModified && !pendingPhotoImage, avatarX, 84, 40);
-        NSString *labels[] = {@"First name", @"Last name", @"Job title", @"Company", @"Email", @"Phone", @"Notes"};
-        for (NSUInteger i = 0; i < [fields count]; i++)
-            LMLabel(labels[i], x, 151+i*53, 105, 13, NO, muted);
-        if ([groups count]) {
-            LMPalette pal = LMPaletteCurrent();
-            LMLabel(@"Lists", x, 514, 105, 13, NO, muted);
-            CGFloat chipX = x + 111;
-            for (ADGroup *item in groups) {
-                NSString *name = property(item, ADGroupNameProperty);
-                BOOL member = [editGroupIDs containsObject:[item uniqueId]];
-                CGFloat chipW = MIN(132, 26 + [name sizeWithAttributes:
-                    [NSDictionary dictionaryWithObject:LMFont(12, YES) forKey:NSFontAttributeName]].width);
-                if (chipX + chipW > x + width) break;
-                if (pal.dark && member) {
-                    NSRect chipRect = NSMakeRect(chipX, 509, chipW, 26);
-                    [LMRawColor(pal.accentBorder) setFill];
-                    [[NSBezierPath bezierPathWithRoundedRect:chipRect xRadius:7 yRadius:7] fill];
-                    [LMRawColor(pal.accentSoft) setFill];
-                    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(chipRect, 1, 1) xRadius:6 yRadius:6] fill];
-                    LMLabel(name, chipX+12, 514, chipW-22, 12, YES, 0xeef3ff);
-                } else {
-                    LMFill(NSMakeRect(chipX, 509, chipW, 26), member ? 0x2375ee : 0xdce2ec, 7);
-                    LMFill(NSMakeRect(chipX+1, 510, chipW-2, 24), member ? 0xeaf2ff : 0xf7f9fc, 6);
-                    LMLabel(name, chipX+12, 514, chipW-22, 12, member, member ? 0x194e99 : muted);
-                }
-                chipX += chipW + 8;
-            }
-        }
-        if (notice) LMLabel(notice, x, NSHeight([card bounds])+ToolbarHeight-104, width, 13, NO, 0xb0393d);
-        return;
-    }
-    if (!selection) {
-        LMLabel(@"No contact selected", x, 97, width, 24, YES, ink);
-        return;
-    }
-    avatar(selection, x, 101, 80);
-    BOOL stack = width < 490;
-    LMLabel(personName(selection), x+99, stack ? 122 : 106, stack ? width-100 : width-265, 27, YES, ink);
-    NSString *work = property(selection, ADJobTitleProperty);
-    if (!work.length) work = property(selection, ADOrganizationProperty);
-    LMLabel(work, x+100, stack ? 158 : 145, width-110, 14, NO, muted);
-    if (![work isEqual:property(selection, ADOrganizationProperty)])
-        LMLabel(property(selection, ADOrganizationProperty), x+100, stack ? 177 : 166, width-110, 13, NO, muted);
-
-    LMFill(NSMakeRect(x,216,width,1), hair, 0);
-    LMLabel(@"Work email", x, 240, width, 12, YES, muted);
-    LMLabel(primaryText(selection,ADEmailProperty).length ? primaryText(selection,ADEmailProperty) : @"—",
-        x, 261, width-39, 15, NO, blue);
-    LMFill(NSMakeRect(x,286,width,1), hair, 0);
-    LMLabel(@"Mobile", x, 307, width, 12, YES, muted);
-    LMLabel(primaryText(selection,ADPhoneProperty).length ? primaryText(selection,ADPhoneProperty) : @"—",
-        x, 328, width-39, 15, NO, ink);
-    LMFill(NSMakeRect(x,353,width,1), hair, 0);
-
-    NSDictionary *address = [multiEntries(selection, ADAddressProperty) firstObject];
-    CGFloat y = 374;
-    if (address) {
-        LMLabel(@"Work address", x, y, width, 12, YES, muted);
-        LMLabel([address objectForKey:ADAddressStreetKey], x, y+22, width, 14, NO, ink);
-        NSString *city = [NSString stringWithFormat:@"%@, %@ %@", [address objectForKey:ADAddressCityKey] ?: @"",
-            [address objectForKey:ADAddressStateKey] ?: @"", [address objectForKey:ADAddressZIPKey] ?: @""];
-        LMLabel(city, x, y+43, width, 14, NO, ink);
-        LMLabel([address objectForKey:ADAddressCountryKey], x, y+64, width, 14, NO, ink);
-        LMFill(NSMakeRect(x,y+97,width,1), hair, 0);
-        y += 117;
-    }
-    NSString *note = property(selection, ADNoteProperty);
-    if ([note length]) {
-        LMLabel(@"Notes", x, y, width, 12, YES, muted);
-        LMLabel(note, x, y+22, width, 14, NO, ink);
-        LMFill(NSMakeRect(x,y+52,width,1), hair, 0);
-        y += 69;
-    }
-    NSMutableArray *memberships = [NSMutableArray array];
-    for (ADGroup *item in groups) {
-        if ([[[item members] valueForKey:@"uniqueId"] containsObject:[selection uniqueId]])
-            [memberships addObject:item];
-    }
-    if ([memberships count] || isFavorite(selection)) {
-        LMLabel(@"Lists", x, y, width, 12, YES, muted);
-        CGFloat chipX = x;
-        if (isFavorite(selection)) {
-            LMFill(NSMakeRect(chipX, y+23, 86, 25), amberFill, 7);
-            drawStarPath(chipX+14, y+35.5, 5.2, 2.3, amber, YES);
-            LMLabel(@"Favorite", chipX+25, y+27, 56, 12, YES, amber);
-            chipX += 94;
-        }
-        LMPalette pal = LMPaletteCurrent();
-        for (ADGroup *membership in memberships) {
-            NSString *name = property(membership, ADGroupNameProperty);
-            CGFloat chipWidth = MIN(130, 22 + [name sizeWithAttributes:
-                [NSDictionary dictionaryWithObject:LMFont(12,YES) forKey:NSFontAttributeName]].width);
-            if (chipX+chipWidth > x+width) break;
-            NSRect pillRect = NSMakeRect(chipX, y+23, chipWidth, 25);
-            if (pal.dark) {
-                [LMRawColor(pal.accentBorder) setFill];
-                [[NSBezierPath bezierPathWithRoundedRect:pillRect xRadius:7 yRadius:7] fill];
-                [LMRawColor(pal.accentSoft) setFill];
-                [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pillRect, 1, 1) xRadius:6 yRadius:6] fill];
-                LMLabel(name, chipX+11, y+27, chipWidth-20, 12, YES, 0xeef3ff);
-            } else {
-                LMFill(pillRect, 0xeaf2ff, 7);
-                LMLabel(name, chipX+11, y+27, chipWidth-20, 12, YES, 0x1d5fb8);
-            }
-            chipX += chipWidth+8;
-        }
-    }
-}
-
 - (NSString *)onlineListCountText {
     if (onlineLoading && ![onlineRows count]) return @"Loading…";
     if ([onlineError length] && ![onlineRows count]) return @"Unavailable";
@@ -2638,7 +2088,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
     // Sidebar fixed header & footer background
     LMFill(NSMakeRect(0, 0, SidebarWidth, height), 0xf1f4f9, 0);
-    if (!LMHeaderClass()) {
+    if (SidebarWidth && !LMHeaderClass()) {
         LMFill(NSMakeRect(16,15,35,35), 0xdceaff, 9);
         glyph(Book, 24, 23, blue);
         LMLabel(@"Contacts", 61, 19, 134, 19, YES, ink);
@@ -2652,6 +2102,13 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     LMFill(NSMakeRect(SidebarWidth,0,1,height), hair, 0);
     LMFill(NSMakeRect(detail,ToolbarHeight,1,height-ToolbarHeight), hair, 0);
 
+    if (NSIsEmptyRect(panes.list)) return;
+    if (!SidebarWidth) {
+        NSString *title = activeOnlineSource ? jsonString(activeOnlineSource,@"name") :
+            favoritesOnly ? @"Favorites" : group ? property(group,ADGroupNameProperty) : @"All Contacts";
+        LMLabel(title,116,80,[self contactListWidth]-180,16,YES,ink);
+        return;
+    }
     if ([self isOnlineMode]) {
         NSString *heading = jsonString(activeOnlineSource, @"name");
         if (![heading length]) heading = @"Online Contacts";
@@ -2672,35 +2129,22 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)renderCard {
-    LMFill([card bounds], 0xffffff, 0);
-    // Card drawing uses positions measured from the top of the window.
-    NSAffineTransform *offset = [NSAffineTransform transform];
-    [offset translateXBy:0 yBy:-ToolbarHeight];
-    [offset concat];
-    CGFloat width = NSWidth([card bounds]) - 80;
-    [self drawCardAt:40 width:width];
-    if (notice && !editing) {
-        if (noticeIsPositive || noticeIsError) {
-            CGFloat bannerY = NSHeight([card bounds]) + ToolbarHeight - 52;
-            NSRect br = NSMakeRect(40, bannerY, width, 32);
-            int borderHex = noticeIsError ? dangerBorder : successBorder;
-            int fillHex = noticeIsError ? dangerFill : successFill;
-            int textHex = noticeIsError ? danger : successGreen;
-            LMFill(br, borderHex, 8);
-            LMFill(NSInsetRect(br, 1, 1), fillHex, 7);
-            glyph(noticeIsError ? InfoIcon : CheckIcon, 50, bannerY + 6.5, textHex);
-            LMLabel(notice, 75, bannerY + 7.5, width - 46, 12.5, YES, textHex);
-        } else {
-            LMLabel(notice, 40, NSHeight([card bounds]) + ToolbarHeight - 35, width, 12, YES, muted);
-        }
+    [LMRawColor(LMPaletteCurrent().canvas) setFill];
+    NSRectFill([card bounds]);
+    if (!NSIsEmptyRect(avatarFrame)) {
+        if ([self isOnlineMode]) LMDrawPersonAvatar(onlineRowTitle([self currentOnlineContact]),nil,avatarFrame);
+        else drawAvatar(creating ? nil : selection, photoModified ? pendingPhotoImage : nil,
+            photoModified && !pendingPhotoImage, NSMinX(avatarFrame), NSMinY(avatarFrame), NSWidth(avatarFrame));
     }
 }
 
 - (void)showNotice:(NSString *)message isError:(BOOL)err isPositive:(BOOL)pos {
-    [notice release];
+    if (![message isEqual:notice]) LMAnnounce(self,message);
+    [notice autorelease];
     notice = [message copy];
     noticeIsError = err;
     noticeIsPositive = pos;
+    [self updateStatus];
     [card setNeedsDisplay:YES];
     [self setNeedsDisplay:YES];
 }
@@ -2804,7 +2248,8 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 - (void)addWorkDetails:(id)sender {
     if (!editingOnline || onlineWriting || [fields count] != 4 + extraEmailCount || !jsonBool(activeOnlineSource, @"workFields")) return;
     for (NSUInteger i = 0; i < 2; i++) {
-        NSTextField *field = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        LMLabeledField *field = [[[LMLabeledField alloc] initWithFrame:NSZeroRect] autorelease];
+        [field setDelegate:(id)self];
         [field setFont:LMFont(14, NO)];
         [[fields lastObject] setNextKeyView:field];
         [card addSubview:field];
@@ -2848,6 +2293,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)showEditForm {
+    page = LMDetail;
     editing = YES;
     editingOnline = [self isOnlineMode];
     creatingGroup = NO;
@@ -2866,7 +2312,8 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         for (NSUInteger i = 0; i < extraEmailCount; i++)
             [vals insertObject:[emails objectAtIndex:i + 1] atIndex:i + 3];
         for (NSUInteger i = 0; i < [vals count]; i++) {
-            NSTextField *field = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+            LMLabeledField *field = [[[LMLabeledField alloc] initWithFrame:NSZeroRect] autorelease];
+        [field setDelegate:(id)self];
             [field setFont:LMFont(14, NO)];
             [field setStringValue:[vals objectAtIndex:i]];
             [card addSubview:field];
@@ -2904,7 +2351,8 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         property(person,ADNoteProperty)
     };
     for (NSUInteger i = 0; i < sizeof(values)/sizeof(*values); i++) {
-        NSTextField *field = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        LMLabeledField *field = [[[LMLabeledField alloc] initWithFrame:NSZeroRect] autorelease];
+        [field setDelegate:(id)self];
         [field setFont:LMFont(14,NO)];
         [field setStringValue:values[i]];
         [card addSubview:field];
@@ -2920,14 +2368,14 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)beginNew:(id)sender {
-    if (editing || onlineWriting) return;
+    if (editing || onlineWriting || creatingGroup) return;
     if ([self isOnlineMode] && [self onlineSourceIsReadOnly]) return;
     creating = YES;
     [self showEditForm];
 }
 
 - (void)beginEdit:(id)sender {
-    if (editing || onlineWriting) return;
+    if (editing || onlineWriting || creatingGroup) return;
     if ([self isOnlineMode]) {
         if (![self onlineContactCanEdit:[self currentOnlineContact]]) return;
         creating = NO;
@@ -2941,8 +2389,14 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (void)closeEditForm {
     [originalEdits release]; originalEdits = nil;
-    [[self window] makeFirstResponder:list];
-    for (NSTextField *field in fields) [field removeFromSuperview];
+    [[self window] makeFirstResponder:nil];
+    for (LMLabeledField *field in fields) {
+        [field->fieldLabel removeFromSuperview];
+        [field removeFromSuperview];
+    }
+    for (NSButton *member in members) [member removeFromSuperview];
+    [members removeAllObjects];
+    [card scrollPoint:NSZeroPoint];
     [fields removeAllObjects];
     [editGroupIDs removeAllObjects];
     photoModified = NO;
@@ -2964,10 +2418,12 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             [self performSelector:@selector(accountsChanged) withObject:nil afterDelay:0];
         }
     } else [self reloadContacts];
+    [self showPage:NSIsEmptyRect(panes.list) ? LMDetail : LMList];
 }
 
 - (void)cancelEdit:(id)sender {
     if (editingOnline && onlineWriting) return;
+    if (!editing) return;
     [self showNotice:nil];
     [self closeEditForm];
 }
@@ -3016,6 +2472,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)commitEdits:(id)sender {
+    if (!editing || onlineWriting || saving) return;
     [[self window] makeFirstResponder:nil];
 
     if (editingOnline) {
@@ -3136,29 +2593,6 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     if (index != NSNotFound) [self chooseRow:index];
     [self showNotice:saved ? @"Changes saved" : @"The address book could not save these changes."];
     ContactLog(@"Contact saved: %@", personName(person));
-}
-
-- (void)copyText:(NSString *)text notice:(NSString *)message {
-    if (![text length]) return;
-    NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
-    [pasteboard declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
-    if ([pasteboard setString:text forType:NSStringPboardType]) [self showNotice:message];
-}
-
-- (void)copyEmail:(id)sender {
-    if ([self isOnlineMode]) {
-        [self copyText:[onlineRowEmails([self currentOnlineContact]) firstObject] notice:@"Email address copied"];
-        return;
-    }
-    [self copyText:primaryText(selection,ADEmailProperty) notice:@"Email address copied"];
-}
-
-- (void)copyPhone:(id)sender {
-    if ([self isOnlineMode]) {
-        [self copyText:[onlineRowPhones([self currentOnlineContact]) firstObject] notice:@"Phone number copied"];
-        return;
-    }
-    [self copyText:primaryText(selection,ADPhoneProperty) notice:@"Phone number copied"];
 }
 
 - (void)exportContact:(id)sender {
@@ -3311,7 +2745,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     CGFloat width = MIN(1116, NSWidth(screen)-36), height = MIN(704, NSHeight(screen)-74);
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,width,height)
         styleMask:[host styleMask] | NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
-    [window setContentMinSize:NSMakeSize(750,440)];
+    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,360)];
     [window center];
     NSView *root = [window contentView];
     ContactsSurface *surface = [[[ContactsSurface alloc] initWithFrame:[root bounds]] autorelease];
@@ -3320,7 +2754,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [root addSubview:surface];
     [surface installWithController:controller];
     [surface connectMenu:[NSApp mainMenu]];
-    [window makeFirstResponder:surface];
+    [surface showPage:LMList];
     [LMGoogleView install:@"contacts" title:@"Google Contacts"];
     [LMHeaderClass() attachTo:surface title:@"Contacts" menuX:180];
     [window makeKeyAndOrderFront:nil];
