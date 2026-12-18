@@ -183,7 +183,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-google` | Optional standalone Google SDK client for developers |
 | `lumenstep-compositor` | Private labwc and patched wlroots |
 | `lumenstep-shell` | Panel, application menus, dock, wallpaper, decorations, screenshot/screencast applet and sample data |
-| `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menu bridge and Lumen |
+| `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menus, [AT-SPI accessibility](../DESKTOP.md#native-gnustep) and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | GWorkspace, SimpleAgenda, AddressManager and native LumenMail with GNUMail for local mailboxes |
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |
 | `lumenstep-controls`, `-store` | Controls gallery and Store |

@@ -106,10 +106,10 @@ mkdir -p "$root"/{opt/lumen,local/lib/GNUstep/Bundles}
 sed 's|^GNUSTEP_LOCAL_LIBRARY=.*|GNUSTEP_LOCAL_LIBRARY=/usr/lib/lumenstep/local/lib/GNUstep|' \
     /etc/GNUstep/GNUstep.conf >"$root/runtime.conf"
 cp /opt/lumen/gpbs "$root/opt/lumen/"
-cp -r /opt/Lumen{Header,Menus}.bundle "$root/opt/"
+cp -r /opt/Lumen{Header,Menus,Accessibility}.bundle "$root/opt/"
 cp -r /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle "$root/local/lib/GNUstep/Bundles/"
 cp /usr/share/doc/gnustep-back-common/copyright "$doc/gnustep-back.copyright"
-finish 'LumenStep GNUstep Wayland backend, pasteboard and menus' theme
+finish 'LumenStep GNUstep Wayland backend, pasteboard, menus and accessibility' theme
 
 begin shell
 mkdir -p "$root/opt/lumen"

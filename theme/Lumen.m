@@ -1355,6 +1355,12 @@ static void publishText(NSTextView *editor, BOOL cut, id sender) {
 - (void)_overrideNSTextViewMethod_cut:(id)sender { publishText((id)self, YES, sender); }
 
 - (void)_overrideNSApplicationMethod_sendEvent:(NSEvent *)event {
+    // A first-responder change need not redraw or update the window.
+    NSEventType type = [event type];
+    if (type == NSKeyDown || type == NSKeyUp || type == NSLeftMouseDown || type == NSLeftMouseUp ||
+        (type == NSAppKitDefined && ([event subtype] == GSAppKitWindowFocusIn || [event subtype] == GSAppKitWindowFocusOut)))
+        [NSClassFromString(@"LumenAccessibility") performSelector:@selector(inputEvent:)
+            withObject:type == NSAppKitDefined ? event : nil];
     if (activeTextMenu) {
         LMTextMenu *popup = [activeTextMenu retain];
         BOOL consumed = [popup consume:event];
@@ -1581,6 +1587,10 @@ static void refreshActiveControls(NSView *view) {
     if (getenv("LUMEN_DESKTOP")) {
         Class menus = [[NSBundle bundleWithPath:(getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/opt/LumenMenus.bundle" : @"/opt/LumenMenus.bundle")] principalClass];
         [menus performSelector:@selector(start)];
+    }
+    if ((getenv("LUMEN_DESKTOP") || getenv("LUMEN_INSTALLED")) && getenv("DBUS_SESSION_BUS_ADDRESS")) {
+        NSString *path = getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/opt/LumenAccessibility.bundle" : @"/opt/LumenAccessibility.bundle";
+        [[[NSBundle bundleWithPath:path] principalClass] performSelector:@selector(start)];
     }
     [self startWatcher];
     [[NSNotificationCenter defaultCenter] postNotificationName:LMAppearanceDidChangeNotification object:self];

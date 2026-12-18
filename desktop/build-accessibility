@@ -1,0 +1,8 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+bundle=${OUT:-/opt}/LumenAccessibility.bundle
+mkdir -p "$bundle/Resources"
+echo '{ NSExecutable = LumenAccessibility; NSPrincipalClass = LumenAccessibility; }' >"$bundle/Resources/Info-gnustep.plist"
+gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o "$bundle/LumenAccessibility" \
+    desktop/LumenAccessibility.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs atk atk-bridge-2.0)

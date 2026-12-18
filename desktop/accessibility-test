@@ -1,0 +1,53 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Native Wayland + a private session bus. Only Orca's xkbcomp needs Xvfb.
+set -euo pipefail
+if [[ $0 != /tmp/test/desktop/accessibility-test ]]; then
+    cd "$(dirname "$0")/.."
+    mkdir -p build/accessibility
+    image=${LUMEN_TEST_IMAGE:-}
+    if [[ ! $image ]]; then
+        image=$(podman build -q --pull=never -f - build/accessibility <<'CONTAINER'
+FROM localhost/lumen-desktop
+RUN sed -i "s|http://deb|https://deb|g" /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && apt-get install -y --no-install-recommends \
+    libatk-bridge2.0-dev at-spi2-core gir1.2-atspi-2.0 orca xvfb x11-xkb-utils
+CONTAINER
+)
+    fi
+    exec podman run --rm --init --network=none --security-opt mask=/usr/bin/Xwayland \
+        -v "$PWD:/src:ro" -v "$PWD/build/accessibility:/out" "$image" bash -ec '
+        mkdir /tmp/test
+        cd /tmp/test
+        cp -r /src/{Makefile,theme,kit,desktop,calculator,editor} .
+        bash desktop/build-accessibility
+        make -s build/Lumen.theme/Lumen
+        bash calculator/build.sh
+        bash editor/build.sh
+        gcc $(gnustep-config --objc-flags) -o build/SecureFixture desktop/accessibility-test.m $(gnustep-config --gui-libs)
+        chmod -R a+rX . /opt/LumenAccessibility.bundle
+        runtime=$(mktemp -d)
+        chown lumen "$runtime"
+        runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" \
+            WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH=/opt/lumen \
+            timeout 50 dbus-run-session -- /opt/lumen/labwc-native -C "$PWD/desktop/config" \
+            -S "bash $PWD/desktop/accessibility-test"
+        test -e "$runtime/passed"
+        cp "$runtime"/*.png /out/'
+fi
+trap '/opt/lumen/labwc-native --exit' EXIT
+cd /tmp/test
+export PATH=/opt/lumen:$PATH LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_SESSION=1
+export NO_AT_BRIDGE=0 GTK_A11Y=atspi
+gpbs --no-fork >/tmp/gpbs.log 2>&1 &
+Xvfb :72 -screen 0 800x600x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
+sleep .3
+DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >/tmp/orca.log 2>&1 &
+reader=$!
+G_DEBUG=fatal-criticals python3 -Bu desktop/accessibility-test.py
+kill -0 "$reader"
+grep -q "Changing locus of focus .*to .button: 'Scientific" /tmp/orca-debug
+grep -q 'object:text-caret-moved .* in Editor (GNUstep' /tmp/orca-debug
+! grep -q 'private-fixture' /tmp/orca-debug || exit 1
+echo "Orca processed Calculator keyboard focus and Editor caret events"
+touch "$XDG_RUNTIME_DIR/passed"

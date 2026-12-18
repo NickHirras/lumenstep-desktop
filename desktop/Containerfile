@@ -149,3 +149,7 @@ RUN bash mail/build.sh && cp -r build/mail/MailDemo.bundle /opt/ && python3 mail
 COPY desktop/LumenShell.m desktop/Native*.inc desktop/build-shell desktop/
 COPY login/show-apps /usr/lib/lumenstep/show-apps
 RUN chmod 755 /usr/lib/lumenstep/show-apps && bash desktop/build-shell
+
+COPY desktop/LumenAccessibility.m desktop/build-accessibility desktop/
+RUN apt-get update && apt-get install -y --no-install-recommends libatk-bridge2.0-dev at-spi2-core && \
+    bash desktop/build-accessibility && chmod -R a+rX /opt/LumenAccessibility.bundle
