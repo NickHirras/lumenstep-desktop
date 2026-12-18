@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-2.0-only
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -1002,6 +1002,12 @@
+ 
++#include "beside.h"
++
+ void
+ xdg_shell_init(struct server *server)
+ {
++	if (getenv("LUMEN_SESSION")) {
++		wl_global_create(server->wl_display, &lumen_beside_v1_interface,
++			1, NULL, beside_bind);
++	}
+ 	server->xdg_shell = wlr_xdg_shell_create(server->wl_display,
+ 		LAB_XDG_SHELL_VERSION);
+--- a/src/server.c
++++ b/src/server.c
+@@ -208,4 +208,5 @@
+ 	static const char * const rejected[] = {
++		"lumen_beside_v1",
+ 		"wp_drm_lease_device_v1",
+ 		"zwlr_gamma_control_manager_v1",
+ 		"zwlr_output_manager_v1",

@@ -17,8 +17,12 @@ RUN cd /tmp/gnustep-back-0.32.0 && \
     wayland-scanner client-header /tmp/wlr-data-control-unstable-v1.xml Tools/control-client.h && \
     wayland-scanner private-code /tmp/wlr-data-control-unstable-v1.xml Tools/control-code.c
 COPY wayland/WaylandRead.h wayland/WaylandDrag.inc wayland/DesktopLayers.inc /tmp/gnustep-back-0.32.0/Source/wayland/
-COPY wayland/backend.patch wayland/repeat.patch wayland/scroll.patch wayland/minimum.patch wayland/resize.patch wayland/layers.patch wayland/layer-scale.patch /tmp/
-RUN cd /tmp/gnustep-back-0.32.0 && patch -p1 < /tmp/backend.patch && patch -p1 < /tmp/repeat.patch && patch -p1 < /tmp/scroll.patch && patch -p1 </tmp/minimum.patch && patch -p1 </tmp/resize.patch && patch -p1 </tmp/layers.patch && patch -p1 </tmp/layer-scale.patch && \
+COPY desktop/protocols/beside.xml wayland/Beside.inc /tmp/gnustep-back-0.32.0/Source/wayland/
+RUN cd /tmp/gnustep-back-0.32.0/Source/wayland && \
+    wayland-scanner client-header beside.xml beside-client.h && \
+    wayland-scanner private-code beside.xml beside-code.c
+COPY wayland/beside.patch wayland/backend.patch wayland/repeat.patch wayland/scroll.patch wayland/minimum.patch wayland/resize.patch wayland/layers.patch wayland/layer-scale.patch /tmp/
+RUN cd /tmp/gnustep-back-0.32.0 && patch -p1 < /tmp/backend.patch && patch -p1 < /tmp/repeat.patch && patch -p1 < /tmp/scroll.patch && patch -p1 </tmp/minimum.patch && patch -p1 </tmp/resize.patch && patch -p1 </tmp/layers.patch && patch -p1 </tmp/layer-scale.patch && patch -p1 </tmp/beside.patch && \
     export GNUSTEP_MAKEFILES=$(gnustep-config --variable=GNUSTEP_MAKEFILES) && \
     ./configure --enable-server=wayland --enable-graphics=cairo --with-name=wayland && \
     make -j8 && make install

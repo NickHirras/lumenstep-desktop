@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<protocol name="lumen_beside_v1">
+  <interface name="lumen_beside_v1" version="1">
+    <description summary="compare two independent windows on the source output">
+      Each request receives one result in order. Both wl_surface objects must
+      belong to this client. No placement coordinates or window identifiers
+      are exchanged. The request does not grant activation.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="split">
+      <description summary="check or apply a split using logical units">
+        With a null target, check availability assuming the same decorations
+        as the source. Otherwise recheck and place both mapped toplevels.
+        The supplied minima supplement the last committed xdg minima.
+      </description>
+      <arg name="source" type="object" interface="wl_surface"/>
+      <arg name="target" type="object" interface="wl_surface" allow-null="true"/>
+      <arg name="source_width" type="int"/>
+      <arg name="source_height" type="int"/>
+      <arg name="target_width" type="int"/>
+      <arg name="target_height" type="int"/>
+      <arg name="rtl" type="uint" summary="nonzero puts the source on the right"/>
+    </request>
+    <event name="result">
+      <arg name="accepted" type="uint" summary="zero if unavailable or refused"/>
+    </event>
+  </interface>
+</protocol>

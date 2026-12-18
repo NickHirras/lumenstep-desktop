@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+--- a/Headers/wayland/WaylandServer.h
++++ b/Headers/wayland/WaylandServer.h
+@@ -112,4 +112,5 @@
+   struct zxdg_decoration_manager_v1 *decorations;
+   struct org_kde_kwin_appmenu_manager *appmenu_manager;
++  uint32_t beside_name;
+ 
+ // keyboard
+--- a/Source/wayland/WaylandServer.m
++++ b/Source/wayland/WaylandServer.m
+@@ -55,4 +55,5 @@
+ #include "WaylandDrag.inc"
+ #include "DesktopLayers.inc"
++#include "Beside.inc"
+ 
+ // Labwc honors server-side mode in the nested desktop.
+@@ -92,4 +93,6 @@
+   if (strcmp(interface, wl_data_device_manager_interface.name) == 0 && version >= 3)
+     wlconfig->data_manager = wl_registry_bind(registry, name, &wl_data_device_manager_interface, 3);
++  else if (getenv("LUMEN_DESKTOP") && strcmp(interface, lumen_beside_v1_interface.name) == 0)
++    wlconfig->beside_name = name;
+   else if (getenv("LUMEN_DESKTOP") && strcmp(interface, zxdg_decoration_manager_v1_interface.name) == 0)
+     wlconfig->decorations = wl_registry_bind(registry, name, &zxdg_decoration_manager_v1_interface, 1);
+@@ -162,4 +165,5 @@
+ {
+   WaylandConfig *config = data;
++  if (name == config->beside_name) config->beside_name = 0;
+   struct output *output;
+   wl_list_for_each(output, &config->output_list, link)
