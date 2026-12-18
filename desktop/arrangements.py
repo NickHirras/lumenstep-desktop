@@ -33,6 +33,42 @@ def spring(position, velocity, target, seconds, rate):
     return target + (delta + c * seconds) * decay, (velocity - rate*c*seconds) * decay
 
 
+class PaletteAccessible(Gtk.WindowAccessible):
+    def do_ref_state_set(self):
+        states = Gtk.WindowAccessible.do_ref_state_set(self)
+        if getattr(self.get_widget(), 'navigating', False):
+            states.add_state(Atk.StateType.ACTIVE)
+        return states
+
+
+class PaletteWindow(Gtk.Window):
+    navigating = False
+
+    def do_get_accessible(self):
+        if not hasattr(self, 'palette_accessible'):
+            self.palette_accessible = PaletteAccessible()
+            self.palette_accessible.set_widget(self)
+            self.palette_accessible.set_role(Atk.Role.FRAME)
+        return self.palette_accessible
+
+
+class CellAccessible(Gtk.ButtonAccessible):
+    def do_ref_state_set(self):
+        states = Gtk.ButtonAccessible.do_ref_state_set(self)
+        if getattr(self.get_widget(), 'selected', False):
+            states.add_state(Atk.StateType.FOCUSED)
+        return states
+
+
+class CellButton(Gtk.Button):
+    def do_get_accessible(self):
+        if not hasattr(self, 'cell_accessible'):
+            self.cell_accessible = CellAccessible()
+            self.cell_accessible.set_widget(self)
+            self.cell_accessible.set_role(Atk.Role.PUSH_BUTTON)
+        return self.cell_accessible
+
+
 class Arrangements:
     def __init__(self, switcher, surface):
         self.switcher = switcher
@@ -80,6 +116,8 @@ class Arrangements:
         self.status_text = msg['status'] or ('Choose a window' if msg['offer'] else 'Arrange Windows')
         if choice and not msg['status']:
             self.status_text = self.name(choice)
+        if msg['offer'] and any(not c['hit'][2] for c in choices):
+            self.status_text += f"  {max(1, selected+1)} / {len(choices)}"
         self.status.get_accessible().set_name(self.status_text)
         self.status.get_accessible().emit('visible-data-changed')
         target = choice['frame'] if choice and not choice['error'] and not msg['offer'] else None
@@ -90,7 +128,8 @@ class Arrangements:
             self.target = target
             self.updated = now
             self.end = now + msg['settle']/1000
-        self.accessible_choices(choices, selected)
+        self.window.navigating = bool(msg['keyboard'])
+        self.accessible_choices(choices, selected if self.window.navigating else -1)
         self.window.show_all()
         self.fixed.queue_draw()
         if self.animate:
@@ -105,7 +144,7 @@ class Arrangements:
         # The seat stays with the owner. Expose virtual focus and actions
         # independently of the transparent layer's pointer input region.
         if self.signature != choices:
-            for button in self.buttons:
+            for _, button in self.buttons:
                 button.destroy()
             self.signature = choices
             self.buttons = []
@@ -113,22 +152,25 @@ class Arrangements:
                 x, y, width, height = choice['hit']
                 if not width:
                     continue
-                button = Gtk.Button()
+                button = CellButton()
                 button.get_accessible().set_name(self.name(choice))
                 button.set_sensitive(not choice['error'])
                 button.set_size_request(width, height)
                 button.set_opacity(0)
                 button.connect('clicked', self.choose, i)
                 self.fixed.put(button, x, y)
-                self.buttons.append(button)
-        for i, button in enumerate(self.buttons):
-            button.get_accessible().notify_state_change(Atk.StateType.FOCUSED, i == selected)
+                self.buttons.append((i, button))
+        for i, button in self.buttons:
+            if getattr(button, 'selected', False) != (i == selected):
+                button.selected = i == selected
+                button.get_accessible().notify_state_change(Atk.StateType.FOCUSED, button.selected)
 
     def choose(self, button, index):
         if self.message and not self.closing:
             self.switcher.send_command(f"tile_choose {self.message['generation']} {index}")
 
     def hide(self):
+        self.window.navigating = False
         self.window.hide()
         self.message = self.frame = self.target = self.closing = None
 

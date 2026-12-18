@@ -19,6 +19,7 @@ from capture import Capture
 from preferences import Preferences, RESTORE
 import session_restore
 from switcher import WindowSwitcher
+from arrangements import PaletteWindow
 from tray import Tray
 from unresponsive import UnresponsiveOverlay
 from media_keys import MediaKeys
@@ -155,7 +156,7 @@ def choose_startup_app(*, restart, test, lumen_open, personal, startup_pref,
 
 
 def surface(name, layer, edges):
-    win = Gtk.Window()
+    win = PaletteWindow() if name == 'arrange' else Gtk.Window()
     Layer.init_for_window(win)
     Layer.set_namespace(win, 'lumenstep-' + name)
     Layer.set_layer(win, layer)
