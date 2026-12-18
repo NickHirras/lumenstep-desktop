@@ -19,10 +19,10 @@ for name in buttons text selection indicators data containers panels overview2; 
     import -window "$win" "build/$name.png"
     i=$((i+1))
 done
-click 175 671
+click 175 685
 sleep .7
 import -window "$win" build/stock.png
-click 175 671
+click 175 685
 sleep .7
 import -window "$win" build/restored.png
 montage build/{buttons,text,selection,indicators,data,containers,panels,stock,restored}.png -geometry 400x265+2+2 -tile 3x3 build/pages.png
@@ -67,6 +67,16 @@ import -window "$win" build/review.png
 xdotool key Escape
 sleep .4
 grep -q 'Review kept' build/gallery.log
+click 80 636
+click 1004 634
+xdotool key Return
+sleep .25
+grep -q "Motion 180 ms ×5" build/gallery.log
+import -window "$win" build/motion.png
+click 666 146
+sleep 1.2
+grep -q "Motion 220 ms ×5" build/gallery.log
+grep -q "Page 13 Lumen" build/gallery.log
 click 80 600
 click 320 228
 grep -q 'Copied Sidebar · #EEF2F7' build/gallery.log
@@ -74,6 +84,11 @@ import -window "$win" build/colors.png
 echo 'dark 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .8
 import -window "$win" build/colors-dark.png
+# Both columns always show their own palettes. Check the surrounding
+# canvas too, so a failed live appearance notification cannot pass.
+for variant in colors colors-dark; do
+    convert "build/$variant.png" -crop 12x12+225+2 -colorspace Gray -format '%[fx:mean]\n' info:
+done | awk 'NR==1 {light=$1} NR==2 {dark=$1} END {exit !(NR==2 && light>.75 && dark<.35)}'
 click 720 228
 grep -q 'Copied Sidebar · #1D212A' build/gallery.log
 for p in {8..12}; do grep -q "Page $p Lumen" build/gallery.log; done
@@ -86,4 +101,5 @@ grep 'Page ' build/gallery.log | tail -1 | grep -q 'Page 9 Lumen'
 xdotool key ctrl+w
 for i in {1..40}; do kill -0 "$pid" 2>/dev/null || break; sleep .1; done
 if kill -0 "$pid" 2>/dev/null; then echo 'Gallery failed to close'; exit 1; fi
-if grep -Ei 'exception|unrecognized selector|assertion failed' build/gallery.log; then exit 1; fi
+wait "$pid"
+if grep -Ei 'exception|unrecognized selector|assertion failed|timers scheduled' build/gallery.log; then exit 1; fi

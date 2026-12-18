@@ -16,7 +16,7 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 | Need | Use | App responsibility |
 | --- | --- | --- |
 | Live appearance and custom drawing | [LumenKit.h](LumenKit.h) · `LMPaletteCurrent()`, `LMRawColor`, `LMFont`, `LMAppearanceDidChangeNotification` | Resolve semantic roles again when notified. Preserve authored content colors. The older hex mapping helpers support existing apps. |
-| Spacing, size, type, palette, time and drag metrics | [LumenTokens.h](LumenTokens.h) | Use named constants. `LMSpace4` means index 4 of the spacing scale. Timings are milliseconds. Convert once at the timer boundary. |
+| Spacing, size, type, palette, opacity, motion, time, scroll and drag metrics | [LumenTokens.h](LumenTokens.h) | Use named constants. `LMSpace4` means index 4 of the spacing scale. Timings are milliseconds. Convert once at the timer boundary. |
 | Single-selection list and plain-text detail | [LumenReader.h](LumenReader.h) and [LumenReader.inc](LumenReader.inc) · `LMReader`, `LMArticle` | Supply ordered local snapshots, unique keys and a localized reading sample. Use `showReader:` and `showList:` for menu commands. |
 | Single-purpose window and menus | [LumenUtility.h](LumenUtility.h), [LumenUtility.inc](LumenUtility.inc) and [LumenMenu.h](LumenMenu.h) | Use `LMUtilityWindow` and add task commands to the menu returned by `LMUtilityMenu`. Leave archived menus in Gorm. |
 | Window and job lifetime | [LumenLifetime.h](LumenLifetime.h) and [LumenLifetime.inc](LumenLifetime.inc) | Register independent windows and operations. Keep decisions about saving, stopping and returning with the owner. |
@@ -26,10 +26,20 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 | Labeled text entry and consistent validation | [LumenForm.h](LumenForm.h) and [LumenForm.inc](LumenForm.inc) · `LMForm` | Provide field definitions, synchronous validation and a single submit command. Supply text scale and coarse input with `setTextScale:touch:`. |
 | Choice menu within a Wayland surface | [LumenChoice.h](LumenChoice.h) · `LMChoice` | Supply items and target/action. ProjectCenter uses this for template selection. |
 | Visual placement in Gorm | [GormPlacement.h](../gorm/src/GormPlacement.h) | Designer-only geometry uses the same generated tokens. Save regular AppKit frames. Keep designer code out of the built app. |
+| Press, release, switches and custom movement | [LumenMotion.h](LumenMotion.h) · `LMControlUpdate`, `LMSpringTarget`, `LMMotionStart` | Standard AppKit buttons and switches get feedback through the theme. Keep the model immediate and animate the painted detail only. |
+| Scrollable content | [LumenScroll.h](LumenScroll.h) and [LumenScroll.inc](LumenScroll.inc) · `LMScrollView` | Pass system text scale through `setScrollTextScale:`. LMUtilityWindow limits finger coasting to the receiving pane. |
 | Existing fixed-size content that needs a scroll fallback | [LumenViewport.h](LumenViewport.h) · `LMViewport` | In-tree only. Prefer reflow for new forms. |
 | Shared panels, menus, title bar and native input | [Theme](../theme/Lumen.m), [menus](../desktop/LumenMenus.m), [header](../desktop/LumenHeader.m), [Wayland](../wayland/) | Use AppKit controls and one command target. Let the backend translate shortcuts. |
 
-The [installer](install-headers) lists the public files in `lumenstep-kit-dev`. They live in `/usr/include/LumenStep` in developer installs. In-tree apps can import headers from `kit/`. This is source integration with GNUstep. There is no additional library to link. Import declarations in headers and **import each implementation file once per executable**. LumenUtility.inc includes LumenLifetime.inc. LumenForm.inc includes LumenField.inc. LumenChoice.h also defines classes, so include it in only one implementation file. Avoid compiling duplicate classes into multiple bundles loaded in the same process.
+The [installer](install-headers) lists the public files in `lumenstep-kit-dev`. They live in `/usr/include/LumenStep` in developer installs. In-tree apps can import headers from `kit/`. This is source integration with GNUstep. There is no additional library to link. Import declarations in headers and **import each implementation file once per executable**. LumenUtility.inc includes LumenLifetime.inc. LumenForm.inc includes LumenField.inc. LumenForm.inc, LumenReader.inc and LumenViewport.h import LumenScroll.inc. Keep them together in one implementation file. LumenChoice.h also defines classes, so include it in only one implementation file. Avoid compiling duplicate classes into multiple bundles loaded in the same process.
+
+## Motion and interaction
+
+Open **Controls → Motion** to replay the actual sampled response. Use **Slow motion** to examine one curve without affecting the desktop. Set `LUMEN_REDUCED_MOTION=YES` before launching a test app or set its `LumenReducedMotion` default. The motion preview remains scrubbable. Reduced motion settles immediately.
+
+* Let the theme draw standard buttons, checkboxes, radio controls and switches. For a custom key, store a zero-initialized `LMControlMotion` in the view. During drawing call `LMControlUpdate(&motion, self, enabled, hovered, pressed, on)`. Blend the wash by `motion.wash.value` and scale just the symbol by `1 - LMSpringCompression * motion.press.value`. The helper schedules another paint while moving. See [Calculator](../calculator/LMCalcViews.m).
+* For pane markers, start `LMMotionStart(&marker, destination, LMMotionReorder, LMReducedMotion())` when selection changes. Advance with `LMMotionTick(&marker)` and paint `marker.value` even on the final tick. Request another frame only while running. Never delay focus, selection or commands.
+* Present a single `LMReview` in its owner. Pass the reserved header height, then set `setTextScale:touch:rightToLeft:`. Gate commands with `[LMReview activeIn:window]`. Owner Close cancels the review and returns NO from `windowShouldClose:`. See [the working examples](../gallery/Workflows.inc).
 
 ## Declare a form
 

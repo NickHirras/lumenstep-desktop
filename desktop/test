@@ -78,9 +78,9 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     sleep .5
     native_launch Gallery
     grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
-    click 600 335
+    click 600 364
     grep -q 'Pressed Primary' /out/Controls.log
-    click 1100 356
+    click 1100 386
     # Keyboard focus must survive the pointer leaving the window.
     point 10 680
     wtype -k End ' Café Demo'
@@ -88,9 +88,9 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     grep -q 'Edited name' /out/Controls.log
     # The shared text menu must also work without an app-provided menu.
     wtype -M ctrl -k a -m ctrl
-    point 1100 356
+    point 1100 386
     echo rdown >&3; sleep .08; echo rup >&3; sleep .25
-    click 1130 409
+    click 1130 512
     sleep .4
     test "$(timeout 3 wl-paste -n)" = "Alex Morgan Café Demo"
     printf "North Shore — Café" | wl-copy
@@ -101,10 +101,10 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     sleep .4
     test "$(timeout 3 wl-paste -n)" = "North Shore — Café"
     wl-paste --list-types | grep -q application/x-lumen-gnustep-owner
-    menu_heading 238 154
-    point 260 86
+    menu_heading 285 264
+    point 300 86
     grim /out/native-gallery.png
-    click 260 86
+    click 300 86
     grep -q 'Page 1 Lumen' /out/Controls.log
     wlrctl toplevel maximize app_id:Gallery
     sleep .6

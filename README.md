@@ -8,7 +8,7 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell in
 
 [Reinstall, resume development and publish releases](docs/recovery.md) · [Contributor guide](AGENTS.md)
 
-[Human Interface Guidelines v1.8](docs/hig/README.md) · [Design tokens](docs/hig/tokens.json) · [Build an app with LumenKit](kit/README.md) · Design targets for native apps and the shell.
+[Human Interface Guidelines v1.9](docs/hig/README.md) · [Design tokens](docs/hig/tokens.json) · [Build an app with LumenKit](kit/README.md) · Design targets for native apps and the shell.
 
 ## Try it in a window
 
@@ -289,7 +289,7 @@ Run `./lumen screenshots` with Podman, Python 3, curl, tar and sha256sum install
 
 ## GNUstep Wayland backend
 
-The [backend patch](wayland/backend.patch) builds against GNUstep Back 0.32.0. It handles keyboard focus independently of pointer location, translates XKB symbols into AppKit characters, requests compositor decorations and publishes each window’s menu through KDE AppMenu. The [pasteboard integration](wayland/WaylandPasteboard.m) runs in the native session’s own `gpbs` process. The [scroll patch](wayland/scroll.patch) binds `wl_seat` version 8 where available and turns each pointer frame into one AppKit scroll event: a wheel counts `axis_value120`, then `axis_discrete`, then 15 axis units per detent, once, and a touchpad keeps its fractional deltas. Events keep the source, unrounded detents or surface units and per-axis stop for controls that ask. Windows that opt in with `lumenAcceptsScrollMomentum` also receive the HIG flick decay, cancelled by any new scroll, press, key, focus change or leave, and disabled when the `LumenReduceMotion` default is set. Other windows, `GSMouseScrollMultiplier` and Ctrl+scroll behave as before.
+The [backend patch](wayland/backend.patch) builds against GNUstep Back 0.32.0. It handles keyboard focus independently of pointer location, translates XKB symbols into AppKit characters, requests compositor decorations and publishes each window’s menu through KDE AppMenu. The [pasteboard integration](wayland/WaylandPasteboard.m) runs in the native session’s own `gpbs` process. The [scroll patch](wayland/scroll.patch) binds `wl_seat` version 8 where available and turns each pointer frame into one AppKit scroll event: a wheel counts `axis_value120`, then `axis_discrete`, then 15 axis units per detent, once, and a touchpad keeps its fractional deltas. Events keep the source, unrounded detents or surface units and per-axis stop for controls that ask. Windows that opt in with `lumenAcceptsScrollMomentum` also receive the HIG flick decay, cancelled by any new scroll, press, key, focus change or leave, and disabled when the `LumenReducedMotion` default or `LUMEN_REDUCED_MOTION` is enabled. Other windows, `GSMouseScrollMultiplier` and Ctrl+scroll behave as before.
 
 Use `./lumen desktop-test` for the LumenStep integration test. The independent `./lumen wayland-test` first replays wheel, touchpad, flick and cancellation frames through the compiled backend, then runs [the gallery under Weston](docs/screenshots/wayland.png) with `DISPLAY` unset for the client. It also sends real wheel clicks through Weston to a probe window. Weston uses Xvfb for a virtual monitor, pointer and keyboard. No host display socket is mounted for either test.
 
@@ -345,7 +345,7 @@ See [Vienna on GNUstep](vienna/README.md) for the pinned upstream build attempt,
 
 ## Run the gallery
 
-From this directory, run `./lumen` in an X11 or XWayland session. The first launch builds the development image if necessary. The app needs a 1080 × 716 content area plus window decorations. Close the window to quit.
+From this directory, run `./lumen` in an X11 or XWayland session. The first launch builds the development image if necessary. The initial 1080 × 716 layout narrows to a single pane. Use **All controls** to return to the list in a narrow window. Close the window to quit.
 
 - `./lumen build` builds the two bundles without opening a window.
 - `./lumen kit-test` checks the [LumenKit headers](kit/README.md), layout, form behavior, reader navigation, activity ownership and generated tokens.
@@ -371,12 +371,17 @@ Use the bottom-left switch to compare stock GNUstep and Lumen. Switching themes,
 | Containers | Tabs, box, image view and draggable split view |
 | Panels | Alert, open, save, color, font and about panels |
 | Drag & drop | Local file and plain text samples, live drop target and received data |
+| Forms | Calculate reading time, fix a validation error and try compact width or 200% text |
+| Reader | Move between a collection and text by pointer or keyboard, then try right-to-left layout |
+| Sheets | Edit a sample invitation, start a discard and press Escape to keep your edits |
+| Colors | Compare resolved palettes and contrast, then click a swatch to copy its hex value |
+| Motion | Replay switch, release, pane and sheet responses. Slow the plot to one fifth speed or drag its time slider |
 
 ## Use the theme elsewhere
 
 The theme is a compiled bundle. Build against the destination runtime and keep the entire `build/Lumen.theme` directory together. Launch a compatible GNUstep executable with the additional arguments `-GSTheme "$PWD/build/Lumen.theme"` from this directory. The test probe exercises that path without linking to Gallery. The gallery itself looks for the theme next to `Gallery.app`.
 
-The reusable renderer and system colors live in `theme/Lumen.m`. The theme generates checkbox, radio and pop-up artwork through `theme/images.sh`. The gallery supplies its own sidebar, layout, icons, typography and white primary title. Applications with custom drawing retain their own appearance. Some specialized controls and panels use stock rendering. The date and token examples reflect GNUstep 0.32's limited implementations. Window frames come from the host desktop.
+The reusable renderer and system colors live in `theme/Lumen.m`. The theme generates checkbox, radio and pop-up artwork through `theme/images.sh`. The gallery uses LumenKit surfaces, layout, motion and typography. Its examples use standard controls wherever possible. Applications with custom drawing retain their own appearance. Some specialized controls and panels use stock rendering. The date and token examples reflect GNUstep 0.32's limited implementations. Window frames come from the host desktop.
 
 The gallery focuses on common controls. Specialized views such as collection, media, OpenGL, ruler and print views are outside the current gallery. The automated tests cover page navigation, loading and switching themes, basic interaction and reset. Inspect individual panel workflows manually.
 

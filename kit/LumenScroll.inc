@@ -20,7 +20,9 @@
     [super setDocumentView:view];
 }
 - (void)scrollWheel:(NSEvent *)event {
-    if (![event respondsToSelector:@selector(lumenIsMouseWheel)]) {
+    // Older Lumen backends expose lumenIsMouseWheel alone. Their events
+    // still carry valid AppKit line deltas but no normalized axes.
+    if (![event respondsToSelector:@selector(lumenScrollSource)]) {
         [self resetScroll];
         [super scrollWheel:event];
         return;

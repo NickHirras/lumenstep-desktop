@@ -43,7 +43,7 @@ def header(data):
         lines.extend(constants("LM" + title(section), values))
     lines.extend(["    LMAccentSeed = 0x" + data["accent"]["seed"][1:].lower() + ",",
                   "};", "", f'static const double LMStrokeIcon = {data["stroke"]["icon"]};'])
-    for group in ("accent", "opacity", "scroll", "spring"):
+    for group in ("accent", "opacity", "scroll", "spring", "clipboard"):
         for name, value in data[group].items():
             if isinstance(value, (bool, str)):
                 continue

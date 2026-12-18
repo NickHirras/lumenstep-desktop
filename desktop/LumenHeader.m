@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenKit.h"
-#import "../kit/LumenTokens.h"
+#import "../kit/LumenMotion.h"
 #import "../kit/LumenViewport.h"
 #import <GNUstepGUI/GSDisplayServer.h>
 #include <X11/Xlib.h>
@@ -24,6 +24,7 @@ enum { ChevronWidth = LMSpace4 };
 @interface LMHeaderButton : NSButton {
     NSTrackingRectTag tracking;
     BOOL hover, armed, spaceDown;
+    LMControlMotion motion;
 }
 @end
 
@@ -176,10 +177,11 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
     BOOL active = [[self window] isKeyWindow], pressed = armed || spaceDown;
     NSColor *ink = LMRawColor(p.dark ? LMPaletteDarkInk : LMPaletteLightInk);
     NSColor *color = active ? ink : LMRawColor(p.dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary);
-    if (![self isEnabled]) color = [ink colorWithAlphaComponent:.46];
-    else if (hover || pressed) {
+    LMControlUpdate(&motion,self,[self isEnabled],hover,pressed,NO);
+    if (![self isEnabled]) color = [ink colorWithAlphaComponent:LMOpacityDisabledInk];
+    else if (motion.wash.value) {
         if (kind == Close) color = LMRawColor(p.dark ? LMPaletteDarkDanger : LMPaletteLightDanger);
-        [[(kind == Close ? color : ink) colorWithAlphaComponent:pressed ? .12 : .06] setFill];
+        [[(kind == Close ? color : ink) colorWithAlphaComponent:motion.wash.value] setFill];
         [[NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
     }
     [color setStroke];
@@ -203,7 +205,14 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
         }
         center.x = rtl ? ChevronWidth/2 : NSWidth(r)-ChevronWidth/2;
     }
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *transform = [NSAffineTransform transform];
+    [transform translateXBy:center.x yBy:center.y];
+    [transform scaleBy:1 - LMSpringCompression * motion.press.value];
+    [transform translateXBy:-center.x yBy:-center.y];
+    [transform concat];
     glyph(kind, kind == Maximize && [[self title] isEqual:@"Restore"], center);
+    [NSGraphicsContext restoreGraphicsState];
 }
 @end
 

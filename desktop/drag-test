@@ -10,7 +10,7 @@ drag() {
     if [[ -n ${5:-} ]]; then grim "/out/$5.png"; fi
     echo up >&3; sleep .45
 }
-click 345 661
+click 345 578
 grim /out/drag-page.png
 touch '/tmp/Café Kit.deb'
 python3 /desktop/drag-peer.py >/out/drag-peer.log 2>&1 &
@@ -25,17 +25,17 @@ grep -Fq 'Drop received Blue hour — été' /out/Controls.log
 drag 95 475 1112 444
 drag 95 555 1112 444
 test "$(grep -c 'Drop received' /out/Controls.log)" = 2
-drag 663 356 90 640
-drag 663 448 90 640
+drag 663 389 90 640
+drag 663 478 90 640
 grep -q 'GTK received file:///tmp/FieldNotes.rtf' /out/drag-peer.log
 grep -q 'GTK received North Shore — Café' /out/drag-peer.log
 kill "$peer"
 wait "$peer" || true
-drag 663 448 1490 460
+drag 663 478 1490 460
 grep -q 'Drag ended cancel' /out/Controls.log
-drag 663 448 979 484 drag-hover
+drag 663 478 979 484 drag-hover
 grep -q 'Drop received North Shore — Café' /out/Controls.log
-drag 663 356 1035 393
+drag 663 389 1035 393
 grep -q 'Drop received /tmp/FieldNotes.rtf' /out/Controls.log
 point 1599 999
 grim /out/drag-result.png
@@ -54,7 +54,7 @@ point "$((x + 30))" "$y"
 point 1410 "$y"
 echo up >&3; sleep .4
 grim /out/drag-windows.png
-drag 660 447 1450 514
+drag 660 478 1450 514
 grim /out/drag-editor.png
 click 1450 540
 wtype -M ctrl -k a -k c -m ctrl

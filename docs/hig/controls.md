@@ -13,7 +13,7 @@ Center the visual mark inside the larger target. Use 20-unit checkbox and radio 
 | Need | Control and appearance | Interaction |
 | --- | --- | --- |
 | Commit one action | Verb button. Fill the primary action with accent and use white text. Other buttons use ink on a raised surface with an outline. Reserve danger ink for destructive acts | Space activates on release. In a sheet Return follows the [safe default](README.md#3-dialogs-and-feedback) after the editor has handled it. Elsewhere Return invokes the focused button. Ignore key repeat for submission |
-| Change a setting immediately | Switch with a persistent label and visible thumb position | Space toggles. Announce pending changes and revert failures with the reason |
+| Change a setting immediately | Switch with a persistent label and visible thumb position | Space toggles. Use the [shared spring](README.md#one-action-one-moving-detail) for the thumb and track. Announce pending changes and revert failures with the reason |
 | Select an independent option in a form | Square checkbox. Mixed values use a dash | Space cycles unchecked and checked. First activation from mixed checks the entire selection |
 | Choose exactly one form value | Radio group for two to four short, visible options. Otherwise use a [choice menu](../../kit/LumenChoice.h) showing the current value | One Tab stop. Arrows select within a radio group. Space opens a choice menu. Arrows highlight, Return commits and Escape preserves the old value |
 | Change the view of the same objects | Joined segments with selected fill and an explicit selected state. Keep all labels on one line or collapse the whole set to a choice menu | Arrow keys switch views. Preserve focus, selection and scroll anchor by identity |

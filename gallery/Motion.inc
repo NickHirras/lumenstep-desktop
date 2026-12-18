@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Plot the actual kit response. The time scale is local to this instrument,
+// leaving the buttons, switches and the rest of the app at desktop speed.
+@interface MotionPlot : Card {
+    NSSegmentedControl *curve;
+    NSSwitch *slow;
+    NSButton *play;
+    NSTextField *duration;
+    NSSlider *scrubber;
+    double start, seconds, position;
+    NSTimer *timer;
+}
+- (void)build;
+@end
+@implementation MotionPlot
+- (LMMotionSpec)spec {
+    switch ([curve selectedSegment]) {
+        case 1: return LMMotionRelease;
+        case 2: return LMMotionReorder;
+        case 3: return LMMotionSheet;
+        default: return (LMMotionSpec){.milliseconds=LMSpringSettleMs};
+    }
+}
+- (double)response:(double)fraction {
+    if ([curve selectedSegment]) return LMMotionProgress([self spec],fraction);
+    LMSpring spring={0};
+    LMSpringTarget(&spring,1,0,NO);
+    LMSpringAdvance(&spring,fraction*LMSpringSettleMs/1000);
+    return spring.value;
+}
+- (void)stop {
+    [timer invalidate];
+    timer=nil;
+}
+- (void)viewWillMoveToWindow:(NSWindow *)owner {
+    if (!owner) [self stop];
+    [super viewWillMoveToWindow:owner];
+}
+- (void)advance:(NSTimer *)clock {
+    position=seconds?MIN(1,(LMMotionNow()-start)/seconds):1;
+    if (position==1) [self stop];
+    [scrubber setDoubleValue:position];
+    [self setNeedsDisplay:YES];
+}
+- (void)replay:(id)sender {
+    [self stop];
+    double ms=[self spec].milliseconds;
+    [duration setStringValue:[NSString stringWithFormat:@"%.0f ms",ms]];
+    start=LMMotionNow();
+    seconds=LMReducedMotion()?0:ms*([slow state]?5:1)/1000;
+    if (seconds) timer=[NSTimer scheduledTimerWithTimeInterval:1./60 target:self
+        selector:@selector(advance:) userInfo:nil repeats:YES];
+    [self advance:nil];
+    if (getenv("LUMEN_TEST")) NSLog(@"Motion %.0f ms ×%d",ms,seconds?([slow state]?5:1):0);
+}
+- (void)scrub:(id)sender {
+    [self stop];
+    position=[scrubber doubleValue];
+    [self setNeedsDisplay:YES];
+}
+- (void)build {
+    curve=add(self,[NSSegmentedControl class],NSZeroRect);
+    [curve setSegmentCount:4];
+    NSArray *names=items(@"Switch|Release|Pane|Sheet");
+    for (int i=0;i<4;i++) [curve setLabel:[names objectAtIndex:i] forSegment:i];
+    [curve setSelectedSegment:0];
+    [curve setTarget:self]; [curve setAction:@selector(replay:)];
+    slow=toggle(self,0,0,NO);
+    [slow setToolTip:@"Play at one fifth speed"];
+    [slow setTarget:self]; [slow setAction:@selector(replay:)];
+    label(self,@"Slow motion",0,0,120,LMTypeLabelSize,NO,ink);
+    duration=label(self,[NSString stringWithFormat:@"%.0f ms",LMSpringSettleMs],0,0,150,LMTypeTitleSize,YES,ink);
+    play=button(self,@"Replay",NSZeroRect,self,@selector(replay:));
+    [play setKeyEquivalent:@"\r"];
+    scrubber=add(self,[NSSlider class],NSZeroRect);
+    [scrubber setMaxValue:1]; [scrubber setDoubleValue:1]; [scrubber setContinuous:YES];
+    [scrubber setTarget:self]; [scrubber setAction:@selector(scrub:)];
+    [scrubber setToolTip:@"Scrub through the response"];
+    position=1;
+}
+- (void)fitSample:(NSRect)rect {
+    [self setFrame:rect];
+    CGFloat w=NSWidth(rect), h=NSHeight(rect), space=w-32;
+    CGFloat controls=MIN(space,440);
+    [curve setFrame:R(16,8,controls,36)];
+    for (int i=0;i<4;i++) [curve setWidth:floor(controls/4) forSegment:i];
+    [duration setFrame:R(16,62,150,36)];
+    [scrubber setFrame:R(16,h-108,space,32)];
+    [play setFrame:R(16,h-56,100,36)];
+    [slow setFrame:R(w-62,h-54,46,32)];
+    for (NSView *v in [self subviews]) if ([v isKindOfClass:[Label class]] && v!=duration)
+        [v setFrame:R(w-166,h-49,104,26)];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=colors();
+    CGFloat w=NSWidth([self bounds])-64, h=NSHeight([self bounds])-280, base=NSHeight([self bounds])-146;
+    // A family of traces makes acceleration and settling visible at rest.
+    // The upper trace is displacement, the lower traces use smaller distances.
+    double samples[129];
+    for (int j=0;j<=128;j++) samples[j]=[self response:j/128.];
+    for (int i=0;i<=18;i++) {
+        double level=i/18.;
+        NSBezierPath *path=[NSBezierPath bezierPath];
+        for (int j=0;j<=128;j++) {
+            double t=j/128.;
+            NSPoint point=P(32+w*t,base-h*level*samples[j]);
+            if (j) [path lineToPoint:point]; else [path moveToPoint:point];
+        }
+        [LMRawColor(LMMixHex(p.windowBg,p.accentText,.14+.86*level*level)) setStroke];
+        [path setLineWidth:i==18?4:LMStrokeIcon];
+        [path setLineCapStyle:NSRoundLineCapStyle];
+        [path stroke];
+    }
+    CGFloat x=32+w*position, y=base-h*[self response:position];
+    fill(R(x-1,y+3,2,MAX(0,base-y)),1,accent);
+    fill(R(x-15,y-15,30,30),15,canvas);
+    fill(R(x-11,y-11,22,22),11,accentFill);
+    fill(R(x-4,y-4,8,8),4,onAccent);
+}
+@end

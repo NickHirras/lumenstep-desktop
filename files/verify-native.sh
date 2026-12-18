@@ -288,13 +288,13 @@ sleep .25
 drag 827 198 1047 198
 sleep .3
 native_launch Gallery
-click 345 661   # Drag & drop page in Gallery
+click 345 578   # Drag & drop page in Gallery
 sleep .3
-# Move Gallery left by 360px via its title bar (800,112 -> 440,112)
-drag 800 112 440 112
+# Move Gallery left by 360px via its title bar (800,138 -> 440,138)
+drag 800 138 440 138
 sleep .35
-# Drag Gallery's FieldNotes.rtf sample (663-360=303, 356) into Files's exposed list pane (1120, 480)
-drag 303 356 1120 480 verify-drag-external-hover
+# Drag Gallery's FieldNotes.rtf sample (663-360=303, 389) into Files's exposed list pane (1120, 480)
+drag 303 389 1120 480 verify-drag-external-hover
 sleep .5
 grep -Fq 'FilesDrop: copy FieldNotes.rtf -> Studio' /out/Files.log
 test -f '/tmp/Studio/FieldNotes.rtf'

@@ -1,10 +1,10 @@
 # LumenStep Human Interface Guidelines
 
-**Version 1.8 · Native Wayland desktop · Design standard**
+**Version 1.9 · Native Wayland desktop · Design standard**
 
 Open two drafts in Mail. Minimize one, switch to Editor, then come back tomorrow on a smaller screen. You should recognize the same draft by name, find the insertion point where you left it and know whether anything was sent. A desktop earns trust in that sequence.
 
-This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. The split window controls, shared window list, clipboard history, scrolling physics, desktop power commands and recovery requirements below are adoption work. Version 1.8 defines [how apps protect work](safety.md) through mistakes, outages and conflicting edits. The HIG defines the experience that the toolkit and developer tools must support. Current APIs and templates can change. HIG version numbers are independent of package releases.
+This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. Adoption is ongoing for the shared window list, clipboard history, app scrolling, desktop power commands and recovery requirements. Version 1.9 specifies [interruptible motion](#motion-has-a-destination) for shared controls. Version 1.8 defines [how apps protect work](safety.md) through mistakes, outages and conflicting edits. The HIG defines the experience that the toolkit and developer tools must support. Current APIs and templates can change. HIG version numbers are independent of package releases.
 
 [Principles and motion](#1-principles-and-motion) · [Window controls](#2-window-controls) · [Dialogs](#3-dialogs-and-feedback) · [Shell](#4-shell-and-compatibility) · [Layouts](#5-app-layouts) · [Continuity](#6-save-and-resume) · [Type and symbols](#7-type-icons-and-cursors) · [Input](#8-input-and-accessibility) · [Tokens](#9-design-tokens) · [Acceptance](#acceptance-tests)
 
@@ -62,6 +62,17 @@ Mix encoded sRGB channels as `round(base × (1 − fraction) + source × fractio
 | Dismiss temporary surface | 120 ms | .4, 0, 1, 1 | Fade and reverse travel |
 
 Draw the first response on the next frame. Update hit testing and command state immediately. Never delay the operation until motion ends. Use monotonic elapsed time. Reverse from the presented value on interruption. Drag, scroll, resize, pinch, typing and focus follow input directly. With reduced motion or animations disabled, set all durations to zero and keep the end-state marks.
+
+#### One action, one moving detail
+
+The resting composition must work with all motion turned off. Give the work the largest uninterrupted surface. Group related controls by alignment, whitespace and a short heading. Reserve an enclosing panel for something that can move, overlap, or scroll independently. A grid of identical bordered panels hides which part of the window matters.
+
+* **Press.** Respond where the pointer or keyboard focus already is. Animate the wash and compress a small symbol or key face by 6% around its center. Keep labels, focus rings and hit rectangles fixed. On release settle the symbol, even when the pointer left and the command was canceled. A repeated input replaces the pending destination.
+* **Switch.** Commit once per activation, including Space and accessibility press. The thumb travels on a critically damped spring. Interpolate track color from the same position. Its end must stay inside the track. An initially loaded value appears at rest. Reversing a moving switch carries both position and velocity into the new trajectory. Never queue toggles.
+* **Navigation.** Set the new row wash, selected state, focus and commands immediately. Let one leading-edge mark travel to the row over 180 ms. Do not sweep a highlight through intermediate records or move the text. A new destination interrupts the mark. A newly displayed or reflowed list starts at rest.
+* **Reduce motion.** Show each destination on the next paint. Keep the mark, thumb position, focus, checked state and changed value legible. Suppress coasting, compression, decorative sweeps and automatic replay. A directly operated slider still tracks the pointer. A developer preview may slow only its own sample.
+
+**Spring calculation.** Use a normalized track from 0 to 1, angular frequency ω = 38 s⁻¹ and monotonic elapsed seconds t. For destination d, initial displacement a = x₀ − d and b = v₀ + ωa, evaluate x = d + (a + bt) exp(−ωt) and v = (v₀ − ωbt) exp(−ωt). At 180 ms set x exactly to d and v to zero. Sample the old trajectory at the instant of reversal. Use the shared [LumenKit implementation](../../kit/LumenMotion.h) and inspect it in Controls → Motion. Never advance by a fixed distance per frame.
 
 **Rejected** — A fully tinted canvas shifts the apparent color of the work. Spring motion on every transition makes the end of a resize uncertain. The only overshoot belongs to the small glyph under the finger.
 
@@ -635,7 +646,7 @@ Two-finger scroll pans the surface under the pointer. Respect the system's scrol
 
 Keep one selection and edit-command implementation in LumenKit for custom views. Adapt standard AppKit controls in [the theme](../../theme/Lumen.m) to the same behavior. Bind mouse, keys, menus and accessibility actions to those commands. Share one scroll controller across native views. App adapters supply document coordinates, text boundaries, viewport limits and edit capabilities. They must not introduce their own wheel gains, decay timers or Copy animations.
 
-Start from [Terminal's selection and flash](../../terminal/LTTerminalView.m), [Editor's document ranges](../../editor/LEViews.m) and [Mail's reader](../../mail/LMDocumentView.m). The [Wayland scroll bridge](../../wayland/scroll.patch) already collapses each pointer frame into one event that carries the source, unrounded wheel detents or surface units and per-axis stop. For a finger flick it estimates the release velocity and, for a window whose `lumenAcceptsScrollMomentum` returns YES, synthesizes the decay as flagged `lumenIsMomentum` events, ending on any new scroll, press, key, enter, leave or focus loss and never under `LumenReduceMotion`. Views must adopt those accessors through the shared scroll controller before the 72-unit, 1:1 touchpad and flick behavior is complete. Extend the [pasteboard](../../wayland/WaylandPasteboard.m) and [drag transport](../../wayland/WaylandDrag.inc) separately. GTK, Qt and XWayland clients retain toolkit selection, menus and scrolling. Test interchange and focus handoff without injecting native feedback into those clients.
+Start from [Terminal's selection and flash](../../terminal/LTTerminalView.m), [Editor's document ranges](../../editor/LEViews.m) and [Mail's reader](../../mail/LMDocumentView.m). The [Wayland scroll bridge](../../wayland/scroll.patch) already collapses each pointer frame into one event that carries the source, unrounded wheel detents or surface units and per-axis stop. For a finger flick it estimates the release velocity and, for a window whose `lumenAcceptsScrollMomentum` returns YES, synthesizes the decay as flagged `lumenIsMomentum` events, ending on any new scroll, press, key, enter, leave or focus loss and disabled by `LumenReducedMotion` or `LUMEN_REDUCED_MOTION`. [LMScrollView](../../kit/LumenScroll.inc) consumes these values. LMUtilityWindow validates the receiving pane on each coast event. Bring remaining custom views onto this path as they migrate. Extend the [pasteboard](../../wayland/WaylandPasteboard.m) and [drag transport](../../wayland/WaylandDrag.inc) separately. GTK, Qt and XWayland clients retain toolkit selection, menus and scrolling. Test interchange and focus handoff without injecting native feedback into those clients.
 
 ### Access is part of the control
 
@@ -649,7 +660,7 @@ Use 32 × 32 minimum pointer targets and 44 × 44 for touch controls. For coarse
 
 ## 9. Design tokens
 
-**[tokens.json](tokens.json) is the normative numeric source.** Consume it as data in LumenKit, the theme, compositor artwork and shell renderers. The [token generator](../../kit/tokens.py) compiles spacing, size, layout, stroke, radius, type, palette, time and drag metrics into [LumenTokens.h](../../kit/LumenTokens.h). Run `python3 kit/tokens.py` after edits. Other token families and legacy renderers still need adoption. Map roles into [LMPalette](../../kit/LumenKit.h), [the GNUstep theme](../../theme/Lumen.m) and [shell appearance](../../desktop/appearance.py). Resolve once per appearance change. Keep instance-specific state in the view. Do not fork palettes per app.
+**[tokens.json](tokens.json) is the normative numeric source.** Consume it as data in LumenKit, the theme, compositor artwork and shell renderers. The [token generator](../../kit/tokens.py) compiles spacing, size, layout, stroke, radius, type, palette, accent, opacity, motion, spring, time, scrolling and drag metrics into [LumenTokens.h](../../kit/LumenTokens.h). Run `python3 kit/tokens.py` after edits. Other token families and legacy renderers still need adoption. Map roles into [LMPalette](../../kit/LumenKit.h), [the GNUstep theme](../../theme/Lumen.m) and [shell appearance](../../desktop/appearance.py). Resolve once per appearance change. Keep instance-specific state in the view. Do not fork palettes per app.
 
 | JSON key | Interpretation |
 | --- | --- |
@@ -659,6 +670,7 @@ Use 32 × 32 minimum pointer targets and 44 × 44 for touch controls. For coarse
 | `palette`, `accent`, `opacity` | sRGB #RRGGBB and fractions from 0 to 1. Use source-over on the named base. Apply shell opacity only to its background |
 | `shadow` | [x, y, blur radius, spread, black alpha] with positive y downward |
 | `motion`, `time` | [milliseconds, curve key], cubic Bézier control points and integer millisecond deadlines. Reduced motion changes transitions only |
+| `spring` | Angular frequency in inverse seconds, exact settling deadline in milliseconds and glyph compression as a fraction |
 | `notification` | Cue and list widths in logical units, cooldowns in milliseconds, ordinary history capacity in entries. `time.notification` is the visible hold |
 | `clipboard`, `drag`, `scroll` | UTF-8 byte limits, logical distances, speeds in units/s and timing in ms. Convert ms to seconds before integrating motion |
 | `recovery` | [App-managed Trash](safety.md#trash-and-permanent-loss) retention in days, prior versions per object and automatic milestone interval in minutes |
@@ -677,6 +689,8 @@ Use fictional data on private displays. Apply the [quality tiers](native-apps.md
 
 | Exercise | Pass condition |
 | --- | --- |
+| Toggle a switch and reverse at 50 ms, then repeat with reduced motion | Approximately 0.566 travel before reversal at every refresh rate. No jump, queued toggles or movement after 180 ms from the last command. With reduced motion the thumb is already at the destination |
+| Move between three sidebar rows rapidly, then open and cancel an owner sheet during its entrance | Only the final row is selected. The leading mark and sheet reverse from the visible position. No moved hit targets, lost focus, delayed command or idle animation |
 | Close one of two Editor windows with the other minimized. Restore it, cancel a dirty Close, then save and close. Repeat with a pinned and unpinned app | Minimized window survives. Cancel retains edits and focus. Last close exits, clears the line and returns the menu to the next window or LumenStep. No replay on login |
 | Close Music during playback and a project during two builds. Open Super+N, clear history, pause Music and finish one build. Reopen the project as the second finishes | Work stays controllable without windows or new alerts. Music exits with position saved. The remaining build keeps its badge. The reopened project survives completion with no duplicate job |
 | Quit a windowless, nonresumable export from the dock. Cancel, then repeat and confirm. Repeat with a failed stop and a restarted panel | One review names the loss. Cancel preserves progress. Exit waits for confirmation. Failure stays actionable. Reconnection restores each live control once |

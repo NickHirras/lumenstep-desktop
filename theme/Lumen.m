@@ -3,7 +3,7 @@
 #import <AppKit/NSSwitch.h>
 #import <GNUstepGUI/GSTheme.h>
 #import <GNUstepGUI/GSTrackingRect.h>
-#import "../kit/LumenTokens.h"
+#include <dlfcn.h>
 #import "../kit/LumenMotion.h"
 #import "../kit/LumenKit.h"
 
@@ -577,9 +577,6 @@ static BOOL selectableDocument(NSView *view) {
     return [view respondsToSelector:@selector(lumenSelectableDocument)] && [view lumenSelectableDocument];
 }
 
-#import "../kit/LumenTokens.h"
-#include <dlfcn.h>
-
 static BOOL ownsTextMenu(NSView *view, Class stock) {
     return [view menu] != [stock defaultMenu] ||
         [view methodForSelector:@selector(menuForEvent:)] != [stock instanceMethodForSelector:@selector(menuForEvent:)] ||
@@ -775,7 +772,12 @@ static LMCopyCue *copyCue;
     double t = (LMMotionNow() - started) * 1000 / LMMotionCopyPulse.milliseconds;
     if (t >= 1 || (shown && [view selectedTextAttributes] != shown)) { [self stop:nil]; return; }
     NSColor *color = [base objectForKey:NSBackgroundColorAttributeName] ?: [NSColor selectedTextBackgroundColor];
-    color = [color blendedColorWithFraction:LMOpacityPressed*(1-LMMotionProgress(LMMotionCopyPulse,t)) ofColor:rgb(LMPaletteCurrent().accentFill)];
+    LMPalette palette = LMPaletteCurrent();
+    // Source-over already includes the resting selection. Add percentage
+    // points of accent coverage without compounding the previous tick.
+    double rest = palette.dark ? LMAccentSelectionDark : LMAccentSelectionLight;
+    double pulse = LMClipboardPulseAlphaIncrement * (1 - LMMotionProgress(LMMotionCopyPulse, t));
+    color = [color blendedColorWithFraction:pulse/(1-rest) ofColor:rgb(palette.accent)];
     NSMutableDictionary *attrs = [NSMutableDictionary dictionaryWithDictionary:base];
     [attrs setObject:color forKey:NSBackgroundColorAttributeName];
     [shown release];

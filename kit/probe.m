@@ -6,6 +6,10 @@
 
 // Use the backend's event contract on the test display. Deliberately give
 // AppKit's legacy deltas and the wheel companion unrelated values.
+@interface LegacyScroll : NSEvent @end
+@implementation LegacyScroll
+- (BOOL)lumenIsMouseWheel { return YES; }
+@end
 @interface TestScroll : NSEvent {
 @public
     double x, y;
@@ -91,10 +95,13 @@ static void scrolling(void) {
     [owner sendEvent:scrollEvent(pane, NO, 0, -5, 0)];
     assert(![owner lumenAcceptsScrollMomentum] && NSMinY([clip bounds]) == 6);
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReducedMotion"];
-    [owner sendEvent:[NSEvent mouseEventWithType:NSScrollWheel location:NSMakePoint(80,40)
-        modifierFlags:0 timestamp:1 windowNumber:[owner windowNumber] context:nil eventNumber:1
-        clickCount:1 pressure:1 buttonNumber:0 deltaX:0 deltaY:-1 deltaZ:0]];
-    assert(![owner lumenAcceptsScrollMomentum] && NSMinY([clip bounds]) > 6);
+    for (Class backend in [NSArray arrayWithObjects:[NSEvent class], [LegacyScroll class], nil]) {
+        CGFloat origin = NSMinY([clip bounds]);
+        [owner sendEvent:[backend mouseEventWithType:NSScrollWheel location:NSMakePoint(80,40)
+            modifierFlags:0 timestamp:1 windowNumber:[owner windowNumber] context:nil eventNumber:1
+            clickCount:1 pressure:1 buttonNumber:0 deltaX:0 deltaY:-1 deltaZ:0]];
+        assert(![owner lumenAcceptsScrollMomentum] && NSMinY([clip bounds]) > origin);
+    }
     [owner close];
     [owner release];
 }
@@ -415,6 +422,20 @@ static void reviewGeometry(void) {
 }
 
 static void motionTests(void) {
+    // Analytical integration must give the same position at any refresh
+    // rate, and a second command must inherit both position and velocity.
+    LMSpring stepped = {0}, jump = {0};
+    LMSpringTarget(&stepped, 1, 0, NO);
+    LMSpringTarget(&jump, 1, 0, NO);
+    for (int i=1; i<=6; i++) assert(LMSpringAdvance(&stepped, i/120.));
+    assert(LMSpringAdvance(&jump, .05));
+    assert(fabs(stepped.value-jump.value)<1e-9 && stepped.value>.56 && stepped.value<.58);
+    LMSpringTarget(&stepped, 0, .05, NO);
+    assert(fabs(stepped.velocity-jump.velocity)<1e-9 && fabs(stepped.value-jump.value)<1e-9);
+    assert(LMSpringAdvance(&stepped, .14) && stepped.value>0 && stepped.value<jump.value);
+    assert(!LMSpringAdvance(&stepped, .24) && !stepped.value && !stepped.velocity);
+    LMSpringTarget(&stepped, 1, .3, YES);
+    assert(stepped.value==1 && !stepped.end && !stepped.velocity);
     assert(LMMotionProgress(LMMotionSheet, 0) == 0);
     assert(LMMotionProgress(LMMotionSheet, .5) > .96);
     assert(LMMotionProgress(LMMotionRelease, .5) > 1);

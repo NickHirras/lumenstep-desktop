@@ -106,7 +106,10 @@ static inline void LMSpringTarget(LMSpring *spring, double destination,
 
 // Views request one redraw at a time. Run while AppKit tracks a press as
 // well as in the ordinary event loop. No timer runs on a resting surface.
-static inline void LMRequestFrame(id view) {
+static inline void LMRequestFrame(NSView *view, NSTimeInterval *requested) {
+    double now = LMMotionNow();
+    if (now - *requested < 1.0/120) return;
+    *requested = now;
     SEL redraw = @selector(setNeedsDisplay:);
     NSInvocation *call = [NSInvocation invocationWithMethodSignature:[view methodSignatureForSelector:redraw]];
     BOOL yes = YES;
@@ -116,9 +119,12 @@ static inline void LMRequestFrame(id view) {
     [call retainArguments];
     NSTimer *timer = [NSTimer timerWithTimeInterval:1.0/60 invocation:call repeats:NO];
     NSRunLoop *loop = [NSRunLoop currentRunLoop];
-    [loop addTimer:timer forMode:NSDefaultRunLoopMode];
-    [loop addTimer:timer forMode:NSEventTrackingRunLoopMode];
-    [loop addTimer:timer forMode:NSModalPanelRunLoopMode];
+    // GNUstep retains expired timers in dormant modes. Schedule only in
+    // the mode doing the drawing. A mode change redraws on release.
+    NSString *mode = [loop currentMode];
+    if (![mode isEqual:NSEventTrackingRunLoopMode] && ![mode isEqual:NSModalPanelRunLoopMode])
+        mode = NSDefaultRunLoopMode;
+    [loop addTimer:timer forMode:mode];
 }
 
 typedef struct {
@@ -149,8 +155,5 @@ static inline void LMControlUpdate(LMControlMotion *m, id view, BOOL enabled,
     BOOL active = LMMotionTick(&m->wash);
     active |= LMMotionTick(&m->press);
     active |= LMSpringAdvance(&m->thumb, now);
-    if (active && now - m->requested > 0.001) {
-        LMRequestFrame(view);
-        m->requested = now;
-    }
+    if (active) LMRequestFrame(view, &m->requested);
 }
