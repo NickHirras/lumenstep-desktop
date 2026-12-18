@@ -355,15 +355,22 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     [[controls objectForKey:@"clipboard"] setFont:LMFont(LMTypeLabelSize,NO)];
 }
 - (NSString *)inputKey:(int)i { return i == 0 ? @"deviceAudio" : i == 1 ? @"micAudio" : @"webcam"; }
+- (CGFloat)margin {
+    return MAX(LMSpace4,floor((NSWidth([self bounds])-528)/2)+LMSpace4);
+}
+- (CGFloat)sectionGap { return NSHeight([self bounds])<504 ? LMSpace2 : LMSpace3; }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     if (!primary) return;
-    CGFloat x = LMSpace4, w = NSWidth([self bounds])-2*x, right = x+w;
+    CGFloat x = [self margin], w = NSWidth([self bounds])-2*x, right = x+w;
     CGFloat column = LMSizeMessageRow, h = LMSizeRow, gap = LMSpace2;
-    CGFloat y = LMSpace3;
-    [kind setFrame:NSMakeRect(x,y,w,LMSizeTouchTarget)];
-    y = NSMaxY([kind frame])+gap;
-    [mode setFrame:NSMakeRect(x,y,w,LMSizeMessageRow+LMSpace1)];
-    y = NSMaxY([mode frame])+LMSpace3;
+    // A 600-point display leaves 444 points between the title and the dock.
+    BOOL compact = NSHeight([self bounds])<504;
+    CGFloat rowGap = compact ? LMSpace1 : gap;
+    CGFloat y = compact ? LMSpace1 : LMSpace3;
+    [kind setFrame:NSMakeRect(x,y,w,compact ? h : LMSizeTouchTarget)];
+    y = NSMaxY([kind frame])+rowGap;
+    [mode setFrame:NSMakeRect(x,y,w,compact ? LMSpace10 : LMSizeMessageRow+LMSpace1)];
+    y = NSMaxY([mode frame])+(compact ? LMSpace1 : LMSpace3);
     [targetLabel setFrame:NSMakeRect(x,y+gap,column,LMTypeLabelHeight)];
     [outputs setFrame:NSMakeRect(x+column,y,w-column,h)];
     [windows setFrame:NSMakeRect(x+column,y,w-2*column-gap,h)];
@@ -371,14 +378,14 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
     [area setFrame:NSMakeRect(x,y+gap,w-188,LMTypeLabelHeight)];
     [[controls objectForKey:@"pickRegion"] setFrame:NSMakeRect(right-180,y,108,h)];
     [[controls objectForKey:@"clearRegion"] setFrame:NSMakeRect(right-64,y,64,h)];
-    y += h+gap;
+    y += h+rowGap;
     [delayLabel setFrame:NSMakeRect(x,y+gap,column,LMTypeLabelHeight)];
     [delay setFrame:NSMakeRect(x+column,y,w-column,LMSpace8)];
-    y = NSMaxY([delay frame])+LMSpace3;
+    y = NSMaxY([delay frame])+[self sectionGap];
     CGFloat split = round(w*.44);
     [[controls objectForKey:@"pointer"] setFrame:NSMakeRect(x,y,split,LMSizeControl)];
     [[controls objectForKey:@"clipboard"] setFrame:NSMakeRect(x+split,y,w-split,LMSizeControl)];
-    y += h;
+    y += compact ? LMSizeControl : h;
     [transition stop]; [transition release];
     transition = [[LMTransition alloc] initWithMotion:LMMotionMode];
     [transition exchange:still with:movie frame:NSMakeRect(x,y,w,LMSizeControl+LMTypeLabelHeight)];
@@ -389,10 +396,10 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
         [sources[i] setFrame:NSMakeRect(start,LMSizeControl,width-LMSpace1,LMTypeLabelHeight)];
     }
     [transition setExpanded:[kind selectedIndex]==1 animated:NO];
-    y += LMSizeControl+LMTypeLabelHeight+gap;
+    y += LMSizeControl+LMTypeLabelHeight+rowGap;
     [destination setFrame:NSMakeRect(x+LMSizeIcon+gap,y+gap,w-136,LMTypeLabelHeight)];
     [[controls objectForKey:@"chooseFolder"] setFrame:NSMakeRect(right-96,y,96,h)];
-    y += h+LMSpace3;
+    y += h+[self sectionGap];
     [[controls objectForKey:@"editLast"] setFrame:NSMakeRect(right-308,y,136,LMSizeControl)];
     [[controls objectForKey:@"copyLast"] setFrame:NSMakeRect(right-164,y,72,LMSizeControl)];
     [[controls objectForKey:@"revealLast"] setFrame:NSMakeRect(right-84,y,84,LMSizeControl)];
@@ -551,13 +558,13 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
 }
 - (void)drawRect:(NSRect)dirty {
     [LMColorWindowBg() set]; NSRectFill([self bounds]);
-    CGFloat x = LMSpace4, w = NSWidth([self bounds])-2*x;
+    CGFloat x = [self margin], w = NSWidth([self bounds])-2*x;
     NSRect row = [[controls objectForKey:@"editLast"] frame];
     CGFloat y = NSMidY([[controls objectForKey:@"chooseFolder"] frame]);
     LMDrawIcon(LMIconFolder,NSMakeRect(x,y-LMSizeIcon/2,LMSizeIcon,LMSizeIcon),LMColorAccentText(),NO);
     [LMColorBorder() set];
-    NSRectFill(NSMakeRect(x,NSMaxY([delay frame])+LMSpace3/2,w,LMStrokeRule));
-    NSRectFill(NSMakeRect(x,NSMinY(row)-LMSpace3/2,w,LMStrokeRule));
+    NSRectFill(NSMakeRect(x,NSMaxY([delay frame])+[self sectionGap]/2,w,LMStrokeRule));
+    NSRectFill(NSMakeRect(x,NSMinY(row)-[self sectionGap]/2,w,LMStrokeRule));
     if ([text(state,@"lastSaved") length]) {
         LMLabel(@"Last capture",x,NSMidY(row)-LMSpace2,w-310,LMTypeCaptionSize,YES,LMPaletteCurrent().mutedStrong);
     } else {
@@ -610,7 +617,7 @@ static void drawKindGlyph(BOOL recording, CGFloat cx, CGFloat cy, NSColor *color
         backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Screenshots & Recording"];
     CaptureView *view = [[[CaptureView alloc] initWithFrame:r] autorelease];
-    [window setContentView:[[[LMViewport alloc] initWithSurface:view minimum:NSMakeSize(440,504) limit:528] autorelease]];
+    [window setContentView:[[[LMViewport alloc] initWithSurface:view minimum:NSMakeSize(440,444) limit:0] autorelease]];
     [window restoreUtilityGeometry:nil];
     [window center];
     [window makeKeyAndOrderFront:nil];
