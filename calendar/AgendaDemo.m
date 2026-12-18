@@ -30,6 +30,13 @@
 - (void)remove:(id)event;
 - (void)update:(id)event;
 - (void)setAllDay:(BOOL)allDay;
+- (id)elementWithUID:(NSString *)uid;
+- (id)element;
+- (id)rrule;
+- (void)setRRule:(id)rule;
+- (void)setSummary:(NSString *)title;
+- (void)setStartDate:(id)date;
+- (BOOL)modified;
 - (BOOL)allDay;
 - (void)setDuration:(int)minutes;
 - (id)store;
@@ -906,6 +913,10 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 @end
 
 @interface AgendaSurface : NSView <LMAccessibleCollection> {
+    NSMutableArray *undoHistory, *redoHistory;
+    NSMutableDictionary *delivered;
+    NSData *snoozeRevision;
+    NSMenuItem *trashMenu;
     CGFloat side;
     BOOL compact, agendaFocus, changingMode;
     NSInteger filterIndex;
@@ -933,13 +944,19 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
     AgendaEventEditor *eventEditor;
 }
 - (id)initWithFrame:(NSRect)frame controller:(id)anApp manager:(id)aManager day:(NSCalendarDate *)day;
+- (void)recordChange:(id)event previous:(NSData *)previous name:(NSString *)name;
+- (void)updateTrash;
 - (void)drawSidebarContent;
 - (NSRect)selectionFrame;
+- (CGFloat)agendaRowHeight:(AgendaItem *)event;
 - (CGFloat)dayHeight;
 - (NSUInteger)eventCapacity;
 - (void)alignSelection:(BOOL)animate;
 - (void)layoutModes:(BOOL)animate;
 - (void)editSelected;
+- (void)dismissReminderBanner;
+- (void)clearToast;
+- (void)scrollTimelineToSensibleHour;
 - (void)setCalendar:(AgendaCalendar *)calendar visible:(BOOL)visible;
 - (void)selectDay:(NSCalendarDate *)day event:(AgendaItem *)event;
 - (void)setViewMode:(AgendaViewMode)mode;
@@ -1447,6 +1464,8 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         manager=aManager;
         today=[day retain];
         viewMode=AgendaMonthView;
+        delivered=[NSMutableDictionary new];
+        undoHistory=[NSMutableArray new]; redoHistory=[NSMutableArray new];
         buttons=[NSMutableArray new];
         filterIndex=-1;
         for (int i=0;i<3;i++) {
@@ -1543,6 +1562,8 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
     [accounts invalidate];
     [eventEditor close];
     [eventEditor release]; [accounts release]; [toastText release];
+    [snoozeRevision release]; [delivered release];
+    [undoHistory release]; [redoHistory release];
     [buttons release]; [today release]; [month release]; [selectedDay release]; [selectedEvent release];
     [activeReminderEvent release]; [activeReminderText release];
     [super dealloc];
@@ -1622,6 +1643,8 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         if ([ev allDay]) [list addObject:ev];
     return list;
 }
+
+#include "AgendaRecovery.inc"
 
 // ---- All-day strip: one row per overlapping event, three rows at most ----
 
@@ -1762,12 +1785,20 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 typedef enum { SideGroup, SideCalendar, SideNote } SideKind;
 static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
-- (CGFloat)filtersTop {
+- (CGFloat)dateControlBottom {
     if (!compact) return 317;
     if (viewMode==AgendaMonthView) return 145+[self weeksShown]*LMSizeTarget+LMSizeRow;
     return viewMode==AgendaWeekView?192:106;
 }
 
+- (CGFloat)filtersTop {
+    if (!compact) return 317;
+    CGFloat y=[self dateControlBottom]+LMSizeMessageRow;
+    NSArray *events=[self eventsOn:selectedDay];
+    if (![events count]) y+=45;
+    for (AgendaItem *event in events) y+=[self agendaRowHeight:event];
+    return y;
+}
 - (NSArray *)calendarRows:(CGFloat *)endY {
     NSMutableArray *rows=[NSMutableArray array];
     NSArray *locals=[self localCalendars];
@@ -1824,6 +1855,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (CGFloat)agendaListTop {
+    if (compact) return [self dateControlBottom]+32;
     CGFloat endY;
     [self calendarRows:&endY];
     return endY+12+71;
@@ -1844,6 +1876,11 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     NSArray *events=selectedDay ? [self eventsOn:selectedDay] : [NSArray array];
     if (![events count]) needed+=45;
     for (AgendaItem *event in events) needed+=[self agendaRowHeight:event];
+    if (compact) {
+        CGFloat end;
+        [self calendarRows:&end];
+        needed=end-62+LMSpace3;
+    }
     [sidebarScroll setFrame:NSMakeRect(0,topBar,side-1,available)];
     [sidebarScroll setHasVerticalScroller:needed>available];
     [[sidebarScroll documentView] setFrameSize:NSMakeSize([sidebarScroll contentSize].width,MAX(needed,available))];
@@ -1963,7 +2000,10 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
 // A selection made in the grid can sit below the visible part of a long agenda.
 - (void)revealSelectedEvent {
-    if (!selectedEvent) return;
+    if (!selectedEvent) {
+        if (compact && selectedDay) [[sidebarScroll documentView] scrollRectToVisible:NSMakeRect(0,[self agendaListTop]-130,1,126)];
+        return;
+    }
     CGFloat y=[self agendaListTop];
     for (AgendaItem *item in [self eventsOn:selectedDay]) {
         CGFloat rowHeight=[self agendaRowHeight:item];
@@ -2000,7 +2040,8 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
 - (void)applyReminderMinutes:(NSInteger)minutes toEvent:(AgendaItem *)item {
     id event=[item event];
-    if (!event) return;
+    if (!event || ![[event store] writable] || [event rrule]) return;
+    NSData *before=eventArchive(event);
     if (minutes<0) {
         [event setAlarms:[NSArray array]];
     } else {
@@ -2008,13 +2049,20 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         [alarm setRelativeTrigger:-(double)minutes*60.0];
         [event setAlarms:[NSArray arrayWithObject:alarm]];
     }
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(retriggerReminder:) object:event];
+    if ([activeReminderEvent event]==event) [self dismissReminderBanner];
     [[event store] update:event];
     id alarmMgr=[NSClassFromString(@"AlarmManager") globalManager];
-    if (alarmMgr) {
-        if (minutes<0 && [event UID]) [alarmMgr removeAlarmsforUID:[event UID]];
-        else [alarmMgr setAlarmsForElement:event];
+    // AlarmManager observes store updates when enabled. Explicitly replace
+    // any manually scheduled preset too. Never add a second pending alarm.
+    if (alarmMgr && ![alarmMgr alarmsEnabled]) {
+        [alarmMgr removeAlarmsforUID:[event UID]];
+        if (minutes>=0) [alarmMgr setAlarmsForElement:event];
     }
     [manager synchronise];
+    [self recordChange:event previous:before name:@"Change Reminder"];
+    [self showToast:[[event store] modified]?@"Couldn’t write the reminder. Check storage.":
+        minutes<0?@"Reminder removed on this device.":@"Reminder updated on this device." error:[[event store] modified]];
     [self updateReminderBadge];
     [self setNeedsDisplay:YES];
     [timelineView setNeedsDisplay:YES];
@@ -2025,12 +2073,17 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     id event=[selectedEvent event];
     if (!event) return;
     [self closeRemindersPopover];
+    NSData *before=eventArchive(event);
     NSArray *edited=[NSClassFromString(@"AlarmEditor") editAlarms:[event alarms]];
     if (edited) {
         [event setAlarms:edited];
         [[event store] update:event];
         id alarmMgr=[NSClassFromString(@"AlarmManager") globalManager];
-        if (alarmMgr) [alarmMgr setAlarmsForElement:event];
+        if (alarmMgr && ![alarmMgr alarmsEnabled]) {
+            [alarmMgr removeAlarmsforUID:[event UID]];
+            [alarmMgr setAlarmsForElement:event];
+        }
+        [self recordChange:event previous:before name:@"Change Alarms"];
         [manager synchronise];
         [self updateReminderBadge];
         [self setNeedsDisplay:YES];
@@ -2060,9 +2113,21 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         [self performSelectorOnMainThread:_cmd withObject:note waitUntilDone:NO];
         return;
     }
-    id ev=[note object];
-    if (!ev) return;
-    AgendaItem *item=[ev isKindOfClass:[AgendaItem class]]?ev:[AgendaItem localEvent:ev];
+    id alarm=[note object];
+    id ev=[alarm respondsToSelector:@selector(element)]?[alarm element]:alarm;
+    if (![ev isKindOfClass:NSClassFromString(@"Event")] || [[ev store] elementWithUID:[ev UID]]!=ev) return;
+    if (ev!=alarm) {
+        if ([[ev alarms] indexOfObjectIdenticalTo:alarm]==NSNotFound) return;
+        NSString *key=[NSString stringWithFormat:@"%@/%@/%@",[ev store],[ev UID],isoMoment([[ev startDate] calendarDate])];
+        NSMutableSet *consumed=[delivered objectForKey:key];
+        if ([consumed containsObject:alarm]) return;
+        if (!consumed) {
+            consumed=[NSMutableSet set];
+            [delivered setObject:consumed forKey:key];
+        }
+        [consumed addObject:alarm];
+    }
+    AgendaItem *item=[AgendaItem localEvent:ev];
     [activeReminderEvent release];
     activeReminderEvent=[item retain];
     [activeReminderText release];
@@ -2083,6 +2148,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     if (activeReminderEvent) {
         id ev=[[activeReminderEvent event] retain];
         [self dismissReminderBanner];
+        [snoozeRevision release]; snoozeRevision=[eventArchive(ev) retain];
         [self performSelector:@selector(retriggerReminder:) withObject:ev afterDelay:300.0];
         [ev release];
         CalendarLog(@"Calendar reminder snoozed 5m");
@@ -2090,6 +2156,8 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)retriggerReminder:(id)ev {
+    if (![snoozeRevision isEqual:eventArchive(ev)]) return;
+    [snoozeRevision release]; snoozeRevision=nil;
     [self reminderFired:[NSNotification notificationWithName:@"SAEventReminderWillRun" object:ev]];
 }
 
@@ -2128,9 +2196,10 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [event setAllDay:allDay];
     [event setLocation:location?:@""];
     [calendar->store add:event];
-    [event release];
     [manager synchronise];
-    [self selectDay:midnight(start) event:nil];
+    [self recordChange:event previous:nil name:@"Create Event"];
+    [self selectDay:midnight(start) event:[AgendaItem localEvent:event]];
+    [event release];
     CalendarLog(@"Calendar local event created: %@ in %@",title,calendar->name);
     return YES;
 }
@@ -2154,15 +2223,16 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         [accounts writeCalendar:[selectedEvent calendar] action:@"delete" item:selectedEvent values:nil target:self selector:@selector(deleteFinished:)];
         return;
     }
+    if ([[selectedEvent event] rrule]) {
+        [self showToast:@"This appointment repeats. Open the occurrence to change it." error:YES]; return;
+    }
     NSString *title=[[[selectedEvent summary] copy] autorelease];
-    id ev=[[selectedEvent event] retain];
-    [self selectDay:selectedDay event:nil];
-    [[ev store] remove:ev];
-    [manager synchronise];
-    [ev release];
-    [self layoutControls];
-    [self setNeedsDisplay:YES];
-    [timelineView setNeedsDisplay:YES];
+    NSArray *siblings=[self eventsOn:selectedDay];
+    NSUInteger index=[siblings indexOfObject:selectedEvent];
+    if (![self trashEvent:[selectedEvent event]]) return;
+    [self updateTrash];
+    siblings=[self eventsOn:selectedDay];
+    [self selectDay:selectedDay event:[siblings count]?[siblings objectAtIndex:MIN(index,[siblings count]-1)]:nil];
     CalendarLog(@"Calendar event deleted: %@",title);
 }
 
@@ -2254,12 +2324,34 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     }
 }
 
+- (void)advancedNew:(id)sender { [self presentEditorFor:nil day:selectedDay minute:-1]; }
+- (void)addCalendarMenu {
+    NSMenu *main=[NSApp mainMenu];
+    NSMenu *edit=[[main itemWithTitle:@"Edit"] submenu];
+    if (!edit) edit=main;
+    [edit addItem:[NSMenuItem separatorItem]];
+    [[edit addItemWithTitle:@"Undo Calendar Change" action:@selector(undoEvent:) keyEquivalent:@"z"] setTarget:self];
+    [[edit addItemWithTitle:@"Redo Calendar Change" action:@selector(redoEvent:) keyEquivalent:@"Z"] setTarget:self];
+    NSMenuItem *view=(id)[main addItemWithTitle:@"View" action:NULL keyEquivalent:@""];
+    NSMenu *commands=[[[NSMenu alloc] initWithTitle:@"View"] autorelease];
+    [view setSubmenu:commands];
+    [[commands addItemWithTitle:@"New Event with Time Zone…" action:@selector(advancedNew:) keyEquivalent:@"n"] setTarget:self];
+    trashMenu=(id)[commands addItemWithTitle:@"Trash" action:NULL keyEquivalent:@""];
+    [self updateTrash];
+}
+
+#ifdef CALENDAR_TEST_FIXTURES
+#include "ReminderFixture.inc"
+#endif
 #include "AgendaNavigation.inc"
 
 - (void)keyDown:(NSEvent *)event {
     NSString *text=[event charactersIgnoringModifiers];
     if (![text length]) return;
     unichar ch=[text characterAtIndex:0];
+    if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) && (ch=='z'||ch=='Z')) {
+        [self historyBack:!([event modifierFlags]&NSShiftKeyMask)]; return;
+    }
     if (remindersOpen) {
         if (ch==27 || ch=='r') [self closeRemindersPopover];
         else if (ch>='1' && ch<='6' && [selectedEvent event]) {
@@ -2414,7 +2506,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     CGFloat endY;
     NSArray *rows=[self calendarRows:&endY];
     [self drawCalendarRows:rows width:width];
-    CGFloat divider=endY+12;
+    CGFloat divider=[self agendaListTop]-71;
     LMLine(17,divider,width-17,divider,0xdfe4ec,1);
     LMLabel(format(selectedDay,@"%A"),19,divider+17,186,12,YES,red);
     NSString *dayLabel=[NSString stringWithFormat:@"%@ %ld",format(selectedDay,@"%B"),(long)[selectedDay dayOfMonth]];
@@ -2871,8 +2963,8 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
                 }
                 break;
             }
-        } else if (point.y>=endY+12+71) {
-            CGFloat y=endY+12+71;
+        } else if (point.y>=[self agendaListTop]) {
+            CGFloat y=[self agendaListTop];
             for (AgendaItem *item in [self eventsOn:selectedDay]) {
                 CGFloat rowHeight=[self agendaRowHeight:item];
                 if (point.y<y+rowHeight) {
@@ -4077,7 +4169,11 @@ static void installAppointmentDialogHook(void) {
       manager:manager day:today] autorelease];
     [surface setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [root addSubview:surface];
+#ifdef CALENDAR_TEST_FIXTURES
+    if (getenv("LUMEN_CALENDAR_ALARM_TEST")) [surface testReminders];
+#endif
     [surface connectMenu:[NSApp mainMenu]];
+    [surface addCalendarMenu];
     [window setTitle:@"Calendar — SimpleAgenda"];
     [LMGoogleView install:@"calendar" title:@"Google Calendar"];
     [LMHeaderClass() attachTo:surface title:@"Calendar" menuX:208];

@@ -19,11 +19,13 @@ fi
 out=${LUMEN_CALENDAR_OUT:-$PWD/build/calendar}
 mkdir -p "$out/AgendaDemo.bundle/Resources"
 printf '%s\n' '{ NSExecutable = AgendaDemo; NSPrincipalClass = AgendaDemo; }' > "$out/AgendaDemo.bundle/Resources/Info-gnustep.plist"
-podman run --rm --network=none -v "$PWD/calendar:/src/calendar:ro" -v "$PWD/kit:/src/kit:ro" \
+fixture_flags=
+if [[ $mode == test ]]; then fixture_flags=-DCALENDAR_TEST_FIXTURES; fi
+podman run --rm --network=none -e "FIXTURE_FLAGS=$fixture_flags" -v "$PWD/calendar:/src/calendar:ro" -v "$PWD/kit:/src/kit:ro" \
     -v "$out/AgendaDemo.bundle:/bundle" "$image" bash -ec \
     'binary=$(mktemp /bundle/.AgendaDemo.XXXXXX)
      trap "rm -f -- $binary" EXIT
-     gcc $(gnustep-config --objc-flags) -std=gnu11 -MF /dev/null -shared -o "$binary" /src/calendar/AgendaDemo.m $(gnustep-config --gui-libs)
+     gcc $(gnustep-config --objc-flags) $FIXTURE_FLAGS -std=gnu11 -MF /dev/null -shared -o "$binary" /src/calendar/AgendaDemo.m $(gnustep-config --gui-libs)
      chmod 755 "$binary"
      mv -f "$binary" /bundle/AgendaDemo'
 

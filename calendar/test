@@ -19,7 +19,7 @@ wait_no_editor() {
     return 1
 }
 set_appearance light
-LUMEN_CALENDAR_TEST_DATE=1 bash /demo/start >run.log 2>&1 &
+LUMEN_CALENDAR_ALARM_TEST=1 LUMEN_CALENDAR_TEST_DATE=1 bash /demo/start >run.log 2>&1 &
 pid=$!
 trap 'kill -KILL "$pid" 2>/dev/null || true; rm -rf "$rt_dir"' EXIT
 win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
@@ -27,6 +27,7 @@ grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
 grep -q 'AgendaDemo.bundle/AgendaDemo' "/proc/$pid/maps"
 xdotool windowfocus "$win" sleep .35
 import -window "$win" main.png
+grep -q "Verified reminder replacement" run.log
 click() {
     xdotool mousemove --window "$win" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .2
 }
@@ -133,5 +134,15 @@ set_appearance light; sleep .45; kill -0 "$pid"
 click 445 493
 grep -q 'selected 2026-12-14, Creative review dark' restart.log
 
+# Local removal, Undo and Redo must use the event identity, not the current row.
+xdotool windowfocus "$win" key Delete sleep .4
+grep -q "Calendar event deleted: Creative review dark" restart.log
+test -s "$HOME/GNUstep/Library/LumenCalendar/Trash.plist"
+xdotool key alt+z sleep .4
+grep -q "Calendar history undo Delete Event" restart.log
+xdotool key alt+shift+z sleep .4
+grep -q "Calendar history redo Delete Event" restart.log
+xdotool key alt+z sleep .4
+test "$(grep -c "Calendar history undo Delete Event" restart.log)" -eq 2
 if grep -Ei 'exception|unrecognized selector|segmentation' run.log restart.log; then exit 1; fi
 echo 'Verified SimpleAgenda and Lumen: Month/Week/Day views, Today navigation, calendar filtering, event selection/editing/creation, reminders, live Light/Dark appointment editor regression, and persistence across restart.'
