@@ -3,53 +3,46 @@
 #import <GNUstepGUI/GSTheme.h>
 #include <math.h>
 #include <stdlib.h>
+#import "../kit/LumenBar.inc"
+#import "../kit/LumenTransport.inc"
+#import "../kit/LumenSelection.inc"
+#import "../kit/LumenRowList.inc"
+#import "../kit/LumenLayout.h"
+#import "../kit/LumenScroll.inc"
+#import "../kit/LumenUtility.inc"
+#import "../kit/LumenCheckpoint.inc"
+#import "LMMediaSession.inc"
 
-static const CGFloat kSidebarW = 224.0;
-static const CGFloat kHeaderH = 60.0;
-static const CGFloat kTransportH = 78.0;
-static const CGFloat kInspectorW = 276.0;
-
-static const int kInk = 0x1e2636;
-static const int kMuted = 0x636e82;
-static const int kBlue = 0x2266e3;
-static const int kBlueDark = 0x1850ba;
-static const int kBlueSoft = 0xe3edff;
-static const int kRowInk = 0x475569; // Secondary text on a highlighted row
-static const int kSidebarBg = 0xf2f5fb;
-static const int kCanvasBg = 0xf6f8fc;
-static const int kWhite = 0xffffff;
-static const int kHair = 0xe2e7f0;
-static const int kGreen = 0x1a8255;
-static const int kGreenSoft = 0xe3f6ed;
-static const int kAmber = 0xb45309;
-static const int kAmberSoft = 0xfef3c7;
-static const int kRed = 0xc93549;
-
-// Accent-tinted highlight over the table card. Returns a resolved color.
-static unsigned int rowHighlight(BOOL current) {
-    LMPalette p = LMPaletteCurrent();
-    double amount = p.dark ? (current ? 0.26 : 0.16) : (current ? 0.10 : 0.06);
-    return LMMixHex(p.controlBg, p.accentFill, amount);
+static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned ink) {
+    if (![text length] || box.size.width<=0) return;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(size,bold),NSFontAttributeName,
+        LMRawColor(ink),NSForegroundColorAttributeName,nil];
+    NSString *line = LMFit(text,box.size.width,attrs);
+    [line drawAtPoint:NSMakePoint(box.origin.x,round(NSMidY(box)-[line sizeWithAttributes:attrs].height/2))
+        withAttributes:attrs];
 }
 
+static LMBarButton *button(NSView *host, id owner, SEL action, NSString *name) {
+    LMBarButton *b = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [b configure:name label:name selected:NO palette:LMPaletteCurrent()];
+    [b setTarget:owner]; [b setAction:action]; [host addSubview:b];
+    return b;
+}
+static void place(NSView *v, NSRect frame) {
+    [v setHidden:NSIsEmptyRect(frame)];
+    if (!NSIsEmptyRect(frame)) [v setFrame:frame];
+}
+
+static NSArray *sections(void) {
+    return [NSArray arrayWithObjects:@"All Songs",@"Albums",@"Artists",@"Up Next",nil];
+}
 static void strokePath(NSBezierPath *p, int hex, CGFloat width) {
     [p setLineWidth:width];
     [p setLineCapStyle:NSRoundLineCapStyle];
     [p setLineJoinStyle:NSRoundLineJoinStyle];
-    [LMColor(hex) setStroke];
+    [LMRawColor(hex) setStroke];
     [p stroke];
 }
-
-static void drawOutlineRect(NSRect r, int fillHex, int strokeHex, CGFloat radius) {
-    if (fillHex >= 0) LMFill(r, fillHex, radius);
-    if (strokeHex >= 0) {
-        NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 0.5, 0.5)
-                                                          xRadius:radius yRadius:radius];
-        strokePath(p, strokeHex, 1.0);
-    }
-}
-
-// Procedural harmonious album artwork (crisp vector cover art keyed to album name)
 static void drawAlbumArtwork(NSRect r, NSString *albumKey, CGFloat radius) {
     static const int palettes[6][3] = {
         { 0x1e3a8a, 0x3b82f6, 0x93c5fd }, // Deep Nordic Blue
@@ -70,32 +63,45 @@ static void drawAlbumArtwork(NSRect r, NSString *albumKey, CGFloat radius) {
     NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius];
     [clip addClip];
 
-    // Base fill
-    [LMColor(pal[0]) setFill];
-    NSRectFill(r);
-
-    // Layered soft geometric wave / disc bands
-    CGFloat w = NSWidth(r), h = NSHeight(r);
-    CGFloat x = NSMinX(r), y = NSMinY(r);
-
-    [[LMColor(pal[1]) colorWithAlphaComponent:0.72] setFill];
-    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x - w * 0.2, y + h * 0.25, w * 1.15, h * 0.95)] fill];
-
-    [[LMColor(pal[2]) colorWithAlphaComponent:0.42] setFill];
-    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x + w * 0.22, y - h * 0.25, w * 0.95, h * 0.85)] fill];
-
-    // Vinyl / acoustic groove rings
-    CGFloat cx = x + w * 0.5, cy = y + h * 0.5;
-    CGFloat rad = MIN(w, h) * 0.28;
-    NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - rad, cy - rad, rad * 2, rad * 2)];
-    [[NSColor colorWithCalibratedWhite:1.0 alpha:0.35] setStroke];
-    [ring setLineWidth:MAX(1.2, w * 0.025)];
-    [ring stroke];
-
-    CGFloat inner = MAX(2.5, rad * 0.28);
-    [[NSColor colorWithCalibratedWhite:1.0 alpha:0.85] setFill];
-    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - inner, cy - inner, inner * 2, inner * 2)] fill];
-
+    // Artwork is authored content. Keep the same sleeve under both appearances.
+    CGFloat w=NSWidth(r), h=NSHeight(r), x=r.origin.x, y=r.origin.y;
+    NSGradient *sky=[[[NSGradient alloc] initWithStartingColor:LMRawColor(pal[0])
+        endingColor:LMRawColor(pal[2])] autorelease];
+    [sky drawInRect:r angle:90];
+    BOOL city=hash%6==0;
+    CGFloat cx=x+w*(city?.70:.32), cy=y+h*(city?.42:.34);
+    CGFloat sun=w*(city?.22:.16);
+    [[NSColor colorWithCalibratedWhite:1 alpha:.85] set];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx-sun,cy-sun,2*sun,2*sun)] fill];
+    if (city) {
+        for (int i=0;i<6;i++) {
+            [LMRawColor(pal[1]) set];
+            NSRectFill(NSMakeRect(x,cy+i*h*.04,w,h*(.005+i*.002)));
+        }
+    }
+    for (int layer=0;layer<3;layer++) {
+        NSBezierPath *ridge=[NSBezierPath bezierPath];
+        [ridge moveToPoint:NSMakePoint(x,y+h)];
+        NSUInteger seed=hash+layer;
+        int steps=city?24:40;
+        for (int j=0;j<=steps;j++) {
+            seed=1664525*seed+1013904223;
+            double u=(double)j/steps, noise=((seed>>16)%100)/100.;
+            double v=city ? .62+layer*.18-noise*.32 :
+                .50+layer*.17+.13*sin(5*u+layer*3+hash%5)+.04*sin(14*u+layer)+noise*.045;
+            [ridge lineToPoint:NSMakePoint(x+w*u,y+h*v)];
+            if (city) [ridge lineToPoint:NSMakePoint(x+w*(j+1)/steps,y+h*v)];
+        }
+        [ridge lineToPoint:NSMakePoint(x+w,y+h)]; [ridge closePath];
+        [LMRawColor(LMMixHex(pal[1],pal[0],layer*.48)) set]; [ridge fill];
+    }
+    if (city) {
+        [[LMRawColor(pal[2]) colorWithAlphaComponent:.8] set];
+        for (int j=1;j<18;j++) {
+            double u=j/18.;
+            NSRectFill(NSMakeRect(x+w*u,y+h*(.82+.09*sin(u*3)),w*.026,h*.012));
+        }
+    }
     [NSGraphicsContext restoreGraphicsState];
 }
 
@@ -110,27 +116,7 @@ typedef enum {
     MGQueue,
     MGPlaylist,
     MGPlay,
-    MGPause,
-    MGPrev,
-    MGNext,
-    MGShuffle,
-    MGRepeat,
-    MGVolume,
-    MGMute,
-    MGFolder,
-    MGPlus,
-    MGInfo,
-    MGHeart,
-    MGSort,
-    MGExport
 } MusicGlyph;
-
-// LMFill maps surfaces, so dark ink hexes stay dark there. Icon parts need the
-// foreground mapping used by the strokes and triangles.
-static void fillInk(NSRect r, int hex, CGFloat radius) {
-    [LMColor(hex) setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] fill];
-}
 
 static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
     CGFloat cx = NSMidX(r), cy = NSMidY(r);
@@ -143,33 +129,7 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
             [p lineToPoint:NSMakePoint(cx + s * 0.36, cy)];
             [p lineToPoint:NSMakePoint(cx - s * 0.26, cy + s * 0.34)];
             [p closePath];
-            [LMColor(hex) setFill];
-            [p fill];
-            return;
-        }
-        case MGPause: {
-            CGFloat bw = s * 0.22, bh = s * 0.64, gap = s * 0.16;
-            fillInk(NSMakeRect(cx - gap * 0.5 - bw, cy - bh * 0.5, bw, bh), hex, 1.5);
-            fillInk(NSMakeRect(cx + gap * 0.5, cy - bh * 0.5, bw, bh), hex, 1.5);
-            return;
-        }
-        case MGPrev: {
-            fillInk(NSMakeRect(cx - s * 0.34, cy - s * 0.30, s * 0.12, s * 0.60), hex, 1.0);
-            [p moveToPoint:NSMakePoint(cx + s * 0.32, cy - s * 0.30)];
-            [p lineToPoint:NSMakePoint(cx - s * 0.16, cy)];
-            [p lineToPoint:NSMakePoint(cx + s * 0.32, cy + s * 0.30)];
-            [p closePath];
-            [LMColor(hex) setFill];
-            [p fill];
-            return;
-        }
-        case MGNext: {
-            fillInk(NSMakeRect(cx + s * 0.22, cy - s * 0.30, s * 0.12, s * 0.60), hex, 1.0);
-            [p moveToPoint:NSMakePoint(cx - s * 0.32, cy - s * 0.30)];
-            [p lineToPoint:NSMakePoint(cx + s * 0.16, cy)];
-            [p lineToPoint:NSMakePoint(cx - s * 0.32, cy + s * 0.30)];
-            [p closePath];
-            [LMColor(hex) setFill];
+            [LMRawColor(hex) setFill];
             [p fill];
             return;
         }
@@ -179,7 +139,7 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
             [p lineToPoint:NSMakePoint(cx + 5, cy - 6.5)];
             [p lineToPoint:NSMakePoint(cx + 5, cy + 2.5)];
             strokePath(p, hex, 1.6);
-            [LMColor(hex) setFill];
+            [LMRawColor(hex) setFill];
             [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 6, cy + 2, 4.5, 3.6)] fill];
             [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx + 1, cy + 0.5, 4.5, 3.6)] fill];
             return;
@@ -187,7 +147,7 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
         case MGAlbums: {
             NSBezierPath *o = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 6, cy - 6, 12, 12)];
             strokePath(o, hex, 1.5);
-            [LMColor(hex) setFill];
+            [LMRawColor(hex) setFill];
             [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 2, cy - 2, 4, 4)] fill];
             return;
         }
@@ -208,1036 +168,394 @@ static void drawGlyph(MusicGlyph g, NSRect r, int hex) {
             }
             return;
         }
-        case MGShuffle: {
-            [p moveToPoint:NSMakePoint(cx - 6, cy - 4)];
-            [p lineToPoint:NSMakePoint(cx - 2, cy - 4)];
-            [p lineToPoint:NSMakePoint(cx + 2, cy + 4)];
-            [p lineToPoint:NSMakePoint(cx + 6, cy + 4)];
-            [p moveToPoint:NSMakePoint(cx - 6, cy + 4)];
-            [p lineToPoint:NSMakePoint(cx - 2, cy + 4)];
-            [p lineToPoint:NSMakePoint(cx + 2, cy - 4)];
-            [p lineToPoint:NSMakePoint(cx + 6, cy - 4)];
-            strokePath(p, hex, 1.5);
-            return;
-        }
-        case MGRepeat: {
-            NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 6, cy - 4.5, 12, 9)
-                                                                xRadius:3 yRadius:3];
-            strokePath(box, hex, 1.5);
-            LMLine(cx + 3, cy - 7, cx + 6, cy - 4.5, hex, 1.5);
-            return;
-        }
-        case MGVolume:
-        case MGMute: {
-            [p moveToPoint:NSMakePoint(cx - 6, cy - 2.5)];
-            [p lineToPoint:NSMakePoint(cx - 2.5, cy - 2.5)];
-            [p lineToPoint:NSMakePoint(cx + 1, cy - 5.5)];
-            [p lineToPoint:NSMakePoint(cx + 1, cy + 5.5)];
-            [p lineToPoint:NSMakePoint(cx - 2.5, cy + 2.5)];
-            [p lineToPoint:NSMakePoint(cx - 6, cy + 2.5)];
-            [p closePath];
-            [LMColor(hex) setFill];
-            [p fill];
-            if (g == MGVolume) {
-                NSBezierPath *arc = [NSBezierPath bezierPath];
-                [arc moveToPoint:NSMakePoint(cx + 3.5, cy - 3.5)];
-                [arc curveToPoint:NSMakePoint(cx + 3.5, cy + 3.5)
-                    controlPoint1:NSMakePoint(cx + 6.5, cy - 1.5)
-                    controlPoint2:NSMakePoint(cx + 6.5, cy + 1.5)];
-                strokePath(arc, hex, 1.5);
-            } else {
-                LMLine(cx + 3, cy - 3, cx + 7, cy + 3, hex, 1.6);
-                LMLine(cx + 7, cy - 3, cx + 3, cy + 3, hex, 1.6);
-            }
-            return;
-        }
-        case MGFolder: {
-            NSBezierPath *f = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 6.5, cy - 4, 13, 9)
-                                                              xRadius:2 yRadius:2];
-            strokePath(f, hex, 1.4);
-            LMLine(cx - 6, cy - 5.5, cx - 1, cy - 5.5, hex, 1.6);
-            return;
-        }
-        case MGPlus: {
-            LMLine(cx - 5, cy, cx + 5, cy, hex, 1.8);
-            LMLine(cx, cy - 5, cx, cy + 5, hex, 1.8);
-            return;
-        }
-        case MGInfo: {
-            NSBezierPath *c = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 6, cy - 6, 12, 12)];
-            strokePath(c, hex, 1.5);
-            LMLine(cx, cy - 1, cx, cy + 3.5, hex, 1.6);
-            fillInk(NSMakeRect(cx - 1, cy - 4, 2, 2), hex, 1.0);
-            return;
-        }
-        case MGHeart: {
-            [p moveToPoint:NSMakePoint(cx, cy + 5)];
-            [p curveToPoint:NSMakePoint(cx - 5.5, cy - 1.5)
-              controlPoint1:NSMakePoint(cx - 5, cy + 2)
-              controlPoint2:NSMakePoint(cx - 6.5, cy - 0.5)];
-            [p curveToPoint:NSMakePoint(cx, cy - 2.5)
-              controlPoint1:NSMakePoint(cx - 4.5, cy - 5)
-              controlPoint2:NSMakePoint(cx - 1, cy - 5)];
-            [p curveToPoint:NSMakePoint(cx + 5.5, cy - 1.5)
-              controlPoint1:NSMakePoint(cx + 1, cy - 5)
-              controlPoint2:NSMakePoint(cx + 4.5, cy - 5)];
-            [p curveToPoint:NSMakePoint(cx, cy + 5)
-              controlPoint1:NSMakePoint(cx + 6.5, cy - 0.5)
-              controlPoint2:NSMakePoint(cx + 5, cy + 2)];
-            strokePath(p, hex, 1.4);
-            return;
-        }
-        case MGSort: {
-            LMLine(cx - 5, cy - 3.5, cx + 5, cy - 3.5, hex, 1.5);
-            LMLine(cx - 5, cy, cx + 2.5, cy, hex, 1.5);
-            LMLine(cx - 5, cy + 3.5, cx, cy + 3.5, hex, 1.5);
-            return;
-        }
-        case MGExport: {
-            LMLine(cx, cy + 3, cx, cy - 5.5, hex, 1.6);
-            LMLine(cx - 3.5, cy - 2.5, cx, cy - 5.5, hex, 1.6);
-            LMLine(cx + 3.5, cy - 2.5, cx, cy - 5.5, hex, 1.6);
-            LMLine(cx - 5.5, cy + 5, cx + 5.5, cy + 5, hex, 1.6);
-            return;
-        }
     }
 }
 
-// ============================================================================
-// Reusable Pill Button
-// ============================================================================
-
-@interface LMPillButton : NSView {
-    NSString *label;
-    MusicGlyph glyph;
-    BOOL hasGlyph;
-    BOOL primary;
-    BOOL circular;
-    BOOL toggled;
-    BOOL pressed;
-    id target;
-    SEL action;
+@interface MusicList : LMRowList {
+@public
+    LMMusicController *c;
+    BOOL side, albums, artists;
+    NSArray *items;
+    LMCollectionLayout grid;
 }
-- (id)initWithFrame:(NSRect)f label:(NSString *)lbl glyph:(MusicGlyph)g hasGlyph:(BOOL)hg
-            primary:(BOOL)prim target:(id)t action:(SEL)a;
-- (void)setCircular:(BOOL)c;
-- (void)setToggled:(BOOL)t;
-- (void)setGlyph:(MusicGlyph)g;
-- (void)setLabel:(NSString *)lbl;
+- (void)fit:(NSSize)size;
+- (NSString *)selected;
 @end
 
-@implementation LMPillButton
-- (id)initWithFrame:(NSRect)f label:(NSString *)lbl glyph:(MusicGlyph)g hasGlyph:(BOOL)hg
-            primary:(BOOL)prim target:(id)t action:(SEL)a {
-    self = [super initWithFrame:f];
-    if (!self) return nil;
-    label = [lbl copy];
-    glyph = g;
-    hasGlyph = hg;
-    primary = prim;
-    target = t;
-    action = a;
-    return self;
+@implementation MusicList
+- (void)dealloc { [items release]; [super dealloc]; }
+- (NSString *)selected {
+    NSUInteger i = [[rowSelection indexes] firstIndex];
+    return i<[items count] ? [[rowSelection keys] objectAtIndex:i] : nil;
 }
-- (void)dealloc { [label release]; [super dealloc]; }
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (BOOL)acceptsFirstResponder { return YES; }
-- (void)setCircular:(BOOL)c { circular = c; [self setNeedsDisplay:YES]; }
-- (void)setToggled:(BOOL)t { toggled = t; [self setNeedsDisplay:YES]; }
-- (void)setGlyph:(MusicGlyph)g { glyph = g; hasGlyph = YES; [self setNeedsDisplay:YES]; }
-- (void)setLabel:(NSString *)lbl { [label release]; label = [lbl copy]; [self setNeedsDisplay:YES]; }
-
-- (void)drawRect:(NSRect)dirty {
-    NSRect b = [self bounds];
-    CGFloat radius = circular ? NSHeight(b) * 0.5 : 8.0;
-    int bg = kWhite, border = kHair, fg = kInk;
-    if (primary) {
-        bg = pressed ? kBlueDark : kBlue;
-        border = -1;
-        fg = kWhite;
-    } else if (toggled) {
-        bg = kBlueSoft;
-        border = 0xbfd4fc;
-        fg = kBlue;
-    } else if (pressed) {
-        bg = 0xe9eef8;
-        border = 0xc5d0e6;
+- (void)fit:(NSSize)size {
+    CGFloat gap = side ? LMSpace2 : LMPageInset(size.width);
+    CGFloat w = MAX(1,size.width-gap*2), s = c->scale;
+    NSUInteger cols = albums ? MAX(1,floor((w+gap)/(LMLayoutNavigationMin*s+gap))) : 1;
+    CGFloat cell = floor((w+gap)/cols)-gap;
+    CGFloat height = albums ? cell+ceil(LMSpace10*s) : ceil((side?LMSizeRow:LMSpace9+LMSpace2)*s);
+    grid = (LMCollectionLayout){{gap,side?LMSpace8:LMSpace2},{cell+gap,height},{cell,height},cols,[items count]};
+    [self setFrameSize:NSMakeSize(size.width,MAX(size.height,grid.origin.y+
+        ((grid.count+cols-1)/cols)*height + (side?LMSpace9:LMSpace2)))];
+}
+- (NSRect)rectForRow:(NSUInteger)i {
+    NSRect r = LMCollectionRect(grid,i);
+    if (side && i>=4) r.origin.y += LMSpace9;
+    return r;
+}
+- (BOOL)lumenAccessibilityIsGrid { return albums; }
+- (NSString *)accessibilityLabel { return side ? @"Library" : c->sectionName; }
+- (BOOL)current:(NSUInteger)i {
+    if (side || albums || artists || ![c->engine isPlaying]) return NO;
+    if (c->activeSection==LMViewQueue)
+        return c->queueIndex>=0 && [[c->visibleIDs objectAtIndex:i] isEqual:[c->queueIDs objectAtIndex:c->queueIndex]];
+    return [items objectAtIndex:i]==[c->engine currentTrack];
+}
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    id item = [items objectAtIndex:i];
+    if (side) return item;
+    if (albums) return [NSString stringWithFormat:@"%@, %@",[item album],[item artist]];
+    if (artists) return [item artist];
+    return [NSString stringWithFormat:@"%lu. %@, %@, %@, %@%@%@",(unsigned long)i+1,
+        [item title],[item artist],[item album],[item formattedDuration],
+        [item isFavorite]?@", Favorite":@"",[self current:i]?@", Playing":@""];
+}
+- (BOOL)selectRow:(NSUInteger)i {
+    if (i==NSNotFound) {
+        [self publishRows:[rowSelection keys] selected:nil];
+        if (!side) [c selectTrack:nil];
+        return YES;
     }
-    drawOutlineRect(b, bg, border, radius);
-
-    if (hasGlyph && ![label length]) {
-        drawGlyph(glyph, NSInsetRect(b, 6, 6), fg);
-    } else if (hasGlyph) {
-        drawGlyph(glyph, NSMakeRect(10, (NSHeight(b) - 16) * 0.5, 16, 16), fg);
-        LMLabel(label, 30, (NSHeight(b) - 17) * 0.5, NSWidth(b) - 38, 12.5, YES, fg);
-    } else if ([label length]) {
-        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(12.5, YES), NSFontAttributeName, LMColor(fg), NSForegroundColorAttributeName, nil];
-        NSSize sz = [label sizeWithAttributes:attrs];
-        LMLabel(label, MAX(8, (NSWidth(b) - sz.width) * 0.5), (NSHeight(b) - 17) * 0.5,
-                NSWidth(b) - 16, 12.5, YES, fg);
+    if (i>=[items count]) return NO;
+    if (side) {
+        BOOL keepHere=c->navigation;
+        if (i<4) [c selectSection:i];
+        else [c selectPlaylist:[[c->library playlists] objectAtIndex:i-4]];
+        if (keepHere) { c->navigation=YES; [c layoutViews]; }
+    } else {
+        [self publishRows:[rowSelection keys] selected:[[rowSelection keys] objectAtIndex:i]];
+        [c selectTrack:(albums||artists) ? nil : [items objectAtIndex:i]];
     }
-}
-
-- (void)mouseDown:(NSEvent *)e { pressed = YES; [self setNeedsDisplay:YES]; }
-- (void)mouseUp:(NSEvent *)e {
-    BOOL was = pressed;
-    pressed = NO;
-    [self setNeedsDisplay:YES];
-    NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
-    if (was && NSPointInRect(p, [self bounds]) && target && action) {
-        [target performSelector:action withObject:self];
-    }
-}
-@end
-
-// ============================================================================
-// Surface View (Header hit-test aware for LumenHeader drag/maximize)
-// ============================================================================
-
-@interface LMSurfaceView : NSView {
-    LMMusicController *controller;
-}
-- (id)initWithFrame:(NSRect)f controller:(LMMusicController *)ctrl;
-@end
-
-@implementation LMSurfaceView
-- (id)initWithFrame:(NSRect)f controller:(LMMusicController *)ctrl {
-    self = [super initWithFrame:f];
-    if (!self) return nil;
-    controller = ctrl;
-    return self;
-}
-- (BOOL)isFlipped { return YES; }
-
-- (BOOL)ownsHeaderPoint:(NSPoint)point {
-    // Allow header subviews (search field, buttons) on the right side to receive clicks
-    for (NSView *sub in [self subviews]) {
-        if ([sub isHidden]) continue;
-        if ([NSStringFromClass([sub class]) isEqualToString:@"LumenHeader"]) continue;
-        if (NSPointInRect(point, [sub frame]) && NSMinY([sub frame]) < kHeaderH) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
-- (void)drawRect:(NSRect)dirty {
-    NSRect b = [self bounds];
-    LMFill(b, kCanvasBg, 0);
-    // Top unified header bar strip
-    LMFill(NSMakeRect(0, 0, NSWidth(b), kHeaderH), kWhite, 0);
-    // Sidebar background behind header-left seamlessly
-    LMFill(NSMakeRect(0, 0, kSidebarW, NSHeight(b) - kTransportH), kSidebarBg, 0);
-    // Hairlines
-    LMLine(kSidebarW, 0, kSidebarW, NSHeight(b) - kTransportH, kHair, 1.0);
-    LMLine(kSidebarW, kHeaderH, NSWidth(b), kHeaderH, kHair, 1.0);
-
-    // Standalone app title fallback when LumenHeader is not active
-    if (!LMHeaderClass()) {
-        drawGlyph(MGNote, NSMakeRect(16, 20, 18, 18), kBlue);
-        LMLabel(@"Music", 40, 20, 140, 14, YES, kInk);
-    }
-
-    // Subtle status toast in header center-left when present
-    NSString *toast = [controller statusToast];
-    if ([toast length]) {
-        CGFloat tx = kSidebarW + 18;
-        CGFloat tw = MIN(310, NSWidth(b) - kSidebarW - 430);
-        if (tw > 120) {
-            drawOutlineRect(NSMakeRect(tx, 16, tw, 28), kBlueSoft, 0xc7dbff, 14);
-            LMLabel(toast, tx + 12, 22, tw - 24, 11.5, YES, kBlue);
-        }
-    }
-}
-@end
-
-// ============================================================================
-// Sidebar View
-// ============================================================================
-
-// The engine keeps the raw driver name for logs.
-static NSString *friendlyOutputName(NSString *driver) {
-    if (![driver length]) return @"Ready";
-    if ([driver rangeOfString:@"null" options:NSCaseInsensitiveSearch].location != NSNotFound) return @"System Output";
-    return driver;
-}
-
-@interface LMSidebarView : NSView {
-    LMMusicController *controller;
-}
-- (id)initWithFrame:(NSRect)f controller:(LMMusicController *)ctrl;
-@end
-
-@implementation LMSidebarView
-- (id)initWithFrame:(NSRect)f controller:(LMMusicController *)ctrl {
-    self = [super initWithFrame:f];
-    if (!self) return nil;
-    controller = ctrl;
-    return self;
-}
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (BOOL)acceptsFirstResponder { return YES; }
-
-- (CGFloat)libraryTopY { return 72.0; }
-- (CGFloat)playlistsHeaderY { return [self libraryTopY] + 4 * 34.0 + 22.0; }
-
-- (void)drawRect:(NSRect)dirty {
-    NSRect b = [self bounds];
-    CGFloat w = NSWidth(b), h = NSHeight(b);
-
-    CGFloat y = [self libraryTopY];
-    LMLabel(@"LIBRARY", 18, y - 18, 160, 10.5, YES, kMuted);
-
-    NSArray *libTitles = [NSArray arrayWithObjects:@"All Songs", @"Albums", @"Artists", @"Up Next", nil];
-    MusicGlyph libGlyphs[4] = { MGNote, MGAlbums, MGArtist, MGQueue };
-    LMViewSection secs[4] = { LMViewAllSongs, LMViewAlbums, LMViewArtists, LMViewQueue };
-    NSUInteger counts[4] = {
-        [[[controller library] allTracks] count],
-        [[[controller library] albumGroupsFromTracks:nil] count],
-        [[[controller library] artistGroupsFromTracks:nil] count],
-        [[controller playbackQueue] count]
-    };
-
-    for (int i = 0; i < 4; i++) {
-        BOOL active = ([controller activeSection] == secs[i]);
-        NSRect row = NSMakeRect(10, y + i * 34.0, w - 20, 30);
-        if (active) {
-            LMFill(row, kBlueSoft, 8.0);
-        }
-        int fg = active ? kBlue : kInk;
-        drawGlyph(libGlyphs[i], NSMakeRect(20, NSMinY(row) + 7, 16, 16), active ? kBlue : kMuted);
-        LMLabel([libTitles objectAtIndex:i], 44, NSMinY(row) + 7, w - 92, 13, active, fg);
-        NSString *cnt = [NSString stringWithFormat:@"%lu", (unsigned long)counts[i]];
-        LMLabel(cnt, w - 42, NSMinY(row) + 8, 26, 11.5, YES, active ? kBlue : kMuted);
-    }
-
-    // Playlists section
-    CGFloat py = [self playlistsHeaderY];
-    LMLabel(@"PLAYLISTS", 18, py, 140, 10.5, YES, kMuted);
-    // Small "+" button at right of PLAYLISTS header
-    NSRect addR = NSMakeRect(w - 34, py - 3, 20, 20);
-    drawOutlineRect(addR, kWhite, kHair, 6.0);
-    drawGlyph(MGPlus, NSInsetRect(addR, 4, 4), kBlue);
-
-    NSArray *pls = [[controller library] playlists];
-    CGFloat listY = py + 24.0;
-    for (NSUInteger i = 0; i < [pls count]; i++) {
-        LMPlaylist *pl = [pls objectAtIndex:i];
-        CGFloat ry = listY + i * 34.0;
-        if (ry + 34 > h - 82) break;
-        BOOL active = ([controller activeSection] == LMViewPlaylist && [controller activePlaylist] == pl);
-        NSRect row = NSMakeRect(10, ry, w - 20, 30);
-        if (active) LMFill(row, kBlueSoft, 8.0);
-        int fg = active ? kBlue : kInk;
-        drawGlyph(MGPlaylist, NSMakeRect(20, ry + 7, 16, 16), active ? kBlue : kMuted);
-        LMLabel([pl name], 44, ry + 7, w - 90, 12.5, active, fg);
-        NSString *cnt = [NSString stringWithFormat:@"%lu", (unsigned long)[[pl tracks] count]];
-        LMLabel(cnt, w - 42, ry + 8, 26, 11.5, YES, active ? kBlue : kMuted);
-    }
-
-    // Bottom Audio Engine & Library Info Card
-    NSRect card = NSMakeRect(12, h - 74, w - 24, 62);
-    drawOutlineRect(card, kWhite, kHair, 10.0);
-    LMAudioEngine *eng = [controller engine];
-    BOOL isNull = [eng isUsingNullFallback];
-    int dotColor = [eng isPlaying] ? kGreen : (isNull ? kAmber : kBlue);
-    LMFill(NSMakeRect(22, NSMinY(card) + 14, 8, 8), dotColor, 4.0);
-    LMLabel(@"AUDIO OUTPUT", 36, NSMinY(card) + 10, w - 60, 10, YES, kMuted);
-    LMLabel(friendlyOutputName([eng activeDriverName]), 22, NSMinY(card) + 25, w - 44, 12, YES, kInk);
-    double totalSec = 0;
-    for (LMTrack *t in [[controller library] allTracks]) totalSec += [t duration];
-    NSString *summary = [NSString stringWithFormat:@"%lu tracks • %@",
-        (unsigned long)[[[controller library] allTracks] count], LMFormatDuration(totalSec)];
-    LMLabel(summary, 22, NSMinY(card) + 42, w - 44, 11, NO, kMuted);
-}
-
-- (void)mouseDown:(NSEvent *)e {
-    NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
-    CGFloat w = NSWidth([self bounds]);
-    CGFloat y = [self libraryTopY];
-    LMViewSection secs[4] = { LMViewAllSongs, LMViewAlbums, LMViewArtists, LMViewQueue };
-    for (int i = 0; i < 4; i++) {
-        NSRect row = NSMakeRect(10, y + i * 34.0, w - 20, 30);
-        if (NSPointInRect(p, row)) {
-            [controller selectSection:secs[i]];
-            return;
-        }
-    }
-
-    CGFloat py = [self playlistsHeaderY];
-    NSRect addR = NSMakeRect(w - 38, py - 6, 28, 26);
-    if (NSPointInRect(p, addR)) {
-        [controller showNewPlaylistPrompt:self];
-        return;
-    }
-
-    NSArray *pls = [[controller library] playlists];
-    CGFloat listY = py + 24.0;
-    for (NSUInteger i = 0; i < [pls count]; i++) {
-        NSRect row = NSMakeRect(10, listY + i * 34.0, w - 20, 30);
-        if (NSPointInRect(p, row)) {
-            [controller selectPlaylist:[pls objectAtIndex:i]];
-            return;
-        }
-    }
-}
-@end
-
-// ============================================================================
-// Main Stage View (Hero Card + Track Table / Albums Grid / Artists Grid)
-// ============================================================================
-
-@interface LMStageView : NSView {
-    LMMusicController *controller;
-}
-- (id)initWithFrame:(NSRect)f controller:(LMMusicController *)ctrl;
-- (CGFloat)preferredHeightForWidth:(CGFloat)w;
-@end
-
-@implementation LMStageView
-- (id)initWithFrame:(NSRect)f controller:(LMMusicController *)ctrl {
-    self = [super initWithFrame:f];
-    if (!self) return nil;
-    controller = ctrl;
-    return self;
-}
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (BOOL)acceptsFirstResponder { return YES; }
-
-- (BOOL)showingTrackTable {
-    LMViewSection sec = [controller activeSection];
-    if (sec == LMViewAlbums && ![[controller selectedAlbumFilter] length]) return NO;
-    if (sec == LMViewArtists && ![[controller selectedArtistFilter] length]) return NO;
     return YES;
 }
-
-- (CGFloat)preferredHeightForWidth:(CGFloat)w {
-    if ([self showingTrackTable]) {
-        NSArray *tracks = [controller visibleTracks];
-        return MAX(520.0, 176.0 + 34.0 + [tracks count] * 46.0 + 36.0);
-    }
-    if ([controller activeSection] == LMViewAlbums) {
-        NSArray *albums = [[controller library] albumGroupsFromTracks:[controller visibleTracks]];
-        NSInteger cols = MAX(2, (NSInteger)((w - 48) / 202.0));
-        NSInteger rows = ([albums count] + cols - 1) / cols;
-        return MAX(520.0, 74.0 + rows * 252.0 + 36.0);
-    }
-    NSArray *artists = [[controller library] artistGroupsFromTracks:[controller visibleTracks]];
-    NSInteger cols = MAX(2, (NSInteger)((w - 48) / 236.0));
-    NSInteger rows = ([artists count] + cols - 1) / cols;
-    return MAX(520.0, 74.0 + rows * 114.0 + 36.0);
+- (BOOL)activateRow:(NSUInteger)i {
+    if (![self selectRow:i]) return NO;
+    if (side) {
+        c->navigation = NO; [c layoutViews]; [[self window] makeFirstResponder:c->stageView];
+    } else if (albums) [c openAlbum:[[items objectAtIndex:i] album]];
+    else if (artists) [c openArtist:[[items objectAtIndex:i] artist]];
+    else [c playTrack:[items objectAtIndex:i] inContext:c->tracks];
+    return YES;
 }
-
-- (NSRect)heroPlayBtnRect { return NSMakeRect(160, 108, 96, 32); }
-- (NSRect)heroShuffleBtnRect { return NSMakeRect(266, 108, 98, 32); }
-- (NSRect)heroThirdBtnRect { return NSMakeRect(374, 108, 118, 32); }
-- (NSRect)backPillRect { return NSMakeRect(24, 16, 102, 26); }
-
-- (void)drawFormatPill:(NSString *)fmt atRect:(NSRect)r {
-    int bg = kBlueSoft, fg = kBlue;
-    if ([fmt isEqualToString:@"OGG"] || [fmt isEqualToString:@"OPUS"]) {
-        bg = kGreenSoft; fg = kGreen;
-    } else if ([fmt isEqualToString:@"WAV"] || [fmt isEqualToString:@"AIFF"]) {
-        bg = 0xebeff7; fg = 0x475569;
-    } else if ([fmt isEqualToString:@"MP3"]) {
-        bg = kAmberSoft; fg = kAmber;
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    for (NSUInteger i=0;i<grid.count;i++) {
+        if (!NSPointInRect(p,[self rectForRow:i])) continue;
+        [self lumenAccessibilityFocusAtIndex:i];
+        if (side || [event clickCount]==2) [self activateRow:i];
+        else [self selectRow:i];
+        return;
     }
-    LMFill(r, bg, 6.0);
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [event charactersIgnoringModifiers];
+    unichar k = [chars length] ? [chars characterAtIndex:0] : 0;
+    if (k==' ' && !side && !albums && !artists) {
+        if (![event isARepeat]) [c togglePlayPause:self];
+        return;
+    }
+    if (!side && c->activeSection==LMViewQueue) {
+        if (k==NSDeleteCharacter || k==NSDeleteFunctionKey) { [c removeEntry:self]; return; }
+        if ([event modifierFlags]&NSAlternateKeyMask) {
+            if (k==NSUpArrowFunctionKey) { [c moveUp:self]; return; }
+            if (k==NSDownArrowFunctionKey) { [c moveDown:self]; return; }
+        }
+    }
+    if (albums && k>=NSUpArrowFunctionKey && k<=NSRightArrowFunctionKey) {
+        NSUInteger n = LMCollectionMove(grid,[rowSelection focusIndex],k);
+        if ([self lumenAccessibilityFocusAtIndex:n]) [self selectRow:n];
+        return;
+    }
+    [super keyDown:event];
+}
+- (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
-    if (p.dark && fg == kBlue) {
-        // accentText is tuned for cards, not for the accent-tinted badge.
-        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(10.5, YES), NSFontAttributeName,
-            LMRawColor(LMAccentForSurfaceText(p.accent, p.accentSoft, YES)), NSForegroundColorAttributeName, nil];
-        [LMFit(fmt ?: @"AUDIO", NSWidth(r) - 10, attrs)
-            drawInRect:NSMakeRect(NSMinX(r) + 7, NSMinY(r) + 3, NSWidth(r) - 10, 16.5) withAttributes:attrs];
-        return;
+    CGFloat s = c->scale, body = LMTypeLabelSize*s, small = LMTypeCaptionSize*s;
+    [LMRawColor(side?p.sidebarBg:p.canvas) set]; NSRectFill(dirty);
+    if (side) {
+        label(@"Library",NSMakeRect(20,4,180,32),body,YES,p.mutedStrong);
+        label(@"Playlists",NSMakeRect(20,grid.origin.y+4*grid.stride.height+12,180,32),body,YES,p.mutedStrong);
+    } else if (![items count]) {
+        label([c->searchQuery length]?@"No matches · Esc to clear":@"No songs here",
+            NSInsetRect([self visibleRect],LMSpace4,0),body,NO,p.mutedStrong);
     }
-    LMLabel(fmt ?: @"AUDIO", NSMinX(r) + 7, NSMinY(r) + 3, NSWidth(r) - 10, 10.5, YES, fg);
-}
-
-- (void)drawHeroCardWidth:(CGFloat)w tracks:(NSArray *)tracks {
-    BOOL hasBack = ([[controller selectedAlbumFilter] length] > 0
-                    || [[controller selectedArtistFilter] length] > 0);
-    CGFloat topY = hasBack ? 50.0 : 20.0;
-    if (hasBack) {
-        NSRect br = [self backPillRect];
-        drawOutlineRect(br, kWhite, kHair, 7.0);
-        LMLabel(@"← Back", NSMinX(br) + 14, NSMinY(br) + 5, 80, 12, YES, kBlue);
-    }
-
-    NSRect card = NSMakeRect(24, topY, w - 48, 134);
-    drawOutlineRect(card, kWhite, kHair, 14.0);
-
-    NSString *title = @"All Songs";
-    NSString *subtitle = @"Local Music Library";
-    NSString *artKey = @"Northern Lights";
-    if ([[controller selectedAlbumFilter] length]) {
-        title = [controller selectedAlbumFilter];
-        artKey = title;
-        LMTrack *first = [tracks count] ? [tracks objectAtIndex:0] : nil;
-        subtitle = first ? [NSString stringWithFormat:@"%@ • %ld",
-            [first artist], (long)[first year]] : @"Album";
-    } else if ([[controller selectedArtistFilter] length]) {
-        title = [controller selectedArtistFilter];
-        artKey = title;
-        subtitle = @"Artist";
-    } else if ([controller activeSection] == LMViewQueue) {
-        title = @"Up Next Queue";
-        subtitle = @"Active playback sequence";
-        artKey = [[controller engine] currentTrack] ? [[[controller engine] currentTrack] album] : @"Queue";
-    } else if ([controller activeSection] == LMViewPlaylist && [controller activePlaylist]) {
-        title = [[controller activePlaylist] name];
-        artKey = title;
-        subtitle = @"Saved Playlist (M3U / PLS)";
-    } else if ([[controller engine] currentTrack]) {
-        artKey = [[[controller engine] currentTrack] album];
-    }
-
-    double totalSec = 0;
-    for (LMTrack *t in tracks) totalSec += [t duration];
-    NSString *stats = [NSString stringWithFormat:@"%@  •  %lu %@  •  %@",
-        subtitle, (unsigned long)[tracks count],
-        [tracks count] == 1 ? @"track" : @"tracks",
-        LMFormatDuration(totalSec)];
-
-    drawAlbumArtwork(NSMakeRect(42, topY + 18, 98, 98), artKey, 12.0);
-    LMLabel(title, 160, topY + 22, w - 210, 22, YES, kInk);
-    LMLabel(stats, 160, topY + 54, w - 210, 12.5, NO, kMuted);
-
-    // Hero buttons
-    CGFloat btnY = topY + 88;
-    NSRect playR = NSMakeRect(160, btnY, 96, 32);
-    LMFill(playR, kBlue, 8.0);
-    drawGlyph(MGPlay, NSMakeRect(NSMinX(playR) + 12, btnY + 8, 16, 16), kWhite);
-    LMLabel(@"Play All", NSMinX(playR) + 33, btnY + 8, 58, 12.5, YES, kWhite);
-
-    NSRect shufR = NSMakeRect(266, btnY, 98, 32);
-    drawOutlineRect(shufR, kWhite, kHair, 8.0);
-    drawGlyph(MGShuffle, NSMakeRect(NSMinX(shufR) + 10, btnY + 8, 16, 16), kInk);
-    LMLabel(@"Shuffle", NSMinX(shufR) + 32, btnY + 8, 60, 12.5, YES, kInk);
-
-    NSRect thirdR = NSMakeRect(374, btnY, 134, 32);
-    drawOutlineRect(thirdR, kWhite, kHair, 8.0);
-    if ([controller activeSection] == LMViewPlaylist && [controller activePlaylist]) {
-        drawGlyph(MGExport, NSMakeRect(NSMinX(thirdR) + 10, btnY + 8, 16, 16), kInk);
-        LMLabel(@"Export M3U", NSMinX(thirdR) + 32, btnY + 8, 96, 12.5, YES, kInk);
-    } else {
-        NSString *sortNames[] = { @"Sort: Album", @"Sort: Title", @"Sort: Artist", @"Sort: Time" };
-        drawGlyph(MGSort, NSMakeRect(NSMinX(thirdR) + 10, btnY + 8, 16, 16), kInk);
-        LMLabel(sortNames[[controller sortMode]], NSMinX(thirdR) + 32, btnY + 8, 96, 12.5, YES, kInk);
-    }
-}
-
-- (void)drawRect:(NSRect)dirty {
-    NSRect b = [self bounds];
-    CGFloat w = NSWidth(b);
-    LMFill(b, kCanvasBg, 0);
-
-    if ([self showingTrackTable]) {
-        NSArray *tracks = [controller visibleTracks];
-        BOOL hasBack = ([[controller selectedAlbumFilter] length] > 0
-                        || [[controller selectedArtistFilter] length] > 0);
-        [self drawHeroCardWidth:w tracks:tracks];
-
-        CGFloat tableY = (hasBack ? 50.0 : 20.0) + 152.0;
-        NSRect container = NSMakeRect(24, tableY, w - 48, MAX(80, 34.0 + [tracks count] * 46.0));
-        drawOutlineRect(container, kWhite, kHair, 12.0);
-
-        // Column headers
-        CGFloat colNum = 40;
-        CGFloat colTitle = 76;
-        CGFloat colTime = w - 82;
-        CGFloat colAct = w - 134;
-        CGFloat colFmt = w - 196;
-        CGFloat colAlbum = MAX(colTitle + 180, (colTitle + colFmt) * 0.54);
-
-        LMLabel(@"#", colNum, tableY + 10, 24, 10.5, YES, kMuted);
-        LMLabel(@"TITLE & ARTIST", colTitle, tableY + 10, colAlbum - colTitle - 10, 10.5, YES, kMuted);
-        LMLabel(@"ALBUM", colAlbum, tableY + 10, colFmt - colAlbum - 10, 10.5, YES, kMuted);
-        LMLabel(@"FORMAT", colFmt, tableY + 10, 56, 10.5, YES, kMuted);
-        LMLabel(@"TIME", colTime, tableY + 10, 44, 10.5, YES, kMuted);
-        LMLine(24, tableY + 33, w - 24, tableY + 33, kHair, 1.0);
-
-        if (![tracks count]) {
-            LMLabel(@"No matching tracks in this view. Click + Folder to import audio files.",
-                    48, tableY + 52, w - 96, 13, NO, kMuted);
-            return;
+    if (side && [c->engine currentTrack]) {
+        CGFloat width=MIN(192,NSWidth([self bounds])-2*LMSpace4);
+        CGFloat y=NSMaxY([self bounds])-width-LMSpace4;
+        if (y>grid.origin.y+grid.count*grid.stride.height+LMSpace10) {
+            NSRect cover=NSMakeRect(round((NSWidth([self bounds])-width)/2),y,width,width);
+            drawAlbumArtwork(cover,[[c->engine currentTrack] album],LMRadiusWindow);
         }
-
-        LMTrack *playing = [[controller engine] currentTrack];
-        BOOL isPlaying = [[controller engine] isPlaying];
-        LMTrack *selected = [controller selectedTrack];
-        NSUInteger tick = [controller animTick];
-
-        for (NSUInteger i = 0; i < [tracks count]; i++) {
-            LMTrack *t = [tracks objectAtIndex:i];
-            CGFloat ry = tableY + 34.0 + i * 46.0;
-            NSRect rowR = NSMakeRect(25, ry, w - 50, 46);
-            BOOL isCurrent = (t == playing);
-            BOOL isSel = (t == selected);
-
-            BOOL lit = isCurrent || isSel;
-            int secondary = lit ? kRowInk : kMuted;
-
-            if (lit) {
-                [LMRawColor(rowHighlight(isCurrent)) setFill];
-                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(26, ry + 1, w - 52, 44)
-                                                 xRadius:6.0 yRadius:6.0] fill];
+    }
+    for (NSUInteger i=0;i<[items count];i++) {
+        NSRect r = [self rectForRow:i];
+        if (!NSIntersectsRect(dirty,r)) continue;
+        [self drawSelectionForRow:i inRect:NSInsetRect(r,0,2)];
+        id item = [items objectAtIndex:i];
+        CGFloat x=NSMinX(r)+LMSpace3, y=NSMidY(r), right=NSMaxX(r)-LMSpace3;
+        BOOL selected = [[rowSelection indexes] containsIndex:i];
+        unsigned ink = selected?p.accentText:p.ink;
+        if (side) {
+            drawGlyph(MIN(i,4),NSMakeRect(x,y-10,20,20),ink);
+            label(item,NSMakeRect(x+28,r.origin.y,right-x-28,r.size.height),body,selected,ink);
+        } else if (albums) {
+            CGFloat a=NSWidth(r)-16;
+            drawAlbumArtwork(NSMakeRect(x-4,r.origin.y+8,a,a),[item album],LMRadiusControl);
+            label([item album],NSMakeRect(x,r.origin.y+a+14,right-x,24*s),body,YES,ink);
+            label([item artist],NSMakeRect(x,r.origin.y+a+14+24*s,right-x,20*s),small,NO,p.mutedStrong);
+        } else if (artists) {
+            drawAlbumArtwork(NSMakeRect(x,y-20,40,40),[item artist],20);
+            label([item artist],NSMakeRect(x+52,y-22*s,right-x-52,24*s),body,YES,ink);
+            label([NSString stringWithFormat:@"%lu songs",(unsigned long)[[item tracks] count]],
+                NSMakeRect(x+52,y+2*s,right-x-52,20*s),small,NO,p.mutedStrong);
+        } else {
+            LMTrack *t = item;
+            if ([self current:i]) drawGlyph(MGPlay,NSMakeRect(x-4,y-10,20,20),p.accentText);
+            else label([NSString stringWithFormat:@"%lu",(unsigned long)i+1],NSMakeRect(x,y-12,28,24),small,NO,p.mutedStrong);
+            x+=28;
+            if (r.size.width>400*s) {
+                drawAlbumArtwork(NSMakeRect(x,y-18,36,36),[t album],LMRadiusSelection); x+=48;
             }
-            if (i + 1 < [tracks count]) {
-                LMLine(40, ry + 45.5, w - 40, ry + 45.5, 0xf0f3f8, 1.0);
+            CGFloat end = right-56*s;
+            label([t formattedDuration],NSMakeRect(end,y-12*s,56*s,24*s),small,NO,p.mutedStrong);
+            if (end-x>500*s) {
+                label([t format],NSMakeRect(end-72*s,y-12*s,64*s,24*s),small,NO,p.mutedStrong);
+                end-=72*s;
             }
-
-            // Track # or live playing bars
-            if (isCurrent && isPlaying) {
-                CGFloat lvl = MAX(0.25f, [[controller engine] rmsLevel] * 2.4f);
-                for (int bar = 0; bar < 3; bar++) {
-                    CGFloat phase = 0.5 + 0.5 * sin((double)(tick + bar * 2) * 0.7);
-                    CGFloat bh = 5.0 + MIN(12.0, 12.0 * lvl * (0.4 + 0.6 * phase));
-                    [LMColorAccentText() setFill];
-                    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(colNum + bar * 4.5, ry + 29 - bh, 3.0, bh)
-                                                     xRadius:1.2 yRadius:1.2] fill];
-                }
-            } else {
-                NSString *num = [t trackNumber] > 0
-                    ? [NSString stringWithFormat:@"%ld", (long)[t trackNumber]]
-                    : [NSString stringWithFormat:@"%lu", (unsigned long)(i + 1)];
-                LMLabel(num, colNum, ry + 14, 28, 12, isCurrent, isCurrent ? kInk : secondary);
+            if (end-x>362*s) {
+                CGFloat a = round(x+(end-x)*.58);
+                label([t album],NSMakeRect(a,y-12*s,end-a-12,24*s),body,NO,p.mutedStrong);
+                end=a;
             }
-
-            // Title & artist
-            LMLabel([t title], colTitle, ry + 7, colAlbum - colTitle - 14, 13, YES, kInk);
-            LMLabel([t artist], colTitle, ry + 24, colAlbum - colTitle - 14, 11.5, NO, secondary);
-
-            // Album
-            LMLabel([t album], colAlbum, ry + 14, colFmt - colAlbum - 12, 12, NO, secondary);
-
-            // Format pill
-            [self drawFormatPill:[t format] atRect:NSMakeRect(colFmt, ry + 13, 46, 20)];
-
-            // Quick favorite & add-to-playlist buttons
-            drawGlyph(MGHeart, NSMakeRect(colAct, ry + 15, 16, 16), [t isFavorite] ? kRed : (lit ? kRowInk : 0xb0bacb));
-            drawGlyph(MGPlus, NSMakeRect(colAct + 24, ry + 15, 16, 16), secondary);
-
-            // Duration
-            LMLabel([t formattedDuration], colTime, ry + 14, 48, 12, NO, isCurrent ? kInk : secondary);
-            (void)rowR;
-        }
-        return;
-    }
-
-    if ([controller activeSection] == LMViewAlbums) {
-        LMLabel(@"Albums", 26, 22, 300, 20, YES, kInk);
-        NSArray *albums = [[controller library] albumGroupsFromTracks:[controller visibleTracks]];
-        LMLabel([NSString stringWithFormat:@"%lu albums in library", (unsigned long)[albums count]],
-                26, 48, 300, 12, NO, kMuted);
-        NSInteger cols = MAX(2, (NSInteger)((w - 48) / 202.0));
-        CGFloat cardW = MIN(204.0, (w - 48.0 - (cols - 1) * 16.0) / cols);
-        for (NSUInteger i = 0; i < [albums count]; i++) {
-            LMAlbumGroup *g = [albums objectAtIndex:i];
-            NSInteger col = i % cols, row = i / cols;
-            CGFloat cx = 24 + col * (cardW + 16);
-            CGFloat cy = 78 + row * 248;
-            NSRect cr = NSMakeRect(cx, cy, cardW, 232);
-            drawOutlineRect(cr, kWhite, kHair, 12.0);
-            drawAlbumArtwork(NSMakeRect(cx + 12, cy + 12, cardW - 24, cardW - 52), [g album], 10.0);
-            CGFloat ty = cy + (cardW - 32);
-            LMLabel([g album], cx + 12, ty, cardW - 24, 13, YES, kInk);
-            LMLabel([g artist], cx + 12, ty + 18, cardW - 24, 11.5, NO, kMuted);
-            NSString *meta = [NSString stringWithFormat:@"%ld • %lu tracks",
-                (long)([g year] ?: 2025), (unsigned long)[[g tracks] count]];
-            LMLabel(meta, cx + 12, ty + 35, cardW - 24, 10.5, NO, kMuted);
-        }
-        return;
-    }
-
-    // Artists Grid
-    LMLabel(@"Artists", 26, 22, 300, 20, YES, kInk);
-    NSArray *artists = [[controller library] artistGroupsFromTracks:[controller visibleTracks]];
-    LMLabel([NSString stringWithFormat:@"%lu artists in library", (unsigned long)[artists count]],
-            26, 48, 300, 12, NO, kMuted);
-    NSInteger cols = MAX(2, (NSInteger)((w - 48) / 236.0));
-    CGFloat cardW = MIN(260.0, (w - 48.0 - (cols - 1) * 16.0) / cols);
-    for (NSUInteger i = 0; i < [artists count]; i++) {
-        LMArtistGroup *g = [artists objectAtIndex:i];
-        NSInteger col = i % cols, row = i / cols;
-        CGFloat cx = 24 + col * (cardW + 16);
-        CGFloat cy = 78 + row * 108;
-        NSRect cr = NSMakeRect(cx, cy, cardW, 92);
-        drawOutlineRect(cr, kWhite, kHair, 12.0);
-        drawAlbumArtwork(NSMakeRect(cx + 14, cy + 16, 60, 60), [g artist], 30.0);
-        LMLabel([g artist], cx + 86, cy + 24, cardW - 98, 14, YES, kInk);
-        NSString *meta = [NSString stringWithFormat:@"%lu %@ • %lu tracks",
-            (unsigned long)[g albumCount], [g albumCount] == 1 ? @"album" : @"albums",
-            (unsigned long)[[g tracks] count]];
-        LMLabel(meta, cx + 86, cy + 46, cardW - 98, 12, NO, kMuted);
-    }
-}
-
-- (void)mouseDown:(NSEvent *)e {
-    NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
-    CGFloat w = NSWidth([self bounds]);
-
-    if ([self showingTrackTable]) {
-        BOOL hasBack = ([[controller selectedAlbumFilter] length] > 0
-                        || [[controller selectedArtistFilter] length] > 0);
-        if (hasBack && NSPointInRect(p, [self backPillRect])) {
-            [controller clearDrilldown];
-            return;
-        }
-        CGFloat topY = hasBack ? 50.0 : 20.0;
-        CGFloat btnY = topY + 88;
-        if (NSPointInRect(p, NSMakeRect(160, btnY, 96, 32))) {
-            [controller playAllVisible:self];
-            return;
-        }
-        if (NSPointInRect(p, NSMakeRect(266, btnY, 98, 32))) {
-            [controller shuffleAllVisible:self];
-            return;
-        }
-        if (NSPointInRect(p, NSMakeRect(374, btnY, 134, 32))) {
-            if ([controller activeSection] == LMViewPlaylist && [controller activePlaylist]) {
-                [controller exportActivePlaylistM3U:self];
-            } else {
-                [controller cycleSortMode:self];
-            }
-            return;
-        }
-
-        CGFloat tableY = topY + 152.0;
-        NSArray *tracks = [controller visibleTracks];
-        CGFloat colAct = w - 134;
-        if (p.y >= tableY + 34.0 && p.x >= 24 && p.x <= w - 24) {
-            NSInteger idx = (NSInteger)((p.y - (tableY + 34.0)) / 46.0);
-            if (idx >= 0 && (NSUInteger)idx < [tracks count]) {
-                LMTrack *t = [tracks objectAtIndex:(NSUInteger)idx];
-                if (p.x >= colAct - 4 && p.x <= colAct + 20) {
-                    [controller toggleFavoriteTrack:t];
-                    return;
-                }
-                if (p.x >= colAct + 20 && p.x <= colAct + 44) {
-                    [controller addTrackToActiveOrFirstPlaylist:t];
-                    return;
-                }
-                [controller selectTrack:t];
-                if ([e clickCount] >= 2) {
-                    [controller playTrack:t inContext:tracks];
-                }
-            }
-        }
-        return;
-    }
-
-    if ([controller activeSection] == LMViewAlbums) {
-        NSArray *albums = [[controller library] albumGroupsFromTracks:[controller visibleTracks]];
-        NSInteger cols = MAX(2, (NSInteger)((w - 48) / 202.0));
-        CGFloat cardW = MIN(204.0, (w - 48.0 - (cols - 1) * 16.0) / cols);
-        for (NSUInteger i = 0; i < [albums count]; i++) {
-            NSInteger col = i % cols, row = i / cols;
-            NSRect cr = NSMakeRect(24 + col * (cardW + 16), 78 + row * 248, cardW, 232);
-            if (NSPointInRect(p, cr)) {
-                [controller openAlbum:[[albums objectAtIndex:i] album]];
-                return;
-            }
-        }
-        return;
-    }
-
-    NSArray *artists = [[controller library] artistGroupsFromTracks:[controller visibleTracks]];
-    NSInteger cols = MAX(2, (NSInteger)((w - 48) / 236.0));
-    CGFloat cardW = MIN(260.0, (w - 48.0 - (cols - 1) * 16.0) / cols);
-    for (NSUInteger i = 0; i < [artists count]; i++) {
-        NSInteger col = i % cols, row = i / cols;
-        NSRect cr = NSMakeRect(24 + col * (cardW + 16), 78 + row * 108, cardW, 92);
-        if (NSPointInRect(p, cr)) {
-            [controller openArtist:[[artists objectAtIndex:i] artist]];
-            return;
+            NSString *title = [t isFavorite] ? [@"♥  " stringByAppendingString:[t title]] : [t title];
+            label(title,NSMakeRect(x,y-21*s,end-x-8,22*s),body,YES,ink);
+            label([t artist],NSMakeRect(x,y+s,end-x-8,20*s),small,NO,p.mutedStrong);
         }
     }
 }
 @end
 
-// ============================================================================
-// Track Metadata Inspector View
-// ============================================================================
-
-@interface LMInspectorView : NSView {
-    LMMusicController *controller;
+@interface PlayerBar : NSView {
+@public
+    LMMusicController *c;
+    LMTransportButton *play, *prev, *next;
+    LMBarButton *shuffle, *repeat, *mute, *show;
+    LMPlaybackTime *time;
+    NSSlider *volume;
+    LMBarField *percent;
+    BOOL narrow, small;
+    LMSpring level;
+    NSTimeInterval requested;
 }
-- (id)initWithFrame:(NSRect)f controller:(LMMusicController *)ctrl;
+- (id)initWithOwner:(LMMusicController *)owner;
+- (void)refresh;
 @end
 
-@implementation LMInspectorView
-- (id)initWithFrame:(NSRect)f controller:(LMMusicController *)ctrl {
-    self = [super initWithFrame:f];
-    if (!self) return nil;
-    controller = ctrl;
+@implementation PlayerBar
+- (BOOL)isFlipped { return YES; }
+- (id)initWithOwner:(LMMusicController *)owner {
+    if (!(self=[super initWithFrame:NSZeroRect])) return nil;
+    c=owner;
+    LMTransportButton **buttons[] = { &prev,&play,&next };
+    SEL commands[] = {@selector(previousTrack:),@selector(togglePlayPause:),@selector(nextTrack:)};
+    for (int i=0;i<3;i++) {
+        LMTransportButton *b = [[[LMTransportButton alloc] initWithFrame:NSZeroRect] autorelease];
+        *buttons[i]=b;
+        [b setTarget:c]; [b setAction:commands[i]]; [self addSubview:b];
+    }
+    shuffle=button(self,c,@selector(toggleShuffle:),@"Shuffle");
+    repeat=button(self,c,@selector(cycleRepeatMode:),@"Repeat");
+    mute=button(self,c,@selector(toggleMute:),@"Mute");
+    show=button(self,c,@selector(raisePlayer:),@"Library");
+    time=[[[LMPlaybackTime alloc] initWithFrame:NSMakeRect(0,0,200,32)] autorelease];
+    [time setToggleAction:@selector(togglePlayPause:)];
+    [time setTarget:self]; [time setAction:@selector(seek:)]; [self addSubview:time];
+    volume=[[[LMTransportSlider alloc] initWithFrame:NSMakeRect(0,0,100,32)] autorelease];
+    [volume setMaxValue:100]; [volume setContinuous:YES]; [volume setToolTip:@"Volume (%)"];
+    [volume setTarget:self]; [volume setAction:@selector(changeVolume:)]; [self addSubview:volume];
+    percent=[[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
+    [percent setTarget:self]; [percent setAction:@selector(changeVolume:)];
+    [percent setToolTip:@"Volume (0–100%)"]; [self addSubview:percent];
     return self;
 }
-- (BOOL)isFlipped { return YES; }
-
+- (void)changeVolume:(id)sender {
+    [c setVolumeLevel:MAX(0,MIN(100,[sender intValue]))/100.f];
+    if (sender==percent) [[self window] makeFirstResponder:time];
+    [self refresh];
+}
+- (void)seek:(id)sender {
+    if ([c->engine seekToSeconds:[time doubleValue]]) [c showToast:[time accessibilityValue]];
+}
+- (void)refresh {
+    BOOL playing=[c->engine isPlaying];
+    [prev setSymbol:LMTransportPrevious name:@"Previous track (Ctrl+[)"];
+    [next setSymbol:LMTransportNext name:@"Next track (Ctrl+])"];
+    [play setSymbol:playing?LMTransportPause:LMTransportPlay name:playing?@"Pause (Ctrl+P)":@"Resume (Ctrl+P)"];
+    [prev setEnabled:[c->playbackQueue count]>0]; [next setEnabled:[c canNext]];
+    [play setEnabled:[c allowed:@selector(togglePlayPause:)]];
+    LMPalette p = LMPaletteCurrent();
+    [shuffle configure:@"Shuffle" label:c->shuffleEnabled?@"✓ Shuffle":@"Shuffle" selected:c->shuffleEnabled palette:p];
+    NSString *mode=c->repeatMode==LMRepeatOne?@"Repeat 1":c->repeatMode==LMRepeatAll?@"Repeat all":@"Repeat";
+    [repeat configure:mode label:mode selected:c->repeatMode!=LMRepeatOff palette:p];
+    NSString *sound=[c->engine isMuted]?@"Unmute":@"Mute";
+    [mute configure:sound label:sound selected:[c->engine isMuted] palette:p];
+    int v=round([c->engine volume]*100);
+    [volume setIntValue:v]; if (![percent currentEditor]) [percent setIntValue:v];
+    [time displaySeconds:[c->engine positionSeconds] duration:[c->engine durationSeconds]
+        identity:[NSNumber numberWithUnsignedInteger:c->generation]];
+    [self setNeedsDisplay:YES];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    CGFloat w=frame.size.width, mid=round(w/2);
+    narrow=w<960; small=w<600;
+    CGFloat y=narrow?48:4, left=narrow?12:round(w*.27), right=w-left;
+    place(play,NSMakeRect(mid-22,y,44,44));
+    place(prev,NSMakeRect(mid-62,y+6,32,32)); place(next,NSMakeRect(mid+30,y+6,32,32));
+    place(shuffle,NSMakeRect(mid-156,y+6,86,32)); place(repeat,NSMakeRect(mid+70,y+6,86,32));
+    place(time,NSMakeRect(left+60,y+44,right-left-120,32));
+    place(mute,small?NSZeroRect:NSMakeRect(w-242,12,72,32));
+    place(volume,small?NSZeroRect:NSMakeRect(w-162,12,88,32));
+    place(percent,small?NSZeroRect:NSMakeRect(w-66,12,46,32));
+    place(show,[self window]==c->mini && c->mini?NSMakeRect(w-90,8,80,32):NSZeroRect);
+}
 - (void)drawRect:(NSRect)dirty {
-    NSRect b = [self bounds];
-    CGFloat w = NSWidth(b);
-    LMFill(b, kWhite, 0);
-    LMLine(0, 0, 0, NSHeight(b), kHair, 1.0);
-
-    LMLabel(@"Track Inspector", 18, 16, w - 36, 14, YES, kInk);
-    LMTrack *t = [controller selectedTrack] ?: [[controller engine] currentTrack];
-    if (!t) {
-        LMLabel(@"Select a track to inspect or edit TagLib metadata.", 18, 48, w - 36, 12, NO, kMuted);
-        return;
-    }
-
-    drawAlbumArtwork(NSMakeRect(18, 44, 62, 62), [t album], 10.0);
-    LMLabel([t title], 92, 48, w - 108, 13, YES, kInk);
-    LMLabel([t artist], 92, 66, w - 108, 11.5, NO, kMuted);
-    NSString *tech = [NSString stringWithFormat:@"%@ • %.1f kHz • %ld ch",
-        [t format], [t sampleRate] / 1000.0, (long)[t channels]];
-    LMLabel(tech, 92, 85, w - 108, 10.5, YES, kBlue);
-
-    NSString *fileMeta = [NSString stringWithFormat:@"%@  •  %ld kbps  •  %@",
-        [t formattedDuration], (long)[t bitrate], [t formattedFileSize]];
-    LMLabel(fileMeta, 18, 116, w - 36, 11, NO, kMuted);
-    LMLine(18, 138, w - 18, 138, kHair, 1.0);
-
-    LMLabel(@"TITLE", 18, 148, w - 36, 10, YES, kMuted);
-    LMLabel(@"ARTIST", 18, 196, w - 36, 10, YES, kMuted);
-    LMLabel(@"ALBUM", 18, 244, w - 36, 10, YES, kMuted);
-    LMLabel(@"GENRE", 18, 292, w - 36, 10, YES, kMuted);
-    LMLabel(@"YEAR", 18, 340, 100, 10, YES, kMuted);
-    LMLabel(@"TRACK #", 142, 340, 100, 10, YES, kMuted);
-
-    NSString *status = [controller inspectorStatus];
-    if ([status length]) {
-        LMLabel(status, 18, 434, w - 36, 11, YES, kGreen);
-    }
-
-    LMLabel(@"FILE", 18, 464, w - 36, 10, YES, kMuted);
-    LMLabel([[t path] lastPathComponent], 18, 480, w - 36, 11, NO, kMuted);
-}
-@end
-
-// ============================================================================
-// Docked Transport Bar View (Now Playing + Scrubber + Volume + Level Meter)
-// ============================================================================
-
-@interface LMTransportView : NSView {
-    LMMusicController *controller;
-    BOOL draggingSeek;
-    BOOL draggingVol;
-}
-- (id)initWithFrame:(NSRect)f controller:(LMMusicController *)ctrl;
-@end
-
-@implementation LMTransportView
-- (id)initWithFrame:(NSRect)f controller:(LMMusicController *)ctrl {
-    self = [super initWithFrame:f];
-    if (!self) return nil;
-    controller = ctrl;
-    return self;
-}
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (BOOL)acceptsFirstResponder { return YES; }
-
-- (NSRect)seekTrackRect {
-    CGFloat w = NSWidth([self bounds]);
-    CGFloat cx = w * 0.5;
-    CGFloat sw = MIN(360.0, MAX(180.0, w - 580.0));
-    return NSMakeRect(cx - sw * 0.5, 53, sw, 6);
-}
-
-- (NSRect)volTrackRect {
-    CGFloat w = NSWidth([self bounds]);
-    return NSMakeRect(w - 176, 36, 86, 6);
-}
-
-- (NSRect)shuffleBtnRect { return NSMakeRect(NSWidth([self bounds]) * 0.5 - 98, 12, 28, 28); }
-- (NSRect)prevBtnRect    { return NSMakeRect(NSWidth([self bounds]) * 0.5 - 62, 12, 28, 28); }
-- (NSRect)playBtnRect    { return NSMakeRect(NSWidth([self bounds]) * 0.5 - 18, 8, 36, 36); }
-- (NSRect)nextBtnRect    { return NSMakeRect(NSWidth([self bounds]) * 0.5 + 34, 12, 28, 28); }
-- (NSRect)repeatBtnRect  { return NSMakeRect(NSWidth([self bounds]) * 0.5 + 70, 12, 28, 28); }
-- (NSRect)muteBtnRect    { return NSMakeRect(NSWidth([self bounds]) - 210, 25, 28, 28); }
-- (NSRect)inspBtnRect    { return NSMakeRect(NSWidth([self bounds]) - 46, 25, 30, 28); }
-
-- (void)drawRect:(NSRect)dirty {
-    NSRect b = [self bounds];
-    CGFloat w = NSWidth(b);
-    LMFill(b, kWhite, 0);
-    LMLine(0, 0, w, 0, kHair, 1.0);
-
-    LMAudioEngine *eng = [controller engine];
-    LMTrack *t = [eng currentTrack];
-
-    // Left: Now playing thumbnail & text
-    if (t) {
-        drawAlbumArtwork(NSMakeRect(16, 16, 46, 46), [t album], 8.0);
-        LMLabel([t title], 74, 19, 190, 13, YES, kInk);
-        LMLabel([NSString stringWithFormat:@"%@ — %@", [t artist], [t album]],
-                74, 38, 190, 11.5, NO, kMuted);
-    } else {
-        drawOutlineRect(NSMakeRect(16, 16, 46, 46), kSidebarBg, kHair, 8.0);
-        drawGlyph(MGNote, NSMakeRect(30, 30, 18, 18), kMuted);
-        LMLabel(@"Not Playing", 74, 21, 180, 13, YES, kMuted);
-        LMLabel(@"Select any track to start", 74, 39, 180, 11.5, NO, kMuted);
-    }
-
-    // Center row 1: Transport buttons
-    BOOL shuf = [controller isShuffleEnabled];
-    if (shuf) LMFill([self shuffleBtnRect], kBlueSoft, 7.0);
-    drawGlyph(MGShuffle, NSInsetRect([self shuffleBtnRect], 6, 6), shuf ? kBlue : kMuted);
-
-    drawGlyph(MGPrev, NSInsetRect([self prevBtnRect], 6, 6), kInk);
-
-    NSRect pr = [self playBtnRect];
-    LMFill(pr, kBlue, 18.0);
-    drawGlyph([eng isPlaying] ? MGPause : MGPlay, NSInsetRect(pr, 9, 9), kWhite);
-
-    drawGlyph(MGNext, NSInsetRect([self nextBtnRect], 6, 6), kInk);
-
-    LMRepeatMode rep = [controller repeatMode];
-    if (rep != LMRepeatOff) LMFill([self repeatBtnRect], kBlueSoft, 7.0);
-    drawGlyph(MGRepeat, NSInsetRect([self repeatBtnRect], 6, 6), rep != LMRepeatOff ? kBlue : kMuted);
-    if (rep == LMRepeatOne) {
-        LMLabel(@"1", NSMaxX([self repeatBtnRect]) - 8, NSMinY([self repeatBtnRect]) + 1, 10, 8.5, YES, kBlue);
-    }
-
-    // Center row 2: Seek Scrubber + elapsed/total time
-    NSRect sr = [self seekTrackRect];
-    double pos = [eng positionSeconds];
-    double dur = [eng durationSeconds];
-    double frac = (dur > 0.01) ? MIN(1.0, MAX(0.0, pos / dur)) : 0.0;
-
-    LMLabel(LMFormatDuration(pos), NSMinX(sr) - 42, 48, 38, 11, NO, kMuted);
-    LMFill(sr, 0xe5eaf3, 3.0);
-    CGFloat fillW = NSWidth(sr) * frac;
-    if (fillW > 1.0) {
-        LMFill(NSMakeRect(NSMinX(sr), NSMinY(sr), fillW, NSHeight(sr)), kBlue, 3.0);
-    }
-    CGFloat knobX = NSMinX(sr) + fillW;
-    drawOutlineRect(NSMakeRect(knobX - 6, NSMidY(sr) - 6, 12, 12), kWhite, kBlue, 6.0);
-    LMLabel(LMFormatDuration(dur), NSMaxX(sr) + 8, 48, 42, 11, NO, kMuted);
-
-    // Subtle real-time audio level meter next to duration
-    CGFloat meterX = NSMaxX(sr) + 52;
-    if (meterX + 26 < NSMinX([self muteBtnRect])) {
-        float lvl = [eng isPlaying] ? MIN(1.0f, [eng peakLevel] * 1.4f) : 0.0f;
-        for (int i = 0; i < 4; i++) {
-            BOOL lit = (lvl >= (i + 1) * 0.20f);
-            CGFloat mh = 5.0 + i * 2.5;
-            LMFill(NSMakeRect(meterX + i * 5.0, 60 - mh, 3.2, mh),
-                   lit ? (i == 3 ? kGreen : kBlue) : 0xe2e7f0, 1.2);
+    LMPalette p=LMPaletteCurrent();
+    [LMRawColor(p.controlBg) set]; NSRectFill(dirty);
+    [LMColorBorder() set]; NSRectFill(NSMakeRect(0,0,NSWidth([self bounds]),1));
+    LMTrack *t=[c->engine currentTrack];
+    CGFloat w=NSWidth([self bounds]), a=narrow?32:56, y=narrow?8:16;
+    if (t) drawAlbumArtwork(NSMakeRect(16,y,a,a),[t album],LMRadiusControl);
+    CGFloat x=16+a+12, end=narrow?w-(small?100:256):NSMinX([time frame])-72;
+    label([t title]?:@"Music",NSMakeRect(x,y,end-x,narrow?18:24),LMTypeLabelSize,YES,p.ink);
+    label([t artist]?:@"Choose a song",NSMakeRect(x,y+(narrow?18:24),end-x,18),LMTypeCaptionSize,NO,p.mutedStrong);
+    NSRect r=[time frame];
+    label(LMPlaybackClock([time doubleValue]),NSMakeRect(NSMinX(r)-54,r.origin.y,52,32),12,NO,p.mutedStrong);
+    label(LMPlaybackClock([time maxValue]),NSMakeRect(NSMaxX(r)+8,r.origin.y,52,32),12,NO,p.mutedStrong);
+    if (!small) label(@"%",NSMakeRect(w-18,12,18,32),12,NO,p.mutedStrong);
+    if (!narrow) {
+        label(c->error?@"Output unavailable":[c->engine activeDriverName],NSMakeRect(w-232,48,142,24),12,NO,p.mutedStrong);
+        if ([c->engine isPlaying] && !LMReducedMotion() && [[self window] isKeyWindow]) {
+            // A single peak meter follows the actual scaled PCM.
+            LMSpringTarget(&level,MIN(1,[c->engine peakLevel]*2.5),LMMotionNow(),NO);
+            for (int i=0;i<12;i++) {
+                [LMRawColor(i<level.value*12?p.accentFill:p.track) set];
+                NSRectFill(NSMakeRect(w-80+i*5,56,3,8));
+            }
+            if (level.end) LMRequestFrame(self,&requested);
         }
     }
-
-    // Right: Mute + Volume Slider + Inspector toggle
-    BOOL muted = [eng isMuted];
-    float vol = muted ? 0.0f : [eng volume];
-    drawGlyph(muted ? MGMute : MGVolume, NSInsetRect([self muteBtnRect], 6, 6), muted ? kRed : kInk);
-
-    NSRect vr = [self volTrackRect];
-    LMFill(vr, 0xe5eaf3, 3.0);
-    if (vol > 0.01f) {
-        LMFill(NSMakeRect(NSMinX(vr), NSMinY(vr), NSWidth(vr) * vol, NSHeight(vr)), kBlue, 3.0);
-    }
-    CGFloat vkx = NSMinX(vr) + NSWidth(vr) * vol;
-    drawOutlineRect(NSMakeRect(vkx - 5.5, NSMidY(vr) - 5.5, 11, 11), kWhite, kBlue, 5.5);
-    LMLabel([NSString stringWithFormat:@"%d%%", (int)(vol * 100.0f + 0.5f)],
-            NSMaxX(vr) + 8, 31, 34, 10.5, YES, kMuted);
-
-    NSRect ir = [self inspBtnRect];
-    drawOutlineRect(ir, [controller isInspectorVisible] ? kBlueSoft : kWhite,
-                    [controller isInspectorVisible] ? 0xbfd4fc : kHair, 7.0);
-    drawGlyph(MGInfo, NSInsetRect(ir, 6, 6), [controller isInspectorVisible] ? kBlue : kMuted);
-}
-
-- (void)applySeekAtPoint:(NSPoint)p {
-    NSRect sr = [self seekTrackRect];
-    double frac = (p.x - NSMinX(sr)) / MAX(1.0, NSWidth(sr));
-    if (frac < 0.0) frac = 0.0;
-    if (frac > 1.0) frac = 1.0;
-    [controller seekToFraction:frac];
-    [self setNeedsDisplay:YES];
-}
-
-- (void)applyVolumeAtPoint:(NSPoint)p {
-    NSRect vr = [self volTrackRect];
-    float vol = (float)((p.x - NSMinX(vr)) / MAX(1.0, NSWidth(vr)));
-    if (vol < 0.0f) vol = 0.0f;
-    if (vol > 1.0f) vol = 1.0f;
-    [controller setVolumeLevel:vol];
-    [self setNeedsDisplay:YES];
-}
-
-- (void)mouseDown:(NSEvent *)e {
-    NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
-    if (NSPointInRect(p, NSInsetRect([self seekTrackRect], -8, -10))) {
-        draggingSeek = YES;
-        [self applySeekAtPoint:p];
-        return;
-    }
-    if (NSPointInRect(p, NSInsetRect([self volTrackRect], -8, -10))) {
-        draggingVol = YES;
-        [self applyVolumeAtPoint:p];
-        return;
-    }
-    if (NSPointInRect(p, [self playBtnRect])) { [controller togglePlayPause:self]; return; }
-    if (NSPointInRect(p, [self prevBtnRect])) { [controller previousTrack:self]; return; }
-    if (NSPointInRect(p, [self nextBtnRect])) { [controller nextTrack:self]; return; }
-    if (NSPointInRect(p, [self shuffleBtnRect])) { [controller toggleShuffle:self]; return; }
-    if (NSPointInRect(p, [self repeatBtnRect])) { [controller cycleRepeatMode:self]; return; }
-    if (NSPointInRect(p, [self muteBtnRect])) { [controller toggleMute:self]; return; }
-    if (NSPointInRect(p, [self inspBtnRect])) { [controller toggleInspector:self]; return; }
-}
-
-- (void)mouseDragged:(NSEvent *)e {
-    NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
-    if (draggingSeek) [self applySeekAtPoint:p];
-    else if (draggingVol) [self applyVolumeAtPoint:p];
-}
-
-- (void)mouseUp:(NSEvent *)e {
-    draggingSeek = NO;
-    draggingVol = NO;
 }
 @end
 
-// ============================================================================
-// Window subclass for Space play/pause & keyboard navigation
-// ============================================================================
-
-@interface LMMusicWindow : NSWindow {
-    LMMusicController *musicController;
+@interface MusicSurface : NSView {
+@public LMMusicController *c;
+    BOOL inspector;
 }
-- (void)setMusicController:(LMMusicController *)c;
 @end
-
-@implementation LMMusicWindow
-- (void)setMusicController:(LMMusicController *)c { musicController = c; }
-- (void)keyDown:(NSEvent *)e {
-    NSString *chars = [e charactersIgnoringModifiers];
-    id first = [self firstResponder];
-    BOOL editingText = [first isKindOfClass:[NSText class]] || [first isKindOfClass:[NSTextView class]];
-    if (!editingText && [chars isEqualToString:@" "]) {
-        [musicController togglePlayPause:self];
+static NSString *fieldName(int i) {
+    NSString *names[] = {@"Title",@"Artist",@"Album",@"Genre",@"Year",@"Track number"};
+    return names[i];
+}
+@implementation MusicSurface
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    CGFloat w=NSWidth([self bounds]);
+    [LMRawColor(inspector?p.windowBg:p.canvas) set]; NSRectFill(dirty);
+    if (inspector) {
+        label(@"Track tags",NSMakeRect(16,12,w-32,32),LMTypeHeadingSize,YES,p.ink);
+        for (int i=0;i<6;i++)
+            label(fieldName(i),NSMakeRect(16,48+i*60,w-32,20),LMTypeLabelSize,NO,p.mutedStrong);
+        LMTrack *t=c->editing;
+        if (t) label([NSString stringWithFormat:@"%@ · %ld Hz · %@",[t format],(long)[t sampleRate],
+            [t formattedFileSize]],NSMakeRect(16,456,w-32,32),12,NO,p.mutedStrong);
         return;
     }
-    [super keyDown:e];
+    if (![c->stageScroll isHidden]) {
+        NSRect r=[c->stageScroll frame];
+        CGFloat x=r.origin.x+LMPageInset(r.size.width)+([c->back isHidden]?0:72);
+        CGFloat y=r.origin.y-([c->actions[0] isHidden]?60:104);
+        label(c->sectionName,NSMakeRect(x,y,NSMaxX(r)-x-16,36),LMTypeTitleSize,YES,p.ink);
+        double total=0;
+        for (LMTrack *t in c->tracks) total+=[t duration];
+        NSString *count=[NSString stringWithFormat:@"%lu %@  ·  %@",(unsigned long)[c->tracks count],
+            [c->tracks count]==1?@"song":@"songs",LMFormatDuration(total)];
+        label(count,NSMakeRect(x,y+34,NSMaxX(r)-x-16,22),LMTypeLabelSize,NO,p.mutedStrong);
+    }
 }
 @end
 
-// ============================================================================
-// LMMusicController
-// ============================================================================
+@interface MusicStatus : NSTextField
+@end
+@implementation MusicStatus
+- (BOOL)lumenAccessibilityStatus { return YES; }
+- (NSString *)accessibilityLabel { return [self stringValue]; }
+@end
+
+@interface MusicWindow : LMDocumentWindow
+@end
+@implementation MusicWindow
+- (void)sendEvent:(NSEvent *)event {
+    LMMusicController *c=(id)[self delegate];
+    if ([event type]==NSKeyDown && ![self attachedSheet] && ![NSApp modalWindow]) {
+        NSString *chars=[event charactersIgnoringModifiers];
+        unichar k=[chars length]?[chars characterAtIndex:0]:0;
+        NSUInteger mods=[event modifierFlags];
+        if (k==NSF6FunctionKey) { [c focusRegion:!!(mods&NSShiftKeyMask)]; return; }
+        if (k==27) { [c escape]; return; }
+        if ((mods & (NSCommandKeyMask|NSControlKeyMask)) &&
+            [[chars lowercaseString] isEqual:@"z"] && ![[self firstResponder] isKindOfClass:[NSText class]]) {
+            if (mods&NSShiftKeyMask) [c redoQueue:self]; else [c undoQueue:self];
+            return;
+        }
+        if (k==NSLeftArrowFunctionKey && (mods&NSAlternateKeyMask) &&
+            ![[self firstResponder] isKindOfClass:[NSText class]]) { [c clearDrilldown]; return; }
+        if ((mods&(NSCommandKeyMask|NSControlKeyMask)) && [[chars lowercaseString] isEqual:@"w"]) {
+            [self performClose:self]; return;
+        }
+        if (k=='\t' || k==NSBackTabCharacter) {
+            if ((mods&NSShiftKeyMask) || k==NSBackTabCharacter) [self selectPreviousKeyView:nil];
+            else [self selectNextKeyView:nil];
+            return;
+        }
+    }
+    [super sendEvent:event];
+}
+- (void)resignKeyWindow {
+    LMMusicController *c=(id)[self delegate];
+    if (c && c->bar) [c->bar->time cancelTrackingTime];
+    [super resignKeyWindow];
+}
+@end
+
+static LMScrollView *pane(NSView *host,NSView *document) {
+    LMScrollView *scroll=[[[LMScrollView alloc] initWithFrame:NSMakeRect(0,0,320,200)] autorelease];
+    [scroll setBorderType:NSNoBorder]; [scroll setHasVerticalScroller:YES];
+    [scroll setDrawsBackground:NO]; [scroll setDocumentView:document]; [host addSubview:scroll];
+    return scroll;
+}
+static LMBarField *input(NSView *host, NSString *name, id owner) {
+    LMBarField *v=[[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
+    [v setToolTip:name]; [v setFont:LMFont(LMTypeLabelSize,NO)];
+    [[v cell] setPlaceholderString:name]; [host addSubview:v];
+    [[NSNotificationCenter defaultCenter] addObserver:owner selector:@selector(fieldChanged:)
+        name:NSControlTextDidChangeNotification object:v];
+    return v;
+}
+static NSString *newID(void) { return [[NSUUID UUID] UUIDString]; }
 
 @implementation LMMusicController
-
 - (id)init {
     self = [super init];
     if (!self) return nil;
@@ -1254,366 +572,310 @@ static NSString *friendlyOutputName(NSString *driver) {
     playbackQueue = [[NSMutableArray alloc] init];
     queueIndex = -1;
     searchQuery = [@"" copy];
+    queueIDs=[NSMutableArray new]; history=[NSMutableArray new]; future=[NSMutableArray new];
+    checkpoint=[[LMCheckpoint alloc] initWithPath:[dataDir stringByAppendingPathComponent:@"player.plist"]
+        byteLimit:16*1024*1024];
+    scale=MIN(2,MAX(1,[[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
     return self;
 }
-
+- (void)shutdown {
+    if (!uiTimer) return;
+    [uiTimer invalidate]; [uiTimer release]; uiTimer=nil;
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    endSession(bus); bus=NULL;
+    [engine shutdown]; [activity finish]; activity=nil;
+}
 - (void)dealloc {
     [self shutdown];
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [library release];
-    [engine release];
-    [playbackQueue release];
-    [selectedTrack release];
-    [activePlaylist release];
-    [selectedAlbumFilter release];
-    [selectedArtistFilter release];
-    [searchQuery release];
-    [inspectorStatus release];
-    [statusToast release];
-    [window release];
-    [super dealloc];
+    [library release]; [engine release]; [playbackQueue release]; [queueIDs release];
+    [history release]; [future release]; [checkpoint release]; [activePlaylist release];
+    [selectedAlbumFilter release]; [selectedArtistFilter release]; [searchQuery release];
+    [editing release]; [tagRevision release]; [statusToast release]; [sectionName release]; [returnKey release]; [searchKey release]; [error release];
+    [tracks release]; [visibleIDs release]; [bar release];
+    [window setDelegate:nil]; [mini setDelegate:nil]; [mini release]; [window release]; [super dealloc];
 }
-
-- (void)shutdown {
-    if (uiTimer) {
-        [uiTimer invalidate];
-        [uiTimer release];
-        uiTimer = nil;
-    }
-    [engine shutdown];
-}
-
-- (NSTextField *)makeInspectorFieldFrame:(NSRect)r {
-    NSTextField *f = [[[NSTextField alloc] initWithFrame:r] autorelease];
-    [f setFont:LMFont(12.5, NO)];
-    [f setTextColor:LMColor(kInk)];
-    [f setBezeled:YES];
-    [f setDrawsBackground:YES];
-    [f setBackgroundColor:LMColor(kCanvasBg)];
-    [inspectorView addSubview:f];
-    return f;
-}
-
 - (void)startApplication {
-    NSRect frame = NSMakeRect(120, 80, 1140, 720);
-    LMMusicWindow *win = [[LMMusicWindow alloc]
-        initWithContentRect:frame
-                  styleMask:(NSTitledWindowMask | NSClosableWindowMask
-                             | NSMiniaturizableWindowMask | NSResizableWindowMask)
-                    backing:NSBackingStoreBuffered
-                      defer:NO];
-    [win setTitle:@"Music"];
-    [win setMinSize:NSMakeSize(880, 560)];
-    [win setDelegate:self];
-    [win setMusicController:self];
-    [win setReleasedWhenClosed:NO];
-    window = win;
-
-    surface = [[[LMSurfaceView alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(frame), NSHeight(frame))
-                                         controller:self] autorelease];
+    restoring=YES;
+    NSRect frame=NSMakeRect(0,0,1120,808);
+    window=[[MusicWindow alloc] initWithContentRect:frame styleMask:NSTitledWindowMask|NSClosableWindowMask|
+        NSMiniaturizableWindowMask|NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [window setTitle:@"Music"]; [window setReleasedWhenClosed:NO];
+    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,540)];
+    surface=[[[MusicSurface alloc] initWithFrame:frame] autorelease];
+    ((MusicSurface *)surface)->c=self;
     [window setContentView:surface];
-
-    // Sidebar
-    sidebarView = [[[LMSidebarView alloc] initWithFrame:NSMakeRect(0, 0, kSidebarW, NSHeight(frame) - kTransportH)
-                                             controller:self] autorelease];
-    [surface addSubview:sidebarView];
-
-    // Header controls (right side of unified header)
-    searchField = [[[NSSearchField alloc] initWithFrame:NSMakeRect(620, 14, 240, 32)] autorelease];
-    [searchField setFont:LMFont(12.5, NO)];
-    [searchField setTextColor:LMColor(kInk)];
-    [[searchField cell] setPlaceholderString:@"Search music…"];
-    [searchField setTarget:self];
-    [searchField setAction:@selector(searchSubmitted:)];
-    [surface addSubview:searchField];
-
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(searchTextDidChange:)
-                                                 name:NSControlTextDidChangeNotification
-                                               object:searchField];
-
-    addFolderBtn = [[[LMPillButton alloc] initWithFrame:NSMakeRect(0, 14, 108, 32)
-                                                  label:@"Add Folder"
-                                                  glyph:MGFolder
-                                               hasGlyph:YES
-                                                primary:NO
-                                                 target:self
-                                                 action:@selector(importFolderPanel:)] autorelease];
-    [addFolderBtn setAutoresizingMask:NSViewMinXMargin];
-    [surface addSubview:addFolderBtn];
-
-    newPlBtn = [[[LMPillButton alloc] initWithFrame:NSMakeRect(0, 14, 114, 32)
-                                              label:@"New Playlist"
-                                              glyph:MGPlus
-                                           hasGlyph:YES
-                                            primary:YES
-                                             target:self
-                                             action:@selector(showNewPlaylistPrompt:)] autorelease];
-    [newPlBtn setAutoresizingMask:NSViewMinXMargin];
-    [surface addSubview:newPlBtn];
-
-    // Inline new-playlist bar (hidden until "+ New Playlist" clicked)
-    newPlaylistBar = [[[NSView alloc] initWithFrame:NSMakeRect(kSidebarW, kHeaderH, 500, 44)] autorelease];
-    [newPlaylistBar setHidden:YES];
-    newPlaylistField = [[[NSTextField alloc] initWithFrame:NSMakeRect(24, 8, 260, 28)] autorelease];
-    [newPlaylistField setFont:LMFont(12.5, NO)];
-    [[newPlaylistField cell] setPlaceholderString:@"Playlist name…"];
-    [newPlaylistField setTarget:self];
-    [newPlaylistField setAction:@selector(confirmNewPlaylist:)];
-    [newPlaylistBar addSubview:newPlaylistField];
-
-    LMPillButton *okPlBtn = [[[LMPillButton alloc] initWithFrame:NSMakeRect(294, 7, 74, 30)
-                                                           label:@"Create"
-                                                           glyph:MGPlus
-                                                        hasGlyph:NO
-                                                         primary:YES
-                                                          target:self
-                                                          action:@selector(confirmNewPlaylist:)] autorelease];
-    [newPlaylistBar addSubview:okPlBtn];
-    LMPillButton *cancelPlBtn = [[[LMPillButton alloc] initWithFrame:NSMakeRect(376, 7, 72, 30)
-                                                               label:@"Cancel"
-                                                               glyph:MGPlus
-                                                            hasGlyph:NO
-                                                             primary:NO
-                                                              target:self
-                                                              action:@selector(cancelNewPlaylist:)] autorelease];
-    [newPlaylistBar addSubview:cancelPlBtn];
-    [surface addSubview:newPlaylistBar];
-
-    // Main stage scroll view
-    stageScroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(kSidebarW, kHeaderH, 900, 580)] autorelease];
-    [stageScroll setBorderType:NSNoBorder];
-    [stageScroll setHasVerticalScroller:YES];
-    [stageScroll setHasHorizontalScroller:NO];
-    [stageScroll setAutohidesScrollers:YES];
-    [stageScroll setDrawsBackground:YES];
-    [stageScroll setBackgroundColor:LMColor(kCanvasBg)];
-    stageView = [[[LMStageView alloc] initWithFrame:NSMakeRect(0, 0, 880, 580) controller:self] autorelease];
-    [stageScroll setDocumentView:stageView];
-    [surface addSubview:stageScroll];
-
-    // Right Metadata Inspector Drawer
-    inspectorView = [[[LMInspectorView alloc] initWithFrame:NSMakeRect(0, kHeaderH, kInspectorW, 580)
-                                                 controller:self] autorelease];
-    inspTitleField  = [self makeInspectorFieldFrame:NSMakeRect(18, 164, kInspectorW - 36, 26)];
-    inspArtistField = [self makeInspectorFieldFrame:NSMakeRect(18, 212, kInspectorW - 36, 26)];
-    inspAlbumField  = [self makeInspectorFieldFrame:NSMakeRect(18, 260, kInspectorW - 36, 26)];
-    inspGenreField  = [self makeInspectorFieldFrame:NSMakeRect(18, 308, kInspectorW - 36, 26)];
-    inspYearField   = [self makeInspectorFieldFrame:NSMakeRect(18, 356, 112, 26)];
-    inspTrackField  = [self makeInspectorFieldFrame:NSMakeRect(142, 356, kInspectorW - 160, 26)];
-
-    LMPillButton *saveMetaBtn = [[[LMPillButton alloc] initWithFrame:NSMakeRect(18, 394, kInspectorW - 36, 32)
-                                                               label:@"Save Tags"
-                                                               glyph:MGInfo
-                                                            hasGlyph:NO
-                                                             primary:YES
-                                                              target:self
-                                                              action:@selector(saveInspectorMetadata:)] autorelease];
-    [inspectorView addSubview:saveMetaBtn];
-    [inspectorView setHidden:YES];
-    [surface addSubview:inspectorView];
-
-    // Bottom Docked Transport Bar
-    transportView = [[[LMTransportView alloc] initWithFrame:NSMakeRect(0, NSHeight(frame) - kTransportH,
-                                                                       NSWidth(frame), kTransportH)
-                                                 controller:self] autorelease];
-    [surface addSubview:transportView];
-
-    // Attach unified LumenHeader beneath our controls
-    if (LMHeaderClass()) {
-        [LMHeaderClass() attachTo:surface title:@"Music" menuX:176];
+    sidebarView=[[[MusicList alloc] initWithFrame:NSZeroRect] autorelease];
+    sidebarView->c=self; sidebarView->side=YES;
+    stageView=[[[MusicList alloc] initWithFrame:NSZeroRect] autorelease]; stageView->c=self;
+    sideScroll=pane(surface,sidebarView); stageScroll=pane(surface,stageView);
+    searchField=input(surface,@"Search music",self);
+    [searchField setTarget:self]; [searchField setAction:@selector(searchSubmitted:)];
+    browse=button(surface,self,@selector(browse:),@"Library");
+    tags=button(surface,self,@selector(toggleInspector:),@"Tags");
+    newButton=button(surface,self,@selector(showNewPlaylistPrompt:),@"New Playlist");
+    addFolder=button(surface,self,@selector(importFolderPanel:),@"Add Folder");
+    back=button(surface,self,@selector(clearDrilldown),@"Back");
+    newPlaylistField=input(surface,@"Playlist name",self);
+    [newPlaylistField setTarget:self]; [newPlaylistField setAction:@selector(confirmNewPlaylist:)];
+    create=button(surface,self,@selector(confirmNewPlaylist:),@"Create");
+    [create setPrimary:YES];
+    cancel=button(surface,self,@selector(cancelNewPlaylist:),@"Cancel");
+    for (int i=0;i<6;i++) actions[i]=button(surface,self,NULL,@"");
+    inspectorView=[[[MusicSurface alloc] initWithFrame:NSMakeRect(0,0,260,500)] autorelease];
+    ((MusicSurface *)inspectorView)->c=self; ((MusicSurface *)inspectorView)->inspector=YES;
+    tagScroll=pane(surface,inspectorView);
+    for (int i=0;i<6;i++) {
+        fields[i]=input(inspectorView,fieldName(i),self);
+        [fields[i] setFrame:NSMakeRect(16,70+i*60,228,32)];
+        [fields[i] setAutoresizingMask:NSViewWidthSizable];
     }
-
-    [self layoutViews];
+    [button(inspectorView,self,@selector(saveInspectorMetadata:),@"Save Tags") setFrame:NSMakeRect(16,416,104,32)];
+    [(LMBarButton *)[[inspectorView subviews] lastObject] setPrimary:YES];
+    [button(inspectorView,self,@selector(revertTags:),@"Revert") setFrame:NSMakeRect(128,416,88,32)];
+    status=[[[MusicStatus alloc] initWithFrame:NSZeroRect] autorelease];
+    [status setEditable:NO]; [status setSelectable:NO]; [status setBezeled:NO]; [status setDrawsBackground:NO];
+    [status setFont:LMFont(LMTypeLabelSize,NO)]; [surface addSubview:status];
+    bar=[[PlayerBar alloc] initWithOwner:self]; [surface addSubview:bar];
+    if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Music" menuX:0];
+    [window setDelegate:self];
     [self loadStartupLibrary];
-
-    [window center];
-    [window makeKeyAndOrderFront:nil];
-    [window makeFirstResponder:stageView];
+    restoring=NO;
+    [self reloadUI];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearance:)
+        name:LMAppearanceDidChangeNotification object:nil];
+    [window center]; [window makeKeyAndOrderFront:nil]; [window makeFirstResponder:stageView];
     [NSApp activateIgnoringOtherApps:YES];
-
-    uiTimer = [[NSTimer scheduledTimerWithTimeInterval:0.12
-                                                target:self
-                                              selector:@selector(uiTick:)
-                                              userInfo:nil
-                                               repeats:YES] retain];
-
-    NSLog(@"LumenMusic: ready tracks=%lu playlists=%lu driver=%@",
-          (unsigned long)[[library allTracks] count],
-          (unsigned long)[[library playlists] count],
-          [engine activeDriverName]);
+    [[LMLifetime shared] handleTerminationOnMainThread];
+    bus=startSession(self);
+    uiTimer=[[NSTimer scheduledTimerWithTimeInterval:.08 target:self selector:@selector(tick:) userInfo:nil repeats:YES] retain];
+    NSLog(@"LumenMusic: ready tracks=%lu playlists=%lu",(unsigned long)[[library allTracks] count],
+          (unsigned long)[[library playlists] count]);
 }
-
-- (void)loadStartupLibrary {
-    NSUserDefaults *defs = [NSUserDefaults standardUserDefaults];
-    NSString *libPath = [defs stringForKey:@"LibraryPath"];
-    if (![libPath length]) {
-        const char *envLib = getenv("LUMEN_MUSIC_LIBRARY");
-        if (envLib && envLib[0]) libPath = [NSString stringWithUTF8String:envLib];
-    }
-    if (![libPath length]) {
-        NSString *homeMusic = [NSHomeDirectory() stringByAppendingPathComponent:@"Music"];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:homeMusic]) {
-            libPath = homeMusic;
-        } else if ([[NSFileManager defaultManager] fileExistsAtPath:@"/tmp/lumen-music-library"]) {
-            libPath = @"/tmp/lumen-music-library";
-        }
-    }
-    if ([libPath length]) {
-        [library scanDirectory:libPath];
-    }
-
-    NSArray *all = [library allTracks];
-    if ([all count] > 0) {
-        [playbackQueue setArray:all];
-        queueIndex = 0;
-        [self selectTrack:[all objectAtIndex:0]];
-        BOOL autoPlay = [defs boolForKey:@"AutoPlay"] || (getenv("LUMEN_MUSIC_AUTOPLAY") != NULL);
-        [engine loadTrack:[all objectAtIndex:0] autoPlay:autoPlay error:NULL];
-    }
-
-    NSString *startView = [defs stringForKey:@"StartView"];
-    if ([startView isEqualToString:@"albums"]) activeSection = LMViewAlbums;
-    else if ([startView isEqualToString:@"artists"]) activeSection = LMViewArtists;
-    else if ([startView isEqualToString:@"queue"]) activeSection = LMViewQueue;
-    else if ([startView isEqualToString:@"inspector"]) {
-        inspectorVisible = YES;
-        [inspectorView setHidden:NO];
-    } else if ([startView isEqualToString:@"playlist"] && [[library playlists] count] > 0) {
-        activeSection = LMViewPlaylist;
-        activePlaylist = [[[library playlists] objectAtIndex:0] retain];
-    }
-
-    [self layoutViews];
-    [self reloadUI];
+- (void)appearance:(id)note {
+    [self layoutViews]; [bar refresh];
 }
-
-- (void)layoutViews {
-    NSRect b = [surface bounds];
-    CGFloat w = NSWidth(b), h = NSHeight(b);
-
-    [newPlBtn setFrame:NSMakeRect(w - 130, 14, 114, 32)];
-    [addFolderBtn setFrame:NSMakeRect(w - 246, 14, 108, 32)];
-    CGFloat searchW = MIN(250.0, MAX(150.0, w - kSidebarW - 310.0));
-    [searchField setFrame:NSMakeRect(w - 256 - searchW, 14, searchW, 32)];
-
-    CGFloat bodyH = MAX(100.0, h - kTransportH);
-    [sidebarView setFrame:NSMakeRect(0, 0, kSidebarW, bodyH)];
-    [transportView setFrame:NSMakeRect(0, bodyH, w, kTransportH)];
-
-    CGFloat inspW = inspectorVisible ? kInspectorW : 0.0;
-    CGFloat stageW = MAX(240.0, w - kSidebarW - inspW);
-    CGFloat barH = newPlaylistBarVisible ? 44.0 : 0.0;
-    [newPlaylistBar setFrame:NSMakeRect(kSidebarW, kHeaderH, stageW, 44.0)];
-    [stageScroll setFrame:NSMakeRect(kSidebarW, kHeaderH + barH, stageW, MAX(100.0, bodyH - kHeaderH - barH))];
-
-    CGFloat contentW = NSWidth([[stageScroll contentView] bounds]);
-    CGFloat docW = MAX(220.0, contentW > 10.0 ? contentW : (stageW - 18.0));
-    CGFloat docH = [(LMStageView *)stageView preferredHeightForWidth:docW];
-    [stageView setFrame:NSMakeRect(0, 0, docW, MAX(docH, NSHeight([[stageScroll contentView] bounds])))];
-
-    [inspectorView setFrame:NSMakeRect(w - kInspectorW, kHeaderH, kInspectorW, MAX(100.0, bodyH - kHeaderH))];
-}
-
-- (void)windowDidResize:(NSNotification *)note {
-    [self layoutViews];
-    [self reloadUI];
-}
-
-- (void)uiTick:(NSTimer *)timer {
-    animTick++;
-    [transportView setNeedsDisplay:YES];
-    if ([engine isPlaying]) {
-        [stageView setNeedsDisplay:YES];
+- (void)checkpointSoon {
+    if (!restoring && !checkpointPending) {
+        checkpointPending=YES;
+        [self performSelector:@selector(writeCheckpoint) withObject:nil afterDelay:LMTimeCheckpoint/1000.];
     }
 }
-
-- (void)reloadUI {
-    [self layoutViews];
-    [surface setNeedsDisplay:YES];
-    [sidebarView setNeedsDisplay:YES];
-    [stageView setNeedsDisplay:YES];
-    [inspectorView setNeedsDisplay:YES];
-    [transportView setNeedsDisplay:YES];
+- (void)writeCheckpoint {
+    checkpointPending=NO;
+    if (uiTimer) [checkpoint enqueue:[self snapshot]];
 }
-
+- (void)tick:(id)sender {
+    pumpSession(bus);
+    if ([engine isPlaying] && [[bar window] isVisible] && ![[bar window] isMiniaturized]) {
+        [bar->time displaySeconds:[engine positionSeconds] duration:[engine durationSeconds]
+            identity:[NSNumber numberWithUnsignedInteger:generation]];
+        [bar setNeedsDisplay:YES];
+    }
+}
+- (void)updateStatus {
+    NSString *text=error?:statusToast;
+    if (![text length] && dirtyTags) text=[NSString stringWithFormat:@"Editing tags for %@",[editing title]];
+    if (![text length] && [engine currentTrack])
+        text=[NSString stringWithFormat:@"%@ · %@",[engine isPlaying]?@"Playing":@"Paused",[[engine currentTrack] title]];
+    [status setStringValue:text?:@"Add a folder to start your library"];
+    [status setToolTip:[status stringValue]];
+    [status setTextColor:LMRawColor(error?LMPaletteCurrent().critical:LMPaletteCurrent().mutedStrong)];
+}
+- (void)clearToast { [statusToast release]; statusToast=nil; [self updateStatus]; }
 - (void)showToast:(NSString *)msg {
-    [statusToast release];
-    statusToast = [msg copy];
-    [surface setNeedsDisplay:YES];
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(clearToast) object:nil];
-    if ([msg length]) {
-        [self performSelector:@selector(clearToast) withObject:nil afterDelay:3.5];
+    [statusToast release]; statusToast=[msg copy]; [self updateStatus];
+    [self performSelector:@selector(clearToast) withObject:nil afterDelay:LMTimeToast/1000.];
+}
+- (void)layoutViews {
+    NSRect b=[surface bounds];
+    CGFloat w=b.size.width,h=b.size.height, bottom=h-(w<960?132:88);
+    LMPalette p=LMPaletteCurrent();
+    BOOL strip=w<700;
+    CGFloat y=strip?LMSizeHeader+8:8;
+    BOOL adding=newPlaylistBarVisible;
+    place(browse,!adding&&w<700?NSMakeRect(8,y,76,32):NSZeroRect);
+    place(tags,!adding?NSMakeRect(w-(strip?68:124),y,60,32):NSZeroRect);
+    [tags configure:@"Track tags (Ctrl+I)" label:@"Tags" selected:inspectorVisible palette:p];
+    place(addFolder,!adding&&w>=860?NSMakeRect(w-356,y,104,32):NSZeroRect);
+    place(newButton,!adding&&w>=860?NSMakeRect(w-244,y,112,32):NSZeroRect);
+    CGFloat end=w-(strip?76:w>=860?364:132);
+    CGFloat start=strip?92:MAX(w<700?290:224,end-300);
+    place(searchField,adding?NSZeroRect:NSMakeRect(start,y,end-start,32));
+    CGFloat last=w-(strip?8:64);
+    CGFloat fieldX=MAX(strip?8:210,last-440);
+    place(newPlaylistField,adding?NSMakeRect(fieldX,y,last-fieldX-168,32):NSZeroRect);
+    place(create,adding?NSMakeRect(last-160,y,76,32):NSZeroRect);
+    place(cancel,adding?NSMakeRect(last-76,y,76,32):NSZeroRect);
+    CGFloat top=strip?96:LMSizeHeader;
+    NSRect work=NSMakeRect(0,top,w,bottom-top-32);
+    LMColumnOptions o={.hasNavigation=YES,.page=navigation?LMNavigation:LMDetail,
+        .navigationMin=LMLayoutNavigationMin*scale,.detailMin=LMLayoutDetailMin*scale,
+        .inspector=inspectorVisible};
+    LMLayout l=LMColumns(work,o);
+    compact=NSIsEmptyRect(l.navigation)||NSIsEmptyRect(l.detail);
+    if (l.inspectorMode==LMInspectorOverlay) {
+        l.inspector=work; l.detail=l.navigation=NSZeroRect;
+    }
+    if (compact && !adding && w>=700 && !inspectorVisible) {
+        place(browse,NSMakeRect(208,y,76,32));
+        if (start<292) place(searchField,NSMakeRect(292,y,end-292,32));
+    }
+    place(sideScroll,l.navigation); place(tagScroll,l.inspector);
+    if (![tagScroll isHidden]) [inspectorView setFrameSize:NSMakeSize([tagScroll contentSize].width,MAX(500,[tagScroll contentSize].height))];
+    NSRect r=l.detail;
+    BOOL queue=activeSection==LMViewQueue;
+    BOOL drill=selectedAlbumFilter || selectedArtistFilter;
+    CGFloat x=r.origin.x+LMPageInset(r.size.width);
+    place(back,drill&&!NSIsEmptyRect(r)?NSMakeRect(x,r.origin.y+16,64,32):NSZeroRect);
+    NSString *sortNames[]={@"By album",@"By title",@"By artist",@"By time"};
+    NSString *normal[]={@"Play All",@"Play Next",@"Queue", [selectedTrack isFavorite]?@"Unfavorite":@"Favorite",sortNames[sortMode],@"Add to Playlist…"};
+    SEL normalActions[]={@selector(playAllVisible:),@selector(playNext:),@selector(enqueue:),@selector(favorite:),@selector(cycleSortMode:),@selector(addToPlaylist:)};
+    NSString *queueNames[]={@"Move Up",@"Move Down",@"Remove",@"Play Next",@"Play All",@"Add to Playlist…"};
+    SEL queueActions[]={@selector(moveUp:),@selector(moveDown:),@selector(removeEntry:),@selector(playNext:),@selector(playAllVisible:),@selector(addToPlaylist:)};
+    for (int i=0;i<6;i++) {
+        NSString *name=queue?queueNames[i]:normal[i];
+        SEL action=queue?queueActions[i]:normalActions[i];
+        CGFloat width=ceil([name sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(14,YES)
+            forKey:NSFontAttributeName]].width)+24;
+        if ((stageView->albums || stageView->artists) && i>0) {
+            action=i==1?@selector(shuffleAllVisible:):@selector(cycleSortMode:);
+            name=i==1?@"Shuffle":sortNames[sortMode];
+            if (i>2) { place(actions[i],NSZeroRect); continue; }
+        }
+        if (sel_isEqual(action,@selector(cycleSortMode:))) width=108;
+        if (sel_isEqual(action,@selector(favorite:))) width=108;
+        [actions[i] configure:name label:name selected:NO palette:p];
+        [actions[i] setPrimary:sel_isEqual(action,@selector(playAllVisible:))];
+        [actions[i] setAction:action];
+        [actions[i] setEnabled:[self allowed:action]];
+        place(actions[i],x+width<=NSMaxX(r)-8?NSMakeRect(x,r.origin.y+76,width,32):NSZeroRect);
+        x+=width+8;
+    }
+    if (!NSIsEmptyRect(r)) {
+        r.origin.y+=120; r.size.height-=120;
+    }
+    place(stageScroll,r);
+    if (![sideScroll isHidden]) [sidebarView fit:[sideScroll contentSize]];
+    if (![stageScroll isHidden]) [stageView fit:[stageScroll contentSize]];
+    [status setFrame:NSMakeRect(16,bottom-26,w-32,24)];
+    if ([bar superview]==surface) [bar setFrame:NSMakeRect(0,bottom,w,h-bottom)];
+    for (LMBarButton *v in [inspectorView subviews]) if ([v isKindOfClass:[LMBarButton class]])
+        [v configure:[v command] label:[v title] selected:NO palette:p];
+    for (NSView *v in [surface subviews]) {
+        if ([v isKindOfClass:[LMBarButton class]] && v!=tags && ![(LMBarButton *)v accessibilitySelected])
+            [(LMBarButton *)v configure:[(LMBarButton *)v command] label:[(LMBarButton *)v title] selected:NO palette:p];
+        [v setNeedsDisplay:YES];
+    }
+    [self updateStatus];
+    [surface setNeedsDisplay:YES];
+    NSView *order[]={browse,searchField,newPlaylistField,create,cancel,addFolder,newButton,tags,sidebarView,
+        back,actions[0],actions[1],actions[2],actions[3],actions[4],actions[5],stageView,fields[0],fields[1],fields[2],fields[3],
+        fields[4],fields[5],[[inspectorView subviews] objectAtIndex:6],[[inspectorView subviews] objectAtIndex:7],
+        bar->shuffle,bar->prev,bar->play,bar->next,bar->repeat,bar->time,bar->mute,bar->volume,bar->percent};
+    NSView *first=nil,*prior=nil;
+    for (NSUInteger i=0;i<sizeof(order)/sizeof(*order);i++) {
+        NSView *v=order[i];
+        if ([v window]!=window || [v isHiddenOrHasHiddenAncestor]) continue;
+        if (!first) first=v;
+        [prior setNextKeyView:v]; prior=v;
+    }
+    [prior setNextKeyView:first];
+}
+- (void)windowDidResize:(NSNotification *)note { if (!restoring) [self layoutViews]; }
+- (void)focusRegion:(BOOL)reverse {
+    if ([mini isKeyWindow]) { [mini makeFirstResponder:bar->time]; return; }
+    NSView *regions[]={sidebarView,stageView,fields[0],bar->time,searchField};
+    NSInteger current=0;
+    for (int i=0;i<5;i++) if ([window firstResponder]==regions[i] ||
+        ([regions[i] isKindOfClass:[NSTextField class]] && [(NSTextField *)regions[i] currentEditor])) current=i;
+    for (int i=1;i<=5;i++) {
+        NSView *v=regions[(current+5+(reverse?-i:i))%5];
+        if (![v isHiddenOrHasHiddenAncestor] && [window makeFirstResponder:v]) return;
     }
 }
-
-- (void)clearToast {
-    [statusToast release];
-    statusToast = nil;
-    [surface setNeedsDisplay:YES];
+- (void)browse:(id)sender {
+    inspectorVisible=NO; navigation=!navigation;
+    [self layoutViews]; [window makeFirstResponder:navigation?sidebarView:stageView];
 }
-
-// ============================================================================
-// Navigation & Filtering
-// ============================================================================
-
+- (void)escape {
+    if ([bar->time isTrackingTime]) { [bar->time cancelTrackingTime]; return; }
+    if (newPlaylistBarVisible) { [self cancelNewPlaylist:nil]; return; }
+    if ([searchField currentEditor] || [searchQuery length]) {
+        [window makeFirstResponder:stageView]; [searchField setStringValue:@""];
+        [self fieldChanged:nil]; return;
+    }
+    if (inspectorVisible) { [self toggleInspector:nil]; return; }
+    if (navigation) { [self browse:nil]; return; }
+    [self clearDrilldown];
+}
 - (void)selectSection:(LMViewSection)section {
-    activeSection = section;
-    [activePlaylist release]; activePlaylist = nil;
-    [selectedAlbumFilter release]; selectedAlbumFilter = nil;
-    [selectedArtistFilter release]; selectedArtistFilter = nil;
+    if (compact) { navigation=NO; inspectorVisible=NO; }
+    activeSection=section;
+    [activePlaylist release]; activePlaylist=nil;
+    [selectedAlbumFilter release]; selectedAlbumFilter=nil;
+    [selectedArtistFilter release]; selectedArtistFilter=nil;
+    [returnKey release]; returnKey=nil;
     [self reloadUI];
+    if (section==LMViewQueue && queueIndex>=0) [self revealKey:[queueIDs objectAtIndex:queueIndex]];
+    if ([window firstResponder]!=sidebarView && ![stageScroll isHidden]) [window makeFirstResponder:stageView];
 }
-
 - (void)selectPlaylist:(LMPlaylist *)playlist {
-    activeSection = LMViewPlaylist;
-    [playlist retain];
-    [activePlaylist release];
-    activePlaylist = playlist;
-    [selectedAlbumFilter release]; selectedAlbumFilter = nil;
-    [selectedArtistFilter release]; selectedArtistFilter = nil;
+    [playlist retain]; [activePlaylist release]; activePlaylist=playlist;
+    activeSection=LMViewPlaylist;
+    [selectedAlbumFilter release]; selectedAlbumFilter=nil;
+    [selectedArtistFilter release]; selectedArtistFilter=nil;
     [self reloadUI];
 }
-
-- (void)openAlbum:(NSString *)albumName {
-    [selectedAlbumFilter release];
-    selectedAlbumFilter = [albumName copy];
-    [selectedArtistFilter release];
-    selectedArtistFilter = nil;
+- (void)openAlbum:(NSString *)album {
+    [returnKey release]; returnKey=[[stageView selected] copy];
+    selectedAlbumFilter=[album copy];
+    NSUInteger i=[visibleIDs indexOfObject:returnKey];
+    if (i<[stageView->items count]) selectedArtistFilter=[[[stageView->items objectAtIndex:i] artist] copy];
     [self reloadUI];
 }
-
-- (void)openArtist:(NSString *)artistName {
-    [selectedArtistFilter release];
-    selectedArtistFilter = [artistName copy];
-    [selectedAlbumFilter release];
-    selectedAlbumFilter = nil;
-    [self reloadUI];
+- (void)openArtist:(NSString *)artist {
+    [returnKey release]; returnKey=[[stageView selected] copy];
+    selectedArtistFilter=[artist copy]; [self reloadUI];
 }
-
+- (void)revealKey:(NSString *)key {
+    NSUInteger i=key?[visibleIDs indexOfObject:key]:NSNotFound;
+    if (i==NSNotFound) return;
+    [stageView selectRow:i];
+    [stageView scrollRectToVisible:[stageView rectForRow:i]];
+}
 - (void)clearDrilldown {
-    [selectedAlbumFilter release]; selectedAlbumFilter = nil;
-    [selectedArtistFilter release]; selectedArtistFilter = nil;
-    [self reloadUI];
+    [selectedAlbumFilter release]; selectedAlbumFilter=nil;
+    [selectedArtistFilter release]; selectedArtistFilter=nil;
+    [self reloadUI]; [self revealKey:returnKey];
+    [returnKey release]; returnKey=nil;
+    [window makeFirstResponder:stageView];
 }
-
 - (void)cycleSortMode:(id)sender {
-    sortMode = (LMSortMode)((sortMode + 1) % 4);
-    [self reloadUI];
+    if (activeSection==LMViewQueue) return;
+    sortMode=(sortMode+1)%4;
+    NSString *key=[[[stageView selected] retain] autorelease];
+    [self reloadUI]; [self revealKey:key];
 }
-
-- (void)searchSubmitted:(id)sender {
-    [searchQuery release];
-    searchQuery = [[searchField stringValue] copy];
+- (void)focusSearch:(id)sender { [window makeFirstResponder:searchField]; [searchField selectText:nil]; }
+- (void)searchSubmitted:(id)sender { [window makeFirstResponder:stageView]; }
+- (void)fieldChanged:(NSNotification *)note {
+    if (note && [note object]!=searchField) {
+        if ([note object]!=newPlaylistField) {
+            dirtyTags=YES; [window setDocumentEdited:YES]; [self updateStatus];
+            [self checkpointSoon];
+        }
+        return;
+    }
+    if (![searchQuery length]) {
+        [searchKey release]; searchKey=[[stageView selected] copy];
+        searchOffset=NSMinY([stageView visibleRect]);
+    }
+    [searchQuery release]; searchQuery=[[searchField stringValue] copy];
     [self reloadUI];
+    if (![searchQuery length]) [self revealKey:searchKey];
+    [stageView scrollPoint:NSMakePoint(0,[searchQuery length]?0:searchOffset)];
 }
-
-- (void)searchTextDidChange:(NSNotification *)note {
-    [searchQuery release];
-    searchQuery = [[searchField stringValue] copy];
-    [self reloadUI];
-}
-
 - (NSArray *)visibleTracks {
     NSArray *source = [library allTracks];
     if (activeSection == LMViewQueue) {
@@ -1621,11 +883,11 @@ static NSString *friendlyOutputName(NSString *driver) {
     } else if (activeSection == LMViewPlaylist && activePlaylist) {
         source = [activePlaylist tracks];
     }
-    NSArray *list = [library tracksMatchingQuery:searchQuery source:source sortMode:sortMode];
+    NSArray *list = [library tracksMatchingQuery:searchQuery source:source sortMode:activeSection==LMViewQueue?LMSortOriginal:sortMode];
     if ([selectedAlbumFilter length]) {
         NSMutableArray *filtered = [NSMutableArray array];
         for (LMTrack *t in list) {
-            if ([[t album] isEqualToString:selectedAlbumFilter]) [filtered addObject:t];
+            if ([[t album] isEqualToString:selectedAlbumFilter] && (!selectedArtistFilter || [[t artist] isEqual:selectedArtistFilter])) [filtered addObject:t];
         }
         return filtered;
     }
@@ -1638,153 +900,264 @@ static NSString *friendlyOutputName(NSString *driver) {
     }
     return list;
 }
-
-// ============================================================================
-// Playback Controls
-// ============================================================================
-
-- (void)playTrack:(LMTrack *)track inContext:(NSArray *)contextTracks {
-    if (!track) return;
-    if ([contextTracks count] > 0) {
-        [playbackQueue setArray:contextTracks];
-    } else if (![playbackQueue containsObject:track]) {
-        [playbackQueue addObject:track];
+- (void)reloadUI {
+    NSString *prior=[[[stageView selected] retain] autorelease];
+    NSString *name=selectedAlbumFilter?:selectedArtistFilter?:[activePlaylist name];
+    if (!name) name=[sections() objectAtIndex:activeSection];
+    [sectionName release]; sectionName=[name copy];
+    NSMutableArray *names=[NSMutableArray arrayWithArray:sections()];
+    NSMutableArray *keys=[NSMutableArray arrayWithArray:names];
+    for (LMPlaylist *pl in [library playlists]) {
+        [names addObject:[pl name]]; [keys addObject:[pl playlistId]];
     }
-    NSUInteger idx = [playbackQueue indexOfObject:track];
-    queueIndex = (idx != NSNotFound) ? (NSInteger)idx : 0;
-    [self selectTrack:track];
-
-    NSString *err = nil;
-    if (![engine loadTrack:track autoPlay:YES error:&err]) {
-        [self showToast:err ?: @"Playback error"];
-    }
-    [self reloadUI];
-}
-
-- (void)playAllVisible:(id)sender {
-    NSArray *list = [self visibleTracks];
-    if ([list count] > 0) {
-        [self playTrack:[list objectAtIndex:0] inContext:list];
-    }
-}
-
-- (void)shuffleAllVisible:(id)sender {
-    NSArray *list = [self visibleTracks];
-    if (![list count]) return;
-    shuffleEnabled = YES;
-    NSUInteger pick = (NSUInteger)(rand() % [list count]);
-    [self playTrack:[list objectAtIndex:pick] inContext:list];
-}
-
-- (void)togglePlayPause:(id)sender {
-    if (![engine currentTrack]) {
-        [self playAllVisible:sender];
-        return;
-    }
-    [engine togglePlayPause];
-    [self reloadUI];
-}
-
-- (void)stopPlayback:(id)sender {
-    [engine stop];
-    [self reloadUI];
-}
-
-- (void)previousTrack:(id)sender {
-    if ([engine positionSeconds] > 3.0) {
-        [engine seekToSeconds:0.0];
-        [self reloadUI];
-        return;
-    }
-    if (![playbackQueue count]) return;
-    queueIndex = (queueIndex > 0) ? (queueIndex - 1) : ((NSInteger)[playbackQueue count] - 1);
-    LMTrack *t = [playbackQueue objectAtIndex:(NSUInteger)queueIndex];
-    [self selectTrack:t];
-    [engine loadTrack:t autoPlay:YES error:NULL];
-    [self reloadUI];
-}
-
-- (void)nextTrack:(id)sender {
-    if (![playbackQueue count]) return;
-    if (shuffleEnabled && [playbackQueue count] > 1) {
-        NSInteger next = queueIndex;
-        for (int tries = 0; tries < 6 && next == queueIndex; tries++) {
-            next = rand() % (NSInteger)[playbackQueue count];
+    [sidebarView->items release]; sidebarView->items=[names copy];
+    [sidebarView publishRows:keys selected:activePlaylist?[activePlaylist playlistId]:[keys objectAtIndex:activeSection]];
+    [tracks release]; tracks=[[self visibleTracks] copy];
+    BOOL albums=activeSection==LMViewAlbums&&!selectedAlbumFilter;
+    BOOL artists=activeSection==LMViewArtists&&!selectedArtistFilter;
+    stageView->albums=albums; stageView->artists=artists;
+    NSArray *list=albums?[library albumGroupsFromTracks:tracks]:artists?[library artistGroupsFromTracks:tracks]:tracks;
+    [stageView->items release]; stageView->items=[list copy];
+    NSMutableArray *ids=[NSMutableArray array];
+    NSUInteger q=0;
+    NSMutableDictionary *counts=[NSMutableDictionary dictionary];
+    for (id item in list) {
+        NSString *key;
+        if (albums) key=[NSString stringWithFormat:@"%lu/%@%@",(unsigned long)[[item album] length],[item album],[item artist]];
+        else if (artists) key=[item artist];
+        else if (activeSection==LMViewQueue) {
+            while ([playbackQueue objectAtIndex:q]!=item) q++;
+            key=[queueIDs objectAtIndex:q++];
+        } else {
+            NSInteger n=[[counts objectForKey:[item path]] integerValue]+1;
+            [counts setObject:[NSNumber numberWithInteger:n] forKey:[item path]];
+            key=[NSString stringWithFormat:@"%ld/%@",(long)n,[item path]];
         }
-        queueIndex = next;
-    } else if (queueIndex + 1 < (NSInteger)[playbackQueue count]) {
-        queueIndex++;
-    } else if (repeatMode == LMRepeatAll) {
-        queueIndex = 0;
-    } else {
-        [engine stop];
-        [self reloadUI];
-        return;
+        [ids addObject:key];
     }
-    LMTrack *t = [playbackQueue objectAtIndex:(NSUInteger)queueIndex];
-    [self selectTrack:t];
-    [engine loadTrack:t autoPlay:YES error:NULL];
+    [visibleIDs release]; visibleIDs=[ids copy];
+    NSString *key=prior && [ids containsObject:prior]?prior:[ids firstObject];
+    [stageView publishRows:ids selected:key];
+    [self checkpointSoon];
+    [self selectTrack:!albums&&!artists&&key?[list objectAtIndex:[ids indexOfObject:key]]:nil];
+    [[searchField cell] setPlaceholderString:[NSString stringWithFormat:@"Search %@",sectionName]];
+    [bar refresh];
+}
+- (void)populateInspectorFields {
+    [selectedTrack retain]; [editing release]; editing=selectedTrack;
+    [tagRevision release]; tagRevision=[[editing fileRevision] copy];
+    NSArray *values=[NSArray arrayWithObjects:[editing title]?:@"",[editing artist]?:@"",[editing album]?:@"",
+        [editing genre]?:@"",[editing year]?[NSString stringWithFormat:@"%ld",(long)[editing year]]:@"",
+        [editing trackNumber]?[NSString stringWithFormat:@"%ld",(long)[editing trackNumber]]:@"",nil];
+    for (int i=0;i<6;i++) {
+        [fields[i] setStringValue:[values objectAtIndex:i]]; [fields[i] setEnabled:editing!=nil];
+    }
+    [inspectorView setNeedsDisplay:YES];
+}
+- (void)selectTrack:(LMTrack *)track {
+    selectedTrack=track;
+    if (!dirtyTags && (editing!=track || !editing)) [self populateInspectorFields];
+    [self layoutViews];
+}
+- (void)toggleInspector:(id)sender {
+    if (inspectorVisible) [window makeFirstResponder:stageView];
+    inspectorVisible=!inspectorVisible; navigation=NO;
+    [self layoutViews];
+    if (inspectorVisible && editing) [window makeFirstResponder:fields[0]];
+}
+- (void)revertTags:(id)sender {
+    [editing reloadMetadata];
+    dirtyTags=NO; [window setDocumentEdited:NO];
+    [self populateInspectorFields]; [self updateStatus]; [self checkpointSoon];
+}
+- (void)saveInspectorMetadata:(id)sender {
+    if (!editing || !dirtyTags) return;
+    [window makeFirstResponder:nil];
+    for (int i=4;i<6;i++) {
+        NSString *n=[fields[i] stringValue];
+        if ([n length]>6 || [n rangeOfCharacterFromSet:[[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location!=NSNotFound) {
+            [self showToast:[NSString stringWithFormat:@"%@ needs a whole number",fieldName(i)]];
+            [window makeFirstResponder:fields[i]]; return;
+        }
+    }
+    LMTrack *copy=[LMTrack trackFromFile:[editing path]];
+    if (copy && ![[copy fileRevision] isEqual:tagRevision]) {
+        [self showToast:@"File changed · Revert to load the current tags"]; return;
+    }
+    [copy setTitle:[fields[0] stringValue]]; [copy setArtist:[fields[1] stringValue]];
+    [copy setAlbum:[fields[2] stringValue]]; [copy setGenre:[fields[3] stringValue]];
+    [copy setYear:[fields[4] integerValue]]; [copy setTrackNumber:[fields[5] integerValue]];
+    NSString *reason=nil;
+    if (![copy saveMetadataError:&reason]) {
+        [self showToast:reason?:@"File unavailable · Restore it and retry Save Tags"]; return;
+    }
+    [self revertTags:nil]; [self reloadUI]; [self showToast:@"Tags saved"];
+}
+- (NSInteger)chosen {
+    NSString *key=[stageView selected];
+    if (!key || activeSection!=LMViewQueue) return -1;
+    NSUInteger n=[queueIDs indexOfObject:key];
+    return n==NSNotFound?-1:(NSInteger)n;
+}
+- (BOOL)canNext {
+    return queueIndex>=0 && (queueIndex+1<(NSInteger)[queueIDs count] ||
+        repeatMode==LMRepeatAll || (shuffleEnabled && [queueIDs count]>1));
+}
+- (BOOL)allowed:(SEL)a {
+    NSInteger i=[self chosen];
+    if (sel_isEqual(a,@selector(nextTrack:))) return [self canNext];
+    if (sel_isEqual(a,@selector(previousTrack:)) || sel_isEqual(a,@selector(stopPlayback:)) ||
+        sel_isEqual(a,@selector(seekForward:)) || sel_isEqual(a,@selector(seekBackward:))) return [engine currentTrack]!=nil;
+    if (sel_isEqual(a,@selector(togglePlayPause:))) return [engine currentTrack] || queueIndex>=0 || [tracks count];
+    if (sel_isEqual(a,@selector(moveUp:))) return i>=0 && ![[visibleIDs firstObject] isEqual:[stageView selected]];
+    if (sel_isEqual(a,@selector(moveDown:))) return i>=0 && ![[visibleIDs lastObject] isEqual:[stageView selected]];
+    if (sel_isEqual(a,@selector(removeEntry:))) return i>=0;
+    if (sel_isEqual(a,@selector(undoQueue:))) return [history count]>0;
+    if (sel_isEqual(a,@selector(redoQueue:))) return [future count]>0;
+    if (sel_isEqual(a,@selector(saveInspectorMetadata:))) return dirtyTags;
+    if (sel_isEqual(a,@selector(cycleSortMode:))) return activeSection!=LMViewQueue;
+    if (sel_isEqual(a,@selector(playAllVisible:)) || sel_isEqual(a,@selector(shuffleAllVisible:))) return [tracks count]>0;
+    if (sel_isEqual(a,@selector(enqueue:)) || sel_isEqual(a,@selector(playNext:)) ||
+        sel_isEqual(a,@selector(favorite:)) || sel_isEqual(a,@selector(addToPlaylist:))) return selectedTrack!=nil;
+    return YES;
+}
+- (BOOL)validateMenuItem:(id)item { return [self allowed:[item action]]; }
+- (NSArray *)queueSnapshot {
+    return [NSArray arrayWithObjects:[NSArray arrayWithArray:playbackQueue],[NSArray arrayWithArray:queueIDs],
+        [stageView selected]?:@"",nil];
+}
+- (void)remember {
+    [future removeAllObjects]; [history addObject:[self queueSnapshot]];
+    if ([history count]>50) [history removeObjectAtIndex:0];
+}
+- (void)restoreFrom:(NSMutableArray *)source into:(NSMutableArray *)destination {
+    NSArray *snapshot=[source lastObject];
+    if (!snapshot) return;
+    NSString *playing=queueIndex>=0?[queueIDs objectAtIndex:queueIndex]:nil;
+    NSArray *keys=[snapshot objectAtIndex:1];
+    if (playing && ![keys containsObject:playing]) { [self showToast:@"Pause and choose another song before undoing"]; return; }
+    [destination addObject:[self queueSnapshot]];
+    queueIndex=playing?(NSInteger)[keys indexOfObject:playing]:-1;
+    [playbackQueue setArray:[snapshot objectAtIndex:0]]; [queueIDs setArray:keys];
+    [self reloadUI]; [self revealKey:[snapshot lastObject]]; [source removeLastObject];
+    [self showToast:source==history?@"Queue change undone":@"Queue change redone"];
+}
+- (void)undoQueue:(id)sender { [self restoreFrom:history into:future]; }
+- (void)redoQueue:(id)sender { [self restoreFrom:future into:history]; }
+- (void)insertAt:(NSUInteger)i {
+    if (!selectedTrack) return;
+    [self remember];
+    [playbackQueue insertObject:selectedTrack atIndex:i]; [queueIDs insertObject:newID() atIndex:i];
+    [self reloadUI]; [self showToast:[NSString stringWithFormat:@"Queued %@",[selectedTrack title]]];
+}
+- (void)enqueue:(id)sender { [self insertAt:[playbackQueue count]]; }
+- (void)playNext:(id)sender { [self insertAt:queueIndex+1]; }
+- (void)move:(NSInteger)delta {
+    NSInteger i=[self chosen];
+    if (i<0) return;
+    NSInteger target=(NSInteger)[visibleIDs indexOfObject:[stageView selected]]+delta;
+    if (target<0 || target>=(NSInteger)[visibleIDs count]) return;
+    NSInteger j=[queueIDs indexOfObject:[visibleIDs objectAtIndex:target]];
+    [self remember];
+    [playbackQueue exchangeObjectAtIndex:i withObjectAtIndex:j];
+    [queueIDs exchangeObjectAtIndex:i withObjectAtIndex:j];
+    if (queueIndex==i) queueIndex=j;
+    else if (queueIndex==j) queueIndex=i;
+    [self reloadUI]; [self revealKey:[queueIDs objectAtIndex:j]];
+    [self showToast:[NSString stringWithFormat:@"Moved to position %ld",(long)j+1]];
+}
+- (void)moveUp:(id)sender { [self move:-1]; }
+- (void)moveDown:(id)sender { [self move:1]; }
+- (void)removeEntry:(id)sender {
+    NSInteger i=[self chosen];
+    if (i<0) return;
+    BOOL current=i==queueIndex;
+    NSUInteger selection=[visibleIDs indexOfObject:[stageView selected]];
+    [self remember];
+    [playbackQueue removeObjectAtIndex:i]; [queueIDs removeObjectAtIndex:i];
+    if (current) {
+        queueIndex=-1;
+        pendingPosition=0;
+        generation++;
+        [engine unload];
+        if ([queueIDs count]) [self loadIndex:MIN(i,(NSInteger)[queueIDs count]-1) context:nil play:NO];
+    } else if (queueIndex>i) queueIndex--;
     [self reloadUI];
+    if ([visibleIDs count]) [self revealKey:[visibleIDs objectAtIndex:MIN(selection,[visibleIDs count]-1)]];
+    [self showToast:@"Removed from queue · Ctrl+Z to undo"];
 }
-
-- (void)seekForward:(id)sender { [engine seekByDelta:5.0]; [transportView setNeedsDisplay:YES]; }
-- (void)seekBackward:(id)sender { [engine seekByDelta:-5.0]; [transportView setNeedsDisplay:YES]; }
-
-- (void)seekToFraction:(double)fraction {
-    double dur = [engine durationSeconds];
-    if (dur > 0.0) {
-        [engine seekToSeconds:dur * fraction];
+- (void)loadIndex:(NSInteger)i context:(NSArray *)context play:(BOOL)play {
+    NSArray *list=context?:playbackQueue;
+    if (i<0 || i>=(NSInteger)[list count]) return;
+    restoring=YES;
+    LMTrack *target=[list objectAtIndex:i];
+    if (![target fileRevision]) [target reloadMetadata];
+    BOOL retry=!context && i==queueIndex && ![engine currentTrack];
+    BOOL ok=[engine loadTrack:target autoPlay:play&&!retry error:NULL];
+    if (ok && retry) {
+        [engine seekToSeconds:pendingPosition];
+        if (play) [engine play];
     }
+    restoring=NO;
+    if (!ok) { [self updatePlayer]; return; }
+    if (context) {
+        [history removeAllObjects]; [future removeAllObjects];
+        [playbackQueue setArray:list]; [queueIDs removeAllObjects];
+        for (NSUInteger j=0;j<[list count];j++) [queueIDs addObject:newID()];
+    }
+    queueIndex=i; generation++; pendingPosition=0;
+    [error release]; error=nil; [self clearToast];
+    [self updatePlayer]; [self reloadUI];
 }
-
-- (void)toggleShuffle:(id)sender {
-    shuffleEnabled = !shuffleEnabled;
-    [self showToast:shuffleEnabled ? @"Shuffle enabled" : @"Shuffle off"];
-    [transportView setNeedsDisplay:YES];
+- (void)playTrack:(LMTrack *)track inContext:(NSArray *)list {
+    BOOL visible=list==tracks;
+    if (visible && activeSection==LMViewQueue) { [self loadIndex:[self chosen] context:nil play:YES]; return; }
+    NSUInteger i=visible?[visibleIDs indexOfObject:[stageView selected]]:[list indexOfObject:track];
+    if (i<[list count]) [self loadIndex:i context:list play:YES];
 }
-
-- (void)cycleRepeatMode:(id)sender {
-    repeatMode = (LMRepeatMode)((repeatMode + 1) % 3);
-    NSString *names[] = { @"Repeat off", @"Repeat all", @"Repeat one track" };
-    [self showToast:names[repeatMode]];
-    [transportView setNeedsDisplay:YES];
+- (void)playAllVisible:(id)sender { [self loadIndex:0 context:tracks play:YES]; }
+- (void)shuffleAllVisible:(id)sender {
+    if (![tracks count]) return;
+    shuffleEnabled=YES;
+    [self loadIndex:arc4random_uniform([tracks count]) context:tracks play:YES];
 }
-
-- (void)setVolumeLevel:(float)vol {
-    if ([engine isMuted] && vol > 0.01f) [engine setMuted:NO];
-    [engine setVolume:vol];
-    [transportView setNeedsDisplay:YES];
+- (void)togglePlayPause:(id)sender {
+    [error release]; error=nil;
+    if (![engine currentTrack] && queueIndex>=0) [self loadIndex:queueIndex context:nil play:YES];
+    else if (![engine currentTrack]) [self playAllVisible:sender];
+    else [engine togglePlayPause];
 }
-
-- (void)volumeUp:(id)sender { [self setVolumeLevel:[engine volume] + 0.1f]; }
-- (void)volumeDown:(id)sender { [self setVolumeLevel:[engine volume] - 0.1f]; }
-- (void)toggleMute:(id)sender {
-    [engine setMuted:![engine isMuted]];
-    [transportView setNeedsDisplay:YES];
+- (void)stopPlayback:(id)sender { [engine stop]; }
+- (void)previousTrack:(id)sender {
+    if ([engine positionSeconds]>3) { [engine seekToSeconds:0]; return; }
+    [self loadIndex:queueIndex>0?queueIndex-1:(NSInteger)[queueIDs count]-1 context:nil play:[engine isPlaying]];
 }
-
+- (void)advance:(BOOL)play {
+    if (![self canNext]) return;
+    NSUInteger n=[queueIDs count];
+    NSUInteger step=shuffleEnabled && n>1?1+arc4random_uniform(n-1):1;
+    [self loadIndex:(queueIndex+step)%n context:nil play:play];
+}
+- (void)nextTrack:(id)sender { [self advance:[engine isPlaying]]; }
+- (void)seekForward:(id)sender { [engine seekByDelta:LMMediaSeekStepMs/1000.]; [bar refresh]; }
+- (void)seekBackward:(id)sender { [engine seekByDelta:-LMMediaSeekStepMs/1000.]; [bar refresh]; }
+- (void)toggleShuffle:(id)sender { shuffleEnabled=!shuffleEnabled; [bar refresh]; }
+- (void)cycleRepeatMode:(id)sender { repeatMode=(repeatMode+1)%3; [bar refresh]; }
+- (void)setVolumeLevel:(float)v { [engine setVolume:v]; [engine setMuted:NO]; [bar refresh]; }
+- (void)volumeUp:(id)sender { [self setVolumeLevel:[engine volume]+.1]; }
+- (void)volumeDown:(id)sender { [self setVolumeLevel:[engine volume]-.1]; }
+- (void)toggleMute:(id)sender { [engine setMuted:![engine isMuted]]; [bar refresh]; }
 - (void)audioEngineDidChangeState:(LMAudioEngine *)eng {
-    [self reloadUI];
+    if (!restoring) { [self clearToast]; [self updatePlayer]; }
 }
-
 - (void)audioEngineDidFinishTrack:(LMAudioEngine *)eng {
-    if (repeatMode == LMRepeatOne && [eng currentTrack]) {
-        [eng seekToSeconds:0.0];
-        [eng play];
-        [self reloadUI];
-        return;
-    }
-    [self nextTrack:nil];
+    if (repeatMode==LMRepeatOne) [self loadIndex:queueIndex context:nil play:YES];
+    else if ([self canNext]) [self advance:YES];
+    else [self updatePlayer];
 }
-
 - (void)audioEngine:(LMAudioEngine *)eng didEncounterError:(NSString *)message {
-    [self showToast:message];
+    [error release]; error=[message copy]; [self updateStatus];
 }
-
-// ============================================================================
-// Library, Playlists & File Open
-// ============================================================================
-
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
     NSString *ext = [[filename pathExtension] lowercaseString];
     if ([ext isEqualToString:@"m3u"] || [ext isEqualToString:@"m3u8"] || [ext isEqualToString:@"pls"]) {
@@ -1873,54 +1246,63 @@ static NSString *friendlyOutputName(NSString *driver) {
 
 - (void)exportActivePlaylistM3U:(id)sender { [self exportPlaylistFormatPLS:NO]; }
 - (void)exportActivePlaylistPLS:(id)sender { [self exportPlaylistFormatPLS:YES]; }
-
 - (void)showNewPlaylistPrompt:(id)sender {
-    newPlaylistBarVisible = YES;
-    [newPlaylistBar setHidden:NO];
-    [newPlaylistField setStringValue:@""];
-    [self layoutViews];
-    [window makeFirstResponder:newPlaylistField];
+    newPlaylistBarVisible=YES; [self layoutViews]; [window makeFirstResponder:newPlaylistField];
 }
-
-- (void)confirmNewPlaylist:(id)sender {
-    NSString *name = [newPlaylistField stringValue];
-    LMPlaylist *pl = [library createPlaylistNamed:name];
-    if (selectedTrack) {
-        [pl addTrack:selectedTrack];
-        [library persistPlaylist:pl];
-    }
-    newPlaylistBarVisible = NO;
-    [newPlaylistBar setHidden:YES];
-    [self selectPlaylist:pl];
-    [self showToast:[NSString stringWithFormat:@"Created playlist \"%@\"", [pl name]]];
-}
-
 - (void)cancelNewPlaylist:(id)sender {
-    newPlaylistBarVisible = NO;
-    [newPlaylistBar setHidden:YES];
-    [self layoutViews];
+    [window makeFirstResponder:stageView]; newPlaylistBarVisible=NO; [self layoutViews];
 }
-
-- (void)addTrackToActiveOrFirstPlaylist:(LMTrack *)track {
-    if (!track) return;
-    LMPlaylist *targetPl = activePlaylist;
-    if (!targetPl) {
-        NSArray *pls = [library playlists];
-        if ([pls count] > 0) targetPl = [pls objectAtIndex:0];
-        else targetPl = [library createPlaylistNamed:@"Favorites"];
+- (void)confirmNewPlaylist:(id)sender {
+    if (!newPlaylistBarVisible) return;
+    NSString *name=[[newPlaylistField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![name length] || [name hasPrefix:@"."] || [name containsString:@"/"]) {
+        [self showToast:@"Choose a playlist name without a leading dot or slash"]; return;
     }
-    [targetPl addTrack:track];
-    [library persistPlaylist:targetPl];
-    [self showToast:[NSString stringWithFormat:@"Added to \"%@\"", [targetPl name]]];
-    [sidebarView setNeedsDisplay:YES];
+    LMPlaylist *pl=[library createPlaylistNamed:name];
+    if (!pl) { [self showToast:@"Name taken or folder unavailable · Try another name"]; return; }
+    if (selectedTrack) [pl addTrack:selectedTrack];
+    if (![library persistPlaylist:pl]) {
+        [library deletePlaylist:pl]; [self showToast:@"Could not write playlist · Check permissions"]; return;
+    }
+    [self cancelNewPlaylist:nil]; [newPlaylistField setStringValue:@""];
+    navigation=NO;
+    [self selectPlaylist:pl]; [self showToast:@"Playlist created"];
 }
-
-- (void)toggleFavoriteTrack:(LMTrack *)track {
-    if (!track) return;
-    [track setFavorite:![track isFavorite]];
-    [stageView setNeedsDisplay:YES];
+- (void)addToPlaylist:(id)sender {
+    if (!selectedTrack) return;
+    LMPlaylist *target=nil;
+    if ([sender isKindOfClass:[NSMenuItem class]] && [sender representedObject]) target=[sender representedObject];
+    if (!target) {
+        NSMenu *menu=[[[NSMenu alloc] initWithTitle:@"Add to Playlist"] autorelease];
+        for (LMPlaylist *pl in [library playlists]) {
+            BOOL local=[[[pl filePath] stringByDeletingLastPathComponent] isEqual:
+                [[library dataDirectory] stringByAppendingPathComponent:@"playlists"]];
+            NSString *label=local?[pl name]:[[pl name] stringByAppendingString:@" (make copy)"];
+            NSMenuItem *item=[menu addItemWithTitle:label action:@selector(addToPlaylist:) keyEquivalent:@""];
+            [item setTarget:self]; [item setRepresentedObject:pl];
+        }
+        [[menu addItemWithTitle:@"New Playlist…" action:@selector(showNewPlaylistPrompt:) keyEquivalent:@""] setTarget:self];
+        [actions[0] showMenu:menu];
+        return;
+    }
+    // Imported lists may contain comments, streams, missing files or unsupported
+    // entries. Keep their source intact and edit a private copy instead.
+    NSString *folder=[[library dataDirectory] stringByAppendingPathComponent:@"playlists"];
+    if (![[[target filePath] stringByDeletingLastPathComponent] isEqual:folder]) {
+        LMPlaylist *local=[library createPlaylistNamed:[[target name] stringByAppendingString:@" Copy"]];
+        if (!local) { [self showToast:@"Select the existing copy or create a playlist"]; return; }
+        [[local tracks] addObjectsFromArray:[target tracks]];
+        target=local;
+    }
+    [target addTrack:selectedTrack];
+    if (![library persistPlaylist:target]) {
+        [[target tracks] removeLastObject]; [self showToast:@"Playlist unavailable · Check permissions"]; return;
+    }
+    [self reloadUI]; [self showToast:[NSString stringWithFormat:@"Added to %@",[target name]]];
 }
-
+- (void)favorite:(id)sender {
+    [selectedTrack setFavorite:![selectedTrack isFavorite]]; [self reloadUI];
+}
 - (void)rescanLibrary:(id)sender {
     NSUInteger added = 0;
     NSArray *roots = [[[library libraryRoots] copy] autorelease];
@@ -1930,76 +1312,142 @@ static NSString *friendlyOutputName(NSString *driver) {
     [self showToast:[NSString stringWithFormat:@"Library rescanned (%lu new)", (unsigned long)added]];
     [self reloadUI];
 }
-
-// ============================================================================
-// Inspector
-// ============================================================================
-
-- (void)populateInspectorFields {
-    LMTrack *t = selectedTrack ?: [engine currentTrack];
-    [inspTitleField setStringValue:t ? ([t title] ?: @"") : @""];
-    [inspArtistField setStringValue:t ? ([t artist] ?: @"") : @""];
-    [inspAlbumField setStringValue:t ? ([t album] ?: @"") : @""];
-    [inspGenreField setStringValue:t ? ([t genre] ?: @"") : @""];
-    [inspYearField setStringValue:(t && [t year] > 0) ? [NSString stringWithFormat:@"%ld", (long)[t year]] : @""];
-    [inspTrackField setStringValue:(t && [t trackNumber] > 0) ? [NSString stringWithFormat:@"%ld", (long)[t trackNumber]] : @""];
+- (NSDictionary *)snapshot {
+    NSMutableArray *paths=[NSMutableArray array], *favorites=[NSMutableArray array], *draft=[NSMutableArray array];
+    for (LMTrack *t in playbackQueue) [paths addObject:[t path]];
+    for (LMTrack *t in [library allTracks]) if ([t isFavorite]) [favorites addObject:[t path]];
+    if (dirtyTags && editing) {
+        [draft addObject:[editing path]];
+        for (int i=0;i<6;i++) [draft addObject:[fields[i] currentEditor]?[[fields[i] currentEditor] string]:[fields[i] stringValue]];
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:paths,@"queue",[NSNumber numberWithInteger:queueIndex],@"index",
+        [NSNumber numberWithDouble:[engine currentTrack]?[engine positionSeconds]:pendingPosition],@"time",[NSNumber numberWithFloat:[engine volume]],@"volume",
+        [NSNumber numberWithBool:[engine isMuted]],@"mute",favorites,@"favorites",draft,@"tags",
+        tagRevision?:@"",@"tagRevision",
+        [NSArray arrayWithArray:[library libraryRoots]],@"roots",error?:@"",@"outputError",
+        [[library playlists] valueForKey:@"filePath"],@"playlists",
+        [(LMWindow *)window utilityGeometry],@"geometry",nil];
 }
-
-- (void)selectTrack:(LMTrack *)track {
-    [track retain];
-    [selectedTrack release];
-    selectedTrack = track;
-    [inspectorStatus release];
-    inspectorStatus = nil;
-    [self populateInspectorFields];
-    [stageView setNeedsDisplay:YES];
-    [inspectorView setNeedsDisplay:YES];
+- (BOOL)saveState {
+    if ([checkpoint flush:[self snapshot]]) return YES;
+    [self showToast:@"Could not save queue · Check storage and retry Close"];
+    return NO;
 }
-
-- (void)toggleInspector:(id)sender {
-    inspectorVisible = !inspectorVisible;
-    [inspectorView setHidden:!inspectorVisible];
-    [self populateInspectorFields];
-    [self reloadUI];
+- (void)loadStartupLibrary {
+    NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
+    NSString *path=[[library dataDirectory] stringByAppendingPathComponent:@"player.plist"];
+    id state=[NSPropertyListSerialization propertyListWithData:[NSData dataWithContentsOfFile:path]
+        options:NSPropertyListImmutable format:NULL error:NULL];
+    if (![state isKindOfClass:[NSDictionary class]]) state=nil;
+    for (NSString *key in [NSArray arrayWithObjects:@"queue",@"tags",@"roots",@"favorites",@"playlists",nil]) {
+        id array=[state objectForKey:key];
+        if (array && ![array isKindOfClass:[NSArray class]]) { state=nil; break; }
+        for (id value in array) if (![value isKindOfClass:[NSString class]]) { state=nil; break; }
+    }
+    for (NSString *key in [NSArray arrayWithObjects:@"volume",@"mute",@"time",@"index",nil]) {
+        id value=[state objectForKey:key];
+        if (value && (![value isKindOfClass:[NSNumber class]] || !isfinite([value doubleValue]))) state=nil;
+    }
+    id message=[state objectForKey:@"outputError"];
+    if (message && ![message isKindOfClass:[NSString class]]) state=nil;
+    NSString *root=[defaults stringForKey:@"LibraryPath"]?:
+        [[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_MUSIC_LIBRARY"]?:
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Music"];
+    [library scanDirectory:root];
+    for (NSString *dir in [state objectForKey:@"roots"]) if ([dir isKindOfClass:[NSString class]]) [library scanDirectory:dir];
+    for (NSString *list in [state objectForKey:@"playlists"])
+        if ([[NSFileManager defaultManager] fileExistsAtPath:list]) [library importPlaylistFile:list];
+    NSArray *saved=[state objectForKey:@"queue"];
+    NSInteger wanted=[[state objectForKey:@"index"] integerValue];
+    NSUInteger index=0;
+    for (NSString *file in saved) {
+        LMTrack *t=[library importSingleFile:file];
+        if (!t && [file isAbsolutePath] && [LMTrack isSupportedAudioPath:file]) t=[LMTrack unavailableTrack:file];
+        if (t) {
+            if (index==wanted) queueIndex=[playbackQueue count];
+            [playbackQueue addObject:t];
+        }
+        index++;
+    }
+    BOOL resume=queueIndex>=0;
+    if (!saved) [playbackQueue setArray:[library allTracks]];
+    for (NSUInteger j=0;j<[playbackQueue count];j++) [queueIDs addObject:newID()];
+    for (NSString *file in [state objectForKey:@"favorites"]) [[library trackForPath:file] setFavorite:YES];
+    if (state) {
+        if ([state objectForKey:@"volume"]) [engine setVolume:[[state objectForKey:@"volume"] floatValue]];
+        [engine setMuted:[[state objectForKey:@"mute"] boolValue]];
+        if ([[state objectForKey:@"outputError"] length]) error=[[state objectForKey:@"outputError"] copy];
+        [(LMWindow *)window restoreUtilityGeometry:[state objectForKey:@"geometry"]];
+    }
+    if ([playbackQueue count]) {
+        if (!resume) queueIndex=0;
+        pendingPosition=resume?[[state objectForKey:@"time"] doubleValue]:0;
+        if ([engine loadTrack:[playbackQueue objectAtIndex:queueIndex] autoPlay:NO error:NULL]) {
+            if (resume) [engine seekToSeconds:pendingPosition];
+            pendingPosition=0;
+        }
+    }
+    NSString *view=[defaults stringForKey:@"StartView"];
+    if ([view isEqual:@"albums"]) activeSection=LMViewAlbums;
+    if ([view isEqual:@"artists"]) activeSection=LMViewArtists;
+    if ([view isEqual:@"queue"]) activeSection=LMViewQueue;
+    if ([view isEqual:@"inspector"]) inspectorVisible=YES;
+    if ([view isEqual:@"playlist"] && [[library playlists] count]) [self selectPlaylist:[[library playlists] firstObject]];
+    NSArray *draft=[state objectForKey:@"tags"];
+    if ([draft count]==7) {
+        [editing release];
+        editing=[([library importSingleFile:[draft firstObject]]?:[LMTrack unavailableTrack:[draft firstObject]]) retain];
+        [tagRevision release]; tagRevision=nil;
+        id revision=[state objectForKey:@"tagRevision"];
+        if ([revision isKindOfClass:[NSString class]]) tagRevision=[revision copy];
+        dirtyTags=inspectorVisible=YES;
+        [window setDocumentEdited:YES];
+        for (int i=0;i<6;i++) [fields[i] setStringValue:[draft objectAtIndex:i+1]];
+    }
 }
-
-- (void)focusSearch:(id)sender {
-    [window makeFirstResponder:searchField];
+- (void)updatePlayer {
+    [bar refresh]; [self updateStatus];
+    [self checkpointSoon];
+    [sidebarView setNeedsDisplay:YES];
+    [stageView setNeedsDisplay:YES]; LMAccessibilityCollectionDidChange(stageView);
+    publishSession(bus,self);
+    if ([engine isPlaying]) {
+        if (!activity) activity=[LMActivity begin:@"Music playback" owner:self show:@selector(raisePlayer:) stop:@selector(stopPlayback:)];
+    } else if (activity) {
+        if (![self saveState]) { [self raisePlayer:nil]; }
+        if ([mini isVisible]) [mini close];
+        [activity finish]; activity=nil;
+    }
 }
-
-- (void)saveInspectorMetadata:(id)sender {
-    LMTrack *t = selectedTrack ?: [engine currentTrack];
-    if (!t) return;
-    [t setTitle:[inspTitleField stringValue]];
-    [t setArtist:[inspArtistField stringValue]];
-    [t setAlbum:[inspAlbumField stringValue]];
-    [t setGenre:[inspGenreField stringValue]];
-    [t setYear:[[inspYearField stringValue] integerValue]];
-    [t setTrackNumber:[[inspTrackField stringValue] integerValue]];
-
-    NSString *err = nil;
-    BOOL ok = [t saveMetadataError:&err];
-    [inspectorStatus release];
-    inspectorStatus = [(ok ? @"Saved tags to file via TagLib" : (err ?: @"Save failed")) copy];
-    [self showToast:inspectorStatus];
-    [self reloadUI];
+- (void)raisePlayer:(id)sender {
+    if ([bar superview]!=surface) {
+        [bar removeFromSuperview]; [surface addSubview:bar];
+    }
+    [window makeKeyAndOrderFront:nil]; [self layoutViews]; [window makeFirstResponder:stageView];
+    if ([mini isVisible]) [mini close];
 }
-
-// Accessors
-- (LMLibraryStore *)library { return library; }
-- (LMAudioEngine *)engine { return engine; }
-- (LMViewSection)activeSection { return activeSection; }
-- (LMPlaylist *)activePlaylist { return activePlaylist; }
-- (NSString *)selectedAlbumFilter { return selectedAlbumFilter; }
-- (NSString *)selectedArtistFilter { return selectedArtistFilter; }
-- (LMSortMode)sortMode { return sortMode; }
-- (NSArray *)playbackQueue { return playbackQueue; }
-- (LMTrack *)selectedTrack { return selectedTrack; }
-- (BOOL)isShuffleEnabled { return shuffleEnabled; }
-- (LMRepeatMode)repeatMode { return repeatMode; }
-- (BOOL)isInspectorVisible { return inspectorVisible; }
-- (NSString *)inspectorStatus { return inspectorStatus; }
-- (NSString *)statusToast { return statusToast; }
-- (NSUInteger)animTick { return animTick; }
-
+- (void)closePlayer:(id)sender { [[NSApp keyWindow] performClose:sender]; }
+- (BOOL)windowShouldClose:(id)owner {
+    if (![self saveState]) return NO;
+    if (owner==mini && [engine isPlaying]) { [self performSelector:@selector(raisePlayer:) withObject:nil afterDelay:0]; return NO; }
+    return YES;
+}
+- (void)windowWillClose:(NSNotification *)note {
+    if ([note object]!=window || !activity) return;
+    // Until the shell exports live jobs, leave a modeless controller reachable.
+    if (!mini) {
+        mini=[[MusicWindow alloc] initWithContentRect:NSMakeRect(0,0,420,132)
+            styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
+        [mini setReleasedWhenClosed:NO]; [mini setTitle:@"Music Activity"];
+        [mini setDelegate:self]; [mini center];
+    }
+    [window makeFirstResponder:nil];
+    [bar removeFromSuperview]; [[mini contentView] addSubview:bar];
+    [bar setFrame:[[mini contentView] bounds]];
+    [bar->prev setNextKeyView:bar->play]; [bar->play setNextKeyView:bar->next];
+    [bar->next setNextKeyView:bar->repeat]; [bar->repeat setNextKeyView:bar->time];
+    [bar->time setNextKeyView:bar->show]; [bar->show setNextKeyView:bar->shuffle];
+    [bar->shuffle setNextKeyView:bar->prev];
+    [mini makeKeyAndOrderFront:nil]; [mini makeFirstResponder:bar->time];
+}
 @end

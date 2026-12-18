@@ -14,6 +14,8 @@
 - (BOOL)accessibilitySelected;
 - (BOOL)accessibilityExpanded;
 - (BOOL)accessibilityRequired;
+- (double)lumenAccessibilityStep;
+- (BOOL)lumenAccessibilitySetValue:(double)value;
 @end
 
 // Parents own their children. Keep the reverse link weak, and disconnect
@@ -219,20 +221,61 @@ static void componentInterface(AtkComponentIface *iface) {
     iface->grab_focus = focus;
     iface->get_extents = extents;
 }
+// Sliders opt in when the owner has an explicit commit path and a step.
+// Reading a moving playhead is pull-only, without an announcement per frame.
+static void sliderInterface(AtkValueIface *iface);
+typedef LMNode LMSliderNode;
+typedef LMNodeClass LMSliderNodeClass;
+G_DEFINE_TYPE_WITH_CODE(LMSliderNode, lm_slider_node, lm_node_get_type(),
+                        G_IMPLEMENT_INTERFACE(ATK_TYPE_VALUE, sliderInterface)
+                        G_IMPLEMENT_INTERFACE(ATK_TYPE_ACTION, actionInterface))
+static void lm_slider_node_class_init(LMSliderNodeClass *klass) {}
+static void lm_slider_node_init(LMSliderNode *node) {}
+
+static void readSlider(AtkValue *value, gdouble *number, gchar **text) {
+    NSSlider *slider = ((LMNode *)value)->target;
+    if (number) *number = [slider doubleValue];
+    if (text) *text = g_strdup([[[slider accessibilityValue] description] UTF8String]);
+}
+static AtkRange *sliderRange(AtkValue *value) {
+    NSSlider *slider = ((LMNode *)value)->target;
+    return atk_range_new([slider minValue], [slider maxValue], NULL);
+}
+static gdouble sliderStep(AtkValue *value) {
+    return [((LMNode *)value)->target lumenAccessibilityStep];
+}
+static void setSlider(AtkValue *value, gdouble number) {
+    NSSlider *slider = ((LMNode *)value)->target;
+    if (available(slider) && [slider lumenAccessibilitySetValue:number]) scheduleUpdate();
+}
+static void sliderInterface(AtkValueIface *iface) {
+    iface->get_value_and_text = readSlider;
+    iface->get_range = sliderRange;
+    iface->get_increment = sliderStep;
+    iface->set_value = setSlider;
+}
 static gint actions(AtkAction *action) {
     LMNode *node = (LMNode *)action;
     if (node->itemIndex >= 0)
         return collectionAvailable(node->target) && !NSIsEmptyRect(itemFrame(node));
+    if (node->target && ATK_IS_VALUE(node)) return 2;
     return node->target ? 1 : 0;
 }
 static const gchar *actionName(AtkAction *action, gint i) {
-    if (i || !actions(action)) return NULL;
+    if (i < 0 || i >= actions(action)) return NULL;
+    if (ATK_IS_VALUE(action)) return i ? "decrement" : "increment";
     return ((LMNode *)action)->itemIndex >= 0 ? "activate" : "press";
 }
 static gboolean press(AtkAction *action, gint i) {
     if (((LMNode *)action)->itemIndex >= 0) return !i && itemCommand((LMNode *)action, YES);
     id view = ((LMNode *)action)->target;
-    if (i || !available(view)) return FALSE;
+    if (i < 0 || i >= actions(action) || !available(view)) return FALSE;
+    if (ATK_IS_VALUE(action)) {
+        double delta = [view lumenAccessibilityStep] * (i ? -1 : 1);
+        BOOL accepted = [view lumenAccessibilitySetValue:[view doubleValue] + delta];
+        if (accepted) scheduleUpdate();
+        return accepted;
+    }
     BOOL accepted = YES;
     if ([view respondsToSelector:@selector(accessibilityPerformPress)]) accepted = [view accessibilityPerformPress];
     else [view performClick:nil];
@@ -405,6 +448,7 @@ static AtkRole roleFor(id view) {
     if ([view isKindOfClass:[NSSecureTextField class]] ||
         ([view isKindOfClass:[NSControl class]] && [[view cell] isKindOfClass:[NSSecureTextFieldCell class]]))
         return ATK_ROLE_PASSWORD_TEXT;
+    if ([view respondsToSelector:@selector(lumenAccessibilityStatus)]) return ATK_ROLE_STATUSBAR;
     if ([view isKindOfClass:[NSTextField class]]) return [view isEditable] ? ATK_ROLE_ENTRY : ATK_ROLE_LABEL;
     if ([view isKindOfClass:[NSText class]]) return ATK_ROLE_TEXT;
     if ([view isKindOfClass:[NSSwitch class]]) return ATK_ROLE_TOGGLE_BUTTON;
@@ -418,7 +462,6 @@ static AtkRole roleFor(id view) {
     if ([view isKindOfClass:[NSSlider class]]) return ATK_ROLE_SLIDER;
     if ([view respondsToSelector:@selector(accessibilityRole)] &&
         [[view accessibilityRole] isEqual:NSAccessibilityProgressIndicatorRole]) return ATK_ROLE_PROGRESS_BAR;
-    if ([view respondsToSelector:@selector(lumenAccessibilityStatus)]) return ATK_ROLE_STATUSBAR;
     if (customCollection(view)) return ATK_ROLE_LIST_BOX;
     if ([view isKindOfClass:[NSTableView class]]) return ATK_ROLE_TABLE;
     if ([view respondsToSelector:@selector(accessibilityPerformPress)]) return ATK_ROLE_PUSH_BUTTON;
@@ -430,6 +473,9 @@ static AtkRole roleFor(id view) {
 static GType typeFor(id target, AtkRole role) {
     if ([target isKindOfClass:[NSWindow class]]) return lm_frame_node_get_type();
     if (role == ATK_ROLE_PASSWORD_TEXT) return lm_node_get_type();
+    if (role == ATK_ROLE_SLIDER && [target respondsToSelector:@selector(lumenAccessibilityStep)] &&
+        [target respondsToSelector:@selector(lumenAccessibilitySetValue:)] &&
+        [target respondsToSelector:@selector(accessibilityValue)]) return lm_slider_node_get_type();
     if (role == ATK_ROLE_LIST_BOX || (role == ATK_ROLE_TABLE && [target isMemberOfClass:[NSTableView class]]))
         return lm_collection_get_type();
     if (role == ATK_ROLE_TEXT || role == ATK_ROLE_ENTRY || role == ATK_ROLE_LABEL) return lm_text_node_get_type();

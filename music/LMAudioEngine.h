@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Real multi-format audio playback engine for Lumen Music (libsndfile + libao).
+// Real multi-format audio playback engine for Lumen Music (libsndfile + PulseAudio).
 // Output streaming pattern adapted from GNUstep Cynthiune Bundles/AO/ao.m
 // (Copyright (C) 2002-2004 Wolfgang Sourdeau, 2012 Philippe Roussel, GPL-2.0-or-later).
 #pragma once
@@ -34,7 +34,7 @@ typedef enum {
     unsigned long long framesRendered;
     NSString *activeDriverName;
     BOOL usingNullFallback;
-    void *impl;        // Private pthread/sndfile/libao state
+    void *impl;        // Private pthread/sndfile/PulseAudio state
 }
 
 - (id)init;
@@ -46,6 +46,7 @@ typedef enum {
 - (void)pause;
 - (void)togglePlayPause;
 - (void)stop;
+- (void)unload;
 - (BOOL)seekToSeconds:(double)seconds;
 - (void)seekByDelta:(double)deltaSeconds;
 

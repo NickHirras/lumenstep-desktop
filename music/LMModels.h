@@ -6,6 +6,7 @@
 
 @interface LMTrack : NSObject {
     NSString *path;
+    NSString *fileRevision;
     NSString *title;
     NSString *artist;
     NSString *album;
@@ -23,6 +24,8 @@
 
 + (BOOL)isSupportedAudioPath:(NSString *)filePath;
 + (LMTrack *)trackFromFile:(NSString *)filePath;
++ (LMTrack *)unavailableTrack:(NSString *)filePath;
+- (NSString *)fileRevision;
 
 - (BOOL)reloadMetadata;
 - (BOOL)saveMetadataError:(NSString **)errorOut;
@@ -109,7 +112,7 @@ typedef enum {
     LMSortByAlbumTrack = 0,
     LMSortByTitle,
     LMSortByArtist,
-    LMSortByDuration
+    LMSortByDuration, LMSortOriginal
 } LMSortMode;
 
 @interface LMLibraryStore : NSObject {
@@ -132,7 +135,7 @@ typedef enum {
 - (LMPlaylist *)importPlaylistFile:(NSString *)path;
 - (LMPlaylist *)createPlaylistNamed:(NSString *)name;
 - (void)deletePlaylist:(LMPlaylist *)playlist;
-- (void)persistPlaylist:(LMPlaylist *)playlist;
+- (BOOL)persistPlaylist:(LMPlaylist *)playlist;
 
 - (NSArray *)tracksMatchingQuery:(NSString *)query
                           source:(NSArray *)sourceTracks

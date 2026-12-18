@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Real multi-format audio playback engine for Lumen Music (libsndfile + libao).
+// Real multi-format audio playback engine for Lumen Music (libsndfile + PulseAudio).
 // Output streaming pattern adapted from GNUstep Cynthiune Bundles/AO/ao.m
 // (Copyright (C) 2002-2004 Wolfgang Sourdeau, 2012 Philippe Roussel, GPL-2.0-or-later).
 
 #import "LMAudioEngine.h"
-#include <ao/ao.h>
+#include "LMOutput.h"
 #include <sndfile.h>
 #include <pthread.h>
 #include <math.h>
@@ -22,17 +22,16 @@ typedef struct {
 
     SNDFILE *sf;
     SF_INFO sfinfo;
-    ao_device *aoDev;
+    LMOutput output;
+    NSUInteger generation;
     BOOL aoIsNull;
-    char driverName[64];
+    char driverName[256];
 
     LMPlaybackState state;
     float volume;
     BOOL muted;
     sf_count_t currentFrame;
     sf_count_t totalFrames;
-    BOOL seekPending;
-    sf_count_t seekTargetFrame;
 
     float peakLevel;
     float rmsLevel;
@@ -41,97 +40,17 @@ typedef struct {
     LMAudioEngine *owner;
 } LMAudioImpl;
 
-static int gAOInitialized = 0;
-
-static void ensureAOInit(void) {
-    if (!gAOInitialized) {
-        ao_initialize();
-        gAOInitialized = 1;
-    }
-}
-
 static void closeStreamsLocked(LMAudioImpl *st) {
-    if (st->aoDev) {
-        ao_close(st->aoDev);
-        st->aoDev = NULL;
-    }
+    closeOutput(&st->output,NO);
+    st->generation++;
     if (st->sf) {
         sf_close(st->sf);
         st->sf = NULL;
     }
     st->currentFrame = 0;
     st->totalFrames = 0;
-    st->seekPending = NO;
     st->peakLevel = 0.0f;
     st->rmsLevel = 0.0f;
-}
-
-static ao_device *openAODevice(int sampleRate, int channels, BOOL *isNullOut, char *nameOut, size_t nameCap) {
-    ensureAOInit();
-    ao_sample_format fmt;
-    memset(&fmt, 0, sizeof(fmt));
-    fmt.bits = 16;
-    fmt.channels = channels > 0 ? channels : 2;
-    fmt.rate = sampleRate > 0 ? sampleRate : 44100;
-    fmt.byte_format = AO_FMT_NATIVE;
-
-    const char *forced = getenv("LUMEN_MUSIC_AO_DRIVER");
-    if (forced && forced[0]) {
-        int drv = ao_driver_id(forced);
-        if (drv >= 0) {
-            ao_device *dev = ao_open_live(drv, &fmt, NULL);
-            if (dev) {
-                ao_info *info = ao_driver_info(drv);
-                snprintf(nameOut, nameCap, "%s", info && info->name ? info->name : forced);
-                *isNullOut = (strcmp(forced, "null") == 0);
-                return dev;
-            }
-        }
-    }
-
-    // Try default live output (PulseAudio / PipeWire / ALSA) first
-    int defDrv = ao_default_driver_id();
-    if (defDrv >= 0) {
-        ao_info *info = ao_driver_info(defDrv);
-        if (info && info->short_name && strcmp(info->short_name, "null") != 0) {
-            ao_device *dev = ao_open_live(defDrv, &fmt, NULL);
-            if (dev) {
-                snprintf(nameOut, nameCap, "%s", info->name ? info->name : info->short_name);
-                *isNullOut = NO;
-                return dev;
-            }
-        }
-    }
-
-    // Try explicit pulse then alsa if default failed
-    const char *candidates[] = { "pulse", "alsa", NULL };
-    for (int i = 0; candidates[i]; i++) {
-        int drv = ao_driver_id(candidates[i]);
-        if (drv >= 0) {
-            ao_device *dev = ao_open_live(drv, &fmt, NULL);
-            if (dev) {
-                ao_info *info = ao_driver_info(drv);
-                snprintf(nameOut, nameCap, "%s", info && info->name ? info->name : candidates[i]);
-                *isNullOut = NO;
-                return dev;
-            }
-        }
-    }
-
-    // Graceful fallback to libao null sink (e.g. headless container without audio daemon)
-    int nullDrv = ao_driver_id("null");
-    if (nullDrv >= 0) {
-        ao_device *dev = ao_open_live(nullDrv, &fmt, NULL);
-        if (dev) {
-            snprintf(nameOut, nameCap, "Headless Null Sink");
-            *isNullOut = YES;
-            return dev;
-        }
-    }
-
-    snprintf(nameOut, nameCap, "Unavailable");
-    *isNullOut = YES;
-    return NULL;
 }
 
 static void sleepForFrames(sf_count_t frames, int sampleRate) {
@@ -163,18 +82,6 @@ static void *audioThreadMain(void *arg) {
             break;
         }
 
-        if (st->seekPending && st->sf) {
-            sf_count_t target = st->seekTargetFrame;
-            if (target < 0) target = 0;
-            if (st->totalFrames > 0 && target > st->totalFrames) target = st->totalFrames;
-            sf_count_t landed = sf_seek(st->sf, target, SEEK_SET);
-            if (landed >= 0) {
-                st->currentFrame = landed;
-            }
-            st->seekPending = NO;
-            st->trackFinishedNotified = NO;
-        }
-
         int channels = st->sfinfo.channels > 0 ? st->sfinfo.channels : 2;
         int sampleRate = st->sfinfo.samplerate > 0 ? st->sfinfo.samplerate : 44100;
         if (channels != allocChannels) {
@@ -185,28 +92,29 @@ static void *audioThreadMain(void *arg) {
             allocChannels = channels;
         }
 
-        sf_count_t readFrames = sf_readf_float(st->sf, fbuf, chunkFrames);
+        int available = st->aoIsNull ? chunkFrames : writableFrames(&st->output,sampleRate,channels);
+        if (!st->aoIsNull && st->output.label[0])
+            snprintf(st->driverName,sizeof(st->driverName),"%s",st->output.label);
+        if (available < 0) goto lost;
+        if (!available && !st->output.drained) goto wait;
+        sf_count_t readFrames = st->output.drained ? 0 :
+            sf_readf_float(st->sf, fbuf, MIN(chunkFrames,available));
         float vol = st->muted ? 0.0f : st->volume;
         // Perceptual gain curve (0 -> 0, 1 -> 1, smooth mid-range)
         float gain = vol <= 0.0f ? 0.0f : powf(vol, 1.5f);
-        ao_device *dev = st->aoDev;
         BOOL isNull = st->aoIsNull;
-
         if (readFrames <= 0) {
+            if (!isNull && !st->output.drained) {
+                pa_operation *op = pa_stream_drain(st->output.stream,outputDrained,&st->output);
+                if (!op) goto lost;
+                pa_operation_unref(op);
+                st->output.draining = YES;
+                goto wait;
+            }
             st->state = LMPlaybackStopped;
             st->currentFrame = st->totalFrames;
-            st->peakLevel = 0.0f;
-            st->rmsLevel = 0.0f;
-            BOOL notify = !st->trackFinishedNotified;
             st->trackFinishedNotified = YES;
-            LMAudioEngine *owner = st->owner;
-            pthread_mutex_unlock(&st->lock);
-            if (notify && owner) {
-                [owner performSelectorOnMainThread:@selector(_handleTrackFinishedFromThread)
-                                        withObject:nil
-                                     waitUntilDone:NO];
-            }
-            continue;
+            goto notify;
         }
 
         sf_count_t totalSamples = readFrames * channels;
@@ -223,17 +131,34 @@ static void *audioThreadMain(void *arg) {
         }
         float rms = (float)sqrt(sumSq / (double)(totalSamples > 0 ? totalSamples : 1));
 
+        if (!isNull && pa_stream_write(st->output.stream,pcm,totalSamples*sizeof(int16_t),
+                                       NULL,0,PA_SEEK_RELATIVE)<0) {
+            sf_seek(st->sf,st->currentFrame,SEEK_SET);
+            goto lost;
+        }
         st->currentFrame += readFrames;
         st->framesRendered += (unsigned long long)readFrames;
         st->peakLevel = peak;
         st->rmsLevel = rms;
         pthread_mutex_unlock(&st->lock);
 
-        if (dev) {
-            ao_play(dev, (char *)pcm, (uint_32)(totalSamples * (sf_count_t)sizeof(int16_t)));
-        }
-        if (isNull || !dev) {
-            sleepForFrames(readFrames, sampleRate);
+        if (isNull) sleepForFrames(readFrames,sampleRate);
+        continue;
+wait:
+        pthread_mutex_unlock(&st->lock);
+        sleepForFrames(1,200);
+        continue;
+lost:
+        st->state = LMPlaybackPaused;
+        st->trackFinishedNotified = NO;
+notify: {
+        closeOutput(&st->output, !st->trackFinishedNotified);
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        NSNumber *token = [NSNumber numberWithUnsignedInteger:st->generation];
+        LMAudioEngine *owner = st->owner;
+        pthread_mutex_unlock(&st->lock);
+        [owner performSelectorOnMainThread:@selector(outputEnded:) withObject:token waitUntilDone:NO];
+        [pool drain];
         }
     }
 
@@ -324,10 +249,18 @@ static void *audioThreadMain(void *arg) {
     }
 }
 
-- (void)_handleTrackFinishedFromThread {
+- (void)outputEnded:(NSNumber *)token {
+    LMAudioImpl *st = impl;
+    if (!st || st->generation != [token unsignedIntegerValue]) return;
     [self _syncSnapshotFromImpl];
-    if ([delegate respondsToSelector:@selector(audioEngineDidFinishTrack:)]) {
-        [delegate audioEngineDidFinishTrack:self];
+    if (st->trackFinishedNotified) {
+        if ([delegate respondsToSelector:@selector(audioEngineDidFinishTrack:)])
+            [delegate audioEngineDidFinishTrack:self];
+    } else {
+        if ([delegate respondsToSelector:@selector(audioEngine:didEncounterError:)])
+            [delegate audioEngine:self didEncounterError:[NSString stringWithFormat:
+                @"%@ unavailable · Check output, then Resume",activeDriverName]];
+        [self _notifyStateChanged];
     }
 }
 
@@ -349,20 +282,17 @@ static void *audioThreadMain(void *arg) {
         return NO;
     }
 
-    BOOL isNull = NO;
-    char drvName[64] = {0};
-    ao_device *newAO = openAODevice(newInfo.samplerate, newInfo.channels, &isNull, drvName, sizeof(drvName));
+    const char *driver = getenv("LUMEN_MUSIC_AO_DRIVER");
+    BOOL isNull = driver && strcmp(driver,"null")==0;
 
     pthread_mutex_lock(&st->lock);
     closeStreamsLocked(st);
     st->sf = newSF;
     st->sfinfo = newInfo;
-    st->aoDev = newAO;
     st->aoIsNull = isNull;
-    snprintf(st->driverName, sizeof(st->driverName), "%s", drvName);
+    snprintf(st->driverName,sizeof(st->driverName),"%s",isNull?"Demo output":"Audio output");
     st->currentFrame = 0;
     st->totalFrames = newInfo.frames;
-    st->seekPending = NO;
     st->trackFinishedNotified = NO;
     st->state = autoPlay ? LMPlaybackPlaying : LMPlaybackPaused;
     pthread_cond_broadcast(&st->cond);
@@ -381,9 +311,10 @@ static void *audioThreadMain(void *arg) {
     pthread_mutex_lock(&st->lock);
     if (st->sf) {
         if (st->currentFrame >= st->totalFrames && st->totalFrames > 0) {
-            st->seekTargetFrame = 0;
-            st->seekPending = YES;
+            sf_seek(st->sf,0,SEEK_SET);
+            st->currentFrame = 0;
         }
+        st->generation++;
         st->state = LMPlaybackPlaying;
         st->trackFinishedNotified = NO;
         pthread_cond_broadcast(&st->cond);
@@ -396,7 +327,9 @@ static void *audioThreadMain(void *arg) {
     LMAudioImpl *st = (LMAudioImpl *)impl;
     if (!st) return;
     pthread_mutex_lock(&st->lock);
-    if (st->state == LMPlaybackPlaying) {
+    st->generation++;
+    closeOutput(&st->output,YES);
+    if (st->sf) {
         st->state = LMPlaybackPaused;
     }
     pthread_mutex_unlock(&st->lock);
@@ -409,16 +342,30 @@ static void *audioThreadMain(void *arg) {
     else if (currentTrack) [self play];
 }
 
+- (void)unload {
+    LMAudioImpl *st = impl;
+    if (!st) return;
+    pthread_mutex_lock(&st->lock);
+    closeStreamsLocked(st);
+    closeOutput(&st->output,YES);
+    st->state = LMPlaybackStopped;
+    pthread_mutex_unlock(&st->lock);
+    [currentTrack release];
+    currentTrack = nil;
+    [self _notifyStateChanged];
+}
+
 - (void)stop {
     LMAudioImpl *st = (LMAudioImpl *)impl;
     if (!st) return;
     pthread_mutex_lock(&st->lock);
+    st->generation++;
+    closeOutput(&st->output,YES);
     st->state = LMPlaybackStopped;
     if (st->sf) {
         sf_seek(st->sf, 0, SEEK_SET);
         st->currentFrame = 0;
     }
-    st->seekPending = NO;
     st->peakLevel = 0.0f;
     st->rmsLevel = 0.0f;
     pthread_mutex_unlock(&st->lock);
@@ -430,21 +377,14 @@ static void *audioThreadMain(void *arg) {
     if (!st) return NO;
     BOOL ok = NO;
     pthread_mutex_lock(&st->lock);
-    if (st->sf && st->sfinfo.samplerate > 0) {
-        if (seconds < 0.0) seconds = 0.0;
-        sf_count_t target = (sf_count_t)(seconds * (double)st->sfinfo.samplerate);
-        if (st->totalFrames > 0 && target > st->totalFrames) target = st->totalFrames;
-        if (st->state == LMPlaybackPlaying) {
-            st->seekTargetFrame = target;
-            st->seekPending = YES;
-            st->currentFrame = target;
+    if (st->sf && st->sfinfo.seekable && isfinite(seconds)) {
+        sf_count_t target = MAX(0,MIN(st->totalFrames,seconds*st->sfinfo.samplerate));
+        sf_count_t landed = sf_seek(st->sf,target,SEEK_SET);
+        if (landed >= 0) {
+            closeOutput(&st->output,NO);
+            st->currentFrame = landed;
+            st->generation++;
             ok = YES;
-        } else {
-            sf_count_t landed = sf_seek(st->sf, target, SEEK_SET);
-            if (landed >= 0) {
-                st->currentFrame = landed;
-                ok = YES;
-            }
         }
     }
     pthread_mutex_unlock(&st->lock);
@@ -456,7 +396,7 @@ static void *audioThreadMain(void *arg) {
     [self _syncSnapshotFromImpl];
     double target = positionSeconds + deltaSeconds;
     if (target < 0.0) target = 0.0;
-    if (durationSeconds > 0.0 && target > durationSeconds) target = durationSeconds - 0.5;
+    if (durationSeconds > 0.0 && target > durationSeconds) target = durationSeconds;
     [self seekToSeconds:target];
 }
 

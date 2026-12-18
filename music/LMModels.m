@@ -73,7 +73,21 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
     return t;
 }
 
++ (LMTrack *)unavailableTrack:(NSString *)filePath {
+    LMTrack *t = [[[LMTrack alloc] init] autorelease];
+    t->path = [filePath copy];
+    t->title = [[filePath lastPathComponent] copy];
+    t->artist = [@"File unavailable" copy];
+    t->album = [@"" copy];
+    t->genre = [@"" copy];
+    t->format = [@"" copy];
+    return t;
+}
+
+- (NSString *)fileRevision { return fileRevision; }
+
 - (void)dealloc {
+    [fileRevision release];
     [path release];
     [title release];
     [artist release];
@@ -185,6 +199,10 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
     [format release]; format = [formatNameForPathAndSF(path, sfFormat) copy];
     year = newYear;
     trackNumber = newTrack;
+    [fileRevision release];
+    fileRevision = [[NSString alloc] initWithFormat:@"%llu-%llu-%lld-%ld-%llu",
+        (unsigned long long)st.st_dev, (unsigned long long)st.st_ino,
+        (long long)st.st_mtim.tv_sec, st.st_mtim.tv_nsec, fileSize];
     duration = newDuration;
     sampleRate = newSampleRate;
     channels = newChannels;
@@ -302,9 +320,7 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
 
 - (void)addTrack:(LMTrack *)track {
     if (!track) return;
-    if (![tracks containsObject:track]) {
-        [tracks addObject:track];
-    }
+    [tracks addObject:track];
 }
 
 - (void)removeTrackAtIndex:(NSUInteger)index {
@@ -583,6 +599,7 @@ static NSComparisonResult compareTracksDuration(id a, id b, void *ctx) {
     LMPlaylist *pl = [[[LMPlaylist alloc] initWithName:name filePath:std] autorelease];
     for (NSString *entryPath in entries) {
         LMTrack *t = [self importSingleFile:entryPath];
+        if (!t && [LMTrack isSupportedAudioPath:entryPath]) t = [LMTrack unavailableTrack:entryPath];
         if (t) [pl addTrack:t];
     }
     [playlists addObject:pl];
@@ -652,9 +669,10 @@ static NSComparisonResult compareTracksDuration(id a, id b, void *ctx) {
     NSString *filePath = [dataDir length]
         ? [[dataDir stringByAppendingPathComponent:@"playlists"] stringByAppendingPathComponent:safe]
         : nil;
+    if (filePath && [[NSFileManager defaultManager] fileExistsAtPath:filePath]) return nil;
     LMPlaylist *pl = [[[LMPlaylist alloc] initWithName:clean filePath:filePath] autorelease];
+    if (filePath && ![self persistPlaylist:pl]) return nil;
     [playlists addObject:pl];
-    [self persistPlaylist:pl];
     return pl;
 }
 
@@ -667,13 +685,13 @@ static NSComparisonResult compareTracksDuration(id a, id b, void *ctx) {
     [playlists removeObject:playlist];
 }
 
-- (void)persistPlaylist:(LMPlaylist *)playlist {
+- (BOOL)persistPlaylist:(LMPlaylist *)playlist {
     NSString *p = [playlist filePath];
-    if (![p length]) return;
+    if (![p length]) return NO;
     if ([[[p pathExtension] lowercaseString] isEqualToString:@"pls"]) {
-        [LMPlaylistArchiver savePlaylist:playlist toPLSFile:p relativeToBase:NO];
+        return [LMPlaylistArchiver savePlaylist:playlist toPLSFile:p relativeToBase:NO];
     } else {
-        [LMPlaylistArchiver savePlaylist:playlist toM3UFile:p relativeToBase:NO];
+        return [LMPlaylistArchiver savePlaylist:playlist toM3UFile:p relativeToBase:NO];
     }
 }
 
@@ -695,6 +713,7 @@ static NSComparisonResult compareTracksDuration(id a, id b, void *ctx) {
         }
     }
     switch (sortMode) {
+        case LMSortOriginal: break;
         case LMSortByTitle:
             [filtered sortUsingFunction:compareTracksTitle context:NULL];
             break;

@@ -60,9 +60,9 @@
     NSMenu *appMenu = [[[NSMenu alloc] initWithTitle:@"Music"] autorelease];
     [[mainMenu addItemWithTitle:@"Music" action:NULL keyEquivalent:@""] setSubmenu:appMenu];
     [self addItemTo:appMenu title:@"Import Music Folder…" action:@selector(importFolderPanel:) target:controller
-      keyEquivalent:@"o" modifierMask:NSCommandKeyMask];
+      keyEquivalent:@"o" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
     [self addItemTo:appMenu title:@"Open Audio File…" action:@selector(openAudioFilePanel:) target:controller
-      keyEquivalent:@"" modifierMask:0];
+      keyEquivalent:@"o" modifierMask:NSCommandKeyMask];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:appMenu title:@"New Playlist…" action:@selector(showNewPlaylistPrompt:) target:controller
       keyEquivalent:@"n" modifierMask:NSCommandKeyMask];
@@ -130,6 +130,22 @@
     [self addItemTo:viewMenu title:@"Cycle Sort Order" action:@selector(cycleSortMode:) target:controller
       keyEquivalent:@"" modifierMask:0];
 
+    NSMenu *queue = [[[NSMenu alloc] initWithTitle:@"Queue"] autorelease];
+    [[mainMenu addItemWithTitle:@"Queue" action:NULL keyEquivalent:@""] setSubmenu:queue];
+    [self addItemTo:appMenu title:@"Close" action:@selector(closePlayer:) target:controller keyEquivalent:@"w" modifierMask:NSCommandKeyMask];
+    [self addItemTo:libMenu title:@"Save Tags" action:@selector(saveInspectorMetadata:) target:controller keyEquivalent:@"s" modifierMask:NSCommandKeyMask];
+    [self addItemTo:libMenu title:@"Toggle Favorite" action:@selector(favorite:) target:controller keyEquivalent:@"d" modifierMask:NSCommandKeyMask];
+    [self addItemTo:libMenu title:@"Add to Playlist…" action:@selector(addToPlaylist:) target:controller keyEquivalent:@"l" modifierMask:NSCommandKeyMask];
+    [self addItemTo:queue title:@"Play All" action:@selector(playAllVisible:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    [self addItemTo:queue title:@"Shuffle All" action:@selector(shuffleAllVisible:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    [self addItemTo:queue title:@"Play Next" action:@selector(playNext:) target:controller keyEquivalent:@"k" modifierMask:NSCommandKeyMask];
+    [self addItemTo:queue title:@"Add to Queue" action:@selector(enqueue:) target:controller keyEquivalent:@"j" modifierMask:NSCommandKeyMask];
+    [self addItemTo:queue title:@"Move Up" action:@selector(moveUp:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    [self addItemTo:queue title:@"Move Down" action:@selector(moveDown:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    [self addItemTo:queue title:@"Remove from Queue" action:@selector(removeEntry:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    [self addItemTo:queue title:@"Undo Queue Change" action:@selector(undoQueue:) target:controller keyEquivalent:@"z" modifierMask:NSCommandKeyMask];
+    [self addItemTo:queue title:@"Redo Queue Change" action:@selector(redoQueue:) target:controller keyEquivalent:@"z" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
+    [self addItemTo:viewMenu title:@"Show Music" action:@selector(raisePlayer:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
     [NSApp setMainMenu:mainMenu];
 }
 
@@ -150,7 +166,12 @@
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
-    return YES;
+    return NO;
+}
+
+- (BOOL)lumenPrepareSessionExit { return [controller saveState]; }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    return [controller saveState] ? NSTerminateNow : NSTerminateCancel;
 }
 
 - (void)applicationWillTerminate:(NSNotification *)note {

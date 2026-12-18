@@ -26,8 +26,8 @@ cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
 }
 PLIST
 
-flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Imusic $(pkg-config --cflags sndfile ao taglib_c)"
-libs="$(gnustep-config --gui-libs) $(pkg-config --libs sndfile ao taglib_c) -lpthread -lm"
+flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Imusic $(pkg-config --cflags sndfile libpulse gio-2.0 taglib_c)"
+libs="$(gnustep-config --gui-libs) $(pkg-config --libs sndfile libpulse gio-2.0 taglib_c) -lpthread -lm"
 
 gcc $flags -o "$app/LumenMusic" \
     music/main.m music/LMModels.m music/LMAudioEngine.m music/LMViews.m \
@@ -36,8 +36,8 @@ rm -f "$app/LumenMusic.d"
 chmod 755 "$app/LumenMusic"
 
 if [[ "${1:-}" == "--with-tests" ]]; then
-    tflags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Imusic $(pkg-config --cflags sndfile ao taglib_c)"
-    tlibs="$(gnustep-config --base-libs) $(pkg-config --libs sndfile ao taglib_c) -lpthread -lm"
+    tflags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Imusic $(pkg-config --cflags sndfile libpulse gio-2.0 taglib_c)"
+    tlibs="$(gnustep-config --base-libs) $(pkg-config --libs sndfile libpulse gio-2.0 taglib_c) -lpthread -lm"
     gcc $tflags -o build/music/lumen-music-tests \
         music/tests_engine.m music/LMModels.m music/LMAudioEngine.m \
         $tlibs

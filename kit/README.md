@@ -30,6 +30,7 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 | Open Beside | [LumenBeside.h](LumenBeside.h) · `LMCanOpenBeside`, `LMPlaceBeside` | Let the compositor place the new window. Fall back to a linked tab when unavailable. |
 | Local versions | [LumenVersions.h](LumenVersions.h) · `LMVersions` | Preserve the predecessor before replacement. Keep checkpoints and version storage separate. |
 | Version comparison | [LumenComparison.h](LumenComparison.h) · `LMComparison` | Supply text and newest-first metadata. The application owns restore, copy destinations and reviewed deletion. |
+| Playback and volume | [LumenTransport.h](LumenTransport.h) and [LumenTransport.inc](LumenTransport.inc) | Publish seconds, duration and a new identity for each load. The player owns the queue and validates commands. |
 | Action bars and tabs | [LumenBar.h](LumenBar.h) · `LMBarButton`, `LMBarField`, `LMBarMark` | Use real controls and one moving underline per selection group. See [Editor](../editor/LEViews.m). |
 | Single-purpose window and menus | [LumenUtility.h](LumenUtility.h), [LumenUtility.inc](LumenUtility.inc) and [LumenMenu.h](LumenMenu.h) | Use `LMUtilityWindow` and add task commands to the menu returned by `LMUtilityMenu`. Leave archived menus in Gorm. |
 | Window and job lifetime | [LumenLifetime.h](LumenLifetime.h) and [LumenLifetime.inc](LumenLifetime.inc) | Register independent windows and operations. Keep decisions about saving, stopping and returning with the owner. |
@@ -56,6 +57,14 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 The [installer](install-headers) lists the public files in `lumenstep-kit-dev`. They live in `/usr/include/LumenStep` in developer installs. In-tree apps can import headers from `kit/`. This is source integration with GNUstep. There is no additional library to link. Import declarations in headers and **import each implementation file once per executable**. LumenUtility.inc includes LumenLifetime.inc. LumenForm.inc includes LumenField.inc. LumenForm.inc, LumenReader.inc and LumenViewport.h import LumenScroll.inc. Keep them together in one implementation file. LumenChoice.h also defines classes, so include it in only one implementation file. Avoid compiling duplicate classes into multiple bundles loaded in the same process.
 
 Use `LMLogicalRect(bounds, frame, rtl)` to mirror a leading-edge layout within a pane. Pass both rectangles in the same coordinate space. Use the resulting frame for drawing, hit testing and accessibility. Keep directional text and images upright.
+
+## Playback controls
+
+Import `LumenBar.inc` and `LumenTransport.inc` once. Set the target and action of each `LMTransportButton`. Use `setSymbol:name:` for Play, Pause, Previous and Next, including a localized action name and shortcut. Refresh enabled states alongside menu commands.
+
+Give `LMPlaybackTime` a seek action that reads `doubleValue` in seconds and a separate `setToggleAction:` for Space. Call `displaySeconds:duration:identity:` with a stable token until the next load. A new token cancels a drag even if the file and duration are identical. Pass zero duration to disable seeking. On capture loss call `cancelTrackingTime`. The control accepts clock updates during a drag and sends one action on release. Keep ordinary ticks out of live status messages.
+
+For volume use `LMTransportSlider` with a percentage range and a paired numeric field. Both sliders expose AT-SPI values, bounds, step and increment/decrement actions through the native bridge. The default step is one unit. Playback uses `LMMediaSeekStepMs`. See [Music](../music/LMViews.m) and the [external-client test](transport-test.m).
 
 ## A drawn list with one selection
 

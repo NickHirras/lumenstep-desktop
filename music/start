@@ -2,6 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 
+# Reuse playback even when the library has been closed to the activity window.
+if (( $# == 0 )) && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] &&
+    gdbus call --session --timeout 2 --dest org.mpris.MediaPlayer2.LumenMusic \
+        --object-path /org/mpris/MediaPlayer2 --method org.mpris.MediaPlayer2.Raise >/dev/null 2>&1; then
+    exit 0
+fi
+
 theme="${LUMEN_MUSIC_THEME:-/work/build/Lumen.theme}"
 if [[ -n "${LUMEN_MUSIC_APP:-}" ]]; then
     app="$LUMEN_MUSIC_APP"
@@ -25,6 +32,8 @@ if [[ -z "${LUMEN_PERSONAL:-}" && -z "${LUMEN_MUSIC_LIBRARY:-}" ]]; then
         done
     fi
     export LUMEN_MUSIC_LIBRARY="$seed_dir"
+    # The offline demo has no audio service. Only this explicit mode is silent.
+    export LUMEN_MUSIC_AO_DRIVER=null
 fi
 
 backend="${LUMEN_MUSIC_BACKEND:-libgnustep-wayland}"

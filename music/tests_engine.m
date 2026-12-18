@@ -91,6 +91,15 @@ int main(int argc, const char *argv[]) {
     EXPECT([plsPaths count] == 2 && [[plsPaths objectAtIndex:1] isEqualToString:[[searchRes objectAtIndex:0] path]],
            "PLS roundtrip preserved track paths");
 
+    [customPl addTrack:harbor];
+    EXPECT([store persistPlaylist:customPl], "Wrote A, B, A in original order");
+    EXPECT(![store createPlaylistNamed:@"Evening Mix"], "Name collision rejected");
+    NSArray *kept = [LMPlaylistArchiver loadTrackPathsFromPlaylistFile:[customPl filePath]];
+    EXPECT([kept count] == 3 && [[kept firstObject] isEqual:[kept lastObject]],
+           "Duplicate occurrences survived the rejected write");
+    EXPECT([[store tracksMatchingQuery:@"" source:[customPl tracks] sortMode:LMSortOriginal]
+        isEqual:[customPl tracks]], "Queue order bypasses library sorting");
+
     // 5. Real Audio Engine: decode, play, volume scaling, mute, seek, pause, stop
     setenv("LUMEN_MUSIC_AO_DRIVER", "null", 1);
     LMAudioEngine *eng = [[[LMAudioEngine alloc] init] autorelease];
@@ -148,6 +157,9 @@ int main(int argc, const char *argv[]) {
     EXPECT([eng state] == LMPlaybackStopped && [eng positionSeconds] < 0.05,
            "Stop reset playback position to 0");
 
+    [eng unload];
+    EXPECT(![eng currentTrack] && ![eng isPlaying] && ![eng seekToSeconds:1],
+           "Removing the final occurrence retires the decoder");
     [eng shutdown];
     [pool drain];
 

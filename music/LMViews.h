@@ -19,31 +19,33 @@ typedef enum {
     LMRepeatOne
 } LMRepeatMode;
 
-@class LMMusicController;
+@class LMMusicController, MusicList, PlayerBar, LMBarButton, LMActivity, LMCheckpoint, LMBarField;
 
 @interface LMMusicController : NSObject <LMAudioEngineDelegate, NSWindowDelegate> {
-    NSWindow *window;
-    NSView *surface;
-    NSView *sidebarView;
-    NSScrollView *stageScroll;
-    NSView *stageView;
-    NSView *inspectorView;
-    NSView *transportView;
-    NSSearchField *searchField;
-    NSView *addFolderBtn;
-    NSView *newPlBtn;
-    NSView *newPlaylistBar;
-    NSTextField *newPlaylistField;
-
-    // Inspector fields
-    NSTextField *inspTitleField;
-    NSTextField *inspArtistField;
-    NSTextField *inspAlbumField;
-    NSTextField *inspGenreField;
-    NSTextField *inspYearField;
-    NSTextField *inspTrackField;
-    NSString *inspectorStatus;
-
+@public
+    NSWindow *window, *mini;
+    NSView *surface, *inspectorView;
+    NSTextField *status;
+    NSScrollView *stageScroll, *sideScroll, *tagScroll;
+    MusicList *stageView, *sidebarView;
+    PlayerBar *bar;
+    LMBarField *searchField, *newPlaylistField;
+    LMBarButton *browse, *tags, *newButton, *create, *cancel, *addFolder, *back;
+    LMBarButton *actions[6];
+    LMBarField *fields[6];
+    LMTrack *editing;
+    BOOL dirtyTags, navigation, compact, restoring, checkpointPending;
+    NSString *sectionName, *returnKey, *searchKey, *error, *statusToast;
+    CGFloat scale, searchOffset;
+    NSArray *tracks, *visibleIDs;
+    NSMutableArray *queueIDs, *history, *future;
+    NSUInteger generation;
+    double pendingPosition;
+    NSString *tagRevision;
+    LMActivity *activity;
+    LMCheckpoint *checkpoint;
+    void *bus;
+    NSTimer *uiTimer;
     LMLibraryStore *library;
     LMAudioEngine *engine;
 
@@ -62,9 +64,6 @@ typedef enum {
     BOOL inspectorVisible;
     BOOL newPlaylistBarVisible;
 
-    NSString *statusToast;
-    NSTimer *uiTimer;
-    NSUInteger animTick;
 }
 
 - (void)startApplication;
@@ -91,7 +90,6 @@ typedef enum {
 - (void)nextTrack:(id)sender;
 - (void)seekForward:(id)sender;
 - (void)seekBackward:(id)sender;
-- (void)seekToFraction:(double)fraction;
 - (void)toggleShuffle:(id)sender;
 - (void)cycleRepeatMode:(id)sender;
 - (void)setVolumeLevel:(float)vol;
@@ -108,8 +106,6 @@ typedef enum {
 - (void)showNewPlaylistPrompt:(id)sender;
 - (void)confirmNewPlaylist:(id)sender;
 - (void)cancelNewPlaylist:(id)sender;
-- (void)addTrackToActiveOrFirstPlaylist:(LMTrack *)track;
-- (void)toggleFavoriteTrack:(LMTrack *)track;
 - (void)rescanLibrary:(id)sender;
 
 // Inspector & Search
@@ -118,23 +114,27 @@ typedef enum {
 - (void)selectTrack:(LMTrack *)track;
 - (void)saveInspectorMetadata:(id)sender;
 
-// Accessors for views
-- (LMLibraryStore *)library;
-- (LMAudioEngine *)engine;
-- (LMViewSection)activeSection;
-- (LMPlaylist *)activePlaylist;
-- (NSString *)selectedAlbumFilter;
-- (NSString *)selectedArtistFilter;
-- (LMSortMode)sortMode;
-- (NSArray *)visibleTracks;
-- (NSArray *)playbackQueue;
-- (LMTrack *)selectedTrack;
-- (BOOL)isShuffleEnabled;
-- (LMRepeatMode)repeatMode;
-- (BOOL)isInspectorVisible;
-- (NSString *)inspectorStatus;
-- (NSString *)statusToast;
-- (NSUInteger)animTick;
 - (void)showToast:(NSString *)msg;
 - (void)reloadUI;
+- (void)loadIndex:(NSInteger)i context:(NSArray *)context play:(BOOL)play;
+- (NSDictionary *)snapshot;
+- (void)revealKey:(NSString *)key;
+- (BOOL)saveState;
+- (BOOL)canNext;
+- (BOOL)allowed:(SEL)action;
+- (void)fieldChanged:(NSNotification *)note;
+- (void)raisePlayer:(id)sender;
+- (void)closePlayer:(id)sender;
+- (void)enqueue:(id)sender;
+- (void)playNext:(id)sender;
+- (void)moveUp:(id)sender;
+- (void)moveDown:(id)sender;
+- (void)removeEntry:(id)sender;
+- (void)undoQueue:(id)sender;
+- (void)redoQueue:(id)sender;
+- (void)favorite:(id)sender;
+- (void)addToPlaylist:(id)sender;
+- (void)updatePlayer;
+- (void)focusRegion:(BOOL)reverse;
+- (void)escape;
 @end

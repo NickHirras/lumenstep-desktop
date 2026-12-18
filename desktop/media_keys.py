@@ -213,24 +213,13 @@ def step_kbd_backlight(
 
 def select_mpris_player(players: list[dict], preferred: str | None = None) -> dict | None:
     """Pick the best MPRIS2 player to receive a playback key event."""
-    controllable = [p for p in players if p.get('can_control', True)]
-    if not controllable:
-        return None
-    if preferred:
-        for player in controllable:
-            if player.get('bus_name') == preferred and player.get('status') == 'Playing':
-                return player
-    for player in controllable:
-        if player.get('status') == 'Playing':
-            return player
-    if preferred:
-        for player in controllable:
-            if player.get('bus_name') == preferred:
-                return player
-    for player in controllable:
-        if player.get('status') == 'Paused':
-            return player
-    return controllable[0]
+    def priority(player):
+        status = player.get('status')
+        rank = {'Playing': 0, 'Paused': 1}.get(status, 2)
+        recent = player.get('started', 0) if rank == 0 else int(player.get('bus_name') == preferred)
+        return rank, -recent, player.get('bus_name', '')
+
+    return min((p for p in players if p.get('can_control', True)), key=priority, default=None)
 
 
 def format_mpris_subtitle(player: dict) -> str:
@@ -256,6 +245,27 @@ class MprisController:
         self._bus_getter = bus_getter
         self._timeout_ms = timeout_ms
         self._last_bus_name: str | None = None
+        self._started = {}
+        self._watch = None
+        if Gio is not None and GLib is not None and bus_getter is None:
+            bus = self._bus()
+            if bus:
+                token = bus.signal_subscribe(None, self.PROPS_IFACE, 'PropertiesChanged',
+                    self.OBJ_PATH, self.PLAYER_IFACE, Gio.DBusSignalFlags.NONE, self._changed)
+                self._watch = (bus, token)
+
+    def _changed(self, bus, sender, path, interface, signal, params):
+        status = params.unpack()[1].get('PlaybackStatus')
+        if status == 'Playing':
+            self._started.setdefault(sender, time.monotonic_ns())
+        elif status:
+            self._started.pop(sender, None)
+
+    def shutdown(self):
+        if self._watch:
+            bus, token = self._watch
+            bus.signal_unsubscribe(token)
+            self._watch = None
 
     def _bus(self):
         if self._bus_getter is not None:
@@ -289,8 +299,10 @@ class MprisController:
         players: list[dict] = []
         for bus_name in names:
             try:
+                owner = self._call(bus, 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+                    'org.freedesktop.DBus', 'GetNameOwner', GLib.Variant('(s)', (bus_name,))).unpack()[0]
                 props_var = self._call(
-                    bus, bus_name, self.OBJ_PATH, self.PROPS_IFACE, 'GetAll',
+                    bus, owner, self.OBJ_PATH, self.PROPS_IFACE, 'GetAll',
                     GLib.Variant('(s)', (self.PLAYER_IFACE,)),
                 )
                 props = props_var.unpack()[0]
@@ -300,7 +312,7 @@ class MprisController:
             identity = ''
             try:
                 id_var = self._call(
-                    bus, bus_name, self.OBJ_PATH, self.PROPS_IFACE, 'Get',
+                    bus, owner, self.OBJ_PATH, self.PROPS_IFACE, 'Get',
                     GLib.Variant('(ss)', (self.ROOT_IFACE, 'Identity')),
                 )
                 val = id_var.unpack()[0]
@@ -320,7 +332,8 @@ class MprisController:
                 artist = ''
 
             players.append({
-                'bus_name': bus_name,
+                'bus_name': bus_name, 'owner': owner, 'started': self._started.get(owner, 0),
+                'capabilities': props,
                 'status': str(props.get('PlaybackStatus') or 'Stopped'),
                 'can_control': bool(props.get('CanControl', True)),
                 'title': title,
@@ -355,11 +368,7 @@ class MprisController:
             else:
                 icon, title = 'media-playback-start', 'Playing'
         elif action == 'media-pause':
-            method = 'Pause' if status == 'Playing' else 'PlayPause'
-            if status == 'Playing':
-                icon, title = 'media-playback-pause', 'Paused'
-            else:
-                icon, title = 'media-playback-start', 'Playing'
+            method, icon, title = 'Pause', 'media-playback-pause', 'Paused'
         elif action == 'media-stop':
             method, icon, title = 'Stop', 'media-playback-stop', 'Stopped'
         elif action == 'media-next':
@@ -369,12 +378,17 @@ class MprisController:
         else:
             return OsdState(icon='media-playback-start', title='Media', muted=True)
 
+        capability = {'Next': 'CanGoNext', 'Previous': 'CanGoPrevious', 'Pause': 'CanPause',
+                      'PlayPause': 'CanPause' if status == 'Playing' else 'CanPlay'}.get(method)
+        if capability and not target.get('capabilities', {}).get(capability, True):
+            return OsdState(icon=icon, title='Unavailable', subtitle=format_mpris_subtitle(target), muted=True)
+
         bus = self._bus()
         if bus is None:
             return OsdState(icon=icon, title=title, subtitle='Session bus unavailable', muted=True)
 
         try:
-            self._call(bus, target['bus_name'], self.OBJ_PATH, self.PLAYER_IFACE, method)
+            self._call(bus, target.get('owner', target['bus_name']), self.OBJ_PATH, self.PLAYER_IFACE, method)
             self._last_bus_name = target['bus_name']
         except Exception:
             return OsdState(icon=icon, title=title, subtitle='Player did not respond', muted=True)
@@ -1356,4 +1370,6 @@ class MediaKeys:
             pass
         if self.osd is not None:
             self.osd.shutdown()
+        if isinstance(self.mpris, MprisController):
+            self.mpris.shutdown()
         self._pool.shutdown(wait=False)

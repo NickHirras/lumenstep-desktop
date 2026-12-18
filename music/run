@@ -14,6 +14,7 @@ case "$mode" in
         ;;
 esac
 
+if [[ $mode == test && ! -s build/Lumen.theme/Lumen ]]; then ./lumen build; fi
 image=localhost/lumen-music-work:latest
 mkdir -p build/music
 
@@ -36,6 +37,7 @@ podman run --rm --init --network=none \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     --security-opt mask=/usr/bin/Xwayland \
     -v "$PWD/desktop:/desktop:ro" \
+    -v "$PWD/docs/hig:/docs/hig:ro" \
     -v "$PWD/music:/work/music:ro" \
     -v "$PWD/kit:/work/kit:ro" \
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \

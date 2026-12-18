@@ -149,6 +149,7 @@ enum {
     LMDragThreshold = 6,
     LMDragEdgeWidth = 24,
     LMDragEdgeSpeedMax = 720,
+    LMMediaSeekStepMs = 5000,
     LMAccentSeed = 0x4263eb,
 };
 

@@ -106,17 +106,35 @@ class MediaKeyStepTests(unittest.TestCase):
             {'bus_name': 'org.mpris.MediaPlayer2.locked', 'status': 'Playing', 'can_control': False},
         ]
         self.assertEqual(media_keys.select_mpris_player(players)['bus_name'], 'org.mpris.MediaPlayer2.spotify')
-        # When nothing is playing, prefer the last controlled player, then Paused.
+        # A stopped player cannot displace a paused session.
         players[2]['status'] = 'Paused'
         self.assertEqual(
             media_keys.select_mpris_player(players, preferred='org.mpris.MediaPlayer2.vlc')['bus_name'],
-            'org.mpris.MediaPlayer2.vlc',
+            'org.mpris.MediaPlayer2.firefox',
         )
         self.assertEqual(
             media_keys.select_mpris_player(players, preferred=None)['bus_name'],
             'org.mpris.MediaPlayer2.firefox',
         )
         self.assertIsNone(media_keys.select_mpris_player([players[3]]))
+
+    def test_media_pause_never_resumes_or_retries(self):
+        client = media_keys.MprisController(bus_getter=lambda: object())
+        a = dict(bus_name='a', status='Playing', started=1)
+        b = dict(bus_name='b', status='Playing', started=2)
+        client.discover_players = lambda: [a, b]
+        client._call = mock.Mock()
+        client.control('media-pause')
+        self.assertEqual(client._call.call_args.args[1::3], ('b', 'Pause'))
+        b['status'] = a['status'] = 'Paused'
+        client.control('media-pause')
+        self.assertEqual(client._call.call_args.args[1::3], ('b', 'Pause'))
+        b['capabilities'] = {'CanGoNext': False}
+        client.control('media-next')
+        self.assertEqual(client._call.call_count, 2)
+        client._call.side_effect = RuntimeError()
+        client.control('media-prev')
+        self.assertEqual(client._call.call_count, 3)
 
     def test_format_mpris_subtitle(self):
         self.assertEqual(

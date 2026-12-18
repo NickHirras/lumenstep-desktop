@@ -3,7 +3,10 @@ FROM localhost/lumen-desktop:latest
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libsndfile1-dev \
-    libao-dev \
+    libpulse-dev pulseaudio pulseaudio-utils python3-pyatspi orca \
     libtag-c-dev \
     pkg-config \
     && rm -rf /var/lib/apt/lists/*
+COPY kit kit
+COPY desktop/LumenAccessibility.m desktop/build-accessibility desktop/
+RUN bash desktop/build-accessibility

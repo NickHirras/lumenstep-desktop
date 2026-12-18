@@ -1,0 +1,232 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+trap 'echo "Music walkthrough failed at line $LINENO" >&2' ERR
+export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
+export LUMEN_MUSIC_LIBRARY=/tmp/lumen-music-library
+export LUMEN_MUSIC_DATA_DIR=/tmp/MusicData
+unset DISPLAY LUMEN_MUSIC_AO_DRIVER
+export PATH="/opt/lumen:$PATH"
+OUT=/out
+/opt/lumen/gpbs --no-fork >"$OUT/pasteboard.log" 2>&1 &
+wlr-randr >"$OUT/output.log"
+output=$(awk 'NR==1 {print $1}' "$OUT/output.log")
+wlr-randr --output "$output" --custom-mode 1600x1000
+
+# Private server, no hardware discovery, even in a container with audio access.
+export PULSE_SERVER=unix:$XDG_RUNTIME_DIR/music-pulse
+pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no \
+    -L "module-native-protocol-unix socket=$XDG_RUNTIME_DIR/music-pulse" >"$OUT/pulse.log" 2>&1 &
+for i in {1..30}; do pactl info >/dev/null 2>&1 && break; sleep .1; done
+pactl load-module module-null-sink sink_name=speakers
+headphones() {
+    phones=$(pactl load-module module-null-sink sink_name=phones sink_properties=device.description=Headphones)
+    pactl set-default-sink phones
+}
+headphones
+python3 -u /desktop/shell.py >"$OUT/shell.log" 2>&1 &
+shell=$!
+Xvfb :72 -screen 0 800x600x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
+sleep .4
+DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >"$OUT/orca.log" 2>&1 &
+sleep 1.3
+launch() {
+    bash /work/music/start "$@" >>"$OUT/music-main.log" 2>&1 &
+    pid=$!
+    for _ in {1..50}; do
+        if wlrctl toplevel list state:active | grep -q '^LumenMusic:'; then break; fi
+        sleep .15
+    done
+    sleep .6
+    grep -q 'libgnustep-wayland' "/proc/$pid/maps"
+    grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
+    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+    kill -0 "$shell"
+}
+click() {
+    wlrctl pointer move -4000 -4000
+    wlrctl pointer move "$1" "$2"
+    wlrctl pointer click
+    sleep .35
+}
+key() { wtype -k "$1"; sleep .22; }
+ctrl() { wtype -M ctrl -k "$1" -m ctrl; sleep .26; }
+shot() { sleep .28; grim "$OUT/music-$1.png"; }
+dump() { python3 /work/music/access_tree.py >"$OUT/$1.txt"; }
+state() {
+    gdbus call --session --dest org.mpris.MediaPlayer2.LumenMusic \
+        --object-path /org/mpris/MediaPlayer2 --method org.freedesktop.DBus.Properties.Get \
+        org.mpris.MediaPlayer2.Player PlaybackStatus | tee /out/playback | grep "$1"
+}
+mkdir -p "$LUMEN_MUSIC_DATA_DIR"
+python3 - <<'PYTHON'
+import plistlib
+from pathlib import Path
+a, b, _ = sorted(Path('/tmp/lumen-music-library/Analog Transit').iterdir())
+with open('/tmp/MusicData/player.plist','wb') as stream:
+    plistlib.dump(dict(queue=[str(a),str(b),str(a)], index=0, volume=.8), stream)
+PYTHON
+: >"$OUT/music-main.log"
+launch
+state Paused
+click 800 850
+sleep .8
+shot main
+dump playing
+python3 /work/music/access_tree.py adjust >"$OUT/adjust.txt"
+state Playing
+pactl list short sink-inputs
+parecord --raw --latency-msec=40 -d speakers.monitor > /tmp/speakers &
+monitor=$!
+parecord --raw --latency-msec=40 -d phones.monitor >/tmp/private &
+private=$!
+sleep 2.2
+kill "$private"
+python3 -c 'assert any(open("/tmp/private","rb").read())'
+sleep .4
+pactl unload-module "$phones"
+sleep .5
+shot unplug
+state Paused
+headphones
+sleep .5
+state Paused
+kill "$monitor"
+python3 -c 'data=open("/tmp/speakers","rb").read(); print(len(data)); assert len(data)>1024 and not any(data)'
+ctrl p
+ctrl i
+shot inspector
+ctrl i
+click 326 236
+shot albums
+dump albums
+grep -q 'list box Albums' /out/albums.txt
+key Right
+key Return
+shot drill
+key Escape
+ctrl 3
+key Down
+key Return
+shot artist
+key Escape
+ctrl 1
+ctrl f
+wtype 'Harbor'
+sleep .4
+dump search
+grep -q 'list item 1. Harbor Dawn' /out/search.txt
+key Escape
+ctrl 4
+key End
+key Return
+key F6
+key Right
+wtype -M shift -k F6 -m shift
+sleep .2
+wtype -M alt -k Up -m alt
+sleep .3
+dump queue
+shot queue
+grep -q 'list item 2. Night Express.*Playing.*selected focused' /out/queue.txt
+grep -Eq 'slider Playback position 0:0[5-9] of' /out/queue.txt
+key Down
+key Delete
+ctrl z
+dump undo
+grep -q 'list item 3. Platform Nine' /out/undo.txt
+echo 'dark 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .6
+shot dark
+ctrl w
+shot mini
+state Playing
+bash /work/music/start
+sleep .5
+state Playing
+kill -0 "$pid"
+wlrctl toplevel list state:active | grep '^LumenMusic: Music$'
+ctrl w
+sleep .5
+python3 /work/music/paused_video.py &
+video=$!
+sleep .6
+wlrctl toplevel list state:active | grep 'Paused Video'
+dbus-monitor --session "type='method_call',interface='org.mpris.MediaPlayer2.Player',member='Pause'" >/out/keys.log &
+watch=$!
+sleep .2
+key XF86AudioPause
+sleep .6
+kill "$watch" "$video"
+test ! -e /tmp/video-command
+test "$(grep -c 'member=Pause' /out/keys.log)" = 1
+sleep .6
+wait "$pid"
+python3 - <<'PYTHON'
+import plistlib
+path='/tmp/MusicData/player.plist'
+with open(path,'rb') as stream:
+    state=plistlib.load(stream)
+
+assert state['index']==1 and state['time']>=5 and state['queue'][0]==state['queue'][1]
+state['geometry']=dict(width=360,height=660)
+with open(path,'wb') as stream:
+    plistlib.dump(state,stream)
+PYTHON
+export LUMEN_REDUCED_MOTION=1
+launch -LumenTextScale 1.25
+state Paused
+ctrl 4
+shot restored
+ctrl 1
+key Down
+ctrl i
+wtype 'Platform Retagged'
+sleep .3
+file="$LUMEN_MUSIC_LIBRARY/Analog Transit/02 - Platform Nine.flac"
+mv "$file" /tmp/missing.flac
+ctrl s
+dump failure
+grep -q 'File unavailable' "$OUT/failure.txt"
+mv /tmp/missing.flac "$file"
+sleep .4
+ctrl s
+sleep .45
+shot tags
+ctrl i
+ctrl n
+wtype 'Loop Mix'
+key Return
+test -s "$LUMEN_MUSIC_DATA_DIR/playlists/Loop Mix.m3u"
+grep -q 'Platform Retagged' "$LUMEN_MUSIC_DATA_DIR/playlists/Loop Mix.m3u"
+ctrl n
+wtype -M ctrl -k a -m ctrl
+wtype 'Loop Mix'
+key Return
+dump conflict
+grep -q 'Name taken' /out/conflict.txt
+key Escape
+ctrl 4
+key End
+ctrl j
+dump next
+grep -q 'list item 4. Platform Retagged' /out/next.txt
+key Home
+ctrl k
+dump play-next
+grep -q 'list item 3. Night Express' /out/play-next.txt
+ctrl q
+wait "$pid"
+# Exercise recovery without losing the original occurrence or a tag draft.
+mv "$file" /tmp/missing.flac
+launch
+ctrl 4
+dump missing
+grep -q 'File unavailable' "$OUT/missing.txt"
+state Paused
+ctrl w
+wait "$pid"
+grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > "$OUT/focus.log"
+grep -q 'Night Express' "$OUT/focus.log"
+if grep -Ei 'exception|unrecognized selector|segfault' "$OUT/music-main.log"; then exit 1; fi
+echo "Music passed on Wayland with AT-SPI, Orca focus, isolated outputs, media keys and recovery" > "$OUT/passed"
