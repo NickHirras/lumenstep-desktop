@@ -14,6 +14,18 @@
 - (BOOL)accessibilitySelected;
 - (BOOL)accessibilityExpanded;
 - (BOOL)accessibilityRequired;
+
+// Painted collections. See accessibility-collections.md for the view contract.
+- (NSArray *)lumenAccessibilityItemIDs;
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i;
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i;
+- (NSIndexSet *)lumenAccessibilitySelection;
+- (NSUInteger)lumenAccessibilityFocusIndex;
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes;
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i;
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i;
+- (BOOL)lumenAccessibilityIsGrid;
+- (BOOL)lumenAccessibilityAllowsMultipleSelection;
 @end
 
 // Parents own their children. Keep the reverse link weak, and disconnect
@@ -24,6 +36,7 @@ typedef struct LMNode {
     struct LMNode *parent;
     GPtrArray *children;
     AtkStateSet *states;
+    gint itemIndex; // -1 for real views
     NSString *snapshot;
     gunichar *characters;
     gint length, start, end, caret;
@@ -65,20 +78,63 @@ G_DEFINE_TYPE_WITH_CODE(LMFrameNode, lm_frame_node, lm_node_get_type(),
 static void lm_frame_node_class_init(LMFrameNodeClass *klass) {}
 static void lm_frame_node_init(LMFrameNode *node) {}
 
+// Keep ordinary subviews in children. Prepend a virtual range to the ATK
+// child indices without allocating an ATK object for every model item.
+typedef struct {
+    LMNode node;
+    NSArray *ids; // nil for ordinary tables
+    NSIndexSet *selection;
+    GHashTable *items; // materialized index -> owned LMNode
+    gint count;
+} LMCollection;
+typedef LMNodeClass LMCollectionClass;
+static void selectionInterface(AtkSelectionIface *iface);
+G_DEFINE_TYPE_WITH_CODE(LMCollection, lm_collection, lm_node_get_type(),
+                        G_IMPLEMENT_INTERFACE(ATK_TYPE_SELECTION, selectionInterface))
+static void collectionFinalize(GObject *obj) {
+    LMCollection *c = (LMCollection *)obj;
+    [c->ids release];
+    [c->selection release];
+    g_hash_table_unref(c->items);
+    G_OBJECT_CLASS(lm_collection_parent_class)->finalize(obj);
+}
+static void lm_collection_class_init(LMCollectionClass *klass) {
+    G_OBJECT_CLASS(klass)->finalize = collectionFinalize;
+}
+static void lm_collection_init(LMCollection *c) {
+    c->items = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_object_unref);
+}
+static gint virtualCount(LMNode *node) {
+    return ATK_IS_SELECTION(node) ? ((LMCollection *)node)->count : 0;
+}
+static LMNode *itemAt(LMCollection *c, gint i);
+static BOOL itemCommand(LMNode *item, BOOL activate);
+static BOOL collectionAvailable(id view);
+static NSRect itemFrame(LMNode *item);
+static void detach(LMNode *node);
+
 static AtkObject *parentOf(AtkObject *obj) { return (AtkObject *)((LMNode *)obj)->parent; }
 static gint childCount(AtkObject *obj) {
     if ((LMNode *)obj == root) ensureTree();
-    return ((LMNode *)obj)->children->len;
+    return virtualCount((LMNode *)obj) + ((LMNode *)obj)->children->len;
 }
 static AtkObject *childAt(AtkObject *obj, gint i) {
     if ((LMNode *)obj == root) ensureTree();
+    gint offset = virtualCount((LMNode *)obj);
+    if (i < 0) return NULL;
+    if (i < offset) {
+        LMNode *item = itemAt((LMCollection *)obj, i);
+        return item ? g_object_ref(ATK_OBJECT(item)) : NULL;
+    }
+    i -= offset;
     GPtrArray *a = ((LMNode *)obj)->children;
     return i >= 0 && i < a->len ? g_object_ref(a->pdata[i]) : NULL;
 }
 static gint indexInParent(AtkObject *obj) {
     LMNode *parent = ((LMNode *)obj)->parent;
+    if (parent && ((LMNode *)obj)->itemIndex >= 0) return ((LMNode *)obj)->itemIndex;
     guint index;
-    return parent && g_ptr_array_find(parent->children, obj, &index) ? (gint)index : -1;
+    return parent && g_ptr_array_find(parent->children, obj, &index) ? virtualCount(parent) + (gint)index : -1;
 }
 static AtkStateSet *stateSet(AtkObject *obj) {
     AtkStateSet *states = ((LMNode *)obj)->states;
@@ -102,6 +158,7 @@ static void lm_node_class_init(LMNodeClass *klass) {
     klass->ref_state_set = stateSet;
 }
 static void lm_node_init(LMNode *node) {
+    node->itemIndex = -1;
     node->states = atk_state_set_new();
     node->children = g_ptr_array_new_with_free_func(g_object_unref);
 }
@@ -134,6 +191,7 @@ static BOOL available(NSView *view) {
            (![NSApp modalWindow] || [NSApp modalWindow] == window) && ![window attachedSheet];
 }
 static gboolean focus(AtkComponent *component) {
+    if (((LMNode *)component)->itemIndex >= 0) return itemCommand((LMNode *)component, NO);
     id view = ((LMNode *)component)->target;
     if (![view isKindOfClass:[NSView class]] || !available(view) || !activeWindow([view window])) return FALSE;
     BOOL focused = [[view window] makeFirstResponder:view];
@@ -151,6 +209,14 @@ static void extents(AtkComponent *component, gint *x, gint *y, gint *w, gint *h,
     NSWindow *window = [target isKindOfClass:[NSWindow class]] ? target :
                        [target isKindOfClass:[NSView class]] ? [target window] : nil;
     NSRect r = windowRect(target), bounds = windowRect(window);
+    if (node->itemIndex >= 0) {
+        NSRect frame = itemFrame(node);
+        if (NSIsEmptyRect(frame)) {
+            *x = *y = *w = *h = 0;
+            return;
+        }
+        r = [target convertRect:frame toView:nil];
+    }
     if (coords == ATK_XY_PARENT && node->parent) bounds = windowRect(node->parent->target);
     if (coords == ATK_XY_SCREEN && window) {
         r = [window convertRectToScreen:r];
@@ -165,9 +231,18 @@ static void componentInterface(AtkComponentIface *iface) {
     iface->grab_focus = focus;
     iface->get_extents = extents;
 }
-static gint actions(AtkAction *action) { return ((LMNode *)action)->target ? 1 : 0; }
-static const gchar *actionName(AtkAction *action, gint i) { return i == 0 ? "press" : NULL; }
+static gint actions(AtkAction *action) {
+    LMNode *node = (LMNode *)action;
+    if (node->itemIndex >= 0)
+        return collectionAvailable(node->target) && !NSIsEmptyRect(itemFrame(node));
+    return node->target ? 1 : 0;
+}
+static const gchar *actionName(AtkAction *action, gint i) {
+    if (i || !actions(action)) return NULL;
+    return ((LMNode *)action)->itemIndex >= 0 ? "activate" : "press";
+}
 static gboolean press(AtkAction *action, gint i) {
+    if (((LMNode *)action)->itemIndex >= 0) return !i && itemCommand((LMNode *)action, YES);
     id view = ((LMNode *)action)->target;
     if (i || !available(view)) return FALSE;
     BOOL accepted = YES;
@@ -323,6 +398,9 @@ static void updateText(LMNode *node) {
     if (selected) g_signal_emit_by_name(node, "text-selection-changed");
 }
 
+static BOOL customCollection(id v) {
+    return [v respondsToSelector:@selector(lumenAccessibilityItemIDs)];
+}
 static AtkRole roleFor(id view) {
     if ([view isKindOfClass:[NSWindow class]])
         return [view isKindOfClass:[NSPanel class]] ? ATK_ROLE_DIALOG : ATK_ROLE_FRAME;
@@ -340,6 +418,7 @@ static AtkRole roleFor(id view) {
         return ATK_ROLE_PUSH_BUTTON;
     }
     if ([view isKindOfClass:[NSSlider class]]) return ATK_ROLE_SLIDER;
+    if (customCollection(view)) return ATK_ROLE_LIST_BOX;
     if ([view isKindOfClass:[NSTableView class]]) return ATK_ROLE_TABLE;
     if ([view respondsToSelector:@selector(accessibilityPerformPress)]) return ATK_ROLE_PUSH_BUTTON;
     if ([view respondsToSelector:@selector(accessibilityRole)] &&
@@ -350,6 +429,8 @@ static AtkRole roleFor(id view) {
 static GType typeFor(id target, AtkRole role) {
     if ([target isKindOfClass:[NSWindow class]]) return lm_frame_node_get_type();
     if (role == ATK_ROLE_PASSWORD_TEXT) return lm_node_get_type();
+    if (role == ATK_ROLE_LIST_BOX || (role == ATK_ROLE_TABLE && [target isMemberOfClass:[NSTableView class]]))
+        return lm_collection_get_type();
     if (role == ATK_ROLE_TEXT || role == ATK_ROLE_ENTRY || role == ATK_ROLE_LABEL) return lm_text_node_get_type();
     if ([target isKindOfClass:[NSButton class]] || [target respondsToSelector:@selector(accessibilityPerformPress)])
         return lm_press_node_get_type();
@@ -360,6 +441,251 @@ static void describe(LMNode *node, NSString *name, NSString *help) {
     const char *label = [name UTF8String] ?: "", *description = [help UTF8String] ?: "";
     if (g_strcmp0(atk_object_get_name(obj), label)) atk_object_set_name(obj, label);
     if (g_strcmp0(atk_object_get_description(obj), description)) atk_object_set_description(obj, description);
+}
+
+// An ordinary NSTableView has no stable model keys or safe way to synthesize
+// clickedRow. Read only plain, displayed text cells. Never stringify a model
+// object, inspect hidden columns, or dispatch an arbitrary doubleAction.
+static NSString *tableLabel(NSTableView *table, NSInteger row) {
+    NSMutableArray *values = [NSMutableArray array];
+    // GNUstep's preparedCellAtColumn:row: can still contain the last
+    // painted row. Accept literal text only where no delegate, formatter
+    // or custom drawing can mask or replace the data source value.
+    id source = [table dataSource], delegate = [table delegate];
+    if (![source respondsToSelector:@selector(tableView:objectValueForTableColumn:row:)] ||
+        [delegate respondsToSelector:@selector(tableView:willDisplayCell:forTableColumn:row:)] ||
+        [delegate respondsToSelector:@selector(tableView:dataCellForTableColumn:row:)] ||
+        [delegate respondsToSelector:@selector(tableView:viewForTableColumn:row:)]) return @"";
+    for (NSTableColumn *column in [table tableColumns]) {
+        if ([column isHidden] || [column width] <= 0) continue;
+        NSCell *cell = [column dataCellForRow:row];
+        if (![cell isMemberOfClass:[NSTextFieldCell class]] || [cell formatter]) continue;
+        id text = [source tableView:table objectValueForTableColumn:column row:row];
+        if ([text isKindOfClass:[NSString class]] && [text length]) [values addObject:text];
+    }
+    return [values componentsJoinedByString:@", "];
+}
+static BOOL multiple(id v) {
+    if (!customCollection(v)) return [v allowsMultipleSelection];
+    return ![v respondsToSelector:@selector(lumenAccessibilityAllowsMultipleSelection)] ||
+           [v lumenAccessibilityAllowsMultipleSelection];
+}
+static NSIndexSet *selectedIndexes(id v) {
+    return customCollection(v) ? [v lumenAccessibilitySelection] : [v selectedRowIndexes];
+}
+static BOOL currentModel(LMCollection *c) {
+    id v = c->node.target;
+    if (!v) return NO;
+    if (!c->ids) return [v numberOfRows] == c->count;
+    NSArray *ids = [v lumenAccessibilityItemIDs];
+    return ids == c->ids || [ids isEqualToArray:c->ids];
+}
+static BOOL currentItem(LMNode *item) {
+    LMCollection *c = (LMCollection *)item->parent;
+    if (!c || item->itemIndex < 0 || item->itemIndex >= c->count) return NO;
+    id v = item->target;
+    if (!c->ids) return item->itemIndex < [v numberOfRows] &&
+        [item->snapshot isEqual:tableLabel(v, item->itemIndex)];
+    NSArray *ids = [v lumenAccessibilityItemIDs];
+    return item->itemIndex < [ids count] &&
+        [[ids objectAtIndex:item->itemIndex] isEqual:[c->ids objectAtIndex:item->itemIndex]];
+}
+static NSRect visibleFrame(LMNode *item) {
+    id v = item->target;
+    NSRect frame = customCollection(v) ? [v lumenAccessibilityFrameAtIndex:item->itemIndex]
+                                       : [v rectOfRow:item->itemIndex];
+    return NSIntersectionRect([v visibleRect], frame);
+}
+static NSRect itemFrame(LMNode *item) {
+    return currentItem(item) ? visibleFrame(item) : NSZeroRect;
+}
+static BOOL collectionAvailable(id view) {
+    return available(view) && activeWindow([view window]) && !NSIsEmptyRect([view visibleRect]);
+}
+static BOOL setIndexes(LMCollection *c, NSIndexSet *indexes) {
+    id v = c->node.target;
+    if (!collectionAvailable(v) || !currentModel(c) ||
+        ([indexes count] && [indexes lastIndex] >= c->count) ||
+        ([indexes count] > 1 && !multiple(v))) return NO;
+    scheduleUpdate();
+    if (c->ids) return [v lumenAccessibilitySetSelection:indexes];
+    id delegate = [v delegate];
+    if (![indexes count] && ![v allowsEmptySelection]) return NO;
+    if ([delegate respondsToSelector:@selector(selectionShouldChangeInTableView:)] &&
+        ![delegate selectionShouldChangeInTableView:v]) return NO;
+    if ([delegate respondsToSelector:@selector(tableView:shouldSelectRow:)])
+        for (NSUInteger i = [indexes firstIndex]; i != NSNotFound; i = [indexes indexGreaterThanIndex:i])
+            if (![delegate tableView:v shouldSelectRow:i]) return NO;
+    [v selectRowIndexes:indexes byExtendingSelection:NO];
+    return [[v selectedRowIndexes] isEqual:indexes];
+}
+static BOOL itemCommand(LMNode *item, BOOL activate) {
+    id v = item->target;
+    if (!collectionAvailable(v) || !currentItem(item)) return NO;
+    NSInteger i = item->itemIndex;
+    if (activate && NSIsEmptyRect(visibleFrame(item))) return NO;
+    scheduleUpdate();
+    if (activate) return [v lumenAccessibilityActivateAtIndex:i];
+    if (customCollection(v)) return [v lumenAccessibilityFocusAtIndex:i];
+    if (![[v window] makeFirstResponder:v] || !currentItem(item)) return NO;
+    if ([v selectedRow] != i && !setIndexes((LMCollection *)item->parent, [NSIndexSet indexSetWithIndex:i]))
+        return NO;
+    if (!currentItem(item)) return NO;
+    [v scrollRowToVisible:i];
+    return YES;
+}
+
+static void updateItem(LMCollection *c, LMNode *item) {
+    id v = item->target;
+    NSInteger i = item->itemIndex;
+    BOOL grid = c->ids && [v respondsToSelector:@selector(lumenAccessibilityIsGrid)] && [v lumenAccessibilityIsGrid];
+    AtkRole role = !c->ids ? ATK_ROLE_TABLE_ROW : grid ? ATK_ROLE_ICON : ATK_ROLE_LIST_ITEM;
+    if (atk_object_get_role(ATK_OBJECT(item)) != role) atk_object_set_role(ATK_OBJECT(item), role);
+    describe(item, c->ids ? [v lumenAccessibilityLabelAtIndex:i] : item->snapshot, nil);
+    BOOL active = enabled(v);
+    state(item, ATK_STATE_ENABLED, active);
+    state(item, ATK_STATE_SENSITIVE, active);
+    state(item, ATK_STATE_VISIBLE, YES);
+    state(item, ATK_STATE_SHOWING, !NSIsEmptyRect(visibleFrame(item)));
+    state(item, ATK_STATE_FOCUSABLE, active);
+    state(item, ATK_STATE_SELECTABLE, active);
+    state(item, ATK_STATE_SELECTED, [c->selection containsIndex:i]);
+}
+static LMNode *itemAt(LMCollection *c, gint i) {
+    if (i < 0 || i >= c->count) return NULL;
+    LMNode *item = g_hash_table_lookup(c->items, GINT_TO_POINTER(i));
+    if (item) return item;
+    if (!currentModel(c)) return NULL;
+    id v = c->node.target;
+    item = g_object_new(c->ids ? lm_press_node_get_type() : lm_node_get_type(), NULL);
+    item->target = [v retain];
+    item->parent = &c->node;
+    item->itemIndex = i;
+    if (!c->ids) item->snapshot = [tableLabel(v, i) copy];
+    g_hash_table_insert(c->items, GINT_TO_POINTER(i), item);
+    updateItem(c, item);
+    return item;
+}
+static void updateCollection(LMCollection *c) {
+    LMNode *node = &c->node;
+    id v = node->target;
+    NSArray *ids = customCollection(v) ? ([v lumenAccessibilityItemIDs] ?: [NSArray array]) : nil;
+    NSInteger count = ids ? [ids count] : [v numberOfRows];
+    BOOL changed = count != c->count || (ids && ids != c->ids && ![ids isEqualToArray:c->ids]);
+    // Ambiguous identities cannot safely be targeted. Wait for a valid snapshot.
+    NSMutableDictionary *positions = nil;
+    if (changed && ids) {
+        positions = [NSMutableDictionary dictionaryWithCapacity:count];
+        for (NSInteger i = 0; i < count; i++) {
+            id key = [ids objectAtIndex:i];
+            if (![key isKindOfClass:[NSString class]] || [positions objectForKey:key]) {
+                ids = [NSArray array];
+                count = 0;
+                [positions removeAllObjects];
+                break;
+            }
+            [positions setObject:[NSNumber numberWithInteger:i] forKey:key];
+        }
+    }
+    NSIndexSet *selection = selectedIndexes(v);
+    if (![selection count] || [selection lastIndex] >= count) selection = [NSIndexSet indexSet];
+    BOOL selectionChanged = ![c->selection isEqual:selection];
+    if (selectionChanged) {
+        [c->selection release];
+        c->selection = [selection copy];
+    }
+    state(node, ATK_STATE_MANAGES_DESCENDANTS, YES);
+    state(node, ATK_STATE_MULTISELECTABLE, multiple(v));
+
+    // Reindex once per new ordering. A move keeps the original object and
+    // focus. Missing IDs and changed unkeyed rows retire their old handles.
+    GHashTable *moved = positions ? g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_object_unref) : NULL;
+    GHashTableIter iter;
+    gpointer value;
+    g_hash_table_iter_init(&iter, c->items);
+    while (g_hash_table_iter_next(&iter, NULL, &value)) {
+        LMNode *item = value;
+        if (positions) {
+            NSNumber *index = [positions objectForKey:[c->ids objectAtIndex:item->itemIndex]];
+            if (index) {
+                item->itemIndex = [index intValue];
+                g_hash_table_iter_steal(&iter);
+                g_hash_table_insert(moved, GINT_TO_POINTER(item->itemIndex), item);
+                continue;
+            }
+        } else if (ids || currentItem(item)) continue;
+        detach(item);
+        g_hash_table_iter_remove(&iter);
+        changed = YES;
+    }
+    if (moved) {
+        g_hash_table_unref(c->items);
+        c->items = moved;
+    }
+    if (ids != c->ids) {
+        [c->ids release];
+        c->ids = [ids copy];
+    }
+    c->count = count;
+    g_hash_table_iter_init(&iter, c->items);
+    while (g_hash_table_iter_next(&iter, NULL, &value)) updateItem(c, value);
+    if (nextFocus == node) {
+        NSUInteger i = ids ? [v lumenAccessibilityFocusIndex] : (NSUInteger)[v selectedRow];
+        if (i < count) nextFocus = itemAt(c, i) ?: node;
+    }
+    if (changed) g_signal_emit_by_name(c, "visible-data-changed");
+    if (selectionChanged || (changed && [selection count])) g_signal_emit_by_name(c, "selection-changed");
+}
+
+static gint selectedCount(AtkSelection *s) { return [((LMCollection *)s)->selection count]; }
+static gboolean isSelected(AtkSelection *s, gint i) {
+    return i >= 0 && i < ((LMCollection *)s)->count && [((LMCollection *)s)->selection containsIndex:i];
+}
+// ATK uses an ordinal within the selection for ref/remove, but an absolute
+// child index for add/is_selected.
+static NSUInteger selectedIndex(NSIndexSet *indexes, gint ordinal) {
+    if (ordinal < 0 || ordinal >= [indexes count]) return NSNotFound;
+    NSUInteger i = [indexes firstIndex];
+    while (ordinal--) i = [indexes indexGreaterThanIndex:i];
+    return i;
+}
+static AtkObject *selectedChild(AtkSelection *s, gint ordinal) {
+    LMCollection *c = (LMCollection *)s;
+    NSUInteger i = selectedIndex(c->selection, ordinal);
+    return i < c->count ? childAt(ATK_OBJECT(s), i) : NULL;
+}
+static gboolean selectChild(AtkSelection *s, gint i) {
+    LMCollection *c = (LMCollection *)s;
+    if (i < 0 || i >= c->count) return FALSE;
+    id v = c->node.target;
+    NSMutableIndexSet *set = [NSMutableIndexSet indexSet];
+    if (multiple(v)) [set addIndexes:selectedIndexes(v)];
+    [set addIndex:i];
+    return setIndexes(c, set);
+}
+static gboolean removeChildSelection(AtkSelection *s, gint ordinal) {
+    LMCollection *c = (LMCollection *)s;
+    NSMutableIndexSet *set = [[selectedIndexes(c->node.target) mutableCopy] autorelease];
+    NSUInteger i = selectedIndex(set, ordinal);
+    if (i == NSNotFound) return FALSE;
+    [set removeIndex:i];
+    return setIndexes(c, set);
+}
+static gboolean clearSelected(AtkSelection *s) {
+    return setIndexes((LMCollection *)s, [NSIndexSet indexSet]);
+}
+static gboolean selectAllChildren(AtkSelection *s) {
+    LMCollection *c = (LMCollection *)s;
+    return multiple(c->node.target) && setIndexes(c, [NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, c->count)]);
+}
+static void selectionInterface(AtkSelectionIface *iface) {
+    iface->get_selection_count = selectedCount;
+    iface->is_child_selected = isSelected;
+    iface->ref_selection = selectedChild;
+    iface->add_selection = selectChild;
+    iface->remove_selection = removeChildSelection;
+    iface->clear_selection = clearSelected;
+    iface->select_all_selection = selectAllChildren;
 }
 
 static void update(LMNode *node, AtkRole role) {
@@ -388,7 +714,7 @@ static void update(LMNode *node, AtkRole role) {
         if (![name length]) name = [v toolTip];
         if (![name length] && role == ATK_ROLE_TEXT) name = [[v window] title];
         if ([v respondsToSelector:@selector(accessibilityHelp)]) help = [v accessibilityHelp];
-        if (![help length] && [v respondsToSelector:@selector(accessibilityValue)])
+        if (!ATK_IS_SELECTION(node) && ![help length] && [v respondsToSelector:@selector(accessibilityValue)])
             help = [[v accessibilityValue] description];
         if (![help length] && ![name isEqual:[v toolTip]]) help = [v toolTip];
     }
@@ -430,6 +756,18 @@ static void detach(LMNode *node) {
     if (focusedNode == node) focusedNode = NULL;
     state(node, ATK_STATE_FOCUSED, NO);
     state(node, ATK_STATE_ACTIVE, NO);
+    if (ATK_IS_SELECTION(node)) {
+        LMCollection *c = (LMCollection *)node;
+        GHashTableIter iter;
+        gpointer value;
+        g_hash_table_iter_init(&iter, c->items);
+        while (g_hash_table_iter_next(&iter, NULL, &value)) detach(value);
+        g_hash_table_remove_all(c->items);
+        c->count = 0;
+        [c->ids release]; c->ids = nil;
+        [c->selection release]; c->selection = nil;
+    }
+    if (node->itemIndex >= 0) describe(node, nil, nil);
     if (ATK_IS_WINDOW(node)) g_signal_emit_by_name(node, "destroy");
     for (guint i = 0; i < node->children->len; i++) detach(node->children->pdata[i]);
     g_ptr_array_set_size(node->children, 0);
@@ -456,6 +794,7 @@ static void collect(NSView *view, NSMutableArray *items) {
 }
 static void reconcile(LMNode *parent, NSArray *items) {
     GPtrArray *children = parent->children;
+    gint offset = virtualCount(parent);
     guint index = 0;
     for (id item in items) {
         AtkRole role = roleFor(item);
@@ -467,9 +806,9 @@ static void reconcile(LMNode *parent, NSArray *items) {
                 node = candidate;
                 if (j != index) {
                     g_ptr_array_steal_index(children, j);
-                    g_signal_emit_by_name(parent, "children-changed::remove", j, node);
+                    g_signal_emit_by_name(parent, "children-changed::remove", offset + j, node);
                     g_ptr_array_insert(children, index, node);
-                    g_signal_emit_by_name(parent, "children-changed::add", index, node);
+                    g_signal_emit_by_name(parent, "children-changed::add", offset + index, node);
                 }
                 break;
             }
@@ -482,21 +821,22 @@ static void reconcile(LMNode *parent, NSArray *items) {
             g_ptr_array_insert(children, index, node);
         }
         update(node, role);
-        if (ATK_IS_WINDOW(node) || role == ATK_ROLE_PANEL || role == ATK_ROLE_DIALOG) {
+        if (ATK_IS_SELECTION(node)) updateCollection((LMCollection *)node);
+        if (ATK_IS_WINDOW(node) || role == ATK_ROLE_LIST_BOX || role == ATK_ROLE_PANEL || role == ATK_ROLE_DIALOG) {
             NSMutableArray *descendants = [NSMutableArray array];
             if (ATK_IS_WINDOW(node)) collect(activeSheet(item) ?: [item contentView], descendants);
             else for (NSView *child in [item subviews]) collect(child, descendants);
             reconcile(node, descendants);
         }
         if (fresh) {
-            g_signal_emit_by_name(parent, "children-changed::add", index, node);
+            g_signal_emit_by_name(parent, "children-changed::add", offset + index, node);
             if (ATK_IS_WINDOW(node)) g_signal_emit_by_name(node, "create");
         }
         index++;
     }
     while (children->len > index) {
         LMNode *node = g_ptr_array_steal_index(children, children->len-1);
-        g_signal_emit_by_name(parent, "children-changed::remove", children->len, node);
+        g_signal_emit_by_name(parent, "children-changed::remove", offset + children->len, node);
         detach(node);
         g_object_unref(node);
     }
@@ -565,7 +905,8 @@ static void ensureTree(void) {
     for (NSString *mode in bridge->modes) [[NSRunLoop currentRunLoop] addTimer:timer forMode:mode];
     for (NSString *notification in [NSArray arrayWithObjects:NSWindowDidUpdateNotification,
             NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowWillCloseNotification,
-            NSTextDidChangeNotification, NSTextViewDidChangeSelectionNotification, nil])
+            NSTextDidChangeNotification, NSTextViewDidChangeSelectionNotification,
+            NSTableViewSelectionDidChangeNotification, @"LumenAccessibilityCollectionChanged", nil])
         [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(changed:) name:notification object:nil];
 }
 - (void)changed:(NSNotification *)notification {
@@ -586,7 +927,11 @@ static void ensureTree(void) {
     if (nextFocus != focusedNode) {
         if (focusedNode) state(focusedNode, ATK_STATE_FOCUSED, NO);
         focusedNode = nextFocus;
-        if (focusedNode) state(focusedNode, ATK_STATE_FOCUSED, YES);
+        if (focusedNode) {
+            state(focusedNode, ATK_STATE_FOCUSED, YES);
+            if (focusedNode->itemIndex >= 0)
+                g_signal_emit_by_name(focusedNode->parent, "active-descendant-changed", focusedNode);
+        }
     }
 }
 // A reader can open a direct connection after registration. Watch the

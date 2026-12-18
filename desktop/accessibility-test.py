@@ -24,7 +24,8 @@ def event_received(event, *_):
 
 listener = Atspi.EventListener.new(event_received)
 for kind in ('object:state-changed:focused', 'object:text-changed', 'object:text-caret-moved',
-             'object:text-selection-changed', 'window:activate'):
+             'object:text-selection-changed', 'object:selection-changed', 'object:active-descendant-changed',
+             'object:visible-data-changed', 'window:activate'):
     assert listener.register(kind)
 
 
@@ -185,3 +186,97 @@ for item in tree(fixture):
     assert 'private-fixture' not in str((item.get_name(), item.get_description()))
 assert not any(t.startswith('object:text') for t, *_ in events)
 print('Password and field editor expose no text, lengths or text events')
+
+keys('-k', 'Return')
+collection = wait_for(lambda: find(fixture, name='Samples', role=Role.LIST_BOX))
+assert 'Selection' in collection.get_interfaces()
+assert [o.get_name() for o in children(collection)] == ['Sample A', 'Sample B', 'Sample C', 'Sample D']
+assert collection.get_child_count() == 4
+a, b, c, d = children(collection)
+wait_for(lambda: has(a, State.FOCUSED))
+assert has(a, State.SELECTED) and has(collection, State.MULTISELECTABLE)
+assert b.get_role() == Role.LIST_ITEM and b.get_parent() == collection
+assert not has(d, State.SHOWING) and Atspi.Action.get_n_actions(d) == 0
+keys('-k', 'Down')
+wait_for(lambda: has(b, State.FOCUSED))
+time.sleep(.3)
+select = Atspi.Selection
+assert observed('object:active-descendant-changed', collection)
+assert not has(b, State.SELECTED) and has(a, State.SELECTED)
+events.clear()
+assert select.select_child(collection, 2)
+wait_for(lambda: has(c, State.SELECTED) and observed('object:selection-changed', collection))
+assert select.get_n_selected_children(collection) == 2
+assert select.get_selected_child(collection, 1) == c
+assert select.deselect_selected_child(collection, 0)
+wait_for(lambda: not has(a, State.SELECTED) and select.is_child_selected(collection, 2))
+assert select.select_all(collection)
+wait_for(lambda: select.get_n_selected_children(collection) == 4)
+assert select.clear_selection(collection)
+wait_for(lambda: not select.get_n_selected_children(collection))
+assert select.select_child(collection, 1)
+wait_for(lambda: has(b, State.SELECTED))
+assert Atspi.Action.get_localized_name(b, 0) == 'activate'
+Atspi.Action.do_action(d, 0)
+keys('-k', 'd')
+wait_for(lambda: not has(b, State.ENABLED))
+assert Atspi.Action.get_n_actions(b) == 0 and not select.clear_selection(collection)
+Atspi.Action.do_action(b, 0)
+keys('-k', 'd')
+wait_for(lambda: has(b, State.ENABLED))
+assert fixture.get_name() == 'Collections'
+assert Atspi.Component.grab_focus(d)
+wait_for(lambda: has(d, State.SHOWING) and has(d, State.FOCUSED))
+assert has(b, State.SELECTED)
+events.clear()
+keys('-k', 'r')
+wait_for(lambda: b.get_index_in_parent() == 2 and observed('object:visible-data-changed', collection))
+assert list(children(collection)) == [d, c, b, a]
+assert select.get_selected_child(collection, 0) == b and has(d, State.FOCUSED)
+keys('-k', 'g')
+wait_for(lambda: b.get_role() == Role.ICON)
+assert Atspi.Component.get_extents(b, Atspi.CoordType.WINDOW).width == 104
+assert Atspi.Action.do_action(b, 0)
+wait_for(lambda: fixture.get_name() == 'Opened Sample B')
+keys('-k', 's')
+wait_for(lambda: collection.get_child_count() == 5)
+search = collection.get_child_at_index(4)
+assert search.get_name() == 'Search samples' and search.get_index_in_parent() == 4
+assert not select.select_child(collection, 4)
+assert Atspi.Component.grab_focus(search)
+wait_for(lambda: has(search, State.FOCUSED) and not has(d, State.FOCUSED))
+assert Atspi.Component.grab_focus(d)
+keys('-k', 's')
+wait_for(lambda: collection.get_child_count() == 4)
+capture('collections')
+keys('-k', 'x')
+wait_for(lambda: collection.get_child_count() == 3 and has(c, State.FOCUSED))
+assert not has(d, State.FOCUSED)
+time.sleep(.3)  # Let Orca process the surviving icon before replacing the model.
+try:
+    Atspi.Action.do_action(d, 0)
+except GLib.Error:  # libatk-bridge may already have dropped the object path.
+    pass
+keys('-k', 'u')
+wait_for(lambda: collection.get_child_count() == 0)
+assert not select.select_child(collection, 0)
+keys('-k', 'l')
+wait_for(lambda: collection.get_child_count() == 10000)
+last = collection.get_child_at_index(9999)
+assert last.get_name() == 'Sample 9999' and fixture.get_name() == 'Opened Sample B'
+assert Atspi.Component.grab_focus(last)
+wait_for(lambda: has(last, State.FOCUSED) and has(last, State.SHOWING))
+print('List and grid identity, selection, activation, stale handles, mixed children and 10k rows passed')
+
+table = next(o for o in children(fixture) if o.get_role() == Role.TABLE)
+assert [o.get_name() for o in children(table)] == ['Oslo', 'Zürich', 'Kyoto']
+city = table.get_child_at_index(1)
+assert city.get_role() == Role.TABLE_ROW
+assert Atspi.Component.grab_focus(city)
+wait_for(lambda: has(city, State.FOCUSED) and has(city, State.SELECTED))
+time.sleep(.3)  # Let Orca process the row focus before changing selection.
+assert select.get_selected_child(table, 0) == city
+assert select.select_child(table, 2)
+wait_for(lambda: has(table.get_child_at_index(2), State.FOCUSED))
+assert not has(city, State.SELECTED) and not select.select_all(table)
+print('Plain table row names, single selection, focus and secret cell isolation passed')

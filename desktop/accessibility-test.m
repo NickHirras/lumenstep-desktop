@@ -1,6 +1,131 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <AppKit/AppKit.h>
 
+// Just three visible items in a potentially large model. Never publish the
+// private identifiers. Real controls can coexist with the painted rows.
+@interface Collection : NSView {
+    NSArray *ids;
+    NSIndexSet *selection;
+    NSUInteger cursor, first, largeQueries;
+    BOOL grid, disabled;
+    NSTextField *search;
+}
+@end
+@implementation Collection
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        ids = [[NSArray alloc] initWithObjects:@"private-fixture-A", @"private-fixture-B",
+            @"private-fixture-C", @"private-fixture-D", nil];
+        selection = [[NSIndexSet alloc] initWithIndex:0];
+        search = [[NSTextField alloc] initWithFrame:NSMakeRect(10, 130, 230, 28)];
+        [search setToolTip:@"Search samples"];
+        [self addSubview:search];
+        [search release];
+        [search setHidden:YES];
+    }
+    return self;
+}
+- (void)dealloc {
+    [selection release];
+    [ids release];
+    [super dealloc];
+}
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)isEnabled { return !disabled; }
+- (NSString *)accessibilityLabel { return @"Samples"; }
+- (NSArray *)lumenAccessibilityItemIDs { return ids; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    // An eager walk (including one triggered by the AT-SPI cache) fails.
+    if ([ids count] == 10000 && ++largeQueries > 500) abort();
+    return [NSString stringWithFormat:@"Sample %@",
+            [[ids objectAtIndex:i] substringFromIndex:[@"private-fixture-" length]]];
+}
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i {
+    if (i < first || i >= first + 3) return NSZeroRect;
+    return grid ? NSMakeRect(10 + (i-first)*108, 8, 104, 100) : NSMakeRect(10, 8 + (i-first)*38, 320, 36);
+}
+- (NSIndexSet *)lumenAccessibilitySelection { return selection; }
+- (NSUInteger)lumenAccessibilityFocusIndex { return cursor; }
+- (BOOL)lumenAccessibilityIsGrid { return grid; }
+- (void)changed {
+    [self setNeedsDisplay:YES];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"LumenAccessibilityCollectionChanged" object:self];
+}
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
+    [selection release];
+    selection = [indexes copy];
+    [self changed];
+    return YES;
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
+    if (![[self window] makeFirstResponder:self]) return NO;
+    cursor = i;
+    if (i < first || i >= first + 3) first = i;
+    [self changed];
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    [[self window] setTitle:[@"Opened " stringByAppendingString:[self lumenAccessibilityLabelAtIndex:i]]];
+    return YES;
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *key = [event charactersIgnoringModifiers];
+    if ([key length] && [key characterAtIndex:0] == NSDownArrowFunctionKey) {
+        [self lumenAccessibilityFocusAtIndex:MIN(cursor+1, [ids count]-1)];
+    } else if ([key isEqual:@"g"]) grid = !grid;
+    else if ([key isEqual:@"d"]) disabled = !disabled;
+    else if ([key isEqual:@"s"]) [search setHidden:![search isHidden]];
+    else if ([key isEqual:@"r"]) {
+        NSArray *old = ids;
+        ids = [[[old reverseObjectEnumerator] allObjects] retain];
+        cursor = [ids count]-cursor-1;
+        first = 0;
+        NSMutableIndexSet *next = [NSMutableIndexSet indexSet];
+        NSUInteger i;
+        for (i = [selection firstIndex]; i != NSNotFound; i = [selection indexGreaterThanIndex:i])
+            [next addIndex:[ids count]-i-1];
+        [self lumenAccessibilitySetSelection:next];
+        [old release];
+    } else if ([key isEqual:@"x"]) {
+        NSMutableArray *next = [ids mutableCopy];
+        [next removeObjectAtIndex:cursor];
+        [ids release];
+        ids = next;
+        first = cursor = 0;
+        [self lumenAccessibilitySetSelection:[NSIndexSet indexSet]];
+    } else if ([key isEqual:@"u"]) {
+        [ids release];
+        ids = [[NSArray alloc] initWithObjects:@"private-fixture-A", @"private-fixture-A", nil];
+    } else if ([key isEqual:@"l"]) {
+        NSMutableArray *next = [NSMutableArray array];
+        NSUInteger i;
+        for (i = 0; i < 10000; i++)
+            [next addObject:[NSString stringWithFormat:@"private-fixture-%lu", (unsigned long)i]];
+        [ids release];
+        ids = [next copy];
+        first = cursor = 0;
+    }
+    [self changed];
+}
+- (void)drawRect:(NSRect)dirty {
+    NSUInteger i;
+    for (i = first; i < MIN(first+3, [ids count]); i++) {
+        NSRect frame = [self lumenAccessibilityFrameAtIndex:i];
+        if ([selection containsIndex:i]) {
+            [[NSColor selectedControlColor] set];
+            NSRectFill(frame);
+        }
+        if (cursor == i && [[self window] firstResponder] == self) {
+            [[NSColor keyboardFocusIndicatorColor] set];
+            NSFrameRectWithWidth(frame, 2);
+        }
+        [[self lumenAccessibilityLabelAtIndex:i] drawAtPoint:NSMakePoint(frame.origin.x+10, frame.origin.y+9)
+            withAttributes:nil];
+    }
+}
+@end
+
 // Exercise the shared field editor with a real secure cell.
 @interface Fixture : NSObject <NSTextFieldDelegate>
 @end
@@ -11,6 +136,8 @@
     [window setTitle:@"Secure fixture"];
     NSSecureTextField *password = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(16, 80, 300, 36)];
     [password setDelegate:self];
+    [password setTarget:self];
+    [password setAction:@selector(showCollection:)];
     [password setStringValue:@"private-fixture"];
     [password setToolTip:@"private-fixture"];
     [[window contentView] addSubview:password];
@@ -18,6 +145,38 @@
     [window makeKeyAndOrderFront:nil];
     [window makeFirstResponder:password];
     [password release];
+}
+- (void)showCollection:(id)sender {
+    NSWindow *window = [sender window];
+    [window setContentSize:NSMakeSize(380, 320)];
+    NSView *content = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 380, 320)] autorelease];
+    Collection *view = [[[Collection alloc] initWithFrame:NSMakeRect(14, 130, 352, 180)] autorelease];
+    [content addSubview:view];
+    NSTableView *table = [[[NSTableView alloc] initWithFrame:NSMakeRect(24, 12, 320, 108)] autorelease];
+    [table setRowHeight:32];
+    [table setHeaderView:nil];
+    for (NSString *name in [NSArray arrayWithObjects:@"City", @"Password", @"Hidden", nil]) {
+        NSTableColumn *column = [[[NSTableColumn alloc] initWithIdentifier:name] autorelease];
+        [column setWidth:[name isEqual:@"City"] ? 180 : 60];
+        if ([name isEqual:@"Password"])
+            [column setDataCell:[[[NSSecureTextFieldCell alloc] initTextCell:@""] autorelease]];
+        if ([name isEqual:@"Hidden"]) {
+            [column setMinWidth:0];
+            [column setWidth:0];
+            [column setHidden:YES];
+        }
+        [table addTableColumn:column];
+    }
+    [table setDataSource:(id)self];
+    [content addSubview:table];
+    [window setContentView:content];
+    [window setTitle:@"Collections"];
+    [window makeFirstResponder:view];
+}
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return 3; }
+- (id)tableView:(NSTableView *)table objectValueForTableColumn:(NSTableColumn *)column row:(NSInteger)i {
+    return [[column identifier] isEqual:@"City"] ?
+        [[NSArray arrayWithObjects:@"Oslo", @"Zürich", @"Kyoto", nil] objectAtIndex:i] : @"private-fixture";
 }
 - (void)controlTextDidChange:(NSNotification *)notification {
     [[[notification object] window] setTitle:@"Input received"];
