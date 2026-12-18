@@ -195,6 +195,22 @@ sleep .55
 shot dark
 probe tree-dark
 grep -q "label Last .*samples" tree-dark
+# Paused history must stay frozen, then start afresh without a line spanning
+# the pause. Check the status exposed by the running application.
+shortcut p
+probe tree-paused
+sleep .6
+probe tree-held
+grep '^label Paused .*Last .*samples' tree-paused > paused-label
+grep -Fx -f paused-label tree-held
+shortcut p
+probe tree-resumed
+python3 - <<'PYTEST'
+import re
+def samples(name):
+    return int(re.search(r'Last (\d+) samples? ', open(name).read()).group(1))
+assert samples('tree-resumed') < samples('tree-paused')
+PYTEST
 shortcut 2
 shortcut i
 shortcut p

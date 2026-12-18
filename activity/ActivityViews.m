@@ -24,7 +24,7 @@ enum { ColumnCount = 7 };
     NSOperationQueue *worker;
     NSTimer *timer;
     double interval;
-    BOOL sampling, paused, closed, unavailable, manualPending;
+    BOOL sampling, paused, closed, unavailable, manualPending, restartSeries;
     LAProcessReview *review;
     NSString *receipt;
     CGFloat scale, target, header;
@@ -454,8 +454,8 @@ enum { ColumnCount = 7 };
         text = [NSString stringWithFormat:@"%lu of %lu processes   ·   %lu threads",
             (unsigned long)[[list lumenAccessibilityItemIDs] count],(unsigned long)[sample totalProcesses],
             (unsigned long)[sample totalThreads]];
-    if (mode==Resources) text = [NSString stringWithFormat:@"Last %lu samples   ·   Every %g s",
-        (unsigned long)[sample historyCount],interval];
+    if (mode==Resources) text = [NSString stringWithFormat:@"Last %lu sample%@   ·   Every %g s",
+        (unsigned long)[sample historyCount],[sample historyCount] == 1 ? @"" : @"s",interval];
     if (paused) text = [@"Paused   ·   " stringByAppendingString:text];
     if (unavailable) text = @"Cannot read /proc. Refresh to retry.";
     else if (message) text = message;
@@ -751,7 +751,11 @@ enum { ColumnCount = 7 };
 }
 - (void)interval:(id)sender {
     if (review) return;
-    if (sender) interval = [sender tag]/1000.;
+    if (sender && [sender tag] != round(interval*1000)) {
+        interval = [sender tag]/1000.;
+        restartSeries = YES;
+        if (!paused) [self refresh:nil];
+    }
     [timer invalidate];
     timer = [NSTimer scheduledTimerWithTimeInterval:interval target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     [self status];
@@ -759,6 +763,8 @@ enum { ColumnCount = 7 };
 - (void)pause:(id)sender {
     if (review) return;
     paused = !paused;
+    manualPending = NO;
+    if (!paused) restartSeries = YES;
     [self layout];
     if (!paused) [self refresh:nil];
 }
@@ -802,15 +808,21 @@ enum { ColumnCount = 7 };
     }
     if (sampling) return;
     sampling = YES;
+    // Start with a clean CPU baseline. Keep the old snapshot visible until
+    // a new one arrives so selection and the viewport remain anchored.
+    LAProcSampler *previous = restartSeries ? nil : sample;
     [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(readSample:)
-        object:sample] autorelease]];
+        object:previous] autorelease]];
 }
 - (void)publish:(LAProcSampler *)next {
     sampling = NO;
     if (closed || review || popup || (sample && paused && !manualPending)) return;
+    // A worker from the previous interval may still have been in flight.
+    if (restartSeries && [next sampleCount] != 1) { [self refresh:nil]; return; }
     manualPending = NO;
     unavailable = ![next available];
-    if (unavailable) { [self status]; return; }
+    if (unavailable) { restartSeries = YES; [self status]; return; }
+    restartSeries = NO;
     [sample release]; sample = [next retain];
     [resources update:sample scale:scale expanded:YES];
     [overview update:sample scale:scale expanded:NO];

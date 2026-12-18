@@ -72,9 +72,9 @@ static void ringSegment(NSPoint center, CGFloat radius, CGFloat thickness,
         @"Memory %@ of %@, swap %@ of %@. ",LABytes([sample memUsedBytes]),LABytes([sample memTotalBytes]),
         LABytes([sample swapUsedBytes]),LABytes([sample swapTotalBytes])];
     if (count) [text appendFormat:@"%@ CPU, user %@, system %@, I/O wait %@, idle %@. "
-        @"Last %lu readings, CPU mean %@, peak %@, memory mean %@, peak %@.",
+        @"Last %lu reading%@, CPU mean %@, peak %@, memory mean %@, peak %@.",
         LAPercent([sample cpuTotalPercent]),LAPercent([sample cpuUserPercent]),LAPercent([sample cpuSystemPercent]),
-        LAPercent([sample cpuIOWaitPercent]),LAPercent([sample cpuIdlePercent]),(unsigned long)count,
+        LAPercent([sample cpuIOWaitPercent]),LAPercent([sample cpuIdlePercent]),(unsigned long)count,count == 1 ? @"" : @"s",
         LAPercent(cpu.mean),LAPercent(cpu.maximum),LAPercent(ram.mean),LAPercent(ram.maximum)];
     if (expanded) {
         [text appendFormat:@" %@. %@. %@.",[sample cpuModel],[sample hostname],[sample kernelRelease]];
@@ -152,9 +152,8 @@ static void ringSegment(NSPoint center, CGFloat radius, CGFloat thickness,
             NSMakeRect(NSMinX(box),y-LMTypeCaptionHeight*scale/2,LMSpace8*scale,LMTypeCaptionHeight*scale),
             LMTypeCaptionSize*scale,NO,p.muted,NSLeftTextAlignment);
     }
-    // Expand the sampled window during warm-up. Each slot is one observation,
-    // including manual refreshes, independent of the current refresh cadence.
-    NSUInteger slots = MAX(n,8);
+    // Keep the horizontal scale stable while the history fills.
+    NSUInteger slots = LA_HISTORY_MAX;
     LMChartDraw(plot,series,n,slots,ceiling,LMRawColor(color),YES);
     if (memory && [s swapTotalBytes])
         LMChartDraw(plot,[s historySwapPercent],n,slots,100,LMRawColor(p.warning),NO);
