@@ -30,7 +30,7 @@ if [[ "${1:-}" == "--inner" ]]; then
     for name in Studio Personal Travel; do
         defaults write SimpleAgenda "$name" "{ storeClass = LocalStore; storeFilename = $name; }"
     done
-    xvfb-run -a -s '-screen 0 1440x960x24' bash /src/calendar/test-appointment --xvfb
+    xvfb-run -a -s '-noreset -screen 0 1440x960x24' bash /src/calendar/test-appointment --xvfb
     exit $?
 fi
 
@@ -77,7 +77,7 @@ xdotool mousemove --window "$win" 445 493 sleep .08 mousedown 1 sleep .08 mouseu
 grep -q 'selected 2026-12-14, Creative review' /tmp/cal-out/run.log
 
 # 1. Open Edit appointment in Light mode, verify 437x409 geometry & initial locale time
-xdotool key Return sleep .5
+xdotool key a sleep .5
 ed=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
 eval "$(xdotool getwindowgeometry --shell "$ed")"
 test "$WIDTH" -eq 437
@@ -99,7 +99,7 @@ set_appearance light; sleep .45; kill -0 "$pid"
 set_appearance dark;  sleep .45; kill -0 "$pid"
 
 # 4. Reopen in Dark mode, verify Title has focus and time/duration controls sync & persist
-xdotool windowfocus "$win" sleep .2 key Return sleep .5
+xdotool windowfocus "$win" sleep .2 key a sleep .5
 ed=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
 # Type replacement title immediately (proves Title field has initial focus!)
 xdotool windowfocus "$ed" type --delay 25 'Evening review'
@@ -131,7 +131,7 @@ launch_calendar /tmp/cal-out/restart.log
 # Events on Dec 14 are sorted by start time: 12:30 PM Lunch, 4:00 PM Print check-in, 9:30 PM Evening review
 xdotool mousemove --window "$win" 445 537 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
 grep -q 'selected 2026-12-14, Evening review' /tmp/cal-out/restart.log
-xdotool key Return sleep .5
+xdotool key a sleep .5
 ed=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
 grep -q 'Calendar appointment opened: 9:30 PM (1 hr 15 min)' /tmp/cal-out/restart.log
 

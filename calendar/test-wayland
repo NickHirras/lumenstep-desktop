@@ -75,12 +75,12 @@ grim month.png
 python3 /work/calendar/test-accessibility.py >atspi.log
 wtype -s 250 -k Return
 sleep .8
-wlrctl toplevel list state:active | grep -q '^SimpleAgenda: Edit appointment'
+wlrctl toplevel list state:active | grep -q '^SimpleAgenda: Edit event'
 wtype -k F8 -s 300
 wtype -s 250 -d 40 'Creative review revised'
 sleep .5
-grim appointment.png
-click 962 674
+grim editor.png
+wtype -k Return
 sleep .6
 hits=$(grep -c 'selected 2026-12-14, Creative review revised' Calendar.log || true)
 click 615 572

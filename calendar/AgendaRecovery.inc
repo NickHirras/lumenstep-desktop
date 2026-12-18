@@ -46,6 +46,8 @@ static id unarchiveEvent(NSData *data) {
         return NO;
     }
     if (live) {
+        for (NSUInteger i=[reminderQueue count];i>0;i--)
+            if ([[reminderQueue objectAtIndex:i-1] firstObject]==live) [reminderQueue removeObjectAtIndex:i-1];
         if ([activeReminderEvent event]==live) [self dismissReminderBanner];
         for (NSDictionary *request in [snoozes allValues]) if ([request objectForKey:@"event"]==live) {
             [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(retriggerReminder:) object:request];
@@ -53,6 +55,9 @@ static id unarchiveEvent(NSData *data) {
         }
         for (id alarm in [live alarms]) [delivered removeObjectForKey:[self reminderKey:alarm event:live]];
     }
+#ifdef CALENDAR_TEST_FIXTURES
+    if (fixtureSchedule) [self fixtureReplaceAlarm:live with:candidate];
+#endif
     id scheduler=[NSClassFromString(@"AlarmManager") globalManager];
     if (scheduler && ![scheduler alarmsEnabled]) {
         [scheduler removeAlarmsforUID:uid];
@@ -196,8 +201,12 @@ static BOOL expiredEntry(NSDictionary *entry) {
         [to addObject:change]; [from removeLastObject];
     }
 }
-- (void)undoEvent:(id)sender { [self historyBack:YES]; }
-- (void)redoEvent:(id)sender { [self historyBack:NO]; }
+- (void)undoEvent:(id)sender {
+    if (![[[NSApp keyWindow] firstResponder] isKindOfClass:[NSTextView class]]) [self historyBack:YES];
+}
+- (void)redoEvent:(id)sender {
+    if (![[[NSApp keyWindow] firstResponder] isKindOfClass:[NSTextView class]]) [self historyBack:NO];
+}
 - (void)restoreEvent:(NSMenuItem *)sender {
     NSString *token=[sender representedObject];
     for (NSDictionary *entry in [self trashEntries]) if ([[entry objectForKey:@"token"] isEqual:token]) {

@@ -45,17 +45,23 @@ click 445 493
 grep -q 'selected 2026-12-14, Creative review' run.log
 import -window "$win" selected.png
 xdotool key Return sleep .5
-editor=$(xdotool search --onlyvisible --name '^Edit appointment$' | head -1)
+editor=$(timeout 6 xdotool search --sync --onlyvisible --name '^Edit event$' | head -1)
 import -window "$editor" editor.png
 xdotool windowfocus "$editor" type --delay 45 'Creative review revised'
-xdotool mousemove --window "$editor" 378 389 click 1 sleep .4
+xdotool key Return sleep .5
 click 446 493
 grep -q 'selected 2026-12-14, Creative review revised' run.log
 import -window "$win" revised.png
 click 1233 53
-editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
+editor=$(timeout 6 xdotool search --sync --onlyvisible --name '^New event$' | head -1)
 xdotool windowfocus "$editor" type --delay 45 'Proof delivery'
-xdotool mousemove --window "$editor" 378 389 click 1 sleep .4
+# Text undo must never revert the previously saved calendar change.
+xdotool key ctrl+z sleep .2 key Return sleep .4
+grep -q 'Calendar validation: Enter a title' run.log
+xdotool type --delay 25 'Proof delivery'
+xdotool key Return sleep .5
+grep -q 'Calendar local event created: Proof delivery in Studio' run.log
+if grep -q 'Calendar history undo Edit Event' run.log; then exit 1; fi
 click 445 515
 grep -q 'selected 2026-12-14, Proof delivery' run.log
 import -window "$win" created.png
@@ -111,7 +117,7 @@ grep -qa 'TRIGGER:-PT30M' "$HOME/GNUstep/Library/SimpleAgenda/Studio"
 
 # Regression: close Edit appointment, toggle Light <-> Dark live, reopen, edit & save
 click 445 493
-xdotool key Return sleep .5
+xdotool key a sleep .5
 editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
 grep -q 'Calendar appointment opened: 9:30 AM (45 min)' restart.log
 # Close via Cancel, then toggle Light <-> Dark while closed (verifying no SIGSEGV)
@@ -122,7 +128,7 @@ set_appearance dark;  sleep .45; kill -0 "$pid"
 set_appearance light; sleep .45; kill -0 "$pid"
 set_appearance dark;  sleep .45; kill -0 "$pid"
 # Reopen in Dark mode, adjust duration via stepper, edit title, Save
-xdotool windowfocus "$win" sleep .2 key Return sleep .5
+xdotool windowfocus "$win" sleep .2 key a sleep .5
 editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
 xdotool windowfocus "$editor" type --delay 35 'Creative review dark'
 xdotool mousemove --window "$editor" 250 85 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .2

@@ -31,7 +31,11 @@
     [self scrollTimelineToSensibleHour];
 }
 
-- (NSString *)accessibilityLabel { return @"Calendar and agenda"; }
+- (NSString *)accessibilityLabel {
+    if (activeReminderEvent) return [NSString stringWithFormat:@"%@. %lu due. S to snooze five minutes, Escape to dismiss.",
+        activeReminderText,(unsigned long)[reminderQueue count]+1];
+    return @"Calendar and agenda";
+}
 - (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
 - (NSArray *)lumenAccessibilityItemIDs {
     if (!selectedDay) return [NSArray array];

@@ -30,14 +30,15 @@ point 1599 999
 grim /out/native-calendar.png
 wtype -s 250 -k Return
 sleep .8
-wlrctl toplevel list state:active | grep -q '^SimpleAgenda: Edit appointment'
+wlrctl toplevel list state:active | grep -q '^SimpleAgenda: Edit event'
 wtype -s 250 -d 40 'Creative review revised'
 sleep .5
 grim /out/native-appointment.png
-click 962 674
+wtype -k Return
 sleep .6
+hits=$(grep -c 'selected 2026-12-14, Creative review revised' /out/Calendar.log || true)
 click 615 572
-grep -q 'selected 2026-12-14, Creative review revised' /out/Calendar.log
+test "$(grep -c 'selected 2026-12-14, Creative review revised' /out/Calendar.log)" -gt "$hits"
 wlrctl toplevel minimize state:active
 sleep .4
 

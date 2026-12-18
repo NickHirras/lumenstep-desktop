@@ -934,9 +934,12 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 @interface AgendaSurface : NSView <LMAccessibleCollection> {
     NSMutableArray *undoHistory, *redoHistory;
     NSMutableDictionary *delivered, *snoozes;
+    NSMutableArray *reminderQueue;
     id activeAlarm;
 #ifdef CALENDAR_TEST_FIXTURES
     BOOL failNextSync, failTrashCleanup;
+    NSMutableDictionary *fixtureSchedule;
+    NSTimeInterval fixtureLastPriority;
 #endif
     NSMenuItem *trashMenu;
     CGFloat side;
@@ -969,6 +972,9 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (void)recordChange:(id)event previous:(NSData *)previous name:(NSString *)name;
 - (void)updateTrash;
 - (BOOL)saveTrash:(NSArray *)entries;
+#ifdef CALENDAR_TEST_FIXTURES
+- (void)fixtureReplaceAlarm:(id)original with:(id)replacement;
+#endif
 - (BOOL)replaceLocal:(id)live with:(id)candidate inStore:(id)store;
 - (void)retriggerReminder:(NSDictionary *)request;
 - (void)drawSidebarContent;
@@ -1505,6 +1511,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         today=[day retain];
         viewMode=AgendaMonthView;
         delivered=[NSMutableDictionary new]; snoozes=[NSMutableDictionary new];
+        reminderQueue=[NSMutableArray new];
         undoHistory=[NSMutableArray new]; redoHistory=[NSMutableArray new];
         buttons=[NSMutableArray new];
         filterIndex=-1;
@@ -1602,7 +1609,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
     [accounts invalidate];
     [eventEditor close];
     [eventEditor release]; [accounts release]; [toastText release];
-    [snoozes release]; [delivered release]; [activeAlarm release];
+    [reminderQueue release]; [snoozes release]; [delivered release]; [activeAlarm release];
     [undoHistory release]; [redoHistory release];
     [buttons release]; [today release]; [month release]; [selectedDay release]; [selectedEvent release];
     [activeReminderEvent release]; [activeReminderText release];
@@ -1654,11 +1661,6 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
     for (AgendaCalendar *calendar in [accounts calendars]) if ([calendar writable]) [list addObject:calendar];
     for (AgendaCalendar *calendar in [self localCalendars]) if ([calendar writable]) [list addObject:calendar];
     return list;
-}
-
-- (BOOL)usesOnlineEditor {
-    for (AgendaCalendar *calendar in [accounts calendars]) if ([calendar writable]) return YES;
-    return NO;
 }
 
 - (NSArray *)eventsOn:(NSCalendarDate *)day {
@@ -2188,6 +2190,12 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)presentReminder:(id)alarm event:(id)ev {
+    if (activeReminderEvent) {
+        [reminderQueue addObject:[NSArray arrayWithObjects:ev,alarm,eventArchive(ev),nil]];
+        [self setNeedsDisplay:YES];
+        LMAccessibilityCollectionDidChange(self);
+        return;
+    }
     [activeAlarm release]; activeAlarm=[alarm retain];
     AgendaItem *item=[AgendaItem localEvent:ev];
     [activeReminderEvent release];
@@ -2196,6 +2204,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     activeReminderText=[[NSString stringWithFormat:@"Reminder: %@ (%@)",[item summary],eventTime(item)] retain];
     [self layoutControls];
     [self setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(self);
     CalendarLog(@"Calendar reminder alert: %@",[item summary]);
 }
 
@@ -2203,6 +2212,16 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [activeAlarm release]; activeAlarm=nil;
     [activeReminderEvent release]; activeReminderEvent=nil;
     [activeReminderText release]; activeReminderText=nil;
+    while ([reminderQueue count]) {
+        NSArray *next=[[[reminderQueue firstObject] retain] autorelease];
+        [reminderQueue removeObjectAtIndex:0];
+        id event=[next firstObject], alarm=[next objectAtIndex:1];
+        if ([[event store] elementWithUID:[event UID]]!=event || [[event alarms] indexOfObjectIdenticalTo:alarm]==NSNotFound ||
+            ![[next lastObject] isEqual:eventArchive(event)]) continue;
+        [self presentReminder:alarm event:event];
+        return;
+    }
+    LMAccessibilityCollectionDidChange(self);
     [self layoutControls];
     [self setNeedsDisplay:YES];
 }
@@ -2231,17 +2250,11 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)newEventAtMinute:(NSInteger)minute {
-    if ([self usesOnlineEditor]) { [self presentEditorFor:nil day:selectedDay minute:minute]; return; }
-    if (minute>=0 && [controller respondsToSelector:@selector(viewCreateEventFrom:to:)])
-        [controller viewCreateEventFrom:(int)minute to:(int)MIN(24*60,minute+60)];
-    else [controller addAppointment:self];
+    [self presentEditorFor:nil day:selectedDay minute:minute];
 }
 
 - (void)editSelected {
-    if (!selectedEvent) { [self newEventAtMinute:-1]; return; }
-    if ([[selectedEvent event] rrule] || [selectedEvent isOnline] || [[NSUserDefaults standardUserDefaults] objectForKey:
-        [@"LumenCalendarZone." stringByAppendingString:[selectedEvent itemKey]]]) [self presentEditorFor:selectedEvent day:nil minute:0];
-    else [controller editAppointment:self];
+    [self presentEditorFor:selectedEvent day:selectedDay minute:-1];
 }
 
 - (void)presentEditorFor:(AgendaItem *)item day:(NSCalendarDate *)day minute:(NSInteger)minute {
@@ -2386,6 +2399,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         else if (sel_isEqual(action,@selector(nextDay:))) { [item setTarget:self]; [item setAction:@selector(menuNextDay:)]; }
         else if (sel_isEqual(action,@selector(previousWeek:))) { [item setTarget:self]; [item setAction:@selector(menuPrevWeek:)]; }
         else if (sel_isEqual(action,@selector(nextWeek:))) { [item setTarget:self]; [item setAction:@selector(menuNextWeek:)]; }
+        else if (sel_isEqual(action,@selector(addAppointment:))) { [item setTarget:self]; [item setAction:@selector(newEvent:)]; }
         else if (sel_isEqual(action,@selector(editAppointment:))) { [item setTarget:self]; [item setAction:@selector(openSelected:)]; }
         else if (sel_isEqual(action,@selector(delAppointment:))) { [item setTarget:self]; [item setAction:@selector(deleteSelectedEvent:)]; }
         else if (sel_isEqual(action,@selector(reloadAll:)) && accounts) { [item setTarget:self]; [item setAction:@selector(menuRefresh:)]; }
@@ -2396,7 +2410,15 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 - (void)editSeries:(id)sender {
     if ([[selectedEvent event] rrule]) [controller editAppointment:self];
 }
-- (void)advancedNew:(id)sender { [self presentEditorFor:nil day:selectedDay minute:-1]; }
+- (void)newEvent:(id)sender { [self newEventAtMinute:-1]; }
+- (void)advancedNew:(id)sender { [controller addAppointment:self]; }
+- (void)advancedEdit:(id)sender {
+    if (![selectedEvent event] || ![[[selectedEvent event] store] writable]) {
+        [self showToast:@"Choose a writable local event to edit its notes or repeat rule." error:YES];
+    } else if ([[selectedEvent event] rrule]) {
+        [self showToast:@"Use Edit Entire Local Series to change the repeating rule." error:YES];
+    } else [controller editAppointment:self];
+}
 - (void)addCalendarMenu {
     NSMenu *main=[NSApp mainMenu];
     NSMenu *edit=[[main itemWithTitle:@"Edit"] submenu];
@@ -2407,7 +2429,8 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     NSMenuItem *view=(id)[main addItemWithTitle:@"View" action:NULL keyEquivalent:@""];
     NSMenu *commands=[[[NSMenu alloc] initWithTitle:@"View"] autorelease];
     [view setSubmenu:commands];
-    [[commands addItemWithTitle:@"New Event with Time Zone…" action:@selector(advancedNew:) keyEquivalent:@"n"] setTarget:self];
+    [[commands addItemWithTitle:@"New Local Appointment with Notes or Repeat…" action:@selector(advancedNew:) keyEquivalent:@""] setTarget:self];
+    [[commands addItemWithTitle:@"Edit Local Notes and Repeat…" action:@selector(advancedEdit:) keyEquivalent:@""] setTarget:self];
     [[commands addItemWithTitle:@"Edit Entire Local Series…" action:@selector(editSeries:) keyEquivalent:@""] setTarget:self];
     trashMenu=(id)[commands addItemWithTitle:@"Trash" action:NULL keyEquivalent:@""];
     [self updateTrash];
@@ -2425,6 +2448,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) && (ch=='z'||ch=='Z')) {
         [self historyBack:!([event modifierFlags]&NSShiftKeyMask)]; return;
     }
+    if (activeReminderEvent && (ch=='s' || ch=='S')) { [self snoozeReminderBanner]; return; }
     if (remindersOpen) {
         if (ch==27 || ch=='r') [self closeRemindersPopover];
         else if (ch>='1' && ch<='6' && [selectedEvent event]) {
@@ -2476,7 +2500,8 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         case NSDeleteFunctionKey:
             if (selectedEvent && ![event isARepeat]) [self deleteSelectedEvent:self];
             return;
-        case 'e': case 'E': [self presentEditorFor:selectedEvent day:selectedDay minute:-1]; return;
+        case 'a': case 'A': [self advancedEdit:self]; return;
+        case 'e': case 'E': [self editSelected]; return;
         case 'n': case 'N': [self presentEditorFor:nil day:selectedDay minute:-1]; return;
         case '\r':
             if (!selectedEvent && [[self eventsOn:selectedDay] count]) [self enterAgenda:0];
@@ -2768,7 +2793,9 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     LMFill(NSMakeRect(edge+1,base,width-edge-1,38),0xfff1f3,0);
     LMLine(edge+1,base+37.5,width,base+37.5,0xf1cfd5,1);
     miniBell(edge+20,base+13,red);
-    LMLabel(activeReminderText?:@"Event reminder",edge+38,base+11,width-edge-220,12.5,YES,ink);
+    NSString *text=[reminderQueue count]?[NSString stringWithFormat:@"1 of %lu · %@",(unsigned long)[reminderQueue count]+1,
+        [activeReminderEvent summary]]:(compact?[activeReminderEvent summary]:activeReminderText);
+    LMLabel(text,edge+38,base+11,width-edge-215,12.5,YES,ink);
     LMFill(NSMakeRect(width-170,base+6,78,25),0xe6ccd1,6);
     LMFill(NSMakeRect(width-169,base+7,76,23),paper,5);
     LMLabel(@"Snooze 5m",width-160,base+12,64,11,YES,ink);
