@@ -1262,7 +1262,12 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (void)action:(NSControl *)sender {
     motionError=nil;
     NSString *key=[[controls allKeysForObject:sender] firstObject];
-    if (!key || [key isEqual:@"profiles"] || [key isEqual:@"nearby"] || [key isEqual:@"typing"]) return;
+    if (!key || [key isEqual:@"profiles"] || [key isEqual:@"typing"]) return;
+    if ([key isEqual:@"nearby"]) {
+        [[controls objectForKey:@"password"] setStringValue:@""];
+        [self render];
+        return;
+    }
     if ([key isEqual:@"motion"]) {
         NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
         [defaults synchronize];
@@ -1354,8 +1359,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     if ([key isEqual:@"join"]) {
         if ([networks indexOfSelectedItem]<0) return;
         value=[NSArray arrayWithObjects:[NSNumber numberWithInteger:[networks indexOfSelectedItem]],
-            [password stringValue],nil];
-        [password setStringValue:@""];
+            [[controls objectForKey:@"password"] stringValue] ?: @"",nil];
+        [[controls objectForKey:@"password"] setStringValue:@""];
     } else if ([key isEqual:@"connect"] || [key isEqual:@"forget"]) {
         if ([saved indexOfSelectedItem]<0) return;
         value=[NSNumber numberWithInteger:[saved indexOfSelectedItem]];
@@ -1529,19 +1534,43 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [self help:number(state,@"seat") ? @"NetworkManager is unavailable." : @"Use the host computer to manage connections."];
         return;
     }
-    if (field(state,@"wireless")) [self check:@"Enable Wi-Fi" key:@"wireless" on:number(state,@"wireless")];
-    [self buttons:[NSArray arrayWithObjects:[self button:@"Scan for Wi-Fi" key:@"scan"],
-        [self button:@"Saved networks" key:@"saved"],nil]];
-    [self buttons:[NSArray arrayWithObject:[self button:@"Manage connections…" key:@"editor"]]];
-    if ([field(state,@"networks") count]) {
-        int index=[controls objectForKey:@"nearby"] ? [networks indexOfSelectedItem] : 0;
+    BOOL busy=number(state,@"networkBusy"), ready=number(state,@"canScan") && !busy;
+    if (field(state,@"wireless")) {
+        NSSwitch *radio=[self check:@"Enable Wi-Fi" key:@"wireless" on:number(state,@"wireless")];
+        [radio setEnabled:!busy && number(state,@"wifiHardware") && number(state,@"wifiAllowed")];
+        if (!number(state,@"wifiHardware")) [self help:@"Wi-Fi is blocked. Check the hardware switch or airplane mode."];
+        else if (!number(state,@"wifiAllowed")) [self help:@"You don’t have permission to switch Wi-Fi on or off."];
+        else if (!number(state,@"wireless")) [self help:@"Turn on Wi-Fi to scan or connect."];
+    } else [self help:@"No Wi-Fi adapter available."];
+    NSButton *scan=[self button:@"Scan for Wi-Fi" key:@"scan"];
+    NSButton *profiles=[self button:@"Saved networks" key:@"saved"];
+    [scan setEnabled:ready]; [profiles setEnabled:!busy];
+    [self buttons:[NSArray arrayWithObjects:scan,profiles,nil]];
+    NSButton *editor=[self button:@"Manage connections…" key:@"editor"];
+    [editor setEnabled:number(state,@"editor")];
+    [self buttons:[NSArray arrayWithObject:editor]];
+    if ([field(state,@"networks") count] && ready) {
+        NSInteger index=[controls objectForKey:@"nearby"] ? [networks indexOfSelectedItem] : 0;
+        if (index<0 || index>=[field(state,@"networks") count]) index=0;
         networks=[self choice:@"Nearby networks" key:@"nearby" items:field(state,@"networks") index:index];
-        password=[self control:[NSSecureTextField class] key:@"password"];
-        [form addRow:@"Wi-Fi password" controls:[NSArray arrayWithObjects:password,[self button:@"Join" key:@"join"],nil]]->stacked=YES;
+        NSString *mode=[field(state,@"joinModes") objectAtIndex:index];
+        if ([mode isEqual:@"connected"]) [self help:@"Already connected."];
+        else if ([mode isEqual:@"editor"]) [self help:number(state,@"editor") ?
+            @"Use Manage connections for this security type." : @"This security type requires the NetworkManager connection editor."];
+        else if ([mode isEqual:@"open"]) {
+            [self help:@"This is an open network. Traffic may be visible to others."];
+            [self buttons:[NSArray arrayWithObject:[self button:@"Join open network" key:@"join"]]];
+        } else {
+            password=[self control:[NSSecureTextField class] key:@"password"];
+            [password setToolTip:@"Wi-Fi password"];
+            [form addRow:@"Wi-Fi password" controls:[NSArray arrayWithObjects:password,[self button:@"Join" key:@"join"],nil]]->stacked=YES;
+        }
     } else if ([field(state,@"saved") count]) {
         int index=[controls objectForKey:@"profiles"] ? [saved indexOfSelectedItem] : 0;
         saved=[self choice:@"Saved networks" key:@"profiles" items:field(state,@"saved") index:index];
-        [self buttons:[NSArray arrayWithObjects:[self button:@"Connect" key:@"connect"],[self button:@"Forget…" key:@"forget"],nil]];
+        NSButton *connect=[self button:@"Connect" key:@"connect"];
+        [connect setEnabled:ready];
+        [self buttons:[NSArray arrayWithObjects:connect,[self button:@"Forget…" key:@"forget"],nil]];
     }
 }
 - (void)audio:(NSString *)kind {

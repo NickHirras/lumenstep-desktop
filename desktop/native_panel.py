@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Translate the focused client's live menu models into AppKit panel rows."""
 from datetime import datetime
+from status_controls import network_rows
 from functools import partial
 import os
 
@@ -338,7 +339,10 @@ class NativePanel:
             state.update(cue=artwork(image), cueWidth=width, cueOutput=output,
                          cueAlpha=alerts.alpha, cueText=alerts.cue_text)
         if self.tray_key:
-            state.update(tray=self.tray.rows(), trayKey=self.tray_key)
+            rows = self.tray.rows()
+            if self.tray_key == 'network':
+                rows = network_rows(rows, self.desktop.settings.data)
+            state.update(tray=rows, trayKey=self.tray_key)
         if self.signature != state:
             self.signature = state
             self.layers.send('panel', **state)
@@ -378,6 +382,8 @@ class NativePanel:
                 return
             if key in self.system and event == 'clicked':
                 self.system[key]()
+            elif self.tray_key == 'network' and key == 'network-settings' and event == 'clicked':
+                self.desktop.settings.show()
             elif self.tray_key and key.startswith('tray:'):
                 self.tray.dispatch(key, event)
             elif self.global_menu.current in (None, self.current):

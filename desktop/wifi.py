@@ -30,6 +30,55 @@ def fields(line):
     return parts
 
 
+def read_status(data, command):
+    """Read effective availability separately from the existence of nmcli."""
+    def query(*args):
+        return command('nmcli', '-c', 'no', '-t', *args)
+
+    try:
+        rows = query('-f', 'DEVICE,TYPE,STATE,CONNECTION', 'device')
+        data['manager'] = True
+        wireless = False
+        for line in rows.splitlines():
+            values = fields(line)
+            if len(values) != 4:
+                continue
+            dev, kind, state, name = values
+            if kind == 'wifi':
+                wireless = True
+            if kind == 'loopback' or not state.startswith('connected'):
+                continue
+            # A local connection can have an address without a default route.
+            if not data['device'] or data['device'] == dev:
+                data.update(device=dev, connection=name, deviceType=kind)
+        if data['device'] and not data['ip']:
+            address = query('-g', 'IP4.ADDRESS', 'device', 'show', data['device'])
+            data['ip'] = address.split('/')[0]
+        connectivity, hardware, radio = fields(query('-f', 'CONNECTIVITY,WIFI-HW,WIFI', 'general'))
+        data['internet'] = connectivity.capitalize()
+        if wireless and radio in ('enabled', 'disabled'):
+            data.update(wireless=radio == 'enabled', wifiHardware=hardware == 'enabled')
+            permissions = query('-f', 'PERMISSION,VALUE', 'general', 'permissions')
+            data['wifiAllowed'] = ('org.freedesktop.NetworkManager.enable-disable-wifi:yes'
+                                   in permissions.splitlines())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+
+
+def can_scan(data):
+    return bool(data.get('manager') and data.get('wireless') and data.get('wifiHardware'))
+
+
+def join_mode(security, active):
+    if active:
+        return 'connected'
+    if security in ('', '--'):
+        return 'open'
+    if any(tag in security for tag in ('802.1X', 'WEP', 'OWE', 'Suite-B')):
+        return 'editor'
+    return 'password' if 'WPA' in security else 'editor'
+
+
 def nearby():
     rows = nm('-f', 'IN-USE,BSSID,SIGNAL,SECURITY,SSID', 'device', 'wifi', 'list', '--rescan', 'yes')
     aps = {}

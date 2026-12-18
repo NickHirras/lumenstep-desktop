@@ -12,6 +12,7 @@ import displays as D
 import media
 import power
 import wifi
+import status_controls
 import input_devices
 import user_profile
 from online_accounts import OnlineAccounts
@@ -92,26 +93,9 @@ def status(selected_webcam=None):
                 data['ip'] = sock.getsockname()[0]
         except OSError:
             pass
+    data.update(manager=False, editor=bool(NM and shutil.which('nm-connection-editor')))
     if NM:
-        try:
-            data['internet'] = command('nmcli', '-c', 'no', 'networking', 'connectivity').capitalize()
-            if not data['device']:
-                # A local network may have an address but no internet gateway.
-                devices = command('nmcli', '-c', 'no', '-t', '-f', 'DEVICE,TYPE,STATE', 'device')
-                for entry in devices.splitlines():
-                    dev, kind, state = entry.split(':', 2)
-                    if kind != 'loopback' and state.startswith('connected'):
-                        data['device'] = dev
-                        break
-            if data['device']:
-                if not data['ip']:
-                    addr = command('nmcli', '-g', 'IP4.ADDRESS', 'device', 'show', data['device'])
-                    data['ip'] = addr.split('/')[0]
-                data['connection'] = command('nmcli', '-g', 'GENERAL.CONNECTION', 'device', 'show', data['device'])
-            if 'wifi' in command('nmcli', '-g', 'TYPE', 'device').splitlines():
-                data['wireless'] = command('nmcli', 'radio', 'wifi') == 'enabled'
-        except (OSError, subprocess.SubprocessError):
-            pass
+        wifi.read_status(data, command)
     if AUDIO:
         for kind in ('sink', 'source'):
             try:
@@ -170,6 +154,7 @@ class Settings:
         self.profile_busy = False
         self.gallery = {}
         self.networks = self.saved = []
+        self.network_busy = False
         self.note = ''
         self.note_page = 0
         self.undo, self.redo = [], []
@@ -253,6 +238,7 @@ class Settings:
 
     def open_network(self, anchor=None):
         if self.network_applet:
+            status_controls.network_footer(self.network_applet.menu, self)
             self.network_applet.activate(1, anchor or self.network)
         else:
             self.show()
@@ -522,11 +508,10 @@ class Settings:
         self.data = data
         dev = data['device']
         title = data['connection'] or dev or ('Offline preview' if not PERSONAL else 'No default route')
-        symbol = 'network-wireless' if dev.startswith('wl') else 'network-wired'
+        symbol = 'network-wireless' if data.get('deviceType') == 'wifi' or dev.startswith('wl') else 'network-wired'
         self.network_symbol = symbol if dev else 'network-offline'
         self.network.set_image(icon(self.applet_symbol or self.network_symbol))
-        self.network.set_tooltip_text((title + '  ' + data['ip']).strip() +
-                                      ('\nRight-click for Network settings' if self.network_applet else ''))
+        self.network.set_tooltip_text(' · '.join(filter(None, ('Network', title, status_controls.connection_detail(data)))))
         volume = data['volume']
         self.sound.set_image(icon(media.volume_icon_name(volume, data['mute'], kind='sink')))
         self.sound.set_tooltip_text(media.format_tooltip(data))
@@ -655,7 +640,7 @@ class Settings:
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
                     inputs=self.inputs.snapshot() if self.inputs else {},
-                    seat=SEAT, manager=bool(NM), accounts=self.online.enabled, online=self.online.snapshot(),
+                    seat=SEAT, accounts=self.online.enabled, online=self.online.snapshot(),
                     note=self.note, notePage=self.note_page, defaults=self.defaults,
                     notifications=self.notification_preferences(), canUndo=bool(self.undo), canRedo=bool(self.redo),
                     brightness=(state['backlight'] or {}).get('percent'),
@@ -666,7 +651,10 @@ class Settings:
                     size=list(SIZES.values()).index(prefs.size), startups=prefs.startups,
                     checkpointSeconds=CHECKPOINT_SECONDS if prefs.startup == RESTORE else 0,
                     startup=prefs.startups.index(prefs.startup), screens=self.displays.snapshot(),
-                    networks=[f'{name}   {level}%   {sec or "Open"}' for (name, sec), (_, level, _) in self.networks],
+                    networkBusy=self.network_busy, canScan=wifi.can_scan(self.data),
+                    networks=[f'{name}   {level}%   {sec if sec not in ("", "--") else "Open"}'
+                              for (name, sec), (_, level, _) in self.networks],
+                    joinModes=[wifi.join_mode(sec, active) for (_, sec), (active, _, _) in self.networks],
                     saved=[name for name, _ in self.saved])
         if page is not None:
             data['page'] = page
@@ -680,32 +668,50 @@ class Settings:
 
     def wireless_task(self, key, value):
         channel = self.channel
-        if key == 'scan':
+        if self.network_busy or not self.data.get('manager'):
+            raise ValueError()
+        if key in ('join', 'scan', 'connect') and not wifi.can_scan(self.data):
+            self.note = 'Turn on Wi-Fi and try again.'
+            return
+        if key == 'wireless':
+            if not (self.data.get('wifiHardware') and self.data.get('wifiAllowed') and value in (0, 1)):
+                raise ValueError()
+            task = lambda: wifi.nm('radio', 'wifi', 'on' if value else 'off')
+        elif key == 'scan':
             task = wifi.nearby
         elif key == 'saved':
             task = wifi.saved
         elif key == 'join':
-            (_, sec), (_, _, address) = self.networks[value[0]]
-            if any(tag in sec for tag in ('802.1X', 'WEP', 'OWE')):
+            index, password = value
+            if type(index) is not int or index < 0 or not isinstance(password, str):
                 raise ValueError()
-            task = lambda: wifi.join(address, value[1] if sec not in ('', '--') else None)
+            (_, sec), (active, _, address) = self.networks[index]
+            mode = wifi.join_mode(sec, active)
+            if mode not in ('open', 'password'):
+                raise ValueError()
+            task = lambda: wifi.join(address, password if mode == 'password' else None)
         else:
+            if type(value) is not int or value < 0:
+                raise ValueError()
             uuid = self.saved[value][1]
             task = lambda: wifi.nm('connection', 'up' if key == 'connect' else 'delete', 'uuid', uuid)
         def finish(result):
+            self.network_busy = False
+            self.refresh()
             if self.channel is not channel:
+                self.publish()
                 return
             self.note_page = PAGES['network']
             if result.exception():
-                self.note = 'NetworkManager could not finish. Check credentials or use the connection editor.'
+                self.note = 'NetworkManager could not finish. Check access and try again.'
             elif key in ('scan', 'saved'):
                 setattr(self, 'networks' if key == 'scan' else 'saved', result.result())
                 self.note = 'Select a network.' if result.result() else 'No networks found.'
             else:
                 self.note = 'Network updated.'
                 self.saved = self.networks = []
-            self.refresh()
             self.publish()
+        self.network_busy = True
         self.saved = self.networks = []
         self.note = 'Contacting NetworkManager…'
         self.pool.submit(task).add_done_callback(lambda result: GLib.idle_add(finish, result))
@@ -918,11 +924,9 @@ class Settings:
                 return self.change(*audio_request(self.data, key, value))
             elif key == 'webcam.device':
                 return self.select_webcam(value)
-            elif key == 'wireless' and NM:
-                return self.change('nmcli', 'radio', 'wifi', 'on' if value else 'off')
-            elif key == 'editor' and NM:
+            elif key == 'editor' and NM and self.data.get('editor'):
                 subprocess.Popen(['nm-connection-editor'])
-            elif key in ('scan', 'saved', 'join', 'connect', 'forget') and NM:
+            elif key in ('wireless', 'scan', 'saved', 'join', 'connect', 'forget') and NM:
                 self.wireless_task(key, value)
             elif key == 'display.identify':
                 self.desktop.identify(self.displays.live_outputs)

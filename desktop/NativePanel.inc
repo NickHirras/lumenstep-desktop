@@ -105,7 +105,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera;
+    PanelButton *bell, *star, *camera, *network, *battery;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -142,6 +142,10 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [self addSubview:bell];
         camera = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [self addSubview:camera];
+        network = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        battery = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [self addSubview:network];
+        [self addSubview:battery];
         status = [[[PanelStatus alloc] initWithFrame:NSZeroRect] autorelease];
         [self addSubview:status];
     }
@@ -241,6 +245,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     if (!popup) shellText(clock, NSMakeRect(end,0,width-end,36), normal);
     end -= 7;
     BOOL hasCamera = NO;
+    BOOL hasNetwork = NO, hasBattery = NO;
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {
         int size = number(item, @"size") ?: 18;
         NSString *title = [item objectForKey:@"text"];
@@ -263,13 +268,16 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             [png release];
             if (icon) [icons setObject:icon forKey:data];
         }
-        if ([[item objectForKey:@"key"] isEqual:@"notifications"]) {
-            [bell setFrame:rect];
-            [bell setLabel:[item objectForKey:@"title"]];
-        } else if ([[item objectForKey:@"key"] isEqual:@"capture"]) {
-            hasCamera = YES;
-            [camera setFrame:rect];
-            [camera setLabel:[item objectForKey:@"title"]];
+        NSString *key = [item objectForKey:@"key"];
+        PanelButton *button = [key isEqual:@"notifications"] ? bell :
+            [key isEqual:@"network"] ? network : [key isEqual:@"battery"] ? battery :
+            [key isEqual:@"capture"] ? camera : nil;
+        if (button) {
+            hasCamera |= button == camera;
+            hasNetwork |= button == network;
+            hasBattery |= button == battery;
+            [button setFrame:rect];
+            [button setLabel:[item objectForKey:@"title"]];
         }
         NSRect image = NSMakeRect(end+(number(item,@"width") ? (total-size)/2 : (compact ? 5 : 10)), (36-size)/2, size, size);
         [icon drawInRect:image fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1
@@ -277,6 +285,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         shellText(title,NSMakeRect(NSMaxX(image)+5,0,total-size,36),normal);
     }
     [camera setHidden:!hasCamera];
+    [network setHidden:!hasNetwork]; [battery setHidden:!hasBattery];
     CGFloat x = compact ? 5 : 14;
     NSArray *items = [state objectForKey:@"items"];
     for (int i=0; i<[items count]; ++i) {
@@ -400,7 +409,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
                 nextY = NSMinY(r)-6;
             }
             NSColor *ink = [self color:active ? @"accent_fg" :
-                (number(row,@"disabled") ? @"fg_disabled" : @"menu_fg")];
+                (number(row,@"disabled") && !number(row,@"status") ? @"fg_disabled" : @"menu_fg")];
             NSString *accel = [row objectForKey:@"shortcut"];
             CGFloat aw = [accel length] ? MIN(w*.45,ceil([accel sizeWithAttributes:small].width)+2) : 0;
             shellText([row objectForKey:@"title"],NSMakeRect(x+29,r.origin.y,w-58-aw,30),shellFont(14,NO,ink));
