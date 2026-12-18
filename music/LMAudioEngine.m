@@ -35,7 +35,8 @@ typedef struct {
     float volume;
     BOOL muted;
     sf_count_t currentFrame;
-    sf_count_t totalFrames;
+    sf_count_t totalFrames, pauseFrame;
+    BOOL boundaryReached;
 
     float peakLevel;
     float rmsLevel;
@@ -47,6 +48,7 @@ typedef struct {
 static void closeStreamsLocked(LMAudioImpl *st) {
     closeOutput(&st->output,NO);
     stopWorker(&st->decoder);
+    st->pauseFrame=0; st->boundaryReached=NO;
     st->remote=st->streamError=st->cleanEnd=NO;
     st->generation++;
     if (st->sf) {
@@ -64,6 +66,7 @@ static void closeStreamsLocked(LMAudioImpl *st) {
 static void startDecoder(LMAudioImpl *st, LMTrack *track) {
     stopWorker(&st->decoder);
     st->streamError=st->cleanEnd=NO;
+    st->boundaryReached=NO;
     st->timeout=outputClock()+35;
     st->elapsed=st->currentFrame;
     st->decoder=sourceWorker([NSDictionary dictionaryWithObjectsAndKeys:
@@ -117,7 +120,11 @@ static void *audioThreadMain(void *arg) {
         if (available < 0) goto lost;
         if (!available && !st->output.drained) goto wait;
         sf_count_t readFrames=0;
-        if (st->remote && !st->cleanEnd) {
+        // Stop submitting audio at the chapter cut, even with buffered output
+        // and a non-unit tempo. Drain only the frames already submitted.
+        if (st->pauseFrame)
+            available=MIN(available,MAX(0,ceil((st->pauseFrame-st->elapsed)/st->speed)));
+        if (st->remote && !st->cleanEnd && available>0) {
             gssize bytes=readWorker(st->decoder,fbuf,MIN(chunkFrames,available)*8);
             if (bytes==-2 && outputClock()<st->timeout) goto wait;
             if (bytes<=0 || bytes%8>1) { st->streamError=YES; goto lost; }
@@ -140,6 +147,13 @@ static void *audioThreadMain(void *arg) {
                 goto wait;
             }
             if (st->remote && st->live) { st->streamError=YES; goto lost; }
+            if (st->pauseFrame) {
+                st->currentFrame=st->pauseFrame;
+                st->pauseFrame=0;
+                st->state=LMPlaybackPaused;
+                st->boundaryReached=YES;
+                goto notify;
+            }
             st->state = LMPlaybackStopped;
             st->currentFrame = st->totalFrames;
             st->trackFinishedNotified = YES;
@@ -183,6 +197,7 @@ wait:
         sleepForFrames(1,200);
         continue;
 lost:
+        st->pauseFrame=0;
         st->state = LMPlaybackPaused;
         st->trackFinishedNotified = NO;
 notify: {
@@ -290,12 +305,15 @@ notify: {
     LMAudioImpl *st = impl;
     if (!st || st->generation != [token unsignedIntegerValue]) return;
     [self _syncSnapshotFromImpl];
-    if (st->trackFinishedNotified) {
+    if (st->boundaryReached) {
+        [self _notifyStateChanged];
+    } else if (st->trackFinishedNotified) {
         if ([delegate respondsToSelector:@selector(audioEngineDidFinishTrack:)])
             [delegate audioEngineDidFinishTrack:self];
     } else {
         if ([delegate respondsToSelector:@selector(audioEngine:didEncounterError:)])
-            [delegate audioEngine:self didEncounterError:st->streamError?@"Stream unavailable · Check connection or source, then retry":[NSString stringWithFormat:
+            [delegate audioEngine:self didEncounterError:st->streamError?
+                ([currentTrack isBook]?@"Book unavailable · Restore the files or add the book again":@"Stream unavailable · Check connection or source, then retry"):[NSString stringWithFormat:
                 @"%@ unavailable · Check output, then Resume",activeDriverName]];
         [self _notifyStateChanged];
     }
@@ -349,7 +367,21 @@ notify: {
     return YES;
 }
 
-- (void)setPodcastSpeed:(double)rate {
+- (void)setPauseBoundary:(double)seconds {
+    LMAudioImpl *st=impl;
+    pthread_mutex_lock(&st->lock);
+    sf_count_t frame=llround(seconds*48000);
+    st->pauseFrame=[currentTrack isBook] && frame>st->currentFrame?MIN(st->totalFrames,frame):0;
+    pthread_mutex_unlock(&st->lock);
+}
+- (BOOL)hasPauseBoundary {
+    LMAudioImpl *st=impl;
+    pthread_mutex_lock(&st->lock);
+    BOOL active=st->pauseFrame>0;
+    pthread_mutex_unlock(&st->lock);
+    return active;
+}
+- (void)setSpokenSpeed:(double)rate {
     LMAudioImpl *st=impl;
     if (!st || rate<.5 || rate>3) return;
     pthread_mutex_lock(&st->lock);
@@ -385,7 +417,7 @@ notify: {
     LMAudioImpl *st = (LMAudioImpl *)impl;
     if (!st) return;
     pthread_mutex_lock(&st->lock);
-    st->generation++;
+    st->generation++; st->pauseFrame=0;
     closeOutput(&st->output,YES);
     stopWorker(&st->decoder);
     if (st->sf || st->remote) {
@@ -418,7 +450,7 @@ notify: {
     LMAudioImpl *st = (LMAudioImpl *)impl;
     if (!st) return;
     pthread_mutex_lock(&st->lock);
-    st->generation++;
+    st->generation++; st->pauseFrame=0;
     closeOutput(&st->output,YES);
     st->state = LMPlaybackStopped;
     stopWorker(&st->decoder);
@@ -439,7 +471,8 @@ notify: {
     pthread_mutex_lock(&st->lock);
     if (st->remote && !st->live && isfinite(seconds)) {
         closeOutput(&st->output,NO);
-        st->currentFrame=MAX(0,MIN(st->totalFrames?st->totalFrames:48000LL*604800,seconds*48000));
+        st->pauseFrame=0;
+        st->currentFrame=llround(MAX(0,MIN(st->totalFrames?st->totalFrames:48000LL*604800,seconds*48000)));
         st->generation++;
         if (st->state==LMPlaybackPlaying) startDecoder(st,currentTrack);
         ok=YES;

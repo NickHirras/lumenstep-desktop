@@ -4,17 +4,19 @@
 
 @interface LMListening : NSObject {
 @public
-    NSMutableDictionary *catalog, *positions;
-    NSMutableArray *subscriptions, *favorites, *recent, *automatic;
+    NSMutableDictionary *catalog, *positions, *marks, *bookmarkHistories;
+    NSMutableArray *books, *subscriptions, *favorites, *recent, *automatic;
     NSArray *shows, *stations;
     NSString *show, *directory;
     BOOL removeFinished;
-    double speed;
+    double speed, bookSpeed;
 }
 - (id)initWithDirectory:(NSString *)dir;
 - (void)restore:(NSDictionary *)state;
 - (NSDictionary *)snapshotIncluding:(NSArray *)queue;
 - (NSArray *)accept:(NSArray *)records;
+- (NSUndoManager *)historyForBook:(NSString *)key;
+- (void)setBookmarks:(NSArray *)points forBook:(NSString *)key;
 - (NSArray *)episodes:(NSString *)identifier;
 - (NSArray *)ordered:(NSArray *)preferred results:(NSArray *)results;
 - (NSArray *)home:(LMLibraryStore *)library;

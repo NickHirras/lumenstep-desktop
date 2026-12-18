@@ -16,7 +16,7 @@ APPS = {
     'controls': ('Controls', 'Development', 'gallery;widgets', ''),
     'preview': ('Preview', 'Graphics;Viewer', 'images;photos;PDF', 'application/pdf;image/jpeg;image/png;image/tiff'),
     'reader': ('Reader', 'Network;News', 'RSS;feeds', ''),
-    'music': ('Listen', 'AudioVideo;Audio;Player', 'music;podcasts;radio;songs;player', 'audio/x-wav;audio/flac;audio/ogg'),
+    'music': ('Listen', 'AudioVideo;Audio;Player', 'music;podcasts;radio;songs;player;audiobooks;m4b', 'audio/x-wav;audio/flac;audio/ogg;audio/mp4;audio/mpeg;audio/x-m4b'),
     'camera': ('Camera', 'Graphics;Photography', 'photos;import', ''),
     'fonts': ('Fonts', 'Utility', 'typefaces', 'font/ttf;font/otf'),
     'activity': ('Activity Monitor', 'System;Monitor', 'processes;CPU', ''),

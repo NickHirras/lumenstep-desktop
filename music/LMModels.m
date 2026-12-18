@@ -67,7 +67,7 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
     t->path=[key copy]; t->title=[[item objectForKey:@"title"] copy];
     t->artist=[[item objectForKey:@"artist"] copy];
     t->album=[([t isEpisode]?t->artist:t->title) copy];
-    t->format=[([t isEpisode]?@"Podcast":[t isStation]?@"Radio":@"Show") copy];
+    t->format=[([t isBook]?@"Audiobook":[t isEpisode]?@"Podcast":[t isStation]?@"Radio":@"Show") copy];
     if ([item objectForKey:@"duration"]) t->duration=[[item objectForKey:@"duration"] doubleValue];
     return t;
 }
@@ -76,6 +76,19 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
 - (BOOL)isStation { return [[source objectForKey:@"kind"] isEqual:@"station"]; }
 - (BOOL)isShow { return [[source objectForKey:@"kind"] isEqual:@"show"]; }
 - (BOOL)isEpisode { return [[source objectForKey:@"kind"] isEqual:@"episode"]; }
+- (BOOL)isBook { return [[source objectForKey:@"kind"] isEqual:@"book"]; }
+- (BOOL)isSpoken { return [self isBook] || [self isEpisode]; }
+- (NSString *)byline {
+    NSString *narrator=[source objectForKey:@"narrator"];
+    return [narrator length]?[NSString stringWithFormat:@"%@ · Read by %@",artist,narrator]:artist;
+}
+- (NSDictionary *)chapterAt:(double)seconds {
+    if (![self isBook]) return nil;
+    NSArray *chapters=[source objectForKey:@"chapters"];
+    for (NSDictionary *chapter in chapters)
+        if (llround(seconds*48000)<llround([[chapter objectForKey:@"end"] doubleValue]*48000)) return chapter;
+    return [chapters lastObject];
+}
 - (NSString *)downloadPath {
     return [[cacheDirectory stringByAppendingPathComponent:@"Downloads"] stringByAppendingPathComponent:path];
 }
@@ -733,9 +746,9 @@ static NSComparisonResult compareTracksDuration(id a, id b, void *ctx) {
     for (LMTrack *t in base) {
         if (![q length]
             || [[[t title] lowercaseString] rangeOfString:q].location != NSNotFound
-            || [[[t artist] lowercaseString] rangeOfString:q].location != NSNotFound
+            || [[[t byline] lowercaseString] rangeOfString:q].location != NSNotFound
             || [[[t album] lowercaseString] rangeOfString:q].location != NSNotFound
-            || [[[t genre] lowercaseString] rangeOfString:q].location != NSNotFound
+            || ([t genre] && [[[t genre] lowercaseString] rangeOfString:q].location != NSNotFound)
             || [[[t format] lowercaseString] rangeOfString:q].location != NSNotFound) {
             [filtered addObject:t];
         }

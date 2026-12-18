@@ -7,7 +7,7 @@
 #import "LMAudioEngine.h"
 
 typedef enum {
-    LMViewHome, LMViewShows, LMViewRadio, LMViewDownloads,
+    LMViewHome, LMViewShows, LMViewRadio, LMViewDownloads, LMViewBooks,
     LMViewAllSongs,
     LMViewAlbums,
     LMViewArtists,
@@ -47,6 +47,11 @@ typedef enum {
     LMActivity *activity;
     LMCheckpoint *checkpoint;
     LMListening *listen;
+    LMTrack *openBook;
+    BOOL viewingMarks;
+    NSString *bookmarkTarget, *lastChapter;
+    double bookmarkTime, resumeTime;
+    NSInteger displayedSecond;
     void *worker;
     NSMutableData *reply;
     NSString *task, *taskTitle, *subject, *sourceError;
@@ -147,8 +152,8 @@ typedef enum {
 - (void)moveUp:(id)sender;
 - (void)moveDown:(id)sender;
 - (void)removeEntry:(id)sender;
-- (void)undoQueue:(id)sender;
-- (void)redoQueue:(id)sender;
+- (void)undoChange:(id)sender;
+- (void)redoChange:(id)sender;
 - (void)favorite:(id)sender;
 - (void)addToPlaylist:(id)sender;
 - (void)updatePlayer;
@@ -159,6 +164,8 @@ typedef enum {
 @end
 
 @interface LMMusicController (Sources)
+- (void)beginSource:(NSString *)action title:(NSString *)title term:(NSString *)term item:(LMTrack *)item;
+- (void)clearSourceSearch;
 - (void)goHome:(id)sender;
 - (void)goShows:(id)sender;
 - (void)goRadio:(id)sender;
@@ -185,4 +192,26 @@ typedef enum {
 - (NSString *)sourceSummary;
 - (void)rememberProgress;
 - (void)sourceButtons:(NSString **)names commands:(SEL *)commands;
+@end
+
+@interface LMMusicController (Books)
+- (void)goBooks:(id)sender;
+- (void)addBook:(id)sender;
+- (void)addBookFolder:(id)sender;
+- (void)removeBook:(id)sender;
+- (void)importBook:(NSString *)path;
+- (void)acceptBook:(LMTrack *)book;
+- (double)bookTime:(LMTrack *)book;
+- (void)showChapters:(id)sender;
+- (void)showBookmarks:(id)sender;
+- (NSArray *)bookRows;
+- (NSDictionary *)selectedPoint;
+- (void)playPoint:(id)sender;
+- (void)resumeBook:(id)sender;
+- (void)addBookmark:(id)sender;
+- (void)saveBookmark:(NSString *)name;
+- (void)deleteBookmark:(id)sender;
+- (void)changeBookmarkHistory:(BOOL)redo;
+- (void)endChapter:(id)sender;
+- (void)bookButtons:(NSString **)names commands:(SEL *)commands;
 @end

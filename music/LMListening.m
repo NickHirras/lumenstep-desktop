@@ -1,5 +1,30 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMListening.h"
+#include <math.h>
+
+// A damaged timeline or note must not prevent recovery of unrelated books.
+static BOOL validPoint(NSDictionary *point) {
+    if (![point isKindOfClass:[NSDictionary class]]) return NO;
+    NSNumber *time=[point objectForKey:@"start"];
+    return [[point objectForKey:@"id"] isKindOfClass:[NSString class]] &&
+        [[point objectForKey:@"title"] isKindOfClass:[NSString class]] &&
+        [time isKindOfClass:[NSNumber class]] && isfinite([time doubleValue]) && [time doubleValue]>=0;
+}
+static BOOL validBook(NSDictionary *record) {
+    NSArray *rows=[record objectForKey:@"chapters"], *parts=[record objectForKey:@"parts"];
+    if (![rows isKindOfClass:[NSArray class]] || ![rows count] ||
+        ![parts isKindOfClass:[NSArray class]] || ![parts count] ||
+        ![[record objectForKey:@"narrator"] isKindOfClass:[NSString class]]) return NO;
+    double end=0;
+    for (NSDictionary *row in rows) {
+        if (!validPoint(row) || fabs([[row objectForKey:@"start"] doubleValue]-end)>.0001) return NO;
+        NSNumber *next=[row objectForKey:@"end"];
+        if (![next isKindOfClass:[NSNumber class]] || !isfinite([next doubleValue]) || [next doubleValue]<=end) return NO;
+        end=[next doubleValue];
+    }
+    NSNumber *length=[record objectForKey:@"duration"];
+    return [length isKindOfClass:[NSNumber class]] && fabs(end-[length doubleValue])<.0001;
+}
 
 @implementation LMListening
 - (id)initWithDirectory:(NSString *)dir {
@@ -8,19 +33,24 @@
     catalog=[NSMutableDictionary new]; positions=[NSMutableDictionary new];
     subscriptions=[NSMutableArray new]; favorites=[NSMutableArray new];
     automatic=[NSMutableArray new]; recent=[NSMutableArray new];
-    speed=1;
+    books=[NSMutableArray new]; marks=[NSMutableDictionary new];
+    bookmarkHistories=[NSMutableDictionary new];
+    speed=bookSpeed=1;
     return self;
 }
 - (void)dealloc {
-    [directory release]; [catalog release]; [positions release]; [subscriptions release];
+    [bookmarkHistories release]; [books release]; [marks release]; [directory release]; [catalog release]; [positions release]; [subscriptions release];
     [favorites release]; [recent release]; [shows release]; [stations release]; [show release];
     [automatic release]; [super dealloc];
 }
 - (NSArray *)accept:(NSArray *)records {
     NSMutableArray *ids=[NSMutableArray array];
     for (NSDictionary *record in records) {
+        if (![record isKindOfClass:[NSDictionary class]]) continue;
+        if ([[record objectForKey:@"kind"] isEqual:@"book"] && !validBook(record)) continue;
         LMTrack *t=[LMTrack source:record directory:directory];
         if (!t) continue;
+        if ([t isBook] && ![books containsObject:[t path]]) [books addObject:[t path]];
         [catalog setObject:t forKey:[t path]];
         [ids addObject:[t path]];
     }
@@ -29,13 +59,33 @@
 - (void)restore:(NSDictionary *)state {
     if (![state isKindOfClass:[NSDictionary class]]) return;
     if ([[state objectForKey:@"catalog"] isKindOfClass:[NSArray class]]) [self accept:[state objectForKey:@"catalog"]];
+    NSArray *shelf=[state objectForKey:@"books"];
+    if ([shelf isKindOfClass:[NSArray class]]) {
+        [books removeAllObjects];
+        for (NSString *key in shelf)
+            if ([key isKindOfClass:[NSString class]] && [[catalog objectForKey:key] isBook] && ![books containsObject:key])
+                [books addObject:key];
+    }
     for (NSString *key in [NSArray arrayWithObjects:@"subscriptions",@"favorites",@"recent",@"automatic",nil]) {
         NSArray *values=[state objectForKey:key];
         if (![values isKindOfClass:[NSArray class]]) continue;
         for (id value in values) if ([value isKindOfClass:[NSString class]]) [[self valueForKey:key] addObject:value];
     }
+    id savedMarks=[state objectForKey:@"bookmarks"];
+    if ([savedMarks isKindOfClass:[NSDictionary class]]) for (NSString *key in savedMarks) {
+        NSArray *saved=[savedMarks objectForKey:key];
+        if (![saved isKindOfClass:[NSArray class]]) continue;
+        NSMutableArray *points=[NSMutableArray array];
+        for (NSDictionary *point in saved) if (validPoint(point)) [points addObject:point];
+        [marks setObject:[NSArray arrayWithArray:points] forKey:key];
+    }
+    NSNumber *bookRate=[state objectForKey:@"bookSpeed"];
+    if ([bookRate isKindOfClass:[NSNumber class]] && [bookRate doubleValue]>=.5 && [bookRate doubleValue]<=3) bookSpeed=[bookRate doubleValue];
     id progress=[state objectForKey:@"positions"];
-    if ([progress isKindOfClass:[NSDictionary class]]) [positions addEntriesFromDictionary:progress];
+    if ([progress isKindOfClass:[NSDictionary class]]) for (NSString *key in progress) {
+        NSNumber *time=[progress objectForKey:key];
+        if ([time isKindOfClass:[NSNumber class]] && isfinite([time doubleValue])) [positions setObject:time forKey:key];
+    }
     double rate=[state objectForKey:@"speed"]?[[state objectForKey:@"speed"] doubleValue]:1;
     if (rate>=.5 && rate<=3) speed=rate;
     removeFinished=[[state objectForKey:@"cleanup"] boolValue];
@@ -45,16 +95,39 @@
     [keep addObjectsFromArray:favorites]; [keep addObjectsFromArray:recent];
     [keep addObjectsFromArray:[queue valueForKey:@"path"]];
     NSMutableArray *saved=[NSMutableArray array];
+    for (NSString *key in books) [saved addObject:[[catalog objectForKey:key] source]];
     for (LMTrack *t in [catalog allValues]) {
+        if ([t isBook] && [books containsObject:[t path]]) continue;
         if ([keep containsObject:[t path]] || [t downloaded] ||
             ([t isEpisode] && [subscriptions containsObject:[[t source] objectForKey:@"show"]]))
             [saved addObject:[t source]];
     }
-    return [NSDictionary dictionaryWithObjectsAndKeys:saved,@"catalog",
+    return [NSDictionary dictionaryWithObjectsAndKeys:saved,@"catalog",[NSArray arrayWithArray:books],@"books",
         [NSArray arrayWithArray:subscriptions],@"subscriptions",[NSArray arrayWithArray:favorites],@"favorites",
         [NSArray arrayWithArray:recent],@"recent",[NSDictionary dictionaryWithDictionary:positions],@"positions",
         [NSArray arrayWithArray:automatic],@"automatic",[NSNumber numberWithDouble:speed],@"speed",
+        [NSDictionary dictionaryWithDictionary:marks],@"bookmarks",[NSNumber numberWithDouble:bookSpeed],@"bookSpeed",
         [NSNumber numberWithBool:removeFinished],@"cleanup",nil];
+}
+- (NSUndoManager *)historyForBook:(NSString *)key {
+    if (!key) return nil;
+    NSUndoManager *manager=[bookmarkHistories objectForKey:key];
+    if (!manager) {
+        manager=[[[NSUndoManager alloc] init] autorelease];
+        [manager setLevelsOfUndo:50]; [manager setGroupsByEvent:NO];
+        [bookmarkHistories setObject:manager forKey:key];
+    }
+    return manager;
+}
+- (void)setBookmarks:(NSArray *)points forBook:(NSString *)key {
+    // Each revision is immutable for both undo and background checkpointing.
+    NSArray *prior=[marks objectForKey:key]?:[NSArray array];
+    NSUndoManager *manager=[self historyForBook:key];
+    BOOL grouping=![manager isUndoing] && ![manager isRedoing];
+    if (grouping) [manager beginUndoGrouping];
+    [[manager prepareWithInvocationTarget:self] setBookmarks:prior forBook:key];
+    if (grouping) [manager endUndoGrouping];
+    [marks setObject:[NSArray arrayWithArray:points] forKey:key];
 }
 - (NSArray *)episodes:(NSString *)identifier {
     NSMutableArray *result=[NSMutableArray array];
@@ -96,6 +169,7 @@
         if ([music count]>=6) break;
     }
     for (NSUInteger i=0;i<6;i++) {
+        if (i<[books count]) [rows addObject:[catalog objectForKey:[books objectAtIndex:i]]];
         if (i<[episodes count]) [rows addObject:[episodes objectAtIndex:i]];
         if (i<[radio count]) [rows addObject:[radio objectAtIndex:i]];
         if (i<[music count]) [rows addObject:[music objectAtIndex:i]];
@@ -105,8 +179,13 @@
 - (NSString *)detail:(LMTrack *)t {
     if ([t isShow]) return [subscriptions containsObject:[t path]]?@"Subscribed":@"Podcast";
     if ([t isStation]) return [favorites containsObject:[t path]]?@"Favorite radio":@"Radio";
-    if (![t isEpisode]) return [recent containsObject:[t path]]?@"Recently played":@"Music";
     NSNumber *value=[positions objectForKey:[t path]];
+    if ([t isBook]) {
+        double time=value?[value doubleValue]:0;
+        if (time<0 || time>=[t duration]) return @"Finished";
+        return [NSString stringWithFormat:@"%@ left at %g×",LMFormatDuration(([t duration]-time)/bookSpeed),bookSpeed];
+    }
+    if (![t isEpisode]) return [recent containsObject:[t path]]?@"Recently played":@"Music";
     NSString *progress=value && [value doubleValue]<0?@"Played":value && [value doubleValue]>0?
         [@"Resume " stringByAppendingString:LMFormatDuration([value doubleValue])]:
         [t duration]>0?[t formattedDuration]:@"Episode";

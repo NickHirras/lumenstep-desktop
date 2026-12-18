@@ -28,6 +28,10 @@
 - (NSDictionary *)source;
 - (NSString *)cacheDirectory;
 - (BOOL)isEpisode;
+- (BOOL)isBook;
+- (BOOL)isSpoken;
+- (NSString *)byline;
+- (NSDictionary *)chapterAt:(double)seconds;
 - (BOOL)isStation;
 - (BOOL)isShow;
 - (NSString *)downloadPath;

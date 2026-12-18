@@ -1,10 +1,22 @@
 # Listen
 
-Listen plays local music, podcast episodes and live radio through the desktop’s PulseAudio service, including PipeWire’s PulseAudio server. Open files with **Ctrl+O**, import a folder with **Ctrl+Shift+O**, or start in `~/Music`. The offline sample library uses paced silent playback. Launch with `./lumen listen` or the installed `lumen-listen`. The package `lumenstep-music`, desktop ID, previous commands, playlists and private data directory stay compatible with Music.
+Listen plays local music, DRM-free audiobooks, podcast episodes and live radio through the desktop’s PulseAudio service, including PipeWire’s PulseAudio server. Open files with **Ctrl+O**, import a folder with **Ctrl+Shift+O**, or start in `~/Music`. The offline sample library uses paced silent playback. Launch with `./lumen listen` or the installed `lumen-listen`. The package `lumenstep-music`, desktop ID, previous commands, playlists and private data directory stay compatible with Music.
 
 ## Listen Now
 
-Press **Ctrl+0** to return home. With an empty library, choose Podcasts, Radio or Add Folder. After listening, home shows recent plays, the latest episodes from subscriptions, favorite stations and music from different albums. Arrows select a card and Return opens it. Double-click does the same. Starting a new source replaces Up Next. Use Play Next or Add to Queue for individual episodes.
+Press **Ctrl+0** to return home. With an empty library, choose Podcasts, Radio, Audiobooks or Add Folder. After listening, home shows recent plays, the latest episodes from subscriptions, favorite stations and music from different albums. Arrows select a card and Return opens it. Double-click does the same. Starting a new source replaces Up Next. Use Play Next or Add to Queue for individual episodes.
+
+### Audiobooks
+
+Press **Ctrl+8** and choose **Add Book** for a single file or **Add Folder** for a book split across files. The installed launcher also accepts a folder or M4B file, for example `lumen-listen "/path/to/book folder"`. Listen reads M4B, M4A, MP3, FLAC, Ogg, Opus and WAV files in place. Folder imports include subfolders and sort numbers naturally so chapter 2 precedes chapter 10. Embedded chapter names and times take precedence. Files without chapters each form one chapter. The first file supplies the author and narrator when tagged. Listen uses the composer tag as a fallback for narration.
+
+* Return opens the chapter list. **Ctrl+F** searches the shelf by title, author or narrator, or filters chapters and bookmarks by name. Escape clears a search or goes back. Choose **Play** on the shelf or a book on Listen Now to continue. Listen saves each book’s position and replays up to five seconds for context within the same chapter.
+* Return on a chapter or bookmark plays from its exact position. **Ctrl+[** restarts a chapter or goes to the preceding one near the start. **Ctrl+]** advances. Previous and Next media keys use the same actions.
+* **Ctrl+'** captures the current position. Type a name and press Return, or leave it blank to use the timestamp. **Ctrl+9** opens bookmarks for the selected or current book. Delete removes the selected bookmark. In Bookmarks, **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo changes for that book.
+* **Ctrl+T** changes book speed from 0.5× to 3× independently of podcasts. The time remaining reflects that speed. The playhead and bookmarks use the original timeline.
+* **Ctrl+H** pauses playback at the end of the current chapter. Press again to cancel. Pausing, seeking or switching books clears the chapter timer. For a fixed interval, use **Playback → Sleep Timer** to pause in 30 minutes.
+
+**Remove from Shelf** leaves the originals, bookmarks, queue and progress intact. Adding the same path again refreshes the index. Missing or replaced files pause playback. Restore the original or re-add the book, then choose Play. Changing the order or lengths of files can change what a saved timestamp points to. A different path creates a separate book. Imports are limited to 1,000 parts and ten days of audio per book. Audible AAX, other protected formats and account libraries are unsupported.
 
 ### Podcasts
 
@@ -43,11 +55,11 @@ The shell chooses one MPRIS player for each hardware key. Listen publishes playb
 
 ## Build and verify
 
-Run `bash music/run build` or `./lumen listen-test` from the project root with the desktop image available. The standalone build uses GNUstep, libsndfile, TagLib C bindings, libpulse and GIO. The isolated Python helper uses defusedxml and PyAV. It sends decoded PCM to the same output engine as local tracks. The test image includes PulseAudio, Orca and pyatspi. It receives no host audio sockets or devices.
+Run `bash music/run build` or `./lumen listen-test` from the project root with the desktop image available. The standalone build uses GNUstep, libsndfile, TagLib C bindings, libpulse and GIO. The isolated Python helper uses defusedxml, PyAV and FFmpeg’s ffprobe for local book metadata. It sends decoded PCM to the same output engine as local tracks. The test image includes PulseAudio, Orca and pyatspi. It receives no host audio sockets or devices.
 
-A loopback-only fixture server supplies directory searches, subscriptions, chapter data, radio metadata and audio. The test stops the server before checking downloaded playback after restart. The test synthesizes FLAC, Ogg and WAV tracks, runs decoder and playlist checks, then starts a private Wayland session. It records both null-sink monitors, removes the headphone sink and checks the speaker monitor for silence. It also tests duplicate reorder, keyboard and pointer commands, AT-SPI slider actions, Orca focus, media keys with a focused paused video fixture, close, reopen, recovery and failed writes. Look under `build/music/` for captures and logs. Orca runs with speech and braille disabled.
+A loopback-only fixture server supplies directory searches, subscriptions, chapter data, radio metadata and audio. The test stops the server before checking downloaded playback after restart. The test synthesizes a chaptered M4B, a multipart MP3 book and FLAC, Ogg and WAV tracks, runs decoder and playlist checks, then starts a private Wayland session. It records both null-sink monitors, removes the headphone sink and checks the speaker monitor for silence. It also tests duplicate reorder, keyboard and pointer commands, AT-SPI slider actions, Orca focus, media keys with a focused paused video fixture, close, reopen, recovery and failed writes. Look under `build/music/` for captures and logs. Orca runs with speech and braille disabled.
 
-Local file coverage depends on libsndfile. Typical builds support FLAC, Ogg Vorbis, Opus, MP3, WAV, AIFF and AU. AAC, ALAC and DRM playback are outside this decoder. Sleeves are deterministic drawings based on album, station or show names.
+Local music file coverage depends on libsndfile. Typical builds support FLAC, Ogg Vorbis, Opus, MP3, WAV, AIFF and AU. The separate audiobook decoder supports unprotected AAC in M4B and M4A. Sleeves are deterministic drawings based on album, book, station or show names.
 
 ## Upstream Reuse, Licensing & Adaptations
 

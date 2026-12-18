@@ -141,7 +141,7 @@ Tap **Super** or click the grid in the dock to open **All Apps**. In installed, 
 
 | [Preview](preview/README.md) | [Reader](reader/README.md) | [Listen](music/README.md) |
 | --- | --- | --- |
-| [![Preview · PDF search, markup, image adjustments and export](docs/screenshots/tour/preview.webp)](docs/screenshots/tour/preview.webp) | [![Reader · RSS and Atom subscriptions, saved articles and offline reading](docs/screenshots/tour/reader.webp)](docs/screenshots/tour/reader.webp) | [![Listen · Music, podcasts and internet radio](docs/screenshots/tour/listen.webp)](docs/screenshots/tour/listen.webp) |
+| [![Preview · PDF search, markup, image adjustments and export](docs/screenshots/tour/preview.webp)](docs/screenshots/tour/preview.webp) | [![Reader · RSS and Atom subscriptions, saved articles and offline reading](docs/screenshots/tour/reader.webp)](docs/screenshots/tour/reader.webp) | [![Listen · Music, audiobooks, podcasts and internet radio](docs/screenshots/tour/listen.webp)](docs/screenshots/tour/listen.webp) |
 | PDF search, markup, image adjustments and export<br>`./lumen preview` | RSS and Atom subscriptions, saved articles and offline reading<br>`./lumen reader` | Music, podcasts and internet radio<br>`./lumen listen` |
 
 | [Camera](camera/README.md) | [Fonts](fonts/README.md) | [Activity Monitor](activity/README.md) |

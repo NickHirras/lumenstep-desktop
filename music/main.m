@@ -126,6 +126,14 @@
     [self addItemTo:online title:@"Podcasts" action:@selector(goShows:) target:controller keyEquivalent:@"5" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Radio" action:@selector(goRadio:) target:controller keyEquivalent:@"6" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Downloads" action:@selector(goDownloads:) target:controller keyEquivalent:@"7" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Audiobooks" action:@selector(goBooks:) target:controller keyEquivalent:@"8" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Add Audiobook…" action:@selector(addBook:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:online title:@"Add Audiobook Folder…" action:@selector(addBookFolder:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:online title:@"Remove from Shelf" action:@selector(removeBook:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:online title:@"Chapters" action:@selector(showChapters:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:online title:@"Bookmarks" action:@selector(showBookmarks:) target:controller keyEquivalent:@"9" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Add Bookmark…" action:@selector(addBookmark:) target:controller keyEquivalent:@"'" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Delete Bookmark" action:@selector(deleteBookmark:) target:controller keyEquivalent:@"" modifierMask:0];
     [self addItemTo:online title:@"Find Shows or Stations" action:@selector(findSources:) target:controller keyEquivalent:@"g" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Subscribe or Favorite" action:@selector(toggleSaved:) target:controller keyEquivalent:@"b" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Import OPML…" action:@selector(importShows:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
@@ -137,7 +145,8 @@
     [self addItemTo:online title:@"Cancel Task" action:@selector(cancelSource:) target:controller keyEquivalent:@"." modifierMask:NSCommandKeyMask];
     [self addItemTo:playMenu title:@"Skip Back 15 Seconds" action:@selector(skipBack:) target:controller keyEquivalent:@"," modifierMask:NSCommandKeyMask];
     [self addItemTo:playMenu title:@"Skip Forward 30 Seconds" action:@selector(skipAhead:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
-    [self addItemTo:playMenu title:@"Cycle Podcast Speed" action:@selector(changeSpeed:) target:controller keyEquivalent:@"t" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Cycle Listening Speed" action:@selector(changeSpeed:) target:controller keyEquivalent:@"t" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Sleep at End of Chapter" action:@selector(endChapter:) target:controller keyEquivalent:@"h" modifierMask:NSCommandKeyMask];
     [self addItemTo:playMenu title:@"Sleep Timer (30 Minutes)" action:@selector(sleepTimer:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
 
     // View menu
@@ -163,8 +172,10 @@
     [self addItemTo:queue title:@"Move Up" action:@selector(moveUp:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
     [self addItemTo:queue title:@"Move Down" action:@selector(moveDown:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
     [self addItemTo:queue title:@"Remove from Queue" action:@selector(removeEntry:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
-    [self addItemTo:queue title:@"Undo Queue Change" action:@selector(undoQueue:) target:controller keyEquivalent:@"z" modifierMask:NSCommandKeyMask];
-    [self addItemTo:queue title:@"Redo Queue Change" action:@selector(redoQueue:) target:controller keyEquivalent:@"z" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
+    // MusicWindow handles Ctrl+Z before the focused collection. GNUstep's
+    // menu lookup otherwise turns Ctrl+Shift+Z into a second Undo.
+    [self addItemTo:queue title:@"Undo Queue Change" action:@selector(undoChange:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    [self addItemTo:queue title:@"Redo Queue Change" action:@selector(redoChange:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
     [self addItemTo:viewMenu title:@"Show Listen" action:@selector(raisePlayer:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
     NSMenu *windows=[[[NSMenu alloc] initWithTitle:@"Window"] autorelease];
     [[mainMenu addItemWithTitle:@"Window" action:NULL keyEquivalent:@""] setSubmenu:windows];

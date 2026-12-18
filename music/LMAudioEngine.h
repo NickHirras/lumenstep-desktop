@@ -42,7 +42,9 @@ typedef enum {
 - (id<LMAudioEngineDelegate>)delegate;
 
 - (BOOL)loadTrack:(LMTrack *)track autoPlay:(BOOL)autoPlay error:(NSString **)errorOut;
-- (void)setPodcastSpeed:(double)rate;
+- (void)setPauseBoundary:(double)seconds;
+- (BOOL)hasPauseBoundary;
+- (void)setSpokenSpeed:(double)rate;
 - (void)play;
 - (void)pause;
 - (void)togglePlayPause;

@@ -8,9 +8,11 @@
 - (void)goRadio:(id)sender { [self selectSection:LMViewRadio]; }
 - (void)goDownloads:(id)sender { [self selectSection:LMViewDownloads]; }
 - (void)closeShow {
+    [openBook release]; openBook=nil; viewingMarks=NO;
     [listen->show release]; listen->show=nil;
 }
 - (NSArray *)sourceRows {
+    if (activeSection==LMViewBooks) return [listen ordered:listen->books results:nil];
     if (activeSection==LMViewHome) return [listen home:library];
     if (activeSection==LMViewRadio) return [listen ordered:listen->favorites results:listen->stations];
     if (activeSection==LMViewShows) {
@@ -23,6 +25,9 @@
     return files;
 }
 - (NSString *)sourceSummary {
+    if (openBook) return [NSString stringWithFormat:@"%@  ·  %@  ·  %@",viewingMarks?@"Bookmarks":@"Chapters",
+        [listen detail:openBook],[openBook byline]];
+    if (activeSection==LMViewBooks) return @"Choose a DRM-free book or a folder of chapters";
     if (!getenv("LUMEN_PERSONAL") && activeSection!=LMViewDownloads)
         return @"Offline preview · Sample shows and stations";
     if (activeSection==LMViewHome) return [tracks count]?@"Recently played, latest episodes and favorites":@"Find a podcast, tune in or add your music";
@@ -33,6 +38,7 @@
     return @"Search Apple Podcasts or paste a feed URL and press Return";
 }
 - (void)sourceButtons:(NSString **)names commands:(SEL *)commands {
+    if (activeSection==LMViewBooks) { [self bookButtons:names commands:commands]; return; }
     LMTrack *t=selectedTrack;
     BOOL sub=[listen->subscriptions containsObject:listen->show?:[t path]?:@""];
     if (getenv("LUMEN_PERSONAL") && !listen->show && (activeSection==LMViewShows || activeSection==LMViewRadio)) {
@@ -45,6 +51,7 @@
         names[0]=t?@"Play":@"Podcasts"; commands[0]=t?@selector(openSelection:):@selector(goShows:);
         names[1]=t?@"Podcasts":@"Radio"; commands[1]=t?@selector(goShows:):@selector(goRadio:);
         names[2]=t?@"Radio":@"Add Folder"; commands[2]=t?@selector(goRadio:):@selector(importFolderPanel:);
+        names[4]=@"Audiobooks"; commands[4]=@selector(goBooks:);
         if (t) { names[3]=@"Downloads"; commands[3]=@selector(goDownloads:); }
     } else if (activeSection==LMViewShows && !listen->show) {
         names[0]=getenv("LUMEN_PERSONAL")?([searchQuery length]?@"Find Shows":@"Explore Science"):@"Search"; commands[0]=@selector(findSources:);
@@ -111,6 +118,12 @@
     [self sourceMessage:nil]; [self layoutViews];
 }
 - (void)startSources {
+    NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
+    NSString *file=[defaults stringForKey:@"GSFilePath"];
+    if (isBookPath(file)) {
+        if (!worker) [self importBook:file];
+        return;
+    }
     if (!getenv("LUMEN_PERSONAL")) [self beginSource:@"samples" title:@"Loading samples…" term:nil item:nil];
 }
 - (void)finishSource {
@@ -158,7 +171,7 @@
 - (void)pollSource {
     if (!worker) return;
     char buffer[32768];
-    BOOL failed=[NSDate timeIntervalSinceReferenceDate]-jobStarted>([task isEqual:@"download"]?1800:50);
+    BOOL failed=[NSDate timeIntervalSinceReferenceDate]-jobStarted>([task isEqual:@"download"]?1800:[task isEqual:@"book"]?300:50);
     if (!failed) {
         for (int n=0;n<16;n++) {
             gssize size=readWorker(worker,buffer,sizeof(buffer));
@@ -184,6 +197,7 @@
     [self updateTransfer:result?@"Completed":@"Failed · Check the source and try again" failed:!result];
     if (!result) {
         [self sourceMessage:[op isEqual:@"download"]?@"Download failed · Check storage or connection and retry":
+            [op isEqual:@"book"]?@"Could not read book · Choose a playable file or folder without DRM":
             [op isEqual:@"opml"]?@"Import failed · Choose an OPML file with 1–500 valid feeds":
             @"Source unavailable · Check the address or connection and retry"];
         [self layoutViews]; return;
@@ -198,6 +212,11 @@
     }
     NSArray *ids=[listen accept:result];
     LMTrack *first=[listen->catalog objectForKey:[ids firstObject]?:@""];
+    if ([op isEqual:@"book"]) {
+        if ([first isBook]) [self acceptBook:first];
+        else [self sourceMessage:@"Invalid book · Check the original files"];
+        return;
+    }
     BOOL newFeed=[first isShow] && [ids count]>1 && [[listen->catalog objectForKey:[ids objectAtIndex:1]] isEpisode];
     if ([op isEqual:@"samples"]) {
         NSMutableArray *shows=[NSMutableArray array], *stations=[NSMutableArray array];
@@ -260,6 +279,8 @@
 - (void)openSelection:(id)sender {
     LMTrack *t=selectedTrack;
     if (!t) return;
+    if (openBook) { [self playPoint:sender]; return; }
+    if ([t isBook] && activeSection==LMViewBooks) { [self showChapters:sender]; return; }
     if ([t isShow]) {
         if (worker) { [self showToast:@"Finish or cancel the current request first"]; return; }
         [self closeShow]; listen->show=[[t path] copy];
@@ -330,12 +351,16 @@
 }
 - (void)changeSpeed:(id)sender {
     [self rememberProgress];
-    double rate=listen->speed+.25;
+    BOOL book=[[engine currentTrack] isBook];
+    double rate=(book?listen->bookSpeed:listen->speed)+.25;
     if (rate>3) rate=.5;
-    listen->speed=rate; [engine setPodcastSpeed:rate]; [bar refresh]; [self checkpointSoon];
-    [self showToast:[NSString stringWithFormat:@"Podcast speed · %g×",rate]];
+    if (book) listen->bookSpeed=rate; else listen->speed=rate;
+    [surface setNeedsDisplay:YES]; [stageView setNeedsDisplay:YES];
+    [engine setSpokenSpeed:rate]; [bar refresh]; [self checkpointSoon];
+    [self showToast:[NSString stringWithFormat:@"%@ speed · %g×",book?@"Book":@"Podcast",rate]];
 }
 - (void)sleepTimer:(id)sender {
+    if ([engine hasPauseBoundary]) { [self endChapter:nil]; return; }
     if (sleepUntil) { [sleepUntil release]; sleepUntil=nil; [self showToast:@"Sleep timer canceled"]; }
     else { sleepUntil=[[NSDate dateWithTimeIntervalSinceNow:1800] retain]; [self showToast:@"Playback will pause in 30 minutes"]; }
     [bar refresh];
@@ -344,7 +369,7 @@
 - (void)skipAhead:(id)sender { [engine seekByDelta:30]; [bar refresh]; }
 - (void)rememberProgress {
     LMTrack *track=[engine currentTrack];
-    if ([track isEpisode] && [engine positionSeconds]>0 && [engine state]!=LMPlaybackStopped)
+    if ([track isSpoken] && ([engine positionSeconds]>0 || [engine isPlaying]) && [engine state]!=LMPlaybackStopped)
         [listen->positions setObject:[NSNumber numberWithDouble:[engine positionSeconds]] forKey:[track path]];
 }
 @end

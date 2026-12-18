@@ -98,7 +98,7 @@ ctrl 1
 ctrl i
 shot inspector
 ctrl i
-click 326 435
+click 326 471
 shot albums
 dump albums
 grep -q 'list box Albums' /out/albums.txt
@@ -353,7 +353,150 @@ dump removed
 if grep -q 'list item In the observatory' /out/removed.txt; then exit 1; fi
 ctrl q
 wait "$pid"
+# Offline books with the directory server down. Keep paths and the player
+# checkpoint independent from the music, podcast and radio fixtures.
+export LUMEN_PERSONAL=1 LUMEN_MUSIC_DATA_DIR=/tmp/BookData LUMEN_MUSIC_LIBRARY=/tmp/Empty
+mkdir -p /tmp/Empty
+unset LUMEN_REDUCED_MOTION
+echo 'light 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+python3 -B /work/music/test_books.py
+launch -GSFilePath '/tmp/Books/River Atlas'
+sleep .8
+dump atlas
+grep -q 'River Atlas, Nina Hart' /out/atlas.txt
+key Home
+key Return
+dump atlas-chapters
+grep -q 'Chapter River 10, 0:09' /out/atlas-chapters.txt
+key Down
+key Return
+sleep 2.8
+dump atlas-play
+grep -q 'Chapter River 10.*Playing' /out/atlas-play.txt
+state Playing
+ctrl p
+dump multipart
+grep -q 'slider Playback position 0:1[012] of 0:18' /out/multipart.txt
+ctrl q
+wait "$pid"
+launch -GSFilePath /tmp/Books/Lightkeeper.m4b
+sleep .6
+shot books
+dump books
+grep -q 'The Lightkeeper, Ada Marsh · Read by Leo Brooks.*selected' /out/books.txt
+# Open the selected book by pointer. Browse and filter without starting audio.
+click 762 240
+dump chapters
+grep -q 'Chapter The crossing, 0:12' /out/chapters.txt
+state Paused
+ctrl f
+wtype 'cross'
+key Return
+dump filteredbook
+grep -q 'Chapter The crossing' /out/filteredbook.txt
+if grep -q 'Chapter Homeward' /out/filteredbook.txt; then exit 1; fi
+key Escape
+key Home
+key Down
+key Return
+sleep 1.2
+state Playing
+ctrl t
+sleep 3
+ctrl apostrophe
+dump addmark
+grep -q 'entry Bookmark at 0:1.*focused' /out/addmark.txt
+wtype 'Harbor bell'
+key Return
+ctrl 9
+dump marks
+grep -q 'Bookmark Harbor bell, 0:1' /out/marks.txt
+shot marks
+key Delete
+dump deletedmark
+if grep -q 'Bookmark Harbor bell' /out/deletedmark.txt; then exit 1; fi
+ctrl z
+dump restoredmark
+grep -q 'Bookmark Harbor bell.*selected' /out/restoredmark.txt
+wtype -M ctrl -M shift -k z -m shift -m ctrl
+sleep .3
+dump redonemark
+grep -q 'Bookmark change redone' /out/redonemark.txt
+if grep -q 'Bookmark Harbor bell' /out/redonemark.txt; then exit 1; fi
+ctrl z
+key Escape
+ctrl j
+ctrl h
+dump sleep
+grep -q 'Cancel sleep at chapter end' /out/sleep.txt
+echo 'dark 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .5
+shot playingbook
+sleep 11
+dump boundary
+state Paused
+grep -q 'slider Playback position 0:26 of 0:42' /out/boundary.txt
+ctrl q
+wait "$pid"
+python3 - <<'PYTHON'
+import plistlib
+path='/tmp/BookData/player.plist'
+with open(path,'rb') as stream:
+    state=plistlib.load(stream)
+saved=state['listen']
+assert len(saved['books'])==2 and saved['bookSpeed']==1.25 and saved['speed']==1
+assert len(state["queue"])==2 and state["index"]==0
+assert state['time']==26 and saved['positions'][state['queue'][0]]==26
+mark=saved['bookmarks'][state['queue'][0]][0]
+assert mark['title']=='Harbor bell' and 12<mark['start']<20
+state['geometry']=dict(width=390,height=670)
+with open(path,'wb') as stream:
+    plistlib.dump(state,stream)
+PYTHON
+export LUMEN_REDUCED_MOTION=1
+launch -LumenTextScale 1.25
+state Paused
+ctrl 9
+shot compactbook
+dump compactbook
+grep -q 'Bookmark Harbor bell.*selected focused' /out/compactbook.txt
+grep -q 'Book speed 1.25×' /out/compactbook.txt
+ctrl bracketleft
+dump priorchapter
+grep -q 'slider Playback position 0:12 of' /out/priorchapter.txt
+ctrl bracketright
+dump nextchapter
+grep -q 'slider Playback position 0:26 of' /out/nextchapter.txt
+mv /tmp/Books/Lightkeeper.m4b /tmp/moved.m4b
+key Return
+sleep 1.2
+state Paused
+dump lostbook
+grep -q 'Book unavailable' /out/lostbook.txt
+mv /tmp/moved.m4b /tmp/Books/Lightkeeper.m4b
+state Paused
+key Return
+sleep 1.4
+state Playing
+dump resumedpoint
+point=$(awk '/Bookmark Harbor bell/ {print $6}' /out/lostbook.txt)
+grep -q "Playback position $point of 0:42" /out/lostbook.txt
+grep -Eq 'Playback position 0:1[2-9] of 0:42' /out/resumedpoint.txt
+parecord --raw --latency-msec=40 -d speakers.monitor > /tmp/books-speakers &
+monitor=$!
+sleep 2
+pactl unload-module "$phones"
+sleep .7
+state Paused
+headphones
+sleep .5
+state Paused
+kill "$monitor"
+python3 -c 'data=open("/tmp/books-speakers","rb").read(); assert len(data)>1024 and not any(data)'
+ctrl q
+wait "$pid"
 grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > "$OUT/focus.log"
 grep -q 'Night Express' "$OUT/focus.log"
+grep -q 'Bookmark Harbor bell' "$OUT/focus.log"
 if grep -Ei 'exception|unrecognized selector|segfault' "$OUT/music-main.log"; then exit 1; fi
-echo "Listen passed on Wayland with AT-SPI, Orca focus, isolated outputs, media keys, podcasts, streaming radio and offline recovery" > "$OUT/passed"
+echo "Listen passed on Wayland with AT-SPI, Orca focus, isolated outputs, media keys, podcasts, streaming radio, audiobooks, bookmarks, chapter sleep and offline recovery" > "$OUT/passed"

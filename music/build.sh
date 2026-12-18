@@ -11,10 +11,10 @@ cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
     NSExecutable = LumenListen;
     NSPrincipalClass = NSApplication;
     ApplicationName = "Listen";
-    ApplicationDescription = "Music, podcasts and internet radio";
+    ApplicationDescription = "Music, audiobooks, podcasts and internet radio";
     NSTypes = (
         {
-            NSUnixExtensions = ( "flac", "ogg", "oga", "opus", "mp3", "wav", "aif", "aiff" );
+            NSUnixExtensions = ( "flac", "ogg", "oga", "opus", "mp3", "m4b", "m4a", "wav", "aif", "aiff" );
             NSRole = Viewer;
             NSHumanReadableName = "Audio File";
         },

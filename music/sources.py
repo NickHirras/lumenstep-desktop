@@ -7,6 +7,8 @@ import http.client
 import ipaddress
 import json
 import os
+import math
+import subprocess
 from pathlib import Path
 import re
 import socket
@@ -211,7 +213,22 @@ def samples():
         stations.append(record('station', show['url'], station, genre + ' · Sample station', sample=n))
         episodes.append(record('episode', show['url'], episode, title, show=show['id'],
                                sample=n, date=3-n, duration=12 if n==1 else 14, notes='Offline audio sample · ' + host))
-    return shows + stations + episodes
+    # An offline preview book uses the same generated PCM as the sample shows.
+    books = []
+    if DEMO and os.environ.get('LUMEN_MUSIC_LIBRARY'):
+        sample = next(Path(os.environ['LUMEN_MUSIC_LIBRARY']).glob('*/*.wav'), None)
+        if sample:
+            try:
+                preview = book(sample)
+                step = preview['duration'] / 3
+                preview.update(title='The Lightkeeper', artist='Ada Marsh', narrator='Leo Brooks',
+                               id=identity('sample:book'), sample=0,
+                               chapters=[dict(id=f'chapter-{i}', title=title, start=i*step, end=(i+1)*step)
+                                         for i, title in enumerate(('The harbor', 'The crossing', 'Homeward'))])
+                books.append(preview)
+            except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError):
+                pass
+    return shows + stations + episodes + books
 
 
 class RadioStream:
@@ -290,13 +307,113 @@ def download(item, path):
             partial.unlink(missing_ok=True)
 
 
+BOOK_TAGS = 'artist,album_artist,album,title,composer,narrator'
+BOOK_TYPES = {'.mp3', '.m4b', '.m4a', '.flac', '.ogg', '.opus', '.wav'}
+
+
+def revision(path):
+    stat = path.stat()
+    return f'{stat.st_size}-{stat.st_mtime_ns}'
+
+
+def book(root):
+    """Index one explicit file or one book folder without modifying the originals."""
+    root = Path(root).resolve(strict=True)
+    folder = root.is_dir()
+    files = [root]
+    if folder:
+        def natural(path):
+            return [int(x) if x.isdigit() else x.casefold()
+                    for x in re.split('(\\d+)', str(path.relative_to(root)))]
+        files = []
+        for file in root.rglob('*'):
+            if file.suffix.lower() in BOOK_TYPES and not file.is_symlink() and file.is_file():
+                files.append(file)
+                if len(files) > 1000:
+                    raise ValueError()
+        files.sort(key=natural)
+    if not 1 <= len(files) <= 1000:
+        raise ValueError()
+    parts, chapters = [], []
+    offset = 0.
+    for index, file in enumerate(files):
+        if file.suffix.lower() not in BOOK_TYPES or not file.is_file():
+            raise ValueError()
+        stamp = revision(file)
+        # PyAV 14 on Debian does not expose embedded chapter tables.
+        raw = subprocess.check_output([
+            '/usr/bin/ffprobe', '-v', 'error', '-threads', '2', '-protocol_whitelist', 'file',
+            '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,mp3,flac,ogg,wav',
+            '-select_streams', 'a:0', '-show_entries',
+            f'stream=duration:stream_tags={BOOK_TAGS}:format=duration:format_tags={BOOK_TAGS}:'
+            'chapter=start_time:chapter_tags=title',
+            '-of', 'json', str(file)], timeout=15, stderr=subprocess.DEVNULL)
+        data = json.loads(raw)
+        stream = data['streams'][0]
+        length = float(stream.get('duration') or data['format']['duration'])
+        if not math.isfinite(length) or length <= 0 or length + offset > 864000 or stamp != revision(file):
+            raise ValueError()
+        # Ogg stores Vorbis comments on the audio stream.
+        tags = {k.lower(): clean(v) for section in (stream, data['format'])
+                for k, v in section.get('tags', {}).items() if v}
+        if index == 0:
+            author = tags.get('album_artist') or tags.get('artist') or 'Unknown author'
+            narrator = tags.get('narrator') or tags.get('composer') or ''
+            title = tags.get('album') if folder else tags.get('title') or tags.get('album')
+        parts.append(dict(file=str(file), start=offset, duration=length, revision=stamp))
+        cuts = {}
+        for chapter in data.get('chapters', []):
+            start = float(chapter['start_time'])
+            if 0 <= start < length:
+                cuts[start] = clean(chapter.get('tags', {}).get('title'))
+        if not cuts or min(cuts) > .05:
+            cuts[0.] = tags.get('title') or file.stem
+        for i, start in enumerate(sorted(cuts)):
+            chapters.append(dict(start=offset + (start if i else 0.),
+                                 title=cuts[start] or f'Chapter {len(chapters) + 1}',
+                                 id=f'chapter-{len(chapters)}'))
+        offset += length
+    for i, chapter in enumerate(chapters):
+        chapter['end'] = chapters[i+1]['start'] if i+1 < len(chapters) else offset
+    return dict(kind='book', id=identity('book:' + str(root)), url='', root=str(root),
+                artist=author, title=title or (root.name if folder else root.stem),
+                narrator=narrator, duration=offset, parts=parts, chapters=chapters)
+
+
 def decode(item, path, start, speed):
+    if item['kind'] == 'book':
+        for part in item['parts']:
+            local = max(0., start - part['start'])
+            if round(local * 48000) >= round(part['duration'] * 48000):
+                continue
+            file = Path(part['file'])
+            if not file.is_file() or revision(file) != part['revision']:
+                raise ValueError()
+            with file.open('rb') as source:
+                # Honor the indexed part boundaries across encoder padding
+                # and tempo filter latency, even for books with many files.
+                frames = round((part['duration'] - local) * 48000 / speed)
+                decode_source(source, local, speed, frames)
+    else:
+        with source_for(item, path) as source:
+            decode_source(source, start, speed)
+    # Only a clean end has a trailing byte after the complete stereo frames.
+    sys.stdout.buffer.write(b'!')
+
+
+def decode_source(source, start, speed, remaining=None):
     import av
-    with source_for(item, path) as source, audio(source) as container:
+    with audio(source) as container:
         stream = container.streams.audio[0]
         stream.thread_count = 2
         converter = av.AudioResampler(format='flt', layout='stereo', rate=48000)
         skip = int(start * 48000)
+        # Seek near the requested time, then trim from the first actual PTS.
+        # Long books must not decode hours of discarded audio to resume.
+        seeking = remaining is not None and start > 2
+        origin = stream.start_time or 0
+        if seeking:
+            container.seek(origin + int((start - 1) / stream.time_base), stream=stream)
         graph = None
         if speed != 1:
             graph = av.filter.Graph()
@@ -308,10 +425,18 @@ def decode(item, path, start, speed):
             tempo.link_to(sink)
             graph.configure()
 
+        def write(frame):
+            nonlocal remaining
+            size = frame.samples
+            if remaining is not None:
+                size = min(size, remaining)
+                remaining -= size
+            sys.stdout.buffer.write(bytes(frame.planes[0])[:size * 8])
+
         def send(frame):
             if graph is None:
                 if frame:
-                    sys.stdout.buffer.write(bytes(frame.planes[0])[:frame.samples * 8])
+                    write(frame)
                 return
             graph.push(frame)
             while True:
@@ -319,11 +444,16 @@ def decode(item, path, start, speed):
                     out = graph.pull()
                 except (BlockingIOError, EOFError):
                     return
-                sys.stdout.buffer.write(bytes(out.planes[0])[:out.samples * 8])
+                write(out)
 
         played = False
         for packet in container.demux(stream):
             for raw in packet.decode():
+                if seeking:
+                    if raw.pts is None:
+                        raise ValueError()
+                    skip = max(0, round((start - float((raw.pts-origin)*stream.time_base)) * 48000))
+                    seeking = False
                 for frame in converter.resample(raw):
                     if skip >= frame.samples:
                         skip -= frame.samples
@@ -341,12 +471,16 @@ def decode(item, path, start, speed):
         send(None)
         if not played or getattr(source, 'length', 0):
             raise ValueError()
-        # Only a clean end has a trailing byte after the complete stereo frames.
-        sys.stdout.buffer.write(b'!')
+        if remaining:
+            if remaining > 24000:
+                raise ValueError()
+            sys.stdout.buffer.write(bytes(remaining * 8))
 
 
 def run(request):
     action = request['action']
+    if action == 'book':
+        return [book(request['term'])]
     if action == 'samples':
         return samples()
     if action in ('shows', 'radio'):
