@@ -41,6 +41,28 @@ class CaptureUnitTests(unittest.TestCase):
             v1 = capture.unique_capture_path(d, 'recording', now)
             self.assertEqual(v1.name, 'Screencast 2026-12-15 17-51-12.mp4')
 
+    def test_screenshot_publication_never_replaces_a_new_occupant(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            part = directory / 'partial'
+            part.write_bytes(b'new')
+            now = datetime(2026, 12, 15, 17, 51, 12)
+            path = capture.unique_capture_path(directory, 'screenshot', now)
+            path.write_bytes(b'other')
+            with self.assertRaises(FileExistsError):
+                capture.publish_screenshot(part, path)
+            self.assertEqual(path.read_bytes(), b'other')
+            path.unlink()
+            path.symlink_to('missing')
+            with self.assertRaises(FileExistsError):
+                capture.publish_screenshot(part, path)
+            free = capture.unique_capture_path(directory, 'screenshot', now)
+            with patch('capture.os.link', side_effect=AssertionError('No hard links')):
+                capture.publish_screenshot(part, free)
+            self.assertTrue(path.is_symlink())
+            self.assertFalse(part.exists())
+            self.assertEqual(free.read_bytes(), b'new')
+
     def test_clamp_region_and_even_dimensions(self):
         self.assertEqual(capture.clamp_region((100, 100, -40, -20), (0, 0, 800, 600)), (60, 80, 40, 20))
         self.assertEqual(capture.clamp_region((-20, 50, 100, 700), (0, 0, 800, 600)), (0, 50, 80, 550))

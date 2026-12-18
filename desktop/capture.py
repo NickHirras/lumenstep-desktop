@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import ctypes
 from datetime import datetime
+import errno
 import json
 import math
 import os
@@ -88,10 +90,25 @@ def unique_capture_path(directory: Path, kind: str, now: datetime | None = None)
     ext = '.mp4' if kind == 'recording' else '.png'
     candidate = directory / f'{prefix} {stamp}{ext}'
     index = 2
-    while candidate.exists():
+    while os.path.lexists(candidate):
         candidate = directory / f'{prefix} {stamp} ({index}){ext}'
         index += 1
     return candidate
+
+
+def publish_screenshot(part: Path, destination: Path):
+    """Publish a completed PNG without replacing a file created during capture."""
+    # Both paths share a directory. Linux RENAME_NOREPLACE also works on
+    # removable filesystems that cannot hard-link the temporary file.
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    at_fdcwd, no_replace = -100, 1
+    if rename(at_fdcwd, os.fsencode(part), at_fdcwd, os.fsencode(destination), no_replace) == 0:
+        return
+    error = ctypes.get_errno()
+    if error not in (errno.EINVAL, errno.EOPNOTSUPP, errno.ENOSYS):
+        raise OSError(error, os.strerror(error), destination)
+    os.link(part, destination)
+    part.unlink()
 
 
 def clamp_region(region: tuple[int, int, int, int], bounds: tuple[int, int, int, int] | None):
@@ -1828,8 +1845,7 @@ class Capture:
                     raise RuntimeError((res.stderr or 'Screenshot capture failed.').strip())
                 if not tmp_path.stat().st_size:
                     raise RuntimeError('Empty screenshot')
-                os.link(tmp_path, out_path)
-                tmp_path.unlink()
+                publish_screenshot(tmp_path, out_path)
             except Exception:
                 tmp_path.unlink(missing_ok=True)
                 raise
