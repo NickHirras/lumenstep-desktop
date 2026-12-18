@@ -108,6 +108,10 @@ Lists, trees, tables and grids have one Tab stop per collection. Track focused I
 
 Use 36-unit compact rows at default scale, expanding for text and touch. Double-click to open an item in a library. A single click in a list with a reader updates its preview without moving focus. Keep stable identities through sorting, paging, changes from another client and grid reflow. Retain the focused item's viewport offset when possible. On removal choose the next surviving sibling, then previous. Keep other selected siblings. Never retarget an operation already in progress. Enter on a focused cell containing several appointments opens its agenda. Expose the date and count. When the grid cannot fit accessible targets, show the agenda for that date with the same occurrence focused.
 
+**Image collections.** Keep a contact sheet and its loupe on one selection. Enter or double-click opens the focused image. In the filmstrip, plain clicks and arrows browse without changing the batch. Keep Space available to mark a photo. Show the selected count on the batch command and provide a separately named single-photo action. Preserve the full image aspect ratio during inspection.
+
+**Acceptance.** Select three photos, move focus to a fourth with Ctrl+arrow, open it and browse to the last image. Return to the grid at 320 units. The last image is visible and the same three remain selected. Disconnect one selected source file during import. Show the failure and copied count without moving the grid. Retry after reconnection and check that completed copies remain unique.
+
 **Acceptance for drawn collections.** Select two items, move focus to a third with Ctrl+arrow and change from list to grid. A screen reader must report the same selected pair and the third item at its new position. Activate the third item alone. Return, remove it and verify the next surviving sibling receives focus. A request for the removed item must never open its replacement. Keep real controls such as a search field separately reachable. Native custom views use [LumenKit’s collection contract](../../kit/README.md#share-symbols-and-expose-drawn-items).
 
 ## Search and return

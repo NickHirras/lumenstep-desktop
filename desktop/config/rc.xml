@@ -64,6 +64,9 @@
     <windowRule identifier="LumenMusic" title="Music">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="LumenCamera" title="Camera Activity">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="LumenCamera" title="Camera">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

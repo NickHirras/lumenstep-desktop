@@ -36,6 +36,9 @@ if [[ "${1:-}" == "--with-tests" ]]; then
         $libs
     rm -f build/camera/lumen-camera-tests.d
     chmod 755 build/camera/lumen-camera-tests
+    gcc $flags -o build/camera/camera-workflows camera/workflow_tests.m \
+        camera/LCDigitalCamera.m camera/LCWebcam.m camera/LCModels.m camera/LCViews.m $libs
+    rm -f build/camera/camera-workflows.d
     echo "Built $app/LumenCamera and build/camera/lumen-camera-tests"
 else
     echo "Built $app/LumenCamera"

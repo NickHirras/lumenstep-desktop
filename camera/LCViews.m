@@ -1,996 +1,245 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LCViews.h"
-#include <math.h>
-#include <stdlib.h>
+#import "../kit/LumenBar.inc"
+#import "../kit/LumenUtility.inc"
+#import "../kit/LumenScroll.inc"
+#import "../kit/LumenProgress.inc"
+#import "../kit/LumenSelection.inc"
+#import "../kit/LumenRowList.inc"
+#import "../kit/LumenImageCollection.inc"
+#import "../kit/LumenIcons.h"
+#import "../kit/LumenLayout.h"
 
-static const CGFloat kSidebarW = 228.0;
-static const CGFloat kHeaderH = 60.0;
-static const CGFloat kInspectorW = 282.0;
-
-static const int kInk = 0x1e2636;
-static const int kMuted = 0x636e82;
-static const int kBlue = 0x2266e3;
-static const int kBlueDark = 0x1850ba;
-static const int kBlueSoft = 0xe3edff;
-static const int kSidebarBg = 0xf2f5fb;
-static const int kCanvasBg = 0xf6f8fc;
-static const int kWhite = 0xffffff;
-static const int kHair = 0xe2e7f0;
-static const int kGreen = 0x1a8255;
-static const int kGreenSoft = 0xe3f6ed;
-static const int kRed = 0xc93549;
-static const int kRedSoft = 0xfdebed;
-
-static void strokePath(NSBezierPath *p, int hex, CGFloat width) {
-    [p setLineWidth:width];
-    [p setLineCapStyle:NSRoundLineCapStyle];
-    [p setLineJoinStyle:NSRoundLineJoinStyle];
-    [LMColor(hex) setStroke];
-    [p stroke];
+@interface LCWindow : LMDocumentWindow
+@end
+@implementation LCWindow
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    return [(LCCameraController *)[self delegate] handleKey:event] || [super performKeyEquivalent:event];
 }
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type]==NSKeyDown && [(LCCameraController *)[self delegate] handleKey:event]) return;
+    [super sendEvent:event];
+}
+@end
 
-static void drawOutlineRect(NSRect r, int fillHex, int strokeHex, CGFloat radius) {
-    if (fillHex >= 0) LMFill(r, fillHex, radius);
-    if (strokeHex >= 0) {
-        NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 0.5, 0.5)
-                                                          xRadius:radius yRadius:radius];
-        strokePath(p, strokeHex, 1.0);
+@interface LCPanel : NSView
+@end
+@implementation LCPanel
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    [LMRawColor([self enclosingScrollView] ? p.sidebarBg : p.canvas) set];
+    NSRectFill(NSIntersectionRect(dirty,[self bounds]));
+    if (![self enclosingScrollView]) {
+        [LMRawColor(p.windowBg) set];
+        NSRectFill(NSMakeRect(0,NSHeight([self bounds])-LMSizeHeader,NSWidth([self bounds]),LMSizeHeader));
+        [LMRawColor(p.border) set];
+        NSRectFill(NSMakeRect(0,NSHeight([self bounds])-LMSizeHeader,NSWidth([self bounds]),LMStrokeRule));
+        [LMRawColor(p.headerBg) set];
+        NSRectFill(NSMakeRect(0,0,NSWidth([self bounds]),LMSizeHeader));
     }
 }
+@end
 
-static void drawAspectFitImage(NSImage *img, NSRect target, CGFloat radius, BOOL fillCrop) {
-    if (!img) {
-        LMFill(target, 0xe8edf5, radius);
-        return;
-    }
-    NSSize sz = [img size];
-    if (sz.width <= 0 || sz.height <= 0) return;
-
+static void imageIn(NSImage *image, NSRect r, CGFloat radius) {
+    NSSize size = [image size];
+    if (size.width<=0 || size.height<=0) return;
+    CGFloat z = MIN(NSWidth(r)/size.width,NSHeight(r)/size.height);
+    NSRect fit = NSMakeRect(round(NSMidX(r)-size.width*z/2),round(NSMidY(r)-size.height*z/2),
+                            round(size.width*z),round(size.height*z));
     [NSGraphicsContext saveGraphicsState];
-    NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:target xRadius:radius yRadius:radius];
-    [clip addClip];
-    LMFill(target, 0x18202c, 0);
-
-    CGFloat scale = fillCrop
-        ? MAX(NSWidth(target) / sz.width, NSHeight(target) / sz.height)
-        : MIN(NSWidth(target) / sz.width, NSHeight(target) / sz.height);
-    CGFloat dw = sz.width * scale;
-    CGFloat dh = sz.height * scale;
-    NSRect drawR = NSMakeRect(NSMidX(target) - dw * 0.5, NSMidY(target) - dh * 0.5, dw, dh);
-    [img drawInRect:drawR fromRect:NSZeroRect operation:NSCompositeSourceOver
-           fraction:1.0 respectFlipped:YES hints:nil];
+    [[NSBezierPath bezierPathWithRoundedRect:fit xRadius:radius yRadius:radius] addClip];
+    [image drawInRect:fit fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
     [NSGraphicsContext restoreGraphicsState];
 }
 
-// ============================================================================
-// Vector Glyphs
-// ============================================================================
-
-typedef enum {
-    CGCamera = 0,
-    CGSDCard,
-    CGFolder,
-    CGImport,
-    CGGrid,
-    CGLoupe,
-    CGWebcam,
-    CGShield,
-    CGCheck,
-    CGInfo,
-    CGUSB,
-    CGRefresh,
-    CGBack,
-    CGForward
-} CameraGlyph;
-
-static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
-    CGFloat cx = NSMidX(r), cy = NSMidY(r);
-    NSBezierPath *p = [NSBezierPath bezierPath];
-    switch (g) {
-        case CGCamera: {
-            NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 7, cy - 4, 14, 9.5)
-                                                                 xRadius:2.2 yRadius:2.2];
-            strokePath(body, hex, 1.5);
-            LMLine(cx - 3, cy - 5.5, cx + 3, cy - 5.5, hex, 1.6);
-            NSBezierPath *lens = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 2.8, cy - 2.0, 5.6, 5.6)];
-            strokePath(lens, hex, 1.4);
-            return;
-        }
-        case CGSDCard: {
-            [p moveToPoint:NSMakePoint(cx - 5, cy - 6.5)];
-            [p lineToPoint:NSMakePoint(cx + 2, cy - 6.5)];
-            [p lineToPoint:NSMakePoint(cx + 5.5, cy - 3)];
-            [p lineToPoint:NSMakePoint(cx + 5.5, cy + 6.5)];
-            [p lineToPoint:NSMakePoint(cx - 5, cy + 6.5)];
-            [p closePath];
-            strokePath(p, hex, 1.4);
-            LMLine(cx - 2.5, cy - 4, cx - 2.5, cy - 1.5, hex, 1.2);
-            LMLine(cx + 0.2, cy - 4, cx + 0.2, cy - 1.5, hex, 1.2);
-            return;
-        }
-        case CGFolder: {
-            NSBezierPath *f = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx - 6.5, cy - 4, 13, 9)
-                                                              xRadius:2 yRadius:2];
-            strokePath(f, hex, 1.4);
-            LMLine(cx - 6, cy - 5.5, cx - 1, cy - 5.5, hex, 1.6);
-            return;
-        }
-        case CGImport: {
-            LMLine(cx, cy - 5.5, cx, cy + 3, hex, 1.6);
-            LMLine(cx - 3.5, cy - 0.5, cx, cy + 3, hex, 1.6);
-            LMLine(cx + 3.5, cy - 0.5, cx, cy + 3, hex, 1.6);
-            LMLine(cx - 5.5, cy + 5.5, cx + 5.5, cy + 5.5, hex, 1.6);
-            return;
-        }
-        case CGGrid: {
-            LMFill(NSMakeRect(cx - 5.5, cy - 5.5, 4.5, 4.5), hex, 1.0);
-            LMFill(NSMakeRect(cx + 1.0, cy - 5.5, 4.5, 4.5), hex, 1.0);
-            LMFill(NSMakeRect(cx - 5.5, cy + 1.0, 4.5, 4.5), hex, 1.0);
-            LMFill(NSMakeRect(cx + 1.0, cy + 1.0, 4.5, 4.5), hex, 1.0);
-            return;
-        }
-        case CGLoupe: {
-            NSBezierPath *c = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 5.5, cy - 5.5, 9, 9)];
-            strokePath(c, hex, 1.5);
-            LMLine(cx + 2, cy + 2, cx + 6, cy + 6, hex, 1.8);
-            return;
-        }
-        case CGWebcam: {
-            NSBezierPath *o = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 5.5, cy - 6.5, 11, 11)];
-            strokePath(o, hex, 1.5);
-            LMFill(NSMakeRect(cx - 1.8, cy - 2.8, 3.6, 3.6), hex, 1.8);
-            LMLine(cx - 4.5, cy + 6.5, cx + 4.5, cy + 6.5, hex, 1.6);
-            return;
-        }
-        case CGShield: {
-            [p moveToPoint:NSMakePoint(cx, cy - 6.5)];
-            [p lineToPoint:NSMakePoint(cx + 5.5, cy - 4)];
-            [p lineToPoint:NSMakePoint(cx + 5, cy + 1.5)];
-            [p lineToPoint:NSMakePoint(cx, cy + 6.5)];
-            [p lineToPoint:NSMakePoint(cx - 5, cy + 1.5)];
-            [p lineToPoint:NSMakePoint(cx - 5.5, cy - 4)];
-            [p closePath];
-            strokePath(p, hex, 1.5);
-            return;
-        }
-        case CGCheck: {
-            [p moveToPoint:NSMakePoint(cx - 4.5, cy + 0.5)];
-            [p lineToPoint:NSMakePoint(cx - 1.2, cy + 3.8)];
-            [p lineToPoint:NSMakePoint(cx + 4.8, cy - 3.5)];
-            strokePath(p, hex, 1.8);
-            return;
-        }
-        case CGInfo: {
-            NSBezierPath *c = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 6, cy - 6, 12, 12)];
-            strokePath(c, hex, 1.5);
-            LMLine(cx, cy - 1, cx, cy + 3.5, hex, 1.6);
-            LMFill(NSMakeRect(cx - 1, cy - 4, 2, 2), hex, 1.0);
-            return;
-        }
-        case CGUSB: {
-            LMLine(cx, cy - 6, cx, cy + 5, hex, 1.5);
-            LMLine(cx, cy - 1, cx - 4, cy - 4, hex, 1.4);
-            LMLine(cx, cy + 1, cx + 4, cy - 2, hex, 1.4);
-            LMFill(NSMakeRect(cx - 1.5, cy + 3.5, 3, 3), hex, 1.5);
-            return;
-        }
-        case CGRefresh: {
-            NSBezierPath *c = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 5.5, cy - 5.5, 11, 11)];
-            strokePath(c, hex, 1.5);
-            return;
-        }
-        case CGBack: {
-            [p moveToPoint:NSMakePoint(cx + 2.5, cy - 4.5)];
-            [p lineToPoint:NSMakePoint(cx - 2.5, cy)];
-            [p lineToPoint:NSMakePoint(cx + 2.5, cy + 4.5)];
-            strokePath(p, hex, 1.8);
-            return;
-        }
-        case CGForward: {
-            [p moveToPoint:NSMakePoint(cx - 2.5, cy - 4.5)];
-            [p lineToPoint:NSMakePoint(cx + 2.5, cy)];
-            [p lineToPoint:NSMakePoint(cx - 2.5, cy + 4.5)];
-            strokePath(p, hex, 1.8);
-            return;
-        }
+@interface LCImages : LMImageCollection {
+@public LCCameraController *owner;
+}
+@end
+@implementation LCImages
+- (NSString *)accessibilityLabel { return strip ? @"Filmstrip" : @"Photos by filename"; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    if (i >= [[owner visibleItems] count]) return nil;
+    LCPhotoItem *it = [[owner visibleItems] objectAtIndex:i];
+    return [NSString stringWithFormat:@"%@, %@, %@, %@, %lu of %lu",[it filename],
+        [it captureDateDisplay] ?: @"Undated",[it cameraDisplayName] ?: [it format],
+        [it isImported] ? @"Imported" : @"New",(unsigned long)i+1,(unsigned long)layout.count];
+}
+- (void)drawImageAtIndex:(NSUInteger)i inRect:(NSRect)r selected:(BOOL)selected {
+    LCPhotoItem *it = [[owner visibleItems] objectAtIndex:i];
+    LMPalette p = LMPaletteCurrent();
+    NSRect picture = r;
+    if (!strip) picture.size.height -= LMSizeTouchTarget;
+    NSImage *image = [it thumbnailImage];
+    if (image) imageIn(image,picture,LMRadiusControl);
+    else LMLabel(@"No preview",NSMinX(r),NSMidY(picture),NSWidth(r),LMTypeLabelSize,NO,p.mutedStrong);
+    if (selected) {
+        NSRect check = NSMakeRect(NSMinX(r)+LMSpace1,NSMinY(r)+LMSpace1,LMSizeIcon,LMSizeIcon);
+        [LMRawColor(p.accentFill) set];
+        [[NSBezierPath bezierPathWithOvalInRect:check] fill];
+        LMDrawIcon(LMIconCheck,NSInsetRect(check,2,2),LMRawColor(p.onAccent),NO);
     }
+    if (strip) return;
+    CGFloat y = NSMaxY(picture)+LMSpace2;
+    LMLabel([it filename],NSMinX(r),y,NSWidth(r),LMTypeLabelSize,YES,p.ink);
+    NSString *meta = [NSString stringWithFormat:@"%@  ·  %@",[it isImported] ? @"Imported" : [it captureDateDay] ?: @"Undated",[it formattedFileSize]];
+    LMLabel(meta,NSMinX(r),y+LMTypeLabelHeight,NSWidth(r),LMTypeCaptionSize,NO,[it isImported] ? p.success : p.mutedStrong);
 }
-
-// ============================================================================
-// Pill Button
-// ============================================================================
-
-@interface LCPillButton : NSView {
-    NSString *label;
-    CameraGlyph glyph;
-    BOOL hasGlyph;
-    BOOL primary;
-    BOOL toggled;
-    BOOL pressed;
-    BOOL enabled;
-    id target;
-    SEL action;
+- (void)selectionChanged { [owner layoutViews]; [super selectionChanged]; }
+- (BOOL)openImageAtIndex:(NSUInteger)i {
+    [owner setViewMode:strip ? LCModeGrid : LCModeLoupe];
+    return YES;
 }
-- (id)initWithFrame:(NSRect)f label:(NSString *)lbl glyph:(CameraGlyph)g hasGlyph:(BOOL)hg
-            primary:(BOOL)prim target:(id)t action:(SEL)a;
-- (void)setLabel:(NSString *)lbl;
-- (void)setToggled:(BOOL)t;
-- (void)setEnabled:(BOOL)e;
+- (NSRect)lumenContextMenuAnchor { return LMCollectionRect(layout,[selection focusIndex]); }
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)e {
+    NSUInteger i = [e type]==NSRightMouseDown ?
+        LMCollectionIndexAtPoint(layout,[self convertPoint:[e locationInWindow] fromView:nil]) : [selection focusIndex];
+    if (i>=layout.count) return nil;
+    [selection contextIndex:i]; [self selectionChanged];
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Photo"] autorelease];
+    [[menu addItemWithTitle:strip ? @"Grid" : @"Loupe" action:@selector(switchView:) keyEquivalent:@""] setTarget:owner];
+    [[menu addItemWithTitle:@"Import Selected" action:@selector(importSelected:) keyEquivalent:@""] setTarget:owner];
+    return menu;
+}
+- (NSMenu *)menuForEvent:(NSEvent *)e { return [self lumenContextMenuForEvent:e]; }
 @end
 
-@implementation LCPillButton
-- (id)initWithFrame:(NSRect)f label:(NSString *)lbl glyph:(CameraGlyph)g hasGlyph:(BOOL)hg
-            primary:(BOOL)prim target:(id)t action:(SEL)a {
-    self = [super initWithFrame:f];
-    if (!self) return nil;
-    label = [lbl copy];
-    glyph = g;
-    hasGlyph = hg;
-    primary = prim;
-    enabled = YES;
-    target = t;
-    action = a;
-    return self;
+@interface LCLocations : LMRowList {
+@public LCCameraController *owner;
+    NSArray *rows;
+    NSUInteger additions;
 }
-- (void)dealloc { [label release]; [super dealloc]; }
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (void)setLabel:(NSString *)lbl { [label release]; label = [lbl copy]; [self setNeedsDisplay:YES]; }
-- (void)setToggled:(BOOL)t { toggled = t; [self setNeedsDisplay:YES]; }
-- (void)setEnabled:(BOOL)e { enabled = e; [self setNeedsDisplay:YES]; }
-
+@end
+@implementation LCLocations
+- (void)dealloc { [rows release]; [super dealloc]; }
+- (NSString *)accessibilityLabel { return @"Sources"; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    if (i>=[rows count]) return @"Webcam";
+    LCPhotoSource *s = [rows objectAtIndex:i];
+    return [NSString stringWithFormat:@"%@, %lu photos, %@",[s name],(unsigned long)([[s items] count]+([s kind]==LCSourceKindImported ? additions : 0)),[s rootPath] ?: [s subtitle]];
+}
+- (NSRect)rectForRow:(NSUInteger)i {
+    return NSMakeRect(LMSpace2,i*LMSizeTouchTarget+LMSpace1,NSWidth([self bounds])-LMSpace4,LMSizeRow);
+}
+- (BOOL)selectRow:(NSUInteger)i {
+    if (i>[rows count] || ![owner canChangeSource]) return NO;
+    if (i==[rows count]) [owner selectWebcamView:self];
+    else if (i==[rows count]-1) [owner selectImportedLibrary:self];
+    else [owner selectSource:[rows objectAtIndex:i]];
+    return YES;
+}
+- (BOOL)activateRow:(NSUInteger)i {
+    if (![self selectRow:i]) return NO;
+    [owner enterSource:self];
+    return YES;
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    for (NSUInteger i=0;i<=[rows count];i++)
+        if (NSPointInRect(pt,[self rectForRow:i])) { [self activateRow:i]; break; }
+}
 - (void)drawRect:(NSRect)dirty {
-    NSRect b = [self bounds];
-    int bg = kWhite, border = kHair, fg = kInk;
-    if (!enabled) {
-        bg = 0xf1f4fa; border = kHair; fg = 0x9aa4b5;
-    } else if (primary) {
-        bg = pressed ? kBlueDark : kBlue; border = -1; fg = kWhite;
-    } else if (toggled) {
-        bg = kBlueSoft; border = 0xbfd4fc; fg = kBlue;
-    } else if (pressed) {
-        bg = 0xe9eef8; border = 0xc5d0e6;
-    }
-    drawOutlineRect(b, bg, border, 8.0);
-    if (hasGlyph && ![label length]) {
-        drawGlyph(glyph, NSInsetRect(b, 6, 6), fg);
-    } else if (hasGlyph) {
-        drawGlyph(glyph, NSMakeRect(10, (NSHeight(b) - 16) * 0.5, 16, 16), fg);
-        LMLabel(label, 30, (NSHeight(b) - 17) * 0.5, NSWidth(b) - 38, 12.5, YES, fg);
-    } else if ([label length]) {
-        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(12.5, YES), NSFontAttributeName, LMColor(fg), NSForegroundColorAttributeName, nil];
-        NSSize sz = [label sizeWithAttributes:attrs];
-        LMLabel(label, MAX(8, (NSWidth(b) - sz.width) * 0.5), (NSHeight(b) - 17) * 0.5,
-                NSWidth(b) - 16, 12.5, YES, fg);
+    LMPalette p = LMPaletteCurrent();
+    for (NSUInteger i=0;i<=[rows count];i++) {
+        NSRect r = [self rectForRow:i];
+        [self drawSelectionForRow:i inRect:r];
+        LCPhotoSource *s = i<[rows count] ? [rows objectAtIndex:i] : nil;
+        NSColor *ink = LMRawColor([[rowSelection indexes] containsIndex:i] ? p.accentText : p.ink);
+        LMDrawIcon(!s ? LMIconVideo : [s kind]==LCSourceKindImported ? LMIconImage : LMIconFolder,
+            NSMakeRect(NSMinX(r)+LMSpace2,NSMinY(r)+LMSpace2,LMSizeIcon,LMSizeIcon),ink,NO);
+        LMLabel([s name] ?: @"Webcam",NSMinX(r)+LMSizeRow,NSMinY(r)+9,NSWidth(r)-LMSizeMessageRow,LMTypeLabelSize,YES,p.ink);
+        if (s) LMLabel([NSString stringWithFormat:@"%lu",(unsigned long)([[s items] count]+([s kind]==LCSourceKindImported ? additions : 0))],NSMaxX(r)-LMSizeTarget,NSMinY(r)+10,LMSizeTarget,LMTypeCaptionSize,NO,p.mutedStrong);
     }
 }
+@end
 
-- (void)mouseDown:(NSEvent *)e { if (enabled) { pressed = YES; [self setNeedsDisplay:YES]; } }
-- (void)mouseUp:(NSEvent *)e {
-    BOOL was = pressed;
-    pressed = NO;
+@interface LCLoupe : NSView {
+    LCPhotoItem *item;
+    NSImage *image;
+    CGFloat scale, floorScale;
+    BOOL manual;
+    NSPoint offset, drag;
+}
+- (void)displayItem:(LCPhotoItem *)photo;
+- (void)zoom:(CGFloat)steps at:(NSPoint)point;
+- (CGFloat)scale;
+@end
+@implementation LCLoupe
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc { [item release]; [image release]; [super dealloc]; }
+- (NSString *)accessibilityLabel { return [item filename]; }
+- (CGFloat)scale { return scale; }
+- (void)clamp {
+    NSSize size = [image size];
+    CGFloat x = size.width*scale-NSWidth([self bounds]), y = size.height*scale-NSHeight([self bounds]);
+    offset.x = x<0 ? x/2 : MIN(x,MAX(0,offset.x));
+    offset.y = y<0 ? y/2 : MIN(y,MAX(0,offset.y));
     [self setNeedsDisplay:YES];
-    NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
-    if (enabled && was && NSPointInRect(p, [self bounds]) && target && action) {
-        [target performSelector:action withObject:self];
+}
+- (void)displayItem:(LCPhotoItem *)photo {
+    if (item!=photo) {
+        [item release]; item = [photo retain];
+        [image release]; image = [[item fullPreviewImage] retain];
+        manual = NO;
+    }
+    if (!manual) {
+        scale = LMCanvasFit([self bounds].size,[image size],NO);
+        floorScale = MIN(.25,scale);
+    }
+    [self clamp];
+}
+- (void)zoom:(CGFloat)steps at:(NSPoint)point {
+    if (!scale) return;
+    manual = steps!=0;
+    CGFloat next = isnan(steps) ? 1 : MAX(floorScale,MIN(8.,LMZoomBySteps(scale,steps)));
+    offset = LMZoomOrigin(offset,point,NSZeroPoint,NSZeroPoint,next/scale);
+    scale = next;
+    if (scale>=.25) floorScale = .25;
+    [self clamp];
+    [(LCCameraController *)[[self window] delegate] layoutViews];
+}
+- (void)scrollWheel:(NSEvent *)e {
+    if ([e modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) {
+        CGFloat steps = LMZoomSteps(e);
+        if (steps) [self zoom:steps at:[self convertPoint:[e locationInWindow] fromView:nil]];
+    } else {
+        offset.x -= [e deltaX]; offset.y -= [e deltaY]; [self clamp];
     }
 }
-@end
-
-// ============================================================================
-// Surface View (Unified Header Hit-Test Aware)
-// ============================================================================
-
-@interface LCSurfaceView : NSView {
-    LCCameraController *controller;
+- (void)mouseDown:(NSEvent *)e { drag = [e locationInWindow]; }
+- (void)mouseDragged:(NSEvent *)e {
+    NSPoint p = [e locationInWindow];
+    offset.x += drag.x-p.x; offset.y += p.y-drag.y; drag=p; [self clamp];
 }
-- (id)initWithFrame:(NSRect)f controller:(LCCameraController *)ctrl;
-@end
-
-@implementation LCSurfaceView
-- (id)initWithFrame:(NSRect)f controller:(LCCameraController *)ctrl {
-    self = [super initWithFrame:f];
-    if (!self) return nil;
-    controller = ctrl;
-    return self;
-}
-- (BOOL)isFlipped { return YES; }
-
-- (BOOL)ownsHeaderPoint:(NSPoint)point {
-    for (NSView *sub in [self subviews]) {
-        if ([sub isHidden]) continue;
-        if ([NSStringFromClass([sub class]) isEqualToString:@"LumenHeader"]) continue;
-        if (NSPointInRect(point, [sub frame]) && NSMinY([sub frame]) < kHeaderH) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
 - (void)drawRect:(NSRect)dirty {
-    NSRect b = [self bounds];
-    LMFill(b, kCanvasBg, 0);
-    LMFill(NSMakeRect(0, 0, NSWidth(b), kHeaderH), kWhite, 0);
-    LMFill(NSMakeRect(0, 0, kSidebarW, NSHeight(b)), kSidebarBg, 0);
-    LMLine(kSidebarW, 0, kSidebarW, NSHeight(b), kHair, 1.0);
-    LMLine(kSidebarW, kHeaderH, NSWidth(b), kHeaderH, kHair, 1.0);
-
-    if (!LMHeaderClass()) {
-        drawGlyph(CGCamera, NSMakeRect(16, 20, 18, 18), kBlue);
-        LMLabel(@"Camera", 40, 20, 140, 14, YES, kInk);
-    }
-
-    NSString *banner = [controller statusBanner];
-    if ([banner length]) {
-        CGFloat bx = kSidebarW + 16;
-        CGFloat bw = MIN(410.0, NSWidth(b) - kSidebarW - 472.0);
-        if (bw > 130) {
-            BOOL err = [controller statusIsError];
-            drawOutlineRect(NSMakeRect(bx, 16, bw, 28),
-                            err ? kRedSoft : kGreenSoft,
-                            err ? 0xf6c3ca : 0xbce8d4, 14.0);
-            LMLabel(banner, bx + 12, 22, bw - 24, 11.5, YES, err ? kRed : kGreen);
-        }
-    }
+    if (!image) { LMLabel(@"Preview unavailable · Rescan the source",8,8,NSWidth([self bounds])-16,14,YES,LMPaletteCurrent().critical); return; }
+    NSSize size = [image size];
+    imageIn(image,NSMakeRect(-offset.x,-offset.y,size.width*scale,size.height*scale),0);
 }
 @end
 
-// ============================================================================
-// Sidebar View (Sources, USB Cameras, Opt-in Webcam, Imported Library, Settings)
-// ============================================================================
-
-@interface LCSidebarView : NSView {
-    LCCameraController *controller;
-}
-- (id)initWithFrame:(NSRect)f controller:(LCCameraController *)ctrl;
-@end
-
-@implementation LCSidebarView
-- (id)initWithFrame:(NSRect)f controller:(LCCameraController *)ctrl {
-    self = [super initWithFrame:f];
-    if (!self) return nil;
-    controller = ctrl;
-    return self;
-}
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-
-- (CGFloat)sourcesStartY { return 74.0; }
-
-- (NSRect)organizeToggleRect {
-    CGFloat h = NSHeight([self bounds]), w = NSWidth([self bounds]);
-    return NSMakeRect(16, h - 98, w - 32, 22);
-}
-- (NSRect)dedupToggleRect {
-    CGFloat h = NSHeight([self bounds]), w = NSWidth([self bounds]);
-    return NSMakeRect(16, h - 72, w - 32, 22);
+static NSScrollView *pane(NSView *parent, NSView *document) {
+    LMScrollView *scroll = [[[LMScrollView alloc] initWithFrame:NSMakeRect(0,0,200,200)] autorelease];
+    [scroll setBorderType:NSNoBorder];
+    [scroll setDrawsBackground:NO];
+    [scroll setDocumentView:document];
+    [parent addSubview:scroll];
+    return scroll;
 }
 
-- (void)drawCheckbox:(NSRect)r checked:(BOOL)chk label:(NSString *)lbl {
-    NSRect box = NSMakeRect(NSMinX(r) + 4, NSMinY(r) + 3, 15, 15);
-    drawOutlineRect(box, chk ? kBlue : kWhite, chk ? kBlue : kHair, 4.0);
-    if (chk) drawGlyph(CGCheck, box, kWhite);
-    LMLabel(lbl, NSMinX(r) + 26, NSMinY(r) + 3, NSWidth(r) - 28, 11.5, NO, kInk);
+static NSTextField *label(NSView *parent) {
+    NSTextField *field = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    [field setEditable:NO]; [field setSelectable:NO]; [field setBezeled:NO]; [field setBordered:NO]; [field setDrawsBackground:NO];
+    [[field cell] setLineBreakMode:NSLineBreakByTruncatingTail];
+    [parent addSubview:field];
+    return field;
 }
 
-- (void)drawRect:(NSRect)dirty {
-    NSRect b = [self bounds];
-    CGFloat w = NSWidth(b), h = NSHeight(b);
-
-    CGFloat y = [self sourcesStartY];
-    LMLabel(@"SOURCES", 18, y - 18, 160, 10.5, YES, kMuted);
-
-    // Removable / DCIM folders
-    NSArray *folders = [controller folderSources];
-    for (NSUInteger i = 0; i < [folders count]; i++) {
-        LCPhotoSource *src = [folders objectAtIndex:i];
-        BOOL active = ([controller viewMode] != LCModeWebcam && [controller activeSource] == src);
-        NSRect row = NSMakeRect(10, y, w - 20, 34);
-        if (active) LMFill(row, kBlueSoft, 8.0);
-        drawGlyph(CGSDCard, NSMakeRect(18, y + 9, 16, 16), active ? kBlue : kMuted);
-        LMLabel([src name], 42, y + 8, w - 88, 12.5, active, active ? kBlue : kInk);
-        LMLabel([NSString stringWithFormat:@"%lu", (unsigned long)[[src items] count]],
-                w - 40, y + 9, 24, 11.5, YES, active ? kBlue : kMuted);
-        y += 38.0;
-    }
-
-    // Connected USB/PTP Cameras (libgphoto2)
-    NSArray *cams = [controller gphotoSources];
-    if ([cams count] > 0) {
-        for (LCPhotoSource *src in cams) {
-            BOOL active = ([controller viewMode] != LCModeWebcam && [controller activeSource] == src);
-            NSRect row = NSMakeRect(10, y, w - 20, 34);
-            if (active) LMFill(row, kBlueSoft, 8.0);
-            drawGlyph(CGUSB, NSMakeRect(18, y + 9, 16, 16), active ? kBlue : kMuted);
-            LMLabel([src name], 42, y + 8, w - 88, 12.5, active, active ? kBlue : kInk);
-            LMLabel([NSString stringWithFormat:@"%lu", (unsigned long)[[src items] count]],
-                    w - 40, y + 9, 24, 11.5, YES, active ? kBlue : kMuted);
-            y += 38.0;
-        }
-    } else {
-        NSRect row = NSMakeRect(10, y, w - 20, 34);
-        drawGlyph(CGUSB, NSMakeRect(18, y + 9, 16, 16), 0x9aa4b5);
-        LMLabel(@"No USB Camera", 42, y + 4, w - 62, 12, NO, kMuted);
-        LMLabel(@"Connect a camera via USB", 42, y + 19, w - 62, 10, NO, 0x8b95a8);
-        (void)row;
-        y += 40.0;
-    }
-
-    // Optional Webcam (Explicit Opt-In)
-    y += 10.0;
-    LMLabel(@"CAPTURE (OPT-IN)", 18, y, 160, 10.5, YES, kMuted);
-    y += 20.0;
-    BOOL webView = ([controller viewMode] == LCModeWebcam);
-    BOOL webOn = [[controller webcam] isActive];
-    NSRect webRow = NSMakeRect(10, y, w - 20, 34);
-    if (webView) LMFill(webRow, kBlueSoft, 8.0);
-    drawGlyph(CGWebcam, NSMakeRect(18, y + 9, 16, 16), webOn ? kGreen : (webView ? kBlue : kMuted));
-    LMLabel(@"Webcam", 42, y + 8, w - 104, 12.5, webView, webView ? kBlue : kInk);
-    NSRect badgeR = NSMakeRect(w - 58, y + 8, 38, 18);
-    LMFill(badgeR, webOn ? kGreenSoft : 0xe9eef6, 9.0);
-    LMLabel(webOn ? @"ON" : @"OFF", NSMinX(badgeR) + 8, NSMinY(badgeR) + 2, 26, 10, YES,
-            webOn ? kGreen : kMuted);
-    y += 48.0;
-
-    // Library section (Imported Photos)
-    LMLabel(@"LIBRARY", 18, y, 160, 10.5, YES, kMuted);
-    y += 20.0;
-    LCPhotoSource *imp = [controller importedSource];
-    BOOL impActive = ([controller viewMode] != LCModeWebcam && [controller activeSource] == imp);
-    NSRect impRow = NSMakeRect(10, y, w - 20, 34);
-    if (impActive) LMFill(impRow, kBlueSoft, 8.0);
-    drawGlyph(CGImport, NSMakeRect(18, y + 9, 16, 16), impActive ? kBlue : kGreen);
-    LMLabel(@"Imported Photos", 42, y + 8, w - 88, 12.5, impActive, impActive ? kBlue : kInk);
-    LMLabel([NSString stringWithFormat:@"%lu", (unsigned long)[[imp items] count]],
-            w - 40, y + 9, 24, 11.5, YES, impActive ? kBlue : kMuted);
-
-    // Bottom Safe Import Settings Card
-    NSRect card = NSMakeRect(10, h - 156, w - 20, 144);
-    drawOutlineRect(card, kWhite, kHair, 12.0);
-    LMLabel(@"IMPORT DESTINATION", 20, NSMinY(card) + 12, w - 40, 9.5, YES, kMuted);
-    NSString *dest = [[[controller importEngine] destinationDirectory] lastPathComponent] ?: @"Imports";
-    LMLabel(dest, 20, NSMinY(card) + 26, w - 40, 12.5, YES, kInk);
-    LMLine(20, NSMinY(card) + 48, w - 20, NSMinY(card) + 48, kHair, 1.0);
-
-    [self drawCheckbox:[self organizeToggleRect]
-               checked:[[controller importEngine] organizeByDate]
-                 label:@"Organize by date"];
-    [self drawCheckbox:[self dedupToggleRect]
-               checked:[[controller importEngine] skipDuplicates]
-                 label:@"Skip duplicates (SHA-256)"];
-
-    // Non-destructive safety badge
-    NSRect safeR = NSMakeRect(18, h - 42, w - 36, 22);
-    LMFill(safeR, kGreenSoft, 6.0);
-    drawGlyph(CGShield, NSMakeRect(24, NSMinY(safeR) + 3, 15, 15), kGreen);
-    LMLabel(@"Read-only • Non-destructive", 42, NSMinY(safeR) + 4, w - 64, 10.5, YES, kGreen);
+static void place(NSView *v, NSRect r) {
+    [v setHidden:NSIsEmptyRect(r)];
+    if (!NSIsEmptyRect(r)) [v setFrame:r];
 }
-
-- (void)mouseDown:(NSEvent *)e {
-    NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
-    CGFloat w = NSWidth([self bounds]);
-    CGFloat y = [self sourcesStartY];
-
-    NSArray *folders = [controller folderSources];
-    for (NSUInteger i = 0; i < [folders count]; i++) {
-        if (NSPointInRect(p, NSMakeRect(10, y, w - 20, 34))) {
-            [controller selectSource:[folders objectAtIndex:i]];
-            return;
-        }
-        y += 38.0;
-    }
-
-    NSArray *cams = [controller gphotoSources];
-    if ([cams count] > 0) {
-        for (LCPhotoSource *src in cams) {
-            if (NSPointInRect(p, NSMakeRect(10, y, w - 20, 34))) {
-                [controller selectSource:src];
-                return;
-            }
-            y += 38.0;
-        }
-    } else {
-        y += 40.0;
-    }
-
-    y += 30.0;
-    if (NSPointInRect(p, NSMakeRect(10, y, w - 20, 34))) {
-        [controller selectWebcamView:self];
-        return;
-    }
-    y += 68.0;
-    if (NSPointInRect(p, NSMakeRect(10, y, w - 20, 34))) {
-        [controller selectImportedLibrary:self];
-        return;
-    }
-
-    if (NSPointInRect(p, [self organizeToggleRect])) {
-        [controller toggleOrganizeByDate:self];
-        return;
-    }
-    if (NSPointInRect(p, [self dedupToggleRect])) {
-        [controller toggleSkipDuplicates:self];
-        return;
-    }
-}
-@end
-
-// ============================================================================
-// Main Stage View (Grid View, Loupe Preview, or Opt-in Webcam View)
-// ============================================================================
-
-@interface LCStageView : NSView {
-    LCCameraController *controller;
-}
-- (id)initWithFrame:(NSRect)f controller:(LCCameraController *)ctrl;
-- (CGFloat)preferredHeightForWidth:(CGFloat)w;
-@end
-
-@implementation LCStageView
-- (id)initWithFrame:(NSRect)f controller:(LCCameraController *)ctrl {
-    self = [super initWithFrame:f];
-    if (!self) return nil;
-    controller = ctrl;
-    return self;
-}
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (BOOL)acceptsFirstResponder { return YES; }
-
-- (CGFloat)preferredHeightForWidth:(CGFloat)w {
-    if ([controller viewMode] == LCModeWebcam) return 560.0;
-    if ([controller viewMode] == LCModeLoupe) return 620.0;
-    NSArray *items = [controller visibleItems];
-    NSInteger cols = MAX(2, (NSInteger)((w - 44.0) / 212.0));
-    NSInteger rows = ([items count] + cols - 1) / cols;
-    return MAX(540.0, 96.0 + rows * 214.0 + 32.0);
-}
-
-- (void)drawToolbarBarWidth:(CGFloat)w {
-    LCPhotoSource *src = [controller activeSource];
-    NSArray *items = [controller visibleItems];
-    NSUInteger selCnt = [controller selectedCount];
-
-    LMLabel(src ? [src name] : @"Photos", 24, 18, 260, 19, YES, kInk);
-    NSString *sub = [NSString stringWithFormat:@"%@  •  %lu photos  •  %lu selected",
-        src ? [src subtitle] : @"",
-        (unsigned long)[items count],
-        (unsigned long)selCnt];
-    LMLabel(sub, 24, 43, 360, 12, NO, kMuted);
-
-    // Filter pills on right-center
-    CGFloat vx = w - 118;
-    // Grid / Loupe segmented toggle
-    drawOutlineRect(NSMakeRect(vx, 22, 94, 30), kWhite, kHair, 8.0);
-    BOOL isGrid = ([controller viewMode] == LCModeGrid);
-    LMFill(NSMakeRect(vx + (isGrid ? 2 : 48), 24, 44, 26), kBlueSoft, 6.0);
-    drawGlyph(CGGrid, NSMakeRect(vx + 16, 29, 16, 16), isGrid ? kBlue : kMuted);
-    drawGlyph(CGLoupe, NSMakeRect(vx + 62, 29, 16, 16), !isGrid ? kBlue : kMuted);
-
-    // Filter segmented pills: All | New | Imported
-    CGFloat fx = vx - 196;
-    if (fx > 310) {
-        drawOutlineRect(NSMakeRect(fx, 22, 184, 30), kWhite, kHair, 8.0);
-        NSString *flbls[3] = { @"All", @"New", @"Imported" };
-        CGFloat widths[3] = { 46, 52, 82 };
-        CGFloat cur = fx + 2;
-        for (int i = 0; i < 3; i++) {
-            BOOL act = ((int)[controller filterMode] == i);
-            if (act) LMFill(NSMakeRect(cur, 24, widths[i], 26), kBlueSoft, 6.0);
-            LMLabel(flbls[i], cur + 10, 29, widths[i] - 12, 11.5, act, act ? kBlue : kMuted);
-            cur += widths[i];
-        }
-    }
-
-    // Selection quick actions row under subtitle
-    CGFloat ax = w - 246;
-    if (ax > 310 && [controller viewMode] == LCModeGrid) {
-        LMLabel(@"Select All", ax, 60, 68, 11.5, YES, kBlue);
-        LMLabel(@"Select New", ax + 76, 60, 74, 11.5, YES, kBlue);
-        LMLabel(@"Clear", ax + 160, 60, 44, 11.5, YES, kMuted);
-    }
-}
-
-- (void)drawGridModeWidth:(CGFloat)w {
-    [self drawToolbarBarWidth:w];
-    NSArray *items = [controller visibleItems];
-    if (![items count]) {
-        NSRect emptyR = NSMakeRect(24, 92, w - 48, 180);
-        drawOutlineRect(emptyR, kWhite, kHair, 14.0);
-        drawGlyph(CGCamera, NSMakeRect(w * 0.5 - 14, 134, 28, 28), kMuted);
-        LMLabel(@"No photos match the current source or filter.",
-                w * 0.5 - 150, 174, 320, 13, YES, kInk);
-        LMLabel(@"Open a removable DCIM folder or switch filters to view images.",
-                w * 0.5 - 185, 198, 380, 12, NO, kMuted);
-        return;
-    }
-
-    NSInteger cols = MAX(2, (NSInteger)((w - 44.0) / 212.0));
-    CGFloat gap = 16.0;
-    CGFloat cardW = floor((w - 48.0 - (cols - 1) * gap) / cols);
-    CGFloat cardH = 198.0;
-    LCPhotoItem *focused = [controller focusedItem];
-
-    for (NSUInteger i = 0; i < [items count]; i++) {
-        LCPhotoItem *it = [items objectAtIndex:i];
-        NSInteger col = i % cols, row = i / cols;
-        CGFloat cx = 24.0 + col * (cardW + gap);
-        CGFloat cy = 88.0 + row * (cardH + gap);
-        NSRect cardR = NSMakeRect(cx, cy, cardW, cardH);
-
-        BOOL isFocus = (it == focused);
-        BOOL isSel = [it isSelected];
-        drawOutlineRect(cardR, kWhite, isFocus ? kBlue : (isSel ? 0x94b6f8 : kHair), 12.0);
-        if (isFocus) {
-            NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(cardR, 1.0, 1.0)
-                                                                 xRadius:11.5 yRadius:11.5];
-            strokePath(ring, kBlue, 1.5);
-        }
-
-        // Thumbnail
-        NSRect thumbR = NSMakeRect(cx + 8, cy + 8, cardW - 16, 126);
-        drawAspectFitImage([it thumbnailImage], thumbR, 8.0, YES);
-
-        // Top-left selection checkbox overlay
-        NSRect chkR = NSMakeRect(cx + 15, cy + 15, 22, 22);
-        if (isSel) {
-            LMFill(chkR, kBlue, 11.0);
-            drawGlyph(CGCheck, chkR, kWhite);
-        } else {
-            [[NSColor colorWithCalibratedWhite:1.0 alpha:0.86] setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:chkR] fill];
-            strokePath([NSBezierPath bezierPathWithOvalInRect:NSInsetRect(chkR, 0.5, 0.5)], 0x9aa4b5, 1.0);
-        }
-
-        // Top-right Imported badge
-        if ([it isImported]) {
-            NSRect impB = NSMakeRect(NSMaxX(thumbR) - 70, cy + 15, 63, 20);
-            LMFill(impB, kGreen, 10.0);
-            LMLabel(@"Imported", NSMinX(impB) + 8, NSMinY(impB) + 3, 52, 10, YES, kWhite);
-        }
-
-        // Caption/Filename + camera/date
-        LMLabel([it filename], cx + 10, cy + 142, cardW - 20, 12.5, YES, kInk);
-        NSString *sub = [NSString stringWithFormat:@"%@ • %@",
-            [it cameraModel] ?: [it format], [it captureDateDay] ?: @""];
-        LMLabel(sub, cx + 10, cy + 160, cardW - 20, 11, NO, kMuted);
-        NSString *specs = [NSString stringWithFormat:@"%ld×%ld • %@",
-            (long)[it pixelWidth], (long)[it pixelHeight], [it formattedFileSize]];
-        LMLabel(specs, cx + 10, cy + 176, cardW - 20, 10.5, NO, 0x8a95a8);
-    }
-}
-
-- (void)drawLoupeModeWidth:(CGFloat)w height:(CGFloat)h {
-    [self drawToolbarBarWidth:w];
-    NSArray *items = [controller visibleItems];
-    LCPhotoItem *it = [controller focusedItem];
-    if (!it && [items count] > 0) it = [items objectAtIndex:0];
-
-    CGFloat topY = 76.0;
-    CGFloat filmH = 88.0;
-    CGFloat previewH = MAX(320.0, h - topY - filmH - 36.0);
-    NSRect frameR = NSMakeRect(24, topY, w - 48, previewH);
-    drawOutlineRect(frameR, kWhite, kHair, 14.0);
-
-    if (it) {
-        NSRect imgR = NSMakeRect(40, topY + 16, w - 80, previewH - 64);
-        drawAspectFitImage([it fullPreviewImage], imgR, 10.0, NO);
-
-        // Prev / Next pill buttons
-        NSRect prevR = NSMakeRect(40, NSMaxY(frameR) - 38, 76, 28);
-        NSRect nextR = NSMakeRect(NSMaxX(frameR) - 92, NSMaxY(frameR) - 38, 76, 28);
-        drawOutlineRect(prevR, kCanvasBg, kHair, 7.0);
-        drawGlyph(CGBack, NSMakeRect(NSMinX(prevR) + 8, NSMinY(prevR) + 6, 16, 16), kInk);
-        LMLabel(@"Prev", NSMinX(prevR) + 28, NSMinY(prevR) + 6, 40, 12, YES, kInk);
-
-        drawOutlineRect(nextR, kCanvasBg, kHair, 7.0);
-        LMLabel(@"Next", NSMinX(nextR) + 14, NSMinY(nextR) + 6, 40, 12, YES, kInk);
-        drawGlyph(CGForward, NSMakeRect(NSMaxX(nextR) - 24, NSMinY(nextR) + 6, 16, 16), kInk);
-
-        NSUInteger idx = [items indexOfObject:it];
-        NSString *metaLine = [NSString stringWithFormat:@"%lu / %lu  •  %@  •  %@  %@  %@",
-            (unsigned long)(idx != NSNotFound ? idx + 1 : 1),
-            (unsigned long)[items count],
-            [it caption] ?: [it filename],
-            [it exposureTime] ?: @"",
-            [it aperture] ?: @"",
-            [it isoSpeed] ?: @""];
-        LMLabel(metaLine, 128, NSMaxY(frameR) - 32, w - 256, 12, NO, kMuted);
-    }
-
-    // Bottom Filmstrip
-    CGFloat fy = NSMaxY(frameR) + 14;
-    NSRect stripR = NSMakeRect(24, fy, w - 48, filmH);
-    drawOutlineRect(stripR, kWhite, kHair, 12.0);
-    CGFloat tx = 36;
-    for (NSUInteger i = 0; i < [items count]; i++) {
-        if (tx + 96 > w - 32) break;
-        LCPhotoItem *fi = [items objectAtIndex:i];
-        NSRect fr = NSMakeRect(tx, fy + 10, 96, 68);
-        drawAspectFitImage([fi thumbnailImage], fr, 7.0, YES);
-        if (fi == it) {
-            NSBezierPath *selB = [NSBezierPath bezierPathWithRoundedRect:fr xRadius:7.0 yRadius:7.0];
-            strokePath(selB, kBlue, 2.5);
-        }
-        tx += 106;
-    }
-}
-
-- (void)drawWebcamModeWidth:(CGFloat)w {
-    LMLabel(@"Live Webcam Capture (Opt-In)", 24, 20, 420, 20, YES, kInk);
-    LMLabel(@"Camera hardware is never probed or opened unless you explicitly activate it.",
-            24, 48, w - 48, 12.5, NO, kMuted);
-
-    NSRect card = NSMakeRect(24, 84, w - 48, 430);
-    drawOutlineRect(card, kWhite, kHair, 14.0);
-
-    LCWebcamController *wc = [controller webcam];
-    BOOL active = [wc isActive];
-
-    NSRect stage = NSMakeRect(48, 108, w - 96, 270);
-    if (active && [controller lastWebcamFrame]) {
-        drawAspectFitImage([controller lastWebcamFrame], stage, 10.0, NO);
-    } else {
-        drawOutlineRect(stage, kCanvasBg, kHair, 10.0);
-        drawGlyph(CGWebcam, NSMakeRect(w * 0.5 - 18, 198, 36, 36), active ? kGreen : kMuted);
-        NSString *title = active ? @"Webcam Active — Click Capture Still" : @"Webcam Is Off by Default";
-        NSString *sub = [wc statusMessage] ?: @"";
-        NSDictionary *tAttrs = [NSDictionary dictionaryWithObject:LMFont(14, YES) forKey:NSFontAttributeName];
-        NSDictionary *sAttrs = [NSDictionary dictionaryWithObject:LMFont(12, NO) forKey:NSFontAttributeName];
-        CGFloat tw = MIN(w - 140, [title sizeWithAttributes:tAttrs].width + 8);
-        CGFloat sw = MIN(w - 140, [sub sizeWithAttributes:sAttrs].width + 8);
-        LMLabel(title, (w - tw) * 0.5, 246, tw, 14, YES, kInk);
-        LMLabel(sub, (w - sw) * 0.5, 272, sw, 12, NO, kMuted);
-    }
-
-    // Opt-in activation / Stop / Capture buttons
-    CGFloat by = 402;
-    if (!active) {
-        NSRect enR = NSMakeRect(48, by, 176, 36);
-        LMFill(enR, kBlue, 8.0);
-        drawGlyph(CGWebcam, NSMakeRect(60, by + 10, 16, 16), kWhite);
-        LMLabel(@"Enable Webcam", 82, by + 10, 132, 13, YES, kWhite);
-        LMLabel(@"Requires explicit consent and local /dev/video* access.",
-                240, by + 11, w - 280, 12, NO, kMuted);
-    } else {
-        NSRect capR = NSMakeRect(48, by, 152, 36);
-        LMFill(capR, kBlue, 8.0);
-        LMLabel(@"Capture Still", 78, by + 10, 110, 13, YES, kWhite);
-
-        NSRect stopR = NSMakeRect(212, by, 144, 36);
-        drawOutlineRect(stopR, kRedSoft, 0xf3bac2, 8.0);
-        LMLabel(@"Stop Webcam", 240, by + 10, 104, 13, YES, kRed);
-    }
-
-    LMLabel(@"Privacy guarantee: Turning off Webcam immediately closes the V4L2 file descriptor.",
-            48, 466, w - 96, 11.5, NO, kMuted);
-}
-
-- (void)drawRect:(NSRect)dirty {
-    NSRect b = [self bounds];
-    CGFloat w = NSWidth(b), h = NSHeight(b);
-    LMFill(b, kCanvasBg, 0);
-
-    if ([controller viewMode] == LCModeWebcam) {
-        [self drawWebcamModeWidth:w];
-    } else if ([controller viewMode] == LCModeLoupe) {
-        [self drawLoupeModeWidth:w height:h];
-    } else {
-        [self drawGridModeWidth:w];
-    }
-}
-
-- (void)mouseDown:(NSEvent *)e {
-    NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
-    CGFloat w = NSWidth([self bounds]);
-    CGFloat h = NSHeight([self bounds]);
-
-    if ([controller viewMode] == LCModeWebcam) {
-        BOOL active = [[controller webcam] isActive];
-        CGFloat by = 402;
-        if (!active && NSPointInRect(p, NSMakeRect(48, by, 176, 36))) {
-            [controller activateWebcam:self];
-            return;
-        }
-        if (active && NSPointInRect(p, NSMakeRect(48, by, 152, 36))) {
-            [controller captureWebcamStill:self];
-            return;
-        }
-        if (active && NSPointInRect(p, NSMakeRect(212, by, 144, 36))) {
-            [controller deactivateWebcam:self];
-            return;
-        }
-        return;
-    }
-
-    // Toolbar controls (shared by Grid & Loupe)
-    CGFloat vx = w - 118;
-    if (NSPointInRect(p, NSMakeRect(vx, 22, 47, 30))) { [controller setViewMode:LCModeGrid]; return; }
-    if (NSPointInRect(p, NSMakeRect(vx + 47, 22, 47, 30))) { [controller setViewMode:LCModeLoupe]; return; }
-
-    CGFloat fx = vx - 196;
-    if (fx > 310 && p.y >= 22 && p.y <= 52) {
-        if (p.x >= fx && p.x < fx + 48) { [controller setFilterMode:LCFilterAll]; return; }
-        if (p.x >= fx + 48 && p.x < fx + 100) { [controller setFilterMode:LCFilterNewOnly]; return; }
-        if (p.x >= fx + 100 && p.x <= fx + 184) { [controller setFilterMode:LCFilterImportedOnly]; return; }
-    }
-
-    if ([controller viewMode] == LCModeLoupe) {
-        CGFloat topY = 76.0;
-        CGFloat filmH = 88.0;
-        CGFloat previewH = MAX(320.0, h - topY - filmH - 36.0);
-        NSRect frameR = NSMakeRect(24, topY, w - 48, previewH);
-        if (NSPointInRect(p, NSMakeRect(40, NSMaxY(frameR) - 38, 76, 28))) {
-            [controller previousPhoto:self]; return;
-        }
-        if (NSPointInRect(p, NSMakeRect(NSMaxX(frameR) - 92, NSMaxY(frameR) - 38, 76, 28))) {
-            [controller nextPhoto:self]; return;
-        }
-        // Filmstrip click
-        CGFloat fy = NSMaxY(frameR) + 14;
-        NSArray *items = [controller visibleItems];
-        CGFloat tx = 36;
-        for (NSUInteger i = 0; i < [items count]; i++) {
-            if (tx + 96 > w - 32) break;
-            if (NSPointInRect(p, NSMakeRect(tx, fy + 10, 96, 68))) {
-                [controller focusItem:[items objectAtIndex:i]];
-                return;
-            }
-            tx += 106;
-        }
-        return;
-    }
-
-    // Selection quick links in Grid mode
-    CGFloat ax = w - 246;
-    if (ax > 310 && p.y >= 56 && p.y <= 78) {
-        if (p.x >= ax && p.x < ax + 72) { [controller selectAllVisible:self]; return; }
-        if (p.x >= ax + 72 && p.x < ax + 154) { [controller selectNewOnly:self]; return; }
-        if (p.x >= ax + 154 && p.x <= ax + 210) { [controller clearSelection:self]; return; }
-    }
-
-    // Photo card clicks in Grid mode
-    NSArray *items = [controller visibleItems];
-    NSInteger cols = MAX(2, (NSInteger)((w - 44.0) / 212.0));
-    CGFloat gap = 16.0;
-    CGFloat cardW = floor((w - 48.0 - (cols - 1) * gap) / cols);
-    CGFloat cardH = 198.0;
-
-    for (NSUInteger i = 0; i < [items count]; i++) {
-        NSInteger col = i % cols, row = i / cols;
-        CGFloat cx = 24.0 + col * (cardW + gap);
-        CGFloat cy = 88.0 + row * (cardH + gap);
-        NSRect cardR = NSMakeRect(cx, cy, cardW, cardH);
-        if (NSPointInRect(p, cardR)) {
-            LCPhotoItem *it = [items objectAtIndex:i];
-            NSRect chkR = NSMakeRect(cx + 10, cy + 10, 32, 32);
-            [controller focusItem:it];
-            if (NSPointInRect(p, chkR)) {
-                [controller toggleSelectionForItem:it];
-            } else if ([e clickCount] >= 2) {
-                [controller setViewMode:LCModeLoupe];
-            }
-            return;
-        }
-    }
-}
-@end
-
-// ============================================================================
-// Right Photo & EXIF Inspector Panel
-// ============================================================================
-
-@interface LCInspectorView : NSView {
-    LCCameraController *controller;
-}
-- (id)initWithFrame:(NSRect)f controller:(LCCameraController *)ctrl;
-@end
-
-@implementation LCInspectorView
-- (id)initWithFrame:(NSRect)f controller:(LCCameraController *)ctrl {
-    self = [super initWithFrame:f];
-    if (!self) return nil;
-    controller = ctrl;
-    return self;
-}
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-
-// Compress the thumbnail first so the metadata and both actions stay visible.
-- (CGFloat)thumbnailReduction {
-    return MAX(0, 624-NSHeight([self bounds]));
-}
-- (NSRect)importOneRect { return NSMakeRect(18, 536-[self thumbnailReduction], NSWidth([self bounds]) - 36, 34); }
-- (NSRect)previewFullRect { return NSMakeRect(18, 578-[self thumbnailReduction], NSWidth([self bounds]) - 36, 32); }
-
-- (void)drawRowLabel:(NSString *)k value:(NSString *)v atY:(CGFloat)y width:(CGFloat)w {
-    LMLabel(k, 18, y, 86, 11, YES, kMuted);
-    LMLabel([v length] ? v : @"—", 106, y, w - 124, 11.5, NO, kInk);
-    LMLine(18, y + 21, w - 18, y + 21, 0xf0f3f8, 1.0);
-}
-
-- (void)drawRect:(NSRect)dirty {
-    NSRect b = [self bounds];
-    CGFloat w = NSWidth(b);
-    LMFill(b, kWhite, 0);
-    LMLine(0, 0, 0, NSHeight(b), kHair, 1.0);
-
-    LMLabel(@"Photo Inspector", 18, 16, w - 36, 14, YES, kInk);
-    LCPhotoItem *it = [controller focusedItem];
-    if (!it) {
-        LMLabel(@"Select a photo to view EXIF camera metadata and preview details.",
-                18, 48, w - 36, 12, NO, kMuted);
-        return;
-    }
-
-    CGFloat trim = [self thumbnailReduction];
-    drawAspectFitImage([it thumbnailImage], NSMakeRect(18, 44, w - 36, 148-trim), 10.0, YES);
-
-    LMLabel([it filename], 18, 202-trim, w - 36, 13.5, YES, kInk);
-    if ([[it caption] length]) {
-        LMLabel([it caption], 18, 221-trim, w - 36, 11.5, NO, kMuted);
-    }
-
-    // Status pill + SHA-256 short digest
-    BOOL imp = [it isImported];
-    NSRect pill = NSMakeRect(18, 244-trim, imp ? 106 : 118, 22);
-    LMFill(pill, imp ? kGreenSoft : kBlueSoft, 11.0);
-    LMLabel(imp ? @"Imported ✓" : @"Ready to Import", NSMinX(pill) + 10, NSMinY(pill) + 4,
-            NSWidth(pill) - 14, 10.5, YES, imp ? kGreen : kBlue);
-    NSString *digest = [it shortHash];
-    if ([digest length] > 8) digest = [digest substringToIndex:8];
-    LMLabel([NSString stringWithFormat:@"SHA %@", digest], NSMaxX(pill) + 10, 249-trim, w - NSMaxX(pill) - 26, 10, NO, 0x8b95a8);
-
-    LMLine(18, 276-trim, w - 18, 276-trim, kHair, 1.0);
-
-    CGFloat y = 286-trim;
-    [self drawRowLabel:@"Camera" value:[it cameraDisplayName] atY:y width:w]; y += 26;
-    [self drawRowLabel:@"Lens" value:[it lensModel] atY:y width:w]; y += 26;
-    [self drawRowLabel:@"Exposure" value:[it exposureTime] atY:y width:w]; y += 26;
-    [self drawRowLabel:@"Aperture" value:[it aperture] atY:y width:w]; y += 26;
-    [self drawRowLabel:@"ISO" value:[it isoSpeed] atY:y width:w]; y += 26;
-    [self drawRowLabel:@"Focal" value:[it focalLength] atY:y width:w]; y += 26;
-    [self drawRowLabel:@"Captured" value:[it captureDateDisplay] atY:y width:w]; y += 26;
-    NSString *dims = ([it pixelWidth] > 0)
-        ? [NSString stringWithFormat:@"%ld × %ld (%@)", (long)[it pixelWidth], (long)[it pixelHeight], [it format]]
-        : [it format];
-    [self drawRowLabel:@"Dimensions" value:dims atY:y width:w]; y += 26;
-    [self drawRowLabel:@"Size" value:[it formattedFileSize] atY:y width:w];
-
-    if ([it sourceKind] != LCSourceKindImported) {
-        NSRect ir = [self importOneRect];
-        LMFill(ir, kBlue, 8.0);
-        drawGlyph(CGImport, NSMakeRect(NSMinX(ir) + 32, NSMinY(ir) + 9, 16, 16), kWhite);
-        LMLabel(imp ? @"Re-verify / Copy Photo" : @"Import This Photo",
-                NSMinX(ir) + 56, NSMinY(ir) + 9, NSWidth(ir) - 64, 12.5, YES, kWhite);
-    }
-
-    NSRect pr = [self previewFullRect];
-    drawOutlineRect(pr, kCanvasBg, kHair, 8.0);
-    drawGlyph(CGLoupe, NSMakeRect(NSMinX(pr) + 42, NSMinY(pr) + 8, 16, 16), kInk);
-    LMLabel([controller viewMode] == LCModeLoupe ? @"Back to Grid" : @"Full Preview",
-            NSMinX(pr) + 66, NSMinY(pr) + 8, NSWidth(pr) - 74, 12.5, YES, kInk);
-}
-
-- (void)mouseDown:(NSEvent *)e {
-    NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
-    LCPhotoItem *it = [controller focusedItem];
-    if (!it) return;
-    if ([it sourceKind] != LCSourceKindImported && NSPointInRect(p, [self importOneRect])) {
-        [controller importFocusedPhoto:self];
-        return;
-    }
-    if (NSPointInRect(p, [self previewFullRect])) {
-        [controller setViewMode:([controller viewMode] == LCModeLoupe ? LCModeGrid : LCModeLoupe)];
-        return;
-    }
-}
-@end
-
-// ============================================================================
-// LCCameraController
-// ============================================================================
 
 @implementation LCCameraController
 
@@ -1016,7 +265,6 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
                                                              path:destDir
                                                              kind:LCSourceKindImported];
     webcam = [[LCWebcamController alloc] init];
-    gphotoStatus = [@"Not scanned" copy];
     return self;
 }
 
@@ -1026,153 +274,401 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
     [gphotoSources release];
     [importedSource release];
     [activeSource release];
-    [gphotoStatus release];
     [importEngine release];
     [webcam release];
     [lastWebcamFrame release];
-    [focusedItem release];
-    [statusBanner release];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [buttons release]; [visits release]; [stops release]; [visibleButtons release]; [labels release];
+    [visible release]; [batch release]; [batchDestination release]; [result release];
+    [activityWindow release];
     [window release];
     [super dealloc];
 }
 
-- (void)shutdown {
-    [webcam deactivate];
-}
-
+- (void)shutdown { [webcam deactivate]; }
 - (void)startApplication {
-    NSRect frame = NSMakeRect(100, 70, 1180, 740);
-    window = [[NSWindow alloc]
-        initWithContentRect:frame
-                  styleMask:(NSTitledWindowMask | NSClosableWindowMask
-                             | NSMiniaturizableWindowMask | NSResizableWindowMask)
-                    backing:NSBackingStoreBuffered
-                      defer:NO];
+    buttons = [NSMutableDictionary new];
+    labels = [NSMutableDictionary new];
+    visits = [NSMutableDictionary new];
+    stops = [NSMutableArray new];
+    visibleButtons = [NSMutableSet new];
+    window = [[LCWindow alloc] initWithContentRect:NSMakeRect(0,0,1240,760)
+        styleMask:NSTitledWindowMask|NSClosableWindowMask|NSResizableWindowMask|NSMiniaturizableWindowMask
+        backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Camera"];
-    [window setMinSize:NSMakeSize(920, 510)];
-    [window setDelegate:self];
     [window setReleasedWhenClosed:NO];
-
-    surface = [[[LCSurfaceView alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(frame), NSHeight(frame))
-                                         controller:self] autorelease];
+    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,LMLayoutDetailMin)];
+    surface = [[[LCPanel alloc] initWithFrame:[[window contentView] bounds]] autorelease];
     [window setContentView:surface];
-
-    sidebarView = [[[LCSidebarView alloc] initWithFrame:NSMakeRect(0, 0, kSidebarW, NSHeight(frame))
-                                             controller:self] autorelease];
-    [surface addSubview:sidebarView];
-
-    openFolderBtn = [[[LCPillButton alloc] initWithFrame:NSMakeRect(0, 14, 112, 32)
-                                                   label:@"Open Folder"
-                                                   glyph:CGFolder
-                                                hasGlyph:YES
-                                                 primary:NO
-                                                  target:self
-                                                  action:@selector(openFolderPanel:)] autorelease];
-    [surface addSubview:openFolderBtn];
-
-    destBtn = [[[LCPillButton alloc] initWithFrame:NSMakeRect(0, 14, 108, 32)
-                                             label:@"Destination"
-                                             glyph:CGSDCard
-                                          hasGlyph:YES
-                                           primary:NO
-                                            target:self
-                                            action:@selector(chooseDestinationPanel:)] autorelease];
-    [surface addSubview:destBtn];
-
-    importBtn = [[[LCPillButton alloc] initWithFrame:NSMakeRect(0, 14, 146, 32)
-                                               label:@"Import Selected"
-                                               glyph:CGImport
-                                            hasGlyph:YES
-                                             primary:YES
-                                              target:self
-                                              action:@selector(importSelected:)] autorelease];
-    [surface addSubview:importBtn];
-
-    inspToggleBtn = [[[LCPillButton alloc] initWithFrame:NSMakeRect(0, 14, 32, 32)
-                                                   label:@""
-                                                   glyph:CGInfo
-                                                hasGlyph:YES
-                                                 primary:NO
-                                                  target:self
-                                                  action:@selector(toggleInspector:)] autorelease];
-    [(LCPillButton *)inspToggleBtn setToggled:inspectorVisible];
-    [surface addSubview:inspToggleBtn];
-
-    stageScroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(kSidebarW, kHeaderH, 670, 680)] autorelease];
-    [stageScroll setBorderType:NSNoBorder];
-    [stageScroll setHasVerticalScroller:YES];
-    [stageScroll setHasHorizontalScroller:NO];
-    [stageScroll setAutohidesScrollers:YES];
-    [stageScroll setDrawsBackground:YES];
-    [stageScroll setBackgroundColor:LMColor(kCanvasBg)];
-    stageView = [[[LCStageView alloc] initWithFrame:NSMakeRect(0, 0, 650, 680) controller:self] autorelease];
-    [stageScroll setDocumentView:stageView];
-    [surface addSubview:stageScroll];
-
-    inspectorView = [[[LCInspectorView alloc] initWithFrame:NSMakeRect(0, kHeaderH, kInspectorW, 680)
-                                                 controller:self] autorelease];
-    inspectorScroll = [[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
-    [inspectorScroll setBorderType:NSNoBorder];
-    [inspectorScroll setDocumentView:inspectorView];
-    [surface addSubview:inspectorScroll];
-
-    if (LMHeaderClass()) {
-        [LMHeaderClass() attachTo:surface title:@"Camera" menuX:188];
-    }
-
+    sidebar = [[[LCPanel alloc] initWithFrame:NSZeroRect] autorelease];
+    locations = [[[LCLocations alloc] initWithFrame:NSZeroRect] autorelease];
+    locations->owner = self;
+    [sidebar addSubview:locations];
+    sourceScroll = pane(surface,sidebar);
+    photos = [[[LCImages alloc] initWithFrame:NSZeroRect] autorelease];
+    photos->owner = self;
+    photoScroll = pane(surface,photos);
+    inspector = [[[LCPanel alloc] initWithFrame:NSZeroRect] autorelease];
+    infoScroll = pane(surface,inspector);
+    loupe = [[[LCLoupe alloc] initWithFrame:NSZeroRect] autorelease];
+    [surface addSubview:loupe];
+    still = [[[NSImageView alloc] initWithFrame:NSZeroRect] autorelease];
+    [still setImageScaling:NSImageScaleProportionallyUpOrDown];
+    [surface addSubview:still];
+    heading = label(surface); countLabel = label(surface);
+    status = [[[LMTransferStatus alloc] initWithFrame:NSZeroRect] autorelease];
+    [surface addSubview:status];
+    webcamLabel = label(surface);
+    progress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+    [surface addSubview:progress]; [progress setActive:NO];
+    [LMHeaderClass() attachTo:surface title:@"Camera"];
+    [window setDelegate:self];
+    [(LMWindow *)window restoreUtilityGeometry:nil];
     [self loadInitialSources];
-    [self layoutViews];
-
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearance:)
+        name:LMAppearanceDidChangeNotification object:nil];
+    [[LMLifetime shared] handleTerminationOnMainThread];
     [window center];
     [window makeKeyAndOrderFront:nil];
-    [window makeFirstResponder:stageView];
+    [self enterSource:nil];
     [NSApp activateIgnoringOtherApps:YES];
-
     NSLog(@"LumenCamera: ready sources=%lu photos=%lu webcamActive=%d",
-          (unsigned long)([folderSources count] + [gphotoSources count]),
-          (unsigned long)[[activeSource items] count],
-          [webcam isActive] ? 1 : 0);
+        (unsigned long)([folderSources count]+[gphotoSources count]),(unsigned long)[visible count],[webcam isActive]);
 }
+- (void)windowDidResize:(NSNotification *)n {
+    if ([n object]==window) { [self layoutViews]; [photos revealFocus]; }
+}
+- (void)appearance:(NSNotification *)n { [self layoutViews]; [self updateReport]; }
+- (NSArray *)visibleItems { return visible; }
+- (LCPhotoItem *)focusedItem {
+    NSUInteger i = [selection focusIndex];
+    return i<[visible count] ? [visible objectAtIndex:i] : nil;
+}
+- (void)publish {
+    NSMutableArray *items = [NSMutableArray array];
+    for (LCPhotoItem *it in [activeSource items]) {
+        if (filterMode==LCFilterNewOnly && [it isImported]) continue;
+        if (filterMode==LCFilterImportedOnly && ![it isImported]) continue;
+        [items addObject:it];
+    }
+    [visible release]; visible = [items copy];
+    NSString *key = [NSString stringWithFormat:@"%ld/%d/%@",(long)[activeSource kind],filterMode,[activeSource sourceId]];
+    selection = [visits objectForKey:key];
+    if (!selection) {
+        selection = [[[LMSelection alloc] init] autorelease];
+        [visits setObject:selection forKey:key];
+    }
+    NSSet *prior = [selection selectedKeys];
+    [prior retain];
+    [selection publish:[items valueForKey:@"itemId"]];
+    // A neighbor can inherit focus, never authorization to import.
+    if ([[selection selectedKeys] count] && ![prior intersectsSet:[selection selectedKeys]])
+        [selection replaceSelection:[NSIndexSet indexSet]];
+    [prior release];
+    if ([selection focusIndex]==NSNotFound && [items count]) [selection focusIndex:0];
+    [photos useSelection:selection];
+    locations->additions = newCopies;
+    [locations->rows release];
+    locations->rows = [[[folderSources arrayByAddingObjectsFromArray:gphotoSources] arrayByAddingObject:importedSource] retain];
+    NSMutableArray *ids = [NSMutableArray arrayWithArray:[locations->rows valueForKey:@"sourceId"]];
+    [ids addObject:@"webcam"];
+    [locations publishRows:ids selected:viewMode==LCModeWebcam ? @"webcam" : [activeSource sourceId]];
+    [photos selectionChanged];
+}
+- (void)setBanner:(NSString *)msg isError:(BOOL)err {
+    [status setMessage:msg error:err];
+}
+- (void)text:(NSString *)s key:(NSString *)key in:(NSView *)parent rect:(NSRect)rect
+        size:(CGFloat)size bold:(BOOL)bold color:(unsigned)ink {
+    NSTextField *field = [labels objectForKey:key];
+    if (!field) { field=label(parent); [labels setObject:field forKey:key]; }
+    place(field,rect);
+    [field setStringValue:s ?: @"—"]; [field setToolTip:s];
+    [field setTextColor:LMRawColor(ink)]; [field setFont:LMFont(size,bold)];
+}
+- (LMBarButton *)button:(NSString *)name action:(SEL)action in:(NSView *)parent
+        rect:(NSRect)rect marked:(BOOL)marked enabled:(BOOL)enabled {
+    NSString *key = NSStringFromSelector(action);
+    LMBarButton *b = [buttons objectForKey:key];
+    if (!b) {
+        b = [[[LMBarButton alloc] initWithFrame:rect] autorelease];
+        [b setTarget:self]; [b setAction:action]; [parent addSubview:b];
+        [buttons setObject:b forKey:key];
+    }
+    [b configure:name label:name selected:marked palette:LMPaletteCurrent()];
+    [visibleButtons addObject:b];
+    [b setEnabled:enabled]; place(b,rect);
+    if (enabled) [stops addObject:b];
+    return b;
+}
+- (void)layoutSources:(NSRect)rect {
+    place(sourceScroll,rect);
+    if (NSIsEmptyRect(rect)) return;
+    LMPalette p = LMPaletteCurrent();
+    CGFloat height = ([locations->rows count]+1)*LMSizeTouchTarget;
+    CGFloat h = MAX(NSHeight(rect),height+340);
+    [sourceScroll setHasVerticalScroller:h>NSHeight(rect)];
+    CGFloat w = [sourceScroll contentSize].width;
+    [sidebar setFrameSize:NSMakeSize(w,h)];
+    [self text:@"Sources" key:@"sources" in:sidebar rect:NSMakeRect(16,14,w-32,24) size:LMTypeHeadingSize bold:YES color:p.ink];
+    [locations setFrame:NSMakeRect(0,44,w,height)];
+    [stops addObject:locations];
+    [self button:@"Open Folder…" action:@selector(openFolderPanel:) in:sidebar rect:NSMakeRect(8,height+52,w-16,32) marked:NO enabled:!worker];
+    [self button:@"Rescan" action:@selector(rescanSources:) in:sidebar rect:NSMakeRect(8,height+92,w-16,32) marked:NO enabled:!worker];
+    [self text:@"Import to" key:@"to" in:sidebar rect:NSMakeRect(16,h-192,w-32,20) size:14 bold:YES color:p.ink];
+    NSString *dest = [importEngine destinationDirectory];
+    LMBarButton *destBtn = [self button:[dest lastPathComponent] action:@selector(chooseDestinationPanel:) in:sidebar
+        rect:NSMakeRect(8,h-168,w-16,32) marked:NO enabled:!worker];
+    [destBtn setToolTip:[NSString stringWithFormat:@"Choose destination · %@",dest]];
+    [self button:[importEngine organizeByDate] ? @"✓  Date folders" : @"Date folders" action:@selector(toggleOrganizeByDate:)
+        in:sidebar rect:NSMakeRect(8,h-128,w-16,32) marked:[importEngine organizeByDate] enabled:!worker];
+    [self button:[importEngine skipDuplicates] ? @"✓  Skip duplicates" : @"Skip duplicates" action:@selector(toggleSkipDuplicates:)
+        in:sidebar rect:NSMakeRect(8,h-88,w-16,32) marked:[importEngine skipDuplicates] enabled:!worker];
+    [self text:@"Originals stay on the source." key:@"safe" in:sidebar rect:NSMakeRect(12,h-36,w-24,20) size:12 bold:NO color:p.mutedStrong];
+}
+- (void)layoutInspector:(NSRect)rect {
+    place(infoScroll,rect);
+    if (NSIsEmptyRect(rect)) return;
+    LMPalette p = LMPaletteCurrent();
+    LCPhotoItem *it = [self focusedItem];
+    CGFloat h = MAX(NSHeight(rect),640);
+    [infoScroll setHasVerticalScroller:h>NSHeight(rect)];
+    CGFloat w = [infoScroll contentSize].width;
+    [inspector setFrameSize:NSMakeSize(w,h)];
+    [self text:[it filename] key:@"photo" in:inspector rect:NSMakeRect(16,14,w-32,26) size:18 bold:YES color:p.ink];
+    [self text:[it caption] ?: [it relativeFolder] key:@"caption" in:inspector rect:NSMakeRect(16,44,w-32,40) size:14 bold:NO color:p.mutedStrong];
+    NSTextFieldCell *caption = [[labels objectForKey:@"caption"] cell];
+    [caption setWraps:YES];
+    [caption setLineBreakMode:NSLineBreakByWordWrapping];
+    [self text:[it cameraDisplayName] key:@"camera" in:inspector rect:NSMakeRect(16,90,w-32,28) size:18 bold:YES color:p.ink];
+    [self text:[it lensModel] key:@"lens" in:inspector rect:NSMakeRect(16,118,w-32,24) size:14 bold:NO color:p.mutedStrong];
+    NSArray *settings = [NSArray arrayWithObjects:[it aperture] ?: @"—",[it exposureTime] ?: @"—",[it isoSpeed] ?: @"—",nil];
+    for (NSUInteger i=0;i<3;i++) {
+        NSRect cell = LMGridCell(NSMakeRect(16,168,w-32,54),3,1,i,8);
+        NSString *name = [[@"Aperture|Shutter|ISO" componentsSeparatedByString:@"|"] objectAtIndex:i];
+        [self text:name key:name in:inspector rect:NSMakeRect(NSMinX(cell),NSMinY(cell),NSWidth(cell),18)
+            size:LMTypeCaptionSize bold:NO color:p.mutedStrong];
+        [self text:[settings objectAtIndex:i] key:[name stringByAppendingString:@"Value"] in:inspector
+            rect:NSMakeRect(NSMinX(cell),NSMinY(cell)+20,NSWidth(cell),24) size:14 bold:YES color:p.ink];
+    }
+    NSArray *names = [@"Focal length|Captured|Dimensions|Format|Size|SHA-256|Folder" componentsSeparatedByString:@"|"];
+    NSArray *values = [NSArray arrayWithObjects:[it focalLength] ?: @"—",[it captureDateDisplay] ?: @"—",[it pixelWidth] ?
+        [NSString stringWithFormat:@"%ld × %ld",(long)[it pixelWidth],(long)[it pixelHeight]] : @"—",
+        [it format] ?: @"—",[it formattedFileSize],[it shortHash],[it relativeFolder] ?: @"—",nil];
+    for (NSUInteger i=0;i<[names count];i++) {
+        NSString *name = [names objectAtIndex:i];
+        CGFloat y = 248+i*LMSizeRow;
+        [self text:name key:name in:inspector rect:NSMakeRect(16,y,94,22) size:14 bold:NO color:p.mutedStrong];
+        [self text:[values objectAtIndex:i] key:[name stringByAppendingString:@"Value"] in:inspector
+            rect:NSMakeRect(112,y,w-120,22) size:14 bold:YES color:p.ink];
+    }
+    [self button:[it isImported] && ([importEngine skipDuplicates] || activeSource==importedSource) ? @"Imported" : @"Import This Photo" action:@selector(importFocusedPhoto:)
+        in:inspector rect:NSMakeRect(16,524,w-32,32) marked:NO enabled:!worker && activeSource!=importedSource && (![it isImported] || ![importEngine skipDuplicates])];
 
+}
+- (void)layoutViews {
+    if (!selection) return;
+    LMPalette p = LMPaletteCurrent();
+    id previous = [window firstResponder];
+    [stops removeAllObjects];
+    NSMutableSet *unused = [NSMutableSet setWithArray:[buttons allValues]];
+    [visibleButtons removeAllObjects];
+    [surface setNeedsDisplay:YES]; [sidebar setNeedsDisplay:YES]; [inspector setNeedsDisplay:YES];
+    CGFloat width = NSWidth([surface bounds]), height = NSHeight([surface bounds]);
+    BOOL video = viewMode==LCModeWebcam, zoom = viewMode==LCModeLoupe;
+    BOOL compact = width<LMLayoutNavigationMin+LMLayoutDetailMin;
+    BOOL dock = width>=LMLayoutNavigationMin+LMLayoutDetailMin+LMLayoutInspector;
+    if (dock) infoPage=NO;
+    BOOL info = !video && [self focusedItem] && (dock ? inspectorVisible : infoPage);
+    NSRect area = NSMakeRect(0,LMSizeHeader,width,height-LMSizeHeader-LMSizeHeader);
+    LMLayout layout = LMColumns(area,(LMColumnOptions){.hasNavigation=YES,.page=locationsPage ? LMNavigation : LMDetail,
+        .inspector=info && dock});
+    if (!compact) locationsPage = NO;
+    if (info && !dock) {
+        layout.navigation=layout.detail=NSZeroRect;
+        layout.inspector=area;
+    }
+    [self layoutSources:layout.navigation];
+    NSRect body = layout.detail;
+    CGFloat x=NSMinX(body), w=NSWidth(body), y=NSMinY(body), h=NSHeight(body);
+    BOOL show = w>0, narrow = w<500;
+    [heading setHidden:YES]; [countLabel setHidden:YES]; [webcamLabel setHidden:YES]; [still setHidden:YES];
+    [loupe setHidden:!show || !zoom]; [photoScroll setHidden:!show || video || ![visible count]];
+    if (!show) {
+        if (infoPage) [self button:@"Done" action:@selector(toggleInspector:) in:surface rect:NSMakeRect(8,height-40,80,32) marked:NO enabled:YES];
+        else [self button:@"Back" action:@selector(back:) in:surface rect:NSMakeRect(8,height-40,80,32) marked:NO enabled:YES];
+    } else {
+        if (compact) [self button:@"Sources" action:@selector(showSources:) in:surface rect:NSMakeRect(x+4,y+8,84,32) marked:NO enabled:YES];
+        CGFloat lead = compact ? 92 : 12;
+        if (!narrow && !zoom) {
+            place(heading,NSMakeRect(x+lead,y+13,w-lead-(video ? 24 : 270),28));
+            [heading setStringValue:video ? @"Webcam" : [activeSource name] ?: @"Photos"];
+            [heading setFont:LMFont(LMTypeHeadingSize,YES)]; [heading setTextColor:LMRawColor(p.ink)];
+        }
+        if (video) {
+            BOOL on = [webcam isActive];
+            place(webcamLabel,NSMakeRect(x+8,y+h/2-54,w-16,32));
+            [webcamLabel setAlignment:NSCenterTextAlignment]; [webcamLabel setTextColor:LMRawColor(p.ink)];
+            [webcamLabel setFont:LMFont(LMTypeHeadingSize,YES)];
+            [webcamLabel setStringValue:on ? [webcam deviceName] ?: @"Webcam on" : @"Webcam off"];
+            if (lastWebcamFrame) {
+                place(still,NSMakeRect(x+16,y+48,w-32,h-168));
+                [still setImage:lastWebcamFrame]; [webcamLabel setHidden:YES];
+            }
+            CGFloat sy = lastWebcamFrame ? y+h-92 : y+h/2;
+            [[self button:on ? @"Take Photo" : @"Enable Webcam" action:@selector(webcamAction:) in:surface
+                    rect:NSMakeRect(x+w/2-(on ? 144 : 84),sy,168,36) marked:NO enabled:!worker] setPrimary:YES];
+            if (on) [self button:@"Stop" action:@selector(deactivateWebcam:) in:surface
+                rect:NSMakeRect(x+w/2+32,sy,104,36) marked:NO enabled:YES];
+            [self text:on ? @"Leaving this view stops the webcam." : @"Only Enable Webcam starts the device."
+                key:@"privacy" in:surface rect:NSMakeRect(x+w/2-138,sy+48,284,24) size:14 bold:NO color:p.mutedStrong];
+        } else {
+            CGFloat right = x+w-8;
+            [self button:@"Info" action:@selector(info:) in:surface rect:NSMakeRect(right-56,y+8,56,32) marked:info enabled:[self focusedItem]!=nil];
+            [self button:zoom ? @"Grid" : @"Loupe" action:@selector(switchView:) in:surface
+                rect:NSMakeRect(right-132,y+8,68,32) marked:NO enabled:[self focusedItem]!=nil];
+            if (!zoom) {
+                NSString *filter = filterMode==LCFilterAll ? @"All" : filterMode==LCFilterNewOnly ? @"New" : @"Imported";
+                [self button:[filter stringByAppendingString:@" ▾"] action:@selector(filters:) in:surface
+                    rect:NSMakeRect(MAX(x+lead,right-250),y+8,MIN(110,right-140-x-lead),32) marked:filterMode!=LCFilterAll enabled:YES];
+            } else {
+                CGFloat extra = w<lead+360 ? LMSizeHeader : 0;
+                CGFloat cy = y+8+extra;
+                [self button:@"−" action:@selector(zoomOut:) in:surface rect:NSMakeRect(x+lead,cy,32,32) marked:NO enabled:YES];
+                [self button:@"+" action:@selector(zoomIn:) in:surface rect:NSMakeRect(x+lead+116,cy,32,32) marked:NO enabled:YES];
+                [self button:@"Fit" action:@selector(fit:) in:surface rect:NSMakeRect(x+lead+156,cy,52,32) marked:NO enabled:YES];
+                y+=extra; h-=extra;
+                place(loupe,NSMakeRect(x+12,y+48,w-24,h-160));
+                [loupe displayItem:[self focusedItem]];
+                NSString *percent = [NSString stringWithFormat:@"%.0f%%",100*[loupe scale]];
+                [[self button:percent action:@selector(actual:) in:surface rect:NSMakeRect(x+lead+40,cy,68,32)
+                     marked:NO enabled:YES] setToolTip:@"Actual size"];
+            }
+            if (![visible count]) {
+                place(countLabel,NSMakeRect(x+16,y+h/2-32,w-32,28));
+                [countLabel setAlignment:NSCenterTextAlignment]; [countLabel setTextColor:LMRawColor(p.mutedStrong)];
+                [countLabel setStringValue:filterMode ? @"No matching photos" : @"No photos here"];
+                [self button:filterMode ? @"Show All" : @"Open Folder…" action:@selector(emptyAction:) in:surface
+                    rect:NSMakeRect(x+w/2-84,y+h/2,168,32) marked:NO enabled:!worker];
+            } else {
+                place(photoScroll,zoom ? NSMakeRect(x,y+h-104,w,104) : NSMakeRect(x,y+48,w,h-48));
+                [photoScroll setHasVerticalScroller:NO];
+                [photos layoutInViewport:[photoScroll contentSize] filmstrip:zoom minWidth:zoom ? 108 : 200 captionHeight:44];
+                if (!zoom && NSHeight([photos frame])>NSHeight([photoScroll bounds])) {
+                    [photoScroll setHasVerticalScroller:YES];
+                    [photos layoutInViewport:[photoScroll contentSize] filmstrip:NO minWidth:200 captionHeight:44];
+                }
+                [stops addObject:photos];
+            }
+        }
+    }
+    [[labels objectForKey:@"privacy"] setHidden:!video || !show];
+    if (!zoom) [loupe displayItem:nil];
+    [self layoutInspector:layout.inspector];
+    NSUInteger count = [[selection indexes] count];
+    CGFloat end = width-8;
+    if (show && !video && activeSource!=importedSource && !worker) {
+        NSString *title = count ? [NSString stringWithFormat:@"Import %lu",(unsigned long)count] : @"Import";
+        [[self button:title action:@selector(importSelected:) in:surface rect:NSMakeRect(end-112,height-40,112,32)
+            marked:NO enabled:count>0] setPrimary:YES];
+        end-=120;
+    }
+    if ((worker || result) && (show || width>=500)) {
+        [self button:worker ? @"Cancel" : @"Activity" action:@selector(jobAction:) in:surface
+            rect:NSMakeRect(end-88,height-40,88,32) marked:NO enabled:![worker isCancelled]];
+        end-=96;
+    }
+    CGFloat start = show ? 16 : 96;
+    if (show && !video && !worker && end>500) {
+        unsigned long long bytes = 0;
+        for (LCPhotoItem *it in [visible objectsAtIndexes:[selection indexes]]) bytes += [it fileSize];
+        NSString *scope = [NSString stringWithFormat:@"%lu photos   ·   %lu selected   ·   %.1f MB",
+            (unsigned long)[visible count],(unsigned long)count,bytes/1048576.];
+        [self text:scope key:@"scope" in:surface rect:NSMakeRect(16,height-34,286,24) size:14 bold:YES color:p.ink];
+        start=312;
+    } else [[labels objectForKey:@"scope"] setHidden:YES];
+    place(status,NSMakeRect(start,height-(worker ? 44 : 34),end-start,22));
+    [status setNeedsDisplay:YES];
+    if (worker) [progress setFrame:NSMakeRect(start,height-21,end-start,LMSizeProgressHeight)];
+    [unused minusSet:visibleButtons];
+    for (NSView *v in unused) [v setHidden:YES];
+    if ([stops containsObject:previous] && previous!=[window firstResponder]) [window makeFirstResponder:previous];
+    id focused = [window firstResponder];
+    if ([focused isKindOfClass:[NSView class]] && [focused isHiddenOrHasHiddenAncestor] && [stops count])
+        [window makeFirstResponder:[stops lastObject]];
+}
 - (void)loadInitialSources {
     NSUserDefaults *defs = [NSUserDefaults standardUserDefaults];
-    NSString *srcPath = [defs stringForKey:@"SourcePath"];
-    if (![srcPath length]) {
-        const char *envSrc = getenv("LUMEN_CAMERA_SOURCE");
-        if (envSrc && envSrc[0]) srcPath = [NSString stringWithUTF8String:envSrc];
-    }
-    if (![srcPath length] && [[NSFileManager defaultManager] fileExistsAtPath:@"/tmp/lumen-camera-card"]) {
-        srcPath = @"/tmp/lumen-camera-card";
-    }
-    if ([srcPath length]) {
-        [self addFolderSourcePath:srcPath select:YES];
-    }
-
+    NSString *path = [defs stringForKey:@"SourcePath"] ?: [[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_CAMERA_SOURCE"];
+    if ([path length]) [self addFolderSourcePath:path select:YES];
     [self rescanGPhotoOnly];
-    [importedSource reloadItems];
-
-    // Pre-select the first 3 new photos in demo/default view for clear UX
-    if (activeSource && [[activeSource items] count] > 0) {
-        NSArray *its = [activeSource items];
-        for (NSUInteger i = 0; i < [its count] && i < 3; i++) {
-            LCPhotoItem *it = [its objectAtIndex:i];
-            if (![it isImported]) [it setSelected:YES];
-        }
-        [self focusItem:[its objectAtIndex:0]];
-    }
-
-    NSString *startMode = [defs stringForKey:@"StartMode"];
-    if ([startMode isEqualToString:@"loupe"]) viewMode = LCModeLoupe;
-    else if ([startMode isEqualToString:@"webcam"]) viewMode = LCModeWebcam;
-    [self reloadUI];
+    [importedSource reloadItems]; newCopies=0;
+    if (!activeSource) [self selectSource:[gphotoSources firstObject] ?: importedSource];
+    NSString *mode = [defs stringForKey:@"StartMode"];
+    if ([mode isEqual:@"webcam"]) viewMode=LCModeWebcam;
+    if ([mode isEqual:@"loupe"] && [visible count]) viewMode=LCModeLoupe;
+    [self publish];
 }
-
+- (void)leaveWebcam {
+    [webcam deactivate];
+    [lastWebcamFrame release]; lastWebcamFrame=nil;
+    [still setImage:nil];
+}
+- (BOOL)canChangeSource { return worker==nil; }
+- (void)selectSource:(LCPhotoSource *)source {
+    if (worker || !source) return;
+    [self leaveWebcam];
+    if (source!=activeSource) filterMode=LCFilterAll;
+    [source retain]; [activeSource release]; activeSource=source;
+    viewMode=LCModeGrid;
+    if (source==importedSource) for (LCPhotoItem *it in [source items]) [it setImported:YES];
+    BOOL missing = [source kind]==LCSourceKindFolder && ![[NSFileManager defaultManager] fileExistsAtPath:[source rootPath]];
+    [self setBanner:missing ? @"Source disconnected. Reconnect and rescan." : @"" isError:missing];
+    [self publish];
+}
+- (void)selectImportedLibrary:(id)sender {
+    if (worker) return;
+    [importedSource reloadItems]; newCopies=0; [self selectSource:importedSource];
+}
+- (void)selectWebcamView:(id)sender {
+    if (worker) return;
+    viewMode=LCModeWebcam; infoPage=NO;
+    [self setBanner:@"" isError:NO]; [self publish];
+    if (sender!=locations) [self enterSource:nil];
+}
+- (void)enterSource:(id)sender {
+    locationsPage=infoPage=NO;
+    [self layoutViews];
+    NSView *target = viewMode==LCModeWebcam ? [buttons objectForKey:@"webcamAction:"] :
+        [visible count] ? (NSView *)photos : [buttons objectForKey:@"emptyAction:"];
+    [window makeFirstResponder:target];
+    [photos revealFocus];
+}
+- (void)showSources:(id)sender {
+    locationsPage=YES; infoPage=NO;
+    if (viewMode==LCModeWebcam) [self leaveWebcam];
+    [self layoutViews]; [window makeFirstResponder:locations];
+}
+- (void)back:(id)sender { [self enterSource:nil]; }
+- (void)rescanSources:(id)sender {
+    if (worker) return;
+    [importEngine refreshImportedIndex];
+    for (LCPhotoSource *s in folderSources) {
+        [s reloadItems]; [importEngine annotateItemsWithImportStatus:[s items]];
+    }
+    [self rescanGPhotoOnly];
+    [importedSource reloadItems]; newCopies=0;
+    if ([activeSource kind]==LCSourceKindGPhoto) {
+        for (LCPhotoSource *s in gphotoSources)
+            if ([[s sourceId] isEqual:[activeSource sourceId]]) { [self selectSource:s]; return; }
+        [self selectSource:importedSource];
+        [self setBanner:@"Camera disconnected. Reconnect and rescan." isError:YES];
+    } else [self selectSource:activeSource];
+}
 - (void)rescanGPhotoOnly {
     [gphotoSources removeAllObjects];
     NSString *st = nil;
     NSArray *cams = [LCDigitalCamera autodetectCamerasStatus:&st];
-    [gphotoStatus release];
-    gphotoStatus = [st ?: @"No USB camera detected" copy];
     for (LCDigitalCamera *cam in cams) {
         LCPhotoSource *s = [[[LCPhotoSource alloc] initGPhotoSourceWithCamera:cam] autorelease];
         [s reloadItems];
@@ -1199,70 +695,15 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
     [src reloadItems];
     [importEngine annotateItemsWithImportStatus:[src items]];
     [folderSources addObject:src];
+    [importEngine setReadOnlyRoots:[folderSources valueForKey:@"rootPath"]];
     if (selectNow || !activeSource) {
         [self selectSource:src];
     }
 }
 
-- (void)layoutViews {
-    NSRect b = [surface bounds];
-    CGFloat w = NSWidth(b), h = NSHeight(b);
-
-    [inspToggleBtn setFrame:NSMakeRect(w - 46, 14, 32, 32)];
-    [importBtn setFrame:NSMakeRect(w - 186, 14, 132, 32)];
-    [destBtn setFrame:NSMakeRect(w - 314, 14, 120, 32)];
-    [openFolderBtn setFrame:NSMakeRect(w - 446, 14, 124, 32)];
-
-    [sidebarView setFrame:NSMakeRect(0, 0, kSidebarW, h)];
-    CGFloat inspW = (inspectorVisible && viewMode != LCModeWebcam) ? kInspectorW : 0.0;
-    [inspectorScroll setHidden:(inspW == 0.0)];
-
-    CGFloat stageW = MAX(280.0, w - kSidebarW - inspW);
-    [stageScroll setFrame:NSMakeRect(kSidebarW, kHeaderH, stageW, MAX(120.0, h - kHeaderH))];
-
-    CGFloat contentW = NSWidth([[stageScroll contentView] bounds]);
-    CGFloat docW = MAX(260.0, contentW > 10.0 ? contentW : (stageW - 18.0));
-    CGFloat docH = [(LCStageView *)stageView preferredHeightForWidth:docW];
-    [stageView setFrame:NSMakeRect(0, 0, docW, MAX(docH, NSHeight([[stageScroll contentView] bounds])))];
-    CGFloat height = MAX(1, h - kHeaderH);
-    [inspectorScroll setFrame:NSMakeRect(w - kInspectorW, kHeaderH, kInspectorW, height)];
-    [inspectorScroll setHasVerticalScroller:height < 540];
-    [inspectorView setFrame:NSMakeRect(0, 0, [inspectorScroll contentSize].width, MAX(540, height))];
-}
-
-- (void)windowDidResize:(NSNotification *)note {
-    [self layoutViews];
-    [self reloadUI];
-}
-
-- (void)setBanner:(NSString *)msg isError:(BOOL)err {
-    [statusBanner release];
-    statusBanner = [msg copy];
-    statusIsError = err;
-    [surface setNeedsDisplay:YES];
-}
-
-- (void)reloadUI {
-    NSUInteger sel = [self selectedCount];
-    BOOL canImport = (viewMode != LCModeWebcam && activeSource != importedSource && sel > 0);
-    [(LCPillButton *)importBtn setEnabled:canImport];
-    [(LCPillButton *)importBtn setLabel:sel > 0
-        ? [NSString stringWithFormat:@"Import (%lu)", (unsigned long)sel]
-        : @"Import Selected"];
-    [(LCPillButton *)inspToggleBtn setToggled:inspectorVisible];
-
-    [self layoutViews];
-    [surface setNeedsDisplay:YES];
-    [sidebarView setNeedsDisplay:YES];
-    [stageView setNeedsDisplay:YES];
-    [inspectorView setNeedsDisplay:YES];
-}
-
-// ============================================================================
-// Actions
-// ============================================================================
-
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
+    if (worker) return NO;
+    filterMode = LCFilterAll;
     BOOL isDir = NO;
     if ([[NSFileManager defaultManager] fileExistsAtPath:filename isDirectory:&isDir]) {
         NSString *dir = isDir ? filename : [filename stringByDeletingLastPathComponent];
@@ -1270,7 +711,7 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
         if (!isDir) {
             for (LCPhotoItem *it in [activeSource items]) {
                 if ([[it sourcePath] isEqualToString:[filename stringByStandardizingPath]]) {
-                    [self focusItem:it];
+                    [selection focusIndex:[visible indexOfObject:it]];
                     [self setViewMode:LCModeLoupe];
                     break;
                 }
@@ -1281,217 +722,133 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
     return NO;
 }
 
-- (void)selectSource:(LCPhotoSource *)source {
-    if (!source) return;
-    [source retain];
-    [activeSource release];
-    activeSource = source;
-    if (viewMode == LCModeWebcam) viewMode = LCModeGrid;
-    [importEngine annotateItemsWithImportStatus:[activeSource items]];
-    NSArray *vis = [self visibleItems];
-    if ([vis count] > 0 && (!focusedItem || ![vis containsObject:focusedItem])) {
-        [self focusItem:[vis objectAtIndex:0]];
-    }
-    [self reloadUI];
-}
-
-- (void)selectImportedLibrary:(id)sender {
-    [importedSource reloadItems];
-    for (LCPhotoItem *it in [importedSource items]) [it setImported:YES];
-    [self selectSource:importedSource];
-}
-
-- (void)selectWebcamView:(id)sender {
-    viewMode = LCModeWebcam;
-    [self reloadUI];
-}
-
 - (void)openFolderPanel:(id)sender {
+    if (worker) return;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setCanChooseFiles:NO];
     [panel setCanChooseDirectories:YES];
     [panel setTitle:@"Open Removable Card or Photo Folder"];
     if ([panel runModal] == NSOKButton) {
         [self addFolderSourcePath:[panel filename] select:YES];
+        [self enterSource:nil];
         [self setBanner:[NSString stringWithFormat:@"Opened %@ (read-only source)",
             [[panel filename] lastPathComponent]] isError:NO];
-        [self reloadUI];
+        [self publish];
     }
 }
 
 - (void)chooseDestinationPanel:(id)sender {
+    if (worker) return;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setCanChooseFiles:NO];
     [panel setCanChooseDirectories:YES];
     [panel setTitle:@"Choose Import Destination Folder"];
     if ([panel runModal] == NSOKButton) {
         NSString *dest = [panel filename];
+        if (![importEngine canWriteTo:dest]) { [self setBanner:@"Choose a folder outside the source." isError:YES]; return; }
+        BOOL library = activeSource==importedSource;
         [importEngine setDestinationDirectory:dest];
         [importedSource release];
         importedSource = [[LCPhotoSource alloc] initFolderSourceNamed:@"Imported Photos"
                                                                  path:dest
                                                                  kind:LCSourceKindImported];
-        [importedSource reloadItems];
+        [importedSource reloadItems]; newCopies=0;
         for (LCPhotoSource *s in folderSources) [importEngine annotateItemsWithImportStatus:[s items]];
+        for (LCPhotoSource *s in gphotoSources) [importEngine annotateItemsWithImportStatus:[s items]];
+        if (library) [self selectSource:importedSource];
+        [self updateReport];
         [self setBanner:[NSString stringWithFormat:@"Import destination set to %@", [dest lastPathComponent]]
                 isError:NO];
-        [self reloadUI];
+        [self publish];
     }
-}
-
-- (void)rescanSources:(id)sender {
-    [importEngine refreshImportedIndex];
-    for (LCPhotoSource *s in folderSources) {
-        [s reloadItems];
-        [importEngine annotateItemsWithImportStatus:[s items]];
-    }
-    [self rescanGPhotoOnly];
-    [importedSource reloadItems];
-    [self setBanner:@"Sources rescanned" isError:NO];
-    [self reloadUI];
 }
 
 - (void)setViewMode:(LCViewMode)mode {
-    viewMode = mode;
-    if (mode == LCModeLoupe && !focusedItem) {
-        NSArray *vis = [self visibleItems];
-        if ([vis count] > 0) [self focusItem:[vis objectAtIndex:0]];
-    }
-    [self reloadUI];
+    if (mode==LCModeLoupe && ![self focusedItem]) return;
+    if (viewMode==LCModeWebcam) { [self leaveWebcam]; [self setBanner:@"" isError:NO]; }
+    viewMode=mode; [self publish]; [self enterSource:nil];
 }
-
-- (void)setFilterMode:(LCFilterMode)mode {
-    filterMode = mode;
-    NSArray *vis = [self visibleItems];
-    if ([vis count] > 0 && (!focusedItem || ![vis containsObject:focusedItem])) {
-        [self focusItem:[vis objectAtIndex:0]];
-    }
-    [self reloadUI];
-}
-
+- (void)switchView:(id)sender { [self setViewMode:viewMode==LCModeGrid ? LCModeLoupe : LCModeGrid]; }
 - (void)toggleInspector:(id)sender {
-    inspectorVisible = !inspectorVisible;
-    [self reloadUI];
+    if (![self focusedItem] || viewMode==LCModeWebcam) return;
+    if (NSWidth([surface bounds])>=LMLayoutNavigationMin+LMLayoutDetailMin+LMLayoutInspector)
+        inspectorVisible=!inspectorVisible;
+    else infoPage=!infoPage;
+    [self layoutViews]; [photos revealFocus];
+    if (infoPage) {
+        NSView *done = [buttons objectForKey:@"toggleInspector:"];
+        [window makeFirstResponder:done];
+        [inspector scrollPoint:NSZeroPoint];
+    }
+    else [self enterSource:nil];
 }
-
-- (void)focusItem:(LCPhotoItem *)item {
-    [item retain];
-    [focusedItem release];
-    focusedItem = item;
-    [stageView setNeedsDisplay:YES];
-    [inspectorView setNeedsDisplay:YES];
+- (void)info:(id)sender { [self toggleInspector:sender]; }
+- (void)emptyAction:(id)sender {
+    if (!filterMode) [self openFolderPanel:sender];
+    else { filterMode=LCFilterAll; [self publish]; [self enterSource:nil]; }
 }
-
-- (void)toggleSelectionForItem:(LCPhotoItem *)item {
-    if (!item) return;
-    [item setSelected:![item isSelected]];
-    [self reloadUI];
+- (void)filter:(id)sender {
+    filterMode=[sender tag];
+    [self publish]; [self enterSource:nil];
 }
-
+- (void)filters:(id)sender {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Show"] autorelease];
+    NSInteger i=0;
+    for (NSString *s in [@"All Photos|New|Imported" componentsSeparatedByString:@"|"]) {
+        NSMenuItem *entry = [menu addItemWithTitle:s action:@selector(filter:) keyEquivalent:@""];
+        [entry setTarget:self]; [entry setTag:i]; [entry setState:i++==filterMode];
+    }
+    [menu addItem:[NSMenuItem separatorItem]];
+    [[menu addItemWithTitle:@"Select All" action:@selector(selectAllVisible:) keyEquivalent:@""] setTarget:self];
+    [[menu addItemWithTitle:@"Select New" action:@selector(selectNewOnly:) keyEquivalent:@""] setTarget:self];
+    [[menu addItemWithTitle:@"Clear Selection" action:@selector(clearSelection:) keyEquivalent:@""] setTarget:self];
+    [sender showMenu:menu];
+}
 - (void)selectAllVisible:(id)sender {
-    for (LCPhotoItem *it in [self visibleItems]) [it setSelected:YES];
-    [self reloadUI];
+    [photos lumenAccessibilitySetSelection:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0,[visible count])]];
 }
-
 - (void)selectNewOnly:(id)sender {
-    for (LCPhotoItem *it in [self visibleItems]) [it setSelected:![it isImported]];
-    [self reloadUI];
+    NSMutableIndexSet *set = [NSMutableIndexSet indexSet];
+    for (NSUInteger i=0;i<[visible count];i++) if (![[visible objectAtIndex:i] isImported]) [set addIndex:i];
+    [photos lumenAccessibilitySetSelection:set];
 }
-
-- (void)clearSelection:(id)sender {
-    for (LCPhotoItem *it in [activeSource items]) [it setSelected:NO];
-    [self reloadUI];
+- (void)clearSelection:(id)sender { [photos lumenAccessibilitySetSelection:[NSIndexSet indexSet]]; }
+- (void)previousPhoto:(id)sender { if (viewMode!=LCModeWebcam) [photos lumenAccessibilityFocusAtIndex:[selection focusIndex]-1]; }
+- (void)nextPhoto:(id)sender { if (viewMode!=LCModeWebcam) [photos lumenAccessibilityFocusAtIndex:[selection focusIndex]+1]; }
+- (void)zoomBy:(CGFloat)steps {
+    if (viewMode==LCModeLoupe) [loupe zoom:steps at:NSMakePoint(NSMidX([loupe bounds]),NSMidY([loupe bounds]))];
 }
-
-- (void)previousPhoto:(id)sender {
-    NSArray *vis = [self visibleItems];
-    if (![vis count]) return;
-    NSUInteger idx = focusedItem ? [vis indexOfObject:focusedItem] : 0;
-    if (idx == NSNotFound || idx == 0) idx = [vis count] - 1;
-    else idx--;
-    [self focusItem:[vis objectAtIndex:idx]];
-}
-
-- (void)nextPhoto:(id)sender {
-    NSArray *vis = [self visibleItems];
-    if (![vis count]) return;
-    NSUInteger idx = focusedItem ? [vis indexOfObject:focusedItem] : 0;
-    if (idx == NSNotFound || idx + 1 >= [vis count]) idx = 0;
-    else idx++;
-    [self focusItem:[vis objectAtIndex:idx]];
-}
-
-- (void)performImportOnArray:(NSArray *)toImport {
-    if (![toImport count]) {
-        [self setBanner:@"Select one or more photos to import" isError:NO];
-        return;
-    }
-    LCImportResult *res = [importEngine importItems:toImport];
-    [importedSource reloadItems];
-    for (LCPhotoItem *it in [importedSource items]) [it setImported:YES];
-    for (LCPhotoSource *s in folderSources) [importEngine annotateItemsWithImportStatus:[s items]];
-    [self setBanner:[res summaryMessage] isError:([res failedCount] > 0 && [res importedCount] == 0)];
-    [self reloadUI];
-}
-
-- (void)importSelected:(id)sender {
-    NSMutableArray *list = [NSMutableArray array];
-    for (LCPhotoItem *it in [activeSource items]) {
-        if ([it isSelected]) [list addObject:it];
-    }
-    [self performImportOnArray:list];
-}
-
-- (void)importAllNew:(id)sender {
-    NSMutableArray *list = [NSMutableArray array];
-    for (LCPhotoItem *it in [activeSource items]) {
-        if (![it isImported]) [list addObject:it];
-    }
-    [self performImportOnArray:list];
-}
-
-- (void)importFocusedPhoto:(id)sender {
-    if (focusedItem) {
-        [self performImportOnArray:[NSArray arrayWithObject:focusedItem]];
-    }
-}
-
+- (void)zoomIn:(id)sender { [self zoomBy:1]; }
+- (void)zoomOut:(id)sender { [self zoomBy:-1]; }
+- (void)fit:(id)sender { [self zoomBy:0]; }
+- (void)actual:(id)sender { [self zoomBy:NAN]; }
 - (void)toggleOrganizeByDate:(id)sender {
-    [importEngine setOrganizeByDate:![importEngine organizeByDate]];
-    [sidebarView setNeedsDisplay:YES];
+    if (!worker) [importEngine setOrganizeByDate:![importEngine organizeByDate]];
+    [self layoutViews]; [self updateReport];
 }
-
 - (void)toggleSkipDuplicates:(id)sender {
-    [importEngine setSkipDuplicates:![importEngine skipDuplicates]];
-    [sidebarView setNeedsDisplay:YES];
+    if (!worker) [importEngine setSkipDuplicates:![importEngine skipDuplicates]];
+    [self layoutViews]; [self updateReport];
 }
-
-// Explicit Opt-In Webcam Actions
-- (void)activateWebcam:(id)sender {
-    NSString *err = nil;
-    if ([webcam activateWithUserConsentError:&err]) {
-        [self setBanner:[webcam statusMessage] isError:NO];
-    } else {
-        [self setBanner:err ?: @"Webcam unavailable" isError:YES];
-    }
-    [self reloadUI];
+- (void)webcamAction:(id)sender {
+    if (viewMode!=LCModeWebcam || worker) return;
+    if ([webcam isActive]) { [self captureWebcamStill:sender]; return; }
+    NSString *err=nil;
+    BOOL ok = [webcam activateWithUserConsentError:&err];
+    [self setBanner:ok ? [webcam statusMessage] : err isError:!ok];
+    [self layoutViews];
 }
-
 - (void)deactivateWebcam:(id)sender {
-    [webcam deactivate];
-    [lastWebcamFrame release];
-    lastWebcamFrame = nil;
-    [self setBanner:@"Webcam deactivated" isError:NO];
-    [self reloadUI];
+    [self leaveWebcam]; [self setBanner:@"Webcam off" isError:NO]; [self layoutViews];
 }
-
 - (void)captureWebcamStill:(id)sender {
     NSString *destDir = [importEngine destinationDirectory];
+    if (![importEngine canWriteTo:destDir]) { [self setBanner:@"Choose a destination outside the source." isError:YES]; return; }
     [[NSFileManager defaultManager] createDirectoryAtPath:destDir
                               withIntermediateDirectories:YES
                                                attributes:nil
                                                     error:NULL];
-    NSString *fname = [NSString stringWithFormat:@"WEBCAM_%ld.jpg", (long)time(NULL)];
+    NSString *fname = [NSString stringWithFormat:@"WEBCAM_%@.jpg", [[NSUUID UUID] UUIDString]];
     NSString *outPath = [destDir stringByAppendingPathComponent:fname];
     NSString *err = nil;
     NSImage *img = [webcam captureFrameImageAndSaveJPEGTo:outPath error:&err];
@@ -1499,56 +856,77 @@ static void drawGlyph(CameraGlyph g, NSRect r, int hex) {
         [img retain];
         [lastWebcamFrame release];
         lastWebcamFrame = img;
-        [importedSource reloadItems];
+        [importedSource reloadItems]; newCopies=0;
+        [self publish];
         [self setBanner:[NSString stringWithFormat:@"Saved capture %@", fname] isError:NO];
     } else {
         [self setBanner:err ?: @"Capture failed" isError:YES];
     }
-    [self reloadUI];
+    [self layoutViews];
 }
 
-// Accessors
-- (NSArray *)folderSources { return folderSources; }
-- (NSArray *)gphotoSources { return gphotoSources; }
-- (LCPhotoSource *)importedSource { return importedSource; }
-- (LCPhotoSource *)activeSource { return activeSource; }
-- (NSString *)gphotoStatus { return gphotoStatus; }
-- (LCImportEngine *)importEngine { return importEngine; }
-- (LCWebcamController *)webcam { return webcam; }
-- (NSImage *)lastWebcamFrame { return lastWebcamFrame; }
-- (LCViewMode)viewMode { return viewMode; }
-- (LCFilterMode)filterMode { return filterMode; }
-- (BOOL)isInspectorVisible { return inspectorVisible; }
-- (LCPhotoItem *)focusedItem { return focusedItem; }
+#import "LCImport.inc"
 
-- (NSArray *)visibleItems {
-    NSArray *all = [activeSource items] ?: [NSArray array];
-    if (filterMode == LCFilterAll) return all;
-    NSMutableArray *out = [NSMutableArray array];
-    for (LCPhotoItem *it in all) {
-        if (filterMode == LCFilterNewOnly && ![it isImported]) [out addObject:it];
-        else if (filterMode == LCFilterImportedOnly && [it isImported]) [out addObject:it];
+- (BOOL)handleKey:(NSEvent *)event {
+    if ([event type]!=NSKeyDown || [window attachedSheet]) return NO;
+    NSString *key = [[event charactersIgnoringModifiers] lowercaseString];
+    if (![key length]) return NO;
+    unichar c = [key characterAtIndex:0];
+    BOOL ctrl = ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask))!=0;
+    BOOL shift = ([event modifierFlags] & NSShiftKeyMask) || c==NSBackTabCharacter;
+    if (c==27) {
+        if (locationsPage || infoPage) [self enterSource:nil];
+        else if (viewMode!=LCModeGrid) [self setViewMode:LCModeGrid];
+        else if (worker) [activity stop:self];
+        else [self clearSelection:nil];
+        return YES;
     }
-    return out;
-}
-
-- (NSUInteger)selectedCount {
-    NSUInteger n = 0;
-    for (LCPhotoItem *it in [activeSource items]) {
-        if ([it isSelected]) n++;
+    if (c==NSF6FunctionKey || c=='\t' || c==NSBackTabCharacter) {
+        NSMutableArray *order = [NSMutableArray array];
+        if (c==NSF6FunctionKey) {
+            if ([stops containsObject:locations]) [order addObject:locations];
+            for (NSString *k in [@"filters:|zoomOut:|webcamAction:" componentsSeparatedByString:@"|"]) {
+                id b = [buttons objectForKey:k];
+                if (b && [stops containsObject:b]) [order addObject:b];
+            }
+            if ([stops containsObject:photos]) [order addObject:photos];
+            for (NSString *k in [@"importFocusedPhoto:|toggleInspector:|info:" componentsSeparatedByString:@"|"]) {
+                id b = [buttons objectForKey:k];
+                if (b && [stops containsObject:b]) { [order addObject:b]; break; }
+            }
+        }
+        if (![order count]) order=stops;
+        NSInteger n=[order count], i=[order indexOfObject:[window firstResponder]];
+        if (n) {
+            NSView *v = [order objectAtIndex:i==NSNotFound ? 0 : (i+n+(shift ? -1 : 1))%n];
+            [window makeFirstResponder:v]; [v scrollRectToVisible:[v bounds]];
+            if (v==photos) [photos revealFocus];
+        }
+        return YES;
     }
-    return n;
-}
-
-- (unsigned long long)selectedBytes {
-    unsigned long long b = 0;
-    for (LCPhotoItem *it in [activeSource items]) {
-        if ([it isSelected]) b += [it fileSize];
+    if (!ctrl) return NO;
+    switch (c) {
+        case 'w': [window performClose:self]; break;
+        case 'q': [NSApp terminate:self]; break;
+        case 'o': [self openFolderPanel:self]; break;
+        case 'd': [self chooseDestinationPanel:self]; break;
+        case 'r': [self rescanSources:self]; break;
+        case 'l': [self selectImportedLibrary:self]; [self enterSource:nil]; break;
+        case 'a': [self selectAllVisible:self]; break;
+        case 'i': if (![event isARepeat]) [self importSelected:self]; break;
+        case '1': [self setViewMode:LCModeGrid]; break;
+        case '2': [self setViewMode:LCModeLoupe]; break;
+        case '3': [self toggleInspector:self]; break;
+        case '4': [self selectWebcamView:self]; break;
+        case '5': [self showActivity:self]; break;
+        case '[': [self previousPhoto:self]; break;
+        case ']': [self nextPhoto:self]; break;
+        case '=': case '+': [self zoomIn:self]; break;
+        case '-': [self zoomOut:self]; break;
+        case '0': [self actual:self]; break;
+        case '9': [self fit:self]; break;
+        default: return NO;
     }
-    return b;
+    return YES;
 }
-
-- (NSString *)statusBanner { return statusBanner; }
-- (BOOL)statusIsError { return statusIsError; }
-
 @end

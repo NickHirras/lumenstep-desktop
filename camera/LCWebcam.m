@@ -65,7 +65,7 @@ static NSString *preferredWebcamPath(void) {
 
     const char *noHw = getenv("LUMEN_CAMERA_NO_HARDWARE");
     if (noHw && noHw[0] && strcmp(noHw, "0") != 0) {
-        NSString *msg = @"Hardware webcam access is disabled in this sandboxed environment (LUMEN_CAMERA_NO_HARDWARE=1).";
+        NSString *msg = @"Webcam unavailable in this session.";
         [self setStatus:msg];
         if (errorOut) *errorOut = msg;
         return NO;
@@ -152,7 +152,7 @@ static NSString *preferredWebcamPath(void) {
         if (errno != EAGAIN) break;
         usleep(30000);
     }
-    if (got <= 0) {
+    if (got != (ssize_t)expected) {
         free(rgb);
         if (errorOut) *errorOut = @"Could not read a frame from V4L2 device";
         return nil;
@@ -177,11 +177,14 @@ static NSString *preferredWebcamPath(void) {
         return nil;
     }
     NSBitmapImageRep *ownedRep = [NSBitmapImageRep imageRepWithData:tiffData];
-    if ([jpegPath length] && ownedRep) {
+    if ([jpegPath length]) {
         NSDictionary *props = [NSDictionary dictionaryWithObject:[NSNumber numberWithFloat:0.92f]
                                                           forKey:NSImageCompressionFactor];
         NSData *jpg = [ownedRep representationUsingType:NSJPEGFileType properties:props];
-        [jpg writeToFile:jpegPath atomically:YES];
+        if (![jpg writeToFile:jpegPath atomically:YES]) {
+            if (errorOut) *errorOut = @"Could not save photo. Check the destination.";
+            return nil;
+        }
     }
     NSImage *img = [[[NSImage alloc] initWithData:tiffData] autorelease];
     return img;

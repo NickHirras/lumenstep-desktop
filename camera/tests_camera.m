@@ -10,6 +10,33 @@
 #include <sys/stat.h>
 
 static int gFailures = 0;
+@interface FixtureCamera : LCDigitalCamera {
+@public NSData *payload;
+    BOOL cancelTransfer;
+}
+@end
+@implementation FixtureCamera
+- (NSData *)originalDataForFile:(LCDigitalCameraFile *)file {
+    if (cancelTransfer) [[NSThread currentThread] cancel];
+    return payload;
+}
+@end
+
+@interface CancellationProbe : NSObject {
+@public LCImportEngine *engine;
+    NSArray *photos;
+    LCImportResult *outcome;
+}
+@end
+@implementation CancellationProbe
+- (void)run:(id)sender {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    outcome = [[engine importItems:photos] retain];
+    [pool drain];
+}
+- (void)dealloc { [outcome release]; [super dealloc]; }
+@end
+
 
 #define EXPECT(cond, fmt, ...) do { \
     if (!(cond)) { \
@@ -120,6 +147,55 @@ int main(int argc, const char *argv[]) {
            "Pre-existing destination file was NOT overwritten");
 
     // 5. libgphoto2 honors no-hardware guard cleanly
+    // The camera stub returns only in-memory fixture bytes. Simulate
+    // disconnect, short transfer, retry, duplicate and cancellation.
+    FixtureCamera *device = [[[FixtureCamera alloc] initWithName:@"Fixture" atPort:@"mock" gpCamera:NULL gpContext:NULL] autorelease];
+    LCPhotoItem *fifth = [[card items] objectAtIndex:4];
+    LCPhotoItem *sixth = [[card items] objectAtIndex:5];
+    LCDigitalCameraFile *remote = [[[LCDigitalCameraFile alloc] initWithFilename:@"DEVICE.JPG"
+        inFolder:@"/DCIM" fileSize:[sixth fileSize]] autorelease];
+    LCPhotoItem *usb = [LCPhotoItem itemFromGPhotoCamera:device file:remote];
+    NSArray *mixed = [NSArray arrayWithObjects:fifth,first,usb,nil];
+    LCImportResult *partial = [eng importItems:mixed];
+    EXPECT(partial->failedCount==1 && partial->importedCount==1 && partial->skippedDuplicates==1 &&
+        [[partial->failedItems firstObject] isEqual:usb] && [[partial->details firstObject] hasPrefix:@"DEVICE.JPG"] &&
+        [[partial summaryMessage] rangeOfString:@"1 failed"].length, "Partial success keeps disconnect first and counts duplicates separately");
+    device->payload = [NSData dataWithBytes:"short" length:5];
+    EXPECT([eng importItems:partial->failedItems]->failedCount==1,"Incomplete transfer rejected");
+    device->payload = [NSData dataWithContentsOfFile:[sixth sourcePath]];
+    LCImportResult *retry = [eng importItems:partial->failedItems];
+    EXPECT(retry->importedCount==1 && [LCComputeFileSHA256([retry->importedPaths firstObject]) isEqual:[sixth sha256]],
+        "Retry only disconnected photo, verified original bytes");
+    EXPECT([eng importItems:partial->failedItems]->skippedDuplicates==1,"Device duplicate skipped");
+    [eng setSkipDuplicates:NO];
+    device->cancelTransfer=YES;
+    CancellationProbe *probe = [CancellationProbe new];
+    probe->engine=eng;
+    probe->photos=[NSArray arrayWithObjects:first,usb,fifth,nil];
+    NSThread *thread = [[[NSThread alloc] initWithTarget:probe selector:@selector(run:) object:nil] autorelease];
+    [thread start];
+    while (![thread isFinished]) [NSThread sleepForTimeInterval:.01];
+    EXPECT(probe->outcome && probe->outcome->importedCount==1 && probe->outcome->canceledCount==2 &&
+        !probe->outcome->failedCount,"Cancellation during transfer preserves committed copy and skips remainder");
+    [probe release];
+    BOOL clean=YES;
+    for (NSString *rel in [fm enumeratorAtPath:destDir]) if ([[rel lastPathComponent] hasPrefix:@".camera-"]) clean=NO;
+    EXPECT(clean,"No staging files remain after failure or cancellation");
+    [eng setSkipDuplicates:YES];
+    [@"changed" writeToFile:[[res1 importedPaths] objectAtIndex:1] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    EXPECT([eng importItems:[NSArray arrayWithObject:[batch1 objectAtIndex:1]]]->importedCount==1,"Changed destination cannot cause a false duplicate");
+    [eng setDestinationDirectory:[cardDir stringByAppendingPathComponent:@"copies"]];
+    EXPECT([eng importItems:[NSArray arrayWithObject:first]]->failedCount==1 && ![fm fileExistsAtPath:[eng destinationDirectory]],
+        "Reject nested destination before writing to card");
+    [eng setDestinationDirectory:@"/tmp/other-imports"];
+    [eng setReadOnlyRoots:[NSArray arrayWithObject:cardDir]];
+    EXPECT([eng importItems:[NSArray arrayWithObject:first]]->importedCount==1,"New destination ignores old manifest paths");
+    for (NSString *src in origHashes) {
+        struct stat st;
+        EXPECT(!stat([src fileSystemRepresentation],&st) && [LCComputeFileSHA256(src) isEqual:[origHashes objectForKey:src]]
+            && st.st_mtime==[[origMtimes objectForKey:src] longLongValue],"Source unchanged after recovery: %s",[[src lastPathComponent] UTF8String]);
+    }
+
     NSString *gpStatus = nil;
     NSArray *cams = [LCDigitalCamera autodetectCamerasStatus:&gpStatus];
     EXPECT([cams count] == 0 && [gpStatus length] > 0,

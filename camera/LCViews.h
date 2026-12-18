@@ -18,95 +18,66 @@ typedef enum {
     LCFilterImportedOnly
 } LCFilterMode;
 
+#import "../kit/LumenSelection.h"
+#import "../kit/LumenLifetime.h"
+#import "../kit/LumenProgress.h"
+
+@class LCImages, LCLocations, LCLoupe;
 @interface LCCameraController : NSObject <NSWindowDelegate> {
-    NSWindow *window;
-    NSView *surface;
-    NSView *sidebarView;
-    NSScrollView *stageScroll;
-    NSView *stageView;
-    NSScrollView *inspectorScroll;
-    NSView *inspectorView;
-
-    NSView *openFolderBtn;
-    NSView *destBtn;
-    NSView *importBtn;
-    NSView *inspToggleBtn;
-
-    NSMutableArray *folderSources;
-    NSMutableArray *gphotoSources;
-    LCPhotoSource *importedSource;
-    LCPhotoSource *activeSource;
-    NSString *gphotoStatus;
-
+    NSWindow *window, *activityWindow;
+    NSView *surface, *sidebar, *inspector;
+    NSScrollView *sourceScroll, *photoScroll, *infoScroll;
+    LCImages *photos;
+    LCLocations *locations;
+    LCLoupe *loupe;
+    NSMutableDictionary *buttons, *visits, *labels;
+    NSMutableArray *stops;
+    NSMutableSet *visibleButtons;
+    NSImageView *still;
+    LMTransferStatus *status;
+    NSTextField *heading, *countLabel, *webcamLabel;
+    NSTextView *report;
+    LMProgress *progress;
+    NSMutableArray *folderSources, *gphotoSources;
+    LCPhotoSource *activeSource, *importedSource;
+    NSArray *visible;
+    LMSelection *selection;
     LCImportEngine *importEngine;
     LCWebcamController *webcam;
     NSImage *lastWebcamFrame;
-
     LCViewMode viewMode;
     LCFilterMode filterMode;
-    BOOL inspectorVisible;
-    LCPhotoItem *focusedItem;
-    NSString *statusBanner;
-    BOOL statusIsError;
+    BOOL inspectorVisible, locationsPage, infoPage, quitting, recovering;
+    BOOL batchOrganize, batchSkip;
+    NSUInteger newCopies;
+    NSThread *worker;
+    LMActivity *activity;
+    LCImportResult *result;
+    NSArray *batch;
+    NSString *batchDestination;
+    NSUInteger completed;
 }
-
 - (void)startApplication;
-- (void)layoutViews;
-- (void)loadInitialSources;
-- (void)rescanGPhotoOnly;
-- (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
-- (void)shutdown;
-
-// Sources & Navigation
-- (void)selectSource:(LCPhotoSource *)source;
-- (void)selectImportedLibrary:(id)sender;
-- (void)selectWebcamView:(id)sender;
-- (void)openFolderPanel:(id)sender;
-- (void)chooseDestinationPanel:(id)sender;
-- (void)rescanSources:(id)sender;
-- (void)addFolderSourcePath:(NSString *)path select:(BOOL)selectNow;
-
-// View & Selection
-- (void)setViewMode:(LCViewMode)mode;
-- (void)setFilterMode:(LCFilterMode)mode;
-- (void)toggleInspector:(id)sender;
-- (void)focusItem:(LCPhotoItem *)item;
-- (void)toggleSelectionForItem:(LCPhotoItem *)item;
-- (void)selectAllVisible:(id)sender;
-- (void)selectNewOnly:(id)sender;
-- (void)clearSelection:(id)sender;
-- (void)previousPhoto:(id)sender;
-- (void)nextPhoto:(id)sender;
-
-// Non-destructive Import
-- (void)importSelected:(id)sender;
-- (void)importAllNew:(id)sender;
-- (void)importFocusedPhoto:(id)sender;
-- (void)toggleOrganizeByDate:(id)sender;
-- (void)toggleSkipDuplicates:(id)sender;
-
-// Explicit Opt-in Webcam
-- (void)activateWebcam:(id)sender;
-- (void)deactivateWebcam:(id)sender;
+- (void)enterSource:(id)sender;
 - (void)captureWebcamStill:(id)sender;
-
-// Accessors
-- (NSArray *)folderSources;
-- (NSArray *)gphotoSources;
-- (LCPhotoSource *)importedSource;
-- (LCPhotoSource *)activeSource;
-- (NSString *)gphotoStatus;
-- (LCImportEngine *)importEngine;
-- (LCWebcamController *)webcam;
-- (NSImage *)lastWebcamFrame;
-- (LCViewMode)viewMode;
-- (LCFilterMode)filterMode;
-- (BOOL)isInspectorVisible;
-- (LCPhotoItem *)focusedItem;
+- (void)setBanner:(NSString *)msg isError:(BOOL)err;
+- (void)loadInitialSources;
+- (void)cancelImport:(id)sender;
+- (void)updateReport;
+- (void)shutdown;
+- (BOOL)prepareQuit;
+- (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
+- (void)setViewMode:(LCViewMode)mode;
+- (BOOL)handleKey:(NSEvent *)event;
+- (void)layoutViews;
+- (void)publish;
+- (BOOL)canChangeSource;
+- (void)selectSource:(LCPhotoSource *)source;
+- (void)selectWebcamView:(id)sender;
+- (void)selectImportedLibrary:(id)sender;
+- (void)rescanGPhotoOnly;
+- (void)addFolderSourcePath:(NSString *)path select:(BOOL)selectNow;
+- (void)showActivity:(id)sender;
 - (NSArray *)visibleItems;
-- (NSUInteger)selectedCount;
-- (unsigned long long)selectedBytes;
-- (NSString *)statusBanner;
-- (BOOL)statusIsError;
-- (void)reloadUI;
+- (LCPhotoItem *)focusedItem;
 @end

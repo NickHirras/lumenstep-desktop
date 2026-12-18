@@ -28,6 +28,7 @@
     palette = colors;
     [self setNeedsDisplay:YES];
 }
+- (void)setPrimary:(BOOL)flag { primary = flag; [self setNeedsDisplay:YES]; }
 - (NSString *)command { return command; }
 - (void)setTabDirty:(BOOL)modified { tab = YES; dirty = modified; }
 - (BOOL)isFlipped { return YES; }
@@ -77,14 +78,19 @@
     LMControlUpdate(&motion,self,[self isEnabled],hover,held || [[self cell] isHighlighted],marked);
     NSRect face = NSInsetRect(box,LMStrokeFocus,LMStrokeFocus);
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:LMRadiusControl yRadius:LMRadiusControl];
-    if (marked || motion.wash.value) {
+    if (primary && [self isEnabled]) {
+        [LMRawColor(palette.accentFill) set]; [path fill];
+        [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] set]; [path fill];
+    } else if (marked || motion.wash.value) {
         if (marked) { [LMRawColor(palette.accentSoft) set]; [path fill]; }
         [[LMRawColor(palette.ink) colorWithAlphaComponent:motion.wash.value] set]; [path fill];
     }
     if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
-        [LMRawColor(palette.accentText) set]; [path setLineWidth:LMStrokeFocus]; [path stroke];
+        if (primary) path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box,1,1)
+            xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        [LMRawColor(primary ? palette.ink : palette.accentText) set]; [path setLineWidth:LMStrokeFocus]; [path stroke];
     }
-    unsigned ink = ![self isEnabled] ? palette.disabledText : marked ? palette.accentText :
+    unsigned ink = ![self isEnabled] ? palette.disabledText : primary ? palette.onAccent : marked ? palette.accentText :
         tab ? palette.mutedStrong : palette.ink;
     if (tab) {
         if (dirty) {

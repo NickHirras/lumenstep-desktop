@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Rootless Podman build and test runner for Lumen Camera (LumenCamera.app).
-# Builds from localhost/lumen-desktop with a unique tag and -j2; zero host changes
+# Builds from localhost/lumen-desktop with a local image ID and -j2, zero host changes
 # and zero host hardware access.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,18 +15,22 @@ case "$mode" in
         ;;
 esac
 
-image=localhost/lumen-camera-work:latest
+test -f build/Lumen.theme/Lumen || ./lumen build
+image=${LUMEN_CAMERA_TEST_IMAGE:-}
 mkdir -p build/camera
 
-podman build --jobs 2 -q -t "$image" -f camera/Containerfile . >/dev/null
+if [[ -z $image ]]; then
+    image=$(podman build --pull=never --jobs 2 -q -f camera/Containerfile .)
+fi
 
 # Compile LumenCamera.app (and test binary) inside disposable container
 podman run --rm --network=none \
     -v "$PWD/camera:/work/camera:ro" \
     -v "$PWD/kit:/work/kit:ro" \
     -v "$PWD/build/camera:/work/build/camera" \
+    -v "$PWD/desktop:/work/desktop:ro" \
     -w /work \
-    "$image" bash camera/build.sh --with-tests
+    "$image" bash -ec 'OUT=/work/build/camera bash desktop/build-accessibility && bash camera/build.sh --with-tests'
 
 if [[ "$mode" == build ]]; then
     exit 0
@@ -37,11 +41,13 @@ podman run --rm --init --network=none \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     --security-opt mask=/usr/bin/Xwayland \
     -v "$PWD/desktop:/desktop:ro" \
+    -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
     -v "$PWD/camera:/work/camera:ro" \
     -v "$PWD/kit:/work/kit:ro" \
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
     -v "$PWD/build/camera:/out" \
+    -v "$PWD/build/camera/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \
     -e LUMEN_CAMERA_OUT=/out \
     -e LUMEN_CAMERA_APP=/out/LumenCamera.app/LumenCamera \
     -e LUMEN_CAMERA_NO_HARDWARE=1 \
-    "$image" bash /work/camera/test.sh
+    "$image" timeout 90 bash /work/camera/test.sh

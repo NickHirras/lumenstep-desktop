@@ -6,13 +6,14 @@
 // Actual AppKit controls, including the Close target of each tab.
 @interface LMBarButton : NSButton {
     LMControlMotion motion;
-    BOOL hover, marked, tab, dirty, held;
+    BOOL hover, marked, tab, dirty, held, primary;
     NSTrackingRectTag tracking;
     NSString *command;
     LMPalette palette;
 }
 - (void)configure:(NSString *)name label:(NSString *)label selected:(BOOL)selected palette:(LMPalette)colors;
 - (NSString *)command;
+- (void)setPrimary:(BOOL)flag;
 - (void)setTabDirty:(BOOL)modified;
 - (void)showMenu:(NSMenu *)menu;
 @end

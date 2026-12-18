@@ -170,3 +170,35 @@
     if (animate && (advancing || ripple)) LMRequestFrame(self,&requested);
 }
 @end
+
+@implementation LMTransferStatus
+- (void)dealloc { [message release]; [announcement release]; [super dealloc]; }
+- (BOOL)isFlipped { return YES; }
+- (void)lumenAccessibilityStatus {}
+- (NSString *)accessibilityLabel { return announcement; }
+- (NSString *)accessibilityHelp { return message; }
+- (NSString *)stringValue { return message; }
+- (void)setMessage:(NSString *)text error:(BOOL)error {
+    NSString *next = [text copy];
+    [message release]; message = next;
+    [announcement release]; announcement = [message copy];
+    failure = error;
+    [self setToolTip:message];
+    [self setNeedsDisplay:YES];
+}
+- (void)setOperation:(NSString *)verb completed:(NSUInteger)done total:(NSUInteger)total {
+    if (!total) { [self setMessage:verb error:NO]; return; }
+    done = MIN(done,total);
+    [self setMessage:[NSString stringWithFormat:@"%@ · %lu of %lu",verb,
+        (unsigned long)done,(unsigned long)total] error:NO];
+    if (total>10 && done<total) {
+        NSUInteger milestone = floor(4.*done/total)*25;
+        [announcement release];
+        announcement = milestone ? [[NSString alloc] initWithFormat:@"%@ · %lu%%",verb,(unsigned long)milestone] : [verb copy];
+    }
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    LMLabel(message,0,0,NSWidth([self bounds]),LMTypeLabelSize,NO,failure ? p.critical : p.mutedStrong);
+}
+@end

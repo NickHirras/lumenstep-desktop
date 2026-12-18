@@ -105,11 +105,19 @@
     // Capture menu (opt-in webcam only)
     NSMenu *capMenu = [[[NSMenu alloc] initWithTitle:@"Capture"] autorelease];
     [[mainMenu addItemWithTitle:@"Capture" action:NULL keyEquivalent:@""] setSubmenu:capMenu];
-    [self addItemTo:capMenu title:@"Webcam Capture (Opt-In)…" action:@selector(selectWebcamView:) target:controller
-      keyEquivalent:@"w" modifierMask:NSCommandKeyMask];
+    [self addItemTo:capMenu title:@"Webcam" action:@selector(selectWebcamView:) target:controller
+      keyEquivalent:@"4" modifierMask:NSCommandKeyMask];
     [self addItemTo:capMenu title:@"Stop Webcam" action:@selector(deactivateWebcam:) target:controller
       keyEquivalent:@"" modifierMask:0];
 
+    NSMenu *win = [[[NSMenu alloc] initWithTitle:@"Window"] autorelease];
+    [[mainMenu addItemWithTitle:@"Window" action:NULL keyEquivalent:@""] setSubmenu:win];
+    [self addItemTo:win title:@"Activity" action:@selector(showActivity:) target:controller keyEquivalent:@"5" modifierMask:NSCommandKeyMask];
+    [self addItemTo:win title:@"Close" action:@selector(performClose:) target:nil keyEquivalent:@"w" modifierMask:NSCommandKeyMask];
+    [self addItemTo:viewMenu title:@"Zoom In" action:@selector(zoomIn:) target:controller keyEquivalent:@"=" modifierMask:NSCommandKeyMask];
+    [self addItemTo:viewMenu title:@"Zoom Out" action:@selector(zoomOut:) target:controller keyEquivalent:@"-" modifierMask:NSCommandKeyMask];
+    [self addItemTo:viewMenu title:@"Actual Size" action:@selector(actual:) target:controller keyEquivalent:@"0" modifierMask:NSCommandKeyMask];
+    [self addItemTo:viewMenu title:@"Fit" action:@selector(fit:) target:controller keyEquivalent:@"9" modifierMask:NSCommandKeyMask];
     [NSApp setMainMenu:mainMenu];
 }
 
@@ -127,8 +135,8 @@
     return [controller application:app openFile:filename];
 }
 
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
-    return YES;
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    return [controller prepareQuit] ? NSTerminateNow : NSTerminateCancel;
 }
 
 - (void)applicationWillTerminate:(NSNotification *)note {

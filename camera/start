@@ -13,6 +13,9 @@ else
     app="build/camera/LumenCamera.app/LumenCamera"
 fi
 
+# Demo sessions use sample media only.
+if [[ -z "${LUMEN_PERSONAL:-}" ]]; then export LUMEN_CAMERA_NO_HARDWARE=1; fi
+
 # Seed realistic EXIF-tagged DCIM removable card fixtures in demo/non-personal mode
 if [[ -z "${LUMEN_PERSONAL:-}" && -z "${LUMEN_CAMERA_SOURCE:-}" ]]; then
     card_dir="/tmp/lumen-camera-card"

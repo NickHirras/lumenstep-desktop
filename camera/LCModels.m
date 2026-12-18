@@ -2,7 +2,9 @@
 // Lumen Camera photo items, libexif EXIF parser, FIPS 180-4 SHA-256,
 // and safe non-destructive atomic import engine.
 
+#define _GNU_SOURCE
 #import "LCModels.h"
+#include <errno.h>
 #include <libexif/exif-data.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -105,16 +107,23 @@ static void sha256Final(LCSha256Ctx *ctx, uint8_t out[32]) {
 
 NSString *LCComputeFileSHA256(NSString *path) {
     if (![path length]) return nil;
-    FILE *fp = fopen([path fileSystemRepresentation], "rb");
-    if (!fp) return nil;
+    int fd = open([path fileSystemRepresentation], O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+    if (fd < 0) return nil;
+    struct stat st;
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode)) { close(fd); return nil; }
+    FILE *fp = fdopen(fd,"rb");
+    if (!fp) { close(fd); return nil; }
     LCSha256Ctx ctx;
     sha256Init(&ctx);
     uint8_t buf[16384];
     size_t n;
     while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        if ([[NSThread currentThread] isCancelled]) break;
         sha256Update(&ctx, buf, n);
     }
+    BOOL complete = feof(fp) && !ferror(fp);
     fclose(fp);
+    if (!complete) return nil;
     uint8_t digest[32];
     sha256Final(&ctx, digest);
     char hex[65];
@@ -219,6 +228,7 @@ static NSString *formatFromPath(NSString *path) {
     } else {
         it->relativeFolder = [[parent lastPathComponent] copy];
     }
+    it->sourceRoot = [[stdRoot stringByResolvingSymlinksInPath] copy];
     it->itemId = [it->sourcePath copy];
     it->sourceKind = kind;
     it->format = [formatFromPath(it->sourcePath) copy];
@@ -244,7 +254,7 @@ static NSString *formatFromPath(NSString *path) {
 }
 
 - (void)dealloc {
-    [itemId release];
+    [itemId release]; [sourceRoot release];
     [filename release];
     [relativeFolder release];
     [sourcePath release];
@@ -316,6 +326,8 @@ static NSString *formatFromPath(NSString *path) {
         if ([dt length] >= 10) {
             // Convert "YYYY:MM:DD HH:MM:SS" -> "YYYY-MM-DD HH:MM"
             NSString *day = [[dt substringToIndex:10] stringByReplacingOccurrencesOfString:@":" withString:@"-"];
+            if ([day rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789-"] invertedSet]].location != NSNotFound)
+                day = @"Undated";
             NSString *hm = ([dt length] >= 16) ? [dt substringWithRange:NSMakeRange(11, 5)] : @"00:00";
             [captureDateDay release]; captureDateDay = [day copy];
             [captureDateDisplay release];
@@ -418,8 +430,7 @@ static NSString *formatFromPath(NSString *path) {
 - (NSString *)isoSpeed { return isoSpeed; }
 - (NSString *)focalLength { return focalLength; }
 - (NSString *)caption { return caption; }
-- (BOOL)isSelected { return selected; }
-- (void)setSelected:(BOOL)flag { selected = flag; }
+- (NSString *)sourceRoot { return sourceRoot; }
 - (BOOL)isImported { return imported; }
 - (void)setImported:(BOOL)flag { imported = flag; }
 - (NSString *)importedPath { return importedPath; }
@@ -436,7 +447,7 @@ static NSString *formatFromPath(NSString *path) {
     self = [super init];
     if (!self) return nil;
     rootPath = [[aPath stringByStandardizingPath] copy];
-    sourceId = [rootPath copy];
+    sourceId = aKind==LCSourceKindImported ? [@"library" copy] : [rootPath copy];
     name = [aName copy];
     subtitle = [(aKind == LCSourceKindImported ? @"Imported Library" : @"Removable / DCIM") copy];
     kind = aKind;
@@ -496,8 +507,8 @@ static NSString *formatFromPath(NSString *path) {
     while ((rel = [en nextObject]) != nil) {
         if ([[rel lastPathComponent] hasPrefix:@"."]) continue;
         NSString *full = [rootPath stringByAppendingPathComponent:rel];
-        BOOL sub = NO;
-        if (![fm fileExistsAtPath:full isDirectory:&sub] || sub) continue;
+        struct stat st;
+        if (lstat([full fileSystemRepresentation],&st) || !S_ISREG(st.st_mode)) continue;
         if ([LCPhotoItem isSupportedImagePath:full]) {
             [paths addObject:full];
         }
@@ -523,15 +534,35 @@ static NSString *formatFromPath(NSString *path) {
     return self;
 }
 - (void)dealloc {
+    [failedItems release]; [canceledItems release]; [details release]; [pathsByID release];
     [importedPaths release];
-    [summaryMessage release];
     [super dealloc];
 }
 - (NSUInteger)importedCount { return importedCount; }
 - (NSUInteger)skippedDuplicates { return skippedDuplicates; }
 - (NSUInteger)failedCount { return failedCount; }
 - (NSArray *)importedPaths { return importedPaths; }
-- (NSString *)summaryMessage { return summaryMessage; }
+- (NSString *)summaryMessage {
+    return [NSString stringWithFormat:@"%lu copied · %lu duplicates · %lu failed · %lu canceled",
+        (unsigned long)importedCount,(unsigned long)skippedDuplicates,(unsigned long)failedCount,(unsigned long)canceledCount];
+}
+- (void)retainCompletedFrom:(LCImportResult *)previous {
+    // A retry replaces only the failed rows. Canceled items still need
+    // separate consent and completed items are never submitted again.
+    importedCount += previous->importedCount;
+    skippedDuplicates += previous->skippedDuplicates;
+    [importedPaths addObjectsFromArray:previous->importedPaths];
+    [pathsByID addEntriesFromDictionary:previous->pathsByID];
+    NSUInteger start = previous->failedCount + previous->canceledCount;
+    [details addObjectsFromArray:[previous->details subarrayWithRange:NSMakeRange(start,[previous->details count]-start)]];
+    if (previous->failedCount) {
+        for (LCPhotoItem *it in previous->canceledItems) {
+            [canceledItems addObject:it];
+            [details insertObject:[NSString stringWithFormat:@"%@ — Canceled",[it filename]] atIndex:failedCount];
+            canceledCount++;
+        }
+    }
+}
 @end
 
 @implementation LCImportEngine
@@ -557,6 +588,7 @@ static NSString *formatFromPath(NSString *path) {
 
 - (void)dealloc {
     [destinationDirectory release];
+    [readOnlyRoots release];
     [manifestPath release];
     [importedByHash release];
     [super dealloc];
@@ -564,8 +596,9 @@ static NSString *formatFromPath(NSString *path) {
 
 - (NSString *)destinationDirectory { return destinationDirectory; }
 - (void)setDestinationDirectory:(NSString *)destDir {
+    NSString *next = [[destDir stringByStandardizingPath] copy];
     [destinationDirectory release];
-    destinationDirectory = [[destDir stringByStandardizingPath] copy];
+    destinationDirectory = next;
     [self refreshImportedIndex];
 }
 - (BOOL)organizeByDate { return organizeByDate; }
@@ -574,7 +607,7 @@ static NSString *formatFromPath(NSString *path) {
 - (void)setSkipDuplicates:(BOOL)flag { skipDuplicates = flag; }
 
 - (void)saveManifest {
-    if ([manifestPath length]) {
+    if ([manifestPath length] && [self canWriteTo:manifestPath]) {
         [importedByHash writeToFile:manifestPath atomically:YES];
     }
 }
@@ -583,17 +616,8 @@ static NSString *formatFromPath(NSString *path) {
     [importedByHash removeAllObjects];
     NSFileManager *fm = [NSFileManager defaultManager];
 
-    if ([manifestPath length] && [fm fileExistsAtPath:manifestPath]) {
-        NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:manifestPath];
-        for (NSString *hash in saved) {
-            NSString *p = [saved objectForKey:hash];
-            if ([p isKindOfClass:[NSString class]] && [fm fileExistsAtPath:p]) {
-                [importedByHash setObject:p forKey:hash];
-            }
-        }
-    }
-
-    // Also index any existing image files already in destinationDirectory
+    // A manifest is only a cache. Rebuild from the chosen destination so
+    // deleted, changed or previously selected copies cannot suppress imports.
     BOOL isDir = NO;
     if ([destinationDirectory length] && [fm fileExistsAtPath:destinationDirectory isDirectory:&isDir] && isDir) {
         NSDirectoryEnumerator *en = [fm enumeratorAtPath:destinationDirectory];
@@ -626,172 +650,162 @@ static NSString *formatFromPath(NSString *path) {
     }
 }
 
-- (NSString *)uniqueDestinationPathInDir:(NSString *)dir filename:(NSString *)filename {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *candidate = [dir stringByAppendingPathComponent:filename];
-    if (![fm fileExistsAtPath:candidate]) return candidate;
-
-    NSString *stem = [filename stringByDeletingPathExtension];
-    NSString *ext = [filename pathExtension];
-    for (int n = 2; n < 10000; n++) {
-        NSString *altName = [ext length]
-            ? [NSString stringWithFormat:@"%@_%d.%@", stem, n, ext]
-            : [NSString stringWithFormat:@"%@_%d", stem, n];
-        candidate = [dir stringByAppendingPathComponent:altName];
-        if (![fm fileExistsAtPath:candidate]) return candidate;
-    }
-    return candidate;
+- (void)setReadOnlyRoots:(NSArray *)roots {
+    [readOnlyRoots release];
+    readOnlyRoots = [roots copy];
 }
 
-- (BOOL)atomicCopyFromPath:(NSString *)srcPath toPath:(NSString *)destPath expectedHash:(NSString *)expectedHash {
-    int inFd = open([srcPath fileSystemRepresentation], O_RDONLY);
-    if (inFd < 0) return NO;
+static BOOL within(NSString *path, NSString *root) {
+    return [root length] && ([root isEqual:@"/"] || [path isEqual:root] ||
+        [path hasPrefix:[root stringByAppendingString:@"/"]]);
+}
 
-    NSString *tmpPath = [NSString stringWithFormat:@"%@.lumen-tmp-%d", destPath, (int)getpid()];
-    int outFd = open([tmpPath fileSystemRepresentation], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (outFd < 0) {
-        close(inFd);
-        return NO;
-    }
-
-    uint8_t buf[32768];
-    ssize_t n;
-    BOOL writeOk = YES;
-    while ((n = read(inFd, buf, sizeof(buf))) > 0) {
-        ssize_t off = 0;
-        while (off < n) {
-            ssize_t w = write(outFd, buf + off, (size_t)(n - off));
-            if (w <= 0) { writeOk = NO; break; }
-            off += w;
-        }
-        if (!writeOk) break;
-    }
-    if (n < 0) writeOk = NO;
-    if (writeOk && fsync(outFd) != 0) writeOk = NO;
-    close(inFd);
-    close(outFd);
-
-    if (!writeOk) {
-        unlink([tmpPath fileSystemRepresentation]);
-        return NO;
-    }
-
-    // Cryptographic verification before atomic rename
-    if ([expectedHash length]) {
-        NSString *copiedHash = LCComputeFileSHA256(tmpPath);
-        if (![copiedHash isEqualToString:expectedHash]) {
-            unlink([tmpPath fileSystemRepresentation]);
-            return NO;
-        }
-    }
-
-    if (rename([tmpPath fileSystemRepresentation], [destPath fileSystemRepresentation]) != 0) {
-        unlink([tmpPath fileSystemRepresentation]);
-        return NO;
-    }
+- (BOOL)canWriteTo:(NSString *)path {
+    if (![path isAbsolutePath]) return NO;
+    NSString *resolved = [path stringByResolvingSymlinksInPath];
+    for (NSString *root in readOnlyRoots)
+        if (within(resolved,[root stringByResolvingSymlinksInPath])) return NO;
     return YES;
 }
 
-- (LCImportResult *)importItems:(NSArray *)items {
-    LCImportResult *res = [[[LCImportResult alloc] init] autorelease];
+// Keep a single open directory across staging, publication and cleanup.
+// Neither camera filenames nor EXIF fields may select a different directory.
+- (NSString *)copyItem:(LCPhotoItem *)item duplicate:(BOOL *)duplicate reason:(NSString **)reason {
+    NSString *name = [item filename];
+    NSString *dir = destinationDirectory;
+    if (organizeByDate) dir = [dir stringByAppendingPathComponent:[item captureDateDay] ?: @"Undated"];
+    *reason = @"Choose a destination outside the source.";
+    if (![self canWriteTo:destinationDirectory] || ![self canWriteTo:dir] ||
+        within([destinationDirectory stringByResolvingSymlinksInPath],[item sourceRoot]) ||
+        within([dir stringByResolvingSymlinksInPath],[item sourceRoot])) return nil;
+    *reason = @"Check the photo name.";
+    if (![name length] || [name hasPrefix:@"."] || ![name isEqual:[name lastPathComponent]] || ![LCPhotoItem isSupportedImagePath:name]) return nil;
+    *reason = @"Check destination access and free space.";
     NSFileManager *fm = [NSFileManager defaultManager];
-    [fm createDirectoryAtPath:destinationDirectory
-        withIntermediateDirectories:YES
-                         attributes:nil
-                              error:NULL];
-
-    for (LCPhotoItem *it in items) {
-        if ([it sourceKind] == LCSourceKindImported) continue;
-
-        NSString *daySub = (organizeByDate && [[it captureDateDay] length] == 10)
-            ? [it captureDateDay]
-            : nil;
-        NSString *targetDir = daySub
-            ? [destinationDirectory stringByAppendingPathComponent:daySub]
-            : destinationDirectory;
-        [fm createDirectoryAtPath:targetDir
-            withIntermediateDirectories:YES
-                             attributes:nil
-                                  error:NULL];
-
-        if ([it sourceKind] == LCSourceKindGPhoto && [it gphotoCamera] && [it gphotoFile]) {
-            // Download safely into a temp file first, then hash/dedup/rename atomically
-            NSString *tmpPath = [targetDir stringByAppendingPathComponent:
-                [NSString stringWithFormat:@".gp-tmp-%d-%@", (int)getpid(), [it filename]]];
-            NSString *err = nil;
-            if (![[it gphotoCamera] downloadFile:[it gphotoFile] toPath:tmpPath error:&err]) {
-                unlink([tmpPath fileSystemRepresentation]);
-                res->failedCount++;
-                continue;
-            }
-            NSString *hash = LCComputeFileSHA256(tmpPath);
-            if (skipDuplicates && [hash length] && [importedByHash objectForKey:hash]) {
-                unlink([tmpPath fileSystemRepresentation]);
-                [it setImported:YES];
-                [it setImportedPath:[importedByHash objectForKey:hash]];
-                res->skippedDuplicates++;
-                continue;
-            }
-            NSString *destPath = [self uniqueDestinationPathInDir:targetDir filename:[it filename]];
-            if (rename([tmpPath fileSystemRepresentation], [destPath fileSystemRepresentation]) == 0) {
-                if ([hash length]) [importedByHash setObject:destPath forKey:hash];
-                [it setImported:YES];
-                [it setImportedPath:destPath];
-                [res->importedPaths addObject:destPath];
-                res->importedCount++;
-            } else {
-                unlink([tmpPath fileSystemRepresentation]);
-                res->failedCount++;
-            }
-            continue;
-        }
-
-        // Local / Removable / DCIM file: strictly non-destructive atomic copy
-        NSString *srcPath = [it sourcePath];
-        NSString *hash = [it sha256] ?: LCComputeFileSHA256(srcPath);
-        if (skipDuplicates && [hash length]) {
-            NSString *existing = [importedByHash objectForKey:hash];
-            if (existing && [fm fileExistsAtPath:existing]) {
-                [it setImported:YES];
-                [it setImportedPath:existing];
-                res->skippedDuplicates++;
-                continue;
-            }
-        }
-
-        NSString *destPath = [self uniqueDestinationPathInDir:targetDir filename:[it filename]];
-        if ([self atomicCopyFromPath:srcPath toPath:destPath expectedHash:hash]) {
-            if ([hash length]) [importedByHash setObject:destPath forKey:hash];
-            [it setImported:YES];
-            [it setImportedPath:destPath];
-            [res->importedPaths addObject:destPath];
-            res->importedCount++;
-        } else {
-            res->failedCount++;
-        }
+    if (![fm createDirectoryAtPath:destinationDirectory withIntermediateDirectories:YES attributes:nil error:NULL]) return nil;
+    int folder = open([destinationDirectory fileSystemRepresentation],O_DIRECTORY|O_RDONLY);
+    if (folder < 0) return nil;
+    if (organizeByDate) {
+        const char *day = [[dir lastPathComponent] fileSystemRepresentation];
+        mkdirat(folder,day,0700);
+        int sub = openat(folder,day,O_DIRECTORY|O_RDONLY|O_NOFOLLOW);
+        close(folder);
+        if (sub < 0) return nil;
+        folder = sub;
     }
+    NSString *temp = [@".camera-" stringByAppendingString:[[NSUUID UUID] UUIDString]];
+    const char *stage = [temp fileSystemRepresentation];
+    int out = openat(folder,stage,O_CREAT|O_EXCL|O_WRONLY,0600);
+    if (out < 0) { close(folder); return nil; }
 
-    [self saveManifest];
-
-    if (res->importedCount > 0 && res->skippedDuplicates > 0) {
-        res->summaryMessage = [[NSString stringWithFormat:
-            @"Copied %lu photo(s); skipped %lu duplicate(s) — originals untouched",
-            (unsigned long)res->importedCount, (unsigned long)res->skippedDuplicates] copy];
-    } else if (res->importedCount > 0) {
-        res->summaryMessage = [[NSString stringWithFormat:
-            @"Safely copied %lu photo(s) — originals untouched",
-            (unsigned long)res->importedCount] copy];
-    } else if (res->skippedDuplicates > 0) {
-        res->summaryMessage = [[NSString stringWithFormat:
-            @"All %lu selected photo(s) already imported (duplicates skipped)",
-            (unsigned long)res->skippedDuplicates] copy];
-    } else if (res->failedCount > 0) {
-        res->summaryMessage = [[NSString stringWithFormat:
-            @"Import finished with %lu error(s)", (unsigned long)res->failedCount] copy];
+    NSString *path = nil;
+    NSData *bytes = nil;
+    int input = -1;
+    BOOL device = [item sourceKind]==LCSourceKindGPhoto;
+    NSThread *thread = [NSThread currentThread];
+    *reason = @"Reconnect the source and retry.";
+    if (device) {
+        bytes = [[item gphotoCamera] originalDataForFile:[item gphotoFile]];
+        if (![bytes length] || ([item fileSize] && [item fileSize]!=[bytes length])) goto done;
     } else {
-        res->summaryMessage = [@"No photos selected for import" copy];
+        if (![[item sha256] length]) goto done;
+        input = open([[item sourcePath] fileSystemRepresentation],O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+        struct stat st;
+        if (input < 0 || fstat(input,&st) || !S_ISREG(st.st_mode)) goto done;
     }
-    return res;
+    LCSha256Ctx ctx;
+    sha256Init(&ctx);
+    uint8_t buffer[65536];
+    NSUInteger offset = 0;
+    while (![thread isCancelled]) {
+        ssize_t n;
+        if (device) {
+            n = MIN(sizeof(buffer),[bytes length]-offset);
+            if (n) memcpy(buffer,(const uint8_t *)[bytes bytes]+offset,n);
+        } else n = read(input,buffer,sizeof(buffer));
+        if (n < 0) goto done;
+        if (!n) break;
+        sha256Update(&ctx,buffer,n);
+        offset += n;
+        for (ssize_t sent=0; sent<n;) {
+            ssize_t k = write(out,buffer+sent,n-sent);
+            if (k <= 0) { *reason = @"Check free space and retry."; goto done; }
+            sent += k;
+        }
+    }
+    *reason = @"Copy incomplete. Check free space and retry.";
+    if ([thread isCancelled] || fsync(out)) goto done;
+    uint8_t digest[32];
+    char hex[65];
+    sha256Final(&ctx,digest);
+    for (int i=0;i<32;i++) sprintf(hex+2*i,"%02x",digest[i]);
+    NSString *hash = [NSString stringWithUTF8String:hex];
+    *reason = @"Photo changed or verification failed. Rescan the source.";
+    NSString *staged = [NSString stringWithFormat:@"/proc/self/fd/%d/%@",folder,temp];
+    if ((!device && ![hash isEqual:[item sha256]]) || ![hash isEqual:LCComputeFileSHA256(staged)]) goto done;
+    NSString *existing = [importedByHash objectForKey:hash];
+    if (skipDuplicates && existing && [hash isEqual:LCComputeFileSHA256(existing)]) {
+        *duplicate = YES;
+        path = existing;
+        goto done;
+    }
+    *reason = @"Cannot save the copy. Check the destination.";
+    for (NSUInteger suffix=1; ![thread isCancelled]; suffix++) {
+        NSString *candidate = suffix==1 ? name : [NSString stringWithFormat:@"%@_%lu.%@",
+            [name stringByDeletingPathExtension],(unsigned long)suffix,[name pathExtension]];
+        if (!renameat2(folder,stage,folder,[candidate fileSystemRepresentation],RENAME_NOREPLACE)) {
+            path = [dir stringByAppendingPathComponent:candidate];
+            [importedByHash setObject:path forKey:hash];
+            fsync(folder);
+            break;
+        }
+        if (errno != EEXIST) break;
+    }
+done:
+    if (input>=0) close(input);
+    close(out);
+    if (!path || *duplicate) unlinkat(folder,stage,0);
+    close(folder);
+    return path;
 }
 
+- (LCImportResult *)importItems:(NSArray *)items {
+    return [self importItems:items progressTarget:nil];
+}
+
+- (LCImportResult *)importItems:(NSArray *)items progressTarget:(id)target {
+    LCImportResult *r = [[[LCImportResult alloc] init] autorelease];
+    r->failedItems = [NSMutableArray new];
+    r->canceledItems = [NSMutableArray new];
+    r->pathsByID = [NSMutableDictionary new];
+    r->details = [NSMutableArray new];
+    for (LCPhotoItem *item in items) {
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        NSString *reason = nil;
+        BOOL duplicate = NO;
+        NSString *path = [[NSThread currentThread] isCancelled] ? nil :
+            [self copyItem:item duplicate:&duplicate reason:&reason];
+        if (path) {
+            [r->pathsByID setObject:path forKey:[item itemId]];
+            if (duplicate) r->skippedDuplicates++;
+            else { r->importedCount++; [r->importedPaths addObject:path]; }
+            reason = [NSString stringWithFormat:@"%@ · %@",duplicate ? @"Duplicate" : @"Copied",path];
+        } else if ([[NSThread currentThread] isCancelled]) {
+            [r->canceledItems addObject:item];
+            r->canceledCount++;
+            reason = @"Canceled";
+        } else {
+            [r->failedItems addObject:item];
+            r->failedCount++;
+        }
+        [r->details insertObject:[NSString stringWithFormat:@"%@ — %@",[item filename],reason]
+                         atIndex:path ? [r->details count] : 0];
+        if (target && path && !duplicate)
+            [target performSelectorOnMainThread:@selector(importProgress:)
+                                     withObject:[NSNumber numberWithUnsignedInteger:r->importedCount] waitUntilDone:NO];
+        [pool drain];
+    }
+    [self saveManifest];
+    return r;
+}
 @end

@@ -12,6 +12,7 @@
     NSString *portName;
     void *gpCamera;
     void *gpContext;
+    NSLock *transferLock;
 }
 
 + (BOOL)hardwareAccessDisabled;
@@ -28,7 +29,7 @@
 // Strictly non-destructive operations (upstream deleteFile: intentionally removed)
 - (NSArray *)availableFiles;
 - (NSData *)previewDataForFile:(LCDigitalCameraFile *)file;
-- (BOOL)downloadFile:(LCDigitalCameraFile *)file toPath:(NSString *)destination error:(NSString **)errorOut;
+- (NSData *)originalDataForFile:(LCDigitalCameraFile *)file;
 @end
 
 @interface LCDigitalCameraFile : NSObject {

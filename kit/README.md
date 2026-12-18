@@ -44,6 +44,8 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 | Visual placement in Gorm | [GormPlacement.h](../gorm/src/GormPlacement.h) | Designer-only geometry uses the same generated tokens. Save regular AppKit frames. Keep designer code out of the built app. |
 | Configurable list headers | [LMTableColumns](LumenTableColumns.h) | Stable field order, pinned identity, widths, overflow and a property-list snapshot. |
 | Drawn, single-selection lists | [LMRowList](LumenRowList.h) | Publish stable row keys. Supply names, frames, selection and activation. The kit handles keyboard movement, focus and accessibility. |
+| Photo grids and filmstrips | [LMImageCollection](LumenImageCollection.h) | One ordered selection, shared geometry, virtual items and activation. |
+| Transfer feedback | [LMTransferStatus](LumenProgress.h) | Reserve a status line next to progress and recovery controls. |
 | Measured and unknown work | [LMProgress](LumenProgress.h) | Confirmed units, traveling wave and accessible counts. The owner supplies the operation, result and recovery. |
 | Press, release, switches and custom movement | [LumenMotion.h](LumenMotion.h) · `LMControlUpdate`, `LMSpringTarget`, `LMMotionStart` | Standard AppKit buttons and switches get feedback through the theme. Keep the model immediate and animate the painted detail only. |
 | Coordinated layout changes | [LumenTransition.h](LumenTransition.h) and [LumenTransition.inc](LumenTransition.inc) · `LMTransition`, `LMRevealView`, `LMSelectionMark` | [Declare the two layouts](#change-layout-as-one-action), update commands and keep focus on a surviving view. |
@@ -70,6 +72,12 @@ Use `[selection publish:orderedKeys]` after each model change. Supply the whole 
 Pass one flipped `LMCollectionLayout` to `LMCollectionRect`, `LMCollectionIndexAtPoint` and `LMCollectionMove`. Include scrolling in its origin and gaps in its stride. Send a resulting index to `selectIndex:extend:toggle:` for plain, range and toggle selection. Use `focusIndex:` to move independently and `contextIndex:` for secondary click. `LMCollectionDrawSelection` takes selection and focus independently. The app scrolls, updates accessibility and resolves commands against the current snapshot. See the [standalone tests](selection-test.m) and [Files integration](../files/FilesCollection.inc).
 
 For configurable lists, import `LumenTableColumns.inc` once. Initialize `LMTableColumns` with stable keys, the default order and a saved snapshot. The first key stays pinned. Pass the viewport and a dictionary of preferred widths to `layoutWidth:preferred:minimumPinned:`. Use the same `originForKey:` and `columnWidth:` to draw and hit-test. Clip the remaining fields after `pinnedWidth`. Apply `toggle:`, `move:by:` or `setWidth:forKey:`, lay out again, reveal the changed key and persist `snapshot` on commit. See [Files](../files/FilesList.inc) and [column tests](table-columns-test.m).
+
+## Image collections and transfers
+
+Import `LumenSelection.inc` and `LumenImageCollection.inc` once. Subclass `LMImageCollection` as a scroll view's document. Override the image drawing, label and activation hooks. Bind a published `LMSelection` with `useSelection:` and call `layoutInViewport:filmstrip:minWidth:captionHeight:` with the clip size on redraw or reflow. The grid uses 3∶2 wells with room for captions. The horizontal filmstrip omits captions. Override `selectionChanged` to update the preview and command state, then call super to reveal focus and notify AT-SPI. See [Camera](../camera/LCViews.m).
+
+Use `[button setPrimary:YES]` for the committing `LMBarButton`. Import `LumenProgress.inc` once for both the progress bar and `LMTransferStatus`. On the main thread send `setOperation:completed:total:` to the status view for verified counts and `setMessage:error:` for outcomes. Large batches announce quarter milestones while retaining exact counts as accessible help. Keep item reasons, the retry set and cancellation state in the owner.
 
 ## Canvas zoom
 

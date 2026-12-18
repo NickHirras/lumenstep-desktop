@@ -37,7 +37,7 @@ typedef enum {
     NSString *focalLength;
     NSString *caption;
 
-    BOOL selected;
+    NSString *sourceRoot;
     BOOL imported;
     NSString *importedPath;
     NSImage *cachedThumbnail;
@@ -78,8 +78,7 @@ typedef enum {
 - (NSString *)focalLength;
 - (NSString *)caption;
 
-- (BOOL)isSelected;
-- (void)setSelected:(BOOL)flag;
+- (NSString *)sourceRoot;
 - (BOOL)isImported;
 - (void)setImported:(BOOL)flag;
 - (NSString *)importedPath;
@@ -114,20 +113,24 @@ typedef enum {
     NSUInteger importedCount;
     NSUInteger skippedDuplicates;
     NSUInteger failedCount;
+    NSUInteger canceledCount;
+    NSMutableArray *failedItems, *canceledItems, *details;
+    NSMutableDictionary *pathsByID;
     NSMutableArray *importedPaths;
-    NSString *summaryMessage;
 }
 - (NSUInteger)importedCount;
 - (NSUInteger)skippedDuplicates;
 - (NSUInteger)failedCount;
 - (NSArray *)importedPaths;
 - (NSString *)summaryMessage;
+- (void)retainCompletedFrom:(LCImportResult *)previous;
 @end
 
 @interface LCImportEngine : NSObject {
     NSString *destinationDirectory;
     NSString *manifestPath;
     NSMutableDictionary *importedByHash; // sha256 -> destination path
+    NSArray *readOnlyRoots;
     BOOL organizeByDate;
     BOOL skipDuplicates;
 }
@@ -140,9 +143,12 @@ typedef enum {
 - (BOOL)skipDuplicates;
 - (void)setSkipDuplicates:(BOOL)flag;
 
+- (void)setReadOnlyRoots:(NSArray *)roots;
+- (BOOL)canWriteTo:(NSString *)path;
 - (void)refreshImportedIndex;
 - (void)annotateItemsWithImportStatus:(NSArray *)items;
 - (LCImportResult *)importItems:(NSArray *)items;
+- (LCImportResult *)importItems:(NSArray *)items progressTarget:(id)target;
 @end
 
 NSString *LCComputeFileSHA256(NSString *path);

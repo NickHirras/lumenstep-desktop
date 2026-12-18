@@ -26,3 +26,15 @@
 - (NSString *)accessibilityHelp;
 - (NSNumber *)accessibilityValue;
 @end
+
+// Reserved transfer feedback. Keep the full count available between spoken
+// milestones without announcing every item in a large batch.
+@interface LMTransferStatus : NSView {
+    NSString *message, *announcement;
+    BOOL failure;
+}
+- (void)setMessage:(NSString *)text error:(BOOL)error;
+- (void)setOperation:(NSString *)verb completed:(NSUInteger)done total:(NSUInteger)total;
+- (NSString *)stringValue;
+- (NSString *)accessibilityLabel;
+@end

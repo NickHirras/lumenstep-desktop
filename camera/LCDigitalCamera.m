@@ -132,6 +132,7 @@
     portName = [aPortName copy];
     gpCamera = aCamera;
     gpContext = aContext;
+    transferLock = [NSLock new];
     if (gpCamera) gp_camera_ref((Camera *)gpCamera);
     if (gpContext) gp_context_ref((GPContext *)gpContext);
     return self;
@@ -140,6 +141,7 @@
 - (void)dealloc {
     [name release];
     [portName release];
+    [transferLock release];
     if (gpCamera) {
         gp_camera_exit((Camera *)gpCamera, (GPContext *)gpContext);
         gp_camera_unref((Camera *)gpCamera);
@@ -204,7 +206,7 @@
     return result;
 }
 
-- (NSData *)previewDataForFile:(LCDigitalCameraFile *)file {
+- (NSData *)dataForFile:(LCDigitalCameraFile *)file type:(CameraFileType)type {
     if (!gpCamera || !file) return nil;
     CameraFile *gpFile = NULL;
     if (gp_file_new(&gpFile) < GP_OK) return nil;
@@ -212,7 +214,7 @@
     if (gp_camera_file_get((Camera *)gpCamera,
                            [[file folder] UTF8String],
                            [[file filename] UTF8String],
-                           GP_FILE_TYPE_PREVIEW,
+                           type,
                            gpFile,
                            (GPContext *)gpContext) == GP_OK) {
         const char *bytes = NULL;
@@ -225,32 +227,16 @@
     return out;
 }
 
-- (BOOL)downloadFile:(LCDigitalCameraFile *)file toPath:(NSString *)destination error:(NSString **)errorOut {
-    if (!gpCamera || !file || ![destination length]) {
-        if (errorOut) *errorOut = @"Invalid camera download parameters";
-        return NO;
-    }
-    CameraFile *gpFile = NULL;
-    if (gp_file_new(&gpFile) < GP_OK) {
-        if (errorOut) *errorOut = @"Failed to allocate libgphoto2 file handle";
-        return NO;
-    }
-    int r = gp_camera_file_get((Camera *)gpCamera,
-                               [[file folder] UTF8String],
-                               [[file filename] UTF8String],
-                               GP_FILE_TYPE_NORMAL,
-                               gpFile,
-                               (GPContext *)gpContext);
-    BOOL ok = NO;
-    if (r == GP_OK) {
-        r = gp_file_save(gpFile, [destination fileSystemRepresentation]);
-        ok = (r == GP_OK);
-    }
-    if (!ok && errorOut) {
-        *errorOut = [NSString stringWithFormat:@"libgphoto2 read failed: %s", gp_result_as_string(r)];
-    }
-    gp_file_unref(gpFile);
-    return ok;
+- (NSData *)originalDataForFile:(LCDigitalCameraFile *)file {
+    [transferLock lock];
+    @try { return [self dataForFile:file type:GP_FILE_TYPE_NORMAL]; }
+    @finally { [transferLock unlock]; }
 }
 
+- (NSData *)previewDataForFile:(LCDigitalCameraFile *)file {
+    // A repaint must never compete with a worker for the same device.
+    if (![transferLock tryLock]) return nil;
+    @try { return [self dataForFile:file type:GP_FILE_TYPE_PREVIEW]; }
+    @finally { [transferLock unlock]; }
+}
 @end

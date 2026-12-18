@@ -5,6 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgphoto2-dev \
     libexif-dev \
     libv4l-dev \
+    gir1.2-atspi-2.0 orca xvfb x11-xkb-utils \
     pkg-config \
     python3-pil \
     && rm -rf /var/lib/apt/lists/*

@@ -16,6 +16,13 @@ int main(void)
 {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
+    LMTransferStatus *status = [[LMTransferStatus alloc] initWithFrame:NSMakeRect(0,0,200,24)];
+    [status setOperation:@"Import" completed:36 total:100];
+    assert([[status accessibilityLabel] isEqual:@"Import · 25%"]);
+    assert([[status stringValue] isEqual:@"Import · 36 of 100"]);
+    [status setMessage:@"Disconnected" error:YES];
+    assert([[status accessibilityLabel] isEqual:@"Disconnected"]);
+    [status release];
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(40,40,480,84)
         styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
     [window setReleasedWhenClosed:NO];
