@@ -176,7 +176,18 @@ echo rdown >&3
 sleep .1
 echo rup >&3
 sleep .2
+# The blinking document caret sits underneath Open Beside. Opening this
+# overlay must pause it without taking focus or changing the selection.
 grim -g '320,189 960x670' document-menu.png
+sleep .55
+grim -g '320,189 960x670' document-menu-blink.png
+python3 - <<'PYTHON'
+from PIL import Image
+for name in ("document-menu.png", "document-menu-blink.png"):
+    panel = Image.open(name).convert("RGB").crop((118, 45, 268, 145))
+    assert panel.getpixel((10, 5)) == (255, 255, 255), "Missing document menu"
+    assert all(b - r < 115 for r, g, b in panel.getdata()), "Caret drew over document menu"
+PYTHON
 wtype -k Escape -s 300
 grim -g '320,189 960x670' document.png
 wtype -k F6 -s 250 -k Return -s 300

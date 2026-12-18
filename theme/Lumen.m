@@ -1027,6 +1027,8 @@ static LMTextMenu *activeTextMenu;
 - (void)dismiss:(NSNotification *)notification {
     if (activeTextMenu != self) return;
     activeTextMenu = nil;
+    if ([originalFocus isKindOfClass:[NSTextView class]] && [[self window] firstResponder] == originalFocus)
+        [(NSTextView *)originalFocus updateInsertionPointStateAndRestartTimer:YES];
     [self cancelHover];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [[self window] setAcceptsMouseMovedEvents:wasTracking];
@@ -1080,6 +1082,10 @@ static LMTextMenu *activeTextMenu;
     [self setFrame:[host bounds]];
     [host addSubview:self];
     activeTextMenu = self;
+    // GNUstep blinks the caret directly into the window. Suspend it while
+    // an overlay borrows input without resigning the field or committing it.
+    if ([originalFocus isKindOfClass:[NSTextView class]])
+        [(NSTextView *)originalFocus updateInsertionPointStateAndRestartTimer:YES];
     wasTracking = [window acceptsMouseMovedEvents];
     [window setAcceptsMouseMovedEvents:YES];
     [[NSCursor arrowCursor] push];
@@ -1298,7 +1304,7 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
 // Loading the theme explicitly after GNUstep has already activated it can
 // make overriddenMethod:for: return the override itself. Keep the initial IMP.
 static IMP applicationSendEvent, buttonDrawTitle, buttonDrawImage, buttonCellSize, fieldBackground;
-static IMP textMouseDown, textUndoManager, textCopy, textCut, textPaste, textDidMoveToWindow;
+static IMP textMouseDown, textUndoManager, textCopy, textCut, textPaste, textDidMoveToWindow, textShouldDrawInsertionPoint;
 @implementation LumenTheme
 - (void)lumenOpenMenuFrom:(NSView *)source {
     NSWindow *window = [source window];
@@ -1314,12 +1320,18 @@ static IMP textMouseDown, textUndoManager, textCopy, textCut, textPaste, textDid
 }
 + (void)initialize {
     if (self != [LumenTheme class]) return;
+    textShouldDrawInsertionPoint = [NSTextView instanceMethodForSelector:@selector(shouldDrawInsertionPoint)];
     textMouseDown = [NSTextView instanceMethodForSelector:@selector(mouseDown:)];
     textUndoManager = [NSTextView instanceMethodForSelector:@selector(undoManager)];
     textDidMoveToWindow = [NSTextView instanceMethodForSelector:@selector(viewDidMoveToWindow)];
     textCopy = [NSTextView instanceMethodForSelector:@selector(copy:)];
     textCut = [NSTextView instanceMethodForSelector:@selector(cut:)];
     textPaste = [NSTextView instanceMethodForSelector:@selector(paste:)];
+}
+
+- (BOOL)_overrideNSTextViewMethod_shouldDrawInsertionPoint {
+    if (activeTextMenu && [activeTextMenu window] == [(NSTextView *)self window]) return NO;
+    return ((BOOL (*)(id,SEL))textShouldDrawInsertionPoint)(self, @selector(shouldDrawInsertionPoint));
 }
 
 - (void)_overrideNSTextViewMethod_viewDidMoveToWindow {
