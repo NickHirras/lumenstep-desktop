@@ -19,6 +19,16 @@ for name in date people selection row-list table-columns progress versions compa
     compile -o "$out/$name-test" "kit/$name-test.m"
     timeout 30 "$out/$name-test" "${opts[@]}"
 done
+compile -o "$out/date-picker" kit/date-picker-test.m
+timeout 10 "$out/date-picker" "${opts[@]}" >"$out/date-picker.log" 2>&1 &
+pid=$!
+win=$(timeout 5 xdotool search --sync --onlyvisible --name '^Date picker probe$' | head -1)
+xdotool windowfocus "$win" windowsize "$win" 320 340 sleep .3
+# Escape returns to the invoker. Click next month in the resized overlay.
+xdotool key Page_Down Escape space sleep .2 mousemove --window "$win" 268 45 click 1 sleep .2 key Return
+xdotool key space sleep .2 key Right Return
+wait "$pid" || { cat "$out/date-picker.log"; exit 1; }
+echo 'LumenKit picker reflow, pointer, keyboard, return and upper bound passed'
 timeout 15 "$out/probe" "${opts[@]}" 2>"$out/probe.log" || { cat "$out/probe.log"; exit 1; }
 "$out/Reading" "${opts[@]}" >"$out/reading.log" 2>&1 &
 pid=$!

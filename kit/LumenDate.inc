@@ -8,20 +8,29 @@
 - (NSCalendarDate *)civilDay { return cursor; }
 - (void)dealloc { [cursor release]; [first release]; [super dealloc]; }
 - (void)moveTo:(NSCalendarDate *)day {
-    if (!day) return;
+    if (!day || [day yearOfCommonEra]<1 || [day yearOfCommonEra]>9999) return;
     [day retain]; [cursor release]; cursor=day;
     NSCalendarDate *start=LMCivilDay([day yearOfCommonEra],[day monthOfYear],1);
-    [first release]; first=[[start addTimeInterval:-86400*[start dayOfWeek]] retain];
+    NSInteger weekday=[[NSCalendar currentCalendar] firstWeekday];
+    NSInteger skip=([start dayOfWeek]+8-MAX(1,weekday))%7;
+    [first release]; first=[[start addTimeInterval:-86400*skip] retain];
     [self setNeedsDisplay:YES];
     LMAccessibilityCollectionDidChange(self);
+}
+- (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    slot=MAX(1,MIN(LMSizeRow,floor(MIN((NSWidth([self bounds])-2*LMSpace2)/7,(NSHeight([self bounds])-2*LMSpace2)/8))));
+    CGFloat w=7*slot+2*LMSpace2, h=8*slot+2*LMSpace2;
+    panel=NSMakeRect(floor((NSWidth([self bounds])-w)/2),floor((NSHeight([self bounds])-h)/2),w,h);
+    [self setNeedsDisplay:YES];
 }
 - (void)openFrom:(NSView *)view day:(NSCalendarDate *)day target:(id)owner action:(SEL)selector {
     invoker=view; target=owner; action=selector;
     NSView *root=[[view window] contentView];
     [self setFrame:[root bounds]];
     [root addSubview:self];
-    CGFloat w=7*LMSizeRow+2*LMSpace2, h=8*LMSizeRow+2*LMSpace2;
-    panel=NSMakeRect(floor((NSWidth([self bounds])-w)/2),floor((NSHeight([self bounds])-h)/2),w,h);
+    [self setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
+    [self resizeSubviewsWithOldSize:NSZeroSize];
     [[view window] makeFirstResponder:self];
     if (!day) day=[NSCalendarDate calendarDate];
     [self moveTo:LMCivilDay([day yearOfCommonEra],[day monthOfYear],[day dayOfMonth])];
@@ -33,18 +42,18 @@
     if (apply) [NSApp sendAction:action to:target from:self];
 }
 - (NSRect)cell:(NSInteger)i {
-    return NSMakeRect(NSMinX(panel)+LMSpace2+(i%7)*LMSizeRow,
-        NSMinY(panel)+LMSpace2+(i/7)*LMSizeRow,LMSizeRow,LMSizeRow);
+    return NSMakeRect(NSMinX(panel)+LMSpace2+(i%7)*slot,
+        NSMinY(panel)+LMSpace2+(i/7)*slot,slot,slot);
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
-    [[LMColorInk() colorWithAlphaComponent:0.18] setFill]; NSRectFill([self bounds]);
+    [[LMColorInk() colorWithAlphaComponent:p.dark?LMOpacityScrimDark:LMOpacityScrimLight] setFill]; NSRectFill([self bounds]);
     [LMColorSurfaceBg() setFill];
     [[NSBezierPath bezierPathWithRoundedRect:panel xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay] fill];
     for (int i=0;i<56;i++) {
         NSRect r=[self cell:i];
         NSString *text=nil;
-        BOOL chosen=NO;
+        BOOL chosen=NO, outside=NO;
         if (i==0) text=@"‹";
         else if (i==1) {
             r.size.width*=5;
@@ -52,6 +61,7 @@
         } else if (i==6) text=@"›";
         else if (i>=7) {
             NSCalendarDate *day=[first addTimeInterval:86400*(i-(i<14?7:14))];
+            outside=i>=14 && [cursor monthOfYear]!=[day monthOfYear];
             chosen=i>=14 && [cursor isEqual:day];
             text=i<14?[day descriptionWithCalendarFormat:@"%a"]:[NSString stringWithFormat:@"%ld",(long)[day dayOfMonth]];
         }
@@ -61,7 +71,7 @@
             [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r,2,2)] fill];
         }
         NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(i<7?LMTypeHeadingSize:LMTypeCaptionSize,i<7||chosen),
-            NSFontAttributeName,chosen?[NSColor whiteColor]:LMColorInk(),NSForegroundColorAttributeName,nil];
+            NSFontAttributeName,chosen?LMColorOnAccent():outside?LMColorMuted():LMColorInk(),NSForegroundColorAttributeName,nil];
         NSSize size=[text sizeWithAttributes:attrs];
         [text drawAtPoint:NSMakePoint(floor(NSMidX(r)-size.width/2),floor(NSMidY(r)-size.height/2)) withAttributes:attrs];
     }
@@ -104,23 +114,28 @@
 - (NSArray *)lumenAccessibilityItemIDs {
     NSMutableArray *days=[NSMutableArray array];
     for (int i=0;i<42;i++) [days addObject:[[first addTimeInterval:i*86400] descriptionWithCalendarFormat:@"%Y-%m-%d"]];
+    [days addObject:@"previous"]; [days addObject:@"next"];
     return days;
 }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    if (i==42 || i==43) return i==42?@"Previous month":@"Next month";
     return i<42?[[first addTimeInterval:i*86400] descriptionWithCalendarFormat:@"%A, %B %d, %Y"]:nil;
 }
-- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i { return i<42?[self cell:i+14]:NSZeroRect; }
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i { return i<42?[self cell:i+14]:i==42?[self cell:0]:i==43?[self cell:6]:NSZeroRect; }
 - (NSUInteger)lumenAccessibilityFocusIndex { return [cursor dayOfCommonEra]-[first dayOfCommonEra]; }
 - (NSIndexSet *)lumenAccessibilitySelection { return [NSIndexSet indexSetWithIndex:[self lumenAccessibilityFocusIndex]]; }
 - (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
     if (i>=42) return NO;
-    [self moveTo:[first addTimeInterval:i*86400]];
+    NSCalendarDate *day=[first addTimeInterval:i*86400];
+    if ([day yearOfCommonEra]<1 || [day yearOfCommonEra]>9999) return NO;
+    [self moveTo:day];
     return YES;
 }
 - (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
     return [indexes count]==1 && [self lumenAccessibilityFocusAtIndex:[indexes firstIndex]];
 }
 - (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    if (i==42 || i==43) { [self page:i==42?-1:1]; return YES; }
     if (![self lumenAccessibilityFocusAtIndex:i]) return NO;
     [self finish:YES]; return YES;
 }

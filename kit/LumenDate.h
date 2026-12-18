@@ -33,6 +33,13 @@ static inline NSDateFormatter *LMCivilFormatter(void) {
 static inline NSCalendarDate *LMParseCivilDay(NSString *input) {
     NSString *s=[input stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     int y,m,d,n=0;
+    if ([s length]==10 && [s characterAtIndex:4]=='-' && [s characterAtIndex:7]=='-') {
+        for (NSUInteger i=0;i<10;i++) {
+            if (i==4 || i==7) continue;
+            unichar ch=[s characterAtIndex:i];
+            if (ch<'0' || ch>'9') return nil;
+        }
+    }
     if ([s length]==10 && sscanf([s UTF8String],"%4d-%2d-%2d%n",&y,&m,&d,&n)==3 && n==10)
         return LMCivilDay(y,m,d);
     NSDateFormatter *formatter=LMCivilFormatter();
@@ -72,6 +79,7 @@ static inline NSString *LMUTCOffset(NSCalendarDate *date) {
     id target;
     SEL action;
     NSRect panel;
+    CGFloat slot;
 }
 - (void)openFrom:(NSView *)view day:(NSCalendarDate *)day target:(id)owner action:(SEL)selector;
 - (NSCalendarDate *)civilDay;

@@ -4,6 +4,7 @@
 int main(void) {
     NSAutoreleasePool *pool=[NSAutoreleasePool new];
     NSTimeZone *zone=[NSTimeZone timeZoneWithName:@"America/Toronto"];
+    assert(!LMParseCivilDay(@"2026-+1-02") && !LMParseCivilDay(@"2026- 1-02"));
     assert(!LMParseCivilDay(@"2025-02-29") && !LMParseCivilDay(@"2026-03-08x"));
     NSCalendarDate *day=LMParseCivilDay(@"2026-03-08");
     assert(day && [LMParseCivilDay([LMCivilFormatter() stringFromDate:day]) isEqual:day]);
