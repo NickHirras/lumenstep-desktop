@@ -190,6 +190,11 @@ static const double LMSpringCompression = 0.06;
 static const double LMClipboardPulseAlphaIncrement = 0.12;
 static const double LMClipboardHistoryEntries = 20;
 static const double LMClipboardHistoryEntryBytes = 65536;
+static const double LMClipboardImageBytes = 16777216;
+static const double LMClipboardImagePixels = 24000000;
+static const double LMClipboardImageEdge = 16384;
+static const double LMClipboardHistoryImageBytes = 50331648;
+static const double LMClipboardImageTransfers = 2;
 
 typedef struct { double milliseconds, x1, y1, x2, y2; } LMMotionSpec;
 static const LMMotionSpec LMMotionPress = {80, 0.2, 0, 0, 1};

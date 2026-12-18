@@ -39,6 +39,7 @@ if [[ $1 == native ]]; then
     # The minimal shell package must be usable without the Preview package.
     test "$(command -v lumen-capture)" = /usr/bin/lumen-capture
     test -x "$root/opt/LumenClipboard.app/clipboard-seat"
+    test -x "$root/opt/LumenClipboard.app/clipboard-preview"
     test -x "$root/opt/LumenClipboard.app/LumenClipboard"
     test -x "$root/opt/LumenClip.app/LumenClip"
     test -r "$root/opt/LumenClip.app/Resources/clip.py"
@@ -52,6 +53,7 @@ import subprocess, sys
 root = Path('/usr/lib/lumenstep')
 sys.path.insert(0, str(root/'desktop'))
 import clipboard, status_controls
+import struct
 from capture import Capture, GLib
 
 service = Capture(object(), root, '')
@@ -71,6 +73,9 @@ assert proc.poll() == 0
 image = Path(proc.stdout.read().strip()).read_bytes()
 assert image.startswith(b'\x89PNG')
 assert subprocess.check_output(['wl-paste', '-n', '-t', 'image/png'], stdin=subprocess.DEVNULL, timeout=3) == image
+decoder = root / 'opt/LumenClipboard.app/clipboard-preview'
+preview = subprocess.check_output([decoder, 'image/png'], input=image, timeout=5)
+assert struct.unpack('=II', preview[:8]) == (128, 96) and preview[8:].startswith(b'\x89PNG')
 service.shutdown()
 PY
     lumen-editor &

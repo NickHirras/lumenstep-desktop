@@ -664,7 +664,7 @@ class Settings:
                     inputs=self.inputs.snapshot() if self.inputs else {},
                     seat=SEAT, accounts=self.online.enabled, online=self.online.snapshot(),
                     note=self.note, notePage=self.note_page, defaults=self.defaults,
-                    clipboard=dict(enabled=history.enabled, available=history.available, error=history.error) if history else {},
+                    clipboard=dict(enabled=history.enabled, images=history.images, available=history.available, error=history.error) if history else {},
                     notifications=self.notification_preferences(), canUndo=bool(self.undo), canRedo=bool(self.redo),
                     brightness=(state['backlight'] or {}).get('percent'),
                     lid=power.format_lid(state['lid']), battery=power.format_battery(state['battery']),
@@ -934,6 +934,8 @@ class Settings:
                 self.edit(key, value, before)
             elif key == 'clipboard':
                 self.desktop.clipboard.set_enabled(value)
+            elif key == 'clipboard.images':
+                self.desktop.clipboard.set_images(value)
             elif key == 'clipboard.show':
                 self.desktop.clipboard.show()
             elif key.startswith('accounts.'):

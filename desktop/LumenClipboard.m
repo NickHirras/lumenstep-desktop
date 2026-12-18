@@ -22,7 +22,7 @@ static ssize_t exchange(char action, uint64_t key, void *reply, size_t size) {
 @interface ClipList : LMRowList {
 @public
     NSMutableArray *keys;
-    NSMutableDictionary *texts;
+    NSMutableDictionary *texts, *thumbnails, *details;
     NSUInteger current;
 }
 @end
@@ -86,10 +86,12 @@ static NSArray *preview(NSString *s) {
 }
 
 @implementation ClipList
-- (NSString *)accessibilityLabel { return @"Copied text"; }
+- (NSString *)accessibilityLabel { return @"Clipboard items"; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i>=[keys count]) return nil;
     NSString *s=[texts objectForKey:[keys objectAtIndex:i]];
+    NSString *detail=[details objectForKey:[keys objectAtIndex:i]];
+    if (detail) return [NSString stringWithFormat:@"%@, %@",s,detail];
     unsigned color;
     return [NSString stringWithFormat:@"%@, %@",summary(s,&color),[preview(s) componentsJoinedByString:@" "]];
 }
@@ -123,12 +125,27 @@ static NSArray *preview(NSString *s) {
         if (!NSIntersectsRect(row,dirty)) continue;
         [self drawSelectionForRow:i inRect:NSInsetRect(row,LMSpace1,1)];
         NSString *s=[texts objectForKey:[keys objectAtIndex:i]];
-        NSArray *lines=preview(s);
+        NSString *key=[keys objectAtIndex:i];
+        NSImage *image=[thumbnails objectForKey:key];
+        NSArray *lines=image ? [NSArray arrayWithObject:s] : preview(s);
         unsigned color=0;
-        NSString *detail=summary(s,&color);
+        NSString *detail=image ? [details objectForKey:key] : summary(s,&color);
         CGFloat x=LMSpace4, y=NSMinY(row)+LMSpace3;
         CGFloat width=NSWidth(row)-2*x;
-        if ([detail isEqual:@"Color"]) {
+        if (image) {
+            NSRect tile=NSMakeRect(x,NSMinY(row)+LMSpace2,LMSpace9+LMSpace6,LMSpace9);
+            NSSize size=[image size];
+            CGFloat scale=MIN(NSWidth(tile)/size.width,NSHeight(tile)/size.height);
+            NSRect dest=NSMakeRect(round(NSMidX(tile)-size.width*scale/2),
+                round(NSMidY(tile)-size.height*scale/2),MAX(1,round(size.width*scale)),MAX(1,round(size.height*scale)));
+            LMFill(tile,p.controlBg,LMRadiusControl);
+            [NSGraphicsContext saveGraphicsState];
+            [[NSBezierPath bezierPathWithRoundedRect:tile xRadius:LMRadiusControl yRadius:LMRadiusControl] addClip];
+            [image drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver
+                fraction:1 respectFlipped:YES hints:nil];
+            [NSGraphicsContext restoreGraphicsState];
+            x=NSMaxX(tile)+LMSpace3; width=NSWidth(row)-x-LMSpace4;
+        } else if ([detail isEqual:@"Color"]) {
             NSRect chip=NSMakeRect(x,y,LMSpace8,LMSpace8);
             NSBezierPath *shape=[NSBezierPath bezierPathWithRoundedRect:chip xRadius:LMRadiusControl yRadius:LMRadiusControl];
             [LMRawColor(color) set]; [shape fill]; [LMColorBorder() set]; [shape stroke];
@@ -168,11 +185,22 @@ static NSArray *preview(NSString *s) {
     BOOL any=count>0;
     [countLabel setStringValue:[NSString stringWithFormat:@"%lu %@",(unsigned long)count,
         count==1 ? @"item" : @"items"]];
+    BOOL image=any && [list->thumbnails objectForKey:[list->keys objectAtIndex:list->current]];
+    NSString *title=image ? @"Copy Image" : mode=='P' ? @"Paste" : @"Copy";
+    NSRect button=[primary frame];
+    button.size.width=image ? 128 : 96;
+    button.origin.x=NSWidth([self bounds])-LMSpace4-button.size.width;
+    [primary setFrame:button];
+    [primary configure:title label:title selected:NO palette:LMPaletteCurrent()];
+    [copyButton setHidden:image];
+    [primary setNextKeyView:image ? remove : (copyButton ?: remove)];
+    [hint setStringValue:image ? @"Copy, then paste in an app that accepts images." :
+        mode=='P' ? @"Paste once without changing the clipboard." : @"Paste in the app with its usual shortcut."];
     [remove setEnabled:any]; [primary setEnabled:any]; [copyButton setEnabled:any];
     [clear setEnabled:[list->texts count]>0];
     [empty setHidden:any];
     [empty setStringValue:[list->texts count] ? @"No matches. Try another word." :
-        @"Copy or cut some text, then press Super+V to find it here."];
+        @"Copy something, then press Super+V to find it here."];
 }
 - (void)filter:(NSUInteger)index {
     NSString *query=[search stringValue];
@@ -182,6 +210,9 @@ static NSArray *preview(NSString *s) {
     NSArray *ordered=[[list->texts allKeys] sortedArrayUsingSelector:@selector(compare:)];
     for (NSString *key in [ordered reverseObjectEnumerator]) {
         NSString *s=[list->texts objectForKey:key];
+        NSString *detail=[list->details objectForKey:key];
+        if (detail) s=[NSString stringWithFormat:@"%@ %@ photo screenshot %@",s,detail,
+            [s hasPrefix:@"JPEG"] ? @"jpg" : @""];
         if (![query length] || [s rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound)
             [list->keys addObject:key];
     }
@@ -229,7 +260,8 @@ static NSArray *preview(NSString *s) {
         if (![list->keys count]) return;
         selected=[list->keys objectAtIndex:list->current];
         key=[selected longLongValue];
-        action=sender && sender==remove ? 'D' : sender && sender==copyButton ? 'C' : mode;
+        action=sender && sender==remove ? 'D' :
+            ((sender && sender==copyButton) || [list->thumbnails objectForKey:selected]) ? 'C' : mode;
     }
     char result=0;
     exchange(action,key,&result,1);
@@ -243,8 +275,10 @@ static NSArray *preview(NSString *s) {
         return;
     }
     if (action=='D' || action=='A') {
-        if (action=='D') [list->texts removeObjectForKey:selected];
-        else [list->texts removeAllObjects];
+        for (NSMutableDictionary *map in [NSArray arrayWithObjects:list->texts,list->details,list->thumbnails,nil]) {
+            if (action=='D') [map removeObjectForKey:selected];
+            else [map removeAllObjects];
+        }
         [self filter:list->current];
         [[self window] makeFirstResponder:search];
     } else [self close];
@@ -277,13 +311,14 @@ static NSArray *preview(NSString *s) {
     return NO;
 }
 - (void)build:(char)state {
-    mode=state;
+    mode=state=='T' ? '0' : state;
     CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]), inset=LMSpace4, width=w-2*inset;
     if (mode=='0' || mode=='X') {
-        heading=[self label:mode=='0' ? @"Use copied text again" : @"History is unavailable"
+        heading=[self label:mode=='0' ? @"Reuse what you copy" : @"History is unavailable"
             frame:NSMakeRect(inset,inset,width,LMSizeTarget) heading:YES];
         hint=[self label:mode=='0'
-            ? @"Keep the last 20 pieces of text you copy or cut. Press Super+V to find them until you lock the screen or log out.\n\nPasswords and other secrets can appear if an app doesn’t mark them as private."
+            ? [NSString stringWithFormat:@"Remember up to 20 %@ in memory until you lock or log out. Change this in Settings → Clipboard.\n\nCopies can include passwords and other unmarked secrets.",
+                state=='T' ? @"text copies" : @"text and image copies"]
             : @"This desktop can’t read the clipboard. You can still use Copy and Paste in your apps."
             frame:NSMakeRect(inset,LMSpace9,width,h-LMSpace9-LMSpace10) heading:NO];
         primary=[self button:mode=='0' ? @"Enable Clipboard History" : @"Close"
@@ -291,32 +326,46 @@ static NSArray *preview(NSString *s) {
         [[self window] makeFirstResponder:primary];
         return;
     }
-    heading=[self label:@"Search copied text" frame:NSMakeRect(inset,LMSpace3,width-90,LMTypeBodyHeight) heading:YES];
+    heading=[self label:@"Search clipboard" frame:NSMakeRect(inset,LMSpace3,width-90,LMTypeBodyHeight) heading:YES];
     countLabel=[self label:@"" frame:NSMakeRect(w-inset-90,inset,90,LMTypeLabelHeight) heading:NO];
     [countLabel setAlignment:NSRightTextAlignment];
     search=[[[LMBarField alloc] initWithFrame:NSMakeRect(inset,LMSpace8,width,LMSizeRow)] autorelease];
-    [search setFont:LMFont(LMTypeBodySize,NO)]; [search setToolTip:@"Search copied text"];
-    [[search cell] setPlaceholderString:@"Search copied text"];
+    [search setFont:LMFont(LMTypeBodySize,NO)]; [search setToolTip:@"Search clipboard"];
+    [[search cell] setPlaceholderString:@"Search clipboard"];
     [search setDelegate:self]; [self addSubview:search];
     scroll=[[[LMScrollView alloc] initWithFrame:NSMakeRect(inset,LMSpace10+LMSpace6,width,h-220)] autorelease];
     [scroll setBorderType:NSNoBorder]; [scroll setHasVerticalScroller:YES]; [scroll setDrawsBackground:NO];
     [scroll setVerticalLineScroll:LMSpace10];
     list=[[ClipList alloc] initWithFrame:NSZeroRect];
     list->keys=[NSMutableArray new]; list->texts=[NSMutableDictionary new];
+    list->thumbnails=[NSMutableDictionary new]; list->details=[NSMutableDictionary new];
     [scroll setDocumentView:list]; [self addSubview:scroll];
     empty=[self label:@"" frame:NSInsetRect([scroll frame],inset,inset) heading:NO];
     for (NSUInteger i=0;i<LMClipboardHistoryEntries;i++) {
-        struct { uint64_t id; char text[65536]; } packet;
+        struct { uint64_t id, format, bytes; unsigned char data[65536]; } packet;
         ssize_t n=exchange('L',i,&packet,sizeof(packet));
-        if (n<=sizeof(packet.id)) break;
+        n-=offsetof(__typeof__(packet),data);
+        if (n<=0) break;
         NSString *key=[NSString stringWithFormat:@"%020llu",(unsigned long long)packet.id];
-        NSString *value=[[[NSString alloc] initWithBytes:packet.text length:n-sizeof(packet.id)
-                              encoding:NSUTF8StringEncoding] autorelease];
-        if (value) [list->texts setObject:value forKey:key];
+        if (packet.format) {
+            uint32_t dimensions[2];
+            if (n<=sizeof(dimensions)) continue;
+            memcpy(dimensions,packet.data,sizeof(dimensions));
+            NSData *data=[NSData dataWithBytes:packet.data+sizeof(dimensions) length:n-sizeof(dimensions)];
+            NSImage *thumb=[[[NSImage alloc] initWithData:data] autorelease];
+            if (!thumb || ![thumb isValid] || [thumb size].width<=0 || [thumb size].height<=0) continue;
+            NSString *size=packet.bytes>=1048576 ? [NSString stringWithFormat:@"%.1f MiB",packet.bytes/1048576.] :
+                [NSString stringWithFormat:@"%.0f KiB",ceil(packet.bytes/1024.)];
+            [list->texts setObject:packet.format==1 ? @"PNG image" : @"JPEG image" forKey:key];
+            [list->details setObject:[NSString stringWithFormat:@"%u × %u   ·   %@",dimensions[0],dimensions[1],size] forKey:key];
+            [list->thumbnails setObject:thumb forKey:key];
+        } else {
+            NSString *value=[[[NSString alloc] initWithBytes:packet.data length:n encoding:NSUTF8StringEncoding] autorelease];
+            if (value) [list->texts setObject:value forKey:key];
+        }
         newest=MAX(newest,packet.id);
     }
-    hint=[self label:mode=='P' ? @"Paste once without changing the clipboard." :
-        @"Paste in the app with its usual shortcut." frame:NSMakeRect(inset,h-124,width,LMSizeTouchTarget) heading:NO];
+    hint=[self label:@"" frame:NSMakeRect(inset,h-124,width,LMSizeTouchTarget) heading:NO];
     remove=[self button:@"Delete" x:inset y:h-88 width:80 main:NO];
     if (mode=='P') copyButton=[self button:@"Copy" x:w-inset-180 y:h-88 width:80 main:NO];
     primary=[self button:mode=='P' ? @"Paste" : @"Copy" x:w-inset-96 y:h-88 width:96 main:YES];
@@ -343,14 +392,14 @@ static NSArray *preview(NSString *s) {
     CGFloat w=info[1] ?: NSWidth(screen), h=info[2] ?: NSHeight(screen);
     h-=LMSizePanel+LMSizeHeader+LMSizeDockSlot+2*LMSizeDockMargin;
     NSRect r=NSMakeRect(0,0,MIN(LMLayoutListMax,w-LMSpace4),
-        state=='0'||state=='X' ? 248 : MAX(286,MIN(540,h)));
+        state=='0'||state=='T'||state=='X' ? 268 : MAX(286,MIN(540,h)));
     PickerWindow *window=[[PickerWindow alloc] initWithContentRect:r
         styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Clipboard History"];
     Picker *picker=[[Picker alloc] initWithFrame:r];
     [window setContentView:picker]; [window setDelegate:picker];
     NSMenu *menu=LMUtilityMenu([[NSProcessInfo processInfo] processName],@"History",YES);
-    [[menu addItemWithTitle:@"Search Copied Text" action:@selector(find:) keyEquivalent:@"f"] setTarget:picker];
+    [[menu addItemWithTitle:@"Search Clipboard" action:@selector(find:) keyEquivalent:@"f"] setTarget:picker];
     [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"Clipboard History"];
     [window center]; [window makeKeyAndOrderFront:nil];
     [picker build:state];

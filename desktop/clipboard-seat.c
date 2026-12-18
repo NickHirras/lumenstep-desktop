@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glib-unix.h>
+#include <gio/gio.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stddef.h>
@@ -29,7 +30,9 @@ static struct wl_seat *seat;
 static struct zwlr_data_control_manager_v1 *manager;
 static struct zwlr_data_control_device_v1 *device;
 static struct zwlr_data_control_offer_v1 *offer;
-static char *mime, *lock_path;
+static char *mime, *lock_path, *preview_path;
+static const char *image_type;
+static gboolean images, offers_image, text_only;
 static gboolean excluded, own_offer, enabled, locked, initial = TRUE;
 static char **picker_argv;
 static int picker = -1, destination = -1;
@@ -43,21 +46,24 @@ static GQueue entries, pending;
 struct entry {
     guint64 id;
     GBytes *bytes;
+    const char *image;
+    GBytes *preview;
 };
 
 static void forget(void *item) {
     struct entry *e = item;
     g_bytes_unref(e->bytes);
+    g_clear_pointer(&e->preview, g_bytes_unref);
     g_free(e);
 }
 
-static void remember(GBytes *bytes, guint64 id) {
+static void remember(GBytes *bytes, guint64 id, const char *image, GBytes *preview) {
     gsize n;
     const char *s = g_bytes_get_data(bytes, &n);
-    if (!n || !g_utf8_validate(s, n, NULL)) return;
+    if (!n || (image ? !images || !preview : !g_utf8_validate(s, n, NULL))) return;
     for (GList *l = entries.head; l; l = l->next) {
         struct entry *e = l->data;
-        if (g_bytes_equal(bytes, e->bytes)) {
+        if (image == e->image && g_bytes_equal(bytes, e->bytes)) {
             e->id = id;
             g_queue_unlink(&entries, l);
             g_queue_push_head_link(&entries, l);
@@ -65,8 +71,20 @@ static void remember(GBytes *bytes, guint64 id) {
         }
     }
     struct entry *e = g_new(struct entry, 1);
-    *e = (struct entry){ id, g_bytes_ref(bytes) };
+    *e = (struct entry){ id, g_bytes_ref(bytes), image, preview ? g_bytes_ref(preview) : NULL };
     g_queue_push_head(&entries, e);
+    // Evict old images before unrelated text if only the byte budget is full.
+    gsize total = 0;
+    for (GList *l = entries.head, *next; l; l = next) {
+        next = l->next;
+        struct entry *old = l->data;
+        if (!old->image) continue;
+        total += g_bytes_get_size(old->bytes);
+        if (total > LMClipboardHistoryImageBytes) {
+            forget(old);
+            g_queue_delete_link(&entries, l);
+        }
+    }
     if (entries.length > LMClipboardHistoryEntries) forget(g_queue_pop_tail(&entries));
 }
 
@@ -77,6 +95,9 @@ struct transfer {
     guint watch, timeout;
     guint64 id;
     GByteArray *data;
+    const char *image;
+    GBytes *bytes, *preview;
+    GSubprocess *decoder;
     gboolean done;
 };
 
@@ -90,12 +111,24 @@ static void stop_read(struct transfer *t) {
 
 static void complete(struct transfer *t, gboolean success) {
     stop_read(t);
-    if (!success) g_byte_array_set_size(t->data, 0);
+    if (t->decoder) {
+        g_subprocess_force_exit(t->decoder);
+        g_clear_object(&t->decoder);
+    }
+    if (t->data) {
+        if (success) t->bytes = g_byte_array_free_to_bytes(t->data);
+        else g_byte_array_unref(t->data);
+        t->data = NULL;
+    }
+    if (!success) {
+        g_clear_pointer(&t->bytes, g_bytes_unref);
+        g_clear_pointer(&t->preview, g_bytes_unref);
+    }
     t->done = TRUE;
     while ((t = g_queue_peek_head(&pending)) && t->done) {
-        GBytes *bytes = g_byte_array_free_to_bytes(t->data);
-        if (enabled && !locked) remember(bytes, t->id);
-        g_bytes_unref(bytes);
+        if (t->bytes && enabled && !locked) remember(t->bytes, t->id, t->image, t->preview);
+        g_clear_pointer(&t->bytes, g_bytes_unref);
+        g_clear_pointer(&t->preview, g_bytes_unref);
         g_free(g_queue_pop_head(&pending));
     }
 }
@@ -110,18 +143,50 @@ static gboolean expire(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+// A late reply from a purged or expired decoder cannot resurrect an entry.
+static void decoded(GObject *child, GAsyncResult *result, gpointer unused) {
+    GBytes *preview = NULL;
+    gboolean ok = g_subprocess_communicate_finish(G_SUBPROCESS(child), result, &preview, NULL, NULL)
+        && g_subprocess_get_successful(G_SUBPROCESS(child)) && preview
+        && g_bytes_get_size(preview) > 8 && g_bytes_get_size(preview) <= 65536;
+    for (GList *l = pending.head; l; l = l->next) {
+        struct transfer *t = l->data;
+        if ((GObject *)t->decoder != child) continue;
+        g_clear_object(&t->decoder);
+        if (ok) t->preview = g_bytes_ref(preview);
+        complete(t, ok);
+        break;
+    }
+    g_clear_pointer(&preview, g_bytes_unref);
+}
+
+static void decode(struct transfer *t) {
+    stop_read(t);
+    t->bytes = g_byte_array_free_to_bytes(t->data);
+    t->data = NULL;
+    t->decoder = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+        G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL, preview_path, t->image, NULL);
+    if (!t->decoder) { complete(t, FALSE); return; }
+    t->timeout = g_timeout_add(4500, expire, t);
+    g_subprocess_communicate_async(t->decoder, t->bytes, NULL, decoded, NULL);
+}
+
 static gboolean read_offer(int fd, GIOCondition flags, gpointer data) {
     struct transfer *t = data;
     guint8 buffer[8192];
-    for (;;) {
+    gsize limit = t->image ? LMClipboardImageBytes : LMClipboardHistoryEntryBytes;
+    // Give lock and preference events a chance to run during large copies.
+    for (unsigned i = 0; i < 32; ++i) {
         ssize_t n = read(fd, buffer, sizeof(buffer));
         if (n < 0 && (errno == EAGAIN || errno == EINTR)) return G_SOURCE_CONTINUE;
-        if (n <= 0 || t->data->len + n > LMClipboardHistoryEntryBytes) {
-            complete(t, n == 0);
+        if (n <= 0 || t->data->len + n > limit) {
+            if (!n && t->image && t->data->len) decode(t);
+            else complete(t, n == 0);
             return G_SOURCE_REMOVE;
         }
         g_byte_array_append(t->data, buffer, n);
     }
+    return G_SOURCE_CONTINUE;
 }
 
 static void offered(void *ctx, struct zwlr_data_control_offer_v1 *item, const char *type) {
@@ -129,11 +194,18 @@ static void offered(void *ctx, struct zwlr_data_control_offer_v1 *item, const ch
     if (!strcmp(lower, OWN)) own_offer = TRUE;
     const char *blocked[] = { OWN, "sensitive", "password", "private", "secret", "concealed",
         "transient", "exclude", "no-history", "nohistory", "no-store", "ignore",
-        "text/uri-list", "image/", "copied-files", "file-list", "x-kde-cutselection", NULL };
+        "text/uri-list", "copied-files", "file-list", "x-kde-cutselection", NULL };
     for (int i = 0; blocked[i]; ++i)
         if (strstr(lower, blocked[i])) excluded = TRUE;
-    if (!strcmp(lower, UTF8) || !strcmp(lower, "text/plain; charset=utf-8") ||
-        (!mime && (!strcmp(lower, "text/plain") || !strcmp(lower, "utf8_string")))) {
+    if (g_str_has_prefix(lower, "image/")) {
+        offers_image = TRUE;
+        if (!strcmp(lower, "image/png") || (!image_type && !strcmp(lower, "image/jpeg"))) {
+            image_type = !strcmp(lower, "image/png") ? "image/png" : "image/jpeg";
+            g_free(mime);
+            mime = g_strdup(type);
+        }
+    } else if (!image_type && (!strcmp(lower, UTF8) || !strcmp(lower, "text/plain; charset=utf-8") ||
+        (!mime && (!strcmp(lower, "text/plain") || !strcmp(lower, "utf8_string"))))) {
         g_free(mime);
         mime = g_strdup(type);
     }
@@ -144,7 +216,8 @@ static void created(void *ctx, struct zwlr_data_control_device_v1 *dev,
                     struct zwlr_data_control_offer_v1 *item) {
     static const struct zwlr_data_control_offer_v1_listener events = {offered};
     g_clear_pointer(&mime, g_free);
-    own_offer = excluded = FALSE;
+    image_type = NULL;
+    offers_image = own_offer = excluded = FALSE;
     zwlr_data_control_offer_v1_add_listener(item, &events, NULL);
 }
 
@@ -155,17 +228,25 @@ static void selected(void *ctx, struct zwlr_data_control_device_v1 *dev,
     selection_id = item && own_offer ? published_id : 0;
     if (!item || initial || !enabled || locked || excluded || !mime ||
         g_file_test(lock_path, G_FILE_TEST_EXISTS)) return;
+    if (offers_image) {
+        if (!images || !image_type) return;  // Never collect fallback text.
+        unsigned count = 0;
+        for (GList *l = pending.head; l; l = l->next)
+            if (((struct transfer *)l->data)->image) ++count;
+        if (count >= LMClipboardImageTransfers) return;
+    }
     int pipefd[2];
     if (pipe2(pipefd, O_CLOEXEC)) return;
     if (pending.length >= LMClipboardHistoryEntries) complete(pending.head->data, FALSE);
     struct transfer *t = g_new0(struct transfer, 1);
     selection_id = t->id = ++sequence;
+    t->image = image_type;
     t->fd = pipefd[0];
     t->data = g_byte_array_new();
     g_queue_push_tail(&pending, t);
     fcntl(t->fd, F_SETFL, O_NONBLOCK);
     t->watch = g_unix_fd_add(t->fd, READABLE, read_offer, t);
-    t->timeout = g_timeout_add(1500, expire, t);
+    t->timeout = g_timeout_add(t->image ? 5000 : 1500, expire, t);
     zwlr_data_control_offer_v1_receive(item, mime, pipefd[1]);
     close(pipefd[1]);
 }
@@ -210,7 +291,7 @@ static gboolean write_ready(int fd, GIOCondition flags, gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
-static void send_text(void *ctx, struct zwlr_data_control_source_v1 *source,
+static void send_copy(void *ctx, struct zwlr_data_control_source_v1 *source,
                       const char *type, int fd) {
     if (writers >= 8 || (!strcmp(type, OWN)) || fcntl(fd, F_SETFL, O_NONBLOCK)) {
         close(fd);
@@ -221,7 +302,7 @@ static void send_text(void *ctx, struct zwlr_data_control_source_v1 *source,
     w->fd = fd;
     w->bytes = g_bytes_ref(ctx);
     w->watch = g_unix_fd_add(fd, G_IO_OUT|G_IO_HUP|G_IO_ERR, write_ready, w);
-    w->timeout = g_timeout_add(1500, close_writer, w);
+    w->timeout = g_timeout_add(g_str_has_prefix(type, "image/") ? 5000 : 1500, close_writer, w);
 }
 
 static void cancelled(void *ctx, struct zwlr_data_control_source_v1 *source) {
@@ -229,12 +310,15 @@ static void cancelled(void *ctx, struct zwlr_data_control_source_v1 *source) {
     zwlr_data_control_source_v1_destroy(source);
 }
 
-static void publish(GBytes *bytes) {
-    static const struct zwlr_data_control_source_v1_listener events = {send_text, cancelled};
+static void publish(struct entry *e) {
+    static const struct zwlr_data_control_source_v1_listener events = {send_copy, cancelled};
     struct zwlr_data_control_source_v1 *source = zwlr_data_control_manager_v1_create_data_source(manager);
-    zwlr_data_control_source_v1_add_listener(source, &events, g_bytes_ref(bytes));
-    zwlr_data_control_source_v1_offer(source, UTF8);
-    zwlr_data_control_source_v1_offer(source, "text/plain");
+    zwlr_data_control_source_v1_add_listener(source, &events, g_bytes_ref(e->bytes));
+    if (e->image) zwlr_data_control_source_v1_offer(source, e->image);
+    else {
+        zwlr_data_control_source_v1_offer(source, UTF8);
+        zwlr_data_control_source_v1_offer(source, "text/plain");
+    }
     zwlr_data_control_source_v1_offer(source, OWN);
     zwlr_data_control_device_v1_set_selection(device, source);
     if (wl_display_flush(display) < 0) _exit(1);
@@ -290,7 +374,7 @@ static gboolean picker_request(int fd, GIOCondition flags, gpointer data) {
     }
     guint64 key = g_ascii_strtoull(cmd + 1, NULL, 10);
     if (*cmd == '?') {
-        uint32_t state[] = {!device ? 'X' : !enabled ? '0' : destination >= 0 ? 'P' : 'C', width, height};
+        uint32_t state[] = {!device ? 'X' : !enabled ? (text_only ? 'T' : '0') : destination >= 0 ? 'P' : 'C', width, height};
         if (send(fd, state, sizeof(state), MSG_DONTWAIT) < 0) dismiss();
     } else if (*cmd == '1' || *cmd == '0') {
         if (!device || send(0, cmd, 1, MSG_DONTWAIT) != 1) reply('X');
@@ -302,8 +386,11 @@ static gboolean picker_request(int fd, GIOCondition flags, gpointer data) {
         if (!e) reply('.');
         else {
             gsize n;
-            void *s = (void *)g_bytes_get_data(e->bytes, &n);
-            struct iovec vec[] = {{&e->id, sizeof(e->id)}, {s, n}};
+            // Only the bounded preview (dimensions and thumbnail) reaches the UI.
+            void *s = (void *)g_bytes_get_data(e->preview ?: e->bytes, &n);
+            uint64_t header[] = {e->id, !e->image ? 0 : !strcmp(e->image, "image/png") ? 1 : 2,
+                                 g_bytes_get_size(e->bytes)};
+            struct iovec vec[] = {{header, sizeof(header)}, {s, n}};
             struct msghdr msg = {.msg_iov = vec, .msg_iovlen = 2};
             if (sendmsg(fd, &msg, MSG_DONTWAIT) < 0) dismiss();
         }
@@ -324,8 +411,8 @@ static gboolean picker_request(int fd, GIOCondition flags, gpointer data) {
                 g_queue_delete_link(&entries, l);
             } else if (*cmd == 'C') {
                 published_id = e->id;
-                publish(e->bytes);
-            } else if (*cmd == 'P' && destination >= 0) {
+                publish(e);
+            } else if (*cmd == 'P' && !e->image && destination >= 0) {
                 chosen = key;
                 reply('K');
                 picker_watch = 0;
@@ -403,7 +490,7 @@ static gboolean command(int fd, GIOCondition flags, gpointer data) {
         if (chosen && *cmd == 'Y' && !locked && !g_file_test(lock_path, G_FILE_TEST_EXISTS)) {
             for (GList *l = entries.head; l; l = l->next) {
                 struct entry *e = l->data;
-                if (e->id == chosen) {
+                if (!e->image && e->id == chosen) {
                     gsize n;
                     const char *s = g_bytes_get_data(e->bytes, &n);
                     send(destination, s, n, MSG_DONTWAIT);
@@ -417,8 +504,26 @@ static gboolean command(int fd, GIOCondition flags, gpointer data) {
         if (!locked && !g_file_test(lock_path, G_FILE_TEST_EXISTS) &&
             sscanf(cmd+1, "%d %u %u", &pid, &width, &height) == 3) open_picker(pid);
     } else {
-        if (*cmd == '1' && !enabled) drain_seat();
-        enabled = *cmd == '1' && device;
+        text_only = *cmd == 'T' || *cmd == '1';
+        gboolean include = *cmd == '2' && device;
+        if ((*cmd == '1' && !enabled) || (include && !images)) drain_seat();
+        enabled = (*cmd == '1' || include) && device;
+        if (enabled && images && !include) {
+            images = FALSE;
+            for (GList *l = pending.head; l; ) {
+                struct transfer *t = l->data;
+                if (!t->image) { l = l->next; continue; }
+                t->image = NULL;
+                complete(t, FALSE);
+                l = pending.head;
+            }
+            for (GList *l = entries.head, *next; l; l = next) {
+                next = l->next;
+                struct entry *e = l->data;
+                if (e->image) { forget(e); g_queue_delete_link(&entries, l); }
+            }
+        }
+        images = include;
         if (!enabled) { purge(); drop_target(); }
         if (picker >= 0) {
             if (setting_requested) {
@@ -470,6 +575,9 @@ static gboolean privacy(int fd, GIOCondition flags, gpointer data) {
 int main(int argc, char **argv) {
     if (argc < 2) return 1;
     picker_argv = argv+1;
+    char *dir = g_path_get_dirname(argv[0]);
+    preview_path = g_build_filename(dir, "clipboard-preview", NULL);
+    g_free(dir);
     setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0});
     signal(SIGPIPE, SIG_IGN);
     const char *runtime = g_getenv("LUMEN_RUN");

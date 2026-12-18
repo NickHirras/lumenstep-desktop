@@ -16,6 +16,7 @@ class Clipboard:
         self.profile = Path(os.getenv('XDG_CONFIG_HOME', Path.home()/'.config')) / 'lumenstep-clipboard'
         self.personal = personal
         self.enabled = self.available = False
+        self.images = True
         self.error = ''
         self.channel = None
         self.command = [str(root/'opt/LumenClipboard.app'/name)
@@ -27,7 +28,9 @@ class Clipboard:
             self.env['GNUSTEP_CONFIG_FILE'] = str(root/'runtime.conf')
         if personal:
             try:
-                self.enabled = self.profile.read_bytes() == b'on\n'
+                profile = self.profile.read_bytes()
+                self.enabled = profile in (b'on\n', b'on-text\n')
+                self.images = profile in (b'on\n', b'off\n')
             except OSError:
                 pass
         try:
@@ -48,7 +51,7 @@ class Clipboard:
             return
         self.channel = parent
         GLib.io_add_watch(parent.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, self.receive)
-        self.send(b'1' if self.enabled else b'0')
+        self.send(self.mode())
 
     def send(self, command):
         try:
@@ -81,18 +84,30 @@ class Clipboard:
         self.desktop.settings.publish()
         return bool(event)
 
+    def mode(self):
+        if self.enabled:
+            return b'2' if self.images else b'1'
+        return b'0' if self.images else b'T'
+
+    def set_images(self, value):
+        if value not in (0, 1):
+            raise ValueError()
+        self.images = bool(value)
+        self.set_enabled(self.enabled)
+
     def set_enabled(self, value):
         if value not in (0, 1) or (value and not self.available):
             raise ValueError()
         self.error = ''
         try:
             if self.personal:
-                write(self.profile, b'on\n' if value else b'off\n')
+                on, off = (b'on\n', b'off\n') if self.images else (b'on-text\n', b'off-text\n')
+                write(self.profile, on if value else off)
         except OSError:
             self.error = 'Couldn’t save this setting. Check your home folder permissions.'
             value = False
         self.enabled = bool(value)
-        self.send(b'!' if self.error else b'1' if value else b'0')
+        self.send(b'!' if self.error else self.mode())
 
     def request(self, monitor, file, other, event):
         if file.get_basename() == self.trigger.name:

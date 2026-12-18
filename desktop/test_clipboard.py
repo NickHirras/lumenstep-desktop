@@ -28,6 +28,74 @@ class Clipboard(unittest.TestCase):
         subprocess.run(['wl-copy', '--type', 'text/plain', *extra], input=text.encode(), check=True)
         harness.pump(.07)
 
+    def image(self, data, mime='image/png'):
+        subprocess.run(['wl-copy', '--type', mime], input=data, check=True)
+        harness.pump(.35)
+
+    def read_image(self, mime='image/png'):
+        return subprocess.check_output(['wl-paste', '-n', '-t', mime], timeout=5)
+
+    def exercise_images(self):
+        self.desktop.clipboard.set_enabled(False)
+        self.desktop.clipboard.set_enabled(True)
+        harness.pump()
+        # The same CLI and Copy path used for a screenshot from Print Screen.
+        job = subprocess.Popen(['lumen-capture', 'screenshot', '--copy'], stdout=subprocess.PIPE)
+        harness.wait(lambda: job.poll() is not None, timeout=12)
+        self.assertEqual(job.returncode, 0)
+        capture = Path(job.stdout.read().decode().strip())
+        job.stdout.close()
+        screenshot = capture.read_bytes()
+        self.assertGreater(len(screenshot), 65536)
+        self.assertTrue(self.read_image() == screenshot)
+        capture.unlink()  # History retains pixels independently of the save folder.
+        photo = Path('/seed/Afterglow.png').read_bytes()
+        jpeg = subprocess.check_output(['convert', '/seed/Afterglow.png', 'jpeg:-'])
+        self.copy('Studio opening at 6 pm')
+        self.image(jpeg, 'image/jpeg')
+        self.copy('#FF795E')
+        self.image(screenshot)  # Duplicate moves to the top.
+        self.image(photo[:-18])  # Incomplete PNG and JPEG stay out.
+        self.image(jpeg[:100], 'image/jpeg')
+        self.copy('https://example.org/night-market')
+        self.show()
+        self.atspi('5 items')
+        self.keys('-k', 'Down')
+        self.atspi('Copy Image')
+        self.shot('images')
+        self.keys('1440')
+        self.atspi('1 item')
+        self.keys('-k', 'Return')
+        harness.wait(lambda: self.selected('LumenEditor'))
+        self.assertTrue(self.read_image() == screenshot)
+        # Verify a separate GTK clipboard consumer can actually paste the restored image.
+        from gi.repository import Gdk, Gtk
+        receiver = Gtk.Window(title='Image recipient')
+        receiver.show_all()
+        harness.wait(receiver.is_active)
+        pasted = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_image()
+        receiver.destroy()
+        harness.wait(lambda: self.selected('LumenEditor'))
+        self.assertIsNotNone(pasted)
+        self.assertEqual((pasted.get_width(), pasted.get_height()), (1440, 900))
+        self.show()
+        self.keys('image')
+        self.atspi('2 items')
+        self.shot('image-search')
+        self.keys('-k', 'Down', '-k', 'Return')
+        harness.wait(lambda: self.selected('LumenEditor'))
+        self.assertTrue(self.read_image('image/jpeg') == jpeg)
+        self.show()
+        self.keys('png')
+        self.keys('-k', 'Delete')
+        self.atspi('0 items')
+        self.keys('-k', 'Escape')
+        self.assertTrue(self.read_image('image/jpeg') == jpeg)
+        # Avoid contaminating the following text selection tests.
+        self.desktop.clipboard.set_enabled(False)
+        self.desktop.clipboard.set_enabled(True)
+        harness.pump()
+
     def clipboard_is(self, text):
         result = subprocess.check_output(['wl-paste', '-n'], timeout=2)
         self.assertTrue(result == text.encode(), 'Unexpected clipboard contents')
@@ -62,8 +130,9 @@ class Clipboard(unittest.TestCase):
         sources = []
         for mime in ('application/x-lumen-sensitive', 'x-kde-passwordManagerHint',
                      'application/x-private', 'org.nspasteboard.ConcealedType',
-                     'application/x-lumen-history', 'text/uri-list', 'image/png'):
-            source = subprocess.Popen(['/out/offer', mime], stdout=subprocess.PIPE)
+                     'application/x-lumen-history', 'text/uri-list', 'image/svg+xml'):
+            types = [mime] if mime == 'image/svg+xml' else ['image/png', mime, 'image/jpeg']
+            source = subprocess.Popen(['/out/offer', *types], stdout=subprocess.PIPE)
             self.assertEqual(source.stdout.read(1), b'!')
             source.stdout.close()
             sources.append(source)
@@ -96,6 +165,9 @@ class Clipboard(unittest.TestCase):
         self.desktop.open('Editor')
         harness.wait(lambda: self.selected('LumenEditor'))
         harness.pump(.6)
+        self.exercise_images()
+        for value in [first, 'https://example.org/gallery', '#156D82', 'Sunday brunch', address]:
+            self.copy(value)
         self.keys('replace this')
         self.keys('-M', 'ctrl', '-k', 'a', '-m', 'ctrl')
         self.clipboard_is(address)
@@ -133,11 +205,32 @@ class Clipboard(unittest.TestCase):
         harness.wait(lambda: self.selected('LumenSettings'))
         harness.pump(.5)
         self.shot('settings')
+        self.image(Path('/seed/Afterglow.png').read_bytes())
+        self.click(1114, 339)
+        harness.wait(lambda: not h.images and h.enabled)
+        self.show()
+        self.keys('png')
+        self.atspi('0 items')
+        self.keys('-k', 'Escape')
+        # Text-only mode must not even request an image with a text fallback.
+        source = subprocess.Popen(['/out/offer', 'image/png'], stdout=subprocess.PIPE)
+        self.assertEqual(source.stdout.read(1), b'!')
+        source.stdout.close()
+        harness.pump(.3)
+        self.assertFalse(Path('/tmp/requested').exists())
+        self.copy('text only')
+        self.assertEqual(source.wait(2), 0)
+        self.click(1114, 339)
+        harness.wait(lambda: h.images)
+        self.show()
+        self.keys('text only')
+        self.atspi('1 item')
+        self.keys('-k', 'Escape')
         self.click(1114, 244)
         harness.wait(lambda: not h.enabled)
         self.click(1114, 244)
         harness.wait(lambda: h.enabled)
-        self.click(825, 417)
+        self.click(825, 513)
         harness.wait(self.selected)
         self.atspi('0 items')
         self.click(894, 697)
@@ -145,6 +238,9 @@ class Clipboard(unittest.TestCase):
         h.personal = True  # The profile is still a disposable container home.
         h.set_enabled(True)
         self.assertEqual(h.profile.read_bytes(), b'on\n')
+        h.set_images(False)
+        self.assertEqual(h.profile.read_bytes(), b'on-text\n')
+        h.set_images(True)
         self.copy('unmarked private')
         private = Path(os.environ['XDG_RUNTIME_DIR'])/'clipboard-private'
         private.touch()
@@ -170,6 +266,7 @@ class Clipboard(unittest.TestCase):
         self.atspi('0 items')
         self.clipboard_is('sample 20')
         self.keys('-k', 'Escape')
+        self.image(Path('/seed/Afterglow.png').read_bytes())
         self.copy('erase on lock')
         self.show()
         self.keys('erase')
@@ -177,6 +274,7 @@ class Clipboard(unittest.TestCase):
         lock.touch()
         harness.wait(lambda: not self.selected())
         self.copy('during lock')
+        self.image(Path('/seed/Afterglow.png').read_bytes())
         h.show()
         harness.pump(.3)
         self.assertFalse(self.selected())
@@ -198,8 +296,11 @@ class Clipboard(unittest.TestCase):
         for value in [first, 'https://example.org/gallery', '#156D82', address]:
             self.copy(value)
         self.show()
+        self.keys('-k', 'Escape')
+        self.image(Path('/seed/Afterglow.png').read_bytes())
+        self.show()
         self.shot('dark-2x')
-        self.atspi('4 items')
+        self.atspi('5 items')
         self.keys('-k', 'Escape')
         self.assertEqual(h.profile.read_bytes(), b'on\n')
         self.assertFalse(any(b'Studio opening' in f.read_bytes() for f in Path('/out').glob('*.log')))

@@ -93,7 +93,7 @@ RUN mkdir -p /opt/LumenMenus.bundle/Resources && \
 RUN useradd -m -u 1000 lumen
 COPY --from=native /native/out/labwc /opt/lumen/labwc-native
 COPY --from=native /native/compat/labwc /opt/lumen/labwc-xwayland
-RUN apt-get update && apt-get install -y --no-install-recommends wl-clipboard gnupg curl ca-certificates dbus-bin dconf-gsettings-backend dconf-service gsettings-desktop-schemas xdg-desktop-portal xdg-desktop-portal-gtk
+RUN apt-get update && apt-get install -y --no-install-recommends libpng-dev libjpeg-dev wl-clipboard gnupg curl ca-certificates dbus-bin dconf-gsettings-backend dconf-service gsettings-desktop-schemas xdg-desktop-portal xdg-desktop-portal-gtk
 COPY --from=localhost/lumen-wayland:latest /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle
 COPY --from=localhost/lumen-wayland:latest /usr/local/bin/gpbs /opt/lumen/gpbs
 COPY desktop/LumenHeader.m desktop/
@@ -134,7 +134,7 @@ RUN bash terminal/build.sh && cp -r build/terminal/LumenTerminal.app /opt/
 COPY desktop/LumenSettings.m desktop/build-settings desktop/LumenCapture.m desktop/build-capture desktop/shutter.py desktop/
 RUN bash desktop/build-settings && bash desktop/build-capture && python3 desktop/shutter.py /opt/lumen/shutter.wav
 COPY --from=screencopy /tmp/lumen-screencopy /opt/lumen/lumen-screencopy
-COPY desktop/clipboard.py desktop/LumenClipboard.m desktop/build-clipboard desktop/clipboard-seat.c desktop/
+COPY desktop/clipboard.py desktop/LumenClipboard.m desktop/build-clipboard desktop/clipboard-seat.c desktop/clipboard-preview.c desktop/
 COPY wayland/wlr-data-control-unstable-v1.xml wayland/
 RUN bash desktop/build-clipboard
 COPY desktop/clip desktop/clip

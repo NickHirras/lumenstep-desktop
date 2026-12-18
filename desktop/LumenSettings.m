@@ -45,7 +45,7 @@ static const SettingsPage settingsPages[] = {
     {8, Personalization, @"Default Apps", @"Choose which applications open files and links",
      @"applications associations open with plain text pdf jpeg jpg png web links email browser files"},
 
-    {13, System, @"Clipboard", @"Find and reuse text you copied earlier", @"copy paste history memory super v"},
+    {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
     {6, System, @"Power", @"Battery, display brightness and sleep",
      @"battery suspend brightness lid sleep backlight energy"},
@@ -127,6 +127,7 @@ static const Destination destinations[]={
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
     {13,@"clipboard",@"Clipboard History",@"copy paste remember text super v"},
+    {13,@"clipboard.images",@"Remember Images",@"screenshot photo picture png jpeg"},
     {12,@"chime",@"Play a chime",@"sound alerts reminders"},
     {12,@"delivery",@"App delivery",@"panel history only off"},
     {9,@"accounts.consent",@"Add Google or DAV",@"drive cloud calendar contacts webdav caldav carddav"},
@@ -1970,9 +1971,12 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             NSDictionary *history=field(state,@"clipboard");
             NSSwitch *toggle=[self check:@"Clipboard History" key:@"clipboard" on:number(history,@"enabled")];
             [toggle setEnabled:number(history,@"available") || number(history,@"enabled")];
-            [self help:@"Keep the last 20 pieces of text you copy or cut on this computer. Super+V opens the list."];
+            [self help:@"Keep up to 20 copies in memory. Press Super+V to find them."];
+            NSSwitch *images=[self check:@"Remember Images" key:@"clipboard.images" on:number(history,@"images")];
+            [images setEnabled:number(history,@"available")];
+            [self help:@"Keep copied screenshots and photos. Turn off to forget images."];
             [self help:@"Passwords and other secrets can appear if an app doesn’t mark them as private."];
-            [self help:@"Locking the screen, logging out or turning this off clears the list. Your usual clipboard stays separate."];
+            [self help:@"Locking, logging out or turning off history clears the list. Your usual clipboard stays separate."];
             if (!number(history,@"available")) [self help:@"Clipboard access is unavailable. Open history to try again."];
             if ([text(history,@"error") length]) [self help:text(history,@"error")];
             [self buttons:[NSArray arrayWithObject:[self button:@"Open Clipboard History…" key:@"clipboard.show"]]];

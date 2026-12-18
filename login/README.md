@@ -64,7 +64,7 @@ Press **Print Screen** to take a screenshot or make a recording. Open it again t
 
 For scripts, [lumen-capture](../docs/capture-cli.md) uses the same session and save folders. Run `lumen-capture outputs` to list displays. Add `--copy` to a capture command to place the result on the clipboard. Commands leave your interactive choices alone.
 
-Press **Super+V** to enable and search [Clipboard History](../docs/clipboard.md). It remembers up to 20 plain-text copies in memory and clears on lock or logout. Images, file lists and copies marked sensitive stay out. Unmarked passwords can still appear.
+Press **Super+V** to enable and search [Clipboard History](../docs/clipboard.md). It remembers up to 20 text, PNG and JPEG copies in memory and clears on lock or logout. Turn off **Remember Images** in **System Settings → Clipboard** to keep only text. File lists and copies marked sensitive stay out. Unmarked passwords can still appear.
 
 ## Online Accounts
 

@@ -22,7 +22,8 @@ run=(podman run --rm --init --network=none --cpus=3 --userns=keep-id:uid=1000,gi
     xml=wayland/wlr-data-control-unstable-v1.xml
     wayland-scanner client-header "$xml" /tmp/control.h
     wayland-scanner private-code "$xml" /tmp/control.c
-    gcc -Wall -I/tmp desktop/clipboard-fixture.c /tmp/control.c -o /out/offer $(pkg-config --cflags --libs wayland-client glib-2.0)'
+    gcc -Wall -I/tmp desktop/clipboard-fixture.c /tmp/control.c -o /out/offer $(pkg-config --cflags --libs wayland-client gio-2.0)
+    /out/offer --limits'
 for renderer in ${LUMEN_CLIPBOARD_RENDERERS:-gtk appkit}; do
     "${run[@]}" -e LUMEN_SHELL_UI="$renderer" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
     -v "$out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
