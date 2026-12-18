@@ -54,11 +54,11 @@
 }
 
 - (void)installMainMenu {
-    NSMenu *mainMenu = [[[NSMenu alloc] initWithTitle:@"Music"] autorelease];
+    NSMenu *mainMenu = [[[NSMenu alloc] initWithTitle:@"Listen"] autorelease];
 
     // Music menu
-    NSMenu *appMenu = [[[NSMenu alloc] initWithTitle:@"Music"] autorelease];
-    [[mainMenu addItemWithTitle:@"Music" action:NULL keyEquivalent:@""] setSubmenu:appMenu];
+    NSMenu *appMenu = [[[NSMenu alloc] initWithTitle:@"Listen"] autorelease];
+    [[mainMenu addItemWithTitle:@"Listen" action:NULL keyEquivalent:@""] setSubmenu:appMenu];
     [self addItemTo:appMenu title:@"Import Music Folder…" action:@selector(importFolderPanel:) target:controller
       keyEquivalent:@"o" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
     [self addItemTo:appMenu title:@"Open Audio File…" action:@selector(openAudioFilePanel:) target:controller
@@ -73,7 +73,7 @@
     [self addItemTo:appMenu title:@"Export Playlist as PLS…" action:@selector(exportActivePlaylistPLS:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [appMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:appMenu title:@"Quit Music" action:@selector(terminate:) target:NSApp
+    [self addItemTo:appMenu title:@"Quit Listen" action:@selector(terminate:) target:NSApp
       keyEquivalent:@"q" modifierMask:NSCommandKeyMask];
 
     // Playback menu
@@ -120,6 +120,26 @@
     [self addItemTo:libMenu title:@"Rescan Library" action:@selector(rescanLibrary:) target:controller
       keyEquivalent:@"r" modifierMask:NSCommandKeyMask];
 
+    NSMenu *online = [[[NSMenu alloc] initWithTitle:@"Listen"] autorelease];
+    [[mainMenu addItemWithTitle:@"Browse" action:NULL keyEquivalent:@""] setSubmenu:online];
+    [self addItemTo:online title:@"Listen Now" action:@selector(goHome:) target:controller keyEquivalent:@"0" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Podcasts" action:@selector(goShows:) target:controller keyEquivalent:@"5" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Radio" action:@selector(goRadio:) target:controller keyEquivalent:@"6" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Downloads" action:@selector(goDownloads:) target:controller keyEquivalent:@"7" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Find Shows or Stations" action:@selector(findSources:) target:controller keyEquivalent:@"g" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Subscribe or Favorite" action:@selector(toggleSaved:) target:controller keyEquivalent:@"b" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Import OPML…" action:@selector(importShows:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Refresh Show" action:@selector(refreshShow:) target:controller keyEquivalent:@"u" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Download or Remove Episode" action:@selector(saveEpisode:) target:controller keyEquivalent:@"e" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Show Notes" action:@selector(episodeNotes:) target:controller keyEquivalent:@"y" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Auto-download Latest on Refresh" action:@selector(toggleAutomatic:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Remove Finished Downloads" action:@selector(toggleCleanup:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    [self addItemTo:online title:@"Cancel Task" action:@selector(cancelSource:) target:controller keyEquivalent:@"." modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Skip Back 15 Seconds" action:@selector(skipBack:) target:controller keyEquivalent:@"," modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Skip Forward 30 Seconds" action:@selector(skipAhead:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Cycle Podcast Speed" action:@selector(changeSpeed:) target:controller keyEquivalent:@"t" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Sleep Timer (30 Minutes)" action:@selector(sleepTimer:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+
     // View menu
     NSMenu *viewMenu = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
     [[mainMenu addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:viewMenu];
@@ -145,7 +165,10 @@
     [self addItemTo:queue title:@"Remove from Queue" action:@selector(removeEntry:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
     [self addItemTo:queue title:@"Undo Queue Change" action:@selector(undoQueue:) target:controller keyEquivalent:@"z" modifierMask:NSCommandKeyMask];
     [self addItemTo:queue title:@"Redo Queue Change" action:@selector(redoQueue:) target:controller keyEquivalent:@"z" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
-    [self addItemTo:viewMenu title:@"Show Music" action:@selector(raisePlayer:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    [self addItemTo:viewMenu title:@"Show Listen" action:@selector(raisePlayer:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    NSMenu *windows=[[[NSMenu alloc] initWithTitle:@"Window"] autorelease];
+    [[mainMenu addItemWithTitle:@"Window" action:NULL keyEquivalent:@""] setSubmenu:windows];
+    [self addItemTo:windows title:@"Activity" action:@selector(showTransfer:) target:controller keyEquivalent:@"" modifierMask:0];
     [NSApp setMainMenu:mainMenu];
 }
 

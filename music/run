@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Rootless Podman build and test runner for Lumen Music (LumenMusic.app).
+# Rootless Podman build and test runner for Listen (LumenListen.app).
 # Builds from localhost/lumen-desktop with a unique tag and -j2; zero host changes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,12 +15,12 @@ case "$mode" in
 esac
 
 if [[ $mode == test && ! -s build/Lumen.theme/Lumen ]]; then ./lumen build; fi
-image=localhost/lumen-music-work:latest
+image=localhost/lumen-listen-work:latest
 mkdir -p build/music
 
 podman build --jobs 2 -q -t "$image" -f music/Containerfile . >/dev/null
 
-# Compile LumenMusic.app (and test binary) inside disposable container
+# Compile LumenListen.app (and test binary) inside disposable container
 podman run --rm --network=none \
     -v "$PWD/music:/work/music:ro" \
     -v "$PWD/kit:/work/kit:ro" \
@@ -43,5 +43,5 @@ podman run --rm --init --network=none \
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
     -v "$PWD/build/music:/out" \
     -e LUMEN_MUSIC_OUT=/out \
-    -e LUMEN_MUSIC_APP=/out/LumenMusic.app/LumenMusic \
+    -e LUMEN_MUSIC_APP=/out/LumenListen.app/LumenListen \
     "$image" bash /work/music/test.sh

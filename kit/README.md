@@ -88,7 +88,7 @@ Import `LumenBar.inc` and `LumenTransport.inc` once. Set the target and action o
 
 Give `LMPlaybackTime` a seek action that reads `doubleValue` in seconds and a separate `setToggleAction:` for Space. Call `displaySeconds:duration:identity:` with a stable token until the next load. A new token cancels a drag even if the file and duration are identical. Pass zero duration to disable seeking. On capture loss call `cancelTrackingTime`. The control accepts clock updates during a drag and sends one action on release. Keep ordinary ticks out of live status messages.
 
-For volume use `LMTransportSlider` with a percentage range and a paired numeric field. Both sliders expose AT-SPI values, bounds, step and increment/decrement actions through the native bridge. The default step is one unit. Playback uses `LMMediaSeekStepMs`. See [Music](../music/LMViews.m) and the [external-client test](transport-test.m).
+For volume use `LMTransportSlider` with a percentage range and a paired numeric field. Both sliders expose AT-SPI values, bounds, step and increment/decrement actions through the native bridge. The default step is one unit. Playback uses `LMMediaSeekStepMs`. See [Listen](../music/LMViews.m) and the [external-client test](transport-test.m).
 
 For a route with a percentage readout use `LMLevelSlider` from the same transport files. Set a descriptive tool tip, target and action. Call `displayLevel:muted:identity:` with a stable route and instance key, or nil for unavailable. On capture loss call `cancelLevel`. The action receives a 0–100 integer on release, exact entry, arrow or accessibility adjustment. Mute remains the caller’s separate command.
 

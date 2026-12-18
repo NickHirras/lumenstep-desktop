@@ -217,6 +217,8 @@ window.destroy()
         finally:
             sys.path.pop(0)
         packages = {line.split()[0].lower() for line in (HERE / 'applications').read_text().splitlines()}
+        packages.remove('listen')
+        packages.add('music')  # stable package and desktop ID
         packages.update('browser calendar contacts mail files store controls gorm projectcenter'.split())
         self.assertEqual(packages, set(entries['APPS']))
         with TemporaryDirectory() as tmp:
@@ -230,6 +232,9 @@ window.destroy()
                 subprocess.run(['sh', '-n', script], check=True)
                 name = 'org.lumenstep.' + package
                 entry = root / 'usr/share/applications' / (name + '.desktop')
+                if package == 'music':
+                    self.assertIn('Name=Listen (LumenStep)', entry.read_text())
+                    self.assertEqual(os.readlink(root / 'usr/bin/lumen-listen'), os.readlink(root / 'usr/bin/lumen-music'))
                 self.assertIn('Icon=' + name + '\n', entry.read_text())
                 self.assertNotIn('OnlyShowIn', entry.read_text())
                 ET.parse(root / 'usr/share/icons/hicolor/scalable/apps' / (name + '.svg'))

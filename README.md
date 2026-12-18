@@ -139,10 +139,10 @@ The top panel follows the focused window. Try **View → As Grid** in Files, swi
 
 Tap **Super** or click the grid in the dock to open **All Apps**. In installed, nested and preview sessions, use **Ctrl+Left** and **Ctrl+Right** to switch categories. If a search finds nothing, **Show all apps** clears the search and category. In a source checkout, run the command below a screenshot to try that app. The first nine commands open a disposable native desktop. Files, Calendar and Contacts also have standalone demos.
 
-| [Preview](preview/README.md) | [Reader](reader/README.md) | [Music](music/README.md) |
+| [Preview](preview/README.md) | [Reader](reader/README.md) | [Listen](music/README.md) |
 | --- | --- | --- |
-| [![Preview · PDF search, markup, image adjustments and export](docs/screenshots/tour/preview.webp)](docs/screenshots/tour/preview.webp) | [![Reader · RSS and Atom subscriptions, saved articles and offline reading](docs/screenshots/tour/reader.webp)](docs/screenshots/tour/reader.webp) | [![Music · Albums, playlists and local audio playback](docs/screenshots/tour/music.webp)](docs/screenshots/tour/music.webp) |
-| PDF search, markup, image adjustments and export<br>`./lumen preview` | RSS and Atom subscriptions, saved articles and offline reading<br>`./lumen reader` | Albums, playlists and local audio playback<br>`./lumen music` |
+| [![Preview · PDF search, markup, image adjustments and export](docs/screenshots/tour/preview.webp)](docs/screenshots/tour/preview.webp) | [![Reader · RSS and Atom subscriptions, saved articles and offline reading](docs/screenshots/tour/reader.webp)](docs/screenshots/tour/reader.webp) | [![Listen · Music, podcasts and internet radio](docs/screenshots/tour/listen.webp)](docs/screenshots/tour/listen.webp) |
+| PDF search, markup, image adjustments and export<br>`./lumen preview` | RSS and Atom subscriptions, saved articles and offline reading<br>`./lumen reader` | Music, podcasts and internet radio<br>`./lumen listen` |
 
 | [Camera](camera/README.md) | [Fonts](fonts/README.md) | [Activity Monitor](activity/README.md) |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ Tap **Super** or click the grid in the dock to open **All Apps**. In installed, 
 | [![Files · Tabs, columns, favorites, Quick Look and an inspector](docs/screenshots/tour/files.webp)](docs/screenshots/tour/files.webp) | [![Calendar · Day, week and month views with reminders](docs/screenshots/tour/calendar.webp)](docs/screenshots/tour/calendar.webp) | [![Contacts · Favorites, lists, editable cards and vCards](docs/screenshots/tour/contacts.webp)](docs/screenshots/tour/contacts.webp) |
 | Tabs, columns, favorites, Quick Look and an inspector<br>`./lumen files` | Day, week and month views with reminders<br>`./lumen calendar` | Favorites, lists, editable cards and vCards<br>`./lumen contacts` |
 
-The demo runs offline with sample feeds, music and photos. Use a personal session for network feeds. Camera hardware access depends on device permissions and is unavailable in the isolated demo. Press **Ctrl+Shift+Esc** for [Activity Monitor](activity/README.md). Use **Ctrl+P** to pause the charts and process list, then **Return** on a process to inspect it. In the demo you can see only processes inside that session.
+The demo runs offline with sample feeds, music and photos. Use a personal session for podcast subscriptions, live radio and network feeds. Camera hardware access depends on device permissions and is unavailable in the isolated demo. Press **Ctrl+Shift+Esc** for [Activity Monitor](activity/README.md). Use **Ctrl+P** to pause the charts and process list, then **Return** on a process to inspect it. In the demo you can see only processes inside that session.
 
 Try **All Apps → Editor** for [tabbed plain text and Markdown](editor/README.md). Run `./lumen editor` in a disposable desktop, or use `lumen-editor notes.txt draft.md` in an installed session. Run `./lumen editor-test` for the isolated GNUstep tests.
 

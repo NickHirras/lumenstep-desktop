@@ -55,6 +55,33 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
 
 @implementation LMTrack
 
++ (LMTrack *)source:(NSDictionary *)item directory:(NSString *)directory {
+    if (![item isKindOfClass:[NSDictionary class]]) return nil;
+    for (NSString *key in [NSArray arrayWithObjects:@"id",@"title",@"artist",@"url",@"kind",nil])
+        if (![[item objectForKey:key] isKindOfClass:[NSString class]]) return nil;
+    NSString *key=[item objectForKey:@"id"];
+    if ([key length]!=64 || [key rangeOfCharacterFromSet:[[NSCharacterSet
+        characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location!=NSNotFound) return nil;
+    LMTrack *t=[[[LMTrack alloc] init] autorelease];
+    t->source=[item copy]; t->cacheDirectory=[directory copy];
+    t->path=[key copy]; t->title=[[item objectForKey:@"title"] copy];
+    t->artist=[[item objectForKey:@"artist"] copy];
+    t->album=[([t isEpisode]?t->artist:t->title) copy];
+    t->format=[([t isEpisode]?@"Podcast":[t isStation]?@"Radio":@"Show") copy];
+    if ([item objectForKey:@"duration"]) t->duration=[[item objectForKey:@"duration"] doubleValue];
+    return t;
+}
+- (NSDictionary *)source { return source; }
+- (NSString *)cacheDirectory { return cacheDirectory; }
+- (BOOL)isStation { return [[source objectForKey:@"kind"] isEqual:@"station"]; }
+- (BOOL)isShow { return [[source objectForKey:@"kind"] isEqual:@"show"]; }
+- (BOOL)isEpisode { return [[source objectForKey:@"kind"] isEqual:@"episode"]; }
+- (NSString *)downloadPath {
+    return [[cacheDirectory stringByAppendingPathComponent:@"Downloads"] stringByAppendingPathComponent:path];
+}
+- (BOOL)downloaded { return [self isEpisode] && [[NSFileManager defaultManager] fileExistsAtPath:[self downloadPath]]; }
+
+
 + (BOOL)isSupportedAudioPath:(NSString *)filePath {
     NSString *ext = [[filePath pathExtension] lowercaseString];
     static NSSet *exts = nil;
@@ -87,6 +114,7 @@ static NSString *formatNameForPathAndSF(NSString *path, int sfFormat) {
 - (NSString *)fileRevision { return fileRevision; }
 
 - (void)dealloc {
+    [source release]; [cacheDirectory release];
     [fileRevision release];
     [path release];
     [title release];

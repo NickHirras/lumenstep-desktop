@@ -4,7 +4,7 @@ set -euo pipefail
 
 # Reuse playback even when the library has been closed to the activity window.
 if (( $# == 0 )) && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] &&
-    gdbus call --session --timeout 2 --dest org.mpris.MediaPlayer2.LumenMusic \
+    gdbus call --session --timeout 2 --dest org.mpris.MediaPlayer2.LumenListen \
         --object-path /org/mpris/MediaPlayer2 --method org.mpris.MediaPlayer2.Raise >/dev/null 2>&1; then
     exit 0
 fi
@@ -12,12 +12,12 @@ fi
 theme="${LUMEN_MUSIC_THEME:-/work/build/Lumen.theme}"
 if [[ -n "${LUMEN_MUSIC_APP:-}" ]]; then
     app="$LUMEN_MUSIC_APP"
-elif [[ -x /opt/LumenMusic.app/LumenMusic ]]; then
-    app="/opt/LumenMusic.app/LumenMusic"
-elif [[ -x /work/build/music/LumenMusic.app/LumenMusic ]]; then
-    app="/work/build/music/LumenMusic.app/LumenMusic"
+elif [[ -x /opt/LumenListen.app/LumenListen ]]; then
+    app="/opt/LumenListen.app/LumenListen"
+elif [[ -x /work/build/music/LumenListen.app/LumenListen ]]; then
+    app="/work/build/music/LumenListen.app/LumenListen"
 else
-    app="build/music/LumenMusic.app/LumenMusic"
+    app="build/music/LumenListen.app/LumenListen"
 fi
 
 # Seed realistic fixture music library in non-personal / demo mode when needed

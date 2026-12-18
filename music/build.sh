@@ -2,15 +2,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 
-app=build/music/LumenMusic.app
+app=build/music/LumenListen.app
 mkdir -p "$app/Resources"
 
+install -m644 music/sources.py "$app/Resources/"
 cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
 {
-    NSExecutable = LumenMusic;
+    NSExecutable = LumenListen;
     NSPrincipalClass = NSApplication;
-    ApplicationName = "Music";
-    ApplicationDescription = "Modern native GNUstep Music player for LumenStep (modernizing Cynthiune)";
+    ApplicationName = "Listen";
+    ApplicationDescription = "Music, podcasts and internet radio";
     NSTypes = (
         {
             NSUnixExtensions = ( "flac", "ogg", "oga", "opus", "mp3", "wav", "aif", "aiff" );
@@ -29,11 +30,11 @@ PLIST
 flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Imusic $(pkg-config --cflags sndfile libpulse gio-2.0 taglib_c)"
 libs="$(gnustep-config --gui-libs) $(pkg-config --libs sndfile libpulse gio-2.0 taglib_c) -lpthread -lm"
 
-gcc $flags -o "$app/LumenMusic" \
-    music/main.m music/LMModels.m music/LMAudioEngine.m music/LMViews.m \
+gcc $flags -o "$app/LumenListen" \
+    music/main.m music/LMListening.m music/LMModels.m music/LMAudioEngine.m music/LMViews.m \
     $libs
-rm -f "$app/LumenMusic.d"
-chmod 755 "$app/LumenMusic"
+rm -f "$app/LumenListen.d"
+chmod 755 "$app/LumenListen"
 
 if [[ "${1:-}" == "--with-tests" ]]; then
     tflags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Imusic $(pkg-config --cflags sndfile libpulse gio-2.0 taglib_c)"
@@ -43,7 +44,7 @@ if [[ "${1:-}" == "--with-tests" ]]; then
         $tlibs
     rm -f build/music/lumen-music-tests.d
     chmod 755 build/music/lumen-music-tests
-    echo "Built $app/LumenMusic and build/music/lumen-music-tests"
+    echo "Built $app/LumenListen and build/music/lumen-music-tests"
 else
-    echo "Built $app/LumenMusic"
+    echo "Built $app/LumenListen"
 fi

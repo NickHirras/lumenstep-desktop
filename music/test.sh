@@ -1,10 +1,10 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # In-container verification for Lumen Music:
-#  1. Builds LumenMusic.app and unit tests
+#  1. Builds LumenListen.app and unit tests
 #  2. Seeds realistic multi-format audio fixtures (FLAC, OGG, WAV + M3U/PLS)
 #  3. Runs engine, metadata, playlist, seek, and volume scaling tests
-#  4. Launches LumenMusic on native headless Wayland (labwc-native + Lumen.theme
+#  4. Launches LumenListen on native headless Wayland (labwc-native + Lumen.theme
 #     + LumenHeader.bundle + LumenMenus.bundle + libgnustep-wayland) and captures
 #     screenshots in /out.
 set -euo pipefail
@@ -25,7 +25,7 @@ cfg=/desktop/config
 rm -f "$OUT/passed"
 LUMEN_SESSION=1 WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman \
     LD_LIBRARY_PATH=/opt/lumen \
-    dbus-run-session -- /opt/lumen/labwc-native -C "$cfg" -S "bash /work/music/session-test" \
+    timeout 145 dbus-run-session -- /opt/lumen/labwc-native -C "$cfg" -S "bash /work/music/session-test" \
     2>"$OUT/labwc.log" || true
 
 test -s "$OUT/passed" || { tail -30 "$OUT/labwc.log"; exit 1; }

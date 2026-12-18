@@ -32,7 +32,7 @@ typedef enum {
     float peakLevel;   // 0.0 .. 1.0 live scaled output peak
     float rmsLevel;    // 0.0 .. 1.0 live scaled output RMS
     unsigned long long framesRendered;
-    NSString *activeDriverName;
+    NSString *activeDriverName, *liveTitle;
     BOOL usingNullFallback;
     void *impl;        // Private pthread/sndfile/PulseAudio state
 }
@@ -42,6 +42,7 @@ typedef enum {
 - (id<LMAudioEngineDelegate>)delegate;
 
 - (BOOL)loadTrack:(LMTrack *)track autoPlay:(BOOL)autoPlay error:(NSString **)errorOut;
+- (void)setPodcastSpeed:(double)rate;
 - (void)play;
 - (void)pause;
 - (void)togglePlayPause;
@@ -67,6 +68,8 @@ typedef enum {
 - (unsigned long long)framesRendered;
 - (NSString *)activeDriverName;
 - (BOOL)isUsingNullFallback;
+- (NSString *)liveTitle;
+- (BOOL)pollLiveTitle;
 
 - (void)shutdown;
 @end

@@ -3,10 +3,12 @@
 #import <AppKit/AppKit.h>
 #import "../kit/LumenKit.h"
 #import "LMModels.h"
+#import "LMListening.h"
 #import "LMAudioEngine.h"
 
 typedef enum {
-    LMViewAllSongs = 0,
+    LMViewHome, LMViewShows, LMViewRadio, LMViewDownloads,
+    LMViewAllSongs,
     LMViewAlbums,
     LMViewArtists,
     LMViewQueue,
@@ -19,7 +21,7 @@ typedef enum {
     LMRepeatOne
 } LMRepeatMode;
 
-@class LMMusicController, MusicList, PlayerBar, LMBarButton, LMActivity, LMCheckpoint, LMBarField;
+@class LMProgress, LMTransferStatus, LMMusicController, MusicList, PlayerBar, LMBarButton, LMActivity, LMCheckpoint, LMBarField;
 
 @interface LMMusicController : NSObject <LMAudioEngineDelegate, NSWindowDelegate> {
 @public
@@ -44,6 +46,21 @@ typedef enum {
     NSString *tagRevision;
     LMActivity *activity;
     LMCheckpoint *checkpoint;
+    LMListening *listen;
+    void *worker;
+    NSMutableData *reply;
+    NSString *task, *taskTitle, *subject, *sourceError;
+    NSDate *sleepUntil;
+    NSTimeInterval lastProgress, jobStarted;
+    LMBarButton *cancelJob;
+    NSWindow *notesWindow, *transferWindow;
+    LMActivity *transfer;
+    LMBarButton *stopTransfer;
+    LMProgress *transferProgress;
+    LMTransferStatus *transferStatus;
+    NSString *notesID, *lookupText;
+    BOOL stopping;
+    NSTextView *notesText;
     void *bus;
     NSTimer *uiTimer;
     LMLibraryStore *library;
@@ -135,6 +152,37 @@ typedef enum {
 - (void)favorite:(id)sender;
 - (void)addToPlaylist:(id)sender;
 - (void)updatePlayer;
+- (void)updateStatus;
+- (void)checkpointSoon;
 - (void)focusRegion:(BOOL)reverse;
 - (void)escape;
+@end
+
+@interface LMMusicController (Sources)
+- (void)goHome:(id)sender;
+- (void)goShows:(id)sender;
+- (void)goRadio:(id)sender;
+- (void)goDownloads:(id)sender;
+- (void)startSources;
+- (void)showTransfer:(id)sender;
+- (void)pollSource;
+- (void)cancelSource:(id)sender;
+- (void)closeShow;
+- (void)openSelection:(id)sender;
+- (void)findSources:(id)sender;
+- (void)toggleSaved:(id)sender;
+- (void)refreshShow:(id)sender;
+- (void)importShows:(id)sender;
+- (void)saveEpisode:(id)sender;
+- (void)episodeNotes:(id)sender;
+- (void)toggleAutomatic:(id)sender;
+- (void)toggleCleanup:(id)sender;
+- (void)changeSpeed:(id)sender;
+- (void)sleepTimer:(id)sender;
+- (void)skipBack:(id)sender;
+- (void)skipAhead:(id)sender;
+- (NSArray *)sourceRows;
+- (NSString *)sourceSummary;
+- (void)rememberProgress;
+- (void)sourceButtons:(NSString **)names commands:(SEL *)commands;
 @end

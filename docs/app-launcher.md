@@ -47,7 +47,7 @@ Each app package installs its own `org.lumenstep.*.desktop` under `/usr/share/ap
 in the hicolor icon theme, and an executable in `/usr/lib/lumenstep/launch`. The entries also appear
 in GNOME and KDE Plasma. The wrapper selects Wayland when a Wayland display is available, otherwise
 the GNUstep Cairo backend on X11. It uses the packaged GNUstep configuration and the account's home.
-Editor, Preview, Music and Fonts advertise supported local file types. Installation does not set
+Editor, Preview, Listen and Fonts advertise supported local file types. Installation does not set
 a preferred application. Use **System Settings → Default Apps** for the types offered there.
 
 To add a packaged application, update `login/app-entries.py` and `login/app_icons.py` alongside its

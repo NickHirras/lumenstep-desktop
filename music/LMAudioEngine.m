@@ -5,6 +5,7 @@
 
 #import "LMAudioEngine.h"
 #include "LMOutput.h"
+#import "LMSource.h"
 #include <sndfile.h>
 #include <pthread.h>
 #include <math.h>
@@ -20,6 +21,9 @@ typedef struct {
     BOOL threadRunning;
     BOOL quitRequested;
 
+    GSubprocess *decoder;
+    BOOL remote, live, streamError, cleanEnd;
+    double speed, elapsed, timeout;
     SNDFILE *sf;
     SF_INFO sfinfo;
     LMOutput output;
@@ -42,6 +46,8 @@ typedef struct {
 
 static void closeStreamsLocked(LMAudioImpl *st) {
     closeOutput(&st->output,NO);
+    stopWorker(&st->decoder);
+    st->remote=st->streamError=st->cleanEnd=NO;
     st->generation++;
     if (st->sf) {
         sf_close(st->sf);
@@ -51,6 +57,19 @@ static void closeStreamsLocked(LMAudioImpl *st) {
     st->totalFrames = 0;
     st->peakLevel = 0.0f;
     st->rmsLevel = 0.0f;
+}
+
+// Only the main thread starts a decoder. The playback thread never waits
+// for the network or a subprocess while holding the engine lock.
+static void startDecoder(LMAudioImpl *st, LMTrack *track) {
+    stopWorker(&st->decoder);
+    st->streamError=st->cleanEnd=NO;
+    st->timeout=outputClock()+35;
+    st->elapsed=st->currentFrame;
+    st->decoder=sourceWorker([NSDictionary dictionaryWithObjectsAndKeys:
+        @"decode",@"action",[track source],@"item",[track cacheDirectory],@"directory",
+        [NSNumber numberWithDouble:st->currentFrame/48000.],@"start",
+        [NSNumber numberWithDouble:st->live?1:st->speed],@"speed",nil]);
 }
 
 static void sleepForFrames(sf_count_t frames, int sampleRate) {
@@ -72,7 +91,7 @@ static void *audioThreadMain(void *arg) {
 
     for (;;) {
         pthread_mutex_lock(&st->lock);
-        while (!st->quitRequested && (st->state != LMPlaybackPlaying || !st->sf)) {
+        while (!st->quitRequested && (st->state != LMPlaybackPlaying || (!st->sf && !st->remote))) {
             st->peakLevel = 0.0f;
             st->rmsLevel = 0.0f;
             pthread_cond_wait(&st->cond, &st->lock);
@@ -97,8 +116,17 @@ static void *audioThreadMain(void *arg) {
             snprintf(st->driverName,sizeof(st->driverName),"%s",st->output.label);
         if (available < 0) goto lost;
         if (!available && !st->output.drained) goto wait;
-        sf_count_t readFrames = st->output.drained ? 0 :
-            sf_readf_float(st->sf, fbuf, MIN(chunkFrames,available));
+        sf_count_t readFrames=0;
+        if (st->remote && !st->cleanEnd) {
+            gssize bytes=readWorker(st->decoder,fbuf,MIN(chunkFrames,available)*8);
+            if (bytes==-2 && outputClock()<st->timeout) goto wait;
+            if (bytes<=0 || bytes%8>1) { st->streamError=YES; goto lost; }
+            st->cleanEnd=bytes%8==1;
+            readFrames=bytes/8;
+            st->timeout=outputClock()+25;
+        } else if (st->sf && !st->output.drained) {
+            readFrames=sf_readf_float(st->sf,fbuf,MIN(chunkFrames,available));
+        }
         float vol = st->muted ? 0.0f : st->volume;
         // Perceptual gain curve (0 -> 0, 1 -> 1, smooth mid-range)
         float gain = vol <= 0.0f ? 0.0f : powf(vol, 1.5f);
@@ -111,6 +139,7 @@ static void *audioThreadMain(void *arg) {
                 st->output.draining = YES;
                 goto wait;
             }
+            if (st->remote && st->live) { st->streamError=YES; goto lost; }
             st->state = LMPlaybackStopped;
             st->currentFrame = st->totalFrames;
             st->trackFinishedNotified = YES;
@@ -133,10 +162,15 @@ static void *audioThreadMain(void *arg) {
 
         if (!isNull && pa_stream_write(st->output.stream,pcm,totalSamples*sizeof(int16_t),
                                        NULL,0,PA_SEEK_RELATIVE)<0) {
-            sf_seek(st->sf,st->currentFrame,SEEK_SET);
+            if (st->sf) sf_seek(st->sf,st->currentFrame,SEEK_SET);
             goto lost;
         }
-        st->currentFrame += readFrames;
+        if (st->remote) {
+            if (!st->live) {
+                st->elapsed+=readFrames*st->speed;
+                st->currentFrame=st->elapsed;
+            }
+        } else st->currentFrame += readFrames;
         st->framesRendered += (unsigned long long)readFrames;
         st->peakLevel = peak;
         st->rmsLevel = rms;
@@ -152,6 +186,7 @@ lost:
         st->state = LMPlaybackPaused;
         st->trackFinishedNotified = NO;
 notify: {
+        stopWorker(&st->decoder);
         closeOutput(&st->output, !st->trackFinishedNotified);
         NSAutoreleasePool *pool = [NSAutoreleasePool new];
         NSNumber *token = [NSNumber numberWithUnsignedInteger:st->generation];
@@ -175,6 +210,7 @@ notify: {
     LMAudioImpl *st = (LMAudioImpl *)calloc(1, sizeof(LMAudioImpl));
     pthread_mutex_init(&st->lock, NULL);
     pthread_cond_init(&st->cond, NULL);
+    st->speed = 1;
     st->volume = 0.80f;
     st->muted = NO;
     st->state = LMPlaybackStopped;
@@ -193,6 +229,7 @@ notify: {
 
 - (void)dealloc {
     [self shutdown];
+    [liveTitle release];
     [currentTrack release];
     [activeDriverName release];
     [super dealloc];
@@ -258,7 +295,7 @@ notify: {
             [delegate audioEngineDidFinishTrack:self];
     } else {
         if ([delegate respondsToSelector:@selector(audioEngine:didEncounterError:)])
-            [delegate audioEngine:self didEncounterError:[NSString stringWithFormat:
+            [delegate audioEngine:self didEncounterError:st->streamError?@"Stream unavailable · Check connection or source, then retry":[NSString stringWithFormat:
                 @"%@ unavailable · Check output, then Resume",activeDriverName]];
         [self _notifyStateChanged];
     }
@@ -268,11 +305,14 @@ notify: {
     LMAudioImpl *st = (LMAudioImpl *)impl;
     if (!st || !track) return NO;
 
-    const char *cpath = [[track path] fileSystemRepresentation];
+    if ([track isShow]) return NO;
     SF_INFO newInfo;
     memset(&newInfo, 0, sizeof(newInfo));
-    SNDFILE *newSF = sf_open(cpath, SFM_READ, &newInfo);
-    if (!newSF) {
+    SNDFILE *newSF = NULL;
+    if ([track source]) {
+        newInfo.channels=2; newInfo.samplerate=48000; newInfo.frames=[track duration]*48000;
+    } else newSF=sf_open([[track path] fileSystemRepresentation], SFM_READ, &newInfo);
+    if (![track source] && !newSF) {
         NSString *msg = [NSString stringWithFormat:@"Could not open audio file: %s",
             sf_strerror(NULL)];
         if (errorOut) *errorOut = msg;
@@ -287,6 +327,9 @@ notify: {
 
     pthread_mutex_lock(&st->lock);
     closeStreamsLocked(st);
+    st->remote=[track source]!=nil; st->live=[track isStation];
+    if (st->remote && autoPlay) startDecoder(st,track);
+    st->framesRendered=0;
     st->sf = newSF;
     st->sfinfo = newInfo;
     st->aoIsNull = isNull;
@@ -298,6 +341,7 @@ notify: {
     pthread_cond_broadcast(&st->cond);
     pthread_mutex_unlock(&st->lock);
 
+    [liveTitle release]; liveTitle=nil;
     [track retain];
     [currentTrack release];
     currentTrack = track;
@@ -305,16 +349,30 @@ notify: {
     return YES;
 }
 
+- (void)setPodcastSpeed:(double)rate {
+    LMAudioImpl *st=impl;
+    if (!st || rate<.5 || rate>3) return;
+    pthread_mutex_lock(&st->lock);
+    st->speed=rate;
+    if (st->remote && !st->live && st->state==LMPlaybackPlaying) {
+        closeOutput(&st->output,NO);
+        st->generation++;
+        startDecoder(st,currentTrack);
+    }
+    pthread_mutex_unlock(&st->lock);
+}
+
 - (void)play {
     LMAudioImpl *st = (LMAudioImpl *)impl;
     if (!st) return;
     pthread_mutex_lock(&st->lock);
-    if (st->sf) {
+    if (st->sf || st->remote) {
         if (st->currentFrame >= st->totalFrames && st->totalFrames > 0) {
-            sf_seek(st->sf,0,SEEK_SET);
+            if (st->sf) sf_seek(st->sf,0,SEEK_SET);
             st->currentFrame = 0;
         }
         st->generation++;
+        if (st->remote) startDecoder(st,currentTrack);
         st->state = LMPlaybackPlaying;
         st->trackFinishedNotified = NO;
         pthread_cond_broadcast(&st->cond);
@@ -329,7 +387,8 @@ notify: {
     pthread_mutex_lock(&st->lock);
     st->generation++;
     closeOutput(&st->output,YES);
-    if (st->sf) {
+    stopWorker(&st->decoder);
+    if (st->sf || st->remote) {
         st->state = LMPlaybackPaused;
     }
     pthread_mutex_unlock(&st->lock);
@@ -362,8 +421,9 @@ notify: {
     st->generation++;
     closeOutput(&st->output,YES);
     st->state = LMPlaybackStopped;
-    if (st->sf) {
-        sf_seek(st->sf, 0, SEEK_SET);
+    stopWorker(&st->decoder);
+    if (st->sf || st->remote) {
+        if (st->sf) sf_seek(st->sf, 0, SEEK_SET);
         st->currentFrame = 0;
     }
     st->peakLevel = 0.0f;
@@ -377,7 +437,13 @@ notify: {
     if (!st) return NO;
     BOOL ok = NO;
     pthread_mutex_lock(&st->lock);
-    if (st->sf && st->sfinfo.seekable && isfinite(seconds)) {
+    if (st->remote && !st->live && isfinite(seconds)) {
+        closeOutput(&st->output,NO);
+        st->currentFrame=MAX(0,MIN(st->totalFrames?st->totalFrames:48000LL*604800,seconds*48000));
+        st->generation++;
+        if (st->state==LMPlaybackPlaying) startDecoder(st,currentTrack);
+        ok=YES;
+    } else if (st->sf && st->sfinfo.seekable && isfinite(seconds)) {
         sf_count_t target = MAX(0,MIN(st->totalFrames,seconds*st->sfinfo.samplerate));
         sf_count_t landed = sf_seek(st->sf,target,SEEK_SET);
         if (landed >= 0) {
@@ -401,6 +467,28 @@ notify: {
 }
 
 - (LMTrack *)currentTrack { return currentTrack; }
+- (NSString *)liveTitle { return [currentTrack isStation]?liveTitle:nil; }
+- (BOOL)pollLiveTitle {
+    if (![currentTrack isStation]) return NO;
+    LMAudioImpl *st=impl;
+    char buffer[4096];
+    pthread_mutex_lock(&st->lock);
+    GInputStream *pipe=st->decoder?g_subprocess_get_stderr_pipe(st->decoder):NULL;
+    gssize n=pipe?g_pollable_input_stream_read_nonblocking(G_POLLABLE_INPUT_STREAM(pipe),
+        buffer,sizeof(buffer)-1,NULL,NULL):0;
+    pthread_mutex_unlock(&st->lock);
+    if (n<=0) return NO;
+    buffer[n]=0;
+    NSString *text=[NSString stringWithUTF8String:buffer];
+    for (NSString *line in [[text componentsSeparatedByString:@"\n"] reverseObjectEnumerator]) {
+        if (![line hasPrefix:@"Title "]) continue;
+        NSString *value=[line substringFromIndex:6];
+        if ([value isEqual:liveTitle]) return NO;
+        [liveTitle release]; liveTitle=[value length]?[value copy]:nil;
+        return YES;
+    }
+    return NO;
+}
 
 - (LMPlaybackState)state {
     [self _syncSnapshotFromImpl];

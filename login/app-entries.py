@@ -16,7 +16,7 @@ APPS = {
     'controls': ('Controls', 'Development', 'gallery;widgets', ''),
     'preview': ('Preview', 'Graphics;Viewer', 'images;photos;PDF', 'application/pdf;image/jpeg;image/png;image/tiff'),
     'reader': ('Reader', 'Network;News', 'RSS;feeds', ''),
-    'music': ('Music', 'AudioVideo;Audio;Player', 'songs;player', 'audio/x-wav;audio/flac;audio/ogg'),
+    'music': ('Listen', 'AudioVideo;Audio;Player', 'music;podcasts;radio;songs;player', 'audio/x-wav;audio/flac;audio/ogg'),
     'camera': ('Camera', 'Graphics;Photography', 'photos;import', ''),
     'fonts': ('Fonts', 'Utility', 'typefaces', 'font/ttf;font/otf'),
     'activity': ('Activity Monitor', 'System;Monitor', 'processes;CPU', ''),
@@ -78,6 +78,8 @@ export GNUSTEP_CONFIG_FILE={root}/runtime.conf LUMEN_PERSONAL=1
     commands = dest / 'usr/bin'
     commands.mkdir(parents=True, exist_ok=True)
     (commands / ('lumen-' + package)).symlink_to(executable)
+    if package == 'music':
+        (commands / 'lumen-listen').symlink_to(executable)
     icon = f'org.lumenstep.{package}'
     image = dest / 'usr/share/icons/hicolor/scalable/apps' / (icon + '.svg')
     image.parent.mkdir(parents=True, exist_ok=True)

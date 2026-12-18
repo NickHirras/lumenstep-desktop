@@ -1,0 +1,390 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""One bounded lookup, download or decoder per child. Requests arrive on stdin."""
+import email.utils
+import hashlib
+import html
+import http.client
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import ssl
+import sys
+import tempfile
+from urllib.parse import urlencode, urljoin, urlsplit
+
+from defusedxml import ElementTree as XML
+
+DEMO = not os.getenv('LUMEN_PERSONAL')
+TEST = os.getenv('LUMEN_LISTEN_FIXTURES', '')
+APPLE = TEST or 'https://itunes.apple.com'
+RADIO = TEST or 'https://de1.api.radio-browser.info'
+MAX_AUDIO = 512 * 1024 * 1024
+
+
+def check(url):
+    if not isinstance(url, str) or len(url) > 3072 or any(ord(c) <= 32 for c in url):
+        raise ValueError()
+    p = urlsplit(url)
+    if p.scheme not in ('http', 'https') or not p.hostname or p.username is not None:
+        raise ValueError()
+    return p
+
+
+def connect(address, timeout, *args):
+    # Validate the actual addresses used for each connection, including redirects.
+    for family, kind, proto, _, addr in socket.getaddrinfo(*address, type=socket.SOCK_STREAM):
+        ip = ipaddress.ip_address(addr[0])
+        if (not ip.is_global or ip.is_multicast) and not (
+                TEST and ip.is_loopback and address[1] == urlsplit(TEST).port):
+            continue
+        sock = socket.socket(family, kind, proto)
+        sock.settimeout(timeout)
+        try:
+            sock.connect(addr)
+            return sock
+        except OSError:
+            sock.close()
+    raise OSError()
+
+
+def fetch(url, radio=False):
+    if DEMO:
+        raise ValueError()
+    for _ in range(6):
+        p = check(url)
+        if p.scheme == 'https':
+            conn = http.client.HTTPSConnection(p.hostname, p.port, timeout=12,
+                                               context=ssl.create_default_context())
+        else:
+            conn = http.client.HTTPConnection(p.hostname, p.port, timeout=12)
+        conn._create_connection = connect
+        try:
+            headers = {'User-Agent': 'LumenStep-Listen/1.0', 'Connection': 'close'}
+            if radio:
+                headers['Icy-MetaData'] = '1'
+            conn.request('GET', (p.path or '/') + ('?' + p.query if p.query else ''),
+                         headers=headers)
+            response = conn.getresponse()
+            if response.status == 200:
+                return response
+            with response:
+                if response.status not in (301, 302, 303, 307, 308):
+                    raise OSError()
+                url = urljoin(url, response.getheader('Location'))
+                if p.scheme == 'https' and check(url).scheme != 'https':
+                    raise ValueError()
+        finally:
+            conn.close()
+    raise ValueError()
+
+
+def read(url, limit=5 * 1024 * 1024):
+    with fetch(url) as source:
+        data = source.read(limit + 1)
+        if len(data) > limit or source.length:
+            raise ValueError()
+        return data
+
+
+def clean(text, limit=180):
+    return ' '.join(html.unescape(re.sub('<[^>]*>', ' ', str(text or ''))).split()).replace(' .', '.')[:limit]
+
+
+def identity(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def record(kind, url, title, artist='', key='', **extra):
+    check(url)
+    return dict(kind=kind, url=url, title=clean(title) or 'Untitled', artist=clean(artist),
+                id=identity(kind + ':' + (key or url)), **extra)
+
+
+def directory(kind, term):
+    term = term.strip()
+    if term.startswith(('https://', 'http://')):
+        if kind == 'shows':
+            return feed(term)
+        return [record('station', term, check(term).hostname, 'Internet radio')]
+    if any(symbol in term for symbol in ('://', '?', '/', '@')) or len(term) > 150:
+        raise ValueError()
+    result = {}
+    if kind == 'shows':
+        args = dict(media='podcast', entity='podcast', term=term or 'science', limit=35)
+        rows = json.loads(read(APPLE + '/search?' + urlencode(args)))['results']
+    else:
+        field, _, value = term.partition(':')
+        if field not in ('tag', 'country', 'language'):
+            field, value = 'name', term
+        args = dict(hidebroken='true', order='clickcount', reverse='true', limit=60)
+        if value.strip():
+            args[field] = value.strip()
+        rows = json.loads(read(RADIO + '/json/stations/search?' + urlencode(args)))
+    for row in rows:
+        try:
+            if kind == 'shows':
+                item = record('show', row['feedUrl'], row['collectionName'], row.get('artistName'))
+            else:
+                if row.get('hls'):
+                    continue
+                desc = ' · '.join(filter(None, [row.get('country'), row.get('codec'), row.get('tags')]))
+                item = record('station', row.get('url_resolved') or row['url'], row['name'], desc,
+                              key=row.get('stationuuid', ''))
+            result[item['id']] = item
+        except (KeyError, TypeError, ValueError):
+            continue
+    return list(result.values())
+
+
+def seconds(text):
+    try:
+        n = 0
+        for part in text.split(':'):
+            n = 60 * n + int(part)
+        return max(0, min(n, 604800))
+    except (ValueError, AttributeError):
+        return 0
+
+
+def feed(url):
+    channel = XML.fromstring(read(url)).find('channel')
+    show = record('show', url, channel.findtext('title'), channel.findtext('{*}author'))
+    result = {}
+    for item in channel.findall('item'):
+        enc = next((e for e in item.findall('enclosure') if e.get('url') and
+                    not e.get('type', '').startswith(('video/', 'image/'))), None)
+        if enc is None:
+            continue
+        media = urljoin(url, enc.get('url'))
+        try:
+            date = int(email.utils.parsedate_to_datetime(item.findtext('pubDate')).timestamp())
+        except (TypeError, ValueError, OverflowError):
+            date = 0
+        links = {}
+        for name in ('chapters', 'transcript'):
+            for e in item.findall('{*}' + name):
+                if e.get('url') and len(e.get('url')) <= 2048:
+                    links[name] = urljoin(url, e.get('url'))
+                    break
+        try:
+            episode = record('episode', media, item.findtext('title'), show['title'],
+                             key=show['id'] + (item.findtext('guid') or media), show=show['id'],
+                             duration=seconds(item.findtext('{*}duration')), date=date,
+                             notes=clean(item.findtext('description'), 2400), **links)
+            result[episode['id']] = episode
+        except ValueError:
+            continue
+    if not result:
+        raise ValueError()
+    return [show] + sorted(result.values(), key=lambda r: -r['date'])[:100]
+
+
+def opml(path):
+    with open(path, 'rb') as source:
+        data = source.read(2097153)
+    if len(data) > 2097152:
+        raise ValueError()
+    result = {}
+    for node in XML.fromstring(data).iter('outline'):
+        try:
+            url = node.get('xmlUrl')
+            item = record('show', url, node.get('title') or node.get('text') or check(url).hostname)
+            result[item['id']] = item
+        except ValueError:
+            pass
+    if not result or len(result) > 500:
+        raise ValueError()
+    return list(result.values())
+
+
+def samples():
+    shows, stations, episodes = [], [], []
+    for n, (title, host, episode, station, genre) in enumerate([
+            ('Field Notes', 'Mira Chen', 'The quietest hour in the forest', 'Daybreak FM', 'Jazz'),
+            ('In Orbit', 'Noah Reed', 'A telescope beyond the moon', 'Night Signal', 'Ambient'),
+            ('Sound Maps', 'Avery Bell', 'Under the city streets', 'The Listening Room', 'Classical')]):
+        show = record('show', f'https://sample.invalid/{n}', title, host, sample=n)
+        shows.append(show)
+        stations.append(record('station', show['url'], station, genre + ' · Sample station', sample=n))
+        episodes.append(record('episode', show['url'], episode, title, show=show['id'],
+                               sample=n, date=3-n, duration=12 if n==1 else 14, notes='Offline audio sample · ' + host))
+    return shows + stations + episodes
+
+
+class RadioStream:
+    """Remove ICY blocks before decoding. Only the title reaches the UI."""
+    def __init__(self, response):
+        self.response = response
+        self.remaining = self.interval = int(response.getheader('icy-metaint'))
+        if self.interval < 1:
+            raise ValueError()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.response.close()
+
+    def read(self, size):
+        if not self.remaining:
+            length = self.response.read(1)
+            if not length:
+                return b''
+            metadata = self.response.read(length[0] * 16)
+            match = re.search(b"StreamTitle='(.*?)';", metadata)
+            if match:
+                title = clean(match[1].decode('utf8', 'replace'))
+                print('Title ' + title, file=sys.stderr, flush=True)
+            self.remaining = self.interval
+        chunk = self.response.read(min(size, self.remaining))
+        self.remaining -= len(chunk)
+        return chunk
+
+
+def source_for(item, path):
+    if path.is_file():
+        return path.open('rb')
+    if DEMO and 'sample' in item:
+        files = sorted(Path(os.environ['LUMEN_MUSIC_LIBRARY']).glob('*/*.wav'))
+        return files[item['sample'] % len(files)].open('rb')
+    radio = item['kind'] == 'station'
+    response = fetch(item['url'], radio)
+    if radio and response.getheader('icy-metaint'):
+        return RadioStream(response)
+    return response
+
+
+def audio(source):
+    import av
+    av.logging.set_level(av.logging.PANIC)
+    return av.open(source, options={'protocol_whitelist': 'pipe',
+                                   'format_whitelist': 'mp3,aac,flac,ogg,wav,mov,mp4,m4a,3gp,3g2,mj2',
+                                   'analyzeduration': '1000000', 'probesize': '131072'})
+
+
+def download(item, path):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Unlinked temporary file until validated. Interrupted transfers leave no visible download.
+    with source_for(item, path) as source, tempfile.TemporaryFile(dir=path.parent) as temp:
+        while data := source.read(65536):
+            if temp.tell() + len(data) > MAX_AUDIO:
+                raise ValueError()
+            temp.write(data)
+        if getattr(source, 'length', 0):
+            raise ValueError()
+        temp.seek(0)
+        with audio(temp) as container:
+            next(container.decode(audio=0))
+        temp.seek(0)
+        import shutil
+        fd, name = tempfile.mkstemp(dir=path.parent, suffix='.part')
+        partial = Path(name)
+        try:
+            with os.fdopen(fd, 'wb') as output:
+                shutil.copyfileobj(temp, output)
+            os.replace(partial, path)
+        finally:
+            partial.unlink(missing_ok=True)
+
+
+def decode(item, path, start, speed):
+    import av
+    with source_for(item, path) as source, audio(source) as container:
+        stream = container.streams.audio[0]
+        stream.thread_count = 2
+        converter = av.AudioResampler(format='flt', layout='stereo', rate=48000)
+        skip = int(start * 48000)
+        graph = None
+        if speed != 1:
+            graph = av.filter.Graph()
+            entry = graph.add_abuffer(sample_rate=48000, format='flt', layout='stereo',
+                                      time_base='1/48000')
+            tempo = graph.add('atempo', str(speed))
+            sink = graph.add('abuffersink')
+            entry.link_to(tempo)
+            tempo.link_to(sink)
+            graph.configure()
+
+        def send(frame):
+            if graph is None:
+                if frame:
+                    sys.stdout.buffer.write(bytes(frame.planes[0])[:frame.samples * 8])
+                return
+            graph.push(frame)
+            while True:
+                try:
+                    out = graph.pull()
+                except (BlockingIOError, EOFError):
+                    return
+                sys.stdout.buffer.write(bytes(out.planes[0])[:out.samples * 8])
+
+        played = False
+        for packet in container.demux(stream):
+            for raw in packet.decode():
+                for frame in converter.resample(raw):
+                    if skip >= frame.samples:
+                        skip -= frame.samples
+                        continue
+                    if skip:
+                        segment = av.AudioFrame(format='flt', layout='stereo', samples=frame.samples-skip)
+                        segment.sample_rate = 48000
+                        segment.planes[0].update(bytes(frame.planes[0])[skip*8:frame.samples*8])
+                        frame, skip = segment, 0
+                    frame.pts = None
+                    send(frame)
+                    played = True
+        for frame in converter.resample(None):
+            send(frame)
+        send(None)
+        if not played or getattr(source, 'length', 0):
+            raise ValueError()
+        # Only a clean end has a trailing byte after the complete stereo frames.
+        sys.stdout.buffer.write(b'!')
+
+
+def run(request):
+    action = request['action']
+    if action == 'samples':
+        return samples()
+    if action in ('shows', 'radio'):
+        return directory(action, request['term'])
+    if action == 'opml':
+        return opml(request['term'])
+    if action == 'feed':
+        return feed(request['term'])
+    if action == 'details':
+        item = request['item']
+        text = item.get('notes', '')
+        if 'chapters' in item:
+            for chapter in json.loads(read(item['chapters'], 512000))['chapters'][:100]:
+                t = int(chapter['startTime'])
+                text += f"\n{t//60}:{t%60:02d}  " + clean(chapter.get('title'))
+        if 'transcript' in item:
+            text += '\n\n' + clean(read(item['transcript'], 1048576).decode('utf8'), 100000)
+        return text
+    item = request['item']
+    if not re.fullmatch('[0-9a-f]{64}', item['id']):
+        raise ValueError()
+    path = Path(request['directory']) / 'Downloads' / item['id']
+    if action == 'download':
+        if not path.is_file():
+            download(item, path)
+        return []
+    if action == 'decode':
+        decode(item, path, request['start'], request['speed'])
+        return None
+    raise ValueError()
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    try:
+        result = run(json.load(sys.stdin))
+        if result is not None:
+            print(json.dumps({'result': result}))
+    except Exception:
+        # Signed enclosure and feed URLs must never be included in errors or logs.
+        sys.exit(1)

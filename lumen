@@ -35,8 +35,10 @@ case $mode in
   gorm-test) exec bash desktop/run native-gorm-test ;;
   gorm) export LUMEN_OPEN=Gorm; exec bash desktop/run native ;;
   projectcenter) export LUMEN_OPEN=ProjectCenter; exec bash desktop/run native ;;
-  preview|reader|music|camera|fonts|activity|calculator|dictionary|chess|editor|terminal)
+  listen-test) exec bash music/run test ;;
+  preview|reader|listen|music|camera|fonts|activity|calculator|dictionary|chess|editor|terminal)
     export LUMEN_OPEN="${mode^}"
+    if [[ $mode == music ]]; then LUMEN_OPEN=Listen; fi
     if [[ $mode == activity ]]; then LUMEN_OPEN="Activity Monitor"; fi
     exec bash desktop/run native ;;
   store) shift; exec bash store/run live "$@" ;;
@@ -173,6 +175,6 @@ case $mode in
   test|kit-test) python3 kit/tokens.py --check; set -- make "$1" ;;
   build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [build|test|kit-test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|browser|browser-test|accounts|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|local-packages|local-install|session-package|session-test|drag-test|apps-test|gorm-test|gorm|projectcenter|preview|reader|music|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|capture-test|switcher-test|unresponsive-test|media-keys-test|store|store-sandbox|store-test]"; exit 1 ;;
+  *) echo "Usage: ./lumen [build|test|kit-test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|browser|browser-test|accounts|desktop-test|desktop-mixed|desktop-mixed-test|desktop-native|desktop-native-test|packages|local-packages|local-install|session-package|session-test|drag-test|apps-test|gorm-test|gorm|projectcenter|preview|reader|listen|listen-test|music|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|capture-test|switcher-test|unresponsive-test|media-keys-test|store|store-sandbox|store-test]"; exit 1 ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"

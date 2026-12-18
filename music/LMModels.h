@@ -5,6 +5,8 @@
 #import <Foundation/Foundation.h>
 
 @interface LMTrack : NSObject {
+    NSDictionary *source;
+    NSString *cacheDirectory;
     NSString *path;
     NSString *fileRevision;
     NSString *title;
@@ -22,6 +24,14 @@
     BOOL favorite;
 }
 
++ (LMTrack *)source:(NSDictionary *)item directory:(NSString *)directory;
+- (NSDictionary *)source;
+- (NSString *)cacheDirectory;
+- (BOOL)isEpisode;
+- (BOOL)isStation;
+- (BOOL)isShow;
+- (NSString *)downloadPath;
+- (BOOL)downloaded;
 + (BOOL)isSupportedAudioPath:(NSString *)filePath;
 + (LMTrack *)trackFromFile:(NSString *)filePath;
 + (LMTrack *)unavailableTrack:(NSString *)filePath;

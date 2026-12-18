@@ -217,7 +217,7 @@ for index, title in enumerate(catalog, 8):
         else:
             targets = {
                 'Preview': (975, 111), 'Reader': (558, 323),
-                'Camera': (922, 354), 'Music': (715, 486),
+                'Camera': (922, 354), 'Listen': (715, 486),
                 'Fonts': (537, 630), 'Activity Monitor': (597, 584),
                 'Dictionary': (472, 328),
             }

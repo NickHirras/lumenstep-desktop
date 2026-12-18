@@ -53,7 +53,7 @@ static void sinkInfo(pa_context *context, const pa_sink_info *info, int end, voi
     pa_proplist *props = pa_proplist_new();
     pa_proplist_sets(props,"node.dont-reconnect","true");
     pa_proplist_sets(props,"node.dont-move","true");
-    o->stream = pa_stream_new_with_proplist(context,"Music",&o->format,NULL,props);
+    o->stream = pa_stream_new_with_proplist(context,"Listen",&o->format,NULL,props);
     pa_proplist_free(props);
     pa_buffer_attr buffer = {UINT32_MAX,pa_usec_to_bytes(80000,&o->format),
                              UINT32_MAX,UINT32_MAX,UINT32_MAX};
@@ -95,7 +95,7 @@ static int writableFrames(LMOutput *o, int rate, int channels) {
         o->format = (pa_sample_spec){ PA_SAMPLE_S16NE, rate, channels };
         o->loop = pa_mainloop_new();
         if (!o->loop) return -1;
-        o->context = pa_context_new(pa_mainloop_get_api(o->loop),"Lumen Music");
+        o->context = pa_context_new(pa_mainloop_get_api(o->loop),"Lumen Listen");
         if (!o->context || pa_context_connect(o->context,NULL,PA_CONTEXT_NOAUTOSPAWN,NULL)<0) return -1;
         o->deadline = outputClock()+5;
     }

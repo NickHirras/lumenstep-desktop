@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
-trap 'echo "Music walkthrough failed at line $LINENO" >&2' ERR
+trap 'echo "Listen walkthrough failed at line $LINENO" >&2' ERR
 export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
 export LUMEN_MUSIC_LIBRARY=/tmp/lumen-music-library
 export LUMEN_MUSIC_DATA_DIR=/tmp/MusicData
@@ -34,7 +34,7 @@ launch() {
     bash /work/music/start "$@" >>"$OUT/music-main.log" 2>&1 &
     pid=$!
     for _ in {1..50}; do
-        if wlrctl toplevel list state:active | grep -q '^LumenMusic:'; then break; fi
+        if wlrctl toplevel list state:active | grep -q '^LumenListen:'; then break; fi
         sleep .15
     done
     sleep .6
@@ -54,7 +54,7 @@ ctrl() { wtype -M ctrl -k "$1" -m ctrl; sleep .26; }
 shot() { sleep .28; grim "$OUT/music-$1.png"; }
 dump() { python3 /work/music/access_tree.py >"$OUT/$1.txt"; }
 state() {
-    gdbus call --session --dest org.mpris.MediaPlayer2.LumenMusic \
+    gdbus call --session --dest org.mpris.MediaPlayer2.LumenListen \
         --object-path /org/mpris/MediaPlayer2 --method org.freedesktop.DBus.Properties.Get \
         org.mpris.MediaPlayer2.Player PlaybackStatus | tee /out/playback | grep "$1"
 }
@@ -94,10 +94,11 @@ state Paused
 kill "$monitor"
 python3 -c 'data=open("/tmp/speakers","rb").read(); print(len(data)); assert len(data)>1024 and not any(data)'
 ctrl p
+ctrl 1
 ctrl i
 shot inspector
 ctrl i
-click 326 236
+click 326 435
 shot albums
 dump albums
 grep -q 'list box Albums' /out/albums.txt
@@ -145,7 +146,7 @@ bash /work/music/start
 sleep .5
 state Playing
 kill -0 "$pid"
-wlrctl toplevel list state:active | grep '^LumenMusic: Music$'
+wlrctl toplevel list state:active | grep '^LumenListen: Listen$'
 ctrl w
 sleep .5
 python3 /work/music/paused_video.py &
@@ -217,7 +218,7 @@ dump play-next
 grep -q 'list item 3. Night Express' /out/play-next.txt
 ctrl q
 wait "$pid"
-# Exercise recovery without losing the original occurrence or a tag draft.
+# Exercise recovery with a missing queue entry.
 mv "$file" /tmp/missing.flac
 launch
 ctrl 4
@@ -226,7 +227,133 @@ grep -q 'File unavailable' "$OUT/missing.txt"
 state Paused
 ctrl w
 wait "$pid"
+export LUMEN_PERSONAL=1 LUMEN_LISTEN_FIXTURES=http://127.0.0.1:17432 LUMEN_MUSIC_DATA_DIR=/tmp/Online
+python3 -B /work/music/test_sources.py >/out/fixture.log 2>&1 &
+server=$!
+for i in {1..30}; do test ! -f /tmp/listen-ready || break; sleep .1; done
+test -f /tmp/listen-ready
+echo 'light 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+unset LUMEN_REDUCED_MOTION
+mkdir /tmp/Empty
+export LUMEN_MUSIC_LIBRARY=/tmp/Empty
+launch
+shot welcome
+dump welcome
+grep -q 'icon Podcasts' /out/welcome.txt
+key Return
+shot pods
+dump pods
+grep -q 'list box Podcasts' /out/pods.txt
+ctrl f
+wtype "$LUMEN_LISTEN_FIXTURES/slow"
+key Return
+sleep .3
+dump waiting
+grep -q 'button Cancel' /out/waiting.txt
+wtype -M ctrl -k period -m ctrl
+sleep .6
+dump canceled
+grep -q 'Canceled' /out/canceled.txt
+ctrl 5
+ctrl f
+wtype 'Night'
+key Return
+sleep .6
+dump results
+grep -q 'list item Night School' /out/results.txt
+ctrl b
+sleep .7
+dump episodes
+shot episodes
+grep -q 'list item In the observatory' /out/episodes.txt
+ctrl y
+sleep .6
+shot notes
+wlrctl toplevel list state:active | grep 'In the observatory'
+ctrl w
+sleep .4
+key Return
+sleep .8
+state Playing
+pactl list short sink-inputs | grep 48000Hz
+sleep 1.1
+ctrl t
+sleep .8
+state Playing
+ctrl e
+sleep 1.5
+dump downloaded
+shot podcast
+grep -q 'Offline' /out/downloaded.txt
+ctrl p
+state Paused
+ctrl 6
+ctrl f
+wtype 'tag:jazz'
+key Return
+sleep .6
+dump stations
+grep -q 'list item Midnight Jazz' /out/stations.txt
+ctrl b
+key Return
+sleep .8
+state Playing
+parecord --raw --latency-msec=40 -d phones.monitor >/tmp/radio-pcm &
+live_monitor=$!
+sleep 1.3
+kill "$live_monitor"
+python3 -c 'assert any(open("/tmp/radio-pcm","rb").read())'
+shot radio
+dump live
+grep -q 'A summer evening' /out/live.txt
+grep -q 'Midnight Jazz.*Playing' /out/live.txt
+if grep -q 'slider Playback position' /out/live.txt; then exit 1; fi
+pactl unload-module "$phones"
+sleep .6
+state Paused
+headphones
+sleep .4
+state Paused
+key End
+key Return
+sleep 1.5
+state Paused
+dump unavailable
+grep -q 'Stream unavailable' /out/unavailable.txt
+key Home
+key Return
+sleep 1.2
+state Playing
+ctrl p
+state Paused
+ctrl 0
+echo 'dark 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .4
+shot listen
+ctrl q
+wait "$pid"
+kill "$server"
+launch
+state Paused
+ctrl 6
+dump saved-station
+grep -q 'Midnight Jazz.*Favorite radio' /out/saved-station.txt
+ctrl 7
+sleep .3
+dump offline
+grep -q 'Resume .*Offline' /out/offline.txt
+key Return
+sleep .9
+state Playing
+pactl list short sink-inputs | grep 48000Hz
+ctrl p
+ctrl e
+sleep .4
+dump removed
+if grep -q 'list item In the observatory' /out/removed.txt; then exit 1; fi
+ctrl q
+wait "$pid"
 grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > "$OUT/focus.log"
 grep -q 'Night Express' "$OUT/focus.log"
 if grep -Ei 'exception|unrecognized selector|segfault' "$OUT/music-main.log"; then exit 1; fi
-echo "Music passed on Wayland with AT-SPI, Orca focus, isolated outputs, media keys and recovery" > "$OUT/passed"
+echo "Listen passed on Wayland with AT-SPI, Orca focus, isolated outputs, media keys, podcasts, streaming radio and offline recovery" > "$OUT/passed"

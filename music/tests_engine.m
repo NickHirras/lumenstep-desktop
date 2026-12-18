@@ -164,7 +164,7 @@ int main(int argc, const char *argv[]) {
     [pool drain];
 
     if (gFailures > 0) {
-        fprintf(stderr, "LumenMusic engine tests failed (%d failures)\n", gFailures);
+        fprintf(stderr, "LumenListen engine tests failed (%d failures)\n", gFailures);
         return 1;
     }
     printf("ALL LUMEN MUSIC ENGINE TESTS PASSED\n");

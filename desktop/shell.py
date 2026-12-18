@@ -51,6 +51,12 @@ NATIVE_APPS = {
     "Store": ("LumenStore", ["env", "LUMEN_STORE_OFFLINE=0" if PERSONAL else "LUMEN_STORE_OFFLINE=1", * ([] if INSTALLED else ["LUMEN_STORE_PREVIEW=1"]),
         "bash", "store/start", "-GSBackend", "libgnustep-wayland"]),
 }
+
+def application_package(title):
+    # Listen keeps Music's package and desktop ID across upgrades.
+    return 'music' if title == 'Listen' else title.split()[0].lower()
+
+
 # Additional applications live in the menu without widening the default dock.
 _APPLICATIONS = ROOT / 'desktop/applications'
 if not _APPLICATIONS.is_file():
@@ -59,7 +65,7 @@ MENU_APPS = [name for name in _APPLICATIONS.read_text().splitlines()
              if name not in NATIVE_APPS]
 for title in MENU_APPS:
     base = title.split()[0]
-    command = ['bash', base.lower() + '/start']
+    command = ['bash', application_package(title) + '/start']
     if base in ('Preview', 'Fonts', 'Activity', 'Terminal'):
         command.extend(['-GSBackend', 'libgnustep-wayland'])
     if base == 'Preview' and not PERSONAL:
@@ -379,7 +385,7 @@ class Desktop:
             self.monitor_added(display, display.get_monitor(i))
         from launcher import Launcher
         defaults = [f'org.lumenstep.{name.lower()}.desktop' for name in DOCK]
-        native = {f'org.lumenstep.{name.split()[0].lower()}.desktop': name for name in PROGRAMS}
+        native = {f'org.lumenstep.{application_package(name)}.desktop': name for name in PROGRAMS}
         self.launcher = Launcher(self, surface, OUT, defaults, native, None if INSTALLED else PROGRAMS)
         self.launcher.dock()
         self.workspace = session_restore.Workspace(self, PROGRAMS)

@@ -16,20 +16,21 @@ static GVariant *property(GDBusConnection *bus,const gchar *sender,const gchar *
     LMMusicController *c=data;
     LMAudioEngine *engine=c->engine;
     LMTrack *track=[engine currentTrack];
-    if (!strcmp(name,"Identity")) return g_variant_new_string("Music");
+    if (!strcmp(name,"Identity")) return g_variant_new_string("Listen");
     if (!strcmp(name,"PlaybackStatus")) return g_variant_new_string([engine isPlaying]?"Playing":[engine isPaused]?"Paused":"Stopped");
     if (!strcmp(name,"Metadata")) {
         GVariantBuilder meta;
         g_variant_builder_init(&meta,G_VARIANT_TYPE_VARDICT);
         if (track) {
-            g_variant_builder_add(&meta,"{sv}","xesam:title",g_variant_new_string([[track title] UTF8String]));
-            const char *artists[]={[[track artist] UTF8String],NULL};
+            g_variant_builder_add(&meta,"{sv}","xesam:title",g_variant_new_string([([engine liveTitle]?:[track title]) UTF8String]));
+            const char *artists[]={[([engine liveTitle]?[track title]:[track artist]) UTF8String],NULL};
             g_variant_builder_add(&meta,"{sv}","xesam:artist",g_variant_new_strv(artists,-1));
         }
         return g_variant_builder_end(&meta);
     }
     if (!strcmp(name,"CanGoNext")) return g_variant_new_boolean([c canNext]);
-    if (!strcmp(name,"CanGoPrevious") || !strcmp(name,"CanPause")) return g_variant_new_boolean(track!=nil);
+    if (!strcmp(name,"CanGoPrevious")) return g_variant_new_boolean([c allowed:@selector(previousTrack:)]);
+    if (!strcmp(name,"CanPause")) return g_variant_new_boolean(track!=nil);
     if (!strcmp(name,"CanPlay")) return g_variant_new_boolean([c allowed:@selector(togglePlayPause:)]);
     return g_variant_new_boolean(strcmp(name,"CanSeek")!=0);
 }
@@ -73,7 +74,7 @@ static MusicSession *startSession(LMMusicController *c) {
         "</interface></node>",NULL);
     s->root=g_dbus_connection_register_object(bus,MPRIS_PATH,s->info->interfaces[0],&table,c,NULL,NULL);
     s->player=g_dbus_connection_register_object(bus,MPRIS_PATH,s->info->interfaces[1],&table,c,NULL,NULL);
-    s->owner=g_bus_own_name_on_connection(bus,ROOT_IFACE ".LumenMusic",G_BUS_NAME_OWNER_FLAGS_NONE,NULL,NULL,NULL,NULL);
+    s->owner=g_bus_own_name_on_connection(bus,ROOT_IFACE ".LumenListen",G_BUS_NAME_OWNER_FLAGS_NONE,NULL,NULL,NULL,NULL);
     return s;
 }
 static void pumpSession(MusicSession *s) {
