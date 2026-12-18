@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#pragma once
+#import "LumenDate.h"
+
+@implementation LMDatePicker
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (NSCalendarDate *)civilDay { return cursor; }
+- (void)dealloc { [cursor release]; [first release]; [super dealloc]; }
+- (void)moveTo:(NSCalendarDate *)day {
+    if (!day) return;
+    [day retain]; [cursor release]; cursor=day;
+    NSCalendarDate *start=LMCivilDay([day yearOfCommonEra],[day monthOfYear],1);
+    [first release]; first=[[start addTimeInterval:-86400*[start dayOfWeek]] retain];
+    [self setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(self);
+}
+- (void)openFrom:(NSView *)view day:(NSCalendarDate *)day target:(id)owner action:(SEL)selector {
+    invoker=view; target=owner; action=selector;
+    NSView *root=[[view window] contentView];
+    [self setFrame:[root bounds]];
+    [root addSubview:self];
+    CGFloat w=7*LMSizeRow+2*LMSpace2, h=8*LMSizeRow+2*LMSpace2;
+    panel=NSMakeRect(floor((NSWidth([self bounds])-w)/2),floor((NSHeight([self bounds])-h)/2),w,h);
+    [[view window] makeFirstResponder:self];
+    if (!day) day=[NSCalendarDate calendarDate];
+    [self moveTo:LMCivilDay([day yearOfCommonEra],[day monthOfYear],[day dayOfMonth])];
+}
+- (void)finish:(BOOL)apply {
+    [[self retain] autorelease];
+    [[self window] makeFirstResponder:invoker];
+    [self removeFromSuperview];
+    if (apply) [NSApp sendAction:action to:target from:self];
+}
+- (NSRect)cell:(NSInteger)i {
+    return NSMakeRect(NSMinX(panel)+LMSpace2+(i%7)*LMSizeRow,
+        NSMinY(panel)+LMSpace2+(i/7)*LMSizeRow,LMSizeRow,LMSizeRow);
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    [[LMColorInk() colorWithAlphaComponent:0.18] setFill]; NSRectFill([self bounds]);
+    [LMColorSurfaceBg() setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:panel xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay] fill];
+    for (int i=0;i<56;i++) {
+        NSRect r=[self cell:i];
+        NSString *text=nil;
+        BOOL chosen=NO;
+        if (i==0) text=@"‹";
+        else if (i==1) {
+            r.size.width*=5;
+            text=[cursor descriptionWithCalendarFormat:@"%B %Y"];
+        } else if (i==6) text=@"›";
+        else if (i>=7) {
+            NSCalendarDate *day=[first addTimeInterval:86400*(i-(i<14?7:14))];
+            chosen=i>=14 && [cursor isEqual:day];
+            text=i<14?[day descriptionWithCalendarFormat:@"%a"]:[NSString stringWithFormat:@"%ld",(long)[day dayOfMonth]];
+        }
+        if (!text) continue;
+        if (chosen) {
+            [LMRawColor(p.accentFill) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r,2,2)] fill];
+        }
+        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(i<7?LMTypeHeadingSize:LMTypeCaptionSize,i<7||chosen),
+            NSFontAttributeName,chosen?[NSColor whiteColor]:LMColorInk(),NSForegroundColorAttributeName,nil];
+        NSSize size=[text sizeWithAttributes:attrs];
+        [text drawAtPoint:NSMakePoint(floor(NSMidX(r)-size.width/2),floor(NSMidY(r)-size.height/2)) withAttributes:attrs];
+    }
+}
+- (void)page:(int)delta {
+    NSCalendarDate *start=[LMCivilDay([cursor yearOfCommonEra],[cursor monthOfYear],1)
+        dateByAddingYears:0 months:delta days:0 hours:0 minutes:0 seconds:0];
+    NSInteger d=[cursor dayOfMonth];
+    while (d>28 && !LMCivilDay([start yearOfCommonEra],[start monthOfYear],d)) d--;
+    [self moveTo:LMCivilDay([start yearOfCommonEra],[start monthOfYear],d)];
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint point=[self convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(point,panel)) { [self finish:NO]; return; }
+    if (NSPointInRect(point,[self cell:0])) [self page:-1];
+    else if (NSPointInRect(point,[self cell:6])) [self page:1];
+    else for (int i=0;i<42;i++) if (NSPointInRect(point,[self cell:i+14])) {
+        [self lumenAccessibilityActivateAtIndex:i]; return;
+    }
+}
+- (void)keyDown:(NSEvent *)event {
+    if (![[event charactersIgnoringModifiers] length]) return;
+    int delta;
+    switch ([[event charactersIgnoringModifiers] characterAtIndex:0]) {
+        case 27: [self finish:NO]; return;
+        case '\r': case ' ': [self finish:YES]; return;
+        case NSPageUpFunctionKey: [self page:-1]; return;
+        case NSPageDownFunctionKey: [self page:1]; return;
+        case NSLeftArrowFunctionKey: delta=-1; break;
+        case NSRightArrowFunctionKey: delta=1; break;
+        case NSUpArrowFunctionKey: delta=-7; break;
+        case NSDownArrowFunctionKey: delta=7; break;
+        default: return;
+    }
+    [self moveTo:[cursor addTimeInterval:delta*86400]];
+}
+- (NSString *)accessibilityLabel { return @"Choose date"; }
+- (BOOL)lumenAccessibilityIsGrid { return YES; }
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
+- (NSArray *)lumenAccessibilityItemIDs {
+    NSMutableArray *days=[NSMutableArray array];
+    for (int i=0;i<42;i++) [days addObject:[[first addTimeInterval:i*86400] descriptionWithCalendarFormat:@"%Y-%m-%d"]];
+    return days;
+}
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    return i<42?[[first addTimeInterval:i*86400] descriptionWithCalendarFormat:@"%A, %B %d, %Y"]:nil;
+}
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i { return i<42?[self cell:i+14]:NSZeroRect; }
+- (NSUInteger)lumenAccessibilityFocusIndex { return [cursor dayOfCommonEra]-[first dayOfCommonEra]; }
+- (NSIndexSet *)lumenAccessibilitySelection { return [NSIndexSet indexSetWithIndex:[self lumenAccessibilityFocusIndex]]; }
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
+    if (i>=42) return NO;
+    [self moveTo:[first addTimeInterval:i*86400]];
+    return YES;
+}
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
+    return [indexes count]==1 && [self lumenAccessibilityFocusAtIndex:[indexes firstIndex]];
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    if (![self lumenAccessibilityFocusAtIndex:i]) return NO;
+    [self finish:YES]; return YES;
+}
+@end
