@@ -164,6 +164,8 @@ cp "$rec_mp4" /out/capture-result-recording.mp4
 ffprobe -v error -show_format -show_streams -of json "$rec_mp4" | tee /out/capture-recording-probe.json
 grep -q '"codec_name": "h264"' /out/capture-recording-probe.json
 
+python3 -B /desktop/test_capture_cli.py -v
+
 if grep -Ei 'Traceback|Gtk-CRITICAL|exception|unrecognized selector' /out/labwc.log; then
     exit 1
 fi

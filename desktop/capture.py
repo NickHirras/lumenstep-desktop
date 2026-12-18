@@ -13,9 +13,12 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
+
 import media
+from capture_cli import CaptureServer
 
 try:
     import gi
@@ -1108,6 +1111,30 @@ class Capture:
         except GLib.Error:
             pass
         GLib.timeout_add(300, self._poll_trigger_file)
+        self.lock_monitor = None
+        try:
+            self.lock_monitor = Gio.File.new_for_path(str(self.lock_path())).monitor_file(0, None)
+            self.lock_monitor.connect('changed', self._lock_changed)
+        except GLib.Error:
+            pass  # The recording watchdog checks the same marker.
+        self.cli = None
+        try:
+            self.cli = CaptureServer(self, GLib)
+        except (OSError, ValueError) as exc:
+            print(f'Capture command unavailable: {exc}', file=sys.stderr)
+
+    def lock_path(self):
+        return Path(os.getenv('LUMEN_RUN') or self.runtime) / 'locked'
+
+    def locked(self):
+        return self.lock_path().exists()
+
+    def _lock_changed(self, monitor, file, other, event):
+        if event == Gio.FileMonitorEvent.CREATED or self.locked():
+            if self.state == 'recording':
+                self.stop_recording()
+            elif self.preparing or self.pending_timer or self.state == 'countdown':
+                self.on_trigger()
 
     def _helper_binary(self) -> Path:
         candidates = [
@@ -1220,6 +1247,8 @@ class Capture:
 
     def _set_state(self, state: str, countdown: int = 0):
         self.state = state
+        if self.cli:
+            self.cli.changed(state)
         if alerts := getattr(self.desktop, 'notifications', None):
             alerts.poll()
         self.countdown_left = countdown
@@ -1300,7 +1329,7 @@ class Capture:
         if self.overlay is not None:
             self.overlay._finish(None)
             return
-        if self.state == 'idle' and not (self.runtime / 'locked').exists():
+        if self.state == 'idle' and not self.locked():
             if self.feedback_timer:
                 GLib.source_remove(self.feedback_timer)
                 self._end_feedback()
@@ -1643,7 +1672,7 @@ class Capture:
         return None, self.selected_output
 
     def _execute_capture(self):
-        if self.stopped or (self.runtime / 'locked').exists():
+        if self.stopped or self.locked():
             self._set_state('idle')
             return
         if self.outputs != discover_outputs():
@@ -1750,7 +1779,7 @@ class Capture:
                 self._failed('Cannot record this target. Choose another display or area.')
                 return
             width, height, pixfmt, flags, audio, outputs = future.result()
-            if (self.runtime / 'locked').exists() or outputs != self.outputs or region != self._resolve_target_region()[0]:
+            if self.locked() or outputs != self.outputs or region != self._resolve_target_region()[0]:
                 self._failed('Target changed. Review the display or area.')
                 return
             self.webcams = discover_webcams()
@@ -1815,7 +1844,7 @@ class Capture:
     def _watch_recording(self):
         if self.state != 'recording':
             return False
-        if (self.runtime / 'locked').exists():
+        if self.locked():
             self.stop_recording()
             return False
         if self.ffmpeg_proc and self.ffmpeg_proc.poll() is not None:
@@ -1905,6 +1934,11 @@ class Capture:
 
     def shutdown(self):
         self.stopped = True
+        if self.lock_monitor:
+            self.lock_monitor.cancel()
+        if self.cli:
+            self.cli.shutdown()
+            self.cli = None
         if self.pending_timer:
             GLib.source_remove(self.pending_timer)
         if self.countdown_timer:
