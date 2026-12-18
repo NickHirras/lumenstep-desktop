@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
+#import <LumenStep/LumenExpression.inc>
 #import <LumenStep/LumenForm.inc>
 #import <LumenStep/LumenReader.inc>
 #import <LumenStep/LumenUtility.inc>
@@ -603,10 +604,133 @@ static void motionTests(void) {
 }
 @end
 
+@interface ExpressionProbe : NSObject <LMExpressionCommands> {
+    LMExpressionView *view;
+    NSUInteger edits, commands;
+    BOOL interactive;
+}
+@end
+
+@implementation ExpressionProbe
+- (BOOL)expressionView:(LMExpressionView *)sender replaceRange:(NSRange)range withString:(NSString *)text {
+    edits++;
+    if ([text isEqual:@"?"]) return NO;
+    [sender setExpression:[[sender string] stringByReplacingCharactersInRange:range withString:text]
+                selection:NSMakeRange(range.location+[text length],0)];
+    return YES;
+}
+- (BOOL)canUndo { return edits > 0; }
+- (BOOL)canRedo { return NO; }
+- (void)undo:(id)sender { commands++; }
+- (void)redo:(id)sender { assert(0); }
+- (void)copy:(id)sender {
+    if (interactive) {
+        assert(NSEqualRanges([view selectedRange], NSMakeRange(1,9)));
+        assert([view selectionAffinity] == NSSelectionAffinityUpstream);
+        exit(0);
+    }
+    commands++;
+}
+- (void)cut:(id)sender { commands++; }
+- (void)paste:(id)sender { commands++; }
+- (void)keyDown:(NSEvent *)event { commands++; }
+- (void)press:(unichar)c shift:(BOOL)shift {
+    NSString *key = [NSString stringWithCharacters:&c length:1];
+    [view keyDown:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint
+        modifierFlags:shift ? NSShiftKeyMask : 0 timestamp:1 windowNumber:[[view window] windowNumber]
+        context:nil characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:0]];
+}
+- (void)run {
+    interactive = getenv("LM_EXPRESSION_PROBE") != NULL;
+    NSRect bounds = NSMakeRect(0,0,500,320);
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:bounds styleMask:NSTitledWindowMask
+        backing:NSBackingStoreBuffered defer:NO];
+    [window setReleasedWhenClosed:NO];
+    [window setTitle:@"Expression probe"];
+    [window setBackgroundColor:[NSColor whiteColor]];
+    NSScrollView *pane = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0,240,500,80)] autorelease];
+    [pane setDrawsBackground:NO];
+    [[window contentView] addSubview:pane];
+    view = [[[LMExpressionView alloc] initWithFrame:[[pane contentView] bounds]] autorelease];
+    [pane setDocumentView:view];
+    [view setCommandTarget:self];
+    [view setAlignment:NSRightTextAlignment];
+    [view setExpressionFont:[NSFont userFixedPitchFontOfSize:24] color:[NSColor blackColor]];
+    [view setExpression:@"(24+(3×4))" selection:NSMakeRange(10,0)];
+    [view setErrorRange:NSMakeRange(5,5)];
+    [window makeKeyAndOrderFront:nil];
+    [window makeFirstResponder:view];
+    if (interactive) [NSApp run];
+    [pane setFrameSize:NSMakeSize(320,80)];
+    assert([[view accessibilityLabel] length] && [view isEditable]);
+    assert(NSEqualRanges(LMExpressionPair([view string],10), NSMakeRange(0,10)));
+    assert(NSEqualRanges(LMExpressionPair([view string],5), NSMakeRange(4,5)));
+    [self press:NSLeftArrowFunctionKey shift:YES];
+    [self press:NSHomeFunctionKey shift:YES];
+    assert(NSEqualRanges([view selectedRange], NSMakeRange(0,10)));
+    [view setExpression:[view string] selection:[view selectedRange]];
+    [self press:NSRightArrowFunctionKey shift:YES];
+    assert(NSEqualRanges([view selectedRange], NSMakeRange(1,9)));
+    [self press:NSLeftArrowFunctionKey shift:NO];
+    assert(NSEqualRanges([view selectedRange], NSMakeRange(1,0)));
+    [self press:NSRightArrowFunctionKey shift:YES];
+    [self press:'7' shift:NO];
+    assert([[view string] isEqual:@"(74+(3×4))"] && edits == 1);
+    [self press:NSDeleteCharacter shift:NO];
+    assert([[view string] isEqual:@"(4+(3×4))"] && edits == 2);
+    [self press:NSDeleteFunctionKey shift:NO];
+    assert([[view string] isEqual:@"(+(3×4))"] && edits == 3);
+    [view insertText:@"?"];
+    assert([[view string] isEqual:@"(+(3×4))"] && edits == 4);
+    [view insertText:@"2\n4"];
+    assert(edits == 4);
+    unichar keys[] = { '=', '\r', '\n', NSEnterCharacter, 27, NSTabCharacter, NSBackTabCharacter,
+        NSF6FunctionKey, NSUpArrowFunctionKey, NSDownArrowFunctionKey };
+    for (NSUInteger i=0; i<sizeof(keys)/sizeof(*keys); i++) [self press:keys[i] shift:NO];
+    assert(commands == sizeof(keys)/sizeof(*keys));
+    commands = 0;
+    NSMenu *menu = [view lumenTextMenuForEvent:nil];
+    [menu update];
+    assert([[menu itemAtIndex:0] isEnabled] && ![[menu itemAtIndex:1] isEnabled]);
+    [menu performActionForItemAtIndex:0];
+    assert(commands == 1 && ![[menu itemAtIndex:3] isEnabled]);
+    [menu performActionForItemAtIndex:7];
+    [menu update];
+    assert([view selectedRange].length == [[view string] length]);
+    assert([[menu itemAtIndex:3] isEnabled] && [[menu itemAtIndex:4] isEnabled]);
+    [menu performActionForItemAtIndex:4];
+    [menu performActionForItemAtIndex:3];
+    [view paste:nil];
+    assert(commands == 4);
+    NSString *longValue = [@"1" stringByPaddingToLength:96 withString:@"23456" startingAtIndex:0];
+    [view setExpression:longValue selection:NSMakeRange(96,0)];
+    assert(NSMinX([view visibleRect]) > 0);
+    [self press:NSHomeFunctionKey shift:NO];
+    assert(NSMinX([view visibleRect]) < 8);
+    [self press:NSEndFunctionKey shift:NO];
+    assert(NSMinX([view visibleRect]) > 0);
+    [pane setFrameSize:NSMakeSize(500,80)];
+    [view setExpressionFont:[NSFont systemFontOfSize:32] color:[NSColor blackColor]];
+    NSRect end = [view expressionRect:NSMakeRange(96,0)];
+    assert(NSMinY(end) == NSMinY([view expressionRect:NSMakeRange(0,1)]));
+    assert(NSMinX(end) < NSMaxX([view visibleRect]));
+    [view setExpression:@"" selection:NSMakeRange(0,0)];
+    assert(NSMinX([view expressionRect:NSMakeRange(0,0)]) > 480);
+    [pane setFrameSize:NSMakeSize(320,50)];
+    [view insertText:@"12+3"];
+    assert(NSMinX([view expressionRect:NSMakeRange(0,1)]) > 200);
+    assert(NSWidth([view frame]) == [pane contentSize].width);
+    [view setCommandTarget:nil];
+    [window close];
+    [window release];
+}
+@end
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
     if (getenv("LM_REVIEW_PROBE")) [[ReviewProbe new] run];
+    [[[ExpressionProbe new] autorelease] run];
     motionTests();
     layoutTransitions();
     layouts();
@@ -616,6 +740,6 @@ int main(void) {
     readers();
     lifetime();
     [pool drain];
-    puts("LumenKit layout, scrolling, reader, form, focus and lifetime checks passed");
+    puts("LumenKit expression, layout, scrolling, reader, form, focus and lifetime checks passed");
     return 0;
 }

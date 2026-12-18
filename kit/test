@@ -123,3 +123,19 @@ if compare -metric AE "$out/review-large.png" "$out/review-scrolled.png" null: 2
 fi
 if grep -Eiq 'exception|unrecognized selector' "$out/review.log"; then cat "$out/review.log"; exit 1; fi
 echo 'LumenKit review keyboard, owner Close, appearance and pointer passed'
+
+# Drag back from the right edge, shrink from the left with Shift+Right,
+# then invoke Copy from inside the selection through the theme's menu.
+echo 'light 4263eb 0' >"$stage/lumen-appearance"
+LM_EXPRESSION_PROBE=1 "$out/probe" "${opts[@]}" >"$out/expression.log" 2>&1 &
+pid=$!
+win=$(timeout 8 xdotool search --sync --onlyvisible --name '^Expression probe$' | head -1)
+xdotool windowfocus "$win"
+shot expression
+xdotool mousemove --window "$win" 497 40 mousedown 1 sleep .1 mousemove --window "$win" 100 40 sleep .1 mouseup 1
+xdotool key shift+Right mousemove --window "$win" 424 40 click 3
+shot expression-menu
+xdotool key c o Return
+timeout 4 tail --pid="$pid" -f /dev/null || { cat "$out/expression.log"; exit 1; }
+wait "$pid" || { cat "$out/expression.log"; exit 1; }
+echo 'LumenKit expression pointer, keyboard and menu passed'

@@ -20,6 +20,7 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 | Single-selection list and plain-text detail | [LumenReader.h](LumenReader.h) and [LumenReader.inc](LumenReader.inc) · `LMReader`, `LMArticle` | Supply ordered local snapshots, unique keys and a localized reading sample. Use `showReader:` and `showList:` for menu commands. |
 | Single-purpose window and menus | [LumenUtility.h](LumenUtility.h), [LumenUtility.inc](LumenUtility.inc) and [LumenMenu.h](LumenMenu.h) | Use `LMUtilityWindow` and add task commands to the menu returned by `LMUtilityMenu`. Leave archived menus in Gorm. |
 | Window and job lifetime | [LumenLifetime.h](LumenLifetime.h) and [LumenLifetime.inc](LumenLifetime.inc) | Register independent windows and operations. Keep decisions about saving, stopping and returning with the owner. |
+| Editable single-line math | [LumenExpression.h](LumenExpression.h) and [LumenExpression.inc](LumenExpression.inc) · `LMExpressionView` | Own the expression, valid edits, history and clipboard commands. Supply the error range and remedy. |
 | Archived text entry | [LumenField.inc](LumenField.inc) · `LMLabeledField` | Connect `fieldLabel` to the visible label. Both the programmatic and archived fields read their accessible name from it. |
 | Owner-local review | [LumenForm.h](LumenForm.h) · `LMReview` | Supply the consequence, verb and command. Revalidate the reviewed objects and handle owner Close as Cancel. |
 | Utility with a trailing pane | [LumenLayout.h](LumenLayout.h) · `LMUtilityCanDock`, `LMUtilitySplit` | Supply expanded minimum, pane preference and progress. Use the compact flag to fold controls once as space decreases. |
@@ -96,6 +97,26 @@ A controller adopts `LMFormDelegate`. Give the delegate a lifetime at least as l
 Use stable keys independent of translated labels. Empty required fields fail automatically. Blank optional fields skip the delegate. A changed field validates on exit. Submission checks every field, including the live editor, and reveals the first error. The hint reserves enough space for either help or remedy. Provide a representative longest localized result for the result area. Keep longer operations and their retry state in the app. See [New Project](../projectcenter/src/Welcome.m) for a leading choice and secondary actions. Route menu commands through the same `submit:` entry point.
 
 The initial Settings width is 640. The [wide-window rule](../docs/hig/README.md#wide-windows) caps the centered content at 720 after margins. `LMFormWidth` and `LMReadingWidth` use the generated tokens. Supply an effective font and a stable localized sample for the 72-character prose measure.
+
+## Edit an expression
+
+Import `<LumenStep/LumenExpression.inc>` once. Use a plain scroll view without scrollers. The text view follows its width and grows horizontally to keep a long expression on one line. Size the row for the chosen font.
+
+```objc
+NSScrollView *pane = [[[NSScrollView alloc] initWithFrame:row] autorelease];
+[pane setDrawsBackground:NO];
+LMExpressionView *input = [[[LMExpressionView alloc] initWithFrame:[[pane contentView] bounds]] autorelease];
+[pane setDocumentView:input];
+[input setCommandTarget:self];
+[input setAlignment:NSRightTextAlignment];
+[input setExpressionFont:font color:LMRawColor(LMPaletteCurrent().ink)];
+[input setExpression:@"(24+3)" selection:NSMakeRange(6,0)];
+[host addSubview:pane];
+```
+
+Implement `LMExpressionCommands` on the controller. In `expressionView:replaceRange:withString:`, validate the proposed replacement and return NO to reject it. On acceptance, update the model and its undo history, call `setExpression:selection:` synchronously and return YES. Use the same path for keypad and clipboard edits. Publish single-line text and UTF-16 ranges. Read `selectedRange` before replacing the current selection. Reapplying unchanged text and selection preserves the active edge.
+
+The view highlights the matching parentheses at the caret. Call `setErrorRange:` to underline a diagnostic and pass `NSMakeRange(NSNotFound,0)` to clear it. Refresh the font and color on appearance changes. The controller handles Return, =, Escape, Tab, Backtab, F6, Up and Down through `keyDown:` and owns shortcut routing. The theme presents the view’s Edit menu. Clear the non-owning command target before releasing the controller.
 
 ## Keep a reader in place
 
