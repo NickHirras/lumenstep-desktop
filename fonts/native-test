@@ -1,0 +1,170 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Private labwc seat. Only the screen reader uses Xvfb for its keymap.
+set -euo pipefail
+trap '/opt/lumen/labwc-native --exit' EXIT
+export GDK_BACKEND=wayland PATH="/opt/lumen:$PATH"
+unset DISPLAY
+gpbs --no-fork >/out/pasteboard.log 2>&1 &
+wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
+wtype -s 100000 &
+exec 3> >(python3 /desktop/pointer.py)
+LUMEN_PERSONAL=1 LUMEN_START_FRESH=1 python3 -u /desktop/shell.py >/out/shell.log 2>&1 &
+shell_pid=$!
+sleep 1.5
+kill -0 "$shell_pid"
+if command -v orca >/dev/null; then
+    Xvfb :72 -screen 0 800x600x24 -nolisten tcp >/tmp/keymap.log 2>&1 &
+    sleep .3
+    DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >/out/orca.log 2>&1 &
+fi
+launch() {
+    local log=$1
+    shift
+    bash /work/fonts/start -GSBackend libgnustep-wayland "$@" >"/out/$log.log" 2>&1 &
+    pid=$!
+    for attempt in {1..80}; do
+        kill -0 "$pid"
+        wlrctl toplevel focus app_id:LumenFonts || true
+        if wlrctl toplevel list state:active | grep -q '^LumenFonts:'; then break; fi
+        sleep .15
+    done
+    sleep .65
+    wlrctl toplevel list state:active | grep -q "^LumenFonts:" || { wlrctl toplevel list; ps -L -p "$pid" -o pid,lwp,stat,pcpu,wchan,comm; grim /out/failure.png; exit 1; }
+    grep -q libgnustep-wayland "/proc/$pid/maps"
+    grep -q Lumen.theme/Lumen "/proc/$pid/maps"
+    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+}
+close_app() {
+    wtype -M ctrl -s 100 -k w -s 100 -m ctrl
+    if ! timeout 6 tail --pid="$pid" -s .1 -f /dev/null; then
+        wlrctl toplevel list
+        ps -L -p "$pid" -o pid,lwp,stat,pcpu,wchan,comm
+        grim /out/close-failure.png
+        exit 1
+    fi
+    wait "$pid"
+}
+shot() { sleep .5; grim "/out/fonts-$1.png"; }
+click() {
+    echo "$1 $2" >&3; sleep .15
+    echo down >&3; sleep .08; echo up >&3; sleep .35
+}
+check() {
+    if command -v orca >/dev/null; then
+        python3 /work/fonts/atspi.py "$@" >>/out/atspi.log
+    fi
+}
+launch fonts
+shot specimen
+check 'Inter, Sans-Serif' slider
+wtype -k Right
+shot slider
+click 1271 392
+wtype -M ctrl -k a -m ctrl -s 100 "40" -k Return
+shot exact
+click 1180 313
+shot favorite
+test -s "$HOME/.config/lumenstep/fonts-favorites.plist"
+wtype -M ctrl -k 2 -m ctrl
+shot waterfall
+wtype -M ctrl -k 3 -m ctrl -s 300 -k Right -k Down
+shot glyphs
+check grid
+click 721 450
+shot pointer
+check "U+0024"
+wtype -M ctrl -k 4 -m ctrl
+shot metadata
+check 'Unicode characters' 'PostScript' 'License'
+echo 'dark 4263eb 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .7
+wtype -M ctrl -k 1 -m ctrl
+shot dark
+wtype -M ctrl -k f -m ctrl -s 250 -d 40 DejaVu
+shot search
+check 'DejaVu Sans,'
+wtype -d 25 "zzz"
+sleep .35
+check 'No matches'
+wtype -k Escape
+click 765 313
+shot styles
+wtype -k Down -s 200 -k Return
+shot changed
+check "Style, Thin"
+click 659 353
+wtype -M ctrl -k a -m ctrl -s 200 -d 30 "Bumblebee"
+shot custom
+check 'Bumblebee'
+wtype -M ctrl -k r -m ctrl
+sleep .6
+check 'Bumblebee' 'Style, Thin'
+click 324 207
+shot collections
+wtype -k Down -s 200 -k Return
+shot saved
+check "1 family"
+close_app
+
+printf 'not a font' >/tmp/bad.ttf
+launch invalid /tmp/bad.ttf
+shot invalid
+test ! -e "$HOME/.local/share/fonts/LumenFonts/bad.ttf"
+check 'regular font' 'Remove from Favorites'
+close_app
+
+cp /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf /tmp/TestUserMono.ttf
+export LUMEN_FONTS_APP=/work/build/fonts/LumenFonts.app/LumenFonts
+launch installed -InstallFont /tmp/TestUserMono.ttf
+# Stop during the cache rebuild. The accepted copy survives. Only refresh
+# the cache on retry, even if another font has the same family and style.
+click 1320 851
+shot stopped
+check 'Refresh the font cache'
+wtype -M ctrl -k r -m ctrl
+sleep 2.5
+shot installed
+check "DejaVu Sans Mono, Monospace, 5 faces" "Style, Bold · User"
+test ! -e "$HOME/.local/share/fonts/LumenFonts/TestUserMono-1.ttf"
+test -s "$HOME/.local/share/fonts/LumenFonts/TestUserMono.ttf"
+click 645 355
+sleep 2.5
+shot removed
+test ! -e "$HOME/.local/share/fonts/LumenFonts/TestUserMono.ttf"
+test -s "$HOME/.local/share/Trash/files/TestUserMono.ttf"
+close_app
+# Close the last window during an accepted copy and its cache refresh.
+launch closing -InstallFont /tmp/TestUserMono.ttf
+close_app
+test -s "$HOME/.local/share/fonts/LumenFonts/TestUserMono.ttf"
+LUMEN_DISPOSABLE_TEST=1 LUMEN_FONTS_APP=/work/build/fonts/reopen-test \
+    timeout 12 bash /work/fonts/start -GSBackend libgnustep-wayland -InstallFont /tmp/TestUserMono.ttf \
+    >/out/reopen.log 2>&1
+grep -q 'Reopened during cache refresh' /out/reopen.log
+test -s "$HOME/.local/share/fonts/LumenFonts/TestUserMono-1.ttf"
+for factor in 1.25 1.5; do
+    wlr-randr --output HEADLESS-1 --scale "$factor"
+    sleep .6
+    launch "scaled-$factor" -SelectFamily "DejaVu Serif"
+    shot "scale-$factor"
+    close_app
+done
+wlr-randr --output HEADLESS-1 --custom-mode 640x1440 --scale 2
+sleep .7
+LUMEN_REDUCED_MOTION=YES launch compact -LumenTextScale 2
+shot compact
+wtype -k F6
+shot detail
+wtype -M ctrl -k 3 -m ctrl -s 200 -k End
+shot end
+wtype -k Escape
+shot back
+close_app
+if test -f /tmp/orca-debug; then
+    grep -i 'Changing locus of focus' /tmp/orca-debug > /out/focus.log
+    grep -q 'U+2260' /out/focus.log
+    grep -q 'Find fonts' /out/focus.log
+fi
+if grep -Ei 'exception|unrecognized selector' /out/{fonts,compact,invalid,installed}.log; then exit 1; fi
+echo "Verified Fonts in a private native Wayland session" >/out/passed

@@ -4,4 +4,4 @@ FROM localhost/lumen-desktop:latest
 COPY kit kit
 COPY fonts fonts
 
-RUN bash fonts/build.sh && cp -r build/fonts/LumenFonts.app /opt/LumenFonts.app
+RUN bash fonts/build.sh && cp -r build/fonts/LumenFonts.app /opt/

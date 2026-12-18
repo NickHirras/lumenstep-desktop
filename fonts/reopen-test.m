@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Exercise real window registration during the worker's cache refresh.
+#import "FontViews.h"
+#include <assert.h>
+
+@interface ReopenProbe : LFFontsController
+- (void)checkCompletion;
+@end
+@implementation ReopenProbe
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    [super applicationDidFinishLaunching:note];
+    [self performSelector:@selector(closeDuringRefresh) withObject:nil afterDelay:.2];
+}
+- (void)closeDuringRefresh {
+    assert(window && [[window title] isEqual:@"Fonts"]);
+    [window performClose:self];
+    assert(![window isVisible]);
+    [self performSelector:@selector(reopen) withObject:nil afterDelay:.15];
+}
+- (void)reopen {
+    NSArray *jobs = [[LMLifetime shared] activities];
+    assert([jobs count]==1);
+    [[jobs firstObject] showActivity:self];
+    assert([window isVisible]);
+    [self checkCompletion];
+}
+- (void)checkCompletion {
+    if ([[[LMLifetime shared] activities] count]) {
+        [self performSelector:@selector(checkCompletion) withObject:nil afterDelay:.1];
+        return;
+    }
+    assert([window isVisible] && [[LMLifetime shared] hasWorkOrWindows]);
+    puts("Reopened during cache refresh");
+    fflush(stdout);
+    [window performClose:self];
+}
+@end
+
+int main(int argc, const char *argv[]) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    assert(getenv("LUMEN_DISPOSABLE_TEST") && [NSHomeDirectory() isEqual:@"/home/lumen"]);
+    [NSApplication sharedApplication];
+    ReopenProbe *probe = [ReopenProbe new];
+    [NSApp setDelegate:probe];
+    [NSApp run];
+    [probe release]; [pool drain];
+    return 0;
+}

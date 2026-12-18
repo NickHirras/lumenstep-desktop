@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#define _GNU_SOURCE
 #import "FontCatalog.h"
+#include <fcntl.h>
+#include <errno.h>
+#include <gio/gio.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -8,61 +12,49 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static NSString *firstCommaItem(NSString *raw) {
-    if (![raw length]) return @"";
-    NSRange r = [raw rangeOfString:@","];
-    NSString *part = (r.location == NSNotFound) ? raw : [raw substringToIndex:r.location];
-    return [part stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+// Never promote a redirected font root (including a symlink to a system
+// directory) to writable user scope. Legacy ~/.fonts remains supported.
+static BOOL userPath(NSString *path) {
+    NSString *home = NSHomeDirectory();
+    for (NSString *dir in [NSArray arrayWithObjects:@".local/share/fonts", @".fonts", nil]) {
+        NSString *prefix = [[home stringByAppendingPathComponent:dir] stringByAppendingString:@"/"];
+        if ([path hasPrefix:prefix] && [[path stringByStandardizingPath] isEqual:path]) return YES;
+    }
+    return NO;
 }
 
-static NSString *runToolCapture(NSString *launchPath, NSArray *args, int *outStatus) {
-    if (outStatus) *outStatus = -1;
-    if (![[NSFileManager defaultManager] isExecutableFileAtPath:launchPath]) {
-        return nil;
-    }
-    NSTask *task = [[[NSTask alloc] init] autorelease];
-    NSPipe *pipe = [NSPipe pipe];
-    NSPipe *errPipe = [NSPipe pipe];
-    [task setLaunchPath:launchPath];
-    [task setArguments:args ?: [NSArray array]];
-    [task setStandardOutput:pipe];
-    [task setStandardError:errPipe];
-
-    NSString *result = nil;
-    @try {
-        [task launch];
-        NSData *data = [[pipe fileHandleForReading] readDataToEndOfFile];
-        [[errPipe fileHandleForReading] readDataToEndOfFile];
-        [task waitUntilExit];
-        if (outStatus) *outStatus = [task terminationStatus];
-        if (data) {
-            result = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
-            if (!result) {
-                result = [[[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] autorelease];
-            }
-        }
-    } @catch (NSException *ex) {
-        NSLog(@"LumenFonts: failed running %@: %@", launchPath, ex);
-        result = nil;
-    }
-    return result;
-}
-
-static NSString *canonicalPath(NSString *path) {
-    if (![path length]) return nil;
+static BOOL directPath(NSString *path) {
     char resolved[PATH_MAX];
-    if (realpath([path fileSystemRepresentation], resolved) != NULL) {
-        return [NSString stringWithUTF8String:resolved];
-    }
-    return [path stringByStandardizingPath];
+    const char *name = [path fileSystemRepresentation];
+    return name && realpath(name, resolved) && strcmp(resolved, name) == 0;
 }
 
-static BOOL pathIsInsideDirectory(NSString *path, NSString *dir) {
-    NSString *cPath = canonicalPath(path);
-    NSString *cDir = canonicalPath(dir);
-    if (![cPath length] || ![cDir length]) return NO;
-    if (![cDir hasSuffix:@"/"]) cDir = [cDir stringByAppendingString:@"/"];
-    return [cPath hasPrefix:cDir];
+// Walk from home one component at a time, never following a symlink.
+static int openUserDirectory(NSString *dir, BOOL create) {
+    if (!userPath([dir stringByAppendingPathComponent:@"file"])) return -1;
+    int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    int fd = open([NSHomeDirectory() fileSystemRepresentation], flags);
+    NSString *relative = [dir substringFromIndex:[NSHomeDirectory() length]+1];
+    for (NSString *part in [relative pathComponents]) {
+        if (fd < 0) return -1;
+        const char *name = [part fileSystemRepresentation];
+        if (!strcmp(name, "..") || !strcmp(name, "/")) { close(fd); return -1; }
+        if (create) mkdirat(fd, name, 0755);
+        int next = openat(fd, name, flags);
+        close(fd);
+        fd = next;
+    }
+    return fd;
+}
+
+static NSString *stringValue(FcPattern *pattern, const char *key) {
+    FcChar8 *value;
+    if (FcPatternGetString(pattern,key,0,&value) != FcResultMatch) return @"";
+    return [NSString stringWithUTF8String:(const char *)value] ?: @"";
+}
+static int intValue(FcPattern *pattern,const char *key,int fallback) {
+    int value;
+    return FcPatternGetInteger(pattern,key,0,&value) == FcResultMatch ? value : fallback;
 }
 
 static uint16_t readBE16(const uint8_t *p) {
@@ -88,6 +80,9 @@ static BOOL isValidSFNTHeader(NSData *data) {
 // Designer, Manufacturer and License strings.
 static NSDictionary *parseSFNTNameTable(NSString *path, NSInteger faceIndex) {
     if (![path length]) return nil;
+    struct stat info;
+    if (stat([path fileSystemRepresentation], &info) || !S_ISREG(info.st_mode) ||
+        info.st_size > 64 * 1024 * 1024) return nil;
     NSData *data = [NSData dataWithContentsOfFile:path];
     if (!data || [data length] < 16 || [data length] > (64 * 1024 * 1024)) return nil;
     if (!isValidSFNTHeader(data)) return nil;
@@ -182,69 +177,59 @@ static NSDictionary *parseSFNTNameTable(NSString *path, NSInteger faceIndex) {
     return bestStrings;
 }
 
-static NSInteger parseCharsetCount(NSString *charsetSpec) {
-    if (![charsetSpec length]) return 0;
-    NSInteger total = 0;
-    NSArray *tokens = [charsetSpec componentsSeparatedByCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    for (NSString *tok in tokens) {
-        if (![tok length]) continue;
-        NSRange dash = [tok rangeOfString:@"-"];
-        if (dash.location == NSNotFound) {
-            unsigned long v = strtoul([tok UTF8String], NULL, 16);
-            if (v <= 0x10FFFFUL) total += 1;
-        } else {
-            NSString *loStr = [tok substringToIndex:dash.location];
-            NSString *hiStr = [tok substringFromIndex:dash.location + 1];
-            unsigned long lo = strtoul([loStr UTF8String], NULL, 16);
-            unsigned long hi = strtoul([hiStr UTF8String], NULL, 16);
-            if (hi >= lo && hi <= 0x10FFFFUL) {
-                total += (NSInteger)(hi - lo + 1);
-            }
-        }
-    }
-    return total;
-}
-
 @implementation LFTypefaceFace
-
-- (id)initWithFile:(NSString *)aFile
-            family:(NSString *)aFamily
-             style:(NSString *)aStyle
-    postscriptName:(NSString *)aPS
-          fullName:(NSString *)aFull
-            weight:(NSInteger)aWeight
-             slant:(NSInteger)aSlant
-           spacing:(NSInteger)aSpacing
-        fontFormat:(NSString *)aFormat
-           foundry:(NSString *)aFoundry
-     versionString:(NSString *)aVersion
-         faceIndex:(NSInteger)aIndex
-     userInstalled:(BOOL)isUser {
-    self = [super init];
-    if (!self) return nil;
-    filePath = [aFile copy];
-    family = [aFamily copy];
-    style = [[aStyle length] ? aStyle : @"Regular" copy];
-    postscriptName = [aPS copy];
-    fullName = [aFull copy];
-    weight = aWeight;
-    slant = aSlant;
-    spacing = aSpacing;
-    fontFormat = [aFormat copy];
-    foundry = [aFoundry copy];
-    versionString = [aVersion copy];
-    faceIndex = aIndex;
-    userInstalled = isUser;
-
-    struct stat st;
-    if ([filePath length] && stat([filePath fileSystemRepresentation], &st) == 0) {
-        fileSizeBytes = (unsigned long long)st.st_size;
+- (id)initWithPattern:(FcPattern *)pattern {
+    if (!(self = [super init])) return nil;
+    family = [stringValue(pattern,FC_FAMILY) copy];
+    filePath = [stringValue(pattern,FC_FILE) copy];
+    NSString *label = stringValue(pattern,FC_STYLE);
+    style = [([label length] ? label : @"Regular") copy];
+    postscriptName = [stringValue(pattern,FC_POSTSCRIPT_NAME) copy];
+    fullName = [stringValue(pattern,FC_FULLNAME) copy];
+    fontFormat = [stringValue(pattern,FC_FONTFORMAT) copy];
+    foundry = [stringValue(pattern,FC_FOUNDRY) copy];
+    versionString = [[NSString alloc] initWithFormat:@"%d",intValue(pattern,FC_FONTVERSION,0)];
+    weight = intValue(pattern,FC_WEIGHT,FC_WEIGHT_REGULAR);
+    slant = intValue(pattern,FC_SLANT,0);
+    spacing = intValue(pattern,FC_SPACING,0);
+    faceIndex = intValue(pattern,FC_INDEX,0);
+    if (!lstat([filePath fileSystemRepresentation],&identity)) {
+        fileSizeBytes = identity.st_size;
+        userInstalled = userPath(filePath) && directPath(filePath) &&
+            S_ISREG(identity.st_mode) && identity.st_uid == geteuid();
     }
+    FcCharSet *chars;
+    if (FcPatternGetCharSet(pattern,FC_CHARSET,0,&chars) == FcResultMatch) {
+        coverage = FcCharSetCopy(chars);
+        glyphCount = FcCharSetCount(chars);
+    }
+    FcChar8 *lang = FcPatternFormat(pattern,(const FcChar8 *)"%{lang}");
+    if (lang && *lang) languages = [[[NSString stringWithUTF8String:(const char *)lang]
+        componentsSeparatedByString:@"|"] copy];
+    if (lang) FcStrFree(lang);
     return self;
 }
 
+- (BOOL)covers:(unichar)character { return coverage && FcCharSetHasChar(coverage,character); }
+
+- (BOOL)matches:(NSString *)query {
+    if (![query length]) return YES;
+    for (NSString *s in [NSArray arrayWithObjects:[self fullName],style,foundry,postscriptName,
+        fontFormat,[filePath lastPathComponent],nil])
+        if ([s rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound) return YES;
+    return NO;
+}
+
+- (BOOL)matchesFile {
+    struct stat current;
+    return userInstalled && directPath(filePath) && !lstat([filePath fileSystemRepresentation],&current) &&
+        current.st_dev == identity.st_dev && current.st_ino == identity.st_ino &&
+        current.st_ctim.tv_sec == identity.st_ctim.tv_sec &&
+        current.st_ctim.tv_nsec == identity.st_ctim.tv_nsec && current.st_size == identity.st_size;
+}
+
 - (void)dealloc {
+    if (coverage) FcCharSetDestroy(coverage);
     [family release];
     [style release];
     [postscriptName release];
@@ -289,7 +274,7 @@ static NSInteger parseCharsetCount(NSString *charsetSpec) {
 - (BOOL)isUserInstalled { return userInstalled; }
 - (unsigned long long)fileSizeBytes { return fileSizeBytes; }
 
-- (BOOL)metadataLoaded { return metadataLoaded; }
+- (BOOL)metadataLoaded { return __atomic_load_n(&metadataLoaded,__ATOMIC_ACQUIRE); }
 - (NSInteger)glyphCount { return glyphCount; }
 - (NSArray *)languages { return languages ?: [NSArray array]; }
 - (NSString *)copyrightNotice { return copyrightNotice; }
@@ -387,50 +372,10 @@ static NSInteger parseCharsetCount(NSString *charsetSpec) {
 }
 
 - (void)ensureMetadataLoaded {
-    if (metadataLoaded) return;
-    metadataLoaded = YES;
+    if ([self metadataLoaded]) return;
 
     if ([filePath length]) {
-        int status = 0;
-        NSString *out = runToolCapture(@"/usr/bin/fc-query",
-            [NSArray arrayWithObjects:
-                @"--format=%{index}\t%{lang}\t%{charset}\n",
-                filePath, nil],
-            &status);
-        if (status == 0 && [out length]) {
-            NSArray *lines = [out componentsSeparatedByString:@"\n"];
-            NSString *matchedLine = nil;
-            for (NSString *line in lines) {
-                if (![line length]) continue;
-                NSArray *cols = [line componentsSeparatedByString:@"\t"];
-                if ([cols count] >= 3) {
-                    NSInteger idx = [[cols objectAtIndex:0] integerValue];
-                    if (idx == faceIndex || !matchedLine) {
-                        matchedLine = line;
-                        if (idx == faceIndex) break;
-                    }
-                }
-            }
-            if (matchedLine) {
-                NSArray *cols = [matchedLine componentsSeparatedByString:@"\t"];
-                if ([cols count] >= 3) {
-                    NSString *langRaw = [cols objectAtIndex:1];
-                    if ([langRaw length]) {
-                        NSArray *parts = [langRaw componentsSeparatedByString:@"|"];
-                        NSMutableArray *clean = [NSMutableArray array];
-                        for (NSString *p in parts) {
-                            NSString *t = [p stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                            if ([t length]) [clean addObject:t];
-                        }
-                        [languages release];
-                        languages = [clean copy];
-                    }
-                    glyphCount = parseCharsetCount([cols objectAtIndex:2]);
-                }
-            }
-        }
-
-        NSDictionary *sfnt = parseSFNTNameTable(filePath, faceIndex);
+        NSDictionary *sfnt = parseSFNTNameTable(filePath, faceIndex & 0xffff);
         if (sfnt) {
             copyrightNotice = [[sfnt objectForKey:[NSNumber numberWithUnsignedShort:0]] copy];
             sfntVersion = [[sfnt objectForKey:[NSNumber numberWithUnsignedShort:5]] copy];
@@ -439,6 +384,7 @@ static NSInteger parseCharsetCount(NSString *charsetSpec) {
             licenseInfo = [[sfnt objectForKey:[NSNumber numberWithUnsignedShort:13]] copy];
         }
     }
+    __atomic_store_n(&metadataLoaded,YES,__ATOMIC_RELEASE);
 }
 
 @end
@@ -476,9 +422,9 @@ static NSInteger parseCharsetCount(NSString *charsetSpec) {
 
 - (void)addFace:(LFTypefaceFace *)face {
     if (!face) return;
-    // Deduplicate identical style + file pairs
+    // Deduplicate identical face indexes within a file
     for (LFTypefaceFace *existing in faces) {
-        if ([[existing style] isEqualToString:[face style]] &&
+        if ([existing faceIndex] == [face faceIndex] &&
             [[existing filePath] isEqualToString:[face filePath]]) {
             return;
         }
@@ -496,7 +442,9 @@ static NSInteger compareFaces(id a, id b, void *ctx) {
     if (aReg != bReg) return aReg ? NSOrderedAscending : NSOrderedDescending;
     if ([fa weight] != [fb weight]) return ([fa weight] < [fb weight]) ? NSOrderedAscending : NSOrderedDescending;
     if ([fa slant] != [fb slant]) return ([fa slant] < [fb slant]) ? NSOrderedAscending : NSOrderedDescending;
-    return [[fa style] caseInsensitiveCompare:[fb style]];
+    NSInteger order = [[fa style] caseInsensitiveCompare:[fb style]];
+    if (!order) order = [[fa filePath] compare:[fb filePath]];
+    return order ?: [fa faceIndex] - [fb faceIndex];
 }
 
 - (void)finalizeSorting {
@@ -599,12 +547,13 @@ static NSInteger compareFaces(id a, id b, void *ctx) {
     favorites = [[NSMutableSet alloc] init];
     favoritesPath = [[[self class] defaultFavoritesFilePath] copy];
     userFontsDir = [[[self class] defaultUserFontsDirectory] copy];
+    cancellation = g_cancellable_new();
     [self loadFavorites];
-    [self reloadCatalog];
     return self;
 }
 
 - (void)dealloc {
+    g_object_unref(cancellation);
     [families release];
     [favorites release];
     [favoritesPath release];
@@ -628,14 +577,14 @@ static NSInteger compareFaces(id a, id b, void *ctx) {
     }
 }
 
-- (void)saveFavorites {
+- (BOOL)saveFavorites {
     NSString *dir = [favoritesPath stringByDeletingLastPathComponent];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir
                               withIntermediateDirectories:YES
                                                attributes:nil
                                                     error:NULL];
     NSArray *sorted = [[favorites allObjects] sortedArrayUsingSelector:@selector(caseInsensitiveCompare:)];
-    [sorted writeToFile:favoritesPath atomically:YES];
+    return [sorted writeToFile:favoritesPath atomically:YES];
 }
 
 - (BOOL)isFavoriteFamily:(NSString *)familyName {
@@ -645,6 +594,11 @@ static NSInteger compareFaces(id a, id b, void *ctx) {
 
 - (BOOL)toggleFavoriteFamily:(NSString *)familyName {
     if (![familyName length]) return NO;
+    // Preserve unavailable families and reject stale/corrupt snapshots.
+    if ([[NSFileManager defaultManager] fileExistsAtPath:favoritesPath]) {
+        NSArray *saved = [NSArray arrayWithContentsOfFile:favoritesPath];
+        if (!saved || ![[NSSet setWithArray:saved] isEqual:favorites]) return [self isFavoriteFamily:familyName];
+    }
     BOOL nowFav = NO;
     if ([favorites containsObject:familyName]) {
         [favorites removeObject:familyName];
@@ -653,116 +607,45 @@ static NSInteger compareFaces(id a, id b, void *ctx) {
         [favorites addObject:familyName];
         nowFav = YES;
     }
-    [self saveFavorites];
-    return nowFav;
-}
-
-- (BOOL)isPathUserInstalled:(NSString *)filePath {
-    NSString *homeLocal = [NSHomeDirectory() stringByAppendingPathComponent:@".local/share/fonts"];
-    NSString *homeDotFonts = [NSHomeDirectory() stringByAppendingPathComponent:@".fonts"];
-    return pathIsInsideDirectory(filePath, userFontsDir) ||
-           pathIsInsideDirectory(filePath, homeLocal) ||
-           pathIsInsideDirectory(filePath, homeDotFonts);
+    if ([self saveFavorites]) return nowFav;
+    if (nowFav) [favorites removeObject:familyName];
+    else [favorites addObject:familyName];
+    return !nowFav;
 }
 
 static NSInteger compareFamilies(id a, id b, void *ctx) {
     return [[(LFTypefaceFamily *)a name] caseInsensitiveCompare:[(LFTypefaceFamily *)b name]];
 }
 
-- (void)reloadCatalog {
+- (BOOL)reloadCatalog {
+    // Read typed fields, including coverage for each TTC face. Tabs, commas
+    // and newlines in untrusted names must never become record delimiters.
+    FcConfig *config = FcInitLoadConfigAndFonts();
+    if (!config) return NO;
+    FcFontSet *set = FcConfigGetFonts(config,FcSetSystem);
+    NSMutableDictionary *byFamily = [NSMutableDictionary dictionary];
+    for (int i=0; set && i<set->nfont; i++) {
+        LFTypefaceFace *face = [[[LFTypefaceFace alloc] initWithPattern:set->fonts[i]] autorelease];
+        NSString *name = [face family];
+        if (![name length] || ![[face filePath] length]) continue;
+        LFTypefaceFamily *group = [byFamily objectForKey:name];
+        if (!group) {
+            group = [[[LFTypefaceFamily alloc] initWithName:name] autorelease];
+            [byFamily setObject:group forKey:name];
+        }
+        [group addFace:face];
+    }
+    FcConfigDestroy(config);
+    if (![byFamily count]) return NO;
     [families removeAllObjects];
     totalFaceCount = 0;
-
-    int status = 0;
-    NSString *out = runToolCapture(@"/usr/bin/fc-list",
-        [NSArray arrayWithObjects:
-            @"--format=%{file}\t%{family}\t%{style}\t%{postscriptname}\t%{fullname}\t%{weight}\t%{slant}\t%{spacing}\t%{fontformat}\t%{foundry}\t%{fontversion}\t%{index}\n",
-            nil],
-        &status);
-
-    NSMutableDictionary *byFamily = [NSMutableDictionary dictionary];
-
-    if (status == 0 && [out length]) {
-        NSArray *lines = [out componentsSeparatedByString:@"\n"];
-        for (NSString *line in lines) {
-            if (![line length]) continue;
-            NSArray *cols = [line componentsSeparatedByString:@"\t"];
-            if ([cols count] < 12) continue;
-
-            NSString *file = [cols objectAtIndex:0];
-            NSString *fam = firstCommaItem([cols objectAtIndex:1]);
-            NSString *sty = firstCommaItem([cols objectAtIndex:2]);
-            NSString *ps = firstCommaItem([cols objectAtIndex:3]);
-            NSString *full = firstCommaItem([cols objectAtIndex:4]);
-            NSInteger wt = [[cols objectAtIndex:5] length] ? [[cols objectAtIndex:5] integerValue] : 80;
-            NSInteger sl = [[cols objectAtIndex:6] integerValue];
-            NSInteger sp = [[cols objectAtIndex:7] integerValue];
-            NSString *fmt = [cols objectAtIndex:8];
-            NSString *fnd = [cols objectAtIndex:9];
-            NSString *ver = [cols objectAtIndex:10];
-            NSInteger idx = [[cols objectAtIndex:11] integerValue];
-
-            if (![fam length] || ![file length]) continue;
-
-            BOOL isUser = [self isPathUserInstalled:file];
-            LFTypefaceFace *face = [[[LFTypefaceFace alloc]
-                initWithFile:file
-                      family:fam
-                       style:sty
-              postscriptName:ps
-                    fullName:full
-                      weight:wt
-                       slant:sl
-                     spacing:sp
-                  fontFormat:fmt
-                     foundry:fnd
-               versionString:ver
-                   faceIndex:idx
-               userInstalled:isUser] autorelease];
-
-            LFTypefaceFamily *group = [byFamily objectForKey:fam];
-            if (!group) {
-                group = [[[LFTypefaceFamily alloc] initWithName:fam] autorelease];
-                [byFamily setObject:group forKey:fam];
-            }
-            NSUInteger before = [[group faces] count];
-            [group addFace:face];
-            if ([[group faces] count] > before) {
-                totalFaceCount++;
-            }
-        }
-    }
-
-    // Fallback to NSFontManager if fc-list produced nothing
-    if ([byFamily count] == 0) {
-        NSFontManager *fm = [NSFontManager sharedFontManager];
-        for (NSString *fam in [fm availableFontFamilies]) {
-            LFTypefaceFamily *group = [[[LFTypefaceFamily alloc] initWithName:fam] autorelease];
-            LFTypefaceFace *face = [[[LFTypefaceFace alloc]
-                initWithFile:@""
-                      family:fam
-                       style:@"Regular"
-              postscriptName:fam
-                    fullName:fam
-                      weight:80
-                       slant:0
-                     spacing:0
-                  fontFormat:@"System"
-                     foundry:@"System"
-               versionString:@""
-                   faceIndex:0
-               userInstalled:NO] autorelease];
-            [group addFace:face];
-            [byFamily setObject:group forKey:fam];
-            totalFaceCount++;
-        }
-    }
-
     for (LFTypefaceFamily *group in [byFamily allValues]) {
         [group finalizeSorting];
         [families addObject:group];
+        totalFaceCount += [[group faces] count];
     }
     [families sortUsingFunction:compareFamilies context:NULL];
+    return YES;
 }
 
 - (BOOL)family:(LFTypefaceFamily *)fam matchesCollection:(LFCollection)collection {
@@ -791,11 +674,8 @@ static NSInteger compareFamilies(id a, id b, void *ctx) {
                        ([[[fam classificationLabel] lowercaseString] rangeOfString:q].location != NSNotFound);
         if (!matched) {
             for (LFTypefaceFace *face in [fam faces]) {
-                if ([[[face style] lowercaseString] rangeOfString:q].location != NSNotFound ||
-                    [[[face foundry] lowercaseString] rangeOfString:q].location != NSNotFound ||
-                    [[[face postscriptName] lowercaseString] rangeOfString:q].location != NSNotFound ||
-                    [[[face fontFormat] lowercaseString] rangeOfString:q].location != NSNotFound ||
-                    [[[[face filePath] lastPathComponent] lowercaseString] rangeOfString:q].location != NSNotFound) {
+                if (collection == LFCollectionUser && ![face isUserInstalled]) continue;
+                if ([face matches:q]) {
                     matched = YES;
                     break;
                 }
@@ -815,162 +695,114 @@ static NSInteger compareFamilies(id a, id b, void *ctx) {
 }
 
 - (BOOL)canRemoveFace:(LFTypefaceFace *)face {
-    if (!face || ![[face filePath] length]) return NO;
-    return [self isPathUserInstalled:[face filePath]];
+    return [face isUserInstalled] && userPath([face filePath]) && [face matchesFile];
 }
 
-- (BOOL)installFontFileAtPath:(NSString *)sourcePath
-              installedFamily:(NSString **)outFamily
-                 installedPath:(NSString **)outPath
-                         error:(NSString **)outError {
+- (void)cancel { g_cancellable_cancel(cancellation); }
+
+- (BOOL)refreshCache:(NSString *)directory {
+    if (!directPath(directory) || !userPath([directory stringByAppendingPathComponent:@"file"])) return NO;
+    // A cache object in memory does not prove that writing the disk cache
+    // succeeded. Check the tool's exit status, on the catalog worker.
+    if (g_cancellable_is_cancelled(cancellation)) return NO;
+    GSubprocess *task = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_SILENCE|G_SUBPROCESS_FLAGS_STDERR_SILENCE,
+        NULL,"/usr/bin/fc-cache","-f","--",[directory fileSystemRepresentation],NULL);
+    if (!task) return NO;
+    BOOL ok = g_subprocess_wait_check(task,cancellation,NULL);
+    if (g_cancellable_is_cancelled(cancellation)) {
+        g_subprocess_force_exit(task);
+        g_subprocess_wait(task,NULL,NULL);
+    }
+    g_object_unref(task);
+    return ok;
+}
+
+- (BOOL)installFontFileAtPath:(NSString *)sourcePath installedFamily:(NSString **)outFamily
+                installedPath:(NSString **)outPath error:(NSString **)outError {
+    NSString *ext = [[sourcePath pathExtension] lowercaseString];
+    NSString *problem = @"Choose a .ttf, .otf or .ttc font.";
+    int source = -1, directory = -1, temporary = -1;
+    NSString *name = nil, *detected = nil;
+    BOOL installed = NO;
+    struct stat st;
     if (outFamily) *outFamily = nil;
     if (outPath) *outPath = nil;
-    if (outError) *outError = nil;
+    if (![ext length] || ![[NSArray arrayWithObjects:@"ttf", @"otf", @"ttc", nil] containsObject:ext]) goto done;
 
-    if (![sourcePath length]) {
-        if (outError) *outError = @"No font file path provided.";
-        return NO;
+    problem = @"Choose a regular font file between 64 bytes and 32 MiB.";
+    source = open([sourcePath fileSystemRepresentation],O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+    if (source < 0 || fstat(source,&st) || !S_ISREG(st.st_mode) ||
+        st.st_size < 64 || st.st_size > 32*1024*1024) goto done;
+    problem = @"Cannot create a private copy. Check the user fonts folder and free space.";
+    directory = openUserDirectory(userFontsDir,YES);
+    if (directory < 0) goto done;
+    // The validated inode is the one we publish. No predictable .tmp name,
+    // unchecked second read of the source, or replacement of an existing file.
+    temporary = openat(directory,".",O_TMPFILE|O_RDWR|O_CLOEXEC,0600);
+    if (temporary < 0) goto done;
+    char buffer[65536];
+    for (off_t left=st.st_size; left>0;) {
+        if (g_cancellable_is_cancelled(cancellation)) { problem = @"Installation canceled."; goto done; }
+        ssize_t n = read(source,buffer,MIN((off_t)sizeof buffer,left));
+        if (n <= 0 || write(temporary,buffer,n) != n) goto done;
+        left -= n;
     }
+    if (fsync(temporary)) goto done;
+    problem = @"Invalid font. Choose another file.";
+    if (pread(temporary,buffer,16,0) != 16 ||
+        !isValidSFNTHeader([NSData dataWithBytes:buffer length:16])) goto done;
+    char proc[64];
+    snprintf(proc,sizeof proc,"/proc/self/fd/%d",temporary);
+    int count = 0;
+    FcPattern *pattern = FcFreeTypeQuery((const FcChar8 *)proc,0,NULL,&count);
+    if (!pattern) goto done;
+    detected = stringValue(pattern,FC_FAMILY);
+    FcPatternDestroy(pattern);
+    if (![detected length] || !count) goto done;
 
-    NSString *ext = [[sourcePath pathExtension] lowercaseString];
-    if (![ext isEqualToString:@"ttf"] && ![ext isEqualToString:@"otf"] && ![ext isEqualToString:@"ttc"]) {
-        if (outError) *outError = @"Only TrueType (.ttf), OpenType (.otf) and TrueType Collection (.ttc) fonts are supported.";
-        return NO;
-    }
-
-    struct stat st;
-    if (stat([sourcePath fileSystemRepresentation], &st) != 0 || !S_ISREG(st.st_mode)) {
-        if (outError) *outError = @"Selected item is not a readable regular file.";
-        return NO;
-    }
-    if (st.st_size < 64 || st.st_size > (32LL * 1024LL * 1024LL)) {
-        if (outError) *outError = @"Font file size is out of safe bounds (64 B – 32 MiB).";
-        return NO;
-    }
-
-    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:sourcePath];
-    NSData *header = [fh readDataOfLength:16];
-    [fh closeFile];
-    if (!isValidSFNTHeader(header)) {
-        if (outError) *outError = @"File header is not a valid TrueType or OpenType font.";
-        return NO;
-    }
-
-    // Confirm fontconfig parses a valid family name before copying
-    int qStatus = 0;
-    NSString *qOut = runToolCapture(@"/usr/bin/fc-query",
-        [NSArray arrayWithObjects:@"--format=%{family}\n", sourcePath, nil],
-        &qStatus);
-    NSString *detectedFamily = nil;
-    if (qStatus == 0 && [qOut length]) {
-        NSArray *lines = [qOut componentsSeparatedByString:@"\n"];
-        for (NSString *l in lines) {
-            NSString *f = firstCommaItem(l);
-            if ([f length]) {
-                detectedFamily = f;
-                break;
-            }
+    NSString *stem = [[sourcePath lastPathComponent] stringByDeletingPathExtension];
+    while ([stem hasPrefix:@"."]) stem = [stem substringFromIndex:1];
+    if (![stem length]) stem = @"Font";
+    problem = @"Could not save this font. Try a shorter or different filename.";
+    if (fchmod(temporary,0644)) goto done;
+    for (NSUInteger i=0; i<1000; i++) {
+        name = i ? [NSString stringWithFormat:@"%@-%lu.%@",stem,(unsigned long)i,ext] :
+            [stem stringByAppendingPathExtension:ext];
+        if (g_cancellable_is_cancelled(cancellation)) { problem = @"Installation canceled."; goto done; }
+        if (!linkat(AT_FDCWD,proc,directory,[name fileSystemRepresentation],AT_SYMLINK_FOLLOW)) {
+            installed = YES;
+            break;
         }
+        if (errno != EEXIST) break;
     }
-    if (![detectedFamily length]) {
-        if (outError) *outError = @"Fontconfig could not verify a valid font family in this file.";
-        return NO;
+    if (installed) {
+        if (outFamily) *outFamily = detected;
+        if (outPath) *outPath = [userFontsDir stringByAppendingPathComponent:name];
+        problem = [self refreshCache:userFontsDir] ? nil : @"Installed. Refresh the font cache with Ctrl+R.";
     }
-
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSError *dirErr = nil;
-    if (![fm createDirectoryAtPath:userFontsDir withIntermediateDirectories:YES attributes:nil error:&dirErr]) {
-        if (outError) *outError = [NSString stringWithFormat:@"Could not create user font folder: %@",
-            [dirErr localizedDescription] ?: userFontsDir];
-        return NO;
-    }
-
-    // Sanitize filename to basename only
-    NSString *rawName = [sourcePath lastPathComponent];
-    NSMutableString *safeName = [NSMutableString string];
-    for (NSUInteger i = 0; i < [rawName length]; i++) {
-        unichar c = [rawName characterAtIndex:i];
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') {
-            [safeName appendFormat:@"%C", c];
-        } else {
-            [safeName appendString:@"_"];
-        }
-    }
-    while ([safeName hasPrefix:@"."]) {
-        [safeName deleteCharactersInRange:NSMakeRange(0, 1)];
-    }
-    if (![safeName length]) {
-        [safeName appendFormat:@"font.%@", ext];
-    }
-
-    NSString *destPath = [userFontsDir stringByAppendingPathComponent:safeName];
-    if ([fm fileExistsAtPath:destPath]) {
-        NSString *stem = [safeName stringByDeletingPathExtension];
-        for (int n = 1; n < 1000; n++) {
-            NSString *cand = [userFontsDir stringByAppendingPathComponent:
-                [NSString stringWithFormat:@"%@-%d.%@", stem, n, ext]];
-            if (![fm fileExistsAtPath:cand]) {
-                destPath = cand;
-                break;
-            }
-        }
-    }
-
-    NSString *tmpPath = [destPath stringByAppendingString:@".tmp"];
-    [fm removeItemAtPath:tmpPath error:NULL];
-    NSError *copyErr = nil;
-    if (![fm copyItemAtPath:sourcePath toPath:tmpPath error:&copyErr]) {
-        if (outError) *outError = [NSString stringWithFormat:@"Failed to copy font: %@",
-            [copyErr localizedDescription] ?: @"I/O error"];
-        return NO;
-    }
-    chmod([tmpPath fileSystemRepresentation], 0644);
-    if (rename([tmpPath fileSystemRepresentation], [destPath fileSystemRepresentation]) != 0) {
-        [fm removeItemAtPath:tmpPath error:NULL];
-        if (outError) *outError = @"Failed to finalize font installation.";
-        return NO;
-    }
-
-    // Refresh user fontconfig cache cleanly
-    NSString *cacheDir = [NSHomeDirectory() stringByAppendingPathComponent:@".local/share/fonts"];
-    if (!pathIsInsideDirectory(destPath, cacheDir)) {
-        cacheDir = userFontsDir;
-    }
-    runToolCapture(@"/usr/bin/fc-cache", [NSArray arrayWithObjects:@"-f", cacheDir, nil], NULL);
-    [self reloadCatalog];
-
-    if (outFamily) *outFamily = detectedFamily;
-    if (outPath) *outPath = destPath;
-    return YES;
+done:
+    if (temporary >= 0) close(temporary);
+    if (directory >= 0) close(directory);
+    if (source >= 0) close(source);
+    if (outError) *outError = problem;
+    return installed;
 }
 
 - (BOOL)removeUserFontFace:(LFTypefaceFace *)face error:(NSString **)outError {
-    if (outError) *outError = nil;
     if (![self canRemoveFace:face]) {
-        if (outError) *outError = @"System fonts are read-only and cannot be removed.";
+        if (outError) *outError = @"Read-only or changed file. Refresh Fonts and check the selection.";
         return NO;
     }
-    NSString *target = canonicalPath([face filePath]);
-    if (![target length] || ![self isPathUserInstalled:target]) {
-        if (outError) *outError = @"Refused to remove file outside user font directory.";
+    GFile *file = g_file_new_for_path([[face filePath] fileSystemRepresentation]);
+    BOOL moved = g_file_trash(file,cancellation,NULL);
+    g_object_unref(file);
+    if (!moved) {
+        if (outError) *outError = g_cancellable_is_cancelled(cancellation) ? @"Removal canceled." :
+            @"Trash unavailable. Check folder permissions and try again.";
         return NO;
     }
-
-    NSError *rmErr = nil;
-    if (![[NSFileManager defaultManager] removeItemAtPath:target error:&rmErr]) {
-        if (outError) *outError = [NSString stringWithFormat:@"Could not remove font file: %@",
-            [rmErr localizedDescription] ?: @"permission denied"];
-        return NO;
-    }
-
-    NSString *cacheDir = [NSHomeDirectory() stringByAppendingPathComponent:@".local/share/fonts"];
-    if (!pathIsInsideDirectory(target, cacheDir)) {
-        cacheDir = userFontsDir;
-    }
-    runToolCapture(@"/usr/bin/fc-cache", [NSArray arrayWithObjects:@"-f", cacheDir, nil], NULL);
-    [self reloadCatalog];
+    BOOL cached = [self refreshCache:[[face filePath] stringByDeletingLastPathComponent]];
+    if (outError) *outError = cached ? nil : @"Moved to Trash. Refresh the font cache with Ctrl+R.";
     return YES;
 }
-
 @end

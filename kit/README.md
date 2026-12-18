@@ -30,6 +30,7 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 | Open Beside | [LumenBeside.h](LumenBeside.h) · `LMCanOpenBeside`, `LMPlaceBeside` | Let the compositor place the new window. Fall back to a linked tab when unavailable. |
 | Local versions | [LumenVersions.h](LumenVersions.h) · `LMVersions` | Preserve the predecessor before replacement. Keep checkpoints and version storage separate. |
 | Version comparison | [LumenComparison.h](LumenComparison.h) · `LMComparison` | Supply text and newest-first metadata. The application owns restore, copy destinations and reviewed deletion. |
+| Bounded numeric controls | [LumenValue.h](LumenValue.h) and [LumenValue.inc](LumenValue.inc) · `LMValueSlider` | Set the range, name, target and action. Pair it with an exact value and visible unit. |
 | Playback and volume | [LumenTransport.h](LumenTransport.h) and [LumenTransport.inc](LumenTransport.inc) | Publish seconds, duration and a new identity for each load. The player owns the queue and validates commands. |
 | Action bars and tabs | [LumenBar.h](LumenBar.h) · `LMBarButton`, `LMBarField`, `LMBarMark` | Use real controls and one moving underline per selection group. See [Editor](../editor/LEViews.m). |
 | Single-purpose window and menus | [LumenUtility.h](LumenUtility.h), [LumenUtility.inc](LumenUtility.inc) and [LumenMenu.h](LumenMenu.h) | Use `LMUtilityWindow` and add task commands to the menu returned by `LMUtilityMenu`. Leave archived menus in Gorm. |
@@ -58,6 +59,12 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 The [installer](install-headers) lists the public files in `lumenstep-kit-dev`. They live in `/usr/include/LumenStep` in developer installs. In-tree apps can import headers from `kit/`. This is source integration with GNUstep. There is no additional library to link. Import declarations in headers and **import each implementation file once per executable**. LumenUtility.inc includes LumenLifetime.inc. LumenForm.inc includes LumenField.inc. LumenForm.inc, LumenReader.inc and LumenViewport.h import LumenScroll.inc. Keep them together in one implementation file. LumenChoice.h also defines classes, so include it in only one implementation file. Avoid compiling duplicate classes into multiple bundles loaded in the same process.
 
 Use `LMLogicalRect(bounds, frame, rtl)` to mirror a leading-edge layout within a pane. Pass both rectangles in the same coordinate space. Use the resulting frame for drawing, hit testing and accessibility. Keep directional text and images upright.
+
+## Numeric values
+
+Import `LumenValue.inc` once. `LMValueSlider` accepts keyboard focus, exposes its bounds, value and increment to AT-SPI and routes changes to the same target as a drag. Set a tooltip for the accessible name. The arrow keys step by one unit. Override `lumenAccessibilityStep` for a different interval. Home and End reach the limits. Windows that dispatch navigation before AppKit can call `adjustForKey:` and pass unhandled keys on.
+
+Keep validation, precision and units with the setting. See [Fonts](../fonts/FontViews.m) for a live specimen paired with an exact point size and [System Settings](../desktop/LumenSettings.m) for a preferences form. The [external client test](transport-test.m) covers bounds, disabled state and action dispatch.
 
 ## Playback controls
 

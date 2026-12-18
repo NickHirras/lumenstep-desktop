@@ -1,57 +1,34 @@
-# Lumen Fonts (`LumenFonts`)
+# Fonts
 
-Modernized GNUstep Font Manager for LumenStep Desktop, built in Objective-C with GNUstep AppKit, `LumenKit`, native Wayland (`libgnustep-wayland`), unified header (`LumenHeader`), and global menu export (`LumenMenus`).
+Fonts (`LumenFonts`) is the GNUstep AppKit font browser for LumenStep. Launch it from the desktop or run `./lumen fonts` for a disposable nested desktop.
 
-## Features
+## Browse and compare
 
-- **Real Installed Font Catalog**: Discovers system and user font families and styles via `fontconfig` (`fc-list`) and renders live previews via GNUstep AppKit `NSFont` / `NSFontManager`.
-- **Live Search & Collections**: Filter instantly across family name, style, foundry, PostScript name, format, and filename, or browse by collection (`All Fonts`, `Favorites`, `User Installed`, `Sans-Serif`, `Serif`, `Monospace`, `Display`).
-- **Four Preview & Inspection Modes**:
-  - **Specimen**: Editable custom preview text with quick presets (`Pangram`, `Alphabet`, `Editorial`, `Code`), interactive point-size slider (`12–68 pt`), character set specimen strip, and optical scale pairing check.
-  - **Waterfall**: Multi-size live waterfall (`11 pt` to `56 pt`) of the custom preview text.
-  - **Glyph Repertoire**: Clickable Basic Latin + Latin-1 Supplement glyph grid with enlarged preview and Unicode codepoint readout (`U+XXXX`).
-  - **Info & Metadata**: Structured metadata via `fc-query` and a bounds-checked OpenType/TrueType SFNT `name` table reader (Family, Style, Full Name, PostScript Name, Format, Weight/Slant/Spacing, Foundry, Version, Glyph Coverage, Scope, File Size, File Path, Supported Locales, Designer, and embedded Copyright/License notice).
-- **Persistent Favorites**: Toggle favorites with one click on any family row or in the stage header; persisted cleanly to `$XDG_CONFIG_HOME/lumenstep/fonts-favorites.plist`.
-- **Safe User-Only Font Installation & Removal**:
-  - Install `.ttf`, `.otf`, or `.ttc` files via the **Install…** button (`NSOpenPanel`), drag-and-drop onto the window, or `-InstallFont <path>` / `openFile:`.
-  - Validates regular file bounds (`64 B – 32 MiB`), SFNT magic header bytes, and `fc-query` family recognition before atomically copying into `~/.local/share/fonts/LumenFonts/` (`0644`) and running `fc-cache -f`.
-  - Never modifies system font directories; user removal is strictly guarded by canonical `realpath` prefix checks inside `~/.local/share/fonts`.
+Choose All Fonts, Favorites, User Installed, Sans-Serif, Serif, Monospace or Display above the family list. Classification uses spacing and family names. **Ctrl+F** searches within that collection by family, classification, full name, style, foundry, PostScript name, format or filename. Escape clears the search. Up and Down browse families. Return opens the selected family. Use **F6** to switch panes, or Back in a compact window. Pick a style below the family name.
 
-## Dependencies
+Click a star, press Space on a family row or use **Ctrl+D** to toggle a favorite. The existing array of family names in `$XDG_CONFIG_HOME/lumenstep/fonts-favorites.plist` is retained, including names temporarily missing from this machine.
 
-All build and runtime dependencies are already present in `localhost/lumen-desktop`:
+| Shortcut | View |
+| --- | --- |
+| Ctrl+1 | **Specimen** shows editable text, a character sample and a comparison at 24, 16 and 12 pt. Choose a preset or type your own sample. Drag the slider, use its arrows or enter 12–68 pt and press Return. Ctrl+plus and Ctrl+minus step by four points. Ctrl+0 returns to 32 pt. |
+| Ctrl+2 | **Waterfall** compares the same text at eight sizes from 11 to 56 pt. |
+| Ctrl+3 | **Glyphs** shows a Latin and punctuation sample. Click a cell or use arrows, Home and End. The inspector gives the character and Unicode value. A cross marks missing coverage. Ctrl+C copies a supported character. |
+| Ctrl+4 | **Info** shows the face, source file, version, Unicode coverage, language tags and available designer, manufacturer, copyright and license records. Coverage counts encoded Unicode characters. |
 
-- **Build**: `gobjc` (GCC Objective-C), `libgnustep-gui-dev`, `gnustep-config`, `kit/LumenKit.h`
-- **Runtime**: `libgnustep-gui`, `libgnustep-base`, `libgnustep-wayland` (when running natively on Wayland), `fontconfig` (`fc-list`, `fc-query`, `fc-cache`), `Lumen.theme`, optional `/opt/LumenHeader.bundle` & `/opt/LumenMenus.bundle` inside LumenStep Desktop.
+Fontconfig supplies the catalog, face indexes and coverage. AppKit renders the samples and may substitute a fallback when a face or script is unavailable. The Font menu also copies the full name or the sample text. The view controls use LumenKit's selection mark and respect reduced motion. Feedback stays in the footer.
 
-## Build & Run
+## Install and recover
 
-```bash
-bash fonts/build.sh
-bash fonts/start -GSBackend libgnustep-wayland
-```
+Choose **Install…** (Ctrl+I), drop one font on the window or open it with Fonts. A regular .ttf, .otf or .ttc file must be between 64 bytes and 32 MiB. Fonts checks the header and asks fontconfig to identify the staged copy. Installation requires a filesystem supporting Linux unnamed temporary files. The app publishes that same file under `~/.local/share/fonts/LumenFonts/` and keeps both files on a name collision by adding a numeric suffix.
 
-`fonts/start` prefers `/opt/LumenFonts.app/LumenFonts` when installed and falls back to `build/fonts/LumenFonts.app/LumenFonts`. Override with `LUMEN_FONTS_APP` or `LUMEN_FONTS_THEME` if needed.
+**Move to Trash** moves the entire selected file, including all faces of a collection. Restore it from Trash in Files and press **Ctrl+R** in Fonts. Only unchanged, user-owned regular files under `~/.local/share/fonts/` and legacy `~/.fonts/` qualify. Symlinks and redirected directories are excluded. If Trash is unavailable the file stays in place.
 
-## Verification & Screenshots
+Stop cancels pending changes. Once the file has been installed or moved, stopping the cache update preserves the file operation. Refresh retries the cache without repeating the copy or move. Closing the window lets an accepted operation finish. Quit requests cancellation and waits for the worker.
 
-```bash
-bash fonts/test.sh
-```
+## Integration and tests
 
-Builds the isolated Podman image `localhost/lumen-fonts-test:latest` from `localhost/lumen-desktop:latest` and runs a headless native Wayland test session (`DISPLAY` unset, `Xwayland` masked) outputting logs and screenshots to `build/fonts/test-out/`.
+The desktop builds with GNUstep, fontconfig and GIO development headers. The launcher prefers `/opt/LumenFonts.app/LumenFonts` and falls back to the checkout build. It accepts `-SelectFamily`, `-SampleText`, `-View` and `-InstallFont`. The native Wayland app ID, global menu and unified header use the existing Fonts registration.
 
-## Upstream & Licensing Notes
+Run `bash fonts/test.sh` with the local desktop image available. The test builds in Podman, uses separate disposable homes for catalog and Wayland tests, masks XWayland and writes captures and logs under `build/fonts/test-out/`. To exercise AT-SPI actions and Orca focus events, set `LUMEN_FONTS_TEST_IMAGE` to a desktop-derived image with `orca`, `gir1.2-atspi-2.0`, `xvfb` and `x11-xkb-utils`. Only Orca uses the private Xvfb keymap. Speech and braille output are disabled.
 
-Upstream Debian `fontmanager.app` (Étoilé FontManager 0.1, BSD-3, 2007) relies on legacy Gorm nibs and minimal `NSFontManager` browsing without fontconfig metadata, waterfall/repertoire views, persistent favorites, or unified Wayland headers. `LumenFonts` is a clean-room modernized Objective-C implementation under **GPL-2.0-or-later** matching the LumenStep repository license (`LICENSING.md`), while preserving the core GNUstep FontManager spirit.
-
-## Desktop Integration Notes (for parent)
-
-- Install bundle: `bash fonts/build.sh && cp -r build/fonts/LumenFonts.app /opt/`
-- Recommended `desktop/config/rc.xml` window rule for unified header:
-  ```xml
-  <windowRule identifier="LumenFonts" title="Fonts">
-    <action name="SetDecorations" decorations="border"/>
-  </windowRule>
-  ```
-- Recommended launcher command: `bash fonts/start -GSBackend libgnustep-wayland` (Wayland `app_id`: `LumenFonts`).
+Fonts is a clean-room implementation inspired by Étoilé FontManager, distributed under GPL-2.0-or-later. See [licensing](../LICENSING.md).

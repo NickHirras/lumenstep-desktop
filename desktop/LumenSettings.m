@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenPreferences.inc"
+#import "../kit/LumenValue.inc"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenMenu.h"
@@ -1134,15 +1135,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [self select:selected+(key==NSUpArrowFunctionKey ? -1 : 1) open:NO]; return YES;
         }
     }
-    if ([focus isKindOfClass:[NSSlider class]]) {
-        int value=[focus intValue];
-        if (key==NSHomeFunctionKey) value=[focus minValue];
-        else if (key==NSEndFunctionKey) value=[focus maxValue];
-        else if (key==NSLeftArrowFunctionKey || key==NSDownArrowFunctionKey) value--;
-        else if (key==NSRightArrowFunctionKey || key==NSUpArrowFunctionKey) value++;
-        else return NO;
-        [focus setIntValue:value]; [focus sendAction:[focus action] to:[focus target]]; return YES;
-    }
+    if ([focus isKindOfClass:[LMValueSlider class]]) return [focus adjustForKey:key];
     if ((key=='\r'||key==' ') && [focus isKindOfClass:[NSButton class]]) {
         if (![event isARepeat]) {
             if ([focus isKindOfClass:[LMChoice class]]) [focus keyDown:event];
@@ -1451,7 +1444,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [t setDelegate:self]; return t;
 }
 - (void)slider:(NSString *)name key:(NSString *)key min:(int)min max:(int)max value:(int)value {
-    NSSlider *s=[self control:[NSSlider class] key:key];
+    NSSlider *s=[self control:[LMValueSlider class] key:key];
     [s setMinValue:min]; [s setMaxValue:max]; [s setIntValue:value]; [s setContinuous:NO];
     NSString *unit=max==100 ? @"%" : max==60 ? @"/s" : max==1200 ? @"ms" : @"pt";
     NSString *title=[NSString stringWithFormat:@"%@ (%@)",name,unit];

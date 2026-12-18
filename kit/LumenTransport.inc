@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 #import "LumenTransport.h"
+#import "LumenValue.inc"
 
 static NSString *LMPlaybackClock(double seconds) {
     NSInteger n = MAX(0,seconds);
@@ -9,25 +10,6 @@ static NSString *LMPlaybackClock(double seconds) {
 }
 
 @implementation LMTransportSlider
-- (BOOL)acceptsFirstResponder { return [self isEnabled]; }
-- (double)lumenAccessibilityStep { return 1; }
-- (NSString *)accessibilityValue { return [NSString stringWithFormat:@"%g",[self doubleValue]]; }
-- (BOOL)lumenAccessibilitySetValue:(double)value {
-    if (![self isEnabled] || !isfinite(value)) return NO;
-    [self setDoubleValue:MAX([self minValue],MIN([self maxValue],value))];
-    return [self sendAction:[self action] to:[self target]];
-}
-- (void)keyDown:(NSEvent *)event {
-    NSString *chars = [event charactersIgnoringModifiers];
-    unichar key = [chars length] ? [chars characterAtIndex:0] : 0;
-    double value = [self doubleValue], step = [self lumenAccessibilityStep];
-    if (key==NSLeftArrowFunctionKey) value -= step;
-    else if (key==NSRightArrowFunctionKey) value += step;
-    else if (key==NSHomeFunctionKey) value = [self minValue];
-    else if (key==NSEndFunctionKey) value = [self maxValue];
-    else { [super keyDown:event]; return; }
-    [self lumenAccessibilitySetValue:value];
-}
 @end
 
 @implementation LMPlaybackTime

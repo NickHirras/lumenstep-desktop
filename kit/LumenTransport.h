@@ -2,10 +2,9 @@
 #pragma once
 #import "LumenBar.h"
 
-// Bounded media sliders commit through their ordinary AppKit action.
-@interface LMTransportSlider : NSSlider
-- (double)lumenAccessibilityStep;
-- (BOOL)lumenAccessibilitySetValue:(double)value;
+#import "LumenValue.h"
+
+@interface LMTransportSlider : LMValueSlider
 @end
 
 // Supply a new identity on every load, including repeats of the same file.

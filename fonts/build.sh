@@ -25,8 +25,8 @@ cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
 }
 PLIST
 
-flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Ifonts"
-libs="$(gnustep-config --gui-libs)"
+flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Ifonts $(pkg-config --cflags fontconfig gio-2.0)"
+libs="$(gnustep-config --gui-libs) $(pkg-config --libs fontconfig gio-2.0)"
 
 gcc $flags -o "$app/LumenFonts" \
     fonts/main.m fonts/FontCatalog.m fonts/FontViews.m \
@@ -35,3 +35,7 @@ gcc $flags -o "$app/LumenFonts" \
 rm -f "$app/LumenFonts.d"
 chmod 755 "$app/LumenFonts"
 echo "Built $app/LumenFonts"
+if [[ ${1:-} == --tests ]]; then
+    gcc $flags -o build/fonts/catalog-test fonts/catalog-test.m fonts/FontCatalog.m $libs
+    gcc $flags -o build/fonts/reopen-test fonts/reopen-test.m fonts/FontCatalog.m fonts/FontViews.m $libs
+fi

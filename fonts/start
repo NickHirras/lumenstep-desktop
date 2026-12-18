@@ -26,6 +26,13 @@ else
     app="/work/build/fonts/LumenFonts.app/LumenFonts"
 fi
 
+# The installed desktop entry supplies one absolute path after -GSBackend.
+if [[ $# == 3 && $1 == -GSBackend && $3 == /* ]]; then
+    set -- "$1" "$2" -InstallFont "$3"
+elif [[ $# == 1 && $1 == /* ]]; then
+    set -- -InstallFont "$1"
+fi
+
 exec "$app" \
     -GSTheme "$theme" \
     -GSSuppressAppIcon YES \

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include <sys/stat.h>
+#include <fontconfig/fontconfig.h>
 #import <AppKit/AppKit.h>
 
 typedef enum {
@@ -28,7 +30,9 @@ typedef enum {
     BOOL userInstalled;
     unsigned long long fileSizeBytes;
 
-    // Lazily populated via fc-query and SFNT name table
+    struct stat identity;
+    FcCharSet *coverage;
+    // Lazily populated SFNT name records
     BOOL metadataLoaded;
     NSInteger glyphCount;
     NSArray *languages;
@@ -54,6 +58,9 @@ typedef enum {
 - (BOOL)isUserInstalled;
 - (unsigned long long)fileSizeBytes;
 
+- (BOOL)matches:(NSString *)query;
+- (BOOL)matchesFile;
+- (BOOL)covers:(unichar)character;
 - (BOOL)metadataLoaded;
 - (NSInteger)glyphCount;
 - (NSArray *)languages;
@@ -95,12 +102,15 @@ typedef enum {
     NSString *favoritesPath;
     NSString *userFontsDir;
     NSUInteger totalFaceCount;
+    struct _GCancellable *cancellation;
 }
 
 + (NSString *)defaultUserFontsDirectory;
 + (NSString *)defaultFavoritesFilePath;
 
-- (void)reloadCatalog;
+- (void)cancel;
+- (BOOL)reloadCatalog;
+- (BOOL)refreshCache:(NSString *)directory;
 - (NSArray *)allFamilies;
 - (NSUInteger)totalFaceCount;
 - (NSArray *)familiesInCollection:(LFCollection)collection matchingQuery:(NSString *)query;
@@ -108,7 +118,7 @@ typedef enum {
 
 - (BOOL)isFavoriteFamily:(NSString *)familyName;
 - (BOOL)toggleFavoriteFamily:(NSString *)familyName;
-- (void)saveFavorites;
+- (BOOL)saveFavorites;
 
 - (NSString *)userFontsDirectory;
 - (BOOL)canRemoveFace:(LFTypefaceFace *)face;

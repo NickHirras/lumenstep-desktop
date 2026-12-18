@@ -30,6 +30,17 @@ int main(void) {
     assert(!target->commits && [time doubleValue]==1);
     [time mouseDown:e]; [time mouseUp:e];
     assert(target->commits==1 && [[time accessibilityValue] isEqual:@"0:30 of 1:00"]);
+    LMValueSlider *size = [[LMValueSlider alloc] initWithFrame:NSMakeRect(0,0,200,32)];
+    [size setMinValue:12]; [size setMaxValue:68]; [size setIntValue:32];
+    [size setTarget:target]; [size setAction:@selector(seek:)];
+    assert([size adjustForKey:NSUpArrowFunctionKey] && [size intValue]==33);
+    assert([size adjustForKey:NSHomeFunctionKey] && [size intValue]==12);
+    assert([size adjustForKey:NSDownArrowFunctionKey] && target->commits==3);
+    assert([size adjustForKey:NSEndFunctionKey] && [size intValue]==68);
+    assert(![size adjustForKey:'x'] && ![size lumenAccessibilitySetValue:NAN]);
+    [size setEnabled:NO];
+    assert(![size adjustForKey:NSLeftArrowFunctionKey] && target->commits==4);
+    [size release];
     [time release]; [target release]; [window close]; [pool drain];
     return 0;
 }
