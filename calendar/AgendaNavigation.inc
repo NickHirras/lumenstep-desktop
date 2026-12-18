@@ -34,7 +34,12 @@
 - (NSString *)accessibilityLabel {
     if (activeReminderEvent) return [NSString stringWithFormat:@"%@. %lu due. S to snooze five minutes, Escape to dismiss.",
         activeReminderText,(unsigned long)[reminderQueue count]+1];
-    return @"Calendar and agenda";
+    if (remindersOpen && [selectedEvent event]) return [NSString stringWithFormat:
+        @"Reminders on this device for %@. 1 none, 2 at start, 3 ten minutes, 4 fifteen minutes, 5 thirty minutes, 6 one hour before. C for custom.",
+        [selectedEvent summary]];
+    BOOL failed, retry;
+    NSString *message=[self bannerMessage:&failed retry:&retry];
+    return message?[NSString stringWithFormat:@"Calendar and agenda. %@%@",message,retry?@" F5 to retry.":@""]:@"Calendar and agenda";
 }
 - (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
 - (NSArray *)lumenAccessibilityItemIDs {
@@ -50,7 +55,8 @@
     if (i<=[events count]) {
         AgendaItem *ev=[events objectAtIndex:i-1];
         return [NSString stringWithFormat:@"%@, %@, %@, %@%@, %@",[ev summary],eventTimeRange(ev),
-            [ev calendarName],[ev accountName],[ev editable]?@"":@", read only",reminderSummary(ev)?:@"No local reminder"];
+            [ev calendarName],[ev isOnline]?[ev accountName]:@"On this device",[ev editable]?@"":@", read only",
+            reminderSummary(ev)?:@"No local reminder"];
     }
     i-=[events count]+1;
     NSArray *filters=[self filters];

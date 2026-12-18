@@ -288,7 +288,7 @@ static CalendarPalette itemPalette(AgendaItem *item) {
     AgendaItem *item=[[[AgendaItem alloc] init] autorelease];
     item->event=[event retain];
     NSString *uid=[event UID];
-    item->itemKey=[[NSString stringWithFormat:@"local:%@",uid?:[NSString stringWithFormat:@"%p",event]] retain];
+    item->itemKey=[[NSString stringWithFormat:@"local:%@:%@",[event store],uid?:[NSString stringWithFormat:@"%p",event]] retain];
     return item;
 }
 + (AgendaItem *)onlineRow:(NSDictionary *)row calendar:(AgendaCalendar *)calendar {
@@ -669,6 +669,7 @@ static BOOL reviewCancelled(NSDictionary *reply) {
     [super dealloc];
 }
 - (void)invalidate {
+    for (NSDictionary *job in [writes allValues]) [[job objectForKey:@"activity"] finish];
     delegate=nil;
     [timer invalidate]; timer=nil;
     [client invalidate];
@@ -758,7 +759,10 @@ static BOOL reviewCancelled(NSDictionary *reply) {
         NSString *key=[source objectForKey:@"source"];
         if (![key isKindOfClass:[NSString class]] || ![key length]) continue;
         AgendaCalendar *calendar=nil;
-        for (AgendaCalendar *known in calendars) if ([known->key isEqual:key]) { calendar=known; break; }
+        NSString *account=[source objectForKey:@"account"];
+        if (![account isKindOfClass:[NSString class]]) account=@"";
+        for (AgendaCalendar *known in calendars)
+            if ([known->key isEqual:key] && [known->account isEqual:account]) { calendar=known; break; }
         if (!calendar) {
             calendar=[[[AgendaCalendar alloc] init] autorelease];
             calendar->online=YES; calendar->sid=nextSid++;
@@ -769,8 +773,7 @@ static BOOL reviewCancelled(NSDictionary *reply) {
         id value;
         [calendar->name release]; value=[source objectForKey:@"name"];
         calendar->name=[([value isKindOfClass:[NSString class]]&&[value length]?value:@"Calendar") copy];
-        [calendar->account release]; value=[source objectForKey:@"account"];
-        calendar->account=[([value isKindOfClass:[NSString class]]?value:@"") copy];
+        if (!calendar->account) calendar->account=[account copy];
         [calendar->status release]; value=[source objectForKey:@"status"];
         calendar->status=[([value isKindOfClass:[NSString class]]?value:@"") copy];
         [calendar->kind release]; value=[source objectForKey:@"kind"];
@@ -864,6 +867,14 @@ static BOOL reviewCancelled(NSDictionary *reply) {
 }
 - (void)writeCalendar:(AgendaCalendar *)calendar action:(NSString *)action item:(AgendaItem *)item
     values:(NSArray *)values target:(id)target selector:(SEL)selector {
+    // Save and Delete share one final check, including review replies
+    // whose source may have been replaced while the editor was open.
+    if (![calendars containsObject:calendar] || ![calendar writable] ||
+        (item && ([item calendar]!=calendar || ![item editable] || ![[item row] objectForKey:@"version"]))) {
+        [target performSelector:selector withObject:[NSDictionary dictionaryWithObject:
+            @"The source or permissions changed. Reopen the event before continuing." forKey:@"error"]];
+        return;
+    }
     NSMutableDictionary *request=[NSMutableDictionary dictionaryWithObjectsAndKeys:@"write",@"op",
         calendar->key,@"source",action,@"action",nil];
     if (item) {
@@ -882,7 +893,8 @@ static BOOL reviewCancelled(NSDictionary *reply) {
         [request setObject:[NSNumber numberWithBool:YES] forKey:@"calendarSave"];
     }
     NSString *tag=[NSString stringWithFormat:@"write%lu",(unsigned long)++serial];
-    [writes setObject:[NSDictionary dictionaryWithObjectsAndKeys:target?:[NSNull null],@"target",
+    LMActivity *activity=[LMActivity begin:@"Updating Calendar" owner:delegate show:@selector(showCalendarActivity:) stop:NULL];
+    [writes setObject:[NSDictionary dictionaryWithObjectsAndKeys:activity,@"activity",target?:[NSNull null],@"target",
         NSStringFromSelector(selector),@"selector",calendar,@"calendar",action,@"action",nil] forKey:tag];
     CalendarLog(@"Calendar write %@ in %@",action,calendar->name);
     [client request:request tag:tag];
@@ -891,6 +903,7 @@ static BOOL reviewCancelled(NSDictionary *reply) {
     NSDictionary *job=[[[writes objectForKey:tag] retain] autorelease];
     [writes removeObjectForKey:tag];
     if (!job) return;
+    [[job objectForKey:@"activity"] finish];
     id target=[job objectForKey:@"target"];
     BOOL cancelled=reviewCancelled(reply);
     BOOL failed=[reply objectForKey:@"error"]!=nil;
@@ -1345,12 +1358,12 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
             BOOL active=(curMin==presetMins[i]);
             LMFill(NSMakeRect(px,py,82,25),active?0xd63e4c:0xe4e8ef,6);
             LMFill(NSMakeRect(px+1,py+1,80,23),active?0xfff0f2:0xf8f9fc,5);
-            LMLabel(presetTitles[i],px+10,py+5,64,11,active,active?red:ink);
+            LMLabel([NSString stringWithFormat:@"%d  %@",i+1,presetTitles[i]],px+6,py+5,72,11,active,active?red:ink);
         }
         y+=72;
         LMFill(NSMakeRect(16,y,w-32,26),0xe3e7ee,6);
         LMFill(NSMakeRect(17,y+1,w-34,24),0xf8f9fc,5);
-        LMLabel(@"Configure custom alarms…",28,y+6,w-56,11,YES,0x2c5194);
+        LMLabel(@"C   Configure custom alarms…",28,y+6,w-56,11,YES,0x2c5194);
         y+=36;
     } else {
         LMLabel(online?@"Reminders are not available for online events.":@"Select an event to set a reminder.",16,y+4,w-32,11.5,NO,muted);
@@ -2387,6 +2400,10 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [self performSelector:@selector(syncActiveCalendar) withObject:nil afterDelay:0.4];
     [self performSelector:@selector(syncActiveCalendar) withObject:nil afterDelay:80];
 }
+- (void)showCalendarActivity:(id)sender {
+    if (eventEditor) [eventEditor bringToFront];
+    else [[self window] makeKeyAndOrderFront:nil];
+}
 - (void)menuRefresh:(id)sender { [self syncActiveCalendar]; [accounts refresh]; }
 
 - (void)connectMenu:(NSMenu *)menu {
@@ -2448,6 +2465,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) && (ch=='z'||ch=='Z')) {
         [self historyBack:!([event modifierFlags]&NSShiftKeyMask)]; return;
     }
+    if (ch==NSF5FunctionKey && accounts) { [accounts retryFailed]; return; }
     if (activeReminderEvent && (ch=='s' || ch=='S')) { [self snoozeReminderBanner]; return; }
     if (remindersOpen) {
         if (ch==27 || ch=='r') [self closeRemindersPopover];
@@ -3950,6 +3968,7 @@ static void installAppointmentDialogHook(void) {
         for (NSUInteger i=0;i<[targets count];i++)
             if ([((AgendaCalendar *)[targets objectAtIndex:i])->key isEqual:last]) [calendarPop selectItemAtIndex:i];
     }
+    [calendarPop setToolTip:@"Calendar and account"];
     [content addSubview:calendarPop];
 
     allDayButton=[[[NSButton alloc] initWithFrame:NSMakeRect(98,92,120,22)] autorelease];
@@ -3963,9 +3982,11 @@ static void installAppointmentDialogHook(void) {
     [startDayField setDelegate:(id)self]; [endDayField setDelegate:(id)self];
     [content addSubview:startDayField]; [content addSubview:endDayField];
     NSPopUpButton **pops[]={&startHour,&startMinute,&startPeriod,&endHour,&endMinute,&endPeriod};
+    NSString *timeNames[]={@"Start hour",@"Start minute",@"Start AM or PM",@"End hour",@"End minute",@"End AM or PM"};
     CGFloat rowY[]={128,128,128,164,164,164}, popX[]={214,282,346,214,282,346}, popW[]={58,58,70,58,58,70};
     for (int i=0;i<6;i++) {
         *pops[i]=[self popupAt:NSMakeRect(popX[i],rowY[i],popW[i],26) action:i<3?@selector(startChanged:):@selector(endChanged:)];
+        [*pops[i] setToolTip:timeNames[i]];
         [content addSubview:*pops[i]];
     }
     [self fillHours:startHour minutes:startMinute period:startPeriod];

@@ -84,5 +84,6 @@
     [content addSubview:zonePop];
     startFold=[self popupAt:NSMakeRect(98,273,154,28) action:@selector(startChanged:)];
     endFold=[self popupAt:NSMakeRect(262,273,154,28) action:@selector(endChanged:)];
+    [startFold setToolTip:@"Start UTC offset"]; [endFold setToolTip:@"End UTC offset"];
     [content addSubview:startFold]; [content addSubview:endFold];
 }

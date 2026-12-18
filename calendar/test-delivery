@@ -20,7 +20,7 @@ send_button() { xdotool mousemove --window "$ed" 357 405 sleep .1 mousedown 1 sl
 # Even a binary built with the test capability cannot infer it from a
 # standard save receipt. Restricted records must not dispatch edits.
 edit_design standard
-! grep -q 'awaiting explicit guest confirmation' standard.log
+if grep -q 'awaiting explicit guest confirmation' standard.log; then exit 1; fi
 if xdotool search --onlyvisible --name 'Simulated invitation update'; then exit 1; fi
 write_count 1
 xdotool windowfocus "$win"

@@ -134,7 +134,6 @@ waitmore run.log 'selected 2026-12-15, Customer demo' "$hits"
 key t
 # A failing calendar is reported with the reason and can be retried; the others keep working.
 control '{"fail": {"bob@example.test/flaky": "The calendar service is unavailable."}}'
-before=$(count_log run.log 'Calendar loaded Studio')
 click 1130 31
 waitlog run.log 'Calendar load failed: Studio'
 click 1180 31
@@ -148,7 +147,8 @@ click 600 485
 waitmore run.log 'selected 2026-12-15, Customer demo' "$hits"
 key t
 control '{}'
-click 1210 79
+before=$(count_log run.log 'Calendar loaded Studio')
+key F5
 waitmore run.log 'Calendar loaded Studio' "$before"
 sleep .5
 shot 05-recovered

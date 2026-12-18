@@ -39,6 +39,11 @@ trap '/opt/lumen/labwc-native --exit' EXIT
 cd "$XDG_RUNTIME_DIR"
 export PATH=/opt/lumen:$PATH LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_CALENDAR_TEST_DATE=1 NO_AT_BRIDGE=0 GTK_A11Y=atspi
 gpbs --no-fork >gpbs.log 2>&1 &
+# Only Orca needs X here. Calendar still runs on the private Wayland seat.
+Xvfb :72 -screen 0 800x600x24 -nolisten tcp >xvfb.log 2>&1 &
+sleep .3
+DISPLAY=:72 orca --debug-file="$PWD/orca.log" --disable=speech,braille --no-setup >reader.log 2>&1 &
+reader=$!
 wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
 exec 3> >(python3 /work/desktop/pointer.py)
 click() {
@@ -85,6 +90,13 @@ sleep .6
 hits=$(grep -c 'selected 2026-12-14, Creative review revised' Calendar.log || true)
 click 615 572
 test "$(grep -c 'selected 2026-12-14, Creative review revised' Calendar.log)" -gt "$hits"
+# The separate appointment command keeps local notes and repeat rules.
+wtype -k a -s 750
+wlrctl toplevel list state:active | grep -q '^SimpleAgenda: Edit appointment'
+wtype -k F8 -s 350
+grim appointment.png
+click 864 674
+wlrctl toplevel list state:active | grep -q '^SimpleAgenda: Calendar'
 wtype -k 2 -s 400
 grim week.png
 wtype -k 3 -s 450
@@ -117,4 +129,6 @@ python3 /work/calendar/test-accessibility.py >scaled-atspi.log
 wtype -M ctrl -k q -m ctrl
 timeout 5 tail --pid="$pid" -f /dev/null
 wait "$pid"
-echo 'Calendar native input, appearance, editing, exit and restart passed' >passed
+kill -0 "$reader"
+grep -q "Changing locus of focus .*to .list item: 'Creative review" orca.log
+echo 'Calendar native input, Orca focus, appearance, editing, exit and restart passed' >passed

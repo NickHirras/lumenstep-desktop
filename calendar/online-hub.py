@@ -112,6 +112,10 @@ def row(source, event):
             "values": [event["title"], first, last, event["location"]], "restricted": event["restricted"],
             "start": seconds[0], "end": seconds[1], "allDay": event["allDay"]}
 
+    # Match an expanded EDS occurrence. Its record is restricted and
+    # its identity includes the original recurrence ID.
+    if event["title"] == "Board review" and event["restricted"]:
+        result["id"] += "/20261217T160000"
     if simulated_delivery() and event["id"] == "ev2":
         result.update(account="alice@example.test", fixtureGuests=GUESTS)
     return result
