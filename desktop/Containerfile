@@ -134,13 +134,16 @@ RUN bash terminal/build.sh && cp -r build/terminal/LumenTerminal.app /opt/
 COPY desktop/LumenSettings.m desktop/build-settings desktop/LumenCapture.m desktop/build-capture desktop/shutter.py desktop/
 RUN bash desktop/build-settings && bash desktop/build-capture && python3 desktop/shutter.py /opt/lumen/shutter.wav
 COPY --from=screencopy /tmp/lumen-screencopy /opt/lumen/lumen-screencopy
+COPY desktop/clipboard.py desktop/LumenClipboard.m desktop/build-clipboard desktop/clipboard-seat.c desktop/
+COPY wayland/wlr-data-control-unstable-v1.xml wayland/
+RUN bash desktop/build-clipboard
 COPY desktop/clip desktop/clip
 RUN bash desktop/clip/build
 COPY desktop/copy-capture /usr/lib/lumenstep/copy-capture
 COPY desktop/lumen-capture /usr/bin/lumen-capture
 COPY desktop/capture_cli.py /usr/lib/lumenstep/desktop/capture_cli.py
 COPY login/show-capture /usr/lib/lumenstep/show-capture
-RUN chmod 755 /usr/lib/lumenstep/show-capture && apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN chmod 755 /usr/bin/lumen-capture /usr/lib/lumenstep/copy-capture /usr/lib/lumenstep/show-capture && apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY desktop/lumen-media-key.c desktop/mic-peak.c desktop/
 RUN mkdir -p /usr/lib/lumenstep && gcc -O2 -Wall -Wextra -o /usr/lib/lumenstep/media-key desktop/lumen-media-key.c && chmod 755 /usr/lib/lumenstep/media-key
 RUN gcc -O2 -Wall -o /usr/lib/lumenstep/mic-peak desktop/mic-peak.c -lpulse -lm

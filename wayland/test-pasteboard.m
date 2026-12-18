@@ -12,6 +12,7 @@ int main(void)
               !pathsFromList(@"file:///tmp/a%00b") && !pathsFromList(@"https://invalid/"), @"nonlocal path");
     NSCAssert(sensitiveTypes([NSArray arrayWithObject:@"application/x-kde-passwordManagerHint"]) &&
               sensitiveTypes([NSArray arrayWithObject:@"org.nspasteboard.ConcealedType"]) &&
+              sensitiveTypes([NSArray arrayWithObjects:NSFilenamesPboardType, NSStringPboardType, nil]) &&
               !sensitiveTypes([NSArray arrayWithObject:NSStringPboardType]), @"clipboard hints");
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return 1;

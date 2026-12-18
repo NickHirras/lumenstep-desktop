@@ -35,6 +35,44 @@ test "$(command -v lumen-editor)" = "/usr/bin/lumen-editor"
 test "$(command -v xdg-open)" = "$root/bin/xdg-open"
 if [[ $1 == native ]]; then
     test -z "${DISPLAY:-}"
+    # Probe the installed entry points with a compositor and a private seat.
+    # The minimal shell package must be usable without the Preview package.
+    test "$(command -v lumen-capture)" = /usr/bin/lumen-capture
+    test -x "$root/opt/LumenClipboard.app/clipboard-seat"
+    test -x "$root/opt/LumenClipboard.app/LumenClipboard"
+    test -x "$root/opt/LumenClip.app/LumenClip"
+    test -r "$root/opt/LumenClip.app/Resources/clip.py"
+    test -x "$root/mic-peak"
+    "$root/show-notifications" clipboard
+    test -e "$LUMEN_RUN/out/show-clipboard"
+    export LUMEN_OUT="$LUMEN_RUN/out"
+    GDK_BACKEND=wayland python3 -IB - <<'PY'
+from pathlib import Path
+import subprocess, sys
+root = Path('/usr/lib/lumenstep')
+sys.path.insert(0, str(root/'desktop'))
+import clipboard, status_controls
+from capture import Capture, GLib
+
+service = Capture(object(), root, '')
+assert service.cli
+loop = GLib.MainLoop()
+proc = subprocess.Popen(['lumen-capture', 'screenshot', '--copy', '--region', '0', '0', '128', '96'],
+                        stdout=subprocess.PIPE, text=True)
+def done():
+    if proc.poll() is None:
+        return True
+    loop.quit()
+    return False
+GLib.timeout_add(50, done)
+GLib.timeout_add_seconds(10, loop.quit)
+loop.run()
+assert proc.poll() == 0
+image = Path(proc.stdout.read().strip()).read_bytes()
+assert image.startswith(b'\x89PNG')
+assert subprocess.check_output(['wl-paste', '-n', '-t', 'image/png'], stdin=subprocess.DEVNULL, timeout=3) == image
+service.shutdown()
+PY
     lumen-editor &
     pid=$!
     for i in {1..40}; do

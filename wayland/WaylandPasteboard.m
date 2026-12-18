@@ -41,10 +41,14 @@ static BOOL importing, incomingFiles, hasFiles;
 
 static BOOL sensitiveTypes(NSArray *types)
 {
+    // Files and images can also advertise fallback text. That fallback
+    // must never turn a non-text copy into a clipboard-history entry.
+    if ([types containsObject:NSFilenamesPboardType] || [types containsObject:NSTIFFPboardType]) return YES;
     for (NSString *type in types) {
         NSString *lower = [type lowercaseString];
         for (NSString *marker in [NSArray arrayWithObjects:@"sensitive", @"concealed", @"password", @"private",
-                                  @"transient", @"exclude", @"secret", nil])
+                                  @"transient", @"exclude", @"secret", @"no-history", @"nohistory", @"no-store",
+                                  @"ignore", @"file-list", @"copied-files", @"text/uri-list", nil])
             if ([lower rangeOfString:marker].location != NSNotFound) return YES;
     }
     return NO;

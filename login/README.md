@@ -58,6 +58,14 @@ rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/lumenstep/appkit-shell"
 
 Both shells use the same settings, app catalog and dock pins. The login environment can override the file with `LUMEN_SHELL_UI=gtk` or `LUMEN_SHELL_UI=appkit`. Preview ignores the account file. Its private session can receive the environment switch. If the native helper fails, the running service brings back the GTK surfaces and leaves apps open. The [migration notes](../DESKTOP.md#appkit-shell-migration) describe the architecture and remaining hardware and accessibility checks.
 
+## Capture and Clipboard History
+
+Press **Print Screen** to take a screenshot or make a recording. Open it again to edit, copy or reveal the last capture. With automatic copying enabled, screenshots copy as images and recordings as file references you can paste into Files. The full desktop includes Preview for image markup and Files for Reveal. Minimal installs can add `lumenstep-preview` and `lumenstep-files` separately.
+
+For scripts, [lumen-capture](../docs/capture-cli.md) uses the same session and save folders. Run `lumen-capture outputs` to list displays. Add `--copy` to a capture command to place the result on the clipboard. Commands leave your interactive choices alone.
+
+Press **Super+V** to enable and search [Clipboard History](../docs/clipboard.md). It remembers up to 20 plain-text copies in memory and clears on lock or logout. Images, file lists and copies marked sensitive stay out. Unmarked passwords can still appear.
+
 ## Online Accounts
 
 The full desktop starts the account service at login. Open **System Settings → Online Accounts** to connect Google, a compatible WebDAV calendar or address book, or an IMAP or POP mailbox with SMTP. Google sign-in needs a browser and an unlocked keyring. Open apps update automatically. Enable **Drive** on each Google account and complete its separate rclone sign-in to see that address in Files. Preview stays offline. See [Online Accounts](../google/README.md) or `/usr/share/doc/lumenstep-accounts/README.md` for limitations and recovery.
