@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import <LumenStep/LumenExpression.inc>
+#import <LumenStep/LumenBar.inc>
 #import <LumenStep/LumenCheckpoint.inc>
 #import <LumenStep/LumenClipboard.h>
 #import <LumenStep/LumenForm.inc>
@@ -452,8 +453,20 @@ static void reviewGeometry(void) {
     [defaults removeObjectForKey:@"LumenReducedMotion"];
     sheet = [LMReview presentIn:owner header:0 title:@"Stop importing?"
         explanation:text confirm:@"Stop" target:contact action:@selector(reviewEnded:)];
+    [sheet offerSave:@"Save All"];
+    cancel = (NSButton *)[owner firstResponder];
+    NSButton *save = (NSButton *)[cancel nextKeyView];
+    assert([[save title] isEqual:@"Save All"]);
+    assert(!NSIntersectsRect([cancel frame],[save frame]));
+    [owner setContentSize:NSMakeSize(320,310)];
+    [sheet setTextScale:2 touch:YES rightToLeft:YES];
+    assert([cancel superview] == [save superview] && !NSIntersectsRect([cancel frame],[save frame]));
+    [save sendAction:[save action] to:[save target]];
+    assert([sheet choseSave] && ![sheet confirmed] && contact->cancellations == 2);
+    sheet = [LMReview presentIn:owner header:0 title:@"Close?" explanation:text
+        confirm:@"Discard" target:contact action:@selector(reviewEnded:)];
     [owner close];
-    assert(![sheet superview] && contact->cancellations == 2);
+    assert(![sheet superview] && contact->cancellations == 3);
     [owner release];
     [contact release];
 }
@@ -489,6 +502,9 @@ static void layoutTransitions(void) {
     [group reveal:bank frame:NSMakeRect(0,0,100,40) edge:NSMinXEdge];
     [group setExpanded:NO animated:YES];
     assert([bank isHidden] && NSEqualRects([work frame],closed) && ![group isRunning]);
+    [group setExpanded:YES animated:YES];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.3]];
+    assert(![group isRunning] && NSMinX([indicator frame]) == 100);
     [group seek:.5];
     NSRect mid = [work frame], mark = [indicator frame];
     assert(NSWidth(mark)>100 && NSMaxX(mark)<=200);
@@ -544,6 +560,14 @@ static void motionTests(void) {
     assert(fabs(mark.left.velocity-single.left.velocity)<1e-9 && fabs(mark.right.velocity-single.right.velocity)<1e-9);
     assert(LMMarkAdvance(&mark,.15) && mark.left.value<mark.right.value);
     assert(!LMMarkAdvance(&mark,.28) && !mark.left.value && !mark.right.value);
+    LMMarkEdges(&mark,40,120,1,YES);
+    LMMarkEdges(&mark,210,320,1,NO);
+    assert(LMMarkAdvance(&mark,1.05));
+    assert(mark.left.value > 40 && mark.right.value-mark.left.value > 110);
+    double speed = mark.left.velocity;
+    LMMarkEdges(&mark,8,96,1.05,NO);
+    assert(mark.left.velocity == speed && !mark.forward);
+    assert(!LMMarkAdvance(&mark,1.4) && mark.left.value == 8 && mark.right.value == 96);
     LMSpring stepped = {0}, jump = {0};
     LMSpringTarget(&stepped, 1, 0, NO);
     LMSpringTarget(&jump, 1, 0, NO);

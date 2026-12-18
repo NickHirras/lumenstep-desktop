@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEEditor.h"
 #import "LESpeller.h"
+static NSArray *findOptions(void) {
+    return List(@"Match Case", @"Whole Word", @"Regex", @"Wrap Around");
+}
 @implementation LEEditor (Menus)
 - (id)add:(NSString *)title to:(NSMenu *)menu key:(NSString *)key {
     id item = [menu addItemWithTitle:title action:@selector(action:) keyEquivalent:key ?: @""];
@@ -13,6 +16,10 @@
 - (NSMenu *)options:(NSString *)name {
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:name] autorelease];
     NSArray *items = nil;
+    if ([name isEqual:@"Find Options"]) items = findOptions();
+    if ([name isEqual:@"Document"])
+        for (NSString *field in List(@"Encoding",@"Line Endings",@"Language"))
+            [self submenu:[self options:field] in:menu];
     if ([name isEqual:@"Language"]) items = [List(@"Automatic") arrayByAddingObjectsFromArray:LELanguages()];
     if ([name isEqual:@"Encoding"] || [name isEqual:@"Open with Encoding"]) items = [LEBuffer encodings];
     if ([name isEqual:@"Line Endings"]) items = List(@"LF", @"CRLF", @"CR");
@@ -102,12 +109,15 @@
     [self recents:nil];
     [self add:@"Save" to:file key:@"s"];
     [self add:@"Save As…" to:file key:@"S"];
+    [self add:@"Save a Copy…" to:file key:nil];
+    [self add:@"Close Window" to:file key:@"W"];
     [self add:@"Export Plain Text…" to:file key:nil];
     [self add:@"Close Tab" to:file key:@"w"];
     [self add:@"Undo" to:edit key:@"z"];
     [self add:@"Redo" to:edit key:@"Z"];
     [self editing:edit];
     [self add:@"Find…" to:edit key:@"f"];
+    [self add:@"Replace…" to:edit key:@"h"];
     [self add:@"Go to Line…" to:edit key:@"g"];
     [self add:@"Formatted" to:view key:nil];
     [self add:@"Source" to:view key:nil];
@@ -118,6 +128,8 @@
     [self add:@"Reset Zoom" to:view key:@"0"];
     [self add:@"Previous Tab" to:view key:@"["];
     [self add:@"Next Tab" to:view key:@"]"];
+    [self add:@"Move Tab Left" to:view key:nil];
+    [self add:@"Move Tab Right" to:view key:nil];
     for (NSString *name in List(@"Zoom", @"Encoding", @"Line Endings", @"Language"))
         [self submenu:[self options:name] in:view];
     for (NSString *name in List(@"Appearance", @"Auto Save", @"Default Zoom"))
@@ -139,6 +151,7 @@
     return nil;
 }
 - (BOOL)validateMenuItem:(id)item {
+    if ([LMReview activeIn:window]) return NO;
     if (!tab) return YES;
     NSString *key = [item title], *group = [[item menu] title], *pref = [self preference:key];
     if ([key isEqual:@"Undo"]) return [tab->history canUndo];
@@ -147,7 +160,10 @@
         return ![Preferences boolForKey:@"NoFormatting"];
 
     BOOL on, enabled = YES;
-    if (pref) on = [Preferences boolForKey:pref] ^ ([pref hasPrefix:@"No"] || [pref hasPrefix:@"Hide"]);
+    if ([key isEqual:@"Move Tab Left"]) return [tabs indexOfObject:tab] > 0;
+    if ([key isEqual:@"Move Tab Right"]) return [tabs indexOfObject:tab]+1 < [tabs count];
+    if ([group isEqual:@"Find Options"]) on = (flags & (1 << [findOptions() indexOfObject:key])) != 0;
+    else if (pref) on = [Preferences boolForKey:pref] ^ ([pref hasPrefix:@"No"] || [pref hasPrefix:@"Hide"]);
     else if ([key isEqual:@"Word Wrap"]) on = tab->wrap;
     else if ([key isEqual:@"Line Numbers"]) on = tab->numbers;
     else if ([group isEqual:@"Language"]) on = [key isEqual:tab->language ?: @"Automatic"];
@@ -173,6 +189,7 @@
     return enabled;
 }
 - (void)action:(id)item {
+    if ([LMReview activeIn:window]) return;
     NSString *group = [[item menu] title], *key = [item title];
     if ([group isEqual:@"Open with Encoding"]) {
         NSOpenPanel *panel = [NSOpenPanel openPanel];
@@ -227,12 +244,14 @@
 }
 - (void)command:(NSString *)key {
 #define Is(s) [key isEqual:@s]
+    if ([LMReview activeIn:window]) return;
     NSString *pref = [self preference:key];
     if (Is("New Tab")) {
         LETab *t = [[[LETab alloc] initWithBuffer:[[[LEBuffer alloc] initWithString:@""] autorelease]
                                              path:nil] autorelease];
-        [tabs addObject:t];
+        [tabs insertObject:t atIndex:tab ? [tabs indexOfObject:tab]+1 : [tabs count]];
         [self activate:t];
+        [window makeFirstResponder:text];
         return;
     }
     if (Is("Quit Editor")) {
@@ -258,6 +277,17 @@
     }
     if (Is("Save") || Is("Save As…")) {
         [self save:tab as:Is("Save As…")];
+        return;
+    }
+    if (Is("Close Window")) { [self closeWindow]; return; }
+    if (Is("Save a Copy…")) {
+        LEBuffer *buffer = [[tab->buffer mutableCopy] autorelease];
+        LETab *copy = [[[LETab alloc] initWithBuffer:buffer path:nil] autorelease];
+        if ([self save:copy as:YES]) [self message:@"Copy saved"];
+        return;
+    }
+    if (Is("Move Tab Left") || Is("Move Tab Right")) {
+        [self moveTab:tab to:[tabs indexOfObject:tab]+(Is("Move Tab Left") ? -1 : 1)];
         return;
     }
     if (Is("Close Tab")) {
@@ -300,10 +330,17 @@
         [self showSelection];
         return;
     }
-    if (Is("Find…") || Is("Hide Find")) {
+    if (Is("Toggle Replace")) {
+        replacing = !replacing;
+        [self layout];
+        [(replacing ? replacement : query) selectText:nil];
+        return;
+    }
+    if (Is("Find…") || Is("Replace…") || Is("Hide Find")) {
         revision++;
         jumping = NO;
-        showFind = Is("Find…");
+        showFind = !Is("Hide Find");
+        replacing = Is("Replace…");
         [self updateMatchCount:nil];
         [self layout];
         [self message:nil];
@@ -314,11 +351,11 @@
         [self search:key];
         return;
     }
-    NSArray *options = List(@"Match Case", @"Whole Word", @"Regex", @"Wrap Around");
+    NSArray *options = findOptions();
     if ([options containsObject:key]) {
         flags ^= 1 << [options indexOfObject:key];
         [self updateMatchCount:nil];
-        [find setNeedsDisplay:YES];
+        [find arrange];
         return;
     }
 
@@ -326,7 +363,18 @@
         NSInteger z = Is("Reset Zoom")       ? 100
                       : [key hasSuffix:@"%"] ? [key integerValue]
                                              : LEStep(tab->zoom, Is("Zoom In") ? 1 : -1);
-        [self zoom:z at:NSMakePoint(NSMidX([text visibleRect]), NSMidY([text visibleRect]))];
+        NSRect visible = [text visibleRect];
+        NSPoint anchor = NSMakePoint(NSMidX(visible),NSMidY(visible));
+        NSUInteger caret = [text selectedRange].location;
+        if (!detached && caret < [[text string] length]) {
+            NSLayoutManager *lm = [text layoutManager];
+            NSRange glyph = [lm glyphRangeForCharacterRange:NSMakeRange(caret,1) actualCharacterRange:NULL];
+            NSRect rect = [lm boundingRectForGlyphRange:glyph inTextContainer:[text textContainer]];
+            NSPoint origin = [text textContainerOrigin];
+            NSPoint point = NSMakePoint(NSMidX(rect)+origin.x,NSMidY(rect)+origin.y);
+            if (NSPointInRect(point,visible)) anchor = point;
+        }
+        [self zoom:z at:anchor];
         return;
     }
     if ([Preferences boolForKey:@"NoFormatting"] &&

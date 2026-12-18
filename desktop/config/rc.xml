@@ -75,6 +75,9 @@
     <windowRule identifier="LumenChess" title="Chess">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="LumenEditor" title="Editor — *">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="LumenEditor" title="Editor">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

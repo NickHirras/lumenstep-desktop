@@ -1,0 +1,147 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Use the installed development image without rebuilding or retagging it.
+set -euo pipefail
+if [[ ${1:-} != session ]]; then
+    cd "$(dirname "$0")/.."
+    out=build/editor
+    mkdir -p "$out/header/Resources"
+    echo '{ NSExecutable = LumenHeader; NSPrincipalClass = LumenHeader; }' > "$out/header/Resources/Info-gnustep.plist"
+    rm -f "$out/passed"
+    test -f build/Lumen.theme/Lumen || ./lumen build
+    podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        --security-opt mask=/usr/bin/Xwayland \
+        -e HOME=/home/lumen -e LUMEN_NATIVE=1 -e LUMEN_DESKTOP=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+        -v "$PWD/$out/header:/opt/LumenHeader.bundle" -v "$PWD/desktop:/work/desktop:ro" \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/editor:/work/editor:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out:/work/build/editor" \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        cd /work
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs) -lX11
+        bash editor/build.sh
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        mkdir -p "$HOME/GNUstep/Library"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"320\" height=\"560\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
+        LD_LIBRARY_PATH=/opt/lumen LUMEN_SESSION=1 timeout 120 dbus-run-session -- /opt/lumen/labwc-native \
+            -C /tmp/config -S "bash /work/editor/wayland-test session" 2>build/editor/labwc.log'
+    if ! test -s "$out/passed"; then
+        tail -n 25 "$out"/{labwc,editor}.log
+        exit 1
+    fi
+    cat "$out/passed"
+    exit
+fi
+
+trap '/opt/lumen/labwc-native --exit' EXIT
+cd /work/build/editor
+export PATH="/opt/lumen:$PATH"
+gpbs --no-fork >pasteboard.log 2>&1 &
+wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
+exec 3> >(python3 /desktop/pointer.py)
+launch() {
+    ./LumenEditor.app/LumenEditor -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme \
+        -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+        -NSMenuInterfaceStyle NSWindows95InterfaceStyle "$@" >>editor.log 2>&1 &
+    pid=$!
+    for _ in {1..60}; do
+        if wlrctl toplevel list state:active | grep -q '^LumenEditor:'; then break; fi
+        sleep .1
+    done
+    grep -q libgnustep-wayland "/proc/$pid/maps"
+    sleep .8
+}
+cat >/tmp/Shoreline.md <<'NOTES'
+# Shoreline survey
+
+**Lake Superior** · North shore · 6:18 AM
+
+The first light caught the tops of the pines. A freighter was crossing
+the horizon, just visible through the mist.
+
+## Before heading out
+
+- Check the wind at the breakwater
+- Pack the field recorder and a spare battery
+- Mark the waterline at both survey points
+
+## Field notes
+
+We followed the shoreline east until the trail met the old boathouse.
+The lake had risen almost a handspan since our last visit.
+NOTES
+: >editor.log
+click() {
+    echo "$1 $2" >&3
+    sleep .08
+    echo down >&3
+    sleep .07
+    echo up >&3
+    sleep .3
+}
+finish() { timeout 6 tail --pid="$pid" -f /dev/null; wait "$pid"; }
+state="$HOME/GNUstep/Library/ApplicationSupport/LumenEditor"
+launch /tmp/Shoreline.md
+grim -g '320,189 960x670' document.png
+wtype -k F6 -s 250 -k Return -s 300
+grim -g "320,189 960x670" jump.png
+wtype -k Escape -s 200
+wtype -M ctrl -k a -k c -m ctrl -s 300
+timeout 3 wl-paste -n </dev/null | grep -q "Lake Superior"
+wtype -k Left -s 100 -M ctrl -k f -m ctrl -s 120 'the' -s 450
+grim -g '320,189 960x670' find.png
+wtype -k Escape -s 150 -M ctrl -k n -m ctrl 'Morning observations' -s 300
+grim -g '320,189 960x670' tabs.png
+wtype -M ctrl -k a -k x -m ctrl -s 300
+timeout 3 wl-paste -n </dev/null | grep -Fxq 'Morning observations'
+wtype -M ctrl -k z -m ctrl -s 300
+wtype -M ctrl -k w -m ctrl -s 450
+grim -g '320,189 960x670' close.png
+wtype -M ctrl -k n -m ctrl -s 100
+wtype -k Return -s 320 -M ctrl -k q -m ctrl
+finish
+grep -lFx 'Morning observations' "$state"/draft-*
+launch -LumenApplicationAppearance Dark -LumenReducedMotion YES
+wtype -M ctrl -k Tab -m ctrl -s 380
+wlrctl toplevel list state:active | grep Shoreline
+grim -g '320,189 960x670' dark.png
+click 1230 298
+grim -g '320,189 960x670' source.png
+grep -q 'sourceView = <\*BY>' "$state/Session.plist" || sleep 1
+grep -q 'sourceView = <\*BY>' "$state/Session.plist"
+click 1140 298
+wtype -k F10 -s 450 -M ctrl -k h -m ctrl -s 120 'the' -s 400
+grim -g '100,100 320x560' compact.png
+click 330 254
+grim -g '100,100 320x560' options.png
+wtype -k Escape -s 200 -k Escape -s 150 -M ctrl -k Tab -m ctrl -s 250
+wlrctl toplevel list state:active | grep Untitled
+wtype -M ctrl -k w -m ctrl -s 350
+grim -g '100,100 320x560' compact-close.png
+wtype -k Tab -k Tab -s 100 -k space -s 350
+wlrctl toplevel list state:active | grep Shoreline
+if compgen -G "$state/draft-*"; then
+    cat "$state"/draft-* "$state/Session.plist"
+    exit 1
+fi
+wtype -M ctrl -k w -m ctrl
+finish
+if grep -q Shoreline "$state/Session.plist"; then exit 1; fi
+printf "Survey log" >/tmp/survey.txt
+launch /tmp/survey.txt
+wtype -k End " at sunrise" -s 200
+printf "External revision" >/tmp/survey.txt
+wtype -M ctrl -k s -m ctrl -s 250
+grim -g "640,244 320x560" conflict.png
+wtype -M ctrl -k n -m ctrl "A second draft" -s 250 -M ctrl -M shift -k w -m shift -m ctrl -s 450
+grim -g "640,244 320x560" batch-close.png
+wtype -k Escape -s 300
+grep -Fxq "External revision" /tmp/survey.txt
+wtype -M ctrl -k q -m ctrl
+finish
+grep -lFx "Survey log at sunrise" "$state"/draft-*
+if grep -Ei "exception|unrecognized selector" editor.log; then exit 1; fi
+grep -lFx "A second draft" "$state"/draft-*
+echo 'Editor native controls, clipboard, compact Find, draft restore, close and conflict recovery passed' >passed

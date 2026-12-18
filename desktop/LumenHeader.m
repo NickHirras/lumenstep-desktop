@@ -290,6 +290,10 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
 }
 - (BOOL)rightToLeft { return rtl; }
 - (NSString *)displayTitle {
+    if (!legacyMenuX && [[self window] respondsToSelector:@selector(lumenDocumentTitle)]) {
+        NSString *title = [[self window] performSelector:@selector(lumenDocumentTitle)];
+        if ([title length]) return title;
+    }
     // GNUstep initializes representedFilename to the literal "Window".
     NSString *file = [[self window] representedFilename];
     return !legacyMenuX && [file isAbsolutePath] ? [file lastPathComponent] : name;

@@ -12,10 +12,11 @@
 {
     if ((self = [super init])) {
         buffer = [text retain];
+        identity = [[[NSUUID UUID] UUIDString] copy];
         path = [file copy];
         history = [NSUndoManager new];
         [history setLevelsOfUndo:500];
-        zoom = [Preferences integerForKey:@"Zoom"] ?: 100;
+        zoom = MAX(50, MIN(400, ([Preferences integerForKey:@"Zoom"] ?: 100)));
         wrap = ![Preferences boolForKey:@"NoWrap"];
         numbers = ![Preferences boolForKey:@"HideNumbers"];
     }
@@ -24,12 +25,42 @@
 
 - (NSString *)title { return [path lastPathComponent] ?: LEScratchTitle(buffer); }
 
+// Snapshot only value state. LEBuffer shares its immutable pieces. Never
+// carry a timer, undo target, or an AppKit object across the writer boundary.
+- (LETab *)recoverySnapshot
+{
+    LETab *copy = [[[LETab alloc] init] autorelease];
+    copy->identity = [identity copy];
+    copy->path = [path copy];
+    copy->language = [language copy];
+    copy->draft = [draft copy];
+    copy->buffer = [buffer mutableCopy];
+    copy->editRevision = editRevision;
+    copy->selection = selection;
+    copy->scroll = scroll;
+    copy->base = base;
+    copy->zoom = zoom;
+    copy->wrap = wrap;
+    copy->numbers = numbers;
+    copy->dirty = dirty;
+    copy->changed = changed;
+    copy->sourceView = sourceView;
+    return copy;
+}
+- (void)adoptCheckpoint:(LETab *)snapshot
+{
+    if (![identity isEqual:snapshot->identity] || editRevision != snapshot->editRevision) return;
+    [draft release];
+    draft = [snapshot->draft copy];
+    changed = NO;
+}
 - (void)edit:(NSRange)range with:(NSString *)value
 {
     NSRange inserted = NSMakeRange(range.location, [value length]);
     [[history prepareWithInvocationTarget:self] edit:inserted with:[buffer substringWithRange:range]];
     [buffer replaceCharactersInRange:range withString:value];
     selection = NSMakeRange(NSMaxRange(inserted), 0);
+    editRevision++;
     dirty = changed = YES;
 }
 
@@ -41,6 +72,8 @@
     [path release];
     [language release];
     [draft release];
+    [identity release];
+    [saveError release];
     [super dealloc];
 }
 @end
@@ -125,6 +158,7 @@ static BOOL Sync(NSString *path)
     if (!records && [[NSFileManager defaultManager] fileExistsAtPath:manifest])
         [NSException raise:@"Recovery" format:@"Cannot read %@. Preserving session.", manifest];
     [unavailable removeAllObjects];
+    NSMutableSet *identities = [NSMutableSet set];
     for (NSDictionary *record in records) {
         NSString *path = [record objectForKey:@"path"], *draft = [record objectForKey:@"draft"];
         NSString *encoding = [record objectForKey:@"encoding"], *error = nil;
@@ -154,9 +188,18 @@ static BOOL Sync(NSString *path)
             b.encoding = encoding ?: @"UTF-8";
             b.eol = [record objectForKey:@"eol"] ?: @"LF";
         }
+        NSString *identifier = [record objectForKey:@"id"];
+        if ([identifier isKindOfClass:[NSString class]] && [identifier length] == 36 &&
+            ![identities containsObject:identifier]) {
+            [t->identity release];
+            t->identity = [identifier copy];
+        }
+        [identities addObject:t->identity];
+        t->editRevision = [[record objectForKey:@"revision"] unsignedIntegerValue];
         t->sourceView = [[record objectForKey:@"sourceView"] boolValue];
         t->language = [[record objectForKey:@"language"] copy];
         t->zoom = [record objectForKey:@"zoom"] ? [[record objectForKey:@"zoom"] integerValue] : 100;
+        t->zoom = MAX(50, MIN(400,t->zoom));
         t->wrap = [[record objectForKey:@"wrap"] boolValue];
         t->numbers = [[record objectForKey:@"numbers"] boolValue];
         t->selection = NSRangeFromString([record objectForKey:@"selection"]);
@@ -173,6 +216,9 @@ static BOOL Sync(NSString *path)
 - (NSDictionary *)record:(LETab *)t draft:(NSString *)draft active:(BOOL)active
 {
     NSMutableDictionary *r = [NSMutableDictionary dictionary];
+    [r setValue:[NSNumber numberWithInt:1] forKey:@"version"];
+    [r setValue:t->identity forKey:@"id"];
+    [r setValue:[NSNumber numberWithUnsignedInteger:t->editRevision] forKey:@"revision"];
     [r setValue:t->path forKey:@"path"];
     [r setValue:draft forKey:@"draft"];
     [r setValue:[NSNumber numberWithBool:t->sourceView] forKey:@"sourceView"];
@@ -212,7 +258,8 @@ static BOOL Sync(NSString *path)
         [records addObject:[self record:t draft:draft active:t == active]];
     }
     [records addObjectsFromArray:unavailable];
-    if (![records writeToFile:stage atomically:NO] || !Sync(stage) ||
+    if (!Sync(directory) || ![records writeToFile:stage atomically:NO] ||
+        chmod([stage fileSystemRepresentation],0600) || !Sync(stage) ||
         rename([stage fileSystemRepresentation], [manifest fileSystemRepresentation])) {
         if (error) *error = @"Unable to update the recovery session.";
         unlink([stage fileSystemRepresentation]);

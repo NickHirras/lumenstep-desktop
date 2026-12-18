@@ -99,6 +99,7 @@ int main(void) {
     LEEditor *c = [LEEditor new];
     [c build];
     [c command:@"New Tab"];
+    assert([c->strip isHidden]);
     NSString *notes =
         @"# The light before sunrise\n\nNorth Shore · Lake Superior · October 12\n\n"
          "We reached the water just as the first strip of blue appeared above the pines.\n"
@@ -157,6 +158,41 @@ int main(void) {
     assert(c->tab == t && t->zoom == 100);
     [c command:@"Light"];
     assert(!c->palette.dark);
+    // Hidden commands must leave the focus order, and each visible command
+    // must fit through both toolbar breakpoints and at the compact minimum.
+    assert(![c->strip isHidden]);
+    [c command:@"Move Tab Left"];
+    assert([c->tabs firstObject] == t);
+    [c command:@"Move Tab Right"];
+    assert([c->tabs objectAtIndex:1] == t);
+    [c command:@"New Tab"];
+    assert([c->tabs objectAtIndex:2] == c->tab);
+    [c command:@"Markdown"];
+    [c command:@"Replace…"];
+    for (NSString *width in [@"320 399 400 649 650 759 760 960 1500" componentsSeparatedByString:@" "]) {
+        [c->window setContentSize:NSMakeSize([width integerValue],560)];
+        for (LEPanel *bar in List(c->strip,c->status,c->toolbar,c->find)) {
+            assert(![bar isHidden] && [bar->order count]);
+            for (NSView *v in bar->order) {
+                assert(![v isHidden] && NSContainsRect([bar bounds],[v frame]));
+                assert(NSWidth([v frame]) >= LMSizeTarget && NSHeight([v frame]) >= LMSizeTarget);
+                for (NSView *peer in bar->order)
+                    assert(v == peer || !NSIntersectsRect([v frame],[peer frame]));
+            }
+        }
+    }
+    assert([c->query currentEditor]);
+    [c command:@"Hide Find"];
+    [c closeTab];
+    assert(c->tab == [c->tabs lastObject] && [c->tabs count] == 3);
+    [c closeWindow];
+    LMReview *sheet = [LMReview activeIn:c->window];
+    assert(sheet);
+    [c command:@"New Tab"];
+    assert([c->tabs count] == 3);
+    [sheet cancel:nil];
+    assert(![LMReview activeIn:c->window] && [c->tabs count] == 3);
+    assert(LEStep(400,1) == 400 && LEStep(50,-1) == 50 && LEStep(110,-1) == 100);
     [pool drain];
     return 0;
 }

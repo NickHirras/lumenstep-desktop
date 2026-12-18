@@ -60,12 +60,20 @@ int main(void)
     NSArray *tabs = [NSArray arrayWithObjects:clean, file, scratch, nil];
     assert([s checkpoint:tabs active:scratch error:NULL]);
     assert(!file->changed && !scratch->changed);
+    assert(!stat([[dir stringByAppendingPathComponent:@"Session.plist"] fileSystemRepresentation],&st)
+           && (st.st_mode & 0777) == 0600);
+    LETab *snapshot = [file recoverySnapshot];
+    assert(snapshot->history == nil && snapshot->timer == nil);
+    assert(!stat([[dir stringByAppendingPathComponent:snapshot->draft] fileSystemRepresentation],&st)
+           && (st.st_mode & 0777) == 0600);
     NSString *old = [dir stringByAppendingPathComponent:file->draft];
     assert([s checkpoint:tabs active:scratch error:NULL]);
     assert([fm fileExistsAtPath:old]);
 
     // A failed checkpoint must leave the old manifest and drafts usable.
     [file edit:NSMakeRange(0, 0) with:@"pending"];
+    [file adoptCheckpoint:snapshot];
+    assert(file->changed && [snapshot->buffer isEqual:@"edited\n"]);
     LETab *bad = [[[LETab alloc] initWithBuffer:[[[FailingBuffer alloc] init] autorelease] path:nil] autorelease];
     bad->dirty = YES;
     NSUInteger count = [[fm contentsOfDirectoryAtPath:dir error:NULL] count];
@@ -83,6 +91,8 @@ int main(void)
     NSArray *restored = [s restore:&index errors:errors];
     assert([errors count] == 1 && [restored count] == 2 && index == 1);
     LETab *a = [restored firstObject], *b = [restored lastObject];
+    assert([a->identity isEqual:file->identity] && [b->identity isEqual:scratch->identity]);
+    assert(a->editRevision == snapshot->editRevision);
     assert(a->dirty && [a->path isEqual:path] && [a->buffer isEqual:@"edited\n"]);
     assert([a->buffer.eol isEqual:@"CRLF"] && [a->buffer.encoding isEqual:@"UTF-16 LE"]);
     assert(![a->buffer savePath:path error:NULL]);

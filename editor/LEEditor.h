@@ -4,20 +4,31 @@
 #import "LETools.h"
 #import "LEMarkdown.h"
 #import "../kit/LumenKit.h"
+#import "../kit/LumenUtility.h"
+#import "../kit/LumenBar.h"
+#import "../kit/LumenForm.h"
 #define F(...) [NSString stringWithFormat:__VA_ARGS__]
 #define List(...) [NSArray arrayWithObjects:__VA_ARGS__, nil]
 @class LEEditor;
-@interface LEWindow : NSWindow
+@interface LEWindow : LMWindow
 @end
 @interface LEPanel : NSView {
   @public
     LEEditor *owner;
-    NSMutableArray *hits;
+    NSMutableDictionary *buttons;
+    NSMutableArray *order;
+    LMBarMark *mark;
+    NSRect caption, active;
+    NSString *info;
+    NSUInteger activeIndex;
 }
+- (void)arrange;
+- (void)invoke:(LMBarButton *)button;
 @end
 @interface LEText : NSTextView {
   @public
     LEEditor *owner;
+    CGFloat zoomSteps;
 }
 - (NSRect)lineRectAt:(NSUInteger)character; // page-relative, in view coordinates
 - (BOOL)selectionIsMatch;
@@ -36,11 +47,16 @@
     LEText *text;
     NSTextField *query, *replacement, *jump;
     LMPalette palette;
+    BOOL replacing, closing;
+    NSArray *closingTabs;
+    NSString *recoveryError;
     BOOL detached, jumping, loading, showFind, quitting, pending, busy, saving;
     NSUInteger pageLength, flags, revision, firstTab;
     NSString *notice, *mode, *pageText;
     NSMenu *recent;
-    NSOperationQueue *queue;
+    NSOperationQueue *queue, *writer;
+    NSUInteger writeGeneration;
+    BOOL writing;
     NSString *zeroQuery;
     NSUInteger zeroRevision, zeroLocation, zeroFlags;
     // Find results on the page starting at matchBase, as absolute NSRanges.
@@ -51,6 +67,9 @@
 - (BOOL)showsMarkdownControls;
 - (NSRange)documentRange:(NSRange)range;
 - (void)layout;
+- (void)updateChrome;
+- (NSString *)titleForTab:(LETab *)item;
+- (void)moveTab:(LETab *)item to:(NSUInteger)index;
 - (void)activate:(LETab *)next;
 - (void)zoom:(NSInteger)percent at:(NSPoint)point;
 - (void)browse:(NSUInteger)offset;
@@ -64,7 +83,11 @@
 - (BOOL)autocorrectBefore:(NSUInteger)offset inserted:(NSString *)insert;
 - (void)scheduleSave:(LETab *)target;
 @end
+@interface LEEditor (Navigation)
+- (BOOL)navigateBars:(NSEvent *)event;
+@end
 @interface LEEditor (Commands)
+- (void)closeWindow;
 - (void)closeTab;
 - (BOOL)spell;
 - (void)command:(NSString *)name;

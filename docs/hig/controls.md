@@ -100,6 +100,14 @@ Escape first unwinds suggestions or composition, then exits search. Clearing col
 * In embedded content, the host reserves F6 and Shift+F6 to traverse regions, tab switching and window commands. A page cannot trap these shortcuts. Return to the last valid focus inside each region. Ordinary typing stays in the focused editor. Announce the active document when switching tabs.
 * Restore per-tab order, navigation position and viewport anchor. Keep private tabs and sensitive form data out of history and recovery. Restore entries requiring submission, live capture or a fresh grant to an inactive return page with an explicit next action. Never replay the original request on startup.
 
+### Document bars
+
+A document bar is a set of named controls. Give every action its own focus target and expose its enabled and selected states. In compact layouts fold related commands into a labeled menu. Keep the current document and the way back visible. F6 moves between regions. Inside a bar Tab traverses controls. In the document it retains its editing behavior.
+
+Use a single moving underline per tab or mode group. Move its leading edge faster than its trailing edge. Reversing direction preserves both positions and velocities. Update selection, command routing and accessible state immediately. Resize and reduced motion place the underline at the destination directly.
+
+**Acceptance.** Open a second document, switch twice during motion and activate Close by keyboard. Only the selected document enters review. Cancel restores the previous focus and selection. At 320 units reach both hidden and visible tabs, the formatting menu, Find options and Replace by keyboard. With a screen reader, open the close sheet and confirm that underlying document controls leave the active accessibility tree until dismissal.
+
 ## Live conversations and feeds
 
 **Follow the live end only while the reader is there.** A selection, scroll away or navigation to an older item suspends following. Anchor the first visible item by ID and offset during arrivals, loading older pages, image reflow and text resizing. On removal use the nearest surviving neighbor. Put **Jump to Latest** with the pending count in an existing toolbar slot. Activating it returns to the end and resumes following. Never scroll a selection away as content arrives.

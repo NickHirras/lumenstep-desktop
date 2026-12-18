@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEEditor.h"
+#import "../kit/LumenBar.inc"
+#import "../kit/LumenClipboard.h"
 NSArray *LEZooms(void) {
-    return [@"25 33 50 67 75 80 90 100 110 125 150 175 200 250 300 400 500" componentsSeparatedByString:@" "];
+    return [@"50 67 75 80 90 100 110 125 150 175 200 250 300 400" componentsSeparatedByString:@" "];
 }
 NSInteger LEStep(NSInteger zoom, NSInteger direction) {
-    NSInteger i = [LEZooms() indexOfObject:F(@"%ld", (long)zoom)];
-    return [[LEZooms() objectAtIndex:MAX(0, MIN(16, i + direction))] integerValue];
+    return MIN(400,MAX(50,lround(zoom * pow(1.1,direction))));
 }
 static void Fill(NSRect r, unsigned color, CGFloat radius) {
     [LMRawColor(color) setFill];
@@ -27,27 +28,250 @@ static void FontLabel(NSString *s, NSRect r, NSFont *font, unsigned color, int a
 static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color, int align) {
     FontLabel(s, r, LMFont(size, bold), color, align);
 }
-@implementation LEPanel
-- (BOOL)isFlipped {
-    return YES;
+@interface LETabButton : LMBarButton {
+    NSPoint start;
+    LETab *pressed;
 }
+@end
+@implementation LETabButton
+- (void)mouseDown:(NSEvent *)event {
+    LEPanel *panel = (LEPanel *)[self superview];
+    start = [event locationInWindow];
+    [pressed release];
+    pressed = [[panel->owner->tabs objectAtIndex:[self tag]] retain];
+    [self highlight:YES];
+}
+- (void)mouseDragged:(NSEvent *)event {}
+- (void)mouseUp:(NSEvent *)event {
+    [self highlight:NO];
+    LEPanel *panel = (LEPanel *)[self superview];
+    NSPoint end = [event locationInWindow];
+    LETab *item = [pressed autorelease];
+    pressed = nil;
+    if (!item || ![panel->owner->tabs containsObject:item] || [LMReview activeIn:[self window]]) return;
+    NSPoint point = [panel convertPoint:end fromView:nil];
+    if (!NSPointInRect(point,[panel bounds])) return;
+    if (fabs(end.x-start.x) < LMSpace2) {
+        [panel->owner activate:item];
+        return;
+    }
+    for (LMBarButton *peer in panel->order)
+        if ([peer isKindOfClass:[LETabButton class]] && point.x >= NSMinX([peer frame]) &&
+            point.x < NSMaxX([peer frame])+LMSizeTarget) {
+            [panel->owner moveTab:item to:[peer tag]];
+            return;
+        }
+}
+- (void)dealloc { [pressed release]; [super dealloc]; }
+@end
+
+@implementation LEPanel
+- (BOOL)isFlipped { return YES; }
 - (void)dealloc {
-    [hits release];
+    [buttons release];
+    [order release];
+    [info release];
     [super dealloc];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)size {
     [super resizeSubviewsWithOldSize:size];
     if (owner && self == owner->surface) [owner layout];
 }
-- (void)hit:(id)value rect:(NSRect)r {
-    [hits addObject:List([NSValue valueWithRect:r], value)];
+- (LMBarButton *)add:(NSString *)key label:(NSString *)label x:(CGFloat)x y:(CGFloat)y
+               width:(CGFloat)width on:(BOOL)on {
+    LMBarButton *button = [buttons objectForKey:key];
+    if (!button) {
+        Class type = [key hasPrefix:@"tab:"] ? [LETabButton class] : [LMBarButton class];
+        button = [[[type alloc] initWithFrame:NSZeroRect] autorelease];
+        [self addSubview:button];
+        [buttons setObject:button forKey:key];
+        [button setTarget:self];
+        [button setAction:@selector(invoke:)];
+    }
+    [button setHidden:NO];
+    [button setFrame:NSMakeRect(x,y,width,LMSizeTarget)];
+    [button configure:key label:label selected:on palette:owner->palette];
+    [order addObject:button];
+    return button;
 }
-- (void)button:(NSString *)label action:(NSString *)name x:(CGFloat)x y:(CGFloat)y w:(CGFloat)w on:(BOOL)on {
-    LMPalette p = owner->palette;
-    NSRect r = NSMakeRect(x, y, w, 26);
-    if (on) Fill(r, p.accentSoft, 7);
-    Label(label, r, 13, on, on ? p.accentText : p.ink, 1);
-    [self hit:name rect:r];
+- (void)chooseTab:(id)sender {
+    LETab *item = [sender representedObject];
+    if (![LMReview activeIn:owner->window] && [owner->tabs containsObject:item]) [owner activate:item];
+}
+- (void)invoke:(LMBarButton *)button {
+    if ([LMReview activeIn:owner->window]) return;
+    NSString *key = [button command];
+    if ([key hasPrefix:@"tab:"] || [key hasPrefix:@"close:"]) {
+        [owner activate:[owner->tabs objectAtIndex:[button tag]]];
+        if ([key hasPrefix:@"close:"]) [owner closeTab];
+    } else if ([key isEqual:@"All Tabs"]) {
+        NSMenu *menu = [owner options:key];
+        for (LETab *item in owner->tabs) {
+            id entry = [menu addItemWithTitle:[owner titleForTab:item] action:@selector(chooseTab:) keyEquivalent:@""];
+            [entry setTarget:self];
+            [entry setRepresentedObject:item];
+            [entry setState:item == owner->tab ? NSOnState : NSOffState];
+        }
+        [button showMenu:menu];
+    } else if ([List(@"Markdown",@"Find Options",@"Zoom",@"Encoding",@"Line Endings",@"Language",@"Document") containsObject:key]) {
+        [button showMenu:[owner options:key]];
+    } else if ([key isEqual:@"Retry"]) [owner checkpoint];
+    else [owner command:key];
+}
+- (void)mark:(NSRect)rect index:(NSUInteger)index {
+    rect.size.height = NSHeight([self bounds]);
+    rect.origin.y = 0;
+    if (!mark) {
+        mark = [[[LMBarMark alloc] initWithFrame:[self bounds]] autorelease];
+        [self addSubview:mark];
+    }
+    [mark setFrame:[self bounds]];
+    [mark selectRect:rect color:owner->palette.accentText animated:index != activeIndex || NSEqualRects(rect,active)];
+    active = rect;
+    activeIndex = index;
+}
+- (void)tabs:(CGFloat)w {
+    LEEditor *c = owner;
+    NSUInteger n = [c->tabs count], index = [c->tabs indexOfObject:c->tab];
+    NSUInteger capacity = MAX(1, floor((w-96)/160));
+    CGFloat width = MIN(240,floor((w-96)/MIN(n,capacity))), x = LMSpace2;
+    if (index < c->firstTab) c->firstTab = index;
+    if (index >= c->firstTab+capacity) c->firstTab = index-capacity+1;
+    c->firstTab = MIN(c->firstTab,n-MIN(n,capacity));
+    NSRect selected = NSZeroRect;
+    for (NSUInteger i=c->firstTab; i<MIN(n,c->firstTab+capacity); i++, x+=width) {
+        LETab *item = [c->tabs objectAtIndex:i];
+        NSString *title = [c titleForTab:item];
+        NSUInteger slot = i-c->firstTab;
+        LMBarButton *b = [self add:F(@"tab:%lu",(unsigned long)slot) label:title x:x y:LMSpace1
+            width:width-LMSizeTarget on:item==c->tab];
+        [b setTabDirty:item->dirty];
+        [b setTag:i];
+        [b setToolTip:F(@"%@, %lu of %lu%@",title,(unsigned long)i+1,(unsigned long)n,item->dirty ? @", unsaved" : @"")];
+        b = [self add:F(@"close:%lu",(unsigned long)slot) label:@"×" x:x+width-LMSizeTarget y:LMSpace1 width:LMSizeTarget on:NO];
+        [b setTag:i];
+        [b setToolTip:F(@"Close %@",title)];
+        if (item == c->tab) selected = NSMakeRect(x,0,width,0);
+    }
+    [self add:@"New Tab" label:@"+" x:x+4 y:4 width:36 on:NO];
+    [self add:@"All Tabs" label:@"⌄" x:w-44 y:4 width:36 on:NO];
+    [self mark:selected index:index];
+}
+- (void)formatting:(CGFloat)w {
+    if (w < 760) [self add:@"Markdown" label:@"Format ▾" x:8 y:6 width:88 on:NO];
+    else {
+        CGFloat x = 8;
+        for (NSString *key in LEMarkdownCommands()) {
+            if ([key isEqual:@"Nested List"]) continue;
+            BOOL bold = [key isEqual:@"Bold"], italic = [key isEqual:@"Italic"];
+            BOOL bullet = [key isEqual:@"Bulleted List"], numbered = [key isEqual:@"Numbered List"];
+            if (bullet || [key isEqual:@"Link"]) x += LMSpace3;
+            NSString *label = bullet ? @"•  List" : numbered ? @"1.  List" : key;
+            CGFloat width = [key isEqual:@"Heading"] ? 88 : 68;
+            LMBarButton *b = [self add:key label:label x:x y:6 width:width on:NO];
+            if (bold) [b setFont:LMFont(LMTypeActionSize,YES)];
+            if (italic) [b setFont:[NSFont fontWithName:@"Inter-Italic" size:LMTypeActionSize] ?: [b font]];
+            x += width;
+        }
+    }
+    BOOL source = owner->tab->sourceView;
+    LMBarButton *a = [self add:@"Formatted" label:@"Formatted" x:w-198 y:6 width:108 on:!source];
+    LMBarButton *b = [self add:@"Source" label:@"Source" x:w-90 y:6 width:82 on:source];
+    [self mark:[source ? b : a frame] index:source];
+}
+- (void)search:(CGFloat)w {
+    LEEditor *c = owner;
+    [c->query setHidden:c->jumping];
+    [c->jump setHidden:!c->jumping];
+    [c->replacement setHidden:!c->replacing || c->jumping];
+    if (c->jumping) {
+        [c->jump setFrame:NSMakeRect(104,6,MIN(144,w-220),LMSizeTarget)];
+        [order addObject:c->jump];
+        info = [@"Go to line" copy];
+        caption = NSMakeRect(12,6,90,LMSizeTarget);
+        [self add:@"Go" label:@"Go" x:NSMaxX([c->jump frame])+8 y:6 width:52 on:YES];
+    } else {
+        CGFloat width = MIN(420,w-184);
+        CGFloat fieldEnd = width+12;
+        [c->query setFrame:NSMakeRect(8,6,width,LMSizeTarget)];
+        [order addObject:c->query];
+        CGFloat x = width+12;
+        [self add:@"Previous" label:@"↑" x:x y:6 width:32 on:NO];
+        [self add:@"Next" label:@"↓" x:x+32 y:6 width:32 on:NO];
+        [self add:@"Find Options" label:@"Aa" x:x+64 y:6 width:36 on:(c->flags != LEWrap)];
+        BOOL wide = w >= 760;
+        NSString *toggle = wide ? @"Replace" : c->replacing ? @"−" : @"+";
+        [self add:@"Toggle Replace" label:toggle x:x+100 y:6 width:wide ? 84 : 32 on:c->replacing];
+        if (wide) x += 52;
+        if (w >= x+216) {
+            info = [c->notice copy];
+            caption = NSMakeRect(x+144,6,w-x-190,LMSizeTarget);
+        }
+        if (c->replacing) {
+            CGFloat y = 6+LMSizeTouchTarget;
+            [c->replacement setFrame:NSMakeRect(8,y,width,LMSizeTarget)];
+            [order addObject:c->replacement];
+            [self add:@"Replace" label:@"Replace" x:fieldEnd y:y width:78 on:NO];
+            [self add:@"Replace All" label:@"Replace All" x:fieldEnd+78 y:y width:94 on:NO];
+        }
+    }
+    [self add:@"Hide Find" label:@"×" x:w-40 y:6 width:32 on:NO];
+}
+- (void)details:(CGFloat)w {
+    LEEditor *c = owner;
+    LETab *t = c->tab;
+    CGFloat y = (LMSizeRow-LMSizeTarget)/2;
+    if (c->recoveryError || t->saveError) {
+        NSString *action = c->recoveryError ? @"Retry" : @"Save As…";
+        [self add:action label:action x:w-104 y:y width:96 on:YES];
+        NSString *problem = c->recoveryError ?: t->saveError;
+        info = [(w >= LMLayoutInspectorOverlayMin ? F(@"Could not save. %@",problem) : problem) copy];
+        [self setToolTip:problem];
+        caption = NSMakeRect(12,y,w-124,LMSizeTarget);
+        return;
+    }
+    if ([self toolTip]) [self setToolTip:nil];
+    NSUInteger line = [t->buffer lineAt:t->selection.location];
+    NSString *position = F(@"Ln %lu, Col %lu",(unsigned long)line+1,
+        (unsigned long)(t->selection.location-[t->buffer startOfLine:line])+1);
+    BOOL compact = w < 650;
+    CGFloat x = w-LMSpace2-56-68-(compact ? 36 : 92+54+108);
+    if (w < LMLayoutDetailMin && c->showFind && c->notice) {
+        caption = NSMakeRect(12,y,x-16,LMSizeTarget);
+        info = [c->notice copy];
+    } else {
+        [self add:@"Go to Line…" label:position x:4 y:y width:124 on:c->jumping];
+        if (x > 170) {
+            caption = NSMakeRect(140,y,x-148,LMSizeTarget);
+            if (!c->showFind || w < 648) info = [c->notice copy];
+            if (!info && t->selection.length) info = [F(@"%lu selected",(unsigned long)t->selection.length) copy];
+            if (!info) info = [F(@"%lu characters",(unsigned long)[t->buffer length]) copy];
+        }
+    }
+    [self add:@"Find…" label:@"Find" x:x y:y width:56 on:c->showFind && !c->jumping];
+    x += 56;
+    [self add:@"Zoom" label:F(@"%ld%%",(long)t->zoom) x:x y:y width:68 on:NO];
+    x += 68;
+    if (compact) [self add:@"Document" label:@"…" x:x y:y width:36 on:NO];
+    else {
+        [self add:@"Encoding" label:t->buffer.encoding x:x y:y width:92 on:NO];
+        [self add:@"Line Endings" label:t->buffer.eol x:x+92 y:y width:54 on:NO];
+        [self add:@"Language" label:(c->mode ?: @"Plain Text") x:x+146 y:y width:108 on:NO];
+    }
+}
+- (void)arrange {
+    if (!owner->tab || [self isHidden]) return;
+    if (!buttons) { buttons = [NSMutableDictionary new]; order = [NSMutableArray new]; }
+    [order removeAllObjects];
+    [info release]; info = nil;
+    CGFloat w = NSWidth([self bounds]);
+    if (self == owner->strip) [self tabs:w];
+    if (self == owner->toolbar) [self formatting:w];
+    if (self == owner->find) [self search:w];
+    if (self == owner->status) [self details:w];
+    for (LMBarButton *button in [buttons allValues])
+        if (![order containsObject:button]) [button setHidden:YES];
+    [self setNeedsDisplay:YES];
 }
 - (void)numbers {
     LEEditor *c = owner;
@@ -79,167 +303,29 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
 }
 - (void)drawRect:(NSRect)dirty {
     if (!owner || !owner->tab) return;
-    if (!hits) hits = [NSMutableArray new];
-    [hits removeAllObjects];
-    LEEditor *c = owner;
-    LETab *t = c->tab;
-    LMPalette p = c->palette;
-    CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
-    Fill([self bounds], p.headerBg, 0);
-    if (self == c->surface) return;
-    if (self == c->gutter) {
-        Fill([self bounds], p.controlBg, 0);
+    LMPalette p = owner->palette;
+    if (self == owner->gutter) {
+        Fill([self bounds],p.controlBg,0);
         [self numbers];
         return;
     }
-    if (self == c->toolbar) {
-        CGFloat x = 14;
-        for (NSString *cmd in LEMarkdownCommands()) {
-            if ([cmd isEqual:@"Nested List"]) continue;
-            if ([cmd isEqual:@"Bulleted List"] || [cmd isEqual:@"Link"]) {
-                Fill(NSMakeRect(x+4, 10, 1, 18), p.border, 0);
-                x += 13;
-            }
-            NSString *label = [cmd isEqual:@"Bulleted List"] ? @"•  Bullets" :
-                              [cmd isEqual:@"Numbered List"] ? @"1.  Numbers" : cmd;
-            CGFloat width = [label sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(13, YES)
-                                                forKey:NSFontAttributeName]].width + 24;
-            NSRect rect = NSMakeRect(x, 6, width, 26);
-            NSFont *font = LMFont(13, [cmd isEqual:@"Bold"] || [cmd isEqual:@"Heading"]);
-            if ([cmd isEqual:@"Italic"]) font = [NSFont fontWithName:@"Inter-Italic" size:13] ?: font;
-            FontLabel(label, rect, font, p.ink, 1);
-            [self hit:cmd rect:rect];
-            x += width + 2;
-        }
-        Fill(NSMakeRect(0, h-1, w, 1), p.border, 0);
-        return;
-    }
-    if (self == c->strip) {
-        CGFloat x = 12;
-        NSUInteger n = [c->tabs count], index = [c->tabs indexOfObject:t];
-        NSInteger capacity = MAX(1, (NSInteger)((w - x - 145) / 119));
-        CGFloat width = MIN(210, floor((w - x - 145) / MIN(n, capacity)));
-        if (index < c->firstTab) c->firstTab = index;
-        if (index >= c->firstTab + capacity) c->firstTab = index - capacity + 1;
-        c->firstTab = MIN(c->firstTab, (NSUInteger)MAX(0, (NSInteger)n - capacity));
-        for (NSUInteger i = c->firstTab; i < MIN(n, c->firstTab + capacity); i++, x += width) {
-            LETab *item = [c->tabs objectAtIndex:i];
-            NSRect r = NSMakeRect(x, 12, width - 5, 35);
-            if (item == t) {
-                Fill(r, p.border, 10);
-                Fill(NSInsetRect(r, 1, 1), p.controlBg, 9);
-            }
-            if (item->dirty) Fill(NSMakeRect(x + 11, 26, 7, 7), p.accentFill, 3.5);
-            Label([item title], NSMakeRect(x + 24, 12, width - 58, 35), 13, item == t,
-                  item == t ? p.ink : p.mutedStrong, 0);
-            Label(@"×", NSMakeRect(x + width - 32, 12, 22, 35), 16, NO, p.muted, 1);
-            [self hit:item rect:r];
-        }
-        [self button:@"+" action:@"New Tab" x:x y:16 w:30 on:NO];
-        if (n > capacity) {
-            [self button:@"‹" action:@"Previous Tab" x:w - 112 y:16 w:24 on:NO];
-            [self button:@"›" action:@"Next Tab" x:w - 88 y:16 w:24 on:NO];
-        }
-        [self button:@"Find" action:@"Find…" x:w - 63 y:16 w:50 on:c->showFind];
-        Fill(NSMakeRect(0, h - 1, w, 1), p.border, 0);
-    } else if (self == c->find) {
-        if (c->jumping) {
-            Label(@"Go to line", NSMakeRect(18, 5, 90, 26), 13, YES, p.ink, 0);
-            [self button:@"Go" action:@"Go" x:250 y:5 w:55 on:YES];
-            Label(F(@"1 – %lu", (unsigned long)[t->buffer lineCount]), NSMakeRect(320, 5, 200, 26), 12, NO,
-                  p.mutedStrong, 0);
-            [self button:@"×" action:@"Hide Find" x:w - 36 y:5 w:27 on:NO];
-            return;
-        }
-        [self button:@"Previous" action:@"Previous" x:w - 348 y:5 w:73 on:NO];
-        [self button:@"Next" action:@"Next" x:w - 271 y:5 w:53 on:YES];
-        [self button:@"Replace" action:@"Replace" x:w - 210 y:5 w:70 on:NO];
-        [self button:@"Replace All" action:@"Replace All" x:w - 133 y:5 w:92 on:NO];
-        [self button:@"×" action:@"Hide Find" x:w - 36 y:5 w:27 on:NO];
-        CGFloat x = 12;
-        NSUInteger bit = 1;
-        for (NSString *name in List(@"Match Case", @"Whole Word", @"Regex", @"Wrap Around")) {
-            [self button:name action:name x:x y:38 w:110 on:(c->flags & bit) != 0];
-            bit *= 2;
-            x += 114;
-        }
-        Label(c->busy ? @"Searching…" : c->notice, NSMakeRect(x, 38, w - x - 12, 26), 12, NO, p.mutedStrong,
-              2);
-        Fill(NSMakeRect(0, h - 1, w, 1), p.border, 0);
-    } else {
-        Fill(NSMakeRect(0, 0, w, 1), p.border, 0);
-        NSUInteger line = [t->buffer lineAt:t->selection.location];
-        NSString *metric = F(@"Ln %lu, Col %lu", (unsigned long)line + 1,
-                             (unsigned long)(t->selection.location - [t->buffer startOfLine:line] + 1));
-        Label(metric, NSMakeRect(14, 0, 150, h), 12, YES, p.ink, 0);
-        [self hit:@"Go to Line…" rect:NSMakeRect(0, 0, 164, h)];
-        NSString *count = t->selection.length ? F(@"%lu selected", (unsigned long)t->selection.length)
-                                              : F(@"%lu characters", (unsigned long)[t->buffer length]);
-        CGFloat edge = w - (t->zoom != 100 ? 445 : 393);
-        if ([c showsMarkdownControls]) {
-            edge -= 162;
-            [self button:@"Formatted" action:@"Formatted" x:edge y:4 w:91 on:c->markdown != nil];
-            [self button:@"Source" action:@"Source" x:edge+92 y:4 w:65 on:c->markdown == nil];
-        }
-        if (edge > 214)
-            Label(!c->showFind && [c->notice length] ? c->notice : count,
-                  NSMakeRect(166, 0, edge - 170, h), 12, NO, p.mutedStrong, 0);
-        if (t->zoom != 100) [self button:@"Reset" action:@"Reset Zoom" x:w - 445 y:4 w:50 on:NO];
-        [self button:@"−" action:@"Zoom Out" x:w - 393 y:4 w:26 on:NO];
-        [self button:F(@"%ld%%", (long)t->zoom) action:@"Zoom" x:w - 366 y:4 w:54 on:t->zoom != 100];
-        [self button:@"+" action:@"Zoom In" x:w - 311 y:4 w:26 on:NO];
-        [self button:t->buffer.encoding action:@"Encoding" x:w - 282 y:4 w:108 on:NO];
-        [self button:t->buffer.eol action:@"Line Endings" x:w - 174 y:4 w:54 on:NO];
-        [self button:c->mode action:@"Language" x:w - 118 y:4 w:110 on:NO];
-    }
-}
-- (NSView *)hitTest:(NSPoint)point {
-    if (owner && self == owner->strip && LMHeaderClass()) {
-        NSPoint local = [self convertPoint:point fromView:[self superview]];
-        for (NSArray *pair in hits)
-            if (NSPointInRect(local, [[pair objectAtIndex:0] rectValue])) return self;
-        return nil;
-    }
-    return [super hitTest:point];
-}
-- (void)mouseDown:(NSEvent *)event {
-    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-    for (NSArray *pair in [[hits copy] autorelease]) {
-        NSRect r = [[pair objectAtIndex:0] rectValue];
-        if (!NSPointInRect(pt, r)) continue;
-        id value = [pair objectAtIndex:1];
-        if ([value isKindOfClass:[LETab class]]) {
-            [owner activate:value];
-            if (pt.x > NSMaxX(r) - 28) [owner command:@"Close Tab"];
-        } else if ([List(@"Encoding", @"Line Endings", @"Language", @"Zoom") containsObject:value]) {
-            [NSMenu popUpContextMenu:[owner options:value] withEvent:event forView:self];
-        } else
-            [owner command:value];
-        return;
-    }
-}
-- (void)mouseDragged:(NSEvent *)event {
-    if (self != owner->strip) return;
-    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-    for (NSArray *pair in hits) {
-        id target = [pair objectAtIndex:1];
-        if ([target isKindOfClass:[LETab class]] && target != owner->tab &&
-            NSPointInRect(pt, [[pair objectAtIndex:0] rectValue])) {
-            NSUInteger index = [owner->tabs indexOfObject:target];
-            LETab *t = [[owner->tab retain] autorelease];
-            [owner->tabs removeObject:t];
-            [owner->tabs insertObject:t atIndex:index];
-            owner->pending = YES;
-            [self setNeedsDisplay:YES];
-            break;
-        }
-    }
+    Fill([self bounds],p.headerBg,0);
+    if (self == owner->surface) return;
+    Fill(NSMakeRect(0,self == owner->status ? 0 : NSHeight([self bounds])-1,NSWidth([self bounds]),1),p.border,0);
+    if (info) Label(info,caption,LMTypeActionSize,NO,p.mutedStrong,0);
 }
 @end
 @interface NSEvent (LEGesture)
 - (CGFloat)magnification;
 @end
 @implementation LEText
+- (NSString *)accessibilityLabel {
+    return owner && owner->tab ? [owner titleForTab:owner->tab] : @"Document";
+}
+- (NSString *)accessibilityHelp {
+    if (!owner || !owner->tab) return nil;
+    return owner->recoveryError ?: owner->tab->saveError ?: owner->notice;
+}
 - (BOOL)shouldDrawInsertionPoint {
     return (!owner || !owner->detached) && [super shouldDrawInsertionPoint];
 }
@@ -346,16 +432,14 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     owner->tab->selection = NSMakeRange(0, [owner->tab->buffer length]);
     [owner showSelection];
 }
-- (void)copy:(id)sender {
+- (BOOL)copySelection {
     if (owner->detached) [owner showSelection];
-    if (![self extendedSelection]) {
-        [super copy:sender];
-        return;
-    }
-    NSPasteboard *pb = [NSPasteboard generalPasteboard];
-    [pb declareTypes:List(NSStringPboardType) owner:nil];
-    [pb setString:[owner->tab->buffer substringWithRange:owner->tab->selection] forType:NSStringPboardType];
+    NSString *value = [self extendedSelection]
+        ? [owner->tab->buffer substringWithRange:owner->tab->selection]
+        : [[self string] substringWithRange:[self selectedRange]];
+    return LMCopyPlainText(value,self,NSZeroRect);
 }
+- (void)copy:(id)sender { [self copySelection]; }
 - (void)paste:(id)sender {
     if (owner->detached) [owner showSelection];
     LETab *t = owner->tab;
@@ -371,15 +455,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     [super paste:sender];
 }
 - (void)cut:(id)sender {
-    if (owner->detached) [owner showSelection];
-    if (![self extendedSelection]) {
-        [super cut:sender];
-        return;
-    }
-    [self copy:sender];
-    [owner->tab edit:owner->tab->selection with:@""];
-    [owner modified];
-    [owner showSelection];
+    if ([self isEditable] && [self copySelection]) [self insertText:@""];
 }
 - (BOOL)shouldChangeTextInRange:(NSRange)range replacementString:(NSString *)value {
     if (!owner || owner->loading || !value)
@@ -457,8 +533,14 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
 }
 - (void)scrollWheel:(NSEvent *)event {
     if ([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) {
-        [owner zoom:LEStep(owner->tab->zoom, [event deltaY] > 0 ? 1 : -1)
-                 at:[self convertPoint:[event locationInWindow] fromView:nil]];
+        CGFloat delta = [event respondsToSelector:@selector(lumenScrollSource)]
+            ? ([event lumenIsMouseWheel] ? [event lumenDetentsY] : [event lumenSurfaceDeltaY]/100.)
+            : ([event deltaY] > 0) - ([event deltaY] < 0);
+        zoomSteps += delta;
+        NSInteger steps = trunc(zoomSteps);
+        zoomSteps -= steps;
+        if (steps) [owner zoom:LEStep(owner->tab->zoom,steps)
+                          at:[self convertPoint:[event locationInWindow] fromView:nil]];
         return;
     }
     if ([event deltaY] < 0 && NSMaxY([self visibleRect]) >= NSHeight([self bounds]) - 1 &&
@@ -470,7 +552,8 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
         [owner browse:owner->tab->base - 1];
         return;
     }
-    if (![owner->overview isHidden]) {
+    if ([event respondsToSelector:@selector(lumenScrollSource)]) [owner->scroll scrollWheel:event];
+    else if (![owner->overview isHidden]) {
         NSPoint p = [self visibleRect].origin;
         [self scrollPoint:NSMakePoint(MAX(0, p.x - [event deltaX] * 12),
                                       MAX(0, p.y - [event deltaY] * MAX(12, [[self font] pointSize])))];

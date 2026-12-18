@@ -49,14 +49,14 @@
     NSView *panel, *previous;
     LMScrollView *body;
     NSTextField *heading, *explanation;
-    NSButton *cancelButton, *confirmButton;
+    NSButton *cancelButton, *confirmButton, *saveButton;
     NSButtonCell *previousDefault;
     NSString *previousKey;
     NSRange selection;
     id target;
     SEL action;
     CGFloat textScale;
-    BOOL touch, rtl, confirmed, dismissed;
+    BOOL touch, rtl, confirmed, dismissed, choseSave;
     NSImage *departure;
     LMMotion motion;
     NSTimer *timer;
@@ -65,6 +65,9 @@
     explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector;
 + (instancetype)activeIn:(NSWindow *)owner;
 - (void)setTextScale:(CGFloat)scale touch:(BOOL)coarse rightToLeft:(BOOL)rightToLeft;
+// Optional safe alternative for a destructive decision. Return still cancels.
+- (void)offerSave:(NSString *)title;
+- (BOOL)choseSave;
 - (BOOL)confirmed;
 - (void)cancel:(id)sender;
 @end

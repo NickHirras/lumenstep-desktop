@@ -37,7 +37,7 @@
 {
     if (!countOnly) owner->busy = NO;
     [owner->find setNeedsDisplay:YES];
-    if (owner->quitting || revision != owner->revision || options != owner->flags ||
+    if (owner->closingTabs || owner->quitting || revision != owner->revision || options != owner->flags ||
         ![pattern isEqual:[owner->query stringValue]]) return;
     // Highlights depend on the text and page, not on where the caret is now.
     if (matches && !problem && owner->showFind && !owner->jumping) {

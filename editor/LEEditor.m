@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEEditor.h"
 #import "LESpeller.h"
+#import "../kit/LumenLayout.h"
+#import "../kit/LumenUtility.inc"
+#import "../kit/LumenForm.inc"
 
 // Only this slice enters AppKit's layout system. All document commands use
 // absolute offsets, including undo, search, and transformations across pages.
@@ -33,41 +36,82 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     if (range.location != NSNotFound) range.location += tab->base;
     return range;
 }
+- (NSString *)titleForTab:(LETab *)item {
+    NSString *title = [item title];
+    NSUInteger ordinal = 1;
+    BOOL duplicate = NO;
+    for (LETab *other in tabs) {
+        if (other == item || ![[other title] isEqual:title]) continue;
+        if (item->path) return F(@"%@ · %@",title,[item->path stringByDeletingLastPathComponent]);
+        duplicate = YES;
+        if ([other->identity compare:item->identity] == NSOrderedAscending) ordinal++;
+    }
+    return duplicate ? F(@"%@ · %lu",title,(unsigned long)ordinal) : title;
+}
+- (void)moveTab:(LETab *)item to:(NSUInteger)index {
+    if (![tabs containsObject:item] || index >= [tabs count] || [LMReview activeIn:window]) return;
+    [item retain];
+    [tabs removeObjectIdenticalTo:item];
+    [tabs insertObject:item atIndex:index];
+    [item release];
+    pending = YES;
+    [strip arrange];
+}
+- (void)updateChrome {
+    if (!tab) return;
+    if (LMHeaderClass()) {
+        [window setDocumentEdited:tab->dirty];
+        [window setRepresentedFilename:tab->path ?: @""];
+        // Never publish the contents of a scratch document to window-list clients.
+        NSString *title = F(@"Editor — %@",[tab->path lastPathComponent] ?: @"Untitled");
+        if (![title isEqual:[window title]]) [window setTitle:title];
+    }
+    [strip arrange];
+    [status arrange];
+}
 - (void)layout {
     if (!scroll) return;
     CGFloat w = NSWidth([surface bounds]), h = NSHeight([surface bounds]);
     CGFloat left = tab && tab->numbers && !markdown
-                       ? MAX(52, 18 + 10 * [F(@"%lu", (unsigned long)[tab->buffer lineCount]) length])
-                       : 0;
-    CGFloat top = jumping ? 97 : showFind ? 128 : 59;
-    CGFloat reserved = LMHeaderClass() ? 187 : 0;
-    [strip setFrame:NSMakeRect(reserved, 0, w - reserved, 59)];
-    [status setFrame:NSMakeRect(0, h - 34, w, 34)];
-    [find setHidden:!showFind];
-    [find setFrame:NSMakeRect(0, 59, w, top - 59)];
+        ? MAX(LMSpace9, LMSpace5 + 10 * [F(@"%lu", (unsigned long)[tab->buffer lineCount]) length]) : 0;
+    CGFloat top = LMHeaderClass() ? LMSizeHeader : 0;
+    BOOL multiple = [tabs count] > 1;
+    [strip setHidden:!multiple];
+    [strip setFrame:NSMakeRect(0,top,w,multiple ? LMSpace8 : 0)];
+    top += NSHeight([strip frame]);
     [toolbar setHidden:![self showsMarkdownControls]];
-    if (![toolbar isHidden]) {
-        [toolbar setFrame:NSMakeRect(0, top, w, 38)];
-        [toolbar setNeedsDisplay:YES];
-        top += 38;
-    }
-    [gutter setFrame:NSMakeRect(0, top, left, h - top - 34)];
-    [query setHidden:jumping];
-    [replacement setHidden:jumping];
-    [jump setHidden:!jumping];
-    [jump setFrame:NSMakeRect(110, 6, 130, 25)];
-    CGFloat field = (w - 380) / 2;
-    [query setFrame:NSMakeRect(14, 6, field, 25)];
-    [replacement setFrame:NSMakeRect(22 + field, 6, field, 25)];
+    [toolbar setFrame:NSMakeRect(0,top,w,[toolbar isHidden] ? 0 : LMSizeTouchTarget)];
+    top += NSHeight([toolbar frame]);
+    [find setHidden:!showFind];
+    CGFloat findHeight = !showFind ? 0 : LMSizeTouchTarget * (replacing && !jumping ? 2 : 1);
+    [find setFrame:NSMakeRect(0,top,w,findHeight)];
+    top += findHeight;
+    [status setFrame:NSMakeRect(0,h-LMSizeRow,w,LMSizeRow)];
     BOOL large = tab && [tab->buffer length] > PageSize;
     CGFloat right = large ? [NSScroller scrollerWidth] : 0;
     [overview setHidden:!large];
     [scroll setHasVerticalScroller:!large];
-    [overview setFrame:NSMakeRect(w - right, top, [NSScroller scrollerWidth], h - top - 34)];
-    [scroll setFrame:NSMakeRect(left, top, w - left - right, h - top - 34)];
-    [strip setNeedsDisplay:YES];
-    [status setNeedsDisplay:YES];
+    CGFloat height = MAX(1,h-top-LMSizeRow);
+    [overview setFrame:NSMakeRect(w-right,top,[NSScroller scrollerWidth],height)];
+    [gutter setFrame:NSMakeRect(0,top,left,height)];
+    [scroll setFrame:NSMakeRect(left,top,w-left-right,height)];
+    if (tab) {
+        NSSize size = [scroll contentSize];
+        CGFloat inset = LMSpace3;
+        if (markdown && tab->wrap) {
+            NSString *sample = NSLocalizedString(@"The wind was light and the lake was calm by morning.",nil);
+            CGFloat measure = LMReadingWidth(size.width,LMFont(16.*tab->zoom/100.,NO),sample);
+            inset = MAX(w < LMLayoutDetailMin ? LMLayoutCompactInset : LMLayoutPageInset,
+                        floor((size.width-measure)/2));
+        }
+        [text setMinSize:size];
+        [text setTextContainerInset:NSMakeSize(inset,markdown ? LMSpace6 : LMSpace4)];
+        if (tab->wrap) [[text textContainer] setContainerSize:NSMakeSize(MAX(1,size.width-2*inset),10000000)];
+    }
     [gutter setNeedsDisplay:YES];
+    [find arrange];
+    [toolbar arrange];
+    [self updateChrome];
 }
 - (void)build {
     tabs = [NSMutableArray new];
@@ -80,7 +124,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
                                              defer:NO];
     [window setTitle:@"Editor"];
     [window setReleasedWhenClosed:NO];
-    [window setContentMinSize:NSMakeSize(720, 320)];
+    [window setAcceptsMouseMovedEvents:YES];
     surface = panel(self, nil);
     [window setContentView:surface];
     [surface setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
@@ -89,9 +133,12 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     gutter = panel(self, surface);
     find = panel(self, surface);
     toolbar = panel(self, surface);
-    query = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
-    replacement = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
-    jump = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    query = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
+    replacement = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
+    jump = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
+    [jump setToolTip:@"Go to line"];
+    [query setToolTip:@"Find in document"];
+    [replacement setToolTip:@"Replace with"];
     [jump setTarget:self];
     [jump setAction:@selector(go:)];
     [find addSubview:jump];
@@ -105,7 +152,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [query setAction:@selector(next:)];
     [replacement setTarget:self];
     [replacement setAction:@selector(replace:)];
-    scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 700, 500)] autorelease];
+    scroll = [[[LMScrollView alloc] initWithFrame:NSMakeRect(0, 0, 700, 500)] autorelease];
     [surface addSubview:scroll];
     overview =
         [[[NSScroller alloc] initWithFrame:NSMakeRect(0, 0, [NSScroller scrollerWidth], 500)] autorelease];
@@ -127,8 +174,9 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [window setDelegate:self];
     [self layout];
     [self menus];
+    [LMHeaderClass() attachTo:surface title:@"Editor"];
+    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,LMLayoutCompactMin)];
     [window center];
-    [LMHeaderClass() attachTo:surface title:@"Editor" menuX:166];
     [[scroll contentView] setPostsBoundsChangedNotifications:YES];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(scrolled:)
@@ -143,7 +191,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     [self command:@"Go"];
 }
 - (void)next:(id)sender {
-    [self search:@"Next"];
+    [self search:([[NSApp currentEvent] modifierFlags] & NSShiftKeyMask) ? @"Previous" : @"Next"];
 }
 - (void)replace:(id)sender {
     [self search:@"Replace"];
@@ -154,8 +202,8 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
 - (void)message:(NSString *)value {
     [notice release];
     notice = [value copy];
-    [status setNeedsDisplay:YES];
-    [find setNeedsDisplay:YES];
+    [status arrange];
+    [find arrange];
 }
 - (BOOL)spell {
     return
@@ -263,7 +311,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     pending = YES;
     [text setNeedsDisplay:YES];
     [gutter setNeedsDisplay:YES];
-    [status setNeedsDisplay:YES];
+    [status arrange];
 }
 - (void)style {
     LMAppearance a = LMAppearanceRefresh();
@@ -276,19 +324,19 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     markdown = nil;
     if (!tab->sourceView && [self showsMarkdownControls])
         markdown = [[LEMarkdown alloc] initWithPage:pageText zoom:tab->zoom palette:palette];
-    [text setTextContainerInset:NSMakeSize(markdown ? 28 : 10, markdown ? 19 : 15)];
-    [self layout];
     [scroll setHasHorizontalScroller:!tab->wrap];
+    [self layout];
     NSSize size = [scroll contentSize];
     [text setHorizontallyResizable:!tab->wrap];
     [text setAutoresizingMask:tab->wrap ? NSViewWidthSizable : NSViewNotSizable];
     [text setMinSize:size];
     [text setFrameSize:size];
-    [[text textContainer] setContainerSize:NSMakeSize(tab->wrap ? size.width - (markdown ? 56 : 20) : 10000000, 10000000)];
+    [[text textContainer] setContainerSize:NSMakeSize(tab->wrap ? size.width - 2*[text textContainerInset].width : 10000000, 10000000)];
     [[text textContainer] setWidthTracksTextView:tab->wrap];
     NSFont *font = [NSFont userFixedPitchFontOfSize:14. * tab->zoom / 100.];
     [text setFont:font];
     [text setBackgroundColor:LMRawColor(palette.controlBg)];
+    [scroll setBackgroundColor:LMRawColor(palette.controlBg)];
     [text setTextColor:LMRawColor(palette.ink)];
     [text setInsertionPointColor:LMRawColor(palette.accentText)];
     [text setSelectedTextAttributes:[NSDictionary dictionaryWithObjectsAndKeys:LMRawColor(palette.accentSoft),
@@ -378,16 +426,25 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     NSUInteger glyph = [lm glyphIndexForPoint:NSMakePoint(point.x - o.x, point.y - o.y)
                               inTextContainer:[text textContainer]];
     NSUInteger character = glyph < [lm numberOfGlyphs] ? [lm characterIndexForGlyphAtIndex:glyph] : NSNotFound;
-    CGFloat y = point.y - NSMinY([text visibleRect]);
+    NSPoint origin = [text visibleRect].origin;
+    NSRect before = character == NSNotFound ? NSZeroRect : [lm boundingRectForGlyphRange:NSMakeRange(glyph,1)
+                                   inTextContainer:[text textContainer]];
+    NSPoint displacement = NSMakePoint(NSMinX(before)+o.x-origin.x,NSMinY(before)+o.y-origin.y);
     tab->zoom = percent;
     [self refresh];
-    if (character < [[text string] length])
-        [text scrollPoint:NSMakePoint(tab->scroll.x, MAX(0, NSMidY([text lineRectAt:character]) - y))];
+    if (character < [[text string] length]) {
+        NSRange range = [lm glyphRangeForCharacterRange:NSMakeRange(character,1) actualCharacterRange:NULL];
+        NSRect after = [lm boundingRectForGlyphRange:range inTextContainer:[text textContainer]];
+        o = [text textContainerOrigin];
+        [text scrollPoint:NSMakePoint(MAX(0,NSMinX(after)+o.x-displacement.x),
+                                      MAX(0,NSMinY(after)+o.y-displacement.y))];
+    }
+    pending = YES;
 }
 - (void)delayed:(NSTimer *)sender {
     LETab *t = [sender userInfo];
     t->timer = nil;
-    if ([tabs containsObject:t] && t->dirty &&
+    if (!closingTabs && [tabs containsObject:t] && t->dirty && !t->saveError &&
         [[Preferences stringForKey:@"Auto Save"] isEqual:@"After Delay"])
         [self save:t as:NO];
 }
@@ -397,15 +454,14 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     revision++;
     [self message:nil];
     [self updateMatchCount:text];
-    [strip setNeedsDisplay:YES];
-    [status setNeedsDisplay:YES];
+    [self updateChrome];
     [gutter setNeedsDisplay:YES];
     [self scheduleSave:tab];
 }
 - (void)scheduleSave:(LETab *)target {
     [target->timer invalidate];
     target->timer = nil;
-    if (target->dirty && target->path && [[Preferences stringForKey:@"Auto Save"] isEqual:@"After Delay"])
+    if (target->dirty && !target->saveError && target->path && [[Preferences stringForKey:@"Auto Save"] isEqual:@"After Delay"])
         target->timer = [NSTimer scheduledTimerWithTimeInterval:[Preferences integerForKey:@"Delay"] ?: 2
                                                         target:self
                                                       selector:@selector(delayed:)
@@ -486,18 +542,37 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
         [self scrolled:nil];
 }
 - (void)focusLost {
-    if (tab && tab->dirty && tab->path &&
+    if (pending && tab && session && !closingTabs && !saving && !loading && !quitting) [self checkpoint];
+    if (!closingTabs && tab && tab->dirty && !tab->saveError && tab->path &&
         [[Preferences stringForKey:@"Auto Save"] isEqual:@"On Focus Change"] && !saving)
         [self save:tab as:NO];
 }
 - (void)activate:(LETab *)next {
-    if (tab != next) [self focusLost];
+    if (tab != next) {
+        [self focusLost];
+        [(LMScrollView *)scroll resetScroll];
+        text->zoomSteps = 0;
+    }
+    NSResponder *focused = [window firstResponder];
+    if ([query currentEditor] == focused) focused = query;
+    else if ([replacement currentEditor] == focused) focused = replacement;
+    else if ([jump currentEditor] == focused) focused = jump;
+    BOOL inTabs = [strip->order containsObject:focused];
     tab = next;
     revision++;
     [self message:nil];
     [self updateMatchCount:text];
     [self refresh];
-    [window makeFirstResponder:text];
+    if (inTabs && ![strip isHidden]) {
+        NSUInteger slot = [tabs indexOfObject:tab]-firstTab;
+        focused = [strip->buttons objectForKey:F(@"tab:%lu",(unsigned long)slot)];
+    }
+    BOOL bar = ([focused isKindOfClass:[LMBarField class]] || [focused isKindOfClass:[LMBarButton class]]) &&
+        ![(NSView *)focused isHiddenOrHasHiddenAncestor];
+    [window makeFirstResponder:bar ? focused : (NSResponder *)text];
     pending = YES;
+    NSAccessibilityPostNotificationWithUserInfo(text,NSAccessibilityAnnouncementRequestedNotification,
+        [NSDictionary dictionaryWithObject:F(@"%@, %lu of %lu",[self titleForTab:tab],
+        (unsigned long)[tabs indexOfObject:tab]+1,(unsigned long)[tabs count]) forKey:NSAccessibilityAnnouncementKey]);
 }
 @end

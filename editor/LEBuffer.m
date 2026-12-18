@@ -504,7 +504,6 @@ static BOOL PreserveAttributes(int source, int stage)
     struct stat st;
     int fd = -1, original = -1;
     BOOL published = NO, ok = NO;
-    NSString *conflict = @"The original file changed or was removed. Use Save As to keep both versions.";
     BOOL exists = fstatat(dir, dest, &st, AT_SYMLINK_NOFOLLOW) == 0;
     if (!exists && errno != ENOENT) goto ioError;
     NSString *before = exists ? Fingerprint(st) : nil;
@@ -537,7 +536,7 @@ static BOOL PreserveAttributes(int source, int stage)
     ok = YES;
     goto done;
 changed:
-    Fail(error, conflict);
+    Fail(error, exists ? @"File changed on disk" : @"Original file missing");
     goto done;
 ioError:
     Fail(error, SystemError());

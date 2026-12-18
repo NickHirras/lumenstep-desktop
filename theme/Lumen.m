@@ -1274,6 +1274,15 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
 static IMP applicationSendEvent, buttonDrawTitle, buttonDrawImage, buttonCellSize, fieldBackground;
 static IMP textMouseDown, textUndoManager, textCopy, textCut;
 @implementation LumenTheme
+- (void)lumenOpenMenuFrom:(NSView *)source {
+    NSWindow *window = [source window];
+    if (!window || ![window makeFirstResponder:source]) return;
+    NSEvent *anchor = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:0 windowNumber:[window windowNumber] context:nil characters:@"" charactersIgnoringModifiers:@""
+        isARepeat:NO keyCode:0];
+    LMTextMenu *popup = [[[LMTextMenu alloc] initWithFrame:NSZeroRect] autorelease];
+    [popup open:nil editor:(id)source event:anchor];
+}
 - (void)lumenShowCopyCue:(NSView *)source anchor:(NSRect)anchor {
     [LMCopyCue showIn:source anchor:anchor];
 }

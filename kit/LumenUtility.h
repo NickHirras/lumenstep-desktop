@@ -2,9 +2,8 @@
 #pragma once
 #import <AppKit/AppKit.h>
 
-// Only for non-document utilities with no windowless work. Use the normal
-// window delegate's windowShouldClose: for any owner-specific decisions.
-@interface LMUtilityWindow : NSWindow {
+// Common scroll routing and restoration without prescribing document lifetime.
+@interface LMWindow : NSWindow {
     NSScrollView *scrollPane; // Non-owning. Cleared on detach or document replacement.
     NSPoint scrollLocation;
     NSSize restoredSize;
@@ -14,4 +13,8 @@
 // belongs to the compositor, so a checkpoint stores no screen coordinates.
 - (void)restoreUtilityGeometry:(NSDictionary *)state;
 - (NSDictionary *)utilityGeometry;
+@end
+
+// Only for non-document utilities with no windowless work.
+@interface LMUtilityWindow : LMWindow
 @end

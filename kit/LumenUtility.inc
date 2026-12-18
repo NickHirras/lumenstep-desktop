@@ -9,7 +9,7 @@
 - (void)toggleMaximizeToplevel:(int)number;
 @end
 
-@implementation LMUtilityWindow
+@implementation LMWindow
 - (BOOL)utilityMaximized {
     return [self screen] && NSWidth([self frame]) >= NSWidth([[self screen] frame]) - 2;
 }
@@ -96,6 +96,9 @@
     }
     [super sendEvent:event];
 }
+@end
+
+@implementation LMUtilityWindow
 - (void)orderWindow:(NSWindowOrderingMode)place relativeTo:(NSInteger)other {
     if (place != NSWindowOut) [[LMLifetime shared] openWindow:self];
     [super orderWindow:place relativeTo:other];

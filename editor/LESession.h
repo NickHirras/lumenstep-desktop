@@ -6,7 +6,8 @@
 @interface LETab : NSObject {
 @public
  LEBuffer *buffer;
- NSString *path,*language,*draft;
+ NSString *path,*language,*draft,*identity,*saveError;
+ NSUInteger editRevision;
  NSRange selection;
  NSPoint scroll;
  NSUInteger base;
@@ -18,6 +19,8 @@
 - (id)initWithBuffer:(LEBuffer *)text path:(NSString *)file;
 - (void)edit:(NSRange)range with:(NSString *)value;
 - (NSString *)title;
+- (LETab *)recoverySnapshot;
+- (void)adoptCheckpoint:(LETab *)snapshot;
 @end
 
 @interface LESession : NSObject {

@@ -79,6 +79,7 @@ static void CheckFiles(NSString *path)
     b.encoding = @"UTF-8";
     assert([@"other" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     assert(![b savePath:path error:&error]);
+    assert([error isEqual:@"File changed on disk"]);
     assert([[LEBuffer openPath:path error:&error] isEqual:@"other"]);
     const char *file = [path fileSystemRepresentation];
     BOOL supportsAttributes = setxattr(file, "user.editor", "ok", 2, 0) == 0;

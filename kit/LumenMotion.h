@@ -110,24 +110,37 @@ static inline void LMSpringTarget(LMSpring *spring, double destination,
 
 // Independent physical edges let the selection stretch into the new slot.
 // A reversal swaps the rates, retaining each edge's position and velocity.
-typedef struct { LMSpring left, right; } LMMarkSpring;
+typedef struct { LMSpring left, right; BOOL forward; } LMMarkSpring;
 
 static inline BOOL LMMarkAdvance(LMMarkSpring *mark, NSTimeInterval now) {
-    BOOL forward = mark->right.destination > 0;
+    BOOL forward = mark->forward;
     BOOL moving = LMSpringAdvanceAtRate(&mark->left, now, forward ? LMSpringMarkTrail : LMSpringMarkLead);
     moving |= LMSpringAdvanceAtRate(&mark->right, now, forward ? LMSpringMarkLead : LMSpringMarkTrail);
     return moving;
 }
 
-static inline void LMMarkTarget(LMMarkSpring *mark, BOOL right, NSTimeInterval now, BOOL instant) {
+// Use absolute edges for multi-item strips, a normalized pair for LMTransition.
+static inline void LMMarkEdges(LMMarkSpring *mark, double left, double right,
+                               NSTimeInterval now, BOOL instant) {
     LMMarkAdvance(mark, now);
-    mark->left.destination = mark->right.destination = right;
+    // A scrubbed track has no active clock and may still be short of its
+    // previous target. A live command to that target must restart it.
+    if (!instant && left == mark->left.destination && right == mark->right.destination &&
+        (mark->left.end || (left == mark->left.value && right == mark->right.value))) return;
+    mark->forward = left+right > mark->left.value+mark->right.value;
+    mark->left.destination = left;
+    mark->right.destination = right;
     mark->left.updated = mark->right.updated = now;
     mark->left.end = mark->right.end = instant ? 0 : now + LMMotionMode.milliseconds/1000;
     if (instant) {
-        mark->left.value = mark->right.value = right;
+        mark->left.value = left;
+        mark->right.value = right;
         mark->left.velocity = mark->right.velocity = 0;
     }
+}
+
+static inline void LMMarkTarget(LMMarkSpring *mark, BOOL right, NSTimeInterval now, BOOL instant) {
+    LMMarkEdges(mark, right, right, now, instant);
 }
 
 // Views request one redraw at a time. Run while AppKit tracks a press as

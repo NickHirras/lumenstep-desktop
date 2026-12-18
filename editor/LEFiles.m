@@ -22,18 +22,75 @@ static NSArray *arguments(void) {
     return paths;
 }
 @implementation LEEditor (Files)
-- (BOOL)checkpoint {
+// One in-flight snapshot at most. Edits during a write leave pending set.
+// Save, Close and Quit drain that writer before committing the latest state.
+- (void)finishWrite:(NSArray *)result {
+    if ([[result firstObject] unsignedIntegerValue] != writeGeneration) return;
+    writing = NO;
+    if ([result count] == 3) {
+        [recoveryError release];
+        recoveryError = [[result lastObject] copy];
+        pending = YES;
+        [status arrange];
+        NSAccessibilityPostNotificationWithUserInfo(text,NSAccessibilityAnnouncementRequestedNotification,
+            [NSDictionary dictionaryWithObject:recoveryError forKey:NSAccessibilityAnnouncementKey]);
+        return;
+    }
+    NSDictionary *snapshots = [result lastObject];
+    for (LETab *item in tabs) {
+        LETab *snapshot = [snapshots objectForKey:item->identity];
+        if (snapshot) [item adoptCheckpoint:snapshot];
+    }
+}
+- (void)writeSnapshot:(NSArray *)request {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
     NSString *error = nil;
-    if (![session checkpoint:tabs active:tab error:&error]) {
+    NSArray *copies = [request objectAtIndex:1];
+    BOOL ok = [session checkpoint:copies active:[copies objectAtIndex:[[request lastObject] unsignedIntegerValue]]
+        error:&error];
+    NSMutableDictionary *snapshots = [NSMutableDictionary dictionary];
+    for (LETab *copy in copies) [snapshots setObject:copy forKey:copy->identity];
+    NSArray *result = [NSArray arrayWithObjects:[request firstObject],snapshots,
+        ok ? nil : (error ?: @"Draft storage unavailable"),nil];
+    [self performSelectorOnMainThread:@selector(finishWrite:) withObject:result waitUntilDone:NO];
+    [pool drain];
+}
+- (void)enqueueCheckpoint {
+    if (writing || !tab) return;
+    NSMutableArray *copies = [NSMutableArray array];
+    for (LETab *item in tabs) [copies addObject:[item recoverySnapshot]];
+    NSArray *request = List([NSNumber numberWithUnsignedInteger:++writeGeneration],copies,
+        [NSNumber numberWithUnsignedInteger:[tabs indexOfObject:tab]]);
+    NSInvocationOperation *work = [[NSInvocationOperation alloc] initWithTarget:self
+        selector:@selector(writeSnapshot:) object:request];
+    writing = YES;
+    pending = NO;
+    [writer addOperation:work];
+    [work release];
+}
+- (void)drainWriter {
+    ++writeGeneration;
+    [writer waitUntilAllOperationsAreFinished];
+    writing = NO;
+}
+- (BOOL)checkpoint {
+    [self drainWriter];
+    NSString *error = nil;
+    [recoveryError release];
+    recoveryError = nil;
+    if (session && ![session checkpoint:tabs active:tab error:&error]) {
+        recoveryError = [error ?: @"Draft storage unavailable" copy];
         [self message:error];
         return NO;
     }
+    [status arrange];
     pending = NO;
     return YES;
 }
 - (void)tick:(NSTimer *)sender {
-    if (saving || quitting || [NSApp modalWindow]) return;
-    if (pending) [self checkpoint];
+    if (saving || quitting) return;
+    if (pending && !recoveryError) [self enqueueCheckpoint];
+    if (closingTabs || [NSApp modalWindow]) return;
     for (NSArray *paths in [session requests]) {
         for (NSString *path in paths)
             [self open:path];
@@ -51,7 +108,10 @@ static NSArray *arguments(void) {
         [NSApp terminate:nil];
         return;
     }
+    writer = [NSOperationQueue new];
+    [writer setMaxConcurrentOperationCount:1];
     [self build];
+    [(LEWindow *)window restoreUtilityGeometry:[Preferences dictionaryForKey:@"EditorWindow"]];
     NSMutableArray *errors = [NSMutableArray array];
     NSUInteger index = 0;
     [tabs addObjectsFromArray:[session restore:&index errors:errors]];
@@ -66,7 +126,7 @@ static NSArray *arguments(void) {
     if ([errors count])
         NSRunAlertPanel(@"Some tabs could not reopen", @"%@", @"OK", nil, nil,
                         [errors componentsJoinedByString:@"\n"]);
-    [NSTimer scheduledTimerWithTimeInterval:.75
+    [NSTimer scheduledTimerWithTimeInterval:LMTimeCheckpoint/1000.
                                      target:self
                                    selector:@selector(tick:)
                                    userInfo:nil
@@ -101,7 +161,7 @@ static NSArray *arguments(void) {
         return;
     }
     LETab *t = [[[LETab alloc] initWithBuffer:b path:path] autorelease];
-    [tabs addObject:t];
+    [tabs insertObject:t atIndex:tab ? [tabs indexOfObject:tab]+1 : [tabs count]];
     [self activate:t];
     [self recents:path];
 }
@@ -135,18 +195,25 @@ static NSArray *arguments(void) {
         if (![file isEqual:target->path]) b.fingerprint = nil;
         if (![b savePath:file error:&error]) {
             b.fingerprint = stamp;
-            NSRunAlertPanel(@"Changes were not saved", @"%@\n%@\nUse Save As to keep a separate copy.", @"OK",
-                            nil, nil, file, error);
+            [target->saveError release];
+            target->saveError = [(error ?: @"Could not save file") copy];
+            if (![tabs containsObject:target]) [self message:F(@"Copy failed. %@",target->saveError)];
+            else [self updateChrome];
+            NSAccessibilityPostNotificationWithUserInfo(text,NSAccessibilityAnnouncementRequestedNotification,
+                [NSDictionary dictionaryWithObject:F(@"Could not save %@. %@",[target title],target->saveError)
+                                            forKey:NSAccessibilityAnnouncementKey]);
             return NO;
         }
         file = [file copy];
         [target->path release];
         target->path = file;
+        [target->saveError release];
+        target->saveError = nil;
         target->dirty = NO;
         [target->timer invalidate];
         target->timer = nil;
         [self recents:file];
-        [strip setNeedsDisplay:YES];
+        [strip arrange];
         if (target == tab) {
             [self refresh];
             [self message:@"Saved"];
@@ -158,69 +225,101 @@ static NSArray *arguments(void) {
         saving = NO;
     }
 }
-- (BOOL)confirm:(LETab *)t closingTab:(BOOL)closingTab {
-    if (!t->dirty) return YES;
-    NSString *policy = [Preferences stringForKey:@"Auto Save"];
-    if (t->path && [policy length] && ![policy isEqual:@"Off"]) {
-        if ([self save:t as:NO]) return YES;
-        NSInteger choice = NSRunAlertPanel(@"Keep unsaved changes?", @"%@", @"Save As…", @"Cancel",
-                                           closingTab ? @"Discard" : @"Keep Draft", [t title]);
-        return choice == NSAlertDefaultReturn ? [self save:t as:YES] : choice == NSAlertOtherReturn;
+// Close commits the surviving set first. A failed checkpoint leaves the window intact.
+- (void)removeTabs:(NSArray *)targets {
+    NSMutableArray *keep = [NSMutableArray arrayWithArray:tabs];
+    [keep removeObjectsInArray:targets];
+    NSUInteger index = [tabs indexOfObject:tab];
+    LETab *next = [keep containsObject:tab] ? tab :
+        ([keep count] ? [keep objectAtIndex:MIN(index,[keep count]-1)] : nil);
+    NSString *error = nil;
+    [self drainWriter];
+    if (session && ![session checkpoint:keep active:next error:&error]) {
+        [recoveryError release];
+        recoveryError = [error ?: @"Could not update recovery storage" copy];
+        [status arrange];
+        return;
     }
-    if (!closingTab && !t->path) return YES;
-    NSInteger answer = NSRunAlertPanel(@"Save changes?", @"%@", @"Save", @"Cancel",
-                                       closingTab ? @"Discard" : @"Keep Draft", [t title]);
-    if (answer == NSAlertDefaultReturn) return [self save:t as:NO];
-    return answer == NSAlertOtherReturn;
-}
-- (void)closeTab {
-    if (![self confirm:tab closingTab:YES]) return;
-    NSUInteger i = [tabs indexOfObject:tab];
-    LETab *old = [[tab retain] autorelease];
-    [old->timer invalidate];
-    old->timer = nil;
-    [tabs removeObjectAtIndex:i];
+    for (LETab *item in targets) {
+        [item->timer invalidate];
+        item->timer = nil;
+    }
     tab = nil;
-    BOOL last = ![tabs count];
-    if (!last)
-        [self activate:[tabs objectAtIndex:MIN(i, [tabs count] - 1)]];
-    else
-        [self command:@"New Tab"];
-    if (![self checkpoint]) {
-        if (last) {
-            tab = nil;
-            [tabs removeAllObjects];
-            i = 0;
-        }
-        [tabs insertObject:old atIndex:i];
-        [self activate:old];
-        NSRunAlertPanel(@"Could not close tab", @"Recovery storage is unavailable.", @"OK", nil, nil);
+    [tabs setArray:keep];
+    [recoveryError release];
+    recoveryError = nil;
+    if (next) [self activate:next];
+    else {
+        closing = YES;
+        [NSApp terminate:self];
     }
 }
-- (void)windowDidResignKey:(NSNotification *)note {
-    if (!tab || saving || quitting) return;
-    [self focusLost];
+- (void)closeDecision:(LMReview *)sheet {
+    NSArray *targets = [closingTabs autorelease];
+    closingTabs = nil;
+    if (![sheet choseSave] && ![sheet confirmed]) {
+        for (LETab *item in targets) [self scheduleSave:item];
+        return;
+    }
+    for (LETab *item in targets) {
+        if (![tabs containsObject:item]) return;
+        if ([sheet choseSave] && item->dirty && ![self save:item as:item->saveError != nil]) {
+            [self activate:item];
+            return;
+        }
+    }
+    [self removeTabs:targets];
+}
+- (void)requestClose:(NSArray *)targets {
+    if (saving || quitting || ![targets count]) return;
+    LMReview *active = [LMReview activeIn:window];
+    if (active) { [active cancel:nil]; return; }
+    if (busy) { [self message:@"Finish the current search before closing"]; return; }
+    NSMutableArray *dirty = [NSMutableArray array];
+    NSString *policy = [Preferences stringForKey:@"Auto Save"];
+    for (LETab *item in targets) {
+        if (!item->dirty) continue;
+        if (item->path && !item->saveError && [policy length] && ![policy isEqual:@"Off"]
+            && [self save:item as:NO]) continue;
+        [dirty addObject:[self titleForTab:item]];
+    }
+    if (![dirty count]) { [self removeTabs:targets]; return; }
+    BOOL many = [dirty count] > 1;
+    closingTabs = [targets copy];
+    LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
+        title:many ? F(@"Save changes to %lu documents?",(unsigned long)[dirty count]) :
+            F(@"Save changes to “%@”?",[dirty firstObject])
+        explanation:many ? F(@"Discarding removes the unsaved changes in %@.",[dirty componentsJoinedByString:@", "]) :
+            @"Discarding removes your unsaved changes and the recovery draft."
+        confirm:@"Discard Changes" target:self action:@selector(closeDecision:)];
+    if (sheet) [sheet offerSave:many ? @"Save All" : @"Save"];
+    else { [closingTabs release]; closingTabs = nil; }
+}
+- (void)closeTab { if (tab) [self requestClose:List(tab)]; }
+- (void)closeWindow { [self requestClose:tabs]; }
+- (void)saveOnBlur {
     if ([[Preferences stringForKey:@"Auto Save"] isEqual:@"On Window Blur / Close"])
         for (LETab *t in tabs)
-            if (t->path && t->dirty) [self save:t as:NO];
+            if (t->path && t->dirty && !t->saveError) [self save:t as:NO];
+}
+- (void)windowDidResignKey:(NSNotification *)note {
+    if (!tab || saving || quitting || closingTabs) return;
+    [self focusLost];
+    [self saveOnBlur];
     [self checkpoint];
 }
 - (BOOL)windowShouldClose:(id)sender {
-    [NSApp terminate:nil];
+    [self closeWindow];
     return NO;
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(id)sender {
     if (!tabs) return NSTerminateNow;
-    if (saving || quitting) return NSTerminateCancel;
+    if (saving || quitting || closingTabs || busy) return NSTerminateCancel;
+    [Preferences setObject:[(LEWindow *)window utilityGeometry] forKey:@"EditorWindow"];
+    if (closing) return NSTerminateNow;
     quitting = YES;
-    for (LETab *t in tabs)
-        if (![self confirm:t closingTab:NO]) {
-            quitting = NO;
-            return NSTerminateCancel;
-        }
+    [self saveOnBlur];
     if (![self checkpoint]) {
-        NSRunAlertPanel(@"Cannot preserve drafts", @"Save your documents or free space before quitting.",
-                        @"OK", nil, nil);
         quitting = NO;
         return NSTerminateCancel;
     }

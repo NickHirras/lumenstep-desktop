@@ -413,11 +413,12 @@ static void LMAnnounce(NSView *view, NSString *text) {
     CGFloat minimum = touch ? LMSizeTouchTarget : LMSizeTarget;
     CGFloat cancelWidth = MAX(minimum, ceil([[cancelButton cell] cellSize].width) + 2 * LMSpace3);
     CGFloat verbWidth = MAX(minimum, ceil([[confirmButton cell] cellSize].width) + 2 * LMSpace3);
-    BOOL stacked = cancelWidth + verbWidth + LMSpace2 > width;
+    CGFloat saveWidth = saveButton ? MAX(minimum, ceil([[saveButton cell] cellSize].width) + 2 * LMSpace3) : 0;
+    BOOL stacked = cancelWidth + verbWidth + LMSpace2 + (saveButton ? saveWidth + LMSpace2 : 0) > width;
     CGFloat control = MAX(minimum, ceil(LMTypeActionHeight * textScale) + LMSpace3);
     if (stacked) {
-        cancelWidth = verbWidth = width;
-        for (NSButton *button in [NSArray arrayWithObjects:cancelButton, confirmButton, nil]) {
+        cancelWidth = verbWidth = saveWidth = width;
+        for (NSButton *button in [NSArray arrayWithObjects:cancelButton, confirmButton, saveButton, nil]) {
             CGFloat label = LMTextHeight([button title], [button font], width - 2 * LMSpace3);
             control = MAX(control, label + LMSpace3);
         }
@@ -426,7 +427,12 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [confirmButton setFrame:NSMakeRect(rtl ? right - verbWidth : origin.x, origin.y, verbWidth, control)];
     [cancelButton setFrame:NSMakeRect(rtl ? origin.x : right - cancelWidth,
         origin.y + (stacked ? control + LMSpace2 : 0), cancelWidth, control)];
-    return stacked ? control * 2 + LMSpace2 : control;
+    if (saveButton) {
+        CGFloat x = rtl ? origin.x + cancelWidth + LMSpace2 : right - cancelWidth - LMSpace2 - saveWidth;
+        [saveButton setFrame:NSMakeRect(stacked ? origin.x : x, origin.y + (stacked ? 2*(control+LMSpace2) : 0),
+                                       saveWidth, control)];
+    }
+    return stacked ? control * 2 + LMSpace2 + (saveButton ? control + LMSpace2 : 0) : control;
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
@@ -446,9 +452,10 @@ static void LMAnnounce(NSView *view, NSString *text) {
     NSView *container = compact ? page : panel;
     NSResponder *focus = [[self window] firstResponder];
     if ([cancelButton superview] != container) {
+        if (saveButton) [container addSubview:saveButton];
         [container addSubview:confirmButton];
         [container addSubview:cancelButton];
-        if (focus == cancelButton || focus == confirmButton) [[self window] makeFirstResponder:focus];
+        if (focus == cancelButton || focus == confirmButton || (saveButton && focus == saveButton)) [[self window] makeFirstResponder:focus];
     }
     CGFloat content = [self measureBody:inner];
     CGFloat visible = compact ? available : MIN(content, available);
@@ -467,7 +474,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [page setFrameSize:NSMakeSize(column, MAX(content, visible))];
     [panel setFrame:NSMakeRect(floor((NSWidth(bounds) - width) / 2),
         round((motion.value - 1) * LMSpace4), width, height)];
-    if (compact && (focus == cancelButton || focus == confirmButton))
+    if (compact && (focus == cancelButton || focus == confirmButton || (saveButton && focus == saveButton)))
         [page scrollRectToVisible:[(NSView *)focus frame]];
     [self setNeedsDisplay:YES];
 }
@@ -483,6 +490,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [explanation setAlignment:[heading alignment]];
     [cancelButton setFont:LMFont(LMTypeActionSize * textScale, YES)];
     [confirmButton setFont:LMFont(LMTypeActionSize * textScale, YES)];
+    [saveButton setFont:[confirmButton font]];
     [self refreshColors:nil];
     [self resizeSubviewsWithOldSize:NSZeroSize];
 }
@@ -605,6 +613,15 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
+- (void)offerSave:(NSString *)title {
+    if (dismissed || saveButton || ![title length]) return;
+    saveButton = [self button:title action:@selector(selectSave:)];
+    if ([saveButton superview] != [cancelButton superview]) [[cancelButton superview] addSubview:saveButton];
+    [cancelButton setNextKeyView:saveButton];
+    [saveButton setNextKeyView:confirmButton];
+    [self setTextScale:textScale touch:touch rightToLeft:rtl];
+}
+- (BOOL)choseSave { return choseSave; }
 - (BOOL)confirmed { return confirmed; }
 - (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
 - (NSString *)accessibilityLabel { return [heading stringValue]; }
@@ -636,7 +653,11 @@ static void LMAnnounce(NSView *view, NSString *text) {
     }
     if ([key isEqual:@"\t"] || [key isEqual:@"\031"]) {
         NSWindow *owner = [self window];
-        NSButton *next = [owner firstResponder] == cancelButton ? confirmButton : cancelButton;
+        BOOL reverse = ([event modifierFlags] & NSShiftKeyMask) || [key isEqual:@"\031"];
+        NSArray *actions = [NSArray arrayWithObjects:cancelButton, saveButton ?: confirmButton, saveButton ? confirmButton : nil, nil];
+        NSUInteger i = [actions indexOfObjectIdenticalTo:[owner firstResponder]];
+        if (i == NSNotFound) i = 0;
+        NSButton *next = [actions objectAtIndex:(i + (reverse ? [actions count]-1 : 1)) % [actions count]];
         [owner makeFirstResponder:next];
         if ([next superview] == [body documentView]) [[body documentView] scrollRectToVisible:[next frame]];
         return YES;
@@ -672,6 +693,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [previousDefault setKeyEquivalent:previousKey];
     [cancelButton setNextKeyView:nil];
     [confirmButton setNextKeyView:nil];
+    [saveButton setNextKeyView:nil];
     if (!closing && previous && [previous window] == owner && ![previous isHiddenOrHasHiddenAncestor]
         && [owner makeFirstResponder:previous]) {
         if (selection.location != NSNotFound && [previous isKindOfClass:[NSControl class]]) {
@@ -686,6 +708,11 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [NSApp sendAction:action to:target from:self];
     [target release];
     target = nil;
+}
+- (void)selectSave:(id)sender {
+    if (dismissed) return;
+    choseSave = YES;
+    [self finish:NO closing:NO];
 }
 - (void)ownerClosed:(NSNotification *)note { [self finish:NO closing:YES]; }
 - (void)cancelOperation:(id)sender { [self cancel:sender]; }

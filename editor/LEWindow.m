@@ -3,9 +3,48 @@
 
 // The Wayland backend maps Control to Command. X11 configurations can
 // deliver either mask. Handle each chord once before AppKit's field bindings.
+@implementation LEEditor (Navigation)
+- (BOOL)navigateBars:(NSEvent *)event {
+    NSString *key = [event charactersIgnoringModifiers];
+    if (![key length]) return NO;
+    unichar ch = [key characterAtIndex:0];
+    if (ch != 9 && ch != 25 && ch != NSF6FunctionKey) return NO;
+    BOOL reverse = ([event modifierFlags] & NSShiftKeyMask) || ch == 25;
+    id focus = [window firstResponder];
+    NSMutableArray *regions = [NSMutableArray arrayWithObject:List(text)];
+    for (LEPanel *bar in List(status,strip,toolbar,find))
+        if (![bar isHidden] && [bar->order count]) [regions addObject:bar->order];
+    for (NSArray *items in regions) {
+        for (id control in items) {
+            if (control != focus && (![control isKindOfClass:[NSTextField class]] || [control currentEditor] != focus)) continue;
+            NSArray *choices = items;
+            NSUInteger i = [items indexOfObject:control];
+            if (ch == NSF6FunctionKey) {
+                choices = regions;
+                i = [regions indexOfObject:items];
+            } else if ((ch != 9 && ch != 25) || control == (id)text) return NO;
+            NSUInteger count = [choices count];
+            id next = [choices objectAtIndex:(i + count + (reverse ? -1 : 1)) % count];
+            return [window makeFirstResponder:choices == regions ? [next firstObject] : next];
+        }
+    }
+    return NO;
+}
+@end
 @implementation LEWindow
+- (NSString *)lumenDocumentTitle {
+    LEEditor *editor = [self delegate];
+    return editor && editor->tab ? [editor titleForTab:editor->tab] : nil;
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     LEEditor *c = [self delegate];
+    LMReview *sheet = [LMReview activeIn:self];
+    if (sheet) {
+        if ([[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"] &&
+            ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask))) [sheet cancel:self];
+        else if (![sheet performKeyEquivalent:event] && !([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask))) return NO;
+        return YES;
+    }
     if (!c || !c->tab) return [super performKeyEquivalent:event];
     NSString *s = [[event charactersIgnoringModifiers] lowercaseString];
     NSUInteger flags = [event modifierFlags];
@@ -15,6 +54,16 @@
     }
     if (flags & (NSCommandKeyMask | NSControlKeyMask)) {
         BOOL shift = (flags & NSShiftKeyMask) != 0;
+        if ([s isEqual:@"\t"] || [s isEqual:@"\031"]) {
+            [c command:shift || [s isEqual:@"\031"] ? @"Previous Tab" : @"Next Tab"];
+            return YES;
+        }
+        if (shift && [s length] && ([s characterAtIndex:0] == NSPageUpFunctionKey || [s characterAtIndex:0] == NSPageDownFunctionKey)) {
+            [c command:[s characterAtIndex:0] == NSPageUpFunctionKey ? @"Move Tab Left" : @"Move Tab Right"];
+            return YES;
+        }
+        if ([s isEqual:@"w"] && shift) { [c closeWindow]; return YES; }
+        if ([s isEqual:@"h"]) { [c command:@"Replace…"]; return YES; }
         if ([s isEqual:@"s"] && shift) {
             [c command:@"Save As…"];
             return YES;
@@ -63,9 +112,13 @@
     return [super performKeyEquivalent:event];
 }
 - (void)sendEvent:(NSEvent *)event {
-    if ([event type] == NSKeyDown && (([event modifierFlags] & NSControlKeyMask) || [[event charactersIgnoringModifiers] isEqual:@"\033"]) &&
-        [self performKeyEquivalent:event])
-        return;
+    if ([event type] == NSKeyDown) {
+        LEEditor *editor = [self delegate];
+        if ([LMReview activeIn:self] || ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) ||
+            [[event charactersIgnoringModifiers] isEqual:@"\033"]) {
+            if ([self performKeyEquivalent:event]) return;
+        } else if ([editor navigateBars:event]) return;
+    }
     [super sendEvent:event];
 }
 @end
