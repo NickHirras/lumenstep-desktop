@@ -1,0 +1,53 @@
+--- a/Source/cairo/CairoGState.m
++++ b/Source/cairo/CairoGState.m
+@@ -191,8 +191,2 @@
+             }
+-          else
+-            {
+-              cairo_append_path(copy->_ct, cpath);
+-            }
+-          cairo_path_destroy(cpath);
+-          
+           cairo_set_operator(copy->_ct, cairo_get_operator(_ct));
+@@ -234,3 +228,2 @@
+                                       rect.width, rect.height);
+-                      cairo_clip(copy->_ct);
+                     }
+@@ -250,5 +243,7 @@
+                                       rect.width, rect.height);
+-                      cairo_clip(copy->_ct);
+                     }
+                 }
++              // Rectangles form one region. A clip with no rectangles is
++              // empty, not unrestricted. Intersect with the region once.
++              cairo_clip(copy->_ct);
+             }
+@@ -273,2 +268,8 @@
+ #endif
++          // Clipping consumes the current path. Restore it only afterwards.
++          if (cpath->status == CAIRO_STATUS_SUCCESS)
++            {
++              cairo_append_path(copy->_ct, cpath);
++            }
++          cairo_path_destroy(cpath);
+         }
+@@ -1513,2 +1514,4 @@
+       
++      cairo_path_t *path = cairo_copy_path(_ct);
++      cairo_new_path(_ct);
+       cairo_reset_clip(_ct);
+@@ -1522,3 +1525,2 @@
+                               rect.width, rect.height);
+-              cairo_clip(_ct);
+             }
+@@ -1538,5 +1540,9 @@
+                               rect.width, rect.height);
+-              cairo_clip(_ct);
+             }
+         }
++      if (clip_rects->status == CAIRO_STATUS_SUCCESS)
++        cairo_clip(_ct);
++      if (path->status == CAIRO_STATUS_SUCCESS)
++        cairo_append_path(_ct, path);
++      cairo_path_destroy(path);
+       cairo_rectangle_list_destroy(clip_rects);
