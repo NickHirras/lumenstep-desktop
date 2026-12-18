@@ -3,7 +3,9 @@
 #import "EMResponder.h"
 #import "LMCalcViews.h"
 #import "LMCalcEngine.h"
+#include <float.h>
 #include <math.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -53,6 +55,99 @@ static void checkFail(LMCalcEngine *eng, NSString *expr, const char *desc) {
         fprintf(stderr, "FAIL: %s (expected error for '%s', got ok=%d val=%.12g)\n",
                 desc, [expr UTF8String], ok, val);
     }
+}
+
+static void checkFault(LMCalcEngine *eng, NSString *expr, NSUInteger location, NSUInteger length) {
+    NSString *error = nil;
+    BOOL ok = [eng evaluateExpression:expr result:NULL formatted:NULL error:&error recordHistory:NO];
+    checkBool(!ok && [error length] && NSEqualRanges([eng errorRange], NSMakeRange(location, length)),
+              [[NSString stringWithFormat:@"error range in '%@'", expr] UTF8String]);
+}
+
+static void testEngineInput(void) {
+    LMCalcEngine *eng = [[[LMCalcEngine alloc] initWithStatePath:nil] autorelease];
+    checkEval(eng, @"1e-16", 1e-16, 0, "tiny literal survives");
+    checkBool([[LMCalcEngine formatNumber:[eng lastAnswer]] isEqual:@"1e-16"], "tiny display");
+    checkEval(eng, @"ans * 1e16", 1, 0, "tiny answer survives chaining");
+    checkEval(eng, @"1 / 1e-16", 1e16, 0, "tiny denominator is nonzero");
+    checkEval(eng, @"(1e-8 * 1e-8) * 1e16", 1, 1e-15, "tiny intermediate survives");
+    double samples[] = { 1.0 / 3, -M_PI, 1.0000000000000002, DBL_MAX, DBL_MIN, DBL_TRUE_MIN };
+    for (NSUInteger i = 0; i < sizeof(samples) / sizeof(samples[0]); i++)
+        checkEval(eng, [LMCalcEngine roundTripNumber:samples[i]], samples[i], 0, "lossless numeric literal");
+
+    checkFault(eng, @"  π × √(4) + * 2", 13, 1);
+    checkFault(eng, @"π + bad(2)", 4, 3);
+    checkFault(eng, @"1 + √(-1)", 4, 1);
+    checkFault(eng, @"π ÷ (1-1)", 2, 1);
+    checkFault(eng, @"2² + 1e309", 5, 5);
+    checkFault(eng, @"2 + ", 4, 0);
+    checkFault(eng, @"1+😀", 2, 2);
+    checkEval(eng, @"2+2", 4, 0, "valid after syntax error");
+    checkBool([eng errorRange].location == NSNotFound, "success resets error location");
+
+    NSString *longText = [@"1" stringByPaddingToLength:1025 withString:@"2" startingAtIndex:0];
+    NSString *expanded = [@"π" stringByPaddingToLength:513 withString:@"π" startingAtIndex:0];
+    NSArray *invalid = [NSArray arrayWithObjects:@"2²", @"12:34", @"12\n34", @"1\t2", @"2;3",
+        @"1😀2", @"1\u200B2", longText, expanded, nil];
+    for (NSString *text in invalid)
+        checkBool(![[LMCalcEngine sanitizePastedText:text] length], "reject whole invalid paste");
+    checkBool([[LMCalcEngine sanitizePastedText:@"  nCr(10,3) × π ÷ √(4)\n"]
+        isEqual:@"nCr(10,3) × π ÷ √(4)"], "preserve valid paste including argument comma");
+}
+
+static void testCheckpoint(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [[NSProcessInfo processInfo] globallyUniqueString]];
+    NSString *path = [dir stringByAppendingPathComponent:@"calculator.plist"];
+    LMCalcEngine *eng = [[[LMCalcEngine alloc] initWithStatePath:path] autorelease];
+    [eng setAngleType:RADIAN];
+    checkEval(eng, @"1/3", 1.0/3, 0, "first tape entry");
+    [eng setAngleType:GRADIENT];
+    checkEval(eng, @"1e-16", 1e-16, 0, "second tape entry");
+    NSDictionary *before = [eng snapshot];
+    NSDictionary *ui = [NSDictionary dictionaryWithObject:@"π + 5" forKey:@"expression"];
+    [eng setSessionState:ui];
+    LMCalcEngine *prior = [[[LMCalcEngine alloc] initWithStatePath:path] autorelease];
+    checkBool(![prior sessionState] && [[eng snapshot] isEqual:before], "session staging skips disk and undo");
+    checkBool(![eng removeHistoryAtIndex:2] && [eng removeHistoryAtIndex:0], "remove only valid row");
+    LMCalcEngine *after = [[[LMCalcEngine alloc] initWithStatePath:path] autorelease];
+    LMCalcHistoryItem *row = [[after history] firstObject];
+    checkBool([[after history] count] == 1 && [row angleType] == RADIAN && [row value] == 1.0/3 &&
+              [after lastAnswer] == 1e-16 && [after angleType] == GRADIENT, "removal preserves Ans and angles");
+    [eng restoreSnapshot:before];
+    checkBool([[eng history] count] == 2 && [[eng sessionState] isEqual:ui], "undo leaves session alone");
+
+    struct stat st;
+    checkBool(!stat([path fileSystemRepresentation], &st) && (st.st_mode & 0777) == 0600, "private checkpoint");
+    NSData *old = [NSData dataWithContentsOfFile:path];
+    checkBool(!chmod([dir fileSystemRepresentation], 0500), "make checkpoint directory read-only");
+    [eng memoryStore:1.0/3];
+    checkBool([[eng saveError] length] && [eng hasMemory] &&
+              [old isEqual:[NSData dataWithContentsOfFile:path]], "write failure keeps edits and prior file");
+    chmod([dir fileSystemRepresentation], 0700);
+    [eng saveState];
+    LMCalcEngine *retry = [[[LMCalcEngine alloc] initWithStatePath:path] autorelease];
+    checkBool(![eng saveError] && [retry memoryValue] == 1.0/3 && [[retry sessionState] isEqual:ui] &&
+              [[retry history] count] == 2, "retry commits session and exact memory");
+
+    NSMutableDictionary *bad = [NSMutableDictionary dictionaryWithDictionary:[eng snapshot]];
+    [bad setObject:[NSArray array] forKey:@"hasAnswer"];
+    [bad setObject:@"oops" forKey:@"memoryValue"];
+    [bad setObject:[NSNumber numberWithInt:99] forKey:@"angleType"];
+    [bad setObject:@"invalid" forKey:@"sessionState"];
+    NSMutableDictionary *badRow = [NSMutableDictionary dictionaryWithDictionary:[row dictionaryRepresentation]];
+    [badRow setObject:[NSArray array] forKey:@"value"];
+    [bad setObject:[NSArray arrayWithObjects:@"wrong", badRow, [row dictionaryRepresentation], nil]
+            forKey:@"history"];
+    checkBool([bad writeToFile:path atomically:YES], "write legacy checkpoint with malformed fields");
+    LMCalcEngine *partial = [[[LMCalcEngine alloc] initWithStatePath:path] autorelease];
+    checkBool(![partial hasMemory] && ![partial hasAnswer] && [partial angleType] == DEGREE &&
+              ![partial sessionState] && [[partial history] count] == 1, "keep only valid legacy data");
+    [@"{ history = (" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    LMCalcEngine *broken = [[[LMCalcEngine alloc] initWithStatePath:path] autorelease];
+    checkBool(![broken hasAnswer] && ![[broken history] count], "truncated plist loads safely");
+    [fm removeItemAtPath:dir error:NULL];
 }
 
 int main(void) {
@@ -157,11 +252,8 @@ int main(void) {
     checkNear([reloaded memoryValue], 10.0, 1e-12, "memory persisted across reload");
     checkBool([[reloaded history] count] == [[eng history] count], "history persisted across reload");
 
-    // Clipboard sanitizer
-    NSString *san = [LMCalcEngine sanitizePastedText:@"  2 * (3 + 4); rm -rf /\n"];
-    checkBool([san rangeOfString:@";"].location == NSNotFound &&
-              [san rangeOfString:@"\n"].location == NSNotFound,
-              "clipboard sanitizer strips control/shell metacharacters");
+    testEngineInput();
+    testCheckpoint();
 
     // Controller intentions, including the parts that survive process exit.
     NSString *session = [NSTemporaryDirectory() stringByAppendingPathComponent:

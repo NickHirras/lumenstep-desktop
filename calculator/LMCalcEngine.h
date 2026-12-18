@@ -27,6 +27,9 @@
     BOOL hasMemory;
     NSMutableArray *history;
     NSString *statePath;
+    NSDictionary *sessionState;
+    NSString *saveError;
+    NSRange errorRange;
 }
 
 - (id)init;
@@ -47,14 +50,19 @@
                      error:(NSString **)outError
              recordHistory:(BOOL)record;
 
+// UTF-16 range in the original input, zero-width at EOF, NSNotFound on success.
+- (NSRange)errorRange;
+
 // Convenience helper for live preview (never mutates history or lastAnswer).
 - (NSString *)previewForExpression:(NSString *)expr;
 
-// Sanitize pasted text into a safe expression fragment.
+// Returns the entire trimmed fragment or an empty string on rejection.
 + (NSString *)sanitizePastedText:(NSString *)raw;
 
 // Format double cleanly without floating-point tail artifacts.
 + (NSString *)formatNumber:(double)value;
+// Lossless numeric literal for continuing a calculation.
++ (NSString *)roundTripNumber:(double)value;
 + (NSString *)prettyExpression:(NSString *)expr;
 
 // Memory operations
@@ -68,9 +76,14 @@
 // History
 - (NSArray *)history;
 - (void)clearHistory;
+- (BOOL)removeHistoryAtIndex:(NSUInteger)i;
 // In-process undo retains the immutable tape entries, including evicted rows.
 - (NSDictionary *)snapshot;
 - (void)restoreSnapshot:(NSDictionary *)state;
+// Controller-owned property list. Staging it does not save or affect undo.
+- (NSDictionary *)sessionState;
+- (void)setSessionState:(NSDictionary *)state;
+- (NSString *)saveError;
 - (void)saveState;
 - (void)loadState;
 

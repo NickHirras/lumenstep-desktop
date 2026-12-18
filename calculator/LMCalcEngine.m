@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMCalcEngine.h"
 #include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <float.h>
 #include <math.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,9 +17,18 @@
 #define M_E 2.71828182845904523536
 #endif
 
-static const size_t kMaxExprBytes = 1024;
+enum { kMaxExprBytes = 1024, kMaxStateBytes = 1024 * 1024 };
 static const int    kMaxDepth     = 64;
 static const NSUInteger kMaxHistory = 100;
+
+static BOOL validNumber(id value) {
+    return [value isKindOfClass:[NSNumber class]] && isfinite([value doubleValue]);
+}
+
+static BOOL validAngle(id angle) {
+    return validNumber(angle) && ([angle doubleValue] == DEGREE ||
+           [angle doubleValue] == RADIAN || [angle doubleValue] == GRADIENT);
+}
 
 @implementation LMCalcHistoryItem
 
@@ -53,10 +67,12 @@ static const NSUInteger kMaxHistory = 100;
     NSString *res = [dict objectForKey:@"result"];
     NSNumber *val = [dict objectForKey:@"value"];
     NSNumber *ang = [dict objectForKey:@"angle"];
-    if (![expr isKindOfClass:[NSString class]] || ![res isKindOfClass:[NSString class]]) return nil;
+    if (![expr isKindOfClass:[NSString class]] || ![expr length] || [expr length] > kMaxExprBytes ||
+        ![res isKindOfClass:[NSString class]] || ![res length] || [res length] > 64 ||
+        !validNumber(val) || (ang && !validAngle(ang))) return nil;
     return [self itemWithExpression:expr
                              result:res
-                              value:val ? [val doubleValue] : 0.0
+                              value:[val doubleValue]
                           angleType:ang ? (AngleType)[ang intValue] : DEGREE];
 }
 
@@ -76,9 +92,11 @@ typedef struct {
     BOOL hasAnswer;
     EMResponder *responder;
     NSString *error;
+    NSRange fault;
 } CalcParser;
 
 static void parserSkipWS(CalcParser *p) {
+    p->fault = NSMakeRange(NSNotFound, 0);
     while (p->pos < p->len && isspace((unsigned char)p->src[p->pos])) {
         p->pos++;
     }
@@ -94,7 +112,6 @@ static BOOL parserSetError(CalcParser *p, NSString *msg) {
 static BOOL parserCheckFinite(CalcParser *p, double v, double *out) {
     if (isnan(v)) return parserSetError(p, @"Undefined result");
     if (isinf(v)) return parserSetError(p, @"Result overflow");
-    if (fabs(v) < 1e-15 && v != 0.0) v = 0.0;
     *out = (v == 0.0) ? 0.0 : v;
     return YES;
 }
@@ -133,9 +150,10 @@ static BOOL parseExpr(CalcParser *p, double *out) {
         if (p->pos >= p->len) break;
         char c = p->src[p->pos];
         if (c == '+' || c == '-') {
-            p->pos++;
+            size_t op = p->pos++;
             double rhs = 0.0;
             if (!parseTerm(p, &rhs)) { p->depth--; return NO; }
+            p->fault = NSMakeRange(op, 1);
             double v = (c == '+') ? (lhs + rhs) : (lhs - rhs);
             if (!parserCheckFinite(p, v, &lhs)) { p->depth--; return NO; }
         } else {
@@ -156,22 +174,26 @@ static BOOL parseTerm(CalcParser *p, double *out) {
         if (p->pos >= p->len) break;
         char c = p->src[p->pos];
         if (c == '*') {
-            p->pos++;
+            size_t op = p->pos++;
             double rhs = 0.0;
             if (!parseUnary(p, &rhs)) return NO;
+            p->fault = NSMakeRange(op, 1);
             if (!parserCheckFinite(p, lhs * rhs, &lhs)) return NO;
         } else if (c == '/') {
-            p->pos++;
+            size_t op = p->pos++;
             double rhs = 0.0;
             if (!parseUnary(p, &rhs)) return NO;
+            p->fault = NSMakeRange(op, 1);
             if (rhs == 0.0) return parserSetError(p, @"Division by zero");
             if (!parserCheckFinite(p, lhs / rhs, &lhs)) return NO;
         } else if (p->pos + 3 <= p->len &&
                    strncasecmp(p->src + p->pos, "mod", 3) == 0 &&
                    (p->pos + 3 == p->len || !isalnum((unsigned char)p->src[p->pos + 3]))) {
+            size_t op = p->pos;
             p->pos += 3;
             double rhs = 0.0;
             if (!parseUnary(p, &rhs)) return NO;
+            p->fault = NSMakeRange(op, 3);
             if (rhs == 0.0) return parserSetError(p, @"Modulo by zero");
             if (!parserCheckFinite(p, fmod(lhs, rhs), &lhs)) return NO;
         } else if (startsImplicitFactor(p)) {
@@ -209,9 +231,10 @@ static BOOL parsePower(CalcParser *p, double *out) {
     if (!parsePostfix(p, &base)) return NO;
     parserSkipWS(p);
     if (p->pos < p->len && p->src[p->pos] == '^') {
-        p->pos++;
+        size_t op = p->pos++;
         double expVal = 0.0;
         if (!parseUnary(p, &expVal)) return NO;
+        p->fault = NSMakeRange(op, 1);
         if (base < 0.0 && floor(expVal) != expVal) {
             return parserSetError(p, @"Domain error: negative base with fractional exponent");
         }
@@ -231,6 +254,7 @@ static BOOL parsePostfix(CalcParser *p, double *out) {
         if (p->pos >= p->len) break;
         if (p->src[p->pos] == '!') {
             p->pos++;
+            p->fault = NSMakeRange(p->pos - 1, 1);
             NSString *err = nil;
             double res = 0.0;
             if (![EMResponder safeFactorial:v result:&res error:&err]) {
@@ -248,7 +272,7 @@ static BOOL parsePostfix(CalcParser *p, double *out) {
     return YES;
 }
 
-static BOOL parseFuncCall(CalcParser *p, const char *name, double *out) {
+static BOOL parseFuncCall(CalcParser *p, const char *name, NSRange nameRange, double *out) {
     parserSkipWS(p);
     if (p->pos >= p->len || p->src[p->pos] != '(') {
         return parserSetError(p, [NSString stringWithFormat:@"Expected '(' after %s", name]);
@@ -283,6 +307,7 @@ static BOOL parseFuncCall(CalcParser *p, const char *name, double *out) {
     NSString *err = nil;
     double res = 0.0;
 
+    p->fault = nameRange;
     if (strcasecmp(name, "rand") == 0) {
         if (argc != 0) return parserSetError(p, @"rand() takes no arguments");
         *out = [p->responder generate_random_num];
@@ -419,6 +444,7 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
         char *end = NULL;
         double v = strtod(start, &end);
         if (end == start) return parserSetError(p, @"Invalid number");
+        p->fault = NSMakeRange(p->pos, end - start);
         p->pos = (size_t)(end - p->src);
         return parserCheckFinite(p, v, out);
     }
@@ -430,14 +456,18 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
             p->pos++;
         }
         size_t nlen = p->pos - start;
-        if (nlen >= 32) return parserSetError(p, @"Identifier too long");
+        if (nlen >= 32) {
+            p->fault = NSMakeRange(start, nlen);
+            return parserSetError(p, @"Identifier too long");
+        }
         char ident[32];
         memcpy(ident, p->src + start, nlen);
         ident[nlen] = '\0';
 
         parserSkipWS(p);
+        p->fault = NSMakeRange(start, nlen);
         if (p->pos < p->len && p->src[p->pos] == '(') {
-            return parseFuncCall(p, ident, out);
+            return parseFuncCall(p, ident, p->fault, out);
         }
 
         if (strcasecmp(ident, "pi") == 0) { *out = M_PI; return YES; }
@@ -490,6 +520,7 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
     hasAnswer = NO;
     memoryValue = 0.0;
     hasMemory = NO;
+    errorRange = NSMakeRange(NSNotFound, 0);
     [self loadState];
     return self;
 }
@@ -498,6 +529,8 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
     [responder release];
     [history release];
     [statePath release];
+    [sessionState release];
+    [saveError release];
     [super dealloc];
 }
 
@@ -518,24 +551,58 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
     return @"DEG";
 }
 
+- (NSRange)errorRange { return errorRange; }
 - (double)lastAnswer { return lastAnswer; }
 - (BOOL)hasAnswer { return hasAnswer; }
 
-+ (NSString *)normalizeForParser:(NSString *)expr {
-    if (!expr) return @"";
-    NSMutableString *s = [NSMutableString stringWithString:expr];
-    [s replaceOccurrencesOfString:@"×" withString:@"*" options:0 range:NSMakeRange(0, [s length])];
-    [s replaceOccurrencesOfString:@"·" withString:@"*" options:0 range:NSMakeRange(0, [s length])];
-    [s replaceOccurrencesOfString:@"÷" withString:@"/" options:0 range:NSMakeRange(0, [s length])];
-    [s replaceOccurrencesOfString:@"−" withString:@"-" options:0 range:NSMakeRange(0, [s length])];
-    [s replaceOccurrencesOfString:@"–" withString:@"-" options:0 range:NSMakeRange(0, [s length])];
-    [s replaceOccurrencesOfString:@"π" withString:@"pi" options:0 range:NSMakeRange(0, [s length])];
-    [s replaceOccurrencesOfString:@"√(" withString:@"sqrt(" options:0 range:NSMakeRange(0, [s length])];
-    [s replaceOccurrencesOfString:@"√" withString:@"sqrt(" options:0 range:NSMakeRange(0, [s length])];
-    [s replaceOccurrencesOfString:@"∛(" withString:@"cbrt(" options:0 range:NSMakeRange(0, [s length])];
-    [s replaceOccurrencesOfString:@"²" withString:@"^2" options:0 range:NSMakeRange(0, [s length])];
-    [s replaceOccurrencesOfString:@"³" withString:@"^3" options:0 range:NSMakeRange(0, [s length])];
-    return s;
+// Keep a source offset for each ASCII byte, including expansions like π → pi.
+// A clipboard fragment must survive intact, so reject ambiguous superscripts
+// there (for example, 2²3 must never become 2^23) and any interior controls.
+typedef struct {
+    char bytes[kMaxExprBytes + 1];
+    NSUInteger offsets[kMaxExprBytes + 1];
+    size_t length;
+} CalcInput;
+
+static NSString *prepareInput(NSString *expr, BOOL paste, CalcInput *input, NSRange *fault) {
+    input->length = 0;
+    for (NSUInteger i = 0; i < [expr length]; i++) {
+        unichar ch = [expr characterAtIndex:i];
+        char literal[2] = { (char)ch, 0 };
+        const char *token = NULL;
+        switch (ch) {
+            case 0x00D7: case 0x00B7: token = "*"; break;
+            case 0x00F7: token = "/"; break;
+            case 0x2212: case 0x2013: token = "-"; break;
+            case 0x03C0: token = "pi"; break;
+            case 0x221A: case 0x221B:
+                if (i + 1 < [expr length] && [expr characterAtIndex:i + 1] == '(')
+                    token = ch == 0x221A ? "sqrt" : "cbrt";
+                else if (!paste && ch == 0x221A) token = "sqrt(";
+                break;
+            case 0x00B2: case 0x00B3:
+                if (!paste) token = ch == 0x00B2 ? "^2" : "^3";
+                break;
+            default:
+                if (ch > 0 && ch < 128 && (isalnum(ch) || strchr(".+-*/^()!%, ", ch) ||
+                    (!paste && (isspace(ch) || ch == '_')))) token = literal;
+        }
+        if (!token) {
+            if (fault) *fault = [expr rangeOfComposedCharacterSequenceAtIndex:i];
+            return @"Unsupported character";
+        }
+        while (*token) {
+            if (input->length == kMaxExprBytes) {
+                if (fault) *fault = NSMakeRange(i, [expr length] - i);
+                return @"Expression too long";
+            }
+            input->offsets[input->length] = i;
+            input->bytes[input->length++] = *token++;
+        }
+    }
+    input->offsets[input->length] = [expr length];
+    input->bytes[input->length] = 0;
+    return nil;
 }
 
 + (NSString *)prettyExpression:(NSString *)expr {
@@ -549,7 +616,6 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
 + (NSString *)formatNumber:(double)value {
     if (isnan(value)) return @"Error";
     if (isinf(value)) return @"Overflow";
-    if (fabs(value) < 1e-15) value = 0.0;
     if (value == 0.0) return @"0";
 
     double mag = fabs(value);
@@ -568,24 +634,21 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
     return [NSString stringWithUTF8String:buf];
 }
 
++ (NSString *)roundTripNumber:(double)value {
+    if (!isfinite(value) || value == 0.0) return [self formatNumber:value];
+    // Keep the familiar display spelling whenever it already round-trips.
+    NSString *display = [self formatNumber:value];
+    if (strtod([display UTF8String], NULL) == value) return display;
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%.*g", DBL_DECIMAL_DIG, value);
+    return [NSString stringWithUTF8String:buf];
+}
+
 + (NSString *)sanitizePastedText:(NSString *)raw {
-    if (!raw || ![raw length]) return @"";
+    if (![raw length] || [raw length] > kMaxExprBytes) return @"";
     NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    // Strip thousands commas only when surrounded by digits (preserve function arg commas like nCr(10, 3))
-    NSMutableString *out = [NSMutableString stringWithCapacity:[trimmed length]];
-    NSUInteger n = [trimmed length];
-    for (NSUInteger i = 0; i < n && [out length] < kMaxExprBytes; i++) {
-        unichar ch = [trimmed characterAtIndex:i];
-        if (ch < 32 || ch == 127) continue;
-        if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-            ch == '.' || ch == '+' || ch == '-' || ch == '*' || ch == '/' ||
-            ch == '^' || ch == '(' || ch == ')' || ch == '!' || ch == '%' ||
-            ch == ',' || ch == ' ' || ch == 0x00D7 || ch == 0x00F7 ||
-            ch == 0x2212 || ch == 0x03C0 || ch == 0x221A) {
-            [out appendFormat:@"%C", ch];
-        }
-    }
-    return out;
+    CalcInput input;
+    return prepareInput(trimmed, YES, &input, NULL) ? @"" : trimmed;
 }
 
 - (BOOL)evaluateExpression:(NSString *)expr
@@ -593,46 +656,43 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
                  formatted:(NSString **)outFormatted
                      error:(NSString **)outError
              recordHistory:(BOOL)record {
+    errorRange = NSMakeRange(NSNotFound, 0);
+    CalcInput input;
+    NSString *problem = prepareInput(expr, NO, &input, &errorRange);
+    if (problem) {
+        if (outError) *outError = problem;
+        return NO;
+    }
     NSString *trimmed = [expr stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (![trimmed length]) {
+        errorRange = NSMakeRange([expr length], 0);
         if (outError) *outError = @"Enter an expression";
         return NO;
     }
 
-    NSString *norm = [LMCalcEngine normalizeForParser:trimmed];
-    const char *utf8 = [norm UTF8String];
-    if (!utf8) {
-        if (outError) *outError = @"Invalid input encoding";
-        return NO;
-    }
-    size_t len = strlen(utf8);
-    if (len > kMaxExprBytes) {
-        if (outError) *outError = @"Expression too long";
-        return NO;
-    }
-
-    // Auto-close unmatched trailing parentheses only for preview? No, strict for explicit eval,
-    // so syntax errors are caught reliably.
-    CalcParser p;
-    memset(&p, 0, sizeof(p));
-    p.src = utf8;
-    p.pos = 0;
-    p.len = len;
-    p.depth = 0;
+    CalcParser p = {0};
+    p.src = input.bytes;
+    p.len = input.length;
     p.angleType = [responder angleType];
     p.lastAnswer = lastAnswer;
     p.hasAnswer = hasAnswer;
     p.responder = responder;
-    p.error = nil;
 
     double val = 0.0;
     if (!parseExpr(&p, &val)) {
-        if (outError) *outError = p.error ?: @"Invalid expression";
-        return NO;
+        if (!p.error) parserSetError(&p, @"Invalid expression");
+    } else {
+        parserSkipWS(&p);
+        if (p.pos < p.len)
+            parserSetError(&p, [NSString stringWithFormat:@"Unexpected token near '%s'", p.src + p.pos]);
     }
-    parserSkipWS(&p);
-    if (p.pos < p.len) {
-        if (outError) *outError = [NSString stringWithFormat:@"Unexpected token near '%s'", p.src + p.pos];
+    if (p.error) {
+        NSRange span = p.fault;
+        if (span.location == NSNotFound) span = NSMakeRange(p.pos, p.pos < p.len ? 1 : 0);
+        NSUInteger start = input.offsets[span.location];
+        NSUInteger end = span.length ? input.offsets[NSMaxRange(span) - 1] + 1 : start;
+        errorRange = NSMakeRange(start, end - start);
+        if (outError) *outError = p.error;
         return NO;
     }
 
@@ -709,6 +769,13 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
 
 - (NSArray *)history { return history; }
 
+- (BOOL)removeHistoryAtIndex:(NSUInteger)i {
+    if (i >= [history count]) return NO;
+    [history removeObjectAtIndex:i];
+    [self saveState];
+    return YES;
+}
+
 - (void)clearHistory {
     [history removeAllObjects];
     [self saveState];
@@ -731,45 +798,119 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
     [self saveState];
 }
 
+- (NSDictionary *)sessionState { return sessionState; }
+
+- (void)setSessionState:(NSDictionary *)state {
+    NSDictionary *copy = [state isKindOfClass:[NSDictionary class]] ? [state copy] : nil;
+    [sessionState release];
+    sessionState = copy;
+}
+
+- (NSString *)saveError { return saveError; }
+
+// Stage privately in the destination directory. Until rename succeeds, the
+// previous checkpoint remains intact, even on a short write or a full disk.
+static BOOL writeCheckpoint(NSData *data, NSString *path) {
+    NSString *dir = [path stringByDeletingLastPathComponent];
+    if (![dir length]) dir = @".";
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700]
+                                                     forKey:NSFilePosixPermissions];
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:dir
+                                  withIntermediateDirectories:YES attributes:attrs error:NULL]) return NO;
+    int directory = open([dir fileSystemRepresentation], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory < 0) return NO;
+    NSString *pattern = [dir stringByAppendingPathComponent:@".calculator.XXXXXX"];
+    char *temp = strdup([pattern fileSystemRepresentation]);
+    int fd = temp ? mkstemp(temp) : -1;
+    BOOL ok = NO;
+    if (fd >= 0) {
+        const char *bytes = [data bytes];
+        NSUInteger remaining = [data length];
+        while (remaining) {
+            ssize_t n = write(fd, bytes, remaining);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            bytes += n;
+            remaining -= n;
+        }
+        ok = !remaining && !fsync(fd);
+        if (close(fd)) ok = NO;
+        if (ok && !rename(temp, [path fileSystemRepresentation])) {
+            ok = !fsync(directory);
+        } else {
+            unlink(temp);
+            ok = NO;
+        }
+    }
+    free(temp);
+    close(directory);
+    return ok;
+}
+
 - (void)saveState {
     if (![statePath length]) return;
-    NSString *dir = [statePath stringByDeletingLastPathComponent];
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir
-                              withIntermediateDirectories:YES attributes:nil error:NULL];
     NSMutableDictionary *root = [NSMutableDictionary dictionaryWithDictionary:[self snapshot]];
     [root setObject:[history valueForKey:@"dictionaryRepresentation"] forKey:@"history"];
-    [root writeToFile:statePath atomically:YES];
+    if (sessionState) [root setObject:sessionState forKey:@"sessionState"];
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:root
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+    BOOL ok = [data length] && [data length] <= kMaxStateBytes && writeCheckpoint(data, statePath);
+    [saveError release];
+    saveError = ok ? nil : [@"Couldn’t save Calculator state. Check available space and permissions." copy];
+}
+
+static BOOL storedFlag(id flag) {
+    return validNumber(flag) && [flag doubleValue] == 1.0;
 }
 
 - (void)applyState:(NSDictionary *)root {
-    NSNumber *ang = [root objectForKey:@"angleType"];
-    if (ang) [responder setAngleType:(AngleType)[ang intValue]];
+    NSNumber *angle = [root objectForKey:@"angleType"];
+    [responder setAngleType:validAngle(angle) ? (AngleType)[angle intValue] : DEGREE];
     NSNumber *mem = [root objectForKey:@"memoryValue"];
-    NSNumber *hasM = [root objectForKey:@"hasMemory"];
-    if (mem) memoryValue = [mem doubleValue];
-    if (hasM) hasMemory = [hasM boolValue];
+    hasMemory = validNumber(mem) && storedFlag([root objectForKey:@"hasMemory"]);
+    memoryValue = hasMemory ? [mem doubleValue] : 0;
     NSNumber *ans = [root objectForKey:@"lastAnswer"];
-    NSNumber *hasA = [root objectForKey:@"hasAnswer"];
-    if (ans) lastAnswer = [ans doubleValue];
-    if (hasA) hasAnswer = [hasA boolValue];
+    hasAnswer = validNumber(ans) && storedFlag([root objectForKey:@"hasAnswer"]);
+    lastAnswer = hasAnswer ? [ans doubleValue] : 0;
     [responder setCurrentValue:lastAnswer];
-    [history setArray:[root objectForKey:@"history"] ?: [NSArray array]];
+    [history removeAllObjects];
+    NSArray *rows = [root objectForKey:@"history"];
+    if (![rows isKindOfClass:[NSArray class]]) return;
+    for (id row in rows) {
+        // Undo holds immutable objects. A checkpoint contains their dictionaries.
+        LMCalcHistoryItem *item = [row isKindOfClass:[LMCalcHistoryItem class]]
+            ? row : [LMCalcHistoryItem itemFromDictionary:row];
+        if (item) [history addObject:item];
+        if ([history count] >= kMaxHistory) break;
+    }
 }
 
 - (void)loadState {
     if (![statePath length]) return;
-    NSMutableDictionary *root = [NSMutableDictionary dictionaryWithContentsOfFile:statePath];
-    if (![root isKindOfClass:[NSMutableDictionary class]]) return;
-    NSMutableArray *items = [NSMutableArray array];
-    NSArray *histDicts = [root objectForKey:@"history"];
-    if ([histDicts isKindOfClass:[NSArray class]]) {
-        for (NSDictionary *d in histDicts) {
-            LMCalcHistoryItem *item = [LMCalcHistoryItem itemFromDictionary:d];
-            if (item) [items addObject:item];
-            if ([items count] >= kMaxHistory) break;
+    int fd = open([statePath fileSystemRepresentation], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return;
+    struct stat st;
+    NSData *data = nil;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= kMaxStateBytes) {
+        NSFileHandle *file = [[[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:NO] autorelease];
+        @try {
+            data = [file readDataOfLength:st.st_size];
+        } @catch (NSException *exception) {
+            data = nil;
         }
     }
-    [root setObject:items forKey:@"history"];
+    close(fd);
+    if (!data || [data length] != st.st_size) return;
+
+    NSDictionary *root = nil;
+    @try {
+        root = [NSPropertyListSerialization propertyListWithData:data
+            options:NSPropertyListImmutable format:NULL error:NULL];
+    } @catch (NSException *exception) {
+        return;
+    }
+    if (![root isKindOfClass:[NSDictionary class]]) return;
+    [self setSessionState:[root objectForKey:@"sessionState"]];
     [self applyState:root];
 }
 
