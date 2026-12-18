@@ -7,6 +7,11 @@
 @interface LMUtilityWindow : NSWindow {
     NSScrollView *scrollPane; // Non-owning. Cleared on detach or document replacement.
     NSPoint scrollLocation;
+    NSSize restoredSize;
 }
 - (BOOL)lumenAcceptsScrollMomentum;
+// Set a content minimum first. Restore once before ordering front. Placement
+// belongs to the compositor, so a checkpoint stores no screen coordinates.
+- (void)restoreUtilityGeometry:(NSDictionary *)state;
+- (NSDictionary *)utilityGeometry;
 @end

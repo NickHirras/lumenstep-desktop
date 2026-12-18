@@ -59,10 +59,14 @@
     COMMAND(edit, @"Redo", redo, @"Z");
     [[edit itemWithTitle:@"Redo"] setKeyEquivalentModifierMask:NSCommandKeyMask | NSShiftKeyMask];
     [edit addItem:[NSMenuItem separatorItem]];
-    COMMAND(edit, @"Copy Result", copyResult, @"c");
+    COMMAND(edit, @"Cut", cut, @"x");
+    COMMAND(edit, @"Copy", copy, @"c");
+    COMMAND(edit, @"Copy Result", copyResult, @"");
     COMMAND(edit, @"Copy Expression", copyExpression, @"C");
     [[edit itemWithTitle:@"Copy Expression"] setKeyEquivalentModifierMask:NSCommandKeyMask | NSShiftKeyMask];
     COMMAND(edit, @"Paste", pasteExpression, @"v");
+    COMMAND(edit, @"Select All", selectAll, @"a");
+    COMMAND(app, @"Save Calculator State", saveSession, @"s");
     [edit addItem:[NSMenuItem separatorItem]];
     COMMAND(edit, @"Backspace", backspace, @"");
     COMMAND(edit, @"Clear Calculation", clearAll, @"n");
@@ -84,6 +88,10 @@
     COMMAND(memory, @"Add to Memory (M+)", memoryAdd, @"");
     COMMAND(memory, @"Subtract from Memory (M−)", memorySubtract, @"");
     #undef COMMAND
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    return [controller prepareToQuit] ? NSTerminateNow : NSTerminateCancel;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {

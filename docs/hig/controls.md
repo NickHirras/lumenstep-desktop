@@ -27,6 +27,8 @@ Center the visual mark inside the larger target. Use 20-unit checkbox and radio 
 
 **Menus.** Publish commands through [Actions](actions.md) with their live availability and shortcuts. Put the frequent command first within each group. Use a rule between groups. Keep temporarily unavailable items in place. Reserve separate columns for checks, labels, shortcuts and submenu arrows. Up and Down move among enabled items, Home and End reach the bounds, typing a prefix finds a label. The arrow toward a submenu opens it. The opposite arrow returns. Return invokes once. Escape closes one level. Mirror horizontal navigation in RTL. Follow the [popover dismissal rules](README.md#3-dialogs-and-feedback) for outside clicks.
 
+**Context targets.** Right-click acts on the item under the pointer. Shift+F10 opens the same commands beside the focused item. Give a flat menu its full column width even at 320 units. Only a menu with children reserves a neighboring column. Bind commands to the item that opened the menu. If it disappears, dismiss or disable the command.
+
 **Cascading context menus.** Keep the parent in place and its row highlighted. Open an adjacent column on click, arrow key or 100 ms of hover. Align the first item with the parent row, slide vertically to fit and flip the column and arrow together at an edge. Leave 8 units inside the host and scroll long columns independently. Allow 300 ms to cross intervening rows when the pointer is headed into an open child. Reset a typed prefix after 750 ms of inactivity.
 
 **Acceptance.** Select text in Editor, right-click, hover Lines and move diagonally into its last command. Lines stays open. Move directly to Markdown and its commands appear alongside the same parent. Press Escape once and choose Copy. The original selection reaches the clipboard. Repeat at the right edge and with Shift+F10 and the arrow keys.
@@ -48,6 +50,18 @@ Use the [shared form behavior](native-apps.md#what-lumenkit-must-provide) in bot
 * **Editing a record.** Bind a draft to account, collection, object and base revision. Preserve incomplete edits privately on navigation, filtering and compact layout changes. Return to the same field and insertion point. Save validates locally. Permit [offline edits](safety.md#working-through-an-outage). Check the source revision before a remote write. On unresolved divergence keep both versions and show Review Changes. Discard affects only the named draft. Follow [recovery exclusions](README.md#app-responsibilities) for secrets.
 
 **Rejected** — A placeholder disappears as soon as someone needs to check the expected value. Keep the label visible even when a field is full.
+
+## Expressions and result history
+
+Use an editable single line for a formula. Keep the insertion point in view by scrolling horizontally. A pointer drag and Shift+Arrow share the same anchor. Keypad buttons, paste and typing replace the same range. Show the matching pair of parentheses at the caret. Underline the failing span and explain the correction in a reserved line. A missing operand gets an insertion mark. Keep the expression intact.
+
+**Copy** takes selected text first. With no selection it copies the displayed result. Offer **Copy Expression** separately. Follow [copy feedback](README.md#text-selection). Reject a paste as a unit when converting it would drop input or join separate values. Keep the range, previous work and Undo stack intact.
+
+**History** records the original input, its evaluation context and the unrounded value. Continue calculations with that value. Editing a previous expression restores its units. Inserting a result leaves current units alone. Let people copy either part or both, drag a plain-text result, and delete one entry or clear the list with Undo. Bind a drag to the pressed entry and suppress click on release. After deletion select the next row or the previous one at the end. Undo restores the row and selection.
+
+**Acceptance.** In Calculator, evaluate 1 ÷ 3, then multiply by 3. The answer is 1. Evaluate sin(30) in degrees, switch to radians and edit that entry. Degrees and 0.5 return together. Select a digit with the pointer, extend with Shift+Right, paste 12:34 and verify the original selection survives. Drop a result into Editor, delete its source row, then undo. Only the row returns.
+
+**Rejected** — A read-only display forces people to retype a formula to fix a single digit. Rounding the stored value makes later answers depend on display precision.
 
 ## Collection selection
 

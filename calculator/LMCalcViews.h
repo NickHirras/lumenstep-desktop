@@ -26,6 +26,9 @@ typedef enum {
     BOOL justEvaluated;
     NSInteger historyCursor;
     NSTimer *toastTimer;
+    NSRange pendingSelection, problem;
+    NSUInteger typingEnd;
+    BOOL checkpointPending, discardChanges, closed, saveWarning;
 }
 
 - (id)init;
@@ -64,6 +67,19 @@ typedef enum {
 - (void)recallHistoryAtIndex:(NSUInteger)idx loadExpression:(BOOL)loadExpr;
 - (void)stepHistory:(NSInteger)delta;
 - (void)clearHistory:(id)sender;
+- (void)deleteHistoryAtIndex:(NSUInteger)index;
+- (void)copyHistoryAtIndex:(NSUInteger)index part:(NSInteger)part;
+- (BOOL)canRedo;
+- (void)copy:(id)sender;
+- (void)cut:(id)sender;
+- (void)selectAll:(id)sender;
+- (BOOL)replaceRange:(NSRange)range withText:(NSString *)text;
+- (NSRange)editRange;
+- (NSRange)problemRange;
+- (void)didSyncEditor;
+- (void)scheduleCheckpoint;
+- (void)saveSession:(id)sender;
+- (BOOL)prepareToQuit;
 
 // Angle and memory
 - (void)setAngleDegrees:(id)sender;

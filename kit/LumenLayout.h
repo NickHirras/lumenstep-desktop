@@ -27,20 +27,26 @@ static inline BOOL LMUtilityCanDock(CGFloat width) {
     return width >= LMLayoutCompactMin + LMLayoutListMin;
 }
 
-static inline LMUtilityLayout LMUtilitySplit(NSRect bounds, CGFloat expandedMinimum,
-                                            BOOL prefersPane, CGFloat progress) {
+static inline LMUtilityLayout LMUtilitySplitForSize(NSRect bounds, CGFloat expandedMinimum,
+        BOOL prefersPane, CGFloat progress, CGFloat workMinimum, CGFloat scale, BOOL rtl) {
     CGFloat width = NSWidth(bounds);
-    CGFloat pane = MIN(LMLayoutUtilityHistoryMax, MAX(LMLayoutListMin, floor(width/4)));
-    BOOL fits = LMUtilityCanDock(width);
+    CGFloat pane = MIN(LMLayoutUtilityHistoryMax*scale, MAX(LMLayoutListMin*scale, floor(width/4)));
+    BOOL fits = width >= workMinimum + LMLayoutListMin*scale;
+    if (fits) pane = MIN(width-workMinimum, pane);
     CGFloat work = width - (fits ? round(pane * MIN(1, MAX(0, progress))) : 0);
     // Losing a preferred pane must not briefly expand the controls on the way
     // down to compact width. A deliberately hidden pane frees the full width.
-    BOOL compact = work < expandedMinimum || (!fits && prefersPane && expandedMinimum > LMLayoutCompactMin);
+    BOOL compact = work < expandedMinimum || (!fits && prefersPane && expandedMinimum > workMinimum);
     return (LMUtilityLayout){
-        NSMakeRect(NSMinX(bounds), NSMinY(bounds), work, NSHeight(bounds)),
-        NSMakeRect(NSMinX(bounds)+work, NSMinY(bounds), pane, NSHeight(bounds)),
+        NSMakeRect(rtl ? NSMaxX(bounds)-work : NSMinX(bounds), NSMinY(bounds), work, NSHeight(bounds)),
+        NSMakeRect(rtl ? NSMaxX(bounds)-work-pane : NSMinX(bounds)+work, NSMinY(bounds), pane, NSHeight(bounds)),
         compact
     };
+}
+
+static inline LMUtilityLayout LMUtilitySplit(NSRect bounds, CGFloat expandedMinimum,
+                                            BOOL prefersPane, CGFloat progress) {
+    return LMUtilitySplitForSize(bounds,expandedMinimum,prefersPane,progress,LMLayoutCompactMin,1,NO);
 }
 
 // The owner keeps the selected objects, compact page and preferred widths.

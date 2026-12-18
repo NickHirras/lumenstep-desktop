@@ -571,6 +571,8 @@ static LMAppearance applicationAppearance(void) {
 @interface NSView (LMDocumentSelection)
 - (BOOL)lumenSelectableDocument;
 - (NSMenu *)lumenTextMenuForEvent:(NSEvent *)event;
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event;
+- (NSRect)lumenContextMenuAnchor;
 @end
 
 static BOOL selectableDocument(NSView *view) {
@@ -785,19 +787,20 @@ static LMCopyCue *copyCue;
     [view setSelectedTextAttributes:shown];
     [view setNeedsDisplay:YES];
 }
-+ (void)show:(NSTextView *)editor {
++ (void)showIn:(NSView *)source anchor:(NSRect)anchor {
+    NSTextView *editor = [source isKindOfClass:[NSTextView class]] ? (id)source : nil;
     [copyCue stop:nil];
     LMCopyCue *cue = [[[self alloc] init] autorelease];
     copyCue = cue;
-    cue->view = [editor retain];
+    cue->view = [(id)source retain];
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     for (NSString *name in [NSArray arrayWithObjects:NSTextViewDidChangeSelectionNotification,
                             NSTextDidChangeNotification, NSTextDidEndEditingNotification, nil])
-        [nc addObserver:cue selector:@selector(stop:) name:name object:editor];
-    [nc addObserver:cue selector:@selector(stop:) name:NSWindowWillCloseNotification object:[editor window]];
-    if (LMReducedMotion()) {
-        NSView *host = [[editor window] contentView];
-        NSRect caret = [host convertRect:textCaret(editor) fromView:editor];
+        [nc addObserver:cue selector:@selector(stop:) name:name object:source];
+    [nc addObserver:cue selector:@selector(stop:) name:NSWindowWillCloseNotification object:[source window]];
+    if (LMReducedMotion() || !editor || !NSIsEmptyRect(anchor)) {
+        NSView *host = [[source window] contentView];
+        NSRect caret = [host convertRect:editor && NSIsEmptyRect(anchor) ? textCaret(editor) : anchor fromView:source];
         NSRect bounds = [host bounds];
         CGFloat w = LMSizeIcon;
         CGFloat x = MAX(NSMinX(bounds), MIN(NSMinX(caret), NSMaxX(bounds)-w));
@@ -1029,7 +1032,9 @@ static LMTextMenu *activeTextMenu;
     pane->hot = -1;
     pane->height = [pane rowY:[pane->items count]] + LMMenuPad;
     NSRect b = NSInsetRect([self bounds], 8, 8);
-    CGFloat w = menu ? MIN(LMSizeSubmenuColumn, floor(NSWidth(b)/2)) :
+    BOOL cascade = [[self subviews] count] > 0;
+    for (NSMenuItem *item in [menu itemArray]) if ([item submenu]) cascade = YES;
+    CGFloat w = menu ? MIN(LMSizeSubmenuColumn, cascade ? floor(NSWidth(b)/2) : NSWidth(b)) :
         MIN([commands count] > 2 ? LMSizeSubmenuColumn + LMSpace4 : LMSizeTextMenu, NSWidth(b));
     CGFloat h = MIN(pane->height, NSHeight(b));
     CGFloat x = MAX(NSMinX(b), MIN(point.x, NSMaxX(b)-w));
@@ -1037,7 +1042,7 @@ static LMTextMenu *activeTextMenu;
     // Reserve a full neighboring column, even for a central click in a
     // compact window. Never shift the parent when a child is revealed.
     BOOL rtl = menu && [editor userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
-    if (![[self subviews] count] && menu && x-NSMinX(b) < w && NSMaxX(b)-x < 2*w)
+    if (![[self subviews] count] && cascade && x-NSMinX(b) < w && NSMaxX(b)-x < 2*w)
         x = rtl ? NSMinX(b)+w : NSMaxX(b)-2*w;
     pane->opensLeft = rtl ? x-NSMinX(b) >= w : NSMaxX(b)-x < 2*w;
     [pane setFrame:R(x,y,w,h)];
@@ -1045,6 +1050,12 @@ static LMTextMenu *activeTextMenu;
     return pane;
 }
 - (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event {
+    BOOL context = [view respondsToSelector:@selector(lumenContextMenuForEvent:)];
+    NSMenu *menu = nil;
+    if (!commands) {
+        menu = context ? [view lumenContextMenuForEvent:event] : [view lumenTextMenuForEvent:event];
+        if (![menu numberOfItems]) return;
+    }
     NSWindow *window = [view window];
     NSView *host = [window contentView];
     editor = [view retain];
@@ -1057,11 +1068,11 @@ static LMTextMenu *activeTextMenu;
     NSPoint anchor = [self convertPoint:[event locationInWindow] fromView:nil];
     if ([event type] == NSKeyDown) {
         BOOL document = selectableDocument(view);
-        NSRect caret = document ? [view visibleRect] : textCaret(view);
+        NSRect caret = context && [view respondsToSelector:@selector(lumenContextMenuAnchor)]
+            ? [view lumenContextMenuAnchor] : (document || context ? [view visibleRect] : textCaret(view));
         anchor = [self convertPoint:NSMakePoint(NSMinX(caret), document ? NSMinY(caret) : NSMaxY(caret))
                            fromView:view];
     }
-    NSMenu *menu = commands ? nil : [view lumenTextMenuForEvent:event];
     LMTextMenuPane *pane = [self addMenu:menu commands:commands at:anchor];
     if ([event type] == NSKeyDown) [pane step:1 from:-1 prefix:nil];
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -1207,7 +1218,9 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
     NSView *hit = [event type] == NSKeyDown ? (id)[window firstResponder] : [content hitTest:point];
     NSTextView *editor = nil;
     BOOL entering = NO;
-    if ([hit isKindOfClass:[NSTextField class]]) {
+    if ([hit respondsToSelector:@selector(lumenContextMenuForEvent:)]) {
+        editor = (id)hit;
+    } else if ([hit isKindOfClass:[NSTextField class]]) {
         NSTextField *field = (id)hit;
         if (![field isEnabled] || ![field isSelectable] || ownsTextMenu(field, [NSTextField class])) return NO;
         entering = ![field currentEditor];
@@ -1216,7 +1229,8 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
     } else if ([hit isKindOfClass:[NSTextView class]] || selectableDocument(hit)) {
         editor = (id)hit;
     }
-    BOOL custom = [editor respondsToSelector:@selector(lumenTextMenuForEvent:)];
+    BOOL custom = [editor respondsToSelector:@selector(lumenTextMenuForEvent:)] ||
+                  [editor respondsToSelector:@selector(lumenContextMenuForEvent:)];
     if (!custom && !standardEditor(editor)) return NO;
     if ([window firstResponder] != editor && ![window makeFirstResponder:editor]) return NO;
     LMTextMenu *popup = [[[LMTextMenu alloc] initWithFrame:NSZeroRect] autorelease];
@@ -1260,6 +1274,9 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
 static IMP applicationSendEvent, buttonDrawTitle, buttonDrawImage, buttonCellSize, fieldBackground;
 static IMP textMouseDown, textUndoManager, textCopy, textCut;
 @implementation LumenTheme
+- (void)lumenShowCopyCue:(NSView *)source anchor:(NSRect)anchor {
+    [LMCopyCue showIn:source anchor:anchor];
+}
 + (void)initialize {
     if (self != [LumenTheme class]) return;
     textMouseDown = [NSTextView instanceMethodForSelector:@selector(mouseDown:)];
@@ -1327,7 +1344,7 @@ static void publishText(NSTextView *editor, BOOL cut, id sender) {
         if (cut) {
             [editor setSelectionGranularity:NSSelectByCharacter];
             [editor delete:nil];
-        } else [LMCopyCue show:editor];
+        } else [LMCopyCue showIn:editor anchor:NSZeroRect];
     }
     if (!ok || !cut) NSAccessibilityPostNotificationWithUserInfo(editor,
         NSAccessibilityAnnouncementRequestedNotification,

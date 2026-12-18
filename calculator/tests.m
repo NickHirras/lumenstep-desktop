@@ -71,6 +71,12 @@ static void testEngineInput(void) {
     checkEval(eng, @"ans * 1e16", 1, 0, "tiny answer survives chaining");
     checkEval(eng, @"1 / 1e-16", 1e16, 0, "tiny denominator is nonzero");
     checkEval(eng, @"(1e-8 * 1e-8) * 1e16", 1, 1e-15, "tiny intermediate survives");
+    [eng setAngleType:RADIAN];
+    checkEval(eng, @"sin(1e-16)*1e16", 1, 1e-15, "preserve tiny radian sine");
+    checkEval(eng, @"asin(1e-16)*1e16", 1, 1e-15, "preserve tiny arcsine");
+    [eng setAngleType:DEGREE];
+    checkEval(eng, @"cos(90)", 0, 0, "exact axis cosine");
+    checkEval(eng, @"sin(180)", 0, 0, "exact axis sine");
     double samples[] = { 1.0 / 3, -M_PI, 1.0000000000000002, DBL_MAX, DBL_MIN, DBL_TRUE_MIN };
     for (NSUInteger i = 0; i < sizeof(samples) / sizeof(samples[0]); i++)
         checkEval(eng, [LMCalcEngine roundTripNumber:samples[i]], samples[i], 0, "lossless numeric literal");
@@ -300,6 +306,53 @@ int main(void) {
     [calc insertToken:@"5"];
     [calc redo:nil];
     checkBool([[calc expression] isEqual:@"5"], "new edit invalidates redo");
+
+    [calc clearAll:nil];
+    [calc insertToken:@"1e-16"];
+    [calc evaluate:nil];
+    [calc insertToken:@"×"];
+    [calc insertToken:@"1e16"];
+    [calc evaluate:nil];
+    checkBool([model lastAnswer] == 1, "tiny results chain without rounding to zero");
+    [calc insertToken:@"1/3"];
+    [calc evaluate:nil];
+    [calc insertToken:@"×"];
+    [calc insertToken:@"3"];
+    [calc evaluate:nil];
+    checkBool([model lastAnswer] == 1, "chaining keeps the underlying answer");
+    [calc insertToken:@"2-5"];
+    [calc evaluate:nil];
+    [calc insertToken:@"^2"];
+    [calc evaluate:nil];
+    checkBool([model lastAnswer] == 9, "power applies to whole negative answer");
+    [calc insertToken:@"sin(30)"];
+    [calc evaluate:nil];
+    [calc setAngleRadians:nil];
+    [calc recallHistoryAtIndex:0 loadExpression:YES];
+    checkBool([model angleType] == DEGREE && [[calc livePreview] isEqual:@"0.5"], "recall restores degrees");
+    [calc undo:nil];
+    checkBool([model angleType] == RADIAN, "recall undo restores angle");
+    [calc stepHistory:1];
+    checkBool([model angleType] == DEGREE, "keyboard recall restores degrees");
+    NSUInteger count = [[model history] count];
+    [calc deleteHistoryAtIndex:1];
+    checkBool([[model history] count] == count-1, "delete one row");
+    [calc undo:nil];
+    checkBool([[model history] count] == count, "recover deleted row");
+    [calc replaceRange:NSMakeRange(4,2) withText:@"90"];
+    checkBool([[calc expression] isEqual:@"sin(90)"] && [calc editRange].location == 6, "replace selection");
+    [calc insertToken:@"+"];
+    checkBool([[calc expression] isEqual:@"sin(90+)"], "keypad inserts at caret");
+    [calc saveSession:nil];
+    LMCalcController *next = [[[LMCalcController alloc] init] autorelease];
+    checkBool([[next expression] isEqual:@"sin(90+)"] && [next editRange].location == 7 &&
+              [next mode] == LMCalcModeStandard && ![next canUndo], "restore unfinished work, caret and mode");
+    [next clearAll:nil];
+    [next insertToken:@"π÷0"];
+    [next evaluate:nil];
+    checkBool(NSEqualRanges([next problemRange], NSMakeRange(1,1)), "display UTF-16 evaluation fault");
+    [next backspace:nil];
+    checkBool([next problemRange].location == NSNotFound, "editing clears error marker");
 
     [[NSFileManager defaultManager] removeItemAtPath:tmpState error:NULL];
     [[NSFileManager defaultManager] removeItemAtPath:session error:NULL];

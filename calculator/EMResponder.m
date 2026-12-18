@@ -26,9 +26,10 @@
 #define M_E 2.71828182845904523536
 #endif
 
-static double cleanZero(double v) {
-    if (fabs(v) < 1e-15) return 0.0;
-    return v;
+// Snap exact axis angles only. A small nonzero angle must keep its
+// magnitude so it can participate in a later calculation.
+static double halfTurn(AngleType type) {
+    return type == DEGREE ? 180.0 : type == GRADIENT ? 200.0 : M_PI;
 }
 
 static BOOL checkFinite(double v, double *out, NSString **err) {
@@ -594,22 +595,22 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
 
 + (BOOL)safeSine:(double)x angleType:(AngleType)aType result:(double *)outVal error:(NSString **)err {
     double r = [self toRadians:x angleType:aType];
-    return checkFinite(cleanZero(sin(r)), outVal, err);
+    return checkFinite(fmod(x,halfTurn(aType)) == 0 ? 0 : sin(r), outVal, err);
 }
 
 + (BOOL)safeCosine:(double)x angleType:(AngleType)aType result:(double *)outVal error:(NSString **)err {
     double r = [self toRadians:x angleType:aType];
-    return checkFinite(cleanZero(cos(r)), outVal, err);
+    return checkFinite(fabs(remainder(x,halfTurn(aType))) == halfTurn(aType)/2 ? 0 : cos(r), outVal, err);
 }
 
 + (BOOL)safeTangent:(double)x angleType:(AngleType)aType result:(double *)outVal error:(NSString **)err {
     double r = [self toRadians:x angleType:aType];
     double c = cos(r);
-    if (fabs(c) < 1e-14) {
+    if (fabs(remainder(x,halfTurn(aType))) == halfTurn(aType)/2 || c == 0) {
         if (err) *err = @"Domain error: tangent undefined";
         return NO;
     }
-    return checkFinite(cleanZero(sin(r) / c), outVal, err);
+    return checkFinite(fmod(x,halfTurn(aType)) == 0 ? 0 : sin(r)/c, outVal, err);
 }
 
 + (BOOL)safeArcsine:(double)x angleType:(AngleType)aType result:(double *)outVal error:(NSString **)err {
@@ -617,7 +618,7 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
         if (err) *err = @"Domain error: asin input must be in [-1, 1]";
         return NO;
     }
-    return checkFinite(cleanZero([self fromRadians:asin(x) angleType:aType]), outVal, err);
+    return checkFinite([self fromRadians:asin(x) angleType:aType], outVal, err);
 }
 
 + (BOOL)safeArccosine:(double)x angleType:(AngleType)aType result:(double *)outVal error:(NSString **)err {
@@ -625,11 +626,11 @@ static BOOL checkFinite(double v, double *out, NSString **err) {
         if (err) *err = @"Domain error: acos input must be in [-1, 1]";
         return NO;
     }
-    return checkFinite(cleanZero([self fromRadians:acos(x) angleType:aType]), outVal, err);
+    return checkFinite([self fromRadians:acos(x) angleType:aType], outVal, err);
 }
 
 + (BOOL)safeArctangent:(double)x angleType:(AngleType)aType result:(double *)outVal error:(NSString **)err {
-    return checkFinite(cleanZero([self fromRadians:atan(x) angleType:aType]), outVal, err);
+    return checkFinite([self fromRadians:atan(x) angleType:aType], outVal, err);
 }
 
 @end

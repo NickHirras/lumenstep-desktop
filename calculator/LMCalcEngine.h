@@ -3,6 +3,8 @@
 #pragma once
 #import <Foundation/Foundation.h>
 #import "EMResponder.h"
+#import "../kit/LumenCheckpoint.h"
+enum { LMCalcExpressionLimit = 1024 };
 
 @interface LMCalcHistoryItem : NSObject {
     NSString *expression;
@@ -28,7 +30,8 @@
     NSMutableArray *history;
     NSString *statePath;
     NSDictionary *sessionState;
-    NSString *saveError;
+    LMCheckpoint *checkpoint;
+    BOOL managedSession;
     NSRange errorRange;
 }
 
@@ -84,6 +87,9 @@
 - (NSDictionary *)sessionState;
 - (void)setSessionState:(NSDictionary *)state;
 - (NSString *)saveError;
+- (LMCheckpoint *)checkpoint;
+- (void)setManagedSession:(BOOL)managed;
+- (void)enqueueSave;
 - (void)saveState;
 - (void)loadState;
 

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import <LumenStep/LumenExpression.inc>
+#import <LumenStep/LumenCheckpoint.inc>
+#import <LumenStep/LumenClipboard.h>
 #import <LumenStep/LumenForm.inc>
 #import <LumenStep/LumenReader.inc>
 #import <LumenStep/LumenUtility.inc>
@@ -39,11 +41,44 @@ static TestScroll *scrollEvent(NSView *pane, BOOL wheel, double x, double y, NSU
     return event;
 }
 
+static void checkpoints(void) {
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [[NSProcessInfo processInfo] globallyUniqueString]];
+    LMCheckpoint *store = [[LMCheckpoint alloc] initWithPath:path byteLimit:512];
+    NSDictionary *last = [NSDictionary dictionaryWithObject:@"finished" forKey:@"draft"];
+    for (int i = 0; i < 30; i++)
+        [store enqueue:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:i] forKey:@"draft"]];
+    assert([store flush:last]);
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    id value = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
+    assert([last isEqual:value]);
+    NSString *large = [@"x" stringByPaddingToLength:600 withString:@"y" startingAtIndex:0];
+    [store enqueue:[NSDictionary dictionaryWithObject:large forKey:@"draft"]];
+    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (![store failed] && [limit timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    assert([store failed] && [[NSData dataWithContentsOfFile:path] isEqual:data]);
+    [store enqueue:last];
+    while ([store failed] && [limit timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    assert(![store failed]);
+    [store release];
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+}
+
 static void scrolling(void) {
     NSRect bounds = NSMakeRect(0,0,320,300);
     LMUtilityWindow *owner = [[LMUtilityWindow alloc] initWithContentRect:bounds
         styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
     [owner setReleasedWhenClosed:NO];
+    [owner setContentMinSize:NSMakeSize(160,160)];
+    [owner restoreUtilityGeometry:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithInt:42], @"width", [NSNumber numberWithInt:240], @"height", nil]];
+    NSDictionary *geometry = [owner utilityGeometry];
+    assert([[geometry objectForKey:@"width"] intValue] == 160 && [[geometry objectForKey:@"height"] intValue] == 240);
+    [owner restoreUtilityGeometry:(id)@"invalid"];
+    assert([[owner utilityGeometry] isEqual:geometry]);
+    [owner setContentSize:bounds.size];
     LMScrollView *pane = [[[LMScrollView alloc] initWithFrame:bounds] autorelease];
     [owner setContentView:pane];
     [pane setHasVerticalScroller:YES];
@@ -427,6 +462,9 @@ static void layoutTransitions(void) {
     for (int w=320; w<=2400; w++) {
         NSRect bounds = NSMakeRect(12,48,w,760);
         LMUtilityLayout split = LMUtilitySplit(bounds,480,YES,1);
+        LMUtilityLayout mirrored = LMUtilitySplitForSize(bounds,960,YES,1,640,2,YES);
+        assert(NSMaxX(mirrored.work) == NSMaxX(bounds) && NSMaxX(mirrored.pane) == NSMinX(mirrored.work));
+        assert(w < 1200 ? NSEqualRects(mirrored.work,bounds) : NSMinX(mirrored.pane)==NSMinX(bounds));
         assert(LMUtilityCanDock(w) == (w>=600));
         assert(split.compact == (w<760));
         assert(NSMaxX(split.work)==NSMinX(split.pane) && NSWidth(split.work)>=320);
@@ -734,6 +772,7 @@ int main(void) {
     motionTests();
     layoutTransitions();
     layouts();
+    checkpoints();
     scrolling();
     forms();
     reviewGeometry();

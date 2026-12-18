@@ -24,9 +24,11 @@ if [[ ${1:-} != session ]]; then
         mkdir -p "$HOME/GNUstep/Library"
         python3 /desktop/decorations.py
         cp -r /desktop/config /tmp/config
+        sed -i "/<keyboard>/a <keybind key=\"F7\"><action name=\"ResizeTo\" width=\"570\" height=\"740\"/><action name=\"MoveTo\" x=\"980\" y=\"100\"/></keybind>" /tmp/config/rc.xml
+        sed -i "/<keyboard>/a <keybind key=\"F8\"><action name=\"ResizeTo\" width=\"928\" height=\"608\"/><action name=\"MoveTo\" x=\"336\" y=\"220\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<keyboard>/a <keybind key=\"F9\"><action name=\"ResizeTo\" width=\"680\" height=\"540\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"320\" height=\"540\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
-        LD_LIBRARY_PATH=/opt/lumen LUMEN_SESSION=1 timeout 60 dbus-run-session -- /opt/lumen/labwc-native \
+        LD_LIBRARY_PATH=/opt/lumen LUMEN_SESSION=1 timeout 120 dbus-run-session -- /opt/lumen/labwc-native \
             -C /tmp/config -S "bash /work/calculator/test.sh session" 2>build/calculator/labwc.log'
     if ! test -s "$out/passed"; then
         tail -n 25 "$out"/{labwc,calculator}.log
@@ -52,7 +54,7 @@ click() {
     sleep "${3:-.2}"
 }
 launch() {
-    bash /work/calculator/start >>calculator.log 2>&1 &
+    bash /work/calculator/start "$@" >>calculator.log 2>&1 &
     pid=$!
     for _ in {1..60}; do
         if grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active" 2>/dev/null; then break; fi
@@ -68,6 +70,14 @@ expect_copy() {
     local got
     got=$(timeout 3 wl-paste -n </dev/null)
     [[ $got == "$1" ]] || { echo "Expected '$1', got '$got'" >&2; exit 1; }
+}
+geometry() {
+    python3 - "$XDG_RUNTIME_DIR/lumen-windows" "$1" "$2" <<'PYTHON'
+import json, sys
+with open(sys.argv[1]) as f:
+    win = next(w for w in json.load(f) if w['app_id'] == 'LumenCalculator')
+assert (win['width'], win['height']) == tuple(map(int,sys.argv[2:])), win
+PYTHON
 }
 : >calculator.log
 launch
@@ -156,6 +166,14 @@ wait "$pid"
 sleep .3
 export LUMEN_REDUCED_MOTION=YES
 launch
+geometry 320 540
+expect_copy 0.25
+wtype -M ctrl -k a -m ctrl -s 120 -M shift -k F10 -m shift -s 180
+grim -g '640,254 320x540' calculator-compact-menu.png
+wtype -k Escape -s 150 -k End -s 100
+expect_copy 0.25
+wtype -k F8 -s 400
+geometry 928 608
 wtype -M ctrl -k 1 -k 2 -m ctrl -k Up -s 150
 grim -g "336,214 928x608" calculator-scientific-dark.png
 expect_copy 0.25
@@ -163,14 +181,136 @@ expect_copy 0.25
 wtype -k Escape -s 100 -M ctrl -k v -m ctrl -s 250 '+2' -k Return -s 200
 expect_copy 2.25
 click 480 468
-wtype -k Escape -s 100
+wtype "7" -k Return -s 150 -k Escape -s 150
+expect_copy 7
 click 425 468
 expect_copy 2.25
+echo "light 4263EB 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .6
+# Precision across two Return presses, followed by a real selection edit.
+wtype -M ctrl -k n -m ctrl '1/3' -k Return -s 80 '*3' -k Return -s 150
+expect_copy 1
+wtype '123+456' -s 300
+# Drag over 2, then extend from the moving edge through 3.
+for point in '747 383' down '779 383' up '1500 900'; do
+    echo "$point" >&3
+    sleep .1
+done
+wtype -M shift -k Right -m shift -s 250
+grim -g '336,220 928x608' calculator-selection.png
+expect_copy 23
+wtype -M ctrl -k x -m ctrl -s 150
+expect_copy 457
+wtype -M ctrl -k z -m ctrl -s 150
+expect_copy 23
+wtype '9' -s 100
+expect_copy 475
+printf '12:34' | wl-copy
+wtype -M ctrl -k v -m ctrl -s 150
+expect_copy 475
+sleep .8
+wtype -M ctrl -k a -m ctrl 'sqrt(81)+3' -k Left -k Left -s 200
+grim -g '336,220 928x608' calculator-parentheses.png
+wtype -k Return -s 150
+expect_copy 12
+# Direct context action, then Delete and Undo on the same row.
+echo '1100 360' >&3; sleep .12
+echo rdown >&3; sleep .08
+echo rup >&3; sleep .25
+grim -g '336,220 928x608' calculator-history-menu.png
+wtype -k Down -k Down -k Down -k Return -s 300
+test "$(timeout 3 wl-paste -n </dev/null)" = 'sqrt(81)+3 = 12'
+wtype -k Delete -s 150
+expect_copy 1
+wtype -M ctrl -k z -m ctrl -s 150
+wtype -M shift -k F10 -m shift -s 150 -k Return -s 200
+test "$(timeout 3 wl-paste -n </dev/null)" = 12
+wtype -k Escape -s 100
+# Prove a cross-process round trip with the native Editor, then drop a
+# history value there. The disposable document stays inside the container.
+: >/tmp/Numbers.txt
+/opt/LumenEditor.app/LumenEditor -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme \
+    -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle /tmp/Numbers.txt >editor.log 2>&1 &
+sleep 1
+wlrctl toplevel list state:active | grep '^LumenEditor:'
+wtype -k F7 -s 400 -M ctrl -k v -m ctrl -s 250 '+5' -M ctrl -k a -k c -m ctrl -s 300
+test "$(timeout 3 wl-paste -n </dev/null)" = '12+5'
+wlrctl toplevel focus app_id:LumenCalculator
+sleep .3
+wtype -M ctrl -k n -k v -m ctrl -k Return -s 250
+expect_copy 17
+for point in '1150 363' down '1165 363' '1185 363' '1400 400' '1405 400' up; do
+    echo "$point" >&3
+    sleep .18
+done
+sleep .4
+grim calculator-drop.png
+click 1410 430
+wtype -M ctrl -k a -k c -m ctrl -s 300
+timeout 3 wl-paste -n </dev/null | grep -Eq "^(12[+]517|1712[+]5)$"
+wlrctl toplevel minimize app_id:LumenEditor
+sleep .35
+wlrctl toplevel focus app_id:LumenCalculator
+sleep .25
+wtype -M ctrl -k n -k 1 -k h -m ctrl '81+' -s 900 -k Home -k Right -s 1050
+# Simulated crash in the disposable session. No close event can flush this edit.
+kill -KILL "$pid"
+wait "$pid" 2>/dev/null || true
+sleep .5
+launch
+expect_copy '81+'
+wtype '7' -s 140
+expect_copy '871+'
+wtype -M ctrl -k z -m ctrl -s 150 -k End -s 150
+geometry 928 608
+grep -q 'ready (DEG, Standard)' calculator.log
+wlrctl toplevel maximize app_id:LumenCalculator
+sleep .4
+wtype -M ctrl -k q -m ctrl
+wait "$pid"
+sleep .35
+launch
+sleep .5
+geometry 1600 1000
+expect_copy '81+'
+wtype '9' -k Return -s 200
+expect_copy 90
+grim calculator-resumed.png
+click 56 24 .4
+geometry 928 608
+wtype -M ctrl -k w -m ctrl
+wait "$pid"
+sleep .35
+export LUMEN_CALC_STATE=/tmp/blocked/state.plist
+touch /tmp/blocked
+launch
+wtype '89+8' -k Return -s 300 -M ctrl -k w -m ctrl -s 300
+grim -g '336,220 928x608' calculator-save-failed.png
+wtype -M ctrl -k n -m ctrl -k Escape -s 350
+expect_copy 97
+rm /tmp/blocked
+wtype -M ctrl -k s -m ctrl -s 300
+test -s "$LUMEN_CALC_STATE"
+wtype -M ctrl -k w -m ctrl
+wait "$pid"
+sleep .35
+launch -LumenTextScale 2 -LumenTouch YES -LumenHighContrast YES -LumenRightToLeft YES
+expect_copy 97
+wlrctl toplevel maximize app_id:LumenCalculator
+sleep .5
+wtype 'sin(30)+sqrt(16)*3' -k Return -s 250
+expect_copy 12.5
+grim calculator-large-rtl.png
+wtype -M ctrl -k w -m ctrl
+wait "$pid"
+unset LUMEN_CALC_STATE
+sleep .35
+launch
 wlr-randr --output HEADLESS-1 --scale 1.25
 sleep .4
-wtype -k Escape -s 100 '40+2' -k Return -s 200
+wtype -M ctrl -k n -m ctrl -s 100 '40+2' -k Return -s 200
 expect_copy 42
 wlrctl toplevel close app_id:LumenCalculator
 wait "$pid"
 if grep -Ei 'exception|unrecognized selector' calculator.log; then exit 1; fi
-echo 'Verified Wayland, theme, DBusMenu, calculation, clipboard, undo/redo, error correction, reversible modes, maximize and restore, compact keys, history, reduced motion, relaunch and clean last-window exit' >passed
+echo 'Verified Wayland, theme, DBusMenu, calculation, clipboard, undo/redo, error correction, reversible modes, maximize and restore, compact keys, history, selection, row commands, Editor round trip and drop, crash recovery, save retry, large RTL, reduced motion and clean last-window exit' >passed

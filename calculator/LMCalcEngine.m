@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMCalcEngine.h"
+#import "../kit/LumenCheckpoint.inc"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -17,7 +18,7 @@
 #define M_E 2.71828182845904523536
 #endif
 
-enum { kMaxExprBytes = 1024, kMaxStateBytes = 1024 * 1024 };
+enum { kMaxStateBytes = 1024 * 1024 };
 static const int    kMaxDepth     = 64;
 static const NSUInteger kMaxHistory = 100;
 
@@ -67,7 +68,7 @@ static BOOL validAngle(id angle) {
     NSString *res = [dict objectForKey:@"result"];
     NSNumber *val = [dict objectForKey:@"value"];
     NSNumber *ang = [dict objectForKey:@"angle"];
-    if (![expr isKindOfClass:[NSString class]] || ![expr length] || [expr length] > kMaxExprBytes ||
+    if (![expr isKindOfClass:[NSString class]] || ![expr length] || [expr length] > LMCalcExpressionLimit ||
         ![res isKindOfClass:[NSString class]] || ![res length] || [res length] > 64 ||
         !validNumber(val) || (ang && !validAngle(ang))) return nil;
     return [self itemWithExpression:expr
@@ -488,6 +489,7 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
 // ============================================================================
 
 @interface LMCalcEngine ()
+- (void)saveStandalone;
 - (void)applyState:(NSDictionary *)state;
 @end
 
@@ -521,6 +523,7 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
     memoryValue = 0.0;
     hasMemory = NO;
     errorRange = NSMakeRange(NSNotFound, 0);
+    if ([statePath length]) checkpoint = [[LMCheckpoint alloc] initWithPath:statePath byteLimit:kMaxStateBytes];
     [self loadState];
     return self;
 }
@@ -530,7 +533,7 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
     [history release];
     [statePath release];
     [sessionState release];
-    [saveError release];
+    [checkpoint release];
     [super dealloc];
 }
 
@@ -539,7 +542,7 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
 - (AngleType)angleType { return [responder angleType]; }
 - (void)setAngleType:(AngleType)type {
     [responder setAngleType:type];
-    [self saveState];
+    [self saveStandalone];
 }
 
 - (NSString *)angleLabel {
@@ -559,8 +562,8 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
 // A clipboard fragment must survive intact, so reject ambiguous superscripts
 // there (for example, 2²3 must never become 2^23) and any interior controls.
 typedef struct {
-    char bytes[kMaxExprBytes + 1];
-    NSUInteger offsets[kMaxExprBytes + 1];
+    char bytes[LMCalcExpressionLimit + 1];
+    NSUInteger offsets[LMCalcExpressionLimit + 1];
     size_t length;
 } CalcInput;
 
@@ -592,7 +595,7 @@ static NSString *prepareInput(NSString *expr, BOOL paste, CalcInput *input, NSRa
             return @"Unsupported character";
         }
         while (*token) {
-            if (input->length == kMaxExprBytes) {
+            if (input->length == LMCalcExpressionLimit) {
                 if (fault) *fault = NSMakeRange(i, [expr length] - i);
                 return @"Expression too long";
             }
@@ -640,12 +643,15 @@ static NSString *prepareInput(NSString *expr, BOOL paste, CalcInput *input, NSRa
     NSString *display = [self formatNumber:value];
     if (strtod([display UTF8String], NULL) == value) return display;
     char buf[64];
-    snprintf(buf, sizeof(buf), "%.*g", DBL_DECIMAL_DIG, value);
+    for (int digits = 1; digits <= DBL_DECIMAL_DIG; digits++) {
+        snprintf(buf, sizeof(buf), "%.*g", digits, value);
+        if (strtod(buf, NULL) == value) break;
+    }
     return [NSString stringWithUTF8String:buf];
 }
 
 + (NSString *)sanitizePastedText:(NSString *)raw {
-    if (![raw length] || [raw length] > kMaxExprBytes) return @"";
+    if (![raw length] || [raw length] > LMCalcExpressionLimit) return @"";
     NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     CalcInput input;
     return prepareInput(trimmed, YES, &input, NULL) ? @"" : trimmed;
@@ -713,7 +719,7 @@ static NSString *prepareInput(NSString *expr, BOOL paste, CalcInput *input, NSRa
         while ([history count] > kMaxHistory) {
             [history removeLastObject];
         }
-        [self saveState];
+        [self saveStandalone];
     }
     return YES;
 }
@@ -749,14 +755,14 @@ static NSString *prepareInput(NSString *expr, BOOL paste, CalcInput *input, NSRa
 - (void)memoryClear {
     memoryValue = 0.0;
     hasMemory = NO;
-    [self saveState];
+    [self saveStandalone];
 }
 
 - (void)memoryStore:(double)val {
     if (isnan(val) || isinf(val)) return;
     memoryValue = val;
     hasMemory = YES;
-    [self saveState];
+    [self saveStandalone];
 }
 
 - (void)memoryAdd:(double)val {
@@ -772,13 +778,13 @@ static NSString *prepareInput(NSString *expr, BOOL paste, CalcInput *input, NSRa
 - (BOOL)removeHistoryAtIndex:(NSUInteger)i {
     if (i >= [history count]) return NO;
     [history removeObjectAtIndex:i];
-    [self saveState];
+    [self saveStandalone];
     return YES;
 }
 
 - (void)clearHistory {
     [history removeAllObjects];
-    [self saveState];
+    [self saveStandalone];
 }
 
 - (NSDictionary *)snapshot {
@@ -795,7 +801,7 @@ static NSString *prepareInput(NSString *expr, BOOL paste, CalcInput *input, NSRa
 - (void)restoreSnapshot:(NSDictionary *)state {
     if ([[self snapshot] isEqual:state]) return;
     [self applyState:state];
-    [self saveState];
+    [self saveStandalone];
 }
 
 - (NSDictionary *)sessionState { return sessionState; }
@@ -806,58 +812,22 @@ static NSString *prepareInput(NSString *expr, BOOL paste, CalcInput *input, NSRa
     sessionState = copy;
 }
 
-- (NSString *)saveError { return saveError; }
-
-// Stage privately in the destination directory. Until rename succeeds, the
-// previous checkpoint remains intact, even on a short write or a full disk.
-static BOOL writeCheckpoint(NSData *data, NSString *path) {
-    NSString *dir = [path stringByDeletingLastPathComponent];
-    if (![dir length]) dir = @".";
-    NSDictionary *attrs = [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700]
-                                                     forKey:NSFilePosixPermissions];
-    if (![[NSFileManager defaultManager] createDirectoryAtPath:dir
-                                  withIntermediateDirectories:YES attributes:attrs error:NULL]) return NO;
-    int directory = open([dir fileSystemRepresentation], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (directory < 0) return NO;
-    NSString *pattern = [dir stringByAppendingPathComponent:@".calculator.XXXXXX"];
-    char *temp = strdup([pattern fileSystemRepresentation]);
-    int fd = temp ? mkstemp(temp) : -1;
-    BOOL ok = NO;
-    if (fd >= 0) {
-        const char *bytes = [data bytes];
-        NSUInteger remaining = [data length];
-        while (remaining) {
-            ssize_t n = write(fd, bytes, remaining);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) break;
-            bytes += n;
-            remaining -= n;
-        }
-        ok = !remaining && !fsync(fd);
-        if (close(fd)) ok = NO;
-        if (ok && !rename(temp, [path fileSystemRepresentation])) {
-            ok = !fsync(directory);
-        } else {
-            unlink(temp);
-            ok = NO;
-        }
-    }
-    free(temp);
-    close(directory);
-    return ok;
+- (LMCheckpoint *)checkpoint { return checkpoint; }
+- (NSString *)saveError {
+    return [checkpoint failed] ? @"Couldn’t save Calculator state. Check available space and permissions." : nil;
 }
-
-- (void)saveState {
-    if (![statePath length]) return;
+- (NSDictionary *)checkpointSnapshot {
     NSMutableDictionary *root = [NSMutableDictionary dictionaryWithDictionary:[self snapshot]];
     [root setObject:[history valueForKey:@"dictionaryRepresentation"] forKey:@"history"];
     if (sessionState) [root setObject:sessionState forKey:@"sessionState"];
-    NSData *data = [NSPropertyListSerialization dataWithPropertyList:root
-        format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
-    BOOL ok = [data length] && [data length] <= kMaxStateBytes && writeCheckpoint(data, statePath);
-    [saveError release];
-    saveError = ok ? nil : [@"Couldn’t save Calculator state. Check available space and permissions." copy];
+    return [NSDictionary dictionaryWithDictionary:root];
 }
+- (void)saveState { [checkpoint flush:[self checkpointSnapshot]]; }
+// A window checkpoints the complete command, including its updated editor.
+// Standalone clients without a UI keep synchronous engine persistence.
+- (void)setManagedSession:(BOOL)managed { managedSession = managed; }
+- (void)saveStandalone { if (!managedSession) [self saveState]; }
+- (void)enqueueSave { [checkpoint enqueue:[self checkpointSnapshot]]; }
 
 static BOOL storedFlag(id flag) {
     return validNumber(flag) && [flag doubleValue] == 1.0;

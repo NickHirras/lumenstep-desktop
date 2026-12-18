@@ -18,6 +18,8 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 | Live appearance and custom drawing | [LumenKit.h](LumenKit.h) · `LMPaletteCurrent()`, `LMRawColor`, `LMFont`, `LMAppearanceDidChangeNotification` | Resolve semantic roles again when notified. Preserve authored content colors. The older hex mapping helpers support existing apps. |
 | Spacing, size, type, palette, opacity, motion, time, scroll and drag metrics | [LumenTokens.h](LumenTokens.h) | Use named constants. `LMSpace4` means index 4 of the spacing scale. Timings are milliseconds. Convert once at the timer boundary. |
 | Single-selection list and plain-text detail | [LumenReader.h](LumenReader.h) and [LumenReader.inc](LumenReader.inc) · `LMReader`, `LMArticle` | Supply ordered local snapshots, unique keys and a localized reading sample. Use `showReader:` and `showList:` for menu commands. |
+| Private utility recovery | [LumenCheckpoint.h](LumenCheckpoint.h) and [LumenCheckpoint.inc](LumenCheckpoint.inc) | One bounded, private property list per owner. Use a document workflow for user files. |
+| Model-owned Copy and Cut | [LumenClipboard.h](LumenClipboard.h) | Publish plain text and use the theme’s selection pulse or invoker check. |
 | Single-purpose window and menus | [LumenUtility.h](LumenUtility.h), [LumenUtility.inc](LumenUtility.inc) and [LumenMenu.h](LumenMenu.h) | Use `LMUtilityWindow` and add task commands to the menu returned by `LMUtilityMenu`. Leave archived menus in Gorm. |
 | Window and job lifetime | [LumenLifetime.h](LumenLifetime.h) and [LumenLifetime.inc](LumenLifetime.inc) | Register independent windows and operations. Keep decisions about saving, stopping and returning with the owner. |
 | Editable single-line math | [LumenExpression.h](LumenExpression.h) and [LumenExpression.inc](LumenExpression.inc) · `LMExpressionView` | Own the expression, valid edits, history and clipboard commands. Supply the error range and remedy. |
@@ -118,6 +120,16 @@ Implement `LMExpressionCommands` on the controller. In `expressionView:replaceRa
 
 The view highlights the matching parentheses at the caret. Call `setErrorRange:` to underline a diagnostic and pass `NSMakeRange(NSNotFound,0)` to clear it. Refresh the font and color on appearance changes. The controller handles Return, =, Escape, Tab, Backtab, F6, Up and Down through `keyDown:` and owns shortcut routing. The theme presents the view’s Edit menu. Clear the non-owning command target before releasing the controller.
 
+### Copy and contextual commands
+
+Call `LMCopyPlainText(text, input, NSZeroRect)` for an editor selection. Pass a control and an anchor rectangle in its coordinates for a result or row. Preserve the range on Copy. On Cut delete only when publishing succeeds. For a custom collection implement `-lumenContextMenuForEvent:` returning an NSMenu or nil and `-lumenContextMenuAnchor` returning an NSRect in local coordinates. The theme presents the menu inside its owner on Wayland. Supply `menuForEvent:` as the AppKit fallback. [Calculator History](../calculator/LMCalcHistory.inc) binds actions to the original entry.
+
+## Restore a utility
+
+Set the content minimum and call `[window restoreUtilityGeometry:savedGeometry]` before ordering front. Put `[window utilityGeometry]` in the next checkpoint. LumenKit keeps the pre-maximize content dimensions and leaves placement to the compositor. The maximize fallback uses the same full-width heuristic as the native header. Use `LMUtilitySplitForSize` for measured workspace minima, large text and a mirrored trailing pane. Save the user’s pane preference independently of temporary compact reflow.
+
+Import `LumenCheckpoint.inc` once. Create one `LMCheckpoint` per private path with `initWithPath:byteLimit:`. Submit an immutable property-list dictionary on the main thread with `enqueue:` within `LMTimeCheckpoint` of the first unsaved edit and on focus loss. The serial writer coalesces pending revisions, serializes off the event path and replaces the file from a private temporary file in its directory. Observe `LMCheckpointDidFinish` on the store and inspect `failed` on the main thread. Use `flush:` for explicit saves and final close. It waits for active writes, supersedes queued work and returns success synchronously. On failure keep the work in memory, offer retry and protect Close with `LMReview`. Validate all fields on read and exclude secrets. The application owns the schema, revisions of the data format and recovery policy.
+
 ## Keep a reader in place
 
 ```objc
@@ -167,4 +179,4 @@ Use inner content bounds after permanent chrome. Set `page` to the current compa
 
 Use the [native acceptance case and quality tiers](../docs/hig/native-apps.md#quality-tiers) to record what passed for each workflow. Repeat the third-item test across a reorder, appearance change and width transitions. Confirm last-window exit by process status. A missing process can also mean a crash. A tier needs the documented evidence, including actual assistive technology and performance checks where required.
 
-**Coverage limits.** The lifetime probe checks repeated form teardown, independent window tracking and job transitions. It is not a general leak detector. The layout helper computes rectangles only. There is no shared document writer, recovery store, job queue or cancellation service yet. Follow the [recovery contract](../docs/hig/README.md#6-save-and-resume) and [job rules](../docs/hig/workflows.md#jobs-and-partial-completion) for those features. Form validation does not authorize writes, resolve conflicts or provide draft recovery.
+**Coverage limits.** The lifetime probe checks repeated form teardown, independent window tracking and job transitions. It is not a general leak detector. The layout helper computes rectangles only. The checkpoint writer covers private utility state. Document recovery, job queues and cancellation services remain application responsibilities. Follow the [recovery contract](../docs/hig/README.md#6-save-and-resume) and [job rules](../docs/hig/workflows.md#jobs-and-partial-completion) for those features. Form validation does not authorize writes, resolve conflicts or provide draft recovery.
