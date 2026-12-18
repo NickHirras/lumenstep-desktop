@@ -2,6 +2,7 @@
 #pragma once
 #import "LumenTabSidebar.h"
 #import "LumenBar.inc"
+#import "LumenIcons.h"
 #import "LumenTransition.inc"
 
 @interface LMTabList : NSView @end
@@ -11,11 +12,44 @@
 
 @interface LMTabSidebar (Internal)
 - (void)step:(NSInteger)delta;
+- (void)choose:(id)sender;
 - (void)focusChanged:(BOOL)flag;
 @end
 
-@interface LMTabItem : LMBarButton @end
+@interface LMTabItem : LMBarButton {
+    NSString *resultTitle, *resultDetail;
+}
+- (void)setResultTitle:(NSString *)title detail:(NSString *)detail;
+@end
 @implementation LMTabItem
+- (void)dealloc {
+    [resultTitle release]; [resultDetail release];
+    [super dealloc];
+}
+- (void)setResultTitle:(NSString *)title detail:(NSString *)detail {
+    [resultTitle release]; resultTitle = [title copy];
+    [resultDetail release]; resultDetail = [detail copy];
+}
+- (void)drawRect:(NSRect)rect {
+    [super drawRect:rect];
+    if ([[self title] length]) return;
+    NSRect box = [self bounds];
+    if (resultTitle) {
+        CGFloat width = NSWidth(box)-2*LMSpace2;
+        CGFloat y = (NSHeight(box)-LMTypeLabelHeight-LMTypeCaptionHeight)/2;
+        LMLabel(resultTitle,LMSpace2,y,width,LMTypeLabelSize,marked,marked ? palette.accentText : palette.ink);
+        LMLabel(resultDetail,LMSpace2,y+LMTypeLabelHeight,width,LMTypeCaptionSize,NO,palette.mutedStrong);
+        return;
+    }
+    CGFloat side = MIN(LMSizeIcon,MIN(NSWidth(box),NSHeight(box)));
+    NSRect dest = NSMakeRect(round(NSMidX(box)-side/2),round(NSMidY(box)-side/2),side,side);
+    if ([self image]) {
+        [[self image] drawInRect:dest fromRect:NSZeroRect operation:NSCompositeSourceOver
+            fraction:1 respectFlipped:YES hints:nil];
+    } else if (sel_isEqual([self action],@selector(searchTabs:)))
+        LMDrawIcon(LMIconSearch,dest,LMColorInk(),NO);
+    else LMDrawIcon(LMIconDocument,dest,LMColorMuted(),NO);
+}
 - (BOOL)becomeFirstResponder {
     [(LMTabSidebar *)[self target] focusChanged:YES];
     return [super becomeFirstResponder];
@@ -57,6 +91,15 @@
         buttons = [NSMutableDictionary new]; closers = [NSMutableDictionary new];
         create = [self buttonIn:self action:@selector(create:)];
         pin = [self buttonIn:self action:@selector(togglePin:)];
+        find = [self buttonIn:self action:@selector(searchTabs:)];
+        query = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
+        [query setToolTip:@"Search Tabs"]; [[query cell] setPlaceholderString:@"Search Tabs"];
+        [[query cell] setScrollable:YES]; [query setDelegate:self];
+        [self addSubview:query];
+        summary = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        [summary setEditable:NO]; [summary setBezeled:NO]; [summary setDrawsBackground:NO];
+        [summary setFont:LMFont(LMTypeCaptionSize,NO)];
+        [self addSubview:summary];
         pane = [[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
         [pane setBorderType:NSNoBorder]; [pane setDrawsBackground:NO];
         [pane setHasVerticalScroller:YES]; [pane setAutohidesScrollers:YES];
@@ -69,8 +112,34 @@
 }
 - (void)dealloc {
     [motion stop]; [motion setLayoutDelegate:nil]; [motion release];
+    [matches release];
     [keys release]; [titles release]; [buttons release]; [closers release];
     [super dealloc];
+}
+- (BOOL)isSearching { return searching; }
+- (NSString *)detail:(NSNumber *)key {
+    return [owner respondsToSelector:@selector(tabDetailForID:)] ? [owner tabDetailForID:[key integerValue]] : nil;
+}
+- (void)filterTabs {
+    NSString *term = [[query stringValue] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSMutableArray *results = [NSMutableArray array];
+    for (NSUInteger i=0; i<[keys count]; ++i) {
+        NSNumber *key = [keys objectAtIndex:i];
+        if (![term length] || [[titles objectAtIndex:i] rangeOfString:term options:NSCaseInsensitiveSearch].length ||
+            [([self detail:key] ?: @"") rangeOfString:term options:NSCaseInsensitiveSearch].length)
+            [results addObject:key];
+    }
+    NSNumber *prior = [term length] ? candidate : [NSNumber numberWithInteger:selected];
+    NSUInteger pos = prior ? [results indexOfObject:prior] : NSNotFound;
+    candidate = pos == NSNotFound ? [results firstObject] : [results objectAtIndex:pos];
+    [matches release]; matches = [results copy];
+    [summary setStringValue:[matches count] ? [NSString stringWithFormat:@"%lu of %lu tabs",
+        (unsigned long)[matches count],(unsigned long)[keys count]] : @"No matching tabs"];
+}
+- (void)revealSelection {
+    NSNumber *key = searching ? candidate : [NSNumber numberWithInteger:selected];
+    if (key) [list scrollRectToVisible:[[buttons objectForKey:key] frame]];
 }
 - (void)arrange {
     CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
@@ -78,35 +147,60 @@
     CGFloat inset = LMSpace2, size = LMSizeTarget;
     BOOL wide = w >= LMLayoutNavigationMin;
     LMPalette p = LMPaletteCurrent();
+    [query setHidden:!searching]; [summary setHidden:!searching]; [create setHidden:searching];
+    if (searching) {
+        [query setFrame:NSMakeRect(inset,inset,w-2*inset,size)];
+        [query setTextColor:LMColorInk()]; [query setBackgroundColor:LMColorSurfaceBg()];
+        [summary setFrame:NSMakeRect(inset,LMSizeHeader,w-2*inset,LMTypeLabelHeight)];
+        [summary setTextColor:LMColorMuted()];
+    }
+    [find setFrame:NSMakeRect(inset,h-LMSizeHeader-inset-size,w-2*inset,size)];
+    NSString *searchAction = searching ? @"End Search" : @"Search Tabs";
+    [find configure:searchAction label:wide ? searchAction : @"" selected:NO palette:p];
     [create setFrame:NSMakeRect(inset,inset,w-2*inset,size)];
     [create configure:@"New Tab" label:wide ? @"+   New Tab" : @"+" selected:NO palette:p];
     [pin setFrame:NSMakeRect(inset,h-inset-size,w-2*inset,size)];
     NSString *action = pinned ? @"Collapse Tabs" : @"Pin Tabs Open";
     [pin configure:action label:wide ? action : (pinned != rtl ? @"«" : @"»") selected:pinned palette:p];
-    [pane setFrame:NSMakeRect(0,LMSizeHeader,w,h-2*LMSizeHeader)];
-    CGFloat height = [keys count]*LMSizeRow;
+    CGFloat top = LMSizeHeader + (searching ? LMTypeLabelHeight : 0);
+    [pane setFrame:NSMakeRect(0,top,w,MAX(0,h-top-2*LMSizeHeader))];
+    BOOL details = searching && [owner respondsToSelector:@selector(tabDetailForID:)];
+    CGFloat rowHeight = details ? LMSizeHeader : LMSizeRow;
+    CGFloat height = (searching ? [matches count] : [keys count])*rowHeight;
     [list setFrameSize:NSMakeSize(w,height)];
     CGFloat width = [pane contentSize].width;
     [list setFrameSize:NSMakeSize(width,height)];
     [mark setFrame:[list bounds]];
+    [mark setHidden:searching && !candidate];
+    NSUInteger visible = 0;
     for (NSUInteger i=0; i<[keys count]; ++i) {
         NSNumber *key = [keys objectAtIndex:i];
         NSString *title = [titles objectAtIndex:i];
-        LMBarButton *b = [buttons objectForKey:key], *x = [closers objectForKey:key];
-        CGFloat y = i*LMSizeRow, gap = MIN(inset,MAX(0,(width-size)/2));
-        NSRect row = NSMakeRect(gap,y,width-2*gap,LMSizeRow);
+        LMTabItem *b = [buttons objectForKey:key];
+        LMBarButton *x = [closers objectForKey:key];
+        BOOL hidden = searching && ![matches containsObject:key];
+        [b setHidden:hidden];
+        [x setHidden:!wide || searching];
+        if (hidden) continue;
+        CGFloat y = visible++*rowHeight, gap = MIN(inset,MAX(0,(width-size)/2));
+        NSRect row = NSMakeRect(gap,y,width-2*gap,rowHeight);
         NSRect main = row;
-        if (wide) {
+        if (wide && !searching) {
             main.size.width -= size;
             if (rtl) main.origin.x += size;
         }
         [b setFrame:main];
         NSString *number = [NSString stringWithFormat:@"%lu",(unsigned long)i+1];
         NSString *name = [NSString stringWithFormat:@"%@, %@ of %lu",title,number,(unsigned long)[keys count]];
-        BOOL active = selected == [key integerValue];
-        [b configure:name label:wide ? title : number selected:active palette:p];
-        [x setHidden:!wide];
-        if (wide) {
+        BOOL active = searching ? [candidate isEqual:key] : selected == [key integerValue];
+        NSString *detail = details ? [self detail:key] : nil;
+        if ([detail length]) name = [NSString stringWithFormat:@"%@, %@",name,detail];
+        [b setResultTitle:[detail length] ? title : nil detail:detail];
+        BOOL icon = !wide && [owner respondsToSelector:@selector(tabIconForID:)];
+        [b setImage:icon ? [owner tabIconForID:[key integerValue]] : nil];
+        NSString *label = icon || [detail length] ? @"" : (wide ? title : number);
+        [b configure:name label:label selected:active palette:p];
+        if (wide && !searching) {
             [x setFrame:NSMakeRect(rtl ? gap : NSMaxX(row)-size,y,size,LMSizeRow)];
             [x configure:[@"Close " stringByAppendingString:name] label:@"×" selected:NO palette:p];
         }
@@ -131,8 +225,14 @@
     }
     [keys release]; keys = [ids copy]; [titles release]; titles = [names copy];
     selected = key;
+    if (searching) {
+        NSArray *previous = [matches retain];
+        [self filterTabs];
+        changed = changed || ![matches isEqual:previous];
+        [previous release];
+    }
     [self arrange];
-    if (changed) [list scrollRectToVisible:[[buttons objectForKey:[NSNumber numberWithInteger:key]] frame]];
+    if (changed) [self revealSelection];
 }
 - (void)transition:(LMTransition *)sender layoutAtProgress:(CGFloat)progress {
     NSRect frame = area;
@@ -148,11 +248,13 @@
     [self arrange];
 }
 - (NSRect)layoutIn:(NSRect)bounds minimumPage:(CGFloat)minimum {
+    BOOL resized = NSHeight(area) != NSHeight(bounds);
     area = bounds;
     rtl = [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
     CGFloat reserved = pinned && NSWidth(area) >= minimum+LMLayoutNavigationInitial ?
         LMLayoutNavigationInitial : LMSizeHeader;
     [motion setExpanded:expanded animated:NO];
+    if (resized) [self revealSelection];
     if (!rtl) bounds.origin.x += reserved;
     bounds.size.width -= reserved;
     return bounds;
@@ -162,7 +264,7 @@
 }
 - (void)reconcile {
     [self cancelDelay];
-    expanded = pinned || focused || inside;
+    expanded = searching || pinned || focused || inside;
     [motion setExpanded:expanded animated:YES];
 }
 - (void)trackPointer:(NSEvent *)event {
@@ -183,21 +285,71 @@
         [self performSelector:@selector(reconcile) withObject:nil afterDelay:LMTimeSidebarDismiss/1000.];
 }
 - (void)focusChanged:(BOOL)flag { focused = flag; [self reconcile]; }
+- (void)searchTabs:(id)sender {
+    if (searching && sender == find) { [self endSearch]; [self focusSelection]; return; }
+    if (!searching) {
+        savedScroll = [pane documentVisibleRect].origin;
+        searching = YES;
+        [self cancelDelay]; expanded = YES;
+        [self filterTabs];
+        [motion setExpanded:YES animated:NO];
+        [self revealSelection];
+    }
+    [[self window] makeFirstResponder:query]; [query selectText:self];
+}
+- (void)controlTextDidChange:(NSNotification *)note {
+    candidate = nil;
+    [self filterTabs]; [self arrange];
+    if ([[query stringValue] length]) [self revealSelection];
+    else [list scrollPoint:savedScroll];
+}
+- (void)endSearch {
+    if (!searching) return;
+    searching = NO;
+    if ([query currentEditor]) [[self window] makeFirstResponder:nil];
+    [query setStringValue:@""];
+    [matches release]; matches = nil; candidate = nil;
+    [self arrange]; [list scrollPoint:savedScroll];
+    [self reconcile];
+}
+- (BOOL)handleSearchKey:(NSEvent *)event {
+    if (!searching || ![query currentEditor]) return NO;
+    NSString *text = [event charactersIgnoringModifiers];
+    unichar c = [text length] ? [text characterAtIndex:0] : 0;
+    if (c == NSCarriageReturnCharacter || c == NSEnterCharacter) {
+        if (candidate) [self choose:[buttons objectForKey:candidate]];
+    } else if (c == NSDownArrowFunctionKey || c == NSUpArrowFunctionKey) {
+        NSInteger count = [matches count];
+        if (count) {
+            NSInteger pos = [matches indexOfObject:candidate];
+            candidate = [matches objectAtIndex:(pos+count+(c == NSDownArrowFunctionKey ? 1 : -1))%count];
+            [self arrange]; [self revealSelection];
+        }
+    } else return NO;
+    return YES;
+}
 - (void)focusSelection {
+    [self endSearch]; [self revealSelection];
     [[self window] makeFirstResponder:[buttons objectForKey:[NSNumber numberWithInteger:selected]]];
 }
 - (void)dismiss {
+    [self endSearch];
     [self cancelDelay];
     expanded = pinned;
     [motion setExpanded:expanded animated:YES];
 }
 - (void)togglePin:(id)sender {
     [self cancelDelay];
-    pinned = !pinned; expanded = pinned;
+    pinned = !pinned; expanded = pinned || searching;
     [owner tabSidebarLayoutChanged:self];
 }
 - (void)create:(id)sender { [owner newTab:self]; }
-- (void)choose:(id)sender { [owner selectTabID:[sender tag]]; }
+- (void)choose:(id)sender {
+    NSInteger key = [sender tag];
+    [self endSearch];
+    [owner selectTabID:key];
+    [self revealSelection];
+}
 - (void)close:(id)sender { [owner closeTabID:[sender tag]]; }
 - (void)step:(NSInteger)delta {
     NSInteger count = [keys count];

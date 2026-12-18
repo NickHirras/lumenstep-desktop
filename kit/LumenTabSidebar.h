@@ -4,17 +4,28 @@
 #import "LumenTransition.h"
 
 @class LMTabSidebar;
-@protocol LMTabSidebarDelegate
+@protocol LMTabSidebarDelegate <NSObject>
 - (void)newTab:(id)sender;
 - (void)selectTabID:(NSInteger)key;
 - (void)closeTabID:(NSInteger)key;
 - (void)tabSidebarLayoutChanged:(LMTabSidebar *)sidebar;
+@optional
+// Implement for icon-based collapsed tabs. A nil result shows the document symbol.
+- (NSImage *)tabIconForID:(NSInteger)key;
+// Additional searchable context, such as a URL or file path.
+- (NSString *)tabDetailForID:(NSInteger)key;
 @end
 
 // The owner supplies unique integer occurrence IDs, independent of URLs or titles.
-@interface LMTabSidebar : NSView <LMTransitionLayout> {
+@interface LMTabSidebar : NSView <LMTransitionLayout, NSTextFieldDelegate> {
     id<LMTabSidebarDelegate> owner;
-    LMBarButton *pin, *create;
+    LMBarButton *pin, *create, *find;
+    LMBarField *query;
+    NSTextField *summary;
+    NSArray *matches;
+    NSNumber *candidate;
+    NSPoint savedScroll;
+    BOOL searching;
     LMBarMark *mark;
     NSScrollView *pane;
     NSView *list;
@@ -35,5 +46,10 @@
 // Forward mouse moves from the containing window, including over child controls.
 - (void)trackPointer:(NSEvent *)event;
 - (void)focusSelection;
+- (void)searchTabs:(id)sender;
+- (BOOL)isSearching;
+- (void)endSearch;
+// Forward key downs before the window dispatches to the field editor.
+- (BOOL)handleSearchKey:(NSEvent *)event;
 - (void)dismiss;
 @end

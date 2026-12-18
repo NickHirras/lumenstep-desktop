@@ -154,11 +154,13 @@ Escape first unwinds suggestions or composition, then exits search. Clearing col
 
 ### Vertical tabs
 
-A vertical strip may stand in for the horizontal strip. Leave one short, stable target per occurrence in the collapsed strip. Keep New Tab and the pin command reachable without hover. Show each full title, position and Close action when expanded. Use a distinct underline on the selected tab.
+A vertical strip may stand in for the horizontal strip. Leave one short, stable target per occurrence in the collapsed strip. Use site icons in a browser and a document symbol for missing icons. Preserve the accessible title, position and total. Keep New Tab and the pin command reachable without hover. Show each full title, position and Close action when expanded. Use a distinct underline on the selected tab.
 
 Pause over the strip for 180 ms to reveal names over the page. Hold it open while focus or the pointer is inside, then dismiss after 300 ms. Escape dismisses a temporary reveal. Pinning reserves space only when the remaining page meets its minimum. Preserve the preference across compact layouts. Use the shared popover motion and respect reduced motion.
 
-**Acceptance.** Open two visits to the same URL. Reveal the strip without moving either page, pin it, resize to compact width and back, and close the inactive visit. The selected page keeps its history and scroll position. Reach titles and close the active tab from the keyboard.
+Keep New Tab, Search Tabs and the pin command outside the scrolling rows. Reveal the active row on selection and resize. **Ctrl+Shift+A** opens Search Tabs for this window. Match titles and available context such as addresses. Show a count or a no-match message. Moving through matches leaves the page in place until Enter or a click. Escape restores the unfiltered list and prior scroll position.
+
+**Acceptance.** Open enough tabs to overflow. Scroll from the last to the first, search by address, cancel and verify the original scroll position. Reopen search, filter by title and choose the second match with ↓ and Enter. Open two visits to the same URL. Reveal the strip without moving either page, pin it, resize to compact width and back, and close the inactive visit. The selected page keeps its history and scroll position. Reach titles and close the active tab from the keyboard.
 
 ### Sidebar Favorites
 

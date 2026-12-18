@@ -20,6 +20,45 @@ bool allowed(const CefString& url) {
            !parts.username.length && !parts.password.length;
 }
 
+// Keep image decoding in Chromium. A newer icon declaration or main-frame
+// commit retires the previous request, even if its download finishes later.
+class IconRequest final : public CefDownloadImageCallback {
+    const int key;
+    std::vector<CefString> candidates;
+    size_t next = 0;
+    bool cancelled = false;
+public:
+    IconRequest(int key, const std::vector<CefString>& urls) : key(key) {
+        for (const auto& url : urls) {
+            if (allowed(url) || url.ToString().starts_with("data:image/")) candidates.push_back(url);
+            if (candidates.size() == 4) break;
+        }
+    }
+    void Cancel() { cancelled = true; }
+    void Fetch() {
+        auto found = browsers.find(key);
+        if (cancelled || found == browsers.end() || next == candidates.size()) return;
+        found->second->GetHost()->DownloadImage(candidates[next++], true, 32, false, this);
+    }
+    void OnDownloadImageFinished(const CefString&, int status, CefRefPtr<CefImage> image) override {
+        if (cancelled) return;
+        if (image && !image->IsEmpty() && status < 400) {
+            int w = 0, h = 0;
+            auto bitmap = image->GetAsBitmap(1, CEF_COLOR_TYPE_RGBA_8888,
+                                              CEF_ALPHA_TYPE_PREMULTIPLIED, w, h);
+            if (bitmap && w > 0 && h > 0 && w <= 128 && h <= 128) {
+                std::vector<unsigned char> bytes(w*h*4);
+                if (bitmap->GetData(bytes.data(), bytes.size(), 0) == bytes.size()) {
+                    pageIcon(key, bytes.data(), w, h);
+                    return;
+                }
+            }
+        }
+        Fetch();
+    }
+    IMPLEMENT_REFCOUNTING(IconRequest);
+};
+
 class Client final : public CefClient, public CefRenderHandler,
                      public CefDisplayHandler, public CefLifeSpanHandler,
                      public CefLoadHandler, public CefRequestHandler,
@@ -27,6 +66,11 @@ class Client final : public CefClient, public CefRenderHandler,
                      public CefContextMenuHandler, public CefDialogHandler, public CefJSDialogHandler {
     const int key;
     CefRect popup;
+    CefRefPtr<IconRequest> icon;
+    void CancelIcon() {
+        if (icon) icon->Cancel();
+        icon = nullptr;
+    }
 public:
     explicit Client(int id) : key(id) {}
     CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
@@ -54,6 +98,18 @@ public:
     void OnPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList&,
                  const void *data, int w, int h) override {
         if (active == key) pagePaint(data, w, h, type == PET_POPUP, popup.x, popup.y);
+    }
+    void OnLoadStart(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
+                     TransitionType transition) override {
+        if (!frame->IsMain()) return;
+        CancelIcon();
+        pageIconStart(key, frame->GetURL().ToString().c_str(), transition & TT_FORWARD_BACK_FLAG);
+    }
+    void OnFaviconURLChange(CefRefPtr<CefBrowser>, const std::vector<CefString>& urls) override {
+        CancelIcon();
+        pageIcon(key, nullptr, 0, 0);
+        icon = new IconRequest(key, urls);
+        icon->Fetch();
     }
     void OnTitleChange(CefRefPtr<CefBrowser>, const CefString& title) override {
         pageTitle(key, title.ToString().c_str());
@@ -86,6 +142,7 @@ public:
         pageError(key, "Page process stopped. Reload to recover.", "");
     }
     void OnBeforeClose(CefRefPtr<CefBrowser>) override {
+        CancelIcon();
         browsers.erase(key);
         if (active == key) { current = nullptr; active = 0; }
     }

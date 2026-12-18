@@ -25,6 +25,8 @@ void engineKey(bool down, int mods, int key, int character);
 
 void pagePaint(const void *pixels, int width, int height, bool popup, int x, int y);
 void pageCursor(bool text, bool link);
+void pageIconStart(int key, const char *url, bool history);
+void pageIcon(int key, const void *rgba, int width, int height);
 void pageTitle(int key, const char *title);
 void pageAddress(int key, const char *url, bool committed);
 void pageState(int key, bool loading, bool back, bool forward);

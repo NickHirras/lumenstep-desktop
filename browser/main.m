@@ -8,11 +8,14 @@
 @public
     int key;
     NSString *title, *address, *message, *pending;
+    NSImage *icon;
+    NSCache *historyIcons;
     BOOL loading, canBack, canForward;
 }
 @end
 @implementation WebTab
 - (void)dealloc {
+    [icon release]; [historyIcons release];
     [title release]; [address release]; [message release]; [pending release];
     [super dealloc];
 }
@@ -71,6 +74,7 @@ static LMWebView *web;
         type == Wheel ? round([event deltaY]*40) : 0);
 }
 - (void)mouseDown:(NSEvent *)e {
+    [sidebar endSearch];
     [window makeFirstResponder:self];
     restoreAddress();
     [self pointer:e type:Down clicks:[e clickCount]];
@@ -160,6 +164,41 @@ void pageCursor(bool text, bool link) {
     NSCursor *cursor = text ? [NSCursor IBeamCursor] : link ? [NSCursor pointingHandCursor] : [NSCursor arrowCursor];
     [cursor set];
 }
+// A back/forward cache restore can omit the favicon notification. Only reuse
+// an image for the exact address in this tab's own navigation history.
+void pageIconStart(int key, const char *url, bool history) {
+    WebTab *item = lookup(key);
+    if (!item) return;
+    NSString *address = [NSString stringWithUTF8String:url];
+    NSImage *image = history ? [item->historyIcons objectForKey:address] : nil;
+    if (!history) [item->historyIcons removeObjectForKey:address];
+    if (image == item->icon) return;
+    [item->icon release]; item->icon = [image retain];
+    if (getenv("BROWSER_TEST")) fprintf(stderr,"Icon %d %s\n",key,image ? "restored" : "cleared");
+    publishTabs();
+}
+void pageIcon(int key, const void *rgba, int w, int h) {
+    WebTab *item = lookup(key);
+    if (!item || (!rgba && !item->icon)) return;
+    [item->icon release]; item->icon = nil;
+    if (rgba) {
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+            pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES
+            isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:w*4 bitsPerPixel:32];
+        if ([rep bitmapData]) {
+            memcpy([rep bitmapData],rgba,(size_t)w*h*4);
+            item->icon = [[NSImage alloc] initWithSize:NSMakeSize(w,h)];
+            [item->icon addRepresentation:rep];
+        }
+        [rep release];
+    }
+    if (item->address) {
+        if (item->icon) [item->historyIcons setObject:item->icon forKey:item->address];
+        else [item->historyIcons removeObjectForKey:item->address];
+    }
+    if (getenv("BROWSER_TEST")) fprintf(stderr,"Icon %d %dx%d\n",key,w,h);
+    publishTabs();
+}
 void pageTitle(int key, const char *title) {
     WebTab *item = lookup(key);
     if (!item) return;
@@ -175,6 +214,7 @@ void pageAddress(int key, const char *url, bool isCommitted) {
     [item->pending release]; item->pending = nil;
     if (isCommitted) {
         [item->address release]; item->address = [[NSString alloc] initWithUTF8String:url];
+        if ([sidebar isSearching]) publishTabs();
     } else item->pending = [[NSString alloc] initWithFormat:@"Loading  %s",url];
     if (item != active) return;
     if ([location currentEditor]) [status setStringValue:item->address ?: @""];
@@ -211,10 +251,20 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
 - (void)showPage:(id)sender;
 @end
 @implementation Browser
+- (NSString *)tabDetailForID:(NSInteger)key {
+    WebTab *item = lookup(key);
+    return item ? item->address : nil;
+}
+- (NSImage *)tabIconForID:(NSInteger)key {
+    WebTab *item = lookup(key);
+    return item ? item->icon : nil;
+}
 - (void)tabSidebarLayoutChanged:(LMTabSidebar *)sender { [self windowDidResize:nil]; }
 - (void)selectTabID:(NSInteger)key {
     WebTab *item = lookup(key);
-    if (!item || item == active) return;
+    if (!item) return;
+    [sidebar endSearch];
+    if (item == active) { [self showPage:self]; return; }
     BOOL editing = [location currentEditor] != nil;
     [window makeFirstResponder:nil];
     active = item;
@@ -232,8 +282,11 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
     static int serial;
     WebTab *item = [[[WebTab alloc] init] autorelease];
     item->key = ++serial;
+    item->historyIcons = [NSCache new]; [item->historyIcons setCountLimit:32];
     [tabs insertObject:item atIndex:active ? [tabs indexOfObject:active]+1 : 0];
-    if (!engineOpen(item->key,getenv("BROWSER_TEST") ? "http://127.0.0.1:8765/" : "https://lumenstep.org/apps/")) {
+    const char *start = "https://lumenstep.org/apps/";
+    if (getenv("BROWSER_TEST")) start = [[NSString stringWithFormat:@"http://127.0.0.1:8765/?tab=%d",item->key] UTF8String];
+    if (!engineOpen(item->key,start)) {
         [tabs removeObject:item]; publishTabs();
         [status setStringValue:@"Could not create tab"];
         return;
@@ -274,6 +327,7 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
     [status setStringValue:active->address ?: @""];
 }
 - (void)focus:(id)sender {
+    [sidebar endSearch];
     [window makeFirstResponder:location]; [location selectText:self];
     [status setStringValue:active->address ?: @""];
 }
@@ -364,6 +418,8 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
     [surface addSubview:sidebar];
     NSMenu *tabMenu = LMSubmenu([NSApp mainMenu],@"Tabs");
     [[tabMenu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"t"] setTarget:self];
+    NSMenuItem *search = [tabMenu addItemWithTitle:@"Search Tabs" action:@selector(searchTabs:) keyEquivalent:@"a"];
+    [search setKeyEquivalentModifierMask:NSCommandKeyMask|NSShiftKeyMask]; [search setTarget:sidebar];
     [[tabMenu addItemWithTitle:@"Close Tab" action:@selector(closeCurrent:) keyEquivalent:@""] setTarget:self];
     [[tabMenu addItemWithTitle:@"Move Tab Up" action:@selector(moveUp:) keyEquivalent:@""] setTarget:self];
     [[tabMenu addItemWithTitle:@"Move Tab Down" action:@selector(moveDown:) keyEquivalent:@""] setTarget:self];
@@ -389,12 +445,22 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
 @end
 @implementation BrowserApplication
 - (void)sendEvent:(NSEvent *)event {
+    if ([event type] == NSLeftMouseDown && [sidebar isSearching] && [event window] == window &&
+        !NSPointInRect([sidebar convertPoint:[event locationInWindow] fromView:nil],[sidebar bounds]))
+        [sidebar endSearch];
     if ([event type] == NSMouseMoved) [sidebar trackPointer:event];
     if ([event type] == NSKeyDown && active) {
         NSString *key = [[event charactersIgnoringModifiers] lowercaseString];
         int mods = modifiers(event);
         unichar c = [key length] ? [key characterAtIndex:0] : 0;
         Browser *owner = [self delegate];
+        if (mods == (Control|Shift) && c == 'a') { [sidebar searchTabs:self]; return; }
+        if ([sidebar isSearching]) {
+            if (c == 27) { [sidebar dismiss]; [owner showPage:self]; return; }
+            if (mods == Control && c == 'w') { [sidebar dismiss]; [owner showPage:self]; return; }
+            if (mods == (Control|Shift) && (c == NSUpArrowFunctionKey || c == NSDownArrowFunctionKey)) return;
+            if (!mods && [sidebar handleSearchKey:event]) return;
+        }
         if (c == NSF6FunctionKey) {
             if ([location currentEditor]) [owner showPage:self]; else [owner focus:self];
             return;
@@ -417,7 +483,7 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
             if (active->loading) engineAction(Stop);
             [owner showPage:self]; [sidebar dismiss]; return;
         }
-        if (mods == Alt && ![location currentEditor]) {
+        if (mods == Alt && ![location currentEditor] && ![sidebar isSearching]) {
             if (c == NSLeftArrowFunctionKey) { engineAction(Back); return; }
             if (c == NSRightArrowFunctionKey) { engineAction(Forward); return; }
         }

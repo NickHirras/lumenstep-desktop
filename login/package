@@ -16,15 +16,21 @@ begin() {
     cp LICENSE "$doc/copyright"
     cp -r LICENSES "$doc/"
 }
+# Collect all groups for this package. Local additions follow suite overrides.
+relations() {
+    awk -F= -v package="$name" -v suffix="$local_suffix" '
+        $1 == package || (suffix != "" && $1 == package ".local") {
+            printf "%s%s", sep, substr($0, length($1)+2)
+            sep = ", "
+        }' "$1"
+}
 finish() {
-    local description=$1 deps dep group section=x11 recommends=
+    local description=$1 deps dep section=x11 recommends
     shift
-    deps=$(sed -n "s/^$name=//p" "$work/dependencies")
+    deps=$(relations "$work/dependencies")
     for dep in "$@"; do deps="${deps:+$deps, }lumenstep-$dep (= $version)"; done
     if [[ $name = desktop || $name = developer ]]; then section=metapackages; fi
-    while IFS= read -r group; do
-        recommends="${recommends:+$recommends, }$group"
-    done < <(sed -n "s/^$name=//p" login/recommends)
+    recommends=$(relations login/recommends)
     cat >"$dest/DEBIAN/control" <<CONTROL
 Package: lumenstep-$name
 Version: $version
@@ -139,6 +145,14 @@ python3 desktop/shutter.py "$root/desktop/shutter.wav"
 chmod 644 "$root/desktop/shutter.wav"
 HOME=/tmp python3 desktop/decorations.py
 cp -r /tmp/.local/share/themes /seed "$root/"
+# Local developers already have the rootless desktop image. Keep the prototype
+# private to installed LumenStep sessions and out of release packages.
+if [[ -n $local_suffix ]]; then
+    install -Dm644 browser/org.lumenstep.browser.desktop "$root/applications/org.lumenstep.browser.desktop"
+    install -Dm755 browser/launch "$root/browser/launch"
+    install -m644 browser/{run,build,Containerfile,session,Engine.cc,Engine.h,main.m} "$root/browser/"
+    bash kit/install-headers "$root/kit"
+fi
 finish 'LumenStep panel, dock and desktop artwork' runtime
 
 begin session all

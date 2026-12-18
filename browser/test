@@ -72,6 +72,8 @@ click 396 138
 sleep .5
 grep '^Title ' "$log" | tail -1 | grep -q 'Title Apps'
 
+# Back/forward cache restores may omit the favicon callback.
+grim /out/history.png
 # Simulate a renderer crash, never signal the browser or other apps.
 pkill -KILL -f "$renderer"
 expect 'Error Page process stopped'
@@ -85,8 +87,15 @@ grim /out/recovered.png
 ctrl t
 expect 'Active 2 of 2 id 2'
 sleep .5
+expect 'Icon 2 32x32'
+address http://127.0.0.1:8765/missing.html
+expect 'Icon 2 cleared'
+expect 'GET /missing.png' "$http"
+grim /out/fallback.png
+ctrl l
 address http://127.0.0.1:8765/apps/editor/
 expect 'Title Editor'
+expect 'GET /editor.svg' "$http"
 ctrl Tab
 expect 'Active 1 of 2 id 1 http://127.0.0.1:8765/apps/'
 sleep .4
@@ -103,10 +112,18 @@ grim /out/away.png
 # A hover covers part of the page without a resize. Moving away restores it.
 python3 - <<'CHECK'
 import cairo
-def sample(name):
+def sample(name, x=250, y=400):
     image = cairo.ImageSurface.create_from_png('/out/' + name + '.png')
     data = image.get_data()
-    return bytes(data[400 * image.get_stride() + 250 * 4:400 * image.get_stride() + 250 * 4 + 3])
+    start = y * image.get_stride() + x * 4
+    return bytes(data[start:start+3])
+assert sample('history', 138, 222) == sample('apps', 138, 222)
+blue, _, red = sample('rail', 138, 222)
+assert blue > red + 60
+blue, _, red = sample('rail', 138, 258)
+assert red > blue + 60
+blue, _, red = sample('fallback', 138, 258)
+assert abs(blue - red) < 60
 assert sample('rail') == sample('away') != sample('hover'), 'sidebar did not reveal and retract'
 CHECK
 test "$(grep -c '^Viewport ' "$log")" -eq 1
@@ -143,16 +160,64 @@ expect 'Closed 3 active 1'
 grep '^Active ' "$log" | tail -1 | grep -q 'id 1 http://127.0.0.1:8765/apps/$'
 ctrl b
 sleep .4
+# Exercise overflow with real tabs and lightweight, local documents.
+ln -sfn /work/browser/site/tabs.html /tmp/www/index.html
+for i in {1..30}; do
+    wtype -M ctrl -P t -s 55 -p t -m ctrl
+    expect "Title Note $i "
+done
+expect 'Active 31 of 31 id 33'
+ctrl Tab
+expect 'Active 1 of 31 id 1'
+sleep .5
+grim /out/many.png
+click 143 759
+wtype -s 150 -d 40 'note 2'
+sleep .4
+grim /out/search.png
+key Down
+key Return
+expect 'Active 21 of 31 id 23'
+shiftctrl a
+wtype -s 150 -d 40 'no-such-page'
+key Return
+grim /out/no-results.png
+key Escape
+grep '^Active ' "$log" | tail -1 | grep -q 'id 23 '
+shiftctrl a
+wtype -s 150 -d 40 '/journal/30'
+key Return
+expect 'Active 31 of 31 id 33 http://127.0.0.1:8765/journal/30'
+sleep .4
+grim /out/last.png
+wlrctl pointer move -4000 -4000
+wlrctl pointer move 145 390
+sleep .5
+grim /out/bottom.png
+wlrctl pointer scroll -1000 0
+sleep .5
+grim /out/top.png
+click 136 228
+grep '^Active ' "$log" | tail -1 | grep -q 'Active 1 of 31 id 1 http://127.0.0.1:8765/apps/'
+wlrctl pointer move 550 100
+sleep .6
 echo 'dark 516ada 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
 key F8
 expect 'Viewport 312x'
 sleep .6
 grim /out/compact.png
+shiftctrl a
+wtype -s 150 -d 40 'Note 30'
+sleep .4
+grim /out/compact-search.png
+click 194 301
+grep '^Active ' "$log" | tail -1 | grep -q 'id 33 http://127.0.0.1:8765/journal/30'
+key Escape
 ctrl l
 address file:///etc/hosts
 expect 'Error Enter an HTTP or HTTPS address'
 grim /out/blocked.png
-ctrl w
+shiftctrl w
 for _ in {1..50}; do
     if ! kill -0 "$pid" 2>/dev/null; then exit 0; fi
     sleep .1

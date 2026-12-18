@@ -1,0 +1,29 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Verify a built shell .deb without installing it, for either Debian suite.
+set -euo pipefail
+mode=${1:?expected local or release}
+package=${2:?expected a lumenstep-shell .deb}
+[[ $mode == local || $mode == release ]]
+[[ $(dpkg-deb -f "$package" Package) == lumenstep-shell ]]
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+dpkg-deb -x "$package" "$stage"
+root=$stage/usr/lib/lumenstep
+entry=$root/applications/org.lumenstep.browser.desktop
+depends=$(dpkg-deb -f "$package" Depends)
+recommends=$(dpkg-deb -f "$package" Recommends)
+if [[ $mode == release ]]; then
+    [[ ! -e $entry && ! -e $root/browser ]]
+    [[ $depends != *podman* && $recommends != *fuse-overlayfs* ]]
+    exit 0
+fi
+for dep in podman uidmap slirp4netns curl ca-certificates xz-utils libglib2.0-bin; do
+    [[ ", $depends, " == *", $dep, "* ]] || { echo "Missing dependency $dep" >&2; exit 1; }
+done
+[[ ", $recommends, " == *", fuse-overlayfs, "* ]]
+grep -qx 'Exec=/usr/lib/lumenstep/browser/launch' "$entry"
+if grep -q '^MimeType=' "$entry"; then exit 1; fi
+[[ -x $root/browser/launch ]]
+for f in run build Containerfile session Engine.cc Engine.h main.m; do test -s "$root/browser/$f"; done
+test -s "$root/kit/LumenTabSidebar.inc"

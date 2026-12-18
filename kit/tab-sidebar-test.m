@@ -13,6 +13,48 @@
 - (void)tabSidebarLayoutChanged:(LMTabSidebar *)sidebar {}
 @end
 
+@interface IconHost : Host @end
+@implementation IconHost
+- (NSImage *)tabIconForID:(NSInteger)key {
+    return key == 40 ? [[[NSImage alloc] initWithSize:NSMakeSize(16,16)] autorelease] : nil;
+}
+- (NSString *)tabDetailForID:(NSInteger)key {
+    return key == 5 ? @"example.org/posts" : nil;
+}
+@end
+
+@interface TestSidebar : LMTabSidebar
+- (void)checkOverflowAndSearch;
+@end
+@implementation TestSidebar
+- (void)checkOverflowAndSearch {
+    NSMutableArray *ids = [NSMutableArray array], *names = [NSMutableArray array];
+    for (int i=1; i<=40; ++i) {
+        [ids addObject:[NSNumber numberWithInt:i]];
+        [names addObject:@"Page"];
+    }
+    [self setIDs:ids titles:names selected:40];
+    [self layoutIn:NSMakeRect(0,0,900,500) minimumPage:400];
+    LMBarButton *last = [buttons objectForKey:[ids lastObject]];
+    assert([last image] && ![[last title] length]);
+    assert([[last accessibilityLabel] isEqual:@"Page, 40 of 40"]);
+    assert(NSContainsRect([pane documentVisibleRect],[last frame]));
+    [self layoutIn:NSMakeRect(0,0,320,320) minimumPage:400];
+    assert(NSContainsRect([pane documentVisibleRect],[last frame]));
+    [list scrollPoint:NSMakePoint(0,LMSizeRow*6)];
+    CGFloat offset = NSMinY([pane documentVisibleRect]);
+    [self searchTabs:nil];
+    assert([self isExpanded] && ![last image]);
+    [[query currentEditor] setString:@"POSTS"]; [query setStringValue:@"POSTS"]; [self controlTextDidChange:nil];
+    assert([matches count]==1 && [candidate intValue]==5 && [last isHidden]);
+    [ids removeObjectAtIndex:4]; [names removeObjectAtIndex:4];
+    [self setIDs:ids titles:names selected:40];
+    assert(![matches count] && !candidate && [mark isHidden]);
+    [self endSearch];
+    assert(![self isSearching] && ![last isHidden] && NSMinY([pane documentVisibleRect])==offset);
+}
+@end
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -38,6 +80,11 @@ int main(void) {
     [tabs mouseEntered:nil]; [tabs mouseExited:nil];
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.4]];
     assert(![tabs isExpanded]);
-    [tabs release]; [win close]; [host release]; [pool drain];
+    [tabs removeFromSuperview]; [tabs release]; [host release];
+    IconHost *icons = [IconHost new];
+    TestSidebar *many = [[TestSidebar alloc] initWithOwner:icons];
+    [[win contentView] addSubview:many];
+    [many checkOverflowAndSearch];
+    [many release]; [win close]; [icons release]; [pool drain];
     return 0;
 }

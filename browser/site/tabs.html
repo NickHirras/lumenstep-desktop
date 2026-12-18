@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="/editor.svg">
+<script>
+const n = Number(localStorage.notes || 0) + 1
+localStorage.notes = n
+history.replaceState(null, '', '/journal/' + n)
+document.title = 'Note ' + n + ' — Field journal'
+</script>
+<h1>Field journal</h1>

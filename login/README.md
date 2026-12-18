@@ -237,6 +237,8 @@ To test work-in-progress changes directly on a Debian workstation already runnin
 ./lumen local-install --apply
 ```
 
+On the build machine, sign back in and open **All Apps → Internet → Browser (Prototype)** to try the [CEF browser](../browser/README.md). This shortcut uses the rootless Podman desktop image you built locally. The local `lumenstep-shell` package depends on Podman, uidmap, slirp4netns, curl, CA certificates and xz-utils, and recommends fuse-overlayfs for rootless storage. The first launch downloads and builds the engine wrapper in a separate cache (about 2 GB). Use public test pages only. Each run starts with a disposable profile. The shortcut registers no URL handlers and is omitted from published packages.
+
 How it works and useful options:
 
 - **Version ordering and release safety:** `login/suite` appends `+${LUMEN_LOCAL_SUFFIX}` *after* any `+sid1` suffix, leaving `login/version` untouched. Because `0.6.5-2+sid1 < 0.6.5-2+sid1+local.YYYYMMDD.HHMMSS < 0.6.5-3+sid1` (and the equivalent on Trixie), each local build upgrades cleanly over the previous one while the next published release (`0.6.5-3` or `0.6.6-1`) still replaces it via normal `sudo apt update && sudo apt upgrade`. `LUMEN_LOCAL_SUFFIX` accepts letters, digits, `.` and `+` (no hyphens `-`), and `login/sign-release` refuses to sign builds when it is set. Local builds also skip creating a `.tar.gz` bundle unless `LUMEN_BUNDLE=1` is set.

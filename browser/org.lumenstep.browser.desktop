@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Browser (Prototype)
+Comment=Try Chromium with LumenStep vertical tabs in a disposable session
+Exec=/usr/lib/lumenstep/browser/launch
+TryExec=podman
+Icon=web-browser
+Categories=Network;WebBrowser;
+Keywords=Browser;Chromium;CEF;Web;Tabs;

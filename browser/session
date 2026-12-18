@@ -7,9 +7,13 @@ export PATH=/opt/lumen:$PATH
 wlr-randr --output "$(wlr-randr | awk 'NR==1 {print $1}')" --custom-mode 1280x900
 gpbs --no-fork >/out/pasteboard.log 2>&1 &
 if [[ -n ${BROWSER_TEST:-} ]]; then
-    mkdir /tmp/www
-    ln -s /site/{apps,site.css,screenshots,favicon.svg} /work/browser/site/index.html \
+    mkdir -p /tmp/www/apps/editor
+    ln -s /site/{site.css,screenshots,favicon.svg} /work/browser/site/index.html \
         /work/build/browser/flower.webm /tmp/www/
+    ln -s /site/apps/index.html /tmp/www/apps/
+    sed 's|../../favicon.svg|/editor.svg|' /site/apps/editor/index.html >/tmp/www/apps/editor/index.html
+    sed 's/#458eff/#ff9c31/g; s/#1249bb/#be4107/g' /site/favicon.svg >/tmp/www/editor.svg
+    echo '<title>Missing icon</title><link rel="icon" href="/missing.png">' >/tmp/www/missing.html
     python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/www >/out/http.log 2>&1 &
 fi
 /work/build/browser/LumenBrowser.app/LumenBrowser --ozone-platform=wayland \
@@ -18,7 +22,7 @@ fi
     -NSMenuInterfaceStyle NSWindows95InterfaceStyle >/out/browser.log 2>&1 &
 pid=$!
 if [[ -n ${BROWSER_TEST:-} ]]; then
-    timeout 55 bash /work/browser/test "$pid"
+    timeout 100 bash /work/browser/test "$pid"
 fi
 wait "$pid"
 grep -q '^CEF shutdown complete' /out/browser.log
