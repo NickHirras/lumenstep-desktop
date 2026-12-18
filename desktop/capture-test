@@ -164,6 +164,27 @@ cp "$rec_mp4" /out/capture-result-recording.mp4
 ffprobe -v error -show_format -show_streams -of json "$rec_mp4" | tee /out/capture-recording-probe.json
 grep -q '"codec_name": "h264"' /out/capture-recording-probe.json
 
+# Keyboard-only region selection on either renderer. Keep the existing
+# 3-second delay and verify that Escape returns to the utility first.
+wtype -k Print
+expect_active LumenCapture
+wtype -s 300 -k s -s 100 -k 1 -s 100 -k Return
+sleep .6
+wtype -s 100 -k Right -s 100 -k Escape
+expect_active LumenCapture
+wtype -s 250 -k Return
+sleep .6
+wtype -s 120 -k Down -s 120 -M shift -k Right -m shift
+sleep .2
+grim /out/capture-keyboard-area.png
+wtype -k Return
+for _ in {1..35}; do
+    if [ "$(find "$HOME/Pictures" -name 'Screenshot*.png' | wc -l)" -eq 4 ]; then break; fi
+    sleep .2
+done
+keyboard=$(ls -1t "$HOME/Pictures"/Screenshot*.png | head -1)
+test "$(identify -format '%wx%h' "$keyboard")" = 808x500
+
 python3 -B /desktop/test_capture_cli.py -v
 
 if grep -Ei 'Traceback|Gtk-CRITICAL|exception|unrecognized selector' /out/labwc.log; then

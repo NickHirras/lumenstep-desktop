@@ -802,7 +802,8 @@ class CaptureOverlay:
             else:
                 x, y = x+dx*step, y+dy*step
             rect = (x, y, w, h)
-            if rect == clamp_region_to_outputs(rect, outputs) and primary_output_for_region(rect, outputs):
+            if rect == clamp_region_to_outputs(rect, outputs) and any(
+                    rect_intersects(rect, (o['x'], o['y'], o['width'], o['height'])) for o in outputs):
                 self.start, self.current = (x, y), (x+w, y+h)
                 self.keyboard_area = True
         self._queue_draw_all()
