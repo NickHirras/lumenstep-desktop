@@ -467,6 +467,17 @@ grim "$OUT/native-image-crop.png"
 wtype -k Return
 sleep .4
 grim "$OUT/native-applied.png"
+# Copy the rendered crop without marking the document saved.
+sha256sum "$FIX/CoastalStudio.png" >/tmp/original.sha
+wtype -M ctrl -k c -m ctrl
+for _ in {1..30}; do
+    if wl-paste --list-types </dev/null | grep -qx image/png; then break; fi
+    sleep .1
+done
+wl-paste -n -t image/png </dev/null >"$OUT/edited-copy.png"
+test "$(identify -format '%w' "$OUT/edited-copy.png")" -lt "$(identify -format '%w' "$FIX/CoastalStudio.png")"
+sha256sum -c /tmp/original.sha
+sleep .2
 wtype -M ctrl -k w -m ctrl
 sleep .55
 grim "$OUT/native-review.png"

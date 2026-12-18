@@ -1791,7 +1791,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     [[mainMenu addItemWithTitle:@"File" action:NULL keyEquivalent:@""] setSubmenu:fileMenu];
     [self addMenuItem:fileMenu title:@"Open…" action:@selector(openDocumentPanel:) key:@"o" target:self];
     [fileMenu addItem:[NSMenuItem separatorItem]];
-    [self addMenuItem:fileMenu title:@"Save PDF Copy…" action:@selector(saveAsPDFAction:) key:@"s" target:self];
+    [self addMenuItem:fileMenu title:@"Save a Copy…" action:@selector(saveCopyAction:) key:@"s" target:self];
     [self addMenuItem:fileMenu title:@"Save As PDF…" action:@selector(saveAsPDFAction:) key:@"S" target:self];
     [self addMenuItem:fileMenu title:@"Export…" action:@selector(exportDocumentPanel:) key:@"e" target:self];
     [self addMenuItem:fileMenu title:@"Export Current Page as PNG…" action:@selector(exportCurrentPagePNG:) key:@"" target:self];
@@ -1805,7 +1805,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     [self addMenuItem:editMenu title:@"Undo" action:@selector(undoAction:) key:@"z" target:self];
     [self addMenuItem:editMenu title:@"Redo" action:@selector(redoAction:) key:@"Z" target:self];
     [editMenu addItem:[NSMenuItem separatorItem]];
-    [self addMenuItem:editMenu title:@"Copy Page Text" action:@selector(copyPageTextAction:) key:@"c" target:self];
+    [self addMenuItem:editMenu title:@"Copy" action:@selector(copyPageTextAction:) key:@"c" target:self];
     [self addMenuItem:editMenu title:@"Delete Selected Annotation" action:@selector(deleteSelectedAnnotationAction:) key:@"" target:self];
     [editMenu addItem:[NSMenuItem separatorItem]];
     [self addMenuItem:editMenu title:@"Find…" action:@selector(focusSearch:) key:@"f" target:self];
@@ -1931,6 +1931,8 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     searchPrevBtn = makePillBtn(surface, @"", NSMakeRect(0, 14, 26, 30), LPBtnSecondary, LPGlyphPrev, self, @selector(findPrevMatch:));
     searchNextBtn = makePillBtn(surface, @"", NSMakeRect(0, 14, 26, 30), LPBtnSecondary, LPGlyphNext, self, @selector(findNextMatch:));
     inspectorBtn  = makePillBtn(surface, @"", NSMakeRect(0, 14, 32, 30), LPBtnSecondary, LPGlyphInspector, self, @selector(toggleInspector:));
+    copyImageBtn = makePillBtn(surface, @"Copy Image", NSZeroRect, LPBtnSecondary, LPGlyphNone, self, @selector(copyPageTextAction:));
+    [copyImageBtn setToolTip:@"Copy image with edits (Ctrl+C)"];
     exportBtn     = makePillBtn(surface, @"Export", NSMakeRect(0, 14, 76, 30), LPBtnPrimary, LPGlyphExport, self, @selector(exportDocumentPanel:));
     openBtn       = makePillBtn(surface, @"Open", NSMakeRect(0, 14, 68, 30), LPBtnSecondary, LPGlyphOpen, self, @selector(openDocumentPanel:));
 
@@ -2210,9 +2212,9 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 
     // Compact widths keep common commands and expose every group under More.
     NSArray *buttons = [NSArray arrayWithObjects:openBtn,sidebarBtn,zoomOutBtn,zoomLabelBtn,zoomInBtn,
-        fitBtn,rotLeftBtn,rotRightBtn,cropBtn,markupBtn,inspectorBtn,exportBtn,moreBtn,nil];
+        fitBtn,rotLeftBtn,rotRightBtn,cropBtn,markupBtn,copyImageBtn,inspectorBtn,exportBtn,moreBtn,nil];
     CGFloat widths[] = {wide?82:32,isPDF && medium?32:0,32,medium?56:0,32,medium?64:32,
-        medium?32:0,medium?32:0,medium?76:0,medium?92:0,32,wide?94:32,medium?0:54};
+        medium?32:0,medium?32:0,medium?76:0,medium?92:0,!isPDF && w>=810?108:0,32,wide?94:32,medium?0:54};
     for (NSUInteger i=0;i<[buttons count];i++) {
         NSButton *button = [buttons objectAtIndex:i];
         BOOL show = widths[i] && (hasDoc || button==openBtn);
@@ -2367,6 +2369,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     [markupBtn setActiveState:markupBarVisible && hasDoc];
     [inspectorBtn setEnabled:hasDoc];
     [inspectorBtn setActiveState:inspectorVisible && hasDoc];
+    [copyImageBtn setEnabled:hasDoc && !operation];
     [exportBtn setEnabled:hasDoc && !operation];
     [self queueDraft];
 
@@ -2698,6 +2701,10 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 - (void)redoAction:(id)sender { [self history:YES]; }
 
 - (void)copyPageTextAction:(id)sender {
+    if ([document kind] == LPDocumentKindImage && !operation && ![LMReview activeIn:window]) {
+        [self startOutput:nil format:LPExportFormatPNG save:NO clipboard:YES];
+        return;
+    }
     if (!document || [document kind] != LPDocumentKindPDF) return;
     NSString *txt = [document textForPage:currentPage];
     if (![txt length]) {
@@ -2901,7 +2908,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     [fmtPopup selectItemAtIndex:(NSInteger)defaultFmt];
     [acc addSubview:fmtPopup];
     [panel setAccessoryView:save ? nil : acc];
-    [panel setRequiredFileType:save ? @"pdf" : nil];
+    [panel setRequiredFileType:save ? ext : nil];
 
     NSString *suggested = [NSString stringWithFormat:@"%@-edited.%@", base, ext];
     if ([panel runModalForDirectory:[[document filePath] stringByDeletingLastPathComponent]
@@ -2926,6 +2933,12 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
         }
         [self startExport:dest format:finalFmt save:save];
     }
+}
+
+- (void)saveCopyAction:(id)sender {
+    if ([document kind] == LPDocumentKindImage)
+        [self runSavePanelWithDefaultFormat:LPExportFormatPNG title:@"Save PNG Copy" save:YES];
+    else [self saveAsPDFAction:sender];
 }
 
 - (void)saveAsPDFAction:(id)sender {
@@ -3021,7 +3034,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
         case 'w': if (shift) [window performClose:nil]; else [self closeTab:nil]; break;
         case 'q': [NSApp terminate:nil]; break;
         case 'o': [self openDocumentPanel:nil]; break;
-        case 's': [self saveAsPDFAction:nil]; break;
+        case 's': if (shift) [self saveAsPDFAction:nil]; else [self saveCopyAction:nil]; break;
         case 'e': [self exportDocumentPanel:nil]; break;
         case 'i': [self toggleInspector:nil]; break;
         case '1': [self toggleSidebar:nil]; break;

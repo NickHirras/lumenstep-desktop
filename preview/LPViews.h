@@ -163,7 +163,7 @@ typedef enum {
     LPPillButton *searchPrevBtn;
     LPPillButton *searchNextBtn;
     LPPillButton *inspectorBtn;
-    LPPillButton *exportBtn;
+    LPPillButton *exportBtn, *copyImageBtn;
     LPPillButton *openBtn;
 
     // Markup sub-bar controls
@@ -218,7 +218,7 @@ typedef enum {
     NSUInteger queuedRevision;
     int draftLock;
     LPImageAdjustments originalAdjustment;
-    BOOL closing, closeAll, saving, trackingAdjustment;
+    BOOL closing, closeAll, saving, copyingImage, trackingAdjustment;
     NSPoint searchOrigin;
     NSUInteger searchPage;
     BOOL continuousScroll;
@@ -281,6 +281,7 @@ typedef enum {
 
 // User actions
 - (void)openDocumentPanel:(id)sender;
+- (void)saveCopyAction:(id)sender;
 - (void)saveAsPDFAction:(id)sender;
 - (void)exportDocumentPanel:(id)sender;
 - (void)exportCurrentPagePNG:(id)sender;
@@ -326,5 +327,6 @@ typedef enum {
 - (void)findPrevMatch:(id)sender;
 - (NSString *)promptForAnnotationTextTitle:(NSString *)title defaultText:(NSString *)defText;
 
+- (BOOL)startOutput:(NSString *)path format:(LPExportFormat)format save:(BOOL)save clipboard:(BOOL)copy;
 - (BOOL)startExport:(NSString *)path format:(LPExportFormat)format save:(BOOL)save;
 @end

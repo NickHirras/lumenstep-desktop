@@ -76,7 +76,7 @@
     closeAll = all;
     NSString *title = [names count]>1 ? [NSString stringWithFormat:@"Save changes to %lu documents?",(unsigned long)[names count]]
         : [NSString stringWithFormat:@"Save changes to “%@”?",[names firstObject]];
-    NSString *detail = [names count]==1 ? @"Save a PDF copy to keep your edits. Discard Changes removes the recovery draft and leaves the original untouched." :
+    NSString *detail = [names count]==1 ? @"Save a copy to keep your edits. Discard Changes removes the recovery draft and leaves the original untouched." :
         [NSString stringWithFormat:@"Discard Changes removes unsaved edits and recovery drafts for %@.",
             [names componentsJoinedByString:@", "]];
     review = [LMReview presentIn:window header:LMHeaderClass()?LMSizeHeader:0 title:title explanation:detail
@@ -96,7 +96,7 @@
         if ((!closeAll && tab!=activeTab) || ![tab->doc isDirty]) continue;
         [self activateTab:tab];
         closing = YES;
-        [self saveAsPDFAction:nil];
+        [self saveCopyAction:nil];
         if (!operation) closing = NO;
         return;
     }
@@ -144,7 +144,7 @@
 }
 - (void)showProgress {
     if (!operation) return;
-    [progress setCompleted:0 total:0 label:@"Exporting a copy"];
+    [progress setCompleted:0 total:0 label:copyingImage ? @"Copying image" : @"Exporting a copy"];
     [progress setActive:YES];
     [progress setWorking:YES];
 }
@@ -161,6 +161,7 @@
     [bannerDismissBtn setEnabled:YES];
     [bannerDismissBtn setTitle:@"Dismiss"];
     [exportBtn setEnabled:YES];
+    [copyImageBtn setEnabled:YES];
     for (NSString *path in pendingOpen)
         [self performSelector:@selector(openDocumentAtPath:) withObject:path afterDelay:0];
     BOOL closeAfterSave = closing && ![pendingOpen count];
@@ -171,10 +172,14 @@
                      isError:!canceled];
         return;
     }
+    if (copyingImage && [[GSTheme theme] respondsToSelector:@selector(lumenShowCopyCue:anchor:)]) {
+        NSView *source = [copyImageBtn isHidden] ? (NSView *)canvasView : (NSView *)copyImageBtn;
+        [[GSTheme theme] lumenShowCopyCue:source anchor:[source visibleRect]];
+    }
     if (saving) {
         [document markSaved:[[result objectForKey:@"revision"] unsignedIntegerValue]];
         if (checkpoint && ![checkpoint flush:[document draft]]) {
-            [self setStatusBanner:@"PDF saved, but the recovery draft could not be updated." isError:YES];
+            [self setStatusBanner:@"Copy saved, but the recovery draft could not be updated." isError:YES];
             return;
         }
     }
@@ -188,13 +193,40 @@
     NSString *dest = [job objectForKey:@"path"];
     NSError *error = nil;
     BOOL ok = NO;
+    BOOL copy = [[job objectForKey:@"clipboard"] boolValue];
+    char folder[] = "/tmp/lumen-preview-XXXXXX";
+    BOOL temporary = copy && mkdtemp(folder);
+    if (temporary)
+        dest = [[NSString stringWithUTF8String:folder] stringByAppendingPathComponent:@"Edited.png"];
     @try {
-        ok = [[job objectForKey:@"snapshot"] writeCopy:dest format:[[job objectForKey:@"format"] integerValue]
+        ok = (!copy || temporary) && [[job objectForKey:@"snapshot"] writeCopy:dest format:[[job objectForKey:@"format"] integerValue]
             page:[[job objectForKey:@"page"] unsignedIntegerValue] operation:[job objectForKey:@"operation"]
             expected:[job objectForKey:@"expected"] error:&error];
+        if (ok && copy) {
+            // Publish a complete PNG, never the source or the draft. wl-copy
+            // takes the bytes before returning, so no named file needs to stay.
+            NSFileHandle *png = [NSFileHandle fileHandleForReadingAtPath:dest];
+            ok = NO;
+            if (png && ![[job objectForKey:@"operation"] isCancelled]) {
+                NSTask *task = [[[NSTask alloc] init] autorelease];
+                [task setLaunchPath:@"/usr/bin/wl-copy"];
+                [task setArguments:[NSArray arrayWithObjects:@"--type", @"image/png", nil]];
+                [task setStandardInput:png];
+                [task setStandardOutput:[NSFileHandle fileHandleWithNullDevice]];
+                [task setStandardError:[NSFileHandle fileHandleWithNullDevice]];
+                [task launch];
+                [task waitUntilExit];
+                ok = [task terminationStatus] == 0;
+            }
+        }
     } @catch (NSException *exception) { ok = NO; }
+    @finally {
+        if (temporary)
+            [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:folder] error:NULL];
+    }
     NSString *message = ok ? [NSString stringWithFormat:@"Saved %@",[dest lastPathComponent]] :
         ([error localizedDescription] ?: @"Export failed. Choose another destination.");
+    if (copy) message = ok ? @"Image copied with edits." : @"Could not copy the image. Save a PNG copy instead.";
     NSDictionary *result = [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:ok],@"ok",
         message,@"message",[job objectForKey:@"revision"],@"revision",nil];
     [self performSelectorOnMainThread:@selector(exportFinished:) withObject:result waitUntilDone:NO];
@@ -202,28 +234,35 @@
 }
 
 - (BOOL)startExport:(NSString *)path format:(LPExportFormat)format save:(BOOL)save {
-    if (operation || !document || ![path length]) return NO;
+    return [self startOutput:path format:format save:save clipboard:NO];
+}
+
+- (BOOL)startOutput:(NSString *)path format:(LPExportFormat)format save:(BOOL)save clipboard:(BOOL)copy {
+    if (operation || !document || (!copy && ![path length])) return NO;
+    if (copy) path = @"";
     NSError *error = nil;
-    NSString *version = LPFileVersion(path);
+    NSString *version = copy ? @"missing" : LPFileVersion(path);
     for (LPPreviewTab *tab in tabs) {
         if (![version isEqual:@"missing"] && [version isEqual:LPFileVersion([tab->doc filePath])]) {
             [self setStatusBanner:@"That file is open in Preview. Choose a different name." isError:YES];
             return NO;
         }
     }
-    if (!version || !LPValidateSafeOutputPath(path,&error)) {
+    if (!version || (!copy && !LPValidateSafeOutputPath(path,&error))) {
         [self setStatusBanner:[error localizedDescription] ?: @"Cannot inspect destination." isError:YES];
         return NO;
     }
+    copyingImage = copy;
+    [copyImageBtn setEnabled:NO];
     saving = save;
     operation = [NSOperation new];
-    activity = [LMActivity begin:@"Exporting a copy" owner:self show:@selector(showActivity:) stop:@selector(stopActivity:)];
+    activity = [LMActivity begin:copy ? @"Copying image" : @"Exporting a copy" owner:self show:@selector(showActivity:) stop:@selector(stopActivity:)];
     [exportBtn setEnabled:NO];
     [bannerDismissBtn setTitle:@"Cancel"];
-    [self setStatusBanner:@"Exporting a copy…" isError:NO];
+    [self setStatusBanner:copy ? @"Copying image…" : @"Exporting a copy…" isError:NO];
     [self performSelector:@selector(showProgress) withObject:nil afterDelay:LMTimeActivityDelay/1000.];
     NSDictionary *job = [NSDictionary dictionaryWithObjectsAndKeys:
-        [document exportSnapshot],@"snapshot",path,@"path",version,@"expected",operation,@"operation",
+        [NSNumber numberWithBool:copy],@"clipboard",[document exportSnapshot],@"snapshot",path,@"path",version,@"expected",operation,@"operation",
         [NSNumber numberWithInteger:format],@"format",[NSNumber numberWithUnsignedInteger:currentPage],@"page",
         [NSNumber numberWithUnsignedInteger:[document revision]],@"revision",nil];
     [NSThread detachNewThreadSelector:@selector(writeExport:) toTarget:self withObject:job];
