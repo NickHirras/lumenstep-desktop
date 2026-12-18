@@ -147,16 +147,25 @@ defaults write LumenEditor EditorWindow '{width = 960; height = 670;}'
 # the existing view, and closing it leaves the original window intact.
 launch /tmp/Shoreline.md
 wtype -M ctrl -k t -m ctrl -s 400
-echo "717 213" >&3
-sleep .12
-echo down >&3
-sleep .1
-echo "717 239" >&3
-sleep .1
-echo "717 354" >&3
-sleep .12
-echo up >&3
-sleep .65
+for gesture in cancel detach; do
+    echo "717 213" >&3
+    sleep .12
+    echo down >&3
+    sleep .1
+    echo "717 239" >&3
+    sleep .1
+    echo "717 354" >&3
+    sleep .2
+    if [[ $gesture == cancel ]]; then
+        grim -g '320,189 960x670' detach.png
+        wtype -k Escape -s 180
+    fi
+    echo up >&3
+    sleep .65
+    if [[ $gesture == cancel ]]; then
+        test "$(wlrctl toplevel list | grep -c '^LumenEditor:')" = 1
+    fi
+done
 test "$(wlrctl toplevel list | grep -c '^LumenEditor:')" = 2
 wlrctl toplevel list state:active | grep Untitled
 wtype -M ctrl -k w -m ctrl -s 500

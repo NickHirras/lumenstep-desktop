@@ -151,6 +151,7 @@
 - (void)sendEvent:(NSEvent *)event {
     if ([event type] == NSKeyDown) {
         LEEditor *editor = [self delegate];
+        if (editor && [[event charactersIgnoringModifiers] isEqual:@"\033"] && [editor->strip cancelTabDrag]) return;
         if ((editor && editor->comparison) || [LMReview activeIn:self] || ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) ||
             [[event charactersIgnoringModifiers] isEqual:@"\033"]) {
             if ([self performKeyEquivalent:event]) return;

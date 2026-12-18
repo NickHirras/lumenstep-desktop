@@ -26,6 +26,7 @@ enum { LETabMinimum = 160, LETabTools = 2*LMSizeTarget + 3*LMSpace1 };
     NSString *info;
     NSUInteger activeIndex;
 }
+- (BOOL)cancelTabDrag;
 - (void)arrange;
 - (void)invoke:(LMBarButton *)button;
 @end

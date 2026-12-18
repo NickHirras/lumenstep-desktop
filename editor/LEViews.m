@@ -32,6 +32,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
 @interface LETabButton : LMBarButton {
     NSPoint start;
     LETab *pressed;
+    BOOL detaching;
 }
 @end
 @implementation LETabButton
@@ -62,9 +63,33 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     pressed = [[panel->owner->tabs objectAtIndex:[self tag]] retain];
     [self highlight:YES];
 }
-- (void)mouseDragged:(NSEvent *)event {}
-- (void)mouseUp:(NSEvent *)event {
+- (void)drawRect:(NSRect)region {
+    if (!detaching) { [super drawRect:region]; return; }
+    LMPalette p = LMPaletteCurrent();
+    Fill(NSInsetRect([self bounds],2,2),p.accentSoft,LMRadiusControl);
+    Label(@"New Window",NSInsetRect([self bounds],LMSpace2,0),LMTypeActionSize,YES,p.accentText,1);
+}
+- (BOOL)cancelDrag {
+    if (!pressed) return NO;
+    [pressed release];
+    pressed = nil;
+    detaching = NO;
     [self highlight:NO];
+    [self setNeedsDisplay:YES];
+    return YES;
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (!pressed) return;
+    BOOL outside = fabs([event locationInWindow].y-start.y) > LMSizeHeader;
+    if (outside == detaching) return;
+    detaching = outside;
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseUp:(NSEvent *)event {
+    BOOL detach = detaching;
+    detaching = NO;
+    [self highlight:NO];
+    [self setNeedsDisplay:YES];
     LEPanel *panel = (LEPanel *)[self superview];
     NSPoint end = [event locationInWindow];
     LETab *item = [pressed autorelease];
@@ -72,7 +97,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     if (!item || ![panel->owner->tabs containsObject:item] || [LMReview activeIn:[self window]]) return;
     NSPoint point = [panel convertPoint:end fromView:nil];
     if (!NSPointInRect(point,[panel bounds])) {
-        if (fabs(end.y-start.y) > LMSizeHeader && [panel->owner->tabs count] > 1)
+        if (detach && fabs(end.y-start.y) > LMSizeHeader && [panel->owner->tabs count] > 1)
             [panel->owner openWindowFor:item beside:NO];
         return;
     }
@@ -91,6 +116,11 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
 @end
 
 @implementation LEPanel
+- (BOOL)cancelTabDrag {
+    for (LETabButton *button in [buttons allValues])
+        if ([button isKindOfClass:[LETabButton class]] && [button cancelDrag]) return YES;
+    return NO;
+}
 - (NSView *)hitTest:(NSPoint)point {
     NSView *hit = [super hitTest:point];
     return owner && self == owner->strip ? LMHeaderStripHit(self,hit) : hit;

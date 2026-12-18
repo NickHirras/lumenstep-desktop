@@ -194,6 +194,22 @@ window.destroy()
         self.assertEqual(set(entries), {'org.lumenstep.calendar.desktop', 'Other.desktop',
                                         'Gorm.desktop', 'SystemPreferences.desktop'})
 
+    def test_desktop_settings_routes(self):
+        with TemporaryDirectory() as tmp:
+            dest = Path(tmp) / 'show-settings'
+            for installed in (False, True):
+                env = {'LUMEN_OUT': tmp, 'PATH': os.defpath}
+                if installed:
+                    env.update(LUMEN_INSTALLED='1', LUMEN_RUN=tmp)
+                    dest = Path(tmp) / 'out' / 'show-settings'
+                    dest.parent.mkdir()
+                for page in ('desktop', 'appearance', 'displays', ''):
+                    args = ['sh', LOGIN / 'show-apps', '--settings']
+                    subprocess.run(args + ([page] if page else []), env=env, check=True)
+                    self.assertEqual(dest.read_text().strip(), page)
+                self.assertNotEqual(subprocess.run(args + ['unknown'], env=env).returncode, 0)
+                self.assertEqual(dest.read_text().strip(), '')
+
     def test_package_entries(self):
         sys.path.insert(0, str(LOGIN))
         try:
@@ -201,7 +217,7 @@ window.destroy()
         finally:
             sys.path.pop(0)
         packages = {line.split()[0].lower() for line in (HERE / 'applications').read_text().splitlines()}
-        packages.update('calendar contacts mail files store controls gorm projectcenter'.split())
+        packages.update('browser calendar contacts mail files store controls gorm projectcenter'.split())
         self.assertEqual(packages, set(entries['APPS']))
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
