@@ -6,6 +6,7 @@ from app_icons import svg
 
 # Package, title, category, search keywords, accepted local files.
 APPS = {
+    'browser': ('Browser', 'Network;WebBrowser', 'web;Chromium;CEF;tabs', 'x-scheme-handler/http;x-scheme-handler/https'),
     'files': ('Files', 'System;FileTools;FileManager', 'folders;documents', ''),
     'calendar': ('Calendar', 'Office;Calendar', 'agenda;events', ''),
     'contacts': ('Contacts', 'Office;ContactManagement', 'address book', ''),
@@ -48,7 +49,7 @@ def install(package, dest):
     resolve = '''if [ "$#" -gt 0 ]; then
     case "$1" in /*) ;; *) set -- "$PWD/$1" ;; esac
 fi
-''' if types and package != 'editor' else ''
+''' if types and package not in ('editor', 'browser') else ''
     if package == 'editor':
         # Resolve every path before changing directory. Keep spaces and newlines.
         resolve = '''for file do
@@ -83,7 +84,7 @@ export GNUSTEP_CONFIG_FILE={root}/runtime.conf LUMEN_PERSONAL=1
     image.write_text(svg(package))
     entry = dest / 'usr/share/applications' / f'org.lumenstep.{package}.desktop'
     entry.parent.mkdir(parents=True, exist_ok=True)
-    args = ' %F' if package == 'editor' else ' %f' if types else ''
+    args = ' %u' if package == 'browser' else ' %F' if package == 'editor' else ' %f' if types else ''
     entry.write_text(f'''[Desktop Entry]
 Type=Application
 Name={title} (LumenStep)

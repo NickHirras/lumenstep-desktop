@@ -278,21 +278,31 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
         (long)[tabs indexOfObject:item]+1,(unsigned long)[tabs count],item->key,
         [item->address UTF8String] ?: "");
 }
-- (void)newTab:(id)sender {
+- (void)openURL:(NSString *)url {
     static int serial;
     WebTab *item = [[[WebTab alloc] init] autorelease];
     item->key = ++serial;
     item->historyIcons = [NSCache new]; [item->historyIcons setCountLimit:32];
     [tabs insertObject:item atIndex:active ? [tabs indexOfObject:active]+1 : 0];
-    const char *start = "https://lumenstep.org/apps/";
-    if (getenv("BROWSER_TEST")) start = [[NSString stringWithFormat:@"http://127.0.0.1:8765/?tab=%d",item->key] UTF8String];
-    if (!engineOpen(item->key,start)) {
+    if (!url && getenv("BROWSER_TEST"))
+        url = [NSString stringWithFormat:@"http://127.0.0.1:8765/?tab=%d",item->key];
+    if (!engineOpen(item->key,[(url ?: @"https://lumenstep.org/apps/") UTF8String])) {
         [tabs removeObject:item]; publishTabs();
         [status setStringValue:@"Could not create tab"];
         return;
     }
     [self selectTabID:item->key];
-    if (sender) [self focus:self];
+    if (url) [self showPage:self];
+}
+- (void)newTab:(id)sender {
+    [self openURL:nil];
+    [self focus:self];
+}
+- (void)relaunch:(NSString *)url {
+    if (url) [self openURL:url];
+    if ([window isMiniaturized]) [window deminiaturize:self];
+    [window makeKeyAndOrderFront:self];
+    [NSApp activateIgnoringOtherApps:YES];
 }
 - (void)closeTabID:(NSInteger)key {
     WebTab *item = lookup(key);
@@ -426,7 +436,8 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
     [[tabMenu addItemWithTitle:@"Pin or Collapse Tabs" action:@selector(togglePin:) keyEquivalent:@"b"] setTarget:sidebar];
     [window setDelegate:self]; [self windowDidResize:nil];
     [window center]; [window makeKeyAndOrderFront:self];
-    [self newTab:nil];
+    const char *start = engineInitialURL();
+    [self openURL:start ? [NSString stringWithUTF8String:start] : nil];
     if (!active) { [NSApp terminate:nil]; return; }
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearance:)
         name:LMAppearanceDidChangeNotification object:nil];
@@ -436,10 +447,17 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
         userInfo:nil repeats:YES];
 }
 - (void)applicationWillTerminate:(NSNotification *)note {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
     engineShutdown();
     fprintf(stderr,"CEF shutdown complete\n");
 }
 @end
+
+// Defer creation until Chromium returns from the popup or relaunch callback.
+void pageOpen(const char *url) {
+    [[NSApp delegate] performSelector:@selector(relaunch:)
+        withObject:url ? [NSString stringWithUTF8String:url] : nil afterDelay:0];
+}
 
 @interface BrowserApplication : NSApplication
 @end

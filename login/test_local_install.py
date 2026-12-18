@@ -180,6 +180,7 @@ class TestLocalInstallHelper(unittest.TestCase):
 
     def test_rollback_specs_and_base_version(self) -> None:
         installed = {
+            "lumenstep-browser": "1+local.1",
             "lumenstep-archive": "0.6.5-2+sid1",
             "lumenstep-shell": "0.6.5-2+sid1+local.20261216.101500",
             "lumenstep-files": "0.6.5-2+sid1+local.20261216.101500",

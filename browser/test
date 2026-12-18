@@ -24,6 +24,22 @@ key() { wtype -s 80 -P "$1" -s 70 -p "$1"; sleep .2; }
 shiftctrl() { wtype -s 80 -M ctrl -M shift -P "$1" -s 70 -p "$1" -m shift -m ctrl; sleep .25; }
 ctrl() { wtype -s 80 -M ctrl -P "$1" -s 70 -p "$1" -m ctrl; sleep .25; }
 address() { wtype -s 150 -d 25 "$1"; sleep .2; key Return; }
+if [[ ${2:-} == restart ]]; then
+    log=/out/restart.log
+    expect 'Title Restored site data'
+    sleep .6
+    wlrctl toplevel list | grep -q '^LumenBrowser:'
+    click 255 213
+    expect 'Title Editor'
+    bash /work/browser/start 'http://127.0.0.1:8765/apps/?via=launcher&test=yes' >/out/relaunch.log 2>&1
+    expect 'Active 3 of 3'
+    expect 'Title Apps'
+    sleep .6
+    test "$(wlrctl toplevel list | grep -c '^LumenBrowser:')" -eq 1
+    grim /out/native.png
+    ctrl q
+    exit
+fi
 expect 'Title Browser checks'
 grep -q libgnustep-wayland "/proc/$pid/maps"
 grep -q Lumen.theme/Lumen "/proc/$pid/maps"

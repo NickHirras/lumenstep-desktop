@@ -4,16 +4,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-test}
 case $mode in
-    test|live)
-        out=$PWD/build/browser
-        theme=$PWD/build/Lumen.theme
-        podman image exists localhost/lumen-desktop || bash desktop/run build
-        [[ -s $theme/Lumen ]] || ./lumen build ;;
-    installed)
-        out=${XDG_CACHE_HOME:-$HOME/.cache}/lumenstep/browser
-        theme=$PWD/work/build/Lumen.theme ;;
+    test|build|live) ;;
     *) exit 2 ;;
 esac
+out=$PWD/build/browser
+podman image exists localhost/lumen-desktop || bash desktop/run build
+[[ -s build/Lumen.theme/Lumen ]] || ./lumen build
 mkdir -p "$out"
 image=localhost/lumen-browser
 common=(--rm "--userns=keep-id:uid=1000,gid=1000" --user 1000:1000 -e HOME=/home/lumen
@@ -36,44 +32,33 @@ if [[ $mode == test ]]; then
     fi
     echo "c6f8a348953395598a9a73b9bab1676436410797bce9f398f4be1531d6e76dda  $out/flower.webm" | sha256sum -c
 fi
-# Avoid recompiling on every click. Invalidate the installed binary when
-# the desktop image, engine pin, headers or application sources change.
-if [[ $mode == installed ]]; then
-    stamp=$( { podman image inspect "$image" --format '{{.Id}}'; sha256sum browser/* kit/*; } | sha256sum)
-fi
-if [[ $mode != installed || ! -x $out/LumenBrowser.app/LumenBrowser ||
-      ! -f $out/built || $(cat "$out/built") != "$stamp" ]]; then
-    podman run "${common[@]}" --network=none -v "$PWD/kit:/work/kit:ro" \
-        -v "$out:/work/build/browser" "$image" nice -n 15 bash /work/browser/build
-    if [[ $mode == installed ]]; then echo "$stamp" >"$out/built"; fi
+podman run "${common[@]}" --network=none -v "$PWD/kit:/work/kit:ro" \
+    -v "$out:/work/build/browser" "$image" nice -n 15 bash /work/browser/build
+
+if [[ $mode == build ]]; then exit 0; fi
+if [[ $mode == live ]]; then
+    shift
+    export LUMEN_INSTALLED=1 GNUSTEP_CONFIG_FILE=/usr/lib/lumenstep/runtime.conf
+    [[ -r $GNUSTEP_CONFIG_FILE ]] || { echo 'Install lumenstep-runtime for the native Wayland backend.' >&2; exit 1; }
+    exec bash browser/start "$@"
 fi
 
 opts=(--init --security-opt mask=/usr/bin/Xwayland -e XDG_RUNTIME_DIR=/tmp/runtime
     -e WLR_RENDERER=pixman -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 -e GDK_BACKEND=wayland
-    -v "$theme:/work/build/Lumen.theme:ro" -v "$out:/work/build/browser:ro"
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$out:/work/build/browser:ro"
     -v "$PWD/desktop:/desktop:ro")
 gpu=${LUMEN_BROWSER_GPU:-/dev/dri/renderD129}
 if [[ -c $gpu ]]; then opts+=(--device="$gpu" --group-add keep-groups); fi
-if [[ $mode == test ]]; then
-    mkdir -p "$out/results"
-    rm -f "$out/results/passed"
-    opts+=(--network=none -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e BROWSER_TEST=1
+mkdir -p "$out/results"
+rm -f "$out/results/passed"
+opts+=(--network=none -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e BROWSER_TEST=1
         -v "$PWD/docs:/site:ro" -v "$out/results:/out")
-else
-    socket=${WAYLAND_DISPLAY:?Start from a Wayland session}
-    [[ $socket == /* ]] || socket=$XDG_RUNTIME_DIR/$socket
-    [[ -S $socket ]] || { echo "Missing Wayland socket: $socket" >&2; exit 1; }
-    opts+=(--network=slirp4netns:allow_host_loopback=false --tmpfs /out:mode=1777
-        -v "$socket:/tmp/parent-wayland:ro" -e WAYLAND_DISPLAY=/tmp/parent-wayland -e WLR_BACKENDS=wayland)
-fi
 podman run "${common[@]}" "${opts[@]}" "$image" bash -ec '
     mkdir -m 700 "$XDG_RUNTIME_DIR"
     mkdir -p "$HOME/GNUstep/Library"
     python3 /desktop/decorations.py
     cp -r /desktop/config /tmp/lab
-    if [[ -n ${BROWSER_TEST:-} ]]; then
-        sed -i "/<keyboard>/a <keybind key=\"F8\"><action name=\"ResizeTo\" width=\"360\" height=\"600\"/></keybind>" /tmp/lab/rc.xml
-    fi
+    sed -i "/<keyboard>/a <keybind key=\"F8\"><action name=\"ResizeTo\" width=\"360\" height=\"600\"/></keybind>" /tmp/lab/rc.xml
     LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen dbus-run-session -- /opt/lumen/labwc-native -C /tmp/lab -S "bash /work/browser/session" 2>/out/labwc.log
     if [[ ! -s /out/passed ]]; then
         tail -n 20 /out/{labwc,browser}.log >&2

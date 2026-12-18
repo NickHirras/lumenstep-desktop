@@ -6,24 +6,30 @@ unset DISPLAY
 export PATH=/opt/lumen:$PATH
 wlr-randr --output "$(wlr-randr | awk 'NR==1 {print $1}')" --custom-mode 1280x900
 gpbs --no-fork >/out/pasteboard.log 2>&1 &
-if [[ -n ${BROWSER_TEST:-} ]]; then
-    mkdir -p /tmp/www/apps/editor
-    ln -s /site/{site.css,screenshots,favicon.svg} /work/browser/site/index.html \
-        /work/build/browser/flower.webm /tmp/www/
-    ln -s /site/apps/index.html /tmp/www/apps/
-    sed 's|../../favicon.svg|/editor.svg|' /site/apps/editor/index.html >/tmp/www/apps/editor/index.html
-    sed 's/#458eff/#ff9c31/g; s/#1249bb/#be4107/g' /site/favicon.svg >/tmp/www/editor.svg
-    echo '<title>Missing icon</title><link rel="icon" href="/missing.png">' >/tmp/www/missing.html
-    python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/www >/out/http.log 2>&1 &
-fi
-/work/build/browser/LumenBrowser.app/LumenBrowser --ozone-platform=wayland \
-    -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme \
-    -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
-    -NSMenuInterfaceStyle NSWindows95InterfaceStyle >/out/browser.log 2>&1 &
+mkdir -p /tmp/www/apps/editor
+ln -s /site/{site.css,screenshots,favicon.svg} /work/browser/site/index.html \
+    /work/build/browser/flower.webm /tmp/www/
+ln -s /site/apps/index.html /tmp/www/apps/
+sed 's|../../favicon.svg|/editor.svg|' /site/apps/editor/index.html >/tmp/www/apps/editor/index.html
+sed 's/#458eff/#ff9c31/g; s/#1249bb/#be4107/g' /site/favicon.svg >/tmp/www/editor.svg
+echo '<title>Missing icon</title><link rel="icon" href="/missing.png">' >/tmp/www/missing.html
+cat >/tmp/www/links.html <<'HTML'
+<a target="_blank" href="/apps/editor/" style="display:block;height:160px">Open Editor</a>
+<script>
+document.title = localStorage.notes === '30' && document.cookie.includes('visit=1')
+    ? 'Restored site data' : 'Lost site data'
+</script>
+HTML
+python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/www >/out/http.log 2>&1 &
+bash /work/browser/start >/out/browser.log 2>&1 &
 pid=$!
-if [[ -n ${BROWSER_TEST:-} ]]; then
-    timeout 100 bash /work/browser/test "$pid"
-fi
+timeout 100 bash /work/browser/test "$pid"
 wait "$pid"
 grep -q '^CEF shutdown complete' /out/browser.log
+# Restart the real process using the same disposable profile.
+bash /work/browser/start http://127.0.0.1:8765/links.html >/out/restart.log 2>&1 &
+pid=$!
+timeout 30 bash /work/browser/test "$pid" restart
+wait "$pid"
+grep -q '^CEF shutdown complete' /out/restart.log
 echo 'Browser exited cleanly' >/out/passed

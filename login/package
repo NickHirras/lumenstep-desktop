@@ -66,7 +66,9 @@ CONTROL
     for dir in "$dest/usr" "$dest/etc"; do
         if [[ -d $dir ]]; then chmod -R a+rX "$dir"; fi
     done
-    dpkg-deb --root-owner-group --build "$dest" /export/
+    local compression=()
+    if [[ $name == browser ]]; then compression=(-Zzstd -z5 --threads-max=4); fi
+    dpkg-deb "${compression[@]}" --root-owner-group --build "$dest" /export/
 }
 begin greeter
 mkdir -p "$root/opt"
@@ -145,15 +147,22 @@ python3 desktop/shutter.py "$root/desktop/shutter.wav"
 chmod 644 "$root/desktop/shutter.wav"
 HOME=/tmp python3 desktop/decorations.py
 cp -r /tmp/.local/share/themes /seed "$root/"
-# Local developers already have the rootless desktop image. Keep the prototype
-# private to installed LumenStep sessions and out of release packages.
-if [[ -n $local_suffix ]]; then
-    install -Dm644 browser/org.lumenstep.browser.desktop "$root/applications/org.lumenstep.browser.desktop"
-    install -Dm755 browser/launch "$root/browser/launch"
-    install -m644 browser/{run,build,Containerfile,session,Engine.cc,Engine.h,main.m} "$root/browser/"
-    bash kit/install-headers "$root/kit"
-fi
 finish 'LumenStep panel, dock and desktop artwork' runtime
+
+# Keep the pinned engine optional and separate from the shell. Regular
+# distribution builds omit it until there is a Chromium update channel.
+if [[ -n $local_suffix ]]; then
+    begin browser
+    app="$root/work/build/browser/LumenBrowser.app"
+    mkdir -p "$app"
+    cp -r build/browser/LumenBrowser.app/{Resources,LumenBrowser} "$app/"
+    cp -r build/browser/cef/Resources/. "$app/"
+    cp build/browser/cef/Release/{libvk_swiftshader.so,libvulkan.so.1,v8_context_snapshot.bin,vk_swiftshader_icd.json} "$app/"
+    strip --strip-debug -o "$app/libcef.so" build/browser/cef/Release/libcef.so
+    cp build/browser/cef/{LICENSE.txt,CREDITS.html} "$doc/"
+    install -Dm755 browser/start "$root/work/browser/start"
+    finish 'LumenStep native Wayland browser with embedded Chromium'
+fi
 
 begin session all
 install -Dm644 login/lumenstep.desktop "$dest/usr/share/wayland-sessions/lumenstep.desktop"

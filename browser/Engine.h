@@ -10,6 +10,7 @@ enum Action { Back, Forward, Reload, Stop, Copy, Paste, Cut, SelectAll, Undo, Re
 enum Modifiers { Shift = 1, Control = 2, Alt = 4 };
 enum Pointer { Move, Leave, Down, Up, Wheel };
 int engineStart(int argc, char **argv);
+const char *engineInitialURL(void);
 bool engineOpen(int key, const char *url);
 void engineSelect(int key);
 void engineClose(int key);
@@ -23,6 +24,7 @@ void engineFocus(bool focus);
 void enginePointer(enum Pointer type, int x, int y, int mods, int count, int dx, int dy);
 void engineKey(bool down, int mods, int key, int character);
 
+void pageOpen(const char *url);
 void pagePaint(const void *pixels, int width, int height, bool popup, int x, int y);
 void pageCursor(bool text, bool link);
 void pageIconStart(int key, const char *url, bool history);

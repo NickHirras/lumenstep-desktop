@@ -1,12 +1,20 @@
-# Browser prototype
+# LumenStep Browser
 
-Run `./lumen browser` from a Wayland session on amd64 Linux. This opens the LumenStep apps site over HTTPS in a nested native Wayland session with network access. Use **Ctrl+L** to enter an address, **F6** to move between the page and address field, **Alt+Left/Right** for history, **Ctrl+R** to reload, **Esc** to cancel and **Ctrl+W** to close. Bare host names use HTTPS.
+Open **All Apps → Internet → Browser (LumenStep)** on Wayland, or run `lumen-browser` with an optional HTTP or HTTPS URL. Browser uses the desktop's existing compositor, clipboard, global menu and window controls. Opening another link brings the running window forward and adds a tab. A launch without a link focuses the existing window. The desktop entry offers HTTP and HTTPS handling without setting a default.
 
-After a [local developer upgrade](../login/README.md#local-developer-upgrades) on the build machine, open **All Apps → Internet → Browser (Prototype)** or search for “Browser”. The shortcut uses the same rootless desktop image and disposable session. It keeps its own build cache and startup log under `$XDG_CACHE_HOME/lumenstep/browser` (normally `~/.cache/lumenstep/browser`). The first launch needs a network connection and can take several minutes. The entry is private to the installed LumenStep session on local builds. Published packages and the offline preview omit it.
+Use **Ctrl+L** to enter an address, **F6** to move between the page and address field, **Alt+Left/Right** for history, **Ctrl+R** to reload, **Esc** to cancel and **Ctrl+W** to close. Bare host names use HTTPS.
 
-The launcher needs rootless Podman, slirp4netns, curl, xz and working unprivileged user namespaces. The first build downloads the [CEF Linux x86-64 minimal distribution](https://cef-builds.spotifycdn.com/index.html#linux64), checks its SHA-256 and builds the wrapper with six jobs. Allow about 2 GB under `build/browser/` plus the container images. The extracted distribution includes upstream licenses and credits. The launcher reuses the desktop image if present. Run `bash desktop/run build` to refresh it after backend or theme changes.
+## Installation and profile
 
-**Use public test pages only.** This experimental browser has a pinned engine, no automatic security updates and no saved profile. It runs as an unprivileged user with Chromium's sandbox enabled. Closing the window discards cookies and site data. It does not install packages, register a default browser or open the host's home directory. The container gets the parent Wayland socket and, if available, a GPU render node. Choose a node with `LUMEN_BROWSER_GPU=/dev/dri/renderD128` or omit GPU access with `LUMEN_BROWSER_GPU=none`. The default is `/dev/dri/renderD129`.
+The optional `lumenstep-browser` package is part of [local developer builds](../login/README.md#local-developer-upgrades) on Debian amd64. Run `./lumen local-packages` then `./lumen local-install --extra browser --apply` for the first installation. Subsequent local upgrades include Browser automatically. The app bundles CEF and uses Chromium's user namespace sandbox. It needs working unprivileged user namespaces. No build tools or containers run when you open the installed app.
+
+Browser keeps site storage, persistent cookies and Chromium profile data in `$XDG_DATA_HOME/lumenstep/browser` (normally `~/.local/share/lumenstep/browser`). Your desktop keyring may prompt for access. Closing the app ends the tab session. The old nested prototype used a disposable profile, so there is nothing to import. Its obsolete build cache at `~/.cache/lumenstep/browser` is separate from the new profile.
+
+**Experimental software.** The browser process now runs with your account's permissions. The pinned CEF version only changes when the project updates it and you install a new build. Debian Chromium updates do not patch this copy. Use a maintained browser for sensitive work. Published packages and the offline preview omit Browser.
+
+## Development
+
+On an installed LumenStep runtime, `./lumen browser` builds in rootless Podman and runs the result directly on Wayland with the same profile. Quit the installed copy before trying changes. The first build downloads the [CEF Linux x86-64 minimal distribution](https://cef-builds.spotifycdn.com/index.html#linux64), verifies its SHA-256 and builds the wrapper with six jobs. Allow about 2 GB under `build/browser/` plus container images and packages. Run `bash desktop/run build` to refresh the build image after backend or theme changes.
 
 ## Vertical tabs
 
@@ -24,18 +32,18 @@ Scroll over the strip or drag its scrollbar when the list overflows. Switching t
 | Return to the page | Esc |
 | Close tab or window | Ctrl+W or Ctrl+Shift+W |
 
-[LMTabSidebar](../kit/LumenTabSidebar.h) owns the controls, hover delay, keyboard reveal and geometry. Browser owns the tab order and selection. Each tab keeps its own CEF browser and back/forward history. Tabs share the disposable session's cookies. Inactive pages stay alive and can consume memory and CPU.
+[LMTabSidebar](../kit/LumenTabSidebar.h) owns the controls, hover delay, keyboard reveal and geometry. Browser owns the tab order and selection. Each tab keeps its own CEF browser and back/forward history. Tabs share the profile's cookies. Inactive pages stay alive and can consume memory and CPU.
 
-## What the prototype measures
+## Implementation and tests
 
 The GNUstep window, header, tab model, location, status and commands live in [main.m](main.m). [Engine.cc](Engine.cc) owns the CEF clients. It uses off-screen rendering and delivers BGRA pixels to an AppKit bitmap on the main thread. WebGL can use the GPU. Displaying the result still requires a CPU copy. The 10 ms message pump and full-frame image conversion are starting points for profiling. There is no X11 child window.
 
-Run `./lumen browser-test` to build and exercise the browser. Setup fetches the checksummed [MDN WebM example](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/video) once. The test itself uses a private headless compositor, no external network, a local HTTP fixture and the repository's apps page. It checks the native backend, renderer PID isolation and seccomp, video frame delivery, text and clipboard input, HTML selection menus, wheel scrolling, keyboard escape from a page, pointer navigation, renderer loss and reload, hover and pin behavior, site icon changes and fallback, tab switching and closing, scrolling and searching across 31 tabs, compact layout, rejection of a file URL and clean shutdown.
+Run `./lumen browser-test` to build and exercise the browser. Setup fetches the checksummed [MDN WebM example](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/video) once. The test itself uses a private headless compositor, no external network, a local HTTP fixture and the repository's apps page. It checks the native backend, renderer PID isolation and seccomp, video frame delivery, text and clipboard input, HTML selection menus, wheel scrolling, keyboard escape from a page, pointer navigation, renderer loss and reload, hover and pin behavior, site icon changes and fallback, tab switching and closing, scrolling and searching across 31 tabs, compact layout, rejection of a file URL and clean shutdown. It restarts with the disposable test profile to verify site storage and cookies, then checks a new-window link and an external URL in the same native window.
 
-Check local package contents and dependencies with `browser/check-package local build/packages/lumenstep-shell_*.deb`. Use `release` for a regular build and `build/packages-sid/` for Sid.
+Check local package contents and dependencies with `browser/check-package build/packages` or `browser/check-package build/packages-sid`.
 
 The output reports the WebGL renderer, H.264 support and the media time and dropped-frame count at the 30th video callback. The short redraw sample counts AppKit drawing calls during CSS motion and video playback. It cannot measure monitor presentation, input latency or hardware video decoding. Inspect captures and logs in `build/browser/results/`.
 
 ## Limits
 
-One window only. Tab dragging, in-page search and moving tabs to another window remain open. There is no profile management, permission UI, file transfer, password manager, extension support or session recovery. The client blocks new windows, file choosers, downloads and permission grants. It supports ordinary keyboard input and basic editing. IME composition, page accessibility, high-DPI rendering, audio and full browser shortcut coverage remain open. The test uses WebM because this build does not advertise H.264 playback. Confirm codec availability, sandbox behavior and a security update process before considering distribution.
+One window only. Tab dragging, in-page search and moving tabs to another window remain open. There is no profile management, permission UI, file transfer, password manager, extension support or session recovery. User-initiated links requesting new windows open as independent tabs. Scripted popups, file choosers, downloads and permission grants are blocked. It supports ordinary keyboard input and basic editing. IME composition, page accessibility, high-DPI rendering, audio and full browser shortcut coverage remain open. The test uses WebM because this build does not advertise H.264 playback. Confirm codec availability, sandbox behavior and a security update process before considering distribution.

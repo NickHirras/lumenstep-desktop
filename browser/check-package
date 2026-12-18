@@ -1,29 +1,27 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Verify a built shell .deb without installing it, for either Debian suite.
+# Inspect the local packages without installing them on the build machine.
 set -euo pipefail
-mode=${1:?expected local or release}
-package=${2:?expected a lumenstep-shell .deb}
-[[ $mode == local || $mode == release ]]
-[[ $(dpkg-deb -f "$package" Package) == lumenstep-shell ]]
+packages=${1:?path to local packages directory}
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-dpkg-deb -x "$package" "$stage"
-root=$stage/usr/lib/lumenstep
-entry=$root/applications/org.lumenstep.browser.desktop
-depends=$(dpkg-deb -f "$package" Depends)
-recommends=$(dpkg-deb -f "$package" Recommends)
-if [[ $mode == release ]]; then
-    [[ ! -e $entry && ! -e $root/browser ]]
-    [[ $depends != *podman* && $recommends != *fuse-overlayfs* ]]
-    exit 0
-fi
-for dep in podman uidmap slirp4netns curl ca-certificates xz-utils libglib2.0-bin; do
-    [[ ", $depends, " == *", $dep, "* ]] || { echo "Missing dependency $dep" >&2; exit 1; }
+for package in shell browser; do
+    deb=("$packages"/lumenstep-${package}_*.deb)
+    [[ $(dpkg-deb -f "${deb[0]}" Package) == lumenstep-$package ]]
+    deps=$(dpkg-deb -f "${deb[0]}" Depends)
+    [[ $deps != *podman* && $deps != *slirp4netns* ]]
+    dpkg-deb -x "${deb[0]}" "$stage"
 done
-[[ ", $recommends, " == *", fuse-overlayfs, "* ]]
-grep -qx 'Exec=/usr/lib/lumenstep/browser/launch' "$entry"
-if grep -q '^MimeType=' "$entry"; then exit 1; fi
-[[ -x $root/browser/launch ]]
-for f in run build Containerfile session Engine.cc Engine.h main.m; do test -s "$root/browser/$f"; done
-test -s "$root/kit/LumenTabSidebar.inc"
+root=$stage/usr/lib/lumenstep
+app=$root/work/build/browser/LumenBrowser.app
+entry=$stage/usr/share/applications/org.lumenstep.browser.desktop
+[[ ! -e $root/applications/org.lumenstep.browser.desktop ]]
+[[ $deps == *lumenstep-runtime* && $deps == *libnss3* ]]
+grep -qx 'Exec=/usr/lib/lumenstep/launch/browser %u' "$entry"
+grep -q '^MimeType=x-scheme-handler/http;x-scheme-handler/https;' "$entry"
+[[ -x $root/launch/browser && -x $root/work/browser/start-installed && -x $app/LumenBrowser ]]
+[[ ! -e $app/chrome-sandbox ]]
+for f in libcef.so icudtl.dat resources.pak locales/en-US.pak v8_context_snapshot.bin; do
+    test -s "$app/$f"
+done
+if grep -Eq 'podman|labwc|no-sandbox' "$root/work/browser/start-installed"; then exit 1; fi

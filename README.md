@@ -24,7 +24,7 @@ The personal window has network access. Use your host desktop to manage Wi-Fi, s
 
 Run `./lumen desktop` for a disposable Wayland demo with local sample data. The [recorded tour](docs/video/README.md) also uses simulated online accounts to demonstrate Mail, Contacts and Calendar. A line below a Dock icon marks an open window. The active app has a longer line. Press **Super** to launch by name, **Super+F9** to focus the Dock, **Super+F10** for the system menu and **Super+N** for [notifications](docs/notifications.md). Use the window controls to minimize, maximize or close a window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
 
-In [local developer builds](login/README.md#local-developer-upgrades), open **All Apps → Browser (Prototype)**. From a checkout, run `./lumen browser` to try the [Chromium prototype with vertical tabs](browser/README.md) in a separate Wayland window. It has network access and a disposable profile. Use public test pages only. Run `./lumen browser-test` for the isolated walkthrough.
+[LumenStep Browser](browser/README.md) is an optional native Wayland app with searchable vertical tabs. After a [local package build](login/README.md#local-developer-upgrades), install it with `./lumen local-install --extra browser --apply`. Open **All Apps → Browser (LumenStep)** or run `lumen-browser`. Its embedded Chromium engine has no automatic security updates. Use `./lumen browser-test` for the isolated walkthrough.
 
 ## Install the Debian packages
 

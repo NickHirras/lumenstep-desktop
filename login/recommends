@@ -2,8 +2,7 @@
 session=network-manager, wpasupplicant, polkitd, network-manager-applet, nm-connection-editor
 session=pipewire-pulse | pulseaudio, wireplumber
 
-# Optional rootless storage driver for the local Browser launcher.
-shell.local=fuse-overlayfs
+browser.local=libgl1-mesa-dri, libvulkan1, fonts-noto-color-emoji
 
 # Desktop services and common hardware support
 # Prefer our Wayland greeter on a bare system. Respect an existing display manager.

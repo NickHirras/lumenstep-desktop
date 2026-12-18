@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "Engine.h"
+#include <cstdlib>
 #include <map>
 #include "include/cef_app.h"
 #include "include/cef_browser.h"
@@ -19,6 +20,19 @@ bool allowed(const CefString& url) {
     return (scheme == "http" || scheme == "https") && parts.host.length &&
            !parts.username.length && !parts.password.length;
 }
+
+// Chromium forwards subsequent invocations to the owner of this profile.
+// Always handle them here so CEF never creates a separate Chrome window.
+class BrowserApp final : public CefApp, public CefBrowserProcessHandler {
+public:
+    CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
+    bool OnAlreadyRunningAppRelaunch(CefRefPtr<CefCommandLine> args, const CefString&) override {
+        auto url = args->GetSwitchValue("lumen-open");
+        pageOpen(allowed(url) ? url.ToString().c_str() : nullptr);
+        return true;
+    }
+    IMPLEMENT_REFCOUNTING(BrowserApp);
+};
 
 // Keep image decoding in Chromium. A newer icon declaration or main-frame
 // commit retires the previous request, even if its download finishes later.
@@ -147,11 +161,14 @@ public:
         if (active == key) { current = nullptr; active = 0; }
     }
 
-    // The prototype has no trusted UI for these requests.
-    bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString&,
-                       const CefString&, cef_window_open_disposition_t, bool, const CefPopupFeatures&,
+    // Open deliberate link gestures in a native tab without sharing an opener.
+    bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString& url,
+                       const CefString&, cef_window_open_disposition_t, bool gesture, const CefPopupFeatures&,
                        CefWindowInfo&, CefRefPtr<CefClient>&, CefBrowserSettings&,
-                       CefRefPtr<CefDictionaryValue>&, bool*) override { return true; }
+                       CefRefPtr<CefDictionaryValue>&, bool*) override {
+        if (gesture && key == active && allowed(url)) pageOpen(url.ToString().c_str());
+        return true;
+    }
     bool OnRequestMediaAccessPermission(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
             const CefString&, uint32_t, CefRefPtr<CefMediaAccessCallback> cb) override {
         cb->Cancel();
@@ -194,8 +211,20 @@ int engineStart(int argc, char **argv) {
     if (result >= 0) return result;
     CefSettings settings;
     settings.windowless_rendering_enabled = true;
-    CefString(&settings.root_cache_path) = "/tmp/lumen-browser";
-    return CefInitialize(args, settings, nullptr, nullptr) ? -1 : CefGetExitCode();
+    const char *profile = std::getenv("LUMEN_BROWSER_PROFILE");
+    if (!profile || profile[0] != '/') return 1;
+    CefString(&settings.root_cache_path) = profile;
+    CefString(&settings.cache_path) = profile;
+    CefString(&settings.log_file) = std::string(profile) + "/cef.log";
+    if (CefInitialize(args, settings, new BrowserApp, nullptr)) return -1;
+    int code = CefGetExitCode();
+    return code == CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED ? 0 : code;
+}
+
+const char *engineInitialURL() {
+    static const auto url = CefCommandLine::GetGlobalCommandLine()->GetSwitchValue("lumen-open");
+    static const auto text = url.ToString();
+    return allowed(url) ? text.c_str() : nullptr;
 }
 
 bool engineOpen(int key, const char *url) {

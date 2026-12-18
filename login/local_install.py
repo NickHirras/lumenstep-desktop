@@ -191,7 +191,8 @@ def build_rollback_specs(
     installed: dict[str, str],
     target_version: str,
 ) -> list[str]:
-    targets = sorted(pkg for pkg in installed if pkg != ARCHIVE_PACKAGE)
+    # Browser is local-only and can continue using the published runtime.
+    targets = sorted(pkg for pkg in installed if pkg not in (ARCHIVE_PACKAGE, "lumenstep-browser"))
     if not targets:
         raise RuntimeError("No installed lumenstep-* packages found to roll back.")
     return [f"{pkg}={target_version}" for pkg in targets]

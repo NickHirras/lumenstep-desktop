@@ -207,6 +207,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-shell` | Panel, application menus, dock, wallpaper, decorations, screenshot/screencast applet and sample data |
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menus, [AT-SPI accessibility](../DESKTOP.md#native-gnustep) and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | GWorkspace, SimpleAgenda, AddressManager and native LumenMail with GNUMail for local mailboxes |
+| `lumenstep-browser` | Optional native CEF browser in local builds only |
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |
 | `lumenstep-controls`, `-store` | Controls gallery and Store |
 | `lumenstep-greeter` | GNUstep login on Wayland using greetd and the system PAM policy |
@@ -237,7 +238,7 @@ To test work-in-progress changes directly on a Debian workstation already runnin
 ./lumen local-install --apply
 ```
 
-On the build machine, sign back in and open **All Apps → Internet → Browser (Prototype)** to try the [CEF browser](../browser/README.md). This shortcut uses the rootless Podman desktop image you built locally. The local `lumenstep-shell` package depends on Podman, uidmap, slirp4netns, curl, CA certificates and xz-utils, and recommends fuse-overlayfs for rootless storage. The first launch downloads and builds the engine wrapper in a separate cache (about 2 GB). Use public test pages only. Each run starts with a disposable profile. The shortcut registers no URL handlers and is omitted from published packages.
+To install [Browser](../browser/README.md) for the first time, use `./lumen local-install --extra browser --apply` at step 3. Open **All Apps → Internet → Browser (LumenStep)** or run `lumen-browser`. Browser includes its own Chromium engine, runs directly on Wayland and saves site data in your account. The desktop package does not require it. Local builds download a checksummed CEF distribution on the build machine. Ordinary archive releases and rollback leave the separately installed local browser alone.
 
 How it works and useful options:
 
@@ -271,7 +272,7 @@ The debuginfod server supplies symbols for Debian libraries such as GNUstep and 
 
 The installed desktop publishes its light/dark preference, GTK theme and split window button layout (`minimize,maximize:close`) to the account’s shared dconf database. Other desktops using the same keys can see these changes. The session restores the prior GTK theme and button layout on normal logout. GTK 3 and 4 themes live under the session runtime directory and give standard header bar buttons the same symbols as the compositor. Qt 6 uses qt6-gtk-platformtheme to read GTK colors. Applications with their own styles or custom window frames may ignore them.
 
-The GTK portal backend provides the color preference over the standard Settings interface. Browser tests use independent temporary profiles. The packages do not install a browser.
+The GTK portal backend provides the color preference over the standard Settings interface. Browser tests use independent temporary profiles. The published packages do not install a browser.
 
 ## Signed APT updates
 

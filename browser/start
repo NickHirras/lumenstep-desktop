@@ -1,0 +1,23 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+: "${WAYLAND_DISPLAY:?Browser needs a Wayland desktop}"
+umask 077
+export LUMEN_NATIVE=1
+export LUMEN_BROWSER_PROFILE="${XDG_DATA_HOME:-$HOME/.local/share}/lumenstep/browser"
+[[ $LUMEN_BROWSER_PROFILE == /* ]] || exit 1
+mkdir -p "$LUMEN_BROWSER_PROFILE"
+# Keep external URLs separate from Chromium and GNUstep command-line options.
+if (( $# )); then
+    shopt -s nocasematch
+    if (( $# != 1 )) || [[ $1 != http://* && $1 != https://* ]]; then
+        echo 'Usage: lumen-browser [HTTP(S) URL]' >&2
+        exit 2
+    fi
+    set -- "--lumen-open=$1"
+fi
+build=$(cd "$(dirname "$0")/../build" && pwd)
+exec "$build/browser/LumenBrowser.app/LumenBrowser" --ozone-platform=wayland \
+    -GSBackend libgnustep-wayland -GSTheme "$build/Lumen.theme" \
+    -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle "$@"

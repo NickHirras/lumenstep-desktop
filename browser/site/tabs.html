@@ -4,6 +4,7 @@
 <script>
 const n = Number(localStorage.notes || 0) + 1
 localStorage.notes = n
+document.cookie = 'visit=1; Max-Age=600; Path=/'
 history.replaceState(null, '', '/journal/' + n)
 document.title = 'Note ' + n + ' — Field journal'
 </script>
