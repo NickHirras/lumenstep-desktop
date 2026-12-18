@@ -1,12 +1,12 @@
 # LumenStep Human Interface Guidelines
 
-**Version 1.9 · Native Wayland desktop · Design standard**
+**Version 1.10 · Native Wayland desktop · Design standard**
 
 Open two drafts in Mail. Minimize one, switch to Editor, then come back tomorrow on a smaller screen. You should recognize the same draft by name, find the insertion point where you left it and know whether anything was sent. A desktop earns trust in that sequence.
 
-This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. Adoption is ongoing for the shared window list, clipboard history, app scrolling, desktop power commands and recovery requirements. Version 1.9 specifies [interruptible motion](#motion-has-a-destination) for shared controls. Version 1.8 defines [how apps protect work](safety.md) through mistakes, outages and conflicting edits. The HIG defines the experience that the toolkit and developer tools must support. Current APIs and templates can change. HIG version numbers are independent of package releases.
+This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. Adoption is ongoing for the shared window list, clipboard history, app scrolling, desktop power commands and recovery requirements. Version 1.10 defines [window tiling and groups](tiling.md). Version 1.9 specifies [interruptible motion](#motion-has-a-destination) for shared controls. Version 1.8 defines [how apps protect work](safety.md) through mistakes, outages and conflicting edits. The HIG defines the experience that the toolkit and developer tools must support. Current APIs and templates can change. HIG version numbers are independent of package releases.
 
-[Principles and motion](#1-principles-and-motion) · [Window controls](#2-window-controls) · [Dialogs](#3-dialogs-and-feedback) · [Shell](#4-shell-and-compatibility) · [Layouts](#5-app-layouts) · [Continuity](#6-save-and-resume) · [Type and symbols](#7-type-icons-and-cursors) · [Input](#8-input-and-accessibility) · [Tokens](#9-design-tokens) · [Acceptance](#acceptance-tests)
+[Principles and motion](#1-principles-and-motion) · [Window controls](#2-window-controls) · [Window tiling](tiling.md) · [Dialogs](#3-dialogs-and-feedback) · [Shell](#4-shell-and-compatibility) · [Layouts](#5-app-layouts) · [Continuity](#6-save-and-resume) · [Type and symbols](#7-type-icons-and-cursors) · [Input](#8-input-and-accessibility) · [Tokens](#9-design-tokens) · [Acceptance](#acceptance-tests)
 
 **Native app chapters**
 
@@ -103,7 +103,7 @@ Use logical units measured from the top leading corner. Mirror placement for RTL
 
 The title shows the active object and a down chevron. Use the app name when no object exists. Mark dirty documents with a solid 6-unit dot and expose “Modified” to assistive technology. Preserve the extension when shortening a filename in the middle. Reveal the full name on focus and hover. The title opens the same list as the dock, with window commands below it. Secondary click on empty header and Alt+Space open that menu too.
 
-Place app tools after the title, leaving a continuous 48-unit drag region. Move low-priority tools to an overflow menu before shortening the title. At the narrowest size move all app tools to the next row, keep the title selector and preserve the drag region. Empty space drags, double-click toggles maximize. A button acts only on release inside the pressed target. Dragging out cancels. A window control on an inactive window accepts the first click. Never turn a drag into a button click.
+Place app tools after the title, leaving a continuous 48-unit drag region. Move low-priority tools to an overflow menu before shortening the title. At the narrowest size move all app tools to the next row, keep the title selector and preserve the drag region. Empty space drags, double-click toggles maximize. A button acts only on release inside the pressed target. Dragging out cancels. A window control on an inactive window accepts the first click. Never turn a drag into a button click. Hovering over Maximize or Restore reveals [Arrange Windows…](tiling.md). Include the same command in the window menu. A click still toggles maximize.
 
 The key window uses ink, active shadow and a 2-unit accent underline under the title label. Inactive windows use secondary, lighter shadow and no underline. Keep content fully readable. Keyboard focus adds a distinct 2-unit ring with a 2-unit gap. A hovered Close shows the danger glyph on a soft danger wash. For other controls use the ink wash. For a filled primary button darken the fill with black at the same wash fractions. A disabled control has 46% ink, no hover and no activation. Put any explanation in a separate full-contrast label.
 
@@ -407,7 +407,7 @@ For proportional prose use the measured mean advance of a representative localiz
 **Window → Open Beside** compares the selected item with the current view. Expose it in item and tab context menus and [Actions](actions.md). Open one new view on the trailing side and retain the source on the leading side. Request keyboard focus for the new view using the initiating action. If activation is denied, keep focus in the source. Examples include comparing two messages, keeping two folders open and editing opposite ends of the same report.
 
 * **Choose the target.** Use the invoked item or a single selection in a collection. In a document, open another view of the current document. Disable the command for ambiguous selections and single-instance utilities. Ordinary Open still focuses an existing editable file. New Window starts an independent task.
-* **Place the pair.** The compositor splits the available area on the source output equally, honoring each window's measured minimum. Mirror the pair in RTL. If the split needs adjustment, give the constrained window its minimum and the other the balance. Never displace unrelated tiled windows. When the pair cannot fit or placement is unavailable, use a new tab in the source with an accessible explanation. If tabs are unavailable, request normal window placement. Clients never set absolute Wayland coordinates.
+* **Place the pair.** Use the same [tile group and divider](tiling.md#living-with-a-group) as manual placement. Skip the window chooser because the app has supplied both views. The compositor splits the available area on the source output equally, honoring each window's measured minimum. Mirror the pair in RTL. If the split needs adjustment, give the constrained window its minimum and the other the balance. Never displace unrelated tiled windows. When the pair cannot fit or placement is unavailable, use a new tab in the source with an accessible explanation. If tabs are unavailable, request normal window placement. Clients never set absolute Wayland coordinates.
 * **Share content.** One editable document has one model, revision sequence, undo history, dirty state, writer and recovery record. Each view has a stable ID, window and tab position, caret, selection, scroll, zoom, navigation and inspector state. Transform inactive anchors through edits. Never scroll the other view to the active caret. Undo in either view acts on the latest document edit.
 * **Close and recover.** Closing one view preserves work in the others. Ask about unsaved changes only when closing the last view of a dirty file. Closing several views together lists each affected document once. Restore one model with its saved views and [let the shell place them](#shell-responsibilities). A deliberate close removes only the closed view from replay.
 
@@ -486,7 +486,7 @@ Changing away from restore clears the shell checkpoint. Skipping or disabling re
 
 Keep [device continuity](workflows.md#continue-on-another-device) separate from login. The shell owns placement. Store an ordered list of desktop IDs and opaque window IDs, output identity, last unmaximized frame as fractions of the usable work area, maximized/minimized state and last key window. Native apps persist the same opaque IDs with their own tab state and associate them with returning toplevels through the session bridge. Scope each ID to its desktop ID. Keep titles, contents, selections and credentials out of the shell snapshot. Do not persist live surface handles. This requires extending [today's app-level matching](../../desktop/session_restore.py). Never match by title. For clients without IDs, match in app creation order, leave ambiguous windows to normal placement and let the client restore its own content.
 
-Consume the private snapshot before replay to avoid a crash loop. Launch each eligible app once. Do not resurrect dialogs, authentication, capture, camera, hung apps or background jobs. Restore normal geometry first, then maximize, then minimize. Apply final focus once unless the user has already acted. A panel restart rebuilds from live surfaces and never launches the workspace again.
+Consume the private snapshot before replay to avoid a crash loop. Launch each eligible app once. Do not resurrect dialogs, authentication, capture, camera, hung apps or background jobs. Restore normal geometry first, then [tile groups](tiling.md#displays-and-recovery), then maximize, then minimize. Apply final focus once unless the user has already acted. A panel restart rebuilds from live surfaces and never launches the workspace again.
 
 For a new work area compute `x′ = newLeft + (x − oldLeft) × newWidth / oldWidth`, scale width by the same ratio and use heights for y and height. Round once and clamp the entire frame inside the work area. Reflow oversized content. If the display is missing, use the active output. Remember the intended display and return on reconnect unless the user moved or resized the displaced window. Wayland clients request size and acknowledge configure. They do not set global coordinates.
 
@@ -523,13 +523,14 @@ The compositor reserves shell accelerators. In AppKit use the backend's Control-
 | Scope | Binding | Contract |
 | --- | --- | --- |
 | Shell | Super, Super+Space, Super+L | All Apps on unchorded release, next input layout, lock |
-| Shell | Alt+Tab / Alt+Shift+Tab | Cycle windows by recency, release Alt to commit, Escape to cancel |
+| Shell | Alt+Tab / Alt+Shift+Tab | Cycle windows and [tile groups](tiling.md#living-with-a-group) by recency, release Alt to commit, Escape to cancel |
 | Shell | Super+F10, Super+F9 | Focus panel, focus dock. Arrows move, Return opens, Escape returns |
 | Shell | Super+/ | Find [Actions](actions.md) for this selection, app and desktop |
 | Shell | Super+N | Toggle Notifications and [Activities](#activities) |
 | Shell | Super+V | Open Clipboard History |
 | Shell | Print, Ctrl+Shift+Esc | Capture controls, Activity Monitor |
 | Window | Alt+Space, Alt+F4, F11 | Window menu, request whole-window close, toggle full screen |
+| Window | Super+Z | Toggle [Arrange Windows…](tiling.md) for the focused window |
 | Window | Super+Arrow | Tile the focused window against the corresponding edge. Leave Alt+Arrow available to applications |
 | App | F10, Shift+F10 | Focus app menu, open selection context menu |
 | App | Ctrl+N / Ctrl+Shift+N, Ctrl+O | New object / window, Open |
@@ -700,6 +701,7 @@ Use fictional data on private displays. Apply the [quality tiers](native-apps.md
 
 | Exercise | Pass condition |
 | --- | --- |
+| [Arrange windows](tiling.md#acceptance-tests) with pointer and keyboard, resize a shared divider, unplug and reconnect an output | Preview matches placement, limits hold, untouched groups return, unrelated windows and app focus survive cancellation |
 | Toggle a switch and reverse at 50 ms, then repeat with reduced motion | Approximately 0.566 travel before reversal at every refresh rate. No jump, queued toggles or movement after 180 ms from the last command. With reduced motion the thumb is already at the destination |
 | [Edit and recover a calculation](controls.md#expressions-and-result-history). Leave an unfinished expression in a maximized window, allow a checkpoint, then terminate the test process and relaunch. Repeat with an unwritable destination | Preserve expression, caret, keypad mode, preferred History visibility, maximized state and normal size. Failed saves keep a visible retry action. Closing after failure defaults to Cancel. |
 | Toggle Calculator between Scientific and Standard midway through a calculation. Reverse at 110 ms, type, resize and repeat with reduced motion | Display, answer and History stay fixed through the switch. The same digit buttons expand. The selector reverses in place. No stale function can fire. Resizing resolves immediately. Reduced motion shows the final layout without travel. |

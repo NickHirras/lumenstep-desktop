@@ -8,7 +8,7 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell in
 
 [Reinstall, resume development and publish releases](docs/recovery.md) · [Contributor guide](AGENTS.md)
 
-[Human Interface Guidelines v1.9](docs/hig/README.md) · [Design tokens](docs/hig/tokens.json) · [Build an app with LumenKit](kit/README.md) · Design targets for native apps and the shell.
+[Human Interface Guidelines v1.10](docs/hig/README.md) · [Design tokens](docs/hig/tokens.json) · [Build an app with LumenKit](kit/README.md) · Design targets for native apps and the shell.
 
 ## Try it in a window
 
