@@ -163,11 +163,12 @@ waitlog run.log 'selected 2026-12-14, Design sync'
 key Return
 ed=$(editor 'Edit event')
 import -window "$ed" 08-editor.png
+work_before=$(count_log run.log 'Calendar loaded Work')
 type_text 'Design sync revised'
 key Return
 waitlog run.log 'Calendar write accepted'
 expect_write edit 'Design sync revised' 2026-12-14T09:00:00-05:00 2026-12-14T09:45:00-05:00
-n=$(count_log run.log 'Calendar loaded Work'); waitmore run.log 'Calendar loaded Work' $(( n - 1 ))
+waitmore run.log 'Calendar loaded Work' "$work_before"
 xdotool windowfocus "$win"; sleep .4
 sidebar_top
 click 100 735
@@ -284,12 +285,12 @@ key 2; waitlog run.log 'Calendar view: Week' ; sleep .5
 shot 19-week-dark
 click 1233 31
 ed=$(editor 'New event')
-import -window "$ed" 20-editor-dark.png
+timeout 5 import -window "$ed" 20-editor-dark.png
 type_text 'Evening walk'
 set_appearance light; sleep .8
-import -window "$ed" 20a-focused-light.png
+timeout 5 import -window "$ed" 20a-focused-light.png
 set_appearance dark; sleep .8
-import -window "$ed" 20b-focused-dark.png
+timeout 5 import -window "$ed" 20b-focused-dark.png
 # The active field editor should match the other fields after a live switch.
 for mode in light dark; do
     file=$(echo 20?-focused-"$mode".png)
@@ -298,6 +299,18 @@ done
 key Escape
 sleep .5
 xdotool windowfocus "$win"; sleep .3
+# Reusing the field editor after discarding a focused draft used to crash
+# when the theme still had the previous editor's undo session.
+for mode in light dark light dark; do
+    key n
+    ed=$(editor 'New event')
+    type_text 'Discard this draft'
+    set_appearance "$mode"; sleep .4
+    key Escape
+    kill -0 "$app"
+    xdotool windowfocus "$win"; sleep .2
+done
+write_count 5
 set_appearance "${LUMEN_TEST_APPEARANCE:-light}"
 key 1; sleep .4
 kill -0 "$app"

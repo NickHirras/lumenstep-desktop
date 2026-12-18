@@ -34,9 +34,9 @@ args=(--rm --init --network=none --tz=local -v "$out/AgendaDemo.bundle:/opt/Agen
 if [[ $mode == test ]]; then
     mkdir -p "$out/dates"
     podman run "${args[@]}" --tz=America/Toronto -e TZ=America/Toronto -v "$out/dates:/out" "$image" \
-        xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test-dates
+        xvfb-run -a -s '-noreset -screen 0 1440x960x24' bash /demo/test-dates
     exec podman run "${args[@]}" -v "$out:/out" "$image" \
-        xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test
+        xvfb-run -a -s '-noreset -screen 0 1440x960x24' bash /demo/test
 fi
 
 : "${DISPLAY:?Run from an X11 or XWayland session}"

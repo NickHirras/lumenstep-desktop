@@ -23,7 +23,9 @@
 - (id)initWithStartDate:(id)date duration:(int)minutes title:(NSString *)title;
 - (NSSet *)visibleAppointmentsForDay:(id)date;
 - (id)storeForName:(NSString *)name;
+- (void)addStoreNamed:(NSString *)name;
 - (id)storeEnumerator;
+- (NSArray *)allEvents;
 - (id)defaultStore;
 - (void)synchronise;
 - (void)add:(id)event;
@@ -919,8 +921,11 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 
 @interface AgendaSurface : NSView <LMAccessibleCollection> {
     NSMutableArray *undoHistory, *redoHistory;
-    NSMutableDictionary *delivered;
-    NSData *snoozeRevision;
+    NSMutableDictionary *delivered, *snoozes;
+    id activeAlarm;
+#ifdef CALENDAR_TEST_FIXTURES
+    BOOL failNextSync, failTrashCleanup;
+#endif
     NSMenuItem *trashMenu;
     CGFloat side;
     BOOL compact, agendaFocus, changingMode;
@@ -951,6 +956,9 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (id)initWithFrame:(NSRect)frame controller:(id)anApp manager:(id)aManager day:(NSCalendarDate *)day;
 - (void)recordChange:(id)event previous:(NSData *)previous name:(NSString *)name;
 - (void)updateTrash;
+- (BOOL)saveTrash:(NSArray *)entries;
+- (BOOL)replaceLocal:(id)live with:(id)candidate inStore:(id)store;
+- (void)retriggerReminder:(NSDictionary *)request;
 - (void)drawSidebarContent;
 - (NSRect)selectionFrame;
 - (CGFloat)agendaRowHeight:(AgendaItem *)event;
@@ -960,6 +968,8 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (void)layoutModes:(BOOL)animate;
 - (void)editSelected;
 - (void)dismissReminderBanner;
+- (NSArray *)reminderKey:(id)alarm event:(id)event;
+- (void)presentReminder:(id)alarm event:(id)event;
 - (void)clearToast;
 - (void)scrollTimelineToSensibleHour;
 - (void)setCalendar:(AgendaCalendar *)calendar visible:(BOOL)visible;
@@ -1476,7 +1486,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         manager=aManager;
         today=[day retain];
         viewMode=AgendaMonthView;
-        delivered=[NSMutableDictionary new];
+        delivered=[NSMutableDictionary new]; snoozes=[NSMutableDictionary new];
         undoHistory=[NSMutableArray new]; redoHistory=[NSMutableArray new];
         buttons=[NSMutableArray new];
         filterIndex=-1;
@@ -1574,7 +1584,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
     [accounts invalidate];
     [eventEditor close];
     [eventEditor release]; [accounts release]; [toastText release];
-    [snoozeRevision release]; [delivered release];
+    [snoozes release]; [delivered release]; [activeAlarm release];
     [undoHistory release]; [redoHistory release];
     [buttons release]; [today release]; [month release]; [selectedDay release]; [selectedEvent release];
     [activeReminderEvent release]; [activeReminderText release];
@@ -1766,7 +1776,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 }
 
 - (void)clearToast {
-    [toastText release]; toastText=nil;
+    [toastText release]; toastText=nil; toastFailed=NO;
     [self layoutControls];
     [self setNeedsDisplay:YES];
     [timelineView setNeedsDisplay:YES];
@@ -2061,59 +2071,61 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     return list;
 }
 
-- (void)applyReminderMinutes:(NSInteger)minutes toEvent:(AgendaItem *)item {
-    id event=[item event];
-    if (!event || ![[event store] writable] || [event rrule]) return;
-    NSData *before=eventArchive(event);
-    if (minutes<0) {
-        [event setAlarms:[NSArray array]];
-    } else {
-        id alarm=[NSClassFromString(@"Alarm") alarm];
-        [alarm setRelativeTrigger:-(double)minutes*60.0];
-        [event setAlarms:[NSArray arrayWithObject:alarm]];
+- (BOOL)canChangeAlarms:(id)event {
+    if (!event) return NO;
+    if ([event rrule]) {
+        [self closeRemindersPopover];
+        [self showToast:@"Save this occurrence separately before changing its reminder." error:YES];
+        return NO;
     }
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(retriggerReminder:) object:event];
-    if ([activeReminderEvent event]==event) [self dismissReminderBanner];
-    [[event store] update:event];
-    id alarmMgr=[NSClassFromString(@"AlarmManager") globalManager];
-    // AlarmManager observes store updates when enabled. Explicitly replace
-    // any manually scheduled preset too. Never add a second pending alarm.
-    if (alarmMgr && ![alarmMgr alarmsEnabled]) {
-        [alarmMgr removeAlarmsforUID:[event UID]];
-        if (minutes>=0) [alarmMgr setAlarmsForElement:event];
+    if (![[event store] writable] || [[event store] elementWithUID:[event UID]]!=event) {
+        [self showToast:@"This event changed or is read only. Reopen it to check." error:YES];
+        return NO;
     }
-    [manager synchronise];
-    [self recordChange:event previous:before name:@"Change Reminder"];
-    [self showToast:[[event store] modified]?@"Couldn’t write the reminder. Check storage.":
-        minutes<0?@"Reminder removed on this device.":@"Reminder updated on this device." error:[[event store] modified]];
+    return YES;
+}
+
+- (BOOL)changeAlarms:(NSArray *)alarms event:(id)event previous:(NSData *)before {
+    id copy=unarchiveEvent(before);
+    if (!copy || ![eventArchive(event) isEqual:before]) {
+        [self showToast:@"Couldn’t verify the event. Reopen it to check." error:YES]; return NO;
+    }
+    [copy setAlarms:alarms];
+    if (![self replaceLocal:event with:copy inStore:[event store]]) {
+        [self showToast:@"Couldn’t write the reminder. Check storage and try again." error:YES]; return NO;
+    }
+    [self recordChange:copy previous:before name:@"Change Reminder"];
+    [self selectDay:selectedDay event:[AgendaItem localEvent:copy]];
+    [self showToast:[alarms count]?@"Reminder updated on this device.":@"Reminder removed on this device." error:NO];
     [self updateReminderBadge];
     [self setNeedsDisplay:YES];
     [timelineView setNeedsDisplay:YES];
-    CalendarLog(@"Calendar reminder: %@ -> %@",[event summary],minutes<0?@"None":reminderLabelForOffset(-(double)minutes*60.0));
+    return YES;
+}
+
+- (void)applyReminderMinutes:(NSInteger)minutes toEvent:(AgendaItem *)item {
+    id event=[item event];
+    if (![self canChangeAlarms:event]) return;
+    NSArray *alarms=[NSArray array];
+    if (minutes>=0) {
+        id alarm=[NSClassFromString(@"Alarm") alarm];
+        [alarm setRelativeTrigger:-(double)minutes*60.0];
+        alarms=[NSArray arrayWithObject:alarm];
+    }
+    NSString *title=[[[item summary] copy] autorelease];
+    if ([self changeAlarms:alarms event:event previous:eventArchive(event)])
+        CalendarLog(@"Calendar reminder: %@ -> %@",title,minutes<0?@"None":reminderLabelForOffset(-(double)minutes*60.0));
 }
 
 - (void)openCustomAlarmsForSelected:(id)sender {
     id event=[selectedEvent event];
-    if (!event) return;
+    if (![self canChangeAlarms:event]) return;
     [self closeRemindersPopover];
     NSData *before=eventArchive(event);
-    NSArray *edited=[NSClassFromString(@"AlarmEditor") editAlarms:[event alarms]];
-    if (edited) {
-        [event setAlarms:edited];
-        [[event store] update:event];
-        id alarmMgr=[NSClassFromString(@"AlarmManager") globalManager];
-        if (alarmMgr && ![alarmMgr alarmsEnabled]) {
-            [alarmMgr removeAlarmsforUID:[event UID]];
-            [alarmMgr setAlarmsForElement:event];
-        }
-        [self recordChange:event previous:before name:@"Change Alarms"];
-        [manager synchronise];
-        [self updateReminderBadge];
-        [self setNeedsDisplay:YES];
-        [timelineView setNeedsDisplay:YES];
-        CalendarLog(@"Calendar reminder updated via editor: %@ (%lu alarms)",
-            [event summary],(unsigned long)[[event alarms] count]);
-    }
+    id draft=unarchiveEvent(before);
+    if (!draft) { [self showToast:@"Couldn’t copy this event. Reopen it to check." error:YES]; return; }
+    NSArray *edited=[NSClassFromString(@"AlarmEditor") editAlarms:[draft alarms]];
+    if (edited) [self changeAlarms:edited event:event previous:before];
 }
 
 - (void)toggleRemindersPopover:(id)sender {
@@ -2137,19 +2149,28 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         return;
     }
     id alarm=[note object];
-    id ev=[alarm respondsToSelector:@selector(element)]?[alarm element]:alarm;
-    if (![ev isKindOfClass:NSClassFromString(@"Event")] || [[ev store] elementWithUID:[ev UID]]!=ev) return;
-    if (ev!=alarm) {
-        if ([[ev alarms] indexOfObjectIdenticalTo:alarm]==NSNotFound) return;
-        NSString *key=[NSString stringWithFormat:@"%@/%@/%@",[ev store],[ev UID],isoMoment([[ev startDate] calendarDate])];
-        NSMutableSet *consumed=[delivered objectForKey:key];
-        if ([consumed containsObject:alarm]) return;
-        if (!consumed) {
-            consumed=[NSMutableSet set];
-            [delivered setObject:consumed forKey:key];
-        }
-        [consumed addObject:alarm];
-    }
+    // Alarm.element is a non-owning link. Establish membership by identity
+    // before messaging an event that may already have been deleted.
+    if (![alarm isKindOfClass:NSClassFromString(@"Alarm")]) return;
+    id ev=[alarm element];
+    if (!ev || [[manager allEvents] indexOfObjectIdenticalTo:ev]==NSNotFound ||
+        [[ev store] elementWithUID:[ev UID]]!=ev || [[ev alarms] indexOfObjectIdenticalTo:alarm]==NSNotFound) return;
+    // SimpleAgenda has no activation date for a recurring relative alarm.
+    // Only a detached instance carries a verifiable start for that alert.
+    if ([ev rrule] && ![alarm isAbsoluteTrigger]) return;
+    NSArray *key=[self reminderKey:alarm event:ev];
+    if ([delivered objectForKey:key]) return;
+    [delivered setObject:alarm forKey:key];
+    [self presentReminder:alarm event:ev];
+}
+
+- (NSArray *)reminderKey:(id)alarm event:(id)event {
+    return [NSArray arrayWithObjects:[[event store] description],[event UID],isoMoment([[event startDate] calendarDate]),
+        [NSValue valueWithPointer:alarm],nil];
+}
+
+- (void)presentReminder:(id)alarm event:(id)ev {
+    [activeAlarm release]; activeAlarm=[alarm retain];
     AgendaItem *item=[AgendaItem localEvent:ev];
     [activeReminderEvent release];
     activeReminderEvent=[item retain];
@@ -2161,6 +2182,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)dismissReminderBanner {
+    [activeAlarm release]; activeAlarm=nil;
     [activeReminderEvent release]; activeReminderEvent=nil;
     [activeReminderText release]; activeReminderText=nil;
     [self layoutControls];
@@ -2168,23 +2190,27 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)snoozeReminderBanner {
-    if (activeReminderEvent) {
-        id ev=[[activeReminderEvent event] retain];
-        [self dismissReminderBanner];
-        [snoozeRevision release]; snoozeRevision=[eventArchive(ev) retain];
-        [self performSelector:@selector(retriggerReminder:) withObject:ev afterDelay:300.0];
-        [ev release];
-        CalendarLog(@"Calendar reminder snoozed 5m");
-    }
+    id event=[activeReminderEvent event];
+    NSData *revision=eventArchive(event);
+    if (!revision || !activeAlarm) return;
+    NSArray *key=[self reminderKey:activeAlarm event:event];
+    NSDictionary *request=[NSDictionary dictionaryWithObjectsAndKeys:key,@"key",event,@"event",
+        activeAlarm,@"alarm",revision,@"revision",nil];
+    [snoozes setObject:request forKey:key];
+    [self dismissReminderBanner];
+    [self performSelector:@selector(retriggerReminder:) withObject:request afterDelay:300.0];
+    CalendarLog(@"Calendar reminder snoozed 5m");
 }
 
-- (void)retriggerReminder:(id)ev {
-    if (![snoozeRevision isEqual:eventArchive(ev)]) return;
-    [snoozeRevision release]; snoozeRevision=nil;
-    [self reminderFired:[NSNotification notificationWithName:@"SAEventReminderWillRun" object:ev]];
+- (void)retriggerReminder:(NSDictionary *)request {
+    NSArray *key=[request objectForKey:@"key"];
+    if ([snoozes objectForKey:key]!=request) return;
+    id event=[request objectForKey:@"event"], alarm=[request objectForKey:@"alarm"];
+    [snoozes removeObjectForKey:key];
+    if ([[event store] elementWithUID:[event UID]]!=event || ![[request objectForKey:@"revision"] isEqual:eventArchive(event)] ||
+        [[event alarms] indexOfObjectIdenticalTo:alarm]==NSNotFound) return;
+    [self presentReminder:alarm event:event];
 }
-
-// ---- Create, edit and delete ----
 
 - (void)newEventAtMinute:(NSInteger)minute {
     if ([self usesOnlineEditor]) { [self presentEditorFor:nil day:selectedDay minute:minute]; return; }
@@ -2208,7 +2234,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
 - (void)editorClosed:(AgendaEventEditor *)editor {
     if (eventEditor!=editor) return;
-    [eventEditor release]; eventEditor=nil;
+    [eventEditor autorelease]; eventEditor=nil;
     [[self window] makeKeyAndOrderFront:nil];
     [[self window] makeFirstResponder:self];
 }
@@ -2219,8 +2245,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     id event=[[NSClassFromString(@"Event") alloc] initWithStartDate:agendaDate(start,!allDay) duration:minutes title:title];
     [event setAllDay:allDay];
     [event setLocation:location?:@""];
-    [calendar->store add:event];
-    [manager synchronise];
+    if (![self replaceLocal:nil with:event inStore:calendar->store]) { [event release]; return NO; }
     [self recordChange:event previous:nil name:@"Create Event"];
     [self selectDay:midnight(start) event:[AgendaItem localEvent:event]];
     [event release];
@@ -4040,21 +4065,25 @@ static void installAppointmentDialogHook(void) {
 - (void)bringToFront { [window makeKeyAndOrderFront:nil]; }
 
 - (void)close {
-    if (!window) return;
+    // A real close tears down the shared field editor's undo session.
+    // Merely hiding the window leaves that session pointing at a dead view.
+    if (window) [window close];
+}
+
+- (void)windowWillClose:(NSNotification *)note {
+    if ([note object]!=window) return;
     NSWindow *closing=window;
     window=nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [closing setDelegate:nil];
+    [startDayField setDelegate:nil]; [endDayField setDelegate:nil];
+    [closing makeFirstResponder:nil];
+    [closing endEditingFor:nil];
     [[LMLifetime shared] retireWindow:closing];
-    [closing orderOut:nil];
     [closing autorelease];
     AgendaSurface *owner=surface;
     surface=nil;
     [owner editorClosed:self];
-}
-
-- (void)windowWillClose:(NSNotification *)note {
-    [self close];
 }
 
 - (BOOL)windowShouldClose:(id)sender { return !saving; }
@@ -4169,22 +4198,25 @@ static void installAppointmentDialogHook(void) {
                 (detach && [target->store elementWithUID:exceptionID])) {
                 [self setBusy:NO message:@"The event changed or repeats. Your draft is still here." failed:YES]; return;
             }
+            id original=detach?nil:ev;
+            ev=unarchiveEvent(baseLocal);
+            if (!ev) { [self setBusy:NO message:@"Couldn’t copy this event." failed:YES]; return; }
             if (detach) {
-                ev=unarchiveEvent(baseLocal);
-                if (!ev) { [self setBusy:NO message:@"Couldn’t copy the occurrence." failed:YES]; return; }
                 [ev setUID:exceptionID]; [ev setRRule:nil];
+                // Absolute alarms belong to the parent, never duplicate them.
+                NSMutableArray *relative=[NSMutableArray array];
+                for (id alarm in [ev alarms]) if (![alarm isAbsoluteTrigger]) [relative addObject:alarm];
+                [ev setAlarms:relative];
             }
             [ev setSummary:title]; [ev setLocation:location]; [ev setStartDate:agendaDate(local,!allDay)];
             [ev setAllDay:allDay]; [(NSObject *)ev setDuration:minutes];
-            if (detach) [target->store add:ev]; else [target->store update:ev];
-            [[surface manager] synchronise];
+            if (![surface replaceLocal:original with:ev inStore:target->store]) {
+                [self setBusy:NO message:@"Couldn’t save. Check storage and retry this draft." failed:YES]; return;
+            }
             [surface recordChange:ev previous:detach?nil:baseLocal name:detach?@"Edit Occurrence":@"Edit Event"];
             [surface selectDay:midnight(local) event:[AgendaItem localEvent:ev]];
         } else if (![surface createLocalEventIn:target title:title start:local minutes:minutes allDay:allDay location:location]) {
             [self setBusy:NO message:@"The calendar could not store this event." failed:YES]; return;
-        }
-        if ([target->store modified]) {
-            [self setBusy:NO message:@"The event is in memory only. Check storage before closing." failed:YES]; return;
         }
         [self rememberZone:start forItem:[surface selectedEvent]];
         [self close]; return;
@@ -4270,6 +4302,8 @@ static void installAppointmentDialogHook(void) {
             id ev=[[NSClassFromString(@"Event") alloc] initWithStartDate:agendaDate(atDate(today,12,11,0),YES)
                 duration:60 title:@"Five sessions"];
             [ev setUID:@"sample-series"];
+            id alarm=[NSClassFromString(@"Alarm") alarm];
+            [alarm setRelativeTrigger:-900]; [ev addAlarm:alarm];
             [ev setRRule:[[[NSClassFromString(@"RecurrenceRule") alloc] initWithFrequency:3 count:5] autorelease]];
             [store add:ev]; [manager synchronise]; [ev release];
         }
@@ -4294,6 +4328,7 @@ static void installAppointmentDialogHook(void) {
 #ifdef CALENDAR_TEST_FIXTURES
     if (getenv("LUMEN_CALENDAR_ALARM_TEST")) [surface testReminders];
     if (getenv("LUMEN_CALENDAR_SERIES")) {
+        [surface testSeriesAlarm];
         for (NSInteger i=-2;i<=2;i++) {
             NSArray *events=[surface eventsOn:shift(today,0,i)];
             CalendarLog(@"Series day %ld count %lu: %@",(long)i+3,(unsigned long)[events count],[[events firstObject] summary]);

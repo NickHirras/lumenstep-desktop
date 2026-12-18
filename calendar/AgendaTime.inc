@@ -50,7 +50,8 @@
     NSTextField *field=start?startDayField:endDayField;
     NSString *label=start?@"Start":@"End";
     [window makeFirstResponder:field];
-    if (!LMParseCivilDay([field stringValue]) || [allDayButton state]==NSOnState)
+    NSCalendarDate *day=LMParseCivilDay([field stringValue]);
+    if (!day || [day yearOfCommonEra]<1900 || [day yearOfCommonEra]>2200 || [allDayButton state]==NSOnState)
         return [NSString stringWithFormat:@"%@ date must be in 1900–2200. Try 2026-12-14.",label];
     if ([[self matches:start] count]==2) {
         [window makeFirstResponder:start?startFold:endFold];

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <sys/stat.h>
+
 // LocalStore already archives Event with NSKeyedArchiver. Keep the complete
 // model, including recurrence, notes and alarms, outside SimpleAgenda's store
 // discovery directory. Never archive service objects or restore through a hub.
@@ -21,16 +23,76 @@ static id unarchiveEvent(NSData *data) {
     return nil;
 }
 
+// Both the original and its alarms remain intact until the candidate has
+// been written. History, selection and manual alarm scheduling commit last.
+- (BOOL)replaceLocal:(id)live with:(id)candidate inStore:(id)store {
+    NSString *uid=[live UID]?:[candidate UID];
+    if (![store isKindOfClass:NSClassFromString(@"LocalStore")] || ![store writable] || ![uid length] ||
+        [store elementWithUID:uid]!=live || (candidate && ![[candidate UID] isEqual:uid])) return NO;
+    [[live retain] autorelease];
+    if (live) [store remove:live];
+    if (candidate) [store add:candidate];
+#ifdef CALENDAR_TEST_FIXTURES
+    if (failNextSync) failNextSync=NO;
+    else
+#endif
+    [manager synchronise];
+    if ([store modified]) {
+        if (candidate) [store remove:candidate];
+        if (live) [store add:live];
+        // LocalStore writes events before tasks. Repair a partial write too.
+        [manager synchronise];
+        if (live) [self selectDay:selectedDay event:[AgendaItem localEvent:live]];
+        return NO;
+    }
+    if (live) {
+        if ([activeReminderEvent event]==live) [self dismissReminderBanner];
+        for (NSDictionary *request in [snoozes allValues]) if ([request objectForKey:@"event"]==live) {
+            [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(retriggerReminder:) object:request];
+            [snoozes removeObjectForKey:[request objectForKey:@"key"]];
+        }
+        for (id alarm in [live alarms]) [delivered removeObjectForKey:[self reminderKey:alarm event:live]];
+    }
+    id scheduler=[NSClassFromString(@"AlarmManager") globalManager];
+    if (scheduler && ![scheduler alarmsEnabled]) {
+        [scheduler removeAlarmsforUID:uid];
+        if (candidate && [candidate hasAlarms]) [scheduler setAlarmsForElement:candidate];
+    }
+    return YES;
+}
+
+static const NSUInteger trashLimit=16*1024*1024;
+static BOOL expiredEntry(NSDictionary *entry) {
+    return [[entry objectForKey:@"deleted"] timeIntervalSinceNow]<=-30*24*60*60;
+}
+
 - (NSArray *)trashEntries {
-    NSData *data=[NSData dataWithContentsOfFile:calendarStatePath(@"Trash.plist")];
-    if (!data) return [NSArray array];
+    NSString *path=calendarStatePath(@"Trash.plist");
+    struct stat info;
+    if (lstat([path fileSystemRepresentation],&info)!=0) return errno==ENOENT?[NSArray array]:nil;
+    if (!S_ISREG(info.st_mode) || info.st_size<=0 || info.st_size>trashLimit) return nil;
+    NSData *data=[NSData dataWithContentsOfFile:path];
+    if (!data) return nil;
     NSDictionary *saved=[NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
     NSArray *rows=[saved isKindOfClass:[NSDictionary class]]?[saved objectForKey:@"items"]:nil;
-    return [rows isKindOfClass:[NSArray class]]?rows:nil;
+    if (![rows isKindOfClass:[NSArray class]]) return nil;
+    NSMutableArray *keep=[NSMutableArray array];
+    for (NSDictionary *row in rows) {
+        if (![row isKindOfClass:[NSDictionary class]] || ![[row objectForKey:@"deleted"] isKindOfClass:[NSDate class]] ||
+            ![[row objectForKey:@"before"] isKindOfClass:[NSData class]] || ![[row objectForKey:@"after"] isKindOfClass:[NSData class]]) return nil;
+        for (NSString *key in [NSArray arrayWithObjects:@"store",@"uid",@"title",@"name",@"token",nil])
+            if (![[row objectForKey:key] isKindOfClass:[NSString class]]) return nil;
+        if (!expiredEntry(row)) [keep addObject:row];
+    }
+    if ([keep count]!=[rows count] && ![self saveTrash:keep]) return nil;
+    return keep;
 }
 
 - (BOOL)saveTrash:(NSArray *)entries {
-    LMCheckpoint *file=[[[LMCheckpoint alloc] initWithPath:calendarStatePath(@"Trash.plist") byteLimit:16*1024*1024] autorelease];
+#ifdef CALENDAR_TEST_FIXTURES
+    if (failTrashCleanup) { failTrashCleanup=NO; return NO; }
+#endif
+    LMCheckpoint *file=[[[LMCheckpoint alloc] initWithPath:calendarStatePath(@"Trash.plist") byteLimit:trashLimit] autorelease];
     return [file flush:[NSDictionary dictionaryWithObject:entries forKey:@"items"]];
 }
 
@@ -59,15 +121,9 @@ static id unarchiveEvent(NSData *data) {
     if (![self saveTrash:[old arrayByAddingObject:entry]]) {
         [self showToast:@"Couldn’t save to Trash. Check storage and try again." error:YES]; return NO;
     }
-    [event retain];
-    [store remove:event];
-    [manager synchronise];
-    if ([store modified]) {
-        [store add:event];
-        [event release];
+    if (![self replaceLocal:event with:nil inStore:store]) {
         [self showToast:@"Calendar could not save the deletion. A copy remains in Trash." error:YES]; return NO;
     }
-    [event release];
     [undoHistory addObject:entry]; [redoHistory removeAllObjects];
     [self showToast:@"Event moved to Trash. Undo with Ctrl+Z." error:NO];
     return YES;
@@ -75,7 +131,24 @@ static id unarchiveEvent(NSData *data) {
 
 - (BOOL)applyHistory:(NSDictionary *)change reverse:(BOOL)reverse {
     NSString *uid=[change objectForKey:@"uid"];
-    id store=[manager storeForName:[change objectForKey:@"store"]];
+    NSString *storeName=[change objectForKey:@"store"];
+    id store=[manager storeForName:storeName];
+    // The launcher omits empty stores. A calendar whose last event is in
+    // Trash may need to be reopened, but never recreate a missing file.
+    if (!store && reverse && [change objectForKey:@"token"] && [storeName length] &&
+        [storeName isEqual:[storeName lastPathComponent]]) {
+        NSDictionary *config=[[NSUserDefaults standardUserDefaults] dictionaryForKey:storeName];
+        NSString *path=[[NSHomeDirectory() stringByAppendingPathComponent:@"GNUstep/Library/SimpleAgenda"]
+            stringByAppendingPathComponent:storeName];
+        struct stat info;
+        if ([[config objectForKey:@"storeClass"] isEqual:@"LocalStore"] &&
+            [[config objectForKey:@"storeFilename"] isEqual:storeName] &&
+            lstat([path fileSystemRepresentation],&info)==0 && S_ISREG(info.st_mode) &&
+            [[NSFileManager defaultManager] isReadableFileAtPath:path]) {
+            [manager addStoreNamed:storeName];
+            store=[manager storeForName:storeName];
+        }
+    }
     NSData *expected=[change objectForKey:reverse?@"after":@"before"];
     NSData *replacement=[change objectForKey:reverse?@"before":@"after"];
     id live=[store elementWithUID:uid];
@@ -88,21 +161,17 @@ static id unarchiveEvent(NSData *data) {
         [self showToast:@"Couldn’t read the saved event. The original copy was kept." error:YES]; return NO;
     }
     NSString *token=[change objectForKey:@"token"];
-    NSArray *entries=[self trashEntries];
-    if (token && (!entries || (!reverse && ![self saveTrash:[entries arrayByAddingObject:change]]))) {
+    NSArray *entries=token?[self trashEntries]:nil;
+    if (token && (expiredEntry(change) || (reverse && entries && ![entries containsObject:change]))) {
+        [self showToast:@"This Trash copy expired or was removed." error:YES]; return NO;
+    }
+    if (token && (!entries || (!reverse && ![entries containsObject:change] && ![self saveTrash:[entries arrayByAddingObject:change]]))) {
         [self showToast:@"Trash is unavailable. Check storage and try again." error:YES]; return NO;
     }
-    [live retain];
-    if (live) [store remove:live];
-    if (restored) [store add:restored];
-    [manager synchronise];
-    if ([store modified]) {
-        if (restored) [store remove:restored];
-        if (live) [store add:live];
-        [live release];
+    if (![self replaceLocal:live with:restored inStore:store]) {
         [self showToast:@"Couldn’t save the change. Check storage before retrying." error:YES]; return NO;
     }
-    [live release];
+    [self clearToast];
     if (token && reverse) {
         NSMutableArray *keep=[NSMutableArray array];
         for (NSDictionary *row in entries) if (![[row objectForKey:@"token"] isEqual:token]) [keep addObject:row];
@@ -125,7 +194,6 @@ static id unarchiveEvent(NSData *data) {
     if ([self applyHistory:change reverse:reverse]) {
         [self updateTrash];
         [to addObject:change]; [from removeLastObject];
-        if (!toastFailed) [self clearToast];
     }
 }
 - (void)undoEvent:(id)sender { [self historyBack:YES]; }
@@ -137,21 +205,24 @@ static id unarchiveEvent(NSData *data) {
             [undoHistory removeObject:entry];
             [self updateTrash];
             [redoHistory removeAllObjects];
-            [self showToast:@"Event restored on this device." error:NO];
+            if (!toastFailed) [self showToast:@"Event restored on this device." error:NO];
         }
         return;
     }
+    [self showToast:@"Trash copy unavailable. Check storage and reopen Trash." error:YES];
+    [self updateTrash];
 }
 
 - (void)updateTrash {
     NSMenu *menu=[[[NSMenu alloc] initWithTitle:@"Trash"] autorelease];
-    for (NSDictionary *entry in [[self trashEntries] reverseObjectEnumerator]) {
+    NSArray *entries=[self trashEntries];
+    for (NSDictionary *entry in [entries reverseObjectEnumerator]) {
         NSString *title=[NSString stringWithFormat:@"Restore %@ — %@ · %@",[entry objectForKey:@"title"],
             [entry objectForKey:@"store"],[NSDateFormatter localizedStringFromDate:[entry objectForKey:@"deleted"]
                 dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle]];
         NSMenuItem *action=(id)[menu addItemWithTitle:title action:@selector(restoreEvent:) keyEquivalent:@""];
         [action setTarget:self]; [action setRepresentedObject:[entry objectForKey:@"token"]];
     }
-    if (![menu numberOfItems]) [menu addItemWithTitle:@"Trash is empty" action:NULL keyEquivalent:@""];
+    if (![menu numberOfItems]) [menu addItemWithTitle:entries?@"Trash is empty":@"Trash unavailable — check storage" action:NULL keyEquivalent:@""];
     [trashMenu setSubmenu:menu];
 }
