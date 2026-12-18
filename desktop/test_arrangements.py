@@ -94,6 +94,77 @@ def run():
         return state()
 
     point(500, 300)
+    for name, op, offset in [('CSD', 'csd', 18), ('SSD', 'create', -16)]:
+        initial = client(name, op)[name]['placement']
+        x, y = initial[3] + 280, initial[4] + 32 + offset
+        point(x, y)
+        point('down')
+        point(x+20, y)
+        point(1598, 250, .04)
+        state()
+        assert not panel, panel
+        point(1603, 250, .06)
+        state()
+        assert not panel, panel
+        time.sleep(.32)
+        state()
+        assert panel and panel['output'] == 'HEADLESS-2', (initial, state(), panel)
+        point(800, 260)
+        state()
+        assert not panel
+        point(8, 8)
+        state()
+        assert panel and panel['choices'][0]['name'] == 'Quarters, top left'
+        key('-k', 'Escape')
+        point('up')
+        assert state()[name]['placement'] == initial
+        client(name, 'close')
+    print('Client and compositor frame drag, seam dwell, corner and Escape passed')
+
+    client('Occupant')
+    key('-M', 'logo', '-k', 'Left', '-m', 'logo')
+    # A disabled top-palette cell cancels the move. A second drag
+    # commits the actual preview instead of the default maximize.
+    initial = client('Drag', 'csd')['Drag']['placement']
+    for disabled in (True, False):
+        x, y = initial[3] + 280, initial[4] + 50
+        point(x, y)
+        point('down')
+        point(x+22, y)
+        point(720, 3, .35)
+        state()
+        assert panel and panel['choices'][panel['selected']]['name'].startswith('Maximize')
+        target = 'Side by side, left' if disabled else 'Side by side, right'
+        cell = next(c for c in panel['choices'] if c['name'] == target)
+        assert bool(cell['error']) is disabled, cell
+        a, b, w, h = cell['hit']
+        point(a+w//2, b+h//2)
+        point('up')
+        placed = state()['Drag']
+        if disabled:
+            assert placed['placement'] == initial and 'tile' not in placed, placed
+        else:
+            assert placed['tile'][1:3] == [0, 1]
+            # The placement is work-area relative, the preview output relative.
+            x, y, w, h = placed['client']
+            assert [x, y+32, w, h] == cell['frame'], placed
+    client('Drag', 'close')
+    client('Occupant', 'close')
+    print('Top palette, disabled drop rollback and preview commit passed')
+
+    client('Physical')
+    sock.sendall(b'tile_rtl 1\n')
+    key('-M', 'logo', '-k', 'z', '-m', 'logo')
+    assert panel['choices'][panel['selected']]['name'] == 'Side by side, right'
+    key('-k', 'Left')
+    assert panel['choices'][panel['selected']]['name'] == 'Side by side, left'
+    key('-k', 'Escape')
+    for direction, layout, cell in [('Up',1,0), ('Right',0,1), ('Down',1,1), ('Left',0,0)]:
+        assert key('-M', 'logo', '-k', direction, '-m', 'logo')['Physical']['tile'][1:3] == [layout, cell]
+    sock.sendall(b'tile_rtl 0\n')
+    client('Physical', 'close')
+    print('RTL reading order, arrows and physical halves passed')
+
     client('A')
     client('B')
     key('-M', 'alt', '-k', 'Left', '-m', 'alt')
@@ -102,6 +173,11 @@ def run():
     assert panel and panel['offer'] and panel['choices'][0]['name'] == 'A', panel
     pair = key('-k', 'Tab', '-k', 'Return')
     assert pair['B']['tile'][0] == pair['A']['tile'][0]
+    for minimized in (True, False):
+        sock.sendall(f"minimize_view {pair['B']['id']}\n".encode())
+        time.sleep(.2)
+        assert state()['B']['minimized'] is minimized
+        assert state()['B']['tile'] == pair['B']['tile']
     client('C', 'csd')
     trio = choose('Quarters, bottom right')
     assert trio['C']['tile'][0] != trio['A']['tile'][0]
@@ -119,6 +195,23 @@ def run():
     print('Mixed-layout vacancy, occupied split clamp and undo passed')
     for name in 'ABC':
         client(name, 'close')
+
+    client('Offer')
+    client('Owner')
+    key('-M', 'logo', '-k', 'Left', '-m', 'logo')
+    assert panel and panel['offer']
+    delivered = key('-k', 'a')
+    assert not panel and Path('/tmp/key').read_text() == '97'
+    assert delivered['Owner']['focused'] and delivered['Owner']['tile']
+    key('-k', 'F10')
+    key('-M', 'logo', '-k', 'Left', '-m', 'logo')
+    key('-k', 'Tab', '-k', 'Return')
+    assert all(w.get('tile') for w in state().values())
+    assert all('tile' not in w for w in key('-k', 'F10').values())
+    client('Owner', 'close')
+    client('Offer', 'close')
+    print('Offer dismissal, application typing and complete placement undo passed')
+
     def restore(name, label, layout, cell, split=3000000):
         w = state()[name]
         args = [w['id'], *w['placement'], 0, 0, label, layout, cell, split, 4000000, 3000000]

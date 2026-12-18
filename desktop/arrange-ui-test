@@ -1,0 +1,169 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Source the inner test from desktop/test to share its virtual seat helpers.
+set -euo pipefail
+if [[ ${1:-} != session ]]; then
+    cd "$(dirname "$0")/.."
+    for mode in native mixed appkit; do
+        out=$PWD/build/arrange-$mode
+        mkdir -p "$out"
+        rm -f "$out/passed"
+        opts=()
+        if [[ $mode != mixed ]]; then opts+=(-e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland); fi
+        if [[ $mode == appkit ]]; then opts+=(-e LUMEN_SHELL_UI=appkit -e LUMEN_REDUCED_MOTION=1); fi
+        podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+            -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless \
+            -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION_TEST=1 -e LUMEN_FAMILY_TEST=1 -e LUMEN_ARRANGE_TEST=1 -e LUMEN_SESSION=1 "${opts[@]}" \
+            -v "$PWD/desktop:/desktop:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+            -v "$out:/out" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+            mkdir -m700 "$XDG_RUNTIME_DIR"
+            python3 /desktop/decorations.py
+            cp -r /desktop/config "$XDG_RUNTIME_DIR/input-config"
+            mkdir -p "$HOME"/GNUstep/Library
+            cp /seed/FieldNotes.rtf /desktop/FieldNotes.md /tmp
+            compositor=/opt/lumen/labwc-xwayland
+            if [[ -n ${LUMEN_NATIVE:-} ]]; then compositor=/opt/lumen/labwc-native; fi
+            LD_LIBRARY_PATH=/opt/lumen timeout 80 dbus-run-session -- "$compositor" \
+                -C "$XDG_RUNTIME_DIR/input-config" -S "bash /desktop/session" 2>/out/labwc.log'
+        test -s "$out/passed" || { tail -35 "$out/labwc.log"; exit 1; }
+        cat "$out/passed"
+    done
+    exit
+fi
+
+shot() {
+    sleep .4
+    grim "/out/$1.png"
+    cp "$XDG_RUNTIME_DIR/lumen-windows" "/out/$1.json"
+}
+window_menu() {
+    wtype -M alt -k space -m alt
+    sleep .2
+    for ((i=0; i<$1; i++)); do wtype -k Down; done
+    wtype -k Return
+    sleep .2
+}
+
+if [[ -n ${LUMEN_NATIVE:-} ]]; then
+    if command -v orca >/dev/null && command -v Xvfb >/dev/null && [[ -z ${LUMEN_SHELL_UI:-} ]]; then
+        Xvfb :72 -screen 0 800x600x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
+        sleep .3
+        DISPLAY=:72 orca --debug-file=/out/orca-debug --disable=speech,braille --no-setup >/out/orca.log 2>&1 &
+        reader=$!
+    fi
+    native_launch GWorkspace
+    # The hover surface must not steal Maximize or Restore.
+    point 301 204
+    shot hover-start
+    click 301 204
+    shot maximize
+    click 56 66
+    shot restore
+    native_launch LumenEditor
+else
+    launch 641 GWorkspace
+    launch 903 LumenEditor
+fi
+shot start
+if [[ -n ${LUMEN_NATIVE:-} ]]; then
+    window_menu 4
+    shot menu
+    wtype -k Escape
+fi
+wtype -M logo -k z -m logo
+shot palette
+wtype -k Return
+shot offer
+expect_active LumenEditor
+wtype -k Tab -s 180 -k Return
+shot pair
+expect_active GWorkspace
+point 800 540
+echo down >&3; sleep .1; point 820 540; echo up >&3
+shot resize
+window_menu 5
+wtype -k Left
+shot divider
+wtype -k Return
+window_menu 7
+shot undo
+point 876 62
+shot hover
+wtype -k Escape
+point 670 62
+echo down >&3; sleep .08; point 682 62; point 700 180; point 720 2
+shot top
+wtype -k Escape; echo up >&3
+shot cancel
+mousepad >/out/mousepad.log 2>&1 &
+expect_active mousepad
+sleep .4
+wtype -M alt -k Tab -s 1200 -k Down -s 1100 -k Right -m alt &
+job=$!
+shot group
+sleep .8
+shot members
+wait "$job"
+shot back
+expect_active GWorkspace
+if [[ -n ${reader:-} ]]; then
+    kill -0 "$reader"
+    grep -q "Changing locus of focus .*to .button: 'Side by side, left'" /out/orca-debug
+    grep -q "Changing locus of focus .*to .button: 'Files'" /out/orca-debug
+fi
+if [[ -n ${LUMEN_NATIVE:-} ]]; then
+    echo Calendar >/out/launch
+    expect_active SimpleAgenda
+    sleep .6
+    shot calendar-start
+    wlr-randr --output HEADLESS-1 --scale 1.5
+    sleep 1
+    shot calendar-shrink
+    wlr-randr --output HEADLESS-1 --scale 1
+    sleep .6
+    shot calendar-restore
+    if [[ -z ${LUMEN_SHELL_UI:-} ]]; then
+        click 70 17
+        click 100 155
+        grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
+        env -u DISPLAY QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=gtk3 featherpad /tmp/FieldNotes.md >/out/featherpad.log 2>&1 &
+        expect_active featherpad
+        sleep .5
+        wtype -M logo -k z -m logo
+        shot dark
+        wtype -k Return
+        shot qt
+        wtype -k Escape
+    fi
+fi
+python3 - <<'PY'
+import json, os
+from pathlib import Path
+from PIL import Image
+def windows(name):
+    return {w['app_id']:w for w in json.loads(Path('/out',name+'.json').read_text())}
+def split(name):
+    w = windows(name)
+    a, b = w['LumenEditor'], w['GWorkspace']
+    assert a['x'] == 0 and a['width'] == b['x'] and b['x']+b['width'] == 1600, w
+    assert a['y'] == b['y'] and a['height'] == b['height']
+    return a['width']
+assert split('pair') == 800
+assert split('resize') > 800
+assert split('divider') == split('resize')-8
+assert split('undo') == split('cancel') == split('resize')
+assert windows('pair')['GWorkspace']['active'] and not windows('pair')['LumenEditor']['active']
+if os.getenv('LUMEN_NATIVE'):
+    assert windows('maximize')['GWorkspace']['width'] == 1600
+    assert windows('restore')['GWorkspace']['width'] == windows('start')['GWorkspace']['width']
+    if not os.getenv('LUMEN_SHELL_UI'):
+        assert windows('qt')['featherpad']['width'] == 800
+    pixels = Image.open('/out/pair.png').convert('RGB')
+    def underline(left):
+        return sum(b-r > 100 for r, g, b in pixels.crop((left,75,left+30,82)).getdata())
+    assert underline(80) == 0 and underline(880) >= 30
+    original, small, restored = [windows('calendar-'+n)['SimpleAgenda'] for n in ('start','shrink','restore')]
+    assert small['x']+small['width'] <= 1067 and small['y']+small['height'] <= 667, small
+    assert all(original[k] == restored[k] for k in ('x','y','width','height'))
+PY
+echo "Verified arrangement palette, placement, group divider, undo, drag cancellation and switching" >/out/passed

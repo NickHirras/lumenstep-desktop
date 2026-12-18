@@ -241,9 +241,25 @@ The Lumen GNUstep theme supplies shared Open and Save panels with resizable colu
 
 ### Unified window headers
 
-Floating windows have rounded corners that square off when maximized. Minimize and Maximize sit on the left. Close sits at the opposite end of the header in Controls and Calculator, and at the end of the title area in older unified toolbars such as Files. Click a minimized app in the dock to bring it back. The active title has an accent underline. Background windows have muted controls and lighter shadows.
+Floating windows have rounded corners that square off when tiled or maximized. Minimize and Maximize sit on the left. Close sits at the opposite end of the header in Controls and Calculator, and at the end of the title area in older unified toolbars such as Files. Click a minimized app in the dock to bring it back. The active title has an accent underline. Background windows have muted controls and lighter shadows.
 
 Drag an empty part of the header to move a window or double-click to toggle maximization. Click the title and chevron, right-click the header or press **Alt+Space** to open the window menu. In the mixed session, **F10** toggles the local AppKit command bar on unified windows. Standalone app launches use the host desktop’s window frames.
+
+### Arrange windows
+
+Press **Super+Left**, **Right**, **Up** or **Down** to place the focused window in that half of the screen. Alt+Arrow stays with the app. Drag a header to a side, the bottom, a corner or the top for a preview. The top edge maximizes. Pause at a shared display edge to snap there.
+
+Press **Super+Z** or choose **Alt+Space → Arrange Windows…** to see layouts that fit. You can also pause over a LumenStep Maximize or Restore button or hold a moving window at the top of the display. Use Tab or Shift+Tab to change layouts and the arrow keys to change cells. Press Return or release a dragged header over a cell to place the window. Escape during a move returns it to its starting frame.
+
+The next empty cell may offer other open windows on this display. Click one or press Tab, use the arrows and press Return. Escape dismisses the offer and keeps the placement. You can also just continue working. **Open Beside** pairs its two windows directly.
+
+* Drag a shared edge to resize the group. With **Alt+Space → Resize Divider**, Tab selects a divider and arrows move it in steps of eight. Hold Shift for single steps. Return accepts and Escape cancels.
+* **Alt+Tab** brings visible group members forward together. While holding Alt, press Down to enter the group, Left or Right to select one window and Up to return. Use an individual window to minimize or close it.
+* Pull a header away or choose **Alt+Space → Untile** to return to a floating window. **Undo Arrangement** in the same menu reverses the last placement and its companion choices or the last divider adjustment when all affected windows can return safely.
+
+The compositor fits the outer frames between the panel and dock. If a display shrinks, it keeps valid tiles and fits oversized floating windows as far as their minimum sizes allow. After a display reconnects, windows you moved in the meantime stay where you put them. Session restoration skips ambiguous group matches.
+
+The [arrangement guidelines](docs/hig/tiling.md) cover the interaction and geometry rules. With the desktop image and theme built, run `bash desktop/arrange-test`, `bash desktop/arrange-ui-test` and `bash desktop/beside-test`. Set `LUMEN_TEST_IMAGE` to use a private desktop image. These tests use disposable headless sessions. The UI test writes captures under `build/arrange-*` and checks screen reader focus when Orca and Xvfb are installed.
 
 ### Session controls
 

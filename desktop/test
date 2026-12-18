@@ -53,6 +53,7 @@ native_launch() {
     done
     return 1
 }
+if [[ -n ${LUMEN_ARRANGE_TEST:-} ]]; then source /desktop/arrange-ui-test session; exit 0; fi
 if [[ -n ${LUMEN_NATIVE:-} ]]; then
     test -z "${DISPLAY:-}"
     test ! -x /usr/bin/Xwayland

@@ -22,6 +22,10 @@ if [[ ${1:-} != session ]]; then
 <labwc_config>
   <theme><name>LumenStep</name></theme>
   <margin top="32" bottom="68"/>
+  <keyboard>
+    <keybind key="F9"><action name="ResizeDivider"/></keybind>
+    <keybind key="F10"><action name="UndoArrangement"/></keybind>
+  </keyboard>
   <windowRules>
     <windowRule title="Target"><action name="MoveToOutput" output="HEADLESS-2"/></windowRule>
     <windowRule title="Neighbor"><action name="SnapToEdge" direction="left"/></windowRule>
@@ -51,6 +55,7 @@ def windows():
     sock.sendall(b"session_windows\n")
     for line in lines:
         msg = json.loads(line)
+        assert msg["type"] != "arrange" or not msg.get("offer"), msg
         if msg["type"] == "session":
             return {w["title"]: w for w in msg["windows"] if w["app_id"] == "Probe"}
     raise RuntimeError("lost compositor")
@@ -79,6 +84,15 @@ def check(name, source, target, width, **options):
             assert (a[3], b[3]) == ((1400 - width, 0) if "RTL" in options else (0, width))
             assert (a[5], b[5]) == (width, 1400 - width)
             assert a[4] + a[6] == b[4] + b[6] == 800
+            if name == "equal":
+                subprocess.run(["wtype", "-k", "F9", "-k", "Right", "-k", "Return"], check=True)
+                time.sleep(.12)
+                adjusted = windows()
+                assert adjusted["Source"]["client"][2] == adjusted["Target"]["client"][0] == width + 8
+                subprocess.run(["wtype", "-k", "F10"], check=True)
+                time.sleep(.12)
+                restored = windows()
+                assert restored["Source"]["client"][2] == restored["Target"]["client"][0] == width
             subprocess.run(["grim", "-o", "HEADLESS-1", "/out/" + name + ".png"], check=True)
         else:
             assert answer == ("1 0" if "GROW" in options else "0 0")
