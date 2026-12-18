@@ -96,6 +96,37 @@ static void capture(NSString *name) {
 - (BOOL)writeSelectionToPasteboard:(NSPasteboard *)board types:(NSArray *)types { return NO; }
 @end
 
+// Force a collision without relying on an allocator reusing a dead editor.
+@interface EqualEditor : NSTextView
+@end
+@implementation EqualEditor
+- (NSUInteger)hash { return 17; }
+- (BOOL)isEqual:(id)other { return [other isKindOfClass:[EqualEditor class]]; }
+@end
+
+static void fieldSessions(void) {
+    NSTextField *field = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    NSTextView *a = [[[EqualEditor alloc] initWithFrame:NSMakeRect(0,0,100,30)] autorelease];
+    NSTextView *b = [[[EqualEditor alloc] initWithFrame:NSMakeRect(0,30,100,30)] autorelease];
+    for (NSTextView *editor in [NSArray arrayWithObjects:a,b,nil]) {
+        [editor setFieldEditor:YES];
+        [editor setDelegate:(id)field];
+        [[window contentView] addSubview:editor];
+    }
+    NSUndoManager *first = [[[a undoManager] retain] autorelease];
+    NSUndoManager *second = [b undoManager];
+    assert([first isKindOfClass:NSClassFromString(@"LMFieldUndo")]);
+    assert(second && first != second);
+    // A panel may disappear without ending editing or closing the window.
+    // Reattach the same editor to exercise reuse of exactly the same address.
+    [a removeFromSuperview];
+    [[window contentView] addSubview:a];
+    assert([a undoManager] && first != [a undoManager]);
+    assert(second == [b undoManager]);
+    [b removeFromSuperview];
+    [a removeFromSuperview];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -266,6 +297,7 @@ int main(void) {
     assert([item(@"Copy") isEnabled] && [item(@"Select All") isEnabled] && !item(@"Paste"));
     key(27,0);
     assert([window firstResponder] == document);
+    fieldSessions();
     [window close];
     [pool drain];
     return 0;

@@ -707,12 +707,16 @@ static BOOL extendText(NSTextView *editor, unichar c, BOOL control) {
 @interface LMFieldUndo : NSUndoManager {
     NSTextView *editor; // Session identity only. The window owns its field editor.
 }
++ (void)detach:(NSTextView *)view;
+- (void)end:(NSNotification *)note;
 @end
 @implementation LMFieldUndo
 static NSMutableDictionary *fieldHistories;
 + (NSUndoManager *)historyFor:(NSTextView *)view {
     if (![view window] || ![view delegate] || protectedEditor(view)) return nil;
-    NSValue *key = [NSValue valueWithNonretainedObject:view];
+    // GNUstep compares nonretained-object keys by messaging their referents.
+    // A field session needs pointer identity, even during editor teardown.
+    NSValue *key = [NSValue valueWithPointer:view];
     if (!fieldHistories) fieldHistories = [NSMutableDictionary new];
     LMFieldUndo *history = [fieldHistories objectForKey:key];
     if (!history) {
@@ -725,9 +729,13 @@ static NSMutableDictionary *fieldHistories;
     }
     return history;
 }
++ (void)detach:(NSTextView *)view {
+    if ([fieldHistories count])
+        [[fieldHistories objectForKey:[NSValue valueWithPointer:view]] end:nil];
+}
 - (void)end:(NSNotification *)note {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [fieldHistories removeObjectForKey:[NSValue valueWithNonretainedObject:editor]];
+    [fieldHistories removeObjectForKey:[NSValue valueWithPointer:editor]];
 }
 @end
 
@@ -1272,7 +1280,7 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
 // Loading the theme explicitly after GNUstep has already activated it can
 // make overriddenMethod:for: return the override itself. Keep the initial IMP.
 static IMP applicationSendEvent, buttonDrawTitle, buttonDrawImage, buttonCellSize, fieldBackground;
-static IMP textMouseDown, textUndoManager, textCopy, textCut;
+static IMP textMouseDown, textUndoManager, textCopy, textCut, textDidMoveToWindow;
 @implementation LumenTheme
 - (void)lumenOpenMenuFrom:(NSView *)source {
     NSWindow *window = [source window];
@@ -1290,8 +1298,15 @@ static IMP textMouseDown, textUndoManager, textCopy, textCut;
     if (self != [LumenTheme class]) return;
     textMouseDown = [NSTextView instanceMethodForSelector:@selector(mouseDown:)];
     textUndoManager = [NSTextView instanceMethodForSelector:@selector(undoManager)];
+    textDidMoveToWindow = [NSTextView instanceMethodForSelector:@selector(viewDidMoveToWindow)];
     textCopy = [NSTextView instanceMethodForSelector:@selector(copy:)];
     textCut = [NSTextView instanceMethodForSelector:@selector(cut:)];
+}
+
+- (void)_overrideNSTextViewMethod_viewDidMoveToWindow {
+    ((void (*)(id,SEL))textDidMoveToWindow)(self, @selector(viewDidMoveToWindow));
+    // Discarded panels can detach editors without ending editing or closing.
+    if (![(NSTextView *)self window]) [LMFieldUndo detach:(NSTextView *)self];
 }
 
 - (NSUndoManager *)_overrideNSTextViewMethod_undoManager {
