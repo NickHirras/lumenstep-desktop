@@ -48,6 +48,18 @@ class InputTests(unittest.TestCase):
             self.assertEqual(tree.findtext(f'.//device[@category="{cat}"]/{name}'),expected)
 
     @patch('input_devices.reload_compositor')
+    def test_arrows_reach_navigation_views(self, reload):
+        self.profile.change('mouse.speed', 70)
+        keyboard = ET.parse(self.profile.config/'rc.xml').find('keyboard')
+        # A later <default/> would reinstall MoveToEdge after the overrides.
+        bindings = list(keyboard)
+        defaults = max(i for i, node in enumerate(bindings) if node.tag == 'default')
+        for arrow in ('Left', 'Right', 'Up', 'Down'):
+            matches = [node for node in bindings[defaults+1:] if node.get('key') == 'A-' + arrow]
+            self.assertTrue(matches, arrow)
+            self.assertEqual([action.get('name') for action in matches[-1].findall('action')], ['None'])
+
+    @patch('input_devices.reload_compositor')
     def test_dark_decorations_survive_input_changes(self, reload):
         runtime = self.home / 'first'
         set_dark(runtime, True)

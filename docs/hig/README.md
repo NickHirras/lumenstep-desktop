@@ -530,10 +530,11 @@ The compositor reserves shell accelerators. In AppKit use the backend's Control-
 | Shell | Super+V | Open Clipboard History |
 | Shell | Print, Ctrl+Shift+Esc | Capture controls, Activity Monitor |
 | Window | Alt+Space, Alt+F4, F11 | Window menu, request whole-window close, toggle full screen |
+| Window | Super+Arrow | Tile the focused window against the corresponding edge. Leave Alt+Arrow available to applications |
 | App | F10, Shift+F10 | Focus app menu, open selection context menu |
 | App | Ctrl+N / Ctrl+Shift+N, Ctrl+O | New object / window, Open |
 | App | Ctrl+P | Print… in apps with printable content |
-| Navigation | Ctrl+L, Alt+Left / Alt+Right | Edit location, Back / Forward in navigation views outside text editing |
+| Navigation | Ctrl+L, Alt+Left / Alt+Right, Alt+Up | Edit location, go Back / Forward, go to the parent in a hierarchy outside text editing |
 | App | Ctrl+S / Ctrl+Shift+S, Ctrl+Comma | Save / Save As, Settings |
 | App | Ctrl+W, Ctrl+Shift+W, Ctrl+Q | [Close tab or window, Close Window, Quit](#purposeful-lifetime) |
 | Selection | Ctrl+Z / Ctrl+Shift+Z, Ctrl+X/C/V/A | Undo / Redo, Cut, Copy, Paste, Select All |
@@ -749,6 +750,7 @@ Use each row as an end-to-end check. Run it by keyboard with Orca and repeat wit
 | Native app and exercise | Pass condition |
 | --- | --- |
 | **Files.** Select A, C and E by keyboard. Switch to a grid, right-click C and Cut. Replace the clipboard. Repeat the move and disconnect after two items. Change the last destination before retrying | First Cut leaves all three sources. In Activity two moves are complete and one failed. Retry touches only the third, rechecks the collision and requires fresh consent for replacement |
+| **Files [Favorites](controls.md#sidebar-favorites).** Upgrade with a duplicate pin and two folders with the same name. Reorder one by keyboard, remove a default and restart. Remove all, restart again and restore defaults | One ordered list contains both distinct folders and no duplicate. The saved order and removals survive. An intentionally empty list stays empty until restored. Locations, open folders and contents stay intact |
 | **Calendar.** Edit the third occurrence of five. Try a missing local time and a repeated time. Send an update to two guests. Only the second fails. Reschedule a reminder during cooldown | The nonexistent time stays editable. The repeated time offers both offsets. Only one occurrence changes. Retry targets only the second guest. Only the new verified reminder can bypass cooldown, once |
 | **Photos.** Fit a 6000 × 4000 image in 900 × 600, resize the viewport to 600 × 400, zoom in one step. Adjust exposure in 100 increments during one drag. Interrupt a replacement export. Lose a print acknowledgement | 15%, 10%, 11%. One Undo reverts the drag. The previous export and editable original survive. Check Queue is available and reopening submits nothing |
 | **Mail and Contacts.** Edit a contact while the source changes. Choose between two identical recipient names. Cancel reauthentication. Queue a message offline and relaunch online. Lose the acknowledgement after explicit resume | Both contact revisions survive. The chosen address and account persist. No automatic send on launch, sign-in or reconnect after the uncertain result. Check Sent stays available |

@@ -12,6 +12,12 @@
   <windowSwitcher show="yes" preview="no" outlines="no"/>
   <keyboard>
     <default/>
+    <!-- Release labwc's MoveToEdge shortcuts to the focused app.
+         Super+Arrow retains the compositor's SnapToEdge bindings. -->
+    <keybind key="A-Left"><action name="None"/></keybind>
+    <keybind key="A-Right"><action name="None"/></keybind>
+    <keybind key="A-Up"><action name="None"/></keybind>
+    <keybind key="A-Down"><action name="None"/></keybind>
     <keybind key="Super_L" onRelease="yes"><action name="Execute" command="/usr/lib/lumenstep/show-apps"/></keybind>
     <keybind key="Super_R" onRelease="yes"><action name="Execute" command="/usr/lib/lumenstep/show-apps"/></keybind>
     <keybind key="W-l"><action name="Execute" command="/usr/lib/lumenstep/lock"/></keybind>

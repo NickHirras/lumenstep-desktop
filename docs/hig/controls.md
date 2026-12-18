@@ -102,6 +102,14 @@ Escape first unwinds suggestions or composition, then exits search. Clearing col
 * In embedded content, the host reserves F6 and Shift+F6 to traverse regions, tab switching and window commands. A page cannot trap these shortcuts. Return to the last valid focus inside each region. Ordinary typing stays in the focused editor. Announce the active document when switching tabs.
 * Restore per-tab order, navigation position and viewport anchor. Keep private tabs and sensitive form data out of history and recovery. Restore entries requiring submission, live capture or a fresh grant to an inactive return page with an explicit next action. Never replay the original request on startup.
 
+### Sidebar Favorites
+
+Use one **Favorites** list for shortcuts. Seed it once on first use. People can add, remove and reorder every entry, including the defaults. Append a new shortcut once. Distinguish destinations by identity and show enough context to tell equal names apart. Keep system destinations and mounted services under **Locations**. Removing a shortcut leaves the destination, current view and mount intact.
+
+Offer **Add to Favorites** and **Remove from Favorites** on the target. Provide **Move Favorite Up** and **Move Favorite Down** through the same context menu by pointer and Shift+F10. Keep focus on the moved shortcut and announce its new position. When dragging, show an insertion line for a shortcut and an outlined destination for a content transfer. Escape cancels either gesture.
+
+Save the order across windows and restarts. Treat an empty saved list as intentional. Keep **Restore Default Favorites** available even then. It appends missing defaults in their original order and preserves the existing list. An offline destination keeps its place and shows its unavailable state. On upgrade, append prior custom pins once in saved order, skipping destinations already present. Never repeat migration after someone removes a shortcut.
+
 ### Document bars
 
 A document bar is a set of named controls. Give every action its own focus target and expose its enabled and selected states. In compact layouts fold related commands into a labeled menu. Keep the current document and the way back visible. F6 moves between regions. Inside a bar Tab traverses controls. In the document it retains its editing behavior.
