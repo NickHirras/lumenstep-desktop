@@ -2,7 +2,6 @@
 /* Included in osd.c, next to the private shell connection. Only the
  * compositor chooses targets. Delayed work retains IDs, never views. */
 #include <linux/input-event-codes.h>
-#include <time.h>
 #include <limits.h>
 #include "common/mem.h"
 
@@ -28,6 +27,9 @@ eligible(struct view *v)
 			|| view_contains_window_type(v, NET_WM_WINDOW_TYPE_DIALOG)
 			|| view_has_strut_partial(v) || v->visible_on_all_workspaces
 			|| window_rules_get_property(v, "fixedPosition") == LAB_PROP_TRUE) return false;
+	struct view_size_hints hints = view_get_size_hints(v);
+	if (hints.min_width > 0 && hints.min_width == hints.max_width
+			&& hints.min_height > 0 && hints.min_height == hints.max_height) return false;
 	struct view *child;
 	wl_list_for_each(child, &v->server->views, link) {
 		if (child != v && child->mapped && !child->minimized
@@ -130,7 +132,7 @@ check_tile(struct view *v, struct output *out, struct tile t, struct wlr_box *fr
 {
 	struct wlr_box area = output_usable_area_in_layout_coords(out);
 	*frame = tile_box(t, area);
-	if (t.layout == THIRDS && area.width < 3 * LMLayoutCompactMin) return "Display too narrow";
+	if (t.layout == THIRDS && !t.group && area.width < 3 * LMLayoutCompactMin) return "Display too narrow";
 	const char *err = size_error(v, client_box(v, *frame, t.layout == FULL));
 	if (err || t.layout == FULL) return err;
 	return occupied(v,out,frame,NULL) ? "Occupied" : NULL;
@@ -334,18 +336,25 @@ static unsigned edge_output;
 static bool palette_entered;
 
 static void
-dismiss(void)
+close_overlay(bool committed)
 {
 	if (delay) {
 		wl_event_source_remove(delay);
 		delay = NULL;
 	}
 	if (ui.mode) {
-		const char msg[] = "{\"type\":\"arrange\"}\n";
-		lumen_switcher_send_raw(msg, sizeof(msg) - 1);
+		const char *msg = committed ? "{\"type\":\"arrange\",\"commit\":true}\n"
+			: "{\"type\":\"arrange\"}\n";
+		lumen_switcher_send_raw(msg, strlen(msg));
 	}
 	ui = (struct arrangement){.index = -1};
 	hover_id = 0;
+}
+
+static void
+dismiss(void)
+{
+	close_overlay(false);
 }
 
 void
@@ -356,6 +365,12 @@ tile_reset(void)
 	resize.n = 0;
 	edge_target = -1;
 	palette_entered = false;
+}
+
+void
+tile_focus_changed(struct view *v)
+{
+	if (ui.mode == OFFER && (!v || ui.owner != v->lumen_id)) dismiss();
 }
 
 void
@@ -415,7 +430,15 @@ present(struct server *s, const char *status)
 		buf_add(&b, ",\"frame\":");
 		add_box(&b, c.frame, origin);
 		buf_add(&b, ",\"error\":");
-		lumen_buf_add_json_str(&b, c.error ?: "");
+		struct view *v = tile_view(s, ui.owner);
+		if (v && c.error && (!strcmp(c.error, "Needs more width") || !strcmp(c.error, "Needs more height"))) {
+			struct view_size_hints hints = view_get_size_hints(v);
+			bool width = !strcmp(c.error, "Needs more width");
+			buf_add_fmt(&b, "\"Window needs %d units of %s\"", width ? hints.min_width : hints.min_height,
+				width ? "width" : "height");
+		} else {
+			lumen_buf_add_json_str(&b, c.error ?: "");
+		}
 		struct view *candidate = tile_view(s, c.candidate);
 		if (candidate) {
 			buf_add(&b, ",\"app\":");
@@ -429,8 +452,8 @@ present(struct server *s, const char *status)
 		buf_add_char(&b, '}');
 	}
 	buf_add_fmt(&b, "],\"radius\":%d,\"spring\":%g,\"settle\":%g,\"popover\":%g,\"dismiss\":%g,"
-		"\"wash\":[%g,%g]}\n", LMRadiusOverlay, LMSpringFrequency, LMSpringSettleMs,
-		LMMotionPopover.milliseconds, LMMotionDismiss.milliseconds,
+		"\"reorder\":%g,\"wash\":[%g,%g]}\n", LMRadiusOverlay, LMSpringFrequency, LMSpringSettleMs,
+		LMMotionPopover.milliseconds, LMMotionDismiss.milliseconds, LMMotionReorder.milliseconds,
 		LMAccentSelectionLight, LMAccentSelectionDark);
 	lumen_switcher_send_raw(b.data, b.len);
 	buf_reset(&b);
@@ -454,9 +477,10 @@ palette(struct view *v, struct output *out, enum tile_mode mode)
 	struct wlr_box area = output_usable_area_in_layout_coords(out);
 	bool allowed = eligible(v);
 	int unit = LMSizeTouchTarget + LMSpace1, gap = LMSpace3, pad = LMSpace3;
+	if (area.width < 2 * (3*unit + gap) || area.height < 3*(2*unit + gap) + 2*pad + LMSizeTarget)
+		unit = LMSizeTarget + LMSpace1;
 	int height = unit * 2, x = pad, y = pad, width = 0;
-	for (int k = 0; allowed && k < LAYOUTS; ++k) {
-		int l = tile_rtl ? LAYOUTS - 1 - k : k;
+	for (int l = 0; allowed && l < LAYOUTS; ++l) {
 		int w = (l == THIRDS || l == NARROW || l == WIDE ? 3 : 2) * unit;
 		int start = ui.count;
 		bool any = false;
@@ -489,6 +513,18 @@ palette(struct view *v, struct output *out, enum tile_mode mode)
 		x += w + gap;
 	}
 	if (!ui.count) width = MIN(360, area.width);
+	if (tile_rtl) {
+		/* Mirror the order of layouts, keeping every cell physical. */
+		for (int i = 0; i < ui.count; ) {
+			int first = i, left = width, right = 0;
+			while (i < ui.count && ui.choices[i].tile.layout == ui.choices[first].tile.layout) {
+				struct wlr_box hit = ui.choices[i++].hit;
+				left = MIN(left,hit.x);
+				right = MAX(right,hit.x+hit.width);
+			}
+			for (int j = first; j < i; ++j) ui.choices[j].hit.x += width-left-right;
+		}
+	}
 	int h = y + (ui.count ? height : 0) + pad + LMSizeTarget;
 	int left = mode == HOVER ? anchor_x - 2 * pad : area.x + (area.width - width) / 2;
 	int top = mode == HOVER ? anchor_y + LMSizeTarget : area.y + pad;
@@ -558,10 +594,15 @@ commit(struct server *s, struct choice c)
 				|| owner->tile.group != c.tile.group))
 			|| check_tile(v, out, c.tile, &frame) || !wlr_box_equal(&frame, &c.frame)) return false;
 	struct transaction *undo = workspace_undo(s);
+	if (!c.candidate && visible_tile(v) && c.tile.group == v->tile.group
+			&& c.tile.cell == v->tile.cell && c.tile.layout == v->tile.layout) {
+		dismiss();
+		return true;
+	}
 	if (!c.candidate) undo->n = 0;
 	remember(undo, v);
 	if (!c.tile.group) c.tile.group = ++next_group;
-	dismiss();
+	close_overlay(true);
 	assign(v, out, c.tile, frame);
 	seal(undo, s);
 	desktop_focus_view(v, true);
@@ -705,7 +746,7 @@ tile_action(struct view *v, int action)
 		undo->n = 0;
 		view_invalidate_last_layout_geometry(v);
 		view_set_untiled(v);
-		view_restore_to(v, v->natural_geometry);
+		view_apply_natural_geometry(v);
 	}
 	if (action == 3 && can_undo(s)) {
 		for (int i = 0; i < undo->n; ++i) restore_snapshot(s, undo->before[i]);
@@ -721,8 +762,8 @@ navigate(struct server *s, int dx, int dy, int tab)
 	if (ui.index < 0 || tab || ui.mode == OFFER) {
 		int step = tab ?: (dx ?: dy * (ui.mode == OFFER ? ui.columns : 1));
 		for (int j = 1; j <= ui.count; ++j) {
-			int i = (MAX(0, ui.index) + (ui.index < 0 ? 0 : j*step) + ui.count*ui.count) % ui.count;
-			if (ui.index < 0) i = step < 0 ? ui.count-j : j-1;
+			int i = ui.index < 0 ? (step < 0 ? ui.count-j : j-1)
+				: (ui.index + (j*step)%ui.count + ui.count)%ui.count;
 			if (ui.choices[i].error) continue;
 			if (ui.index >= 0 && ui.mode != OFFER &&
 					ui.choices[i].tile.layout == ui.choices[ui.index].tile.layout) continue;
@@ -777,6 +818,7 @@ tile_key(struct server *s, uint32_t sym, uint32_t mods)
 		if (!commit(s,c)) dismiss();
 		return true;
 	}
+	if (ui.mode == POINTER_RESIZE && sym != XKB_KEY_Escape) return false;
 	if (!ui.mode && !hover_id) return false;
 	struct view *owner = tile_view(s, ui.owner);
 	if (sym == XKB_KEY_Escape) {
@@ -785,7 +827,7 @@ tile_key(struct server *s, uint32_t sym, uint32_t mods)
 		dismiss();
 		return true;
 	}
-	if (ui.mode == DIVIDER && visible_tile(owner)) {
+	if (ui.mode == DIVIDER && visible_tile(owner) && !(mods & ~WLR_MODIFIER_SHIFT)) {
 		int axes = shared_axes(owner, false);
 		if (tab && axes) {
 			do {
@@ -807,7 +849,7 @@ tile_key(struct server *s, uint32_t sym, uint32_t mods)
 		dismiss();
 		return true;
 	}
-	if (ui.mode == PALETTE || (ui.mode == OFFER && (tab || ui.entered))) {
+	if (!(mods & ~WLR_MODIFIER_SHIFT) && (ui.mode == PALETTE || (ui.mode == OFFER && (tab || ui.entered)))) {
 		if (tab || dx || dy) {
 			ui.entered = true;
 			navigate(s, dx, dy, tab);
@@ -930,7 +972,16 @@ tile_drop(struct view *v)
 			restore_snapshot(s,moving);
 			dismiss();
 		}
-	} else dismiss();
+	} else {
+		dismiss();
+		/* Preserve the user's free position but keep a reachable header. */
+		if (view_is_floating(v) && output_is_usable(v->output)) {
+			struct wlr_box area = output_usable_area_in_layout_coords(v->output);
+			struct border m = ssd_thickness(v);
+			int y = MAX(area.y + m.top, MIN(v->pending.y, area.y + area.height - LMSizeTarget));
+			if (y != v->pending.y) view_move(v,v->pending.x,y);
+		}
+	}
 	moving.id = 0;
 	return true;
 }

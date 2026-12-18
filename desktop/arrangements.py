@@ -44,12 +44,8 @@ class PaletteAccessible(Gtk.WindowAccessible):
 class PaletteWindow(Gtk.Window):
     navigating = False
 
-    def do_get_accessible(self):
-        if not hasattr(self, 'palette_accessible'):
-            self.palette_accessible = PaletteAccessible()
-            self.palette_accessible.set_widget(self)
-            self.palette_accessible.set_role(Atk.Role.FRAME)
-        return self.palette_accessible
+
+PaletteWindow.set_accessible_type(PaletteAccessible)
 
 
 class CellAccessible(Gtk.ButtonAccessible):
@@ -61,12 +57,10 @@ class CellAccessible(Gtk.ButtonAccessible):
 
 
 class CellButton(Gtk.Button):
-    def do_get_accessible(self):
-        if not hasattr(self, 'cell_accessible'):
-            self.cell_accessible = CellAccessible()
-            self.cell_accessible.set_widget(self)
-            self.cell_accessible.set_role(Atk.Role.PUSH_BUTTON)
-        return self.cell_accessible
+    selected = False
+
+
+CellButton.set_accessible_type(CellAccessible)
 
 
 class Arrangements:
@@ -78,23 +72,37 @@ class Arrangements:
         Layer.set_exclusive_zone(self.window, -1)
         self.window.set_app_paintable(True)
         self.window.set_title('Arrange Windows')
-        self.window.connect('realize', lambda w: w.input_shape_combine_region(cairo.Region()))
+        # The layer surface is created on map. Set the GDK input region
+        # then as well, otherwise the first commit can reset it to full.
+        for signal in ('realize', 'map'):
+            self.window.connect(signal, self.click_through)
         self.fixed = Gtk.Fixed()
         self.window.add(self.fixed)
         self.fixed.connect_after('draw', self.draw)
         self.buttons = []
         self.message = self.target = self.frame = None
-        self.tick = self.closing = self.signature = None
+        self.tick = self.closing = self.signature = self.settling = None
         self.status = Gtk.Label()
         self.status.get_accessible().set_role(Atk.Role.STATUSBAR)
         self.status.set_opacity(0)
         self.fixed.put(self.status, 0, 0)
+
+    @staticmethod
+    def click_through(window):
+        empty = cairo.Region()
+        window.input_shape_combine_region(empty)
+        window.get_window().input_shape_combine_region(empty, 0, 0)
 
     def update(self, msg):
         now = time.monotonic()
         if not msg.get('output'):
             if self.message and self.animate:
                 self.closing = now
+                if msg.get('commit') and self.frame:
+                    # Keep the last visible outline across a follow-up offer.
+                    # The actual frame has already moved in the compositor.
+                    self.settling = (now, self.frame, self.target)
+                    self.frame = self.target = None
                 self.start()
             else:
                 self.hide()
@@ -121,6 +129,8 @@ class Arrangements:
         self.status.get_accessible().set_name(self.status_text)
         self.status.get_accessible().emit('visible-data-changed')
         target = choice['frame'] if choice and not choice['error'] and not msg['offer'] else None
+        if target or not self.animate:
+            self.settling = None
         if target != self.target:
             if not self.frame or not target or not self.animate:
                 self.frame = target
@@ -172,7 +182,7 @@ class Arrangements:
     def hide(self):
         self.window.navigating = False
         self.window.hide()
-        self.message = self.frame = self.target = self.closing = None
+        self.message = self.frame = self.target = self.closing = self.settling = None
 
     def start(self):
         if self.tick is None:
@@ -181,7 +191,9 @@ class Arrangements:
     def advance(self, widget, clock):
         now = time.monotonic()
         msg = self.message
-        if msg and self.closing and (now - self.closing)*1000 >= msg['dismiss']:
+        if self.settling and (now-self.settling[0])*1000 >= msg['reorder']:
+            self.settling = None
+        if not self.settling and msg and self.closing and (now - self.closing)*1000 >= msg['dismiss']:
             self.hide()
         if self.message and self.frame and self.frame != self.target:
             pairs = [spring(x, v, t, now-self.updated, msg['spring'])
@@ -191,7 +203,7 @@ class Arrangements:
             if now >= self.end:
                 self.frame, self.velocity = self.target, [0.] * 4
         self.fixed.queue_draw()
-        if self.message and (self.closing or self.frame != self.target
+        if self.message and (self.closing or self.settling or self.frame != self.target
                              or (now-self.opened)*1000 < msg['popover']):
             return True
         self.tick = None
@@ -208,13 +220,19 @@ class Arrangements:
         dark = pal['scheme'] == 'dark'
         now = time.monotonic()
         opacity = max(0, 1-(now-self.closing)*1000/msg['dismiss']) if self.closing else 1
-        if self.frame:
-            x, y, w, h = self.frame
+        outline, alpha = self.frame, opacity
+        if self.settling:
+            start, old, target = self.settling
+            remaining = max(0, msg['reorder'] - (now-start)*1000)
+            alpha = min(1, remaining/msg['dismiss'])
+            outline = [b+(a-b)*(remaining/msg['reorder'])**3 for a, b in zip(old, target)]
+        if outline:
+            x, y, w, h = outline
             ctx.rectangle(x+1, y+1, w-2, h-2)
-            ctx.set_source_rgba(*accent, msg['wash'][dark]*opacity)
+            ctx.set_source_rgba(*accent, msg['wash'][dark]*alpha)
             ctx.fill_preserve()
             ctx.set_line_width(2)
-            ctx.set_source_rgba(*accent, opacity)
+            ctx.set_source_rgba(*accent, alpha)
             ctx.stroke()
         x, y, w, h = msg['panel']
         if not w:

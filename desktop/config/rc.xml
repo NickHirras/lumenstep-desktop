@@ -13,7 +13,7 @@
   <keyboard>
     <default/>
     <!-- Release labwc's MoveToEdge shortcuts to the focused app.
-         Super+Arrow retains the compositor's SnapToEdge bindings. -->
+         Super+Arrow places physical halves in both session compositors. -->
     <keybind key="A-Left"><action name="None"/></keybind>
     <keybind key="A-Right"><action name="None"/></keybind>
     <keybind key="A-Up"><action name="None"/></keybind>

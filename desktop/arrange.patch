@@ -252,7 +252,15 @@
  	server->osd_state.cycle_view = NULL;
  
  	struct output *output;
-@@ -381,6 +377,7 @@
+@@ -275,6 +271,7 @@
+ 	free(lumen_switcher.last_windows_json);
+ 	lumen_switcher.last_windows_json = NULL;
+ 	lumen_switcher.rx_len = 0;
++	tile_reset();
+ }
+ 
+ static const char *
+@@ -381,6 +378,7 @@
  		lumen_buf_add_json_str(&b, view_get_string_prop(v, "app_id"));
  		buf_add(&b, ",\"instance\":");
  		lumen_buf_add_json_str(&b, lumen_view_instance(v));
@@ -260,7 +268,7 @@
  		buf_add(&b, ",\"title\":");
  		lumen_buf_add_json_str(&b, view_get_string_prop(v, "title"));
  		buf_add_fmt(&b, ",\"minimized\":%s,\"maximized\":%s,\"focused\":%s,\"unresponsive\":%s}",
-@@ -398,6 +395,7 @@
+@@ -398,6 +396,7 @@
  }
  
  #include "session-windows.h"
@@ -268,7 +276,16 @@
  
  static void
  publish_windows(struct server *server, bool session)
-@@ -503,7 +501,7 @@
+@@ -426,6 +425,8 @@
+ 		if (v != view_get_root(v)) {
+ 			buf_add(&b, ",\"transient\":true");
+ 		}
++		if (v->tile.group)
++			buf_add_fmt(&b, ",\"group_id\":%u,\"cell\":%d", v->tile.group, v->tile.cell);
+ 		if (session) {
+ 			session_append_geometry(&b, v);
+ 		}
+@@ -503,7 +504,7 @@
  	}
  	struct wl_array views;
  	wl_array_init(&views);
@@ -277,7 +294,7 @@
  	struct view *result = NULL;
  	int idx = 0;
  	struct view **vp;
-@@ -527,7 +525,7 @@
+@@ -527,7 +528,7 @@
  	struct view *cycle_view = server->osd_state.cycle_view;
  	osd_finish(server);
  	if (cycle_view) {
@@ -286,7 +303,7 @@
  	}
  }
  
-@@ -539,7 +537,7 @@
+@@ -539,7 +540,7 @@
  	}
  	struct wl_array views;
  	wl_array_init(&views);
@@ -295,7 +312,7 @@
  	size_t count = wl_array_len(&views);
  	if (count > 0) {
  		struct view **items = views.data;
-@@ -556,7 +554,7 @@
+@@ -556,7 +557,7 @@
  		return;
  	}
  	struct view *view = server->osd_state.cycle_view;
@@ -304,7 +321,7 @@
  		view_close(view);
  	}
  }
-@@ -568,7 +566,7 @@
+@@ -568,7 +569,7 @@
  		return;
  	}
  	struct view *view = server->osd_state.cycle_view;
@@ -313,7 +330,7 @@
  		return;
  	}
  	view_minimize(view, !view->minimized);
-@@ -595,6 +593,18 @@
+@@ -595,6 +596,18 @@
  {
  	unsigned long long view_id = 0;
  	int offset = 0;
@@ -332,16 +349,7 @@
  	if (!strcmp(line, "session_windows")) {
  		publish_windows(server, true);
  		return;
-@@ -618,7 +628,7 @@
- 		return;
- 	} else if (sscanf(line, "minimize_view %llu", &view_id) == 1) {
- 		struct view *v = lumen_switcher_find_view_by_id(server, (uint64_t)view_id);
--		if (v) {
-+		if (v && !group_entry(v)) {
- 			view_minimize(v, !v->minimized);
- 			lumen_switcher_schedule_publish(server);
- 		}
-@@ -651,12 +661,12 @@
+@@ -651,12 +664,12 @@
  		}
  	} else if (sscanf(line, "close %d", &idx) == 1) {
  		struct view *v = lumen_switcher_view_at(server, idx);
@@ -356,7 +364,7 @@
  			view_minimize(v, !v->minimized);
  			osd_update(server);
  		}
-@@ -1025,7 +1035,7 @@
+@@ -1025,7 +1038,7 @@
  {
  	struct wl_array views;
  	wl_array_init(&views);
@@ -365,6 +373,16 @@
  
  	if (!wl_array_len(&views) || !server->osd_state.cycle_view) {
  		osd_finish(server);
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -540,6 +540,7 @@
+ 			tablet_pad_enter_surface(seat, surface);
+ 		}
+ 		server->active_view = view;
++		tile_focus_changed(view);
+ 	}
+ }
+ 
 --- a/src/session-lock.c
 +++ b/src/session-lock.c
 @@ -3,6 +3,7 @@
@@ -477,7 +495,23 @@
  	view->tiled = VIEW_EDGE_INVALID;
  	view->tiled_region = NULL;
  	zfree(view->tiled_region_evacuate);
-@@ -1816,11 +1854,16 @@
+@@ -1646,6 +1684,15 @@
+ /* The LumenStep scene renderer needs the decoration chosen by the
+  * compositor, including window rules applied after the initial map. */
+ bool lumen_unified_header(struct wlr_surface *surface);
++bool lumen_tiled_surface(struct wlr_surface *surface);
++
++/* XWayland has no equivalent to xdg_toplevel.state.tiled_*. */
++bool
++lumen_tiled_surface(struct wlr_surface *surface)
++{
++	struct view *view = view_from_wlr_surface(surface);
++	return view && view->tile.group;
++}
+ 
+ bool
+ lumen_unified_header(struct wlr_surface *surface)
+@@ -1816,11 +1863,16 @@
  	view->last_layout_geometry.width = 0;
  	view->last_layout_geometry.height = 0;
  	view->displaced.width = 0;
@@ -494,7 +528,7 @@
  	view_invalidate_last_layout_geometry(view);
  	if (view->tiled_region) {
  		view_evacuate_region(view);
-@@ -1862,7 +1905,14 @@
+@@ -1862,7 +1914,14 @@
  	 */
  	if (is_floating || last_geometry || !output_is_usable(view->output)) {
  		/* Move the view to an appropriate output, if needed */
@@ -510,7 +544,7 @@
  
  		/*
  		 * Try to apply the last-layout to the natural geometry
-@@ -2244,6 +2294,7 @@
+@@ -2244,6 +2303,7 @@
  	assert(view);
  
  	view_invalidate_last_layout_geometry(view);
@@ -518,7 +552,7 @@
  	view_set_output(view, output);
  	if (view_is_floating(view)) {
  		struct wlr_box output_area = output_usable_area_in_layout_coords(output);
-@@ -2590,6 +2641,7 @@
+@@ -2590,6 +2650,7 @@
  		server->seat.nr_inhibited_keybind_views--;
  	}
  
@@ -604,7 +638,7 @@
  	struct lumen_placement displaced;
  	bool unresponsive;
  	bool unresponsive_close_requested;
-@@ -565,6 +569,19 @@
+@@ -565,6 +569,20 @@
  void view_constrain_size_to_that_of_usable_area(struct view *view);
  
  void view_restore_to(struct view *view, struct wlr_box geometry);
@@ -621,6 +655,7 @@
 +void tile_destroy(struct view *view);
 +bool tile_member_key(struct server *server, uint32_t sym);
 +void tile_focus(struct view *view);
++void tile_focus_changed(struct view *view);
  void view_set_untiled(struct view *view);
  void view_maximize(struct view *view, enum view_axis axis,
  	bool store_natural_geometry);
