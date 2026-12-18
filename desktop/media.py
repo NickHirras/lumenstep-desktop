@@ -94,6 +94,12 @@ def _distinguish(devices):
                 device['label'] = f'{index} · {label}'
 
 
+def is_monitor(item: dict) -> bool:
+    return (item['name'].endswith('.monitor')
+            or (item.get('properties') or {}).get('device.class') == 'monitor'
+            or item.get('monitor_of_sink') not in (None, 'n/a', 4294967295, '4294967295'))
+
+
 def audio_labels(items: list[dict]) -> dict[str, str]:
     """Map filtered pactl JSON items to the same labels as Sound settings."""
     devices = [dict(id=item['name'], **_route(item)) for item in items]
@@ -109,11 +115,7 @@ def audio_devices(kind: str, *, runner=command) -> dict:
     available = []
     for item in json.loads(runner('pactl', '--format=json', 'list', kind + 's')):
         name = item['name']
-        if kind == 'source' and (
-            name.endswith('.monitor')
-            or (item.get('properties') or {}).get('device.class') == 'monitor'
-            or item.get('monitor_of_sink') not in (None, 'n/a', 4294967295, '4294967295')
-        ):
+        if kind == 'source' and is_monitor(item):
             continue
         vol_map = item.get('volume') or {}
         raw_vol = max((v.get('value', 0) for v in vol_map.values()), default=0)

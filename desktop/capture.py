@@ -330,26 +330,19 @@ def discover_audio_sources() -> dict:
     default_sink = _run_pactl('get-default-sink')
     default_source = _run_pactl('get-default-source')
 
-    def is_monitor(src):
-        name = str(src.get('name') or '')
-        return (
-            name.endswith('.monitor')
-            or (src.get('properties') or {}).get('device.class') == 'monitor'
-            or src.get('monitor_of_sink') not in (None, 'n/a', 4294967295)
-        )
-
-    monitors = [s for s in sources if is_monitor(s)]
-    mics = [s for s in sources if not is_monitor(s)]
+    sources = [s for s in sources if isinstance(s, dict) and isinstance(s.get('name'), str) and s['name']]
+    monitors = [s for s in sources if media.is_monitor(s)]
+    mics = [s for s in sources if not media.is_monitor(s)]
 
     preferred_mon = next((s for s in monitors if default_sink and s.get('name') == default_sink + '.monitor'), None)
     if preferred_mon:
         info['device_id'] = preferred_mon.get('name')
-        info['device_label'] = preferred_mon.get('description') or preferred_mon.get('name') or ''
+        info['device_label'] = media.audio_labels(monitors)[preferred_mon['name']]
 
     preferred_mic = next((s for s in mics if default_source and s.get('name') == default_source), None)
     if preferred_mic:
         info['mic_id'] = preferred_mic.get('name')
-        info['mic_label'] = preferred_mic.get('description') or preferred_mic.get('name') or ''
+        info['mic_label'] = media.audio_labels(mics)[preferred_mic['name']]
 
     return info
 

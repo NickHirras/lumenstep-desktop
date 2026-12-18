@@ -181,6 +181,21 @@ class CaptureUnitTests(unittest.TestCase):
             self.assertEqual(preview['mode'], 'screen')
             self.assertEqual(preview['delay'], 0)
 
+    def test_shared_microphone_names(self):
+        devices = [dict(name=f'alsa_input.long-card-name.{n}', description='USB Mic',
+                        monitor_of_sink='4294967295') for n in [2, 1]]
+        devices.append(dict(name='hdmi.monitor', description='USB Mic'))
+        default = devices[0]['name']
+        panel = capture.media.audio_devices('source', runner=lambda *args:
+            default if 'get-default-source' in args else json.dumps(devices))
+        with patch('capture.shutil.which', return_value='pactl'), patch(
+            'capture.subprocess.check_output', side_effect=[json.dumps(devices), 'hdmi', default]
+        ):
+            found = capture.discover_audio_sources()
+        self.assertEqual(found['mic_label'], panel['selected']['label'])
+        self.assertNotEqual(found['mic_label'], found['device_label'])
+        self.assertEqual(found['mic_id'], default)
+
     def test_missing_default_never_selects_first_input(self):
         devices = [{'name': 'usb.monitor'}, {'name': 'headset'}]
         with patch('capture.shutil.which', return_value='pactl'), patch(
