@@ -5,6 +5,11 @@
 #import "../LTSession.h"
 #import "../LTSessionStore.h"
 #import "../LTTerminalView.h"
+#import "../../kit/LumenForm.h"
+
+@interface LMReview (TestApproval)
+- (void)confirm:(id)sender;
+@end
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -142,9 +147,14 @@ int main(void) {
     NSString *sid = [[view sessionID] copy];
     LT_ASSERT(sid != nil, "Started tmux-backed persistent session");
 
+    for (NSDictionary *info in [LTSessionStore sessionsForHost:nil error:NULL])
+        if ([[info objectForKey:@"id"] isEqual:sid]) [view updateSessionInfo:info];
+    LT_ASSERT([view readyForSessionExit], "Idle local shell can checkpoint");
+
     // 1. Unmodified navigation & function keys through tmux
     printf("[Conformance] Unmodified navigation & function keys through tmux...\n");
     startRawReader(view, win, scriptPath, @"", @"", readyFile, outFile, 0.8);
+    LT_ASSERT(![view readyForSessionExit], "Live foreground process blocks logout");
     sendKey(view, win, NSUpArrowFunctionKey, 0);
     sendKey(view, win, NSDownArrowFunctionKey, 0);
     sendKey(view, win, NSRightArrowFunctionKey, 0);
@@ -258,7 +268,27 @@ int main(void) {
     LT_ASSERT([pasteStr isEqualToString:@"\x1b[200~hello-paste\x1b[201~"],
               "Bracketed paste wrapped cleanly: %s", hexBytes(pasteData));
 
+    startRawReader(view, win, scriptPath, @"\\x1b[?2004h", @"\\x1b[?2004l", readyFile, outFile, 1.4);
+    [pb setString:@"one\ntwo\n" forType:NSStringPboardType];
+    [view paste:nil];
+    LMReview *review = [LMReview activeIn:win];
+    LT_ASSERT(review != nil, "Multiline paste requires review");
+    [pb setString:@"new clipboard" forType:NSStringPboardType];
+    [review confirm:nil];
+    LT_ASSERT(waitForFileNonEmpty(outFile, 3000), "Received approved paste");
+    NSString *reviewed = [NSString stringWithContentsOfFile:outFile encoding:NSUTF8StringEncoding error:NULL];
+    LT_ASSERT([reviewed isEqual:@"\x1b[200~one\rtwo\r\x1b[201~"], "Exactly the frozen payload with no added Return");
+    pumpRunLoopMs(200);
+    LT_ASSERT([view readyForSessionExit], "Readiness returns after foreground job");
+
+    [pb setString:@"do-not-send\n" forType:NSStringPboardType];
+    [view paste:nil];
+    review = [LMReview activeIn:win];
+    LT_ASSERT(review != nil, "Review pending before target teardown");
     [view stopShell];
+    [review confirm:nil];
+    LT_ASSERT([view hasExited] && ![view valueForKey:@"pendingPaste"], "Stale paste discarded");
+    [[LMReview activeIn:win] cancel:nil];
     [LTSessionStore endSession:sid host:nil];
     [sid release];
     [view release];

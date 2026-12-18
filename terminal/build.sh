@@ -25,7 +25,7 @@ if [[ ! -f "$engine_dir/LTTerminalView.m" ]]; then
     exit 1
 fi
 
-sources=(terminal/main.m terminal/LTSessionStore.m terminal/LTManager.m terminal/LTWorkspace.m)
+sources=(terminal/LTComponents.m terminal/main.m terminal/LTSessionStore.m terminal/LTManager.m terminal/LTWorkspace.m)
 for f in terminal/LTWindow*.m; do
     if [[ -f "$f" ]]; then
         sources+=("$f")

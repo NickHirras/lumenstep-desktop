@@ -13,6 +13,8 @@ mkdir -p "$build_dir"
 objc_flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall -Wextra -Wno-expansion-to-defined -Werror"
 base_libs="$(gnustep-config --base-libs) -lvterm -lutil"
 gui_libs="$(gnustep-config --gui-libs) -lvterm -lutil"
+gcc $objc_flags -Wno-unused-parameter -c "$repo_dir/terminal/LTComponents.m" -o "$build_dir/LTComponents.o"
+gui_libs="$build_dir/LTComponents.o $gui_libs"
 
 echo "=== [1/4] Building and running LTSession headless engine tests ==="
 gcc $objc_flags \

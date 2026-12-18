@@ -3,6 +3,20 @@
 // interface + notifications under Xvfb.
 #import <AppKit/AppKit.h>
 #import "../LTTerminalView.h"
+#import "../../kit/LumenForm.h"
+
+@interface LTWheel : NSObject {
+@public
+    CGFloat detents;
+}
+@end
+@implementation LTWheel
+- (NSUInteger)lumenScrollSource { return 1; }
+- (BOOL)lumenIsMouseWheel { return YES; }
+- (BOOL)lumenIsMomentum { return NO; }
+- (CGFloat)lumenDetentsY { return detents; }
+- (NSUInteger)modifierFlags { return 0; }
+@end
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -221,7 +235,19 @@ int main(void) {
         @"for i in $(seq 1 40); do echo \"SCROLL_ROW_$i\"; done; echo COPY_TARGET_XYZ\r");
     pumpRunLoopMs(550);
 
+    LTWheel *wheel = [LTWheel new];
+    wheel->detents = 0.25;
+    for (int i = 0; i < 4; i++) [view scrollWheel:(id)wheel];
+    NSInteger rows = [[view valueForKey:@"scrollOffset"] integerValue];
+    CGFloat line = [[view valueForKey:@"cellHeight"] doubleValue];
+    LT_ASSERT(rows == (NSInteger)(LMScrollWheelStep/line), "Four quarter-detents move one notch");
     [view findText:@"SCROLL_ROW_5" backwards:YES];
+    [view findText:@"" backwards:NO];
+    LT_ASSERT([[view valueForKey:@"scrollOffset"] integerValue] == rows, "Clear Find restores scroll position");
+    wheel->detents = -1;
+    [view scrollWheel:(id)wheel];
+    [wheel release];
+    LT_ASSERT([[view valueForKey:@"scrollOffset"] integerValue] == 0, "Reversal consumes exact remainder");
     [view display];
     [view findText:@"COPY_TARGET_XYZ" backwards:NO];
     [view display];
@@ -279,7 +305,7 @@ int main(void) {
     LT_ASSERT([[view valueForKey:@"copyFlash"] doubleValue] == 0.0, "Copy flash ends");
     LT_ASSERT([[view valueForKey:@"hasSelection"] boolValue], "Copy keeps the selection");
 
-    // Adjust each end of a short drag on the first visible row.
+    // Shift+click and Shift+Left share the original drag anchor.
     CGFloat width = [[view valueForKey:@"cellWidth"] doubleValue];
     CGFloat inset = [[view valueForKey:@"padX"] doubleValue];
     NSPoint dragPoint = [view convertPoint:NSMakePoint(inset + 5.5 * width, 14) toView:nil];
@@ -298,11 +324,29 @@ int main(void) {
         [view mouseUp:mu];
         sendSyntheticKey(view, win, stepLeft, stepLeft, NSShiftKeyMask);
         [view copy:nil];
-        NSRange expected = col == 8 ? NSMakeRange(0, 8) : NSMakeRange(1, 7);
+        NSRange expected = NSMakeRange(0, col);
         LT_ASSERT([copied length] >= NSMaxRange(expected) &&
                   [[pb stringForType:NSStringPboardType] isEqual:[copied substringWithRange:expected]],
                   "Shift+Left adjusts the edge last moved by Shift+Click at %d", col);
     }
+
+    for (int i=0; i<2; i++) sendSyntheticKey(view,win,stepLeft,stepLeft,NSShiftKeyMask);
+    LT_ASSERT(![[view valueForKey:@"hasSelection"] boolValue], "Endpoints meet without forwarding a key");
+    NSString *stepRight = [NSString stringWithFormat:@"%C",(unichar)NSRightArrowFunctionKey];
+    sendSyntheticKey(view,win,stepRight,stepRight,NSShiftKeyMask);
+    LT_ASSERT([[view accessibilitySelectedText] isEqual:[copied substringToIndex:1]], "Anchor survives collapse");
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LumenReducedMotion"];
+    [view copy:nil];
+    LT_ASSERT([[view valueForKey:@"copyCheck"] boolValue] && ![[view valueForKey:@"copyFlash"] boolValue],
+        "Reduced motion uses a check instead of a pulse");
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReducedMotion"];
+
+    sendSyntheticKey(view, win, stepRight, stepRight, NSShiftKeyMask|NSControlKeyMask);
+    LT_ASSERT([[view accessibilitySelectedText] length] > 1, "Ctrl+Shift+Right moves by word");
+    NSString *beforeZoom = [view accessibilitySelectedText];
+    [view setFontSize:14];
+    LT_ASSERT([[view accessibilitySelectedText] isEqual:beforeZoom], "Selection survives zoom");
+    [view setFontSize:13];
 
     // Scrolling keeps it. Escape, typing and pasting dismiss it.
     NSString *pageUp = [NSString stringWithFormat:@"%C", (unichar)NSPageUpFunctionKey];
@@ -452,6 +496,20 @@ int main(void) {
     LT_ASSERT(waitForTitle(view, @"ContextPasteOK", 4000),
               "Expected right-click Paste + Enter to update title to 'ContextPasteOK', got '%s'",
               [[view terminalTitle] UTF8String]);
+
+    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [pb setString:@"echo unsafe\n" forType:NSStringPboardType];
+    [view paste:nil];
+    LT_ASSERT([LMReview activeIn:win] && [[view valueForKey:@"pendingPaste"] isEqual:@"echo unsafe\n"],
+        "Trailing newline is held for review");
+    [pb setString:@"replacement" forType:NSStringPboardType];
+    LT_ASSERT([[view valueForKey:@"pendingPaste"] isEqual:@"echo unsafe\n"], "Review freezes original data");
+    [[LMReview activeIn:win] cancel:nil];
+    LT_ASSERT(![view valueForKey:@"pendingPaste"], "Cancel drops pending input");
+    [pb setString:@"\033[201~exit" forType:NSStringPboardType];
+    [view paste:nil];
+    LT_ASSERT([LMReview activeIn:win] && ![view valueForKey:@"pendingPaste"], "Reject embedded bracket terminator");
+    [[LMReview activeIn:win] cancel:nil];
 
     // 7e. A mouse selection follows its text once the scrollback is full.
     sendSyntheticText(view, win,

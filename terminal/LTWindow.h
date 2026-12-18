@@ -2,13 +2,11 @@
 #pragma once
 #import "../kit/LumenKit.h"
 #import "LTTerminalView.h"
+#import "../kit/LumenUtility.h"
 
 @class LTWindowController;
 @class LTTabStripView;
 @class LTFindBarView;
-@class LTExitedBannerView;
-@class LTHeaderIconButton;
-@class LTZoomPillView;
 @class LTWindow;
 
 @interface LTTerminalTab : NSObject {
@@ -24,6 +22,7 @@
 - (NSArray *)allTerminalViews;
 - (void)setTerminalView:(LTTerminalView *)view;
 - (NSString *)title;
+- (NSString *)displayTitle;
 - (void)setTitle:(NSString *)newTitle;
 - (BOOL)hasExited;
 - (void)setExited:(BOOL)flag;
@@ -32,7 +31,9 @@
 - (NSUInteger)tabNumber;
 @end
 
-@interface LTWindow : NSWindow {
+@interface LTWindow : LMDocumentWindow {
+    NSView *terminalScroll;
+    NSPoint terminalPoint;
     LTWindowController *ltController;
     NSEvent *lastHandledKeyEvent;
 }
@@ -44,13 +45,8 @@
     NSView *surface;
     LTTabStripView *tabStrip;
     LTFindBarView *findBar;
-    LTExitedBannerView *exitedBanner;
+    NSButton *restart, *closeExited;
     NSView *terminalHost;
-
-    LTZoomPillView *zoomPill;
-    LTHeaderIconButton *findButton;
-    LTHeaderIconButton *clearButton;
-    LTHeaderIconButton *newTabButton;
 
     NSMutableArray *tabs;
     NSInteger activeIndex;
@@ -59,11 +55,11 @@
     BOOL findVisible;
     BOOL closingConfirmed;
 
-    NSWindow *confirmWindow;
+    LTTerminalTab *beforeTabSearch;
     NSInteger confirmKind; // 0 = none, 1 = close tab, 2 = close window, 3 = quit app, 4 = close pane
     NSInteger pendingCloseTabIndex;
     NSArray *pendingViews;
-    NSButton *rememberKeep;
+
     id delegate;
 }
 - (id)initWithDelegate:(id)appDelegate;
@@ -78,6 +74,14 @@
 
 - (void)showWindow;
 - (void)layoutViews;
+
+- (void)searchTabs:(id)sender;
+- (void)acceptTabResult;
+- (void)moveTab:(LTTerminalTab *)item toIndex:(NSInteger)index;
+- (void)moveLeft:(id)sender;
+- (void)moveRight:(id)sender;
+- (BOOL)transferActiveTabTo:(LTWindowController *)other;
+- (BOOL)isReviewing;
 
 // Tab management
 - (void)newTab:(id)sender;

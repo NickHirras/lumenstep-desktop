@@ -168,19 +168,23 @@
       keyEquivalent:@"" modifierMask:0];
 
     LTWindowController *ctrl = [self activeController];
+    [self addItemTo:tabsMenu title:@"Search Tabs…" action:@selector(searchTabs:) target:self
+        keyEquivalent:@"L" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
+    [self addItemTo:tabsMenu title:@"Move Tab Left" action:@selector(moveLeft:) target:self keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:tabsMenu title:@"Move Tab Right" action:@selector(moveRight:) target:self keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:tabsMenu title:@"Move Tab to New Window" action:@selector(detachTab:) target:self keyEquivalent:@"" modifierMask:0];
     NSArray *tabs = [ctrl tabs];
     if ([tabs count] > 0) {
         [tabsMenu addItem:[NSMenuItem separatorItem]];
         NSInteger active = [ctrl activeIndex];
         for (NSUInteger i = 0; i < [tabs count]; i++) {
             LTTerminalTab *tab = [tabs objectAtIndex:i];
-            NSString *label = [NSString stringWithFormat:@"%lu. %@",
-                (unsigned long)(i + 1), [tab title]];
+            NSString *label = [tab displayTitle];
             NSMenuItem *item = [tabsMenu addItemWithTitle:label
                                                    action:@selector(menuSelectTab:)
                                             keyEquivalent:@""];
             [item setTarget:self];
-            [item setTag:(NSInteger)i];
+            [item setRepresentedObject:tab];
             [item setState:((NSInteger)i == active) ? NSOnState : NSOffState];
         }
     }
@@ -363,6 +367,28 @@
     [[self activeController] zoomReset:sender];
 }
 
+- (void)moveLeft:(id)sender { [[self activeController] moveLeft:sender]; }
+- (void)moveRight:(id)sender { [[self activeController] moveRight:sender]; }
+- (void)searchTabs:(id)sender { [[self activeController] searchTabs:sender]; }
+- (void)detachTab:(id)sender {
+    LTWindowController *source = [self activeController];
+    LTWindowController *dest = [[[LTWindowController alloc] initWithDelegate:self] autorelease];
+    if (![source transferActiveTabTo:dest]) return;
+    [windows addObject:dest];
+    [dest showWindow];
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    LTWindowController *ctrl = [self activeController];
+    if ([ctrl isReviewing]) return NO;
+    SEL action = [item action];
+    if (sel_isEqual(action,@selector(moveLeft:))) return [ctrl activeIndex] > 0;
+    if (sel_isEqual(action,@selector(moveRight:))) return [ctrl activeIndex]+1 < (NSInteger)[[ctrl tabs] count];
+    if (sel_isEqual(action,@selector(detachTab:))) return [[ctrl tabs] count] > 1;
+    if (sel_isEqual(action,@selector(copyFromActiveTerminal:)) && ![ctrl isFindVisible])
+        return [[[ctrl activeTerminalView] accessibilitySelectedText] length] > 0;
+    return YES;
+}
+
 - (void)selectPreviousTab:(id)sender {
     [[self activeController] selectPreviousTab:sender];
 }
@@ -372,7 +398,9 @@
 }
 
 - (void)menuSelectTab:(NSMenuItem *)sender {
-    [[self activeController] selectTabAtIndex:[sender tag]];
+    LTWindowController *ctrl = [self activeController];
+    NSUInteger index = [[ctrl tabs] indexOfObjectIdenticalTo:[sender representedObject]];
+    if (index != NSNotFound) [ctrl selectTabAtIndex:index];
 }
 
 // ============================================================================
@@ -381,6 +409,7 @@
 
 - (void)terminalWindowDidChangeTabs:(LTWindowController *)controller {
     [self rebuildTabsMenu];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"LumenSessionRevisionChanged" object:self];
 }
 
 - (void)terminalWindowWillClose:(LTWindowController *)controller {
@@ -425,13 +454,25 @@
     [workspace discard];
 }
 
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
+- (BOOL)lumenValidateSessionExit {
+    if (awaitingQuitConfirm) return NO;
+    for (LTWindowController *ctrl in windows) {
+        if ([ctrl isReviewing]) return NO;
+        for (LTTerminalView *pane in [ctrl allTerminalViews])
+            if (![pane readyForSessionExit]) return NO;
+    }
     return YES;
+}
+
+- (BOOL)lumenPrepareSessionExit {
+    if (![self lumenValidateSessionExit]) return NO;
+    return !workspace || [workspace checkpoint:[self windowLayouts]];
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     NSUInteger running = 0;
     for (LTWindowController *ctrl in windows) {
+        if ([ctrl isReviewing]) return NSTerminateCancel;
         running += [ctrl runningSessionCount];
     }
     if (running == 0) {

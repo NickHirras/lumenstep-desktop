@@ -37,16 +37,19 @@
     lastSnapshot = nil;
 }
 
-- (void)checkpoint:(NSArray *)layouts {
-    if (!recoveryFile || [layouts isEqual:lastSnapshot]) return;
-    if (![layouts count]) { [self discard]; return; }
+- (BOOL)checkpoint:(NSArray *)layouts {
+    if (!recoveryFile) return NO;
+    if ([layouts isEqual:lastSnapshot] && [[NSFileManager defaultManager] fileExistsAtPath:recoveryFile]) return YES;
+    if (![layouts count]) { [self discard]; return YES; }
     // The shell reads this private checkpoint only on an opted-in logout.
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:layouts
         format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
     if ([data writeToFile:recoveryFile atomically:YES]) {
         [lastSnapshot release];
         lastSnapshot = [layouts copy];
+        return YES;
     }
+    return NO;
 }
 
 - (NSArray *)recoverableWindows:(NSArray *)sessions {

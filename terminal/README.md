@@ -6,7 +6,7 @@ Choose **All Apps → Terminal** in LumenStep or run `./lumen terminal` from the
 
 ## Where commands run
 
-**All Apps → Terminal** uses your normal account shell, home directory, devices and permissions in the installed desktop. New tabs and windows use the same environment. Run `pwd`, `id` and `echo "$HOME"` to check the current context. Normal authorization rules apply, including for `sudo` where configured. Each tab’s status dot is green while a session is running, turns red while a foreground process runs with elevated privileges (such as `sudo`, `su`, `doas`, `pkexec`, or `run0`), and turns gray after the shell exits. Save work before logging out.
+**All Apps → Terminal** uses your normal account shell, home directory, devices and permissions in the installed desktop. New tabs and windows use the same environment. Run `pwd`, `id` and `echo "$HOME"` to check the current context. Normal authorization rules apply, including for `sudo` where configured. A green dot marks a running shell. A red square and **Elevated** identify a foreground process with elevated privileges (such as `sudo`, `su`, `doas`, `pkexec`, or `run0`). An open circle and **Exited** mark a finished shell. Save work before logging out.
 
 Nested development sessions and the optional Preview login use isolated homes. The nested personal directory maps to `~/LumenStep/` on the host.
 
@@ -14,7 +14,7 @@ Nested development sessions and the optional Preview login use isolated homes. T
 
 Close a tab, pane or window and choose **Keep Running**. The shell, its working directory, variables and programs stay alive. **Ctrl+Shift+R** brings back the last detached local session. **Sessions → Running Sessions** lists the available sessions, their age, foreground command, folder and a preview. Select a session to rename or resume it. **Bring Here** focuses an open pane or transfers the session from another client. The previous client disconnects when a session moves.
 
-Select **Always keep sessions running when closing** to skip the prompt. Clear the same checkbox in Running Sessions to ask again. Type `exit` at the shell prompt to finish a session, or use **End Session** to stop a background session and discard its output. Detached programs still consume resources and retain access to your files and account. Password changes from Settings use a separate, temporary terminal and cannot be resumed.
+In **Running Sessions**, select **Always keep sessions running when closing** to skip the prompt. Clear the same checkbox in Running Sessions to ask again. Type `exit` at the shell prompt to finish a session, or use **End Session** to stop a background session and discard its output. Detached programs still consume resources and retain access to your files and account. Password changes from Settings use a separate, temporary terminal and cannot be resumed.
 
 If the Terminal app crashes, reopen it. Terminal checks for surviving local shells and restores the windows, tabs, pane sizes and focus from its most recent snapshot. It skips exited shells and sessions already in use elsewhere. A private directory under `$XDG_RUNTIME_DIR` holds the recovery layout. Terminal keeps up to 10,000 lines of session history in memory. Local reattachment restores earlier scrollback as plain text. No shell commands or terminal output are written to layout files.
 
@@ -22,9 +22,13 @@ For local foreground jobs lasting at least ten seconds, Terminal marks a backgro
 
 When you [reopen apps at login](../login/README.md#reopen-apps-at-login), Terminal checks for detached local sessions and reconnects to those that survived. Other panes open fresh local shells in their last available folders. Remote panes start locally at home. Terminal does not replay commands or enable lingering for you.
 
-### Panes and saved workspaces
+If logout pauses for Terminal, finish any open review, then check each pane. Wait for foreground jobs to finish, interrupt them with **Ctrl+C** if safe, or close their panes and choose **Keep Running**. A temporary shell without a session server must finish or be ended explicitly. Detached jobs can still end at logout under the host’s policy. Terminal checks foreground jobs again before logout and saves only the private layout.
 
-Use **Sessions → Split Right** or **Split Below** to divide the focused pane. Drag a divider to resize, click a pane to focus it, or use **Next Pane**. Each new local tab or split starts in the active local shell’s folder when available.
+### Tabs, panes and saved workspaces
+
+New tabs open after the current tab. The number in a tab stays with it when you drag it into a new position. **Tabs → Search Tabs…** filters by number or title. Use the arrow keys to step through matches, Return to switch or Escape to go back. **Move Tab to New Window** moves an existing tab with its running shells and splits when the window has at least two tabs.
+
+Use **Sessions → Split Right** or **Split Below** to divide the focused pane. Drag a divider to resize, click a pane to focus it, or use **Next Pane**. At compact sizes, a split that no longer fits shows its focused branch. **Next Pane** still reaches every shell. Widen the window to see both branches again. Each new local tab or split starts in the active local shell’s folder when available.
 
 **Save Workspace** remembers a named layout of all windows, tabs, splits, zoom levels and local folders. **Open Workspace** creates new windows with fresh shells. It never replays commands or connects to a remote computer. Remote panes open locally in your home folder. Remove a layout from the same dialog without affecting running shells.
 
@@ -46,6 +50,14 @@ The Terminal package includes JetBrainsMono Nerd Font Mono in regular, bold, ita
 
 Hold a key to repeat it. Adjust the delay and rate in **System Settings → Input Devices → Keyboard** in the installed session.
 
+## Find, copy and paste
+
+**Ctrl+Shift+F** searches the focused pane. Return and Shift+Return step through matches. Clear the search or press Escape to return to the old scroll position. Search works within individual rows.
+
+Drag across a soft wrap and use Shift+arrows to adjust the moving edge. Shift+click keeps the original anchor. Copy preserves the range and pulses it once. Reduced motion shows a stationary check. A right-click offers commands for the selection. Middle-click never substitutes the clipboard for PRIMARY, which the native Wayland pasteboard does not yet provide.
+
+**Ctrl+Shift+V** sends single-line text to the running program. A paste with tabs or line breaks, including a final Return, asks for review. Return or Escape cancels. To accept with the keyboard, press Tab to focus **Paste**, then Space. The decision applies to the original text and live pane, even if the clipboard changes. Terminal rejects embedded escape and other unsafe control bytes. It respects bracketed paste and never adds Return. Pasted line breaks can run commands immediately in some programs.
+
 ## Shortcuts
 
 | Shortcut | Action |
@@ -57,24 +69,28 @@ Hold a key to repeat it. Adjust the delay and rate in **System Settings → Inpu
 | Ctrl+Shift+P / Ctrl+Shift+X | Next pane / close pane |
 | Ctrl+Shift+S / Ctrl+Shift+O | Save / open workspace |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
-| Shift+Click | Move the nearest edge of a selection to the clicked character |
+| Ctrl+Shift+L | Search tabs |
+| Ctrl+Shift+Page Up / Page Down | Move tab left / right |
+| Alt+1…9 | Switch by position, with 9 selecting the last tab when there are more than nine |
+| Shift+Click | Move the active end to the clicked character |
+| Ctrl+Shift+Left / Right | Extend an active local selection by word |
 | Shift+Left / Right | Extend or shrink an active selection by character |
 | Shift+Up / Down | Extend or shrink an active selection by row into scrollback |
 | Shift+PgUp / PgDn | Scroll scrollback by page (Shift+Home / End jumps to top / bottom) |
 | Escape | Dismiss selection |
-| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also Ctrl+Insert / Shift+Insert, middle-click, or right-click) |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also Ctrl+Insert / Shift+Insert or the context menu) |
 | Ctrl+C | Interrupt the foreground job |
 | Ctrl+Click | Open a visible HTTP or HTTPS URL in your default browser, including wrapped links in scrollback |
 | Ctrl+Shift+F | Find in scrollback |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in / out / reset |
 
-After a mouse drag or Shift+Click, Shift+Arrow adjusts the edge you just moved. With no selection, Shift+Arrow is forwarded directly to the running program (including primary-screen TUI apps). Copying briefly flashes the highlight and keeps the selection. Typing or pasting dismisses a selection and goes to the running program. Escape only dismisses the selection. Scrolling keeps it. When a TUI app enables mouse reporting, clicks and wheel scrolling go to the app; hold Shift to bypass back to native selection and scrollback.
+After a mouse drag or Shift+Click, Shift+Arrow adjusts the edge you just moved. With no selection, Shift+Arrow is forwarded directly to the running program (including primary-screen TUI apps). Typing or pasting dismisses a selection and goes to the running program. Escape only dismisses the selection. Scrolling keeps it. When a TUI app enables mouse reporting, clicks and wheel scrolling go to the app; hold Shift to bypass back to native selection and scrollback.
 
-The Objective-C window uses GNUstep and LumenKit. Each pane uses `forkpty` and libvterm, with 10,000 lines of scrollback. Search works within individual rows. The Find bar shows the current match and total across the screen and scrollback, or “No matches”. Inline graphics, bidirectional shaping and clickable OSC 8 links are unsupported.
+The Objective-C window uses GNUstep and LumenKit. Each pane uses `forkpty` and libvterm, with 10,000 lines of scrollback. The Find bar shows the current match and total across the screen and scrollback, or “No matches”. Inline graphics, bidirectional shaping and clickable OSC 8 links are unsupported.
 
 ## Verification
 
-Run `./lumen terminal-test` to build the desktop, start the application on isolated native Wayland, check the theme and global menu, execute shell commands, and verify PTY resizing. The test registers a temporary HTTPS handler to verify that only Ctrl+Click opens a sample link. It kills the GUI with two tabs and nested panes, checks that the same shell processes and variables return, then closes and resumes a tab and opens a saved layout with fresh shells. Run the engine, AppKit and session tests using the built image.
+Run `./lumen terminal-test` to build the desktop, start the application on isolated native Wayland, check the theme and global menu, execute shell commands, and verify PTY resizing. The test registers a temporary HTTPS handler to verify that only Ctrl+Click opens a sample link. It kills the GUI with two tabs and nested panes, checks that the same shell processes and variables return, then closes and resumes a tab and opens a saved layout with fresh shells. Run the engine, AppKit and session tests using the built image. They also cover fractional scroll input, directional selection, compact pane cycling, tab moves, review cancellation, stale targets and the exact bracketed bytes a program receives through tmux.
 
 ```sh
 podman run --rm --init --network none -v "$PWD:/src:ro" localhost/lumen-desktop bash /src/terminal/tests/run_tests.sh

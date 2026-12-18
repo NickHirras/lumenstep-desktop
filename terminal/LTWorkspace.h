@@ -13,7 +13,7 @@
 }
 - (id)initWithDelegate:(id)owner;
 - (NSArray *)recoverableWindows:(NSArray *)sessions;
-- (void)checkpoint:(NSArray *)layouts;
+- (BOOL)checkpoint:(NSArray *)layouts;
 - (void)discard;
 - (void)showSaving:(BOOL)saving;
 @end

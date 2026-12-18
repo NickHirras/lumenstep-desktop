@@ -13,4 +13,4 @@ done
 [[ ${foreground:-} == "$shell" ]] && (( SECONDS + elapsed >= 10 )) || exit 0
 [[ $(/usr/bin/tmux -N -L lumenstep-terminal display-message -p -t "$session:" '#{session_attached}') == 0 ]] || exit 0
 /usr/bin/tmux -N -L lumenstep-terminal set-option -t "$session" @lumen-finished 1
-exec /usr/bin/notify-send -a Terminal 'Background command finished' 'Open Running Sessions in Terminal to see the output.'
+exec /usr/bin/notify-send -a Terminal -h string:desktop-entry:org.lumenstep.terminal 'Background command finished' 'Open Running Sessions in Terminal to see the output.'

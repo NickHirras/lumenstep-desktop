@@ -5,6 +5,14 @@
 #import "LTTerminalView.h"
 #import "LTSession.h"
 #import "LTSessionStore.h"
+#import "../kit/LumenClipboard.h"
+#import "../kit/LumenForm.h"
+#import "../kit/LumenScroll.h"
+
+@interface NSWindow (LTScrolling)
+- (void)trackTerminal:(NSView *)view at:(NSPoint)point;
+- (NSString *)paneDescription:(NSView *)view;
+@end
 
 #include <ctype.h>
 #include <math.h>
@@ -21,7 +29,7 @@ static const NSUInteger LTDefaultMaxScrollback = 10000;
 #import "LTFontSettings.h"
 static const CGFloat LTMinFontSize = 6.0;
 static const CGFloat LTMaxFontSize = 72.0;
-static const NSTimeInterval LTCopyFlashDuration = 0.25;
+
 
 // Weak timer target to avoid NSTimer retain cycles with LTTerminalView.
 @interface LTViewTimerTarget : NSObject {
@@ -52,13 +60,6 @@ static const NSTimeInterval LTCopyFlashDuration = 0.25;
     }
 }
 @end
-
-// GNUstep's systemUptime returns whole seconds, too coarse for animation.
-static NSTimeInterval lt_monotonic_seconds(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return now.tv_sec + now.tv_nsec / 1e9;
-}
 
 static inline NSColor *lt_color_rgb(uint8_t r, uint8_t g, uint8_t b) {
     return [NSColor colorWithCalibratedRed:(r / 255.0)
@@ -402,6 +403,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 @end
 
 @interface LTTerminalView (Internal) <LTSessionDelegate>
+- (BOOL)paneUsesMouseReporting;
 - (void)_reloadFontsForSize:(CGFloat)size;
 - (void)_updateGridSizeForBounds:(NSRect)bounds;
 - (void)_stopBlinkTimer;
@@ -498,6 +500,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 }
 
 - (void)dealloc {
+    [pendingPaste release]; [pressedURL release];
     [LTContextMenuView dismissInWindow:[self window]];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self _stopBlinkTimer];
@@ -618,6 +621,13 @@ static BOOL persistentSessions;
     [[NSNotificationCenter defaultCenter] postNotificationName:LTTerminalTitleDidChange object:self];
 }
 
+- (BOOL)readyForSessionExit {
+    if (![session isRunning]) return YES;
+    if (!sessionID) return NO;
+    if ([sessionHost length]) return YES;
+    return panePid > 0 && [LTSession foregroundGroupForShell:panePid] == panePid;
+}
+
 - (void)checkForegroundJob {
     if (!panePid || ![session isRunning]) return;
     pid_t group = [LTSession foregroundGroupForShell:panePid];
@@ -633,7 +643,7 @@ static BOOL persistentSessions;
             [self setJobFinished:YES];
             if (!access("/usr/bin/notify-send", X_OK))
                 [NSTask launchedTaskWithLaunchPath:@"/usr/bin/notify-send" arguments:
-                    [NSArray arrayWithObjects:@"-a", @"Terminal", @"Background command finished",
+                    [NSArray arrayWithObjects:@"-a", @"Terminal", @"-h", @"string:desktop-entry:org.lumenstep.terminal", @"Background command finished",
                         @"Return to Terminal to see the output.", nil]];
         }
     }
@@ -656,6 +666,9 @@ static BOOL persistentSessions;
 }
 
 - (void)stopShell {
+    inputRevision++;
+    [pendingPaste release]; pendingPaste = nil;
+    [pressedURL release]; pressedURL = nil;
     if ([session isRunning] && sessionID && ![sessionHost length])
         [LTSessionStore endSession:sessionID host:nil];
     [sessionID release];
@@ -685,40 +698,108 @@ static BOOL persistentSessions;
     return session ? [session isElevated] : NO;
 }
 
+- (void)showProblem:(NSString *)message {
+    NSAccessibilityPostNotificationWithUserInfo(self, NSAccessibilityAnnouncementRequestedNotification,
+        [NSDictionary dictionaryWithObject:message forKey:NSAccessibilityAnnouncementKey]);
+    [LMReview presentIn:[self window] header:LMSizeHeader title:@"Clipboard unavailable"
+        explanation:message confirm:@"OK" target:self action:@selector(dismissProblem:)];
+}
+- (void)dismissProblem:(id)sender { (void)sender; }
+- (NSString *)accessibilityLabel { return [self terminalTitle]; }
+- (NSString *)accessibilityRole { return NSAccessibilityTextAreaRole; }
+- (NSString *)accessibilitySelectedText {
+    NSUInteger a, b;
+    int x, y;
+    if (![self _normalizedSelectionStartRow:&a startCol:&x endRow:&b endCol:&y]) return @"";
+    return [session textFromVirtualRow:a col:x toVirtualRow:b col:y] ?: @"";
+}
+
+- (NSRect)lumenContextMenuAnchor {
+    NSInteger i = keyboardSelection ? keyboardCaret : (NSInteger)selEndRow * [session cols] + selEndCol;
+    NSInteger row = i / [session cols] - (NSInteger)[self _topVisibleVirtualRow];
+    return NSMakeRect(padX + (i % [session cols]) * cellWidth,
+        padY + MAX(0, MIN([session rows]-1, row)) * cellHeight, cellWidth, cellHeight);
+}
+
 - (void)copy:(id)sender {
     (void)sender;
     [LTContextMenuView dismissInWindow:[self window]];
-    NSUInteger sRow = 0, eRow = 0;
-    int sCol = 0, eCol = 0;
-    if (![self _normalizedSelectionStartRow:&sRow startCol:&sCol endRow:&eRow endCol:&eCol]) {
-        return;
-    }
-    NSString *selected = [session textFromVirtualRow:sRow col:sCol toVirtualRow:eRow col:eCol];
-    if (!selected || [selected length] == 0) {
-        return;
-    }
-    NSPasteboard *pb = [NSPasteboard generalPasteboard];
-    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
-    if ([pb setString:selected forType:NSStringPboardType]) {
+    NSString *selected = [self accessibilitySelectedText];
+    if (![selected length]) return;
+    if (LMCopyPlainText(selected, nil, NSZeroRect)) {
         [self _startCopyFlash];
+        NSAccessibilityPostNotificationWithUserInfo(self, NSAccessibilityAnnouncementRequestedNotification,
+            [NSDictionary dictionaryWithObject:@"Copied" forKey:NSAccessibilityAnnouncementKey]);
+    } else {
+        [self _stopCopyFlash];
+        [self showProblem:@"Copy failed. Check the clipboard and try again."];
     }
+}
+
+- (void)deliverPaste:(NSString *)text {
+    if (![session isRunning] || !text || pasteProcess != [session childPid] ||
+        pasteRevision != inputRevision || [self isHiddenOrHasHiddenAncestor] ||
+        [[self window] firstResponder] != self ||
+        (panePid && pasteGroup != [LTSession foregroundGroupForShell:panePid])) {
+        if ([self window]) [self showProblem:@"The destination changed. Check the pane and paste again."];
+        return;
+    }
+    scrollOffset = 0;
+    [self _dismissSelection];
+    [session pasteText:text];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)reviewPaste:(LMReview *)sheet {
+    NSString *text = [pendingPaste autorelease];
+    pendingPaste = nil;
+    if ([sheet confirmed]) [self deliverPaste:text];
 }
 
 - (void)paste:(id)sender {
     (void)sender;
     [LTContextMenuView dismissInWindow:[self window]];
-    if (!session || ![session isRunning]) return;
-
+    if (![session isRunning] || pendingPaste || [LMReview activeIn:[self window]]) return;
+    if (![[self window] makeFirstResponder:self]) return;
+    pasteRevision = inputRevision;
+    pasteProcess = [session childPid];
+    pasteGroup = panePid ? [LTSession foregroundGroupForShell:panePid] : 0;
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
-    NSString *text = [pb stringForType:NSStringPboardType];
-    if (!text || [text length] == 0) return;
-
-    if (scrollOffset > 0) {
-        scrollOffset = 0;
-        [self setNeedsDisplay:YES];
+    NSInteger change = [pb changeCount];
+    NSString *text = nil;
+    @try { text = [[[pb stringForType:NSStringPboardType] copy] autorelease]; }
+    @catch (NSException *exception) { text = nil; }
+    if (![text length] || [pb changeCount] != change || pasteRevision != inputRevision ||
+        [[self window] firstResponder] != self) return;
+    NSUInteger breaks = 0, tabs = 0;
+    for (NSUInteger i = 0; i < [text length]; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c == '\r' || c == '\n') {
+            if (c != '\n' || !i || [text characterAtIndex:i-1] != '\r') breaks++;
+        } else if (c == '\t') tabs++;
+        else if (c < 32 || (c >= 127 && c <= 159)) {
+            [self showProblem:@"Paste blocked. Remove terminal control characters and copy the text again."];
+            return;
+        }
     }
-    [self _dismissSelection];
-    [session pasteText:text];
+    if (!breaks && !tabs) { [self deliverPaste:text]; return; }
+    // Do not display clipboard contents, even in the password-change PTY.
+    // Describe the invisible bytes and identify the pane independently of
+    // any OSC window title supplied by a running program.
+    NSWindow *owner = [self window];
+    NSString *destination = [owner respondsToSelector:@selector(paneDescription:)]
+        ? [owner paneDescription:self] : @"this pane";
+    BOOL trailing = [text hasSuffix:@"\n"] || [text hasSuffix:@"\r"];
+    NSString *message = [NSString stringWithFormat:
+        @"This text contains %lu line break%@%@ and %lu tab%@. It may run commands or change input. Paste only text you trust.",
+        (unsigned long)breaks,breaks == 1 ? @"" : @"s",trailing ? @" (including a final Return)" : @"",
+        (unsigned long)tabs,tabs == 1 ? @"" : @"s"];
+    LMReview *sheet = [LMReview presentIn:owner header:LMSizeHeader
+        title:[NSString stringWithFormat:@"Paste into %@?",destination] explanation:message
+        confirm:@"Paste" target:self action:@selector(reviewPaste:)];
+    [sheet setTextScale:MAX(1,MIN(2,[[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]))
+        touch:NO rightToLeft:[self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft];
+    if (sheet) pendingPaste = [text copy];
 }
 
 - (void)clearScrollback:(id)sender {
@@ -753,6 +834,7 @@ static BOOL persistentSessions;
     if (!session) return;
 
     if (!text || [text length] == 0) {
+        if (lastFindText) scrollOffset = MIN(preFindOffset, [session scrollbackCount]);
         [lastFindText release];
         lastFindText = nil;
         hasFindMatch = NO;
@@ -767,6 +849,7 @@ static BOOL persistentSessions;
         return;
     }
 
+    if (!lastFindText) preFindOffset = scrollOffset;
     BOOL sameQuery = (lastFindText && [lastFindText caseInsensitiveCompare:text] == NSOrderedSame);
     NSUInteger startRow = 0;
     int startCol = 0;
@@ -931,13 +1014,27 @@ static BOOL persistentSessions;
     if (newRows < 1) newRows = 1;
 
     if (newRows != [session rows] || newCols != [session cols]) {
+        int oldCols = [session cols];
+        scrollRemainder = 0;
         [session resizeToRows:newRows
                          cols:newCols
                    pixelWidth:(int)(newCols * cellWidth)
                   pixelHeight:(int)(newRows * cellHeight)];
         [self _clampScrollOffset];
-        keyboardSelection = hasSelection = NO;
-        hasFindMatch = NO;
+        // libvterm keeps virtual row identities. Remap both insertion boundaries
+        // to the new stride, preserving a trailing edge on the previous row.
+        if (hasSelection || keyboardSelection) {
+            if (MAX(selAnchorRow,selEndRow) >= [session totalVirtualRows] ||
+                MAX(selAnchorCol,selEndCol) >= newCols) [self _dismissSelection];
+            else if (keyboardSelection) {
+                NSInteger a = keyboardAnchor, b = keyboardCaret;
+                keyboardAnchor = (a/oldCols)*newCols + a%oldCols;
+                keyboardCaret = (b/oldCols)*newCols + b%oldCols;
+                if (a > b && a%oldCols == 0) keyboardAnchor += oldCols - newCols;
+                if (b > a && b%oldCols == 0) keyboardCaret += oldCols - newCols;
+            }
+        }
+        if (findMatchEndCol >= newCols || findMatchRow >= [session totalVirtualRows]) hasFindMatch = NO;
     }
 }
 
@@ -966,6 +1063,7 @@ static BOOL persistentSessions;
 - (void)viewWillMoveToWindow:(NSWindow *)newWindow {
     NSWindow *oldWin = [self window];
     if (oldWin) {
+        inputRevision++;
         [LTContextMenuView dismissInWindow:oldWin];
         [[NSNotificationCenter defaultCenter] removeObserver:self
                                                         name:NSWindowDidBecomeKeyNotification
@@ -1060,6 +1158,19 @@ static BOOL persistentSessions;
     return YES;
 }
 
+- (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event {
+    if ([event type] == NSRightMouseDown) {
+        if (!([event modifierFlags] & NSShiftKeyMask) && [self paneUsesMouseReporting]) {
+            [self rightMouseDown:event];
+            return nil;
+        }
+        int row, col;
+        [self _pointToGrid:[self convertPoint:[event locationInWindow] fromView:nil] outRow:&row outCol:&col];
+        if (![self _isCellSelectedAtVirtualRow:[self _topVisibleVirtualRow]+row col:col]) [self _dismissSelection];
+    }
+    return [self menuForEvent:event];
+}
+
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     (void)event;
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Terminal"] autorelease];
@@ -1068,12 +1179,14 @@ static BOOL persistentSessions;
                                                        action:@selector(copy:)
                                                 keyEquivalent:@""] autorelease];
     [copyItem setTarget:self];
+    [copyItem setEnabled:hasSelection];
     [menu addItem:copyItem];
 
     NSMenuItem *pasteItem = [[[NSMenuItem alloc] initWithTitle:@"Paste"
                                                         action:@selector(paste:)
                                                  keyEquivalent:@""] autorelease];
     [pasteItem setTarget:self];
+    [pasteItem setEnabled:[session isRunning]];
     [menu addItem:pasteItem];
 
     [menu addItem:[NSMenuItem separatorItem]];
@@ -1082,6 +1195,7 @@ static BOOL persistentSessions;
                                                         action:@selector(clearScrollback:)
                                                  keyEquivalent:@""] autorelease];
     [clearItem setTarget:self];
+    [clearItem setEnabled:[session scrollbackCount] > 0];
     [menu addItem:clearItem];
 
     return menu;
@@ -1147,11 +1261,12 @@ static BOOL persistentSessions;
 // Copying keeps the selection, so pulse its highlight to acknowledge the copy.
 - (void)_startCopyFlash {
     [self _stopCopyFlash];
-    copyFlash = 1.0;
-    copyFlashStart = lt_monotonic_seconds();
+    copyCheck = LMReducedMotion();
+    copyFlash = copyCheck ? 0 : 1.0;
+    copyFlashStart = LMMotionNow();
     copyFlashTimerTarget = [[LTViewTimerTarget alloc] initWithView:self
                                                             action:@selector(_copyFlashTick)];
-    copyFlashTimer = [[NSTimer scheduledTimerWithTimeInterval:1.0 / 30.0
+    copyFlashTimer = [[NSTimer scheduledTimerWithTimeInterval:copyCheck ? LMTimeCopyCheck/1000.0 : 1.0 / 60.0
                                                        target:copyFlashTimerTarget
                                                      selector:@selector(fire:)
                                                      userInfo:nil
@@ -1167,12 +1282,13 @@ static BOOL persistentSessions;
     [copyFlashTimer release];
     copyFlashTimer = nil;
     copyFlash = 0.0;
+    copyCheck = NO;
 }
 
 - (void)_copyFlashTick {
-    NSTimeInterval elapsed = lt_monotonic_seconds() - copyFlashStart;
-    if (elapsed >= LTCopyFlashDuration) [self _stopCopyFlash];
-    else copyFlash = 1.0 - elapsed / LTCopyFlashDuration;
+    NSTimeInterval elapsed = LMMotionNow() - copyFlashStart;
+    if (copyCheck || elapsed >= LMMotionCopyPulse.milliseconds/1000) [self _stopCopyFlash];
+    else copyFlash = 1.0 - LMMotionProgress(LMMotionCopyPulse, elapsed * 1000 / LMMotionCopyPulse.milliseconds);
     [self setNeedsDisplay:YES];
 }
 
@@ -1189,9 +1305,10 @@ static BOOL persistentSessions;
     // Once the scrollback ring fills, virtual row zero advances.
     NSUInteger dropped = [s evictedLines] - evictedLinesSeen;
     evictedLinesSeen = [s evictedLines];
+    if (lastFindText && preFindOffset) preFindOffset += count;
     if (dropped > findMatchRow) hasFindMatch = NO;
     else findMatchRow -= dropped;
-    if (dropped > 0 && (hasSelection || selecting)) {
+    if (dropped > 0 && (hasSelection || keyboardSelection || selecting)) {
         if (dropped > MIN(selAnchorRow, selEndRow)) {
             selecting = NO;
             [self _dismissSelection];
@@ -1373,6 +1490,7 @@ static BOOL persistentSessions;
     NSRect track = [self _scrollbarTrackRect];
     if (track.size.height <= 1.0) return;
 
+    scrollRemainder = 0;
     CGFloat ratio = (pt.y - track.origin.y) / track.size.height;
     if (ratio < 0.0) ratio = 0.0;
     if (ratio > 1.0) ratio = 1.0;
@@ -1389,6 +1507,7 @@ static BOOL persistentSessions;
 
 - (void)insertText:(id)string {
     if (!session || ![session isRunning]) return;
+    inputRevision++;
     NSString *str = [string isKindOfClass:[NSAttributedString class]]
         ? [(NSAttributedString *)string string]
         : (NSString *)string;
@@ -1417,9 +1536,24 @@ static BOOL persistentSessions;
 
 // The shell owns its cursor. Move a local selection boundary instead, then
 // translate the half-open range to the inclusive cells used for mouse copying.
-- (void)_extendSelection:(unichar)arrow {
+- (void)selectionChanged {
+    inputRevision++;
+    [self _stopCopyFlash];
+    NSAccessibilityPostNotification(self, NSAccessibilitySelectedTextChangedNotification);
+}
+
+- (BOOL)wordAtOffset:(NSInteger)offset {
+    VTermScreenCell cell;
+    int cols = [session cols];
+    [session getCellAtVirtualRow:offset/cols col:offset%cols outCell:&cell];
+    if (offset%cols && (cell.width == 0 || cell.chars[0] == 0xFFFFFFFF))
+        [session getCellAtVirtualRow:offset/cols col:offset%cols-1 outCell:&cell];
+    return lt_is_word_codepoint(cell.chars[0]);
+}
+
+- (void)_extendSelection:(unichar)arrow byWord:(BOOL)word {
     NSInteger cols = [session cols], rows = [session totalVirtualRows];
-    if (!hasSelection || cols <= 0 || rows <= 0 || selecting) return;
+    if ((!hasSelection && !keyboardSelection) || cols <= 0 || rows <= 0 || selecting) return;
     NSInteger limit = cols * rows;
     if (!keyboardSelection) {
         // Mouse endpoints include both cells. Keep the last moved edge active.
@@ -1432,6 +1566,11 @@ static BOOL persistentSessions;
                       arrow == NSUpArrowFunctionKey ? -cols : cols;
     NSInteger next = keyboardCaret + delta;
     if (next < 0 || next > limit) return;
+    if (word) {
+        BOOL initial = [self wordAtOffset:MIN(next,keyboardCaret)];
+        while (next > 0 && next < limit && (next%cols || [session isVirtualRowContinuation:next/cols]) &&
+               [self wordAtOffset:next - (delta < 0)] == initial) next += delta;
+    }
     if (next < limit && next % cols) {
         VTermScreenCell cell;
         [session getCellAtVirtualRow:next / cols col:next % cols outCell:&cell];
@@ -1439,7 +1578,8 @@ static BOOL persistentSessions;
             next += delta == 1 ? 1 : -1;
     }
     keyboardCaret = next;
-    keyboardSelection = hasSelection = next != keyboardAnchor;
+    keyboardSelection = YES;
+    hasSelection = next != keyboardAnchor;
     if (hasSelection) {
         NSInteger start = MIN(next, keyboardAnchor), end = MAX(next, keyboardAnchor) - 1;
         selAnchorRow = start / cols;
@@ -1447,6 +1587,11 @@ static BOOL persistentSessions;
         selEndRow = end / cols;
         selEndCol = end % cols;
     }
+    if (!hasSelection) {
+        selAnchorRow = selEndRow = MIN(next / cols, rows-1);
+        selAnchorCol = selEndCol = next % cols;
+    }
+    [self selectionChanged];
     NSInteger row = MIN(next / cols, rows - 1);
     NSInteger top = [self _topVisibleVirtualRow];
     if (row < top) scrollOffset += top - row;
@@ -1455,8 +1600,9 @@ static BOOL persistentSessions;
 }
 
 - (void)_dismissSelection {
-    if (!hasSelection) return;
+    if (!hasSelection && !keyboardSelection) return;
     keyboardSelection = hasSelection = NO;
+    [self selectionChanged];
     [self setNeedsDisplay:YES];
 }
 
@@ -1493,6 +1639,8 @@ static BOOL persistentSessions;
 
 - (void)keyDown:(NSEvent *)event {
     if (!session) return;
+    inputRevision++;
+    scrollRemainder = 0;
 
     NSEventModifierFlags mods = [event modifierFlags];
     BOOL shift = (mods & NSShiftKeyMask) != 0;
@@ -1532,11 +1680,13 @@ static BOOL persistentSessions;
                  uch == NSUpArrowFunctionKey || uch == NSDownArrowFunctionKey;
     BOOL pageKey = uch == NSPageUpFunctionKey || uch == NSPageDownFunctionKey ||
                    uch == NSHomeFunctionKey || uch == NSEndFunctionKey;
-    if (shift && !ctrl && !alt && arrow && hasSelection) {
-        [self _extendSelection:uch];
+    if (shift && !alt && arrow && (!ctrl || uch == NSLeftArrowFunctionKey || uch == NSRightArrowFunctionKey) &&
+        (hasSelection || keyboardSelection) &&
+        ![self paneUsesAlternateScreen]) {
+        [self _extendSelection:uch byWord:ctrl];
         return;
     }
-    if (shift && !ctrl && !alt && pageKey && (hasSelection || ![self paneUsesAlternateScreen])) {
+    if (shift && !ctrl && !alt && pageKey && ![self paneUsesAlternateScreen]) {
         NSUInteger page = (NSUInteger)([session rows] > 2 ? [session rows] - 1 : 1);
         if (uch == NSPageUpFunctionKey) {
             scrollOffset += page;
@@ -1562,7 +1712,7 @@ static BOOL persistentSessions;
     }
 
     // Any other key dismisses a mouse or keyboard selection. Escape stops here.
-    if (hasSelection) {
+    if (hasSelection || keyboardSelection) {
         [self _dismissSelection];
         if (!ctrl && !alt && uch == 27) return;
     }
@@ -1742,42 +1892,37 @@ static BOOL persistentSessions;
     }
 
     mouseDownForwarded = NO;
+    [pressedURL release]; pressedURL = nil;
+    [self selectionChanged];
     NSUInteger vrow = [self _topVisibleVirtualRow] + (NSUInteger)visRow;
     NSUInteger total = [session totalVirtualRows];
     if (total == 0) return;
     if (vrow >= total) vrow = total - 1;
 
     // Wayland maps physical Control to Command. Respect application mouse capture above.
-    if (([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) &&
+    if (!shift && [event clickCount] == 1 && ([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) &&
         NSPointInRect(pt, NSMakeRect(padX, padY, cellWidth * [session cols], cellHeight * [session rows]))) {
-        NSString *url = [session webURLAtVirtualRow:vrow col:col];
-        if (url) {
-            @try {
-                [NSTask launchedTaskWithLaunchPath:@"/usr/bin/gio"
-                    arguments:[NSArray arrayWithObjects:@"open", @"--", url, nil]];
-            } @catch (NSException *exception) {
-                NSBeep();
-            }
-            return;
-        }
+        pressedURL = [[session webURLAtVirtualRow:vrow col:col] copy];
     }
 
-    if (shift && hasSelection) {
-        // Move the nearer edge, keeping the opposite cell fixed for further dragging.
-        NSUInteger startRow, endRow;
-        int startCol, endCol;
-        [self _normalizedSelectionStartRow:&startRow startCol:&startCol endRow:&endRow endCol:&endCol];
+    if (col > 0) {
+        VTermScreenCell hit;
+        [session getCellAtVirtualRow:vrow col:col outCell:&hit];
+        if (hit.width == 0 || hit.chars[0] == 0xFFFFFFFF) col--;
+    }
+    if (shift && (hasSelection || keyboardSelection)) {
+        [pressedURL release]; pressedURL = nil;
         NSInteger cols = [session cols];
-        NSInteger start = startRow * cols + startCol;
-        NSInteger end = endRow * cols + endCol;
-        NSInteger target = vrow * cols + col;
-        BOOL moveStart = target - start < end - target;
-        selAnchorRow = moveStart ? endRow : startRow;
-        selAnchorCol = moveStart ? endCol : startCol;
+        if (keyboardSelection) {
+            NSInteger target = vrow * cols + col;
+            NSInteger fixed = keyboardAnchor - (target < keyboardAnchor);
+            selAnchorRow = fixed / cols;
+            selAnchorCol = fixed % cols;
+        }
         selEndRow = vrow;
         selEndCol = col;
         keyboardSelection = NO;
-        selecting = YES;
+        hasSelection = selecting = YES;
         [self setNeedsDisplay:YES];
         return;
     }
@@ -1873,6 +2018,7 @@ static BOOL persistentSessions;
 
     if (!selecting) return;
 
+    [pressedURL release]; pressedURL = nil;
     // Gentle auto-scroll when dragging past top or bottom edge
     if (![session isAltScreen]) {
         if (pt.y < padY && scrollOffset < [session scrollbackCount]) {
@@ -1886,6 +2032,11 @@ static BOOL persistentSessions;
     NSUInteger total = [session totalVirtualRows];
     if (total > 0 && vrow >= total) vrow = total - 1;
 
+    VTermScreenCell hit;
+    [session getCellAtVirtualRow:vrow col:col outCell:&hit];
+    BOOL backwards = vrow < selAnchorRow || (vrow == selAnchorRow && col < selAnchorCol);
+    if (backwards && col && (hit.width == 0 || hit.chars[0] == 0xFFFFFFFF)) col--;
+    if (!backwards && hit.width == 2 && col+1 < [session cols]) col++;
     selEndRow = vrow;
     selEndCol = col;
     hasSelection = YES;
@@ -1912,7 +2063,20 @@ static BOOL persistentSessions;
         return;
     }
 
+    if (selecting && pressedURL) {
+        NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+        int row, col;
+        [self _pointToGrid:pt outRow:&row outCol:&col];
+        if ([pressedURL isEqual:[session webURLAtVirtualRow:[self _topVisibleVirtualRow]+row col:col]]) {
+            @try {
+                [NSTask launchedTaskWithLaunchPath:@"/usr/bin/gio"
+                    arguments:[NSArray arrayWithObjects:@"open", @"--", pressedURL, nil]];
+            } @catch (NSException *exception) { NSBeep(); }
+        }
+    }
+    [pressedURL release]; pressedURL = nil;
     selecting = NO;
+    if (hasSelection) [self selectionChanged];
 }
 
 - (void)otherMouseDown:(NSEvent *)event {
@@ -1929,8 +2093,7 @@ static BOOL persistentSessions;
         [session sendMouseButton:2 pressed:YES modifiers:vmod];
         return;
     }
-    // Middle-click paste convenience
-    [self paste:self];
+    // No PRIMARY transport on this seat. Never substitute the regular clipboard.
 }
 
 - (void)otherMouseUp:(NSEvent *)event {
@@ -1963,6 +2126,9 @@ static BOOL persistentSessions;
         return;
     }
 
+    int row, col;
+    [self _pointToGrid:[self convertPoint:[event locationInWindow] fromView:nil] outRow:&row outCol:&col];
+    if (![self _isCellSelectedAtVirtualRow:[self _topVisibleVirtualRow]+row col:col]) [self _dismissSelection];
     [LTContextMenuView openForTerminalView:self
                              atWindowPoint:[event locationInWindow]
                                    canCopy:hasSelection
@@ -1983,46 +2149,58 @@ static BOOL persistentSessions;
     }
 }
 
+- (BOOL)canCoast {
+    return !LMReducedMotion() && ![self paneUsesMouseReporting] && ![self paneUsesAlternateScreen];
+}
+
 - (void)scrollWheel:(NSEvent *)event {
     if (!session) return;
-    CGFloat dy = [event deltaY];
-    if (fabs(dy) < 0.001) return;
-
+    BOOL precise = [event respondsToSelector:@selector(lumenScrollSource)];
+    BOOL momentum = precise && [event lumenIsMomentum];
+    BOOL wheel = !precise || [event lumenIsMouseWheel];
     BOOL shift = ([event modifierFlags] & NSShiftKeyMask) != 0;
-    if ([self paneUsesMouseReporting] && !shift) {
+    BOOL report = [self paneUsesMouseReporting] && !shift;
+    BOOL alternate = !report && [self paneUsesAlternateScreen];
+    if (momentum && (report || alternate || LMReducedMotion())) return;
+    CGFloat scale = MAX(1, MIN(2, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
+    CGFloat step = MIN(LMScrollWheelStep * scale, NSHeight([self bounds]) * LMScrollWheelViewportCap);
+    CGFloat dy = precise ? (wheel ? [event lumenDetentsY] * step : [event lumenSurfaceDeltaY])
+                         : [event deltaY] * step;
+    if (!dy || !isfinite(dy)) return;
+    NSInteger mode = report ? (wheel ? 1 : 3) : alternate ? 2 : 0;
+    if (mode != scrollMode) { scrollRemainder = 0; scrollMode = mode; }
+    if (!mode && !momentum && precise && [event lumenScrollSource] == 2 &&
+        !([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) &&
+        [[self window] respondsToSelector:@selector(trackTerminal:at:)])
+        [[self window] trackTerminal:self at:[event locationInWindow]];
+    // Accumulate signed surface units until the destination can consume one
+    // event. A reporting client gets one mouse button per wheel detent.
+    CGFloat unit = report && wheel ? step : cellHeight;
+    if (unit <= 0) return;
+    CGFloat amount = scrollRemainder + dy;
+    if (!mode) amount = MAX(-(CGFloat)scrollOffset * unit,
+        MIN(((CGFloat)[session scrollbackCount] - scrollOffset) * unit, amount));
+    NSInteger lines = trunc(amount / unit);
+    scrollRemainder = amount - lines * unit;
+    if (!lines) return;
+    if (report) {
         NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-        int visRow = 0, col = 0;
-        [self _pointToGrid:pt outRow:&visRow outCol:&col];
-        VTermModifier vmod = [self _vtermModsFromEvent:event];
-        [session sendMouseMoveRow:visRow col:col modifiers:vmod];
-        int btn = (dy > 0.0) ? 4 : 5;
-        [session sendMouseButton:btn pressed:YES modifiers:vmod];
-        [session sendMouseButton:btn pressed:NO modifiers:vmod];
-        return;
-    }
-
-    int lines = (int)llround(fabs(dy) * 3.0);
-    if (lines < 1) lines = 3;
-
-    if ([self paneUsesAlternateScreen]) {
-        // Forward wheel as Up/Down arrows in alternate-screen pagers (less, man)
-        if ([session isRunning]) {
-            VTermKey key = (dy > 0.0) ? VTERM_KEY_UP : VTERM_KEY_DOWN;
-            int i;
-            for (i = 0; i < lines && i < 5; i++) {
-                [session sendKey:key modifiers:VTERM_MOD_NONE];
-            }
+        int row, col;
+        [self _pointToGrid:pt outRow:&row outCol:&col];
+        VTermModifier mod = [self _vtermModsFromEvent:event];
+        [session sendMouseMoveRow:row col:col modifiers:mod];
+        int button = lines > 0 ? 4 : 5;
+        for (NSInteger i = 0; i < MIN(labs(lines), 64); i++) {
+            [session sendMouseButton:button pressed:YES modifiers:mod];
+            [session sendMouseButton:button pressed:NO modifiers:mod];
         }
-        return;
-    }
-
-    if (dy > 0.0) {
-        scrollOffset += (NSUInteger)lines;
+    } else if (alternate) {
+        for (NSInteger i = 0; i < MIN(labs(lines), 64); i++)
+            [session sendKey:lines > 0 ? VTERM_KEY_UP : VTERM_KEY_DOWN modifiers:VTERM_MOD_NONE];
     } else {
-        scrollOffset = (scrollOffset > (NSUInteger)lines) ? (scrollOffset - (NSUInteger)lines) : 0;
+        scrollOffset = (NSInteger)scrollOffset + lines;
+        [self setNeedsDisplay:YES];
     }
-    [self _clampScrollOffset];
-    [self setNeedsDisplay:YES];
 }
 
 // --- Rendering ---
@@ -2080,7 +2258,7 @@ static BOOL persistentSessions;
     BOOL activeFocus = (viewFocused && windowKey);
     int cshape = [session cursorShape];
 
-    NSColor *selectionColor = lt_color_rgba(0x62, 0x9E, 0xFF, 0.34 + 0.46 * copyFlash);
+    NSColor *selectionColor = lt_color_rgba(0x62, 0x9E, 0xFF, (activeFocus ? 0.34 : LMAccentSelectionDark) + LMClipboardPulseAlphaIncrement * copyFlash);
     NSColor *matchBgColor = lt_color_rgb(0xE5, 0xA5, 0x0A);
     NSColor *matchFgColor = lt_color_rgb(0x14, 0x16, 0x1A);
     NSColor *cursorColor = lt_color_rgb(0x78, 0xAE, 0xFF);
@@ -2385,6 +2563,19 @@ static BOOL persistentSessions;
         [[NSBezierPath bezierPathWithRoundedRect:thumb xRadius:2.5 yRadius:2.5] fill];
     }
 
+    if (activeFocus && [[self superview] isKindOfClass:[NSSplitView class]]) {
+        [LMRawColor(LMPaletteDarkAccentText) set];
+        NSFrameRectWithWidth(bounds, LMStrokeFocus);
+    }
+    if (copyCheck && hasSelection) {
+        NSRect anchor = [self lumenContextMenuAnchor];
+        CGFloat x = MIN(NSWidth(bounds)-LMSizeIcon, NSMaxX(anchor));
+        [LMRawColor(LMPaletteDarkRaised) set];
+        NSRectFill(NSMakeRect(x, NSMinY(anchor), LMSizeIcon, LMSizeIcon));
+        [@"✓" drawAtPoint:NSMakePoint(x+LMSpace1, NSMinY(anchor)) withAttributes:
+            [NSDictionary dictionaryWithObjectsAndKeys:LMRawColor(LMPaletteDarkSuccess), NSForegroundColorAttributeName,
+                LMFont(LMTypeActionSize,YES), NSFontAttributeName, nil]];
+    }
     // Subtle visual bell feedback
     if (visualBellActive) {
         [lt_color_rgba(0x78, 0xAE, 0xFF, 0.10) setFill];

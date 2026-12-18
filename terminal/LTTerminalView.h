@@ -34,6 +34,13 @@ extern NSString *const LTTerminalElevatedDidChange;
     // Viewport scroll offset (lines above bottom; 0 = live screen)
     NSUInteger scrollOffset;
     BOOL draggingScrollbar;
+    CGFloat scrollRemainder;
+    NSInteger scrollMode;
+    NSUInteger preFindOffset;
+    NSString *pendingPaste, *pressedURL;
+    pid_t pasteProcess, pasteGroup;
+    NSUInteger inputRevision, pasteRevision;
+    BOOL copyCheck;
 
     // Mouse and keyboard share one highlighted range in virtual rows.
     BOOL keyboardSelection;
@@ -81,6 +88,9 @@ extern NSString *const LTTerminalElevatedDidChange;
 - (NSString *)workingDirectory;
 - (BOOL)needsSessionInfo;
 - (void)checkForegroundJob;
+- (BOOL)readyForSessionExit;
+- (BOOL)canCoast;
+- (NSString *)accessibilitySelectedText;
 - (void)updateSessionInfo:(NSDictionary *)info;
 - (void)detachShell;
 - (void)stopShell;
