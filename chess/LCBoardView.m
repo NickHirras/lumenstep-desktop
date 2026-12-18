@@ -2,6 +2,7 @@
 #import "LCBoardView.h"
 #import "LCPieceArt.h"
 #import "../kit/LumenKit.h"
+#import "../kit/LumenSelection.h"
 #include <math.h>
 #include <string.h>
 
@@ -75,7 +76,60 @@ static const LCPieceType kPromoPieces[4] = {
     LCPieceQueen, LCPieceRook, LCPieceBishop, LCPieceKnight
 };
 
+NSString *LCPieceName(int8_t piece) {
+    static NSString *const names[] = {@"empty", @"pawn", @"knight", @"bishop", @"rook", @"queen", @"king"};
+    if (!piece) return names[0];
+    return [NSString stringWithFormat:@"%@ %@", piece > 0 ? @"White" : @"Black", names[LCPieceTypeOf(piece)]];
+}
+
+@interface LCBoardView (Private)
+- (void)publishPromotion;
+@end
+
 @implementation LCBoardView
+
+// Both transforms are their own inverse. Keep focus in chess coordinates.
+- (int)transform:(int)i { return i ^ (flipped ? 7 : 56); }
+
+- (void)publishSquares {
+    NSMutableArray *ids = [NSMutableArray arrayWithCapacity:64];
+    for (int i = 0; i < 64; i++) [ids addObject:[LCChessGame squareName:[self transform:i]]];
+    [squareIDs release];
+    squareIDs = [ids copy];
+}
+
+- (void)changed {
+    [self setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(self);
+}
+
+- (BOOL)becomeFirstResponder { [self changed]; return YES; }
+- (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+
+- (void)resetFocus {
+    focusSquare = LCSquareMake(4, flipped ? 6 : 1);
+    [self changed];
+}
+
+- (void)animateMove {
+    if (lastMoveFrom < 0 || lastMoveTo < 0) return;
+    travel.value = 1;
+    LMMotionStart(&travel, 0, LMMotionReorder, LMReducedMotion());
+    [self setNeedsDisplay:YES];
+}
+
++ (void)drawSwatch:(LCBoardTheme)theme inRect:(NSRect)r {
+    LCBoardPalette pal = paletteForTheme(theme,LMIsDark());
+    [NSGraphicsContext saveGraphicsState];
+    NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:r xRadius:LMSpace1 yRadius:LMSpace1];
+    [box addClip];
+    [LMRawColor(pal.lightSq) set]; NSRectFill(r);
+    [LMRawColor(pal.darkSq) set];
+    NSRect tile = NSMakeRect(NSMinX(r),NSMinY(r),NSWidth(r)/2,NSHeight(r)/2);
+    NSRectFill(tile); NSRectFill(NSOffsetRect(tile,NSWidth(tile),NSHeight(tile)));
+    [LMRawColor(pal.frameInner) set]; [box stroke];
+    [NSGraphicsContext restoreGraphicsState];
+}
 
 + (NSString *)displayNameForTheme:(LCBoardTheme)theme {
     switch (theme) {
@@ -92,6 +146,9 @@ static const LCPieceType kPromoPieces[4] = {
     delegate = aDelegate;
     memset(&displayedPosition, 0, sizeof(displayedPosition));
     flipped = NO;
+    [self publishSquares];
+    focusSquare = LCSquareMake(4,1);
+    pressedSquare = pressedPromotion = -1;
     showCoordinates = YES;
     showLegalMoves = YES;
     interactionEnabled = YES;
@@ -112,6 +169,8 @@ static const LCPieceType kPromoPieces[4] = {
 }
 
 - (void)dealloc {
+    [squareIDs release];
+    [promotionIDs release];
     [legalTargets release];
     [super dealloc];
 }
@@ -124,6 +183,9 @@ static const LCPieceType kPromoPieces[4] = {
        lastMoveFrom:(int)lmFrom
          lastMoveTo:(int)lmTo
         checkSquare:(int)chkSq {
+    if (memcmp(&displayedPosition, &pos, sizeof(pos)) == 0 &&
+        lmFrom == lastMoveFrom && lmTo == lastMoveTo && chkSq == checkSquare) return;
+    travel = (LMMotion){0};
     displayedPosition = pos;
     lastMoveFrom = lmFrom;
     lastMoveTo = lmTo;
@@ -135,6 +197,7 @@ static const LCPieceType kPromoPieces[4] = {
 }
 
 - (void)clearSelection {
+    pressedSquare = pressedPromotion = -1;
     selectedSquare = -1;
     [legalTargets removeAllObjects];
     dragging = NO;
@@ -155,16 +218,18 @@ static const LCPieceType kPromoPieces[4] = {
 - (void)setHintFrom:(int)fromSq to:(int)toSq {
     hintFrom = fromSq;
     hintTo = toSq;
-    [self setNeedsDisplay:YES];
+    [self changed];
 }
 
 - (void)cancelPromotion {
     if (promotionPending) {
         promotionPending = NO;
+        focusSquare = promoFromSq;
         promoFromSq = -1;
         promoToSq = -1;
         promoHoverIdx = -1;
-        [self setNeedsDisplay:YES];
+        [delegate promotionChanged];
+        [self changed];
     }
 }
 
@@ -174,7 +239,12 @@ static const LCPieceType kPromoPieces[4] = {
 - (void)setFlippedBoard:(BOOL)f {
     if (flipped != f) {
         flipped = f;
-        [self setNeedsDisplay:YES];
+        travel = (LMMotion){0};
+        dragging = dragMoved = NO;
+        pressedSquare = pressedPromotion = -1;
+        [self publishSquares];
+        [self publishPromotion];
+        [self changed];
     }
 }
 
@@ -201,7 +271,7 @@ static const LCPieceType kPromoPieces[4] = {
         [self clearSelection];
         [self cancelPromotion];
     }
-    [self setNeedsDisplay:YES];
+    [self changed];
 }
 
 - (LCBoardTheme)boardTheme { return boardTheme; }
@@ -214,7 +284,7 @@ static const LCPieceType kPromoPieces[4] = {
 
 - (NSRect)boardRect {
     NSRect b = [self bounds];
-    CGFloat pad = 8.0;
+    CGFloat pad = LMSpace2;
     CGFloat availW = MAX(64.0, NSWidth(b) - pad * 2.0);
     CGFloat availH = MAX(64.0, NSHeight(b) - pad * 2.0);
     CGFloat rawSide = floor(MIN(availW, availH) / 8.0) * 8.0;
@@ -283,6 +353,24 @@ static const LCPieceType kPromoPieces[4] = {
         if ([num intValue] == sq) return YES;
     }
     return NO;
+}
+
+- (BOOL)enPassant:(int)square {
+    return selectedSquare >= 0 && displayedPosition.epSquare == square &&
+        LCPieceTypeOf(displayedPosition.board[selectedSquare]) == LCPiecePawn;
+}
+
+- (int)promotionSlot:(int)i {
+    return [self transform:promoToSq] < 32 ? i : 3-i;
+}
+
+- (void)publishPromotion {
+    if (!promotionPending) return;
+    NSMutableArray *ids = [NSMutableArray array];
+    for (int i = 0; i < 4; i++)
+        [ids addObject:[NSString stringWithFormat:@"promotion-%d-%d-%d",promoFromSq,promoToSq,[self promotionSlot:i]]];
+    [promotionIDs release];
+    promotionIDs = [ids copy];
 }
 
 - (void)drawHintArrowInBoardRect:(NSRect)br {
@@ -369,17 +457,17 @@ static const LCPieceType kPromoPieces[4] = {
 
             // Selected square accent
             if (sq == selectedSquare) {
-                [lcAlpha(0x2266e3, 0.34) setFill];
+                [lcAlpha(LMPaletteCurrent().accentFill, 0.34) setFill];
                 NSRectFill(r);
                 NSBezierPath *selBox = [NSBezierPath bezierPathWithRect:NSInsetRect(r, 1.5, 1.5)];
-                [lcAlpha(0x2266e3, 0.85) setStroke];
+                [lcAlpha(LMPaletteCurrent().accentFill, 0.85) setStroke];
                 [selBox setLineWidth:2.5];
                 [selBox stroke];
             }
 
             // Drag hover highlight on legal target
             if (dragging && sq == hoverSquare && [self isSquareLegalTarget:sq]) {
-                [lcAlpha(0x2266e3, 0.28) setFill];
+                [lcAlpha(LMPaletteCurrent().accentFill, 0.28) setFill];
                 NSRectFill(r);
                 NSBezierPath *hovBox = [NSBezierPath bezierPathWithRect:NSInsetRect(r, 2.0, 2.0)];
                 [lcAlpha(0xffffff, 0.80) setStroke];
@@ -422,10 +510,12 @@ static const LCPieceType kPromoPieces[4] = {
         }
     }
 
-    // Draw pieces (except the piece currently being dragged)
+    if (travel.duration && LMReducedMotion()) travel = (LMMotion){0};
+    if (LMMotionTick(&travel)) LMRequestFrame(self, &requested);
+    // Draw the traveling piece last so it stays above the other pieces.
     for (int sq = 0; sq < 64; sq++) {
         int8_t p = displayedPosition.board[sq];
-        if (p == 0) continue;
+        if (p == 0 || (travel.value && sq == lastMoveTo)) continue;
         if (dragging && dragMoved && sq == dragFromSquare) {
             // Draw faint ghost on origin square
             NSRect r = NSInsetRect([self rectForSquare:sq], sqS * 0.05, sqS * 0.05);
@@ -436,23 +526,31 @@ static const LCPieceType kPromoPieces[4] = {
         LCDrawChessPiece(LCPieceTypeOf(p), LCPieceColorOf(p), r, YES, 1.0);
     }
 
+    if (travel.value) {
+        NSRect from = [self rectForSquare:lastMoveFrom], to = [self rectForSquare:lastMoveTo];
+        NSRect piece = NSOffsetRect(to, (NSMinX(from)-NSMinX(to))*travel.value,
+                                        (NSMinY(from)-NSMinY(to))*travel.value);
+        int8_t p = displayedPosition.board[lastMoveTo];
+        LCDrawChessPiece(LCPieceTypeOf(p), LCPieceColorOf(p), NSInsetRect(piece,sqS*.05,sqS*.05), YES, 1);
+    }
+
     // Legal move indicators
     if (showLegalMoves && selectedSquare >= 0 && [legalTargets count] > 0) {
         for (NSNumber *num in legalTargets) {
             int tsq = [num intValue];
             NSRect tr = [self rectForSquare:tsq];
             int8_t occ = displayedPosition.board[tsq];
-            if (occ != 0) {
+            if (occ || [self enPassant:tsq]) {
                 // Capture ring around enemy piece
                 NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(tr, sqS * 0.07, sqS * 0.07)];
-                [lcAlpha(0x162944, 0.30) setStroke];
+                [lcAlpha(0x101929, 0.89) setStroke];
                 [ring setLineWidth:MAX(3.5, sqS * 0.075)];
                 [ring stroke];
             } else {
                 // Soft dot in center of empty square
                 CGFloat d = sqS * 0.28;
                 NSRect dotR = NSMakeRect(NSMidX(tr) - d * 0.5, NSMidY(tr) - d * 0.5, d, d);
-                [lcAlpha(0x162944, 0.26) setFill];
+                [lcAlpha(0x101929, 0.85) setFill];
                 [[NSBezierPath bezierPathWithOvalInRect:dotR] fill];
             }
         }
@@ -477,10 +575,11 @@ static const LCPieceType kPromoPieces[4] = {
         [lcAlpha(0x0b1220, 0.32) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(NSInsetRect(ov, -3.0, -3.0), 0.0, 3.0)
                                          xRadius:10.0 yRadius:10.0] fill];
-        LMFill(ov, 0xffffff, 8.0);
+        [LMColorSurfaceBg() setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:ov xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
         NSBezierPath *border = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(ov, 0.5, 0.5)
                                                                xRadius:7.5 yRadius:7.5];
-        [LMColor(0x2266e3) setStroke];
+        [LMColorAccentText() setStroke];
         [border setLineWidth:2.0];
         [border stroke];
 
@@ -497,6 +596,13 @@ static const LCPieceType kPromoPieces[4] = {
         }
     }
 
+    if ([[self window] isKeyWindow] && [[self window] firstResponder] == self && !dragMoved) {
+        NSRect r = [self lumenAccessibilityFrameAtIndex:[self lumenAccessibilityFocusIndex]];
+        [[NSColor blackColor] set];
+        NSFrameRectWithWidth(NSInsetRect(r,1,1),LMStrokeFocus);
+        [[NSColor whiteColor] set];
+        NSFrameRectWithWidth(NSInsetRect(r,3,3),LMStrokeFocus);
+    }
     [NSGraphicsContext restoreGraphicsState];
 
     // Inner hairline on board edge
@@ -521,15 +627,18 @@ static const LCPieceType kPromoPieces[4] = {
 // ============================================================================
 
 - (void)attemptMoveFrom:(int)fromSq to:(int)toSq {
-    if (![self isSquareLegalTarget:toSq]) return;
+    if (!interactionEnabled || ![self isSquareLegalTarget:toSq]) return;
+    focusSquare = toSq;
     if ([delegate boardView:self isPromotionFrom:fromSq to:toSq]) {
         promotionPending = YES;
         promoFromSq = fromSq;
         promoToSq = toSq;
         promoColor = LCPieceColorOf(displayedPosition.board[fromSq]);
         promoHoverIdx = 0;
+        [self publishPromotion];
         [self clearSelection];
-        [self setNeedsDisplay:YES];
+        [delegate promotionChanged];
+        [self changed];
         return;
     }
     [self clearSelection];
@@ -544,110 +653,167 @@ static const LCPieceType kPromoPieces[4] = {
     [self setNeedsDisplay:YES];
 }
 
+- (BOOL)activateSquare:(int)sq {
+    if (!interactionEnabled || promotionPending || sq < 0 || sq >= 64) return NO;
+    focusSquare = sq;
+    if ([self isSquareLegalTarget:sq]) {
+        [self attemptMoveFrom:selectedSquare to:sq];
+    } else if (sq == selectedSquare) {
+        [self clearSelection];
+    } else if ([delegate boardView:self canSelectSquare:sq]) {
+        [self clearHint];
+        [self selectSquare:sq];
+    } else {
+        [self changed];
+        return NO;
+    }
+    [self changed];
+    return YES;
+}
+
+- (BOOL)promote:(int)i {
+    if (!interactionEnabled || !promotionPending || i < 0 || i >= 4) return NO;
+    int f = promoFromSq, t = promoToSq;
+    [self cancelPromotion];
+    focusSquare = t;
+    [delegate boardView:self didCommitMoveFrom:f to:t promotion:kPromoPieces[i]];
+    return YES;
+}
+
 - (void)mouseDown:(NSEvent *)event {
     [[self window] makeFirstResponder:self];
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-
     if (promotionPending) {
-        int idx = [self promotionIndexAtPoint:pt];
-        if (idx >= 0 && idx < 4) {
-            int f = promoFromSq, t = promoToSq;
-            LCPieceType choice = kPromoPieces[idx];
-            [self cancelPromotion];
-            [delegate boardView:self didCommitMoveFrom:f to:t promotion:choice];
-        } else {
-            [self cancelPromotion];
-        }
+        pressedPromotion = [self promotionIndexAtPoint:pt];
+        if (pressedPromotion < 0) [self cancelPromotion];
+        else { promoHoverIdx = pressedPromotion; [self changed]; }
         return;
     }
-
-    if (!interactionEnabled) return;
-
     int sq = [self squareAtPoint:pt];
-    if (sq < 0) {
-        [self clearSelection];
-        [self setNeedsDisplay:YES];
-        return;
+    if (sq < 0) return;
+    focusSquare = sq;
+    travel = (LMMotion){0};
+    if (interactionEnabled) {
+        if ([delegate boardView:self canSelectSquare:sq]) {
+            if (sq == selectedSquare) pressedSquare = sq;
+            else [self activateSquare:sq];
+            dragging = YES;
+            dragFromSquare = sq;
+            dragPiece = displayedPosition.board[sq];
+            dragStartPoint = dragCurrentPoint = pt;
+        } else pressedSquare = sq;
     }
-
-    // If a piece is already selected and user clicks a legal destination square, move immediately
-    if (selectedSquare >= 0 && [self isSquareLegalTarget:sq]) {
-        [self attemptMoveFrom:selectedSquare to:sq];
-        return;
-    }
-
-    // Otherwise check if the clicked square has a selectable piece for the active side
-    if ([delegate boardView:self canSelectSquare:sq]) {
-        [self selectSquare:sq];
-        dragging = YES;
-        dragMoved = NO;
-        dragFromSquare = sq;
-        dragPiece = displayedPosition.board[sq];
-        dragStartPoint = pt;
-        dragCurrentPoint = pt;
-        hoverSquare = sq;
-        [self setNeedsDisplay:YES];
-    } else {
-        [self clearSelection];
-        [self setNeedsDisplay:YES];
-    }
+    [self changed];
 }
 
 - (void)mouseDragged:(NSEvent *)event {
     if (!dragging || !interactionEnabled) return;
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
     dragCurrentPoint = pt;
-    if (!dragMoved && hypot(pt.x - dragStartPoint.x, pt.y - dragStartPoint.y) >= 4.0) {
-        dragMoved = YES;
-    }
+    if (hypot(pt.x - dragStartPoint.x, pt.y - dragStartPoint.y) >= LMSpace1) dragMoved = YES;
     hoverSquare = [self squareAtPoint:pt];
     [self setNeedsDisplay:YES];
 }
 
 - (void)mouseUp:(NSEvent *)event {
-    if (!dragging) return;
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-    int dropSq = [self squareAtPoint:pt];
-    BOOL wasDragged = dragMoved;
-    int fromSq = dragFromSquare;
-    dragging = NO;
-    dragMoved = NO;
-    dragFromSquare = -1;
-    dragPiece = 0;
-    hoverSquare = -1;
-
-    if (wasDragged && dropSq >= 0 && dropSq != fromSq && [self isSquareLegalTarget:dropSq]) {
-        [self attemptMoveFrom:fromSq to:dropSq];
-    } else {
-        [self setNeedsDisplay:YES];
+    int drop = [self squareAtPoint:pt], down = pressedSquare, promo = pressedPromotion;
+    BOOL dragged = dragMoved;
+    dragging = dragMoved = NO;
+    pressedSquare = pressedPromotion = hoverSquare = -1;
+    if (promotionPending) {
+        if (promo == [self promotionIndexAtPoint:pt]) [self promote:promo];
+    } else if (dragged && [self isSquareLegalTarget:drop]) {
+        [self activateSquare:drop];
+        travel = (LMMotion){0};
+    } else if (!dragged && down == drop && down >= 0) {
+        [self activateSquare:drop];
     }
+    [self changed];
+}
+
+- (NSString *)accessibilityLabel {
+    if (promotionPending) return @"Promote pawn. Choose queen, rook, bishop or knight. Escape cancels.";
+    return [NSString stringWithFormat:@"Chessboard, %@ at bottom. %@", flipped ? @"Black" : @"White", [delegate boardStatus]];
+}
+- (BOOL)lumenAccessibilityIsGrid { return YES; }
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
+- (NSArray *)lumenAccessibilityItemIDs { return promotionPending ? promotionIDs : squareIDs; }
+- (NSUInteger)lumenAccessibilityFocusIndex {
+    return promotionPending ? [self promotionSlot:promoHoverIdx] : [self transform:focusSquare];
+}
+- (NSIndexSet *)lumenAccessibilitySelection {
+    return selectedSquare < 0 ? [NSIndexSet indexSet] : [NSIndexSet indexSetWithIndex:[self transform:selectedSquare]];
+}
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    if (i >= [[self lumenAccessibilityItemIDs] count]) return nil;
+    if (promotionPending) return [NSString stringWithFormat:@"Promote to %@",
+        LCPieceName(LCPieceMake(kPromoPieces[[self promotionSlot:i]],promoColor))];
+    int sq = [self transform:i];
+    NSMutableString *s = [NSMutableString stringWithFormat:@"%@, %@", [squareIDs objectAtIndex:i],
+        LCPieceName(displayedPosition.board[sq])];
+    if (sq == checkSquare) [s appendString:@", in check"];
+    if (sq == selectedSquare) [s appendFormat:@", selected, %lu legal destinations",(unsigned long)[legalTargets count]];
+    if ([self isSquareLegalTarget:sq]) {
+        [s appendString:[self enPassant:sq] ? @", capture en passant" :
+            displayedPosition.board[sq] ? @", legal capture" : @", legal move"];
+        if ([delegate boardView:self isPromotionFrom:selectedSquare to:sq]) [s appendString:@", promotion"];
+    }
+    if (sq == lastMoveFrom || sq == lastMoveTo) [s appendString:sq == lastMoveFrom ? @", last move from" : @", last move to"];
+    if (sq == hintFrom || sq == hintTo) [s appendString:sq == hintFrom ? @", hint from" : @", hint to"];
+    return s;
+}
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i {
+    if (i >= [[self lumenAccessibilityItemIDs] count]) return NSZeroRect;
+    if (!promotionPending) return [self rectForSquare:[self transform:i]];
+    NSRect r = [self promotionOverlayRect];
+    r.size.height = r.size.width;
+    return NSOffsetRect(r,0,i*r.size.height);
+}
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
+    if (!indexes || [indexes count] > 1 || promotionPending) return NO;
+    if (![indexes count]) [self clearSelection];
+    else {
+        if (!interactionEnabled || [indexes firstIndex] >= 64) return NO;
+        int sq = [self transform:[indexes firstIndex]];
+        if (![delegate boardView:self canSelectSquare:sq]) return NO;
+        [self selectSquare:sq];
+    }
+    [self changed];
+    return YES;
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
+    if (i >= [[self lumenAccessibilityItemIDs] count] || [self isHiddenOrHasHiddenAncestor]) return NO;
+    [[self window] makeFirstResponder:self];
+    if (promotionPending) promoHoverIdx = [self promotionSlot:i];
+    else focusSquare = [self transform:i];
+    [self changed];
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    if (![self lumenAccessibilityFocusAtIndex:i]) return NO;
+    return promotionPending ? [self promote:promoHoverIdx] : [self activateSquare:focusSquare];
 }
 
 - (void)keyDown:(NSEvent *)event {
-    NSString *chars = [event charactersIgnoringModifiers];
-    if (promotionPending && [chars length] > 0) {
-        unichar ch = [chars characterAtIndex:0];
-        LCPieceType choice = LCPieceNone;
-        if (ch == 27) { // Escape
-            [self cancelPromotion];
-            return;
-        } else if (ch == 'q' || ch == 'Q' || ch == '\r' || ch == '\n') {
-            choice = LCPieceQueen;
-        } else if (ch == 'r' || ch == 'R') {
-            choice = LCPieceRook;
-        } else if (ch == 'b' || ch == 'B') {
-            choice = LCPieceBishop;
-        } else if (ch == 'n' || ch == 'N') {
-            choice = LCPieceKnight;
-        }
-        if (choice != LCPieceNone) {
-            int f = promoFromSq, t = promoToSq;
-            [self cancelPromotion];
-            [delegate boardView:self didCommitMoveFrom:f to:t promotion:choice];
-            return;
-        }
-    }
-    [super keyDown:event];
+    NSString *chars = [[event charactersIgnoringModifiers] lowercaseString];
+    unichar key = [chars length] ? [chars characterAtIndex:0] : 0;
+    LMCollectionLayout grid = {.columns = promotionPending ? 1 : 8, .count = promotionPending ? 4 : 64};
+    NSUInteger next;
+    if (LMCollectionNavigate(grid,[self lumenAccessibilityFocusIndex],key,&next)) {
+        [self lumenAccessibilityFocusAtIndex:next];
+    } else if ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask|NSAlternateKeyMask)) {
+        [super keyDown:event];
+    } else if (key == 27) {
+        if (promotionPending) [self cancelPromotion];
+        else if (selectedSquare >= 0 || hintFrom >= 0) { [self clearSelection]; [self clearHint]; [self changed]; }
+        else [delegate returnToLive:self];
+    } else if (key == ' ' || key == '\r' || key == 3 || key == '\n') {
+        if (![event isARepeat]) [self lumenAccessibilityActivateAtIndex:[self lumenAccessibilityFocusIndex]];
+    } else if (promotionPending && [chars length] == 1 && [@"qrbn" rangeOfString:chars].location != NSNotFound) {
+        if (![event isARepeat]) [self promote:[@"qrbn" rangeOfString:chars].location];
+    } else if (!promotionPending && key == NSPageUpFunctionKey) [delegate stepHistoryPrev:self];
+    else if (!promotionPending && key == NSPageDownFunctionKey) [delegate stepHistoryNext:self];
+    else [super keyDown:event];
 }
-
 @end

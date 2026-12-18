@@ -3,6 +3,10 @@
 #pragma once
 #import <AppKit/AppKit.h>
 #import "LCChessEngine.h"
+#import "../kit/LumenAccessibleCollection.h"
+#import "../kit/LumenMotion.h"
+
+NSString *LCPieceName(int8_t piece);
 
 typedef enum {
     LCBoardThemeSlate  = 0,
@@ -17,9 +21,14 @@ typedef enum {
 - (NSArray *)boardView:(LCBoardView *)view legalTargetsFromSquare:(int)sq;
 - (BOOL)boardView:(LCBoardView *)view isPromotionFrom:(int)fromSq to:(int)toSq;
 - (void)boardView:(LCBoardView *)view didCommitMoveFrom:(int)fromSq to:(int)toSq promotion:(LCPieceType)promo;
+- (void)stepHistoryPrev:(id)sender;
+- (void)stepHistoryNext:(id)sender;
+- (void)returnToLive:(id)sender;
+- (NSString *)boardStatus;
+- (void)promotionChanged;
 @end
 
-@interface LCBoardView : NSView {
+@interface LCBoardView : NSView <LMAccessibleCollection> {
     id<LCBoardViewDelegate> delegate;
     LCPosition displayedPosition;
     BOOL flipped;
@@ -28,6 +37,10 @@ typedef enum {
     BOOL interactionEnabled;
     LCBoardTheme boardTheme;
 
+    NSArray *squareIDs, *promotionIDs;
+    int focusSquare, pressedSquare, pressedPromotion;
+    LMMotion travel;
+    NSTimeInterval requested;
     int selectedSquare;
     NSMutableArray *legalTargets;
     int lastMoveFrom;
@@ -58,6 +71,8 @@ typedef enum {
          lastMoveTo:(int)lmTo
         checkSquare:(int)chkSq;
 
+- (void)resetFocus;
+- (void)animateMove;
 - (void)clearSelection;
 - (void)clearHint;
 - (void)setHintFrom:(int)fromSq to:(int)toSq;
@@ -79,6 +94,7 @@ typedef enum {
 - (LCBoardTheme)boardTheme;
 - (void)setBoardTheme:(LCBoardTheme)theme;
 
++ (void)drawSwatch:(LCBoardTheme)theme inRect:(NSRect)r;
 + (NSString *)displayNameForTheme:(LCBoardTheme)theme;
 
 // Geometry helpers (also useful for testing / hit precision)

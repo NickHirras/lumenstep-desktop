@@ -1,43 +1,23 @@
 # Lumen Chess
 
-**Lumen Chess** is a native Objective-C / AppKit / LumenKit chess application built for **LumenStep Desktop** on **native Wayland** (`libgnustep-wayland`), replacing legacy GNUstep `Chess.app` with a modern unified-header interface, original scalable vector Staunton pieces, full FIDE chess rules, local two-player play, and asynchronous Debian **Stockfish** UCI support.
+Lumen Chess is a native Objective-C and LumenKit app for LumenStep on Wayland. Play locally with another person, against Stockfish, or against the built-in engine. The app draws its [original vector pieces](LCPieceArt.m) at the current board size.
 
-## Screenshots
+## Play and review
 
-Captured on headless native Wayland (`labwc-native`, XWayland disabled, `DISPLAY` unset) via [`chess/test.sh`](test.sh):
+Click a piece and its destination, drag it, or use the arrow keys from e2. Space or Return selects a piece and confirms a legal destination. Home and End reach the first and last displayed squares. Escape cancels a selection or promotion. Flip with Ctrl+F to change the direction of play without losing the selected square. Use Q, R, B or N to promote, or move through the picker with Up and Down and press Return.
 
-| Starting position (Lumen Slate) | Midgame vs Stockfish 17 (legal move indicators) |
-| --- | --- |
-| [![Lumen Chess opening position](screenshots/01-start-slate.png)](screenshots/01-start-slate.png) | [![Lumen Chess midgame vs Stockfish](screenshots/02-computer-midgame.png)](screenshots/02-computer-midgame.png) |
-| **Stockfish Hint & Native Wayland Global Menu** | **Inline Promotion Picker (Warm Walnut)** |
-| [![Stockfish hint arrow and global menu](screenshots/03-hint-global-menu.png)](screenshots/03-hint-global-menu.png) | [![Inline pawn promotion picker in Warm Walnut](screenshots/05-promotion-walnut.png)](screenshots/05-promotion-walnut.png) |
+F6 moves between the board and Moves. At narrow widths these occupy separate pages. Page Up and Page Down on the board step through the game. In Moves, use the arrows to review or Ctrl+arrows to explore without changing the position. **Live** or Escape returns to play. Reviewing pauses any computer reply. Ctrl+Z undoes your turn, including a computer reply, and Ctrl+Shift+Z redoes it. A resignation or agreed draw is its own undo step.
 
-Also verified at full maximized scale: [`screenshots/04-maximized.png`](screenshots/04-maximized.png).
+Ctrl+S opens the save panel. PGN saves the live game and FEN saves the displayed position, including a position under review. Ctrl+Shift+C copies that position. Ctrl+O opens a file and Ctrl+Shift+V imports clipboard text. In computer mode the computer plays if it is its turn. For study, choose **2 Players** first.
 
-## Features
+Chess keeps a private checkpoint at `~/.local/state/lumenstep/chess/session.plist` with the live game, settings, window size and one previous game. Choose **Game → Restore Previous Game** after New or a successful import to swap games. Save a PGN to keep a game permanently. The checkpoint does not include undone moves or a pending promotion.
 
-- **Native LumenStep UI & Wayland Integration**
-  - Built in Objective-C with GNUstep AppKit and [`kit/LumenKit.h`](../kit/LumenKit.h).
-  - Unified window header via `LumenHeader.bundle` (`LMHeaderClass()` + `-ownsHeaderPoint:`), with window dragging, double-click maximize, traffic lights, mode toggle, and quick action pills.
-  - Native Wayland global menus (`Chess`, `Game`, `View`) exported over KDE AppMenu / DBusMenu via `Lumen.theme` + `LumenMenus.bundle`.
-  - Responsive layout that scales cleanly from `840×600` to maximized `1600×1000+` with razor-sharp vector pieces rendered via AppKit `NSBezierPath` / Cairo.
-- **Original Vector Staunton Artwork & Board Themes**
-  - 100% original Staunton chess piece silhouettes drawn procedurally in [`LCPieceArt.m`](LCPieceArt.m) with ivory/obsidian shading, inner specular contours, and soft base shadows.
-  - Three curated board themes: **Lumen Slate**, **Warm Walnut**, and **Tournament Sage**, with toggleable coordinates (`a–h`, `1–8`) and legal move indicators.
-- **Complete FIDE-Legal Rules Engine** ([`LCChessEngine.m`](LCChessEngine.m))
-  - Legal move generation verified against standard Perft benchmarks (`Perft(1)=20`, `Perft(2)=400`, `Perft(3)=8902`, Kiwipete `Perft(1)=48`, `Perft(2)=2039`).
-  - Kingside and queenside castling (checking rights, empty path, not in check, not passing through or landing on attacked squares).
-  - En passant captures (including horizontal discovered-check pin legality).
-  - Inline **Pawn Promotion Picker** (Queen, Rook, Bishop, Knight — click or press `Q`/`R`/`B`/`N`, `Esc` to cancel).
-  - Full game termination detection: Check, Checkmate, Stalemate, 50-move rule, Threefold repetition (with legal-EP repetition keys), Insufficient material, Resign, and Draw agreement.
-- **Play Modes & Computer Engine** ([`LCUCIEngine.m`](LCUCIEngine.m))
-  - **vs Computer**: Asynchronous non-blocking UCI bridge to Debian's `/usr/games/stockfish` with 5 strength levels (`Beginner 1320`, `Casual 1550`, `Club 1900`, `Strong 2300`, `Master Max`), selectable White/Black side, and on-demand **Hint** arrows (`Ctrl+H`).
-  - **Built-in Fallback AI**: If Stockfish is not installed (or `LUMEN_CHESS_ENGINE=builtin`), Lumen Chess transparently falls back to its built-in Negamax + Alpha-Beta + piece-square table engine so computer play always works.
-  - **Local 2 Players**: Pass-and-play mode on a single board with optional board flipping (`Ctrl+F`).
-- **History, Undo/Redo, and Save/Load**
-  - Scrollable two-column Standard Algebraic Notation (SAN) move list with click-to-inspect history review (`|<`, `<`, `>`, `>|`, plus a `"Return to Live Position"` banner).
-  - Smart **Undo** (`Ctrl+Z`, undoes both computer reply and human move in vs-Computer mode) and **Redo** (`Ctrl+Shift+Z`).
-  - Full **PGN** and **FEN** export/import (`Ctrl+S` Save Game, `Ctrl+O` Open Game, `Ctrl+Shift+C` Copy FEN, `Ctrl+Shift+V` Paste FEN/PGN), plus captured pieces and material advantage badges.
+## Options and rules
+
+* Use **Game** to select White or Black, change computer strength, request a hint (Ctrl+H), resign or agree to a draw. Stockfish runs asynchronously with one thread. When unavailable, the built-in alpha-beta engine runs on a worker thread. Set `LUMEN_CHESS_ENGINE=builtin` to try it.
+* Use **View** for Lumen Slate, Warm Walnut and Tournament Sage, coordinates and legal move markers. Piece travel uses LumenKit motion and respects Reduce Motion. The starting square remains selected when the board rotates.
+* The [rules engine](LCChessEngine.m) handles castling, en passant, promotion, checkmate, stalemate, repetition, insufficient material and the fifty-move rule. Tests include the initial position through perft depth 3 (8,902) and Kiwipete through depth 2 (2,039).
+* The native board and move history expose virtual items through AT-SPI. A promotion temporarily replaces the square list with four choices. Status and review use the existing layout so feedback keeps the board and buttons in place.
 
 ## Dependencies
 
@@ -82,32 +62,8 @@ Run the full isolated rootless Podman build, unit/Stockfish suite, and headless 
 bash chess/test.sh
 ```
 
-This builds an isolated image (`localhost/lumen-chess-isolated:v1`, `--jobs 2`, leaving `localhost/lumen-desktop:latest` untouched), runs 91 FIDE/Perft/PGN/FEN/UCI unit tests, exercises live native Wayland gameplay/menus/hints/undo/promotion/PGN loading/maximize, and writes screenshots to `build/chess/screenshots/` and stripped showcase copies to `chess/screenshots/`.
+The test writes screenshots to `build/chess/screenshots/` and logs to `build/chess/test-out/`. It exercises perft, Stockfish, delayed replies, canceled searches, the built-in engine, file round trips, keyboard and pointer play, AT-SPI, Orca focus, appearance changes, compact mode and scaling. Use `LUMEN_CHESS_BASE` to reuse a prepared desktop image with the test dependencies. That path launches the worktree binary. Chess runs on Wayland. Only Orca uses a private Xvfb display, with speech and braille disabled.
 
-## Parent Integration Notes
+## Scope
 
-Because this module is self-contained inside `chess/` (+ ignored `build/chess/`), the parent desktop integration only needs to wire:
-
-1. **`desktop/Containerfile`**:
-   - Add `stockfish` to `apt-get install` (optional/recommended for UCI play).
-   - `COPY chess chess` and `RUN bash chess/build.sh && cp -r build/chess/LumenChess.app /opt/`
-2. **`desktop/config/rc.xml`**:
-   ```xml
-   <windowRule identifier="LumenChess" title="Chess">
-     <action name="SetDecorations" decorations="border"/>
-   </windowRule>
-   ```
-3. **`desktop/shell.py`**:
-   ```python
-   'Chess': ('LumenChess', ['bash', 'chess/start', '-GSBackend', 'libgnustep-wayland']),
-   ```
-4. **`desktop/art.py`**: Add a dock icon for `'Chess'` if adding it to the dock, or expose it under the Applications launcher.
-5. **Debian packaging (`login/`)**: Package `/opt/LumenChess.app` (and `chess/start`) as `lumenstep-chess` with `Recommends: stockfish`.
-
-## Known Gaps & Scope Notes
-
-- **Parent desktop wiring intentionally deferred**: `desktop/Containerfile`, `desktop/config/rc.xml`, `desktop/shell.py`, `desktop/art.py`, `lumen`, and `login/` were not edited per isolation scope.
-- **No chess clock / time controls or sound effects**: Current release focuses on untimed casual/study games and full FIDE legality; Fischer increment clocks and optional move audio can be added in a follow-up.
-- **PGN variations**: When importing PGN files, nested sideline variations `(...)` and comments `{...}` are stripped so the main line replays cleanly; full variation tree browsing is not yet implemented.
-- **Opening book / Syzygy tablebases**: Stockfish runs with its bundled Debian NNUE weights (`Threads=1`, `Hash=32`) without external opening books or Syzygy tablebase files.
-- **Save/Open modal dialogs**: `NSSavePanel` / `NSOpenPanel` work interactively in GUI sessions; automated headless testing verifies file loading via `-LCFile` and PGN/FEN serialization round-trips in unit tests.
+PGN imports replay the main line. Comments, variations and arbitrary tag metadata are not preserved. Games are untimed. The app adjudicates threefold repetition and the fifty-move rule automatically. The automated suite exercises the file commands directly, leaving interactive file panel navigation for manual checks.

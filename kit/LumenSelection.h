@@ -50,4 +50,17 @@ typedef struct {
 NSRect LMCollectionRect(LMCollectionLayout layout, NSUInteger index);
 NSUInteger LMCollectionIndexAtPoint(LMCollectionLayout layout, NSPoint point);
 NSUInteger LMCollectionMove(LMCollectionLayout layout, NSUInteger index, unichar key);
+// Handle only spatial navigation keys. Leave activation and selection policy
+// to the caller. With no current focus, enter at the first cell (last for End).
+static inline BOOL LMCollectionNavigate(LMCollectionLayout layout, NSUInteger current,
+                                        unichar key, NSUInteger *destination)
+{
+    if (!destination || !layout.count || !layout.columns ||
+        (current != NSNotFound && current >= layout.count)) return NO;
+    if (key != NSHomeFunctionKey && key != NSEndFunctionKey &&
+        (key < NSUpArrowFunctionKey || key > NSRightArrowFunctionKey)) return NO;
+    *destination = LMCollectionMove(layout, current, key);
+    return YES;
+}
+
 void LMCollectionDrawSelection(NSRect rect, BOOL selected, BOOL focused, LMPalette palette);

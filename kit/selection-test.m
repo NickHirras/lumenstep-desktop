@@ -50,6 +50,14 @@ int main(void)
     assert(LMCollectionIndexAtPoint(grid,NSMakePoint(111,52)) == 4);
     assert(LMCollectionIndexAtPoint(grid,NSMakePoint(101,52)) == NSNotFound);
     assert(LMCollectionIndexAtPoint(grid,NSMakePoint(211,52)) == NSNotFound);
+    NSUInteger next = 42;
+    assert(!LMCollectionNavigate(grid,0,' ',&next) && next == 42);
+    assert(!LMCollectionNavigate(grid,5,NSLeftArrowFunctionKey,&next));
+    assert(LMCollectionNavigate(grid,NSNotFound,NSEndFunctionKey,&next) && next == 4);
+    assert(LMCollectionNavigate(grid,2,NSDownArrowFunctionKey,&next) && next == 4);
+    assert(LMCollectionNavigate(grid,3,NSLeftArrowFunctionKey,&next) && next == 3);
+    grid.count = 0;
+    assert(!LMCollectionNavigate(grid,NSNotFound,NSHomeFunctionKey,&next));
     [pool drain];
     return 0;
 }

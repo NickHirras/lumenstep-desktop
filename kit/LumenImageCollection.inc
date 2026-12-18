@@ -89,9 +89,9 @@
     NSString *chars = [event charactersIgnoringModifiers];
     unichar key = [chars length] ? [chars characterAtIndex:0] : 0;
     NSUInteger i = [selection focusIndex];
-    if ((key>=NSUpArrowFunctionKey && key<=NSRightArrowFunctionKey) ||
-        key==NSHomeFunctionKey || key==NSEndFunctionKey) {
-        [self choose:LMCollectionMove(layout,i,key) flags:[event modifierFlags] pointer:NO];
+    NSUInteger next;
+    if (LMCollectionNavigate(layout,i,key,&next)) {
+        [self choose:next flags:[event modifierFlags] pointer:NO];
     } else if (key==' ' && i<layout.count) {
         if (![event isARepeat]) { [selection selectIndex:i extend:NO toggle:YES]; [self selectionChanged]; }
     } else if ((key=='\r' || key==3) && i<layout.count) {

@@ -77,6 +77,7 @@ static inline int8_t LCPieceMake(LCPieceType t, LCColor c) { return c == LCColor
 static inline LCColor LCOppositeColor(LCColor c) { return c == LCColorWhite ? LCColorBlack : LCColorWhite; }
 
 @interface LCMoveRecord : NSObject {
+    NSString *identity;
     LCMove move;
     int8_t movedPiece;
     int8_t capturedPiece;
@@ -86,6 +87,7 @@ static inline LCColor LCOppositeColor(LCColor c) { return c == LCColorWhite ? LC
     LCPosition positionAfter;
     NSString *repetitionKeyAfter;
 }
+@property (nonatomic, readonly) NSString *identity;
 @property (nonatomic, readonly) LCMove move;
 @property (nonatomic, readonly) int8_t movedPiece;
 @property (nonatomic, readonly) int8_t capturedPiece;
@@ -105,6 +107,7 @@ static inline LCColor LCOppositeColor(LCColor c) { return c == LCColorWhite ? LC
     BOOL resigned;
     LCColor resignedBy;
     BOOL drawAgreed;
+    LCGameStatus redoResult;
     NSString *whitePlayerName;
     NSString *blackPlayerName;
     NSString *eventName;
@@ -152,6 +155,7 @@ static inline LCColor LCOppositeColor(LCColor c) { return c == LCColorWhite ? LC
 - (BOOL)undoMove;
 - (BOOL)redoMove;
 
+- (BOOL)hasDeclaredResult;
 - (void)resignSide:(LCColor)side;
 - (void)agreeDraw;
 

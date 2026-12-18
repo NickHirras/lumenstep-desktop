@@ -11,7 +11,7 @@ typedef enum {
     LCGameModeTwoPlayer = 1
 } LCGameMode;
 
-@class LCWindowController;
+@class LCWindowController, LMCheckpoint;
 
 @protocol LCWindowControllerDelegate <NSObject>
 @optional
@@ -32,7 +32,11 @@ typedef enum {
     LCColor humanColor; // used when gameMode == LCGameModeComputer
     NSInteger viewingPly; // -1 means live (latest ply), else 0..plyCount
     NSInteger pendingEngineTag;
-    BOOL engineThinking;
+    BOOL engineThinking, requestingHint, started, closing, imported;
+    NSThread *worker;
+    LMCheckpoint *checkpoint;
+    NSDictionary *previous;
+    NSString *failure, *savedPGN;
     NSString *transientBanner;
     NSTimer *bannerTimer;
 }
@@ -40,7 +44,12 @@ typedef enum {
 - (id)initWithDelegate:(id<LCWindowControllerDelegate>)aDelegate;
 - (NSWindow *)window;
 - (void)showWindow;
+- (BOOL)prepareClose;
 - (void)shutdown;
+- (BOOL)canEndGame;
+- (BOOL)canRestore;
+- (void)restorePrevious:(id)sender;
+- (void)showError:(NSString *)reason;
 
 // Accessors for menu validation and checkmarks
 - (LCChessGame *)game;

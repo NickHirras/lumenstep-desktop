@@ -3,7 +3,7 @@ FROM localhost/lumen-desktop:latest
 
 # Install Debian Stockfish (GPL-3.0-or-later) for UCI computer play
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    stockfish \
+    stockfish orca xvfb gir1.2-atspi-2.0 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY kit /tmp/chess-build/kit
@@ -11,5 +11,5 @@ COPY chess /tmp/chess-build/chess
 
 RUN cd /tmp/chess-build && \
     bash chess/build.sh && \
-    cp -r build/chess/LumenChess.app /opt/LumenChess.app && \
+    cp -r build/chess/LumenChess.app /opt/ && \
     rm -rf /tmp/chess-build

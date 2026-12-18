@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Hold the first search until stopped. A UCI stop still produces a bestmove.
+first=yes
+while read -r line; do
+    case "$line" in
+        uci) echo uciok ;;
+        isready) echo readyok ;;
+        go*) if [ "$first" = yes ]; then first=no; else echo 'bestmove d2d4'; fi ;;
+        stop) sleep .04; echo 'bestmove e2e4' ;;
+        quit) exit ;;
+    esac
+done

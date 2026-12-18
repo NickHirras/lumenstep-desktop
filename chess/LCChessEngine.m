@@ -236,6 +236,7 @@ static BOOL isKingInCheckPos(const LCPosition *pos, LCColor color) {
 
 static void addLegalIfSafe(const LCPosition *pos, LCMove m, LCMove *moves, int *count, int maxMoves) {
     if (*count >= maxMoves) return;
+    if (LCPieceTypeOf(pos->board[m.to]) == LCPieceKing) return;
     LCPosition next;
     applyMoveToPosition(pos, m, &next, NULL);
     if (!isKingInCheckPos(&next, pos->sideToMove)) {
@@ -605,6 +606,7 @@ static void sortMoves(const LCPosition *pos, LCMove *moves, int n) {
 }
 
 static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int ply) {
+    if (depth > 0 && [[NSThread currentThread] isCancelled]) return 0;
     LCMove moves[256];
     int n = generateLegalMoves(pos, moves, 256);
     if (n == 0) {
@@ -635,7 +637,7 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
 // ============================================================================
 
 @implementation LCMoveRecord
-@synthesize move, movedPiece, capturedPiece, san, uci, positionBefore, positionAfter, repetitionKeyAfter;
+@synthesize identity, move, movedPiece, capturedPiece, san, uci, positionBefore, positionAfter, repetitionKeyAfter;
 
 - (id)initWithMove:(LCMove)m
         movedPiece:(int8_t)mp
@@ -647,6 +649,7 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
             repKey:(NSString *)key {
     self = [super init];
     if (!self) return nil;
+    identity = [[[NSProcessInfo processInfo] globallyUniqueString] copy];
     move = m;
     movedPiece = mp;
     capturedPiece = cp;
@@ -659,6 +662,7 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
 }
 
 - (void)dealloc {
+    [identity release];
     [san release];
     [uci release];
     [repetitionKeyAfter release];
@@ -709,8 +713,8 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
     for (NSString *p in rawParts) {
         if ([p length] > 0) [parts addObject:p];
     }
-    if ([parts count] < 4) {
-        if (outError) *outError = @"Invalid FEN: expected at least 4 space-separated fields.";
+    if ([parts count] < 4 || [parts count] > 6) {
+        if (outError) *outError = @"Invalid FEN: expected 4 to 6 space-separated fields.";
         return NO;
     }
 
@@ -800,15 +804,26 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
     NSString *epStr = [parts objectAtIndex:3];
     if (![epStr isEqualToString:@"-"]) {
         int ep = [self squareFromName:epStr];
-        if (ep < 0) {
+        int direction = pos.sideToMove == LCColorWhite ? 8 : -8;
+        if ([epStr length] != 2 || ep < 0 || LCSquareRank(ep) != (direction > 0 ? 5 : 2) ||
+            pos.board[ep] || pos.board[ep-direction] != LCPieceMake(LCPiecePawn,LCOppositeColor(pos.sideToMove))) {
             if (outError) *outError = @"Invalid FEN: bad en passant square.";
             return NO;
         }
         pos.epSquare = (int8_t)ep;
     }
 
-    if ([parts count] >= 5) pos.halfmoveClock = MAX(0, [[parts objectAtIndex:4] intValue]);
-    if ([parts count] >= 6) pos.fullmoveNumber = MAX(1, [[parts objectAtIndex:5] intValue]);
+    for (NSUInteger i = 4; i < [parts count]; i++) {
+        NSString *field = [parts objectAtIndex:i];
+        long long value = [field longLongValue];
+        if ([field rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location != NSNotFound ||
+            value < (i == 5) || value > 1000000000) {
+            if (outError) *outError = @"Invalid FEN move counter.";
+            return NO;
+        }
+        if (i == 4) pos.halfmoveClock = (int)value;
+        else pos.fullmoveNumber = (int)value;
+    }
 
     *outPos = pos;
     return YES;
@@ -919,6 +934,7 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
     [redoStack removeAllObjects];
     [positionKeys removeAllObjects];
     [positionKeys addObject:repetitionKeyForPosition(&currentPosition)];
+    redoResult = LCStatusInProgress;
     resigned = NO;
     drawAgreed = NO;
     return YES;
@@ -961,11 +977,11 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
 }
 
 - (BOOL)canUndo {
-    return [history count] > 0;
+    return [self hasDeclaredResult] || [history count] > 0;
 }
 
 - (BOOL)canRedo {
-    return [redoStack count] > 0;
+    return redoResult || [redoStack count] > 0;
 }
 
 - (BOOL)isInCheck {
@@ -1109,7 +1125,7 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
     [history addObject:rec];
     [positionKeys addObject:repKey];
     currentPosition = after;
-    if (clearRedo) [redoStack removeAllObjects];
+    if (clearRedo) { [redoStack removeAllObjects]; redoResult = LCStatusInProgress; }
     return YES;
 }
 
@@ -1236,7 +1252,14 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
     return NO;
 }
 
+- (BOOL)hasDeclaredResult { return resigned || drawAgreed; }
+
 - (BOOL)undoMove {
+    if ([self hasDeclaredResult]) {
+        redoResult = [self status];
+        resigned = drawAgreed = NO;
+        return YES;
+    }
     if ([history count] == 0) return NO;
     LCMoveRecord *last = [[history lastObject] retain];
     [history removeLastObject];
@@ -1250,6 +1273,12 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
 }
 
 - (BOOL)redoMove {
+    if (![redoStack count] && redoResult) {
+        LCGameStatus result = redoResult;
+        if (result == LCStatusDrawAgreement) [self agreeDraw];
+        else [self resignSide:result == LCStatusResignedWhiteWins ? LCColorBlack : LCColorWhite];
+        return YES;
+    }
     if ([redoStack count] == 0) return NO;
     LCMoveRecord *nextRec = [[redoStack lastObject] retain];
     [redoStack removeLastObject];
@@ -1260,12 +1289,16 @@ static int negamax(const LCPosition *pos, int depth, int alpha, int beta, int pl
 
 - (void)resignSide:(LCColor)side {
     if ([self isGameOver]) return;
+    [redoStack removeAllObjects];
+    redoResult = LCStatusInProgress;
     resigned = YES;
     resignedBy = side;
 }
 
 - (void)agreeDraw {
     if ([self isGameOver]) return;
+    [redoStack removeAllObjects];
+    redoResult = LCStatusInProgress;
     drawAgreed = YES;
 }
 
@@ -1450,12 +1483,17 @@ static NSInteger comparePieceValuesDesc(id a, id b, void *ctx) {
         [clean appendFormat:@"%C", ch];
     }
 
+    if (braceDepth || parenDepth) {
+        if (outError) *outError = @"Unfinished PGN comment or variation.";
+        return NO;
+    }
     NSArray *tokens = [clean componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     for (NSString *tok in tokens) {
         if ([tok length] == 0) continue;
         if ([tok hasPrefix:@"$"]) continue; // NAG
         if ([tok isEqualToString:@"1-0"] || [tok isEqualToString:@"0-1"] ||
             [tok isEqualToString:@"1/2-1/2"] || [tok isEqualToString:@"*"]) {
+            resultTag = tok;
             break;
         }
         // Strip leading move number like "12." or "12..."
@@ -1478,6 +1516,10 @@ static NSInteger comparePieceValuesDesc(id a, id b, void *ctx) {
         }
     }
 
+    if (![tmp plyCount] && !customFEN && !resultTag) {
+        if (outError) *outError = @"No game or position found.";
+        return NO;
+    }
     // Apply parsed game state to self
     initialPosition = tmp->initialPosition;
     currentPosition = tmp->currentPosition;
@@ -1486,10 +1528,13 @@ static NSInteger comparePieceValuesDesc(id a, id b, void *ctx) {
     [positionKeys setArray:tmp->positionKeys];
     [self setWhitePlayerName:[tmp whitePlayerName]];
     [self setBlackPlayerName:[tmp blackPlayerName]];
+    redoResult = LCStatusInProgress;
     resigned = NO;
     drawAgreed = NO;
     if (resultTag && ![self isGameOver]) {
-        if ([resultTag isEqualToString:@"1/2-1/2"]) drawAgreed = YES;
+        if ([resultTag isEqualToString:@"1/2-1/2"]) [self agreeDraw];
+        else if ([resultTag isEqualToString:@"1-0"]) [self resignSide:LCColorBlack];
+        else if ([resultTag isEqualToString:@"0-1"]) [self resignSide:LCColorWhite];
     }
     return YES;
 }
@@ -1523,6 +1568,7 @@ static NSInteger comparePieceValuesDesc(id a, id b, void *ctx) {
     for (int i = 0; i < n; i++) {
         LCPosition next;
         applyMoveToPosition(&currentPosition, moves[i], &next, NULL);
+        if ([[NSThread currentThread] isCancelled]) return NO;
         int score = -negamax(&next, searchDepth - 1, -beta, -alpha, 1);
         // Tiny deterministic variety on ties based on fullmoveNumber
         if (score > bestScore) {

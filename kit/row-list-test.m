@@ -32,6 +32,12 @@ int main(void) {
     [photos layoutInViewport:NSMakeSize(720,400) filmstrip:NO minWidth:200 captionHeight:44];
     NSCAssert([photos lumenAccessibilityIsGrid], @"contact sheet");
     [photos choose:2 flags:NSShiftKeyMask pointer:YES];
+    unichar end = NSEndFunctionKey;
+    NSString *key = [NSString stringWithCharacters:&end length:1];
+    [photos keyDown:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:NSControlKeyMask
+        timestamp:0 windowNumber:0 context:nil characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:0]];
+    NSCAssert([photos lumenAccessibilityFocusIndex]==5 && [[photos lumenAccessibilitySelection] count]==3,
+        @"keyboard End moves only focus with Control");
     [photos choose:3 flags:NSControlKeyMask pointer:NO];
     NSCAssert([[photos lumenAccessibilitySelection] count]==3 && [photos lumenAccessibilityFocusIndex]==3,
         @"independent focus, fixed range");

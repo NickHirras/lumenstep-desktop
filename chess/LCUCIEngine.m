@@ -213,6 +213,8 @@ static int movetimeForDifficulty(LCDifficulty diff) {
     childPid = pid;
     toEngineFd = inPipe[1];
     fromEngineFd = outPipe[0];
+    fcntl(toEngineFd, F_SETFL, O_NONBLOCK);
+    searchStartTime = [NSDate timeIntervalSinceReferenceDate];
     running = YES;
     uciReady = NO;
     searching = NO;
@@ -258,6 +260,8 @@ static int movetimeForDifficulty(LCDifficulty diff) {
         }
         childPid = -1;
     }
+    activeTag = 0;
+    stopping = NO;
     running = NO;
     uciReady = NO;
     searching = NO;
@@ -287,9 +291,19 @@ static int movetimeForDifficulty(LCDifficulty diff) {
 
 - (void)setDifficulty:(LCDifficulty)diff {
     difficulty = diff;
-    if (running && uciReady && !searching) {
+    if (running && uciReady && !searching && !stopping) {
         [self applyDifficultyOptions];
     }
+}
+
+- (void)sendQueuedSearch {
+    if (!uciReady || stopping || !queuedCommand) return;
+    [self applyDifficultyOptions];
+    [self writeLine:queuedCommand];
+    [queuedCommand release];
+    queuedCommand = nil;
+    searching = YES;
+    searchStartTime = [NSDate timeIntervalSinceReferenceDate];
 }
 
 - (void)handleLine:(NSString *)line {
@@ -309,17 +323,16 @@ static int movetimeForDifficulty(LCDifficulty diff) {
         if (!wasReady && [delegate respondsToSelector:@selector(uciEngine:didBecomeReadyWithName:)]) {
             [delegate uciEngine:self didBecomeReadyWithName:engineName];
         }
-        if (queuedCommand) {
-            NSString *cmd = [queuedCommand autorelease];
-            queuedCommand = nil;
-            NSArray *lines = [cmd componentsSeparatedByString:@"\n"];
-            for (NSString *l in lines) {
-                if ([l length] > 0) [self writeLine:l];
-            }
-            searching = YES;
-            searchStartTime = [NSDate timeIntervalSinceReferenceDate];
-        }
+        [self sendQueuedSearch];
     } else if ([line hasPrefix:@"bestmove "]) {
+        // UCI replies have no request ID. Drain the stopped search's final
+        // bestmove before sending another go, even across repeated cancels.
+        if (stopping) {
+            stopping = NO;
+            [self sendQueuedSearch];
+            return;
+        }
+        if (!searching) return;
         NSArray *parts = [line componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
         NSString *mv = ([parts count] >= 2) ? [parts objectAtIndex:1] : nil;
         NSInteger tag = activeTag;
@@ -327,7 +340,7 @@ static int movetimeForDifficulty(LCDifficulty diff) {
         searching = NO;
         activeTag = 0;
 
-        if (tag > 0 && mv && ![mv isEqualToString:@"(none)"] && [mv length] >= 4) {
+        if (tag > 0) {
             if ([delegate respondsToSelector:@selector(uciEngine:didReceiveBestMove:forTag:isHint:)]) {
                 [delegate uciEngine:self didReceiveBestMove:mv forTag:tag isHint:wasHint];
             }
@@ -371,6 +384,12 @@ static int movetimeForDifficulty(LCDifficulty diff) {
 - (void)pollEngine:(NSTimer *)timer {
     if (!running) return;
     [self drainAvailableOutput];
+    if (running && (searching || stopping || !uciReady) &&
+        [NSDate timeIntervalSinceReferenceDate] - searchStartTime > 5) {
+        [self stopEngine];
+        if ([delegate respondsToSelector:@selector(uciEngineDidFail:reason:)])
+            [delegate uciEngineDidFail:self reason:@"Engine timed out."];
+    }
 }
 
 - (NSInteger)requestMoveForInitialFEN:(NSString *)initialFEN
@@ -401,17 +420,9 @@ static int movetimeForDifficulty(LCDifficulty diff) {
     int mt = isHint ? 350 : movetimeForDifficulty(difficulty);
     NSString *goCmd = [NSString stringWithFormat:@"go movetime %d", mt];
 
-    if (uciReady) {
-        [self applyDifficultyOptions];
-        [self writeLine:posCmd];
-        [self writeLine:goCmd];
-        searching = YES;
-        searchStartTime = [NSDate timeIntervalSinceReferenceDate];
-    } else {
-        [queuedCommand autorelease];
-        queuedCommand = [[NSString stringWithFormat:@"%@\n%@", posCmd, goCmd] copy];
-    }
-
+    [queuedCommand release];
+    queuedCommand = [[NSString stringWithFormat:@"%@\n%@", posCmd, goCmd] copy];
+    [self sendQueuedSearch];
     return tag;
 }
 
@@ -420,6 +431,7 @@ static int movetimeForDifficulty(LCDifficulty diff) {
     [queuedCommand release];
     queuedCommand = nil;
     if (searching && running) {
+        stopping = YES;
         [self writeLine:@"stop"];
         searching = NO;
     }

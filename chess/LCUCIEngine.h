@@ -28,7 +28,7 @@ typedef enum {
     int fromEngineFd;
     BOOL running;
     BOOL uciReady;
-    BOOL searching;
+    BOOL searching, stopping;
     BOOL currentSearchIsHint;
     NSInteger activeTag;
     NSInteger nextTag;

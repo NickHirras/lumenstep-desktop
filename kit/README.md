@@ -81,6 +81,8 @@ Use `[selection publish:orderedKeys]` after each model change. Supply the whole 
 
 Pass one flipped `LMCollectionLayout` to `LMCollectionRect`, `LMCollectionIndexAtPoint` and `LMCollectionMove`. Include scrolling in its origin and gaps in its stride. Send a resulting index to `selectIndex:extend:toggle:` for plain, range and toggle selection. Use `focusIndex:` to move independently and `contextIndex:` for secondary click. `LMCollectionDrawSelection` takes selection and focus independently. The app scrolls, updates accessibility and resolves commands against the current snapshot. See the [standalone tests](selection-test.m) and [Files integration](../files/FilesCollection.inc).
 
+Use `LMCollectionNavigate(layout, current, key, &next)` in a custom grid’s key handler. It accepts arrows, Home and End and leaves unrelated keys to the responder chain. Pass display indexes, including after rotation. The [Chess board](../chess/LCBoardView.m) maps them to stable square IDs and moves focus independently of the selected piece. [Image collections](LumenImageCollection.inc) apply their modifier and range rules to the same result.
+
 For configurable lists, import `LumenTableColumns.inc` once. Initialize `LMTableColumns` with stable keys, the default order and a saved snapshot. The first key stays pinned. Pass the viewport and a dictionary of preferred widths to `layoutWidth:preferred:minimumPinned:`. Use the same `originForKey:` and `columnWidth:` to draw and hit-test. Clip the remaining fields after `pinnedWidth`. Apply `toggle:`, `move:by:` or `setWidth:forKey:`, lay out again, reveal the changed key and persist `snapshot` on commit. See [Files](../files/FilesList.inc) and [column tests](table-columns-test.m).
 
 ## Image collections and transfers

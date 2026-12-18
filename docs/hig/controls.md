@@ -114,6 +114,12 @@ Use 36-unit compact rows at default scale, expanding for text and touch. Double-
 
 **Acceptance for drawn collections.** Select two items, move focus to a third with Ctrl+arrow and change from list to grid. A screen reader must report the same selected pair and the third item at its new position. Activate the third item alone. Return, remove it and verify the next surviving sibling receives focus. A request for the removed item must never open its replacement. Keep real controls such as a search field separately reachable. Native custom views use [LumenKit’s collection contract](../../kit/README.md#share-symbols-and-expose-drawn-items).
 
+### Spatial boards
+
+When a task needs a source and destination, arrows move focus in the displayed direction without releasing the source. Space or Return chooses the source, then commits a valid destination. Escape cancels the innermost choice. Rotation keeps the same focused and selected objects. Expose each location, content, available action and selection independently. An inline picker temporarily replaces the covered grid for assistive technology. Commit the new position immediately. A single moving piece may follow the [reorder timing](README.md#motion-has-a-destination). Drag and reduced motion show the final position directly.
+
+**Acceptance.** In Chess, select e2, focus e4, flip the board and verify that the screen reader still identifies the selected pawn and legal destination. Move to e3 with the arrow pointing toward it. Cancel, then play e4. Review the starting position and return to live play without shifting the board or history controls.
+
 ## Live measurements
 
 **Put the current value, unit and observation period next to the trace.** A chart answers “what changed?” A [progress indicator](#progress-that-shows-what-is-known) answers “how much is done?” Never use a looping wave to stand in for samples.

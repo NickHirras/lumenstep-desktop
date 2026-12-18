@@ -151,6 +151,12 @@
                                     tag:i];
     }
 
+    [self addItemTo:gameMenu title:@"Restore Previous Game" action:@selector(menuRestore:) target:self
+      keyEquivalent:@"" modifierMask:0 tag:0];
+    NSMenu *windows = [[[NSMenu alloc] initWithTitle:@"Window"] autorelease];
+    [[mainMenu addItemWithTitle:@"Window" action:NULL keyEquivalent:@""] setSubmenu:windows];
+    [self addItemTo:windows title:@"Close Window" action:@selector(performClose:) target:nil
+      keyEquivalent:@"w" modifierMask:cmd tag:0];
     [NSApp setMainMenu:mainMenu];
 }
 
@@ -171,16 +177,17 @@
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (!windowController) return YES;
     SEL act = [item action];
-    if (act == @selector(menuUndo:)) return [windowController canUndo];
-    if (act == @selector(menuRedo:)) return [windowController canRedo];
-    if (act == @selector(menuHint:)) return [windowController canRequestHint];
-    if (act == @selector(menuResign:) || act == @selector(menuOfferDraw:)) {
-        return ![[windowController game] isGameOver];
+    if (sel_isEqual(act, @selector(menuRestore:))) return [windowController canRestore];
+    if (sel_isEqual(act, @selector(menuUndo:))) return [windowController canUndo];
+    if (sel_isEqual(act, @selector(menuRedo:))) return [windowController canRedo];
+    if (sel_isEqual(act, @selector(menuHint:))) return [windowController canRequestHint];
+    if (sel_isEqual(act, @selector(menuResign:)) || sel_isEqual(act, @selector(menuOfferDraw:))) {
+        return [windowController canEndGame];
     }
     return YES;
 }
 
-// Menu actions
+- (void)menuRestore:(id)sender { [windowController restorePrevious:sender]; }
 - (void)menuNewGame:(id)sender          { [windowController newGame:sender]; }
 - (void)menuNewComputer:(id)sender      { [windowController newComputerGame:sender]; }
 - (void)menuNewTwoPlayer:(id)sender     { [windowController newTwoPlayerGame:sender]; }
@@ -254,6 +261,7 @@
     if (filePath && [filePath length] > 0) {
         NSString *err = nil;
         if (![windowController loadGameFromFile:filePath error:&err]) {
+            [windowController showError:err];
             fprintf(stderr, "Failed to load %s: %s\n",
                     [filePath UTF8String], [(err ?: @"unknown error") UTF8String]);
         }
@@ -269,8 +277,8 @@
     [windowController showWindow];
 }
 
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
-    return YES;
+- (NSApplicationTerminateReply)applicationShouldTerminate:(id)app {
+    return [windowController prepareClose] ? NSTerminateNow : NSTerminateCancel;
 }
 
 - (void)applicationWillTerminate:(NSNotification *)note {

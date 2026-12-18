@@ -191,6 +191,69 @@ static void testFallbackAndStockfishUCI(void) {
     }
 }
 
+@interface ReplyProbe : NSObject <LCUCIEngineDelegate> {
+@public
+    NSInteger received;
+    int replies;
+    BOOL ready, correct;
+}
+@end
+@implementation ReplyProbe
+- (void)uciEngine:(LCUCIEngine *)engine didBecomeReadyWithName:(NSString *)name { ready = YES; }
+- (void)uciEngine:(LCUCIEngine *)engine didReceiveBestMove:(NSString *)move forTag:(NSInteger)tag isHint:(BOOL)hint {
+    replies++;
+    received = tag;
+    correct = hint && [move isEqual:@"d2d4"];
+}
+@end
+
+static void testCancellation(void) {
+    setenv("LUMEN_CHESS_ENGINE","chess/tests/delayed-engine",1);
+    ReplyProbe *probe = [ReplyProbe new];
+    LCUCIEngine *engine = [[LCUCIEngine alloc] initWithDelegate:probe];
+    CHECK([engine start], "Start delayed UCI fixture");
+    [engine requestMoveForInitialFEN:nil uciMoves:nil isHint:NO];
+    [engine cancelSearch];
+    [engine requestMoveForInitialFEN:nil uciMoves:nil isHint:NO];
+    for (int i=0; i<100 && !probe->ready; i++)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    CHECK(probe->ready && [engine isSearching], "Replacement starts after handshake");
+    [engine cancelSearch];
+    [engine requestMoveForInitialFEN:nil uciMoves:nil isHint:NO];
+    [engine cancelSearch];
+    NSInteger latest = [engine requestMoveForInitialFEN:nil uciMoves:nil isHint:YES];
+    for (int i=0; i<100 && !probe->replies; i++)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    CHECK(probe->replies==1 && probe->correct && probe->received==latest, "Discard stale bestmove before replacement");
+    [engine stopEngine];
+    CHECK(![engine isSearching] && ![engine isAvailable], "Stopped engine released");
+    [engine release]; [probe release];
+    unsetenv("LUMEN_CHESS_ENGINE");
+}
+
+static void testRecovery(void) {
+    LCChessGame *g = [[[LCChessGame alloc] init] autorelease];
+    CHECK([g makeSANMove:@"e4"], "Start recovery fixture");
+    NSString *before = [g currentFEN];
+    for (NSString *bad in [NSArray arrayWithObjects:@"[broken]", @"1. e4 {unfinished", @"1. e4 e5 2. Qa9",
+            @"8/8/8/8/8/8/k7/4K3 w - - bad 1", nil]) {
+        CHECK(![g loadPGNOrFEN:bad error:NULL] && [[g currentFEN] isEqual:before], "Reject invalid import atomically");
+    }
+    [g resignSide:LCColorBlack];
+    NSString *pgn = [g exportPGN];
+    CHECK([g loadPGNOrFEN:pgn error:NULL] && [g status]==LCStatusResignedWhiteWins, "Restore declared win");
+    CHECK([g undoMove] && ![g isGameOver] && [[g currentFEN] isEqual:before], "Undo result alone");
+    CHECK([g undoMove] && [g redoMove] && [g redoMove] && [g isGameOver], "Redo move then result");
+    [g resetToStart];
+    [g agreeDraw];
+    CHECK([g canUndo] && [g undoMove] && [g canRedo] && [g redoMove], "Undo and redo draw without plies");
+    CHECK([g undoMove] && [g makeSANMove:@"d4"] && ![g canRedo], "New move retires old result");
+    CHECK([g loadPGNOrFEN:@"1.e4 e5 (1... c5 (1... d5)) 2.Nf3 0-1" error:NULL] &&
+          [g status]==LCStatusResignedBlackWins && [g plyCount]==3, "Main line and movetext-only result");
+    CHECK([g loadFEN:@"4k3/8/8/8/8/8/8/R3K3 b - - 0 21" error:NULL] && [g makeUCIMove:@"e8f7"] &&
+          [[g exportPGN] rangeOfString:@"21... Kf7"].location!=NSNotFound, "Black to move from arbitrary move number");
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     testInitialAndPerft();
@@ -199,7 +262,9 @@ int main(void) {
     testPromotion();
     testCheckmateStalemateDraws();
     testUndoRedoAndPGNRoundTrip();
+    testRecovery();
     testFallbackAndStockfishUCI();
+    testCancellation();
 
     printf("LumenChess unit tests: %d passed, %d failed\n", gPasses, gFailures);
     [pool drain];
