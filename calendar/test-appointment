@@ -73,7 +73,7 @@ trap 'if [[ -n "$pid" ]]; then kill -KILL "$pid" 2>/dev/null || true; fi' EXIT
 launch_calendar /tmp/cal-out/run.log
 
 # Select Creative review (9:30 AM, 45 min) on Dec 14
-xdotool mousemove --window "$win" 445 471 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
+xdotool mousemove --window "$win" 445 493 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
 grep -q 'selected 2026-12-14, Creative review' /tmp/cal-out/run.log
 
 # 1. Open Edit appointment in Light mode, verify 437x409 geometry & initial locale time
@@ -103,8 +103,8 @@ xdotool windowfocus "$win" sleep .2 key Return sleep .5
 ed=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
 # Type replacement title immediately (proves Title field has initial focus!)
 xdotool windowfocus "$ed" type --delay 25 'Evening review'
-# Switch AM -> PM by dragging periodPop (266, 58) down to PM (+24px)
-xdotool mousemove --window "$ed" 266 58 sleep .08 mousedown 1 sleep .15 mousemove --window "$ed" 266 82 sleep .15 mouseup 1 sleep .25
+# LMChoice opens inside the editor and commits on a second click.
+xdotool mousemove --window "$ed" 266 58 click 1 sleep .15 mousemove --window "$ed" 266 121 click 1 sleep .25
 grep -q 'Calendar appointment time: 9:30 PM (45 min)' /tmp/cal-out/run.log
 # Step duration up twice (45 min -> 1 hr -> 1 hr 15 min)
 xdotool mousemove --window "$ed" 250 85 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .2
@@ -129,7 +129,7 @@ pid=''
 
 launch_calendar /tmp/cal-out/restart.log
 # Events on Dec 14 are sorted by start time: 12:30 PM Lunch, 4:00 PM Print check-in, 9:30 PM Evening review
-xdotool mousemove --window "$win" 445 515 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
+xdotool mousemove --window "$win" 445 537 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
 grep -q 'selected 2026-12-14, Evening review' /tmp/cal-out/restart.log
 xdotool key Return sleep .5
 ed=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)

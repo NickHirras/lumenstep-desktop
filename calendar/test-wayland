@@ -1,0 +1,110 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Same disposable AT-SPI image as desktop/accessibility-test. No host seat or bus.
+set -euo pipefail
+if [[ ${1:-} != seat ]]; then
+    cd "$(dirname "$0")/.."
+    out=build/calendar-native
+    mkdir -p "$out"
+    rm -f "$out/passed"
+    podman run --rm --init --pull=never --network=none --security-opt mask=/usr/bin/Xwayland \
+        -v "$PWD/desktop:/src/desktop:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/calendar:/src/calendar:ro" \
+        -v "$PWD/build/Lumen.theme:/src/Lumen.theme:ro" -v "$PWD/$out:/out" \
+        "${LUMEN_CALENDAR_NATIVE_IMAGE:?Use the accessibility test image}" bash -ec '
+        cd /work
+        mkdir -p build
+        cp -r /src/{calendar,desktop} .
+        cp -r /src/Lumen.theme build/
+        chmod -R a+rX calendar desktop build/Lumen.theme
+        bash desktop/build-accessibility
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -Werror -MF /dev/null -shared \
+            -o /opt/AgendaDemo.bundle/AgendaDemo calendar/AgendaDemo.m $(gnustep-config --gui-libs)
+        chmod -R a+rX /opt/{LumenAccessibility,AgendaDemo}.bundle
+        cp -r desktop/config /tmp/config
+        sed -i "/<keyboard>/a <keybind key=\"F8\"><action name=\"MoveTo\" x=\"580\" y=\"260\"/></keybind>" /tmp/config/rc.xml
+        sed -i "/<keyboard>/a <keybind key=\"F9\"><action name=\"MoveTo\" x=\"170\" y=\"100\"/></keybind>" /tmp/config/rc.xml
+        sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"360\" height=\"540\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
+        runtime=$(mktemp -d)
+        chown lumen "$runtime"
+        runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless \
+            WLR_RENDERER=pixman LD_LIBRARY_PATH=/opt/lumen LUMEN_SESSION=1 \
+            timeout 65 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+                -S "bash -x /work/calendar/test-wayland seat" 2>/out/labwc.log
+        cp "$runtime"/*.png "$runtime"/*.log /out/
+        cp "$runtime/passed" /out/'
+    cat "$out/passed"
+    exit
+fi
+trap '/opt/lumen/labwc-native --exit' EXIT
+cd "$XDG_RUNTIME_DIR"
+export PATH=/opt/lumen:$PATH LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_CALENDAR_TEST_DATE=1 NO_AT_BRIDGE=0 GTK_A11Y=atspi
+gpbs --no-fork >gpbs.log 2>&1 &
+wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
+exec 3> >(python3 /work/desktop/pointer.py)
+click() {
+    echo "$1 $2" >&3
+    sleep .1
+    echo down >&3
+    sleep .08
+    echo up >&3
+    sleep .4
+}
+launch() {
+    bash /work/calendar/start >"$1" 2>&1 &
+    pid=$!
+    for _ in {1..60}; do
+        if grep -q 'Calendar month' "$1"; then break; fi
+        sleep .1
+    done
+    grep -q 'libgnustep-wayland' "/proc/$pid/maps"
+    sleep .8
+}
+launch Calendar.log
+wtype -k F9 -s 400
+grim start.png
+click 1302 131
+grep -q 'Calendar month 2027-01' Calendar.log
+click 1350 131
+click 220 432
+grep -q 'Calendar Studio hidden' Calendar.log
+click 220 432
+grep -q 'Calendar Studio visible' Calendar.log
+click 615 572
+grep -q 'selected 2026-12-14, Creative review' Calendar.log
+grim month.png
+python3 /work/calendar/test-accessibility.py >atspi.log
+wtype -s 250 -k Return
+sleep .8
+wlrctl toplevel list state:active | grep -q '^SimpleAgenda: Edit appointment'
+wtype -k F8 -s 300
+wtype -s 250 -d 40 'Creative review revised'
+sleep .5
+grim appointment.png
+click 962 674
+sleep .6
+click 615 572
+grep -q 'selected 2026-12-14, Creative review revised' Calendar.log
+wtype -k 2 -s 400
+grim week.png
+wtype -k 3 -s 450
+grim day.png
+wtype -k F10 -s 500
+grim compact.png
+echo 'dark 4263eb 0' >lumen-appearance
+sleep .7
+grim dark.png
+wtype -M ctrl -k q -m ctrl
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+export LUMEN_REDUCED_MOTION=1
+launch restart.log
+wtype -k Return -s 300 -k 2 -s 300
+grep -q 'selected 2026-12-14, Creative review revised' restart.log
+grim reduced.png
+wlr-randr --output HEADLESS-1 --scale 1.5
+sleep .7
+grim scaled.png
+wtype -M ctrl -k q -m ctrl
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+echo 'Calendar native input, appearance, editing, exit and restart passed' >passed

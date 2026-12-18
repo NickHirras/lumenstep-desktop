@@ -123,6 +123,9 @@ waitlog run.log 'Calendar Work visible'
 rclick 56 400
 waitlog run.log 'Calendar Work color'
 
+click 600 485
+waitlog run.log 'selected 2026-12-15, Customer demo'
+key t
 # A failing calendar is reported with the reason and can be retried; the others keep working.
 control '{"fail": {"bob@example.test/flaky": "The calendar service is unavailable."}}'
 before=$(count_log run.log 'Calendar loaded Studio')
@@ -132,11 +135,19 @@ click 1180 31
 waitmore run.log 'Calendar load failed: Studio' 1
 sleep .4
 shot 04-error
+# A calendar failure changes feedback only. Use the same hit target before,
+# during and after the error, even while the app is republishing its rows.
+click 600 485
+waitlog run.log 'selected 2026-12-15, Customer demo'
+key t
 control '{}'
 click 1210 79
 waitmore run.log 'Calendar loaded Studio' "$before"
 sleep .5
 shot 05-recovered
+click 600 485
+waitmore run.log 'selected 2026-12-15, Customer demo' 2
+key t
 
 # Dense schedules: week and day lay out overlapping events and collapse the overflow.
 key 2; waitlog run.log 'Calendar view: Week'; sleep .5; shot 06-week-dense
@@ -191,7 +202,7 @@ echo new-revision >"$LUMEN_RUN/library.calendar.changed"
 waitmore run.log 'Calendar loaded Work' "$before"
 
 # One editor click opens the host review. Escape preserves in-progress edits.
-click 600 462
+click 600 485
 waitlog run.log 'selected 2026-12-15, Customer demo'
 key Return
 ed=$(editor 'Edit event')
@@ -228,7 +239,7 @@ xdotool windowraise "$win" windowfocus "$win" sleep .4
 click 1210 80  # Dismiss the deletion notice before targeting the grid
 
 # Restricted events and read-only calendars can be read but never changed.
-click 890 492
+click 890 513
 waitlog run.log 'selected 2026-12-17, Board review'
 key Return
 ed=$(editor 'Event details')
@@ -241,7 +252,7 @@ sleep .4
 shot 15-restricted-delete
 xdotool windowfocus "$win"; sleep .3; key Escape
 write_count 5
-click 600 450
+click 600 470
 waitlog run.log 'selected 2026-12-15, Grandma visiting'
 key Return
 ed=$(editor 'Event details')
@@ -255,7 +266,7 @@ xdotool windowfocus "$win"; sleep .3; key Escape
 write_count 5
 
 # Reminders are a local-calendar feature; online events say so instead of offering presets.
-click 600 464
+click 600 486
 waitlog run.log 'selected 2026-12-15, Hack night'
 key r
 sleep .4

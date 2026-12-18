@@ -24,7 +24,7 @@ click 220 432
 grep -q 'Calendar Studio hidden' /out/Calendar.log
 click 220 432
 grep -q 'Calendar Studio visible' /out/Calendar.log
-click 615 550
+click 615 572
 grep -q 'selected 2026-12-14, Creative review' /out/Calendar.log
 point 1599 999
 grim /out/native-calendar.png
@@ -36,7 +36,7 @@ sleep .5
 grim /out/native-appointment.png
 click 962 674
 sleep .6
-click 615 550
+click 615 572
 grep -q 'selected 2026-12-14, Creative review revised' /out/Calendar.log
 wlrctl toplevel minimize state:active
 sleep .4

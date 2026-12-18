@@ -40,7 +40,7 @@ grep -q 'Calendar Studio hidden' run.log
 import -window "$win" filtered.png
 click 56 355
 grep -q 'Calendar Studio visible' run.log
-click 445 471
+click 445 493
 grep -q 'selected 2026-12-14, Creative review' run.log
 import -window "$win" selected.png
 xdotool key Return sleep .5
@@ -48,14 +48,14 @@ editor=$(xdotool search --onlyvisible --name '^Edit appointment$' | head -1)
 import -window "$editor" editor.png
 xdotool windowfocus "$editor" type --delay 45 'Creative review revised'
 xdotool mousemove --window "$editor" 378 389 click 1 sleep .4
-click 446 471
+click 446 493
 grep -q 'selected 2026-12-14, Creative review revised' run.log
 import -window "$win" revised.png
 click 1233 53
 editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
 xdotool windowfocus "$editor" type --delay 45 'Proof delivery'
 xdotool mousemove --window "$editor" 378 389 click 1 sleep .4
-click 445 494
+click 445 515
 grep -q 'selected 2026-12-14, Proof delivery' run.log
 import -window "$win" created.png
 
@@ -102,14 +102,14 @@ LUMEN_CALENDAR_TEST_DATE=1 bash /demo/start >restart.log 2>&1 &
 pid=$!
 win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
 xdotool windowfocus "$win" sleep .35
-click 445 472
+click 445 493
 grep -q 'selected 2026-12-14, Creative review revised' restart.log
-click 445 494
+click 445 515
 grep -q 'selected 2026-12-14, Proof delivery' restart.log
 grep -qa 'TRIGGER:-PT30M' "$HOME/GNUstep/Library/SimpleAgenda/Studio"
 
 # Regression: close Edit appointment, toggle Light <-> Dark live, reopen, edit & save
-click 445 472
+click 445 493
 xdotool key Return sleep .5
 editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^Edit appointment$' | head -1)
 grep -q 'Calendar appointment opened: 9:30 AM (45 min)' restart.log
@@ -130,7 +130,7 @@ xdotool mousemove --window "$editor" 378 389 click 1 sleep .4
 wait_no_editor
 kill -0 "$pid"
 set_appearance light; sleep .45; kill -0 "$pid"
-click 445 472
+click 445 493
 grep -q 'selected 2026-12-14, Creative review dark' restart.log
 
 if grep -Ei 'exception|unrecognized selector|segmentation' run.log restart.log; then exit 1; fi

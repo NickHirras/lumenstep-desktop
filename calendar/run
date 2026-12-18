@@ -8,7 +8,7 @@ case "$mode" in
     live|test) ;;
     *) echo 'Usage: calendar/run [live|test]' >&2; exit 2 ;;
 esac
-image=localhost/lumen-apps
+image=${LUMEN_CALENDAR_IMAGE:-localhost/lumen-apps}
 if ! podman image exists "$image"; then
     ./lumen build
     podman build -q -f Containerfile.apps -t "$image" .
