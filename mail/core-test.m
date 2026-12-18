@@ -35,9 +35,6 @@ int main(void) {
     CHECK([LMailDisplayName(@"Maya Brooks <maya@example.invalid>") isEqual:@"Maya Brooks"]);
     CHECK([LMailDisplayName(@"\"Brooks, Maya\" <maya@example.invalid>") isEqual:@"Brooks, Maya"]);
     CHECK([LMailDisplayName(@"<maya@example.invalid>") isEqual:@"maya@example.invalid"]);
-    CHECK([LMailInitials(@"Maya Brooks") isEqual:@"MB"]);
-    CHECK([LMailInitials(@"maya@example.invalid") isEqual:@"M"]);
-    CHECK([LMailInitials(@"") isEqual:@"?"]);
     CHECK([LMailSize(1200) isEqual:@"1 KB"] && [LMailSize(42) isEqual:@"42 B"] && [LMailSize(3500000) isEqual:@"3.5 MB"]);
     CHECK([LMailReplySubject(@"Plans") isEqual:@"Re: Plans"] && [LMailReplySubject(@"re: Plans") isEqual:@"re: Plans"]);
     CHECK([LMailForwardSubject(@"") isEqual:@"Fwd: "]);

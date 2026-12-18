@@ -112,21 +112,6 @@ NSString *LMailPrepareSend(NSString *to, NSString *subject, NSString *body,
     return nil;
 }
 
-NSString *LMailInitials(NSString *name) {
-    NSString *n = LMailDisplayName(name);
-    NSRange at = [n rangeOfString:@"@"];
-    if (at.location != NSNotFound && at.location > 0) n = [n substringToIndex:at.location];
-    NSMutableString *out = [NSMutableString string];
-    for (NSString *word in [n componentsSeparatedByCharactersInSet:
-             [NSCharacterSet characterSetWithCharactersInString:@" ._-"]]) {
-        if (![word length]) continue;
-        NSRange r = [word rangeOfComposedCharacterSequenceAtIndex:0];
-        [out appendString:[[word substringWithRange:r] uppercaseString]];
-        if ([out length] >= 2) break;
-    }
-    return [out length] ? (NSString *)out : @"?";
-}
-
 NSString *LMailSize(long long bytes) {
     if (bytes < 1000) return [NSString stringWithFormat:@"%lld B", bytes < 0 ? 0 : bytes];
     if (bytes < 1000000) return [NSString stringWithFormat:@"%.0f KB", bytes / 1000.0];

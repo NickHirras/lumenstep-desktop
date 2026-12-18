@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // App-specific presentation for the offline Debian GNUMail 1.4 demo.
 #import "../kit/LumenKit.h"
+#import "../kit/LumenPeople.h"
 #import "../kit/GoogleView.h"
 #import <objc/runtime.h>
 #import <Pantomime/CWMessage.h>
@@ -189,12 +190,7 @@ static void drawHeader(id cell, SEL cmd, NSRect r, NSView *view) {
     if (!m) return;
     CGFloat x=r.origin.x, y=r.origin.y+6, w=NSWidth(r);
     NSString *name=senderName(m);
-    NSMutableString *initials=[NSMutableString string];
-    for (NSString *word in [name componentsSeparatedByString:@" "])
-        if ([word length] && [initials length]<2) [initials appendString:[word substringToIndex:1]];
-    int palette[]={0x6486c5,0x976cca,0x399e98,0xd98164,0x5b75b2};
-    LMFill(NSMakeRect(x,y+1,46,46),palette[[name hash]%5],23);
-    LMLabel(initials,x+9,y+13,38,16,YES,0xffffff);
+    LMDrawPersonAvatar(name,nil,NSMakeRect(x,y+1,46,46));
     LMLabel(name,x+59,y,w-202,16,YES,0x191b20);
     LMLabel(stamp(m,@"%b %d, %Y  %H:%M"),x+w-137,y+2,142,12,NO,0x787a83);
     CWInternetAddress *to=[[m recipients] firstObject];

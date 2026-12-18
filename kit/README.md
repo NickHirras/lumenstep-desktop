@@ -178,7 +178,7 @@ Import `LumenCheckpoint.inc` once. Create one `LMCheckpoint` per private path wi
 
 ## People and addresses
 
-Import `LumenPeople.h`. Pass the display name, full address and owning account to `LMPersonDescription` for a row’s accessible name. Keep the stable source and record IDs separately. Use `LMDrawPersonAvatar(name, photo, rect)` in flipped views. Missing photos use the first and last initials. Reuse `LMPersonFieldLabel(label, zeroBasedIndex)` for repeated addresses in forms and comparisons.
+Import `LumenPeople.h`. Pass the display name, full address and owning account to `LMPersonDescription` for a row’s accessible name. Keep the stable source and record IDs separately. Use `LMDrawPersonAvatar(name, photo, rect)` in flipped views. Contacts and Mail use the same first and last initials when a photo is missing. For a bare email address, initials come from the part before the @. Reuse `LMPersonFieldLabel(label, zeroBasedIndex)` for repeated addresses in forms and comparisons.
 
 ## Share symbols and expose drawn items
 

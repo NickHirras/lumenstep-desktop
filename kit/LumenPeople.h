@@ -15,6 +15,16 @@ static inline NSString *LMPersonDescription(NSString *name, NSString *address, N
 }
 
 static inline NSString *LMPersonInitials(NSString *name) {
+    // For a bare address, use only the local part. Never turn a domain
+    // into a surname or alter the address used for delivery.
+    name = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSRange at = [name rangeOfString:@"@"];
+    if (at.location != NSNotFound && at.location > 0 &&
+        [name rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location == NSNotFound) {
+        NSCharacterSet *separators = [NSCharacterSet characterSetWithCharactersInString:@"._-"];
+        name = [[[name substringToIndex:at.location] componentsSeparatedByCharactersInSet:separators]
+            componentsJoinedByString:@" "];
+    }
     NSString *first = nil, *last = nil;
     for (NSString *word in [name componentsSeparatedByCharactersInSet:
             [NSCharacterSet whitespaceAndNewlineCharacterSet]]) {

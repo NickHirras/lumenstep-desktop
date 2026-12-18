@@ -17,7 +17,6 @@ NSString *LMailRecipient(NSString *field, NSString **problem);
 // else a human sentence. Cleaned text is returned through the out parameters.
 NSString *LMailPrepareSend(NSString *to, NSString *subject, NSString *body,
                            NSString **address, NSString **cleanSubject, NSString **cleanBody);
-NSString *LMailInitials(NSString *name);
 NSString *LMailSize(long long bytes);
 NSString *LMailReplySubject(NSString *subject);
 NSString *LMailForwardSubject(NSString *subject);

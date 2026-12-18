@@ -6,6 +6,7 @@
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>
 #import "../kit/LumenKit.h"
+#import "../kit/LumenPeople.h"
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenLayout.h"
 #import "../kit/LumenBar.inc"
@@ -53,13 +54,6 @@ static NSColor *LMSurfaceColor(int hex) {
     return LMRawColor(LMMapFillHexForPalette(hex, NSMakeRect(0, 0, 100, 100), &p));
 }
 
-static int LMAvatarHex(NSString *seed) {
-    static const int palette[] = { 0x2266e3, 0x1a8255, 0xb45309, 0x7c3aed, 0xc93549, 0x0e7490, 0x9d174d, 0x4d7c0f };
-    unsigned h = 5381;
-    for (NSUInteger i = 0; i < [seed length]; i++) h = h * 33 + [seed characterAtIndex:i];
-    return palette[h % 8];
-}
-
 // Fits `text` into at most `maxLines` lines. The last line ends with an
 // ellipsis when text remains, using LumenKit's measured truncation.
 static NSArray *LMWrap(NSString *text, CGFloat width, NSDictionary *attrs, NSUInteger maxLines) {
@@ -95,14 +89,6 @@ static void LMLabelRight(NSString *s, CGFloat right, CGFloat y, CGFloat maxW, CG
 
 static CGFloat LMTextWidth(NSString *s, CGFloat size, BOOL bold) {
     return [s sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(size, bold) forKey:NSFontAttributeName]].width;
-}
-
-static void LMDrawAvatar(NSString *name, NSRect r) {
-    LMFill(r, LMAvatarHex(LMailDisplayName(name)), NSWidth(r) / 2.0);
-    NSString *initials = LMailInitials(name);
-    CGFloat size = NSWidth(r) * 0.36;
-    CGFloat w = LMTextWidth(initials, size, YES);
-    LMLabel(initials, NSMinX(r) + (NSWidth(r) - w) / 2.0, NSMinY(r) + (NSHeight(r) - size - 6) / 2.0 + 1, w + 6, size, YES, kWhite);
 }
 
 // ============================================================================
@@ -772,7 +758,7 @@ static NSString *const LMDraftsSource = @"local:drafts";
     BOOL sentLike = [kind isEqualToString:@"sent"] || [controller isDraftView];
     NSString *sender = LMailString([row objectForKey:@"subtitle"]);
     NSString *name = LMailDisplayName(sender);
-    LMDrawAvatar(name, avatarRect);
+    LMDrawPersonAvatar([name length] ? name : LMailString([row objectForKey:@"address"]), nil, avatarRect);
     NSString *date = LMailString([row objectForKey:@"date"]);
     CGFloat dateW = LMTextWidth(date, 12, NO);
     LMLabelRight(date, w - pad, nameY + 1, 160, 12, NO, kMutedLight);
