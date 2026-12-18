@@ -18,6 +18,11 @@
 - (BOOL)ownsHeaderPoint:(NSPoint)point;
 @end
 
+static NSInteger keyboardWindow = -1;
+static BOOL activeHeader(NSWindow *window) {
+    return [window isKeyWindow] && (keyboardWindow < 0 || keyboardWindow == [window windowNumber]);
+}
+
 enum { Minimize, Maximize, Title, Close, ButtonCount };
 enum { ChevronWidth = LMSpace4 };
 
@@ -174,7 +179,7 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
     NSRect r = [self bounds];
     NSInteger kind = [self tag];
     LMPalette p = LMPaletteCurrent();
-    BOOL active = [[self window] isKeyWindow], pressed = armed || spaceDown;
+    BOOL active = activeHeader([self window]), pressed = armed || spaceDown;
     NSColor *ink = LMRawColor(p.dark ? LMPaletteDarkInk : LMPaletteLightInk);
     NSColor *color = active ? ink : LMRawColor(p.dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary);
     LMControlUpdate(&motion,self,[self isEnabled],hover,pressed,NO);
@@ -272,6 +277,7 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
     for (NSString *event in [NSArray arrayWithObjects:NSWindowDidBecomeKeyNotification,
             NSWindowDidResignKeyNotification, NSWindowDidResizeNotification, nil])
         [center addObserver:bar selector:@selector(refresh:) name:event object:window];
+    [center addObserver:bar selector:@selector(refresh:) name:@"LumenKeyboardFocus" object:nil];
     [center addObserver:bar selector:@selector(update:) name:NSWindowDidUpdateNotification object:window];
     [center addObserver:bar selector:@selector(refresh:) name:LMAppearanceDidChangeNotification object:nil];
     [center addObserver:bar selector:@selector(refresh:) name:@"GSThemeDidActivateNotification" object:nil];
@@ -331,7 +337,9 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
     [self setNeedsDisplay:YES];
 }
 - (void)refresh:(NSNotification *)note {
-    if ([[note name] isEqual:NSWindowDidResignKeyNotification]) {
+    if ([[note name] isEqual:@"LumenKeyboardFocus"])
+        keyboardWindow = [[note object] integerValue];
+    if ([[note name] isEqual:NSWindowDidResignKeyNotification] || !activeHeader([self window])) {
         for (NSInteger i = 0; i < ButtonCount; i++) [buttons[i] cancelPress];
     }
     [self layoutButtons];
@@ -369,7 +377,7 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
         [LMColorBorder() setFill];
         NSRectFill(NSMakeRect(0, LMSizeHeader-LMStrokeRule, NSWidth([self bounds]), LMStrokeRule));
     }
-    if (![[self window] isKeyWindow]) return;
+    if (!activeHeader([self window])) return;
     for (NSInteger i = 0; i < ButtonCount; i++) {
         if ([[self window] firstResponder] != buttons[i]) continue;
         CGFloat d = LMStrokeFocusGap + LMStrokeFocus/2;

@@ -1379,6 +1379,11 @@ static void publishText(NSTextView *editor, BOOL cut, id sender) {
 - (void)_overrideNSTextViewMethod_cut:(id)sender { publishText((id)self, YES, sender); }
 
 - (void)_overrideNSApplicationMethod_sendEvent:(NSEvent *)event {
+    // AppKit can keep a key window after the Wayland seat has left the process.
+    if (getenv("LUMEN_NATIVE") && [event type] == NSAppKitDefined &&
+        ([event subtype] == GSAppKitWindowFocusIn || [event subtype] == GSAppKitWindowFocusOut))
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"LumenKeyboardFocus"
+            object:[NSNumber numberWithInteger:[event subtype] == GSAppKitWindowFocusIn ? [event windowNumber] : 0]];
     // A first-responder change need not redraw or update the window.
     NSEventType type = [event type];
     if (type == NSKeyDown || type == NSKeyUp || type == NSLeftMouseDown || type == NSLeftMouseUp ||
