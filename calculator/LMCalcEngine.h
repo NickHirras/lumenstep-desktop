@@ -68,6 +68,9 @@
 // History
 - (NSArray *)history;
 - (void)clearHistory;
+// In-process undo retains the immutable tape entries, including evicted rows.
+- (NSDictionary *)snapshot;
+- (void)restoreSnapshot:(NSDictionary *)state;
 - (void)saveState;
 - (void)loadState;
 

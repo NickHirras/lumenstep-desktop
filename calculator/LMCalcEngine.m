@@ -457,6 +457,10 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
 // LMCalcEngine implementation
 // ============================================================================
 
+@interface LMCalcEngine ()
+- (void)applyState:(NSDictionary *)state;
+@end
+
 @implementation LMCalcEngine
 
 + (NSString *)defaultStatePath {
@@ -696,17 +700,11 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
 }
 
 - (void)memoryAdd:(double)val {
-    if (isnan(val) || isinf(val)) return;
-    memoryValue += val;
-    hasMemory = YES;
-    [self saveState];
+    [self memoryStore:memoryValue + val];
 }
 
 - (void)memorySubtract:(double)val {
-    if (isnan(val) || isinf(val)) return;
-    memoryValue -= val;
-    hasMemory = YES;
-    [self saveState];
+    [self memoryStore:memoryValue - val];
 }
 
 - (NSArray *)history { return history; }
@@ -716,32 +714,34 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
     [self saveState];
 }
 
-- (void)saveState {
-    if (![statePath length]) return;
-    NSString *dir = [statePath stringByDeletingLastPathComponent];
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir
-                              withIntermediateDirectories:YES
-                                               attributes:nil
-                                                    error:NULL];
-    NSMutableArray *histDicts = [NSMutableArray arrayWithCapacity:[history count]];
-    for (LMCalcHistoryItem *item in history) {
-        [histDicts addObject:[item dictionaryRepresentation]];
-    }
-    NSDictionary *root = [NSDictionary dictionaryWithObjectsAndKeys:
+- (NSDictionary *)snapshot {
+    return [NSDictionary dictionaryWithObjectsAndKeys:
         [NSNumber numberWithInt:(int)[responder angleType]], @"angleType",
         [NSNumber numberWithDouble:memoryValue], @"memoryValue",
         [NSNumber numberWithBool:hasMemory], @"hasMemory",
         [NSNumber numberWithDouble:lastAnswer], @"lastAnswer",
         [NSNumber numberWithBool:hasAnswer], @"hasAnswer",
-        histDicts, @"history",
+        [NSArray arrayWithArray:history], @"history",
         nil];
+}
+
+- (void)restoreSnapshot:(NSDictionary *)state {
+    if ([[self snapshot] isEqual:state]) return;
+    [self applyState:state];
+    [self saveState];
+}
+
+- (void)saveState {
+    if (![statePath length]) return;
+    NSString *dir = [statePath stringByDeletingLastPathComponent];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                              withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSMutableDictionary *root = [NSMutableDictionary dictionaryWithDictionary:[self snapshot]];
+    [root setObject:[history valueForKey:@"dictionaryRepresentation"] forKey:@"history"];
     [root writeToFile:statePath atomically:YES];
 }
 
-- (void)loadState {
-    if (![statePath length]) return;
-    NSDictionary *root = [NSDictionary dictionaryWithContentsOfFile:statePath];
-    if (![root isKindOfClass:[NSDictionary class]]) return;
+- (void)applyState:(NSDictionary *)root {
     NSNumber *ang = [root objectForKey:@"angleType"];
     if (ang) [responder setAngleType:(AngleType)[ang intValue]];
     NSNumber *mem = [root objectForKey:@"memoryValue"];
@@ -752,15 +752,25 @@ static BOOL parsePrimary(CalcParser *p, double *out) {
     NSNumber *hasA = [root objectForKey:@"hasAnswer"];
     if (ans) lastAnswer = [ans doubleValue];
     if (hasA) hasAnswer = [hasA boolValue];
+    [responder setCurrentValue:lastAnswer];
+    [history setArray:[root objectForKey:@"history"] ?: [NSArray array]];
+}
+
+- (void)loadState {
+    if (![statePath length]) return;
+    NSMutableDictionary *root = [NSMutableDictionary dictionaryWithContentsOfFile:statePath];
+    if (![root isKindOfClass:[NSMutableDictionary class]]) return;
+    NSMutableArray *items = [NSMutableArray array];
     NSArray *histDicts = [root objectForKey:@"history"];
     if ([histDicts isKindOfClass:[NSArray class]]) {
-        [history removeAllObjects];
         for (NSDictionary *d in histDicts) {
             LMCalcHistoryItem *item = [LMCalcHistoryItem itemFromDictionary:d];
-            if (item) [history addObject:item];
-            if ([history count] >= kMaxHistory) break;
+            if (item) [items addObject:item];
+            if ([items count] >= kMaxHistory) break;
         }
     }
+    [root setObject:items forKey:@"history"];
+    [self applyState:root];
 }
 
 @end

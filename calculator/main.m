@@ -1,17 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMCalcViews.h"
 #import <GNUstepGUI/GSTheme.h>
-#include <stdlib.h>
+#import "../kit/LumenMenu.h"
 
 @interface LMCalcAppDelegate : NSObject {
     LMCalcController *controller;
     GSTheme *lumenTheme;
-    NSMenuItem *stdItem;
-    NSMenuItem *sciItem;
-    NSMenuItem *histItem;
-    NSMenuItem *degItem;
-    NSMenuItem *radItem;
-    NSMenuItem *gradItem;
 }
 @end
 
@@ -48,92 +42,48 @@
     }
 }
 
-- (NSMenuItem *)addItemTo:(NSMenu *)menu
-                    title:(NSString *)title
-                   action:(SEL)action
-                   target:(id)target
-            keyEquivalent:(NSString *)key
-             modifierMask:(NSUInteger)mask {
-    NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:key ?: @""];
-    if (target) [item setTarget:target];
-    if ([key length] > 0) [item setKeyEquivalentModifierMask:mask];
-    return item;
-}
-
 - (void)installMainMenu {
-    NSMenu *mainMenu = [[[NSMenu alloc] initWithTitle:@"Calculator"] autorelease];
+    NSMenu *view = LMUtilityMenu(@"Calculator", @"View", NO);
+    NSMenu *root = [NSApp mainMenu];
+    NSMenu *app = [[root itemAtIndex:0] submenu];
+    [[app insertItemWithTitle:@"About Calculator" action:@selector(showAbout:)
+                keyEquivalent:@"" atIndex:0] setTarget:controller];
+    [app insertItem:[NSMenuItem separatorItem] atIndex:1];
 
-    // Calculator menu
-    NSMenu *appMenu = [[[NSMenu alloc] initWithTitle:@"Calculator"] autorelease];
-    [[mainMenu addItemWithTitle:@"Calculator" action:NULL keyEquivalent:@""] setSubmenu:appMenu];
-    [self addItemTo:appMenu title:@"About Calculator" action:@selector(showAbout:) target:controller
-      keyEquivalent:@"" modifierMask:0];
-    [appMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:appMenu title:@"Clear Calculation" action:@selector(clearAll:) target:controller
-      keyEquivalent:@"n" modifierMask:NSCommandKeyMask];
-    [appMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:appMenu title:@"Quit Calculator" action:@selector(terminate:) target:NSApp
-      keyEquivalent:@"q" modifierMask:NSCommandKeyMask];
+    // Replace generic text selection commands with expression commands.
+    NSMenu *edit = [[root itemAtIndex:1] submenu];
+    while ([edit numberOfItems]) [edit removeItemAtIndex:0];
+    #define COMMAND(menu, title, actionName, key) \
+        [[menu addItemWithTitle:title action:@selector(actionName:) keyEquivalent:key] setTarget:controller]
+    COMMAND(edit, @"Undo", undo, @"z");
+    COMMAND(edit, @"Redo", redo, @"Z");
+    [[edit itemWithTitle:@"Redo"] setKeyEquivalentModifierMask:NSCommandKeyMask | NSShiftKeyMask];
+    [edit addItem:[NSMenuItem separatorItem]];
+    COMMAND(edit, @"Copy Result", copyResult, @"c");
+    COMMAND(edit, @"Copy Expression", copyExpression, @"C");
+    [[edit itemWithTitle:@"Copy Expression"] setKeyEquivalentModifierMask:NSCommandKeyMask | NSShiftKeyMask];
+    COMMAND(edit, @"Paste", pasteExpression, @"v");
+    [edit addItem:[NSMenuItem separatorItem]];
+    COMMAND(edit, @"Backspace", backspace, @"");
+    COMMAND(edit, @"Clear Calculation", clearAll, @"n");
+    COMMAND(edit, @"Clear History", clearHistory, @"");
 
-    // Edit menu
-    NSMenu *editMenu = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
-    [[mainMenu addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:editMenu];
-    [self addItemTo:editMenu title:@"Copy Result" action:@selector(copyResult:) target:controller
-      keyEquivalent:@"c" modifierMask:NSCommandKeyMask];
-    [self addItemTo:editMenu title:@"Copy Expression" action:@selector(copyExpression:) target:controller
-      keyEquivalent:@"C" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
-    [self addItemTo:editMenu title:@"Paste" action:@selector(pasteExpression:) target:controller
-      keyEquivalent:@"v" modifierMask:NSCommandKeyMask];
-    [editMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:editMenu title:@"Backspace" action:@selector(backspace:) target:controller
-      keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:editMenu title:@"Clear History" action:@selector(clearHistory:) target:controller
-      keyEquivalent:@"" modifierMask:0];
+    COMMAND(view, @"Standard", switchToStandard, @"1");
+    COMMAND(view, @"Scientific", switchToScientific, @"2");
+    [view addItem:[NSMenuItem separatorItem]];
+    COMMAND(view, @"Show History", toggleHistory, @"h");
 
-    // View menu
-    NSMenu *viewMenu = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
-    [[mainMenu addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:viewMenu];
-    stdItem = [self addItemTo:viewMenu title:@"Standard" action:@selector(switchToStandard:) target:controller
-                keyEquivalent:@"1" modifierMask:NSCommandKeyMask];
-    sciItem = [self addItemTo:viewMenu title:@"Scientific" action:@selector(switchToScientific:) target:controller
-                keyEquivalent:@"2" modifierMask:NSCommandKeyMask];
-    [viewMenu addItem:[NSMenuItem separatorItem]];
-    histItem = [self addItemTo:viewMenu title:@"Show History" action:@selector(toggleHistory:) target:controller
-                 keyEquivalent:@"h" modifierMask:NSCommandKeyMask];
+    NSMenu *angle = LMSubmenu(root, @"Angle");
+    COMMAND(angle, @"Degrees (DEG)", setAngleDegrees, @"");
+    COMMAND(angle, @"Radians (RAD)", setAngleRadians, @"");
+    COMMAND(angle, @"Gradians (GRAD)", setAngleGradians, @"");
 
-    // Angle menu
-    NSMenu *angleMenu = [[[NSMenu alloc] initWithTitle:@"Angle"] autorelease];
-    [[mainMenu addItemWithTitle:@"Angle" action:NULL keyEquivalent:@""] setSubmenu:angleMenu];
-    degItem = [self addItemTo:angleMenu title:@"Degrees (DEG)" action:@selector(setAngleDegrees:) target:controller
-                keyEquivalent:@"" modifierMask:0];
-    radItem = [self addItemTo:angleMenu title:@"Radians (RAD)" action:@selector(setAngleRadians:) target:controller
-                keyEquivalent:@"" modifierMask:0];
-    gradItem = [self addItemTo:angleMenu title:@"Gradians (GRAD)" action:@selector(setAngleGradians:) target:controller
-                 keyEquivalent:@"" modifierMask:0];
-
-    // Memory menu
-    NSMenu *memMenu = [[[NSMenu alloc] initWithTitle:@"Memory"] autorelease];
-    [[mainMenu addItemWithTitle:@"Memory" action:NULL keyEquivalent:@""] setSubmenu:memMenu];
-    [self addItemTo:memMenu title:@"Memory Clear (MC)" action:@selector(memoryClear:) target:controller
-      keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:memMenu title:@"Memory Recall (MR)" action:@selector(memoryRecall:) target:controller
-      keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:memMenu title:@"Memory Add (M+)" action:@selector(memoryAdd:) target:controller
-      keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:memMenu title:@"Memory Subtract (M−)" action:@selector(memorySubtract:) target:controller
-      keyEquivalent:@"" modifierMask:0];
-
-    [NSApp setMainMenu:mainMenu];
-}
-
-- (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if (item == stdItem) [item setState:([controller mode] == LMCalcModeStandard) ? NSOnState : NSOffState];
-    else if (item == sciItem) [item setState:([controller mode] == LMCalcModeScientific) ? NSOnState : NSOffState];
-    else if (item == histItem) [item setState:[controller showHistory] ? NSOnState : NSOffState];
-    else if (item == degItem) [item setState:([[controller engine] angleType] == DEGREE) ? NSOnState : NSOffState];
-    else if (item == radItem) [item setState:([[controller engine] angleType] == RADIAN) ? NSOnState : NSOffState];
-    else if (item == gradItem) [item setState:([[controller engine] angleType] == GRADIENT) ? NSOnState : NSOffState];
-    return YES;
+    NSMenu *memory = LMSubmenu(root, @"Memory");
+    COMMAND(memory, @"Clear Memory (MC)", memoryClear, @"");
+    COMMAND(memory, @"Recall Memory (MR)", memoryRecall, @"");
+    COMMAND(memory, @"Add to Memory (M+)", memoryAdd, @"");
+    COMMAND(memory, @"Subtract from Memory (M−)", memorySubtract, @"");
+    #undef COMMAND
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -141,10 +91,6 @@
     controller = [[LMCalcController alloc] init];
     [self installMainMenu];
     [controller showWindow];
-}
-
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
-    return YES;
 }
 
 @end

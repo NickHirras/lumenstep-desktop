@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <Foundation/Foundation.h>
 #import "EMResponder.h"
+#import "LMCalcViews.h"
 #import "LMCalcEngine.h"
 #include <math.h>
 #include <stdio.h>
@@ -162,7 +163,54 @@ int main(void) {
               [san rangeOfString:@"\n"].location == NSNotFound,
               "clipboard sanitizer strips control/shell metacharacters");
 
+    // Controller intentions, including the parts that survive process exit.
+    NSString *session = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [[NSProcessInfo processInfo] globallyUniqueString]];
+    setenv("LUMEN_CALC_STATE", [session fileSystemRepresentation], 1);
+    LMCalcController *calc = [[[LMCalcController alloc] init] autorelease];
+    LMCalcEngine *model = [calc engine];
+    [calc insertToken:@"3"];
+    [calc insertToken:@"2"];
+    [calc undo:nil];
+    checkBool(![[calc expression] length] && ![calc canUndo], "group typing");
+    [calc redo:nil];
+    [calc evaluate:nil];
+    [calc memoryAdd:nil];
+    [calc memoryClear:nil];
+    [calc undo:nil];
+    checkBool([model hasMemory] && [model memoryValue] == 32, "undo memory clear");
+    [calc setAngleRadians:nil];
+    [calc switchToStandard:nil];
+    [calc undo:nil];
+    checkBool([model angleType] == DEGREE && [calc mode] == LMCalcModeStandard,
+              "view change preserves angle undo");
+    [calc insertFunction:@"rand"];
+    [calc evaluate:nil];
+    double randomAnswer = [model lastAnswer];
+    [calc undo:nil];
+    checkBool([model lastAnswer] == 32 && [[model history] count] == 1 &&
+              [[calc expression] isEqual:@"rand()"], "undo calculation, tape and Ans together");
+    [calc redo:nil];
+    checkBool([model lastAnswer] == randomAnswer, "redo uses recorded random result");
+    [calc clearHistory:nil];
+    checkBool(![[model history] count] && [[calc undoTitle] containsString:@"2"],
+              "clear tape is a named batch");
+    [calc undo:nil];
+    LMCalcEngine *restored = [[[LMCalcEngine alloc] init] autorelease];
+    checkBool([[restored history] count] == 2 && [restored memoryValue] == 32,
+              "restored history and memory persist");
+    [calc clearAll:nil];
+    [calc insertToken:@"1/0"];
+    [calc evaluate:nil];
+    checkBool([[calc errorText] length] && [[calc expression] isEqual:@"1/0"],
+              "invalid calculation retains input");
+    [calc undo:nil];
+    [calc insertToken:@"5"];
+    [calc redo:nil];
+    checkBool([[calc expression] isEqual:@"5"], "new edit invalidates redo");
+
     [[NSFileManager defaultManager] removeItemAtPath:tmpState error:NULL];
+    [[NSFileManager defaultManager] removeItemAtPath:session error:NULL];
     [pool drain];
 
     printf("Calculator unit tests: %d passed, %d failed\n", gPass, gFail);

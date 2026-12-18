@@ -2,16 +2,16 @@
 #import "LMCalcViews.h"
 #include <math.h>
 
-static const CGFloat kSidebarWidth    = 236.0;
-static const CGFloat kHeaderDesktopH  = 59.0;
-static const CGFloat kHeaderStandH    = 48.0;
+#import "../kit/LumenUtility.inc"
+#import "../kit/LumenTokens.h"
+#import <objc/runtime.h>
 
 typedef enum {
     LMKeyStyleDigit = 0,
     LMKeyStyleOp,
     LMKeyStyleEquals,
     LMKeyStyleFunc,
-    LMKeyStyleDanger,
+    LMKeyStyleClear,
     LMKeyStyleToggle
 } LMKeyStyle;
 
@@ -30,7 +30,7 @@ static const LMKeySpec kSciKeys[40] = {
     { "sin",  "asin", "fn:sin",   "fn:asin",  LMKeyStyleFunc   },
     { "cos",  "acos", "fn:cos",   "fn:acos",  LMKeyStyleFunc   },
     { "tan",  "atan", "fn:tan",   "fn:atan",  LMKeyStyleFunc   },
-    { "AC",   "AC",   "clear",    "clear",    LMKeyStyleDanger },
+    { "AC",   "AC",   "clear",    "clear",    LMKeyStyleClear },
     { "⌫",    "⌫",    "bksp",     "bksp",     LMKeyStyleFunc   },
     { "%",    "%",    "tok:%",    "tok:%",    LMKeyStyleOp     },
     { "÷",    "÷",    "tok:÷",    "tok:÷",    LMKeyStyleOp     },
@@ -72,518 +72,667 @@ static const LMKeySpec kSciKeys[40] = {
     { "=",    "=",    "eval",     "eval",     LMKeyStyleEquals }
 };
 
-// 4 columns x 5 rows in Standard mode
-static const LMKeySpec kStdKeys[20] = {
-    { "AC", "AC", "clear", "clear", LMKeyStyleDanger },
-    { "⌫",  "⌫",  "bksp",  "bksp",  LMKeyStyleFunc   },
-    { "%",  "%",  "tok:%", "tok:%", LMKeyStyleOp     },
-    { "÷",  "÷",  "tok:÷", "tok:÷", LMKeyStyleOp     },
-    { "7",  "7",  "tok:7", "tok:7", LMKeyStyleDigit  },
-    { "8",  "8",  "tok:8", "tok:8", LMKeyStyleDigit  },
-    { "9",  "9",  "tok:9", "tok:9", LMKeyStyleDigit  },
-    { "×",  "×",  "tok:×", "tok:×", LMKeyStyleOp     },
-    { "4",  "4",  "tok:4", "tok:4", LMKeyStyleDigit  },
-    { "5",  "5",  "tok:5", "tok:5", LMKeyStyleDigit  },
-    { "6",  "6",  "tok:6", "tok:6", LMKeyStyleDigit  },
-    { "−",  "−",  "tok:-", "tok:-", LMKeyStyleOp     },
-    { "1",  "1",  "tok:1", "tok:1", LMKeyStyleDigit  },
-    { "2",  "2",  "tok:2", "tok:2", LMKeyStyleDigit  },
-    { "3",  "3",  "tok:3", "tok:3", LMKeyStyleDigit  },
-    { "+",  "+",  "tok:+", "tok:+", LMKeyStyleOp     },
-    { "±",  "±",  "sign",  "sign",  LMKeyStyleDigit  },
-    { "0",  "0",  "tok:0", "tok:0", LMKeyStyleDigit  },
-    { ".",  ".",  "tok:.", "tok:.", LMKeyStyleDigit  },
-    { "=",  "=",  "eval",  "eval",  LMKeyStyleEquals }
-};
-
 enum {
-    LMCtrlNone = -1,
-    LMCtrlModeSci = 0,
-    LMCtrlModeStd,
-    LMCtrlAngleDeg,
-    LMCtrlAngleRad,
-    LMCtrlAngleGrad,
-    LMCtrlHistoryToggle,
-    LMCtrlCopy,
-    LMCtrlPaste,
-    LMCtrlMC,
-    LMCtrlMR,
-    LMCtrlMPlus,
-    LMCtrlMMinus,
-    LMCtrlClearHistory,
-    LMCtrlCount
+    Standard = 40, Scientific, Degrees, Radians, Gradians, History, Swap,
+    MC, MR, MPlus, MMinus, Undo, Copy, Paste, ClearTape, Back, EditRow, UseRow, ButtonCount
 };
 
-static void drawStrokeRect(NSRect r, int hex, CGFloat radius, CGFloat width) {
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 0.5, 0.5)
-                                                         xRadius:radius
-                                                         yRadius:radius];
-    [path setLineWidth:width];
-    [LMColor(hex) setStroke];
-    [path stroke];
+static const CGFloat ring = LMStrokeFocus + LMStrokeFocusGap;
+
+static void paint(NSRect rect, CGFloat radius, unsigned fill, unsigned edge, CGFloat line) {
+    NSRect box = NSInsetRect(rect, line / 2, line / 2);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:box xRadius:radius yRadius:radius];
+    if (fill) {
+        [LMRawColor(fill) setFill];
+        [path fill];
+    }
+    if (line) {
+        [LMRawColor(edge) setStroke];
+        [path setLineWidth:line];
+        [path stroke];
+    }
 }
 
-static void drawCenteredTextColor(NSString *text, NSRect r, CGFloat size, BOOL bold, NSColor *color) {
-    if (![text length]) return;
+static NSString *displayMath(NSString *source) {
+    NSMutableString *text = [NSMutableString stringWithString:[LMCalcEngine prettyExpression:source]];
+    for (NSString *op in [NSArray arrayWithObjects:@"+", @"×", @"÷", nil]) {
+        [text replaceOccurrencesOfString:op withString:[NSString stringWithFormat:@" %@ ", op]
+            options:0 range:NSMakeRange(0, [text length])];
+    }
+    [text replaceOccurrencesOfString:@"-" withString:@"−" options:0 range:NSMakeRange(0, [text length])];
+    return text;
+}
+
+static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned color, NSTextAlignment align) {
+    if (![text length] || NSIsEmptyRect(box)) return;
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(size, bold), NSFontAttributeName,
-        color, NSForegroundColorAttributeName,
-        nil];
-    NSSize sz = [text sizeWithAttributes:attrs];
-    CGFloat x = NSMidX(r) - sz.width * 0.5;
-    CGFloat y = NSMidY(r) - sz.height * 0.5;
-    [text drawAtPoint:NSMakePoint(floor(x), floor(y)) withAttributes:attrs];
+        LMFont(size, bold), NSFontAttributeName, LMRawColor(color), NSForegroundColorAttributeName, nil];
+    NSSize extent = [text sizeWithAttributes:attrs];
+    // Keep the editable end of long expressions in view.
+    if (align == NSRightTextAlignment && extent.width > NSWidth(box)) {
+        NSUInteger lo = 0, hi = [text length];
+        while (lo < hi) {
+            NSUInteger offset = (lo + hi) / 2;
+            NSString *suffix = [@"…" stringByAppendingString:[text substringFromIndex:offset]];
+            if ([suffix sizeWithAttributes:attrs].width <= NSWidth(box)) hi = offset;
+            else lo = offset + 1;
+        }
+        text = [@"…" stringByAppendingString:[text substringFromIndex:lo]];
+        extent = [text sizeWithAttributes:attrs];
+    }
+    CGFloat x = NSMinX(box);
+    if (align == NSRightTextAlignment) x = NSMaxX(box) - extent.width;
+    if (align == NSCenterTextAlignment) x = NSMidX(box) - extent.width / 2;
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(box);
+    [text drawAtPoint:NSMakePoint(round(x), round(NSMidY(box) - extent.height / 2)) withAttributes:attrs];
+    [NSGraphicsContext restoreGraphicsState];
 }
 
-static void drawCenteredText(NSString *text, NSRect r, CGFloat size, BOOL bold, int hex) {
-    drawCenteredTextColor(text, r, size, bold, LMColor(hex));
+@interface LMCalcSurfaceView : NSView {
+    LMCalcController *controller;
+    NSButton *buttons[ButtonCount];
+    NSScrollView *tape;
+    NSTableView *table;
+    NSArray *rows;
+    NSArray *stops;
+    NSRect display, sidebar;
+    BOOL historyEnabled, historyPage, canSplit, compact, functions;
+    BOOL visible[ButtonCount];
+    NSInteger padFocus;
+    NSString *preview;
+}
+- (id)initWithFrame:(NSRect)frame controller:(LMCalcController *)owner;
+- (void)refresh;
+- (void)announce:(NSString *)text;
+- (BOOL)historyVisible;
+- (void)toggleHistory;
+- (BOOL)escape;
+- (void)press:(NSButton *)sender;
+- (BOOL)navigate:(NSEvent *)event;
+@end
+
+// Keep actual buttons in the responder chain. The outer inset belongs to
+// keyboard focus and leaves an eight-point gap between adjacent key faces.
+@interface LMCalcKey : NSButton {
+    BOOL hover, held;
+}
+- (void)setHovered:(BOOL)over;
+@end
+
+@implementation LMCalcKey
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return [self isEnabled]; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)resignFirstResponder { held = NO; [self setNeedsDisplay:YES]; return YES; }
+- (NSString *)accessibilityLabel { return [self toolTip] ?: [self title]; }
+- (BOOL)accessibilitySelected {
+    NSInteger i = [self tag];
+    return (i == 0 || (i >= Standard && i <= History)) && [self state] == NSOnState;
+}
+- (BOOL)accessibilityPerformPress {
+    if (![self isEnabled] || [self isHidden]) return NO;
+    [self sendAction:[self action] to:[self target]];
+    return YES;
+}
+- (void)setHovered:(BOOL)over {
+    if (over == hover) return;
+    hover = over;
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseDown:(NSEvent *)event {
+    [[self window] makeFirstResponder:[self superview]];
+    [super mouseDown:event];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *s = [event charactersIgnoringModifiers];
+    if ([s isEqual:@" "]) {
+        held = YES;
+        [self setNeedsDisplay:YES];
+    } else if ([s isEqual:@"\r"] || [s isEqual:@"\n"] || [s isEqual:@"\003"]) {
+        if (![event isARepeat]) [self accessibilityPerformPress];
+    } else {
+        [[self superview] keyDown:event];
+    }
+}
+- (void)keyUp:(NSEvent *)event {
+    if (held && [[event charactersIgnoringModifiers] isEqual:@" "]) {
+        held = NO;
+        [self setNeedsDisplay:YES];
+        [self accessibilityPerformPress];
+    } else [super keyUp:event];
 }
 
-static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int hex) {
-    if (![text length]) return;
-    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(size, bold), NSFontAttributeName,
-        LMColor(hex), NSForegroundColorAttributeName,
-        nil];
-    NSString *fit = LMFit(text, NSWidth(r), attrs);
-    NSSize sz = [fit sizeWithAttributes:attrs];
-    CGFloat x = NSMaxX(r) - sz.width;
-    CGFloat y = NSMidY(r) - sz.height * 0.5;
-    [fit drawAtPoint:NSMakePoint(floor(x), floor(y)) withAttributes:attrs];
-}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSInteger tag = [self tag];
+    BOOL key = tag < Standard;
+    LMKeyStyle style = key ? kSciKeys[tag].style : LMKeyStyleFunc;
+    BOOL selected = [self accessibilitySelected];
+    BOOL primary = style == LMKeyStyleEquals || tag == UseRow;
+    BOOL digit = style == LMKeyStyleDigit;
+    BOOL op = style == LMKeyStyleOp;
+    BOOL segment = tag >= Standard && tag <= Gradians;
+    BOOL toolbar = !key && !segment;
+    BOOL down = held || [[self cell] isHighlighted];
+    unsigned raised = p.dark ? LMPaletteDarkRaised : LMPaletteLightRaised;
+    unsigned bg = digit || selected ? raised : p.segmentedBg;
+    unsigned fg = key || selected ? p.ink : p.mutedStrong;
+    if (toolbar) bg = p.windowBg;
+    unsigned accent = p.accent == LMDefaultAccentHex ?
+        (p.dark ? LMPaletteDarkAccentText : LMPaletteLightAccentText) : p.accentText;
+    if (op || selected) { bg = p.accentSoft; fg = LMAccentForSurfaceText(accent, bg, p.dark); }
+    if (primary) { bg = LMAccentForSurfaceText(p.accentFill, p.onAccent, NO); fg = p.onAccent; }
+    if (![self isEnabled]) fg = p.disabledText;
+    else if (down || hover) bg = LMMixHex(bg, primary ? 0 : p.ink, down ? .14 : .07);
 
-// ============================================================================
-// LMCalcSurfaceView
-// ============================================================================
+    NSRect box = NSInsetRect([self bounds], ring, ring);
+    if (segment) {
+        if (tag != Standard && tag != Degrees) { box.origin.x -= ring; box.size.width += ring; }
+        if (tag != Scientific && tag != Gradians) box.size.width += ring;
+    }
+    if (segment) {
+        // The track is continuous under the selected segment.
+        NSRect join = box;
+        if (tag == Standard || tag == Degrees) {
+            join.origin.x = NSMidX(box);
+            join.size.width = NSMaxX(box) - join.origin.x;
+        } else if (tag == Scientific || tag == Gradians) join.size.width /= 2;
+        [LMRawColor(p.segmentedBg) set];
+        NSRectFill(join);
+    }
+    if (!toolbar || primary || ((down || hover) && [self isEnabled]) || selected)
+        paint(box, LMRadiusControl, bg, selected ? accent : p.border,
+              primary || toolbar || (segment && !selected) ? 0 : LMStrokeRule);
+    if ([[self window] firstResponder] == self && [[self window] isKeyWindow])
+        paint([self bounds], LMRadiusControl + ring, 0, p.accentText, LMStrokeFocus);
+
+    if (tag == History || (tag == Undo && NSWidth(box) <= LMSizeControl)) {
+        CGFloat x = NSMidX(box), y = NSMidY(box);
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path setLineWidth:LMStrokeIcon];
+        [path setLineJoinStyle:NSRoundLineJoinStyle];
+        [path setLineCapStyle:NSRoundLineCapStyle];
+        if (tag == History) {
+            [path appendBezierPathWithArcWithCenter:NSMakePoint(x, y) radius:LMSpace2
+                                        startAngle:205 endAngle:514];
+            [path lineToPoint:NSMakePoint(x - 3, y + 4)];
+            [path moveToPoint:NSMakePoint(x - 7, y + 4)];
+            [path lineToPoint:NSMakePoint(x - 9, y)];
+            [path moveToPoint:NSMakePoint(x, y - 4)];
+            [path lineToPoint:NSMakePoint(x, y)];
+            [path lineToPoint:NSMakePoint(x + 3, y + 2)];
+        } else {
+            [path moveToPoint:NSMakePoint(x - 3, y - 7)];
+            [path lineToPoint:NSMakePoint(x - 8, y - 2)];
+            [path lineToPoint:NSMakePoint(x - 3, y + 3)];
+            [path moveToPoint:NSMakePoint(x - 8, y - 2)];
+            [path lineToPoint:NSMakePoint(x + 1, y - 2)];
+            [path curveToPoint:NSMakePoint(x + 7, y + 5)
+                 controlPoint1:NSMakePoint(x + 6, y - 2) controlPoint2:NSMakePoint(x + 7, y + 2)];
+        }
+        [LMRawColor(fg) setStroke];
+        [path stroke];
+        return;
+    }
+    CGFloat size = digit || style == LMKeyStyleEquals || op ? LMTypeTitleSize :
+                   key ? LMTypeBodySize : LMTypeActionSize;
+    if (tag >= MC && tag <= Paste && NSWidth(box) <= LMSpace8) size = LMTypeCaptionSize;
+    label([self title], box, size, digit || primary || selected || toolbar || style == LMKeyStyleClear,
+          fg, NSCenterTextAlignment);
+}
+@end
+
+@interface LMCalcHistory : NSTableView
+@end
+@implementation LMCalcHistory
+- (NSString *)accessibilityLabel { return @"Calculation history"; }
+- (void)keyDown:(NSEvent *)event {
+    if (![(LMCalcSurfaceView *)[self target] navigate:event]) [super keyDown:event];
+}
+- (void)highlightSelectionInClipRect:(NSRect)rect {
+    if ([self selectedRow] < 0) return;
+    NSRect row = NSInsetRect([self rectOfRow:[self selectedRow]], LMSpace1, LMSpace1);
+    LMPalette p = LMPaletteCurrent();
+    paint(row, LMRadiusSelection, p.accentSoft, p.accentText,
+          [[self window] firstResponder] == self ? LMStrokeFocus : 0);
+}
+@end
+
+@interface LMCalcRow : NSTextFieldCell
+@end
+@implementation LMCalcRow
+- (void)drawWithFrame:(NSRect)frame inView:(NSView *)owner {
+    NSArray *parts = [[self stringValue] componentsSeparatedByString:@"\n"];
+    LMPalette p = LMPaletteCurrent();
+    NSRect line = NSInsetRect(frame, LMSpace4, 0);
+    line.origin.y += LMSpace2;
+    line.size.height = LMTypeLabelHeight;
+    label(displayMath([parts firstObject]), line, LMTypeLabelSize, NO, p.mutedStrong, NSRightTextAlignment);
+    line.origin.y += LMTypeBodyHeight;
+    line.size.height = LMTypeHeadingHeight;
+    label([parts lastObject], line, LMTypeHeadingSize, YES, p.ink, NSRightTextAlignment);
+}
+@end
 
 @implementation LMCalcSurfaceView
 
-- (id)initWithFrame:(NSRect)frame controller:(LMCalcController *)ctrl {
-    self = [super initWithFrame:frame];
-    if (!self) return nil;
-    controller = ctrl;
-    hoveredKey = -1;
-    pressedKey = -1;
-    hoveredHistory = -1;
-    hoveredControl = LMCtrlNone;
-    historyScroll = 0.0;
+- (id)initWithFrame:(NSRect)frame controller:(LMCalcController *)owner {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    controller = owner;
+    historyEnabled = YES;
+    padFocus = 12; // 7
+    static NSString *titles[] = {
+        @"Standard", @"Scientific", @"DEG", @"RAD", @"GRAD", @"History", @"Functions",
+        @"MC", @"MR", @"M+", @"M−", @"Undo", @"Copy", @"Paste", @"Clear", @"Back", @"Edit expression", @"Use result"
+    };
+    static NSString *help[] = {
+        @"Standard (Ctrl+1)", @"Scientific (Ctrl+2)", @"Degrees", @"Radians", @"Gradians",
+        @"History (Ctrl+H)", nil, @"Clear memory", @"Recall memory", @"Add to memory",
+        @"Subtract from memory", nil, @"Copy result (Ctrl+C)", @"Paste (Ctrl+V)",
+        @"Clear history", @"Back to calculator (Escape)", @"Edit expression (Space)", @"Use result (Return)"
+    };
+    for (NSInteger i = 0; i < ButtonCount; i++) {
+        NSButton *button = [[[LMCalcKey alloc] initWithFrame:NSZeroRect] autorelease];
+        buttons[i] = button;
+        [button setBordered:NO];
+        [button setTag:i];
+        [button setTarget:self];
+        [button setAction:@selector(press:)];
+        if (i >= Standard) {
+            [button setTitle:titles[i - Standard]];
+            [button setToolTip:help[i - Standard]];
+        }
+        [self addSubview:button];
+    }
+    [buttons[0] setToolTip:@"Alternate functions"];
+    [buttons[4] setToolTip:@"Clear calculation (Escape)"];
+    [buttons[5] setToolTip:@"Backspace"];
+    [buttons[6] setToolTip:@"Percent"];
+    [buttons[7] setToolTip:@"Divide"];
+    [buttons[15] setToolTip:@"Multiply"];
+    [buttons[23] setToolTip:@"Subtract"];
+    [buttons[31] setToolTip:@"Add"];
+    [buttons[36] setToolTip:@"Change sign"];
+    [buttons[39] setToolTip:@"Calculate (Return)"];
+    table = [[[LMCalcHistory alloc] initWithFrame:frame] autorelease];
+    NSTableColumn *column = [[[NSTableColumn alloc] initWithIdentifier:@"History"] autorelease];
+    [column setDataCell:[[[LMCalcRow alloc] initTextCell:@""] autorelease]];
+    [column setEditable:NO];
+    [table addTableColumn:column];
+    [table setHeaderView:nil];
+    [table setDrawsGrid:NO];
+    [table setCornerView:nil];
+    [table setIntercellSpacing:NSZeroSize];
+    [table setRowHeight:LMSpace10];
+    [table setDataSource:self];
+    [table setTarget:self];
+    [table setAction:@selector(recall:)];
+    [table setDoubleAction:@selector(editRow:)];
+    tape = [[[NSScrollView alloc] initWithFrame:frame] autorelease];
+    [tape setBorderType:NSNoBorder];
+    [tape setHasVerticalScroller:YES];
+    [tape setAutohidesScrollers:YES];
+    [tape setDocumentView:table];
+    [self addSubview:tape];
     return self;
+}
+
+- (void)dealloc {
+    [table setDataSource:nil];
+    [rows release];
+    [stops release];
+    [preview release];
+    [super dealloc];
 }
 
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-
-- (void)resetScroll {
-    historyScroll = 0.0;
+- (NSString *)accessibilityLabel { return @"Calculator"; }
+- (void)announce:(NSString *)text {
+    NSAccessibilityPostNotificationWithUserInfo(self, NSAccessibilityAnnouncementRequestedNotification,
+        [NSDictionary dictionaryWithObject:text forKey:NSAccessibilityAnnouncementKey]);
+}
+- (NSString *)accessibilityValue {
+    return [NSString stringWithFormat:@"%@ %@ %@", [controller expression],
+        [controller errorText] ?: preview ?: @"", [controller statusToast] ?: @""];
 }
 
-- (CGFloat)headerHeight {
-    return LMHeaderClass() ? kHeaderDesktopH : kHeaderStandH;
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)sender { return [rows count]; }
+- (id)tableView:(NSTableView *)sender objectValueForTableColumn:(NSTableColumn *)column row:(NSInteger)i {
+    LMCalcHistoryItem *item = [rows objectAtIndex:i];
+    return [NSString stringWithFormat:@"%@\n%@", [item expression], [item formattedResult]];
 }
 
-- (CGFloat)sidebarW {
-    return [controller showHistory] ? kSidebarWidth : 0.0;
+- (BOOL)historyVisible { return historyPage || (canSplit && historyEnabled); }
+
+- (void)toggleHistory {
+    [[self window] makeFirstResponder:self];
+    if (canSplit) historyEnabled = !historyEnabled;
+    else historyPage = !historyPage;
+    [self refresh];
+    if (historyPage) [[self window] makeFirstResponder:[rows count] ? (NSView *)table : buttons[Back]];
+    else [[self window] makeFirstResponder:self];
 }
 
-- (NSRect)controlRect:(NSInteger)ctrl {
-    NSRect b = [self bounds];
-    CGFloat hh = [self headerHeight];
-    CGFloat sw = [self sidebarW];
-    CGFloat mainX = sw;
-    CGFloat mainW = NSWidth(b) - mainX;
-    CGFloat hy = floor((hh - 28.0) * 0.5);
-
-    // Keep header controls clear of LumenHeader title/menu (x <= 236 when sidebar visible or 224 when hidden)
-    CGFloat leftAnchor = MAX(mainX + 16.0, LMHeaderClass() ? 248.0 : 16.0);
-
-    switch (ctrl) {
-        case LMCtrlModeSci:
-            return NSMakeRect(leftAnchor + 3.0, hy + 2.0, 78.0, 24.0);
-        case LMCtrlModeStd:
-            return NSMakeRect(leftAnchor + 83.0, hy + 2.0, 74.0, 24.0);
-        case LMCtrlHistoryToggle:
-            return NSMakeRect(NSWidth(b) - 44.0, hy, 28.0, 28.0);
-        case LMCtrlAngleGrad:
-            return NSMakeRect(NSWidth(b) - 102.0, hy + 2.0, 46.0, 24.0);
-        case LMCtrlAngleRad:
-            return NSMakeRect(NSWidth(b) - 144.0, hy + 2.0, 40.0, 24.0);
-        case LMCtrlAngleDeg:
-            return NSMakeRect(NSWidth(b) - 186.0, hy + 2.0, 40.0, 24.0);
-        case LMCtrlClearHistory:
-            if (![controller showHistory]) return NSZeroRect;
-            return NSMakeRect(sw - 62.0, hh + 12.0, 48.0, 22.0);
-        default:
-            break;
+- (BOOL)escape {
+    if (historyPage) { [self toggleHistory]; return YES; }
+    if ([[self window] firstResponder] != self) {
+        [[self window] makeFirstResponder:self];
+        return YES;
     }
+    if (compact && functions && [controller mode] == LMCalcModeScientific) { functions = NO; [self refresh]; return YES; }
+    return NO;
+}
 
-    // Memory & clipboard strip sits right below display card
-    CGFloat displayY = hh + 14.0;
-    CGFloat displayH = 114.0;
-    CGFloat stripY = displayY + displayH + 10.0;
-    CGFloat padX = mainX + 16.0;
-    CGFloat availW = mainW - 32.0;
-    CGFloat memW = 48.0;
-    CGFloat gap = 6.0;
+- (void)loadRow:(BOOL)edit {
+    NSInteger index = [table selectedRow];
+    if (index < 0) return;
+    if (historyPage) [self toggleHistory];
+    [controller recallHistoryAtIndex:index loadExpression:edit];
+    [[self window] makeFirstResponder:self];
+}
+// A compact page closes after activation. Let a click select there so the
+// user can still choose between the original expression and its result.
+- (void)recall:(id)sender { if (!historyPage) [self loadRow:NO]; }
+- (void)editRow:(id)sender { [self loadRow:YES]; }
 
-    switch (ctrl) {
-        case LMCtrlMC:     return NSMakeRect(padX, stripY, memW, 28.0);
-        case LMCtrlMR:     return NSMakeRect(padX + (memW + gap) * 1, stripY, memW, 28.0);
-        case LMCtrlMPlus:  return NSMakeRect(padX + (memW + gap) * 2, stripY, memW, 28.0);
-        case LMCtrlMMinus: return NSMakeRect(padX + (memW + gap) * 3, stripY, memW, 28.0);
-        case LMCtrlCopy:   return NSMakeRect(padX + availW - 122.0, stripY, 58.0, 28.0);
-        case LMCtrlPaste:  return NSMakeRect(padX + availW - 58.0, stripY, 58.0, 28.0);
-        default:
-            return NSZeroRect;
+- (void)place:(NSInteger)i x:(CGFloat)x y:(CGFloat)y width:(CGFloat)w height:(CGFloat)h {
+    [buttons[i] setFrame:NSInsetRect(NSMakeRect(x, y, w, h), -ring, -ring)];
+    visible[i] = YES;
+}
+
+- (void)resizeSubviewsWithOldSize:(NSSize)size {
+    [super resizeSubviewsWithOldSize:size];
+    [self refresh];
+}
+
+- (void)refresh {
+    if (!tape) return;
+    LMCalcEngine *engine = [controller engine];
+    [preview release];
+    preview = [[controller livePreview] copy];
+    if (![rows isEqual:[engine history]]) {
+        [rows release];
+        rows = [[engine history] copy];
+        [table reloadData];
+        if ([rows count]) [table scrollRowToVisible:0];
+    }
+    NSResponder *focus = [[self window] firstResponder];
+    memset(visible, 0, sizeof(visible));
+    BOOL sci = [controller mode] == LMCalcModeScientific;
+    BOOL alt = [controller secondActive];
+    CGFloat width = NSWidth([self bounds]), height = NSHeight([self bounds]);
+    CGFloat top = LMHeaderClass() ? LMSizeHeader : 0;
+    if (LMHeaderClass() && ![LMHeaderClass() respondsToSelector:@selector(attachTo:title:)]) {
+        // The original header is taller. Keep its actual frame clear.
+        for (NSView *view in [self subviews])
+            if ([view isKindOfClass:LMHeaderClass()]) top = NSHeight([view frame]);
+    }
+    CGFloat gap = LMSpace2, control = LMSizeControl, inset = LMLayoutCompactInset;
+    CGFloat splitMin = 8 * (LMSpace9 + gap) + 2 * inset;
+    CGFloat tapeWidth = LMLayoutListMin;
+    canSplit = width >= tapeWidth + (sci ? splitMin : LMLayoutCompactMin);
+    if (canSplit && historyPage) { historyPage = NO; historyEnabled = YES; }
+    if (!canSplit && focus == table && [rows count]) historyPage = YES;
+    BOOL show = [self historyVisible];
+    CGFloat mainWidth = show ? (historyPage ? 0 : width - tapeWidth) : width;
+    compact = mainWidth < splitMin;
+    if (compact && sci && [focus isKindOfClass:[LMCalcKey class]] && [(NSButton *)focus tag] < Standard)
+        functions = [(NSButton *)focus tag] % 8 < 4;
+    CGFloat area = MIN(mainWidth - 2 * inset, sci ? LMLayoutSettingsFormMax : LMLayoutListMax);
+    CGFloat x = floor((mainWidth - area) / 2), y = top + inset;
+    NSMutableArray *order = [NSMutableArray array];
+    if (!historyPage) {
+        CGFloat segment = 3 * control;
+        for (NSInteger i = Standard; i <= Scientific; i++) {
+            [self place:i x:x + (i - Standard) * (segment + gap) y:y width:segment height:control];
+            [buttons[i] setState:(i == Scientific) == sci];
+        }
+        [order addObject:buttons[sci ? Scientific : Standard]];
+        [self place:History x:x + area - control y:y width:control height:control];
+        [buttons[History] setState:show];
+        [buttons[History] setToolTip:show ? @"Hide history (Ctrl+H)" : @"Show history (Ctrl+H)"];
+        if (compact) { [order addObject:buttons[History]]; y += control + gap; }
+        CGFloat unitWidth = LMSpace9 + gap;
+        CGFloat unitGroup = 3 * unitWidth + 2 * gap;
+        CGFloat angleX = compact ? x : x + area - control - 2 * gap - unitGroup;
+        NSInteger unit = [engine angleType] == DEGREE ? Degrees : [engine angleType] == RADIAN ? Radians : Gradians;
+        for (NSInteger i = Degrees; i <= Gradians; i++) {
+            [self place:i x:angleX + (i - Degrees) * (unitWidth + gap) y:y width:unitWidth height:control];
+            [buttons[i] setState:i == unit];
+        }
+        [order addObject:buttons[unit]];
+        if (!compact) [order addObject:buttons[History]];
+        if (compact && sci) {
+            [self place:Swap x:x + area - 3 * control y:y width:3 * control height:control];
+            [buttons[Swap] setTitle:functions ? @"Numbers" : @"Functions"];
+            [order addObject:buttons[Swap]];
+        }
+        y += control + gap;
+        CGFloat keypadMin = 5 * control + 4 * gap;
+        CGFloat displayH = MIN(5 * LMTypeBodyHeight, height - y - 3 * gap - control - inset - keypadMin);
+        display = NSMakeRect(x, y, area, displayH);
+        y += displayH + gap;
+        BOOL tight = area < LMLayoutDetailMin + gap;
+        [buttons[Undo] setEnabled:[controller canUndo]];
+        [buttons[Undo] setToolTip:[controller undoTitle]];
+        [buttons[MC] setEnabled:[engine hasMemory]];
+        [buttons[MR] setEnabled:[engine hasMemory]];
+        for (NSInteger i = MC; i <= Paste; i++) {
+            CGFloat w = i < Undo ? (tight ? control : LMSpace9) : (tight ? control : LMSpace9 + gap);
+            CGFloat bx = i < Undo ? x + (i - MC) * (w + gap) : x + area - w - (Paste - i) * (w + gap);
+            if (tight && i >= Copy) {
+                bx -= gap;
+                w += gap;
+                if (i == Copy) bx -= gap;
+            } else if (tight && i == Undo) bx -= 2 * gap;
+            [self place:i x:bx y:y width:w height:control];
+            if ([buttons[i] isEnabled]) [order addObject:buttons[i]];
+        }
+        y += control + 2 * gap;
+        BOOL both = sci && !compact;
+        NSInteger cols = both ? 8 : 4;
+        CGFloat pitch = (area + gap - (both ? gap : 0)) / cols;
+        CGFloat row = MIN(2 * LMSpace8, (height - y - inset + gap) / 5);
+        if (!both && (padFocus % 8 < 4) != (sci && functions)) padFocus ^= 4;
+        for (NSInteger i = 0; i < Standard; i++) {
+            NSInteger col = i % 8, r = i / 8;
+            if (!both && (col < 4) != (sci && functions)) continue;
+            CGFloat left = x + (both && col >= 4 ? gap : 0);
+            if (!both) col %= 4;
+            [self place:i x:left + round(col * pitch) y:y + round(r * row)
+                 width:round((col + 1) * pitch) - round(col * pitch) - gap
+                height:round((r + 1) * row) - round(r * row) - gap];
+            NSString *text = [NSString stringWithUTF8String:alt ? kSciKeys[i].altLabel : kSciKeys[i].label];
+            [buttons[i] setTitle:text];
+            [buttons[i] setState:i == 0 && alt];
+        }
+        [order addObject:buttons[padFocus]];
+    }
+    sidebar = NSMakeRect(mainWidth, top, width - mainWidth, height - top);
+    [tape setHidden:!show || ![rows count]];
+    if (show) {
+        y = top + inset;
+        if (historyPage) {
+            [self place:Back x:inset y:y width:LMSpace10 height:control];
+            [order addObject:buttons[Back]];
+        }
+        [self place:ClearTape x:width - inset - LMSpace10 y:y width:LMSpace10 height:control];
+        [buttons[ClearTape] setEnabled:[rows count] > 0];
+        if ([rows count]) {
+            [order addObject:buttons[ClearTape]];
+            [order addObject:table];
+        } else if (historyPage && [controller canUndoHistoryClear]) {
+            [self place:Undo x:floor((width - LMSpace10) / 2) y:NSMidY(sidebar) + LMSpace8
+                      width:LMSpace10 height:control];
+            [buttons[Undo] setEnabled:YES];
+            [buttons[Undo] setToolTip:[controller undoTitle]];
+            [order addObject:buttons[Undo]];
+        }
+        y += control + gap;
+        CGFloat bottom = height - gap;
+        if (historyPage && [rows count]) {
+            if ([table selectedRow] < 0)
+                [table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+            CGFloat action = floor((width - 2 * inset - gap) / 2);
+            bottom = height - inset - control;
+            [self place:EditRow x:inset y:bottom width:action height:control];
+            [self place:UseRow x:width - inset - action y:bottom width:action height:control];
+            [order addObject:buttons[EditRow]];
+            [order addObject:buttons[UseRow]];
+            bottom -= gap;
+        }
+        [tape setFrame:NSMakeRect(mainWidth + gap, y, width - mainWidth - 2 * gap, bottom - y)];
+        [table setBackgroundColor:LMColorSidebarBg()];
+        [tape setBackgroundColor:LMColorSidebarBg()];
+        [[[table tableColumns] firstObject] setWidth:[tape contentSize].width];
+    }
+    [stops release];
+    stops = [order copy];
+    for (NSInteger i = 0; i < ButtonCount; i++)
+        if ([buttons[i] isHidden] == visible[i]) [buttons[i] setHidden:!visible[i]];
+    if ((focus == table && [tape isHidden]) ||
+        ([focus isKindOfClass:[LMCalcKey class]] && ([(NSButton *)focus isHidden] || ![(NSButton *)focus isEnabled])))
+        focus = historyPage ? buttons[Back] : (NSResponder *)self;
+    if (focus && [[self window] firstResponder] != focus) [[self window] makeFirstResponder:focus];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    [LMRawColor(p.windowBg) set];
+    NSRectFill([self bounds]);
+    if ([self historyVisible]) {
+        [LMRawColor(p.sidebarBg) set];
+        NSRectFill(sidebar);
+        [LMRawColor(p.border) set];
+        NSRectFill(NSMakeRect(NSMinX(sidebar), NSMinY(sidebar), LMStrokeRule, NSHeight(sidebar)));
+        NSRect heading = NSInsetRect(sidebar, LMSpace4, LMSpace4);
+        heading.size.height = LMSizeControl;
+        label(@"History", heading, LMTypeHeadingSize, YES, p.ink,
+              historyPage ? NSCenterTextAlignment : NSLeftTextAlignment);
+        if (![rows count]) {
+            heading.origin.y = NSMidY(sidebar) - LMTypeHeadingHeight;
+            BOOL cleared = [controller canUndoHistoryClear];
+            label(cleared ? @"History cleared" : @"No calculations yet", heading,
+                  LMTypeBodySize, YES, p.ink, NSCenterTextAlignment);
+            heading.origin.y += LMTypeBodyHeight;
+            label(cleared ? @"Ctrl+Z restores your results." : @"Press = to save a result.",
+                  heading, LMTypeLabelSize, NO, p.mutedStrong, NSCenterTextAlignment);
+        }
+    }
+    if (historyPage) return;
+    NSString *error = [controller errorText];
+    unsigned danger = p.dark ? LMPaletteDarkDanger : LMPaletteLightDanger;
+    paint(display, LMRadiusControl, p.dark ? LMPaletteDarkCanvas : LMPaletteLightCanvas,
+          error ? danger : p.border, LMStrokeRule);
+    NSRect inner = NSInsetRect(display, LMSpace4, LMSpace2);
+    NSRect line = inner;
+    line.size.height = LMTypeBodyHeight;
+    NSString *text = displayMath([controller expression]);
+    NSString *context = displayMath([controller lastExpressionLabel]);
+    if ([context length]) label([context stringByAppendingString:@" ="], line, LMTypeBodySize, NO, p.mutedStrong, NSRightTextAlignment);
+    if (![text length]) text = @"0";
+    CGFloat size = MIN(2 * LMTypeTitleSize, NSHeight(inner) - LMTypeBodyHeight * 2);
+    while (size > LMTypeHeadingSize &&
+           [text sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(size, NO)
+                forKey:NSFontAttributeName]].width > NSWidth(inner)) size -= 2;
+    NSRect value = NSInsetRect(inner, 0, LMTypeBodyHeight);
+    label(text, value, MAX(size, LMTypeHeadingSize), NO, p.ink, NSRightTextAlignment);
+    line.origin.y = NSMaxY(inner) - LMTypeBodyHeight;
+    NSString *status = [controller statusToast];
+    if (!status && [[controller engine] hasMemory])
+        status = [NSString stringWithFormat:@"M  %@", [LMCalcEngine formatNumber:[[controller engine] memoryValue]]];
+    if (error) {
+        NSString *remedy = @"Use a nonzero divisor";
+        if ([error isEqual:@"Division by zero"] && NSWidth(line) > LMLayoutDetailMin)
+            label(remedy, line, LMTypeLabelSize, NO, p.mutedStrong, NSLeftTextAlignment);
+        label(error, line, LMTypeLabelSize, YES, danger, NSRightTextAlignment);
+    }
+    else {
+        if (preview) {
+            NSString *result = [NSString stringWithFormat:@"= %@", preview];
+            label(result, line, LMTypeHeadingSize, YES, p.accentText, NSRightTextAlignment);
+            line.size.width -= [result sizeWithAttributes:[NSDictionary dictionaryWithObject:
+                LMFont(LMTypeHeadingSize, YES) forKey:NSFontAttributeName]].width + LMSpace2;
+        }
+        label(status, line, LMTypeLabelSize, NO, p.mutedStrong, NSLeftTextAlignment);
     }
 }
 
-- (NSRect)keypadRect {
-    NSRect b = [self bounds];
-    CGFloat hh = [self headerHeight];
-    CGFloat sw = [self sidebarW];
-    CGFloat top = hh + 14.0 + 114.0 + 10.0 + 28.0 + 10.0;
-    return NSMakeRect(sw + 16.0, top, NSWidth(b) - sw - 32.0, MAX(120.0, NSHeight(b) - top - 16.0));
+- (void)mouseMoved:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    for (NSInteger i = 0; i < ButtonCount; i++)
+        [(LMCalcKey *)buttons[i] setHovered:NSPointInRect(p, [buttons[i] frame])];
 }
 
-- (NSInteger)keyCount {
-    return ([controller mode] == LMCalcModeScientific) ? 40 : 20;
-}
+- (void)mouseDown:(NSEvent *)event { [[self window] makeFirstResponder:self]; }
 
-- (NSInteger)keyCols {
-    return ([controller mode] == LMCalcModeScientific) ? 8 : 4;
-}
-
-- (const LMKeySpec *)keySpecs {
-    return ([controller mode] == LMCalcModeScientific) ? kSciKeys : kStdKeys;
-}
-
-- (NSRect)rectForKeyAtIndex:(NSInteger)idx {
-    NSRect kp = [self keypadRect];
-    NSInteger cols = [self keyCols];
-    NSInteger rows = 5;
-    CGFloat gap = 8.0;
-    CGFloat extraGap = (cols == 8) ? 8.0 : 0.0; // visual gutter between scientific & numeric blocks
-    CGFloat cellW = (NSWidth(kp) - gap * (cols - 1) - extraGap) / (CGFloat)cols;
-    CGFloat cellH = (NSHeight(kp) - gap * (rows - 1)) / (CGFloat)rows;
-    NSInteger r = idx / cols;
-    NSInteger c = idx % cols;
-    CGFloat x = NSMinX(kp) + c * (cellW + gap) + ((cols == 8 && c >= 4) ? extraGap : 0.0);
-    CGFloat y = NSMinY(kp) + r * (cellH + gap);
-    return NSMakeRect(floor(x), floor(y), floor(cellW), floor(cellH));
-}
-
-- (NSRect)historyListRect {
-    if (![controller showHistory]) return NSZeroRect;
-    NSRect b = [self bounds];
-    CGFloat top = [self headerHeight] + 44.0;
-    if ([[controller engine] hasMemory]) top += 44.0;
-    return NSMakeRect(10.0, top, kSidebarWidth - 20.0, MAX(40.0, NSHeight(b) - top - 12.0));
-}
-
-- (BOOL)ownsHeaderPoint:(NSPoint)point {
-    for (NSInteger c = LMCtrlModeSci; c <= LMCtrlHistoryToggle; c++) {
-        if (NSPointInRect(point, [self controlRect:c])) return YES;
+- (BOOL)navigate:(NSEvent *)event {
+    NSString *s = [event charactersIgnoringModifiers];
+    if (![s length]) return NO;
+    unichar ch = [s characterAtIndex:0];
+    NSResponder *focus = [[self window] firstResponder];
+    if (ch == '\t' || ch == NSBackTabCharacter || ch == NSF6FunctionKey) {
+        [controller endTyping];
+        BOOL back = ([event modifierFlags] & NSShiftKeyMask) || ch == NSBackTabCharacter;
+        NSArray *cycle = stops;
+        if (ch == NSF6FunctionKey && !historyPage) {
+            NSMutableArray *regions = [NSMutableArray arrayWithObjects:[stops firstObject], buttons[padFocus], nil];
+            if (![tape isHidden]) [regions addObject:table];
+            cycle = regions;
+            if ([focus isKindOfClass:[LMCalcKey class]] && [(NSButton *)focus tag] >= Standard)
+                focus = [(NSButton *)focus tag] == ClearTape ? table : [stops firstObject];
+        }
+        NSInteger n = [cycle count], i = [cycle indexOfObjectIdenticalTo:focus];
+        if (i == NSNotFound) i = back ? 0 : -1;
+        NSView *next = [cycle objectAtIndex:(i + n + (back ? -1 : 1)) % n];
+        if (next == table && [table selectedRow] < 0)
+            [table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        [[self window] makeFirstResponder:next];
+        return YES;
+    }
+    if (ch == 27 && [self escape]) return YES;
+    if (focus == table) {
+        if (ch == '\r' || ch == '\n' || ch == ' ') {
+            if (![event isARepeat]) [self loadRow:ch == ' ' || ([event modifierFlags] & NSShiftKeyMask)];
+            return YES;
+        }
+        if (ch == NSUpArrowFunctionKey || ch == NSDownArrowFunctionKey ||
+            ch == NSHomeFunctionKey || ch == NSEndFunctionKey) return NO;
+    }
+    if ([focus isKindOfClass:[LMCalcKey class]] && ch >= NSUpArrowFunctionKey && ch <= NSRightArrowFunctionKey) {
+        NSInteger i = [(NSButton *)focus tag];
+        BOOL horizontal = ch == NSLeftArrowFunctionKey || ch == NSRightArrowFunctionKey;
+        NSInteger dir = (ch == NSLeftArrowFunctionKey || ch == NSUpArrowFunctionKey) ? -1 : 1;
+        if (i < Standard) {
+            NSInteger next = i + dir * (horizontal ? 1 : 8);
+            if (next >= 0 && next < Standard && ![buttons[next] isHidden] && (!horizontal || next / 8 == i / 8)) {
+                padFocus = next;
+                [self refresh];
+                [[self window] makeFirstResponder:buttons[next]];
+            }
+            return YES;
+        }
+        if (horizontal && i <= Gradians) {
+            NSInteger first = i < Degrees ? Standard : Degrees, count = i < Degrees ? 2 : 3;
+            NSButton *button = buttons[first + (i - first + count + dir) % count];
+            [self press:button];
+            [[self window] makeFirstResponder:button];
+            return YES;
+        }
     }
     return NO;
 }
 
-- (NSInteger)hitControlAt:(NSPoint)p {
-    for (NSInteger c = 0; c < LMCtrlCount; c++) {
-        NSRect r = [self controlRect:c];
-        if (!NSIsEmptyRect(r) && NSPointInRect(p, r)) return c;
-    }
-    return LMCtrlNone;
-}
-
-- (NSInteger)hitKeyAt:(NSPoint)p {
-    NSInteger n = [self keyCount];
-    for (NSInteger i = 0; i < n; i++) {
-        if (NSPointInRect(p, [self rectForKeyAtIndex:i])) return i;
-    }
-    return -1;
-}
-
-- (NSInteger)hitHistoryAt:(NSPoint)p {
-    NSRect hr = [self historyListRect];
-    if (NSIsEmptyRect(hr) || !NSPointInRect(p, hr)) return -1;
-    NSArray *items = [[controller engine] history];
-    CGFloat cardH = 56.0;
-    CGFloat gap = 8.0;
-    CGFloat relY = p.y - NSMinY(hr) + historyScroll;
-    if (relY < 0) return -1;
-    NSInteger idx = (NSInteger)(relY / (cardH + gap));
-    CGFloat inCard = fmod(relY, cardH + gap);
-    if (inCard <= cardH && idx >= 0 && (NSUInteger)idx < [items count]) {
-        return idx;
-    }
-    return -1;
-}
-
-- (void)drawPillButton:(NSRect)r label:(NSString *)label active:(BOOL)active hovered:(BOOL)hovered accent:(BOOL)accent {
-    int fill = active ? (accent ? 0x4263eb : 0xffffff) : (hovered ? 0xe7ecf7 : 0xf1f4fa);
-    int text = active ? (accent ? 0xffffff : 0x1e293b) : 0x475569;
-    LMFill(r, fill, 7.0);
-    if (active && !accent) {
-        drawStrokeRect(r, 0xd4dce9, 7.0, 1.0);
-    } else if (!active) {
-        drawStrokeRect(r, hovered ? 0xcad4e4 : 0xe2e7f0, 7.0, 1.0);
-    }
-    drawCenteredText(label, r, 11.5, active || accent, text);
-}
-
-- (void)drawRect:(NSRect)dirtyRect {
-    NSRect b = [self bounds];
-    CGFloat hh = [self headerHeight];
-    CGFloat sw = [self sidebarW];
-    LMCalcEngine *eng = [controller engine];
-
-    // Main canvas background
-    LMFill(b, 0xf6f8fc, 0);
-
-    // Left History Sidebar
-    if ([controller showHistory]) {
-        LMFill(NSMakeRect(0, 0, sw, NSHeight(b)), 0xf2f5fb, 0);
-        LMLine(sw - 0.5, 0, sw - 0.5, NSHeight(b), 0xdfe5f0, 1.0);
-
-        if (!LMHeaderClass()) {
-            LMLabel(@"Calculator", 16.0, 14.0, sw - 32.0, 15.0, YES, 0x202b43);
-        }
-
-        CGFloat y = hh + 12.0;
-        LMLabel(@"HISTORY", 16.0, y + 4.0, 120.0, 10.5, YES, 0x7b889c);
-
-        if ([[eng history] count] > 0) {
-            NSRect clr = [self controlRect:LMCtrlClearHistory];
-            [self drawPillButton:clr label:@"Clear" active:NO hovered:(hoveredControl == LMCtrlClearHistory) accent:NO];
-        }
-
-        if ([eng hasMemory]) {
-            NSRect mCard = NSMakeRect(12.0, hh + 42.0, sw - 24.0, 34.0);
-            LMFill(mCard, 0xe8eeff, 8.0);
-            drawStrokeRect(mCard, 0xc7d6fd, 8.0, 1.0);
-            LMLabel(@"M", NSMinX(mCard) + 10.0, NSMinY(mCard) + 9.0, 20.0, 11.5, YES,
-                    LMIsDark() ? 0xffffff : 0x3451c7);
-            drawRightText([LMCalcEngine formatNumber:[eng memoryValue]],
-                          NSMakeRect(NSMinX(mCard) + 28.0, NSMinY(mCard), NSWidth(mCard) - 38.0, NSHeight(mCard)),
-                          12.5, YES, 0x1e293b);
-        }
-
-        NSRect hr = [self historyListRect];
-        NSArray *items = [eng history];
-        if ([items count] == 0) {
-            LMLabel(@"No calculations yet", NSMinX(hr) + 6.0, NSMinY(hr) + 12.0, NSWidth(hr) - 12.0, 12.5, YES, 0x64748b);
-            LMLabel(@"Type an expression or click keys to build your tape.", NSMinX(hr) + 6.0, NSMinY(hr) + 32.0, NSWidth(hr) - 12.0, 11.5, NO, 0x8b97ab);
-        } else {
-            [NSGraphicsContext saveGraphicsState];
-            NSRectClip(hr);
-            CGFloat cardH = 56.0;
-            CGFloat gap = 8.0;
-            for (NSUInteger i = 0; i < [items count]; i++) {
-                CGFloat cy = NSMinY(hr) + i * (cardH + gap) - historyScroll;
-                if (cy + cardH < NSMinY(hr)) continue;
-                if (cy > NSMaxY(hr)) break;
-                NSRect card = NSMakeRect(NSMinX(hr) + 2.0, cy, NSWidth(hr) - 4.0, cardH);
-                BOOL hov = (hoveredHistory == (NSInteger)i);
-                LMFill(card, hov ? 0xffffff : 0xfafbfe, 9.0);
-                drawStrokeRect(card, hov ? 0xb5c5f6 : 0xe2e7f0, 9.0, 1.0);
-                LMCalcHistoryItem *item = [items objectAtIndex:i];
-                drawRightText([item expression],
-                              NSMakeRect(NSMinX(card) + 10.0, NSMinY(card) + 7.0, NSWidth(card) - 20.0, 18.0),
-                              11.5, NO, 0x64748b);
-                drawRightText([NSString stringWithFormat:@"= %@", [item formattedResult]],
-                              NSMakeRect(NSMinX(card) + 10.0, NSMinY(card) + 26.0, NSWidth(card) - 20.0, 24.0),
-                              15.0, YES, 0x1e293b);
-            }
-            [NSGraphicsContext restoreGraphicsState];
-        }
-    }
-
-    // Main Top Header Bar
-    LMFill(NSMakeRect(sw, 0, NSWidth(b) - sw, hh), 0xffffff, 0);
-    LMLine(sw, hh - 0.5, NSWidth(b), hh - 0.5, 0xe2e7f0, 1.0);
-
-    // Mode Segmented Track
-    NSRect sciR = [self controlRect:LMCtrlModeSci];
-    NSRect stdR = [self controlRect:LMCtrlModeStd];
-    NSRect modeTrack = NSMakeRect(NSMinX(sciR) - 3.0, NSMinY(sciR) - 2.0,
-                                  NSMaxX(stdR) - NSMinX(sciR) + 6.0, NSHeight(sciR) + 4.0);
-    LMFill(modeTrack, 0xedf1f8, 9.0);
-    [self drawPillButton:sciR label:@"Scientific" active:([controller mode] == LMCalcModeScientific)
-                 hovered:(hoveredControl == LMCtrlModeSci) accent:NO];
-    [self drawPillButton:stdR label:@"Standard" active:([controller mode] == LMCalcModeStandard)
-                 hovered:(hoveredControl == LMCtrlModeStd) accent:NO];
-
-    // Angle Unit Track (DEG / RAD / GRAD)
-    NSRect degR = [self controlRect:LMCtrlAngleDeg];
-    NSRect radR = [self controlRect:LMCtrlAngleRad];
-    NSRect grdR = [self controlRect:LMCtrlAngleGrad];
-    NSRect angTrack = NSMakeRect(NSMinX(degR) - 3.0, NSMinY(degR) - 2.0,
-                                 NSMaxX(grdR) - NSMinX(degR) + 6.0, NSHeight(degR) + 4.0);
-    LMFill(angTrack, 0xedf1f8, 9.0);
-    AngleType curAng = [eng angleType];
-    [self drawPillButton:degR label:@"DEG" active:(curAng == DEGREE)
-                 hovered:(hoveredControl == LMCtrlAngleDeg) accent:YES];
-    [self drawPillButton:radR label:@"RAD" active:(curAng == RADIAN)
-                 hovered:(hoveredControl == LMCtrlAngleRad) accent:YES];
-    [self drawPillButton:grdR label:@"GRAD" active:(curAng == GRADIENT)
-                 hovered:(hoveredControl == LMCtrlAngleGrad) accent:YES];
-
-    // History Toggle Button (crisp vector sidebar icon — avoids missing Unicode glyphs)
-    NSRect histBtn = [self controlRect:LMCtrlHistoryToggle];
-    [self drawPillButton:histBtn label:@""
-                  active:[controller showHistory]
-                 hovered:(hoveredControl == LMCtrlHistoryToggle)
-                  accent:NO];
-    {
-        NSRect icon = NSMakeRect(floor(NSMidX(histBtn) - 7.0), floor(NSMidY(histBtn) - 5.5), 14.0, 11.0);
-        int strokeHex = [controller showHistory] ? 0x3451c7 : 0x52627e;
-        if ([controller showHistory]) {
-            LMFill(NSMakeRect(NSMinX(icon) + 1.0, NSMinY(icon) + 1.0, 4.5, NSHeight(icon) - 2.0), 0xdbe4ff, 1.0);
-        }
-        drawStrokeRect(icon, strokeHex, 2.5, 1.2);
-        LMLine(NSMinX(icon) + 5.5, NSMinY(icon) + 1.0, NSMinX(icon) + 5.5, NSMaxY(icon) - 1.0, strokeHex, 1.2);
-    }
-
-    // Display Card
-    NSRect disp = NSMakeRect(sw + 16.0, hh + 14.0, NSWidth(b) - sw - 32.0, 114.0);
-    LMFill(disp, 0xffffff, 14.0);
-    drawStrokeRect(disp, [controller errorText] ? 0xfca5a5 : 0xdbe2ee, 14.0, 1.0);
-
-    // Top metadata line in Display Card
-    NSString *ctxLeft = [NSString stringWithFormat:@"%@ · %@",
-        [eng angleLabel],
-        ([controller mode] == LMCalcModeScientific) ? @"Scientific" : @"Standard"];
-    LMLabel(ctxLeft, NSMinX(disp) + 16.0, NSMinY(disp) + 10.0, 180.0, 11.0, YES, 0x8b97ab);
-
-    NSString *lastExpr = [controller lastExpressionLabel];
-    if ([lastExpr length]) {
-        drawRightText(lastExpr,
-                      NSMakeRect(NSMinX(disp) + 180.0, NSMinY(disp) + 8.0, NSWidth(disp) - 196.0, 20.0),
-                      13.0, NO, 0x64748b);
-    }
-
-    // Main expression / value display with dynamic sizing so long input never clips
-    NSString *exprText = [controller expression];
-    if (![exprText length]) exprText = @"0";
-    CGFloat fontSize = 34.0;
-    CGFloat maxTextW = NSWidth(disp) - 36.0;
-    while (fontSize > 18.0) {
-        NSDictionary *a = [NSDictionary dictionaryWithObject:LMFont(fontSize, YES) forKey:NSFontAttributeName];
-        if ([exprText sizeWithAttributes:a].width <= maxTextW) break;
-        fontSize -= 2.0;
-    }
-    drawRightText(exprText,
-                  NSMakeRect(NSMinX(disp) + 18.0, NSMinY(disp) + 34.0, maxTextW, 46.0),
-                  fontSize, YES, 0x1e293b);
-
-    // Bottom status / live preview / error row inside Display Card
-    NSString *err = [controller errorText];
-    NSString *toast = [controller statusToast];
-    NSString *preview = [controller livePreview];
-    if ([err length]) {
-        NSRect errPill = NSMakeRect(NSMinX(disp) + 16.0, NSMaxY(disp) - 30.0, NSWidth(disp) - 32.0, 22.0);
-        LMFill(errPill, 0xfef2f2, 6.0);
-        LMLabel(err, NSMinX(errPill) + 10.0, NSMinY(errPill) + 3.0, NSWidth(errPill) - 20.0, 11.5, YES, 0xdc2626);
-    } else {
-        if ([toast length]) {
-            NSRect pill = NSMakeRect(NSMinX(disp) + 16.0, NSMaxY(disp) - 28.0, 160.0, 20.0);
-            LMFill(pill, 0xe8eeff, 6.0);
-            LMLabel(toast, NSMinX(pill) + 10.0, NSMinY(pill) + 2.0, NSWidth(pill) - 20.0, 11.0, YES,
-                    LMIsDark() ? 0xffffff : 0x3451c7);
-        }
-        if ([preview length]) {
-            drawRightText([NSString stringWithFormat:@"= %@", preview],
-                          NSMakeRect(NSMinX(disp) + 188.0, NSMaxY(disp) - 30.0, NSWidth(disp) - 206.0, 22.0),
-                          14.0, YES, 0x4263eb);
-        }
-    }
-
-    // Memory & Clipboard Strip
-    [self drawPillButton:[self controlRect:LMCtrlMC] label:@"MC" active:NO
-                 hovered:(hoveredControl == LMCtrlMC) accent:NO];
-    [self drawPillButton:[self controlRect:LMCtrlMR] label:@"MR" active:[eng hasMemory]
-                 hovered:(hoveredControl == LMCtrlMR) accent:NO];
-    [self drawPillButton:[self controlRect:LMCtrlMPlus] label:@"M+" active:NO
-                 hovered:(hoveredControl == LMCtrlMPlus) accent:NO];
-    [self drawPillButton:[self controlRect:LMCtrlMMinus] label:@"M−" active:NO
-                 hovered:(hoveredControl == LMCtrlMMinus) accent:NO];
-    [self drawPillButton:[self controlRect:LMCtrlCopy] label:@"Copy" active:NO
-                 hovered:(hoveredControl == LMCtrlCopy) accent:NO];
-    [self drawPillButton:[self controlRect:LMCtrlPaste] label:@"Paste" active:NO
-                 hovered:(hoveredControl == LMCtrlPaste) accent:NO];
-
-    // Keypad Grid
-    NSInteger nKeys = [self keyCount];
-    const LMKeySpec *specs = [self keySpecs];
-    BOOL sec = [controller secondActive];
-    BOOL dark = LMIsDark();
-    LMPalette pal = LMPaletteCurrent();
-    // High-contrast crisp light-accent symbol color (>= 6.5:1) on dark-mode operator keys
-    NSColor *darkOpFg = LMRawColor(LMMixHex(0xffffff, pal.accentText, 0.45));
-
-    for (NSInteger i = 0; i < nKeys; i++) {
-        NSRect r = [self rectForKeyAtIndex:i];
-        const LMKeySpec *k = &specs[i];
-        BOOL hov = (hoveredKey == i);
-        BOOL down = (pressedKey == i);
-        const char *lbl = sec ? k->altLabel : k->label;
-        NSString *title = [NSString stringWithUTF8String:lbl];
-
-        int bg = 0xffffff;
-        int border = 0xdce2ee;
-        int fg = 0x1e293b;
-        NSColor *fgColor = nil;
-        BOOL bold = NO;
-        CGFloat fsz = (k->style == LMKeyStyleDigit || k->style == LMKeyStyleOp || k->style == LMKeyStyleEquals) ? 16.0 : 13.0;
-
-        switch (k->style) {
-            case LMKeyStyleDigit:
-                bg = down ? 0xe5ebf7 : (hov ? 0xf8faff : 0xffffff);
-                border = down ? 0xb5c5f6 : 0xdce2ee;
-                fg = 0x1e293b;
-                bold = YES;
-                break;
-            case LMKeyStyleOp:
-                bg = down ? 0xcfdbfb : (hov ? 0xdde7ff : 0xe9efff);
-                border = 0xcfdbfb;
-                fg = 0x304cc6;
-                if (dark) fgColor = darkOpFg;
-                bold = YES;
-                fsz = 17.0;
-                break;
-            case LMKeyStyleEquals:
-                bg = down ? 0x2f48bd : (hov ? 0x3654d9 : 0x4263eb);
-                border = 0;
-                fg = 0xffffff;
-                bold = YES;
-                fsz = 19.0;
-                break;
-            case LMKeyStyleFunc:
-                bg = down ? 0xdbe3f2 : (hov ? 0xe6ecf8 : 0xeef2f9);
-                border = 0xdfe5f0;
-                fg = 0x334155;
-                bold = NO;
-                break;
-            case LMKeyStyleDanger:
-                bg = down ? 0xfecaca : (hov ? 0xfee2e2 : 0xfff1f2);
-                border = 0xfecdd3;
-                fg = 0xc81e1e;
-                bold = YES;
-                fsz = 14.0;
-                break;
-            case LMKeyStyleToggle:
-                bg = sec ? 0x4263eb : (down ? 0xdbe3f2 : (hov ? 0xe6ecf8 : 0xeef2f9));
-                border = sec ? 0 : 0xdfe5f0;
-                fg = sec ? 0xffffff : 0x334155;
-                bold = YES;
-                break;
-        }
-
-        LMFill(r, bg, 10.0);
-        if (border) drawStrokeRect(r, border, 10.0, 1.0);
-        drawCenteredTextColor(title, r, fsz, bold, fgColor ?: LMColor(fg));
-    }
+- (void)keyDown:(NSEvent *)event {
+    if ([self navigate:event]) return;
+    if (historyPage) { [super keyDown:event]; return; }
+    if ([controller handleKeyEvent:event]) {
+        if (!([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)))
+            [[self window] makeFirstResponder:self];
+    } else [super keyDown:event];
 }
 
 - (void)executeKeySpec:(const LMKeySpec *)k {
@@ -606,94 +755,46 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
     }
 }
 
-- (void)executeControl:(NSInteger)ctrl {
-    switch (ctrl) {
-        case LMCtrlModeSci:       [controller setMode:LMCalcModeScientific]; break;
-        case LMCtrlModeStd:       [controller setMode:LMCalcModeStandard]; break;
-        case LMCtrlAngleDeg:      [controller setAngleDegrees:self]; break;
-        case LMCtrlAngleRad:      [controller setAngleRadians:self]; break;
-        case LMCtrlAngleGrad:     [controller setAngleGradians:self]; break;
-        case LMCtrlHistoryToggle: [controller toggleHistory:self]; break;
-        case LMCtrlCopy:          [controller copyResult:self]; break;
-        case LMCtrlPaste:         [controller pasteExpression:self]; break;
-        case LMCtrlMC:            [controller memoryClear:self]; break;
-        case LMCtrlMR:            [controller memoryRecall:self]; break;
-        case LMCtrlMPlus:         [controller memoryAdd:self]; break;
-        case LMCtrlMMinus:        [controller memorySubtract:self]; break;
-        case LMCtrlClearHistory:  [controller clearHistory:self]; break;
-        default: break;
-    }
-}
-
-- (void)mouseDown:(NSEvent *)event {
-    [[self window] makeFirstResponder:self];
-    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-
-    NSInteger ctrl = [self hitControlAt:p];
-    if (ctrl != LMCtrlNone) {
-        [self executeControl:ctrl];
-        [self setNeedsDisplay:YES];
-        return;
-    }
-
-    NSInteger h = [self hitHistoryAt:p];
-    if (h >= 0) {
-        [controller recallHistoryAtIndex:(NSUInteger)h loadExpression:([event clickCount] >= 2)];
-        [self setNeedsDisplay:YES];
-        return;
-    }
-
-    pressedKey = [self hitKeyAt:p];
-    [self setNeedsDisplay:YES];
-}
-
-- (void)mouseUp:(NSEvent *)event {
-    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSInteger k = [self hitKeyAt:p];
-    if (pressedKey >= 0 && pressedKey == k) {
-        [self executeKeySpec:&[self keySpecs][k]];
-    }
-    pressedKey = -1;
-    [self setNeedsDisplay:YES];
-}
-
-- (void)mouseMoved:(NSEvent *)event {
-    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSInteger k = [self hitKeyAt:p];
-    NSInteger h = [self hitHistoryAt:p];
-    NSInteger c = [self hitControlAt:p];
-    if (k != hoveredKey || h != hoveredHistory || c != hoveredControl) {
-        hoveredKey = k;
-        hoveredHistory = h;
-        hoveredControl = c;
-        [self setNeedsDisplay:YES];
-    }
-}
-
-- (void)scrollWheel:(NSEvent *)event {
-    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSRect hr = [self historyListRect];
-    if (NSPointInRect(p, hr)) {
-        CGFloat contentH = (CGFloat)[[[controller engine] history] count] * 64.0;
-        CGFloat maxScroll = MAX(0.0, contentH - NSHeight(hr));
-        historyScroll -= [event deltaY] * 24.0;
-        if (historyScroll < 0.0) historyScroll = 0.0;
-        if (historyScroll > maxScroll) historyScroll = maxScroll;
-        [self setNeedsDisplay:YES];
-    }
-}
-
-- (void)keyDown:(NSEvent *)event {
-    if (![controller handleKeyEvent:event]) {
-        [super keyDown:event];
+- (void)press:(NSButton *)sender {
+    switch ([sender tag]) {
+        case Standard: [controller switchToStandard:sender]; break;
+        case Scientific: [controller switchToScientific:sender]; break;
+        case Degrees: [controller setAngleDegrees:sender]; break;
+        case Radians: [controller setAngleRadians:sender]; break;
+        case Gradians: [controller setAngleGradians:sender]; break;
+        case Back:
+        case History: [controller toggleHistory:sender]; break;
+        case Swap:
+            functions = !functions;
+            [self refresh];
+            break;
+        case Copy: [controller copyResult:sender]; break;
+        case Paste: [controller pasteExpression:sender]; break;
+        case Undo: [controller undo:sender]; break;
+        case MC: [controller memoryClear:sender]; break;
+        case MR: [controller memoryRecall:sender]; break;
+        case MPlus: [controller memoryAdd:sender]; break;
+        case MMinus: [controller memorySubtract:sender]; break;
+        case ClearTape: [controller clearHistory:sender]; break;
+        case UseRow: [self loadRow:NO]; break;
+        case EditRow: [self loadRow:YES]; break;
+        default: [self executeKeySpec:&kSciKeys[[sender tag]]]; break;
     }
 }
 
 @end
 
-// ============================================================================
-// LMCalcController
-// ============================================================================
+// Wayland may deliver a lowercase letter plus the Shift flag. GNUstep
+// matches menu equivalents by case and would invoke the unshifted action.
+@interface LMCalcWindow : LMUtilityWindow
+@end
+@implementation LMCalcWindow
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) &&
+        [(LMCalcController *)[self delegate] handleKeyEvent:event]) return YES;
+    return [super performKeyEquivalent:event];
+}
+@end
 
 @implementation LMCalcController
 
@@ -702,7 +803,9 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
     if (!self) return nil;
     engine = [[LMCalcEngine alloc] init];
     mode = LMCalcModeScientific;
-    showHistory = YES;
+    edits = [NSUndoManager new];
+    [edits setGroupsByEvent:NO];
+    [edits setLevelsOfUndo:100];
     secondActive = NO;
     expression = [[NSMutableString alloc] init];
     lastExpressionLabel = nil;
@@ -717,8 +820,10 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [toastTimer invalidate];
     [toastTimer release];
+    [window setDelegate:nil];
     [window release];
     [surface release];
+    [edits release];
     [engine release];
     [expression release];
     [lastExpressionLabel release];
@@ -728,30 +833,34 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
 }
 
 - (void)appearanceChanged:(NSNotification *)note {
-    [surface setNeedsDisplay:YES];
+    [surface refresh];
     [window setViewsNeedDisplay:YES];
 }
 
 - (void)showWindow {
-    NSRect frame = NSMakeRect(120, 120, 820, 576);
+    NSRect frame = NSMakeRect(120, 120, 928, 608);
     NSUInteger mask = NSTitledWindowMask | NSClosableWindowMask |
                       NSMiniaturizableWindowMask | NSResizableWindowMask;
-    window = [[NSWindow alloc] initWithContentRect:frame
-                                         styleMask:mask
-                                           backing:NSBackingStoreBuffered
-                                             defer:NO];
+    window = [[LMCalcWindow alloc] initWithContentRect:frame styleMask:mask
+        backing:NSBackingStoreBuffered defer:NO];
+    [window setDelegate:self];
     [window setTitle:@"Calculator"];
-    [window setMinSize:NSMakeSize(640, 500)];
+    [window setReleasedWhenClosed:NO];
     [window setAcceptsMouseMovedEvents:YES];
-
     surface = [[LMCalcSurfaceView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)
                                             controller:self];
     [surface setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [window setContentView:surface];
-
-    if (LMHeaderClass()) {
-        [LMHeaderClass() attachTo:surface title:@"Calculator" menuX:216.0];
+    Class header = LMHeaderClass();
+    // Attach before setting the minimum: the old bundle otherwise wraps the
+    // whole app in a fixed-size viewport, including the title bar.
+    if ([header respondsToSelector:@selector(attachTo:title:)]) {
+        [header attachTo:surface title:@"Calculator"];
+    } else if ([header respondsToSelector:@selector(attachTo:title:menuX:)]) {
+        [header attachTo:surface title:@"Calculator" menuX:LMLayoutNavigationInitial];
     }
+    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin, 504)];
+    [surface refresh];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(appearanceChanged:)
@@ -768,7 +877,6 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
 - (NSWindow *)window { return window; }
 - (LMCalcEngine *)engine { return engine; }
 - (LMCalcMode)mode { return mode; }
-- (BOOL)showHistory { return showHistory; }
 - (BOOL)secondActive { return secondActive; }
 - (NSString *)expression { return expression; }
 - (NSString *)lastExpressionLabel { return lastExpressionLabel; }
@@ -776,12 +884,14 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
 - (NSString *)statusToast { return statusToast; }
 
 - (NSString *)livePreview {
-    if (justEvaluated || [errorText length]) return nil;
+    if (justEvaluated || [errorText length] ||
+        [expression rangeOfString:@"rand" options:NSCaseInsensitiveSearch].location != NSNotFound) return nil;
     return [engine previewForExpression:expression];
 }
 
 - (void)setError:(NSString *)err {
     if (errorText != err) {
+        if (err && ![err isEqual:errorText]) [surface announce:err];
         [errorText release];
         errorText = [err copy];
     }
@@ -800,12 +910,13 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
     toastTimer = nil;
     [statusToast release];
     statusToast = [msg copy];
-    toastTimer = [[NSTimer scheduledTimerWithTimeInterval:1.6
+    [surface announce:msg];
+    toastTimer = [[NSTimer scheduledTimerWithTimeInterval:LMTimeToast / 1000.0
                                                    target:self
                                                  selector:@selector(clearToast:)
                                                  userInfo:nil
                                                   repeats:NO] retain];
-    [surface setNeedsDisplay:YES];
+    [surface refresh];
 }
 
 - (void)clearToast:(NSTimer *)t {
@@ -813,27 +924,82 @@ static void drawRightText(NSString *text, NSRect r, CGFloat size, BOOL bold, int
     toastTimer = nil;
     [statusToast release];
     statusToast = nil;
-    [surface setNeedsDisplay:YES];
+    [surface refresh];
 }
 
 - (void)setMode:(LMCalcMode)newMode {
+    [self endTyping];
     mode = newMode;
     secondActive = NO;
     NSLog(@"LumenCalculator mode: %@", mode == LMCalcModeScientific ? @"Scientific" : @"Standard");
-    [surface setNeedsDisplay:YES];
+    [surface refresh];
 }
 
 - (void)switchToStandard:(id)sender { [self setMode:LMCalcModeStandard]; }
 - (void)switchToScientific:(id)sender { [self setMode:LMCalcModeScientific]; }
 
 - (void)toggleHistory:(id)sender {
-    showHistory = !showHistory;
-    [surface setNeedsDisplay:YES];
+    [self endTyping];
+    [surface toggleHistory];
 }
 
 - (void)toggleSecond {
+    [self endTyping];
     secondActive = !secondActive;
-    [surface setNeedsDisplay:YES];
+    [surface refresh];
+}
+
+// A step captures both sides of a calculation, including Ans, the bounded
+// tape and memory. Redo restores the actual answer even for rand().
+- (NSDictionary *)snapshot {
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [engine snapshot], @"engine", [NSString stringWithString:expression], @"expression",
+        [NSNumber numberWithBool:justEvaluated], @"evaluated",
+        [NSNumber numberWithInteger:historyCursor], @"cursor",
+        lastExpressionLabel ?: @"", @"label", errorText ?: @"", @"error", nil];
+}
+
+- (void)restore:(NSDictionary *)state {
+    [edits registerUndoWithTarget:self selector:@selector(restore:) object:[self snapshot]];
+    [engine restoreSnapshot:[state objectForKey:@"engine"]];
+    [expression setString:[state objectForKey:@"expression"]];
+    [self setLastExpression:[state objectForKey:@"label"]];
+    NSString *err = [state objectForKey:@"error"];
+    [self setError:[err length] ? err : nil];
+    justEvaluated = [[state objectForKey:@"evaluated"] boolValue];
+    historyCursor = [[state objectForKey:@"cursor"] integerValue];
+}
+
+- (void)record:(NSString *)name before:(NSDictionary *)state {
+    [edits beginUndoGrouping];
+    [edits registerUndoWithTarget:self selector:@selector(restore:) object:state];
+    [edits setActionName:name];
+    [edits endUndoGrouping];
+    typing = NO;
+    [statusToast release];
+    statusToast = nil;
+}
+
+- (void)beginEdit:(NSString *)name { [self record:name before:[self snapshot]]; }
+- (void)endTyping { typing = NO; }
+- (BOOL)canUndo { return [edits canUndo]; }
+- (BOOL)canUndoHistoryClear {
+    return [edits canUndo] && [[edits undoActionName] hasPrefix:@"Clear History"];
+}
+- (NSString *)undoTitle { return [edits undoMenuItemTitle]; }
+
+- (void)undo:(id)sender {
+    if (![edits canUndo]) return;
+    [self endTyping];
+    [edits undo];
+    [self flashToast:[NSString stringWithFormat:@"Undid %@", [edits redoActionName]]];
+}
+
+- (void)redo:(id)sender {
+    if (![edits canRedo]) return;
+    [self endTyping];
+    [edits redo];
+    [self flashToast:[NSString stringWithFormat:@"Redid %@", [edits undoActionName]]];
 }
 
 static BOOL isBinaryOperatorPrefix(NSString *tok) {
@@ -845,8 +1011,8 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
            [tok isEqualToString:@"%"] || [tok isEqualToString:@" mod "];
 }
 
-- (void)insertToken:(NSString *)token {
-    if (![token length]) return;
+- (void)appendToken:(NSString *)token {
+    [self setLastExpression:nil];
     [self setError:nil];
     historyCursor = -1;
 
@@ -869,11 +1035,20 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
     } else {
         [expression appendString:token];
     }
-    [surface setNeedsDisplay:YES];
+    [surface refresh];
+}
+
+- (void)insertToken:(NSString *)token {
+    if (![token length]) return;
+    if (!typing) [self beginEdit:@"Typing"];
+    typing = YES;
+    [self appendToken:token];
 }
 
 - (void)insertFunction:(NSString *)fnName {
     if (![fnName length]) return;
+    [self beginEdit:@"Insert Function"];
+    [self setLastExpression:nil];
     [self setError:nil];
     historyCursor = -1;
 
@@ -883,7 +1058,7 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
             justEvaluated = NO;
         }
         [expression appendString:@"rand()"];
-        [surface setNeedsDisplay:YES];
+        [surface refresh];
         return;
     }
 
@@ -896,7 +1071,7 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
         } else {
             [expression appendFormat:@"%@(", fnName];
         }
-        [surface setNeedsDisplay:YES];
+        [surface refresh];
         return;
     }
 
@@ -908,14 +1083,13 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
     } else {
         [expression appendFormat:@"%@(", fnName];
     }
-    [surface setNeedsDisplay:YES];
-}
-
-- (void)applyUnaryOperator:(NSString *)op {
-    [self insertFunction:op];
+    [surface refresh];
 }
 
 - (void)toggleSign {
+    [self beginEdit:@"Change Sign"];
+    [self setLastExpression:nil];
+    historyCursor = -1;
     [self setError:nil];
     if (![expression length]) {
         [expression appendString:@"-"];
@@ -925,33 +1099,42 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
         [expression insertString:@"-" atIndex:0];
     }
     justEvaluated = NO;
-    [surface setNeedsDisplay:YES];
+    [surface refresh];
 }
 
 - (void)backspace:(id)sender {
+    if (![expression length]) return;
+    [self beginEdit:@"Backspace"];
+    [self setLastExpression:nil];
+    historyCursor = -1;
     [self setError:nil];
     if (justEvaluated) {
         [expression setString:@""];
         justEvaluated = NO;
-    } else if ([expression length] > 0) {
+    } else {
         NSRange seq = [expression rangeOfComposedCharacterSequenceAtIndex:[expression length] - 1];
         [expression deleteCharactersInRange:seq];
     }
-    [surface setNeedsDisplay:YES];
+    [surface refresh];
 }
 
 - (void)clearAll:(id)sender {
+    if (![expression length]) return;
+    [self beginEdit:@"Clear Calculation"];
     [expression setString:@""];
     [self setLastExpression:nil];
     [self setError:nil];
     justEvaluated = NO;
     historyCursor = -1;
     [[engine responder] clear];
-    [surface setNeedsDisplay:YES];
+    [surface refresh];
 }
 
 - (void)evaluate:(id)sender {
     if (![expression length]) return;
+
+    [self endTyping];
+    NSDictionary *before = [self snapshot];
 
     // Auto-close unbalanced open parens on Return for smooth UX
     NSMutableString *candidate = [NSMutableString stringWithString:expression];
@@ -969,18 +1152,17 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
     NSString *fmt = nil;
     NSString *err = nil;
     if ([engine evaluateExpression:candidate result:&val formatted:&fmt error:&err recordHistory:YES]) {
-        [self setLastExpression:[NSString stringWithFormat:@"%@ =", [LMCalcEngine prettyExpression:candidate]]];
+        [self record:@"Calculation" before:before];
+        [self setLastExpression:[LMCalcEngine prettyExpression:candidate]];
         [expression setString:fmt];
         [self setError:nil];
         justEvaluated = YES;
         historyCursor = -1;
-        [surface resetScroll];
-        NSLog(@"LumenCalculator eval: %@ = %@", candidate, fmt);
+        [surface announce:fmt];
     } else {
         [self setError:err ?: @"Invalid expression"];
-        NSLog(@"LumenCalculator error: %@ (%@)", candidate, err ?: @"invalid");
     }
-    [surface setNeedsDisplay:YES];
+    [surface refresh];
 }
 
 - (NSString *)currentNumericString {
@@ -1000,17 +1182,18 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
     [pb setString:text forType:NSStringPboardType];
-    NSLog(@"LumenCalculator copied: %@", text);
-    [self flashToast:[NSString stringWithFormat:@"Copied %@", text]];
+    [self endTyping];
+    [self flashToast:@"Copied"];
 }
 
 - (void)copyExpression:(id)sender {
-    NSString *text = [expression length] ? [NSString stringWithString:expression]
-                                         : (lastExpressionLabel ?: @"0");
+    [self endTyping];
+    NSString *text = justEvaluated ? lastExpressionLabel : expression;
+    if (![text length]) return;
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
     [pb setString:text forType:NSStringPboardType];
-    [self flashToast:@"Copied expression"];
+    [self flashToast:@"Expression copied"];
 }
 
 - (void)pasteExpression:(id)sender {
@@ -1018,22 +1201,27 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
     NSString *raw = [pb stringForType:NSStringPboardType];
     NSString *clean = [LMCalcEngine sanitizePastedText:raw];
     if (![clean length]) {
-        [self flashToast:@"Clipboard empty"];
+        [self flashToast:@"No expression to paste"];
         return;
     }
+    [self beginEdit:@"Paste"];
+    [self setLastExpression:nil];
+    historyCursor = -1;
     [self setError:nil];
     if (justEvaluated) {
         [expression setString:@""];
         justEvaluated = NO;
     }
     [expression appendString:clean];
-    NSLog(@"LumenCalculator pasted: %@", clean);
-    [surface setNeedsDisplay:YES];
+    [surface refresh];
 }
 
 - (void)recallHistoryAtIndex:(NSUInteger)idx loadExpression:(BOOL)loadExpr {
     NSArray *items = [engine history];
     if (idx >= [items count]) return;
+    [self beginEdit:loadExpr ? @"Recall Expression" : @"Recall Result"];
+    [self setLastExpression:nil];
+    historyCursor = -1;
     LMCalcHistoryItem *item = [items objectAtIndex:idx];
     [self setError:nil];
     if (loadExpr) {
@@ -1047,51 +1235,50 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
             [expression appendString:[item formattedResult]];
         }
     }
-    [surface setNeedsDisplay:YES];
+    [surface refresh];
 }
 
 - (void)stepHistory:(NSInteger)delta {
     NSArray *items = [engine history];
     if (![items count]) return;
     NSInteger next = historyCursor + delta;
+    if ((next < 0 && historyCursor < 0) || next >= (NSInteger)[items count]) return;
+    [self beginEdit:@"Recall Expression"];
+    [self setLastExpression:nil];
     if (next < 0) {
         historyCursor = -1;
         [expression setString:@""];
     } else {
-        if ((NSUInteger)next >= [items count]) next = (NSInteger)[items count] - 1;
         historyCursor = next;
         LMCalcHistoryItem *item = [items objectAtIndex:(NSUInteger)historyCursor];
         [expression setString:[item expression]];
         justEvaluated = NO;
     }
     [self setError:nil];
-    [surface setNeedsDisplay:YES];
+    [surface refresh];
 }
 
 - (void)clearHistory:(id)sender {
+    NSUInteger count = [[engine history] count];
+    if (!count) return;
+    [self beginEdit:[NSString stringWithFormat:@"Clear History (%lu Calculation%@)",
+        (unsigned long)count, count == 1 ? @"" : @"s"]];
     [engine clearHistory];
     historyCursor = -1;
-    [surface resetScroll];
-    [self flashToast:@"History cleared"];
+    [surface announce:@"History cleared"];
+    [surface refresh];
 }
 
-- (void)setAngleDegrees:(id)sender {
-    [engine setAngleType:DEGREE];
-    NSLog(@"LumenCalculator angle: DEG");
-    [surface setNeedsDisplay:YES];
+- (void)setAngle:(AngleType)angle {
+    if (angle == [engine angleType]) return;
+    [self beginEdit:@"Change Angle Unit"];
+    [engine setAngleType:angle];
+    [self setError:nil];
+    [surface refresh];
 }
-
-- (void)setAngleRadians:(id)sender {
-    [engine setAngleType:RADIAN];
-    NSLog(@"LumenCalculator angle: RAD");
-    [surface setNeedsDisplay:YES];
-}
-
-- (void)setAngleGradians:(id)sender {
-    [engine setAngleType:GRADIENT];
-    NSLog(@"LumenCalculator angle: GRAD");
-    [surface setNeedsDisplay:YES];
-}
+- (void)setAngleDegrees:(id)sender { [self setAngle:DEGREE]; }
+- (void)setAngleRadians:(id)sender { [self setAngle:RADIAN]; }
+- (void)setAngleGradians:(id)sender { [self setAngle:GRADIENT]; }
 
 - (BOOL)currentValueForMemory:(double *)outVal {
     if ([expression length]) {
@@ -1106,6 +1293,8 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
 }
 
 - (void)memoryClear:(id)sender {
+    if (![engine hasMemory]) return;
+    [self beginEdit:@"Clear Memory"];
     [engine memoryClear];
     [self flashToast:@"Memory cleared"];
 }
@@ -1115,24 +1304,30 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
         [self flashToast:@"Memory empty"];
         return;
     }
-    [self insertToken:[LMCalcEngine formatNumber:[engine memoryValue]]];
+    [self beginEdit:@"Recall Memory"];
+    [self appendToken:[LMCalcEngine formatNumber:[engine memoryValue]]];
 }
 
-- (void)memoryAdd:(id)sender {
-    double v = 0.0;
-    if ([self currentValueForMemory:&v]) {
-        [engine memoryAdd:v];
-        [self flashToast:[NSString stringWithFormat:@"M = %@", [LMCalcEngine formatNumber:[engine memoryValue]]]];
+- (void)changeMemory:(BOOL)add {
+    double value;
+    if (![self currentValueForMemory:&value]) {
+        [self setError:@"Complete the expression first"];
+        [surface refresh];
+        return;
     }
-}
-
-- (void)memorySubtract:(id)sender {
-    double v = 0.0;
-    if ([self currentValueForMemory:&v]) {
-        [engine memorySubtract:v];
-        [self flashToast:[NSString stringWithFormat:@"M = %@", [LMCalcEngine formatNumber:[engine memoryValue]]]];
+    double next = [engine memoryValue] + (add ? value : -value);
+    if (!isfinite(next)) {
+        [self setError:@"Memory overflow"];
+        [surface refresh];
+        return;
     }
+    [self beginEdit:add ? @"Add to Memory" : @"Subtract from Memory"];
+    [engine memoryStore:next];
+    [self setError:nil];
+    [surface refresh];
 }
+- (void)memoryAdd:(id)sender { [self changeMemory:YES]; }
+- (void)memorySubtract:(id)sender { [self changeMemory:NO]; }
 
 - (void)showAbout:(id)sender {
     NSRunInformationalAlertPanel(
@@ -1146,17 +1341,30 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     SEL act = [item action];
-    if (act == @selector(switchToStandard:))
+    if (sel_isEqual(act, @selector(undo:))) {
+        [item setTitle:[self undoTitle]];
+        return [edits canUndo];
+    }
+    if (sel_isEqual(act, @selector(redo:))) {
+        [item setTitle:[edits redoMenuItemTitle]];
+        return [edits canRedo];
+    }
+    if (sel_isEqual(act, @selector(memoryClear:)) || sel_isEqual(act, @selector(memoryRecall:)))
+        return [engine hasMemory];
+    if (sel_isEqual(act, @selector(clearHistory:))) return [[engine history] count] > 0;
+    if (sel_isEqual(act, @selector(backspace:)) || sel_isEqual(act, @selector(clearAll:)) ||
+        sel_isEqual(act, @selector(copyExpression:))) return [expression length] > 0;
+    if (sel_isEqual(act, @selector(switchToStandard:)))
         [item setState:(mode == LMCalcModeStandard) ? NSOnState : NSOffState];
-    else if (act == @selector(switchToScientific:))
+    else if (sel_isEqual(act, @selector(switchToScientific:)))
         [item setState:(mode == LMCalcModeScientific) ? NSOnState : NSOffState];
-    else if (act == @selector(toggleHistory:))
-        [item setState:showHistory ? NSOnState : NSOffState];
-    else if (act == @selector(setAngleDegrees:))
+    else if (sel_isEqual(act, @selector(toggleHistory:)))
+        [item setState:[surface historyVisible] ? NSOnState : NSOffState];
+    else if (sel_isEqual(act, @selector(setAngleDegrees:)))
         [item setState:([engine angleType] == DEGREE) ? NSOnState : NSOffState];
-    else if (act == @selector(setAngleRadians:))
+    else if (sel_isEqual(act, @selector(setAngleRadians:)))
         [item setState:([engine angleType] == RADIAN) ? NSOnState : NSOffState];
-    else if (act == @selector(setAngleGradians:))
+    else if (sel_isEqual(act, @selector(setAngleGradians:)))
         [item setState:([engine angleType] == GRADIENT) ? NSOnState : NSOffState];
     return YES;
 }
@@ -1169,6 +1377,12 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
     unichar ch = [chars characterAtIndex:0];
 
     if (mod) {
+        if (flags & NSAlternateKeyMask) return NO;
+        if (ch == 'z' || ch == 'Z') {
+            if (flags & NSShiftKeyMask) [self redo:self];
+            else [self undo:self];
+            return YES;
+        }
         if (ch == 'c' || ch == 'C') {
             if (flags & NSShiftKeyMask) [self copyExpression:self];
             else [self copyResult:self];
@@ -1183,8 +1397,8 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
         return NO;
     }
 
-    if (ch == '\r' || ch == '\n' || ch == 3 || ch == '=') {
-        [self evaluate:self];
+    if (ch == '\r' || ch == '\n' || ch == 3 || [[event characters] isEqual:@"="]) {
+        if (![event isARepeat]) [self evaluate:self];
         return YES;
     }
     if (ch == 127 || ch == 8 || ch == NSBackspaceCharacter || ch == NSDeleteCharacter) {
@@ -1192,7 +1406,7 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
         return YES;
     }
     if (ch == 27 || ch == NSDeleteFunctionKey) {
-        [self clearAll:self];
+        if (![surface escape]) [self clearAll:self];
         return YES;
     }
     if (ch == NSUpArrowFunctionKey) {

@@ -1,36 +1,31 @@
 # Lumen Calculator
 
-A modern native GNUstep AppKit scientific calculator for LumenStep, adapting GNUstep **EdenMath** (`edenmath.app 1.1.1a`) with a safe expression parser, history tape, memory registers, clipboard integration, global menus, and a LumenKit unified-header interface on native Wayland.
+Type `sin(30)+sqrt(16)*3` in Degrees. The preview shows **12.5**. Press Return to save the result in History. Press Ctrl+Z to bring the expression back for editing.
 
-## Features
+Calculator is a GNUstep AppKit utility based on EdenMath. It uses LumenKit for the window lifetime, menus, design tokens and live appearance. Closing the window exits the app.
 
-- **Scientific & Standard modes** (`Ctrl+2` / `Ctrl+1`): full EdenMath scientific suite (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `ln`, `log`, `log2`, `eˣ`, `10ˣ`, `x²`, `x³`, `xʸ`, `√x`, `∛x`, `ʸ√x`, `n!`, `1/x`, `abs`, `mod`, `nPr`, `nCr`, `EE`, `π`, `e`, `Ans`, `Rand`) plus `2nd` function toggle and `DEG` / `RAD` / `GRAD` angle units.
-- **Safe expression engine**: recursive-descent parser with proper precedence, parentheses, right-associative exponentiation, implicit multiplication (`2pi`, `3(4+5)`), live evaluation preview, bounded input length (1024 bytes) and recursion depth (64), and explicit error reporting for division/modulo by zero, domain errors, singularities, and overflow.
-- **History & Memory**: collapsible history tape sidebar with click-to-recall result and double-click-to-edit expression, `Up`/`Down` keyboard history recall, `MC` / `MR` / `M+` / `M−` registers, persisted to `~/.config/lumenstep/calculator.plist`.
-- **Keyboard & Wayland Clipboard**: type numbers, operators, parentheses, and function names directly; `Return`/`=` evaluates, `Backspace` edits, `Escape` clears, `Ctrl+C` copies the result, `Ctrl+Shift+C` copies the expression, and `Ctrl+V` pastes sanitized expressions.
-- **LumenStep integration**: uses `../kit/LumenKit.h`, attaches `/opt/LumenHeader.bundle` when `LUMEN_DESKTOP` is set, exports its full `NSMenu` over DBusMenu via `/opt/LumenMenus.bundle`, and runs natively on `-GSBackend libgnustep-wayland`.
+## Working with calculations
 
-## Build, Run, and Test
+| Task | Controls |
+| --- | --- |
+| Change the keypad | Ctrl+1 for Standard, Ctrl+2 for Scientific. At 320 units, switch between **Functions** and **Numbers** without losing your expression. |
+| Calculate | Type numbers, operators, parentheses and function names. Press Return or =. Backspace removes the last character. Escape leaves the current control or page, then clears the calculation. |
+| Navigate | Tab and Shift+Tab move between controls. F6 moves between regions. Arrows change mode or angle and move within the keypad. Space or Return presses a focused button. |
+| Reverse a change | Use **Undo** on the keypad or Ctrl+Z. Edit names the next Undo and Redo actions. Ctrl+Shift+Z restores the actual result, including a random value. |
+| Copy or paste | Ctrl+C copies the result. Ctrl+Shift+C copies the expression, including after evaluation. Ctrl+V pastes sanitized text as one edit. |
+| Use history | Ctrl+H shows or hides History. Up and Down from the calculation recall expressions. In the sidebar click a result to insert it or double-click to edit the expression. On the compact page select a row and choose **Use result** or **Edit expression**. With a row focused, Return uses the result and Space edits the expression. |
+| Use memory | M+ adds the current value, M− subtracts it, MR recalls it and MC clears it. |
 
-```bash
-# Build inside the Lumen container (outputs build/calculator/LumenCalculator.app)
-bash calculator/build.sh
+The latest 100 calculations, last answer, memory and angle unit are saved in `$XDG_CONFIG_HOME/lumenstep/calculator.plist` (normally under `~/.config`). Undo history belongs to the running session. Clearing History and clearing memory are separate, reversible actions. The app does not log expressions or clipboard contents.
 
-# Launch (prefers /opt/LumenCalculator.app/LumenCalculator, falls back to build/calculator/...)
-bash calculator/start -GSBackend libgnustep-wayland
+The recursive-descent parser supports precedence, right-associative powers, implicit multiplication (`2pi`, `3(4+5)`), scientific notation, factorials, percentages, roots, logs, permutations, combinations and trigonometry in degrees, radians and gradians. Use **2nd** for alternate functions. Parser limits are 1,024 bytes and 64 levels of nesting. A failed calculation leaves the expression available for correction.
 
-# Full isolated Podman build + unit tests + native Wayland integration & screenshots
-bash calculator/test.sh
-```
+## Build and test
 
-## Dependencies & Licensing
+Run `./lumen calculator` from the repository root to launch the nested desktop. The desktop image builds the app through [build.sh](build.sh). [start](start) prefers the installed app and supports a local build through `LUMEN_CALCULATOR_APP`.
 
-- Dependencies: see [`deps.txt`](deps.txt) (zero extra APT packages beyond `localhost/lumen-desktop`).
-- Licensing: **GPL-2.0-or-later**. Adapts `EMResponder.h`/`.m` from Debian `edenmath.app` (`1.1.1a-9+b2`, GPL-2.0-or-later); see [`UPSTREAM-COPYRIGHT`](UPSTREAM-COPYRIGHT).
+Run `bash calculator/test.sh` with the existing `localhost/lumen-desktop` image or set `LUMEN_TEST_IMAGE` to a compatible image ID. The test builds Calculator in a rootless, network-isolated container, runs engine and controller tests, and exercises keyboard, pointer, clipboard, recovery and clean exit in a private Wayland session. Captures and logs go under `build/calculator/`.
 
-## Parent Desktop Integration Notes
+## Licensing
 
-When integrating into the shared desktop session (not edited by this directory):
-1. Add `calculator` copy/build to `desktop/Containerfile` installing `/opt/LumenCalculator.app`.
-2. Add `<windowRule identifier="LumenCalculator" title="Calculator"><action name="SetDecorations" decorations="border"/></windowRule>` to `desktop/config/rc.xml`.
-3. Register `LumenCalculator` in `desktop/shell.py` launcher/dock and list EdenMath in `LICENSING.md`.
+GPL-2.0-or-later. Adapts EMResponder from Debian [EdenMath 1.1.1a](UPSTREAM-COPYRIGHT). See [dependencies](deps.txt).

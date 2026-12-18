@@ -9,27 +9,15 @@ typedef enum {
     LMCalcModeStandard   = 1
 } LMCalcMode;
 
-@class LMCalcController;
-
-@interface LMCalcSurfaceView : NSView {
-    LMCalcController *controller;
-    NSInteger hoveredKey;
-    NSInteger pressedKey;
-    NSInteger hoveredHistory;
-    NSInteger hoveredControl;
-    CGFloat historyScroll;
-}
-- (id)initWithFrame:(NSRect)frame controller:(LMCalcController *)ctrl;
-- (BOOL)ownsHeaderPoint:(NSPoint)point;
-- (void)resetScroll;
-@end
+@class LMCalcSurfaceView;
 
 @interface LMCalcController : NSObject {
     NSWindow *window;
     LMCalcSurfaceView *surface;
     LMCalcEngine *engine;
     LMCalcMode mode;
-    BOOL showHistory;
+    NSUndoManager *edits;
+    BOOL typing;
     BOOL secondActive;
     NSMutableString *expression;
     NSString *lastExpressionLabel;
@@ -47,7 +35,12 @@ typedef enum {
 
 - (LMCalcMode)mode;
 - (void)setMode:(LMCalcMode)newMode;
-- (BOOL)showHistory;
+- (BOOL)canUndo;
+- (BOOL)canUndoHistoryClear;
+- (NSString *)undoTitle;
+- (void)undo:(id)sender;
+- (void)redo:(id)sender;
+- (void)endTyping;
 - (void)toggleHistory:(id)sender;
 - (BOOL)secondActive;
 - (void)toggleSecond;
@@ -61,7 +54,6 @@ typedef enum {
 // Actions
 - (void)insertToken:(NSString *)token;
 - (void)insertFunction:(NSString *)fnName;
-- (void)applyUnaryOperator:(NSString *)op;
 - (void)toggleSign;
 - (void)backspace:(id)sender;
 - (void)clearAll:(id)sender;
