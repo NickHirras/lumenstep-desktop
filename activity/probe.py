@@ -3,7 +3,7 @@
 import sys
 import gi
 gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi
+from gi.repository import Atspi, GLib
 
 Atspi.init()
 
@@ -14,17 +14,37 @@ def walk(node):
         if child:
             yield from walk(child)
 
-nodes = list(walk(Atspi.get_desktop(0)))
-for node in nodes:
-    state = node.get_state_set()
-    print(node.get_role_name(), node.get_name()[:120], "SELECTED" if state.contains(Atspi.StateType.SELECTED) else "",
-          "FOCUSED" if state.contains(Atspi.StateType.FOCUSED) else "")
+def snapshot():
+    # Short-lived processes can disappear between AT-SPI calls. Read each
+    # row as we encounter it, retaining no proxies for a later second pass.
+    lines = []
+    anchor = None
+    for node in walk(Atspi.get_desktop(0)):
+        role = node.get_role_name()
+        name = node.get_name()
+        state = node.get_state_set()
+        selected = state.contains(Atspi.StateType.SELECTED)
+        focused = state.contains(Atspi.StateType.FOCUSED)
+        lines.append((role, name[:120], "SELECTED" if selected else "", "FOCUSED" if focused else ""))
+        if len(sys.argv) > 1 and role == "list item" and selected:
+            rect = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+            assert focused and rect.height > 0, (name, focused, rect.height)
+            assert anchor is None, "multiple selected processes"
+            anchor = name.split(',')[1], rect.y
+    return lines, anchor
 
+
+# Retry a retired object only. Never retry a focus or geometry assertion.
+for attempt in range(3):
+    try:
+        lines, anchor = snapshot()
+        break
+    except GLib.Error as error:
+        if attempt == 2 or "does not exist" not in error.message:
+            raise
+for line in lines:
+    print(*line)
 if len(sys.argv) > 1:
-    row = next(n for n in nodes if n.get_role_name() == 'list item'
-               and n.get_state_set().contains(Atspi.StateType.SELECTED))
-    rect = row.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
-    assert row.get_state_set().contains(Atspi.StateType.FOCUSED)
-    assert rect.height > 0, rect.height
-    with open(sys.argv[1], 'w') as f:
-        print(row.get_name().split(',')[1], rect.y, file=f)
+    assert anchor is not None, "no selected process"
+    with open(sys.argv[1], "w") as f:
+        print(*anchor, file=f)
