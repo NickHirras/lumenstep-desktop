@@ -43,11 +43,13 @@ Use the [shared form behavior](native-apps.md#what-lumenkit-must-provide) in bot
 
 * **Suggestions and recipients.** Keep keyboard focus in the field. IME composition takes precedence. Up and Down highlight suggestions, Return accepts the highlight or commits a typed value, Escape dismisses suggestions first. Consume that event before the enclosing form can act. Expose the active suggestion and its distinguishing value, such as the full address. At an empty boundary Backspace selects the preceding token, a second removes it. Arrows move among tokens. Return edits a selected token. Keep invalid tokens editable with the reason. Block submission until corrected.
 * **Dates and times.** Offer localized typing and a calendar picker. Show and announce the effective time zone for timed events. Keep all-day values as local calendar dates. Never silently normalize a nonexistent wall time. Explain the gap. For a repeated time, offer both instants with distinct UTC offsets and require a choice. Preserve the chosen instant and zone on reopening.
-* **Editing a record.** Bind a draft to account, collection, object and base revision. Preserve incomplete edits privately on navigation, filtering and compact layout changes. Return to the same field and insertion point. Save validates and checks the current source revision. On divergence keep both versions and show Review Changes. Discard affects only the named draft. Follow [recovery exclusions](README.md#app-responsibilities) for secrets.
+* **Editing a record.** Bind a draft to account, collection, object and base revision. Preserve incomplete edits privately on navigation, filtering and compact layout changes. Return to the same field and insertion point. Save validates locally. Permit [offline edits](safety.md#working-through-an-outage). Check the source revision before a remote write. On unresolved divergence keep both versions and show Review Changes. Discard affects only the named draft. Follow [recovery exclusions](README.md#app-responsibilities) for secrets.
 
 **Rejected** — A placeholder disappears as soon as someone needs to check the expected value. Keep the label visible even when a field is full.
 
 ## Collection selection
+
+Route Delete on a selected object through [Trash and permanent loss](safety.md#trash-and-permanent-loss). Give a batch one [Undo](safety.md#undo-and-redo) entry with the number of successful changes.
 
 Lists, trees, tables and grids have one Tab stop per collection. Track focused ID, selected IDs and range anchor separately. Expose them through AT-SPI with row or cell coordinates, count, expanded state and current sort. Keep ordinary [text selection](README.md#text-selection) inside inline editors.
 

@@ -21,6 +21,7 @@ A developer building Mail should declare three related regions, the selection th
 | Commands | Stable ID, label, target, availability, shortcut and effect | One dispatch path across the global menu, toolbar, keyboard, [Actions](actions.md) and assistive technology |
 | Editing and feedback | Values, formatters, validation, operation state and remedies | Fields, compound controls, validation placement, progress, sheets, undo grouping and motion that respects user preferences |
 | [Purposeful Lifetime](README.md#purposeful-lifetime) | [Live work](workflows.md#jobs-and-partial-completion), progress, safe stop and return commands | Independent window tracking, activity registration, shell reconnection, Close and Quit coordination |
+| [Recovery](safety.md) | Reversible changes, stable IDs, retention constraints and provider guarantees | Shared Undo commands, Trash and version comparison views in LumenKit. Account services own durable sync queues, revision checks and retry budgets |
 | Continuity | Document identity, revision, serialization, privacy policy and conflict handling | View identity, independent positions, checkpoint scheduling, restoration hooks and stale-result rejection |
 
 **Last window.** Serialize close, activity completion and activation in LumenKit. Recheck both the window set and live operations after asynchronous saves and before exit. A new window cancels pending automatic exit. Once exit is committed, route a new open request exactly once to a fresh instance. Never require each app to implement this race in its window delegate.
@@ -51,9 +52,9 @@ Assess each primary workflow against the highest consecutive tier it passes. Use
 
 | Tier | Required outcome | Evidence |
 | --- | --- | --- |
-| 1 · Usable | Complete the task, correct a mistake, cancel and recover without data loss | Keyboard and pointer walkthrough, accessible focus and names, compact layout, scaling, both appearances, failure and restart |
+| 1 · Usable | Complete the task, [reverse a mistake](safety.md#a-way-back), cancel and recover without data loss | Keyboard and pointer walkthrough, accessible focus and names, compact layout, scaling, both appearances, failure and restart |
 | 2 · Integrated | Meet Tier 1 and behave consistently across the desktop | Discover commands in Actions, test window ownership, compare views, exchange supported content with another app and pass the performance checks below |
-| 3 · Resilient | Meet Tier 2 and retain intent under simultaneous changes | Repeat at scale with stale replies, interrupted work, monitor changes, assistive technology and offline services. Verify safe degradation with every optional provider unavailable |
+| 3 · Resilient | Meet Tier 2 and retain intent under simultaneous changes | Repeat at scale with [stale replies and offline services](safety.md#acceptance), interrupted work, monitor changes and assistive technology. Verify safe degradation with every optional provider unavailable |
 
 For shared controls, exercise both a native app and a second consumer. Use comparable tasks for focused utilities. A calculator can exchange a result with Editor. It needs neither a second document view nor a background queue. Optional intelligence and device pairing are never prerequisites for a tier. When offered, test their consent, cancellation and failure paths.
 

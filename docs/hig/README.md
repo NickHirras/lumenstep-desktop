@@ -1,10 +1,10 @@
 # LumenStep Human Interface Guidelines
 
-**Version 1.7 · Native Wayland desktop · Design standard**
+**Version 1.8 · Native Wayland desktop · Design standard**
 
 Open two drafts in Mail. Minimize one, switch to Editor, then come back tomorrow on a smaller screen. You should recognize the same draft by name, find the insertion point where you left it and know whether anything was sent. A desktop earns trust in that sequence.
 
-This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. The split window controls, shared window list, clipboard history, scrolling physics, desktop power commands and recovery requirements below are adoption work. Version 1.7 defines [Purposeful Lifetime](#purposeful-lifetime) and [Activities](#activities) across apps and the shell. The HIG defines the experience that the toolkit and developer tools must support. Current APIs and templates can change. HIG version numbers are independent of package releases.
+This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. The split window controls, shared window list, clipboard history, scrolling physics, desktop power commands and recovery requirements below are adoption work. Version 1.8 defines [how apps protect work](safety.md) through mistakes, outages and conflicting edits. The HIG defines the experience that the toolkit and developer tools must support. Current APIs and templates can change. HIG version numbers are independent of package releases.
 
 [Principles and motion](#1-principles-and-motion) · [Window controls](#2-window-controls) · [Dialogs](#3-dialogs-and-feedback) · [Shell](#4-shell-and-compatibility) · [Layouts](#5-app-layouts) · [Continuity](#6-save-and-resume) · [Type and symbols](#7-type-icons-and-cursors) · [Input](#8-input-and-accessibility) · [Tokens](#9-design-tokens) · [Acceptance](#acceptance-tests)
 
@@ -14,13 +14,14 @@ This is the target for new and existing native apps, the compositor and both she
 * [LumenStep Actions](actions.md) · [Selection services](actions.md#selection-services) · [Optional intelligence](actions.md#optional-intelligence) · [Open Beside](#open-beside) · [Wide windows](#wide-windows) · [Device continuity](workflows.md#continue-on-another-device)
 
 * [Controls and navigation](controls.md) · [Forms](controls.md#forms-and-records) · [Collection selection](controls.md#collection-selection) · [Tabs](controls.md#tabs-and-navigation) · [Conversations](controls.md#live-conversations-and-feeds) · [Media](controls.md#playback-and-precision-editing)
+* [Protect the work](safety.md) · [Undo](safety.md#undo-and-redo) · [Trash](safety.md#trash-and-permanent-loss) · [Version history](safety.md#version-history) · [Offline edits](safety.md#working-through-an-outage) · [Retries](safety.md#respect-the-service)
 * [Shared workflows](workflows.md) · [Jobs and retries](workflows.md#jobs-and-partial-completion) · [File commands](workflows.md#open-save-and-export) · [Print](workflows.md#print) · [Permissions](workflows.md#accounts-and-permissions) · [Outbox](workflows.md#outbox-and-delivery)
 
 **Interaction reference** · [Close and Quit](#purposeful-lifetime) · [Activities](#activities) · [Notifications](#desktop-notifications) · [History and grouping](#notification-history) · [Defaults](#defaults-and-remembered-choices) · [Stable feedback](#feedback-must-never-move-the-work) · [Other toolkits](#making-other-apps-feel-at-home) · [System menu](#global-commands) · [Login and power](#sign-in-lock-and-leave) · [Selection and right-click](#text-selection) · [Clipboard](#copy-cut-and-paste) · [Clipboard history](#clipboard-history) · [Drag and drop](#drag-and-drop) · [Scrolling](#scrolling)
 
 ## 1. Principles and motion
 
-1. **Name the thing being acted on.** Show the document, mailbox or selection in the header. “Delete 3 drafts” survives an interruption better than “Are you sure?”
+1. **Make it safe to change your mind.** Show the document, mailbox or selection in the header. Give every change [a way back](safety.md#a-way-back). Where reversal is impossible, show the exact consequence before committing. Preserve work through outages.
 2. **Keep a place for every window.** Moving, minimizing, filtering and resizing preserve identity, selection and scroll position. Close ends a window's place. Quit preserves unfinished work. [Keep an app open only while it has a window or work to do](#purposeful-lifetime).
 3. **Put authority in one place.** The app owns the command and its enabled state. The shell owns window placement. A menu, shortcut and toolbar button reach the same action.
 4. **Show the consequence at the source.** Keep the work stationary when feedback appears or disappears. A pressed control responds immediately. A failed save stays beside the document. A background event earns a notification only when someone needs to know.
@@ -132,7 +133,7 @@ A **failed send** follows [Outbox and delivery](workflows.md#outbox-and-delivery
 
 **Toast.** Draw in the window overlay layer, outside layout and scroll containers. Center it 16 units above the bottom content edge with 16 side margins and a maximum width of 360. Use the [140 ms entrance and 120 ms dismissal](#motion-has-a-destination). Coalesce related updates. Never stack toasts or replay a backlog. Pause the timer while hovered, while the toast contains focus or while the owner is inactive. Announce politely without taking focus. Never put a new action under a stationary pointer. A press and release must start and end on the same visible action. Never pass a click through an opaque toast to a hidden control. Keep the caret, focus and any sheet unobstructed. If there is no safe space, omit the toast and keep the result available at its source.
 
-For “3 messages archived” offer Undo in the toast and keep Undo in Edit after expiry. A missed toast must cost nothing. Never time out an error, required action or sole recovery path. Suppress duplicate system notifications for foreground actions.
+For “3 messages archived” offer [Undo](safety.md#undo-and-redo) in the toast and keep Undo in Edit after expiry. A missed toast must cost nothing. Never time out an error, required action or sole recovery path. Suppress duplicate system notifications for foreground actions.
 
 **Rejected** — A timed banner can disappear before someone reads it and move the next click to another target. Extending the timer leaves both problems intact.
 
@@ -432,13 +433,15 @@ Use sentence case for labels and explicit verbs for actions. Include one useful 
 
 **Automatic draft recovery is mandatory. Changing a named file on disk is a separate permission.** Never say “Saved” for a private checkpoint. Use “Draft saved locally”, “Saved”, “Sync pending” and “Couldn’t save” only for the state each describes.
 
+Use [Version History](safety.md#version-history) to recover earlier content after a successful save. Apply the [offline and reconciliation rules](safety.md#working-through-an-outage) to account data. A local save and a confirmed remote write are separate events.
+
 ### App responsibilities
 
 1. On the first edit assign an opaque stable document ID. Keep the display name independent. For untitled text, derive a temporary name from the first meaningful line, preserving “Untitled” when blank. Use a sanitized version as a Save As suggestion only.
 2. Increment a revision on each committed edit. Ordinary typing commits as entered. A [provisional gesture](controls.md#standard-controls) never enters a checkpoint, even if held beyond the deadline. Continue saving earlier committed edits during the gesture. Start a private checkpoint within **750 ms of the first uncheckpointed edit**, even during continuous typing. Serialize a consistent revision off the input path. Queue the newest revision behind a busy writer. On focus loss, tab switch, close, quit, logout and suspend request, flush pending work immediately. A crash can lose edits since the last completed write.
 3. Keep one writer per profile. Use private app state directories (0700) and files (0600). Write a new draft, sync it and its directory, then write and sync a new versioned manifest referencing completed drafts. Atomically replace the live manifest and sync its directory before collecting obsolete data. Retain the previous valid generation until commit. Record document ID, revision, source identity and version, content or recovery reference, encoding and line endings once. Store a list of [view records](#open-beside) for that document, including selection, scroll anchor, zoom, tab order and window ID. Do not serialize passwords, access tokens or private-mode contents. Disclose that local recovery is unencrypted.
 4. For user-owned files, **Auto Save to File defaults off**. [Export](workflows.md#open-save-and-export) creates a separate derivative. Check [project inputs](workflows.md#project-inputs) before rendering. Ctrl+S writes now. First save asks for a destination. Opt-in Auto Save writes eligible named files after 2 seconds idle. Verify the original is unchanged, preserve metadata and encoding, reject unsafe link replacement and lossy conversion. Use atomic local replacement. A changed, missing or inaccessible source stops automatic writes. Keep both versions and offer **Review Changes** and **Save a Copy…**. Never recreate a missing original silently.
-5. For app-owned notes and mail drafts, save locally without a switch. Sync only under the account's policy. Local success survives offline use. Reconcile by stable ID and revision. Keep conflicting copies. Never send, publish, print, run a command or resubmit a transaction during restore.
+5. For app-owned notes and mail drafts, save locally without a switch. Sync only under the account's policy. Local success survives offline use. Reconcile by stable ID and revision. Keep conflicting copies for unresolved changes. Never send, publish, print, run a command or resubmit a transaction during restore.
 6. Mark only the revision actually saved as clean. On disk full or permission failure keep the dirty mark, a persistent error and a retry or alternate destination. Apply [partial completion and retry](workflows.md#jobs-and-partial-completion) per item. A failed flush blocks voluntary quit and close until the user saves elsewhere or explicitly discards. Tell the session manager about unsaved work when possible. Never claim a forced shutdown was safe.
 
 | Intent | Result |
@@ -448,7 +451,7 @@ Use sentence case for labels and explicit verbs for actions. Include one useful 
 | Quit or log out | Flush and retain unfinished drafts, including untitled work. Remove clean closed windows from the restore set |
 | Relaunch after interruption | Read the newest valid generation, reattach unchanged sources and open newer drafts marked modified. Present orphaned drafts under Recovered with Save As. Deduplicate explicit open requests by identity |
 
-Clear recovery data only after durable save of the matching revision or explicit discard. Commit removal from the recovery manifest before acknowledging discard. Empty untouched tabs need no recovery. See [Editor recovery](../../editor/README.md#saving-and-recovery) and [Mail's composer](../../mail/LumenMail.m).
+Clear crash recovery data only after durable save of the matching revision or explicit discard. Commit removal from the recovery manifest before acknowledging discard. Empty untouched tabs need no recovery. See [Editor recovery](../../editor/README.md#saving-and-recovery) and [Mail's composer](../../mail/LumenMail.m).
 
 ### Shell responsibilities
 
@@ -658,6 +661,8 @@ Use 32 × 32 minimum pointer targets and 44 × 44 for touch controls. For coarse
 | `motion`, `time` | [milliseconds, curve key], cubic Bézier control points and integer millisecond deadlines. Reduced motion changes transitions only |
 | `notification` | Cue and list widths in logical units, cooldowns in milliseconds, ordinary history capacity in entries. `time.notification` is the visible hold |
 | `clipboard`, `drag`, `scroll` | UTF-8 byte limits, logical distances, speeds in units/s and timing in ms. Convert ms to seconds before integrating motion |
+| `recovery` | [App-managed Trash](safety.md#trash-and-permanent-loss) retention in days, prior versions per object and automatic milestone interval in minutes |
+| `retry` | [Service retry defaults](safety.md#respect-the-service) after the initial attempt, base and cap in milliseconds, lower jitter bound as a fraction |
 | `quality` | [Performance targets](native-apps.md#performance-checks) in milliseconds, percent and MiB. These are test thresholds, independent of animation durations |
 | `media` | Playback seek step in milliseconds. Precision edits use project frames |
 | `zoom` | Unitless scale factors. 1 is actual size. The canvas minimum governs manual zoom with the [Fit exception](#zoom-without-losing-the-point) |
@@ -676,6 +681,7 @@ Use fictional data on private displays. Apply the [quality tiers](native-apps.md
 | Close Music during playback and a project during two builds. Open Super+N, clear history, pause Music and finish one build. Reopen the project as the second finishes | Work stays controllable without windows or new alerts. Music exits with position saved. The remaining build keeps its badge. The reopened project survives completion with no duplicate job |
 | Quit a windowless, nonresumable export from the dock. Cancel, then repeat and confirm. Repeat with a failed stop and a restarted panel | One review names the loss. Cancel preserves progress. Exit waits for confirmation. Failure stays actionable. Reconnection restores each live control once |
 | Close Mail with sync enabled, then close a foreign client that stays in the tray | Neither owns focus or a window underline. Mail UI exits. Sync continues without sending recovered drafts. The foreign client retains its own controls |
+| Run the [recovery and offline scenarios](safety.md#acceptance) | Recover after notice expiry and restart. Preserve newer edits. Observe request counts and deadlines. No silent loss or duplicate effect |
 | Run the [Actions scenarios](actions.md#acceptance), [device handoff checks](workflows.md#continue-on-another-device) and [native authoring exercise](native-apps.md#what-projectcenter-must-make-easy) | Scope, authorization and keyboard paths hold across both shells. Unavailable optional services never block local tasks |
 | Resize Mail and Settings from 320 to 3440 units at 100% and 200% text. Repeat with RTL. Compare Terminal | The reading column follows the measured 72-character target. Settings fields stay within 720 units. Terminal preserves its own columns. No lost caret or selection |
 | Open a report beside itself. Edit the end, undo from the beginning, then edit again. Restart, close one view, then the last. Repeat on a too-narrow output | Two independent anchors, one writer, one recovery record and a single dirty decision on final close. The narrow pair becomes tabs |
