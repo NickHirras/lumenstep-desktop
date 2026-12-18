@@ -34,7 +34,7 @@ helper_bin=build/store/lumen-store-helper
 if [[ ! -x "$app_bin" || ! -x "$helper_bin" ]]; then
     needs_build=1
 else
-    for dep in store/build.sh store/lumen-store-helper.c store/*.h store/*.m kit/LumenKit.h; do
+    for dep in store/build.sh store/lumen-store-helper.c store/*.h store/*.m kit/*.h kit/*.inc; do
         if [[ "$dep" -nt "$app_bin" || "$dep" -nt "$helper_bin" ]]; then
             needs_build=1
             break

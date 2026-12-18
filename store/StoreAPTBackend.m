@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "StoreAPTBackend.h"
+#import "StorePlan.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -129,7 +130,43 @@ static NSString *makeStringFromBytes(const char *p, size_t len) {
     return s ?: @"";
 }
 
-static void parseAptSimulation(NSString *output, StoreTransactionPreview *preview) {
+static NSString *fileDigest(NSString *path, off_t limit) {
+    struct stat st;
+    if (![path isAbsolutePath] || lstat([path fileSystemRepresentation], &st) ||
+        !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > limit) return nil;
+    StoreTaskResult *r = [StoreTaskResult runExecutable:@"/usr/bin/sha256sum"
+        arguments:[NSArray arrayWithObjects:@"--", path, nil]];
+    NSString *sum = [r stdoutString];
+    if ([r status] || [sum length] < 64 || [sum hasPrefix:@"\\"]) return nil;
+    return [sum substringToIndex:64];
+}
+
+static NSString *sourcePath(NSString *repo) {
+    return [NSString stringWithFormat:@"/etc/apt/sources.list.d/lumen-store-%@.sources", repo];
+}
+
+static StoreTaskResult *simulation(NSString *action, NSString *target) {
+    NSMutableArray *args = [NSMutableArray arrayWithObjects:@"-s", @"--no-show-upgraded",
+        @"-o", @"APT::Get::AllowUnauthenticated=false",
+        @"-o", @"Acquire::AllowInsecureRepositories=false",
+        @"-o", @"Acquire::AllowDowngradeToInsecureRepositories=false", nil];
+    if ([action isEqual:@"upgrade-pkg"]) [args addObject:@"--only-upgrade"];
+    [args addObject:[action isEqual:@"remove-pkg"] ? @"remove" : @"install"];
+    [args addObject:@"--"];
+    [args addObject:target];
+    return [StoreTaskResult runExecutable:@"/usr/bin/apt-get" arguments:args];
+}
+
+static NSString *planRecords(NSString *output) {
+    NSMutableString *plan = [NSMutableString string];
+    for (NSString *line in [output componentsSeparatedByString:@"\n"])
+        if (store_plan_record([line UTF8String])) [plan appendFormat:@"%@\n", line];
+    return plan;
+}
+
+static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview *preview) {
+    NSString *output = [result combinedOutput];
+    [preview setPlan:planRecords([result stdoutString])];
     NSMutableArray *installs = [NSMutableArray array];
     NSMutableArray *upgrades = [NSMutableArray array];
     NSMutableArray *removes = [NSMutableArray array];
@@ -156,7 +193,7 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
                     [installs addObject:rest];
                 }
             }
-        } else if ([line hasPrefix:@"Remv "]) {
+        } else if ([line hasPrefix:@"Remv "] || [line hasPrefix:@"Purg "]) {
             NSString *rest = [line substringFromIndex:5];
             if ([rest length]) [removes addObject:rest];
         } else if ([line hasPrefix:@"Need to get "]) {
@@ -173,6 +210,14 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
     [preview setDownloadSummary:downloadLine];
     [preview setDiskSummary:diskLine];
     [preview setRawOutput:output];
+    if ([result status] || [errors count]) {
+        if (![errors count]) [errors addObject:[output length] ? output : @"APT could not calculate a plan. Reload the catalog."];
+    } else if (!([installs count] + [removes count] + [upgrades count])) {
+        [errors addObject:@"APT proposed no package changes. Reload the catalog and check the installed version."];
+    } else if ([[preview plan] lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > STORE_PLAN_LIMIT) {
+        [errors addObject:@"This plan is too large to review safely here. Ask your administrator to review it in APT."];
+    }
+    [preview setOk:![errors count]];
     if ([errors count]) {
         [preview setErrorMessage:[errors componentsJoinedByString:@"\n"]];
     }
@@ -341,7 +386,7 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
             NSArray *cols = [line componentsSeparatedByString:@"\t"];
             if ([cols count] < 9) continue;
             NSString *statusStr = [cols objectAtIndex:2];
-            if ([statusStr rangeOfString:@"installed"].location == NSNotFound) continue;
+            if (![statusStr hasSuffix:@" ok installed"]) continue;
             NSString *pkgName = [cols objectAtIndex:0];
             if (![pkgName length]) continue;
 
@@ -500,12 +545,26 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
                     NSString *pkgName = [parts objectAtIndex:0];
                     StorePackage *pkg = [byName objectForKey:pkgName];
                     if (pkg && [pkg isInstalled]) {
+                        NSRange start = [raw rangeOfString:@" ("];
+                        if (start.location != NSNotFound) {
+                            NSString *candidate = [[[raw substringFromIndex:NSMaxRange(start)]
+                                componentsSeparatedByString:@" "] firstObject];
+                            if ([candidate length]) [pkg setVersion:candidate];
+                        }
                         [pkg setUpgradable:YES];
                         upgradableCount++;
                     }
                 }
             }
         }
+    }
+
+    if ([dpkgRes status] || ![availData length] || [upRes status]) {
+        NSString *reason = [dpkgRes status] ? @"Could not read installed packages." :
+            (![availData length] ? @"No package indexes available." : @"Could not check for upgrades.");
+        [self performSelectorOnMainThread:@selector(catalogFailed:) withObject:reason waitUntilDone:NO];
+        [pool drain];
+        return;
     }
 
     // 4. Read configured APT repositories.
@@ -530,23 +589,27 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
     [pool drain];
 }
 
+- (void)catalogFailed:(NSString *)reason { [delegate backend:self didFailCatalog:reason]; }
+
 - (void)deliverCatalog:(NSDictionary *)catalog {
     [delegate backend:self didLoadCatalog:catalog];
 }
 
 // --- Package Details (Async) ---
 
-- (void)loadDetailsForPackageAsync:(NSString *)pkgName {
+- (void)loadDetailsForPackageAsync:(NSString *)pkgName generation:(NSInteger)gen {
     if (![StoreValidators isValidPackageName:pkgName]) return;
-    [NSThread detachNewThreadSelector:@selector(loadDetailsWorker:) toTarget:self withObject:[[pkgName copy] autorelease]];
+    [NSThread detachNewThreadSelector:@selector(loadDetailsWorker:) toTarget:self withObject:[NSArray arrayWithObjects:pkgName, [NSNumber numberWithInteger:gen], nil]];
 }
 
-- (void)loadDetailsWorker:(NSString *)pkgName {
+- (void)loadDetailsWorker:(NSArray *)request {
+    NSString *pkgName = [request firstObject];
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     StoreTaskResult *res = [StoreTaskResult runExecutable:@"/usr/bin/apt-cache"
         arguments:[NSArray arrayWithObjects:@"show", @"--", pkgName, nil]];
     NSMutableDictionary *info = [NSMutableDictionary dictionary];
     [info setObject:pkgName forKey:@"package"];
+    [info setObject:[request lastObject] forKey:@"generation"];
 
     if ([res status] == 0) {
         NSString *out = [res stdoutString];
@@ -599,7 +662,7 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
 }
 
 - (void)deliverDetails:(NSDictionary *)info {
-    [delegate backend:self didLoadDetails:info forPackage:[info objectForKey:@"package"]];
+    [delegate backend:self didLoadDetails:info forPackage:[info objectForKey:@"package"] generation:[[info objectForKey:@"generation"] integerValue]];
 }
 
 // --- Debian Screenshots (Async + Cached) ---
@@ -794,6 +857,13 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
         return;
     }
 
+    NSString *digest = fileDigest(realPath, 512LL << 20);
+    if (!digest) {
+        [payload setObject:@"Choose a readable .deb file up to 512 MiB." forKey:@"error"];
+        [self performSelectorOnMainThread:@selector(deliverLocalDeb:) withObject:payload waitUntilDone:NO];
+        [pool drain];
+        return;
+    }
     StoreTaskResult *fieldRes = [StoreTaskResult runExecutable:@"/usr/bin/dpkg-deb"
         arguments:[NSArray arrayWithObjects:@"--field", @"--", realPath, nil]];
     if ([fieldRes status] != 0) {
@@ -858,15 +928,11 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
     [preview setTargetName:[pkg name]];
     [preview setTargetPath:realPath];
 
-    StoreTaskResult *simRes = [StoreTaskResult runExecutable:@"/usr/bin/apt-get"
-        arguments:[NSArray arrayWithObjects:
-            @"-s", @"--no-show-upgraded",
-            @"-o", @"APT::Get::AllowUnauthenticated=false",
-            @"install", @"--", realPath, nil]];
-    parseAptSimulation([simRes combinedOutput], preview);
-    [preview setOk:([simRes status] == 0)];
-    if ([simRes status] != 0 && ![[preview errorMessage] length]) {
-        [preview setErrorMessage:[simRes combinedOutput]];
+    [preview setDigest:digest];
+    parseAptSimulation(simulation([preview action], realPath), preview);
+    if (![digest isEqual:fileDigest(realPath, 512LL << 20)]) {
+        [preview setOk:NO];
+        [preview setErrorMessage:@"The archive changed during inspection. Open the file again."];
     }
 
     [payload setObject:pkg forKey:@"package"];
@@ -910,32 +976,12 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
         return;
     }
 
-    NSArray *args = nil;
-    if ([action isEqual:@"install-pkg"]) {
-        [preview setTitle:[NSString stringWithFormat:@"Install %@", pkgName]];
-        args = [NSArray arrayWithObjects:@"-s", @"--no-show-upgraded",
-                @"-o", @"APT::Get::AllowUnauthenticated=false", @"install", @"--", pkgName, nil];
-    } else if ([action isEqual:@"upgrade-pkg"]) {
-        [preview setTitle:[NSString stringWithFormat:@"Upgrade %@", pkgName]];
-        args = [NSArray arrayWithObjects:@"-s", @"--no-show-upgraded", @"--only-upgrade",
-                @"-o", @"APT::Get::AllowUnauthenticated=false", @"install", @"--", pkgName, nil];
-    } else if ([action isEqual:@"remove-pkg"]) {
-        [preview setTitle:[NSString stringWithFormat:@"Remove %@", pkgName]];
-        args = [NSArray arrayWithObjects:@"-s", @"--no-show-upgraded", @"remove", @"--", pkgName, nil];
-    } else {
-        [preview setOk:NO];
-        [preview setErrorMessage:@"Unsupported package action."];
-        [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
-        [pool drain];
-        return;
-    }
-
-    StoreTaskResult *sim = [StoreTaskResult runExecutable:@"/usr/bin/apt-get" arguments:args];
-    parseAptSimulation([sim combinedOutput], preview);
-    [preview setOk:([sim status] == 0)];
-    if ([sim status] != 0 && ![[preview errorMessage] length]) {
-        [preview setErrorMessage:[sim combinedOutput]];
-    }
+    NSString *verb = [action isEqual:@"install-pkg"] ? @"Install" :
+        [action isEqual:@"upgrade-pkg"] ? @"Update" : [action isEqual:@"remove-pkg"] ? @"Remove" : nil;
+    if (verb) {
+        [preview setTitle:[NSString stringWithFormat:@"%@ %@", verb, pkgName]];
+        parseAptSimulation(simulation(action, pkgName), preview);
+    } else [preview setErrorMessage:@"Unsupported package action."];
 
     [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
     [pool drain];
@@ -973,6 +1019,7 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
     [preview setRepoKeyringPath:keyring];
 
     NSString *normCSV = nil;
+    NSString *digest = fileDigest(keyring, 1 << 20);
     if (![StoreValidators isValidRepoId:repoId]) {
         [preview setOk:NO];
         [preview setErrorMessage:@"Repository ID must be 2–48 lowercase letters, digits, or hyphens."];
@@ -987,20 +1034,21 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
     } else if (![StoreValidators isValidComponents:components normalizedCSV:&normCSV]) {
         [preview setOk:NO];
         [preview setErrorMessage:@"Specify one or more valid components (e.g. main or main contrib)."];
-    } else if (![keyring length] || ![keyring hasPrefix:@"/"]) {
+    } else if (!digest) {
         [preview setOk:NO];
         [preview setErrorMessage:@"A signing OpenPGP keyring file (.gpg or .asc) is required. Unauthenticated repositories are not permitted."];
     } else {
+        [preview setDigest:digest];
         [preview setRepoComponents:normCSV];
         StoreTaskResult *gpgRes = [StoreTaskResult runExecutable:@"/usr/bin/gpg"
             arguments:[NSArray arrayWithObjects:@"--batch", @"--no-tty", @"--show-keys", @"--with-fingerprint", keyring, nil]];
-        if ([gpgRes status] != 0 || [[gpgRes stdoutString] rangeOfString:@"pub "].location == NSNotFound) {
+        if (![[preview digest] isEqual:fileDigest(keyring, 1 << 20)] || [gpgRes status] != 0 || [[gpgRes stdoutString] rangeOfString:@"pub "].location == NSNotFound) {
             [preview setOk:NO];
             [preview setErrorMessage:@"Selected keyring file does not contain a valid OpenPGP public key."];
         } else {
             [preview setKeySummary:trimWhitespace([gpgRes stdoutString])];
             [preview setRawOutput:[NSString stringWithFormat:
-                @"Will install verified keyring to /etc/apt/keyrings/lumen-store-%@.gpg\n"
+                @"Will install the selected keyring to /etc/apt/keyrings/lumen-store-%@.gpg\n"
                 @"Will write Deb822 source /etc/apt/sources.list.d/lumen-store-%@.sources\n"
                 @"URIs: %@\nSuites: %@\nComponents: %@\n\nKeyring details:\n%@",
                 repoId, repoId, uri, suite, normCSV, [preview keySummary]]];
@@ -1017,19 +1065,58 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
 }
 
 - (void)previewRemoveRepoAsync:(NSString *)repoId {
+    [NSThread detachNewThreadSelector:@selector(removeWorker:) toTarget:self withObject:repoId];
+}
+
+- (void)removeWorker:(NSString *)repoId {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
     StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
     [preview setAction:@"remove-repo"];
     [preview setRepoId:repoId];
     [preview setTitle:[NSString stringWithFormat:@"Remove repository %@", repoId]];
-    if ([StoreValidators isValidRepoId:repoId]) {
-        [preview setOk:YES];
+    if ([StoreValidators isValidRepoId:repoId])
+        [preview setDigest:fileDigest(sourcePath(repoId), 1 << 20)];
+    if ([preview digest]) {
+        NSString *source = [NSString stringWithContentsOfFile:sourcePath(repoId)
+            encoding:NSUTF8StringEncoding error:NULL];
+        [preview setRepoURI:source];
+        [preview setOk:[source length] && [[preview digest] isEqual:fileDigest(sourcePath(repoId), 1 << 20)]];
+        if (![preview isOk]) [preview setErrorMessage:@"Source changed. Reload the catalog."];
         [preview setRawOutput:[NSString stringWithFormat:
             @"Will remove /etc/apt/sources.list.d/lumen-store-%@.sources and its keyring, then refresh APT.", repoId]];
     } else {
         [preview setOk:NO];
         [preview setErrorMessage:@"Invalid repository identifier."];
     }
-    [self deliverPreview:preview];
+    [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
+    [pool drain];
+}
+
+- (void)checkTransactionAsync:(StoreTransactionPreview *)preview {
+    [NSThread detachNewThreadSelector:@selector(checkWorker:) toTarget:self withObject:preview];
+}
+
+- (void)checkWorker:(StoreTransactionPreview *)preview {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSString *action = [preview action];
+    BOOL current = [preview isOk];
+    if ([action isEqual:@"add-repo"] || [action isEqual:@"remove-repo"]) {
+        NSString *path = [action isEqual:@"add-repo"] ? [preview repoKeyringPath] : sourcePath([preview repoId]);
+        current &= [[preview digest] isEqual:fileDigest(path, 1 << 20)];
+    } else {
+        BOOL local = [action isEqual:@"install-deb"];
+        if (local) current &= [[preview digest] isEqual:fileDigest([preview targetPath], 512LL << 20)];
+        if (current) {
+            StoreTaskResult *sim = simulation(action, local ? [preview targetPath] : [preview targetName]);
+            current = ![sim status] && [[preview plan] isEqual:planRecords([sim stdoutString])];
+        }
+    }
+    [self performSelectorOnMainThread:@selector(checked:) withObject:
+        [NSArray arrayWithObjects:preview, [NSNumber numberWithBool:current], nil] waitUntilDone:NO];
+    [pool drain];
+}
+- (void)checked:(NSArray *)result {
+    [delegate backend:self checked:[result firstObject] current:[[result lastObject] boolValue]];
 }
 
 // --- Privileged Execution (Scoped Helper Boundary) ---
@@ -1065,6 +1152,8 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
         [helperArgs addObject:@"refresh"];
     }
 
+    if ([preview digest]) [helperArgs addObject:[preview digest]];
+    if ([preview plan]) [helperArgs addObject:[preview plan]];
     NSString *execPath = nil;
     NSMutableArray *execArgs = [NSMutableArray array];
 
@@ -1072,7 +1161,9 @@ static void parseAptSimulation(NSString *output, StoreTransactionPreview *previe
     // 1. Inside a disposable container already running as UID 0, invoke scoped helper directly.
     // 2. On an unprivileged desktop session, invoke through Polkit (pkexec).
     // Never invoke sudo or bypass Polkit.
-    if (geteuid() == 0) {
+    if (getenv("LUMEN_STORE_PREVIEW") || ![preview isOk]) {
+        [helperArgs removeAllObjects];
+    } else if (geteuid() == 0) {
         execPath = helperPath;
         [execArgs addObjectsFromArray:helperArgs];
     } else if ([[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/bin/pkexec"]) {

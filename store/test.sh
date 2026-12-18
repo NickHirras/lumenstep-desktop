@@ -78,6 +78,11 @@ unset GNUPGHOME
 
 echo "=== [2/4] Verifying scoped privilege helper security boundaries ==="
 helper=/usr/libexec/lumen-store-helper
+digest() { sha256sum -- "$1" | cut -d' ' -f1; }
+review_plan() {
+    LC_ALL=C.UTF-8 apt-get -s --no-show-upgraded "$1" -- "$2" | grep -E '^(Inst|Remv|Conf|Purg) '
+}
+key_digest=$(digest "$work/fixture-repo.asc")
 
 # Check policy status
 "$helper" check-policy | grep -q 'OK '
@@ -90,24 +95,24 @@ fi
 
 # Reject invalid package names / shell injection attempts
 for bad in ';id' '../etc/passwd' 'foo bar' '-oAPT::Get::AllowUnauthenticated=true' 'UPPER' 'a'; do
-    if "$helper" install-pkg "$bad" 2>/dev/null; then
+    if "$helper" install-pkg "$bad" "invalid plan" 2>/dev/null; then
         echo "FAIL: helper accepted bad package name: $bad" >&2
         exit 1
     fi
 done
 
 # Reject HTTP (non-HTTPS) repos, file:// when marker absent, invalid keys, and non-.deb files
-if "$helper" add-repo badhttp "http://example.invalid/debian" trixie main "$work/fixture-repo.asc" 2>/dev/null; then
+if "$helper" add-repo badhttp "http://example.invalid/debian" trixie main "$work/fixture-repo.asc" "$key_digest" 2>/dev/null; then
     echo "FAIL: helper accepted insecure http:// repository" >&2; exit 1
 fi
-if "$helper" add-repo badfile "file://$work/repo" trixie main "$work/fixture-repo.asc" 2>/dev/null; then
+if "$helper" add-repo badfile "file://$work/repo" trixie main "$work/fixture-repo.asc" "$key_digest" 2>/dev/null; then
     echo "FAIL: helper accepted file:// repo without root marker" >&2; exit 1
 fi
 echo "not a gpg key" > "$work/fake.gpg"
-if "$helper" add-repo badkey "https://example.invalid/debian" trixie main "$work/fake.gpg" 2>/dev/null; then
+if "$helper" add-repo badkey "https://example.invalid/debian" trixie main "$work/fake.gpg" "$(digest "$work/fake.gpg")" 2>/dev/null; then
     echo "FAIL: helper accepted non-OpenPGP keyring file" >&2; exit 1
 fi
-if "$helper" install-deb "$work/fake.gpg" 2>/dev/null; then
+if "$helper" install-deb "$work/fake.gpg" "$(digest "$work/fake.gpg")" "invalid plan" 2>/dev/null; then
     echo "FAIL: helper accepted non-.deb file" >&2; exit 1
 fi
 
@@ -117,15 +122,15 @@ touch /etc/lumen-store/allow-file-repos
 chmod 644 /etc/lumen-store/allow-file-repos
 
 # Unsigned repo MUST fail and roll back cleanly!
-if "$helper" add-repo unsigned-test "file://$work/badrepo" trixie main "$work/fixture-repo.asc" 2>>helper-tests.log; then
+if "$helper" add-repo unsigned-test "file://$work/badrepo" trixie main "$work/fixture-repo.asc" "$key_digest" 2>>helper-tests.log; then
     echo "FAIL: helper accepted unsigned repository" >&2; exit 1
 fi
 test ! -e /etc/apt/sources.list.d/lumen-store-unsigned-test.sources
 test ! -e /etc/apt/keyrings/lumen-store-unsigned-test.gpg
 
 # Signed fixture repo MUST succeed, expose lumen-repo-widget, install & remove it, and remove repo cleanly!
-"$helper" add-repo fixture-repo "file://$work/repo" trixie main "$work/fixture-repo.asc" >>helper-tests.log 2>&1
-if "$helper" add-repo fixture-repo "file://$work/badrepo" trixie main "$work/fixture-repo.asc" 2>>helper-tests.log; then
+"$helper" add-repo fixture-repo "file://$work/repo" trixie main "$work/fixture-repo.asc" "$key_digest" >>helper-tests.log 2>&1
+if "$helper" add-repo fixture-repo "file://$work/badrepo" trixie main "$work/fixture-repo.asc" "$key_digest" 2>>helper-tests.log; then
     echo "Duplicate repository ID was accepted" >&2; exit 1
 fi
 test -f /etc/apt/sources.list.d/lumen-store-fixture-repo.sources
@@ -134,9 +139,14 @@ grep -Fq 'Signed-By: /etc/apt/keyrings/lumen-store-fixture-repo.gpg' /etc/apt/so
 ! grep -qi 'trusted' /etc/apt/sources.list.d/lumen-store-fixture-repo.sources
 apt-cache show lumen-repo-widget | grep -Fq 'Package: lumen-repo-widget'
 
-"$helper" install-pkg lumen-repo-widget >>helper-tests.log 2>&1
+if "$helper" install-pkg lumen-repo-widget "stale plan" 2>>helper-tests.log; then
+    echo "Stale simulation was accepted" >&2; exit 1
+else
+    test "$?" = 42
+fi
+"$helper" install-pkg lumen-repo-widget "$(review_plan install lumen-repo-widget)"$'\n' >>helper-tests.log 2>&1
 dpkg-query -W -f='${Status}\n' lumen-repo-widget | grep -Fq 'install ok installed'
-"$helper" remove-pkg lumen-repo-widget >>helper-tests.log 2>&1
+"$helper" remove-pkg lumen-repo-widget "$(review_plan remove lumen-repo-widget)"$'\n' >>helper-tests.log 2>&1
 ! dpkg-query -W -f='${Status}\n' lumen-repo-widget 2>/dev/null | grep -Fq 'install ok installed'
 
 echo "Helper security & signed-repo transaction tests PASSED."
@@ -166,20 +176,16 @@ test "${total_pkgs:-0}" -gt 50000
 sleep 0.5
 import -window "$win" main.png
 
-click() {
-    xdotool mousemove --window "$win" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .35
-}
 
 # Search for 'gimp' in the search field
-click 740 32
+xdotool key alt+f
 xdotool type --delay 55 'gimp'
-xdotool key Return
 sleep 0.8
 grep -Fq 'Store: search=<gimp>' run.log
 import -window "$win" search.png
 
 # Open first search result (GIMP detail page) & wait for live screenshots.debian.net fetch
-click 420 180
+xdotool key Return
 for _ in $(seq 1 40); do
     if grep -Fq 'Store: screenshots pkg=gimp' run.log; then break; fi
     sleep 0.35
@@ -189,8 +195,8 @@ grep -Fq 'Store: screenshots pkg=gimp' run.log
 sleep 0.5
 import -window "$win" detail.png
 
-# Click third live screenshot thumbnail (landscape) to open full-size Screenshot Lightbox window
-click 960 370
+# Tab through the review command to the first available screenshot.
+xdotool key Tab Tab space
 lwin=$(timeout 10 xdotool search --sync --onlyvisible --name 'GIMP .*Screenshot' | head -1)
 xdotool windowfocus "$lwin" sleep 1.0
 import -window "$lwin" lightbox.png
@@ -198,8 +204,8 @@ import -window "$lwin" lightbox.png
 xdotool mousemove --window "$lwin" 774 548 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .3
 xdotool windowfocus "$win" sleep .3
 
-# Navigate to Repositories view via sidebar (row 10: index 10 -> y = 16 + 76 + 8*34 + 36 + 2*34 = 468)
-click 96 482
+# Navigate to Repositories through the Browse menu
+xdotool key alt+k
 sleep 0.5
 grep -Fq 'Store: view=Repositories' run.log
 import -window "$win" repositories.png
@@ -222,15 +228,17 @@ grep -Fq 'Store: local-deb pkg=lumen-fixture-demo ok=1' run-deb.log
 sleep 0.5
 import -window "$win" localdeb.png
 
-# Click "Preview & Install .deb" button (right side of Package Inspector card: x ~ 1055, y ~ 310)
-xdotool mousemove --window "$win" 1055 310 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep 0.6
-cwin=$(timeout 10 xdotool search --sync --onlyvisible --name '^Confirm System Change$' | head -1)
-xdotool windowfocus "$cwin" sleep .4
+# Wait for the catalog too. The initial review must have a current snapshot.
+for _ in $(seq 1 60); do
+    if grep -Fq 'catalog-loaded total=' run-deb.log; then break; fi
+    sleep .25
+done
+xdotool key Tab space
+sleep .6
 grep -Fq 'Store: preview-ready action=install-deb' run-deb.log
-import -window "$cwin" confirm.png
-
-# Click "Confirm & Apply" (in confirm window 560x420: non-flipped y=20..56 => from top y=364..400, x=416..536 => click 476 382)
-xdotool mousemove --window "$cwin" 476 382 sleep .08 mousedown 1 sleep .08 mouseup 1
+import -window "$win" confirm.png
+# Return and Escape both cancel. Only a deliberate choice applies the plan.
+xdotool key Tab space
 for _ in $(seq 1 60); do
     if grep -Fq 'Store: transaction-done action=install-deb status=0' run-deb.log; then break; fi
     sleep 0.35
@@ -242,7 +250,7 @@ dpkg-query -W -f='${Status}\n' lumen-fixture-demo | grep -Fq 'install ok install
 test -f /usr/share/lumen-fixture-demo/README.txt
 
 # Cleanly remove fixture repo via helper as final check
-"$helper" remove-repo fixture-repo >>helper-tests.log 2>&1
+"$helper" remove-repo fixture-repo "$(digest /etc/apt/sources.list.d/lumen-store-fixture-repo.sources)" >>helper-tests.log 2>&1
 test ! -e /etc/apt/sources.list.d/lumen-store-fixture-repo.sources
 test ! -e /etc/apt/keyrings/lumen-store-fixture-repo.gpg
 

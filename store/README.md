@@ -1,19 +1,36 @@
 # Lumen Store
 
-Lumen Store is an Objective-C AppKit application built with LumenKit. It reads the current system’s APT indexes, installed packages and available upgrades. The catalog reflects the Debian image used for the session. It has no access to host APT configuration.
+Store browses Debian’s cached APT indexes. The installed desktop uses the actual system catalog. Preview and the nested desktop show simulations. The standalone Podman launcher uses the container’s catalog.
 
-Installed app details offer **Open** alongside **Remove**. Store uses GIO to launch an application desktop entry from the installed Debian package, with direct executable fallbacks for GWorkspace, SimpleAgenda, GNUMail, FeatherPad and Mousepad.
+## Browse and review
+
+- Select **Discover**, a category, **Installed** (Ctrl+9) or **Updates** (Ctrl+0). At compact widths choose **Browse** to reach the sidebar. Use the arrow keys to move through packages and Return to open one. Ctrl+F searches all packages. Use **All**, **Installed** or **Available** to narrow the results. Back or Escape returns to the results. Clearing the query restores the previous selection, filter and scroll position.
+- **Reload** (Ctrl+R) rereads local indexes. It does not contact repositories. Updates reflect the last successful APT index refresh. Check the installed and proposed versions before choosing **Review Update…**. Installed applications with desktop entries have **Open**. Store uses GIO with direct executable fallbacks for GWorkspace, SimpleAgenda, GNUMail, FeatherPad and Mousepad.
+- **Open Local Package…** (Ctrl+O) or drop one .deb from Files. Inspection reads metadata, the first 30 archive entries and an APT simulation. The checksum identifies the reviewed bytes. It cannot tell you who made the file.
+- **Repositories** (Ctrl+K) lists configured sources. Check the URL, suite, components and signing key before adding one. Verify the fingerprint through a separate trusted channel. A valid signature alone cannot establish publisher identity. Store can remove only its own sources. Removing a source leaves installed packages in place and may stop updates.
+- The review lists the scope and proposed changes, including dependency removals. Return, Escape and closing the owner cancel the decision. Tab to the intended action and press Space to confirm. **On the installed desktop, administrator authorization applies changes for everyone.** Package scripts can run as root. Adding or removing a repository refreshes APT.
+
+**Window → Activity** shows the current operation or last result. Cancel during inspection, simulation or rechecking prevents dispatch. The read finishes before cancellation is acknowledged. During authorization, use the system prompt to decline. After dispatch Store cannot safely stop APT. Closing the main window keeps Activity available. **Show Store** returns to the same job. Quit waits for a canceled check or declines while APT may still be running.
+
+If a change is interrupted, check Installed, Repositories and the available log. Ask an administrator to verify APT state if needed. Choose **Reload Catalog** in Activity before requesting another review. Reload never resubmits a transaction. A private, unencrypted record in `$XDG_STATE_HOME/lumenstep/store/result.plist` (default `~/.local/state`) retains the operation title and unresolved status across restarts. Logs, key contents, package files and authorization data stay out of this record.
 
 ## Try it
 
-- Run `./lumen desktop-native` and open Store from the last dock icon. The offline session supports browsing, search and package previews. Drag Fieldwork.deb from Files → Assets onto Store to inspect a documentation package.
-- Run `./lumen store -Package gimp` from X11 or XWayland for a live [Debian Screenshots](https://screenshots.debian.net/) gallery. Select an image to enlarge it. `bash store/run live-offline` disables the network.
+- Run `./lumen desktop-native`, open Store and drag Fieldwork.deb from Files → Assets. The demo is offline.
+- Run `./lumen store -Package gimp` from X11 or XWayland for the live [Debian Screenshots](https://screenshots.debian.net/) gallery. Select an image to enlarge it. `bash store/run live-offline` disables the network.
 - Run `./lumen store ./example.deb` to mount one selected package read-only. The standalone container cannot resolve arbitrary file paths dragged from the host.
-- Run `./lumen store-sandbox` to apply changes after reviewing the confirmation dialog. This requires rootless Podman. It starts Store as root inside a fresh disposable container. Installed software and repository changes disappear when the window closes. Only use trusted packages and repositories. Maintainer scripts can run with container root privileges, network access and access to the X display.
-- For a repository, run `./lumen store-sandbox --keyring ./vendor.asc`, open Repositories and enter the HTTPS URL, suite, components and `/tmp/signing-key.asc`. Binary keyrings use the `.gpg` extension. Verify the key fingerprint independently. Store checks the key format and APT checks the repository signature. Neither establishes the publisher’s identity.
+- `./lumen store-sandbox` starts Store as root in a disposable rootless Podman container. Use only trusted sources. Maintainer scripts can access the network and X display. Container changes disappear when the session ends. To try a repository, pass `--keyring ./vendor.asc` and choose `/tmp/signing-key.asc` in the form. Binary keyrings use .gpg.
 
-## Implementation and tests
+## Transaction boundary
 
-The app uses `apt-get -s` to preview package operations. Changes go through a separate C helper. Repository additions write Deb822 sources with an explicit Signed-By key and roll back the new files on update failure. The included Polkit policy is experimental. The Debian `lumenstep-store` package installs the helper and policy. In the normal login, confirmed transactions use pkexec and affect the actual system. The transaction sandbox and tests invoke the helper directly inside the container.
+The app runs read-only checks as the session user and compares APT action records again before dispatch. The installed package supplies a scoped C helper and polkit policy. Store uses pkexec on the desktop. Only the already-root container path runs the helper directly. Preview blocks dispatch in both the UI and backend.
 
-`./lumen store-test` uses Xvfb, real Debian package indexes, live HTTPS screenshots, a temporary signed repository and two documentation-only packages. It checks rejection of unsigned repositories, adds and removes a source, installs and removes a repository package and confirms a local installation through the GUI. Screenshots and logs go to `build/store/`. `./lumen drag-test` separately exercises the native Wayland drop from GWorkspace without installing the package.
+The helper re-simulates with a fixed environment after authorization and compares every installation, removal, purge and configuration record. It pins the requested catalog install or upgrade version and passes `--no-remove` when review contained no removals. It checks selected .deb and keyring files against their reviewed SHA-256 hashes on private copies before use. Source removal checks the reviewed Deb822 file. Additions use Signed-By and attempt rollback if APT refresh fails. Deploy Store and its matching helper together.
+
+**Concurrency limit.** The final simulation and apply are separate APT invocations. Another writer can change dependencies or source state in the gap before APT acquires its locks. The version pin and removal guard reduce this risk. Avoid concurrent package operations. Store does not claim atomic execution or automatic rollback of package scripts.
+
+## Tests
+
+Run `bash store/offline-test` from /work inside an isolated, network-disabled rootless Podman development container with a private Xvfb display, the built Lumen theme, Store and kit sources, cached Debian indexes and writable build/store. The test builds the production app and helper, a read-only plan comparison probe and a separate AppKit probe that intercepts dispatch. It checks stale files, version pins, removal constraints, cancellation, activity lifetime, duplicate completion, private recovery, keyboard and pointer navigation, compact layout and dark mode with 200% text and reduced motion. Screenshots and logs go to build/store.
+
+`./lumen store-test` is a separate integration suite with live HTTPS screenshots, a temporary signed repository and real container package changes. `./lumen drag-test` exercises the native Wayland drop from Files without installation.

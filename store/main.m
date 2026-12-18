@@ -18,7 +18,11 @@
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
     return [controller application:app openFile:filename];
 }
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    return [controller requestQuit];
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)flag {
+    [controller reopen:nil];
     return YES;
 }
 @end

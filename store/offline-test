@@ -1,0 +1,167 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run inside a disposable, network-disabled test container with a private Xvfb.
+set -euo pipefail
+test -f /run/.containerenv
+export LUMEN_STORE_OFFLINE=1 LUMEN_STORE_TEST=1 LUMEN_STORE_PREVIEW=1
+export XDG_RUNTIME_DIR=/tmp XDG_STATE_HOME=/tmp/store-state HOME=/tmp
+export LUMEN_STORE_APP=/work/build/store/LumenStore.app/LumenStore
+export LUMEN_STORE_THEME=/work/build/Lumen.theme
+bash store/build.sh
+gcc -std=gnu11 -O2 -Wall -Wextra -o build/store/PlanProbe store/PlanProbe.c
+build/store/PlanProbe
+gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -o build/store/StoreProbe \
+    store/StoreProbe.m store/StoreAPTBackend.m store/StoreModels.m $(gnustep-config --gui-libs)
+cd build/store
+mkdir -p /tmp/sample/DEBIAN
+cat >/tmp/sample/DEBIAN/control <<'CTL'
+Package: lumen-fieldwork
+Version: 1.0
+Section: utils
+Architecture: all
+Maintainer: Store QA <qa@example.invalid>
+Description: Fieldwork notebook
+ A documentation-only package for testing the local installer.
+CTL
+dpkg-deb --build --root-owner-group /tmp/sample /tmp/fieldwork.deb
+trap 'if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; fi' EXIT
+await_log() {
+    for _ in {1..100}; do
+        grep -Fq "$1" "$log" && return
+        kill -0 "$pid" || break
+        sleep .15
+    done
+    tail -20 "$log" >&2
+    echo "Missing $1" >&2
+    exit 1
+}
+focus() {
+    win=$(timeout 10 xdotool search --sync --onlyvisible --name "^$1$" | head -1)
+    xdotool windowfocus "$win" sleep .25
+}
+start() {
+    log="$1.log"; shift
+    "$@" >"$log" 2>&1 &
+    pid=$!
+    focus 'Lumen Store'
+    await_log 'catalog-loaded total='
+    sleep .4
+}
+snap() { sleep .4; import -window "$win" "$1.png"; }
+click() { xdotool mousemove --window "$win" "$1" "$2" sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .3; }
+key() { xdotool key "$@"; sleep .35; }
+closed() {
+    for _ in {1..30}; do kill -0 "$pid" 2>/dev/null || break; sleep .1; done
+    if kill -0 "$pid" 2>/dev/null; then echo "Store did not exit" >&2; exit 1; fi
+    wait "$pid"
+    pid=
+    if grep -Ei 'exception|unrecognized selector|assertion failed' "$log"; then exit 1; fi
+}
+start browse bash /work/store/start
+snap after
+click 345 175
+await_log 'detail=gimp'
+key Escape
+key alt+f
+xdotool type --delay 25 gimp
+await_log 'search=<gimp>'
+snap search
+key Return
+await_log 'screenshots pkg=gimp'
+snap detail
+key Tab space
+await_log 'preview-ready action=install-pkg'
+snap review
+key Return
+key Escape
+key alt+9
+await_log 'view=Installed'
+snap installed
+key alt+0
+await_log 'view=Updates'
+snap updates
+key alt+k
+await_log 'view=Repositories'
+snap repositories
+key Tab space
+await_log "Store: repository form"
+snap form
+key Escape
+key alt+1
+xdotool windowsize "$win" 320 610
+snap compact
+key alt+w
+closed
+if grep -Fq 'transaction-done' "$log"; then exit 1; fi
+echo 'dark 4263EB 1' > /tmp/lumen-appearance
+start scale bash /work/store/start -LumenTextScale 2 -LumenReducedMotion YES
+snap dark
+xdotool windowsize "$win" 320 610
+snap large
+key alt+w
+closed
+echo 'light 4263EB 1' > /tmp/lumen-appearance
+# Only the separately linked probe can be used below this point.
+unset LUMEN_STORE_PREVIEW
+probe() { start "$1" ./StoreProbe -GSTheme "$LUMEN_STORE_THEME" -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle "${@:2}"; }
+review() {
+    key Tab space
+    await_log 'preview-ready action=install-deb'
+    sleep .3
+}
+probe stale -LocalDeb /tmp/fieldwork.deb
+await_log 'local-deb pkg=lumen-fieldwork ok=1'
+snap local
+review
+snap sheet
+cp /tmp/fieldwork.deb /tmp/copy.deb
+printf 'changed' >>/tmp/fieldwork.deb
+key Tab space
+await_log 'plan or file changed'
+focus 'Store Activity'
+snap stale
+key alt+w
+focus 'Lumen Store'
+key alt+w
+closed
+if grep -q 'mock dispatch' "$log"; then exit 1; fi
+mv /tmp/copy.deb /tmp/fieldwork.deb
+probe cancel -LocalDeb /tmp/fieldwork.deb
+review
+key Tab space
+await_log 'Rechecking'
+click 934 753
+await_log 'probe canceled'
+key alt+w
+closed
+if grep -q 'mock dispatch' "$log"; then exit 1; fi
+probe applying -LocalDeb /tmp/fieldwork.deb
+review
+key Tab space
+await_log 'mock dispatch'
+snap pending
+key alt+w
+focus 'Store Activity'
+snap activity
+key alt+w
+focus 'Lumen Store'
+await_log 'transaction-done action=install-deb status=100'
+focus 'Store Activity'
+snap failure
+key alt+w
+focus 'Lumen Store'
+key alt+w
+closed
+test "$(grep -c 'mock dispatch' "$log")" = 1
+test "$(grep -c 'transaction-done' "$log")" = 1
+probe recovery
+await_log 'probe ready recovery=1'
+click 1024 752
+focus 'Store Activity'
+key Tab space
+await_log "probe ready recovery=0"
+key alt+q
+closed
+if grep -q 'mock dispatch' "$log"; then exit 1; fi
+echo 'Store offline checks passed'

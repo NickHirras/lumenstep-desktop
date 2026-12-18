@@ -4,6 +4,7 @@
 // inside a disposable test container. Never uses a shell or allows unsigned repos.
 #define _GNU_SOURCE
 #include <ctype.h>
+#include "StorePlan.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -283,41 +284,105 @@ static int run_apt_update(void) {
     return run_exec("/usr/bin/apt-get", argv, -1);
 }
 
-static int cmd_pkg_action(const char *action, const char *pkg) {
-    if (!valid_pkg_name(pkg)) {
-        fprintf(stderr, "Rejected invalid Debian package name: %s\n", pkg ? pkg : "(null)");
-        return 2;
+// Compare under the helper's clean environment after authentication. Only
+// fixed commands reach execve. The supplied records are data, never options.
+static bool matches_review(char *const argv[], const char *review, bool digest) {
+    if (!review || !*review || strlen(review) > STORE_PLAN_LIMIT) return false;
+    FILE *output = tmpfile();
+    if (!output) return false;
+    int rc = run_exec(argv[0], argv, fileno(output));
+    rewind(output);
+    char *line = NULL;
+    size_t capacity = 0;
+    bool matched = false;
+    while (!rc && getline(&line, &capacity, output) >= 0) {
+        if (digest) {
+            matched = strlen(review) == 64 && !strncmp(line, review, 64);
+            break;
+        }
+        if (!store_plan_record(line)) continue;
+        size_t length = strlen(line);
+        if (strncmp(review, line, length)) break;
+        review += length;
     }
-    if (strcmp(action, "install-pkg") == 0) {
-        char *argv[] = {
-            "/usr/bin/apt-get", "-y",
-            "-o", "APT::Get::AllowUnauthenticated=false",
-            "-o", "Acquire::AllowInsecureRepositories=false",
-            "-o", "Acquire::AllowDowngradeToInsecureRepositories=false",
-            "install", "--", (char *)pkg, NULL
-        };
-        return run_exec("/usr/bin/apt-get", argv, -1);
-    }
-    if (strcmp(action, "upgrade-pkg") == 0) {
-        char *argv[] = {
-            "/usr/bin/apt-get", "-y", "--only-upgrade",
-            "-o", "APT::Get::AllowUnauthenticated=false",
-            "-o", "Acquire::AllowInsecureRepositories=false",
-            "-o", "Acquire::AllowDowngradeToInsecureRepositories=false",
-            "install", "--", (char *)pkg, NULL
-        };
-        return run_exec("/usr/bin/apt-get", argv, -1);
-    }
-    if (strcmp(action, "remove-pkg") == 0) {
-        char *argv[] = {
-            "/usr/bin/apt-get", "-y", "remove", "--", (char *)pkg, NULL
-        };
-        return run_exec("/usr/bin/apt-get", argv, -1);
-    }
-    return 2;
+    if (!digest) matched = !rc && !*review && feof(output) && !ferror(output);
+    free(line);
+    fclose(output);
+    return matched;
 }
 
-static int cmd_install_deb(const char *raw_path) {
+static bool matches_file(char *path, const char *digest) {
+    char *args[] = { "/usr/bin/sha256sum", "--", path, NULL };
+    return matches_review(args, digest, true);
+}
+
+static int stale(void) {
+    fprintf(stderr, "The reviewed input or APT plan changed or cannot be verified. Review again.\n");
+    return STORE_STALE;
+}
+
+// Constrain the real invocation as well as the final simulation. APT takes
+// its own lock only when applying, so another writer can still race the two.
+struct package_args {
+    char pinned[PATH_MAX];
+    char *argv[16];
+};
+
+static bool package_arguments(struct package_args *out, const char *action, const char *target,
+                              const char *plan) {
+    if (!plan || !*plan || strlen(plan) > STORE_PLAN_LIMIT) return false;
+    bool remove = !strcmp(action, "remove-pkg"), local = !strcmp(action, "install-deb");
+    bool found = false, removals = false;
+    size_t size = strlen(target);
+    for (const char *line = plan; *line; ) {
+        const char *end = strchr(line, '\n');
+        if (!end || !store_plan_record(line)) return false;
+        bool deleting = !strncmp(line, "Remv ", 5) || !strncmp(line, "Purg ", 5);
+        removals |= deleting;
+        if (!local && (remove ? deleting : !strncmp(line, "Inst ", 5)) &&
+            !strncmp(line+5, target, size) && line[5+size]==' ') {
+            if (found) return false;
+            found = true;
+            if (!remove) {
+                const char *start = memchr(line, '(', end-line);
+                if (!start) return false;
+                start++;
+                size_t n = strcspn(start, " )\n");
+                if (!n || size+1+n >= sizeof(out->pinned)) return false;
+                for (size_t i=0; i<n; i++)
+                    if (!isalnum((unsigned char)start[i]) && !strchr(".+-:~", start[i])) return false;
+                snprintf(out->pinned, sizeof(out->pinned), "%s=%.*s", target, (int)n, start);
+            }
+        }
+        line = end+1;
+    }
+    if (!local && !found) return false;
+    char *base[] = {
+        "/usr/bin/apt-get", "-s", "--no-show-upgraded",
+        "-o", "APT::Get::AllowUnauthenticated=false",
+        "-o", "Acquire::AllowInsecureRepositories=false",
+        "-o", "Acquire::AllowDowngradeToInsecureRepositories=false"
+    };
+    memcpy(out->argv, base, sizeof(base));
+    size_t i = sizeof(base)/sizeof(*base);
+    if (!removals) out->argv[i++] = "--no-remove";
+    if (!strcmp(action, "upgrade-pkg")) out->argv[i++] = "--only-upgrade";
+    out->argv[i++] = remove ? "remove" : "install";
+    out->argv[i++] = "--";
+    out->argv[i++] = local || remove ? (char *)target : out->pinned;
+    out->argv[i] = NULL;
+    return true;
+}
+
+static int apply_plan(const char *action, const char *target, const char *plan) {
+    struct package_args args;
+    if (!package_arguments(&args, action, target, plan) ||
+        !matches_review(args.argv, plan, false)) return stale();
+    args.argv[1] = "-y";
+    return run_exec(args.argv[0], args.argv, -1);
+}
+
+static int cmd_install_deb(const char *raw_path, const char *plan) {
     if (!raw_path || raw_path[0] != '/') {
         fprintf(stderr, "Local package path must be an absolute path.\n");
         return 2;
@@ -345,14 +410,7 @@ static int cmd_install_deb(const char *raw_path) {
         fprintf(stderr, "File is not a valid Debian (.deb) archive.\n");
         return 2;
     }
-    char *argv[] = {
-        "/usr/bin/apt-get", "-y",
-        "-o", "APT::Get::AllowUnauthenticated=false",
-        "-o", "Acquire::AllowInsecureRepositories=false",
-        "-o", "Acquire::AllowDowngradeToInsecureRepositories=false",
-        "install", "--", resolved, NULL
-    };
-    return run_exec("/usr/bin/apt-get", argv, -1);
+    return apply_plan("install-deb", resolved, plan);
 }
 
 static int cmd_add_repo(const char *id, const char *uri, const char *suite,
@@ -453,7 +511,7 @@ static int cmd_add_repo(const char *id, const char *uri, const char *suite,
     return 0;
 }
 
-static int cmd_remove_repo(const char *id) {
+static int cmd_remove_repo(const char *id, const char *digest) {
     if (!valid_repo_id(id)) {
         fprintf(stderr, "Invalid repository ID.\n");
         return 2;
@@ -463,6 +521,7 @@ static int cmd_remove_repo(const char *id) {
     snprintf(keyring_dest, sizeof(keyring_dest), "%s/lumen-store-%s.gpg", KEYRING_DIR, id);
     snprintf(sources_dest, sizeof(sources_dest), "%s/lumen-store-%s.sources", SOURCES_DIR, id);
 
+    if (!matches_file(sources_dest, digest)) return stale();
     if (unlink(sources_dest) != 0) {
         fprintf(stderr, "Store-managed repository '%s' not found: %s\n", id, strerror(errno));
         return 1;
@@ -471,6 +530,42 @@ static int cmd_remove_repo(const char *id) {
     printf("Removed repository lumen-store-%s. Refreshing APT cache...\n", id);
     fflush(stdout);
     return run_apt_update();
+}
+
+// Do not verify one file and then pass a user-writable path to APT or
+// GnuPG. Copy bounded regular files privately, then check the reviewed hash.
+static int with_snapshot(char **args, bool package) {
+    const char *path = args[package ? 2 : 6], *digest = args[package ? 3 : 7];
+    if (*path != '/' || (package && (strlen(path) < 5 || strcmp(path + strlen(path)-4, ".deb")))) return 2;
+    int in = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (in < 0) return stale();
+    struct stat st;
+    off_t limit = package ? MAX_DEB_BYTES : MAX_KEY_BYTES;
+    if (fstat(in, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > limit) {
+        close(in);
+        return 2;
+    }
+    char dir[] = "/var/tmp/lumen-store.XXXXXX";
+    if (!mkdtemp(dir)) { close(in); return 1; }
+    char copy[PATH_MAX];
+    snprintf(copy, sizeof(copy), "%s/%s", dir, package ? "package.deb" : "keyring");
+    int out = open(copy, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    off_t remaining = st.st_size;
+    char buffer[65536];
+    while (out >= 0 && remaining > 0) {
+        ssize_t n = read(in, buffer, remaining < (off_t)sizeof(buffer) ? (size_t)remaining : sizeof(buffer));
+        if (n <= 0 || write(out, buffer, n) != n) break;
+        remaining -= n;
+    }
+    close(in);
+    int rc = STORE_STALE;
+    if (out >= 0 && !close(out) && !remaining && matches_file(copy, digest))
+        rc = package ? cmd_install_deb(copy, args[4])
+                     : cmd_add_repo(args[2], args[3], args[4], args[5], copy);
+    else rc = stale();
+    unlink(copy);
+    rmdir(dir);
+    return rc;
 }
 
 int main(int argc, char **argv) {
@@ -493,17 +588,18 @@ int main(int argc, char **argv) {
     }
     if ((strcmp(cmd, "install-pkg") == 0 ||
          strcmp(cmd, "remove-pkg") == 0 ||
-         strcmp(cmd, "upgrade-pkg") == 0) && argc == 3) {
-        return cmd_pkg_action(cmd, argv[2]);
+         strcmp(cmd, "upgrade-pkg") == 0) && argc == 4) {
+        if (!valid_pkg_name(argv[2])) return 2;
+        return apply_plan(cmd, argv[2], argv[3]);
     }
-    if (strcmp(cmd, "install-deb") == 0 && argc == 3) {
-        return cmd_install_deb(argv[2]);
+    if (strcmp(cmd, "install-deb") == 0 && argc == 5) {
+        return with_snapshot(argv, true);
     }
-    if (strcmp(cmd, "add-repo") == 0 && argc == 7) {
-        return cmd_add_repo(argv[2], argv[3], argv[4], argv[5], argv[6]);
+    if (strcmp(cmd, "add-repo") == 0 && argc == 8) {
+        return with_snapshot(argv, false);
     }
-    if (strcmp(cmd, "remove-repo") == 0 && argc == 3) {
-        return cmd_remove_repo(argv[2]);
+    if (strcmp(cmd, "remove-repo") == 0 && argc == 4) {
+        return cmd_remove_repo(argv[2], argv[3]);
     }
     fprintf(stderr, "Invalid subcommand or argument count for lumen-store-helper.\n");
     return 2;

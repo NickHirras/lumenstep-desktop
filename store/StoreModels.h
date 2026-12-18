@@ -82,8 +82,6 @@ typedef enum {
 - (NSString *)formattedInstalledSize;
 - (NSString *)categoryTitle;
 - (NSString *)monogram;
-- (int)accentBgHex;
-- (int)accentFgHex;
 @end
 
 @interface StoreRepository : NSObject {
@@ -137,6 +135,7 @@ typedef enum {
 @end
 
 @interface StoreTransactionPreview : NSObject {
+    NSString *plan, *digest;
     NSString *action;
     NSString *title;
     NSString *targetName;
@@ -156,6 +155,7 @@ typedef enum {
     BOOL ok;
     NSString *errorMessage;
 }
+@property(copy) NSString *plan, *digest;
 - (NSString *)action;
 - (void)setAction:(NSString *)v;
 - (NSString *)title;

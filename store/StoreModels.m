@@ -87,19 +87,6 @@
     return [out length] ? (NSString *)out : @"PK";
 }
 
-- (int)accentBgHex {
-    static const int bgs[] = {
-        0xdfeaff, 0xede5ff, 0xd8f1eb, 0xfbe7d8, 0xf7e1ee, 0xe1edfa, 0xe8f3d8
-    };
-    return bgs[([[self name] hash]) % 7];
-}
-
-- (int)accentFgHex {
-    static const int fgs[] = {
-        0x1d5cd1, 0x6744ba, 0x1b7a68, 0xb2541c, 0x9f3b74, 0x2665a5, 0x457c1c
-    };
-    return fgs[([[self name] hash]) % 7];
-}
 @end
 
 @implementation StoreRepository
@@ -147,7 +134,9 @@
 @end
 
 @implementation StoreTransactionPreview
+@synthesize plan, digest;
 - (void)dealloc {
+    [plan release]; [digest release];
     [action release]; [title release]; [targetName release]; [targetPath release];
     [toInstall release]; [toUpgrade release]; [toRemove release];
     [downloadSummary release]; [diskSummary release]; [rawOutput release];

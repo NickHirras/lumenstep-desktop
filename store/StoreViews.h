@@ -1,151 +1,73 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
-#import "../kit/LumenKit.h"
-#import <GNUstepGUI/GSTheme.h>
-#import "StoreModels.h"
 #import "StoreAPTBackend.h"
+#import "../kit/LumenForm.h"
+#import "../kit/LumenLifetime.h"
+#import "../kit/LumenProgress.h"
+#import "../kit/LumenCheckpoint.h"
 
-@class StoreAppController;
+@class StoreSurfaceView, StoreList, StorePage, GSTheme;
 
-@interface StoreSurfaceView : NSView {
-    StoreAppController *controller;
-    BOOL dragHover;
-    NSString *dragHint;
-}
-- (id)initWithFrame:(NSRect)frame controller:(StoreAppController *)ctrl;
-- (void)setDragHover:(BOOL)hover hint:(NSString *)hint;
-- (BOOL)ownsHeaderPoint:(NSPoint)point;
-@end
-
-@interface StoreStageView : NSView {
-    StoreAppController *controller;
-    NSArray *interactiveRects;
-}
-- (id)initWithFrame:(NSRect)frame controller:(StoreAppController *)ctrl;
-- (void)rebuildContentForWidth:(CGFloat)width;
-@end
-
-@interface StoreAppController : NSObject <StoreAPTBackendDelegate> {
-    NSWindow *window;
+@interface StoreAppController : NSObject <StoreAPTBackendDelegate, LMFormDelegate, NSTextFieldDelegate> {
+    NSWindow *window, *activityWindow, *lightboxWindow;
     StoreSurfaceView *surface;
-    NSScrollView *stageScroll;
-    StoreStageView *stageView;
-    NSTextField *searchField;
-    NSButton *backBtn;
-    NSButton *openDebBtn;
-    NSButton *addRepoBtn;
-    NSButton *refreshBtn;
-    NSProgressIndicator *spinner;
     GSTheme *lumenTheme;
-
     StoreAPTBackend *backend;
-    NSArray *allPackages;
-    NSDictionary *packagesByName;
-    NSArray *featuredPackages;
-    NSArray *repositories;
-    NSUInteger installedCount;
-    NSUInteger upgradableCount;
-    BOOL catalogLoaded;
-    BOOL busyTransaction;
-    NSString *statusBannerText;
-    BOOL statusBannerIsError;
-    NSString *lastTransactionLog;
-
+    StoreList *navigation, *results;
+    LMScrollView *sidebar, *listScroll, *pageScroll, *activityScroll;
+    StorePage *page, *activityPage;
+    LMForm *form;
+    NSTextField *searchField, *heading, *subtitle, *status;
+    NSButton *back, *clear, *reload, *activityButton, *cancel;
+    NSPopUpButton *filter;
+    LMProgress *progress, *activityProgress;
+    CGFloat scale;
+    BOOL arranging, showNavigation, editingRepo, loading, catalogLoaded;
     StoreCategory activeCategory;
-    NSInteger filterMode; // 0=All, 1=Installed, 2=Available
-    NSUInteger visibleLimit;
-    NSString *searchQuery;
-    NSArray *filteredPackages;
+    NSArray *allPackages, *featuredPackages, *repositories;
+    NSDictionary *packagesByName;
+    NSUInteger installedCount, upgradableCount;
+    NSString *searchQuery, *savedSelection, *catalogError;
+    NSPoint savedPosition;
+    NSInteger savedFilter;
     NSTimer *searchTimer;
 
     StorePackage *detailPackage;
     NSArray *detailScreenshots;
     NSString *screenshotStatus;
-    BOOL loadingScreenshots;
-    NSInteger screenshotGeneration;
-    StoreCategory returnCategory;
-
-    StorePackage *localDebPackage;
-    StoreTransactionPreview *localDebPreview;
-    NSString *localDebError;
-    BOOL inspectingDeb;
-
-    // Add-repository form controls (embedded in Repositories view)
-    NSTextField *repoIdField;
-    NSTextField *repoUriField;
-    NSTextField *repoSuiteField;
-    NSTextField *repoCompField;
-    NSTextField *repoKeyField;
-    NSString *repoFormError;
-
-    // Modals
-    NSWindow *confirmWindow;
-    StoreTransactionPreview *pendingPreview;
-    NSWindow *lightboxWindow;
+    NSInteger screenshotGeneration, lightboxIndex;
     NSImageView *lightboxImageView;
     NSTextField *lightboxCaption;
-    NSInteger lightboxIndex;
+    NSString *startupLocalDeb, *startupPackage, *startupView;
+    StoreTransactionPreview *localPreview, *pending;
 
-    // Startup flags
-    NSString *startupLocalDeb;
-    NSString *startupPackage;
-    NSString *startupView;
+    LMActivity *job;
+    BOOL canceling, applying, showProgress, inspecting, needsReload, recovering, quitPending;
+    NSArray *launchCommand;
+    NSString *outcome, *diagnostic;
+    LMCheckpoint *checkpoint;
+    BOOL failed;
 }
-
+- (StoreAPTBackend *)newBackend;
+- (BOOL)saveIssue:(NSString *)issue;
+- (void)recordFailure:(NSString *)message details:(NSString *)details;
 - (void)startApplication;
-- (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
-- (void)selectCategory:(StoreCategory)cat;
-- (void)recomputeFilteredPackages;
-- (void)applySearchNow;
-- (void)showConfirmationWindowForPreview:(StoreTransactionPreview *)preview;
-- (void)openPackageDetail:(StorePackage *)pkg;
-- (void)navigateBack:(id)sender;
-- (void)openLocalDebPanel:(id)sender;
-- (void)inspectLocalDebPath:(NSString *)path;
-- (void)openRepositoriesView:(id)sender;
-- (void)refreshCatalog:(id)sender;
+- (void)reopen:(id)sender;
+- (void)appearanceChanged:(NSNotification *)note;
 - (void)clearSearch:(id)sender;
-- (void)setFilterMode:(NSInteger)mode;
-- (void)loadMorePackages:(id)sender;
-- (void)requestAction:(NSString *)action forPackage:(StorePackage *)pkg;
-- (void)requestInstallCurrentLocalDeb:(id)sender;
-- (void)requestAddRepoFromForm:(id)sender;
-- (void)browseKeyringFile:(id)sender;
-- (void)requestRemoveRepo:(NSString *)repoId;
-- (void)openScreenshotAtIndex:(NSInteger)index;
-- (void)dismissStatusBanner:(id)sender;
-- (void)showLastTransactionLog:(id)sender;
-
-// Accessors for StoreSurfaceView / StoreStageView drawing
-- (StoreCategory)activeCategory;
-- (StorePackage *)detailPackage;
-- (NSArray *)featuredPackages;
-- (NSArray *)filteredPackages;
-- (NSArray *)allPackages;
-- (NSArray *)repositories;
-- (NSUInteger)installedCount;
-- (NSUInteger)upgradableCount;
-- (BOOL)catalogLoaded;
-- (BOOL)busyTransaction;
-- (NSString *)statusBannerText;
-- (BOOL)statusBannerIsError;
-- (NSString *)searchQuery;
-- (NSInteger)filterMode;
-- (NSUInteger)visibleLimit;
-- (NSArray *)detailScreenshots;
-- (NSString *)screenshotStatus;
-- (BOOL)loadingScreenshots;
-- (StorePackage *)localDebPackage;
-- (StoreTransactionPreview *)localDebPreview;
-- (NSString *)localDebError;
-- (BOOL)inspectingDeb;
-- (NSString *)repoFormError;
-- (NSTextField *)repoIdField;
-- (NSTextField *)repoUriField;
-- (NSTextField *)repoSuiteField;
-- (NSTextField *)repoCompField;
-- (NSTextField *)repoKeyField;
-- (BOOL)allowFileRepos;
+- (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
 - (void)layoutMainWindow;
-- (BOOL)handleSidebarClickAtPoint:(NSPoint)pt;
+- (void)inspectLocalDebPath:(NSString *)path;
+- (void)selectCategory:(StoreCategory)cat;
+- (void)openPackageDetail:(StorePackage *)pkg;
+- (void)openScreenshotAtIndex:(NSInteger)index;
+- (void)navigateBack:(id)sender;
+- (void)refreshCatalog:(id)sender;
+- (void)showActivity:(id)sender;
+- (void)updateStatus;
+- (void)updatePage;
+- (void)applySearchNow;
+- (void)showReview:(StoreTransactionPreview *)preview;
+- (BOOL)canNavigate;
+- (NSApplicationTerminateReply)requestQuit;
 @end
