@@ -3,9 +3,12 @@
 #import "LRModels.h"
 #import "LRHTMLRenderer.h"
 #include <stdlib.h>
+#import "../kit/LumenCheckpoint.inc"
+#include <sys/stat.h>
+#include <sys/file.h>
 
 static NSString *lrTrim(NSString *s) {
-    if (!s) return @"";
+    if (![s isKindOfClass:[NSString class]]) return @"";
     return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
@@ -57,7 +60,7 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     link = [cleanLink copy];
     author = [lrTrim(anAuthor) copy];
     summary = [lrTrim(aSummary) copy];
-    contentHTML = [html copy];
+    contentHTML = [html isKindOfClass:[NSString class]] ? [html copy] : nil;
     publishedAt = [(date ?: [NSDate date]) retain];
     read = NO;
     favorite = NO;
@@ -69,7 +72,7 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
 - (id)initWithDictionary:(NSDictionary *)dict defaultFeedId:(NSString *)fid {
     if (![dict isKindOfClass:[NSDictionary class]]) return nil;
     NSString *aid = [dict objectForKey:@"articleId"];
-    NSString *f = [dict objectForKey:@"feedId"] ?: fid;
+    NSString *f = fid ?: [dict objectForKey:@"feedId"];
     NSString *t = [dict objectForKey:@"title"] ?: [dict objectForKey:@"Headline"];
     NSString *l = [dict objectForKey:@"link"] ?: [dict objectForKey:@"URL"];
     NSString *au = [dict objectForKey:@"author"] ?: @"";
@@ -158,6 +161,9 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     favorite = [existing isFavorite];
 }
 
+- (NSString *)rowKey {
+    return [NSString stringWithFormat:@"%lu:%@%@", (unsigned long)[feedId length], feedId, articleId];
+}
 - (NSString *)articleId { return articleId; }
 - (NSString *)feedId { return feedId; }
 - (void)setFeedId:(NSString *)fid { if (feedId != fid) { [feedId release]; feedId = [fid copy]; } }
@@ -177,7 +183,7 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
 - (NSString *)contentHTML { return contentHTML; }
 - (void)setContentHTML:(NSString *)html {
     [contentHTML release];
-    contentHTML = [html copy];
+    contentHTML = [html isKindOfClass:[NSString class]] ? [html copy] : nil;
     [self refreshPlainTextAndReadingTime];
 }
 - (NSString *)plainText { return plainText ?: @""; }
@@ -244,6 +250,7 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     if ([dict objectForKey:@"etag"]) [self setEtag:[dict objectForKey:@"etag"]];
     if ([dict objectForKey:@"lastModified"]) [self setLastModified:[dict objectForKey:@"lastModified"]];
     if ([dict objectForKey:@"lastError"]) [self setLastError:[dict objectForKey:@"lastError"]];
+    customTitle = [[dict objectForKey:@"customTitle"] boolValue];
     if ([dict objectForKey:@"demoOnly"]) demoOnly = [[dict objectForKey:@"demoOnly"] boolValue];
     id lf = [dict objectForKey:@"lastFetchedAt"];
     if ([lf isKindOfClass:[NSNumber class]] && [lf doubleValue] > 0) {
@@ -287,6 +294,7 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     [d setObject:siteURL ?: @"" forKey:@"siteURL"];
     [d setObject:folderName ?: @"Subscriptions" forKey:@"folderName"];
     [d setObject:[NSNumber numberWithInt:accentHex] forKey:@"accentHex"];
+    [d setObject:[NSNumber numberWithBool:customTitle] forKey:@"customTitle"];
     [d setObject:[NSNumber numberWithBool:demoOnly] forKey:@"demoOnly"];
     if (lastFetchedAt) [d setObject:[NSNumber numberWithDouble:[lastFetchedAt timeIntervalSince1970]] forKey:@"lastFetchedAt"];
     if (lastError) [d setObject:lastError forKey:@"lastError"];
@@ -404,6 +412,8 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
 - (void)setLastModified:(NSString *)lm { [lastModified release]; lastModified = [lm copy]; }
 - (BOOL)isFetching { return fetching; }
 - (void)setFetching:(BOOL)f { fetching = f; }
+- (BOOL)hasCustomTitle { return customTitle; }
+- (void)setCustomTitle:(BOOL)value { customTitle = value; }
 - (BOOL)isDemoOnly { return demoOnly; }
 - (void)setDemoOnly:(BOOL)d { demoOnly = d; }
 - (NSMutableArray *)articles { return articles; }
@@ -459,7 +469,7 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     if (!url) return NO;
     NSString *scheme = [[url scheme] lowercaseString];
     if (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) return NO;
-    if (![[url host] length]) return NO;
+    if (![[url host] length] || [url user] || [url password]) return NO;
     return YES;
 }
 
@@ -467,63 +477,97 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     self = [super init];
     if (!self) return nil;
     feeds = [[NSMutableArray alloc] init];
+    removed = [NSMutableArray new];
+    writerLock = -1;
     storagePath = [([path length] ? path : [LRStore defaultStoragePath]) copy];
     return self;
 }
 
 - (void)dealloc {
     [feeds release];
+    [removed release];
+    if (writerLock >= 0) close(writerLock);
     [storagePath release];
     [super dealloc];
 }
 
 - (NSString *)storagePath { return storagePath; }
 
-- (BOOL)loadOrSeedDemo {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    if ([fm fileExistsAtPath:storagePath]) {
-        NSData *data = [NSData dataWithContentsOfFile:storagePath];
-        if ([data length] > 0) {
-            NSError *err = nil;
-            id plist = [NSPropertyListSerialization propertyListWithData:data
-                                                                 options:NSPropertyListImmutable
-                                                                  format:NULL
-                                                                   error:&err];
-            if ([plist isKindOfClass:[NSDictionary class]]) {
-                NSArray *rawFeeds = [plist objectForKey:@"feeds"];
-                if ([rawFeeds isKindOfClass:[NSArray class]]) {
-                    [feeds removeAllObjects];
-                    for (NSDictionary *fd in rawFeeds) {
-                        LRFeed *f = [[[LRFeed alloc] initWithDictionary:fd] autorelease];
-                        if (f) [feeds addObject:f];
-                    }
-                    loadedFromDisk = YES;
-                    return YES;
-                }
-            }
+// Lock a stable sibling. The library inode changes on every checkpoint.
+- (BOOL)claimLibrary {
+    if (writerLock >= 0) return YES;
+    NSString *dir = [storagePath stringByDeletingLastPathComponent];
+    NSDictionary *permissions = [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700] forKey:NSFilePosixPermissions];
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES
+        attributes:permissions error:NULL]) return NO;
+    NSString *path = [storagePath stringByAppendingString:@".lock"];
+    int fd = open([path fileSystemRepresentation],O_CLOEXEC|O_NOFOLLOW|O_CREAT|O_RDWR,0600);
+    if (fd < 0) return NO;
+    if (flock(fd,LOCK_EX|LOCK_NB)) { close(fd); return NO; }
+    writerLock = fd;
+    return YES;
+}
+- (BOOL)libraryUnreadable { return libraryUnreadable; }
+- (BOOL)decodeFeeds:(NSArray *)rows into:(NSMutableArray *)target {
+    if (![rows isKindOfClass:[NSArray class]]) return NO;
+    NSMutableSet *ids = [NSMutableSet set];
+    for (NSDictionary *row in rows) {
+        if (![row isKindOfClass:[NSDictionary class]] ||
+            ![[row objectForKey:@"feedId"] isKindOfClass:[NSString class]] ||
+            ![[row objectForKey:@"feedId"] length] ||
+            ![[row objectForKey:@"feedURL"] isKindOfClass:[NSString class]] ||
+            ![[row objectForKey:@"articles"] isKindOfClass:[NSArray class]]) return NO;
+        LRFeed *feed = [[[LRFeed alloc] initWithDictionary:row] autorelease];
+        if ([ids containsObject:[feed feedId]] ||
+            [[feed articles] count] != [[row objectForKey:@"articles"] count]) return NO;
+        [ids addObject:[feed feedId]];
+        NSMutableSet *keys = [NSMutableSet set];
+        for (LRArticle *article in [feed articles]) {
+            if ([keys containsObject:[article articleId]]) return NO;
+            [keys addObject:[article articleId]];
         }
+        [target addObject:feed];
     }
-    if ([fm fileExistsAtPath:storagePath]) {
-        // Preserve unreadable or newer libraries until the user recovers them.
-        libraryUnreadable = YES;
-        NSLog(@"Unable to read Reader library at %@. Saving disabled.", storagePath);
+    return YES;
+}
+
+- (BOOL)loadOrSeedDemo {
+    [feeds removeAllObjects];
+    [removed removeAllObjects];
+    struct stat info;
+    int exists = lstat([storagePath fileSystemRepresentation], &info);
+    if (exists < 0 && errno == ENOENT) {
+        if (!getenv("LUMEN_PERSONAL")) [self seedDemoLibrary];
+        [self saveToDisk:NULL];
         return NO;
     }
-    if (!getenv("LUMEN_PERSONAL")) [self seedDemoLibrary];
-    [self saveToDisk:NULL];
+    libraryUnreadable = YES;
+    if (exists < 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1) return NO;
+    @try {
+        NSData *data = [NSData dataWithContentsOfFile:storagePath];
+        NSDictionary *root = [NSPropertyListSerialization propertyListWithData:data
+            options:NSPropertyListImmutable format:NULL error:NULL];
+        if ([[root objectForKey:@"schemaVersion"] integerValue] == 1 &&
+            [[root objectForKey:@"application"] isEqual:@"LumenReader"] &&
+            [self decodeFeeds:[root objectForKey:@"feeds"] into:feeds] &&
+            [self decodeFeeds:[root objectForKey:@"removed"] ?: [NSArray array] into:removed]) {
+            libraryUnreadable = NO;
+            return YES;
+        }
+    } @catch (NSException *exception) {
+        // An invalid nested record must never allow a partial rewrite.
+    }
+    [feeds removeAllObjects];
+    [removed removeAllObjects];
     return NO;
 }
 
 - (BOOL)saveToDisk:(NSString **)errorOut {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *dir = [storagePath stringByDeletingLastPathComponent];
-    NSError *err = nil;
-    if (![fm fileExistsAtPath:dir]) {
-        if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&err]) {
-            if (errorOut) *errorOut = [err localizedDescription] ?: @"Could not create storage directory";
-            return NO;
-        }
+    if (libraryUnreadable) {
+        if (errorOut) *errorOut = @"Existing library could not be read. Saving disabled.";
+        return NO;
     }
+    NSError *err = nil;
     NSMutableArray *feedDicts = [NSMutableArray arrayWithCapacity:[feeds count]];
     for (LRFeed *f in feeds) {
         [feedDicts addObject:[f toDictionary]];
@@ -531,7 +575,7 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     NSDictionary *root = [NSDictionary dictionaryWithObjectsAndKeys:
         [NSNumber numberWithInt:1], @"schemaVersion",
         @"LumenReader", @"application",
-        feedDicts, @"feeds",
+        feedDicts, @"feeds", [removed valueForKey:@"toDictionary"], @"removed",
         nil];
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:root
                                                               format:NSPropertyListXMLFormat_v1_0
@@ -541,11 +585,7 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
         if (errorOut) *errorOut = [err localizedDescription] ?: @"Could not serialize library";
         return NO;
     }
-    if (libraryUnreadable) {
-        if (errorOut) *errorOut = @"Existing library could not be read. Saving disabled.";
-        return NO;
-    }
-    if (![data writeToFile:storagePath options:NSDataWritingAtomic error:&err]) {
+    if (!LMWriteCheckpoint(data, storagePath)) {
         if (errorOut) *errorOut = [err localizedDescription] ?: @"Could not save library";
         return NO;
     }
@@ -585,7 +625,7 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
         @"<li><strong>Distraction-free Reading Mode:</strong> Collapses the sidebar and list into a centered editorial column with Light, Sepia, and Dark themes.</li>"
         @"<li><strong>Real async updates:</strong> Conditional <code>ETag</code> and <code>Last-Modified</code> HTTP/HTTPS fetches keep feeds current without freezing scrolling.</li>"
         @"</ul>"
-        @"<p>Explore the <a href=\"https://lumenstep.example.org/docs/reader\">Lumen Reader architecture guide</a> or press <code>Cmd+Shift+R</code> to enter Reading Mode immediately.</p>"
+        @"<p>Explore the <a href=\"https://lumenstep.example.org/docs/reader\">Lumen Reader architecture guide</a> or press <code>Ctrl+Shift+R</code> to enter Reading Mode immediately.</p>"
                                        publishedAt:[NSDate dateWithTimeIntervalSince1970:now - 2400]] autorelease];
     [a1 setFavorite:YES];
 
@@ -811,10 +851,16 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     NSString *cleanURL = lrTrim(url);
     if (![LRStore isSafeWebURL:cleanURL]) return nil;
     LRFeed *existing = [self feedWithURL:cleanURL];
+    if (!existing) {
+        for (LRFeed *old in removed) {
+            if ([[old feedURL] isEqual:cleanURL]) { existing = old; break; }
+        }
+        if (existing) [self restoreFeed:existing];
+    }
     if (existing) {
         if ([title length]) [existing setTitle:title];
         if ([folder length]) [existing setFolderName:folder];
-        [existing setDemoOnly:NO];
+        // Reimporting a sample never opts it into network refresh.
         return existing;
     }
     LRFeed *feed = [[[LRFeed alloc] initWithId:nil title:title feedURL:cleanURL folderName:folder] autorelease];
@@ -826,7 +872,16 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
 - (BOOL)removeFeedWithId:(NSString *)fid {
     LRFeed *f = [self feedWithId:fid];
     if (!f) return NO;
+    [removed addObject:f];
     [feeds removeObjectIdenticalTo:f];
+    return YES;
+}
+
+- (NSArray *)removedFeeds { return removed; }
+- (BOOL)restoreFeed:(LRFeed *)feed {
+    if (![removed containsObject:feed] || [self feedWithURL:[feed feedURL]]) return NO;
+    [feeds addObject:feed];
+    [removed removeObjectIdenticalTo:feed];
     return YES;
 }
 
@@ -905,6 +960,8 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
     NSString *url = [d objectForKey:@"FeedURL"] ?: [d objectForKey:@"URL"] ?: [d objectForKey:@"feedURL"];
     NSString *name = [d objectForKey:@"Name"] ?: [d objectForKey:@"Title"] ?: [d objectForKey:@"title"];
     NSArray *children = [d objectForKey:@"Elements"] ?: [d objectForKey:@"Children"] ?: [d objectForKey:@"Feeds"];
+    if (![url isKindOfClass:[NSString class]]) url = nil;
+    if (![name isKindOfClass:[NSString class]]) name = nil;
     if ([children isKindOfClass:[NSArray class]] && ![url length]) {
         NSString *subFolder = [name length] ? name : folder;
         for (id child in children) {
@@ -913,7 +970,7 @@ static NSInteger lrCompareArticlesByDate(id a, id b, void *ctx) {
         return;
     }
     if ([url length] && [LRStore isSafeWebURL:url]) {
-        LRFeed *feed = [self addFeedWithURL:url title:name folder:folder];
+        LRFeed *feed = [self feedWithURL:url] ?: [self addFeedWithURL:url title:name folder:folder];
         if (feed) {
             (*count)++;
             NSArray *arts = [d objectForKey:@"Articles"] ?: [d objectForKey:@"articles"];

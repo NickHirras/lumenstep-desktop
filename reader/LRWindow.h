@@ -6,111 +6,65 @@
 #import "LRModels.h"
 #import "LRFeedFetcher.h"
 
-@class LRReaderController;
+#import "../kit/LumenBar.h"
+#import "../kit/LumenForm.h"
+#import "../kit/LumenUtility.h"
+#import "../kit/LumenLifetime.h"
+#import "../kit/LumenProgress.h"
+#import "../kit/LumenRowList.h"
 
-@interface LRSurfaceView : NSView {
-    LRReaderController *controller;
-}
-- (id)initWithFrame:(NSRect)frame controller:(LRReaderController *)ctrl;
-- (BOOL)ownsHeaderPoint:(NSPoint)point;
-@end
-
-@interface LRReaderController : NSObject <LRFeedFetcherDelegate> {
+@class LRRows;
+@interface LRReaderController : NSObject <LRFeedFetcherDelegate, LMFormDelegate> {
     LRStore *store;
     LRFeedFetcher *fetcher;
-
-    NSWindow *window;
-    LRSurfaceView *surface;
-
-    // Header controls
-    NSSearchField *searchField;
-    NSView *refreshBtn;
-    NSView *subscribeBtn;
-    NSView *markReadBtn;
-    NSView *focusBtn;
-    NSProgressIndicator *spinner;
-
-    // Banner state
-    NSString *bannerText;
-    BOOL bannerIsError;
-    NSView *bannerDismissBtn;
-
-    // Left sidebar
-    NSScrollView *sidebarScroll;
-    NSView *sidebarDocView;
-    NSView *importOpmlBtn;
-    NSView *exportOpmlBtn;
-
-    // Middle article list
-    NSScrollView *listScroll;
-    NSView *listDocView;
-    NSView *filterAllBtn;
-    NSView *filterUnreadBtn;
-    NSView *filterFavBtn;
-
-    // Right article reader
-    NSView *prevArtBtn;
-    NSView *nextArtBtn;
-    NSView *toggleReadBtn;
-    NSView *toggleFavBtn;
-    NSView *fontDownBtn;
-    NSView *fontUpBtn;
-    NSView *serifBtn;
-    NSView *themeBtn;
-    NSView *copyLinkBtn;
-    NSView *openLinkBtn;
-
-    NSView *articleHeaderView;
-    NSScrollView *articleScroll;
+    LMUtilityWindow *window;
+    NSView *surface;
+    LMScrollView *sidebarScroll, *listScroll, *articleScroll;
+    LRRows *sidebar, *list;
     NSTextView *articleTextView;
-
-    // Subscribe modal window
-    NSPanel *subscribePanel;
-    NSTextField *subURLField;
-    NSTextField *subTitleField;
-    NSTextField *subFolderField;
-    NSTextField *subErrorLabel;
-
-    // UI selection & typography state
-    NSString *selectedFeedId; // nil = smart view
-    LRArticleFilter activeFilter;
-    NSString *searchQuery;
+    LMBarField *searchField;
+    LMBarButton *subscribe, *refresh, *mark, *focus, *more, *folders, *back;
+    LMBarButton *filters[3], *prev, *next, *read, *favorite, *type, *open, *copyLink;
+    LMBarButton *importButton, *exportButton, *statusAction;
+    LMBarMark *filterMark;
+    NSTextField *status;
+    LMForm *form;
+    LMProgress *progress;
+    LMActivity *activity;
+    LMLayout layout;
+    LMPane page;
+    LMTextAnchor anchor;
+    NSMutableDictionary *positions, *visits;
+    NSUndoManager *history;
+    NSString *selectedFeedId, *folder, *selectedArticleId, *searchQuery;
+    NSArray *renderedSource;
+    NSString *renderedKey, *bannerText, *pendingLink;
     NSArray *visibleArticles;
-    NSString *selectedArticleId;
-
-    BOOL readingMode;
-    CGFloat readerFontSize;
-    BOOL readerUseSerif;
+    LRArticleFilter activeFilter;
     LRReaderTheme readerTheme;
-    NSUInteger activeFetchCount;
+    CGFloat readerFontSize, scale, barHeight, target;
+    BOOL readingMode, readerUseSerif, rtl, touch, bannerIsError, saveFailed;
+    BOOL canceling, quitting, layingOut, animatingFilter;
+    NSUInteger started, completed;
 }
-
 - (void)startApplication;
 - (NSWindow *)window;
-
-// State queries for custom views
 - (LRStore *)store;
-- (NSString *)selectedFeedId;
-- (LRArticleFilter)activeFilter;
-- (NSString *)searchQuery;
-- (NSArray *)visibleArticles;
 - (LRArticle *)selectedArticle;
-- (BOOL)isReadingMode;
-- (CGFloat)readerFontSize;
-- (BOOL)readerUseSerif;
-- (LRReaderTheme)readerTheme;
-- (NSString *)bannerText;
-- (BOOL)bannerIsError;
-- (BOOL)ownsHeaderPoint:(NSPoint)point;
-- (BOOL)isOfflineMode;
-
-// Selection & UI updates
-- (void)selectSmartFilter:(LRArticleFilter)filter;
-- (void)selectFeedWithId:(NSString *)feedId;
+- (NSArray *)visibleArticles;
+- (NSString *)searchQuery;
 - (void)selectArticleAtIndex:(NSUInteger)index;
 - (void)toggleFavoriteForArticle:(LRArticle *)article;
-- (void)toggleReadForArticle:(LRArticle *)article;
-
+- (void)cancelRefresh:(id)sender;
+- (void)retry:(id)sender;
+- (void)restoreSubscription:(id)sender;
+- (void)undo:(id)sender;
+- (void)redo:(id)sender;
+- (void)showFolders:(id)sender;
+- (void)showList:(id)sender;
+- (void)showDetail:(id)sender;
+- (NSApplicationTerminateReply)prepareToQuit;
+- (void)reopen:(id)sender;
 // Actions (also wired to global DBusMenu)
 - (void)refreshAllFeeds:(id)sender;
 - (void)refreshSelectedFeed:(id)sender;

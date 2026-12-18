@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+- (void)rememberPosition {
+    if (!renderedKey) return;
+    LMTextCapture(articleTextView,&anchor);
+    [positions setObject:[NSArray arrayWithObjects:[NSValue value:&anchor withObjCType:@encode(LMTextAnchor)],
+        [NSValue valueWithRange:[articleTextView selectedRange]],nil] forKey:renderedKey];
+}
+- (void)render {
+    LRArticle *a = [self selectedArticle];
+    LRFeed *feed = [store feedWithId:[a feedId]];
+    NSString *source = [[a contentHTML] length] ? [a contentHTML] : [a summary] ?: @"";
+    NSString *byline = [NSString stringWithFormat:@"%@%@%@   ·   %@   ·   %ld min read",
+        [feed title] ?: @"", [[a author] length] ? @"   /   " : @"",[a author] ?: @"",
+        lrFullDateString([a publishedAt]),(long)[a readingMinutes]];
+    NSArray *revision = [NSArray arrayWithObjects:source,[a title] ?: @"",byline,nil];
+    if ([revision isEqual:renderedSource] && [renderedKey isEqual:selectedArticleId]) return;
+    [self rememberPosition];
+    [renderedKey release]; renderedKey = [selectedArticleId copy];
+    [renderedSource release]; renderedSource = [revision copy];
+    LRReaderPalette palette = [LRHTMLRenderer paletteForTheme:readerTheme];
+    NSColor *paper = LMRawColor(palette.paper);
+    [articleTextView setBackgroundColor:paper]; [articleScroll setBackgroundColor:paper];
+    NSMutableAttributedString *text = [[[NSMutableAttributedString alloc] init] autorelease];
+    NSString *headline = [a title] ?: ([searchQuery length] ? @"No matching articles" : @"No articles");
+    [text appendAttributedString:[[[NSAttributedString alloc] initWithString:[headline stringByAppendingString:@"\n"]
+        attributes:[NSDictionary dictionaryWithObjectsAndKeys:LMFont(readerFontSize*scale+LMSpace2,YES),NSFontAttributeName,
+            LMRawColor(palette.ink),NSForegroundColorAttributeName,nil]] autorelease]];
+    if (!a) byline = [store totalArticleCount] ? @"Try another feed or filter." : @"Subscribe to a feed or import an OPML file.";
+    [text appendAttributedString:[[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"\n%@\n\n",byline]
+        attributes:[NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeCaptionSize*scale,YES),NSFontAttributeName,
+            LMRawColor(palette.link),NSForegroundColorAttributeName,nil]] autorelease]];
+    if (a) [text appendAttributedString:[LRHTMLRenderer attributedStringFromHTML:source
+        fontSize:readerFontSize*scale useSerif:readerUseSerif theme:readerTheme]];
+    [[articleTextView textStorage] setAttributedString:text];
+    anchor = (LMTextAnchor){0};
+    NSArray *saved = selectedArticleId ? [positions objectForKey:selectedArticleId] : nil;
+    [[saved firstObject] getValue:&anchor];
+    NSRange selection = saved ? [[saved lastObject] rangeValue] : NSMakeRange(0,0);
+    [articleTextView setSelectedRange:NSMaxRange(selection) <= [text length] ? selection : NSMakeRange(0,0)];
+    [articleTextView setToolTip:headline];
+    [articleScroll resetScroll];
+    // Don't recapture the previous document's viewport in layoutAll.
+    anchor.restoredY = NSMinY([articleTextView visibleRect]);
+    if (!saved) { [articleTextView scrollPoint:NSZeroPoint]; anchor.restoredY = 0; }
+}
+- (void)restyleReader {
+    [renderedSource release]; renderedSource = nil;
+    [self render]; [self layoutAll];
+}
+- (void)publishNavigation {
+    NSMutableArray *rows = [NSMutableArray arrayWithObjects:[NSNumber numberWithInt:0],[NSNumber numberWithInt:1],[NSNumber numberWithInt:2],nil];
+    for (NSString *name in [store folderNames]) {
+        [rows addObject:name]; [rows addObjectsFromArray:[store feedsInFolder:name]];
+    }
+    NSString *key = selectedFeedId ? [@"feed:" stringByAppendingString:selectedFeedId] :
+        folder ? [@"folder:" stringByAppendingString:folder] : [NSString stringWithFormat:@"%d",activeFilter];
+    [sidebar publish:rows selected:key];
+}
+- (void)reload {
+    NSArray *arts = [store articlesForFeedId:selectedFeedId filter:activeFilter searchQuery:searchQuery];
+    if (folder) {
+        NSSet *feeds = [NSSet setWithArray:[[store feedsInFolder:folder] valueForKey:@"feedId"]];
+        arts = [arts filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"feedId IN %@",feeds]];
+    }
+    NSArray *keys = [arts valueForKey:@"rowKey"];
+    if (!selectedArticleId || ![keys containsObject:selectedArticleId]) {
+        NSString *neighbor = LMCollectionNeighborKey([list lumenAccessibilityItemIDs],[self index],[NSSet setWithArray:keys]);
+        [selectedArticleId release]; selectedArticleId = [(neighbor ?: [keys firstObject]) copy];
+    }
+    [visibleArticles release]; visibleArticles = [arts copy];
+    [self publishNavigation];
+    [list publish:arts selected:selectedArticleId];
+    [self render]; [self layoutAll];
+}
+- (NSArray *)visitKey {
+    return [NSArray arrayWithObjects:selectedFeedId ?: @"",folder ?: @"",[NSNumber numberWithInt:activeFilter],nil];
+}
+- (void)saveVisit {
+    if ([searchQuery length] || !selectedArticleId) return;
+    [visits setObject:[NSArray arrayWithObjects:selectedArticleId,[NSNumber numberWithDouble:NSMinY([list visibleRect])],nil]
+               forKey:[self visitKey]];
+}
+- (void)restoreVisit {
+    NSArray *visit = [visits objectForKey:[self visitKey]];
+    if (visit) { [selectedArticleId release]; selectedArticleId = [[visit firstObject] copy]; }
+    [self reload];
+    [list scrollPoint:NSMakePoint(0,[[visit lastObject] doubleValue])];
+    if (!visit) [list revealSelection];
+}
+- (void)choose:(id)scope {
+    [self saveVisit];
+    NSString *fid = [scope isKindOfClass:[LRFeed class]] ? [scope feedId] : nil;
+    NSString *name = [scope isKindOfClass:[NSString class]] ? scope : nil;
+    [selectedFeedId release]; selectedFeedId = [fid copy];
+    [folder release]; folder = [name copy];
+    activeFilter = [scope isKindOfClass:[NSNumber class]] ? [scope intValue] : LRFilterAll;
+    [searchQuery release]; searchQuery = nil; [searchField setStringValue:@""];
+    [self restoreVisit];
+}
+- (void)setFilter:(LRArticleFilter)filter {
+    [self saveVisit]; activeFilter = filter; animatingFilter = YES;
+    if ([searchQuery length]) [self reload]; else [self restoreVisit];
+    animatingFilter = NO;
+}
+- (void)filterAllAction:(id)sender { [self setFilter:LRFilterAll]; }
+- (void)filterUnreadAction:(id)sender { [self setFilter:LRFilterUnread]; }
+- (void)filterFavoritesAction:(id)sender { [self setFilter:LRFilterFavorites]; }
+- (void)selectArticleAtIndex:(NSUInteger)i {
+    if (i >= [visibleArticles count]) return;
+    LRArticle *a = [visibleArticles objectAtIndex:i];
+    [selectedArticleId release]; selectedArticleId = [[a rowKey] copy];
+    // Previewing Unread must not evict the row under keyboard focus.
+    if (activeFilter != LRFilterUnread && ![a isRead]) {
+        [a setRead:YES]; [self saveLibrary]; [self publishNavigation];
+    }
+    [list publish:visibleArticles selected:selectedArticleId];
+    [list revealSelection];
+    [self render]; [self layoutAll];
+}
+- (void)selectPreviousArticle:(id)sender { if ([self index] > 0) [self selectArticleAtIndex:[self index]-1]; }
+- (void)selectNextArticle:(id)sender { if ([self selectedArticle]) [self selectArticleAtIndex:[self index]+1]; }
+- (void)applyFlags:(NSDictionary *)values favorite:(BOOL)star {
+    NSMutableDictionary *before = [NSMutableDictionary dictionary];
+    for (LRFeed *feed in [store feeds]) for (LRArticle *a in [feed articles]) {
+        NSNumber *value = [values objectForKey:[a rowKey]];
+        if (!value) continue;
+        [before setObject:[NSNumber numberWithBool:star ? [a isFavorite] : [a isRead]] forKey:[a rowKey]];
+        if (star) [a setFavorite:[value boolValue]]; else [a setRead:[value boolValue]];
+    }
+    if (![before count]) return;
+    [[history prepareWithInvocationTarget:self] applyFlags:before favorite:star];
+    [history setActionName:star ? @"Favorite" : @"Read Status"];
+    [self saveLibrary]; [self reload];
+}
+- (void)toggleFavoriteForArticle:(LRArticle *)a {
+    if (a) [self applyFlags:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:![a isFavorite]] forKey:[a rowKey]] favorite:YES];
+}
+- (void)toggleSelectedFavorite:(id)sender { [self toggleFavoriteForArticle:[self selectedArticle]]; }
+- (void)toggleSelectedRead:(id)sender {
+    LRArticle *a = [self selectedArticle];
+    if (a) [self applyFlags:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:![a isRead]] forKey:[a rowKey]] favorite:NO];
+}
+- (void)markAllReadAction:(id)sender {
+    NSMutableDictionary *changes = [NSMutableDictionary dictionary];
+    for (LRArticle *a in visibleArticles) if (![a isRead]) [changes setObject:[NSNumber numberWithBool:YES] forKey:[a rowKey]];
+    [self applyFlags:changes favorite:NO];
+    [self setBanner:[NSString stringWithFormat:@"Marked %lu read",(unsigned long)[changes count]] isError:NO];
+}
+- (void)undo:(id)sender { [history undo]; }
+- (void)redo:(id)sender { [history redo]; }
+- (void)showFolders:(id)sender {
+    page = LMNavigation; readingMode = NO; [self layoutAll]; [window makeFirstResponder:sidebar]; [sidebar revealSelection];
+}
+- (void)showList:(id)sender {
+    page = LMList; readingMode = NO; [self layoutAll]; [window makeFirstResponder:list]; [list revealSelection];
+}
+- (void)showDetail:(id)sender {
+    if (![self selectedArticle]) return;
+    page = LMDetail; [self layoutAll]; [window makeFirstResponder:articleTextView];
+}
+- (void)toggleReadingMode:(id)sender {
+    if (readingMode) [self showList:nil];
+    else if ([self selectedArticle]) { readingMode = YES; [self showDetail:nil]; }
+}
+- (void)focusSearchField:(id)sender {
+    [self showList:nil]; [window makeFirstResponder:searchField]; [searchField selectText:nil];
+}
+- (void)searchChanged:(NSNotification *)note {
+    NSString *query = [searchField stringValue];
+    if (![query length]) { [self clearSearch:searchField]; return; }
+    [self saveVisit];
+    [searchQuery release]; searchQuery = [query copy];
+    [self reload]; [list revealSelection];
+}
+- (void)searchSubmitted:(id)sender { [self showList:nil]; }
+- (void)clearSearch:(id)sender {
+    [searchField setStringValue:@""];
+    [searchQuery release]; searchQuery = nil;
+    if (sender != searchField) [self showList:nil];
+    [self restoreVisit];
+}
+- (void)styleChanged {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setFloat:readerFontSize forKey:@"ReaderSize"];
+    [ud setInteger:readerTheme forKey:@"ReaderPalette"];
+    [ud setBool:readerUseSerif forKey:@"Serif"];
+    [self restyleReader];
+}
+- (void)increaseFontSize:(id)sender { readerFontSize = MIN(32,readerFontSize+1); [self styleChanged]; }
+- (void)decreaseFontSize:(id)sender { readerFontSize = MAX(12,readerFontSize-1); [self styleChanged]; }
+- (void)resetFontSize:(id)sender { readerFontSize = LMTypeBodySize; [self styleChanged]; }
+- (void)toggleSerifFont:(id)sender { readerUseSerif = !readerUseSerif; [self styleChanged]; }
+- (void)cycleReaderTheme:(id)sender { readerTheme = (readerTheme+1)%4; [self styleChanged]; }
+- (void)setThemeAuto:(id)sender  { (void)sender; readerTheme = LRThemeAuto;  [self styleChanged]; }
+- (void)setThemeLight:(id)sender { (void)sender; readerTheme = LRThemeLight; [self styleChanged]; }
+- (void)setThemeSepia:(id)sender { (void)sender; readerTheme = LRThemeSepia; [self styleChanged]; }
+- (void)setThemeDark:(id)sender  { (void)sender; readerTheme = LRThemeDark;  [self styleChanged]; }
+
+- (BOOL)available:(SEL)action {
+    if (form || [LMReview activeIn:window]) return NO;
+    if ([store libraryUnreadable] && (sel_isEqual(action,@selector(showSubscribePanel:)) ||
+        sel_isEqual(action,@selector(importOPMLAction:)) || sel_isEqual(action,@selector(importLegacyGrrAction:)) ||
+        sel_isEqual(action,@selector(exportOPMLAction:)))) return NO;
+    if (sel_isEqual(action,@selector(retry:))) {
+        if (saveFailed) return YES;
+        if ([fetcher isOfflineMode] || [fetcher isBusy]) return NO;
+        for (LRFeed *feed in [store feeds]) if ([[feed lastError] length]) return YES;
+        return NO;
+    }
+    LRArticle *a = [self selectedArticle];
+    if (sel_isEqual(action,@selector(selectNextArticle:))) return a && [self index]+1<[visibleArticles count];
+    if (sel_isEqual(action,@selector(selectPreviousArticle:))) return a && [self index]>0;
+    if (sel_isEqual(action,@selector(toggleSelectedRead:)) || sel_isEqual(action,@selector(toggleSelectedFavorite:))) return a!=nil;
+    if (sel_isEqual(action,@selector(toggleReadingMode:))) return readingMode || a;
+    if (sel_isEqual(action,@selector(openSelectedLink:)) || sel_isEqual(action,@selector(copySelectedLink:)))
+        return [LRStore isSafeWebURL:[a link]];
+    if (sel_isEqual(action,@selector(markAllReadAction:))) {
+        for (LRArticle *item in visibleArticles) if (![item isRead]) return YES;
+        return NO;
+    }
+    if (sel_isEqual(action,@selector(refreshSelectedFeed:))) return selectedFeedId && ![fetcher isBusy];
+    if (sel_isEqual(action,@selector(refreshAllFeeds:))) return ![fetcher isBusy];
+    if (sel_isEqual(action,@selector(cancelRefresh:))) return [fetcher isBusy] && !canceling;
+    if (sel_isEqual(action,@selector(unsubscribeSelectedFeed:))) return selectedFeedId != nil;
+    if (sel_isEqual(action,@selector(restoreSubscription:))) return [[store removedFeeds] count]>0;
+    if (sel_isEqual(action,@selector(undo:))) return ![searchField currentEditor] && [history canUndo];
+    if (sel_isEqual(action,@selector(redo:))) return ![searchField currentEditor] && [history canRedo];
+    if (sel_isEqual(action,@selector(clearSearch:))) return [searchQuery length]>0;
+    return YES;
+}
+- (BOOL)validateMenuItem:(id<NSMenuItem>)item { return [self available:[item action]]; }
+- (void)showMore:(LMBarButton *)sender {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Reader"] autorelease];
+    for (NSMenuItem *section in [[NSApp mainMenu] itemArray]) {
+        NSMenu *group = [[[NSMenu alloc] initWithTitle:[section title]] autorelease];
+        for (NSMenuItem *item in [[section submenu] itemArray]) {
+            if ([item target] == self) [group addItem:[[item copy] autorelease]];
+        }
+        if ([group numberOfItems]) [[menu addItemWithTitle:[section title] action:NULL keyEquivalent:@""] setSubmenu:group];
+    }
+    [sender showMenu:menu];
+}
+- (void)showType:(LMBarButton *)sender {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Reading"] autorelease];
+    NSArray *labels = [NSArray arrayWithObjects:@"Larger Text",@"Smaller Text",@"Reset Text Size",
+        readerUseSerif ? @"Use Sans" : @"Use Serif",@"System",@"Light",@"Sepia",@"Dark",nil];
+    SEL actions[] = {@selector(increaseFontSize:),@selector(decreaseFontSize:),@selector(resetFontSize:),
+        @selector(toggleSerifFont:),@selector(setThemeAuto:),@selector(setThemeLight:),@selector(setThemeSepia:),@selector(setThemeDark:)};
+    for (int i=0;i<8;i++) {
+        if (i==4) [menu addItem:[NSMenuItem separatorItem]];
+        id item = [menu addItemWithTitle:[labels objectAtIndex:i] action:actions[i] keyEquivalent:@""];
+        [item setTarget:self]; [item setState:i==4+readerTheme];
+    }
+    [sender showMenu:menu];
+}
+- (BOOL)moveToLink:(BOOL)reverse {
+    NSRange selected = [articleTextView selectedRange];
+    NSTextStorage *text = [articleTextView textStorage];
+    NSUInteger pos = reverse ? selected.location : NSMaxRange(selected);
+    while (reverse ? pos > 0 : pos < [text length]) {
+        NSRange span;
+        NSURL *url = [text attribute:NSLinkAttributeName atIndex:reverse ? pos-1 : pos effectiveRange:&span];
+        if (url) {
+            [articleTextView setSelectedRange:span];
+            [articleTextView scrollRangeToVisible:span];
+            LMAnnounce(articleTextView,[url absoluteString]);
+            return YES;
+        }
+        pos = reverse ? span.location : NSMaxRange(span);
+    }
+    return NO;
+}
+- (BOOL)handleKey:(NSEvent *)event {
+    LMReview *review = [LMReview activeIn:window];
+    if (review) return [review performKeyEquivalent:event];
+    NSString *key = [[event charactersIgnoringModifiers] lowercaseString];
+    NSUInteger flags = [event modifierFlags];
+    BOOL shift = (flags & NSShiftKeyMask) != 0;
+    BOOL command = (flags & (NSCommandKeyMask|NSControlKeyMask)) != 0;
+    id responder = [window firstResponder];
+    if ([key isEqual:@"\033"]) {
+        if (form) [self cancelForm:nil];
+        else if (readingMode || responder==articleTextView || [listScroll isHidden]) [self showList:nil];
+        else if ([searchField currentEditor] || [searchQuery length]) [self clearSearch:nil];
+        else return NO;
+        return YES;
+    }
+    if (flags & NSAlternateKeyMask) return NO;
+    if (command && [key isEqual:@"w"]) { [window performClose:self]; return YES; }
+    if (command && [key isEqual:@"q"]) { [NSApp terminate:self]; return YES; }
+    if (form) return NO;
+    if (command && [key isEqual:@"f"]) { [self focusSearchField:nil]; return YES; }
+    if ([key length] != 1) return NO;
+    unichar c = [key characterAtIndex:0];
+    if ([searchField currentEditor] && c != NSF6FunctionKey) return NO;
+    if (responder == articleTextView && !command) {
+        if ((c == '\t' || c == NSBackTabCharacter) && [self moveToLink:shift || c == NSBackTabCharacter]) return YES;
+        if (c == '\r' || c == '\n') {
+            NSUInteger index = [articleTextView selectedRange].location;
+            if (index >= [[articleTextView string] length]) return NO;
+            id link = [[articleTextView textStorage] attribute:NSLinkAttributeName atIndex:index effectiveRange:NULL];
+            if (link) return [self textView:articleTextView clickedOnLink:link atIndex:index];
+        }
+    }
+    if (c == NSF6FunctionKey) {
+        if (readingMode) [self showList:nil];
+        else if (responder==sidebar) { if (shift) [self showDetail:nil]; else [self showList:nil]; }
+        else if (responder==articleTextView) { if (shift) [self showList:nil]; else [self showFolders:nil]; }
+        else if (shift || ![self selectedArticle]) [self showFolders:nil];
+        else [self showDetail:nil];
+        return YES;
+    }
+    if (c == NSF10FunctionKey) { [self showMore:more]; return YES; }
+    SEL action = NULL;
+    if (command) switch (c) {
+        case 'r': action = shift ? @selector(toggleReadingMode:) : @selector(refreshAllFeeds:); break;
+        case 'n': action = @selector(showSubscribePanel:); break;
+        case 'u': action = @selector(toggleSelectedRead:); break;
+        case 'd': action = @selector(toggleSelectedFavorite:); break;
+        case 'o': action = @selector(openSelectedLink:); break;
+        case 'l': if (shift) action = @selector(copySelectedLink:); break;
+        case 'a': if (shift) action = @selector(markAllReadAction:); break;
+        case 'i': action = @selector(importOPMLAction:); break;
+        case 'e': action = @selector(exportOPMLAction:); break;
+        case 'z': action = shift ? @selector(redo:) : @selector(undo:); break;
+        case '1': action = @selector(filterAllAction:); break;
+        case '2': action = @selector(filterUnreadAction:); break;
+        case '3': action = @selector(filterFavoritesAction:); break;
+        case '[': action = @selector(selectPreviousArticle:); break;
+        case ']': action = @selector(selectNextArticle:); break;
+        case '=': case '+': action = @selector(increaseFontSize:); break;
+        case '-': action = @selector(decreaseFontSize:); break;
+        case '0': action = @selector(resetFontSize:); break;
+    }
+    else switch (c) {
+        case '/': action = @selector(focusSearchField:); break;
+        case 'j': action = @selector(selectNextArticle:); break;
+        case 'k': action = @selector(selectPreviousArticle:); break;
+        case 'f': action = @selector(toggleSelectedFavorite:); break;
+        case 'm': action = @selector(toggleSelectedRead:); break;
+        case 'r': action = @selector(toggleReadingMode:); break;
+    }
+    if (!action) return NO;
+    if ([self available:action] && (![event isARepeat] || c=='j' || c=='k')) [self performSelector:action withObject:nil];
+    return YES;
+}

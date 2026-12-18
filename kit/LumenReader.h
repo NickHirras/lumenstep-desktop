@@ -26,8 +26,7 @@
     NSButton *back;
     LMPane page;
     CGFloat scale;
-    NSUInteger anchor;
-    CGFloat anchorOffset, restoredY;
+    LMTextAnchor anchor;
     BOOL rtl, updating;
 }
 - (instancetype)initWithFrame:(NSRect)frame title:(NSString *)name readingSample:(NSString *)measure;

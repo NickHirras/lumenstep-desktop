@@ -99,6 +99,7 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
             if (isspace((unsigned char)c) || c == '=' || c == '/' || c == '>') break;
             i++;
         }
+        if (i == nameStart) { i++; continue; }
         NSString *name = [[[attrText substringWithRange:NSMakeRange(nameStart, i - nameStart)] lowercaseString]
                           stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         while (i < len && isspace((unsigned char)[attrText characterAtIndex:i])) i++;
@@ -240,7 +241,10 @@ static NSString *lrParseAttributeValue(NSString *attrText, NSString *targetName)
 }
 
 + (LRReaderPalette)paletteForTheme:(LRReaderTheme)theme {
-    theme = [self resolvedTheme:theme];
+    if (theme == LRThemeAuto) {
+        LMPalette p = LMPaletteCurrent();
+        return (LRReaderPalette){p.canvas,p.windowBg,p.border,p.ink,p.mutedStrong,p.mutedStrong,p.accentText,p.surfaceAltBg};
+    }
     if (theme == LRThemeSepia)
         return (LRReaderPalette){ 0xfbf6ea, 0xefe7d6, 0xe2d6be, 0x32281e, 0x6f5e4b, 0x5c4b3a, 0x9c4a1a, 0xede3d2 };
 

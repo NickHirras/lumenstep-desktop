@@ -256,6 +256,8 @@ LMReader *reader = [[[LMReader alloc] initWithFrame:[[window contentView] bounds
 [window setInitialFirstResponder:[reader listView]];
 ```
 
+For rich text, keep a zero-initialized `LMTextAnchor` per article. Call `LMTextCapture(text, &anchor)` before changing the font, inset or frame and `LMTextRestore(text, &anchor)` after layout. Reset it when switching documents. Both LMReader and the RSS Reader use these helpers from LumenScroll.h.
+
 Publish the next ordered snapshot on the main thread. Let the reader own its selection. Use `selectedKey` to resolve app commands and `selectKey:` to restore an existing ID. An unknown key returns NO. Changing order or appearance leaves unchanged text alone. Return enters detail, Escape returns to the row. Below the shared list and detail minimum a visible Back button restores the collection. The view keeps one table and one text view. Call `setTextScale:rightToLeft:` when the presentation changes. This component handles local plain text. For remote content, reject stale replies in the model before publishing a snapshot.
 
 ## Close and Quit

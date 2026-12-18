@@ -72,7 +72,7 @@ echo "Built $app/LumenReader"
 if [[ "${1:-}" == "--tests" ]]; then
     compile_one reader/tests.m
     test_objs=()
-    for src in "${core_sources[@]}" reader/tests.m; do
+    for src in "${core_sources[@]}" reader/LRWindow.m reader/tests.m; do
         test_objs+=("$obj_dir/$(basename "$src" .m).o")
     done
     gcc $flags -o build/reader/lumen-reader-tests "${test_objs[@]}" $libs

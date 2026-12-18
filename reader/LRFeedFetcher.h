@@ -6,6 +6,9 @@
 #import "LRFeedParser.h"
 
 @interface LRFetchResult : NSObject {
+    LRFeed *source;
+    NSTask *transport;
+    BOOL canceled;
     NSString *feedId;
     NSString *feedURL;
     BOOL success;
@@ -17,6 +20,8 @@
     LRParsedFeed *parsedFeed;
 }
 
+- (LRFeed *)source;
+- (BOOL)isCanceled;
 - (NSString *)feedId;
 - (NSString *)feedURL;
 - (BOOL)isSuccess;
@@ -36,7 +41,7 @@
 @interface LRFeedFetcher : NSObject {
     id<LRFeedFetcherDelegate> delegate;
     NSMutableArray *pendingQueue;
-    NSUInteger activeCount;
+    NSMutableArray *running;
     NSUInteger maxConcurrent;
     BOOL offlineMode;
 }
@@ -45,6 +50,8 @@
 - (BOOL)isOfflineMode;
 - (void)setOfflineMode:(BOOL)flag;
 - (BOOL)isBusy;
+- (void)cancelAll;
+- (void)cancelFeed:(LRFeed *)feed;
 
 // Enqueues an asynchronous, non-blocking feed update (bounded concurrency = 2).
 - (void)fetchFeed:(LRFeed *)feed;

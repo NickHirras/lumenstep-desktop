@@ -20,6 +20,7 @@
 
 @implementation LRFetchResult
 - (void)dealloc {
+    [source release];
     [feedId release];
     [feedURL release];
     [etag release];
@@ -28,6 +29,24 @@
     [parsedFeed release];
     [super dealloc];
 }
+- (LRFeed *)source { return source; }
+- (void)setSource:(LRFeed *)feed { source = [feed retain]; }
+- (BOOL)isCanceled { @synchronized(self) { return canceled; } }
+- (void)cancel {
+    @synchronized(self) {
+        canceled = YES;
+        if ([transport isRunning]) [transport terminate];
+    }
+}
+- (BOOL)launch:(NSTask *)task {
+    @synchronized(self) {
+        if (canceled) return NO;
+        [task launch];
+        transport = task;
+        return YES;
+    }
+}
+- (void)detach { @synchronized(self) { transport = nil; } }
 - (NSString *)feedId { return feedId; }
 - (NSString *)feedURL { return feedURL; }
 - (BOOL)isSuccess { return success; }
@@ -51,6 +70,8 @@
 
 @interface LRFeedFetcher (Private)
 - (void)pumpQueue;
++ (LRFetchResult *)performFetch:(LRFetchResult *)result etag:(NSString *)etag
+                  lastModified:(NSString *)lastModified offlineMode:(BOOL)offline;
 @end
 
 @implementation LRFeedFetcher
@@ -58,8 +79,15 @@
 - (id)initWithDelegate:(id<LRFeedFetcherDelegate>)aDelegate {
     self = [super init];
     if (!self) return nil;
+    // GNUstep initializes its concrete XML parser on first construction.
+    // On a worker that initializer can synchronously wait for the main
+    // thread while holding the runtime lock needed by AppKit drawing.
+    // Construct it here, before dispatching any real feed parsing.
+    NSData *xml = [@"<rss/>" dataUsingEncoding:NSUTF8StringEncoding];
+    [[[NSXMLParser alloc] initWithData:xml] release];
     delegate = aDelegate;
     pendingQueue = [[NSMutableArray alloc] init];
+    running = [NSMutableArray new];
     maxConcurrent = 2;
     const char *off = getenv("LUMEN_READER_OFFLINE");
     offlineMode = (off && strcmp(off, "1") == 0);
@@ -68,53 +96,68 @@
 
 - (void)dealloc {
     [pendingQueue release];
+    [running release];
     [super dealloc];
 }
 
 - (BOOL)isOfflineMode { return offlineMode; }
 - (void)setOfflineMode:(BOOL)flag { offlineMode = flag; }
-- (BOOL)isBusy { return activeCount > 0 || [pendingQueue count] > 0; }
+- (BOOL)isBusy { return [running count] || [pendingQueue count]; }
+
+- (void)cancelFeed:(LRFeed *)feed {
+    for (LRFetchResult *result in running)
+        if (!feed || [result source] == feed) [result cancel];
+    // Pending jobs have no worker. Acknowledge them immediately.
+    for (LRFetchResult *result in [[pendingQueue copy] autorelease]) {
+        if (feed && [result source] != feed) continue;
+        [result cancel];
+        [pendingQueue removeObjectIdenticalTo:result];
+        [delegate feedFetcherDidFinish:result];
+    }
+}
+- (void)cancelAll { [self cancelFeed:nil]; }
 
 - (void)fetchFeed:(LRFeed *)feed {
     if (!feed) return;
-    NSDictionary *job = [NSDictionary dictionaryWithObjectsAndKeys:
-        [feed feedId] ?: @"", @"feedId",
-        [feed feedURL] ?: @"", @"url",
-        [feed etag] ?: @"", @"etag",
-        [feed lastModified] ?: @"", @"lastModified",
-        [NSNumber numberWithBool:offlineMode], @"offline",
-        nil];
+    for (LRFetchResult *job in [running arrayByAddingObjectsFromArray:pendingQueue])
+        if ([job source] == feed && ![job isCanceled]) return;
+    LRFetchResult *job = [[[LRFetchResult alloc] init] autorelease];
+    [job setSource:feed];
+    [job setFeedId:[feed feedId]];
+    [job setFeedURL:[feed feedURL]];
     [pendingQueue addObject:job];
     [self pumpQueue];
 }
 
 - (void)pumpQueue {
-    while (activeCount < maxConcurrent && [pendingQueue count] > 0) {
-        NSDictionary *job = [[[pendingQueue objectAtIndex:0] retain] autorelease];
+    while ([running count] < maxConcurrent && [pendingQueue count]) {
+        LRFetchResult *job = [pendingQueue firstObject];
+        [running addObject:job];
         [pendingQueue removeObjectAtIndex:0];
-        activeCount++;
-        [NSThread detachNewThreadSelector:@selector(workerMain:) toTarget:self withObject:job];
+        LRFeed *feed = [job source];
+        NSArray *input = [NSArray arrayWithObjects:job, [feed etag] ?: @"", [feed lastModified] ?: @"",
+                          [NSNumber numberWithBool:offlineMode], nil];
+        [NSThread detachNewThreadSelector:@selector(workerMain:) toTarget:self withObject:input];
     }
 }
 
-- (void)workerMain:(NSDictionary *)job {
-    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-    LRFetchResult *res = [LRFeedFetcher fetchSynchronouslyForFeedId:[job objectForKey:@"feedId"]
-                                                                url:[job objectForKey:@"url"]
-                                                               etag:[job objectForKey:@"etag"]
-                                                       lastModified:[job objectForKey:@"lastModified"]
-                                                        offlineMode:[[job objectForKey:@"offline"] boolValue]];
-    [self performSelectorOnMainThread:@selector(completeJobOnMainThread:)
-                           withObject:res
-                        waitUntilDone:NO];
+- (void)workerMain:(NSArray *)input {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    LRFetchResult *job = [input firstObject];
+    @try {
+        [LRFeedFetcher performFetch:job etag:[input objectAtIndex:1] lastModified:[input objectAtIndex:2]
+                       offlineMode:[[input lastObject] boolValue]];
+    } @catch (NSException *exception) {
+        [job setSuccess:NO];
+        [job setErrorMessage:@"Could not process this feed"];
+    }
+    [self performSelectorOnMainThread:@selector(completeJobOnMainThread:) withObject:job waitUntilDone:NO];
     [pool drain];
 }
 
 - (void)completeJobOnMainThread:(LRFetchResult *)result {
-    if (activeCount > 0) activeCount--;
-    if (delegate && [delegate respondsToSelector:@selector(feedFetcherDidFinish:)]) {
-        [delegate feedFetcherDidFinish:result];
-    }
+    [running removeObjectIdenticalTo:result];
+    [delegate feedFetcherDidFinish:result];
     [self pumpQueue];
 }
 
@@ -135,6 +178,12 @@
     LRFetchResult *res = [[[LRFetchResult alloc] init] autorelease];
     [res setFeedId:feedId];
     [res setFeedURL:url];
+    return [self performFetch:res etag:etag lastModified:lastModified offlineMode:offline];
+}
+
++ (LRFetchResult *)performFetch:(LRFetchResult *)res etag:(NSString *)etag
+                  lastModified:(NSString *)lastModified offlineMode:(BOOL)offline {
+    NSString *url = [res feedURL], *feedId = [res feedId];
 
     if (![LRStore isSafeWebURL:url]) {
         [res setSuccess:NO];
@@ -153,15 +202,20 @@
         return res;
     }
 
-    static unsigned long fetchSeq = 0;
-    unsigned long seq = __sync_add_and_fetch(&fetchSeq, 1);
-    NSString *tmpPrefix = [NSTemporaryDirectory() stringByAppendingPathComponent:
-        [NSString stringWithFormat:@"lumen-reader-%d-%lu-%lu", (int)getpid(), (unsigned long)time(NULL), seq]];
-    NSString *hdrPath = [tmpPrefix stringByAppendingString:@".hdr"];
-    NSString *bodyPath = [tmpPrefix stringByAppendingString:@".xml"];
+    NSString *pattern = [NSTemporaryDirectory() stringByAppendingPathComponent:@"reader.XXXXXX"];
+    char *path = strdup([pattern fileSystemRepresentation]);
+    if (!path || !mkdtemp(path)) {
+        free(path);
+        [res setErrorMessage:@"Cannot create temporary download folder"];
+        return res;
+    }
+    NSString *directory = [NSString stringWithUTF8String:path];
+    free(path);
+    NSString *hdrPath = [directory stringByAppendingPathComponent:@"headers"];
+    NSString *bodyPath = [directory stringByAppendingPathComponent:@"body"];
 
     NSMutableArray *args = [NSMutableArray arrayWithObjects:
-        @"--silent", @"--show-error",
+        @"--disable", @"--globoff", @"--silent", @"--show-error",
         @"--location",
         @"--max-redirs", @"5",
         @"--proto", @"=http,https",
@@ -201,27 +255,29 @@
     int exitCode = -1;
 
     NS_DURING
-        [task launch];
-        NSData *outData = [[outPipe fileHandleForReading] readDataToEndOfFile];
-        NSData *errData = [[errPipe fileHandleForReading] readDataToEndOfFile];
-        [task waitUntilExit];
-        exitCode = [task terminationStatus];
-        if ([outData length]) {
-            stdOutStr = [[[NSString alloc] initWithData:outData encoding:NSUTF8StringEncoding] autorelease] ?: @"";
-        }
-        if ([errData length]) {
-            stdErrStr = [[[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] autorelease] ?: @"";
+        if ([res launch:task]) {
+            NSData *outData = [[outPipe fileHandleForReading] readDataToEndOfFile];
+            NSData *errData = [[errPipe fileHandleForReading] readDataToEndOfFile];
+            [task waitUntilExit];
+            exitCode = [task terminationStatus];
+            if ([outData length]) {
+                stdOutStr = [[[NSString alloc] initWithData:outData encoding:NSUTF8StringEncoding] autorelease] ?: @"";
+            }
+            if ([errData length]) {
+                stdErrStr = [[[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] autorelease] ?: @"";
+            }
         }
     NS_HANDLER
         [res setSuccess:NO];
         [res setErrorMessage:[NSString stringWithFormat:@"Fetch failed to start: %@", [localException reason]]];
     NS_ENDHANDLER
+    [res detach];
 
     NSFileManager *fm = [NSFileManager defaultManager];
     NSData *hdrData = [NSData dataWithContentsOfFile:hdrPath];
     NSData *bodyData = [NSData dataWithContentsOfFile:bodyPath];
-    [fm removeItemAtPath:hdrPath error:NULL];
-    [fm removeItemAtPath:bodyPath error:NULL];
+    [fm removeItemAtPath:directory error:NULL];
+    if ([res isCanceled]) return res;
 
     if ([res errorMessage]) {
         return res;
@@ -243,6 +299,7 @@
         NSString *hdrStr = [[[NSString alloc] initWithData:hdrData encoding:NSISOLatin1StringEncoding] autorelease];
         NSArray *lines = [hdrStr componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
         for (NSString *line in lines) {
+            if ([line hasPrefix:@"HTTP/"]) { [res setEtag:nil]; [res setLastModified:nil]; continue; }
             NSRange colon = [line rangeOfString:@":"];
             if (colon.location == NSNotFound) continue;
             NSString *k = [[[line substringToIndex:colon.location] lowercaseString]

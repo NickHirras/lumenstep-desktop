@@ -200,7 +200,7 @@ static LMScrollView *LMReaderScroll(NSView *owner, NSView *document) {
     if (changed || ![[text string] isEqual:body]) {
         [reader resetScroll];
         [text setString:body];
-        anchor = 0; anchorOffset = restoredY = 0;
+        anchor = (LMTextAnchor){0};
         [text setSelectedRange:NSMakeRange(0, 0)];
         [text scrollPoint:NSZeroPoint];
     }
@@ -273,34 +273,9 @@ static LMScrollView *LMReaderScroll(NSView *owner, NSView *document) {
         ([collection isHidden] || [[self window] firstResponder] == text);
 }
 
-// Remember a character and its offset in the viewport. Keep that same
-// character through a sequence of resizes until the reader actually scrolls.
-- (void)captureAnchor {
-    CGFloat y = NSMinY([text visibleRect]);
-    if (y == restoredY || [reader isHidden]) return;
-    restoredY = y;
-    anchor = 0; anchorOffset = 0;
-    if (y <= 0 || ![[text string] length]) return;
-    NSLayoutManager *layout = [text layoutManager];
-    NSUInteger glyph = [layout glyphIndexForPoint:NSMakePoint(0, y) inTextContainer:[text textContainer]];
-    if (glyph >= [layout numberOfGlyphs]) return;
-    anchor = [layout characterIndexForGlyphAtIndex:glyph];
-    anchorOffset = y - NSMinY([layout lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL]);
-}
-- (void)restoreAnchor {
-    NSLayoutManager *layout = [text layoutManager];
-    [layout ensureLayoutForTextContainer:[text textContainer]];
-    CGFloat y = 0;
-    if (anchor < [[text string] length]) {
-        NSRange glyphs = [layout glyphRangeForCharacterRange:NSMakeRange(anchor, 1) actualCharacterRange:NULL];
-        y = NSMinY([layout lineFragmentRectForGlyphAtIndex:glyphs.location effectiveRange:NULL]) + anchorOffset;
-    }
-    [text scrollPoint:NSMakePoint(0, y)];
-    restoredY = NSMinY([text visibleRect]);
-}
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     if (!reader) return;
-    [self captureAnchor];
+    LMTextCapture(text, &anchor);
     // The focused region determines compact depth even after a Tab or click.
     NSResponder *focus = [[self window] firstResponder];
     if (![collection isHidden] && ![reader isHidden] && !NSEqualSizes(old, [self bounds].size)) {
@@ -345,12 +320,12 @@ static LMScrollView *LMReaderScroll(NSView *owner, NSView *document) {
     [collection setHidden:compact]; [heading setHidden:compact];
     [reader setHidden:hideReader]; [title setHidden:hideReader];
     [back setHidden:!compact];
-    if (!hideReader) [self restoreAnchor];
+    if (!hideReader) LMTextRestore(text, &anchor);
     if (focus == back && !compact) [[self window] makeFirstResponder:hideReader ? (NSView *)list : text];
     [self setNeedsDisplay:YES];
 }
 - (void)setTextScale:(CGFloat)value rightToLeft:(BOOL)mirror {
-    [self captureAnchor];
+    LMTextCapture(text, &anchor);
     scale = value > 0 ? value : 1;
     rtl = mirror;
     [collection setScrollTextScale:scale];

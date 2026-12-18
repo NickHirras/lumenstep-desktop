@@ -1,18 +1,20 @@
-# Lumen Reader
+# Reader
 
-**Lumen Reader** is a modernized native Objective-C / GNUstep AppKit RSS & Atom feed reader for LumenStep, reimagining classic GNUstep **Grr** (`grr.app`) for native Wayland with **LumenKit**, unified headers (`LumenHeader`), and global menus (`LumenMenus` / `DBusMenu`).
+Reader is a native RSS and Atom library for LumenStep, derived from GNUstep Grr. It uses AppKit on Wayland, the desktop header and global menus. Run `./lumen reader` for the disposable sample library. Personal sessions start empty.
 
-## Features
+## Read and organize
 
-- **Native Wayland & LumenStep Integration**: Launches with `-GSBackend libgnustep-wayland`, auto-loads `Lumen.theme`, attaches `LumenHeader` (with `ownsHeaderPoint:` interactive toolbar hit-testing), and exports the full application menu bar over `DBusMenu`.
-- **Polished 3-Pane Editorial UI**:
-  - **Subscription Sidebar**: Smart views (`All Articles`, `Unread`, `Favorites`), grouped folders, feed accent monograms, live unread count badges, and quick OPML Import/Export buttons.
-  - **Article List**: Unread indicator dots, bold unread typography, relative timestamps, excerpts, per-view filters (`All`, `Unread`, `★`), live full-text search, and one-click favorite star toggling.
-  - **Editorial Reader Pane**: Crisp typographic article header (monogram, feed name, author, timestamp, reading-time estimate) and selectable read-only `NSTextView` with adjustable text size (`A-`/`A+`), `Sans`/`Serif` typography toggle, and `Auto` (follows the desktop's light or dark appearance, the default) / `Light` / `Warm Sepia` / `Slate Dark` themes.
-- **Distraction-Free Reading Mode**: Collapses sidebar and article list (`Focus` button or `r` / `Cmd+Shift+R`, `Esc` to exit) into a centered 760pt editorial column.
-- **OPML 1.0/2.0 & Classic Grr Migration**: Import and export nested folder OPML subscription lists, plus import legacy GNUstep Grr `Database.plist` archives (`Reader -> Import Classic Grr Library…`).
-- **Real Safe Async RSS/Atom Updates**: Supports RSS 2.0 (incl. `content:encoded`, `dc:creator`), Atom 1.0, and RSS 1.0/RDF via non-blocking background workers (concurrency capped at 2) with conditional `ETag` / `Last-Modified` (`304 Not Modified`) support.
-- **Offline-First Persistence & Curated Demo Library**: Atomically persists subscriptions, articles, read markers, and favorites to `~/GNUstep/Library/LumenReader/Library.plist` (or `$LUMEN_READER_DATA_DIR/Library.plist`), and seeds a curated multi-folder demo library on first launch.
+* Press **Ctrl+N** for a feed address, optional custom title and folder. Enter a new folder name to create a group. Select the folder to browse its feeds together. **Reader → Unsubscribe Selected Feed** keeps a local copy. **Restore Last Subscription** returns it with its articles and markers, even after restart. Subscribing to its address also restores it.
+* **F6** and **Shift+F6** cycle panes. Use arrows to browse, **Ctrl+arrow** to focus a row without selecting it, **Return** to open and **Escape** to return. Narrow windows offer **Folders** and **Articles**. The **More** menu and **F10** provide commands that no longer fit.
+* **Ctrl+F** or **/** searches downloaded titles, authors, feed names and text. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** select All, Unread and Favorites within the current scope. Escape clears search after leaving detail. Clearing returns to the previous article and position.
+* Use **J** and **K** for next and previous, **M** for read status and **F** for favorites. Browsing marks articles read except in Unread, where **M** removes the current article from the results. **Ctrl+Shift+A** marks only visible results read. **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo explicit marker changes.
+* **R** or **Ctrl+Shift+R** enters Focus. Use **Aa** for type size, serif and paper choices. **Ctrl++**, **Ctrl+−** and **Ctrl+0** adjust or reset size. System follows the live desktop palette. In the article use **Tab** and **Shift+Tab** for links, then Return. **Ctrl+O** opens the original article and **Ctrl+Shift+L** copies its address.
+* **Ctrl+R** refreshes subscriptions. Reader checks up to two feeds at once, with conditional requests for unchanged feeds. The status area shows progress, Cancel and Retry. Closing stops outstanding reads. Completed articles stay available. The offline switch disables feed requests.
+* **Ctrl+I** imports OPML, skipping existing addresses. **Ctrl+E** exports active subscriptions to an OPML file. **Reader → Import Classic Grr Library…** also imports saved articles from a Grr Database.plist. Large libraries can take time to import or save.
+
+## Local storage
+
+Reader keeps a private, unencrypted XML property list at `~/GNUstep/Library/LumenReader/Library.plist`. It includes cached content, markers, unsubscribed feeds and feed addresses. Treat the library and OPML exports as private, especially for feeds with secret query parameters. One writer locks the profile. Saves use a private staged file and sync the file and directory. A damaged or newer library stays untouched. Check the file and restore a backup before reopening. Each active feed retains up to 250 recent articles, keeping favorites even beyond that limit.
 
 ## Security Hardening
 
@@ -65,31 +67,10 @@ bash reader/start -ReadingMode YES -Theme Sepia -Serif YES
 - `LUMEN_READER_OFFLINE=1`: Disable outbound network fetches and serve cached/demo articles.
 - `-ReadingMode YES`, `-Theme Auto|Light|Sepia|Dark`, `-Serif YES`, `-ImportOPML <path>`, `-SubscribeURL <url>`
 
-## Verification & Tests
+## Verification
 
-Run the full isolated Podman build, unit/security/HTTP test suite, and native Wayland verification + screenshot capture:
+Build the theme with `./lumen build` and have a desktop test image available. Run `bash reader/test.sh`. Set `LUMEN_READER_TEST_IMAGE` to a desktop image containing Orca and the AT-SPI Python bindings to include the assistive client checks. Only the Orca keymap uses Xvfb in the native session.
 
-```bash
-bash reader/test.sh
-```
+The tests mount this checkout’s Reader and LumenKit, build the application and run isolated parser, storage and AppKit workflow checks. The server listens only on container loopback. Fixtures include HTTP 304, 503 followed by recovery, delayed responses and malformed input. The native session checks the new executable, global menu, keyboard, pointer, appearance, restart and exit.
 
-Outputs and screenshots are written strictly to ignored `build/reader/`:
-- `build/reader/unit-tests.log` — RSS 2.0, Atom 1.0, RSS 1.0/RDF, XXE, Billion Laughs, OPML XXE, HTML XSS/link sanitization, Grr entity decoding, OPML round-trip, offline persistence, legacy Grr migration, and live loopback async HTTP + HTTP 304 tests.
-- `build/reader/reader-demo-3pane.png` — Native Wayland 3-pane demo view with `LumenHeader`, `Lumen.theme`, and `DBusMenu`.
-- `build/reader/reader-main.png` — Native Wayland 3-pane view after live async HTTP RSS 2.0 fetch.
-- `build/reader/reader-focus-light.png` — Distraction-free Reading Mode (Light).
-- `build/reader/reader-focus-sepia.png` — Distraction-free Reading Mode (Warm Sepia + Serif, verifying `build/reader` fallback).
-- `build/reader/reader-focus-dark.png` — Distraction-free Reading Mode (Slate Dark).
-
-## Parent Repo Integration Notes
-
-To integrate Lumen Reader into the desktop image and shell (left to the parent integrator):
-1. `desktop/Containerfile`: `COPY reader reader` and `RUN bash reader/build.sh && cp -r build/reader/LumenReader.app /opt/`
-2. `desktop/config/rc.xml`: add a `<windowRule>` so labwc suppresses its duplicate server-side titlebar in favor of `LumenHeader`:
-   ```xml
-   <windowRule identifier="LumenReader" title="Lumen Reader">
-     <action name="SetDecorations" decorations="border"/>
-   </windowRule>
-   ```
-3. `desktop/shell.py`: add `'Reader': ('LumenReader', ['bash', 'reader/start'])` to `NATIVE_APPS` (and `desktop/art.py` icon if desired).
-4. `LICENSING.md`: add a row referencing `reader/LICENSING.md` (`GPL-3.0-or-later`, modernized from GNUstep Grr `1.0-3`).
+Inspect `build/reader/unit-tests.log`, `labwc.log`, `reader-*.png` and, with Orca, `atspi.log` and `focus.log`. For a manual regression check, select text midway through a long article. Change size and theme, narrow and widen the window, refresh, search for a different item and clear the query. Verify that the selection and reading position return. Repeat with reduced motion and RTL.

@@ -348,6 +348,13 @@ static void readers(void) {
     assert([sidebar isKindOfClass:[LMScrollView class]]);
     [owner sendEvent:scrollEvent([text enclosingScrollView], YES, 0, -1, 0)];
     assert(NSMinY([text visibleRect]) == 72 && [owner firstResponder] == text);
+    [text setTextContainerInset:NSMakeSize(10,18)];
+    LMTextAnchor inset = {0};
+    [text scrollPoint:NSMakePoint(0, 7)];
+    LMTextCapture(text, &inset);
+    [text setTextContainerInset:NSMakeSize(10,28)];
+    LMTextRestore(text, &inset);
+    assert(fabs(NSMinY([text visibleRect])-17) <= 1);
     [text scrollPoint:NSMakePoint(0, 331)];
     CGFloat original = NSMinY([text visibleRect]);
     assert(original > 300);

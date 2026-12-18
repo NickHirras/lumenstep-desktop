@@ -82,12 +82,21 @@
     [self addItemTo:appMenu title:@"Import Classic Grr Library…" action:@selector(importLegacyGrrAction:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [appMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:appMenu title:@"Cancel Refresh" action:@selector(cancelRefresh:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:appMenu title:@"Retry Failed" action:@selector(retry:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:appMenu title:@"Restore Last Subscription" action:@selector(restoreSubscription:) target:controller keyEquivalent:@"" modifierMask:0];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:appMenu title:@"Close Window" action:@selector(performClose:) target:nil keyEquivalent:@"w" modifierMask:cmd];
     [self addItemTo:appMenu title:@"Quit Reader" action:@selector(terminate:) target:NSApp
       keyEquivalent:@"q" modifierMask:cmd];
 
     // Edit menu
     NSMenu *editMenu = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
     [[mainMenu addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:editMenu];
+    [self addItemTo:editMenu title:@"Undo" action:@selector(undo:) target:controller keyEquivalent:@"z" modifierMask:cmd];
+    [self addItemTo:editMenu title:@"Redo" action:@selector(redo:) target:controller keyEquivalent:@"Z" modifierMask:cmdShift];
+    [self addItemTo:editMenu title:@"Cut" action:@selector(cut:) target:nil keyEquivalent:@"x" modifierMask:cmd];
+    [self addItemTo:editMenu title:@"Paste" action:@selector(paste:) target:nil keyEquivalent:@"v" modifierMask:cmd];
     [self addItemTo:editMenu title:@"Copy" action:@selector(copy:) target:nil
       keyEquivalent:@"c" modifierMask:cmd];
     [self addItemTo:editMenu title:@"Select All" action:@selector(selectAll:) target:nil
@@ -110,7 +119,7 @@
       keyEquivalent:@"u" modifierMask:cmd];
     [self addItemTo:artMenu title:@"Toggle Favorite" action:@selector(toggleSelectedFavorite:) target:controller
       keyEquivalent:@"d" modifierMask:cmd];
-    [self addItemTo:artMenu title:@"Mark All as Read" action:@selector(markAllReadAction:) target:controller
+    [self addItemTo:artMenu title:@"Mark Visible Articles Read" action:@selector(markAllReadAction:) target:controller
       keyEquivalent:@"A" modifierMask:cmdShift];
     [artMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:artMenu title:@"Copy Article Link" action:@selector(copySelectedLink:) target:controller
@@ -149,6 +158,8 @@
     [self addItemTo:viewMenu title:@"Slate Dark Theme" action:@selector(setThemeDark:) target:controller
       keyEquivalent:@"" modifierMask:0];
 
+    [self addItemTo:viewMenu title:@"Folders" action:@selector(showFolders:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:viewMenu title:@"Articles" action:@selector(showList:) target:controller keyEquivalent:@"" modifierMask:0];
     [NSApp setMainMenu:mainMenu];
 }
 
@@ -169,8 +180,10 @@
     return NO;
 }
 
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
-    (void)app;
+- (NSApplicationTerminateReply)applicationShouldTerminate:(id)app { return [controller prepareToQuit]; }
+
+- (BOOL)applicationShouldHandleReopen:(id)app hasVisibleWindows:(BOOL)visible {
+    if (!visible) [controller reopen:nil];
     return YES;
 }
 

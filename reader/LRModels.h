@@ -45,6 +45,7 @@ typedef enum {
 - (NSDictionary *)toDictionary;
 
 - (NSString *)articleId;
+- (NSString *)rowKey;
 - (NSString *)feedId;
 - (void)setFeedId:(NSString *)fid;
 - (NSString *)title;
@@ -87,7 +88,7 @@ typedef enum {
     NSString *etag;
     NSString *lastModified;
     BOOL fetching;
-    BOOL demoOnly;
+    BOOL demoOnly, customTitle;
     NSMutableArray *articles;
 }
 
@@ -124,6 +125,8 @@ typedef enum {
 - (BOOL)isFetching;
 - (void)setFetching:(BOOL)f;
 - (BOOL)isDemoOnly;
+- (BOOL)hasCustomTitle;
+- (void)setCustomTitle:(BOOL)value;
 - (void)setDemoOnly:(BOOL)d;
 - (NSMutableArray *)articles;
 - (NSUInteger)unreadCount;
@@ -133,9 +136,9 @@ typedef enum {
 @end
 
 @interface LRStore : NSObject {
-    NSMutableArray *feeds;
+    NSMutableArray *feeds, *removed;
     NSString *storagePath;
-    BOOL loadedFromDisk;
+    int writerLock;
     BOOL libraryUnreadable;
 }
 
@@ -145,11 +148,15 @@ typedef enum {
 
 - (id)initWithStoragePath:(NSString *)path;
 - (NSString *)storagePath;
+- (BOOL)claimLibrary;
 - (BOOL)loadOrSeedDemo;
 - (BOOL)saveToDisk:(NSString **)errorOut;
 - (void)seedDemoLibrary;
 
 - (NSArray *)feeds;
+- (NSArray *)removedFeeds;
+- (BOOL)restoreFeed:(LRFeed *)feed;
+- (BOOL)libraryUnreadable;
 - (NSArray *)folderNames;
 - (NSArray *)feedsInFolder:(NSString *)folder;
 - (LRFeed *)feedWithId:(NSString *)fid;

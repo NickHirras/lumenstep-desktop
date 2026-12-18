@@ -28,6 +28,8 @@ static void check(BOOL cond, NSString *name) {
 - (NSArray *)results;
 @end
 
+#import "workflow-tests.inc"
+
 @implementation LRTestAsyncCollector
 - (id)init {
     self = [super init];
@@ -315,6 +317,11 @@ int main(int argc, const char *argv[]) {
                                                                  offlineMode:NO];
             check([cond isSuccess] && [cond isNotModified] && [cond httpStatus] == 304,
                   @"Conditional ETag request handled HTTP 304 Not Modified");
+            NSString *profile = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+            setenv("LUMEN_READER_DATA_DIR",[profile fileSystemRepresentation],1);
+            LRReaderController *reader = [LRReaderController new];
+            [reader exercise:base];
+            [[NSFileManager defaultManager] removeItemAtPath:profile error:NULL];
         }
     }
 
