@@ -622,9 +622,16 @@ static void wrappedLabel(NSString *text, CGFloat x, CGFloat y, CGFloat width, CG
 - (void)syncCalendar:(NSString *)key;
 - (void)retryFailed;
 - (NSArray *)itemsOn:(NSCalendarDate *)day;
+- (BOOL)deletePending;
 - (void)writeCalendar:(AgendaCalendar *)calendar action:(NSString *)action item:(AgendaItem *)item
     values:(NSArray *)values target:(id)target selector:(SEL)selector;
 @end
+
+// The hub reports a declined review through the error field. Treat that as a
+// normal return to the current selection or editor, without refetching.
+static BOOL reviewCancelled(NSDictionary *reply) {
+    return [[reply objectForKey:@"error"] isEqual:@"Change cancelled."];
+}
 
 @implementation AgendaAccounts
 - (id)initWithDelegate:(id)owner {
@@ -828,6 +835,13 @@ static void wrappedLabel(NSString *text, CGFloat x, CGFloat y, CGFloat width, CG
     }
     return list;
 }
+// The account service owns the single confirmation window. Don't open a
+// second one from a different surface while it is waiting for a decision.
+- (BOOL)deletePending {
+    for (NSDictionary *job in [writes allValues])
+        if ([[job objectForKey:@"action"] isEqual:@"delete"]) return YES;
+    return NO;
+}
 - (void)writeCalendar:(AgendaCalendar *)calendar action:(NSString *)action item:(AgendaItem *)item
     values:(NSArray *)values target:(id)target selector:(SEL)selector {
     NSMutableDictionary *request=[NSMutableDictionary dictionaryWithObjectsAndKeys:@"write",@"op",
@@ -852,11 +866,13 @@ static void wrappedLabel(NSString *text, CGFloat x, CGFloat y, CGFloat width, CG
     [writes removeObjectForKey:tag];
     if (!job) return;
     id target=[job objectForKey:@"target"];
+    BOOL cancelled=reviewCancelled(reply);
     BOOL failed=[reply objectForKey:@"error"]!=nil;
-    CalendarLog(@"Calendar write %@: %@",failed?@"failed":@"accepted",failed?[reply objectForKey:@"error"]:[reply objectForKey:@"status"]);
+    if (cancelled) CalendarLog(@"Calendar write cancelled");
+    else CalendarLog(@"Calendar write %@: %@",failed?@"failed":@"accepted",failed?[reply objectForKey:@"error"]:[reply objectForKey:@"status"]);
     if (target!=(id)[NSNull null]) [target performSelector:NSSelectorFromString([job objectForKey:@"selector"]) withObject:reply];
     AgendaCalendar *calendar=[job objectForKey:@"calendar"];
-    if ([calendars containsObject:calendar]) [self fetch:calendar];
+    if (!cancelled && [calendars containsObject:calendar]) [self fetch:calendar];
 }
 - (void)accountReply:(NSDictionary *)reply tag:(NSString *)tag {
     if ([tag isEqualToString:@"sources"]) [self sourcesReply:reply];
@@ -893,7 +909,7 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
     NSScrollView *sidebarScroll, *timelineScroll;
     AgendaTimelineView *timelineView;
     AgendaRemindersPopover *remindersPopover;
-    BOOL remindersOpen, confirmingDelete;
+    BOOL remindersOpen;
     AgendaItem *activeReminderEvent;
     NSString *activeReminderText;
     AgendaAccounts *accounts;
@@ -1363,7 +1379,7 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     NSButton *allDayButton, *saveButton, *cancelButton, *deleteButton;
     NSMutableArray *labels, *chrome;
     NSCalendarDate *lastStart;
-    BOOL readOnly, saving, syncing, armed;
+    BOOL readOnly, saving, syncing;
 }
 - (id)initWithSurface:(AgendaSurface *)owner item:(AgendaItem *)event day:(NSCalendarDate *)day minute:(NSInteger)minute;
 - (void)show;
@@ -1666,7 +1682,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
     if ([selectedEvent isOnline]) {
         NSArray *now=[self eventsOn:selectedDay];
         NSUInteger index=[now indexOfObject:selectedEvent];
-        if (index==NSNotFound) { [selectedEvent release]; selectedEvent=nil; confirmingDelete=NO; }
+        if (index==NSNotFound) { [selectedEvent release]; selectedEvent=nil; }
         else { [selectedEvent release]; selectedEvent=[[now objectAtIndex:index] retain]; }
     }
     [self layoutControls];
@@ -1846,7 +1862,6 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [first retain]; [month release]; month=first;
     [day retain]; [selectedDay release]; selectedDay=day;
     [event retain]; [selectedEvent release]; selectedEvent=event;
-    confirmingDelete=NO;
     id selection=[NSClassFromString(@"SelectionManager") globalManager];
     [selection clear];
     if ([event event]) [selection select:[event event]];
@@ -2038,6 +2053,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
 - (void)deleteFinished:(NSDictionary *)reply {
     NSString *failure=[reply objectForKey:@"error"];
+    if (reviewCancelled(reply)) return;
     if (failure) [self showToast:failure error:YES];
     else {
         NSString *status=[reply objectForKey:@"status"];
@@ -2049,16 +2065,9 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     if (!selectedEvent) return;
     if ([selectedEvent isOnline]) {
         if (![selectedEvent editable]) { [self showToast:@"This event is read-only and can’t be deleted." error:YES]; return; }
-        if (!confirmingDelete) {
-            confirmingDelete=YES;
-            [self layoutControls];
-            [self setNeedsDisplay:YES];
-            return;
-        }
-        AgendaItem *item=[[selectedEvent retain] autorelease];
-        CalendarLog(@"Calendar online event delete: %@",[item summary]);
-        [accounts writeCalendar:[item calendar] action:@"delete" item:item values:nil target:self selector:@selector(deleteFinished:)];
-        [self selectDay:selectedDay event:nil];
+        if ([accounts deletePending]) return;
+        CalendarLog(@"Calendar online event delete: %@",[selectedEvent summary]);
+        [accounts writeCalendar:[selectedEvent calendar] action:@"delete" item:selectedEvent values:nil target:self selector:@selector(deleteFinished:)];
         return;
     }
     NSString *title=[[[selectedEvent summary] copy] autorelease];
@@ -2166,7 +2175,6 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     if (![text length]) return;
     unichar ch=[text characterAtIndex:0];
     if (ch==27) {
-        if (confirmingDelete) { confirmingDelete=NO; [self layoutControls]; [self setNeedsDisplay:YES]; return; }
         if (remindersOpen) { [self closeRemindersPopover]; return; }
         if (activeReminderEvent) { [self dismissReminderBanner]; return; }
         if (toastText) { [self clearToast]; return; }
@@ -2185,7 +2193,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         case NSDeleteCharacter:
         case NSBackspaceCharacter:
         case NSDeleteFunctionKey:
-            if (selectedEvent) { [self deleteSelectedEvent:self]; return; }
+            if (selectedEvent && ![event isARepeat]) [self deleteSelectedEvent:self];
             return;
         case '\r':
             [self editSelected];
@@ -2321,15 +2329,9 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         CGFloat fy=height-44;
         LMLine(17,fy-8,side-17,fy-8,0xdfe4ec,1);
         BOOL online=[selectedEvent isOnline], editable=[selectedEvent editable];
-        if (confirmingDelete) {
-            [self drawActionButtonAt:14 width:70 y:fy label:@"Cancel" color:ink fill:paper];
-            LMLabel(@"Delete?",96,fy+6,56,11,YES,red);
-            [self drawActionButtonAt:154 width:65 y:fy label:@"Delete" color:paper fill:red];
-        } else {
-            [self drawActionButtonAt:14 width:56 y:fy label:online&&!editable?@"View":@"Edit" color:ink fill:paper];
-            [self drawActionButtonAt:76 width:72 y:fy label:@"Reminder" color:online?light:ink fill:paper];
-            [self drawActionButtonAt:154 width:65 y:fy label:@"Delete" color:online&&!editable?light:red fill:paper];
-        }
+        [self drawActionButtonAt:14 width:56 y:fy label:online&&!editable?@"View":@"Edit" color:ink fill:paper];
+        [self drawActionButtonAt:76 width:72 y:fy label:@"Reminder" color:online?light:ink fill:paper];
+        [self drawActionButtonAt:154 width:65 y:fy label:@"Delete" color:online&&!editable?light:red fill:paper];
     }
 }
 
@@ -2643,11 +2645,6 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         CGFloat height=NSHeight([self bounds]);
         if (selectedEvent && point.y>=height-46 && point.y<=height-14) {
             BOOL online=[selectedEvent isOnline];
-            if (confirmingDelete) {
-                if (point.x>=14 && point.x<84) { confirmingDelete=NO; [self layoutControls]; [self setNeedsDisplay:YES]; }
-                else if (point.x>=154 && point.x<219) [self deleteSelectedEvent:self];
-                return;
-            }
             if (point.x>=14 && point.x<70) [self editSelected];
             else if (point.x>=76 && point.x<148) { if (!online) [self toggleRemindersPopover:self]; }
             else if (point.x>=154 && point.x<219) [self deleteSelectedEvent:self];
@@ -3799,15 +3796,8 @@ static void installAppointmentDialogHook(void) {
 }
 
 - (void)remove:(id)sender {
-    if (saving || !item) return;
-    if (!armed) {
-        armed=YES;
-        [deleteButton setTitle:@"Confirm"];
-        [messageLabel setStringValue:@"Click Confirm to delete this event from the calendar."];
-        [messageLabel setTextColor:LMRawColor(0xd63e4c)];
-        return;
-    }
-    [self setBusy:YES message:@"Deleting…" failed:NO];
+    if (saving || !item || readOnly || [[surface accounts] deletePending]) return;
+    [self setBusy:YES message:@"Waiting for confirmation…" failed:NO];
     [[surface accounts] writeCalendar:[item calendar] action:@"delete" item:item values:nil target:self selector:@selector(writeFinished:)];
 }
 
@@ -3815,9 +3805,11 @@ static void installAppointmentDialogHook(void) {
     AgendaSurface *owner=surface;
     NSString *failure=[reply objectForKey:@"error"];
     if (failure) {
+        if (reviewCancelled(reply)) {
+            if (window) [self setBusy:NO message:nil failed:NO];
+            return;
+        }
         if (!window) { [owner showToast:failure error:YES]; return; }
-        armed=NO;
-        [deleteButton setTitle:@"Delete"];
         [self setBusy:NO message:failure failed:YES];
         return;
     }

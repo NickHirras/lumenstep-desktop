@@ -44,6 +44,7 @@ waitmore() { # file pattern count-before
 editor() { # window title: focus the editor window and return its id
     local id
     id=$(timeout 8 xdotool search --sync --onlyvisible --name "^$1\$" | head -1)
+    [[ -n $id ]] || { echo "Missing window: $1" >&2; return 1; }
     xdotool windowfocus "$id"; sleep .4; echo "$id"
 }
 expect_write() { # action title [start-iso [end-iso]]
@@ -189,19 +190,42 @@ before=$(count_log run.log 'Calendar loaded Work')
 echo new-revision >"$LUMEN_RUN/library.calendar.changed"
 waitmore run.log 'Calendar loaded Work' "$before"
 
-# Delete asks twice: the first Delete only arms the confirmation.
+# One editor click opens the host review. Escape preserves in-progress edits.
 click 600 462
 waitlog run.log 'selected 2026-12-15, Customer demo'
-key Delete
-sleep .4
-shot 12-delete-confirm
-test "$(count_log "$LUMEN_RUN/hub.log" '"action": "delete"')" -eq 0
-key Delete
+key Return
+ed=$(editor 'Edit event')
+type_text 'Unsaved title'
+editor_click 54 379
+review=$(editor 'Confirm Change')
+write_count 3
+import -window "$review" 12-delete-confirm.png
+key Escape
+waitlog run.log 'Calendar write cancelled'
+xdotool windowfocus "$ed"; sleep .3
+import -window "$ed" 12a-editor-after-cancel.png
+editor_click 276 379
+xdotool windowfocus "$win"; sleep .4
+shot 12b-selection
+
+# The same selection survives cancellation. A single Delete key requests
+# review again. A rapid repeat must not start another request.
+xdotool key --repeat 2 --delay 10 Delete
+review=$(editor "Confirm Change")
+write_count 4
+key Escape
+waitmore run.log 'Calendar write cancelled' 1
+xdotool windowfocus "$win" sleep .4
+click 186 759  # sidebar Delete
+review=$(editor 'Confirm Change')
+write_count 5
+xdotool mousemove --window "$review" 460 360 sleep .15 mousedown 1 sleep .15 mouseup 1
 waitlog run.log 'Calendar write accepted: Event deleted.'
 expect_write delete ''
 sleep .6
 shot 13-deleted
-xdotool windowfocus "$win"; sleep .3; key Escape
+xdotool windowraise "$win" windowfocus "$win" sleep .4
+click 1210 80  # Dismiss the deletion notice before targeting the grid
 
 # Restricted events and read-only calendars can be read but never changed.
 click 890 492
@@ -216,7 +240,7 @@ key Delete
 sleep .4
 shot 15-restricted-delete
 xdotool windowfocus "$win"; sleep .3; key Escape
-write_count 3
+write_count 5
 click 600 450
 waitlog run.log 'selected 2026-12-15, Grandma visiting'
 key Return
@@ -228,7 +252,7 @@ key Delete
 sleep .3
 shot 17-readonly-delete
 xdotool windowfocus "$win"; sleep .3; key Escape
-write_count 3
+write_count 5
 
 # Reminders are a local-calendar feature; online events say so instead of offering presets.
 click 600 464
@@ -308,7 +332,7 @@ waitlog run5.log 'Calendar local event created: Local errand in Local'
 sleep .5
 quit
 grep -q 'Local errand' "$HOME/GNUstep/Library/SimpleAgenda/Local"
-write_count 3   # the local event never reached the account service
+write_count 5   # the local event never reached the account service
 launch run6.log
 sleep .8
 shot 26-local-persisted

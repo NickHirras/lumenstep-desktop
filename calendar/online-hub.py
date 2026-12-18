@@ -11,6 +11,7 @@ Every request is appended to hub.log so a test can check what the app sent.
 import json
 import os
 import socketserver
+import subprocess
 import sys
 import threading
 import time
@@ -166,7 +167,7 @@ def write(request):
     for account, calendars in ACCOUNTS.items():
         for key, name, readonly in calendars:
             if source_id(account, key) == source:
-                calendar = (name, readonly)
+                calendar = (name, readonly, account)
     if not calendar:
         return {"error": "Unknown calendar."}
     if calendar[1]:
@@ -184,6 +185,14 @@ def write(request):
             if str(existing["version"]) != str(request.get("version")):
                 return {"error": "This event changed elsewhere. Reload the calendar and try again."}
         if action == "delete":
+            if os.environ.get("LUMEN_TEST_REVIEW") == "1":
+                prompt = dict(heading="Delete this event?", action="Delete", account=calendar[2],
+                              source=calendar[0], detail=existing["title"])
+                result = subprocess.run(["/tmp/LumenReview", "-GSTheme", "/work/build/Lumen.theme",
+                                         "-GSSuppressAppIcon", "YES", "-NSInterfaceStyleDefault", "NSWindows95InterfaceStyle"],
+                                        input=json.dumps(prompt), text=True, stdout=subprocess.PIPE, timeout=20)
+                if result.returncode or result.stdout.strip() != "approved":
+                    return {"error": "Change cancelled."}
             events[source].remove(existing)
             status = "Event deleted."
         elif action in ("create", "edit"):
