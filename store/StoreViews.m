@@ -1659,9 +1659,11 @@ static CGFloat sidebarRowY(NSUInteger idx, CGFloat height) {
     [stageScroll setBorderType:NSNoBorder];
     [stageScroll setHasVerticalScroller:YES];
     [stageScroll setHasHorizontalScroller:NO];
-    [stageScroll setAutohidesScrollers:YES];
+    // Reserve the gutter from the first layout. Auto-hiding would resize
+    // the clip while its document is still computing the minimum height.
+    [stageScroll setAutohidesScrollers:NO];
     [stageScroll setDrawsBackground:YES];
-    stageView = [[[StoreStageView alloc] initWithFrame:NSMakeRect(0, 0, 960, 696) controller:self] autorelease];
+    stageView = [[[StoreStageView alloc] initWithFrame:(NSRect){NSZeroPoint, [stageScroll contentSize]} controller:self] autorelease];
     [stageScroll setDocumentView:stageView];
     [surface addSubview:stageScroll];
     [self appearanceChanged:nil];
@@ -1732,7 +1734,7 @@ static CGFloat sidebarRowY(NSUInteger idx, CGFloat height) {
         [disB setTag:9902];
     }
 
-    [stageView rebuildContentForWidth:MAX(680, NSWidth([stageScroll bounds]) - 16)];
+    [stageView rebuildContentForWidth:[stageScroll contentSize].width];
     [surface setNeedsDisplay:YES];
 }
 
