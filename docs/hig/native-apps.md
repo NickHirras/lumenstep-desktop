@@ -20,7 +20,10 @@ A developer building Mail should declare three related regions, the selection th
 | Interaction | Item identity, allowed selection modes, edit capabilities and domain rules | Focus, selection anchors, keyboard traversal, context menus, scrolling, drag negotiation and equivalent accessible actions |
 | Commands | Stable ID, label, target, availability, shortcut and effect | One dispatch path across the global menu, toolbar, keyboard, [Actions](actions.md) and assistive technology |
 | Editing and feedback | Values, formatters, validation, operation state and remedies | Fields, compound controls, validation placement, progress, sheets, undo grouping and motion that respects user preferences |
+| [Purposeful Lifetime](README.md#purposeful-lifetime) | [Live work](workflows.md#jobs-and-partial-completion), progress, safe stop and return commands | Independent window tracking, activity registration, shell reconnection, Close and Quit coordination |
 | Continuity | Document identity, revision, serialization, privacy policy and conflict handling | View identity, independent positions, checkpoint scheduling, restoration hooks and stale-result rejection |
+
+**Last window.** Serialize close, activity completion and activation in LumenKit. Recheck both the window set and live operations after asynchronous saves and before exit. A new window cancels pending automatic exit. Once exit is committed, route a new open request exactly once to a fresh instance. Never require each app to implement this race in its window delegate.
 
 **State ownership.** Give every mutable value one owner. A document owns its edits. Each view owns its navigation and transient state. The shell owns placement. Update only affected views. Preserve the first responder, IME composition, accessibility identity, selection direction and scroll anchor through reflow. When a pane disappears, transfer focus to the surviving control for that task. Return it when the user returns to that pane.
 
@@ -34,6 +37,7 @@ Specialized canvases may draw and hit-test their own content. They still expose 
 
 **The first app someone creates should already behave like a LumenStep app.** Generate a runnable native project with a real task, useful empty and failure states, standard menus, an accessible keyboard path, semantic styling and a repeatable test with sample data. New projects inherit common behavior through the toolkit. Copying the current implementation of a control into every new project would freeze defects into the templates.
 
+* Every starter inherits last-window exit and the standard Close, Close Window and Quit commands. Verify that closing an idle starter exits even with hidden framework windows. Building or debugging in ProjectCenter belongs to ProjectCenter and never keeps the generated app alive.
 * A developer can declare a form, a collection with a detail view and a document editor without writing custom event loops, focus traversal, breakpoint arithmetic or menu export code. Expose the shared commands and available controls in the development environment.
 * Visual editing and code must produce the same runtime behavior for equivalent declarations. Give each object and connection one editable source. Preserve developer-owned code when saving a design. Clearly distinguish custom content from editable controls. Never rebuild an archived control a second time on launch.
 * Preview representative data at 320, 680 and 872 logical units, then resize continuously. Provide light, dark, high contrast, 200% text, RTL and reduced motion previews. Preview must never connect real accounts, publish data or mutate the user's work.

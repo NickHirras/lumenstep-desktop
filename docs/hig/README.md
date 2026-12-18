@@ -1,10 +1,10 @@
 # LumenStep Human Interface Guidelines
 
-**Version 1.6 · Native Wayland desktop · Design standard**
+**Version 1.7 · Native Wayland desktop · Design standard**
 
 Open two drafts in Mail. Minimize one, switch to Editor, then come back tomorrow on a smaller screen. You should recognize the same draft by name, find the insertion point where you left it and know whether anything was sent. A desktop earns trust in that sequence.
 
-This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. The split window controls, shared window list, clipboard history, scrolling physics, desktop power commands and recovery requirements below are adoption work. Version 1.6 adds command discovery, independent views, wide layouts, device continuity and measurable quality targets. The HIG defines the experience that the toolkit and developer tools must support. Current APIs and templates can change. HIG version numbers are independent of package releases.
+This is the target for new and existing native apps, the compositor and both shell renderers. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. The split window controls, shared window list, clipboard history, scrolling physics, desktop power commands and recovery requirements below are adoption work. Version 1.7 defines [Purposeful Lifetime](#purposeful-lifetime) and [Activities](#activities) across apps and the shell. The HIG defines the experience that the toolkit and developer tools must support. Current APIs and templates can change. HIG version numbers are independent of package releases.
 
 [Principles and motion](#1-principles-and-motion) · [Window controls](#2-window-controls) · [Dialogs](#3-dialogs-and-feedback) · [Shell](#4-shell-and-compatibility) · [Layouts](#5-app-layouts) · [Continuity](#6-save-and-resume) · [Type and symbols](#7-type-icons-and-cursors) · [Input](#8-input-and-accessibility) · [Tokens](#9-design-tokens) · [Acceptance](#acceptance-tests)
 
@@ -16,12 +16,12 @@ This is the target for new and existing native apps, the compositor and both she
 * [Controls and navigation](controls.md) · [Forms](controls.md#forms-and-records) · [Collection selection](controls.md#collection-selection) · [Tabs](controls.md#tabs-and-navigation) · [Conversations](controls.md#live-conversations-and-feeds) · [Media](controls.md#playback-and-precision-editing)
 * [Shared workflows](workflows.md) · [Jobs and retries](workflows.md#jobs-and-partial-completion) · [File commands](workflows.md#open-save-and-export) · [Print](workflows.md#print) · [Permissions](workflows.md#accounts-and-permissions) · [Outbox](workflows.md#outbox-and-delivery)
 
-**Interaction reference** · [Notifications](#desktop-notifications) · [History and grouping](#notification-history) · [Defaults](#defaults-and-remembered-choices) · [Stable feedback](#feedback-must-never-move-the-work) · [Other toolkits](#making-other-apps-feel-at-home) · [System menu](#global-commands) · [Login and power](#sign-in-lock-and-leave) · [Selection and right-click](#text-selection) · [Clipboard](#copy-cut-and-paste) · [Clipboard history](#clipboard-history) · [Drag and drop](#drag-and-drop) · [Scrolling](#scrolling)
+**Interaction reference** · [Close and Quit](#purposeful-lifetime) · [Activities](#activities) · [Notifications](#desktop-notifications) · [History and grouping](#notification-history) · [Defaults](#defaults-and-remembered-choices) · [Stable feedback](#feedback-must-never-move-the-work) · [Other toolkits](#making-other-apps-feel-at-home) · [System menu](#global-commands) · [Login and power](#sign-in-lock-and-leave) · [Selection and right-click](#text-selection) · [Clipboard](#copy-cut-and-paste) · [Clipboard history](#clipboard-history) · [Drag and drop](#drag-and-drop) · [Scrolling](#scrolling)
 
 ## 1. Principles and motion
 
 1. **Name the thing being acted on.** Show the document, mailbox or selection in the header. “Delete 3 drafts” survives an interruption better than “Are you sure?”
-2. **Keep a place for every window.** Moving, minimizing, filtering and resizing preserve identity, selection and scroll position. Close ends a window's place. Quit preserves unfinished work.
+2. **Keep a place for every window.** Moving, minimizing, filtering and resizing preserve identity, selection and scroll position. Close ends a window's place. Quit preserves unfinished work. [Keep an app open only while it has a window or work to do](#purposeful-lifetime).
 3. **Put authority in one place.** The app owns the command and its enabled state. The shell owns window placement. A menu, shortcut and toolbar button reach the same action.
 4. **Show the consequence at the source.** Keep the work stationary when feedback appears or disappears. A pressed control responds immediately. A failed save stays beside the document. A background event earns a notification only when someone needs to know.
 5. **Give the work the most space.** Keep surfaces quiet, spend color on decisions and let content keep its own colors. Core views have no unsolicited assistant, generated summary, prompt field or suggestion feed. [Intelligence is optional](actions.md#optional-intelligence) and runs only on explicit request.
@@ -162,6 +162,41 @@ Build one `NSMenu` command tree with target/action, responder-chain routing and 
 
 **Rejected** — A fixed LumenStep wordmark beside every app name repeats the desktop identity. A menu row in every native window consumes a line of the document and duplicates the panel. Keep a local version for loss of service.
 
+### Purposeful Lifetime
+
+**Close the last window and the app exits unless it still has work you asked it to do.** Close Calculator and it’s gone. Close Music halfway through a song and the music keeps playing. Press Pause in [Activities](#activities) and Music exits. Never ask “Keep running in the background?”
+
+| Intent | Required result |
+| --- | --- |
+| Minimize | Keep the window, its state and its place in the window list. A minimized window still counts |
+| Close · Ctrl+W | Close the current tab. With one tab or no tab strip, request window close |
+| Close Window · Ctrl+Shift+W, Alt+F4 or header Close | Address every tab in this window together. Leave other windows alone |
+| Quit · Ctrl+Q, app menu or dock Quit | End the entire app session, including its active work. Preserve unfinished drafts and handle interruption below |
+
+**Count independent windows.** Include documents, composers, standalone Settings and a user-opened Activity window. Exclude sheets, attached inspectors, menus and hidden toolkit windows. Finish a tab move or window replacement before counting. First apply the [save and discard rules](#app-responsibilities). Cancel or a failed save keeps the original view and focus. Automatic exit after Close never runs a second Quit review or restores a deliberately closed view.
+
+After closing the focused window, transfer focus and the [global menu](#global-commands) to the most recent eligible window on this workspace. Leave minimized windows down. With none, show **✦ LumenStep**. Closing an inactive window preserves focus. A windowless app never owns the menu or an Alt+Tab entry.
+
+**Work that can continue**
+
+| Case | After the last window closes |
+| --- | --- |
+| Editor, Settings or an idle project | Save applicable state and exit |
+| Paused player | Remember the queue and position, then exit. Reopen paused |
+| Playback, a file transfer, download, export, build or live debugger | Keep the accepted operation controllable in Activities. Stop or completion of the last operation ends the app if it still has no windows |
+| Explicit desktop recording | Keep the recording indicator and Stop reachable throughout. End document-scoped capture when its [grant](workflows.md#accounts-and-permissions) ends |
+| Mail or chat with account sync enabled | Exit the UI. The independent account service may receive updates under its existing settings. Preserve [Outbox authorization](workflows.md#outbox-and-delivery) separately |
+
+Only registered, live work counts. Release the app once paused or blocked work has a durable return path. A debugger stopped at a breakpoint still owns a live target. A draft, idle connection, tray item, timer or cached data alone never qualifies. A prewarmed or suspended cache has no app commands, background authority or running indicator and can be reclaimed at any time.
+
+**Quit safely.** Prepare drafts and identify what can [pause at a verified checkpoint](workflows.md#jobs-and-partial-completion). If quitting would lose work or interrupt a consequential operation, show one [sheet](#3-dialogs-and-feedback) listing exactly what will stop and what survives. Attach it to the initiating window. For dock Quit use the most recent window, opening the app's Activity view as owner if none exists. Default to **Cancel**. Name the consequence, for example **Stop Export and Quit**. Cancel leaves the original windows and jobs intact and dismisses any review-only view.
+
+Recheck before acting. Flush drafts, checkpoint resumable work, stop playback and finish safe cleanup silently. Wait for workers to confirm and keep failed saves or stops available for repair. Quit never revokes account settings or recalls an already accepted remote operation. Log Out uses the [session review](#sign-in-lock-and-leave) once.
+
+**Other toolkits.** Send the client's normal close request and honor its response. Use Quit only when the client exposes it. Respect client-owned background behavior and [tray controls](#tray-and-notifications). Never infer a job from a process, force termination on last close or synthesize a keystroke.
+
+**Rejected** — Keeping every idle app open makes users manage processes. Always quitting on last close would cut off a song or abandon an export.
+
 ### Sign in, lock and leave
 
 **Restart and Shut Down belong in the desktop.** Nobody should have to log out to reach them. The star always opens the system menu. Put System Settings…, Actions…, Clipboard History…, Activity Monitor and appearance controls above a divider. End the installed personal session menu with **Lock Screen · Suspend · Log Out…**, then a divider, then **Restart… · Shut Down…**. Keep Quit in the app menu. Show unavailable hardware actions disabled with the reason. Preview offers Log Out and nested sessions offer End Nested Session. Neither exposes host power commands.
@@ -186,8 +221,10 @@ Keep the bottom dock. **Give every window a name in one shared list.** A Mail in
 * Use the compositor's live toplevel identity for each row. Group by desktop ID. Include minimized windows, omit child dialogs and attach their state to the parent. Tabs belong inside windows. Preserve creation order while open. Use the title, then a short distinguishing context for duplicates, then a stable ordinal. Persist native ordinals with window IDs so identical draft names remain distinguishable after restart. Never use titles as keys.
 * Mark the active row with a check and minimized rows with the Minimize glyph and accessible state. Keep an open list stable as titles and focus change. Remove closed rows and disable stale targets. Arrow keys move, Return selects and Escape cancels. Opening the list does not activate another window. Restore on its own output. If activation is denied, show attention without stealing focus.
 * Build the list in the shell from live window groups. The native title and Window menu request it for their own group through the desktop bridge. Supply local AppKit windows when disconnected. Never pass other apps' titles to a client. A foreign client needs no plug-in to participate through the dock.
-* In order show All Apps, pins, a divider, unpinned running apps and System Settings. Never duplicate a fixed slot. Use 40-unit icons in 56-unit slots, 4 padding around the row and 8 bottom margin. Reserve 72 units by default. In Dodge mode reserve zero and reveal at the bottom edge or keyboard focus. Overflow goes into a final list before Settings. Keep pins synchronized across outputs.
-* A 16 × 2 line below an icon means open. Widen to 24 for the active app. Add a number for multiple windows. With zero windows activate the app, with one focus or restore it, with several show the list. Secondary click always exposes the list plus New Window when supported, Pin or Unpin, and normal Quit when available. Never force quit on ordinary activation.
+* In order show All Apps, pins, a divider, unpinned apps with windows or live activities and System Settings. Never duplicate a fixed slot. Use 40-unit icons in 56-unit slots, 4 padding around the row and 8 bottom margin. Reserve 72 units by default. In Dodge mode reserve zero and reveal at the bottom edge or keyboard focus. Overflow goes into a final list before Settings. Keep pins synchronized across outputs.
+* A closed pin has no mark. A 16 × 2 line below an icon means at least one window, including minimized windows. Widen to 24 for the active app. Add a number for multiple windows. With one window focus or restore it, with several show the list.
+* With only [live work](#activities), replace the line with a static 16-unit activity badge at the lower leading corner of the icon. Use a play triangle for playback and a gear for other work. For one measurable job show a progress ring around the glyph, also when windows exist. Never average unrelated jobs. Expose the window count, activity and known progress in the accessible name. Remove the badge immediately when work ends and remove an unpinned slot when neither windows nor work remain.
+* Activate a closed pin normally. With only live work, return to the player or the app’s Activity view without restarting the operation. Secondary click offers the window list, New Window when supported, Pin or Unpin and normal Quit when available. Never force quit on ordinary activation.
 * Reorder pins by dragging across slot centers. Animate neighbors from their current positions. Commit on drop, Escape cancels. Provide the same operation from All Apps. Keep existing [desktop ID and pin storage](../app-launcher.md).
 
 **Rejected** — Live thumbnail strips expose private content and make similar drafts hard to tell apart. Named rows let a keyboard user choose the same target in one selection.
@@ -237,9 +274,17 @@ Only shell-verified system hazards and scheduled reminders explicitly requested 
 
 **Do Not Disturb and privacy.** Suppress cues, sounds and live announcements while locked, presenting, sharing a screen, using a full-screen app, interacting with a panel menu or reading Notifications. Hide the list and its previews on lock or when sharing begins. Never show private content on the lock screen. Do Not Disturb uses the same quiet behavior. Keep the static indicator on visible unlocked panels. While sharing, redact the list on captured outputs. Ending a quiet period never plays a backlog. Provide Do Not Disturb in the list. In **System Settings → Notifications** remember per-app **Panel and history** (default), **History only** or **Off**, plus a global chime switch. History only suppresses cues and sound while preserving marks. Off drops events from that app. Never ask on first delivery.
 
+#### Activities
+
+**Super+N or the bell opens one list for live work and alerts.** Order sections **Needs attention · Activities · New · Earlier**. Show the collapsible Activities section and live count only while it has rows. Expand Activities initially. Use the same navigation and privacy rules as [history](#notification-history). Leave space to reach every section by scrolling. Expose the live count alongside the bell’s accessible alert counts. Activity alone never lights the bell, starts a cue or marks anything unread.
+
+* Show one row per [operation](workflows.md#jobs-and-partial-completion), in start order. Name the app and task, show status and known progress, and expose only supported controls. For example, **Music · Midnight City** offers Previous, Pause and Next. **Video Editor · Exporting Summer Trip · 42%** offers Cancel. Tab reaches controls. Return on the row opens the corresponding view, reusing the running operation.
+* Update values in place. Announce state changes once. Keep focus stable on arrivals and move it to the next surviving row or section header on removal. Move a blocked job and its controls to Needs attention with Review when alerts are enabled. Return live controls to Activities if its alert is dismissed or suppressed. Completion retires the live row. Apply [notification policy](#desktop-notifications) to the result.
+* Delete, Mark all seen and Clear earlier never affect live work. Notification preferences and alternative notification servers leave Activities usable. Keep controls in the app and dock if the panel is unavailable. **Activity Monitor** remains the separate system diagnostic tool.
+
 #### Notification history
 
-**Click the indicator beside the clock or press Super+N.** Open one 400-unit list below the panel on the invoking output, capped to the work area with 8-unit margins. Escape or the same shortcut closes it and restores focus. Use Up and Down to browse, Right and Left to expand and collapse groups, Return for the live default action and Delete to dismiss. A disclosure only expands. Show the source, subject, local time, group count and one useful next action. Keep full text and any additional actions inside the expanded row.
+**Click the indicator beside the clock or press Super+N.** Open one 400-unit list below the panel on the invoking output, capped to the work area with 8-unit margins. Escape or the same shortcut closes it and restores focus. Use Up and Down to browse, Right and Left to expand and collapse groups, Return for the live default action and Delete to dismiss an alert. A disclosure only expands. Show the source, subject, local time, group count and one useful next action. Keep full text and any additional actions inside the expanded row.
 
 1. **Needs attention** holds unresolved problems and due reminders. Put imminent system hazards first, then soonest deadlines, then most recently changed. Opening the list never clears this section.
 2. **New** holds unseen ordinary events, newest group first. Mark a group seen when expanded, activated or explicitly marked seen. Move it to Earlier on refresh. **Mark all seen** covers only the current snapshot. Reading a notification never marks mail read.
@@ -456,7 +501,7 @@ The compositor reserves shell accelerators. In AppKit use the backend's Control-
 | Shell | Alt+Tab / Alt+Shift+Tab | Cycle windows by recency, release Alt to commit, Escape to cancel |
 | Shell | Super+F10, Super+F9 | Focus panel, focus dock. Arrows move, Return opens, Escape returns |
 | Shell | Super+/ | Find [Actions](actions.md) for this selection, app and desktop |
-| Shell | Super+N | Toggle Notifications |
+| Shell | Super+N | Toggle Notifications and [Activities](#activities) |
 | Shell | Super+V | Open Clipboard History |
 | Shell | Print, Ctrl+Shift+Esc | Capture controls, Activity Monitor |
 | Window | Alt+Space, Alt+F4, F11 | Window menu, request whole-window close, toggle full screen |
@@ -464,7 +509,8 @@ The compositor reserves shell accelerators. In AppKit use the backend's Control-
 | App | Ctrl+N / Ctrl+Shift+N, Ctrl+O | New object / window, Open |
 | App | Ctrl+P | Print… in apps with printable content |
 | Navigation | Ctrl+L, Alt+Left / Alt+Right | Edit location, Back / Forward in navigation views outside text editing |
-| App | Ctrl+S / Ctrl+Shift+S, Ctrl+W, Ctrl+Q, Ctrl+Comma | Save / Save As, close tab or window, Quit, Settings |
+| App | Ctrl+S / Ctrl+Shift+S, Ctrl+Comma | Save / Save As, Settings |
+| App | Ctrl+W, Ctrl+Shift+W, Ctrl+Q | [Close tab or window, Close Window, Quit](#purposeful-lifetime) |
 | Selection | Ctrl+Z / Ctrl+Shift+Z, Ctrl+X/C/V/A | Undo / Redo, Cut, Copy, Paste, Select All |
 | Editing | Ctrl+Shift+V | Paste as Plain Text in editors, Paste in Terminal |
 | Navigation | Ctrl+F, F3 / Shift+F3 | Find, next / previous match in the [active scope](controls.md#search-and-return) |
@@ -625,6 +671,10 @@ Use fictional data on private displays. Apply the [quality tiers](native-apps.md
 
 | Exercise | Pass condition |
 | --- | --- |
+| Close one of two Editor windows with the other minimized. Restore it, cancel a dirty Close, then save and close. Repeat with a pinned and unpinned app | Minimized window survives. Cancel retains edits and focus. Last close exits, clears the line and returns the menu to the next window or LumenStep. No replay on login |
+| Close Music during playback and a project during two builds. Open Super+N, clear history, pause Music and finish one build. Reopen the project as the second finishes | Work stays controllable without windows or new alerts. Music exits with position saved. The remaining build keeps its badge. The reopened project survives completion with no duplicate job |
+| Quit a windowless, nonresumable export from the dock. Cancel, then repeat and confirm. Repeat with a failed stop and a restarted panel | One review names the loss. Cancel preserves progress. Exit waits for confirmation. Failure stays actionable. Reconnection restores each live control once |
+| Close Mail with sync enabled, then close a foreign client that stays in the tray | Neither owns focus or a window underline. Mail UI exits. Sync continues without sending recovered drafts. The foreign client retains its own controls |
 | Run the [Actions scenarios](actions.md#acceptance), [device handoff checks](workflows.md#continue-on-another-device) and [native authoring exercise](native-apps.md#what-projectcenter-must-make-easy) | Scope, authorization and keyboard paths hold across both shells. Unavailable optional services never block local tasks |
 | Resize Mail and Settings from 320 to 3440 units at 100% and 200% text. Repeat with RTL. Compare Terminal | The reading column follows the measured 72-character target. Settings fields stay within 720 units. Terminal preserves its own columns. No lost caret or selection |
 | Open a report beside itself. Edit the end, undo from the beginning, then edit again. Restart, close one view, then the last. Repeat on a too-narrow output | Two independent anchors, one writer, one recovery record and a single dirty decision on final close. The narrow pair becomes tabs |
