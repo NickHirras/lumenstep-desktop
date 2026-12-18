@@ -577,48 +577,297 @@ static BOOL selectableDocument(NSView *view) {
     return [view respondsToSelector:@selector(lumenSelectableDocument)] && [view lumenSelectableDocument];
 }
 
-// Handle standard AppKit field editors even when the application has no
-// Edit menu. Leave custom editors, terminal emulators and their bindings alone.
+#import "../kit/LumenTokens.h"
+#include <dlfcn.h>
+
+static BOOL ownsTextMenu(NSView *view, Class stock) {
+    return [view menu] != [stock defaultMenu] ||
+        [view methodForSelector:@selector(menuForEvent:)] != [stock instanceMethodForSelector:@selector(menuForEvent:)] ||
+        [view methodForSelector:@selector(rightMouseDown:)] != [stock instanceMethodForSelector:@selector(rightMouseDown:)];
+}
+
+// A stock field editor can sit inside a field with an application-owned menu.
 static BOOL standardEditor(NSTextView *editor) {
     if (selectableDocument(editor)) return YES;
-    if (![editor isKindOfClass:[NSTextView class]] || ![editor isSelectable]) return NO;
-    if ([editor isFieldEditor]) return YES;
-    return [editor methodForSelector:@selector(menuForEvent:)] ==
-           [NSTextView instanceMethodForSelector:@selector(menuForEvent:)] &&
-           [editor methodForSelector:@selector(rightMouseDown:)] ==
-           [NSTextView instanceMethodForSelector:@selector(rightMouseDown:)];
+    if (![editor isKindOfClass:[NSTextView class]] || ![editor isSelectable] ||
+        [editor respondsToSelector:@selector(lumenTextMenuForEvent:)]) return NO;
+    if ([editor isFieldEditor] && [[editor delegate] isKindOfClass:[NSTextField class]] &&
+        ownsTextMenu((id)[editor delegate], [NSTextField class])) return NO;
+    return !ownsTextMenu(editor, [NSTextView class]);
 }
 
 static BOOL protectedEditor(NSTextView *editor) {
-    if ([[editor delegate] isKindOfClass:[NSSecureTextField class]]) return YES;
+    if ([[editor delegate] isKindOfClass:[NSSecureTextField class]] ||
+        [editor isKindOfClass:NSClassFromString(@"NSSecureTextView")]) return YES;
     for (NSView *v = editor; v; v = [v superview])
         if ([v isKindOfClass:[NSSecureTextField class]]) return YES;
     return NO;
 }
 
+// GNUstep stores the moving end in the selection affinity. Its keyboard
+// commands use it, but mouse tracking reuses the affinity of the last edit.
+static NSUInteger textEnd(NSTextView *editor, BOOL moving) {
+    NSRange r = [editor selectedRange];
+    return ([editor selectionAffinity] == NSSelectionAffinityUpstream) == moving
+        ? r.location : NSMaxRange(r);
+}
+
+static NSRect textCaret(NSTextView *editor) {
+    NSRect rect = [[editor layoutManager] insertionPointRectForCharacterIndex:textEnd(editor, YES)
+                                                          inTextContainer:[editor textContainer]];
+    NSPoint origin = [editor textContainerOrigin];
+    return NSOffsetRect(rect, origin.x, origin.y);
+}
+
+// GNUstep's composed sequences handle surrogate pairs and combining marks
+// but split joined emoji. Use Debian's libunistring for extended clusters.
+static NSRange textCluster(NSString *string, NSUInteger index) {
+    static void (*breaks)(const uint16_t *, size_t, char *);
+    static BOOL checked;
+    if (!checked) {
+        void *lib = dlopen("libunistring.so.5", RTLD_LAZY | RTLD_LOCAL);
+        if (lib) breaks = dlsym(lib, "u16_grapheme_breaks");
+        checked = YES;
+    }
+    NSRange cluster = [string rangeOfComposedCharacterSequenceAtIndex:index];
+    if (!breaks || [string characterAtIndex:cluster.location] < 128) return cluster;
+    NSRange line = [string lineRangeForRange:cluster];
+    NSMutableData *storage = [NSMutableData dataWithLength:line.length * (sizeof(unichar)+1)];
+    unichar *chars = [storage mutableBytes];
+    char *boundary = (char *)(chars + line.length);
+    [string getCharacters:chars range:line];
+    breaks(chars, line.length, boundary);
+    NSUInteger start = index-line.location, end = start+1;
+    while (start && !boundary[start]) start--;
+    while (end < line.length && !boundary[end]) end++;
+    return NSMakeRange(line.location+start, end-start);
+}
+
+static NSUInteger textHit(NSTextView *editor, NSEvent *event, NSRange selection) {
+    NSPoint p = [editor convertPoint:[event locationInWindow] fromView:nil];
+    NSPoint origin = [editor textContainerOrigin];
+    p.x -= origin.x;
+    p.y -= origin.y;
+    NSLayoutManager *layout = [editor layoutManager];
+    NSUInteger length = [[editor string] length];
+    if (!length || ([layout extraLineFragmentTextContainer] == [editor textContainer] &&
+                    p.y >= NSMinY([layout extraLineFragmentRect]))) return length;
+    CGFloat fraction = 0;
+    NSUInteger glyph = [layout glyphIndexForPoint:p inTextContainer:[editor textContainer]
+                        fractionOfDistanceThroughGlyph:&fraction];
+    if (glyph >= [layout numberOfGlyphs]) return length;
+    NSUInteger i = [layout characterIndexForGlyphAtIndex:glyph];
+    if (i >= length) return length;
+    // Both halves of the final selected glyph are inside the highlight.
+    if (NSLocationInRange(i, selection) && fraction < 1) return NSNotFound;
+    NSRange cluster = textCluster([editor string], i);
+    return fraction > .5 && [[editor string] characterAtIndex:i] != '\n'
+        ? NSMaxRange(cluster) : cluster.location;
+}
+
+// GNUstep implements these actions without declaring them in NSResponder.h.
+@interface NSTextView (LMSelectionActions)
+- (void)moveToBeginningOfDocumentAndModifySelection:(id)sender;
+- (void)moveToEndOfDocumentAndModifySelection:(id)sender;
+- (void)moveToBeginningOfLineAndModifySelection:(id)sender;
+- (void)moveToEndOfLineAndModifySelection:(id)sender;
+@end
+
+static BOOL extendText(NSTextView *editor, unichar c, BOOL control) {
+    if (c == NSHomeFunctionKey) {
+        if (control) [editor moveToBeginningOfDocumentAndModifySelection:nil];
+        else [editor moveToBeginningOfLineAndModifySelection:nil];
+    } else if (c == NSEndFunctionKey) {
+        if (control) [editor moveToEndOfDocumentAndModifySelection:nil];
+        else [editor moveToEndOfLineAndModifySelection:nil];
+    } else if (!control && c == NSUpArrowFunctionKey) [editor moveUpAndModifySelection:nil];
+    else if (!control && c == NSDownArrowFunctionKey) [editor moveDownAndModifySelection:nil];
+    else if (c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey) {
+        BOOL left = c == NSLeftArrowFunctionKey;
+        if (control) {
+            if (left) [editor moveWordLeftAndModifySelection:nil];
+            else [editor moveWordRightAndModifySelection:nil];
+            return YES;
+        }
+        NSParagraphStyle *style = [[editor typingAttributes] objectForKey:NSParagraphStyleAttributeName];
+        if ([style baseWritingDirection] == NSWritingDirectionRightToLeft) left = !left;
+        NSUInteger anchor = textEnd(editor, NO), end = textEnd(editor, YES);
+        NSString *s = [editor string];
+        if (left && end) end = textCluster(s, end-1).location;
+        if (!left && end < [s length]) end = NSMaxRange(textCluster(s, end));
+        [editor setSelectedRange:NSMakeRange(MIN(anchor,end), MAX(anchor,end)-MIN(anchor,end))
+                       affinity:end < anchor ? NSSelectionAffinityUpstream : NSSelectionAffinityDownstream
+                 stillSelecting:NO];
+        [editor scrollRangeToVisible:NSMakeRange(end, 0)];
+    } else return NO;
+    return YES;
+}
+
+// NSTextView otherwise forwards field edits to the window's document
+// manager and clears that history on resignation. Keep one per session.
+@interface LMFieldUndo : NSUndoManager {
+    NSTextView *editor; // Session identity only. The window owns its field editor.
+}
+@end
+@implementation LMFieldUndo
+static NSMutableDictionary *fieldHistories;
++ (NSUndoManager *)historyFor:(NSTextView *)view {
+    if (![view window] || ![view delegate] || protectedEditor(view)) return nil;
+    NSValue *key = [NSValue valueWithNonretainedObject:view];
+    if (!fieldHistories) fieldHistories = [NSMutableDictionary new];
+    LMFieldUndo *history = [fieldHistories objectForKey:key];
+    if (!history) {
+        history = [[[self alloc] init] autorelease];
+        history->editor = view;
+        [fieldHistories setObject:history forKey:key];
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:history selector:@selector(end:) name:NSTextDidEndEditingNotification object:view];
+        [nc addObserver:history selector:@selector(end:) name:NSWindowWillCloseNotification object:[view window]];
+    }
+    return history;
+}
+- (void)end:(NSNotification *)note {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [fieldHistories removeObjectForKey:[NSValue valueWithNonretainedObject:editor]];
+}
+@end
+
+@interface LMCopyMark : NSView
+@end
+@implementation LMCopyMark
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    pillOpt([self bounds], LMRadiusSelection, p.accentFill, 0);
+    LMLabel(@"✓", 4, 1, LMSizeIcon-4, LMTypeLabelSize, YES, p.onAccent);
+}
+@end
+
+// Feedback changes only the selection wash. Restore the exact attributes
+// supplied by the client and never compound the tint on repeated Copy.
+@interface LMCopyCue : NSObject {
+    NSTextView *view;
+    NSDictionary *base, *shown;
+    NSView *check;
+    NSTimer *timer;
+    NSTimeInterval started;
+}
+@end
+
+static LMCopyCue *copyCue;
+@implementation LMCopyCue
+- (void)stop:(NSNotification *)note {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [check removeFromSuperview];
+    [check release];
+    if (shown && [view selectedTextAttributes] == shown) {
+        [view setSelectedTextAttributes:base];
+        [view setNeedsDisplay:YES];
+    }
+    [shown release];
+    [base release];
+    [view release];
+    copyCue = nil;
+    [timer invalidate];
+}
+- (void)tick:(NSTimer *)sender {
+    double t = (LMMotionNow() - started) * 1000 / LMMotionCopyPulse.milliseconds;
+    if (t >= 1 || (shown && [view selectedTextAttributes] != shown)) { [self stop:nil]; return; }
+    NSColor *color = [base objectForKey:NSBackgroundColorAttributeName] ?: [NSColor selectedTextBackgroundColor];
+    color = [color blendedColorWithFraction:LMOpacityPressed*(1-LMMotionProgress(LMMotionCopyPulse,t)) ofColor:rgb(LMPaletteCurrent().accentFill)];
+    NSMutableDictionary *attrs = [NSMutableDictionary dictionaryWithDictionary:base];
+    [attrs setObject:color forKey:NSBackgroundColorAttributeName];
+    [shown release];
+    shown = [attrs copy];
+    [view setSelectedTextAttributes:shown];
+    [view setNeedsDisplay:YES];
+}
++ (void)show:(NSTextView *)editor {
+    [copyCue stop:nil];
+    LMCopyCue *cue = [[[self alloc] init] autorelease];
+    copyCue = cue;
+    cue->view = [editor retain];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    for (NSString *name in [NSArray arrayWithObjects:NSTextViewDidChangeSelectionNotification,
+                            NSTextDidChangeNotification, NSTextDidEndEditingNotification, nil])
+        [nc addObserver:cue selector:@selector(stop:) name:name object:editor];
+    [nc addObserver:cue selector:@selector(stop:) name:NSWindowWillCloseNotification object:[editor window]];
+    if (LMReducedMotion()) {
+        NSView *host = [[editor window] contentView];
+        NSRect caret = [host convertRect:textCaret(editor) fromView:editor];
+        NSRect bounds = [host bounds];
+        CGFloat w = LMSizeIcon;
+        CGFloat x = MAX(NSMinX(bounds), MIN(NSMinX(caret), NSMaxX(bounds)-w));
+        CGFloat y = [host isFlipped] ? NSMaxY(caret) : NSMinY(caret)-w;
+        if (y < NSMinY(bounds) || y+w > NSMaxY(bounds))
+            y = [host isFlipped] ? NSMinY(caret)-w : NSMaxY(caret);
+        cue->check = [[LMCopyMark alloc] initWithFrame:R(x, y, w, w)];
+        [host addSubview:cue->check];
+        cue->timer = [NSTimer scheduledTimerWithTimeInterval:LMTimeCopyCheck/1000. target:cue
+            selector:@selector(stop:) userInfo:nil repeats:NO];
+    } else {
+        cue->base = [[editor selectedTextAttributes] retain];
+        cue->started = LMMotionNow();
+        cue->timer = [NSTimer scheduledTimerWithTimeInterval:1./60 target:cue
+            selector:@selector(tick:) userInfo:nil repeats:YES];
+        [cue tick:nil];
+    }
+}
+@end
+
 static BOOL canEditText(NSTextView *editor, SEL action) {
     if (sel_isEqual(action, @selector(selectAll:))) return [[editor string] length] > 0;
     if (selectableDocument(editor))
         return sel_isEqual(action, @selector(copy:)) && [editor selectedRange].length > 0;
-    if (sel_isEqual(action, @selector(paste:))) return [editor isEditable];
-    if (protectedEditor(editor) || ![editor selectedRange].length) return NO;
-    return [editor isEditable] || sel_isEqual(action, @selector(copy:));
+    BOOL paste = sel_isEqual(action, @selector(paste:));
+    if (protectedEditor(editor) && !paste) return NO;
+    if (paste || sel_isEqual(action, @selector(pasteAsPlainText:))) {
+        if (![editor isEditable]) return NO;
+        NSArray *types = paste && [editor isRichText] ? [editor readablePasteboardTypes] :
+            [NSArray arrayWithObject:NSStringPboardType];
+        return [[NSPasteboard generalPasteboard] availableTypeFromArray:types] != nil;
+    }
+    if (sel_isEqual(action, @selector(copy:))) return [editor selectedRange].length > 0;
+    if (![editor isEditable]) return NO;
+    if (sel_isEqual(action, @selector(cut:))) return [editor selectedRange].length > 0;
+    if (sel_isEqual(action, @selector(undo:))) return [editor allowsUndo] && [[editor undoManager] canUndo];
+    if (sel_isEqual(action, @selector(redo:))) return [editor allowsUndo] && [[editor undoManager] canRedo];
+    return NO;
+}
+
+static void performTextAction(NSTextView *editor, SEL action) {
+    if (!canEditText(editor, action)) return;
+    if (sel_isEqual(action, @selector(undo:)) || sel_isEqual(action, @selector(redo:))) {
+        [editor breakUndoCoalescing];
+        if (sel_isEqual(action, @selector(undo:))) [[editor undoManager] undo];
+        else [[editor undoManager] redo];
+        [editor scrollRangeToVisible:[editor selectedRange]];
+    } else [editor performSelector:action withObject:nil];
 }
 
 static BOOL textShortcut(NSWindow *window, NSEvent *event) {
     NSUInteger flags = [event modifierFlags];
-    if (!(flags & (NSCommandKeyMask | NSControlKeyMask)) ||
-        (flags & (NSAlternateKeyMask | NSShiftKeyMask))) return NO;
+    BOOL control = (flags & (NSCommandKeyMask | NSControlKeyMask)) != 0;
+    BOOL shift = (flags & NSShiftKeyMask) != 0;
     NSTextView *editor = (id)[window firstResponder];
     if (!standardEditor(editor)) return NO;
+    BOOL document = selectableDocument(editor);
+    if (!document && [editor isFieldEditor] && ![editor allowsUndo] && !protectedEditor(editor))
+        [editor setAllowsUndo:YES];
+    if ((!control && !shift) || (flags & NSAlternateKeyMask) || (!document && [editor hasMarkedText])) return NO;
     NSString *key = [[event charactersIgnoringModifiers] lowercaseString];
+    if (shift && !document && [key length] == 1 && extendText(editor, [key characterAtIndex:0], control)) return YES;
+    if (!control) return NO;
     SEL action = NULL;
-    if ([key isEqual:@"a"]) action = @selector(selectAll:);
-    if ([key isEqual:@"c"]) action = @selector(copy:);
-    if ([key isEqual:@"x"]) action = @selector(cut:);
-    if ([key isEqual:@"v"]) action = @selector(paste:);
+    if (!shift && [key isEqual:@"a"]) action = @selector(selectAll:);
+    if (!shift && [key isEqual:@"c"]) action = @selector(copy:);
+    if (!shift && [key isEqual:@"x"]) action = @selector(cut:);
+    if ([key isEqual:@"v"]) action = shift ? @selector(pasteAsPlainText:) : @selector(paste:);
+    if ([key isEqual:@"z"] && !document && [editor isEditable])
+        action = shift ? @selector(redo:) : @selector(undo:);
     if (!action) return NO;
-    if (canEditText(editor, action)) [editor performSelector:action withObject:nil];
+    performTextAction(editor, action);
     return YES;
 }
 
@@ -715,7 +964,7 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
         NSString *key = [item keyEquivalent];
         if ([item submenu]) LMLabel(opensLeft ? @"‹" : @"›", w-22, y+4, 17, 17, NO, color);
         else if ([key length]) {
-            BOOL shift = menu && ![key isEqual:[key lowercaseString]];
+            BOOL shift = ![key isEqual:[key lowercaseString]];
             NSString *shortcut = [(shift ? @"Ctrl+Shift+" : @"Ctrl+") stringByAppendingString:[key uppercaseString]];
             right = shift ? 98 : 64;
             LMLabel(shortcut, w-right, y+8, right-6, 12, NO, selected ? p.ink : [item isEnabled] ? p.muted : p.disabledText);
@@ -778,7 +1027,8 @@ static LMTextMenu *activeTextMenu;
     pane->hot = -1;
     pane->height = [pane rowY:[pane->items count]] + LMMenuPad;
     NSRect b = NSInsetRect([self bounds], 8, 8);
-    CGFloat w = menu ? MIN(LMSizeSubmenuColumn, floor(NSWidth(b)/2)) : MIN(LMSizeTextMenu, NSWidth(b));
+    CGFloat w = menu ? MIN(LMSizeSubmenuColumn, floor(NSWidth(b)/2)) :
+        MIN([commands count] > 2 ? LMSizeSubmenuColumn + LMSpace4 : LMSizeTextMenu, NSWidth(b));
     CGFloat h = MIN(pane->height, NSHeight(b));
     CGFloat x = MAX(NSMinX(b), MIN(point.x, NSMaxX(b)-w));
     CGFloat y = MAX(NSMinY(b), MIN(point.y, NSMaxY(b)-h));
@@ -804,10 +1054,10 @@ static LMTextMenu *activeTextMenu;
     [[NSCursor arrowCursor] push];
     NSPoint anchor = [self convertPoint:[event locationInWindow] fromView:nil];
     if ([event type] == NSKeyDown) {
-        NSRect caret = [[view layoutManager] insertionPointRectForCharacterIndex:NSMaxRange([view selectedRange])
-                                                               inTextContainer:[view textContainer]];
-        NSPoint origin = [view textContainerOrigin];
-        anchor = [self convertPoint:NSMakePoint(origin.x+NSMinX(caret), origin.y+NSMaxY(caret)) fromView:view];
+        BOOL document = selectableDocument(view);
+        NSRect caret = document ? [view visibleRect] : textCaret(view);
+        anchor = [self convertPoint:NSMakePoint(NSMinX(caret), document ? NSMinY(caret) : NSMaxY(caret))
+                           fromView:view];
     }
     NSMenu *menu = commands ? nil : [view lumenTextMenuForEvent:event];
     LMTextMenuPane *pane = [self addMenu:menu commands:commands at:anchor];
@@ -870,8 +1120,8 @@ static LMTextMenu *activeTextMenu;
     if (pane->menu) {
         NSInteger index = [pane->menu indexOfItem:item];
         if (index >= 0) [pane->menu performActionForItemAtIndex:index];
-    } else if (canEditText(editor, [item action])) {
-        [editor performSelector:[item action] withObject:nil];
+    } else {
+        performTextAction(editor, [item action]);
     }
 }
 - (BOOL)key:(NSEvent *)event {
@@ -943,15 +1193,23 @@ static LMTextMenu *activeTextMenu;
 }
 @end
 
+static void addTextItem(NSMutableArray *items, NSTextView *editor, NSString *title, SEL action, NSString *key) {
+    NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:key] autorelease];
+    [items addObject:item];
+    [item setEnabled:action && canEditText(editor, action)];
+}
+
 static BOOL textMenu(NSWindow *window, NSEvent *event) {
     NSView *content = [window contentView];
     NSPoint point = [[content superview] convertPoint:[event locationInWindow] fromView:nil];
     NSView *hit = [event type] == NSKeyDown ? (id)[window firstResponder] : [content hitTest:point];
     NSTextView *editor = nil;
+    BOOL entering = NO;
     if ([hit isKindOfClass:[NSTextField class]]) {
         NSTextField *field = (id)hit;
-        if (![field isEnabled] || ![field isSelectable] || [field menu]) return NO;
-        if (![field currentEditor] && ![window makeFirstResponder:field]) return NO;
+        if (![field isEnabled] || ![field isSelectable] || ownsTextMenu(field, [NSTextField class])) return NO;
+        entering = ![field currentEditor];
+        if (entering && ![window makeFirstResponder:field]) return NO;
         editor = (id)[field currentEditor];
     } else if ([hit isKindOfClass:[NSTextView class]] || selectableDocument(hit)) {
         editor = (id)hit;
@@ -964,17 +1222,33 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
         [popup open:nil editor:editor event:event];
         return YES;
     }
-    NSMutableArray *menu = [NSMutableArray array];
-    NSString *keys[] = {@"X", @"C", @"V", @"A"};
-    NSString *titles[] = {@"Cut", @"Copy", @"Paste", @"Select All"};
-    SEL actions[] = {@selector(cut:), @selector(copy:), @selector(paste:), @selector(selectAll:)};
-    for (int i = 0; i < 4; i++) {
-        if (i < 2 && !selectableDocument(editor) && protectedEditor(editor)) continue;
-        if ((i == 0 || i == 2) && ![editor isEditable]) continue;
-        NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:titles[i] action:actions[i] keyEquivalent:keys[i]] autorelease];
-        [menu addObject:item];
-        [item setEnabled:canEditText(editor, actions[i])];
+    BOOL document = selectableDocument(editor);
+    BOOL secure = !document && protectedEditor(editor);
+    BOOL editable = !document && [editor isEditable];
+    if (editable && !secure && [editor isFieldEditor]) [editor setAllowsUndo:YES];
+    if (!document && [event type] == NSRightMouseDown) {
+        // Focusing an inactive field can select all its text. Only a
+        // selection that existed before the click should survive it.
+        NSRange selection = entering ? NSMakeRange(0,0) : [editor selectedRange];
+        NSUInteger i = textHit(editor, event, selection);
+        if (i != NSNotFound) [editor setSelectedRange:NSMakeRange(i,0)];
     }
+    NSMutableArray *menu = [NSMutableArray array];
+    if (editable && !secure) {
+        addTextItem(menu, editor, @"Undo", @selector(undo:), @"z");
+        addTextItem(menu, editor, @"Redo", @selector(redo:), @"Z");
+        [menu addObject:[NSMenuItem separatorItem]];
+        addTextItem(menu, editor, @"Cut", @selector(cut:), @"x");
+    }
+    if (!secure) addTextItem(menu, editor, @"Copy", @selector(copy:), @"c");
+    if (editable) addTextItem(menu, editor, @"Paste", @selector(paste:), @"v");
+    if (editable && !secure) {
+        addTextItem(menu, editor, @"Paste as Plain Text", @selector(pasteAsPlainText:), @"V");
+        // The session history picker isn't available yet.
+        addTextItem(menu, editor, @"Paste from History…", NULL, @"");
+        [menu addObject:[NSMenuItem separatorItem]];
+    }
+    addTextItem(menu, editor, @"Select All", @selector(selectAll:), @"a");
     [popup open:menu editor:editor event:event];
     return YES;
 }
@@ -982,7 +1256,85 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
 // Loading the theme explicitly after GNUstep has already activated it can
 // make overriddenMethod:for: return the override itself. Keep the initial IMP.
 static IMP applicationSendEvent, buttonDrawTitle, buttonDrawImage, buttonCellSize, fieldBackground;
+static IMP textMouseDown, textUndoManager, textCopy, textCut;
 @implementation LumenTheme
++ (void)initialize {
+    if (self != [LumenTheme class]) return;
+    textMouseDown = [NSTextView instanceMethodForSelector:@selector(mouseDown:)];
+    textUndoManager = [NSTextView instanceMethodForSelector:@selector(undoManager)];
+    textCopy = [NSTextView instanceMethodForSelector:@selector(copy:)];
+    textCut = [NSTextView instanceMethodForSelector:@selector(cut:)];
+}
+
+- (NSUndoManager *)_overrideNSTextViewMethod_undoManager {
+    NSTextView *editor = (id)self;
+    if ([editor isFieldEditor] && standardEditor(editor) &&
+        ![[editor delegate] respondsToSelector:@selector(undoManagerForTextView:)])
+        return [LMFieldUndo historyFor:editor];
+    return ((id (*)(id,SEL))textUndoManager)(self, @selector(undoManager));
+}
+
+- (void)_overrideNSTextViewMethod_mouseDown:(NSEvent *)event {
+    NSTextView *editor = (id)self;
+    BOOL standard = standardEditor(editor) && !selectableDocument(editor);
+    NSUInteger anchor = 0;
+    if (standard) {
+        if ([event modifierFlags] & NSShiftKeyMask) {
+            anchor = textEnd(editor, NO);
+            // GNUstep extends from the nearer edge. Give it a fixed anchor
+            // while it tracks the drag, preserving the pre-drag range.
+            [editor setSelectedRange:NSMakeRange(anchor,0) affinity:[editor selectionAffinity] stillSelecting:YES];
+        } else anchor = textHit(editor, event, NSMakeRange(0,0));
+    }
+    ((void (*)(id,SEL,id))textMouseDown)(self, @selector(mouseDown:), event);
+    if (!standard || [[editor window] firstResponder] != editor) return;
+    NSRange r = [editor selectedRange];
+    if (!r.length) {
+        if (r.location && r.location < [[editor string] length]) {
+            NSRange cluster = textCluster([editor string], r.location);
+            if (cluster.location < r.location) [editor setSelectedRange:NSMakeRange(cluster.location,0)];
+        }
+        return;
+    }
+    NSSelectionAffinity affinity = anchor > r.location + r.length/2 ?
+        NSSelectionAffinityUpstream : NSSelectionAffinityDownstream;
+    NSSelectionGranularity granularity = [editor selectionGranularity];
+    NSRange whole = NSUnionRange(textCluster([editor string], r.location),
+                                 textCluster([editor string], NSMaxRange(r)-1));
+    if (affinity != [editor selectionAffinity] || !NSEqualRanges(r, whole)) {
+        [editor setSelectedRange:whole affinity:affinity stillSelecting:NO];
+        [editor setSelectionGranularity:granularity];
+    }
+}
+
+static void publishText(NSTextView *editor, BOOL cut, id sender) {
+    SEL action = cut ? @selector(cut:) : @selector(copy:);
+    if (protectedEditor(editor)) return;
+    if (!standardEditor(editor) || selectableDocument(editor)) {
+        ((void (*)(id,SEL,id))(cut ? textCut : textCopy))(editor, action, sender);
+        return;
+    }
+    if (!canEditText(editor, action)) return;
+    [copyCue stop:nil];
+    NSRange r = [editor selectedRange];
+    NSMutableArray *types = [NSMutableArray arrayWithObject:NSStringPboardType];
+    if ([editor isRichText]) [types addObject:NSRTFPboardType];
+    if ([editor importsGraphics]) [types addObject:NSRTFDPboardType];
+    BOOL ok = [editor writeSelectionToPasteboard:[NSPasteboard generalPasteboard] types:types];
+    if (ok && NSEqualRanges(r, [editor selectedRange])) {
+        if (cut) {
+            [editor setSelectionGranularity:NSSelectByCharacter];
+            [editor delete:nil];
+        } else [LMCopyCue show:editor];
+    }
+    if (!ok || !cut) NSAccessibilityPostNotificationWithUserInfo(editor,
+        NSAccessibilityAnnouncementRequestedNotification,
+        [NSDictionary dictionaryWithObject:ok ? @"Copied" : @"Could not copy text" forKey:NSAccessibilityAnnouncementKey]);
+}
+
+- (void)_overrideNSTextViewMethod_copy:(id)sender { publishText((id)self, NO, sender); }
+- (void)_overrideNSTextViewMethod_cut:(id)sender { publishText((id)self, YES, sender); }
+
 - (void)_overrideNSApplicationMethod_sendEvent:(NSEvent *)event {
     if (activeTextMenu) {
         LMTextMenu *popup = [activeTextMenu retain];
@@ -994,7 +1346,6 @@ static IMP applicationSendEvent, buttonDrawTitle, buttonDrawImage, buttonCellSiz
         NSString *key = [event charactersIgnoringModifiers];
         unichar c = [key length] ? [key characterAtIndex:0] : 0;
         if ((c == NSMenuFunctionKey || (c == NSF10FunctionKey && ([event modifierFlags] & NSShiftKeyMask))) &&
-            [[[event window] firstResponder] isKindOfClass:[NSTextView class]] &&
             textMenu([event window], event)) return;
         if (textShortcut([event window], event)) return;
     }

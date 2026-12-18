@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// Run with bash theme/tests/text.sh in the project root.
+#import <AppKit/AppKit.h>
+#include <assert.h>
+
+static NSWindow *window;
+static void key(unichar c, NSUInteger flags) {
+    NSString *s = [NSString stringWithCharacters:&c length:1];
+    [NSApp sendEvent:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:flags
+        timestamp:1 windowNumber:[window windowNumber] context:nil characters:s
+        charactersIgnoringModifiers:s isARepeat:NO keyCode:0]];
+}
+
+static NSEvent *mouse(NSTextView *view, NSEventType type, NSUInteger i, NSUInteger flags) {
+    NSRect caret = [[view layoutManager] insertionPointRectForCharacterIndex:i inTextContainer:[view textContainer]];
+    NSPoint origin = [view textContainerOrigin];
+    NSPoint point = NSMakePoint(origin.x+NSMinX(caret)+1, origin.y+NSMidY(caret));
+    return [NSEvent mouseEventWithType:type location:[view convertPoint:point toView:nil] modifierFlags:flags
+        timestamp:1 windowNumber:[window windowNumber] context:nil eventNumber:1 clickCount:1 pressure:1];
+}
+
+// GNUstep drains queued drag events before drawing. Deliver the release on
+// the next blocking poll so the drag has one complete tracking iteration.
+@interface ProbeWindow : NSWindow {
+@public
+    NSEvent *motion, *release;
+}
+@end
+@implementation ProbeWindow
+- (NSEvent *)nextEventMatchingMask:(NSUInteger)mask untilDate:(NSDate *)date
+                            inMode:(NSString *)mode dequeue:(BOOL)dequeue {
+    if (release && (mask & NSLeftMouseUpMask) && [mode isEqual:NSEventTrackingRunLoopMode]) {
+        if ([date timeIntervalSinceNow] <= 0) return nil;
+        NSEvent *event = motion ?: release;
+        if (dequeue) {
+            if (motion) motion = nil;
+            else release = nil;
+        }
+        return event;
+    }
+    return [super nextEventMatchingMask:mask untilDate:date inMode:mode dequeue:dequeue];
+}
+@end
+
+static void drag(NSTextView *view, NSUInteger start, NSUInteger end, NSUInteger flags) {
+    ProbeWindow *host = (id)window;
+    host->release = mouse(view, NSLeftMouseUp, end, flags);
+    if (start != end) host->motion = mouse(view, NSLeftMouseDragged, end, flags);
+    [view mouseDown:mouse(view, NSLeftMouseDown, start, flags)];
+}
+
+static void expect(NSTextView *view, NSUInteger start, NSUInteger length) {
+    if (!NSEqualRanges([view selectedRange], NSMakeRange(start,length))) {
+        NSLog(@"Expected %lu + %lu, got %@", start, length, NSStringFromRange([view selectedRange]));
+        abort();
+    }
+}
+
+@interface NSView (TextMenuProbe)
+- (NSArray *)accessibilityChildren;
+@end
+
+static id pane(void) {
+    NSView *overlay = [[[window contentView] subviews] lastObject];
+    return [overlay isKindOfClass:NSClassFromString(@"LMTextMenu")] ? [[overlay subviews] lastObject] : nil;
+}
+
+static NSMenuItem *item(NSString *title) {
+    for (NSMenuItem *entry in [pane() accessibilityChildren])
+        if ([[entry title] isEqual:title]) return entry;
+    return nil;
+}
+
+static void capture(NSString *name) {
+    NSView *view = [window contentView];
+    [window display];
+    NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:[view bounds]];
+    [view cacheDisplayInRect:[view bounds] toBitmapImageRep:rep];
+    [[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]]
+        writeToFile:[@"build/text/" stringByAppendingString:name] atomically:YES];
+}
+
+// Like Mail's document reader, this opts into the menu without NSTextView layout.
+@interface DocumentProbe : NSView
+@end
+@implementation DocumentProbe
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)lumenSelectableDocument { return YES; }
+- (NSString *)string { return @"Read only"; }
+- (NSRange)selectedRange { return NSMakeRange(0,4); }
+@end
+
+@interface FailedWriter : NSTextView
+@end
+@implementation FailedWriter
+- (BOOL)writeSelectionToPasteboard:(NSPasteboard *)board types:(NSArray *)types { return NO; }
+@end
+
+int main(void) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    [NSApplication sharedApplication];
+    window = [[ProbeWindow alloc] initWithContentRect:NSMakeRect(50,50,520,360)
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    NSTextView *view = [[[NSTextView alloc] initWithFrame:NSMakeRect(12,80,496,268)] autorelease];
+    [[window contentView] addSubview:view];
+    [view setFont:[NSFont userFixedPitchFontOfSize:18]];
+    [view setString:@"This is a sample text selection."];
+    [view setAllowsUndo:YES];
+    [window makeKeyAndOrderFront:nil];
+    [window makeFirstResponder:view];
+    [window display];
+    NSPasteboard *board = [NSPasteboard generalPasteboard];
+    [board declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [board setString:@"Sample" forType:NSStringPboardType];
+    drag(view, 5, 12, 0);
+    expect(view, 5, 7);
+    key(NSLeftArrowFunctionKey, NSShiftKeyMask);
+    expect(view, 5, 6);
+    for (int i=0; i<7; i++) key(NSLeftArrowFunctionKey, NSShiftKeyMask);
+    expect(view, 4, 1);
+    drag(view, 16, 5, 0);
+    key(NSRightArrowFunctionKey, NSShiftKeyMask);
+    expect(view, 6, 10);
+    drag(view, 19, 19, NSShiftKeyMask);
+    expect(view, 16, 3);
+    drag(view, 4, 4, 0);
+    drag(view, 16, 5, 0);
+    [NSApp sendEvent:mouse(view, NSRightMouseDown, 8, 0)];
+    expect(view, 5, 11);
+    assert([item(@"Copy") isEnabled] && [item(@"Paste as Plain Text") isEnabled]);
+    assert(item(@"Undo") && ![item(@"Undo") isEnabled]);
+    capture(@"menu.png");
+    key(27, 0);
+    assert(!pane() && [window firstResponder] == view);
+    key(NSF10FunctionKey, NSShiftKeyMask);
+    expect(view, 5, 11);
+    assert(pane() && NSMinX([pane() frame]) < 110);
+    NSDictionary *base = [view selectedTextAttributes];
+    key('c',0);
+    key('o',0);
+    key('\r',0);
+    assert([[board stringForType:NSStringPboardType] isEqual:@"is a sample"]);
+    expect(view, 5, 11);
+    assert([[view selectedTextAttributes] objectForKey:NSBackgroundColorAttributeName]);
+    key('c',NSControlKeyMask);
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.35]];
+    assert(base == [view selectedTextAttributes]);
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LumenReducedMotion"];
+    key('c',NSControlKeyMask);
+    assert([[[[window contentView] subviews] lastObject] isKindOfClass:NSClassFromString(@"LMCopyMark")]);
+    capture(@"copied.png");
+    [NSApp sendEvent:mouse(view, NSRightMouseDown, 23, 0)];
+    expect(view, 23, 0);
+    assert(![item(@"Cut") isEnabled] && ![item(@"Copy") isEnabled]);
+    assert([[[window contentView] subviews] count] == 2);
+    key(27,0);
+    // Distinguish choosing the plain flavor from ordinary rich paste.
+    [board declareTypes:[NSArray arrayWithObjects:NSRTFPboardType, NSStringPboardType, nil] owner:nil];
+    [board setString:@"is a sample" forType:NSStringPboardType];
+    [board setData:[@"{\\rtf1\\ansi Rich token}" dataUsingEncoding:NSASCIIStringEncoding] forType:NSRTFPboardType];
+    [view setSelectedRange:NSMakeRange(17,4)];
+    key('V',NSControlKeyMask|NSShiftKeyMask);
+    assert([[view string] isEqual:@"This is a sample is a sample selection."]);
+    key(NSMenuFunctionKey,0);
+    assert([item(@"Undo") isEnabled] && ![item(@"Redo") isEnabled]);
+    key('\r',0);
+    expect(view, 17, 4);
+    key('Z',NSControlKeyMask|NSShiftKeyMask);
+    assert([[view string] isEqual:@"This is a sample is a sample selection."]);
+    key('z',NSControlKeyMask);
+    [board declareTypes:[NSArray arrayWithObject:@"Unsupported"] owner:nil];
+    key(NSMenuFunctionKey,0);
+    assert(![item(@"Paste") isEnabled] && ![item(@"Paste as Plain Text") isEnabled]);
+    key(27,0);
+    key('x', NSControlKeyMask);
+    assert([[board stringForType:NSStringPboardType] isEqual:@"text"]);
+    expect(view,17,0);
+    key('z',NSControlKeyMask);
+    expect(view,17,4);
+    [view setEditable:NO];
+    key(NSMenuFunctionKey,0);
+    assert([[pane() accessibilityChildren] count] == 2 && item(@"Select All") && item(@"Copy"));
+    key(27,0);
+    [view setEditable:YES];
+    [view setString:@"A long line with enough words to wrap the text across the layout. More words here."];
+    drag(view, 9, 67, 0);
+    key(NSLeftArrowFunctionKey, NSShiftKeyMask);
+    expect(view,9,57);
+    key(NSUpArrowFunctionKey, NSShiftKeyMask);
+    assert(NSMaxRange([view selectedRange]) < 66);
+    key(NSDownArrowFunctionKey, NSShiftKeyMask);
+    expect(view,9,57);
+    [view setSelectedRange:NSMakeRange(0,0)];
+    drag(view,67,9,0);
+    key(NSRightArrowFunctionKey, NSShiftKeyMask);
+    expect(view,10,57);
+    [view setString:@"ab👩‍💻éx"];
+    [view setSelectedRange:NSMakeRange(2,0)];
+    key(NSRightArrowFunctionKey, NSShiftKeyMask);
+    expect(view,2,5);
+    key(NSRightArrowFunctionKey, NSShiftKeyMask);
+    expect(view,2,7);
+    key(NSHomeFunctionKey,NSControlKeyMask|NSShiftKeyMask);
+    expect(view,0,2);
+    [view setMenu:[[[NSMenu alloc] initWithTitle:@"Custom"] autorelease]];
+    key(NSF10FunctionKey,NSShiftKeyMask);
+    assert(!pane());
+    FailedWriter *failed = [[[FailedWriter alloc] initWithFrame:NSMakeRect(12,20,200,40)] autorelease];
+    [[window contentView] addSubview:failed];
+    [failed setString:@"Keep"];
+    [window makeFirstResponder:failed];
+    [failed selectAll:nil];
+    key('x',NSControlKeyMask);
+    assert([[failed string] isEqual:@"Keep"]);
+    expect(failed,0,4);
+    [board declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    [board setString:@"is a sample" forType:NSStringPboardType];
+    [view setMenu:nil];
+    [window makeFirstResponder:view];
+    [view setString:@"Document"];
+    [[view undoManager] removeAllActions];
+    [view selectAll:nil];
+    key('v',NSControlKeyMask);
+    assert([[view undoManager] canUndo]);
+    for (int secure=0; secure<2; secure++) {
+        Class cls = secure ? [NSSecureTextField class] : [NSTextField class];
+        NSTextField *field = [[[cls alloc] initWithFrame:NSMakeRect(230,20,250,36)] autorelease];
+        [[window contentView] addSubview:field];
+        [field setStringValue:@"Field"];
+        [window display];
+        [NSApp sendEvent:[NSEvent mouseEventWithType:NSRightMouseDown location:NSMakePoint(241,38)
+            modifierFlags:0 timestamp:1 windowNumber:[window windowNumber] context:nil
+            eventNumber:1 clickCount:1 pressure:1]];
+        assert(pane() && [field currentEditor] && ![[field currentEditor] selectedRange].length);
+        key(27,0);
+        NSTextView *text = (id)[field currentEditor];
+        [text selectAll:nil];
+        key(NSF10FunctionKey,NSShiftKeyMask);
+        assert(item(@"Paste") && item(@"Select All"));
+        if (secure) {
+            assert([[pane() accessibilityChildren] count] == 2);
+            key(27,0);
+            key('c',NSControlKeyMask);
+            key('x',NSControlKeyMask);
+            assert([[text string] isEqual:@"Field"]);
+            assert([[board stringForType:NSStringPboardType] isEqual:@"is a sample"]);
+        } else {
+            assert(item(@"Undo") && ![item(@"Undo") isEnabled]);
+            key(27,0);
+            key('z',NSControlKeyMask);
+            assert([[view string] isEqual:@"is a sample"]);
+            key('v',NSControlKeyMask);
+            assert([[text string] isEqual:@"is a sample"]);
+            key('z',NSControlKeyMask);
+            assert([[text string] isEqual:@"Field"]);
+        }
+        [window makeFirstResponder:view];
+        [field removeFromSuperview];
+    }
+    key('z',NSControlKeyMask);
+    assert([[view string] isEqual:@"Document"]);
+    DocumentProbe *document = [[[DocumentProbe alloc] initWithFrame:[view frame]] autorelease];
+    [[window contentView] addSubview:document];
+    [window makeFirstResponder:document];
+    key(NSF10FunctionKey, NSShiftKeyMask);
+    assert([item(@"Copy") isEnabled] && [item(@"Select All") isEnabled] && !item(@"Paste"));
+    key(27,0);
+    assert([window firstResponder] == document);
+    [window close];
+    [pool drain];
+    return 0;
+}
