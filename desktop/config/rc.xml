@@ -23,6 +23,7 @@
     <keybind key="W-l"><action name="Execute" command="/usr/lib/lumenstep/lock"/></keybind>
     <keybind key="XF86ScreenSaver"><action name="Execute" command="/usr/lib/lumenstep/lock"/></keybind>
     <keybind key="Print"><action name="Execute" command="/usr/lib/lumenstep/show-capture"/></keybind>
+    <keybind key="W-n"><action name="Execute" command="/usr/lib/lumenstep/show-apps --notifications"/></keybind>
     <keybind key="C-S-Escape"><action name="Execute" command="/usr/lib/lumenstep/show-activity"/></keybind>
     <keybind key="XF86AudioRaiseVolume" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key volume-up"/></keybind>
     <keybind key="S-XF86AudioRaiseVolume" allowWhenLocked="yes"><action name="Execute" command="/usr/lib/lumenstep/media-key volume-up-fine"/></keybind>

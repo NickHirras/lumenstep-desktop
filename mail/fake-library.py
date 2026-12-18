@@ -183,6 +183,9 @@ def log(entry):
 
 def handle(req):
     op = req.get("op")
+    if op == "test-smtp":
+        STATE["ready"] = req["ready"]
+        return {}
     if op == "sources":
         return {"sources": [] if STATE["empty"] else STATE["sources"]}
     if op == "test-delay-attachment":
@@ -199,6 +202,7 @@ def handle(req):
         STATE["counter"] += 1
         new = row(sid, "n%d" % STATE["counter"], req.get("title", "A brand new message"), "Ada Moore <ada.moore@example.invalid>",
                   "Just now", True, False, "Fresh arrival for the refresh test.")
+        new["thread"] = req.get("thread")
         STATE["rows"][sid].insert(0, new)
         return {"status": "ok"}
     source = req.get("source")
@@ -235,9 +239,12 @@ def handle(req):
         if req.get("part") not in names:
             return {"error": "That attachment is no longer available."}
         return {"data": base64.b64encode(make_attachment_bytes(names[req["part"]])).decode()}
+    if op == "smtpReady":
+        time.sleep(.9)
+        return {"ready": True} if STATE.get("ready") else {"offline": True}
     if op == "write":
         action = req.get("action")
-        log({"action": action, "source": source, "id": req.get("id"), "values": req.get("values")})
+        log({"action": action, "source": source, "id": req.get("id"), "values": req.get("values"), "files": req.get("files", [])})
         if action == "send":
             values = req.get("values") or []
             if len(values) != 3:

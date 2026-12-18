@@ -4,6 +4,13 @@
 #import <AppKit/AppKit.h>
 #include <math.h>
 
+// Use the same logical frame for drawing, pointer targets and accessibility.
+// Both arguments are in the parent's coordinates, including a nonzero origin.
+static inline NSRect LMLogicalRect(NSRect bounds, NSRect frame, BOOL rtl) {
+    if (rtl) frame.origin.x = NSMinX(bounds) + NSMaxX(bounds) - NSMaxX(frame);
+    return frame;
+}
+
 // Row-major slots. Round the boundaries, never accumulate rounded widths.
 static inline NSRect LMGridCell(NSRect area, NSUInteger columns, NSUInteger rows,
                                 NSUInteger index, CGFloat gap) {

@@ -6,9 +6,11 @@ set -euo pipefail
 if [[ $0 != /src/google/connected-test && $0 != /tmp/connected-test ]]; then
     cd "$(dirname "$0")/.."
     source login/suite
-    mkdir -p build/connected
+    out=build/connected
+    if [[ -n ${LUMEN_MAIL_NOTIFICATIONS_TEST:-} ]]; then out=build/mail-alerts; fi
+    mkdir -p "$out"
     exec podman run --rm --init --network=none --security-opt mask=/usr/bin/Xwayland \
-        -v "$PWD:/src:ro" -v "$packages:/packages:ro" -v "$PWD/build/connected:/out" \
+        -v "$PWD:/src:ro" -v "$packages:/packages:ro" -v "$PWD/$out:/out" -e LUMEN_MAIL_NOTIFICATIONS_TEST -e LUMEN_SHELL_UI \
         "${LUMEN_TEST_IMAGE:-localhost/lumen-goa-test}" bash /src/google/connected-test
 fi
 root=/usr/lib/lumenstep
@@ -22,11 +24,11 @@ if (( UID == 0 )); then
     cp /src/google/connected-test /tmp/
     cp /src/calendar/online-hub.py /tmp/calendar.py.fixture
     cp /src/contacts/online-hub.py /tmp/contacts.py.fixture
-    cp /src/{mail/fake-library.py,desktop/pointer.py} /tmp/
+    cp /src/{mail/fake-library.py,desktop/pointer.py,desktop/drag-peer.py} /tmp/
     sed -i '/<keyboard>/a <keybind key="F10"><action name="ResizeTo" width="760" height="495"/><action name="MoveTo" x="100" y="100"/></keybind>' "$root/desktop/config/rc.xml"
-    chmod 644 /tmp/{connected-test,*.fixture,fake-library.py,pointer.py}
+    chmod 644 /tmp/{connected-test,*.fixture,fake-library.py,pointer.py,drag-peer.py}
     runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" XDG_DATA_DIRS="$root:/usr/local/share:/usr/share" \
-        LUMEN_SESSION=1 WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH="$root/opt/lumen" timeout 110 dbus-run-session -- \
+        LUMEN_SESSION=1 LUMEN_INSTALLED=1 LUMEN_RUN="$runtime" WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH="$root/opt/lumen" timeout 110 dbus-run-session -- \
         "$root/opt/lumen/labwc-native" -C "$root/desktop/config" -S "bash /tmp/connected-test"
     cp "$runtime"/*.{png,log} /out/
     test -e "$runtime/passed"
@@ -42,8 +44,62 @@ export LUMEN_OUT="$LUMEN_RUN/out" LUMEN_CALENDAR_TEST_DATE=1 LUMEN_FIXTURE_LOG=1
 mkdir -p "$LUMEN_OUT" "$HOME/GNUstep/Library" "$HOME/Documents"
 wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
 "$root/opt/lumen/gpbs" --no-fork >"$LUMEN_RUN/pasteboard.log" 2>&1 &
+if [[ -n ${LUMEN_MAIL_NOTIFICATIONS_TEST:-} ]]; then
+    export LUMEN_MAIL_TRACE=1
+    python3 -IB /tmp/fake-library.py "$LUMEN_RUN/library.sock" "$LUMEN_RUN/writes.log" &
+fi
 LUMEN_SHELL_RESTART=1 python3 -Bu "$root/desktop/shell.py" >"$LUMEN_RUN/shell.log" 2>&1 &
 sleep 2
+if [[ -n ${LUMEN_MAIL_NOTIFICATIONS_TEST:-} ]]; then
+    sleep 2
+    grim "$LUMEN_RUN/baseline.png"
+    python3 -IB - "$LUMEN_RUN/library.sock" <<'PY'
+import json, socket, sys
+with socket.socket(socket.AF_UNIX) as client:
+    client.connect(sys.argv[1])
+    stream = client.makefile('rb')
+    for i in range(12):
+        client.sendall(json.dumps(dict(op='test-add', title='North Shore exhibition', thread='proof',
+                                      source='mail:alex@example.invalid/inbox')).encode() + b'\n')
+        assert json.loads(stream.readline())['status'] == 'ok'
+PY
+    touch "$LUMEN_RUN/library.changed"
+    sleep 5
+    grim "$LUMEN_RUN/arrival.png"
+    wtype -M logo -k n -m logo
+    sleep 1.5
+    grim "$LUMEN_RUN/history.png"
+    wtype -k Return
+    sleep 4
+    grim "$LUMEN_RUN/opened.png"
+    test ! -s "$LUMEN_RUN/writes.log"
+    grep -q '^Mail selected: n1012$' "$LUMEN_OUT/Mail.log"
+    # The GTK peer offers two names. Only one is still accessible on drop.
+    echo 'Proof' > /tmp/FieldNotes.rtf
+    python3 -IB /tmp/drag-peer.py &
+    wtype -s 250 -M ctrl -k n -m ctrl
+    sleep 1
+    wtype -d 30 'ada@example.invalid'
+    wtype -k Tab -s 150
+    wtype -d 30 'Gallery proofs'
+    wtype -k Tab -s 150
+    wtype -d 30 'Please review the two proofs before Friday.'
+    {
+        for point in "95 335" down "110 335" "125 335" "800 400" "803 400" up; do
+            echo "$point"
+            sleep .22
+        done
+    } | python3 -IB /tmp/pointer.py
+    sleep 1
+    wtype -M ctrl -k Return -m ctrl
+    sleep 1
+    grim "$LUMEN_RUN/drop.png"
+    cp "$LUMEN_OUT/Mail.log" "$LUMEN_RUN/drag.log"
+    grep -q '^Mail compose: attachments=2' "$LUMEN_OUT/Mail.log"
+    test ! -s "$LUMEN_RUN/writes.log"
+    touch "$LUMEN_RUN/passed"
+    exit
+fi
 for app in calendar contacts files mail; do
     dir="$XDG_RUNTIME_DIR/$app"
     mkdir -p "$dir/out"
@@ -81,7 +137,7 @@ for app in calendar contacts files mail; do
         sleep .5
         grep -q 'Contacts close deferred for unsaved edits' "$XDG_RUNTIME_DIR/contacts.log"
         grim "$XDG_RUNTIME_DIR/contacts-close-with-edits.png"
-        click 812 789  # Cancel
+        click 812 805  # Cancel
     fi
     for mode in light dark; do
         echo "$mode 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
@@ -91,7 +147,7 @@ for app in calendar contacts files mail; do
     if [[ $app == mail ]]; then
         grep -q '^Mail format: HTML remote=1 loaded=0' "$XDG_RUNTIME_DIR/mail.log"
         grim "$XDG_RUNTIME_DIR/mail-html-dark.png"
-        wtype -k Return -s 200 -k Tab -s 200 -k Return  # View exhibition details
+        wtype -s 250 -k Return -s 350 -k Tab -s 350 -k Return -s 250  # View exhibition details
         sleep .5
         grep -q '^Mail link: asking' "$XDG_RUNTIME_DIR/mail.log"
         grim "$XDG_RUNTIME_DIR/mail-link-dark.png"
@@ -146,7 +202,7 @@ EXPECTED
             sleep .7
             { echo "552 214"; sleep .15; echo rdown; sleep .14; echo rup; sleep .4; } | python3 -IB /tmp/pointer.py
             grim "$XDG_RUNTIME_DIR/mail-context-$mode.png"
-            click 598 293  # Paste
+            click 598 370  # Paste
             grep -q 'Inbox rows=12 more=0' <(grep '^Mail view:' "$log" | tail -1)
             wtype -M ctrl -k a -k c -m ctrl
             sleep .25
@@ -169,7 +225,7 @@ EXPECTED
     if [[ $app == contacts ]]; then
         # Exercise the header itself, not a synthetic request to quit. The
         # original AddressManager main window ignored performClose: entirely.
-        click 21 65
+        click 204 65
         timeout 5 tail --pid="$pid" -f /dev/null
         wait "$pid"
         if wlrctl toplevel list | grep -q "^$ident:"; then exit 1; fi

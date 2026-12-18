@@ -63,7 +63,7 @@ def supervise(data, emit=None):
 
 
 def layout(data, images, remote, pending=False):
-    payload = {'markup': data['markup'], 'inline': data.get('inline', {}), 'requested': data.get('pictures') is True,
+    payload = {'scale': data.get('scale', 1), 'markup': data['markup'], 'inline': data.get('inline', {}), 'requested': data.get('pictures') is True,
                'pending': pending,
                'images': {url: base64.b64encode(blob).decode() for url, blob in images.items()}}
     args = ['/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
@@ -212,6 +212,7 @@ def render(data):
 
     provide._fail_on_errors = False
     document = weasyprint.HTML(string=markup, media_type='screen', url_fetcher=provide)
+    measure = round(660 / max(1, min(2, data.get("scale", 1))))
     css = weasyprint.CSS(string="""
         @page { size: 660px 27000px !important; margin: 0 !important; }
         html { background: white; color: #202631; font: 16px/1.45 'Liberation Sans', sans-serif; }
@@ -221,14 +222,14 @@ def render(data):
         * { position: static !important; page-break-before: auto !important;
             page-break-after: auto !important; -weasy-link: none !important; }
         a[href] { -weasy-link: attr(href) !important; }
-    """)
+    """.replace("660px", f"{measure}px"))
     doc = document.render(stylesheets=[css], presentational_hints=True)
     if len(doc.pages) != 1:
         raise ValueError('Long message')
     page = doc.pages[0]
     # Trim the single continuous canvas to the contents, expanding it for
     # fixed-width newsletter tables. No paper margins or page breaks.
-    right, bottom, border = 660, 0, 0
+    right, bottom, border = measure, 0, 0
     for box in page._page_box.descendants():
         if box is page._page_box:
             continue

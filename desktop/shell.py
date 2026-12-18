@@ -23,6 +23,7 @@ from arrangements import PaletteWindow
 from tray import Tray
 from unresponsive import UnresponsiveOverlay
 from media_keys import MediaKeys
+from notifications import Notifications
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -213,6 +214,7 @@ class MonitorView:
         self.clock = Gtk.Label()
         bar.connect('size-allocate', fit_panel)
         bar.pack_end(self.clock,False,False,7)
+        desktop.notifications.attach(self, bar)
         if not desktop.layers:
             desktop.global_menu.attach(self.commands)
         desktop.settings.attach(bar)
@@ -327,12 +329,15 @@ class Desktop:
         compact.load_from_data(b"""
             #display-number {color:white; background:rgba(14,29,58,.91); border-radius:18px;
                              min-width:130px; padding:15px 24px 23px; font-size:15px;}
+            #notifications-history {background: @theme_bg_color; color: @theme_fg_color; border: 1px solid @borders;}
+            #bar button#notifications {padding:0;min-width:32px;}
             #bar.compact {padding:0 5px;}
             #bar.compact menubar > menuitem {padding:0 5px; min-width:0;}
             #bar.compact button {padding:0 5px;}
         """)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), compact, 830)
 
+        self.notifications = Notifications(self, os.getenv('LUMEN_RUN', os.environ['XDG_RUNTIME_DIR']), INSTALLED and PERSONAL)
         self.accounts_hub = ROOT / 'google/hub.py'
         if INSTALLED:
             from drives import Drives
@@ -910,6 +915,7 @@ class Desktop:
             self._draw_running_dot(ctx, w, h)
 
     def tick(self):
+        self.notifications.tick()
         if self.layers:
             self.layers.tick()
         for view in self.views.values():

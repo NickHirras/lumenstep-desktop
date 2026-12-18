@@ -52,6 +52,8 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 
 The [installer](install-headers) lists the public files in `lumenstep-kit-dev`. They live in `/usr/include/LumenStep` in developer installs. In-tree apps can import headers from `kit/`. This is source integration with GNUstep. There is no additional library to link. Import declarations in headers and **import each implementation file once per executable**. LumenUtility.inc includes LumenLifetime.inc. LumenForm.inc includes LumenField.inc. LumenForm.inc, LumenReader.inc and LumenViewport.h import LumenScroll.inc. Keep them together in one implementation file. LumenChoice.h also defines classes, so include it in only one implementation file. Avoid compiling duplicate classes into multiple bundles loaded in the same process.
 
+Use `LMLogicalRect(bounds, frame, rtl)` to mirror a leading-edge layout within a pane. Pass both rectangles in the same coordinate space. Use the resulting frame for drawing, hit testing and accessibility. Keep directional text and images upright.
+
 ## A drawn list with one selection
 
 For a list such as Mail’s folders or message previews, subclass `LMRowList`. Import `LumenSelection.inc` and `LumenRowList.inc` once in the executable. Give the list an `accessibilityLabel`. Override `rectForRow:` and `lumenAccessibilityLabelAtIndex:` with the visible row’s geometry and full spoken name. Exclude section headers from the ordered keys. Include the account and collection in keys when object identifiers are only unique within a source.

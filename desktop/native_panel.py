@@ -316,6 +316,12 @@ class NativePanel:
         state = dict(items=items, colors=colors, epoch=self.epoch,
                      clock=now.strftime('%a  %b %-d     %-I:%M %p'), shortClock=now.strftime('%-I:%M %p'),
                      indicators=self.layers.controls.indicators())
+        alerts = self.desktop.notifications
+        from native_controls import artwork
+        from notifications import bell
+        state['indicators'].append(dict(key='notifications', title=alerts.label, image=artwork(bell(alerts.marked)), size=20))
+        state['cueAlpha'] = alerts.alpha
+        state['cue'] = 'Mail · New message' if alerts.cue() else ''
         if self.tray_key:
             state.update(tray=self.tray.rows(), trayKey=self.tray_key)
         if self.signature != state:
@@ -324,6 +330,10 @@ class NativePanel:
 
     def dispatch(self, message):
         kind = message['kind']
+        if kind == 'panelIndicator' and message['key'] == 'notifications':
+            if message['button'] == 1:
+                self.desktop.notifications.toggle(self.desktop.monitor_for_output(message['output']))
+            return
         if kind == 'panelIndicator':
             source = self.layers.controls.dispatch(message)
             if source:

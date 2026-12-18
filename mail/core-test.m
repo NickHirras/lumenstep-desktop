@@ -72,6 +72,11 @@ int main(void) {
     CHECK([LMailSaveAttachment(downloads, @"alias", sample) hasSuffix:@"alias (2)"]);
     CHECK(![[NSFileManager defaultManager] fileExistsAtPath:[downloads stringByAppendingPathComponent:@"missing"]]);
 
+    NSDictionary *file = LMailImportFile(first, 1);
+    CHECK([[file objectForKey:@"data"] isEqual:@"eA=="]);
+    CHECK(![LMailImportFile(first, 0) objectForKey:@"data"]);
+    CHECK(![LMailImportFile(alias, 1024) objectForKey:@"data"]);
+    CHECK(![LMailImportFile(downloads, 1024) objectForKey:@"data"]);
     LMailDraftStore *store = [[LMailDraftStore alloc] initWithDirectory:[dir stringByAppendingPathComponent:@"drafts"]];
     CHECK([[store allDrafts] count] == 0);
     NSString *identifier = [LMailDraftStore newIdentifier];
@@ -87,11 +92,13 @@ int main(void) {
     CHECK(![store saveDraft:[NSDictionary dictionaryWithObjectsAndKeys:@"../evil", @"id", @"x", @"body", nil]]);
     NSMutableDictionary *large = [NSMutableDictionary dictionaryWithDictionary:draft];
     body = [@"Draft" stringByPaddingToLength:110000 withString:@"é" startingAtIndex:0];
+    [large setObject:[NSArray arrayWithObject:file] forKey:@"files"];
     [large setObject:body forKey:@"body"];
     [large setObject:@"unknown" forKey:@"delivery"];
     [large setObject:[NSNumber numberWithInt:42] forKey:@"caret"];
     CHECK([store saveDraft:large]);
     NSDictionary *saved = [[store allDrafts] firstObject];
+    CHECK([[[saved objectForKey:@"files"] firstObject] isEqual:file]);
     CHECK([[saved objectForKey:@"body"] isEqual:body]);
     CHECK([[saved objectForKey:@"delivery"] isEqual:@"unknown"]);
     CHECK([[saved objectForKey:@"caret"] integerValue] == 42);

@@ -61,7 +61,7 @@ POP_SEARCH = 200              # newest messages scanned by POP search
 POP_CACHE = 5000
 IDLE_RECONNECT = 240
 
-HEADER_FIELDS = "FROM TO SUBJECT DATE"
+HEADER_FIELDS = "FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO"
 ADDRESS = re.compile(r"[a-zA-Z0-9._%+'-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
 HOST = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
 PART = re.compile(r"[0-9]{1,4}(\.[0-9]{1,4}){0,7}")
@@ -82,6 +82,10 @@ DEFAULT_PORTS = {993: "ssl", 995: "ssl", 465: "ssl", 143: "starttls",
 
 class MailError(Exception):
     """A failure whose message is a safe sentence for the user."""
+
+
+class Offline(MailError):
+    """The SMTP connection could not be established. No sign-in was attempted."""
 
 
 class Unconfirmed(MailError):
@@ -196,7 +200,9 @@ def message_headers(raw, internal=None):
     senders = address_list(fields.get("from", ""))
     people = address_list(fields.get("to", ""))
     ts = timestamp(fields.get("date"), internal)
-    return {"subject": decode_words(fields.get("subject", "")) or "(no subject)",
+    refs = re.findall(r"<[^<>\s]{1,512}>", fields.get("references") or fields.get("in-reply-to") or fields.get("message-id", ""))
+    return {"thread": hashlib.sha256(refs[0].encode()).hexdigest() if refs else None,
+            "subject": decode_words(fields.get("subject", "")) or "(no subject)",
             "from": senders, "to": people, "ts": ts}
 
 
@@ -210,6 +216,8 @@ def mail_row(source, rid, version, head, kind, unread, star, **extra):
            "unread": bool(unread), "star": bool(star), "preview": "",
            "address": people[0][1] if people else "",
            "to": display_people(head["to"]), "from": display_people(head["from"])}
+    if head.get("thread"):
+        row["thread"] = head["thread"]
     row.update(extra)
     return row
 
@@ -1392,11 +1400,18 @@ class Mailbox:
                     return self._list(folder, source, req)
                 if op == "get":
                     return self._get(folder, source, req)
+                if op == "smtpReady" and folder["kind"] == "inbox":
+                    # Authenticate over the same verified connection as delivery.
+                    # No envelope, recipients or message data are submitted.
+                    self._smtp(None, [])
+                    return {"ready": True}
                 if op == "attachment":
                     return self._attachment(folder, req)
                 if op == "write":
                     return self._write_op(folder, req)
             raise MailError("The request was not understood.")
+        except Offline as error:
+            return {"error": str(error), "offline": True}
         except Unconfirmed as error:
             return {"error": str(error), "uncertain": True}
         except MailError as error:
@@ -1562,7 +1577,7 @@ class Mailbox:
     def _write_op(self, folder, req):
         action = req.get("action")
         if action == "send":
-            return self._send(folder, req.get("values"))
+            return self._send(folder, req.get("values"), req.get("files", []))
         if action not in ("read", "unread", "star", "unstar"):
             raise MailError("That change is not supported.")
         if not isinstance(req.get("version"), str) or not req.get("id"):
@@ -1604,7 +1619,7 @@ class Mailbox:
         return {"status": status, "version": imap_version(validity, uid, after),
                 "unread": "\\seen" not in after, "star": "\\flagged" in after}
 
-    def _send(self, folder, values):
+    def _send(self, folder, values, files):
         if folder["kind"] != "inbox":
             raise MailError("Send new messages from the Inbox.")
         recipients, subject, body = check_send(values)
@@ -1616,6 +1631,21 @@ class Mailbox:
         msg["Date"] = utils.formatdate(localtime=True)
         msg["Message-ID"] = utils.make_msgid(domain=cfg["email"].split("@", 1)[1])
         msg.set_content(body)
+        if not isinstance(files, list) or len(files) > 20:
+            raise MailError("Choose up to 20 attachments. Nothing was sent.")
+        remaining = 5 << 20
+        for item in files:
+            try:
+                name, content = item["name"], item["data"]
+                if not isinstance(name, str) or not name or len(name) > 120 or CONTROL.search(name):
+                    raise ValueError
+                data = base64.b64decode(content, validate=True)
+            except (KeyError, TypeError, ValueError):
+                raise MailError("Invalid attachment. Nothing was sent.") from None
+            remaining -= len(data)
+            if remaining < 0:
+                raise MailError("Attachments exceed 5 MiB. Nothing was sent.")
+            msg.add_attachment(data, maintype="application", subtype="octet-stream", filename=sanitize_name(name))
         refused = self._smtp(msg, recipients)
         if refused and len(refused) < len(recipients):
             return {"status": f"Sent, but the server refused {len(refused)} of {len(recipients)} recipients."}
@@ -1633,8 +1663,10 @@ class Mailbox:
                 smtp = smtplib.SMTP(host, cfg["smtp_port"], "localhost", timeout=cfg["timeout"])
         except ssl.SSLCertVerificationError:
             raise MailError(f"The identity of {host} could not be verified." + nothing)
-        except (OSError, smtplib.SMTPException):
+        except (ssl.SSLError, smtplib.SMTPException):
             raise MailError(f"Could not connect to {host}." + nothing)
+        except OSError:
+            raise Offline(f"Could not connect to {host}." + nothing)
         sending = False
         try:
             smtp.ehlo()
@@ -1650,6 +1682,8 @@ class Mailbox:
                 smtp.auth("XOAUTH2", lambda challenge=None: blob if challenge is None else "")
             else:
                 smtp.login(cfg["username"], secret(cfg["password"]))
+            if msg is None:
+                return
             sending = True
             return smtp.send_message(msg, from_addr=cfg["email"], to_addrs=recipients)
         except MailError:

@@ -176,6 +176,11 @@ static LMLayout columns(CGFloat width, LMColumnOptions options) {
 }
 
 static void layouts(void) {
+    NSRect bounds = NSMakeRect(10,20,320,400), item = NSMakeRect(23,40,80,30);
+    NSRect mirrored = LMLogicalRect(bounds,item,YES);
+    assert(NSMinX(mirrored) == 237 && NSEqualRects(LMLogicalRect(bounds,mirrored,YES),item)
+              && NSEqualRects(LMLogicalRect(bounds,item,NO),item));
+
     LMColumnOptions mail = {.hasNavigation=YES, .hasList=YES, .page=LMDetail};
     LMLayout l = columns(944, mail);
     assert(NSWidth(l.navigation) == 224 && NSWidth(l.list) == 320 && NSWidth(l.detail) == 400);

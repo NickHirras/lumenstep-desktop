@@ -34,6 +34,11 @@ export PATH=/opt/lumen:$PATH LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_SESSION=1 LUME
 export LUMEN_INSTALLED=1 LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_MAIL_TRACE=1 LUMEN_MAIL_DATA_DIR="$XDG_RUNTIME_DIR/sample"
 export NO_AT_BRIDGE=0 GTK_A11Y=atspi
 gpbs --no-fork >/tmp/gpbs.log 2>&1 &
+# Orca needs X for keymap support. Mail still runs natively on Wayland.
+Xvfb :72 -screen 0 800x600x24 -nolisten tcp >"$LUMEN_RUN/xvfb.log" 2>&1 &
+sleep .3
+DISPLAY=:72 orca --debug-file="$LUMEN_RUN/orca.log" --disable=speech,braille --no-setup >"$LUMEN_RUN/reader.log" 2>&1 &
+reader=$!
 wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
 python3 -IB mail/fake-library.py "$LUMEN_RUN/library.sock" "$LUMEN_RUN/writes.log" &
 mkdir -p "$LUMEN_MAIL_DATA_DIR/drafts"
@@ -50,6 +55,7 @@ wait_for_mail() {
     exit 1
 }
 wait_for_mail '^Mail view: Inbox rows=50'
+grep -q libgnustep-wayland "/proc/$pid/maps"
 sleep 1
 wtype -s 300 -k Down
 wait_for_mail '^Mail format: HTML'
@@ -127,4 +133,6 @@ wtype -M ctrl -k w -m ctrl
 timeout 5 tail --pid="$pid" -s .1 -f /dev/null
 wait "$pid"
 test ! -s "$LUMEN_RUN/writes.log"
+grep -E "Changing locus of focus .*list item: .*Brooks" "$LUMEN_RUN/orca.log" >/dev/null
+kill "$reader" || true
 touch "$LUMEN_RUN/passed"

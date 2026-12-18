@@ -13,6 +13,7 @@ case "${0##*/}" in
 esac
 case "${1:-}" in
     '') touch "$LUMEN_RUN/out/show-apps" ;;
+    --notifications) touch "$LUMEN_RUN/out/show-notifications" ;;
     --settings) touch "$LUMEN_RUN/out/show-settings" ;;
     *) exit 2 ;;
 esac

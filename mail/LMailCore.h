@@ -24,6 +24,9 @@ NSString *LMailQuote(NSString *body, NSString *sender, NSString *date);
 NSString *LMailForwardBody(NSString *body, NSString *sender, NSString *subject, NSString *date);
 // One line of body text for list previews.
 NSString *LMailCollapse(NSString *text);
+// Bounded private copy. A missing data field marks a failed import.
+NSDictionary *LMailImportFile(NSString *path, NSUInteger remaining);
+
 // A file name that cannot escape a directory or hide itself.
 NSString *LMailSafeFilename(NSString *name);
 NSString *LMailSaveAttachment(NSString *directory, NSString *name, NSData *data);

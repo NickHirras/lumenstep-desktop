@@ -159,7 +159,7 @@ def discover(service, found, config, previous, schedule=None):
             if service == "mail":
                 # Return a usable inbox immediately, even while another account
                 # is timing out. Refresh the folder catalog independently.
-                client = next((s.backend for s in previous.values() if s.account == key), None)
+                client = next((s.backend for s in previous.values() if s.account == key and s.info["account"] == account["email"]), None)
                 if not client:
                     client = mail_client(key, account, obj, config)
                 path = ROOT / key / "mail" / "folders.json"
@@ -248,6 +248,8 @@ class Library:
         item, obj = accounts(settings()).get(source.account, ({}, None))
         if source.service not in item.get("enabled", []):
             raise Notice("This account has been disconnected.")
+        if source.service == "mail" and item.get("email") != source.info["account"]:
+            raise Notice("Reconnect the original mail account.")
         if source.service in ("contacts", "calendar"):
             extension = (E.SOURCE_EXTENSION_CALENDAR if source.service == "calendar"
                          else E.SOURCE_EXTENSION_ADDRESS_BOOK)
@@ -273,6 +275,8 @@ class Library:
         # commits from the corresponding installed editor. Always review deletes.
         confirmed = False
         if source.service == "mail" and req["action"] == "send":
+            if req.get("account", source.info["account"]) != source.info["account"]:
+                raise Notice("Sender changed. Nothing was sent.")
             confirmed = req.pop("composerSend", False) is True and installed_peer(connection, MAIL_EXECUTABLE)
         elif source.service == "contacts" and req["action"] in ("create", "edit"):
             confirmed = req.pop("contactSave", False) is True and installed_peer(
@@ -282,6 +286,8 @@ class Library:
                 connection, CALENDAR_HOST, CALENDAR_BUNDLE)
         if "extraEmails" in req and (source.service != "contacts" or req["action"] != "edit" or not confirmed):
             raise Notice("Edit additional email addresses in Contacts.")
+        if "files" in req and not (confirmed and source.service == "mail" and req["action"] == "send"):
+            raise Notice("Review attachments in Mail. Nothing was sent.")
         if not confirmed and not review(source, req):
             raise Notice("Change cancelled.")
         google = self.verify(source)
@@ -291,6 +297,8 @@ class Library:
         mutation = {k: req.get(k) for k in ("service", "source", "action", "id", "version", "values")}
         if "extraEmails" in req:
             mutation["extraEmails"] = req["extraEmails"]
+        if req.get("files"):
+            mutation["files"] = req["files"]
         key = digest(json.dumps(mutation, sort_keys=True))
         if google and source.service == "contacts" and req["action"] == "delete" and isinstance(source.backend, Book):
             book = source.backend
@@ -433,6 +441,10 @@ class Library:
             if google and isinstance(uid, str) and uid:
                 source.backend.cards.check(source.backend, uid, google)
             return {}
+        if op == "smtpReady" and service == "mail" and installed_peer(connection, MAIL_EXECUTABLE):
+            if req.get("account") != source.info["account"] or source.info["readonly"]:
+                raise Notice("Reconnect the original sending account.")
+            return source.query({"op": op})
         if op == "write":
             return self.write(source, req, connection=connection)
         if op == "sync" and service in ("contacts", "calendar"):
@@ -455,8 +467,9 @@ class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         self.connection.settimeout(30)
         try:
-            line = self.rfile.readline(131073)
-            if len(line) > 131072 or not line.endswith(b"\n"):
+            limit = (8 << 20) if installed_peer(self.connection, MAIL_EXECUTABLE) else 131072
+            line = self.rfile.readline(limit + 1)
+            if len(line) > limit or not line.endswith(b"\n"):
                 return
             reply = self.server.library.request(json.loads(line), connection=self.connection)
         except Notice as error:

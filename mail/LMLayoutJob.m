@@ -44,6 +44,7 @@ static NSDictionary *readLayout(int fd) {
     key = [identifier copy];
     payload = [[NSDictionary alloc] initWithObjectsAndKeys:
         [row objectForKey:@"markup"], @"markup",
+        [NSNumber numberWithDouble:[[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]], @"scale",
         [NSNumber numberWithBool:allow], @"pictures",
         [row objectForKey:@"inlineImages"] ?: [NSDictionary dictionary], @"inline", nil];
     return self;

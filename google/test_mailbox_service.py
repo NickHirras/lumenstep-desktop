@@ -520,6 +520,16 @@ GMAIL_FOLDERS = lambda inbox: {
 # ---------------------------------------------------------------- unit tests
 
 class Helpers(unittest.TestCase):
+    def test_thread_identity_uses_root_reference_not_subject(self):
+        def thread(fields):
+            return ms.message_headers(b"Subject: Proofs\r\n" + fields)["thread"]
+        root = thread(b"Message-ID: <root@example.invalid>")
+        self.assertTrue(root)
+        self.assertEqual(root, thread(b"In-Reply-To: <root@example.invalid>"))
+        self.assertEqual(root, thread(b"References: <root@example.invalid>\r\n <child@example.invalid>"))
+        self.assertNotEqual(root, thread(b"Message-ID: <different@example.invalid>"))
+        self.assertIsNone(thread(b""))
+
     def test_text(self):
         self.assertEqual(ms.imap_utf7("Projects/&AOk-t&AOk-"), "Projects/\xe9t\xe9")
         self.assertEqual(ms.imap_utf7("A&-B"), "A&B")
@@ -743,7 +753,7 @@ class ImapTests(Base):
         fetches = [l for l in server.log if "FETCH" in l]
         self.assertEqual(len(fetches), 1)
         self.assertIn("1:5", fetches[0])
-        self.assertIn("BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)]<0.4096>", fetches[0])
+        self.assertIn("BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO)]<0.4096>", fetches[0])
         self.assertNotIn("BODYSTRUCTURE", fetches[0])
         self.assertTrue(any(l.startswith("EXAMINE") for l in server.log))
         self.assertFalse(any(l.startswith("SELECT") for l in server.log))
@@ -1338,6 +1348,21 @@ class SmtpTests(Base):
     def send(self, box, values, folder="INBOX"):
         return box.request(folder, {"op": "write", "action": "send", "values": values})
 
+    def test_probe_and_frozen_attachments(self):
+        smtp = self.serve(SmtpServer())
+        box = self.mailbox(self.imap, smtp=smtp)
+        self.assertEqual(box.request("INBOX", {"op": "smtpReady"}), {"ready": True})
+        self.assertFalse(smtp.sent)
+        req = dict(op="write", action="send", values=["bob@example.invalid", "Proof", "Hi"])
+        for files in [[{"name":"bad", "data":"!"}], [{"name":"a", "data":"YQ=="}]*21]:
+            self.assertIn("Nothing was sent", box.request("INBOX", dict(req, files=files))["error"])
+        self.assertFalse(smtp.sent)
+        files = [dict(name="café.txt", data="YWJj"), dict(name="empty", data="")]
+        self.assertIn("Message sent", box.request("INBOX", dict(req, files=files))["status"])
+        msg = message_from_bytes(smtp.sent[0][2], policy=policy.default)
+        self.assertEqual([(part.get_filename(), part.get_payload(decode=True)) for part in msg.iter_attachments()],
+                         [("café.txt", b"abc"), ("empty", b"")])
+
     def test_send_with_oauth(self):
         smtp = self.serve(SmtpServer())
         box = self.mailbox(self.imap, smtp=smtp)
@@ -1377,6 +1402,8 @@ class SmtpTests(Base):
             self.assertIn("error", self.send(box, values))
         self.assertEqual(len(smtp.sent), 1)
         down = self.mailbox(self.imap)                                  # nothing listening on the SMTP port
+        self.assertTrue(down.request("INBOX", {"op": "smtpReady"})["offline"])
+        self.assertNotIn("offline", bad.request("INBOX", {"op": "smtpReady"}))
         self.assertIn("Nothing was sent", self.send(down, ["bob@example.invalid", "s", "b"])["error"])
 
     def test_send_works_with_pop_inbox(self):

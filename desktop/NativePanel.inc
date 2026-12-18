@@ -192,6 +192,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         int size = number(item, @"size") ?: 18;
         NSString *title = [item objectForKey:@"text"];
         CGFloat total = size+(compact ? 10 : 20)+([title length] ? [title sizeWithAttributes:normal].width+5 : 0);
+        if ([[item objectForKey:@"key"] isEqual:@"notifications"]) total = 32;
         if (end-total < 32) break;
         end -= total;
         NSRect rect = NSMakeRect(end,0,total,36);
@@ -209,7 +210,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             [png release];
             if (icon) [icons setObject:icon forKey:data];
         }
-        NSRect image = NSMakeRect(end+(compact ? 5 : 10), (36-size)/2, size, size);
+        NSRect image = NSMakeRect(end+([[item objectForKey:@"key"] isEqual:@"notifications"] ? 6 : (compact ? 5 : 10)), (36-size)/2, size, size);
         [icon drawInRect:image fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1
             respectFlipped:YES hints:nil];
         shellText(title,NSMakeRect(NSMaxX(image)+5,0,total-size,36),normal);
@@ -246,6 +247,12 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         }
         if (overflow) break;
         x += w + (logo ? 4 : 0);
+    }
+    if (!popup && end-x >= 160 && [[state objectForKey:@"cue"] length]) {
+        CGFloat alpha = [[state objectForKey:@"cueAlpha"] doubleValue];
+        shellRound(NSMakeRect(end-156,5,148,26), [ink colorWithAlphaComponent:.12*alpha]);
+        shellText([state objectForKey:@"cue"], NSMakeRect(end-149,0,140,36),
+                  shellFont(13, NO, [ink colorWithAlphaComponent:alpha]));
     }
     return start;
 }

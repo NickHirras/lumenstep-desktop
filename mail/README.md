@@ -10,11 +10,21 @@ At the default text size Mail shows three panes from 872 units, two from 680 and
 
 Choose an attachment to save it to Downloads, or use **Message → Save Attachments**. Duplicate names get a number. An active save finishes even if you close the last window. Mail’s status area shows the current account, sync information and results without moving the message.
 
+## New mail
+
+In a personal login, press **Super+N** or click the bell beside the clock. New replies with the same conversation reference share one row per inbox. Choose a row and press Right to see the participants, Left to collapse, Return to open the newest message or Delete to dismiss the group. None of these actions marks messages read or deletes them. **Show new activity** refreshes the open list. **Do Not Disturb** silences the panel cue while keeping history.
+
+The shell checks the newest 50 headers in each enabled inbox about once a minute and after account updates, even with Mail closed. The first page establishes a baseline. A burst larger than a page or a mailbox reset can leave no matching message, in which case the next page becomes the new baseline without an alert. Only the app name and a generic cue appear on the panel. History keeps up to 200 entries in session memory and resets when the shell restarts.
+
 ## Drafts and delivery
 
 Start with **File → New Message**. The composer supports one recipient and a plain-text body. **On this computer → Unsent Drafts** holds local drafts, including recovered work. The folder stays in place when empty. Use **Edit → Undo Discard Draft** during the same session to restore a discarded message.
 
-**Outbox** in the composer parks a prepared message for later. Open **On this computer → Outbox**, choose the message and select **Review**. **Resume Sending** submits it once. **Cancel** or editing returns it to drafts. A restart, sign-in or account refresh never sends mail. The account service does not currently expose an authoritative SMTP reconnect event, so even in the same session queued messages require manual resumption.
+Use **Attach** (Ctrl+U) or drop files on the composer to add up to 20 regular files, 5 MiB combined. The private draft holds copies. Changing or deleting a source file does not change what will be sent. Choose a file in the attachment list and use **Remove** to take it out. Remove unavailable items before sending. To replace one, attach it again after fixing access.
+
+**Outbox** in the composer parks a prepared message for later. Open **On this computer → Outbox**, choose the message and select **Review**. **Resume Sending** submits it once. **Cancel** or editing returns it to drafts. A restart, sign-in or account refresh never submits parked messages.
+
+**Send When Online** (Ctrl+Shift+Return) authorizes one attempt for this exact message while its composer stays open. Mail checks SMTP sign-in without submitting message data. When the server cannot be reached, Mail checks again after 30 seconds. Editing, changing accounts or choosing Cancel revokes permission, including during a check. Closing the composer leaves the message paused in Outbox. A rejected sign-in or certificate error stops the wait for review.
 
 Mail records the pending attempt before asking the account service to send. A definite rejection offers **Retry Failed**. For an interrupted or unconfirmed attempt, **Check Sent** opens the original account’s Sent folder when available. Confirm the outcome with the provider before composing another copy. A missing Sent copy alone cannot establish that delivery failed.
 
@@ -28,5 +38,5 @@ Run these commands from the repository root.
 
 - `./lumen mail-test` builds and exercises the offline preview.
 - After [building the account test image](../docs/connected-apps.md#repeat-the-isolated-checks), run `bash mail/online-test` for LumenMail with synthetic accounts. Use `LUMEN_TEST_APPEARANCE=dark bash mail/online-test` for dark mode.
-- `bash google/connected-test` exercises the packaged apps on a private Wayland desktop.
-- For native keyboard, live appearance, AT-SPI and clean exit, build the theme and run `bash mail/native-test` with `LUMEN_TEST_IMAGE` set to the image described in [desktop/accessibility-test](../desktop/accessibility-test). The test runs a private labwc seat and a fake account service with external networking disabled.
+- `bash google/connected-test` exercises the packaged apps on a private Wayland desktop. Run `LUMEN_MAIL_NOTIFICATIONS_TEST=1 bash google/connected-test` to verify grouping and activation with a synthetic burst. Repeat with `LUMEN_SHELL_UI=appkit` for the alternate panel.
+- For native keyboard, live appearance, AT-SPI, Orca focus and clean exit, build the theme and run `bash mail/native-test` with `LUMEN_TEST_IMAGE` set to the image described in [desktop/accessibility-test](../desktop/accessibility-test). The test runs a private labwc seat and a fake account service with external networking disabled.

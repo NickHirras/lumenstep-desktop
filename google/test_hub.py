@@ -297,6 +297,32 @@ class LibraryTests(unittest.TestCase):
             worker.join(5)
         return reply
 
+    def test_replaced_mail_identity_stops_pending_delivery(self):
+        original = self.item["email"]
+        self.item["email"] = "replacement@example.invalid"
+        with patch.object(hub, "MAIL_EXECUTABLE", sys.executable):
+            for request in [dict(op="smtpReady"), dict(op="write", action="send", composerSend=True,
+                                                       values=["to@example.invalid", "Hi", "Body"])]:
+                self.assertIn("original mail account", self.socket_request(**request, account=original)["error"])
+        self.backend.request.assert_not_called()
+
+    def test_attachment_scope_and_probe(self):
+        send = dict(op="write", action="send", values=["to@example.invalid", "Hi", "Body"],
+                    composerSend=True, files=[{"name":"file", "data":"YQ=="}])
+        self.assertIn("Review attachments", self.socket_request(**send)["error"])
+        self.assertIn("unavailable", self.socket_request(op="smtpReady", account=self.item["email"])["error"])
+        with patch.object(hub, "MAIL_EXECUTABLE", sys.executable):
+            self.assertIn("Nothing was sent", self.socket_request(**send, account="changed")["error"])
+            self.backend.request.assert_not_called()
+            self.backend.request.return_value = {"ready":True}
+            self.assertTrue(self.socket_request(op="smtpReady", account=self.item["email"])["ready"])
+            self.backend.request.return_value = {"error":"Unknown", "uncertain":True}
+            send["files"][0]["data"] *= 40000
+            self.assertTrue(self.socket_request(**send)["uncertain"])
+            self.assertIn("unconfirmed", self.socket_request(**send)["error"])
+            send["files"][0]["data"] = "Yg=="
+            self.assertTrue(self.socket_request(**send)["uncertain"])
+
     def test_socket_framing(self):
         self.backend.request.return_value = {"rows": [dict(title="x"*131072)]}
         reply = self.socket_request(op="list")

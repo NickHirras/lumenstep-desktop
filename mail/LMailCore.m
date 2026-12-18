@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 
 static const NSUInteger LMailBodyLimit = 32000;
 static const NSUInteger LMailFieldLimit = 512;
@@ -195,6 +196,30 @@ NSString *LMailSafeFilename(NSString *name) {
     return [s length] ? s : @"attachment";
 }
 
+NSDictionary *LMailImportFile(NSString *path, NSUInteger remaining) {
+    NSString *name = LMailSafeFilename(path);
+    NSDictionary *failed = [NSDictionary dictionaryWithObject:name forKey:@"name"];
+    if (![path isAbsolutePath]) return failed;
+    int fd = open([path fileSystemRepresentation], O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    if (fd < 0) return failed;
+    struct stat info;
+    BOOL valid = !fstat(fd,&info) && S_ISREG(info.st_mode) && info.st_size >= 0 &&
+                 info.st_size <= MIN(remaining, 5U << 20);
+    NSMutableData *data = [NSMutableData data];
+    while (valid) {
+        char chunk[32768];
+        ssize_t n = read(fd,chunk,sizeof(chunk));
+        if (n < 0 && errno == EINTR) continue;
+        if (!n) break;
+        if (n < 0 || [data length]+n > info.st_size) { valid = NO; break; }
+        [data appendBytes:chunk length:n];
+    }
+    close(fd);
+    if (!valid || [data length] != info.st_size) return failed;
+    return [NSDictionary dictionaryWithObjectsAndKeys:name,@"name",
+        [data base64EncodedStringWithOptions:0],@"data",[NSNumber numberWithUnsignedInteger:[data length]],@"size",nil];
+}
+
 static BOOL writeAndClose(int fd, NSData *data) {
     const unsigned char *bytes = [data bytes];
     NSUInteger left = [data length];
@@ -345,7 +370,8 @@ static NSInteger newestFirst(id a, id b, void *context) {
 - (BOOL)saveDraft:(NSDictionary *)draft {
     NSString *identifier = [draft objectForKey:@"id"];
     if (!validIdentifier(identifier)) return NO;
-    BOOL empty = YES;
+    NSArray *files = [draft objectForKey:@"files"];
+    BOOL empty = ![files count];
     for (NSString *key in [NSArray arrayWithObjects:@"to", @"subject", @"body", nil]) {
         if ([trim(LMailString([draft objectForKey:key])) length]) empty = NO;
     }
@@ -359,6 +385,7 @@ static NSInteger newestFirst(id a, id b, void *context) {
         NSString *v = LMailString([draft objectForKey:key]);
         [entry setObject:v forKey:key];
     }
+    if ([files count]) [entry setObject:files forKey:@"files"];
     [entry setObject:[NSNumber numberWithLongLong:MAX(0,LMailNumber([draft objectForKey:@"caret"]))] forKey:@"caret"];
     [entry setObject:[NSNumber numberWithDouble:[[NSDate date] timeIntervalSince1970]] forKey:@"updated"];
     NSData *data = [NSJSONSerialization dataWithJSONObject:entry options:0 error:NULL];

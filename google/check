@@ -16,6 +16,7 @@ python3 -B /src/desktop/test_online_accounts.py
 python3 -B /src/desktop/test_settings_accounts.py
 python3 -B /src/desktop/test_launcher.py
 python3 -B /src/desktop/test_media.py
+python3 -B /src/desktop/test_notifications.py
 python3 -B /src/desktop/test_input_devices.py
 python3 -B /src/desktop/test_backgrounds.py
 python3 -B /src/desktop/test_user_profile.py

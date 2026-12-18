@@ -547,6 +547,72 @@ attachment_close_session() {
     app_pid=
 }
 
+outgoing_files_session() {
+    # Explicitly wait for the picker. A failed import must never submit a partial draft.
+    local before
+    before=$(writes send)
+    launch
+    mark; xdotool key c; expect 'Mail compose: open new'
+    composer
+    type_text 'ada@example.invalid'
+    xdotool key Tab; type_text 'Print proofs'
+    xdotool key Tab; type_text 'Please review the new proofs.'
+    mkdir -p /tmp/mail-proof
+    echo "West Gallery" >"/tmp/mail-proof/hanging-plan.txt"
+    xdotool key ctrl+u
+    local panel
+    panel=$(timeout 12 xdotool search --sync --onlyvisible --name '^Attach Files$' | tail -1)
+    sleep .5
+    xdotool windowfocus "$panel"
+    xdotool mousemove 620 649 click 1
+    type_text "/tmp/mail-proof/hanging-plan.txt"
+    xdotool key Return
+    sleep .4
+    xdotool mousemove 913 316 click 1 sleep .3 mousemove 998 680 click 1
+    expect 'Mail compose: attachments=1'
+    xdotool windowfocus "$CW"
+    shot attached "$CW"
+    echo "Different text" >"/tmp/mail-proof/hanging-plan.txt"
+    fake '{"op":"test-smtp","ready":false}' >/dev/null
+    mark; click 578 159 "$CW"
+    sleep 2
+    expect_writes send "$before"
+    shot waiting "$CW"
+    fake '{"op":"test-smtp","ready":true}' >/dev/null
+    expect 'Mail send: accepted' 400
+    grep -q 'V2VzdCBHYWxsZXJ5Cg==' "$OUT/writes.jsonl"
+    expect_writes send "$((before+1))"
+    quit_app
+}
+
+cancel_online_session() {
+    local before
+    before=$(writes send)
+    launch -LumenRightToLeft YES -LumenTextScale 2 -LumenReducedMotion YES
+    size 320 620
+    mark; xdotool key Down Return
+    expect 'Mail detail: entered'
+    shot rtl-reader
+    xdotool key Escape
+    shot rtl-list
+    mark; xdotool key c; expect 'Mail compose: open new'
+    composer
+    xdotool windowsize "$CW" 320 520
+    type_text 'ada@example.invalid'
+    xdotool key Tab; type_text 'Proofs'
+    xdotool key Tab; type_text 'Please review'
+    shot rtl-compose "$CW"
+    # Edit while the fake server is still checking connectivity.
+    click 90 159 "$CW"
+    grep -q '"paused"' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json
+    xdotool mousemove --window "$CW" 150 211 click 1
+    type_text ' more'
+    sleep 1.5
+    expect_writes send "$before"
+    if grep -q '"paused"' "$LUMEN_MAIL_DATA_DIR"/drafts/draft-*.json; then exit 1; fi
+    quit_app
+}
+
 launcher_session
 echo "Launcher passed"
 run_session
@@ -570,3 +636,7 @@ outbox_session
 echo "Paused Outbox, lost acknowledgement and Check Sent passed"
 attachment_close_session
 echo "Attachment completion after last window closed passed"
+outgoing_files_session
+echo "Attachment snapshot and one-shot online send passed"
+cancel_online_session
+echo "Compact RTL compose, 200% text and revoking a queued send passed"
