@@ -21,6 +21,7 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, GtkLayerShell as Layer
 
 from appearance import DEFAULT_ACCENT, DEFAULT_FONT_FAMILY, compute_palette
 import art
+from arrangements import Arrangements, group_icon
 
 SHADOW_TOP = 24
 SHADOW_SIDE = 36
@@ -849,7 +850,8 @@ def draw_switcher(
         ctx.fill()
 
         # Crisp app icon.
-        surf = resolver.icon_surface(app_id, app_name, icon_sz, scale, instance)
+        surf = (group_icon(resolver, win['group'], icon_sz, scale) if win.get('group')
+                else resolver.icon_surface(app_id, app_name, icon_sz, scale, instance))
         ctx.set_source_surface(surf, -icon_sz / 2.0, -icon_sz / 2.0)
         ctx.paint_with_alpha((0.52 if (minimized or unresponsive) else 1.0) * opacity)
 
@@ -966,6 +968,9 @@ def draw_switcher(
     sel_win = windows[sel_idx]
     sel_app = app_names[sel_idx]
     sel_sub = clean_window_subtitle(sel_app, sel_win.get('title', ''), sel_win.get('app_id', ''))
+    if sel_win.get('group'):
+        sel_app = ' + '.join(resolver.display_name(m['app'], '') for m in sel_win['group'])
+        sel_sub = 'Down to choose a window'
     sel_min = bool(sel_win.get('minimized'))
     sel_unresp = bool(sel_win.get('unresponsive'))
 
@@ -1105,6 +1110,7 @@ class WindowSwitcher:
         self.window.add(self.area)
         self.area.show()
 
+        self.arrangements = Arrangements(self, surface_factory)
         self._connect()
 
     def _socket_path(self) -> Path | None:
@@ -1127,6 +1133,7 @@ class WindowSwitcher:
             self.reconnect_source = GLib.timeout_add(400, self._connect)
             return False
         self.sock = s
+        self.send_command(f'tile_rtl {int(Gtk.Widget.get_default_direction() == Gtk.TextDirection.RTL)}')
         self.rx_buf = b''
         self.io_watch = GLib.io_add_watch(
             s.fileno(),
@@ -1136,6 +1143,7 @@ class WindowSwitcher:
         return False
 
     def _disconnect(self, reconnect: bool = True) -> None:
+        self.arrangements.hide()
         if self.io_watch is not None:
             GLib.source_remove(self.io_watch)
             self.io_watch = None
@@ -1239,7 +1247,9 @@ class WindowSwitcher:
         except ValueError:
             return
         kind = msg.get('type')
-        if kind == 'hide':
+        if kind == 'arrange':
+            self.arrangements.update(msg)
+        elif kind == 'hide':
             self._hide_now()
         elif kind == 'session' and isinstance(msg.get('windows'), list):
             self._complete_snapshot(msg['windows'])

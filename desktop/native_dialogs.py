@@ -11,6 +11,7 @@ from dataclasses import asdict
 from gi.repository import GLib, Gtk
 
 from native_controls import artwork
+from arrangements import group_icon
 from switcher import clean_window_subtitle, short_tile_label
 from unresponsive import ICON_SIZE
 
@@ -59,6 +60,10 @@ class NativeDialogs:
                 subtitle = clean_window_subtitle(app, title, app_id)
                 tag = short_tile_label(subtitle, title, f'#{i + 1}') if counts[app] > 1 else ''
                 icon = s.resolver.icon_surface(app_id, app, layout.icon_size, scale, w.get('instance', ''))
+                if w.get('group'):
+                    icon = group_icon(s.resolver, w['group'], layout.icon_size, scale)
+                    app = ' + '.join(s.resolver.display_name(m['app'], '') for m in w['group'])
+                    subtitle, tag = 'Down to choose a window', ''
                 tiles.append(dict(title=app, subtitle=subtitle, tag=tag, image=artwork(icon),
                                   minimized=bool(w.get('minimized')), focused=bool(w.get('focused')),
                                   hung=bool(w.get('unresponsive'))))
