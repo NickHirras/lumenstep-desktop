@@ -2,6 +2,7 @@
 #pragma once
 #import "LumenKit.h"
 #import "LumenLayout.h"
+#import "LumenMotion.h"
 
 // Import LumenForm.inc in exactly one implementation file per executable.
 @class LMForm;
@@ -39,18 +40,30 @@
 - (void)showResult:(NSString *)message;
 @end
 
-// An owner-local decision. The callback receives the dismissed review.
-// Pass the height of any app-owned header. Call cancel: on owner Close.
-@interface LMReview : NSView <LMFormDelegate> {
-    LMForm *body;
+// One decision per owner. Return always cancels. The target receives one
+// synchronous reply after focus restoration, even if the owner closes.
+// In windowShouldClose: cancel an active review and return NO. Use activeIn:
+// to disable conflicting app commands. Revalidate the target on confirmation.
+@interface LMReview : NSView {
+    NSView *panel, *previous;
+    NSScrollView *body;
+    NSTextField *heading, *explanation;
+    NSButton *cancelButton, *confirmButton;
+    NSButtonCell *previousDefault;
+    NSString *previousKey;
+    NSRange selection;
     id target;
     SEL action;
-    NSView *previous;
-    CGFloat top;
-    BOOL confirmed;
+    CGFloat textScale;
+    BOOL touch, rtl, confirmed, dismissed;
+    NSImage *departure;
+    LMMotion motion;
+    NSTimer *timer;
 }
 + (instancetype)presentIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
     explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector;
++ (instancetype)activeIn:(NSWindow *)owner;
+- (void)setTextScale:(CGFloat)scale touch:(BOOL)coarse rightToLeft:(BOOL)rightToLeft;
 - (BOOL)confirmed;
 - (void)cancel:(id)sender;
 @end

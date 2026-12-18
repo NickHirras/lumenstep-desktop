@@ -286,6 +286,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
 // An in-window picker owns Return and Escape while it borrows focus.
 // AppKit visits the form's default buttons before the picker's keyDown:.
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
+    LMReview *review = [LMReview activeIn:[self window]];
+    if (review) return [review performKeyEquivalent:event];
     NSResponder *focus = [[self window] firstResponder];
     if ([focus isKindOfClass:[NSView class]] && ![(NSView *)focus isDescendantOf:self])
         return NO;
@@ -293,7 +295,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
 }
 - (NSButton *)primaryButton { return submitButton; }
 - (void)submit:(id)sender {
-    if (submitting || ([[NSApp currentEvent] type] == NSKeyDown && [[NSApp currentEvent] isARepeat])) return;
+    if (submitting || [LMReview activeIn:[self window]]) return;
+    if ([[NSApp currentEvent] type] == NSKeyDown && [[NSApp currentEvent] isARepeat]) return;
     submitting = YES;
     LMFormInput *first = nil;
     for (LMFormInput *input in inputs) {
@@ -314,69 +317,375 @@ static void LMAnnounce(NSView *view, NSString *text) {
 }
 @end
 
+// The overlay clips the sheet at the header. Keep the text scrollable
+// independently of the buttons, and leave the owner's layout untouched.
+@interface LMReviewPanel : LMFormPage
+@end
+@implementation LMReviewPanel
+- (void)drawRect:(NSRect)dirty {
+    BOOL dark = LMIsDark();
+    NSRect box = NSInsetRect([self bounds], LMStrokeRule / 2., LMStrokeRule / 2.);
+    // Extend the upper corners past the clip for a square header join.
+    box.origin.y -= LMRadiusOverlay;
+    box.size.height += LMRadiusOverlay;
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:box
+        xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
+    [LMRawColor(dark ? LMPaletteDarkRaised : LMPaletteLightRaised) set];
+    [path fill];
+    [LMRawColor(dark ? LMPaletteDarkRule : LMPaletteLightRule) set];
+    [path setLineWidth:LMStrokeRule];
+    [path stroke];
+}
+@end
+
+// GNUstep may deliver a key directly to the button instead of consulting
+// performKeyEquivalent:. Never let the focused destructive button own Return.
+@interface LMReviewButton : NSButton {
+    BOOL pressing;
+}
+@end
+@implementation LMReviewButton
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)keyDown:(NSEvent *)event {
+    if ([[event charactersIgnoringModifiers] isEqual:@" "] &&
+        !([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask | NSAlternateKeyMask))) {
+        if (![event isARepeat]) { pressing = YES; [self highlight:YES]; }
+    } else [[self target] keyDown:event];
+}
+- (void)keyUp:(NSEvent *)event {
+    if (pressing && [[event charactersIgnoringModifiers] isEqual:@" "]) {
+        pressing = NO;
+        [self highlight:NO];
+        if ([[self window] firstResponder] == self) [self sendAction:[self action] to:[self target]];
+    }
+}
+- (BOOL)resignFirstResponder {
+    if (pressing) { pressing = NO; [self highlight:NO]; }
+    return [super resignFirstResponder];
+}
+@end
+
 @implementation LMReview
++ (instancetype)activeIn:(NSWindow *)owner {
+    for (NSView *view in [[owner contentView] subviews])
+        if ([view isKindOfClass:self] && !((LMReview *)view)->dismissed) return (LMReview *)view;
+    return nil;
+}
+
+- (NSButton *)button:(NSString *)title action:(SEL)selector {
+    NSButton *button = [[[LMReviewButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [button setImagePosition:NSNoImage];
+    [button setTitle:title];
+    [button setTarget:self];
+    [button setAction:selector];
+    [[button cell] setWraps:YES];
+    [panel addSubview:button];
+    return button;
+}
+
+- (void)refreshColors:(NSNotification *)note {
+    BOOL dark = LMIsDark();
+    [heading setTextColor:LMRawColor(dark ? LMPaletteDarkInk : LMPaletteLightInk)];
+    [explanation setTextColor:LMRawColor(dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary)];
+    NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [style setAlignment:NSCenterTextAlignment];
+    NSDictionary *attributes = [NSDictionary dictionaryWithObjectsAndKeys:
+        style, NSParagraphStyleAttributeName,
+        [confirmButton font], NSFontAttributeName,
+        LMRawColor(dark ? LMPaletteDarkDanger : LMPaletteLightDanger), NSForegroundColorAttributeName, nil];
+    [confirmButton setAttributedTitle:[[[NSAttributedString alloc]
+        initWithString:[confirmButton title] attributes:attributes] autorelease]];
+    [self setNeedsDisplay:YES];
+    [panel setNeedsDisplay:YES];
+    [cancelButton setNeedsDisplay:YES];
+}
+
+- (CGFloat)measureBody:(CGFloat)width {
+    CGFloat y = LMPlaceLabel(heading, 0, 0, width, LMTypeHeadingHeight * textScale, nil);
+    if ([[explanation stringValue] length])
+        y = LMPlaceLabel(explanation, 0, y + LMSpace2, width, LMTypeBodyHeight * textScale, nil);
+    return y;
+}
+
+- (CGFloat)arrangeActionsAt:(NSPoint)origin width:(CGFloat)width {
+    CGFloat minimum = touch ? LMSizeTouchTarget : LMSizeTarget;
+    CGFloat cancelWidth = MAX(minimum, ceil([[cancelButton cell] cellSize].width) + 2 * LMSpace3);
+    CGFloat verbWidth = MAX(minimum, ceil([[confirmButton cell] cellSize].width) + 2 * LMSpace3);
+    BOOL stacked = cancelWidth + verbWidth + LMSpace2 > width;
+    CGFloat control = MAX(minimum, ceil(LMTypeActionHeight * textScale) + LMSpace3);
+    if (stacked) {
+        cancelWidth = verbWidth = width;
+        for (NSButton *button in [NSArray arrayWithObjects:cancelButton, confirmButton, nil]) {
+            CGFloat label = LMTextHeight([button title], [button font], width - 2 * LMSpace3);
+            control = MAX(control, label + LMSpace3);
+        }
+    }
+    CGFloat right = origin.x + width;
+    [confirmButton setFrame:NSMakeRect(rtl ? right - verbWidth : origin.x, origin.y, verbWidth, control)];
+    [cancelButton setFrame:NSMakeRect(rtl ? origin.x : right - cancelWidth,
+        origin.y + (stacked ? control + LMSpace2 : 0), cancelWidth, control)];
+    return stacked ? control * 2 + LMSpace2 : control;
+}
+
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    if (!body || dismissed) return;
+    NSRect bounds = [self bounds];
+    CGFloat width = MAX(1, MIN(LMSizeSheet, NSWidth(bounds) - 2 * LMSpace4));
+    CGFloat height = MAX(1, NSHeight(bounds) - LMSpace4);
+    CGFloat inset = LMPageInset(NSWidth(bounds));
+    CGFloat inner = MAX(1, width - 2 * inset);
+    CGFloat actions = [self arrangeActionsAt:NSZeroPoint width:inner];
+    CGFloat available = height - actions - 2 * inset - LMSpace6;
+    // If even one line and the buttons cannot coexist, scroll the whole
+    // decision. Keep the same buttons, key loop and focused action.
+    BOOL compact = available < LMTypeBodyHeight * textScale;
+    if (compact) available = MAX(1, height - 2 * inset);
+    NSView *page = [body documentView];
+    NSView *container = compact ? page : panel;
+    NSResponder *focus = [[self window] firstResponder];
+    if ([cancelButton superview] != container) {
+        [container addSubview:confirmButton];
+        [container addSubview:cancelButton];
+        if (focus == cancelButton || focus == confirmButton) [[self window] makeFirstResponder:focus];
+    }
+    CGFloat content = [self measureBody:inner];
+    CGFloat visible = compact ? available : MIN(content, available);
+    [body setFrame:NSMakeRect(inset, inset, inner, visible)];
+    [body setHasVerticalScroller:compact || content > visible];
+    [body tile];
+    CGFloat column = [body contentSize].width;
+    content = [self measureBody:column];
+    if (compact) {
+        content += LMSpace6;
+        content += [self arrangeActionsAt:NSMakePoint(0, content) width:column];
+    } else {
+        [self arrangeActionsAt:NSMakePoint(inset, inset + visible + LMSpace6) width:inner];
+        height = 2 * inset + visible + LMSpace6 + actions;
+    }
+    [page setFrameSize:NSMakeSize(column, MAX(content, visible))];
+    [panel setFrame:NSMakeRect(floor((NSWidth(bounds) - width) / 2),
+        round((motion.value - 1) * LMSpace4), width, height)];
+    if (compact && (focus == cancelButton || focus == confirmButton))
+        [page scrollRectToVisible:[(NSView *)focus frame]];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)setTextScale:(CGFloat)scale touch:(BOOL)coarse rightToLeft:(BOOL)rightToLeft {
+    textScale = scale > 0 ? scale : 1;
+    touch = coarse;
+    rtl = rightToLeft;
+    [heading setFont:LMFont(LMTypeHeadingSize * textScale, YES)];
+    [explanation setFont:LMFont(LMTypeBodySize * textScale, NO)];
+    [heading setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
+    [explanation setAlignment:[heading alignment]];
+    [cancelButton setFont:LMFont(LMTypeActionSize * textScale, YES)];
+    [confirmButton setFont:LMFont(LMTypeActionSize * textScale, YES)];
+    [self refreshColors:nil];
+    [self resizeSubviewsWithOldSize:NSZeroSize];
+}
+
+- (void)stopMotion {
+    [timer invalidate];
+    timer = nil;
+}
+
+- (void)advance:(NSTimer *)sender {
+    if (LMReducedMotion()) LMMotionStart(&motion, motion.destination, motion.spec, YES);
+    BOOL running = LMMotionTick(&motion);
+    [panel setFrameOrigin:NSMakePoint(NSMinX([panel frame]), round((motion.value - 1) * LMSpace4))];
+    [self setNeedsDisplay:YES];
+    if (!running) {
+        if (dismissed) [self removeFromSuperview];
+        [self stopMotion];
+    }
+}
+
+- (void)animate:(BOOL)show {
+    [self stopMotion];
+    LMMotionStart(&motion, show ? 1 : 0, show ? LMMotionSheet : LMMotionDismiss,
+        LMReducedMotion() || ![[self window] isVisible]);
+    if (!show && motion.duration) {
+        // GNUstep ignores view alpha. Fade a single cached image of the
+        // departing panel so no controls or callbacks stay interactive.
+        NSRect rect = [panel visibleRect];
+        NSBitmapImageRep *rep = NSIsEmptyRect(rect) ? nil : [panel bitmapImageRepForCachingDisplayInRect:rect];
+        if (rep) {
+            [panel cacheDisplayInRect:rect toBitmapImageRep:rep];
+            departure = [[NSImage alloc] initWithSize:rect.size];
+            [departure addRepresentation:rep];
+            [panel setHidden:YES];
+        }
+    }
+    if (motion.duration)
+        timer = [NSTimer scheduledTimerWithTimeInterval:1./60 target:self
+            selector:@selector(advance:) userInfo:nil repeats:YES];
+    [self advance:nil];
+}
+
 + (instancetype)presentIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
     explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector {
     NSView *root = [owner contentView];
-    for (NSView *view in [root subviews]) if ([view isKindOfClass:self]) return nil;
-    LMReview *sheet = [[[self alloc] initWithFrame:[root bounds]] autorelease];
-    sheet->target = receiver;
+    if (!root || [self activeIn:owner]) return nil;
+    NSRect frame = [root bounds];
+    inset = MAX(0, MIN(inset, NSHeight(frame)));
+    if ([root isFlipped]) frame.origin.y += inset;
+    frame.size.height -= inset;
+    LMReview *sheet = [[[self alloc] initWithFrame:frame] autorelease];
+    // A new decision can arrive synchronously from the completion action.
+    for (NSView *view in [[[root subviews] copy] autorelease]) {
+        if (![view isKindOfClass:self]) continue;
+        LMReview *old = (LMReview *)view;
+        sheet->motion.value = old->motion.value;
+        [old stopMotion];
+        [old removeFromSuperview];
+    }
+    sheet->target = [receiver retain];
     sheet->action = selector;
-    sheet->top = inset;
     NSResponder *focus = [owner firstResponder];
-    if ([focus isKindOfClass:[NSText class]] && [(NSText *)focus isFieldEditor])
+    sheet->selection = NSMakeRange(NSNotFound, 0);
+    if ([focus isKindOfClass:[NSText class]] && [(NSText *)focus isFieldEditor]) {
+        sheet->selection = [(NSText *)focus selectedRange];
         focus = [(NSText *)focus delegate];
+    }
     if ([focus isKindOfClass:[NSView class]]) sheet->previous = [(NSView *)focus retain];
+    sheet->previousDefault = [[owner defaultButtonCell] retain];
     [sheet setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-    LMForm *form = [[[LMForm alloc] initWithFrame:[root bounds] title:title
-        action:NSLocalizedString(@"Cancel", nil) resultExample:@"" delegate:sheet] autorelease];
-    sheet->body = form;
-    [form setLeadingControl:nil help:message];
-    [form addAction:verb target:sheet selector:@selector(confirm:)];
-    [sheet addSubview:form];
+    LMReviewPanel *surface = [[[LMReviewPanel alloc] initWithFrame:NSZeroRect] autorelease];
+    sheet->panel = surface;
+    [surface setAutoresizesSubviews:NO];
+    [sheet addSubview:surface];
+    NSScrollView *scroll = [[[NSScrollView alloc] initWithFrame:frame] autorelease];
+    sheet->body = scroll;
+    [scroll setBorderType:NSNoBorder];
+    [scroll setDrawsBackground:NO];
+    LMFormPage *page = [[[LMFormPage alloc] initWithFrame:NSZeroRect] autorelease];
+    [page setAutoresizesSubviews:NO];
+    [scroll setDocumentView:page];
+    [surface addSubview:scroll];
+    sheet->heading = LMFormLabel(page, title);
+    sheet->explanation = LMFormLabel(page, message);
+    NSButton *cancel = [sheet button:NSLocalizedString(@"Cancel", nil) action:@selector(cancel:)];
+    sheet->cancelButton = cancel;
+    sheet->confirmButton = [sheet button:verb action:@selector(confirm:)];
+    [cancel setNextKeyView:sheet->confirmButton];
+    [sheet->confirmButton setNextKeyView:cancel];
     [root addSubview:sheet];
-    [[NSNotificationCenter defaultCenter] addObserver:sheet selector:@selector(cancel:)
-        name:NSWindowWillCloseNotification object:owner];
-    [sheet resizeSubviewsWithOldSize:NSZeroSize];
-    [owner makeFirstResponder:[form primaryButton]];
+    // GNUstep leaves the previous cell's Return equivalent active when
+    // replacing a window default. Suppress it until the decision is over.
+    sheet->previousKey = [[sheet->previousDefault keyEquivalent] copy];
+    [sheet->previousDefault setKeyEquivalent:@""];
+    [owner setDefaultButtonCell:[cancel cell]];
+    [cancel setKeyEquivalent:@"\r"];
+    [sheet setTextScale:1 touch:NO rightToLeft:NO];
+    if (![owner makeFirstResponder:cancel]) {
+        [owner setDefaultButtonCell:sheet->previousDefault];
+        [sheet->previousDefault setKeyEquivalent:sheet->previousKey];
+        [sheet removeFromSuperview];
+        return nil;
+    }
+    if ([cancel superview] == page) [page scrollRectToVisible:[cancel frame]];
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:sheet selector:@selector(ownerClosed:) name:NSWindowWillCloseNotification object:owner];
+    [center addObserver:sheet selector:@selector(refreshColors:) name:LMAppearanceDidChangeNotification object:nil];
+    [sheet animate:YES];
+    LMAnnounce(sheet, title);
     return sheet;
 }
+
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [previous release];
+    [previousDefault release];
+    [previousKey release];
+    [departure release];
+    [target release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)confirmed { return confirmed; }
+- (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
+- (NSString *)accessibilityLabel { return [heading stringValue]; }
+- (NSString *)accessibilityHelp { return [explanation stringValue]; }
 - (void)drawRect:(NSRect)dirty {
-    [[NSColor colorWithCalibratedWhite:0 alpha:LMPaletteCurrent().dark ? .40 : .18] set];
+    CGFloat alpha = LMIsDark() ? LMOpacityScrimDark : LMOpacityScrimLight;
+    [[NSColor colorWithCalibratedWhite:0 alpha:motion.value * alpha] set];
     NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
+    if (departure) {
+        NSRect rect = [panel frame];
+        rect.origin.y += NSHeight(rect) - [departure size].height;
+        rect.size = [departure size];
+        [departure drawInRect:rect fromRect:NSZeroRect operation:NSCompositeSourceOver
+            fraction:motion.value / motion.start respectFlipped:YES hints:nil];
+    }
 }
-- (void)resizeSubviewsWithOldSize:(NSSize)old {
-    if (!body) return;
-    NSRect bounds = [self bounds];
-    CGFloat width = MAX(1, MIN(LMSizeSheet, NSWidth(bounds)-2*LMSpace4));
-    CGFloat height = MAX(1, NSHeight(bounds)-top-LMSpace4);
-    CGFloat content = [body arrangeWithWidth:width];
-    [body setFrame:NSMakeRect(floor((NSWidth(bounds)-width)/2), top, width, MIN(height,content))];
-}
+- (NSView *)hitTest:(NSPoint)point { return dismissed ? nil : [super hitTest:point]; }
+- (void)mouseDown:(NSEvent *)event {}
+- (void)rightMouseDown:(NSEvent *)event {}
+- (void)otherMouseDown:(NSEvent *)event {}
+- (void)scrollWheel:(NSEvent *)event {}
+
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
-    if ([[event charactersIgnoringModifiers] isEqual:@"\033"]) {
-        [self cancel:self];
+    if (dismissed || [event type] != NSKeyDown) return NO;
+    NSString *key = [event charactersIgnoringModifiers];
+    if ([key isEqual:@"\033"] || [key isEqual:@"\r"] || [key isEqual:@"\n"] || [key isEqual:@"\003"]) {
+        if (![event isARepeat]) [self cancel:self];
         return YES;
     }
-    return [super performKeyEquivalent:event];
+    if ([key isEqual:@"\t"] || [key isEqual:@"\031"]) {
+        NSWindow *owner = [self window];
+        NSButton *next = [owner firstResponder] == cancelButton ? confirmButton : cancelButton;
+        [owner makeFirstResponder:next];
+        if ([next superview] == [body documentView]) [[body documentView] scrollRectToVisible:[next frame]];
+        return YES;
+    }
+    return NO;
 }
-- (void)dismiss {
-    if (![self superview]) return;
+- (void)keyDown:(NSEvent *)event {
+    if ([self performKeyEquivalent:event]) return;
+    NSString *key = [event charactersIgnoringModifiers];
+    if (![key length]) return;
+    CGFloat delta, line = LMTypeBodyHeight * textScale;
+    NSView *page = [body documentView];
+    NSRect visible = [page visibleRect];
+    CGFloat step = MAX(line, NSHeight(visible) - line);
+    switch ([key characterAtIndex:0]) {
+        case NSPageUpFunctionKey: delta = -step; break;
+        case NSPageDownFunctionKey: delta = step; break;
+        case NSUpArrowFunctionKey: delta = -line; break;
+        case NSDownArrowFunctionKey: delta = line; break;
+        default: return;
+    }
+    [page scrollPoint:NSMakePoint(0, NSMinY(visible) + delta)];
+}
+
+- (void)finish:(BOOL)accepted closing:(BOOL)closing {
+    if (dismissed || ![self superview]) return;
     [[self retain] autorelease];
-    NSWindow *owner = [self window];
+    dismissed = YES;
+    confirmed = accepted;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [self removeFromSuperview];
-    if (previous && [previous window] == owner) [owner makeFirstResponder:previous];
+    NSWindow *owner = [self window];
+    [owner setDefaultButtonCell:previousDefault];
+    [previousDefault setKeyEquivalent:previousKey];
+    [cancelButton setNextKeyView:nil];
+    [confirmButton setNextKeyView:nil];
+    if (!closing && previous && [previous window] == owner && ![previous isHiddenOrHasHiddenAncestor]
+        && [owner makeFirstResponder:previous]) {
+        if (selection.location != NSNotFound && [previous isKindOfClass:[NSControl class]]) {
+            NSText *editor = [(NSControl *)previous currentEditor];
+            if (NSMaxRange(selection) <= [[editor string] length]) [editor setSelectedRange:selection];
+        }
+    } else [owner makeFirstResponder:nil];
+    if (closing) {
+        [self stopMotion];
+        [self removeFromSuperview];
+    } else [self animate:NO];
     [NSApp sendAction:action to:target from:self];
+    [target release];
+    target = nil;
 }
-- (void)cancel:(id)sender { [self dismiss]; }
-- (void)submitForm:(LMForm *)form { [self cancel:form]; }
-- (void)confirm:(id)sender { confirmed = YES; [self dismiss]; }
+- (void)ownerClosed:(NSNotification *)note { [self finish:NO closing:YES]; }
+- (void)cancelOperation:(id)sender { [self cancel:sender]; }
+- (void)cancel:(id)sender { [self finish:NO closing:NO]; }
+- (void)confirm:(id)sender { [self finish:YES closing:NO]; }
 @end

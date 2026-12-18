@@ -82,3 +82,44 @@ compare -metric AE "$out/reader-dark.png" "$out/reader-click.png" null: 2>"$out/
     { cat "$out/reader-difference"; exit 1; }
 close_client alt+shift+w
 echo "LumenKit reader keyboard, pointer, reflow and appearance passed"
+
+echo 'light 4263eb 0' >"$stage/lumen-appearance"
+LM_REVIEW_PROBE=1 "$out/probe" "${opts[@]}" >"$out/review.log" 2>&1 &
+pid=$!
+win=$(timeout 8 xdotool search --sync --onlyvisible --name '^Review probe$' | head -1)
+xdotool windowfocus "$win"
+shot review
+xdotool mousemove --window "$win" 50 255 click 1 key Tab
+shot review-tab
+xdotool key Return
+xdotool windowsize "$win" 320 390
+shot review-large
+xdotool key Page_Down
+shot review-scrolled
+xdotool key shift+Tab Escape
+xdotool windowsize "$win" 660 420
+xdotool key ctrl+w
+xdotool key Tab space
+echo 'dark 4263eb 0' >"$stage/lumen-appearance"
+xdotool windowsize "$win" 320 360
+sleep .5
+shot review-compact
+xdotool mousemove --window "$win" 80 192 sleep .1 mousedown 1 sleep .1 mouseup 1
+timeout 4 tail --pid="$pid" -f /dev/null || { cat "$out/review.log"; exit 1; }
+wait "$pid" || { cat "$out/review.log"; exit 1; }
+awk -v header="$(measure review 80x36+570+8 'mean')" \
+    -v dim="$(measure review 80x36+570+310 'mean')" \
+    -v light="$(measure review 400x10+130+49 'mean')" \
+    -v dark="$(measure review-compact 250x10+30+49 'mean')" \
+    'BEGIN {exit !(header > .98 && dim > .80 && dim < .84 && light > .98 && dark < .25)}'
+# Paging changes the message while keeping both actions fixed.
+for shot_name in review-large review-scrolled; do
+    convert "$out/$shot_name.png" -crop 256x116+32+245 +repage "$out/$shot_name-actions.png"
+done
+compare -metric AE "$out/review-large-actions.png" "$out/review-scrolled-actions.png" null: 2>"$out/review-actions-difference"
+if compare -metric AE "$out/review-large.png" "$out/review-scrolled.png" null: 2>"$out/review-page-difference"; then
+    echo 'Review message did not scroll' >&2
+    exit 1
+fi
+if grep -Eiq 'exception|unrecognized selector' "$out/review.log"; then cat "$out/review.log"; exit 1; fi
+echo 'LumenKit review keyboard, owner Close, appearance and pointer passed'

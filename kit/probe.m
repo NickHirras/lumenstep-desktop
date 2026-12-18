@@ -259,11 +259,146 @@ static void lifetime(void) {
     [worker release]; [first release]; [hidden release];
 }
 
+static void reviewGeometry(void) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setBool:YES forKey:@"LumenReducedMotion"];
+    assert(LMReducedMotion());
+    NSWindow *owner = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,680,410)
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [owner setReleasedWhenClosed:NO];
+    [owner makeKeyAndOrderFront:nil];
+    Contact *contact = [Contact new];
+    NSString *text = [@"Pending job\n" stringByPaddingToLength:800
+        withString:@"Saved contacts stay on disk.\n" startingAtIndex:0];
+    LMReview *sheet = [LMReview presentIn:owner header:LMSizeHeader title:@"Stop importing contacts?"
+        explanation:text confirm:@"Stop and Quit" target:contact action:@selector(reviewEnded:)];
+    NSButton *cancel = (NSButton *)[owner firstResponder], *verb = (NSButton *)[cancel nextKeyView];
+    NSView *surface = [cancel superview];
+    assert(NSMinY([surface frame]) == 0 && NSWidth([surface frame]) == LMSizeSheet);
+    assert(NSMidX([surface frame]) == 340);
+    assert(NSMaxY([sheet frame]) == 410 - LMSizeHeader);
+    assert(NSMaxY([surface frame]) == NSHeight([sheet bounds]) - LMSpace4);
+    assert(NSMinX([verb frame]) < NSMinX([cancel frame]));
+    [sheet setTextScale:1 touch:YES rightToLeft:YES];
+    assert(NSMinX([verb frame]) > NSMinX([cancel frame]));
+    assert(NSHeight([cancel frame]) >= LMSizeTouchTarget);
+    [owner setContentSize:NSMakeSize(320,410)];
+    [sheet setTextScale:2 touch:YES rightToLeft:NO];
+    assert(NSWidth([surface frame]) == 320 - 2 * LMSpace4);
+    assert(NSWidth([verb frame]) == NSWidth([cancel frame]));
+    assert(NSMaxY([verb frame]) < NSMinY([cancel frame]));
+    assert([owner firstResponder] == cancel);
+    [owner setContentSize:NSMakeSize(320,220)];
+    assert([cancel enclosingScrollView] && [owner firstResponder] == cancel);
+    assert(!NSIsEmptyRect([cancel visibleRect]));
+    [owner setContentSize:NSMakeSize(680,410)];
+    assert([cancel superview] == surface && [owner firstResponder] == cancel);
+    [sheet cancel:nil];
+    assert(![sheet superview] && contact->cancellations == 1);
+    [defaults removeObjectForKey:@"LumenReducedMotion"];
+    sheet = [LMReview presentIn:owner header:0 title:@"Stop importing?"
+        explanation:text confirm:@"Stop" target:contact action:@selector(reviewEnded:)];
+    [owner close];
+    assert(![sheet superview] && contact->cancellations == 2);
+    [owner release];
+    [contact release];
+}
+
+static void motionTests(void) {
+    assert(LMMotionProgress(LMMotionSheet, 0) == 0);
+    assert(LMMotionProgress(LMMotionSheet, .5) > .96);
+    assert(LMMotionProgress(LMMotionRelease, .5) > 1);
+    assert(LMMotionProgress(LMMotionDismiss, 1) == 1);
+    LMMotion move = {0};
+    LMMotionStart(&move, 1, LMMotionSheet, NO);
+    move.began -= .03;
+    assert(LMMotionTick(&move) && move.value > 0 && move.value < 1);
+    double visible = move.value;
+    LMMotionStart(&move, 0, LMMotionDismiss, NO);
+    assert(move.start == visible && move.value == visible);
+    move.began -= 1;
+    assert(!LMMotionTick(&move) && move.value == 0);
+    LMMotionStart(&move, 1, LMMotionSheet, YES);
+    assert(!LMMotionTick(&move) && move.value == 1);
+}
+
+@interface ReviewProbe : NSObject <LMFormDelegate> {
+    NSWindow *owner;
+    LMForm *form;
+    NSTextField *name;
+    int replies;
+}
+- (void)run;
+@end
+
+@implementation ReviewProbe
+- (void)submitForm:(LMForm *)sender { assert(0 && "owner form submitted behind sheet"); }
+- (BOOL)windowShouldClose:(id)sender {
+    LMReview *sheet = [LMReview activeIn:owner];
+    if (!sheet) return YES;
+    [sheet cancel:self];
+    return NO;
+}
+- (void)show {
+    LMReview *sheet = [LMReview presentIn:owner header:LMSizeHeader title:@"Stop importing contacts?"
+        explanation:@"The remaining contacts will be skipped. Contacts already imported will stay in Personal."
+        confirm:@"Stop Import" target:self action:@selector(ended:)];
+    assert(sheet && sheet == [LMReview activeIn:owner]);
+    if (replies == 1) [sheet setTextScale:2 touch:YES rightToLeft:NO];
+    assert([[sheet accessibilityRole] isEqual:NSAccessibilitySheetRole]);
+    assert([[sheet accessibilityLabel] isEqual:@"Stop importing contacts?"]);
+    NSButton *cancel = (NSButton *)[owner firstResponder];
+    assert([owner defaultButtonCell] == [cancel cell]);
+    assert(![[[form primaryButton] keyEquivalent] length]);
+    assert([[cancel title] isEqual:@"Cancel"] && [[cancel keyEquivalent] isEqual:@"\r"]);
+    assert([[cancel nextKeyView] nextKeyView] == cancel);
+}
+- (void)checkExit:(LMReview *)sheet {
+    assert(![sheet superview]);
+    exit(0);
+}
+- (void)ended:(LMReview *)sheet {
+    assert(![LMReview activeIn:owner]);
+    assert([owner defaultButtonCell] == [[form primaryButton] cell]);
+    assert([[[form primaryButton] keyEquivalent] isEqual:@"\r"]);
+    assert([name currentEditor] && NSEqualRanges([[name currentEditor] selectedRange], NSMakeRange(2, 3)));
+    replies++;
+    assert([sheet confirmed] == (replies >= 4));
+    if (replies == 5) {
+        [self performSelector:@selector(checkExit:) withObject:sheet afterDelay:.3];
+        return;
+    }
+    [self show]; // Interrupt the departing sheet in its completion callback.
+}
+- (void)run {
+    NSRect bounds = NSMakeRect(0,0,660,420);
+    owner = [[LMUtilityWindow alloc] initWithContentRect:bounds
+        styleMask:NSTitledWindowMask|NSClosableWindowMask|NSResizableWindowMask
+        backing:NSBackingStoreBuffered defer:NO];
+    [owner setTitle:@"Review probe"];
+    [owner setDelegate:self];
+    form = [[LMForm alloc] initWithFrame:bounds title:@"Import contacts"
+        action:@"Import" resultExample:@"" delegate:self];
+    [owner setContentView:form];
+    name = [form addField:@"name" label:@"Import into" required:YES value:@"Personal"
+        help:@"Choose a contact list." remedy:@"Enter a name."];
+    [owner setDefaultButtonCell:[[form primaryButton] cell]];
+    [owner makeKeyAndOrderFront:nil];
+    [owner makeFirstResponder:name];
+    [[name currentEditor] setSelectedRange:NSMakeRange(2, 3)];
+    [self show];
+    [NSApp run];
+}
+@end
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
+    if (getenv("LM_REVIEW_PROBE")) [[ReviewProbe new] run];
+    motionTests();
     layouts();
     forms();
+    reviewGeometry();
     readers();
     lifetime();
     [pool drain];
