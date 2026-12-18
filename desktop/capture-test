@@ -186,6 +186,57 @@ keyboard=$(ls -1t "$HOME/Pictures"/Screenshot*.png | head -1)
 test "$(identify -format '%wx%h' "$keyboard")" = 808x500
 
 python3 -B /desktop/test_capture_cli.py -v
+# Reuse the actual controller, files and menu buttons in one desktop session.
+capture_action() {
+    wtype -k Print
+    expect_active LumenCapture
+    sleep .4
+    read -r x y < <(python3 - "$1" <<'PY'
+import json, os, sys
+w = next(w for w in json.load(open(os.environ['XDG_RUNTIME_DIR']+'/lumen-windows'))
+         if w['app_id'] == 'LumenCapture')
+print(w['x'] + w['width'] - {'edit': 256, 'copy': 144, 'reveal': 58}[sys.argv[1]],
+      w['y'] + w['height'] - 104)
+PY
+)
+    grim "/out/capture-last-$1.png"
+    click "$x" "$y"
+}
+capture_cmd=/desktop/lumen-capture
+if [[ -x /usr/bin/lumen-capture ]]; then capture_cmd=/usr/bin/lumen-capture; fi
+movie=$("$capture_cmd" record --duration 1 --region 300 210 480 300 --copy)
+capture_action edit
+expect_active LumenClip
+sleep .7
+grim /out/capture-edit-movie.png
+wtype -M ctrl -k w -m ctrl
+sleep .5
+native_launch GWorkspace
+wtype -M ctrl -k v -m ctrl
+pasted="/tmp/Studio/${movie##*/}"
+for _ in {1..30}; do [[ -f "$pasted" ]] && break; sleep .1; done
+cmp "$movie" "$pasted"
+grim /out/capture-pasted-movie.png
+# In the nested demo Files is intentionally confined to /tmp/Studio.
+mv "$HOME/Pictures" "$HOME/previous-screenshots"
+ln -s /tmp/Studio/Assets "$HOME/Pictures"
+image=$("$capture_cmd" screenshot --region 120 100 640 480)
+capture_action copy
+sleep .4
+wl-paste -n -t image/png </dev/null | cmp - "$image"
+wtype -k Escape
+sleep .5
+capture_action edit
+expect_active LumenPreview
+sleep .6
+grim /out/capture-edit-image.png
+wtype -M ctrl -k w -m ctrl
+sleep .6
+capture_action reveal
+expect_active GWorkspace
+sleep .6
+grep -Fq "${image##*/}" /out/Files.log
+grim /out/capture-revealed-image.png
 
 if grep -Ei 'Traceback|Gtk-CRITICAL|exception|unrecognized selector' /out/labwc.log; then
     exit 1

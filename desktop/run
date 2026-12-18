@@ -45,7 +45,12 @@ fi
 opts+=(-e LUMEN_SHELL_UI -e LUMEN_REDUCED_MOTION)
 if [[ -n ${LUMEN_OPEN:-} ]]; then opts+=(-e LUMEN_OPEN); fi
 if [[ $mode == native-terminal-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1 -e LUMEN_TERMINAL_TEST=1); fi
-if [[ $mode == native-capture-test ]]; then opts+=(-e LUMEN_CAPTURE_TEST=1); fi
+if [[ $mode == native-capture-test ]]; then
+    opts+=(-e LUMEN_CAPTURE_TEST=1)
+    if [[ -n ${LUMEN_VIDEO_DEVICE:-} ]]; then
+        opts+=(--device="$LUMEN_VIDEO_DEVICE" --group-add keep-groups -e LUMEN_VIDEO_DEVICE)
+    fi
+fi
 if [[ $mode == native-switcher-test ]]; then opts+=(-e LUMEN_SWITCHER_TEST=1); fi
 if [[ $mode == native-unresponsive-test ]]; then opts+=(-e LUMEN_UNRESPONSIVE_TEST=1 -e LUMEN_PING_TIMEOUT_MS=700); fi
 if [[ $mode == native-media-keys-test ]]; then opts+=(-e LUMEN_MEDIA_KEYS_TEST=1 -e LUMEN_MEDIA_KEYS_POWER=1 -e LUMEN_POWER_SYSFS=/tmp/fake-sysfs -e LUMEN_MEDIA_KEYS_STATE=/out/media-keys-state.json); fi

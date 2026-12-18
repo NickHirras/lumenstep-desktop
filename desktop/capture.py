@@ -1077,6 +1077,7 @@ class Capture:
         self.deadline = 0.0
         self.inputs = {}
         self.stopped = False
+        self.reopen = False
         self.countdown_left = 0
         self.countdown_timer = 0
         self.elapsed_timer = 0
@@ -1254,6 +1255,10 @@ class Capture:
         self.state = state
         if self.cli:
             self.cli.changed(state)
+        if state == "idle" and self.reopen:
+            self.reopen = False
+            if not self.stopped and not self.locked():
+                self.show_dialog()
         if alerts := getattr(self.desktop, 'notifications', None):
             alerts.poll()
         self.countdown_left = countdown
@@ -1410,6 +1415,11 @@ class Capture:
 
     def on_trigger(self):
         """Handle app tray icon press or Print Screen key press."""
+        if self.state in ('capturing', 'saving'):
+            # The file may be visible while its clipboard owner is starting.
+            # Remember a request to review it, never launch a second capture.
+            self.reopen = True
+            return
         if self.state == 'recording':
             self.stop_recording()
             return
