@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GNUstep gpbs owner for the nested session's single Wayland seat.
-// Only the general text pasteboard is shared. Request payloads lazily.
+// Import text and local file lists on the general pasteboard. Request payloads lazily.
 #import <Foundation/Foundation.h>
 #import <AppKit/NSPasteboard.h>
 #include <errno.h>
@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include "control-client.h"
 #include "WaylandRead.h"
+#include "WaylandFileList.h"
 #include "control-code.c"
 
 #define UTF8 "text/plain;charset=utf-8"
@@ -19,6 +20,8 @@
 #define PLAIN "text/plain"
 #define TEXT_X11 "TEXT"
 #define STRING_X11 "STRING"
+#define FILES "text/uri-list"
+#define SENSITIVE "application/x-lumen-sensitive"
 #define LOCAL "application/x-lumen-gnustep-owner"
 
 @interface WaylandPbOwner : NSObject
@@ -34,7 +37,18 @@ static struct zwlr_data_control_offer_v1 *selection;
 static struct zwlr_data_control_source_v1 *current;
 static char *incoming, *mime;
 static int incomingRank;
-static BOOL importing;
+static BOOL importing, incomingFiles, hasFiles;
+
+static BOOL sensitiveTypes(NSArray *types)
+{
+    for (NSString *type in types) {
+        NSString *lower = [type lowercaseString];
+        for (NSString *marker in [NSArray arrayWithObjects:@"sensitive", @"concealed", @"password", @"private",
+                                  @"transient", @"exclude", @"secret", nil])
+            if ([lower rangeOfString:marker].location != NSNotFound) return YES;
+    }
+    return NO;
+}
 
 static int rankMime(const char *type)
 {
@@ -62,6 +76,7 @@ static const struct wl_registry_listener registryEvents = {global, removed};
 
 static void offered(void *ctx, struct zwlr_data_control_offer_v1 *offer, const char *type)
 {
+    if (type && !strcmp(type, FILES)) incomingFiles = YES;
     int rank = rankMime(type);
     if (rank > incomingRank) {
         free(incoming);
@@ -78,6 +93,7 @@ static void offerCreated(void *ctx, struct zwlr_data_control_device_v1 *dev,
     free(incoming);
     incoming = NULL;
     incomingRank = 0;
+    incomingFiles = NO;
     zwlr_data_control_offer_v1_add_listener(offer, &offerEvents, NULL);
 }
 
@@ -87,6 +103,7 @@ static void selected(void *ctx, struct zwlr_data_control_device_v1 *dev,
     if (selection) zwlr_data_control_offer_v1_destroy(selection);
     selection = offer;
     free(mime);
+    hasFiles = offer && incomingFiles;
     mime = offer ? incoming : NULL;
     incoming = NULL;
     incomingRank = 0;
@@ -95,9 +112,11 @@ static void selected(void *ctx, struct zwlr_data_control_device_v1 *dev,
         mime = NULL;
         return;
     }
+    NSMutableArray *types = [NSMutableArray array];
+    if (hasFiles) [types addObject:NSFilenamesPboardType];
+    if (mime) [types addObject:NSStringPboardType];
     importing = YES;
-    [board declareTypes: mime ? [NSArray arrayWithObject:NSStringPboardType] : [NSArray array]
-                  owner: owner];
+    [board declareTypes:types owner:owner];
     importing = NO;
 }
 
@@ -174,6 +193,9 @@ static const struct zwlr_data_control_source_v1_listener sourceEvents = {sendTex
     zwlr_data_control_source_v1_add_listener(current, &sourceEvents, NULL);
     zwlr_data_control_source_v1_offer(current, UTF8);
     zwlr_data_control_source_v1_offer(current, PLAIN);
+    // Preserve exclusion hints across the GNUstep → Wayland boundary.
+    // Offer only a marker, never the private type names or their contents.
+    if (sensitiveTypes([board types])) zwlr_data_control_source_v1_offer(current, SENSITIVE);
     zwlr_data_control_source_v1_offer(current, LOCAL);
     zwlr_data_control_device_v1_set_selection(device, current);
     wl_display_flush(display);
@@ -197,10 +219,12 @@ static const struct zwlr_data_control_source_v1_listener sourceEvents = {sendTex
 
 - (void)pasteboard:(NSPasteboard *)pb provideDataForType:(NSString *)type
 {
-    if (!device || !selection || !mime || ![type isEqual:NSStringPboardType]) return;
+    BOOL files = [type isEqual:NSFilenamesPboardType];
+    if (!device || !selection) return;
+    if (files ? !hasFiles : (!mime || ![type isEqual:NSStringPboardType])) return;
     int fds[2];
     if (pipe(fds)) return;
-    zwlr_data_control_offer_v1_receive(selection, mime, fds[1]);
+    zwlr_data_control_offer_v1_receive(selection, files ? FILES : mime, fds[1]);
     close(fds[1]);
     wl_display_flush(display);
     struct pollfd input = {fds[0], POLLIN, 0};
@@ -224,6 +248,11 @@ static const struct zwlr_data_control_source_v1_listener sourceEvents = {sendTex
         }
         if (!n) {
             NSString *text = [[[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding] autorelease];
+            if (files) {
+                NSArray *paths = text ? pathsFromList(text) : nil;
+                if (paths) [pb setPropertyList:paths forType:type];
+                break;
+            }
             if (!text) text = [[[NSString alloc] initWithData:payload encoding:NSISOLatin1StringEncoding] autorelease];
             if (text) [pb setString:text forType:type];
             break;

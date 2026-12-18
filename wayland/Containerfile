@@ -16,7 +16,7 @@ RUN cd /tmp/gnustep-back-0.32.0 && \
     wayland-scanner private-code "$xml" Source/wayland/decoration-code.c && \
     wayland-scanner client-header /tmp/wlr-data-control-unstable-v1.xml Tools/control-client.h && \
     wayland-scanner private-code /tmp/wlr-data-control-unstable-v1.xml Tools/control-code.c
-COPY wayland/WaylandRead.h wayland/WaylandDrag.inc wayland/DesktopLayers.inc /tmp/gnustep-back-0.32.0/Source/wayland/
+COPY wayland/WaylandFileList.h wayland/WaylandRead.h wayland/WaylandDrag.inc wayland/DesktopLayers.inc /tmp/gnustep-back-0.32.0/Source/wayland/
 COPY desktop/protocols/beside.xml wayland/Beside.inc /tmp/gnustep-back-0.32.0/Source/wayland/
 RUN cd /tmp/gnustep-back-0.32.0/Source/wayland && \
     wayland-scanner client-header beside.xml beside-client.h && \
@@ -26,7 +26,7 @@ RUN cd /tmp/gnustep-back-0.32.0 && patch -p1 < /tmp/backend.patch && patch -p1 <
     export GNUSTEP_MAKEFILES=$(gnustep-config --variable=GNUSTEP_MAKEFILES) && \
     ./configure --enable-server=wayland --enable-graphics=cairo --with-name=wayland && \
     make -j8 && make install
-COPY wayland/WaylandRead.h wayland/WaylandPasteboard.m /tmp/gnustep-back-0.32.0/Tools/
+COPY wayland/WaylandFileList.h wayland/WaylandRead.h wayland/WaylandPasteboard.m /tmp/gnustep-back-0.32.0/Tools/
 RUN cd /tmp/gnustep-back-0.32.0/Tools && \
     sed -i 's/@"XPbOwner"/@"WaylandPbOwner"/' gpbs.m && \
     sed -i 's/^gpbs_OBJC_FILES = gpbs.m$/gpbs_OBJC_FILES = gpbs.m WaylandPasteboard.m/' GNUmakefile && \

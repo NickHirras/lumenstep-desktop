@@ -1,0 +1,44 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+if [[ ${1:-} != session ]]; then
+    cd "$(dirname "$0")/.."
+    mkdir -p build/capture-clipboard
+    rm -f build/capture-clipboard/passed
+    extra=()
+    if [[ -n ${LUMEN_TEST_GPBS:-} ]]; then extra=(-v "$LUMEN_TEST_GPBS:/opt/lumen/gpbs:ro"); fi
+    podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/wayland:/wayland:ro" -v "$PWD/build/capture-clipboard:/out" \
+        "${extra[@]}" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        cd /tmp
+        gcc $(gnustep-config --objc-flags) -o probe /wayland/capture-clipboard.m $(gnustep-config --gui-libs)
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        LD_LIBRARY_PATH=/opt/lumen timeout 25 dbus-run-session -- /opt/lumen/labwc-native \
+            -S "bash /desktop/test-capture-clipboard session" >/out/log 2>&1'
+    test -f build/capture-clipboard/passed || { tail -25 build/capture-clipboard/log; exit 1; }
+    exit
+fi
+trap '/opt/lumen/labwc-native --exit' EXIT
+exec </dev/null
+cd /tmp
+/opt/lumen/gpbs --no-fork &
+sleep .4
+file='/tmp/Screen #1 % café.mp4'
+printf 'reference fixture' > "$file"
+/desktop/copy-capture "$file"
+test "$(wl-paste -n -t text/uri-list)" = $'file:///tmp/Screen%20%231%20%25%20caf%C3%A9.mp4\r'
+./probe "$file"
+printf ordinary | wl-copy -t text/plain
+sleep .15
+./probe text
+./probe private
+sleep .15
+wl-paste --list-types | grep -Fx application/x-lumen-sensitive
+test "$(wl-paste -n -t text/plain)" = fixture
+grim /tmp/screen.png
+/desktop/copy-capture /tmp/screen.png
+wl-paste -n -t image/png | cmp - /tmp/screen.png
+if /desktop/copy-capture /tmp/absent.mp4; then exit 1; fi
+wl-paste -n -t image/png | cmp - /tmp/screen.png
+touch /out/passed
