@@ -1,0 +1,25 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+trap 'labwc --exit' EXIT
+unset DISPLAY
+export PATH=/opt/lumen:$PATH
+wlr-randr --output "$(wlr-randr | awk 'NR==1 {print $1}')" --custom-mode 1280x900
+gpbs --no-fork >/out/pasteboard.log 2>&1 &
+if [[ -n ${BROWSER_TEST:-} ]]; then
+    mkdir /tmp/www
+    ln -s /site/{apps,site.css,screenshots,favicon.svg} /work/browser/site/index.html \
+        /work/build/browser/flower.webm /tmp/www/
+    python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/www >/out/http.log 2>&1 &
+fi
+/work/build/browser/LumenBrowser.app/LumenBrowser --ozone-platform=wayland \
+    -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme \
+    -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle >/out/browser.log 2>&1 &
+pid=$!
+if [[ -n ${BROWSER_TEST:-} ]]; then
+    timeout 55 bash /work/browser/test "$pid"
+fi
+wait "$pid"
+grep -q '^CEF shutdown complete' /out/browser.log
+echo 'Browser exited cleanly' >/out/passed

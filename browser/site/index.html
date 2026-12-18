@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Browser checks</title>
+<link rel="icon" href="/favicon.svg">
+<style>
+  body { font: 18px sans-serif; margin: 20px; height: 200vh; color-scheme: light dark;
+         color: CanvasText; background: Canvas }
+  input, select, a { display: block; font: inherit; margin-bottom: 15px; height: 36px }
+  video { width: min(480px, 90vw) }
+  @keyframes sweep { to { transform: translateX(300px) } }
+  body::before { content: ""; position: fixed; bottom: 0; width: 40px; height: 6px;
+                 background: #2952bb; animation: sweep 1s linear alternate 3 }
+</style>
+<input aria-label="Test text" placeholder="Enter text" oninput="report('input-' + this.value)">
+<select aria-label="Color" onchange="report('color-' + this.value)"><option>Blue<option>Green</select>
+<a href="/apps/">LumenStep apps</a>
+<video muted autoplay controls playsinline src="/flower.webm"></video>
+<script>
+function report(value) {
+  fetch('/?' + encodeURIComponent(value))
+}
+const gl = document.createElement('canvas').getContext('webgl2')
+const info = gl?.getExtension('WEBGL_debug_renderer_info')
+report('gpu-' + (info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unknown'))
+const video = document.querySelector('video')
+report('h264-' + (video.canPlayType('video/mp4; codecs="avc1.42E01E"') || 'unsupported'))
+let frames = 0
+function frame(now, metadata) {
+  if (++frames === 30) report('video-' + metadata.mediaTime + '-' + video.getVideoPlaybackQuality().droppedVideoFrames)
+  else video.requestVideoFrameCallback(frame)
+}
+video.requestVideoFrameCallback(frame)
+onwheel = () => report('wheel')
+onscroll = () => { if (scrollY > 0) report('scrolled') }
+onkeydown = e => { if (e.key === 'Tab') e.preventDefault() }
+</script>

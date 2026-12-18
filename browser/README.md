@@ -1,0 +1,19 @@
+# Browser prototype
+
+Run `./lumen browser` from a Wayland session on amd64 Linux. This opens the LumenStep apps site over HTTPS in a nested native Wayland session with network access. Use **Ctrl+L** to enter an address, **F6** to move between the page and address field, **Alt+Left/Right** for history, **Ctrl+R** to reload, **Esc** to cancel and **Ctrl+W** to close. Bare host names use HTTPS.
+
+The launcher needs rootless Podman, slirp4netns, curl, xz and working unprivileged user namespaces. The first build downloads the [CEF Linux x86-64 minimal distribution](https://cef-builds.spotifycdn.com/index.html#linux64), checks its SHA-256 and builds the wrapper with six jobs. Allow about 2 GB under `build/browser/` plus the container images. The extracted distribution includes upstream licenses and credits. The launcher reuses the desktop image if present. Run `bash desktop/run build` to refresh it after backend or theme changes.
+
+**Use public test pages only.** This experimental browser has a pinned engine, no automatic security updates and no saved profile. It runs as an unprivileged user with Chromium's sandbox enabled. Closing the window discards cookies and site data. It does not install packages, register a default browser or open the host's home directory. The container gets the parent Wayland socket and, if available, a GPU render node. Choose a node with `LUMEN_BROWSER_GPU=/dev/dri/renderD128` or omit GPU access with `LUMEN_BROWSER_GPU=none`. The default is `/dev/dri/renderD129`.
+
+## What the prototype measures
+
+The GNUstep window, header, single tab, location, status and commands live in [main.m](main.m). [Engine.cc](Engine.cc) owns the CEF client. It uses off-screen rendering and delivers BGRA pixels to an AppKit bitmap on the main thread. WebGL can use the GPU. Displaying the result still requires a CPU copy. The 10 ms message pump and full-frame image conversion are starting points for profiling. There is no X11 child window.
+
+Run `./lumen browser-test` to build and exercise the browser. Setup fetches the checksummed [MDN WebM example](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/video) once. The test itself uses a private headless compositor, no external network, a local HTTP fixture and the repository's apps page. It checks the native backend, renderer PID isolation and seccomp, video frame delivery, text and clipboard input, HTML selection menus, wheel scrolling, keyboard escape from a page, pointer navigation, renderer loss and reload, compact layout, rejection of a file URL and clean shutdown.
+
+The output reports the WebGL renderer, H.264 support and the media time and dropped-frame count at the 30th video callback. The short redraw sample counts AppKit drawing calls during CSS motion and video playback. It cannot measure monitor presentation, input latency or hardware video decoding. Inspect captures and logs in `build/browser/results/`.
+
+## Limits
+
+One tab and one window only. There is no profile management, permission UI, file transfer, password manager, extension support or session recovery. The client blocks new windows, file choosers, downloads and permission grants. It supports ordinary keyboard input and basic editing. IME composition, page accessibility, high-DPI rendering, audio and full browser shortcut coverage remain open. The test uses WebM because this build does not advertise H.264 playback. Confirm codec availability, sandbox behavior and a security update process before considering distribution.

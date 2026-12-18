@@ -1,0 +1,98 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Runs inside the offline test container. All processes and profiles are disposable.
+set -euo pipefail
+trap 'echo "Browser check failed at line $LINENO" >&2' ERR
+pid=$1
+log=/out/browser.log
+http=/out/http.log
+expect() {
+    for _ in {1..60}; do
+        if grep -qF "$1" "${2:-$log}"; then return; fi
+        sleep .1
+    done
+    echo "Missing $1" >&2
+    return 1
+}
+click() {
+    wlrctl pointer move -4000 -4000
+    wlrctl pointer move "$1" "$2"
+    wlrctl pointer click
+    sleep .3
+}
+key() { wtype -s 80 -P "$1" -s 70 -p "$1"; sleep .2; }
+ctrl() { wtype -s 80 -M ctrl -P "$1" -s 70 -p "$1" -m ctrl; sleep .25; }
+address() { wtype -s 150 -d 25 "$1"; sleep .2; key Return; }
+expect 'Title Browser checks'
+grep -q libgnustep-wayland "/proc/$pid/maps"
+grep -q Lumen.theme/Lumen "/proc/$pid/maps"
+test -z "${DISPLAY:-}"
+expect '?video-' "$http"
+sleep 1.5
+awk '/^Draw / {if (!n++) start=$2; if ($2-start>=2) {
+    printf "%.1f AppKit draws/s over %.2fs\n",(n-1)/($2-start),$2-start; exit}}' "$log"
+grep -E 'GET /\?(gpu-|video-|h264-)' "$http"
+
+# Look for the renderer's own PID namespace and filter in addition to Podman's.
+renderer='^/work/build/browser/LumenBrowser.app/LumenBrowser --type=renderer '
+mapfile -t renderers < <(pgrep -f "$renderer")
+test "${#renderers[@]}" -gt 0
+for r in "${renderers[@]}"; do
+    awk '/^NSpid:/ && NF>=3 {nested=1}
+         /^NoNewPrivs:/ && $2==1 {restricted=1}
+         /^Seccomp:/ && $2==2 {filtered=1}
+         /^Seccomp_filters:/ && $2>=2 {extra=1}
+         END {exit !(nested && restricted && filtered && extra)}' "/proc/$r/status"
+done
+
+click 210 234
+wtype -s 150 -d 40 hello
+expect '?input-hello ' "$http"
+ctrl a; ctrl c; key End; ctrl v
+expect '?input-hellohello ' "$http"
+click 175 280
+grim /out/popup.png
+key Down; key Return
+expect '?color-Green ' "$http"
+wlrctl pointer move 510 160
+sleep .15
+wlrctl pointer scroll 200 0
+expect '?scrolled ' "$http"
+key Tab # the page consumes Tab, but must never capture F6
+key F6
+address http://127.0.0.1:8765/apps/
+expect 'Title Apps'
+sleep .6
+grim /out/apps.png
+click 360 138
+sleep .4
+test "$(grep '^Title ' "$log" | tail -1)" = 'Title Browser checks'
+click 396 138
+sleep .5
+grep '^Title ' "$log" | tail -1 | grep -q 'Title Apps'
+
+# Simulate a renderer crash, never signal the browser or other apps.
+pkill -KILL -f "$renderer"
+expect 'Error Page process stopped'
+grim /out/stopped.png
+ctrl r
+sleep .8
+awk '/^Error Page process stopped/ {crashed=1} crashed && /^Title Apps/ {ok=1}
+     END {exit !ok}' "$log"
+grim /out/recovered.png
+echo 'dark 516ada 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+key F8
+expect 'Viewport 360x'
+sleep .6
+grim /out/compact.png
+ctrl l
+address file:///etc/hosts
+expect 'Error Enter an HTTP or HTTPS address'
+grim /out/blocked.png
+ctrl w
+for _ in {1..50}; do
+    if ! kill -0 "$pid" 2>/dev/null; then exit 0; fi
+    sleep .1
+done
+echo 'Close timed out' >&2
+exit 1

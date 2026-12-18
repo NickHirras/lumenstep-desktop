@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-native}
 case $mode in
-    native|native-showcase-test|native-personal|native-video-test|native-test|native-apps-test|native-gorm-test|native-terminal-test|native-capture-test|native-switcher-test|native-unresponsive-test|native-media-keys-test|native-drag-test|mixed|mixed-test|session-package|session-test) ;;
+    build|native|native-showcase-test|native-personal|native-video-test|native-test|native-apps-test|native-gorm-test|native-terminal-test|native-capture-test|native-switcher-test|native-unresponsive-test|native-media-keys-test|native-drag-test|mixed|mixed-test|session-package|session-test) ;;
     *) echo "Unknown desktop mode: $mode" >&2; exit 2 ;;
 esac
 out=build/desktop
@@ -20,6 +20,7 @@ podman build -q -t localhost/lumen-wayland -f wayland/Containerfile .
 podman build -q -t localhost/lumen-gorm-build -f gorm/Containerfile gorm
 podman build -q -t localhost/lumen-gorm-stage -f gorm/Containerfile.desktop .
 podman build -q -t localhost/lumen-desktop -f desktop/Containerfile .
+if [[ $mode == build ]]; then exit 0; fi
 if [[ $mode == session-* ]]; then
     suites=("${LUMEN_SUITE:-trixie}")
     if [[ ${suites[0]} = both ]]; then suites=(trixie sid); fi

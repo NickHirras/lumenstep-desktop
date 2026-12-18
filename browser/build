@@ -1,0 +1,18 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+cd /work/build/browser
+cmake -S cef -B wrapper -G Ninja -DCMAKE_BUILD_TYPE=Release >configure.log || { cat configure.log; exit 1; }
+cmake --build wrapper --parallel 6 --target libcef_dll_wrapper
+app=LumenBrowser.app
+mkdir -p "$app/Resources"
+echo '{ NSExecutable = LumenBrowser; NSPrincipalClass = NSApplication; ApplicationName = Browser; }' > "$app/Resources/Info-gnustep.plist"
+for file in cef/Release/* cef/Resources/*; do
+    ln -sfn "../$file" "$app/"
+done
+g++ -std=c++20 -fno-exceptions -fno-rtti -O2 -Wall -Icef -c /work/browser/Engine.cc -o Engine.o
+read -ra flags <<<"$(gnustep-config --objc-flags)"
+read -ra libs <<<"$(gnustep-config --gui-libs)"
+gcc "${flags[@]}" -std=gnu11 -I/work/kit -c /work/browser/main.m -o main.o
+g++ -o "$app/LumenBrowser" main.o Engine.o wrapper/libcef_dll_wrapper/libcef_dll_wrapper.a \
+    -Lcef/Release -lcef -Wl,-rpath,\$ORIGIN "${libs[@]}"
