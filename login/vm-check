@@ -117,6 +117,7 @@ pgrep -a -u tester swayidle
 guest wtype -M logo -k l -m logo
 sleep 1
 pgrep -ax -u tester swaylock-lumen
+test -f "$runtime/locked"
 guest grim - >/dev/virtio-ports/org.lumenstep.locked
 guest wtype -d 35 'sample' -k Escape
 guest wtype -d 35 'incorrect' -k Return
@@ -127,6 +128,7 @@ printf '%s' "$secret" | guest wtype -d 30 - -k Return || true
 unset secret
 sleep 2
 if pgrep -a -u tester swaylock; then exit 1; fi
+test ! -e "$runtime/locked"
 echo LUMEN_LOCK_PASS
 guest grim - >/dev/virtio-ports/org.lumenstep.capture
 click 23 18
@@ -176,7 +178,7 @@ fi
 guest wlrctl toplevel close state:active
 sleep 1
 if grep -q lumen.profile=session /proc/cmdline; then
-    click 1344 18
+    click 1363 18
     echo "1200 172" | guest python3 /mnt/pointer.py
     sleep .5
     guest grim - >/dev/virtio-ports/org.lumenstep.tray
@@ -202,7 +204,10 @@ if grep -q lumen.profile=session /proc/cmdline; then
     network -g connection.permissions connection show 'Lumen Studio' | grep tester
     click 23 18
     click 100 56
-    sleep 5
+    sleep 1
+    guest wlrctl toplevel list state:active | grep "System Settings"
+    guest wtype -M ctrl -k f -m ctrl -s 120 -d 22 "Scan for Wi-Fi" -s 160 -k Return
+    sleep 4
     guest grim - >/dev/virtio-ports/org.lumenstep.wifi
     guest wlrctl toplevel close state:active
     sleep 1
@@ -345,17 +350,17 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     test -x /usr/libexec/lumen-store-helper
     echo LUMEN_HOST_TERMINAL_PASS
     # The running Terminal widens the dock and shifts the pinned icons.
-    click 826 945
+    click 822 960
     sleep 2
     guest wlrctl toplevel list | grep '^LumenEditor: Editor'
     grep -Fx 'dark E11D48 1' /run/user/1000/lumen-appearance
     echo LUMEN_APPEARANCE_PASS
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
     click 23 18
-    click 100 156
+    click 100 183
     grep -Fx 'light E11D48 1' /run/user/1000/lumen-appearance
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
-    click 694 945
+    click 710 960
     sleep 2
     grep 'Contacts view: 1 visible' "$runtime/out/Contacts.log"
     logout

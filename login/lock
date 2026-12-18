@@ -18,6 +18,10 @@ watch_lock() {
     flock -n 9 || exit 1
     touch "$marker"
     trap 'rm -f "$marker"' EXIT
-    "${command[@]}" --ready-fd 3 3>&1 1>&2
+    # Keep the watcher alive. Bash can exec the final external command of
+    # a process substitution, which would skip the EXIT trap on unlock.
+    local status=0
+    "${command[@]}" --ready-fd 3 3>&1 1>&2 || status=$?
+    return "$status"
 }
 read -r -t 8 < <(watch_lock)
