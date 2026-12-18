@@ -5,7 +5,10 @@
 #import <FSNode.h>
 #import <objc/runtime.h>
 #import "../kit/LumenSelection.inc"
+#import "../kit/LumenAccessibleCollection.h"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenTableColumns.inc"
+#import "../kit/LumenTransition.inc"
 #import "../kit/LumenBeside.inc"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
@@ -27,7 +30,7 @@
 - (void)unselectAllReps;
 @end
 
-@interface FilesDemo : NSView <NSTextFieldDelegate>
+@interface FilesDemo : NSView <NSTextFieldDelegate, LMAccessibleCollection, LMTransitionLayout>
 {
     id viewer;
     NSMutableArray *tabs;
@@ -37,7 +40,14 @@
     BOOL reordering;
     NSUInteger insertion;
     CGFloat sidebarOffset;
-    BOOL inspectorVisible;
+    BOOL inspectorVisible, showTime;
+    LMTableColumns *listColumns;
+    LMBarButton *columnButton;
+    NSString *resizingColumn;
+    CGFloat resizeX, resizeWidth;
+    LMTransition *inspectorMotion;
+    LMSegmentMark viewMark;
+    CGFloat inspectorProgress;
     BOOL showTabBar;
     BOOL showHidden;
     BOOL restoreTabs;
@@ -152,6 +162,10 @@
 - (void)revealFocus;
 - (BOOL)isPathCut:(NSString *)path;
 - (void)layoutControls;
+- (CGFloat)contentTop;
+- (CGFloat)bodyWidth;
+- (void)chooseColumns:(id)sender;
+- (void)loadList:(NSDictionary *)saved;
 - (void)loadFavorites;
 - (void)showActivity:(id)sender;
 - (void)favoritesChanged:(NSNotification *)note;
@@ -211,7 +225,19 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (CGFloat)inspectorWidth
 {
-    return (NSWidth([self bounds]) >= 875 ? inspectorVisible : compactInspector) ? Preview : 0;
+    return round(inspectorProgress * Preview);
+}
+
+- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress
+{
+    inspectorProgress = progress;
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+    if (![change isRunning]) {
+        [self ensureColumnVisible];
+        [self revealFocus];
+        [self collectionChanged];
+    }
 }
 
 - (CGFloat)bodyWidth
@@ -313,12 +339,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         }
         if ([defaults objectForKey:@"LumenFilesSortKey"] != nil) {
             int s = (int)[defaults integerForKey:@"LumenFilesSortKey"];
-            if (s >= SortByName && s <= SortByDate) initialTab->sortKey = (FilesSortKey)s;
+            if (s >= SortByName && s <= SortByGroup) initialTab->sortKey = (FilesSortKey)s;
         } else if (fallbackDict) {
             NSNumber *sk = [fallbackDict objectForKey:@"sortKey"];
             if ([sk isKindOfClass:[NSNumber class]]) {
                 int s = [sk intValue];
-                if (s >= SortByName && s <= SortByDate) initialTab->sortKey = (FilesSortKey)s;
+                if (s >= SortByName && s <= SortByGroup) initialTab->sortKey = (FilesSortKey)s;
             }
         }
         if ([defaults objectForKey:@"LumenFilesSortAscending"] != nil) {
@@ -378,7 +404,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             NSNumber *sk = [d objectForKey:@"sortKey"];
             if ([sk isKindOfClass:[NSNumber class]]) {
                 int s = [sk intValue];
-                if (s >= SortByName && s <= SortByDate) tab->sortKey = (FilesSortKey)s;
+                if (s >= SortByName && s <= SortByGroup) tab->sortKey = (FilesSortKey)s;
             }
             NSNumber *sa = [d objectForKey:@"sortAscending"];
             if ([sa isKindOfClass:[NSNumber class]]) tab->sortAscending = [sa boolValue];
@@ -453,6 +479,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             userInfo:nil repeats:YES];
     }
     if (!secondary) [self loadPersistedState];
+    [self loadList:[self shouldPersist] ? [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"LumenFilesListColumns"] : nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(columnsChanged:)
+        name:@"FilesListChanged" object:nil];
+    inspectorMotion = [[LMTransition alloc] initWithMotion:LMMotionValue];
+    [inspectorMotion setLayoutDelegate:self];
+    columnButton = [self barButton:@selector(chooseColumns:)];
     locationsButton = [self barButton:@selector(locations:)];
     modeButton = [self barButton:@selector(chooseMode:)];
     tabMark = [[[LMBarMark alloc] initWithFrame:[self bounds]] autorelease];
@@ -522,6 +554,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
         name:NSSystemColorsDidChangeNotification object:nil];
 
+    [inspectorMotion setExpanded:NSWidth([self bounds]) >= 875 && inspectorVisible animated:NO];
     FSNode *startNode = [NSClassFromString(@"FSNode") nodeWithPath:[self currentPath]];
     if (startNode && [startNode isValid] && [startNode isDirectory]) {
         [[viewer nodeView] showContentsOfNode:startNode];
@@ -541,6 +574,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)dealloc
 {
+    [inspectorMotion stop]; [inspectorMotion setLayoutDelegate:nil]; [inspectorMotion release];
+    [listColumns release];
     [directoryReads release];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     if (titleTrackTag) [self removeTrackingRect:titleTrackTag];
@@ -690,6 +725,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [searchField setTextColor:ink];
     [pathField setTextColor:ink];
     [inlineEditField setTextColor:ink];
+    [self layoutControls];
     [self setNeedsDisplay:YES];
 }
 
@@ -734,6 +770,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     [super resizeSubviewsWithOldSize:old];
     CGFloat w = NSWidth([self bounds]);
+    if (w >= 875) compactInspector = NO;
+    [inspectorMotion setExpanded:w >= 875 ? inspectorVisible : compactInspector animated:NO];
     [searchField setFrameOrigin:NSMakePoint(w - 172, 22)];
     if (pathEditing) {
         NSRect pr = [self pathBarRectForWidth:w];
@@ -889,7 +927,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)collectionChanged
 {
     [self setNeedsDisplay:YES];
-    [[NSNotificationCenter defaultCenter] postNotificationName:@"LumenAccessibilityCollectionChanged" object:self];
+    LMAccessibilityCollectionDidChange(self);
 }
 
 - (void)syncSelection
@@ -1001,6 +1039,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 {
     if (record) pendingStep = 0;
     path = [[path retain] autorelease];
+    if (failedPath) [self showStatus:nil];
     [failedPath release]; failedPath = nil;
     remoteNavigation++;
     [directoryReads cancelAllOperations];
@@ -1709,10 +1748,10 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     glyph(SidebarRight, width - 330.5, 23, [self inspectorWidth] ? Blue : Muted);
 
     // 3-way View Switcher: Columns [w-301..w-271], List [w-271..w-241], Grid [w-241..w-212]
-    // Preserves exact List (w-269) and Grid (w-241) pill coordinates for all desktop tests!
-    LMFill(NSMakeRect(width - 301, 15, 89, 33), 0xeaf0f7, 8);
+    NSRect track = NSMakeRect(width-301,15,89,33);
+    LMFill(track,0xeaf0f7,8);
     CGFloat pillX = (vm == ViewColumns) ? (width - 299) : (vm == ViewGrid ? (width - 241) : (width - 269));
-    LMFill(NSMakeRect(pillX, 17, 27, 29), 0xffffff, 6);
+    LMFill(LMSegmentMarkRect(&viewMark,self,track,NSMakeRect(pillX,17,27,29)),0xffffff,6);
     glyph(Columns, width - 293, 23, vm == ViewColumns ? Blue : Muted);
     glyph(List, width - 263, 23, vm == ViewList ? Blue : Muted);
     glyph(Grid, width - 235, 23, vm == ViewGrid ? Blue : Muted);
@@ -1781,6 +1820,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
     stroke(p, Blue, 1.3);
 }
+
+#import "FilesList.inc"
 
 - (void)drawColumnView:(CGFloat)height
 {
@@ -1889,17 +1930,19 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     CGFloat w = [self bodyWidth];
     CGFloat contentTop = [self contentTop];
     BOOL gridView = (vm == ViewGrid);
-    CGFloat kindX = [self navigationWidth] + (w < 440 ? w : w*.53), dateX = [self navigationWidth] + (w < 540 ? w : w*.77);
-
+    NSArray *order = nil;
     if (!gridView) {
-        FilesSortKey sk = tab ? tab->sortKey : SortByName;
-        BOOL asc = tab ? tab->sortAscending : YES;
-        LMLabel(@"Name", [self navigationWidth] + 24, contentTop + 10, w * .40, 11, YES, sk == SortByName ? Ink : Muted);
-        if (sk == SortByName && !asc) [self drawSortIndicatorAtX:[self navigationWidth] + 62 y:contentTop + 13 ascending:NO];
-        if (w >= 440) LMLabel(@"Kind", kindX, contentTop + 10, w * .22, 11, YES, sk == SortByKind ? Ink : Muted);
-        if (sk == SortByKind) [self drawSortIndicatorAtX:kindX + 32 y:contentTop + 13 ascending:asc];
-        if (w >= 540) LMLabel(@"Date modified", dateX, contentTop + 10, w * .23 - 9, 11, YES, sk == SortByDate ? Ink : Muted);
-        if (sk == SortByDate) [self drawSortIndicatorAtX:dateX + 86 y:contentTop + 13 ascending:asc];
+        [self layoutList];
+        order = [listColumns visibleKeys];
+        BOOL sorted = tab->sortKey == SortByName;
+        LMLabel(@"Name", [self navigationWidth]+24,contentTop+10,[listColumns pinnedWidth]-32,11,YES,sorted ? Ink : Muted);
+        if (sorted) [self drawSortIndicatorAtX:[self navigationWidth]+62 y:contentTop+13 ascending:tab->sortAscending];
+        [self drawListFields:nil at:contentTop keys:order];
+        if ([listColumns limit] > 0) {
+            CGFloat area = w-[listColumns pinnedWidth]-LMSizeTarget, total = area+[listColumns limit];
+            CGFloat x = [self navigationWidth]+[listColumns pinnedWidth]+area*[listColumns offset]/total;
+            LMFill(NSMakeRect(x,contentTop+30,area*area/total,2),Blue,1);
+        }
         LMLine([self navigationWidth] + 14, contentTop + 32, [self navigationWidth] + w - 14, contentTop + 32, Border, 1);
     }
 
@@ -1969,11 +2012,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                         label = [NSString stringWithFormat:@"%@  —  %@", [node name], rel];
                     }
                 }
-                if (isCut && w < 440) LMLabel(@"Pending move", [self navigationWidth]+61, NSMinY(r)+22, w-71, 11, NO, Muted);
-                LMLabel(label, [self navigationWidth] + 61, NSMinY(r) + (isCut && w < 440 ? 2 : 11), kindX - [self navigationWidth] - 71, 13, active, labelColor);
+                CGFloat room = [listColumns pinnedWidth]-69;
+                if (isCut) LMLabel(@"Pending move", [self navigationWidth]+61, NSMinY(r)+22, room, 11, NO, Muted);
+                LMLabel(label,[self navigationWidth]+61,NSMinY(r)+(isCut ? 2 : 11),room,13,active,labelColor);
             }
-            if (w >= 440) LMLabel(isCut ? @"Pending move" : kind(node), kindX, NSMinY(r) + 12, dateX - kindX - 6, 12, NO, Muted);
-            if (w >= 540) LMLabel(formatDate(node, NO), dateX, NSMinY(r) + 12, [self navigationWidth] + w - dateX - 12, 12, NO, Muted);
+            [self drawListFields:node at:NSMinY(r) keys:order];
         }
     }
     [NSGraphicsContext restoreGraphicsState];
@@ -2088,7 +2131,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
     CGFloat rowY = y + 84;
     LMLabel(@"Modified", x + inset, rowY, 78, 12, NO, Muted);
-    LMLabel(formatDate(inspected, YES), x + 100, rowY, Preview - 114, 12, NO, Ink);
+    LMLabel(modifiedDate(inspected,!showTime,showTime), x + 100, rowY, Preview - 114, 12, NO, Ink);
     rowY += 23;
 
     LMLabel(@"Size", x + inset, rowY, 78, 12, NO, Muted);
@@ -2195,6 +2238,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if ([statusMessage length]) {
         rightText = statusMessage;
         rightColor = Blue;
+    } else if (failedPath) {
+        rightText = @"Folder unavailable · Go → Retry Opening Folder";
+        rightColor = Blue;
     } else {
         rightText = [NSString stringWithFormat:@"%lu %@", (unsigned long)[items count], [items count] == 1 ? @"item" : @"items"];
         NSUInteger selCount = [[collection selectedKeys] count] ? [[collection selectedKeys] count] : (selection ? 1 : 0);
@@ -2220,7 +2266,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self drawToolbar:w];
     [self drawTabBar:w];
     [self drawItems:h];
-    [self drawInspector:w height:h];
+    [self drawInspector:w+Preview-[self inspectorWidth] height:h];
     [self drawFooter:w height:h];
     if (renamingPath && !NSIsEmptyRect(renamingRect)) {
         LMFill(renamingRect, 0xffffff, 5);
@@ -2325,6 +2371,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)mouseUp:(NSEvent *)event
 {
+    if (resizingColumn) {
+        resizingColumn = nil;
+        [self saveList];
+        return;
+    }
     if (dragFavorite) {
         NSString *path = [dragFavorite autorelease]; dragFavorite = nil;
         NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
@@ -2472,7 +2523,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
 
     // 5. Inspector clicks
-    if ([self inspectorWidth] && p.x >= w - Preview) {
+    if ([self inspectorWidth] && p.x >= w - [self inspectorWidth]) {
+        if ([inspectorMotion isRunning]) {
+            if (!(NSWidth([self bounds]) >= 875 ? inspectorVisible : compactInspector)) return;
+            w += Preview-[self inspectorWidth];
+        }
         if ([[collection selectedKeys] count] <= 1) {
             NSRect qlRect = [self inspectorQuickLookRect:w height:h];
             if (NSPointInRect(p, qlRect)) {
@@ -2498,12 +2553,20 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
     // List header click -> sort
     if (vm == ViewList && p.y >= top && p.y < top + 34) {
-        CGFloat bw = [self bodyWidth];
-        CGFloat kindX = [self navigationWidth] + (bw < 440 ? bw : bw*.53), dateX = [self navigationWidth] + (bw < 540 ? bw : bw*.77);
-        FilesSortKey clickedKey = SortByName;
-        if (p.x >= dateX) clickedKey = SortByDate;
-        else if (p.x >= kindX) clickedKey = SortByKind;
-        [self applySortKey:clickedKey toggleIfSame:YES];
+        [self layoutList];
+        for (NSString *key in [listColumns visibleKeys]) {
+            CGFloat edge = [listColumns originForKey:key]+[listColumns columnWidth:key];
+            if (edge >= [listColumns pinnedWidth] && fabs(p.x-[self navigationWidth]-edge) <= LMSizeDividerHit/2) {
+                // Keep the preceding columns still while the divider tracks the pointer.
+                if (![key isEqual:@"name"]) [listColumns setWidth:[listColumns pinnedWidth] forKey:@"name"];
+                resizingColumn = key;
+                resizeWidth = [listColumns columnWidth:key];
+                resizeX = p.x;
+                return;
+            }
+        }
+        NSString *key = [self listKeyAt:p.x];
+        if (key) [self applySortKey:[listKeys() indexOfObject:key] toggleIfSame:YES];
         return;
     }
 
@@ -2589,6 +2652,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [contextTargetPath release];
     contextTargetPath = nil;
 
+    if (!keyboard && vm == ViewList && p.x >= [self navigationWidth] &&
+        p.x < [self navigationWidth]+[self bodyWidth] && p.y >= top && p.y < top+34) {
+        [self layoutList];
+        return [self listMenuFor:[self listKeyAt:p.x] ?: @"name"];
+    }
     NSMenu *entries = [[[NSMenu alloc] initWithTitle:@"Files"] autorelease];
     [entries setAutoenablesItems:NO];
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesContextMenu: open");
@@ -2819,6 +2887,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)mouseDragged:(NSEvent *)event
 {
+    if (resizingColumn) {
+        CGFloat x = [self convertPoint:[event locationInWindow] fromView:nil].x;
+        [listColumns setWidth:MAX(2*LMSizeTarget,resizeWidth+x-resizeX) forKey:resizingColumn];
+        [self layoutList];
+        [self setNeedsDisplay:YES];
+        return;
+    }
     if (dragFavorite) {
         NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
         if (hypot(p.x-dragStart.x,p.y-dragStart.y) < LMDragThreshold && !reordering) return;
@@ -3123,6 +3198,21 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (!tab) return;
     CGFloat top = [self contentTop];
 
+    if (tab->viewMode == ViewList && (([event modifierFlags] & NSShiftKeyMask) || fabs([event deltaX]) > fabs([event deltaY]))) {
+        [self layoutList];
+        if ([listColumns limit] > 0) {
+            BOOL horizontal = fabs([event deltaX]) > 0;
+            CGFloat delta = 24*(horizontal ? [event deltaX] : [event deltaY]);
+            if ([event respondsToSelector:@selector(lumenSurfaceDeltaX)]) {
+                delta = [event lumenIsMouseWheel] ? LMScrollWheelStep*(horizontal ? [event lumenDetentsX] : [event lumenDetentsY]) :
+                    (horizontal ? [event lumenSurfaceDeltaX] : [event lumenSurfaceDeltaY]);
+            }
+            [listColumns scrollBy:-delta];
+            [self setNeedsDisplay:YES];
+            return;
+        }
+    }
+
     if (tab->viewMode == ViewColumns) {
         NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
         NSArray *colPaths = [self columnPaths];
@@ -3188,13 +3278,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)toggleInspector:(id)sender
 {
-    if (NSWidth([self bounds]) < 875) {
-        compactInspector = !compactInspector;
-        [self setNeedsDisplay:YES];
-        return;
-    }
-    inspectorVisible = !inspectorVisible;
-    [self ensureColumnVisible];
+    BOOL wide = NSWidth([self bounds]) >= 875;
+    if (wide) inspectorVisible = !inspectorVisible;
+    else compactInspector = !compactInspector;
+    [inspectorMotion setExpanded:wide ? inspectorVisible : compactInspector animated:YES];
+    if (!wide) return;
     [self persistState];
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesInspector: %@", inspectorVisible ? @"shown" : @"hidden");
@@ -3215,13 +3303,17 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self refresh];
     [self revealFocus];
     [self persistState];
+    LMAnnounce(self,[self accessibilityLabel]);
 }
 
 - (void)setSortMode:(id)sender
 {
     NSInteger tag = [sender tag];
-    FilesSortKey key = (tag == 1) ? SortByKind : (tag == 2 ? SortByDate : SortByName);
+    if (tag < 0 || tag > SortByGroup) return;
+    FilesSortKey key = (FilesSortKey)tag;
     [self applySortKey:key toggleIfSame:YES];
+    [listColumns reveal:[listKeys() objectAtIndex:key]];
+    [[self window] makeFirstResponder:self];
 }
 
 - (void)searchFolder:(id)sender
@@ -3494,7 +3586,6 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     FilesViewMode vm = tab ? tab->viewMode : ViewList;
     NSString *nodeReal = [[node path] stringByResolvingSymlinksInPath];
     CGFloat top = [self contentTop];
-    CGFloat bw = [self bodyWidth];
 
     if (vm == ViewColumns) {
         CGFloat colW = [self columnWidth];
@@ -3528,8 +3619,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (vm == ViewGrid) {
         return NSMakeRect(NSMinX(r) + 4, NSMinY(r) + 73, MAX(80, NSWidth(r) - 8), 24);
     }
-    CGFloat kindX = [self navigationWidth] + bw * .53;
-    return NSMakeRect([self navigationWidth] + 57, NSMinY(r) + 8, MAX(120, kindX - [self navigationWidth] - 69), 25);
+    [self layoutList];
+    CGFloat kindX = [self navigationWidth] + [listColumns pinnedWidth];
+    return NSMakeRect([self navigationWidth] + 57, NSMinY(r) + 8, MAX(48, kindX - [self navigationWidth] - 69), 25);
 }
 
 - (void)beginRenameSelected:(id)sender
@@ -3862,9 +3954,15 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         BOOL redo = sel_isEqual(action,@selector(redoFiles:));
         NSArray *batch = [(redo ? redoBatches : undoBatches) lastObject];
         NSString *title = redo ? @"Redo" : @"Undo";
-        if ([batch count]) title = [title stringByAppendingFormat:@" %@ %lu %@",
-            ((FilesTransfer *)[batch firstObject])->operation == FilesRestore ? @"Trash" : @"Change",
-            (unsigned long)[batch count],[batch count] == 1 ? @"Item" : @"Items"];
+        if ([batch count]) {
+            FilesOperation op = ((FilesTransfer *)[batch firstObject])->originalOperation;
+            NSString *verb = op == FilesCopy ? @"Copy" : op == FilesMove ? @"Move"
+                : op == FilesTrash ? @"Trash" : @"Restore";
+            for (FilesTransfer *item in batch)
+                if (item->originalOperation != op) { verb = @"Transfer"; break; }
+            title = [title stringByAppendingFormat:@" %@ %lu %@",verb,
+                (unsigned long)[batch count],[batch count] == 1 ? @"Item" : @"Items"];
+        }
         [item setTitle:title];
         return [batch count] && ![FilesActivity shared]->registration && ![[[self window] firstResponder] isKindOfClass:[NSTextView class]];
     }
@@ -3926,7 +4024,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [item setState:([item tag] == (NSInteger)vm) ? NSOnState : NSOffState];
     }
     if (sel_isEqual(action, @selector(toggleInspector:))) {
-        [item setTitle:inspectorVisible ? @"Hide Inspector" : @"Show Inspector"];
+        [item setTitle:(NSWidth([self bounds]) >= 875 ? inspectorVisible : compactInspector) ? @"Hide Inspector" : @"Show Inspector"];
     }
     if (sel_isEqual(action, @selector(toggleTabBar:))) {
         [item setTitle:([self tabBarHeight] > 0) ? @"Hide Tab Bar" : @"Show Tab Bar"];
@@ -3949,8 +4047,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)installCommands
 {
     NSMenu *main = [[[NSMenu alloc] initWithTitle:@"GWorkspace"] autorelease];
-    // Preserve top-level order (GWorkspace, File, View, Go) for global menu bar tests!
-    for (NSString *name in [NSArray arrayWithObjects:@"GWorkspace", @"File", @"View", @"Go", @"Edit", @"Window", nil]) {
+    for (NSString *name in [NSArray arrayWithObjects:@"GWorkspace", @"File", @"Edit", @"View", @"Go", @"Window", nil]) {
         NSMenu *menu = [[[NSMenu alloc] initWithTitle:name] autorelease];
         [[main addItemWithTitle:name action:NULL keyEquivalent:@""] setSubmenu:menu];
         if ([name isEqual:@"GWorkspace"]) {
@@ -3963,12 +4060,6 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         } else if ([name isEqual:@"Edit"]) {
             [menu addItemWithTitle:@"Undo" action:@selector(undoFiles:) keyEquivalent:@"z"];
             [menu addItemWithTitle:@"Redo" action:@selector(redoFiles:) keyEquivalent:@"Z"];
-        } else if ([name isEqual:@"File"]) {
-            [menu addItemWithTitle:@"New Folder" action:@selector(createNewFolder:) keyEquivalent:@"N"];
-            [menu addItemWithTitle:@"Open Selection" action:@selector(openSelected:) keyEquivalent:@"o"];
-            [menu addItemWithTitle:@"Quick Look" action:@selector(toggleQuickLook:) keyEquivalent:@"y"];
-            [menu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"t"];
-            [menu addItemWithTitle:@"Close Tab" action:@selector(closeTab:) keyEquivalent:@"w"];
             [menu addItem:[NSMenuItem separatorItem]];
             [menu addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
             [menu addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
@@ -3977,6 +4068,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [menu addItemWithTitle:@"Rename…" action:@selector(beginRenameSelected:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Copy Path" action:@selector(copyPath:) keyEquivalent:@"C"];
             [menu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+        } else if ([name isEqual:@"File"]) {
+            [menu addItemWithTitle:@"New Folder" action:@selector(createNewFolder:) keyEquivalent:@"N"];
+            [menu addItemWithTitle:@"Open Selection" action:@selector(openSelected:) keyEquivalent:@"o"];
+            [menu addItemWithTitle:@"Quick Look" action:@selector(toggleQuickLook:) keyEquivalent:@"y"];
+            [menu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"t"];
+            [menu addItemWithTitle:@"Close Tab" action:@selector(closeTab:) keyEquivalent:@"w"];
             [menu addItem:[NSMenuItem separatorItem]];
             [menu addItemWithTitle:@"Move to Trash" action:@selector(trashSelected:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Restore from Trash" action:@selector(restoreSelectedFromTrash:) keyEquivalent:@""];
@@ -3990,7 +4087,6 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [menu addItemWithTitle:@"Search This Folder" action:@selector(searchFolder:) keyEquivalent:@"f"];
             [menu addItemWithTitle:@"Search Subfolders" action:@selector(searchSubfolders:) keyEquivalent:@"F"];
         } else if ([name isEqual:@"View"]) {
-            // Keep As List (#1) and As Grid (#2) at exact top positions for desktop tests!
             [[menu addItemWithTitle:@"As List" action:@selector(setLayout:) keyEquivalent:@"1"] setTag:0];
             [[menu addItemWithTitle:@"As Grid" action:@selector(setLayout:) keyEquivalent:@"2"] setTag:1];
             [[menu addItemWithTitle:@"As Columns" action:@selector(setLayout:) keyEquivalent:@"3"] setTag:2];
@@ -4001,6 +4097,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [[menu addItemWithTitle:@"Sort by Kind" action:@selector(setSortMode:) keyEquivalent:@""] setTag:1];
             [[menu addItemWithTitle:@"Sort by Date" action:@selector(setSortMode:) keyEquivalent:@""] setTag:2];
             [menu addItem:[NSMenuItem separatorItem]];
+            id columns = [menu addItemWithTitle:@"List Columns…" action:@selector(chooseColumns:) keyEquivalent:@"l"];
+            [columns setKeyEquivalentModifierMask:NSCommandKeyMask|NSShiftKeyMask];
             [menu addItemWithTitle:@"Restore Previous Tabs" action:@selector(toggleRestoreTabs:) keyEquivalent:@""];
         } else {
             [menu addItemWithTitle:@"Retry Opening Folder" action:@selector(retryNavigation:) keyEquivalent:@""];
@@ -4054,7 +4152,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [NSApp terminate:self];
             return YES;
         }
-        if ([lower isEqual:@"l"]) { [self beginPathEdit:self]; return YES; }
+        if ([lower isEqual:@"l"]) { if (shifted) [self chooseColumns:self]; else [self beginPathEdit:self]; return YES; }
 
         if (editingText) {
             NSTextView *ed = (NSTextView *)firstResp;
@@ -4151,7 +4249,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [dragFavorite release]; dragFavorite = nil; reordering = NO;
             [self setNeedsDisplay:YES]; return;
         }
-        if (compactInspector) { compactInspector = NO; [self setNeedsDisplay:YES]; return; }
+        if (compactInspector) { [self toggleInspector:self]; return; }
         if (previewWindow && [previewWindow isVisible]) { [self quickLookClose]; return; }
         if (pathEditing) { [self endPathEditAndFocusSelf:YES]; return; }
         if (renamingPath) { [self endRenameAndFocusSelf:YES]; return; }

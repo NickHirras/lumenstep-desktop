@@ -189,6 +189,8 @@ print('Password and field editor expose no text, lengths or text events')
 
 keys('-k', 'Return')
 collection = wait_for(lambda: find(fixture, name='Samples', role=Role.LIST_BOX))
+progress = wait_for(lambda: find(fixture, name='Copy files', role=Role.PROGRESS_BAR))
+assert progress.get_description() == '2 of 5 complete'
 assert 'Selection' in collection.get_interfaces()
 assert [o.get_name() for o in children(collection)] == ['Sample A', 'Sample B', 'Sample C', 'Sample D']
 assert collection.get_child_count() == 4
@@ -280,3 +282,61 @@ assert select.select_child(table, 2)
 wait_for(lambda: has(table.get_child_at_index(2), State.FOCUSED))
 assert not has(city, State.SELECTED) and not select.select_all(table)
 print('Plain table row names, single selection, focus and secret cell isolation passed')
+
+# Use a real Files collection as well as the fixture. In particular, changing
+# selection through the bridge must not redirect the next keyboard command.
+files = subprocess.Popen(['bash', 'files/start'])
+
+
+def files_list():
+    for app in children(desktop):
+        if app.get_name() not in ('GWorkspace', 'Files'):
+            continue
+        return next((node for node in tree(app) if node.get_role() == Role.LIST_BOX
+                     and node.get_name().startswith('Studio, 8 items')), None)
+
+
+listing = wait_for(files_list)
+rows = [listing.get_child_at_index(i) for i in range(8)]
+assert all('/tmp/Studio' not in row.get_name() for row in rows)
+first, second, third = rows[:3]
+assert third.get_name().startswith('Notes, Folder, Date modified ')
+assert Atspi.Component.grab_focus(third)
+wait_for(lambda: has(third, State.FOCUSED))
+chooser = wait_for(lambda: find(listing, name='List Columns', role=Role.PUSH_BUTTON))
+assert Atspi.Action.do_action(chooser, 0)
+time.sleep(.25)
+capture('files-chooser')
+keys('-k', 'Home', '-k', 'Down', '-k', 'Down', '-k', 'Down', '-k', 'Return')
+time.sleep(.4)
+capture('files-permissions')
+wait_for(lambda: 'Permissions ' in third.get_name())
+assert Atspi.Component.grab_focus(third)
+wait_for(lambda: has(third, State.FOCUSED))
+assert select.clear_selection(listing)
+assert select.select_child(listing, 0)
+assert select.select_child(listing, 1)
+
+
+def pair_selected():
+    return (has(third, State.FOCUSED) and not has(third, State.SELECTED) and
+            has(first, State.SELECTED) and has(second, State.SELECTED) and
+            select.get_n_selected_children(listing) == 2)
+
+
+wait_for(pair_selected)
+keys('-M', 'ctrl', '-k', '2', '-m', 'ctrl')
+wait_for(lambda: third.get_role() == Role.ICON and pair_selected())
+assert third == listing.get_child_at_index(2)
+capture('files-grid')
+assert Atspi.Action.do_action(third, 0)
+wait_for(lambda: listing.get_name().startswith('Notes, 2 items,'))
+try:
+    assert not Atspi.Action.do_action(third, 0)
+except GLib.Error:  # libatk-bridge can drop the object as soon as the folder changes.
+    pass
+keys('-M', 'alt', '-k', 'Left', '-m', 'alt')
+wait_for(files_list)
+keys('-M', 'ctrl', '-k', 'q', '-m', 'ctrl')
+files.wait(timeout=5)
+print('Files selection, independent focus, grid identity, activation and Back passed')

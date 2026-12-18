@@ -306,10 +306,10 @@ test "$(header_marks /out/files.png "$X" "$bar")" = 1
 point "$((X+162))" "$bar"
 grim /out/hover.png
 # Dispatch an actual menu action through the panel and back to AppKit.
-click 258 18
-point 294 87
+click 301 18
+point 325 87
 grim /out/global-menu.png
-click 294 86
+click 325 86
 grim /out/grid.png
 test "$(convert /out/grid.png -format '%[hex:p{943,168}]' info:)" != "$(convert /out/files.png -format '%[hex:p{943,168}]' info:)"
 click 914 170

@@ -22,9 +22,9 @@
 - (NSString *)accessibilityLabel
 {
     FilesTab *tab = [self activeTab];
-    NSString *sort = tab->sortKey == SortByName ? @"name" : tab->sortKey == SortByKind ? @"kind" : @"date";
-    return [NSString stringWithFormat:@"%@, %lu items, sorted by %@ %@%@",
-        displayPathName([self currentPath]),(unsigned long)[items count],sort,
+    NSString *sort = [[listKeys() objectAtIndex:tab->sortKey] lowercaseString];
+    return [NSString stringWithFormat:@"%@, %lu %@, sorted by %@ %@%@",
+        displayPathName([self currentPath]),(unsigned long)[items count],[items count] == 1 ? @"item" : @"items",sort,
         tab->sortAscending ? @"ascending" : @"descending",
         statusMessage ? [@", " stringByAppendingString:statusMessage] : @""];
 }
@@ -33,8 +33,17 @@
 {
     if (i >= [items count]) return nil;
     FSNode *node = [items objectAtIndex:i];
-    return [NSString stringWithFormat:@"%@, %@%@",displayNodeName(node),kind(node),
-        [self isPathCut:[node path]] ? @", pending move" : @""];
+    NSMutableString *label = [NSMutableString stringWithString:displayNodeName(node)];
+    if ([self activeTab]->viewMode == ViewList) {
+        for (NSString *key in [listColumns visibleKeys]) {
+            if ([key isEqual:@"name"]) continue;
+            NSString *value = listValue(node,[listKeys() indexOfObject:key],showTime);
+            if ([key isEqual:@"kind"]) [label appendFormat:@", %@",value];
+            else [label appendFormat:@", %@ %@",listTitle(key),value];
+        }
+    } else [label appendFormat:@", %@",kind(node)];
+    if ([self isPathCut:[node path]]) [label appendString:@", pending move"];
+    return label;
 }
 - (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i
 {
@@ -47,9 +56,8 @@
 - (BOOL)lumenAccessibilityIsGrid { return [self activeTab]->viewMode == ViewGrid; }
 - (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes
 {
-    if ([LMReview activeIn:[self window]] || ![collection setIndexes:indexes]) return NO;
+    if ([LMReview activeIn:[self window]] || ![collection replaceSelection:indexes]) return NO;
     [self syncSelection];
-    if ([indexes count]) [self revealFocus];
     return YES;
 }
 - (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i

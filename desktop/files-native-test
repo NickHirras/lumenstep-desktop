@@ -20,6 +20,12 @@ echo up >&3; sleep .3
 expect_active GWorkspace
 click 320 310
 grep -Fq 'Files: Projects, 1 items' /out/Files.log
+# The compositor must pass these chords to Files instead of moving its window.
+for step in Left:Studio Right:Projects Up:Studio; do
+    wtype -M alt -k "${step%:*}" -m alt
+    sleep .35
+    grep 'items, query <>' /out/Files.log | tail -1 | grep -Fq "Files: ${step#*:},"
+done
 click 320 279
 click 1223 199
 wtype -s 250 -d 85 'afterglow'
@@ -33,8 +39,8 @@ wlrctl toplevel list state:active | grep -q '^GWorkspace: Field Notes.rtf'
 grim /out/native-rtf.png
 wlrctl toplevel close state:active
 sleep .7
-menu_heading 258 174
-click 294 86
+menu_heading 301 212
+click 325 86
 grep -Fq 'FilesView: grid' /out/Files.log
 grim /out/native-files-grid.png
 click 301 204

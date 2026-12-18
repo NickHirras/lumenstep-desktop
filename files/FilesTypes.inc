@@ -68,7 +68,7 @@ typedef enum {
 typedef enum {
     SortByName = 0,
     SortByKind = 1,
-    SortByDate = 2
+    SortByDate = 2, SortBySize, SortByPermissions, SortByOwner, SortByGroup
 } FilesSortKey;
 
 typedef enum {
@@ -227,14 +227,59 @@ static void nodeIcon(FSNode *node, CGFloat x, CGFloat y, CGFloat size)
     LMDrawFileIcon((LMIcon)nodeGlyph(node), NSMakeRect(x,y,size,size));
 }
 
-static NSString *formatDate(FSNode *node, BOOL full)
+static NSArray *listKeys(void)
+{
+    static NSArray *keys;
+    if (!keys) keys = [[NSArray alloc] initWithObjects:@"name",@"kind",@"modified",@"size",@"permissions",@"owner",@"group",nil];
+    return keys;
+}
+
+static NSString *listTitle(NSString *key)
+{
+    static NSArray *titles;
+    if (!titles) titles = [[NSArray alloc] initWithObjects:@"Name",@"Kind",@"Date modified",@"Size",@"Permissions",@"Owner",@"Group",nil];
+    return [titles objectAtIndex:[listKeys() indexOfObject:key]];
+}
+
+static NSString *modifiedDate(FSNode *node, BOOL full, BOOL time)
 {
     NSDate *date = [node modificationDate];
     if (!date) return @"—";
-    NSDateFormatter *formatter=[[[NSDateFormatter alloc] init] autorelease];
-    [formatter setLocale:[[[NSLocale alloc] initWithLocaleIdentifier:@"en_US"] autorelease]];
-    [formatter setDateFormat:full ? @"MMMM d, yyyy" : @"MMM d, yyyy"];
-    return [formatter stringFromDate:date];
+    static NSDateFormatter *formats[4];
+    int i = (full ? 2 : 0) + (time ? 1 : 0);
+    if (!formats[i]) {
+        formats[i] = [NSDateFormatter new];
+        [formats[i] setLocale:[NSLocale currentLocale]];
+        [formats[i] setDateStyle:full ? NSDateFormatterLongStyle : NSDateFormatterMediumStyle];
+        [formats[i] setTimeStyle:time ? NSDateFormatterShortStyle : NSDateFormatterNoStyle];
+    }
+    return [formats[i] stringFromDate:date];
+}
+static NSString *formatDate(FSNode *node, BOOL full) { return modifiedDate(node,full,NO); }
+
+static NSString *modeText(unsigned long mode)
+{
+    char text[] = "rwxrwxrwx";
+    for (int i=0; i<9; i++) if (!(mode & (0400 >> i))) text[i] = '-';
+    if (mode & 04000) text[2] = mode & 0100 ? 's' : 'S';
+    if (mode & 02000) text[5] = mode & 0010 ? 's' : 'S';
+    if (mode & 01000) text[8] = mode & 0001 ? 't' : 'T';
+    return [NSString stringWithFormat:@"%s  %04lo",text,mode & 07777];
+}
+
+static NSString *listValue(FSNode *node, FilesSortKey field, BOOL time)
+{
+    switch (field) {
+        case SortByName: return displayNodeName(node);
+        case SortByKind: return kind(node);
+        case SortByDate: return modifiedDate(node,NO,time);
+        case SortBySize: return [node isDirectory] ? @"—" :
+            ([[node sizeDescription] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @"—");
+        case SortByPermissions: return modeText([node permissions]);
+        case SortByOwner: return [node owner] ?: [[node ownerId] stringValue] ?: @"—";
+        case SortByGroup: return [node group] ?: [[node groupId] stringValue] ?: @"—";
+    }
+    return @"—";
 }
 
 static NSString *formatPermissions(FSNode *node)
@@ -308,6 +353,13 @@ static NSInteger compareNodes(id left, id right, void *ctx)
         NSDate *ld = [left modificationDate];
         NSDate *rd = [right modificationDate];
         if (ld && rd) res = [ld compare:rd];
+    } else if (key == SortBySize || key == SortByPermissions) {
+        FSNode *a = left, *b = right;
+        unsigned long long l = key == SortBySize ? ([a isDirectory] ? 0 : [a fileSize]) : [a permissions] & 07777;
+        unsigned long long r = key == SortBySize ? ([b isDirectory] ? 0 : [b fileSize]) : [b permissions] & 07777;
+        res = l < r ? NSOrderedAscending : l > r ? NSOrderedDescending : NSOrderedSame;
+    } else if (key == SortByOwner || key == SortByGroup) {
+        res = [listValue(left,key,NO) localizedCaseInsensitiveCompare:listValue(right,key,NO)];
     }
     if (res == NSOrderedSame) {
         res = [displayNodeName(left) localizedCaseInsensitiveCompare:displayNodeName(right)];

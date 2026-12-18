@@ -166,7 +166,7 @@ Keep a **36-unit panel per output**. All panels follow keyboard focus. The leadi
 | --- | --- | --- |
 | Desktop, no app | ✦ **LumenStep** | One system menu button |
 | Mail | ✦ **Mail** · File · Edit · Message · Window | Star opens the system menu. Mail opens Reading Settings…, Accounts… and Quit Mail |
-| Files | ✦ **Files** · File · View · Go | Star opens the system menu. Files opens Quit Files |
+| Files | ✦ **Files** · File · Edit · View · Go · Window | Star opens the system menu. Files opens Quit Files |
 | App without a usable app menu | ✦ **Example** · File · Edit · View | Star and name form one system menu button. Keep any remaining exports. Drop a disabled name placeholder |
 | App without exports | ✦ **Firefox** | Star and name open the system menu. App commands stay in the client |
 

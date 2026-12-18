@@ -22,6 +22,9 @@
 int main(void)
 {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    assert([modeText(04755) isEqual:@"rwsr-xr-x  4755"]);
+    assert([modeText(02640) isEqual:@"rw-r-S---  2640"]);
+    assert([modeText(01777) isEqual:@"rwxrwxrwt  1777"]);
     char local[] = "/tmp/files-XXXXXX", remote[] = "/dev/shm/files-XXXXXX";
     assert(installedSession() && mkdtemp(local) && mkdtemp(remote));
     struct stat a,b;

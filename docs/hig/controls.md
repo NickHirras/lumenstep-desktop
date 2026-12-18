@@ -21,6 +21,17 @@ Center the visual mark inside the larger target. Use 20-unit checkbox and radio 
 | Set a bounded value | Slider plus an editable numeric value with unit, range and step | Arrows change one step. Home and End reach bounds. Enter an exact value without dragging |
 | Show work in progress | Labeled progress bar in the operation's own row. Use a stationary activity symbol with reduced motion | Show activity after 300 ms. Switch to completed and total units when known. Announce milestones, failure and completion, never every tick |
 
+### Progress that shows what is known
+
+Use [LMProgress](../../kit/LumenProgress.h) with a persistent operation name and a count in the unit being measured. Use a 4-unit rounded track inside a 12-unit frame. Reserve 4 units between the confirmed fill and a small traveling wave, at most 64 units wide. The wave completes one cycle per second. A dot marks the goal. In a dense row, keep the exact count and use a flat track if there is no room for the wave. An enlarged presentation can increase thickness and frame height together.
+
+* **Measured work.** Fill only the confirmed fraction. The leading edge approaches new values with the shared 180 ms critically damped spring. Cap it at the reported value. Snap to a corrected lower count or a new total. Place the wave immediately beyond the fill only while the next unit is being processed. A stalled count stays still even when the wave moves.
+* **Unknown total.** Center a single wave on the empty track. Omit the goal dot and percentage. Switch to the measured fraction when the total becomes available. Never move a solid bar back and forth across the whole row.
+* **Paused, awaiting a decision or canceling.** Stop the wave and name the state. Inactive windows and reduced motion show a stationary detail and update quantities immediately. Stop requesting frames when hidden.
+* **Finished.** Replace the indicator with the outcome. A failure, skip or uncertain result earns no progress. Put unresolved items first, keep the reason and next action available, and remove Cancel. Follow [partial completion](workflows.md#jobs-and-partial-completion).
+
+**Acceptance.** Start with an unknown total, confirm two of three items, pause for a collision, then fail the third. The fill never exceeds two thirds, the unresolved item is first and the result stays available. Repeat with reduced motion and verify the same count through AT-SPI.
+
 **Keypads.** For repeated entry, distinguish number, function and operator groups through alignment, face shape and tone. Use 16-unit corners for key faces and fully rounded ends for the operator column. Keep the entire rectangular slot active. Reserve the strongest fill for the commit key. Use a single 52/64 semibold display value where space permits, fitting long results before truncating the leading end. Keep the full value available to Copy and accessibility. A compact bank exchange uses the [working-mode transition](README.md#one-action-one-moving-detail). Only the destination bank accepts commands.
 
 **Continuous edits.** Bind the gesture to its starting document, object, revision and value. Preview live without writing intermediate values to the document. Release or confirm to commit one undo step. Group key repeats until key-up. Escape, loss of the target or canceled capture restores the initial preview. Discard stale preview renders. Expose value, unit, limits and increment actions through AT-SPI.
@@ -79,6 +90,10 @@ Lists, trees, tables and grids have one Tab stop per collection. Track focused I
 | Return | Enter the focused item. Open a document, enter a folder or show the items in a calendar cell. Escape leaves the nested control. Back restores the originating collection |
 | Tree arrows | Toward children expands a branch, then enters its first child. Toward the parent collapses or goes up |
 | Column header | Activate to sort, activate again to reverse. Announce the direction. Preserve equal rows in stable order. Offer resizing from the keyboard |
+
+**Configurable tables.** Pin the identity column at the leading edge. Offer the same chooser on secondary click of a heading and through **View → List Columns…** (`Ctrl+Shift+L`). Include visibility, sort, move, width and Restore Default Columns. Use stable field IDs. Drag a divider directly or use Narrow and Widen on the chosen header. When the list narrows, scroll the remaining columns together with their headers. Keep the pinned name visible. Save the user's order, widths and date detail across windows and launches. Never reset them on a resize. Include enabled fields in accessible row descriptions.
+
+**Acceptance.** In Files, enable permissions and time, sort by permissions, move and resize a column, narrow the window, then reopen. Verify the same fields, order, width and sort, the same keyboard access and a working reset. A field visibility change leaves the selection intact.
 
 Use 36-unit compact rows at default scale, expanding for text and touch. Double-click to open an item in a library. A single click in a list with a reader updates its preview without moving focus. Keep stable identities through sorting, paging, changes from another client and grid reflow. Retain the focused item's viewport offset when possible. On removal choose the next surviving sibling, then previous. Keep other selected siblings. Never retarget an operation already in progress. Enter on a focused cell containing several appointments opens its agenda. Expose the date and count. When the grid cannot fit accessible targets, show the agenda for that date with the same occurrence focused.
 

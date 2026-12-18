@@ -33,6 +33,64 @@ native_launch() {
     sleep .65
 }
 
+# A fresh profile keeps these global list preferences independent of the
+# ordinary tab and Favorites migration tests.
+if [[ -n ${LUMEN_COLUMNS_TEST:-} ]]; then
+    test "$LUMEN_SESSION_TEST" = 1
+    test "$LUMEN_PERSONAL" = 1
+    folder="$HOME/Documents"
+    printf 'work' >"$folder/Notes.md"
+    printf 'a longer file' >"$folder/Minutes.txt"
+    chmod 0750 "$folder/Notes.md"
+    prefs() { defaults read org.gnustep.GWorkspace LumenFilesListColumns; }
+    native_launch
+    sleep 1
+    point 819 252
+    echo rdown >&3; sleep .07; echo rup >&3; sleep .4
+    grim /out/header.png
+    click 893 463 # Include Time
+    prefs | grep -Fq 'time = 1'
+    for n in 3 4 5 6; do
+        wtype -M ctrl -M shift -k l -m shift -m ctrl
+        sleep .25
+        wtype -k Home
+        for ((i=1;i<n;i++)); do wtype -k Down; done
+        wtype -k Return
+        sleep .32
+    done
+    for field in size permissions owner group; do prefs | grep -q "$field"; done
+    point 1599 999
+    grim /out/overflow.png
+    wtype -M ctrl -k i -m ctrl
+    sleep .08
+    grim /out/inspector-motion.png
+    sleep .4
+    grim /out/details.png
+    click 1050 253 # Permissions
+    defaults read org.gnustep.GWorkspace LumenFilesSortKey | grep -q ' 4'
+    # Resize Kind by dragging its trailing edge.
+    point 755 252
+    echo down >&3; sleep .1
+    point 767 252
+    echo up >&3; sleep .35
+    prefs | grep -q 'kind = 124'
+    click 407 204
+    sleep 1
+    native_launch
+    sleep .8
+    prefs | grep -q 'kind = 124'
+    defaults read org.gnustep.GWorkspace LumenFilesSortKey | grep -q ' 4'
+    grim /out/restarted.png
+    wtype -M ctrl -M shift -k l -m shift -m ctrl
+    sleep .3
+    wtype -k End -k Return
+    sleep .4
+    prefs | grep -Fq 'time = 0'
+    if prefs | grep -q permissions; then exit 1; fi
+    echo 'Verified list metadata, time, width, sort, persistence and reset' >/out/passed
+    exit 0
+fi
+
 # A separate disposable profile exercises migration independently of the tab
 # restoration preferences below.
 if [[ -n ${LUMEN_FAVORITES_TEST:-} ]]; then
@@ -68,6 +126,11 @@ assert paths == expected, (paths, expected)' "$docs" "$@"
     point 1599 999
     grim /out/migrated.png
     custom=(/Projects/Fieldwork /Archive/Fieldwork /Offline)
+    check_favorites '' /Projects /Assets /Notes "${custom[@]}"
+    click 320 489
+    sleep 3.4
+    grim /out/unavailable.png
+    grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 2 items'
     check_favorites '' /Projects /Assets /Notes "${custom[@]}"
     click 320 310
     wtype -M ctrl -k d -m ctrl

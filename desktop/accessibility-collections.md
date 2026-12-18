@@ -43,4 +43,7 @@ sorts, custom drawing or activation.
 
 Run `bash desktop/accessibility-test` for the private Wayland, AT-SPI and Orca
 walkthrough. The [fixture](accessibility-test.m) includes a mixed list and
-search field, grid reflow, 10,000 items and an ordinary native table.
+search field, grid reflow, 10,000 items, a progress bar and an ordinary native table.
+The same run checks [Files](../files/FilesCollection.inc) with real folder rows,
+configurable metadata, keyboard focus independent of selection, activation,
+stale handles and navigation back to the original folder.

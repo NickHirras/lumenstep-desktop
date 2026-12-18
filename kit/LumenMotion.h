@@ -166,6 +166,26 @@ static inline void LMRequestFrame(NSView *view, NSTimeInterval *requested) {
     [loop addTimer:timer forMode:mode];
 }
 
+// For a custom segmented control. Draw behind the stationary glyphs. Supply
+// track-local coordinates so moving the control never stretches the marker.
+typedef struct {
+    LMMarkSpring spring;
+    NSTimeInterval requested;
+    CGFloat previousWidth;
+} LMSegmentMark;
+
+static inline NSRect LMSegmentMarkRect(LMSegmentMark *mark, NSView *view,
+                                       NSRect track, NSRect target) {
+    NSTimeInterval now = LMMotionNow();
+    BOOL snap = mark->previousWidth != NSWidth(track) || LMReducedMotion();
+    mark->previousWidth = NSWidth(track);
+    LMMarkEdges(&mark->spring,NSMinX(target)-NSMinX(track),NSMaxX(target)-NSMinX(track),now,snap);
+    if (mark->spring.left.end || mark->spring.right.end) LMRequestFrame(view,&mark->requested);
+    CGFloat left = MAX(0,round(mark->spring.left.value));
+    CGFloat right = MIN(NSWidth(track),round(mark->spring.right.value));
+    return NSMakeRect(NSMinX(track)+left,NSMinY(target),MAX(0,right-left),NSHeight(target));
+}
+
 typedef struct {
     LMMotion wash, press;
     LMSpring thumb;

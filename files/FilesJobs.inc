@@ -53,7 +53,12 @@
         NSUInteger index = [[collection keys] indexOfObject:path];
         if (index != NSNotFound) [indexes addIndex:index];
     }
-    if ([indexes count]) [self lumenAccessibilitySetSelection:indexes];
+    // A completed transfer reveals its results. Assistive selection-only
+    // requests use a separate path that leaves keyboard focus unchanged.
+    if ([indexes count] && ![LMReview activeIn:[self window]] && [collection setIndexes:indexes]) {
+        [self syncSelection];
+        [self revealFocus];
+    }
     [self showStatus:job->summary];
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesActivity: %@",job->summary);
     if (failed) [job show:self];
@@ -64,6 +69,7 @@
     FilesActivity *job = [FilesActivity shared];
     FilesTransfer *item = job->running;
     if (!item || job->owner != self) return;
+    job->awaitingChoice = NO;
     if ([sheet choseSave]) {
         if (![job->reviewedStamp isEqual:fileStamp(item->target,NO)] ||
             fileStamp(job->alternative,YES)) {
@@ -93,7 +99,13 @@
             describeFile(item->source),describeFile(item->target),[job->alternative lastPathComponent]];
         LMReview *sheet = [LMReview presentIn:[self window] header:[self toolbarHeight] title:@"That name is already in use"
             explanation:message confirm:@"Skip" target:self action:@selector(resolveCollision:)];
-        if (sheet) { [sheet offerSafeDefault:@"Keep Both"]; [[[self window] contentView] setNeedsDisplay:YES]; return; }
+        if (sheet) {
+            job->awaitingChoice = YES;
+            [job update];
+            [sheet offerSafeDefault:@"Keep Both"];
+            [[[self window] contentView] setNeedsDisplay:YES];
+            return;
+        }
     }
     if ([failure length]) {
         item->reason = [failure copy];

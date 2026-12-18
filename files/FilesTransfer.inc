@@ -62,14 +62,19 @@ static NSString *describeFile(NSString *path)
     NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
     NSString *type = [[a fileType] isEqual:NSFileTypeDirectory] ? @"Folder" :
         [[a fileType] isEqual:NSFileTypeSymbolicLink] ? @"Link" : @"File";
-    return [NSString stringWithFormat:@"%@\n%@ · %@ · %@",path,type,formatByteSize([a fileSize]),[a fileModificationDate]];
+    if (!a) return [path stringByAppendingString:@"\nUnavailable"];
+    NSDateFormatter *date = [[[NSDateFormatter alloc] init] autorelease];
+    [date setDateStyle:NSDateFormatterMediumStyle];
+    [date setTimeStyle:NSDateFormatterMediumStyle];
+    return [NSString stringWithFormat:@"%@\n%@ · %@ · %@",path,type,formatByteSize([a fileSize]),
+        [date stringFromDate:[a fileModificationDate]] ?: @"Unknown modification time"];
 }
 
 typedef enum { FilesCopy, FilesMove, FilesTrash, FilesRestore, FilesDelete } FilesOperation;
 
 @interface FilesTransfer : NSObject {
 @public
-    FilesOperation operation;
+    FilesOperation operation, originalOperation;
     NSString *source, *target, *revision, *destinationID, *committed, *reason;
     BOOL skipped, complete, collision, cloud, protectedSource, uncertain;
     GCancellable *cancel;
@@ -84,7 +89,7 @@ typedef enum { FilesCopy, FilesMove, FilesTrash, FilesRestore, FilesDelete } Fil
 + (instancetype)from:(NSString *)path to:(NSString *)destination operation:(FilesOperation)kind
 {
     FilesTransfer *item = [[[self alloc] init] autorelease];
-    item->operation = kind;
+    item->operation = item->originalOperation = kind;
     item->source = [path copy];
     item->target = [destination copy];
     item->revision = [fileStamp(path,NO) copy];
@@ -110,6 +115,7 @@ typedef enum { FilesCopy, FilesMove, FilesTrash, FilesRestore, FilesDelete } Fil
     BOOL trash = operation == FilesCopy || operation == FilesRestore;
     FilesTransfer *back = [FilesTransfer from:target to:trash ? nil : source
         operation:trash ? FilesTrash : operation == FilesTrash ? FilesRestore : FilesMove];
+    back->originalOperation = originalOperation;
     [back->revision release]; back->revision = [committed copy];
     return back;
 }

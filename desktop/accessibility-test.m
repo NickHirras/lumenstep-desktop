@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenAccessibleCollection.h"
+#import "../kit/LumenProgress.inc"
 
 // Just three visible items in a potentially large model. Never publish the
 // private identifiers. Real controls can coexist with the painted rows.
@@ -169,6 +170,9 @@
     }
     [table setDataSource:(id)self];
     [content addSubview:table];
+    LMProgress *progress = [[[LMProgress alloc] initWithFrame:NSMakeRect(24,120,320,10)] autorelease];
+    [progress setCompleted:2 total:5 label:@"Copy files"];
+    [content addSubview:progress];
     [window setContentView:content];
     [window setTitle:@"Collections"];
     [window makeFirstResponder:view];

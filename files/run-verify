@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 image=${LUMEN_DESKTOP_IMAGE:-localhost/lumen-desktop:latest}
-mkdir -p build/files/{native-verify,workflow,persist-verify,favorites,drag-out}
+mkdir -p build/files/{native-verify,workflow,persist-verify,favorites,columns,drag-out}
 
 podman run --rm --network=none \
   -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/build/files:/work/build/files" \
@@ -53,6 +53,9 @@ run_native files/verify-persist.sh build/files/persist-verify -e LUMEN_PERSONAL=
 
 echo "==> Running Favorites migration and restoration checks"
 run_native files/verify-persist.sh build/files/favorites -e LUMEN_PERSONAL=1 -e GSETTINGS_BACKEND=keyfile -e LUMEN_FAVORITES_TEST=1
+
+echo "==> Running list column customization checks"
+run_native files/verify-persist.sh build/files/columns -e LUMEN_PERSONAL=1 -e GSETTINGS_BACKEND=keyfile -e LUMEN_COLUMNS_TEST=1
 
 echo "==> Running exact desktop/drag-test"
 run_native "" build/files/drag-out -e LUMEN_DRAG_TEST=1

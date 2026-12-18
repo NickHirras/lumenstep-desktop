@@ -91,7 +91,18 @@ if command -v ffmpeg >/dev/null 2>&1; then
 
     # Open Quick Look on Sample Clip.mp4 via Space and verify live advancing frames
     xdotool windowfocus "$win" key space
-    vwin=$(timeout 8 xdotool search --sync --onlyvisible --name '^Sample Clip.mp4$' | head -1)
+    # A transient decoder window may disappear while xdotool walks the X
+    # tree. Retry just the lookup, then verify the same live preview below.
+    vwin=
+    for attempt in {1..40}; do
+        if candidate=$(xdotool search --onlyvisible --name '^Sample Clip[.]mp4$' 2>/dev/null | head -1) &&
+           xdotool getwindowname "$candidate" >/dev/null 2>&1; then
+            vwin=$candidate
+            break
+        fi
+        sleep .2
+    done
+    test -n "$vwin"
     test "$vwin" != "$win"
     sleep 0.7
     import -window "$vwin" video-frame1.png
@@ -179,6 +190,12 @@ echo 'dark 3465D8 0' >"$XDG_RUNTIME_DIR/next"
 mv "$XDG_RUNTIME_DIR/next" "$XDG_RUNTIME_DIR/lumen-appearance"
 xdotool key ctrl+1 sleep 1
 import -window "$win" compact-dark.png
+# The compact toolbar uses separate AppKit children. Verify they received
+# the live dark palette as well as the custom-painted collection.
+for region in 80x26+10+88 64x26+101+88; do
+    convert compact-dark.png -crop "$region" -colorspace Gray -format '%[fx:maxima]' info: |
+        awk '{exit !($1 > 0.65)}'
+done
 if grep -Ei 'exception|unrecognized selector' run.log; then
     echo "Objective-C exception in run.log" >&2
     exit 1

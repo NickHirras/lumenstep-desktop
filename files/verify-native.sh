@@ -72,11 +72,6 @@ native_launch() {
 test -z "${DISPLAY:-}"
 test ! -x /usr/bin/Xwayland
 
-menu_heading() {
-    local x=$1
-    if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then x=$2; fi
-    click "$x" 18
-}
 # --- Part 1: Exact existing desktop/files-native-test ---
 source /desktop/files-native-test
 if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi

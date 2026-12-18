@@ -582,6 +582,12 @@ static void layoutTransitions(void) {
     [group setExpanded:NO animated:YES];
     assert(![group isRunning] && [bank isHidden] && NSEqualRects([work frame],closed));
     assert(NSMinX([indicator frame])==0 && NSWidth([indicator frame])==100);
+    LMSegmentMark segment = {0};
+    NSRect strip = NSMakeRect(100,0,96,32), target = NSMakeRect(132,2,28,28);
+    assert(NSEqualRects(LMSegmentMarkRect(&segment,work,strip,target),target));
+    target.origin.x += 32;
+    assert(NSEqualRects(LMSegmentMarkRect(&segment,work,strip,target),target));
+    assert(!segment.spring.left.end && !segment.spring.right.end);
     LMValueMotion result = {0};
     LMValueChanged(&result,work);
     assert(LMValueOffset(&result,work)==0);

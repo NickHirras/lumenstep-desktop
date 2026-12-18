@@ -19,18 +19,23 @@ CONTAINER
         -v "$PWD:/src:ro" -v "$PWD/build/accessibility:/out" "$image" bash -ec '
         mkdir /tmp/test
         cd /tmp/test
-        cp -r /src/{Makefile,theme,kit,desktop,calculator,editor} .
+        cp -r /src/{Makefile,theme,kit,desktop,calculator,editor,files} .
         bash desktop/build-accessibility
         make -s build/Lumen.theme/Lumen
         bash calculator/build.sh
         bash editor/build.sh
-        gcc $(gnustep-config --objc-flags) -o build/SecureFixture desktop/accessibility-test.m $(gnustep-config --gui-libs)
+        bash files/compile
+        cp -r build/files/FilesDemo.bundle /opt/
+        mkdir -p /work/build
+        cp -r build/Lumen.theme /work/build/
+        chmod -R a+rX /opt/FilesDemo.bundle /work/build/Lumen.theme
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -o build/SecureFixture desktop/accessibility-test.m $(gnustep-config --gui-libs)
         chmod -R a+rX . /opt/LumenAccessibility.bundle
         runtime=$(mktemp -d)
         chown lumen "$runtime"
         runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" \
             WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH=/opt/lumen \
-            timeout 50 dbus-run-session -- /opt/lumen/labwc-native -C "$PWD/desktop/config" \
+            timeout 65 dbus-run-session -- /opt/lumen/labwc-native -C "$PWD/desktop/config" \
             -S "bash $PWD/desktop/accessibility-test"
         test -e "$runtime/passed"
         cp "$runtime"/*.png /out/'

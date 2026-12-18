@@ -182,10 +182,10 @@
             [name isEqual:@"Notes"] || [name isEqual:@"Documents"] ? Document :
             [name isEqual:@"Archive"] || [name isEqual:@"File System"] ? Archive : Folder;
         glyph(icon,21,y+7,active ? Blue : 0x55718d);
-        if (favorite && [names countForObject:name] > 1) {
+        if (favorite && ([failedPath isEqual:path] || [names countForObject:name] > 1)) {
             NSString *parent = [path stringByDeletingLastPathComponent];
             LMLabel(name,47,y,width-60,12,YES,active ? Blue : Ink);
-            LMLabel([self favoriteName:parent],47,y+15,width-60,11,NO,active ? Blue : Muted);
+            LMLabel([failedPath isEqual:path] ? @"Unavailable" : [self favoriteName:parent],47,y+15,width-60,11,NO,active ? Blue : Muted);
         } else if (remote && [name hasPrefix:@"Google Drive · "]) {
             LMLabel(@"Google Drive",47,y,width-56,12,YES,active ? 0x175da4 : Ink);
             LMLabel([name substringFromIndex:[@"Google Drive · " length]],47,y+15,width-56,10,NO,active ? 0x175da4 : Muted);

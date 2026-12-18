@@ -72,6 +72,9 @@
     FilesViewMode mode = [self activeTab]->viewMode;
     [modeButton configure:@"View and Search Options" label:mode == ViewList ? @"List ▾" :
         mode == ViewGrid ? @"Grid ▾" : @"Columns ▾" selected:NO palette:LMPaletteCurrent()];
+    [columnButton setHidden:mode != ViewList || (w < 875 && compactInspector)];
+    [columnButton setFrame:NSMakeRect([self navigationWidth]+[self bodyWidth]-LMSizeTarget,[self contentTop],LMSizeTarget,LMSizeTarget)];
+    [columnButton configure:@"List Columns" label:@"⋯" selected:NO palette:LMPaletteCurrent()];
     [searchField setHidden:narrow && pathEditing];
     CGFloat left = [self navigationWidth] ? [self navigationWidth]+100 : 182;
     [searchField setFrame:narrow ? NSMakeRect(left+25,70,MAX(56,w-left-58),21) : NSMakeRect(w-172,22,132,21)];
