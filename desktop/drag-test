@@ -98,9 +98,9 @@ grep -Eq 'catalog-loaded total=[0-9]{5,}' /out/Store.log
 point 1599 999
 grim /out/native-store.png
 native_launch GWorkspace
-click 90 347
+click 90 362
 grep -Fq 'Files: Assets, 2 items' /out/Files.log
-drag 338 332 1280 486 native-package-drag
+drag 338 346 1280 486 native-package-drag
 for _ in {1..60}; do
     if grep -q 'local-deb pkg=lumen-fieldwork ok=1' /out/Store.log; then break; fi
     sleep .2

@@ -519,10 +519,19 @@ static void reviewGeometry(void) {
         assert([sheet choseSave] == !escape && ![sheet confirmed]);
         assert(![LMReview activeIn:owner] && ![sheet performKeyEquivalent:event]);
     }
+    sheet = [LMReview presentIn:owner header:0 title:@"Update preview" explanation:text
+        confirm:nil target:contact action:@selector(reviewEnded:)];
+    [sheet offerSafeDefault:@"Apply"];
+    [sheet setTextScale:2 touch:YES rightToLeft:YES];
+    NSButton *done = (NSButton *)[owner firstResponder];
+    assert([[done title] isEqual:@"Done"] && [owner defaultButtonCell] == [done cell]);
+    assert(!NSIsEmptyRect([done visibleRect]));
+    [done performClick:nil];
+    assert(![sheet confirmed] && ![sheet choseSave] && ![LMReview activeIn:owner]);
     sheet = [LMReview presentIn:owner header:0 title:@"Close?" explanation:text
         confirm:@"Discard" target:contact action:@selector(reviewEnded:)];
     [owner close];
-    assert(![sheet superview] && contact->cancellations == 5);
+    assert(![sheet superview] && contact->cancellations == 6);
     [owner release];
     [contact release];
 }

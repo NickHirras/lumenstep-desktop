@@ -1430,7 +1430,7 @@ static const NSUInteger categoryCount = sizeof(categories)/sizeof(*categories);
     }
     replace(&pending,preview);
     LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
-        title:[preview title] explanation:body confirm:simulation ? @"Done" : verb target:self action:@selector(reviewed:)];
+        title:[preview title] explanation:body confirm:simulation ? nil : verb target:self action:@selector(reviewed:)];
     [sheet setTextScale:scale touch:NO rightToLeft:NO];
     if (!sheet) replace(&pending,nil);
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: preview-ready action=%@ target=%@",action,[preview targetName]);

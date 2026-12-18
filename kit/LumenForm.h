@@ -61,6 +61,8 @@
     LMMotion motion;
     NSTimer *timer;
 }
+// Pass nil for the confirmation verb to show a read-only preview. Done,
+// Return and Escape dismiss it with confirmed and choseSave both false.
 + (instancetype)presentIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
     explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector;
 + (instancetype)activeIn:(NSWindow *)owner;

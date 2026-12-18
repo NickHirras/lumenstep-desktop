@@ -389,15 +389,17 @@ static void LMAnnounce(NSView *view, NSString *text) {
     BOOL dark = LMIsDark();
     [heading setTextColor:LMRawColor(dark ? LMPaletteDarkInk : LMPaletteLightInk)];
     [explanation setTextColor:LMRawColor(dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary)];
-    NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
-    [style setAlignment:NSCenterTextAlignment];
-    NSDictionary *attributes = [NSDictionary dictionaryWithObjectsAndKeys:
-        style, NSParagraphStyleAttributeName,
-        [confirmButton font], NSFontAttributeName,
-        LMRawColor(safeDefault ? (dark ? LMPaletteDarkInk : LMPaletteLightInk)
-                               : (dark ? LMPaletteDarkDanger : LMPaletteLightDanger)), NSForegroundColorAttributeName, nil];
-    [confirmButton setAttributedTitle:[[[NSAttributedString alloc]
-        initWithString:[confirmButton title] attributes:attributes] autorelease]];
+    if (confirmButton) {
+        NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
+        [style setAlignment:NSCenterTextAlignment];
+        NSDictionary *attributes = [NSDictionary dictionaryWithObjectsAndKeys:
+            style, NSParagraphStyleAttributeName,
+            [confirmButton font], NSFontAttributeName,
+            LMRawColor(safeDefault ? (dark ? LMPaletteDarkInk : LMPaletteLightInk)
+                                   : (dark ? LMPaletteDarkDanger : LMPaletteLightDanger)), NSForegroundColorAttributeName, nil];
+        [confirmButton setAttributedTitle:[[[NSAttributedString alloc]
+            initWithString:[confirmButton title] attributes:attributes] autorelease]];
+    }
     [self setNeedsDisplay:YES];
     [panel setNeedsDisplay:YES];
     [cancelButton setNeedsDisplay:YES];
@@ -413,6 +415,12 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (CGFloat)arrangeActionsAt:(NSPoint)origin width:(CGFloat)width {
     CGFloat minimum = touch ? LMSizeTouchTarget : LMSizeTarget;
     CGFloat cancelWidth = MAX(minimum, ceil([[cancelButton cell] cellSize].width) + 2 * LMSpace3);
+    if (!confirmButton) {
+        CGFloat w = MIN(width, cancelWidth);
+        CGFloat h = MAX(minimum, LMTextHeight([cancelButton title], [cancelButton font], MAX(1, w - 2 * LMSpace3)) + LMSpace3);
+        [cancelButton setFrame:NSMakeRect(rtl ? origin.x : origin.x + width - w, origin.y, w, h)];
+        return h;
+    }
     CGFloat verbWidth = MAX(minimum, ceil([[confirmButton cell] cellSize].width) + 2 * LMSpace3);
     CGFloat saveWidth = saveButton ? MAX(minimum, ceil([[saveButton cell] cellSize].width) + 2 * LMSpace3) : 0;
     BOOL stacked = cancelWidth + verbWidth + LMSpace2 + (saveButton ? saveWidth + LMSpace2 : 0) > width;
@@ -454,7 +462,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     NSResponder *focus = [[self window] firstResponder];
     if ([cancelButton superview] != container) {
         if (saveButton) [container addSubview:saveButton];
-        [container addSubview:confirmButton];
+        if (confirmButton) [container addSubview:confirmButton];
         [container addSubview:cancelButton];
         if (focus == cancelButton || focus == confirmButton || (saveButton && focus == saveButton)) [[self window] makeFirstResponder:focus];
     }
@@ -576,9 +584,10 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [surface addSubview:scroll];
     sheet->heading = LMFormLabel(page, title);
     sheet->explanation = LMFormLabel(page, message);
-    NSButton *cancel = [sheet button:NSLocalizedString(@"Cancel", nil) action:@selector(cancel:)];
+    NSString *dismiss = verb ? NSLocalizedString(@"Cancel", nil) : NSLocalizedString(@"Done", nil);
+    NSButton *cancel = [sheet button:dismiss action:@selector(cancel:)];
     sheet->cancelButton = cancel;
-    sheet->confirmButton = [sheet button:verb action:@selector(confirm:)];
+    if (verb) sheet->confirmButton = [sheet button:verb action:@selector(confirm:)];
     [cancel setNextKeyView:sheet->confirmButton];
     [sheet->confirmButton setNextKeyView:cancel];
     [root addSubview:sheet];
@@ -615,7 +624,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 }
 - (BOOL)isFlipped { return YES; }
 - (void)offerSave:(NSString *)title {
-    if (dismissed || saveButton || ![title length]) return;
+    if (dismissed || !confirmButton || saveButton || ![title length]) return;
     saveButton = [self button:title action:@selector(selectSave:)];
     if ([saveButton superview] != [cancelButton superview]) [[cancelButton superview] addSubview:saveButton];
     [cancelButton setNextKeyView:saveButton];
@@ -623,7 +632,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [self setTextScale:textScale touch:touch rightToLeft:rtl];
 }
 - (void)offerSafeDefault:(NSString *)title {
-    if (dismissed || saveButton || ![title length]) return;
+    if (dismissed || !confirmButton || saveButton || ![title length]) return;
     [self offerSave:title];
     safeDefault = YES;
     [self refreshColors:nil];
@@ -702,7 +711,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if (dismissed || ![self superview]) return;
     [[self retain] autorelease];
     dismissed = YES;
-    confirmed = accepted;
+    confirmed = accepted && confirmButton != nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     NSWindow *owner = [self window];
     [owner setDefaultButtonCell:previousDefault];

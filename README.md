@@ -156,7 +156,7 @@ Tap **Super** or click the grid in the dock to open **All Apps**. In installed, 
 | [![Files · Tabs, columns, favorites, Quick Look and an inspector](docs/screenshots/tour/files.webp)](docs/screenshots/tour/files.webp) | [![Calendar · Day, week and month views with reminders](docs/screenshots/tour/calendar.webp)](docs/screenshots/tour/calendar.webp) | [![Contacts · Favorites, lists, editable cards and vCards](docs/screenshots/tour/contacts.webp)](docs/screenshots/tour/contacts.webp) |
 | Tabs, columns, favorites, Quick Look and an inspector<br>`./lumen files` | Day, week and month views with reminders<br>`./lumen calendar` | Favorites, lists, editable cards and vCards<br>`./lumen contacts` |
 
-The demo runs offline with sample feeds, music and photos. Use a personal session for network feeds. Camera hardware access depends on device permissions and is unavailable in the isolated demo. Activity Monitor shows processes visible inside the session.
+The demo runs offline with sample feeds, music and photos. Use a personal session for network feeds. Camera hardware access depends on device permissions and is unavailable in the isolated demo. Press **Ctrl+Shift+Esc** for [Activity Monitor](activity/README.md). Use **Ctrl+P** to pause the charts and process list, then **Return** on a process to inspect it. In the demo you can see only processes inside that session.
 
 Try **All Apps → Editor** for [tabbed plain text and Markdown](editor/README.md). Run `./lumen editor` in a disposable desktop, or use `lumen-editor notes.txt draft.md` in an installed session. Run `./lumen editor-test` for the isolated GNUstep tests.
 
@@ -164,7 +164,7 @@ Run `./lumen apps-test` to launch the additional apps with XWayland disabled, ch
 
 ### Developer tools
 
-Open **All Apps → Terminal** for your normal login shell and home directory. Nested sessions keep their own home. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. Choose **Keep Running** when closing a tab, then **Ctrl+Shift+R** to resume. **Sessions** also offers split panes, saved workspaces and remote shells over SSH. See the [Terminal guide](terminal/README.md).
+Open **All Apps → Terminal** for your normal login shell and home directory. Nested sessions keep their own home. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. Terminal asks before pasting line breaks or tabs that could run commands or change input. Choose **Keep Running** when closing a tab, then **Ctrl+Shift+R** to resume. **Sessions** also offers split panes, saved workspaces and remote shells over SSH. See the [Terminal guide](terminal/README.md).
 
 [![Lumen Terminal showing Debian and the installed apps on Wayland](docs/screenshots/terminal.png)](terminal/README.md)
 
@@ -326,7 +326,7 @@ This backend is experimental. Complex input methods, fractional scaling and poin
 
 ## Lumen Store
 
-In the nested demo, open **Store** from the last native dock icon, then open **Files → Assets**. Move Files to one side and drag **Fieldwork.deb** into Store. This documentation-only package contains a sample journal. Store shows its metadata, contents and APT dependency preview. Dropping a package never installs it.
+In the nested demo, open **All Apps → Store**, then open **Files → Assets**. Move Files to one side and drag **Fieldwork.deb** into Store. This documentation-only package contains a sample journal. Store shows its metadata, contents and APT dependency preview. Dropping a package never installs it. Open the preview to inspect dependency changes. **Done** returns to the package.
 
 [![Store showing the package received from Files and the APT simulation](docs/screenshots/native-package.png)](docs/screenshots/native-package.png)
 

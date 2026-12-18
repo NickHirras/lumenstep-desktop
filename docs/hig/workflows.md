@@ -28,6 +28,8 @@ On panel restart republish the live set by ID without restarting work. On worker
 
 **The user approves the specific action they saw.** Freeze the target, input and consequences when opening the [review sheet](README.md#3-dialogs-and-feedback). Keep the owning view visible. Cancel and Escape leave the target untouched. A new row under the pointer, a clipboard update or a late callback cannot change what the primary button does.
 
+**A read-only preview has one exit.** When a user asks to inspect a simulation and the session cannot apply it, label the scope **Preview only** and offer **Done**. Return, Escape and closing the owner dismiss the sheet. In the Store walkthrough, verify that each path returns to the same package with no authentication prompt or queued operation.
+
 Recheck identity, permissions and effects at dispatch, including after authentication. Do this where the action is applied. A cosmetic change or a new CPU sample needs no question. If the target vanished, stop and explain. If the effects changed, show the differences and require a fresh decision. Never reinterpret an approval as permission to act on a replacement.
 
 | Situation | Required behavior |
