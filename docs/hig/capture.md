@@ -16,9 +16,14 @@ Remove the utility and picker before capture. Suppress notification previews. Co
 
 Show a brief check on success. On failure mark the indicator and give the reason and remedy in the utility. Reserve the result row for **Edit Screenshot** or **Edit Recording**, **Copy** and **Reveal** on the last successful file. Leave recovery fragments on disk and out of this row. Never open an editor on completion.
 
+**Edit Screenshot** opens Preview in Markup. Expose crop, highlights, drawing and text. Ctrl+C copies the rendered edits without clearing the draft. Ctrl+S suggests a new PNG. [Edit Recording](clip.md) previews a silent selection and preserves its audio on export. Copy only a verified, finalized file. Publish PNG bytes for screenshots and a local file reference for recordings. A clipboard failure must keep the saved result available.
+
+[Command-line capture](../capture-cli.md) shares the same target checks, visible panel controls and lock behavior. A script must explicitly request clipboard publication. Capture commands leave interactive preferences alone and never acquire camera or audio input. Sandboxed clients use the desktop portals.
+
 ## Acceptance
 
 1. Open from the camera, switch modes with Right, Left and Right within 220 ms, then switch targets with 1, 2 and 3. Verify stable geometry, visible focus and one accessible selected option in each group. Repeat at reduced motion and with dark appearance.
 2. Press Print Screen and Return for a screenshot. Try a reversed drag, keyboard resize, Escape, a window that closes and a disconnected display. Expect the intended pixels or no file. No picker or notification preview appears in the result.
 3. Use a synthetic microphone and webcam. Change the default during a countdown. Verify that recording cannot start with the replacement. Cancel a second countdown and stop a third run from the other display. A second press during saving must not start new work.
 4. Make the save directory unwritable. Reopen from the marked camera and choose another folder. The last successful result survives the failure. Verify that a successful retry clears the error without opening a review window.
+5. Edit and copy a crop, then close with edits pending. Check the copied dimensions and original bytes. Paste a completed recording with spaces and Unicode in its path into Files. A failed or interrupted recording must leave the clipboard intact.

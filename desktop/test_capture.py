@@ -133,6 +133,7 @@ class CaptureUnitTests(unittest.TestCase):
         )
         self.assertEqual(c2, ['/opt/lumen/lumen-screencopy', '--cursor', '0', '--fps', '24', '--region', '10,20,400,300', '--probe'])
 
+    @patch.dict(os.environ, {'LUMEN_VIDEO_DEVICE': ''})
     def test_ffmpeg_command_toggle_combinations(self):
         # Video only
         c = capture.build_ffmpeg_command('/tmp/v.mp4', width=801, height=601, pixfmt='bgr0', fps=30)

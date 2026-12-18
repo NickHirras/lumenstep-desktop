@@ -107,10 +107,42 @@
         left+26,71,w-left-39,12,NO,Muted);
 }
 
+- (void)seatFocus:(NSNotification *)note
+{
+    if ([[note object] integerValue] == [[self window] windowNumber] && [[self window] windowNumber] > 0)
+        [self consumeReveal];
+}
+
+- (void)consumeReveal
+{
+    if (!getenv("LUMEN_DESKTOP") || pathEditing || renamingPath || [LMReview activeIn:[self window]]) return;
+    NSDictionary *env = [[NSProcessInfo processInfo] environment];
+    NSString *runtime = [env objectForKey:@"LUMEN_RUN"] ?: [env objectForKey:@"XDG_RUNTIME_DIR"];
+    if (![runtime isAbsolutePath]) return;
+    NSString *request = [runtime stringByAppendingPathComponent:@"lumen-reveal.json"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:request]) return;
+    NSData *data = [NSData dataWithContentsOfFile:request];
+    if (!data || ![fm removeItemAtPath:request error:NULL]) return;
+    id entry = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if (![entry isKindOfClass:[NSDictionary class]]) return;
+    NSString *target = [entry objectForKey:@"path"];
+    NSNumber *stamp = [entry objectForKey:@"time"];
+    if (![stamp isKindOfClass:[NSNumber class]] || fabs([[NSDate date] timeIntervalSince1970]-[stamp doubleValue]) > 10 ||
+        ![target isKindOfClass:[NSString class]] || ![target isAbsolutePath]) return;
+    BOOL directory = NO;
+    if (!isInsideRoot(target) || ![fm fileExistsAtPath:target isDirectory:&directory] || directory) {
+        [self showStatus:@"File unavailable in this workspace"];
+        return;
+    }
+    [self revealFile:target];
+}
+
 - (void)becameKey:(NSNotification *)note
 {
     if ([note object] != [self window]) return;
     if (LMHeaderClass()) [self installCommands];
+    [self consumeReveal];
     [self setNeedsDisplay:YES];
 }
 

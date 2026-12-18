@@ -12,6 +12,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -489,16 +490,24 @@ def build_ffmpeg_command(
     if audio_map is not None:
         cmd.extend(['-map', audio_map])
 
-    cmd.extend([
-        '-c:v', 'libx264', '-threads', '6',
-        '-preset', 'veryfast',
-        '-tune', 'zerolatency',
-        '-crf', '22',
-        '-pix_fmt', 'yuv420p',
-        '-g', str(max(1, int(fps))),
-        '-keyint_min', str(max(1, int(fps))),
-        '-sc_threshold', '0',
-    ])
+    # The desktop video runner can provide a known H.264-capable VA-API node.
+    # Keep the generic path available on machines without a hardware encoder.
+    if device := os.getenv('LUMEN_VIDEO_DEVICE'):
+        cmd[1:1] = ['-vaapi_device', device]
+        graph = cmd.index('-filter_complex') + 1
+        cmd[graph] = cmd[graph].replace('format=yuv420p[vout]', 'format=nv12,hwupload[vout]')
+        cmd.extend(['-c:v', 'h264_vaapi', '-qp', '20', '-g', str(max(1, int(fps))), '-bf', '0'])
+    else:
+        cmd.extend([
+            '-c:v', 'libx264', '-threads', '6',
+            '-preset', 'veryfast',
+            '-tune', 'zerolatency',
+            '-crf', '22',
+            '-pix_fmt', 'yuv420p',
+            '-g', str(max(1, int(fps))),
+            '-keyint_min', str(max(1, int(fps))),
+            '-sc_threshold', '0',
+        ])
     if audio_map is not None:
         cmd.extend(['-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000'])
     else:
@@ -1088,6 +1097,8 @@ class Capture:
         self.webcams: list[dict] = []
         self.status_note = ''
         self.last_saved = ''
+        self.last_identity = None
+        self.copy_error = ''
 
         self.process = None
         self.channel = None
@@ -1278,9 +1289,46 @@ class Capture:
         self._update_indicator_tooltip()
         return False
 
+    @staticmethod
+    def _identity(path):
+        try:
+            info = path.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and info.st_size:
+                return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+        except OSError:
+            pass
+        return None
+
+    def _copy_file(self, path, identity):
+        if not identity or self._identity(path) != identity or self.stopped or self.locked():
+            return False
+        helper = self.root / 'copy-capture' if self.installed else Path('/desktop/copy-capture')
+        try:
+            subprocess.run([helper, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=10, check=True)
+            return True
+        except (OSError, subprocess.SubprocessError):
+            return False
+
     def _saved(self, saved: Path):
+        self.copy_error = ''
+        self.last_identity = self._identity(saved)
+        if not self.prefs['clipboard']:
+            self._finish_saved(saved)
+            return
+        # The CLI waits for ownership before returning a path. Keep a second
+        # capture out of this interval, without blocking the panel's run loop.
+        self._set_state('saving')
+        def done(future):
+            if future.exception() or not future.result():
+                self.copy_error = 'Saved, but could not copy. Use Copy to try again.'
+            self._finish_saved(saved)
+        self.pool.submit(self._copy_file, saved, self.last_identity).add_done_callback(
+            lambda f: GLib.idle_add(done, f))
+
+    def _finish_saved(self, saved: Path):
         self.last_saved = str(saved)
-        self.status_note = f'Saved {saved.name}'
+        self.status_note = self.copy_error or f'Saved {saved.name}'
         self.error = False
         self.selected_region = None
         self.selected_window = None
@@ -1297,7 +1345,65 @@ class Capture:
         self.publish()
 
     def _last_action(self, key: str, path: Path):
-        self._failed('This capture action is unavailable.')
+        if self.locked() or not self.last_identity or self._identity(path) != self.last_identity:
+            self._failed('Capture changed or unavailable. Check the save folder.')
+            return
+        if key == 'copyLast':
+            identity = self.last_identity
+            def done(future):
+                if self.last_identity != identity or self.state != 'idle':
+                    return
+                self.error = bool(future.exception() or not future.result())
+                self.status_note = ('Could not copy. Check the file and try again.' if self.error
+                                    else 'Recording file copied.' if path.suffix == '.mp4' else 'Image copied.')
+                self.publish()
+            self.pool.submit(self._copy_file, path, identity).add_done_callback(
+                lambda f: GLib.idle_add(done, f))
+            return
+        try:
+            if key == 'editLast':
+                video = path.suffix == '.mp4'
+                app = 'LumenClip' if video else 'LumenPreview'
+                binary = self.root / 'opt' / (app + '.app') / app
+                args = [path] if video else ['-Document', path, '-Markup', 'YES']
+                env = dict(os.environ)
+                if self.installed:
+                    env['GNUSTEP_CONFIG_FILE'] = str(self.root / 'runtime.conf')
+                subprocess.Popen([binary, *args, '-GSBackend', 'libgnustep-wayland', '-GSTheme', self.theme,
+                                  '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+                                  '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle'], env=env,
+                                 stdin=subprocess.DEVNULL)
+            elif key == 'revealLast':
+                self._reveal(path)
+            else:
+                return
+        except OSError:
+            self._failed('Cannot open the capture. Check that the app is installed.')
+            return
+        self.close_dialog()
+
+    def _reveal(self, path):
+        # Only the focused Files window consumes this short-lived request.
+        # It rechecks workspace boundaries and never opens the file itself.
+        request = self.lock_path().parent / 'lumen-reveal.json'
+        tmp = request.with_suffix('.' + os.urandom(8).hex())
+        stamp = time.time()
+        data = json.dumps({'path': str(path), 'time': stamp})
+        try:
+            with tmp.open('x') as stream:
+                stream.write(data)
+            tmp.replace(request)
+        finally:
+            tmp.unlink(missing_ok=True)
+        def expire():
+            try:
+                if request.read_text() == data:
+                    request.unlink()
+            except OSError:
+                pass
+            return False
+        GLib.timeout_add_seconds(10, expire)
+        self.desktop.open('Files')
 
     def _after_unmap(self, milliseconds, callback):
         def ready():
@@ -1710,7 +1816,6 @@ class Capture:
             tmp_path, mode=mode, pointer=pointer, region=region, output_name=output_name
         )
         shutter_wav = self._shutter_wav() if self.prefs['sound'] else None
-        clipboard = self.prefs['clipboard']
 
         def worker():
             try:
@@ -1719,23 +1824,13 @@ class Capture:
                     raise RuntimeError((res.stderr or 'Screenshot capture failed.').strip())
                 if not tmp_path.stat().st_size:
                     raise RuntimeError('Empty screenshot')
-                if out_path.exists():
-                    raise FileExistsError(out_path)
-                os.replace(tmp_path, out_path)
+                os.link(tmp_path, out_path)
+                tmp_path.unlink()
             except Exception:
                 tmp_path.unlink(missing_ok=True)
                 raise
             if shutter_wav:
                 play_shutter_sound(shutter_wav)
-            if clipboard and shutil.which('wl-copy'):
-                try:
-                    with out_path.open('rb') as fp:
-                        subprocess.Popen(
-                            ['wl-copy', '--type', 'image/png'],
-                            stdin=fp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                        )
-                except OSError:
-                    pass
             return out_path
 
         def done(future):

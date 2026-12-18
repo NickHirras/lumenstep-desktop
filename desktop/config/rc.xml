@@ -55,6 +55,9 @@
     <windowRule identifier="Gorm" title="* — Gorm">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="LumenClip" title="Edit Recording*">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="LumenPreview" title="Lumen Preview">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

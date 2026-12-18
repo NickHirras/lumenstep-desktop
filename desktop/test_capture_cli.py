@@ -81,7 +81,10 @@ class Session(unittest.TestCase):
                 time.sleep(.05)
             else:
                 self.fail('Clipboard never received the saved PNG')
-        video = self.cli('record', '--region', '120', '100', '320', '240', '--duration', '0.8')['path']
+        video = self.cli('record', '--region', '120', '100', '320', '240', '--duration', '0.8', '--copy')['path']
+        self.assertEqual(subprocess.check_output(['wl-paste', '-n', '-t', 'text/uri-list'],
+                                                 stdin=subprocess.DEVNULL, timeout=3),
+                         (Path(video).as_uri() + '\r\n').encode('ascii'))
         streams = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_streams',
                                                     '-of', 'json', video]))['streams']
         self.assertEqual([s['codec_type'] for s in streams], ['video'])

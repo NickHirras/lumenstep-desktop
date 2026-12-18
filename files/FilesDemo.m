@@ -134,6 +134,8 @@
 - (void)switchViewMode:(FilesViewMode)mode;
 - (void)applySortKey:(FilesSortKey)key toggleIfSame:(BOOL)toggle;
 - (void)navigate:(NSString *)path record:(BOOL)record;
+- (void)revealFile:(NSString *)target;
+- (void)consumeReveal;
 - (void)enterDirectory:(NSString *)path record:(BOOL)record;
 - (void)goUp:(id)sender;
 - (void)beginPathEdit:(id)sender;
@@ -489,6 +491,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     modeButton = [self barButton:@selector(chooseMode:)];
     tabMark = [[[LMBarMark alloc] initWithFrame:[self bounds]] autorelease];
     [self addSubview:tabMark];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(seatFocus:) name:@"LumenKeyboardFocus" object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(becameKey:) name:NSWindowDidBecomeKeyNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(ownerClosing:) name:NSWindowWillCloseNotification object:nil];
 
@@ -3444,23 +3447,28 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [self navigate:target record:YES];
         if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPath: navigated %@", target);
     } else {
-        NSString *parent = [target stringByDeletingLastPathComponent];
-        if ([[target lastPathComponent] hasPrefix:@"."] && !showHidden) {
-            showHidden = YES;
-            [self persistState];
-        }
-        [self navigate:parent record:YES];
-        NSString *realTarget = [target stringByResolvingSymlinksInPath];
-        for (NSUInteger i = 0; i < [items count]; i++) {
-            FSNode *n = [items objectAtIndex:i];
-            if ([[[n path] stringByResolvingSymlinksInPath] isEqual:realTarget]) {
-                [self select:n];
-                [self scrollSelectionIntoView:i];
-                break;
-            }
-        }
-        if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPath: revealed %@", target);
+        [self revealFile:target];
     }
+}
+
+- (void)revealFile:(NSString *)target
+{
+    NSString *parent = [target stringByDeletingLastPathComponent];
+    if ([[target lastPathComponent] hasPrefix:@"."] && !showHidden) {
+        showHidden = YES;
+        [self persistState];
+    }
+    [self navigate:parent record:YES];
+    NSString *realTarget = [target stringByResolvingSymlinksInPath];
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        FSNode *n = [items objectAtIndex:i];
+        if ([[[n path] stringByResolvingSymlinksInPath] isEqual:realTarget]) {
+            [self select:n];
+            [self scrollSelectionIntoView:i];
+            break;
+        }
+    }
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPath: revealed %@", target);
 }
 
 - (void)completePathInput
