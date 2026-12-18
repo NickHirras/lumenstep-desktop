@@ -18,6 +18,20 @@ Calculator is a GNUstep AppKit utility based on EdenMath. It uses LumenKit for t
 
 The [shared mode transition](../kit/README.md#change-layout-as-one-action) keeps the expression, result and History in place. The scientific keys slide out at the left while the same number keys expand. Reverse the change at any point with Ctrl+2. At compact widths the selector still moves, and **Functions** and **Numbers** share one grid. Reduced motion goes straight to the destination.
 
+## Resizing and History
+
+Drag a window edge for immediate reflow. With History enabled, Scientific uses these widths in logical units.
+
+| Width | Layout |
+| --- | --- |
+| 320–599 | One bank. Ctrl+H opens History as a page. Escape returns to the keys. |
+| 600–759 | One bank beside docked History. Use **Functions** and **Numbers** to switch. |
+| 760 and above | Both banks beside History. Standard keeps the same result and History positions. |
+
+Hiding docked History with Ctrl+H makes both banks available from 480 units. Maximize uses the available height, then centers the controls. Key rows stop at an 88-unit pitch and the keypad stops at 960 units wide. Docked History grows from 280 to 360 units. Restore preserves the calculation. The minimum window is 320 × 504.
+
+Physical input lights the matching key. A committed or recalled value settles into the display over 180 ms. The answer is available to Copy immediately. Reduced motion removes travel and key compression.
+
 The latest 100 calculations, last answer, memory and angle unit are saved in `$XDG_CONFIG_HOME/lumenstep/calculator.plist` (normally under `~/.config`). Undo history belongs to the running session. Clearing History and clearing memory are separate, reversible actions. The app does not log expressions or clipboard contents.
 
 The recursive-descent parser supports precedence, right-associative powers, implicit multiplication (`2pi`, `3(4+5)`), scientific notation, factorials, percentages, roots, logs, permutations, combinations and trigonometry in degrees, radians and gradians. Use **2nd** for alternate functions. Parser limits are 1,024 bytes and 64 levels of nesting. A failed calculation leaves the expression available for correction.

@@ -423,6 +423,17 @@ static void reviewGeometry(void) {
 }
 
 static void layoutTransitions(void) {
+    for (int w=320; w<=2400; w++) {
+        NSRect bounds = NSMakeRect(12,48,w,760);
+        LMUtilityLayout split = LMUtilitySplit(bounds,480,YES,1);
+        assert(LMUtilityCanDock(w) == (w>=600));
+        assert(split.compact == (w<760));
+        assert(NSMaxX(split.work)==NSMinX(split.pane) && NSWidth(split.work)>=320);
+        assert(NSWidth(split.pane)>=280 && NSWidth(split.pane)<=360);
+        assert(w<600 ? NSEqualRects(split.work,bounds) : NSMaxX(split.pane)==NSMaxX(bounds));
+        LMUtilityLayout hidden = LMUtilitySplit(bounds,480,NO,0);
+        assert(hidden.compact == (w<480) && NSEqualRects(hidden.work,bounds));
+    }
     NSRect odd = NSMakeRect(12,20,617,311);
     NSRect a = LMGridCell(odd,4,5,18,8), b = LMGridCell(odd,4,5,19,8);
     assert(NSMaxX(a)+8 == NSMinX(b) && NSMaxX(b)==NSMaxX(odd) && NSMaxY(b)==NSMaxY(odd));
@@ -433,26 +444,49 @@ static void layoutTransitions(void) {
     [bank addSubview:button];
     NSView *work = [[[NSView alloc] initWithFrame:NSZeroRect] autorelease];
     NSRect closed = NSMakeRect(0,0,300,40), open = NSMakeRect(100,0,200,40);
+    LMSelectionMark *indicator = [[[LMSelectionMark alloc] initWithFrame:NSZeroRect] autorelease];
+    [group move:indicator from:NSMakeRect(0,0,100,32) to:NSMakeRect(100,0,100,32)];
     [group move:work from:closed to:open];
     [group reveal:bank frame:NSMakeRect(0,0,100,40) edge:NSMinXEdge];
     [group setExpanded:NO animated:YES];
     assert([bank isHidden] && NSEqualRects([work frame],closed) && ![group isRunning]);
     [group seek:.5];
-    NSRect mid = [work frame];
+    NSRect mid = [work frame], mark = [indicator frame];
+    assert(NSWidth(mark)>100 && NSMaxX(mark)<=200);
+    LMTransition *pages = [LMTransition new];
+    LMRevealView *one = [[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
+    LMRevealView *two = [[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
+    [pages exchange:one with:two frame:NSMakeRect(4,0,321,40)];
+    [pages seek:0];
+    assert([two isHidden] && ![one isHidden]);
+    for (int t=5;t<100;t+=5) {
+        [pages seek:t/100.];
+        assert(NSMaxX([two frame])==NSMinX([one frame]));
+        assert(NSMinX([two frame])==4 && NSMaxX([one frame])==325);
+    }
+    [pages seek:1];
+    assert([one isHidden] && ![two isHidden]);
+    [pages release];
     assert(NSMinX(mid)==50 && NSMaxX(mid)==300 && NSMaxX([bank frame])==50);
     assert(NSMinX([bank bounds])==50 && NSWidth([button frame])==100 && ![bank isHidden]);
     [group setExpanded:NO animated:YES];
     assert([group isRunning] && NSEqualRects(mid,[work frame]));
+    assert(NSEqualRects(mark,[indicator frame]));
     assert(![bank hitTest:NSMakePoint(25,20)]);
     [group setExpanded:YES animated:YES];
     assert([group isRunning] && NSEqualRects(mid,[work frame]));
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.3]];
     assert(![group isRunning] && NSEqualRects([work frame],open));
     assert(NSMinX([bank bounds])==0 && ![bank isHidden]);
+    assert(NSMinX([indicator frame])==100 && NSWidth([indicator frame])==100);
     NSUserDefaults *prefs = [NSUserDefaults standardUserDefaults];
     [prefs setBool:YES forKey:@"LumenReducedMotion"];
     [group setExpanded:NO animated:YES];
     assert(![group isRunning] && [bank isHidden] && NSEqualRects([work frame],closed));
+    assert(NSMinX([indicator frame])==0 && NSWidth([indicator frame])==100);
+    LMValueMotion result = {0};
+    LMValueChanged(&result,work);
+    assert(LMValueOffset(&result,work)==0);
     [prefs removeObjectForKey:@"LumenReducedMotion"];
     [group release];
 }
@@ -460,6 +494,17 @@ static void layoutTransitions(void) {
 static void motionTests(void) {
     // Analytical integration must give the same position at any refresh
     // rate, and a second command must inherit both position and velocity.
+    LMMarkSpring mark={0}, single={0};
+    LMMarkTarget(&mark,YES,0,NO);
+    LMMarkTarget(&single,YES,0,NO);
+    for (int frame=1; frame<=6; frame++) LMMarkAdvance(&mark,frame/120.);
+    LMMarkAdvance(&single,.05);
+    assert(fabs(mark.left.value-single.left.value)<1e-9 && fabs(mark.right.value-single.right.value)<1e-9);
+    assert(mark.left.value>.44 && mark.left.value<.45 && mark.right.value>.66 && mark.right.value<.68);
+    LMMarkTarget(&mark,NO,.05,NO);
+    assert(fabs(mark.left.velocity-single.left.velocity)<1e-9 && fabs(mark.right.velocity-single.right.velocity)<1e-9);
+    assert(LMMarkAdvance(&mark,.15) && mark.left.value<mark.right.value);
+    assert(!LMMarkAdvance(&mark,.28) && !mark.left.value && !mark.right.value);
     LMSpring stepped = {0}, jump = {0};
     LMSpringTarget(&stepped, 1, 0, NO);
     LMSpringTarget(&jump, 1, 0, NO);

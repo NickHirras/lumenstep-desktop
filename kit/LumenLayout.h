@@ -16,6 +16,33 @@ static inline NSRect LMGridCell(NSRect area, NSUInteger columns, NSUInteger rows
                       round((col+1)*dx)-x-gap, round((row+1)*dy)-y-gap);
 }
 
+// Keep a utility's work area and trailing pane in the same coordinate system.
+// progress is the dock's current exposure, from 0 (hidden) to 1 (visible).
+typedef struct {
+    NSRect work, pane;
+    BOOL compact;
+} LMUtilityLayout;
+
+static inline BOOL LMUtilityCanDock(CGFloat width) {
+    return width >= LMLayoutCompactMin + LMLayoutListMin;
+}
+
+static inline LMUtilityLayout LMUtilitySplit(NSRect bounds, CGFloat expandedMinimum,
+                                            BOOL prefersPane, CGFloat progress) {
+    CGFloat width = NSWidth(bounds);
+    CGFloat pane = MIN(LMLayoutUtilityHistoryMax, MAX(LMLayoutListMin, floor(width/4)));
+    BOOL fits = LMUtilityCanDock(width);
+    CGFloat work = width - (fits ? round(pane * MIN(1, MAX(0, progress))) : 0);
+    // Losing a preferred pane must not briefly expand the controls on the way
+    // down to compact width. A deliberately hidden pane frees the full width.
+    BOOL compact = work < expandedMinimum || (!fits && prefersPane && expandedMinimum > LMLayoutCompactMin);
+    return (LMUtilityLayout){
+        NSMakeRect(NSMinX(bounds), NSMinY(bounds), work, NSHeight(bounds)),
+        NSMakeRect(NSMinX(bounds)+work, NSMinY(bounds), pane, NSHeight(bounds)),
+        compact
+    };
+}
+
 // The owner keeps the selected objects, compact page and preferred widths.
 // Never persist a temporary collapse or a width clamped by a small window.
 typedef enum { LMNavigation, LMList, LMDetail } LMPane;

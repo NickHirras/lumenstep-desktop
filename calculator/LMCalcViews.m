@@ -130,7 +130,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     [NSGraphicsContext restoreGraphicsState];
 }
 
-@interface LMCalcSurfaceView : NSView {
+@interface LMCalcSurfaceView : NSView <LMTransitionLayout> {
     LMCalcController *controller;
     NSButton *buttons[ButtonCount];
     NSScrollView *tape;
@@ -138,9 +138,12 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     NSArray *rows;
     NSArray *stops;
     NSRect display, sidebar, keypad;
-    LMRevealView *bank;
+    LMRevealView *bank, *numbers;
     NSView *modeMark;
-    LMTransition *modeChange;
+    LMTransition *modeChange, *pageChange, *historyChange;
+    CGFloat historyProgress;
+    LMValueMotion resultMotion, historyMotion;
+    NSString *arrivingValue;
     BOOL historyEnabled, historyPage, canSplit, compact, functions;
     BOOL visible[ButtonCount];
     NSInteger padFocus;
@@ -148,6 +151,9 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 }
 - (id)initWithFrame:(NSRect)frame controller:(LMCalcController *)owner;
 - (void)refresh;
+- (void)showValue;
+- (void)discardKeypad;
+- (void)layoutContent;
 - (void)announce:(NSString *)text;
 - (BOOL)historyVisible;
 - (void)toggleHistory;
@@ -163,6 +169,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     LMControlMotion motion;
 }
 - (void)setHovered:(BOOL)over;
+- (void)acknowledge;
 @end
 
 @implementation LMCalcKey
@@ -177,9 +184,11 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 }
 - (BOOL)accessibilityPerformPress {
     if (![self isEnabled] || [self isHiddenOrHasHiddenAncestor]) return NO;
+    [self acknowledge];
     [self sendAction:[self action] to:[self target]];
     return YES;
 }
+- (void)acknowledge { LMControlActivate(&motion, self); }
 - (void)setHovered:(BOOL)over {
     if (over == hover) return;
     hover = over;
@@ -227,6 +236,10 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     unsigned accent = p.accent == LMDefaultAccentHex ?
         (p.dark ? LMPaletteDarkAccentText : LMPaletteLightAccentText) : p.accentText;
     if (op || selected) { bg = p.accentSoft; fg = LMAccentForSurfaceText(accent, bg, p.dark); }
+    if (key && !digit && !op && !selected) {
+        bg = LMMixHex(p.segmentedBg, p.ink, LMOpacityHover);
+        if (style == LMKeyStyleClear) fg = p.dark ? LMPaletteDarkDanger : LMPaletteLightDanger;
+    }
     if (primary) { bg = LMAccentForSurfaceText(p.accentFill, p.onAccent, NO); fg = p.onAccent; }
     LMControlUpdate(&motion, self, [self isEnabled], hover, down, NO);
     // Departing functions lose activation immediately but keep their ink
@@ -258,11 +271,13 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
         [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] setFill];
         [[NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
     }
+    CGFloat radius = key ? LMRadiusKey : LMRadiusControl;
+    if (key && (op || primary)) radius = NSHeight(box)/2;
     if (!mode && (!toolbar || primary || motion.wash.value || selected))
-        paint(box, LMRadiusControl, bg, selected ? accent : p.border,
-              primary || toolbar || (segment && !selected) ? 0 : LMStrokeRule);
+        paint(box, radius, bg, selected ? accent : p.border,
+              key || primary || toolbar || (segment && !selected) ? 0 : LMStrokeRule);
     if ([[self window] firstResponder] == self && [[self window] isKeyWindow])
-        paint([self bounds], LMRadiusControl + ring, 0, p.accentText, LMStrokeFocus);
+        paint([self bounds], radius + ring, 0, p.accentText, LMStrokeFocus);
 
     if (tag == History || (tag == Undo && NSWidth(box) <= LMSizeControl)) {
         CGFloat x = NSMidX(box), y = NSMidY(box);
@@ -341,6 +356,8 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     padFocus = 12; // 7
     modeMark = [[[LMSelectionMark alloc] initWithFrame:NSZeroRect] autorelease];
     [self addSubview:modeMark];
+    numbers = [[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
+    [self addSubview:numbers];
     bank = [[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
     [self addSubview:bank];
     static NSString *titles[] = {
@@ -364,7 +381,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
             [button setTitle:titles[i - Standard]];
             [button setToolTip:help[i - Standard]];
         }
-        NSView *parent = i < Standard && i % 8 < 4 ? (NSView *)bank : self;
+        NSView *parent = i < Standard ? (NSView *)(i % 8 < 4 ? bank : numbers) : self;
         [parent addSubview:button];
     }
     [buttons[0] setToolTip:@"Alternate functions"];
@@ -401,12 +418,15 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 }
 
 - (void)dealloc {
-    [modeChange stop];
-    [modeChange release];
+    [self discardKeypad];
+    [historyChange setLayoutDelegate:nil];
+    [historyChange stop];
+    [historyChange release];
     [table setDataSource:nil];
     [rows release];
     [stops release];
     [preview release];
+    [arrivingValue release];
     [super dealloc];
 }
 
@@ -430,11 +450,25 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 
 - (BOOL)historyVisible { return historyPage || (canSplit && historyEnabled); }
 
+- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
+    historyProgress = progress;
+    [self layoutContent];
+}
+
 - (void)toggleHistory {
     [[self window] makeFirstResponder:self];
-    if (canSplit) historyEnabled = !historyEnabled;
-    else historyPage = !historyPage;
-    [self refresh];
+    if (canSplit) {
+        if (!historyChange) {
+            historyChange = [[LMTransition alloc] initWithMotion:LMMotionReorder];
+            [historyChange setExpanded:historyEnabled animated:NO];
+            [historyChange setLayoutDelegate:self];
+        }
+        historyEnabled = !historyEnabled;
+        [historyChange setExpanded:historyEnabled animated:YES];
+    } else {
+        historyPage = !historyPage;
+        [self refresh];
+    }
     if (historyPage) [[self window] makeFirstResponder:[rows count] ? (NSView *)table : buttons[Back]];
     else [[self window] makeFirstResponder:self];
 }
@@ -468,7 +502,22 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 
 - (void)resizeSubviewsWithOldSize:(NSSize)size {
     [super resizeSubviewsWithOldSize:size];
-    [self refresh];
+    if (NSEqualSizes(size, [self bounds].size)) return;
+    // A direct resize owns the geometry, including an interrupted drawer.
+    [historyChange setLayoutDelegate:nil];
+    [historyChange stop];
+    [historyChange release];
+    historyChange = nil;
+    if (tape) [self layoutContent];
+}
+
+- (void)discardKeypad {
+    [modeChange stop];
+    [modeChange release];
+    modeChange = nil;
+    [pageChange stop];
+    [pageChange release];
+    pageChange = nil;
 }
 
 // Compute each endpoint once. Only the shared transition touches geometry
@@ -476,8 +525,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 - (void)layoutKeypad:(NSRect)rect scientific:(BOOL)sci {
     CGFloat gap = LMSpace2;
     if (!modeChange || !NSEqualRects(keypad, rect)) {
-        [modeChange stop];
-        [modeChange release];
+        [self discardKeypad];
         modeChange = [LMTransition new];
         keypad = rect;
         NSRect mark = NSInsetRect([buttons[Standard] frame], ring, ring);
@@ -492,10 +540,15 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
             right.size.width = NSMaxX(rect)-NSMinX(right);
         }
         NSRect panel = NSInsetRect(left, -ring, -ring);
+        NSRect grid = NSInsetRect(rect, -ring, -ring);
         if (compact) {
-            [bank setFrame:panel];
-            [bank setBoundsOrigin:NSZeroPoint];
+            pageChange = [LMTransition new];
+            [pageChange exchange:numbers with:bank frame:grid];
         } else {
+            [numbers setFrame:grid];
+            [numbers setBoundsOrigin:NSZeroPoint];
+            [numbers setAcceptingInput:YES];
+            [numbers setHidden:NO];
             [modeChange reveal:bank frame:panel edge:NSMinXEdge];
         }
         for (NSInteger slot = 0; slot < 20; slot++) {
@@ -504,6 +557,8 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
             [buttons[i] setFrame:NSOffsetRect(function, -NSMinX(panel), -NSMinY(panel))];
             NSRect full = NSInsetRect(LMGridCell(rect,4,5,slot,gap), -ring, -ring);
             NSRect split = NSInsetRect(LMGridCell(right,4,5,slot,gap), -ring, -ring);
+            full = NSOffsetRect(full, -NSMinX(grid), -NSMinY(grid));
+            split = NSOffsetRect(split, -NSMinX(grid), -NSMinY(grid));
             if (compact) [buttons[i+4] setFrame:full];
             else [modeChange move:buttons[i+4] from:full to:split];
         }
@@ -511,23 +566,39 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     } else {
         [modeChange setExpanded:sci animated:YES];
     }
-    if (compact) {
-        [bank setHidden:!(sci && functions)];
-        [bank setAcceptingInput:sci && functions];
-    }
+    [pageChange setExpanded:sci && functions animated:YES];
+}
+
+- (void)showValue {
+    [arrivingValue release];
+    arrivingValue = [[controller expression] copy];
+    LMValueChanged(&resultMotion, self);
 }
 
 - (void)refresh {
     if (!tape) return;
     LMCalcEngine *engine = [controller engine];
+    if (arrivingValue && ![arrivingValue isEqual:[controller expression]]) {
+        [arrivingValue release];
+        arrivingValue = nil;
+        resultMotion = (LMValueMotion){0};
+    }
     [preview release];
     preview = [[controller livePreview] copy];
     if (![rows isEqual:[engine history]]) {
+        if (rows) LMValueChanged(&historyMotion, self);
         [rows release];
         rows = [[engine history] copy];
         [table reloadData];
         if ([rows count]) [table scrollRowToVisible:0];
     }
+    [self layoutContent];
+}
+
+// The drawer can reflow the keypad without advancing the engine, reloading
+// history, evaluating a preview or changing the document's undo state.
+- (void)layoutContent {
+    LMCalcEngine *engine = [controller engine];
     NSResponder *focus = [[self window] firstResponder];
     memset(visible, 0, sizeof(visible));
     BOOL sci = [controller mode] == LMCalcModeScientific;
@@ -541,18 +612,26 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     }
     CGFloat gap = LMSpace2, control = LMSizeControl, inset = LMLayoutCompactInset;
     CGFloat splitMin = 8 * (LMSpace9 + gap) + 2 * inset;
-    CGFloat tapeWidth = LMLayoutListMin;
-    canSplit = width >= tapeWidth + LMLayoutCompactMin;
+    canSplit = LMUtilityCanDock(width);
     if (canSplit && historyPage) { historyPage = NO; historyEnabled = YES; }
     if (!canSplit && focus == table && [rows count]) historyPage = YES;
     BOOL show = [self historyVisible];
-    CGFloat mainWidth = show ? (historyPage ? 0 : width - tapeWidth) : width;
-    compact = mainWidth < splitMin;
+    CGFloat fraction = historyChange ? historyProgress : (show ? 1 : 0);
+    NSRect content = NSMakeRect(0, top, width, height-top);
+    LMUtilityLayout split = LMUtilitySplit(content, splitMin, historyEnabled, fraction);
+    CGFloat mainWidth = NSWidth(split.work);
+    compact = split.compact;
     if (!sci) functions = NO;
     if (compact && sci && [focus isKindOfClass:[LMCalcKey class]] && [(NSButton *)focus tag] < Standard)
         functions = [(NSButton *)focus tag] % 8 < 4;
-    CGFloat area = MIN(mainWidth - 2 * inset, LMLayoutSettingsFormMax);
+    CGFloat area = MIN(mainWidth - 2 * inset, LMLayoutKeypadMax);
     CGFloat x = floor((mainWidth - area) / 2), y = top + inset;
+    CGFloat toolsHeight = (compact ? 3 : 2) * (control + gap) + gap;
+    CGFloat room = height - top - 2*inset - toolsHeight;
+    CGFloat displayMax = 5*LMTypeBodyHeight + MIN(2*LMTypeBodyHeight,
+        MAX(0, floor((room - 5*LMTypeBodyHeight - 5*LMSpace10 + gap)/3)));
+    CGFloat spare = MAX(0, room - displayMax - 5*LMLayoutKeyRowMax + gap);
+    y += floor(spare/2);
     NSMutableArray *order = [NSMutableArray array];
     if (!historyPage) {
         CGFloat segment = 3 * control;
@@ -582,7 +661,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
         }
         y += control + gap;
         CGFloat keypadMin = 5 * control + 4 * gap;
-        CGFloat displayH = MIN(5 * LMTypeBodyHeight, height - y - 3 * gap - control - inset - keypadMin);
+        CGFloat displayH = MIN(displayMax, height - y - 3 * gap - control - inset - keypadMin);
         display = NSMakeRect(x, y, area, displayH);
         y += displayH + gap;
         BOOL tight = area < LMLayoutDetailMin + gap;
@@ -603,13 +682,13 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
         }
         y += control + 2 * gap;
         BOOL both = sci && !compact;
-        CGFloat row = MIN(2 * LMSpace8, (height - y - inset + gap) / 5);
+        CGFloat row = MIN(LMLayoutKeyRowMax, (height - y - inset + gap) / 5);
         [self layoutKeypad:NSMakeRect(x, y, area, 5*row-gap) scientific:sci];
         if (!both && (padFocus % 8 < 4) != (sci && functions)) padFocus ^= 4;
         for (NSInteger i = 0; i < Standard; i++) {
             BOOL function = i % 8 < 4;
             visible[i] = both || function == (sci && functions);
-            if (function) [buttons[i] setEnabled:visible[i]];
+            [buttons[i] setEnabled:visible[i]];
             if (!visible[i]) continue;
             NSString *text = [NSString stringWithUTF8String:alt ? kSciKeys[i].altLabel : kSciKeys[i].label];
             [buttons[i] setTitle:text];
@@ -619,22 +698,22 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     }
     [modeMark setHidden:historyPage];
     if (historyPage) {
-        [modeChange stop];
-        [modeChange release];
-        modeChange = nil;
+        [self discardKeypad];
         [bank setHidden:YES];
+        [numbers setHidden:YES];
     }
-    sidebar = NSMakeRect(mainWidth, top, width - mainWidth, height - top);
-    [tape setHidden:!show || ![rows count]];
-    if (show) {
+    sidebar = historyPage ? content : split.pane;
+    BOOL paintingHistory = show || fraction > 0;
+    [tape setHidden:!paintingHistory || ![rows count]];
+    if (paintingHistory) {
         y = top + inset;
         if (historyPage) {
             [self place:Back x:inset y:y width:LMSpace10 height:control];
             [order addObject:buttons[Back]];
         }
-        [self place:ClearTape x:width - inset - LMSpace10 y:y width:LMSpace10 height:control];
-        [buttons[ClearTape] setEnabled:[rows count] > 0];
-        if ([rows count]) {
+        [self place:ClearTape x:NSMaxX(sidebar) - inset - LMSpace10 y:y width:LMSpace10 height:control];
+        [buttons[ClearTape] setEnabled:show && [rows count] > 0];
+        if (show && [rows count]) {
             [order addObject:buttons[ClearTape]];
             [order addObject:table];
         } else if (historyPage && [controller canUndoHistoryClear]) {
@@ -657,7 +736,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
             [order addObject:buttons[UseRow]];
             bottom -= gap;
         }
-        [tape setFrame:NSMakeRect(mainWidth + gap, y, width - mainWidth - 2 * gap, bottom - y)];
+        [tape setFrame:NSMakeRect(NSMinX(sidebar) + gap, y, NSWidth(sidebar) - 2 * gap, bottom - y)];
         [table setBackgroundColor:LMColorSidebarBg()];
         [tape setBackgroundColor:LMColorSidebarBg()];
         [[[table tableColumns] firstObject] setWidth:[tape contentSize].width];
@@ -666,7 +745,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     stops = [order copy];
     for (NSInteger i = 0; i < ButtonCount; i++) {
         // The bank clips the outgoing faces. Retired commands are already disabled.
-        BOOL painted = visible[i] || (i < Standard && i % 8 < 4 && !historyPage);
+        BOOL painted = visible[i] || (i < Standard && !historyPage);
         if ([buttons[i] isHidden] == painted) [buttons[i] setHidden:!painted];
     }
     if ([focus isKindOfClass:[LMCalcKey class]]) {
@@ -685,7 +764,8 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     LMPalette p = LMPaletteCurrent();
     [LMRawColor(p.windowBg) set];
     NSRectFill([self bounds]);
-    if ([self historyVisible]) {
+    CGFloat arrival = LMValueOffset(&historyMotion, self);
+    if ([self historyVisible] || NSMinX(sidebar) < NSWidth([self bounds])) {
         [LMRawColor(p.sidebarBg) set];
         NSRectFill(sidebar);
         [LMRawColor(p.border) set];
@@ -694,8 +774,13 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
         heading.size.height = LMSizeControl;
         label(@"History", heading, LMTypeHeadingSize, YES, p.ink,
               historyPage ? NSCenterTextAlignment : NSLeftTextAlignment);
+        if ([rows count] && arrival) {
+            NSRect mark = NSMakeRect(NSMinX(sidebar)+LMSpace1, NSMinY([tape frame])+LMSpace4,
+                                     LMStrokeFocus, LMSizeControl);
+            paint(mark, LMStrokeRule, LMMixHex(p.sidebarBg,p.accentText,arrival/LMSpace2), 0, 0);
+        }
         if (![rows count]) {
-            heading.origin.y = NSMidY(sidebar) - LMTypeHeadingHeight;
+            heading.origin.y = NSMidY(sidebar) - LMTypeHeadingHeight + arrival;
             BOOL cleared = [controller canUndoHistoryClear];
             label(cleared ? @"History cleared" : @"No calculations yet", heading,
                   LMTypeBodySize, YES, p.ink, NSCenterTextAlignment);
@@ -709,21 +794,22 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     paint(NSInsetRect(track, ring, ring), LMRadiusControl, p.segmentedBg, 0, 0);
     NSString *error = [controller errorText];
     unsigned danger = p.dark ? LMPaletteDarkDanger : LMPaletteLightDanger;
-    paint(display, LMRadiusControl, p.dark ? LMPaletteDarkCanvas : LMPaletteLightCanvas,
-          error ? danger : p.border, LMStrokeRule);
-    NSRect inner = NSInsetRect(display, LMSpace4, LMSpace2);
+    if (error) paint(display, LMRadiusControl, 0, danger, LMStrokeRule);
+    NSRect inner = NSInsetRect(display, LMSpace2, LMSpace1);
     NSRect line = inner;
     line.size.height = LMTypeBodyHeight;
     NSString *text = displayMath([controller expression]);
     NSString *context = displayMath([controller lastExpressionLabel]);
     if ([context length]) label([context stringByAppendingString:@" ="], line, LMTypeBodySize, NO, p.mutedStrong, NSRightTextAlignment);
     if (![text length]) text = @"0";
-    CGFloat size = MIN(2 * LMTypeTitleSize, NSHeight(inner) - LMTypeBodyHeight * 2);
+    BOOL answer = [context length] > 0;
+    CGFloat size = MIN(LMTypeDisplaySize, NSHeight(inner) - LMTypeBodyHeight * 2);
     while (size > LMTypeHeadingSize &&
-           [text sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(size, NO)
+           [text sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(size, answer)
                 forKey:NSFontAttributeName]].width > NSWidth(inner)) size -= 2;
     NSRect value = NSInsetRect(inner, 0, LMTypeBodyHeight);
-    label(text, value, MAX(size, LMTypeHeadingSize), NO, p.ink, NSRightTextAlignment);
+    value.origin.y += LMValueOffset(&resultMotion, self);
+    label(text, value, MAX(size, LMTypeHeadingSize), answer, answer ? p.accentText : p.ink, NSRightTextAlignment);
     line.origin.y = NSMaxY(inner) - LMTypeBodyHeight;
     NSString *status = [controller statusToast];
     if (!status && [[controller engine] hasMemory])
@@ -743,6 +829,12 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
         }
         label(status, line, LMTypeLabelSize, NO, p.mutedStrong, NSLeftTextAlignment);
     }
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    NSView *hit = [super hitTest:point];
+    if (![self historyVisible] && (hit == tape || [hit isDescendantOf:tape])) return self;
+    return hit;
 }
 
 - (void)mouseMoved:(NSEvent *)event {
@@ -765,7 +857,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
         NSArray *cycle = stops;
         if (ch == NSF6FunctionKey && !historyPage) {
             NSMutableArray *regions = [NSMutableArray arrayWithObjects:[stops firstObject], buttons[padFocus], nil];
-            if (![tape isHidden]) [regions addObject:table];
+            if ([self historyVisible] && ![tape isHidden]) [regions addObject:table];
             cycle = regions;
             if ([focus isKindOfClass:[LMCalcKey class]] && [(NSButton *)focus tag] >= Standard)
                 focus = [(NSButton *)focus tag] == ClearTape ? table : [stops firstObject];
@@ -815,8 +907,18 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     if ([self navigate:event]) return;
     if (historyPage) { [super keyDown:event]; return; }
     if ([controller handleKeyEvent:event]) {
-        if (!([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)))
+        if (!([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask))) {
             [[self window] makeFirstResponder:self];
+            NSString *key = [event characters];
+            if ([key isEqual:@"*"]) key = @"×";
+            if ([key isEqual:@"/"]) key = @"÷";
+            if ([key isEqual:@"-"]) key = @"−";
+            if ([key isEqual:@"\r"] || [key isEqual:@"\n"] || [key isEqual:@"\003"]) key = @"=";
+            if ([key isEqual:@"\177"] || [key isEqual:@"\b"]) key = @"⌫";
+            if ([key isEqual:@"\033"]) key = @"AC";
+            for (NSInteger i = 0; i < Standard; i++)
+                if (visible[i] && [key isEqual:[buttons[i] title]]) [(LMCalcKey *)buttons[i] acknowledge];
+        }
     } else [super keyDown:event];
 }
 
@@ -1243,6 +1345,7 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
         [self setError:nil];
         justEvaluated = YES;
         historyCursor = -1;
+        [surface showValue];
         [surface announce:fmt];
     } else {
         [self setError:err ?: @"Invalid expression"];
@@ -1320,6 +1423,7 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
             [expression appendString:[item formattedResult]];
         }
     }
+    [surface showValue];
     [surface refresh];
 }
 
@@ -1340,6 +1444,7 @@ static BOOL isBinaryOperatorPrefix(NSString *tok) {
         justEvaluated = NO;
     }
     [self setError:nil];
+    [surface showValue];
     [surface refresh];
 }
 

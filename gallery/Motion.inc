@@ -24,7 +24,7 @@
     NSSlider *scrubber;
     double start, seconds, position;
     NSTimer *timer;
-    NSView *sample;
+    NSView *sample, *marker;
     LMTransition *split;
 }
 - (void)build;
@@ -53,6 +53,7 @@
 - (void)presentSample {
     [sample setHidden:[curve selectedSegment]!=4];
     if (![sample isHidden]) [split seek:position];
+    [marker setHidden:[sample isHidden] || NSWidth([self bounds])<432];
     [self setNeedsDisplay:YES];
 }
 - (void)stop {
@@ -107,7 +108,10 @@
     LMRevealView *panel=add(sample,[LMRevealView class],NSZeroRect);
     add(panel,[MotionPane class],R(0,0,44,28));
     NSView *work=add(sample,[MotionPane class],NSZeroRect);
+    marker=add(self,[NSView class],NSZeroRect);
+    LMSelectionMark *mark=add(marker,[LMSelectionMark class],NSZeroRect);
     split=[LMTransition new];
+    [split move:mark from:R(0,0,60,28) to:R(60,0,60,28)];
     [split reveal:panel frame:R(0,0,44,28) edge:NSMinXEdge];
     [split move:work from:R(0,0,120,28) to:R(48,0,72,28)];
     position=1;
@@ -121,6 +125,8 @@
     for (int i=0;i<5;i++) [curve setWidth:floor(controls/5) forSegment:i];
     [duration setFrame:R(16,62,130,36)];
     [sample setFrame:R(w-136,66,120,28)];
+    [marker setFrame:R(w-280,66,120,28)];
+    [self presentSample];
     [scrubber setFrame:R(16,h-108,space,32)];
     [play setFrame:R(16,h-56,100,36)];
     [slow setFrame:R(w-62,h-54,46,32)];

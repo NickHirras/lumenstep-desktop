@@ -34,7 +34,7 @@
 @public
     NSView *view;
     NSRect closed, open;
-    BOOL reveal;
+    BOOL reveal, reverse, selection;
 }
 @end
 @implementation LMTransitionTrack
@@ -54,9 +54,13 @@
     [tracks release];
     [super dealloc];
 }
+- (void)setLayoutDelegate:(id<LMTransitionLayout>)owner { layoutDelegate = owner; }
 - (void)move:(NSView *)view from:(NSRect)closed to:(NSRect)open {
     LMTransitionTrack *track = [LMTransitionTrack new];
     track->view = [view retain];
+    track->selection = [view isKindOfClass:[LMSelectionMark class]]
+        && NSMinY(closed) == NSMinY(open) && NSHeight(closed) == NSHeight(open);
+    hasMark |= track->selection;
     track->closed = closed;
     track->open = open;
     [tracks addObject:track];
@@ -72,15 +76,29 @@
     LMTransitionTrack *track = [tracks lastObject];
     track->reveal = YES;
 }
+- (void)exchange:(LMRevealView *)outgoing with:(LMRevealView *)incoming frame:(NSRect)frame {
+    [self reveal:outgoing frame:frame edge:NSMaxXEdge];
+    LMTransitionTrack *track = [tracks lastObject];
+    track->reverse = YES;
+    [self reveal:incoming frame:frame edge:NSMinXEdge];
+}
 - (void)present {
     presented = YES;
-    double t = LMMotionProgress(spec, fraction);
-    t = MIN(1, MAX(0, t)); // Never overshoot a hit target.
+    double progress = LMMotionProgress(spec, fraction);
+    progress = MIN(1, MAX(0, progress)); // Never overshoot a hit target.
     for (LMTransitionTrack *track in tracks) {
+        double t = track->reverse ? 1-progress : progress;
         NSRect a = track->closed, b = track->open;
         NSView *view = track->view;
         NSRect rect = t == 0 ? a : b;
-        if (t > 0 && t < 1) {
+        if (track->selection) {
+            BOOL mirrored = NSMinX(a) > NSMinX(b);
+            double lo = mirrored ? mark.right.value : mark.left.value;
+            double hi = mirrored ? mark.left.value : mark.right.value;
+            CGFloat x = round(NSMinX(a) + (NSMinX(b)-NSMinX(a))*MIN(1,MAX(0,lo)));
+            CGFloat end = round(NSMaxX(a) + (NSMaxX(b)-NSMaxX(a))*MIN(1,MAX(0,hi)));
+            rect = NSMakeRect(x, NSMinY(a), end-x, NSHeight(a));
+        } else if (t > 0 && t < 1) {
             // Round shared edges once so adjacent views never form a seam.
             CGFloat x = round(NSMinX(a) + (NSMinX(b)-NSMinX(a))*t);
             CGFloat y = round(NSMinY(a) + (NSMinY(b)-NSMinY(a))*t);
@@ -88,7 +106,7 @@
                                     round(NSMaxY(a) + (NSMaxY(b)-NSMaxY(a))*t)-y);
         }
         if (track->reveal) {
-            [(LMRevealView *)view setAcceptingInput:expanded];
+            [(LMRevealView *)view setAcceptingInput:expanded != track->reverse];
             if (NSIsEmptyRect(rect)) {
                 [view setHidden:YES];
                 continue;
@@ -102,6 +120,7 @@
         }
         [view setNeedsDisplay:YES];
     }
+    [layoutDelegate transition:self layoutAtProgress:progress];
 }
 - (BOOL)isRunning { return clock != nil; }
 - (void)stop {
@@ -112,6 +131,15 @@
     [self stop];
     fraction = MIN(1, MAX(0, time));
     expanded = fraction > 0;
+    if (hasMark) {
+        mark = (LMMarkSpring){0};
+        LMMarkTarget(&mark, YES, 0, NO);
+        LMMarkAdvance(&mark, fraction * LMMotionMode.milliseconds/1000);
+        // Scrubbing has no residual clock or velocity. A subsequent live
+        // command starts at the sampled geometry, even hours later.
+        mark.left.end = mark.right.end = 0;
+        mark.left.velocity = mark.right.velocity = 0;
+    }
     [self present];
 }
 - (void)advance:(NSTimer *)sender {
@@ -119,10 +147,10 @@
     double delta = (now - updated) * 1000 / spec.milliseconds;
     updated = now;
     fraction += expanded ? delta : -delta;
-    if (fraction <= 0 || fraction >= 1 || LMReducedMotion()) {
-        fraction = expanded;
-        [self stop];
-    }
+    if (LMReducedMotion()) { [self seek:expanded]; return; }
+    fraction = MIN(1, MAX(0, fraction));
+    BOOL settling = hasMark && LMMarkAdvance(&mark, now);
+    if (fraction == expanded && !settling) [self stop];
     [self present];
 }
 - (void)setExpanded:(BOOL)open animated:(BOOL)animated {
@@ -134,8 +162,9 @@
     expanded = open;
     // Reverse from the last painted frame, retracing only the distance used.
     updated = LMMotionNow();
+    if (hasMark) LMMarkTarget(&mark, open, updated, NO);
     [self present];
-    if (fraction == open) { [self stop]; return; }
+    if (fraction == open && !hasMark) { [self stop]; return; }
     if (clock) return;
     clock = [NSTimer scheduledTimerWithTimeInterval:1./60 target:self
         selector:@selector(advance:) userInfo:nil repeats:YES];

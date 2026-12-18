@@ -75,7 +75,7 @@ typedef struct {
     NSTimeInterval updated, end;
 } LMSpring;
 
-static inline BOOL LMSpringAdvance(LMSpring *spring, NSTimeInterval now) {
+static inline BOOL LMSpringAdvanceAtRate(LMSpring *spring, NSTimeInterval now, double rate) {
     if (!spring->end) return NO;
     if (now >= spring->end) {
         spring->value = spring->destination;
@@ -84,12 +84,16 @@ static inline BOOL LMSpringAdvance(LMSpring *spring, NSTimeInterval now) {
     }
     double t = MAX(0, now - spring->updated);
     double offset = spring->value - spring->destination;
-    double speed = spring->velocity + LMSpringFrequency * offset;
-    double decay = exp(-LMSpringFrequency * t);
+    double speed = spring->velocity + rate * offset;
+    double decay = exp(-rate * t);
     spring->value = spring->destination + (offset + speed * t) * decay;
-    spring->velocity = (spring->velocity - LMSpringFrequency * speed * t) * decay;
+    spring->velocity = (spring->velocity - rate * speed * t) * decay;
     spring->updated = now;
     return YES;
+}
+
+static inline BOOL LMSpringAdvance(LMSpring *spring, NSTimeInterval now) {
+    return LMSpringAdvanceAtRate(spring, now, LMSpringFrequency);
 }
 
 static inline void LMSpringTarget(LMSpring *spring, double destination,
@@ -101,6 +105,28 @@ static inline void LMSpringTarget(LMSpring *spring, double destination,
         spring->destination = destination;
         spring->updated = now;
         spring->end = now + LMSpringSettleMs / 1000;
+    }
+}
+
+// Independent physical edges let the selection stretch into the new slot.
+// A reversal swaps the rates, retaining each edge's position and velocity.
+typedef struct { LMSpring left, right; } LMMarkSpring;
+
+static inline BOOL LMMarkAdvance(LMMarkSpring *mark, NSTimeInterval now) {
+    BOOL forward = mark->right.destination > 0;
+    BOOL moving = LMSpringAdvanceAtRate(&mark->left, now, forward ? LMSpringMarkTrail : LMSpringMarkLead);
+    moving |= LMSpringAdvanceAtRate(&mark->right, now, forward ? LMSpringMarkLead : LMSpringMarkTrail);
+    return moving;
+}
+
+static inline void LMMarkTarget(LMMarkSpring *mark, BOOL right, NSTimeInterval now, BOOL instant) {
+    LMMarkAdvance(mark, now);
+    mark->left.destination = mark->right.destination = right;
+    mark->left.updated = mark->right.updated = now;
+    mark->left.end = mark->right.end = instant ? 0 : now + LMMotionMode.milliseconds/1000;
+    if (instant) {
+        mark->left.value = mark->right.value = right;
+        mark->left.velocity = mark->right.velocity = 0;
     }
 }
 
@@ -134,6 +160,29 @@ typedef struct {
     BOOL initialized;
 } LMControlMotion;
 
+// A command delivered without a pointer-down phase (keyboard shortcut or
+// accessibility action) still lights the actual control. Never send an action here.
+static inline void LMControlActivate(LMControlMotion *m, NSView *view) {
+    if (LMReducedMotion()) return;
+    m->press.value = 1;
+    m->wash.value = LMOpacityPressed;
+    LMMotionStart(&m->press, 0, LMMotionRelease, NO);
+    LMMotionStart(&m->wash, 0, LMMotionRelease, NO);
+    [view setNeedsDisplay:YES];
+}
+
+// One-shot value feedback. Start after committing a result, never on redraw.
+typedef struct { LMMotion travel; NSTimeInterval requested; } LMValueMotion;
+static inline void LMValueChanged(LMValueMotion *m, NSView *view) {
+    m->travel.value = 1;
+    LMMotionStart(&m->travel, 0, LMMotionValue, LMReducedMotion());
+    [view setNeedsDisplay:YES];
+}
+static inline CGFloat LMValueOffset(LMValueMotion *m, NSView *view) {
+    if (LMMotionTick(&m->travel)) LMRequestFrame(view, &m->requested);
+    return round(LMSpace2 * m->travel.value);
+}
+
 // One zero-initialized instance per control, never per shared cell. The
 // caller paints the face and glyph only. Hit testing always uses the frame.
 static inline void LMControlUpdate(LMControlMotion *m, id view, BOOL enabled,
@@ -155,5 +204,6 @@ static inline void LMControlUpdate(LMControlMotion *m, id view, BOOL enabled,
     BOOL active = LMMotionTick(&m->wash);
     active |= LMMotionTick(&m->press);
     active |= LMSpringAdvance(&m->thumb, now);
+    if (m->wash.value < 0) m->wash.value = 0;
     if (active) LMRequestFrame(view, &m->requested);
 }

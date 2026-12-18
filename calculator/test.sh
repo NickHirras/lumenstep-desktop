@@ -89,6 +89,9 @@ wtype '1/0' -k Return -s 250
 grim -g '336,214 928x608' calculator-error.png
 wtype -k BackSpace '4' -k Return -s 250
 expect_copy 0.25
+# Drawer reverses during travel. The original calculation stays active.
+wtype -M ctrl -k h -s 80 -k h -m ctrl -s 300
+expect_copy 0.25
 # Interrupt a mode change with the keyboard. Entry and the result stay live.
 wtype -M ctrl -k 1 -s 95 -k 2 -m ctrl -s 300
 expect_copy 0.25
@@ -105,6 +108,13 @@ click 386 590
 wtype -k Return -s 200
 expect_copy 49
 wtype -M ctrl -k z -m ctrl -s 150 -k Escape -s 150
+# Grow the work area and History together, then restore the original geometry.
+wlrctl toplevel maximize app_id:LumenCalculator
+sleep .5
+grim calculator-maximized.png
+test "$(convert calculator-maximized.png -format "%[hex:p{1500,720}]" info:)" = EEF2F7
+click 56 24
+sleep .35
 # With room for History and one bank, changing mode must keep the sidebar.
 echo "1500 850" >&3
 wtype -k F9 -s 400
@@ -163,4 +173,4 @@ expect_copy 42
 wlrctl toplevel close app_id:LumenCalculator
 wait "$pid"
 if grep -Ei 'exception|unrecognized selector' calculator.log; then exit 1; fi
-echo 'Verified Wayland, theme, DBusMenu, calculation, clipboard, undo/redo, error correction, reversible modes, compact keys, history, reduced motion, relaunch and clean last-window exit' >passed
+echo 'Verified Wayland, theme, DBusMenu, calculation, clipboard, undo/redo, error correction, reversible modes, maximize and restore, compact keys, history, reduced motion, relaunch and clean last-window exit' >passed

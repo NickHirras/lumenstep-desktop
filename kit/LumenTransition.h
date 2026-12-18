@@ -13,6 +13,12 @@
 - (void)setAcceptingInput:(BOOL)value;
 @end
 
+@class LMTransition;
+@protocol LMTransitionLayout
+// For adaptive layouts which cannot be expressed by two fixed rectangles.
+- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress;
+@end
+
 // One group of persistent views, two layouts. Views omitted from the group
 // stay put. Install a new group when the enclosing geometry changes.
 @interface LMTransition : NSObject {
@@ -21,11 +27,17 @@
     NSTimer *clock;
     double fraction;
     NSTimeInterval updated;
-    BOOL expanded, presented;
+    BOOL expanded, presented, hasMark;
+    LMMarkSpring mark;
+    id<LMTransitionLayout> layoutDelegate;
 }
 - (id)initWithMotion:(LMMotionSpec)motion;
+// Non-owning. Clear before tearing down the owner.
+- (void)setLayoutDelegate:(id<LMTransitionLayout>)owner;
 - (void)move:(NSView *)view from:(NSRect)closed to:(NSRect)open;
 - (void)reveal:(LMRevealView *)view frame:(NSRect)open edge:(NSRectEdge)edge;
+// Two pages occupy one slot. The incoming page enters from the left.
+- (void)exchange:(LMRevealView *)outgoing with:(LMRevealView *)incoming frame:(NSRect)frame;
 - (void)setExpanded:(BOOL)open animated:(BOOL)animated;
 - (BOOL)isRunning;
 - (void)stop;
