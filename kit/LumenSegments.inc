@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#pragma once
+#import "LumenSegments.h"
+#import "LumenBar.inc"
+
+@interface LMSegmentButton : LMBarButton
+@end
+
+@interface LMSegments (Drawing)
+- (void)drawLabel:(NSButton *)item ink:(NSColor *)ink press:(CGFloat)press;
+@end
+
+@implementation LMSegmentButton
+- (void)keyDown:(NSEvent *)event {
+    NSString *s = [event charactersIgnoringModifiers];
+    NSInteger key = [s length] ? [s characterAtIndex:0] : 0;
+    NSInteger delta = key == NSLeftArrowFunctionKey || key == NSUpArrowFunctionKey ? -1 :
+                      key == NSRightArrowFunctionKey || key == NSDownArrowFunctionKey ? 1 : 0;
+    if (!delta) { [super keyDown:event]; return; }
+    LMSegments *group = (LMSegments *)[self superview];
+    NSInteger count = [[group subviews] count];
+    NSInteger next = ([self tag] + delta + count) % count;
+    [(LMSegmentButton *)[group buttonAtIndex:next] accessibilityPerformPress];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    LMControlUpdate(&motion,self,YES,hover,held || [[self cell] isHighlighted],marked);
+    NSRect face = NSInsetRect([self bounds],LMStrokeFocus,LMStrokeFocus);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    LMPalette p = LMPaletteCurrent();
+    [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] set]; [path fill];
+    if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
+        [LMRawColor(p.ink) set]; [path setLineWidth:LMStrokeFocus]; [path stroke];
+    }
+    [(LMSegments *)[self superview] drawLabel:self ink:LMRawColor(marked ? p.accentText : p.ink)
+        press:motion.press.value];
+}
+@end
+
+@implementation LMSegments
+- (id)initWithFrame:(NSRect)frame labels:(NSArray *)labels target:(id)target action:(SEL)action {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    NSParameterAssert([labels count] >= 2);
+    receiver = target;
+    command = action;
+    for (NSString *label in labels) {
+        LMSegmentButton *button = [[LMSegmentButton alloc] initWithFrame:NSZeroRect];
+        [button setTag:[[self subviews] count]];
+        [button setTitle:label];
+        [button setTarget:self];
+        [button setAction:@selector(choose:)];
+        [self addSubview:button];
+        [button release];
+    }
+    [self resizeSubviewsWithOldSize:NSZeroSize];
+    [self setSelectedIndex:0];
+    return self;
+}
+- (BOOL)isFlipped { return YES; }
+- (NSButton *)buttonAtIndex:(NSInteger)i { return [[self subviews] objectAtIndex:i]; }
+- (NSInteger)selectedIndex { return selected; }
+- (NSButton *)selectedButton { return [self buttonAtIndex:selected]; }
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    NSUInteger count = [[self subviews] count];
+    if (!count) return;
+    CGFloat width = NSWidth([self bounds]) / count;
+    for (NSUInteger i = 0; i < count; i++)
+        [[self buttonAtIndex:i] setFrame:NSMakeRect(round(width*i),0,
+            round(width*(i+1))-round(width*i),NSHeight([self bounds]))];
+    [self setNeedsDisplay:YES];
+}
+- (void)setSelectedIndex:(NSInteger)index {
+    if (index < 0 || index >= (NSInteger)[[self subviews] count]) return;
+    BOOL focused = [[self window] firstResponder] == [self selectedButton];
+    selected = index;
+    for (LMSegmentButton *button in [self subviews])
+        [button configure:[button title] label:[button title] selected:[button tag]==index palette:LMPaletteCurrent()];
+    if (focused) [[self window] makeFirstResponder:[self selectedButton]];
+    [self setNeedsDisplay:YES];
+}
+- (void)choose:(NSButton *)sender {
+    if ([sender tag] == selected) return;
+    [self setSelectedIndex:[sender tag]];
+    if (command) [NSApp sendAction:command to:receiver from:self];
+}
+- (void)setSymbolSize:(CGFloat)size aboveTitle:(BOOL)above {
+    symbol = size;
+    stacked = above;
+    [self setNeedsDisplay:YES];
+}
+- (void)drawSymbolAtIndex:(NSInteger)index inRect:(NSRect)rect color:(NSColor *)color {}
+- (void)drawLabel:(NSButton *)item ink:(NSColor *)ink press:(CGFloat)press {
+    NSRect box = [item bounds];
+    BOOL chosen = [item tag] == selected;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont([[item font] pointSize],chosen),NSFontAttributeName,ink,NSForegroundColorAttributeName,nil];
+    CGFloat lead = symbol && !stacked ? symbol+LMSpace2 : 0;
+    CGFloat top = symbol && stacked ? symbol+LMSpace1 : 0;
+    NSString *title = LMFit([item title],MAX(0,NSWidth(box)-lead-LMSpace3),attrs);
+    NSSize size = [title sizeWithAttributes:attrs];
+    CGFloat x = round(NSMidX(box)-(size.width+lead)/2);
+    CGFloat y = round(NSMidY(box)-(size.height+top)/2);
+    if (symbol) {
+        NSRect r = NSMakeRect(stacked ? (NSWidth(box)-symbol)/2 : x,
+                              stacked ? y : (NSHeight(box)-symbol)/2,symbol,symbol);
+        CGFloat inset = symbol * LMSpringCompression * press / 2;
+        [self drawSymbolAtIndex:[item tag] inRect:NSInsetRect(r,inset,inset) color:ink];
+    }
+    [title drawAtPoint:NSMakePoint(x+lead,y+top) withAttributes:attrs];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    LMPalette p = LMPaletteCurrent();
+    [LMRawColor(p.segmentedBg) set];
+    [[NSBezierPath bezierPathWithRoundedRect:[self bounds] xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    NSRect target = NSInsetRect([[self selectedButton] frame],LMStrokeFocus,LMStrokeFocus);
+    NSRect r = LMSegmentMarkRect(&mark,self,[self bounds],target);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
+    [LMRawColor(p.controlBg) set]; [path fill];
+    [LMRawColor(p.accentBorder) set]; [path setLineWidth:LMStrokeRule]; [path stroke];
+}
+@end
