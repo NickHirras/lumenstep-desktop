@@ -16,14 +16,15 @@
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     controller = [[LPWindowController alloc] init];
     [controller startApplication];
+    [[LMLifetime shared] handleTerminationOnMainThread];
 }
 
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
     return [controller application:app openFile:filename];
 }
 
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
-    return YES;
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    return [controller canLeave] ? NSTerminateNow : NSTerminateCancel;
 }
 
 @end

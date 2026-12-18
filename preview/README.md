@@ -26,9 +26,25 @@ Lumen Preview is a native Objective-C AppKit + LumenKit document and image viewe
   - Save As PDF (`Ctrl+Shift+S`) and Export (`Ctrl+E`) to PDF, PNG, JPEG, or TIFF
   - Writes to a sibling temporary file (`mkstemp`), calls `fsync`, refuses overwriting symbolic links or non-regular files, and atomically `rename()`s into place so the original file is never corrupted on failure
 - **Native Wayland & LumenStep Integration**:
-  - Unified `LumenHeader` drag/window-controls integration (`ownsHeaderPoint:`)
+  - Shared document header with the filename, a modified indicator and a separate Close target
   - Full global menu bar exported over DBusMenu via `LumenMenus.bundle`
   - Drag-and-drop file opening (`NSFilenamesPboardType`)
+
+## Using Preview
+
+Open several files from the picker, drop them on Preview, or pass their paths to the launcher. Each document keeps its page, zoom and editing history in a tab. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle through the tabs. **Ctrl+W** closes the active tab and **Ctrl+Shift+W** closes the window. A review lists unsaved documents before closing. Escape cancels the review.
+
+Use **F6** to move between regions and **Tab** to reach individual controls. **Ctrl+1** shows PDF navigation. Choose Pages or Outline, use Up and Down to move, and press Return to go back to the page. **Page Up**, **Page Down**, **Home** and **End** navigate the document. **Ctrl+F** searches the current PDF. Return and Shift+Return step through matches. Escape exits Find. **Ctrl+C** copies page text when the canvas has focus.
+
+Fit follows window size and rotation. **Ctrl+scroll** keeps the point under the pointer in place where the scroll limits allow it. Keyboard zoom uses the viewport center. Drag with Select or use the arrow keys to pan. In Crop mode, drag a selection or start with **Shift+Left** or **Shift+Up** to trim the right or bottom edge. Shift+arrows resize the selection, arrows move it, Return applies and Escape cancels. In the Adjust inspector, arrows change a slider by one percent. One drag is one undo step. **Ctrl+Shift+Z** redoes an edit.
+
+## Files and recovery
+
+**Ctrl+S** and **Ctrl+Shift+S** ask for a separate PDF copy. A successful save marks the captured edit revision saved. The open tab keeps the original source and its history. **Ctrl+E** exports a derivative and leaves the tab's modified state alone. PDF includes all pages. PNG, JPEG and TIFF export the current page. Choose the matching filename extension. JPEG flattens transparency onto white. Geometry changes, pen and arrow drawings use a rendered PDF, which can lose interactive features. Exported copies of password-protected documents are unencrypted. Crop limits the visible area and is unsafe for redaction.
+
+Preview checks the source version and destination before publishing a copy. Use **Cancel** or **Escape** during export. An encoder can take time to finish its current work. Keep the source window open until the result appears. Opening a file during export queues it until the worker replies. Success, cancellation and errors use the existing footer space.
+
+On the next open of an unchanged source, Preview recovers edits from a private, **unencrypted** checkpoint in `$XDG_STATE_HOME/lumenstep/preview` (default `~/.local/state/lumenstep/preview`). Each checkpoint references the source version and stores editing instructions, including annotation text. Keep the source in its original location. If it has changed or the draft cannot be read, Preview leaves the older checkpoint alone. Password-protected documents skip recovery. Save a PDF copy before leaving if the draft store is unavailable.
 
 ## Upstream Evaluation & Licensing
 
@@ -41,27 +57,9 @@ Lumen Preview is a native Objective-C AppKit + LumenKit document and image viewe
 
 ## Build, Run & Test
 
-All compilation limits parallelism to at most 2 jobs (`LUMEN_JOBS=2`).
+From the checkout root with the desktop development image available, run `preview/test`. The wrapper builds the theme and isolated test image as needed, compiles Preview with up to two jobs and runs without network access. Set `LUMEN_PREVIEW_TEST_IMAGE` to reuse a prepared image.
 
-```bash
-# Build isolated test image on top of localhost/lumen-desktop with a unique tag
-podman build -f preview/Containerfile -t localhost/lumen-preview-test:latest .
-
-# Build LumenPreview.app into build/preview/LumenPreview.app
-podman run --rm --network=none \
-    -v "$PWD/preview:/work/preview:ro" \
-    -v "$PWD/kit:/work/kit:ro" \
-    -v "$PWD/build/preview:/work/build/preview" \
-    localhost/lumen-preview-test:latest bash /work/preview/build.sh
-
-# Run full unit + native Wayland verification & screenshot capture
-podman run --rm --network=none --init \
-    -v "$PWD/preview:/work/preview:ro" \
-    -v "$PWD/kit:/work/kit:ro" \
-    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
-    -v "$PWD/build/preview:/work/build/preview" \
-    localhost/lumen-preview-test:latest bash /work/preview/test.sh
-```
+The suite checks the engine, exported formats, clipboard contents, draft recovery, tab switching, anchored zoom, cancellation and revision tracking. Native Wayland captures and logs are under `build/preview/`. Orca tracks focus with speech and braille disabled. Only its keyboard helper uses Xvfb. The workflow probe runs with reduced motion.
 
 ### Launching
 

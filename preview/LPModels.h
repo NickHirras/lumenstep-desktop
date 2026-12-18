@@ -146,7 +146,12 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
     NSUInteger nextAnnotationUID;
 
     // Undo stack
-    NSMutableArray *undoStack;
+    NSMutableArray *undoStack, *redoStack;
+    NSUInteger revision, nextRevision, savedRevision;
+    NSString *sourceVersion;
+    NSString *pdfPassword;
+    LPDocument *imageOwner;
+    NSOperation *exportOperation;
 }
 
 + (NSArray *)supportedFileExtensions;
@@ -221,6 +226,18 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 // Undo
 - (BOOL)canUndo;
 - (BOOL)undo;
+- (BOOL)canRedo;
+- (BOOL)redo;
+- (NSUInteger)revision;
+- (NSUInteger)historyPage:(BOOL)forward;
+- (void)refreshDirtyState;
+- (void)markSaved:(NSUInteger)value;
+- (NSDictionary *)draft;
+- (BOOL)restoreDraft:(NSDictionary *)draft;
+- (NSString *)draftName;
+- (LPDocument *)exportSnapshot;
+- (BOOL)writeCopy:(NSString *)path format:(LPExportFormat)format page:(NSUInteger)page
+       operation:(NSOperation *)operation expected:(NSString *)version error:(NSError **)error;
 
 // PDF Text & Search
 - (NSArray *)searchText:(NSString *)query; // NSArray of LPSearchMatch
@@ -242,3 +259,5 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 
 // Safe atomic file helper exposed for unit testing as well
 BOOL LPValidateSafeOutputPath(NSString *destPath, NSError **outError);
+
+NSString *LPFileVersion(NSString *path);

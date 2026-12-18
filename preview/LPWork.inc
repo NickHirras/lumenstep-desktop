@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// LPWindowController owns the file review, the current revision and the
+// worker's lifetime. The worker receives no views or mutable editor objects.
+- (void)checkpointFinished:(NSNotification *)note {
+    if ([note object]==checkpoint && [checkpoint failed])
+        [self setStatusBanner:@"Draft could not be saved. Save a copy before closing." isError:YES];
+}
+
+- (void)detachDraft {
+    if (draftLock>=0) close(draftLock);
+    draftLock = -1;
+    [checkpoint release];
+    checkpoint = nil;
+    queuedRevision = 0;
+}
+
+- (void)attachDraft {
+    if ([document isEncrypted]) return;
+    NSString *root = [[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_STATE_HOME"];
+    if (![root isAbsolutePath]) root = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state"];
+    NSString *dir = [root stringByAppendingPathComponent:@"lumenstep/preview"];
+    NSString *path = [dir stringByAppendingPathComponent:[document draftName]];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700] forKey:NSFilePosixPermissions];
+    if ([[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:attrs error:NULL])
+        draftLock = open([[path stringByAppendingString:@".lock"] fileSystemRepresentation],
+            O_CREAT|O_CLOEXEC|O_NOFOLLOW|O_RDWR,0600);
+    if (draftLock<0 || flock(draftLock,LOCK_EX|LOCK_NB)) {
+        [self detachDraft];
+        [self setStatusBanner:@"Draft storage is busy or unavailable. Save a copy to keep changes." isError:YES];
+        return;
+    }
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (data) {
+        id draft = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
+        if ([draft isKindOfClass:[NSDictionary class]] && ![draft count]) {
+            // A saved or discarded draft is an empty checkpoint.
+        } else if ([document restoreDraft:draft]) {
+            [self setStatusBanner:@"Recovered edits from the last draft." isError:NO];
+        } else {
+            [self setStatusBanner:@"The draft or original changed. Older draft preserved separately." isError:YES];
+            return;
+        }
+    }
+    checkpoint = [[LMCheckpoint alloc] initWithPath:path byteLimit:16*1024*1024];
+    queuedRevision = [document revision];
+}
+
+- (void)queueDraft {
+    if (!checkpoint || trackingAdjustment || queuedRevision==[document revision]) return;
+    queuedRevision = [document revision];
+    [checkpoint enqueue:[document draft]];
+}
+
+- (void)windowDidResignKey:(NSNotification *)note {
+    if (checkpoint && [document isDirty] && !trackingAdjustment && ![checkpoint flush:[document draft]])
+        [self setStatusBanner:@"Draft could not be saved. Save a copy before closing." isError:YES];
+}
+
+- (BOOL)requestCloseAll:(BOOL)all {
+    if (operation) { [window makeKeyAndOrderFront:nil]; return NO; }
+    LMReview *review = [LMReview activeIn:window];
+    if (review) { [review cancel:nil]; return NO; }
+    NSMutableArray *names = [NSMutableArray array];
+    for (LPPreviewTab *tab in tabs) {
+        if (tab!=activeTab && !all) continue;
+        if ([tab->doc isDirty]) [names addObject:[tab->doc fileName]];
+        else {
+            LMCheckpoint *store = tab==activeTab ? checkpoint : tab->writer;
+            if (store && ![store flush:[NSDictionary dictionary]]) {
+                [self setStatusBanner:@"Could not update recovery. Try again before closing." isError:YES];
+                return NO;
+            }
+        }
+    }
+    if (![names count]) return YES;
+    closeAll = all;
+    NSString *title = [names count]>1 ? [NSString stringWithFormat:@"Save changes to %lu documents?",(unsigned long)[names count]]
+        : [NSString stringWithFormat:@"Save changes to “%@”?",[names firstObject]];
+    NSString *detail = [names count]==1 ? @"Save a PDF copy to keep your edits. Discard Changes removes the recovery draft and leaves the original untouched." :
+        [NSString stringWithFormat:@"Discard Changes removes unsaved edits and recovery drafts for %@.",
+            [names componentsJoinedByString:@", "]];
+    review = [LMReview presentIn:window header:LMHeaderClass()?LMSizeHeader:0 title:title explanation:detail
+        confirm:@"Discard Changes" target:self action:@selector(closeDecision:)];
+    [review offerSave:[names count]>1 ? @"Save All…" : @"Save As…"];
+    return NO;
+}
+- (BOOL)canLeave { return [self requestCloseAll:YES]; }
+- (BOOL)windowShouldClose:(id)sender { return [self canLeave]; }
+
+- (void)continueClosing {
+    if (closeAll) [window performClose:nil];
+    else [self closeTab:nil];
+}
+- (void)saveNextTab {
+    for (LPPreviewTab *tab in tabs) {
+        if ((!closeAll && tab!=activeTab) || ![tab->doc isDirty]) continue;
+        [self activateTab:tab];
+        closing = YES;
+        [self saveAsPDFAction:nil];
+        if (!operation) closing = NO;
+        return;
+    }
+    [self continueClosing];
+}
+- (void)closeDecision:(LMReview *)sheet {
+    if ([sheet choseSave]) { [self saveNextTab]; return; }
+    if (![sheet confirmed]) return;
+    for (LPPreviewTab *tab in tabs) {
+        if ((!closeAll && tab!=activeTab) || ![tab->doc isDirty]) continue;
+        LMCheckpoint *store = tab==activeTab ? checkpoint : tab->writer;
+        if (store && ![store flush:[NSDictionary dictionary]]) {
+            [self activateTab:tab];
+            [self setStatusBanner:@"Could not remove the recovery draft. Try again." isError:YES];
+            return;
+        }
+        [tab->doc markSaved:[tab->doc revision]];
+    }
+    [self continueClosing];
+}
+
+- (void)beginAdjustment {
+    trackingAdjustment = YES;
+    originalAdjustment = [document imageAdjustments];
+}
+- (void)previewAdjustment:(LPImageAdjustments)value {
+    [document setImageAdjustments:value recordUndo:!trackingAdjustment];
+    if (trackingAdjustment) [canvasView setNeedsDisplay:YES];
+    else [self refreshDocumentViews];
+}
+- (void)endAdjustment {
+    LPImageAdjustments value = [document imageAdjustments];
+    [document setImageAdjustments:originalAdjustment recordUndo:NO];
+    [document setImageAdjustments:value recordUndo:YES];
+    [document refreshDirtyState];
+    trackingAdjustment = NO;
+    [self refreshDocumentViews];
+}
+
+- (void)showActivity:(id)sender { [window makeKeyAndOrderFront:nil]; }
+- (void)stopActivity:(id)sender {
+    [operation cancel];
+    [bannerDismissBtn setEnabled:NO];
+    [self setStatusBanner:@"Canceling export…" isError:NO];
+}
+- (void)showProgress {
+    if (!operation) return;
+    [progress setCompleted:0 total:0 label:@"Exporting a copy"];
+    [progress setActive:YES];
+    [progress setWorking:YES];
+}
+
+- (void)exportFinished:(NSDictionary *)result {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showProgress) object:nil];
+    BOOL canceled = [operation isCancelled];
+    [operation release];
+    operation = nil;
+    [activity finish];
+    activity = nil;
+    [progress setWorking:NO];
+    [progress setActive:NO];
+    [bannerDismissBtn setEnabled:YES];
+    [bannerDismissBtn setTitle:@"Dismiss"];
+    [exportBtn setEnabled:YES];
+    for (NSString *path in pendingOpen)
+        [self performSelector:@selector(openDocumentAtPath:) withObject:path afterDelay:0];
+    BOOL closeAfterSave = closing && ![pendingOpen count];
+    [pendingOpen removeAllObjects];
+    closing = NO;
+    if (![[result objectForKey:@"ok"] boolValue]) {
+        [self setStatusBanner:canceled ? @"Export canceled. Destination unchanged." : [result objectForKey:@"message"]
+                     isError:!canceled];
+        return;
+    }
+    if (saving) {
+        [document markSaved:[[result objectForKey:@"revision"] unsignedIntegerValue]];
+        if (checkpoint && ![checkpoint flush:[document draft]]) {
+            [self setStatusBanner:@"PDF saved, but the recovery draft could not be updated." isError:YES];
+            return;
+        }
+    }
+    [self updateToolbarStates];
+    [self setStatusBanner:[result objectForKey:@"message"] isError:NO];
+    if (closeAfterSave && ![document isDirty]) [self saveNextTab];
+}
+
+- (void)writeExport:(NSDictionary *)job {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSString *dest = [job objectForKey:@"path"];
+    NSError *error = nil;
+    BOOL ok = NO;
+    @try {
+        ok = [[job objectForKey:@"snapshot"] writeCopy:dest format:[[job objectForKey:@"format"] integerValue]
+            page:[[job objectForKey:@"page"] unsignedIntegerValue] operation:[job objectForKey:@"operation"]
+            expected:[job objectForKey:@"expected"] error:&error];
+    } @catch (NSException *exception) { ok = NO; }
+    NSString *message = ok ? [NSString stringWithFormat:@"Saved %@",[dest lastPathComponent]] :
+        ([error localizedDescription] ?: @"Export failed. Choose another destination.");
+    NSDictionary *result = [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:ok],@"ok",
+        message,@"message",[job objectForKey:@"revision"],@"revision",nil];
+    [self performSelectorOnMainThread:@selector(exportFinished:) withObject:result waitUntilDone:NO];
+    [pool drain];
+}
+
+- (BOOL)startExport:(NSString *)path format:(LPExportFormat)format save:(BOOL)save {
+    if (operation || !document || ![path length]) return NO;
+    NSError *error = nil;
+    NSString *version = LPFileVersion(path);
+    for (LPPreviewTab *tab in tabs) {
+        if (![version isEqual:@"missing"] && [version isEqual:LPFileVersion([tab->doc filePath])]) {
+            [self setStatusBanner:@"That file is open in Preview. Choose a different name." isError:YES];
+            return NO;
+        }
+    }
+    if (!version || !LPValidateSafeOutputPath(path,&error)) {
+        [self setStatusBanner:[error localizedDescription] ?: @"Cannot inspect destination." isError:YES];
+        return NO;
+    }
+    saving = save;
+    operation = [NSOperation new];
+    activity = [LMActivity begin:@"Exporting a copy" owner:self show:@selector(showActivity:) stop:@selector(stopActivity:)];
+    [exportBtn setEnabled:NO];
+    [bannerDismissBtn setTitle:@"Cancel"];
+    [self setStatusBanner:@"Exporting a copy…" isError:NO];
+    [self performSelector:@selector(showProgress) withObject:nil afterDelay:LMTimeActivityDelay/1000.];
+    NSDictionary *job = [NSDictionary dictionaryWithObjectsAndKeys:
+        [document exportSnapshot],@"snapshot",path,@"path",version,@"expected",operation,@"operation",
+        [NSNumber numberWithInteger:format],@"format",[NSNumber numberWithUnsignedInteger:currentPage],@"page",
+        [NSNumber numberWithUnsignedInteger:[document revision]],@"revision",nil];
+    [NSThread detachNewThreadSelector:@selector(writeExport:) toTarget:self withObject:job];
+    return YES;
+}

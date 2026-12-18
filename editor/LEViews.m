@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEEditor.h"
+#import "../kit/LumenScroll.h"
 #import "../kit/LumenBar.inc"
 #import "../kit/LumenClipboard.h"
 NSArray *LEZooms(void) {
     return [@"50 67 75 80 90 100 110 125 150 175 200 250 300 400" componentsSeparatedByString:@" "];
 }
 NSInteger LEStep(NSInteger zoom, NSInteger direction) {
-    return MIN(400,MAX(50,lround(zoom * pow(1.1,direction))));
+    return MIN(400,MAX(50,lround(LMZoomBySteps(zoom,direction))));
 }
 static void Fill(NSRect r, unsigned color, CGFloat radius) {
     [LMRawColor(color) setFill];
@@ -559,10 +560,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
 }
 - (void)scrollWheel:(NSEvent *)event {
     if ([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask)) {
-        CGFloat delta = [event respondsToSelector:@selector(lumenScrollSource)]
-            ? ([event lumenIsMouseWheel] ? [event lumenDetentsY] : [event lumenSurfaceDeltaY]/100.)
-            : ([event deltaY] > 0) - ([event deltaY] < 0);
-        zoomSteps += delta;
+        zoomSteps += LMZoomSteps(event);
         NSInteger steps = trunc(zoomSteps);
         zoomSteps -= steps;
         if (steps) [owner zoom:LEStep(owner->tab->zoom,steps)

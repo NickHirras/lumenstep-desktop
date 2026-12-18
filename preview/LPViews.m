@@ -1,36 +1,43 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LPViews.h"
+#import "../kit/LumenBar.inc"
+#import "../kit/LumenClipboard.h"
+#import "../kit/LumenCheckpoint.inc"
+#include <sys/file.h>
+#import "../kit/LumenUtility.inc"
+#import "../kit/LumenViewport.h"
+#import "../kit/LumenForm.inc"
+#import "../kit/LumenProgress.inc"
+#import "../kit/LumenLayout.h"
 #import <GNUstepGUI/GSTheme.h>
 #include <math.h>
 #include <stdlib.h>
 
-// LumenStep Visual Design Tokens
-static const int kHeaderBg      = 0xffffff;
-static const int kSubbarBg      = 0xf8fafc;
-static const int kSidebarBg     = 0xf4f6fa;
-static const int kCanvasBg      = 0xe8edf5;
-static const int kInspectorBg   = 0xfafbfd;
-static const int kWhite         = 0xffffff;
-static const int kHair          = 0xdce3ee;
-static const int kInk           = 0x1e293b;
-static const int kMuted         = 0x64748b;
-static const int kAccent        = 0x2563eb;
-static const int kAccentHover   = 0x1d4ed8;
-static const int kAccentSoft    = 0xe8f0fe;
-static const int kBtnBg         = 0xf1f5f9;
-static const int kBtnBorder     = 0xd5deeb;
-static const int kDanger        = 0xdc2626;
-static const int kDangerSoft    = 0xfef2f2;
-static const int kSuccess       = 0x047857;
-static const int kSuccessSoft   = 0xecfdf5;
+// Chrome follows the live palette. Paper and annotation pigments stay literal.
+#define kHeaderBg LMPaletteCurrent().headerBg
+#define kSubbarBg LMPaletteCurrent().windowBg
+#define kSidebarBg LMPaletteCurrent().sidebarBg
+#define kCanvasBg LMPaletteCurrent().segmentedBg
+#define kInspectorBg LMPaletteCurrent().controlBg
+#define kWhite 0xffffff
+#define kHair LMPaletteCurrent().border
+#define kInk LMPaletteCurrent().ink
+#define kMuted LMPaletteCurrent().mutedStrong
+#define kAccent LMPaletteCurrent().accentText
+#define kAccentSoft LMPaletteCurrent().accentSoft
+#define kDanger LMPaletteCurrent().critical
 
-static const CGFloat kHeaderH     = 59.0;
-static const CGFloat kMarkupBarH  = 44.0;
-static const CGFloat kCropBarH    = 40.0;
-static const CGFloat kBannerH     = 34.0;
-static const CGFloat kFooterH     = 30.0;
-static const CGFloat kSidebarW    = 206.0;
-static const CGFloat kInspectorW  = 264.0;
+enum {
+    kHeaderH = LMSizeHeader * 2, kMarkupBarH = LMSizeHeader, kCropBarH = LMSizeHeader,
+    kFooterH = LMSizePanel + LMSpace1, kSidebarW = LMLayoutNavigationInitial,
+    kInspectorW = LMLayoutInspector
+};
+
+static void paint(NSRect r, unsigned hex, CGFloat radius) {
+    [LMRawColor(hex) setFill];
+    if (radius) [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] fill];
+    else NSRectFill(r);
+}
 
 static const int kMarkupSwatches[] = {
     0xef4444, // Red
@@ -45,15 +52,8 @@ static const NSUInteger kMarkupSwatchCount = sizeof(kMarkupSwatches) / sizeof(kM
 static void drawRoundedStroke(NSRect r, CGFloat radius, int hex, CGFloat lineW) {
     NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius];
     [p setLineWidth:lineW];
-    [LMColor(hex) setStroke];
+    [LMRawColor(hex) setStroke];
     [p stroke];
-}
-
-// The color LMFill paints for a pane-sized surface. Scroll and clip views must
-// use the same mapping as the document views they sit behind.
-static NSColor *surfaceColor(int hex) {
-    LMPalette p = LMPaletteCurrent();
-    return LMRawColor(LMMapFillHexForPalette(hex, NSMakeRect(0, 0, 100, 100), &p));
 }
 
 static CGFloat clipHeight(NSView *documentView) {
@@ -88,8 +88,8 @@ static void drawRotateArrow(CGFloat x, CGFloat y, BOOL right, CGFloat lw) {
 
 static void drawLPGlyph(LPGlyph g, CGFloat x, CGFloat y, int hex, CGFloat lw) {
     if (g == LPGlyphNone) return;
-    [LMColor(hex) setStroke];
-    [LMColor(hex) setFill];
+    [LMRawColor(hex) setStroke];
+    [LMRawColor(hex) setFill];
     NSBezierPath *p = [NSBezierPath bezierPath];
     [p setLineWidth:lw];
     [p setLineCapStyle:NSRoundLineCapStyle];
@@ -333,6 +333,8 @@ static void drawLPGlyph(LPGlyph g, CGFloat x, CGFloat y, int hex, CGFloat lw) {
 }
 
 - (BOOL)isFlipped { return YES; }
+- (NSString *)accessibilityLabel { return [self toolTip] ?: [self title]; }
+- (BOOL)accessibilitySelected { return activeState; }
 - (void)setButtonKind:(LPButtonKind)k { kind = k; [self setNeedsDisplay:YES]; }
 - (void)setGlyph:(LPGlyph)g { glyph = g; [self setNeedsDisplay:YES]; }
 - (void)setActiveState:(BOOL)active { activeState = active; [self setNeedsDisplay:YES]; }
@@ -341,57 +343,39 @@ static void drawLPGlyph(LPGlyph g, CGFloat x, CGFloat y, int hex, CGFloat lw) {
 - (void)drawRect:(NSRect)dirty {
     NSRect b = [self bounds];
     BOOL enabled = [self isEnabled];
-    BOOL pressed = [[self cell] isHighlighted];
-
+    LMPalette p = LMPaletteCurrent();
+    BOOL pressed = held || [[self cell] isHighlighted];
+    LMControlUpdate(&motion, self, enabled, hover, pressed, activeState);
+    NSRect pill = NSInsetRect(b, 1, 1);
+    int fg = !enabled ? p.disabledText : activeState ? LMAccentForSurfaceText(p.accentText,p.accentSoft,p.dark) : p.ink;
+    if (kind == LPBtnPrimary) {
+        paint(pill, !enabled ? p.disabledButtonBg : pressed ? p.accentPressed : p.accentFill, LMRadiusControl);
+        if (enabled) fg = p.onAccent;
+    } else if (activeState) {
+        paint(pill, p.accentSoft, LMRadiusControl);
+    } else if (enabled && kind == LPBtnDanger) fg = p.critical;
+    if (motion.wash.value) {
+        [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    }
+    if ([[self window] firstResponder] == self && [[self window] isKeyWindow])
+        drawRoundedStroke(pill, LMRadiusControl, p.accentFocus, LMStrokeFocus);
     if (swatchHex >= 0) {
-        CGFloat cx = NSWidth(b) * 0.5, cy = NSHeight(b) * 0.5;
-        if (activeState) {
-            drawRoundedStroke(NSMakeRect(cx - 10, cy - 10, 20, 20), 10, kAccent, 2.0);
-        }
-        LMFill(NSMakeRect(cx - 7, cy - 7, 14, 14), swatchHex, 7);
+        NSPoint c = NSMakePoint(NSMidX(b),NSMidY(b));
+        if (activeState) drawRoundedStroke(NSMakeRect(c.x-11,c.y-11,22,22),11,p.ink,2);
+        paint(NSMakeRect(c.x-8,c.y-8,16,16),swatchHex,8);
+        if (LMContrastRatio(swatchHex,kSubbarBg)<3)
+            drawRoundedStroke(NSMakeRect(c.x-8,c.y-8,16,16),8,kMuted,1);
         return;
     }
 
-    int bg = kBtnBg;
-    int border = kBtnBorder;
-    int fg = kInk;
-
-    if (kind == LPBtnPrimary) {
-        bg = pressed ? kAccentHover : kAccent;
-        border = bg;
-        fg = kWhite;
-    } else if (kind == LPBtnDanger) {
-        bg = pressed ? 0xfee2e2 : kDangerSoft;
-        border = 0xfecaca;
-        fg = kDanger;
-    } else if (activeState || kind == LPBtnActive) {
-        bg = kAccentSoft;
-        border = 0x93c5fd;
-        fg = kAccent;
-    } else if (kind == LPBtnGhost) {
-        bg = pressed ? kBtnBg : -1;
-        border = -1;
-        fg = kInk;
-    } else if (pressed) {
-        bg = 0xe2e8f0;
-    }
-
-    if (!enabled) {
-        fg = 0x94a3b8;
-        if (kind == LPBtnPrimary) { bg = 0x93c5fd; border = bg; fg = kWhite; }
-    }
-
-    NSRect pill = NSInsetRect(b, 0.5, 0.5);
-    if (bg >= 0) LMFill(pill, bg, 7.0);
-    if (border >= 0) drawRoundedStroke(pill, 7.0, border, 1.0);
-
     NSString *title = [self title] ?: @"";
-    BOOL hasTitle = [title length] > 0;
+    BOOL hasTitle = [title length] > 0 && (glyph == LPGlyphNone || NSWidth(b) > LMSizeTarget);
     BOOL hasGlyph = (glyph != LPGlyphNone);
 
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(12.0, (kind == LPBtnPrimary || activeState)), NSFontAttributeName,
-        LMColor(fg), NSForegroundColorAttributeName, nil];
+        LMRawColor(fg), NSForegroundColorAttributeName, nil];
     NSSize ts = hasTitle ? [title sizeWithAttributes:attrs] : NSZeroSize;
 
     CGFloat contentW = (hasGlyph ? 16.0 : 0.0) + ((hasGlyph && hasTitle) ? 5.0 : 0.0) + ts.width;
@@ -415,6 +399,7 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
                                  LPButtonKind kind, LPGlyph glyph, id target, SEL action) {
     LPPillButton *b = [[[LPPillButton alloc] initWithFrame:frame] autorelease];
     [b setTitle:title];
+    if ([title length]) [b setToolTip:title];
     [b setButtonKind:kind];
     [b setGlyph:glyph];
     [b setTarget:target];
@@ -437,17 +422,6 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
 }
 
 - (BOOL)isFlipped { return YES; }
-
-- (BOOL)ownsHeaderPoint:(NSPoint)point {
-    if (point.y >= kHeaderH) return YES;
-    // Allow dragging on empty header space; claim clicks on any visible toolbar control
-    for (NSView *sub in [self subviews]) {
-        if ([sub isHidden]) continue;
-        if ([NSStringFromClass([sub class]) isEqualToString:@"LumenHeader"]) continue;
-        if (NSPointInRect(point, [sub frame])) return YES;
-    }
-    return NO;
-}
 
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     [super resizeSubviewsWithOldSize:oldSize];
@@ -479,7 +453,9 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
     NSPasteboard *pb = [sender draggingPasteboard];
     NSArray *files = [pb propertyListForType:NSFilenamesPboardType];
     if ([files isKindOfClass:[NSArray class]] && [files count] > 0) {
-        return [controller openDocumentAtPath:[files objectAtIndex:0]];
+        BOOL opened = NO;
+        for (NSString *file in files) if ([controller openDocumentAtPath:file]) opened = YES;
+        return opened;
     }
     return NO;
 }
@@ -489,34 +465,26 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
     CGFloat w = NSWidth(b), h = NSHeight(b);
 
     // Header background
-    LMFill(NSMakeRect(0, 0, w, kHeaderH), kHeaderBg, 0);
-    LMFill(NSMakeRect(0, kHeaderH - 1, w, 1), kHair, 0);
+    paint(NSMakeRect(0, 0, w, kHeaderH), kHeaderBg, 0);
+    paint(NSMakeRect(0, kHeaderH - 1, w, 1), kHair, 0);
 
-    // Standalone app title badge when not inside LumenHeader desktop shell
-    if (!LMHeaderClass()) {
-        NSRect iconRect = NSMakeRect(16, 13, 32, 32);
-        NSGradient *grad = [[[NSGradient alloc] initWithStartingColor:LMColor(0x2563eb)
-                                                          endingColor:LMColor(0x0ea5e9)] autorelease];
-        [grad drawInBezierPath:[NSBezierPath bezierPathWithRoundedRect:iconRect xRadius:8 yRadius:8] angle:135];
-        drawLPGlyph(LPGlyphFit, 24, 21, kWhite, 1.7);
-        LMLabel(@"Preview", 56, 14, 120, 14, YES, kInk);
-        LMLabel(@"PDF & Images", 56, 31, 120, 10, NO, kMuted);
-    }
-
-    CGFloat y = kHeaderH;
+    if (!LMHeaderClass()) LMLabel(@"Preview",16,14,w-32,15,YES,kInk);
+    paint(NSMakeRect(0, LMSizeHeader, w, LMSizeHeader-1), kInspectorBg, 0);
+    CGFloat y = kHeaderH + [controller additionalBarHeight];
+    paint(NSMakeRect(0,kHeaderH,w,y-kHeaderH),kSubbarBg,0);
 
     // Markup sub-bar background
     if ([controller markupBarVisible]) {
-        LMFill(NSMakeRect(0, y, w, kMarkupBarH), kSubbarBg, 0);
-        LMFill(NSMakeRect(0, y + kMarkupBarH - 1, w, 1), kHair, 0);
-        LMLabel(@"Markup:", 16, y + 14, 62, 11.5, YES, kMuted);
+        paint(NSMakeRect(0, y, w, kMarkupBarH), kSubbarBg, 0);
+        paint(NSMakeRect(0, y + kMarkupBarH - 1, w, 1), kHair, 0);
+
         y += kMarkupBarH;
     }
 
     // Crop sub-bar background
     if ([controller cropBarVisible]) {
-        LMFill(NSMakeRect(0, y, w, kCropBarH), 0xeff6ff, 0);
-        LMFill(NSMakeRect(0, y + kCropBarH - 1, w, 1), 0xbfdbfe, 0);
+        paint(NSMakeRect(0, y, w, kCropBarH), kAccentSoft, 0);
+        paint(NSMakeRect(0, y + kCropBarH - 1, w, 1), kHair, 0);
         LPDocumentCanvasView *cv = [controller canvasView];
         LPDocument *cdoc = [controller document];
         NSString *cunit = (cdoc && [cdoc kind] == LPDocumentKindImage) ? @"px" : @"pt";
@@ -524,18 +492,8 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
             ? [NSString stringWithFormat:@"Crop selection: %.0f × %.0f %@  —  Press Return to apply",
                 [cv pendingCropDisplayRect].size.width, [cv pendingCropDisplayRect].size.height, cunit]
             : @"Crop mode: Drag on the page to select the region to keep";
-        LMLabel(cropMsg, 16, y + 12, MAX(120, w - 340), 12, YES, 0x1e40af);
+        if (w > 460) LMLabel(cropMsg, 16, y + 16, w - 340, 12, YES, kAccent);
         y += kCropBarH;
-    }
-
-    // Status banner
-    NSString *btxt = [controller bannerText];
-    if ([btxt length]) {
-        BOOL err = [controller bannerIsError];
-        LMFill(NSMakeRect(0, y, w, kBannerH), err ? kDangerSoft : kSuccessSoft, 0);
-        LMFill(NSMakeRect(0, y + kBannerH - 1, w, 1), err ? 0xfecaca : 0xa7f3d0, 0);
-        LMLabel(btxt, 16, y + 9, MAX(100, w - 120), 12, YES, err ? kDanger : kSuccess);
-        y += kBannerH;
     }
 
     CGFloat bodyH = MAX(0, h - y - kFooterH);
@@ -543,48 +501,52 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
 
     if (hasDoc) {
         if ([controller sidebarVisible]) {
-            LMFill(NSMakeRect(0, y, kSidebarW, bodyH), kSidebarBg, 0);
-            LMFill(NSMakeRect(kSidebarW - 1, y, 1, bodyH), kHair, 0);
-            LMFill(NSMakeRect(0, y + 38, kSidebarW - 1, 1), kHair, 0);
+            paint(NSMakeRect(0, y, kSidebarW, bodyH), kSidebarBg, 0);
+            paint(NSMakeRect(kSidebarW - 1, y, 1, bodyH), kHair, 0);
+            paint(NSMakeRect(0, y + 47, kSidebarW - 1, 1), kHair, 0);
         }
         if ([controller inspectorVisible]) {
-            LMFill(NSMakeRect(w - kInspectorW, y, kInspectorW, bodyH), kInspectorBg, 0);
-            LMFill(NSMakeRect(w - kInspectorW, y, 1, bodyH), kHair, 0);
+            paint(NSMakeRect(w - kInspectorW, y, kInspectorW, bodyH), kInspectorBg, 0);
+            paint(NSMakeRect(w - kInspectorW, y, 1, bodyH), kHair, 0);
         }
     } else {
         // Welcome empty canvas
-        LMFill(NSMakeRect(0, y, w, bodyH), kCanvasBg, 0);
-        CGFloat cardW = 460, cardH = 260;
+        paint(NSMakeRect(0, y, w, bodyH), kCanvasBg, 0);
+        CGFloat cardW = MIN(460,w-24), cardH = 260;
         NSRect card = NSMakeRect(floor((w - cardW) * 0.5), y + floor((bodyH - cardH) * 0.5) - 10, cardW, cardH);
-        LMFill(card, kWhite, 14);
+        paint(card, kInspectorBg, 14);
         drawRoundedStroke(card, 14, dragHover ? kAccent : kHair, dragHover ? 2.5 : 1.0);
 
         NSRect badge = NSMakeRect(NSMidX(card) - 28, NSMinY(card) + 28, 56, 56);
-        LMFill(badge, kAccentSoft, 14);
+        paint(badge, kAccentSoft, 14);
         drawLPGlyph(LPGlyphOpen, NSMidX(card) - 8, NSMinY(card) + 48, kAccent, 1.8);
 
         NSDictionary *tAttr = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(18, YES), NSFontAttributeName, LMColor(kInk), NSForegroundColorAttributeName, nil];
+            LMFont(18, YES), NSFontAttributeName, LMRawColor(kInk), NSForegroundColorAttributeName, nil];
         NSString *heading = dragHover ? @"Drop Document to Open" : @"Lumen Preview";
         NSSize hs = [heading sizeWithAttributes:tAttr];
         [heading drawAtPoint:NSMakePoint(NSMidX(card) - hs.width * 0.5, NSMinY(card) + 98) withAttributes:tAttr];
 
         NSDictionary *sAttr = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(12.5, NO), NSFontAttributeName, LMColor(kMuted), NSForegroundColorAttributeName, nil];
-        NSString *sub = @"View, annotate, crop, adjust and export PDF documents and images.";
+            LMFont(12.5, NO), NSFontAttributeName, LMRawColor(kMuted), NSForegroundColorAttributeName, nil];
+        NSString *sub = @"Open an image or PDF to get started.";
         NSSize ss = [sub sizeWithAttributes:sAttr];
         [sub drawAtPoint:NSMakePoint(NSMidX(card) - ss.width * 0.5, NSMinY(card) + 128) withAttributes:sAttr];
 
-        NSString *fmts = @"Supports PDF, PNG, JPEG, TIFF, GIF, BMP";
+        NSString *fmts = @"Or drop a file here.";
         NSSize fs = [fmts sizeWithAttributes:sAttr];
         [fmts drawAtPoint:NSMakePoint(NSMidX(card) - fs.width * 0.5, NSMinY(card) + 150) withAttributes:sAttr];
     }
 
     // Footer status bar
     CGFloat fy = h - kFooterH;
-    LMFill(NSMakeRect(0, fy, w, kFooterH), kSubbarBg, 0);
-    LMFill(NSMakeRect(0, fy, w, 1), kHair, 0);
+    paint(NSMakeRect(0, fy, w, kFooterH), kSubbarBg, 0);
+    paint(NSMakeRect(0, fy, w, 1), kHair, 0);
 
+    if ([[controller bannerText] length]) {
+        LMLabel([controller bannerText], 14, fy+11, w-116, 13, YES, [controller bannerIsError] ? kDanger : kInk);
+        return;
+    }
     LPDocument *doc = [controller document];
     if (doc) {
         NSUInteger cur = [controller currentPage];
@@ -597,14 +559,14 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
             (st && st->rotationDegrees) ? [NSString stringWithFormat:@"  ·  %ld°", (long)st->rotationDegrees] : @"",
             (st && st->hasCrop) ? @"  ·  Cropped" : @"",
             [doc isDirty] ? @"  ·  Modified" : @""];
-        LMLabel(leftInfo, 14, fy + 8, MAX(120, w * 0.5 - 120), 11.5, NO, kMuted);
+        if (w >= 560) LMLabel(leftInfo,14,fy+12,w*.5-116,12,NO,kMuted);
 
         NSString *pageInfo = [NSString stringWithFormat:@"Page %lu of %lu",
             (unsigned long)(cur + 1), (unsigned long)[doc pageCount]];
         NSDictionary *pAttr = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(11.5, YES), NSFontAttributeName, LMColor(kInk), NSForegroundColorAttributeName, nil];
+            LMFont(11.5, YES), NSFontAttributeName, LMRawColor(kInk), NSForegroundColorAttributeName, nil];
         NSSize ps = [pageInfo sizeWithAttributes:pAttr];
-        [pageInfo drawAtPoint:NSMakePoint(floor((w - ps.width) * 0.5), fy + 7) withAttributes:pAttr];
+        if ([doc pageCount] > 1) [pageInfo drawAtPoint:NSMakePoint(floor((w - ps.width) * 0.5), fy + 12) withAttributes:pAttr];
 
         NSArray *matches = [controller searchMatches];
         NSString *rightInfo;
@@ -619,9 +581,9 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
                 (int)llround([controller zoomScale] * 100.0)];
         }
         NSDictionary *rAttr = [NSDictionary dictionaryWithObjectsAndKeys:
-            LMFont(11.5, NO), NSFontAttributeName, LMColor(kMuted), NSForegroundColorAttributeName, nil];
+            LMFont(11.5, NO), NSFontAttributeName, LMRawColor(kMuted), NSForegroundColorAttributeName, nil];
         NSSize rs = [rightInfo sizeWithAttributes:rAttr];
-        [rightInfo drawAtPoint:NSMakePoint(w - rs.width - 14, fy + 7) withAttributes:rAttr];
+        if (w >= 560 || [doc pageCount] == 1) [rightInfo drawAtPoint:NSMakePoint(w - rs.width - 14, fy + 12) withAttributes:rAttr];
     } else {
         LMLabel(@"Ready — Drop a PDF or image file anywhere in this window", 14, fy + 8, w - 28, 11.5, NO, kMuted);
     }
@@ -636,7 +598,7 @@ static LPPillButton *makePillBtn(NSView *parent, NSString *title, NSRect frame,
 // --- LPThumbnailListView ---
 
 static const CGFloat kThumbCellH = 178.0;
-static const CGFloat kOutlineRowH = 28.0;
+static const CGFloat kOutlineRowH = LMSizeRow;
 
 @implementation LPThumbnailListView
 
@@ -652,6 +614,8 @@ static const CGFloat kOutlineRowH = 28.0;
 
 - (void)setShowOutline:(BOOL)outline {
     showOutline = outline;
+    [rowIDs release];
+    rowIDs = nil;
     [self rebuildLayout];
     [self setNeedsDisplay:YES];
 }
@@ -660,7 +624,16 @@ static const CGFloat kOutlineRowH = 28.0;
 
 - (void)rebuildLayout {
     LPDocument *doc = [controller document];
-    CGFloat w = kSidebarW - 14;
+    if (!rowIDs && doc) {
+        NSUInteger count = showOutline ? [[doc outlineItems] count] : [doc pageCount];
+        NSString *prefix = [[NSUUID UUID] UUIDString];
+        NSMutableArray *ids = [NSMutableArray array];
+        for (NSUInteger i=0;i<count;i++)
+            [ids addObject:[NSString stringWithFormat:@"%@-%lu",prefix,(unsigned long)i]];
+        rowIDs = [ids copy];
+        focusRow = 0;
+    }
+    CGFloat w = [[[self enclosingScrollView] contentView] bounds].size.width;
     CGFloat h = 200;
     if (doc) {
         if (showOutline) {
@@ -675,12 +648,14 @@ static const CGFloat kOutlineRowH = 28.0;
 }
 
 - (void)drawRect:(NSRect)dirty {
-    LMFill(dirty, kSidebarBg, 0);
+    paint(dirty, kSidebarBg, 0);
     LPDocument *doc = [controller document];
     if (!doc) return;
 
     CGFloat w = NSWidth([self bounds]);
     NSUInteger activePage = [controller currentPage];
+    if ([[self window] firstResponder]==self && focusRow<[rowIDs count])
+        drawRoundedStroke(NSInsetRect([self rowFrame:focusRow],1,1),LMRadiusControl,kAccent,LMStrokeFocus);
 
     if (showOutline) {
         NSArray *items = [doc outlineItems];
@@ -694,7 +669,7 @@ static const CGFloat kOutlineRowH = 28.0;
             NSRect rowRect = NSMakeRect(8, ry, w - 16, kOutlineRowH - 2);
             if (!NSIntersectsRect(rowRect, dirty)) continue;
             BOOL active = (item->pageIndex == activePage);
-            if (active) LMFill(rowRect, kAccentSoft, 6);
+            if (active) paint(rowRect, kAccentSoft, 6);
             CGFloat indent = MIN(48.0, item->depth * 12.0);
             LMLabel(item->title, 16 + indent, ry + 6, w - 58 - indent, 12, active, active ? kAccent : kInk);
             NSString *pnum = [NSString stringWithFormat:@"%lu", (unsigned long)(item->pageIndex + 1)];
@@ -711,7 +686,7 @@ static const CGFloat kOutlineRowH = 28.0;
 
         BOOL active = (i == activePage);
         if (active) {
-            LMFill(cellRect, kAccentSoft, 9);
+            paint(cellRect, kAccentSoft, 9);
             drawRoundedStroke(cellRect, 9, kAccent, 2.0);
         }
 
@@ -728,8 +703,8 @@ static const CGFloat kOutlineRowH = 28.0;
                 floor(NSMinY(cellRect) + 8 + (maxH - dh) * 0.5),
                 dw, dh);
             // Subtle shadow & crisp paper border
-            LMFill(NSMakeRect(imgRect.origin.x + 1, imgRect.origin.y + 2, dw, dh), 0xcbd5e1, 2);
-            LMFill(imgRect, kWhite, 0);
+            paint(NSMakeRect(imgRect.origin.x + 1, imgRect.origin.y + 2, dw, dh), 0xcbd5e1, 2);
+            paint(imgRect, kWhite, 0);
             [thumb drawInRect:imgRect fromRect:NSZeroRect operation:NSCompositeSourceOver
                      fraction:1.0 respectFlipped:YES hints:nil];
             drawRoundedStroke(imgRect, 1, 0xcbd5e1, 1.0);
@@ -738,40 +713,90 @@ static const CGFloat kOutlineRowH = 28.0;
         NSString *badge = [NSString stringWithFormat:@"%lu", (unsigned long)(i + 1)];
         NSDictionary *bAttr = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(11, active), NSFontAttributeName,
-            LMColor(active ? kAccent : kMuted), NSForegroundColorAttributeName, nil];
+            LMRawColor(active ? kAccent : kMuted), NSForegroundColorAttributeName, nil];
         NSSize bs = [badge sizeWithAttributes:bAttr];
         [badge drawAtPoint:NSMakePoint(floor(NSMidX(cellRect) - bs.width * 0.5), NSMaxY(cellRect) - 21)
             withAttributes:bAttr];
     }
 }
 
-- (void)mouseDown:(NSEvent *)event {
-    LPDocument *doc = [controller document];
-    if (!doc) return;
-    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-
-    if (showOutline) {
-        NSArray *items = [doc outlineItems];
-        NSInteger idx = (NSInteger)((p.y - 8) / kOutlineRowH);
-        if (idx >= 0 && (NSUInteger)idx < [items count]) {
-            LPOutlineItem *item = [items objectAtIndex:(NSUInteger)idx];
-            [controller scrollToPage:item->pageIndex];
-        }
-        return;
-    }
-
-    NSInteger idx = (NSInteger)((p.y - 10) / kThumbCellH);
-    if (idx >= 0 && (NSUInteger)idx < [doc pageCount]) {
-        [controller scrollToPage:(NSUInteger)idx];
-    }
+- (void)dealloc { [rowIDs release]; [super dealloc]; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (NSString *)accessibilityLabel { return showOutline ? @"Document outline" : @"Page thumbnails"; }
+- (NSArray *)lumenAccessibilityItemIDs { return rowIDs; }
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
+- (NSUInteger)pageAtRow:(NSUInteger)i {
+    if (i >= [rowIDs count]) return NSNotFound;
+    if (!showOutline) return i;
+    LPOutlineItem *item = [[[controller document] outlineItems] objectAtIndex:i];
+    return item->pageIndex;
 }
-
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    if (i >= [rowIDs count]) return nil;
+    LPOutlineItem *item = showOutline ? [[[controller document] outlineItems] objectAtIndex:i] : nil;
+    return [NSString stringWithFormat:@"%@Page %lu", item ? [item->title stringByAppendingString:@", "] : @"",
+        (unsigned long)[self pageAtRow:i]+1];
+}
+- (NSRect)rowFrame:(NSUInteger)i {
+    CGFloat height = showOutline ? kOutlineRowH : kThumbCellH;
+    return NSMakeRect(4,8+height*i,NSWidth([self bounds])-8,height);
+}
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i {
+    return i<[rowIDs count] ? NSIntersectionRect([self visibleRect],[self rowFrame:i]) : NSZeroRect;
+}
+- (NSIndexSet *)lumenAccessibilitySelection {
+    for (NSUInteger i=0;i<[rowIDs count];i++)
+        if ([self pageAtRow:i]==[controller currentPage]) return [NSIndexSet indexSetWithIndex:i];
+    return [NSIndexSet indexSet];
+}
+- (NSUInteger)lumenAccessibilityFocusIndex { return focusRow < [rowIDs count] ? focusRow : NSNotFound; }
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
+    if (i >= [rowIDs count]) return NO;
+    focusRow = i;
+    [[self window] makeFirstResponder:self];
+    [self scrollRectToVisible:[self rowFrame:i]];
+    [self setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(self);
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    if (![self lumenAccessibilityFocusAtIndex:i]) return NO;
+    [controller scrollToPage:[self pageAtRow:i]];
+    return YES;
+}
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
+    return [indexes count]==1 && [self lumenAccessibilityActivateAtIndex:[indexes firstIndex]];
+}
+- (void)revealPage {
+    NSUInteger row = [[self lumenAccessibilitySelection] firstIndex];
+    if (row != NSNotFound) {
+        if ([self pageAtRow:focusRow] != [controller currentPage]) focusRow = row;
+        [self scrollRectToVisible:[self rowFrame:focusRow]];
+    }
+    [self setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(self);
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (p.y >= 8) [self lumenAccessibilityActivateAtIndex:(p.y-8)/(showOutline?kOutlineRowH:kThumbCellH)];
+}
+- (void)keyDown:(NSEvent *)event {
+    unichar c = [[event charactersIgnoringModifiers] characterAtIndex:0];
+    if (c == NSUpArrowFunctionKey && focusRow) [self lumenAccessibilityActivateAtIndex:focusRow-1];
+    else if (c == NSDownArrowFunctionKey) [self lumenAccessibilityActivateAtIndex:focusRow+1];
+    else if (c == NSHomeFunctionKey) [self lumenAccessibilityActivateAtIndex:0];
+    else if (c == NSEndFunctionKey) [self lumenAccessibilityActivateAtIndex:[rowIDs count]-1];
+    else if (c == '\r') { [self lumenAccessibilityActivateAtIndex:focusRow]; [[self window] makeFirstResponder:[controller canvasView]]; }
+    else [super keyDown:event];
+}
 @end
 
 // --- LPDocumentCanvasView ---
 
-static const CGFloat kCanvasPad = 28.0;
-static const CGFloat kPageGap   = 22.0;
+static const CGFloat kCanvasPad = LMLayoutCompactInset;
+static const CGFloat kPageGap   = LMLayoutPageInset;
 
 @implementation LPDocumentCanvasView
 
@@ -793,6 +818,12 @@ static const CGFloat kPageGap   = 22.0;
 
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
+- (NSString *)accessibilityLabel {
+    LPDocument *doc = [controller document];
+    return doc ? [NSString stringWithFormat:@"%@, page %lu of %lu, %.0f percent",
+        [doc fileName], (unsigned long)[controller currentPage]+1, (unsigned long)[doc pageCount],
+        [controller zoomScale]*100] : @"Document";
+}
 
 - (void)rebuildLayoutForViewportWidth:(CGFloat)viewportW {
     [pageRects removeAllObjects];
@@ -817,8 +848,10 @@ static const CGFloat kPageGap   = 22.0;
         if (pw > maxPageW) maxPageW = pw;
     }
 
-    CGFloat canvasW = MAX(viewportW, maxPageW + kCanvasPad * 2.0);
+    CGFloat canvasW = MAX(viewportW, floor(maxPageW) + kCanvasPad * 2.0);
     CGFloat y = kCanvasPad;
+    if (endP-startP == 1)
+        y = MAX(y, floor((clipHeight(self)-[doc displaySizeForPage:cur].height*scale)/2));
 
     for (NSUInteger i = 0; i < [doc pageCount]; i++) {
         if (!continuous && i != cur) {
@@ -834,7 +867,7 @@ static const CGFloat kPageGap   = 22.0;
         y += ph + kPageGap;
     }
 
-    CGFloat canvasH = MAX(MAX(400.0, clipHeight(self)), y + kCanvasPad - kPageGap);
+    CGFloat canvasH = MAX(clipHeight(self), y + kCanvasPad - kPageGap);
     [self setFrame:NSMakeRect(0, 0, canvasW, canvasH)];
     [self setNeedsDisplay:YES];
 }
@@ -933,13 +966,13 @@ static const CGFloat kPageGap   = 22.0;
         NSMakePoint(NSMaxX(cr), NSMaxY(cr))
     };
     for (int i = 0; i < 4; i++) {
-        LMFill(NSMakeRect(corners[i].x - hs * 0.5, corners[i].y - hs * 0.5, hs, hs), kWhite, 2);
+        paint(NSMakeRect(corners[i].x - hs * 0.5, corners[i].y - hs * 0.5, hs, hs), kWhite, 2);
         drawRoundedStroke(NSMakeRect(corners[i].x - hs * 0.5, corners[i].y - hs * 0.5, hs, hs), 2, kAccent, 1.4);
     }
 }
 
 - (void)drawRect:(NSRect)dirty {
-    LMFill(dirty, kCanvasBg, 0);
+    paint(dirty, kCanvasBg, 0);
     LPDocument *doc = [controller document];
     if (!doc) return;
 
@@ -957,7 +990,7 @@ static const CGFloat kPageGap   = 22.0;
         [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(pr.origin.x + 2, pr.origin.y + 4, pr.size.width, pr.size.height)
                                          xRadius:3 yRadius:3] fill];
         // White paper backing (or subtle checkerboard for transparent images)
-        LMFill(pr, kWhite, 0);
+        paint(pr, kWhite, 0);
 
         NSImage *img = [doc renderedPage:i scale:scale];
         if (img) {
@@ -1021,7 +1054,7 @@ static const CGFloat kPageGap   = 22.0;
                                        dragDisp.size.width * scale,
                                        dragDisp.size.height * scale);
                 int hex = [controller activeColorHex];
-                NSColor *col = LMColor(hex);
+                NSColor *col = LMRawColor(hex);
                 CGFloat sw = MAX(1.5, [controller activeStrokeWidth] * scale);
                 if (tool == LPToolHighlight) {
                     [[col colorWithAlphaComponent:0.36] setFill];
@@ -1083,6 +1116,9 @@ static const CGFloat kPageGap   = 22.0;
     LPAnnotationTool tool = [controller activeTool];
 
     if (tool == LPToolSelect) {
+        panning = YES;
+        panStart = [event locationInWindow];
+        panOrigin = [self visibleRect].origin;
         NSPoint srcPt = [doc sourcePointFromDisplayPoint:dispPt onPage:page];
         selectedAnnotUID = 0;
         NSArray *annots = [doc annotationsForPage:page];
@@ -1139,6 +1175,11 @@ static const CGFloat kPageGap   = 22.0;
 }
 
 - (void)mouseDragged:(NSEvent *)event {
+    if (panning) {
+        NSPoint now = [event locationInWindow];
+        [self scrollPoint:NSMakePoint(panOrigin.x+panStart.x-now.x,panOrigin.y+now.y-panStart.y)];
+        return;
+    }
     if (!dragging) return;
     LPDocument *doc = [controller document];
     if (!doc) return;
@@ -1158,6 +1199,7 @@ static const CGFloat kPageGap   = 22.0;
 }
 
 - (void)mouseUp:(NSEvent *)event {
+    panning = NO;
     if (!dragging) return;
     dragging = NO;
     LPDocument *doc = [controller document];
@@ -1175,6 +1217,7 @@ static const CGFloat kPageGap   = 22.0;
             pendingCropPage = dragPage;
             pendingCropDisplayRect = dispRect;
             [controller updateToolbarStates];
+            [[self superview] setNeedsDisplay:YES];
         }
         [self setNeedsDisplay:YES];
         return;
@@ -1223,9 +1266,10 @@ static const CGFloat kPageGap   = 22.0;
 }
 
 - (void)scrollWheel:(NSEvent *)event {
-    if (([event modifierFlags] & NSControlKeyMask) != 0) {
-        if ([event deltaY] > 0) [controller zoomIn:nil];
-        else if ([event deltaY] < 0) [controller zoomOut:nil];
+    if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) != 0) {
+        NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+        NSPoint o = [self visibleRect].origin;
+        [controller zoomSteps:LMZoomSteps(event) at:NSMakePoint(p.x-o.x,p.y-o.y)];
         return;
     }
     [super scrollWheel:event];
@@ -1255,6 +1299,39 @@ static const CGFloat kPageGap   = 22.0;
         [controller deleteSelectedAnnotationAction:nil];
         return;
     }
+    if (!cmdOrCtrl && (c==NSUpArrowFunctionKey || c==NSDownArrowFunctionKey ||
+                       c==NSLeftArrowFunctionKey || c==NSRightArrowFunctionKey)) {
+        CGFloat dx = (c==NSRightArrowFunctionKey)-(c==NSLeftArrowFunctionKey);
+        CGFloat dy = (c==NSDownArrowFunctionKey)-(c==NSUpArrowFunctionKey);
+        if ([controller cropBarVisible]) {
+            NSSize size = [[controller document] displaySizeForPage:[controller currentPage]];
+            if (MIN(size.width,size.height)<16) return;
+            if (!hasPendingCrop) {
+                pendingCropPage = [controller currentPage];
+                pendingCropDisplayRect = NSMakeRect(0,0,size.width,size.height);
+                hasPendingCrop = YES;
+            }
+            NSRect r = pendingCropDisplayRect;
+            if (mods & NSShiftKeyMask) {
+                r.size.width = MAX(16,MIN(size.width-r.origin.x,r.size.width+dx));
+                r.size.height = MAX(16,MIN(size.height-r.origin.y,r.size.height+dy));
+            } else {
+                r.origin.x = MAX(0,MIN(size.width-r.size.width,r.origin.x+dx));
+                r.origin.y = MAX(0,MIN(size.height-r.size.height,r.origin.y+dy));
+            }
+            pendingCropDisplayRect = r;
+            [controller updateToolbarStates];
+            [self setNeedsDisplay:YES];
+            return;
+        }
+        NSRect vis = [self visibleRect];
+        if (!dx || NSWidth([self bounds])>NSWidth(vis)) {
+            [self scrollPoint:NSMakePoint(vis.origin.x+dx*LMScrollWheelStep,vis.origin.y+dy*LMScrollWheelStep)];
+            return;
+        }
+    }
+    if (c == NSHomeFunctionKey) { [controller firstPage:nil]; return; }
+    if (c == NSEndFunctionKey) { [controller lastPage:nil]; return; }
     if (c == NSPageDownFunctionKey || c == NSRightArrowFunctionKey) {
         [controller nextPage:nil];
         return;
@@ -1263,29 +1340,32 @@ static const CGFloat kPageGap   = 22.0;
         [controller previousPage:nil];
         return;
     }
-    if (cmdOrCtrl) {
-        unichar lc = (c >= 'A' && c <= 'Z') ? (unichar)(c + 32) : c;
-        if (lc == '=' || lc == '+') { [controller zoomIn:nil]; return; }
-        if (lc == '-') { [controller zoomOut:nil]; return; }
-        if (lc == '0') { [controller zoomActualSize:nil]; return; }
-        if (lc == '9') { [controller zoomToFit:nil]; return; }
-        if (lc == 'l') { [controller rotateLeft:nil]; return; }
-        if (lc == 'r') { [controller rotateRight:nil]; return; }
-        if (lc == 'i') { [controller toggleInspector:nil]; return; }
-        if (lc == 'f') { [controller focusSearch:nil]; return; }
-        if (lc == 'z') { [controller undoAction:nil]; return; }
-        if (lc == 'o') { [controller openDocumentPanel:nil]; return; }
-        if (lc == 'e') { [controller exportDocumentPanel:nil]; return; }
-        if (lc == 's') { [controller saveAsPDFAction:nil]; return; }
-        if (lc == 'k') { [controller toggleCropMode:nil]; return; }
-        if (lc == 'c') { [controller copyPageTextAction:nil]; return; }
-    }
     [super keyDown:event];
 }
 
 @end
 
 // --- LPInspectorView ---
+
+@interface LPAdjustmentSlider : NSSlider
+@end
+@implementation LPAdjustmentSlider
+- (NSString *)accessibilityLabel { return [self toolTip]; }
+- (void)mouseDown:(NSEvent *)event {
+    [[self target] beginAdjustment];
+    @try { [super mouseDown:event]; }
+    @finally { [[self target] endAdjustment]; }
+}
+- (void)keyDown:(NSEvent *)event {
+    unichar c = [[event charactersIgnoringModifiers] characterAtIndex:0];
+    if (c==NSHomeFunctionKey) [self setDoubleValue:-1];
+    else if (c==NSEndFunctionKey) [self setDoubleValue:1];
+    else if (c==NSUpArrowFunctionKey || c==NSRightArrowFunctionKey) [self setDoubleValue:[self doubleValue]+.01];
+    else if (c==NSDownArrowFunctionKey || c==NSLeftArrowFunctionKey) [self setDoubleValue:[self doubleValue]-.01];
+    else { [super keyDown:event]; return; }
+    [self sendAction:[self action] to:[self target]];
+}
+@end
 
 @implementation LPInspectorView
 
@@ -1295,38 +1375,41 @@ static const CGFloat kPageGap   = 22.0;
         controller = ctrl;
         activeTab = 0;
 
-        tabInfoBtn = makePillBtn(self, @"Inspector", NSMakeRect(12, 10, 114, 26),
+        tabInfoBtn = makePillBtn(self, @"Info", NSMakeRect(12, 6, 114, 32),
                                  LPBtnSecondary, LPGlyphNone, self, @selector(selectInfoTab:));
-        tabSecondBtn = makePillBtn(self, @"Markup", NSMakeRect(134, 10, 116, 26),
+        tabSecondBtn = makePillBtn(self, @"Markup", NSMakeRect(134, 6, 116, 32),
                                    LPBtnSecondary, LPGlyphNone, self, @selector(selectSecondTab:));
 
-        brightnessSlider = [[[NSSlider alloc] initWithFrame:NSMakeRect(16, 86, 228, 20)] autorelease];
+        brightnessSlider = [[[LPAdjustmentSlider alloc] initWithFrame:NSMakeRect(16, 86, 228, 32)] autorelease];
         [brightnessSlider setMinValue:-1.0]; [brightnessSlider setMaxValue:1.0]; [brightnessSlider setFloatValue:0.0f];
         [brightnessSlider setContinuous:YES];
         [brightnessSlider setTarget:self]; [brightnessSlider setAction:@selector(adjustmentSliderChanged:)];
         [self addSubview:brightnessSlider];
 
-        contrastSlider = [[[NSSlider alloc] initWithFrame:NSMakeRect(16, 138, 228, 20)] autorelease];
+        contrastSlider = [[[LPAdjustmentSlider alloc] initWithFrame:NSMakeRect(16, 138, 228, 32)] autorelease];
         [contrastSlider setMinValue:-1.0]; [contrastSlider setMaxValue:1.0]; [contrastSlider setFloatValue:0.0f];
         [contrastSlider setContinuous:YES];
         [contrastSlider setTarget:self]; [contrastSlider setAction:@selector(adjustmentSliderChanged:)];
         [self addSubview:contrastSlider];
 
-        saturationSlider = [[[NSSlider alloc] initWithFrame:NSMakeRect(16, 190, 228, 20)] autorelease];
+        saturationSlider = [[[LPAdjustmentSlider alloc] initWithFrame:NSMakeRect(16, 190, 228, 32)] autorelease];
         [saturationSlider setMinValue:-1.0]; [saturationSlider setMaxValue:1.0]; [saturationSlider setFloatValue:0.0f];
         [saturationSlider setContinuous:YES];
         [saturationSlider setTarget:self]; [saturationSlider setAction:@selector(adjustmentSliderChanged:)];
         [self addSubview:saturationSlider];
 
-        grayscaleBtn = makePillBtn(self, @"Grayscale", NSMakeRect(16, 226, 110, 28),
+        [brightnessSlider setToolTip:@"Brightness"];
+        [contrastSlider setToolTip:@"Contrast"];
+        [saturationSlider setToolTip:@"Saturation"];
+        grayscaleBtn = makePillBtn(self, @"Grayscale", NSMakeRect(16, 226, 110, 32),
                                    LPBtnSecondary, LPGlyphNone, self, @selector(toggleGrayscale:));
-        invertBtn = makePillBtn(self, @"Invert", NSMakeRect(134, 226, 110, 28),
+        invertBtn = makePillBtn(self, @"Invert", NSMakeRect(134, 226, 110, 32),
                                 LPBtnSecondary, LPGlyphNone, self, @selector(toggleInvert:));
-        flipHBtn = makePillBtn(self, @"Flip H", NSMakeRect(16, 264, 110, 28),
+        flipHBtn = makePillBtn(self, @"Flip H", NSMakeRect(16, 264, 110, 32),
                                LPBtnSecondary, LPGlyphFlipH, controller, @selector(flipHorizontal:));
-        flipVBtn = makePillBtn(self, @"Flip V", NSMakeRect(134, 264, 110, 28),
+        flipVBtn = makePillBtn(self, @"Flip V", NSMakeRect(134, 264, 110, 32),
                                LPBtnSecondary, LPGlyphFlipV, controller, @selector(flipVertical:));
-        resetAdjBtn = makePillBtn(self, @"Reset Adjustments", NSMakeRect(16, 304, 228, 28),
+        resetAdjBtn = makePillBtn(self, @"Reset Adjustments", NSMakeRect(16, 304, 228, 32),
                                   LPBtnDanger, LPGlyphNone, self, @selector(resetAdjustments:));
     }
     return self;
@@ -1379,6 +1462,8 @@ static const CGFloat kPageGap   = 22.0;
     [resetAdjBtn setHidden:!showAdj];
 }
 
+- (void)beginAdjustment { [controller beginAdjustment]; }
+- (void)endAdjustment { [controller endAdjustment]; }
 - (void)adjustmentSliderChanged:(id)sender {
     LPDocument *doc = [controller document];
     if (!doc || [doc kind] != LPDocumentKindImage) return;
@@ -1386,8 +1471,7 @@ static const CGFloat kPageGap   = 22.0;
     adj.brightness = [brightnessSlider floatValue];
     adj.contrast = [contrastSlider floatValue];
     adj.saturation = [saturationSlider floatValue];
-    [doc setImageAdjustments:adj recordUndo:NO];
-    [controller refreshDocumentViews];
+    [controller previewAdjustment:adj];
     [self setNeedsDisplay:YES];
 }
 
@@ -1422,23 +1506,23 @@ static const CGFloat kPageGap   = 22.0;
 - (CGFloat)drawKV:(NSString *)label value:(NSString *)val atY:(CGFloat)y {
     if (![val length]) val = @"—";
     LMLabel(label, 16, y, 86, 11.5, YES, kMuted);
-    LMLabel(val, 104, y, kInspectorW - 118, 11.5, NO, kInk);
+    LMLabel(val, 104, y, NSWidth([self bounds]) - 118, 11.5, NO, kInk);
     return y + 21.0;
 }
 
 - (CGFloat)drawSectionHeader:(NSString *)title atY:(CGFloat)y {
-    LMLabel([title uppercaseString], 16, y, kInspectorW - 32, 10.5, YES, kAccent);
-    LMFill(NSMakeRect(16, y + 16, kInspectorW - 32, 1), kHair, 0);
+    LMLabel([title uppercaseString], 16, y, NSWidth([self bounds]) - 32, 10.5, YES, kAccent);
+    paint(NSMakeRect(16, y + 16, NSWidth([self bounds]) - 32, 1), kHair, 0);
     return y + 24.0;
 }
 
 - (void)drawRect:(NSRect)dirty {
-    LMFill(dirty, kInspectorBg, 0);
-    LMFill(NSMakeRect(0, 44, NSWidth([self bounds]), 1), kHair, 0);
+    paint(dirty, kInspectorBg, 0);
+    paint(NSMakeRect(0, 44, NSWidth([self bounds]), 1), kHair, 0);
 
     LPDocument *doc = [controller document];
     if (!doc) {
-        LMLabel(@"No document loaded.", 16, 64, kInspectorW - 32, 12, NO, kMuted);
+        LMLabel(@"No document loaded.", 16, 64, NSWidth([self bounds]) - 32, 12, NO, kMuted);
         return;
     }
 
@@ -1446,7 +1530,7 @@ static const CGFloat kPageGap   = 22.0;
 
     if (activeTab == 1 && isImg) {
         LPImageAdjustments adj = [doc imageAdjustments];
-        LMLabel(@"COLOR & TONE (PRICE)", 16, 56, kInspectorW - 32, 10.5, YES, kAccent);
+        LMLabel(@"Color and tone", 16, 51, NSWidth([self bounds]) - 32, 10.5, YES, kAccent);
         LMLabel([NSString stringWithFormat:@"Brightness: %+d%%", (int)llround(adj.brightness * 100.0f)],
                 16, 70, 228, 11.5, YES, kInk);
         LMLabel([NSString stringWithFormat:@"Contrast: %+d%%", (int)llround(adj.contrast * 100.0f)],
@@ -1460,24 +1544,24 @@ static const CGFloat kPageGap   = 22.0;
         CGFloat y = [self drawSectionHeader:@"Page Annotations" atY:56];
         NSArray *annots = [doc annotationsForPage:[controller currentPage]];
         if ([annots count] == 0) {
-            LMLabel(@"No annotations on this page.", 16, y, kInspectorW - 32, 12, NO, kMuted);
-            LMLabel(@"Enable Markup to add highlights, shapes, arrows, text or notes.", 16, y + 22, kInspectorW - 32, 11, NO, kMuted);
+            LMLabel(@"No annotations on this page.", 16, y, NSWidth([self bounds]) - 32, 12, NO, kMuted);
+            LMLabel(@"Enable Markup to add highlights, shapes, arrows, text or notes.", 16, y + 22, NSWidth([self bounds]) - 32, 11, NO, kMuted);
             return;
         }
         for (NSUInteger i = 0; i < [annots count] && y < NSHeight([self bounds]) - 36; i++) {
             LPAnnotation *a = [annots objectAtIndex:i];
-            NSRect row = NSMakeRect(12, y, kInspectorW - 24, 34);
-            LMFill(row, kWhite, 6);
+            NSRect row = NSMakeRect(12, y, NSWidth([self bounds]) - 24, 34);
+            paint(row, kSubbarBg, 6);
             drawRoundedStroke(row, 6, kHair, 1.0);
-            LMFill(NSMakeRect(20, y + 11, 10, 10), a->colorHex, 5);
+            paint(NSMakeRect(20, y + 11, 10, 10), a->colorHex, 5);
             NSString *desc = [a->text length]
                 ? [NSString stringWithFormat:@"%@: %@", [a toolDisplayName], a->text]
                 : [a toolDisplayName];
-            LMLabel(desc, 36, y + 9, kInspectorW - 76, 11.5, NO, kInk);
+            LMLabel(desc, 36, y + 9, NSWidth([self bounds]) - 76, 11.5, NO, kInk);
             if (!a->fromSourcePDF) {
-                LMLabel(@"×", kInspectorW - 30, y + 8, 16, 13, YES, kDanger);
+                LMLabel(@"×", NSWidth([self bounds]) - 30, y + 8, 16, 13, YES, kDanger);
             } else {
-                LMLabel(@"PDF", kInspectorW - 42, y + 10, 26, 9.5, YES, kMuted);
+                LMLabel(@"PDF", NSWidth([self bounds]) - 42, y + 10, 26, 9.5, YES, kMuted);
             }
             y += 40.0;
         }
@@ -1540,7 +1624,7 @@ static const CGFloat kPageGap   = 22.0;
     LPDocument *doc = [controller document];
     if (!doc || [doc kind] == LPDocumentKindImage || activeTab != 1) return;
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    if (p.x < kInspectorW - 44) return;
+    if (p.x < NSWidth([self bounds]) - 44) return;
     CGFloat y = 80.0;
     NSArray *annots = [doc annotationsForPage:[controller currentPage]];
     for (NSUInteger i = 0; i < [annots count]; i++) {
@@ -1562,10 +1646,59 @@ static const CGFloat kPageGap   = 22.0;
 - (void)applyAppearance;
 @end
 
+@interface LPPreviewTab : NSObject {
+@public
+    LPDocument *doc;
+    NSUInteger page;
+    NSPoint origin;
+    CGFloat zoom, floor;
+    BOOL fit, widthOnly, continuous, outline, loaded;
+    LMCheckpoint *writer;
+    int lock;
+    LMBarButton *button, *closeButton;
+}
+@end
+@implementation LPPreviewTab
+- (instancetype)init {
+    if ((self=[super init])) {
+        lock = -1;
+        fit = continuous = YES;
+        zoom = 1;
+    }
+    return self;
+}
+- (void)dealloc {
+    [doc release];
+    [writer release];
+    if (lock>=0) close(lock);
+    [super dealloc];
+}
+@end
+
+@interface LPWindow : LMDocumentWindow
+@end
+@implementation LPWindow
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) &&
+        [(LPWindowController *)[self delegate] handleKey:event]) return YES;
+    return [super performKeyEquivalent:event];
+}
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type]==NSKeyDown && [(LPWindowController *)[self delegate] handleKey:event]) return;
+    [super sendEvent:event];
+}
+@end
+
 @implementation LPWindowController
+#import "LPWork.inc"
+#import "LPTabs.inc"
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self detachDraft];
+    [tabs release];
+    [additionalFiles release];
+    [pendingOpen release];
     [lumenTheme release];
     [window release];
     [document release];
@@ -1606,8 +1739,9 @@ static const CGFloat kPageGap   = 22.0;
             startupSearchQuery = [[args objectAtIndex:++i] copy];
             continue;
         }
-        if (![arg hasPrefix:@"-"] && ![startupDocumentPath length]) {
-            startupDocumentPath = [arg copy];
+        if (![arg hasPrefix:@"-"]) {
+            if (![startupDocumentPath length]) startupDocumentPath = [arg copy];
+            else [additionalFiles addObject:arg];
         }
     }
 }
@@ -1657,16 +1791,19 @@ static const CGFloat kPageGap   = 22.0;
     [[mainMenu addItemWithTitle:@"File" action:NULL keyEquivalent:@""] setSubmenu:fileMenu];
     [self addMenuItem:fileMenu title:@"Open…" action:@selector(openDocumentPanel:) key:@"o" target:self];
     [fileMenu addItem:[NSMenuItem separatorItem]];
+    [self addMenuItem:fileMenu title:@"Save PDF Copy…" action:@selector(saveAsPDFAction:) key:@"s" target:self];
     [self addMenuItem:fileMenu title:@"Save As PDF…" action:@selector(saveAsPDFAction:) key:@"S" target:self];
     [self addMenuItem:fileMenu title:@"Export…" action:@selector(exportDocumentPanel:) key:@"e" target:self];
     [self addMenuItem:fileMenu title:@"Export Current Page as PNG…" action:@selector(exportCurrentPagePNG:) key:@"" target:self];
     [fileMenu addItem:[NSMenuItem separatorItem]];
-    [self addMenuItem:fileMenu title:@"Close Window" action:@selector(performClose:) key:@"w" target:nil];
+    [self addMenuItem:fileMenu title:@"Close Tab" action:@selector(closeTab:) key:@"w" target:self];
+    [self addMenuItem:fileMenu title:@"Close Window" action:@selector(performClose:) key:@"W" target:window];
 
     // Edit menu
     NSMenu *editMenu = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
     [[mainMenu addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:editMenu];
     [self addMenuItem:editMenu title:@"Undo" action:@selector(undoAction:) key:@"z" target:self];
+    [self addMenuItem:editMenu title:@"Redo" action:@selector(redoAction:) key:@"Z" target:self];
     [editMenu addItem:[NSMenuItem separatorItem]];
     [self addMenuItem:editMenu title:@"Copy Page Text" action:@selector(copyPageTextAction:) key:@"c" target:self];
     [self addMenuItem:editMenu title:@"Delete Selected Annotation" action:@selector(deleteSelectedAnnotationAction:) key:@"" target:self];
@@ -1702,6 +1839,13 @@ static const CGFloat kPageGap   = 22.0;
     [self addMenuItem:toolsMenu title:@"Crop Page / Image" action:@selector(toggleCropMode:) key:@"k" target:self];
     [self addMenuItem:toolsMenu title:@"Reset Crop" action:@selector(resetCropAction:) key:@"" target:self];
     [toolsMenu addItem:[NSMenuItem separatorItem]];
+    [self addMenuItem:toolsMenu title:@"Change Stroke Width" action:@selector(cycleStrokeWidth:) key:@"" target:self];
+    NSInteger index = 0;
+    for (NSString *color in [@"Red Amber Green Blue Purple Slate" componentsSeparatedByString:@" "]) {
+        NSMenuItem *item = [self addMenuItem:toolsMenu title:[@"Use " stringByAppendingString:color]
+            action:@selector(selectMarkupSwatch:) key:@"" target:self];
+        [item setTag:index++];
+    }
     [self addMenuItem:toolsMenu title:@"Clear Page Annotations" action:@selector(clearPageAnnotationsAction:) key:@"" target:self];
 
     // Go menu
@@ -1724,16 +1868,18 @@ static const CGFloat kPageGap   = 22.0;
 }
 
 - (void)startApplication {
+    draftLock = -1;
+    pendingOpen = [NSMutableArray new];
+    tabs = [NSMutableArray new];
+    additionalFiles = [NSMutableArray new];
     [self parseLaunchArguments];
     [self loadLumenTheme];
-    if (getenv("LUMEN_DESKTOP")) {
-        [self installMainMenu];
-    }
+
 
     zoomScale = 1.0;
     fitToWidth = YES;
     continuousScroll = YES;
-    sidebarVisible = YES;
+    sideRequested = YES;
     inspectorVisible = startupOpenInspector;
     markupBarVisible = startupOpenMarkup;
     activeTool = LPToolSelect;
@@ -1746,16 +1892,22 @@ static const CGFloat kPageGap   = 22.0;
     swatchButtons = [[NSMutableArray alloc] init];
 
     NSRect frame = NSMakeRect(0, 0, 1280, 820);
-    window = [[NSWindow alloc] initWithContentRect:frame
+    window = [[LPWindow alloc] initWithContentRect:frame
         styleMask:NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask
           backing:NSBackingStoreBuffered defer:NO];
     [window setReleasedWhenClosed:NO];
     [window setDelegate:self];
-    [window setMinSize:NSMakeSize(960, 620)];
+    [self installMainMenu];
+    [window setMinSize:NSMakeSize(LMLayoutCompactMin, 380)];
     [window setTitle:@"Lumen Preview"];
 
     surface = [[[LPSurfaceView alloc] initWithFrame:frame controller:self] autorelease];
     [window setContentView:surface];
+    tabStrip = [[[LMScrollView alloc] initWithFrame:NSMakeRect(0,0,320,40)] autorelease];
+    [tabStrip setBorderType:NSNoBorder];
+    [tabStrip setDrawsBackground:NO];
+    [tabStrip setDocumentView:[[[LMPage alloc] initWithFrame:[tabStrip bounds]] autorelease]];
+    [surface addSubview:tabStrip];
 
     // --- Header toolbar controls (positioned cleanly in layoutMainWindow) ---
     sidebarBtn   = makePillBtn(surface, @"", NSMakeRect(0, 14, 32, 30), LPBtnSecondary, LPGlyphSidebar, self, @selector(toggleSidebar:));
@@ -1770,7 +1922,7 @@ static const CGFloat kPageGap   = 22.0;
 
     searchField = [[[NSSearchField alloc] initWithFrame:NSMakeRect(0, 15, 180, 28)] autorelease];
     [searchField setFont:LMFont(12.5, NO)];
-    [searchField setTextColor:LMColor(kInk)];
+    [searchField setTextColor:LMRawColor(kInk)];
     [[searchField cell] setPlaceholderString:@"Search PDF…"];
     [searchField setTarget:self];
     [searchField setAction:@selector(searchSubmitted:)];
@@ -1793,6 +1945,8 @@ static const CGFloat kPageGap   = 22.0;
         { LPToolNote,      LPGlyphNote,      @"Note",      64 },
         { LPToolFreehand,  LPGlyphPen,       @"Pen",       60 }
     };
+    toolMark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
+    [surface addSubview:toolMark];
     for (NSUInteger i = 0; i < sizeof(tdefs)/sizeof(tdefs[0]); i++) {
         LPPillButton *tb = makePillBtn(surface, tdefs[i].label, NSMakeRect(0, 0, tdefs[i].width, 28),
                                        LPBtnSecondary, tdefs[i].glyph, self, @selector(selectMarkupTool:));
@@ -1802,6 +1956,7 @@ static const CGFloat kPageGap   = 22.0;
     for (NSUInteger i = 0; i < kMarkupSwatchCount; i++) {
         LPPillButton *sb = makePillBtn(surface, @"", NSMakeRect(0, 0, 24, 24),
                                        LPBtnGhost, LPGlyphNone, self, @selector(selectMarkupSwatch:));
+        [sb setToolTip:[[@"Red Amber Green Blue Purple Slate" componentsSeparatedByString:@" "] objectAtIndex:i]];
         [sb setTag:(NSInteger)i];
         [sb setSwatchHex:kMarkupSwatches[i]];
         [swatchButtons addObject:sb];
@@ -1829,7 +1984,7 @@ static const CGFloat kPageGap   = 22.0;
     sideThumbsBtn  = makePillBtn(surface, @"Pages", NSMakeRect(10, 6, 88, 26), LPBtnSecondary, LPGlyphNone, self, @selector(showSidebarThumbs:));
     sideOutlineBtn = makePillBtn(surface, @"Outline", NSMakeRect(104, 6, 90, 26), LPBtnSecondary, LPGlyphNone, self, @selector(showSidebarOutline:));
 
-    sidebarScroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, kSidebarW - 1, 500)] autorelease];
+    sidebarScroll = [[[LMScrollView alloc] initWithFrame:NSMakeRect(0, 0, kSidebarW - 1, 500)] autorelease];
     [sidebarScroll setBorderType:NSNoBorder];
     [sidebarScroll setHasVerticalScroller:YES];
     [sidebarScroll setHasHorizontalScroller:NO];
@@ -1837,10 +1992,10 @@ static const CGFloat kPageGap   = 22.0;
     [sidebarScroll setDrawsBackground:YES];
     thumbnailView = [[[LPThumbnailListView alloc] initWithFrame:NSMakeRect(0, 0, kSidebarW - 14, 500) controller:self] autorelease];
     [sidebarScroll setDocumentView:thumbnailView];
-    [surface addSubview:sidebarScroll];
+
 
     // --- Center document canvas ---
-    canvasScroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)] autorelease];
+    canvasScroll = [[[LMScrollView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)] autorelease];
     [canvasScroll setBorderType:NSNoBorder];
     [canvasScroll setHasVerticalScroller:YES];
     [canvasScroll setHasHorizontalScroller:YES];
@@ -1849,6 +2004,9 @@ static const CGFloat kPageGap   = 22.0;
     canvasView = [[[LPDocumentCanvasView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) controller:self] autorelease];
     [canvasScroll setDocumentView:canvasView];
     [surface addSubview:canvasScroll];
+    [surface addSubview:sidebarScroll];
+    [surface addSubview:sideThumbsBtn];
+    [surface addSubview:sideOutlineBtn];
 
     [[canvasScroll contentView] setPostsBoundsChangedNotifications:YES];
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -1858,17 +2016,40 @@ static const CGFloat kPageGap   = 22.0;
 
     [self applyAppearance];
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:self selector:@selector(checkpointFinished:) name:LMCheckpointDidFinish object:nil];
     [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
     [center addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
 
     // --- Right Document Inspector ---
     inspectorView = [[[LPInspectorView alloc] initWithFrame:NSMakeRect(0, 0, kInspectorW, 600) controller:self] autorelease];
-    [surface addSubview:inspectorView];
+    inspectorScroll = [[[LMScrollView alloc] initWithFrame:[inspectorView frame]] autorelease];
+    [inspectorScroll setBorderType:NSNoBorder];
+    [inspectorScroll setHasVerticalScroller:YES];
+    [inspectorScroll setDocumentView:inspectorView];
+    [surface addSubview:inspectorScroll];
+    backBtn = makePillBtn(surface,@"Back",NSZeroRect,LPBtnSecondary,LPGlyphPrev,self,@selector(toggleInspector:));
+    moreBtn = makePillBtn(surface, @"More", NSZeroRect, LPBtnSecondary, LPGlyphNone, self, @selector(showMore:));
+    progress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+    [progress setActive:NO];
+    [surface addSubview:progress];
+    [sidebarBtn setToolTip:@"Pages and outline"];
+    [zoomInBtn setToolTip:@"Zoom in"];
+    [zoomOutBtn setToolTip:@"Zoom out"];
+    [zoomLabelBtn setToolTip:@"Actual size"];
+    [rotLeftBtn setToolTip:@"Rotate left"];
+    [rotRightBtn setToolTip:@"Rotate right"];
+    [inspectorBtn setToolTip:@"Inspector"];
+    [searchPrevBtn setToolTip:@"Previous match"];
+    [searchNextBtn setToolTip:@"Next match"];
+    [prevPageBtn setToolTip:@"Previous page"];
+    [nextPageBtn setToolTip:@"Next page"];
+    [searchField setToolTip:@"Find in PDF"];
+    [strokeBtn setToolTip:@"Change stroke width"];
 
     // Attach unified LumenHeader below toolbar controls when inside Lumen Desktop
     if (LMHeaderClass()) {
-        [LMHeaderClass() attachTo:surface title:@"Preview" menuX:178];
+        [LMHeaderClass() attachTo:surface title:@"Preview"];
     }
 
     [self layoutMainWindow];
@@ -1885,20 +2066,22 @@ static const CGFloat kPageGap   = 22.0;
         }
     }
 
+    for (NSString *path in additionalFiles) [self openDocumentAtPath:path];
     fprintf(stderr, "Preview ready: %s\n", document ? [[document fileName] UTF8String] : "(empty)");
     fflush(stderr);
 }
 
 - (void)applyAppearance {
-    [sidebarScroll setBackgroundColor:surfaceColor(kSidebarBg)];
-    [[sidebarScroll contentView] setBackgroundColor:surfaceColor(kSidebarBg)];
-    [canvasScroll setBackgroundColor:surfaceColor(kCanvasBg)];
-    [[canvasScroll contentView] setBackgroundColor:surfaceColor(kCanvasBg)];
-    [searchField setTextColor:LMColor(kInk)];
+    [sidebarScroll setBackgroundColor:LMRawColor(kSidebarBg)];
+    [[sidebarScroll contentView] setBackgroundColor:LMRawColor(kSidebarBg)];
+    [canvasScroll setBackgroundColor:LMRawColor(kCanvasBg)];
+    [[canvasScroll contentView] setBackgroundColor:LMRawColor(kCanvasBg)];
+    [searchField setTextColor:LMRawColor(kInk)];
 }
 
 - (void)appearanceChanged:(NSNotification *)note {
     [self applyAppearance];
+    [self updateToolbarStates];
     [[window contentView] setNeedsDisplay:YES];
     for (NSView *view in [NSArray arrayWithObjects:sidebarScroll, [sidebarScroll contentView], thumbnailView,
                           canvasScroll, [canvasScroll contentView], canvasView, inspectorView, nil])
@@ -1933,6 +2116,17 @@ static const CGFloat kPageGap   = 22.0;
 
 - (BOOL)openDocumentAtPath:(NSString *)path {
     if (![path length]) return NO;
+    if ([LMReview activeIn:window]) return NO;
+    if (operation) {
+        if (![pendingOpen containsObject:path]) [pendingOpen addObject:path];
+        return YES;
+    }
+    NSString *identity = [path stringByResolvingSymlinksInPath];
+    for (LPPreviewTab *tab in tabs)
+        if ([[[tab->doc filePath] stringByResolvingSymlinksInPath] isEqual:identity]) {
+            [self activateTab:tab];
+            return YES;
+        }
     NSError *err = nil;
     LPDocument *doc = [[[LPDocument alloc] initWithFilePath:path password:nil error:&err] autorelease];
     if (!doc && err && [err code] == 201) {
@@ -1950,32 +2144,18 @@ static const CGFloat kPageGap   = 22.0;
         return NO;
     }
 
-    [document release];
-    document = [doc retain];
-    currentPage = 0;
-    [searchQuery release]; searchQuery = [@"" copy];
-    [searchMatches release]; searchMatches = [[NSArray alloc] init];
-    currentMatchIndex = -1;
-    [searchField setStringValue:@""];
-    [canvasView clearPendingCrop];
-    [canvasView clearSelectedAnnotation];
-    [self setStatusBanner:nil isError:NO];
-
-    // Keep window title "Lumen Preview" in LUMEN_DESKTOP so labwc's
-    // unified-header windowRule (identifier="LumenPreview" title="Lumen Preview")
-    // matches cleanly on initial map (just like LumenStore).
-    if (!LMHeaderClass()) {
-        [window setTitle:[NSString stringWithFormat:@"%@ — Lumen Preview", [document fileName]]];
-    }
-    [thumbnailView setShowOutline:NO];
-    [inspectorView syncControlsFromDocument];
-
-    // Auto-fit document nicely to viewport on open
-    [self computeFitZoomForCurrentViewport:NO];
-    [self layoutMainWindow];
-    [self refreshDocumentViews];
-    [self scrollToPage:0];
-    [window makeFirstResponder:canvasView];
+    LPPreviewTab *tab = [[[LPPreviewTab alloc] init] autorelease];
+    tab->doc = [doc retain];
+    tab->button = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    tab->closeButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [tab->button setTarget:self];
+    [tab->button setAction:@selector(chooseTab:)];
+    [tab->closeButton setTarget:self];
+    [tab->closeButton setAction:@selector(closeTab:)];
+    [[tabStrip documentView] addSubview:tab->button];
+    [[tabStrip documentView] addSubview:tab->closeButton];
+    [tabs addObject:tab];
+    [self activateTab:tab];
 
     fprintf(stderr, "Opened document: %s (%lu pages, %s)\n",
             [[document fileName] UTF8String],
@@ -1987,24 +2167,25 @@ static const CGFloat kPageGap   = 22.0;
 
 - (void)computeFitZoomForCurrentViewport:(BOOL)widthOnly {
     if (!document) { zoomScale = 1.0; return; }
-    NSRect b = [surface bounds];
-    CGFloat leftW = sidebarVisible ? kSidebarW : 0;
-    CGFloat rightW = inspectorVisible ? kInspectorW : 0;
-    CGFloat topY = kHeaderH
-        + ([self markupBarVisible] ? kMarkupBarH : 0)
-        + ([self cropBarVisible] ? kCropBarH : 0)
-        + ([bannerText length] ? kBannerH : 0);
-    CGFloat vw = MAX(320.0, NSWidth(b) - leftW - rightW - kCanvasPad * 2.0 - 20.0);
-    CGFloat vh = MAX(280.0, NSHeight(b) - topY - kFooterH - kCanvasPad * 2.0);
-    NSSize ds = [document displaySizeForPage:currentPage];
-    if (ds.width < 1 || ds.height < 1) { zoomScale = 1.0; return; }
+    NSSize space = [canvasScroll contentSize];
+    space.width -= kCanvasPad*2;
+    space.height -= kCanvasPad*2;
+    CGFloat fit = LMCanvasFit(space,[document displaySizeForPage:currentPage],widthOnly);
+    if (fit > 0) {
+        fitting = YES;
+        fitToWidth = widthOnly;
+        zoomScale = fit;
+        zoomFloor = MIN(.25, fit);
+    }
+}
 
-    CGFloat sw = vw / ds.width;
-    CGFloat sh = vh / ds.height;
-    CGFloat z = widthOnly ? sw : MIN(sw, sh);
-    if (z > 2.0) z = 2.0;
-    if (z < 0.25) z = 0.25;
-    zoomScale = z;
+- (void)showMore:(id)sender {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"More"] autorelease];
+    for (NSMenuItem *section in [[NSApp mainMenu] itemArray]) {
+        if (![section submenu] || section == [[NSApp mainMenu] itemAtIndex:0]) continue;
+        [menu addItem:[[section copy] autorelease]];
+    }
+    [sender showMenu:menu];
 }
 
 // --- Layout ---
@@ -2015,64 +2196,68 @@ static const CGFloat kPageGap   = 22.0;
     BOOL hasDoc = (document != nil);
     BOOL isPDF = (document && [document kind] == LPDocumentKindPDF);
 
-    // Header toolbar (starts right of LumenHeader title/menu at x=200)
-    CGFloat lx = 200.0;
-    [sidebarBtn setFrame:NSMakeRect(lx, 14, 32, 30)]; lx += 40;
-    [zoomOutBtn setFrame:NSMakeRect(lx, 14, 28, 30)]; lx += 30;
-    [zoomLabelBtn setFrame:NSMakeRect(lx, 14, 52, 30)]; lx += 54;
-    [zoomInBtn setFrame:NSMakeRect(lx, 14, 28, 30)]; lx += 32;
-    [fitBtn setFrame:NSMakeRect(lx, 14, 48, 30)]; lx += 56;
-    [rotLeftBtn setFrame:NSMakeRect(lx, 14, 30, 30)]; lx += 32;
-    [rotRightBtn setFrame:NSMakeRect(lx, 14, 30, 30)]; lx += 38;
-    [cropBtn setFrame:NSMakeRect(lx, 14, 62, 30)]; lx += 66;
-    [markupBtn setFrame:NSMakeRect(lx, 14, 78, 30)]; lx += 84;
+    if (layingOut) return;
+    layingOut = YES;
+    NSRect previous = [[canvasScroll contentView] bounds];
+    NSRect page = [canvasView rectForPage:currentPage];
+    CGFloat x = LMSpace2, y = LMSizeHeader + LMSpace2;
+    BOOL wide = w >= 1010, medium = w >= 690;
+    BOOL showSearch = isPDF && (wide || finding);
+    BOOL inlineFind = showSearch && !wide;
+    if (w >= kSidebarW+LMLayoutDetailMin) sidebarOverlay = NO;
+    sidebarVisible = isPDF && sideRequested && (sidebarOverlay || w >= kSidebarW + LMLayoutDetailMin);
+    if (inspectorVisible && w < kSidebarW+kInspectorW+LMLayoutDetailMin) sidebarVisible = NO;
 
-    // Right-aligned header group
-    CGFloat rx = w - 14.0;
-    rx -= 76; [exportBtn setFrame:NSMakeRect(rx, 14, 76, 30)]; rx -= 8;
-    rx -= 66; [openBtn setFrame:NSMakeRect(rx, 14, 66, 30)]; rx -= 8;
-    rx -= 32; [inspectorBtn setFrame:NSMakeRect(rx, 14, 32, 30)]; rx -= 10;
-
-    BOOL showSearch = isPDF && (rx - lx > 165);
+    // Compact widths keep common commands and expose every group under More.
+    NSArray *buttons = [NSArray arrayWithObjects:openBtn,sidebarBtn,zoomOutBtn,zoomLabelBtn,zoomInBtn,
+        fitBtn,rotLeftBtn,rotRightBtn,cropBtn,markupBtn,inspectorBtn,exportBtn,moreBtn,nil];
+    CGFloat widths[] = {wide?82:32,isPDF && medium?32:0,32,medium?56:0,32,medium?64:32,
+        medium?32:0,medium?32:0,medium?76:0,medium?92:0,32,wide?94:32,medium?0:54};
+    for (NSUInteger i=0;i<[buttons count];i++) {
+        NSButton *button = [buttons objectAtIndex:i];
+        BOOL show = widths[i] && (hasDoc || button==openBtn);
+        [button setHidden:!show];
+        if (!show) continue;
+        if (button==inspectorBtn) x=w-(wide?142:medium?80:142);
+        [button setFrame:NSMakeRect(x,y,widths[i],LMSizeTarget)];
+        x += widths[i]+LMSpace2;
+    }
     [searchField setHidden:!showSearch];
     [searchPrevBtn setHidden:!showSearch];
     [searchNextBtn setHidden:!showSearch];
+    y = kHeaderH + ([tabs count]>1 ? LMSizePanel+LMSpace1 : 0);
     if (showSearch) {
-        rx -= 26; [searchNextBtn setFrame:NSMakeRect(rx, 14, 26, 30)]; rx -= 2;
-        rx -= 26; [searchPrevBtn setFrame:NSMakeRect(rx, 14, 26, 30)]; rx -= 6;
-        CGFloat sw = MIN(190.0, MAX(110.0, rx - lx - 8));
-        rx -= sw; [searchField setFrame:NSMakeRect(rx, 15, sw, 28)];
+        CGFloat right = inlineFind ? w-8 : w-150;
+        CGFloat top = inlineFind ? y+8 : LMSizeHeader+8;
+        CGFloat sw = inlineFind ? w-96 : MIN(248,w-830);
+        [searchField setFrame:NSMakeRect(right-80-sw,top,sw,32)];
+        [searchPrevBtn setFrame:NSMakeRect(right-72,top,32,32)];
+        [searchNextBtn setFrame:NSMakeRect(right-32,top,32,32)];
+        if (inlineFind) y+=LMSizeHeader;
     }
-
-    CGFloat y = kHeaderH;
-
-    // Markup sub-bar
     BOOL showMarkup = [self markupBarVisible];
-    CGFloat mx = 80.0;
+    x = LMSpace2;
     for (LPPillButton *tb in toolButtons) {
         [tb setHidden:!showMarkup];
-        if (showMarkup) {
-            CGFloat bw = NSWidth([tb frame]);
-            [tb setFrame:NSMakeRect(mx, y + 8, bw, 28)];
-            mx += bw + 4;
-        }
+        if (!showMarkup) continue;
+        CGFloat bw = w >= 1160 ? ceil([[tb title] sizeWithAttributes:
+            [NSDictionary dictionaryWithObject:LMFont(12,YES) forKey:NSFontAttributeName]].width)+44 : 32;
+        [tb setFrame:NSMakeRect(x,y+8,bw,32)];
+        x+=bw+(w<340?4:8);
     }
-    mx += 10;
     for (LPPillButton *sb in swatchButtons) {
-        [sb setHidden:!showMarkup];
-        if (showMarkup) {
-            [sb setFrame:NSMakeRect(mx, y + 10, 24, 24)];
-            mx += 25;
-        }
+        [sb setHidden:!showMarkup || w<570];
+        if (showMarkup) [sb setFrame:NSMakeRect(x,y+8,32,32)];
+        x+=40;
     }
-    [strokeBtn setHidden:!showMarkup];
-    [undoBtn setHidden:!showMarkup];
-    [clearMarkupBtn setHidden:!showMarkup];
+    [strokeBtn setHidden:!showMarkup || w<810];
+    [undoBtn setHidden:!showMarkup || w<810];
+    [clearMarkupBtn setHidden:!showMarkup || w<810];
     if (showMarkup) {
-        [clearMarkupBtn setFrame:NSMakeRect(w - 80, y + 8, 66, 28)];
-        [undoBtn setFrame:NSMakeRect(w - 152, y + 8, 66, 28)];
-        [strokeBtn setFrame:NSMakeRect(w - 206, y + 8, 48, 28)];
-        y += kMarkupBarH;
+        [clearMarkupBtn setFrame:NSMakeRect(w-88,y+8,80,32)];
+        [undoBtn setFrame:NSMakeRect(w-176,y+8,80,32)];
+        [strokeBtn setFrame:NSMakeRect(w-240,y+8,56,32)];
+        y+=kMarkupBarH;
     }
 
     // Crop sub-bar
@@ -2081,19 +2266,15 @@ static const CGFloat kPageGap   = 22.0;
     [resetCropBtn setHidden:!showCrop];
     [cancelCropBtn setHidden:!showCrop];
     if (showCrop) {
-        [cancelCropBtn setFrame:NSMakeRect(w - 82, y + 7, 68, 26)];
-        [resetCropBtn setFrame:NSMakeRect(w - 178, y + 7, 90, 26)];
-        [applyCropBtn setFrame:NSMakeRect(w - 280, y + 7, 96, 26)];
+        [cancelCropBtn setFrame:NSMakeRect(w - 80, y + 8, 72, 32)];
+        [resetCropBtn setFrame:NSMakeRect(w - 184, y + 8, 96, 32)];
+        [applyCropBtn setFrame:NSMakeRect(w - 304, y + 8, 112, 32)];
         y += kCropBarH;
     }
 
-    // Status banner
-    BOOL showBanner = ([bannerText length] > 0);
-    [bannerDismissBtn setHidden:!showBanner];
-    if (showBanner) {
-        [bannerDismissBtn setFrame:NSMakeRect(w - 84, y + 5, 70, 24)];
-        y += kBannerH;
-    }
+    [bannerDismissBtn setHidden:![bannerText length]];
+    [bannerDismissBtn setFrame:NSMakeRect(w-96,h-kFooterH+4,88,32)];
+    [progress setFrame:NSMakeRect(12,h-LMSizeProgressHeight,w-124,LMSizeProgressHeight)];
 
     CGFloat bodyH = MAX(100, h - y - kFooterH);
 
@@ -2111,46 +2292,67 @@ static const CGFloat kPageGap   = 22.0;
     [sideOutlineBtn setHidden:!showSide];
     [sidebarScroll setHidden:!showSide];
     if (showSide) {
-        [sideThumbsBtn setFrame:NSMakeRect(10, y + 6, 90, 26)];
-        [sideOutlineBtn setFrame:NSMakeRect(104, y + 6, 90, 26)];
-        [sidebarScroll setFrame:NSMakeRect(0, y + 39, kSidebarW - 1, MAX(40, bodyH - 39))];
+        [sideThumbsBtn setFrame:NSMakeRect(8, y + 8, 100, 32)];
+        [sideOutlineBtn setFrame:NSMakeRect(116, y + 8, 100, 32)];
+        [sidebarScroll setFrame:NSMakeRect(0, y + 48, kSidebarW - 1, MAX(40, bodyH - 48))];
         [thumbnailView rebuildLayout];
     }
 
     // Inspector
     BOOL showInsp = hasDoc && inspectorVisible;
-    [inspectorView setHidden:!showInsp];
+    BOOL properties = showInsp && w<LMLayoutInspectorOverlayMin;
+    [backBtn setHidden:!properties];
+    [inspectorScroll setHidden:!showInsp];
     if (showInsp) {
-        [inspectorView setFrame:NSMakeRect(w - kInspectorW + 1, y, kInspectorW - 1, bodyH)];
+        if (properties) [backBtn setFrame:NSMakeRect(8,y+4,88,32)];
+        [inspectorScroll setFrame:properties ? NSMakeRect(0,y+40,w,bodyH-40)
+                                           : NSMakeRect(w-kInspectorW+1,y,kInspectorW-1,bodyH)];
+        CGFloat listH = 100 + [[document annotationsForPage:currentPage] count]*40;
+        [inspectorView setFrameSize:NSMakeSize([inspectorScroll contentSize].width,MAX(bodyH,MAX(600,listH)))];
         [inspectorView layoutControls];
     }
 
     // Document Canvas
-    [canvasScroll setHidden:!hasDoc];
+    [canvasScroll setHidden:!hasDoc || properties];
     if (hasDoc) {
-        CGFloat cx = showSide ? kSidebarW : 0;
-        CGFloat cw = w - cx - (showInsp ? kInspectorW : 0);
+        CGFloat cx = showSide && !sidebarOverlay ? kSidebarW : 0;
+        CGFloat cw = w - cx - (showInsp && w-cx >= kInspectorW+LMLayoutDetailMin ? kInspectorW : 0);
         [canvasScroll setFrame:NSMakeRect(cx, y, MAX(200, cw), bodyH)];
-        [canvasView rebuildLayoutForViewportWidth:MAX(200, NSWidth([[canvasScroll contentView] bounds]))];
+        if (fitting) [self computeFitZoomForCurrentViewport:fitToWidth];
+        [canvasView rebuildLayoutForViewportWidth:[canvasScroll contentSize].width];
+        if (fitting) [self scrollToPage:currentPage];
+        else if (!NSIsEmptyRect(page)) {
+            NSRect now = [canvasView rectForPage:currentPage];
+            [canvasView scrollPoint:NSMakePoint(NSMidX(previous)-page.origin.x+now.origin.x-[canvasScroll contentSize].width/2,
+                NSMidY(previous)-page.origin.y+now.origin.y-[canvasScroll contentSize].height/2)];
+        }
     }
 
     // Footer prev/next page buttons flanking center page label
-    BOOL showPageNav = hasDoc && [document pageCount] > 1;
+    BOOL showPageNav = ![bannerText length] && hasDoc && [document pageCount] > 1;
     [prevPageBtn setHidden:!showPageNav];
     [nextPageBtn setHidden:!showPageNav];
-    if (showPageNav) {
+    if (hasDoc) {
         CGFloat fy = h - kFooterH + 4;
-        [prevPageBtn setFrame:NSMakeRect(floor(w * 0.5) - 82, fy, 24, 22)];
-        [nextPageBtn setFrame:NSMakeRect(floor(w * 0.5) + 58, fy, 24, 22)];
+        [prevPageBtn setFrame:NSMakeRect(floor(w * 0.5) - 94, fy, 32, 32)];
+        [nextPageBtn setFrame:NSMakeRect(floor(w * 0.5) + 62, fy, 32, 32)];
     }
 
+    layingOut = NO;
+    [self updateToolbarStates];
     [surface setNeedsDisplay:YES];
 }
 
 - (void)updateToolbarStates {
     BOOL hasDoc = (document != nil);
     BOOL isPDF = (document && [document kind] == LPDocumentKindPDF);
-    [sidebarBtn setEnabled:hasDoc];
+    [surface setNeedsDisplay:YES];
+    [self layoutTabs];
+    [window setDocumentEdited:[document isDirty]];
+    [fitBtn setActiveState:fitting && !fitToWidth];
+    [toolMark setFrame:[surface bounds]];
+    [toolMark setHidden:![self markupBarVisible]];
+    [sidebarBtn setEnabled:isPDF];
     [sidebarBtn setActiveState:sidebarVisible && hasDoc];
     [zoomOutBtn setEnabled:hasDoc];
     [zoomLabelBtn setEnabled:hasDoc];
@@ -2165,14 +2367,21 @@ static const CGFloat kPageGap   = 22.0;
     [markupBtn setActiveState:markupBarVisible && hasDoc];
     [inspectorBtn setEnabled:hasDoc];
     [inspectorBtn setActiveState:inspectorVisible && hasDoc];
-    [exportBtn setEnabled:hasDoc];
+    [exportBtn setEnabled:hasDoc && !operation];
+    [self queueDraft];
 
     [sideThumbsBtn setActiveState:![thumbnailView showOutline]];
     [sideOutlineBtn setActiveState:[thumbnailView showOutline]];
     [sideOutlineBtn setEnabled:isPDF];
 
     for (LPPillButton *tb in toolButtons) {
-        [tb setActiveState:((LPAnnotationTool)[tb tag] == activeTool)];
+        BOOL selected = (LPAnnotationTool)[tb tag] == activeTool;
+        [tb setActiveState:selected];
+        if (selected && ![tb isHidden]) {
+            NSRect r = [tb frame];
+            [toolMark selectRect:NSMakeRect(NSMinX(r)+4,NSMaxY(r)+2,NSWidth(r)-8,3)
+                color:kAccent animated:!layingOut];
+        }
     }
     for (NSUInteger i = 0; i < [swatchButtons count]; i++) {
         LPPillButton *sb = [swatchButtons objectAtIndex:i];
@@ -2193,7 +2402,8 @@ static const CGFloat kPageGap   = 22.0;
 }
 
 - (void)refreshDocumentViews {
-    [canvasView rebuildLayoutForViewportWidth:MAX(200, NSWidth([[canvasScroll contentView] bounds]))];
+    if (fitting) [self computeFitZoomForCurrentViewport:fitToWidth];
+    [canvasView rebuildLayoutForViewportWidth:[canvasScroll contentSize].width];
     [canvasView setNeedsDisplay:YES];
     [thumbnailView rebuildLayout];
     [thumbnailView setNeedsDisplay:YES];
@@ -2203,14 +2413,27 @@ static const CGFloat kPageGap   = 22.0;
 }
 
 - (void)setStatusBanner:(NSString *)text isError:(BOOL)isError {
+    if (operation && ![text hasPrefix:@"Exporting"] && ![text hasPrefix:@"Canceling"]) return;
     [text retain];
     [bannerText release];
     bannerText = text;
     bannerIsError = isError;
-    [self layoutMainWindow];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(dismissBanner:) object:nil];
+    if ([text length] && !isError && !operation)
+        [self performSelector:@selector(dismissBanner:) withObject:nil afterDelay:LMTimeToast/1000.];
+    BOOL nav = ![text length] && [document pageCount]>1;
+    [prevPageBtn setHidden:!nav];
+    [nextPageBtn setHidden:!nav];
+    [bannerDismissBtn setHidden:![text length]];
+    [bannerDismissBtn setToolTip:operation ? @"Cancel export" : @"Dismiss"];
+    [bannerDismissBtn setTitle:operation ? @"Cancel" : @"Dismiss"];
+    if (text) NSAccessibilityPostNotificationWithUserInfo(surface,NSAccessibilityAnnouncementRequestedNotification,
+        [NSDictionary dictionaryWithObject:text forKey:NSAccessibilityAnnouncementKey]);
+    [surface setNeedsDisplay:YES];
 }
 
 - (void)dismissBanner:(id)sender {
+    if (operation) { [activity stop:self]; return; }
     [self setStatusBanner:nil isError:NO];
 }
 
@@ -2218,24 +2441,30 @@ static const CGFloat kPageGap   = 22.0;
 
 - (void)scrollToPage:(NSUInteger)pageIndex {
     if (!document || pageIndex >= [document pageCount]) return;
+    if (pageIndex!=currentPage) {
+        [canvasView clearPendingCrop];
+        [canvasView clearSelectedAnnotation];
+    }
     currentPage = pageIndex;
-    if (!continuousScroll) {
+    if (!layingOut && (!continuousScroll || fitting)) {
         [self refreshDocumentViews];
     }
     NSRect pr = [canvasView rectForPage:pageIndex];
     if (!NSIsEmptyRect(pr)) {
-        NSPoint target = NSMakePoint(0, MAX(0, pr.origin.y - 16));
+        NSSize size = [canvasScroll contentSize];
+        NSPoint target = NSMakePoint(MAX(0, NSMidX(pr)-size.width/2),
+            MAX(0, pr.origin.y - MAX(kCanvasPad, (size.height-pr.size.height)/2)));
         [[canvasScroll contentView] scrollToPoint:target];
         [canvasScroll reflectScrolledClipView:[canvasScroll contentView]];
     }
-    [thumbnailView setNeedsDisplay:YES];
+    [thumbnailView revealPage];
     [inspectorView setNeedsDisplay:YES];
     [self updateToolbarStates];
     [surface setNeedsDisplay:YES];
 }
 
 - (void)canvasScrolled:(NSNotification *)note {
-    [self selectPageFromCanvasScroll];
+    if (!layingOut) [self selectPageFromCanvasScroll];
 }
 
 - (void)selectPageFromCanvasScroll {
@@ -2244,7 +2473,7 @@ static const CGFloat kPageGap   = 22.0;
     NSUInteger p = [canvasView pageIndexAtVisibleCenterY:NSMidY(vis)];
     if (p != currentPage && p < [document pageCount]) {
         currentPage = p;
-        [thumbnailView setNeedsDisplay:YES];
+        [thumbnailView revealPage];
         [inspectorView setNeedsDisplay:YES];
         [self updateToolbarStates];
         [surface setNeedsDisplay:YES];
@@ -2271,22 +2500,31 @@ static const CGFloat kPageGap   = 22.0;
 
 - (void)showSidebarThumbs:(id)sender {
     [thumbnailView setShowOutline:NO];
+    [thumbnailView revealPage];
+    [window makeFirstResponder:thumbnailView];
     [self updateToolbarStates];
 }
 
 - (void)showSidebarOutline:(id)sender {
     [thumbnailView setShowOutline:YES];
+    [thumbnailView revealPage];
+    [window makeFirstResponder:thumbnailView];
     [self updateToolbarStates];
 }
 
 - (void)toggleSidebar:(id)sender {
-    sidebarVisible = !sidebarVisible;
+    sideRequested = !sidebarVisible;
+    sidebarOverlay = sideRequested && NSWidth([surface bounds])<kSidebarW+LMLayoutDetailMin;
+    if (sideRequested && NSWidth([surface bounds])<kSidebarW+kInspectorW+LMLayoutDetailMin)
+        inspectorVisible = NO;
     [self layoutMainWindow];
+    [window makeFirstResponder:sidebarVisible ? (id)thumbnailView : (id)canvasView];
     [self updateToolbarStates];
 }
 
 - (void)toggleInspector:(id)sender {
     inspectorVisible = !inspectorVisible;
+    [window makeFirstResponder:canvasView];
     [inspectorView syncControlsFromDocument];
     [self layoutMainWindow];
     [self updateToolbarStates];
@@ -2308,7 +2546,7 @@ static const CGFloat kPageGap   = 22.0;
 - (void)setActiveTool:(LPAnnotationTool)tool {
     activeTool = tool;
     if (tool != LPToolCrop) [canvasView clearPendingCrop];
-    [self layoutMainWindow];
+    [window makeFirstResponder:canvasView];
     [self updateToolbarStates];
 }
 
@@ -2346,18 +2584,33 @@ static const CGFloat kPageGap   = 22.0;
 
 // --- Zoom ---
 
-- (void)setZoom:(CGFloat)z {
-    if (!document) return;
-    if (z < 0.25) z = 0.25;
-    if (z > 4.0) z = 4.0;
-    zoomScale = z;
-    [self refreshDocumentViews];
-    [self scrollToPage:currentPage];
+- (void)zoomTo:(CGFloat)scale at:(NSPoint)point {
+    if (!document || scale<=0 || !isfinite(scale)) return;
+    NSPoint origin = [[canvasScroll contentView] bounds].origin;
+    NSUInteger index = [canvasView pageIndexAtVisibleCenterY:origin.y+point.y];
+    NSPoint old = [canvasView rectForPage:index].origin;
+    CGFloat ratio = scale/zoomScale;
+    fitting = NO;
+    zoomScale = scale;
+    if (scale >= .25) zoomFloor = .25;
+    layingOut = YES;
+    [canvasView rebuildLayoutForViewportWidth:[canvasScroll contentSize].width];
+    NSPoint target = LMZoomOrigin(origin,point,old,[canvasView rectForPage:index].origin,ratio);
+    [canvasView scrollPoint:target];
+    layingOut = NO;
+    [self selectPageFromCanvasScroll];
+    [self updateToolbarStates];
 }
-
-- (void)zoomIn:(id)sender { [self setZoom:zoomScale * 1.25]; }
-- (void)zoomOut:(id)sender { [self setZoom:zoomScale / 1.25]; }
-- (void)zoomActualSize:(id)sender { [self setZoom:1.0]; }
+- (void)zoomSteps:(CGFloat)steps at:(NSPoint)point {
+    if (steps) [self zoomTo:MAX(zoomFloor,MIN(8.,LMZoomBySteps(zoomScale,steps))) at:point];
+}
+- (NSPoint)center {
+    NSSize size = [canvasScroll contentSize];
+    return NSMakePoint(size.width/2,size.height/2);
+}
+- (void)zoomIn:(id)sender { [self zoomSteps:1 at:[self center]]; }
+- (void)zoomOut:(id)sender { [self zoomSteps:-1 at:[self center]]; }
+- (void)zoomActualSize:(id)sender { [self zoomTo:1 at:[self center]]; }
 - (void)zoomToFit:(id)sender { [self computeFitZoomForCurrentViewport:NO]; [self refreshDocumentViews]; [self scrollToPage:currentPage]; }
 - (void)zoomFitWidth:(id)sender { [self computeFitZoomForCurrentViewport:YES]; [self refreshDocumentViews]; [self scrollToPage:currentPage]; }
 
@@ -2396,8 +2649,10 @@ static const CGFloat kPageGap   = 22.0;
     if (activeTool == LPToolCrop) {
         [self cancelCropAction:nil];
     } else {
+        markupBarVisible = NO;
         activeTool = LPToolCrop;
         [canvasView clearPendingCrop];
+        [window makeFirstResponder:canvasView];
         [self layoutMainWindow];
         [self updateToolbarStates];
     }
@@ -2409,7 +2664,7 @@ static const CGFloat kPageGap   = 22.0;
         [self layoutMainWindow];
         [self refreshDocumentViews];
         [self scrollToPage:currentPage];
-        [self setStatusBanner:@"Applied crop (Undo available via Ctrl+Z)." isError:NO];
+        [self setStatusBanner:@"Cropped. Ctrl+Z to undo." isError:NO];
     }
 }
 
@@ -2418,7 +2673,7 @@ static const CGFloat kPageGap   = 22.0;
     [document resetCropOnPage:currentPage];
     [canvasView clearPendingCrop];
     [self refreshDocumentViews];
-    [self setStatusBanner:@"Reset crop to original page bounds." isError:NO];
+    [self setStatusBanner:@"Crop reset." isError:NO];
 }
 
 - (void)cancelCropAction:(id)sender {
@@ -2430,12 +2685,17 @@ static const CGFloat kPageGap   = 22.0;
 
 // --- Undo & Annotations ---
 
-- (void)undoAction:(id)sender {
-    if (!document || ![document canUndo]) return;
-    [document undo];
+- (void)history:(BOOL)forward {
+    NSUInteger page = [document historyPage:forward];
+    if (!document || page == NSNotFound) return;
+    if (forward) [document redo]; else [document undo];
+    [canvasView clearPendingCrop];
     [canvasView clearSelectedAnnotation];
     [self refreshDocumentViews];
+    if (currentPage != page || fitting) [self scrollToPage:page];
 }
+- (void)undoAction:(id)sender { [self history:NO]; }
+- (void)redoAction:(id)sender { [self history:YES]; }
 
 - (void)copyPageTextAction:(id)sender {
     if (!document || [document kind] != LPDocumentKindPDF) return;
@@ -2444,10 +2704,11 @@ static const CGFloat kPageGap   = 22.0;
         [self setStatusBanner:@"Current page has no extractable text." isError:NO];
         return;
     }
-    NSPasteboard *pb = [NSPasteboard generalPasteboard];
-    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
-    [pb setString:txt forType:NSStringPboardType];
-    [self setStatusBanner:[NSString stringWithFormat:@"Copied %lu characters from Page %lu.",
+    if (!LMCopyPlainText(txt,canvasView,[canvasView visibleRect])) {
+        [self setStatusBanner:@"Could not copy page text. Try again." isError:YES];
+        return;
+    }
+    [self setStatusBanner:[NSString stringWithFormat:@"Copied %lu characters from page %lu.",
         (unsigned long)[txt length], (unsigned long)(currentPage + 1)] isError:NO];
 }
 
@@ -2486,13 +2747,14 @@ static const CGFloat kPageGap   = 22.0;
     [panel setContentView:cv];
 
     NSTextField *lbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(18, 96, 324, 20)] autorelease];
-    [lbl setStringValue:@"Enter annotation text:"];
+    BOOL secret = [title isEqual:@"Password-Protected PDF"];
+    [lbl setStringValue:secret ? @"Enter the PDF password" : @"Enter annotation text"];
     [lbl setFont:LMFont(12.5, YES)];
-    [lbl setTextColor:LMColor(kInk)];
+    [lbl setTextColor:LMRawColor(kInk)];
     [lbl setBezeled:NO]; [lbl setDrawsBackground:NO]; [lbl setEditable:NO]; [lbl setSelectable:NO];
     [cv addSubview:lbl];
 
-    NSTextField *input = [[[NSTextField alloc] initWithFrame:NSMakeRect(18, 60, 324, 28)] autorelease];
+    NSTextField *input = [[[(secret ? [NSSecureTextField class] : [NSTextField class]) alloc] initWithFrame:NSMakeRect(18, 60, 324, 28)] autorelease];
     [input setFont:LMFont(13, NO)];
     [input setStringValue:defText ?: @""];
     [input setTarget:self];
@@ -2507,7 +2769,7 @@ static const CGFloat kPageGap   = 22.0;
     [cv addSubview:cancelB];
 
     NSButton *okB = [[[NSButton alloc] initWithFrame:NSMakeRect(262, 16, 80, 30)] autorelease];
-    [okB setTitle:@"Add"];
+    [okB setTitle:secret ? @"Open" : @"Add"];
     [okB setKeyEquivalent:@"\r"];
     [okB setTarget:self];
     [okB setAction:@selector(modalAccept:)];
@@ -2526,14 +2788,32 @@ static const CGFloat kPageGap   = 22.0;
 // --- Search ---
 
 - (void)focusSearch:(id)sender {
-    if (![searchField isHidden]) {
-        [window makeFirstResponder:searchField];
+    if ([document kind]!=LPDocumentKindPDF) return;
+    if (!finding) {
+        searchOrigin = [canvasView visibleRect].origin;
+        searchPage = currentPage;
+        finding = YES;
+        if ([searchField isHidden]) [self layoutMainWindow];
     }
+    [window makeFirstResponder:searchField];
+    [searchField selectText:nil];
 }
 
 - (void)searchSubmitted:(id)sender {
     if (!document || [document kind] != LPDocumentKindPDF) return;
+    if (!finding) {
+        searchOrigin = [canvasView visibleRect].origin;
+        searchPage = currentPage;
+        finding = YES;
+        if ([searchField isHidden]) [self layoutMainWindow];
+    }
     NSString *q = [[searchField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([q length] && [q isEqual:searchQuery] && [searchMatches count]) {
+        if ([[NSApp currentEvent] modifierFlags] & NSShiftKeyMask) [self findPrevMatch:nil];
+        else [self findNextMatch:nil];
+        return;
+    }
+    if (bannerText && !bannerIsError && !operation) [self dismissBanner:nil];
     [searchQuery release];
     searchQuery = [q copy];
     [searchMatches release];
@@ -2542,19 +2822,29 @@ static const CGFloat kPageGap   = 22.0;
 
     if (currentMatchIndex >= 0) {
         LPSearchMatch *m = [searchMatches objectAtIndex:0];
-        [self scrollToPage:m->pageIndex];
-    }
+        [self revealMatch:m];
+    } else if ([q length]) [self setStatusBanner:@"No matches in this PDF" isError:NO];
     [canvasView setNeedsDisplay:YES];
     [self updateToolbarStates];
     [surface setNeedsDisplay:YES];
-    [window makeFirstResponder:canvasView];
+}
+- (void)revealMatch:(LPSearchMatch *)m {
+    [self scrollToPage:m->pageIndex];
+    NSRect r = [document displayRectFromSourceRect:m->rect onPage:m->pageIndex];
+    NSRect page = [canvasView rectForPage:m->pageIndex];
+    [canvasView scrollRectToVisible:NSInsetRect(NSMakeRect(page.origin.x+r.origin.x*zoomScale,
+        page.origin.y+r.origin.y*zoomScale,r.size.width*zoomScale,r.size.height*zoomScale),-16,-16)];
+    NSString *status = [NSString stringWithFormat:@"Match %ld of %lu",(long)currentMatchIndex+1,
+        (unsigned long)[searchMatches count]];
+    NSAccessibilityPostNotificationWithUserInfo(surface,NSAccessibilityAnnouncementRequestedNotification,
+        [NSDictionary dictionaryWithObject:status forKey:NSAccessibilityAnnouncementKey]);
 }
 
 - (void)findNextMatch:(id)sender {
     if ([searchMatches count] == 0) return;
     currentMatchIndex = (currentMatchIndex + 1) % (NSInteger)[searchMatches count];
     LPSearchMatch *m = [searchMatches objectAtIndex:(NSUInteger)currentMatchIndex];
-    [self scrollToPage:m->pageIndex];
+    [self revealMatch:m];
     [canvasView setNeedsDisplay:YES];
     [surface setNeedsDisplay:YES];
 }
@@ -2563,7 +2853,7 @@ static const CGFloat kPageGap   = 22.0;
     if ([searchMatches count] == 0) return;
     currentMatchIndex = (currentMatchIndex - 1 + (NSInteger)[searchMatches count]) % (NSInteger)[searchMatches count];
     LPSearchMatch *m = [searchMatches objectAtIndex:(NSUInteger)currentMatchIndex];
-    [self scrollToPage:m->pageIndex];
+    [self revealMatch:m];
     [canvasView setNeedsDisplay:YES];
     [surface setNeedsDisplay:YES];
 }
@@ -2574,35 +2864,24 @@ static const CGFloat kPageGap   = 22.0;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setCanChooseFiles:YES];
     [panel setCanChooseDirectories:NO];
-    [panel setAllowsMultipleSelection:NO];
+    [panel setAllowsMultipleSelection:YES];
     [panel setAllowedFileTypes:[LPDocument supportedFileExtensions]];
     if ([panel runModal] == NSOKButton) {
         NSArray *urls = [panel filenames];
-        if ([urls count] > 0) {
-            [self openDocumentAtPath:[urls objectAtIndex:0]];
-        }
+        for (NSString *file in urls) [self openDocumentAtPath:file];
     }
 }
 
-- (BOOL)performSafeExportToPath:(NSString *)path format:(LPExportFormat)fmt quality:(float)q {
-    if (!document || ![path length]) return NO;
-    NSError *err = nil;
-    BOOL ok = [document exportToPath:path format:fmt currentPage:currentPage quality:q error:&err];
-    if (ok) {
-        [self setStatusBanner:[NSString stringWithFormat:@"Saved safely to %@", [path lastPathComponent]] isError:NO];
-        fprintf(stderr, "Exported safely: %s\n", [path UTF8String]);
-        fflush(stderr);
-    } else {
-        [self setStatusBanner:[NSString stringWithFormat:@"Export failed: %@",
-            err ? [err localizedDescription] : @"Unknown error"] isError:YES];
-    }
-    return ok;
-}
-
-- (void)runSavePanelWithDefaultFormat:(LPExportFormat)defaultFmt title:(NSString *)panelTitle {
-    if (!document) return;
+- (void)runSavePanelWithDefaultFormat:(LPExportFormat)defaultFmt title:(NSString *)panelTitle save:(BOOL)save {
+    if (!document || operation || [LMReview activeIn:window]) return;
     NSSavePanel *panel = [NSSavePanel savePanel];
     [panel setTitle:panelTitle];
+    if ([document isEncrypted]) {
+        NSInteger answer = NSRunAlertPanel(@"Create an unprotected copy?",
+            @"Anyone with access to the exported file can open it without a password.",
+            @"Cancel", @"Continue", nil);
+        if (answer!=NSAlertAlternateReturn) return;
+    }
     NSString *base = [[document fileName] stringByDeletingPathExtension];
     NSString *ext = @"pdf";
     if (defaultFmt == LPExportFormatPNG) ext = @"png";
@@ -2621,7 +2900,8 @@ static const CGFloat kPageGap   = 22.0;
         @"PDF Document (.pdf)", @"PNG Image (.png)", @"JPEG Image (.jpg)", @"TIFF Image (.tiff)", nil]];
     [fmtPopup selectItemAtIndex:(NSInteger)defaultFmt];
     [acc addSubview:fmtPopup];
-    [panel setAccessoryView:acc];
+    [panel setAccessoryView:save ? nil : acc];
+    [panel setRequiredFileType:save ? @"pdf" : nil];
 
     NSString *suggested = [NSString stringWithFormat:@"%@-edited.%@", base, ext];
     if ([panel runModalForDirectory:[[document filePath] stringByDeletingLastPathComponent]
@@ -2635,23 +2915,131 @@ static const CGFloat kPageGap   = 22.0;
                          : (finalFmt == LPExportFormatPNG) ? @"png"
                          : (finalFmt == LPExportFormatJPEG) ? @"jpg" : @"tiff";
             dest = [dest stringByAppendingPathExtension:ex];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:dest]) {
+                [self setStatusBanner:@"That file exists. Enter the full name to review replacement." isError:YES];
+                return;
+            }
         }
-        [self performSafeExportToPath:dest format:finalFmt quality:0.92f];
+        if (chosen != finalFmt || [LPDocument exportFormatForPath:dest fallback:-1] != finalFmt) {
+            [self setStatusBanner:@"Choose a filename extension matching the selected format." isError:YES];
+            return;
+        }
+        [self startExport:dest format:finalFmt save:save];
     }
 }
 
 - (void)saveAsPDFAction:(id)sender {
-    [self runSavePanelWithDefaultFormat:LPExportFormatPDF title:@"Save As PDF"];
+    [self runSavePanelWithDefaultFormat:LPExportFormatPDF title:@"Save As PDF" save:YES];
 }
 
 - (void)exportDocumentPanel:(id)sender {
     LPExportFormat defFmt = (document && [document kind] == LPDocumentKindImage)
         ? LPExportFormatPNG : LPExportFormatPDF;
-    [self runSavePanelWithDefaultFormat:defFmt title:@"Export Document"];
+    [self runSavePanelWithDefaultFormat:defFmt title:@"Export Document" save:NO];
 }
 
 - (void)exportCurrentPagePNG:(id)sender {
-    [self runSavePanelWithDefaultFormat:LPExportFormatPNG title:@"Export Page as PNG"];
+    [self runSavePanelWithDefaultFormat:LPExportFormatPNG title:@"Export Page as PNG" save:NO];
+}
+
+- (BOOL)handleKey:(NSEvent *)event {
+    NSString *key = [[event charactersIgnoringModifiers] lowercaseString];
+    if (![key length]) return NO;
+    NSUInteger flags = [event modifierFlags];
+    unichar c = [key characterAtIndex:0];
+    BOOL shift = (flags & NSShiftKeyMask)!=0 || c==NSBackTabCharacter;
+    BOOL control = (flags & (NSControlKeyMask|NSCommandKeyMask))!=0;
+    LMReview *sheet = [LMReview activeIn:window];
+    if (sheet) {
+        if (control && c=='w') [sheet cancel:self];
+        else if (![sheet performKeyEquivalent:event] && !control) return NO;
+        return YES;
+    }
+    id focus = [window firstResponder];
+    BOOL editing = [focus isKindOfClass:[NSTextView class]];
+    if (editing && (c=='\r' || c=='\n')) { [self searchSubmitted:searchField]; return YES; }
+    if (c==27) {
+        if (operation) [activity stop:self];
+        else if ([self cropBarVisible]) [self cancelCropAction:nil];
+        else if (finding || editing || [searchQuery length]) {
+            [window makeFirstResponder:canvasView];
+            [searchField setStringValue:@""];
+            [searchQuery release]; searchQuery = [@"" copy];
+            [searchMatches release]; searchMatches = [NSArray new];
+            currentMatchIndex = -1;
+            if (finding) {
+                finding = NO;
+                [self layoutMainWindow];
+                [self scrollToPage:searchPage];
+                [canvasView scrollPoint:searchOrigin];
+            }
+            [self dismissBanner:nil];
+            [canvasView setNeedsDisplay:YES];
+            [self updateToolbarStates];
+        } else if (bannerText) [self dismissBanner:nil];
+        else if (inspectorVisible) [self toggleInspector:nil];
+        else if (sidebarOverlay) [self toggleSidebar:nil];
+        else return NO;
+        return YES;
+    }
+    if (c==NSF6FunctionKey || ((c=='\t' || c==NSBackTabCharacter) && !control)) {
+        NSMutableArray *views = [NSMutableArray array];
+        for (NSView *v in [surface subviews]) {
+            if ([v isHidden]) continue;
+            if (v==sidebarScroll) [views addObject:thumbnailView];
+            else if (v==canvasScroll) [views addObject:canvasView];
+            else if (v==inspectorScroll) {
+                for (NSView *item in [inspectorView subviews])
+                    if (![item isHidden] && [item acceptsFirstResponder]) [views addObject:item];
+            } else if ([v acceptsFirstResponder]) [views addObject:v];
+        }
+        if (![views count]) return NO;
+        NSUInteger i=[views indexOfObjectIdenticalTo:editing ? (id)searchField : focus];
+        for (NSUInteger n=0;n<[views count];n++) {
+            i = i==NSNotFound ? 0 : (i+[views count]+(shift?-1:1))%[views count];
+            NSView *next = [views objectAtIndex:i];
+            if (c==NSF6FunctionKey && next!=canvasView && next!=thumbnailView && next!=openBtn &&
+                next!=searchField && next!=[[inspectorView subviews] firstObject]) continue;
+            if ([window makeFirstResponder:next]) {
+                if ([next superview]==inspectorView) [next scrollRectToVisible:[next bounds]];
+                return YES;
+            }
+        }
+        return YES;
+    }
+    if (!control) return NO;
+    if (c=='\t' || c==NSBackTabCharacter) { [self cycleTab:shift]; return YES; }
+    if (editing) {
+        if (c=='c') { [focus copy:nil]; return YES; }
+        if (c=='a' && !shift) { [focus selectAll:nil]; return YES; }
+        if (c=='z') {
+            if (shift) [[focus undoManager] redo]; else [[focus undoManager] undo];
+            return YES;
+        }
+    }
+    switch (c) {
+        case 'w': if (shift) [window performClose:nil]; else [self closeTab:nil]; break;
+        case 'q': [NSApp terminate:nil]; break;
+        case 'o': [self openDocumentPanel:nil]; break;
+        case 's': [self saveAsPDFAction:nil]; break;
+        case 'e': [self exportDocumentPanel:nil]; break;
+        case 'i': [self toggleInspector:nil]; break;
+        case '1': [self toggleSidebar:nil]; break;
+        case 'f': [self focusSearch:nil]; break;
+        case 'g': if (shift) [self findPrevMatch:nil]; else [self findNextMatch:nil]; break;
+        case 'a': if (!shift) return NO; [self toggleMarkupBar:nil]; break;
+        case 'z': [self history:shift]; break;
+        case 'c': [self copyPageTextAction:nil]; break;
+        case 'k': [self toggleCropMode:nil]; [window makeFirstResponder:canvasView]; break;
+        case 'l': [self rotateLeft:nil]; break;
+        case 'r': [self rotateRight:nil]; break;
+        case '=': case '+': [self zoomIn:nil]; break;
+        case '-': [self zoomOut:nil]; break;
+        case '0': [self zoomActualSize:nil]; break;
+        case '9': [self zoomToFit:nil]; break;
+        default: return NO;
+    }
+    return YES;
 }
 
 @end

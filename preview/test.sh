@@ -25,6 +25,8 @@ surf.set_metadata(cairo.PDF_METADATA_AUTHOR, "LumenStep Engineering")
 surf.set_metadata(cairo.PDF_METADATA_SUBJECT, "Wayland Desktop & Document Preview Architecture")
 surf.set_metadata(cairo.PDF_METADATA_CREATOR, "Lumen Preview Test Suite")
 cr = cairo.Context(surf)
+for i, title in enumerate(["Overview", "Navigation", "Calibration"],1):
+    surf.add_outline(cairo.PDF_OUTLINE_ROOT,title,f"page={i}",cairo.PDF_OUTLINE_FLAG_OPEN)
 
 def draw_header(page_num, section):
     cr.set_source_rgb(0.145, 0.388, 0.922)
@@ -221,6 +223,12 @@ for i, col in enumerate(palette):
     icr.stroke()
 
 img.write_to_png(png_path)
+large = cairo.ImageSurface(cairo.FORMAT_RGB24,6000,4000)
+ctx = cairo.Context(large)
+ctx.scale(6000/640,4000/420)
+ctx.set_source_surface(img,0,0)
+ctx.paint()
+large.write_to_png(png_path.replace("CoastalStudio","Large"))
 PY
 
 echo "=== [2/4] Building Lumen Preview + Unit Tests (max 2 compile jobs) ==="
@@ -256,6 +264,7 @@ fi
 export LUMEN_DESKTOP=1
 export LUMEN_NATIVE=1
 export LUMEN_SESSION=1
+export XDG_STATE_HOME="$XDG_RUNTIME_DIR/state"
 export WLR_BACKENDS=headless
 export WLR_HEADLESS_OUTPUTS=1
 export WLR_LIBINPUT_NO_DEVICES=1
@@ -275,15 +284,18 @@ txt = open(p).read()
 rule = '''    <windowRule identifier="LumenPreview" title="Lumen Preview">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>\n'''
+txt = txt.replace("<keyboard>", '<keyboard><keybind key="F10"><action name="ResizeTo" width="320" height="560"/><action name="MoveTo" x="100" y="100"/></keybind>',1)
 if 'identifier="LumenPreview"' not in txt:
     txt = txt.replace('  <windowRules>\n', '  <windowRules>\n' + rule, 1)
-    open(p, 'w').write(txt)
+open(p, 'w').write(txt)
 PATCHRC
 
 cat > /tmp/preview-wayland-inner.sh <<'INNER'
 #!/bin/bash
 set -euo pipefail
 OUT="$1"
+trap '/opt/lumen/labwc-native --exit' EXIT
+export LUMEN_PREVIEW_APP=/work/build/preview/LumenPreview.app/LumenPreview
 FIX="$2"
 export LUMEN_DESKTOP=1
 export LUMEN_NATIVE=1
@@ -326,6 +338,7 @@ if [[ -f /desktop/shell.py ]]; then
     python3 -u /desktop/shell.py >"$OUT/shell.log" 2>&1 &
     SHELL_PID=$!
     sleep 1.4
+    kill -0 "$SHELL_PID" || { head -c 1500 "$OUT/shell.log" >&2; exit 1; }
 fi
 
 # Helper to verify native Wayland, Lumen.theme, and DBusMenu publication
@@ -342,6 +355,7 @@ verify_wayland_app() {
     local pid
     pid=$(pgrep -x LumenPreview | head -1)
     test -n "$pid"
+    test "$(readlink "/proc/$pid/exe")" = "$LUMEN_PREVIEW_APP"
     grep -q 'libgnustep-wayland' "/proc/$pid/maps"
     grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
     if [[ -n "$SHELL_PID" ]]; then
@@ -354,8 +368,14 @@ verify_wayland_app() {
     echo "Verified PID $pid: libgnustep-wayland + Lumen.theme + DBusMenu active"
 }
 
+if command -v orca >/dev/null; then
+    Xvfb :72 -screen 0 800x600x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
+    sleep .3
+    DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >"$OUT/orca.log" 2>&1 &
+    reader=$!
+fi
+
 # Test A: Multi-page PDF with unified header, Markup toolbar, Inspector, Search highlights
-# Window is centered 1280x820 inside 1600x1000 => window origin (160, 90)
 bash /work/preview/start -GSBackend libgnustep-wayland \
     "$FIX/LumenFieldManual.pdf" -Inspector YES -Markup YES -Search LumenStep \
     >"$OUT/wayland-pdf.log" 2>&1 &
@@ -365,10 +385,29 @@ point 1590 990
 sleep 0.4
 grim "$OUT/native-pdf-markup-inspector.png"
 
+wtype -M ctrl -k f -m ctrl
+sleep .2
+wtype -M ctrl -k a -m ctrl -s 100 LumenStep -k Return
+sleep .2
+wtype -M ctrl -k g -m ctrl
+sleep .2
+wtype -k Escape
+sleep .2
+click 319 253
+wtype -k Down
+sleep .35
+grim "$OUT/native-outline.png"
+wtype -k Return -M ctrl -k c -m ctrl
+sleep .4
+timeout 4 wl-paste -n </dev/null >"$OUT/page.txt"
+grep -q 'Page 2 of 3' "$OUT/page.txt"
+wtype -k Home
+click 220 253
+sleep .25
+
 # Interactive Wayland test: click "Rect" tool in Markup bar, draw rectangle on PDF,
 # then advance to Page 2 and rotate 90 degrees
-# Rect button is at window x ~ 80 + 72 + 4 + 96 + 4 + 32 = 288 -> screen x = 160 + 288 = 448, y = 90 + 59 + 22 = 171
-click 448 171
+click 407 206
 drag 610 380 830 460
 sleep 0.3
 wtype -k Next
@@ -377,10 +416,25 @@ wtype -M ctrl -k r -m ctrl
 sleep 0.5
 point 1590 990
 grim "$OUT/native-pdf-page2-rotated.png"
+echo 'dark 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .8
+grim "$OUT/native-dark.png"
+wtype -M ctrl -k 0 -m ctrl
+point 755 443
+wtype -M ctrl -s 600 -m ctrl &
+wheel=$!
+sleep .2
+echo wheel-up >&3
+wait "$wheel"
+sleep .3
+grim "$OUT/native-zoom.png"
+echo 'light 2563eb 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
 
 # Close cleanly via Wayland toplevel close
+wtype -M ctrl -k z -k z -k z -m ctrl
+sleep .3
 wlrctl toplevel close app_id:LumenPreview
-wait "$APP_PID" 2>/dev/null || true
+wait "$APP_PID"
 sleep 0.4
 
 # Test B: Image mode with Inspector, PRICE Adjustments, and Interactive Crop
@@ -394,16 +448,14 @@ point 1590 990
 sleep 0.4
 grim "$OUT/native-image-inspector.png"
 
-# Click "Adjust" tab in Inspector (origin 160,90 -> inspector left 1176 -> Adjust tab at x=1366, y=90+59+23=172)
-click 1366 172
-# Click "Grayscale" toggle (x=1176+71=1247, y=90+59+240=389)
-click 1247 389
+click 1350 204
+click 1230 422
 point 1590 990
 sleep 0.4
 grim "$OUT/native-image-adjust.png"
 
 # Reset Grayscale and test interactive Crop overlay!
-click 1247 389
+click 1230 422
 sleep 0.2
 # Click Crop button in header (or Ctrl+K) -> drag crop marquee on image canvas
 wtype -M ctrl -k k -m ctrl
@@ -412,10 +464,68 @@ drag 460 280 960 610
 point 1590 990
 sleep 0.4
 grim "$OUT/native-image-crop.png"
+wtype -k Return
+sleep .4
+grim "$OUT/native-applied.png"
+wtype -M ctrl -k w -m ctrl
+sleep .55
+grim "$OUT/native-review.png"
+wtype -k Escape
+sleep .4
+kill -0 "$APP_PID"
+wtype -k F10
+sleep .6
+wtype -M ctrl -k i -m ctrl
+sleep .4
+grim -g '100,100 320x560' "$OUT/native-compact.png"
+wtype -M ctrl -k e -m ctrl
+sleep .5
+grim "$OUT/native-export.png"
+wtype -k Escape
+sleep .4
 
+wtype -M ctrl -k z -k z -k z -m ctrl
+sleep .3
 wlrctl toplevel close app_id:LumenPreview
-wait "$APP_PID" 2>/dev/null || true
+wait "$APP_PID"
 
+# Reopen a draft after a forced exit, then check scale and document tabs.
+bash /work/preview/start -GSBackend libgnustep-wayland "$FIX/CoastalStudio.png" >"$OUT/recovery.log" 2>&1 &
+APP_PID=$!
+verify_wayland_app "$OUT/recovery.log"
+wtype -M ctrl -k r -m ctrl
+sleep .9
+kill -KILL "$APP_PID"
+wait "$APP_PID" || true
+sleep .4
+bash /work/preview/start -GSBackend libgnustep-wayland "$FIX/LumenFieldManual.pdf" "$FIX/CoastalStudio.png" >"$OUT/reopened.log" 2>&1 &
+APP_PID=$!
+verify_wayland_app "$OUT/reopened.log"
+grim "$OUT/native-recovered.png"
+wtype -M ctrl -k Tab -m ctrl
+sleep .4
+wtype -M ctrl -k c -m ctrl
+sleep .4
+timeout 4 wl-paste -n </dev/null > "$OUT/tab.txt"
+grep -q 'Page 1 of 3' "$OUT/tab.txt"
+wlr-randr --output "$output" --scale 1.25
+sleep .7
+grim "$OUT/native-scaled.png"
+for scale in 1.5 2 1; do
+    wlr-randr --output "$output" --scale "$scale"
+    sleep .6
+    grim "$OUT/native-scale-$scale.png"
+done
+kill -KILL "$APP_PID"
+wait "$APP_PID" || true
+
+if [[ -n ${reader:-} ]]; then
+    kill -0 "$reader"
+    grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > "$OUT/focus.log"
+    grep -q "Changing locus of focus .*to .list item: 'Navigation, Page 2'" "$OUT/focus.log"
+fi
+LUMEN_REDUCED_MOTION=1 XDG_STATE_HOME="$XDG_RUNTIME_DIR/probe" \
+    "$OUT/lp-workflows" -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme >"$OUT/workflows.log" 2>&1
 exec 3>&- || true
 kill $SHELL_PID "$GPBS_PID" 2>/dev/null || true
 
@@ -436,7 +546,7 @@ if [[ ! -s "$OUT/wayland-passed" ]]; then
     echo "FAIL: Native Wayland verification script did not reach completion!" >&2
     cat "$OUT/labwc.log" >&2 || true
     cat "$OUT/wayland-pdf.log" >&2 || true
-    cat "$OUT/wayland-image.log" >&2 || true
+    cat "$OUT/wayland-image.log" "$OUT/workflows.log" >&2 || true
     exit 1
 fi
 

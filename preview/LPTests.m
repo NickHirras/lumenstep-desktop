@@ -136,6 +136,12 @@ int main(int argc, const char *argv[]) {
     NSString *pdfPagePng = [outDir stringByAppendingPathComponent:@"pdf-page0.png"];
     err = nil;
     CHECK([pdf exportPage:0 toImagePath:pdfPagePng format:LPExportFormatPNG quality:0.9f error:&err], "Export PDF page 0 to PNG");
+    CHECK([[pdf outlineItems] count]==3, "Three navigable outline entries");
+    LPDocument *recovered = [[LPDocument alloc] initWithFilePath:pdfPath password:nil error:&err];
+    CHECK([recovered restoreDraft:[pdf draft]], "Restore PDF edits");
+    CHECK([recovered totalAnnotationCount]==[pdf totalAnnotationCount] &&
+          NSEqualSizes([recovered displaySizeForPage:0],[pdf displaySizeForPage:0]), "Draft restores marks and geometry");
+    [recovered release];
     [pdf release];
 
     // 7. Image loading, PRICE-inspired adjustments, crop, flip, rotate, multi-format export
@@ -206,6 +212,23 @@ int main(int argc, const char *argv[]) {
     CHECK(LPValidateSafeOutputPath(outDir, &err) == NO, "Safe path check rejects directory target");
     err = nil;
     CHECK(LPValidateSafeOutputPath(@"/nonexistent-dir-xyz/file.pdf", &err) == NO, "Safe path check rejects missing parent");
+    LPDocument *restored = [[LPDocument alloc] initWithFilePath:pngPath password:nil error:&err];
+    CHECK([restored restoreDraft:[imgDoc draft]] && [restored imageWidth]==320 &&
+          [restored imageHeight]==480 && [restored isDirty], "Recover image without flattening edits");
+    [restored release];
+    NSOperation *token = [NSOperation new];
+    CHECK(![[imgDoc exportSnapshot] writeCopy:pngPath format:LPExportFormatPNG page:0
+        operation:token expected:LPFileVersion(pngPath) error:&err], "Never replace the editable source");
+    CHECK(![[imgDoc exportSnapshot] writeCopy:victim format:LPExportFormatPNG page:0
+        operation:token expected:@"missing" error:&err], "Reject destination created after review");
+    CHECK([[NSString stringWithContentsOfFile:victim encoding:NSUTF8StringEncoding error:NULL]
+        isEqual:@"ORIGINAL-DATA"], "Changed target remains intact");
+    [token release];
+    for (int i=0;i<50;i++) [imgDoc rotatePage:0 byDegrees:90];
+    while ([imgDoc undo]) {}
+    CHECK([imgDoc isDirty], "History eviction does not imply saved");
+    [imgDoc rotatePage:0 byDegrees:90];
+    CHECK(![imgDoc canRedo], "New edit invalidates redo");
     [imgDoc release];
 
     fprintf(stderr, "Engine test summary: %d passed, %d failed\n", gPassed, gFailed);

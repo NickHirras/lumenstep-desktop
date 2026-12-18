@@ -66,6 +66,7 @@ static TestScroll *scrollEvent(NSView *pane, BOOL wheel, double x, double y, NSU
         pressure:1 buttonNumber:0 deltaX:0 deltaY:-1 deltaZ:0];
     event->wheel = wheel;
     event->x = x; event->y = y;
+    assert(fabs(LMZoomSteps(event) - (wheel ? y : y/100.)) < 1e-6);
     return event;
 }
 
@@ -883,6 +884,14 @@ static void testDocumentViews(void) {
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
+    NSSize pixels = NSMakeSize(6000,4000);
+    assert(LMCanvasFit(NSMakeSize(900,600),pixels,NO)==.15);
+    CGFloat fit = LMCanvasFit(NSMakeSize(600,400),pixels,NO);
+    assert(fit==.1 && fabs(LMZoomBySteps(fit,1)-.11)<1e-6);
+    assert(!LMCanvasFit(NSZeroSize,pixels,NO));
+    NSPoint z = LMZoomOrigin(NSMakePoint(300,500), NSMakePoint(100,50),
+                             NSMakePoint(0,450),NSMakePoint(0,510),1.1);
+    assert(fabs(z.x-340)<1e-6 && fabs(z.y-570)<1e-6);
     icons();
     testDocumentViews();
     if (getenv("LM_REVIEW_PROBE")) [[ReviewProbe new] run];

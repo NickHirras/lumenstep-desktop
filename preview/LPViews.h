@@ -6,8 +6,13 @@
 #import <GNUstepGUI/GSTheme.h>
 #import "../kit/LumenKit.h"
 #import "LPModels.h"
+#import "../kit/LumenBar.h"
+#import "../kit/LumenAccessibleCollection.h"
+#import "../kit/LumenProgress.h"
+#import "../kit/LumenLifetime.h"
+#import "../kit/LumenCheckpoint.h"
 
-@class LPWindowController;
+@class LPWindowController, LPPreviewTab;
 @class LPSurfaceView;
 @class LPDocumentCanvasView;
 @class LPThumbnailListView;
@@ -50,7 +55,7 @@ typedef enum {
     LPBtnDanger
 } LPButtonKind;
 
-@interface LPPillButton : NSButton {
+@interface LPPillButton : LMBarButton {
     LPButtonKind kind;
     LPGlyph glyph;
     BOOL activeState;
@@ -67,10 +72,12 @@ typedef enum {
     BOOL dragHover;
 }
 - (id)initWithFrame:(NSRect)frame controller:(LPWindowController *)ctrl;
-- (BOOL)ownsHeaderPoint:(NSPoint)point;
+
 @end
 
-@interface LPThumbnailListView : NSView {
+@interface LPThumbnailListView : NSView <LMAccessibleCollection> {
+    NSArray *rowIDs;
+    NSUInteger focusRow;
     LPWindowController *controller; // unretained
     BOOL showOutline;
 }
@@ -78,12 +85,16 @@ typedef enum {
 - (void)setShowOutline:(BOOL)outline;
 - (BOOL)showOutline;
 - (void)rebuildLayout;
+- (void)revealPage;
+- (NSRect)rowFrame:(NSUInteger)i;
 @end
 
 @interface LPDocumentCanvasView : NSView {
     LPWindowController *controller; // unretained
     NSMutableArray *pageRects;      // NSValue(NSRect) in canvas coords
     // Interactive drag state
+    BOOL panning;
+    NSPoint panStart, panOrigin;
     BOOL dragging;
     NSUInteger dragPage;
     NSPoint dragStartDisplay;       // Page display coords (unscaled)
@@ -188,9 +199,28 @@ typedef enum {
 
     // Document & UI state
     LPDocument *document;
+    NSMutableArray *tabs, *additionalFiles;
+    LPPreviewTab *activeTab;
+    NSScrollView *tabStrip;
+    NSMutableArray *pendingOpen;
     NSUInteger currentPage;
     CGFloat zoomScale;
-    BOOL fitToWidth;
+    BOOL fitting, fitToWidth, layingOut, finding, sideRequested;
+    CGFloat zoomFloor;
+    BOOL sidebarOverlay;
+    LPPillButton *moreBtn, *backBtn;
+    LMBarMark *toolMark;
+    NSScrollView *inspectorScroll;
+    LMProgress *progress;
+    LMActivity *activity;
+    NSOperation *operation;
+    LMCheckpoint *checkpoint;
+    NSUInteger queuedRevision;
+    int draftLock;
+    LPImageAdjustments originalAdjustment;
+    BOOL closing, closeAll, saving, trackingAdjustment;
+    NSPoint searchOrigin;
+    NSUInteger searchPage;
     BOOL continuousScroll;
     BOOL sidebarVisible;
     BOOL inspectorVisible;
@@ -216,6 +246,9 @@ typedef enum {
 }
 
 - (void)startApplication;
+- (CGFloat)additionalBarHeight;
+- (void)cycleTab:(BOOL)backward;
+- (void)closeTab:(id)sender;
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
 - (BOOL)openDocumentAtPath:(NSString *)path;
 
@@ -255,6 +288,15 @@ typedef enum {
 - (void)toggleInspector:(id)sender;
 - (void)toggleMarkupBar:(id)sender;
 - (void)toggleCropMode:(id)sender;
+- (void)zoomSteps:(CGFloat)steps at:(NSPoint)point;
+- (void)redoAction:(id)sender;
+- (BOOL)canLeave;
+- (void)activateTab:(LPPreviewTab *)tab;
+- (void)endAdjustment;
+- (void)beginAdjustment;
+- (void)previewAdjustment:(LPImageAdjustments)adj;
+- (void)revealMatch:(LPSearchMatch *)match;
+- (BOOL)handleKey:(NSEvent *)event;
 - (void)zoomIn:(id)sender;
 - (void)zoomOut:(id)sender;
 - (void)zoomActualSize:(id)sender;
@@ -284,7 +326,5 @@ typedef enum {
 - (void)findPrevMatch:(id)sender;
 - (NSString *)promptForAnnotationTextTitle:(NSString *)title defaultText:(NSString *)defText;
 
-// Programmatic safe export helper (also used by save/export panels)
-- (BOOL)performSafeExportToPath:(NSString *)path format:(LPExportFormat)fmt quality:(float)q;
-
+- (BOOL)startExport:(NSString *)path format:(LPExportFormat)format save:(BOOL)save;
 @end

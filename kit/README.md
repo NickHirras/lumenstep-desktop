@@ -71,6 +71,12 @@ Pass one flipped `LMCollectionLayout` to `LMCollectionRect`, `LMCollectionIndexA
 
 For configurable lists, import `LumenTableColumns.inc` once. Initialize `LMTableColumns` with stable keys, the default order and a saved snapshot. The first key stays pinned. Pass the viewport and a dictionary of preferred widths to `layoutWidth:preferred:minimumPinned:`. Use the same `originForKey:` and `columnWidth:` to draw and hit-test. Clip the remaining fields after `pinnedWidth`. Apply `toggle:`, `move:by:` or `setWidth:forKey:`, lay out again, reveal the changed key and persist `snapshot` on commit. See [Files](../files/FilesList.inc) and [column tests](table-columns-test.m).
 
+## Canvas zoom
+
+Use [LumenScroll.h](LumenScroll.h) with [Zoom without losing the point](../docs/hig/README.md#zoom-without-losing-the-point). Preview and Editor share `LMZoomSteps(event)` and `LMZoomBySteps(scale, steps)`. A detent or 100 surface units makes one step. Preserve fractions. Ignore momentum when zooming.
+
+For a canvas, call `LMCanvasFit(usable, content, widthOnly)` after laying out the clip view. Zero means Fit is unavailable. Keep the displayed scale as the initial floor if it is below 25%. On manual zoom capture the clip origin, pointer relative to that origin and the old page origin. Relayout once, then scroll to `LMZoomOrigin(origin, pointer, oldPage, newPage, newScale/oldScale)`. AppKit clamps at the edges. The two page origins account for centering, gutters and preceding pages. Use the viewport center for keyboard commands.
+
 ## Progress
 
 Import `LumenProgress.inc` once. Set the frame height to `LMSizeProgressHeight`. The default thickness is `LMSizeProgressTrack`. Use `setThickness:` and `setWavy:` for a larger presentation or compact flat track. On the main thread, send `[bar setCompleted:done total:count label:operation]` with zero total for unknown work. Call `[bar setWorking:running]` when work starts or pauses and `[bar setActive:NO]` on completion. Show the exact counts and [result](../docs/hig/controls.md#progress-that-shows-what-is-known) in the owning row. The control supplies its own frame requests and reduced-motion behavior. See [File Activity](../files/FilesActivity.inc) and [progress tests](progress-test.m).

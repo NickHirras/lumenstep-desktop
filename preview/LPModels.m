@@ -56,6 +56,14 @@ static PopplerColor popplerColorFromHex(int hex) {
     return c;
 }
 
+NSString *LPFileVersion(NSString *path) {
+    struct stat st;
+    if (stat([path fileSystemRepresentation], &st)) return errno == ENOENT ? @"missing" : nil;
+    return [NSString stringWithFormat:@"%llu:%llu:%lld:%ld:%ld:%ld:%ld",
+        (unsigned long long)st.st_dev, (unsigned long long)st.st_ino, (long long)st.st_size,
+        st.st_mtim.tv_sec, st.st_mtim.tv_nsec, st.st_ctim.tv_sec, st.st_ctim.tv_nsec];
+}
+
 // --- Safe Atomic File Helpers ---
 
 BOOL LPValidateSafeOutputPath(NSString *destPath, NSError **outError) {
@@ -79,8 +87,8 @@ BOOL LPValidateSafeOutputPath(NSString *destPath, NSError **outError) {
             if (outError) *outError = LPMakeError(103, @"Destination path is a directory.");
             return NO;
         }
-        if (!S_ISREG(st.st_mode)) {
-            if (outError) *outError = LPMakeError(104, @"Destination path is not a regular file.");
+        if (!S_ISREG(st.st_mode) || st.st_nlink != 1) {
+            if (outError) *outError = LPMakeError(104, @"Choose a regular file without hard links.");
             return NO;
         }
     } else if (errno != ENOENT) {
@@ -146,38 +154,29 @@ static BOOL LPCommitAtomicTempFile(NSString *tmpPath, int fd, NSString *destPath
     struct stat destSt;
     mode_t targetMode = 0644;
     if (lstat(cdest, &destSt) == 0) {
-        if (S_ISLNK(destSt.st_mode) || !S_ISREG(destSt.st_mode)) {
+        if (S_ISLNK(destSt.st_mode) || !S_ISREG(destSt.st_mode) || destSt.st_nlink != 1) {
             LPAbortAtomicTempFile(tmpPath, fd);
             if (outError) *outError = LPMakeError(110, @"Destination changed to an unsafe file type.");
             return NO;
         }
         targetMode = destSt.st_mode & 0777;
+    } else if (errno == ENOENT) {
+        targetMode = 0600;
     } else {
-        mode_t mask = umask(0);
-        umask(mask);
-        targetMode = 0666 & ~mask;
+        LPAbortAtomicTempFile(tmpPath, fd);
+        if (outError) *outError = LPMakeError(110, @"Could not check the destination.");
+        return NO;
     }
-
-    // Flush written data to disk
-    int syncFd = fd;
-    BOOL openedForSync = NO;
-    if (syncFd < 0) {
-        syncFd = open(ctmp, O_RDONLY);
-        openedForSync = (syncFd >= 0);
+    int syncFd = fd >= 0 ? fd : open(ctmp, O_RDONLY | O_NOFOLLOW);
+    struct stat temp;
+    BOOL valid = syncFd >= 0 && !fstat(syncFd,&temp) && S_ISREG(temp.st_mode)
+        && temp.st_nlink == 1 && temp.st_size > 0 && !fchmod(syncFd,targetMode) && !fsync(syncFd);
+    if (syncFd >= 0 && close(syncFd)) valid = NO;
+    if (!valid) {
+        LPAbortAtomicTempFile(tmpPath,-1);
+        if (outError) *outError = LPMakeError(111, @"Could not flush the new file. Original untouched.");
+        return NO;
     }
-    if (syncFd >= 0) {
-        struct stat tst;
-        if (fstat(syncFd, &tst) != 0 || tst.st_size == 0) {
-            if (openedForSync) close(syncFd);
-            LPAbortAtomicTempFile(tmpPath, fd);
-            if (outError) *outError = LPMakeError(111, @"Exported file is empty; original file untouched.");
-            return NO;
-        }
-        fsync(syncFd);
-        fchmod(syncFd, targetMode);
-        if (openedForSync) close(syncFd);
-    }
-    if (fd >= 0) close(fd);
 
     if (rename(ctmp, cdest) != 0) {
         int err = errno;
@@ -368,7 +367,7 @@ static BOOL LPWriteDataAtomically(NSData *data, NSString *destPath, NSError **ou
 @interface LPUndoSnapshot : NSObject {
 @public
     NSUInteger pageIndex;
-    BOOL wholeDocument;
+    NSUInteger revision;
     LPPageState *pageState;
     LPImageAdjustments adjustments;
 }
@@ -813,7 +812,8 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     kind = LPDocumentKindPDF;
     pageCount = (NSUInteger)n;
     formatLabel = [@"PDF Document" copy];
-    isEncrypted = (password != nil && [password length] > 0);
+    isEncrypted = [password length] > 0;
+    pdfPassword = [password copy];
 
     gchar *tmp = NULL;
     tmp = poppler_document_get_title(doc);
@@ -863,6 +863,10 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 }
 
 - (BOOL)loadImageAtPath:(NSString *)path error:(NSError **)outError {
+    if (fileSizeBytes > 512ULL*1024*1024) {
+        if (outError) *outError = LPMakeError(303, @"Image file exceeds 512 MiB.");
+        return NO;
+    }
     NSData *data = [NSData dataWithContentsOfFile:path];
     if (![data length]) {
         if (outError) *outError = LPMakeError(300, @"Could not read image file.");
@@ -994,7 +998,8 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     pageCache = [[NSMutableDictionary alloc] init];
     pageCacheOrder = [[NSMutableArray alloc] init];
     thumbCache = [[NSMutableDictionary alloc] init];
-    undoStack = [[NSMutableArray alloc] init];
+    undoStack = [NSMutableArray new];
+    redoStack = [NSMutableArray new];
     adjustments = LPDefaultAdjustments();
 
     NSString *expanded = [path stringByStandardizingPath];
@@ -1006,6 +1011,13 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
         return nil;
     }
 
+    struct stat source;
+    if (stat([expanded fileSystemRepresentation],&source) || !S_ISREG(source.st_mode)) {
+        if (outError) *outError = LPMakeError(2, @"Choose a regular document file.");
+        [self release];
+        return nil;
+    }
+    sourceVersion = [LPFileVersion(expanded) copy];
     filePath = [expanded copy];
     fileName = [[expanded lastPathComponent] copy];
     NSDictionary *attrs = [fm attributesOfItemAtPath:expanded error:NULL];
@@ -1024,9 +1036,13 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
         isPDF = YES;
     }
 
-    BOOL ok = isPDF
-        ? [self loadPDFAtPath:expanded password:password error:outError]
-        : [self loadImageAtPath:expanded error:outError];
+    BOOL ok = NO;
+    @try {
+        ok = isPDF ? [self loadPDFAtPath:expanded password:password error:outError]
+                   : [self loadImageAtPath:expanded error:outError];
+    } @catch (NSException *exception) {
+        if (outError) *outError = LPMakeError(3, @"The document could not be decoded.");
+    }
 
     if (!ok) {
         [self release];
@@ -1040,7 +1056,7 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
         g_object_unref((PopplerDocument *)popplerDoc);
         popplerDoc = NULL;
     }
-    if (baseRGBA) {
+    if (baseRGBA && !imageOwner) {
         free(baseRGBA);
         baseRGBA = NULL;
     }
@@ -1064,6 +1080,11 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     [pageCacheOrder release];
     [thumbCache release];
     [undoStack release];
+    [redoStack release];
+    [sourceVersion release];
+    [pdfPassword release];
+    [imageOwner release];
+    [exportOperation release];
     [super dealloc];
 }
 
@@ -1212,6 +1233,10 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     BOOL identity = LPAdjustmentsAreIdentity(adjustments);
 
     for (NSInteger y = 0; y < baseHeight; y++) {
+        if (!(y%128) && [exportOperation isCancelled]) {
+            cairo_surface_destroy(surf);
+            return NULL;
+        }
         const unsigned char *srow = baseRGBA + y * baseWidth * 4;
         uint32_t *drow = (uint32_t *)(dst + y * stride);
         for (NSInteger x = 0; x < baseWidth; x++) {
@@ -1264,10 +1289,13 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     if (pageIndex >= pageCount) return NULL;
     NSSize dsize = [self displaySizeForPage:pageIndex];
     NSSize ssize = [self sourceSizeForPage:pageIndex];
+    if (dsize.width<=0 || dsize.height<=0 || !isfinite(dsize.width*scale) || !isfinite(dsize.height*scale) || scale<=0) return NULL;
+    if (!forPrinting) {
+        scale = MIN(scale, 8192./MAX(dsize.width,dsize.height));
+        scale = MIN(scale, sqrt(12000000./(dsize.width*dsize.height)));
+    } else if (dsize.width*scale>16384 || dsize.height*scale>16384) return NULL;
     int pxW = (int)MAX(1, llround(dsize.width * scale));
     int pxH = (int)MAX(1, llround(dsize.height * scale));
-    if (pxW > 8192) { scale *= (8192.0 / pxW); pxW = 8192; pxH = (int)MAX(1, llround(dsize.height * scale)); }
-    if (pxH > 8192) { scale *= (8192.0 / pxH); pxH = 8192; pxW = (int)MAX(1, llround(dsize.width * scale)); }
 
     cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pxW, pxH);
     if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
@@ -1291,9 +1319,11 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     cairo_save(cr);
     applyPageTransformToCairo(cr, st, ssize, scale);
 
+    BOOL rendered = NO;
     if (kind == LPDocumentKindPDF && popplerDoc) {
         PopplerPage *page = poppler_document_get_page((PopplerDocument *)popplerDoc, (int)pageIndex);
         if (page) {
+            rendered = YES;
             if (forPrinting) poppler_page_render_for_printing(page, cr);
             else poppler_page_render(page, cr);
             g_object_unref(page);
@@ -1301,6 +1331,7 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     } else if (kind == LPDocumentKindImage) {
         cairo_surface_t *imgSurf = [self createAdjustedImageCairoSurface];
         if (imgSurf) {
+            rendered = YES;
             cairo_set_source_surface(cr, imgSurf, 0.0, 0.0);
             cairo_pattern_set_filter(cairo_get_source(cr),
                 scale > 1.5 ? CAIRO_FILTER_BILINEAR : CAIRO_FILTER_GOOD);
@@ -1315,13 +1346,15 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
         }
     }
     cairo_restore(cr);
+    rendered = rendered && cairo_status(cr)==CAIRO_STATUS_SUCCESS;
     cairo_destroy(cr);
+    if (!rendered) { cairo_surface_destroy(surf); return NULL; }
     return surf;
 }
 
 - (NSImage *)renderedPage:(NSUInteger)pageIndex scale:(CGFloat)scale {
     if (pageIndex >= pageCount) return nil;
-    // Quantize scale bucket to 0.05 to keep cache hits high
+    // Reuse a render within one percentage point.
     int scaleBucket = (int)llround(scale * 100.0);
     NSString *key = [NSString stringWithFormat:@"%lu@%d", (unsigned long)pageIndex, scaleBucket];
     NSImage *cached = [pageCache objectForKey:key];
@@ -1339,8 +1372,8 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     if (img) {
         [pageCache setObject:img forKey:key];
         [pageCacheOrder addObject:key];
-        // Bound render cache to 14 pages so large PDFs stay lean
-        while ([pageCacheOrder count] > 14) {
+        // Retain fewer full-resolution zoom levels.
+        while ([pageCacheOrder count] > (dsize.width*dsize.height*scale*scale>3000000 ? 2 : 10)) {
             NSString *evict = [pageCacheOrder objectAtIndex:0];
             [pageCache removeObjectForKey:evict];
             [pageCacheOrder removeObjectAtIndex:0];
@@ -1369,6 +1402,7 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     cairo_surface_destroy(surf);
 
     if (img) {
+        if ([thumbCache count]>=128) [thumbCache removeAllObjects];
         [thumbCache setObject:img forKey:key];
     }
     return img;
@@ -1395,33 +1429,46 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 
 // --- Undo & Mutations ---
 
-- (void)pushUndoForPage:(NSUInteger)pageIndex {
-    if (pageIndex >= pageCount) return;
+- (NSUInteger)revision { return revision; }
+- (void)refreshDirtyState { dirty = revision != savedRevision; }
+- (void)markSaved:(NSUInteger)value { savedRevision = value; dirty = revision != savedRevision; }
+
+- (void)snapshotPage:(NSUInteger)pageIndex into:(NSMutableArray *)stack {
     LPUndoSnapshot *snap = [[[LPUndoSnapshot alloc] init] autorelease];
     snap->pageIndex = pageIndex;
-    snap->wholeDocument = NO;
+    snap->revision = revision;
     snap->pageState = [[pageStates objectAtIndex:pageIndex] copy];
     snap->adjustments = adjustments;
-    [undoStack addObject:snap];
-    if ([undoStack count] > 40) [undoStack removeObjectAtIndex:0];
+    [stack addObject:snap];
+    if ([stack count] > 40) [stack removeObjectAtIndex:0];
 }
 
-- (BOOL)canUndo {
-    return [undoStack count] > 0;
+- (void)pushUndoForPage:(NSUInteger)pageIndex {
+    [self snapshotPage:pageIndex into:undoStack];
+    [redoStack removeAllObjects];
+    revision = ++nextRevision;
 }
 
-- (BOOL)undo {
-    if ([undoStack count] == 0) return NO;
-    LPUndoSnapshot *snap = [[[undoStack lastObject] retain] autorelease];
-    [undoStack removeLastObject];
-    if (snap->pageIndex < [pageStates count] && snap->pageState) {
-        [pageStates replaceObjectAtIndex:snap->pageIndex withObject:snap->pageState];
-    }
+- (BOOL)canUndo { return [undoStack count] > 0; }
+- (BOOL)canRedo { return [redoStack count] > 0; }
+- (NSUInteger)historyPage:(BOOL)forward {
+    LPUndoSnapshot *snap = [(forward ? redoStack : undoStack) lastObject];
+    return snap ? snap->pageIndex : NSNotFound;
+}
+- (BOOL)restoreFrom:(NSMutableArray *)stack to:(NSMutableArray *)inverse {
+    LPUndoSnapshot *snap = [stack lastObject];
+    if (!snap) return NO;
+    [self snapshotPage:snap->pageIndex into:inverse];
+    [pageStates replaceObjectAtIndex:snap->pageIndex withObject:snap->pageState];
     adjustments = snap->adjustments;
+    revision = snap->revision;
+    dirty = revision != savedRevision;
     [self invalidateCachesForPage:snap->pageIndex];
-    dirty = ([undoStack count] > 0);
+    [stack removeLastObject];
     return YES;
 }
+- (BOOL)undo { return [self restoreFrom:undoStack to:redoStack]; }
+- (BOOL)redo { return [self restoreFrom:redoStack to:undoStack]; }
 
 - (void)rotatePage:(NSUInteger)pageIndex byDegrees:(NSInteger)delta {
     if (pageIndex >= pageCount) return;
@@ -1485,6 +1532,9 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 }
 
 - (void)setImageAdjustments:(LPImageAdjustments)adj recordUndo:(BOOL)recordUndo {
+    if (adj.brightness == adjustments.brightness && adj.contrast == adjustments.contrast &&
+        adj.saturation == adjustments.saturation && adj.grayscale == adjustments.grayscale &&
+        adj.invert == adjustments.invert) return;
     if (recordUndo) [self pushUndoForPage:0];
     adjustments = adj;
     dirty = YES;
@@ -1599,7 +1649,7 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 // --- Safe Atomic Save As / Export ---
 
 - (BOOL)canUseNativePopplerSave {
-    if (kind != LPDocumentKindPDF || !popplerDoc) return NO;
+    if (kind != LPDocumentKindPDF || !popplerDoc || isEncrypted) return NO;
     for (LPPageState *st in pageStates) {
         if (st->rotationDegrees != 0 || st->flipHorizontal || st->flipVertical || st->hasCrop) {
             return NO;
@@ -1632,7 +1682,12 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     for (NSUInteger i = 0; i < pageCount; i++) {
         LPPageState *st = [pageStates objectAtIndex:i];
         PopplerPage *page = poppler_document_get_page(cloneDoc, (int)i);
-        if (!page) continue;
+        if (!page || [exportOperation isCancelled]) {
+            if (page) g_object_unref(page);
+            g_object_unref(cloneDoc);
+            if (outError) *outError = LPMakeError(405, @"Could not finish the PDF copy.");
+            return NO;
+        }
         double pw = 0, ph = 0;
         poppler_page_get_size(page, &pw, &ph);
         for (LPAnnotation *a in st->annotations) {
@@ -1727,7 +1782,9 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     cairo_t *cr = cairo_create(pdfSurf);
     cairo_surface_t *imgSurf = (kind == LPDocumentKindImage) ? [self createAdjustedImageCairoSurface] : NULL;
 
-    for (NSUInteger i = 0; i < pageCount; i++) {
+    BOOL complete = kind == LPDocumentKindPDF || imgSurf != NULL;
+    for (NSUInteger i = 0; complete && i < pageCount; i++) {
+        if ([exportOperation isCancelled]) { complete = NO; break; }
         NSSize dsize = [self displaySizeForPage:i];
         NSSize ssize = [self sourceSizeForPage:i];
         double outW = MAX(1.0, dsize.width);
@@ -1753,7 +1810,7 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
             if (page) {
                 poppler_page_render_for_printing(page, cr);
                 g_object_unref(page);
-            }
+            } else complete = NO;
         } else if (kind == LPDocumentKindImage && imgSurf) {
             cairo_set_source_surface(cr, imgSurf, 0.0, 0.0);
             cairo_paint(cr);
@@ -1767,11 +1824,15 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     }
 
     if (imgSurf) cairo_surface_destroy(imgSurf);
+    complete = complete && cairo_status(cr)==CAIRO_STATUS_SUCCESS;
     cairo_destroy(cr);
     cairo_surface_finish(pdfSurf);
     cairo_status_t st = cairo_surface_status(pdfSurf);
     cairo_surface_destroy(pdfSurf);
-
+    if (!complete) {
+        if (outError) *outError = LPMakeError(412, @"Could not render all pages. The copy was not saved.");
+        return NO;
+    }
     if (st != CAIRO_STATUS_SUCCESS) {
         if (outError) {
             *outError = LPMakeError(411, [NSString stringWithFormat:@"PDF export error: %s", cairo_status_to_string(st)]);
@@ -1878,4 +1939,69 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     return [self exportPage:pageIndex toImagePath:destPath format:format quality:quality error:outError];
 }
 
+
+// Only the mutable editing state is copied. The image buffer stays immutable.
+// A PDF renderer gets a separate Poppler instance on its worker thread.
+- (LPDocument *)exportSnapshot {
+    LPDocument *copy = [[[LPDocument alloc] init] autorelease];
+    copy->filePath = [filePath copy];
+    copy->sourceVersion = [sourceVersion copy];
+    copy->pageCount = pageCount;
+    copy->pageStates = [[NSMutableArray alloc] initWithArray:pageStates copyItems:YES];
+    copy->kind = kind;
+    copy->adjustments = adjustments;
+    copy->baseRGBA = baseRGBA;
+    copy->baseWidth = baseWidth;
+    copy->baseHeight = baseHeight;
+    copy->baseDPI = baseDPI;
+    copy->metaTitle = [metaTitle copy];
+    copy->metaAuthor = [metaAuthor copy];
+    copy->metaSubject = [metaSubject copy];
+    copy->imageOwner = [self retain];
+    copy->isEncrypted = isEncrypted;
+    copy->pdfPassword = [pdfPassword copy];
+    return copy;
+}
+
+- (BOOL)writeCopy:(NSString *)path format:(LPExportFormat)format page:(NSUInteger)page
+       operation:(NSOperation *)operation expected:(NSString *)version error:(NSError **)error {
+    if (!imageOwner || exportOperation || [operation isCancelled]) return NO;
+    exportOperation = [operation retain];
+    if ([version isEqual:sourceVersion] || [path isEqual:filePath] ||
+        ![sourceVersion isEqual:LPFileVersion(filePath)]) {
+        if (error) *error = LPMakeError(430, @"Check the source and choose a separate destination.");
+        return NO;
+    }
+    if (kind == LPDocumentKindPDF) {
+        gchar *uri = g_filename_to_uri([filePath fileSystemRepresentation], NULL, NULL);
+        popplerDoc = uri ? poppler_document_new_from_file(uri,[pdfPassword UTF8String],NULL) : NULL;
+        g_free(uri);
+        if (!popplerDoc) {
+            if (error) *error = LPMakeError(432, @"Could not reopen the PDF.");
+            return NO;
+        }
+    }
+    NSString *stage = nil;
+    int fd = -1;
+    if (!LPCreateAtomicTempFile(path,&stage,&fd,error)) return NO;
+    close(fd);
+    BOOL ok = NO;
+    @try {
+        ok = [self exportToPath:stage format:format currentPage:page quality:.92 error:error];
+        if (ok && (![version isEqual:LPFileVersion(path)] || ![sourceVersion isEqual:LPFileVersion(filePath)])) {
+            if (error) *error = LPMakeError(433, @"A file changed during export. Choose another name.");
+            ok = NO;
+        }
+        if (ok && ![operation isCancelled]) {
+            ok = LPCommitAtomicTempFile(stage,-1,path,error);
+            stage = nil;
+            return ok;
+        }
+    } @finally {
+        if (stage) unlink([stage fileSystemRepresentation]);
+    }
+    return NO;
+}
+
+#import "LPDraft.inc"
 @end
