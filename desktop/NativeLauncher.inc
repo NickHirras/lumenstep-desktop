@@ -276,7 +276,8 @@
         id output = [message objectForKey:@"output"];
         LauncherView *view = [[LauncherView alloc] initForLauncher:self menu:menu];
         window = [[LayerWindow alloc] initOn:output == [NSNull null] ? nil : output view:view
-            role:@"lumenstep-launcher" layer:Overlay anchors:AllEdges zone:-1 bottom:0];
+            role:menu ? @"lumenstep-dock-menu" : @"lumenstep-launcher"
+            layer:Overlay anchors:AllEdges zone:-1 bottom:0];
         [window setAcceptsMouseMovedEvents:YES];
         [window setKeyboardActive:YES];
         [view release];

@@ -61,7 +61,7 @@
  		 * We are not mixing the gamma state with
 --- a/src/layers.c
 +++ b/src/layers.c
-@@ -23,6 +23,95 @@
+@@ -23,6 +23,111 @@
  
  #define LAB_LAYERSHELL_VERSION 4
  
@@ -69,6 +69,31 @@
 +#include <wlr/types/wlr_cursor.h>
 +#include "session-lock.h"
 +#include "view.h"
++
++static bool
++dock_menu_open(struct wlr_scene_tree *overlay, struct wlr_layer_surface_v1 *dock)
++{
++	/* GTK grabs an xdg_popup attached to the dock. */
++	struct wlr_xdg_popup *popup;
++	wl_list_for_each(popup, &dock->popups, link) {
++		if (popup->seat) {
++			return true;
++		}
++	}
++
++	/* AppKit maps a separate overlay. Only the dock owner's menu on
++	 * this output holds it open, until dismissal or client exit. */
++	struct wlr_scene_node *node;
++	wl_list_for_each(node, &overlay->children, link) {
++		struct lab_layer_surface *layer = node_layer_surface_from_node(node);
++		struct wlr_layer_surface_v1 *menu = layer->scene_layer_surface->layer_surface;
++		if (menu->surface->mapped && !strcmp(menu->namespace, "lumenstep-dock-menu")
++				&& wl_resource_get_client(menu->resource) == wl_resource_get_client(dock->resource)) {
++			return true;
++		}
++	}
++	return false;
++}
 +
 +/* Dodge without unmapping the client or changing the work area. A disabled
 + * node receives no clicks. Use the output origin even when it is disabled. */
@@ -93,18 +118,9 @@
 +			.width = dock->surface->current.width + 16,
 +		};
 +		zone.height = bottom - zone.y;
-+		/* Keep the dock open while a grabbed popup menu is active. */
-+		bool menu_open = false;
-+		struct wlr_xdg_popup *popup;
-+		wl_list_for_each(popup, &dock->popups, link) {
-+			if (popup->seat) {
-+				menu_open = true;
-+				break;
-+			}
-+		}
 +		struct wlr_cursor *cursor = server->seat.cursor;
 +		bool hover = wlr_box_contains_point(&zone, cursor->x, cursor->y);
-+		bool reveal = menu_open
++		bool reveal = dock_menu_open(tree, dock)
 +			|| (hover && (!layer->dock_hiding || cursor->y >= bottom - 2));
 +		bool overlap = false;
 +		struct view *view;
@@ -157,7 +173,7 @@
  static void
  apply_override(struct output *output, struct wlr_box *usable_area)
  {
-@@ -50,6 +139,7 @@
+@@ -50,6 +155,7 @@
  			continue;
  		}
  		wlr_scene_layer_surface_v1_configure(scene, full_area, usable_area);
@@ -165,7 +181,7 @@
  	}
  }
  
-@@ -260,6 +350,15 @@
+@@ -260,6 +366,15 @@
  	if (committed & WLR_LAYER_SURFACE_V1_STATE_LAYER) {
  		wlr_scene_node_reparent(&layer->scene_layer_surface->tree->node,
  			output->layer_tree[layer_surface->current.layer]);
@@ -181,7 +197,7 @@
  	}
  	/* Process keyboard-interactivity change */
  	if (committed & WLR_LAYER_SURFACE_V1_STATE_KEYBOARD_INTERACTIVITY) {
-@@ -354,34 +453,80 @@
+@@ -354,34 +469,80 @@
  }
  
  static void
@@ -263,7 +279,7 @@
  		/* Prevent getting called over and over again */
  		wl_list_remove(&popup->commit.link);
  		popup->commit.notify = NULL;
-@@ -453,6 +598,7 @@
+@@ -453,6 +614,7 @@
  
  	new_popup->output_toplevel_sx_box =
  		lab_layer_popup->output_toplevel_sx_box;
@@ -271,7 +287,7 @@
  }
  
  /*
-@@ -518,6 +664,8 @@
+@@ -518,6 +680,8 @@
  	}
  
  	popup->output_toplevel_sx_box = output_toplevel_sx_box;

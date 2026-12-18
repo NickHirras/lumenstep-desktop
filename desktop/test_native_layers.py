@@ -132,6 +132,33 @@ class LayerTest(unittest.TestCase):
             wait_for(lambda: client.get_allocated_height() == baseline + 14)
             desktop.preferences.update('dodge', 1)
             wait_for(lambda: client.get_allocated_height() == baseline + 78 + 13)
+
+            # The maximized probe overlaps the small dock. Sample the fixed
+            # icons away from the pointer, menu and running window's tile.
+            def icons():
+                return capture('HEADLESS-2').crop((430, 650, 740, 705))
+
+            wait_for(lambda: desktop._transient_order)
+            point('1100 700')
+            pump(.4)
+            hidden = icons()
+            point('1100 999')
+            pump(.4)
+            revealed = icons()
+            self.assertNotEqual(hidden, revealed)
+            point('1100 940')  # Running probe at the right end of the dock.
+            point('rdown')
+            point('rup')
+            wait_for(lambda: layers.launcher.actions)
+            point('1100 810')
+            point('wheel-down')
+            pump(.4)  # Longer than the compositor's hide animation.
+            capture('HEADLESS-2').save(shell.OUT/'dock-menu.png')
+            self.assertEqual(icons(), revealed)
+            self.assertEqual(client.get_allocated_height(), baseline + 78 + 13)
+            subprocess.run(['wtype', '-s', '120', '-k', 'Escape'], check=True)
+            wait_for(lambda: not layers.launcher.actions and icons() == hidden)
+
             desktop.preferences.update('dodge', 0)
             desktop.preferences.update('size', 2)
             wait_for(lambda: client.get_allocated_height() == baseline)
