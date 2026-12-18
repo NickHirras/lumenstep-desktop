@@ -1,0 +1,185 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Notification policy with disposable preferences and no session bus."""
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from notifications import GLib, MAIL, Store, TOPICS, UNKNOWN
+
+
+class NotificationStore(unittest.TestCase):
+    def setUp(self):
+        self.store = Store()
+        self.store.names['sample'] = 'Sample'
+        self.store.present = Mock(return_value=True)
+        self.store.signal = Mock()
+        self.context = GLib.MainContext.default()
+
+    def tearDown(self):
+        for entry in list(self.store.entries.values()):
+            self.store.close(entry)
+
+    def send(self, source='sample', owner=':1.1', replace=0, timeout=-1, **hints):
+        hints['desktop-entry'] = source
+        ident = self.store.notify(owner, 'Sample', replace, '', 'News', 'Private text',
+                                  ['default', 'Open'], hints, timeout)
+        return self.store.entries.get(ident)
+
+    def fire(self, timer):
+        source = self.context.find_source_by_id(timer)
+        source.set_ready_time(0)
+        self.context.iteration(False)
+        self.assertTrue(source.is_destroyed())
+
+    def test_bundle_preserves_threads_and_sender_boundaries(self):
+        def message(account, conversation):
+            return self.send(**{'x-lumenstep-account': account,
+                                'x-lumenstep-conversation': conversation})
+        first = message('home', 'proof')
+        self.assertEqual(first.group, message('home', 'proof').group)
+        self.assertNotEqual(first.group, message('work', 'proof').group)
+        self.assertNotEqual(first.group, message('home', 'order').group)
+        self.assertEqual(first.bundle, self.send(owner=':1.2').bundle)
+        self.send(urgency=2)
+        self.send(urgency=2, **{'x-lumenstep-job': 'copy'})
+        self.assertEqual(self.store.counts(), (1, 1))
+        self.assertNotEqual(self.send('').bundle, self.send('', owner=':1.2').bundle)
+        self.assertEqual(self.store.counts(), (1, 3))
+
+    def test_internal_mail_bundle(self):
+        for account in ('home', 'work'):
+            self.store.mail_arrival(account, account, dict(id='1', title='News', thread='proof'))
+        first, second = self.store.entries.values()
+        self.assertEqual(first.bundle, second.bundle)
+        self.assertNotEqual(first.group, second.group)
+        self.assertNotEqual(first.bundle, self.send(MAIL).bundle)
+        self.assertEqual(self.store.counts(), (0, 2))
+        self.store.set_preference(MAIL, 'history')
+        self.store.mail_arrival('home', 'Home', dict(id='2', title='Social'))
+        latest = list(self.store.entries.values())[-1]
+        self.assertEqual((latest.section, latest.topic, latest.seen), ('Quiet', '', False))
+
+    def test_quiet_and_attention(self):
+        for entry in (self.send(urgency=0), self.send(value=50)):
+            self.assertEqual(entry.section, 'Quiet')
+            self.assertTrue(entry.seen)
+        self.assertEqual(self.store.counts(), (0, 0))
+        self.store.set_preference('sample', 'history')
+        history = self.send()
+        self.assertEqual(history.section, 'Quiet')
+        self.assertEqual(self.store.counts(), (0, 1))
+        critical = self.send(urgency=2, value=1)
+        self.assertEqual(critical.section, 'Needs attention')
+        history.seen = True
+        self.assertEqual(history.section, 'Quiet')
+        self.assertEqual(self.store.counts(), (1, 0))
+        self.store.present.assert_not_called()
+
+    def test_organizer_only_silences_explicit_future_matches(self):
+        hints = {'x-lumenstep-topic': 'news'}
+        first = self.send(**hints)
+        self.assertEqual(first.section, 'New')
+        self.store.present.reset_mock()
+        self.store.next_cue = 0
+        self.store.silence.clear()
+        for topic in TOPICS:
+            self.store.set_preference('topic:' + topic, True)
+            entry = self.send(**{'x-lumenstep-topic': topic})
+            self.assertEqual((entry.section, entry.topic, entry.seen), ('Quiet', topic, True))
+        self.store.present.assert_not_called()
+        self.assertEqual(first.section, 'New')
+        self.assertEqual(self.send(category='email.arrived').section, 'New')
+        self.assertEqual(self.send(**{'x-lumenstep-topic': 'other'}).topic, '')
+        self.assertEqual(self.send(urgency=2, **hints).section, 'Needs attention')
+        self.store.set_preference('organize:sample', False)
+        self.assertEqual(self.send(**hints).section, 'New')
+        self.store.set_preference('sample', 'off')
+        self.assertIsNone(self.send(**hints))
+
+    def test_preferences_round_trip_without_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'profile'
+            path.write_text('{"chime":false,"dnd":true,"modes":{"org.lumenstep.mail":"history"}}')
+            self.store = Store(path)
+            self.assertEqual(self.store.preferences()['topics'], dict.fromkeys(TOPICS, False))
+            self.assertTrue(self.store.preferences()['apps'][0]['organize'])
+            self.store.snooze(self.send(''), 15)
+            self.store.set_preference('organize:' + UNKNOWN, False)
+            self.store.set_preference('topic:news', True)
+            other = Store(path)
+            self.assertEqual(other.preferences(), self.store.preferences())
+            self.assertTrue(other.dnd)
+            self.assertFalse(other.chime)
+            self.assertEqual(other.modes[MAIL], 'history')
+            self.assertFalse(other.entries)
+            self.assertNotIn('Private text', path.read_text())
+            for key, value in [('topic:other', True), ('organize:missing', True),
+                               ('topic:news', 0), ('organize:' + UNKNOWN, 'false')]:
+                with self.assertRaises(ValueError):
+                    other.set_preference(key, value)
+            with patch('notifications.os.replace', side_effect=OSError), self.assertRaises(OSError):
+                other.set_preference('topic:news', False)
+            self.assertEqual(other.preferences(), self.store.preferences())
+
+    def test_snooze_individual_and_bring_back_without_delivery(self):
+        first, second = self.send(), self.send(urgency=0)
+        self.store.offer = Mock()
+        with patch('notifications.time.time', return_value=1000) as clock:
+            self.assertTrue(self.store.snooze(first, 15))
+            self.assertTrue(self.store.snooze(second, 240))
+            self.assertEqual(first.section, 'Later')
+            self.assertEqual(first.snoozed_until.timestamp(), 1900)
+            self.assertEqual(self.store.counts(), (0, 0))
+            clock.return_value = 1900
+            self.fire(self.store.wake_timer)
+            self.assertEqual(first.section, 'New')
+            self.assertIsNone(first.snoozed_until)
+            self.assertEqual(second.section, 'Later')
+            self.assertEqual(self.store.counts(), (0, 1))
+            first.seen = True
+            self.assertEqual(first.section, 'Earlier')
+            self.assertTrue(self.store.snooze(second, 0))
+            self.assertEqual(second.section, 'New')
+            self.assertEqual(self.store.counts(), (0, 1))
+            self.assertFalse(self.store.wake_timer)
+        self.store.offer.assert_not_called()
+        self.store.signal.assert_not_called()
+
+    def test_replacement_preserves_deadline_until_escalation(self):
+        hints = {'x-lumenstep-job': 'backup'}
+        original = self.send(**hints)
+        self.assertTrue(self.store.snooze(original, 60))
+        update = self.send(**hints)
+        self.assertEqual(update.snoozed_until, original.snoozed_until)
+        self.assertFalse(self.store.snooze(original, 0))
+        critical = self.send(replace=update.id, urgency=2)
+        self.assertEqual(critical.section, 'Needs attention')
+        self.assertFalse(self.store.wake_timer)
+        for entry in (critical, self.send(transient=True)):
+            self.assertFalse(entry.can_snooze)
+            self.assertFalse(self.store.snooze(entry, 15))
+        regular = self.send()
+        for invalid in (0, -1, 1, 15.0, '60'):
+            self.assertFalse(self.store.snooze(regular, invalid))
+
+    def test_expiry_withdrawal_and_eviction_cancel_wake(self):
+        for reason in ('expiry', 'withdrawal', 'eviction'):
+            with self.subTest(reason=reason), patch.dict('notifications.POLICY', historyEntries=1):
+                entry = self.send(timeout=5000)
+                self.store.snooze(entry, 15)
+                timer = self.store.wake_timer
+                if reason == 'expiry':
+                    self.fire(entry.timer)
+                elif reason == 'withdrawal':
+                    self.store.close(entry, 3)
+                else:
+                    self.send()
+                self.assertIsNone(self.context.find_source_by_id(timer))
+                self.assertFalse(self.store.wake_timer)
+                self.assertFalse(self.store.live(entry))
+                self.assertFalse(self.store.snooze(entry, 0))
+
+
+if __name__ == '__main__':
+    unittest.main()

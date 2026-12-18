@@ -28,6 +28,7 @@ PATH = '/org/freedesktop/Notifications'
 UNKNOWN = 'unidentified'
 MAIL = 'org.lumenstep.mail'
 MODES = ('panel', 'history', 'off')
+TOPICS = ('promotions', 'news', 'social', 'suggested')
 MAX_SENDER = 256
 MAX_PERSISTENT = 512
 MAX_SOURCES = 512
@@ -36,6 +37,7 @@ HINTS = {
     'transient': 'b', 'suppress-sound': 'b', 'value': 'i',
     'x-lumenstep-account': 's', 'x-lumenstep-conversation': 's',
     'x-lumenstep-message': 's', 'x-lumenstep-job': 's', 'x-lumenstep-reminder': 's',
+    'x-lumenstep-topic': 's',
 }
 INTERFACE = Gio.DBusNodeInfo.new_for_xml(f"""
 <node><interface name="{NAME}">
@@ -85,16 +87,32 @@ class Entry:
     transient: bool
     timer: int = 0
     mail_target: tuple = ()
+    quiet: bool = False
+    topic: str = ''
+    snoozed_until: datetime | None = None
 
     @property
     def section(self):
-        return 'Needs attention' if self.attention else 'Earlier' if self.seen else 'New'
+        if self.attention:
+            return 'Needs attention'
+        if self.snoozed_until:
+            return 'Later'
+        if self.quiet:
+            return 'Quiet'
+        return 'Earlier' if self.seen else 'New'
+
+    @property
+    def can_snooze(self):
+        return not self.attention and not self.transient
+
+    @property
+    def bundle(self):
+        # A claimed desktop ID must never join the internal Mail bundle.
+        return self.source, self.owner if self.source == UNKNOWN else None, bool(self.mail_target)
 
     @property
     def group(self):
-        if self.mail_target:
-            return (None, *self.stable[:3])
-        return (self.owner if self.source == UNKNOWN else self.source, *self.stable[:3])
+        return (self.bundle, *self.stable[:3])
 
 
 class Store:
@@ -105,6 +123,9 @@ class Store:
         self.serial = 0
         self.names = {}
         self.modes = {}
+        self.topics = dict.fromkeys(TOPICS, False)
+        self.organize = {}
+        self.wake_timer = 0
         self.chime = True
         self.dnd = False
         self.next_cue = 0
@@ -115,7 +136,11 @@ class Store:
                 data = json.loads(profile.read_text())
                 self.chime = data.get('chime') is not False
                 self.dnd = data.get('dnd') is True
-                for key, mode in list(data['modes'].items())[:MAX_SOURCES]:
+                topics = data.get('topics')
+                if isinstance(topics, dict):
+                    self.topics = {key: topics.get(key) is True for key in TOPICS}
+                organize = data.get('organize')
+                for key, mode in list(data.get('modes', {}).items())[:MAX_SOURCES]:
                     if key == MAIL and mode in MODES:
                         self.names[key] = 'Mail'
                         self.modes[key] = mode
@@ -125,26 +150,34 @@ class Store:
                     elif key == UNKNOWN and mode in MODES:
                         self.names[key] = 'Other applications'
                         self.modes[key] = mode
+                    if key in self.modes and isinstance(organize, dict):
+                        self.organize[key] = organize.get(key) is not False
             except (OSError, ValueError, KeyError, AttributeError):
                 pass
 
     def preferences(self):
-        return dict(chime=self.chime, apps=[
-            dict(id=k, name=self.names[k], mode=self.modes.get(k, 'panel'))
+        return dict(chime=self.chime, topics=self.topics.copy(), apps=[
+            dict(id=k, name=self.names[k], mode=self.modes.get(k, 'panel'),
+                 organize=self.organize.get(k, True))
             for k in sorted(self.names, key=lambda k: self.names[k].casefold())])
 
     def set_preference(self, key, value):
-        modes = dict(self.modes)
+        data = dict(chime=self.chime, dnd=self.dnd, modes=self.modes.copy(),
+                    topics=self.topics.copy(), organize=self.organize.copy())
+        prefix, _, name = key.partition(':')
         if key in ('chime', 'dnd'):
             if type(value) is not bool:
                 raise ValueError('Expected a switch value')
+            data[key] = value
+        elif prefix == 'topic' and name in TOPICS and type(value) is bool:
+            data['topics'][name] = value
+        elif prefix == 'organize' and name in self.names and type(value) is bool:
+            data['organize'][name] = value
+            data['modes'].setdefault(name, 'panel')
         elif key in self.names and value in MODES:
-            modes[key] = value
+            data['modes'][key] = value
         else:
             raise ValueError('Unknown notification preference')
-        data = dict(chime=self.chime, dnd=self.dnd, modes=modes)
-        if key in ('chime', 'dnd'):
-            data[key] = value
         if self.profile:
             self.profile.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(dir=self.profile.parent, mode='w', delete=False) as f:
@@ -154,7 +187,8 @@ class Store:
                     os.replace(f.name, self.profile)
                 finally:
                     Path(f.name).unlink(missing_ok=True)
-        self.chime, self.dnd, self.modes = data['chime'], data['dnd'], modes
+        self.chime, self.dnd, self.modes = data['chime'], data['dnd'], data['modes']
+        self.topics, self.organize = data['topics'], data['organize']
         self.changed()
 
     def source(self, hints):
@@ -177,7 +211,11 @@ class Store:
         mode = self.modes.get(source, 'panel')
         urgency = hints.get('urgency', 1)
         attention = urgency == 2
-        quiet = not attention and (urgency == 0 or 'value' in hints)
+        topic = hints.get('x-lumenstep-topic', '')
+        if attention or topic not in TOPICS:
+            topic = ''
+        organized = self.topics.get(topic, False) and self.organize.get(source, True)
+        quiet = not attention and (urgency == 0 or 'value' in hints or organized)
         resident = hints.get('resident', False)
         persistent = timeout == 0 or resident or (attention and timeout < 0)
         stable = ()
@@ -211,7 +249,9 @@ class Store:
                     if 0 < len(k) <= 256}
         entry = Entry(ident, owner, source, name, clean(summary, 512), body[:8192], commands,
                       datetime.now(), stable, attention, quiet or bool(previous and previous.seen),
-                      persistent, resident, hints.get('transient', False))
+                      persistent, resident, hints.get('transient', False), quiet=quiet, topic=topic)
+        if previous and entry.can_snooze:
+            entry.snoozed_until = previous.snoozed_until
         self.insert(entry, hints, timeout, mode, not previous and not quiet and 'value' not in hints)
         return ident
 
@@ -237,7 +277,11 @@ class Store:
         self.insert(entry, {'category': 'email.arrived'}, -1, mode, True)
 
     def insert(self, entry, hints, timeout, mode, announce):
+        if mode == 'history' and not entry.attention:
+            entry.quiet = True
         self.entries[entry.id] = entry
+        if entry.snoozed_until:
+            self._schedule_wake()
         if timeout > 0:
             entry.timer = GLib.timeout_add(timeout, self.expire, entry)
         elif timeout < 0 and entry.transient and not entry.persistent:
@@ -264,10 +308,49 @@ class Store:
         attention, new = set(), set()
         for entry in self.entries.values():
             if entry.attention:
-                attention.add(entry.group)
-            elif not entry.seen:
-                new.add(entry.group)
+                attention.add(entry.bundle)
+            elif not entry.seen and not entry.snoozed_until:
+                new.add(entry.bundle)
         return len(attention), len(new)
+
+    def snooze(self, entry, minutes):
+        if not self.live(entry) or not entry.can_snooze or type(minutes) is not int:
+            return False
+        if minutes in (15, 60, 240):
+            entry.snoozed_until = datetime.fromtimestamp(time.time() + minutes * 60)
+        elif minutes == 0 and entry.snoozed_until:
+            self._bring_back(entry)
+        else:
+            return False
+        self._schedule_wake()
+        self.changed()
+        return True
+
+    def _bring_back(self, entry):
+        # The user's reminder is a change of section only. Never re-offer it.
+        entry.snoozed_until = None
+        entry.quiet = entry.seen = False
+
+    def _schedule_wake(self):
+        if self.wake_timer:
+            GLib.source_remove(self.wake_timer)
+            self.wake_timer = 0
+        deadlines = [e.snoozed_until.timestamp() for e in self.entries.values() if e.snoozed_until]
+        if deadlines:
+            # GLib timers pause during suspend. Recheck wall time at least once a minute.
+            delay = min(60, min(deadlines) - time.time())
+            self.wake_timer = GLib.timeout_add(max(1, int(delay * 1000)), self._wake_due)
+
+    def _wake_due(self):
+        self.wake_timer = 0
+        now = time.time()
+        due = [e for e in self.entries.values() if e.snoozed_until and e.snoozed_until.timestamp() <= now]
+        for entry in due:
+            self._bring_back(entry)
+        self._schedule_wake()
+        if due:
+            self.changed()
+        return False
 
     def live(self, entry):
         return self.entries.get(entry.id) is entry
@@ -293,6 +376,8 @@ class Store:
             GLib.source_remove(entry.timer)
             entry.timer = 0
         del self.entries[entry.id]
+        if entry.snoozed_until:
+            self._schedule_wake()
 
     def close(self, entry, reason=2):
         if self.live(entry):
