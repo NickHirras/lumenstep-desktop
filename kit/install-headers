@@ -7,4 +7,5 @@ install -Dm644 -t "$destination" LumenKit.h LumenChoice.h LumenLifetime.h LumenL
     LumenAccessibleCollection.h LumenIcons.h \
     LumenDocument.h LumenDocument.inc LumenVersions.h LumenVersions.inc LumenComparison.h LumenComparison.inc LumenBeside.h LumenBeside.inc \
     LumenBar.h LumenBar.inc LumenClipboard.h LumenCheckpoint.h LumenCheckpoint.inc LumenTokens.h LumenMotion.h LumenTransition.h LumenTransition.inc LumenLayout.h LumenScroll.h LumenScroll.inc LumenField.inc LumenExpression.h LumenExpression.inc \
-    LumenForm.h LumenForm.inc LumenReader.h LumenReader.inc
+    LumenForm.h LumenForm.inc LumenReader.h LumenReader.inc LumenSelection.h LumenSelection.inc
+if [[ -f LumenAccessibleCollection.h ]]; then install -m644 LumenAccessibleCollection.h "$destination"; fi

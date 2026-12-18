@@ -394,7 +394,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
     NSDictionary *attributes = [NSDictionary dictionaryWithObjectsAndKeys:
         style, NSParagraphStyleAttributeName,
         [confirmButton font], NSFontAttributeName,
-        LMRawColor(dark ? LMPaletteDarkDanger : LMPaletteLightDanger), NSForegroundColorAttributeName, nil];
+        LMRawColor(safeDefault ? (dark ? LMPaletteDarkInk : LMPaletteLightInk)
+                               : (dark ? LMPaletteDarkDanger : LMPaletteLightDanger)), NSForegroundColorAttributeName, nil];
     [confirmButton setAttributedTitle:[[[NSAttributedString alloc]
         initWithString:[confirmButton title] attributes:attributes] autorelease]];
     [self setNeedsDisplay:YES];
@@ -621,6 +622,16 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [saveButton setNextKeyView:confirmButton];
     [self setTextScale:textScale touch:touch rightToLeft:rtl];
 }
+- (void)offerSafeDefault:(NSString *)title {
+    if (dismissed || saveButton || ![title length]) return;
+    [self offerSave:title];
+    safeDefault = YES;
+    [self refreshColors:nil];
+    [cancelButton setKeyEquivalent:@""];
+    [[self window] setDefaultButtonCell:[saveButton cell]];
+    [saveButton setKeyEquivalent:@"\r"];
+    [[self window] makeFirstResponder:saveButton];
+}
 - (BOOL)choseSave { return choseSave; }
 - (BOOL)confirmed { return confirmed; }
 - (NSString *)accessibilityRole { return NSAccessibilitySheetRole; }
@@ -648,7 +659,10 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if (dismissed || [event type] != NSKeyDown) return NO;
     NSString *key = [event charactersIgnoringModifiers];
     if ([key isEqual:@"\033"] || [key isEqual:@"\r"] || [key isEqual:@"\n"] || [key isEqual:@"\003"]) {
-        if (![event isARepeat]) [self cancel:self];
+        if (![event isARepeat]) {
+            if (safeDefault && ![key isEqual:@"\033"]) [saveButton performClick:self];
+            else [self cancel:self];
+        }
         return YES;
     }
     if ([key isEqual:@"\t"] || [key isEqual:@"\031"]) {

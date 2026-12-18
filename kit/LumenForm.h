@@ -41,7 +41,7 @@
 - (void)showResult:(NSString *)message;
 @end
 
-// One decision per owner. Return always cancels. The target receives one
+// One decision per owner. Return cancels unless a safe default is explicitly offered. The target receives one
 // synchronous reply after focus restoration, even if the owner closes.
 // In windowShouldClose: cancel an active review and return NO. Use activeIn:
 // to disable conflicting app commands. Revalidate the target on confirmation.
@@ -56,7 +56,7 @@
     id target;
     SEL action;
     CGFloat textScale;
-    BOOL touch, rtl, confirmed, dismissed, choseSave;
+    BOOL touch, rtl, confirmed, dismissed, choseSave, safeDefault;
     NSImage *departure;
     LMMotion motion;
     NSTimer *timer;
@@ -67,6 +67,8 @@
 - (void)setTextScale:(CGFloat)scale touch:(BOOL)coarse rightToLeft:(BOOL)rightToLeft;
 // Optional safe alternative for a destructive decision. Return still cancels.
 - (void)offerSave:(NSString *)title;
+// For a non-destructive alternative such as Keep Both. Escape still cancels.
+- (void)offerSafeDefault:(NSString *)title;
 - (BOOL)choseSave;
 - (BOOL)confirmed;
 - (void)cancel:(id)sender;
