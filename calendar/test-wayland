@@ -23,7 +23,7 @@ if [[ ${1:-} != seat ]]; then
         cp -r desktop/config /tmp/config
         sed -i "/<keyboard>/a <keybind key=\"F8\"><action name=\"MoveTo\" x=\"580\" y=\"260\"/></keybind>" /tmp/config/rc.xml
         sed -i "/<keyboard>/a <keybind key=\"F9\"><action name=\"MoveTo\" x=\"170\" y=\"100\"/></keybind>" /tmp/config/rc.xml
-        sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"360\" height=\"540\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
+        sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"320\" height=\"540\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
         runtime=$(mktemp -d)
         chown lumen "$runtime"
         runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless \
@@ -82,14 +82,20 @@ sleep .5
 grim appointment.png
 click 962 674
 sleep .6
+hits=$(grep -c 'selected 2026-12-14, Creative review revised' Calendar.log || true)
 click 615 572
-grep -q 'selected 2026-12-14, Creative review revised' Calendar.log
+test "$(grep -c 'selected 2026-12-14, Creative review revised' Calendar.log)" -gt "$hits"
 wtype -k 2 -s 400
 grim week.png
 wtype -k 3 -s 450
 grim day.png
 wtype -k F10 -s 500
 grim compact.png
+wtype -k 1 -s 300
+grim compact-month.png
+wtype -k 2 -s 300
+grim compact-week.png
+wtype -k 3 -s 300
 echo 'dark 4263eb 0' >lumen-appearance
 sleep .7
 grim dark.png
@@ -103,7 +109,11 @@ grep -q 'selected 2026-12-14, Creative review revised' restart.log
 grim reduced.png
 wlr-randr --output HEADLESS-1 --scale 1.5
 sleep .7
+wlrctl toplevel maximize state:active
+sleep .5
+wtype -k 1 -s 450
 grim scaled.png
+python3 /work/calendar/test-accessibility.py >scaled-atspi.log
 wtype -M ctrl -k q -m ctrl
 timeout 5 tail --pid="$pid" -f /dev/null
 wait "$pid"

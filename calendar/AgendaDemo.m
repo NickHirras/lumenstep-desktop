@@ -1762,12 +1762,18 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 typedef enum { SideGroup, SideCalendar, SideNote } SideKind;
 static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
+- (CGFloat)filtersTop {
+    if (!compact) return 317;
+    if (viewMode==AgendaMonthView) return 145+[self weeksShown]*LMSizeTarget+LMSizeRow;
+    return viewMode==AgendaWeekView?192:106;
+}
+
 - (NSArray *)calendarRows:(CGFloat *)endY {
     NSMutableArray *rows=[NSMutableArray array];
     NSArray *locals=[self localCalendars];
     NSArray *online=accounts?[accounts calendars]:[NSArray array];
     BOOL grouped=[online count]>0;
-    CGFloat y=grouped?317:321;
+    CGFloat y=[self filtersTop]+(grouped?0:4);
     NSMutableArray *groups=[NSMutableArray array];
     if (grouped) {
         [groups addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"On this computer",@"title",locals,@"calendars",nil]];
@@ -1894,7 +1900,10 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)setViewMode:(AgendaViewMode)mode {
-    if (viewMode==mode) return;
+    if (viewMode==mode) {
+        if (compact) [[sidebarScroll documentView] scrollPoint:NSZeroPoint];
+        return;
+    }
     NSRect from=[self selectionFrame];
     viewMode=mode;
     NSString *prevTip=mode==AgendaMonthView?@"Previous month":mode==AgendaWeekView?@"Previous week":@"Previous day";
@@ -1904,6 +1913,7 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     changingMode=YES;
     [self layoutControls];
     changingMode=NO;
+    if (compact) [[sidebarScroll documentView] scrollPoint:NSZeroPoint];
     [self scrollTimelineToSensibleHour];
     lastAnchor=from;
     [self alignSelection:YES];
@@ -2316,14 +2326,16 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
 - (void)drawMiniCalendar {
     LMLabel(format(month,@"%B %Y"),19,82,195,14,YES,ink);
+    CGFloat dx=compact?(NSWidth([[sidebarScroll documentView] bounds])-36)/7:28;
+    CGFloat dy=compact?LMSizeTarget:23;
     static NSString *const shortDays[]={@"S",@"M",@"T",@"W",@"T",@"F",@"S"};
-    for (int col=0;col<7;col++) LMLabel(shortDays[col],22+28*col,112,22,10,YES,muted);
+    for (int col=0;col<7;col++) LMLabel(shortDays[col],22+dx*col,112,22,10,YES,muted);
     NSCalendarDate *first=[self firstVisibleDay];
     for (NSUInteger i=0;i<7*[self weeksShown];i++) {
         NSCalendarDate *day=shift(first,0,i);
         BOOL current=[day monthOfYear]==[month monthOfYear];
         BOOL selected=sameDay(day,selectedDay), now=sameDay(day,today);
-        CGFloat x=18+(i%7)*28, y=132+(i/7)*23;
+        CGFloat x=18+(i%7)*dx, y=132+(i/7)*dy;
         if (selected || now) LMFill(NSMakeRect(x,y,20,20),now?red:0xdce3ee,10);
         NSInteger n=[day dayOfMonth];
         LMLabel([NSString stringWithFormat:@"%ld",(long)n],
@@ -2384,9 +2396,21 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     LMFill(bounds,sidebar,0);
     NSAffineTransform *offset=[NSAffineTransform transform];
     [offset translateXBy:0 yBy:-62]; [offset concat];
-    [self drawMiniCalendar];
-    LMLine(17,278,width-17,278,0xdfe4ec,1);
-    LMLabel(@"Calendars",19,295,190,12,YES,muted);
+    if (compact && viewMode==AgendaWeekView) {
+        NSCalendarDate *first=[self weekStartFor:selectedDay];
+        LMLabel([NSString stringWithFormat:@"%@ – %@",format(first,@"%b %e"),format(shift(first,0,6),@"%b %e")],
+            16,70,width-32,LMTypeLabelSize,YES,ink);
+        for (NSInteger i=0;i<7;i++) {
+            NSCalendarDate *date=shift(first,0,i);
+            CGFloat x=8+i*(width-16)/7;
+            if (sameDay(selectedDay,date)) LMFill(NSMakeRect(x,95,(width-16)/7-2,52),0xd8e6fc,LMRadiusControl);
+            LMLabel(format(date,@"%a"),x+6,101,35,LMTypeCaptionSize,YES,muted);
+            LMLabel(format(date,@"%d"),x+9,121,30,LMTypeLabelSize,YES,ink);
+        }
+    } else if (!compact || viewMode==AgendaMonthView) [self drawMiniCalendar];
+    CGFloat top=[self filtersTop];
+    LMLine(17,top-39,width-17,top-39,0xdfe4ec,1);
+    LMLabel(@"Calendars",19,top-22,190,12,YES,muted);
     CGFloat endY;
     NSArray *rows=[self calendarRows:&endY];
     [self drawCalendarRows:rows width:width];
@@ -2456,9 +2480,9 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
 - (void)layoutModes:(BOOL)animate {
     static NSString *const titles[]={@"Month",@"Week",@"Day"};
-    CGFloat w=MIN(61,floor((NSWidth([self bounds])-230)/3));
+    CGFloat w=MAX(LMSizeTarget,MIN(61,floor((NSWidth([self bounds])-224)/3)));
     for (NSInteger i=0;i<3;i++) {
-        NSRect r=compact?NSMakeRect(6+i*w,59,w,LMSizeRow):NSMakeRect(side+22+i*61,13,61,LMSizeRow);
+        NSRect r=compact?NSMakeRect(3+i*w,59,w,LMSizeRow):NSMakeRect(side+22+i*61,13,61,LMSizeRow);
         [modes[i] setFrame:r];
         NSString *title=titles[i];
         [modes[i] configure:title label:compact && w<54?[title substringToIndex:1]:title
@@ -2826,10 +2850,15 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         point.y+=62;
         CGFloat endY;
         NSArray *rows=[self calendarRows:&endY];
-        if (point.x>=18 && point.x<214 && point.y>=132 && point.y<132+23*[self weeksShown]) {
-            NSInteger day=((NSInteger)(point.y-132)/23)*7+(NSInteger)(point.x-18)/28;
+        CGFloat width=NSWidth([[sidebarScroll documentView] bounds]);
+        CGFloat dx=compact?(width-36)/7:28, dy=compact?LMSizeTarget:23;
+        if (compact && viewMode==AgendaWeekView && point.x>=8 && point.x<width-8 && point.y>=95 && point.y<147) {
+            [self selectDay:shift([self weekStartFor:selectedDay],0,floor((point.x-8)*7/(width-16))) event:nil];
+        } else if ((!compact || viewMode==AgendaMonthView) && point.x>=18 && point.x<18+7*dx &&
+                   point.y>=132 && point.y<132+dy*[self weeksShown]) {
+            NSInteger day=(NSInteger)floor((point.y-132)/dy)*7+(NSInteger)floor((point.x-18)/dx);
             [self selectDay:shift([self firstVisibleDay],0,day) event:nil];
-        } else if (point.y>=317 && point.y<endY) {
+        } else if (point.y>=[self filtersTop] && point.y<endY) {
             for (NSDictionary *row in rows) {
                 CGFloat y=[[row objectForKey:@"y"] doubleValue], h=[[row objectForKey:@"h"] doubleValue];
                 if (point.y<y || point.y>=y+h) continue;
