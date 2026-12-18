@@ -62,8 +62,8 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     shot restore
     native_launch LumenEditor
 else
-    launch 641 GWorkspace
-    launch 903 LumenEditor
+    launch 660 GWorkspace
+    launch 884 LumenEditor
 fi
 shot start
 if [[ -n ${LUMEN_NATIVE:-} ]]; then

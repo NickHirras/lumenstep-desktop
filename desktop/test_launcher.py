@@ -271,13 +271,13 @@ window.destroy()
                 check=True, capture_output=True, text=True)
             self.assertEqual(fallback.stdout.strip(), 'https://example.invalid')
 
-    def test_running_windows_grouping_and_focus_cycling(self):
+    def test_window_groups_and_named_choices(self):
         sys.path.insert(0, str(HERE))
         try:
             import gi
             gi.require_version('Gtk', '3.0')
             gi.require_version('GtkLayerShell', '0.1')
-            from launcher import SETTINGS, group_running_windows, pick_window_to_focus
+            from launcher import SETTINGS, group_running_windows
             import switcher
         finally:
             sys.path.pop(0)
@@ -363,13 +363,44 @@ window.destroy()
         self.assertIn(gemini_key, by_key3)
         self.assertNotIn(gemini_key, transient3)
 
-        # Multi-window focus cycling picks the next window when one is focused.
-        w1 = {'id': 10, 'app_id': 'LumenTerminal', 'focused': True, 'minimized': False}
-        w2 = {'id': 11, 'app_id': 'LumenTerminal', 'focused': False, 'minimized': False}
-        w3 = {'id': 12, 'app_id': 'LumenTerminal', 'focused': False, 'minimized': True}
-        self.assertEqual(pick_window_to_focus([w1, w2, w3])['id'], 11)
-        self.assertEqual(pick_window_to_focus([w3, w2])['id'], 11)
-        self.assertEqual(pick_window_to_focus([w3])['id'], 12)
+        # The compositor feed is in focus order. Stable IDs define creation
+        # order, even with two minimized duplicates and a focused child.
+        from launcher import Launcher, WindowNames, dock_layout
+        from unittest.mock import Mock
+        group = 'org.lumenstep.files.desktop'
+        drafts = [dict(id=i, title='Revised proof', app_id='GWorkspace', minimized=i != 10)
+                  for i in (12, 11, 10)]
+        drafts.append(dict(id=13, parent_id=10, title='Save', app_id='GWorkspace', focused=True))
+        grouped, _, _ = group_running_windows(drafts, resolver, pinned)
+        names = WindowNames()
+        names.update(grouped)
+        self.assertEqual([w['id'] for w in grouped[group]], [10, 11, 12])
+        self.assertTrue(grouped[group][0]['focused'])
+        self.assertTrue(grouped[group][0]['dialog'])
+        app = Launcher.__new__(Launcher)
+        app.desktop = Mock()
+        app._windows_by_key = grouped
+        app.native = {group: 'Files'}
+        app.popup = Mock()
+        app.activate_app(group, 'screen')
+        app.popup.assert_called_once_with('screen', group, context=False)
+        app.desktop.switcher.focus_view.assert_not_called()
+        rows = app.app_windows('Files')
+        self.assertEqual(len(rows), 3)
+        self.assertIn('✓', rows[0][1])
+        self.assertIn('3  (Minimized)', rows[2][1])
+        rows[2][2]()
+        app.desktop.switcher.focus_view.assert_called_once_with(12)
+        self.assertEqual(app.app_windows('Unrelated'), [])
+        # Closing ordinal 1 and changing MRU never renumbers 2 and 3.
+        app._windows_by_key, _, _ = group_running_windows(drafts[1::-1], resolver, pinned)
+        names.update(app._windows_by_key)
+        self.assertEqual(rows[2][:2], app.window_items(group)[1][:2])
+        # Overflow never consumes the fixed end slots.
+        pins = list(range(7))
+        self.assertEqual(dock_layout(1600, 40, pins, [7]), (pins, [7], []))
+        self.assertEqual(dock_layout(480, 40, pins, [7]), (pins[:4], [], [4, 5, 6, 7]))
+        self.assertEqual(dock_layout(320, 52, pins, []), (pins[:1], [], pins[1:]))
 
     @unittest.skipUnless(shutil.which('xvfb-run') and shutil.which('xauth'), 'requires Xvfb and xauth')
     def test_dock_icon_vertical_centering(self):
@@ -397,7 +428,7 @@ for priority, data in (
     provider.load_from_data(data)
     Gtk.StyleContext.add_provider_for_screen(screen, provider, priority)
 
-for size in (38, 45, 52):
+for size in (32, 40, 52):
     win = Gtk.OffscreenWindow()
     outer = Gtk.Box()
     outer.set_margin_top(16)
@@ -421,8 +452,8 @@ for size in (38, 45, 52):
     img = Gtk.Image.new_from_pixbuf(pb_icon)
     img.set_size_request(size, size + 16)
     img.set_valign(Gtk.Align.FILL)
-    img.connect_after('draw', lambda w, ctx: launcher._draw_running_dot(
-        ctx, w.get_allocated_width(), w.get_allocated_height()))
+    img.connect_after('draw', lambda w, ctx: launcher.draw_status(
+        ctx, w.get_allocated_width(), w.get_allocated_height(), 1, False, (255,255,255), (0,0,0)))
     img_btn.add(img)
     dock.pack_start(img_btn, False, False, 0)
 
@@ -433,23 +464,18 @@ for size in (38, 45, 52):
     sep.set_size_request(1, max(12, size - 6))
     dock.pack_start(sep, False, False, 0)
 
-    # 3. Fallback DrawingArea icon (launcher.py _draw_fallback_icon path).
+    # 3. Fallback DrawingArea icon (launcher.py draw_icon path).
     fb_surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
     fc = cairo.Context(fb_surf)
     fc.set_source_rgb(0.0, 1.0, 0.0)
     fc.paint()
-    fake_launcher = SimpleNamespace(
-        _transient_meta={'app:test': {'app_id': 'test', 'instance': '', 'title': 'Test'}},
-        desktop=SimpleNamespace(switcher=SimpleNamespace(resolver=SimpleNamespace(
-            display_name=lambda *_: 'Test',
-            icon_surface=lambda *_: fb_surf,
-        ))),
-        _is_running=lambda *_: True,
-    )
+    fake_launcher = SimpleNamespace(art=lambda *_: fb_surf, status=lambda *_: (0, False),
+        desktop=SimpleNamespace(settings=SimpleNamespace(appearance=SimpleNamespace(effective_palette=lambda:
+            dict(fg_primary=(255,255,255), accent_outline=(0,0,0))))))
     fb_btn = Gtk.Button()
     fb_area = Gtk.DrawingArea()
     fb_area.set_size_request(size, size + 16)
-    fb_area.connect('draw', lambda a, ctx, fl=fake_launcher, s=size: launcher.Launcher._draw_fallback_icon(fl, a, ctx, 'app:test', s))
+    fb_area.connect('draw', lambda a, ctx, fl=fake_launcher, s=size: launcher.Launcher.draw_icon(fl, a, ctx, 'app:test', s))
     fb_btn.add(fb_area)
     dock.pack_start(fb_btn, False, False, 0)
 
@@ -486,14 +512,14 @@ for size in (38, 45, 52):
     fb_top, fb_bot = col_span(fb_cx, lambda r, g, b: g > 220 and r < 40 and b < 40)
     assert (fb_top, fb_bot) == (img_top, img_bot), (size, (fb_top, fb_bot), (img_top, img_bot))
 
-    # Check running dot lies strictly below icon and strictly above dock bottom border.
-    dot_ys = [
+    # Check running line lies strictly below icon and strictly above dock bottom border.
+    line_ys = [
         y for y in range(img_bot + 1, dock_a.y + dock_a.height - 1)
         if tuple(data[y * rs + img_cx * nc : y * rs + img_cx * nc + 4]) == (255, 255, 255, 255)
     ]
-    assert dot_ys, f'size={size}: running dot not found below icon'
-    assert min(dot_ys) >= img_bot + 3, f'size={size}: dot overlaps icon ({min(dot_ys)} vs {img_bot})'
-    assert max(dot_ys) <= dock_a.y + dock_a.height - 5, f'size={size}: dot too close to border'
+    assert line_ys, f'size={size}: running line not found below icon'
+    assert min(line_ys) >= img_bot + 3, f'size={size}: line overlaps icon ({min(line_ys)} vs {img_bot})'
+    assert max(line_ys) <= dock_a.y + dock_a.height - 5, f'size={size}: line too close to border'
 
     # Check separator is vertically centered inside dock.
     sep_top_gap = sep_a.y - dock_a.y

@@ -408,7 +408,7 @@ def compute_palette(
             panel_rgb = (17, 28, 64)
             panel_alpha = 0.82
             dock_rgb = (225, 237, 255)
-            dock_alpha = 0.29
+            dock_alpha = 0.96
             dock_border_rgb = (255, 255, 255)
             dock_border_alpha = 0.45
             menu_bg = (250, 251, 255)       # #fafbff
@@ -437,7 +437,7 @@ def compute_palette(
             panel_rgb = _mix_rgb((18, 22, 34), tint_dark, 0.48)
             panel_alpha = 0.86
             dock_rgb = _mix_rgb((232, 238, 248), tint_light, 0.34)
-            dock_alpha = 0.35
+            dock_alpha = 0.96
             dock_border_rgb = _mix_rgb((255, 255, 255), tint_light, 0.24)
             dock_border_alpha = 0.52
             menu_bg = _mix_rgb((250, 251, 253), tint_light, 0.06)
@@ -456,7 +456,7 @@ def compute_palette(
 
         panel_fg = (255, 255, 255)
         panel_hover = 'rgba(255, 255, 255, 0.19)'
-        dock_hover = 'rgba(255, 255, 255, 0.19)'
+        dock_hover = 'rgba(20, 40, 70, 0.09)'
 
         if is_default_light:
             btn_bg = (232, 239, 250)       # #e8effa
@@ -496,7 +496,7 @@ def compute_palette(
             panel_rgb = (11, 15, 26)
             panel_alpha = 0.88
             dock_rgb = (22, 28, 44)
-            dock_alpha = 0.64
+            dock_alpha = 0.96
             dock_border_rgb = (255, 255, 255)
             dock_border_alpha = 0.16
             menu_bg = (29, 35, 50)         # #1d2332
@@ -525,7 +525,7 @@ def compute_palette(
             panel_rgb = _mix_rgb((11, 14, 22), tint_dark, 0.42)
             panel_alpha = 0.90
             dock_rgb = _mix_rgb((20, 24, 36), tint_dark, 0.40)
-            dock_alpha = 0.68
+            dock_alpha = 0.96
             dock_border_rgb = _mix_rgb((255, 255, 255), tint_light, 0.28)
             dock_border_alpha = 0.20
             menu_bg = _mix_rgb((26, 31, 43), tint_dark, 0.24)
@@ -792,17 +792,58 @@ def build_shell_css(
 #dock {{
     background: {c['dock_bg']};
     border: 1px solid {c['dock_border']};
-    border-radius: 23px;
-    padding: 4px 8px;
+    border-radius: 16px;
+    padding: 3px;
+    color: {c['fg']};
 }}
 #dock button:hover {{
     background: {c['dock_hover']};
 }}
+#dock button:focus {{
+    box-shadow: inset 0 0 0 2px {c['accent_outline']};
+}}
+#dock button:active {{
+    background: {c['dock_hover']};
+}}
 #dock .dock-sep {{
-    background: {c['dock_border']};
-    min-width: 1px;
+    background: alpha({c['fg']},0.24);
+    min-width: 2px;
     margin: 0 5px;
 }}
+
+#library {{
+    background:{c['window_bg']};
+    border:1px solid {c['card_border']};
+}}
+#library label {{color:{c['fg']}; font-family:{css_family}; font-size:{size}px;}}
+#library #hint {{color:{c['fg_note']}; font-size:{subtle_size}px;}}
+#library entry, #library button {{
+    background:{c['input_bg']};
+    color:{c['fg']};
+    border:1px solid {c['input_border']};
+    text-shadow:none;
+    font-family:{css_family};
+    font-size:{preview_title_size}px;
+}}
+#library entry:focus, #library button:focus {{border-color:{c['accent_outline']};}}
+#library entry image, #library entry placeholder {{color:{c['fg_note']};}}
+#library button:hover, #library flowboxchild:hover {{background:{c['sidebar_hover']};}}
+#library flowboxchild:selected {{
+    background:alpha({c['accent_outline']},.13);
+    box-shadow:inset 0 0 0 2px {c['accent_outline']};
+}}
+#dock-menu {{
+    background: {c['menu_bg']};
+    border: 1px solid {c['menu_border']};
+    border-radius: 12px;
+    padding: 5px;
+}}
+#dock-menu list, #dock-menu viewport {{background:transparent;}}
+#dock-menu row {{min-height:36px; padding:0 10px; border-radius:8px;}}
+#dock-menu label {{color:{c['menu_fg']}; font-family:{css_family}; font-size:{size}px;}}
+#dock-menu row:hover {{background:{c['dock_hover']};}}
+#dock-menu row:selected {{background:{c['accent']};}}
+#dock-menu row:selected label {{color:{c['accent_fg']};}}
 
 /* Menus */
 menu {{

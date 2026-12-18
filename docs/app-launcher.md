@@ -1,20 +1,22 @@
 # Applications and the dock
 
-In an installed LumenStep session, tap either **Super** key to toggle All Apps.
+Tap either **Super** key to toggle All Apps on the active screen.
 The shortcut fires on release, so you can still use Super with another key.
 The grid at the left of the dock opens the same view.
 
-- Type a name, keyword or description. Use ↑ and ↓ to select a result, Enter to open it and Esc to close the launcher.
+- Type a name, keyword or description. Use the arrow keys to select an app in the grid, Enter to open it and Esc to close the launcher. With no matches, press Enter or choose **Show all apps** to clear the search and category.
 - Click the category control or cycle through categories with Ctrl+← and Ctrl+→.
-- Click **Pin to Dock** or press Ctrl+P to toggle the selected app. Right-click a pinned icon to open, focus, start a new window, close, or remove it from the dock. Removing a pin leaves the application installed.
+- Click **Pin to Dock** or press Ctrl+P to toggle the selected app. Right-click a pinned icon to select a window, start another when the app supports it, close windows or remove the pin. Removing a pin leaves the application installed.
 - With **Dodge windows** enabled, move the pointer to the bottom edge to reveal the dock. It stays visible while you use a dock menu. Choose an item, press Esc or click outside to close the menu and resume normal hiding.
 - Drag a pinned icon along the dock. Neighbors slide aside as the icon crosses each slot. Reverse direction midway and they glide back from their current positions. Turning off GTK animations also disables this motion in the AppKit shell. Release to save the new order or press Esc to cancel. All Apps and System Settings stay fixed. For keyboard reordering, select a pinned app in All Apps and press Ctrl+Shift+← or Ctrl+Shift+→.
-- Running applications appear in the dock automatically. Pinned apps display a white running dot underneath when open; unpinned running apps (including additional LumenStep apps like Calculator and Terminal, third-party apps, and Chromium/Chrome installed web apps) appear in a transient section separated by a divider until their last window closes. Click any running icon to focus, unminimize, or cycle through its windows, or right-click a transient icon to pin or close it.
+- Press **Super+F9** to focus the Dock. Left and Right move between apps. Home and End reach All Apps and System Settings. Press Enter to open, Up or Shift+F10 for actions, and Esc to cancel. The keyboard also reveals a hidden Dock.
+- A line under an app means it has open windows. The active app has a longer line. The number counts multiple windows, including minimized ones. Selecting the app opens a list in creation order. A check marks the active window. Pick a name to restore that window alone. For native apps with several windows, click the window title or look in the app’s Window menu for the same names.
+- Running apps without a pin appear after the divider. On narrow screens, **More Apps** lists the remaining apps and windows before System Settings. The default Dock reserves 72 logical units. Dodge reserves none.
 
 The first layout uses installed favorites. Changes are saved as an ordered list of desktop file IDs in
 `$XDG_CONFIG_HOME/lumenstep/dock.json` (normally `~/.config/lumenstep/dock.json`).
 An empty list is valid. Missing apps stay out of view and regain their positions when reinstalled.
-To restore defaults, move that file aside while logged out. Nested and disposable previews retain their fixture menus and dock.
+To restore defaults, move that file aside while logged out. Nested and disposable previews use a sample catalog. Their pin changes last only for the session.
 
 ## Integration
 
@@ -34,6 +36,12 @@ User entries belong in `~/.local/share/applications` or the corresponding XDG da
 GIO handles launching third-party and overridden entries, including field codes and D-Bus activation.
 For the original packaged Lumen entries the shell retains its native startup, logging and window focus behavior.
 Running indicators and transient dock icons track live compositor windows independently of how each application was launched, matching Wayland `app_id`, XWayland `WM_CLASS`, `StartupWMClass`, and Chromium/Chrome web app IDs to installed `.desktop` entries.
+
+The compositor publishes live IDs, parent IDs and output names over the existing private switcher socket.
+The shell groups these by desktop ID, attaches dialogs to their owner and resolves duplicate titles by output or by a session ordinal.
+Selection sends the live ID back to the compositor. Closing a window cannot redirect its action to a sibling.
+The shell adds rows to the displayed native Window menu and handles title requests for multiwindow groups.
+Clients never receive the list. Single-window titles and disconnected sessions retain the compositor menu.
 
 Each app package installs its own `org.lumenstep.*.desktop` under `/usr/share/applications`, an SVG
 in the hicolor icon theme, and an executable in `/usr/lib/lumenstep/launch`. The entries also appear

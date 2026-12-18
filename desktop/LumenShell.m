@@ -302,6 +302,7 @@ static double animationTime(void) {
     return now.tv_sec + now.tv_nsec * 1e-9;
 }
 
+#import "../kit/LumenAccessibleCollection.h"
 #include "NativeDock.inc"
 #include "NativeControls.inc"
 #include "NativePanel.inc"
@@ -323,7 +324,12 @@ static double animationTime(void) {
     if (!dockState) return;
     LayerWindow *wall = [walls objectForKey:name];
     if (!wall || [wall frame].size.width < 3) return;
-    Dock *view = [[Dock alloc] initWithState:dockState width:[wall frame].size.width];
+    NSDictionary *layout = [[dockState objectForKey:@"layouts"] objectForKey:name];
+    if (!layout) return;
+    NSMutableDictionary *model = [NSMutableDictionary dictionaryWithDictionary:dockState];
+    [model removeObjectForKey:@"layouts"];
+    [model addEntriesFromDictionary:layout];
+    Dock *view = [[Dock alloc] initWithState:model];
     BOOL dodge = number(dockState, @"dodge");
     // labwc adds the bottom margin to the positive exclusive zone.
     int zone = dodge ? -1 : [view frame].size.height;
@@ -338,7 +344,7 @@ static double animationTime(void) {
     }
     [current close];
     LayerWindow *dock = [[LayerWindow alloc] initOn:name view:view role:@"lumenstep-dock"
-        layer:dodge ? Overlay : Top anchors:BottomEdge zone:zone bottom:13];
+        layer:dodge ? Overlay : Top anchors:BottomEdge zone:zone bottom:LMSizeDockMargin];
     [dock setAcceptsMouseMovedEvents:YES];
     [docks setObject:dock forKey:name];
     [dock release];
@@ -426,6 +432,8 @@ static double animationTime(void) {
     if ([kind isEqual:@"ping"]) {
         sendEvent([NSDictionary dictionaryWithObject:@"pong" forKey:@"kind"]);
     } else if ([kind hasPrefix:@"launcher"]) {
+        if (number(message, @"show"))
+            for (LayerWindow *dock in [docks allValues]) [(Dock *)[dock contentView] releaseFocus];
         [launcher receive:message];
     } else if ([kind isEqual:@"panelDismiss"]) {
         [panel close];
@@ -444,6 +452,12 @@ static double animationTime(void) {
         if (!image) exit(1);
         [(Wallpaper *)[wall contentView] setImage:image];
         [image release];
+    } else if ([kind isEqual:@"dockFocus"]) {
+        for (LayerWindow *other in [docks allValues]) [(Dock *)[other contentView] releaseFocus];
+        [launcher close];
+        sendEvent([NSDictionary dictionaryWithObject:@"launcherClosed" forKey:@"kind"]);
+        LayerWindow *dock = [docks objectForKey:[message objectForKey:@"output"]];
+        [(Dock *)[dock contentView] focusSlot:0];
     } else if ([kind isEqual:@"dock"]) {
         [dockState release];
         dockState = [message retain];

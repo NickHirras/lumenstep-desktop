@@ -77,7 +77,7 @@ class LayerTest(unittest.TestCase):
             pump(.065)
 
         def tile(i):
-            point(f'{round((640 + (i-3)*66)*1600/1280)} 928')
+            point(f'{round((640 + (i-3)*56)*1600/1280)} 944')
 
         before_order = desktop.dock_names.copy()
         subprocess.run(['wtype', '-k', 'Shift_L'], check=True)
@@ -120,7 +120,7 @@ class LayerTest(unittest.TestCase):
         self.assertFalse(subprocess.check_output(['wlrctl', 'toplevel', 'list']).strip())
 
         # Measure the change in work area, independent of the client frame.
-        # A small dock frees 14 points. Dodge also frees the bottom margin.
+        # A small dock frees 8 points. Dodge also frees the bottom margin.
         client = shell.Gtk.Window(title='Work area probe')
         client.set_decorated(False)
         client.maximize()
@@ -129,24 +129,28 @@ class LayerTest(unittest.TestCase):
             wait_for(lambda: client.get_allocated_width() == 1280)
             baseline = client.get_allocated_height()
             desktop.preferences.update('size', 0)
-            wait_for(lambda: client.get_allocated_height() == baseline + 14)
+            wait_for(lambda: client.get_allocated_height() == baseline + 8)
             desktop.preferences.update('dodge', 1)
-            wait_for(lambda: client.get_allocated_height() == baseline + 78 + 13)
+            wait_for(lambda: client.get_allocated_height() == baseline + 72)
 
             # The maximized probe overlaps the small dock. Sample the fixed
             # icons away from the pointer, menu and running window's tile.
             def icons():
                 return capture('HEADLESS-2').crop((430, 650, 740, 705))
 
-            wait_for(lambda: desktop._transient_order)
+            wait_for(lambda: desktop.launcher._transient_order)
             point('1100 700')
             pump(.4)
             hidden = icons()
+            desktop.launcher.focus_request.touch()
+            wait_for(lambda: icons() != hidden)
+            subprocess.run(['wtype', '-s', '120', '-k', 'Escape'], check=True)
+            wait_for(lambda: icons() == hidden)
             point('1100 999')
             pump(.4)
             revealed = icons()
             self.assertNotEqual(hidden, revealed)
-            point('1100 940')  # Running probe at the right end of the dock.
+            point('1018 948')  # Running probe at the right end of the dock.
             point('rdown')
             point('rup')
             wait_for(lambda: layers.launcher.actions)
@@ -155,23 +159,25 @@ class LayerTest(unittest.TestCase):
             pump(.4)  # Longer than the compositor's hide animation.
             capture('HEADLESS-2').save(shell.OUT/'dock-menu.png')
             self.assertEqual(icons(), revealed)
-            self.assertEqual(client.get_allocated_height(), baseline + 78 + 13)
+            self.assertEqual(client.get_allocated_height(), baseline + 72)
             subprocess.run(['wtype', '-s', '120', '-k', 'Escape'], check=True)
             wait_for(lambda: not layers.launcher.actions and icons() == hidden)
 
             desktop.preferences.update('dodge', 0)
-            desktop.preferences.update('size', 2)
+            desktop.preferences.update('size', 1)
             wait_for(lambda: client.get_allocated_height() == baseline)
             self.assertIn(b'Work area probe', subprocess.check_output(
                 ['wlrctl', 'toplevel', 'list', 'state:active']))
         finally:
             client.destroy()
-        wait_for(lambda: not desktop._transient_order)
+        wait_for(lambda: not desktop.launcher._transient_order)
         subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--on', '--transform', '90',
                         '--pos', '1280,0', '--scale', '1.5'], check=True)
         wait_for(lambda: layers.sizes.get('HEADLESS-1') == (480, 853))
         wait_for(lambda: layers.scales == {'HEADLESS-1': 2, 'HEADLESS-2': 1})
         wait_for(lambda: has_dock(capture('HEADLESS-1')))
+        wait_for(lambda: layers.launcher.overflow.get('HEADLESS-1'))
+        self.assertFalse(layers.launcher.overflow['HEADLESS-2'])
         desktop.background = 'Dawn'
         layers.update_wallpaper()
         wait_for(lambda: capture('HEADLESS-2').getpixel((100, 200))[0] > 120)

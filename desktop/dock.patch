@@ -61,11 +61,12 @@
  		 * We are not mixing the gamma state with
 --- a/src/layers.c
 +++ b/src/layers.c
-@@ -23,6 +23,111 @@
+@@ -23,6 +23,117 @@
  
  #define LAB_LAYERSHELL_VERSION 4
  
 +#include <time.h>
++#include <stdlib.h>
 +#include <wlr/types/wlr_cursor.h>
 +#include "session-lock.h"
 +#include "view.h"
@@ -120,7 +121,8 @@
 +		zone.height = bottom - zone.y;
 +		struct wlr_cursor *cursor = server->seat.cursor;
 +		bool hover = wlr_box_contains_point(&zone, cursor->x, cursor->y);
-+		bool reveal = dock_menu_open(tree, dock)
++		bool reveal = dock->current.keyboard_interactive == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE
++			|| dock_menu_open(tree, dock)
 +			|| (hover && (!layer->dock_hiding || cursor->y >= bottom - 2));
 +		bool overlap = false;
 +		struct view *view;
@@ -149,6 +151,10 @@
 +			} else if (layer->dock_progress > 1) {
 +				layer->dock_progress = 1;
 +			}
++		}
++		const char *reduced = getenv("LUMEN_REDUCED_MOTION");
++		if (reduced && *reduced && strcmp(reduced, "0")) {
++			layer->dock_progress = hide ? 1 : 0;
 +		}
 +		layer->dock_hiding = hide;
 +		double t = layer->dock_progress;

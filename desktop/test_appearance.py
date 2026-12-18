@@ -100,7 +100,7 @@ class ColorAndContrastTests(unittest.TestCase):
         self.assertEqual(pal['accent'], (23, 102, 216))           # #1766d8
         self.assertEqual(pal['accent_fg'], (255, 255, 255))
         self.assertEqual(pal['panel_bg'], 'rgba(17, 28, 64, 0.82)')
-        self.assertEqual(pal['dock_bg'], 'rgba(225, 237, 255, 0.29)')
+        self.assertEqual(pal['dock_bg'], 'rgba(225, 237, 255, 0.96)')
         self.assertEqual(pal['menu_bg'], (250, 251, 255))         # #fafbff
         self.assertEqual(pal['canvas_bg'], (234, 240, 248))       # #eaf0f8
 

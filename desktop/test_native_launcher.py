@@ -16,6 +16,7 @@ class NativeLauncherTest(unittest.TestCase):
         self.desktop.layers = self.layers
         self.desktop.dock_names = []
         self.apps = self.desktop.launcher
+        self.apps.status.return_value = (0, False)
         self.keys = [f'app{i}.desktop' for i in range(25)]
         self.apps.catalog.apps = dict.fromkeys(self.keys + [SETTINGS])
         self.apps.catalog.groups = {'Other': self.keys}
@@ -30,7 +31,7 @@ class NativeLauncherTest(unittest.TestCase):
         message = self.layers.send.call_args.kwargs
         self.assertTrue(message['show'])
         self.assertEqual(message['total'], 25)
-        self.assertEqual(len(message['rows']), 10)
+        self.assertEqual(len(message['rows']), 20)
         self.assertTrue(message['rows'][2]['pinned'])
         self.assertFalse(message['rows'][3]['pinned'])
         with patch('native_launcher.GLib.idle_add') as idle:
@@ -55,14 +56,35 @@ class NativeLauncherTest(unittest.TestCase):
         self.apps.change.assert_called_once_with(self.keys[0], self.keys[1])
         del self.apps.catalog.apps[self.keys[0]]
         self.launcher.dispatch(dict(kind='launcherOpen', key=self.keys[0]))
-        self.apps.launch.assert_not_called()
+        self.apps.activate_app.assert_not_called()
         self.launcher.dispatch(dict(kind='launcherOpen', key=self.keys[1]))
-        self.apps.launch.assert_called_once_with(self.keys[1])
+        self.apps.activate_app.assert_called_once_with(self.keys[1])
         self.assertIsNone(self.launcher.search)
+
+    def test_chooser_revalidates_live_rows(self):
+        action = Mock()
+        self.apps.status.return_value = (2, True)
+        self.apps.menu_items.return_value = [('window:1', 'First', action), ('window:2', 'Second', action)]
+        self.launcher.dispatch(dict(kind='activate', key=self.keys[0], output='screen'))
+        self.apps.activate_app.assert_not_called()
+        first = self.layers.send.call_args.kwargs
+        self.assertTrue(first['show'])
+        self.assertFalse(first['context'])
+        self.apps.menu_items.return_value = [('window:2', 'Revised', action)]
+        self.launcher.refresh_menu()
+        current = self.layers.send.call_args.kwargs
+        self.assertFalse(current['show'])
+        self.assertEqual(current['rows'], [dict(key='window:2', title='Revised')])
+        self.launcher.dispatch(dict(kind='launcherAction', index=0, generation=first['generation']))
+        action.assert_not_called()
+        self.apps.menu_items.return_value = []
+        self.launcher.refresh_menu()
+        self.layers.send.assert_called_with('launcherHide')
+        self.assertFalse(self.launcher.actions)
 
     def test_menu_actions_expire_at_next_open_or_dismissal(self):
         action = Mock()
-        self.apps.menu_items.return_value = [('New Window', action)]
+        self.apps.menu_items.return_value = [('new', 'New Window', action)]
         request = dict(kind='launcherContext', key=self.keys[0], output='screen', offset=20, bottom=100)
         self.launcher.dispatch(request)
         first = self.layers.send.call_args.kwargs['generation']

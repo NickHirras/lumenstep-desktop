@@ -1,87 +1,77 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Dock and paged search data. Only the service resolves IDs to launch actions."""
-import cairo
-from gi.repository import GLib, Gtk
-
-from art import icon
-from media_keys import _load_symbolic_surface
+"""AppKit renders the shared catalog, dock layout and live window choices."""
+from gi.repository import GLib
+from launcher import GRID, MORE, SETTINGS, animations, dock_layout
 from native_controls import artwork
-
-GRID = ':apps'
-SETTINGS = 'org.lumenstep.settings.desktop'
 
 
 class NativeLauncher:
     def __init__(self, layers):
         self.layers = layers
         self.desktop = layers.desktop
-        self.original = set(self.desktop.dock_names)
-        self.signature = self.search = None
+        self.signature = self.search = self.context = None
         self.actions = []
         self.generation = 0
         self.pending = False
+        self.overflow = {}
+        self.images = {}
 
     @property
-    def installed(self):
-        return getattr(self.desktop, 'launcher', None)
+    def apps(self):
+        return self.desktop.launcher
 
     def keys(self):
-        return self.installed._pinned_keys() if self.installed else self.desktop.dock_names
+        return self.apps._pinned_keys()
 
     def tile(self, key):
-        d, launcher = self.desktop, self.installed
-        resolver = d.switcher.resolver
         scale = max(self.layers.scales.values(), default=1)
-        image = None
-        if key in (GRID, SETTINGS):
-            grid = key == GRID
-            title = 'All Apps' if grid else 'System Settings'
-            image = _load_symbolic_surface('view-app-grid-symbolic' if grid else 'preferences-system-symbolic',
-                                           44, 2, (1, 1, 1, 1))
-        elif launcher and key in launcher.catalog.apps:
-            app = launcher.catalog.apps[key]
-            title = app.get_display_name()
-            image = resolver._load_gicon(app.get_icon(), 52, scale)
-        elif not launcher and key in self.layers.programs:
-            title = key
-            if key in self.original:
-                image = cairo.ImageSurface(cairo.FORMAT_ARGB32, 52*scale, 52*scale)
-                image.set_device_scale(scale, scale)
-                icon(cairo.Context(image), key)
-        else:
-            meta = (launcher or d)._transient_meta[key]
-            title = resolver.display_name(meta['app_id'], meta['title'], meta['instance'])
-            image = resolver.icon_surface(meta['app_id'], title, 52, scale, meta['instance'])
-        if not image:
-            image = resolver.icon_surface(key, title, 52, scale)
-        return dict(key=key, title=title, image=artwork(image))
+        identity = key, scale
+        if identity not in self.images:
+            if len(self.images) >= 128:
+                self.images.clear()
+            self.images[identity] = artwork(self.apps.art(key, 52, scale))
+        return dict(key=key, title=self.apps.title(key), image=self.images[identity])
 
     def dock(self):
-        d, launcher = self.desktop, self.installed
+        d = self.desktop
+        if not hasattr(d, 'launcher'):
+            return
         appearance = d.settings.appearance
         pins = self.keys()
-        transient = [k for k in (launcher or d)._transient_order if k not in pins]
-        if launcher:
-            running = [k for k in pins if launcher._is_running(k, launcher.builtin(k))]
-            if launcher._is_running(SETTINGS):
-                running.append(SETTINGS)
-        else:
-            running = [k for k in pins if k in d.apps or d._dock_windows.get(k)]
-        animate = Gtk.Settings.get_default().get_property('gtk-enable-animations')
-        signature = (max(self.layers.scales.values(), default=1), tuple(pins), tuple(transient),
-                     running, d.preferences.size, d.preferences.dodge,
+        transient = self.apps._transient_order
+        animate = animations()
+        status = {key: self.apps.status(key) for key in [*pins, *transient, SETTINGS]}
+        signature = (tuple(self.layers.sizes.items()), tuple(self.layers.scales.items()), tuple(pins),
+                     tuple(transient), status, d.preferences.size, d.preferences.dodge,
                      appearance.effective_scheme(), appearance.effective_accent(), appearance.state['tinted'], animate)
         if self.signature == signature:
             return
         palette = appearance.effective_palette()
-        tiles = [dict(self.tile(k), running=k in running or k in transient)
-                 for k in [GRID, *pins, SETTINGS, *transient]]
-        self.layers.send('dock', tiles=tiles, pinned=len(pins), size=d.preferences.size, animate=animate,
+        scale = max(self.layers.scales.values(), default=1)
+        for key in (GRID, MORE, SETTINGS):
+            self.images.pop((key, scale), None)
+        layouts = {}
+        self.overflow.clear()
+        for output, (width, _) in self.layers.sizes.items():
+            fixed, running, overflow = dock_layout(width, d.preferences.size, pins, transient)
+            self.overflow[output] = overflow
+            tiles = []
+            for key in [GRID, *fixed, *running, *([MORE] if overflow else []), SETTINGS]:
+                count, active = status.get(key, (0, False))
+                tiles.append(dict(self.tile(key), count=count, active=active))
+            layouts[output] = dict(tiles=tiles, pinned=len(fixed), separated=bool(running))
+        self.layers.send('dock', layouts=layouts, size=d.preferences.size, animate=animate,
                          dodge=d.preferences.dodge, fill=palette['dock_fill'], border=palette['dock_rim'],
+                         ink=(*palette['fg_primary'], 1), accent=(*palette['accent_outline'], 1),
                          dark=palette['scheme'] == 'dark')
         self.signature = signature
 
+    def close_menu(self):
+        self.context = None
+        self.actions = []
+
     def toggle(self, output=None):
+        self.close_menu()
         if self.search is not None:
             self.layers.send('launcherHide')
             self.search = None
@@ -92,6 +82,7 @@ class NativeLauncher:
 
     def refresh(self):
         self.signature = None
+        self.images.clear()
         if self.search is not None:
             self.results()
 
@@ -100,64 +91,48 @@ class NativeLauncher:
         state = self.search
         if state is None or self.desktop.layers is not self.layers:
             return
-        launcher = self.installed
-        groups = ['All Apps']
-        if launcher:
-            groups.extend(sorted(launcher.catalog.groups))
+        groups = ['All Apps', *sorted(self.apps.catalog.groups)]
         state['group'] %= len(groups)
         group = groups[state['group']] if state['group'] else None
-        if launcher:
-            keys = launcher.catalog.search(state['query'], group)
-        else:
-            words = state['query'].casefold().split()
-            keys = sorted(k for k in self.layers.programs if all(w in k.casefold() for w in words))
+        keys = self.apps.catalog.search(state['query'], group)
         start = state['start'] = max(0, min(state['start'], len(keys)-1))
         pins = set(self.keys())
         rows = [dict(self.tile(k), pinned=k in pins, fixed=k == SETTINGS)
-                for k in keys[start:start+10]]
+                for k in keys[start:start+20]]
         self.layers.send('launcherResults', **state, groups=groups, rows=rows, total=len(keys), show=show)
 
     def change(self, key, target=None):
-        if self.installed:
-            self.installed.change(key, target)
-        else:
-            # The demo has no persistent profile. Keep its GTK fallback in sync.
-            pins = self.desktop.dock_names
-            if target is not None:
-                index = pins.index(target)
-                pins.remove(key)
-                pins.insert(index, key)
-            elif key in pins:
-                pins.remove(key)
-            else:
-                pins.append(key)
-            self.desktop.on_windows_changed(self.desktop.switcher.live_windows)
-        self.refresh()
-        self.dock()
+        if self.apps.change(key, target) is not False and self.search:
+            self.results()
 
-    def menu(self, key, message):
-        d = self.desktop
-        if self.installed:
-            items = self.installed.menu_items(key)
-        else:
-            windows = d._dock_windows.get(key) or d._transient_windows.get(key) or []
-            items = [(win.get('title') or 'Focus', lambda w=win: d.focus_window(w)) for win in windows[:8]]
-            if key in self.keys():
-                items.extend([('Open', lambda: d._activate_dock_app(key)),
-                              ('Remove from Dock', lambda: self.change(key))])
-            if windows:
-                items.append(('Close All' if len(windows) > 1 else 'Close',
-                              lambda: [d.close_window(w) for w in windows]))
-        if not items:
+    def menu(self, key, message, context=True):
+        output = message['output']
+        self.search = None
+        self.context = dict(key=key, output=output, context=context,
+                            offset=message.get('offset', 0), bottom=message.get('bottom', 80))
+        if 'owner' in message:
+            self.context.update(owner=message['owner'], x=message['x'], y=message['y'], bottom=8)
+        self.refresh_menu(show=True)
+
+    def refresh_menu(self, show=False):
+        if not self.context:
             return
+        ctx = self.context
+        items = self.apps.menu_items(ctx['key'], ctx['context'], self.overflow.get(ctx['output'], ()), ctx.get('owner'))
+        if not items:
+            self.close_menu()
+            self.layers.send('launcherHide')
+            return
+        rows = [dict(key=identity, title=label) for identity, label, _ in items]
+        if not show and rows == self.menu_rows:
+            return
+        self.menu_rows = rows
         self.generation += 1
-        self.actions = [action for _, action in items]
-        self.layers.send('launcherMenu', generation=self.generation, output=message['output'],
-                         offset=message['offset'], bottom=message['bottom'], rows=[title for title, _ in items])
+        self.actions = [action for _, _, action in items]
+        self.layers.send('launcherMenu', generation=self.generation, show=show, rows=rows, **ctx)
 
     def dispatch(self, message):
         key, kind = message.get('key'), message['kind']
-        launcher, d = self.installed, self.desktop
         if kind == 'reorder':
             target = message['target']
             if key in self.keys() and target in self.keys() and key != target:
@@ -165,40 +140,35 @@ class NativeLauncher:
         elif kind == 'activate':
             if key == GRID:
                 self.toggle(message['output'])
-            elif launcher:
-                launcher.activate_app(key)
-            elif key == SETTINGS:
-                d.settings.show()
-            elif key in self.keys():
-                d._activate_dock_app(key)
-            elif key in d._transient_windows:
-                d._activate_transient_app(key)
+            elif key == MORE or self.apps.status(key)[0] > 1:
+                self.menu(key, message, False)
+            else:
+                self.apps.activate_app(key)
         elif kind == 'launcherContext':
             self.menu(key, message)
         elif kind == 'launcherAction' and message['generation'] == self.generation:
             i = message['index']
             if 0 <= i < len(self.actions):
                 action = self.actions[i]
-                self.actions = []
+                self.close_menu()
                 action()
         elif kind == 'launcherClosed':
-            self.actions = []
+            self.close_menu()
             self.search = None
         elif self.search is not None:
             if kind == 'launcherQuery':
                 self.search.update(query=message['query'][:256], group=message['group'],
                                    start=message['start'], sequence=message['sequence'])
-                # Coalesce a burst of keystrokes before loading and encoding icons.
                 if not self.pending:
                     self.pending = True
                     GLib.idle_add(self.results)
-            elif key in (launcher.catalog.apps if launcher else self.layers.programs):
+            elif key in self.apps.catalog.apps:
                 if kind == 'launcherOpen':
-                    self.search = None
-                    if launcher:
-                        launcher.launch(key)
+                    if self.apps.status(key)[0] > 1:
+                        self.menu(key, self.search, False)
                     else:
-                        d.open(key)
+                        self.search = None
+                        self.apps.activate_app(key)
                 elif kind == 'launcherPin' and key != SETTINGS:
                     self.change(key)
                 elif kind == 'launcherMove' and key in self.keys():

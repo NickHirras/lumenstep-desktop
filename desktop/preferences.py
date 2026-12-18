@@ -6,7 +6,7 @@ from gi.repository import Gio
 
 PROFILE = Path.home() / '.config/lumenstep-desktop.json'
 RESTORE = 'Restore my previous session'
-SIZES = {'Small': 38, 'Medium': 45, 'Large': 52}
+SIZES = {'Small': 32, 'Medium': 40, 'Large': 52}
 
 
 def load(personal, programs):
@@ -15,17 +15,19 @@ def load(personal, programs):
             data = json.loads(PROFILE.read_text())
             if isinstance(data, dict):
                 size = data.get('size')
+                if size in (38, 45):
+                    size = 32 if size == 38 else 40
                 app = data.get('startup')
                 if app == 'TextEdit':
                     app = 'Editor'
-                return (size if size in SIZES.values() else 52,
+                return (size if size in SIZES.values() else 40,
                         app if isinstance(app, str) and app in (*programs, 'None', RESTORE) else 'Automatic',
                         data.get('dodge') is True)
         except FileNotFoundError:
             return 52, RESTORE, False
         except (ValueError, OSError):
             pass
-    return 52, 'Automatic', False
+    return 40, 'Automatic', False
 
 
 class Preferences:

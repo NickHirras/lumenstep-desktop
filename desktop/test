@@ -32,7 +32,7 @@ expect_active() {
     exit 1
 }
 launch() {
-    click "$1" 945
+    click "$1" 960
     expect_active "$2"
     sleep .65
 }
@@ -45,11 +45,11 @@ check_qt_menu() {
         --method com.canonical.AppMenu.Registrar.GetMenus | grep -q '/MenuBar/'
 }
 native_launch() {
-    # Seven 64-pixel dock slots centered on the 1600-pixel headless output.
-    local x=608 app
+    # Seven pins between All Apps and Settings, in 56-pixel slots centered on the 1600-pixel headless output.
+    local x=632 app
     for app in GWorkspace SimpleAgenda AddressManager GNUMail LumenEditor Gallery LumenStore; do
         if [[ $app == "$1" ]]; then launch "$x" "$app"; return; fi
-        x=$((x+64))
+        x=$((x+56))
     done
     return 1
 }
@@ -268,7 +268,7 @@ grim /out/dark-mode.png
 grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
 click 70 17
 click 100 126
-launch 641 GWorkspace
+launch 660 GWorkspace
 xdotool search --onlyvisible --name '^Files$' windowmove %@ 65 140
 point 1599 999
 sleep .35
@@ -319,11 +319,11 @@ grim /out/window-menu.png
 # Minimize from the menu, restore, then exercise Minimize directly.
 click "$((X+128))" "$((Y+45))"
 if wlrctl toplevel list state:active | grep -q "^GWorkspace:"; then exit 1; fi
-launch 641 GWorkspace
+launch 660 GWorkspace
 geometry '^Files$'
 click "$((X+24))" "$bar"
 if wlrctl toplevel list state:active | grep -q "^GWorkspace:"; then exit 1; fi
-launch 641 GWorkspace
+launch 660 GWorkspace
 # Drag a blank part of the toolbar through XWayland and labwc.
 geometry '^Files$'
 oldX=$X
@@ -356,10 +356,10 @@ capture_header() {
     test "$(header_marks "/out/$2.png" "$X" "$bar")" = 1
     test "$(header_marks "/out/$2.png" "$X" "$((Y-18))")" != 1
 }
-launch 707 SimpleAgenda
+launch 716 SimpleAgenda
 sleep .6
 capture_header '^Calendar' calendar
-launch 771 AddressManager
+launch 772 AddressManager
 capture_header '^Contacts$' contacts
 xdotool key F10; sleep .4
 grim /out/commands.png
@@ -367,12 +367,12 @@ geometry '^Contacts$'
 test "$(header_marks /out/commands.png "$X" "$((bar+21))")" = 1
 xdotool key F10; sleep .4
 capture_header '^Contacts$' collapsed
-launch 834 GNUMail
+launch 828 GNUMail
 capture_header '^Local - Inbox$' mail
-launch 903 LumenEditor
+launch 884 LumenEditor
 grim /out/editor.png
 registered
-launch 964 Gallery
+launch 940 Gallery
 grim /out/gallery.png
 registered
 wlrctl toplevel list | tee /out/windows.log
@@ -382,7 +382,7 @@ grep -q '12 visible' /out/Contacts.log
 for id in Gallery GWorkspace SimpleAgenda AddressManager LumenEditor GNUMail; do
     grep -q "^$id:" /out/windows.log
 done
-launch 641 GWorkspace
+launch 660 GWorkspace
 registered
 click 1302 20
 grim /out/apps.png

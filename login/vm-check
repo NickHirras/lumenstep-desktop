@@ -228,11 +228,11 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     if [[ -e /mnt/appkit ]]; then
         pgrep -ax -u tester LumenShell
         # Drag Files one slot right and back using the real compositor.
-        for x in 602 668; do
-            { echo "$x 945"; sleep .2; echo down; sleep .1; echo "$((1270-x)) 945";
+        for x in 632 688; do
+            { echo "$x 960"; sleep .2; echo down; sleep .1; echo "$((1320-x)) 960";
               sleep .3; echo up; sleep .4; } | guest python3 /mnt/pointer.py
             expected=files
-            if [[ $x = 602 ]]; then expected=calendar; fi
+            if [[ $x = 632 ]]; then expected=calendar; fi
             grep -q "^\[\"org.lumenstep.$expected.desktop\"" "$profile/.config/lumenstep/dock.json"
         done
         echo LUMEN_APPKIT_REORDER_PASS
@@ -269,9 +269,9 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
         echo LUMEN_APPKIT_RECOVERY_PASS
     fi
     # Launch each packaged application from the dock on the 1600x1000 virtual seat.
-    x=608
+    x=632
     for app in GWorkspace SimpleAgenda AddressManager LumenMail LumenEditor Gallery LumenStore; do
-        { echo "$x 945"; sleep .2; echo down; sleep .1; echo up; sleep .3; } | guest python3 /mnt/pointer.py
+        { echo "$x 960"; sleep .2; echo down; sleep .1; echo up; sleep .3; } | guest python3 /mnt/pointer.py
         # Some GNUstep apps remap their first window when attaching the header.
         sleep .8
         pattern="^$app:"
@@ -291,7 +291,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
             click 1271 806
             grep 'Contact saved: Robin Parker' "$runtime/out/Contacts.log"
         fi
-        x=$((x+64))
+        x=$((x+56))
     done
     test -z "$(pgrep -x Xwayland || true)"
     click 23 18

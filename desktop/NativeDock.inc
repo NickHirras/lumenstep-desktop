@@ -5,10 +5,10 @@ typedef struct {
     CGFloat x, velocity, target;
 } DockMotion;
 
-@interface Dock : NSView {
+@interface Dock : NSView <LMAccessibleCollection> {
     NSDictionary *state;
     NSMutableArray *images;
-    int size, pinned, hover, pressed, gapIndex;
+    int size, pitch, pinned, hover, pressed, gapIndex, focus;
     NSPoint start;
     BOOL dragging;
     DockMotion *motion;
@@ -17,18 +17,20 @@ typedef struct {
     BOOL separated;
     LayerWindow *tip;
 }
-- (id)initWithState:(NSDictionary *)message width:(CGFloat)width;
+- (id)initWithState:(NSDictionary *)message;
+- (void)focusSlot:(int)i;
 @end
 @implementation Dock
-- (id)initWithState:(NSDictionary *)message width:(CGFloat)width {
+- (id)initWithState:(NSDictionary *)message {
     NSArray *tiles = [message objectForKey:@"tiles"];
     int count = [tiles count];
-    // Slots 0 and pinned-1 are fixed All Apps and System Settings.
-    pinned = number(message, @"pinned") + 2;
-    separated = count > pinned;
-    int gap = separated ? 13 : 0;
-    size = MIN(number(message, @"size"), MAX(16, (int)(width-40-gap)/MAX(1,count)-14));
-    self = [super initWithFrame:NSMakeRect(0,0,16+count*(size+14)+gap,size+26)];
+    // The reorderable interval starts after All Apps and ends before transient slots.
+    pinned = number(message, @"pinned") + 1;
+    separated = number(message, @"separated");
+    size = number(message, @"size");
+    pitch = size + LMSizeDockSlot - LMSizeDockIcon;
+    self = [super initWithFrame:NSMakeRect(0,0,2*LMSizeDockInset+count*pitch+(separated?12:0),
+                                           pitch+2*LMSizeDockInset)];
     state = [message retain];
     images = [NSMutableArray new];
     for (NSDictionary *tile in tiles) {
@@ -38,13 +40,13 @@ typedef struct {
         [icon release];
         [data release];
     }
-    hover = pressed = gapIndex = -1;
+    focus = hover = pressed = gapIndex = -1;
     motion = calloc(count, sizeof(DockMotion));
     return self;
 }
 - (BOOL)dodge { return number(state, @"dodge") != 0; }
 - (NSRect)slot:(int)i {
-    return NSMakeRect(9+i*(size+14)+(i>=pinned ? 13 : 0), 5, size+12, size+16);
+    return NSMakeRect(LMSizeDockInset+i*pitch+(separated && i>=pinned ? 12 : 0), LMSizeDockInset, pitch, pitch);
 }
 - (int)hit:(NSEvent *)event {
     NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
@@ -65,7 +67,7 @@ typedef struct {
     DockTip *view = [[DockTip alloc] initWithTitle:[tile objectForKey:@"title"]
         center:NSMidX([self slot:hover]) width:[self bounds].size.width];
     tip = [[LayerWindow alloc] initOn:[(LayerWindow *)[self window] output] view:view
-        role:@"lumenstep-tooltip" layer:Overlay anchors:BottomEdge zone:-1 bottom:[self bounds].size.height+21];
+        role:@"lumenstep-tooltip" layer:Overlay anchors:BottomEdge zone:-1 bottom:[self bounds].size.height+16];
     [view release];
 }
 - (void)viewWillMoveToWindow:(NSWindow *)window {
@@ -100,7 +102,7 @@ typedef struct {
     double dt = now - lastFrame, decay = exp(-32 * dt);
     lastFrame = now;
     BOOL moving = NO;
-    for (int i=1; i<pinned-1; i++) {
+    for (int i=1; i<pinned; i++) {
         if (dragging && i == pressed) continue;
         DockMotion *m = &motion[i];
         double x = m->x - m->target;
@@ -120,7 +122,7 @@ typedef struct {
 }
 - (void)animate {
     if (!number(state, @"animate")) {
-        for (int i=1; i<pinned-1; i++)
+        for (int i=1; i<pinned; i++)
             if (!dragging || i != pressed) motion[i].x = motion[i].target;
         [self setNeedsDisplay:YES];
     } else if (!timer) {
@@ -130,11 +132,16 @@ typedef struct {
     }
 }
 - (void)continueMotionFrom:(Dock *)other {
+    if (other->focus >= 0) {
+        focus = 0;
+        for (int i=0; i<[images count]; ++i)
+            if ([[other keyAt:other->focus] isEqual:[self keyAt:i]]) focus = i;
+    }
     if (other->pinned != pinned || other->size != size) return;
-    for (int i=1; i<pinned-1; i++) {
-        for (int j=1; j<pinned-1; j++) {
+    for (int i=1; i<pinned; i++) {
+        for (int j=1; j<pinned; j++) {
             if ([[self keyAt:i] isEqual:[other keyAt:j]]) {
-                motion[i].x = other->motion[j].x + (j-i)*(size+14);
+                motion[i].x = other->motion[j].x + (j-i)*pitch;
                 motion[i].velocity = other->motion[j].velocity;
                 if (motion[i].x || motion[i].velocity) [self animate];
                 break;
@@ -146,45 +153,57 @@ typedef struct {
     [self hideTip];
     pressed = [self hit:event];
     start = [event locationInWindow];
+    [self setNeedsDisplay:YES];
 }
-- (void)rightMouseDown:(NSEvent *)event {
+- (void)focusSlot:(int)i {
+    if (i >= (int)[images count]) return;
+    focus = i;
+    [(LayerWindow *)[self window] setKeyboardActive:i >= 0];
+    [self setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(self);
+}
+- (void)releaseFocus {
+    if (focus >= 0) [self focusSlot:-1];
+}
+- (void)invoke:(int)i context:(BOOL)context {
+    if (i < 0 || dragging) return;
     [self hideTip];
-    int i = [self hit:event];
-    if (i <= 0 || dragging) return;
+    if (focus >= 0) [self focusSlot:-1];
     LayerWindow *window = (LayerWindow *)[self window];
-    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"launcherContext", @"kind",
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:context && i ? @"launcherContext" : @"activate", @"kind",
         [self keyAt:i], @"key", [window output], @"output",
         [NSNumber numberWithDouble:NSMidX([self slot:i])-NSMidX([self bounds])], @"offset",
-        [NSNumber numberWithDouble:NSHeight([self bounds])+20], @"bottom", nil]);
+        [NSNumber numberWithDouble:NSHeight([self bounds])+16], @"bottom", nil]);
 }
+- (void)rightMouseDown:(NSEvent *)event { [self invoke:[self hit:event] context:YES]; }
 - (int)target:(NSEvent *)event {
     NSPoint p = [event locationInWindow];
     if (p.y < 0 || p.y > NSHeight([self bounds]) ||
-        p.x < NSMinX([self slot:1])-1 || p.x > NSMaxX([self slot:pinned-2])+1) return -1;
-    CGFloat slot = pressed + (p.x-start.x)/(size+14);
+        p.x < NSMinX([self slot:1])-1 || p.x > NSMaxX([self slot:pinned-1])+1) return -1;
+    CGFloat slot = pressed + (p.x-start.x)/pitch;
     // A small dead band at the midpoint prevents chatter on touchpads.
     if (gapIndex >= 0 && fabs(slot-gapIndex) < .55) return gapIndex;
-    return MIN(pinned-2, MAX(1, (int)round(slot)));
+    return MIN(pinned-1, MAX(1, (int)round(slot)));
 }
 - (void)moveGap:(int)index {
     gapIndex = index;
     int to = index < 0 ? pressed : index;
-    for (int i=1; i<pinned-1; i++) {
+    for (int i=1; i<pinned; i++) {
         int shift = (to <= i && i < pressed) - (pressed < i && i <= to);
-        motion[i].target = (size+14) * shift;
+        motion[i].target = pitch * shift;
     }
     [self animate];
 }
 - (void)mouseDragged:(NSEvent *)event {
-    if (pressed < 1 || pressed >= pinned-1) return;
+    if (pressed < 1 || pressed >= pinned) return;
     NSPoint p = [event locationInWindow];
     if (!dragging) {
         if (hypot(p.x-start.x, p.y-start.y) < 5) return;
         dragging = YES;
-        hover = -1;
+        focus = hover = -1;
         [(LayerWindow *)[self window] setKeyboardActive:YES];
     }
-    motion[pressed].x = MIN((pinned-2-pressed)*(size+14), MAX((1-pressed)*(size+14), p.x-start.x));
+    motion[pressed].x = MIN((pinned-1-pressed)*pitch, MAX((1-pressed)*pitch, p.x-start.x));
     motion[pressed].velocity = 0;
     int target = [self target:event];
     if (target != gapIndex) [self moveGap:target];
@@ -195,35 +214,76 @@ typedef struct {
     [(LayerWindow *)[self window] setKeyboardActive:NO];
     [self moveGap:target];
     if (target >= 0 && target != pressed) {
-        motion[pressed].target = (target-pressed)*(size+14);
+        motion[pressed].target = (target-pressed)*pitch;
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"reorder", @"kind",
             [self keyAt:pressed], @"key", [self keyAt:target], @"target", nil]);
     }
     gapIndex = pressed = -1;
 }
 - (void)keyDown:(NSEvent *)event {
-    if (dragging && [[event characters] isEqual:@"\033"]) [self finishDrag:-1];
+    NSString *s = [event charactersIgnoringModifiers];
+    if (![s length]) return;
+    unichar key = [s characterAtIndex:0];
+    if (dragging) { if (key == 27) [self finishDrag:-1]; return; }
+    if (focus < 0) return;
+    int n = [images count];
+    if (key == 27) [self focusSlot:-1];
+    else if (key == NSHomeFunctionKey) [self focusSlot:0];
+    else if (key == NSEndFunctionKey) [self focusSlot:n-1];
+    else if (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)
+        [self focusSlot:(focus+n+(key == NSLeftArrowFunctionKey ? -1 : 1))%n];
+    else if (key == NSUpArrowFunctionKey || (key == NSF10FunctionKey && ([event modifierFlags]&NSShiftKeyMask)))
+        [self invoke:focus context:YES];
+    else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter || key == ' ')
+        [self invoke:focus context:NO];
 }
 - (void)mouseUp:(NSEvent *)event {
-    if (dragging) {
-        [self finishDrag:[self target:event]];
-    } else if (pressed >= 0 && pressed == [self hit:event]) {
-        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"activate", @"kind",
-                   [self keyAt:pressed], @"key", [(LayerWindow *)[self window] output], @"output", nil]);
-    }
+    if (dragging) [self finishDrag:[self target:event]];
+    else if (pressed >= 0 && pressed == [self hit:event]) [self invoke:pressed context:NO];
     pressed = -1;
+    [self setNeedsDisplay:YES];
+}
+- (NSString *)accessibilityLabel { return @"Dock"; }
+- (NSArray *)lumenAccessibilityItemIDs { return [[state objectForKey:@"tiles"] valueForKey:@"key"]; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    NSDictionary *item = [[state objectForKey:@"tiles"] objectAtIndex:i];
+    int count = number(item, @"count");
+    return [NSString stringWithFormat:@"%@%@%@", [item objectForKey:@"title"],
+        count ? [NSString stringWithFormat:@", %d window%@", count, count == 1 ? @"" : @"s"] : @"",
+        number(item, @"active") ? @", active" : @""];
+}
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i { return [self slot:i]; }
+- (NSIndexSet *)lumenAccessibilitySelection {
+    return focus < 0 ? [NSIndexSet indexSet] : [NSIndexSet indexSetWithIndex:focus];
+}
+- (NSUInteger)lumenAccessibilityFocusIndex { return focus < 0 ? NSNotFound : focus; }
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
+    if (![indexes count]) { [self focusSlot:-1]; return YES; }
+    return [indexes count] == 1 && [self lumenAccessibilityFocusAtIndex:[indexes firstIndex]];
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
+    if (i >= [images count]) return NO;
+    [self focusSlot:i];
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i {
+    if (i >= [images count]) return NO;
+    [self invoke:i context:NO];
+    return YES;
 }
 - (void)drawRect:(NSRect)rect {
     NSRectFillUsingOperation(rect, NSCompositeClear);
     NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds],.5,.5)
-                                                          xRadius:23 yRadius:23];
+                                                          xRadius:LMRadiusDock yRadius:LMRadiusDock];
     [rgba([state objectForKey:@"fill"]) setFill];
     [plate fill];
     [rgba([state objectForKey:@"border"]) setStroke];
     [plate stroke];
     if (separated) {
-        CGFloat x = NSMinX([self slot:pinned])-7.5;
-        [NSBezierPath strokeLineFromPoint:NSMakePoint(x,16) toPoint:NSMakePoint(x,size+10)];
+        CGFloat x = NSMinX([self slot:pinned])-6.5;
+        [[rgba([state objectForKey:@"ink"]) colorWithAlphaComponent:.24] setStroke];
+        [NSBezierPath strokeLineFromPoint:NSMakePoint(x,16) toPoint:NSMakePoint(x,size+8)];
     }
     if (dragging && gapIndex >= 0) {
         [[NSColor colorWithCalibratedWhite:1 alpha:.16] setFill];
@@ -237,19 +297,38 @@ typedef struct {
             slot = NSInsetRect(NSOffsetRect(slot,0,5),-2,-2);
             [[NSColor colorWithCalibratedWhite:0 alpha:.23] setFill];
             [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(slot,5,5) xRadius:15 yRadius:15] fill];
-        } else if (i == hover) {
-            [[NSColor colorWithCalibratedWhite:1 alpha:number(state, @"dark") ? .16 : .19] setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:slot xRadius:15 yRadius:15] fill];
+        } else if (i == hover || i == pressed) {
+            [[rgba([state objectForKey:@"ink"]) colorWithAlphaComponent:i == pressed ? .16 : .09] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:slot xRadius:12 yRadius:12] fill];
         }
-        CGFloat inset = (i == 0 || i == pinned-1) ? round(size*.09) : 0;
-        [[images objectAtIndex:i] drawInRect:NSInsetRect(slot,6+inset,8+inset) fromRect:NSZeroRect
+        if (focus == i) {
+            NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(slot,1,1) xRadius:12 yRadius:12];
+            [ring setLineWidth:2];
+            [rgba([state objectForKey:@"accent"]) setStroke];
+            [ring stroke];
+        }
+        NSString *key = [self keyAt:i];
+        CGFloat inset = (i == 0 || i == [images count]-1 || [key isEqual:@":more"]) ? 12 : 8;
+        if (!dragging && i == pressed && number(state, @"animate")) inset += round(size*.03);
+        [[images objectAtIndex:i] drawInRect:NSInsetRect(slot,inset,inset) fromRect:NSZeroRect
                                    operation:NSCompositeSourceOver fraction:1];
-        if (number([[state objectForKey:@"tiles"] objectAtIndex:i], @"running")) {
-            NSRect dot = NSMakeRect(NSMidX(slot)-3,NSMinY(slot),6,6);
-            [[NSColor colorWithCalibratedWhite:0 alpha:.28] setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
-            [[NSColor whiteColor] setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(dot,.6,.6)] fill];
+        NSDictionary *item = [[state objectForKey:@"tiles"] objectAtIndex:i];
+        int count = number(item, @"count");
+        if (count) {
+            BOOL active = number(item, @"active");
+            CGFloat width = active ? LMSizeDockActiveWidth : LMSizeDockOpenWidth;
+            [rgba([state objectForKey:active ? @"accent" : @"ink"]) setFill];
+            NSRectFill(NSMakeRect(NSMidX(slot)-width/2,NSMinY(slot)+2,width,LMSizeDockLineHeight));
+        }
+        if (count > 1) {
+            NSRect badge = NSMakeRect(NSMaxX(slot)-20, NSMaxY(slot)-19, 18,18);
+            [rgba([state objectForKey:@"ink"]) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:badge] fill];
+            NSString *label = count > 99 ? @"99+" : [NSString stringWithFormat:@"%d", count];
+            NSDictionary *font = shellFont(count > 99 ? 8 : 11, YES,
+                number(state, @"dark") ? [NSColor blackColor] : [NSColor whiteColor]);
+            badge.origin.x += floor((18-[label sizeWithAttributes:font].width)/2);
+            shellText(label, badge, font);
         }
     }
 }

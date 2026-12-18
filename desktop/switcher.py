@@ -1253,6 +1253,8 @@ class WindowSwitcher:
             self._hide_now()
         elif kind == 'session' and isinstance(msg.get('windows'), list):
             self._complete_snapshot(msg['windows'])
+        elif kind == 'title_menu' and hasattr(self.desktop, 'launcher'):
+            self.desktop.launcher.title_menu(msg)
         elif kind == 'windows':
             windows = msg.get('windows')
             if isinstance(windows, list):

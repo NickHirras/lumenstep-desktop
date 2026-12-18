@@ -171,6 +171,19 @@ class Menu:
         self.budget = 2048
         if self.client:
             rows = self.dbus_rows(self.client.get_root())
+            current = getattr(self.panel, 'current', None)
+            if (current and current[-1] == '/org/lumenstep/MenuBar' and self is self.panel.active
+                    and self.panel.global_menu.window_items):
+                menu = next((r for r in rows if r.get('title') == 'Window'), None)
+                windows = self.panel.global_menu.window_items(current[1])
+                if menu and windows:
+                    children = menu.setdefault('children', [])
+                    if children:
+                        children.append(dict(separator=True))
+                    for identity, title, action in windows:
+                        key = f'{self.prefix}:{identity}'
+                        children.append(dict(id=key, title=title))
+                        self.actions[key] = action
         elif self.model:
             rows = self.gtk_rows(self.model)
         else:

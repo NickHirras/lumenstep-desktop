@@ -28,8 +28,8 @@ fi
 exec 3> >(python3 /desktop/pointer.py)
 for app in SimpleAgenda AddressManager LumenCamera LumenActivity; do
     case $app in
-        SimpleAgenda) button=672; x=180; crop=190x310+111+180;;
-        AddressManager) button=736; x=808; crop=360x310+640+180;;
+        SimpleAgenda) button=688; x=180; crop=190x310+111+180;;
+        AddressManager) button=744; x=808; crop=360x310+640+180;;
         LumenCamera) title=Camera; x=931; crop=225x260+791+190;;
         LumenActivity) title='Activity Monitor'; x=931; crop=235x34+765+361;;
     esac

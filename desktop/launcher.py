@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Search, browse and pin applications in the installed session."""
+"""Shared app catalog, named window choices and GTK shell surfaces."""
 import math
+import os
+from collections import Counter
 from pathlib import Path
 import time
 import subprocess
@@ -9,59 +11,65 @@ import cairo
 from gi.repository import Gtk, Gdk, Gio, GLib, GtkLayerShell as Layer, Pango
 from catalog import Catalog, Pins
 
+GRID = ':apps'
+MORE = ':more'
 SETTINGS = 'org.lumenstep.settings.desktop'
 
 STYLE = b"""
 #finder {background:rgba(9,19,43,.36);}
-#library {background:#f5f8ff; border:1px solid white; border-radius:20px; padding:18px;}
-#library row image {color:#285997;}
-#library label {color:#202c46; font:14px Inter;}
-#library #hint {color:#566786; font-size:12px;}
-#library entry {font:18px Inter; padding:8px; border-radius:12px;}
-#library list {background:transparent;}
-#library row {padding:7px; border-radius:10px;}
-#library row:hover {background:#e9eef9;}
-#library row:selected {background:#d6e6ff;}
-#library .pin {border:none; box-shadow:none; background:transparent; border-radius:8px;}
-#library .pin:hover {background:white;}
-#library .pin label {color:#1357b5; font-size:12px;}
-#library.dark {background:#1d2638; border-color:#40516b;}
-#library.dark row image {color:#a8ccff;}
-#library.dark label {color:#edf3ff;}
-#library.dark #hint {color:#b5c4db;}
-#library.dark entry, #library.dark combobox button, #library.dark .reset {
-    background:#293449; color:#edf3ff; border-color:#455772; text-shadow:none;}
-#library.dark entry image, #library.dark entry placeholder {color:#b5c4db;}
-#library.dark entry:focus {border-color:#89b7ff;}
-#library.dark row:hover, #library.dark .pin:hover {background:#303e56;}
-#library.dark row:selected {background:#314b74;}
-#library.dark .pin label {color:#b2d3ff;}
-#library scrolledwindow, #library viewport {background:transparent;}
-#dock button.drop-slot {background:rgba(255,255,255,.19); box-shadow:inset 0 0 0 1px rgba(255,255,255,.42);}
-#dock .dock-sep {background:rgba(255,255,255,.34); min-width:1px; margin:0 5px;}
+#library {border-radius:12px; padding:15px;}
+#library entry {padding:0 10px; min-height:40px; border-radius:8px;}
+#library button {min-height:32px; padding:0 10px; border-radius:8px;}
+#library flowbox, #library scrolledwindow, #library viewport {background:transparent;}
+#library flowboxchild {padding:4px; border-radius:8px;}
+#dock button.drop-slot {background:rgba(92,138,210,.19);}
 """
 
 
-def image(icon, size):
-    widget = Gtk.Image.new_from_gicon(icon or Gio.ThemedIcon.new('application-x-executable'),
-                                     Gtk.IconSize.DIALOG)
-    widget.set_pixel_size(size)
-    return widget
+def animations():
+    return (os.getenv('LUMEN_REDUCED_MOTION', '').lower() not in ('yes', 'true', '1')
+            and Gtk.Settings.get_default().get_property('gtk-enable-animations'))
 
 
-def pick_window_to_focus(windows):
-    """Choose the best window to activate when clicking an app's dock icon."""
-    if not windows:
-        return None
-    if len(windows) == 1:
-        return windows[0]
-    for i, win in enumerate(windows):
-        if win.get('focused'):
-            return windows[(i + 1) % len(windows)]
-    for win in windows:
-        if not win.get('minimized'):
-            return win
-    return windows[0]
+def dock_layout(width, size, pins, transient):
+    """Keep fixed targets and a full-sized overflow slot on compact outputs."""
+    keys = pins + transient
+    available = max(3, (width - 24 - (12 if transient else 0)) // (size + 16))
+    shown = len(keys) if len(keys) + 2 <= available else available - 3
+    return pins[:shown], transient[:max(0, shown - len(pins))], keys[shown:]
+
+
+class WindowNames:
+    """A title is display text only. Ordinals survive focus, renames and sibling closes."""
+    def __init__(self):
+        self.ordinals = {}
+
+    def update(self, groups):
+        live = {}
+        for key, windows in groups.items():
+            ids = {(key, w['id']) for w in windows}
+            numbers = {k: self.ordinals[k] for k in ids if k in self.ordinals}
+            next_number = max(numbers.values(), default=0)
+            titles = Counter(self.title(w) for w in windows)
+            for w in windows:
+                identity = key, w['id']
+                if identity not in numbers:
+                    next_number += 1
+                    numbers[identity] = next_number
+                title = self.title(w)
+                if titles[title] > 1:
+                    output = w.get('output')
+                    if output and sum(self.title(v) == title and v.get('output') == output for v in windows) == 1:
+                        title += '  ·  ' + output
+                    else:
+                        title += '  ·  ' + str(numbers[identity])
+                w['label'] = title
+            live.update(numbers)
+        self.ordinals = live
+
+    @staticmethod
+    def title(w):
+        return ' '.join((w.get('title') or '').split()) or w.get('app_id') or 'Window'
 
 
 def group_running_windows(windows, resolver, pinned_keys, prev_order=(), *, skip_keys=()):
@@ -72,7 +80,15 @@ def group_running_windows(windows, resolver, pinned_keys, prev_order=(), *, skip
     meta_by_key = {}
     seen_order = []
 
-    for win in windows:
+    # Compositor IDs increase at creation. The feed itself is in MRU order.
+    roots = {w['id']: dict(w) for w in windows if not w.get('parent_id')}
+    for child in windows:
+        root = roots.get(child.get('parent_id'))
+        if root:
+            root['dialog'] = True
+            if child.get('focused'):
+                root['focused'] = True
+    for win in sorted(roots.values(), key=lambda w: w['id']):
         app_id = (win.get('app_id') or '').strip()
         instance = (win.get('instance') or '').strip()
         if 'lumencapture' in (app_id.casefold(), instance.casefold()):
@@ -111,17 +127,25 @@ def group_running_windows(windows, resolver, pinned_keys, prev_order=(), *, skip
     return windows_by_key, transient_order, meta_by_key
 
 
-def _draw_running_dot(ctx, width, height):
-    cx = width / 2.0
-    cy = height - 3.0
-    ctx.new_sub_path()
-    ctx.set_source_rgba(0, 0, 0, 0.28)
-    ctx.arc(cx, cy, 3.0, 0, 6.29)
+def draw_status(ctx, width, height, count, active, ink, accent):
+    if not count:
+        return
+    line = 24 if active else 16
+    ctx.set_source_rgb(*(c/255 for c in (accent if active else ink)))
+    ctx.rectangle((width-line)/2, height-4, line, 2)
     ctx.fill()
-    ctx.new_sub_path()
-    ctx.set_source_rgb(1, 1, 1)
-    ctx.arc(cx, cy, 2.4, 0, 6.29)
-    ctx.fill()
+    if count > 1:
+        text = str(count) if count <= 99 else '99+'
+        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        ctx.set_font_size(11)
+        x, y, w, h, *_ = ctx.text_extents(text)
+        cx, cy = width-11, 10
+        ctx.set_source_rgb(*(c/255 for c in ink))
+        ctx.arc(cx, cy, max(9, w/2+2), 0, math.tau)
+        ctx.fill()
+        ctx.set_source_rgb(*([1 if sum(ink)<384 else 0]*3))
+        ctx.move_to(cx-w/2-x, cy-h/2-y)
+        ctx.show_text(text)
 
 
 class PinnedApps(Gtk.Box):
@@ -148,7 +172,7 @@ class PinnedApps(Gtk.Box):
         button.connect('drag-end', self.reset)
 
     def lift(self, button, context):
-        # Use the button's actual artwork (including the running dot) at
+        # Use the button's actual artwork (including the running mark) at
         # dock scale. Keep its center under the pointer as the slot moves.
         child = button.get_child()
         width, height = child.get_allocated_width(), child.get_allocated_height()
@@ -207,7 +231,7 @@ class PinnedApps(Gtk.Box):
         before = {child: i for i, child in enumerate(self.get_children())}
         self.reorder_child(source, index)
         self.drift.pop(source.key, None)
-        if self.get_settings().get_property('gtk-enable-animations'):
+        if animations():
             for i, child in enumerate(self.get_children()):
                 if child != source and i != before[child]:
                     x, velocity = self.drift.get(child.key, (0, 0))
@@ -250,11 +274,21 @@ class PinnedApps(Gtk.Box):
 
 
 class Launcher:
-    def __init__(self, desktop, surface, out, defaults, native):
+    def __init__(self, desktop, surface, out, defaults, native, programs=None):
+        self.surface = surface
         self.desktop = desktop
         self.native = native
-        self.catalog = Catalog()
-        self.pins = Pins(k for k in defaults if k in self.catalog.apps)
+        self.programs = programs
+        fixtures = None
+        if programs is not None:
+            fixtures = {k: (name, programs[name][0]) for k, name in native.items()}
+            fixtures[SETTINGS] = ('System Settings', 'LumenSettings')
+        self.catalog = Catalog(fixtures)
+        self.pins = Pins((k for k in defaults if k in self.catalog.apps), persistent=programs is None)
+        self.names = WindowNames()
+        desktop.global_menu.window_items = self.app_windows
+        self.menu = None
+        self.columns = 5
         self._live_windows = []
         self._windows_by_key = {}
         self._transient_order = []
@@ -289,7 +323,12 @@ class Launcher:
         self.scroll = Gtk.ScrolledWindow()
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.box.add(self.scroll)
-        self.rows = Gtk.ListBox()
+        self.rows = Gtk.FlowBox(homogeneous=True, column_spacing=4, row_spacing=4)
+        self.rows.set_activate_on_single_click(True)
+        self.rows.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.rows.connect('selected-children-changed', self.selection_changed)
+        self.rows.connect('child-activated', lambda _, row: self.open_result(row.key))
+        self.scroll.add(self.rows)
         empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                         halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         empty.add(Gtk.Label(label='No matching apps'))
@@ -298,12 +337,20 @@ class Launcher:
         reset.connect('clicked', self.reset_search)
         empty.add(reset)
         empty.show_all()
-        self.rows.set_placeholder(empty)
-        self.rows.connect('row-activated', lambda _, row: self.launch(row.key))
-        self.scroll.add(self.rows)
-        self.hint = Gtk.Label()
+        self.empty = empty
+        self.box.add(empty)
+        footer = Gtk.Box(spacing=8)
+        self.hint = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.hint.set_name('hint')
-        self.box.add(self.hint)
+        footer.pack_start(self.hint, True, True, 0)
+        self.pin = Gtk.Button()
+        self.pin.set_tooltip_text('Ctrl+P to pin or unpin. Ctrl+Shift+Left or Right to move a pin.')
+        self.pin.connect('clicked', lambda *_: self.toggle_pin())
+        footer.add(self.pin)
+        self.box.add(footer)
+        self.focus_request = out / 'focus-dock'
+        self.focus_monitor = Gio.File.new_for_path(str(self.focus_request)).monitor_file(Gio.FileMonitorFlags.NONE, None)
+        self.focus_monitor.connect('changed', self.focus_requested)
         self.request = out / 'show-apps'
         self.monitor = Gio.File.new_for_path(str(self.request)).monitor_file(Gio.FileMonitorFlags.NONE, None)
         self.monitor.connect('changed', self.requested)
@@ -311,11 +358,11 @@ class Launcher:
         self.settings_monitor = Gio.File.new_for_path(str(self.settings_request)).monitor_file(
             Gio.FileMonitorFlags.NONE, None)
         self.settings_monitor.connect('changed', self.open_settings)
-        self.changes = Gio.AppInfoMonitor.get()
-        self.changes.connect('changed', self.refresh)
-        self.catalog.tree.connect('changed', self.refresh)
-        if getattr(self.desktop, 'switcher', None) is not None:
-            self.desktop.switcher.add_windows_listener(self.update_windows)
+        if programs is None:
+            self.changes = Gio.AppInfoMonitor.get()
+            self.changes.connect('changed', self.refresh)
+            self.catalog.tree.connect('changed', self.refresh)
+        self.desktop.switcher.add_windows_listener(self.update_windows)
 
     def open_settings(self, *_):
         if self.settings_request.exists():
@@ -336,8 +383,7 @@ class Launcher:
     def refresh(self, *_):
         self.catalog = Catalog()
         self.catalog.tree.connect('changed', self.refresh)
-        if getattr(self.desktop, 'switcher', None) is not None:
-            self.desktop.switcher.resolver.clear_cache()
+        self.desktop.switcher.resolver.clear_cache()
         if self.desktop.layers:
             self.desktop.layers.launcher.refresh()
         self._sync_windows(rebuild=True)
@@ -352,21 +398,22 @@ class Launcher:
         return [k for k in self.pins.order if k in self.catalog.apps and k != SETTINGS]
 
     def _sync_windows(self, *, rebuild: bool):
-        resolver = getattr(getattr(self.desktop, 'switcher', None), 'resolver', None)
         keys = self._pinned_keys()
-        if resolver is not None:
-            old_running = set(self._windows_by_key)
-            self._windows_by_key, self._transient_order, self._transient_meta = group_running_windows(
-                self._live_windows, resolver, keys, self._transient_order, skip_keys=(SETTINGS,)
-            )
-            new_running = set(self._windows_by_key)
-        else:
-            old_running = set()
-            new_running = set()
-            self._windows_by_key = {}
-            self._transient_order = []
-            self._transient_meta = {}
-
+        old_running = self._windows_by_key
+        self._windows_by_key, self._transient_order, self._transient_meta = group_running_windows(
+            self._live_windows, self.desktop.switcher.resolver, keys, self._transient_order, skip_keys=(SETTINGS,)
+        )
+        self.names.update(self._windows_by_key)
+        new_running = self._windows_by_key
+        owner = next((win['id'] for key, windows in new_running.items() if key in self.native
+                      and len(windows) > 1 for win in windows if win.get('focused')), 0)
+        self.desktop.switcher.send_command(f'title_owner {owner}')
+        if self.desktop.layers and old_running != new_running:
+            self.desktop.layers.panel.changed()
+        if self.menu:
+            self.refresh_menu()
+        if self.desktop.layers:
+            self.desktop.layers.launcher.refresh_menu()
         sig = (
             tuple(keys),
             tuple(
@@ -385,9 +432,12 @@ class Launcher:
             self.dock()
             return
 
-        changed = old_running ^ new_running
-        for key in changed:
-            self.desktop.redraw_app(key)
+        for key in old_running.keys() | new_running.keys():
+            if old_running.get(key) != new_running.get(key):
+                self.desktop.redraw_app(key)
+                for view in self.desktop.views.values():
+                    if key in view.buttons:
+                        self.name_button(view.buttons[key].get_parent(), key)
 
     def dismiss(self, _, event):
         rect = self.box.get_allocation()
@@ -406,27 +456,56 @@ class Launcher:
         self.search.set_text('')
         self.search.grab_focus()
 
-    def toggle(self, *_, target=None):
+    def active_output(self):
+        return next((w['output'] for w in self._live_windows if w.get('focused') and w.get('output')), None)
+
+    def target(self):
+        return self.desktop.monitor_for_output(self.active_output()) or next(iter(self.desktop.views), None)
+
+    def release_dock(self):
+        for view in self.desktop.views.values():
+            if Layer.get_keyboard_mode(view.dock) == Layer.KeyboardMode.EXCLUSIVE:
+                Layer.set_keyboard_mode(view.dock, Layer.KeyboardMode.NONE)
+
+    def focus_requested(self, *_):
+        if not self.focus_request.exists():
+            return
+        self.focus_request.unlink(missing_ok=True)
+        self.close_menu()
         if self.desktop.layers:
-            return self.desktop.layers.launcher.toggle()
+            layers = self.desktop.layers
+            layers.send('dockFocus', output=self.active_output() or next(iter(layers.sizes), None))
+        elif (view := self.desktop.views.get(self.target())):
+            self.window.hide()
+            self.release_dock()
+            Layer.set_keyboard_mode(view.dock, Layer.KeyboardMode.EXCLUSIVE)
+            view.buttons[GRID].get_parent().grab_focus()
+
+    def toggle(self, *_, target=None):
+        self.close_menu()
+        if self.desktop.layers:
+            return self.desktop.layers.launcher.toggle(self.active_output())
+        self.release_dock()
         if self.window.get_visible():
             self.window.hide()
             return
-        style = self.box.get_style_context()
-        if self.desktop.settings.appearance.effective_scheme() == 'dark':
-            style.add_class('dark')
-        else:
-            style.remove_class('dark')
-        if target is None:
-            target = next(iter(self.desktop.views), None)
+        target = target or self.target()
         if target is None:
             return
         Layer.set_monitor(self.window, target)
         monitor = target.get_geometry()
-        self.scroll.set_size_request(min(540, monitor.width - 80), min(390, monitor.height - 210))
+        self.columns = max(2, min(5, (monitor.width-64)//124))
+        self.rows.set_min_children_per_line(self.columns)
+        self.rows.set_max_children_per_line(self.columns)
+        width = min(self.columns*128, monitor.width-64)
+        height = max(96, min(4, (monitor.height-180)//100)*100-4)
+        self.scroll.set_size_request(width, height)
+        self.empty.set_size_request(width, height)
+        self.search.set_width_chars(6)
+        self.search.set_max_width_chars(24)
         self.search.set_text('')
-        self.filters()
         self.window.show_all()
+        self.filters()
         self.search.grab_focus()
 
     def render(self, *_):
@@ -435,42 +514,57 @@ class Launcher:
         for row in self.rows.get_children():
             row.destroy()
         group = self.categories.get_active_text() if self.categories.get_active() else None
-        for key in self.catalog.search(self.search.get_text(), group):
-            app = self.catalog.apps[key]
-            row = Gtk.ListBoxRow()
+        keys = self.catalog.search(self.search.get_text(), group)
+        for key in keys:
+            row = Gtk.FlowBoxChild()
             row.key = key
-            line = Gtk.Box(spacing=12)
-            line.add(image(app.get_icon(), 34))
-            name = Gtk.Label(label=app.get_display_name(), xalign=0)
-            name.set_ellipsize(Pango.EllipsizeMode.END)
-            name.set_tooltip_text(app.get_description() or key)
-            line.pack_start(name, True, True, 0)
-            if key == SETTINGS:
-                line.add(Gtk.Label(label='On Dock'))
-            else:
-                pin = Gtk.Button(label=self.pin_label(key))
-                row.pin = pin
-                pin.get_style_context().add_class('pin')
-                pin.connect('clicked', lambda button, k=key: self.change(k, button=button))
-                line.add(pin)
-            row.add(line)
+            row.set_size_request(-1, 96)
+            title = self.title(key)
+            stack = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
+            stack.add(Gtk.Image.new_from_surface(self.art(key, 44, self.window.get_scale_factor())))
+            name = Gtk.Label(label=title, ellipsize=Pango.EllipsizeMode.END)
+            name.set_max_width_chars(1)
+            stack.add(name)
+            row.add(stack)
+            row.set_tooltip_text(title)
+            row.get_accessible().set_name(title)
             self.rows.add(row)
         self.rows.show_all()
+        self.scroll.set_visible(bool(keys))
+        self.empty.set_visible(not keys)
         self.select(0)
-        self.hint.set_text('↑ ↓  Select     Enter  Open     Ctrl + P  Pin / unpin     Esc  Close'
-                           if self.rows.get_selected_row() else 'Try a different search or category     Esc  Close')
+        self.selection_changed()
         self.scroll.get_vadjustment().set_value(0)
 
-    def select(self, index):
-        row = self.rows.get_row_at_index(index)
+    def selected(self):
+        return next(iter(self.rows.get_selected_children()), None)
+
+    def selection_changed(self, *_):
+        row = self.selected()
+        self.pin.set_visible(bool(row))
         if row:
-            self.rows.select_row(row)
+            self.pin.set_sensitive(row.key != SETTINGS)
+            self.pin.set_label('On Dock' if row.key == SETTINGS else self.pin_label(row.key))
+        self.hint.set_text('Arrows  Select     Enter  Open     Ctrl+P  Pin     Esc  Close'
+                           if row else 'Try another search or category')
+
+    def select(self, index):
+        row = self.rows.get_child_at_index(max(0, index))
+        if row:
+            self.rows.select_child(row)
             rect = row.get_allocation()
             self.scroll.get_vadjustment().clamp_page(rect.y, rect.y + rect.height)
 
+    def toggle_pin(self):
+        row = self.selected()
+        if row and row.key != SETTINGS:
+            self.change(row.key)
+            self.selection_changed()
+            self.search.grab_focus()
+
     def key(self, _, event):
         key = event.keyval
-        row = self.rows.get_selected_row()
+        row = self.selected()
         ctrl = event.state & Gdk.ModifierType.CONTROL_MASK
         if key == Gdk.KEY_Escape:
             self.window.hide()
@@ -485,23 +579,31 @@ class Launcher:
             else:
                 index = self.categories.get_active() + direction
                 self.categories.set_active(index % (1 + len(self.catalog.groups)))
-        elif row and row.key != SETTINGS and ctrl and key == Gdk.KEY_p:
-            self.change(row.key, button=row.pin)
-        elif self.search.has_focus() and row and key in (Gdk.KEY_Up, Gdk.KEY_Down):
-            self.select(row.get_index() + (1 if key == Gdk.KEY_Down else -1))
-        elif self.search.has_focus() and row and key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-            self.launch(row.key)
+        elif ctrl and key == Gdk.KEY_p:
+            self.toggle_pin()
+        elif self.search.has_focus() and row and key in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Left, Gdk.KEY_Right):
+            delta = {Gdk.KEY_Up: -self.columns, Gdk.KEY_Down: self.columns, Gdk.KEY_Left: -1, Gdk.KEY_Right: 1}
+            self.select(min(len(self.rows.get_children())-1, row.get_index() + delta[key]))
+        elif self.search.has_focus() and key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            if row:
+                self.open_result(row.key)
+            else:
+                self.reset_search()
         else:
             return False
         return True
 
+    def open_result(self, key):
+        self.window.hide()
+        self.activate_app(key, self.desktop.views.get(Layer.get_monitor(self.window)))
+
     def builtin(self, key):
         # A user's higher-priority desktop file must always run its own Exec.
-        if key in self.native and self.catalog.apps[key].get_filename() == str(
-                Path('/usr/share/applications') / key):
+        if key in self.native and (self.programs is not None or self.catalog.apps[key].get_filename() == str(
+                Path('/usr/share/applications') / key)):
             return self.native[key]
 
-    def launch(self, key, *, new_window: bool = False):
+    def launch(self, key):
         app = self.catalog.apps.get(key)
         if app is None:
             return
@@ -510,7 +612,7 @@ class Launcher:
             if key in self.catalog.native:
                 return subprocess.Popen(['/usr/bin/lumen-gnustep', self.catalog.native[key]])
             name = self.builtin(key)
-            if name and not new_window:
+            if name:
                 return self.desktop.open(name)
             context = Gdk.Display.get_default().get_app_launch_context()
             context.set_timestamp(Gtk.get_current_event_time())
@@ -518,29 +620,28 @@ class Launcher:
         except (OSError, GLib.Error) as error:
             self.desktop.settings.error(str(error))
 
-    def activate_app(self, group_key):
-        windows = self._windows_by_key.get(group_key)
-        if windows:
-            target = pick_window_to_focus(windows)
-            if target is not None:
-                self.desktop.focus_window(target)
-                return
-        if group_key == SETTINGS:
+    def activate_app(self, key, view=None):
+        windows = self._windows_by_key.get(key, [])
+        if len(windows) > 1 and view:
+            self.popup(view, key, context=False)
+        elif windows:
+            self.desktop.switcher.focus_view(windows[0]['id'])
+        elif key == SETTINGS:
             self.desktop.settings.show()
-        elif group_key in self.catalog.apps:
-            self.launch(group_key)
+        elif key in self.catalog.apps:
+            self.launch(key)
 
     def pin_label(self, key):
         return 'Remove from Dock' if key in self.pins.order else 'Pin to Dock'
 
-    def change(self, key, target=None, button=None):
+    def change(self, key, target=None):
         try:
             self.pins.change(key, target)
         except OSError as error:
             self.desktop.settings.error(str(error))
             return False
-        if button:
-            button.set_label(self.pin_label(key))
+        if self.programs is not None:
+            self.desktop.dock_names = [self.native[k] for k in self._pinned_keys()]
         # Also called directly as a one-shot GLib idle callback. Returning
         # True would toggle the pin again on every main loop iteration.
         GLib.idle_add(self._sync_windows_idle)
@@ -549,69 +650,265 @@ class Launcher:
         self._sync_windows(rebuild=True)
         return False
 
-    def _window_menu_items(self, windows):
+    def title(self, key):
+        if key == GRID:
+            return 'All Apps'
+        if key == MORE:
+            return 'More Apps'
+        if key == SETTINGS:
+            return 'System Settings'
+        if key in self.catalog.apps:
+            return self.catalog.apps[key].get_display_name()
+        meta = self._transient_meta.get(key, {})
+        return self.desktop.switcher.resolver.display_name(
+            meta.get('app_id', ''), meta.get('title', ''), meta.get('instance', ''))
+
+    def art(self, key, size, scale):
+        resolver = self.desktop.switcher.resolver
+        if key in (GRID, MORE, SETTINGS):
+            from media_keys import _load_symbolic_surface
+            ink = self.desktop.settings.appearance.effective_palette()['fg_primary']
+            name = {GRID: 'view-app-grid-symbolic', MORE: 'view-more-horizontal-symbolic',
+                    SETTINGS: 'preferences-system-symbolic'}[key]
+            image = _load_symbolic_surface(name, size, scale, (*[c/255 for c in ink], 1))
+            if image:
+                return image
+        app = self.catalog.apps.get(key)
+        if app:
+            image = resolver._load_gicon(app.get_icon(), size, scale)
+            if image:
+                return image
+        meta = self._transient_meta.get(key, {})
+        ident = self.programs[self.native[key]][0] if self.programs and key in self.native else meta.get('app_id', key)
+        return resolver.icon_surface(ident, self.title(key), size, scale, meta.get('instance', ''))
+
+    def status(self, key):
+        windows = self._windows_by_key.get(key, ())
+        return len(windows), any(w.get('focused') for w in windows)
+
+    def name_button(self, button, key):
+        count, active = self.status(key)
+        name = self.title(key)
+        if key == GRID:
+            name += '  ·  Super'
+        if count:
+            name += f'  ·  {count} window' + ('s' if count != 1 else '')
+        if active:
+            name += ', active'
+        button.set_tooltip_text(name)
+        button.get_accessible().set_name(name)
+
+    def window_items(self, key):
         items = []
-        if len(windows) > 1:
-            for win in windows[:8]:
-                label = (win.get('title') or win.get('app_id') or 'Window').strip()
-                if len(label) > 36:
-                    label = label[:35].rstrip() + '…'
-                if win.get('minimized'):
-                    label += ' (Minimized)'
-                items.append((label, lambda w=win: self.desktop.focus_window(w)))
-        elif len(windows) == 1:
-            win = windows[0]
-            items.append(('Show' if win.get('minimized') else 'Focus',
-                          lambda w=win: self.desktop.focus_window(w)))
+        for win in self._windows_by_key.get(key, ()):
+            mark = '✓' if win.get('focused') else '−' if win.get('minimized') else '   '
+            label = win['label']
+            if win.get('minimized'):
+                label += '  (Minimized)'
+            if win.get('dialog'):
+                label += '  (Dialog)'
+            wid = win['id']
+            # Never fall back to app_id if a row disappears under the pointer.
+            items.append((f'window:{wid}', f'{mark}   {label}',
+                          lambda i=wid: self.desktop.switcher.focus_view(i)))
         return items
 
-    def menu_items(self, key):
-        windows = list(self._windows_by_key.get(key) or ())
-        choices = self._window_menu_items(windows)
-        if key != SETTINGS and key in self.catalog.apps:
-            choices.append(('New Window' if windows else 'Open',
-                            lambda: self.launch(key, new_window=bool(windows))))
-            choices.append((self.pin_label(key), lambda: self.change(key)))
+    def app_windows(self, name):
+        # The app's exported menu is never modified. These actions and
+        # titles stay inside the shell, scoped to the visible native group.
+        key = next((k for k, app in self.native.items() if app == name), None)
+        return self.window_items(key) if key else []
+
+    def title_menu(self, message):
+        owner = message['id']
+        for key, windows in self._windows_by_key.items():
+            win = next((w for w in windows if w['id'] == owner), None)
+            if not win or key not in self.native:
+                continue
+            output = win.get('output')
+            monitor = self.desktop.monitor_for_output(output) or self.target()
+            if monitor not in self.desktop.views:
+                break
+            anchor = dict(owner=owner, x=message['x'], y=message['y'])
+            if self.desktop.layers:
+                self.desktop.layers.launcher.menu(key, dict(output=output, **anchor), False)
+            else:
+                self.popup(self.desktop.views[monitor], key, False, anchor)
+            return
+        self.desktop.switcher.send_command(f'client_menu {owner}')
+
+    def menu_items(self, key, context=True, overflow=(), owner=None):
+        if key == MORE:
+            choices = []
+            for hidden in overflow:
+                rows = self.window_items(hidden)
+                if rows:
+                    choices.extend((identity, self.title(hidden) + '   ' + label, action)
+                                   for identity, label, action in rows)
+                elif hidden in self._pinned_keys():
+                    choices.append((hidden, self.title(hidden), lambda k=hidden: self.activate_app(k)))
+            return choices
+        choices = self.window_items(key)
+        if owner:
+            if not any(w['id'] == owner for w in self._windows_by_key.get(key, ())):
+                return []
+            choices.extend([
+                ('minimize', 'Minimize', lambda: self.desktop.switcher.minimize_view(owner)),
+                ('commands', 'Window Actions…', lambda: self.desktop.switcher.send_command(f'client_menu {owner}')),
+                ('close', 'Close Window', lambda: self.desktop.switcher.close_view(owner)),
+            ])
+            return choices
+        if not context:
+            return choices
+        app = self.catalog.apps.get(key)
+        windows = self._windows_by_key.get(key, ())
+        if key != SETTINGS and app:
+            if not windows:
+                choices.append(('open', 'Open', lambda: self.launch(key)))
+            elif hasattr(app, 'list_actions') and 'new-window' in app.list_actions():
+                choices.append(('new', 'New Window', lambda: app.launch_action(
+                    'new-window', Gdk.Display.get_default().get_app_launch_context())))
+            choices.append(('pin', self.pin_label(key), lambda: self.change(key)))
         if windows:
-            close_label = 'Close All' if len(windows) > 1 else 'Close'
-            choices.append((close_label, lambda: [self.desktop.close_window(w) for w in windows]))
+            ids = [w['id'] for w in windows]
+            choices.append(('close', 'Close All' if len(ids) > 1 else 'Close',
+                            lambda: [self.desktop.switcher.close_view(i) for i in ids]))
         return choices
 
-    def context(self, button, event, key):
-        if event.button == 3 and (choices := self.menu_items(key)):
-            self.desktop.show_menu(button, choices)
-            return True
-        return False
+    def close_menu(self, *_):
+        if self.menu:
+            menu, self.menu = self.menu, None
+            menu.destroy()
+        return True
 
-    def _is_running(self, group_key, builtin_name=None):
-        if self._windows_by_key.get(group_key):
-            return True
-        return bool(builtin_name and builtin_name in self.desktop.apps)
+    def refresh_menu(self):
+        menu = self.menu
+        choices = self.menu_items(*menu.request)
+        if not choices:
+            self.close_menu()
+            return
+        rows = menu.rows
+        existing = {item.identity: item for item in rows.get_children()}
+        selected = rows.get_selected_row()
+        for index, (identity, title, action) in enumerate(choices):
+            item = existing.pop(identity, None)
+            if not item:
+                item = Gtk.ListBoxRow()
+                item.identity = identity
+                label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
+                item.add(label)
+                rows.insert(item, index)
+            item.action = action
+            item.get_child().set_text(title)
+            item.get_accessible().set_name(title)
+        for item in existing.values():
+            item.destroy()
+        menu.card.set_size_request(menu.width, min(menu.limit, len(choices)*36+12))
+        menu.show_all()
+        if not selected or selected in existing.values():
+            first = rows.get_row_at_index(0)
+            rows.select_row(first)
+            first.grab_focus()
 
-    def running(self, widget, ctx, group_key, builtin_name=None):
-        if self._is_running(group_key, builtin_name):
-            _draw_running_dot(ctx, widget.get_allocated_width(), widget.get_allocated_height())
+    def popup(self, view, key, context=True, title=None):
+        self.close_menu()
+        anchor = view.buttons.get(key) or view.buttons.get(MORE) or view.buttons[GRID]
+        bounds = view.monitor.get_geometry()
+        menu = self.menu = self.surface('title-menu' if title else 'dock-menu', Layer.Layer.OVERLAY, [
+            Layer.Edge.TOP, Layer.Edge.BOTTOM, Layer.Edge.LEFT, Layer.Edge.RIGHT])
+        Layer.set_monitor(menu, view.monitor)
+        Layer.set_exclusive_zone(menu, -1)
+        Layer.set_keyboard_mode(menu, Layer.KeyboardMode.EXCLUSIVE)
+        menu.request = key, context, view.overflow, title and title['owner']
+        bottom = view.dock.get_allocated_height()+16
+        menu.width = min(360, bounds.width-24)
+        menu.limit = max(48, bounds.height-bottom-48)
+        center = ((bounds.width-view.dock.get_allocated_width())//2
+                  + anchor.translate_coordinates(view.dock, anchor.get_allocated_width()//2, 0)[0])
+        menu.card = Gtk.ScrolledWindow(halign=Gtk.Align.START, valign=Gtk.Align.END,
+                                      margin_bottom=bottom, margin_start=max(12, min(
+                                          center-menu.width//2, bounds.width-menu.width-12)))
+        if title:
+            top = max(8, min(title['y'], bounds.height-min(menu.limit, len(self.menu_items(*menu.request))*36+12)-8))
+            menu.card.set_valign(Gtk.Align.START)
+            menu.card.set_margin_bottom(0)
+            menu.card.set_margin_top(top)
+            menu.card.set_margin_start(max(8, min(title['x'], bounds.width-menu.width-8)))
+        menu.card.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        menu.card.set_name('dock-menu')
+        menu.rows = Gtk.ListBox()
+        menu.rows.set_activate_on_single_click(True)
+        menu.card.add(menu.rows)
+        background = Gtk.EventBox()
+        background.add(menu.card)
+        menu.add(background)
 
-    def _draw_fallback_icon(self, area, ctx, group_key, size):
-        meta = self._transient_meta.get(group_key) or {}
-        resolver = getattr(getattr(self.desktop, 'switcher', None), 'resolver', None)
-        if resolver is not None:
-            app_id = meta.get('app_id', '')
-            instance = meta.get('instance', '')
-            title = meta.get('title', '')
-            name = resolver.display_name(app_id, title, instance)
-            scale = area.get_scale_factor() or 1
-            surf = resolver.icon_surface(app_id, name, size, scale, instance)
-            w = area.get_allocated_width()
-            h = area.get_allocated_height()
-            x = (w - size) / 2.0
-            y = (h - size) / 2.0
-            ctx.set_source_surface(surf, x, y)
-            ctx.paint()
-        if self._is_running(group_key):
-            _draw_running_dot(ctx, area.get_allocated_width(), area.get_allocated_height())
+        def outside(_, event):
+            rect = menu.card.get_allocation()
+            if not (rect.x <= event.x < rect.x+rect.width and rect.y <= event.y < rect.y+rect.height):
+                return self.close_menu()
+            return False
+
+        def activate(_, row):
+            action = row.action
+            self.close_menu()
+            action()
+
+        def menu_key(_, event):
+            if event.keyval == Gdk.KEY_Escape:
+                return self.close_menu()
+            if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+                row = menu.rows.get_selected_row()
+                if row:
+                    activate(menu.rows, row)
+                return True
+            return False
+
+        background.connect('button-press-event', outside)
+        menu.connect('key-press-event', menu_key)
+        menu.rows.connect('row-activated', activate)
+        self.refresh_menu()
+
+    def dock_key(self, dock, event, view):
+        key = event.keyval
+        keys = list(view.buttons)
+        index = next((i for i,k in enumerate(keys) if view.buttons[k].get_parent().has_focus()), 0)
+        if key in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Home, Gdk.KEY_End):
+            pos = {Gdk.KEY_Left: index-1, Gdk.KEY_Right: index+1, Gdk.KEY_Home: 0, Gdk.KEY_End: -1}[key]
+            view.buttons[keys[pos % len(keys)]].get_parent().grab_focus()
+        elif key in (Gdk.KEY_Escape, Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space, Gdk.KEY_Menu,
+                     Gdk.KEY_Up) or (key == Gdk.KEY_F10 and event.state & Gdk.ModifierType.SHIFT_MASK):
+            if key == Gdk.KEY_Escape:
+                Layer.set_keyboard_mode(dock, Layer.KeyboardMode.NONE)
+            else:
+                self.invoke(view, keys[index], key in (Gdk.KEY_Menu, Gdk.KEY_F10, Gdk.KEY_Up))
+        else:
+            return False
+        return True
+
+    def invoke(self, view, key, context=False):
+        Layer.set_keyboard_mode(view.dock, Layer.KeyboardMode.NONE)
+        if key == GRID:
+            self.toggle(target=view.monitor)
+        elif context or key == MORE:
+            self.popup(view, key)
+        else:
+            self.activate_app(key, view)
+        return True
+
+    def draw_icon(self, area, ctx, key, size):
+        w, h = area.get_allocated_width(), area.get_allocated_height()
+        if key in (GRID, MORE, SETTINGS):
+            size -= 8
+        image = self.art(key, size, area.get_scale_factor())
+        ctx.set_source_surface(image, (w-size)/2, (h-size)/2)
+        ctx.paint()
+        palette = self.desktop.settings.appearance.effective_palette()
+        draw_status(ctx, w, h, *self.status(key), palette['fg_primary'], palette['accent_outline'])
 
     def dock(self):
+        if self.desktop.layers:
+            return self.desktop.layers.dock()
         for view in self.desktop.views.values():
             self.build_dock(view)
 
@@ -620,90 +917,50 @@ class Launcher:
             return self.desktop.layers.dock()
         dock = view.dock.get_child()
         drift = {}
+        if not hasattr(view, 'overflow'):
+            view.dock.connect('key-press-event', self.dock_key, view)
+        focused = next((k for k,a in view.buttons.items() if a.get_parent().has_focus()), GRID)
         for button in dock.get_children():
             if isinstance(button, PinnedApps):
                 drift = button.drift.copy()
             button.destroy()
         view.buttons.clear()
-        keys = self._pinned_keys()
-        transient = [k for k in self._transient_order if k in self._transient_meta and k not in keys and k != SETTINGS]
-        total_slots = max(1, len(keys) + len(transient) + 2)
-        sep_px = 12 if transient else 0
-        width = view.monitor.get_geometry().width
-        size = min(self.desktop.preferences.size, max(16, (width - 40 - sep_px) // total_slots - 14))
-
-        def add(title, icon, action, parent=dock):
+        size = self.desktop.preferences.size
+        keys, transient, view.overflow = dock_layout(view.monitor.get_geometry().width, size,
+                                                    self._pinned_keys(), self._transient_order)
+        def add(key, parent=dock):
             button = Gtk.Button()
-            button.set_tooltip_text(title)
-            button.get_accessible().set_name(title)
-            widget = image(icon, size)
-            widget.set_size_request(size, size + 16)
-            widget.set_valign(Gtk.Align.FILL)
-            button.add(widget)
-            button.connect('clicked', action)
+            self.name_button(button, key)
+            area = Gtk.DrawingArea()
+            area.set_size_request(size+16, size+16)
+            area.connect('draw', self.draw_icon, key, size)
+            button.add(area)
+            button.connect('clicked', lambda _: self.invoke(view, key))
+            button.connect('button-press-event', lambda _, e: e.button == 3 and self.invoke(view, key, True))
             parent.add(button)
+            view.buttons[key] = area
             return button
 
-        add('All Apps  ·  Super', Gio.ThemedIcon.new('view-app-grid-symbolic'),
-            lambda _: self.toggle(target=view.monitor))
+        add(GRID)
         if keys:
-            pins = PinnedApps(keys, self.change, dock.get_spacing())
+            pins = PinnedApps(keys, self.change, 0)
             dock.add(pins)
+            for key in keys:
+                pins.bind_pin(add(key, pins), key)
             pins.drift = drift
             pins.animate()
-        for key in keys:
-            app = self.catalog.apps[key]
-            icon = app.get_icon()
-            button = add(app.get_display_name(), icon, lambda _, k=key: self.activate_app(k), pins)
-            name = self.builtin(key)
-            child = button.get_child()
-            if name:
-                view.buttons[name] = child
-            view.buttons[key] = child
-            child.connect_after('draw', self.running, key, name)
-            button.connect('button-press-event', self.context, key)
-            pins.bind_pin(button, key)
-
         if transient:
             sep = Gtk.Box()
             sep.get_style_context().add_class('dock-sep')
             sep.set_valign(Gtk.Align.CENTER)
-            sep.set_size_request(1, max(12, size - 6))
+            sep.set_size_request(2, size-8)
             dock.add(sep)
-            resolver = getattr(getattr(self.desktop, 'switcher', None), 'resolver', None)
-            for group_key in transient:
-                meta = self._transient_meta[group_key]
-                app_info = meta.get('app_info')
-                gicon = app_info.get_icon() if app_info is not None else None
-                if app_info is not None and app_info.get_display_name():
-                    title = app_info.get_display_name()
-                elif resolver is not None:
-                    title = resolver.display_name(meta.get('app_id', ''), meta.get('title', ''), meta.get('instance', ''))
-                else:
-                    title = meta.get('title') or meta.get('app_id') or 'App'
-                if gicon is not None:
-                    button = add(title, gicon, lambda _, k=group_key: self.activate_app(k))
-                    child = button.get_child()
-                    child.connect_after('draw', self.running, group_key, None)
-                else:
-                    button = Gtk.Button()
-                    button.set_tooltip_text(title)
-                    button.get_accessible().set_name(title)
-                    area = Gtk.DrawingArea()
-                    area.set_size_request(size, size + 16)
-                    area.connect('draw', self._draw_fallback_icon, group_key, size)
-                    button.add(area)
-                    button.connect('clicked', lambda _, k=group_key: self.activate_app(k))
-                    dock.add(button)
-                    child = area
-                view.buttons[group_key] = child
-                button.connect('button-press-event', self.context, group_key)
-
-        settings_btn = add('System Settings', Gio.ThemedIcon.new('preferences-system-symbolic'),
-                           lambda _: self.desktop.settings.show())
-        settings_child = settings_btn.get_child()
-        view.buttons[SETTINGS] = settings_child
-        settings_child.connect_after('draw', self.running, SETTINGS, None)
-        settings_btn.connect('button-press-event', self.context, SETTINGS)
+            for key in transient:
+                add(key)
+        if view.overflow:
+            add(MORE)
+        add(SETTINGS)
         view.dock.show_all()
         view.dock.resize(1, 1)
+        if Layer.get_keyboard_mode(view.dock) == Layer.KeyboardMode.EXCLUSIVE:
+            view.buttons.get(focused, view.buttons[GRID]).get_parent().grab_focus()

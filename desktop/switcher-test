@@ -166,8 +166,8 @@ for x in range(200, 1400):
 assert changed_xs, 'Dock did not change after launching Calculator and Gemini PWA'
 left, right = min(changed_xs), max(changed_xs)
 assert right > 1070 and left < 530, f'Expected centered dock expansion for 2 transient apps, got changed span {left}..{right}'
-# Two transient 64px icons sit at the right end of the dock: Calculator is second-from-right.
-print(right - 9 - 64 - 2 - 32)
+# The two transient slots precede Settings. Calculator is third from the right.
+print(right - 4 - 2*56 - 28)
 PY
 )
 echo "Transient Calculator dock slot x=$calc_x"

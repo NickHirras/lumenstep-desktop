@@ -107,10 +107,12 @@ class NativeLayers:
                 return
             self.scales[output] = scale
             self.sizes[output] = size
+            self.dock()
             self.render(output, size)
         elif kind == 'removed':
             self.sizes.pop(message['output'], None)
             self.scales.pop(message['output'], None)
+            self.dock()
         elif kind in ('activate', 'reorder') or kind.startswith('launcher'):
             self.launcher.dispatch(message)
 

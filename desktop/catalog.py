@@ -7,8 +7,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import gi
-gi.require_version('GMenu', '3.0')
-from gi.repository import Gio, GLib, GMenu
+from gi.repository import Gio, GLib
 
 
 # Only handle Debian entries we tested. Local overrides keep their own Exec.
@@ -38,6 +37,7 @@ def native_entries(apps):
 
 
 def menu_items(directory, category=None):
+    from gi.repository import GMenu
     iterator = directory.iter()
     kind = GMenu.TreeItemType
     while (item := iterator.next()) != kind.INVALID:
@@ -59,7 +59,28 @@ def menu_items(directory, category=None):
 
 
 class Catalog:
-    def __init__(self):
+    def __init__(self, fixtures=None):
+        if fixtures is not None:
+            # The offline image has no XDG applications menu. Never import
+            # host entries or launch a fixture through an arbitrary Exec.
+            self.native = {}
+            self.apps = {}
+            for key, (name, ident) in fixtures.items():
+                entry = GLib.KeyFile()
+                for field, value in [('Name', name), ('StartupWMClass', ident), ('Type', 'Application'),
+                                     ('Exec', '/bin/false')]:
+                    entry.set_string('Desktop Entry', field, value)
+                self.apps[key] = Gio.DesktopAppInfo.new_from_keyfile(entry)
+            self.terms = {key: f'{name} {ident} {key}'.casefold() for key, (name, ident) in fixtures.items()}
+            self.groups = {}
+            for key, (name, _) in fixtures.items():
+                category = ('Development' if name in ('ProjectCenter', 'Gorm', 'Terminal', 'Controls')
+                            else 'Office' if name in ('Editor', 'Calendar', 'Contacts', 'Mail', 'Reader')
+                            else 'Utilities')
+                self.groups.setdefault(category, set()).add(key)
+            return
+        gi.require_version('GMenu', '3.0')
+        from gi.repository import GMenu
         self.apps = {}
         self.groups = {}
         prefix = os.getenv('XDG_MENU_PREFIX', 'lumenstep-')
@@ -93,15 +114,18 @@ class Catalog:
             # Prefer visible matches over hidden fields such as a web app's browser ID.
             missing = sum(word not in name for word in words)
             word_starts = sum(prefix.search(name) is not None for prefix in prefixes)
-            return name != phrase, not name.startswith(phrase), missing, -word_starts, name, key
+            return name != phrase, not name.startswith(phrase), missing, -word_starts, GLib.utf8_collate_key(name, -1), key
 
         return sorted((key for key in keys if all(w in self.terms[key] for w in words)), key=rank)
 
 
 class Pins:
-    def __init__(self, defaults):
+    def __init__(self, defaults, *, persistent=True):
         self.path = Path(GLib.get_user_config_dir()) / 'lumenstep/dock.json'
         self.order = list(defaults)
+        if not persistent:
+            self.path = None
+            return
         try:
             data = json.loads(self.path.read_text())
             if isinstance(data, list) and all(isinstance(k, str) for k in data):
@@ -121,6 +145,9 @@ class Pins:
             order.remove(key)
         else:
             order.append(key)
+        if not self.path:
+            self.order = order
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile('w', dir=self.path.parent, delete=False) as tmp:
             try:

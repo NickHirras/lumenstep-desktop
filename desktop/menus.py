@@ -13,6 +13,7 @@ from native_panel import is_application_menu
 class GlobalMenu:
     def __init__(self, names, resolver=None):
         self.views = []
+        self.window_items = None
         self.names = names
         self.resolver = resolver
         self.x = None
@@ -115,6 +116,7 @@ class GlobalMenu:
 
     def attach(self, box):
         view = MenuView(box, self.bus)
+        view.owner = self
         self.views.append(view)
         def detach(*_):
             self.views.remove(view)
@@ -209,12 +211,34 @@ class MenuView:
                 item.set_label(name)
                 item.set_name('active-app')
                 self.label('')
+            submenu = item.get_submenu()
+            if (self.current[-1] == '/org/lumenstep/MenuBar' and submenu
+                    and (item.get_label() or '').replace('_', '') == 'Window'
+                    and not hasattr(submenu, 'lumen_rows')):
+                submenu.lumen_rows = []
+                submenu.connect('show', self.append_windows)
             item.set_reserve_indicator(False)
             self.bar.append(item)
             item.show()
         if 'LUMEN_SESSION_TEST' in os.environ:
             print('Menu items', name, [item.get_label() for item in items])
         return False
+
+    def append_windows(self, menu):
+        for row in menu.lumen_rows:
+            row.destroy()
+        menu.lumen_rows = []
+        if self.current and self.owner.window_items:
+            choices = self.owner.window_items(self.current[1])
+            if choices:
+                menu.lumen_rows.append(Gtk.SeparatorMenuItem())
+            for _, title, action in choices:
+                row = Gtk.MenuItem(label=title)
+                row.connect('activate', lambda _, fn=action: fn())
+                menu.lumen_rows.append(row)
+            for row in menu.lumen_rows:
+                menu.append(row)
+                row.show()
 
     def gtk_model(self, bus, path, app_menu, app, window):
         model = Gio.Menu()
