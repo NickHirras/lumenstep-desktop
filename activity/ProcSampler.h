@@ -96,6 +96,26 @@ typedef struct {
     unsigned long long steal;
 } LACpuTicks;
 
+// One DRM card. Missing measurements are NAN, including gaps during suspend.
+@interface LAGPU : NSObject {
+    NSString *name, *model;
+    unsigned long long deviceInode;
+    BOOL suspended;
+    double utilization, vramPercent;
+    unsigned long long vramUsed, vramTotal;
+    double histBusy[LA_HISTORY_MAX], histVRAM[LA_HISTORY_MAX];
+}
+- (NSString *)name;
+- (NSString *)model;
+- (BOOL)suspended;
+- (double)utilization;
+- (double)vramPercent;
+- (unsigned long long)vramUsed;
+- (unsigned long long)vramTotal;
+- (const double *)historyUtilization;
+- (const double *)historyVRAM;
+@end
+
 @interface LAProcSampler : NSObject {
     BOOL hasPreviousSample, available;
     LACpuTicks prevTotalTicks;
@@ -154,7 +174,7 @@ typedef struct {
     double histSwapPct[LA_HISTORY_MAX];
     NSUInteger historyCount;
 
-    NSArray *processes;
+    NSArray *processes, *gpus;
 }
 
 + (NSString *)formatBytes:(unsigned long long)bytes;
@@ -209,6 +229,7 @@ typedef struct {
 - (const double *)historyMemPercent;
 - (const double *)historySwapPercent;
 
+- (NSArray *)gpus;
 - (NSArray *)processes;
 - (NSArray *)filteredProcessesWithScope:(LAProcessScope)scope
                                   query:(NSString *)query

@@ -409,6 +409,8 @@ enum { ColumnCount = 7 };
     inspector = [[[LAInspector alloc] initWithFrame:NSZeroRect] autorelease];
     inspectorScroll = [self scroll:inspector];
     resources = [[[LAStats alloc] initWithFrame:NSZeroRect] autorelease];
+    // Resources must accept keyboard focus before the first sample arrives.
+    [resources update:nil scale:scale expanded:YES];
     resourcesScroll = [self scroll:resources];
     copyInfo = [self button:@"Copy Info" action:@selector(copyInfo:) tag:0];
     quit = [self button:@"Quit…" action:@selector(signal:) tag:SIGTERM];

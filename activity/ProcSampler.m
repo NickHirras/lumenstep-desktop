@@ -6,6 +6,8 @@
 #include <signal.h>
 #include <dirent.h>
 #include <limits.h>
+#include <math.h>
+#include <sys/stat.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,9 +30,9 @@ static BOOL parseCpuLine(const char *line, LACpuTicks *out) {
     return n >= 4;
 }
 
-static void pushHistory(double *arr, NSUInteger *countRef, double val) {
-    if (*countRef < LA_HISTORY_MAX) {
-        arr[*countRef] = val;
+static void pushHistory(double *arr, NSUInteger count, double val) {
+    if (count < LA_HISTORY_MAX) {
+        arr[count] = val;
     } else {
         memmove(arr, arr + 1, sizeof(double) * (LA_HISTORY_MAX - 1));
         arr[LA_HISTORY_MAX - 1] = val;
@@ -261,9 +263,119 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
 
 @end
 
+// Sysfs attributes are short lines. Their reported file size need not match
+// the data returned by read().
+static NSString *attribute(NSString *device, NSString *key) {
+    FILE *file = fopen([[device stringByAppendingPathComponent:key] fileSystemRepresentation],"r");
+    if (!file) return nil;
+    char line[512];
+    NSString *value = fgets(line,sizeof(line),file) ? [NSString stringWithUTF8String:line] : nil;
+    fclose(file);
+    return [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+static BOOL counter(NSString *device, NSString *key, unsigned long long *value) {
+    const char *text = [attribute(device,key) UTF8String];
+    if (!text || !isdigit((unsigned char)*text)) return NO;
+    char *end;
+    errno = 0;
+    unsigned long long number = strtoull(text,&end,10);
+    if (errno || *end) return NO;
+    *value = number;
+    return YES;
+}
+
+// Look up the PCI family once per device when Debian's optional pci.ids is
+// installed. A device ID can cover several models, so keep the full name.
+static NSString *gpuModel(NSString *device) {
+    NSString *product = attribute(device,@"product_name");
+    if ([product length]) return product;
+    NSString *vendor = attribute(device,@"vendor"), *chip = attribute(device,@"device");
+    if ([vendor length]!=6 || [chip length]!=6 ||
+        ![vendor hasPrefix:@"0x"] || ![chip hasPrefix:@"0x"]) return nil;
+    NSString *vendorID = [vendor substringFromIndex:2], *chipID = [chip substringFromIndex:2];
+    FILE *file = fopen("/usr/share/misc/pci.ids","r");
+    if (file) {
+        BOOL match = NO;
+        char line[512];
+        while (fgets(line,sizeof(line),file)) {
+            if (isxdigit((unsigned char)line[0])) {
+                if (match) break;
+                match = !strncasecmp(line,[vendorID UTF8String],4);
+            } else if (match && line[0]=='\t' && !strncasecmp(line+1,[chipID UTF8String],4)) {
+                product = [[NSString stringWithUTF8String:line+5]
+                    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                break;
+            }
+        }
+        fclose(file);
+    }
+    return [product length] ? product : [NSString stringWithFormat:@"PCI %@:%@",vendorID,chipID];
+}
+
+@implementation LAGPU
++ (NSArray *)sampleCards:(NSArray *)previous historyCount:(NSUInteger)count append:(BOOL)append {
+    NSFileManager *files = [NSFileManager defaultManager];
+    NSString *root = @"/sys/class/drm";
+    NSArray *entries = [files contentsOfDirectoryAtPath:root error:NULL];
+    NSMutableArray *cards = [NSMutableArray array];
+    for (NSString *entry in [entries sortedArrayUsingSelector:@selector(compare:)]) {
+        const char *node = [entry UTF8String];
+        if (strncmp(node,"card",4) || !node[4] || strspn(node+4,"0123456789")!=strlen(node+4)) continue;
+        NSString *device = [[root stringByAppendingPathComponent:entry] stringByAppendingPathComponent:@"device"];
+        struct stat info;
+        if (stat([device fileSystemRepresentation],&info)) continue;
+        if (![files fileExistsAtPath:[device stringByAppendingPathComponent:@"gpu_busy_percent"]] &&
+            ![files fileExistsAtPath:[device stringByAppendingPathComponent:@"mem_info_vram_used"]]) continue;
+
+        LAGPU *gpu = [[[LAGPU alloc] init] autorelease];
+        gpu->deviceInode = info.st_ino;
+        // A newly attached device can reuse a card number. Only inherit
+        // readings from the same kernel device, padding earlier slots with gaps.
+        LAGPU *old = nil;
+        for (LAGPU *candidate in previous)
+            if (candidate->deviceInode == gpu->deviceInode) { old = candidate; break; }
+        for (NSUInteger i=0; i<count; i++) {
+            gpu->histBusy[i] = old ? old->histBusy[i] : NAN;
+            gpu->histVRAM[i] = old ? old->histVRAM[i] : NAN;
+        }
+        gpu->name = [[NSString alloc] initWithFormat:@"GPU %s",node+4];
+        gpu->model = [(old ? old->model : gpuModel(device)) retain];
+
+        // Reading a busy counter can wake a runtime-suspended discrete GPU.
+        NSString *state = attribute(device,@"power/runtime_status");
+        gpu->suspended = [state isEqual:@"suspended"] || [state isEqual:@"suspending"];
+        gpu->utilization = gpu->vramPercent = NAN;
+        if (!gpu->suspended && ![state isEqual:@"resuming"]) {
+            unsigned long long busy;
+            if (counter(device,@"gpu_busy_percent",&busy) && busy <= 100) gpu->utilization = busy;
+            if (counter(device,@"mem_info_vram_total",&gpu->vramTotal) && gpu->vramTotal &&
+                counter(device,@"mem_info_vram_used",&gpu->vramUsed) && gpu->vramUsed <= gpu->vramTotal)
+                gpu->vramPercent = 100.0*gpu->vramUsed/gpu->vramTotal;
+        }
+        if (append) {
+            pushHistory(gpu->histBusy,count,gpu->utilization);
+            pushHistory(gpu->histVRAM,count,gpu->vramPercent);
+        }
+        [cards addObject:gpu];
+    }
+    return cards;
+}
+- (void)dealloc { [name release]; [model release]; [super dealloc]; }
+- (NSString *)name { return name; }
+- (NSString *)model { return model; }
+- (BOOL)suspended { return suspended; }
+- (double)utilization { return utilization; }
+- (double)vramPercent { return vramPercent; }
+- (unsigned long long)vramUsed { return vramUsed; }
+- (unsigned long long)vramTotal { return vramTotal; }
+- (const double *)historyUtilization { return histBusy; }
+- (const double *)historyVRAM { return histVRAM; }
+@end
+
 @interface LAProcSampler ()
 - (void)ensureCoreBuffers:(NSUInteger)needed;
-- (void)sampleNow;
+- (void)sampleNow:(LAProcSampler *)previous;
 @end
 
 @implementation LAProcSampler
@@ -373,7 +485,7 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
             histSwapPct[i] = previous->histSwapPct[i];
         }
     } else [self readStaticSystemInfo];
-    [self sampleNow];
+    [self sampleNow:previous];
     return self;
 }
 
@@ -385,6 +497,7 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
     [cpuModel release];
     [kernelRelease release];
     [hostname release];
+    [gpus release];
     [processes release];
     [super dealloc];
 }
@@ -700,20 +813,22 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
     totalThreads = nThreads;
 }
 
-- (void)sampleNow {
+- (void)sampleNow:(LAProcSampler *)previous {
     unsigned long long deltaTotal = [self sampleCPU];
     [self sampleMemory];
     [self sampleLoadAndUptime];
     [self sampleProcessesWithTotalCpuDelta:deltaTotal];
 
     available = available && memTotalBytes && totalProcesses;
-    if (hasPreviousSample && deltaTotal) {
-        pushHistory(histCpuUser, &historyCount, cpuUserPercent);
-        pushHistory(histCpuSys, &historyCount, cpuSystemPercent);
-        pushHistory(histCpuIO, &historyCount, cpuIOWaitPercent);
-        pushHistory(histCpuTotal, &historyCount, cpuTotalPercent);
-        pushHistory(histMemPct, &historyCount, memUsedPercent);
-        pushHistory(histSwapPct, &historyCount, swapUsedPercent);
+    BOOL append = hasPreviousSample && deltaTotal;
+    gpus = [[LAGPU sampleCards:[previous gpus] historyCount:historyCount append:append] copy];
+    if (append) {
+        pushHistory(histCpuUser, historyCount, cpuUserPercent);
+        pushHistory(histCpuSys, historyCount, cpuSystemPercent);
+        pushHistory(histCpuIO, historyCount, cpuIOWaitPercent);
+        pushHistory(histCpuTotal, historyCount, cpuTotalPercent);
+        pushHistory(histMemPct, historyCount, memUsedPercent);
+        pushHistory(histSwapPct, historyCount, swapUsedPercent);
         if (historyCount < LA_HISTORY_MAX) historyCount++;
     }
     hasPreviousSample = YES;
@@ -829,6 +944,7 @@ nonVoluntarySwitches:nonvol] autorelease];
 - (NSUInteger)sleepingProcesses { return sleepingProcesses; }
 - (NSUInteger)totalThreads { return totalThreads; }
 
+- (NSArray *)gpus { return gpus; }
 - (NSUInteger)historyCount { return historyCount; }
 - (const double *)historyCpuUser { return histCpuUser; }
 - (const double *)historyCpuSys { return histCpuSys; }

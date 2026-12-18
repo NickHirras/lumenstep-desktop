@@ -9,7 +9,11 @@ if [[ ${1:-} != session ]]; then
     mkdir -p "$out"
     rm -f "$out/passed"
     test -f build/Lumen.theme/Lumen || { echo "Build Lumen.theme first" >&2; exit 1; }
+    drm=$(mktemp -d)
+    trap 'rm -rf "$drm"' EXIT
+    mkdir -p "$drm"/{card0,card1,card0-DP-1,renderD128,replacement}/device/power
     nice -n 15 podman run --pull=never --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -v "$drm:/sys/class/drm:ro" -v "$drm:/tmp/drm" \
         --security-opt mask=/usr/bin/Xwayland \
         -e HOME=/home/lumen -e LUMEN_NATIVE=1 -e LUMEN_DESKTOP=1 -e XDG_RUNTIME_DIR=/tmp/runtime \
         -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
@@ -20,6 +24,14 @@ if [[ ${1:-} != session ]]; then
         bash activity/build.sh
         gcc $(gnustep-config --objc-flags) -std=gnu11 -o /tmp/activity-tests activity/{tests,ProcSampler}.m $(gnustep-config --gui-libs)
         /tmp/activity-tests
+        echo 61 >/tmp/drm/card0/device/gpu_busy_percent
+        echo 42 >/tmp/drm/card1/device/gpu_busy_percent
+        echo 1073741824 >/tmp/drm/card0/device/mem_info_vram_used
+        echo 4294967296 >/tmp/drm/card0/device/mem_info_vram_total
+        echo "AMD Radeon RX 6500M" >/tmp/drm/card0/device/product_name
+        echo "AMD Radeon 680M" >/tmp/drm/card1/device/product_name
+        echo 536870912 >/tmp/drm/card1/device/mem_info_vram_total
+        echo 335544320 >/tmp/drm/card1/device/mem_info_vram_used
         mkdir -m700 "$XDG_RUNTIME_DIR"
         mkdir -p "$HOME/GNUstep/Library"
         python3 /desktop/decorations.py
@@ -188,7 +200,9 @@ grep -q 'Select a process first' tree-empty
 ! grep -q '^list item' tree-empty || exit 1
 wtype -k Escape -s 350
 shortcut r
-shortcut 3
+click 500 226 .4
+probe tree-resources
+grep -q 'GPU 0 .*Utilization 61.0%, VRAM 1.00 GiB of 4.00 GiB.*GPU 1 .*Utilization 42.0%' tree-resources
 shot resources
 echo "dark 4263eb 1" > "$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .55
@@ -199,10 +213,15 @@ grep -q "label Last .*samples" tree-dark
 # the pause. Check the status exposed by the running application.
 shortcut p
 probe tree-paused
+echo 0 >/tmp/drm/card0/device/gpu_busy_percent
 sleep .6
 probe tree-held
 grep '^label Paused .*Last .*samples' tree-paused > paused-label
 grep -Fx -f paused-label tree-held
+grep -q 'GPU 0 .*Utilization 61.0%' tree-held
+shortcut r
+probe tree-manual
+grep -q 'GPU 0 .*Utilization 0.0%' tree-manual
 shortcut p
 probe tree-resumed
 python3 - <<'PYTEST'
@@ -230,10 +249,29 @@ grim -g '100,100 320x540' compact-detail.png
 wtype -k Escape -s 250
 probe tree-back
 grep -q "^list item .*SELECTED FOCUSED" tree-back
+shortcut 3
+wtype -k Home -k Page_Down -k Down -k Down -s 450
+grim -g '100,100 320x540' compact-gpu.png
 shortcut w
 wait "$pid"
-LUMEN_REDUCED_MOTION=YES launch -LumenTextScale 2 -LumenTouch YES
+echo suspended >/tmp/drm/card0/device/power/runtime_status
+LUMEN_REDUCED_MOTION=YES launch -LumenTextScale 2 -LumenTouch YES -View resources
 sleep 1.25
+wtype -k Page_Down -k Page_Down -s 400
+shot scaled-gpu
+probe tree-scaled
+grep -q 'GPU 0 .*Suspended.*GPU 1 .*VRAM 320.0 MiB of 512.0 MiB.*FOCUSED' tree-scaled
+# Losing access to all counters must leave the system sample usable.
+mv /tmp/drm/card0 /tmp/drm/removed0
+mv /tmp/drm/card1 /tmp/drm/removed1
+shortcut r
+probe tree-removed
+grep -q 'panel Memory .*GPU metrics unavailable' tree-removed
+mv /tmp/drm/removed0 /tmp/drm/card0
+shortcut r
+probe tree-returned
+grep -q 'GPU 0 .*Suspended' tree-returned
+shortcut 1
 shot scaled
 shortcut w
 wait "$pid"

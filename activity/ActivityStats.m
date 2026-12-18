@@ -11,6 +11,14 @@ static void pair(NSString *name, NSString *value, NSRect r, CGFloat scale, unsig
     LAText(value,r,LMTypeLabelSize*scale,NO,ink,NSRightTextAlignment);
 }
 
+static NSString *gpuTitle(LAGPU *gpu) {
+    return [[gpu model] length] ? [NSString stringWithFormat:@"%@ · %@",[gpu name],[gpu model]] : [gpu name];
+}
+
+static NSString *vramReading(LAGPU *gpu) {
+    return [NSString stringWithFormat:@"%@ of %@",LABytes([gpu vramUsed]),LABytes([gpu vramTotal])];
+}
+
 static void ringSegment(NSPoint center, CGFloat radius, CGFloat thickness,
                         double start, double end, unsigned color) {
     if (end <= start) return;
@@ -77,6 +85,16 @@ static void ringSegment(NSPoint center, CGFloat radius, CGFloat thickness,
         LAPercent([sample cpuIOWaitPercent]),LAPercent([sample cpuIdlePercent]),(unsigned long)count,count == 1 ? @"" : @"s",
         LAPercent(cpu.mean),LAPercent(cpu.maximum),LAPercent(ram.mean),LAPercent(ram.maximum)];
     if (expanded) {
+        if (![[sample gpus] count]) [text appendString:@" GPU metrics unavailable."];
+        for (LAGPU *gpu in [sample gpus]) {
+            [text appendFormat:@" %@.",gpuTitle(gpu)];
+            if ([gpu suspended]) [text appendString:@" Suspended."];
+            else [text appendFormat:@" Utilization %@, VRAM %@.",
+                isfinite([gpu utilization]) ? LAPercent([gpu utilization]) : @"unavailable",
+                isfinite([gpu vramPercent]) ? vramReading(gpu) : @"unavailable"];
+            LMChartRange usage = LMChartMeasure([gpu historyUtilization],count);
+            if (usage.count) [text appendFormat:@" Mean %@, peak %@.",LAPercent(usage.mean),LAPercent(usage.maximum)];
+        }
         [text appendFormat:@" %@. %@. %@.",[sample cpuModel],[sample hostname],[sample kernelRelease]];
         for (NSUInteger i=0; i<[sample coreCount]; i++)
             [text appendFormat:@" CPU %lu %@.",(unsigned long)i,LAPercent([sample corePercentAtIndex:i])];
@@ -125,6 +143,84 @@ static void ringSegment(NSPoint center, CGFloat radius, CGFloat thickness,
         pair(names[i],[sample historyCount] ? LAPercent(values[i]) : @"—",line,scale,p.ink);
     }
 }
+- (NSRect)drawGrid:(NSRect)box ceiling:(double)ceiling {
+    LMPalette p = LMPaletteCurrent();
+    NSRect head = box;
+    head.size.height = LMTypeHeadingHeight*scale;
+    NSRect foot = NSOffsetRect(head,0,NSHeight(box)-NSHeight(head));
+    NSRect plot = NSMakeRect(NSMinX(box)+LMSpace8*scale,NSMaxY(head)+LMSpace3,
+        NSWidth(box)-LMSpace8*scale-LMStrokeFocus,NSMinY(foot)-NSMaxY(head)-2*LMSpace3);
+    for (int i=0; i<=4; i++) {
+        CGFloat y = round(NSMaxY(plot)-NSHeight(plot)*i/4);
+        LAFill(NSMakeRect(NSMinX(plot),y,NSWidth(plot),LMStrokeRule),p.border);
+        if (i == 0 || i == 4) LAText(i ? [NSString stringWithFormat:@"%.0f%%",ceiling] : @"0",
+            NSMakeRect(NSMinX(box),y-LMTypeCaptionHeight*scale/2,LMSpace8*scale,LMTypeCaptionHeight*scale),
+            LMTypeCaptionSize*scale,NO,p.muted,NSLeftTextAlignment);
+    }
+    return plot;
+}
+- (void)drawGPU:(LAGPU *)gpu box:(NSRect)box memory:(BOOL)memory {
+    LMPalette p = LMPaletteCurrent();
+    unsigned color = memory ? p.success : p.accentText;
+    NSUInteger n = [sample historyCount];
+    const double *series = memory ? [gpu historyVRAM] : [gpu historyUtilization];
+    LMChartRange range = LMChartMeasure(series,n);
+    double value = memory ? [gpu vramPercent] : [gpu utilization];
+    NSString *reading = isfinite(value) ? LAPercent(value) : @"—";
+    NSRect head = box;
+    head.size.height = LMTypeHeadingHeight*scale;
+    NSRect title = head;
+    title.size.width -= ceil([LMFont(LMTypeLabelSize*scale,YES) widthOfString:reading])+LMSpace2;
+    LAText(memory ? @"VRAM" : @"Utilization",title,LMTypeLabelSize*scale,YES,p.ink,NSLeftTextAlignment);
+    LAText(reading,head,LMTypeLabelSize*scale,YES,color,NSRightTextAlignment);
+    NSRect foot = NSOffsetRect(head,0,NSHeight(box)-NSHeight(head));
+    NSRect plot = [self drawGrid:box ceiling:100];
+    LMChartDraw(plot,series,n,LA_HISTORY_MAX,100,LMRawColor(color),YES);
+    NSString *caption = nil;
+    if (memory && isfinite(value)) caption = vramReading(gpu);
+    else if (!memory && range.count) caption = [NSString stringWithFormat:@"Mean %@   ·   Peak %@",
+        LAPercent(range.mean),LAPercent(range.maximum)];
+    else if (!isfinite(value)) caption = [gpu suspended] ? @"Suspended" : @"Unavailable";
+    LAText(caption,foot,LMTypeCaptionSize*scale,NO,p.muted,NSLeftTextAlignment);
+}
+- (CGFloat)layoutGPUs:(NSRect)area stacked:(BOOL)stacked draw:(BOOL)draw {
+    LMPalette p = LMPaletteCurrent();
+    CGFloat y = NSMinY(area), line = LMTypeHeadingHeight*scale;
+    CGFloat graph = 4*LMSizeControl*scale, gap = NSMinX(area);
+    if (![[sample gpus] count]) {
+        if (draw) LAText(@"GPU metrics unavailable",NSMakeRect(gap,y,NSWidth(area),line),
+            LMTypeLabelSize*scale,NO,p.muted,NSLeftTextAlignment);
+        return y+line+LMSpace4;
+    }
+    for (LAGPU *gpu in [sample gpus]) {
+        NSRect heading = NSMakeRect(gap,y,NSWidth(area),line);
+        NSString *state = [gpu suspended] ? @"Suspended" : @"";
+        NSRect name = heading;
+        if ([state length]) name.size.width -= ceil([LMFont(LMTypeLabelSize*scale,NO) widthOfString:state])+LMSpace2;
+        NSString *title = gpuTitle(gpu);
+        BOOL wrap = [LMFont(LMTypeHeadingSize*scale,YES) widthOfString:title]>NSWidth(name);
+        if (draw) {
+            LAText(wrap ? [gpu name] : title,name,LMTypeHeadingSize*scale,YES,p.ink,NSLeftTextAlignment);
+            LAText(state,heading,LMTypeLabelSize*scale,NO,p.muted,NSRightTextAlignment);
+        }
+        if (wrap && [[gpu model] length]) {
+            y += line;
+            if (draw) LAText([gpu model],NSOffsetRect(heading,0,line),LMTypeLabelSize*scale,NO,p.muted,NSLeftTextAlignment);
+        }
+        y += line+LMSpace1;
+        // Keep earlier readings visible through a suspend, then let the
+        // empty row collapse once all of them have rolled out of history.
+        if (![gpu suspended] || LMChartMeasure([gpu historyUtilization],[sample historyCount]).count ||
+            LMChartMeasure([gpu historyVRAM],[sample historyCount]).count) {
+            NSRect plots = NSMakeRect(gap,y,NSWidth(area),stacked ? 2*graph+gap : graph);
+            if (draw) for (int i=0;i<2;i++)
+                [self drawGPU:gpu box:LMGridCell(plots,stacked ? 1 : 2,stacked ? 2 : 1,i,gap) memory:i==1];
+            y = NSMaxY(plots);
+        }
+        y += LMSpace4;
+    }
+    return y;
+}
 - (void)drawHistory:(NSRect)box memory:(BOOL)memory {
     LAProcSampler *s = sample;
     LMPalette p = LMPaletteCurrent();
@@ -143,15 +239,7 @@ static void ringSegment(NSPoint center, CGFloat radius, CGFloat thickness,
     if (memory || n) LAText(reading,head,LMTypeLabelSize*scale,YES,color,NSRightTextAlignment);
     NSRect foot = head;
     foot.origin.y = NSMaxY(box)-NSHeight(foot);
-    NSRect plot = NSMakeRect(NSMinX(box)+LMSpace8*scale,NSMaxY(head)+LMSpace3,
-        NSWidth(box)-LMSpace8*scale-LMStrokeFocus,NSMinY(foot)-NSMaxY(head)-2*LMSpace3);
-    for (int i=0; i<=4; i++) {
-        CGFloat y = round(NSMaxY(plot)-NSHeight(plot)*i/4);
-        LAFill(NSMakeRect(NSMinX(plot),y,NSWidth(plot),LMStrokeRule),p.border);
-        if (i == 0 || i == 4) LAText(i ? [NSString stringWithFormat:@"%.0f%%",ceiling] : @"0",
-            NSMakeRect(NSMinX(box),y-LMTypeCaptionHeight*scale/2,LMSpace8*scale,LMTypeCaptionHeight*scale),
-            LMTypeCaptionSize*scale,NO,p.muted,NSLeftTextAlignment);
-    }
+    NSRect plot = [self drawGrid:box ceiling:ceiling];
     // Keep the horizontal scale stable while the history fills.
     NSUInteger slots = LA_HISTORY_MAX;
     LMChartDraw(plot,series,n,slots,ceiling,LMRawColor(color),YES);
@@ -200,6 +288,7 @@ static void ringSegment(NSPoint center, CGFloat radius, CGFloat thickness,
     if (!expanded) return y;
 
     w = width-2*pad;
+    y = [self layoutGPUs:NSMakeRect(pad,y,w,0) stacked:stacked draw:draw];
     CGFloat line = LMTypeHeadingHeight*scale;
     if (draw) {
         LAText([sample cpuModel],NSMakeRect(pad,y,w,line),LMTypeHeadingSize*scale,YES,p.ink,NSLeftTextAlignment);

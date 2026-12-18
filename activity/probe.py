@@ -25,7 +25,7 @@ def snapshot():
         state = node.get_state_set()
         selected = state.contains(Atspi.StateType.SELECTED)
         focused = state.contains(Atspi.StateType.FOCUSED)
-        lines.append((role, name[:120], "SELECTED" if selected else "", "FOCUSED" if focused else ""))
+        lines.append((role, name if role == "panel" else name[:120], "SELECTED" if selected else "", "FOCUSED" if focused else ""))
         if len(sys.argv) > 1 and role == "list item" and selected:
             rect = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
             assert focused and rect.height > 0, (name, focused, rect.height)
