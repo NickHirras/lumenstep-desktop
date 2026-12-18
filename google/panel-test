@@ -334,20 +334,24 @@ def check():
             print('Verified dock dodge, bottom-edge reveal, context menu hold/keyboard nav and return to always visible')
             subprocess.run(['wlr-randr','--output','HEADLESS-1','--custom-mode','1024x540'],check=True)
             time.sleep(.8)
+            # The compositor now fits Settings between the panel and dock.
+            # pointer.py still reports absolute positions on a 1600×1000 grid.
+            def compact_click(x, y):
+                click(round(x * 1600 / 1024), round(y * 1000 / 540))
             move('140 630')
             for _ in range(9):
                 move('scroll-down')
-            click(140,790)  # Last row after scrolling to the bottom
+            compact_click(90,427)  # Last row after scrolling to the bottom
             assert (OUT/'settings-page').read_text() == 'Users'
             for _ in range(9):
                 move('scroll-up')
-            click(140,495)  # Input Devices near the top
+            compact_click(90,281)  # Input Devices near the top
             assert (OUT/'settings-page').read_text() == 'Input Devices'
-            click(1075,322)  # Touchpad in the centered settings pane
+            compact_click(688,196)  # Touchpad in the centered settings pane
             move('900 630')
             for _ in range(12):
                 move('scroll-down')
-            click(603,770)  # Disable when a mouse is connected
+            compact_click(392,412)  # Disable when a mouse is connected
             time.sleep(.6)
             assert ET.parse(config).findtext('.//device[@category="touchpad"]/sendEventsMode') == 'disabledOnExternalMouse'
             print('Verified independent Settings sidebar and content scrolling at 1024x540')
