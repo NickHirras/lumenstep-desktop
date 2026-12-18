@@ -131,11 +131,11 @@
     NSInteger count = [[state keys] count], i = [state focusIndex];
     if (!count) { [super keyDown:event]; return; }
     if (key == '\r' || key == ' ' || key == NSRightArrowFunctionKey) {
-        [self lumenAccessibilityActivateAtIndex:i];
+        if (i!=NSNotFound) [self lumenAccessibilityActivateAtIndex:i];
         return;
     }
-    if (i == NSNotFound) i = 0;
-    else if (key == NSHomeFunctionKey) i = 0;
+    if (i == NSNotFound) i = -1;
+    if (key == NSHomeFunctionKey) i = 0;
     else if (key == NSEndFunctionKey) i = count-1;
     else if (key == NSDownArrowFunctionKey) i++;
     else if (key == NSUpArrowFunctionKey) i--;

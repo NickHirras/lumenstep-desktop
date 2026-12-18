@@ -57,11 +57,11 @@ click 318 312
 grep -q 'Contacts view: 2 visible' /out/Contacts.log
 click 318 270
 click 1285 174
-click 973 310
+click 973 304
 wtype -s 250 -d 75 'Alex'
-click 973 360
+click 973 372
 wtype -s 250 -d 75 'Parker'
-click 1271 796
+click 1271 806
 grep -q 'Contact saved: Alex Parker' /out/Contacts.log
 grep -q 'Contacts view: 13 visible' /out/Contacts.log
 wlrctl toplevel minimize state:active

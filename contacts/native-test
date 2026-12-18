@@ -47,14 +47,48 @@ ctrl() { wtype -s 80 -M ctrl -k "$1" -m ctrl; sleep .4; }
 shot() { grim "$OUT/$1.png"; }
 launch
 shot wide
+exec 3> >(python3 desktop/pointer.py)
+click() {
+    echo "$1 $2" >&3
+    sleep .15
+    echo down >&3; sleep .07; echo up >&3
+    sleep .4
+}
 ctrl Down
 python3 -Bu contacts/check-access.py >"$OUT/focus.log"
 grep -q 'list item Avery Morgan .*False True' "$OUT/focus.log"
 grep -q 'list item Cameron Blake .*True False' "$OUT/focus.log"
+python3 -Bu contacts/check-access.py --clear >"$OUT/clear.log"
+grep -q 'Contact selection cleared' "$OUT/clear.log"
+key Down
+grep -q 'Contact selected: Daniel Brooks' "$OUT/app.log"
+click 550 398
+grep -q 'Contact selected: Cameron Blake' "$OUT/app.log"
+wtype -s 250 -k Down
+sleep .4
+grep 'Contact selected:' "$OUT/app.log" | tail -1 | grep 'Daniel Brooks'
+click 560 193
+wtype -s 250 -d 75 maya
+sleep .6
+grep -q 'Contacts view: 1 visible' "$OUT/app.log"
+click 318 330
+grep -q 'Contacts view: 2 visible' "$OUT/app.log"
+click 318 287
+click 1285 193
+click 973 321
+wtype -s 250 -d 75 'Alex'
+click 973 389
+wtype -s 250 -d 75 'Parker'
+shot create
+click 1271 823
+grep -q 'Contact saved: Alex Parker' "$OUT/app.log"
+grep -q 'Contacts view: 13 visible' "$OUT/app.log"
+ctrl z
+shot undo-create
 key Home
 key Down
 key Down
-grep -q 'Contact selected: Daniel Brooks' "$OUT/app.log"
+grep 'Contact selected:' "$OUT/app.log" | tail -1 | grep 'Daniel Brooks'
 key F10
 shot compact
 python3 -Bu contacts/check-access.py >"$OUT/rows.log"
