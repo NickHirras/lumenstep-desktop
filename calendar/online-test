@@ -7,11 +7,14 @@ image=${LUMEN_TEST_IMAGE:-localhost/lumen-goa-test}
 podman image exists "$image" || { echo "Build $image first: LUMEN_TEST_IMAGE=$image bash google/build-test" >&2; exit 1; }
 [[ -f build/Lumen.theme/Lumen ]] || ./lumen build
 out=${LUMEN_CALENDAR_OUT:-$PWD/build/calendar-online/run}
+if [[ ${1:-} == delivery ]]; then out="$out/delivery"; fi
 mkdir -p "$out"
 podman run --pull=never --rm --init --network=none -e LUMEN_TEST_APPEARANCE --tz=America/Toronto -e TZ=America/Toronto -e LUMEN_ONLINE_ONLY="${1:-}" \
     -v "$PWD/google/LumenReview.m:/google/LumenReview.m:ro" -v "$PWD/calendar:/demo:ro" -v "$PWD/kit:/kit:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
     -v "$out:/out" "$image" bash -ec '
-    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/AgendaDemo.bundle/AgendaDemo /demo/AgendaDemo.m $(gnustep-config --gui-libs)
+    flags=
+    if [[ $LUMEN_ONLINE_ONLY == delivery ]]; then flags=-DCALENDAR_DELIVERY_FIXTURE; fi
+    gcc $(gnustep-config --objc-flags) $flags -std=gnu11 -Werror -shared -o /opt/AgendaDemo.bundle/AgendaDemo /demo/AgendaDemo.m $(gnustep-config --gui-libs)
     gcc $(gnustep-config --objc-flags) -std=gnu11 -o /tmp/LumenReview /google/LumenReview.m $(gnustep-config --gui-libs)
     export LUMEN_TEST_REVIEW=1
-    xvfb-run -a -s "-screen 0 1440x960x24" bash /demo/test-online'
+    xvfb-run -a -s "-noreset -screen 0 1440x960x24" bash /demo/test-online'

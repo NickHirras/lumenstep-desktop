@@ -871,6 +871,12 @@ static BOOL reviewCancelled(NSDictionary *reply) {
         id version=[[item row] objectForKey:@"version"];
         if (version) [request setObject:version forKey:@"version"];
     }
+#ifdef CALENDAR_DELIVERY_FIXTURE
+    if ([action isEqual:@"fixtureUpdate"]) {
+        [request setObject:values forKey:@"guests"];
+        [request setObject:calendar->account forKey:@"account"];
+    } else
+#endif
     if (values) {
         [request setObject:values forKey:@"values"];
         [request setObject:[NSNumber numberWithBool:YES] forKey:@"calendarSave"];
@@ -888,6 +894,12 @@ static BOOL reviewCancelled(NSDictionary *reply) {
     id target=[job objectForKey:@"target"];
     BOOL cancelled=reviewCancelled(reply);
     BOOL failed=[reply objectForKey:@"error"]!=nil;
+#ifdef CALENDAR_DELIVERY_FIXTURE
+    if ([[job objectForKey:@"action"] isEqual:@"fixtureUpdate"]) {
+        [target performSelector:NSSelectorFromString([job objectForKey:@"selector"]) withObject:reply];
+        return;
+    }
+#endif
     if (cancelled) CalendarLog(@"Calendar write cancelled");
     else CalendarLog(@"Calendar write %@: %@",failed?@"failed":@"accepted",failed?[reply objectForKey:@"error"]:[reply objectForKey:@"status"]);
     if (target!=(id)[NSNull null]) [target performSelector:NSSelectorFromString([job objectForKey:@"selector"]) withObject:reply];
@@ -1439,6 +1451,12 @@ static NSString *const presetTitles[]={@"None", @"At start", @"10 min", @"15 min
     NSString *baseAccount;
     NSData *baseLocal;
     BOOL readOnly, saving, syncing, deleting;
+#ifdef CALENDAR_DELIVERY_FIXTURE
+    AgendaItem *savedInvitation;
+    NSArray *remainingGuests;
+    NSMutableDictionary *guestResults;
+    NSTextField *guestLabels[2];
+#endif
 }
 - (id)initWithSurface:(AgendaSurface *)owner item:(AgendaItem *)event day:(NSCalendarDate *)day minute:(NSInteger)minute;
 - (void)show;
@@ -3978,6 +3996,9 @@ static void installAppointmentDialogHook(void) {
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+#ifdef CALENDAR_DELIVERY_FIXTURE
+    [savedInvitation release]; [remainingGuests release]; [guestResults release];
+#endif
     [source release]; [baseAccount release]; [baseLocal release];
     [item release]; [targets release]; [seedDay release]; [window release]; [labels release]; [chrome release]; [lastStart release];
     [super dealloc];
@@ -4233,6 +4254,10 @@ static void installAppointmentDialogHook(void) {
     [[surface accounts] writeCalendar:[item calendar] action:@"delete" item:item values:nil target:self selector:@selector(writeFinished:)];
 }
 
+#ifdef CALENDAR_DELIVERY_FIXTURE
+#include "DeliveryFixture.inc"
+#endif
+
 - (void)writeFinished:(NSDictionary *)reply {
     AgendaSurface *owner=surface;
     NSString *failure=[reply objectForKey:@"error"];
@@ -4248,6 +4273,9 @@ static void installAppointmentDialogHook(void) {
     }
     NSString *status=[reply objectForKey:@"status"];
     if (item && !deleting) [self rememberZone:[self resolveStart:YES] forItem:item];
+#ifdef CALENDAR_DELIVERY_FIXTURE
+    if ([self offerFixtureUpdate:reply]) return;
+#endif
     [self close];
     [owner showToast:[status isKindOfClass:[NSString class]]&&[status length]?status:@"Change sent to the calendar." error:NO];
 }

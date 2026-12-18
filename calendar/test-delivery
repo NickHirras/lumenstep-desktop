@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Sourced by test-online in a private networkless container.
+fresh_home delivery
+hub
+edit_design() {
+    launch "$1.log"
+    waitlog "$1.log" 'Calendar loaded Studio'
+    sleep .4
+    click 100 735
+    waitlog "$1.log" 'selected 2026-12-14, Design sync'
+    key Return
+    ed=$(editor 'Edit event')
+    type_text "Design sync $1"
+    key Return
+    waitlog "$1.log" 'Calendar write accepted: Event updated'
+    sleep .6
+}
+send_button() { xdotool mousemove --window "$ed" 357 405 sleep .1 mousedown 1 sleep .12 mouseup 1 sleep .4; }
+
+# Even a binary built with the test capability cannot infer it from a
+# standard save receipt. Restricted records must not dispatch edits.
+edit_design standard
+! grep -q 'awaiting explicit guest confirmation' standard.log
+if xdotool search --onlyvisible --name 'Simulated invitation update'; then exit 1; fi
+write_count 1
+xdotool windowfocus "$win"
+key Escape
+click 890 513
+waitlog standard.log 'selected 2026-12-17, Board review'
+key Return
+ed=$(editor 'Event details')
+key Return
+xdotool windowfocus "$win"
+key Delete
+write_count 1
+quit
+
+control '{"delivery":true}'
+edit_design saved
+waitlog saved.log 'awaiting explicit guest confirmation'
+ed=$(editor 'Simulated invitation update')
+write_count 2
+import -window "$ed" saved.png
+send_button
+waitlog saved.log 'Fixture results Accepted · Rejected .*1 retryable'
+import -window "$ed" partial.png
+write_count 3
+send_button
+waitlog saved.log 'Fixture results Accepted · Accepted, 0 retryable'
+import -window "$ed" confirmed.png
+send_button
+write_count 4
+key Escape
+quit
+
+control '{"delivery":true,"unknown":true}'
+edit_design uncertain
+ed=$(editor 'Simulated invitation update')
+send_button
+waitlog uncertain.log 'Fixture results Accepted · Unknown, 0 retryable'
+import -window "$ed" unknown.png
+send_button
+write_count 6
+quit
+python3 - "$LUMEN_RUN/hub.log" <<'PY'
+import json, sys
+writes = [r for r in map(json.loads, open(sys.argv[1])) if r['op']=='write']
+assert [r['action'] for r in writes] == ['edit', 'edit', 'fixtureUpdate', 'fixtureUpdate', 'edit', 'fixtureUpdate'], writes
+guests = ['avery@example.test', 'blair@example.test']
+for r, addresses, version in zip([writes[2], writes[3], writes[5]], [guests, guests[1:], guests], ['3', '3', '4']):
+    assert r['guests']==addresses and r['version']==version and r['id']=='ev2', r
+    assert r['account']=='alice@example.test' and r['source']=='alice@example.test/work', r
+    assert 'values' not in r and 'calendarSave' not in r
+print('Verified no implicit sends, restricted protection, explicit simulated updates, failure-only retry and unknown receipt')
+PY

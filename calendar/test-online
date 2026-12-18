@@ -87,6 +87,11 @@ PY
 }
 count_log() { grep -c -- "$2" "$1" || true; }
 
+if [[ ${LUMEN_ONLINE_ONLY:-} == delivery ]]; then
+    source /demo/test-delivery
+    exit
+fi
+
 fresh_home a
 hub
 launch run.log

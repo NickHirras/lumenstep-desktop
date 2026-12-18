@@ -30,6 +30,12 @@ lock = threading.Lock()
 events = {}
 counter = [0]
 revision = [0]
+GUESTS = ["avery@example.test", "blair@example.test"]
+
+
+def simulated_delivery():
+    return os.environ.get("LUMEN_ONLINE_ONLY") == "delivery" and control().get("delivery") is True
+
 
 
 def source_id(account, key):
@@ -101,10 +107,14 @@ def row(source, event):
     else:
         first, last = start.isoformat(), end.isoformat()
         seconds = (int(start.timestamp()), int(end.timestamp()))
-    return {"source": source, "id": event["id"], "version": str(event["version"]), "title": event["title"],
+    result = {"source": source, "id": event["id"], "version": str(event["version"]), "title": event["title"],
             "subtitle": event["location"], "detail": event["notes"],
             "values": [event["title"], first, last, event["location"]], "restricted": event["restricted"],
             "start": seconds[0], "end": seconds[1], "allDay": event["allDay"]}
+
+    if simulated_delivery() and event["id"] == "ev2":
+        result.update(account="alice@example.test", fixtureGuests=GUESTS)
+    return result
 
 
 def sources():
@@ -174,7 +184,7 @@ def write(request):
         return {"error": f"{calendar[0]} is read only."}
     with lock:
         existing = None
-        if action in ("edit", "delete"):
+        if action in ("edit", "delete", "fixtureUpdate"):
             for event in events.get(source, []):
                 if event["id"] == request.get("id"):
                     existing = event
@@ -184,6 +194,19 @@ def write(request):
                 return {"error": "This event is restricted and can’t be changed."}
             if str(existing["version"]) != str(request.get("version")):
                 return {"error": "This event changed elsewhere. Reload the calendar and try again."}
+        if action == "fixtureUpdate":
+            if not simulated_delivery() or existing["id"] != "ev2" or request.get("account") != calendar[2]:
+                return {"error": "Unsupported update."}
+            retry = existing.get("attempted", False)
+            if request.get("guests") != (GUESTS[1:] if retry else GUESTS) or existing.get("complete"):
+                return {"error": "Unexpected recipient set."}
+            existing["attempted"] = True
+            if control().get("unknown"):
+                return {"fixtureResults": {GUESTS[0]: "accepted"}}
+            if retry:
+                existing["complete"] = True
+                return {"fixtureResults": {GUESTS[1]: "accepted"}}
+            return {"fixtureResults": {GUESTS[0]: "accepted", GUESTS[1]: "rejected"}}
         if action == "delete":
             if os.environ.get("LUMEN_TEST_REVIEW") == "1":
                 prompt = dict(heading="Delete this event?", action="Delete", account=calendar[2],
@@ -212,6 +235,10 @@ def write(request):
     revision[0] += 1
     with open(os.path.join(RUN, "library.changed"), "w", encoding="utf-8") as handle:
         handle.write(str(revision[0]))
+    if action == "edit" and simulated_delivery() and existing["id"] == "ev2":
+        existing.pop("attempted", None)
+        existing.pop("complete", None)
+        return {"status": status, "fixtureSaved": row(source, existing)}
     return {"status": status}
 
 
