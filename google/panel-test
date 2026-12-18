@@ -305,44 +305,41 @@ def check():
                 button = next(iter(desktop.views.values())).buttons[pin_key].get_parent()
                 x, _ = button.translate_coordinates(dock, button.get_allocated_width() // 2, 0)
                 return 800 - dock.get_allocated_width() // 2 + x, 1000 - 13 - dock.get_allocated_height()
+            def menu_visible():
+                menu = desktop.launcher.menu
+                return menu is not None and menu.get_visible()
             px, dock_top = ui_call(find_pinned_icon)
-            move(f'{px} 945')
+            move(f'{px} 960')
             move('rdown')
             move('rup')
             time.sleep(.25)
-            assert desktop.menu is not None and desktop.menu.get_visible(), 'Dock context menu did not open'
-            menu_h = []
-            GLib.idle_add(lambda: menu_h.append(desktop.menu.get_allocated_height()))
-            for _ in range(20):
-                if menu_h:
-                    break
-                time.sleep(.05)
-            mh = menu_h[0]
+            assert ui_call(menu_visible), 'Dock context menu did not open'
+            mh = ui_call(lambda: desktop.launcher.menu.card.get_allocated_height())
             # Move well above the dock dodge zone into the top of the context menu.
             move(f'{px + 20} {dock_top - mh + 18}')
             assert dock_visible(), 'Dock hid while pointer moved up into its context menu'
-            assert desktop.menu.get_visible(), 'Dock context menu disappeared after moving up into it'
+            assert ui_call(menu_visible), 'Dock context menu disappeared after moving up into it'
             # Escape must close the focused context menu and let the dock hide without pointer movement.
             subprocess.run(['wtype', '-s', '100', '-k', 'Escape', '-s', '100', '-k', 'Shift_L'], check=True)
             time.sleep(.25)
-            assert not desktop.menu.get_visible(), 'Escape did not close dock context menu'
+            assert not ui_call(menu_visible), 'Escape did not close dock context menu'
             assert not dock_visible(), 'Dock did not hide after Escape dismissed context menu'
-            # Re-open the context menu, move pointer above the dock, and use Up + Return to unpin.
+            # Re-open the context menu, move pointer above the dock, and use End + Return to unpin.
             move('800 999')
             assert dock_visible()
-            move(f'{px} 945')
+            move(f'{px} 960')
             move('rdown')
             move('rup')
             time.sleep(.25)
-            assert desktop.menu is not None and desktop.menu.get_visible(), 'Dock context menu did not re-open'
+            assert ui_call(menu_visible), 'Dock context menu did not re-open'
             move(f'{px + 20} {dock_top - mh - 40}')
             assert dock_visible(), 'Dock hid while context menu was open'
-            subprocess.run(['wtype', '-s', '100', '-k', 'Up', '-s', '100', '-k', 'Return', '-s', '100', '-k', 'Shift_L'], check=True)
+            subprocess.run(['wtype', '-s', '100', '-k', 'End', '-s', '100', '-k', 'Return', '-s', '100', '-k', 'Shift_L'], check=True)
             for _ in range(30):
                 if pin_key not in desktop.launcher.pins.order:
                     break
                 time.sleep(.05)
-            assert pin_key not in desktop.launcher.pins.order, 'Up + Return in context menu did not activate Remove from Dock'
+            assert pin_key not in desktop.launcher.pins.order, 'End + Return in context menu did not activate Remove from Dock'
             assert not dock_visible(), 'Dock did not hide after keyboard-activating Remove from Dock'
             GLib.idle_add(desktop.preferences.update, 'dodge', 0)
             assert dock_visible()
@@ -357,7 +354,7 @@ def check():
             for _ in range(9):
                 move('scroll-down')
             subprocess.run(['grim', str(OUT / 'scrolled.png')], check=True)
-            compact_click(90,423)  # Last row after scrolling to the bottom
+            compact_click(90,440)  # Last row after scrolling to the bottom
             assert (OUT/'settings-page').read_text() == 'Users'
             for _ in range(9):
                 move('scroll-up')
@@ -368,7 +365,7 @@ def check():
             for _ in range(12):
                 move('scroll-down')
             subprocess.run(['grim', str(OUT / 'compact.png')], check=True)
-            compact_click(392,334)  # Disable when a mouse is connected
+            compact_click(940,355)  # Disable when a mouse is connected
             time.sleep(.6)
             assert ET.parse(config).findtext('.//device[@category="touchpad"]/sendEventsMode') == 'disabledOnExternalMouse'
             print('Verified independent Settings sidebar and content scrolling at 1024x540')
