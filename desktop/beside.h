@@ -27,21 +27,6 @@ beside_margin(struct view *v)
 	return ssd_thickness(&restored);
 }
 
-static void
-beside_place(struct view *v, struct output *output, struct wlr_box box,
-		struct border margin)
-{
-	box.x += margin.left;
-	box.y += margin.top;
-	box.width -= margin.left + margin.right;
-	box.height -= margin.top + margin.bottom;
-	view_invalidate_last_layout_geometry(v);
-	view_set_shade(v, false);
-	view_set_untiled(v);
-	view_set_output(v, output);
-	view_restore_to(v, box);
-}
-
 static bool
 beside_split(struct view *source, struct view *target,
 		int sw, int sh, int tw, int th, bool rtl)
@@ -56,7 +41,7 @@ beside_split(struct view *source, struct view *target,
 	}
 	struct view *v;
 	wl_list_for_each(v, &server->views, link) {
-		if (v != source && v != target && v->mapped && !v->minimized
+		if (v != source && v != target && (v->mapped || v->minimized)
 				&& v->output == output && view_is_tiled(v)
 				&& (v->workspace == source->workspace || v->visible_on_all_workspaces)) {
 			return false;
@@ -84,17 +69,8 @@ beside_split(struct view *source, struct view *target,
 	if (!target) {
 		return true;
 	}
-	struct wlr_box first = area, second = area;
-	first.width = MAX(source_min, MIN(area.width / 2, area.width - target_min));
-	second.width -= first.width;
-	if (rtl) {
-		first.x += second.width;
-	} else {
-		second.x += first.width;
-	}
-	beside_place(source, output, first, a);
-	beside_place(target, output, second, b);
-	return true;
+	int split = MAX(source_min, MIN((area.width + !rtl) / 2, area.width - target_min));
+	return tile_beside(source, target, split, rtl);
 }
 
 static void

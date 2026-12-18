@@ -18,7 +18,7 @@ static int lumen_corners(struct wlr_scene_node *node, int width, int height) {
 	if (!x) {
 		struct wlr_xdg_toplevel *top = surface ?
 			wlr_xdg_toplevel_try_from_wlr_surface(surface->surface) : NULL;
-		if (!top || top->current.maximized || top->current.fullscreen) {
+		if (!top || top->current.maximized || top->current.tiled || top->current.fullscreen) {
 			return 0;
 		}
 		return lumen_unified_header && lumen_unified_header(surface->surface) ? 2 : 1;

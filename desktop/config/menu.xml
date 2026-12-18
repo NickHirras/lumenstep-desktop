@@ -6,6 +6,11 @@
     <item label="Maximize / Restore"><action name="ToggleMaximize"/></item>
     <item label="Toggle Full Screen"><action name="ToggleFullscreen"/></item>
     <separator/>
+    <item label="Arrange Windows…"><action name="ArrangeWindows"/></item>
+    <item label="Resize Divider"><action name="ResizeDivider"/></item>
+    <item label="Untile"><action name="Untile"/></item>
+    <item label="Undo Arrangement"><action name="UndoArrangement"/></item>
+    <separator/>
     <item label="Always on Top"><action name="ToggleAlwaysOnTop"/></item>
     <separator/>
     <item label="Close"><action name="Close"/></item>

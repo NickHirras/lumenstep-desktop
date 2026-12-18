@@ -1,0 +1,521 @@
+--- a/src/action.c
++++ b/src/action.c
+@@ -71,6 +71,10 @@
+ 	ACTION_TYPE_EXECUTE,
+ 	ACTION_TYPE_EXIT,
+ 	ACTION_TYPE_MOVE_TO_EDGE,
++	ACTION_TYPE_ARRANGE,
++	ACTION_TYPE_DIVIDER,
++	ACTION_TYPE_UNTILE,
++	ACTION_TYPE_UNDO_ARRANGEMENT,
+ 	ACTION_TYPE_TOGGLE_SNAP_TO_EDGE,
+ 	ACTION_TYPE_SNAP_TO_EDGE,
+ 	ACTION_TYPE_GROW_TO_EDGE,
+@@ -137,6 +141,10 @@
+ 	"Execute",
+ 	"Exit",
+ 	"MoveToEdge",
++	"ArrangeWindows",
++	"ResizeDivider",
++	"Untile",
++	"UndoArrangement",
+ 	"ToggleSnapToEdge",
+ 	"SnapToEdge",
+ 	"GrowToEdge",
+@@ -890,6 +898,12 @@
+ 		view = view_for_action(activator, server, action, &ctx);
+ 
+ 		switch (action->type) {
++		case ACTION_TYPE_ARRANGE:
++		case ACTION_TYPE_DIVIDER:
++		case ACTION_TYPE_UNTILE:
++		case ACTION_TYPE_UNDO_ARRANGEMENT:
++			if (view) tile_action(view, action->type - ACTION_TYPE_ARRANGE);
++			break;
+ 		case ACTION_TYPE_CLOSE:
+ 			if (view) {
+ 				view_close(view);
+--- a/src/input/cursor.c
++++ b/src/input/cursor.c
+@@ -287,7 +287,7 @@
+ 	resistance_move_apply(view, &x, &y);
+ 
+ 	view_move(view, x, y);
+-	overlay_update(&server->seat);
++	if (!tile_move(view)) overlay_update(&server->seat);
+ }
+ 
+ static void
+@@ -639,6 +639,7 @@
+ 	struct cursor_context ctx = get_cursor_context(server);
+ 	struct seat *seat = &server->seat;
+ 
++	if (tile_pointer(server, ctx.view, ctx.type == LAB_SSD_BUTTON_MAXIMIZE, 0)) return false;
+ 	if (ctx.type == LAB_SSD_MENU) {
+ 		menu_process_cursor_motion(ctx.node);
+ 		cursor_set(&server->seat, LAB_CURSOR_DEFAULT);
+@@ -1068,6 +1069,10 @@
+ 
+ 	/* Used on next button release to check if it can close menu or select menu item */
+ 	press_msec = time_msec;
++	if (tile_pointer(server, ctx.view, ctx.type == LAB_SSD_BUTTON_MAXIMIZE, button)) {
++		lab_set_add(&seat->bound_buttons, button);
++		return false;
++	}
+ 
+ 	if (ctx.view || ctx.surface) {
+ 		/* Store cursor context for later action processing */
+@@ -1160,6 +1165,8 @@
+ 	struct server *server = seat->server;
+ 	struct cursor_context ctx = get_cursor_context(server);
+ 	struct wlr_surface *pressed_surface = seat->pressed.surface;
++
++	if (tile_pointer(server, NULL, false, -(int)button)) return false;
+ 
+ 	/* Always notify button release event when it's not bound */
+ 	const bool notify = !lab_set_contains(&seat->bound_buttons, button);
+--- a/src/input/keyboard.c
++++ b/src/input/keyboard.c
+@@ -93,7 +93,7 @@
+ 	/* FIXME: osd_finish() transiently sets focus to the old surface */
+ 	osd_finish(server);
+ 	/* Note that server->osd_state.cycle_view is cleared at this point */
+-	desktop_focus_view(cycle_view, /*raise*/ true);
++	tile_focus(cycle_view);
+ }
+ 
+ static struct wlr_seat_client *
+@@ -481,6 +481,7 @@
+ 			end_cycling(server);
+ 			return true;
+ 		}
++		if (tile_member_key(server, sym)) return true;
+ 		if (sym == XKB_KEY_Up || sym == XKB_KEY_Left) {
+ 			/* Up/Left cycles the window backward */
+ 			osd_cycle(server, LAB_CYCLE_DIR_BACKWARD);
+@@ -561,6 +562,13 @@
+ 				return true;
+ 			}
+ 		}
++	}
++
++	if (!locked && !keyinfo.is_modifier && keyinfo.translated.nr_syms
++			&& tile_key(server, keyinfo.translated.syms[0], keyinfo.modifiers)) {
++		cur_keybind = NULL;
++		key_state_store_pressed_key_as_bound(event->keycode);
++		return true;
+ 	}
+ 
+ 	/*
+--- a/src/interactive.c
++++ b/src/interactive.c
+@@ -41,10 +41,15 @@
+ 		return;
+ 	}
+ 	/* Resize grab_box while anchoring it to grab_box.{x,y} */
+-	server->grab_box.x = max_move_scale(server->grab_x, server->grab_box.x,
++	if (view_is_tiled(server->grabbed_view)) {
++		double fraction = (server->grab_x - server->grab_box.x) / server->grab_box.width;
++		server->grab_box.x = server->grab_x - fraction * geo->width;
++	} else {
++		server->grab_box.x = max_move_scale(server->grab_x, server->grab_box.x,
+ 		server->grab_box.width, geo->width);
+ 	server->grab_box.y = max_move_scale(server->grab_y, server->grab_box.y,
+ 		server->grab_box.height, geo->height);
++	}
+ 	server->grab_box.width = geo->width;
+ 	server->grab_box.height = geo->height;
+ 
+@@ -88,6 +93,7 @@
+ 			return;
+ 		}
+ 
++		tile_begin_move(view);
+ 		if (view_is_floating(view)) {
+ 			/* Store natural geometry at start of move */
+ 			view_store_natural_geometry(view);
+@@ -260,7 +266,7 @@
+ 	}
+ 
+ 	if (view->server->input_mode == LAB_INPUT_STATE_MOVE) {
+-		if (!snap_to_region(view)) {
++		if (!tile_drop(view) && !snap_to_region(view)) {
+ 			snap_to_edge(view);
+ 		}
+ 	}
+--- a/src/menu/menu.c
++++ b/src/menu/menu.c
+@@ -252,8 +252,11 @@
+ 		LAB_NODE_DESC_MENUITEM, menuitem);
+ 
+ 	/* Create scenes for unselected/selected states */
++	float disabled[4];
++	for (int i = 0; i < 4; ++i)
++		disabled[i] = (theme->menu_items_text_color[i] + theme->menu_items_bg_color[i]) / 2;
+ 	menuitem->normal_tree = item_create_scene_for_state(menuitem,
+-		theme->menu_items_text_color,
++		menuitem->selectable ? theme->menu_items_text_color : disabled,
+ 		theme->menu_items_bg_color);
+ 	menuitem->selected_tree = item_create_scene_for_state(menuitem,
+ 		theme->menu_items_active_text_color,
+@@ -1414,6 +1417,23 @@
+ 
+ 	assert(!menu->server->menu_current);
+ 
++	if (menu->triggered_by_view && !strcmp(menu->id, "client-menu")) {
++		struct menuitem *item;
++		wl_list_for_each(item, &menu->menuitems, link) {
++			if (item->type != LAB_MENU_ITEM) continue;
++			if (!strcmp(item->text, "No layout fits this window")) {
++				free(item->text);
++				item->text = xstrdup("Arrange Windows…");
++			}
++			item->selectable = tile_available(menu->triggered_by_view, item->text);
++			if (!item->selectable && !strcmp(item->text, "Arrange Windows…")) {
++				free(item->text);
++				item->text = xstrdup("No layout fits this window");
++			}
++			item->native_width = font_width(&rc.font_menuitem, item->text);
++		}
++		menu_update_scene(menu);
++	}
+ 	menu_configure(menu, (struct wlr_box){.x = x, .y = y});
+ 	wlr_scene_node_set_enabled(&menu->scene_tree->node, true);
+ 	menu->server->menu_current = menu;
+--- a/src/osd.c
++++ b/src/osd.c
+@@ -34,6 +34,10 @@
+ #include "xwayland.h"
+ #endif
+ 
++static unsigned member_group;
++static void cycle_views(struct server *, struct wl_array *);
++static void append_group(struct buf *, struct view *);
++
+ static void
+ destroy_osd_nodes(struct output *output)
+ {
+@@ -75,28 +79,19 @@
+ get_next_cycle_view(struct server *server, struct view *start_view,
+ 		enum lab_cycle_dir dir)
+ {
+-	struct view *(*iter)(struct wl_list *head, struct view *view,
+-		enum lab_view_criteria criteria);
+-	bool forwards = dir == LAB_CYCLE_DIR_FORWARD;
+-	iter = forwards ? view_next_no_head_stop : view_prev_no_head_stop;
+-
+-	enum lab_view_criteria criteria = rc.window_switcher.criteria;
+-
+-	/*
+-	 * Views are listed in stacking order, topmost first.  Usually the
+-	 * topmost view is already focused, so when iterating in the forward
+-	 * direction we pre-select the view second from the top:
+-	 *
+-	 *   View #1 (on top, currently focused)
+-	 *   View #2 (pre-selected)
+-	 *   View #3
+-	 *   ...
+-	 */
+-	if (!start_view && forwards) {
+-		start_view = iter(&server->views, NULL, criteria);
+-	}
+-
+-	return iter(&server->views, start_view, criteria);
++	struct wl_array views;
++	wl_array_init(&views);
++	cycle_views(server, &views);
++	struct view **items = views.data, *next = NULL;
++	int n = wl_array_len(&views);
++	if (n) {
++		int index = 0;
++		for (int i = 0; i < n; ++i)
++			if (items[i] == start_view) index = i;
++		next = items[(index + (dir == LAB_CYCLE_DIR_FORWARD ? 1 : n-1)) % n];
++	}
++	wl_array_release(&views);
++	return next;
+ }
+ 
+ static void lumen_switcher_schedule_publish(struct server *server);
+@@ -223,6 +218,7 @@
+ 
+ 	server->osd_state.preview_node = NULL;
+ 	server->osd_state.preview_anchor = NULL;
++	member_group = 0;
+ 	server->osd_state.cycle_view = NULL;
+ 
+ 	struct output *output;
+@@ -381,6 +377,7 @@
+ 		lumen_buf_add_json_str(&b, view_get_string_prop(v, "app_id"));
+ 		buf_add(&b, ",\"instance\":");
+ 		lumen_buf_add_json_str(&b, lumen_view_instance(v));
++		append_group(&b, v);
+ 		buf_add(&b, ",\"title\":");
+ 		lumen_buf_add_json_str(&b, view_get_string_prop(v, "title"));
+ 		buf_add_fmt(&b, ",\"minimized\":%s,\"maximized\":%s,\"focused\":%s,\"unresponsive\":%s}",
+@@ -398,6 +395,7 @@
+ }
+ 
+ #include "session-windows.h"
++#include "arrange.h"
+ 
+ static void
+ publish_windows(struct server *server, bool session)
+@@ -503,7 +501,7 @@
+ 	}
+ 	struct wl_array views;
+ 	wl_array_init(&views);
+-	view_array_append(server, &views, rc.window_switcher.criteria);
++	cycle_views(server, &views);
+ 	struct view *result = NULL;
+ 	int idx = 0;
+ 	struct view **vp;
+@@ -527,7 +525,7 @@
+ 	struct view *cycle_view = server->osd_state.cycle_view;
+ 	osd_finish(server);
+ 	if (cycle_view) {
+-		desktop_focus_view(cycle_view, /*raise*/ true);
++		tile_focus(cycle_view);
+ 	}
+ }
+ 
+@@ -539,7 +537,7 @@
+ 	}
+ 	struct wl_array views;
+ 	wl_array_init(&views);
+-	view_array_append(server, &views, rc.window_switcher.criteria);
++	cycle_views(server, &views);
+ 	size_t count = wl_array_len(&views);
+ 	if (count > 0) {
+ 		struct view **items = views.data;
+@@ -556,7 +554,7 @@
+ 		return;
+ 	}
+ 	struct view *view = server->osd_state.cycle_view;
+-	if (view) {
++	if (view && !group_entry(view)) {
+ 		view_close(view);
+ 	}
+ }
+@@ -568,7 +566,7 @@
+ 		return;
+ 	}
+ 	struct view *view = server->osd_state.cycle_view;
+-	if (!view) {
++	if (!view || group_entry(view)) {
+ 		return;
+ 	}
+ 	view_minimize(view, !view->minimized);
+@@ -595,6 +593,18 @@
+ {
+ 	unsigned long long view_id = 0;
+ 	int offset = 0;
++	unsigned serial;
++	int index;
++	if (sscanf(line, "tile_rtl %d", &index) == 1) {
++		tile_rtl = index != 0;
++		return;
++	}
++	if (sscanf(line, "tile_choose %u %d", &serial, &index) == 2) {
++		if (generation == serial && !server->session_lock_manager->locked
++				&& (ui.mode == OFFER || ui.mode == PALETTE || ui.mode == HOVER))
++			select_choice(server, index);
++		return;
++	}
+ 	if (!strcmp(line, "session_windows")) {
+ 		publish_windows(server, true);
+ 		return;
+@@ -618,7 +628,7 @@
+ 		return;
+ 	} else if (sscanf(line, "minimize_view %llu", &view_id) == 1) {
+ 		struct view *v = lumen_switcher_find_view_by_id(server, (uint64_t)view_id);
+-		if (v) {
++		if (v && !group_entry(v)) {
+ 			view_minimize(v, !v->minimized);
+ 			lumen_switcher_schedule_publish(server);
+ 		}
+@@ -651,12 +661,12 @@
+ 		}
+ 	} else if (sscanf(line, "close %d", &idx) == 1) {
+ 		struct view *v = lumen_switcher_view_at(server, idx);
+-		if (v) {
++		if (v && !group_entry(v)) {
+ 			view_close(v);
+ 		}
+ 	} else if (sscanf(line, "minimize %d", &idx) == 1) {
+ 		struct view *v = lumen_switcher_view_at(server, idx);
+-		if (v) {
++		if (v && !group_entry(v)) {
+ 			view_minimize(v, !v->minimized);
+ 			osd_update(server);
+ 		}
+@@ -1025,7 +1035,7 @@
+ {
+ 	struct wl_array views;
+ 	wl_array_init(&views);
+-	view_array_append(server, &views, rc.window_switcher.criteria);
++	cycle_views(server, &views);
+ 
+ 	if (!wl_array_len(&views) || !server->osd_state.cycle_view) {
+ 		osd_finish(server);
+--- a/src/session-lock.c
++++ b/src/session-lock.c
+@@ -3,6 +3,7 @@
+ #include <assert.h>
+ #include "common/mem.h"
+ #include "labwc.h"
++#include "view.h"
+ #include "node.h"
+ 
+ struct session_lock_output {
+@@ -348,6 +349,7 @@
+ 	manager->lock_destroy.notify = handle_lock_destroy;
+ 	wl_signal_add(&lock->events.destroy, &manager->lock_destroy);
+ 
++	tile_reset();
+ 	manager->locked = true;
+ 	manager->lock = lock;
+ 	wlr_session_lock_v1_send_locked(lock);
+--- a/src/ssd/ssd.c
++++ b/src/ssd/ssd.c
+@@ -246,7 +246,7 @@
+ 	}
+ 	if (!rc.theme_name || strcasecmp(rc.theme_name, "LumenStep-Dark")
+ 			|| view->maximized == VIEW_AXIS_BOTH || view->fullscreen
+-			|| view->shaded || w < 48 || view->current.height < 48) {
++			|| view_is_tiled(view) || view->shaded || w < 48 || view->current.height < 48) {
+ 		return;
+ 	}
+ 
+--- a/src/view.c
++++ b/src/view.c
+@@ -1321,6 +1321,8 @@
+ 		view_apply_fullscreen_geometry(view);
+ 	} else if (view->maximized != VIEW_AXIS_NONE) {
+ 		view_apply_maximized_geometry(view);
++	} else if (view->tile.group) {
++		tile_apply(view);
+ 	} else if (view->tiled) {
+ 		view_apply_tiled_geometry(view);
+ 	} else if (view->tiled_region || view->tiled_region_evacuate) {
+@@ -1370,13 +1372,14 @@
+ view_is_tiled(struct view *view)
+ {
+ 	assert(view);
+-	return (view->tiled || view->tiled_region
++	return (view->tile.group || view->tiled || view->tiled_region
+ 		|| view->tiled_region_evacuate);
+ }
+ 
+ bool
+ view_is_tiled_and_notify_tiled(struct view *view)
+ {
++	if (view->tile.group) return true;
+ 	switch (rc.snap_tiling_events_mode) {
+ 	case LAB_TILING_EVENTS_NEVER:
+ 		return false;
+@@ -1413,6 +1416,7 @@
+ view_set_untiled(struct view *view)
+ {
+ 	assert(view);
++	view->tile = (struct tile){0};
+ 	view->tiled = VIEW_EDGE_INVALID;
+ 	view->tiled_region = NULL;
+ 	zfree(view->tiled_region_evacuate);
+@@ -2590,6 +2594,7 @@
+ 		server->seat.nr_inhibited_keybind_views--;
+ 	}
+ 
++	tile_destroy(view);
+ 	osd_on_view_destroy(view);
+ 	lumen_unresponsive_on_view_destroy(view);
+ 	undecorate(view);
+--- a/src/workspaces.c
++++ b/src/workspaces.c
+@@ -367,6 +367,7 @@
+ 	server->workspaces.last = server->workspaces.current;
+ 
+ 	/* Make sure new views will spawn on the new workspace */
++	tile_reset();
+ 	server->workspaces.current = target;
+ 
+ 	/*
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -55,6 +55,8 @@
+ 	struct wlr_xdg_toplevel_state *state = &toplevel->current;
+ 
+ 	return (struct view_size_hints){
++		.max_width = state->max_width,
++		.max_height = state->max_height,
+ 		.min_width = state->min_width,
+ 		.min_height = state->min_height,
+ 	};
+@@ -201,6 +203,7 @@
+ 	}
+ 
+ 	uint32_t serial = view->pending_configure_serial;
++	if (view->tile.group && serial && serial != xdg_surface->current.configure_serial) return;
+ 	if (serial > 0 && serial == xdg_surface->current.configure_serial) {
+ 		assert(view->pending_configure_timeout);
+ 		wl_event_source_remove(view->pending_configure_timeout);
+@@ -599,7 +602,7 @@
+ 		}
+ 	}
+ 
+-	if (want_region && view->tiled_region) {
++	if (view->tile.group || (want_region && view->tiled_region)) {
+ 		/* Region-snapped views are considered tiled on all edges */
+ 		edge = WLR_EDGE_LEFT | WLR_EDGE_RIGHT |
+ 			WLR_EDGE_TOP | WLR_EDGE_BOTTOM;
+--- a/src/xwayland.c
++++ b/src/xwayland.c
+@@ -52,6 +52,8 @@
+ 		return (struct view_size_hints){0};
+ 	}
+ 	return (struct view_size_hints){
++		.max_width = hints->max_width,
++		.max_height = hints->max_height,
+ 		.min_width = hints->min_width,
+ 		.min_height = hints->min_height,
+ 		.width_inc = hints->width_inc,
+--- a/include/view.h
++++ b/include/view.h
+@@ -116,7 +116,9 @@
+ };
+ 
+ /* Basic size hints (subset of XSizeHints from X11) */
++#include "tile-geometry.h"
+ struct view_size_hints {
++	int max_width, max_height;
+ 	int min_width;
+ 	int min_height;
+ 	int width_inc;
+@@ -219,6 +221,7 @@
+ 	xkb_layout_index_t keyboard_layout;
+ 
+ 	uint64_t lumen_id;
++	struct tile tile;
+ 	struct lumen_placement displaced;
+ 	bool unresponsive;
+ 	bool unresponsive_close_requested;
+@@ -565,6 +568,19 @@
+ void view_constrain_size_to_that_of_usable_area(struct view *view);
+ 
+ void view_restore_to(struct view *view, struct wlr_box geometry);
++bool tile_available(struct view *view, const char *label);
++bool tile_apply(struct view *view);
++bool tile_beside(struct view *source, struct view *target, int split, bool rtl);
++void tile_action(struct view *view, int action);
++bool tile_key(struct server *server, uint32_t sym, uint32_t mods);
++void tile_begin_move(struct view *view);
++bool tile_move(struct view *view);
++bool tile_drop(struct view *view);
++bool tile_pointer(struct server *server, struct view *view, bool maximize, int button);
++void tile_reset(void);
++void tile_destroy(struct view *view);
++bool tile_member_key(struct server *server, uint32_t sym);
++void tile_focus(struct view *view);
+ void view_set_untiled(struct view *view);
+ void view_maximize(struct view *view, enum view_axis axis,
+ 	bool store_natural_geometry);

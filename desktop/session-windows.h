@@ -35,6 +35,12 @@ session_append_geometry(struct buf *b, struct view *v)
 	}
 	struct wlr_box area = output_usable_area_in_layout_coords(v->output);
 	struct wlr_box box = v->current;
+	if (v->tile.group) {
+		struct tile t = v->tile;
+		buf_add_fmt(b, ",\"tile\":[%u,%d,%d,%d,%d,%d],\"client\":[%d,%d,%d,%d]",
+			t.group,t.layout,t.cell,t.cut[0],t.cut[1],t.cut[2],
+			box.x-area.x, box.y-area.y, box.width, box.height);
+	}
 	if (!view_is_floating(v) && !wlr_box_empty(&v->natural_geometry)) {
 		box = v->natural_geometry;
 	}
