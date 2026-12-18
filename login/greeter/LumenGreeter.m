@@ -143,6 +143,7 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old { [self arrange]; [self setNeedsDisplay:YES]; }
 - (void)selectAccount:(id)sender {
+    if ([session indexOfSelectedItem]==2) [session selectItemAtIndex:0];
     [user setStringValue:[accounts indexOfSelectedItem] ? [accounts titleOfSelectedItem] : @""];
     [portrait release]; portrait=nil;
     // Only consult the system cache for an account from the local chooser.
@@ -161,6 +162,7 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
 }
 - (void)controlTextDidChange:(NSNotification *)note {
     if ([note object]==user) {
+        if ([session indexOfSelectedItem]==2) [session selectItemAtIndex:0];
         [accounts selectItemAtIndex:0];
         pendingPower=nil; [self message:nil];
     }
@@ -261,6 +263,7 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     [user setDelegate:self]; [[user cell] setPlaceholderString:@"Username"];
     session=[self place:[LMChoice new] rect:NSZeroRect action:NULL];
     [session addItemWithTitle:@"LumenStep"]; [session addItemWithTitle:@"LumenStep (Preview)"];
+    [session addItemWithTitle:@"Start fresh this time"];
     layout=[self place:[LMChoice new] rect:NSZeroRect action:@selector(changeLayout:)];
     NSString *system=[NSString stringWithUTF8String:getenv("XKB_DEFAULT_LAYOUT") ?: "us"];
     layouts=[[NSArray alloc] initWithObjects:system,@"us",@"gb",@"de",@"fr",@"es",@"it",@"pt",@"br",@"ca",@"se",@"ch",@"nl",@"pl",nil];
@@ -292,6 +295,7 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
     return self;
 }
 - (void)reset:(NSString *)message {
+    if ([session indexOfSelectedItem]==2) [session selectItemAtIndex:0];
     phase=Choose; entry=nil; deadline=0; pendingPower=nil; promptHeight=24;
     [prompt release]; prompt=nil;
     [secret setStringValue:@""]; [visible setStringValue:@""];
@@ -370,6 +374,8 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
         if (phase!=Creating && phase!=Answering) _exit(1);
         NSArray *cmd=[session indexOfSelectedItem]==1 ?
             [NSArray arrayWithObjects:@"/usr/bin/lumenstep-session",@"--preview",nil] :
+            [session indexOfSelectedItem]==2 ?
+            [NSArray arrayWithObjects:@"/usr/bin/lumenstep-session",@"--start-fresh",nil] :
             [NSArray arrayWithObject:@"/usr/bin/lumenstep-session"];
         NSArray *env=[NSArray arrayWithObjects:@"XDG_SESSION_TYPE=wayland",@"XDG_CURRENT_DESKTOP=LumenStep",nil];
         [self request:[NSDictionary dictionaryWithObjectsAndKeys:@"start_session",@"type",cmd,@"cmd",env,@"env",nil] phase:Starting];

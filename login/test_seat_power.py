@@ -80,5 +80,51 @@ class SeatPowerTests(unittest.TestCase):
             self.assertFalse(self.marker.exists())
 
 
+class MachinePowerTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.answers = {'CanPowerOff': ('yes',), 'CanReboot': ('challenge',), 'CanSuspend': ('yes',),
+                        'ListSessions': ([],), 'ListInhibitors': ([],)}
+        def fake(method, interactive=False):
+            self.calls.append((method, interactive))
+            return self.answers.get(method, ())
+        self.enterContext(patch.object(seat_power, 'logind', fake))
+        self.execute = self.enterContext(patch.object(seat_power, 'execute'))
+
+    def test_confirm_and_recheck(self):
+        for action, method in [('restart', 'Reboot'), ('shutdown', 'PowerOff')]:
+            request = dict(action=action)
+            state = seat_power.machine_request(request, 'lock')
+            self.assertFalse(state['shared'])
+            request['confirm'] = state['revision']
+            self.assertTrue(seat_power.machine_request(request, 'lock')['accepted'])
+            self.assertEqual(self.calls[-1], (method, True))
+        self.assertEqual(len([k for k, interactive in self.calls if interactive]), 2)
+        self.execute.assert_not_called()
+
+    def test_changed_sessions_inhibitors_and_denial(self):
+        request = dict(action='shutdown')
+        request['confirm'] = seat_power.machine_request(request,'lock')['revision']
+        self.answers['ListSessions'] = ([('other', 1001, 'private')],)
+        self.assertIn('error', seat_power.machine_request(request,'lock'))
+        state = seat_power.check_power('shutdown')
+        self.assertTrue(state['shared'])
+        self.assertNotIn('private', repr(state))
+        request['confirm'] = state['revision']
+        self.answers['ListInhibitors'] = ([('shutdown:sleep', 'secret', 'reason', 'block')],)
+        self.assertIn('error', seat_power.machine_request(request,'lock'))
+        self.answers['CanPowerOff'] = ('no',)
+        self.assertIn('error', seat_power.machine_request(request,'lock'))
+        self.assertFalse(any(interactive for _, interactive in self.calls))
+
+    def test_suspend_requires_lock_and_no_arbitrary_methods(self):
+        with self.assertRaises(KeyError):
+            seat_power.machine_request({'action':'Hibernate'}, 'lock')
+        self.execute.side_effect = OSError()
+        with self.assertRaises(OSError):
+            seat_power.machine_request(dict(action='suspend', confirm='suspend'), 'lock')
+        self.execute.assert_called_once_with('lock')
+
+
 if __name__ == '__main__':
     unittest.main()

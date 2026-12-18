@@ -86,6 +86,9 @@ if ! grep -q lumen.profile=fresh /proc/cmdline; then
         mkdir -m 700 ~/LumenStep
         echo 1 >~/LumenStep/.lumenstep-profile
         mkdir ~/LumenStep/Documents ~/Documents
+        # Exercise migration of an explicitly chosen legacy startup policy.
+        mkdir ~/LumenStep/.config
+        echo "{\"startup\":\"Automatic\"}" >~/LumenStep/.config/lumenstep-desktop.json
         cp /usr/lib/lumenstep/desktop/Welcome.md ~/LumenStep/Documents/
         echo keep >~/Documents/existing
         echo older >~/LumenStep/Documents/existing

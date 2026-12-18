@@ -15,9 +15,11 @@ The normal login runs trusted applications directly on Debian. Open **All Apps �
 
 ### Reopen apps at login
 
-In a personal session, choose **System Settings → Desktop & Dock → When I log in → Restore my previous session**. The default remains **Automatic**. With apps open, use **Reopen apps when I log back in** in the logout dialog to change the choice for one login. At the next login, click **Start fresh** or press **Esc** during the three-second prompt to skip reopening everything.
+New personal profiles reopen the previous workspace immediately. The first login starts empty. Choose **System Settings → Desktop & Dock → When I log in** to change this. Existing choices, including **Automatic** and individual apps, stay in effect. Log Out never changes the preference.
 
-With **Restore my previous session** selected, LumenStep checks the workspace every 30 seconds and writes a private checkpoint when it changes. After a crash or power loss, the next login offers to reopen apps from the last completed checkpoint. Changes since then may be missing. Switching to another startup choice deletes the checkpoint. On a normal logout, the checkbox takes precedence. Leaving it checked saves the current workspace immediately, even if periodic recovery is off. Clearing it discards the checkpoint.
+To skip both the workspace and the startup app once, choose **Start fresh this time** from the greeter’s session menu after choosing your account. Signing in retires that workspace snapshot. Canceling authentication or changing accounts clears the one-time choice.
+
+With **Restore my previous session** enabled, LumenStep checks the workspace every 30 seconds and writes a private checkpoint when it changes. A normal logout saves the final layout. After a crash or power loss, the next login uses the last complete checkpoint. Switching to another startup choice deletes the checkpoint.
 
 Save your work regularly. A checkpoint records which apps to reopen and where to put them. Each recognized app launches once. Files restores its tabs and recent folder navigation, Editor uses its own draft recovery, Mail remembers the selected mailbox, and [Terminal](../terminal/README.md#keep-a-session-running) restores its local layout. Browsers and other registered applications decide which documents, tabs and windows to reopen. The shell skips transient dialogs, unresponsive windows, Lumen Camera, the capture tool and password terminals.
 
@@ -92,6 +94,10 @@ Mouse, Touchpad and Pointing Stick have separate speeds. The compositor identifi
 
 ## Power
 
+In an installed personal session, use the **star menu → Restart…** or **Shut Down…** directly. The confirmation starts on Cancel. Restart and Shut Down affect all users. The seat service checks system policy, other sessions and active inhibitors before proceeding. Authorization can still be canceled. LumenStep does not fall back to logging out if the request fails. Preview has Log Out and nested desktops have End Nested Session.
+
+Save your work before leaving. The shell checks participating native windows for pending edits and jobs. **Review** returns to the affected app. After resolving the problem, choose the action again. Apps without a session participant, including foreign apps, handle recovery themselves. A saved window layout does not guarantee their changes were saved.
+
 System Settings → Power shows battery charge, AC power, brightness and lid information when the hardware exposes them. A panel indicator appears on systems with a battery. In an installed personal session the brightness slider, laptop screen/keyboard brightness keys and confirmed suspend requests go through the logged-in user’s seat service. Suspend requests require the screen locker to succeed first. Preview and nested sessions are read-only. Lid-close behavior stays under the existing logind policy. Physical backlight and sleep behavior still need hardware testing.
 
 ## Network, audio and locking
@@ -120,7 +126,7 @@ With APT’s default settings the [recommendations](recommends) also cover the f
 
 | Group | Packages and services |
 | --- | --- |
-| Network and authentication | NetworkManager, Wi-Fi support, BlueZ Bluetooth support and Mako notifications |
+| Network and authentication | NetworkManager, Wi-Fi support and BlueZ Bluetooth support |
 | Audio | PipeWire audio or PulseAudio, WirePlumber, RTKit, ALSA utilities and volume controls |
 | Printing and discovery | CUPS, IPP over USB, printer settings, Avahi and mDNS |
 | Storage | UDisks, udiskie, GVfs backends and FUSE |

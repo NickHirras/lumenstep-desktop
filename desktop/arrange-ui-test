@@ -131,7 +131,7 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     sleep .6
     shot calendar-restore
     if [[ -z ${LUMEN_SHELL_UI:-} ]]; then
-        click 70 17
+        click 23 17
         click 100 155
         grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
         env -u DISPLAY QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=gtk3 featherpad /tmp/FieldNotes.md >/out/featherpad.log 2>&1 &

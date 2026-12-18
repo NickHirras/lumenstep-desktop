@@ -26,6 +26,12 @@ for name in DOCUMENTS DOWNLOAD PICTURES VIDEOS; do
 done
 export LUMEN_TRASH="${XDG_DATA_HOME:-$HOME/.local/share}/Trash/files"
 mkdir -p "$HOME/GNUstep/Library" "$LUMEN_TRASH"
+# Only the shell supervisor and its current renderer own the power channel.
+(
+if [[ -n ${LUMEN_POWER_FD:-} ]]; then
+    exec {LUMEN_POWER_FD}>&-
+    unset LUMEN_POWER_FD
+fi
 pkill -u "$UID" -x gpbs 2>/dev/null || true
 GNUSTEP_CONFIG_FILE="$root/runtime.conf" "$root/opt/lumen/gpbs" --no-fork >"${LUMEN_LOGS:-$LUMEN_OUT}/pasteboard.log" 2>&1 &
 if [[ -x /usr/libexec/polkit-mate-authentication-agent-1 ]]; then
@@ -35,5 +41,6 @@ if command -v udiskie >/dev/null; then udiskie --no-tray & fi
 if [[ -f "$root/google/hub.py" ]]; then
     /usr/bin/python3 -B -E -s "$root/google/hub.py" &
 fi
+)
 cd "$root/work"
 exec python3 -u "$root/shell_supervisor.py" -- python3 -u "$root/desktop/shell.py"

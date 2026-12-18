@@ -38,7 +38,8 @@ with socket.socket(socket.AF_UNIX) as server:
     server.bind(path)
     server.listen()
     server.settimeout(5)
-    for invalid in (True, False):
+    for case in ("invalid", "normal", "fresh"):
+        invalid = case == "invalid"
         app = subprocess.Popen([program, '-GSBackend', 'libgnustep-wayland',
                                 '-GSTheme', os.environ['ROOT'] + '/work/build/Lumen.theme', '-GSSuppressAppIcon', 'YES'])
         conn, _ = server.accept()
@@ -46,6 +47,23 @@ with socket.socket(socket.AF_UNIX) as server:
         with conn, conn.makefile('rb') as stream:
             if not invalid:
                 submit('')  # Empty usernames must stay local.
+            if case == "fresh":
+                time.sleep(.3)
+                subprocess.run(['wtype','-s','150','-d','40','fixture','-s','150'], check=True)
+                # Two headless 1280×720 outputs. Pick the primary session
+                # field with the pointer, then choose the third row by key.
+                subprocess.run(['wlrctl', 'pointer', 'move', '-4000', '-4000'], check=True)
+                subprocess.run(['wlrctl','pointer','move','660','368'],check=True)
+                subprocess.run(['wlrctl','pointer','click'],check=True)
+                time.sleep(.4)
+                subprocess.run(['wtype','-s','150','-k','Down','-k','Down','-k','Return','-s','200','-k','Return'],check=True)
+                assert request('create_session') == {'username': 'fixture'}
+                reply('success')
+                cmd = request('start_session')['cmd']
+                assert cmd == ['/usr/bin/lumenstep-session', '--start-fresh'], cmd
+                reply('success')
+                assert app.wait(4) == 0
+                continue
             submit('fixture')
             assert request('create_session') == {'username': 'fixture'}
             if invalid:
@@ -80,4 +98,4 @@ with socket.socket(socket.AF_UNIX) as server:
             reply('success')
             assert app.wait(4) == 0
 (home / 'passed').touch()
-print('Verified greeter framing, Escape, rejection, retry, prompts and session handoff')
+print('Verified greeter framing, Escape, rejection, retry, prompts, normal and one-time fresh session handoff')

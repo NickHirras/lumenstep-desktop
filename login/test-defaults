@@ -17,7 +17,7 @@ podman run --rm --init -e DEBIAN_FRONTEND=noninteractive \
     command -v lumen-editor
     desktop-file-validate /usr/share/applications/org.lumenstep.editor.desktop
     test -x /usr/lib/lumenstep/opt/LumenEditor.app/LumenEditor
-    for pkg in greetd lumenstep-greeter mate-polkit mako-notifier cups rtkit dbus-user-session libpam-systemd polkitd xdg-desktop-portal \
+    for pkg in greetd lumenstep-greeter mate-polkit cups rtkit dbus-user-session libpam-systemd polkitd xdg-desktop-portal \
         xdg-desktop-portal-gtk xdg-user-dirs gvfs-backends gvfs-fuse udisks2 udiskie \
         desktop-base pipewire-audio wireplumber upower power-profiles-daemon avahi-daemon \
         libnss-mdns fonts-noto-color-emoji gstreamer1.0-plugins-good gstreamer1.0-libav; do

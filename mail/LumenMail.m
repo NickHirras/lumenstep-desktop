@@ -1904,6 +1904,9 @@ static void LMSetDirectLinks(BOOL direct) {
     [window close];
 }
 
+- (BOOL)lumenPrepareSessionExit {
+    return !sending && (finished || !dirty || [self saveDraftNow]);
+}
 - (BOOL)windowShouldClose:(id)sender {
     if (sending) { [self setStatus:@"Waiting for delivery confirmation before closing." error:NO]; return NO; }
     return finished || [self saveDraftNow];

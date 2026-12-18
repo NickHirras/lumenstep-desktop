@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+out=${LUMEN_OUT:-${LUMEN_RUN:+$LUMEN_RUN/out}}
+case ${1:-} in
+    '') name=show-notifications ;;
+    focus-panel) name=focus-panel ;;
+    *) exit 2 ;;
+esac
+exec touch "${out:-/out}/$name"

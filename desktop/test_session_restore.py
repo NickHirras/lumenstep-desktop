@@ -61,10 +61,12 @@ class RestoreTests(unittest.TestCase):
         self.assertTrue(commands[0].endswith(' 1 0 0 3000000 4000000 3000000'))
         self.assertFalse(session.valid_tile([1, 0, 0, 3, 4, '5\nclose_view 1']))
 
-    def test_startup_opt_in(self):
+    def test_fresh_default_preserves_explicit_automatic(self):
         with patch.object(preferences, 'PROFILE', self.root / 'desktop.json'):
             prefs = preferences.Preferences(self.desktop, True, PROGRAMS)
-            self.assertEqual(prefs.startup, 'Automatic')
+            self.assertEqual(prefs.startup, preferences.RESTORE)
+            preferences.PROFILE.write_text('{"startup":"Automatic"}')
+            self.assertEqual(preferences.load(True, PROGRAMS)[1], 'Automatic')
             prefs.update('startup', prefs.startups.index(preferences.RESTORE))
             self.desktop.startup_changed.assert_called_once()
             self.assertEqual(preferences.load(True, PROGRAMS)[1], preferences.RESTORE)
@@ -122,29 +124,72 @@ class RestoreTests(unittest.TestCase):
         checkpoint.assert_called_once_with([])
         logout.assert_called_once_with([])
 
-    def test_logout_overrides_and_cancel(self):
-        import shell
-        with patch.object(shell, 'PERSONAL', True), \
-                patch.object(shell.subprocess, 'check_output', return_value=b'Editor'), \
-                patch.object(shell.Gtk, 'MessageDialog') as dialog, \
-                patch.object(shell.Gtk.CheckButton, 'new_with_mnemonic') as checkbox:
-            for pref, reopen, accept in [('None', True, True), (preferences.RESTORE, False, True),
-                                         (preferences.RESTORE, True, False)]:
-                desktop = Mock()
-                desktop.layers = None
-                desktop.confirm_logout = lambda remember: shell.Desktop.confirm_logout(desktop, remember)
-                desktop.preferences.startup = pref
-                toggle = checkbox.return_value
-                toggle.get_active.return_value = reopen
-                dialog.return_value.run.return_value = (shell.Gtk.ResponseType.ACCEPT if accept
-                                                       else shell.Gtk.ResponseType.CANCEL)
-                shell.Desktop.logout(desktop)
-                toggle.set_active.assert_called_with(pref == preferences.RESTORE)
-                self.assertEqual(desktop.switcher.snapshot_session.called, reopen and accept)
-                self.assertEqual(desktop.end_session.called, not reopen and accept)
-                self.assertEqual(desktop.workspace.forget.called, not reopen and accept)
-                self.assertEqual(desktop.workspace.stop_checkpoints.called, reopen and accept)
-                self.assertEqual(desktop.preferences.startup, pref)
+    def test_session_choice_is_never_written_by_logout(self):
+        from session_exit import SessionExit
+        desktop = self.desktop
+        desktop.switcher.live_windows = []
+        desktop.workspace = self.workspace
+        leave = SessionExit(desktop, True, True, False)
+        for pref in (preferences.RESTORE, 'None', 'Automatic'):
+            desktop.preferences.startup = pref
+            leave.request('logout')
+            leave.answer(False)
+            desktop.end_session.assert_not_called()
+            leave.request('logout')
+            leave.commit([])
+            desktop.end_session.assert_called_once()
+            desktop.end_session.reset_mock()
+            leave.pending = None
+            self.assertEqual(self.workspace.path.exists(), pref == preferences.RESTORE)
+            desktop.preferences.update.assert_not_called()
+
+    def test_power_denial_cannot_end_or_disable_recovery(self):
+        from session_exit import SessionExit
+        for personal, seat, installed in [(False, True, False), (True, False, False), (False, False, False)]:
+            leave = SessionExit(self.desktop, personal, seat, installed)
+            leave.request('shutdown')
+            self.assertIsNone(leave.pending)
+        leave = SessionExit(self.desktop, True, True, True)
+        leave.later = lambda work, done: done(work())
+        self.desktop.preferences.startup = preferences.RESTORE
+        self.desktop.workspace.snapshot.return_value = {"version":1,"windows":[]}
+        self.desktop.workspace.path = self.path
+        leave.power = Mock(side_effect=[{'shared':True,'revision':'first'}, {'error':'denied'}])
+        leave.dialog = Mock()
+        leave.request('restart')
+        leave.request('shutdown')
+        self.assertIn('Other sessions', leave.dialog.call_args.args[1])
+        leave.commit([])
+        leave.power.assert_called_with('restart','first')
+        self.desktop.settings.error.assert_called_once_with('denied')
+        self.desktop.workspace.start_checkpoints.assert_called_once()
+        self.desktop.end_session.assert_not_called()
+        self.assertIsNone(leave.pending)
+
+    def test_review_never_closes_or_assumes_an_empty_snapshot(self):
+        from session_exit import SessionExit
+        leave = SessionExit(self.desktop, True, True, False)
+        leave.dialog = Mock()
+        leave.request('logout')
+        leave.prepare(None)
+        self.desktop.settings.error.assert_called_once()
+        leave.request('logout')
+        leave.prepare([{'id':123}])
+        self.assertEqual(leave.dialog.call_count, 3)
+        leave.prepared((dict(id=123, app_id='Editor'), {}))
+        leave.answer(True)
+        self.desktop.switcher.focus_view.assert_called_once_with(123)
+        self.desktop.end_session.assert_not_called()
+
+    @patch.object(session.GLib, 'source_remove')
+    @patch.object(session.GLib, 'timeout_add', side_effect=[8,9])
+    def test_replace_splash_before_placing_real_window(self, timer, remove):
+        self.workspace.pending['Editor'].append({})
+        self.workspace.schedule([dict(app_id='LumenEditor', id=2)])
+        self.workspace.schedule([dict(app_id='LumenEditor', id=2, title='Changed')])
+        self.workspace.schedule([dict(app_id='LumenEditor', id=3)])
+        self.assertEqual(timer.call_count, 2)
+        remove.assert_called_once_with(8)
 
     def test_exclusions(self):
         windows = [dict(app_id=a) for a in ('LumenCamera', 'LumenCapture', 'LumenTerminal',
@@ -219,30 +264,19 @@ class NativeDialogTests(unittest.TestCase):
         self.dialogs.dispatch(dict(name='force', action='primary', serial=self.dialogs.serial))
         self.desktop.unresponsive._activate_primary.assert_called_once()
 
-    def test_fallback_with_restore_pending(self):
-        state = {'windows': [{'app': 'Example', 'private': 'secret'}]}
-        self.dialogs.offer_restore(state)
-        self.assertNotIn('secret', repr(self.layers.send.call_args))
-        self.assertIsNone(self.dialogs.timer)
-        with patch('native_dialogs.GLib.timeout_add', return_value=42) as start, \
-                patch('native_dialogs.GLib.source_remove') as stop:
-            for _ in range(2):
-                self.dialogs.dispatch(dict(name='restore', action='shown', serial=self.dialogs.serial))
-            start.assert_called_once_with(3000, self.dialogs.resume)
-            self.dialogs.fallback()
-            stop.assert_called_once_with(42)
-        self.desktop.offer_restore.assert_called_once_with(state)
-        self.desktop.workspace.restore.assert_not_called()
-
     def test_cancelled_logout_cannot_be_accepted_later(self):
-        self.dialogs.offer_logout(True)
-        serial = self.dialogs.serial
-        self.dialogs.dispatch(dict(name='logout', serial=serial, action='cancel'))
-        self.dialogs.dispatch(dict(name='logout', serial=serial, action='primary', remember=1))
-        self.desktop.confirm_logout.assert_not_called()
-        self.dialogs.offer_logout(True)
-        self.dialogs.dispatch(dict(name='logout', serial=self.dialogs.serial, action='primary', remember=0))
-        self.desktop.confirm_logout.assert_called_once_with(False)
+        self.desktop.switcher.live_windows = []
+        for decision in ('cancel','primary','fallback'):
+            self.dialogs.offer_logout('Restart this computer?', 'Open apps will close.', 'Restart')
+            serial = self.dialogs.serial
+            if decision == 'fallback':
+                self.dialogs.fallback()
+            else:
+                self.dialogs.dispatch(dict(name='logout', serial=serial, action=decision))
+            self.dialogs.dispatch(dict(name='logout', serial=serial, action='primary'))
+            self.desktop.leaving.answer.assert_called_once_with(decision == 'primary')
+            self.desktop.leaving.answer.reset_mock()
+
 
 
 if __name__ == '__main__':

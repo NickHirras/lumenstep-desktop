@@ -21,6 +21,8 @@ def load(personal, programs):
                 return (size if size in SIZES.values() else 52,
                         app if isinstance(app, str) and app in (*programs, 'None', RESTORE) else 'Automatic',
                         data.get('dodge') is True)
+        except FileNotFoundError:
+            return 52, RESTORE, False
         except (ValueError, OSError):
             pass
     return 52, 'Automatic', False

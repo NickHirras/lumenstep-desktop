@@ -7,6 +7,7 @@ from gi.repository import DbusmenuGtk3, Gio, GLib, Gtk
 from Xlib import X, display, error
 
 from registrar import Registrar
+from native_panel import is_application_menu
 
 
 class GlobalMenu:
@@ -130,6 +131,7 @@ class MenuView:
 
     def present(self, active):
         self.current = active
+        self.label(active[1] if active else 'LumenStep')
         if self.client:
             self.client.disconnect_by_func(self.changed)
         if self.menu_root:
@@ -154,17 +156,19 @@ class MenuView:
             self.client.connect('root-changed', self.changed)
             self.changed(self.client)
         else:
-            self.label(name)
             if kind == 'GMenu':
                 self.gtk_model(*source)
         return True
 
     def label(self, name):
-        label = Gtk.Label(label=name)
-        label.set_name('active-app')
-        self.box.pack_start(label, False, False, 9)
-        self.box.reorder_child(label, 0)
-        label.show()
+        # While a client is connecting, its name is part of the system
+        # button. Split it out only when the app exports a usable menu.
+        button = self.box.system_button
+        button.set_label('✦  ' + name if name else '✦')
+        description = 'LumenStep system menu'
+        if name and name != 'LumenStep':
+            description += ', ' + name
+        button.get_accessible().set_name(description)
 
     def changed(self, client, *_):
         if client == self.client:
@@ -186,6 +190,9 @@ class MenuView:
                 root.connect(signal, self.structure_changed)
         children = root.get_children()
         if not children:
+            for old in self.bar.get_children():
+                self.bar.remove(old)
+            self.label(self.current[1])
             return False
         items = [client.menuitem_get(child) for child in children]
         if not all(items):
@@ -194,14 +201,14 @@ class MenuView:
         for old in self.bar.get_children():
             self.bar.remove(old)
         name = self.current[1]
+        self.label(name)
         for i, item in enumerate(items):
-            if i == 0:
-                first = item.get_label() or ''
-                if first.replace('_','') in (name, 'Lumen '+name, 'AddressManager', 'SimpleAgenda', 'GNUMail', 'LumenMail', 'GWorkspace', 'Gallery', 'Lumen Store', 'Info'):
-                    item.set_label(name)
-                    item.set_name('active-app')
-                elif len(self.box.get_children()) == 1:
-                    self.label(name)
+            if i == 0 and is_application_menu(name, (item.get_label() or '').replace('_','')):
+                if not item.get_sensitive():
+                    continue
+                item.set_label(name)
+                item.set_name('active-app')
+                self.label('')
             item.set_reserve_indicator(False)
             self.bar.append(item)
             item.show()
@@ -212,10 +219,13 @@ class MenuView:
     def gtk_model(self, bus, path, app_menu, app, window):
         model = Gio.Menu()
         if app_menu and GLib.Variant.is_object_path(app_menu):
-            model.append_submenu('App', Gio.DBusMenuModel.get(self.bus, bus, app_menu))
+            self.label('')
+            model.append_submenu(self.current[1].replace('_', '__'), Gio.DBusMenuModel.get(self.bus, bus, app_menu))
         if path and GLib.Variant.is_object_path(path):
             model.append_section(None, Gio.DBusMenuModel.get(self.bus, bus, path))
         for prefix, obj in [('app', app), ('win', window)]:
             if obj and GLib.Variant.is_object_path(obj):
                 self.bar.insert_action_group(prefix, Gio.DBusActionGroup.get(self.bus, bus, obj))
         self.bar.bind_model(model, None, False)
+        if app_menu and self.bar.get_children():
+            self.bar.get_children()[0].set_name('active-app')

@@ -22,7 +22,7 @@ cd lumenstep-desktop
 
 The personal window has network access. Use your host desktop to manage Wi-Fi, sound and screen locking. **Your work lives in `~/LumenStep/`.** Edit the welcome page in Editor, press **Ctrl+S**, then open Files from the dock. To bring your own files into the session, copy them into `~/LumenStep/Documents/` from Linux. Double-click a plain text or Markdown file to open it in Editor. Files can preview RTF documents. Use an installed rich-text application to edit them. To preview a file, select it and press **Space**. Use **System Settings → Desktop & Dock → Browse** to choose a wallpaper. Save changes before ending the session.
 
-Run `./lumen desktop` for a disposable Wayland demo with local sample data. The [recorded tour](docs/video/README.md) also uses simulated online accounts to demonstrate Mail, Contacts and Calendar. The dots under the seven dock apps show which programs are running. Press **Super** to launch by name. Use the window controls to minimize, maximize or close a window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
+Run `./lumen desktop` for a disposable Wayland demo with local sample data. The [recorded tour](docs/video/README.md) also uses simulated online accounts to demonstrate Mail, Contacts and Calendar. A line below a Dock icon marks an open window. The active app has a longer line. Press **Super** to launch by name, **Super+F9** to focus the Dock, **Super+F10** for the system menu and **Super+N** for [notifications](docs/notifications.md). Use the window controls to minimize, maximize or close a window. Use `./lumen desktop-mixed` for the XWayland-compatible demo.
 
 ## Install the Debian packages
 
@@ -131,7 +131,7 @@ The top panel follows the focused window. Try **View → As Grid** in Files, swi
 
 ### All Apps
 
-Tap **Super** or click the grid in the dock to open **All Apps**. In the installed launcher, use **Ctrl+Left** and **Ctrl+Right** to switch categories. If a search finds nothing, **Show all apps** clears the search and category. In nested and preview sessions use **LumenStep → All Apps**. In a source checkout, run the command below a screenshot to try that app. The first nine commands open a disposable native desktop. Files, Calendar and Contacts also have standalone demos.
+Tap **Super** or click the grid in the dock to open **All Apps**. In installed, nested and preview sessions, use **Ctrl+Left** and **Ctrl+Right** to switch categories. If a search finds nothing, **Show all apps** clears the search and category. In a source checkout, run the command below a screenshot to try that app. The first nine commands open a disposable native desktop. Files, Calendar and Contacts also have standalone demos.
 
 | [Preview](preview/README.md) | [Reader](reader/README.md) | [Music](music/README.md) |
 | --- | --- | --- |

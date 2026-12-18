@@ -401,6 +401,12 @@ static NSArray *arguments(void) {
     [self closeWindow];
     return NO;
 }
+- (BOOL)lumenPrepareSessionExit {
+    if (quitting) return NO;
+    for (LEEditor *peer in windows)
+        if (peer->saving || peer->busy || [LMReview activeIn:peer->window]) return NO;
+    return [self checkpoint];
+}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(id)sender {
     if (!front) return NSTerminateNow;
     if (quitting) return NSTerminateCancel;

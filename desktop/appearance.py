@@ -760,6 +760,10 @@ def build_shell_css(
     font-family: {css_family};
     font-size: {bar_size}px;
 }}
+#bar #logo {{
+    min-width: 28px;
+}}
+#bar #active-app > label,
 #bar #logo > label {{
     font-weight: bold;
     font-size: {logo_size}px;
@@ -1321,6 +1325,45 @@ dialog .displays-primary:disabled label {{
     font-family: {css_family};
     font-size: {subtle_size}px;
 }}
+
+/* A transparent shell margin gives the session decision a real shadow. */
+#session-review {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}}
+#session-card {{
+    margin: 24px;
+    padding: 20px 24px;
+    background: {c['dialog_bg']};
+    border: 1px solid {c['card_border']};
+    border-radius: 18px;
+    box-shadow: 0 6px 18px rgba(0,0,0,.24);
+}}
+#session-title {{
+    font-size: {size+3}px;
+    font-weight: bold;
+    margin-bottom: 8px;
+}}
+#session-card .dialog-action-area {{
+    padding: 22px 0 0;
+}}
+#session-card button {{
+    min-width: 80px;
+    padding: 6px 12px;
+    color: {c['btn_fg']};
+    background: {c['btn_bg']};
+    border-radius: 10px;
+}}
+#session-card button label {{ color: {c['btn_fg']}; }}
+#session-card button:hover {{ background: {c['btn_hover']}; }}
+#session-card button:focus {{
+    outline: 2px solid {c['accent']};
+    outline-offset: 2px;
+}}
+#session-card #session-accept {{ background: {c['accent']}; }}
+#session-card #session-accept label {{ color: {c['accent_fg']}; }}
+#session-card button:active {{ box-shadow: inset 0 0 0 22px rgba(0,0,0,.12); }}
 
 /* Dialogs & MessageDialogs (logout, suspend, errors, display confirm, color/font choosers) */
 dialog,

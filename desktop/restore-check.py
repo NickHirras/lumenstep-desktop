@@ -14,6 +14,8 @@ assert os.environ.get('WLR_BACKENDS') == 'headless' and Path.home() == Path('/ho
 shell.GLib.set_prgname("LumenStep")
 if phase == 'crash':
     shell.session_restore.CHECKPOINT_SECONDS = 2
+if phase == 'skip':
+    os.environ['LUMEN_START_FRESH'] = '1'
 desktop = shell.Desktop()
 
 
@@ -88,6 +90,8 @@ if phase == 'crash':
     assert back['GWorkspace']['placement'][0] == target, back
     display('--off')
     wait(3)
+    assert desktop.leaving.revisions, 'No native session participants replied'
+    assert before['LumenEditor']['pid'] in desktop.leaving.revisions
     state = json.loads(STATE.read_text())
     assert state['checkpoint'] and len(state['windows']) == 3, state
     for win in state['windows']:
@@ -146,19 +150,20 @@ elif phase == 'save':
     before = snapshot()
     assert before['LumenTerminal']['placement'][0] != before['GWorkspace']['placement'][0]
 
-    def accept():
-        capture('logout')
-        if desktop.layers:
-            assert 'logout' in desktop.layers.dialogs.visible
-            subprocess.Popen(['wtype', '-k', 'Shift_L', '-s', '150', '-k', 'Tab', '-k', 'Return'])
-            return False
-        dialog = next(w for w in shell.Gtk.Window.list_toplevels() if isinstance(w, shell.Gtk.MessageDialog))
-        dialog.response(shell.Gtk.ResponseType.ACCEPT)
-        return False
-
-    shell.GLib.timeout_add(600, accept)
-    shell.GLib.timeout_add(100, desktop.logout)
+    # Both renderers default to Cancel and return focus without a snapshot.
+    for key in ('Return', 'Escape'):
+        desktop.logout()
+        wait(.5)
+        keys('-k', 'Shift_L', '-s', '150', '-k', key)
+        assert desktop.leaving.pending is None and not STATE.exists(), (key, desktop.leaving.pending, STATE.exists())
+        assert set(snapshot()) == set(before)
+    desktop.logout()
+    wait(.5)
+    capture('logout')
+    subprocess.Popen(['wtype', '-k', 'Shift_L', '-s', '150', '-k', 'Tab', '-s', '150', '-k', 'Return'])
     shell.Gtk.main()
+    assert desktop.leaving.revisions, 'No native session participants replied'
+    assert before['LumenEditor']['pid'] in desktop.leaving.revisions
     state = json.loads(STATE.read_text())
 
     assert len(state['windows']) == 3 and len(state['terminal'][0]['tabs']) == 2
@@ -169,11 +174,11 @@ else:
     wait(.8)
     assert not STATE.exists()
     if phase == 'skip':
-        keys('-k', 'Shift_L', '-s', '150', '-k', 'Escape')
+        assert 'LUMEN_START_FRESH' not in os.environ
         wait(3)
         assert not desktop.switcher.live_windows
     else:
-        capture('prompt')
+        capture('launch')
         wait(6)
         windows = snapshot()
         print(list(windows))

@@ -76,7 +76,17 @@ def run(*, base_root=None, runtime=None, installed=None, shell_cmd=None,
             if idle is not None and idle not in children:
                 children.append(idle)
             cmd = (base / 'start-shell',) if shell_cmd is None else tuple(shell_cmd)
-            shell = start(children, *cmd)
+            if is_installed and shell_cmd is None:
+                import threading
+                server, client = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                with client:
+                    fd = client.fileno()
+                    shell = subprocess.Popen(cmd, env=dict(os.environ, LUMEN_POWER_FD=str(fd)),
+                                             pass_fds=(fd,))
+                    children.append(shell)
+                threading.Thread(target=seat_power.serve, args=(server, lock), daemon=True).start()
+            else:
+                shell = start(children, *cmd)
             while shell.poll() is None:
                 children[:] = [child for child in children if child is idle or child.poll() is None]
                 if idle is not None and idle.poll() is not None:

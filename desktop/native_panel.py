@@ -198,15 +198,18 @@ class Menu:
             self.submenus[key](GLib.Variant('b', event == 'opened'))
 
 
+def is_application_menu(name, title):
+    return title in (name, 'Lumen '+name, 'AddressManager', 'SimpleAgenda', 'GNUMail',
+                     'LumenMail', 'GWorkspace', 'Gallery', 'Lumen Store', 'Info', 'App')
+
+
 def panel_items(system, name, rows):
     """Keep the star available and give the bar a single application title."""
     star = dict(title=name or 'LumenStep', id='system', bold=True, children=system)
     if not name:
         return [star]
     rows = [row for row in rows if not row.get('separator')]
-    aliases = (name, 'Lumen '+name, 'AddressManager', 'SimpleAgenda', 'GNUMail',
-               'LumenMail', 'GWorkspace', 'Gallery', 'Lumen Store', 'Info', 'App')
-    if rows and rows[0].get('title') in aliases:
+    if rows and is_application_menu(name, rows[0].get('title')):
         # AppKit can prepend a disabled placeholder (e.g. LumenMail).
         # Fold it into the star so both share one hit area and popup anchor.
         if rows[0].get('disabled'):

@@ -4163,6 +4163,8 @@ static void installAppointmentDialogHook(void) {
     [owner editorClosed:self];
 }
 
+// Open event editors require explicit Save or Cancel before ending the session.
+- (BOOL)lumenPrepareSessionExit { return NO; }
 - (BOOL)windowShouldClose:(id)sender { return !saving; }
 - (void)cancel:(id)sender { if (!saving) [self close]; }
 

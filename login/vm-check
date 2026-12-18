@@ -35,19 +35,9 @@ wait_login() {
 logout() {
     # Use the menu to log out, exercising the complete desktop lifecycle.
     if [[ -e /mnt/appkit ]]; then pgrep -ax -u tester LumenShell; fi
-    local y=226
-    if grep -q lumen.profile=session /proc/cmdline; then y=166; fi
-    { echo '32 18'; sleep .25; echo down; sleep .1; echo up; sleep .6;
-      echo "92 $y"; sleep .25; echo down; sleep .1; echo up; sleep .4; } | guest python3 /mnt/pointer.py
-    if [[ ${1:-} == confirm ]] || grep -q lumen.profile=desktop /proc/cmdline; then
-        sleep .5
-        guest wlrctl toplevel list state:active
-        if [[ -e /mnt/appkit ]]; then
-            guest wtype -k Tab -k Return || true
-        else
-            click 910 529 || true
-        fi
-    fi
+    guest wtype -M logo -k F10 -m logo -s 500 -k l -s 250 -k Return
+    sleep .7
+    guest wtype -k Tab -s 200 -k Return || true
     for _ in {1..30}; do [[ ! -d $runtime ]] && break; sleep .3; done
     if [[ -d $runtime ]]; then guest wlrctl toplevel list; fi
     test ! -d "$runtime"
@@ -61,6 +51,11 @@ wait_login
 guest() { runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 "$@"; }
 if grep -q lumen.profile=fresh /proc/cmdline; then
     sleep 4
+    test -z "$(guest wlrctl toplevel list)"
+    guest wtype -k Super_L
+    sleep .5
+    guest wtype -d 70 files -s 300 -k Return
+    sleep 2
     guest wlrctl toplevel list | grep '^GWorkspace:'
     test ! -e /home/tester/LumenStep
     pgrep -af '^/usr/libexec/polkit-mate-authentication-agent-1'
@@ -134,16 +129,16 @@ sleep 2
 if pgrep -a -u tester swaylock; then exit 1; fi
 echo LUMEN_LOCK_PASS
 guest grim - >/dev/virtio-ports/org.lumenstep.capture
-click 32 18
+click 23 18
 click 100 56
 sleep 1
 guest wlrctl toplevel list state:active | grep "System Settings"
 guest grim - >/dev/virtio-ports/org.lumenstep.settings
-click 493 338
+guest wtype -M ctrl -k f -m ctrl -s 120 -d 22 volume -s 160 -k Return
 sleep .5
 guest grim - >/dev/virtio-ports/org.lumenstep.sound
 if grep -q lumen.profile=session /proc/cmdline; then
-    click 965 371
+    guest wtype -k Tab -s 110 -M ctrl -k a -m ctrl -s 110 -d 35 48 -s 110 -k Return
     for _ in {1..30}; do
         if audio get-sink-volume @DEFAULT_SINK@ | grep -qE ' [345][0-9]%'; then break; fi
         sleep .2
@@ -151,7 +146,7 @@ if grep -q lumen.profile=session /proc/cmdline; then
     audio get-sink-volume @DEFAULT_SINK@ | grep -E ' [345][0-9]%'
     for expected in yes no; do
         sleep .8
-        click 666 424
+        guest wtype -M ctrl -k f -m ctrl -s 120 -d 22 "mute sound" -s 160 -k Return -s 110 -k space
         for _ in {1..30}; do
             if audio get-sink-mute @DEFAULT_SINK@ | grep -q "$expected"; then break; fi
             sleep .2
@@ -159,22 +154,20 @@ if grep -q lumen.profile=session /proc/cmdline; then
         audio get-sink-mute @DEFAULT_SINK@ | grep "$expected"
     done
     echo LUMEN_AUDIO_PASS
-    click 475 657  # Lock Screen
+    guest wtype -M ctrl -k f -m ctrl -s 120 -d 22 "lock after" -s 160 -k Return
     sleep .6
     guest grim - >/dev/virtio-ports/org.lumenstep.security
-    click 1072 320
-    click 1060 359
+    guest wtype -k space -s 110 -k Home -s 110 -k Return
     sleep 1
     grep -qx 60 "$profile/.config/lumenstep-idle"
     pgrep -a -u tester swayidle | grep 'timeout 60 '
-    click 1072 320
-    click 1060 514  # Never
+    guest wtype -M ctrl -k f -m ctrl -s 120 -d 22 "lock after" -s 160 -k Return -s 110 -k space -s 110 -k End -s 110 -k Return
     sleep 1
     grep -qx 0 "$profile/.config/lumenstep-idle"
     idle=$(pgrep -a -u tester swayidle)
     [[ $idle == *before-sleep* && $idle != *timeout* ]]
     echo LUMEN_NEVER_PASS
-    click 478 374  # Displays
+    guest wtype -M ctrl -k f -m ctrl -s 120 -d 22 displays -s 160 -k Return
     sleep 1
     guest grim - >/dev/virtio-ports/org.lumenstep.displays
     guest wlrctl toplevel list state:active | grep 'System Settings'
@@ -207,7 +200,7 @@ if grep -q lumen.profile=session /proc/cmdline; then
     fi
     network -g IP4.ADDRESS device show "$radio" | grep '^192\.168\.88\.'
     network -g connection.permissions connection show 'Lumen Studio' | grep tester
-    click 32 18
+    click 23 18
     click 100 56
     sleep 5
     guest grim - >/dev/virtio-ports/org.lumenstep.wifi
@@ -221,14 +214,12 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     guest wtype -M ctrl -k s -m ctrl
     sleep 1
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
-    click 32 18
+    click 23 18
     click 100 56
     sleep 1
-    guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'wallpaper'
-    sleep .6
-    click 1090 335
+    guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'wallpaper' -s 400 -k Return -s 200 -k space
     sleep 1
-    click 901 475
+    click 913 545
     sleep .6
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
     guest wlrctl toplevel close app_id:LumenSettings
@@ -262,7 +253,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
         done
         grep -q 'restoring GTK surfaces' "$logs/session.log"
         kill -0 "$shellpid"
-        click 32 18
+        click 23 18
         click 100 56
         sleep 1
         guest wlrctl toplevel list state:active | grep 'System Settings'
@@ -293,24 +284,24 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
             sleep 1
             grep 'Contacts view: 0 visible' "$runtime/out/Contacts.log"
             click 1285 174
-            click 973 310
+            click 973 304
             guest wtype -d 60 'Robin'
-            click 973 360
+            click 973 372
             guest wtype -d 60 'Parker'
-            click 1271 796
+            click 1271 806
             grep 'Contact saved: Robin Parker' "$runtime/out/Contacts.log"
         fi
         x=$((x+64))
     done
     test -z "$(pgrep -x Xwayland || true)"
-    click 32 18
+    click 23 18
     click 100 56
     sleep .8
     guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'accent'
     sleep .8
-    click 898 346
-    click 1053 491
-    click 665 596
+    click 900 325
+    click 1000 509
+    click 645 598
     grep -Fx 'dark E11D48 1' /run/user/1000/lumen-appearance
     test -s "$profile/.config/lumenstep-appearance.json"
     guest wlrctl toplevel close state:active
@@ -360,7 +351,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     grep -Fx 'dark E11D48 1' /run/user/1000/lumen-appearance
     echo LUMEN_APPEARANCE_PASS
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
-    click 32 18
+    click 23 18
     click 100 156
     grep -Fx 'light E11D48 1' /run/user/1000/lumen-appearance
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"

@@ -5,6 +5,8 @@
 #include <libdbusmenu-glib/server.h>
 #include <libdbusmenu-glib/menuitem.h>
 
+#include <unistd.h>
+
 #define MENU_PATH "/org/lumenstep/MenuBar"
 #define REGISTRAR "com.canonical.AppMenu.Registrar"
 
@@ -88,6 +90,51 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
     }
 }
 
+// Session review never dispatches Quit, closes a window or exports content.
+// Native delegates can checkpoint privately or hold the session for review.
+@interface NSObject (LumenSessionReview)
+- (BOOL)lumenPrepareSessionExit;
++ (id)shared;
+- (NSArray *)activities;
+@end
+
+static guint64 editRevision;
+static void prepareSession(GDBusConnection *bus, const gchar *sender, const gchar *path,
+                           const gchar *interface, const gchar *method, GVariant *args,
+                           GDBusMethodInvocation *reply, gpointer data) {
+    BOOL ready = ![NSApp modalWindow] && ![[[NSClassFromString(@"LMLifetime") shared] activities] count];
+    BOOL prepare = !strcmp(method,"Prepare");
+    id app = [NSApp delegate];
+    if (ready && prepare && [app respondsToSelector:@selector(lumenPrepareSessionExit)])
+        ready = [app lumenPrepareSessionExit];
+    for (NSWindow *window in [NSApp windows]) {
+        if (!ready) break;
+        if (![window isVisible] && ![window isMiniaturized]) continue;
+        id owner = [window delegate];
+        if (owner != app && [owner respondsToSelector:@selector(lumenPrepareSessionExit)]) {
+            if (prepare) ready = [owner lumenPrepareSessionExit];
+        } else if ([window isDocumentEdited] && ![app respondsToSelector:@selector(lumenPrepareSessionExit)])
+            ready = NO;
+    }
+    g_dbus_method_invocation_return_value(reply,g_variant_new("(bt)",ready,editRevision));
+}
+
+static void registerSession(GDBusConnection *bus) {
+    static const GDBusInterfaceVTable vtable = { .method_call = prepareSession };
+    GDBusNodeInfo *node = g_dbus_node_info_new_for_xml(
+        "<node><interface name='org.lumenstep.Session'>"
+        "<method name='Prepare'><arg type='b' direction='out'/><arg type='t' direction='out'/></method>"
+        "<method name='Validate'><arg type='b' direction='out'/><arg type='t' direction='out'/></method>"
+        "</interface></node>",NULL);
+    if (g_dbus_connection_register_object(bus,"/org/lumenstep/Session",node->interfaces[0],
+                                           &vtable,NULL,NULL,NULL)) {
+        gchar *name = g_strdup_printf("org.lumenstep.Session.p%d",getpid());
+        g_bus_own_name_on_connection(bus,name,G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE,NULL,NULL,NULL,NULL);
+        g_free(name);
+    }
+    g_dbus_node_info_unref(node);
+}
+
 @interface LumenMenus : NSObject {
     GDBusConnection *bus;
     DbusmenuServer *server;
@@ -103,12 +150,18 @@ static void syncMenu(NSMenu *menu, DbusmenuMenuitem *parent) {
     bridge=[self new];
     bridge->bus=g_bus_get_sync(G_BUS_TYPE_SESSION,NULL,NULL);
     if (!bridge->bus) return;
+    registerSession(bridge->bus);
+    for (NSString *event in [NSArray arrayWithObjects:NSTextDidChangeNotification, NSControlTextDidChangeNotification,
+                              NSWindowWillCloseNotification, NSWindowDidBecomeKeyNotification,
+                              @"LumenSessionRevisionChanged",nil])
+        [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(edited:) name:event object:nil];
     bridge->server=dbusmenu_server_new(MENU_PATH);
     bridge->root=dbusmenu_menuitem_new();
     dbusmenu_server_set_root(bridge->server,bridge->root);
     [NSTimer scheduledTimerWithTimeInterval:.04 target:bridge selector:@selector(pump:)
         userInfo:nil repeats:YES];
 }
+- (void)edited:(NSNotification *)notice { editRevision++; }
 - (void)pump:(NSTimer *)timer {
     // Dispatch GDBus callbacks on the AppKit thread without starving user input.
     for (int n=0;n<32 && g_main_context_iteration(NULL,FALSE);n++) {}

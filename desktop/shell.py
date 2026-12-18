@@ -18,6 +18,7 @@ from settings import Settings, NM, SEAT
 from capture import Capture
 from preferences import Preferences, RESTORE
 import session_restore
+from session_exit import SessionExit
 from switcher import WindowSwitcher
 from arrangements import PaletteWindow
 from tray import Tray
@@ -90,10 +91,7 @@ window {background: transparent;}
 #bar button:hover, #dock button:hover {background: rgba(255,255,255,.19);}
 #dock {background: rgba(225,237,255,.29); border: 1px solid rgba(255,255,255,.45);
    border-radius: 23px; padding: 4px 8px;}
-#restore {background:rgba(17,28,64,.95); padding:10px 14px; border-radius:14px;}
-#restore label {color:white; font:14px Inter;}
-#restore button {padding:6px 12px; border:0; border-radius:8px; background:#2769cb; box-shadow:none;}
-#restore button:hover {background:#3582ed;}
+
 #dock button {padding: 0 6px; border-radius: 15px;}
 #dock .dock-sep {background: rgba(255,255,255,.34); min-width: 1px; margin: 0 5px;}
 #bar menubar {background:transparent; border:none; box-shadow:none; padding:0;}
@@ -207,9 +205,11 @@ class MonitorView:
 
         button = Gtk.Button(label='✦  LumenStep')
         button.set_name('logo')
+        button.get_accessible().set_name('LumenStep system menu')
         button.connect('clicked', lambda btn: desktop.show_menu(btn, desktop.build_system_menu()))
         bar.pack_start(button, False, False, 0)
         self.commands = Gtk.Box()
+        self.commands.system_button = button
         bar.pack_start(self.commands,True,True,3)
         self.clock = Gtk.Label()
         bar.connect('size-allocate', fit_panel)
@@ -310,6 +310,7 @@ class Desktop:
     def __init__(self):
         _install_css()
         self.restart = is_restart()
+        self.leaving = SessionExit(self, PERSONAL, SEAT, INSTALLED)
         os.environ.pop('LUMEN_SHELL_RESTART', None)
         self.apps = {}
         self.dock_names = list(DOCK)
@@ -404,12 +405,20 @@ class Desktop:
             if PERSONAL:
                 recover = self.preferences.startup == RESTORE
                 if not self.restart:
-                    state = session_restore.consume(recover=recover)
+                    if os.environ.pop('LUMEN_START_FRESH', None) == '1':
+                        try:
+                            self.workspace.forget()
+                        except OSError as error:
+                            self.settings.error(f'Could not retire the old workspace. {error}')
+                        if recover:
+                            self.workspace.start_checkpoints()
+                        return
+                    state = session_restore.consume(recover=recover) if recover else None
                 if recover:
                     self.workspace.start_checkpoints()
             if state is not None and os.getenv('LUMEN_OPEN') not in PROGRAMS:
                 if state['windows']:
-                    self.offer_restore(state)
+                    self.workspace.restore(state)
                 return
             startup_app = choose_startup_app(
                 restart=self.restart,
@@ -423,35 +432,6 @@ class Desktop:
             )
             if startup_app:
                 GLib.timeout_add(500, self.open, startup_app)
-
-    def offer_restore(self, state):
-        if self.layers:
-            return self.layers.dialogs.offer_restore(state)
-        prompt = surface('restore', Layer.Layer.OVERLAY, [Layer.Edge.TOP])
-        Layer.set_margin(prompt, Layer.Edge.TOP, 20)
-        Layer.set_keyboard_mode(prompt, Layer.KeyboardMode.EXCLUSIVE)
-        row = Gtk.Box(spacing=18)
-        row.set_name('restore')
-        label = 'Recovering apps after an interrupted session…' if state.get('checkpoint') else 'Reopening your apps…'
-        row.add(Gtk.Label(label=label))
-        skip = Gtk.Button(label='Start fresh')
-        row.add(skip)
-        prompt.add(row)
-
-        def resume():
-            prompt.destroy()
-            self.workspace.restore(state)
-            return False
-
-        def cancel(*_):
-            GLib.source_remove(timer)
-            prompt.destroy()
-            return True
-
-        timer = GLib.timeout_add(3000, resume)
-        skip.connect('clicked', cancel)
-        prompt.connect('key-press-event', lambda _, e: e.keyval == Gdk.KEY_Escape and cancel())
-        prompt.show_all()
 
     def start_applet(self):
         subprocess.Popen(['nm-applet', '--indicator'])
@@ -569,54 +549,7 @@ class Desktop:
                 self.workspace.forget()
 
     def logout(self):
-        remember = False
-        if PERSONAL and subprocess.check_output(['wlrctl', 'toplevel', 'list']).strip():
-            if self.layers:
-                return self.layers.dialogs.offer_logout(self.preferences.startup == RESTORE)
-            dialog = Gtk.MessageDialog(modal=True, message_type=Gtk.MessageType.WARNING,
-                                       text='End this session?')
-            dialog.format_secondary_text('Open apps will close. Save your changes before logging out.')
-            reopen = Gtk.CheckButton.new_with_mnemonic('_Reopen apps when I log back in')
-            reopen.set_active(self.preferences.startup == RESTORE)
-            dialog.get_message_area().add(reopen)
-            reopen.show()
-            dialog.add_button('_Cancel', Gtk.ResponseType.CANCEL)
-            dialog.set_title('Log out of LumenStep')
-            dialog.add_button('Log _out', Gtk.ResponseType.ACCEPT).set_use_underline(True)
-            dialog.set_default_response(Gtk.ResponseType.CANCEL)
-            answer = dialog.run()
-            remember = reopen.get_active()
-            dialog.destroy()
-            if answer != Gtk.ResponseType.ACCEPT:
-                return
-        self.confirm_logout(remember)
-
-    def confirm_logout(self, remember):
-        if remember:
-            self.workspace.stop_checkpoints()
-            self.switcher.snapshot_session(self.save_and_logout)
-            return
-        if PERSONAL and not TEST:
-            try:
-                self.workspace.forget()
-            except OSError as error:
-                self.settings.error(f'Could not clear your session. {error}')
-                if self.preferences.startup == RESTORE:
-                    self.workspace.start_checkpoints()
-                return
-        self.end_session()
-
-    def save_and_logout(self, windows):
-        try:
-            if windows is None:
-                windows = self.switcher.live_windows
-            session_restore.save(self.workspace.snapshot(windows))
-        except (ValueError, OSError) as error:
-            if self.preferences.startup == RESTORE:
-                self.workspace.start_checkpoints()
-            self.settings.error(f'Could not save your session. {error}')
-            return
-        self.end_session()
+        self.leaving.request(self.leaving.logout_action)
 
     def end_session(self):
         self.capture.shutdown()
@@ -639,6 +572,7 @@ class Desktop:
         return apps
 
     def build_system_menu(self):
+        self.leaving.refresh()
         choices = [('System Settings…', lambda: self.settings.show())]
         if INSTALLED and self.accounts_hub.is_file():
             choices.append(('Online Accounts…', self.online_accounts))
@@ -651,7 +585,12 @@ class Desktop:
         choices.append((None, None))
         if SEAT:
             choices.append(('Lock Screen     Super+L', lambda: self.settings.lock()))
-        choices.append(('Log out' if SEAT else 'End nested session', self.logout))
+        if self.leaving.installed:
+            choices.append(self.leaving.choice('suspend', 'Suspend'))
+        choices.append(('Log Out…' if SEAT else 'End Nested Session…', self.logout))
+        if self.leaving.installed:
+            choices.extend([(None, None), self.leaving.choice('restart', 'Restart…'),
+                            self.leaving.choice('shutdown', 'Shut Down…')])
         return choices
 
     def show_menu(self, button, choices):
@@ -667,7 +606,9 @@ class Desktop:
                 dark = self.settings.appearance.effective_scheme() == 'dark'
                 label = 'Switch to Light Mode' if dark else 'Switch to Dark Mode'
             item = Gtk.MenuItem(label=label)
-            if fn is self.build_apps_submenu:
+            if fn is None:
+                item.set_sensitive(False)
+            elif fn == self.build_apps_submenu:
                 item.set_submenu(fn())
             else:
                 item.connect('activate', lambda _, action=fn: action())

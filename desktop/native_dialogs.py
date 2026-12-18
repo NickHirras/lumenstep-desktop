@@ -8,7 +8,7 @@ hangs again or a different window takes its place in the switcher.
 from collections import Counter
 from dataclasses import asdict
 
-from gi.repository import GLib, Gtk
+from gi.repository import Gtk
 
 from native_controls import artwork
 from arrangements import group_icon
@@ -23,7 +23,6 @@ class NativeDialogs:
         self.serial = 0
         self.visible = {}
         self.tiles = None
-        self.restore_state = self.timer = None
 
     def show(self, name, **fields):
         appearance = self.desktop.settings.appearance
@@ -78,20 +77,11 @@ class NativeDialogs:
                   height=layout.surface_h, layout=asdict(layout), image=artwork(icon),
                   confirm=p.reason == 'force_quit')
 
-    def offer_restore(self, state):
-        self.restore_state = state
-        self.show('restore', width=520, height=82, checkpoint=bool(state.get('checkpoint')))
-
-    def resume(self):
-        self.timer = None
-        self.hide('restore')
-        state, self.restore_state = self.restore_state, None
-        self.desktop.workspace.restore(state)
-        return False
-
-    def offer_logout(self, remember):
+    def offer_logout(self, title, body, primary):
         if 'logout' not in self.visible:
-            self.show('logout', width=470, height=236, remember=remember)
+            window = next((w for w in self.desktop.switcher.live_windows if w.get('focused')), {})
+            self.show('logout', width=460, height=218, title=title, body=body, primary=primary,
+                      output=window.get('output') or '')
 
     def dispatch(self, message):
         name, action = message.get('name'), message.get('action')
@@ -115,26 +105,11 @@ class NativeDialogs:
                 overlay._activate_secondary()
         elif name == 'logout' and action in ('primary', 'cancel'):
             self.hide(name)
-            if action == 'primary':
-                self.desktop.confirm_logout(message.get('remember') == 1)
-        elif name == 'restore':
-            # Give the user three seconds starting when the compositor has
-            # configured the prompt, even during a slow cold start.
-            if action == 'shown' and self.timer is None:
-                self.timer = GLib.timeout_add(3000, self.resume)
-            elif action == 'cancel':
-                if self.timer is not None:
-                    GLib.source_remove(self.timer)
-                self.timer = self.restore_state = None
-                self.hide(name)
+            self.desktop.leaving.answer(action == 'primary')
 
     def fallback(self):
-        if self.timer is not None:
-            GLib.source_remove(self.timer)
-            self.timer = None
-        if self.restore_state is not None:
-            self.desktop.offer_restore(self.restore_state)
-            self.restore_state = None
+        if 'logout' in self.visible:
+            self.desktop.leaving.answer(False)
         if 'switcher' in self.visible:
             self.desktop.switcher._reveal()
         if 'force' in self.visible:

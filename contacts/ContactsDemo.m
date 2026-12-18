@@ -2418,6 +2418,10 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     return values;
 }
 
+- (BOOL)lumenPrepareSessionExit {
+    return !saving && !onlineWriting && !creatingGroup && ![LMReview activeIn:[self window]]
+        && [self checkpoint:YES];
+}
 - (BOOL)windowShouldClose:(id)sender {
     LMReview *review = [LMReview activeIn:[self window]];
     if (review) { [review cancel:nil]; return NO; }

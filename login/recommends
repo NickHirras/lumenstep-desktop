@@ -1,5 +1,5 @@
 # APT Recommends, one group per line. Alternatives allow existing providers.
-session=mako-notifier, network-manager, wpasupplicant, polkitd, network-manager-applet, nm-connection-editor
+session=network-manager, wpasupplicant, polkitd, network-manager-applet, nm-connection-editor
 session=pipewire-pulse | pulseaudio, wireplumber
 
 # Desktop services and common hardware support

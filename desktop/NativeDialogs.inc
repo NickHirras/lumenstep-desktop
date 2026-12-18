@@ -45,7 +45,7 @@ static NSBezierPath *dialogBox(NSRect box, CGFloat radius, NSColor *fill) {
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"dialog", @"kind",
         [state objectForKey:@"name"], @"name", [state objectForKey:@"serial"], @"serial",
         action, @"action", [NSNumber numberWithInt:index],
-        [[state objectForKey:@"name"] isEqual:@"logout"] ? @"remember" : @"index", nil]);
+        @"index", nil]);
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (int)hit:(NSEvent *)event { return -1; }
@@ -246,13 +246,13 @@ static NSBezierPath *dialogBox(NSRect box, CGFloat radius, NSColor *fill) {
 }
 @end
 
-enum { DialogCancel, DialogAccept, DialogRemember };
+enum { DialogCancel, DialogAccept };
 
 @interface PromptView : ShellDialog {
-    NSRect card, buttons[3];
+    NSRect card, buttons[2];
     NSString *title, *body, *secondary, *primary;
     NSImage *icon;
-    BOOL restore, logout, remember;
+    BOOL logout;
     int focus;
 }
 @end
@@ -267,23 +267,15 @@ enum { DialogCancel, DialogAccept, DialogRemember };
     [super update:message];
     hover = pressed = -1;
     focus = DialogCancel;
-    restore = [[state objectForKey:@"name"] isEqual:@"restore"];
     logout = [[state objectForKey:@"name"] isEqual:@"logout"];
-    if (restore) {
-        card = NSMakeRect(14,18,492,58);
-        buttons[DialogCancel] = NSMakeRect(385,30,106,34);
-        secondary = @"Start fresh";
-        title = number(state,@"checkpoint") ? @"Recovering apps after an interrupted session…" : @"Reopening your apps…";
-    } else if (logout) {
-        remember = number(state,@"remember");
-        title = @"End this session?";
-        body = @"Open apps will close. Save your changes before logging out.";
-        card = NSMakeRect(20,28,430,194);
-        buttons[DialogCancel] = NSMakeRect(208,48,96,34);
-        buttons[DialogAccept] = NSMakeRect(314,48,112,34);
-        buttons[DialogRemember] = NSMakeRect(44,98,380,26);
+    if (logout) {
+        title = [state objectForKey:@"title"];
+        body = [state objectForKey:@"body"];
+        card = NSMakeRect(20,24,420,174);
+        buttons[DialogCancel] = NSMakeRect(154,44,104,36);
+        buttons[DialogAccept] = NSMakeRect(270,44,146,36);
         secondary = @"Cancel";
-        primary = @"Log out";
+        primary = [state objectForKey:@"primary"];
     } else {
         card = [self box:@"card"];
         buttons[DialogCancel] = [self box:@"secondary_btn"];
@@ -299,20 +291,15 @@ enum { DialogCancel, DialogAccept, DialogRemember };
 }
 - (int)hit:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    for (int i=0; i<3; i++) if (NSPointInRect(p,buttons[i])) return i;
+    for (int i=0; i<2; i++) if (NSPointInRect(p,buttons[i])) return i;
     return NSPointInRect(p,card) ? -1 : -2;
 }
 - (void)activate:(int)button {
-    if (button == DialogRemember) {
-        remember = !remember;
-        [self setNeedsDisplay:YES];
-    } else {
-        [self respond:button == DialogAccept ? @"primary" : @"cancel" index:remember];
-    }
+    [self respond:button == DialogAccept ? @"primary" : @"cancel" index:button];
 }
 - (void)mouseDown:(NSEvent *)event {
     pressed = [self hit:event];
-    if (pressed == -2 && !restore) [self activate:DialogCancel];
+    if (pressed == -2) [self activate:DialogCancel];
     [self setNeedsDisplay:YES];
 }
 - (void)mouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
@@ -328,12 +315,10 @@ enum { DialogCancel, DialogAccept, DialogRemember };
     if (key == 27) [self activate:DialogCancel];
     else if (logout && (key == NSTabCharacter || key == NSBackTabCharacter ||
                         key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)) {
-        BOOL back = key == NSLeftArrowFunctionKey || key == NSBackTabCharacter ||
-                    ([event modifierFlags] & NSShiftKeyMask);
-        focus = (focus + (back ? 2 : 1)) % 3;
+        focus = focus == DialogCancel ? DialogAccept : DialogCancel;
         [self setNeedsDisplay:YES];
     } else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter || key == ' ') {
-        if (logout || restore) [self activate:focus];
+        if (logout) [self activate:focus];
         else if (key != ' ' && number(state,@"confirm") &&
                  ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)))
             [self activate:DialogAccept];
@@ -341,9 +326,9 @@ enum { DialogCancel, DialogAccept, DialogRemember };
 }
 - (void)button:(int)i title:(NSString *)text {
     NSRect box = buttons[i];
-    BOOL active = i == DialogAccept || restore;
+    BOOL active = i == DialogAccept;
     NSColor *color = !active ? [ink colorWithAlphaComponent:.09] :
-        (logout || restore ? accent : LMRawColor(0xc82f42));
+        (logout ? accent : LMRawColor(0xc82f42));
     dialogBox(box,10,color);
     if (hover == i || pressed == i)
         dialogBox(box,10,[ink colorWithAlphaComponent:pressed == i ? .18 : .08]);
@@ -357,24 +342,8 @@ enum { DialogCancel, DialogAccept, DialogRemember };
     NSRectFillUsingOperation(rect, NSCompositeClear);
     [self plate:card radius:18];
     [self button:DialogCancel title:secondary];
-    if (restore) {
-        [self label:title box:NSMakeRect(25,30,350,34) color:ink size:14 bold:NO];
-        return;
-    }
     [self button:DialogAccept title:primary];
-    if (logout) {
-        NSRect check = NSMakeRect(44,102,18,18);
-        NSBezierPath *border = dialogBox(check,5,remember ? accent : [ink colorWithAlphaComponent:.05]);
-        [muted setStroke];
-        [border stroke];
-        if (remember) [self label:@"✓" box:check color:[NSColor whiteColor] size:14 bold:YES];
-        [@"Reopen apps when I log back in" drawAtPoint:NSMakePoint(70,103)
-            withAttributes:[self attributes:ink size:13 bold:NO]];
-        if (focus == DialogRemember) {
-            [accent setStroke];
-            [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(check,-3,-3) xRadius:7 yRadius:7] stroke];
-        }
-    } else {
+    if (!logout) {
         [icon drawInRect:NSMakeRect(NSMinX(card)+22,NSMaxY(card)-64,44,44)
             fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1];
     }
@@ -382,7 +351,7 @@ enum { DialogCancel, DialogAccept, DialogRemember };
     CGFloat width = NSMaxX(card)-x-22;
     NSDictionary *heading = [self attributes:ink size:15 bold:YES];
     [LMFit(title,width,heading) drawAtPoint:NSMakePoint(x,y-18) withAttributes:heading];
-    CGFloat bottom = NSMaxY(buttons[logout ? DialogRemember : DialogAccept])+6;
+    CGFloat bottom = NSMaxY(buttons[DialogAccept])+6;
     [body drawInRect:NSMakeRect(x,bottom,width,y-24-bottom)
         withAttributes:[self attributes:muted size:12.5 bold:NO]];
 }
@@ -402,14 +371,7 @@ enum { DialogCancel, DialogAccept, DialogRemember };
 - (id)init {
     self = [super init];
     windows = [NSMutableDictionary new];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(configured:)
-        name:@"LayerConfigured" object:nil];
     return self;
-}
-- (void)configured:(NSNotification *)note {
-    LayerWindow *window = [note object];
-    if (window == [windows objectForKey:@"restore"])
-        [(ShellDialog *)[window contentView] respond:@"shown" index:0];
 }
 - (void)hide:(NSString *)name {
     [[windows objectForKey:name] close];
@@ -436,7 +398,6 @@ enum { DialogCancel, DialogAccept, DialogRemember };
     if (![outputs containsObject:output]) output = [outputs firstObject];
     BOOL switcher = [name isEqual:@"switcher"];
     BOOL force = [name isEqual:@"force"];
-    BOOL restore = [name isEqual:@"restore"];
     NSSize size = NSMakeSize(number(message,@"width"),number(message,@"height"));
     LayerWindow *window = [windows objectForKey:name];
     if (window && (![output isEqual:[window output]] || !NSEqualSizes([window frame].size,size))) {
@@ -451,7 +412,7 @@ enum { DialogCancel, DialogAccept, DialogRemember };
         [view update:message];
         window = [[LayerWindow alloc] initOn:output view:view
             role:switcher ? @"lumenstep-switcher" : @"lumenstep-dialog"
-            layer:Overlay anchors:force ? 5 : (restore ? 1 : 0) zone:-1 bottom:0];
+            layer:Overlay anchors:force ? 5 : 0 zone:-1 bottom:0];
         [windows setObject:window forKey:name];
         [window setAcceptsMouseMovedEvents:YES];
         [view release];
@@ -459,7 +420,6 @@ enum { DialogCancel, DialogAccept, DialogRemember };
     }
     if (force) [window setTop:number(message,@"top") left:number(message,@"left") keyboardOnDemand:YES];
     else if (!switcher) {
-        if (restore) [window setTop:50 left:0 keyboardOnDemand:NO];
         [window setKeyboardActive:YES];
     }
 }

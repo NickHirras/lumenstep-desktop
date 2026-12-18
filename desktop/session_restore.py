@@ -128,7 +128,8 @@ class Workspace:
         self.launcher = getattr(desktop, 'launcher', None)
         self.pending = defaultdict(list)
         self.seen = set()
-        self.scheduled = False
+        self.scheduled = None
+        self.candidates = None
         self.front = None
         self.path = path
         self.timer = self.writer = self.last_checkpoint = None
@@ -263,12 +264,18 @@ class Workspace:
     def schedule(self, windows):
         # Files and other clients briefly map a startup window before their
         # actual document windows. Only place views that survived startup.
-        if not self.scheduled:
-            self.scheduled = True
-            GLib.timeout_add(500, self.place)
+        candidates = frozenset(w['id'] for w in windows if self.identify(w) in self.pending)
+        if self.candidates == candidates:
+            return
+        self.candidates = candidates
+        # Measure from the last candidate change. A transient view from
+        # a slower app may appear just before the first app's deadline.
+        if self.scheduled:
+            GLib.source_remove(self.scheduled)
+        self.scheduled = GLib.timeout_add(500, self.place) if candidates else None
 
     def place(self):
-        self.scheduled = False
+        self.scheduled = None
         windows = self.switcher.live_windows
         counts = Counter(self.identify(w) for w in windows)
         for window in sorted(windows, key=lambda w: w['id']):
@@ -297,6 +304,9 @@ class Workspace:
             self.finish()
 
     def finish(self):
+        if self.scheduled:
+            GLib.source_remove(self.scheduled)
+            self.scheduled = None
         self.front = None
         self.pending.clear()
         self.switcher.remove_windows_listener(self.schedule)

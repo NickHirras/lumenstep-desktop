@@ -23,6 +23,7 @@ fi
 trap 'labwc -e' EXIT
 cd /tmp/seat
 /usr/lib/lumenstep/lock
+test -f /tmp/seat/locked
 sleep .5
 grim initial.png
 wtype -s 150 -d 90 'sample' -s 150

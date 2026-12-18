@@ -1,12 +1,23 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Run on the login seat with the real uid and PAM stack. -f returns only
-# after the compositor has acknowledged the session lock.
+# Only the lock protocol acknowledgement can authorize suspend. Keep a
+# separate privacy marker until the foreground locker exits on unlock.
 set -eu
 [[ -n ${LUMEN_SEAT_RUNTIME:-} ]] || exit 1
 ulimit -c 0
 locker=/usr/lib/lumenstep/locker
+command=(/usr/bin/swaylock -c 132343)
 if [[ -x $locker/swaylock-lumen ]]; then
-    exec "$locker/swaylock-lumen" --config /dev/null -f -c 132343 -i "$locker/Dusk.png" -s fill
+    command=("$locker/swaylock-lumen" --config /dev/null -c 132343 -i "$locker/Dusk.png" -s fill)
 fi
-exec /usr/bin/swaylock -f -c 132343
+marker=${LUMEN_RUN:-$XDG_RUNTIME_DIR}/locked
+# Concurrent requests must not erase the first lock's marker or report a
+# successful lock on the strength of a stale marker.
+watch_lock() {
+    exec 9>"$marker.guard"
+    flock -n 9 || exit 1
+    touch "$marker"
+    trap 'rm -f "$marker"' EXIT
+    "${command[@]}" --ready-fd 3 3>&1 1>&2
+}
+read -r -t 8 < <(watch_lock)
