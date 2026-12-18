@@ -50,7 +50,7 @@ click 340 198
 click 841 224
 xdotool key End type " Demo"
 sleep .35
-click 93 195
+click 93 164
 import -window root /out/buttons.png
 grep -q 'Pressed Primary' /out/client.log
 grep -q 'Edited name' /out/client.log

@@ -2,6 +2,10 @@
 #import <AppKit/AppKit.h>
 #import "../kit/LumenKit.h"
 #import "../kit/LumenViewport.h"
+#import "../kit/LumenUtility.inc"
+#import "../kit/LumenMenu.h"
+#import "../kit/LumenForm.inc"
+#import "../kit/LumenReader.inc"
 #import <AppKit/NSSwitch.h>
 #import <GNUstepGUI/GSTheme.h>
 
@@ -23,7 +27,7 @@ static NSColor *color(Role role) {
     switch (role) {
         case ink: n=p.ink; break;
         case navInk: n=p.mutedStrong; break;
-        case navActive: n=p.dark?p.ink:p.accentText; break;
+        case navActive: n=p.ink; break;
         case muted: n=p.muted; break;
         case faint: n=p.scrollerArrow; break;
         case accent: n=p.accentText; break;
@@ -35,17 +39,16 @@ static NSColor *color(Role role) {
         case paper: n=p.controlBg; break;
         case well: n=p.surfaceAltBg; break;
         case line: n=p.border; break;
-        case selected: n=p.accentSoft; break;
+        case selected: n=LMSelectionOnSurface(&p,p.sidebarBg,YES); break;
         case pressed: n=p.track; break;
         case markSoft: n=LMMixHex(p.accentFill,0xffffff,.4); break;
-        case teal: n=LMMapForegroundHexForPalette(0x008574,&p); break;
-        case tealSoft: n=LMMapFillHexForPalette(0xd9f4ee,R(0,0,48,48),&p); break;
+        case teal: n=p.success; break;
+        case tealSoft: n=LMMixHex(p.controlBg,p.success,LMOpacityPressed); break;
     }
     return LMRawColor(n);
 }
 static NSFont *font(int size, BOOL bold) {
-    return [NSFont fontWithName:bold?@"Inter-SemiBold":@"Inter-Regular" size:size] ?:
-        (bold?[NSFont boldSystemFontOfSize:size]:[NSFont systemFontOfSize:size]);
+    return LMFont(size,bold);
 }
 static NSDictionary *attrs(int size, BOOL bold, Role c) {
     return [NSDictionary dictionaryWithObjectsAndKeys:font(size,bold),NSFontAttributeName,color(c),NSForegroundColorAttributeName,nil];
@@ -80,11 +83,15 @@ static void icon(int i,int x,int y,Role c) {
         "2 3 18 3 18 17 2 17 2 3|2 7 18 7|8 7 8 17",
         "2 3 14 3 14 7|2 3 2 13 6 13|7 8 18 8 18 17 7 17 7 8",
         "2 3 11 3 11 7|2 3 2 12 6 12|8 9 18 9 18 18 8 18 8 9|5 5 12 12|8 12 12 12 12 8",
+        "3 3 17 3 17 17 3 17 3 3|6 7 14 7|6 10 14 10|6 13 10 13",
+        "2 4 8 4 10 6 12 4 18 4 18 16 12 16 10 18 8 16 2 16 2 4|10 6 10 18",
+        "2 4 18 4 18 16 2 16 2 4|5 4 5 12 15 12 15 4|8 8 12 8",
+        "2 4 9 4 9 11 2 11 2 4|9 7 16 7 16 14 9 14 9 7|5 11 5 17 12 17 12 14",
     };
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform *tr=[NSAffineTransform transform];
     [tr translateXBy:x yBy:y]; [tr concat];
-    stroke(paths[i],c,1.65);
+    stroke(paths[i],c,LMStrokeIcon);
     if (i==4) for(int j=0;j<2;j++) [[NSBezierPath bezierPathWithOvalInRect:R(5+j*6,4+j*8,4,4)] stroke];
     [NSGraphicsContext restoreGraphicsState];
 }
@@ -100,12 +107,18 @@ static void icon(int i,int x,int y,Role c) {
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
     fill([self bounds],0,canvas);
-    if ([self superview] && [[self superview] isKindOfClass:[Canvas class]]) return;
-    fill(R(0,0,222,716),0,sidebar);
-    fill(R(221,0,1,716),0,line);
-    fill(R(20,633,181,1),0,line);
+}
+@end
+
+@interface Library : Canvas @end
+@implementation Library
+- (void)drawRect:(NSRect)dirty {
+    CGFloat width=NSWidth([self bounds]);
+    fill([self bounds],0,sidebar);
+    fill(R(width-1,0,1,NSHeight([self bounds])),0,line);
+    fill(R(20,637,width-40,1),0,line);
     [NSGraphicsContext saveGraphicsState];
-    NSAffineTransform *tr=[NSAffineTransform transform]; [tr translateXBy:44 yBy:50]; [tr concat];
+    NSAffineTransform *tr=[NSAffineTransform transform]; [tr translateXBy:39 yBy:44]; [tr concat];
     for(int i=0;i<8;i++) {
         fill(R(-4,-20,8,18),4,i<4?accentFill:markSoft);
         NSAffineTransform *rot=[NSAffineTransform transform]; [rot rotateByDegrees:45]; [rot concat];
@@ -118,18 +131,79 @@ static void icon(int i,int x,int y,Role c) {
 - (void)drawRect:(NSRect)dirty {
     BOOL active=[self state]==NSOnState;
     Role c=active?navActive:navInk;
-    if (active || [[self cell] isHighlighted]) fill([self bounds],9,active?selected:pressed);
-    icon([self tag],13,11,c);
-    [[self title] drawAtPoint:P(45,11) withAttributes:attrs(15,active,c)];
+    NSRect b=[self bounds];
+    BOOL key=[[self window] isKeyWindow];
+    if (active || [[self cell] isHighlighted]) {
+        LMPalette p=colors();
+        unsigned wash=LMSelectionOnSurface(&p,p.sidebarBg,key);
+        if ([[self cell] isHighlighted]) wash=LMMixHex(p.sidebarBg,p.ink,LMOpacityPressed);
+        [LMRawColor(wash) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:b xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
+        if (key && active) fill(R(0,6,LMStrokeFocus,NSHeight(b)-12),1,accent);
+    }
+    if ([[self window] firstResponder]==self && key) {
+        [color(accent) setStroke];
+        NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,1,1)
+            xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
+        [ring setLineWidth:LMStrokeFocus]; [ring stroke];
+    }
+    icon([self tag],12,8,active && key?accent:c);
+    [[self title] drawAtPoint:P(44,9) withAttributes:attrs(LMTypeLabelSize,active,c)];
 }
 @end
-@interface Card : NSView @end
+@interface Card : NSView {
+@public
+    NSRect sampleFrame;
+    NSArray *originals;
+}
+@end
 @implementation Card
+- (void)dealloc { [originals release]; [super dealloc]; }
+// Recalculate from the original frames so a round trip through compact width
+// cannot gradually move controls or reset the values being demonstrated.
+- (void)fitSample:(NSRect)rect {
+    NSArray *views=[self subviews];
+    if (!originals) {
+        NSMutableArray *values=[NSMutableArray array];
+        for (NSView *v in views) [values addObject:[NSValue valueWithRect:[v frame]]];
+        originals=[values copy];
+    }
+    [self setFrame:rect];
+    CGFloat width=NSWidth(rect);
+    CGFloat delta=width-NSWidth(sampleFrame);
+    for (NSUInteger i=0;i<[views count] && i<[originals count];i++) {
+        NSView *v=[views objectAtIndex:i];
+        NSRect r=[[originals objectAtIndex:i] rectValue];
+        if (NSWidth(r)>=300) r.size.width+=delta;
+        else if ((![v isKindOfClass:[NSButton class]] || !sel_isEqual([(NSButton *)v action],@selector(clicked:))) && NSMaxX(r)>NSWidth(sampleFrame)-70 && NSWidth(r)<120) r.origin.x+=delta;
+        else if (NSWidth(r)==155 || NSWidth(r)==170 || NSWidth(r)==144) {
+            r.size.width+=delta/2;
+            if (NSMinX(r)>150) r.origin.x+=delta/2;
+        }
+        if ([v isKindOfClass:[NSColorWell class]]) {
+            r.origin.x=16+(i-1)*(width-24)/5;
+            r.size.width=(width-24)/5-8;
+        }
+        if ([v isKindOfClass:[NSSegmentedControl class]]) {
+            for (int k=0;k<3;k++) [(NSSegmentedControl *)v setWidth:NSWidth(r)/3 forSegment:k];
+        }
+        if ([v isKindOfClass:[NSButton class]] && sel_isEqual([(NSButton *)v action],@selector(clicked:))) {
+            r.size.width+=delta/3;
+            r.origin.x+=(i-1)*delta/3;
+        }
+        [v setFrame:r];
+    }
+}
+- (NSComparisonResult)comparePosition:(Card *)other {
+    NSRect a=sampleFrame,b=other->sampleFrame;
+    if (NSMinY(a)!=NSMinY(b)) return NSMinY(a)<NSMinY(b)?NSOrderedAscending:NSOrderedDescending;
+    return NSMinX(a)<NSMinX(b)?NSOrderedAscending:NSOrderedDescending;
+}
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
     NSRect r=[self bounds];
-    fill(r,15,line);
-    fill(NSInsetRect(r,1,1),14,paper);
+    fill(r,LMRadiusWindow,line);
+    fill(NSInsetRect(r,LMStrokeRule,LMStrokeRule),LMRadiusWindow-LMStrokeRule,paper);
 }
 @end
 // Labels keep their role so an appearance change can recolor them in place.
@@ -166,7 +240,8 @@ static NSTextField *label(NSView *v,NSString *s,int x,int y,int w,int sz,BOOL bo
 }
 static Card *card(NSView *v,NSString *s,int x,int y,int w,int h) {
     Card *b=add(v,[Card class],R(x,y,w,h));
-    label(b,s,21,19,w-42,18,YES,ink);
+    b->sampleFrame=[b frame];
+    label(b,s,21,19,w-42,LMTypeHeadingSize,YES,ink);
     return b;
 }
 static NSTextField *field(NSView *v, Class cls, NSString *s, NSRect r) {
@@ -176,7 +251,7 @@ static NSTextField *field(NSView *v, Class cls, NSString *s, NSRect r) {
 }
 static NSButton *button(NSView *v,NSString *s,NSRect r,id target,SEL action) {
     NSButton *b=add(v,[NSButton class],r);
-    [b setTitle:s]; [b setFont:font(14,YES)]; [b setTarget:target]; [b setAction:action];
+    [b setTitle:s]; [b setFont:font(LMTypeActionSize,YES)]; [b setTarget:target]; [b setAction:action];
     return b;
 }
 static NSButton *choice(NSView *v,NSString *s,int x,int y,BOOL radio,BOOL on) {
@@ -209,19 +284,34 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     [s setAutohidesScrollers:YES]; [s setHasVerticalScroller:YES]; [s setBorderType:NSBezelBorder]; return s;
 }
 #import "DragDrop.inc"
-@interface Gallery : NSObject {
+#import "Palette.inc"
+@interface Gallery : NSObject <LMFormDelegate> {
     NSWindow *window;
-    Canvas *root;
-    NSView *page;
+    Canvas *root, *page;
+    Library *library;
+    LMViewport *libraryScroll;
+    NSScrollView *scrollPage;
     NSArray *names;
     NSInteger current;
-    NSTextField *status,*percent,*quantity;
+    CGFloat header;
+    BOOL showingLibrary, layingOut;
+    NSTextField *heading, *subtitle, *status, *percent, *quantity;
+    NSButton *reset, *back;
     NSProgressIndicator *progress;
     NSSlider *slider;
     NSStepper *stepper;
+    LMForm *form;
+    LMReader *reader;
+    LMReview *review;
+    NSView *sample;
+    NSButton *narrow, *large, *mirror;
+    NSTextField *dimensions;
 }
 - (void)show:(id)sender;
+- (void)reflow;
 @end
+
+
 @implementation Gallery
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     NSString *dir=[[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
@@ -232,48 +322,73 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     [[NSUserDefaults standardUserDefaults] registerDefaults:[NSDictionary dictionaryWithObject:
         [dir stringByAppendingPathComponent:@"Lumen.theme"] forKey:@"GSTheme"]];
     [GSTheme setTheme:lumen];
-    names=[items(@"Overview|Buttons|Text input|Selection|Indicators|Data views|Containers|Panels|Drag & drop") retain];
+    names=[items(@"Overview|Buttons|Text input|Selection|Indicators|Data views|Containers|Panels|Drag & drop|Forms|Reader|Sheets|Colors") retain];
     if (getenv("LUMEN_DESKTOP")) {
-        NSMenu *main=[[[NSMenu alloc] initWithTitle:@"Controls"] autorelease];
-        NSMenu *pages=[[[NSMenu alloc] initWithTitle:@"View"] autorelease];
-        [[main addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:pages];
+        NSMenu *pages=LMUtilityMenu(@"Controls",@"View",YES);
         for (NSInteger i=0;i<[names count];i++) {
             id item=[pages addItemWithTitle:[names objectAtIndex:i] action:@selector(show:) keyEquivalent:@""];
             [item setTarget:self];
             [item setTag:i];
         }
-        NSMenu *edit=[[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
-        [[main addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:edit];
-        [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
-        [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
-        [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
-        [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
-        [NSApp setMainMenu:main];
     }
-    window=[[NSWindow alloc] initWithContentRect:R(0,0,1080,716)
-        styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask
+    BOOL unified=[LMHeaderClass() respondsToSelector:@selector(attachTo:title:)];
+    header=unified?LMSizeHeader:0;
+    NSRect bounds=R(0,0,1080,716+header);
+    window=[[LMUtilityWindow alloc] initWithContentRect:bounds
+        styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Lumen — GNUstep Control Gallery"];
-    root=[[[Canvas alloc] initWithFrame:R(0,0,1080,716)] autorelease]; [window setContentView:[[[LMViewport alloc] initWithSurface:root
-        minimum:NSMakeSize(1080,716) limit:1080] autorelease]];
-    label(root,@"Lumen",70,31,130,25,YES,ink);
-    label(root,@"LIBRARY",26,99,150,11,YES,muted);
+    [window setDelegate:(id)self];
+    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,320)];
+    [window setAcceptsMouseMovedEvents:YES];
+    root=[[[Canvas alloc] initWithFrame:bounds] autorelease];
+    [window setContentView:root];
+    if (unified) [LMHeaderClass() attachTo:root title:@"Controls"];
+    library=[[[Library alloc] initWithFrame:R(0,0,LMLayoutNavigationInitial,716)] autorelease];
+    libraryScroll=[[[LMViewport alloc] initWithSurface:library minimum:NSMakeSize(LMLayoutNavigationMin,716) limit:0] autorelease];
+    [root addSubview:libraryScroll];
+    label(library,@"LumenKit",65,28,155,LMTypeTitleSize,YES,ink);
+    label(library,@"CONTROLS",25,82,156,LMTypeCaptionSize,YES,muted);
+    label(library,@"WORKFLOWS",25,447,156,LMTypeCaptionSize,YES,muted);
     for (int i=0;i<[names count];i++) {
-        SidebarButton *b=add(root,[SidebarButton class],R(15,126+i*48,191,42));
+        SidebarButton *b=add(library,[SidebarButton class],R(12,(i<9?110:150)+i*LMSizeRow,199,LMSizeRow));
+        [b setAutoresizingMask:NSViewWidthSizable];
         [b setTitle:[names objectAtIndex:i]]; [b setBordered:NO]; [b setTag:i];
         [b setTarget:self]; [b setAction:@selector(show:)];
     }
-    label(root,@"Lumen theme",22,663,124,14,YES,ink);
-    NSSwitch *sw=toggle(root,155,660,YES);
+    label(library,@"Lumen theme",22,663,124,14,YES,ink);
+    NSSwitch *sw=toggle(library,155,660,YES);
     [sw setTarget:self]; [sw setAction:@selector(changeTheme:)];
+    back=button(root,@"All controls",NSZeroRect,self,@selector(openLibrary:));
+    scrollPage=add(root,[NSScrollView class],NSZeroRect);
+    [scrollPage setBorderType:NSNoBorder]; [scrollPage setDrawsBackground:NO];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
         name:LMAppearanceDidChangeNotification object:nil];
     [self show:nil]; [window center]; [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app { return YES; }
+- (void)windowDidBecomeKey:(NSNotification *)note { [library setNeedsDisplay:YES]; }
+- (void)windowDidResignKey:(NSNotification *)note { [library setNeedsDisplay:YES]; }
+- (void)windowDidResize:(NSNotification *)note { [self reflow]; }
+- (BOOL)windowShouldClose:(id)sender {
+    if (!review) return YES;
+    [review cancel:self];
+    return NO;
+}
+- (void)openLibrary:(id)sender {
+    showingLibrary=YES;
+    [self reflow];
+    for (NSView *v in [library subviews]) {
+        if ([v isKindOfClass:[SidebarButton class]] && [v tag]==current) {
+            [window makeFirstResponder:v];
+            [v scrollRectToVisible:[v bounds]];
+        }
+    }
+}
 - (void)appearanceChanged:(NSNotification *)note {
     recolorLabels(root);
+    for (NSView *v in [page subviews]) if ([v isKindOfClass:[PaletteGroup class]])
+        [(PaletteGroup *)v refresh];
     [root setNeedsDisplay:YES];
 }
 - (void)changeTheme:(NSSwitch *)sender {
@@ -304,7 +419,7 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
         [primary setAttributedTitle:[[[NSAttributedString alloc] initWithString:@"Primary" attributes:a] autorelease]];
     }
     button(v,@"Secondary",R(138,64,114,36),self,@selector(clicked:));
-    [button(v,@"Disabled",R(262,64,94,36),nil,NULL) setEnabled:NO];
+    [button(v,@"Disabled",R(262,64,94,36),self,@selector(clicked:)) setEnabled:NO];
     label(v,@"Notifications",22,127,190,15,NO,ink); toggle(v,313,125,YES);
     label(v,@"Automatic updates",22,173,220,15,NO,ink); toggle(v,313,171,NO);
     status=label(v,@"",22,212,330,13,NO,accent);
@@ -313,8 +428,9 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     if (getenv("LUMEN_TEST") && [[(NSTextField *)[n object] stringValue] hasSuffix:@"Demo"]) NSLog(@"Edited name");
 }
 - (void)fields:(NSView *)v {
-    label(v,@"Display name",22,60,300,13,YES,muted);
-    NSTextField *name=field(v,[NSTextField class],@"Alex Morgan",R(24,86,332,35));
+    NSTextField *title=label(v,@"Display name",22,60,300,13,YES,muted);
+    LMLabeledField *name=(id)field(v,[LMLabeledField class],@"Alex Morgan",R(24,86,332,35));
+    [name setFieldLabel:title];
     [name setDelegate:(id)self];
     label(v,@"Password",22,144,300,13,YES,muted);
     field(v,[NSSecureTextField class],@"lumendemo",R(24,170,332,35));
@@ -530,19 +646,31 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
         [button(b,@"Show panel",R(24,99,140,35),self,@selector(openPanel:)) setTag:i];
     }
 }
+#import "Workflows.inc"
+- (void)copyColor:(ColorSample *)sender {
+    NSPasteboard *pb=[NSPasteboard generalPasteboard];
+    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+    BOOL written=[pb setString:[sender hex] forType:NSStringPboardType];
+    NSString *message=written?[NSString stringWithFormat:@"Copied %@ · %@",[sender title],[sender hex]]:@"Couldn’t copy this color.";
+    [subtitle setStringValue:message];
+    if (getenv("LUMEN_TEST")) NSLog(@"%@",message);
+}
 - (void)show:(id)sender {
+    if (review) return;
     if ([sender isKindOfClass:[SidebarButton class]] || [sender isKindOfClass:[NSMenuItem class]]) current=[sender tag];
     [window makeFirstResponder:window];
     for (NSView *card in [page subviews]) for (NSView *v in [card subviews])
         if ([v isKindOfClass:[NSProgressIndicator class]]) [(NSProgressIndicator *)v stopAnimation:nil];
-    [page removeFromSuperview];
-    for (NSView *v in [root subviews]) if ([v isKindOfClass:[SidebarButton class]])
+    form=nil; reader=nil; sample=nil;
+    showingLibrary=NO;
+    for (NSView *v in [library subviews]) if ([v isKindOfClass:[SidebarButton class]])
         [(NSButton *)v setState:[v tag]==current];
-    page=add(root,[Canvas class],R(222,0,858,716));
-    label(page,current?[names objectAtIndex:current]:@"Control gallery",36,28,600,29,YES,ink);
-    NSArray *sub=items(@"Explore native GNUstep controls in action.|Push buttons, switches and button states.|Single-line fields, search and rich text.|Choose one option or combine several.|Adjust values and track activity.|Browse and select rows.|Organize content into groups and tabs.|Try native system dialogs.|Copy files and text between applications.");
-    label(page,[sub objectAtIndex:current],37,73,630,15,NO,muted);
-    button(page,@"Reset",R(731,44,89,34),self,@selector(show:));
+    page=[[[Canvas alloc] initWithFrame:R(0,0,856,716)] autorelease];
+    [scrollPage setDocumentView:page];
+    heading=label(page,current?[names objectAtIndex:current]:@"Control gallery",36,28,600,LMTypeTitleSize,YES,ink);
+    NSArray *sub=items(@"Try the controls, then open a workflow to see them together.|Push buttons, switches and button states.|Single-line fields, search and rich text.|Choose one option or combine several.|Adjust values and track activity.|Browse and select rows.|Organize content into groups and tabs.|Try native system dialogs.|Copy files and text between applications.|Try an invalid value, then correct it without losing the other fields.|Select a topic and narrow the reader. Your place follows you.|Review a change without losing your place in the window.|Choose a color to copy its value. Ratios use canvas or white on fill.");
+    subtitle=label(page,[sub objectAtIndex:current],37,73,630,LMTypeLabelSize,NO,muted);
+    reset=button(page,@"Reset",R(731,44,89,34),self,@selector(show:));
     if (!current || current==1) [self actions:card(page,@"Buttons & switches",39,120,380,252)];
     if (!current || current==2) [self fields:card(page,@"Text fields",439,120,380,252)];
     if (!current || current==3) [self choices:card(page,@"Selection",39,392,380,280)];
@@ -557,7 +685,17 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
         case 6: [self containers]; break;
         case 7: [self panels]; break;
         case 8: dragPage(page); break;
+        case 9: case 10: case 11: [self workflow]; break;
+        case 12:
+            for (int i=0;i<2;i++) {
+                PaletteGroup *group=add(page,[PaletteGroup class],R(39+i*400,120,380,548));
+                group->sampleFrame=[group frame];
+                [group build:i owner:self];
+            }
+            break;
     }
+    [self reflow];
+    [page scrollPoint:NSZeroPoint];
     [root setNeedsDisplay:YES];
     if (getenv("LUMEN_TEST")) NSLog(@"Page %ld %@", (long)current,[[GSTheme theme] name]);
 }

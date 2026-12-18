@@ -5,12 +5,12 @@ T := build/Lumen.theme
 A := build/Gallery.app
 .PHONY: build test kit-test run clean
 build: $(T)/Lumen $(A)/Gallery
-$(T)/Lumen: theme/Lumen.m theme/Info-gnustep.plist theme/images.sh kit/LumenKit.h
+$(T)/Lumen: theme/Lumen.m theme/Info-gnustep.plist theme/images.sh kit/LumenKit.h kit/LumenTokens.h
 	mkdir -p $(T)/Resources/ThemeImages
 	cp theme/Info-gnustep.plist $(T)/Resources/
 	sh theme/images.sh $(T)/Resources/ThemeImages
 	gcc $(FLAGS) -shared -o $@ $< $(LIBS)
-$(A)/Gallery: gallery/main.m kit/LumenKit.h kit/LumenViewport.h gallery/DragDrop.inc files/FieldNotes.rtf
+$(A)/Gallery: gallery/main.m $(wildcard kit/Lumen*.h kit/Lumen*.inc gallery/*.inc) files/FieldNotes.rtf
 	mkdir -p $(A)/Resources
 	cp files/FieldNotes.rtf $(A)/Resources/
 	echo '{ NSExecutable = Gallery; NSPrincipalClass = NSApplication; }' > $(A)/Resources/Info-gnustep.plist
