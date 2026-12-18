@@ -645,7 +645,7 @@ class Settings:
         if host is None or not isinstance(value, list) or len(value) != 2:
             raise ValueError()
         key, mode = value
-        if key == 'chime':
+        if key == 'chime' or isinstance(key, str) and key.startswith(('topic:', 'organize:')):
             if type(mode) is not bool:
                 raise ValueError()
         elif not isinstance(key, str) or not key or mode not in ('panel', 'history', 'off'):
@@ -836,7 +836,12 @@ class Settings:
                 raise ValueError()
             app = value[0]
             modes = {a['id']: a['mode'] for a in prefs['apps']}
-            return {key: [app, prefs['chime'] if app == 'chime' else modes[app]]}
+            modes['chime'] = prefs['chime']
+            modes.update(('topic:' + k, v) for k, v in prefs.get('topics', {}).items())
+            modes.update(('organize:' + a['id'], a['organize']) for a in prefs['apps'] if 'organize' in a)
+            if not isinstance(app, str) or app not in modes:
+                raise ValueError()
+            return {key: [app, modes[app]]}
         return None
 
     def apply_preference(self, key, value):

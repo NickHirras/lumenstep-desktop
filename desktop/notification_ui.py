@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Clock-side indicators and a single keyboard-accessible Wayland history layer."""
-from collections import OrderedDict
+from datetime import datetime
 import math
 import os
 from pathlib import Path
@@ -10,7 +10,9 @@ import cairo
 from gi.repository import Atk, Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pango, PangoCairo
 
 from notifications import Store, UNKNOWN, POLICY, TOKENS
-from switcher import rounded_rect
+from switcher import APP_ID_TO_DESKTOP, rounded_rect
+
+APP_ICONS = {desktop.removesuffix('.desktop'): key for key, desktop in APP_ID_TO_DESKTOP.items()}
 
 SIZE = TOKENS['size']
 GAP = SIZE['headerInset']
@@ -438,17 +440,18 @@ class History:
         w.connect('destroy', lambda *_: Gtk.StyleContext.remove_provider_for_screen(w.get_screen(), self.css))
         title = Gtk.Box(spacing=GAP)
         title.pack_start(label('Notifications', 'heading'), True, True, 0)
-        self.refresh = button('Show new activity', self.snapshot)
-        self.refresh.set_size_request(154, -1)
+        self.refresh = button('Show new activity', self.snapshot, 'view-refresh')
         title.add(self.refresh)
+        title.add(button('Notification settings', self.settings, 'preferences-system'))
         title.add(button('Close', store.hide, 'window-close'))
         root.pack_start(title, False, False, 0)
         tools = Gtk.Box(spacing=GAP)
-        self.dnd = Gtk.CheckButton(label='Do Not Disturb')
+        tools.pack_start(label('Do Not Disturb'), True, True, 0)
+        self.dnd = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.dnd.get_accessible().set_name('Do Not Disturb')
         self.dnd.set_active(store.dnd)
-        self.dnd.connect('toggled', self.set_dnd)
-        tools.pack_start(self.dnd, True, True, 0)
-        tools.add(button('Notification settings', self.settings, 'preferences-system'))
+        self.dnd.connect('notify::active', self.set_dnd)
+        tools.add(self.dnd)
         root.pack_start(tools, False, False, 0)
         self.error = label('', 'muted', True)
         self.error.set_no_show_all(True)
@@ -470,7 +473,7 @@ class History:
         filters.pack_start(self.search, True, True, 0)
         self.sources = Gtk.ComboBoxText()
         self.sources.get_accessible().set_name('Filter by application')
-        self.sources.set_size_request(138, -1)
+        self.sources.set_size_request(120, -1)
         self.sources.get_cells()[0].set_property('ellipsize', Pango.EllipsizeMode.END)
         self.sources.get_cells()[0].set_property('width-chars', 8)
         self.source_handler = self.sources.connect('changed', self.populate)
@@ -482,12 +485,13 @@ class History:
         scroller.add(self.list)
         root.pack_start(scroller, True, True, 0)
         commands = Gtk.Box(spacing=GAP, homogeneous=True)
-        commands.add(button('Mark all seen', self.mark))
-        commands.add(button('Clear earlier', self.clear))
+        self.mark_button = button('Mark all seen', self.mark)
+        self.clear_button = button('Clear earlier', self.clear)
+        commands.add(self.mark_button)
+        commands.add(self.clear_button)
         root.pack_end(commands, False, False, 0)
-        self.snapshot()
         w.show_all()
-        (self.rows[0].header if self.rows else self.search).grab_focus()
+        self.snapshot()
 
     def style(self):
         palette = self.store.desktop.settings.appearance.effective_palette()
@@ -500,7 +504,26 @@ class History:
           #history label.heading {{ font-weight: 600; font-size: 18px; }}
           #history label.section {{ font-weight: 600; margin-top: 4px; }}
           #history label.muted {{ font-size: 12px; color: {p['fg_secondary']}; }}
-          #history .notice {{ border-radius: 8px; padding: 6px; background: {p['card_bg']}; }}
+          #history .notice {{ border-radius: 12px; padding: 6px; background: {p['card_bg']}; }}
+          #history .notice.stacked {{ margin: 0 0 5px; box-shadow: 0 5px 0 -1px {p['card_border']}; }}
+          #history .notice image.plate {{ background: rgba(255,255,255,.88); border-radius: 9px; padding: 4px; }}
+          #history .notice label.app {{ font-weight: 600; }}
+          #history .notice label.count {{ border-radius: 10px; padding: 1px 7px; font-size: 12px;
+            font-weight: 600; background: {p['btn_bg']}; color: {p['fg_secondary']}; }}
+          #history .notice label.unseen, #history button.pending {{
+            background: {p['accent']}; color: {p['accent_fg']}; }}
+          #history button.pending image {{ color: {p['accent_fg']}; }}
+          #history .notice label.preview {{ font-size: 13px; color: {p['fg_secondary']}; }}
+          #history .notice button.summary {{ padding: 5px 6px; }}
+          #history .notice separator {{ background: {p['card_border']}; min-height: 1px; }}
+          #history .notice button:hover, #history button.pending:hover {{ background: {p['btn_hover']}; }}
+          #history button.pending:hover image {{ color: {p['fg_primary']}; }}
+          #history button.small {{ background: transparent; }}
+          #history button.small:hover, #history .notice .times button {{ background: {p['btn_bg']}; }}
+          #history .notice .times button:hover {{ background: {p['btn_hover']}; }}
+          #history .notice .times button label {{ font-size: 13px; }}
+          #history button.small label {{ font-size: 13px; color: {p['accent_text_on_card']}; }}
+          #history .detail {{ padding: 3px 6px; }}
           #history button, #history entry {{ background: {p['btn_bg']}; color: {p['fg_primary']};
             min-height: 32px; min-width: 24px; padding: 0 6px; box-shadow: none; border: none; }}
           #history .notice button {{ background: transparent; }}
@@ -514,7 +537,7 @@ class History:
         self.store.hide()
         self.store.desktop.settings.show('notifications')
 
-    def set_dnd(self, switch):
+    def set_dnd(self, switch, _):
         if switch.get_active() == self.store.dnd:
             return
         try:
@@ -537,65 +560,119 @@ class History:
             if not current or not self.sources.set_active_id(current):
                 self.sources.set_active(0)
         self.populate()
-        if self.rows:
-            self.rows[0].header.grab_focus()
+        self.focus_first()
+
+    def included(self, entry, section):
+        # A timer may wake an item in place. Leave it for the next snapshot,
+        # just like a new arrival. Ordinary seen transitions stay put.
+        return self.store.live(entry) and (section != 'Later' or entry.snoozed_until is not None)
 
     def populate(self, *_):
         for child in self.list.get_children():
             child.destroy()
         self.rows.clear()
+        self.sections = {}
         source = self.sources.get_active_id()
         words = self.search.get_text().casefold().split()
-        for section in ('Needs attention', 'New', 'Earlier'):
-            groups = OrderedDict()
-            for e, initial in self.items:
-                if initial != section or not self.store.live(e) or (source and source != e.source):
+        mark = 'Mark matches seen' if words or source else 'Mark all seen'
+        self.mark_button.get_child().set_text(mark)
+        self.mark_button.get_accessible().set_name(mark)
+        sections = {name: {} for name in ('Needs attention', 'New', 'Later', 'Quiet', 'Earlier')}
+        for e, initial in self.items:
+            if not self.included(e, initial) or (source and source != e.source):
+                continue
+            if words:
+                text = ' '.join((e.name, e.summary, e.body, e.topic)).casefold()
+                if not all(word in text for word in words):
                     continue
-                if words:
-                    text = ' '.join((e.name, e.summary, e.body)).casefold()
-                    if not all(word in text for word in words):
-                        continue
-                day = e.when.date() if section == 'Earlier' else None
-                groups.setdefault((day, e.group), []).append(e)
-            if groups:
-                self.list.add(label(section, 'section'))
-            last = None
-            for (day, _), entries in groups.items():
-                if day != last:
-                    self.list.add(label(day.strftime('%A, %B %-d'), 'muted'))
-                    last = day
-                row = Group(self, entries)
+            sections[initial].setdefault(e.bundle, []).append(e)
+        for section, groups in sections.items():
+            if not groups:
+                continue
+            strip = Gtk.Box(spacing=GAP)
+            strip.pack_start(label(section, 'section'), True, True, 0)
+            if section == 'Quiet':
+                self.clear_quiet = button('Clear quiet', lambda: self.clear('Quiet'))
+                self.clear_quiet.get_style_context().add_class('small')
+                self.clear_quiet.set_size_request(112, -1)
+                strip.add(self.clear_quiet)
+            self.sections[section] = strip
+            self.list.add(strip)
+            bundles = list(groups.values())
+            if section == 'Later':
+                for entries in bundles:
+                    entries.sort(key=lambda e: e.snoozed_until.timestamp())
+                bundles.sort(key=lambda stack: stack[0].snoozed_until.timestamp())
+            for entries in bundles:
+                row = Group(self, entries, section)
                 self.rows.append(row)
                 self.list.add(row.box)
-        if not self.rows:
-            self.list.add(label('No matching notifications' if source or words else 'No notifications', 'muted'))
+        self.empty = label('No matching notifications' if source or words else 'No notifications', 'muted')
+        self.list.add(self.empty)
         self.list.show_all()
+        self.sync()
 
     def sync(self):
         if not hasattr(self, 'items'):
             return
-        snapshot = {e.id for e, _ in self.items if self.store.live(e)}
-        self.refresh.set_sensitive(len(snapshot) < len(self.store.entries))
+        size = sum(self.included(e, section) for e, section in self.items)
+        pending = size < len(self.store.entries)
+        self.refresh.set_sensitive(pending)
+        self.refresh.get_child().set_opacity(1 if pending else .42)
+        context = self.refresh.get_style_context()
+        (context.add_class if pending else context.remove_class)('pending')
+        active = set()
+        unseen = False
         for row in self.rows:
             row.sync()
+            if entries := row.current():
+                active.add(row.section)
+                unseen |= any(not e.seen and not e.attention and not e.snoozed_until for e in entries)
+        for section, widget in self.sections.items():
+            widget.set_visible(section in active)
+        self.empty.set_visible(not active)
+        self.clear_button.set_sensitive('Earlier' in active)
+        self.mark_button.set_sensitive(unseen)
 
     def mark(self):
-        for e, section in self.items:
-            if section == 'New' and self.store.live(e):
-                e.seen = True
+        for row in self.rows:
+            if row.section in ('New', 'Quiet'):
+                for e in row.current():
+                    e.seen = True
         self.store.changed()
-        self.items = [(e, e.section) for e, _ in self.items if self.store.live(e)]
-        self.populate()
+        self.regroup()
 
-    def clear(self):
-        for e, section in self.items:
-            if section == 'Earlier':
-                self.store.close(e)
+    def clear(self, section='Earlier'):
+        for row in self.rows:
+            if row.section == section:
+                for e in row.current():
+                    self.store.close(e)
         self.populate()
+        self.focus_first()
+
+    def focus_first(self):
+        (self.rows[0].header if self.rows else self.search).grab_focus()
+
+    def regroup(self, selected=None):
+        # A local command may move a row, but never admit a concurrent arrival.
+        self.items = [(e, e.section) for e, initial in self.items
+                      if e is selected or self.included(e, initial)]
+        self.populate()
+        match = next((r for r in self.rows if selected in r.entries), None)
+        if match:
+            match.header.grab_focus()
+        else:
+            self.focus_first()
 
     def key(self, _, event):
         key = event.keyval
         focus = self.window.get_focus()
+        if key == Gdk.KEY_Escape and focus and isinstance(focus.get_parent(), Gtk.Box):
+            choices = focus.get_parent()
+            if choices.get_style_context().has_class('times'):
+                choices.hide()
+                choices.snooze_button.grab_focus()
+                return True
         if key == Gdk.KEY_Escape or (key == Gdk.KEY_n and event.state & Gdk.ModifierType.SUPER_MASK):
             self.store.hide()
             return True
@@ -610,135 +687,284 @@ class History:
             step = 1 if key == Gdk.KEY_Down else -1
             index = rows.index(row)+step if row else (0 if step > 0 else len(rows)-1)
             rows[max(0, min(index, len(rows)-1))].header.grab_focus()
-        elif row and key in (Gdk.KEY_Right, Gdk.KEY_Left):
+        elif row and key in (Gdk.KEY_Right, Gdk.KEY_Left) and (focus == row.header or key == Gdk.KEY_Left):
             row.expand(key == Gdk.KEY_Right)
         elif row and focus == row.header and key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-            row.invoke(row.current()[0], 'default')
+            entries = row.current()
+            if len(entries) == 1 and 'default' in entries[0].actions:
+                row.invoke(entries[0], 'default')
+            else:
+                row.expand(not row.open)
+        elif isinstance(focus, Gtk.Button) and key in (Gdk.KEY_space, Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            # Layer-shell keyboard grabs do not always deliver a matching
+            # release to the same button when the row changes size.
+            if focus.is_sensitive():
+                focus.clicked()
         elif row and key == Gdk.KEY_Delete:
-            row.dismiss(getattr(focus, 'notification_entry', row.current()[0]))
+            entries = row.current()
+            item = getattr(focus, 'notification_entry', None)
+            if not item and focus != row.header:
+                return False
+            if item or len(entries) == 1:
+                row.dismiss(item or entries[0])
+            else:
+                row.expand(True)
         else:
             return False
         return True
 
 
+def stamp(moment):
+    now = datetime.now()
+    return moment.strftime('%-I:%M %p' if moment.date() == now.date() else '%b %-d · %-I:%M %p')
+
+
+def tag(text, style='muted'):
+    item = label(text, style)
+    item.set_max_width_chars(-1)
+    return item
+
+
+def threads(entries):
+    # Never infer a thread from the subject or the sender's display name.
+    groups = {}
+    for e in entries:
+        key = e.group if e.stable and e.stable[2] else e.id
+        groups.setdefault(key, []).append(e)
+    return list(groups.values())
+
+
 class Group:
-    def __init__(self, history, entries):
-        self.history, self.entries = history, entries
+    """One application in one section. Only build message controls on disclosure."""
+    def __init__(self, history, entries, section):
+        self.history, self.entries, self.section = history, entries, section
         self.store = history.store
-        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.box.get_style_context().add_class('notice')
-        strip = Gtk.Box(spacing=4)
-        self.box.add(strip)
         self.header = Gtk.Button()
-        self.header.connect('clicked', lambda *_: self.expand(not self.details.get_visible()))
-        strip.pack_start(self.header, True, True, 0)
-        heading = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.caption = label('', 'muted')
-        self.subject = label('')
-        heading.add(self.caption)
-        heading.add(self.subject)
-        line = Gtk.Box(spacing=GAP)
-        self.arrow = Gtk.Image.new_from_icon_name('pan-end-symbolic', Gtk.IconSize.MENU)
-        line.add(self.arrow)
-        line.pack_start(heading, True, True, 0)
-        self.header.add(line)
-        self.dismiss_button = button('Dismiss latest notification', self.dismiss_latest,
-                                     'window-close')
-        strip.add(self.dismiss_button)
-        self.actions = Gtk.Box()
-        self.box.add(self.actions)
-        self.details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP)
-        self.details.set_no_show_all(True)
-        self.box.add(self.details)
+        self.header.get_style_context().add_class('summary')
+        self.header.connect('clicked', lambda *_: self.expand(not self.open))
+        self.box.add(self.header)
+        self.reveal = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
+        self.details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.reveal.add(self.details)
+        self.box.add(self.reveal)
+        self.open = False
+        self.limit = POLICY['stackPage']
+        self.replies = {}
+        self.rendered = None
         self.signature = None
-        self.sync()
 
     def current(self):
-        return [e for e in self.entries if self.store.live(e)]
+        return [e for e in self.entries if self.history.included(e, self.section)]
 
     def sync(self):
         entries = self.current()
-        signature = [(e.id, bool(e.actions)) for e in entries]
+        signature = [(e.id, bool(e.actions), e.seen) for e in entries]
         if self.signature == signature:
             return
         self.signature = signature
+        focus = self.history.window.get_focus()
         if not entries:
-            focus = self.history.window.get_focus()
             if focus and focus.is_ancestor(self.box):
                 self.move_focus()
             self.box.hide()
             return
-        e = entries[0]
-        unit = 'messages' if e.stable and e.stable[1] == 'conversation' else 'notifications'
-        count = f'  ·  {len(entries)} {unit}' if len(entries) > 1 else ''
-        caption = e.name + '  ·  ' + e.when.strftime('%-I:%M %p') + count
-        self.caption.set_text(caption)
-        self.subject.set_text(e.summary or 'Notification')
-        self.header.get_accessible().set_name(f'{caption}, {e.summary}, expand or collapse')
-        for item in self.actions.get_children():
-            item.destroy()
-        if e.actions:
-            key = 'default' if 'default' in e.actions else next(iter(e.actions))
-            self.action(self.actions, e, key)
-            self.actions.show_all()
-        if self.details.get_visible():
-            self.expand(True)
+        self.summary(entries)
+        content = [(e.id, bool(e.actions)) for e in entries]
+        if self.open and self.rendered != content:
+            if focus and focus.is_ancestor(self.details):
+                self.header.grab_focus()
+            self.messages(entries)
+            self.rendered = content
 
-    def action(self, box, e, key):
-        name = e.actions[key] or ('Open' if key == 'default' else 'Review')
-        command = button(name, lambda: self.invoke(e, key))
-        command.get_style_context().add_class('action')
-        command.get_child().set_max_width_chars(22)
-        command.set_tooltip_text(name)
-        command.set_size_request(96, -1)
-        command.notification_entry = e
-        box.add(command)
+    def summary(self, entries):
+        if child := self.header.get_child():
+            child.destroy()
+        e = entries[0]
+        groups = threads(entries)
+        style = self.box.get_style_context()
+        stacked = len(entries) > 1 and not self.open
+        (style.add_class if stacked else style.remove_class)('stacked')
+        head = Gtk.Box(spacing=GAP)
+        app = APP_ICONS.get(e.source, e.source)
+        icon = self.store.desktop.switcher.resolver.icon_surface(
+            app, e.name if e.source != UNKNOWN else 'Application', SIZE['control'] if app != e.source else 24, 2)
+        image = Gtk.Image.new_from_surface(icon)
+        if app == e.source:
+            image.get_style_context().add_class('plate')
+        head.add(image)
+        lines = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        head.pack_start(lines, True, True, 0)
+        caption = Gtk.Box(spacing=6)
+        name = label(e.name, 'app')
+        name.set_max_width_chars(16)
+        caption.add(name)
+        count = tag(str(len(entries)), 'count')
+        if any(not item.seen for item in entries) and self.section in ('New', 'Quiet'):
+            count.get_style_context().add_class('unseen')
+        if len(entries) > 1 or self.section == 'New' or (self.section == 'Quiet' and not e.seen):
+            caption.add(count)
+        when = ('Back ' if e.snoozed_until else '') + stamp(e.snoozed_until or e.when)
+        caption.pack_end(tag(when), False, False, 0)
+        lines.add(caption)
+        subject = e.summary or 'Notification'
+        if not self.open:
+            lines.add(label(subject))
+            if len(groups) > 1:
+                lines.add(label(groups[1][0].summary, 'preview'))
+            elif e.topic and self.section == 'Quiet':
+                lines.add(label(e.topic.capitalize(), 'preview'))
+        arrow = 'pan-down-symbolic' if self.open else 'pan-end-symbolic'
+        head.add(Gtk.Image.new_from_icon_name(arrow, Gtk.IconSize.MENU))
+        self.header.add(head)
+        head.show_all()
+        total = '1 notification' if len(entries) == 1 else f'{len(entries)} notifications'
+        self.header.get_accessible().set_name(
+            f'{e.name}, {total}, {subject}, {when}, ' +
+            ('collapse' if self.open else 'expand'))
+
+    def command(self, box, e, key):
+        title = e.actions[key] or ('Open' if key == 'default' else 'Review')
+        item = button(title, lambda: self.invoke(e, key))
+        item.get_style_context().add_class('action')
+        item.set_tooltip_text(title)
+        item.set_size_request(88, -1)
+        item.notification_entry = e
+        box.add(item)
 
     def expand(self, open_):
+        if self.open == open_:
+            return
+        self.open = open_
+        self.header.grab_focus()
+        if open_:
+            for e in self.current():
+                e.seen = True
+            self.store.changed()
+        self.signature = None
+        self.sync()
+        self.header.get_accessible().notify_state_change(Atk.StateType.EXPANDED, open_)
+        reduced = (not Gtk.Settings.get_default().get_property('gtk-enable-animations')
+                   or os.getenv('LUMEN_REDUCED_MOTION', '').lower() in ('yes', '1', 'true'))
+        self.reveal.set_transition_duration(0 if reduced else TOKENS['motion']['popover'][0])
+        self.reveal.set_reveal_child(open_)
+
+    def messages(self, entries):
         for widget in self.details.get_children():
             widget.destroy()
-        self.arrow.set_from_icon_name('pan-down-symbolic' if open_ else 'pan-end-symbolic', Gtk.IconSize.MENU)
-        self.header.get_accessible().notify_state_change(Atk.StateType.EXPANDED, open_)
-        if not open_:
-            self.details.hide()
-            return
-        for e in self.current():
-            e.seen = True
-            if self.details.get_children():
-                self.details.add(Gtk.Separator())
-            self.details.add(label(e.name + '  ·  ' + e.when.strftime('%-I:%M %p'), 'muted'))
-            self.details.add(label(e.summary, wrap=True))
-            if e.body:
-                self.details.add(label(e.body, wrap=True))
-            actions = Gtk.FlowBox()
-            actions.set_selection_mode(Gtk.SelectionMode.NONE)
-            actions.set_min_children_per_line(1)
-            actions.set_max_children_per_line(3)
-            for key in e.actions:
-                self.action(actions, e, key)
-            dismiss = button('Dismiss', lambda item=e: self.dismiss(item))
-            dismiss.notification_entry = e
-            actions.add(dismiss)
-            self.details.add(actions)
-        self.details.set_no_show_all(False)
+        groups = threads(entries)
+        self.page(self.details, groups, 0, self.limit)
         self.details.show_all()
-        self.details.set_no_show_all(True)
-        self.store.changed()
+
+    def page(self, box, items, offset, end, thread=None):
+        # Insert in place. Keep the existing controls and their accessible
+        # objects alive when another page opens under them.
+        first = None
+        for item in items[offset:end]:
+            if thread is None:
+                branch = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                box.add(branch)
+                key = item[0].group
+                child = self.page(branch, item, 0, self.replies.get(key, 1), key)
+            else:
+                child = self.message(box, item)
+            first = first or child
+        if end < len(items):
+            remaining = len(items) - end
+            name = f'Show more ({remaining} remaining)'
+            if thread is not None:
+                name = '1 earlier message' if remaining == 1 else f'{remaining} earlier messages'
+
+            def more():
+                if not self.open or self.rendered != [(e.id, bool(e.actions)) for e in self.current()]:
+                    self.sync()
+                    return
+                limit = end + POLICY['stackPage']
+                if thread is None:
+                    self.limit = limit
+                else:
+                    self.replies[thread] = limit
+                next_item = self.page(box, items, end, limit, thread)
+                box.show_all()
+                next_item.child_focus(Gtk.DirectionType.TAB_FORWARD)
+                control.destroy()
+
+            control = button(name, more)
+            control.get_style_context().add_class('small')
+            box.add(control)
+        return first
+
+    def message(self, box, e):
+        box.add(Gtk.Separator())
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        content.get_style_context().add_class('detail')
+        box.add(content)
+        meta = stamp(e.when)
+        if e.snoozed_until:
+            meta = 'Back at ' + stamp(e.snoozed_until)
+        elif e.topic and self.section == 'Quiet':
+            meta = e.topic.capitalize() + '  ·  ' + meta
+        content.add(label(meta, 'muted'))
+        content.add(label(e.summary, 'app', wrap=True))
+        if e.body:
+            content.add(label(e.body, wrap=True))
+        controls = Gtk.Box(spacing=4)
+        content.add(controls)
+        keys = sorted(e.actions, key=lambda key: key != 'default')
+        inline = 2 if self.history.monitor.get_geometry().width >= POLICY['listWidth'] + 2*GAP else 1
+        for key in keys[:inline]:
+            self.command(controls, e, key)
+        if e.can_snooze:
+            if e.snoozed_until:
+                snooze = button('Bring back', lambda: self.snooze(e, 0))
+                snooze.set_size_request(96, -1)
+            else:
+                snooze = button('Snooze', lambda: self.choices(e, options, snooze))
+                snooze.set_size_request(80, -1)
+            snooze.notification_entry = e
+            controls.add(snooze)
+        dismiss = button('Dismiss', lambda: self.dismiss(e), 'window-close')
+        dismiss.notification_entry = e
+        dismiss.get_accessible().set_name('Dismiss ' + e.summary)
+        controls.pack_end(dismiss, False, False, 0)
+        options = Gtk.Box(spacing=4, homogeneous=True)
+        options.get_style_context().add_class('times')
+        options.set_no_show_all(True)
+        content.add(options)
+        if len(keys) > inline:
+            extra = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, min_children_per_line=1, max_children_per_line=3)
+            for other in keys[inline:]:
+                self.command(extra, e, other)
+            content.add(extra)
+        return content
+
+    def choices(self, e, options, snooze):
+        if options.get_visible():
+            options.hide()
+            return
+        options.snooze_button = snooze
+        if not options.get_children():
+            for minutes, text in ((15, '15 min'), (60, '1 hour'), (240, '4 hours')):
+                option = button(text, lambda delay=minutes: self.snooze(e, delay))
+                option.notification_entry = e
+                options.add(option)
+        options.set_no_show_all(False)
+        options.show_all()
+        options.set_no_show_all(True)
+        options.get_children()[0].grab_focus()
+
+    def snooze(self, entry, minutes):
+        if self.store.snooze(entry, minutes):
+            self.history.regroup(entry)
 
     def invoke(self, e, key):
         if self.store.activate(e, key):
-            for entry in self.current():
-                entry.seen = True
             self.store.hide()
-
-    def dismiss_latest(self):
-        if entries := self.current():
-            self.dismiss(entries[0])
 
     def dismiss(self, entry):
         self.store.close(entry)
-        if not self.current():
-            self.move_focus()
+        self.history.sync()
 
     def move_focus(self):
         rows = self.history.rows

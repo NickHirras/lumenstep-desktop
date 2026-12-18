@@ -330,6 +330,8 @@ class Store:
         # The user's reminder is a change of section only. Never re-offer it.
         entry.snoozed_until = None
         entry.quiet = entry.seen = False
+        # Order the next snapshot by return, keeping the original sent time.
+        self.entries[entry.id] = self.entries.pop(entry.id)
 
     def _schedule_wake(self):
         if self.wake_timer:

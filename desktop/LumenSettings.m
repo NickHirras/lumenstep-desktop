@@ -129,7 +129,11 @@ static const Destination destinations[]={
     {13,@"clipboard",@"Clipboard History",@"copy paste remember text super v"},
     {13,@"clipboard.images",@"Remember Images",@"screenshot photo picture png jpeg"},
     {12,@"chime",@"Play a chime",@"sound alerts reminders"},
-    {12,@"delivery",@"App delivery",@"panel history only off"},
+    {12,@"delivery",@"App delivery",@"panel history only quiet off"},
+    {12,@"topic:promotions",@"Promotions",@"notification organizer quiet topics offers"},
+    {12,@"topic:news",@"News",@"quiet topics headlines"},
+    {12,@"topic:social",@"Social",@"quiet topics"},
+    {12,@"topic:suggested",@"Suggested",@"quiet topics recommendations"},
     {9,@"accounts.consent",@"Add Google or DAV",@"drive cloud calendar contacts webdav caldav carddav"},
     {9,@"accounts.mail",@"Add Mail Account",@"email imap pop smtp incoming outgoing"},
     {11,@"user.photo",@"Choose picture",@"avatar profile photo"},
@@ -1296,8 +1300,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         NSString *mode=[words(@"panel|history|off") objectAtIndex:[(NSPopUpButton *)sender indexOfSelectedItem]];
         [self send:@"notifications" value:[NSArray arrayWithObjects:[key substringFromIndex:9],mode,nil]]; return;
     }
-    if ([key isEqual:@"chime"]) {
-        [self send:@"notifications" value:[NSArray arrayWithObjects:@"chime",[NSNumber numberWithBool:[(NSSwitch *)sender state]],nil]]; return;
+    if ([key isEqual:@"chime"] || [key hasPrefix:@"topic:"] || [key hasPrefix:@"organize:"]) {
+        [self send:@"notifications" value:[NSArray arrayWithObjects:key,[NSNumber numberWithBool:[(NSSwitch *)sender state]],nil]]; return;
     }
     if ([key isEqual:@"custom"]) key=@"accent";
     if ([key isEqual:@"light"] || [key isEqual:@"dark"]) key=@"schedule";
@@ -1838,11 +1842,28 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [self check:@"Play a chime" key:@"chime" on:number(delivery,@"chime")];
     [self help:@"Reminders and urgent system alerts can play a sound. Turn on Do Not Disturb from the bell to silence them temporarily."];
     [self heading:@"App delivery"];
-    [self help:@"History only keeps the bell indicator without a panel preview or sound. Off discards new notifications."];
-    if (![field(delivery,@"apps") count]) [self help:@"Apps appear here after they send a notification."];
-    for (NSDictionary *app in field(delivery,@"apps"))
+    [self help:@"History only puts new alerts in Quiet and keeps the bell dot. Off discards new notifications."];
+    NSArray *apps=field(delivery,@"apps");
+    if (![apps count]) [self help:@"Apps appear here after they send a notification."];
+    for (NSDictionary *app in apps)
         [self choice:text(app,@"name") key:[@"delivery." stringByAppendingString:text(app,@"id")]
             items:words(@"Panel and history|History only|Off") index:[words(@"panel|history|off") indexOfObject:text(app,@"mode")]];
+    NSDictionary *topics=field(delivery,@"topics");
+    if (![topics count]) return;
+    [self heading:@"Quiet topics"];
+    [self help:@"Send these updates straight to Quiet without a bell dot. Apps supply the labels. LumenStep never guesses from message text."];
+    BOOL enabled=NO;
+    for (NSString *topic in words(@"promotions|news|social|suggested")) {
+        BOOL on=number(topics,topic);
+        [self check:[topic capitalizedString] key:[@"topic:" stringByAppendingString:topic] on:on];
+        enabled |= on;
+    }
+    if (enabled && [apps count]) {
+        [self heading:@"Apply quiet topics to"];
+        [self help:@"Turn off an app here to keep its usual delivery for every topic."];
+        for (NSDictionary *app in apps)
+            [self check:text(app,@"name") key:[@"organize:" stringByAppendingString:text(app,@"id")] on:number(app,@"organize")];
+    }
 }
 - (void)sample:(NSString *)sample face:(NSString *)face size:(int)size {
     LMPreferenceLabel *label=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];

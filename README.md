@@ -67,7 +67,7 @@ The [package guide](login/README.md) covers minimal installs, profile migration,
 
 Press **Super**, search for **System Settings** or **Preferences**, and press **Enter**. You can also use the dock or **✦ → System Settings**. The [GNUstep settings app](desktop/LumenSettings.m) uses Objective-C and LumenKit. The shell handles system services and the panel’s quick controls. Press **Ctrl+F** to find an individual control. Use **↑** and **↓** to choose a result and **Return** to focus it. **Esc** clears the search. **F6** switches panes and **Alt+Left** goes back. In a narrow window the list and detail share the same space. **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo reversible changes while Settings stays open. In a text field they edit the text.
 
-* **Notifications** lists apps as they send alerts. Choose **Panel and history**, **History only** or **Off**. Click the bell to turn on Do Not Disturb or review grouped alerts. See [Notifications](docs/notifications.md) for retention and sound availability.
+* **Notifications** lists apps as they send alerts. Choose **Panel and history**, **History only** or **Off**. Click the bell or press **Super+N** to browse app stacks, snooze an alert or clear Quiet. Optional quiet topics use app-provided labels. See [Notifications](docs/notifications.md) for retention and sound availability.
 * **Theme & Colors** includes **Reduce motion** for native transitions and touchpad momentum.
 
 * **Power** opens from the battery indicator. Check charge and power source, adjust display brightness with the slider or type a percentage, or choose **Power Settings…**. Right-click the battery to open Settings directly. Brightness changes require an installed personal session and a supported display.

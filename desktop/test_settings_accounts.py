@@ -51,6 +51,30 @@ class SettingsAccountsTest(unittest.TestCase):
         stub.dispatch(stub.channel, ['accounts.refresh', ''])
         self.assertIn('changed elsewhere', stub.note)
 
+    def test_quiet_topics_preserve_app_exceptions_and_undo(self):
+        stub = self.stub()
+        host = stub.desktop.notifications
+        app = dict(id='example.chat', name='Chat', mode='panel', organize=True)
+        topics = dict(news=False)
+        host.preferences.return_value = dict(chime=True, apps=[app], topics=topics)
+
+        def save(key, value):
+            if key == 'topic:news':
+                topics['news'] = value
+            else:
+                self.assertEqual(key, 'organize:example.chat')
+                app['organize'] = value
+        host.set_preference.side_effect = save
+        stub.dispatch(stub.channel, ['notifications', ['topic:news', True]])
+        stub.dispatch(stub.channel, ['notifications', ['organize:example.chat', False]])
+        self.assertFalse(app['organize'])
+        stub.dispatch(stub.channel, ['undo', ''])
+        self.assertTrue(app['organize'])
+        self.assertTrue(topics['news'])
+        stub.dispatch(stub.channel, ['undo', ''])
+        self.assertFalse(topics['news'])
+        self.assertEqual(app['mode'], 'panel')
+
     def test_bad_or_unavailable_notification_preferences(self):
         stub = self.stub()
         host = stub.desktop.notifications

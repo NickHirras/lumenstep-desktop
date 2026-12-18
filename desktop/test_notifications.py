@@ -73,7 +73,7 @@ class Policy(unittest.TestCase):
         self.send('Same', '../untrusted')
         self.send('Same', '/untrusted')
         self.assertEqual(len(self.store.entries), 5)
-        self.assertEqual(self.store.counts(), (0, 3))
+        self.assertEqual(self.store.counts(), (0, 2))
         self.assertIn(UNKNOWN, self.store.names)
 
     def test_persistence(self):
@@ -142,12 +142,12 @@ class InboxPolicy(unittest.TestCase):
         self.store.dnd = True
         self.mail.update({'a': self.page(0), 'b': self.page(0)})
         self.mail.update({'a': self.page(1), 'b': self.page(1)})
-        self.assertEqual(self.store.counts(), (0, 2))
+        self.assertEqual(self.store.counts(), (0, 1))
         self.store.present.assert_not_called()
         snapshot = list(self.store.entries.values())
         self.store.dnd = False
         self.mail.update({'a': self.page(2, thread='other'), 'b': self.page(1)})
-        self.assertEqual(self.store.counts(), (0, 3))
+        self.assertEqual(self.store.counts(), (0, 1))
         for e in snapshot:
             self.store.close(e)
         latest, = self.store.entries.values()
@@ -233,6 +233,114 @@ class Session(unittest.TestCase):
         pointer.wait(2)
         pump()
 
+    def busy_day(self, n):
+        """Exercise both renderers with several fixture desktop IDs on the bus."""
+        def send(app, subject, body, **hints):
+            extra = {'desktop-entry': GLib.Variant('s', 'org.lumenstep.' + app)}
+            extra.update({'x-lumenstep-' + k: GLib.Variant('s', v) for k, v in hints.items()})
+            ident = self.call('Notify', '(susssasa{sv}i)', app, 0, '', subject, body,
+                              ['default', 'Open'], extra, -1)[0]
+            return n.entries[ident]
+
+        def find(root, name):
+            if root.get_accessible().get_name() == name:
+                return root
+            for child in getattr(root, 'get_children', lambda: [])():
+                match = find(child, name)
+                if match:
+                    return match
+
+        self.assertFalse(n.entries)
+        n.set_preference('topic:news', True)
+        quiet = send('store', 'This week in photography', 'Explore new tools for RAW images.', topic='news')
+        self.assertEqual(quiet.section, 'Quiet')
+        self.assertFalse(n.cue)
+        later = send('calendar', 'Reception walkthrough', 'Meet by the south entrance.')
+        self.assertTrue(n.snooze(later, 60))
+        earlier = send('editor', 'Recovered draft saved', 'Gallery notes.md')
+        earlier.seen = True
+        send('files', 'Export complete', '18 prints are ready in Exhibition.')
+        send('mail', 'Theo · Delivery times', 'The frames arrive at noon.', conversation='frames')
+        for i in range(11):
+            send('mail', 'Maya · North Shore proofs', f'Proof {i+1} is ready.',
+                 conversation='proofs', message=str(i))
+        newest = send('mail', 'Maya · North Shore proofs', 'I adjusted the shadows on the final print.',
+                      conversation='proofs', message='final')
+        self.assertEqual(n.counts(), (0, 2))
+        n.toggle()
+        pump()
+        h = n.history
+        self.assertEqual([r.section for r in h.rows], ['New', 'New', 'Later', 'Quiet', 'Earlier'])
+        stack = h.rows[0]
+        self.assertEqual(len(stack.entries), 13)
+        self.shot('stacks')
+        n.desktop.settings.appearance.set_mode('dark')
+        pump(.4)
+        self.shot('stacks-dark')
+        n.desktop.settings.appearance.set_mode('light')
+        pump(.4)
+        self.keys('-k', 'Return')
+        self.assertTrue(stack.open)
+        self.assertTrue(n.live(newest))
+        self.atspi('11 earlier messages')
+        self.shot('threads')
+        more = find(stack.details, '11 earlier messages')
+        x, y = more.translate_coordinates(h.window, more.get_allocated_width()//2, more.get_allocated_height()//2)
+        self.click(1440-8-h.window.get_allocated_width()+x, 36+8+y)
+        pump()
+        self.assertIsNotNone(find(stack.details, '6 earlier messages'))
+        self.assertEqual(h.window.get_focus().notification_entry.body, 'Proof 11 is ready.')
+        self.keys('-k', 'Left')
+        self.assertFalse(stack.open)
+        self.keys('-k', 'Right')
+        snooze = find(stack.details, 'Snooze')
+        snooze.grab_focus()
+        self.keys('-k', 'space')
+        self.assertEqual(h.window.get_focus().get_accessible().get_name(), '15 min')
+        self.keys('-k', 'Escape')
+        self.assertIs(h.window.get_focus(), snooze)
+        self.keys('-k', 'space')
+        self.shot('snooze')
+        self.atspi('15 min')
+        self.assertEqual(h.window.get_focus().get_accessible().get_name(), '15 min')
+        self.keys('-k', 'space')
+        wait(lambda: newest.section == 'Later')
+        self.assertEqual(sum(e.section == 'Later' for e in n.entries.values()), 2)
+        self.shot('later')
+        self.keys('-k', 'Right')
+        row = next(r for r in h.rows if newest in r.entries)
+        bring = find(row.details, 'Bring back')
+        self.assertIsNotNone(bring)
+        bring.clicked()
+        pump()
+        self.assertEqual(newest.section, 'New')
+        self.assertIsNone(n.cue)
+        self.assertIs(h.window.get_focus(), next(r for r in h.rows if newest in r.entries).header)
+        # No backfill from additions or timers, even through a bulk action.
+        arriving = send('store', 'Evening edition', 'Studio news', topic='news')
+        with patch('notifications.time.time', return_value=later.snoozed_until.timestamp()+1):
+            GLib.source_remove(n.wake_timer)
+            n._wake_due()
+        pump()
+        self.assertTrue(h.refresh.get_sensitive())
+        h.clear_quiet.clicked()
+        self.assertFalse(n.live(quiet))
+        self.assertTrue(n.live(arriving))
+        h.mark()
+        self.assertFalse(later.seen)
+        self.assertFalse(n.cue)
+        self.assertEqual(n.counts(), (0, 1))
+        h.snapshot()
+        self.assertIs(h.rows[0].entries[0], later)
+        # Narrow down the snapshot, then clear only the visible matches.
+        h.search.set_text('Recovered')
+        self.assertEqual(len(h.rows), 1)
+        h.clear_button.clicked()
+        self.assertFalse(n.live(earlier))
+        self.assertTrue(n.live(newest))
+        h.search.set_text('')
+        self.keys('-k', 'Escape')
+
     def test_session(self):
         import shell
         from PIL import Image, ImageChops
@@ -255,7 +363,7 @@ class Session(unittest.TestCase):
         self.bus.signal_subscribe(NAME, NAME, None, PATH, None, Gio.DBusSignalFlags.NONE,
                                   lambda b, sender, path, iface, event, params: events.append((event, params.unpack())))
         self.assertIn('actions', self.call('GetCapabilities')[0])
-        keyboard = subprocess.Popen(['wtype', '-k', 'Shift_L', '-s', '45000'])
+        keyboard = subprocess.Popen(['wtype', '-k', 'Shift_L', '-s', '100000'])
         self.addCleanup(keyboard.wait, 2)
         self.addCleanup(keyboard.terminate)
         client_window = shell.Gtk.Window(title='Gallery plan')
@@ -306,7 +414,7 @@ class Session(unittest.TestCase):
         self.shot('history')
         self.atspi('Search notifications')
         self.keys('-k', 'Down', '-k', 'Right')
-        self.assertTrue(history.rows[1].details.get_visible())
+        self.assertTrue(history.rows[1].reveal.get_reveal_child())
         self.assertEqual(n.counts(), (1, 0))
         focused = history.window.get_focus()
         self.send('Private arrival')
@@ -374,6 +482,12 @@ class Session(unittest.TestCase):
                   '-s', '120', '-k', 'Return')
         wait(lambda: n.modes.get('sample.mail') == 'history')
         self.shot('settings')
+        self.keys('-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-s', '150', '-d', '30', 'promotions')
+        self.keys('-k', 'Return', '-s', '180', '-k', 'space')
+        wait(lambda: n.topics['promotions'])
+        self.shot('topics')
+        self.keys('-M', 'ctrl', '-k', 'z', '-m', 'ctrl')
+        wait(lambda: not n.topics['promotions'])
         self.keys('-M', 'ctrl', '-k', 'w', '-m', 'ctrl')
         wait(lambda: desktop.settings.channel is None)
         self.send('Quiet history')
@@ -393,6 +507,8 @@ class Session(unittest.TestCase):
         latest = self.send('After the snapshot')
         n.history.mark()
         n.history.clear()
+        self.assertEqual([e.summary for e in n.entries.values()], ['Quiet history', 'After the snapshot'])
+        n.history.clear_quiet.clicked()
         self.assertEqual(list(n.entries), [latest])
         self.assertFalse(n.entries[latest].seen)
         n.history.snapshot()
@@ -400,6 +516,10 @@ class Session(unittest.TestCase):
         wait(lambda: latest not in n.entries)
         self.keys('-k', 'Escape')
         self.assertFalse(n.history)
+        subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '1440x900', '--scale', '1'], check=True)
+        desktop.settings.appearance.set_mode('light')
+        pump(.55)
+        self.busy_day(n)
         selected = []
         desktop.build_system_menu = lambda: [('Lock', lambda: selected.append('lock')),
                                              ('Log out…', lambda: selected.append('logout')),

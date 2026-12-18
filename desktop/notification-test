@@ -11,9 +11,16 @@ run=(podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gi
      -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" -v "$out:/out")
 "${run[@]}" -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
     -v "$PWD/theme:/work/theme:ro" -v "$PWD/Makefile:/work/Makefile:ro" "$image" \
-    bash -ec 'make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen; bash desktop/build-shell /out/LumenShell.app; OUT=/out bash desktop/build-accessibility; python3 -B /desktop/test_notifications.py -v'
+    bash -ec '
+        make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen
+        bash desktop/build-shell /out/LumenShell.app
+        OUT=/out bash desktop/build-accessibility
+        bash desktop/build-settings /out/LumenSettings.app
+        python3 -B /desktop/test_notification_store.py -v
+        python3 -B /desktop/test_notifications.py -v'
 for renderer in ${LUMEN_NOTIFICATION_RENDERERS:-gtk appkit}; do
     "${run[@]}" -e LUMEN_SHELL_UI="$renderer" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
+        -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" \
         -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" \
         -v "$out/LumenShell.app:/opt/LumenShell.app:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
         -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
@@ -22,6 +29,9 @@ for renderer in ${LUMEN_NOTIFICATION_RENDERERS:-gtk appkit}; do
         mkdir -m700 "$XDG_RUNTIME_DIR"
         mkdir -p "$HOME/.local/share/applications"
         printf "[Desktop Entry]\nName=Mail\nExec=true\nType=Application\nIcon=mail-unread\n" >"$HOME/.local/share/applications/sample.mail.desktop"
+        for app in Mail Store Files Calendar Editor; do
+            printf "[Desktop Entry]\nName=%s\nExec=true\nType=Application\n" "$app" >"$HOME/.local/share/applications/org.lumenstep.${app,,}.desktop"
+        done
         cp -r /desktop/config /tmp/config
         LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/config >/tmp/labwc.log 2>&1 &
         export WAYLAND_DISPLAY=wayland-0
