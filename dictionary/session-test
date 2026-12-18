@@ -1,0 +1,173 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+trap 'echo "Dictionary walkthrough failed at line $LINENO" >&2' ERR
+export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
+export PATH="/opt/lumen:$PATH"
+OUT=/out
+/opt/lumen/gpbs --no-fork >"$OUT/pasteboard.log" 2>&1 &
+wlr-randr >"$OUT/output.log"
+output=$(awk 'NR==1 {print $1}' "$OUT/output.log")
+wlr-randr --output "$output" --custom-mode 1600x1000
+python3 -u /desktop/shell.py >"$OUT/shell.log" 2>&1 &
+
+Xvfb :72 -screen 0 800x600x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
+sleep .4
+DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >"$OUT/orca.log" 2>&1 &
+sleep 1.3
+click() {
+    wlrctl pointer move -4000 -4000
+    wlrctl pointer move "$1" "$2"
+    wlrctl pointer click
+    sleep .35
+}
+key() { wtype -k "$1"; sleep .22; }
+ctrl() { wtype -M ctrl -k "$1" -m ctrl; sleep .28; }
+shot() { sleep .25; grim "/out/$1.png"; }
+dump() { python3 /work/dictionary/access_tree.py >"/out/$1.txt"; }
+launch() {
+    bash /work/dictionary/start "$@" >>/out/dictionary.log 2>&1 &
+    pid=$!
+    for i in {1..60}; do
+        wlrctl toplevel list state:active | grep -q '^LumenDictionary:' && break
+        sleep .1
+    done
+    sleep .7
+    grep -q libgnustep-wayland "/proc/$pid/maps"
+    grep -q Lumen.theme/Lumen "/proc/$pid/maps"
+    grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
+}
+: >/out/dictionary.log
+if [[ ${SAMPLE:-} == yes ]]; then
+    mkdir -p "$HOME/.local/share/dictd"
+    printf "missing\tA\tF\n" > "$HOME/.local/share/dictd/broken.index"
+    launch -LumenTextScale 2 -LumenReducedMotion YES
+    wtype solstice -k Return
+    sleep .5
+    dump sample
+    shot sample
+    grep -q 'highest or lowest point' /out/sample.txt
+    grep -q 'Sample glossary' /out/sample.txt
+    ctrl w
+    wait "$pid"
+    # A file blocking the settings folder simulates a failed atomic write.
+    export LUMEN_DICT_STATE=/tmp/blocked/words.plist
+    touch /tmp/blocked
+    launch
+    ctrl d
+    ctrl w
+    dump blocked
+    grep -q 'Close without saving' /out/blocked.txt
+    key Escape
+    rm /tmp/blocked
+    ctrl s
+    grep -q luminous "$LUMEN_DICT_STATE"
+    ctrl w
+    wait "$pid"
+    echo passed > /out/sample-passed
+    exit
+fi
+launch
+shot luminous
+dump luminous
+wtype -d 10 algorithm -k Return
+sleep .5
+ctrl d
+ctrl c
+timeout 3 wl-paste -n </dev/null >/out/clip
+grep -q 'precise rule' /out/clip
+wtype -M ctrl -M shift -k c -m shift -m ctrl
+sleep .4
+timeout 3 wl-paste -n </dev/null >/out/headword
+test "$(cat /out/headword)" = algorithm
+ctrl 3
+dump favorites
+ctrl 2
+dump history
+ctrl 1
+shot algorithm
+dump algorithm
+ctrl 4
+shot links
+dump links
+echo "dark 3467cc 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .55
+shot dark
+python3 /work/dictionary/access_tree.py 'algorithmic rule' >/out/activated.txt
+sleep .4
+dump followed
+ctrl bracketleft
+dump back
+ctrl bracketright
+dump forward
+ctrl bracketleft
+key Tab
+key Tab
+key Return
+dump keyboard
+ctrl bracketleft
+click 965 336
+dump pointer
+ctrl bracketleft
+click 587 281
+shot menu
+click 402 349
+shot filter
+dump filtered
+ctrl f
+wtype -d 1 "zzzzzzxx" -k Return
+sleep .4
+dump empty
+ctrl l
+wtype set -k Return
+sleep .55
+dump set
+exec 3> >(python3 /desktop/pointer.py)
+echo "900 500" >&3
+sleep .2
+for i in {1..12}; do echo wheel-down >&3; sleep .03; done
+sleep .3
+ctrl equal
+shot zoom
+ctrl bracketleft
+ctrl bracketright
+shot revisited
+ctrl w
+wait "$pid"
+cp "$HOME/.config/lumenstep/dictionary.plist" /out/state
+launch -LumenReducedMotion YES
+shot restored
+dump restored
+key F8
+shot compact
+grim -g '100,100 320x560' /out/compact-reader.png
+key F6
+shot browse
+grim -g '100,100 320x560' /out/compact-list.png
+wlr-randr --output "$output" --scale 1.25
+sleep .5
+shot scaled
+dump compact
+grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > /out/focus.log
+ctrl w
+wait "$pid"
+cp "$HOME/.config/lumenstep/dictionary.plist" /out/compact-state
+cd /out
+grep -q 'list item luminous, WN, GCIDE' luminous.txt
+grep -q 'list item algorithm  selected' favorites.txt
+grep -q 'list item algorithm  selected' history.txt
+grep -q "Locus of focus is .*algorithm" focus.log
+grep -q 'list box Links' links.txt
+for f in followed keyboard pointer forward; do grep -qx 'algorithmic rule' "$f.txt"; done
+grep -qx algorithm back.txt
+grep -q 'combo box WordNet' filtered.txt
+grep -q 'No matches' empty.txt
+! grep -q '^list item' empty.txt || exit 1
+grep -q 'list item set, WN  selected' compact.txt
+grep -Eq 'character = <\*I[1-9]' state
+grep -q 'source = wn' state
+grep -Eq 'character = <\*I[1-9]' compact-state
+grep -q 'zoom = <\*R1.1>' state
+grep -qx set restored.txt
+if grep -Ei 'exception|unrecognized selector|segfault' dictionary.log; then exit 1; fi
+echo "Dictionary passed on Wayland with offline search, source filter, links, clipboard, AT-SPI, Orca focus and reading restoration" >/out/passed

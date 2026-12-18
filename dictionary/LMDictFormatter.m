@@ -293,7 +293,7 @@ static NSString *cleanCrossRefTarget(NSString *raw) {
 - (id)initWithBaseFontSize:(CGFloat)size {
     self = [super init];
     if (!self) return nil;
-    baseFontSize = size > 10.0 ? size : 14.0;
+    baseFontSize = MAX(1,size);
     buffer = [[NSMutableAttributedString alloc] init];
     return self;
 }
@@ -320,7 +320,7 @@ static NSString *cleanCrossRefTarget(NSString *raw) {
 - (NSDictionary *)attrsWithSize:(CGFloat)sz bold:(BOOL)bold color:(NSColor *)color spacingAfter:(CGFloat)after {
     NSMutableParagraphStyle *ps = [[[NSMutableParagraphStyle alloc] init] autorelease];
     [ps setParagraphSpacing:after];
-    [ps setLineSpacing:3.0];
+    [ps setLineSpacing:round(sz*0.2)];
     return [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(sz, bold), NSFontAttributeName,
         color, NSForegroundColorAttributeName,
@@ -486,19 +486,23 @@ static NSString *joinWrapped(NSString *a, NSString *b) {
     if ([definitions count] == 0) {
         [fmt appendText:[NSString stringWithFormat:@"No definition found for \"%@\".\n\n", word ?: @""]
                   attrs:[fmt attrsWithSize:fontSize + 1.0 bold:YES color:LMColorInk() spacingAfter:8.0]];
-        [fmt appendText:@"Try another spelling, pick a matching headword from the Search sidebar, "
-                         "or click a cross-referenced term.\n"
+        [fmt appendText:@"Try another spelling or choose All Dictionaries.\n"
                   attrs:[fmt attrsWithSize:fontSize - 0.5 bold:NO color:LMColorMuted() spacingAfter:6.0]];
         [fmt endWriting];
         return [fmt attributedString];
     }
 
+    CGFloat titleSize = fontSize * LMTypeTitleSize / LMTypeBodySize;
+    NSMutableDictionary *title = [[[fmt attrsWithSize:titleSize bold:YES color:LMColorInk() spacingAfter:0] mutableCopy] autorelease];
+    NSFont *face = [NSFont fontWithName:@"DejaVuSerif-Bold" size:titleSize];
+    if (face) [title setObject:face forKey:NSFontAttributeName];
+    [fmt appendText:[word stringByAppendingString:@"\n"] attrs:title];
     LMPalette pal = LMPaletteCurrent();
     NSDictionary *bodyAttrs = [fmt attrsWithSize:fontSize bold:NO color:LMColorInk() spacingAfter:6.0];
     NSDictionary *mutedAttrs = [fmt attrsWithSize:fontSize - 1.5 bold:NO color:LMColorMuted() spacingAfter:4.0];
     NSDictionary *posAttrs = [fmt attrsWithSize:fontSize - 1.5 bold:YES color:LMColorAccentText() spacingAfter:3.0];
     NSDictionary *quoteAttrs = [fmt attrsWithSize:fontSize - 1.0 bold:NO color:LMRawColor(pal.mutedStrong) spacingAfter:6.0];
-    NSDictionary *gapAttrs = [NSDictionary dictionaryWithObject:LMFont(5.0, NO) forKey:NSFontAttributeName];
+    NSDictionary *gapAttrs = [NSDictionary dictionaryWithObject:LMFont(MAX(1,fontSize/3), NO) forKey:NSFontAttributeName];
     NSMutableParagraphStyle *quoteStyle = [[[quoteAttrs objectForKey:NSParagraphStyleAttributeName] mutableCopy] autorelease];
     [quoteStyle setFirstLineHeadIndent:18.0];
     [quoteStyle setHeadIndent:18.0];
@@ -513,9 +517,12 @@ static NSString *joinWrapped(NSString *a, NSString *b) {
             [fmt appendText:@"\n" attrs:mutedAttrs];
         }
 
-        // Source section header
-        NSString *hdr = [NSString stringWithFormat:@"%@  ·  %@", [[def shortBadge] uppercaseString], [def dictName]];
-        [fmt writeHeadline:hdr];
+        // Keep multiple senses together under a single source heading.
+        if (!i || ![[[definitions objectAtIndex:i-1] dictId] isEqual:[def dictId]]) {
+            if (!i) [fmt appendText:@"\n" attrs:gapAttrs];
+            [fmt writeHeadline:[def dictName]];
+            [fmt appendText:@"\n" attrs:gapAttrs];
+        }
 
         NSString *body = [self normalizeBodyWhitespace:[def rawBody]];
         NSArray *paragraphs = [self paragraphsFromBody:body];

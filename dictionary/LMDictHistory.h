@@ -9,6 +9,8 @@
     NSMutableArray *recentWords;
     NSMutableArray *favorites;
     NSString *statePath;
+    NSDictionary *saved;
+    BOOL saveFailed, invalidState;
 }
 
 - (id)init;
@@ -16,6 +18,11 @@
 
 - (void)recordVisit:(NSString *)word;
 - (NSString *)currentWord;
+- (void)recordVisit:(NSString *)word source:(NSString *)source;
+- (NSDictionary *)visit;
+- (void)remember:(NSDictionary *)context;
+- (NSDictionary *)resume;
+- (BOOL)saveFailed;
 
 - (BOOL)canGoBack;
 - (BOOL)canGoForward;

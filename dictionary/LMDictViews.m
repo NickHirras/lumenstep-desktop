@@ -1,1120 +1,842 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMDictViews.h"
-#include <math.h>
+#import "../kit/LumenUtility.inc"
+#import "../kit/LumenForm.inc"
+#import "../kit/LumenBar.inc"
+#import "../kit/LumenSelection.inc"
+#import "../kit/LumenRowList.inc"
+#import "../kit/LumenProgress.inc"
+#import "../kit/LumenChoice.h"
+#import "../kit/LumenClipboard.h"
 
-static const CGFloat kDictSidebarW  = 272.0;
-static const CGFloat kDictHeaderH   = 59.0;
-static const CGFloat kDictStandH    = 50.0;
-static const CGFloat kDictBannerH   = 76.0;
-static const CGFloat kDictFooterH   = 32.0;
-static const CGFloat kDictRowH      = 38.0;
+static NSString *const titles[] = {@"Search", @"History", @"Favorites", @"Links"};
 
-enum {
-    LMDictCtrlNone = -1,
-    LMDictCtrlBack = 0,
-    LMDictCtrlForward,
-    LMDictCtrlTabSearch,
-    LMDictCtrlTabHistory,
-    LMDictCtrlTabFavorites,
-    LMDictCtrlClearHistory,
-    LMDictCtrlFavoriteBtn,
-    LMDictCtrlCopyBtn,
-    LMDictCtrlRandomBtn,
-    LMDictCtrlFilterBase = 100
-};
-
-static void drawRoundedStroke(NSRect r, int hex, CGFloat radius, CGFloat width) {
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 0.5, 0.5)
-                                                         xRadius:radius
-                                                         yRadius:radius];
-    [path setLineWidth:width];
-    [LMColor(hex) setStroke];
-    [path stroke];
+static void place(NSView *view, NSRect frame) {
+    [view setHidden:NSIsEmptyRect(frame)];
+    if (!NSIsEmptyRect(frame)) [view setFrame:frame];
 }
 
-static void drawCenterLabelColor(NSString *text, NSRect r, CGFloat size, BOOL bold, NSColor *color) {
-    if (![text length]) return;
-    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(size, bold), NSFontAttributeName,
-        color, NSForegroundColorAttributeName,
-        nil];
-    NSString *fit = LMFit(text, NSWidth(r) - 6.0, attrs);
-    NSSize sz = [fit sizeWithAttributes:attrs];
-    CGFloat x = NSMidX(r) - sz.width * 0.5;
-    CGFloat y = NSMidY(r) - sz.height * 0.5;
-    [fit drawAtPoint:NSMakePoint(floor(x), floor(y)) withAttributes:attrs];
+static NSString *headword(id item) {
+    return [item isKindOfClass:[LMDictSearchHit class]] ? [item headword] : item;
 }
 
-static void drawCenterLabel(NSString *text, NSRect r, CGFloat size, BOOL bold, int hex) {
-    drawCenterLabelColor(text, r, size, bold, LMColor(hex));
-}
-
-// ============================================================================
-// LMDictSearchFieldCell & LMDictFieldEditor (Dark Mode + Always-visible placeholder)
-// ============================================================================
-
-@interface LMDictSearchFieldCell : NSSearchFieldCell {
-    NSString *dictPlaceholder;
-}
-- (void)setDictPlaceholder:(NSString *)text;
+@interface LMDictController (Internal)
+- (void)layout;
+- (void)remember;
+- (void)appearance:(id)note;
+- (void)open:(NSString *)target;
+- (void)search;
+- (void)selectTab:(LMDictTab)index;
+- (void)zoomTo:(CGFloat)value at:(NSPoint)point;
+- (BOOL)handleKey:(NSEvent *)event;
+- (void)update;
 @end
 
-@implementation LMDictSearchFieldCell
-- (void)dealloc {
-    [dictPlaceholder release];
-    [super dealloc];
-}
-- (void)setDictPlaceholder:(NSString *)text {
-    [dictPlaceholder release];
-    dictPlaceholder = [text copy];
-    [super setPlaceholderString:nil];
-}
-- (NSString *)placeholderString {
-    return dictPlaceholder ?: [super placeholderString];
-}
-- (void)drawInteriorWithFrame:(NSRect)cellFrame inView:(NSView *)controlView {
-    [super drawInteriorWithFrame:cellFrame inView:controlView];
-    if ([dictPlaceholder length] && [[self stringValue] length] == 0) {
-        BOOL editing = [controlView isKindOfClass:[NSControl class]] &&
-                       ([(NSControl *)controlView currentEditor] != nil);
-        if (!editing) {
-            NSRect tr = [self titleRectForBounds:cellFrame];
-            if (NSWidth(tr) < 12.0) tr = NSInsetRect(cellFrame, 26.0, 2.0);
-            NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-                [self font] ?: LMFont(13.0, NO), NSFontAttributeName,
-                LMColorMuted(), NSForegroundColorAttributeName, nil];
-            NSString *fit = LMFit(dictPlaceholder, MAX(1.0, NSWidth(tr) - 4.0), attrs);
-            NSSize sz = [fit sizeWithAttributes:attrs];
-            CGFloat ty = NSMinY(tr) + floor((NSHeight(tr) - sz.height) * 0.5);
-            [fit drawAtPoint:NSMakePoint(NSMinX(tr) + 2.0, ty) withAttributes:attrs];
+@interface LMDictWindow : LMUtilityWindow
+@end
+@implementation LMDictWindow
+// Preserve shifted shortcuts before GNUstep matches a lowercase menu key.
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) {
+        if ([LMReview activeIn:self]) {
+            if ([[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"]) [self performClose:nil];
+            return YES;
         }
+        if ([[self delegate] handleKey:event]) return YES;
     }
+    return [super performKeyEquivalent:event];
+}
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type] == NSKeyDown && [[self delegate] handleKey:event]) return;
+    [super sendEvent:event];
 }
 @end
 
-@interface LMDictFieldEditor : NSTextView {
-    NSString *placeholderText;
-}
-- (void)setPlaceholderText:(NSString *)text;
-- (void)applyThemeColors;
+@interface LMDictSurface : NSView
 @end
-
-@implementation LMDictFieldEditor
-- (void)dealloc {
-    [placeholderText release];
-    [super dealloc];
-}
-- (void)setPlaceholderText:(NSString *)text {
-    [placeholderText release];
-    placeholderText = [text copy];
-    [self setNeedsDisplay:YES];
-}
-- (void)applyThemeColors {
-    NSColor *ink = LMColorInk();
-    NSColor *bg = LMColorSurfaceBg();
-    [self setDrawsBackground:YES];
-    [self setBackgroundColor:bg];
-    [self setTextColor:ink];
-    [self setInsertionPointColor:ink];
-    NSMutableDictionary *typing = [NSMutableDictionary dictionaryWithDictionary:[self typingAttributes] ?: [NSDictionary dictionary]];
-    [typing setObject:ink forKey:NSForegroundColorAttributeName];
-    [self setTypingAttributes:typing];
-    [self setNeedsDisplay:YES];
-}
-- (void)drawRect:(NSRect)dirtyRect {
-    [super drawRect:dirtyRect];
-    if ([placeholderText length] && [[self string] length] == 0) {
-        NSRect b = [self bounds];
-        NSSize inset = [self textContainerInset];
-        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-            [self font] ?: LMFont(13.0, NO), NSFontAttributeName,
-            LMColorMuted(), NSForegroundColorAttributeName, nil];
-        NSString *fit = LMFit(placeholderText, MAX(1.0, NSWidth(b) - inset.width * 2.0 - 6.0), attrs);
-        NSSize sz = [fit sizeWithAttributes:attrs];
-        CGFloat ty = floor((NSHeight(b) - sz.height) * 0.5);
-        [fit drawAtPoint:NSMakePoint(inset.width + 3.0, MAX(inset.height, ty)) withAttributes:attrs];
-    }
-}
-@end
-
-static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fillHex, int strokeHex) {
-    NSBezierPath *star = [NSBezierPath bezierPath];
-    CGFloat innerR = outerR * 0.44;
-    for (int i = 0; i < 10; i++) {
-        CGFloat angle = -M_PI * 0.5 + (CGFloat)i * (M_PI / 5.0);
-        CGFloat rad = (i % 2 == 0) ? outerR : innerR;
-        NSPoint pt = NSMakePoint(center.x + cos(angle) * rad, center.y + sin(angle) * rad);
-        if (i == 0) [star moveToPoint:pt];
-        else [star lineToPoint:pt];
-    }
-    [star closePath];
-    if (filled) {
-        [LMColor(fillHex) setFill];
-        [star fill];
-    }
-    [star setLineWidth:1.2];
-    [LMColor(strokeHex) setStroke];
-    [star stroke];
-}
-
-// ============================================================================
-// LMDictSurfaceView
-// ============================================================================
-
-@implementation LMDictSurfaceView
-
-- (id)initWithFrame:(NSRect)frame controller:(LMDictController *)ctrl {
-    self = [super initWithFrame:frame];
-    if (!self) return nil;
-    controller = ctrl;
-    hoveredRow = -1;
-    hoveredCtrl = LMDictCtrlNone;
-    listScroll = 0.0;
-    return self;
-}
-
+@implementation LMDictSurface
 - (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-
-- (CGFloat)headerHeight {
-    return LMHeaderClass() ? kDictHeaderH : kDictStandH;
+- (void)resizeSubviewsWithOldSize:(NSSize)size {
+    [super resizeSubviewsWithOldSize:size];
+    [[[self window] delegate] layout];
 }
-
-- (void)resetListScroll {
-    listScroll = 0.0;
+- (void)drawRect:(NSRect)dirty {
+    [LMColorSurfaceBg() setFill];
+    NSRectFill(dirty);
+    [LMColorBorder() setFill];
+    NSRectFill(NSMakeRect(0,NSHeight([self bounds])-LMSizeControl,NSWidth([self bounds]),LMStrokeRule));
 }
+@end
 
-- (NSArray *)filterButtonsSpec {
-    NSMutableArray *list = [NSMutableArray array];
-    [list addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"all", @"id", @"All", @"label", nil]];
-    NSArray *dbs = [[controller store] databases];
-    NSUInteger maxShow = MIN([dbs count], (NSUInteger)3);
-    for (NSUInteger i = 0; i < maxShow; i++) {
-        LMDictDatabase *db = [dbs objectAtIndex:i];
-        NSString *lbl = [[db dictId] isEqualToString:@"wn"] ? @"WordNet" :
-                        ([[db dictId] isEqualToString:@"gcide"] ? @"GCIDE" : [db shortBadge]);
-        [list addObject:[NSDictionary dictionaryWithObjectsAndKeys:[db dictId], @"id", lbl, @"label", nil]];
+@interface LMDictText : NSTextView
+@end
+@implementation LMDictText
+- (NSString *)accessibilityLabel { return [self toolTip] ?: @"Definition"; }
+// Let the theme present the reader’s commands in the owning surface.
+// The stock editor consumes Ctrl+C even when no text is selected.
+- (NSMenu *)lumenTextMenuForEvent:(NSEvent *)event {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Definition"] autorelease];
+    id owner = [[self window] delegate];
+    [[menu addItemWithTitle:[self selectedRange].length ? @"Copy Selection" : @"Copy Definition"
+        action:@selector(copyDefinition:) keyEquivalent:@"c"] setTarget:owner];
+    [[menu addItemWithTitle:@"Copy Headword" action:@selector(copyHeadword:) keyEquivalent:@"C"] setTarget:owner];
+    [[menu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"] setTarget:self];
+    [[menu addItemWithTitle:@"Cross-references" action:@selector(selectLinksTab:) keyEquivalent:@"4"] setTarget:owner];
+    return menu;
+}
+- (NSString *)accessibilityHelp { return @"Ctrl+4 lists cross-references. Press Return on a word to open it."; }
+- (void)scrollWheel:(NSEvent *)event {
+    if ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) {
+        CGFloat steps = LMZoomSteps(event);
+        if (steps) [[[self window] delegate] zoomTo:steps at:[self convertPoint:[event locationInWindow] fromView:nil]];
+    } else [[self enclosingScrollView] scrollWheel:event];
+}
+@end
+
+@interface LMDictList : LMRowList {
+    NSArray *items;
+    CGFloat rowHeight, scale;
+}
+- (void)show:(NSArray *)rows name:(NSString *)name selected:(NSString *)selected;
+- (void)fit:(CGFloat)factor;
+@end
+
+@implementation LMDictList
+- (void)dealloc { [items release]; [super dealloc]; }
+- (void)fit:(CGFloat)factor {
+    scale = factor;
+    rowHeight = ceil(LMSizeRow*scale);
+    NSSize size = [[self enclosingScrollView] contentSize];
+    [self setFrameSize:NSMakeSize(size.width,MAX(size.height,rowHeight*[items count]))];
+}
+- (void)show:(NSArray *)rows name:(NSString *)name selected:(NSString *)selected {
+    [items release]; items = [rows copy];
+    [self setToolTip:name];
+    NSMutableArray *keys = [NSMutableArray array];
+    NSString *key = nil;
+    for (id item in items) {
+        NSString *label = headword(item);
+        NSString *identifier = [NSString stringWithFormat:@"%@/%@",name,label];
+        [keys addObject:identifier];
+        if (selected && [label caseInsensitiveCompare:selected] == NSOrderedSame) key = identifier;
     }
-    return list;
+    [self fit:scale];
+    [self publishRows:keys selected:key];
 }
-
-- (NSRect)rectForControl:(NSInteger)ctrl {
-    NSRect b = [self bounds];
-    CGFloat hh = [self headerHeight];
-    CGFloat hy = floor((hh - 28.0) * 0.5);
-    CGFloat mainX = kDictSidebarW;
-    CGFloat mainW = NSWidth(b) - mainX;
-
-    switch (ctrl) {
-        case LMDictCtrlBack:
-            return NSMakeRect(mainX + 14.0, hy, 28.0, 28.0);
-        case LMDictCtrlForward:
-            return NSMakeRect(mainX + 46.0, hy, 28.0, 28.0);
-        case LMDictCtrlTabSearch:
-            return NSMakeRect(13.0, hh + 12.0, 78.0, 26.0);
-        case LMDictCtrlTabHistory:
-            return NSMakeRect(93.0, hh + 12.0, 82.0, 26.0);
-        case LMDictCtrlTabFavorites:
-            return NSMakeRect(177.0, hh + 12.0, 82.0, 26.0);
-        case LMDictCtrlClearHistory:
-            if ([controller activeTab] != LMDictTabHistory) return NSZeroRect;
-            return NSMakeRect(kDictSidebarW - 60.0, hh + 48.0, 48.0, 20.0);
-        case LMDictCtrlRandomBtn:
-            return NSMakeRect(NSWidth(b) - 86.0, hh + 22.0, 70.0, 30.0);
-        case LMDictCtrlCopyBtn:
-            return NSMakeRect(NSWidth(b) - 154.0, hh + 22.0, 62.0, 30.0);
-        case LMDictCtrlFavoriteBtn:
-            return NSMakeRect(NSWidth(b) - 246.0, hh + 22.0, 86.0, 30.0);
-        default:
-            break;
-    }
-
-    if (ctrl >= LMDictCtrlFilterBase) {
-        NSArray *specs = [self filterButtonsSpec];
-        NSInteger idx = ctrl - LMDictCtrlFilterBase;
-        if (idx >= 0 && (NSUInteger)idx < [specs count]) {
-            // Right-aligned filter pills in the top header
-            CGFloat totalW = 0.0;
-            CGFloat widths[4] = { 38.0, 66.0, 56.0, 60.0 };
-            for (NSUInteger i = 0; i < [specs count] && i < 4; i++) {
-                NSString *lbl = [[specs objectAtIndex:i] objectForKey:@"label"];
-                widths[i] = MAX(36.0, ceil([lbl sizeWithAttributes:
-                    [NSDictionary dictionaryWithObject:LMFont(11.5, YES) forKey:NSFontAttributeName]].width) + 16.0);
-                totalW += widths[i] + (i > 0 ? 4.0 : 0.0);
-            }
-            CGFloat startX = NSWidth(b) - 16.0 - totalW;
-            if (startX < mainX + 260.0) return NSZeroRect;
-            CGFloat x = startX;
-            for (NSInteger i = 0; i < idx; i++) x += widths[i] + 4.0;
-            return NSMakeRect(floor(x), hy + 2.0, widths[idx], 24.0);
-        }
-    }
-    (void)mainW;
-    return NSZeroRect;
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    id item = [items objectAtIndex:i];
+    if ([item isKindOfClass:[NSString class]]) return item;
+    return [NSString stringWithFormat:@"%@, %@",headword(item),[[item badges] componentsJoinedByString:@", "]];
 }
-
-- (NSRect)searchFieldRect {
-    NSRect b = [self bounds];
-    CGFloat hh = [self headerHeight];
-    CGFloat hy = floor((hh - 30.0) * 0.5);
-    CGFloat left = kDictSidebarW + 84.0;
-    NSRect firstFilter = [self rectForControl:LMDictCtrlFilterBase];
-    CGFloat right = NSIsEmptyRect(firstFilter) ? (NSWidth(b) - 18.0) : (NSMinX(firstFilter) - 14.0);
-    CGFloat w = MAX(140.0, right - left);
-    return NSMakeRect(left, hy, w, 30.0); // LumenTheme centers text in fields of 30 or more.
+- (NSRect)rectForRow:(NSUInteger)i { return NSMakeRect(0,rowHeight*i,NSWidth([self bounds]),rowHeight); }
+- (BOOL)selectRow:(NSUInteger)i {
+    if (i != NSNotFound && i >= [items count]) return NO;
+    [self publishRows:[rowSelection keys] selected:i == NSNotFound ? nil : [[rowSelection keys] objectAtIndex:i]];
+    return YES;
 }
-
-- (NSRect)sidebarListRect {
-    NSRect b = [self bounds];
-    CGFloat hh = [self headerHeight];
-    CGFloat top = hh + 48.0;
-    if ([controller activeTab] == LMDictTabHistory) top += 26.0;
-    return NSMakeRect(8.0, top, kDictSidebarW - 16.0, MAX(40.0, NSHeight(b) - top - kDictFooterH - 6.0));
+- (BOOL)activateRow:(NSUInteger)i {
+    if (i >= [items count]) return NO;
+    [[[self window] delegate] open:headword([items objectAtIndex:i])];
+    return YES;
 }
-
-- (NSRect)readerScrollRect {
-    NSRect b = [self bounds];
-    CGFloat top = [self headerHeight] + kDictBannerH;
-    return NSMakeRect(kDictSidebarW, top, NSWidth(b) - kDictSidebarW, MAX(80.0, NSHeight(b) - top));
-}
-
-- (void)layoutChildViews {
-    [[controller searchField] setFrame:[self searchFieldRect]];
-    [[controller scrollView] setFrame:[self readerScrollRect]];
-}
-
-- (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
-    [super resizeSubviewsWithOldSize:oldSize];
-    [self layoutChildViews];
-}
-
-- (BOOL)ownsHeaderPoint:(NSPoint)point {
-    if (NSPointInRect(point, [self rectForControl:LMDictCtrlBack]) ||
-        NSPointInRect(point, [self rectForControl:LMDictCtrlForward]) ||
-        NSPointInRect(point, [self searchFieldRect])) {
-        return YES;
-    }
-    NSArray *specs = [self filterButtonsSpec];
-    for (NSUInteger i = 0; i < [specs count]; i++) {
-        if (NSPointInRect(point, [self rectForControl:LMDictCtrlFilterBase + (NSInteger)i])) return YES;
-    }
-    return NO;
-}
-
-- (NSInteger)hitControlAt:(NSPoint)p {
-    for (NSInteger c = LMDictCtrlBack; c <= LMDictCtrlRandomBtn; c++) {
-        NSRect r = [self rectForControl:c];
-        if (!NSIsEmptyRect(r) && NSPointInRect(p, r)) return c;
-    }
-    NSArray *specs = [self filterButtonsSpec];
-    for (NSUInteger i = 0; i < [specs count]; i++) {
-        NSRect r = [self rectForControl:LMDictCtrlFilterBase + (NSInteger)i];
-        if (!NSIsEmptyRect(r) && NSPointInRect(p, r)) return LMDictCtrlFilterBase + (NSInteger)i;
-    }
-    return LMDictCtrlNone;
-}
-
-- (NSInteger)hitSidebarRowAt:(NSPoint)p {
-    NSRect lr = [self sidebarListRect];
-    if (!NSPointInRect(p, lr)) return -1;
-    NSArray *items = [controller visibleSidebarItems];
-    CGFloat relY = p.y - NSMinY(lr) + listScroll;
-    if (relY < 0) return -1;
-    NSInteger row = (NSInteger)(relY / kDictRowH);
-    if (row >= 0 && (NSUInteger)row < [items count]) return row;
-    return -1;
-}
-
-- (void)drawPill:(NSRect)r label:(NSString *)label active:(BOOL)active hovered:(BOOL)hovered accent:(BOOL)accent {
-    int fill = active ? (accent ? 0x4263eb : 0xffffff) : (hovered ? 0xe7ecf7 : 0xf1f4fa);
-    int fg = active ? (accent ? 0xffffff : 0x1e293b) : 0x475569;
-    LMFill(r, fill, 7.0);
-    if (active && !accent) drawRoundedStroke(r, 0xd4dce9, 7.0, 1.0);
-    else if (!active) drawRoundedStroke(r, hovered ? 0xcad4e4 : 0xe2e7f0, 7.0, 1.0);
-    drawCenterLabel(label, r, 11.5, active || accent, fg);
-}
-
-- (void)drawRect:(NSRect)dirtyRect {
-    NSRect b = [self bounds];
-    CGFloat hh = [self headerHeight];
-    LMDictStore *st = [controller store];
-    LMDictHistory *hist = [controller history];
-
-    // Canvas
-    LMFill(b, 0xffffff, 0);
-
-    // Left Sidebar
-    LMFill(NSMakeRect(0, 0, kDictSidebarW, NSHeight(b)), 0xf2f5fb, 0);
-    LMLine(kDictSidebarW - 0.5, 0, kDictSidebarW - 0.5, NSHeight(b), 0xdfe5f0, 1.0);
-
-    if (!LMHeaderClass()) {
-        LMLabel(@"Dictionary", 16.0, 14.0, kDictSidebarW - 32.0, 15.0, YES, 0x202b43);
-    }
-
-    // Sidebar Segmented Tabs
-    NSRect tabTrack = NSMakeRect(10.0, hh + 9.0, kDictSidebarW - 20.0, 32.0);
-    LMFill(tabTrack, 0xe6ebf5, 9.0);
-    NSUInteger favCount = [[hist favorites] count];
-    NSString *favLabel = favCount > 0 ? [NSString stringWithFormat:@"Saved (%lu)", (unsigned long)favCount] : @"Favorites";
-    [self drawPill:[self rectForControl:LMDictCtrlTabSearch] label:@"Search"
-            active:([controller activeTab] == LMDictTabSearch)
-           hovered:(hoveredCtrl == LMDictCtrlTabSearch) accent:NO];
-    [self drawPill:[self rectForControl:LMDictCtrlTabHistory] label:@"History"
-            active:([controller activeTab] == LMDictTabHistory)
-           hovered:(hoveredCtrl == LMDictCtrlTabHistory) accent:NO];
-    [self drawPill:[self rectForControl:LMDictCtrlTabFavorites] label:favLabel
-            active:([controller activeTab] == LMDictTabFavorites)
-           hovered:(hoveredCtrl == LMDictCtrlTabFavorites) accent:NO];
-
-    if ([controller activeTab] == LMDictTabHistory) {
-        LMLabel(@"RECENT LOOKUPS", 16.0, hh + 52.0, 150.0, 10.5, YES, 0x7b889c);
-        if ([[hist recentWords] count] > 0) {
-            [self drawPill:[self rectForControl:LMDictCtrlClearHistory] label:@"Clear"
-                    active:NO hovered:(hoveredCtrl == LMDictCtrlClearHistory) accent:NO];
-        }
-    }
-
-    // Sidebar Word List
-    NSRect lr = [self sidebarListRect];
-    NSArray *items = [controller visibleSidebarItems];
-    if ([items count] == 0) {
-        NSString *emptyTitle = ([controller activeTab] == LMDictTabFavorites) ? @"No favorites yet" :
-                               (([controller activeTab] == LMDictTabHistory) ? @"No history yet" : @"No matching words");
-        NSString *emptySub = ([controller activeTab] == LMDictTabFavorites)
-            ? @"Click Save on any definition to bookmark it here."
-            : (([controller activeTab] == LMDictTabHistory)
-                ? @"Words you look up will appear here."
-                : @"Try a shorter prefix or another spelling.");
-        LMLabel(emptyTitle, NSMinX(lr) + 10.0, NSMinY(lr) + 14.0, NSWidth(lr) - 20.0, 12.5, YES, 0x64748b);
-        LMLabel(emptySub, NSMinX(lr) + 10.0, NSMinY(lr) + 34.0, NSWidth(lr) - 20.0, 11.5, NO, 0x8b97ab);
-    } else {
-        [NSGraphicsContext saveGraphicsState];
-        NSRectClip(lr);
-        for (NSUInteger i = 0; i < [items count]; i++) {
-            CGFloat ry = NSMinY(lr) + (CGFloat)i * kDictRowH - listScroll;
-            if (ry + kDictRowH < NSMinY(lr)) continue;
-            if (ry > NSMaxY(lr)) break;
-
-            id obj = [items objectAtIndex:i];
-            NSString *word = [obj isKindOfClass:[LMDictSearchHit class]] ? [(LMDictSearchHit *)obj headword] : (NSString *)obj;
-            NSArray *badges = [obj isKindOfClass:[LMDictSearchHit class]] ? [(LMDictSearchHit *)obj badges] : nil;
-
-            BOOL selected = ([controller currentWord] &&
-                             [word caseInsensitiveCompare:[controller currentWord]] == NSOrderedSame);
-            BOOL hov = (hoveredRow == (NSInteger)i);
-
-            NSRect rowR = NSMakeRect(NSMinX(lr) + 2.0, ry + 2.0, NSWidth(lr) - 4.0, kDictRowH - 4.0);
-            if (selected) {
-                LMFill(rowR, 0x4263eb, 8.0);
-            } else if (hov) {
-                LMFill(rowR, 0xe7edf8, 8.0);
-            }
-
-            // Right-side badge or favorite star
-            CGFloat rightPad = 10.0;
-            BOOL isFav = [hist isFavorite:word];
-            if (isFav) {
-                drawVectorStar(NSMakePoint(NSMaxX(rowR) - 14.0, NSMidY(rowR)), 5.5,
-                               YES, selected ? 0xfde047 : 0xf59e0b, selected ? 0xfde047 : 0xd97706);
-                rightPad += 18.0;
-            }
-            if ([badges count] > 0) {
-                NSString *bText = [badges componentsJoinedByString:@"·"];
-                NSDictionary *ba = [NSDictionary dictionaryWithObject:LMFont(9.5, YES) forKey:NSFontAttributeName];
-                CGFloat bw = ceil([bText sizeWithAttributes:ba].width) + 10.0;
-                NSRect pill = NSMakeRect(NSMaxX(rowR) - rightPad - bw, NSMidY(rowR) - 8.5, bw, 17.0);
-                BOOL dark = LMIsDark();
-                NSColor *pillBg = selected ? LMRawColor(0x3553d6) : (dark ? LMRawColor(0x2d3546) : LMRawColor(0xe4eaf6));
-                [pillBg setFill];
-                [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:5.0 yRadius:5.0] fill];
-                drawCenterLabelColor(bText, pill, 9.5, YES,
-                                     selected ? LMRawColor(0xeef2ff) : (dark ? LMRawColor(0xc5d0e4) : LMRawColor(0x52627e)));
-                rightPad += bw + 6.0;
-            }
-
-            LMLabel(word, NSMinX(rowR) + 10.0, NSMinY(rowR) + 8.0,
-                    NSWidth(rowR) - rightPad - 14.0, 13.0, selected, selected ? 0xffffff : 0x202b43);
-        }
-        [NSGraphicsContext restoreGraphicsState];
-    }
-
-    // Sidebar Offline Status Footer
-    NSRect footer = NSMakeRect(0, NSHeight(b) - kDictFooterH, kDictSidebarW - 1.0, kDictFooterH);
-    LMFill(footer, 0xebeff7, 0);
-    LMLine(0, NSMinY(footer), kDictSidebarW - 1.0, NSMinY(footer), 0xdfe5f0, 1.0);
-    // Green offline indicator dot
-    LMFill(NSMakeRect(14.0, NSMinY(footer) + 12.0, 8.0, 8.0), [st usingFallbackOnly] ? 0xd97706 : 0x16a34a, 4.0);
-    NSString *statusText = [st usingFallbackOnly]
-        ? [NSString stringWithFormat:@"Offline sample · %lu words", (unsigned long)[st totalEntryCount]]
-        : [NSString stringWithFormat:@"Offline · %lu dicts · %lu entries",
-            (unsigned long)[[st databases] count], (unsigned long)[st totalEntryCount]];
-    LMLabel(statusText, 28.0, NSMinY(footer) + 9.0, kDictSidebarW - 38.0, 10.5, YES, 0x52627e);
-
-    // Top Unified Main Toolbar
-    LMFill(NSMakeRect(kDictSidebarW, 0, NSWidth(b) - kDictSidebarW, hh), 0xffffff, 0);
-    LMLine(kDictSidebarW, hh - 0.5, NSWidth(b), hh - 0.5, 0xe2e7f0, 1.0);
-
-    // Back / Forward vector chevron buttons
-    NSRect backR = [self rectForControl:LMDictCtrlBack];
-    NSRect fwdR = [self rectForControl:LMDictCtrlForward];
-    BOOL canBack = [hist canGoBack];
-    BOOL canFwd = [hist canGoForward];
-    LMFill(backR, (hoveredCtrl == LMDictCtrlBack && canBack) ? 0xe8eeff : 0xf4f6fb, 7.0);
-    drawRoundedStroke(backR, 0xdfe5f0, 7.0, 1.0);
-    int bCol = canBack ? 0x334155 : 0xb0bac9;
-    LMLine(NSMidX(backR) + 2.5, NSMidY(backR) - 5.0, NSMidX(backR) - 2.5, NSMidY(backR), bCol, 1.6);
-    LMLine(NSMidX(backR) - 2.5, NSMidY(backR), NSMidX(backR) + 2.5, NSMidY(backR) + 5.0, bCol, 1.6);
-
-    LMFill(fwdR, (hoveredCtrl == LMDictCtrlForward && canFwd) ? 0xe8eeff : 0xf4f6fb, 7.0);
-    drawRoundedStroke(fwdR, 0xdfe5f0, 7.0, 1.0);
-    int fCol = canFwd ? 0x334155 : 0xb0bac9;
-    LMLine(NSMidX(fwdR) - 2.5, NSMidY(fwdR) - 5.0, NSMidX(fwdR) + 2.5, NSMidY(fwdR), fCol, 1.6);
-    LMLine(NSMidX(fwdR) + 2.5, NSMidY(fwdR), NSMidX(fwdR) - 2.5, NSMidY(fwdR) + 5.0, fCol, 1.6);
-
-    // Dictionary Filter Pills in Top Header
-    NSArray *specs = [self filterButtonsSpec];
-    NSRect firstF = [self rectForControl:LMDictCtrlFilterBase];
-    NSRect lastF = [self rectForControl:LMDictCtrlFilterBase + (NSInteger)[specs count] - 1];
-    if (!NSIsEmptyRect(firstF) && !NSIsEmptyRect(lastF)) {
-        NSRect track = NSMakeRect(NSMinX(firstF) - 3.0, NSMinY(firstF) - 2.0,
-                                  NSMaxX(lastF) - NSMinX(firstF) + 6.0, NSHeight(firstF) + 4.0);
-        LMFill(track, 0xedf1f8, 9.0);
-        for (NSUInteger i = 0; i < [specs count]; i++) {
-            NSDictionary *sp = [specs objectAtIndex:i];
-            NSString *did = [sp objectForKey:@"id"];
-            NSString *lbl = [sp objectForKey:@"label"];
-            BOOL active = [[controller filterDictId] isEqualToString:did];
-            [self drawPill:[self rectForControl:LMDictCtrlFilterBase + (NSInteger)i]
-                     label:lbl active:active
-                   hovered:(hoveredCtrl == LMDictCtrlFilterBase + (NSInteger)i)
-                    accent:YES];
-        }
-    }
-
-    // Entry Header Banner (between toolbar and reading pane)
-    NSRect banner = NSMakeRect(kDictSidebarW, hh, NSWidth(b) - kDictSidebarW, kDictBannerH);
-    LMFill(banner, 0xfafbfe, 0);
-    LMLine(kDictSidebarW, NSMaxY(banner) - 0.5, NSWidth(b), NSMaxY(banner) - 0.5, 0xe5eaf3, 1.0);
-
-    NSString *curW = [controller currentWord];
-    NSString *titleText = [curW length] ? curW : @"Dictionary";
-    LMLabel(titleText, kDictSidebarW + 24.0, hh + 14.0, NSWidth(banner) - 280.0, 24.0, YES, 0x1e293b);
-
-    NSArray *defs = [controller currentDefinitions];
-    NSString *subText = nil;
-    if ([controller statusToast]) {
-        subText = [controller statusToast];
-    } else if ([defs count] > 0) {
-        NSMutableArray *srcNames = [NSMutableArray array];
-        for (LMDictDefinition *d in defs) {
-            if (![srcNames containsObject:[d dictName]]) [srcNames addObject:[d dictName]];
-        }
-        subText = [NSString stringWithFormat:@"%lu %@ · %@",
-            (unsigned long)[defs count],
-            [defs count] == 1 ? @"entry" : @"entries",
-            [srcNames componentsJoinedByString:@" · "]];
-    } else if ([curW length]) {
-        subText = @"No local entry found";
-    } else {
-        subText = @"Offline local reference";
-    }
-    LMLabel(subText, kDictSidebarW + 24.0, hh + 48.0, NSWidth(banner) - 280.0, 11.5,
-            [controller statusToast] != nil,
-            [controller statusToast] ? 0x3451c7 : 0x64748b);
-
-    // Banner Action Buttons: Favorite (with vector star), Copy, Random
-    BOOL isFav = [curW length] ? [hist isFavorite:curW] : NO;
-    NSRect favBtn = [self rectForControl:LMDictCtrlFavoriteBtn];
-    LMFill(favBtn, isFav ? 0xfef3c7 : (hoveredCtrl == LMDictCtrlFavoriteBtn ? 0xe7ecf7 : 0xffffff), 8.0);
-    drawRoundedStroke(favBtn, isFav ? 0xf59e0b : 0xd4dce9, 8.0, 1.0);
-    drawVectorStar(NSMakePoint(NSMinX(favBtn) + 17.0, NSMidY(favBtn)), 5.8,
-                   isFav, 0xf59e0b, isFav ? 0xd97706 : 0x64748b);
-    LMLabel(isFav ? @"Saved" : @"Save", NSMinX(favBtn) + 29.0, NSMinY(favBtn) + 7.5,
-            NSWidth(favBtn) - 34.0, 12.0, YES, isFav ? 0xb45309 : 0x334155);
-
-    [self drawPill:[self rectForControl:LMDictCtrlCopyBtn] label:@"Copy"
-            active:NO hovered:(hoveredCtrl == LMDictCtrlCopyBtn) accent:NO];
-    [self drawPill:[self rectForControl:LMDictCtrlRandomBtn] label:@"Random"
-            active:NO hovered:(hoveredCtrl == LMDictCtrlRandomBtn) accent:NO];
-}
-
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-
-    NSInteger ctrl = [self hitControlAt:p];
-    if (ctrl != LMDictCtrlNone) {
-        switch (ctrl) {
-            case LMDictCtrlBack:         [controller goBack:self]; break;
-            case LMDictCtrlForward:      [controller goForward:self]; break;
-            case LMDictCtrlTabSearch:    [controller setActiveTab:LMDictTabSearch]; break;
-            case LMDictCtrlTabHistory:   [controller setActiveTab:LMDictTabHistory]; break;
-            case LMDictCtrlTabFavorites: [controller setActiveTab:LMDictTabFavorites]; break;
-            case LMDictCtrlClearHistory: [controller clearHistory:self]; break;
-            case LMDictCtrlFavoriteBtn:  [controller toggleFavoriteCurrent:self]; break;
-            case LMDictCtrlCopyBtn:      [controller copyDefinition:self]; break;
-            case LMDictCtrlRandomBtn:    [controller openRandomWord:self]; break;
-            default:
-                if (ctrl >= LMDictCtrlFilterBase) {
-                    NSArray *specs = [self filterButtonsSpec];
-                    NSInteger idx = ctrl - LMDictCtrlFilterBase;
-                    if (idx >= 0 && (NSUInteger)idx < [specs count]) {
-                        [controller setFilterDictId:[[specs objectAtIndex:(NSUInteger)idx] objectForKey:@"id"]];
-                    }
-                }
-                break;
+    NSUInteger i = floor(p.y/rowHeight);
+    if (i < [items count]) [self lumenAccessibilityActivateAtIndex:i];
+}
+- (void)drawRect:(NSRect)dirty {
+    [LMColorSidebarBg() setFill]; NSRectFill(dirty);
+    if (!rowHeight) return;
+    LMPalette p = LMPaletteCurrent();
+    for (NSUInteger i = floor(MAX(0,NSMinY(dirty))/rowHeight); i < [items count] && i*rowHeight < NSMaxY(dirty); i++) {
+        NSRect r = [self rectForRow:i];
+        [self drawSelectionForRow:i inRect:NSInsetRect(r,LMSpace2,LMStrokeRule)];
+        id item = [items objectAtIndex:i];
+        BOOL selected = [[rowSelection indexes] containsIndex:i];
+        CGFloat end = NSMaxX(r)-LMSpace4;
+        if ([item isKindOfClass:[LMDictSearchHit class]]) {
+            NSString *badge = [[item badges] componentsJoinedByString:@" · "];
+            NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeCaptionSize*scale,YES),
+                NSFontAttributeName, LMRawColor(p.mutedStrong),NSForegroundColorAttributeName,nil];
+            badge = LMFit(badge,NSWidth(r)/2-LMSpace4,attrs);
+            NSSize sz = [badge sizeWithAttributes:attrs];
+            end -= sz.width;
+            [badge drawAtPoint:NSMakePoint(end,round(NSMidY(r)-sz.height/2)) withAttributes:attrs];
+            end -= LMSpace2;
         }
-        [self setNeedsDisplay:YES];
-        return;
-    }
-
-    NSInteger row = [self hitSidebarRowAt:p];
-    if (row >= 0) {
-        // Check if clicking the star icon on the right edge in Favorites tab
-        if ([controller activeTab] == LMDictTabFavorites) {
-            NSRect lr = [self sidebarListRect];
-            if (p.x >= NSMaxX(lr) - 28.0) {
-                NSArray *items = [controller visibleSidebarItems];
-                if ((NSUInteger)row < [items count]) {
-                    [controller toggleFavoriteWord:[items objectAtIndex:(NSUInteger)row]];
-                    [self setNeedsDisplay:YES];
-                    return;
-                }
-            }
-        }
-        [controller selectSidebarRow:row];
-        [self setNeedsDisplay:YES];
-        return;
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeLabelSize*scale,selected),
+            NSFontAttributeName,selected ? LMColorAccentText() : LMColorInk(),NSForegroundColorAttributeName,nil];
+        NSString *label = LMFit(headword(item),end-LMSpace4,attrs);
+        [label drawAtPoint:NSMakePoint(LMSpace4,round(NSMidY(r)-[label sizeWithAttributes:attrs].height/2)) withAttributes:attrs];
     }
 }
-
-- (void)mouseMoved:(NSEvent *)event {
-    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSInteger r = [self hitSidebarRowAt:p];
-    NSInteger c = [self hitControlAt:p];
-    if (r != hoveredRow || c != hoveredCtrl) {
-        hoveredRow = r;
-        hoveredCtrl = c;
-        [self setNeedsDisplay:YES];
-    }
-}
-
-- (void)scrollWheel:(NSEvent *)event {
-    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSRect lr = [self sidebarListRect];
-    if (NSPointInRect(p, lr)) {
-        CGFloat contentH = (CGFloat)[[controller visibleSidebarItems] count] * kDictRowH;
-        CGFloat maxScroll = MAX(0.0, contentH - NSHeight(lr));
-        listScroll -= [event deltaY] * 28.0;
-        if (listScroll < 0.0) listScroll = 0.0;
-        if (listScroll > maxScroll) listScroll = maxScroll;
-        [self setNeedsDisplay:YES];
-    }
-}
-
-@end
-
-// ============================================================================
-// LMDictController
-// ============================================================================
-
-@interface LMDictController (Private)
-- (void)applyAppearanceColors;
-- (void)renderCurrentDefinitions;
 @end
 
 @implementation LMDictController
-
-- (id)init {
-    self = [super init];
-    if (!self) return nil;
-    store = [[LMDictStore alloc] init];
-    [store loadDefaultDictionaries];
-    history = [[LMDictHistory alloc] init];
-    activeTab = LMDictTabSearch;
-    filterDictId = [@"all" copy];
-    currentWord = nil;
-    currentDefinitions = [[NSArray array] retain];
-    searchHits = [[NSArray array] retain];
-    selectedRow = -1;
-    readerFontSize = 14.0;
-    statusToast = nil;
-    return self;
-}
-
+- (LMDictStore *)store { return store; }
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [toastTimer invalidate];
-    [toastTimer release];
-    [fieldEditor release];
-    [window release];
-    [surface release];
-    [searchField release];
-    [scrollView release];
-    [textView release];
-    [store release];
-    [history release];
-    [filterDictId release];
-    [currentWord release];
-    [currentDefinitions release];
-    [searchHits release];
-    [statusToast release];
+    [window release]; [worker release]; [request release]; [store release]; [history release];
+    [word release]; [query release]; [source release]; [hits release]; [links release];
+    [definitions release]; [message release];
     [super dealloc];
 }
 
+- (LMBarButton *)button:(NSString *)name action:(SEL)action {
+    LMBarButton *button = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [button configure:name label:name selected:NO palette:LMPaletteCurrent()];
+    [button setTarget:self]; [button setAction:action];
+    [surface addSubview:button];
+    return button;
+}
+- (LMChoice *)choice:(NSString *)name action:(SEL)action {
+    LMChoice *button = [[[LMChoice alloc] initWithFrame:NSMakeRect(0,0,LMLayoutListMin,LMSizeControl) pullsDown:NO] autorelease];
+    [button setToolTip:name]; [button setTarget:self]; [button setAction:action];
+    [surface addSubview:button];
+    return button;
+}
+- (LMScrollView *)pane:(NSView *)view {
+    LMScrollView *pane = [[[LMScrollView alloc] initWithFrame:NSMakeRect(0,0,LMLayoutListMin,LMLayoutListMin)] autorelease];
+    [pane setHasVerticalScroller:YES];
+    [pane setBorderType:NSNoBorder];
+    [pane setDocumentView:view];
+    [surface addSubview:pane];
+    return pane;
+}
 - (void)showWindow {
-    NSRect frame = NSMakeRect(100, 90, 980, 650);
-    NSUInteger mask = NSTitledWindowMask | NSClosableWindowMask |
-                      NSMiniaturizableWindowMask | NSResizableWindowMask;
-    window = [[NSWindow alloc] initWithContentRect:frame
-                                         styleMask:mask
-                                           backing:NSBackingStoreBuffered
-                                             defer:NO];
+    history = [LMDictHistory new];
+    source = @"all"; query = @"";
+    zoom = 1;
+    page = LMList;
+    window = [[LMDictWindow alloc] initWithContentRect:NSMakeRect(100,90,1000,680)
+        styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
+        backing:NSBackingStoreBuffered defer:NO];
     [window setTitle:@"Dictionary"];
-    [window setMinSize:NSMakeSize(740, 500)];
+    [window setReleasedWhenClosed:NO];
+    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,LMLayoutDetailMin)];
     [window setAcceptsMouseMovedEvents:YES];
-    [window setDelegate:(id)self];
-
-    fieldEditor = [[LMDictFieldEditor alloc] initWithFrame:NSZeroRect];
-    [fieldEditor setFieldEditor:YES];
-
-    surface = [[LMDictSurfaceView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)
-                                            controller:self];
-    [surface setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    surface = [[[LMDictSurface alloc] initWithFrame:[[window contentView] bounds]] autorelease];
     [window setContentView:surface];
+    if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Dictionary" menuX:0];
 
-    // Native AppKit Search Input Field
-    searchField = [[NSSearchField alloc] initWithFrame:[surface searchFieldRect]];
-    LMDictSearchFieldCell *sfCell = [[[LMDictSearchFieldCell alloc] initTextCell:@""] autorelease];
-    [sfCell setEditable:YES];
-    [sfCell setSelectable:YES];
-    [sfCell setScrollable:YES];
-    [sfCell setBezeled:YES];
-    [sfCell setBezelStyle:NSTextFieldRoundedBezel];
-    // Typing only filters the sidebar. The action opens a definition, so keep it for Return.
-    [sfCell setSendsWholeSearchString:YES];
-    [sfCell setDictPlaceholder:@"Look up a word…"];
-    [searchField setCell:sfCell];
-    [searchField setFont:LMFont(13.0, NO)];
-    [searchField setDrawsBackground:YES];
-    [searchField setBackgroundColor:LMColorSurfaceBg()];
-    [searchField setTextColor:LMColorInk()];
-    [searchField setDelegate:(id)self];
-    [searchField setTarget:self];
-    [searchField setAction:@selector(searchFieldSubmitted:)];
-    [surface addSubview:searchField];
-
-    // Native AppKit Scrollable Rich Definition Reader
-    NSRect sr = [surface readerScrollRect];
-    scrollView = [[NSScrollView alloc] initWithFrame:sr];
-    [scrollView setHasVerticalScroller:YES];
-    [scrollView setHasHorizontalScroller:NO];
-    [scrollView setBorderType:NSNoBorder];
-    [scrollView setDrawsBackground:YES];
-    [scrollView setBackgroundColor:LMColorSurfaceBg()];
-    [[scrollView contentView] setDrawsBackground:YES];
-    [[scrollView contentView] setBackgroundColor:LMColorSurfaceBg()];
-    [scrollView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-
-    NSSize contentSz = [scrollView contentSize];
-    textView = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, contentSz.width, contentSz.height)];
-    [textView setMinSize:NSMakeSize(0.0, contentSz.height)];
-    [textView setMaxSize:NSMakeSize(1e7, 1e7)];
-    [textView setVerticallyResizable:YES];
-    [textView setHorizontallyResizable:NO];
-    [textView setAutoresizingMask:NSViewWidthSizable];
-    [[textView textContainer] setContainerSize:NSMakeSize(contentSz.width, 1e7)];
-    [[textView textContainer] setWidthTracksTextView:YES];
-    [textView setTextContainerInset:NSMakeSize(24.0, 18.0)];
-    [textView setEditable:NO];
-    [textView setSelectable:YES];
-    [textView setRichText:YES];
-    [textView setDrawsBackground:YES];
-    [textView setBackgroundColor:LMColorSurfaceBg()];
-    [textView setTextColor:LMColorInk()];
-    [textView setInsertionPointColor:LMColorInk()];
-    [textView setDelegate:(id)self];
-
-    [scrollView setDocumentView:textView];
-    [surface addSubview:scrollView];
-
-    if (LMHeaderClass()) {
-        [LMHeaderClass() attachTo:surface title:@"Dictionary" menuX:252.0];
+    back = [self button:@"Back" action:@selector(goBack:)];
+    forward = [self button:@"Forward" action:@selector(goForward:)];
+    browse = [self button:@"Browse" action:@selector(changePane:)];
+    random = [self button:@"Random" action:@selector(openRandomWord:)];
+    star = [self button:@"Favorite" action:@selector(toggleFavoriteCurrent:)];
+    copyButton = [self button:@"Copy Definition" action:@selector(copyDefinition:)];
+    smaller = [self button:@"Smaller Text" action:@selector(zoomOut:)];
+    actual = [self button:@"Actual Size" action:@selector(zoomReset:)];
+    larger = [self button:@"Larger Text" action:@selector(zoomIn:)];
+    field = [[[LMBarField alloc] initWithFrame:NSMakeRect(0,0,LMLayoutListMin,LMSizeControl)] autorelease];
+    [[field cell] setPlaceholderString:@"Look up a word"];
+    [[field cell] setScrollable:YES];
+    [field setToolTip:@"Look up a word"];
+    [field setDelegate:(id)self];
+    [field setTarget:self]; [field setAction:@selector(submit:)];
+    [surface addSubview:field];
+    clear = [self button:@"Clear Search" action:@selector(clear:)];
+    scope = [self choice:@"Dictionary source" action:@selector(filter:)];
+    [scope addItemWithTitle:@"All Dictionaries"];
+    sections = [self choice:@"Browse words" action:@selector(section:)];
+    for (int i=0;i<4;i++) {
+        [sections addItemWithTitle:titles[i]];
+        tabs[i] = [self button:titles[i] action:@selector(section:)];
+        [tabs[i] setTag:i];
     }
-
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(appearanceChanged:)
-                                                 name:LMAppearanceDidChangeNotification
-                                               object:nil];
-
-    [self applyAppearanceColors];
-
-    // Seed initial search hits with featured words and open "luminous" cleanly
-    [self lookupWord:@"luminous" recordHistory:YES];
+    mark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
+    [surface addSubview:mark];
+    list = [[[LMDictList alloc] initWithFrame:NSMakeRect(0,0,LMLayoutListMin,LMSizeRow)] autorelease];
+    sidebar = [self pane:list];
+    text = [[[LMDictText alloc] initWithFrame:NSMakeRect(0,0,LMLayoutDetailMin,LMLayoutListMin)] autorelease];
+    [text setMaxSize:NSMakeSize(1e7,1e7)];
+    [text setVerticallyResizable:YES]; [text setHorizontallyResizable:NO];
+    [text setAutoresizingMask:NSViewWidthSizable];
+    [[text textContainer] setContainerSize:NSMakeSize(LMLayoutDetailMin,1e7)];
+    [[text textContainer] setWidthTracksTextView:YES];
+    [text setEditable:NO]; [text setSelectable:YES]; [text setRichText:YES];
+    [text setDelegate:(id)self];
+    reader = [self pane:text];
+    status = [[[LMTransferStatus alloc] initWithFrame:NSZeroRect] autorelease];
+    [surface addSubview:status];
+    [window setDelegate:(id)self];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearance:)
+        name:LMAppearanceDidChangeNotification object:nil];
+    [self appearance:nil];
+    [[LMLifetime shared] handleTerminationOnMainThread];
     [window makeKeyAndOrderFront:nil];
-    [window makeFirstResponder:searchField];
-
-    NSLog(@"LumenDictionary ready (%lu dicts, %lu entries)",
-          (unsigned long)[[store databases] count],
-          (unsigned long)[store totalEntryCount]);
+    [window makeFirstResponder:field];
+    worker = [NSOperationQueue new];
+    [worker setMaxConcurrentOperationCount:1];
+    [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(load:) object:nil] autorelease]];
 }
 
-- (NSWindow *)window { return window; }
-- (LMDictStore *)store { return store; }
-- (LMDictHistory *)history { return history; }
-- (LMDictSidebarTab)activeTab { return activeTab; }
-- (NSString *)filterDictId { return filterDictId; }
-- (NSString *)currentWord { return currentWord; }
-- (NSArray *)currentDefinitions { return currentDefinitions; }
-- (NSInteger)selectedRow { return selectedRow; }
-- (NSString *)statusToast { return statusToast; }
-- (NSSearchField *)searchField { return searchField; }
-- (NSScrollView *)scrollView { return scrollView; }
+- (void)layout {
+    if (!text) return;
+    LMTextCapture(text,&anchor);
+    NSRect bounds = [surface bounds];
+    CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
+    CGFloat target = MAX(LMSizeControl,ceil(LMTypeActionHeight*scale)+LMSpace3);
+    CGFloat gap = LMSpace2;
+    BOOL strip = w < 800*scale;
+    CGFloat top = LMHeaderClass() ? LMSizeHeader : 0;
+    CGFloat y = strip ? top+gap : gap;
+    if (strip || !top) top = y+target+gap;
+    NSRect work = NSMakeRect(0,top,w,h-top-LMSizeControl);
+    LMColumnOptions options = {.hasList=YES,.page=page,.listWidth=LMLayoutListInitial*scale,
+        .listMin=LMLayoutListMin*scale,.detailMin=LMLayoutDetailMin*scale};
+    LMLayout layout = LMColumns(work,options);
+    NSRect left = layout.list, right = layout.detail;
+    compact = NSIsEmptyRect(left) || NSIsEmptyRect(right);
+    CGFloat x = strip ? gap : LMLayoutNavigationInitial;
+    CGFloat end = w-(strip ? gap : LMSpace10);
+    place(browse,compact ? NSMakeRect(x,y,MIN(104*scale,w/3),target) : NSZeroRect);
+    if (compact) x = NSMaxX([browse frame])+gap;
+    place(back,NSMakeRect(x,y,target,target)); x += target+gap;
+    place(forward,NSMakeRect(x,y,target,target)); x += target+gap;
+    CGFloat action = ceil(80*scale);
+    BOOL shortLabels = end-x < 2*action+gap;
+    CGFloat saveWidth = shortLabels ? target : action;
+    end -= saveWidth;
+    place(star,NSMakeRect(end,y,saveWidth,target));
+    end -= gap;
+    place(copyButton,end-x >= action ? NSMakeRect(end-action,y,action,target) : NSZeroRect);
+    if (![copyButton isHidden]) end -= action+gap;
+    place(random,end-x >= action ? NSMakeRect(end-action,y,action,target) : NSZeroRect);
+    if (![random isHidden]) end -= action+gap;
+    CGFloat group = 2*target+ceil(60*scale);
+    BOOL showZoom = end-x >= group+2*gap;
+    x += gap;
+    place(smaller,showZoom ? NSMakeRect(x,y,target,target) : NSZeroRect);
+    place(actual,showZoom ? NSMakeRect(x+target,y,group-2*target,target) : NSZeroRect);
+    place(larger,showZoom ? NSMakeRect(x+group-target,y,target,target) : NSZeroRect);
 
-- (void)flashToast:(NSString *)msg {
-    [toastTimer invalidate];
-    [toastTimer release];
-    toastTimer = nil;
-    [statusToast release];
-    statusToast = [msg copy];
-    toastTimer = [[NSTimer scheduledTimerWithTimeInterval:1.8
-                                                   target:self
-                                                 selector:@selector(clearToast:)
-                                                 userInfo:nil
-                                                  repeats:NO] retain];
-    [surface setNeedsDisplay:YES];
-}
-
-- (void)clearToast:(NSTimer *)t {
-    [toastTimer release];
-    toastTimer = nil;
-    [statusToast release];
-    statusToast = nil;
-    [surface setNeedsDisplay:YES];
-}
-
-- (NSArray *)visibleSidebarItems {
-    if (activeTab == LMDictTabHistory) return [history recentWords];
-    if (activeTab == LMDictTabFavorites) return [history favorites];
-    if ([searchHits count] > 0) return searchHits;
-    NSString *q = [[searchField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([q length] > 0) return [NSArray array];
-    return [store featuredWords];
-}
-
-- (void)renderCurrentDefinitions {
-    NSAttributedString *as = nil;
-    if ([currentWord length]) {
-        as = [LMDictFormatter formatDefinitions:currentDefinitions
-                                        forWord:currentWord
-                                   baseFontSize:readerFontSize
-                              usingFallbackOnly:[store usingFallbackOnly]];
-    } else {
-        as = [LMDictFormatter formatWelcomeWithFeatured:[store featuredWords]
-                                              dictCount:[[store databases] count]
-                                             entryCount:[store totalEntryCount]
-                                           baseFontSize:readerFontSize
-                                      usingFallbackOnly:[store usingFallbackOnly]];
+    BOOL hidden = NSIsEmptyRect(left);
+    x = NSMinX(left)+LMSpace3;
+    y = top+LMSpace3;
+    CGFloat width = NSWidth(left)-2*LMSpace3;
+    place(field,hidden ? NSZeroRect : NSMakeRect(x,y,width-target-gap,target));
+    place(clear,hidden ? NSZeroRect : NSMakeRect(x+width-target,y,target,target));
+    y += target+gap;
+    place(scope,hidden ? NSZeroRect : NSMakeRect(x,y,width,target));
+    y += target+gap;
+    CGFloat total = 0, widths[4];
+    for (int i=0;i<4;i++) {
+        widths[i] = ceil([titles[i] sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(LMTypeLabelSize*scale,YES)
+            forKey:NSFontAttributeName]].width)+2*LMSpace2;
+        total += widths[i];
     }
-    [[textView textStorage] setAttributedString:as];
-    [textView scrollRangeToVisible:NSMakeRange(0, 0)];
+    BOOL collapse = width < total;
+    place(sections,!hidden && collapse ? NSMakeRect(x,y,width,target) : NSZeroRect);
+    for (int i=0;i<4;i++) {
+        CGFloat length = widths[i]+floor((width-total)/4);
+        place(tabs[i],hidden || collapse ? NSZeroRect : NSMakeRect(x,y,length,target));
+        x += length;
+    }
+    place(mark,hidden || collapse ? NSZeroRect : bounds);
+    [mark selectRect:[tabs[tab] frame] color:LMPaletteCurrent().accentText animated:NO];
+    y += target+gap;
+    place(sidebar,hidden ? NSZeroRect : NSMakeRect(NSMinX(left),y,NSWidth(left)-LMStrokeRule,MAX(1,NSMaxY(work)-y)));
+    if (!hidden) [list fit:scale];
+    place(reader,right);
+    if (!NSIsEmptyRect(right)) {
+        NSSize size = [reader contentSize];
+        CGFloat available = MAX(1,size.width-2*LMPageInset(NSWidth(right)));
+        CGFloat measure = LMReadingWidth(available,LMFont(LMTypeBodySize*scale*zoom,NO),
+            @"The first light of morning spread across the valley and the hills beyond.");
+        [text setTextContainerInset:NSMakeSize(floor((size.width-measure)/2),LMSpace5)];
+        [text setMinSize:NSMakeSize(0,size.height)];
+        [text setFrameSize:NSMakeSize(size.width,MAX(size.height,NSHeight([text frame])))];
+        [text sizeToFit];
+        LMTextRestore(text,&anchor);
+    }
+    [status setFrame:NSMakeRect(LMSpace4,h-LMSizeControl+LMSpace2,w-2*LMSpace4,LMTypeLabelHeight)];
     [surface setNeedsDisplay:YES];
+    [self update];
+}
+- (void)update {
+    LMPalette p = LMPaletteCurrent();
+    BOOL favorite = [history isFavorite:word];
+    [back setEnabled:[history canGoBack]]; [forward setEnabled:[history canGoForward]];
+    [clear setEnabled:[query length]>0]; [scope setEnabled:[[store databases] count]>0];
+    [star setEnabled:[definitions count]>0]; [copyButton setEnabled:[definitions count]>0];
+    [random setEnabled:[store totalEntryCount]>0];
+    [smaller setEnabled:zoom>.5]; [larger setEnabled:zoom<4];
+    [back configure:@"Back" label:@"←" selected:NO palette:p];
+    [forward configure:@"Forward" label:@"→" selected:NO palette:p];
+    NSString *destination = [sidebar isHidden] ? @"Browse" : @"Read";
+    [browse configure:destination label:destination selected:NO palette:p];
+    [random configure:@"Random Word" label:@"Random" selected:NO palette:p];
+    [copyButton configure:@"Copy Definition" label:@"Copy" selected:NO palette:p];
+    NSString *save = favorite ? @"★ Saved" : @"☆ Save";
+    if (NSWidth([star frame]) < 70*scale) save = favorite ? @"★" : @"☆";
+    [star configure:favorite ? @"Remove from Favorites" : @"Save to Favorites" label:save selected:favorite palette:p];
+    [clear configure:@"Clear Search" label:@"×" selected:NO palette:p];
+    [smaller configure:@"Smaller Text" label:@"−" selected:NO palette:p];
+    [larger configure:@"Larger Text" label:@"+" selected:NO palette:p];
+    [actual configure:@"Actual Size" label:[NSString stringWithFormat:@"%.0f%%",zoom*100] selected:NO palette:p];
+    [sections selectItemAtIndex:tab];
+    for (int i=0;i<4;i++) [tabs[i] configure:titles[i] label:titles[i] selected:i==tab palette:p];
+    NSString *line = message;
+    BOOL error = line != nil;
+    if ([history saveFailed]) { line = @"Couldn’t save history and favorites. Retry with Ctrl+S."; error = YES; }
+    if (!line && !store) line = @"Opening offline dictionaries…";
+    if (!line && tab == Search && request) line = @"Searching…";
+    if (!line && tab == Search && ![hits count]) line = @"No matches. Try another spelling or dictionary.";
+    if (!line && tab == History && ![[history recentWords] count]) line = @"No recent lookups";
+    if (!line && tab == Favorites && ![[history favorites] count]) line = @"Use Save to add a favorite.";
+    if (!line && tab == Links && ![links count]) line = @"No cross-references in this entry";
+    if (!line && [store usingFallbackOnly]) line = [NSString stringWithFormat:@"Sample glossary · %lu offline entries",
+        (unsigned long)[store totalEntryCount]];
+    if (!line && [[store unavailable] count]) line = [NSString stringWithFormat:@"Unavailable dictionaries · %@",
+        [[store unavailable] componentsJoinedByString:@", "]];
+    if (!line) {
+        NSString *count = [NSNumberFormatter localizedStringFromNumber:[NSNumber numberWithUnsignedInteger:[store totalEntryCount]]
+            numberStyle:NSNumberFormatterDecimalStyle];
+        line = [NSString stringWithFormat:@"Offline · %@ entries",count];
+    }
+    if (![line isEqual:[status stringValue]]) [status setMessage:line error:error];
+}
+- (void)render {
+    if (!word) return;
+    NSRange selected = [text selectedRange];
+    NSAttributedString *body = [LMDictFormatter formatDefinitions:definitions forWord:word
+        baseFontSize:LMTypeBodySize*scale*zoom usingFallbackOnly:[store usingFallbackOnly]];
+    [[text textStorage] setAttributedString:body];
+    [text setToolTip:word];
+    if (NSMaxRange(selected) <= [body length]) [text setSelectedRange:selected];
+    NSMutableOrderedSet *targets = [NSMutableOrderedSet orderedSet];
+    for (NSUInteger i=0; i<[body length];) {
+        NSRange range;
+        NSString *link = [body attribute:NSLinkAttributeName atIndex:i effectiveRange:&range];
+        if ([link hasPrefix:@"lumen-dict://"]) [targets addObject:[link substringFromIndex:[@"lumen-dict://" length]]];
+        i = NSMaxRange(range);
+    }
+    [links release]; links = [[targets array] copy];
+    [text sizeToFit];
+    LMTextRestore(text,&anchor);
+}
+- (void)appearance:(id)note {
+    LMTextCapture(text,&anchor);
+    scale = MIN(2,MAX(1,[[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
+    [sidebar setScrollTextScale:scale]; [reader setScrollTextScale:scale];
+    [sidebar setBackgroundColor:LMColorSidebarBg()];
+    [reader setBackgroundColor:LMColorSurfaceBg()];
+    [text setBackgroundColor:LMColorSurfaceBg()];
+    [text setLinkTextAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
+        LMColorAccentText(),NSForegroundColorAttributeName,
+        [NSNumber numberWithInt:NSUnderlineStyleSingle],NSUnderlineStyleAttributeName,
+        [NSCursor pointingHandCursor],NSCursorAttributeName,nil]];
+    [text setSelectedTextAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
+        LMColorAccentSoft(),NSBackgroundColorAttributeName,LMColorInk(),NSForegroundColorAttributeName,nil]];
+    [field setTextColor:LMColorInk()]; [field setBackgroundColor:LMColorSurfaceBg()];
+    [[field currentEditor] setTextColor:LMColorInk()];
+    for (id v in [surface subviews]) if ([v isKindOfClass:[NSControl class]])
+        [v setFont:LMFont(LMTypeLabelSize*scale,NO)];
+    [list setNeedsDisplay:YES]; [status setNeedsDisplay:YES];
+    [self render];
+    [self layout];
+}
+- (void)publish {
+    NSArray *rows = tab == Search ? hits : tab == History ? [history recentWords] : tab == Favorites ? [history favorites] : links;
+    [list show:rows ?: [NSArray array] name:titles[tab] selected:word];
+    [list scrollPoint:NSMakePoint(0,scroll[tab])];
+    [self update];
+}
+- (void)selectTab:(LMDictTab)index {
+    if (index != tab) {
+        [message release]; message = nil;
+        submitted = NO;
+        scroll[tab] = NSMinY([list visibleRect]);
+        tab = index;
+        [sidebar resetScroll];
+    }
+    page = LMList;
+    if ([sidebar isHidden]) [self layout];
+    [mark selectRect:[tabs[tab] frame] color:LMPaletteCurrent().accentText animated:YES];
+    [self publish];
+}
+- (void)section:(id)sender {
+    [self selectTab:sender == sections ? [sections indexOfSelectedItem] : [sender tag]];
+}
+- (void)changePane:(id)sender {
+    page = [sidebar isHidden] ? LMList : LMDetail;
+    [self layout];
+    [window makeFirstResponder:page == LMList ? (NSView *)list : text];
 }
 
-- (void)lookupWord:(NSString *)word recordHistory:(BOOL)record {
-    NSString *trimmed = [word stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (![trimmed length]) return;
-
-    NSArray *defs = [store lookupWord:trimmed filterDictId:filterDictId];
-    // If filtered dict has no exact match, try exact match across all dicts or top search hit
-    NSString *resolvedWord = trimmed;
-    if ([defs count] == 0 && ![filterDictId isEqualToString:@"all"]) {
-        // Keep empty for strict filter, unless user hasn't picked a filter
-    } else if ([defs count] == 0) {
-        NSArray *hits = [store searchQuery:trimmed filterDictId:filterDictId limit:20];
-        if ([hits count] > 0) {
-            resolvedWord = [[hits objectAtIndex:0] headword];
-            defs = [store lookupWord:resolvedWord filterDictId:filterDictId];
+// The worker publishes a fully built, immutable index. Only the newest
+// request may update the list or consume a pending Return.
+- (void)load:(id)unused {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    LMDictStore *loaded = [[[LMDictStore alloc] init] autorelease];
+    [loaded loadDefaultDictionaries];
+    [self performSelectorOnMainThread:@selector(loaded:) withObject:loaded waitUntilDone:NO];
+    [pool drain];
+}
+- (void)find:(NSDictionary *)job {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSString *key = [job objectForKey:@"query"], *filter = [job objectForKey:@"source"];
+    NSArray *results;
+    if ([key length]) results = [store searchQuery:key filterDictId:filter limit:80];
+    else {
+        NSMutableArray *featured = [NSMutableArray array];
+        for (NSString *name in [store featuredWords]) {
+            NSMutableArray *badges = [NSMutableArray array];
+            for (LMDictDefinition *d in [store lookupWord:name filterDictId:filter])
+                if (![badges containsObject:[d shortBadge]]) [badges addObject:[d shortBadge]];
+            if ([badges count]) [featured addObject:[LMDictSearchHit hitWithHeadword:name badges:badges]];
         }
+        results = featured;
     }
-
-    if ([defs count] > 0) {
-        resolvedWord = [[defs objectAtIndex:0] headword];
-    }
-
-    [currentWord release];
-    currentWord = [resolvedWord copy];
-    [currentDefinitions release];
-    currentDefinitions = [defs retain];
-
-    if (record) {
-        [history recordVisit:currentWord];
-    }
-
-    NSLog(@"LumenDictionary lookup: %@ (%lu entries)", currentWord, (unsigned long)[currentDefinitions count]);
-    [self renderCurrentDefinitions];
+    [self performSelectorOnMainThread:@selector(found:) withObject:[NSArray arrayWithObjects:job,results,nil] waitUntilDone:NO];
+    [pool drain];
 }
-
-- (void)performSearchForQuery:(NSString *)query {
-    NSString *trimmed = [query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    [searchHits release];
-    if ([trimmed length] > 0) {
-        searchHits = [[store searchQuery:trimmed filterDictId:filterDictId limit:80] retain];
-        activeTab = LMDictTabSearch;
-    } else {
-        searchHits = [[NSArray array] retain];
-    }
-    [surface resetListScroll];
-    [surface setNeedsDisplay:YES];
+- (void)search {
+    if (!store) return;
+    [worker cancelAllOperations];
+    [request release];
+    request = [[NSDictionary alloc] initWithObjectsAndKeys:query,@"query",source,@"source",nil];
+    [hits release]; hits = nil;
+    [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(find:) object:request] autorelease]];
+    if (tab == Search) [self publish];
 }
-
-- (void)selectSidebarRow:(NSInteger)row {
-    NSArray *items = [self visibleSidebarItems];
-    if (row < 0 || (NSUInteger)row >= [items count]) return;
-    selectedRow = row;
-    id obj = [items objectAtIndex:(NSUInteger)row];
-    NSString *word = [obj isKindOfClass:[LMDictSearchHit class]] ? [(LMDictSearchHit *)obj headword] : (NSString *)obj;
-    [self lookupWord:word recordHistory:YES];
+- (void)found:(NSArray *)reply {
+    if (closing || request != [reply firstObject]) return;
+    [request release]; request = nil;
+    hits = [[reply lastObject] retain];
+    if (tab == Search) [self publish];
+    if (submitted && tab == Search && [hits count]) [self open:headword([hits firstObject])];
+    submitted = NO;
 }
-
-- (void)setActiveTab:(LMDictSidebarTab)tab {
-    activeTab = tab;
-    [surface resetListScroll];
-    [surface setNeedsDisplay:YES];
+- (void)setQuery:(NSString *)value {
+    editingQuery = NO;
+    [query release]; query = [value copy];
+    [field setStringValue:value];
+    [[field currentEditor] setString:value];
+    scroll[Search] = 0;
+    [self search];
 }
-
-- (void)setFilterDictId:(NSString *)dictId {
-    if (![dictId length]) dictId = @"all";
-    if (![filterDictId isEqualToString:dictId]) {
-        [filterDictId release];
-        filterDictId = [dictId copy];
-        NSString *q = [searchField stringValue];
-        if ([q length]) [self performSearchForQuery:q];
-        if ([currentWord length]) [self lookupWord:currentWord recordHistory:NO];
-        NSLog(@"LumenDictionary filter: %@", filterDictId);
-    }
-    [surface setNeedsDisplay:YES];
-}
-
-// ============================================================================
-// NSTextField & NSTextView Delegate Callbacks
-// ============================================================================
-
-- (void)applyAppearanceColors {
-    NSColor *surfaceBg = LMColorSurfaceBg();
-    NSColor *ink = LMColorInk();
-    NSColor *accentText = LMColorAccentText();
-    NSColor *selBg = LMColorAccentSoft();
-
-    if (searchField) {
-        [searchField setDrawsBackground:YES];
-        [searchField setBackgroundColor:surfaceBg];
-        [searchField setTextColor:ink];
-        [searchField setNeedsDisplay:YES];
-    }
-    if (fieldEditor) {
-        [(LMDictFieldEditor *)fieldEditor applyThemeColors];
-    }
-    NSText *ed = [searchField currentEditor];
-    if ([ed isKindOfClass:[NSTextView class]]) {
-        NSTextView *tv = (NSTextView *)ed;
-        [tv setDrawsBackground:YES];
-        [tv setBackgroundColor:surfaceBg];
-        [tv setTextColor:ink];
-        [tv setInsertionPointColor:ink];
-        [tv setNeedsDisplay:YES];
-    }
-    if (scrollView) {
-        [scrollView setDrawsBackground:YES];
-        [scrollView setBackgroundColor:surfaceBg];
-        [[scrollView contentView] setDrawsBackground:YES];
-        [[scrollView contentView] setBackgroundColor:surfaceBg];
-        [scrollView setNeedsDisplay:YES];
-    }
-    if (textView) {
-        [textView setDrawsBackground:YES];
-        [textView setBackgroundColor:surfaceBg];
-        [textView setTextColor:ink];
-        [textView setInsertionPointColor:ink];
-        NSDictionary *linkAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-            accentText, NSForegroundColorAttributeName,
-            [NSNumber numberWithInt:NSUnderlineStyleSingle], NSUnderlineStyleAttributeName,
-            [NSCursor pointingHandCursor], NSCursorAttributeName,
-            nil];
-        [textView setLinkTextAttributes:linkAttrs];
-        NSDictionary *selAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-            selBg, NSBackgroundColorAttributeName,
-            LMIsDark() ? LMRawColor(0xffffff) : ink, NSForegroundColorAttributeName,
-            nil];
-        [textView setSelectedTextAttributes:selAttrs];
-        [textView setNeedsDisplay:YES];
-    }
-    [surface setNeedsDisplay:YES];
-    [window setViewsNeedDisplay:YES];
-}
-
-- (void)appearanceChanged:(NSNotification *)note {
-    [self applyAppearanceColors];
-    [self renderCurrentDefinitions];
-}
-
-- (id)windowWillReturnFieldEditor:(NSWindow *)sender toObject:(id)anObject {
-    if (anObject == searchField) {
-        LMDictFieldEditor *ed = (LMDictFieldEditor *)fieldEditor;
-        [ed setFont:LMFont(13.0, NO)];
-        [ed setPlaceholderText:@"Look up a word…"];
-        [ed applyThemeColors];
-        return ed;
-    }
-    return nil;
-}
-
-- (void)controlTextDidBeginEditing:(NSNotification *)note {
-    if ([note object] == searchField) {
-        NSText *ed = [searchField currentEditor];
-        if ([ed isKindOfClass:[NSTextView class]]) {
-            NSTextView *tv = (NSTextView *)ed;
-            [tv setDrawsBackground:YES];
-            [tv setBackgroundColor:LMColorSurfaceBg()];
-            [tv setTextColor:LMColorInk()];
-            [tv setInsertionPointColor:LMColorInk()];
-            [tv setNeedsDisplay:YES];
-        }
-    }
-}
-
 - (void)controlTextDidChange:(NSNotification *)note {
-    if ([note object] == searchField) {
-        // With sendsWholeSearchString the cell keeps the last submitted text until Return.
-        // Sync it so the sidebar, filters and clear button follow the typing.
-        NSText *ed = [searchField currentEditor];
-        if (ed) [[searchField cell] setStringValue:[[[ed string] copy] autorelease]];
-        [self performSearchForQuery:[searchField stringValue]];
-        [[searchField currentEditor] setNeedsDisplay:YES];
-    }
+    if ([note object] != field) return;
+    NSString *value = [[[field currentEditor] string] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!value || [query isEqual:value]) return;
+    // Retain the previous result page until a new word is actually opened.
+    if (!editingQuery) [self remember];
+    editingQuery = YES;
+    if (![query length] && tab != Search) previousTab = tab;
+    submitted = NO;
+    [message release]; message = nil;
+    [query release]; query = [value copy];
+    scroll[Search] = 0;
+    if (![query length]) editingQuery = NO;
+    [self search];
+    [self selectTab:[query length] ? Search : previousTab];
 }
+- (void)clear:(id)sender {
+    submitted = NO;
+    [message release]; message = nil;
+    [self setQuery:@""];
+    [self selectTab:previousTab];
+    [window makeFirstResponder:field];
+}
+- (void)submit:(id)sender {
+    if (![query length]) return;
+    previousTab = Search;
+    [self selectTab:Search];
+    submitted = request || !store;
+    if (!submitted && [hits count]) [self open:headword([hits firstObject])];
+}
+- (void)remember {
+    if (![definitions count] || ![history visit]) return;
+    LMTextCapture(text,&anchor);
+    if (![sidebar isHidden]) scroll[tab] = NSMinY([list visibleRect]);
+    [history remember:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithUnsignedInteger:anchor.character],@"character",
+        [NSNumber numberWithDouble:anchor.offset],@"offset",
+        [NSNumber numberWithDouble:zoom],@"zoom",nil]];
+    if (!editingQuery) [history remember:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithDouble:scroll[tab]],@"scroll",
+        [NSNumber numberWithInteger:tab],@"tab",query,@"query",nil]];
+}
+- (void)retrySave:(id)sender {
+    [self remember];
+    [history saveState];
+    [self update];
+}
+- (void)closeDecision:(LMReview *)review {
+    if (![review confirmed]) return;
+    discard = YES;
+    [window close];
+}
+- (BOOL)prepareToQuit {
+    if (closing || discard) return YES;
+    LMReview *review = [LMReview activeIn:window];
+    if (review) { [review cancel:self]; return NO; }
+    if (word) [self retrySave:self];
+    if (![history saveFailed]) return YES;
+    review = [LMReview presentIn:window header:LMSizeHeader title:@"Close without saving?"
+        explanation:@"Dictionary couldn’t save history and favorites. Cancel to keep your changes and retry with Ctrl+S."
+        confirm:@"Close Without Saving" target:self action:@selector(closeDecision:)];
+    [review setTextScale:scale touch:NO rightToLeft:NO];
+    return NO;
+}
+- (BOOL)windowShouldClose:(id)sender { return [self prepareToQuit]; }
+- (void)finish {
+    if (closing) return;
+    closing = YES;
+    [worker cancelAllOperations];
+}
+- (void)windowWillClose:(id)note { [self finish]; }
 
-- (void)searchFieldSubmitted:(id)sender {
-    NSString *q = [[searchField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    [self performSearchForQuery:q];
-    if (![q length]) {
-        // The clear button empties the cell but not an active editor.
-        [[searchField currentEditor] setString:@""];
+- (void)setSource:(NSString *)identifier {
+    [source release]; source = [identifier copy];
+    NSInteger i = [[scope menu] indexOfItemWithRepresentedObject:identifier];
+    [scope selectItemAtIndex:MAX(0,i)];
+}
+- (void)showWord:(NSString *)target visit:(NSDictionary *)visit {
+    NSArray *entries = [store lookupWord:target filterDictId:source];
+    [message release]; message = nil;
+    if (![entries count] && !visit && ![target isEqual:word]) {
+        message = [[NSString alloc] initWithFormat:@"“%@” unavailable in %@. Try another dictionary.",target,[scope title]];
+        [self update];
         return;
     }
-    [self lookupWord:q recordHistory:YES];
+    NSString *resolved = [[entries firstObject] headword] ?: target;
+    if (!visit && [entries count]) [history recordVisit:resolved source:source];
+    [text setSelectedRange:NSMakeRange(0,0)];
+    [word release]; word = [resolved copy];
+    [definitions release]; definitions = [entries copy];
+    anchor = (LMTextAnchor){.character=[[visit objectForKey:@"character"] unsignedIntegerValue],
+        .offset=[[visit objectForKey:@"offset"] doubleValue]};
+    [reader resetScroll];
+    [self render];
+    [self publish];
 }
+- (void)open:(NSString *)target {
+    if (!store || ![target length]) return;
+    target = [[target copy] autorelease];
+    submitted = NO;
+    [self remember];
+    [self showWord:target visit:nil];
+    if (message) return;
+    editingQuery = NO;
+    page = LMDetail;
+    if ([reader isHidden]) [self layout];
+    [window makeFirstResponder:text];
+}
+- (void)restore:(NSDictionary *)visit {
+    [self setSource:[visit objectForKey:@"source"]];
+    zoom = MIN(4,MAX(.5,[[visit objectForKey:@"zoom"] doubleValue] ?: 1));
+    tab = [[visit objectForKey:@"tab"] integerValue];
+    if (tab > Links) tab = Search;
+    [self setQuery:[visit objectForKey:@"query"] ?: @""];
+    scroll[tab] = [[visit objectForKey:@"scroll"] doubleValue];
+    page = LMDetail;
+    [self showWord:[visit objectForKey:@"word"] visit:visit];
+    [self layout];
+    if (compact || [field currentEditor]) [window makeFirstResponder:text];
+}
+- (void)loaded:(LMDictStore *)loaded {
+    if (closing) return;
+    store = [loaded retain];
+    [[scope itemAtIndex:0] setRepresentedObject:@"all"];
+    for (LMDictDatabase *db in [store databases]) {
+        NSString *name = [db displayName];
+        if ([scope itemWithTitle:name]) name = [NSString stringWithFormat:@"%@ · %@",name,[db dictId]];
+        [scope addItemWithTitle:name];
+        [[scope lastItem] setRepresentedObject:[db dictId]];
+    }
+    [[NSApp delegate] performSelector:@selector(installMainMenu)];
+    NSDictionary *saved = [history resume];
+    if (![query length] && [saved isKindOfClass:[NSDictionary class]] &&
+        [[saved objectForKey:@"word"] isKindOfClass:[NSString class]] &&
+        [[saved objectForKey:@"source"] isKindOfClass:[NSString class]] &&
+        [[scope menu] indexOfItemWithRepresentedObject:[saved objectForKey:@"source"]] >= 0 &&
+        [[store lookupWord:[saved objectForKey:@"word"] filterDictId:[saved objectForKey:@"source"]] count]) {
+        [history recordVisit:[saved objectForKey:@"word"] source:[saved objectForKey:@"source"]];
+        [self restore:saved];
+    } else {
+        [self search];
+        NSString *initial = [[store lookupWord:@"luminous" filterDictId:source] count] ? @"luminous" :
+            [store randomWordFromDictId:source];
+        if ([store totalEntryCount]) [self showWord:initial visit:nil];
+        else { message = [@"No dictionaries available. Install dict-wn or dict-gcide." copy]; [self update]; }
+    }
+    NSLog(@"LumenDictionary ready (%lu dicts, %lu entries)",(unsigned long)[[store databases] count],
+          (unsigned long)[store totalEntryCount]);
+}
+- (void)setFilter:(NSString *)identifier {
+    if (!store || [source isEqual:identifier]) return;
+    submitted = NO;
+    [self remember];
+    [self setSource:identifier];
+    [message release]; message = nil;
+    scroll[Search] = 0;
+    [self search];
+    if (word) [self showWord:[[word copy] autorelease] visit:nil];
+}
+- (void)filter:(id)sender { [self setFilter:[[scope selectedItem] representedObject]]; }
+- (void)selectFilterAll:(id)sender { [self setFilter:@"all"]; }
+- (void)selectFilterMenuItem:(id)sender { [self setFilter:[sender representedObject]]; }
 
-- (BOOL)textView:(NSTextView *)tv clickedOnLink:(id)link atIndex:(NSUInteger)charIndex {
-    NSString *s = [link isKindOfClass:[NSURL class]] ? [(NSURL *)link absoluteString] : [link description];
-    if ([s hasPrefix:@"lumen-dict://"]) {
-        NSString *word = [s substringFromIndex:13];
-        if ([word length]) {
-            [searchField setStringValue:word];
-            [self performSearchForQuery:word];
-            [self lookupWord:word recordHistory:YES];
+- (void)goBack:(id)sender {
+    submitted = NO;
+    [self remember];
+    if ([history goBack]) [self restore:[history visit]];
+}
+- (void)goForward:(id)sender {
+    submitted = NO;
+    [self remember];
+    if ([history goForward]) [self restore:[history visit]];
+}
+- (void)openRandomWord:(id)sender {
+    if (![store totalEntryCount]) return;
+    NSString *target = [store randomWordFromDictId:source];
+    [self open:target];
+    [self setQuery:target]; [self selectTab:Search];
+    if (compact) { page = LMDetail; [self layout]; }
+}
+- (BOOL)textView:(NSTextView *)view clickedOnLink:(id)link atIndex:(NSUInteger)index {
+    NSString *value = [link description], *prefix = @"lumen-dict://";
+    if ([value hasPrefix:prefix]) [self open:[value substringFromIndex:[prefix length]]];
+    return YES;
+}
+- (void)toggleFavoriteCurrent:(id)sender {
+    if (![definitions count]) return;
+    if (![sidebar isHidden]) scroll[tab] = NSMinY([list visibleRect]);
+    [history toggleFavorite:word];
+    [self publish];
+}
+- (void)clearHistory:(id)sender {
+    if (![[history recentWords] count]) return;
+    LMReview *review = [LMReview presentIn:window header:LMSizeHeader title:@"Clear Dictionary history?"
+        explanation:@"This permanently removes recent lookups, Back and Forward history and the saved reading position. Favorites stay saved."
+        confirm:@"Clear History" target:self action:@selector(clearDecision:)];
+    [review setTextScale:scale touch:NO rightToLeft:NO];
+}
+- (void)clearDecision:(LMReview *)review {
+    if (![review confirmed]) return;
+    [history clearHistory];
+    [self publish];
+}
+- (void)copyDefinition:(id)sender {
+    NSText *editor = [field currentEditor];
+    if (sender != copyButton && editor && [editor selectedRange].length) { [editor copy:self]; return; }
+    if (sender != copyButton && [window firstResponder] == text && [text selectedRange].length) {
+        LMCopyPlainText([[text string] substringWithRange:[text selectedRange]],text,NSZeroRect);
+        return;
+    }
+    if ([definitions count]) LMCopyPlainText([LMDictFormatter plainTextForDefinitions:definitions word:word],
+        copyButton,[copyButton bounds]);
+}
+- (void)copyHeadword:(id)sender {
+    if ([definitions count]) LMCopyPlainText(word,copyButton,[copyButton bounds]);
+}
+- (void)zoomTo:(CGFloat)steps at:(NSPoint)point {
+    CGFloat next = MIN(4,MAX(.5,steps ? LMZoomBySteps(zoom,steps) : 1));
+    if (zoom == next || !word) return;
+    if ([reader isHidden]) [self changePane:self];
+    anchor = LMTextAnchorAtPoint(text,point);
+    zoom = next;
+    [self render];
+    [self layout];
+}
+- (NSPoint)zoomPoint {
+    NSRect r = [text visibleRect];
+    NSUInteger caret = [text selectedRange].location;
+    if (caret && caret < [[text string] length]) {
+        NSLayoutManager *manager = [text layoutManager];
+        NSRange glyphs = [manager glyphRangeForCharacterRange:NSMakeRange(caret,1) actualCharacterRange:NULL];
+        if (glyphs.length) {
+            NSRect rect = [manager boundingRectForGlyphRange:glyphs inTextContainer:[text textContainer]];
+            NSPoint origin = [text textContainerOrigin];
+            NSPoint point = NSMakePoint(origin.x+NSMidX(rect),origin.y+NSMidY(rect));
+            if (NSPointInRect(point,r)) return point;
+        }
+    }
+    return NSMakePoint(NSMidX(r),NSMidY(r));
+}
+- (void)zoomIn:(id)sender { [self zoomTo:1 at:[self zoomPoint]]; }
+- (void)zoomOut:(id)sender { [self zoomTo:-1 at:[self zoomPoint]]; }
+- (void)zoomReset:(id)sender { [self zoomTo:0 at:[self zoomPoint]]; }
+- (void)focusSearch:(id)sender {
+    if (!editingQuery) [self remember];
+    editingQuery = YES;
+    if (tab != Search) previousTab = tab;
+    [self selectTab:Search]; [window makeFirstResponder:field]; [field selectText:self];
+}
+- (void)selectSearchTab:(id)sender { [self selectTab:Search]; [window makeFirstResponder:field]; }
+- (void)selectHistoryTab:(id)sender { [self selectTab:History]; [window makeFirstResponder:list]; }
+- (void)selectFavoritesTab:(id)sender { [self selectTab:Favorites]; [window makeFirstResponder:list]; }
+- (void)selectLinksTab:(id)sender { [self selectTab:Links]; [window makeFirstResponder:list]; }
+- (BOOL)handleKey:(NSEvent *)event {
+    LMReview *review = [LMReview activeIn:window];
+    if (review) return [review performKeyEquivalent:event];
+    if ([event modifierFlags] & NSAlternateKeyMask) return NO;
+    NSString *s = [event charactersIgnoringModifiers];
+    if (![s length] || ![window firstResponder] || [[window firstResponder] isKindOfClass:[LMChoiceMenu class]]) return NO;
+    unichar c = [s characterAtIndex:0];
+    if ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) {
+        if ([[s lowercaseString] isEqual:@"c"]) {
+            if ([event modifierFlags] & NSShiftKeyMask) [self copyHeadword:self];
+            else [self copyDefinition:self];
             return YES;
         }
+        if (c == '=' || c == '+') { [self zoomIn:self]; return YES; }
+        return NO;
+    }
+    if ([window firstResponder] == text) {
+        NSRange selected = [text selectedRange];
+        NSTextStorage *storage = [text textStorage];
+        if (c == '\t' || c == NSBackTabCharacter) {
+            BOOL reverse = c == NSBackTabCharacter || ([event modifierFlags] & NSShiftKeyMask);
+            NSUInteger pos = reverse ? selected.location : NSMaxRange(selected);
+            while (reverse ? pos > 0 : pos < [storage length]) {
+                NSRange span;
+                id link = [storage attribute:NSLinkAttributeName atIndex:reverse ? pos-1 : pos effectiveRange:&span];
+                if (link) {
+                    [text setSelectedRange:span]; [text scrollRangeToVisible:span];
+                    NSAccessibilityPostNotificationWithUserInfo(text,NSAccessibilityAnnouncementRequestedNotification,
+                        [NSDictionary dictionaryWithObject:[[text string] substringWithRange:span]
+                            forKey:NSAccessibilityAnnouncementKey]);
+                    return YES;
+                }
+                pos = reverse ? span.location : NSMaxRange(span);
+            }
+        }
+        if (c == '\r' && selected.location < [storage length]) {
+            id link = [storage attribute:NSLinkAttributeName atIndex:selected.location effectiveRange:NULL];
+            if (link) return [self textView:text clickedOnLink:link atIndex:selected.location];
+        }
+    }
+    if ([window firstResponder] == text && (c == NSPageDownFunctionKey || c == NSPageUpFunctionKey)) {
+        if (c == NSPageDownFunctionKey) [text scrollPageDown:self];
+        else [text scrollPageUp:self];
+        return YES;
+    }
+    if (c == NSF6FunctionKey) {
+        if (compact) [self changePane:self];
+        else [window makeFirstResponder:[window firstResponder] == text ? (NSView *)list : text];
+        return YES;
+    }
+    if (c == 27 && [sidebar isHidden]) { [self changePane:self]; return YES; }
+    if (c == 27 && [query length]) { [self clear:self]; return YES; }
+    if (c == NSDownArrowFunctionKey && [field currentEditor]) {
+        if ([[list lumenAccessibilityItemIDs] count]) {
+            [list lumenAccessibilityFocusAtIndex:0]; [list selectRow:0];
+        }
+        return YES;
+    }
+    for (int i=0;i<4;i++) if ([window firstResponder] == tabs[i] &&
+        (c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey)) {
+        [self selectTab:(i+(c == NSRightArrowFunctionKey ? 1 : 3))%4];
+        [window makeFirstResponder:tabs[tab]];
+        return YES;
     }
     return NO;
 }
-
-// ============================================================================
-// Menu & Toolbar Actions
-// ============================================================================
-
-- (void)focusSearch:(id)sender {
-    [window makeFirstResponder:searchField];
-    [searchField selectText:sender];
-}
-
-- (void)openRandomWord:(id)sender {
-    NSString *w = [store randomWordFromDictId:filterDictId];
-    if ([w length]) {
-        [searchField setStringValue:w];
-        [self performSearchForQuery:w];
-        [self lookupWord:w recordHistory:YES];
-    }
-}
-
-- (void)goBack:(id)sender {
-    NSString *w = [history goBack];
-    if ([w length]) {
-        [self lookupWord:w recordHistory:NO];
-    }
-}
-
-- (void)goForward:(id)sender {
-    NSString *w = [history goForward];
-    if ([w length]) {
-        [self lookupWord:w recordHistory:NO];
-    }
-}
-
-- (void)toggleFavoriteCurrent:(id)sender {
-    if (![currentWord length]) return;
-    [self toggleFavoriteWord:currentWord];
-}
-
-- (void)toggleFavoriteWord:(NSString *)word {
-    BOOL added = [history toggleFavorite:word];
-    NSLog(@"LumenDictionary favorite %@: %@", added ? @"added" : @"removed", word);
-    [self flashToast:added ? [NSString stringWithFormat:@"Saved \"%@\" to Favorites", word]
-                           : [NSString stringWithFormat:@"Removed \"%@\" from Favorites", word]];
-}
-
-- (void)clearHistory:(id)sender {
-    [history clearHistory];
-    [self flashToast:@"History cleared"];
-}
-
-- (void)copyDefinition:(id)sender {
-    NSString *text = [LMDictFormatter plainTextForDefinitions:currentDefinitions word:currentWord];
-    if (![text length]) return;
-    NSPasteboard *pb = [NSPasteboard generalPasteboard];
-    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
-    [pb setString:text forType:NSStringPboardType];
-    NSLog(@"LumenDictionary copied definition: %@", currentWord);
-    [self flashToast:[NSString stringWithFormat:@"Copied \"%@\"", currentWord ?: @""]];
-}
-
-- (void)copyHeadword:(id)sender {
-    if (![currentWord length]) return;
-    NSPasteboard *pb = [NSPasteboard generalPasteboard];
-    [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
-    [pb setString:currentWord forType:NSStringPboardType];
-    NSLog(@"LumenDictionary copied headword: %@", currentWord);
-    [self flashToast:[NSString stringWithFormat:@"Copied headword \"%@\"", currentWord]];
-}
-
-- (void)zoomIn:(id)sender {
-    if (readerFontSize < 24.0) {
-        readerFontSize += 1.5;
-        [self renderCurrentDefinitions];
-    }
-}
-
-- (void)zoomOut:(id)sender {
-    if (readerFontSize > 11.0) {
-        readerFontSize -= 1.5;
-        [self renderCurrentDefinitions];
-    }
-}
-
-- (void)zoomReset:(id)sender {
-    readerFontSize = 14.0;
-    [self renderCurrentDefinitions];
-}
-
-- (void)selectSearchTab:(id)sender    { [self setActiveTab:LMDictTabSearch]; }
-- (void)selectHistoryTab:(id)sender   { [self setActiveTab:LMDictTabHistory]; }
-- (void)selectFavoritesTab:(id)sender { [self setActiveTab:LMDictTabFavorites]; }
-- (void)selectFilterAll:(id)sender    { [self setFilterDictId:@"all"]; }
-
-- (void)selectFilterMenuItem:(NSMenuItem *)sender {
-    NSString *did = [sender representedObject];
-    if ([did length]) [self setFilterDictId:did];
-}
-
 - (void)showAbout:(id)sender {
     NSRunInformationalAlertPanel(
         @"Lumen Dictionary",
@@ -1128,20 +850,28 @@ static void drawVectorStar(NSPoint center, CGFloat outerR, BOOL filled, int fill
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     SEL act = [item action];
-    if (act == @selector(goBack:)) return [history canGoBack];
-    if (act == @selector(goForward:)) return [history canGoForward];
-    if (act == @selector(selectSearchTab:))
-        [item setState:(activeTab == LMDictTabSearch) ? NSOnState : NSOffState];
-    else if (act == @selector(selectHistoryTab:))
-        [item setState:(activeTab == LMDictTabHistory) ? NSOnState : NSOffState];
-    else if (act == @selector(selectFavoritesTab:))
-        [item setState:(activeTab == LMDictTabFavorites) ? NSOnState : NSOffState];
-    else if (act == @selector(selectFilterAll:))
-        [item setState:[filterDictId isEqualToString:@"all"] ? NSOnState : NSOffState];
-    else if (act == @selector(selectFilterMenuItem:))
-        [item setState:[filterDictId isEqualToString:[item representedObject]] ? NSOnState : NSOffState];
-    else if (act == @selector(toggleFavoriteCurrent:))
-        [item setState:([currentWord length] && [history isFavorite:currentWord]) ? NSOnState : NSOffState];
+    if ([LMReview activeIn:window]) return NO;
+    if (sel_isEqual(act,@selector(retrySave:))) return [history saveFailed];
+    if (sel_isEqual(act,@selector(clearHistory:))) return [[history recentWords] count] > 0;
+    if (sel_isEqual(act,@selector(copyHeadword:))) return [definitions count] > 0;
+    if (sel_isEqual(act,@selector(openRandomWord:))) return [store totalEntryCount] > 0;
+    if (sel_isEqual(act,@selector(selectLinksTab:))) [item setState:tab == Links];
+    if (sel_isEqual(act,@selector(goBack:))) return [history canGoBack];
+    if (sel_isEqual(act,@selector(goForward:))) return [history canGoForward];
+    if (sel_isEqual(act,@selector(selectSearchTab:)))
+        [item setState:(tab == Search) ? NSOnState : NSOffState];
+    else if (sel_isEqual(act,@selector(selectHistoryTab:)))
+        [item setState:(tab == History) ? NSOnState : NSOffState];
+    else if (sel_isEqual(act,@selector(selectFavoritesTab:)))
+        [item setState:(tab == Favorites) ? NSOnState : NSOffState];
+    else if (sel_isEqual(act,@selector(selectFilterAll:)))
+        [item setState:[source isEqualToString:@"all"] ? NSOnState : NSOffState];
+    else if (sel_isEqual(act,@selector(selectFilterMenuItem:)))
+        [item setState:[source isEqualToString:[item representedObject]] ? NSOnState : NSOffState];
+    else if (sel_isEqual(act,@selector(toggleFavoriteCurrent:))) {
+        [item setState:[history isFavorite:word]];
+        return [definitions count] > 0;
+    }
     return YES;
 }
 

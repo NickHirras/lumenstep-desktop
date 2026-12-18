@@ -356,6 +356,20 @@ static void readers(void) {
     LMTextRestore(text, &inset);
     assert(fabs(NSMinY([text visibleRect])-17) <= 1);
     [text scrollPoint:NSMakePoint(0, 331)];
+    LMTextAnchor point = LMTextAnchorAtPoint(text, NSMakePoint(40,431));
+    assert(point.character > inset.character && point.offset < -60);
+    NSScrollView *pane = [text enclosingScrollView];
+    NSRect beforeClip = [pane frame];
+    [pane setFrameOrigin:NSMakePoint(NSMaxX([[pane superview] bounds])+1,0)];
+    LMTextAnchor clipped = {0};
+    LMTextCapture(text,&clipped);
+    assert(clipped.character > 0 && clipped.restoredY == point.restoredY);
+    [pane setFrame:beforeClip];
+    [text setTextContainerInset:NSMakeSize(10,48)];
+    LMTextRestore(text, &point);
+    assert(fabs(NSMinY([text visibleRect])-351) <= 1);
+    [text setTextContainerInset:NSMakeSize(10,28)];
+    LMTextRestore(text, &point);
     CGFloat original = NSMinY([text visibleRect]);
     assert(original > 300);
     for (int width=872; width>=320; width-=8) {

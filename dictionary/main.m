@@ -68,6 +68,9 @@
     [self addItemTo:appMenu title:@"Random Word" action:@selector(openRandomWord:) target:controller
       keyEquivalent:@"r" modifierMask:NSCommandKeyMask];
     [appMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:appMenu title:@"Close" action:@selector(performClose:) target:nil keyEquivalent:@"w" modifierMask:NSCommandKeyMask];
+    [self addItemTo:appMenu title:@"Retry Save" action:@selector(retrySave:) target:controller
+      keyEquivalent:@"s" modifierMask:NSCommandKeyMask];
     [self addItemTo:appMenu title:@"Quit Dictionary" action:@selector(terminate:) target:NSApp
       keyEquivalent:@"q" modifierMask:NSCommandKeyMask];
 
@@ -79,6 +82,7 @@
     [self addItemTo:editMenu title:@"Copy Headword" action:@selector(copyHeadword:) target:controller
       keyEquivalent:@"C" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
     [editMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:editMenu title:@"Find" action:@selector(focusSearch:) target:controller keyEquivalent:@"f" modifierMask:NSCommandKeyMask];
     [self addItemTo:editMenu title:@"Select All" action:@selector(selectAll:) target:nil
       keyEquivalent:@"a" modifierMask:NSCommandKeyMask];
 
@@ -92,7 +96,7 @@
     [goMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:goMenu title:@"Save to Favorites" action:@selector(toggleFavoriteCurrent:) target:controller
       keyEquivalent:@"d" modifierMask:NSCommandKeyMask];
-    [self addItemTo:goMenu title:@"Clear History" action:@selector(clearHistory:) target:controller
+    [self addItemTo:goMenu title:@"Clear History…" action:@selector(clearHistory:) target:controller
       keyEquivalent:@"" modifierMask:0];
 
     // View menu
@@ -105,6 +109,7 @@
     [self addItemTo:viewMenu title:@"Favorites Tab" action:@selector(selectFavoritesTab:) target:controller
       keyEquivalent:@"3" modifierMask:NSCommandKeyMask];
     [viewMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:viewMenu title:@"Cross-references" action:@selector(selectLinksTab:) target:controller keyEquivalent:@"4" modifierMask:NSCommandKeyMask];
     [self addItemTo:viewMenu title:@"All Dictionaries" action:@selector(selectFilterAll:) target:controller
       keyEquivalent:@"" modifierMask:0];
     for (LMDictDatabase *db in [[controller store] databases]) {
@@ -133,6 +138,12 @@
     [self installMainMenu];
     [controller showWindow];
 }
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    return [controller prepareToQuit] ? NSTerminateNow : NSTerminateCancel;
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note { [controller finish]; }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
     return YES;

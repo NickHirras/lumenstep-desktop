@@ -63,18 +63,35 @@ typedef struct {
     CGFloat offset, restoredY;
 } LMTextAnchor;
 
-static inline void LMTextCapture(NSTextView *text, LMTextAnchor *anchor) {
-    CGFloat y = NSMinY([text visibleRect]);
-    if (y == anchor->restoredY || [text isHiddenOrHasHiddenAncestor]) return;
-    *anchor = (LMTextAnchor){.restoredY=y};
-    if (y <= 0 || ![[text string] length]) return;
+// A parent can clip the old pane completely during a compact resize.
+// Its clip view still knows where the reader was before the new layout.
+static inline CGFloat LMTextViewportTop(NSTextView *text) {
+    NSScrollView *pane = [text enclosingScrollView];
+    if ([pane documentView] == text) return NSMinY([[pane contentView] bounds]);
+    return NSMinY([text visibleRect]);
+}
+
+// For zoom, keep the line through a point in text-view coordinates at
+// its current displacement from the viewport. Use a fresh anchor per zoom.
+static inline LMTextAnchor LMTextAnchorAtPoint(NSTextView *text, NSPoint point) {
+    CGFloat y = LMTextViewportTop(text);
+    LMTextAnchor anchor = {.restoredY=y};
+    if (![[text string] length] || [text isHiddenOrHasHiddenAncestor]) return anchor;
     NSLayoutManager *layout = [text layoutManager];
-    CGFloat top = y - [text textContainerOrigin].y;
-    NSUInteger glyph = [layout glyphIndexForPoint:NSMakePoint(0,MAX(0,top))
-                                   inTextContainer:[text textContainer]];
-    if (glyph >= [layout numberOfGlyphs]) return;
-    anchor->character = [layout characterIndexForGlyphAtIndex:glyph];
-    anchor->offset = top - NSMinY([layout lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL]);
+    NSPoint origin = [text textContainerOrigin];
+    point.x = MAX(0, point.x - origin.x);
+    point.y = MAX(0, point.y - origin.y);
+    NSUInteger glyph = [layout glyphIndexForPoint:point inTextContainer:[text textContainer]];
+    if (glyph >= [layout numberOfGlyphs]) return anchor;
+    anchor.character = [layout characterIndexForGlyphAtIndex:glyph];
+    anchor.offset = y - origin.y - NSMinY([layout lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL]);
+    return anchor;
+}
+
+static inline void LMTextCapture(NSTextView *text, LMTextAnchor *anchor) {
+    CGFloat y = LMTextViewportTop(text);
+    if (y == anchor->restoredY || [text isHiddenOrHasHiddenAncestor]) return;
+    *anchor = y <= 0 ? (LMTextAnchor){0} : LMTextAnchorAtPoint(text, NSMakePoint(0,y));
 }
 
 static inline void LMTextRestore(NSTextView *text, LMTextAnchor *anchor) {
@@ -89,5 +106,5 @@ static inline void LMTextRestore(NSTextView *text, LMTextAnchor *anchor) {
                 NSMinY([layout lineFragmentRectForGlyphAtIndex:glyphs.location effectiveRange:NULL]);
     }
     [text scrollPoint:NSMakePoint(0,y)];
-    anchor->restoredY = NSMinY([text visibleRect]);
+    anchor->restoredY = LMTextViewportTop(text);
 }

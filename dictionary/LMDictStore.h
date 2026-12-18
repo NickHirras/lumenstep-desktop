@@ -77,6 +77,7 @@
 @interface LMDictStore : NSObject {
     NSMutableArray *databases;
     BOOL usingFallbackOnly;
+    NSMutableArray *unavailable;
 }
 
 - (id)init;
@@ -87,6 +88,7 @@
 - (NSArray *)databases;
 - (NSUInteger)totalEntryCount;
 - (BOOL)usingFallbackOnly;
+- (NSArray *)unavailable;
 
 - (NSArray *)lookupWord:(NSString *)word filterDictId:(NSString *)dictId;
 - (NSArray *)searchQuery:(NSString *)query filterDictId:(NSString *)dictId limit:(NSUInteger)limit;

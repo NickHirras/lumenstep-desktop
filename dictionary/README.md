@@ -1,14 +1,23 @@
 # Lumen Dictionary
 
-A modern offline native GNUstep AppKit dictionary for LumenStep, adapting GNUstep Étoilé **DictionaryReader** (`dictionaryreader.app`) with fast direct `.dict.dz` (dictzip) local reading, live prefix/substring search, clickable cross-references, history navigation, persistent favorites, global menus, and a LumenKit unified-header interface on native Wayland.
+Dictionary is a native GNUstep AppKit reader for local DICT files, adapted from Étoilé DictionaryReader. It opens WordNet and GCIDE directly without a network connection or a dictd service.
 
-## Features
+## Look up a word
 
-- **100% Offline Local Dictionaries**: reads Debian RFC 2229 DICT databases directly from `/usr/share/dictd/*.index` + `*.dict.dz` (random-access `zlib` dictzip decompression, no `dictd` daemon or network required) as well as plain uncompressed `.dict` files. Tested with Debian `dict-wn` (Princeton WordNet 3.0 — 147,311 entries) and `dict-gcide` (GNU Collaborative International Dictionary of English — 203,645 entries), totaling **350,956 indexed offline entries**. Includes a small bundled fallback glossary if no system DICT packages are installed yet.
-- **Instant Search & Filtering**: live prefix search across all loaded dictionaries with automatic deduplication, source badges (`WN`, `GCIDE`), substring fallback matching, and one-click filtering by dictionary (`All`, `WordNet`, `GCIDE`, etc.).
-- **Rich Reading Experience & Cross-References**: color-coded part-of-speech markers (`NOUN`, `VERB`, `ADJ`, `ADV`), clean quotations, zoomable text (`Ctrl++` / `Ctrl+-` / `Ctrl+0`), and clickable `{cross-reference}` links that jump straight to referenced entries.
-- **History & Favorites**: Back (`Ctrl+[`) / Forward (`Ctrl+]`) navigation stack, Search / History / Favorites sidebar tabs (`Ctrl+1` / `Ctrl+2` / `Ctrl+3`), star toggle (`Ctrl+D`), random word explorer (`Ctrl+R`), Wayland clipboard copy (`Ctrl+C` definition, `Ctrl+Shift+C` headword), persisted to `~/.config/lumenstep/dictionary.plist`.
-- **LumenStep Integration**: uses `../kit/LumenKit.h`, attaches `/opt/LumenHeader.bundle` when `LUMEN_DESKTOP` is set, exports its full `NSMenu` over DBusMenu via `/opt/LumenMenus.bundle`, and runs natively on `-GSBackend libgnustep-wayland`.
+Press **Ctrl+F** or **Ctrl+L** to search. Choose a dictionary below the field to restrict both matches and definitions. The index loads in the background. Search merges duplicate headwords across sources, ranks exact and prefix matches first and includes substring matches for longer queries with few prefixes. Each row names its sources. Down moves into the results and Return reads a definition. Escape clears the search.
+
+Use **Ctrl+1** for Search, **Ctrl+2** for History and **Ctrl+3** for Favorites. **Ctrl+D** adds or removes the current word and **Ctrl+R** picks a random word. On narrow screens, Browse and Read switch between the list and the definition. **F6** moves between panes.
+
+## Read and return
+
+- Click an underlined word, or use Tab and Shift+Tab in the reader and press Return. **Ctrl+4** lists the entry’s cross-references as individually accessible rows. Links stay local and respect the selected dictionary.
+- Use **Ctrl++**, **Ctrl+-**, **Ctrl+0** or Ctrl+scroll over the definition to change reading size. Back (**Ctrl+[**) and Forward (**Ctrl+]**) return to a visit’s source, zoom and passage.
+- **Ctrl+C** copies selected text or the current definition when reading without a selection. **Ctrl+Shift+C** copies the headword.
+- History and favorites remain string arrays in `$XDG_CONFIG_HOME/lumenstep/dictionary.plist` (normally under `~/.config`). The optional `reading` record restores the last entry, source, query, pane, zoom and character position. **Go → Clear History…** removes recent lookups and the reading record while retaining favorites. If saving fails, fix the settings folder and press **Ctrl+S** to retry.
+
+## Local sources
+
+Dictionary reads `.index` files paired with dictzip `.dict.dz` or plain `.dict` files. It searches the colon-separated directories in `LUMEN_DICTIONARY_DIRS` first, then `/usr/share/dictd`, `/usr/local/share/dictd` and `~/.local/share/dictd`. A source ID is the index filename without its extension. The first usable copy wins. Reopen Dictionary after installing or repairing files. The bundled eight-word glossary opens when no usable source remains.
 
 ## Build, Run, and Test
 
@@ -28,9 +37,6 @@ bash dictionary/test.sh
 - Dependencies: see [`deps.txt`](deps.txt) (requires `dict-wn` and `dict-gcide` runtime packages for full offline corpus; `zlib1g-dev` is already present in `localhost/lumen-desktop`).
 - Licensing: original LumenStep files are **GPL-2.0-or-later**; adapted `NSScanner+Base64Encoding.{h,m}` and `DefinitionWriter.h` from Étoilé DictionaryReader (`0+20080616+dfsg-3+b2`) retain **GPL-2.0-only**, so the combined `LumenDictionary` binary is distributed under **GPL-2.0-only**. See [`UPSTREAM-COPYRIGHT`](UPSTREAM-COPYRIGHT).
 
-## Parent Desktop Integration Notes
+## Verification
 
-When integrating into the shared desktop session (not edited by this directory):
-1. Install `dict-wn` and `dict-gcide` (or chosen Debian `dict-*` packages) and copy/build `dictionary` into `/opt/LumenDictionary.app` in `desktop/Containerfile`.
-2. Add `<windowRule identifier="LumenDictionary" title="Dictionary"><action name="SetDecorations" decorations="border"/></windowRule>` to `desktop/config/rc.xml`.
-3. Register `LumenDictionary` in `desktop/shell.py` launcher/dock and list Étoilé DictionaryReader + `dict-wn`/`dict-gcide` in `LICENSING.md`.
+The test script builds in Podman, then runs with networking disabled and disposable profiles. It checks both full dictionaries, malformed sources, the bundled glossary, a failed write and retry, native Wayland clipboard contents, keyboard and pointer navigation, live appearance, compact layout, scaling, AT-SPI actions and Orca focus events. Orca runs with speech and braille disabled. Review captures and logs in `build/dictionary/`. Set `LUMEN_DICT_TEST_IMAGE` to reuse a prepared test image. The walkthrough always launches the newly compiled binary.

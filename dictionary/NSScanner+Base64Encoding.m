@@ -55,7 +55,7 @@ uint64_t lmDictDecodeBase64Bytes(const char *str, size_t len, BOOL *validOut) {
     uint64_t acc = 0;
     for (size_t i = 0; i < len; i++) {
         int v = indexInB64((unsigned char)str[i]);
-        if (v < 0) {
+        if (v < 0 || acc > (UINT64_MAX >> 6)) {
             if (validOut) *validOut = NO;
             return 0;
         }

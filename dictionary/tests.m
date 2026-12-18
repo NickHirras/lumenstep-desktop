@@ -33,6 +33,40 @@ static void checkClean(NSString *body, NSString *expected) {
           [[NSString stringWithFormat:@"clean \"%@\" gave \"%@\"", body, actual] UTF8String]);
 }
 
+static void fixture(NSString *path, NSString *contents) {
+    check([contents writeToFile:[@"/tmp/dict-fixture" stringByAppendingPathComponent:path]
+        atomically:YES encoding:NSUTF8StringEncoding error:NULL], "write disposable dictionary");
+}
+
+static void checkSources(void) {
+    [[NSFileManager defaultManager] createDirectoryAtPath:@"/tmp/dict-fixture"
+        withIntermediateDirectories:YES attributes:nil error:NULL];
+    fixture(@"a.dict",@"hello");
+    fixture(@"b.dict",@"world");
+    fixture(@"a.index",@"alpha\tA\tF\nAlpha\tA\tF\nalpine\tA\tF\n");
+    fixture(@"b.index",@"alp\tA\tF\nalpha\tA\tF\n");
+    fixture(@"missing.index",@"ghost\tA\tF\n");
+    fixture(@"bad.index",@"too long\tA\tG\nbroken\t!\tA\n00-database-short\tA\tB\n");
+    fixture(@"bad.dict",@"short");
+    fixture(@"zip.index",@"ghost\tA\tF\n");
+    fixture(@"zip.dict.dz",@"not a compressed payload");
+    LMDictStore *local = [[[LMDictStore alloc] init] autorelease];
+    [local loadDictionariesFromDirectories:[NSArray arrayWithObject:@"/tmp/dict-fixture"]];
+    check([[local unavailable] count] == 3 && [[local databases] count] == 2,
+        "missing, malformed and metadata-only sources do not mask working sources");
+    NSArray *rows = [local searchQuery:@" alp " filterDictId:@"all" limit:1];
+    check([[[rows firstObject] headword] isEqual:@"alp"], "later exact match outranks a full prefix page");
+    rows = [local searchQuery:@"alp" filterDictId:@"a" limit:2];
+    check([rows count] == 2 && [[rows.lastObject headword] isEqual:@"alpine"], "duplicate senses do not consume the limit");
+    rows = [local searchQuery:@"lph" filterDictId:@"all" limit:1];
+    check([rows count] == 1 && [[[rows firstObject] badges] count] == 2, "all sources attributed for substring");
+    check(![[local searchQuery:@"ghost" filterDictId:@"all" limit:80] count], "no phantom search hits");
+    check(![[local lookupWord:@"alp" filterDictId:@"a"] count], "no fallback to an unrelated source");
+    BOOL valid = YES;
+    lmDictDecodeBase64Bytes("////////////",12,&valid);
+    check(!valid, "offset overflow is rejected");
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
 
@@ -53,6 +87,8 @@ int main(void) {
     check(valid && b64v == 1, "lmDictDecodeBase64Bytes 'B' == 1");
     b64v = lmDictDecodeBase64Bytes("BNx", 3, &valid);
     check(valid && b64v == (1ULL * 64 * 64 + 13ULL * 64 + 49ULL), "lmDictDecodeBase64Bytes 'BNx'");
+
+    checkSources();
 
     // 2. Real Debian offline dict-wn + dict-gcide (.dict.dz) tests
     LMDictStore *store = [[[LMDictStore alloc] init] autorelease];
@@ -153,6 +189,21 @@ int main(void) {
     check([reloaded toggleFavorite:@"algorithm"] == NO && ![reloaded isFavorite:@"algorithm"],
           "toggleFavorite removes existing favorite");
 
+    [reloaded recordVisit:@"algorithm" source:@"wn"];
+    [reloaded remember:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:421] forKey:@"character"]];
+    [reloaded recordVisit:@"algorithm" source:@"gcide"];
+    check([[reloaded goBack] isEqual:@"algorithm"] && [[[reloaded visit] objectForKey:@"source"] isEqual:@"wn"] &&
+          [[[reloaded visit] objectForKey:@"character"] intValue] == 421, "same headword in different sources retains position");
+    [reloaded saveState];
+    LMDictHistory *resume = [[[LMDictHistory alloc] initWithStatePath:tmpState] autorelease];
+    check([[[resume resume] objectForKey:@"character"] intValue] == 421, "reading position survives relaunch");
+    [reloaded clearHistory];
+    resume = [[[LMDictHistory alloc] initWithStatePath:tmpState] autorelease];
+    check(![resume resume] && ![[resume recentWords] count] && [resume isFavorite:@"luminous"],
+        "clear removes the checkpoint and leaves favorites intact");
+    LMDictHistory *blocked = [[[LMDictHistory alloc] initWithStatePath:@"/proc/no-dict-write"] autorelease];
+    [blocked toggleFavorite:@"algorithm"];
+    check([blocked saveFailed] && [blocked isFavorite:@"algorithm"], "failed save keeps in-memory changes");
     [[NSFileManager defaultManager] removeItemAtPath:tmpState error:NULL];
     [pool drain];
 

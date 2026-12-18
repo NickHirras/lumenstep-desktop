@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMDictHistory.h"
 #include <stdlib.h>
+#include <math.h>
 
 static const NSUInteger kMaxRecent = 100;
 
@@ -40,17 +41,22 @@ static const NSUInteger kMaxRecent = 100;
     [recentWords release];
     [favorites release];
     [statePath release];
+    [saved release];
     [super dealloc];
 }
 
 - (void)recordVisit:(NSString *)word {
+    [self recordVisit:word source:@"all"];
+}
+
+- (void)recordVisit:(NSString *)word source:(NSString *)source {
     NSString *trimmed = [word stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (![trimmed length]) return;
 
     // Update back/forward stack cleanly (avoiding upstream HistoryManager range bug)
     if (navIndex >= 0 && (NSUInteger)navIndex < [navStack count]) {
-        NSString *cur = [navStack objectAtIndex:(NSUInteger)navIndex];
-        if ([cur caseInsensitiveCompare:trimmed] == NSOrderedSame) {
+        NSString *cur = [self currentWord];
+        if ([cur caseInsensitiveCompare:trimmed] == NSOrderedSame && [[[self visit] objectForKey:@"source"] isEqual:source]) {
             return;
         }
         NSUInteger dropStart = (NSUInteger)(navIndex + 1);
@@ -58,7 +64,8 @@ static const NSUInteger kMaxRecent = 100;
             [navStack removeObjectsInRange:NSMakeRange(dropStart, [navStack count] - dropStart)];
         }
     }
-    [navStack addObject:trimmed];
+    [navStack addObject:[NSMutableDictionary dictionaryWithObjectsAndKeys:trimmed, @"word", source, @"source", nil]];
+    if ([navStack count] > kMaxRecent) [navStack removeObjectAtIndex:0];
     navIndex = (NSInteger)[navStack count] - 1;
 
     // Update deduplicated recent list (most recent first)
@@ -74,7 +81,25 @@ static const NSUInteger kMaxRecent = 100;
     [self saveState];
 }
 
-- (NSString *)currentWord {
+- (NSString *)currentWord { return [[self visit] objectForKey:@"word"]; }
+- (BOOL)saveFailed { return saveFailed; }
+- (NSDictionary *)resume {
+    NSDictionary *reading = [saved objectForKey:@"reading"];
+    if (![reading isKindOfClass:[NSDictionary class]]) return nil;
+    for (NSString *key in [NSArray arrayWithObjects:@"word",@"source",@"query",nil]) {
+        id value = [reading objectForKey:key];
+        if (value && ![value isKindOfClass:[NSString class]]) return nil;
+    }
+    for (NSString *key in [NSArray arrayWithObjects:@"zoom",@"character",@"offset",@"tab",@"scroll",nil]) {
+        id value = [reading objectForKey:key];
+        if (value && (![value isKindOfClass:[NSNumber class]] || !isfinite([value doubleValue]))) return nil;
+    }
+    return reading;
+}
+- (void)remember:(NSDictionary *)context {
+    if (navIndex >= 0) [[navStack objectAtIndex:navIndex] addEntriesFromDictionary:context];
+}
+- (NSDictionary *)visit {
     if (navIndex < 0 || (NSUInteger)navIndex >= [navStack count]) return nil;
     return [navStack objectAtIndex:(NSUInteger)navIndex];
 }
@@ -90,27 +115,21 @@ static const NSUInteger kMaxRecent = 100;
 - (NSString *)goBack {
     if (![self canGoBack]) return nil;
     navIndex--;
-    return [navStack objectAtIndex:(NSUInteger)navIndex];
+    return [self currentWord];
 }
 
 - (NSString *)goForward {
     if (![self canGoForward]) return nil;
     navIndex++;
-    return [navStack objectAtIndex:(NSUInteger)navIndex];
+    return [self currentWord];
 }
 
 - (NSArray *)recentWords { return recentWords; }
 
 - (void)clearHistory {
     [recentWords removeAllObjects];
-    NSString *cur = [[self currentWord] retain];
     [navStack removeAllObjects];
     navIndex = -1;
-    if (cur) {
-        [navStack addObject:cur];
-        navIndex = 0;
-        [cur release];
-    }
     [self saveState];
 }
 
@@ -153,22 +172,28 @@ static const NSUInteger kMaxRecent = 100;
                               withIntermediateDirectories:YES
                                                attributes:nil
                                                     error:NULL];
-    NSDictionary *root = [NSDictionary dictionaryWithObjectsAndKeys:
-        recentWords, @"history",
-        favorites, @"favorites",
-        nil];
-    [root writeToFile:statePath atomically:YES];
+    NSMutableDictionary *root = saved ? [[saved mutableCopy] autorelease] : [NSMutableDictionary dictionary];
+    [root setObject:recentWords forKey:@"history"];
+    [root setObject:favorites forKey:@"favorites"];
+    [root removeObjectForKey:@"reading"];
+    if ([self visit]) [root setObject:[self visit] forKey:@"reading"];
+    saveFailed = invalidState || ![root writeToFile:statePath atomically:YES];
 }
 
 - (void)loadState {
     if (![statePath length]) return;
     NSDictionary *root = [NSDictionary dictionaryWithContentsOfFile:statePath];
-    if (![root isKindOfClass:[NSDictionary class]]) return;
+    if (![root isKindOfClass:[NSDictionary class]]) {
+        invalidState = [[NSFileManager defaultManager] fileExistsAtPath:statePath];
+        return;
+    }
+    [saved release];
+    saved = [root copy];
     NSArray *h = [root objectForKey:@"history"];
     if ([h isKindOfClass:[NSArray class]]) {
         [recentWords removeAllObjects];
         for (id obj in h) {
-            if ([obj isKindOfClass:[NSString class]] && [(NSString *)obj length]) {
+            if ([obj isKindOfClass:[NSString class]] && [(NSString *)obj length] && ![recentWords containsObject:obj]) {
                 [recentWords addObject:obj];
                 if ([recentWords count] >= kMaxRecent) break;
             }
@@ -178,7 +203,7 @@ static const NSUInteger kMaxRecent = 100;
     if ([f isKindOfClass:[NSArray class]]) {
         [favorites removeAllObjects];
         for (id obj in f) {
-            if ([obj isKindOfClass:[NSString class]] && [(NSString *)obj length]) {
+            if ([obj isKindOfClass:[NSString class]] && [(NSString *)obj length] && ![favorites containsObject:obj]) {
                 [favorites addObject:obj];
             }
         }

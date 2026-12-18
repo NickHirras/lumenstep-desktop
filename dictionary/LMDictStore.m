@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#define _GNU_SOURCE
 #import "LMDictStore.h"
 #import "NSScanner+Base64Encoding.h"
 #include <ctype.h>
@@ -57,8 +58,8 @@ static BOOL ciContains(const char *hay, size_t hayLen, const char *needle, size_
     return NO;
 }
 
-static const char *gSortBuf = NULL;
-static int entrySortCmp(const void *pa, const void *pb) {
+static int entrySortCmp(const void *pa, const void *pb, void *buffer) {
+    const char *gSortBuf = buffer;
     const LMDictEntry *a = (const LMDictEntry *)pa;
     const LMDictEntry *b = (const LMDictEntry *)pb;
     return ciCmp(gSortBuf + a->wordOff, a->wordLen, gSortBuf + b->wordOff, b->wordLen);
@@ -185,14 +186,10 @@ static uint16_t readLE16(const uint8_t *p) {
 
 - (BOOL)parseDictzipHeader {
     uint8_t hdr[10];
-    if (pread(fd, hdr, 10, 0) != 10) return NO;
-    if (hdr[0] != 0x1f || hdr[1] != 0x8b || hdr[2] != 0x08) {
-        // Plain uncompressed .dict file
-        isGzip = NO;
-        isDictzip = NO;
-        return YES;
-    }
-
+    ssize_t n = pread(fd, hdr, sizeof(hdr), 0);
+    if (n <= 0) return NO;
+    if (n < 3 || hdr[0] != 0x1f || hdr[1] != 0x8b) return ![dataPath hasSuffix:@".dz"];
+    if (n != sizeof(hdr) || hdr[2] != 8) return NO;
     isGzip = YES;
     uint8_t flg = hdr[3];
     uint64_t pos = 10;
@@ -214,23 +211,23 @@ static uint16_t readLE16(const uint8_t *p) {
             uint8_t si2 = extra[epos + 1];
             uint16_t slen = readLE16(extra + epos + 2);
             epos += 4;
-            if (epos + slen > xlen) break;
+            if (epos + slen > xlen) { free(extra); return NO; }
             if (si1 == 'R' && si2 == 'A' && slen >= 6) {
                 uint16_t ver = readLE16(extra + epos);
                 uint16_t chlen = readLE16(extra + epos + 2);
                 uint16_t chcnt = readLE16(extra + epos + 4);
-                if (ver == 1 && chlen > 0 && (uint32_t)(6 + chcnt * 2) <= slen) {
-                    chunkLength = chlen;
-                    chunkCount = chcnt;
-                    chunkSizes = (uint16_t *)malloc(sizeof(uint16_t) * chcnt);
-                    chunkOffsets = (uint64_t *)malloc(sizeof(uint64_t) * chcnt);
-                    if (chunkSizes && chunkOffsets) {
-                        for (uint32_t i = 0; i < chcnt; i++) {
-                            chunkSizes[i] = readLE16(extra + epos + 6 + i * 2);
-                        }
-                        isDictzip = YES;
-                    }
+                if (ver != 1 || !chlen || !chcnt || chunkSizes || 6 + chcnt * 2 > slen) {
+                    free(extra);
+                    return NO;
                 }
+                chunkLength = chlen;
+                chunkCount = chcnt;
+                chunkSizes = malloc(sizeof(uint16_t) * chcnt);
+                chunkOffsets = malloc(sizeof(uint64_t) * chcnt);
+                if (!chunkSizes || !chunkOffsets) { free(extra); return NO; }
+                for (uint32_t i = 0; i < chcnt; i++)
+                    chunkSizes[i] = readLE16(extra + epos + 6 + i * 2);
+                isDictzip = YES;
             }
             epos += slen;
         }
@@ -257,9 +254,12 @@ static uint16_t readLE16(const uint8_t *p) {
     if (isDictzip) {
         uint64_t cur = dataStartOffset;
         for (uint32_t i = 0; i < chunkCount; i++) {
+            if (!chunkSizes[i]) return NO;
             chunkOffsets[i] = cur;
             cur += chunkSizes[i];
         }
+        struct stat st;
+        if (fstat(fd, &st) || cur + 8 > st.st_size) return NO;
     }
     return YES;
 }
@@ -271,7 +271,7 @@ static uint16_t readLE16(const uint8_t *p) {
         char *buf = (char *)malloc(length + 1);
         if (!buf) return nil;
         ssize_t got = pread(fd, buf, length, (off_t)offset);
-        if (got <= 0) { free(buf); return nil; }
+        if (got != length) { free(buf); return nil; }
         buf[got] = '\0';
         NSString *s = [[[NSString alloc] initWithBytes:buf length:(NSUInteger)got encoding:NSUTF8StringEncoding] autorelease];
         if (!s) s = [[[NSString alloc] initWithBytes:buf length:(NSUInteger)got encoding:NSISOLatin1StringEncoding] autorelease];
@@ -283,7 +283,7 @@ static uint16_t readLE16(const uint8_t *p) {
         uint32_t firstChunk = (uint32_t)(offset / chunkLength);
         uint32_t lastChunk  = (uint32_t)((offset + length - 1) / chunkLength);
         if (firstChunk >= chunkCount) return nil;
-        if (lastChunk >= chunkCount) lastChunk = chunkCount - 1;
+        if (lastChunk >= chunkCount) return nil;
 
         char *result = (char *)malloc(length + 1);
         uint8_t *uncomp = (uint8_t *)malloc(chunkLength + 16);
@@ -315,7 +315,7 @@ static uint16_t readLE16(const uint8_t *p) {
                 int ret = inflate(&zs, Z_SYNC_FLUSH);
                 size_t produced = chunkLength - zs.avail_out;
                 inflateEnd(&zs);
-                if ((ret == Z_OK || ret == Z_STREAM_END || ret == Z_BUF_ERROR) && produced > 0) {
+                if ((ret == Z_OK || ret == Z_STREAM_END || ret == Z_BUF_ERROR) && (produced == chunkLength || c == chunkCount - 1)) {
                     size_t startInChunk = (c == firstChunk) ? (size_t)(offset % chunkLength) : 0;
                     if (startInChunk < produced) {
                         size_t avail = produced - startInChunk;
@@ -327,9 +327,11 @@ static uint16_t readLE16(const uint8_t *p) {
                 }
             }
             free(comp);
+            if (outPos < length && offset + outPos != (uint64_t)(c + 1) * chunkLength) break;
         }
 
         free(uncomp);
+        if (outPos != length) { free(result); return nil; }
         result[outPos] = '\0';
         NSString *s = [[[NSString alloc] initWithBytes:result length:outPos encoding:NSUTF8StringEncoding] autorelease];
         if (!s) s = [[[NSString alloc] initWithBytes:result length:outPos encoding:NSISOLatin1StringEncoding] autorelease];
@@ -348,7 +350,7 @@ static uint16_t readLE16(const uint8_t *p) {
     if (!buf) { gzclose(gz); return nil; }
     int got = gzread(gz, buf, length);
     gzclose(gz);
-    if (got <= 0) { free(buf); return nil; }
+    if (got != length) { free(buf); return nil; }
     buf[got] = '\0';
     NSString *s = [[[NSString alloc] initWithBytes:buf length:(NSUInteger)got encoding:NSUTF8StringEncoding] autorelease];
     if (!s) s = [[[NSString alloc] initWithBytes:buf length:(NSUInteger)got encoding:NSISOLatin1StringEncoding] autorelease];
@@ -357,6 +359,9 @@ static uint16_t readLE16(const uint8_t *p) {
 }
 
 - (BOOL)openDatabase {
+    struct stat data, index;
+    if (stat([indexPath fileSystemRepresentation], &index) || !S_ISREG(index.st_mode) ||
+        stat([dataPath fileSystemRepresentation], &data) || !S_ISREG(data.st_mode)) return NO;
     fd = open([dataPath fileSystemRepresentation], O_RDONLY);
     if (fd < 0) return NO;
     if (![self parseDictzipHeader]) {
@@ -426,7 +431,9 @@ static uint16_t readLE16(const uint8_t *p) {
         BOOL ok1 = NO, ok2 = NO;
         uint64_t dOff = lmDictDecodeBase64Bytes(indexBuf + rest1Start, offLen, &ok1);
         uint64_t dLen = lmDictDecodeBase64Bytes(indexBuf + rest2Start, lenLen, &ok2);
-        if (!ok1 || !ok2 || dLen == 0) continue;
+        if (!ok1 || !ok2 || !dLen || dLen > 4 * 1024 * 1024 || dOff > UINT32_MAX ||
+            (!isGzip && dOff + dLen > data.st_size) ||
+            (isDictzip && dOff + dLen > (uint64_t)chunkCount * chunkLength)) continue;
 
         if (count == cap) {
             cap *= 2;
@@ -447,8 +454,7 @@ static uint16_t readLE16(const uint8_t *p) {
     }
 
     // Sort case-insensitively so binary search works cleanly regardless of locale collation
-    gSortBuf = indexBuf;
-    qsort(arr, count, sizeof(LMDictEntry), entrySortCmp);
+    qsort_r(arr, count, sizeof(LMDictEntry), entrySortCmp, indexBuf);
     entries = arr;
     entryCount = count;
     userEntryCount = userCount;
@@ -471,7 +477,11 @@ static uint16_t readLE16(const uint8_t *p) {
         }
     }
 
-    return entryCount > 0;
+    // A metadata-only index or unreadable payload must not suppress the glossary.
+    for (size_t i = 0; i < count; i++) {
+        if (!arr[i].flags) return [[self readSliceAtOffset:arr[i].dataOff length:arr[i].dataLen] length] > 0;
+    }
+    return NO;
 }
 
 - (size_t)lowerBoundForBytes:(const char *)key len:(size_t)keyLen {
@@ -533,7 +543,7 @@ static uint16_t readLE16(const uint8_t *p) {
             NSString *hw = [[[NSString alloc] initWithBytes:indexBuf + arr[idx].wordOff
                                                      length:arr[idx].wordLen
                                                    encoding:NSUTF8StringEncoding] autorelease];
-            if (hw) [out addObject:hw];
+            if (hw && (![out count] || [[out lastObject] caseInsensitiveCompare:hw] != NSOrderedSame)) [out addObject:hw];
         }
         idx++;
     }
@@ -555,7 +565,7 @@ static uint16_t readLE16(const uint8_t *p) {
             NSString *hw = [[[NSString alloc] initWithBytes:indexBuf + arr[i].wordOff
                                                      length:arr[i].wordLen
                                                    encoding:NSUTF8StringEncoding] autorelease];
-            if (hw) [out addObject:hw];
+            if (hw && (![out count] || [[out lastObject] caseInsensitiveCompare:hw] != NSOrderedSame)) [out addObject:hw];
         }
     }
     return out;
@@ -565,7 +575,7 @@ static uint16_t readLE16(const uint8_t *p) {
     if (entryCount == 0) return nil;
     LMDictEntry *arr = (LMDictEntry *)entries;
     for (int tries = 0; tries < 64; tries++) {
-        size_t idx = (size_t)(rand() % (int)entryCount);
+        size_t idx = (size_t)(arc4random_uniform((uint32_t)entryCount));
         if (arr[idx].flags != 0) continue;
         if (arr[idx].wordLen < 4 || arr[idx].wordLen > 24) continue;
         // Prefer clean alphabetic words
@@ -579,7 +589,10 @@ static uint16_t readLE16(const uint8_t *p) {
                                          length:arr[idx].wordLen
                                        encoding:NSUTF8StringEncoding] autorelease];
     }
-    return @"luminous";
+    for (size_t i = 0; i < entryCount; i++)
+        if (!arr[i].flags) return [[[NSString alloc] initWithBytes:indexBuf + arr[i].wordOff
+            length:arr[i].wordLen encoding:NSUTF8StringEncoding] autorelease];
+    return nil;
 }
 
 @end
@@ -594,12 +607,14 @@ static uint16_t readLE16(const uint8_t *p) {
     self = [super init];
     if (!self) return nil;
     databases = [[NSMutableArray alloc] init];
+    unavailable = [NSMutableArray new];
     usingFallbackOnly = NO;
     return self;
 }
 
 - (void)dealloc {
     [databases release];
+    [unavailable release];
     [super dealloc];
 }
 
@@ -644,14 +659,18 @@ static uint16_t readLE16(const uint8_t *p) {
             NSString *idxPath = [dir stringByAppendingPathComponent:idxFile];
             NSString *dzPath = [dir stringByAppendingPathComponent:[did stringByAppendingString:@".dict.dz"]];
             NSString *plainPath = [dir stringByAppendingPathComponent:[did stringByAppendingString:@".dict"]];
-            NSString *dataPath = [fm fileExistsAtPath:dzPath] ? dzPath :
-                                 ([fm fileExistsAtPath:plainPath] ? plainPath : nil);
-            if (!dataPath) continue;
-            if ([self addDatabaseWithId:did indexPath:idxPath dataPath:dataPath]) {
-                [seenIds addObject:did];
-                NSLog(@"LumenDictionary loaded %@ (%lu entries) from %@",
-                      did, (unsigned long)[[databases lastObject] entryCount], dataPath);
+            NSString *dataPath = dzPath;
+            if (![self addDatabaseWithId:did indexPath:idxPath dataPath:dataPath]) {
+                dataPath = plainPath;
+                if (![self addDatabaseWithId:did indexPath:idxPath dataPath:dataPath]) {
+                    if (![unavailable containsObject:did]) [unavailable addObject:did];
+                    continue;
+                }
             }
+            [unavailable removeObject:did];
+            [seenIds addObject:did];
+            NSLog(@"LumenDictionary loaded %@ (%lu entries) from %@",
+                      did, (unsigned long)[[databases lastObject] entryCount], dataPath);
         }
     }
 }
@@ -683,6 +702,7 @@ static uint16_t readLE16(const uint8_t *p) {
     }
 }
 
+- (NSArray *)unavailable { return unavailable; }
 - (NSArray *)databases { return databases; }
 - (BOOL)usingFallbackOnly { return usingFallbackOnly; }
 
@@ -716,53 +736,30 @@ static uint16_t readLE16(const uint8_t *p) {
     NSMutableDictionary *displayWord = [NSMutableDictionary dictionary];
     NSMutableDictionary *badgeMap = [NSMutableDictionary dictionary];
 
-    // Phase 1: fast binary-searched prefix matches
-    for (LMDictDatabase *db in databases) {
-        if ([dictId length] && ![dictId isEqualToString:@"all"] && ![[db dictId] isEqualToString:dictId]) {
-            continue;
-        }
-        NSArray *hits = [db searchPrefix:trimmed limit:limit];
-        for (NSString *hw in hits) {
-            NSString *key = [hw lowercaseString];
-            NSMutableArray *badges = [badgeMap objectForKey:key];
-            if (!badges) {
-                if ([order count] >= limit) continue;
-                [order addObject:key];
-                [displayWord setObject:hw forKey:key];
-                badges = [NSMutableArray arrayWithObject:[db shortBadge]];
-                [badgeMap setObject:badges forKey:key];
-            } else if (![badges containsObject:[db shortBadge]]) {
-                [badges addObject:[db shortBadge]];
-            }
-        }
-    }
-
-    // Phase 2: substring fallback if fewer than 12 prefix matches
-    if ([order count] < 12 && [trimmed length] >= 3) {
-        NSUInteger want = limit > [order count] ? (limit - [order count]) : 0;
+    // Each source contributes up to limit distinct candidates per pass. Merge
+    // before truncation so a later exact hit and all its badges survive.
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass && ([order count] >= MIN(limit, 12) || [trimmed length] < 3)) break;
+        NSMutableArray *keys = [NSMutableArray array];
         for (LMDictDatabase *db in databases) {
-            if ([dictId length] && ![dictId isEqualToString:@"all"] && ![[db dictId] isEqualToString:dictId]) {
-                continue;
-            }
-            NSArray *hits = [db searchSubstring:trimmed limit:want];
+            if ([dictId length] && ![dictId isEqual:@"all"] && ![[db dictId] isEqual:dictId]) continue;
+            NSArray *hits = pass ? [db searchSubstring:trimmed limit:limit] : [db searchPrefix:trimmed limit:limit];
             for (NSString *hw in hits) {
                 NSString *key = [hw lowercaseString];
-                if ([badgeMap objectForKey:key]) continue;
-                if ([order count] >= limit) break;
-                [order addObject:key];
-                [displayWord setObject:hw forKey:key];
-                [badgeMap setObject:[NSMutableArray arrayWithObject:[db shortBadge]] forKey:key];
+                NSMutableArray *badges = [badgeMap objectForKey:key];
+                if (!badges) {
+                    [keys addObject:key];
+                    [displayWord setObject:hw forKey:key];
+                    badges = [NSMutableArray array];
+                    [badgeMap setObject:badges forKey:key];
+                }
+                if (![badges containsObject:[db shortBadge]]) [badges addObject:[db shortBadge]];
             }
         }
+        [keys sortUsingSelector:@selector(compare:)];
+        [order addObjectsFromArray:keys];
     }
-
-    // Put exact match first if present
-    NSString *exactKey = [trimmed lowercaseString];
-    NSUInteger exactIdx = [order indexOfObject:exactKey];
-    if (exactIdx != NSNotFound && exactIdx > 0) {
-        [order removeObjectAtIndex:exactIdx];
-        [order insertObject:exactKey atIndex:0];
-    }
+    if ([order count] > limit) [order removeObjectsInRange:NSMakeRange(limit, [order count]-limit)];
 
     NSMutableArray *results = [NSMutableArray arrayWithCapacity:[order count]];
     for (NSString *key in order) {
