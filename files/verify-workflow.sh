@@ -31,6 +31,14 @@ grep -q "Files: Source," /out/Files.log
 select_three
 ctrl 2
 grim /out/grid.png
+# Right-click C while E has focus. Dismissing and reopening at the keyboard
+# must keep the whole A/C/E selection as the target.
+echo "754 292" >&3
+sleep .2
+echo rdown >&3; sleep .08; echo rup >&3; sleep .4
+grep -Fq 'FilesContextMenu: open' /out/Files.log
+grim /out/pointer-context.png
+key -k Escape
 key -M shift -k F10 -m shift
 grim /out/context.png
 key -k Return

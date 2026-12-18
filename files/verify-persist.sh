@@ -33,6 +33,64 @@ native_launch() {
     sleep .65
 }
 
+# A separate disposable profile exercises migration independently of the tab
+# restoration preferences below.
+if [[ -n ${LUMEN_FAVORITES_TEST:-} ]]; then
+    test "$LUMEN_SESSION_TEST" = 1
+    test "$LUMEN_PERSONAL" = 1
+    domain=org.gnustep.GWorkspace
+    docs="$HOME/Documents"
+    mkdir -p "$docs"/{Projects/Fieldwork,Archive/Fieldwork}
+    touch "$docs/Projects/Fieldwork/Project.txt"
+    touch "$docs/Archive/Fieldwork/Archive.txt" "$docs/Archive/Fieldwork/Plan.md"
+    defaults write "$domain" LumenFilesPinnedFavorites "(\"$docs/Projects/Fieldwork\",\"$docs/Archive/Fieldwork\",\"$docs/Projects/Fieldwork\",\"$docs/Assets\",\"$docs/Offline\")"
+    check_favorites() {
+        defaults read "$domain" LumenFilesFavorites | python3 -c '
+import re, sys
+paths = re.findall(r"\"([^\"]+)\"", sys.stdin.read())
+expected = [sys.argv[1] + suffix for suffix in sys.argv[2:]]
+assert paths == expected, (paths, expected)' "$docs" "$@"
+    }
+    restore_defaults() {
+        point 317 254
+        echo rdown >&3; sleep .07; echo rup >&3
+        sleep .4
+        grim /out/restore.png
+        wtype -k Down -k Return
+        sleep .45
+    }
+    native_launch
+    sleep 1
+    click 320 421
+    grep -Fq 'Files: Fieldwork, 1 items' /out/Files.log
+    click 320 455
+    grep -Fq 'Files: Fieldwork, 2 items' /out/Files.log
+    point 1599 999
+    grim /out/migrated.png
+    custom=(/Projects/Fieldwork /Archive/Fieldwork /Offline)
+    check_favorites '' /Projects /Assets /Notes "${custom[@]}"
+    click 320 310
+    wtype -M ctrl -k d -m ctrl
+    sleep .4
+    check_favorites '' /Assets /Notes "${custom[@]}"
+    grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Projects,'
+    test -f "$docs/Projects/Fieldwork/Project.txt"
+    restore_defaults
+    restore_defaults
+    check_favorites '' /Assets /Notes "${custom[@]}" /Projects
+    click 407 204
+    sleep 1
+    defaults write "$domain" LumenFilesFavorites '()'
+    native_launch
+    sleep .8
+    point 1599 999
+    grim /out/empty.png
+    restore_defaults
+    check_favorites '' /Projects /Assets /Notes
+    echo 'Verified migration, duplicates, offline and empty Favorites, removal and idempotent restore' >/out/passed
+    exit 0
+fi
+
 mkdir -p "$HOME/Documents/Projects/Fieldwork"
 printf '# Fieldwork\n\nSaved personal note.\n' >"$HOME/Documents/Projects/Fieldwork/Note.md"
 
