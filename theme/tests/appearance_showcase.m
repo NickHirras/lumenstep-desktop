@@ -36,7 +36,7 @@ static NSImage *makeSamplePhoto(void) {
     NSArray *rows;
     NSString *modeBadge;
 }
-- (void)setModeBadge:(NSString *)badge;
+- (void)updateBadge:(NSNotification *)note;
 @end
 
 @implementation ShowcaseSurface
@@ -48,11 +48,15 @@ static NSImage *makeSamplePhoto(void) {
     return self;
 }
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [rows release];
     [modeBadge release];
     [super dealloc];
 }
-- (void)setModeBadge:(NSString *)badge {
+- (void)updateBadge:(NSNotification *)note {
+    LMAppearance ap = LMAppearanceCurrent();
+    NSString *badge = [NSString stringWithFormat:@"%s #%06X %s",
+        ap.dark ? "Dark" : "Light", ap.accent, ap.tinted ? "Tinted" : "Untinted"];
     [modeBadge release];
     modeBadge = [badge copy];
     [self setNeedsDisplay:YES];
@@ -153,8 +157,8 @@ static NSImage *makeSamplePhoto(void) {
 @end
 
 int main(int argc, char **argv) {
-    if (argc < 3) {
-        fprintf(stderr, "Usage: %s <Lumen.theme> <LumenHeader.bundle> [stateFile]\n", argv[0]);
+    if (argc != 4 || strcmp(argv[1], "--watch-badge")) {
+        fprintf(stderr, "Usage: %s --watch-badge <Lumen.theme> <LumenHeader.bundle>\n", argv[0]);
         return 2;
     }
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
@@ -162,7 +166,7 @@ int main(int argc, char **argv) {
         [NSDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"]];
     [NSApplication sharedApplication];
 
-    GSTheme *lumen = [[GSTheme loadThemeNamed:[NSString stringWithUTF8String:argv[1]]] retain];
+    GSTheme *lumen = [[GSTheme loadThemeNamed:[NSString stringWithUTF8String:argv[2]]] retain];
     if (!lumen) { fprintf(stderr, "Failed to load theme\n"); return 3; }
     [GSTheme setTheme:lumen];
 
@@ -175,7 +179,7 @@ int main(int argc, char **argv) {
     [win setContentView:surface];
 
     // Attach unified LumenHeader from isolated bundle
-    Class hdr = [[NSBundle bundleWithPath:[NSString stringWithUTF8String:argv[2]]] principalClass];
+    Class hdr = [[NSBundle bundleWithPath:[NSString stringWithUTF8String:argv[3]]] principalClass];
     if (hdr) [hdr attachTo:surface title:@"Showcase" menuX:196];
 
     CGFloat side = 220;
@@ -194,23 +198,23 @@ int main(int argc, char **argv) {
     [disabled setEnabled:NO];
     [surface addSubview:disabled];
 
-    NSButton *chkOn = [[[NSButton alloc] initWithFrame:R(side + 36, 168, 140, 26)] autorelease];
+    NSButton *chkOn = [[[NSButton alloc] initWithFrame:R(side + 36, 168, 140, LMSizeTarget)] autorelease];
     [chkOn setButtonType:NSSwitchButton]; [chkOn setTitle:@"Checked"]; [chkOn setState:NSOnState];
     [surface addSubview:chkOn];
 
-    NSButton *chkOff = [[[NSButton alloc] initWithFrame:R(side + 186, 168, 140, 26)] autorelease];
+    NSButton *chkOff = [[[NSButton alloc] initWithFrame:R(side + 186, 168, 140, LMSizeTarget)] autorelease];
     [chkOff setButtonType:NSSwitchButton]; [chkOff setTitle:@"Unchecked"]; [chkOff setState:NSOffState];
     [surface addSubview:chkOff];
 
-    NSButton *radOn = [[[NSButton alloc] initWithFrame:R(side + 36, 200, 140, 26)] autorelease];
+    NSButton *radOn = [[[NSButton alloc] initWithFrame:R(side + 36, 200, 140, LMSizeTarget)] autorelease];
     [radOn setButtonType:NSRadioButton]; [radOn setTitle:@"Selected"]; [radOn setState:NSOnState];
     [surface addSubview:radOn];
 
-    NSSwitch *swOn = [[[NSSwitch alloc] initWithFrame:R(side + 190, 201, 44, 24)] autorelease];
+    NSSwitch *swOn = [[[NSSwitch alloc] initWithFrame:R(side + 190, 200, 44, LMSizeTarget)] autorelease];
     [swOn setEnabled:YES]; [swOn setState:NSOnState];
     [surface addSubview:swOn];
 
-    NSSwitch *swOff = [[[NSSwitch alloc] initWithFrame:R(side + 246, 201, 44, 24)] autorelease];
+    NSSwitch *swOff = [[[NSSwitch alloc] initWithFrame:R(side + 246, 200, 44, LMSizeTarget)] autorelease];
     [swOff setEnabled:YES]; [swOff setState:NSOffState];
     [surface addSubview:swOff];
 
@@ -222,7 +226,7 @@ int main(int argc, char **argv) {
     [seg setSelectedSegment:1];
     [surface addSubview:seg];
 
-    NSSlider *slider = [[[NSSlider alloc] initWithFrame:R(side + 36, 286, 324, 24)] autorelease];
+    NSSlider *slider = [[[NSSlider alloc] initWithFrame:R(side + 36, 282, 324, LMSizeTarget)] autorelease];
     [slider setMaxValue:100]; [slider setDoubleValue:68];
     [surface addSubview:slider];
 
@@ -245,7 +249,7 @@ int main(int argc, char **argv) {
     NSScrollView *sc = [[[NSScrollView alloc] initWithFrame:R(side + 412, 168, 312, 130)] autorelease];
     [sc setHasVerticalScroller:YES]; [sc setBorderType:NSBezelBorder];
     NSTableView *tv = [[[NSTableView alloc] initWithFrame:(NSRect){NSZeroPoint, [sc contentSize]}] autorelease];
-    [tv setRowHeight:24];
+    [tv setRowHeight:LMSizeRow];
     NSTableColumn *c1 = [[[NSTableColumn alloc] initWithIdentifier:@"Item"] autorelease];
     [[c1 headerCell] setStringValue:@"Component"]; [c1 setWidth:210]; [c1 setEditable:NO];
     NSTableColumn *c2 = [[[NSTableColumn alloc] initWithIdentifier:@"Status"] autorelease];
@@ -273,23 +277,12 @@ int main(int argc, char **argv) {
     [win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 
-    // Keep modeBadge synchronized on appearance notifications via performSelector
-    // (run loop stays alive until terminated by test harness)
-    if (argc > 3 && strcmp(argv[3], "--watch-badge") == 0) {
-        // Simple polling loop for badge label only (visual clarity in screenshots)
-        while (YES) {
-            NSAutoreleasePool *ip = [NSAutoreleasePool new];
-            LMAppearance ap = LMAppearanceCurrent();
-            NSString *desc = [NSString stringWithFormat:@"%s #%06X %s",
-                ap.dark ? "Dark" : "Light", ap.accent, ap.tinted ? "Tinted" : "Untinted"];
-            [surface setModeBadge:desc];
-            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-                                     beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
-            [ip drain];
-        }
-    } else {
-        [NSApp run];
-    }
+    // Use the real AppKit event loop so hover, field editing and keyboard
+    // navigation exercise exactly the controls visible in the captures.
+    [[NSNotificationCenter defaultCenter] addObserver:surface selector:@selector(updateBadge:)
+        name:LMAppearanceDidChangeNotification object:nil];
+    [surface updateBadge:nil];
+    [NSApp run];
 
     [win release];
     [lumen release];

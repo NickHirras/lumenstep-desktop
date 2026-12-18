@@ -57,9 +57,10 @@ export XDG_RUNTIME_DIR=\"\$RT\"
 trap \"kill \\\${pid:-} 2>/dev/null || true; rm -rf \$RT\" EXIT
 
 # Start showcase with NO appearance file (default untinted light)
-\"\$OUT/appearance_showcase\" \"\$OUT/Lumen.theme\" \"\$OUT/LumenHeader.bundle\" --watch-badge >\"\$OUT/showcase.log\" 2>&1 &
+\"\$OUT/appearance_showcase\" --watch-badge \"\$OUT/Lumen.theme\" \"\$OUT/LumenHeader.bundle\" >\"\$OUT/showcase.log\" 2>&1 &
 pid=\$!
 
+sleep .4
 win=\$(timeout 10 xdotool search --sync --onlyvisible --name \"Lumen Appearance Showcase\" | head -1)
 test -n \"\$win\"
 sleep 0.7
@@ -96,6 +97,16 @@ rm -f \"\$RT/lumen-appearance\"
 sleep 0.7
 capture 06-restored-default
 
+# Real pointer entry, a held press, cancellation outside, and field focus.
+xdotool mousemove --window \"\$win\" 400 137 sleep .2
+capture 07-hover
+xdotool mousedown 1 sleep .2
+capture 08-pressed
+xdotool mousemove --window \"\$win\" 530 137 sleep .1 mouseup 1 sleep .2
+capture 09-disabled
+xdotool mousemove --window \"\$win\" 705 137 sleep .1 click 1 sleep .2
+capture 10-focus
+
 montage \
     \"\$OUT/shots/01-light-default.png\" \
     \"\$OUT/shots/02-dark-cobalt-tinted.png\" \
@@ -125,6 +136,24 @@ assert l_lt2 > 0.65, f\"Expected bright light rose, got {l_lt2}\"
 assert l_dk3 < 0.35, f\"Expected dark yellow, got {l_dk3}\"
 assert abs(l_def - l_rst) < 0.03, f\"Expected restored ({l_rst}) to match default ({l_def})\"
 print(\"    Luminance assertions PASSED!\")
+# Sample interiors away from titles, corners, the caret and focus strokes.
+# The disabled button must not react, even with the pointer directly over it.
+def pixel(name, x, y):
+    return tuple(subprocess.check_output([\"convert\", f\"$OUT/shots/{name}.png\",
+        \"-crop\", f\"1x1+{x}+{y}\", \"-depth\", \"8\", \"rgb:-\"]))
+
+normal = \"06-restored-default\"
+idle = pixel(normal, 385, 147)
+hover = pixel(\"07-hover\", 385, 147)
+pressed = pixel(\"08-pressed\", 385, 147)
+assert all(a > b > c for a, b, c in zip(idle, hover, pressed)), (idle, hover, pressed)
+assert pixel(\"09-disabled\", 385, 147) == idle, \"press dragged outside left a stale wash\"
+assert pixel(\"09-disabled\", 499, 146) == pixel(normal, 499, 146), \"disabled hover\"
+focus = pixel(\"10-focus\", 706, 122)
+assert focus[2] - focus[0] > 100 and focus == pixel(\"10-focus\", 706, 123), \"field focus ring\"
+assert focus != pixel(normal, 706, 122), \"field never gained focus\"
+print(\"    Hover, press, drag cancellation, disabled and focus checks passed\")
+
 PY
 "
 

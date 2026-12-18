@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <AppKit/AppKit.h>
+#import <AppKit/NSSwitch.h>
 #import <GNUstepGUI/GSTheme.h>
 #import "../../kit/LumenKit.h"
 #include <stdio.h>
@@ -116,13 +117,13 @@ static void testPaletteContrastAndTint(void) {
                       inkCtrl, dark, tinted, accents[i]);
                 CHECK(inkWin >= 8.0, "ink/windowBg contrast %.2f (dark=%d tint=%d acc=%06x)",
                       inkWin, dark, tinted, accents[i]);
-                CHECK(mutedCtrl >= 4.0, "muted/controlBg contrast %.2f (dark=%d tint=%d acc=%06x)",
+                CHECK(mutedCtrl >= 4.5, "muted/controlBg contrast %.2f (dark=%d tint=%d acc=%06x)",
                       mutedCtrl, dark, tinted, accents[i]);
-                CHECK(whiteAcc >= 4.2, "white/accentFill contrast %.2f (dark=%d tint=%d acc=%06x)",
+                CHECK(whiteAcc >= 4.5, "white/accentFill contrast %.2f (dark=%d tint=%d acc=%06x)",
                       whiteAcc, dark, tinted, accents[i]);
-                CHECK(whitePressed >= 4.2, "white/accentPressed contrast %.2f (dark=%d tint=%d acc=%06x)",
+                CHECK(whitePressed >= 4.5, "white/accentPressed contrast %.2f (dark=%d tint=%d acc=%06x)",
                       whitePressed, dark, tinted, accents[i]);
-                CHECK(accTextCtrl >= 4.4, "accentText/controlBg contrast %.2f (dark=%d tint=%d acc=%06x)",
+                CHECK(accTextCtrl >= 4.5, "accentText/controlBg contrast %.2f (dark=%d tint=%d acc=%06x)",
                       accTextCtrl, dark, tinted, accents[i]);
                 CHECK(softInk >= 4.5, "ink/accentSoft contrast %.2f (dark=%d tint=%d acc=%06x)",
                       softInk, dark, tinted, accents[i]);
@@ -135,17 +136,16 @@ static void testPaletteContrastAndTint(void) {
     LMAppearance darkTinted = { YES, YES, 0x26a269 };
     LMPalette pu = LMPaletteForAppearance(darkUntinted);
     LMPalette pt = LMPaletteForAppearance(darkTinted);
-    CHECK(pu.windowBg != pt.windowBg && pu.controlBg != pt.controlBg,
-          "tinted dark shifts surfaces (untinted=%06x tinted=%06x)", pu.windowBg, pt.windowBg);
-    double h, s, l;
-    LMRgbToHsl(pt.sidebarBg, &h, &s, &l);
-    CHECK(h > 120.0 && h < 180.0 && l < 0.20, "emerald dark tint hue=%.1f l=%.2f", h, l);
+    CHECK(pu.windowBg != pt.windowBg && pu.controlBg == pt.controlBg && pu.canvas == pt.canvas,
+          "dark tint changes only window chrome and sidebar (untinted=%06x tinted=%06x)", pu.windowBg, pt.windowBg);
+    CHECK(pt.sidebarBg == LMMixHex(pu.sidebarBg, pt.accent, LMAccentTintDark), "dark sidebar tint");
 
     LMAppearance lightUntinted = { NO, NO, 0xe01b24 };
     LMAppearance lightTinted = { NO, YES, 0xe01b24 };
     LMPalette lpu = LMPaletteForAppearance(lightUntinted);
     LMPalette lpt = LMPaletteForAppearance(lightTinted);
-    CHECK(lpu.sidebarBg != lpt.sidebarBg, "tinted light shifts sidebar");
+    CHECK(lpt.sidebarBg == LMMixHex(lpu.sidebarBg, lpt.accent, LMAccentTintLight) &&
+          lpu.controlBg == lpt.controlBg && lpu.canvas == lpt.canvas, "light tint leaves work surfaces unchanged");
 }
 
 static void testHardcodedColorAdaptation(void) {
@@ -366,6 +366,52 @@ static void testSearchGlyph(void) {
     CHECK([glass size].width <= 16, "search icon fits its 16-point column");
 }
 
+@interface SwitchProbe : NSObject {
+@public
+    NSUInteger actions;
+}
+@end
+@implementation SwitchProbe
+- (void)toggle:(id)sender { actions++; }
+@end
+
+static void testControlStates(NSWindow *win, NSButton *primary, NSButton *check) {
+    CHECK([[primary keyEquivalent] isEqual:@"\r"] && ![primary image], "Return works without legacy artwork");
+    CHECK([[primary cell] cellSize].height >= LMSizeTarget, "button intrinsic height");
+    CHECK([[check image] size].width == LMSizeChoiceMark, "checkbox mark width");
+    CHECK([[GSTheme theme] menuItemHeight] >= LMSizeTarget, "menu item target");
+    [check setAllowsMixedState:YES];
+    [check setState:NSMixedState];
+    [check performClick:nil];
+    CHECK([check state] == NSOnState, "mixed checks all");
+    [check performClick:nil];
+    CHECK([check state] == NSOffState, "checked toggles off");
+    [check performClick:nil];
+    CHECK([check state] == NSOnState, "mixed is never entered by toggling");
+
+    SwitchProbe *probe = [[[SwitchProbe alloc] init] autorelease];
+    NSSwitch *toggle = [[[NSSwitch alloc] initWithFrame:NSMakeRect(10,70,48,LMSizeTarget)] autorelease];
+    [toggle setEnabled:YES];
+    [toggle setTarget:probe];
+    [toggle setAction:@selector(toggle:)];
+    [[win contentView] addSubview:toggle];
+    CHECK([win makeFirstResponder:toggle] && [toggle isAccessibilityFocused], "switch accepts keyboard focus");
+    for (int repeat = 0; repeat <= 1; repeat++) {
+        [NSApp sendEvent:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0
+            timestamp:0 windowNumber:[win windowNumber] context:nil characters:@" "
+            charactersIgnoringModifiers:@" " isARepeat:repeat keyCode:0]];
+    }
+    CHECK([toggle state] == NSOnState && probe->actions == 1, "Space toggles once");
+    CHECK([[toggle accessibilityValue] isEqual:@"1"], "switch announces enabled state");
+    CHECK([toggle accessibilityPerformPress] && [toggle state] == NSOffState && probe->actions == 2,
+          "assistive press uses target/action");
+    [toggle setEnabled:NO];
+    CHECK(![toggle accessibilityPerformPress] && [toggle state] == NSOffState && probe->actions == 2,
+          "disabled switch cannot be activated");
+    [win makeFirstResponder:nil];
+    [toggle removeFromSuperview];
+}
+
 static void testLiveThemeWatcher(const char *themePath) {
     char tmpDir[] = "/tmp/lumen-appearance-test-XXXXXX";
     CHECK(mkdtemp(tmpDir) != NULL, "mkdtemp");
@@ -420,6 +466,8 @@ static void testLiveThemeWatcher(const char *themePath) {
     unsigned int darkSel = colorToHex([NSColor selectedControlColor]);
     CHECK(LMLuminance(darkWin) < 0.05, "dark windowBackgroundColor=0x%06x", darkWin);
     CHECK(LMContrastRatio(darkText, darkWin) >= 9.0, "dark text contrast %.2f", LMContrastRatio(darkText, darkWin));
+    CHECK(colorToHex([NSColor textBackgroundColor]) == LMPaletteDarkCanvas, "canvas is untinted");
+    CHECK(colorToHex([NSColor selectedMenuItemTextColor]) == LMPaletteDarkInk, "menu highlight keeps ink");
     CHECK(darkSel == 0x3465d8, "dark selectedControlColor=0x%06x", darkSel);
 
     // 3. Atomic write -> live light emerald untinted
@@ -449,6 +497,7 @@ static void testLiveThemeWatcher(const char *themePath) {
     CHECK(!LMIsDark() && !LMIsTinted() && LMAccentHex() == 0x4263eb, "unlink restores default untinted light");
 
     // 6. Native search icon and modal alerts
+    testControlStates(win, primary, check);
     testSearchGlyph();
     testTextEditing(win);
     testModalAlertFollowsAppearance(tmpDir);
