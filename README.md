@@ -293,9 +293,9 @@ Run `./lumen screenshots` with Podman, Python 3, curl, tar and sha256sum install
 
 ## GNUstep Wayland backend
 
-The [backend patch](wayland/backend.patch) builds against GNUstep Back 0.32.0. It handles keyboard focus independently of pointer location, translates XKB symbols into AppKit characters, requests compositor decorations and publishes each window’s menu through KDE AppMenu. The [pasteboard integration](wayland/WaylandPasteboard.m) runs in the native session’s own `gpbs` process.
+The [backend patch](wayland/backend.patch) builds against GNUstep Back 0.32.0. It handles keyboard focus independently of pointer location, translates XKB symbols into AppKit characters, requests compositor decorations and publishes each window’s menu through KDE AppMenu. The [pasteboard integration](wayland/WaylandPasteboard.m) runs in the native session’s own `gpbs` process. The [scroll patch](wayland/scroll.patch) binds `wl_seat` version 8 where available and turns each pointer frame into one AppKit scroll event: a wheel counts `axis_value120`, then `axis_discrete`, then 15 axis units per detent, once, and a touchpad keeps its fractional deltas. Events keep the source, unrounded detents or surface units and per-axis stop for controls that ask. Windows that opt in with `lumenAcceptsScrollMomentum` also receive the HIG flick decay, cancelled by any new scroll, press, key, focus change or leave, and disabled when the `LumenReduceMotion` default is set. Other windows, `GSMouseScrollMultiplier` and Ctrl+scroll behave as before.
 
-Use `./lumen desktop-test` for the LumenStep integration test. The independent `./lumen wayland-test` runs [the gallery under Weston](docs/screenshots/wayland.png) with `DISPLAY` unset for the client. Weston uses Xvfb for a virtual monitor, pointer and keyboard. No host display socket is mounted for either test.
+Use `./lumen desktop-test` for the LumenStep integration test. The independent `./lumen wayland-test` first replays wheel, touchpad, flick and cancellation frames through the compiled backend, then runs [the gallery under Weston](docs/screenshots/wayland.png) with `DISPLAY` unset for the client. It also sends real wheel clicks through Weston to a probe window. Weston uses Xvfb for a virtual monitor, pointer and keyboard. No host display socket is mounted for either test.
 
 ### Native drag and drop
 

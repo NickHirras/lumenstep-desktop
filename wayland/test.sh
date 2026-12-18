@@ -13,6 +13,7 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
     gcc $(gnustep-config --objc-flags) -ITools /tests/test-pasteboard.m -o /tmp/test-pasteboard \
         $(gnustep-config --gui-libs) -lwayland-client
     /tmp/test-pasteboard
+    gcc $(gnustep-config --objc-flags) -std=gnu11 /tests/scroll-live.m -o /tmp/scroll-live $(gnustep-config --gui-libs)
 )
 weston --backend=x11 --renderer=pixman --width=1440 --height=960 \
     --socket="$WAYLAND_DISPLAY" --idle-time=0 --no-config >/out/weston.log 2>&1 &
@@ -23,6 +24,19 @@ for i in {1..100}; do
     kill -0 "$server" || { tail /out/weston.log; exit 1; }
     sleep .05
 done
+# A real wheel through Weston: one event per notch, counted once, whatever the
+# compositor's axis calibration. Weston omits axis_source and sends discrete steps.
+env -u DISPLAY WAYLAND_DEBUG=client /tmp/scroll-live -GSBackend libgnustep-wayland -GSSuppressAppIcon YES \
+    >/out/scroll-live.log 2>/out/scroll-live.err &
+probe=$!
+for i in {1..100}; do grep -q '^ready' /out/scroll-live.log && break; kill -0 "$probe"; sleep .1; done
+sleep 1
+xdotool mousemove 700 500 sleep .3 click 5 sleep .2 click 5 sleep .2 click 4 sleep .2 click --repeat 4 --delay 3 5 sleep .5
+kill "$probe"
+grep -c '^scroll ' /out/scroll-live.log | grep -qx 7
+grep -q 'axis_discrete' /out/scroll-live.err
+[[ $(grep -c '^scroll dx=0 dy=-1 wheel=1 source=1 detents=-1$' /out/scroll-live.log) == 6 ]]
+[[ $(grep -c '^scroll dx=0 dy=1 wheel=1 source=1 detents=1$' /out/scroll-live.log) == 1 ]]
 env -u DISPLAY WAYLAND_DEBUG=client LUMEN_TEST=1 /work/build/Gallery.app/Gallery \
     -GSBackend libgnustep-wayland -GSSuppressAppIcon YES >/out/client.log 2>&1 &
 client=$!
