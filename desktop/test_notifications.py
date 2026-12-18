@@ -98,6 +98,80 @@ class Policy(unittest.TestCase):
                 other.set_preference('dnd', 'true')
 
 
+class InboxPolicy(unittest.TestCase):
+    """The native adapter shares grouping, cooldown, expiry and delivery modes."""
+    def setUp(self):
+        from mail_alerts import MailAlerts
+        self.store = Store()
+        self.store.hide = unittest.mock.Mock()
+        self.store.present = unittest.mock.Mock(return_value=True)
+        self.mail = MailAlerts(self.store)
+
+    def page(self, count, account='gallery', thread='proof'):
+        return account, [dict(id=str(i), unread=True, title='Print proof', thread=thread)
+                         for i in reversed(range(count))]
+
+    def test_burst_silence_and_reconnect(self):
+        with patch('notifications.time.monotonic', return_value=0) as clock:
+            self.mail.update({'a': self.page(1)})
+            self.assertFalse(self.store.entries)
+            for i in range(12):
+                clock.return_value = 2*i
+                self.mail.update({'a': self.page(i+2)})
+            self.assertEqual(len(self.store.entries), 12)
+            self.assertEqual(self.store.counts(), (0, 1))
+            self.mail.update({'a': ('gallery', None)})
+            clock.return_value = 135
+            self.mail.update({'a': self.page(14)})
+            self.store.present.assert_called_once()
+            clock.return_value = 256
+            self.mail.update({'a': self.page(15)})
+            self.assertEqual(self.store.present.call_count, 2)
+            self.mail.update({})
+            self.assertFalse(self.store.entries)
+            self.store.hide.assert_called_once()
+
+    def test_bad_page_preserves_last_good_cursor(self):
+        self.mail.update({'a': self.page(1)})
+        self.mail.update({'a': ('gallery', [{'id': '1', 'unread': True}])})
+        self.assertFalse(self.store.entries)
+        self.mail.update({'a': self.page(2)})
+        self.assertEqual([e.mail_target for e in self.store.entries.values()], [('a', '1')])
+
+    def test_account_replacement_and_snapshot(self):
+        self.store.dnd = True
+        self.mail.update({'a': self.page(0), 'b': self.page(0)})
+        self.mail.update({'a': self.page(1), 'b': self.page(1)})
+        self.assertEqual(self.store.counts(), (0, 2))
+        self.store.present.assert_not_called()
+        snapshot = list(self.store.entries.values())
+        self.store.dnd = False
+        self.mail.update({'a': self.page(2, thread='other'), 'b': self.page(1)})
+        self.assertEqual(self.store.counts(), (0, 3))
+        for e in snapshot:
+            self.store.close(e)
+        latest, = self.store.entries.values()
+        self.assertEqual(latest.mail_target, ('a', '1'))
+        self.mail.update({'a': self.page(2, account='studio')})
+        self.assertFalse(self.store.live(latest))
+        self.assertFalse(self.store.entries)
+
+    def test_delivery_and_bounds(self):
+        from notifications import MAIL
+        for i in range(205):
+            self.mail.update({'a': self.page(i)})
+        self.assertEqual(len(self.store.entries), 200)
+        self.store.set_preference(MAIL, 'off')
+        self.mail.update({'a': self.page(206)})
+        self.store.set_preference(MAIL, 'panel')
+        self.mail.update({'a': self.page(206)})
+        self.assertEqual(list(self.store.entries.values())[-1].mail_target, ('a', '203'))
+        # An untrusted bus sender using Mail's ID cannot invoke private actions.
+        ident = self.store.notify(':1.2', 'Mail', 0, '', 'copy', '', ['default', 'Open'],
+                                  {'desktop-entry': MAIL}, -1)
+        self.assertFalse(self.store.entries[ident].mail_target)
+
+
 def wait(check, timeout=5):
     end = time.monotonic() + timeout
     while time.monotonic() < end:

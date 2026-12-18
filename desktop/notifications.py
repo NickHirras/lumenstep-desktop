@@ -26,6 +26,7 @@ POLICY = TOKENS['notification']
 NAME = 'org.freedesktop.Notifications'
 PATH = '/org/freedesktop/Notifications'
 UNKNOWN = 'unidentified'
+MAIL = 'org.lumenstep.mail'
 MODES = ('panel', 'history', 'off')
 MAX_SENDER = 256
 MAX_PERSISTENT = 512
@@ -69,7 +70,7 @@ def clean(text, limit=256):
 @dataclass
 class Entry:
     id: int
-    owner: str
+    owner: str | None
     source: str
     name: str
     summary: str
@@ -83,6 +84,7 @@ class Entry:
     resident: bool
     transient: bool
     timer: int = 0
+    mail_target: tuple = ()
 
     @property
     def section(self):
@@ -90,6 +92,8 @@ class Entry:
 
     @property
     def group(self):
+        if self.mail_target:
+            return (None, *self.stable[:3])
         return (self.owner if self.source == UNKNOWN else self.source, *self.stable[:3])
 
 
@@ -112,7 +116,10 @@ class Store:
                 self.chime = data.get('chime') is not False
                 self.dnd = data.get('dnd') is True
                 for key, mode in list(data['modes'].items())[:MAX_SOURCES]:
-                    if mode in MODES and (info := desktop_info(key)):
+                    if key == MAIL and mode in MODES:
+                        self.names[key] = 'Mail'
+                        self.modes[key] = mode
+                    elif mode in MODES and (info := desktop_info(key)):
                         self.names[key] = clean(info.get_display_name(), 64)
                         self.modes[key] = mode
                     elif key == UNKNOWN and mode in MODES:
@@ -193,11 +200,7 @@ class Store:
             ident = previous.id
             self._remove(previous)
         else:
-            while True:
-                self.serial = self.serial % 0xffffffff + 1
-                if self.serial not in self.entries:
-                    ident = self.serial
-                    break
+            ident = self.next_id()
         if mode == 'off':
             self.signal(owner, 'NotificationClosed', '(uu)', ident, 4)
             self.changed()
@@ -209,18 +212,42 @@ class Store:
         entry = Entry(ident, owner, source, name, clean(summary, 512), body[:8192], commands,
                       datetime.now(), stable, attention, quiet or bool(previous and previous.seen),
                       persistent, resident, hints.get('transient', False))
-        self.entries[ident] = entry
+        self.insert(entry, hints, timeout, mode, not previous and not quiet and 'value' not in hints)
+        return ident
+
+    def next_id(self):
+        while True:
+            self.serial = self.serial % 0xffffffff + 1
+            if self.serial not in self.entries:
+                return self.serial
+
+    def mail_arrival(self, source, account, row):
+        # The internal action is never selected by a bus name, hint or desktop ID.
+        mode = self.modes.get(MAIL, 'panel')
+        target = (source, row['id'])
+        if mode == 'off' or any(e.mail_target == target for e in self.entries.values()):
+            return
+        self.names[MAIL] = 'Mail'
+        stable = (source, 'conversation', row.get('thread') or '', row['id'])
+        sender = clean(row.get('subtitle') or '', 200)
+        entry = Entry(self.next_id(), None, MAIL, 'Mail', clean(row['title'], 240),
+                      ' · '.join(filter(None, (clean(account, 160), sender))),
+                      {'default': 'Open in Mail'}, datetime.now(), stable,
+                      False, False, False, False, False, mail_target=target)
+        self.insert(entry, {'category': 'email.arrived'}, -1, mode, True)
+
+    def insert(self, entry, hints, timeout, mode, announce):
+        self.entries[entry.id] = entry
         if timeout > 0:
             entry.timer = GLib.timeout_add(timeout, self.expire, entry)
-        elif timeout < 0 and entry.transient and not persistent:
+        elif timeout < 0 and entry.transient and not entry.persistent:
             entry.timer = GLib.timeout_add(TOKENS['time']['notification'], self.expire, entry)
         ordinary = [e for e in self.entries.values() if not e.persistent]
         if len(ordinary) > POLICY['historyEntries']:
             self.close(next((e for e in ordinary if e.seen), ordinary[0]), 1)
         self.changed()
-        if not previous and not quiet and 'value' not in hints and self.live(entry):
+        if announce and self.live(entry):
             self.offer(entry, hints, mode)
-        return ident
 
     def offer(self, entry, hints, mode):
         now = time.monotonic()
@@ -280,7 +307,7 @@ class Store:
         return False
 
     def signal(self, owner, event, signature, *args):
-        if self.owned:
+        if self.owned and owner is not None:
             self.bus.emit_signal(owner, PATH, NAME, event, GLib.Variant(signature, args))
 
     def start(self, bus):

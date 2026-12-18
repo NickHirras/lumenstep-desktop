@@ -125,6 +125,11 @@ class Notifications(Store):
         self.theme = None
         desktop.global_menu.borrowed_focus = lambda: self.history or self.panel_focus
         self.start(desktop.global_menu.bus)
+        if personal and os.getenv('LUMEN_INSTALLED') and Path('/usr/lib/lumenstep/work/mail/start').is_file():
+            from mail_alerts import MailAlerts
+            self.mail = MailAlerts(self)
+            self.mail.poll()
+            GLib.timeout_add_seconds(1, self.mail.poll)
         self.monitors = []
         for directory in {self.runtime, out}:
             try:
@@ -239,7 +244,26 @@ class Notifications(Store):
                  else view.cue.get_allocated_width())
         return min(POLICY['cueMax'], width - 2*GAP)
 
+    def activate(self, entry, key):
+        if not entry.mail_target:
+            return super().activate(entry, key)
+        if not self.live(entry) or key != 'default':
+            return False
+        from mail_alerts import open_message
+        try:
+            open_message(self.runtime, entry.mail_target)
+            self.desktop.open('Mail')
+        except OSError:
+            self.desktop.settings.error('Could not open Mail. Try again.')
+            return False
+        entry.seen = True
+        self.changed()
+        return True
+
     def present(self, entry, hints):
+        active = self.desktop.global_menu.current
+        if entry.mail_target and active and active[1] == 'Mail':
+            return False
         if self.quiet() or self.cue:
             return False
         monitor = self.monitor()
@@ -391,6 +415,9 @@ class History:
         w = self.window = Gtk.Window()
         w.set_title('Notifications')
         w.set_name('history')
+        visual = w.get_screen().get_rgba_visual()
+        if visual:
+            w.set_visual(visual)
         Layer.init_for_window(w)
         Layer.set_namespace(w, 'lumenstep-notifications')
         Layer.set_monitor(w, monitor)
@@ -403,7 +430,7 @@ class History:
         w.set_size_request(min(POLICY['listWidth'], monitor.get_geometry().width-2*GAP), -1)
         w.connect('key-press-event', self.key)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP)
-        root.set_border_width(12)
+        root.set_name('history-card')
         w.add(root)
         self.css = Gtk.CssProvider()
         self.style()
@@ -466,7 +493,8 @@ class History:
         palette = self.store.desktop.settings.appearance.effective_palette()
         p = {k: '#%02x%02x%02x' % v for k, v in palette.items() if isinstance(v, tuple) and len(v) == 3}
         self.css.load_from_data(f"""
-          #history {{ background: {p['window_bg']}; color: {p['fg_primary']};
+          #history {{ background: transparent; }}
+          #history-card {{ background: {p['window_bg']}; color: {p['fg_primary']};
             border: 1px solid {p['card_border']}; border-radius: 12px; padding: 12px; }}
           #history label, #history image {{ color: {p['fg_primary']}; font-size: 14px; }}
           #history label.heading {{ font-weight: 600; font-size: 18px; }}
@@ -484,7 +512,7 @@ class History:
 
     def settings(self):
         self.store.hide()
-        self.store.desktop.settings.show(12)
+        self.store.desktop.settings.show('notifications')
 
     def set_dnd(self, switch):
         if switch.get_active() == self.store.dnd:
@@ -660,6 +688,8 @@ class Group:
         name = e.actions[key] or ('Open' if key == 'default' else 'Review')
         command = button(name, lambda: self.invoke(e, key))
         command.get_style_context().add_class('action')
+        command.get_child().set_max_width_chars(22)
+        command.set_tooltip_text(name)
         command.set_size_request(96, -1)
         command.notification_entry = e
         box.add(command)

@@ -12,9 +12,9 @@ Choose an attachment to save it to Downloads, or use **Message → Save Attachme
 
 ## New mail
 
-In a personal login, press **Super+N** or click the bell beside the clock. New replies with the same conversation reference share one row per inbox. Choose a row and press Right to see the participants, Left to collapse, Return to open the newest message or Delete to dismiss the group. None of these actions marks messages read or deletes them. **Show new activity** refreshes the open list. **Do Not Disturb** silences the panel cue while keeping history.
+In a personal login, press **Super+N** or click the bell beside the clock. New replies with the same conversation reference share one row per inbox. Choose a row and press Right to see the participants, Left to collapse, Return to open the newest message or Delete to dismiss the newest notification. None of these actions marks messages read or deletes them. **Show new activity** refreshes the open list. **Do Not Disturb** silences the panel cue while keeping history.
 
-The shell checks the newest 50 headers in each enabled inbox about once a minute and after account updates, even with Mail closed. The first page establishes a baseline. A burst larger than a page or a mailbox reset can leave no matching message, in which case the next page becomes the new baseline without an alert. Only the app name and a generic cue appear on the panel. History keeps up to 200 entries in session memory and resets when the shell restarts.
+The shell checks the newest 50 headers in each enabled inbox about once a minute and after account updates, even with Mail closed. The first page establishes a baseline. A burst larger than a page or a mailbox reset can leave no matching message, in which case the next page becomes the new baseline without an alert. Only the app name and a generic cue appear on the panel. The shared [notification center](../docs/notifications.md) keeps up to 200 ordinary entries in session memory and resets when the shell restarts. Change Mail delivery under **System Settings → Notifications**.
 
 ## Drafts and delivery
 

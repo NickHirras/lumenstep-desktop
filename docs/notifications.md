@@ -7,6 +7,8 @@ Click the bell next to the clock or press **Super+N**. Press **Escape** or **Sup
 - Press **Ctrl+F** to search retained text. Filter by application or choose **Show new activity** to include arrivals since opening the list. **Mark all seen** applies to the open snapshot. **Clear earlier** leaves unresolved warnings and new arrivals alone.
 - **Do Not Disturb** silences cues. In **System Settings → Notifications**, choose **Panel and history**, **History only** or **Off** for each source. Off drops future deliveries. Preferences are saved in personal sessions. History lives only in shell memory and is lost when the shell exits.
 
+Mail groups new unread arrivals by inbox and conversation. **Open in Mail** takes you to the newest message in a group. Expand the group to open an older message. Signing in establishes a starting point so old unread mail stays quiet. Removing an account clears its alerts.
+
 ## Application delivery
 
 Use [freedesktop notifications](https://specifications.freedesktop.org/notification/latest/protocol.html). Check capabilities and keep the task and recovery path available in your app. If another server already owns delivery, its own presentation and history apply. LumenStep does not observe its messages.
