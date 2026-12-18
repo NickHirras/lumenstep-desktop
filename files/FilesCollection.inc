@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The active column, list and grid all expose the same ordered model.
+- (LMCollectionLayout)collectionLayout
+{
+    FilesTab *t = [self activeTab];
+    CGFloat w = [self bodyWidth], top = [self contentTop];
+    if (t->viewMode == ViewColumns) {
+        NSUInteger column = [[self columnPaths] indexOfObject:[self currentPath]];
+        CGFloat width = [self columnWidth];
+        return (LMCollectionLayout){{[self navigationWidth] + 6 + column * width - t->columnScrollX,
+            top + 32 - [self columnOffsetForPath:[self currentPath]]}, {width,34}, {width-13,31},1,[items count]};
+    }
+    if (t->viewMode == ViewList)
+        return (LMCollectionLayout){{[self navigationWidth]+10,top+37-t->scrollOffset},{w,43},{w-20,41},1,[items count]};
+    NSUInteger cols = [self columns];
+    CGFloat cell = (w - 22) / cols;
+    return (LMCollectionLayout){{[self navigationWidth]+11,top+15-t->scrollOffset},{cell,124},{cell-5,116},cols,[items count]};
+}
+
+- (NSRect)itemRect:(NSUInteger)i { return LMCollectionRect([self collectionLayout],i); }
+
+- (NSString *)accessibilityLabel
+{
+    FilesTab *tab = [self activeTab];
+    NSString *sort = tab->sortKey == SortByName ? @"name" : tab->sortKey == SortByKind ? @"kind" : @"date";
+    return [NSString stringWithFormat:@"%@, %lu items, sorted by %@ %@%@",
+        displayPathName([self currentPath]),(unsigned long)[items count],sort,
+        tab->sortAscending ? @"ascending" : @"descending",
+        statusMessage ? [@", " stringByAppendingString:statusMessage] : @""];
+}
+- (NSArray *)lumenAccessibilityItemIDs { return [collection keys]; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i
+{
+    if (i >= [items count]) return nil;
+    FSNode *node = [items objectAtIndex:i];
+    return [NSString stringWithFormat:@"%@, %@%@",displayNodeName(node),kind(node),
+        [self isPathCut:[node path]] ? @", pending move" : @""];
+}
+- (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i
+{
+    CGFloat top = [self contentTop] + ([self activeTab]->viewMode == ViewGrid ? 1 : 32);
+    return NSIntersectionRect([self itemRect:i],NSMakeRect([self navigationWidth],top,[self bodyWidth],NSHeight([self bounds])-top-Footer));
+}
+- (NSIndexSet *)lumenAccessibilitySelection { return [collection indexes]; }
+- (NSUInteger)lumenAccessibilityFocusIndex { return [collection focusIndex]; }
+- (BOOL)lumenAccessibilityAllowsMultipleSelection { return YES; }
+- (BOOL)lumenAccessibilityIsGrid { return [self activeTab]->viewMode == ViewGrid; }
+- (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes
+{
+    if ([LMReview activeIn:[self window]] || ![collection setIndexes:indexes]) return NO;
+    [self syncSelection];
+    if ([indexes count]) [self revealFocus];
+    return YES;
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i
+{
+    if ([LMReview activeIn:[self window]] || i >= [items count] ||
+        ![[self window] makeFirstResponder:self] || ![collection focusIndex:i]) return NO;
+    [self revealFocus];
+    return YES;
+}
+- (BOOL)lumenAccessibilityActivateAtIndex:(NSUInteger)i
+{
+    if (![self lumenAccessibilityFocusAtIndex:i]) return NO;
+    [self select:[items objectAtIndex:i]];
+    [self openSelected:self];
+    return YES;
+}
+- (void)revealFocus
+{
+    [self ensureColumnVisible];
+    NSUInteger index = [collection focusIndex];
+    if (index < [items count]) [self scrollSelectionIntoView:index];
+    [self collectionChanged];
+}
+
+- (BOOL)moveFocusForKey:(unichar)c modifiers:(NSUInteger)mods
+{
+    BOOL control = (mods & (NSCommandKeyMask|NSControlKeyMask)) != 0;
+    BOOL extend = (mods & NSShiftKeyMask) != 0;
+    if (control && extend && (c == NSUpArrowFunctionKey || c == NSDownArrowFunctionKey)) {
+        [self shiftFavorite:[self currentPath] by:c == NSUpArrowFunctionKey ? -1 : 1];
+        return YES;
+    }
+    if ((mods & NSAlternateKeyMask) && !control) {
+        if (c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey) {
+            [self step:c == NSLeftArrowFunctionKey ? -1 : 1];
+            return YES;
+        }
+        if (c == NSUpArrowFunctionKey) { [self goUp:self]; return YES; }
+    }
+    if (control && c == ' ') {
+        [self selectNodeAtIndex:[collection focusIndex] extend:NO toggle:YES];
+        return YES;
+    }
+    BOOL horizontal = c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey;
+    if (!horizontal && c != NSDownArrowFunctionKey && c != NSUpArrowFunctionKey &&
+        c != NSHomeFunctionKey && c != NSEndFunctionKey) return NO;
+    if (horizontal && ![self lumenAccessibilityIsGrid] && !control) return NO;
+    NSUInteger i = LMCollectionMove([self collectionLayout],[collection focusIndex],c);
+    if (i != NSNotFound) {
+        if (control && !extend) [collection focusIndex:i];
+        else [self selectNodeAtIndex:i extend:extend toggle:NO];
+        [self revealFocus];
+    }
+    return YES;
+}

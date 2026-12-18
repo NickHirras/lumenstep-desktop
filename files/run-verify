@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 image=${LUMEN_DESKTOP_IMAGE:-localhost/lumen-desktop:latest}
-mkdir -p build/files/{native-verify,persist-verify,drag-out}
+mkdir -p build/files/{native-verify,workflow,persist-verify,drag-out}
 
 podman run --rm --network=none \
   -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/build/files:/work/build/files" \
@@ -44,6 +44,9 @@ run_native() {
 
 echo "==> Running native Files + feature verification"
 run_native files/verify-native.sh build/files/native-verify
+
+echo "==> Running clipboard, collision, retry, Undo and Open Beside verification"
+run_native files/verify-workflow.sh build/files/workflow
 
 echo "==> Running LUMEN_PERSONAL persistence verification"
 run_native files/verify-persist.sh build/files/persist-verify -e LUMEN_PERSONAL=1 -e GSETTINGS_BACKEND=keyfile

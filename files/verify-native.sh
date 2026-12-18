@@ -72,6 +72,11 @@ native_launch() {
 test -z "${DISPLAY:-}"
 test ! -x /usr/bin/Xwayland
 
+menu_heading() {
+    local x=$1
+    if [[ ${LUMEN_SHELL_UI:-} == appkit ]]; then x=$2; fi
+    click "$x" 18
+}
 # --- Part 1: Exact existing desktop/files-native-test ---
 source /desktop/files-native-test
 if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi
@@ -248,17 +253,26 @@ click 530 288   # Select Fieldwork folder (row 0)
 sleep .25
 wtype -M ctrl -k d -m ctrl  # Pin to Favorites
 sleep .35
-grep -Fq 'FilesPin: pinned Fieldwork (count=1)' /out/Files.log
+grep -Fq 'FilesPin: pinned Fieldwork (count=5)' /out/Files.log
 click 320 279   # Studio
 sleep .25
 point 1599 999
 grim /out/verify-pinned-sidebar.png
-click 320 541   # Click Pinned Fieldwork in sidebar
+click 320 421   # Click Pinned Fieldwork in sidebar
 sleep .3
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
-click 413 541   # Click unpin x on Fieldwork
+wtype -M ctrl -M shift -k Up -m shift -m ctrl
+sleep .35
+grep -Fq 'FilesFavorite: moved Fieldwork to 4' /out/Files.log
+drag 320 386 320 434 verify-favorite-drag
+grep -Fq 'FilesFavorite: moved Fieldwork to 5' /out/Files.log
+rclick 320 421
+grim /out/verify-favorite-menu.png
+wtype -k Escape
+sleep .25
+wtype -M ctrl -k d -m ctrl  # Remove the current folder from Favorites
 sleep .3
-grep -Fq 'FilesPin: unpinned Fieldwork (count=0)' /out/Files.log
+grep -Fq 'FilesPin: unpinned Fieldwork (count=4)' /out/Files.log
 
 # 2g. Functional Drag & Drop:
 #   (i) Drag file onto sidebar folder (Project Brief.md -> Notes)
@@ -283,9 +297,9 @@ test ! -f '/tmp/Studio/Launch Checklist.txt'
 
 click 320 310   # Projects
 sleep .25
-drag 530 288 320 541  # Fieldwork folder -> Sidebar Pinned drop zone
+drag 530 288 320 413  # Fieldwork folder -> Favorites insertion area
 sleep .35
-grep -Fq 'FilesPin: pinned Fieldwork (count=1)' /out/Files.log
+grep -Fq 'FilesPin: pinned Fieldwork (count=5)' /out/Files.log
 
 click 320 279   # Studio
 sleep .25
@@ -440,6 +454,8 @@ sleep .35
 test -f '/tmp/Studio/Sketches/Afterglow.png'
 wtype -M ctrl -k v -m ctrl
 sleep .35
+wtype -k Return  # Keep Both at the collision review
+sleep .5
 test -f '/tmp/Studio/Sketches/Afterglow copy.png'
 wtype -M ctrl -M shift -k d -m shift -m ctrl
 sleep .35
@@ -459,7 +475,7 @@ test -f '/tmp/Studio/Sketches/Study.png'
 wtype -M ctrl -k x -m ctrl
 sleep .25
 grep -Fq 'FilesClipboard: cut 1 (Study.png)' /out/Files.log
-click 540 465   # Archive (Locations section)
+click 540 504   # Archive (Locations section)
 sleep .3
 wtype -M ctrl -k v -m ctrl
 sleep .35
@@ -482,7 +498,7 @@ grim /out/verify-multiselect.png
 # Move both selected items to Trash with Delete key
 wtype -k Delete
 sleep .4
-grep -Fq 'FilesTrash: 2' /out/Files.log
+grep -Fq 'FilesActivity: Trash   ·   2 complete' /out/Files.log
 test ! -f '/tmp/Studio/Sketches/Afterglow.png'
 test ! -f '/tmp/Studio/Sketches/Afterglow copy.png'
 
@@ -509,13 +525,13 @@ grim /out/verify-context-menu.png
 wtype -k Escape
 sleep .3
 
-# 2j. Up-navigation UX: Ctrl+Up and Backspace go up and select the exited folder so Return re-enters it
+# 2j. Up-navigation UX: Backspace go up and select the exited folder so Return re-enters it
 click 540 310   # Projects (shifted +220px right)
 sleep .3
 dblclick 750 288  # Enter Fieldwork
 sleep .3
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
-wtype -M ctrl -k Up -m ctrl  # Ctrl+Up -> Projects with Fieldwork selected
+wtype -k BackSpace  # Backspace -> Projects with Fieldwork selected
 sleep .3
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Projects, 1 items'
 wtype -k Return  # Pressing Return re-enters the selected Fieldwork folder
@@ -527,12 +543,12 @@ grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Projects, 
 wtype -k Return  # Re-enter Fieldwork again
 sleep .3
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
-wtype -M ctrl -k Up -m ctrl  # -> Projects
+wtype -k BackSpace  # -> Projects
 sleep .25
-wtype -M ctrl -k Up -m ctrl  # -> Studio (navigationRoot)
+wtype -k BackSpace  # -> Studio (navigationRoot)
 sleep .25
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Studio,'
-wtype -M ctrl -k Up -m ctrl  # Already at navigationRoot -> no-op
+wtype -k BackSpace  # Already at navigationRoot -> no-op
 sleep .25
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Studio,'
 

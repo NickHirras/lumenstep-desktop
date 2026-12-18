@@ -7,25 +7,34 @@ case "$mode" in
     test|live) ;;
     *) echo "Usage: files/run [test|live]" >&2; exit 2 ;;
 esac
-if ! podman image exists localhost/lumen-dev; then
+if [[ -z ${LUMEN_FILES_IMAGE:-} ]] && ! podman image exists localhost/lumen-dev; then
     podman build -t localhost/lumen-dev .
 fi
-image=localhost/lumen-files
-podman build -q -f files/Containerfile -t "$image" . >/dev/null
+image=${LUMEN_FILES_IMAGE:-localhost/lumen-files}
+if [[ -z ${LUMEN_FILES_IMAGE:-} ]]; then
+    podman build -q -f files/Containerfile -t "$image" . >/dev/null
+fi
 if [[ ! -f build/Lumen.theme/Lumen ]]; then ./lumen build; fi
 mkdir -p build/files
 python3 pikopixel/afterglow.py build/files/Afterglow.png
 binary=build/files/FilesDemo.bundle/FilesDemo
-if [[ ! -f "$binary" || files/FilesDemo.m -nt "$binary" || files/Drive.inc -nt "$binary" || files/FilesTypes.inc -nt "$binary" || files/FilesMedia.inc -nt "$binary" || files/FilesQuickLook.inc -nt "$binary" || files/FilesMarkdown.inc -nt "$binary" || kit/LumenIcons.h -nt "$binary" || kit/LumenTokens.h -nt "$binary" || kit/LumenKit.h -nt "$binary" || files/compile -nt "$binary" ]]; then
-    podman run --rm --network=none -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" \
-        -v "$PWD/build/files:/work/build/files" "$image" bash files/compile
-fi
+for source in files/FilesDemo.m files/*.inc files/compile kit/*.h kit/*.inc; do
+    if [[ ! -f "$binary" || $source -nt "$binary" ]]; then
+        podman run --rm --network=none -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" \
+            -v "$PWD/build/files:/work/build/files" "$image" bash files/compile
+        break
+    fi
+done
 opts=(--rm --init --network=none -e HOME=/tmp -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
       -v "$PWD/build/files/FilesDemo.bundle:/opt/FilesDemo.bundle:ro"
       -v "$PWD/files:/demo:ro" -v "$PWD/build/files/Afterglow.png:/seed/Afterglow.png:ro"
       -v "$PWD/files/FieldNotes.rtf:/seed/FieldNotes.rtf:ro")
 if [[ $mode == test ]]; then
     podman run --rm --init --network=none -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" "$image" bash -ec '
+        framework=$(find /usr/lib -type d -name FSNode.framework -print -quit)
+        gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -I "$framework/Versions/1/Headers" \
+            -o /tmp/transfer-test files/transfer-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0)
+        HOME=/tmp LUMEN_INSTALLED=1 /tmp/transfer-test
         gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -o /tmp/markdown-test files/markdown-test.m \
             $(gnustep-config --gui-libs) $(pkg-config --cflags --libs md4c)
         HOME=/tmp xvfb-run -a /tmp/markdown-test files/markdown-sample.md'

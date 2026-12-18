@@ -16,7 +16,7 @@ grep -Fq 'Files: Studio, 8 items, query <>' run.log
 test "$(xdotool search --onlyvisible --name '^GWorkspace$' | wc -l)" -eq 1
 
 click() {
-    xdotool mousemove --window "$win" "$1" "$2" click 1 sleep .22
+    xdotool mousemove --window "$win" "$1" "$2" sleep .12 mousedown 1 sleep .15 mouseup 1 sleep .35
 }
 click 69 121
 grep -Fq 'Files: Projects, 1 items, query <>' run.log
@@ -172,6 +172,13 @@ import -window "$twin" markdown-source.png
 test "$(compare -metric AE markdown-tall.png markdown-source.png null: 2>&1 || test "$?" = 1)" -gt 10000
 xdotool windowfocus "$twin" key space sleep .3
 
+# Reflow an existing selection and change appearance at minimum width.
+xdotool windowfocus "$win" windowsize "$win" 320 480 key ctrl+2 sleep .45
+import -window "$win" compact-grid.png
+echo 'dark 3465D8 0' >"$XDG_RUNTIME_DIR/next"
+mv "$XDG_RUNTIME_DIR/next" "$XDG_RUNTIME_DIR/lumen-appearance"
+xdotool key ctrl+1 sleep 1
+import -window "$win" compact-dark.png
 if grep -Ei 'exception|unrecognized selector' run.log; then
     echo "Objective-C exception in run.log" >&2
     exit 1

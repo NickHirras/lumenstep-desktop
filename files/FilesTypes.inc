@@ -46,7 +46,7 @@ static BOOL isDescendantOrSame(NSString *candidate, NSString *ancestor)
     return [c isEqual:a] || [c hasPrefix:[a stringByAppendingString:@"/"]];
 }
 
-static const CGFloat Rail = 192, Preview = 266, Toolbar = 63, Footer = 32, TabBarHeight = 32;
+static const CGFloat Preview = LMLayoutInspector, Footer = 32, TabBarHeight = 32;
 static const int Ink = 0x242c39, Muted = 0x697488, Blue = 0x1272ce, Border = 0xe2e7ee;
 
 typedef enum {
@@ -352,21 +352,6 @@ static NSString *favoritePath(NSString *name)
     return [name isEqual:[documentsRoot() lastPathComponent]] ? documentsRoot() : [documentsRoot() stringByAppendingPathComponent:name];
 }
 
-static CGFloat favoriteY(NSUInteger index)
-{
-    return (LMHeaderClass() ? 46 : 0) + (index >= 4 ? 237 + (index - 4) * 34 : 51 + index * 34);
-}
-
-static CGFloat pinnedSectionY(void)
-{
-    return favoriteY([favorites() count] - 1) + 52;
-}
-
-static CGFloat pinnedItemY(NSUInteger index)
-{
-    return pinnedSectionY() + 24 + index * 34;
-}
-
 static BOOL isBuiltInFavoritePath(NSString *path)
 {
     NSString *real = [path stringByResolvingSymlinksInPath];
@@ -487,7 +472,8 @@ static NSString *normalizeUserPathInput(NSString *raw, NSString *currentDir)
     NSString *currentPath;
     NSMutableArray *history;
     NSInteger historyIndex;
-    NSString *selectionPath;
+    NSMutableDictionary *visits;
+    NSDictionary *beforeSearch;
     NSString *searchQuery;
     BOOL searchRecursive;
     CGFloat scrollOffset;
@@ -507,6 +493,7 @@ static NSString *normalizeUserPathInput(NSString *raw, NSString *currentDir)
     if (!self) return nil;
     currentPath = [path copy];
     history = [[NSMutableArray alloc] initWithObjects:path, nil];
+    visits = [NSMutableDictionary new];
     historyIndex = 0;
     searchQuery = [@"" copy];
     columnOffsets = [[NSMutableDictionary alloc] init];
@@ -519,7 +506,8 @@ static NSString *normalizeUserPathInput(NSString *raw, NSString *currentDir)
 {
     [currentPath release];
     [history release];
-    [selectionPath release];
+    [visits release];
+    [beforeSearch release];
     [searchQuery release];
     [columnOffsets release];
     [super dealloc];

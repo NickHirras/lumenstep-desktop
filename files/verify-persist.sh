@@ -49,7 +49,7 @@ click 530 288   # Select Fieldwork
 sleep .25
 wtype -M ctrl -k d -m ctrl  # Pin Fieldwork
 sleep .3
-grep -Fq 'FilesPin: pinned Fieldwork (count=1)' /out/Files.log
+grep -Fq 'FilesPin: pinned Fieldwork (count=5)' /out/Files.log
 click 998 199   # New Tab (2/2)
 sleep .3
 click 320 347   # Assets in tab 2
@@ -61,7 +61,7 @@ sleep .3
 grep -Fq 'FilesInspector: hidden' /out/Files.log
 grep -Fq 'FilesView: columns' /out/Files.log
 # Close GWorkspace
-click 266 198
+click 407 204
 sleep .8
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
 
@@ -91,8 +91,8 @@ grep -rq 'LumenFilesSortAscending' "$HOME/GNUstep/Defaults"
 grep -rq 'LumenFilesTabs' "$HOME/GNUstep/Defaults"
 grep -rq 'Fieldwork' "$HOME/GNUstep/Defaults"
 
-# Click pinned Fieldwork in sidebar (row 0 under Pinned -> y=541) to confirm it is live after restart
-click 320 541
+# Click Fieldwork at the end of Favorites to confirm it is live after restart
+click 320 421
 sleep .35
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
 
@@ -130,7 +130,7 @@ click 998 199   # New Tab (2/2)
 sleep .3
 click 320 347   # Assets in Tab 2
 sleep .3
-click 266 198   # Close GWorkspace
+click 407 204   # Close GWorkspace
 sleep .8
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
 
@@ -150,7 +150,7 @@ click 547 247
 sleep .35
 grep -Fq 'FilesTab: switched to tab 1/2 (Projects)' /out/Files.log
 # Click pinned Fieldwork in sidebar to confirm pinned favorites remain live
-click 320 541
+click 320 421
 sleep .35
 grep -F 'items, query <>' /out/Files.log | tail -1 | grep -Fq 'Files: Fieldwork, 1 items'
 
