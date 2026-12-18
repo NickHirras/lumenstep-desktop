@@ -54,6 +54,10 @@ When dragging a new control from the Library, preview its actual frame, dimensio
 
 ## Forms and records
 
+**People.** Show the distinguishing address beside equal names and include the full address and account in the accessible name. Label repeated fields in reading order. Keep source, record ID and revision separate from these labels.
+
+**Acceptance.** Give two people the same name and different addresses. Select the second, refresh in reverse order and open the card. The same address and account remain selected. Repeat without photos and with a combining accent on the first initial.
+
 Use the [shared form behavior](native-apps.md#what-lumenkit-must-provide) in both visually authored and code-built interfaces. Use one column of persistent labels above fields. Place a label 4 units from its field, 16 between fields and 24 between groups. Link the label, help and error to the field. State required fields before submission. Allow pasting and intermediate invalid values. Validate on leaving a changed field and again on submission. Show the remedy at the field and focus the first invalid control on submit. Keep entered values, scroll the error into view and announce it once. Never submit on focus loss.
 
 * **Suggestions and recipients.** Keep keyboard focus in the field. IME composition takes precedence. Up and Down highlight suggestions, Return accepts the highlight or commits a typed value, Escape dismisses suggestions first. Consume that event before the enclosing form can act. Expose the active suggestion and its distinguishing value, such as the full address. At an empty boundary Backspace selects the preceding token, a second removes it. Arrows move among tokens. Return edits a selected token. Keep invalid tokens editable with the reason. Block submission until corrected.

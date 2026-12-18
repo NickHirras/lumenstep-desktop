@@ -176,6 +176,10 @@ Set the content minimum and call `[window restoreUtilityGeometry:savedGeometry]`
 
 Import `LumenCheckpoint.inc` once. Create one `LMCheckpoint` per private path with `initWithPath:byteLimit:`. Submit an immutable property-list dictionary on the main thread with `enqueue:` within `LMTimeCheckpoint` of the first unsaved edit and on focus loss. The serial writer coalesces pending revisions, serializes off the event path and replaces the file from a private temporary file in its directory. Observe `LMCheckpointDidFinish` on the store and inspect `failed` on the main thread. Use `flush:` for explicit saves and final close. It waits for active writes, supersedes queued work and returns success synchronously. On failure keep the work in memory, offer retry and protect Close with `LMReview`. Validate all fields on read and exclude secrets. The application owns the schema, revisions of the data format and recovery policy.
 
+## People and addresses
+
+Import `LumenPeople.h`. Pass the display name, full address and owning account to `LMPersonDescription` for a row’s accessible name. Keep the stable source and record IDs separately. Use `LMDrawPersonAvatar(name, photo, rect)` in flipped views. Missing photos use the first and last initials. Reuse `LMPersonFieldLabel(label, zeroBasedIndex)` for repeated addresses in forms and comparisons.
+
 ## Share symbols and expose drawn items
 
 In a flipped AppKit view, center the symbol inside the control’s larger hit target. Use the same foreground as its label. The symbol follows its box as the view scales. Only directional symbols mirror. Give the control an accessible action name and tooltip.
