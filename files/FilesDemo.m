@@ -104,6 +104,7 @@
     FilesDropTargetKind dropTargetKind;
     NSString *dropTargetPath;
     NSString *dropHint;
+    NSString *favoriteDropHeading; // Short action label when the full hint does not fit.
     BOOL dropMove;
     NSRect dropTargetRect;
 
@@ -607,7 +608,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [textSnippet release];
     [mediaArtist release];
     [dragCandidatePath release];
-    [dropTargetPath release]; [dropHint release];
+    [dropTargetPath release]; [dropHint release]; [favoriteDropHeading release];
     [renamingPath release];
     [reviewedDeletion release]; [renameStamp release];
     [contextTargetPath release];
@@ -2954,6 +2955,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     dropTargetKind = DropTargetNone;
     [dropTargetPath release]; dropTargetPath = nil;
     [dropHint release]; dropHint = nil;
+    [favoriteDropHeading release]; favoriteDropHeading = nil;
     dropTargetRect = NSZeroRect;
     dropMove = NO;
 }
@@ -3012,10 +3014,20 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             NSArray *folders = [self favoriteFolders:paths];
             if ([folders count]) {
                 dropTargetKind = DropTargetPinFavorite;
-                BOOL existing = [favoritePaths firstObjectCommonWithArray:folders] != nil;
-                dropHint = [[NSString alloc] initWithFormat:existing ? @"Reorder %@ in Favorites" : @"Add %@ to Favorites",
-                            [self favoriteSummary:folders]];
-            } else dropHint = [@"Only folders can be added to Favorites" copy];
+                NSUInteger existing = 0;
+                for (NSString *folder in folders)
+                    if ([favoritePaths containsObject:folder]) existing++;
+                BOOL allPinned = existing == [folders count];
+                NSString *format = !existing ? @"Add %@ to Favorites" :
+                    allPinned ? @"Reorder %@ in Favorites" : @"Place %@ in Favorites";
+                dropHint = [[NSString alloc] initWithFormat:format,[self favoriteSummary:folders]];
+                NSString *shortHint = !existing ? @"Add to Favorites" :
+                    allPinned ? @"Reorder Favorites" : @"Place in Favorites";
+                favoriteDropHeading = [shortHint copy];
+            } else {
+                favoriteDropHeading = [@"Folders only" copy];
+                dropHint = [@"Only folders can be added to Favorites" copy];
+            }
             return;
         }
         NSString *dest = [self sidebarPathAt:p];

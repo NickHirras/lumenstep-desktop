@@ -139,7 +139,9 @@ static inline void LMDrawFileIcon(LMIcon icon, NSRect rect) {
         [front lineToPoint:NSMakePoint(x+19*u,y+17*u)];
         [front lineToPoint:NSMakePoint(x+u,y+17*u)];
         [front closePath];
-        [LMRawColor(p.accentFill) setFill];
+        // The folder is foreground artwork, including on a dark surface
+        // with a black user accent. Keep the pocket visible at list size.
+        [LMRawColor(p.accentBorder) setFill];
         [front fill];
     } else {
         if (icon == LMIconDocument) {

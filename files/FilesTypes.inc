@@ -91,7 +91,8 @@ static void glyph(Glyph kind, CGFloat x, CGFloat y, int color)
     // Existing call sites pass the origin of the 16-unit live area.
     CGFloat inset = (LMSizeIcon - 16) / 2.0;
     BOOL rtl = [[NSView focusView] userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
-    LMDrawIcon((LMIcon)kind, NSMakeRect(x-inset,y-inset,LMSizeIcon,LMSizeIcon), LMColor(color), rtl);
+    LMDrawIcon((LMIcon)kind, NSMakeRect(x-inset,y-inset,LMSizeIcon,LMSizeIcon),
+               color == Blue ? LMColorAccentText() : LMColor(color), rtl);
 }
 
 static NSString *extension(FSNode *node)

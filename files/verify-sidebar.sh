@@ -24,6 +24,10 @@ grep -Fq 'FilesPin: pinned Documents (count=5)' /out/Files.log
 # focus ring and pointer. This catches a clipped line as well as pale text.
 check_names() {
     local image=$1 mode=$2 box
+    # The filled folder pocket must remain visible even with a black
+    # accent in dark mode or a white accent in light mode.
+    convert "$image" -crop 12x4+468+306 -colorspace gray -format '%[fx:mean]' info: |
+        awk -v mode="$mode" '{exit !(mode == "dark" ? $1 > .30 : $1 < .70)}'
     for box in 52x18+291+286 65x18+497+294; do
         convert "$image" -crop "$box" -colorspace gray -threshold 50% -format '%[fx:mean]' info: |
             awk -v mode="$mode" '{exit !(mode == "dark" ? $1 > .05 && $1 < .5 : $1 < .95 && $1 > .5)}'

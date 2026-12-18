@@ -209,7 +209,11 @@
     if (![self needsToDrawRect:rows]) return;
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(rows);
-    NSString *heading = inserting ? (reordering ? @"Reorder Favorites" : dropHint) : @"Favorites";
+    NSString *heading = reordering && inserting ? @"Reorder Favorites" : (favoriteDropHeading ?: @"Favorites");
+    if (dropTargetKind == DropTargetPinFavorite) {
+        NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(11,YES) forKey:NSFontAttributeName];
+        if ([dropHint sizeWithAttributes:attrs].width <= width-32) heading = dropHint;
+    }
     LMLabel(heading,20,[self favoriteTop]-24,width-32,11,YES,inserting ? Ink : Muted);
     LMLabel(@"Locations",20,[self locationsTop]-24,140,11,YES,Muted);
     if (![favoritePaths count]) LMLabel(@"Drag a folder here",20,[self favoriteTop]+6,width-32,12,NO,Muted);
