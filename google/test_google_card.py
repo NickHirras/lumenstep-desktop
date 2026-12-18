@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import google_card as gc
+import hub
+from profiles import Notice
 from eds import B, AddressBook, Conflict
 from library_eds import Book
 
@@ -89,11 +91,124 @@ class CardTests(unittest.TestCase):
         self.assertEqual((card.props.id, gc.revision(card)), ("local", NEW))
         self.assertEqual(card.props.email_2, "work@example.invalid")
         self.assertEqual(self.book.get("local"), row)  # editor modified a copy
-        self.assertTrue(self.book.awaiting_sync("local"))
         self.client.get_contact_sync.return_value = (True, gc.parse("local", PATH, "newest",
                                                                   BODY.replace("Senior Agent", "Director")))
-        self.assertFalse(self.book.awaiting_sync("local"))
         self.assertEqual(self.book.get("local")["job"], "Director")
+
+    def queue_delete(self):
+        self.check()
+        self.book.connection.supports_work = True
+        root = Path(gc.GLib.get_user_cache_dir())
+        self.patch(hub, "ROOT", new=root)
+        self.library = hub.Library(root)
+        self.patch(self.library, "verify", return_value=self.account)
+        self.review = self.patch(hub, "review", return_value=False)
+        source = hub.make_source("account", dict(email=EMAIL, attention=False),
+                                 "contacts", "source", "Personal", self.book)
+        ident = source.info["source"]
+        self.library.catalog["contacts"][ident] = source
+        self.query = dict(service="contacts", source=ident, op="list", q="senior")
+        row, = self.library.request(self.query)["rows"]
+        req = dict(service="contacts", source=ident, op="write", action="delete",
+                   id="local", version=row["version"])
+        with self.assertRaisesRegex(Notice, "cancelled"):
+            self.library.request(req)
+        self.assertEqual(self.book.deletes.status(), {})
+        self.review.return_value = True
+        with self.assertRaises(Notice):
+            self.library.request(dict(req, version="wrong"))
+        with patch.object(gc.CardDeletes, "schedule") as schedule:
+            self.library.request(req)
+            schedule.assert_called_once()
+        self.assertEqual(self.library.request(self.query)["total"], 0)
+        with self.assertRaises(Notice):
+            self.book.get("local")
+        self.client.remove_contact_sync.assert_not_called()
+        self.connection.request.reset_mock()
+        return self.book.deletes
+
+    def test_offline_restart_and_receipt(self):
+        queue = self.queue_delete()
+        self.client.is_online.return_value = False
+        queue.dispatch_all()
+        self.connection.request.assert_not_called()
+        self.book.deletes = None
+        self.book.loaded = 0
+        self.assertEqual(self.library.request(dict(self.query, refresh=True))["rows"], [])
+        self.assertIsNot(self.book.deletes, queue)
+        self.client.is_online.return_value = True
+        self.connection.getresponse.side_effect = [Mock(status=304), Mock(status=204)]
+        # Drive the real foreground sync path with a deterministic worker.
+        with patch.object(gc.threading.Thread, "start", lambda thread: thread.run()):
+            self.library.request(dict(self.query, op="sync"))
+        self.assertEqual(self.connection.request.call_args.args, ("DELETE", PATH))
+        self.assertEqual(self.connection.request.call_args.kwargs["headers"]["If-Match"], '"' + NEW + '"')
+        self.assertEqual(self.book.deletes.status(), {})
+        self.book.deletes.dispatch_all()
+        self.assertEqual(self.connection.request.call_count, 2)
+        self.assertEqual(self.library.request(dict(self.query, refresh=True))["bookTotal"], 0)
+        replacement = gc.parse("local", PATH, "another", BODY)
+        self.client.get_contacts_sync.return_value = (True, [replacement])
+        self.book.loaded = 0
+        self.assertEqual(self.library.request(dict(self.query, refresh=True))["bookTotal"], 1)
+
+    def test_claim_survives_crash(self):
+        queue = self.queue_delete()
+        self.assertTrue(queue.transition("local", NEW, "queued", "attempted"))
+        self.book.deletes = gc.CardDeletes(self.book, queue.source, queue.database, queue.verify)
+        self.book.deletes.dispatch_all()
+        self.connection.request.assert_not_called()
+        self.assertIn("unconfirmed", self.book.deletes.status()["deleteStatus"])
+
+    def test_remote_already_gone(self):
+        queue = self.queue_delete()
+        self.response.status = 404
+        queue.dispatch_all()
+        self.assertEqual(queue.status(), {})
+        self.assertEqual(self.connection.request.call_args.args, ("GET", PATH))
+        with self.assertRaises(Notice):
+            self.book.get("local")
+
+    def test_offline_before_claim(self):
+        queue = self.queue_delete()
+        self.response.status = 304
+        self.connection.connect.side_effect = OSError()
+        queue.dispatch_all()
+        self.assertIn("pending", queue.status()["deleteStatus"])
+        self.assertEqual(self.connection.request.call_args.args, ("GET", PATH))
+
+    def test_later_change_restores_card(self):
+        queue = self.queue_delete()
+        self.response.getheader.return_value = '"newest"'
+        self.response.read.return_value = BODY.replace("Senior Agent", "Director").encode()
+        queue.dispatch_all()
+        self.assertTrue(queue.status()["deleteError"])
+        self.assertEqual(self.book.get("local")["job"], "Director")
+        self.assertEqual(self.connection.request.call_args.args, ("GET", PATH))
+
+    def test_wrong_account_never_dispatches(self):
+        queue = self.queue_delete()
+        self.account.get_account.return_value.props.presentation_identity = "other@example.invalid"
+        queue.dispatch_all()
+        self.assertTrue(queue.status()["deleteError"])
+        self.connection.request.assert_not_called()
+
+    def test_ambiguous_delete_never_replayed(self):
+        queue = self.queue_delete()
+        self.connection.getresponse.side_effect = [Mock(status=304), TimeoutError()]
+        queue.dispatch_all()
+        queue.dispatch_all()
+        self.assertIn("unconfirmed", queue.status()["deleteStatus"])
+        self.assertEqual(self.connection.request.call_count, 2)
+        self.assertEqual(self.book.get("local")["job"], "Senior Agent")
+
+    def test_racing_server_write(self):
+        queue = self.queue_delete()
+        self.connection.getresponse.side_effect = [Mock(status=304), Mock(status=412)]
+        queue.dispatch_all()
+        queue.dispatch_all()
+        self.assertIn("changed", queue.status()["deleteStatus"])
+        self.assertEqual(self.connection.request.call_count, 2)
 
     def test_scope_and_offline(self):
         self.account.get_account.return_value.props.presentation_identity = "other@example.invalid"
@@ -134,6 +249,18 @@ class CardTests(unittest.TestCase):
         self.assertFalse(self.book.changed.is_set())
         self.response.read.assert_not_called()
         self.assertEqual(self.book.get("local")["job"], "Agent")
+
+    def test_remove_middle_and_edit_last_address(self):
+        body = BODY.replace("END:VCARD", "EMAIL:third@example.invalid\r\nEMAIL:fourth@example.invalid\r\nEND:VCARD")
+        self.response.read.return_value = body.encode()
+        self.check()
+        row = self.book.get("local")
+        self.book.request(dict(op="write", action="edit", id="local", version=row["version"],
+                               values=row["values"], extraEmails=["", row["emails"][2], "last@example.invalid"]))
+        card, flags, _ = self.client.modify_contact_sync.call_args.args
+        self.assertEqual([card.props.email_1, card.props.email_2, card.props.email_3, card.props.email_4],
+                         [row["emails"][0], row["emails"][2], "last@example.invalid", None])
+        self.assertEqual(gc.revision(card), NEW)
 
     def test_malformed_card(self):
         for text in ("", BODY + BODY, BODY.replace("UID:cafe", "UID:other"),

@@ -338,7 +338,6 @@ class LibraryTests(unittest.TestCase):
                 req.update(id="1", version="revision", action="edit", contactSave=True)
                 self.assertEqual(self.socket_request(**req)["status"], "Saved")
                 req.update(action="delete")
-                self.backend.awaiting_sync.return_value = False
                 del req["values"]
                 self.assertIn("cancelled", self.socket_request(**req)["error"])
         self.assertEqual(review.call_count, 3)

@@ -18,7 +18,9 @@ Debian's AddressManager executable runs with the Lumen GNUstep theme and the `Co
 
 Selecting an online book or returning to Contacts asks Evolution Data Server to sync that book in the background. Clicking the same book again also requests a check. A short cooldown combines repeated requests. One follow-up checks for changes made during that cooldown. Contacts then relies on local address-book notifications while idle. The selected card updates in place. An open edit form keeps your input until you save or cancel.
 
-For Google accounts, pausing on a card also checks its individual version on an unmetered connection. This can show an edit from another device before the whole address book catches up. If that happens, wait for the address book to sync before deleting the contact.
+For Google accounts, pausing on a card also checks its individual version on an unmetered connection. This can show an edit from another device before the whole address book catches up. **Edit** includes the existing email addresses shown on the card (up to four). Changing one leaves the others intact.
+
+Use the trash button on a writable online card and confirm once. For a verified Google card, Contacts hides it locally and queues the deletion. If Google has a later edit, the card returns for review. If Contacts cannot confirm delivery, check Google Contacts. The service never automatically repeats an uncertain deletion.
 
 Use **×** to clear a search and type another name immediately. Contacts fetches the next 100 online results when about 50 rows remain below the visible list.
 

@@ -126,8 +126,10 @@ click 1040 126
 sleep .35
 import -window "$win" /out/06-online-edit-form.png
 
-# Edit phone field (4th field: fieldTop = 166 + 3*53 = 325 -> winY = 325 + 15 + 26 = 366)
+# The secondary email is editable and the phone field follows it.
 click 760 366
+xdotool key Home shift+End type --delay 30 'studio@northshore.example'
+click 760 419
 xdotool key Home shift+End type --delay 30 '+1 (503) 555-9999'
 sleep .15
 # Click Save (bottom right of card: x = 486 + cw - 98 ~ 1018, y = 674)
@@ -168,17 +170,17 @@ import -window "$win" /out/08-online-saving.png
 wait_log /out/full-app.log 'Online contact write accepted \(create\): Contact created'
 sleep .25
 
-# 8. Delete online contact -> open Edit & click Delete (x = 486 + 185 = 671, y = 674)
-click 1040 126
-sleep .25
-click 671 674
-wait_log /out/full-app.log 'Online contact write accepted \(delete\): Contact deleted'
-sleep .25
-
-# 9. Test live accountsChanged refresh (retains selection & updates Aara Abbott's job/notes)
+# 8. Test live accountsChanged refresh (retains selection & updates Aara Abbott's job/notes)
 touch "$LUMEN_RUN/mutate.trigger"
 wait_log /out/full-app.log 'Online accounts changed: refreshing'
 sleep .8
+
+# 9. Delete directly from the refreshed online contact card.
+click 937 126
+wait_log /out/full-app.log 'Online contact write accepted \(delete\): Contact deleted'
+wait_log /out/full-app.log 'Online contacts view: 100 loaded \(total 9999, more 1\)'
+sleep .25
+import -window "$win" /out/08-online-deleted.png
 
 # 10. Click read-only book "Studio Directory" (winY ~484)
 click 90 484
@@ -220,7 +222,7 @@ close_contacts
 launch_contacts /out/dark-app.log
 wait_log /out/dark-app.log 'Online sources loaded: 3'
 click 90 442
-wait_log /out/dark-app.log 'Online contact detail loaded: Aara Abbott'
+wait_log /out/dark-app.log 'Online contact detail loaded: Aarav'
 sleep .4
 import -window "$win" /out/12-online-dark-mode.png
 
@@ -293,8 +295,9 @@ assert set(writes.keys()) == {"create", "edit", "delete"}, writes
 assert "id" not in writes["create"] and "version" not in writes["create"]
 assert writes["create"]["values"] == ["Soren", "Lindqvist", "soren@northshore.example", "+46 8 555 0101", "North Shore Press", "Designer"]
 assert writes["edit"]["id"] == "c-00001" and writes["edit"]["version"] == "v1-c-00001"
+assert writes["edit"]["extraEmails"] == ["studio@northshore.example"]
 assert writes["edit"]["values"][3] == "+1 (503) 555-9999"
-assert writes["delete"]["id"] == "c-00001" and writes["delete"]["version"] == "v1-c-00001"
+assert writes["delete"]["id"] == "c-00001" and writes["delete"]["version"] == "v2-c-00001"
 assert writes["edit"]["values"][4:] == ["North Shore Press", "Principal Designer"]
 assert writes["edit"]["contactSave"] is True and writes["create"]["contactSave"] is True
 assert "values" not in writes["delete"] and "contactSave" not in writes["delete"]

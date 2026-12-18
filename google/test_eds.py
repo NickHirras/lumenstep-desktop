@@ -96,6 +96,19 @@ END:VEVENT
         self.assertIn("team@example.invalid", cleared["emails"])
         self.assertIn("+5678", cleared["phones"])
         self.assertEqual(cleared["notes"], "Keep this note.")
+        def change_addresses(row, emails):
+            people.request(dict(op="write", action="edit", id=uid, version=row["version"],
+                                values=row["values"], extraEmails=emails))
+            return people.get(uid)
+        for invalid in ([], ["surprise", "another"], ["line\nbreak"], ["a" * 513], [None]):
+            with self.assertRaises(ValueError):
+                change_addresses(cleared, invalid)
+        secondary = change_addresses(cleared, ["office@example.invalid"])
+        self.assertEqual(secondary["emails"], [base[2], "office@example.invalid"])
+        self.assertEqual(secondary["notes"], "Keep this note.")
+        with self.assertRaises(Conflict):
+            change_addresses(cleared, ["overwrite@example.invalid"])
+        self.assertEqual(change_addresses(secondary, [""])["emails"], [base[2]])
 
     def test_contact_revision_from_another_client(self):
         source = self.registry.ref_default_address_book()

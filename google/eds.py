@@ -42,7 +42,11 @@ def contact_record(card):
     # EDS can reorder UID and TEL parameters between list and get.
     revision = next((line for line in contact_vcard(card).splitlines()
                      if line.startswith("REV:")), "")
-    return dict(result, id=p.id, version=digest(repr((revision, values, result, p.org, p.title))), values=values)
+    etag = card.get_attribute("X-EVOLUTION-WEBDAV-ETAG")
+    version = (revision, values, result, p.org, p.title)
+    if etag:
+        version += (etag.get_value(),)
+    return dict(result, id=p.id, version=digest(repr(version)), values=values)
 
 
 def date_text(t, component, kind):
@@ -100,7 +104,7 @@ class AddressBook:
         _, cards = self.client.get_contacts_sync('(contains "x-evolution-any-field" "")', None)
         return sorted((contact_record(card) for card in cards), key=lambda r: r["title"].casefold())
 
-    def push(self, action, values, old, *, current=None):
+    def push(self, action, values, old, *, current=None, extra_emails=None):
         flags = B.BookOperationFlags.CONFLICT_FAIL
         if old:
             _, card = self.client.get_contact_sync(old["id"], None)
@@ -133,6 +137,12 @@ class AddressBook:
             # Setting FN can infer names from an organization or email.
             p.given_name, p.family_name = values[:2]
             p.file_as = p.full_name
+        # Removing a vCard EMAIL shifts later slots. Apply changes backwards
+        # and leave untouched attributes (including their labels) alone.
+        if extra_emails is not None:
+            for index in reversed(range(len(extra_emails))):
+                if extra_emails[index] != old["emails"][index + 1]:
+                    setattr(p, f"email_{index + 2}", extra_emails[index] or None)
         if not old or values[2] != old["values"][2]:
             p.email_1 = values[2] or None
         if not old or values[3] != old["values"][3]:

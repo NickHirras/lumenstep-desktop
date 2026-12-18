@@ -31,7 +31,7 @@ def times(values):
     return [{key: t.isoformat()} for t in (start, end)]
 
 
-def validate(service, action, values, old, *, contact_work=False):
+def validate(service, action, values, old, *, contact_work=False, extra_emails=None):
     if action not in ACTIONS[service] or not isinstance(values, list):
         raise ValueError()
     if action not in ("create", "send") and (not old or old.get("restricted")):
@@ -47,6 +47,12 @@ def validate(service, action, values, old, *, contact_work=False):
             raise ValueError()
         if any(ord(c) < 32 and not (multiline and c in "\n\t") for c in v):
             raise ValueError()
+    if extra_emails is not None:
+        if (service != "contacts" or action != "edit" or not isinstance(extra_emails, list)
+                or not 1 <= len(extra_emails) <= 3 or len(extra_emails) != len(old["emails"]) - 1
+                or any(not isinstance(v, str) or len(v) > 512 or any(ord(c) < 32 for c in v)
+                       for v in extra_emails)):
+            raise ValueError()
     if not values:
         return
     if service == "calendar":
@@ -58,7 +64,7 @@ def validate(service, action, values, old, *, contact_work=False):
             raise ValueError()
         if not values[2].strip():
             raise ValueError()
-    elif not any(v.strip() for v in values[:5]):  # A job title alone cannot identify a contact.
+    elif not any(v.strip() for v in values[:5] + (extra_emails or [])):  # A job title alone cannot identify a contact.
         raise ValueError()
-    if action == "edit" and values == old["values"]:
+    if action == "edit" and values == old["values"] and (extra_emails is None or extra_emails == old["emails"][1:]):
         raise ValueError()

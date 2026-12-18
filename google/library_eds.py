@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Read a calendar interval or a page of an address book. Keep EDS as the writer."""
+"""Read a calendar interval or a page of an address book. Apply account-scoped changes."""
 import random
 import threading
 import time
@@ -43,6 +43,7 @@ class Book:
         self.connect_lock = threading.Lock()
         self.connection = None
         self.cards = GoogleCards() if service == "contacts" else None
+        self.deletes = None
         self.changed = threading.Event()
         self.sync_lock = threading.Lock()
         self.next_sync = 0
@@ -71,6 +72,8 @@ class Book:
             if time.monotonic() < self.next_sync:
                 return
             try:
+                if self.deletes:
+                    self.deletes.schedule()
                 client = self.backend().client
                 if client.check_refresh_supported() and client.is_online():
                     if not client.refresh_sync(None):
@@ -91,6 +94,8 @@ class Book:
             if not self.loaded or time.monotonic() - self.loaded > 90:
                 client = self.backend().client
                 _, cards = client.get_contacts_sync('(contains "x-evolution-any-field" "")', None)
+                if self.deletes:
+                    cards = self.deletes.visible(cards)
                 rows = sorted((contact(self.cards.current(card)) for card in cards),
                               key=lambda row: (folded(row["title"]), row["id"]))
                 self.people_index = [(item, folded(" ".join([item["detail"], item["company"],
@@ -99,7 +104,9 @@ class Book:
                 self.loaded = time.monotonic()
             index = self.people_index
         terms = folded(req.get("q", "")).split()
-        return page([item for item, text in index if all(term in text for term in terms)], req)
+        result = page([item for item, text in index if all(term in text for term in terms)], req)
+        result["bookTotal"] = len(index)
+        return result
 
     def events(self, req):
         start, end = int(req["start"]), int(req["end"])
@@ -127,14 +134,13 @@ class Book:
         client.generate_instances_sync(start, end, None, collect, None)
         return page(sorted(rows, key=lambda row: (row["start"], row["id"])), req)
 
-    def awaiting_sync(self, uid):
-        local = self.backend().client.get_contact_sync(uid, None)[1]
-        return self.cards.current(local) is not local
-
     def get(self, uid):
         client = self.backend().client
         if self.service == "contacts":
-            return contact(self.cards.current(client.get_contact_sync(uid, None)[1]))
+            card = client.get_contact_sync(uid, None)[1]
+            if self.deletes and not self.deletes.visible([card], full=False):
+                raise Notice("This contact has been deleted.")
+            return contact(self.cards.current(card))
         return event_record(client.get_object_sync(uid, None, None)[1])
 
     def request(self, req):
@@ -153,12 +159,13 @@ class Book:
         work = self.service == "contacts" and isinstance(values, list) and len(values) == 6
         if work and old:
             old = dict(old, values=old["values"] + [old["company"], old["job"]])
-        validate(self.service, action, values, old, contact_work=work)
+        extra = req.get("extraEmails")
+        validate(self.service, action, values, old, contact_work=work, extra_emails=extra)
         backend = self.backend()
         if backend.client.is_readonly():
             raise Conflict()
         if old and self.cards:
-            backend.push(action, values, old, current=self.cards.current)
+            backend.push(action, values, old, current=self.cards.current, extra_emails=extra)
         else:
             backend.push(action, values, old)
         with self.lock:

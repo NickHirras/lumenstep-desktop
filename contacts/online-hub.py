@@ -301,6 +301,11 @@ def main():
                     elif not isinstance(vals, list) or len(vals) not in (4, 6):
                         resp = {"error": "Invalid contact values."}
                     else:
+                        with lock:
+                            row = by_id[src][req["id"]]
+                            row["values"] = vals[:4]
+                            row["emails"] = [vals[2], *req.get("extraEmails", row["emails"][1:])]
+                            row["phones"][0] = vals[3]
                         resp = {"status": "Changes saved"}
                 elif action == "delete":
                     if not req.get("id") or not req.get("version"):
@@ -308,6 +313,8 @@ def main():
                     elif "values" in req:
                         resp = {"error": "Delete request must omit values."}
                     else:
+                        with lock:
+                            books[src].remove(by_id[src].pop(req["id"]))
                         resp = {"status": "Contact deleted"}
                 else:
                     resp = {"error": f"Unsupported action: {action}"}

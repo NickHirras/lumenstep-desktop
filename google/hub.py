@@ -18,6 +18,7 @@ from pathlib import Path
 
 from eds import E, Conflict, digest, sources
 from gi.repository import GLib
+from google_card import CardDeletes
 from library_eds import Book
 from model import ACTIONS, FORMS
 from profiles import ROOT, Notice, accounts, control, password, private, save, settings
@@ -268,8 +269,6 @@ class Library:
     def write(self, source, req, *, connection=None):
         if source.info["readonly"]:
             raise Notice("This source is read-only.")
-        if source.service == "contacts" and req["action"] == "delete" and source.backend.awaiting_sync(req["id"]):
-            raise Notice("Google has a newer copy. Wait for the address book to sync before deleting this contact.")
         # Older clients promise a separate review. Only recognize explicit
         # commits from the corresponding installed editor. Always review deletes.
         confirmed = False
@@ -281,14 +280,35 @@ class Library:
         elif source.service == "calendar" and req["action"] in ("create", "edit"):
             confirmed = req.pop("calendarSave", False) is True and installed_peer(
                 connection, CALENDAR_HOST, CALENDAR_BUNDLE)
+        if "extraEmails" in req and (source.service != "contacts" or req["action"] != "edit" or not confirmed):
+            raise Notice("Edit additional email addresses in Contacts.")
         if not confirmed and not review(source, req):
             raise Notice("Change cancelled.")
-        self.verify(source)
+        google = self.verify(source)
         # Client metadata and page offsets must not change the identity of
         # a previously attempted mutation. Never retain a second plaintext
         # copy of a message body in the uncertainty ledger.
         mutation = {k: req.get(k) for k in ("service", "source", "action", "id", "version", "values")}
+        if "extraEmails" in req:
+            mutation["extraEmails"] = req["extraEmails"]
         key = digest(json.dumps(mutation, sort_keys=True))
+        if google and source.service == "contacts" and req["action"] == "delete" and isinstance(source.backend, Book):
+            book = source.backend
+            with book.lock, self.guard, self.database(source.account) as db, db:
+                if db.execute("SELECT 1 FROM writes WHERE id=?", (key,)).fetchone():
+                    raise Notice("A previous attempt is unconfirmed. Check Google Contacts.")
+                try:
+                    staged = book.deletes.stage(db, req, google)
+                except Conflict:
+                    raise Notice("Contact changed. Reopen it before deleting.") from None
+                if staged:
+                    db.execute("DELETE FROM pages WHERE source=?", (source.info["source"],))
+                    self.generation[source.account] = self.generation.get(source.account, 0) + 1
+                    book.loaded = 0
+            if staged:
+                book.changed.set()
+                book.deletes.schedule()
+                return {"status": "Deletion pending sync"}
         with self.database(source.account) as db:
             try:
                 with db:
@@ -400,6 +420,14 @@ class Library:
         if source is None:
             raise Notice("Source unavailable. Select the account again.")
         google = self.verify(source)
+        deletes = None
+        if google and service == "contacts" and isinstance(source.backend, Book):
+            with source.backend.lock:
+                if source.backend.deletes is None:
+                    source.backend.deletes = CardDeletes(source.backend, source.info["source"],
+                                                        lambda: self.database(source.account),
+                                                        lambda: self.verify(source))
+                deletes = source.backend.deletes
         if op == "checkCard" and service == "contacts":
             uid = req.get("id")
             if google and isinstance(uid, str) and uid:
@@ -417,7 +445,10 @@ class Library:
             raise Notice("That action is unavailable.")
         if op == "attachment":
             return self.read(source, req)
-        return self.cached(source, req)
+        result = self.cached(source, req)
+        if deletes and op == "list":
+            result.update(deletes.status())
+        return result
 
 
 class Handler(socketserver.StreamRequestHandler):

@@ -625,6 +625,8 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
     BOOL editing, creating, saving, creatingGroup;
     BOOL editingOnline;
     NSDictionary *editingRow;
+    NSUInteger extraEmailCount;
+    NSString *deletingSource, *deletingId;
     ContactButton *addWork;
     NSString *notice;
     BOOL noticeIsError, noticeIsPositive;
@@ -689,6 +691,7 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
 - (void)switchToOnlineSource:(NSDictionary *)source;
 - (void)rebuildRowPositions;
 - (void)layoutControls;
+- (void)showNotice:(NSString *)message;
 - (void)showNotice:(NSString *)message isError:(BOOL)err isPositive:(BOOL)pos;
 - (void)closeEditForm;
 - (void)beginNew:(id)sender;
@@ -867,6 +870,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [selectedOnlineId release];
     [pendingWriteAction release];
     [editingRow release];
+    [deletingSource release]; [deletingId release];
     [sidebarTargets release];
     [super dealloc];
 }
@@ -1273,6 +1277,12 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         onlineTotal = jsonInt(reply, @"total", -1);
         [onlineStatus release];
         onlineStatus = [jsonString(reply, @"status") copy];
+        if ([reply objectForKey:@"bookTotal"])
+            [sourceTotals setObject:[reply objectForKey:@"bookTotal"] forKey:onlineListSource];
+        NSString *sync = jsonString(reply, @"deleteStatus");
+        if ([sync length] && !editing && !onlineWriting)
+            [self showNotice:sync isError:jsonBool(reply, @"deleteError") isPositive:NO];
+        else if ([notice isEqual:@"Deletion pending sync"]) [self showNotice:nil];
         if (![onlineListQuery length]) {
             NSInteger countForBadge = onlineTotal >= 0 ? onlineTotal : (!onlineMore ? (NSInteger)[onlineRows count] : -1);
             if (countForBadge >= 0 && [onlineListSource length]) {
@@ -1383,6 +1393,15 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         onlineWriting = NO;
         NSString *act = [[pendingWriteAction copy] autorelease];
         [pendingWriteAction release]; pendingWriteAction = nil;
+        BOOL sameBook = [deletingSource isEqual:jsonString(activeOnlineSource, @"source")];
+        BOOL sameCard = sameBook && [deletingId isEqual:selectedOnlineId];
+        [deletingSource release]; deletingSource = nil;
+        [deletingId release]; deletingId = nil;
+        if ([err isEqual:@"Change cancelled."] || ([act isEqual:@"delete"] && !sameBook)) {
+            [self showNotice:nil];
+            [self layoutControls];
+            return;
+        }
         if ([err length]) {
             [self showNotice:err isError:YES isPositive:NO];
             [self layoutControls];
@@ -1395,6 +1414,14 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             [self closeEditForm];
         } else {
             [self layoutControls];
+        }
+        if (sameBook) {
+            if (sameCard) {
+                [selectedOnlineRow release]; selectedOnlineRow = nil;
+                [selectedOnlineDetail release]; selectedOnlineDetail = nil;
+                [selectedOnlineId release]; selectedOnlineId = nil;
+            }
+            [self fetchOnlineListReset:YES preserveScroll:NO];
         }
         [self showNotice:status isError:NO isPositive:YES];
         ContactLog(@"Online contact write accepted (%@): %@", act ?: @"", status);
@@ -1541,7 +1568,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (CGFloat)onlineCardRequiredHeightForWidth:(CGFloat)cw {
     CGFloat contentW = MAX(180, cw - 80);
-    if (editing && editingOnline) return 610;
+    if (editing && editingOnline) return MAX(610, 220 + 53 * [fields count]);
     NSDictionary *row = [self currentOnlineContact];
     if (!row) return 480;
     CGFloat y = 240;
@@ -1629,7 +1656,10 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
     BOOL compactCard = cw < 402;
     [cancel setFrame:NSMakeRect(compactCard ? 14 : 40, ch-66, compactCard ? 75 : 92, 32)];
-    [deleteButton setFrame:NSMakeRect(compactCard ? 97 : 142, ch-66, 86, 32)];
+    BOOL onCard = [self isOnlineMode] && !editing;
+    [deleteButton setIcon:TrashIcon only:onCard prominent:NO];
+    [deleteButton setToolTip:@"Delete contact…"];
+    [deleteButton setFrame:onCard ? NSMakeRect(cw-195, 89-ToolbarHeight, 32, 30) : NSMakeRect(compactCard ? 97 : 142, ch-66, 86, 32)];
     CGFloat doneW = editingOnline ? 116 : 86;
     [done setFrame:NSMakeRect(cw-(compactCard ? 14 : 40)-doneW, ch-66, doneW, 32)];
     BOOL committing = onlineWriting && ![pendingWriteAction isEqual:@"delete"];
@@ -1637,8 +1667,8 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [done setTitle:editingOnline ? (committing ? @"Saving…" : action) : @"Done"];
     [done setToolTip:editingOnline && creating ? @"Create contact" : @"Save changes"];
     [cancel setEnabled:!editingOnline || !onlineWriting];
-    [addWork setHidden:!editingOnline || [fields count] != 4 || !jsonBool(activeOnlineSource, @"workFields")];
-    [addWork setFrame:NSMakeRect(40, 378 - ToolbarHeight, MIN(174, cw - 80), 32)];
+    [addWork setHidden:!editingOnline || [fields count] != 4 + extraEmailCount || !jsonBool(activeOnlineSource, @"workFields")];
+    [addWork setFrame:NSMakeRect(40, 378 + 53 * extraEmailCount - ToolbarHeight, MIN(174, cw - 80), 32)];
     [addWork setEnabled:!onlineWriting];
     if (editingOnline) {
         for (NSTextField *field in fields)
@@ -1659,7 +1689,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
     BOOL online = [self isOnlineMode];
     BOOL canCreateOnline = online && ![self onlineSourceIsReadOnly];
-    [add setEnabled:!editing && (!online || canCreateOnline)];
+    [add setEnabled:!editing && !onlineWriting && (!online || canCreateOnline)];
     [add setToolTip:online && !canCreateOnline ? @"This online address book is read-only" : @"New contact"];
     [importButton setEnabled:!editing && !online];
     [importButton setToolTip:online ? @"Switch to Local address book to import vCards" : @"Import"];
@@ -1677,7 +1707,8 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         [cancel setHidden:!editing];
         [done setHidden:!editing];
         [done setEnabled:!onlineWriting && ![self onlineSourceIsReadOnly]];
-        [deleteButton setHidden:!editing || creating || !cur || !canEdit];
+        [deleteButton setHidden:creating || !cur || !canEdit];
+        [edit setEnabled:!onlineWriting];
         [deleteButton setEnabled:!onlineWriting];
         [photoButton setHidden:YES];
         [clearPhotoButton setHidden:YES];
@@ -2322,8 +2353,11 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
         if (!creating) drawAvatarWithName(onlineRowTitle(editingRow), nil, x + width - 44, 88, 42);
         NSString *labels[] = {@"First name", @"Last name", @"Email", @"Mobile", @"Company", @"Job title"};
-        for (NSUInteger i = 0; i < [fields count]; i++)
-            LMLabel(labels[i], x, 171 + i * 53, 105, 13, NO, muted);
+        for (NSUInteger i = 0; i < [fields count]; i++) {
+            NSString *label = i < 3 ? labels[i] : i < 3 + extraEmailCount
+                ? [NSString stringWithFormat:@"Email %lu", (unsigned long)i - 1] : labels[i - extraEmailCount];
+            LMLabel(label, x, 171 + i * 53, 105, 13, NO, muted);
+        }
 
         if (notice) {
             CGFloat ny = NSHeight([card bounds]) + ToolbarHeight - 106;
@@ -2380,7 +2414,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     NSString *title = onlineRowTitle(row);
     drawAvatarWithName(title, nil, x, 101, 80);
     BOOL stack = width < 490;
-    LMLabel(title, x + 99, stack ? 118 : 104, stack ? width - 100 : width - 265, width < 340 ? 20 : 26, YES, ink);
+    LMLabel(title, x + 99, stack ? 118 : 104, stack ? width - 100 : width - 280, width < 340 ? 20 : 26, YES, ink);
 
     NSString *job = jsonString(row, @"job");
     NSString *company = jsonString(row, @"company");
@@ -2777,7 +2811,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)addWorkDetails:(id)sender {
-    if (!editingOnline || onlineWriting || [fields count] != 4 || !jsonBool(activeOnlineSource, @"workFields")) return;
+    if (!editingOnline || onlineWriting || [fields count] != 4 + extraEmailCount || !jsonBool(activeOnlineSource, @"workFields")) return;
     for (NSUInteger i = 0; i < 2; i++) {
         NSTextField *field = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
         [field setFont:LMFont(14, NO)];
@@ -2787,8 +2821,8 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     }
     [[fields lastObject] setNextKeyView:[fields firstObject]];
     [self layoutControls];
-    [[self window] makeFirstResponder:[fields objectAtIndex:4]];
-    [card scrollRectToVisible:NSUnionRect([[fields objectAtIndex:4] frame], [[fields lastObject] frame])];
+    [[self window] makeFirstResponder:[fields objectAtIndex:4 + extraEmailCount]];
+    [card scrollRectToVisible:NSUnionRect([[fields objectAtIndex:4 + extraEmailCount] frame], [[fields lastObject] frame])];
 }
 
 - (NSArray *)editValues {
@@ -2797,7 +2831,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         [values addObject:[NSString stringWithString:([[field currentEditor] string] ?: [field stringValue])]];
     if (editingOnline) {
         // Revealing the optional work fields alone isn't an edit.
-        while ([values count] < 6) [values addObject:@""];
+        while ([values count] < 6 + extraEmailCount) [values addObject:@""];
     } else {
         [values addObject:[NSNumber numberWithBool:editFavorite]];
         [values addObject:[NSSet setWithSet:editGroupIDs]];
@@ -2835,7 +2869,11 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         editingRow = creating ? nil : [[self currentOnlineContact] copy];
         BOOL work = jsonBool(activeOnlineSource, @"workFields") &&
             ([jsonString(editingRow, @"company") length] || [jsonString(editingRow, @"job") length]);
-        NSArray *vals = onlineEditorValues(editingRow, work);
+        NSMutableArray *vals = [NSMutableArray arrayWithArray:onlineEditorValues(editingRow, work)];
+        NSArray *emails = jsonStringList(editingRow, @"emails");
+        extraEmailCount = [emails count] > 1 ? MIN(3, [emails count] - 1) : 0;
+        for (NSUInteger i = 0; i < extraEmailCount; i++)
+            [vals insertObject:[emails objectAtIndex:i + 1] atIndex:i + 3];
         for (NSUInteger i = 0; i < [vals count]; i++) {
             NSTextField *field = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
             [field setFont:LMFont(14, NO)];
@@ -2891,14 +2929,14 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)beginNew:(id)sender {
-    if (editing) return;
+    if (editing || onlineWriting) return;
     if ([self isOnlineMode] && [self onlineSourceIsReadOnly]) return;
     creating = YES;
     [self showEditForm];
 }
 
 - (void)beginEdit:(id)sender {
-    if (editing) return;
+    if (editing || onlineWriting) return;
     if ([self isOnlineMode]) {
         if (![self onlineContactCanEdit:[self currentOnlineContact]]) return;
         creating = NO;
@@ -2921,6 +2959,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [pendingPhotoImage release]; pendingPhotoImage = nil;
     [pendingPhotoType release]; pendingPhotoType = nil;
     [editingRow release]; editingRow = nil;
+    extraEmailCount = 0;
     BOOL wasOnline = editingOnline;
     editing = NO;
     editingOnline = NO;
@@ -2944,7 +2983,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (void)deleteSelectedContact:(id)sender {
     if ([self isOnlineMode]) {
-        if (onlineWriting) return;
+        if (onlineWriting || creating) return;
         NSDictionary *row = editingRow ?: [self currentOnlineContact];
         if (![self onlineContactCanEdit:row]) return;
         NSString *srcId = jsonString(activeOnlineSource, @"source");
@@ -2952,6 +2991,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         NSString *ver = jsonString(row, @"version");
         onlineWriting = YES;
         [pendingWriteAction release]; pendingWriteAction = [@"delete" copy];
+        deletingSource = [srcId copy]; deletingId = [rid copy];
         [self showNotice:@"Waiting for confirmation…" isError:NO isPositive:NO];
         [self layoutControls];
         NSDictionary *req = [NSDictionary dictionaryWithObjectsAndKeys:
@@ -3004,7 +3044,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
                 [[self window] makeFirstResponder:[fields objectAtIndex:i]];
                 return;
             }
-            if (i != 5 && [v length]) anyNonEmpty = YES;
+            if (i != 5 + extraEmailCount && [v length]) anyNonEmpty = YES;
             [vals addObject:v];
         }
         if (!anyNonEmpty) {
@@ -3028,7 +3068,15 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
                 [self showNotice:@"This contact can no longer be edited." isError:YES isPositive:NO];
                 return;
             }
-            if ([vals isEqualToArray:onlineEditorValues(cur, [fields count] == 6)]) {
+            // Keep the original four/six-field protocol for unchanged addresses.
+            if (extraEmailCount) {
+                NSRange range = NSMakeRange(3, extraEmailCount);
+                NSArray *extra = [vals subarrayWithRange:range];
+                NSArray *before = [jsonStringList(cur, @"emails") subarrayWithRange:NSMakeRange(1, extraEmailCount)];
+                if (![extra isEqualToArray:before]) [req setObject:extra forKey:@"extraEmails"];
+                [vals removeObjectsInRange:range];
+            }
+            if (![req objectForKey:@"extraEmails"] && [vals isEqualToArray:onlineEditorValues(cur, [vals count] == 6)]) {
                 [self showNotice:@"No changes to save." isError:YES isPositive:NO];
                 return;
             }
