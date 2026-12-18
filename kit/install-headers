@@ -4,7 +4,7 @@ set -eu
 destination=$(realpath -m "${1:?LumenStep include directory}")
 cd "$(dirname "$0")"
 install -Dm644 -t "$destination" LumenKit.h LumenChoice.h LumenLifetime.h LumenLifetime.inc LumenMenu.h LumenUtility.h LumenUtility.inc \
-    LumenAccessibleCollection.h LumenImageCollection.h LumenImageCollection.inc LumenRowList.h LumenRowList.inc LumenIcons.h LumenPeople.h LumenDate.h LumenDate.inc \
+    LumenAccessibleCollection.h LumenImageCollection.h LumenImageCollection.inc LumenRowList.h LumenRowList.inc LumenIcons.h LumenChart.h LumenPeople.h LumenDate.h LumenDate.inc \
     LumenDocument.h LumenDocument.inc LumenVersions.h LumenVersions.inc LumenComparison.h LumenComparison.inc LumenBeside.h LumenBeside.inc \
     LumenBar.h LumenBar.inc LumenTransport.h LumenTransport.inc LumenClipboard.h LumenCheckpoint.h LumenCheckpoint.inc LumenTokens.h LumenMotion.h LumenTransition.h LumenTransition.inc LumenLayout.h LumenScroll.h LumenScroll.inc LumenField.inc LumenExpression.h LumenExpression.inc \
     LumenForm.h LumenForm.inc LumenPreferences.inc LumenReader.h LumenReader.inc LumenSelection.h LumenSelection.inc LumenTableColumns.h LumenTableColumns.inc LumenProgress.h LumenProgress.inc
