@@ -13,6 +13,7 @@ compile() {
 }
 compile -o "$out/probe" kit/probe.m
 compile -o "$out/Reading" projectcenter/template/Application/*.m
+compile -o "$out/Guide" projectcenter/template/Application/main.m projectcenter/template/Reader/AppController.m
 opts=(-GSTheme "$PWD/build/Lumen.theme" -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle)
 timeout 15 "$out/probe" "${opts[@]}" 2>"$out/probe.log" || { cat "$out/probe.log"; exit 1; }
 "$out/Reading" "${opts[@]}" >"$out/reading.log" 2>&1 &
@@ -24,7 +25,7 @@ shot() { sleep .45; import -window "$win" "$out/$1.png"; }
 shot normal
 xdotool key 0 Tab
 shot invalid
-xdotool mousemove --window "$win" 65 270 sleep .1 mousedown 1 sleep .1 mouseup 1
+xdotool mousemove --window "$win" 65 292 sleep .1 mousedown 1 sleep .1 mouseup 1
 shot focused
 xdotool type 450
 xdotool key Return
@@ -35,10 +36,49 @@ sleep .5
 shot compact
 # Check the rendered error, focus handoff, result and live dark canvas.
 measure() { convert "$out/$1.png" -crop "$2" -format "%[fx:$3]" info:; }
-awk -v error="$(measure invalid 270x16+16+132 'mean.r-mean.g')" \
-    -v focus="$(measure focused 300x2+40+96 'mean.b-mean.r')" \
-    -v result="$(measure result 160x24+16+304 'mean')" \
+awk -v error="$(measure invalid 270x16+16+154 'mean.r-mean.g')" \
+    -v focus="$(measure focused 300x2+40+118 'mean.b-mean.r')" \
+    -v result="$(measure result 160x24+16+326 'mean')" \
     -v dark="$(measure compact 320x370+0+0 'mean')" \
     'BEGIN {exit !(error > 0.02 && focus > 0.2 && result < 0.97 && dark < 0.35)}'
 if grep -Eiq 'exception|unrecognized selector' "$out/reading.log"; then cat "$out/reading.log"; exit 1; fi
 echo "LumenKit template interaction and live appearance passed"
+
+close_client() {
+    xdotool key "$1"
+    timeout 5 tail --pid="$pid" -f /dev/null
+    wait "$pid"
+}
+close_client alt+w
+echo 'light 4263eb 0' >"$stage/lumen-appearance"
+"$out/Guide" "${opts[@]}" >"$out/guide.log" 2>&1 &
+pid=$!
+win=$(timeout 8 xdotool search --sync --onlyvisible --name '^PROJECTNAME$' | head -1)
+xdotool windowfocus "$win"
+xdotool windowsize "$win" 872 420
+sleep .4
+xdotool key Down Down Return
+shot reader
+xdotool windowsize "$win" 320 420
+shot reader-compact
+echo 'dark 4263eb 0' >"$stage/lumen-appearance"
+sleep .55
+shot reader-dark
+xdotool key Escape
+shot reader-list
+xdotool mousemove --window "$win" 86 170 sleep .1 mousedown 1 sleep .1 mouseup 1
+shot reader-click
+xdotool windowsize "$win" 680 420
+shot reader-return
+if grep -Eiq 'exception|unrecognized selector' "$out/guide.log"; then cat "$out/guide.log"; exit 1; fi
+# Selection in the third row, keyboard Back and pointer entry should agree.
+awk -v selected="$(measure reader 100x10+166+160 'mean.b-mean.r')" \
+    -v light="$(measure reader-compact 320x420+0+0 'mean')" \
+    -v dark="$(measure reader-dark 320x420+0+0 'mean')" \
+    -v back="$(measure reader-list 100x10+166+151 'mean.b-mean.r')" \
+    -v restored="$(measure reader-return 100x10+166+160 'mean.b-mean.r')" \
+    'BEGIN {exit !(selected > 0.1 && light > 0.7 && dark < 0.35 && back > 0.2 && restored > 0.2)}'
+compare -metric AE "$out/reader-dark.png" "$out/reader-click.png" null: 2>"$out/reader-difference" ||
+    { cat "$out/reader-difference"; exit 1; }
+close_client alt+shift+w
+echo "LumenKit reader keyboard, pointer, reflow and appearance passed"

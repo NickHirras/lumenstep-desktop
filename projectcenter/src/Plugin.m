@@ -2,6 +2,7 @@
 // Loads into the Debian ProjectCenter 0.7 binary and connects the LumenStep
 // interface to the upstream project, editor, build and launch controllers.
 #import "Core.h"
+#import <LumenStep/LumenLifetime.inc>
 #import <ProjectCenter/PCFileCreator.h>
 
 @interface NSObject (LPCAppController)
@@ -48,9 +49,70 @@ static BOOL openFile(id self, SEL cmd, NSApplication *app, NSString *path) {
     return done;
 }
 
+// A quit request is separate from closing a project. Revalidate the exact
+// jobs the user reviewed before asking their owners to stop.
+static NSArray *reviewing, *stopping;
+static LMReview *review;
+BOOL LPCReviewing(NSWindow *window) { return review && [review window]==window; }
+@interface LPCQuitReview : NSObject
+@end
+@implementation LPCQuitReview
++ (void)ended:(LMReview *)sheet {
+    review=nil;
+    NSArray *jobs=[reviewing autorelease];
+    reviewing=nil;
+    if (![sheet confirmed] || ![jobs isEqual:[[LMLifetime shared] activities]]) return;
+    stopping=[jobs copy];
+    for (LMActivity *job in jobs) [job stop:self];
+}
++ (void)check {
+    if (!stopping) return;
+    NSArray *live=[[LMLifetime shared] activities];
+    if ([live count] && [stopping containsObject:[live firstObject]]) return;
+    [stopping release];
+    stopping=nil;
+    if (![live count] && [[LMLifetime shared] hasWorkOrWindows]) [NSApp terminate:self];
+}
++ (void)review:(NSArray *)jobs {
+    if (reviewing || stopping) return;
+    NSWindow *owner=[NSApp keyWindow] ?: [NSApp mainWindow];
+    if (!owner) {
+        [[jobs firstObject] showActivity:self];
+        owner=[NSApp keyWindow];
+    }
+    if (!owner) return;
+    reviewing=[jobs copy];
+    NSString *names=[[jobs valueForKey:@"label"] componentsJoinedByString:@"\n"];
+    NSString *message=[NSString stringWithFormat:@"%@\n\nStopping interrupts this work. Saved files stay on disk.",names];
+    review=[LMReview presentIn:owner header:[[owner delegate] isKindOfClass:[PCProjectWindow class]] ? LMSizeHeader : 0
+        title:@"Stop work and quit?" explanation:message confirm:@"Stop and Quit"
+        target:self action:@selector(ended:)];
+    if (!review) { [reviewing release]; reviewing=nil; }
+}
+@end
+
+BOOL LPCCancelReview(NSWindow *window) {
+    if (!LPCReviewing(window)) return NO;
+    [review cancel:nil];
+    return YES;
+}
+void LPCStopFailed(void) {
+    [stopping release];
+    stopping=nil;
+}
+void LPCActivityEnded(void) {
+    [review cancel:nil];
+    if (stopping) [LPCQuitReview performSelector:@selector(check) withObject:nil afterDelay:0];
+}
+
 static IMP shouldTerminateOriginal;
 static BOOL terminating;
 static NSApplicationTerminateReply shouldTerminate(id self, SEL cmd, id sender) {
+    NSArray *jobs=[[LMLifetime shared] activities];
+    if ([jobs count]) {
+        [LPCQuitReview review:jobs];
+        return NSTerminateCancel;
+    }
     terminating=YES;
     NSApplicationTerminateReply reply=((NSApplicationTerminateReply(*)(id,SEL,id))shouldTerminateOriginal)(self,cmd,sender);
     // Upstream answers "later" when a save panel is cancelled, but never
@@ -79,7 +141,7 @@ static void willTerminate(id self, SEL cmd, NSNotification *note) {
 }
 
 static BOOL reopen(id self, SEL cmd, NSApplication *app, BOOL visible) {
-    if (!visible && ![[LPCManager() loadedProjects] count]) [LPCWelcome show];
+    if (!visible && !terminating && ![[LMLifetime shared] hasWorkOrWindows]) [LPCWelcome show];
     return YES;
 }
 
@@ -87,9 +149,6 @@ static BOOL reopen(id self, SEL cmd, NSApplication *app, BOOL visible) {
 @end
 @implementation LPCObserver
 + (void)bundleLoaded:(NSNotification *)note { LPCInstallEditorHooks(); }
-+ (void)activeProject:(NSNotification *)note {
-    if (![note object] && !terminating) [self performSelector:@selector(welcome) withObject:nil afterDelay:0];
-}
 + (void)appearance:(NSNotification *)note {
     for (PCProject *project in [[LPCManager() loadedProjects] allValues]) [[LPCWorkspace workspaceForProject:project] appearanceChanged];
     LPCRememberColors();
@@ -97,19 +156,31 @@ static BOOL reopen(id self, SEL cmd, NSApplication *app, BOOL visible) {
 }
 + (void)windowKey:(NSNotification *)note {
     NSWindow *window=[note object];
-    if ([[window contentView] isKindOfClass:[LPCWorkspace class]]) return;
+    for (PCProject *project in [[LPCManager() loadedProjects] allValues]) {
+        LPCWorkspace *space=[LPCWorkspace workspaceForProject:project];
+        if ([space window]==window) { [space restoreProject:nil]; return; }
+    }
+    if (window==LPCGet([[NSApp delegate] prefController],"panel")) [[LMLifetime shared] openWindow:window];
     LPCPolish([window contentView]);
     [[window contentView] setNeedsDisplay:YES];
 }
-+ (void)welcome { if (![[LPCManager() loadedProjects] count]) [LPCWelcome show]; }
 @end
 
 // Project window -----------------------------------------------------------
 
-static IMP windowInit, windowTitle, windowContent, windowStatus;
+static IMP windowInit, windowTitle, windowContent, windowStatus, windowClose;
 
 static PCProject *projectOf(id window) { return LPCGet(window,"project"); }
 static LPCWorkspace *spaceOf(id window) { return [LPCWorkspace workspaceForProject:projectOf(window)]; }
+
+static BOOL closeWindow(id self, SEL cmd, id sender) {
+    if (LPCCancelReview(sender)) return NO;
+    if (!terminating && [spaceOf(self) showActivityIfBusy]) return NO;
+    // The upstream manager releases the project from windowShouldClose:.
+    // The workspace still needs it in NSWindowWillCloseNotification.
+    [[projectOf(self) retain] autorelease];
+    return ((BOOL(*)(id,SEL,id))windowClose)(self,cmd,sender);
+}
 
 static id initWindow(id self, SEL cmd, PCProject *project) {
     id window=((id(*)(id,SEL,id))windowInit)(self,cmd,project);
@@ -260,6 +331,7 @@ static void ended(id self, SEL cmd, NSNotification *note) {
     LPCHook([PCFileCreator class],@selector(newFileInProject:),(IMP)newFile);
 
     Class window=[PCProjectWindow class];
+    windowClose=LPCHook(window,@selector(windowShouldClose:),(IMP)closeWindow);
     windowInit=LPCHook(window,@selector(initWithProject:),(IMP)initWindow);
     windowTitle=LPCHook(window,@selector(setTitle),(IMP)setTitle);
     windowContent=LPCHook(window,@selector(setCustomContentView:),(IMP)setContent);
@@ -283,8 +355,6 @@ static void ended(id self, SEL cmd, NSNotification *note) {
 
     NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
     [center addObserver:[LPCObserver class] selector:@selector(bundleLoaded:) name:NSBundleDidLoadNotification object:nil];
-    [center addObserver:[LPCObserver class] selector:@selector(activeProject:)
-        name:PCActiveProjectDidChangeNotification object:nil];
     [center addObserver:[LPCObserver class] selector:@selector(windowKey:) name:NSWindowDidBecomeKeyNotification object:nil];
     [center addObserver:[LPCObserver class] selector:@selector(appearance:)
         name:LMAppearanceDidChangeNotification object:nil];

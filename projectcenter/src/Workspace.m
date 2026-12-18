@@ -115,6 +115,7 @@ void LPCOpenExternal(NSString *path) {
 
 + (void)installInWindow:(PCProjectWindow *)value project:(PCProject *)item {
     NSWindow *window=LPCGet(value,"projectWindow");
+    [[LMLifetime shared] openWindow:window];
     NSView *content=[window contentView];
     // The classic views stay alive because the project model drives them.
     for (NSView *view in [content subviews]) [view setHidden:YES];
@@ -191,15 +192,27 @@ void LPCOpenExternal(NSString *path) {
 - (void)detach {
     if (!project) return;
     [self saveOpenFiles];
-    [[project projectBuilder] stopMake:self];
-    [(NSTask *)LPCGet([project projectLauncher],"launchTask") terminate];
+    [activity finish];
+    activity=nil;
+    [debugTask release]; debugTask=nil;
+    [activityWindow setDelegate:nil];
+    [activityWindow close];
+    [activityWindow autorelease];
+    activityWindow=nil;
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [workspaces removeObject:self];
     project=nil;
     owner=nil;
 }
-- (void)windowClosed:(NSNotification *)note { [self detach]; }
+- (void)windowClosed:(NSNotification *)note {
+    // AppKit can still query the closing key window for Services while the
+    // manager releases its PCProjectWindow delegate. End that non-owning link
+    // only after the original save/close decision has succeeded.
+    NSWindow *window=[note object];
+    if ([window delegate]==owner) [window setDelegate:nil];
+    [self detach];
+}
 
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
@@ -320,7 +333,7 @@ void LPCOpenExternal(NSString *path) {
     LMFill(NSMakeRect(x,Toolbar-1,w-x,1),Border,0);
     if (!sidebarHidden) LMFill(NSMakeRect(Rail-1,0,1,Toolbar),Border,0);
 
-    BOOL busy=phase==PhaseBuilding || phase==PhaseCleaning, runnable=[project isExecutable];
+    BOOL busy=phase==PhaseBuilding || phase==PhaseCleaning, runnable=phase!=PhaseDebugging && [project isExecutable];
     NSRect r=toolRects[ToolRun];
     LMFill(r,!runnable||busy?0xdfe5ee:pressedTool==ToolRun?0x0e5ca8:Blue,8);
     int ink=!runnable||busy?0x97a3b4:0xffffff;
@@ -530,6 +543,10 @@ void LPCOpenExternal(NSString *path) {
 }
 
 - (void)closePath:(NSString *)path {
+    if ([files count]==1 && [files containsObject:path]) {
+        [[self window] performClose:self];
+        return;
+    }
     id<CodeEditor> editor=[[project projectEditor] editorForFile:path];
     if (editor) { if ([editor isEdited]) [self activatePath:path]; [editor close:self]; }
     else [self closeSettled:path];
@@ -758,34 +775,163 @@ void LPCOpenExternal(NSString *path) {
 
 // Build and run ------------------------------------------------------------
 
+// The shell's Activities bridge is optional. Keep a modeless window with the
+// same operation and controls while the classic project controller owns it.
+- (void)beginActivity:(NSString *)verb {
+    NSString *name=[NSString stringWithFormat:@"%@ %@",verb,[project projectName]];
+    LMActivity *next=[LMActivity begin:name owner:self show:@selector(restoreProject:) stop:@selector(stopActivity:)];
+    [activity finish];
+    activity=next;
+    if (activityWindow) [self showActivityIfBusy];
+}
+- (void)restoreProject:(id)sender {
+    if (!project || ([sender isKindOfClass:[LMActivity class]] && sender!=activity)) return;
+    if (!activityWindow && !sender) return;
+    NSWindow *window=[self window];
+    [[LMLifetime shared] openWindow:window];
+    if (activityWindow) {
+        [activityWindow setDelegate:nil];
+        [activityWindow close];
+        [activityWindow autorelease];
+        activityWindow=nil;
+    }
+    [window makeKeyAndOrderFront:nil];
+}
+- (BOOL)windowShouldClose:(id)window {
+    if (window!=activityWindow) return YES;
+    if (LPCCancelReview(window)) return NO;
+    // Never hide the last control path. Return to the running project.
+    [self restoreProject:nil];
+    return NO;
+}
+- (BOOL)showActivityIfBusy {
+    if (!activity) return NO;
+    if ([[project projectEditor] hasModifiedFiles] || [project isProjectChanged]) {
+        [self setStatus:@"Save your changes before closing while work is running."];
+        return YES;
+    }
+    if (!activityWindow) {
+        activityWindow=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,LMSizeSheet+2*LMSpace4,LMSizeHeader*5)
+            styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask
+            backing:NSBackingStoreBuffered defer:NO];
+        [activityWindow setReleasedWhenClosed:NO];
+        [activityWindow setDelegate:self];
+        [activityWindow center];
+        [[LMLifetime shared] openWindow:activityWindow];
+    }
+    [activityWindow setTitle:[NSString stringWithFormat:@"Activity — %@",[project projectName]]];
+    LMForm *body=[[[LMForm alloc] initWithFrame:[[activityWindow contentView] bounds]
+        title:[activity label] action:@"Open Project" resultExample:@"" delegate:self] autorelease];
+    NSButton *stop=[body addAction:@"Stop" target:activity selector:@selector(stop:)];
+    [stop setEnabled:[activity canStop]];
+    NSView *root=[[[NSView alloc] initWithFrame:[body frame]] autorelease];
+    [root addSubview:body];
+    [activityWindow setContentView:root];
+    [activityWindow makeKeyAndOrderFront:nil];
+    [[self window] orderOut:nil];
+    [[LMLifetime shared] retireWindow:[self window]];
+    return YES;
+}
+- (void)submitForm:(LMForm *)form { [activity showActivity:self]; }
+- (void)completeActivity {
+    [activity finish];
+    activity=nil;
+    if (activityWindow) {
+        // A worker callback may still be using the project. Close on the
+        // next turn, unless reopening the project or starting new work wins.
+        [self performSelector:@selector(closeFinishedProject) withObject:nil afterDelay:0];
+    }
+    LPCActivityEnded();
+}
+- (void)closeFinishedProject {
+    if (!activityWindow || activity || !project) return;
+    if ([[self window] isVisible] || [[self window] isMiniaturized] ||
+        [[project projectEditor] hasModifiedFiles] || [project isProjectChanged]) {
+        [self restoreProject:nil];
+        return;
+    }
+    [[self window] performClose:self];
+    if (project) [self restoreProject:nil];
+}
+
 - (BOOL)prepare {
     if (![[project projectEditor] saveAllFiles]) return NO;
     if ([project isProjectChanged]) [project save];
     return YES;
 }
 - (void)build:(id)sender {
-    if (phase==PhaseBuilding || phase==PhaseCleaning || ![self prepare]) return;
+    if (phase!=PhaseIdle || ![self prepare]) return;
     if (sender) runAfterBuild=NO;
     [[project projectBuilder] componentView];
     [[project projectBuilder] startBuild:self];
 }
 - (void)clean:(id)sender {
-    if (phase==PhaseBuilding || phase==PhaseCleaning || ![self prepare]) return;
+    if (phase!=PhaseIdle || ![self prepare]) return;
     runAfterBuild=NO;
     [[project projectBuilder] componentView];
     [[project projectBuilder] startClean:self];
 }
-- (void)launch { [[project projectLauncher] componentView]; [[project projectLauncher] run:self]; }
+- (void)launch {
+    [[project projectLauncher] componentView];
+    [[project projectLauncher] run:self];
+    if (phase==PhaseIdle) [self completeActivity];
+}
 - (void)run:(id)sender {
-    if (phase==PhaseBuilding || phase==PhaseCleaning || ![project isExecutable]) return;
+    if ((phase!=PhaseIdle && phase!=PhaseRunning) || ![project isExecutable]) return;
     if (phase==PhaseRunning) { runAfterStop=YES; [self stop:nil]; return; }
     runAfterBuild=YES;
     [self build:nil];
 }
 - (void)stop:(id)sender {
     if (sender) runAfterStop=NO;
-    if (phase==PhaseBuilding || phase==PhaseCleaning) { runAfterBuild=NO; [[project projectBuilder] stopMake:self]; }
-    else if (phase==PhaseRunning) [(NSTask *)LPCGet([project projectLauncher],"launchTask") terminate];
+    [activity stop:self];
+}
+- (void)stopActivity:(LMActivity *)job {
+    if (activity!=job) return;
+    BOOL requested=NO;
+    if (phase==PhaseBuilding || phase==PhaseCleaning) {
+        runAfterBuild=NO;
+        requested=[[project projectBuilder] stopMake:self];
+    } else {
+        NSTask *task=phase==PhaseDebugging ? debugTask : LPCGet([project projectLauncher],"launchTask");
+        @try {
+            if ([task isRunning]) { [task terminate]; requested=YES; }
+        } @catch (NSException *exception) { requested=NO; }
+    }
+    if (!requested && activity==job) {
+        [job stopFailed];
+        LPCStopFailed();
+        [self restoreProject:nil];
+        [self setStatus:@"The task did not stop. Check its output and try Stop again."];
+    }
+}
+
+// ProjectCenter 0.7's debugger plug-in owns its own NSTask. A breakpoint
+// leaves that task live. Merely opening a debugger panel starts no activity.
+- (void)debug:(id)sender {
+    if (phase!=PhaseIdle && phase!=PhaseDebugging) return;
+    PCProjectLauncher *launcher=[project projectLauncher];
+    [launcher componentView];
+    [launcher debug:sender];
+    id debugger=LPCGet(launcher,"debugger");
+    NSWindow *window=[debugger debuggerWindow];
+    if ([window isVisible]) [[LMLifetime shared] openWindow:window];
+    NSTask *task=LPCGet(LPCGet(debugger,"debuggerWrapper"),"task");
+    if (debugTask || ![task isRunning]) return;
+    debugTask=[task retain];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(debugEnded:)
+        name:NSTaskDidTerminateNotification object:task];
+    phase=PhaseDebugging;
+    [self beginActivity:@"Debugging"];
+    [self setStatus:[activity label]];
+}
+- (void)debugEnded:(NSNotification *)note {
+    if ([note object]!=debugTask) return;
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:NSTaskDidTerminateNotification object:debugTask];
+    [debugTask release]; debugTask=nil;
+    phase=PhaseIdle;
+    [self setStatus:@"Debugging ended"];
+    [self completeActivity];
 }
 
 - (NSInteger)sourceCountIn:(PCProject *)item {
@@ -797,6 +943,7 @@ void LPCOpenExternal(NSString *path) {
 }
 - (void)buildStartedCleaning:(BOOL)cleaning {
     phase=cleaning ? PhaseCleaning : PhaseBuilding;
+    [self beginActivity:cleaning ? @"Cleaning" : @"Building"];
     failed=NO;
     compiled=0;
     compileTotal=cleaning ? 0 : [self sourceCountIn:project];
@@ -868,6 +1015,7 @@ void LPCOpenExternal(NSString *path) {
     [[self textView] setNeedsDisplay:YES];
     [LPCGutterFor([self textView]) setNeedsDisplay:YES];
     if (launch) [self performSelector:@selector(launch) withObject:nil afterDelay:0];
+    else [self completeActivity];
 }
 
 - (void)appendOutput:(NSString *)text color:(int)color {
@@ -879,6 +1027,7 @@ void LPCOpenExternal(NSString *path) {
 }
 - (void)runStarted {
     phase=PhaseRunning;
+    [self beginActivity:@"Running"];
     [runOutput setLength:0];
     [runErrors setLength:0];
     [self setStatus:[NSString stringWithFormat:@"%@ is running",[project projectName]]];
@@ -898,6 +1047,7 @@ void LPCOpenExternal(NSString *path) {
     failed=signalled ? code!=15 : code!=0;
     [self appendOutput:[NSString stringWithFormat:@"%@.\n",text] color:failed ? Red : Muted];
     [self setStatus:text];
+    [self completeActivity];
     if (runAfterStop) { runAfterStop=NO; [self performSelector:@selector(run:) withObject:self afterDelay:0]; }
 }
 

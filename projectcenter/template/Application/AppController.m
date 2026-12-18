@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "AppController.h"
+#import <LumenStep/LumenUtility.inc>
+#import <LumenStep/LumenMenu.h>
 #import <LumenStep/LumenForm.inc>
 
 @implementation AppController
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note
 {
+    NSMenu *menu = LMUtilityMenu(@"PROJECTNAME", @"Reading", YES);
     NSRect frame = NSMakeRect(0, 0, LMLayoutSettingsWidth, LMLayoutDetailMin);
-    window = [[NSWindow alloc] initWithContentRect:frame
+    window = [[LMUtilityWindow alloc] initWithContentRect:frame
         styleMask:NSTitledWindowMask | NSClosableWindowMask |
             NSMiniaturizableWindowMask | NSResizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
@@ -21,8 +24,7 @@
     [form addField:@"speed" label:@"Words per minute" required:YES
         value:@"225" help:@"Use your usual reading speed."
         remedy:@"Enter a whole number from 1 to 999."];
-    NSMenu *menu = [NSApp mainMenu];
-    [[menu insertItemWithTitle:@"Calculate" action:@selector(submit:) keyEquivalent:@"" atIndex:0]
+    [[menu insertItemWithTitle:@"Calculate" action:@selector(submit:) keyEquivalent:@"r" atIndex:0]
         setTarget:form];
     [window setContentView:form];
     [window setInitialFirstResponder:words];
@@ -47,6 +49,5 @@
         [NSString stringWithFormat:@"About %ld minutes", (long)minutes]];
 }
 
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { return YES; }
 
 @end

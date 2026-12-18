@@ -47,6 +47,8 @@ BOOL LPCWriteInterface(NSString *directory, NSString *name) {
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:name] autorelease];
     addObject(model, menu, @"NSMenu", @"NSOwner");
     addObject(model, [menu addItemWithTitle:@"Greet" action:NULL keyEquivalent:@"g"], @"GreetItem", @"NSMenu");
+    addObject(model, [menu addItemWithTitle:@"Close Window" action:NULL keyEquivalent:@"w"], @"CloseItem", @"NSMenu");
+    addConnection(model, [NSNibControlConnector class], @"CloseItem", @"NSFirst", @"performClose:");
     addObject(model, [menu addItemWithTitle:@"Quit" action:NULL keyEquivalent:@"q"], @"QuitItem", @"NSMenu");
     addConnection(model, [NSNibControlConnector class], @"QuitItem", @"NSFirst", @"terminate:");
 
@@ -62,11 +64,15 @@ BOOL LPCWriteInterface(NSString *directory, NSString *name) {
     [window center];
     addObject(model, window, @"MainWindow", @"NSOwner");
     [[model visibleWindows] addObject:window];
+    [[model customClasses] setObject:@"LMUtilityWindow" forKey:@"MainWindow"];
     addObject(model, [window contentView], @"Content", @"MainWindow");
     CGFloat y = height - inset - LMTypeLabelHeight;
     addControl(model, textField(NSMakeRect(inset,y,inner,LMTypeLabelHeight), @"Name", NO), @"NameLabel");
     y -= LMSpace1 + LMSizeControl;
-    addControl(model, textField(NSMakeRect(inset,y,inner,LMSizeControl), @"Sam", YES), @"NameField");
+    NSTextField *field = textField(NSMakeRect(inset,y,inner,LMSizeControl), @"Sam", YES);
+    addControl(model, field, @"NameField");
+    [[model customClasses] setObject:@"LMLabeledField" forKey:@"NameField"];
+    addConnection(model, [NSNibOutletConnector class], @"NameField", @"NameLabel", @"fieldLabel");
     y -= LMSpace4 + LMSizeControl;
     NSButton *button = [[[NSButton alloc] initWithFrame:NSMakeRect(inset,y,LMSpace10+LMSpace6,LMSizeControl)] autorelease];
     [button setTitle:@"Greet"];
@@ -84,9 +90,11 @@ BOOL LPCWriteInterface(NSString *directory, NSString *name) {
     // same template wrapper as Gorm's Typed Stream writer.
     NSMutableData *data=[NSMutableData data];
     NSArchiver *writer=[[[NSArchiver alloc] initForWritingWithMutableData:data] autorelease];
-    id wrapper=[GSTemplateFactory templateForObject:window withClassName:@"NSWindow"
+    id wrapper=[GSTemplateFactory templateForObject:window withClassName:@"LMUtilityWindow"
                                withSuperClassName:@"NSWindow"];
     [writer replaceObject:window withObject:wrapper];
+    [writer replaceObject:field withObject:[GSTemplateFactory templateForObject:field
+        withClassName:@"LMLabeledField" withSuperClassName:@"NSTextField"]];
     [writer encodeRootObject:model];
     return [data writeToFile:[directory stringByAppendingPathComponent:@"objects.gorm"] atomically:YES];
 }

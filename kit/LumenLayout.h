@@ -82,3 +82,16 @@ static inline LMLayout LMColumns(NSRect bounds, LMColumnOptions options) {
     if (detail) result.detail = NSMakeRect(x + (rtl ? 0 : nav + list), y, detail, height);
     return result;
 }
+
+// Limit the content after reserving margins. The initial window size is
+// independent of this measure.
+static inline CGFloat LMFormWidth(CGFloat available, CGFloat inset) {
+    return MAX(1, MIN(available - 2 * inset, LMLayoutSettingsFormMax));
+}
+
+// Pass stable, representative text in the reader's language and effective font.
+static inline CGFloat LMReadingWidth(CGFloat available, NSFont *font, NSString *sample) {
+    if (![sample length]) return available;
+    CGFloat mean = [font widthOfString:sample] / [sample length];
+    return MIN(available, ceil(mean * LMLayoutReadingColumns));
+}

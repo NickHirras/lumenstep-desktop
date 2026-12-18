@@ -18,7 +18,7 @@ $(A)/Gallery: gallery/main.m kit/LumenKit.h kit/LumenViewport.h gallery/DragDrop
 run: build
 	$(A)/Gallery
 kit-test: $(T)/Lumen
-	xvfb-run -a bash kit/test
+	xvfb-run -a -s '-noreset -screen 0 1280x900x24' bash kit/test
 test: build kit-test
 	gcc $(FLAGS) -o build/probe gallery/probe.m $(LIBS)
 	xvfb-run -a -s '-screen 0 1280x900x24' bash test.sh

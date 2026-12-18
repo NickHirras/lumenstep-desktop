@@ -63,7 +63,7 @@ resize behavior. These are ordinary AppKit frames in the archive.
 
 ## ProjectCenter projects
 
-Choose **New visual app…** in [ProjectCenter](../projectcenter/README.md#create-an-app) to start with an editable window, two connected outlets and a working Greet button. Edit the field, save in Gorm and press **Ctrl+R** in ProjectCenter. **Ctrl+Shift+D** returns to the designer. The [LumenKit guide](../kit/README.md) describes how to combine archived views and code.
+Choose **New visual app…** in [ProjectCenter](../projectcenter/README.md#create-an-app) to start with an editable window and a working Greet button. The controller owns the greeting. The archived LMLabeledField connects to its visible label through the fieldLabel outlet. Double-click Name and change it to Guest to update the accessible name. Edit the field, save in Gorm and press **Ctrl+R** in ProjectCenter. **Ctrl+Shift+D** returns to the designer. The [LumenKit guide](../kit/README.md) describes how to combine archived views and code.
 
 `sample/Fieldnotes` is a small application whose window, menu and connections
 all come from `Resources/MainMenu.gorm`. It has a `GNUmakefile` and a

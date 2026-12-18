@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import "LumenForm.h"
+#import "LumenField.inc"
 
 @interface LMFormPage : NSView
 @end
@@ -7,10 +8,10 @@
 - (BOOL)isFlipped { return YES; }
 @end
 
-@interface LMFormInput : NSTextField {
+@interface LMFormInput : LMLabeledField {
 @public
     NSString *key, *help, *remedy;
-    NSTextField *label, *hint;
+    NSTextField *hint;
     BOOL required, changed, invalid;
 }
 @end
@@ -18,29 +19,11 @@
 @implementation LMFormInput
 - (void)dealloc {
     [key release]; [help release]; [remedy release];
-    [label release]; [hint release];
+    [hint release];
     [super dealloc];
 }
-- (NSString *)accessibilityLabel { return [label stringValue]; }
 - (NSString *)accessibilityHelp { return [hint stringValue]; }
-- (id)accessibilityTitleUIElement { return label; }
 - (BOOL)accessibilityRequired { return required; }
-- (void)drawRect:(NSRect)dirty {
-    [super drawRect:dirty];
-    LMPalette p = LMPaletteCurrent();
-    BOOL focus = [self currentEditor] != nil;
-    CGFloat stroke = focus ? LMStrokeFocus : LMStrokeRule;
-    NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:
-        NSInsetRect([self bounds], stroke / 2, stroke / 2)
-        xRadius:LMRadiusControl yRadius:LMRadiusControl];
-    [outline setLineWidth:stroke];
-    [LMRawColor(focus ? p.accentText :
-        (p.dark ? LMPaletteDarkOutline : LMPaletteLightOutline)) set];
-    [outline stroke];
-}
-- (NSString *)currentValue {
-    return [self currentEditor] ? [[self currentEditor] string] : [self stringValue];
-}
 @end
 
 static NSTextField *LMFormLabel(NSView *page, NSString *text) {
@@ -88,7 +71,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [accessoryHelp setTextColor:LMRawColor(p.dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary)];
     [result setTextColor:ink];
     for (LMFormInput *input in inputs) {
-        [input->label setTextColor:ink];
+        [input->fieldLabel setTextColor:ink];
         [input setTextColor:ink];
         [input setBackgroundColor:LMRawColor(p.controlBg)];
         [[input currentEditor] setBackgroundColor:[input backgroundColor]];
@@ -187,8 +170,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
     input->remedy = [remedy copy];
     input->required = required;
     NSView *page = [self documentView];
-    input->label = [LMFormLabel(page, required ?
-        [label stringByAppendingString:NSLocalizedString(@" (required)", nil)] : label) retain];
+    [input setFieldLabel:LMFormLabel(page, required ?
+        [label stringByAppendingString:NSLocalizedString(@" (required)", nil)] : label)];
     [input setStringValue:value];
     [input setDelegate:self];
     [page addSubview:input];
@@ -202,18 +185,21 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 - (CGFloat)arrangeWithWidth:(CGFloat)available {
     CGFloat inset = LMPageInset(NSWidth([self bounds]));
-    CGFloat width = MAX(1, MIN(available, LMLayoutSettingsWidth) - 2 * inset);
+    CGFloat width = LMFormWidth(available, inset);
     CGFloat x = floor((available - width) / 2);
     CGFloat target = touch ? LMSizeTouchTarget : LMSizeControl;
     CGFloat control = MAX(target, ceil(LMTypeLabelHeight * textScale) + LMSpace3);
     CGFloat y = LMPlaceLabel(heading, x, inset, width, LMTypeTitleHeight * textScale, nil) + LMSpace6;
-    if (accessory) {
-        [accessory setFrame:NSMakeRect(x, y, width, control)];
-        y = LMPlaceLabel(accessoryHelp, x, y + control + LMSpace1, width,
+    if (accessoryHelp) {
+        if (accessory) {
+            [accessory setFrame:NSMakeRect(x, y, width, control)];
+            y += control + LMSpace1;
+        }
+        y = LMPlaceLabel(accessoryHelp, x, y, width,
                          LMTypeCaptionHeight * textScale, nil) + LMSpace4;
     }
     for (LMFormInput *input in inputs) {
-        y = LMPlaceLabel(input->label, x, y, width, LMTypeLabelHeight * textScale, nil) + LMSpace1;
+        y = LMPlaceLabel(input->fieldLabel, x, y, width, LMTypeLabelHeight * textScale, nil) + LMSpace1;
         [input setFrame:NSMakeRect(x, y, width, control)];
         y += control + LMSpace1;
         // Reserve the larger of the help and remedy even when the error is hidden.
@@ -228,6 +214,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
         [button setFrame:NSMakeRect(next, y, extent, control)];
         next += extent + LMSpace2;
     }
+    if (![resultExample length] && ![[result stringValue] length]) return y + control + inset;
     return LMPlaceLabel(result, x, y + control + LMSpace4, width,
                         LMTypeHeadingHeight * textScale, resultExample) + inset;
 }
@@ -259,7 +246,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
         [button setFont:LMFont(LMTypeActionSize * textScale, button == submitButton)];
     for (LMFormInput *input in inputs) {
         [input setFont:LMFont(LMTypeLabelSize * textScale, NO)];
-        [input->label setFont:[input font]];
+        [input->fieldLabel setFont:[input font]];
         [input->hint setFont:LMFont(LMTypeCaptionSize * textScale, NO)];
     }
     [self resizeSubviewsWithOldSize:NSZeroSize];
@@ -269,7 +256,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
     NSString *value = [input currentValue];
     BOOL blank = ![[value stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]] length];
-    BOOL valid = blank ? !input->required : [formDelegate form:self acceptsValue:value forKey:input->key];
+    BOOL valid = blank ? !input->required : (![formDelegate respondsToSelector:@selector(form:acceptsValue:forKey:)] ||
+        [formDelegate form:self acceptsValue:value forKey:input->key]);
     input->changed = NO;
     if (input->invalid != !valid) {
         input->invalid = !valid;
@@ -295,6 +283,15 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if (input->changed) [self validateInput:input];
     [input setNeedsDisplay:YES];
 }
+// An in-window picker owns Return and Escape while it borrows focus.
+// AppKit visits the form's default buttons before the picker's keyDown:.
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSResponder *focus = [[self window] firstResponder];
+    if ([focus isKindOfClass:[NSView class]] && ![(NSView *)focus isDescendantOf:self])
+        return NO;
+    return [super performKeyEquivalent:event];
+}
+- (NSButton *)primaryButton { return submitButton; }
 - (void)submit:(id)sender {
     if (submitting || ([[NSApp currentEvent] type] == NSKeyDown && [[NSApp currentEvent] isARepeat])) return;
     submitting = YES;
@@ -304,7 +301,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     }
     if (first) {
         [[self window] makeFirstResponder:first];
-        [[self documentView] scrollRectToVisible:NSUnionRect([first->label frame], [first->hint frame])];
+        [[self documentView] scrollRectToVisible:NSUnionRect([first->fieldLabel frame], [first->hint frame])];
     } else {
         [formDelegate submitForm:self];
     }
@@ -315,4 +312,71 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if ([message length]) [[self documentView] scrollRectToVisible:[result frame]];
     LMAnnounce(result, message);
 }
+@end
+
+@implementation LMReview
++ (instancetype)presentIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
+    explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector {
+    NSView *root = [owner contentView];
+    for (NSView *view in [root subviews]) if ([view isKindOfClass:self]) return nil;
+    LMReview *sheet = [[[self alloc] initWithFrame:[root bounds]] autorelease];
+    sheet->target = receiver;
+    sheet->action = selector;
+    sheet->top = inset;
+    NSResponder *focus = [owner firstResponder];
+    if ([focus isKindOfClass:[NSText class]] && [(NSText *)focus isFieldEditor])
+        focus = [(NSText *)focus delegate];
+    if ([focus isKindOfClass:[NSView class]]) sheet->previous = [(NSView *)focus retain];
+    [sheet setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    LMForm *form = [[[LMForm alloc] initWithFrame:[root bounds] title:title
+        action:NSLocalizedString(@"Cancel", nil) resultExample:@"" delegate:sheet] autorelease];
+    sheet->body = form;
+    [form setLeadingControl:nil help:message];
+    [form addAction:verb target:sheet selector:@selector(confirm:)];
+    [sheet addSubview:form];
+    [root addSubview:sheet];
+    [[NSNotificationCenter defaultCenter] addObserver:sheet selector:@selector(cancel:)
+        name:NSWindowWillCloseNotification object:owner];
+    [sheet resizeSubviewsWithOldSize:NSZeroSize];
+    [owner makeFirstResponder:[form primaryButton]];
+    return sheet;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [previous release];
+    [super dealloc];
+}
+- (BOOL)isFlipped { return YES; }
+- (BOOL)confirmed { return confirmed; }
+- (void)drawRect:(NSRect)dirty {
+    [[NSColor colorWithCalibratedWhite:0 alpha:LMPaletteCurrent().dark ? .40 : .18] set];
+    NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    if (!body) return;
+    NSRect bounds = [self bounds];
+    CGFloat width = MAX(1, MIN(LMSizeSheet, NSWidth(bounds)-2*LMSpace4));
+    CGFloat height = MAX(1, NSHeight(bounds)-top-LMSpace4);
+    CGFloat content = [body arrangeWithWidth:width];
+    [body setFrame:NSMakeRect(floor((NSWidth(bounds)-width)/2), top, width, MIN(height,content))];
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if ([[event charactersIgnoringModifiers] isEqual:@"\033"]) {
+        [self cancel:self];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+- (void)dismiss {
+    if (![self superview]) return;
+    [[self retain] autorelease];
+    NSWindow *owner = [self window];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self removeFromSuperview];
+    if (previous && [previous window] == owner) [owner makeFirstResponder:previous];
+    [NSApp sendAction:action to:target from:self];
+}
+- (void)cancel:(id)sender { [self dismiss]; }
+- (void)submitForm:(LMForm *)form { [self cancel:form]; }
+- (void)confirm:(id)sender { confirmed = YES; [self dismiss]; }
 @end

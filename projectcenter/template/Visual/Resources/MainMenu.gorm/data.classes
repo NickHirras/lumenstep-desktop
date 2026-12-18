@@ -1,4 +1,6 @@
 {
+    LMUtilityWindow = { Actions = (); Outlets = (); Super = NSWindow; };
+    LMLabeledField = { Actions = (); Outlets = (fieldLabel); Super = NSTextField; };
     AppController = { Actions = ("greet:"); Outlets = (nameField, message); Super = NSObject; };
     FirstResponder = { Actions = ("greet:"); Super = NSObject; };
 }

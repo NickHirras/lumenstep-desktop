@@ -12,6 +12,7 @@
 #import <ProjectCenter/PCDefines.h>
 #import <LumenStep/LumenKit.h>
 #import <LumenStep/LumenForm.h>
+#import <LumenStep/LumenLifetime.h>
 #import <objc/runtime.h>
 
 enum {
@@ -135,9 +136,9 @@ typedef enum { PanelIssues, PanelBuild, PanelOutput, PanelSearch, PanelCount } P
 - (void)invalidate;
 @end
 
-typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning } Phase;
+typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebugging } Phase;
 
-@interface LPCWorkspace : NSView {
+@interface LPCWorkspace : NSView <LMFormDelegate> {
     PCProject *project;
     PCProjectWindow *owner;
     NSView *host;
@@ -154,6 +155,9 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning } Phase;
     NSMutableData *outBuffer, *errorBuffer, *runOutput, *runErrors;
     NSDate *started;
     Phase phase;
+    LMActivity *activity;
+    NSWindow *activityWindow;
+    NSTask *debugTask;
     BOOL panelOpen, findOpen, runAfterBuild, runAfterStop, failed, sidebarHidden;
     CGFloat panelHeight;
     NSInteger compiled, compileTotal, pressedTool;
@@ -172,6 +176,9 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning } Phase;
 - (NSArray *)matches;
 - (NSArray *)symbols;
 - (Phase)phase;
+- (BOOL)showActivityIfBusy;
+- (void)debug:(id)sender;
+- (void)restoreProject:(id)sender;
 - (NSString *)activePath;
 - (NSString *)designPath;
 - (void)design:(id)sender;
@@ -259,6 +266,10 @@ void LPCDrawCard(NSRect rect, BOOL selected);
 - (NSString *)counterpart;
 @end
 
+void LPCActivityEnded(void);
+void LPCStopFailed(void);
+BOOL LPCCancelReview(NSWindow *window);
+BOOL LPCReviewing(NSWindow *window);
 PCProjectManager *LPCManager(void);
 id LPCMenuController(void);
 void LPCInstallEditorHooks(void);

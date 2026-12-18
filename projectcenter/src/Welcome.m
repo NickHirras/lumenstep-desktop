@@ -85,9 +85,10 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
         [LMHeaderClass() attachTo:view title:@"ProjectCenter" menuX:Split-38];
     }
     [(LPCWelcome *)[welcome delegate] reload];
+    [[LMLifetime shared] openWindow:welcome];
     [welcome makeKeyAndOrderFront:nil];
 }
-+ (void)hide { [welcome orderOut:nil]; }
++ (void)hide { if (welcome) { [welcome orderOut:nil]; [[LMLifetime shared] retireWindow:welcome]; } }
 
 - (LPCStartButton *)button:(NSString *)title detail:(NSString *)detail icon:(IconName)icon
                     frame:(NSRect)frame action:(SEL)action {
@@ -112,7 +113,7 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
         visual->primary=YES;
         [actions addObject:visual];
     }
-    [actions addObject:[self button:@"New project…" detail:@"Choose a LumenKit form, tool or library"
+    [actions addObject:[self button:@"New project…" detail:@"Choose a form, reader, tool or library"
         icon:IconBuild frame:NSMakeRect(x,200,width,56) action:@selector(newProject:)]];
     [actions addObject:[self button:@"Open project…" detail:@"Choose an existing project folder"
         icon:IconFolder frame:NSMakeRect(x,260,width,56) action:@selector(openProject:)]];
@@ -162,10 +163,6 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
     [[self window] setInitialFirstResponder:[actions firstObject]];
     [self setNeedsDisplay:YES];
 }
-- (BOOL)windowShouldClose:(id)sender {
-    if (![[LPCManager() loadedProjects] count]) [NSApp performSelector:@selector(terminate:) withObject:nil afterDelay:0];
-    return YES;
-}
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
     CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]), inset=LMLayoutPageInset;
@@ -192,12 +189,13 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
 
 // New project --------------------------------------------------------------
 
-static NSString *const types[]={@"LumenKit Application", @"Visual Application", @"Application",
+static NSString *const types[]={@"LumenKit Application", @"Visual Application", @"Reader Application", @"Application",
     @"Tool", @"Library", @"Framework", @"Bundle"};
-static NSString *const titles[]={@"LumenKit form", @"Visual app with Gorm", @"GNUstep application",
+static NSString *const titles[]={@"LumenKit form", @"Visual app with Gorm", @"Collection with reader", @"GNUstep application",
     @"Command-line tool", @"Library", @"Framework", @"Bundle"};
 static NSString *const details[]={@"Build a reading time calculator with two fields and a shared form.",
     @"Design a window in Gorm. The Greet button already calls AppController.",
+    @"Browse a field guide with a list and a reader that adapt to the window.",
     @"Start from the standard GNUstep application template.",
     @"Run a program in the terminal.", @"Share code through public headers.",
     @"Package a library with its resources.", @"Add a plug-in to an application."};
@@ -208,18 +206,19 @@ void LPCDrawCard(NSRect r, BOOL selected) {
     LMFill(NSInsetRect(r,edge,edge),selected?0xf2f7fe:0xffffff,9);
 }
 
-// Both starters share the project manifest. Only their controllers and
+// The starters share the project manifest. Only their controllers and
 // startup paths differ. Never interpret a binary Gorm archive as source text.
-static BOOL writeStarter(NSString *path, NSString *name, BOOL visual) {
+static BOOL writeStarter(NSString *path, NSString *name, NSString *templateName) {
     NSFileManager *files=[NSFileManager defaultManager];
     NSString *root=[[[NSBundle bundleForClass:[LPCNewProject class]] resourcePath]
         stringByAppendingPathComponent:@"Templates"];
     NSString *source=[root stringByAppendingPathComponent:@"Application"];
-    NSString *variant=visual ? [root stringByAppendingPathComponent:@"Visual"] : source;
+    NSString *variant=[root stringByAppendingPathComponent:templateName];
     if (![files createDirectoryAtPath:path withIntermediateDirectories:NO attributes:nil error:NULL]) return NO;
     for (NSString *item in [files subpathsAtPath:source]) {
         NSString *from=[source stringByAppendingPathComponent:item];
-        if ([item hasSuffix:@".m"] || [item hasSuffix:@".h"]) from=[variant stringByAppendingPathComponent:item];
+        if ([item hasPrefix:@"AppController."] || ([templateName isEqual:@"Visual"] && [item isEqual:@"main.m"]))
+            from=[variant stringByAppendingPathComponent:item];
         NSString *to=[path stringByAppendingPathComponent:
             [item stringByReplacingOccurrencesOfString:@"PROJECTNAME" withString:name]];
         BOOL directory=NO;
@@ -233,7 +232,7 @@ static BOOL writeStarter(NSString *path, NSString *name, BOOL visual) {
         text=[text stringByReplacingOccurrencesOfString:@"CREATIONDATE" withString:[[NSCalendarDate date] description]];
         if (![text writeToFile:to atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return NO;
     }
-    if (!visual) return YES;
+    if (![templateName isEqual:@"Visual"]) return YES;
     NSString *pc=[path stringByAppendingPathComponent:[name stringByAppendingString:@".pcproj/PC.project"]];
     NSString *info=[path stringByAppendingPathComponent:[name stringByAppendingString:@"Info.plist"]];
     NSMutableDictionary *manifest=[NSMutableDictionary dictionaryWithContentsOfFile:pc];
@@ -270,6 +269,7 @@ static BOOL validFolder(NSString *folder) {
     LPCNewProject *view=(id)[creator delegate];
     [view->kind selectItemAtIndex:type];
     [view updateTemplate:view->kind];
+    [[LMLifetime shared] openWindow:creator];
     [creator makeKeyAndOrderFront:nil];
     [view focusName];
 }
@@ -289,8 +289,10 @@ static BOOL validFolder(NSString *folder) {
     }
     PCProjectManager *manager=LPCManager();
     PCProject *project=nil;
-    if ([type isEqual:types[0]] || [type isEqual:types[1]]) {
-        if (!writeStarter(path,name,[type isEqual:types[1]])) {
+    NSString *starter=[type isEqual:types[0]] ? @"Application" : [type isEqual:types[1]] ? @"Visual" :
+        [type isEqual:types[2]] ? @"Reader" : nil;
+    if (starter) {
+        if (!writeStarter(path,name,starter)) {
             if (error) *error=@"Couldn’t write the template. Check the folder and try a new name.";
             return nil;
         }
@@ -360,7 +362,7 @@ static BOOL validFolder(NSString *folder) {
     if ([panel runModalForDirectory:[[form stringForKey:@"folder"] stringByExpandingTildeInPath] file:nil types:nil]==NSOKButton)
         [[form fieldForKey:@"folder"] setStringValue:[[[panel filenames] lastObject] stringByAbbreviatingWithTildeInPath]];
 }
-- (void)cancel:(id)sender { [[self window] orderOut:nil]; }
+- (void)cancel:(id)sender { [[self window] performClose:sender]; }
 - (void)submitForm:(LMForm *)sender {
     NSString *problem=nil;
     NSInteger index=[kind indexOfSelectedItem];
@@ -371,7 +373,7 @@ static BOOL validFolder(NSString *folder) {
         [[form fieldForKey:@"name"] selectText:nil];
         return;
     }
-    [[self window] orderOut:nil];
+    [[self window] close];
     [LPCWelcome hide];
     if (index==1) {
         LPCWorkspace *space=[LPCWorkspace workspaceForProject:created];

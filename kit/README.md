@@ -1,14 +1,15 @@
 # Building a LumenStep app
 
-Start with the task a person will come back to. Read the [HIG layout rules](../docs/hig/README.md#5-app-layouts), [controls](../docs/hig/controls.md) and [shared workflows](../docs/hig/workflows.md). Pick a walkthrough that would fail if focus, selection or a pending edit were lost. Use it to test the app before and after each change.
+Start with the task a person will come back to. Read [Native app architecture and quality](../docs/hig/native-apps.md), the [HIG layout rules](../docs/hig/README.md#5-app-layouts), [controls](../docs/hig/controls.md) and [shared workflows](../docs/hig/workflows.md). Pick a walkthrough that would fail if focus, selection or a pending edit were lost. Use it to test the app before and after each change.
 
 ## Choose a starting point
 
 * **A small form in code.** In [ProjectCenter](../projectcenter/README.md) choose **New project… → LumenKit form**. Run the reading time calculator. Change the fields, validation and calculation in [AppController.m](../projectcenter/template/Application/AppController.m). The project has no interface archive.
 * **A window you can edit visually.** Choose **New visual app…**. Gorm opens the new project's own `Resources/MainMenu.gorm`. Try replacing Sam with Robin. Save in Gorm and run in ProjectCenter with Ctrl+R. Clicking **Greet** should produce “Hello, Robin!” Inspect [the controller](../projectcenter/template/Visual/AppController.m) and its [outlets](../projectcenter/template/Visual/AppController.h). Gorm owns geometry and connections for these objects. Don't rebuild those views on launch.
-* **A collection or document.** Use the layout helper below around the app's existing views. Keep one instance of each editor, scroll view and collection. Move the focus out of a pane before hiding it.
+* **A collection with a reader.** Choose **New project… → Collection with reader**. The [field guide](../projectcenter/template/Reader/AppController.m) supplies sample content and stable keys. Select Sanderling, press Return, narrow to 320 and use Back to Shorebirds. The reader keeps its text selection and viewport.
+* **A more specialized collection or document.** Use the layout helper below around the app's existing views. Keep one instance of each editor, scroll view and collection. Move the focus out of a pane before hiding it.
 
-The two starters are independent. Gorm edits archived AppKit controls. It cannot reconstruct a hierarchy created by Objective-C code. To mix the two, put a plain host view in Gorm, connect an outlet, and add the code-built child in `awakeFromNib`. Only the host is editable on the canvas.
+The code-built and visual starters have distinct sources. Gorm edits archived AppKit controls. It cannot reconstruct a hierarchy created by Objective-C code. To mix the two, put a plain host view in Gorm, connect an outlet, and add the code-built child in `awakeFromNib`. Only the host is editable on the canvas.
 
 ## Component map
 
@@ -16,6 +17,11 @@ The two starters are independent. Gorm edits archived AppKit controls. It cannot
 | --- | --- | --- |
 | Live appearance and custom drawing | [LumenKit.h](LumenKit.h) · `LMPaletteCurrent()`, `LMRawColor`, `LMFont`, `LMAppearanceDidChangeNotification` | Resolve semantic roles again when notified. Preserve authored content colors. The older hex mapping helpers support existing apps. |
 | Spacing, size, type, palette, time and drag metrics | [LumenTokens.h](LumenTokens.h) | Use named constants. `LMSpace4` means index 4 of the spacing scale. Timings are milliseconds. Convert once at the timer boundary. |
+| Single-selection list and plain-text detail | [LumenReader.h](LumenReader.h) and [LumenReader.inc](LumenReader.inc) · `LMReader`, `LMArticle` | Supply ordered local snapshots, unique keys and a localized reading sample. Use `showReader:` and `showList:` for menu commands. |
+| Single-purpose window and menus | [LumenUtility.h](LumenUtility.h), [LumenUtility.inc](LumenUtility.inc) and [LumenMenu.h](LumenMenu.h) | Use `LMUtilityWindow` and add task commands to the menu returned by `LMUtilityMenu`. Leave archived menus in Gorm. |
+| Window and job lifetime | [LumenLifetime.h](LumenLifetime.h) and [LumenLifetime.inc](LumenLifetime.inc) | Register independent windows and operations. Keep decisions about saving, stopping and returning with the owner. |
+| Archived text entry | [LumenField.inc](LumenField.inc) · `LMLabeledField` | Connect `fieldLabel` to the visible label. Both the programmatic and archived fields read their accessible name from it. |
+| Owner-local review | [LumenForm.h](LumenForm.h) · `LMReview` | Supply the consequence, verb and command. Revalidate the reviewed objects and handle owner Close as Cancel. |
 | Pane geometry and inspector mode | [LumenLayout.h](LumenLayout.h) · `LMColumns`, `LMPageInset` | Supply measured minima, compact depth and preferred widths. Implement the visible navigation, keyboard commands, dividers and return path. |
 | Labeled text entry and consistent validation | [LumenForm.h](LumenForm.h) and [LumenForm.inc](LumenForm.inc) · `LMForm` | Provide field definitions, synchronous validation and a single submit command. Supply text scale and coarse input with `setTextScale:touch:`. |
 | Choice menu within a Wayland surface | [LumenChoice.h](LumenChoice.h) · `LMChoice` | Supply items and target/action. ProjectCenter uses this for template selection. |
@@ -23,7 +29,7 @@ The two starters are independent. Gorm edits archived AppKit controls. It cannot
 | Existing fixed-size content that needs a scroll fallback | [LumenViewport.h](LumenViewport.h) · `LMViewport` | In-tree only. Prefer reflow for new forms. |
 | Shared panels, menus, title bar and native input | [Theme](../theme/Lumen.m), [menus](../desktop/LumenMenus.m), [header](../desktop/LumenHeader.m), [Wayland](../wayland/) | Use AppKit controls and one command target. Let the backend translate shortcuts. |
 
-The [installer](install-headers) lists the public files in `lumenstep-kit-dev`. They live in `/usr/include/LumenStep` in developer installs. In-tree apps can import headers from `kit/`. This is source integration with GNUstep. There is no additional library to link. Import declarations in headers and **import LumenForm.inc in one .m file per executable**. LumenChoice.h also defines classes, so include it in only one implementation file. Avoid compiling duplicate classes into multiple bundles loaded in the same process.
+The [installer](install-headers) lists the public files in `lumenstep-kit-dev`. They live in `/usr/include/LumenStep` in developer installs. In-tree apps can import headers from `kit/`. This is source integration with GNUstep. There is no additional library to link. Import declarations in headers and **import each implementation file once per executable**. LumenUtility.inc includes LumenLifetime.inc. LumenForm.inc includes LumenField.inc. LumenChoice.h also defines classes, so include it in only one implementation file. Avoid compiling duplicate classes into multiple bundles loaded in the same process.
 
 ## Declare a form
 
@@ -51,6 +57,31 @@ A controller adopts `LMFormDelegate`. Give the delegate a lifetime at least as l
 
 Use stable keys independent of translated labels. Empty required fields fail automatically. Blank optional fields skip the delegate. A changed field validates on exit. Submission checks every field, including the live editor, and reveals the first error. The hint reserves enough space for either help or remedy. Provide a representative longest localized result for the result area. Keep longer operations and their retry state in the app. See [New Project](../projectcenter/src/Welcome.m) for a leading choice and secondary actions. Route menu commands through the same `submit:` entry point.
 
+The initial Settings width is 640. The [wide-window rule](../docs/hig/README.md#wide-windows) caps the centered content at 720 after margins. `LMFormWidth` and `LMReadingWidth` use the generated tokens. Supply an effective font and a stable localized sample for the 72-character prose measure.
+
+## Keep a reader in place
+
+```objc
+#import <LumenStep/LumenReader.inc>
+
+LMReader *reader = [[[LMReader alloc] initWithFrame:[[window contentView] bounds]
+    title:@"Notes" readingSample:@"A short line of representative prose."] autorelease];
+[reader setArticles:[NSArray arrayWithObject:
+    [LMArticle articleWithKey:@"lake-3" title:@"Lake" body:@"Rain at dawn."]]];
+[window setContentView:reader];
+[window setInitialFirstResponder:[reader listView]];
+```
+
+Publish the next ordered snapshot on the main thread. Let the reader own its selection. Use `selectedKey` to resolve app commands and `selectKey:` to restore an existing ID. An unknown key returns NO. Changing order or appearance leaves unchanged text alone. Return enters detail, Escape returns to the row. Below the shared list and detail minimum a visible Back button restores the collection. The view keeps one table and one text view. Call `setTextScale:rightToLeft:` when the presentation changes. This component handles local plain text. For remote content, reject stale replies in the model before publishing a snapshot.
+
+## Close and Quit
+
+Follow [Purposeful Lifetime](../docs/hig/README.md#purposeful-lifetime) and [registration and recovery](../docs/hig/workflows.md#jobs-and-partial-completion). A utility uses `LMUtilityWindow` for automatic registration. In a tabbed app route Ctrl+W to the current tab when there are several. On the last tab, Ctrl+Shift+W or header Close, request `performClose:` on the owning window. Use the delegate for save checks. Cancel and failed saves leave the window registered. Ctrl+Q goes to the app.
+
+* For other windows call `[[LMLifetime shared] openWindow:window]` when opening an independent view. Normal close retires it. Call `retireWindow:` explicitly when replacing a view via `orderOut:`. Keep minimized windows registered. Leave attached panels and hidden toolkit windows out.
+* Register accepted work with `[LMActivity begin:label owner:self show:@selector(returnToWork:) stop:@selector(stopWork:)]`. The registry retains the owner until `finish`. Use the object as the callback identity. Call `stopFailed` on a rejected stop. Finish only on worker acknowledgement. Run transitions on the main thread. LumenKit rechecks both sets on the next event turn before requesting exit.
+* Keep a control path reachable. [ProjectCenter](../projectcenter/src/Workspace.m) provides a modeless Activity fallback. Its [Quit review](../projectcenter/src/Plugin.m) checks the operation list again before stopping. The local registry has no shell transport or durable job storage. Desktop Activities, panel reconnection and restart routing still require integration.
+
 ## Lay out panes
 
 ```objc
@@ -71,8 +102,10 @@ Use inner content bounds after permanent chrome. Set `page` to the current compa
 ## Test and adopt incrementally
 
 1. Change [tokens.json](../docs/hig/tokens.json) first for a new shared dimension. Run `python3 kit/tokens.py` and commit the generated header with the source. Extend the generator explicitly for new token types. Older palette and shell code still needs migration.
-2. Run `./lumen kit-test`. This checks token drift, stages the public headers, compiles two clients and exercises a disposable display. Inspect `build/kit/` for validation, recovery and compact dark captures. `./lumen test` runs these checks and the existing gallery.
-3. Run `projectcenter/run test` for either template or the designer handoff. See [ProjectCenter setup](../projectcenter/README.md#build-start-and-test). Run the affected app's own command and [HIG acceptance cases](../docs/hig/README.md#acceptance-tests). Test on Wayland, including keyboard focus and accessible names. Exercise a second consumer for shared changes.
+2. Run `./lumen kit-test`. This checks token drift, stages the public headers, compiles the form and reader starters plus the probe and exercises a disposable display. Inspect `build/kit/` for validation, recovery and the 320, 680 and 872 reader captures. `./lumen test` runs these checks and the existing gallery.
+3. Run `projectcenter/run test` for any starter or the designer handoff. See [ProjectCenter setup](../projectcenter/README.md#build-start-and-test). Run the affected app's own command and [HIG acceptance cases](../docs/hig/README.md#acceptance-tests). Test on Wayland, including keyboard focus and accessible names. Exercise a second consumer for shared changes.
 4. When converting an existing app, record a baseline, move one interaction at a time, and remove its old implementation after parity checks. Keep app state and commands stable. Follow the app from its launcher through container builds and Debian packages. Extend [install-headers](install-headers) when adding public includes.
 
-**Coverage limits.** The lifetime probe checks repeated form teardown. It is not a general leak detector. The layout helper computes rectangles only. There is no shared document writer, recovery store, job queue or cancellation service yet. Follow the [recovery contract](../docs/hig/README.md#6-save-and-resume) and [job rules](../docs/hig/workflows.md#jobs-and-partial-completion) for those features. Form validation does not authorize writes, resolve conflicts or provide draft recovery.
+Use the [native acceptance case and quality tiers](../docs/hig/native-apps.md#quality-tiers) to record what passed for each workflow. Repeat the third-item test across a reorder, appearance change and width transitions. Confirm last-window exit by process status. A missing process can also mean a crash. A tier needs the documented evidence, including actual assistive technology and performance checks where required.
+
+**Coverage limits.** The lifetime probe checks repeated form teardown, independent window tracking and job transitions. It is not a general leak detector. The layout helper computes rectangles only. There is no shared document writer, recovery store, job queue or cancellation service yet. Follow the [recovery contract](../docs/hig/README.md#6-save-and-resume) and [job rules](../docs/hig/workflows.md#jobs-and-partial-completion) for those features. Form validation does not authorize writes, resolve conflicts or provide draft recovery.

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import <LumenStep/LumenForm.inc>
+#import <LumenStep/LumenReader.inc>
+#import <LumenStep/LumenUtility.inc>
 #include <assert.h>
 
 static LMLayout columns(CGFloat width, LMColumnOptions options) {
@@ -59,10 +61,11 @@ static void layouts(void) {
 
 @interface Contact : NSObject <LMFormDelegate> {
 @public
-    NSInteger submissions;
+    NSInteger submissions, cancellations;
 }
 @end
 @implementation Contact
+- (void)reviewEnded:(LMReview *)review { if (![review confirmed]) cancellations++; }
 - (BOOL)form:(LMForm *)form acceptsValue:(NSString *)value forKey:(NSString *)key {
     return ![key isEqual:@"email"] || [value containsString:@"@"];
 }
@@ -114,6 +117,20 @@ static void forms(void) {
     assert([[(LMFormInput *)email accessibilityHelp] isEqual:@"Optional"]);
     [form setTextScale:1 touch:NO];
     assert([[form stringForKey:@"name"] isEqual:@"Mae"]);
+    [owner setContentSize:NSMakeSize(1200,600)];
+    assert(NSWidth([name frame]) == LMLayoutSettingsFormMax);
+    assert(NSMidX([name frame]) == 600);
+    [owner setContentSize:NSMakeSize(700,600)];
+    assert(NSWidth([name frame]) == 700 - 2 * LMLayoutPageInset);
+    [owner makeFirstResponder:name];
+    LMReview *review = [LMReview presentIn:owner header:0 title:@"Stop importing?"
+        explanation:@"Saved contacts stay on disk." confirm:@"Stop" target:contact action:@selector(reviewEnded:)];
+    assert(review && ![review confirmed]);
+    assert(![LMReview presentIn:owner header:0 title:@"Duplicate" explanation:@"" confirm:@"Stop"
+        target:contact action:@selector(reviewEnded:)]);
+    [review cancel:nil];
+    [review cancel:nil];
+    assert(contact->cancellations == 1 && [name currentEditor]);
     [form release]; [owner release];
 
     for (int i=0; i<32; i++) {
@@ -129,12 +146,127 @@ static void forms(void) {
     [contact release];
 }
 
+static void readers(void) {
+    NSRect bounds = NSMakeRect(0,0,872,380);
+    NSWindow *owner = [[NSWindow alloc] initWithContentRect:bounds
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    LMReader *view = [[LMReader alloc] initWithFrame:bounds title:@"Notes"
+        readingSample:@"A quiet morning in the garden."];
+    [owner setContentView:view];
+    [owner makeKeyAndOrderFront:nil];
+    NSMutableString *body = [NSMutableString string];
+    for (int i=0; i<60; i++)
+        [body appendFormat:@"Entry %d. The light on the water changes as the sun climbs over the hill.\n\n", i];
+    LMArticle *a = [LMArticle articleWithKey:@"a" title:@"Map" body:@"North"];
+    LMArticle *b = [LMArticle articleWithKey:@"b" title:@"Map" body:@"South"];
+    LMArticle *c = [LMArticle articleWithKey:@"c" title:@"Lake" body:body];
+    [view setArticles:[NSArray arrayWithObjects:a,b,c,nil]];
+    assert([view selectKey:@"c"] && ![view selectKey:@"unknown"]);
+    NSTableView *list = [view listView];
+    NSTextView *text = [view textView];
+    NSScrollView *sidebar = [list enclosingScrollView];
+    assert([list selectedRow] == 2 && [[text string] isEqual:body]);
+    assert([[(LMReaderList *)list accessibilityLabel] isEqual:@"Notes"]);
+    assert([[(LMReaderText *)text accessibilityLabel] isEqual:@"Lake"]);
+    [view showReader:nil];
+    [text setSelectedRange:NSMakeRange(523, 7)];
+    [text scrollPoint:NSMakePoint(0, 331)];
+    CGFloat original = NSMinY([text visibleRect]);
+    assert(original > 300);
+    for (int width=872; width>=320; width-=8) {
+        [owner setContentSize:NSMakeSize(width,380)];
+        assert([sidebar isHidden] == (width < 680));
+        assert([owner firstResponder] == text);
+    }
+    [[NSNotificationCenter defaultCenter] postNotificationName:LMAppearanceDidChangeNotification object:nil];
+    [view setArticles:[NSArray arrayWithObjects:c,b,a,nil]];
+    assert([list selectedRow] == 0 && [[view selectedKey] isEqual:@"c"]);
+    assert(NSEqualRanges([text selectedRange], NSMakeRange(523, 7)));
+    [view showList:nil];
+    assert([owner firstResponder] == list && ![sidebar isHidden]);
+    [view showReader:nil];
+    [owner setContentSize:bounds.size];
+    assert(fabs(NSMinY([text visibleRect]) - original) <= 1);
+    assert(NSEqualRanges([text selectedRange], NSMakeRange(523, 7)));
+    [owner setContentSize:NSMakeSize(1600,380)];
+    NSRect prose = [[text enclosingScrollView] frame];
+    assert(NSWidth(prose) == LMReadingWidth(1200, [text font], @"A quiet morning in the garden."));
+    assert(fabs(NSMidX(prose) - (1600 + LMLayoutListInitial)/2) < 1);
+    [owner setContentSize:bounds.size];
+    [view setTextScale:2 rightToLeft:YES];
+    assert(NSMinX([sidebar frame]) > NSMinX([[text enclosingScrollView] frame]));
+    assert([[view selectedKey] isEqual:@"c"] && [list rowHeight] >= LMSizeTouchTarget);
+    [view setArticles:[NSArray arrayWithObjects:b,a,nil]];
+    assert([[view selectedKey] isEqual:@"b"] && [[text string] isEqual:@"South"]);
+    [view setArticles:[NSArray array]];
+    assert(![view selectedKey] && ![[text string] isEqual:body]);
+    [view showReader:nil];
+    assert([owner firstResponder] == list);
+    [owner orderOut:nil];
+    [view release]; [owner release];
+}
+
+@interface Worker : NSObject {
+@public
+    NSInteger stops, returns;
+}
+@end
+@implementation Worker
+- (void)cancel:(id)sender { stops++; }
+- (void)reopen:(id)sender { returns++; }
+@end
+
+static void lifetime(void) {
+    LMLifetime *session = [LMLifetime shared];
+    assert(![session hasWorkOrWindows]);
+    NSWindow *hidden = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,100,100)
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:YES];
+    assert(![session hasWorkOrWindows]);
+    NSWindow *first = [[LMUtilityWindow alloc] initWithContentRect:NSMakeRect(0,0,320,320)
+        styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask
+        backing:NSBackingStoreBuffered defer:NO];
+    [first setReleasedWhenClosed:NO];
+    [first makeKeyAndOrderFront:nil];
+    [first miniaturize:nil];
+    NSWindow *second = [[LMUtilityWindow alloc] initWithContentRect:NSMakeRect(0,0,320,320)
+        styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [second setReleasedWhenClosed:NO];
+    [second makeKeyAndOrderFront:nil];
+    [second performClose:nil];
+    [second release];
+    assert([session hasWorkOrWindows]);
+    [first close];
+    assert(![session hasWorkOrWindows]);
+    // Starting work in the same event turn cancels the pending exit.
+    Worker *worker = [Worker new];
+    LMActivity *a = [LMActivity begin:@"Build A" owner:worker show:@selector(reopen:) stop:@selector(cancel:)];
+    LMActivity *b = [LMActivity begin:@"Build B" owner:worker show:@selector(reopen:) stop:@selector(cancel:)];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.03]];
+    assert([[session activities] count] == 2 && ![[a identifier] isEqual:[b identifier]]);
+    [a stop:nil]; [a stop:nil];
+    assert(worker->stops == 1 && ![a canStop]);
+    [a stopFailed]; [a stop:nil];
+    assert(worker->stops == 2);
+    [a finish]; [a finish]; [a showActivity:nil]; [a stop:nil];
+    [b showActivity:nil];
+    assert(worker->returns == 1 && worker->stops == 2 && [session hasWorkOrWindows]);
+    [b finish];
+    [first makeKeyAndOrderFront:nil];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.03]];
+    assert([session hasWorkOrWindows] && ![[session activities] count]);
+    [first close];
+    assert(![session hasWorkOrWindows]);
+    [worker release]; [first release]; [hidden release];
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
     layouts();
     forms();
+    readers();
+    lifetime();
     [pool drain];
-    puts("LumenKit layout, form, focus and lifetime checks passed");
+    puts("LumenKit layout, reader, form, focus and lifetime checks passed");
     return 0;
 }

@@ -121,32 +121,37 @@
     [self add:@"Build Options…" to:m action:@selector(buildOptions:) key:@"" target:self];
     [self add:@"Project Settings…" to:m action:@selector(showInspector:) key:@"i" target:classic];
     [self add:@"Save Project" to:m action:@selector(projectSave:) key:@"" target:classic];
-    [self add:@"Close Project" to:m action:@selector(projectClose:) key:@"W" target:classic];
 
     m=[self submenu:@"Window" in:main];
     [self add:@"Minimize" to:m action:@selector(performMiniaturize:) key:@"m" target:nil];
-    [self add:@"Close Window" to:m action:@selector(performClose:) key:@"" target:nil];
+    [self add:@"Close Window" to:m action:@selector(closeWindow:) key:@"W" target:self];
 
     [NSApp setMainMenu:main];
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     SEL action=[item action];
+    if (LPCReviewing([NSApp keyWindow])) return NO;
     LPCWorkspace *space=[LPCWorkspace current];
     if (sel_isEqual(action,@selector(showWelcome:)) || sel_isEqual(action,@selector(newProject:)) || sel_isEqual(action,@selector(openProject:)) ||
         sel_isEqual(action,@selector(openSample:))) return YES;
     if (sel_isEqual(action,@selector(undoEdit:))) return [[self undoManager] canUndo];
     if (sel_isEqual(action,@selector(redoEdit:))) return [[self undoManager] canRedo];
     if (sel_isEqual(action,@selector(newVisual:))) return LPCCanOpenGorm(@"MainMenu.gorm");
-    if (!space) return NO;
+    if (sel_isEqual(action,@selector(closeTab:)) || sel_isEqual(action,@selector(closeWindow:))) {
+        if (sel_isEqual(action,@selector(closeTab:)))
+            [item setTitle:[NSApp keyWindow]==[space window] && [[space files] count]>1 ? @"Close Tab" : @"Close"];
+        return ([[NSApp keyWindow] styleMask] & NSClosableWindowMask)!=0;
+    }
+    if (!space || [NSApp keyWindow]!=[space window]) return NO;
     if (sel_isEqual(action,@selector(design:))) return [space designPath]!=nil;
     BOOL busy=[space phase]==PhaseBuilding || [space phase]==PhaseCleaning;
-    if (sel_isEqual(action,@selector(run:)) || sel_isEqual(action,@selector(debug:))) return !busy && [[space project] isExecutable];
-    if (sel_isEqual(action,@selector(build:)) || sel_isEqual(action,@selector(clean:))) return !busy;
+    if (sel_isEqual(action,@selector(run:))) return !busy && [space phase]!=PhaseDebugging && [[space project] isExecutable];
+    if (sel_isEqual(action,@selector(debug:))) return ([space phase]==PhaseIdle || [space phase]==PhaseDebugging) && [[space project] isExecutable];
+    if (sel_isEqual(action,@selector(build:)) || sel_isEqual(action,@selector(clean:))) return [space phase]==PhaseIdle;
     if (sel_isEqual(action,@selector(stop:))) return [space phase]!=PhaseIdle;
     if (sel_isEqual(action,@selector(save:))) return [[space editor] isEdited];
     if (sel_isEqual(action,@selector(saveAll:))) return [[[space project] projectEditor] hasModifiedFiles];
-    if (sel_isEqual(action,@selector(closeTab:))) return [[space files] count]>0;
     if (sel_isEqual(action,@selector(nextTab:)) || sel_isEqual(action,@selector(previousTab:))) return [[space files] count]>1;
     if (sel_isEqual(action,@selector(find:)) || sel_isEqual(action,@selector(findNext:)) || sel_isEqual(action,@selector(findPrevious:))) return [space textView]!=nil;
     if (sel_isEqual(action,@selector(switchCounterpart:))) return [self counterpart]!=nil;
@@ -169,9 +174,10 @@
 
 - (void)save:(id)sender { [LPCManager() saveFile]; }
 - (void)saveAll:(id)sender { [[[[LPCWorkspace current] project] projectEditor] saveAllFiles]; }
+- (void)closeWindow:(id)sender { [[NSApp keyWindow] performClose:sender]; }
 - (void)closeTab:(id)sender {
     LPCWorkspace *space=[LPCWorkspace current];
-    if ([NSApp keyWindow]!=[space window]) [[NSApp keyWindow] performClose:sender];
+    if ([NSApp keyWindow]!=[space window] || [[space files] count]<=1) [self closeWindow:sender];
     else if ([space activePath]) [space closePath:[[[space activePath] copy] autorelease]];
 }
 - (void)step:(NSInteger)offset {
@@ -214,11 +220,7 @@
 - (void)build:(id)sender { [[LPCWorkspace current] build:sender]; }
 - (void)clean:(id)sender { [[LPCWorkspace current] clean:sender]; }
 - (void)stop:(id)sender { [[LPCWorkspace current] stop:sender]; }
-- (void)debug:(id)sender {
-    PCProjectLauncher *launcher=[[[LPCWorkspace current] project] projectLauncher];
-    [launcher componentView];
-    [launcher debug:sender];
-}
+- (void)debug:(id)sender { [[LPCWorkspace current] debug:sender]; }
 - (void)buildOptions:(id)sender {
     PCProjectBuilder *builder=[[[LPCWorkspace current] project] projectBuilder];
     [builder componentView];

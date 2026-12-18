@@ -165,7 +165,7 @@ Open **All Apps → Terminal** for your normal login shell and home directory. N
 
 [![Lumen Terminal showing Debian and the installed apps on Wayland](docs/screenshots/terminal.png)](terminal/README.md)
 
-Open **All Apps → ProjectCenter** or run `./lumen projectcenter` for a disposable session. Choose **New visual app…** for a window you can edit in Gorm. Choose **New project… → LumenKit form** for a working reading time calculator in Objective-C. Choose **Tidewatch** to build the sample chart app. Use `./lumen personal` to keep projects in `~/LumenStep/Documents/Projects` between sessions. Avoid spaces in project paths.
+Open **All Apps → ProjectCenter** or run `./lumen projectcenter` for a disposable session. Choose **New visual app…** for a window you can edit in Gorm. Choose **New project… → LumenKit form** for a working reading time calculator in Objective-C. Choose **Collection with reader** to browse a shorebird guide and try compact navigation. Choose **Tidewatch** to build the sample chart app. Use `./lumen personal` to keep projects in `~/LumenStep/Documents/Projects` between sessions. Avoid spaces in project paths.
 
 [![ProjectCenter running Tidewatch on the LumenStep desktop](docs/screenshots/projectcenter.png)](projectcenter/README.md)
 
@@ -352,7 +352,7 @@ See [Vienna on GNUstep](vienna/README.md) for the pinned upstream build attempt,
 From this directory, run `./lumen` in an X11 or XWayland session. The first launch builds the development image if necessary. The app needs a 1080 × 716 content area plus window decorations. Close the window to quit.
 
 - `./lumen build` builds the two bundles without opening a window.
-- `./lumen kit-test` checks the [LumenKit headers](kit/README.md), layout, form behavior and generated tokens.
+- `./lumen kit-test` checks the [LumenKit headers](kit/README.md), layout, form behavior, reader navigation, activity ownership and generated tokens.
 - `./lumen test` includes the kit checks and runs a separate theme-loading probe and the interactive gallery under Xvfb. Screenshots, logs and a contact sheet named `pages.png` go into `build/`. The headless backend may log window decoration offset warnings because Xvfb has no window manager.
 - `./lumen clean` removes generated files in `build/`. Close the app before cleaning.
 
