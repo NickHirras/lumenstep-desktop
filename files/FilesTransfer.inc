@@ -25,6 +25,20 @@ static BOOL plainPath(NSString *path)
     return valid;
 }
 
+// GNUstep file URLs append a slash to directories. Remove just that
+// transport suffix so path identity and drag-start revisions still match.
+// Never resolve a link or standardize away a traversal for a transfer.
+static NSString *droppedPath(NSString *path)
+{
+    if (![path isKindOfClass:[NSString class]] || ![path isAbsolutePath]) return nil;
+    if ([path length] > 1 && [path hasSuffix:@"/"]) {
+        path = [path substringToIndex:[path length]-1];
+        struct stat st;
+        if (lstat([path fileSystemRepresentation],&st) || !S_ISDIR(st.st_mode)) return nil;
+    }
+    return path;
+}
+
 static BOOL publishPath(NSString *from, NSString *to)
 {
     return renameat2(AT_FDCWD,[from fileSystemRepresentation],

@@ -199,16 +199,10 @@
         if (![source isKindOfClass:[NSString class]] || ![source isAbsolutePath]) continue;
         NSString *parent = [source stringByDeletingLastPathComponent];
         NSString *dest = folder ?: parent;
-        BOOL moving = move;
-        if (drop && moving && !([[NSApp currentEvent] modifierFlags] & NSShiftKeyMask)) {
-            struct stat a,b;
-            moving = !stat([source fileSystemRepresentation],&a) && !stat([dest fileSystemRepresentation],&b)
-                && a.st_dev == b.st_dev && !driveRoot(source) && !driveRoot(dest);
-        }
         NSString *target = [dest stringByAppendingPathComponent:[source lastPathComponent]];
-        if (!moving && [target isEqual:source]) target = uniqueDestinationPath(dest,[source lastPathComponent]);
-        FilesTransfer *item = [FilesTransfer from:source to:target operation:moving ? FilesMove : FilesCopy];
-        if (moving) {
+        if (!move && [target isEqual:source]) target = uniqueDestinationPath(dest,[source lastPathComponent]);
+        FilesTransfer *item = [FilesTransfer from:source to:target operation:move ? FilesMove : FilesCopy];
+        if (move) {
             [item->revision release];
             item->revision = [[(drop ? dragRevisions : clipboardRevisions) objectForKey:source] copy];
         }

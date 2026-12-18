@@ -29,7 +29,7 @@ static NSData *listFromPaths(NSArray *paths)
 }
 
 // A small, non-interactive drag surface. Keep the document contents private.
-static struct wl_buffer *drawDragIcon(WaylandConfig *cfg, struct wl_surface *icon, BOOL files)
+static struct wl_buffer *drawDragIcon(WaylandConfig *cfg, struct wl_surface *icon, NSUInteger fileCount)
 {
   enum { width = 126, height = 44, stride = width * 4, size = stride * height };
   NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"gs-drag-XXXXXX"];
@@ -49,18 +49,37 @@ static struct wl_buffer *drawDragIcon(WaylandConfig *cfg, struct wl_surface *ico
   cairo_arc(cr, width-23, 22, 18, -M_PI_2, M_PI_2);
   cairo_close_path(cr);
   cairo_fill(cr);
-  cairo_set_source_rgb(cr, .16, .76, .51);
-  cairo_arc(cr, 24, 22, 11, 0, 2*M_PI);
-  cairo_fill(cr);
-  cairo_set_source_rgb(cr, 1, 1, 1);
-  cairo_set_line_width(cr, 2);
-  cairo_move_to(cr, 19, 22); cairo_line_to(cr, 29, 22);
-  cairo_move_to(cr, 24, 17); cairo_line_to(cr, 24, 27);
-  cairo_stroke(cr);
+  // A file offer can mean a shortcut, attachment, copy or move. Only
+  // the destination knows the action. Keep the source badge neutral.
+  if (fileCount)
+    {
+      cairo_set_source_rgb(cr, 1, 1, 1);
+      cairo_set_line_width(cr, 1.6);
+      cairo_move_to(cr, 17, 13); cairo_line_to(cr, 26, 13);
+      cairo_line_to(cr, 31, 18); cairo_line_to(cr, 31, 31);
+      cairo_line_to(cr, 17, 31); cairo_close_path(cr);
+      cairo_move_to(cr, 26, 13); cairo_line_to(cr, 26, 18); cairo_line_to(cr, 31, 18);
+      cairo_move_to(cr, 20, 22); cairo_line_to(cr, 28, 22);
+      cairo_move_to(cr, 20, 26); cairo_line_to(cr, 26, 26);
+      cairo_stroke(cr);
+    }
+  else
+    {
+      cairo_set_source_rgb(cr, .16, .76, .51);
+      cairo_arc(cr, 24, 22, 11, 0, 2*M_PI);
+      cairo_fill(cr);
+      cairo_set_source_rgb(cr, 1, 1, 1);
+      cairo_set_line_width(cr, 2);
+      cairo_move_to(cr, 19, 22); cairo_line_to(cr, 29, 22);
+      cairo_move_to(cr, 24, 17); cairo_line_to(cr, 24, 27);
+      cairo_stroke(cr);
+    }
   cairo_select_font_face(cr, "Inter", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
   cairo_set_font_size(cr, 13);
   cairo_move_to(cr, 42, 27);
-  cairo_show_text(cr, files ? "Copy files" : "Copy text");
+  NSString *label = fileCount ? [NSString stringWithFormat:@"%lu %@", (unsigned long)fileCount,
+      fileCount == 1 ? @"item" : @"items"] : @"Copy text";
+  cairo_show_text(cr, [label UTF8String]);
   cairo_destroy(cr);
   cairo_surface_destroy(canvas);
   munmap(pixels, size);
@@ -422,7 +441,8 @@ static const struct wl_data_source_listener sourceEvents = {
   if ([object respondsToSelector:@selector(draggingSourceOperationMaskForLocal:)] &&
       !([object draggingSourceOperationMaskForLocal:NO] & (NSDragOperationCopy | NSDragOperationGeneric))) return;
   BOOL files = [[pb types] containsObject:NSFilenamesPboardType];
-  NSData *data = files ? listFromPaths([pb propertyListForType:NSFilenamesPboardType]) :
+  NSArray *paths = files ? [pb propertyListForType:NSFilenamesPboardType] : nil;
+  NSData *data = files ? listFromPaths(paths) :
     [[pb stringForType:NSStringPboardType] dataUsingEncoding:NSUTF8StringEncoding];
   if (!data || [data length] > DND_LIMIT) return;
   payload = [data copy];
@@ -434,7 +454,7 @@ static const struct wl_data_source_listener sourceEvents = {
   wl_data_source_set_actions(outgoing, DND_COPY);
   icon = wl_compositor_create_surface(config->compositor);
   wl_data_device_start_drag(device, outgoing, win->surface, icon, config->pointer.serial);
-  iconBuffer = drawDragIcon(config, icon, files);
+  iconBuffer = drawDragIcon(config, icon, [paths count]);
   wl_display_flush(config->display);
   if ([sender respondsToSelector:@selector(draggedImage:beganAt:)])
     [sender draggedImage:image beganAt:where];

@@ -103,6 +103,8 @@
 
     FilesDropTargetKind dropTargetKind;
     NSString *dropTargetPath;
+    NSString *dropHint;
+    BOOL dropMove;
     NSRect dropTargetRect;
 
     NSString *statusMessage;
@@ -181,6 +183,15 @@
 - (void)transfer:(NSArray *)paths to:(NSString *)folder move:(BOOL)move origin:(NSString *)origin;
 @end
 
+static void fileSelection(NSRect rect, BOOL selected, BOOL focused, LMPalette palette)
+{
+    LMCollectionDrawSelection(rect,selected,focused,palette);
+    if (selected) {
+        [LMRawColor(palette.accentFocus) setFill];
+        NSRectFill(NSMakeRect(NSMinX(rect)+LMStrokeFocusGap,NSMidY(rect)-LMSpace2,LMStrokeFocus,LMSpace4));
+    }
+}
+
 static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size, BOOL bold, int color)
 {
     NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(size,bold) forKey:NSFontAttributeName];
@@ -193,6 +204,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return NO; }
 - (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return [super becomeFirstResponder]; }
+- (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return [super resignFirstResponder]; }
 
 - (FilesTab *)activeTab
 {
@@ -594,7 +607,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [textSnippet release];
     [mediaArtist release];
     [dragCandidatePath release];
-    [dropTargetPath release];
+    [dropTargetPath release]; [dropHint release];
     [renamingPath release];
     [reviewedDeletion release]; [renameStamp release];
     [contextTargetPath release];
@@ -1891,7 +1904,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             BOOL isRenaming = (renamingPath && [renamingPath isEqual:nodeReal]);
 
             if (isCurrentHighlight) {
-                LMCollectionDrawSelection(rowR, YES, NO, LMPaletteCurrent());
+                fileSelection(rowR, YES, NO, LMPaletteCurrent());
             } else if (isAncestor) {
                 LMFill(rowR, 0xeaf1fa, 6);
             }
@@ -1904,9 +1917,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             nodeIcon(node, NSMinX(rowR) + 6, NSMinY(rowR) + 5.5, 20);
             if (!isRenaming) {
                 CGFloat textMaxW = NSWidth(rowR) - ([node isDirectory] ? 52 : 36);
-                int nameColor = (isCut || isHidden) ? Muted : (isCurrentHighlight ? 0x175da4 : Ink);
-                LMLabel(displayNodeName(node), NSMinX(rowR) + 32, NSMinY(rowR) + 7, MAX(30, textMaxW), 12,
-                        isCurrentHighlight || isAncestor, nameColor);
+                int color = !isCurrentHighlight && (isCut || isHidden) ? Muted : Ink;
+                LMLabel(displayNodeName(node),NSMinX(rowR)+32,NSMinY(rowR)+7,textMaxW,12,isCurrentHighlight || isAncestor,color);
             }
             if ([node isDirectory]) {
                 glyph(Chevron, NSMaxX(rowR) - 18, NSMinY(rowR) + 7.5, isCurrentHighlight ? Blue : Muted);
@@ -1952,6 +1964,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     CGFloat top = contentTop + (gridView ? 1 : 34);
     NSRect paneRect = NSMakeRect([self navigationWidth], top, w, height - top - Footer);
 
+    if (![self needsToDrawRect:paneRect]) return;
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(paneRect);
 
@@ -1992,14 +2005,14 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         BOOL isHidden = [[node name] hasPrefix:@"."];
         BOOL isRenaming = (renamingPath && [renamingPath isEqual:nodeReal]);
         if (!active && !gridView && i % 2 == 1) LMFill(r, 0xf7f9fc, LMRadiusSelection);
-        LMCollectionDrawSelection(r,active,[[self window] firstResponder] == self &&
+        fileSelection(r,active,[[self window] firstResponder] == self &&
             [[collection focusedKey] isEqual:nodeReal], LMPaletteCurrent());
         if (dropTargetKind == DropTargetFolder && [node isDirectory] &&
             [dropTargetPath isEqual:nodeReal] &&
             NSIntersectsRect(r, dropTargetRect)) {
             [self drawDropOutline:r radius:7];
         }
-        int labelColor = (isCut || isHidden) ? Muted : Ink;
+        int labelColor = !active && (isCut || isHidden) ? Muted : Ink;
         if (gridView) {
             nodeIcon(node, NSMidX(r) - 28, NSMinY(r) + 11, 56);
             if (!isRenaming) tileLabel(displayNodeName(node),r,77,12,active,labelColor);
@@ -2238,8 +2251,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
     NSString *rightText = nil;
     int rightColor = Muted;
-    if ([statusMessage length]) {
-        rightText = statusMessage;
+    NSString *hint = dropHint;
+    if (reordering && insertion != NSNotFound)
+        hint = [NSString stringWithFormat:@"Reorder %@ in Favorites", [self favoriteName:dragFavorite]];
+    if (hint || [statusMessage length]) {
+        rightText = hint ?: statusMessage;
         rightColor = Blue;
     } else if (failedPath) {
         rightText = @"Folder unavailable · Go → Retry Opening Folder";
@@ -2254,10 +2270,10 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             rightText = [rightText stringByAppendingFormat:@"  ·  %lu selected", (unsigned long)selCount];
         }
     }
-    CGFloat rightW = [rightText sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11, [statusMessage length] > 0) forKey:NSFontAttributeName]].width + 6;
+    CGFloat rightW = [rightText sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(11, hint || [statusMessage length] > 0) forKey:NSFontAttributeName]].width + 6;
     rightW = MIN(rightW,width-[self navigationWidth]-54);
     LMFill(NSMakeRect(width-20-rightW,y+1,rightW+20,Footer-1),0xf8fafd,0);
-    LMLabel(rightText, width - 15 - rightW, y + 7, rightW, 11, [statusMessage length] > 0, rightColor);
+    LMLabel(rightText,width-15-rightW,y+7,rightW,11,hint || [statusMessage length] > 0,hint ? Ink : rightColor);
 }
 
 - (void)drawRect:(NSRect)dirty
@@ -2265,10 +2281,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSRect bounds = [self bounds];
     CGFloat w = NSWidth(bounds), h = NSHeight(bounds);
     LMFill(bounds, 0xffffff, 0);
-    if ([self navigationWidth]) [self drawSidebar:h];
+    // Avoid entering an empty pane clip on partial redraws (e.g. the
+    // search caret). Older Cairo backends lose it on a nested gsave.
+    CGFloat nav = [self navigationWidth], top = [self contentTop];
+    if (nav && [self needsToDrawRect:NSMakeRect(0,0,nav,h)]) [self drawSidebar:h];
     [self drawToolbar:w];
     [self drawTabBar:w];
-    [self drawItems:h];
+    if ([self needsToDrawRect:NSMakeRect(nav,top,[self bodyWidth],h-top-Footer)]) [self drawItems:h];
     [self drawInspector:w+Preview-[self inspectorWidth] height:h];
     [self drawFooter:w height:h];
     if (renamingPath && !NSIsEmptyRect(renamingRect)) {
@@ -2382,7 +2401,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (dragFavorite) {
         NSString *path = [dragFavorite autorelease]; dragFavorite = nil;
         NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-        if (reordering && insertion != NSNotFound && p.x < [self navigationWidth]) {
+        if (reordering && insertion != NSNotFound && insertion == [self favoriteSlotAt:p]) {
             NSUInteger old = [favoritePaths indexOfObject:path];
             [self moveFavorite:path to:insertion - (old < insertion)];
         } else if (!reordering && [[self sidebarPathAt:p] isEqual:path]) [self navigate:path record:YES];
@@ -2435,7 +2454,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         NSString *path = [self sidebarPathAt:p];
         if (!path) return;
         if ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)) [self openNewTabAtPath:path];
-        else if ([favoritePaths containsObject:path]) {
+        else if ([self favoriteSlotAt:p] != NSNotFound) {
             [dragFavorite release]; dragFavorite = [path copy];
             dragStart = p;
             reordering = NO;
@@ -2901,10 +2920,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
         if (hypot(p.x-dragStart.x,p.y-dragStart.y) < LMDragThreshold && !reordering) return;
         reordering = YES;
-        insertion = NSNotFound;
-        if (p.x >= 0 && p.x < [self navigationWidth] && p.y >= [self favoriteTop]-12 &&
-            p.y <= [self locationsTop]-30)
-            insertion = MIN([favoritePaths count], (NSUInteger)MAX(0,round((p.y-[self favoriteTop])/34)));
+        insertion = [self favoriteSlotAt:p];
         [self setNeedsDisplay:YES];
         return;
     }
@@ -2933,23 +2949,34 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
               event:event pasteboard:board source:self slideBack:YES];
 }
 
-- (void)draggedImage:(NSImage *)img endedAt:(NSPoint)point operation:(NSDragOperation)op
+- (void)clearDrop
 {
-    [activeDragPaths release];
-    activeDragPaths = nil;
     dropTargetKind = DropTargetNone;
     [dropTargetPath release]; dropTargetPath = nil;
+    [dropHint release]; dropHint = nil;
     dropTargetRect = NSZeroRect;
+    dropMove = NO;
+}
+
+- (void)draggedImage:(NSImage *)img endedAt:(NSPoint)point operation:(NSDragOperation)op
+{
+    [activeDragPaths release]; activeDragPaths = nil;
+    [dragRevisions release]; dragRevisions = nil;
+    [self clearDrop];
     [self setNeedsDisplay:YES];
 }
 
 - (NSArray *)pathsFromDragInfo:(id<NSDraggingInfo>)info
 {
-    NSPasteboard *pb = [info draggingPasteboard];
-    NSArray *paths = [pb propertyListForType:NSFilenamesPboardType];
-    if ([paths isKindOfClass:[NSArray class]] && [paths count]) return paths;
-    if ([activeDragPaths count]) return activeDragPaths;
-    return nil;
+    NSArray *paths = [[info draggingPasteboard] propertyListForType:NSFilenamesPboardType];
+    if (![paths isKindOfClass:[NSArray class]] || ![paths count]) return nil;
+    NSMutableArray *result = [NSMutableArray array];
+    for (NSString *path in paths) {
+        NSString *source = droppedPath(path);
+        if (!source) return nil;
+        [result addObject:source];
+    }
+    return result;
 }
 
 - (BOOL)canDropPaths:(NSArray *)paths intoDirectory:(NSString *)destDir
@@ -2961,55 +2988,40 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     BOOL isDir = NO;
     if (![fm fileExistsAtPath:realDest isDirectory:&isDir] || !isDir || ![fm isWritableFileAtPath:realDest]) return NO;
 
-    for (id obj in paths) {
-        if (![obj isKindOfClass:[NSString class]]) continue;
-        NSString *src = [(NSString *)obj stringByResolvingSymlinksInPath];
-        if (![fm fileExistsAtPath:src]) continue;
-        NSString *srcParent = [[src stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
-        // Dropping into the exact same parent directory is a no-op (also avoids stealing cross-app drags!).
-        if ([srcParent isEqual:realDest]) continue;
-        // Never drop a folder onto itself or inside its own subtree.
-        if (isDescendantOrSame(realDest, src)) continue;
-        return YES;
+    // A single invalid source invalidates the preview for this destination.
+    if (isTrashDirectory(realDest)) return NO;
+    for (NSString *src in paths) {
+        if (!plainPath(src) || [[src stringByDeletingLastPathComponent] isEqual:realDest] ||
+            isDescendantOrSame(realDest,src)) return NO;
     }
-    return NO;
-}
-
-- (BOOL)canPinPaths:(NSArray *)paths
-{
-    NSFileManager *fm = [NSFileManager defaultManager];
-    for (id obj in paths) {
-        if (![obj isKindOfClass:[NSString class]]) continue;
-        NSString *real = [(NSString *)obj stringByResolvingSymlinksInPath];
-        BOOL isDir = NO;
-        if (isInsideRoot(real) && !isTrashDirectory(real) &&
-            ![favoritePaths containsObject:real] &&
-            [fm fileExistsAtPath:real isDirectory:&isDir] && isDir) {
-            return YES;
-        }
-    }
-    return NO;
+    return YES;
 }
 
 - (void)resolveDropAtPoint:(NSPoint)p paths:(NSArray *)paths
 {
-    dropTargetKind = DropTargetNone;
-    [dropTargetPath release]; dropTargetPath = nil;
-    dropTargetRect = NSZeroRect;
-
-    if (![paths count]) return;
+    [self clearDrop];
+    if (![paths count] || !NSPointInRect(p,[self bounds])) return;
     CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
     CGFloat top = [self contentTop];
 
-    // 1. Sidebar targets
+    // Favorites owns the whole section, including row centers and gaps.
+    // Only a separate Locations row can be a sidebar transfer destination.
     if (p.x < [self navigationWidth]) {
+        insertion = [self favoriteSlotAt:p];
+        if (insertion != NSNotFound) {
+            NSArray *folders = [self favoriteFolders:paths];
+            if ([folders count]) {
+                dropTargetKind = DropTargetPinFavorite;
+                BOOL existing = [favoritePaths firstObjectCommonWithArray:folders] != nil;
+                dropHint = [[NSString alloc] initWithFormat:existing ? @"Reorder %@ in Favorites" : @"Add %@ to Favorites",
+                            [self favoriteSummary:folders]];
+            } else dropHint = [@"Only folders can be added to Favorites" copy];
+            return;
+        }
         NSString *dest = [self sidebarPathAt:p];
         if (dest && [self canDropPaths:paths intoDirectory:dest]) {
             dropTargetKind = DropTargetFolder;
             dropTargetPath = [dest copy];
-        } else if (!dest && [self canPinPaths:paths]) {
-            dropTargetKind = DropTargetPinFavorite;
-            dropTargetRect = NSMakeRect(10,[self locationsTop]-49,[self navigationWidth]-20,24);
         }
         return;
     }
@@ -3082,8 +3094,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                             dropTargetKind = DropTargetFolder;
                             dropTargetPath = [dest copy];
                             dropTargetRect = NSMakeRect(colX + 6, top + 32 + rowIdx * 34 - colOff, colW - 13, 31);
-                            return;
                         }
+                        return;
                     }
                 }
                 if ([self canDropPaths:paths intoDirectory:colDir]) {
@@ -3108,8 +3120,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                             dropTargetKind = DropTargetFolder;
                             dropTargetPath = [dest copy];
                             dropTargetRect = r;
-                            return;
                         }
+                        return;
                     }
                     break;
                 }
@@ -3124,11 +3136,30 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
 }
 
+// Resolve once for the whole batch so the verb shown before release
+// matches the operation queued for every item.
+- (BOOL)shouldMoveDrop:(NSArray *)paths
+{
+    NSUInteger mods = [[NSApp currentEvent] modifierFlags];
+    if (![activeDragPaths isEqual:paths] || (mods & (NSAlternateKeyMask|NSControlKeyMask|NSCommandKeyMask))) return NO;
+    if (mods & NSShiftKeyMask) return YES;
+    struct stat src,dst;
+    if (driveRoot(dropTargetPath) || stat([dropTargetPath fileSystemRepresentation],&dst)) return NO;
+    for (NSString *source in paths)
+        if (driveRoot(source) || stat([source fileSystemRepresentation],&src) || src.st_dev != dst.st_dev) return NO;
+    return YES;
+}
+
 - (NSDragOperation)updateDropForInfo:(id<NSDraggingInfo>)sender
 {
     NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
     NSArray *paths = [self pathsFromDragInfo:sender];
     [self resolveDropAtPoint:p paths:paths];
+    if (dropTargetKind == DropTargetFolder) {
+        dropMove = [self shouldMoveDrop:paths];
+        dropHint = [[NSString alloc] initWithFormat:dropMove ? @"Move to %@" : @"Copy to %@",
+                    [self favoriteName:dropTargetPath]];
+    }
     [self setNeedsDisplay:YES];
     return (dropTargetKind != DropTargetNone) ? NSDragOperationCopy : NSDragOperationNone;
 }
@@ -3145,49 +3176,35 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)draggingExited:(id<NSDraggingInfo>)sender
 {
-    dropTargetKind = DropTargetNone;
-    [dropTargetPath release]; dropTargetPath = nil;
-    dropTargetRect = NSZeroRect;
+    [self clearDrop];
     [self setNeedsDisplay:YES];
 }
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender
 {
+    // Revalidate at release. A changed layout or destination must never
+    // promote a shortcut preview into a file operation.
+    FilesDropTargetKind preview = dropTargetKind;
+    NSString *dest = [dropTargetPath autorelease]; dropTargetPath = nil;
+    BOOL move = dropMove;
+    NSUInteger slot = insertion;
     NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
     NSArray *paths = [self pathsFromDragInfo:sender];
     [self resolveDropAtPoint:p paths:paths];
-
-    FilesDropTargetKind kindTarget = dropTargetKind;
-    NSString *destDir = [[dropTargetPath retain] autorelease];
-    dropTargetKind = DropTargetNone;
-    [dropTargetPath release]; dropTargetPath = nil;
-    dropTargetRect = NSZeroRect;
-
-    if (kindTarget == DropTargetNone || ![paths count]) {
-        [self setNeedsDisplay:YES];
-        return NO;
-    }
-
-    if (kindTarget == DropTargetPinFavorite) {
-        BOOL pinnedAny = NO;
-        for (id obj in paths) {
-            if ([obj isKindOfClass:[NSString class]] && [self pinFolderPath:(NSString *)obj]) {
-                pinnedAny = YES;
-            }
-        }
-        [self setNeedsDisplay:YES];
-        return pinnedAny;
-    }
-
-    NSUInteger mods = [[NSApp currentEvent] modifierFlags];
-    BOOL internal = [activeDragPaths isEqual:paths];
-    BOOL move = internal && !(mods & (NSAlternateKeyMask|NSControlKeyMask|NSCommandKeyMask));
-    [self transfer:paths to:destDir move:move origin:@"Drop"];
+    BOOL valid = preview == dropTargetKind && preview != DropTargetNone;
+    if (valid && preview == DropTargetFolder)
+        valid = [dest isEqual:dropTargetPath] && move == [self shouldMoveDrop:paths];
+    else if (valid) valid = slot == insertion;
+    [self clearDrop];
     [self setNeedsDisplay:YES];
+    if (!valid) return NO;
+    if (preview == DropTargetPinFavorite) {
+        NSArray *folders = [self favoriteFolders:paths];
+        if (![folders count]) return NO;
+        [self placeFavorites:folders atSlot:slot];
+    } else [self transfer:paths to:dest move:move origin:@"Drop"];
     return YES;
 }
-
-// --- Scrolling ---
 
 - (void)scrollWheel:(NSEvent *)event
 {

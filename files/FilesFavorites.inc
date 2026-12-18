@@ -70,16 +70,53 @@
     return isInsideRoot(real) && !isTrashDirectory(real) ? real : nil;
 }
 
+// Validate the entire offer. A mixed selection must not partially bookmark
+// folders or fall through to a transfer on the row under the pointer.
+- (NSArray *)favoriteFolders:(NSArray *)paths
+{
+    NSMutableArray *folders = [NSMutableArray array];
+    for (NSString *path in paths) {
+        NSString *real = [path stringByResolvingSymlinksInPath];
+        BOOL dir = NO;
+        if (!isInsideRoot(real) || isTrashDirectory(real) ||
+            ![[NSFileManager defaultManager] fileExistsAtPath:real isDirectory:&dir] || !dir) return nil;
+        if (![folders containsObject:real]) [folders addObject:real];
+    }
+    return folders;
+}
+
+- (NSString *)favoriteSummary:(NSArray *)folders
+{
+    if ([folders count] == 1) return [self favoriteName:[folders firstObject]];
+    return [NSString stringWithFormat:@"%lu folders", (unsigned long)[folders count]];
+}
+
+// Slots refer to the visible list before removing existing shortcuts.
+- (void)placeFavorites:(NSArray *)folders atSlot:(NSUInteger)slot
+{
+    NSUInteger index = slot, added = 0;
+    for (NSString *path in folders) {
+        NSUInteger old = [favoritePaths indexOfObject:path];
+        if (old == NSNotFound) added++;
+        else if (old < slot) index--;
+    }
+    [favoritePaths removeObjectsInArray:folders];
+    [favoritePaths insertObjects:folders atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(index,[folders count])]];
+    [self saveFavorites];
+    NSString *name = [self favoriteSummary:folders];
+    if (added == [folders count]) {
+        [self showStatus:[NSString stringWithFormat:@"Added %@ to Favorites", name]];
+        if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPin: pinned %@ (count=%lu)",name,(unsigned long)[favoritePaths count]);
+    } else {
+        [self showStatus:[NSString stringWithFormat:@"%@ in Favorites at position %lu",name,(unsigned long)index+1]];
+    }
+}
+
 - (BOOL)pinFolderPath:(NSString *)path
 {
-    NSString *real = [path stringByResolvingSymlinksInPath];
-    BOOL dir = NO;
-    if (!isInsideRoot(real) || isTrashDirectory(real) || [favoritePaths containsObject:real] ||
-        ![[NSFileManager defaultManager] fileExistsAtPath:real isDirectory:&dir] || !dir) return NO;
-    [favoritePaths addObject:real];
-    [self saveFavorites];
-    [self showStatus:[NSString stringWithFormat:@"Added %@ to Favorites", [self favoriteName:real]]];
-    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPin: pinned %@ (count=%lu)",[real lastPathComponent],(unsigned long)[favoritePaths count]);
+    NSArray *folders = [self favoriteFolders:[NSArray arrayWithObject:path]];
+    if (![folders count] || [favoritePaths containsObject:[folders firstObject]]) return NO;
+    [self placeFavorites:folders atSlot:[favoritePaths count]];
     return YES;
 }
 
@@ -133,6 +170,14 @@
     CGFloat top = favorite ? [self favoriteTop] : [self locationsTop];
     return NSMakeRect(11,top+i*34,[self navigationWidth]-23,LMSizeTarget);
 }
+- (NSUInteger)favoriteSlotAt:(NSPoint)p
+{
+    if (!NSPointInRect(p,[self bounds]) || p.x >= [self navigationWidth] ||
+        p.y < (LMHeaderClass() ? 59 : 0) || p.y >= [self locationsTop]-28) return NSNotFound;
+    NSUInteger slot = MAX(0,round((p.y-[self favoriteTop])/34));
+    return MIN([favoritePaths count],slot);
+}
+
 - (NSString *)sidebarPathAt:(NSPoint)p
 {
     if (p.x >= [self navigationWidth] || p.y < (LMHeaderClass() ? 59 : 0)) return nil;
@@ -154,11 +199,18 @@
 - (void)drawSidebar:(CGFloat)height
 {
     CGFloat width = [self navigationWidth];
-    LMFill(NSMakeRect(0,0,width,height),0xeef2f7,0);
+    LMPalette palette = LMPaletteCurrent();
+    [LMRawColor(palette.sidebarBg) setFill];
+    NSRectFill(NSMakeRect(0,0,width,height));
+    palette.accentSoft = LMSelectionOnSurface(&palette,palette.sidebarBg,YES);
+    BOOL inserting = (reordering && insertion != NSNotFound) || dropTargetKind == DropTargetPinFavorite;
     LMFill(NSMakeRect(width-1,0,1,height),Border,0);
+    NSRect rows = NSMakeRect(0,LMHeaderClass() ? 59 : 0,width,height);
+    if (![self needsToDrawRect:rows]) return;
     [NSGraphicsContext saveGraphicsState];
-    NSRectClip(NSMakeRect(0,LMHeaderClass() ? 59 : 0,width,height));
-    LMLabel(@"Favorites",20,[self favoriteTop]-24,140,11,YES,Muted);
+    NSRectClip(rows);
+    NSString *heading = inserting ? (reordering ? @"Reorder Favorites" : dropHint) : @"Favorites";
+    LMLabel(heading,20,[self favoriteTop]-24,width-32,11,YES,inserting ? Ink : Muted);
     LMLabel(@"Locations",20,[self locationsTop]-24,140,11,YES,Muted);
     if (![favoritePaths count]) LMLabel(@"Drag a folder here",20,[self favoriteTop]+6,width-32,12,NO,Muted);
     NSArray *places = [self locationNames];
@@ -175,8 +227,8 @@
         if (favorite) name = [self favoriteName:path];
         BOOL remote = !favorite && [driveRoots objectForKey:name] != nil;
         BOOL active = remote ? [driveRoot([self currentPath]) isEqual:path] : [[self currentPath] isEqual:path];
-        LMCollectionDrawSelection(pill,active,[dragFavorite isEqual:path] && reordering,LMPaletteCurrent());
-        if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:path]) [self drawDropOutline:pill radius:7];
+        fileSelection(pill,active,favorite && [dragFavorite isEqual:path] && reordering,palette);
+        if (!favorite && dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:path]) [self drawDropOutline:pill radius:7];
         Glyph icon = [path isEqual:documentsRoot()] ? Home :
             [name isEqual:@"Pictures"] || [name isEqual:@"Assets"] ? Image :
             [name isEqual:@"Notes"] || [name isEqual:@"Documents"] ? Document :
@@ -184,20 +236,20 @@
         glyph(icon,21,y+7,active ? Blue : 0x55718d);
         if (favorite && ([failedPath isEqual:path] || [names countForObject:name] > 1)) {
             NSString *parent = [path stringByDeletingLastPathComponent];
-            LMLabel(name,47,y,width-60,12,YES,active ? Blue : Ink);
-            LMLabel([failedPath isEqual:path] ? @"Unavailable" : [self favoriteName:parent],47,y+15,width-60,11,NO,active ? Blue : Muted);
+            LMLabel(name,47,y,width-60,12,YES,Ink);
+            LMLabel([failedPath isEqual:path] ? @"Unavailable" : [self favoriteName:parent],47,y+15,width-60,11,NO,active ? Ink : Muted);
         } else if (remote && [name hasPrefix:@"Google Drive · "]) {
-            LMLabel(@"Google Drive",47,y,width-56,12,YES,active ? 0x175da4 : Ink);
-            LMLabel([name substringFromIndex:[@"Google Drive · " length]],47,y+15,width-56,10,NO,active ? 0x175da4 : Muted);
+            LMLabel(@"Google Drive",47,y,width-56,12,YES,Ink);
+            LMLabel([name substringFromIndex:[@"Google Drive · " length]],47,y+15,width-56,10,NO,active ? Ink : Muted);
         } else {
-            LMLabel(name,47,y+6,width-64,13,active,active ? 0x175da4 : Ink);
+            LMLabel(name,47,y+6,width-64,13,active,Ink);
         }
     }
-    if (reordering && insertion != NSNotFound)
-        LMFill(NSMakeRect(12,[self favoriteTop]+34*insertion-2,width-24,LMStrokeFocus),Blue,1);
-    if (dropTargetKind == DropTargetPinFavorite) {
-        LMFill(dropTargetRect,0xdceafd,6);
-        LMLabel(@"Add to Favorites",20,NSMinY(dropTargetRect)+4,width-32,12,YES,Blue);
+    if (inserting) {
+        CGFloat lineY = [self favoriteTop]+34*insertion-LMStrokeFocus;
+        [LMRawColor(palette.accentFocus) setFill];
+        NSRectFill(NSMakeRect(LMSpace3,lineY,width-2*LMSpace3,LMStrokeFocus));
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(LMSpace3-3,lineY-2,6,6)] fill];
     }
     [NSGraphicsContext restoreGraphicsState];
 }

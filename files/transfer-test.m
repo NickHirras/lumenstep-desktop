@@ -37,6 +37,15 @@ int main(void)
     NSData *data = [@"original" dataUsingEncoding:NSUTF8StringEncoding];
     NSData *changed = [@"external" dataUsingEncoding:NSUTF8StringEncoding];
     assert([data writeToFile:path atomically:NO]);
+    // Directory URLs add a slash. Keep the drag-start revision key, but
+    // do not turn a file, a link or a traversal into a valid directory.
+    assert([droppedPath([folder stringByAppendingString:@"/"]) isEqual:folder]);
+    assert(!droppedPath([path stringByAppendingString:@"/"]));
+    assert(!droppedPath(@"relative") && !droppedPath((id)[NSNull null]));
+    NSString *link = [folder stringByAppendingPathComponent:@"link"];
+    assert(!symlink(remote,[link fileSystemRepresentation]));
+    assert(!droppedPath([link stringByAppendingString:@"/"]));
+    assert(!plainPath(droppedPath([folder stringByAppendingString:@"/../"])));
     FilesTransfer *move = [InterruptedTransfer from:path to:dest operation:FilesMove];
     setenv("STOP_AFTER_COPY","1",1);
     assert([move execute] && move->committed && [fm contentsEqualAtPath:path andPath:dest]);

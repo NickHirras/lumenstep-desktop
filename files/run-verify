@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 image=${LUMEN_DESKTOP_IMAGE:-localhost/lumen-desktop:latest}
-mkdir -p build/files/{native-verify,workflow,persist-verify,favorites,columns,drag-out}
+mkdir -p build/files/{sidebar,native-verify,workflow,persist-verify,favorites,columns,drag-out}
 
 podman run --rm --network=none \
   -v "$PWD/files:/work/files:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/build/files:/work/build/files" \
@@ -19,6 +19,7 @@ run_native() {
     --rm --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -e HOME=/home/lumen
     --init --network=none --tz=local
     -v "$PWD/desktop:/desktop:ro"
+    -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro"
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro"
     -v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro"
     -v "$PWD/files:/work/files:ro"
@@ -41,6 +42,10 @@ run_native() {
     test -s /out/passed && cat /out/passed
   '
 }
+
+echo "==> Checking Files sidebar and folder drops"
+run_native files/verify-native.sh build/files/sidebar -e LUMEN_SIDEBAR_TEST=1
+if [[ ${1:-} == sidebar ]]; then exit 0; fi
 
 echo "==> Running native Files + feature verification"
 run_native files/verify-native.sh build/files/native-verify

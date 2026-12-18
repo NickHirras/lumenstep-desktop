@@ -72,6 +72,11 @@ native_launch() {
 test -z "${DISPLAY:-}"
 test ! -x /usr/bin/Xwayland
 
+if [[ -n ${LUMEN_SIDEBAR_TEST:-} ]]; then
+    source /work/files/verify-sidebar.sh
+    exit 0
+fi
+
 # --- Part 1: Exact existing desktop/files-native-test ---
 source /desktop/files-native-test
 if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi
@@ -270,13 +275,16 @@ sleep .3
 grep -Fq 'FilesPin: unpinned Fieldwork (count=4)' /out/Files.log
 
 # 2g. Functional Drag & Drop:
-#   (i) Drag file onto sidebar folder (Project Brief.md -> Notes)
+#   (i) Reject file on a Favorite, then transfer via the Notes folder in the list
 #   (ii) Drag file onto folder row in list (Launch Checklist.txt -> Archive)
-#   (iii) Drag folder onto sidebar Pinned drop zone (Fieldwork -> Pinned)
+#   (iii) Drag folder into Favorites (Fieldwork -> Favorites)
 #   (iv) External drag from Gallery into Files (FieldNotes.rtf -> Studio)
 click 320 279   # Studio (8 items)
 sleep .3
-drag 530 589 320 381 verify-drag-sidebar-hover  # Row 7 Project Brief.md -> Notes sidebar
+drag 530 604 320 397 verify-drag-sidebar-hover
+test -f '/tmp/Studio/Project Brief.md'
+test ! -e '/tmp/Studio/Notes/Project Brief.md'
+drag 530 604 530 389 verify-drag-notes-hover  # Project Brief.md -> Notes in the list
 sleep .35
 grep -Fq 'FilesDrop: move Project Brief.md -> Notes' /out/Files.log
 test -f '/tmp/Studio/Notes/Project Brief.md'
