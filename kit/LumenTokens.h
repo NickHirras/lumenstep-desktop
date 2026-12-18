@@ -132,6 +132,41 @@ enum {
     LMDragThreshold = 6,
     LMDragEdgeWidth = 24,
     LMDragEdgeSpeedMax = 720,
+    LMAccentSeed = 0x4263eb,
 };
 
 static const double LMStrokeIcon = 1.75;
+static const double LMAccentTintLight = 0.06;
+static const double LMAccentTintDark = 0.1;
+static const double LMAccentSelectionLight = 0.14;
+static const double LMAccentSelectionDark = 0.22;
+static const double LMAccentAdjustStep = 0.01;
+static const double LMOpacityCanvas = 1;
+static const double LMOpacityWindow = 1;
+static const double LMOpacityRaised = 1;
+static const double LMOpacityPanel = 0.96;
+static const double LMOpacityDock = 0.96;
+static const double LMOpacityHover = 0.06;
+static const double LMOpacityPressed = 0.12;
+static const double LMOpacityDisabledInk = 0.46;
+static const double LMOpacityScrimLight = 0.18;
+static const double LMOpacityScrimDark = 0.4;
+static const double LMScrollWheelStep = 72;
+static const double LMScrollWheelViewportCap = 0.75;
+static const double LMScrollPageFraction = 0.9;
+static const double LMScrollSampleMs = 80;
+static const double LMScrollDecayMs = 240;
+static const double LMScrollLaunchMin = 120;
+static const double LMScrollLaunchMax = 3600;
+static const double LMScrollStopSpeed = 12;
+
+typedef struct { double milliseconds, x1, y1, x2, y2; } LMMotionSpec;
+static const LMMotionSpec LMMotionPress = {80, 0.2, 0, 0, 1};
+static const LMMotionSpec LMMotionRelease = {160, 0.2, 1.35, 0.35, 1};
+static const LMMotionSpec LMMotionHover = {100, 0.2, 0, 0, 1};
+static const LMMotionSpec LMMotionPopover = {140, 0.16, 1, 0.3, 1};
+static const LMMotionSpec LMMotionReorder = {180, 0.4, 0, 0.2, 1};
+static const LMMotionSpec LMMotionSheet = {220, 0.16, 1, 0.3, 1};
+static const LMMotionSpec LMMotionCopyPulse = {250, 0.2, 0, 0, 1};
+static const LMMotionSpec LMMotionMinimize = {200, 0.4, 0, 0.2, 1};
+static const LMMotionSpec LMMotionDismiss = {120, 0.4, 0, 1, 1};

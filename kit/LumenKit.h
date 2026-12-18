@@ -3,6 +3,7 @@
 // All coordinates are in points.
 #pragma once
 #import <AppKit/AppKit.h>
+#import "LumenTokens.h"
 #include <ctype.h>
 #include <fcntl.h>
 #include <math.h>
@@ -17,7 +18,7 @@
 #define LMAppearanceDidChangeNotification @"LMAppearanceDidChangeNotification"
 
 enum {
-    LMDefaultAccentHex = 0x4263eb
+    LMDefaultAccentHex = LMAccentSeed
 };
 
 typedef struct {
@@ -71,6 +72,9 @@ typedef struct {
     unsigned int warning;
     unsigned int critical;
     unsigned int star;
+    unsigned int canvas;
+    unsigned int outline;
+    unsigned int success;
 } LMPalette;
 
 // Optional bridge implemented by LumenTheme so every LumenKit translation unit
@@ -391,195 +395,81 @@ static inline double LMContrastRatio(unsigned int a, unsigned int b) {
     return (hi + 0.05) / (lo + 0.05);
 }
 
-// Keep solid accent fills dark enough that pure white text/glyphs stay >= 4.2:1 legible.
-static inline unsigned int LMAccentForWhiteText(unsigned int accent) {
-    if (LMLuminance(accent) <= 0.20) return accent;
-    double h, s, l;
-    LMRgbToHsl(accent, &h, &s, &l);
-    double lo = 0.08, hi = l;
-    for (int i = 0; i < 12; i++) {
-        double mid = (lo + hi) * 0.5;
-        if (LMLuminance(LMHslToRgb(h, s, mid)) <= 0.195) lo = mid;
-        else hi = mid;
+// Resolve against the actual surface. Each trial mixes the original seed,
+// so rounded intermediate values never accumulate or change the saved color.
+static inline unsigned LMEnsureContrast(unsigned foreground, unsigned background, BOOL dark, double ratio) {
+    if (LMContrastRatio(foreground, background) >= ratio) return foreground;
+    unsigned end = dark ? 0xffffff : 0;
+    if (LMContrastRatio(end, background) < ratio) end ^= 0xffffff;
+    for (int step = 1; step * LMAccentAdjustStep < 1; step++) {
+        unsigned candidate = LMMixHex(foreground, end, step * LMAccentAdjustStep);
+        if (LMContrastRatio(candidate, background) >= ratio) return candidate;
     }
-    return LMHslToRgb(h, s, lo);
+    return end;
 }
 
-// Ensure accent-colored text/glyphs remain readable on light or dark surfaces.
-static inline unsigned int LMAccentForSurfaceText(unsigned int accent, unsigned int bgHex, BOOL dark) {
-    double target = dark ? 5.0 : 4.5;
-    if (LMContrastRatio(accent, bgHex) >= target) return accent;
-    double h, s, l;
-    LMRgbToHsl(accent, &h, &s, &l);
-    if (dark) {
-        double lo = l, hi = 0.90;
-        double sat = fmin(fmax(s, 0.45), 0.88);
-        if (s < 0.08) sat = s;
-        for (int i = 0; i < 12; i++) {
-            double mid = (lo + hi) * 0.5;
-            if (LMContrastRatio(LMHslToRgb(h, sat, mid), bgHex) >= target) hi = mid;
-            else lo = mid;
-        }
-        return LMHslToRgb(h, sat, hi);
-    } else {
-        double lo = 0.10, hi = l;
-        for (int i = 0; i < 12; i++) {
-            double mid = (lo + hi) * 0.5;
-            if (LMContrastRatio(LMHslToRgb(h, s, mid), bgHex) >= target) lo = mid;
-            else hi = mid;
-        }
-        return LMHslToRgb(h, s, lo);
-    }
+static inline unsigned LMAccentForWhiteText(unsigned accent) {
+    return LMEnsureContrast(accent, 0xffffff, NO, 4.5);
+}
+
+static inline unsigned LMAccentForSurfaceText(unsigned accent, unsigned bgHex, BOOL dark) {
+    return LMEnsureContrast(accent, bgHex, dark, 4.5);
+}
+
+static inline unsigned LMSelectionOnSurface(const LMPalette *p, unsigned surface, BOOL active) {
+    return LMMixHex(surface, active ? p->accent : p->muted,
+                    p->dark ? LMAccentSelectionDark : LMAccentSelectionLight);
 }
 
 static inline LMPalette LMPaletteForAppearance(LMAppearance app) {
-    LMPalette p;
-    memset(&p, 0, sizeof(p));
+    LMPalette p = {0};
     p.dark = app.dark;
     p.tinted = app.tinted;
     p.accent = app.accent & 0xffffffu;
     p.onAccent = 0xffffff;
-    p.warning = 0xe29429;
-    p.critical = 0xe35062;
     p.star = 0xf0a42c;
-
-    double ah, as, al;
-    LMRgbToHsl(p.accent, &ah, &as, &al);
-    BOOL hasChroma = (as >= 0.06);
+    double tint = !app.tinted ? 0 : app.dark ? LMAccentTintDark : LMAccentTintLight;
+#define LM_ROLE(name) (app.dark ? LMPaletteDark##name : LMPaletteLight##name)
+    p.windowBg = LMMixHex(LM_ROLE(Window), p.accent, tint);
+    p.sidebarBg = LMMixHex(LM_ROLE(Sidebar), p.accent, tint);
+    p.headerBg = LMMixHex(LM_ROLE(Header), p.accent, tint);
+    p.controlBg = LM_ROLE(Raised);
+    p.canvas = LM_ROLE(Canvas);
+    p.border = LM_ROLE(Rule);
+    p.outline = LMEnsureContrast(LM_ROLE(Outline), p.windowBg, p.dark, 3);
+    p.ink = LM_ROLE(Ink);
+    p.muted = p.mutedStrong = LMEnsureContrast(LM_ROLE(Secondary), p.windowBg, p.dark, 4.5);
+    p.headerInk = p.headerText = LMEnsureContrast(p.ink, p.headerBg, p.dark, 4.5);
+    p.warning = LM_ROLE(Warning);
+    p.critical = LM_ROLE(Danger);
+    p.success = LM_ROLE(Success);
     p.accentFill = LMAccentForWhiteText(p.accent);
-    BOOL isDefaultAccent = (p.accent == LMDefaultAccentHex);
+    p.accentPressed = LMMixHex(p.accentFill, 0, LMOpacityPressed);
+    p.accentSoft = LMSelectionOnSurface(&p, p.controlBg, YES);
+    unsigned text = p.accent == LMAccentSeed ? LM_ROLE(AccentText) : p.accent;
+    p.accentText = LMAccentForSurfaceText(text, p.controlBg, p.dark);
+    p.accentFocus = LMAccentForSurfaceText(text, p.windowBg, p.dark);
+    p.accentBorder = LMEnsureContrast(p.accentFill, p.controlBg, p.dark, 3);
+#undef LM_ROLE
 
-    if (!p.dark) {
-        if (!p.tinted || !hasChroma) {
-            // Preserve the exact untinted Lumen light look.
-            p.windowBg = 0xf6f8fc;
-            p.sidebarBg = 0xeef2f7;
-            p.headerBg = 0xf6f8fc;
-            p.controlBg = 0xffffff;
-            p.surfaceAltBg = 0xf1f4fa;
-            p.headerCellBg = 0xeef2fa;
-            p.segmentedBg = 0xeef1f7;
-            p.segmentedSelectedBg = 0xffffff;
-            p.segmentedSelectedBorder = 0xd7deea;
-            p.disabledButtonBg = 0xf1f3f7;
-            p.disabledButtonBorder = 0xe7eaf1;
-            p.scrollerBg = 0xf4f6fa;
-            p.scrollerKnob = 0xb7c1d3;
-            p.scrollerKnobActive = 0x8294b6;
-            p.scrollerArrow = 0x8290a9;
-            p.border = 0xcbd2e0;
-            p.borderStrong = 0xb8c1d2;
-            p.checkboxBorder = 0xadb6c8;
-            p.track = 0xe5eaf3;
-            p.switchOffBg = 0xbcc5d5;
-            p.switchDisabledThumb = 0xffffff;
-            p.ink = 0x202b43;
-            p.headerInk = 0x303c50;
-            p.muted = 0x677389;
-            p.mutedStrong = 0x45526a;
-            p.headerText = 0x3e4d68;
-            p.disabledText = 0x919bad;
-        } else {
-            unsigned int tint = LMHslToRgb(ah, fmin(as, 0.72), 0.52);
-            p.windowBg = LMMixHex(0xf7f8fa, tint, 0.08);
-            p.sidebarBg = LMMixHex(0xf0f2f5, tint, 0.12);
-            p.headerBg = LMMixHex(0xf6f7f9, tint, 0.09);
-            p.controlBg = LMMixHex(0xffffff, tint, 0.025);
-            p.surfaceAltBg = LMMixHex(0xf2f3f6, tint, 0.10);
-            p.headerCellBg = LMMixHex(0xf0f2f5, tint, 0.115);
-            p.segmentedBg = LMMixHex(0xeef0f4, tint, 0.115);
-            p.segmentedSelectedBg = p.controlBg;
-            p.segmentedSelectedBorder = LMMixHex(0xd6dae2, tint, 0.17);
-            p.disabledButtonBg = LMMixHex(0xf2f3f6, tint, 0.07);
-            p.disabledButtonBorder = LMMixHex(0xe5e7ed, tint, 0.10);
-            p.scrollerBg = LMMixHex(0xf4f5f8, tint, 0.085);
-            p.scrollerKnob = LMMixHex(0xb8bec9, tint, 0.15);
-            p.scrollerKnobActive = LMMixHex(0x8891a1, tint, 0.23);
-            p.scrollerArrow = LMMixHex(0x838b99, tint, 0.18);
-            p.border = LMMixHex(0xcdd1da, tint, 0.17);
-            p.borderStrong = LMMixHex(0xb9bec9, tint, 0.19);
-            p.checkboxBorder = LMMixHex(0xadb3bf, tint, 0.21);
-            p.track = LMMixHex(0xe6e9ef, tint, 0.15);
-            p.switchOffBg = LMMixHex(0xbec3ce, tint, 0.16);
-            p.switchDisabledThumb = 0xffffff;
-            p.ink = LMMixHex(0x1f2533, tint, 0.06);
-            p.headerInk = LMMixHex(0x2d3444, tint, 0.08);
-            p.muted = LMMixHex(0x636b7a, tint, 0.10);
-            p.mutedStrong = LMMixHex(0x454e5e, tint, 0.10);
-            p.headerText = LMMixHex(0x3f4859, tint, 0.12);
-            p.disabledText = LMMixHex(0x8e95a3, tint, 0.10);
-        }
-        p.accentPressed = isDefaultAccent ? 0x304cc6 : LMMixHex(p.accentFill, 0x000000, 0.22);
-        p.accentText = LMAccentForSurfaceText(p.accentFill, p.controlBg, NO);
-        p.accentSoft = (isDefaultAccent && !p.tinted) ? 0xdce7ff : LMMixHex(p.controlBg, p.accentFill, 0.17);
-        p.accentBorder = (isDefaultAccent && !p.tinted) ? 0x98aff9 : LMMixHex(p.controlBg, p.accentFill, 0.48);
-        p.accentFocus = (isDefaultAccent && !p.tinted) ? 0x95adff : LMMixHex(p.controlBg, p.accentFill, 0.52);
-    } else {
-        if (!p.tinted || !hasChroma) {
-            p.windowBg = 0x171a21;
-            p.sidebarBg = 0x1d212a;
-            p.headerBg = 0x1f242e;
-            p.controlBg = 0x242935;
-            p.surfaceAltBg = 0x2b3140;
-            p.headerCellBg = 0x202531;
-            p.segmentedBg = 0x1a1e27;
-            p.segmentedSelectedBg = 0x2f3646;
-            p.segmentedSelectedBorder = 0x454f65;
-            p.disabledButtonBg = 0x1e222b;
-            p.disabledButtonBorder = 0x2c3240;
-            p.scrollerBg = 0x1a1e26;
-            p.scrollerKnob = 0x4a5366;
-            p.scrollerKnobActive = 0x67738c;
-            p.scrollerArrow = 0x7b87a0;
-            p.border = 0x373f52;
-            p.borderStrong = 0x475168;
-            p.checkboxBorder = 0x56627c;
-            p.track = 0x313849;
-            p.switchOffBg = 0x434c61;
-            p.switchDisabledThumb = 0x8a94a8;
-            p.ink = 0xe8edf6;
-            p.headerInk = 0xe4eaf4;
-            p.muted = 0x9aa6bc;
-            p.mutedStrong = 0xc3cde0;
-            p.headerText = 0xb9c4d8;
-            p.disabledText = 0x6f7b92;
-        } else {
-            double ts = fmin(as * 0.40, 0.26);
-            p.windowBg = LMHslToRgb(ah, ts * 0.90, 0.105);
-            p.sidebarBg = LMHslToRgb(ah, ts * 1.00, 0.135);
-            p.headerBg = LMHslToRgb(ah, ts * 0.95, 0.148);
-            p.controlBg = LMHslToRgb(ah, ts * 0.92, 0.172);
-            p.surfaceAltBg = LMHslToRgb(ah, ts * 0.90, 0.212);
-            p.headerCellBg = LMHslToRgb(ah, ts * 0.95, 0.155);
-            p.segmentedBg = LMHslToRgb(ah, ts * 0.92, 0.122);
-            p.segmentedSelectedBg = LMHslToRgb(ah, ts * 0.85, 0.232);
-            p.segmentedSelectedBorder = LMHslToRgb(ah, ts * 0.80, 0.335);
-            p.disabledButtonBg = LMHslToRgb(ah, ts * 0.80, 0.138);
-            p.disabledButtonBorder = LMHslToRgb(ah, ts * 0.75, 0.210);
-            p.scrollerBg = LMHslToRgb(ah, ts * 0.88, 0.122);
-            p.scrollerKnob = LMHslToRgb(ah, ts * 0.65, 0.345);
-            p.scrollerKnobActive = LMHslToRgb(ah, ts * 0.70, 0.475);
-            p.scrollerArrow = LMHslToRgb(ah, ts * 0.55, 0.555);
-            p.border = LMHslToRgb(ah, ts * 0.82, 0.270);
-            p.borderStrong = LMHslToRgb(ah, ts * 0.82, 0.345);
-            p.checkboxBorder = LMHslToRgb(ah, ts * 0.78, 0.415);
-            p.track = LMHslToRgb(ah, ts * 0.85, 0.238);
-            p.switchOffBg = LMHslToRgb(ah, ts * 0.72, 0.320);
-            p.switchDisabledThumb = LMHslToRgb(ah, ts * 0.30, 0.600);
-            p.ink = LMHslToRgb(ah, fmin(ts * 0.45, 0.14), 0.935);
-            p.headerInk = LMHslToRgb(ah, fmin(ts * 0.45, 0.14), 0.915);
-            p.muted = LMHslToRgb(ah, fmin(ts * 0.55, 0.18), 0.675);
-            p.mutedStrong = LMHslToRgb(ah, fmin(ts * 0.50, 0.16), 0.815);
-            p.headerText = LMHslToRgb(ah, fmin(ts * 0.50, 0.16), 0.785);
-            p.disabledText = LMHslToRgb(ah, fmin(ts * 0.45, 0.15), 0.505);
-        }
-        p.accentPressed = LMMixHex(p.accentFill, 0x000000, 0.22);
-        p.accentSoft = LMMixHex(p.controlBg, p.accentFill, 0.35);
-        unsigned int textBg = (LMLuminance(p.accentSoft) > LMLuminance(p.controlBg)) ? p.accentSoft : p.controlBg;
-        p.accentText = LMAccentForSurfaceText(p.accent, textBg, YES);
-        p.accentBorder = LMMixHex(p.controlBg, p.accentText, 0.65);
-        p.accentFocus = p.accentText;
-    }
+    // Additional AppKit parts have no independent tint. Keep their neutral
+    // materials stable while the window, sidebar and header change.
+    p.surfaceAltBg = p.dark ? 0x2b3140 : 0xf1f4fa;
+    p.headerCellBg = p.dark ? 0x202531 : 0xeef2fa;
+    p.segmentedBg = p.dark ? 0x1a1e27 : 0xeef1f7;
+    p.segmentedSelectedBg = p.dark ? 0x2f3646 : p.controlBg;
+    p.segmentedSelectedBorder = p.dark ? 0x454f65 : 0xd7deea;
+    p.disabledButtonBg = p.dark ? 0x1e222b : 0xf1f3f7;
+    p.disabledButtonBorder = p.dark ? 0x2c3240 : 0xe7eaf1;
+    p.scrollerBg = p.dark ? 0x1a1e26 : 0xf4f6fa;
+    p.scrollerKnob = p.outline;
+    p.scrollerKnobActive = p.muted;
+    p.scrollerArrow = p.muted;
+    p.borderStrong = p.checkboxBorder = p.outline;
+    p.track = p.dark ? 0x313849 : 0xe5eaf3;
+    p.switchOffBg = p.outline;
+    p.switchDisabledThumb = p.dark ? 0x8a94a8 : 0xffffff;
+    p.disabledText = LMMixHex(p.controlBg, p.ink, LMOpacityDisabledInk);
     return p;
 }
 
@@ -839,6 +729,8 @@ static inline void LMLabel(NSString *s, CGFloat x, CGFloat y, CGFloat width,
 
 // Loaded in LumenStep sessions. Standalone builds need no X11 headers.
 @interface NSView (LMDesktopHeader)
+// Reserve the full LMSizeHeader row above the app's own controls.
++ (void)attachTo:(NSView *)surface title:(NSString *)title;
 + (void)attachTo:(NSView *)surface title:(NSString *)title menuX:(CGFloat)x;
 @end
 

@@ -77,7 +77,7 @@ awk -v selected="$(measure reader 100x10+166+160 'mean.b-mean.r')" \
     -v dark="$(measure reader-dark 320x420+0+0 'mean')" \
     -v back="$(measure reader-list 100x10+166+151 'mean.b-mean.r')" \
     -v restored="$(measure reader-return 100x10+166+160 'mean.b-mean.r')" \
-    'BEGIN {exit !(selected > 0.1 && light > 0.7 && dark < 0.35 && back > 0.2 && restored > 0.2)}'
+    'BEGIN {exit !(selected > 0.1 && light > 0.7 && dark < 0.35 && back > 0.174 && back < 0.195 && restored > 0.174 && restored < 0.195)}'
 compare -metric AE "$out/reader-dark.png" "$out/reader-click.png" null: 2>"$out/reader-difference" ||
     { cat "$out/reader-difference"; exit 1; }
 close_client alt+shift+w

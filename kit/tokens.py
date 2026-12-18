@@ -41,7 +41,25 @@ def header(data):
         if section == "stroke":
             values = {k: v for k, v in values.items() if k != "icon"}
         lines.extend(constants("LM" + title(section), values))
-    lines.extend(["};", "", f'static const double LMStrokeIcon = {data["stroke"]["icon"]};', ""])
+    lines.extend(["    LMAccentSeed = 0x" + data["accent"]["seed"][1:].lower() + ",",
+                  "};", "", f'static const double LMStrokeIcon = {data["stroke"]["icon"]};'])
+    for group in ("accent", "opacity", "scroll"):
+        for name, value in data[group].items():
+            if isinstance(value, (bool, str)):
+                continue
+            entries = value.items() if isinstance(value, dict) else [("", value)]
+            for variant, number in entries:
+                suffix = title(variant) if variant else ""
+                lines.append(f"static const double LM{title(group)}{title(name)}{suffix} = {number};")
+    lines.extend(["", "typedef struct { double milliseconds, x1, y1, x2, y2; } LMMotionSpec;"])
+    motions = data["motion"]
+    for name, value in motions.items():
+        if name in ("curve", "reduced"):
+            continue
+        duration, curve = value
+        fields = ", ".join(map(str, [duration, *motions["curve"][curve]]))
+        lines.append(f"static const LMMotionSpec LMMotion{title(name)} = {{{fields}}};")
+    lines.append("")
     return "\n".join(lines)
 
 
