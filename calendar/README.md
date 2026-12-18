@@ -36,7 +36,7 @@ Run these from the repository root with the corresponding disposable test images
 
 | Command | Coverage |
 | --- | --- |
-| `./calendar/run test` | Month, Week, Day, filtering, editing, text undo, persistence, local rollback, Trash, simultaneous SimpleAgenda alarms, snooze and stale callbacks. The date tests edit occurrence three of five, restart, exercise Toronto’s missing and repeated times, and reopen an all-day date. |
+| `./calendar/run test` | Month, Week, Day, filtering, editing, text undo, persistence, local rollback, Trash, simultaneous SimpleAgenda alarms, snooze and stale callbacks. The date tests request shutdown during Save of occurrence three of five, require a clean exit, restart, exercise Toronto’s missing and repeated times, and reopen an all-day date. |
 | `bash calendar/test-appointment` | Advanced appointment controls, duration, all-day toggle, save, reopen and live appearance changes. |
 | `bash calendar/online-test` | Production-shaped isolated hub responses, overlaps, range changes, recovery, stable event targets, review, restricted rows, read-only sources and repeated editor teardown. |
 | `bash calendar/online-test delivery` | Test-only capability, explicit update review, two synthetic guests, retry of only the rejected address and no retry for unknown acceptance. Ordinary responses and restricted occurrences cannot enable the action. |

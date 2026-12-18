@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 #import "LumenLifetime.h"
+#include <errno.h>
+#include <signal.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
+
+// A process-lifetime wakeup owned by the singleton. AppKit's synchronous
+// SIGTERM handler can reenter window teardown while a button is tracking.
+// Only async-signal-safe work belongs here. The counter coalesces requests.
+static volatile sig_atomic_t lmTerminationFD = -1;
+static void lmRequestTermination(int signalNumber) {
+    int saved = errno;
+    uint64_t one = 1;
+    while (write(lmTerminationFD, &one, sizeof one) < 0 && errno == EINTR) {}
+    errno = saved;
+}
 
 @implementation LMLifetime
 + (instancetype)shared {
@@ -23,6 +38,42 @@
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [windows release]; [activities release];
     [super dealloc];
+}
+- (BOOL)handleTerminationOnMainThread {
+    NSAssert([NSThread isMainThread], @"Install termination handling on the main thread");
+    if (lmTerminationFD >= 0) return YES;
+    struct sigaction action = {0};
+    action.sa_handler = lmRequestTermination;
+    action.sa_flags = SA_RESTART;
+    sigemptyset(&action.sa_mask);
+    int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (fd < 0) return NO;
+    lmTerminationFD = fd;
+    if (sigaction(SIGTERM, &action, NULL) != 0) {
+        lmTerminationFD = -1;
+        close(fd);
+        return NO;
+    }
+    [[NSRunLoop mainRunLoop] addEvent:(void *)(intptr_t)fd type:ET_RDESC
+        watcher:self forMode:NSDefaultRunLoopMode];
+    return YES;
+}
+- (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode {
+    uint64_t requests;
+    if (type == ET_RDESC && (intptr_t)data == lmTerminationFD &&
+            read(lmTerminationFD, &requests, sizeof requests) == sizeof requests) {
+        if (commandDepth) terminationRequested = YES;
+        else [NSApp terminate:self];
+    }
+}
+- (void)beginCommand { commandDepth++; }
+- (void)endCommand {
+    NSAssert(commandDepth, @"Unbalanced LMLifetime command");
+    if (--commandDepth == 0 && terminationRequested) {
+        terminationRequested = NO;
+        // Wake the outer loop once the button has delivered its action.
+        lmRequestTermination(SIGTERM);
+    }
 }
 - (BOOL)hasWorkOrWindows { return [windows count] || [activities count]; }
 - (void)exitIfIdle {

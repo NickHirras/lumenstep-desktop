@@ -13,9 +13,11 @@ launch() {
     xdotool windowfocus "$win" sleep .5
 }
 quit() {
-    kill -TERM "$pid"
+    # Xvfb uses GNUstep's Alt command modifier. Exercise a normal quit
+    # and require a clean exit before reading the store on relaunch.
+    xdotool windowfocus "$win" key alt+q
     timeout 5 tail --pid="$pid" -f /dev/null
-    wait "$pid" || true
+    wait "$pid"
 }
 editor() {
     ed=$(timeout 6 xdotool search --sync --onlyvisible --name "^$1$" |head -1)
@@ -36,8 +38,13 @@ editor 'Edit event'
 type 'Third session'
 shot occurrence
 xdotool key Return
-sleep .5
-quit
+# Request shutdown as soon as the key is inside AppKit button tracking.
+# Require a clean exit, then verify the exception was committed exactly once.
+timeout 3 bash -c 'until grep -q "Calendar tracking Return" dates.log; do sleep .01; done'
+kill -TERM "$pid"
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+grep -q 'selected 2026-12-14, Third session' dates.log
 launch series
 for n in 1 2 4 5; do grep -q "Series day $n count 1: Five sessions" series.log; done
 grep -q 'Verified detached alarm' series.log

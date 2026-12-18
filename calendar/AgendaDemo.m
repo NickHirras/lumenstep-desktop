@@ -3854,7 +3854,15 @@ static void installAppointmentDialogHook(void) {
         [responder keyDown:event];
         return YES;
     }
-    return [super performKeyEquivalent:event];
+    // GNUstep spins the default run loop while the default button is down.
+    // Keep a session shutdown from releasing its window before Save runs.
+    LMLifetime *lifetime=[LMLifetime shared];
+    [lifetime beginCommand];
+#ifdef CALENDAR_TEST_FIXTURES
+    if ([[event charactersIgnoringModifiers] isEqual:@"\r"]) CalendarLog(@"Calendar tracking Return");
+#endif
+    @try { return [super performKeyEquivalent:event]; }
+    @finally { [lifetime endCommand]; }
 }
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
@@ -4417,6 +4425,8 @@ static void installAppointmentDialogHook(void) {
     [LMGoogleView install:@"calendar" title:@"Google Calendar"];
     [LMHeaderClass() attachTo:surface title:@"Calendar" menuX:208];
     [[LMLifetime shared] openWindow:window];
+    if (![[LMLifetime shared] handleTerminationOnMainThread])
+        CalendarLog(@"Calendar could not install main-thread termination handling");
     [window setInitialFirstResponder:surface];
     [window makeFirstResponder:surface];
     [window center];

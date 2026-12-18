@@ -193,6 +193,8 @@ Build one `NSMenu` command tree with target/action, responder-chain routing and 
 | Close Window · Ctrl+Shift+W, Alt+F4 or header Close | Address every tab in this window together. Leave other windows alone |
 | Quit · Ctrl+Q, app menu or dock Quit | End the entire app session, including its active work. Preserve unfinished drafts and handle interruption below |
 
+**Session shutdown.** Handle an orderly termination request through the normal Quit path on the main thread. Finish dispatching the current action before tearing down its window. Test a shutdown request during Save, then reopen. A confirmed edit must appear exactly once. An interrupted edit must remain recoverable.
+
 **Count independent windows.** Include documents, composers, standalone Settings and a user-opened Activity window. Exclude sheets, attached inspectors, menus and hidden toolkit windows. Finish a tab move or window replacement before counting. First apply the [save and discard rules](#app-responsibilities). Cancel or a failed save keeps the original view and focus. Automatic exit after Close never runs a second Quit review or restores a deliberately closed view.
 
 After closing the focused window, transfer focus and the [global menu](#global-commands) to the most recent eligible window on this workspace. Leave minimized windows down. With none, show **✦ LumenStep**. Closing an inactive window preserves focus. A windowless app never owns the menu or an Alt+Tab entry.
