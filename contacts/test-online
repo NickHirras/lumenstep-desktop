@@ -44,6 +44,14 @@ launch_contacts() {
     win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Contacts$' | head -1)
     xdotool windowfocus "$win" sleep .4
 }
+if [[ ${CONTACTS_RECOVERY_ONLY:-} ]]; then
+    export LUMEN_RUN=/tmp/run-review XDG_RUNTIME_DIR=/tmp/xdg-review
+    mkdir -p "$XDG_RUNTIME_DIR"
+    /opt/contacts-seed
+    trap 'kill -KILL "${app_pid:-}" "${srv_pid:-}" 2>/dev/null || true' EXIT
+    source /source/contacts/test-recovery
+    exit 0
+fi
 
 # =====================================================================
 # SUITE 1: Multi-account online sources (10,000 contacts + readonly + empty)
@@ -142,7 +150,7 @@ import -window "$win" /out/07-online-edit-saved.png
 click 1038 54
 sleep .3
 # Field 0 (First name): y = 166 + 15 + 26 = 207
-click 760 207
+click 760 180
 xdotool type --delay 25 'Soren'
 # Close must preserve unsaved text in the currently focused field.
 xdotool key ctrl+w sleep .3
@@ -159,9 +167,9 @@ click 760 389
 xdotool type --delay 20 '+46 8 555 0101'
 sleep .2
 import -window "$win" /out/08-online-create.png
-click 600 456
+click 600 430
 xdotool type --delay 20 'North Shore Press'
-click 760 526
+click 760 520
 xdotool type --delay 20 'Designer'
 import -window "$win" /out/08-online-work.png
 click 1018 674

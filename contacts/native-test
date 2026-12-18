@@ -1,0 +1,93 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Use a desktop/accessibility-test image with the AT-SPI bridge build dependencies.
+set -euo pipefail
+if [[ $0 != /work/contacts/native-test ]]; then
+    cd "$(dirname "$0")/.."
+    mkdir -p build/contacts-native
+    exec nice -n 15 podman run --init --rm --network=none --security-opt mask=/usr/bin/Xwayland \
+        -v "$PWD:/source:ro" -v "$PWD/build/contacts-native:/out" "${LUMEN_TEST_IMAGE:?Set a private accessibility test image}" bash -ec '
+        cp -r /source/{contacts,kit,desktop} /work
+        cp -r /source/build/Lumen.theme /work/build/
+        bash desktop/build-accessibility
+        bash contacts/build
+        cp -r build/contacts/ContactsDemo.bundle /opt
+        cp build/contacts/seed /opt/contacts-seed
+        chmod -R a+rX /work/contacts /work/desktop /opt/{ContactsDemo.bundle,LumenAccessibility.bundle} /work/build/Lumen.theme
+        runtime=$(mktemp -d)
+        chown lumen "$runtime"
+        sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"360\" height=\"560\"/></keybind>" desktop/config/rc.xml
+        runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" \
+            WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH=/opt/lumen \
+            timeout 70 dbus-run-session -- /opt/lumen/labwc-native -C "$PWD/desktop/config" \
+            -S "bash /work/contacts/native-test"
+        cp "$runtime"/*.{png,log} /out/ || true
+        test -e "$runtime/passed"'
+fi
+trap '/opt/lumen/labwc-native --exit' EXIT
+export PATH=/opt/lumen:$PATH LUMEN_NATIVE=1 LUMEN_DESKTOP=1 LUMEN_SESSION=1
+export NO_AT_BRIDGE=0 GTK_A11Y=atspi
+cd /work
+gpbs --no-fork >/tmp/gpbs.log 2>&1 &
+Xvfb :72 -screen 0 800x600x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
+sleep .3
+DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >/tmp/orca.log 2>&1 &
+reader=$!
+sleep .8
+wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
+export OUT=$XDG_RUNTIME_DIR
+launch() {
+    bash contacts/start >>"$OUT/app.log" 2>&1 &
+    pid=$!
+    sleep 1.8
+    grep -q libgnustep-wayland /proc/$pid/maps
+}
+key() { wtype -s 80 -k "$1"; sleep .35; }
+ctrl() { wtype -s 80 -M ctrl -k "$1" -m ctrl; sleep .4; }
+shot() { grim "$OUT/$1.png"; }
+launch
+shot wide
+ctrl Down
+python3 -Bu contacts/check-access.py >"$OUT/focus.log"
+grep -q 'list item Avery Morgan .*False True' "$OUT/focus.log"
+grep -q 'list item Cameron Blake .*True False' "$OUT/focus.log"
+key Home
+key Down
+key Down
+grep -q 'Contact selected: Daniel Brooks' "$OUT/app.log"
+key F10
+shot compact
+python3 -Bu contacts/check-access.py >"$OUT/rows.log"
+grep -q 'list item Daniel Brooks .*True True' "$OUT/rows.log"
+key Return
+shot card
+ctrl e
+shot edit
+python3 -Bu contacts/check-access.py >"$OUT/fields.log"
+grep -q 'entry First name True' "$OUT/fields.log"
+wtype -d 50 Dana
+ctrl s
+shot saved
+grep -q 'Contact saved: Dana Brooks' "$OUT/app.log"
+ctrl w
+timeout 6 tail --pid="$pid" -f /dev/null
+wait "$pid"
+echo 'dark 4263eb 0' >"$OUT/lumen-appearance"
+export LUMEN_REDUCED_MOTION=1
+wlr-randr --output HEADLESS-1 --scale 1.25
+launch
+ctrl f
+wtype -d 60 Dana
+sleep .4
+shot reopened
+grep -q 'Contacts view: 1 visible' "$OUT/app.log"
+ctrl w
+timeout 6 tail --pid="$pid" -f /dev/null
+wait "$pid"
+kill -0 "$reader"
+grep 'Changing locus of focus' /tmp/orca-debug | tail -30 >"$OUT/reader.log"
+grep -q "to .list item: 'Daniel Brooks" "$OUT/reader.log"
+grep -q "to .entry: 'First name'" "$OUT/reader.log"
+if grep -Eiq 'exception|unrecognized selector' "$OUT/app.log"; then exit 1; fi
+echo "Native focus, Orca, compact navigation, save, dark scaled reopen and clean close passed"
+touch "$OUT/passed"

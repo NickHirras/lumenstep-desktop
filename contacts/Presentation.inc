@@ -113,6 +113,7 @@
     NSString *key = [[groups objectAtIndex:[sender tag]] uniqueId];
     if ([sender state]) [editGroupIDs addObject:key];
     else [editGroupIDs removeObject:key];
+    [self checkpoint:NO];
 }
 
 - (void)copyValue:(NSButton *)sender {
@@ -192,11 +193,11 @@
     [favoriteButton setWarmActive:isFavorite(selection)];
     [favoriteButton setToolTip:isFavorite(selection) ? @"Remove from Favorites" : @"Add to Favorites"];
     [favoriteButton setIcon:isFavorite(selection) ? StarFilledIcon : StarIcon only:YES prominent:NO];
-    [deleteButton setHidden:!online || !writable || editing];
-    [deleteButton setFrame:NSMakeRect(end-156,24,32,32)];
+    [deleteButton setHidden:!writable || editing];
+    [deleteButton setFrame:NSMakeRect(end-(online ? 156 : 196),24,32,32)];
     [deleteButton setIcon:TrashIcon only:YES prominent:NO];
-    [deleteButton setToolTip:@"Delete contact…"];
-    [deleteButton setEnabled:!onlineWriting];
+    [deleteButton setToolTip:online ? @"Delete contact…" : @"Move to Trash"];
+    [deleteButton setEnabled:!onlineWriting && (!online || ![recovery objectForKey:@"deletion"])];
     BOOL photo = [self editHasPhoto];
     [photoButton setHidden:!editing || online];
     [editFavoriteButton setHidden:!editing || online];
@@ -210,11 +211,12 @@
     [emptyPrimaryButton setHidden:editing || present || !online || onlineLoading ||
         (!onlineError && ![[search stringValue] length] && [self onlineSourceIsReadOnly])];
     [emptyPrimaryButton setTitle:onlineError ? @"Retry" : [[search stringValue] length] ? @"Clear search" : @"New contact"];
+    [emptyPrimaryButton setToolTip:[emptyPrimaryButton title]];
     [emptyPrimaryButton setFrame:NSMakeRect(x,202,128,32)];
     [emptySecondaryButton setHidden:editing || present || !online || onlineLoading || [[search stringValue] length]];
     [emptySecondaryButton setFrame:NSMakeRect(small ? x : x+136,small ? 242 : 202,180,32)];
     [addWork setHidden:!editingOnline || [fields count]!=4+extraEmailCount || !jsonBool(activeOnlineSource,@"workFields")];
-    [addWork setEnabled:!onlineWriting];
+    [addWork setEnabled:!onlineWriting && !uncertain];
 
     NSArray *values = [self cardContent];
     if (![values isEqual:detailValues]) {
@@ -234,9 +236,9 @@
             }
         }
     }
-    CGFloat d = editing ? 40 : 72;
+    CGFloat d = editing ? 40 : MIN(72,w-(online ? 164 : 204));
     avatarFrame = (editing || present) ? NSMakeRect(x,editing ? 16 : 24,d,d) : NSZeroRect;
-    BOOL stack = small || scale>1 || (!editing && w<490);
+    BOOL stack = small || scale>1 || (!editing && w<500);
     CGFloat y = stack ? (editing ? 64 : 108) : (editing ? 6 : 22);
     CGFloat lead = stack || NSIsEmptyRect(avatarFrame) ? 0 : d+LMSpace4;
     for (NSUInteger i=0;i<[values count];i++) {
@@ -247,7 +249,7 @@
         [label setFont:LMFont(size*scale,title || !(i%2))];
         [label setTextColor:LMRawColor(title || !caption ? p.ink : p.mutedStrong)];
         CGFloat indent = i<2 ? lead : 0;
-        CGFloat reserve = i<2 ? (stack || (editing && online) ? 0 : 186) : 44;
+        CGFloat reserve = i<2 ? (stack || (editing && online) ? 0 : (editing || online ? 186 : 206)) : 44;
         y = LMPlaceLabel(label,x+indent,y,w-indent-reserve,ceil((size+5)*scale),nil);
         if (i==1) y = MAX(y+(editing ? 6 : LMSpace4),editing ? 60 : 124);
         else if (i>=3 && i%2) {
@@ -263,7 +265,7 @@
         [field->fieldLabel setFont:LMFont(LMTypeCaptionSize*scale,YES)];
         [field->fieldLabel setTextColor:LMRawColor(p.mutedStrong)];
         [field setFont:LMFont(LMTypeLabelSize*scale,NO)];
-        [field setEditable:!onlineWriting];
+        [field setEditable:!onlineWriting && !uncertain];
         y = LMPlaceLabel(field->fieldLabel,x,y,w,LMTypeCaptionHeight*scale,nil)+LMSpace1;
         [field setFrame:NSMakeRect(x,y,w,MAX(LMSizeControl,ceil(LMTypeBodyHeight*scale)))];
         y = NSMaxY([field frame])+LMSpace4;
@@ -304,7 +306,19 @@
     [feedback setStringValue:text ?: @""];
     [feedback setToolTip:text];
     [feedback setTextColor:LMRawColor(noticeIsError ? p.critical : noticeIsPositive ? p.success : p.mutedStrong)];
-    [remedy setHidden:YES];
+    BOOL check = (editingOnline && (uncertain || noticeIsError || disconnected)) ||
+        (!editing && ([recovery objectForKey:@"deletion"] || [recovery objectForKey:@"online"]));
+    [remedy setHidden:!check];
+    if (check) {
+        NSRect slot = [feedback frame];
+        slot.size.width = MAX(1,NSWidth(panes.detail)-146);
+        [feedback setFrame:slot];
+        [remedy setTitle:uncertain || !editing ? @"Review" : @"Account"];
+        [remedy setToolTip:uncertain || !editing ? @"Review the unconfirmed change" : @"Check Online Accounts"];
+        [remedy setFrame:NSMakeRect(NSWidth([self bounds])-122,NSMinY(slot),106,32)];
+        if (!editing && [recovery objectForKey:@"deletion"])
+            [feedback setStringValue:@"Deletion unconfirmed. Check the account."];
+    }
 }
 
 - (void)layoutControls {
@@ -319,6 +333,7 @@
     CGFloat dx = NSMinX(panes.detail), dw = NSWidth(panes.detail);
     [self rebuildSidebarLayout];
     [sidebarScroll setHidden:!nav];
+    [trash setHidden:!nav || editing || creatingGroup];
     [newGroupButton setHidden:!nav || editing || creatingGroup];
     [groupField setHidden:!nav || editing || !creatingGroup];
     if (nav) {
@@ -326,17 +341,20 @@
         [sidebarScroll setFrame:NSMakeRect(0,SidebarHeaderHeight,SidebarWidth,avail)];
         [sidebarScroll setHasVerticalScroller:sidebarContentHeight>avail];
         [sidebarView setFrameSize:NSMakeSize(NSWidth([[sidebarScroll contentView] bounds]),MAX(avail,sidebarContentHeight))];
-        [newGroupButton setFrame:NSMakeRect(14,height-44,SidebarWidth-28,32)];
-        [groupField setFrame:[newGroupButton frame]];
+        [trash setFrame:NSMakeRect(SidebarWidth-46,height-44,32,32)];
+        [newGroupButton setFrame:NSMakeRect(14,height-44,SidebarWidth-68,32)];
+        [groupField setFrame:NSMakeRect(14,height-44,SidebarWidth-28,32)];
     }
     [back setHidden:editing || (nav && rows)];
     [back setTitle:nav || compact ? @"Back" : @"Lists"];
+    [back setToolTip:[back title]];
     [back setFrame:NSMakeRect(nav ? width-108 : 12,nav ? 16 : 74,92,32)];
     [listScroll setHidden:!rows];
     [search setHidden:!rows];
     if (rows) {
         CGFloat top = nav ? 118 : 174;
-        [search setFrame:NSMakeRect(SidebarWidth+15,nav ? 16 : 124,[self contactListWidth]-30,32)];
+        CGFloat offset = nav && LMHeaderClass() ? 32 : 0;
+        [search setFrame:NSMakeRect(SidebarWidth+15+offset,nav ? 16 : 124,[self contactListWidth]-30-offset,32)];
         [search setToolTip:@"Search contacts"];
         [[search cell] setPlaceholderString:activeOnlineSource ? @"Search this book" : @"Search contacts"];
         [listScroll setFrame:NSMakeRect(SidebarWidth+1,top,[self contactListWidth]-1,MAX(1,height-top))];
@@ -357,8 +375,11 @@
     [feedback setHidden:!detail];
     [cancel setHidden:!editing]; [done setHidden:!editing];
     [cancel setEnabled:!onlineWriting];
-    [done setEnabled:!onlineWriting && ![self onlineSourceIsReadOnly]];
+    [cancel setTitle:uncertain ? @"Review" : @"Cancel"];
+    [cancel setToolTip:[cancel title]];
+    [done setEnabled:!onlineWriting && !uncertain && ![self onlineSourceIsReadOnly]];
     [done setTitle:onlineWriting ? @"Saving…" : creating ? @"Create" : @"Save"];
+    [done setToolTip:[done title]];
     [cancel setFrame:NSMakeRect(dx+(dw<460 ? 16 : 40),height-58,92,32)];
     [done setFrame:NSMakeRect(width-(dw<460 ? 132 : 156),height-58,116,32)];
     if (detail) {
@@ -380,7 +401,7 @@
     if (!editing) {
         [self tabStop:back];
         if (nav) [keyOrder addObject:sidebarView];
-        [self tabStop:newGroupButton]; [self tabStop:groupField];
+        [self tabStop:newGroupButton]; [self tabStop:trash]; [self tabStop:groupField];
         [self tabStop:search];
         if (rows) [keyOrder addObject:list];
         [self tabStop:importButton]; [self tabStop:add];

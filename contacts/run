@@ -7,8 +7,10 @@ case "$mode" in live|test) ;; *) echo 'Usage: contacts/run [live|test]' >&2; exi
 if [[ ! -f build/Lumen.theme/Lumen ]]; then
     ./lumen build
 fi
-image=localhost/lumen-contacts
-podman build -q -f contacts/Containerfile -t "$image" contacts
+image=${LUMEN_CONTACTS_IMAGE:-localhost/lumen-contacts}
+if [[ -z ${LUMEN_CONTACTS_IMAGE:-} ]]; then
+    podman build -q -f contacts/Containerfile -t "$image" contacts
+fi
 mkdir -p build/contacts/ContactsDemo.bundle/Resources
 bundle=build/contacts/ContactsDemo.bundle/ContactsDemo
 seed=build/contacts/seed
@@ -25,8 +27,11 @@ opts=(--rm --init --network=none
     -v "$PWD/build/contacts/seed:/opt/contacts-seed:ro"
     -v "$PWD/contacts:/demo:ro")
 if [[ $mode == test ]]; then
-    exec podman run "${opts[@]}" -v "$PWD/build/contacts:/out" "$image" \
-        xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test
+    for suite in test test-local-recovery; do
+        podman run "${opts[@]}" -v "$PWD/build/contacts:/out" "$image" \
+            xvfb-run -a -s '-screen 0 1440x960x24' bash "/demo/$suite"
+    done
+    exit 0
 fi
 : "${DISPLAY:?Run from an X11 or XWayland session}"
 auth=${XAUTHORITY:-$HOME/.Xauthority}

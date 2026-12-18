@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// One active form. Keep an unavailable account's recovery entry separate
+// so a local edit can never repurpose it or overwrite its destination.
+- (NSDictionary *)draft {
+    NSMutableDictionary *record = [NSMutableDictionary dictionary];
+    NSMutableArray *values = [NSMutableArray array];
+    NSUInteger index = 0;
+    for (LMLabeledField *field in fields) {
+        [values addObject:[NSString stringWithString:[field currentValue]]];
+        if ([field currentEditor]) {
+            focusField = index;
+            focusRange = [[field currentEditor] selectedRange];
+        }
+        index++;
+    }
+    [record setObject:values forKey:@"values"];
+    [record setObject:[NSNumber numberWithUnsignedInteger:focusField] forKey:@"focus"];
+    [record setObject:NSStringFromRange(focusRange) forKey:@"range"];
+    [record setObject:[NSNumber numberWithBool:creating] forKey:@"new"];
+    [record setObject:[NSNumber numberWithBool:uncertain] forKey:@"unknown"];
+    if (editingOnline) {
+        [record setObject:jsonString(activeOnlineSource,@"source") forKey:@"source"];
+        [record setObject:jsonString(activeOnlineSource,@"account") forKey:@"account"];
+        if (editingRow) {
+            NSMutableDictionary *base = [NSMutableDictionary dictionary];
+            for (NSString *key in [NSArray arrayWithObjects:@"source",@"id",@"version",@"company",@"job",
+                    @"title",@"values",@"emails",@"phones",@"restricted",nil]) {
+                id value = [editingRow objectForKey:key];
+                if (value && value != [NSNull null]) [base setObject:value forKey:key];
+            }
+            [record setObject:base forKey:@"base"];
+        }
+    } else {
+        if (localBase) [record setObject:localBase forKey:@"base"];
+        [record setObject:[NSNumber numberWithBool:editFavorite] forKey:@"favorite"];
+        [record setObject:[editGroupIDs allObjects] forKey:@"lists"];
+        [record setObject:[NSNumber numberWithBool:photoModified] forKey:@"changedPhoto"];
+        if (pendingPhotoData) [record setObject:pendingPhotoData forKey:@"photo"];
+        if (pendingPhotoType) [record setObject:pendingPhotoType forKey:@"type"];
+    }
+    return record;
+}
+
+- (BOOL)checkpoint:(BOOL)sync {
+    if (!editing || restoring) return YES;
+    BOOL dirty = uncertain || photoModified || ![originalEdits isEqual:[self editValues]];
+    NSString *key = editingOnline ? @"online" : @"local";
+    if (dirty) [recovery setObject:[self draft] forKey:key];
+    else [recovery removeObjectForKey:key];
+    if (!sync) { [store enqueue:[NSDictionary dictionaryWithDictionary:recovery]]; return YES; }
+    if ([store flush:recovery]) return YES;
+    [self showNotice:@"Couldn’t keep this draft. Free space and save again." isError:YES isPositive:NO];
+    return NO;
+}
+
+- (void)checkpointFinished:(NSNotification *)note {
+    if ([store failed] && editing)
+        [self showNotice:@"Draft not saved. Free space and save again." isError:YES isPositive:NO];
+}
+- (void)windowDidResignKey:(NSNotification *)note { [self checkpoint:YES]; }
+
+- (void)startRecovery {
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state/lumenstep/contacts/recovery.plist"];
+    store = [[LMCheckpoint alloc] initWithPath:path byteLimit:32*1024*1024];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(checkpointFinished:)
+        name:LMCheckpointDidFinish object:store];
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    id saved = [data length] ? [NSPropertyListSerialization propertyListWithData:data
+        options:NSPropertyListImmutable format:NULL error:NULL] : nil;
+    recovery = [saved isKindOfClass:[NSDictionary class]] ? [saved mutableCopy] : [NSMutableDictionary new];
+    [recovery setObject:[NSNumber numberWithInt:1] forKey:@"schema"];
+    [self restoreDraft];
+    [self layoutControls];
+}
+
+- (void)restoreDraft {
+    if (editing || onlineWriting || creatingGroup) return;
+    NSDictionary *draft = [recovery objectForKey:@"local"] ?: [recovery objectForKey:@"online"];
+    if (![draft isKindOfClass:[NSDictionary class]]) return;
+    NSString *source = jsonString(draft,@"source");
+    BOOL online = [source length]>0, fresh = jsonBool(draft,@"new");
+    NSArray *values = [draft objectForKey:@"values"];
+    NSDictionary *base = [draft objectForKey:@"base"];
+    if (![values isKindOfClass:[NSArray class]] || (!fresh && ![base isKindOfClass:[NSDictionary class]])) return;
+    for (id value in values) if (![value isKindOfClass:[NSString class]]) return;
+    if (online) {
+        NSDictionary *match = nil;
+        for (NSDictionary *bookInfo in onlineSources)
+            if ([source isEqual:jsonString(bookInfo,@"source")] &&
+                [jsonString(draft,@"account") isEqual:jsonString(bookInfo,@"account")]) match = bookInfo;
+        if (!match) {
+            [self showNotice:@"Online draft paused. Check the original account." isError:YES isPositive:NO];
+            return;
+        }
+        NSUInteger emails = [jsonStringList(base,@"emails") count];
+        NSUInteger count = 4 + (emails>1 ? MIN(3,emails-1) : 0);
+        if (([values count]!=count && [values count]!=count+2) ||
+            (!fresh && (![jsonString(base,@"version") length] || ![jsonString(base,@"id") length]))) return;
+        [activeOnlineSource release]; activeOnlineSource = [match retain];
+        [selectedOnlineId release]; selectedOnlineId = [jsonString(base,@"id") copy];
+        [selectedOnlineDetail release]; selectedOnlineDetail = [base copy];
+        [selectedOnlineRow release]; selectedOnlineRow = nil;
+        [onlineRows removeAllObjects]; [onlineRowIds removeAllObjects];
+        if (base) {
+            [onlineRows addObject:base];
+            [onlineRowIds addObject:selectedOnlineId];
+            selectedOnlineRow = [base retain];
+        }
+        onlineMore = NO;
+        onlineTotal = -1;
+        onlineLoading = onlineLoadingMore = NO;
+        [self rebuildRowPositions];
+        deferredContactRefresh = YES;
+    } else {
+        if ([values count]!=7 || ![[draft objectForKey:@"lists"] isKindOfClass:[NSArray class]]) return;
+        if (!fresh) {
+            ADRecord *person = [book recordForUniqueId:jsonString([base objectForKey:@"record"],ADUIDProperty)];
+            if (![person isKindOfClass:[ADPerson class]]) {
+                [self showNotice:@"Contact removed. Draft kept locally." isError:YES isPositive:NO];
+                return;
+            }
+            selection = (ADPerson *)person;
+        }
+    }
+    restoring = YES;
+    creating = fresh;
+    [self showEditForm];
+    if (online && [fields count]<[values count]) [self addWorkDetails:nil];
+    for (NSUInteger i=0;i<MIN([fields count],[values count]);i++)
+        [[fields objectAtIndex:i] setStringValue:[values objectAtIndex:i]];
+    if (!online) {
+        [localBase release]; localBase = [base copy];
+        editFavorite = jsonBool(draft,@"favorite");
+        [editGroupIDs setSet:[NSSet setWithArray:[draft objectForKey:@"lists"]]];
+        photoModified = jsonBool(draft,@"changedPhoto");
+        id photo = [draft objectForKey:@"photo"];
+        if ([photo isKindOfClass:[NSData class]]) {
+            pendingPhotoData = [photo copy];
+            pendingPhotoType = [jsonString(draft,@"type") copy];
+            pendingPhotoImage = [[NSImage alloc] initWithData:photo];
+        }
+    }
+    uncertain = jsonBool(draft,@"unknown");
+    [self layoutControls];
+    focusField = MIN([fields count]-1,(NSUInteger)jsonInt(draft,@"focus",0));
+    NSTextField *field = [fields objectAtIndex:focusField];
+    [self focusControl:field];
+    focusRange = NSRangeFromString(jsonString(draft,@"range"));
+    NSUInteger length = [[field stringValue] length];
+    if (focusRange.location<=length && focusRange.length<=length-focusRange.location)
+        [[field currentEditor] setSelectedRange:focusRange];
+    restoring = NO;
+    [self showNotice:uncertain ? @"Save unconfirmed. Check the account before discarding." :
+        @"Recovered draft on this device. Review before saving." isError:uncertain isPositive:NO];
+    ContactLog(@"Recovered contact draft, unknown %d",uncertain);
+}
+
+- (void)reviewStatus:(id)sender {
+    if (uncertain || (!editing && [recovery objectForKey:@"deletion"])) {
+        NSDictionary *entry = [recovery objectForKey:uncertain ? @"online" : @"deletion"];
+        NSString *name = uncertain ? [[entry objectForKey:@"values"] componentsJoinedByString:@"\n"] :
+            jsonString(entry,@"name");
+        NSString *message = [NSString stringWithFormat:@"%@\n%@\n\nCheck the original account independently. "
+            @"Discard removes this local recovery copy only. It cannot reverse a change already received by the service.",
+            jsonString(entry,@"account"),name];
+        LMReview *review = [LMReview presentIn:[self window] header:ToolbarHeight
+            title:uncertain ? @"Save unconfirmed" : @"Deletion unconfirmed" explanation:message
+            confirm:@"Discard Copy" target:self action:@selector(finishReview:)];
+        [review offerSave:@"Accounts…"];
+    } else if (editingOnline || [recovery objectForKey:@"online"]) {
+        [self openOnlineSettings:sender];
+    } else if (editing) [self commitEdits:sender];
+    else [self requestOnlineSources];
+}
+
+- (void)finishReview:(LMReview *)review {
+    if ([review choseSave]) { [self openOnlineSettings:nil]; return; }
+    if (![review confirmed]) return;
+    NSString *key = uncertain ? @"online" : @"deletion";
+    NSDictionary *entry = [[[recovery objectForKey:key] retain] autorelease];
+    [recovery removeObjectForKey:key];
+    if (![store flush:recovery]) {
+        [recovery setObject:entry forKey:key];
+        [self showNotice:@"Couldn’t remove the recovery copy. Free space and retry." isError:YES isPositive:NO];
+        return;
+    }
+    if (uncertain) [self closeEditForm];
+    [self showNotice:@"Local recovery copy discarded"];
+    [self layoutControls];
+}
+
+- (void)stopChecking:(NSString *)message {
+    onlineWriting = NO;
+    [self showNotice:message isError:YES isPositive:NO];
+    [self layoutControls];
+    [self focusControl:[fields objectAtIndex:MIN(focusField,[fields count]-1)]];
+    ContactLog(@"Save paused before dispatch: %@",message);
+}
+
+- (void)beginCheck {
+    if (![self checkpoint:YES]) return;
+    onlineWriting = YES;
+    [self showNotice:@"Checking the address book…"];
+    [self layoutControls];
+    [accountClient request:[NSDictionary dictionaryWithObject:@"sources" forKey:@"op"] tag:@"verifyBook"];
+}
+
+- (void)checkReply:(NSDictionary *)reply book:(BOOL)checkingBook {
+    if (!editingOnline || !onlineWriting || pendingWriteAction || uncertain) return;
+    if ([jsonString(reply,@"error") length]) {
+        [self stopChecking:@"Can’t check this book. Draft kept locally. Check the account or save later."];
+        return;
+    }
+    NSString *source = jsonString(activeOnlineSource,@"source");
+    if (checkingBook) {
+        NSDictionary *match = nil;
+        id items = [reply objectForKey:@"sources"];
+        if ([items isKindOfClass:[NSArray class]]) for (NSDictionary *item in items)
+            if ([source isEqual:jsonString(item,@"source")] &&
+                [jsonString(activeOnlineSource,@"account") isEqual:jsonString(item,@"account")]) match = item;
+        if (!match || jsonBool(match,@"readonly") || isWarningStatus(jsonString(match,@"status"))) {
+            [self stopChecking:@"Check access to the original address book. Draft kept locally."];
+            return;
+        }
+        if (!creating) {
+            [accountClient request:[NSDictionary dictionaryWithObjectsAndKeys:@"get",@"op",source,@"source",
+                jsonString(editingRow,@"id"),@"id",[NSNumber numberWithBool:YES],@"refresh",nil] tag:@"verifyRow"];
+            return;
+        }
+    } else {
+        NSDictionary *row = [reply objectForKey:@"row"];
+        if (![source isEqual:jsonString(row,@"source")] ||
+            ![jsonString(editingRow,@"id") isEqual:jsonString(row,@"id")] || ![self onlineContactCanEdit:row]) {
+            [self stopChecking:@"This contact is unavailable or read-only. Draft kept locally."];
+            return;
+        }
+        if (![jsonString(editingRow,@"version") isEqual:jsonString(row,@"version")]) {
+            [self compareRow:row];
+            return;
+        }
+    }
+    if (disconnected || [self onlineSourceIsReadOnly]) {
+        [self stopChecking:@"Access changed. Check the original account."];
+        return;
+    }
+    onlineWriting = NO;
+    verified = YES;
+    [self commitEdits:nil];
+    verified = NO;
+}
+
+- (void)compareRow:(NSDictionary *)row {
+    [self stopChecking:@"Review changes before saving. Your draft is still here."];
+    NSArray *addresses = jsonStringList(row,@"emails");
+    if ([addresses count]!=[jsonStringList(editingRow,@"emails") count]) {
+        [self showNotice:@"Addresses were added or removed. Copy your edits before reopening." isError:YES isPositive:NO];
+        return;
+    }
+    NSMutableArray *server = [NSMutableArray arrayWithArray:onlineEditorValues(row,YES)];
+    for (NSUInteger i=0;i<extraEmailCount;i++) [server insertObject:[addresses objectAtIndex:i+1] atIndex:i+3];
+    [reviewRow release]; reviewRow = [row copy];
+    [merged release]; merged = [[self editValues] mutableCopy];
+    [conflicts release]; conflicts = [NSMutableIndexSet new];
+    [serverValues release]; serverValues = [server copy];
+    for (NSUInteger i=0;i<[fields count];i++) {
+        NSString *base = [originalEdits objectAtIndex:i], *mine = [merged objectAtIndex:i], *other = [server objectAtIndex:i];
+        if ([mine isEqual:base]) [merged replaceObjectAtIndex:i withObject:other];
+        else if (![base isEqual:other] && ![mine isEqual:other]) [conflicts addIndex:i];
+    }
+    [self nextConflict];
+}
+
+- (void)nextConflict {
+    NSUInteger i = [conflicts firstIndex];
+    if (i==NSNotFound) {
+        [editingRow release]; editingRow = [reviewRow copy];
+        [originalEdits release]; originalEdits = [serverValues copy];
+        for (i=0;i<[fields count];i++) [[fields objectAtIndex:i] setStringValue:[merged objectAtIndex:i]];
+        if (![self checkpoint:YES]) return;
+        [self showNotice:@"Updated draft with server changes. Review the fields and save."];
+        return;
+    }
+    NSString *explanation = [NSString stringWithFormat:@"%@\n%@\n\nOriginal\n%@\n\nYours\n%@\n\nOn server\n%@",
+        onlineRowTitle(editingRow),jsonString(activeOnlineSource,@"account"),
+        [originalEdits objectAtIndex:i],[merged objectAtIndex:i],[serverValues objectAtIndex:i]];
+    LMReview *review = [LMReview presentIn:[self window] header:ToolbarHeight
+        title:[NSString stringWithFormat:@"Review changes to %@",[self fieldName:i]]
+        explanation:explanation confirm:@"Use Server" target:self action:@selector(resolveConflict:)];
+    [review offerSafeDefault:@"Keep Mine"];
+    ContactLog(@"Review contact field %@",[self fieldName:i]);
+}
+- (void)resolveConflict:(LMReview *)review {
+    if (![review choseSave] && ![review confirmed]) return;
+    NSUInteger i = [conflicts firstIndex];
+    if ([review confirmed] && ![review choseSave]) [merged replaceObjectAtIndex:i withObject:[serverValues objectAtIndex:i]];
+    [conflicts removeIndex:i];
+    [self nextConflict];
+}

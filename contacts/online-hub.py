@@ -193,6 +193,11 @@ def main():
             "src-empty": [],
         }
 
+    review = mode == "review"
+    if review:
+        people = books["src-primary"]
+        people[1].update(title=people[0]["title"], values=["Aara", "Abbott", "other@field.example", "999"],
+                         emails=["other@field.example"])
     lock = threading.Lock()
     by_id = {
         src: {r["id"]: r for r in rows}
@@ -208,12 +213,17 @@ def main():
         while True:
             time.sleep(0.25)
             if ctrl_path.exists():
+                command = ctrl_path.read_text().strip()
                 ctrl_path.unlink()
                 with lock:
                     row = by_id.get("src-primary", {}).get("c-00001")
                     if row:
-                        row["version"] = "v2-c-00001"
-                        row["job"] = "Staff Typography Director"
+                        if review and command == "reverse":
+                            people[:100] = reversed(people[:100])
+                        if review and command == "phone":
+                            row["phones"][0] = row["values"][3] = "503-555-0222"
+                        row["version"] = "v3-c-00001" if command == "phone" else "v2-c-00001"
+                        row["job"] = "Updated independently" if command == "phone" else "Staff Typography Director"
                         row["notes"] = "Updated via live sync notification (accountsChanged)."
                 (run_dir / "library.contacts.changed").write_text(str(time.time()), encoding="utf-8")
 
@@ -231,12 +241,20 @@ def main():
                 return
             req = json.loads(buf.decode("utf-8").strip())
             op = req.get("op")
-            if req.get("service") != "contacts":
+            state = run_dir / "response"
+            scenario = state.read_text().strip() if review and state.exists() else ""
+            if scenario == "offline":
+                resp = {"error": "Offline fixture"}
+            elif req.get("service") != "contacts":
                 resp = {"error": "Unexpected service"}
             elif op in ("sync", "checkCard"):
                 resp = {}
             elif op == "sources":
-                resp = {"sources": sources}
+                resp = {"sources": [dict(item) for item in sources]}
+                if scenario == "account":
+                    resp["sources"][0]["account"] = "someone-else@example.invalid"
+                elif scenario == "restricted":
+                    resp["sources"][0]["readonly"] = True
             elif op == "list":
                 src = req.get("source", "")
                 offset = max(0, int(req.get("offset", 0)))
@@ -281,10 +299,18 @@ def main():
                         resp = {"error": "Contact not found."}
                     else:
                         resp = {"row": dict(row)}
+                        if scenario == "wrong-book":
+                            resp["row"]["source"] = "src-dir"
+                        elif scenario == "restricted-row":
+                            resp["row"]["restricted"] = True
             elif op == "write":
                 src = req.get("source", "")
                 action = req.get("action", "")
                 vals = req.get("values")
+                if scenario == "drop":
+                    # Accept, lose the reply, then deliberately serve the stale cache.
+                    log_event(req, {"accepted": True, "lostReply": True})
+                    return
                 if src not in books:
                     resp = {"error": "Unknown online address book."}
                 elif src == "src-dir":

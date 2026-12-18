@@ -17,7 +17,6 @@
 #define ContactLog(...) do { if (!getenv("LUMEN_INSTALLED") || getenv("LUMEN_FIXTURE_LOG")) NSLog(__VA_ARGS__); } while (0)
 
 enum {
-
     ToolbarHeight = 64,
     SidebarHeaderHeight = 64,
     SidebarFooterHeight = 54,
@@ -268,7 +267,7 @@ static BOOL isWarningStatus(NSString *status) {
         [low isEqualToString:@"synced"] || [low isEqualToString:@"idle"] ||
         [low isEqualToString:@"connected"])
         return NO;
-    return [low rangeOfString:@"error"].location != NSNotFound ||
+    return [low rangeOfString:@"sign in"].location != NSNotFound || [low rangeOfString:@"error"].location != NSNotFound ||
            [low rangeOfString:@"fail"].location != NSNotFound ||
            [low rangeOfString:@"offline"].location != NSNotFound ||
            [low rangeOfString:@"auth"].location != NSNotFound ||
@@ -570,14 +569,26 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
     CGFloat SidebarWidth;
     LMLayout panes;
     LMPane page;
-    ContactButton *back, *remedy;
+    ContactButton *back, *remedy, *trash;
+    NSDictionary *trashTarget;
+    NSInteger trashIndex;
     NSTextField *feedback;
     NSArray *rowKeys;
     NSMutableArray *members, *detailLabels, *copyButtons;
     NSArray *detailValues;
     NSString *searchAnchor;
     CGFloat searchOffset;
-    BOOL searchActive;
+    NSUInteger restoreCount;
+    BOOL searchActive, restoring, uncertain, verified, disconnected;
+    NSUInteger focusField;
+    NSRange focusRange;
+    LMCheckpoint *store;
+    NSMutableDictionary *recovery;
+    NSDictionary *reviewRow, *localBase;
+    NSArray *serverValues;
+    NSMutableArray *merged;
+    NSMutableIndexSet *conflicts;
+    NSUndoManager *history;
     NSRect avatarFrame;
     NSMutableArray *keyOrder;
     NSView *card;
@@ -653,6 +664,24 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
 - (void)updateStatus;
 - (void)showPage:(LMPane)destination;
 - (void)advanceFocus:(BOOL)reverse;
+- (void)focusControl:(NSView *)control;
+- (void)showEditForm;
+- (void)addWorkDetails:(id)sender;
+- (NSArray *)editValues;
+- (void)restoreDraft;
+- (void)startRecovery;
+- (BOOL)checkpoint:(BOOL)sync;
+- (void)nextConflict;
+- (void)compareRow:(NSDictionary *)row;
+- (void)checkReply:(NSDictionary *)reply book:(BOOL)checkingBook;
+- (void)openOnlineSettings:(id)sender;
+- (NSDictionary *)localSnapshot:(ADPerson *)person;
+- (void)applyHistory:(NSDictionary *)snapshot expected:(NSDictionary *)expected name:(NSString *)name;
+- (void)undoContact:(id)sender;
+- (void)showTrash:(id)sender;
+- (void)clearTrashSnapshot:(NSDictionary *)snapshot;
+- (void)deleteSelectedContact:(id)sender;
+- (void)redoContact:(id)sender;
 - (void)chooseRow:(NSInteger)index;
 - (void)moveSelection:(NSInteger)delta;
 - (void)cancelEdit:(id)sender;
@@ -671,6 +700,7 @@ static void avatar(ADPerson *person, CGFloat x, CGFloat y, CGFloat diameter) {
 - (void)performOnlineSearch;
 - (void)requestOnlineSources;
 - (void)switchToOnlineSource:(NSDictionary *)source;
+- (void)switchToLocalGroup:(ADGroup *)targetGroup favorites:(BOOL)favs;
 - (void)rebuildRowPositions;
 - (void)layoutControls;
 - (void)showNotice:(NSString *)message;
@@ -718,6 +748,15 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     NSString *chars = [[event charactersIgnoringModifiers] lowercaseString];
     unichar key = [chars length] ? [chars characterAtIndex:0] : 0;
     BOOL ctrl = mods==NSCommandKeyMask || mods==NSControlKeyMask;
+    if (key=='z' && (mods & (NSControlKeyMask|NSCommandKeyMask)) && !editing &&
+        ![[[self window] firstResponder] isKindOfClass:[NSText class]]) {
+        if (mods & NSShiftKeyMask) [self redoContact:nil]; else [self undoContact:nil];
+        return YES;
+    }
+    if (key == NSDeleteFunctionKey && [[self window] firstResponder]==list) {
+        if (![event isARepeat]) [self deleteSelectedContact:nil];
+        return YES;
+    }
     if (ctrl && key=='s' && editing) { if (![event isARepeat]) [self commitEdits:nil]; return YES; }
     if (ctrl && key=='n') { if (![event isARepeat]) [self beginNew:nil]; return YES; }
     if (ctrl && key=='e') { [self beginEdit:nil]; return YES; }
@@ -762,7 +801,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (BOOL)onlineSourceIsReadOnly {
-    return jsonBool(activeOnlineSource, @"readonly");
+    return activeOnlineSource && (disconnected || jsonBool(activeOnlineSource, @"readonly"));
 }
 
 - (BOOL)onlineContactCanEdit:(NSDictionary *)row {
@@ -801,6 +840,9 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [accountClient invalidate];
     [accountClient release];
     accountClient = nil;
+    [trashTarget release];
+    [recovery release]; [store release]; [localBase release]; [history release];
+    [reviewRow release]; [serverValues release]; [merged release]; [conflicts release];
     [members release]; [detailLabels release]; [detailValues release]; [copyButtons release];
     [keyOrder release]; [rowKeys release]; [searchAnchor release];
     [visible release];
@@ -840,6 +882,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     detailLabels = [NSMutableArray new];
     copyButtons = [NSMutableArray new];
     keyOrder = [NSMutableArray new];
+    history = [NSUndoManager new];
     controller = value;
     book = [ADAddressBook sharedAddressBook];
     rowPositions = [NSMutableArray new];
@@ -892,6 +935,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     edit = button(self, @"Edit", Pencil, NO, NO, @selector(beginEdit:));
     exportButton = button(self, @"Export vCard", ExportIcon, YES, NO, @selector(exportContact:));
     favoriteButton = button(self, @"Toggle favorite", StarIcon, YES, NO, @selector(toggleFavorite:));
+    trash = button(self, @"Trash", TrashIcon, YES, NO, @selector(showTrash:));
     back = button(self, @"Lists", Book, NO, NO, @selector(goBack:));
     feedback = LMFormLabel(self, @"");
     [feedback setFont:LMFont(LMTypeCaptionSize,YES)];
@@ -1001,7 +1045,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
     NSUInteger limit = OnlinePageSize;
     if (preserveScroll) {
-        NSUInteger cur = [onlineRows count];
+        NSUInteger cur = MAX([onlineRows count],searchActive && ![query length] ? restoreCount : 0);
         if (cur > limit) limit = MIN((NSUInteger)200, cur);
         pendingRefreshPreserveScroll = YES;
     } else {
@@ -1067,7 +1111,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)performOnlineSearch {
-    if (![self isOnlineMode]) return;
+    if (![self isOnlineMode] || editing) return;
     [[listScroll contentView] scrollToPoint:NSZeroPoint];
     [selectedOnlineRow release]; selectedOnlineRow = nil;
     [selectedOnlineDetail release]; selectedOnlineDetail = nil;
@@ -1163,6 +1207,10 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     if (![reply isKindOfClass:[NSDictionary class]]) return;
     NSString *err = jsonString(reply, @"error");
 
+    if ([tag isEqual:@"verifyBook"] || [tag isEqual:@"verifyRow"]) {
+        [self checkReply:reply book:[tag isEqual:@"verifyBook"]];
+        return;
+    }
     if ([tag isEqualToString:@"sync"] || [tag isEqualToString:@"checkCard"]) return; // Revisions arrive separately.
     if ([tag isEqualToString:@"sources"]) {
         onlineSourcesLoaded = YES;
@@ -1190,18 +1238,24 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
                 NSString *curId = jsonString(activeOnlineSource, @"source");
                 NSDictionary *matched = nil;
                 for (NSDictionary *s in onlineSources) {
-                    if ([jsonString(s, @"source") isEqualToString:curId]) {
+                    if ([jsonString(s, @"source") isEqualToString:curId] &&
+                        [jsonString(s,@"account") isEqual:jsonString(activeOnlineSource,@"account")]) {
                         matched = s;
                         break;
                     }
                 }
+                disconnected = !matched;
                 if (matched) {
                     if (![matched objectForKey:@"workFields"] && [activeOnlineSource objectForKey:@"workFields"])
                         [(NSMutableDictionary *)matched setObject:[activeOnlineSource objectForKey:@"workFields"] forKey:@"workFields"];
                     [activeOnlineSource release];
                     activeOnlineSource = [matched retain];
                 } else {
-                    if (editing) [self closeEditForm];
+                    if (editing || onlineWriting) {
+                        [self showNotice:@"Original account disconnected. Check access to continue." isError:YES isPositive:NO];
+                        [self layoutControls];
+                        return;
+                    }
                     [activeOnlineSource release]; activeOnlineSource = nil;
                     [onlineRows removeAllObjects];
                     [onlineRowIds removeAllObjects];
@@ -1213,11 +1267,17 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
                 }
             }
         }
+        if (!editing && [recovery objectForKey:@"online"]) [self restoreDraft];
         [self layoutControls];
         return;
     }
 
+    if ([tag isEqual:@"list"] || [tag isEqual:@"list-more"]) {
+        NSString *live = [[search currentEditor] string] ?: [search stringValue];
+        if (![onlineListQuery isEqual:[live stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]]) return;
+    }
     if ([tag isEqualToString:@"list"]) {
+        if (editing) { deferredContactRefresh=YES; onlineLoading=onlineLoadingMore=NO; return; }
         if (![self isOnlineMode]) return;
         if (![jsonString(activeOnlineSource, @"source") isEqualToString:onlineListSource ?: @""]) return;
         onlineLoading = NO;
@@ -1240,8 +1300,9 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         for (id item in rows) {
             if (![item isKindOfClass:[NSDictionary class]]) continue;
             NSString *rid = jsonString(item, @"id");
-            if (![rid length] || [onlineRowIds containsObject:rid]) continue;
-            if ([rid length]) [onlineRowIds addObject:rid];
+            if (![rid length] || [onlineRowIds containsObject:rid] ||
+                ![jsonString(item,@"source") isEqual:onlineListSource]) continue;
+            [onlineRowIds addObject:rid];
             [onlineRows addObject:item];
         }
         onlineMore = jsonBool(reply, @"more");
@@ -1261,6 +1322,12 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             }
         }
 
+        if (pendingRefreshPreserveScroll && restoreCount>[onlineRows count] && onlineMore && ![onlineListQuery length]) {
+            [self rebuildRowPositions];
+            [self layoutControls];
+            [self loadMoreOnlineContacts];
+            return;
+        }
         // Preserve selection by ID if present, otherwise select first row
         NSDictionary *matchedRow = nil;
         if ([selectedOnlineId length]) {
@@ -1288,6 +1355,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
         if (pendingRefreshPreserveScroll) {
             pendingRefreshPreserveScroll = NO;
+            if (![onlineListQuery length]) restoreCount = 0;
             CGFloat maxScrollY = MAX(0, NSHeight([list bounds]) - NSHeight([[listScroll contentView] bounds]));
             CGFloat targetY = MIN(MAX(0, savedOnlineScrollY), maxScrollY);
             [[listScroll contentView] scrollToPoint:NSMakePoint(0, targetY)];
@@ -1299,6 +1367,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     }
 
     if ([tag isEqualToString:@"list-more"]) {
+        if (editing) { deferredContactRefresh=YES; onlineLoading=onlineLoadingMore=NO; return; }
         if (![self isOnlineMode] || pendingMoreGen != onlinePagingGen) return;
         onlineLoadingMore = NO;
         if ([err length]) {
@@ -1312,8 +1381,9 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         for (id item in rows) {
             if (![item isKindOfClass:[NSDictionary class]]) continue;
             NSString *rid = jsonString(item, @"id");
-            if (![rid length] || [onlineRowIds containsObject:rid]) continue;
-            if ([rid length]) [onlineRowIds addObject:rid];
+            if (![rid length] || [onlineRowIds containsObject:rid] ||
+                ![jsonString(item,@"source") isEqual:onlineListSource]) continue;
+            [onlineRowIds addObject:rid];
             [onlineRows addObject:item];
             added++;
         }
@@ -1327,6 +1397,18 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         }
         [self rebuildRowPositions];
         [self layoutControls];
+        if (pendingRefreshPreserveScroll && restoreCount && ![onlineListQuery length]) {
+            if (onlineMore && [onlineRows count]<restoreCount) [self loadMoreOnlineContacts];
+            else {
+                restoreCount = 0;
+                pendingRefreshPreserveScroll = NO;
+                NSUInteger index = [[onlineRows valueForKey:@"id"] indexOfObject:selectedOnlineId];
+                [selectedOnlineId release]; selectedOnlineId = nil;
+                [self chooseRow:index == NSNotFound ? 0 : index];
+                [list scrollPoint:NSMakePoint(0,savedOnlineScrollY)];
+                ContactLog(@"Restored contact %@ at %.0f",selectedOnlineId,NSMinY([[listScroll contentView] bounds]));
+            }
+        }
         ContactLog(@"Online contacts paged: +%lu (now %lu, more %d)",
               (unsigned long)added, (unsigned long)[onlineRows count], (int)onlineMore);
         return;
@@ -1343,7 +1425,8 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         id rawRow = [reply objectForKey:@"row"];
         if (![rawRow isKindOfClass:[NSDictionary class]]) return;
         NSString *rid = jsonString(rawRow, @"id");
-        if (![rid length] || ![rid isEqualToString:selectedOnlineId ?: @""]) return;
+        if (editing || ![rid length] || ![rid isEqualToString:selectedOnlineId ?: @""] ||
+            ![jsonString(rawRow,@"source") isEqual:jsonString(activeOnlineSource,@"source")]) return;
         [selectedOnlineDetail release];
         selectedOnlineDetail = [rawRow retain];
         // Update matching row in list cache as well
@@ -1369,20 +1452,29 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         BOOL sameCard = sameBook && [deletingId isEqual:selectedOnlineId];
         [deletingSource release]; deletingSource = nil;
         [deletingId release]; deletingId = nil;
-        if ([err isEqual:@"Change cancelled."] || ([act isEqual:@"delete"] && !sameBook)) {
+        BOOL deleting = [act isEqual:@"delete"];
+        BOOL cancelled = deleting && [err isEqual:@"Change cancelled."];
+        BOOL acknowledged = ![err length] && !jsonBool(reply,@"uncertain") && [jsonString(reply,@"status") length];
+        if (deleting && (cancelled || acknowledged)) {
+            [recovery removeObjectForKey:@"deletion"];
+            [store flush:recovery];
+        }
+        if (cancelled) {
             [self showNotice:nil];
             [self layoutControls];
             return;
         }
-        if ([err length]) {
-            [self showNotice:err isError:YES isPositive:NO];
+        if (!acknowledged) {
+            [self showNotice:deleting ? @"Deletion unconfirmed. Check the account." :
+                @"Save unconfirmed. Check the account. Your draft is safe here." isError:YES isPositive:NO];
             [self layoutControls];
             ContactLog(@"Online contact write failed (%@): %@", act ?: @"", err);
             return;
         }
         NSString *status = jsonString(reply, @"status");
-        if (![status length]) status = @"Change accepted";
+
         if (editing && editingOnline) {
+            deferredContactRefresh = YES;
             [self closeEditForm];
         } else {
             [self layoutControls];
@@ -1547,6 +1639,8 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 // ---- Card height & layout ----
 
 #import "Presentation.inc"
+#import "Recovery.inc"
+#import "Local.inc"
 
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     [super resizeSubviewsWithOldSize:oldSize];
@@ -1610,10 +1704,15 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)controlTextDidChange:(NSNotification *)notification {
+    if (editing && [fields containsObject:[notification object]]) {
+        [self checkpoint:NO];
+        return;
+    }
     if ([notification object] == search) {
         NSString *query = [[search currentEditor] string] ?: [search stringValue];
         if (!searchActive && [query length]) {
             searchActive = YES;
+            restoreCount = [onlineRows count];
             searchOffset = NSMinY([[listScroll contentView] bounds]);
             [searchAnchor release];
             searchAnchor = [([self isOnlineMode] ? selectedOnlineId : [selection uniqueId]) copy];
@@ -1684,11 +1783,11 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             }
             NSString *rid = jsonString(row, @"id");
             BOOL isSelected = [rid length] && [rid isEqualToString:selectedOnlineId ?: @""];
-            if (isSelected) LMFill(NSMakeRect(9, y, width - 18, 47), 0xeaf2ff, 7);
+            LMCollectionDrawSelection([self frameAt:i books:NO],isSelected,NO,pal);
             NSString *name = onlineRowTitle(row);
             drawAvatarWithName(name, nil, 17, y + 8, 31);
-            int nameHex = isSelected ? (pal.dark ? 0xffffff : 0x1d5fb8) : ink;
-            int subHex = (isSelected && pal.dark) ? 0xd8e2f3 : muted;
+            int nameHex = isSelected ? pal.accentText : pal.ink;
+            int subHex = pal.mutedStrong;
             LMLabel(name, 58, y + 7, width - 70, 14, YES, nameHex);
             LMLabel([onlineRowEmails(row) firstObject] ?: onlineRowSubtitle(row), 58, y + 26, width - 70, 11.5, NO, subHex);
         }
@@ -1736,11 +1835,11 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             LMLabel(initial, 19, y-20, 165, 11, YES, muted);
         }
         BOOL isSelected = (person == selection);
-        if (isSelected) LMFill(NSMakeRect(9,y,width-18,47), 0xeaf2ff, 7);
+        LMCollectionDrawSelection([self frameAt:i books:NO],isSelected,NO,pal);
         avatar(person, 17, y+8, 31);
         BOOL fav = isFavorite(person);
-        int nameHex = isSelected ? (pal.dark ? 0xffffff : 0x1d5fb8) : ink;
-        int subHex = (isSelected && pal.dark) ? 0xd8e2f3 : muted;
+        int nameHex = isSelected ? pal.accentText : pal.ink;
+        int subHex = pal.mutedStrong;
         LMLabel(name, 58, y+7, width-(fav ? 92 : 70), 14, YES, nameHex);
         if (fav) drawStarPath(width-26, y+16, 5.2, 2.3, amber, YES);
         NSString *subtitle = [multiEntries(person,ADEmailProperty) firstObject] ?: property(person, ADOrganizationProperty);
@@ -1837,10 +1936,10 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         CGFloat y = 44 + index * 43;
         NSString *name = item ? property(item, ADGroupNameProperty) : @"All Contacts";
         BOOL active = ![self isOnlineMode] && !favoritesOnly && (item == group);
-        if (active) LMFill(NSMakeRect(10, y, SidebarWidth-20, 37), 0xdfeaff, 8);
+        LMCollectionDrawSelection(NSMakeRect(10,y,SidebarWidth-20,37),active,NO,pal);
         glyph(!item ? Book : [name isEqual:@"Family"] ? PersonIcon : [name isEqual:@"Friends"] ? Heart : Group,
               19, y+9, active ? (pal.dark ? 0xffffff : blue) : 0x65758a);
-        LMLabel(name, 47, y+10, 119, 13, active, active ? (pal.dark ? 0xffffff : 0x194e99) : 0x354256);
+        LMLabel(name, 47, y+10, 119, 13, active, active ? pal.accentText : pal.ink);
         NSUInteger count = item ? [[item members] count] : [[book people] count];
         NSString *number = [NSString stringWithFormat:@"%lu",(unsigned long)count];
         LMLabel(number, SidebarWidth-41, y+10, 24, 12, NO, active ? (pal.dark ? 0xd8e2f3 : 0x3561a2) : 0x687589);
@@ -1850,9 +1949,9 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     CGFloat favY = [self favoritesRowY] - SidebarHeaderHeight;
     LMFill(NSMakeRect(16, favY-9, SidebarWidth-32, 1), 0xdfe4ec, 0);
     BOOL favActive = ![self isOnlineMode] && favoritesOnly;
-    if (favActive) LMFill(NSMakeRect(10, favY, SidebarWidth-20, 37), 0xdfeaff, 8);
+    LMCollectionDrawSelection(NSMakeRect(10,favY,SidebarWidth-20,37),favActive,NO,pal);
     glyph(favActive ? StarFilledIcon : StarIcon, 19, favY+9, favActive ? amber : 0x65758a);
-    LMLabel(@"Favorites", 47, favY+10, 119, 13, favActive, favActive ? (pal.dark ? 0xffffff : 0x194e99) : 0x354256);
+    LMLabel(@"Favorites", 47, favY+10, 119, 13, favActive, favActive ? pal.accentText : pal.ink);
     LMLabel([NSString stringWithFormat:@"%lu", (unsigned long)[self favoriteCount]],
             SidebarWidth-41, favY+10, 24, 12, NO, favActive ? (pal.dark ? 0xd8e2f3 : 0x3561a2) : 0x687589);
 
@@ -1934,7 +2033,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             BOOL warn = isWarningStatus(jsonString(src, @"status"));
             BOOL active = activeId && [sid isEqualToString:activeId];
 
-            if (active) LMFill(NSMakeRect(10, y, SidebarWidth - 20, 37), 0xdfeaff, 8);
+            LMCollectionDrawSelection(NSMakeRect(10,y,SidebarWidth-20,37),active,NO,pal);
             glyph(CloudIcon, 19, y + 9, active ? (pal.dark ? 0xffffff : blue) : 0x65758a);
 
             NSNumber *knownTotal = [sourceTotals objectForKey:sid];
@@ -1956,14 +2055,14 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
                 rightReserve += 12;
             }
             LMLabel(sname, 47, y + 10, SidebarWidth - 47 - rightReserve, 13, active,
-                    active ? (pal.dark ? 0xffffff : 0x194e99) : 0x354256);
+                    active ? pal.accentText : pal.ink);
             y += 41;
         }
     }
 }
 
 - (void)switchToLocalGroup:(ADGroup *)targetGroup favorites:(BOOL)favs {
-    if (editing) return;
+    if (editing || onlineWriting) return;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(performOnlineSearch) object:nil];
     [activeOnlineSource release]; activeOnlineSource = nil;
     [onlineRows removeAllObjects];
@@ -1976,7 +2075,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [notice release]; notice = nil;
     noticeIsError = NO; noticeIsPositive = NO;
 
-    searchActive = NO;
+    searchActive = NO; restoreCount = 0;
     favoritesOnly = favs;
     group = targetGroup;
     [controller selectGroup:group];
@@ -1988,7 +2087,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)switchToOnlineSource:(NSDictionary *)source {
-    if (editing || !source) return;
+    if (editing || onlineWriting || !source) return;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(performOnlineSearch) object:nil];
     if (creatingGroup) [self cancelNewGroup];
 
@@ -1996,13 +2095,14 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     BOOL same = activeOnlineSource && [jsonString(activeOnlineSource, @"source") isEqualToString:newId];
     [activeOnlineSource release];
     activeOnlineSource = [source retain];
+    disconnected = NO;
     [self checkSelectedBook];
     favoritesOnly = NO;
     group = nil;
     [notice release]; notice = nil;
     noticeIsError = NO; noticeIsPositive = NO;
     if (!same) {
-        searchActive = NO;
+        searchActive = NO; restoreCount = 0;
         [search setStringValue:@""];
         [selectedOnlineRow release]; selectedOnlineRow = nil;
         [selectedOnlineDetail release]; selectedOnlineDetail = nil;
@@ -2062,6 +2162,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (NSString *)onlineListCountText {
+    if (editingOnline && ![onlineListSource length]) return @"Recovered draft";
     if (onlineLoading && ![onlineRows count]) return @"Loading…";
     if ([onlineError length] && ![onlineRows count]) return @"Unavailable";
     NSUInteger loaded = [onlineRows count];
@@ -2157,20 +2258,24 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (void)toggleFavorite:(id)sender {
     if (editing || [self isOnlineMode] || !selection || [selection readOnly]) return;
+    NSDictionary *prior = [self localSnapshot:selection];
     BOOL next = !isFavorite(selection);
     saving = YES;
     if (next) [selection setValue:@"YES" forProperty:FavoriteProperty];
     else [selection removeValueForProperty:FavoriteProperty];
     BOOL saved = [book save];
     saving = NO;
+    if (!saved) { [self restoreLocal:prior to:selection]; [self showNotice:@"Couldn’t save favorite. Try again." isError:YES isPositive:NO]; return; }
+    [self remember:prior current:selection name:@"Favorite"];
     ContactLog(@"Contact favorite: %@ %@", personName(selection), next ? @"YES" : @"NO");
     if (favoritesOnly && !next) [self reloadContacts];
     else [self layoutControls];
-    [self showNotice:saved ? (next ? @"Added to Favorites" : @"Removed from Favorites") : @"Could not save favorite."];
+    [self showNotice:next ? @"Added to Favorites" : @"Removed from Favorites"];
 }
 
 - (void)toggleEditFavorite:(id)sender {
     editFavorite = !editFavorite;
+    [self checkpoint:NO];
     [self layoutControls];
 }
 
@@ -2192,6 +2297,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [pendingPhotoImage release]; pendingPhotoImage = [img retain];
     [pendingPhotoType release]; pendingPhotoType = [[[path pathExtension] lowercaseString] copy];
     photoModified = YES;
+    [self checkpoint:NO];
     [self layoutControls];
     ContactLog(@"Contact photo staged: %@", path);
 }
@@ -2201,12 +2307,14 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [pendingPhotoImage release]; pendingPhotoImage = nil;
     [pendingPhotoType release]; pendingPhotoType = nil;
     photoModified = YES;
+    [self checkpoint:NO];
     [self layoutControls];
 }
 
 - (void)beginNewGroup:(id)sender {
-    if (editing) return;
+    if (editing || onlineWriting) return;
     creatingGroup = YES;
+    page = LMNavigation;
     [groupField setStringValue:@""];
     [self layoutControls];
     [[self window] makeFirstResponder:groupField];
@@ -2230,7 +2338,9 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     saving = YES;
     ADGroup *created = [[[ADGroup alloc] init] autorelease];
     [created setValue:name forProperty:ADGroupNameProperty];
-    BOOL ok = [book addRecord:created] && [book save];
+    BOOL added = [book addRecord:created];
+    BOOL ok = added && [book save];
+    if (added && !ok) [book removeRecord:[book recordForUniqueId:[created uniqueId]]];
     saving = NO;
     if (ok) {
         [activeOnlineSource release]; activeOnlineSource = nil;
@@ -2240,8 +2350,11 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         [self showNotice:[NSString stringWithFormat:@"Created list %@", name]];
         ContactLog(@"Group created: %@", name);
     } else {
+        creatingGroup = YES;
+        [groupField setStringValue:name];
         [self layoutControls];
-        [self showNotice:@"Could not create list."];
+        [self focusControl:groupField];
+        [self showNotice:@"Could not create list. Try again." isError:YES isPositive:NO];
     }
 }
 
@@ -2276,11 +2389,13 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (BOOL)windowShouldClose:(id)sender {
-    if (saving || onlineWriting) return NO;
+    LMReview *review = [LMReview activeIn:[self window]];
+    if (review) { [review cancel:nil]; return NO; }
+    if (saving || onlineWriting || ![self checkpoint:YES]) return NO;
+    if (uncertain) { [NSApp terminate:sender]; return NO; }
     if (editing && (photoModified || ![originalEdits isEqual:[self editValues]])) {
         ContactLog(@"Contacts close deferred for unsaved edits");
         [self showNotice:@"Save or cancel your edits before closing."];
-        [card scrollRectToVisible:[done frame]];
         return NO;
     }
     if (creatingGroup && [([[groupField currentEditor] string] ?: [groupField stringValue]) length]) {
@@ -2294,6 +2409,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
 - (void)showEditForm {
     page = LMDetail;
+    focusField = 0; focusRange = NSMakeRange(0,0);
     editing = YES;
     editingOnline = [self isOnlineMode];
     creatingGroup = NO;
@@ -2313,7 +2429,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             [vals insertObject:[emails objectAtIndex:i + 1] atIndex:i + 3];
         for (NSUInteger i = 0; i < [vals count]; i++) {
             LMLabeledField *field = [[[LMLabeledField alloc] initWithFrame:NSZeroRect] autorelease];
-        [field setDelegate:(id)self];
+            [field setDelegate:(id)self];
             [field setFont:LMFont(14, NO)];
             [field setStringValue:[vals objectAtIndex:i]];
             [card addSubview:field];
@@ -2330,6 +2446,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     }
 
     ADPerson *person = creating ? nil : selection;
+    [localBase release]; localBase = [[self localSnapshot:person] retain];
     photoModified = NO;
     [pendingPhotoData release]; pendingPhotoData = nil;
     [pendingPhotoImage release]; pendingPhotoImage = nil;
@@ -2368,14 +2485,16 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)beginNew:(id)sender {
-    if (editing || onlineWriting || creatingGroup) return;
+    if (editing || onlineWriting || creatingGroup || [LMReview activeIn:[self window]]) return;
+    if ([recovery objectForKey:activeOnlineSource ? @"online" : @"local"]) { [self restoreDraft]; return; }
     if ([self isOnlineMode] && [self onlineSourceIsReadOnly]) return;
     creating = YES;
     [self showEditForm];
 }
 
 - (void)beginEdit:(id)sender {
-    if (editing || onlineWriting || creatingGroup) return;
+    if (editing || onlineWriting || creatingGroup || [LMReview activeIn:[self window]]) return;
+    if ([recovery objectForKey:activeOnlineSource ? @"online" : @"local"]) { [self restoreDraft]; return; }
     if ([self isOnlineMode]) {
         if (![self onlineContactCanEdit:[self currentOnlineContact]]) return;
         creating = NO;
@@ -2388,6 +2507,10 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 }
 
 - (void)closeEditForm {
+    [recovery removeObjectForKey:editingOnline ? @"online" : @"local"];
+    BOOL cleared = [store flush:recovery];
+    uncertain = NO;
+    [localBase release]; localBase = nil;
     [originalEdits release]; originalEdits = nil;
     [[self window] makeFirstResponder:nil];
     for (LMLabeledField *field in fields) {
@@ -2419,23 +2542,36 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         }
     } else [self reloadContacts];
     [self showPage:NSIsEmptyRect(panes.list) ? LMDetail : LMList];
+    if (!cleared) [self showNotice:@"Couldn’t clear the recovery copy." isError:YES isPositive:NO];
 }
 
 - (void)cancelEdit:(id)sender {
     if (editingOnline && onlineWriting) return;
+    if (uncertain) { [self reviewStatus:nil]; return; }
     if (!editing) return;
     [self showNotice:nil];
     [self closeEditForm];
 }
 
 - (void)deleteSelectedContact:(id)sender {
+    if (editing || onlineWriting || [LMReview activeIn:[self window]]) return;
     if ([self isOnlineMode]) {
-        if (onlineWriting || creating) return;
+        if (![onlineRows containsObject:selectedOnlineRow] ||
+            ![onlineListQuery isEqual:[[search stringValue] stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]]]) return;
+        if (creating || [recovery objectForKey:@"deletion"]) return;
         NSDictionary *row = editingRow ?: [self currentOnlineContact];
         if (![self onlineContactCanEdit:row]) return;
         NSString *srcId = jsonString(activeOnlineSource, @"source");
         NSString *rid = jsonString(row, @"id");
         NSString *ver = jsonString(row, @"version");
+        [recovery setObject:[NSDictionary dictionaryWithObjectsAndKeys:srcId,@"source",rid,@"id",ver,@"version",
+            jsonString(activeOnlineSource,@"account"),@"account",onlineRowTitle(row),@"name",nil] forKey:@"deletion"];
+        if (![store flush:recovery]) {
+            [recovery removeObjectForKey:@"deletion"];
+            [self showNotice:@"Couldn’t record the deletion. Free space and try again." isError:YES isPositive:NO];
+            return;
+        }
         onlineWriting = YES;
         [pendingWriteAction release]; pendingWriteAction = [@"delete" copy];
         deletingSource = [srcId copy]; deletingId = [rid copy];
@@ -2455,28 +2591,38 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
 
     if (!selection || [selection readOnly]) return;
     NSString *name = [[personName(selection) copy] autorelease];
-    ADPerson *victim = selection;
+    NSDictionary *prior = [self localSnapshot:selection];
+    if (![self preserveInTrash:prior name:name]) return;
+    NSUInteger index = [visible indexOfObjectIdenticalTo:selection];
     saving = YES;
-    for (ADGroup *item in groups) {
-        if ([[[item members] valueForKey:@"uniqueId"] containsObject:[victim uniqueId]])
-            [item removeMember:victim];
+    [self removeLocal:selection];
+    if (![book save]) {
+        selection = [self restoreLocal:prior to:nil];
+        saving = NO;
+        [self clearTrashSnapshot:prior];
+        [self reloadContacts];
+        [self showNotice:@"Couldn’t delete. Try again." isError:YES isPositive:NO];
+        return;
     }
-    [book removeRecord:victim];
-    BOOL saved = [book save];
     saving = NO;
+    [self remember:prior current:nil name:@"Move to Trash"];
     selection = nil;
-    if (editing) [self closeEditForm];
-    else [self reloadContacts];
-    [self showNotice:saved ? @"Contact deleted" : @"Could not delete contact."];
+    [self reloadContacts];
+    if ([visible count]) [self chooseRow:MIN(index,[visible count]-1)];
+    [self showNotice:@"Contact moved to Trash"];
     ContactLog(@"Contact deleted: %@", name);
 }
 
 - (void)commitEdits:(id)sender {
-    if (!editing || onlineWriting || saving) return;
+    if (!editing || onlineWriting || saving || uncertain || [LMReview activeIn:[self window]]) return;
+    if (!verified && ![self checkpoint:YES]) return;
     [[self window] makeFirstResponder:nil];
 
     if (editingOnline) {
-        if (onlineWriting || !activeOnlineSource || [self onlineSourceIsReadOnly]) return;
+        if (onlineWriting || !activeOnlineSource || [self onlineSourceIsReadOnly]) {
+            [self showNotice:@"Check access to this address book. Draft kept locally." isError:YES isPositive:NO];
+            return;
+        }
         NSMutableArray *vals = [NSMutableArray arrayWithCapacity:[fields count]];
         BOOL anyNonEmpty = NO;
         for (NSUInteger i = 0; i < [fields count]; i++) {
@@ -2484,12 +2630,12 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
                 stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
             if ([v length] > 512) {
                 [self showNotice:@"Fields must be 512 characters or fewer." isError:YES isPositive:NO];
-                [[self window] makeFirstResponder:[fields objectAtIndex:i]];
+                [self focusControl:[fields objectAtIndex:i]];
                 return;
             }
             if (hasControlChars(v)) {
                 [self showNotice:@"Remove control characters before saving." isError:YES isPositive:NO];
-                [[self window] makeFirstResponder:[fields objectAtIndex:i]];
+                [self focusControl:[fields objectAtIndex:i]];
                 return;
             }
             if (i != 5 + extraEmailCount && [v length]) anyNonEmpty = YES;
@@ -2499,7 +2645,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             [self showNotice:jsonBool(activeOnlineSource, @"workFields")
                 ? @"Enter a name, company, email, or mobile number."
                 : @"Enter a name, email, or mobile number." isError:YES isPositive:NO];
-            [[self window] makeFirstResponder:[fields firstObject]];
+            [self focusControl:[fields firstObject]];
             return;
         }
         NSString *srcId = jsonString(activeOnlineSource, @"source");
@@ -2531,6 +2677,10 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             [req setObject:jsonString(cur, @"id") forKey:@"id"];
             [req setObject:jsonString(cur, @"version") forKey:@"version"];
         }
+        if (!verified) { [self beginCheck]; return; }
+        // The on-disk state must already say unknown if the process dies after send().
+        uncertain = YES;
+        if (![self checkpoint:YES]) { uncertain = NO; return; }
         onlineWriting = YES;
         [pendingWriteAction release]; pendingWriteAction = [(creating ? @"create" : @"edit") copy];
         [self showNotice:nil];
@@ -2545,10 +2695,15 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         values[i] = [[[fields objectAtIndex:i] stringValue] stringByTrimmingCharactersInSet:
                     [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!values[0].length && !values[1].length && !values[3].length) {
-        [self showNotice:@"Enter a name or company."];
+        [self showNotice:@"Enter a name or company." isError:YES isPositive:NO];
         [[self window] makeFirstResponder:[fields firstObject]];
         return;
     }
+    if (!creating && ([selection readOnly] || ![localBase isEqual:[self localSnapshot:selection]])) {
+        [self showNotice:@"Local contact changed. Copy your draft before reopening." isError:YES isPositive:NO];
+        return;
+    }
+    ADPerson *previous = selection;
     ADPerson *person = creating ? [[[ADPerson alloc] init] autorelease] : selection;
     saving = YES;
     NSString *keys[] = {ADFirstNameProperty, ADLastNameProperty, ADJobTitleProperty, ADOrganizationProperty};
@@ -2586,12 +2741,22 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
         else if (!want && has) [item removeMember:stored];
     }
     BOOL saved = [book save];
+    if (!saved) {
+        [self restoreLocal:localBase to:stored];
+        selection = previous;
+        saving = NO;
+        [self showNotice:@"Couldn’t save. Your draft is here. Try Save again." isError:YES isPositive:NO];
+        [self layoutControls];
+        return;
+    }
     saving = NO;
+    [self remember:localBase current:stored name:creating ? @"Create Contact" : @"Edit Contact"];
     [search setStringValue:@""];
+    searchActive = NO;
     [self closeEditForm];
     NSUInteger index = [visible indexOfObjectIdenticalTo:selection];
     if (index != NSNotFound) [self chooseRow:index];
-    [self showNotice:saved ? @"Changes saved" : @"The address book could not save these changes."];
+    [self showNotice:@"Changes saved" isError:NO isPositive:YES];
     ContactLog(@"Contact saved: %@", personName(person));
 }
 
@@ -2648,6 +2813,7 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     if ([panel runModalForDirectory:dir file:nil types:types] != NSOKButton) return;
     [[NSUserDefaults standardUserDefaults] setObject:[panel directory] forKey:@"ImportDirectory"];
 
+    NSMutableArray *importedPeople = [NSMutableArray array];
     NSUInteger imported = 0;
     ADPerson *firstImported = nil;
     saving = YES;
@@ -2667,14 +2833,17 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
             if ([book addRecord:person]) {
                 ADPerson *stored = (ADPerson *)[book recordForUniqueId:[person uniqueId]];
                 if (group && stored) [group addMember:stored];
+                [importedPeople addObject:stored];
                 if (!firstImported) firstImported = stored;
                 imported++;
             }
         }
     }
     BOOL saved = imported ? [book save] : NO;
+    if (!saved) for (ADPerson *person in importedPeople) [self removeLocal:person];
     saving = NO;
     if (imported && saved) {
+        for (ADPerson *person in importedPeople) [self remember:nil current:person name:@"Import Contacts"];
         [search setStringValue:@""];
         selection = firstImported;
         [self reloadContacts];
@@ -2688,7 +2857,33 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     }
 }
 
+- (BOOL)validateMenuItem:(id<NSMenuItem>)item {
+    SEL action = [item action];
+    if ([LMReview activeIn:[self window]]) return NO;
+    if (sel_isEqual(action,@selector(undoContact:)) || sel_isEqual(action,@selector(redoContact:))) {
+        BOOL undo = sel_isEqual(action,@selector(undoContact:));
+        NSUndoManager *manager = [self currentHistory];
+        [item setTitle:undo ? [manager undoMenuItemTitle] ?: @"Undo" : [manager redoMenuItemTitle] ?: @"Redo"];
+        return undo ? [manager canUndo] : [manager canRedo];
+    }
+    if (sel_isEqual(action,@selector(commitEdits:))) return editing && [done isEnabled];
+    if (![self canBrowse]) return NO;
+    if (sel_isEqual(action,@selector(beginNew:))) return [add isEnabled];
+    if (sel_isEqual(action,@selector(importVCard:))) return !activeOnlineSource;
+    if (sel_isEqual(action,@selector(deleteSelectedContact:)) || sel_isEqual(action,@selector(beginEdit:)))
+        return activeOnlineSource ? [self onlineContactCanEdit:[self currentOnlineContact]] : selection && ![selection readOnly];
+    return YES;
+}
+
 - (void)connectMenu:(NSMenu *)menu {
+    if ([[menu title] isEqual:@"Edit"]) {
+        [[menu insertItemWithTitle:@"Undo" action:@selector(undoContact:) keyEquivalent:@"" atIndex:0] setTarget:self];
+        [[menu insertItemWithTitle:@"Redo" action:@selector(redoContact:) keyEquivalent:@"" atIndex:1] setTarget:self];
+    }
+    if ([[menu title] isEqual:@"Person"]) {
+        [[menu addItemWithTitle:@"Save Contact" action:@selector(commitEdits:) keyEquivalent:@"s"] setTarget:self];
+        [[menu addItemWithTitle:@"Trash" action:@selector(showTrash:) keyEquivalent:@""] setTarget:self];
+    }
     for (NSMenuItem *item in [menu itemArray]) {
         if ([item hasSubmenu]) [self connectMenu:[item submenu]];
         SEL action = [item action];
@@ -2755,8 +2950,9 @@ static ContactButton *button(NSView *view, NSString *title, Glyph icon, BOOL ico
     [surface installWithController:controller];
     [surface connectMenu:[NSApp mainMenu]];
     [surface showPage:LMList];
+    [surface startRecovery];
     [LMGoogleView install:@"contacts" title:@"Google Contacts"];
-    [LMHeaderClass() attachTo:surface title:@"Contacts" menuX:180];
+    [LMHeaderClass() attachTo:surface title:@"Contacts" menuX:208];
     [window makeKeyAndOrderFront:nil];
     ContactLog(@"Contacts demo ready");
 }

@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Sourced by test-online in a disposable home. No other services are connected.
+export LUMEN_RUN=/tmp/run-review
+mkdir -p "$LUMEN_RUN/out"
+python3 /source/contacts/online-hub.py review >/out/review-server.log 2>&1 &
+srv_pid=$!
+for _ in {1..40}; do [[ -e "$LUMEN_RUN/server.ready" ]] && break; sleep .1; done
+log=/out/review.log
+launch_contacts "$log"
+wait_log "$log" 'Online sources loaded: 3'
+click 90 442
+wait_log "$log" 'Online contact detail loaded: Aara Abbott'
+click 325 182
+xdotool key ctrl+Down sleep .15
+import -window "$win" /out/namesakes.png
+echo reverse >"$LUMEN_RUN/mutate.trigger"
+wait_log "$log" 'Online accounts changed: refreshing'
+sleep .5
+import -window "$win" /out/reordered.png
+grep -q "selection book/src-primary/c-00001 focus book/src-primary/c-01510" "$log"
+xdotool key End
+wait_log "$log" 'paged: .*now 200'
+xdotool key End
+wait_log "$log" 'paged: .*now 300'
+xdotool key End
+wait_log "$log" 'paged: .*now 400'
+anchor=$(grep 'List state selection' "$log" | tail -1 | cut -d/ -f3 | cut -d' ' -f1)
+click 317 54
+xdotool type --delay 35 'linnea holm'
+wait_log "$log" 'Online contact detail loaded: Linnea Holm'
+click 456 54
+wait_log "$log" "Restored contact $anchor at [1-9]"
+click 90 484
+wait_log "$log" 'Online contact detail loaded: Amara Okafor'
+click 90 442
+sleep .3
+click 317 54
+xdotool type --delay 15 aara.abbott@northshore
+sleep .5
+click 336 185
+wait_log "$log" "Online contacts view: 1 loaded"
+click 1040 126
+click 760 459
+xdotool key Home shift+End type --delay 20 '503-555-0111'
+for state in offline account restricted restricted-row wrong-book; do
+    echo "$state" >"$LUMEN_RUN/response"
+    start=$(wc -l <"$log")
+    xdotool key ctrl+s
+    wait_log "$log" 'Save paused before dispatch' "$((start+1))"
+    import -window "$win" "/out/$state.png"
+    if [[ $state == offline ]]; then
+        click 1045 54
+        grep -qx accounts "$LUMEN_RUN/out/show-settings"
+        # Cancel the external handoff without granting any new authority.
+        rm "$LUMEN_RUN/out/show-settings"
+        xdotool windowfocus "$win"
+    fi
+done
+if grep -q '"op": "write"' "$LUMEN_RUN/server-requests.jsonl"; then exit 1; fi
+rm "$LUMEN_RUN/response"
+echo phone >"$LUMEN_RUN/mutate.trigger"
+sleep 1.3
+xdotool key ctrl+s
+wait_log "$log" 'Review contact field Mobile'
+sleep .5
+import -window "$win" /out/conflict.png
+xdotool key Escape
+sleep .4
+kill -KILL "$app_pid"
+wait "$app_pid" 2>/dev/null || true
+log=/out/recovery.log
+launch_contacts "$log"
+wait_log "$log" 'Recovered contact draft, unknown 0'
+xdotool key ctrl+s
+wait_log "$log" 'Review contact field Mobile'
+sleep .4
+xdotool key Return sleep .5
+import -window "$win" /out/merged.png
+echo drop >"$LUMEN_RUN/response"
+xdotool key ctrl+s
+wait_log "$log" 'Online contact write failed'
+sleep .3
+import -window "$win" /out/unconfirmed.png
+close_contacts
+rm "$LUMEN_RUN/response"
+log=/out/unknown.log
+launch_contacts "$log"
+wait_log "$log" 'Recovered contact draft, unknown 1'
+echo stale >"$LUMEN_RUN/library.contacts.changed"
+sleep 1.4
+xdotool key ctrl+s ctrl+s sleep .4
+import -window "$win" /out/unconfirmed-relaunch.png
+click 1045 54
+sleep .3
+import -window "$win" /out/check-account.png
+xdotool key Escape sleep .3
+close_contacts
+kill "$srv_pid"
+cp "$LUMEN_RUN/server-requests.jsonl" /out/recovery-requests.jsonl
+python3 - <<'PY'
+import json
+events = [json.loads(line) for line in open('/out/recovery-requests.jsonl')]
+writes = [e['req'] for e in events if e['req']['op']=='write']
+assert len(writes)==1 and writes[0]['id']=='c-00001' and writes[0]['source']=='src-primary', writes
+assert writes[0]['values'][3]=='503-555-0111', writes
+assert writes[0]['version']=='v3-c-00001', writes
+assert writes[0]['values'][5]=='Updated independently', writes
+print('Offline, source changes, conflict review, draft restart and lost acknowledgement passed')
+PY

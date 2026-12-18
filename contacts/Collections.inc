@@ -79,9 +79,13 @@
 - (void)publish:(NSArray *)keys selected:(NSUInteger)i {
     BOOL same = [[state keys] isEqual:keys];
     if (same && [[state indexes] firstIndex] == i) return;
+    BOOL keepFocus = !same && [state focusedKey] && [keys containsObject:[state focusedKey]];
     [state publish:keys];
     if (i == NSNotFound) [state replaceSelection:[NSIndexSet indexSet]];
+    else if (keepFocus) [state replaceSelection:[NSIndexSet indexSetWithIndex:i]];
     else [state selectIndex:i extend:NO toggle:NO];
+    if (!books && getenv("LUMEN_FIXTURE_LOG"))
+        ContactLog(@"List state selection %@ focus %@", i < [keys count] ? [keys objectAtIndex:i] : @"none",[state focusedKey]);
     NSRect row = [self row:i];
     BOOL snap = !same || NSIsEmptyRect(row) || LMReducedMotion() ||
         ![[self window] isKeyWindow] || fabs(NSMinY(row)-mark.left.value)>NSHeight([self visibleRect]);
@@ -130,7 +134,8 @@
         [self lumenAccessibilityActivateAtIndex:i];
         return;
     }
-    if (key == NSHomeFunctionKey) i = 0;
+    if (i == NSNotFound) i = 0;
+    else if (key == NSHomeFunctionKey) i = 0;
     else if (key == NSEndFunctionKey) i = count-1;
     else if (key == NSDownArrowFunctionKey) i++;
     else if (key == NSUpArrowFunctionKey) i--;

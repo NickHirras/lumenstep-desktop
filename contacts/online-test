@@ -5,5 +5,5 @@ cd "$(dirname "$0")/.."
 mode=${LUMEN_TEST_APPEARANCE:-light}
 case $mode in light) out=build/contacts-online ;; dark) out=build/contacts-online-dark ;; *) exit 2 ;; esac
 mkdir -p "$out"
-exec podman run -e LUMEN_TEST_APPEARANCE="$mode" --init --rm --network=none -v "$PWD:/source:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out:/out" \
+exec podman run -e CONTACTS_RECOVERY_ONLY -e LUMEN_TEST_APPEARANCE="$mode" --init --rm --network=none -v "$PWD:/source:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out:/out" \
     "${LUMEN_TEST_IMAGE:-localhost/lumen-goa-test}" xvfb-run -a -s '-screen 0 1440x960x24' bash /source/contacts/test-online

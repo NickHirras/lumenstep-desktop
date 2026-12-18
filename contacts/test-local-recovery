@@ -1,0 +1,65 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+mkdir -p /tmp/Fault.bundle/Resources
+echo '{ NSExecutable = Fault; NSPrincipalClass = ContactSaveFixture; }' >/tmp/Fault.bundle/Resources/Info-gnustep.plist
+gcc $(gnustep-config --objc-flags) -shared -o /tmp/Fault.bundle/Fault /demo/FailSave.m -lAddresses $(gnustep-config --base-libs)
+trap 'kill -KILL "${pid:-}" 2>/dev/null || true' EXIT
+cd /out
+open_contacts() {
+    /opt/contacts-seed
+    AddressManager -GSTheme /theme/Lumen.theme -GSSuppressAppIcon YES \
+        -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+        -GSAppKitUserBundles '("/opt/ContactsDemo.bundle","/tmp/Fault.bundle")' >>more.log 2>&1 &
+    pid=$!
+    win=$(timeout 10 xdotool search --sync --onlyvisible --name '^Contacts$'|head -1)
+    xdotool windowfocus "$win" sleep .5
+}
+click() {
+    xdotool mousemove --window "$win" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .25
+}
+shot() { sleep .35; import -window "$win" "$1.png"; }
+: >more.log
+open_contacts
+xdotool key ctrl+e sleep .3 type --delay 65 Adrian
+touch /tmp/contacts-refuse-save
+xdotool key ctrl+s
+shot failed-save
+grep -q 'Fixture refused save' more.log
+if grep -q "Contact saved:" more.log; then exit 1; fi
+xdotool key ctrl+s
+shot firstsave
+grep -q 'Contact saved: Adrian Morgan' more.log
+xdotool key ctrl+z
+shot undosave
+grep -q "Contact selected: Avery Morgan" more.log
+xdotool key ctrl+shift+z
+shot redosave
+grep "Contact selected:" more.log | tail -1 | grep "Adrian Morgan"
+click 892 128
+shot deleted
+grep -q "Contacts view: 11 visible" more.log
+xdotool key ctrl+w
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+open_contacts
+click 171 700
+shot trash
+click 413 259
+shot restored
+grep "Contacts view:" more.log | tail -1 | grep "12 visible"
+xdotool key ctrl+e sleep .4 type --delay 40 Recovered
+sleep .6
+kill -KILL "$pid"
+wait "$pid" 2>/dev/null || true
+open_contacts
+shot localrecovery
+xdotool key ctrl+s sleep .3
+shot localrecoverysaved
+grep -q 'Recovered contact draft, unknown 0' more.log
+grep -q 'Contact saved: Recovered Morgan' more.log
+if grep -Ei 'exception|unrecognized selector' more.log; then exit 1; fi
+xdotool key ctrl+w
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+echo 'Local save rejection, retry, undo, redo, Trash, draft recovery and clean close passed'
