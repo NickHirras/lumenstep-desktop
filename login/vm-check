@@ -20,6 +20,7 @@ finish() {
 }
 trap finish EXIT
 trap 'echo "Failure at line $LINENO"' ERR
+guest() { runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 "$@"; }
 wait_login() {
     echo 'Waiting for greetd to start LumenStep on tty7'
     for _ in {1..500}; do
@@ -48,7 +49,6 @@ click() {
 profile=/home/tester
 logs="$profile/.local/state/lumenstep/logs/latest"
 wait_login
-guest() { runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 "$@"; }
 if grep -q lumen.profile=fresh /proc/cmdline; then
     sleep 4
     test -z "$(guest wlrctl toplevel list)"
@@ -176,7 +176,7 @@ fi
 guest wlrctl toplevel close state:active
 sleep 1
 if grep -q lumen.profile=session /proc/cmdline; then
-    click 1376 18
+    click 1344 18
     echo "1200 172" | guest python3 /mnt/pointer.py
     sleep .5
     guest grim - >/dev/virtio-ports/org.lumenstep.tray

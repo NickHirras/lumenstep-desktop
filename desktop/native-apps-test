@@ -24,7 +24,7 @@ click 220 432
 grep -q 'Calendar Studio hidden' /out/Calendar.log
 click 220 432
 grep -q 'Calendar Studio visible' /out/Calendar.log
-click 615 572
+click 615 581
 grep -q 'selected 2026-12-14, Creative review' /out/Calendar.log
 point 1599 999
 grim /out/native-calendar.png
@@ -37,7 +37,7 @@ grim /out/native-appointment.png
 wtype -k Return
 sleep .6
 hits=$(grep -c 'selected 2026-12-14, Creative review revised' /out/Calendar.log || true)
-click 615 572
+click 615 581
 test "$(grep -c 'selected 2026-12-14, Creative review revised' /out/Calendar.log)" -gt "$hits"
 wlrctl toplevel minimize state:active
 sleep .4

@@ -12,13 +12,13 @@ point 1599 999
 grim /out/native-files.png
 # The legacy Files header reserves through x=178. Close is in the old
 # menu slot, and must cancel even when a drag returns to that button.
-point 407 204
+point 407 213
 echo down >&3; sleep .08
-point 485 204
-point 407 204
+point 485 213
+point 407 213
 echo up >&3; sleep .3
 expect_active GWorkspace
-click 320 310
+click 320 329
 grep -Fq 'Files: Projects, 1 items' /out/Files.log
 # The compositor must pass these chords to Files instead of moving its window.
 for step in Left:Studio Right:Projects Up:Studio; do
@@ -26,38 +26,38 @@ for step in Left:Studio Right:Projects Up:Studio; do
     sleep .35
     grep 'items, query <>' /out/Files.log | tail -1 | grep -Fq "Files: ${step#*:},"
 done
-click 320 279
+click 320 296
 click 1223 199
 wtype -s 250 -d 85 'afterglow'
 sleep .35
 grep -Fq 'Files: Studio, 1 items, query <afterglow>' /out/Files.log
-click 320 279
-click 530 505
+click 320 296
+click 530 517
 wtype -k space
 sleep .6
 wlrctl toplevel list state:active | grep -q '^GWorkspace: Field Notes.rtf'
 grim /out/native-rtf.png
 wlrctl toplevel close state:active
 sleep .7
-menu_heading 301 212
+menu_heading 230 212
 click 325 86
 grep -Fq 'FilesView: grid' /out/Files.log
 grim /out/native-files-grid.png
-click 301 204
+click 301 213
 sleep .5
 grim /out/native-files-max.png
 # The Restore corners turn inward after maximize.
 test "$(convert /out/native-files-max.png -format '%[fx:p{50,60}.r>0.7 && p{55,61}.r<0.55 && p{24,72}.r<0.55]' info:)" = 1
 click 56 66
 sleep .5
-click 350 204
+click 350 213
 grim /out/native-files-menu.png
 wtype -k Escape
 sleep .4
-click 269 204
+click 269 213
 sleep .6
 if wlrctl toplevel list state:active | grep -q '^GWorkspace:'; then exit 1; fi
 native_launch GWorkspace
-click 407 204
+click 407 213
 sleep .7
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi

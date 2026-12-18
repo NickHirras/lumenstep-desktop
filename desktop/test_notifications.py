@@ -284,7 +284,24 @@ class Session(unittest.TestCase):
         self.send('Do not disturb')
         n.set_preference('dnd', False)
         self.assertFalse(n.cue)
-        n.set_preference('sample.mail', 'history')
+        # Use the installed Settings binary and the real private socket.
+        # App names come from notifications on this session's bus.
+        desktop.settings.show('notifications')
+        wait(lambda: n.focused().get('app_id') == 'LumenSettings', timeout=6)
+        pump(.45)
+        self.keys('-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-s', '150', '-d', '40', 'chime')
+        self.keys('-k', 'Return', '-s', '150', '-k', 'space')
+        wait(lambda: not n.chime)
+        pump(.45)
+        self.keys('-M', 'ctrl', '-k', 'z', '-m', 'ctrl')
+        pump(.45)
+        wait(lambda: n.chime)
+        self.keys('-k', 'Tab', '-s', '150', '-k', 'space', '-s', '200', '-k', 'Down',
+                  '-s', '120', '-k', 'Return')
+        wait(lambda: n.modes.get('sample.mail') == 'history')
+        self.shot('settings')
+        self.keys('-M', 'ctrl', '-k', 'w', '-m', 'ctrl')
+        wait(lambda: desktop.settings.channel is None)
         self.send('Quiet history')
         self.assertFalse(n.cue)
         n.set_preference('sample.mail', 'off')
@@ -316,14 +333,14 @@ class Session(unittest.TestCase):
         if desktop.layers:
             desktop.layers.panel.changed()
             pump()
-        (n.out/'focus-panel').touch()
+        self.keys('-M', 'logo', '-k', 'F10', '-m', 'logo')
         pump(.45)
         self.shot('system')
         if self.renderer == 'appkit':
             self.assertIsNotNone(desktop.layers)
         self.keys('l', '-k', 'Return')
         wait(lambda: selected == ['logout'])
-        (n.out/'focus-panel').touch()
+        self.keys('-M', 'logo', '-k', 'F10', '-m', 'logo')
         pump(.45)
         self.keys('-k', 'Escape')
         if desktop.layers:

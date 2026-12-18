@@ -23,12 +23,13 @@ for renderer in ${LUMEN_NOTIFICATION_RENDERERS:-gtk appkit}; do
         mkdir -p "$HOME/.local/share/applications"
         printf "[Desktop Entry]\nName=Mail\nExec=true\nType=Application\nIcon=mail-unread\n" >"$HOME/.local/share/applications/sample.mail.desktop"
         cp -r /desktop/config /tmp/config
-        # Stand in for the installed request script in a source-only checkout.
-        sed -i "/key=\"W-n\"/d" /tmp/config/rc.xml
-        sed -i "/<keyboard>/a <keybind key=\"W-n\"><action name=\"Execute\" command=\"touch /out/show-notifications\"/></keybind>" /tmp/config/rc.xml
         LD_LIBRARY_PATH=/opt/lumen /opt/lumen/labwc-native -C /tmp/config >/tmp/labwc.log 2>&1 &
         export WAYLAND_DISPLAY=wayland-0
         for i in {1..60}; do wlr-randr >/dev/null 2>&1 && break; sleep .1; done
         wlr-randr --output HEADLESS-1 --custom-mode 1440x900
+        source /desktop/toolkit-env
+        export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
+        mkdir -p "$HOME/GNUstep/Library"
+        /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
         python3 -B /desktop/test_notifications.py -v'
 done

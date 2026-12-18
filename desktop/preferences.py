@@ -24,7 +24,7 @@ def load(personal, programs):
                         app if isinstance(app, str) and app in (*programs, 'None', RESTORE) else 'Automatic',
                         data.get('dodge') is True)
         except FileNotFoundError:
-            return 52, RESTORE, False
+            return 40, RESTORE, False
         except (ValueError, OSError):
             pass
     return 40, 'Automatic', False

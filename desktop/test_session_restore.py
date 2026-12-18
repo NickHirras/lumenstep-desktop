@@ -69,7 +69,7 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(preferences.load(True, PROGRAMS)[1], 'Automatic')
             prefs.update('startup', prefs.startups.index(preferences.RESTORE))
             self.desktop.startup_changed.assert_called_once()
-            self.assertEqual(preferences.load(True, PROGRAMS)[1], preferences.RESTORE)
+            self.assertEqual(preferences.load(True, PROGRAMS), (40, preferences.RESTORE, False))
             self.assertEqual(preferences.load(False, PROGRAMS)[1], 'Automatic')
 
     def test_periodic_recovery(self):
