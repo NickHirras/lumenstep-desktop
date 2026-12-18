@@ -15,4 +15,4 @@ podman run -e LUMEN_TEST_APPEARANCE="$mode" --pull=never --rm --init --network=n
     bash desktop/build-settings /out/LumenSettings.app
     export HOME=$PWD/home XDG_RUNTIME_DIR=$PWD/run && mkdir -m700 "$HOME" "$XDG_RUNTIME_DIR"
     echo "$LUMEN_TEST_APPEARANCE 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
-    timeout 120 xvfb-run -a -s "-screen 0 1440x1100x24" python3 -B desktop/accounts-ui-test.py /out/LumenSettings.app /theme/Lumen.theme /out'
+    MAGICK_THREAD_LIMIT=2 timeout 150 xvfb-run -a -s "-screen 0 1440x1100x24" python3 -B desktop/accounts-ui-test.py /out/LumenSettings.app /theme/Lumen.theme /out'

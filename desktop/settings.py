@@ -30,9 +30,38 @@ IDLE = Path.home() / '.config/lumenstep-idle'
 DELAYS = (60, 300, 600, 900, 1800, 0)
 # Names accepted by show() and by the show-settings request file.
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
-             desktop=7, defaults=8, accounts=9, input=10, users=11)
+             desktop=7, defaults=8, accounts=9, input=10, users=11, notifications=12)
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
+
+def idle_index():
+    try:
+        delay = int(IDLE.read_text()) if PERSONAL and SEAT else 600
+        return DELAYS.index(delay)
+    except (ValueError, OSError):
+        return DELAYS.index(600)
+
+
+def setting_page(key):
+    prefix = key.partition('.')[0]
+    if prefix in ('sink', 'source', 'webcam'):
+        return PAGES['sound']
+    if prefix in ('display', 'input', 'accounts', 'user', 'notifications'):
+        return PAGES[{'display': 'displays', 'user': 'users'}.get(prefix, prefix)]
+    if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme'):
+        return PAGES['appearance']
+    if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
+        return PAGES['typography']
+    if prefix in ('gallery', 'startup', 'size', 'dodge'):
+        return PAGES['desktop']
+    if key in ('brightness', 'suspend'):
+        return PAGES['power']
+    if key in ('idle', 'lock'):
+        return PAGES['lock']
+    if key in ('Plain text', 'JPEG', 'PNG', 'PDF', 'Web links', 'Email'):
+        return PAGES['defaults']
+    return PAGES['network']
+
 
 command = media.command
 audio_devices = media.audio_devices
@@ -142,6 +171,8 @@ class Settings:
         self.gallery = {}
         self.networks = self.saved = []
         self.note = ''
+        self.note_page = 0
+        self.undo, self.redo = [], []
         self.appearance = ShellAppearance(None, None, PERSONAL)
         self.displays = Outputs(None, None, SEAT and PERSONAL)
         self.displays.changed = self.publish
@@ -412,6 +443,7 @@ class Settings:
         if self.channel:
             self.closed(self.channel)
         self.note = ''
+        self.undo, self.redo = [], []
         self.last = None
         self.gallery = {}
         self.networks = self.saved = []
@@ -443,7 +475,8 @@ class Settings:
         with_child, child = socket.socketpair()
         with child:
             self.process = subprocess.Popen([str(binary), '-GSBackend', 'libgnustep-wayland',
-                '-GSTheme', self.theme, '-GSSuppressAppIcon', 'YES'], env=env, stdin=child)
+                '-GSTheme', self.theme, '-GSSuppressAppIcon', 'YES',
+                '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle'], env=env, stdin=child)
         self.channel = with_child
         threading.Thread(target=self.listen, args=(with_child,), daemon=True).start()
         self.publish(page)
@@ -470,24 +503,42 @@ class Settings:
             self.displays.reset()
             self.process.poll()
 
+    def notification_preferences(self):
+        host = getattr(self.desktop, 'notifications', None)
+        if host is not None:
+            try:
+                return host.preferences()
+            except (OSError, ValueError, GLib.Error):
+                pass
+        return None
+
+    def set_notification(self, value):
+        host = getattr(self.desktop, 'notifications', None)
+        if host is None or not isinstance(value, list) or len(value) != 2:
+            raise ValueError()
+        key, mode = value
+        if key == 'chime':
+            if type(mode) is not bool:
+                raise ValueError()
+        elif not isinstance(key, str) or not key or mode not in ('panel', 'history', 'off'):
+            raise ValueError()
+        host.set_preference(key, mode)
+
     def publish(self, page=None):
         if not self.channel:
             return
         prefs = self.desktop.preferences
-        try:
-            delay = int(IDLE.read_text()) if PERSONAL and SEAT else 600
-        except (ValueError, OSError):
-            delay = 600
         state = power.read_power_state()
         data = dict(self.data, **self.appearance.state, fonts=self.fonts, personal=PERSONAL, profile=self.profile,
                     terminalFonts=list(self.monospace.values()), terminalSize=self.terminal['size'],
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
                     inputs=self.inputs.snapshot() if self.inputs else {},
                     seat=SEAT, manager=bool(NM), accounts=self.online.enabled, online=self.online.snapshot(),
-                    note=self.note, defaults=self.defaults,
+                    note=self.note, notePage=self.note_page, defaults=self.defaults,
+                    notifications=self.notification_preferences(), canUndo=bool(self.undo), canRedo=bool(self.redo),
                     brightness=(state['backlight'] or {}).get('percent'),
                     lid=power.format_lid(state['lid']), battery=power.format_battery(state['battery']),
-                    idle=DELAYS.index(delay) if delay in DELAYS else 2,
+                    idle=idle_index(),
                     idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=self.desktop.background, gallery=self.gallery,
                     dodge=int(prefs.dodge) if self.desktop.can_dodge else None,
                     size=list(SIZES.values()).index(prefs.size), startups=prefs.startups,
@@ -522,6 +573,7 @@ class Settings:
         def finish(result):
             if self.channel is not channel:
                 return
+            self.note_page = PAGES['network']
             if result.exception():
                 self.note = 'NetworkManager could not finish. Check credentials or use the connection editor.'
             elif key in ('scan', 'saved'):
@@ -552,7 +604,9 @@ class Settings:
     def gallery_action(self, channel, action, value):
         def finish(task):
             if task.exception():
-                self.note = 'Could not read or save this background. Check the file and permissions.'
+                if channel is self.channel:
+                    self.note_page = PAGES['desktop']
+                    self.note = 'Could not read or save this background. Check the file and permissions.'
             else:
                 result = task.result()
                 if action == 'pick' and self.desktop.background != result['current']:
@@ -601,59 +655,135 @@ class Settings:
         self.desktop.wall_pool.submit(user_profile.change, action, value).add_done_callback(
             lambda result: GLib.idle_add(finish, result))
 
+    def values_for_edit(self, key, value):
+        """Only reversible preferences enter history. Never copy credentials or device commands."""
+        if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme'):
+            state = self.appearance.state
+            return {'mode': A.VALID_MODES.index(state['mode']),
+                    'schedule': [state['light_time'], state['dark_time']],
+                    'accent': state['accent'], 'tint': state['tinted']}
+        if key in ('family', 'fontSize', 'terminalFont', 'terminalSize', 'resetFont'):
+            state = self.appearance.state
+            return {'family': self.fonts.index(state['font_family']), 'fontSize': state['font_size'],
+                    'terminalFont': list(self.monospace).index(self.terminal['face']), 'terminalSize': self.terminal['size']}
+        if key == 'idle' and SEAT and PERSONAL:
+            return {key: idle_index()}
+        if key in ('size', 'dodge', 'startup'):
+            prefs = self.desktop.preferences
+            return {'size': list(SIZES.values()).index(prefs.size), 'dodge': int(prefs.dodge),
+                    'startup': prefs.startups.index(prefs.startup)}
+        if key.startswith('input.') and self.inputs:
+            snapshot = self.inputs.snapshot()
+            result = {key: snapshot[key[6:]]}
+            if key == 'input.layout':
+                result['input.second'] = snapshot['second']
+            return result
+        if key == 'notifications':
+            prefs = self.notification_preferences()
+            if not prefs or not isinstance(value, list) or len(value) != 2:
+                raise ValueError()
+            app = value[0]
+            modes = {a['id']: a['mode'] for a in prefs['apps']}
+            return {key: [app, prefs['chime'] if app == 'chime' else modes[app]]}
+        return None
+
+    def apply_preference(self, key, value):
+        a = self.appearance
+        if key.startswith('input.') and self.inputs:
+            self.note = self.inputs.change(key[6:], value)
+        elif key == 'notifications':
+            self.set_notification(value)
+        elif key == 'idle' and SEAT and PERSONAL:
+            if type(value) is not int or not 0 <= value < len(DELAYS):
+                raise ValueError()
+            input_devices.write(IDLE, f'{DELAYS[value]}\n'.encode())
+            self.request(b'idle')
+        elif key == 'mode':
+            a.set_mode(A.VALID_MODES[value])
+        elif key == 'schedule':
+            if not all(re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', t) for t in value):
+                raise ValueError()
+            a.set_schedule(*value)
+        elif key == 'accent':
+            a.set_accent(A.normalize_hex(value, fallback=None))
+        elif key == 'tint':
+            a.set_tinted(bool(value))
+        elif key == 'family':
+            a.set_typography(font_family=self.fonts[value])
+        elif key == 'fontSize':
+            a.set_typography(font_size=value)
+        elif key in ('resetFont', 'terminalFont', 'terminalSize'):
+            updated = self.terminal.copy()
+            if key == 'resetFont':
+                updated = {'face': next(iter(self.monospace)), 'size': 13}
+            elif key == 'terminalFont' and 0 <= value < len(self.monospace):
+                updated['face'] = list(self.monospace)[value]
+            elif key == 'terminalSize' and 9 <= value <= 28:
+                updated['size'] = value
+            else:
+                raise ValueError()
+            input_devices.write(TERMINAL, json.dumps(updated).encode())
+            if key == 'resetFont':
+                a.reset_typography()
+            self.terminal = updated
+            self.note = 'Restart Terminal to apply its new font.'
+        elif key == 'resetTheme':
+            a.reset()
+        else:
+            self.desktop.preferences.update(key, value)
+
+    def edit(self, key, value, before):
+        self.apply_preference(key, value)
+        after = self.values_for_edit(key, value)
+        changed = [k for k in before if before[k] != after[k]]
+        if changed:
+            self.undo.append(({k: before[k] for k in changed}, {k: after[k] for k in changed}))
+            del self.undo[:-100]
+            self.redo.clear()
+
+    def reverse_edit(self, redo):
+        source, target = (self.redo, self.undo) if redo else (self.undo, self.redo)
+        if not source:
+            return
+        new, expected = source[-1]
+        self.note_page = setting_page(next(iter(new)))
+        for key, value in expected.items():
+            if self.values_for_edit(key, value)[key] != value:
+                self.note = 'This preference changed elsewhere. Review its current value.'
+                source.pop()
+                return
+        for key, value in new.items():
+            self.apply_preference(key, value)
+        source.pop()
+        target.append((expected, new))
+
     def dispatch(self, channel, message):
         if channel is not self.channel:
             return
-        self.note = ''
-        self.last = None
-        a = self.appearance
+        if not isinstance(message, (list, tuple)) or len(message) != 2 or not isinstance(message[0], str):
+            return
+        key, value = message
         try:
-            key, value = message
+            # Background refreshes must never clear the result of a user action.
+            if key not in ('gallery.previews', 'accounts.refresh'):
+                self.note = ''
+                self.last = None
+                self.note_page = setting_page(key)
             if key.startswith('user.'):
                 return self.user_action(key[5:], value)
             if key == 'gallery.previews':
                 return self.gallery_previews(channel, value)
             if key.startswith('gallery.'):
                 return self.gallery_action(channel, key[8:], value)
-            if key.startswith('input.') and self.inputs:
-                self.note = self.inputs.change(key[6:], value)
-            elif key == 'mode':
-                a.set_mode(A.VALID_MODES[value])
-            elif key == 'schedule':
-                if not all(re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', t) for t in value):
-                    raise ValueError()
-                a.set_schedule(*value)
-            elif key == 'accent':
-                a.set_accent(A.normalize_hex(value, fallback=None))
-            elif key == 'tint':
-                a.set_tinted(bool(value))
-            elif key == 'family':
-                a.set_typography(font_family=self.fonts[value])
-            elif key == 'fontSize':
-                a.set_typography(font_size=value)
-            elif key in ('resetFont', 'terminalFont', 'terminalSize'):
-                updated = self.terminal.copy()
-                if key == 'resetFont':
-                    a.reset_typography()
-                    updated = {'face': next(iter(self.monospace)), 'size': 13}
-                elif key == 'terminalFont' and 0 <= value < len(self.monospace):
-                    updated['face'] = list(self.monospace)[value]
-                elif key == 'terminalSize' and 9 <= value <= 28:
-                    updated['size'] = value
-                else:
-                    raise ValueError()
-                input_devices.write(TERMINAL, json.dumps(updated).encode())
-                self.terminal = updated
-                self.note = 'Restart Terminal to apply its new font.'
-            elif key == 'resetTheme':
-                a.reset()
+            before = self.values_for_edit(key, value)
+            if key in ('undo', 'redo'):
+                self.reverse_edit(key == 'redo')
+            elif before is not None:
+                self.edit(key, value, before)
             elif key.startswith('accounts.'):
                 self.online.action(key[9:], value)
             elif key == 'lock' and SEAT:
                 self.lock()
-            elif key == 'idle' and SEAT and PERSONAL:
-                IDLE.write_text(str(DELAYS[value]) + '\n')
-                self.request(b'idle')
             elif key == 'brightness' and SEAT and PERSONAL and 1 <= value <= 100:
                 self.request(f'brightness {value}'.encode())
                 GLib.timeout_add(450, self.refresh_once)
@@ -680,7 +810,11 @@ class Settings:
                 if key in prefs.choices:
                     self.defaults = prefs.defaults()
         except (TypeError, ValueError, KeyError, IndexError, OSError, GLib.Error, D.DisplayError):
-            self.note = 'Could not apply this setting. Check the value and availability.'
+            self.note = {
+                'notifications': 'Could not save notification preferences. Check the notification service and try again.',
+                'accent': 'Use six hexadecimal digits, for example 1766D8.',
+                'schedule': 'Use 24-hour times from 00:00 to 23:59.',
+            }.get(key, 'Could not apply this setting. Check the value and availability.')
         self.publish()
 
 

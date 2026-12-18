@@ -54,6 +54,12 @@ When dragging a new control from the Library, preview its actual frame, dimensio
 
 ## Forms and records
 
+**Preference panes.** Keep the label and effective value together. In a mixed [preference form](../../kit/README.md#build-a-preference-pane), align switches on the trailing edge and let the label activate the same switch. Stack a long label above its controls when either side would become cramped. Keep text entry and its explicit action together. Give each slider an exact value people can type. Reserve space for feedback so that service updates, errors and retries leave the next target in place.
+
+Search by control name and familiar terms. Show the containing category with each matching setting. Return opens and focuses the control without changing its value. At compact widths keep one pane visible with a labeled way back. Restore the query and selected match when returning, and restore the prior category and scroll position when clearing the search. Keep [Undo](safety.md#undo-and-redo) separate from navigation.
+
+**Acceptance.** In System Settings search for “reduce motion” with Ctrl+F. Press Return and check the focused switch's name and state with a screen reader. Press Space and verify a second native app honors the global preference. At 320 units return to results, then clear the query. While editing an account, refresh the service and resize the window. The draft and focus survive. Reject a change to notification delivery and retry without moving the pointer.
+
 **People.** Show the distinguishing address beside equal names and include the full address and account in the accessible name. Label repeated fields in reading order. Keep source, record ID and revision separate from these labels.
 
 **Acceptance.** Give two people the same name and different addresses. Select the second, refresh in reverse order and open the card. The same address and account remain selected. Repeat without photos and with a combining accent on the first initial.

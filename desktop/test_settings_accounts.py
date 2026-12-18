@@ -18,11 +18,72 @@ class SettingsAccountsTest(unittest.TestCase):
     def stub(self):
         stub = settings.Settings.__new__(settings.Settings)
         stub.channel, stub.last, stub.note = object(), None, ''
+        stub.note_page = 0
+        stub.undo, stub.redo = [], []
+        stub.desktop = MagicMock()
         stub.appearance, stub.inputs = MagicMock(), None
         stub.online, stub.publish = MagicMock(), MagicMock()
         stub.popover, stub.process = MagicMock(), MagicMock()
         stub.process.poll.return_value = None
         return stub
+
+    def test_notifications_use_sender_identity_and_preserve_external_changes(self):
+        stub = self.stub()
+        host = stub.desktop.notifications
+        mail = dict(id='example.mail', name='Mail', mode='panel')
+        host.preferences.return_value = dict(chime=True, apps=[mail])
+
+        def save(key, value):
+            self.assertEqual(key, mail['id'])
+            mail['mode'] = value
+        host.set_preference.side_effect = save
+        stub.dispatch(stub.channel, ['notifications', ['example.mail', 'history']])
+        self.assertEqual(mail['mode'], 'history')
+        stub.dispatch(stub.channel, ['undo', ''])
+        self.assertEqual(mail['mode'], 'panel')
+        stub.dispatch(stub.channel, ['redo', ''])
+        self.assertEqual(mail['mode'], 'history')
+        mail['mode'] = 'off'
+        stub.dispatch(stub.channel, ['undo', ''])
+        self.assertEqual(mail['mode'], 'off')
+        self.assertIn('changed elsewhere', stub.note)
+        self.assertEqual(stub.note_page, settings.PAGES['notifications'])
+        stub.dispatch(stub.channel, ['accounts.refresh', ''])
+        self.assertIn('changed elsewhere', stub.note)
+
+    def test_bad_or_unavailable_notification_preferences(self):
+        stub = self.stub()
+        host = stub.desktop.notifications
+        host.preferences.return_value = dict(chime=True, apps=[dict(id='mail', name='Mail', mode='panel')])
+        for value in (None, [], ['chime', 1], ['unknown', 'panel'], ['mail', 'invalid']):
+            stub.dispatch(stub.channel, ['notifications', value])
+            self.assertIn('Could not save', stub.note)
+        host.set_preference.assert_not_called()
+        host.set_preference.side_effect = OSError()
+        stub.dispatch(stub.channel, ['notifications', ['chime', False]])
+        host.set_preference.assert_called_once_with('chime', False)
+        self.assertIn('Could not save', stub.note)
+        self.assertFalse(stub.undo)
+        stub.desktop.notifications = None
+        self.assertIsNone(stub.notification_preferences())
+        stub.dispatch(stub.channel, ['notifications', ['chime', True]])
+        self.assertIn('Could not save', stub.note)
+
+    def test_idle_change_and_reversal_are_private_to_the_active_seat(self):
+        stub = self.stub()
+        stub.request = MagicMock()
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(
+                settings, IDLE=Path(folder) / 'delay', SEAT=True, PERSONAL=True):
+            stub.dispatch(object(), ['idle', 0])
+            self.assertFalse(settings.IDLE.exists())
+            stub.dispatch(stub.channel, ['idle', 0])
+            self.assertEqual(settings.IDLE.read_text(), '60\n')
+            stub.request.assert_called_once_with(b'idle')
+            stub.dispatch(stub.channel, ['undo', ''])
+            self.assertEqual(settings.IDLE.read_text(), '600\n')
+            stub.dispatch(stub.channel, ['idle', -1])
+            self.assertEqual(settings.IDLE.read_text(), '600\n')
+            self.assertIn('Could not apply', stub.note)
 
     def test_account_messages_reach_the_model(self):
         stub = self.stub()

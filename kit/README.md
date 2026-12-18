@@ -17,6 +17,7 @@ The code-built and visual starters have distinct sources. Gorm edits archived Ap
 | --- | --- | --- |
 | Live appearance and custom drawing | [LumenKit.h](LumenKit.h) · `LMPaletteCurrent()`, `LMRawColor`, `LMFont`, `LMAppearanceDidChangeNotification` | Resolve semantic roles again when notified. Preserve authored content colors. The older hex mapping helpers support existing apps. |
 | Spacing, size, type, palette, opacity, motion, time, scroll and drag metrics | [LumenTokens.h](LumenTokens.h) | Use named constants. `LMSpace4` means index 4 of the spacing scale. Timings are milliseconds. Convert once at the timer boundary. |
+| Mixed preference rows | [LumenPreferences.inc](LumenPreferences.inc) · `LMPreferences`, `LMPreferenceChoice` | Supply ordered labels and stable controls, keep the command model in the app and [reflow on resize](#build-a-preference-pane). |
 | Single-selection list and plain-text detail | [LumenReader.h](LumenReader.h) and [LumenReader.inc](LumenReader.inc) · `LMReader`, `LMArticle` | Supply ordered local snapshots, unique keys and a localized reading sample. Use `showReader:` and `showList:` for menu commands. |
 | Custom list and grid selection | [LumenSelection.h](LumenSelection.h) and [LumenSelection.inc](LumenSelection.inc) · `LMSelection`, `LMCollectionLayout` | Publish ordered snapshots of unique, stable string keys. Keep the model per view and draw your own item contents. |
 | Private utility recovery | [LumenCheckpoint.h](LumenCheckpoint.h) and [LumenCheckpoint.inc](LumenCheckpoint.inc) | One bounded, private property list per owner. Use a document workflow for user files. |
@@ -76,7 +77,7 @@ Import `LumenProgress.inc` once. Set the frame height to `LMSizeProgressHeight`.
 
 ## Motion and interaction
 
-Open **Controls → Motion** to replay the actual sampled response. Use **Slow motion** to examine one curve without affecting the desktop. Set `LUMEN_REDUCED_MOTION=YES` before launching a test app or set its `LumenReducedMotion` default. The motion preview remains scrubbable. Reduced motion settles immediately.
+Open **Controls → Motion** to replay the actual sampled response. Use **Slow motion** to examine one curve without affecting the desktop. Choose **System Settings → Theme & Colors → Reduce motion** to set `LumenReducedMotion` in the GNUstep global domain. Read `LMReducedMotion()` at transition start. Set `LUMEN_REDUCED_MOTION=YES` before launching a test app to force reduced motion for that process. The motion preview remains scrubbable. Reduced motion settles immediately.
 
 * Let the theme draw standard buttons, checkboxes, radio controls and switches. For a custom key, store a zero-initialized `LMControlMotion` in the view. During drawing call `LMControlUpdate(&motion, self, enabled, hovered, pressed, on)`. Blend the wash by `motion.wash.value` and scale just the symbol by `1 - LMSpringCompression * motion.press.value`. The helper schedules another paint while moving. See [Calculator](../calculator/LMCalcViews.m).
 * Call `LMControlActivate(&motion, key)` for an accepted keyboard command or accessibility action without a pointer press. It gives the original face release feedback and never dispatches the command. For a result, keep a zero-initialized `LMValueMotion`, call `LMValueChanged(&arrival, self)` once at commit, then add `LMValueOffset(&arrival, self)` to its painted y in a flipped view. Clear the struct on direct edits.
@@ -121,6 +122,25 @@ change = [[LMTransition alloc] initWithMotion:LMMotionReorder];
 * A resizable work area can implement `LMTransitionLayout` and register with `setLayoutDelegate:`. In `transition:layoutAtProgress:`, pass the eased fraction to `LMUtilitySplit(content, expandedMinimum, prefersPane, progress)`. Lay out views without reloading the model. The delegate is non-owning. Detach it on teardown. During live resize stop playback and use the requested endpoint.
 * Reversing retraces the painted path of the controls. Repeating a destination keeps its deadline. Use `seek:` only for direct manipulation or a preview. It stops playback and takes normalized time from 0 to 1 before easing. Try **Controls → Motion → Mode** and drag the slider to inspect the two panes.
 
+## Build a preference pane
+
+Import `LumenPreferences.inc` once. It includes `LumenField.inc` and `LumenChoice.h`. Install an `LMPreferences` document view in an `LMScrollView`. Keep the control for each stable setting ID and reconcile it with the latest model value, leaving an active text editor alone. For a switch, the visible label activates the same control. For a choice, `LMPreferenceChoice` exposes the label and selected value together.
+
+```objc
+[page beginUpdates];
+[page addRow:@"Play a chime" controls:[NSArray arrayWithObject:chime]];
+LMPreferenceRow *row = [page addRow:@"Mail" controls:[NSArray arrayWithObject:delivery]];
+row->minimum = LMLayoutNavigationMin;
+row->gap = LMSpace4;
+[page endUpdates];
+
+NSSize viewport = [scroll contentSize];
+[page fitWidth:viewport.width minimumHeight:viewport.height scale:textScale rtl:rightToLeft];
+[page scrollRectToVisible:[page rowForView:delivery]];
+```
+
+Recompute frames after a resize or text scale change. Reveal the row only when moving focus. The form removes retired controls at `endUpdates`. It lays out rows in reading order, stacks wide labels and wraps groups of buttons. Use `row->stacked = YES` to keep the label above linked controls. Supply a slider followed by its numeric entry for exact adjustments. For an all-text form use `LMForm` below. See [System Settings](../desktop/LumenSettings.m) for compact navigation, service updates and reserved feedback.
+
 ## Declare a form
 
 A controller adopts `LMFormDelegate`. Give the delegate a lifetime at least as long as the form. The form stores a non-owning reference. This example assumes `window` is the app's content window.
@@ -147,7 +167,7 @@ A controller adopts `LMFormDelegate`. Give the delegate a lifetime at least as l
 
 Use stable keys independent of translated labels. Empty required fields fail automatically. Blank optional fields skip the delegate. A changed field validates on exit. Submission checks every field, including the live editor, and reveals the first error. The hint reserves enough space for either help or remedy. Provide a representative longest localized result for the result area. Keep longer operations and their retry state in the app. See [New Project](../projectcenter/src/Welcome.m) for a leading choice and secondary actions. Route menu commands through the same `submit:` entry point.
 
-The initial Settings width is 640. The [wide-window rule](../docs/hig/README.md#wide-windows) caps the centered content at 720 after margins. `LMFormWidth` and `LMReadingWidth` use the generated tokens. Supply an effective font and a stable localized sample for the 72-character prose measure.
+System Settings opens at 872 units and folds to one pane when the columns no longer fit. The [wide-window rule](../docs/hig/README.md#wide-windows) caps the centered content at 720 after margins. `LMFormWidth` and `LMReadingWidth` use the generated tokens. Supply an effective font and a stable localized sample for the 72-character prose measure.
 
 ## Edit an expression
 

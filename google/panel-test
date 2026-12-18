@@ -80,7 +80,14 @@ def check():
             GLib.idle_add(desktop.settings.show, 11)
             time.sleep(.6)
             assert (OUT/'settings-page').read_text() == 'Users'
-            click(1120, 531)  # Save the fixture name
+            def activate(query, *keys):
+                args = ['wtype', '-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-s', '120', '-d', '22', query,
+                        '-s', '160', '-k', 'Return']
+                for key in keys:
+                    args.extend(('-s', '110', '-k', key))
+                subprocess.run(args, check=True)
+                time.sleep(.4)
+            activate('full name', 'Return')  # Save the fixture name
             profile_service.assert_called_with('name', 'Robin Hill')
             GLib.idle_add(desktop.settings.show, 0)
             time.sleep(.5)
@@ -198,28 +205,36 @@ def check():
 
             click(480,338)
             print('Verified top bar Media Controls popover (output/input/webcam selection, volume, mute/unmute)')
-            click(480,338)
-            click(945,539)
-            click(664,587)
+            # The disposable seat has no real lock daemon. Verify both the saved delay
+            # and the request sent to the seat without ever locking a host display.
+            with patch.object(desktop.settings, 'request') as request:
+                for key, expected in [('Home', '60'), ('End', '0')]:
+                    activate('lock after', 'space', key, 'Return')
+                    assert (Path.home()/'.config/lumenstep-idle').read_text().strip() == expected
+                    request.assert_called_with(b'idle')
+            activate('volume', 'Tab')
+            subprocess.run(['wtype', '-M', 'ctrl', '-k', 'a', '-m', 'ctrl', '-s', '100', '48', '-k', 'Return'], check=True)
+            wait_until(lambda: '48%' in audio('get-sink-volume', 'speaker'))
+            for expected in ('yes', 'no'):
+                activate('mute sound', 'space')
+                wait_until(lambda: expected in audio('get-sink-mute', 'speaker'))
+            print('Verified exact output volume, mute and 1-minute and disabled idle lock')
+            activate('input level', 'Left')
+            activate('mute microphone', 'space')
             assert '100%' not in audio('get-source-volume','mic1')
             assert 'yes' in audio('get-source-mute','mic1')
             time.sleep(.7)
-            click(1000,491)
-            subprocess.run(['wtype','-s','150','-k','Down','-s','150','-k','Return'],check=True)
+            activate('microphone device', 'space', 'Down', 'Return')
             time.sleep(1)
             assert audio('get-default-source') == 'mic2'
             assert 'no' in audio('get-source-mute','mic2')
             print('Verified native microphone selection, level and mute')
             import xml.etree.ElementTree as ET
-            click(482,410)
+            activate('repeat rate', 'Right')
             assert (OUT/'settings-page').read_text() == 'Input Devices'
-            click(932,501)
-            click(815,330)
-            click(925,363)
-            click(970,330)
-            click(665,593)
-            click(1100,330)
-            click(1020,363)
+            activate('mouse speed', 'Left')
+            activate('tap to click', 'space')
+            activate('pointing stick speed', 'Right')
             config = Path(os.environ['LUMEN_RUN'])/'input-config/rc.xml'
             prefs = json.loads((Path.home()/'.config/lumenstep-input.json').read_text())
             assert set(prefs) == {'repeatRate','mouse.speed','pad.tap','stick.speed'}, prefs
@@ -244,25 +259,25 @@ def check():
             def dock_visible():
                 # In a maximized window this strip is otherwise a flat background.
                 time.sleep(.5)
-                ppm = subprocess.check_output(['grim','-g','700,930 200x40','-t','ppm','-'])
+                ppm = subprocess.check_output(['grim','-g','700,965 200x20','-t','ppm','-'])
                 pixels = ppm.split(b'\n',3)[-1]
                 return len(set(pixels)) > 30
-            click(1010,432)
-            subprocess.run(['wtype','-s','150','-k','Down','-s','150','-k','Return'], check=True)
+            activate('dock visibility', 'space', 'Down', 'Return')
             time.sleep(.6)
             profile = Path.home()/'.config/lumenstep-desktop.json'
             assert json.loads(profile.read_text())['dodge'] is True
             assert dock_visible()
-            click(1090,335)
+            activate('wallpaper', 'space')
             time.sleep(1)
-            click(901,475)
+            subprocess.run(['grim', str(OUT / 'wallpaper.png')], check=True)
+            click(913,545)
             selection = Path.home()/'.config/lumenstep-wallpaper.json'
             for _ in range(30):
                 if selection.exists():
                     break
                 time.sleep(.1)
             assert json.loads(selection.read_text())['current'] == 'Dawn'
-            click(702,335)
+            subprocess.run(['wtype','-k','Escape','-s','200','-k','Escape','-s','200','-k','Escape'], check=True)
             print('Verified wallpaper gallery selection and profile persistence')
             # Pin one app so we can exercise right-clicking a dock icon while dodging.
             pin_key = next(k for k in sorted(desktop.launcher.catalog.apps) if k != 'org.lumenstep.settings.desktop')
@@ -341,17 +356,19 @@ def check():
             move('140 630')
             for _ in range(9):
                 move('scroll-down')
-            compact_click(90,427)  # Last row after scrolling to the bottom
+            subprocess.run(['grim', str(OUT / 'scrolled.png')], check=True)
+            compact_click(90,423)  # Last row after scrolling to the bottom
             assert (OUT/'settings-page').read_text() == 'Users'
             for _ in range(9):
                 move('scroll-up')
-            compact_click(90,281)  # Input Devices near the top
+            compact_click(90,283)  # Input Devices near the top
             assert (OUT/'settings-page').read_text() == 'Input Devices'
-            compact_click(688,196)  # Touchpad in the centered settings pane
+            activate('tap to click')
             move('900 630')
             for _ in range(12):
                 move('scroll-down')
-            compact_click(392,412)  # Disable when a mouse is connected
+            subprocess.run(['grim', str(OUT / 'compact.png')], check=True)
+            compact_click(392,334)  # Disable when a mouse is connected
             time.sleep(.6)
             assert ET.parse(config).findtext('.//device[@category="touchpad"]/sendEventsMode') == 'disabledOnExternalMouse'
             print('Verified independent Settings sidebar and content scrolling at 1024x540')

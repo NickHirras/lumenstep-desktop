@@ -21,7 +21,10 @@ search_settings 'monitor' 'Displays'
 grim /out/settings-displays.png
 search_settings 'app default' 'Default Apps'
 grim /out/settings-defaults.png
-wtype -k Escape -s 250 -k Up
+# Clearing the query restores the page from before the first search.
+wtype -k Escape -s 250
+grep -Fx 'Network' /out/settings-page
+wtype -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down
 sleep .5
 grep -Fx 'Desktop & Dock' /out/settings-page
 wtype -k Up
@@ -37,19 +40,28 @@ test ! -s /out/settings-page
 grim /out/settings-empty.png
 wtype -k Escape -s 250
 search_settings 'accent' 'Theme & Colors'
-click 580 709
 sleep .4
 point 1599 999
 grim /out/settings-light.png
-click 898 346
-click 1053 491
-click 665 596
+click 900 325
+click 1000 509
+click 645 598
 point 1599 999
 grep -Fx 'dark E11D48 1' "$XDG_RUNTIME_DIR/lumen-appearance"
 grim /out/settings-dark.png
-click 1075 346
+wtype -M ctrl -k z -m ctrl -s 350
+grep -Fx 'dark E11D48 0' "$XDG_RUNTIME_DIR/lumen-appearance"
+wtype -M ctrl -M shift -k z -m shift -m ctrl -s 350
+grep -Fx 'dark E11D48 1' "$XDG_RUNTIME_DIR/lumen-appearance"
+click 1080 325
 point 1599 999
 grim /out/settings-auto.png
+search_settings 'reduce motion' 'Theme & Colors'
+wtype -k Return -s 120 -k space -s 200
+defaults read NSGlobalDomain LumenReducedMotion | grep -E ' (YES|1)$'
+wtype -k space -s 200
+defaults read NSGlobalDomain LumenReducedMotion | grep -E ' (NO|0)$'
+search_settings 'chime' 'Notifications'
 search_settings 'font' 'Fonts & Text Size'
 grim /out/settings-typography.png
 if grep -E 'Traceback|Gtk-CRITICAL' /out/labwc.log; then exit 1; fi

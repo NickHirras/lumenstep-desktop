@@ -54,6 +54,8 @@ class Driver:
                 chunk = self.mine.recv(65536)
             except socket.timeout:
                 continue
+            if not chunk:
+                raise AssertionError('Settings closed its channel unexpectedly')
             self.buffer += chunk
             while b'\n' in self.buffer:
                 line, self.buffer = self.buffer.split(b'\n', 1)
@@ -96,6 +98,45 @@ def expect(messages, key, value=None):
     raise AssertionError(f'{key} {value} not in {messages}')
 
 
+def check_preferences(d):
+    delivery = dict(chime=True, apps=[dict(id='org.example.Mail', name='Mail', mode='panel')])
+    d.send(dict(state(), page=12, notifications=delivery, canUndo=True, canRedo=True))
+    d.shot('notifications-light')
+    d.key('ctrl+f')
+    d.type('chime')
+    d.key('Return')
+    d.key('space')
+    assert expect(d.messages(), 'notifications', ['chime', False])[1][1] is False
+    d.key('ctrl+z')
+    d.key('ctrl+shift+z')
+    assert d.messages() == [['undo', ''], ['redo', '']]
+    d.send(dict(notifications=delivery, notePage=12,
+                note='Could not save notification preferences. Check the notification service and try again.'))
+    d.shot('notifications-failed')
+    d.key('Tab')
+    d.key('space')
+    d.key('Down')
+    d.key('Return')
+    expect(d.messages(), 'notifications', ['org.example.Mail', 'history'])
+    d.xdo('windowsize', d.window, '320', '560', 'sleep', '.4')
+    d.shot('notifications-compact')
+    print('Verified search, chime, undo and redo, recovery, and delivery by app ID')
+
+    # Keep the preview decision attached to its owner. Only the shell owns the deadline.
+    for keys, action in [(('Return',), 'revert'), (('Tab', 'Tab', 'Escape'), 'revert'),
+                         (('Tab', 'Tab', 'space'), 'keep')]:
+        d.send(dict(page=3, screens={'seconds': 15}))
+        d.shot('display-review')
+        for key in keys:
+            d.key(key)
+        assert d.messages() == [['display.' + action, '']]
+        d.send(dict(page=3, screens={}))
+        time.sleep(.4)
+    print('Verified the default and Escape revert display changes, and explicit Keep works')
+    d.key('ctrl+w')
+    assert d.process.wait(timeout=4) == 0
+
+
 def main():
     d = Driver()
     try:
@@ -114,45 +155,46 @@ def main():
         d.shot('accounts-empty')
         d.send(state())
         d.shot('accounts-light')
-        # Page coordinates equal window coordinates at the minimum window width.
+        # Switch by its label, then select another account and test a disabled service.
         d.messages(.1)
-        d.click(410, 164)
+        d.click(244, 250)
         expect(d.messages(), 'accounts.toggle', [GOOGLE, 'calendar', False])
         print('Verified a switch sends the account id, service and new state')
-        d.click(410, 91 + 108 + 64)
+        d.click(600, 118)
+        d.key('Down')
+        d.key('Return')
+        d.send(state(accounts=list(reversed(ACCOUNTS))))
+        time.sleep(.5)
+        d.click(790, 250)
         assert not [m for m in d.messages(.4) if m[0] == 'accounts.toggle'], 'unavailable service must stay inert'
+        d.send(state())
+        time.sleep(.3)
+        d.click(600, 118)
+        d.key('Home')
+        d.key('Return')
         print('Verified an unavailable service cannot be switched')
-        d.click(720, 116)
+        d.click(720, 396)
         time.sleep(.6)
         subprocess.run(['import', '-window', 'root', f'{OUT}/accounts-disconnect-confirm.png'], check=True)
         assert not [m for m in d.messages(.3) if m[0] == 'accounts.remove'], 'removal needs confirmation'
-        alert = next(w for w in d.xdo('search', '--onlyvisible', '--name', '.').split() if w != d.window)
-        d.xdo('windowfocus', alert, 'sleep', '.3')
-        d.key('Return')  # Cancel is the default button.
+        d.key('Return')  # Cancel is the default action in the owner-bound sheet.
         assert not [m for m in d.messages(.4) if m[0] == 'accounts.remove'], 'Cancel must not remove'
-        d.xdo('windowfocus', d.window, 'sleep', '.3')
-        d.click(720, 116)
-        time.sleep(.6)
-        alert = next(w for w in d.xdo('search', '--onlyvisible', '--name', '.').split() if w != d.window)
-        box = dict(line.split('=') for line in d.xdo('getwindowgeometry', '--shell', alert).splitlines())
-        # The Disconnect button sits at the bottom right of the alert.
-        d.xdo('mousemove', str(int(box['X']) + int(box['WIDTH']) - 145), str(int(box['Y']) + int(box['HEIGHT']) - 21),
-              'sleep', '.1', 'mousedown', '1', 'sleep', '.1', 'mouseup', '1', 'sleep', '.4')
+        d.click(720, 396)
+        d.key('Tab')
+        d.key('space')
         expect(d.messages(), 'accounts.remove', GOOGLE)
-        d.xdo('windowfocus', d.window, 'sleep', '.3')
         print('Verified Disconnect asks first, Cancel keeps the account and confirming sends its id')
-        # The add buttons follow the four cards.
-        add_y = 91 + 4 * 108 + 8 + 48 + 20
+        add_y = 524
         d.click(650, add_y)
         d.shot('accounts-mail-form')
-        d.click(600, 208)
+        d.click(600, 305)
         d.key('Down')
         d.key('Return')
         d.shot('accounts-mail-form-pop')
-        d.click(600, 208)
+        d.click(600, 305)
         d.key('Up')
         d.key('Return')
-        d.click(600, 115)
+        d.click(600, 210)
         d.type('robin@example.invalid')
         # A background refresh redraws the page and must keep text and focus.
         d.send(state(accounts=ACCOUNTS[:3]))
@@ -166,17 +208,17 @@ def main():
         d.key('BackSpace'); d.key('BackSpace')
         d.send(state(accounts=ACCOUNTS[:3]))
         time.sleep(.5)
-        d.key('Tab'); d.key('Tab')
+        d.key('Tab'); d.key('Tab'); d.key('Tab')
         d.type('imap.example.invalid')
         d.key('Tab')
         d.type('')
         d.key('Tab')
         d.type('smtp.example.invalid')
         d.messages(.1)
-        d.click(720, 400)  # Add Account before entering a password
+        d.click(720, 600)  # Add Account before entering a password
         assert not [m for m in d.messages(.4) if m[0] == 'accounts.add'], 'an incomplete form must not be sent'
         d.shot('accounts-mail-form-incomplete')
-        d.click(600, 400)
+        d.click(600, 548)
         d.type('correct-horse')
         d.shot('accounts-mail-form-filled')
         d.messages(.1)
@@ -199,7 +241,7 @@ def main():
         d.send(state(consent=True))
         d.shot('accounts-consent-waiting')
         d.send(state())
-        d.click(400, 91 + 4 * 108 + 8 + 48 + 20)
+        d.click(400, add_y)
         expect(d.messages(), 'accounts.consent')
         print('Verified Google/CalDAV setup request')
         d.appearance('dark')
@@ -209,6 +251,7 @@ def main():
         d.messages(.1)
         refresh = expect(d.messages(7), 'accounts.refresh')
         print('Verified automatic refresh while the page is visible', refresh)
+        check_preferences(d)
     finally:
         d.process.terminate()
 

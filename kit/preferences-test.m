@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#import <LumenStep/LumenPreferences.inc>
+
+int main(void) {
+    NSAutoreleasePool *pool=[NSAutoreleasePool new];
+    [NSApplication sharedApplication];
+    LMPreferences *page=[[[LMPreferences alloc] initWithFrame:NSZeroRect] autorelease];
+    LMLabeledField *field=[[[LMLabeledField alloc] initWithFrame:NSZeroRect] autorelease];
+    [field setStringValue:@"Untouched"];
+    LMPreferenceChoice *choices=[[[LMPreferenceChoice alloc] initWithFrame:NSZeroRect] autorelease];
+    [choices addItemsWithTitles:[NSArray arrayWithObjects:@"One",@"Two",nil]];
+    [choices selectItemAtIndex:1];
+    [page beginUpdates];
+    LMPreferenceRow *first=[page addRow:@"Destination" controls:[NSArray arrayWithObject:field]];
+    first->minimum=LMLayoutNavigationMin;
+    [page addRow:@"Priority" controls:[NSArray arrayWithObject:choices]];
+    [page endUpdates];
+    for (NSInteger i=0;i<2;i++) {
+        [page fitWidth:320 minimumHeight:300 scale:2 rtl:i];
+        NSCAssert(NSMinY([field frame])>=NSMaxY([first->label frame])+LMSpace1,@"Narrow form stacks");
+        NSCAssert(NSMaxY([field frame])<NSMinY([choices frame]),@"Reading order");
+        [page fitWidth:3440 minimumHeight:300 scale:1 rtl:i];
+        NSRect row=[page rowForView:field];
+        NSCAssert(NSWidth(row)==LMLayoutSettingsFormMax && NSMidX(row)==1720,@"Centered form");
+        NSCAssert((NSMidX([field frame])<NSMidX([first->label frame]))==i,@"Mirrored controls");
+        NSCAssert([[field accessibilityLabel] isEqual:@"Destination"] && [[field stringValue] isEqual:@"Untouched"],@"Keep value and name");
+        NSCAssert([[choices accessibilityLabel] isEqual:@"Priority, Two"],@"Expose effective choice");
+    }
+    [page beginUpdates];
+    [page addRow:@"New destination" controls:[NSArray arrayWithObject:field]];
+    [page endUpdates];
+    NSCAssert([field superview]==page && ![choices superview] && [[field accessibilityLabel] isEqual:@"New destination"],@"Reconcile by identity");
+    [pool drain]; return 0;
+}

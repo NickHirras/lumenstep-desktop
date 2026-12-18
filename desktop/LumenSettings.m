@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#import "../kit/LumenChoice.h"
-#import "../kit/LumenViewport.h"
+#import "../kit/LumenPreferences.inc"
+#import "../kit/LumenUtility.inc"
+#import "../kit/LumenForm.inc"
+#import "../kit/LumenMenu.h"
+#import "../kit/LumenSelection.inc"
+#import "../kit/LumenRowList.inc"
 #include <sys/socket.h>
 #include <errno.h>
 
@@ -40,6 +44,7 @@ static const SettingsPage settingsPages[] = {
     {8, Personalization, @"Default Apps", @"Choose which applications open files and links",
      @"applications associations open with plain text pdf jpeg jpg png web links email browser files"},
 
+    {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
     {6, System, @"Power", @"Battery, display brightness and sleep",
      @"battery suspend brightness lid sleep backlight energy"},
     {2, System, @"Lock Screen", @"Protect your session when you step away",
@@ -51,15 +56,6 @@ static const SettingsPage settingsPages[] = {
      @"profile choose picture photo avatar full name email change password local account login administrator"}
 };
 
-// Keep tab-specific terms together so a search can open the matching controls.
-static NSString *const inputTerms[] = {
-    @"keyboard primary second switch layouts compose key repeat rate delay typing",
-    @"mouse pointer speed acceleration primary button scroll direction natural traditional left right handed",
-    @"touchpad trackpad pointer speed primary button scroll direction natural traditional left right handed "
-     "method two fingers edge secondary click tap to disable while typing when a mouse is connected",
-    @"pointing stick trackpoint pointer speed acceleration"
-};
-
 static BOOL matchesSearch(NSArray *terms, NSString *title, NSString *keywords) {
     NSString *index=keywords ? [NSString stringWithFormat:@"%@ %@",title,keywords] : title;
     for (NSString *word in terms) {
@@ -68,13 +64,83 @@ static BOOL matchesSearch(NSArray *terms, NSString *title, NSString *keywords) {
     return YES;
 }
 
-enum { SidebarRowHeight=37, SidebarGap=12, PageCount=sizeof(settingsPages)/sizeof(settingsPages[0]) };
+// Each match names its destination. Never route a search by translated text or row index.
+typedef struct { int page; NSString *key, *name, *aliases; int tab; } Destination;
+static const Destination destinations[]={
+    {0,@"wireless",@"Enable Wi-Fi",@"wifi wireless"},
+    {0,@"scan",@"Scan for Wi-Fi",@"nearby wifi join password"},
+    {0,@"saved",@"Saved networks",@"connect forget"},
+    {0,@"editor",@"Manage connections",@"ethernet profiles"},
+    {1,@"sink.device",@"Output device",@"audio speakers headphones"},
+    {1,@"sink.volume",@"Volume",@"output level"},
+    {1,@"sink.mute",@"Mute sound",@"speakers output"},
+    {1,@"source.device",@"Input device",@"microphone mic"},
+    {1,@"source.volume",@"Input level",@"microphone mic volume"},
+    {1,@"source.mute",@"Mute microphone",@"mic input"},
+    {1,@"webcam.device",@"Webcam",@"camera video"},
+    {3,@"display.select",@"Monitor",@"screen arrange"},
+    {3,@"display.mode",@"Resolution and rate",@"refresh hz"},
+    {3,@"display.scale",@"Scale",@"scaling zoom"},
+    {3,@"display.transform",@"Orientation",@"rotation rotate portrait landscape"},
+    {10,@"input.layout",@"Primary layout",@"keyboard"},
+    {10,@"input.second",@"Second layout",@"keyboard switch"},
+    {10,@"input.compose",@"Compose key",@"keyboard"},
+    {10,@"input.repeatRate",@"Repeat rate",@"keyboard typing"},
+    {10,@"input.repeatDelay",@"Repeat delay",@"keyboard typing"},
+    {10,@"input.mouse.speed",@"Mouse speed",@"pointer",1},
+    {10,@"input.mouse.accelProfile",@"Mouse acceleration",@"pointer",1},
+    {10,@"input.mouse.leftHanded",@"Mouse primary button",@"left right handed",1},
+    {10,@"input.mouse.naturalScroll",@"Mouse scroll direction",@"natural traditional",1},
+    {10,@"input.pad.speed",@"Touchpad speed",@"trackpad pointer",2},
+    {10,@"input.pad.leftHanded",@"Touchpad primary button",@"left right handed",2},
+    {10,@"input.pad.naturalScroll",@"Touchpad scroll direction",@"natural traditional",2},
+    {10,@"input.pad.scrollMethod",@"Touchpad scroll method",@"two fingers edge",2},
+    {10,@"input.pad.clickMethod",@"Secondary click",@"touchpad corner two fingers",2},
+    {10,@"input.pad.tap",@"Tap to click",@"trackpad touchpad",2},
+    {10,@"input.pad.disableWhileTyping",@"Disable while typing",@"touchpad",2},
+    {10,@"input.pad.sendEventsMode",@"Disable with mouse",@"touchpad connected",2},
+    {10,@"input.stick.speed",@"Pointing stick speed",@"trackpoint pointer",3},
+    {10,@"input.stick.accelProfile",@"Stick acceleration",@"trackpoint pointing pointer",3},
+    {4,@"mode.1",@"Dark mode",@"light automatic appearance"},
+    {4,@"light",@"Start times",@"automatic schedule light dark"},
+    {4,@"custom",@"Accent color",@"custom hex colour"},
+    {4,@"tint",@"Tint window surfaces",@"tinted"},
+    {4,@"motion",@"Reduce motion",@"reduced animation animations accessibility movement"},
+    {5,@"family",@"Font family",@"typeface typography"},
+    {5,@"fontSize",@"Text size",@"font larger smaller bigger system desktop"},
+    {5,@"terminalFont",@"Terminal font",@"monospace nerd"},
+    {5,@"terminalSize",@"Terminal size",@"font text"},
+    {7,@"browse",@"Wallpaper",@"pictures backgrounds gallery browse"},
+    {7,@"size",@"Dock icons",@"size small medium large"},
+    {7,@"dodge",@"Dock visibility",@"dodge windows always visible hide auto-hide autohide"},
+    {7,@"startup",@"When I log in",@"startup login open restore previous session reopen windows crash recovery empty desktop"},
+    {8,@"Web links",@"Web links",@"browser"},
+    {8,@"Plain text",@"Plain text",@"editor"},
+    {8,@"PDF",@"PDF",@"documents"},
+    {8,@"JPEG",@"JPEG",@"jpg images"},
+    {8,@"PNG",@"PNG",@"images"},
+    {8,@"Email",@"Email",@"mail"},
+    {6,@"brightness",@"Brightness",@"backlight"},
+    {6,@"suspend",@"Suspend",@"sleep"},
+    {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
+    {2,@"lock",@"Lock now",@"manual"},
+    {12,@"chime",@"Play a chime",@"sound alerts reminders"},
+    {12,@"delivery",@"App delivery",@"panel history only off"},
+    {9,@"accounts.consent",@"Add Google or DAV",@"drive cloud calendar contacts webdav caldav carddav"},
+    {9,@"accounts.mail",@"Add Mail Account",@"email imap pop smtp incoming outgoing"},
+    {11,@"user.photo",@"Choose picture",@"avatar profile photo"},
+    {11,@"name",@"Full name",@"profile"},
+    {11,@"email",@"Email address",@"profile"},
+    {11,@"user.password",@"Change password",@"local login"}
+};
+
+enum { PageCount=sizeof(settingsPages)/sizeof(*settingsPages), MatchCount=sizeof(destinations)/sizeof(*destinations) };
 typedef struct {
     const SettingsPage *item;
-    int top;
+    const Destination *destination;
+    NSRect rect;
     BOOL divider;
 } SidebarRow;
-
 // Small outline symbols share the sidebar label color in both appearances.
 static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [NSGraphicsContext saveGraphicsState];
@@ -120,6 +186,11 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         case 8:
             for (int i=0;i<4;i++) [path appendBezierPathWithRoundedRect:NSMakeRect(2+9*(i%2),2+9*(i/2),7,7) xRadius:2 yRadius:2];
             break;
+        case 12:
+            [path moveToPoint:NSMakePoint(3,14)];
+            [path curveToPoint:NSMakePoint(10,3) controlPoint1:NSMakePoint(6,11) controlPoint2:NSMakePoint(2,3)];
+            [path curveToPoint:NSMakePoint(17,14) controlPoint1:NSMakePoint(18,3) controlPoint2:NSMakePoint(14,11)];
+            [path closePath]; LMLine(9,17,11,17,color,2); break;
         case 11:
         case 9:
             [path appendBezierPathWithOvalInRect:NSMakeRect(6,2,8,8)];
@@ -134,13 +205,64 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [path stroke]; [NSGraphicsContext restoreGraphicsState];
 }
 
-@interface SettingsPane : NSView
+@class SettingsView;
+@interface SettingsList : LMRowList
+@end
+@interface SettingsOption : NSButton {
+@public
+    NSString *swatch;
+    int mode;
+}
+@end
+@implementation SettingsOption
+- (BOOL)isFlipped { return YES; }
+- (NSString *)accessibilityLabel {
+    return [NSString stringWithFormat:@"%@%@",swatch ? [self toolTip] : [self title],[self state] ? @", selected" : @""];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    BOOL selected=[self state], focus=[[self window] firstResponder]==self;
+    NSRect box=NSInsetRect(b,2,2);
+    NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(selected ? p.accentSoft : p.controlBg) setFill]; [path fill];
+    [LMRawColor(selected ? p.accentText : p.border) setStroke];
+    [path setLineWidth:selected ? LMStrokeFocus : LMStrokeRule]; [path stroke];
+    if (focus) {
+        [LMColorInk() setStroke];
+        NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,5,5) xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
+        [ring setLineWidth:LMStrokeFocus]; [ring stroke];
+    }
+    if (swatch) {
+        [LMRawColor(strtol([swatch UTF8String],NULL,16)) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMidX(b)-10,NSMidY(b)-10,20,20)] fill];
+        if (selected) {
+            [LMColorInk() setStroke];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMidX(b)-12,NSMidY(b)-12,24,24)] stroke];
+        }
+        return;
+    }
+    NSRect preview=NSInsetRect(b,LMSpace3,LMSpace3);
+    preview.size.height=NSHeight(b)-[self font].pointSize-LMSpace7;
+    [NSGraphicsContext saveGraphicsState];
+    [[NSBezierPath bezierPathWithRoundedRect:preview xRadius:LMRadiusSelection yRadius:LMRadiusSelection] addClip];
+    for (int i=0;i<2;i++) {
+        BOOL night=mode==1 || (mode==2 && i);
+        CGFloat w=ceil(NSWidth(preview)/2), x=NSMinX(preview)+i*w;
+        [LMRawColor(LMMixHex(night ? LMPaletteDarkCanvas : LMPaletteLightCanvas,p.accentFill,.45)) setFill];
+        NSRectFill(NSMakeRect(x,LMSpace3,w,NSHeight(preview)));
+        [LMRawColor(night ? LMPaletteDarkCanvas : LMPaletteLightCanvas) setFill];
+        NSRectFill(NSMakeRect(x+(i ? 0 : w*.3),LMSpace5,w*.7,NSHeight(preview)));
+    }
+    [NSGraphicsContext restoreGraphicsState];
+    NSString *label=selected ? [@"✓ " stringByAppendingString:[self title]] : [self title];
+    LMLabel(label,LMSpace3,NSMaxY(preview)+LMSpace1,NSWidth(preview),[self font].pointSize,selected,p.ink);
+}
 @end
 
-@class SettingsView;
 // GNUstep draws a divider beside the vertical scroller even with NSNoBorder.
 // The clip view and scroller draw their own contents.
-@interface GalleryScrollView : NSScrollView
+@interface GalleryScrollView : LMScrollView
 @end
 @implementation GalleryScrollView
 - (void)drawRect:(NSRect)dirty {
@@ -149,10 +271,10 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 @end
 
-@interface WallpaperGrid : NSView {
+@interface WallpaperGrid : LMRowList {
     SettingsView *owner;
     NSMutableDictionary *tiles;
-    int columns, total, generation;
+    int columns, total, generation, cursor;
     CGFloat tileWidth, rowHeight;
     BOOL waiting;
 }
@@ -178,9 +300,20 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 @interface SettingsView : NSView <NSTextFieldDelegate> {
     NSDictionary *state;
     NSArray *colors;
-    SidebarRow visible[PageCount];
-    int visibleCount, sidebarHeight;
-    NSMutableArray *actions, *rows, *accountItems, *formFields;
+    SidebarRow visible[PageCount+MatchCount];
+    int visibleCount, selected, sidebarHeight, originalPage, originalTab;
+    CGFloat scale;
+    BOOL compact, detail, filtering, rtl, originalBrowsing;
+    NSPoint savedScroll, savedList;
+    LMPreferences *form;
+    SettingsList *list;
+    LMPreferenceLabel *status, *caption;
+    NSButton *back;
+    NSMutableDictionary *controls, *nextControls;
+    NSMutableArray *order;
+    NSString *motionError, *accountID;
+    NSArray *decision;
+
     NSMutableDictionary *draft;
     NSString *formError;
     int formProtocol, lastAdded;
@@ -188,25 +321,29 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     NSMutableData *pending;
     NSTextField *profileName, *profileEmail, *search, *custom, *light, *dark, *password;
     NSPopUpButton *networks, *saved;
-    NSScrollView *sidebar, *content;
-    int page, y, tab, lastPage, lastTab, messageY;
-    CGFloat pageHeight;
+    LMScrollView *sidebar, *content, *feedback;
+    int page, tab, lastPage, lastTab;
     BOOL browsing, lastBrowsing, waitingForMenu;
     NSScrollView *galleryScroll;
     WallpaperGrid *grid;
     DisplayArrangement *arrangement;
     DisplaySheet *sheet;
-    NSPopUpButton *collection;
+
 }
 - (NSString *)message;
 - (void)send:(NSString *)key value:(id)value;
 - (NSString *)wallpaper;
 - (void)drawPane:(NSView *)pane;
-- (void)clickPane:(NSView *)pane point:(NSPoint)p;
+- (NSRect)rectForRow:(NSUInteger)i;
+- (NSString *)rowName:(NSUInteger)i;
+- (BOOL)select:(NSUInteger)i open:(BOOL)open;
+- (void)goBack:(id)sender;
 - (void)applyUpdates;
 - (DisplaySheet *)displaySheet;
 - (void)search;
 - (BOOL)handleSearchKey:(NSEvent *)event;
+- (BOOL)canReverse:(NSString *)key;
+- (void)buildPage;
 - (void)render;
 - (void)submitAccount;
 - (void)accountAction:(NSString *)key sender:(NSControl *)sender;
@@ -241,14 +378,22 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (void)configure:(NSDictionary *)gallery owner:(SettingsView *)view {
     owner=view;
     if (!tiles) tiles=[NSMutableDictionary new];
-    if (generation==number(gallery,@"generation")) return;
+    int index=number(gallery,@"selected");
+    if (generation==number(gallery,@"generation")) {
+        NSArray *ids=[self lumenAccessibilityItemIDs];
+        [self publishRows:ids selected:index>=0 && index<[ids count] ? [ids objectAtIndex:index] : nil];
+        return;
+    }
     generation=number(gallery,@"generation");
     total=number(gallery,@"total");
     waiting=NO; [tiles removeAllObjects];
     [self fit];
-    int selected=MAX(0,number(gallery,@"selected"));
+    NSMutableArray *ids=[NSMutableArray arrayWithCapacity:total];
+    for (int i=0;i<total;i++) [ids addObject:[NSString stringWithFormat:@"%d/%d",generation,i]];
+    [self publishRows:ids selected:index>=0 && index<total ? [ids objectAtIndex:index] : nil];
+    cursor=MAX(0,index);
     [self scrollPoint:NSZeroPoint];
-    if (selected<total) [self scrollRectToVisible:[self tile:selected]];
+    if (cursor<total) [self scrollRectToVisible:[self tile:cursor]];
 }
 - (void)receive:(NSDictionary *)batch {
     if (number(batch,@"generation")!=generation) return;
@@ -260,7 +405,33 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [tiles setObject:[NSArray arrayWithObjects:text(item,@"name"),image,nil]
                   forKey:[NSNumber numberWithInt:i++]];
     }
+    LMAccessibilityCollectionDidChange(self);
     [self setNeedsDisplay:YES];
+}
+- (BOOL)lumenAccessibilityIsGrid { return YES; }
+- (NSString *)accessibilityLabel { return @"Wallpapers"; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    NSArray *item=[tiles objectForKey:[NSNumber numberWithUnsignedInteger:i]];
+    return item ? [[item firstObject] lastPathComponent] : [NSString stringWithFormat:@"Wallpaper %lu, loading",(unsigned long)i+1];
+}
+- (NSRect)rectForRow:(NSUInteger)i { return i<total && columns ? [self tile:i] : NSZeroRect; }
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
+    if (i>=total) return NO;
+    cursor=i; return [super lumenAccessibilityFocusAtIndex:i];
+}
+- (BOOL)selectRow:(NSUInteger)i {
+    if (i>=total || ![self lumenAccessibilityFocusAtIndex:i]) return NO;
+    NSArray *item=[tiles objectForKey:[NSNumber numberWithUnsignedInteger:i]];
+    if ([item count]<2) return NO;
+    [owner send:@"gallery.pick" value:[item firstObject]]; return YES;
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *keys=[event charactersIgnoringModifiers];
+    if (![keys length]) return;
+    unichar key=[keys characterAtIndex:0];
+    if (key==' ' || key=='\r') { if (![event isARepeat]) [self activateRow:cursor]; return; }
+    NSUInteger next=LMCollectionMove((LMCollectionLayout){.columns=columns,.count=total},cursor,key);
+    if (next!=cursor) [self lumenAccessibilityFocusAtIndex:next];
 }
 - (void)drawRect:(NSRect)dirty {
     [LMColorWindowBg() set]; NSRectFill(dirty);
@@ -298,6 +469,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [LMRawColor(LMPaletteCurrent().surfaceAltBg) setFill];
             [[NSBezierPath bezierPathWithRoundedRect:r xRadius:6 yRadius:6] fill];
         }
+        if (cursor==i && [[self window] firstResponder]==self)
+            LMCollectionDrawSelection(NSInsetRect(cell,4,4),NO,YES,LMPaletteCurrent());
         LMLabel(item ? ([item count]>1 ? [name lastPathComponent] : @"Unavailable") : @"Loading…",
                 cell.origin.x+9,NSMaxY(cell)-25,cell.size.width-18,12,selected,selected ? LMPaletteCurrent().onAccent : LMPaletteCurrent().ink);
     }
@@ -307,14 +480,16 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
     int i=floor(p.y/rowHeight)*columns+floor(p.x/(tileWidth+10));
     NSArray *item=[tiles objectForKey:[NSNumber numberWithInt:i]];
-    if ([item count]>1 && NSPointInRect(p,[self tile:i]))
-        [owner send:@"gallery.pick" value:[item firstObject]];
+    if ([item count]>1 && NSPointInRect(p,[self tile:i])) [self selectRow:i];
 }
 @end
 
 @implementation DisplayArrangement
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
+- (NSString *)accessibilityLabel {
+    return [NSString stringWithFormat:@"Display arrangement, monitor %d selected. Use number keys to select and arrows to move.",selected+1];
+}
 - (BOOL)acceptsFirstResponder { return editable; }
 - (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
 - (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
@@ -497,17 +672,22 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 @end
 
-@implementation SettingsPane
-- (BOOL)isFlipped { return YES; }
-- (void)drawRect:(NSRect)dirty {
-    [(SettingsView *)[[self enclosingScrollView] superview] drawPane:self];
-}
+@implementation SettingsList
+- (SettingsView *)owner { return (SettingsView *)[[self enclosingScrollView] superview]; }
+- (NSString *)accessibilityLabel { return @"Settings categories and results"; }
+- (NSRect)rectForRow:(NSUInteger)i { return [[self owner] rectForRow:i]; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i { return [[self owner] rowName:i]; }
+- (BOOL)selectRow:(NSUInteger)i { return [[self owner] select:i open:NO]; }
+- (BOOL)activateRow:(NSUInteger)i { return [[self owner] select:i open:YES]; }
+- (void)drawRect:(NSRect)dirty { [[self owner] drawPane:self]; }
 - (void)mouseDown:(NSEvent *)event {
-    [(SettingsView *)[[self enclosingScrollView] superview] clickPane:self
-        point:[self convertPoint:[event locationInWindow] fromView:nil]];
+    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
+    for (NSUInteger i=0;i<[[self lumenAccessibilityItemIDs] count];i++)
+        if (NSPointInRect(p,[self rectForRow:i])) {
+            [[self window] makeFirstResponder:self]; [self activateRow:i]; return;
+        }
 }
 @end
-
 // Keep the confirmation on the owning Wayland surface even during a modeset.
 // The service owns the deadline. The animation only changes presentation.
 @interface DisplaySheet : NSView {
@@ -534,8 +714,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (void)resizeSubviewsWithOldSize:(NSSize)old { [self layoutButtons]; }
 - (void)slide {
     if (![self superview]) return;
-    CGFloat t=MAX(0,1-([NSDate timeIntervalSinceReferenceDate]-start)/0.18);
-    offset=-148*t*t*t;
+    CGFloat t=LMReducedMotion() ? 0 : 1-LMMotionProgress(LMMotionSheet,(LMMotionNow()-start)*1000/LMMotionSheet.milliseconds);
+    offset=-148*t;
     [self layoutButtons];
     if (t>0) [self performSelector:@selector(slide) withObject:nil afterDelay:0.016];
 }
@@ -554,7 +734,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [self addSubview:b];
     }
     [[self window] makeFirstResponder:self];
-    start=[NSDate timeIntervalSinceReferenceDate];
+    start=LMMotionNow();
     [self slide];
 }
 - (void)update:(int)value {
@@ -581,8 +761,9 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (void)drawRect:(NSRect)dirty {
     [[NSColor colorWithCalibratedWhite:0 alpha:0.24] setFill];
     NSRectFillUsingOperation([self bounds],NSCompositeSourceOver);
-    CGFloat x=floor(NSMidX([self bounds]))-200;
-    NSRect box=NSMakeRect(x,offset-16,400,162);
+    CGFloat width=MIN(400,NSWidth([self bounds]));
+    CGFloat x=floor((NSWidth([self bounds])-width)/2);
+    NSRect box=NSMakeRect(x,offset-16,width,162);
     [NSGraphicsContext saveGraphicsState];
     NSShadow *shadow=[[[NSShadow alloc] init] autorelease];
     [shadow setShadowOffset:NSMakeSize(0,-4)]; [shadow setShadowBlurRadius:12]; [shadow set];
@@ -597,88 +778,174 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [ring setLineWidth:2]; [ring stroke];
     }
     drawCategory(3,x+23,offset+20,p.accentText);
-    LMLabel(@"Keep these display settings?",x+56,offset+17,335,18,YES,p.ink);
+    LMLabel(@"Keep these display settings?",x+56,offset+17,width-62,16,YES,p.ink);
     NSString *line=[NSString stringWithFormat:@"Previous settings return in %d second%@.",seconds,seconds==1 ? @"" : @"s"];
-    LMLabel(line,x+56,offset+46,335,13,NO,p.muted);
-    LMFill(NSMakeRect(x+24,offset+73,352,4),p.border,2);
-    LMFill(NSMakeRect(x+24,offset+73,352*MIN(1,seconds/15.0),4),p.accentFill,2);
+    LMLabel(line,x+56,offset+46,width-62,12,NO,p.muted);
+    LMFill(NSMakeRect(x+24,offset+73,(width-48),4),p.border,2);
+    LMFill(NSMakeRect(x+24,offset+73,(width-48)*MIN(1,seconds/15.0),4),p.accentFill,2);
 }
 @end
 
-@interface SettingsWindow : NSWindow
+@interface SettingsWindow : LMUtilityWindow
 @end
 @implementation SettingsWindow
+- (BOOL)validateMenuItem:(id<NSMenuItem>)item {
+    SettingsView *view=(id)[self contentView];
+    if (sel_isEqual([item action],@selector(undo:))) return [view canReverse:@"canUndo"];
+    if (sel_isEqual([item action],@selector(redo:))) return [view canReverse:@"canRedo"];
+    return [super validateMenuItem:item];
+}
+- (void)undo:(id)sender {
+    SettingsView *view=(id)[self contentView];
+    if ([view canReverse:@"canUndo"]) [view send:@"undo" value:nil];
+}
+- (void)redo:(id)sender {
+    SettingsView *view=(id)[self contentView];
+    if ([view canReverse:@"canRedo"]) [view send:@"redo" value:nil];
+}
+- (BOOL)preferenceShortcut:(NSEvent *)event {
+    if (!([event modifierFlags]&(NSControlKeyMask|NSCommandKeyMask)) ||
+        ![[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"z"] ||
+        [[self firstResponder] isKindOfClass:[NSText class]]) return NO;
+    if ([event modifierFlags]&NSShiftKeyMask) [self redo:nil]; else [self undo:nil];
+    return YES;
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    // Wayland dispatches command equivalents before the key-down event.
+    return [self preferenceShortcut:event] || [super performKeyEquivalent:event];
+}
 - (void)sendEvent:(NSEvent *)event {
-    DisplaySheet *sheet=[(SettingsView *)[(LMViewport *)[self contentView] surface] displaySheet];
+    LMReview *review=[LMReview activeIn:self];
+    if (review && [event type]==NSKeyDown) {
+        if ([review performKeyEquivalent:event]) return;
+        if ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) {
+            if ([[event charactersIgnoringModifiers] isEqual:@"w"]) [review cancel:self];
+            return;
+        }
+        [super sendEvent:event]; return;
+    }
+    if ([[self firstResponder] isKindOfClass:[LMChoiceMenu class]]) { [super sendEvent:event]; return; }
+    DisplaySheet *sheet=[(SettingsView *)[self contentView] displaySheet];
     if (sheet && [event type]==NSKeyDown) { [sheet keyDown:event]; return; }
     if ([event type]==NSKeyDown && ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask))) {
         NSString *key=[[event charactersIgnoringModifiers] lowercaseString];
-        if ([key isEqual:@"f"]) { [(SettingsView *)[(LMViewport *)[self contentView] surface] search]; return; }
+        if ([self preferenceShortcut:event]) return;
+        if ([key isEqual:@"f"]) { [(SettingsView *)[self contentView] search]; return; }
         if ([key isEqual:@"a"] && [[self firstResponder] isKindOfClass:[NSText class]]) {
             [(NSText *)[self firstResponder] selectAll:nil]; return;
         }
     }
-    if ([event type]==NSKeyDown && [(SettingsView *)[(LMViewport *)[self contentView] surface] handleSearchKey:event]) return;
+    if ([event type]==NSKeyDown && [(SettingsView *)[self contentView] handleSearchKey:event]) return;
     [super sendEvent:event];
 }
 @end
 
 @implementation SettingsView
+- (BOOL)canReverse:(NSString *)key { return !sheet && !decision && number(state,key); }
 - (DisplaySheet *)displaySheet { return sheet; }
 - (NSString *)wallpaper { return text(state,@"wallpaper"); }
 - (BOOL)isFlipped { return YES; }
-- (id)add:(NSView *)view x:(int)x y:(int)top w:(int)width h:(int)height {
-    [view setFrame:NSMakeRect(x-218,top,width,height)];
-    [[content documentView] addSubview:view];
-    return [view autorelease];
-}
-- (NSScrollView *)pane {
-    NSScrollView *scroll=[[[NSScrollView alloc] initWithFrame:[self bounds]] autorelease];
-    [scroll setBorderType:NSNoBorder];
-    [scroll setHasVerticalScroller:YES];
-    [scroll setAutohidesScrollers:YES];
-    [scroll setVerticalLineScroll:32];
-    [scroll setDocumentView:[[[SettingsPane alloc] initWithFrame:NSZeroRect] autorelease]];
-    [self addSubview:scroll];
+- (LMScrollView *)pane:(NSView *)document {
+    LMScrollView *scroll=[[[LMScrollView alloc] initWithFrame:[self bounds]] autorelease];
+    [scroll setBorderType:NSNoBorder]; [scroll setDrawsBackground:NO];
+    [scroll setHasVerticalScroller:YES]; [scroll setAutohidesScrollers:YES];
+    [scroll setDocumentView:document]; [self addSubview:scroll];
     return scroll;
+}
+- (NSRect)rectForRow:(NSUInteger)i { return i<visibleCount ? visible[i].rect : NSZeroRect; }
+- (NSString *)rowName:(NSUInteger)i {
+    if (i>=visibleCount) return nil;
+    SidebarRow r=visible[i];
+    return r.destination ? [NSString stringWithFormat:@"%@, %@",r.destination->name,r.item->title] : r.item->title;
 }
 - (void)layoutPanes {
     if (!sidebar || !content) return;
-    CGFloat h=NSHeight([self bounds]);
-    [sidebar setFrame:NSMakeRect(0,65,218,MAX(1,h-65))];
-    CGFloat available=MAX(1,NSWidth([self bounds])-218);
-    CGFloat width=browsing ? available : MIN(607,available);
-    [content setFrame:NSMakeRect(218+floor((available-width)/2),0,width,h)];
-    for (NSScrollView *scroll in [NSArray arrayWithObjects:sidebar,content,nil]) {
-        CGFloat height=scroll==sidebar ? sidebarHeight : pageHeight;
-        NSView *doc=[scroll documentView];
-        [doc setFrameSize:NSMakeSize([scroll contentSize].width, MAX(height,NSHeight([scroll bounds])))];
-        [scroll tile];
-        [doc setFrameSize:NSMakeSize([scroll contentSize].width, NSHeight([doc frame]))];
-        [doc setNeedsDisplay:YES];
-    }
-    if (browsing && collection) {
-        CGFloat width=[content contentSize].width;
-        NSRect frame=[collection frame];
-        frame.size.width=MAX(100,width-NSMinX(frame)-45);
-        [collection setFrame:frame];
-        if ([galleryScroll superview]) {
-            CGFloat top=NSMaxY(frame)+14;
-            messageY=h-30;
-            NSRect area=NSMakeRect(32,top,width-48,MAX(1,h-top-8-([[self message] length]?26:0)));
-            if (!NSEqualRects(area,[galleryScroll frame])) {
-                [galleryScroll setFrame:area];
-                [grid fit];
+    NSRect bounds=[self bounds];
+    CGFloat h=NSHeight(bounds), top=0;
+    rtl=[self userInterfaceLayoutDirection]==NSUserInterfaceLayoutDirectionRightToLeft;
+    CGFloat nav=MAX(LMLayoutNavigationMin,ceil([LMFont(LMTypeLabelSize*scale,YES) widthOfString:@"Fonts & Text Size"])+LMSpace10);
+    LMLayout layout=LMColumns(bounds,(LMColumnOptions){.hasNavigation=YES,.rtl=rtl,
+        .navigationMin=nav,.navigationWidth=nav,.detailMin=LMLayoutSettingsWidth-LMLayoutNavigationMin,
+        .page=detail ? LMDetail : LMNavigation});
+    compact=NSIsEmptyRect(layout.navigation)||NSIsEmptyRect(layout.detail);
+    BOOL hideNav=NSIsEmptyRect(layout.navigation);
+    [search setHidden:hideNav]; [caption setHidden:hideNav]; [sidebar setHidden:hideNav];
+    [back setHidden:!compact || !detail]; [content setHidden:NSIsEmptyRect(layout.detail)];
+    [feedback setHidden:[content isHidden] || !visibleCount];
+    CGFloat line=ceil(LMTypeLabelHeight*scale);
+    CGFloat target=MAX(LMSizeTarget,line+LMSpace3);
+    if (!hideNav) {
+        NSRect n=layout.navigation;
+        CGFloat left=NSMinX(n)+LMSpace3, w=NSWidth(n)-LMSpace6;
+        [caption setFrame:NSMakeRect(left,LMSpace2,w,line)];
+        [caption setFont:LMFont(LMTypeCaptionSize*scale,YES)];
+        [caption setTextColor:LMColorInk()];
+        [search setFrame:NSMakeRect(left,LMSpace3+line,w,target)];
+        [search setFont:LMFont(LMTypeLabelSize*scale,NO)];
+        CGFloat start=NSMaxY([search frame])+LMSpace2;
+        [sidebar setFrame:NSMakeRect(NSMinX(n),start,NSWidth(n),MAX(1,h-start))];
+        CGFloat rowH=MAX(LMSizeRow,line+LMSpace4);
+        for (int pass=0;pass<2;pass++) {
+            sidebarHeight=LMSpace1;
+            for (int i=0;i<visibleCount;i++) {
+                SidebarRow *r=visible+i;
+                if (r->divider) sidebarHeight+=LMSpace4;
+                r->rect=NSMakeRect(LMSpace2,sidebarHeight,[sidebar contentSize].width-LMSpace4,
+                    rowH+(r->destination ? ceil(LMTypeCaptionHeight*scale) : 0));
+                sidebarHeight+=NSHeight(r->rect);
             }
-            [grid configure:field(state,@"gallery") owner:self];
-            [grid setNeedsDisplay:YES];
+            [list setFrameSize:NSMakeSize([sidebar contentSize].width,MAX(sidebarHeight+LMSpace2,[sidebar contentSize].height))];
+            [sidebar tile];
+        }
+        [list setNeedsDisplay:YES];
+    }
+    if (![content isHidden]) {
+        NSRect d=layout.detail;
+        CGFloat x=NSMinX(d), w=NSWidth(d);
+        if (![back isHidden]) {
+            [back setFont:LMFont(LMTypeLabelSize*scale,NO)];
+            [back setFrame:NSMakeRect(x+LMSpace4,LMSpace2,w-LMSpace7,target)];
+            top=NSMaxY([back frame]);
+        }
+        CGFloat footer=[feedback isHidden] ? 0 : 2*line+LMSpace4;
+        CGFloat measure=LMFormWidth(w,LMPageInset(w));
+        if (footer>0) {
+            [feedback setFrame:NSMakeRect(x+floor((w-measure)/2),h-footer+LMSpace2,measure,MAX(0,footer-LMSpace2))];
+            [feedback setScrollTextScale:scale];
+            [status setFont:LMFont(LMTypeCaptionSize*scale,NO)];
+            [status setTextColor:LMRawColor(LMPaletteCurrent().muted)];
+            for (int pass=0;pass<2;pass++) {
+                NSSize size=[feedback contentSize];
+                CGFloat textHeight=ceil([[status stringValue] boundingRectWithSize:NSMakeSize(MAX(1,size.width-LMSpace2),CGFLOAT_MAX)
+                    options:NSStringDrawingUsesLineFragmentOrigin attributes:[NSDictionary dictionaryWithObject:[status font]
+                    forKey:NSFontAttributeName]].size.height)+LMSpace1;
+                [status setFrameSize:NSMakeSize(size.width,MAX(size.height,textHeight))];
+                [feedback tile];
+            }
+        }
+        [content setFrame:NSMakeRect(x,top,w,MAX(1,h-top-footer))];
+        for (int pass=0;pass<2;pass++) {
+            [form fitWidth:[content contentSize].width minimumHeight:[content contentSize].height scale:scale rtl:rtl];
+            [content tile];
+        }
+        if ([galleryScroll superview]) {
+            [grid fit]; [grid configure:field(state,@"gallery") owner:self];
         }
     }
+    [self setNeedsDisplay:YES];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     [super resizeSubviewsWithOldSize:old];
+    NSView *focus=(id)[[self window] firstResponder];
+    if ([focus isKindOfClass:[NSText class]]) focus=(id)[(NSText *)focus delegate];
+    if ([order containsObject:focus]) detail=YES;
     [self layoutPanes];
+    if (decision || sheet) return;
+    if ([focus isKindOfClass:[NSView class]] && [focus isHiddenOrHasHiddenAncestor])
+        [[self window] makeFirstResponder:detail ? (NSView *)back : list];
+    else if ([order containsObject:focus]) [form scrollRectToVisible:[form rowForView:focus]];
 }
+- (void)refreshColors:(NSNotification *)note { [self layoutPanes]; }
 - (id)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
     colors=[words(@"1766D8|4F46E5|0D9488|16A34A|D97706|E11D48|7C3AED|475569") retain];
@@ -691,13 +958,22 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     grid=[WallpaperGrid new];
     [galleryScroll setDocumentView:grid];
     arrangement=[DisplayArrangement new];
-    actions=[NSMutableArray new]; rows=[NSMutableArray new];
-    accountItems=[NSMutableArray new]; draft=[NSMutableDictionary new];
-    sidebar=[self pane]; content=[self pane];
-    search=[[[NSTextField alloc] initWithFrame:NSMakeRect(16,26,186,31)] autorelease];
+    scale=1; lastPage=-1; draft=[NSMutableDictionary new];
+    controls=[NSMutableDictionary new]; order=[NSMutableArray new];
+    list=[[[SettingsList alloc] initWithFrame:NSZeroRect] autorelease];
+    form=[[[LMPreferences alloc] initWithFrame:NSZeroRect] autorelease];
+    sidebar=[self pane:list]; content=[self pane:form];
+    caption=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
+    [caption setStringValue:@"Search settings"]; [self addSubview:caption];
+    search=[[[LMLabeledField alloc] initWithFrame:NSZeroRect] autorelease];
+    [(LMLabeledField *)search setFieldLabel:caption]; [[search cell] setPlaceholderString:@"Ctrl+F"];
     [self addSubview:search];
+    status=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
+    feedback=[self pane:status];
+    back=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [back setTitle:@"‹ All Settings"]; [back setTarget:self]; [back setAction:@selector(goBack:)]; [self addSubview:back];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refreshColors:) name:LMAppearanceDidChangeNotification object:nil];
     [self layoutPanes];
-    [search setFont:LMFont(13,NO)];
     [search setDelegate:self];
     [search setToolTip:@"Search settings (Ctrl+F). Use ↑ and ↓ to browse results."];
     pending=[NSMutableData new];
@@ -712,68 +988,169 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     if (page==9 && number(state,@"accounts") && [[self window] isVisible] && ![[self window] isMiniaturized])
         [self send:@"accounts.refresh" value:nil];
 }
-- (void)search { [[self window] makeFirstResponder:search]; [search selectText:nil]; }
-- (int)selectedRow {
-    for (int i=0;i<visibleCount;i++) if (visible[i].item->page==page) return i;
-    return -1;
+- (void)search {
+    if (sheet || decision) return;
+    detail=NO; [self layoutPanes];
+    [[self window] makeFirstResponder:search]; [search selectText:nil];
 }
 - (void)revealSelection {
-    int i=[self selectedRow];
-    if (i>=0) [[sidebar documentView] scrollRectToVisible:NSMakeRect(0,visible[i].top,1,SidebarRowHeight)];
+    if (visibleCount && ![sidebar isHidden]) [list scrollRectToVisible:visible[selected].rect];
 }
-- (void)filterForSearchChange:(BOOL)searchChanged {
-    visibleCount=0;
-    sidebarHeight=2;
+- (void)focusControl:(NSView *)control {
+    if (!control || [control isHiddenOrHasHiddenAncestor]) return;
+    [[self window] makeFirstResponder:control];
+    [form scrollRectToVisible:NSInsetRect([form rowForView:control==grid ? (NSView *)galleryScroll : control],0,-LMSpace2)];
+}
+- (NSView *)destinationControl {
+    const Destination *d=visibleCount ? visible[selected].destination : NULL;
+    NSView *v=d ? [controls objectForKey:d->key] : nil;
+    if (!v && d && [d->key isEqual:@"delivery"]) {
+        NSDictionary *first=[field(field(state,@"notifications"),@"apps") firstObject];
+        if (first) return [controls objectForKey:[@"delivery." stringByAppendingString:text(first,@"id")]];
+    }
+    return v;
+}
+- (BOOL)select:(NSUInteger)i open:(BOOL)open {
+    if (i>=visibleCount) return NO;
+    selected=i; page=visible[i].item->page; browsing=NO;
+    if (visible[i].destination) tab=visible[i].destination->tab;
+    detail=open;
+    [self render]; [self revealSelection];
+    NSView *v=[self destinationControl];
+    if (open) {
+        if (!v || ![v acceptsFirstResponder]) {
+            v=nil;
+            for (NSView *control in order) if ([control acceptsFirstResponder]) { v=control; break; }
+        }
+        if (v) [self focusControl:v];
+        else [[self window] makeFirstResponder:compact ? (NSView *)back : list];
+    } else if (v) [form scrollRectToVisible:[form rowForView:v]];
+    return YES;
+}
+- (void)filterForSearchChange:(BOOL)changed {
     NSString *query=[[search stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSArray *terms=[query componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    int titleMatch=-1;
-    for (int i=0;i<PageCount;i++) {
-        const SettingsPage *item=&settingsPages[i];
+    BOOL restore=filtering && ![query length];
+    if (!filtering && [query length]) {
+        originalPage=page; originalTab=tab; originalBrowsing=browsing;
+        savedScroll=[form visibleRect].origin; savedList=[list visibleRect].origin;
+    }
+    if (restore) { page=originalPage; tab=originalTab; browsing=originalBrowsing; }
+    const Destination *prior=visibleCount ? visible[selected].destination : NULL;
+    filtering=[query length]>0;
+    if (filtering && changed) browsing=NO;
+    visibleCount=selected=0;
+    // Prefer exact controls over a partial category name, then show keyword matches.
+    for (int pass=0;pass<(filtering ? 3 : 1);pass++) for (int i=0;i<PageCount;i++) {
+        const SettingsPage *item=settingsPages+i;
         if (item->page==9 && !number(state,@"accounts")) continue;
         if (item->page==10 && ![field(state,@"inputs") count]) continue;
-        if ([query length] && item->page==10) {
-            int match=-1;
-            for (int t=0;t<4;t++) {
-                if (matchesSearch(terms,item->title,inputTerms[t])) { match=t; break; }
+        BOOL title=matchesSearch(terms,item->title,nil);
+        if (pass==1) {
+            if (title) continue;
+            for (int j=0;j<MatchCount;j++) {
+                const Destination *d=destinations+j;
+                if (item->page!=d->page) continue;
+                NSString *name=[NSString stringWithFormat:@"%@ %@",d->name,item->title];
+                if (!matchesSearch(terms,name,d->aliases)) continue;
+                if (!changed && prior==d) selected=visibleCount;
+                visible[visibleCount++]=(SidebarRow){.item=item,.destination=d};
             }
-            if (match<0) continue;
-            if (searchChanged) tab=match;
-        } else if ([query length] && !matchesSearch(terms,item->title,item->keywords)) continue;
-        // Prefer a page name over a keyword hit, e.g. "default" over "Restore defaults".
-        if (searchChanged && [query length] && titleMatch<0 && matchesSearch(terms,item->title,nil))
-            titleMatch=item->page;
-        // Search is one compact list, even when matches span several groups.
-        BOOL divider=![query length] && visibleCount && visible[visibleCount-1].item->group!=item->group;
-        if (divider) sidebarHeight+=SidebarGap;
-        visible[visibleCount++]=(SidebarRow){item,sidebarHeight,divider};
-        sidebarHeight+=SidebarRowHeight;
+            continue;
+        }
+        if (pass==0 && !title) continue;
+        if (pass==2) {
+            if (title || !matchesSearch(terms,item->title,item->keywords)) continue;
+            BOOL found=NO;
+            for (int j=0;j<visibleCount;j++) if (visible[j].item==item) found=YES;
+            if (found) continue;
+        }
+        BOOL divider=!filtering && visibleCount && visible[visibleCount-1].item->group!=item->group;
+        if (item->page==page && (!filtering || (!changed && !prior))) selected=visibleCount;
+        visible[visibleCount++]=(SidebarRow){.item=item,.divider=divider};
     }
-    sidebarHeight+=2;
-    if (titleMatch>=0) page=titleMatch;
-    else if (visibleCount && [self selectedRow]<0) page=visible[0].item->page;
+    if (filtering && changed) for (int i=0;i<visibleCount;i++) {
+        if (visible[i].destination && [query caseInsensitiveCompare:visible[i].destination->name]==NSOrderedSame) {
+            selected=i; break;
+        }
+    }
+    if (visibleCount) {
+        page=visible[selected].item->page;
+        if (changed && visible[selected].destination) tab=visible[selected].destination->tab;
+    }
     [self render];
-    if (searchChanged) [self revealSelection];
+    if (restore) { [form scrollPoint:savedScroll]; [list scrollPoint:savedList]; }
+    else if (changed) {
+        [self revealSelection];
+        NSView *v=[self destinationControl];
+        if (v) [form scrollRectToVisible:[form rowForView:v]];
+    }
 }
 - (void)clearSearch:(id)sender {
-    [[self window] makeFirstResponder:nil];
-    [search setStringValue:@""];
-    [self filterForSearchChange:YES];
-    [self search];
+    [[self window] makeFirstResponder:nil]; [search setStringValue:@""];
+    [self filterForSearchChange:YES]; [self search];
+}
+- (void)goBack:(id)sender {
+    if (sheet || decision) return;
+    if (browsing) { browsing=NO; [self render]; [self focusControl:[controls objectForKey:@"browse"]]; return; }
+    detail=NO; [self layoutPanes]; [self revealSelection];
+    if (filtering || !visibleCount) [self search];
+    else [[self window] makeFirstResponder:list];
 }
 - (BOOL)handleSearchKey:(NSEvent *)event {
-    if (![search currentEditor] || [search currentEditor]!=[[self window] firstResponder]) return NO;
     NSString *keys=[event charactersIgnoringModifiers];
     if (![keys length]) return NO;
     unichar key=[keys characterAtIndex:0];
-    if (key==27) { [self clearSearch:nil]; return YES; }
-    if (key!=NSUpArrowFunctionKey && key!=NSDownArrowFunctionKey) return NO;
-    int index=[self selectedRow];
-    if (index<0) return YES;
-    index+=key==NSUpArrowFunctionKey ? -1 : 1;
-    if (index>=0 && index<visibleCount) {
-        browsing=NO; page=visible[index].item->page; [self render];
+    id focus=[[self window] firstResponder];
+    BOOL inSearch=[search currentEditor] && [search currentEditor]==focus;
+    if (key==27 && inSearch && filtering) { [self clearSearch:nil]; return YES; }
+    if (key==NSF6FunctionKey) {
+        if (inSearch || focus==list) [self select:selected open:YES];
+        else [self goBack:nil];
+        return YES;
     }
-    return YES;
+    if ((key==27 && !inSearch) || (key==NSLeftArrowFunctionKey && ([event modifierFlags]&NSAlternateKeyMask)
+        && ![focus isKindOfClass:[NSText class]])) { [self goBack:nil]; return YES; }
+    if (key=='\t' || key==25) {
+        NSMutableArray *chain=[NSMutableArray array];
+        if (![search isHidden]) { [chain addObject:search]; if (visibleCount) [chain addObject:list]; }
+        if (![back isHidden]) [chain addObject:back];
+        // GNUstep reports NO from acceptsFirstResponder while a field is being edited.
+        if (![content isHidden]) for (NSView *v in order) if (([v acceptsFirstResponder] ||
+            ([v isKindOfClass:[NSTextField class]] && [(NSTextField *)v isEnabled])) && ![v isHiddenOrHasHiddenAncestor])
+            [chain addObject:v];
+        if (![chain count]) return YES;
+        if ([focus isKindOfClass:[NSText class]]) focus=[focus delegate];
+        NSInteger i=[chain indexOfObject:focus], n=[chain count];
+        if (i==NSNotFound) i=-1;
+        NSView *v=[chain objectAtIndex:(i+n+((key==25 || ([event modifierFlags]&NSShiftKeyMask)) ? -1 : 1))%n];
+        if ([order containsObject:v]) [self focusControl:v];
+        else { [[self window] makeFirstResponder:v]; if (v==list) [self revealSelection]; }
+        return YES;
+    }
+    if (inSearch) {
+        if (key=='\r' || key=='\n') { [self select:selected open:YES]; return YES; }
+        if (key==NSUpArrowFunctionKey || key==NSDownArrowFunctionKey) {
+            [self select:selected+(key==NSUpArrowFunctionKey ? -1 : 1) open:NO]; return YES;
+        }
+    }
+    if ([focus isKindOfClass:[NSSlider class]]) {
+        int value=[focus intValue];
+        if (key==NSHomeFunctionKey) value=[focus minValue];
+        else if (key==NSEndFunctionKey) value=[focus maxValue];
+        else if (key==NSLeftArrowFunctionKey || key==NSDownArrowFunctionKey) value--;
+        else if (key==NSRightArrowFunctionKey || key==NSUpArrowFunctionKey) value++;
+        else return NO;
+        [focus setIntValue:value]; [focus sendAction:[focus action] to:[focus target]]; return YES;
+    }
+    if ((key=='\r'||key==' ') && [focus isKindOfClass:[NSButton class]]) {
+        if (![event isARepeat]) {
+            if ([focus isKindOfClass:[LMChoice class]]) [focus keyDown:event];
+            else [focus performClick:nil];
+        }
+        return YES;
+    }
+    return NO;
 }
 - (NSArray *)formKeys { return words(@"email|username|host|port|smtp_host|smtp_port|password"); }
 - (void)controlTextDidChange:(NSNotification *)note {
@@ -783,6 +1160,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         return;
     }
     if ([note object]==search) [self filterForSearchChange:YES];
+    else [edited setTag:1];
 }
 - (void)received:(NSNotification *)note {
     NSData *data=[[note userInfo] objectForKey:NSFileHandleNotificationDataItem];
@@ -821,7 +1199,11 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [sheet removeFromSuperview]; sheet=nil;
         }
         BOOL select=field(next,@"page")!=nil;
-        if (select) { browsing=NO; page=number(next,@"page"); [search setStringValue:@""]; }
+        if (select) {
+            if ([search currentEditor]) [[self window] makeFirstResponder:nil];
+            filtering=browsing=NO; page=number(next,@"page"); detail=page!=0;
+            [search setStringValue:@""];
+        }
         NSDictionary *oldProfile=field(state,@"profile"), *newProfile=field(next,@"profile");
         BOOL unchanged=!select && ((page==11 && [oldProfile isEqual:newProfile]) ||
             (page==9 && number(state,@"accounts")==number(next,@"accounts") &&
@@ -857,18 +1239,93 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         offset+=n;
     }
 }
+- (BOOL)windowShouldClose:(id)sender {
+    LMReview *review=[LMReview activeIn:[self window]];
+    if (review) { [review cancel:self]; return NO; }
+    return YES;
+}
+- (void)review:(LMReview *)review {
+    NSString *key=[decision firstObject];
+    id value=[decision lastObject];
+    if ([review confirmed]) {
+        if ([key isEqual:@"accounts.remove"]) {
+            for (NSDictionary *account in field(field(state,@"online"),@"accounts"))
+                if ([field(account,@"id") isEqual:value]) { [self send:key value:value]; break; }
+        } else if ([key isEqual:@"forget"]) {
+            if ([value isEqual:field(state,@"saved")]) [self send:key value:[decision objectAtIndex:1]];
+        } else [self send:key value:nil];
+    }
+    [decision release]; decision=nil;
+}
+- (void)review:(NSString *)title reason:(NSString *)reason confirm:(NSString *)label request:(NSArray *)request {
+    if (decision) return;
+    LMReview *review=[LMReview presentIn:[self window] header:0 title:title explanation:reason confirm:label
+        target:self action:@selector(review:)];
+    if (review) {
+        decision=[request copy];
+        [review setTextScale:scale touch:NO rightToLeft:rtl];
+    }
+}
 - (void)action:(NSControl *)sender {
-    NSString *key=[actions objectAtIndex:[sender tag]];
+    motionError=nil;
+    NSString *key=[[controls allKeysForObject:sender] firstObject];
+    if (!key || [key isEqual:@"profiles"] || [key isEqual:@"nearby"] || [key isEqual:@"typing"]) return;
+    if ([key isEqual:@"motion"]) {
+        NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
+        [defaults synchronize];
+        NSDictionary *old=[defaults persistentDomainForName:NSGlobalDomain] ?: [NSDictionary dictionary];
+        NSMutableDictionary *global=[NSMutableDictionary dictionaryWithDictionary:old];
+        [global setObject:[NSNumber numberWithBool:[(NSSwitch *)sender state]==NSOnState] forKey:@"LumenReducedMotion"];
+        [defaults setPersistentDomain:global forName:NSGlobalDomain];
+        motionError=nil;
+        if (![defaults synchronize]) {
+            [defaults setPersistentDomain:old forName:NSGlobalDomain];
+            motionError=@"Could not save Reduce motion. Check your home folder permissions.";
+        }
+        [self render]; return;
+    }
+    if ([key hasPrefix:@"mode."]) { [self send:@"mode" value:[NSNumber numberWithInt:[[key pathExtension] intValue]]]; return; }
+    if ([key hasPrefix:@"swatch."]) { [custom setTag:0]; [self send:@"accent" value:[key pathExtension]]; return; }
+    if ([key hasPrefix:@"delivery."]) {
+        NSString *mode=[words(@"panel|history|off") objectAtIndex:[(NSPopUpButton *)sender indexOfSelectedItem]];
+        [self send:@"notifications" value:[NSArray arrayWithObjects:[key substringFromIndex:9],mode,nil]]; return;
+    }
+    if ([key isEqual:@"chime"]) {
+        [self send:@"notifications" value:[NSArray arrayWithObjects:@"chime",[NSNumber numberWithBool:[(NSSwitch *)sender state]],nil]]; return;
+    }
+    if ([key isEqual:@"custom"]) key=@"accent";
+    if ([key isEqual:@"light"] || [key isEqual:@"dark"]) key=@"schedule";
+    if ([key isEqual:@"name"] || [key isEqual:@"email"]) key=[@"user." stringByAppendingString:key];
+    if ([key hasPrefix:@"exact."]) {
+        key=[key substringFromIndex:6];
+        NSSlider *slider=[controls objectForKey:key];
+        NSScanner *scanner=[NSScanner scannerWithString:[sender stringValue]];
+        int value;
+        if (![scanner scanInt:&value] || ![scanner isAtEnd] || value<[slider minValue] || value>[slider maxValue]) {
+            [status setStringValue:[NSString stringWithFormat:@"Enter a whole number from %d to %d.",(int)[slider minValue],(int)[slider maxValue]]];
+            [self layoutPanes];
+            [self focusControl:sender]; return;
+        }
+        [sender setTag:0]; [self send:key value:[NSNumber numberWithInt:value]]; return;
+    }
+    if ([key isEqual:@"accountPicker"]) {
+        NSArray *accounts=field(field(state,@"online"),@"accounts");
+        NSInteger index=[(NSPopUpButton *)sender indexOfSelectedItem];
+        if (index>=0 && index<[accounts count]) {
+            [accountID release]; accountID=[text([accounts objectAtIndex:index],@"id") copy]; [self render];
+        }
+        return;
+    }
     if ([key hasPrefix:@"accounts."]) { [self accountAction:key sender:sender]; return; }
-    if ([key isEqual:@"browse"] || [key isEqual:@"back"]) {
-        browsing=[key isEqual:@"browse"];
-        if (browsing) [self send:@"gallery.open" value:@""];
-        [self render];
+    if ([key isEqual:@"back"]) { [self goBack:nil]; return; }
+    if ([key isEqual:@"browse"]) {
+        browsing=detail=YES; [self send:@"gallery.open" value:@""];
+        [self render]; [self focusControl:[controls objectForKey:@"back"]];
         return;
     }
     if ([key isEqual:@"user.name"] || [key isEqual:@"user.email"]) {
         NSTextField *editor=[key isEqual:@"user.name"] ? profileName : profileEmail;
-        [self send:key value:[editor stringValue]];
+        [editor setTag:0]; [self send:key value:[editor stringValue]];
         return;
     }
     if ([key hasPrefix:@"display.move."]) {
@@ -897,8 +1354,10 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [self send:photo ? key : @"gallery.add" value:photo ? [[panel filenames] firstObject] : [panel filenames]];
         return;
     }
-    if ([key hasPrefix:@"tab"]) { tab=[[key substringFromIndex:3] intValue]; [self render]; return; }
+    if ([key isEqual:@"tab"]) { tab=[(NSPopUpButton *)sender indexOfSelectedItem]; [self render]; return; }
     id value=@"";
+    if ([key isEqual:@"accent"]) [custom setTag:0];
+    if ([key isEqual:@"schedule"]) { [light setTag:0]; [dark setTag:0]; }
     if ([key isEqual:@"join"]) {
         if ([networks indexOfSelectedItem]<0) return;
         value=[NSArray arrayWithObjects:[NSNumber numberWithInteger:[networks indexOfSelectedItem]],
@@ -906,12 +1365,15 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [password setStringValue:@""];
     } else if ([key isEqual:@"connect"] || [key isEqual:@"forget"]) {
         if ([saved indexOfSelectedItem]<0) return;
-        if ([key isEqual:@"forget"] && NSRunAlertPanel(@"Forget network?",@"Remove the saved connection %@?",
-            @"Cancel",@"Forget",nil,[saved titleOfSelectedItem])!=NSAlertAlternateReturn) return;
         value=[NSNumber numberWithInteger:[saved indexOfSelectedItem]];
+        if ([key isEqual:@"forget"]) {
+            [self review:@"Forget network?" reason:[NSString stringWithFormat:@"Remove the saved connection %@?",[saved titleOfSelectedItem]]
+                confirm:@"Forget" request:[NSArray arrayWithObjects:key,value,field(state,@"saved"),nil]];
+            return;
+        }
     } else if ([key isEqual:@"suspend"]) {
-        if (NSRunAlertPanel(@"Suspend this computer?",@"Save your work before suspending.",
-            @"Cancel",@"Suspend",nil)!=NSAlertAlternateReturn) return;
+        [self review:@"Suspend this computer?" reason:@"Save your work before suspending." confirm:@"Suspend" request:[NSArray arrayWithObject:key]];
+        return;
     } else if ([key isEqual:@"accent"]) value=[custom stringValue];
     else if ([key isEqual:@"schedule"]) value=[NSArray arrayWithObjects:[light stringValue],[dark stringValue],nil];
     else if ([sender isKindOfClass:[NSPopUpButton class]]) {
@@ -926,96 +1388,112 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             value=field([field(group,@"devices") objectAtIndex:i],@"id");
         } else value=[NSNumber numberWithInteger:i];
     } else if ([sender isKindOfClass:[NSSlider class]]) value=[NSNumber numberWithInt:[sender intValue]];
+    else if ([sender isKindOfClass:[NSSwitch class]]) value=[NSNumber numberWithInteger:[(NSSwitch *)sender state]];
     else if ([sender isKindOfClass:[NSButton class]]) value=[NSNumber numberWithInteger:[(NSButton *)sender state]];
     [self send:key value:value];
 }
-- (void)bind:(NSControl *)control key:(NSString *)key {
-    if (!key) return;
-    [control setTag:[actions count]]; [actions addObject:key];
-    [control setTarget:self]; [control setAction:@selector(action:)];
+- (id)control:(Class)type key:(NSString *)key {
+    id v=[controls objectForKey:key];
+    if (![v isKindOfClass:type]) v=[[[type alloc] initWithFrame:NSZeroRect] autorelease];
+    [nextControls setObject:v forKey:key]; [order addObject:v];
+    [v setTarget:self]; [v setAction:@selector(action:)];
+    [v setEnabled:YES];
+    return v;
 }
-- (void)row:(NSString *)name detail:(NSString *)detail {
-    [rows addObject:[NSArray arrayWithObjects:name,detail ?: @"",[NSNumber numberWithInt:y],nil]];
-    y+=page==3 ? 45 : (page==10 ? 46 : 48);
+- (LMPreferenceRow *)heading:(NSString *)title {
+    LMPreferenceRow *r=[form addRow:title controls:nil];
+    r->size=LMTypeHeadingSize; r->bold=YES; return r;
 }
-- (NSButton *)button:(NSString *)name key:(NSString *)key x:(int)x w:(int)width {
-    NSButton *b=[self add:[NSButton new] x:x y:y+4 w:width h:34];
-    [b setTitle:name]; [self bind:b key:key]; return b;
+- (void)help:(NSString *)message {
+    if (![message length]) return;
+    LMPreferenceRow *r=[form addRow:message controls:nil];
+    r->muted=YES; r->gap=LMSpace4;
 }
-- (void)check:(NSString *)name key:(NSString *)key on:(BOOL)on {
-    NSButton *b=[self button:name key:key x:266 w:500];
-    [b setButtonType:NSSwitchButton]; [b setState:on ? NSOnState : NSOffState];
-    [self row:@"" detail:nil];
+- (void)row:(NSString *)name detail:(NSString *)info {
+    LMPreferenceLabel *value=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
+    [value setStringValue:info ?: @""]; [value setTextColor:LMColorInk()];
+    [value setToolTip:info];
+    LMPreferenceRow *r=[form addRow:name controls:[NSArray arrayWithObject:value]];
+    r->minimum=LMLayoutNavigationMin; r->gap=LMSpace4;
+}
+- (NSButton *)button:(NSString *)name key:(NSString *)key {
+    NSButton *b=[self control:[NSButton class] key:key]; [b setTitle:name]; return b;
+}
+- (void)buttons:(NSArray *)buttons {
+    LMPreferenceRow *r=[form addRow:nil controls:buttons]; r->gap=LMSpace6; r->separated=YES;
+}
+- (NSSwitch *)check:(NSString *)name key:(NSString *)key on:(BOOL)on {
+    NSSwitch *b=[self control:[NSSwitch class] key:key];
+    [b setState:on ? NSOnState : NSOffState]; [b setToolTip:name];
+    [form addRow:name controls:[NSArray arrayWithObject:b]]->gap=LMSpace4;
+    return b;
 }
 - (NSPopUpButton *)choice:(NSString *)name key:(NSString *)key items:(NSArray *)items index:(int)index {
-    NSPopUpButton *b=[self add:[LMChoice new] x:455 y:y+5 w:324 h:32];
-    for (NSString *item in items) {
-        NSString *title=item;
-        int i=2;
-        while ([b indexOfItemWithTitle:title]>=0) title=[NSString stringWithFormat:@"%@ (%d)",item,i++];
-        [b addItemWithTitle:title];
+    LMPreferenceChoice *b=[self control:[LMPreferenceChoice class] key:key];
+    [b setToolTip:name];
+    if (![[b itemTitles] isEqual:items]) {
+        [b removeAllItems];
+        for (NSString *item in items) {
+            NSString *title=item; int i=2;
+            while ([b indexOfItemWithTitle:title]>=0) title=[NSString stringWithFormat:@"%@ (%d)",item,i++];
+            [b addItemWithTitle:title];
+        }
     }
     [b selectItemAtIndex:index]; [b setEnabled:[items count]>0];
-    [self bind:b key:key]; [self row:name detail:nil]; return b;
+    LMPreferenceRow *row=[form addRow:name controls:[NSArray arrayWithObject:b]];
+    row->minimum=LMLayoutNavigationMin; row->gap=LMSpace4;
+    return b;
+}
+- (NSTextField *)input:(NSString *)value key:(NSString *)key {
+    BOOL existing=[controls objectForKey:key]!=nil;
+    LMLabeledField *t=[self control:[LMLabeledField class] key:key];
+    if (!existing || (![t currentEditor] && ![t tag])) [t setStringValue:value];
+    [t setDelegate:self]; return t;
 }
 - (void)slider:(NSString *)name key:(NSString *)key min:(int)min max:(int)max value:(int)value {
-    NSSlider *s=[self add:[NSSlider new] x:454 y:y+6 w:260 h:30];
+    NSSlider *s=[self control:[NSSlider class] key:key];
     [s setMinValue:min]; [s setMaxValue:max]; [s setIntValue:value]; [s setContinuous:NO];
-    [self bind:s key:key]; [self row:name detail:max==100 ? pct(value) : [NSString stringWithFormat:max==28 ? @"%d pt" : max==60 ? @"%d/s" : max==1200 ? @"%d ms" : @"%d px",value]];
-}
-- (NSTextField *)input:(NSString *)value x:(int)x width:(int)w {
-    NSTextField *t=[self add:[NSTextField new] x:x y:y+6 w:w h:30];
-    [t setStringValue:value]; return t;
+    NSString *unit=max==100 ? @"%" : max==60 ? @"/s" : max==1200 ? @"ms" : @"pt";
+    NSString *title=[NSString stringWithFormat:@"%@ (%@)",name,unit];
+    [s setToolTip:[NSString stringWithFormat:@"%@, %d, %d to %d",title,value,min,max]];
+    NSTextField *exact=[self input:[NSString stringWithFormat:@"%d",value] key:[@"exact." stringByAppendingString:key]];
+    [exact setToolTip:[s toolTip]];
+    [form addRow:title controls:[NSArray arrayWithObjects:s,exact,nil]]->gap=LMSpace4;
 }
 - (void)users {
     NSDictionary *p=field(state,@"profile");
     BOOL enabled=!number(p,@"busy");
     if (![text(p,@"login") length]) {
-        if ([p count]) [[self button:@"Reload profile" key:@"user.read" x:250 w:165] setEnabled:enabled];
+        if ([p count]) [self buttons:[NSArray arrayWithObject:[self button:@"Reload profile" key:@"user.read"]]];
+        else [self help:@"Sign in to the installed desktop to manage your local profile."];
         return;
     }
-    y+=100;
-    [[self button:@"Choose Picture…" key:@"user.photo" x:371 w:172] setEnabled:enabled];
-    [[self button:@"Remove" key:@"user.remove" x:551 w:120] setEnabled:enabled && number(p,@"removable")];
-    y+=56;
-    [self row:number(p,@"admin") ? @"Administrator" : @"Standard user" detail:text(p,@"login")];
-    profileName=[self input:text(p,@"name") x:384 width:304];
-    [[self button:@"Save" key:@"user.name" x:697 w:83] setEnabled:enabled];
-    [self row:@"Full name" detail:nil];
-    profileEmail=[self input:text(p,@"email") x:384 width:304];
-    [[self button:@"Save" key:@"user.email" x:697 w:83] setEnabled:enabled];
-    [self row:@"Email" detail:nil];
-    [[self button:@"Change in Terminal…" key:@"user.password" x:555 w:225] setEnabled:enabled];
-    [self row:@"Password" detail:nil];
-}
-- (void)drawProfile {
-    NSDictionary *p=field(state,@"profile");
-    NSString *login=text(p,@"login");
-    if (![login length]) return;
-    NSRect rect=NSMakeRect(477,94,88,88);
-    LMFill(rect,0xdceafd,44);
-    NSData *data=[[[NSData alloc] initWithBase64EncodedString:text(p,@"photo") options:0] autorelease];
-    NSImage *image=[data length] ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
-    if (image) {
-        [NSGraphicsContext saveGraphicsState];
-        [[NSBezierPath bezierPathWithOvalInRect:rect] addClip];
-        [image drawInRect:rect fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
-        [NSGraphicsContext restoreGraphicsState];
-    } else {
-        NSString *initial=[[login substringWithRange:[login rangeOfComposedCharacterSequenceAtIndex:0]] uppercaseString];
-        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(34,YES),NSFontAttributeName,LMColor(0x175da4),NSForegroundColorAttributeName,nil];
-        NSSize size=[initial sizeWithAttributes:attrs];
-        [initial drawAtPoint:NSMakePoint(521-floor(size.width/2),138-floor(size.height/2)) withAttributes:attrs];
+    NSData *photo=[[[NSData alloc] initWithBase64EncodedString:text(p,@"photo") options:0] autorelease];
+    if ([photo length]) {
+        NSImageView *avatar=[[[NSImageView alloc] initWithFrame:NSZeroRect] autorelease];
+        [avatar setImage:[[[NSImage alloc] initWithData:photo] autorelease]];
+        [avatar setImageScaling:NSImageScaleProportionallyUpOrDown];
+        [form addRow:nil controls:[NSArray arrayWithObject:avatar]]->height=LMSizeMessageRow;
     }
+    [self row:number(p,@"admin") ? @"Administrator" : @"Standard user" detail:text(p,@"login")];
+    NSButton *choose=[self button:@"Choose Picture…" key:@"user.photo"], *remove=[self button:@"Remove Picture" key:@"user.remove"];
+    [choose setEnabled:enabled]; [remove setEnabled:enabled && number(p,@"removable")];
+    [self buttons:[NSArray arrayWithObjects:choose,remove,nil]];
+    for (NSString *k in words(@"name|email")) {
+        NSTextField *t=[self input:text(p,k) key:k];
+        if ([k isEqual:@"name"]) profileName=t; else profileEmail=t;
+        NSString *name=[k isEqual:@"name"] ? @"Full name" : @"Email";
+        NSButton *save=[self button:[@"Save " stringByAppendingString:name] key:[@"user." stringByAppendingString:k]];
+        [save setEnabled:enabled];
+        [form addRow:name controls:[NSArray arrayWithObjects:t,save,nil]]->stacked=YES;
+    }
+    NSButton *b=[self button:@"Change in Terminal…" key:@"user.password"];
+    [b setEnabled:enabled]; [form addRow:@"Password" controls:[NSArray arrayWithObject:b]];
 }
 - (void)inputDevices {
     NSDictionary *d=field(state,@"inputs");
     NSArray *tabs=words(@"Keyboard|Mouse|Touchpad|Pointing Stick");
-    for (int i=0;i<4;i++) {
-        NSButton *b=[self button:[tabs objectAtIndex:i] key:[NSString stringWithFormat:@"tab%d",i] x:250+i*136 w:134];
-        [b setEnabled:i!=tab];
-    }
-    y+=40;
+    [self choice:@"Device" key:@"tab" items:tabs index:tab];
     if (!tab) {
         [self choice:@"Primary layout" key:@"input.layout" items:field(d,@"layoutNames") index:number(d,@"layout")];
         [self choice:@"Second layout" key:@"input.second" items:field(d,@"secondNames") index:number(d,@"second")];
@@ -1023,8 +1501,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [self slider:@"Repeat rate" key:@"input.repeatRate" min:1 max:60 value:number(d,@"repeatRate")];
         [self slider:@"Repeat delay" key:@"input.repeatDelay" min:200 max:1200 value:number(d,@"repeatDelay")];
         [self row:@"Switch layouts" detail:@"Super + Space after signing in again"];
-        [self input:@"" x:455 width:324];
-        [self row:@"Try typing here" detail:nil];
+        [form addRow:@"Try typing here" controls:[NSArray arrayWithObject:[self input:@"" key:@"typing"]]];
         return;
     }
     NSString *prefix=[words(@"|mouse.|pad.|stick.") objectAtIndex:tab];
@@ -1055,20 +1532,23 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [self row:@"IPv4 address" detail:[text(state,@"ip") length] ? text(state,@"ip") : @"—"];
     [self row:@"Gateway" detail:[text(state,@"gateway") length] ? text(state,@"gateway") : @"—"];
     [self row:@"Internet" detail:text(state,@"internet")];
-    if (!number(state,@"manager")) return;
+    if (!number(state,@"manager")) {
+        [self help:number(state,@"seat") ? @"NetworkManager is unavailable." : @"Use the host computer to manage connections."];
+        return;
+    }
     if (field(state,@"wireless")) [self check:@"Enable Wi-Fi" key:@"wireless" on:number(state,@"wireless")];
-    [self button:@"Scan for Wi-Fi" key:@"scan" x:250 w:164];
-    [self button:@"Saved networks" key:@"saved" x:422 w:160];
-    [self button:@"Manage connections…" key:@"editor" x:590 w:200]; y+=page==10 ? 46 : 48;
+    [self buttons:[NSArray arrayWithObjects:[self button:@"Scan for Wi-Fi" key:@"scan"],
+        [self button:@"Saved networks" key:@"saved"],nil]];
+    [self buttons:[NSArray arrayWithObject:[self button:@"Manage connections…" key:@"editor"]]];
     if ([field(state,@"networks") count]) {
-        networks=[self choice:@"Nearby networks" key:nil items:field(state,@"networks") index:0];
-        password=[self add:[NSSecureTextField new] x:265 y:y+6 w:365 h:30];
-        [[password cell] setPlaceholderString:@"Password for secured networks"];
-        [self button:@"Join" key:@"join" x:642 w:138]; y+=page==10 ? 46 : 48;
+        int index=[controls objectForKey:@"nearby"] ? [networks indexOfSelectedItem] : 0;
+        networks=[self choice:@"Nearby networks" key:@"nearby" items:field(state,@"networks") index:index];
+        password=[self control:[NSSecureTextField class] key:@"password"];
+        [form addRow:@"Wi-Fi password" controls:[NSArray arrayWithObjects:password,[self button:@"Join" key:@"join"],nil]]->stacked=YES;
     } else if ([field(state,@"saved") count]) {
-        saved=[self choice:@"Saved networks" key:nil items:field(state,@"saved") index:0];
-        [self button:@"Connect" key:@"connect" x:456 w:152];
-        [self button:@"Forget…" key:@"forget" x:620 w:157]; y+=page==10 ? 46 : 48;
+        int index=[controls objectForKey:@"profiles"] ? [saved indexOfSelectedItem] : 0;
+        saved=[self choice:@"Saved networks" key:@"profiles" items:field(state,@"saved") index:index];
+        [self buttons:[NSArray arrayWithObjects:[self button:@"Connect" key:@"connect"],[self button:@"Forget…" key:@"forget"],nil]];
     }
 }
 - (void)audio:(NSString *)kind {
@@ -1110,27 +1590,22 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     NSDictionary *d=field(state,@"screens");
     if (!field(d,@"names")) { [self row:@"Displays" detail:@"No outputs available"]; return; }
     BOOL several=[field(d,@"names") count]>1;
-    y=13;
-    if (several) [self button:@"Identify" key:@"display.identify" x:435 w:90];
-    [[self button:@"Reset" key:@"display.reset" x:535 w:88] setEnabled:number(d,@"dirty")];
-    [[self button:@"Apply Changes" key:@"display.apply" x:633 w:159] setEnabled:number(d,@"dirty")];
-    y=80;
+    NSMutableArray *buttons=[NSMutableArray array];
+    if (several) [buttons addObject:[self button:@"Identify" key:@"display.identify"]];
+    NSButton *reset=[self button:@"Reset" key:@"display.reset"], *apply=[self button:@"Apply Changes" key:@"display.apply"];
+    [reset setEnabled:number(d,@"dirty")]; [apply setEnabled:number(d,@"dirty")];
+    [buttons addObject:reset]; [buttons addObject:apply]; [self buttons:buttons];
     if ([field(d,@"positions") count]>1) {
-        [arrangement configure:d owner:self];
-        [arrangement setFrame:NSMakeRect(250-218,y,542,138)];
-        [[content documentView] addSubview:arrangement];
-        y+=144;
-        NSView *previous=arrangement;
-        for (int i=0;i<4;i++) {
-            NSString *side=[words(@"left|right|above|below") objectAtIndex:i];
-            NSButton *b=[self button:[side capitalizedString] key:[@"display.move." stringByAppendingString:side]
-                x:455+82*i w:78];
+        [arrangement configure:d owner:self]; [order addObject:arrangement];
+        [form addRow:nil controls:[NSArray arrayWithObject:arrangement]]->height=LMSizeMessageRow*2;
+        NSMutableArray *directions=[NSMutableArray array];
+        for (NSString *side in words(@"left|right|above|below")) {
+            NSButton *b=[self button:[side capitalizedString] key:[@"display.move." stringByAppendingString:side]];
             [b setEnabled:number(d,@"enabled") && !number(d,@"seconds")];
-            [b setToolTip:[NSString stringWithFormat:i<2 ? @"Move the selected display to the %@ of the others" :
-                @"Move the selected display %@ the others",side]];
-            [previous setNextKeyView:b]; previous=b;
+            [b setToolTip:[@"Move selected display " stringByAppendingString:side]];
+            [directions addObject:b];
         }
-        [self row:@"Move selected display" detail:nil];
+        [form addRow:@"Move selected display" controls:directions]->stacked=YES;
     }
     NSMutableArray *monitors=[NSMutableArray array];
     for (NSString *name in field(d,@"names"))
@@ -1151,161 +1626,138 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 }
 - (void)backgrounds {
     NSDictionary *gallery=field(state,@"gallery");
-    [self button:@"‹ Desktop & Dock" key:@"back" x:250 w:158];
-    [self button:@"Add Files…" key:@"addFiles" x:416 w:117];
-    [self button:@"Add Folder…" key:@"addFolder" x:541 w:127];
-    [self button:@"Refresh" key:@"gallery.refresh" x:676 w:116];
-    y+=48;
-    if (![gallery count]) { [self row:@"Loading backgrounds…" detail:nil]; return; }
+    [self buttons:[NSArray arrayWithObjects:[self button:@"‹ Desktop & Dock" key:@"back"],
+        [self button:@"Add Files…" key:@"addFiles"],[self button:@"Add Folder…" key:@"addFolder"],nil]];
+    if (![gallery count]) { [self help:@"Loading backgrounds…"]; return; }
     int index=number(gallery,@"index");
+    NSMutableArray *commands=[NSMutableArray arrayWithObject:[self button:@"Refresh" key:@"gallery.refresh"]];
     if (index>=3) {
-        NSButton *remove=[self button:@"Remove source" key:@"gallery.remove" x:260 w:162];
-        [remove setToolTip:@"Remove from the gallery. Original files stay on disk."];
+        NSButton *remove=[self button:@"Remove source" key:@"gallery.remove"];
+        [remove setToolTip:@"Original files stay on disk."]; [commands addObject:remove];
     }
-    collection=[self choice:index>=3 ? @"" : @"Collection" key:@"gallery.filter" items:field(gallery,@"sources") index:index];
-    if (number(gallery,@"total")) [[content documentView] addSubview:galleryScroll];
-    else [self row:@"No backgrounds" detail:@"Try another collection or add images."];
+    [self buttons:commands];
+    [self choice:@"Collection" key:@"gallery.filter" items:field(gallery,@"sources") index:index];
+    if (number(gallery,@"total")) {
+        [form addRow:nil controls:[NSArray arrayWithObject:galleryScroll]]->height=MAX(240,NSHeight([self bounds])-360);
+        [order addObject:grid];
+    } else [self help:@"No backgrounds. Try another collection or add images."];
 }
 // Online Accounts. The shell owns every credential and service call. This page
 // draws the list it publishes and sends small requests back over the private socket.
 // The form's fields persist across page rebuilds. Replacing a field while it is
 // being edited ends the edit, and GNUstep then stops delivering the socket's
 // read notifications to this window.
-- (NSTextField *)formField:(int)i placeholder:(NSString *)placeholder x:(int)x width:(int)w secure:(BOOL)secure {
-    if (!formFields) formFields=[NSMutableArray new];
-    while ((int)[formFields count]<=i) {
-        NSTextField *created=(int)[formFields count]==6 ? [NSSecureTextField new] : [NSTextField new];
-        [created setTag:1000+(int)[formFields count]]; [created setDelegate:self];
-        // Return in the last field adds the account.
-        if ([created tag]==1006) { [created setTarget:self]; [created setAction:@selector(submitAccount)]; }
-        [formFields addObject:created]; [created release];
-    }
-    NSTextField *t=[formFields objectAtIndex:i];
-    NSString *value=[draft objectForKey:[[self formKeys] objectAtIndex:i]] ?: @"";
-    if (![[t stringValue] isEqual:value]) [t setStringValue:value];
-    [[t cell] setPlaceholderString:placeholder];
-    [t setFrame:NSMakeRect(x-218,y+6,w,30)];
-    if (![t superview]) [[content documentView] addSubview:t];
-    return t;
-}
 - (void)mailForm {
     BOOL busy=number(field(state,@"online"),@"busy");
-    NSString *portHint=formProtocol ? @"995" : @"993";
-    [self formField:0 placeholder:@"name@example.com" x:455 width:324 secure:NO];
-    [self row:@"Email address" detail:nil];
-    [self formField:1 placeholder:@"Same as email address" x:455 width:324 secure:NO];
-    [self row:@"User name" detail:nil];
-    [self choice:@"Protocol" key:@"accounts.protocol" items:words(@"IMAP|POP") index:formProtocol];
-    [self formField:2 placeholder:formProtocol ? @"pop.example.com" : @"imap.example.com" x:455 width:226 secure:NO];
-    [self formField:3 placeholder:portHint x:689 width:90 secure:NO];
-    [self row:@"Incoming server" detail:nil];
-    [self formField:4 placeholder:@"smtp.example.com" x:455 width:226 secure:NO];
-    [self formField:5 placeholder:@"587" x:689 width:90 secure:NO];
-    [self row:@"Outgoing server" detail:nil];
-    [self formField:6 placeholder:@"Account password" x:455 width:324 secure:YES];
-    [self row:@"Password" detail:nil];
-    // Tab walks the fields in reading order and wraps around.
-    NSView *first=nil, *previous=nil;
+    [self heading:@"Mail account"];
+    [self help:@"Enter your email address, both servers and password. Leave ports blank to use the defaults."];
+    NSArray *labels=words(@"Email address|User name|Incoming server|Incoming port|Outgoing server|Outgoing port|Password");
+    NSArray *hints=words(formProtocol ? @"name@example.com|Same as email address|pop.example.com|995|smtp.example.com|587|Account password" :
+        @"name@example.com|Same as email address|imap.example.com|993|smtp.example.com|587|Account password");
     for (int i=0;i<7;i++) {
-        NSView *next=[[content documentView] viewWithTag:1000+i];
-        if (!first) first=next;
-        [previous setNextKeyView:next]; previous=next;
+        if (i==2) [self choice:@"Protocol" key:@"accounts.protocol" items:words(@"IMAP|POP") index:formProtocol];
+        NSString *key=[[self formKeys] objectAtIndex:i];
+        NSTextField *t=[self control:i==6 ? [NSSecureTextField class] : [LMLabeledField class] key:[@"draft." stringByAppendingString:key]];
+        [t setTag:1000+i]; [t setDelegate:self]; [t setEnabled:!busy];
+        [t setAction:i==6 ? @selector(submitAccount) : NULL];
+        NSString *value=[draft objectForKey:key] ?: @"";
+        if (![[t stringValue] isEqual:value]) [t setStringValue:value];
+        [[t cell] setPlaceholderString:[hints objectAtIndex:i]];
+        LMPreferenceRow *r=[form addRow:[labels objectAtIndex:i] controls:[NSArray arrayWithObject:t]];
+        r->minimum=LMLayoutNavigationMin; r->gap=LMSpace4;
     }
-    [previous setNextKeyView:first];
-    [self button:@"Cancel" key:@"accounts.cancel" x:520 w:120];
-    [[self button:busy ? @"Adding…" : @"Add Account" key:@"accounts.submit" x:648 w:144] setEnabled:!busy];
-    y+=48;
-    [accountItems addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"text",@"kind",[NSNumber numberWithInt:y],@"y",
-        @"The password goes straight to the account service. Settings doesn't keep it.",@"text",nil]];
-    y+=34;
+    NSButton *cancel=[self button:@"Cancel" key:@"accounts.cancel"], *add=[self button:busy ? @"Adding…" : @"Add Account" key:@"accounts.submit"];
+    [cancel setEnabled:!busy]; [add setEnabled:!busy]; [self buttons:[NSArray arrayWithObjects:cancel,add,nil]];
+    [self help:@"Only the account service keeps your password."];
 }
 - (void)onlineAccounts {
     NSDictionary *online=field(state,@"online");
-    NSArray *list=field(online,@"accounts");
+    NSArray *listings=field(online,@"accounts");
     BOOL busy=number(online,@"busy"), consent=number(online,@"consent");
-    NSString *error=[formError length] ? formError : text(online,@"error");
-    if ([error length]) {
-        // One line of 12-point text fits 500 points. Longer messages wrap to a second line.
-        CGFloat width=[error sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(12,NO) forKey:NSFontAttributeName]].width;
-        int height=width>490 ? 56 : 40;
-        [accountItems addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"error",@"kind",[NSNumber numberWithInt:y],@"y",
-            [NSNumber numberWithInt:height],@"h",error,@"text",nil]];
-        y+=height+8;
-    }
-    if (adding) [self mailForm];
-    if (!number(online,@"loaded")) [self row:@"Accounts" detail:@"Loading…"];
-    else if (![list count] && !adding) [self row:@"No accounts" detail:@"Add one below"];
+    if (adding) { [self mailForm]; return; }
+    if (!number(online,@"loaded")) [self help:@"Loading accounts…"];
+    else if (![listings count]) [self help:@"No accounts connected."];
     NSArray *services=words(@"mail|calendar|contacts|files"), *names=words(@"Mail|Calendar|Contacts|Drive");
-    for (int i=0;i<(int)[list count];i++) {
-        NSDictionary *account=[list objectAtIndex:i];
-        NSArray *enabled=field(account,@"enabled"), *available=field(account,@"available");
-        [accountItems addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"card",@"kind",[NSNumber numberWithInt:y],@"y",
-            [NSNumber numberWithInt:i],@"index",nil]];
-        NSButton *remove=[self add:[NSButton new] x:664 y:y+10 w:116 h:30];
-        [remove setTitle:@"Disconnect…"]; [remove setEnabled:!busy];
-        [remove setToolTip:@"Stop using this account in LumenStep. The account itself is not deleted."];
-        [self bind:remove key:[NSString stringWithFormat:@"accounts.remove.%d",i]];
-        for (int j=0;j<4;j++) {
-            NSString *service=[services objectAtIndex:j];
-            NSButton *b=[self add:[NSButton new] x:266+j*128 y:y+58 w:122 h:30];
-            [b setButtonType:NSSwitchButton]; [b setTitle:[names objectAtIndex:j]];
-            BOOL offered=[available containsObject:service];
-            [b setState:offered && [enabled containsObject:service] ? NSOnState : NSOffState];
-            [b setEnabled:offered && !busy];
-            if (offered && [service isEqual:@"files"])
-                [b setToolTip:@"Connect Google Drive to Files using rclone. Sign in separately in your browser."];
-            if (!offered) [b setToolTip:@"This account doesn't offer this service."];
-            [self bind:b key:[NSString stringWithFormat:@"accounts.toggle.%d.%@",i,service]];
+    if ([listings count]) {
+        NSMutableArray *namesByAccount=[NSMutableArray array];
+        NSInteger index=0;
+        for (NSDictionary *entry in listings) {
+            if ([text(entry,@"id") isEqual:accountID]) index=[namesByAccount count];
+            [namesByAccount addObject:text(entry,@"email")];
         }
-        y+=108;
+        [self choice:@"Account" key:@"accountPicker" items:namesByAccount index:index];
+        NSDictionary *account=[listings objectAtIndex:index];
+        [accountID release]; accountID=[text(account,@"id") copy];
+        NSArray *enabled=field(account,@"enabled"), *available=field(account,@"available");
+        NSString *identity=text(account,@"id"), *email=text(account,@"email");
+
+        NSString *provider=text(account,@"provider"), *line=text(account,@"status");
+        if ([line length]) provider=[NSString stringWithFormat:@"%@  ·  %@%@",provider,number(account,@"attention") ? @"Needs attention · " : @"",line];
+        [self help:provider];
+        for (int j=0;j<4;j++) {
+            NSString *service=[services objectAtIndex:j], *name=[names objectAtIndex:j];
+            BOOL offered=[available containsObject:service];
+            NSSwitch *b=[self check:name key:[NSString stringWithFormat:@"accounts.toggle.%@.%@",service,identity]
+                on:offered && [enabled containsObject:service]];
+            [b setEnabled:offered && !busy];
+            [b setToolTip:[NSString stringWithFormat:@"%@ for %@%@",name,email,offered ? @"" : @", unavailable"]];
+        }
+        NSButton *remove=[self button:@"Disconnect…" key:[@"accounts.remove." stringByAppendingString:identity]];
+        [remove setEnabled:!busy]; [remove setToolTip:[@"Disconnect " stringByAppendingString:email]];
+        [self buttons:[NSArray arrayWithObject:remove]];
     }
-    if (adding) return;
-    y+=8;
-    [accountItems addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"heading",@"kind",[NSNumber numberWithInt:y],@"y",
-        @"Add an account",@"text",consent ? @"Finish in the sign-in window. This page updates when you're done." :
-        @"Google and CalDAV or CardDAV accounts open a secure sign-in window in your browser.",@"detail",nil]];
-    y+=48;
-    [[self button:@"Add Google, CalDAV or CardDAV…" key:@"accounts.consent" x:250 w:300] setEnabled:!consent && !busy];
-    [[self button:@"Add Mail Account…" key:@"accounts.mail" x:558 w:234] setEnabled:!busy];
-    y+=48;
+    [self heading:@"Add an account"];
+    [self help:consent ? @"Finish in the sign-in window. This page updates when you’re done." :
+        @"Google, CalDAV and CardDAV use a secure sign-in window."];
+    NSButton *external=[self button:@"Google, CalDAV or CardDAV…" key:@"accounts.consent"];
+    NSButton *mail=[self button:@"Add Mail Account…" key:@"accounts.mail"];
+    [external setEnabled:!consent && !busy]; [mail setEnabled:!busy];
+    [self buttons:[NSArray arrayWithObjects:external,mail,nil]];
 }
 - (void)submitAccount {
+    if (!adding || number(field(state,@"online"),@"busy")) return;
     NSString *email=[[draft objectForKey:@"email"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-    if ([email rangeOfString:@"@"].location==NSNotFound || ![[draft objectForKey:@"host"] length] ||
+    if (![email length] || [email rangeOfString:@"@"].location==NSNotFound || ![[draft objectForKey:@"host"] length] ||
         ![[draft objectForKey:@"smtp_host"] length] || ![[draft objectForKey:@"password"] length]) {
         [formError release]; formError=[@"Enter your email address, both server names and your password." retain];
         [self render];
+        for (NSString *key in words(@"email|host|smtp_host|password"))
+            if (![[draft objectForKey:key] length] || ([key isEqual:@"email"] && [email rangeOfString:@"@"].location==NSNotFound)) {
+                [self focusControl:[controls objectForKey:[@"draft." stringByAppendingString:key]]]; break;
+            }
         return;
     }
     [formError release]; formError=nil;
-    NSMutableDictionary *form=[NSMutableDictionary dictionaryWithDictionary:draft];
-    [form setObject:formProtocol ? @"pop" : @"imap" forKey:@"protocol"];
-    [self send:@"accounts.add" value:form];
+    NSMutableDictionary *payload=[NSMutableDictionary dictionaryWithDictionary:draft];
+    [payload setObject:formProtocol ? @"pop" : @"imap" forKey:@"protocol"];
+    [self send:@"accounts.add" value:payload];
     // Don't keep the password after handing it over.
     [draft removeObjectForKey:@"password"];
-    [form removeAllObjects];
+    [payload removeAllObjects];
     [self render];
 }
 - (void)accountAction:(NSString *)key sender:(NSControl *)sender {
-    NSArray *list=field(field(state,@"online"),@"accounts");
     NSArray *parts=[key componentsSeparatedByString:@"."];
-    NSString *op=[parts count]>1 ? [parts objectAtIndex:1] : @"";
+    NSString *op=[parts objectAtIndex:1];
     NSDictionary *account=nil;
-    int index=[parts count]>2 ? [[parts objectAtIndex:2] intValue] : -1;
-    if (index>=0 && index<(int)[list count]) account=[list objectAtIndex:index];
-    if ([op isEqual:@"toggle"] && account && [parts count]>3) {
-        [self send:@"accounts.toggle" value:[NSArray arrayWithObjects:field(account,@"id"),[parts objectAtIndex:3],
-            [NSNumber numberWithBool:[(NSButton *)sender state]==NSOnState],nil]];
+    for (NSDictionary *entry in field(field(state,@"online"),@"accounts")) {
+        NSString *identity=text(entry,@"id");
+        if ([key isEqual:[@"accounts.remove." stringByAppendingString:identity]] ||
+            ([op isEqual:@"toggle"] && [parts count]>3 && [key isEqual:
+             [NSString stringWithFormat:@"accounts.toggle.%@.%@",[parts objectAtIndex:2],identity]])) { account=entry; break; }
+    }
+    if ([op isEqual:@"toggle"] && account) {
+        [self send:@"accounts.toggle" value:[NSArray arrayWithObjects:field(account,@"id"),[parts objectAtIndex:2],
+            [NSNumber numberWithBool:[(NSSwitch *)sender state]==NSOnState],nil]];
     } else if ([op isEqual:@"remove"] && account) {
-        if (NSRunAlertPanel(@"Disconnect this account?",
-            @"%@ will no longer appear in LumenStep apps. The account and its data stay with the provider and in other apps.",
-            @"Cancel",@"Disconnect",nil,text(account,@"email"))!=NSAlertAlternateReturn) return;
-        [self send:@"accounts.remove" value:field(account,@"id")];
+        [self review:@"Disconnect this account?" reason:[NSString stringWithFormat:
+            @"%@ will disappear from LumenStep apps. Your account and data stay with the provider.",text(account,@"email")]
+            confirm:@"Disconnect" request:[NSArray arrayWithObjects:@"accounts.remove",field(account,@"id"),nil]];
     } else if ([op isEqual:@"consent"]) [self send:@"accounts.consent" value:nil];
     else if ([op isEqual:@"mail"]) {
         adding=YES; [formError release]; formError=nil;
         [self render];
-        [[content documentView] scrollPoint:NSZeroPoint];
+        [form scrollPoint:NSZeroPoint]; [self focusControl:[controls objectForKey:@"draft.email"]];
     } else if ([op isEqual:@"cancel"]) {
         adding=NO; [draft removeAllObjects]; [formError release]; formError=nil;
         [self render];
@@ -1314,135 +1766,155 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [self render];
     } else if ([op isEqual:@"submit"]) [self submitAccount];
 }
-- (void)drawAccounts:(LMPalette)palette {
-    NSArray *list=field(field(state,@"online"),@"accounts");
-    for (NSDictionary *item in accountItems) {
-        NSString *kind=text(item,@"kind");
-        int top=number(item,@"y");
-        if ([kind isEqual:@"error"]) {
-            NSRect box=NSMakeRect(250,top,542,number(item,@"h"));
-            [LMRawColor(LMMixHex(palette.controlBg,palette.warning,0.16)) setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:box xRadius:8 yRadius:8] fill];
-            [text(item,@"text") drawInRect:NSMakeRect(266,top+10,510,number(item,@"h")-14) withAttributes:[NSDictionary
-                dictionaryWithObjectsAndKeys:LMFont(12,NO),NSFontAttributeName,LMColorInk(),NSForegroundColorAttributeName,nil]];
-        } else if ([kind isEqual:@"heading"]) {
-            LMLabel(text(item,@"text"),252,top,520,13,YES,palette.ink);
-            LMLabel(text(item,@"detail"),252,top+22,540,12,NO,palette.muted);
-        } else if ([kind isEqual:@"text"]) {
-            LMLabel(text(item,@"text"),252,top,540,12,NO,palette.muted);
-        } else if ([kind isEqual:@"card"]) {
-            int index=number(item,@"index");
-            if (index>=(int)[list count]) continue;
-            NSDictionary *account=[list objectAtIndex:index];
-            NSString *provider=text(account,@"provider"), *status=text(account,@"status");
-            BOOL attention=number(account,@"attention");
-            LMFill(NSMakeRect(250,top,542,100),0xffffff,8);
-            // Brand colors stay fixed so a provider is recognizable in both appearances.
-            unsigned int tint=[provider isEqual:@"Google"] ? 0x1766D8 : [provider isEqual:@"IMAP"] ? 0x0D9488 :
-                [provider isEqual:@"POP"] ? 0xB45309 : 0x7C3AED;
-            NSRect badge=NSMakeRect(266,top+11,30,30);
-            [LMRawColor(tint) setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:badge] fill];
-            NSString *letter=[provider length] ? [[provider substringToIndex:1] uppercaseString] : @"?";
-            NSDictionary *white=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(14,YES),NSFontAttributeName,
-                [NSColor whiteColor],NSForegroundColorAttributeName,nil];
-            NSSize size=[letter sizeWithAttributes:white];
-            [letter drawAtPoint:NSMakePoint(NSMidX(badge)-floor(size.width/2),NSMidY(badge)-floor(size.height/2)) withAttributes:white];
-            LMLabel(text(account,@"email"),308,top+10,346,13,YES,palette.ink);
-            NSString *line=[status length] ? [NSString stringWithFormat:@"%@  ·  %@",provider,status] : provider;
-            CGFloat left=308;
-            if (attention) {
-                [LMRawColor(palette.warning) setFill];
-                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(308,top+31,8,8)] fill];
-                left=322;
-            }
-            LMLabel(line,left,top+27,664-left,12,NO,attention ? palette.warning : palette.muted);
-            LMLine(266,top+50,776,top+50,0xe2e8f2,1);
-        }
+- (void)appearance {
+    NSMutableArray *options=[NSMutableArray array];
+    int i=0;
+    for (NSString *title in words(@"Light|Dark|Automatic")) {
+        SettingsOption *b=[self control:[SettingsOption class] key:[NSString stringWithFormat:@"mode.%d",i]];
+        [b setTitle:title]; b->mode=i;
+        [b setState:[text(state,@"mode") isEqual:[words(@"light|dark|auto") objectAtIndex:i++]]];
+        [b setNeedsDisplay:YES]; [options addObject:b];
     }
+    [form addRow:nil controls:options]->height=LMSizeMessageRow+ceil(LMTypeLabelHeight*scale);
+    light=[self input:text(state,@"light_time") key:@"light"];
+    dark=[self input:text(state,@"dark_time") key:@"dark"];
+    [light setToolTip:@"Light mode starts at (HH:MM)"]; [dark setToolTip:@"Dark mode starts at (HH:MM)"];
+    LMPreferenceRow *schedule=[form addRow:@"Light and dark start times (24-hour)" controls:
+        [NSArray arrayWithObjects:light,dark,[self button:@"Set times" key:@"schedule"],nil]];
+    schedule->stacked=YES; schedule->gap=LMSpace4;
+    [self heading:@"Accent color"];
+    [options removeAllObjects]; i=0;
+    for (NSString *hex in colors) {
+        SettingsOption *b=[self control:[SettingsOption class] key:[@"swatch." stringByAppendingString:hex]];
+        b->swatch=hex; [b setTitle:@""]; [b setToolTip:[words(@"Blue|Indigo|Teal|Green|Orange|Rose|Purple|Slate") objectAtIndex:i++]];
+        [b setState:[hex isEqual:text(state,@"accent")]]; [b setNeedsDisplay:YES]; [options addObject:b];
+    }
+    [form addRow:nil controls:options]->height=LMSpace8;
+    custom=[self input:text(state,@"accent") key:@"custom"];
+    [form addRow:@"Custom hex color" controls:[NSArray arrayWithObjects:custom,[self button:@"Apply color" key:@"accent"],nil]]->gap=LMSpace4;
+    [self check:@"Tint window surfaces" key:@"tint" on:number(state,@"tinted")];
+    [self buttons:[NSArray arrayWithObject:[self button:@"Restore theme defaults" key:@"resetTheme"]]];
+
+    NSSwitch *motion=[self check:@"Reduce motion" key:@"motion" on:LMReducedMotion()];
+    BOOL forced=[[[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_REDUCED_MOTION"] boolValue];
+    [motion setEnabled:!forced];
+    [self help:forced ? @"This session requires reduced motion." : @"Skip transitions and scrolling momentum in native apps."];
+}
+- (void)notifications {
+    NSDictionary *delivery=field(state,@"notifications");
+    if (!delivery) { [self help:@"The notification service is unavailable. Check again when it’s running."]; return; }
+    [self check:@"Play a chime" key:@"chime" on:number(delivery,@"chime")];
+    [self help:@"Reminders and urgent system alerts can play a sound. Turn on Do Not Disturb from the bell to silence them temporarily."];
+    [self heading:@"App delivery"];
+    [self help:@"History only keeps the bell indicator without a panel preview or sound. Off discards new notifications."];
+    if (![field(delivery,@"apps") count]) [self help:@"Apps appear here after they send a notification."];
+    for (NSDictionary *app in field(delivery,@"apps"))
+        [self choice:text(app,@"name") key:[@"delivery." stringByAppendingString:text(app,@"id")]
+            items:words(@"Panel and history|History only|Off") index:[words(@"panel|history|off") indexOfObject:text(app,@"mode")]];
+}
+- (void)sample:(NSString *)sample face:(NSString *)face size:(int)size {
+    LMPreferenceLabel *label=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
+    [label setStringValue:sample]; [label setTextColor:LMColorInk()];
+    LMPreferenceRow *r=[form addRow:nil controls:[NSArray arrayWithObject:label]];
+    r->sample=YES; r->height=MAX(LMSizeControl,size*2); r->gap=LMSpace6; r->separated=YES;
+    [label setFont:[NSFont fontWithName:face size:size] ?: LMFont(size,NO)];
 }
 - (void)render {
     if (!state) return;
-    // A choice menu lives above both scroll views. Drop its responder and
-    // any focused editor before replacing the controls and action table.
-    NSResponder *focus=[[self window] firstResponder];
-    BOOL arranging=focus==arrangement;
-    // The add-account form keeps its fields, and the caret, through a refresh.
-    BOOL keepForm=page==9 && adding;
-    BOOL editingForm=keepForm && [focus isKindOfClass:[NSText class]] && [formFields containsObject:[(NSText *)focus delegate]];
-    if ([focus isKindOfClass:[LMChoiceMenu class]] ||
-        (!editingForm && [focus isKindOfClass:[NSView class]] && [(NSView *)focus isDescendantOf:[content documentView]]))
-        [[self window] makeFirstResponder:nil];
-    for (NSView *overlay in [[[[[self window] contentView] subviews] copy] autorelease])
-        if ([overlay isKindOfClass:[LMChoiceMenu class]]) [overlay removeFromSuperview];
-    NSArray *old=[[[content documentView] subviews] copy];
-    for (NSView *v in old) if (!keepForm || ![formFields containsObject:v]) [v removeFromSuperview];
-    // Don't keep a typed password in a hidden field or in the draft.
-    if (!keepForm) {
-        for (NSTextField *f in formFields) if ([[f stringValue] length]) [f setStringValue:@""];
-        [draft removeObjectForKey:@"password"];
-    }
-    profileName=profileEmail=nil;
-    collection=nil; [old release]; [rows removeAllObjects]; [actions removeAllObjects]; [accountItems removeAllObjects];
+    scale=MAX(1,number(state,@"font_size")/(CGFloat)LMTypeLabelSize);
+    [sidebar setScrollTextScale:scale]; [content setScrollTextScale:scale];
+    NSMutableArray *ids=[NSMutableArray array];
+    for (int i=0;i<visibleCount;i++)
+        [ids addObject:[NSString stringWithFormat:@"%d/%@",visible[i].item->page,
+            visible[i].destination ? visible[i].destination->key : @""]];
+    [list publishRows:ids selected:visibleCount ? [ids objectAtIndex:selected] : nil];
+    [back setTitle:filtering ? @"‹ Search results" : @"‹ All Settings"];
     if (page!=7 || !visibleCount) browsing=NO;
-    y=91; [self setNeedsDisplay:YES];
+    BOOL changed=page!=lastPage || tab!=lastTab || browsing!=lastBrowsing;
+    id focus=[[self window] firstResponder];
+    if ([focus isKindOfClass:[NSText class]]) focus=[focus delegate];
+    BOOL inForm=[order containsObject:focus];
+
+    if (!visibleCount || page!=9 || !adding) {
+        [draft removeObjectForKey:@"password"];
+        [[controls objectForKey:@"draft.password"] setStringValue:@""];
+    }
+    [form beginUpdates]; [order removeAllObjects];
+    nextControls=[NSMutableDictionary new];
+    const SettingsPage *item=visibleCount ? visible[selected].item : NULL;
+    NSString *title=item ? item->title : @"";
     if (getenv("LUMEN_SESSION_TEST")) {
         NSString *path=[NSString stringWithFormat:@"%s/settings-page",getenv("LUMEN_OUT") ?: "/out"];
-        NSString *title=visibleCount ? visible[[self selectedRow]].item->title : @"";
         [title writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
-    if (!visibleCount) {
-        NSButton *clear=[self add:[NSButton new] x:252 y:105 w:145 h:34];
-        [clear setTitle:@"Clear search"]; [clear setTarget:self]; [clear setAction:@selector(clearSearch:)];
-        pageHeight=155; [self layoutPanes];
-        [[content documentView] scrollPoint:NSZeroPoint];
-        return;
+    [self heading:!item ? @"No matching settings" : browsing ? @"Wallpaper" : title]->size=LMTypeTitleSize;
+    if (!item) {
+        [self help:@"Try a shorter search or press Escape to show all settings."];
+        NSButton *clear=[self button:@"Clear search" key:@"clear"];
+        [clear setAction:@selector(clearSearch:)];
+        [self buttons:[NSArray arrayWithObject:clear]];
+    } else {
+        [self help:browsing ? [[self wallpaper] lastPathComponent] : item->hint];
+        [self buildPage];
     }
+    if (inForm && ![order containsObject:focus]) [[self window] makeFirstResponder:nil];
+    [form endUpdates]; [controls release]; controls=nextControls;
+    NSString *message=[self message];
+    if (![[status stringValue] isEqual:message]) {
+        [status setStringValue:message]; [status setToolTip:message];
+        [status scrollPoint:NSZeroPoint];
+        if ([message length]) NSAccessibilityPostNotificationWithUserInfo(status,
+            NSAccessibilityAnnouncementRequestedNotification,[NSDictionary dictionaryWithObject:message forKey:NSAccessibilityAnnouncementKey]);
+    }
+    [self layoutPanes];
+    if (inForm && ![order containsObject:focus] && ![self displaySheet])
+        [[self window] makeFirstResponder:([sidebar isHidden] ? (NSView *)back : list)];
+    if (changed) [form scrollPoint:NSZeroPoint];
+    if (visibleCount && page==9 && lastPage!=9 && number(state,@"accounts")) [self send:@"accounts.refresh" value:nil];
+    lastPage=visibleCount ? page : -1; lastTab=tab; lastBrowsing=browsing;
+}
+- (void)buildPage {
     BOOL personal=number(state,@"personal"), seat=number(state,@"seat");
     switch (page) {
         case 0: [self network]; break;
         case 1:
-            [self audio:@"sink"]; y+=24; [self audio:@"source"]; y+=24; [self webcam]; break;
+            [self audio:@"sink"];  [self audio:@"source"];  [self webcam]; break;
         case 2:
             if (personal && seat) [self choice:@"Lock after" key:@"idle" items:words(@"1 minute|5 minutes|10 minutes|15 minutes|30 minutes|Never") index:number(state,@"idle")];
             if (personal && number(state,@"idle")==5) [self row:@"Idle lock is off" detail:@"Lock manually or before sleep."];
-            if (seat) { [self button:@"Lock now" key:@"lock" x:618 w:160]; [self row:@"Super + L" detail:nil]; }
+            if (seat) { [form addRow:@"Super + L" controls:[NSArray arrayWithObject:[self button:@"Lock now" key:@"lock"]]]; }
             else [self row:@"Nested desktop" detail:@"Lock the host computer to secure this session."];
             if (number(state,@"idleFailed")) [self row:@"Automatic lock" detail:@"Unavailable"];
             break;
         case 3: [self displays]; break;
-        case 4:
-            y+=112;
-            light=[self input:text(state,@"light_time") x:418 width:80];
-            dark=[self input:text(state,@"dark_time") x:558 width:80];
-            [self button:@"Set times" key:@"schedule" x:648 w:130];
-            [self row:@"Start times" detail:nil];
-            y+=65;
-            custom=[self input:text(state,@"accent") x:456 width:145];
-            [self button:@"Apply color" key:@"accent" x:610 w:168]; [self row:@"Custom hex color" detail:nil];
-            [self check:@"Tint window surfaces" key:@"tint" on:number(state,@"tinted")];
-            [self button:@"Restore defaults" key:@"resetTheme" x:596 w:185]; break;
+        case 4: [self appearance]; break;
         case 5:
             [self choice:@"Font family" key:@"family" items:field(state,@"fonts") index:[field(state,@"fonts") indexOfObject:text(state,@"font_family")]];
             [self slider:@"Text size" key:@"fontSize" min:10 max:22 value:number(state,@"font_size")];
-            y+=70;
+            [self sample:@"The quick brown fox jumps over the lazy dog." face:text(state,@"font_family") size:number(state,@"font_size")];
             [self choice:@"Terminal font" key:@"terminalFont" items:field(state,@"terminalFonts") index:number(state,@"terminalIndex")];
             [self slider:@"Terminal size" key:@"terminalSize" min:9 max:28 value:number(state,@"terminalSize")];
-            y+=76; [self button:@"Restore defaults" key:@"resetFont" x:595 w:185]; break;
+            [self sample:@"~/src  git:main  $  0O 1il  {} []" face:text(state,@"terminalFace") size:number(state,@"terminalSize")];
+            [self buttons:[NSArray arrayWithObject:[self button:@"Restore font defaults" key:@"resetFont"]]]; break;
         case 6:
             [self row:@"Battery" detail:text(state,@"battery")]; [self row:@"Lid" detail:text(state,@"lid")];
             if (field(state,@"brightness") && seat && personal)
                 [self slider:@"Brightness" key:@"brightness" min:1 max:100 value:number(state,@"brightness")];
             else [self row:@"Brightness" detail:field(state,@"brightness") ? pct(number(state,@"brightness")) : @"Unavailable"];
-            if (seat && personal) [self button:@"Suspend…" key:@"suspend" x:612 w:168]; break;
+            if (seat && personal) [self buttons:[NSArray arrayWithObject:[self button:@"Suspend…" key:@"suspend"]]]; break;
         case 7:
             if (browsing) { [self backgrounds]; break; }
-            [self button:@"Browse…" key:@"browse" x:648 w:132];
-            [self row:@"Wallpaper" detail:nil];
+            [form addRow:@"Wallpaper" controls:[NSArray arrayWithObject:[self button:@"Browse…" key:@"browse"]]];
+            [self help:[[self wallpaper] lastPathComponent]];
             [self choice:@"Dock icons" key:@"size" items:words(@"Small|Medium|Large") index:number(state,@"size")];
             if (field(state,@"dodge"))
                 [self choice:@"Dock visibility" key:@"dodge" items:words(@"Always visible|Dodge windows") index:number(state,@"dodge")];
-            if (personal) [self choice:@"When I log in" key:@"startup" items:field(state,@"startups") index:number(state,@"startup")];
+            if (personal) {
+                NSMutableArray *choices=[NSMutableArray arrayWithArray:field(state,@"startups")];
+                NSUInteger none=[choices indexOfObject:@"None"];
+                if (none!=NSNotFound) [choices replaceObjectAtIndex:none withObject:@"Start with an empty desktop"];
+                [self choice:@"When I log in" key:@"startup" items:choices index:number(state,@"startup")];
+            }
             if (personal && number(state,@"checkpointSeconds"))
                 [self row:@"Crash recovery" detail:[NSString stringWithFormat:@"Saves open apps every %ld seconds", (long)number(state,@"checkpointSeconds")]];
             break;
@@ -1461,145 +1933,60 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
                 }
                 [self choice:key key:key items:names index:index];
             }
-            if (![rows count]) [self row:@"File associations" detail:@"No registered applications"];
+            if (![order count]) [self row:@"File associations" detail:@"No registered applications"];
             break;
+        case 12: [self notifications]; break;
         case 11: [self users]; break;
         case 10: [self inputDevices]; break;
         case 9: [self onlineAccounts]; break;
     }
-    CGFloat bottom=y;
-    for (NSView *v in [[content documentView] subviews]) if (v!=galleryScroll) bottom=MAX(bottom,NSMaxY([v frame]));
-    messageY=bottom+12;
-    pageHeight=messageY+([self message].length ? 34 : 0);
-    [self layoutPanes];
-    if (page!=lastPage || tab!=lastTab || browsing!=lastBrowsing) {
-        [[content documentView] scrollPoint:NSZeroPoint];
-        [self revealSelection];
-    }
-    if (arranging && [arrangement superview]) [[self window] makeFirstResponder:arrangement];
-    if (page==9 && lastPage!=9 && number(state,@"accounts")) [self send:@"accounts.refresh" value:nil];
-    lastPage=page; lastTab=tab; lastBrowsing=browsing;
 }
 - (void)drawRect:(NSRect)dirty {
     [LMColorWindowBg() set]; NSRectFill([self bounds]);
-    [LMColorSidebarBg() set]; NSRectFill(NSMakeRect(0,0,218,NSHeight([self bounds])));
-    LMLabel(@"Search settings",17,6,130,12,YES,0x344765);
-    LMLabel(@"Ctrl+F",162,6,45,12,NO,0x566682);
+    if (![sidebar isHidden]) {
+        NSRect r=[sidebar frame]; r.origin.y=0; r.size.height=NSHeight([self bounds]);
+        [LMColorSidebarBg() set]; NSRectFill(r);
+        [LMColorBorder() set]; NSRectFill(NSMakeRect(rtl ? NSMinX(r) : NSMaxX(r)-1,0,1,NSHeight(r)));
+    }
 }
 - (void)drawPane:(NSView *)pane {
-    BOOL nav=pane==[sidebar documentView];
-    [(nav ? LMColorSidebarBg() : LMColorWindowBg()) set]; NSRectFill([pane bounds]);
-    if (!state) return;
-    LMPalette palette=LMPaletteCurrent();
-    if (nav) {
-        CGFloat width=NSWidth([pane bounds]);
-        for (int i=0;i<visibleCount;i++) {
-            SidebarRow row=visible[i];
-            if (row.divider) {
-                [LMColorBorder() setFill];
-                NSRectFill(NSMakeRect(20,row.top-SidebarGap/2,width-40,1));
-            }
-            BOOL selected=row.item->page==page;
-            if (selected) LMFill(NSMakeRect(11,row.top+2,width-22,SidebarRowHeight-4),0xdceafd,8);
-            int highlight=LMIsDark() ? palette.onAccent : palette.accentText;
-            drawCategory(row.item->page,21,row.top+9,selected ? highlight : palette.muted);
-            LMLabel(row.item->title,49,row.top+9,width-60,14,selected,selected ? highlight : palette.ink);
-        }
-        return;
-    }
-    NSAffineTransform *offset=[NSAffineTransform transform];
-    [offset translateXBy:-218 yBy:0]; [offset concat];
-    int i;
+    [LMColorSidebarBg() set]; NSRectFill([pane bounds]);
+    LMPalette p=LMPaletteCurrent();
     if (!visibleCount) {
-        LMLabel(@"No matching settings",252,30,500,21,YES,palette.ink);
-        LMLabel(@"Try a shorter search, or press Esc to show all settings.",252,66,525,14,NO,0x566682);
-        return;
+        LMLabel(@"No matches",LMSpace4,LMSpace4,NSWidth([pane bounds])-LMSpace7,LMTypeLabelSize,YES,p.ink);
+        if (compact) LMLabel(@"Press Escape to clear the search.",LMSpace4,LMSpace9,NSWidth([pane bounds])-LMSpace7,LMTypeLabelSize,NO,p.muted);
     }
-    const SettingsPage *item=visible[[self selectedRow]].item;
-    LMLabel(browsing ? @"Wallpaper" : item->title,251,19,520,24,YES,palette.ink);
-    LMLabel(browsing ? [@"Current background  ·  " stringByAppendingString:[text(state,@"wallpaper") lastPathComponent]] : item->hint,252,54,540,13,NO,0x566682);
-    if (page==11) [self drawProfile];
-    for (NSArray *row in rows) {
-        int top=[[row objectAtIndex:2] intValue];
-        LMFill(NSMakeRect(250,top,browsing ? NSWidth([pane bounds])-64 : 542,42),0xffffff,8);
-        LMLabel([row objectAtIndex:0],266,top+12,184,13,YES,palette.ink);
-        NSString *value=[row objectAtIndex:1];
-        CGFloat width=MIN(335,[value sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(13,NO)
-            forKey:NSFontAttributeName]].width+3);
-        LMLabel(value,778-width,top+12,width,13,NO,0x54637b);
-    }
-    if (page==9) [self drawAccounts:palette];
-    if (page==7 && !browsing) {
-        LMLabel([text(state,@"wallpaper") lastPathComponent],395,103,238,13,NO,0x54637b);
-    } else if (page==4) {
-        for (i=0;i<3;i++) {
-            int x=250+184*i;
-            BOOL on=[text(state,@"mode") isEqual:[words(@"light|dark|auto") objectAtIndex:i]];
-            LMFill(NSMakeRect(x,91,173,96),on ? 0xdceafd : 0xffffff,10);
-            if (on) {
-                NSBezierPath *border=[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x+1,92,171,94)
-                    xRadius:9 yRadius:9];
-                [LMColorAccentText() setStroke]; [border setLineWidth:2]; [border stroke];
-            }
-            for (int j=0;j<2;j++) {
-                BOOL night=(i==1 || (i==2 && j));
-                [LMRawColor(night ? 0x263451 : 0xa4cefa) set];
-                NSRectFill(NSMakeRect(x+14+j*72,101,72,53));
-                [LMRawColor(night ? 0x131d2d : 0xfafcff) set];
-                NSRectFill(NSMakeRect(x+36+j*50,115,50,39));
-            }
-            LMLabel([words(@"Light|Dark|Automatic") objectAtIndex:i],x+15,159,148,13,on,palette.ink);
+    for (int i=0;i<visibleCount;i++) {
+        SidebarRow row=visible[i];
+        NSRect r=row.rect;
+        if (row.divider) {
+            [LMColorBorder() setFill];
+            NSRectFill(NSMakeRect(NSMinX(r)+LMSpace2,NSMinY(r)-LMSpace2,NSWidth(r)-LMSpace4,LMStrokeRule));
         }
-        LMLabel(@"Light",374,215,42,13,NO,palette.ink);
-        LMLabel(@"Dark",514,215,42,13,NO,palette.ink);
-        LMLabel(@"Accent color",266,272,130,13,YES,palette.ink);
-        for (i=0;i<8;i++) {
-            NSString *hex=[colors objectAtIndex:i];
-            NSRect r=NSMakeRect(421+46*i,266,30,30);
-            if ([hex isEqual:text(state,@"accent")]) {
-                [LMColorInk() set]; [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r,-4,-4)] stroke];
-            }
-            [LMRawColor(strtol([hex UTF8String],NULL,16)) set]; [[NSBezierPath bezierPathWithOvalInRect:r] fill];
-        }
-    } else if (page==5) {
-        NSFont *font=[NSFont fontWithName:text(state,@"font_family") size:number(state,@"font_size")];
-        [@"The quick brown fox jumps over the lazy dog." drawInRect:NSMakeRect(266,215,510,70)
-            withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:font ?: LMFont(number(state,@"font_size"),NO),
-            NSFontAttributeName,LMColorInk(),NSForegroundColorAttributeName,nil]];
-        NSFont *mono=[NSFont fontWithName:text(state,@"terminalFace") size:number(state,@"terminalSize")];
-        [@"~/src  git:main  $  0O 1il  {} []" drawInRect:NSMakeRect(266,368,514,60)
-            withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:mono ?: [NSFont userFixedPitchFontOfSize:13],
-            NSFontAttributeName,LMColorInk(),NSForegroundColorAttributeName,nil]];
+        [list drawSelectionForRow:i inRect:NSInsetRect(r,0,1)];
+        CGFloat x=NSMinX(r)+LMSpace2, y=NSMinY(r)+LMSpace2;
+        drawCategory(row.item->page,rtl ? NSMaxX(r)-LMSpace7 : x,NSMidY(r)-LMSizeIcon/2,selected==i ? p.accentText : p.muted);
+        if (!rtl) x+=LMSizeIcon+LMSpace2;
+        CGFloat width=NSWidth(r)-LMSpace9-LMSpace1;
+        LMLabel(row.destination ? row.destination->name : row.item->title,x,y,width,LMTypeLabelSize*scale,i==selected,p.ink);
+        if (row.destination) LMLabel(row.item->title,x,y+LMTypeLabelHeight*scale,width,LMTypeCaptionSize*scale,NO,p.muted);
     }
-    LMLabel([self message],252,messageY,540,13,NO,0x596a86);
 }
 - (NSString *)message {
-    NSString *message=text(state,@"note");
-    if (page==9) return text(field(state,@"online"),@"note");
-    if (page==11) return [field(state,@"profile") count] ? text(field(state,@"profile"),@"status") :
-        @"Sign in to the installed desktop to manage your local profile.";
-    if (browsing) return message;
+    if (!visibleCount) return @"";
+    if (page==4 && motionError) return motionError;
+    if (page==9) {
+        NSDictionary *online=field(state,@"online");
+        if ([formError length]) return formError;
+        if ([text(online,@"error") length]) return text(online,@"error");
+        return text(online,@"note");
+    }
+    if (page==11) return text(field(state,@"profile"),@"status");
+    NSString *message=number(state,@"notePage")==page ? text(state,@"note") : @"";
     if (![message length] && page==7 && number(state,@"dodge")) message=@"Move the pointer to the bottom edge to reveal the dock.";
     if (![message length] && page==3) message=text(field(state,@"screens"),@"message");
     if (![message length] && !number(state,@"personal")) message=@"Preview changes last for this session.";
     return message;
-}
-- (void)clickPane:(NSView *)pane point:(NSPoint)p {
-    if (pane==[sidebar documentView]) {
-        for (int i=0;i<visibleCount;i++) {
-            if (p.y<visible[i].top || p.y>=visible[i].top+SidebarRowHeight) continue;
-            browsing=NO; page=visible[i].item->page; [self render];
-            break;
-        }
-        return;
-    }
-    if (!visibleCount) return;
-    p.x+=218;
-    if (browsing) return;
-    if (page==4) {
-        if (NSPointInRect(p,NSMakeRect(250,91,542,96))) [self send:@"mode" value:[NSNumber numberWithInt:(p.x-250)/184]];
-        if (NSPointInRect(p,NSMakeRect(414,260,368,42))) [self send:@"accent" value:[colors objectAtIndex:(int)(p.x-414)/46]];
-    }
 }
 @end
 
@@ -1607,18 +1994,22 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 @end
 @implementation SettingsApp
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
-    NSRect r=NSMakeRect(0,0,825,550);
+    NSRect r=NSMakeRect(0,0,872,640);
     NSWindow *window=[[SettingsWindow alloc] initWithContentRect:r
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
-    [window setContentMinSize:NSMakeSize(825,300)];
+    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,300)];
     [window setTitle:@"System Settings"];
     SettingsView *settings=[[[SettingsView alloc] initWithFrame:r] autorelease];
-    [window setContentView:[[[LMViewport alloc] initWithSurface:settings
-        minimum:NSMakeSize(825,300) limit:0] autorelease]];
+    [window setContentView:settings]; [window setDelegate:settings];
+    // GNUstep inserts a second application menu if the first title differs from the process name.
+    NSMenu *menu=LMUtilityMenu([[NSProcessInfo processInfo] processName],@"Navigate",YES);
+    [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"System Settings"];
+    [[menu addItemWithTitle:@"Search Settings" action:@selector(search) keyEquivalent:@"f"] setTarget:settings];
+    [[menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@""] setTarget:settings];
     [window center]; [window makeKeyAndOrderFront:nil];
 }
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { return YES; }
+
 @end
 
 int main(void) {
