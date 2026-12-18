@@ -572,6 +572,7 @@ static LMAppearance applicationAppearance(void) {
 - (BOOL)lumenSelectableDocument;
 - (NSMenu *)lumenTextMenuForEvent:(NSEvent *)event;
 - (NSMenu *)lumenContextMenuForEvent:(NSEvent *)event;
+- (NSMenu *)lumenDocumentMenuForEvent:(NSEvent *)event;
 - (NSRect)lumenContextMenuAnchor;
 @end
 
@@ -995,6 +996,7 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
 // orientation. The editor remains first responder for the whole cascade.
 @interface LMTextMenu : NSView {
     NSTextView *editor;
+    NSResponder *originalFocus;
     LMTextMenuPane *pending;
     NSInteger pendingRow;
     NSPoint lastPoint;
@@ -1003,6 +1005,7 @@ static const NSTimeInterval LMMenuHover = LMTimeSubmenuHover/1000.0,
     BOOL wasTracking;
 }
 - (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event;
+- (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event documentMenu:(NSMenu *)documentMenu;
 - (BOOL)consume:(NSEvent *)event;
 @end
 
@@ -1014,6 +1017,7 @@ static LMTextMenu *activeTextMenu;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [prefix release];
     [editor release];
+    [originalFocus release];
     [super dealloc];
 }
 - (void)cancelHover {
@@ -1060,15 +1064,19 @@ static LMTextMenu *activeTextMenu;
     return pane;
 }
 - (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event {
+    [self open:commands editor:view event:event documentMenu:nil];
+}
+- (void)open:(NSArray *)commands editor:(NSTextView *)view event:(NSEvent *)event documentMenu:(NSMenu *)documentMenu {
     BOOL context = [view respondsToSelector:@selector(lumenContextMenuForEvent:)];
-    NSMenu *menu = nil;
-    if (!commands) {
+    NSMenu *menu = documentMenu;
+    if (!commands && !menu) {
         menu = context ? [view lumenContextMenuForEvent:event] : [view lumenTextMenuForEvent:event];
         if (![menu numberOfItems]) return;
     }
     NSWindow *window = [view window];
     NSView *host = [window contentView];
     editor = [view retain];
+    originalFocus = [[window firstResponder] retain];
     [self setFrame:[host bounds]];
     [host addSubview:self];
     activeTextMenu = self;
@@ -1104,7 +1112,7 @@ static LMTextMenu *activeTextMenu;
 - (void)revealHover:(id)sender {
     LMTextMenuPane *pane = pending;
     if (!pane) return;
-    if ([[self window] firstResponder] != editor) { [self dismiss:nil]; return; }
+    if ([[self window] firstResponder] != originalFocus) { [self dismiss:nil]; return; }
     [self trimAfter:pane];
     [pane highlight:pendingRow reveal:NO];
     [self expand:pane keyboard:NO];
@@ -1182,7 +1190,7 @@ static LMTextMenu *activeTextMenu;
     return YES;
 }
 - (BOOL)consume:(NSEvent *)event {
-    if ([editor window] != [self window] || [[self window] firstResponder] != editor) {
+    if ([editor window] != [self window] || [[self window] firstResponder] != originalFocus) {
         [self dismiss:nil]; return NO;
     }
     NSEventType type = [event type];
@@ -1226,6 +1234,15 @@ static BOOL textMenu(NSWindow *window, NSEvent *event) {
     NSView *content = [window contentView];
     NSPoint point = [[content superview] convertPoint:[event locationInWindow] fromView:nil];
     NSView *hit = [event type] == NSKeyDown ? (id)[window firstResponder] : [content hitTest:point];
+    // The caption is a drag surface. Keep the caret in the document while
+    // its menu borrows input, and fall through for ordinary header clicks.
+    if ([event type] == NSRightMouseDown && [hit respondsToSelector:@selector(lumenDocumentMenuForEvent:)]) {
+        NSMenu *menu = [(id)hit lumenDocumentMenuForEvent:event];
+        if (![menu numberOfItems]) return NO;
+        LMTextMenu *popup = [[[LMTextMenu alloc] initWithFrame:NSZeroRect] autorelease];
+        [popup open:nil editor:(id)hit event:event documentMenu:menu];
+        return YES;
+    }
     NSTextView *editor = nil;
     BOOL entering = NO;
     if ([hit respondsToSelector:@selector(lumenContextMenuForEvent:)]) {

@@ -1,6 +1,13 @@
 <?xml version="1.0"?>
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 <openbox_menu>
+  <menu id="root-menu">
+    <item label="Desktop &amp; Dock…"><action name="Execute" command="/usr/lib/lumenstep/show-apps --settings desktop"/></item>
+    <item label="Appearance…"><action name="Execute" command="/usr/lib/lumenstep/show-apps --settings appearance"/></item>
+    <item label="Displays…"><action name="Execute" command="/usr/lib/lumenstep/show-apps --settings displays"/></item>
+    <separator/>
+    <item label="System Settings…"><action name="Execute" command="/usr/lib/lumenstep/show-apps --settings"/></item>
+  </menu>
   <menu id="client-menu">
     <item label="Minimize"><action name="Iconify"/></item>
     <item label="Maximize / Restore"><action name="ToggleMaximize"/></item>
@@ -14,6 +21,5 @@
     <item label="Always on Top"><action name="ToggleAlwaysOnTop"/></item>
     <separator/>
     <item label="Close"><action name="Close"/></item>
-    <item label="Force Quit"><action name="ForceQuit"/></item>
   </menu>
 </openbox_menu>

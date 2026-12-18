@@ -94,9 +94,7 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
         ? MAX(LMSpace9, LMSpace5 + 10 * [F(@"%lu", (unsigned long)[tab->doc->buffer lineCount]) length]) : 0;
     CGFloat top = LMHeaderClass() ? LMSizeHeader : 0;
     BOOL multiple = [tabs count] > 1;
-    [strip setHidden:!multiple];
-    [strip setFrame:NSMakeRect(0,top,w,multiple ? LMSpace8 : 0)];
-    top += NSHeight([strip frame]);
+    top += LMLayoutHeaderStrip(surface,strip,multiple,top,LMSpace8,LETabMinimum+LETabTools);
     [toolbar setHidden:![self showsMarkdownControls]];
     [toolbar setFrame:NSMakeRect(0,top,w,[toolbar isHidden] ? 0 : LMSizeTouchTarget)];
     top += NSHeight([toolbar frame]);

@@ -101,7 +101,8 @@ static NSDictionary *Payload(LEBuffer *buffer) {
         [comparison setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
         [surface addSubview:comparison];
         [window makeFirstResponder:nil];
-        for (NSView *view in List(strip,toolbar,scroll,findClip,gutter,overview,status)) [view setHidden:YES];
+        LMLayoutHeaderStrip(surface,strip,NO,0,0,0);
+        for (NSView *view in List(toolbar,scroll,findClip,gutter,overview,status)) [view setHidden:YES];
     }
     [comparison configureTitle:[tab title] current:Contents(tab->doc->buffer) versions:entries target:self];
     [comparison focusSelection];

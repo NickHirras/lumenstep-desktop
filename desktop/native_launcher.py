@@ -110,15 +110,13 @@ class NativeLauncher:
         self.search = None
         self.context = dict(key=key, output=output, context=context,
                             offset=message.get('offset', 0), bottom=message.get('bottom', 80))
-        if 'owner' in message:
-            self.context.update(owner=message['owner'], x=message['x'], y=message['y'], bottom=8)
         self.refresh_menu(show=True)
 
     def refresh_menu(self, show=False):
         if not self.context:
             return
         ctx = self.context
-        items = self.apps.menu_items(ctx['key'], ctx['context'], self.overflow.get(ctx['output'], ()), ctx.get('owner'))
+        items = self.apps.menu_items(ctx['key'], ctx['context'], self.overflow.get(ctx['output'], ()))
         if not items:
             self.close_menu()
             self.layers.send('launcherHide')

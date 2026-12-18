@@ -135,6 +135,13 @@
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
   </windowRules>
-  <mouse><default/></mouse>
+  <mouse>
+    <default/>
+    <context name="Root">
+      <mousebind button="Left" action="Press"><action name="None"/></mousebind>
+      <mousebind button="Middle" action="Press"><action name="None"/></mousebind>
+      <mousebind button="Right" action="Press"><action name="ShowMenu" menu="root-menu"/></mousebind>
+    </context>
+  </mouse>
   <desktops number="1"/>
 </labwc_config>

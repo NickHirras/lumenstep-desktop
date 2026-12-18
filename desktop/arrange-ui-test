@@ -52,7 +52,27 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
         DISPLAY=:72 orca --debug-file=/out/orca-debug --disable=speech,braille --no-setup >/out/orca.log 2>&1 &
         reader=$!
     fi
+    # Primary wallpaper clicks are silent. Secondary opens settings shortcuts.
+    click 100 200
+    shot wallpaper
+    echo rdown >&3
+    sleep .1
+    echo rup >&3
+    shot desktop-menu
+    wtype -k Down -s 100 -k Return
+    expect_active LumenSettings
+    shot desktop-settings
+    grep -Fxq "Desktop & Dock" /out/settings-page
+    wtype -M ctrl -k w -m ctrl
+    sleep .4
     native_launch GWorkspace
+    point 301 204
+    echo rdown >&3
+    sleep .1
+    echo rup >&3
+    shot immediate
+    wtype -k Escape
+    sleep .3
     # The hover surface must not steal Maximize or Restore.
     point 301 204
     shot hover-start
@@ -131,9 +151,12 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     sleep .6
     shot calendar-restore
     if [[ -z ${LUMEN_SHELL_UI:-} ]]; then
-        click 23 17
-        click 100 155
+        wtype -M logo -k F10 -m logo -s 480 -k End -s 120 -k Up -s 120 -k Return -s 650
         grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
+        # Free both halves before placing Qt. The previous pair owns them.
+        wlrctl toplevel close app_id:GWorkspace
+        wlrctl toplevel close app_id:LumenEditor
+        sleep .6
         env -u DISPLAY QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=gtk3 featherpad /tmp/FieldNotes.md >/out/featherpad.log 2>&1 &
         expect_active featherpad
         sleep .5
@@ -169,7 +192,14 @@ if os.getenv('LUMEN_NATIVE'):
     pixels = Image.open('/out/pair.png').convert('RGB')
     def underline(left):
         return sum(b-r > 100 for r, g, b in pixels.crop((left,75,left+30,82)).getdata())
-    assert underline(80) == 0 and underline(880) >= 30
+    assert underline(80) == underline(880) == 0
+    def chroma(x):
+        r, g, b = pixels.getpixel((x,42))
+        return b-r
+    assert chroma(900) > chroma(100)
+    def sample(name):
+        return Image.open('/out/'+name+'.png').convert('RGB').getpixel((240,218))
+    assert sample('wallpaper') != sample('desktop-menu')
     original, small, restored = [windows('calendar-'+n)['SimpleAgenda'] for n in ('start','shrink','restore')]
     assert small['x']+small['width'] <= 1067 and small['y']+small['height'] <= 667, small
     assert all(original[k] == restored[k] for k in ('x','y','width','height'))

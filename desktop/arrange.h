@@ -1035,6 +1035,17 @@ tile_pointer(struct server *s, struct view *v, bool maximize, int button)
 	}
 	if (hover_id && (!maximize || !v || v->lumen_id != hover_id || button)) dismiss();
 	if (s->seat.pressed.surface || s->seat.pressed.view) return false;
+	/* Secondary press pins the chooser. It must survive leaving the button
+	 * and must not leak a release to a client or open the window menu. */
+	if (button == BTN_RIGHT && maximize && v && lumen_switcher.client_fd >= 0
+			&& output_is_usable(v->output)) {
+		desktop_focus_view(v, true);
+		anchor_x = x;
+		anchor_y = y;
+		palette(v, v->output, PALETTE);
+		suppressed = v->lumen_id;
+		return true;
+	}
 	if (!button && maximize && v && !suppressed && !hover_id && lumen_switcher.client_fd >= 0) {
 		anchor_x = x;
 		anchor_y = y;

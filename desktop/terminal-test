@@ -107,31 +107,31 @@ gio mime x-scheme-handler/https test-browser.desktop
 url='https://example.org/docs?one=1&two=2#section'
 wtype -d 15 "clear; echo '($url).'" -k Return
 sleep .5
-click 120 153
+click 120 105
 test ! -e /tmp/opened-links
 wtype -M ctrl -s 1200 -m ctrl &
 modifier=$!
 sleep .3
-click 120 153
+click 120 105
 wait "$modifier"
 test "$(cat /tmp/opened-links)" = "$url"
 wtype -d 15 'echo "Default browser received:"; cat /tmp/opened-links' -k Return
 sleep .4
 grim /out/terminal-link.png
 # Drag from d through o, then extend to s while keeping the original anchor.
-point 184 153
+point 184 105
 echo down >&3
 sleep .1
-point 192 153
+point 192 105
 echo up >&3
 sleep .2
 grim /out/terminal-selection-before.png
 wtype -M shift -s 2000 -m shift &
 modifier=$!
 sleep .3
-click 208 153
+click 208 105
 wait "$modifier"
-point 650 153
+point 650 105
 grim /out/terminal-selection-after.png
 wtype -M ctrl -M shift -k c -m shift -m ctrl
 sleep .3

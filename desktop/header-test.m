@@ -37,12 +37,14 @@ static void check(BOOL legacy, BOOL rtl) {
     assert(NSHeight([bar frame]) == (legacy ? 59 : LMSizeHeader));
     NSButton *mini = (NSButton *)[bar hitTest:NSMakePoint(rtl ? 296 : 24, 24)];
     NSButton *zoom = (NSButton *)[bar hitTest:NSMakePoint(rtl ? 264 : 56, 24)];
-    LMHeaderButton *title = (LMHeaderButton *)[bar hitTest:NSMakePoint(rtl ? 230 : 90, 24)];
+    assert([bar hitTest:NSMakePoint(rtl ? 230 : 90, 24)] == bar);
+    LMHeaderCaption *title = [[bar subviews] objectAtIndex:0];
+    assert([title isKindOfClass:[LMHeaderCaption class]] && ![title isSelectable]);
     NSButton *close = (NSButton *)[bar hitTest:NSMakePoint(legacy ? 162 : rtl ? 24 : 296, 24)];
     assert([[mini title] isEqual:@"Minimize"] && [mini isEnabled]);
     assert([[zoom title] isEqual:@"Maximize"] && ![zoom isEnabled]);
     assert([[close title] isEqual:@"Close"] && [close acceptsFirstMouse:nil]);
-    assert([[title title] isEqual:(legacy ? @"Files" : name)]);
+    assert([[title toolTip] isEqual:(legacy ? @"Files" : name)]);
     assert([bar hitTest:NSMakePoint(rtl ? 90 : 230, 24)] == (legacy ? nil : bar));
     if (!legacy) {
         assert(NSEqualRects([close frame], NSMakeRect(rtl ? 8 : 280, 8, 32, 32)));
@@ -50,7 +52,18 @@ static void check(BOOL legacy, BOOL rtl) {
         [win setRepresentedFilename:@"/sample/Letter.rtf"];
         [win setDocumentEdited:YES];
         [win update];
-        assert([[title title] isEqual:@"Letter.rtf"]);
+        assert([[title stringValue] isEqual:@"Letter.rtf"]);
+        assert([[title accessibilityLabel] isEqual:@"Letter.rtf (Modified)"]);
+        NSView *tabs = [[[NSView alloc] initWithFrame:NSZeroRect] autorelease];
+        [view addSubview:tabs];
+        assert(LMLayoutHeaderStrip(view,tabs,YES,48,40,128) == 0);
+        assert([title isHidden] && NSEqualRects([tabs frame],NSMakeRect(rtl ? 88 : 80,4,152,40)));
+        assert([view hitTest:NSMakePoint(rtl ? 65 : 255,24)] == bar);
+        assert(LMLayoutHeaderStrip(view,tabs,YES,48,40,160) == 40);
+        assert(![title isHidden] && NSMinY([tabs frame]) == 48);
+        assert([[title toolTip] isEqual:name]);
+        assert(LMLayoutHeaderStrip(view,tabs,YES,48,56,128) == 56);
+        assert(!LMLayoutHeaderStrip(view,tabs,NO,48,40,128) && [tabs isHidden]);
         assert([[title accessibilityLabel] isEqual:@"Letter.rtf (Modified)"]);
         [view setFrameSize:NSMakeSize(540, 240)];
         assert(NSMinY([bar frame]) == 0 && NSWidth([bar frame]) == 540);

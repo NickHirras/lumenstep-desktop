@@ -23,8 +23,16 @@ static BOOL activeHeader(NSWindow *window) {
     return [window isKeyWindow] && (keyboardWindow < 0 || keyboardWindow == [window windowNumber]);
 }
 
-enum { Minimize, Maximize, Title, Close, ButtonCount };
-enum { ChevronWidth = LMSpace4 };
+enum { Minimize, Maximize, Close, ButtonCount };
+
+// Static text for assistive clients. Pointer gestures belong to the header.
+@interface LMHeaderCaption : NSTextField
+@end
+@implementation LMHeaderCaption
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+- (BOOL)acceptsFirstResponder { return NO; }
+- (NSString *)accessibilityLabel { return [self toolTip]; }
+@end
 
 @interface LMHeaderButton : NSButton {
     NSTrackingRectTag tracking;
@@ -35,12 +43,16 @@ enum { ChevronWidth = LMSpace4 };
 
 @interface LumenHeader : NSView {
     LMHeaderButton *buttons[ButtonCount];
-    NSString *name;
+    LMHeaderCaption *caption;
+    NSString *name, *title;
+    LMMotion focus;
+    NSTimeInterval requested;
+    BOOL initialized;
     NSMenu *commands;
     CGFloat legacyMenuX;
-    BOOL moving, maximized, modified, rtl;
+    BOOL moving, maximized, modified, rtl, separateStrip;
 }
-- (BOOL)rightToLeft;
+
 - (void)layoutButtons;
 - (void)activate:(LMHeaderButton *)button;
 - (void)showMenu:(NSEvent *)event;
@@ -83,14 +95,12 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
     [path setLineCapStyle:NSRoundLineCapStyle];
     [path setLineJoinStyle:NSRoundLineJoinStyle];
     CGFloat x = center.x - LMSizeIcon/2, y = center.y - LMSizeIcon/2;
-    if (kind == Minimize || kind == Title) {
+    if (kind == Minimize) {
         [path moveToPoint:NSMakePoint(x+5, y+7)];
         [path lineToPoint:NSMakePoint(x+10, y+12)];
         [path lineToPoint:NSMakePoint(x+15, y+7)];
-        if (kind == Minimize) {
-            [path moveToPoint:NSMakePoint(x+4, y+16)];
-            [path lineToPoint:NSMakePoint(x+16, y+16)];
-        }
+        [path moveToPoint:NSMakePoint(x+4, y+16)];
+        [path lineToPoint:NSMakePoint(x+16, y+16)];
     } else if (kind == Maximize) {
         [path moveToPoint:NSMakePoint(x+(restore ? 9 : 4), y+(restore ? 4 : 9))];
         [path lineToPoint:NSMakePoint(x+(restore ? 9 : 4), y+(restore ? 9 : 4))];
@@ -191,25 +201,6 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
     }
     [color setStroke];
     NSPoint center = NSMakePoint(NSMidX(r), NSMidY(r));
-    if (kind == Title) {
-        BOOL rtl = [(LumenHeader *)[self superview] rightToLeft];
-        BOOL modified = [[self window] isDocumentEdited];
-        CGFloat dot = modified ? LMSpace3 : 0;
-        NSDictionary *style = titleStyle(color);
-        NSString *label = fitTitle([self title], NSWidth(r)-ChevronWidth-dot, style);
-        NSSize size = [label sizeWithAttributes:style];
-        CGFloat x = rtl ? NSWidth(r)-dot-size.width : dot;
-        if (modified) {
-            [color setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(rtl ? NSWidth(r)-8 : 2, center.y-3, 6, 6)] fill];
-        }
-        [label drawAtPoint:NSMakePoint(x, floor(center.y-size.height/2)) withAttributes:style];
-        if (active) {
-            [LMColorAccent() setFill];
-            NSRectFill(NSMakeRect(x, NSHeight(r)-LMSpace1, ceil(size.width), LMStrokeFocus));
-        }
-        center.x = rtl ? ChevronWidth/2 : NSWidth(r)-ChevronWidth/2;
-    }
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform *transform = [NSAffineTransform transform];
     [transform translateXBy:center.x yBy:center.y];
@@ -258,8 +249,18 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
         [window setMenu:nil];
     }
     [surface addSubview:bar positioned:NSWindowBelow relativeTo:nil];
-    NSString *labels[] = {@"Minimize", @"Maximize", bar->name, @"Close"};
-    NSUInteger masks[] = {NSMiniaturizableWindowMask, NSResizableWindowMask, 0, NSClosableWindowMask};
+    LMHeaderCaption *label = [[[LMHeaderCaption alloc] initWithFrame:NSZeroRect] autorelease];
+    bar->caption = label;
+    [label setEditable:NO];
+    [label setSelectable:NO];
+    [label setBezeled:NO];
+    [label setBordered:NO];
+    [label setDrawsBackground:NO];
+    [label setFont:LMFont(LMTypeActionSize,YES)];
+    [surface setNeedsDisplay:YES];
+    [bar addSubview:label];
+    NSString *labels[] = {@"Minimize", @"Maximize", @"Close"};
+    NSUInteger masks[] = {NSMiniaturizableWindowMask, NSResizableWindowMask, NSClosableWindowMask};
     for (NSInteger i = 0; i < ButtonCount; i++) {
         LMHeaderButton *b = [[[LMHeaderButton alloc] initWithFrame:NSZeroRect] autorelease];
         bar->buttons[i] = b;
@@ -286,6 +287,7 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [name release];
+    [title release];
     [commands release];
     [super dealloc];
 }
@@ -294,11 +296,12 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     [self layoutButtons];
 }
-- (BOOL)rightToLeft { return rtl; }
+
 - (NSString *)displayTitle {
+    if (separateStrip) return name;
     if (!legacyMenuX && [[self window] respondsToSelector:@selector(lumenDocumentTitle)]) {
-        NSString *title = [[self window] performSelector:@selector(lumenDocumentTitle)];
-        if ([title length]) return title;
+        NSString *object = [[self window] lumenDocumentTitle];
+        if ([object length]) return object;
     }
     // GNUstep initializes representedFilename to the literal "Window".
     NSString *file = [[self window] representedFilename];
@@ -314,22 +317,31 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
     CGFloat start = inset + 2*side + LMSpace2, close = end-side;
     rtl = !legacyMenuX && [[self superview] userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
     maximized = [win screen] && NSWidth([win frame]) >= NSWidth([[win screen] frame])-2;
-    modified = [win isDocumentEdited];
-    NSString *title = [self displayTitle];
+    modified = !separateStrip && [win isDocumentEdited];
+    NSString *current = [self displayTitle];
+    if (![title isEqual:current]) {
+        [title release];
+        title = [current copy];
+    }
     NSString *sizeAction = maximized ? @"Restore" : @"Maximize";
     if (![[buttons[Maximize] title] isEqual:sizeAction]) {
         [buttons[Maximize] setTitle:sizeAction];
         [buttons[Maximize] setToolTip:sizeAction];
     }
-    if (![[buttons[Title] title] isEqual:title]) [buttons[Title] setTitle:title];
     NSString *help = modified ? [title stringByAppendingString:@" (Modified)"] : title;
-    if (![[buttons[Title] toolTip] isEqual:help]) [buttons[Title] setToolTip:help];
-    CGFloat desired = ceil([title sizeWithAttributes:titleStyle(LMColorInk())].width) + ChevronWidth
-        + (modified ? LMSpace3 : 0);
-    CGFloat available = close-start-(legacyMenuX ? LMSpace2 : LMSpace4 + LMSizeDragMin);
-    CGFloat label = MAX(0, MIN(MAX(side, desired), available));
+    if (![[caption toolTip] isEqual:help]) [caption setToolTip:help];
+    CGFloat dot = modified ? LMSpace3 : 0;
+    CGFloat available = MAX(0,close-start-dot-(legacyMenuX ? LMSpace2 : LMSizeDragMin));
+    NSDictionary *style = titleStyle(LMColorInk());
+    NSString *label = fitTitle(title,MAX(0,available-LMSpace2),style);
+    CGFloat length = MIN(available,ceil([label sizeWithAttributes:style].width)+LMSpace2);
+    if (![[caption stringValue] isEqual:label]) [caption setStringValue:label];
+    [caption setTextColor:activeHeader(win) ? LMColorInk() : LMRawColor(LMPaletteCurrent().mutedStrong)];
+    CGFloat textHeight = ceil([@"Ag" sizeWithAttributes:style].height);
+    [caption setFrame:NSMakeRect(rtl ? width-start-dot-length : start+dot,
+        floor((NSHeight([self bounds])-textHeight)/2),length,textHeight+LMSpace1)];
     NSRect frames[] = {NSMakeRect(inset, y, side, side), NSMakeRect(inset+side, y, side, side),
-        NSMakeRect(start, y, label, side), NSMakeRect(close, y, side, side)};
+        NSMakeRect(close, y, side, side)};
     for (NSInteger i = 0; i < ButtonCount; i++) {
         if (rtl) frames[i].origin.x = width - NSMaxX(frames[i]);
         [buttons[i] setFrame:frames[i]];
@@ -346,7 +358,7 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
 }
 - (void)update:(NSNotification *)note {
     NSWindow *win = [self window];
-    if (modified != [win isDocumentEdited] || ![[buttons[Title] title] isEqual:[self displayTitle]])
+    if (modified != (!separateStrip && [win isDocumentEdited]) || ![title isEqual:[self displayTitle]])
         [self layoutButtons];
 }
 - (NSRect)target:(LMHeaderButton *)button {
@@ -371,11 +383,28 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
     return hit;
 }
 - (void)drawRect:(NSRect)dirty {
-    if (!legacyMenuX) {
-        [LMColorHeaderBg() setFill];
-        NSRectFill([self bounds]);
-        [LMColorBorder() setFill];
-        NSRectFill(NSMakeRect(0, LMSizeHeader-LMStrokeRule, NSWidth([self bounds]), LMStrokeRule));
+    BOOL active = activeHeader([self window]);
+    if (!initialized || focus.destination != active) {
+        LMMotionStart(&focus,active,LMMotionWindowFocus,!initialized || LMReducedMotion());
+        initialized = YES;
+    }
+    if (LMMotionTick(&focus)) LMRequestFrame(self,&requested);
+    LMPalette p = LMPaletteCurrent();
+    NSRect bounds = [self bounds];
+    if (legacyMenuX) {
+        // Preserve the app's sidebar/toolbar division underneath.
+        [[LMColorAccent() colorWithAlphaComponent:focus.value*LMOpacityHeaderTint] setFill];
+        NSRectFillUsingOperation(bounds, NSCompositeSourceOver);
+    } else {
+        [LMRawColor(LMMixHex(p.headerBg,p.accent,focus.value*LMOpacityHeaderTint)) setFill];
+        NSRectFill(bounds);
+    }
+    [LMRawColor(LMMixHex(p.border,p.accent,focus.value*LMOpacityHeaderEdge)) setFill];
+    NSRectFill(NSMakeRect(0, NSHeight(bounds)-LMStrokeRule, NSWidth(bounds), LMStrokeRule));
+    if (modified && ![caption isHidden]) {
+        CGFloat x = rtl ? NSMaxX([caption frame])+3 : NSMinX([caption frame])-9;
+        [[caption textColor] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x,NSMidY(bounds)-3,6,6)] fill];
     }
     if (!activeHeader([self window])) return;
     for (NSInteger i = 0; i < ButtonCount; i++) {
@@ -419,13 +448,23 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
     XSendEvent(display, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &e);
     XCloseDisplay(display);
 }
+- (void)setHeaderStripVisible:(BOOL)visible integrated:(BOOL)integrated {
+    BOOL separate = visible && !integrated;
+    if ([caption isHidden] == integrated && separateStrip == separate) return;
+    separateStrip = separate;
+    [caption setHidden:integrated];
+    [self layoutButtons];
+}
+- (NSMenu *)lumenDocumentMenuForEvent:(NSEvent *)event {
+    NSWindow *win = [self window];
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (!separateStrip && ![caption isHidden] && NSPointInRect(p,[caption frame]) &&
+        [win respondsToSelector:@selector(lumenDocumentMenu)]) return [win lumenDocumentMenu];
+    return nil;
+}
 - (void)showMenu:(NSEvent *)event {
     if ([GSCurrentServer() respondsToSelector:@selector(showWindowMenu:atPoint:)]) {
-        NSRect title = [buttons[Title] frame];
-        NSPoint anchor = NSMakePoint(NSMinX(title), NSHeight([self bounds]));
-        NSPoint point = event.type == NSRightMouseDown ? event.locationInWindow
-            : [self convertPoint:anchor toView:nil];
-        [GSCurrentServer() showWindowMenu:(int)[[self window] windowNumber] atPoint:point];
+        [GSCurrentServer() showWindowMenu:(int)[[self window] windowNumber] atPoint:event.locationInWindow];
     }
     else [NSTask launchedTaskWithLaunchPath:@"/usr/bin/wtype"
         arguments:[NSArray arrayWithObjects:@"-k", @"F13", nil]];
@@ -453,7 +492,6 @@ static void glyph(NSInteger kind, BOOL restore, NSPoint center) {
             else [win miniaturize:self];
             break;
         case Maximize: [self requestMove:NO]; break;
-        case Title: [self showMenu:[NSApp currentEvent]]; break;
     }
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {

@@ -16,6 +16,7 @@ The compositor owns the work area, hit testing during a window move, constraints
 | Drag a header to an edge | Within 8 logical units of the left, right or bottom edge, preview that half. At the top, preview maximize. Release to commit. |
 | Drag to a corner | The 32 × 32 corner takes priority over either edge. Preview the corresponding quarter. |
 | Hold at the top during a move | After 180 ms reveal the palette below the panel. Keep maximize armed until the pointer enters the palette. Drag into a cell and release to place. |
+| Secondary-click a LumenStep Maximize or Restore control | Open the palette immediately for that window. Consume the click without resizing. Escape cancels. |
 | Hover over a LumenStep Maximize or Restore control | After 350 ms reveal the palette next to the button. Keep the button clickable throughout. Clicking still toggles maximize. |
 | Super+Z or Alt+Space → Arrange Windows… | Open the palette for the focused window. Super+Z again cancels. Provide both routes even for client-decorated windows. |
 

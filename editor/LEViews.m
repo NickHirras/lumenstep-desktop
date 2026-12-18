@@ -71,7 +71,11 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
     pressed = nil;
     if (!item || ![panel->owner->tabs containsObject:item] || [LMReview activeIn:[self window]]) return;
     NSPoint point = [panel convertPoint:end fromView:nil];
-    if (!NSPointInRect(point,[panel bounds])) return;
+    if (!NSPointInRect(point,[panel bounds])) {
+        if (fabs(end.y-start.y) > LMSizeHeader && [panel->owner->tabs count] > 1)
+            [panel->owner openWindowFor:item beside:NO];
+        return;
+    }
     if (fabs(end.x-start.x) < LMSpace2) {
         [panel->owner activate:item];
         return;
@@ -87,6 +91,10 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
 @end
 
 @implementation LEPanel
+- (NSView *)hitTest:(NSPoint)point {
+    NSView *hit = [super hitTest:point];
+    return owner && self == owner->strip ? LMHeaderStripHit(self,hit) : hit;
+}
 - (BOOL)isFlipped { return YES; }
 - (void)dealloc {
     [buttons release];
@@ -158,8 +166,9 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
 - (void)tabs:(CGFloat)w {
     LEEditor *c = owner;
     NSUInteger n = [c->tabs count], index = [c->tabs indexOfObject:c->tab];
-    NSUInteger capacity = MAX(1, floor((w-96)/160));
-    CGFloat width = MIN(240,floor((w-96)/MIN(n,capacity))), x = LMSpace2;
+    CGFloat tools = LETabTools;
+    NSUInteger capacity = MAX(1, floor((w-tools)/LETabMinimum));
+    CGFloat width = MIN(240,floor((w-tools)/MIN(n,capacity))), x = LMSpace1;
     if (index < c->firstTab) c->firstTab = index;
     if (index >= c->firstTab+capacity) c->firstTab = index-capacity+1;
     c->firstTab = MIN(c->firstTab,n-MIN(n,capacity));
@@ -178,8 +187,9 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
         [b setToolTip:F(@"Close %@",title)];
         if (item == c->tab) selected = NSMakeRect(x,0,width,0);
     }
-    [self add:@"New Tab" label:@"+" x:x+4 y:4 width:36 on:NO];
-    [self add:@"All Tabs" label:@"⌄" x:w-44 y:4 width:36 on:NO];
+    [self add:@"New Tab" label:@"+" x:x y:LMSpace1 width:LMSizeTarget on:NO];
+    if (n > capacity)
+        [self add:@"All Tabs" label:@"⌄" x:x+LMSizeTarget+LMSpace1 y:LMSpace1 width:LMSizeTarget on:NO];
     [self mark:selected index:index];
 }
 - (void)formatting:(CGFloat)w {
@@ -336,6 +346,7 @@ static void Label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned color
         [self numbers];
         return;
     }
+    if (self == owner->strip && NSMinY([self frame]) < LMSizeHeader && LMHeaderClass()) return;
     Fill([self bounds],p.headerBg,0);
     if (self == owner->surface) return;
     Fill(NSMakeRect(0,self == owner->status ? 0 : NSHeight([self bounds])-1,NSWidth([self bounds]),1),p.border,0);

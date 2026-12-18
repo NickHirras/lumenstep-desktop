@@ -447,9 +447,9 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     NSRect b = [surface bounds];
     CGFloat w = NSWidth(b), h = NSHeight(b);
     CGFloat y = LMSizeHeader, bar = ltBarHeight();
-    [tabStrip setFrame:NSMakeRect(0,y,w,bar)];
+    CGFloat minimum = 5*ltControl() + 5*LMSpace2;
+    y += LMLayoutHeaderStrip(surface,tabStrip,YES,y,bar,minimum);
     [tabStrip refresh];
-    y += bar;
     [findBar setHidden:!findVisible];
     if (findVisible) {
         CGFloat height = bar + (w < LMLayoutDetailMin*ltScale() ? ceil(LMTypeBodyHeight*ltScale()) : 0);

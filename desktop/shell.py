@@ -12,6 +12,7 @@ from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, Gio, GLib
 from app_logs import open_log
 from art import wallpaper
 import backgrounds
+import cairo
 from concurrent.futures import ThreadPoolExecutor
 from menus import GlobalMenu
 from settings import Settings, NM, SEAT
@@ -191,6 +192,8 @@ class MonitorView:
         self.wall.connect('draw', self.paint)
         if not desktop.layers:
             self.wall.show_all()
+            # Let labwc handle the background consistently with the native shell.
+            self.wall.input_shape_combine_region(cairo.Region())
         self.panel = surface('panel', Layer.Layer.TOP, [edge.LEFT,edge.TOP,edge.RIGHT])
         Layer.set_monitor(self.panel, monitor)
         Layer.auto_exclusive_zone_enable(self.panel)

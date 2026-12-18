@@ -112,6 +112,8 @@ headerbar, toolbar, .toolbar, .inline-toolbar, menubar, statusbar, .sidebar {{
   background-image: none; background-color: {colors['sidebar_bg']};
   color: @theme_fg_color; border-color: @borders; box-shadow: none;
 }}
+headerbar {{ background-color: mix({colors["sidebar_bg"]}, @theme_selected_bg_color, 0.07); }}
+headerbar:backdrop {{ background-color: {colors["sidebar_bg"]}; }}
 scrolledwindow.frame, frame > border, .frame {{ border-color: @borders; border-radius: 7px; }}
 treeview.view, .view, list, textview text, entry {{
   background-color: @theme_base_color; color: @theme_text_color; border-color: @borders;

@@ -32,6 +32,22 @@
 }
 @end
 @implementation LEWindow
+- (NSMenu *)lumenDocumentMenu {
+    LEEditor *editor = [self delegate];
+    if (!editor || !editor->tab || editor->comparison || [LMReview activeIn:self]) return nil;
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Document"] autorelease];
+    for (NSString *name in List(@"Save As…", @"Save a Copy…", @"Version History", @"Open Beside")) {
+        id item = [menu addItemWithTitle:name action:@selector(documentAction:) keyEquivalent:@""];
+        [item setTarget:self];
+        [item setRepresentedObject:editor->tab];
+    }
+    return menu;
+}
+- (void)documentAction:(id)sender {
+    LEEditor *editor = [self delegate];
+    if (editor && editor->tab == [sender representedObject] && !editor->comparison && ![LMReview activeIn:self])
+        [editor command:[sender title]];
+}
 - (NSString *)lumenDocumentTitle {
     LEEditor *editor = [self delegate];
     return editor && editor->tab ? [editor titleForTab:editor->tab] : nil;

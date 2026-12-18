@@ -143,7 +143,32 @@ wlrctl toplevel list state:active | grep Fieldwork
 wtype -M ctrl -k w -m ctrl
 finish
 defaults write LumenEditor EditorWindow '{width = 960; height = 670;}'
+# A tab belongs to its document. Dragging it clear of the header detaches
+# the existing view, and closing it leaves the original window intact.
 launch /tmp/Shoreline.md
+wtype -M ctrl -k t -m ctrl -s 400
+echo "717 213" >&3
+sleep .12
+echo down >&3
+sleep .1
+echo "717 239" >&3
+sleep .1
+echo "717 354" >&3
+sleep .12
+echo up >&3
+sleep .65
+test "$(wlrctl toplevel list | grep -c '^LumenEditor:')" = 2
+wlrctl toplevel list state:active | grep Untitled
+wtype -M ctrl -k w -m ctrl -s 500
+test "$(wlrctl toplevel list | grep -c '^LumenEditor:')" = 1
+wlrctl toplevel list state:active | grep Shoreline
+click 430 213
+echo rdown >&3
+sleep .1
+echo rup >&3
+sleep .2
+grim -g '320,189 960x670' document-menu.png
+wtype -k Escape -s 300
 grim -g '320,189 960x670' document.png
 wtype -k F6 -s 250 -k Return -s 300
 grim -g "320,189 960x670" jump.png
@@ -167,11 +192,11 @@ launch -LumenApplicationAppearance Dark -LumenReducedMotion YES
 wtype -M ctrl -k Tab -m ctrl -s 380
 wlrctl toplevel list state:active | grep Shoreline
 grim -g '320,189 960x670' dark.png
-click 1230 298
+click 1230 258
 grim -g '320,189 960x670' source.png
 grep -q 'sourceView = <\*BY>' "$state/Session.plist" || sleep 1
 grep -q 'sourceView = <\*BY>' "$state/Session.plist"
-click 1140 298
+click 1140 258
 wtype -k F10 -s 450 -M ctrl -k h -m ctrl -s 120 'the' -s 400
 grim -g '100,100 320x560' compact.png
 click 330 254

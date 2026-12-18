@@ -10,12 +10,11 @@
  void layers_init(struct server *server);
 --- a/include/osd.h
 +++ b/include/osd.h
-@@ -69,6 +69,8 @@
+@@ -69,6 +69,7 @@
  /* Private IPC bridge to the LumenStep shell window switcher */
  void lumen_switcher_init(struct server *server);
  void lumen_switcher_finish(struct server *server);
 +void lumen_switcher_publish_windows(struct server *server);
-+bool lumen_title_menu(struct view *view, int x, int y);
  
  /* Notify OSD about a destroying view */
  void osd_on_view_destroy(struct view *view);
@@ -31,11 +30,10 @@
  		 * We are not mixing the gamma state with
 --- a/src/osd.c
 +++ b/src/osd.c
-@@ -30,6 +30,12 @@
+@@ -30,6 +30,11 @@
  #include "theme.h"
  #include "view.h"
  #include "workspaces.h"
-+#include "menu/menu.h"
 +#include "session-lock.h"
 +#if HAVE_XWAYLAND
 +#include <wlr/xwayland.h>
@@ -44,7 +42,7 @@
  
  #define OSD_ITEM_HEIGHT (20)
  #define OSD_ITEM_WIDTH (600)
-@@ -98,11 +101,15 @@
+@@ -98,11 +103,15 @@
  	}
  }
  
@@ -60,17 +58,16 @@
  
  	if (!osd_state->cycle_view) {
  		/* OSD not active, no need for clean up */
-@@ -228,6 +235,9 @@
+@@ -228,6 +237,8 @@
  	int client_fd;
  	struct wl_event_source *listen_source;
  	struct wl_event_source *client_source;
 +	struct wl_event_source *publish_idle;
 +	char *last_windows_json;
-+	uint64_t title_owner;
  	char socket_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
  	char rx_buf[256];
  	size_t rx_len;
-@@ -239,6 +248,10 @@
+@@ -239,6 +250,10 @@
  static void
  lumen_switcher_drop_client(void)
  {
@@ -81,13 +78,12 @@
  	if (lumen_switcher.client_source) {
  		wl_event_source_remove(lumen_switcher.client_source);
  		lumen_switcher.client_source = NULL;
-@@ -247,8 +260,27 @@
+@@ -247,8 +262,26 @@
  		close(lumen_switcher.client_fd);
  		lumen_switcher.client_fd = -1;
  	}
 +	free(lumen_switcher.last_windows_json);
 +	lumen_switcher.last_windows_json = NULL;
-+	lumen_switcher.title_owner = 0;
  	lumen_switcher.rx_len = 0;
  }
 +
@@ -109,7 +105,7 @@
  
  static void
  lumen_buf_add_json_str(struct buf *b, const char *s)
-@@ -336,8 +367,11 @@
+@@ -336,8 +369,11 @@
  		if (idx > 0) {
  			buf_add_char(&b, ',');
  		}
@@ -122,7 +118,7 @@
  		buf_add(&b, ",\"title\":");
  		lumen_buf_add_json_str(&b, view_get_string_prop(v, "title"));
  		buf_add_fmt(&b, ",\"minimized\":%s,\"maximized\":%s,\"focused\":%s,\"unresponsive\":%s}",
-@@ -355,6 +389,103 @@
+@@ -355,6 +391,84 @@
  	return ok;
  }
  
@@ -184,25 +180,6 @@
 +	buf_reset(&b);
 +}
 +
-+/* Only intercept the native focused group advertised by the shell. The
-+ * client receives no window data and the standard menu remains available
-+ * when the service is absent or the group has just one window. */
-+bool
-+lumen_title_menu(struct view *v, int x, int y)
-+{
-+	if (v->server->active_view != v || !v->lumen_id || lumen_switcher.title_owner != v->lumen_id
-+			|| !v->output || !v->output->scene_output || v->server->session_lock_manager->locked) {
-+		return false;
-+	}
-+	struct buf b = BUF_INIT;
-+	buf_add_fmt(&b, "{\"type\":\"title_menu\",\"id\":%llu,\"x\":%d,\"y\":%d}\n",
-+		(unsigned long long)v->lumen_id, v->current.x + x - v->output->scene_output->x,
-+		v->current.y + y - v->output->scene_output->y);
-+	bool sent = lumen_switcher_send_raw(b.data, (size_t)b.len);
-+	buf_reset(&b);
-+	return sent;
-+}
-+
 +static void
 +lumen_switcher_idle_publish(void *data)
 +{
@@ -226,7 +203,7 @@
  static void
  lumen_switcher_send_hide(void)
  {
-@@ -440,9 +543,64 @@
+@@ -440,9 +554,52 @@
  	osd_update(server);
  }
  
@@ -254,18 +231,6 @@
 +		lumen_switcher.last_windows_json = NULL;
 +		lumen_switcher_publish_windows(server);
 +		return;
-+	} else if (sscanf(line, "title_owner %llu", &view_id) == 1) {
-+		lumen_switcher.title_owner = view_id;
-+		return;
-+	} else if (sscanf(line, "client_menu %llu", &view_id) == 1) {
-+		struct view *v = lumen_switcher_find_view_by_id(server, view_id);
-+		struct menu *menu = menu_get_by_id(server, "client-menu");
-+		if (v && menu && !server->session_lock_manager->locked
-+				&& server->input_mode == LAB_INPUT_STATE_PASSTHROUGH) {
-+			menu->triggered_by_view = v;
-+			menu_open_root(menu, server->seat.cursor->x, server->seat.cursor->y);
-+		}
-+		return;
 +	} else if (sscanf(line, "focus_view %llu", &view_id) == 1) {
 +		struct view *v = lumen_switcher_find_view_by_id(server, (uint64_t)view_id);
 +		if (v) {
@@ -291,7 +256,7 @@
  	if (server->input_mode != LAB_INPUT_STATE_WINDOW_SWITCHER) {
  		return;
  	}
-@@ -543,6 +689,7 @@
+@@ -543,6 +700,7 @@
  		server->wl_event_loop, cfd,
  		WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR,
  		lumen_switcher_client_event, server);
@@ -299,23 +264,3 @@
  	return 0;
  }
  
---- a/src/xdg.c
-+++ b/src/xdg.c
-@@ -11,5 +11,6 @@
- #include "menu/menu.h"
- #include "node.h"
-+#include "osd.h"
- #include "snap-constraints.h"
- #include "view.h"
- #include "view-impl-common.h"
-@@ -440,6 +441,10 @@
- 		listener, xdg_toplevel_view, request_show_window_menu);
- 	struct server *server = xdg_toplevel_view->base.server;
-+	struct wlr_xdg_toplevel_show_window_menu_event *event = data;
-+	if (lumen_title_menu(&xdg_toplevel_view->base, event->x, event->y)) {
-+		return;
-+	}
- 
- 	struct menu *menu = menu_get_by_id(server, "client-menu");
- 	assert(menu);
- 	menu->triggered_by_view = &xdg_toplevel_view->base;

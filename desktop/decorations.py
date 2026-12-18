@@ -56,10 +56,10 @@ def build(dark=False):
     if dark:
         with (directory / 'themerc').open('a') as stream:
             stream.write("""
-window.active.title.bg.color: #1f242e
+window.active.title.bg.color: #252e3f
 window.active.label.text.color: #e8edf6
-window.active.border.color: #384255
-window.inactive.title.bg.color: #1b202a
+window.active.border.color: #4c6180
+window.inactive.title.bg.color: #1f242e
 window.inactive.label.text.color: #b8c5db
 window.inactive.border.color: #30384a
 menu.border.color: #505b70

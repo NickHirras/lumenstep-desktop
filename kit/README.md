@@ -62,6 +62,20 @@ The [installer](install-headers) lists the public files in `lumenstep-kit-dev`. 
 
 Use `LMLogicalRect(bounds, frame, rtl)` to mirror a leading-edge layout within a pane. Pass both rectangles in the same coordinate space. Use the resulting frame for drawing, hit testing and accessibility. Keep directional text and images upright.
 
+## Window headers
+
+Attach `[LMHeaderClass() attachTo:surface title:name]` once, then lay out a horizontal tab strip from the surface's layout method. The header owns the first 48 units. Keep the strip above the header in view order. Pass a minimum that fits usable tab controls at the current text scale. Include the call on the transition back to one document.
+
+```objc
+CGFloat top = LMSizeHeader;
+top += LMLayoutHeaderStrip(surface, strip, documents.count > 1, top, LMSpace8, 4*LMSizeTarget);
+// Lay out content starting at top.
+```
+
+The return value is additional height below the header. The strip fits between the size controls and 48 units of clear drag space before Close. When it cannot fit, it moves intact to its own row and the caption shows the app name supplied at attachment. Use `LMHeaderStripFrame` for measurement. In a strip’s `hitTest:`, return `LMHeaderStripHit(self, [super hitTest:point])` so dragging unused space moves the window. Use `LMBarMark` for the selected tab. Leave focus tint to the header. Keep the window title updated for the shell.
+
+A document window can supply `-lumenDocumentTitle` and `-lumenDocumentMenu`. Return a freshly validated NSMenu with the same targets and actions as File, or nil for the normal window menu. See [Editor](../editor/LEWindow.m) and [Preview](../preview/LPViews.m).
+
 ## Numeric values
 
 Import `LumenValue.inc` once. `LMValueSlider` accepts keyboard focus, exposes its bounds, value and increment to AT-SPI and routes changes to the same target as a drag. Set a tooltip for the accessible name. The arrow keys step by one unit. Override `lumenAccessibilityStep` for a different interval. Home and End reach the limits. Windows that dispatch navigation before AppKit can call `adjustForKey:` and pass unhandled keys on.

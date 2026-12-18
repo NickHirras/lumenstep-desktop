@@ -61,7 +61,7 @@
  	int bg_width = menu->size.width
  		- 2 * theme->menu_border_width;
 -	wlr_scene_rect_create(tree, bg_width, theme->menu_item_height, bg_color);
-+	if (menu->id && !strcmp(menu->id, "client-menu")) {
++	if (menu->id && (!strcmp(menu->id, "client-menu") || !strcmp(menu->id, "root-menu"))) {
 +		/* Preserve full row hit targets, including the transparent inset. */
 +		float clear[4] = {0};
 +		wlr_scene_rect_create(tree, bg_width, theme->menu_item_height, clear);
@@ -85,7 +85,7 @@
  	/* Item background nodes */
  	wlr_scene_rect_create(menuitem->normal_tree, bg_width, bg_height,
 -		theme->menu_items_bg_color);
-+		menu->id && !strcmp(menu->id, "client-menu")
++		menu->id && (!strcmp(menu->id, "client-menu") || !strcmp(menu->id, "root-menu"))
 +			? (float[4]){0} : theme->menu_items_bg_color);
  
  	/* Draw separator line */
@@ -94,7 +94,7 @@
  	}
  	menu->size.height = item_y + theme->menu_border_width;
  
-+	if (menu->id && !strcmp(menu->id, "client-menu")) {
++	if (menu->id && (!strcmp(menu->id, "client-menu") || !strcmp(menu->id, "root-menu"))) {
 +		struct lab_data_buffer *frame = lumen_frame(menu->size.width,
 +			menu->size.height, 9, theme->menu_items_bg_color, theme->menu_border_color);
 +		if (frame) {

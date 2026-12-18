@@ -86,6 +86,9 @@ static LTTool *ltTool(NSView *host, id owner, SEL action, NSString *name, NSStri
 @end
 
 @implementation LTTabStripView
+- (NSView *)hitTest:(NSPoint)point {
+    return LMHeaderStripHit(self,[super hitTest:point]);
+}
 - (id)initWithFrame:(NSRect)frame controller:(LTWindowController *)ctrl {
     if (!(self = [super initWithFrame:frame])) return nil;
     controller = ctrl;
@@ -104,8 +107,9 @@ static LTTool *ltTool(NSView *host, id owner, SEL action, NSString *name, NSStri
 }
 - (void)dealloc { [buttons release]; [filter release]; [super dealloc]; }
 - (BOOL)isFlipped { return YES; }
-- (BOOL)isOpaque { return YES; }
+- (BOOL)isOpaque { return NSMinY([self frame]) >= LMSizeHeader; }
 - (void)drawRect:(NSRect)region {
+    if (![self isOpaque]) return;
     [LMRawColor(LMPaletteCurrent().sidebarBg) set];
     NSRectFill(region);
 }

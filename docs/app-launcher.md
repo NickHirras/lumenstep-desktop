@@ -10,7 +10,7 @@ The grid at the left of the dock opens the same view.
 - With **Dodge windows** enabled, move the pointer to the bottom edge to reveal the dock. It stays visible while you use a dock menu. Choose an item, press Esc or click outside to close the menu and resume normal hiding.
 - Drag a pinned icon along the dock. Neighbors slide aside as the icon crosses each slot. Reverse direction midway and they glide back from their current positions. Turning off GTK animations also disables this motion in the AppKit shell. Release to save the new order or press Esc to cancel. All Apps and System Settings stay fixed. For keyboard reordering, select a pinned app in All Apps and press Ctrl+Shift+← or Ctrl+Shift+→.
 - Press **Super+F9** to focus the Dock. Left and Right move between apps. Home and End reach All Apps and System Settings. Press Enter to open, Up or Shift+F10 for actions, and Esc to cancel. The keyboard also reveals a hidden Dock.
-- A line under an app means it has open windows. The active app has a longer line. The number counts multiple windows, including minimized ones. Selecting the app opens a list in creation order. A check marks the active window. Pick a name to restore that window alone. For native apps with several windows, click the window title or look in the app’s Window menu for the same names.
+- A line under an app means it has open windows. The active app has a longer line. The number counts multiple windows, including minimized ones. Selecting the app opens a list in creation order. A check marks the active window. Pick a name to restore that window alone. For native apps with several windows, look in the app’s Window menu for the same names.
 - Running apps without a pin appear after the divider. On narrow screens, **More Apps** lists the remaining apps and windows before System Settings. The default Dock reserves 72 logical units. Dodge reserves none.
 
 The first layout uses installed favorites. Changes are saved as an ordered list of desktop file IDs in
@@ -40,8 +40,8 @@ Running indicators and transient dock icons track live compositor windows indepe
 The compositor publishes live IDs, parent IDs and output names over the existing private switcher socket.
 The shell groups these by desktop ID, attaches dialogs to their owner and resolves duplicate titles by output or by a session ordinal.
 Selection sends the live ID back to the compositor. Closing a window cannot redirect its action to a sibling.
-The shell adds rows to the displayed native Window menu and handles title requests for multiwindow groups.
-Clients never receive the list. Single-window titles and disconnected sessions retain the compositor menu.
+The shell adds the same named rows to the displayed native Window menu.
+Clients never receive the list. Drag the title to move. Use Alt+Space for the compositor menu.
 
 Each app package installs its own `org.lumenstep.*.desktop` under `/usr/share/applications`, an SVG
 in the hicolor icon theme, and an executable in `/usr/lib/lumenstep/launch`. The entries also appear

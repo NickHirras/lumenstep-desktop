@@ -1675,9 +1675,25 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 }
 @end
 
+@interface LPTabScrollView : LMScrollView
+@end
+@implementation LPTabScrollView
+- (NSView *)hitTest:(NSPoint)point {
+    return LMHeaderStripHit(self,[super hitTest:point]);
+}
+@end
+
 @interface LPWindow : LMDocumentWindow
 @end
 @implementation LPWindow
+- (NSMenu *)lumenDocumentMenu {
+    if (![[self representedFilename] isAbsolutePath] || [LMReview activeIn:self]) return nil;
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Document"] autorelease];
+    [[menu addItemWithTitle:@"Save a Copy…" action:@selector(saveCopyAction:) keyEquivalent:@""] setTarget:[self delegate]];
+    [[menu addItemWithTitle:@"Export…" action:@selector(exportDocumentPanel:) keyEquivalent:@""] setTarget:[self delegate]];
+    [[menu addItemWithTitle:@"File Information" action:@selector(toggleInspector:) keyEquivalent:@""] setTarget:[self delegate]];
+    return menu;
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) &&
         [(LPWindowController *)[self delegate] handleKey:event]) return YES;
@@ -1903,7 +1919,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 
     surface = [[[LPSurfaceView alloc] initWithFrame:frame controller:self] autorelease];
     [window setContentView:surface];
-    tabStrip = [[[LMScrollView alloc] initWithFrame:NSMakeRect(0,0,320,40)] autorelease];
+    tabStrip = [[[LPTabScrollView alloc] initWithFrame:NSMakeRect(0,0,320,40)] autorelease];
     [tabStrip setBorderType:NSNoBorder];
     [tabStrip setDrawsBackground:NO];
     [tabStrip setDocumentView:[[[LMPage alloc] initWithFrame:[tabStrip bounds]] autorelease]];
@@ -2227,7 +2243,8 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     [searchField setHidden:!showSearch];
     [searchPrevBtn setHidden:!showSearch];
     [searchNextBtn setHidden:!showSearch];
-    y = kHeaderH + ([tabs count]>1 ? LMSizePanel+LMSpace1 : 0);
+    [self layoutTabs];
+    y = kHeaderH + tabRowHeight;
     if (showSearch) {
         CGFloat right = inlineFind ? w-8 : w-150;
         CGFloat top = inlineFind ? y+8 : LMSizeHeader+8;
@@ -2349,7 +2366,6 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     BOOL hasDoc = (document != nil);
     BOOL isPDF = (document && [document kind] == LPDocumentKindPDF);
     [surface setNeedsDisplay:YES];
-    [self layoutTabs];
     [window setDocumentEdited:[document isDirty]];
     [fitBtn setActiveState:fitting && !fitToWidth];
     [toolMark setFrame:[surface bounds]];

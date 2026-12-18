@@ -729,7 +729,8 @@ static inline void LMLabel(NSString *s, CGFloat x, CGFloat y, CGFloat width,
 
 // Loaded in LumenStep sessions. Standalone builds need no X11 headers.
 @interface NSView (LMDesktopHeader)
-// Reserve the full LMSizeHeader row above the app's own controls.
+// Reserve LMSizeHeader once. The runtime header owns window gestures.
+- (void)setHeaderStripVisible:(BOOL)visible integrated:(BOOL)integrated;
 + (void)attachTo:(NSView *)surface title:(NSString *)title;
 + (void)attachTo:(NSView *)surface title:(NSString *)title menuX:(CGFloat)x;
 @end
@@ -739,4 +740,53 @@ static inline Class LMHeaderClass(void) {
     if (!header && getenv("LUMEN_DESKTOP"))
         header = [[NSBundle bundleWithPath:(getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/opt/LumenHeader.bundle" : @"/opt/LumenHeader.bundle")] principalClass];
     return header;
+}
+
+// The window owns its identity and optional, non-destructive document actions.
+@interface NSWindow (LMHeaderDocument)
+- (NSString *)lumenDocumentTitle;
+- (NSMenu *)lumenDocumentMenu;
+@end
+
+// Keep an uninterrupted drag target between app controls and window Close.
+// A strip that cannot fit at its intrinsic height/width uses its ordinary row.
+static inline NSRect LMHeaderStripFrame(CGFloat width, CGFloat height, CGFloat minimum, BOOL rtl) {
+    CGFloat leading = LMSizeHeaderInset + 2*LMSizeTarget + LMSpace2;
+    CGFloat trailing = LMSizeHeaderInset + LMSizeTarget + LMSizeDragMin;
+    CGFloat available = width - leading - trailing;
+    if (height > LMSizeHeader || available < minimum) return NSZeroRect;
+    return NSMakeRect(rtl ? trailing : leading, floor((LMSizeHeader-height)/2), available, height);
+}
+
+// An integrated strip should only claim its controls. Unused space belongs
+// to the header below, including the blank part of a scrolling tab list.
+static inline NSView *LMHeaderStripHit(NSView *strip, NSView *hit) {
+    if (!hit || NSMinY([strip frame]) >= LMSizeHeader || !LMHeaderClass()) return hit;
+    if (hit == strip) return nil;
+    if ([strip isKindOfClass:[NSScrollView class]]) {
+        NSScrollView *scroll = (NSScrollView *)strip;
+        if (hit == [scroll contentView] || hit == [scroll documentView]) return nil;
+    }
+    return hit;
+}
+
+// Call on layout, including when hiding tabs. Preserve standalone and older
+// runtime layouts. Returns the height consumed BELOW the window header.
+static inline CGFloat LMLayoutHeaderStrip(NSView *surface, NSView *strip, BOOL visible,
+                                           CGFloat y, CGFloat height, CGFloat minimum) {
+    CGFloat width = NSWidth([surface bounds]);
+    NSRect frame = NSZeroRect;
+    for (NSView *view in [surface subviews]) {
+        if (![view respondsToSelector:@selector(setHeaderStripVisible:integrated:)]) continue;
+        if (visible)
+            frame = LMHeaderStripFrame(width,height,minimum,
+                [surface userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft);
+        [view setHeaderStripVisible:visible integrated:!NSIsEmptyRect(frame)];
+        break;
+    }
+    [strip setHidden:!visible];
+    if (!visible) return 0;
+    BOOL separate = NSIsEmptyRect(frame);
+    [strip setFrame:separate ? NSMakeRect(0,y,width,height) : frame];
+    return separate ? height : 0;
 }

@@ -5,10 +5,10 @@ window.titlebar.padding.height: 8
 window.button.width: 32
 window.button.height: 32
 window.button.spacing: 0
-window.active.title.bg.color: #f6f8fc
+window.active.title.bg.color: #e6eefb
 window.active.label.text.color: #202b43
-window.active.border.color: #cdd2dd
-window.inactive.title.bg.color: #eff1f5
+window.active.border.color: #a1b9df
+window.inactive.title.bg.color: #f6f8fc
 window.inactive.label.text.color: #45526a
 window.inactive.border.color: #d2d6de
 window.label.text.justify: left

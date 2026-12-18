@@ -16,6 +16,16 @@ case "${1:-}" in
     '') touch "$out/show-apps" ;;
     focus-dock) touch "$out/focus-dock" ;;
     --notifications) touch "$out/show-notifications" ;;
-    --settings) touch "$out/show-settings" ;;
+    --settings)
+        case "${2:-}" in
+            ''|desktop|appearance|displays) ;;
+            *) exit 2 ;;
+        esac
+        # Publish complete requests, including an explicitly empty destination.
+        tmp=$(mktemp "$out/.settings.XXXXXX") || exit 1
+        printf '%s\n' "${2:-}" >"$tmp" && mv -f "$tmp" "$out/show-settings" || {
+            rm -f "$tmp"
+            exit 1
+        } ;;
     *) exit 2 ;;
 esac

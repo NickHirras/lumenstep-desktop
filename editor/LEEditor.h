@@ -12,6 +12,7 @@
 #import "../kit/LumenVersions.h"
 #import "../kit/LumenComparison.h"
 #import "../kit/LumenTransition.h"
+enum { LETabMinimum = 160, LETabTools = 2*LMSizeTarget + 3*LMSpace1 };
 @class LEEditor;
 @interface LEWindow : LMDocumentWindow
 @end

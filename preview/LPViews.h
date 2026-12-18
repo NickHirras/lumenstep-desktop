@@ -202,6 +202,8 @@ typedef enum {
     NSMutableArray *tabs, *additionalFiles;
     LPPreviewTab *activeTab;
     NSScrollView *tabStrip;
+    LMBarMark *tabMark;
+    CGFloat tabRowHeight;
     NSMutableArray *pendingOpen;
     NSUInteger currentPage;
     CGFloat zoomScale;

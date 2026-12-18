@@ -56,10 +56,6 @@
     if (context) {
         x = MIN(NSWidth(bounds)-w-10, MAX(10, x+number(state, @"offset")));
         y = MAX(6, NSHeight(bounds)-number(state, @"bottom")-h);
-        if ([state objectForKey:@"owner"]) {
-            x = MAX(8, MIN(number(state, @"x"), NSWidth(bounds)-w-8));
-            y = MAX(8, MIN(number(state, @"y"), NSHeight(bounds)-h-8));
-        }
     }
     return NSMakeRect(x,y,w,h);
 }
@@ -369,7 +365,7 @@
         id output = [message objectForKey:@"output"];
         LauncherView *view = [[LauncherView alloc] initForLauncher:self menu:menu];
         window = [[LayerWindow alloc] initOn:output == [NSNull null] ? nil : output view:view
-            role:menu ? ([message objectForKey:@"owner"] ? @"lumenstep-title-menu" : @"lumenstep-dock-menu") : @"lumenstep-launcher"
+            role:menu ? @"lumenstep-dock-menu" : @"lumenstep-launcher"
             layer:Overlay anchors:AllEdges zone:-1 bottom:0];
         [window setAcceptsMouseMovedEvents:YES];
         [window setKeyboardActive:YES];

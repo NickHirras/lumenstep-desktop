@@ -2,16 +2,15 @@
 // Each inactive tab retains its own document, history, draft writer and view.
 // Only the selected tab lends its writer and lock to the controller.
 - (CGFloat)additionalBarHeight {
-    return ([tabs count]>1 ? LMSizePanel+LMSpace1 : 0) +
+    return tabRowHeight +
         (finding && NSWidth([surface bounds])<1010 ? LMSizeHeader : 0);
 }
 
 - (void)layoutTabs {
-    [tabStrip setHidden:[tabs count]<2];
+    tabRowHeight = LMLayoutHeaderStrip(surface,tabStrip,[tabs count]>1,kHeaderH,LMSpace8,4*LMSizeTarget);
     if ([tabs count]<2) return;
-    CGFloat w = NSWidth([surface bounds]);
-    [tabStrip setFrame:NSMakeRect(0,kHeaderH,w,LMSizePanel+LMSpace1)];
-    CGFloat width = MIN(264,MAX(176,floor(w/[tabs count])));
+    CGFloat w = [tabStrip contentSize].width;
+    CGFloat width = MIN(w,MIN(264,MAX(176,floor(w/[tabs count]))));
     NSView *bar = [tabStrip documentView];
     [bar setFrameSize:NSMakeSize(MAX(w,width*[tabs count]),LMSizePanel+LMSpace1)];
     CGFloat x=0;
@@ -27,6 +26,13 @@
         if (on) selected = NSMakeRect(x,0,width,LMSizePanel+LMSpace1);
         x+=width;
     }
+    if (!tabMark) {
+        tabMark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
+        [bar addSubview:tabMark];
+    }
+    BOOL animate = NSEqualRects([bar bounds],[tabMark frame]);
+    [tabMark setFrame:[bar bounds]];
+    [tabMark selectRect:selected color:LMPaletteCurrent().accentText animated:animate];
     [bar scrollRectToVisible:selected];
 }
 

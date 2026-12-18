@@ -405,9 +405,6 @@ class Launcher:
         )
         self.names.update(self._windows_by_key)
         new_running = self._windows_by_key
-        owner = next((win['id'] for key, windows in new_running.items() if key in self.native
-                      and len(windows) > 1 for win in windows if win.get('focused')), 0)
-        self.desktop.switcher.send_command(f'title_owner {owner}')
         if self.desktop.layers and old_running != new_running:
             self.desktop.layers.panel.changed()
         if self.menu:
@@ -719,25 +716,7 @@ class Launcher:
         key = next((k for k, app in self.native.items() if app == name), None)
         return self.window_items(key) if key else []
 
-    def title_menu(self, message):
-        owner = message['id']
-        for key, windows in self._windows_by_key.items():
-            win = next((w for w in windows if w['id'] == owner), None)
-            if not win or key not in self.native:
-                continue
-            output = win.get('output')
-            monitor = self.desktop.monitor_for_output(output) or self.target()
-            if monitor not in self.desktop.views:
-                break
-            anchor = dict(owner=owner, x=message['x'], y=message['y'])
-            if self.desktop.layers:
-                self.desktop.layers.launcher.menu(key, dict(output=output, **anchor), False)
-            else:
-                self.popup(self.desktop.views[monitor], key, False, anchor)
-            return
-        self.desktop.switcher.send_command(f'client_menu {owner}')
-
-    def menu_items(self, key, context=True, overflow=(), owner=None):
+    def menu_items(self, key, context=True, overflow=()):
         if key == MORE:
             choices = []
             for hidden in overflow:
@@ -749,15 +728,6 @@ class Launcher:
                     choices.append((hidden, self.title(hidden), lambda k=hidden: self.activate_app(k)))
             return choices
         choices = self.window_items(key)
-        if owner:
-            if not any(w['id'] == owner for w in self._windows_by_key.get(key, ())):
-                return []
-            choices.extend([
-                ('minimize', 'Minimize', lambda: self.desktop.switcher.minimize_view(owner)),
-                ('commands', 'Window Actions…', lambda: self.desktop.switcher.send_command(f'client_menu {owner}')),
-                ('close', 'Close Window', lambda: self.desktop.switcher.close_view(owner)),
-            ])
-            return choices
         if not context:
             return choices
         app = self.catalog.apps.get(key)
@@ -810,16 +780,16 @@ class Launcher:
             rows.select_row(first)
             first.grab_focus()
 
-    def popup(self, view, key, context=True, title=None):
+    def popup(self, view, key, context=True):
         self.close_menu()
         anchor = view.buttons.get(key) or view.buttons.get(MORE) or view.buttons[GRID]
         bounds = view.monitor.get_geometry()
-        menu = self.menu = self.surface('title-menu' if title else 'dock-menu', Layer.Layer.OVERLAY, [
+        menu = self.menu = self.surface('dock-menu', Layer.Layer.OVERLAY, [
             Layer.Edge.TOP, Layer.Edge.BOTTOM, Layer.Edge.LEFT, Layer.Edge.RIGHT])
         Layer.set_monitor(menu, view.monitor)
         Layer.set_exclusive_zone(menu, -1)
         Layer.set_keyboard_mode(menu, Layer.KeyboardMode.EXCLUSIVE)
-        menu.request = key, context, view.overflow, title and title['owner']
+        menu.request = key, context, view.overflow
         bottom = view.dock.get_allocated_height()+16
         menu.width = min(360, bounds.width-24)
         menu.limit = max(48, bounds.height-bottom-48)
@@ -828,12 +798,6 @@ class Launcher:
         menu.card = Gtk.ScrolledWindow(halign=Gtk.Align.START, valign=Gtk.Align.END,
                                       margin_bottom=bottom, margin_start=max(12, min(
                                           center-menu.width//2, bounds.width-menu.width-12)))
-        if title:
-            top = max(8, min(title['y'], bounds.height-min(menu.limit, len(self.menu_items(*menu.request))*36+12)-8))
-            menu.card.set_valign(Gtk.Align.START)
-            menu.card.set_margin_bottom(0)
-            menu.card.set_margin_top(top)
-            menu.card.set_margin_start(max(8, min(title['x'], bounds.width-menu.width-8)))
         menu.card.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         menu.card.set_name('dock-menu')
         menu.rows = Gtk.ListBox()
