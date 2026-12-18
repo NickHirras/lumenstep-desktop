@@ -7,6 +7,7 @@ import subprocess
 import time
 
 import shell
+from session_exit import blocked_window
 from session_restore import STATE, app_layout
 
 phase = os.environ['PHASE']
@@ -131,6 +132,33 @@ elif phase == 'save':
         desktop.open(name)
         wait(1)
         if name == 'Terminal':
+            # A PTY job can start between the two logout checks without
+            # creating a window or editing any AppKit text.
+            # A new pane is not ready until tmux supplies its shell PID.
+            wait(3, lambda: any(w['app_id'] == 'LumenTerminal' for w in desktop.switcher.live_windows))
+            terminal = snapshot()['LumenTerminal']
+            prepared = {}
+            def idle_terminal():
+                blocker, participants = blocked_window([terminal])
+                if blocker or terminal['pid'] not in participants:
+                    return False
+                prepared.update(participants)
+                return True
+            wait(3, idle_terminal)
+            keys('-d', '12', 'sleep 60', '-k', 'Return')
+            wait(3, lambda: blocked_window([terminal], prepared)[0] == terminal)
+            assert blocked_window([terminal])[0] == terminal
+            desktop.logout()
+            wait(.5)
+            keys('-k', 'Tab', '-s', '150', '-k', 'Return')
+            wait(3, lambda: desktop.leaving.review)
+            assert desktop.leaving.review['id'] == terminal['id'] and not STATE.exists()
+            wait(.3)
+            subprocess.run(['grim', '/out/terminal-blocked.png'], check=True)
+            keys('-k', 'Tab', '-s', '150', '-k', 'Return')
+            assert not desktop.leaving.pending and snapshot()['LumenTerminal']['focused']
+            keys('-M', 'ctrl', '-k', 'c', '-m', 'ctrl')
+            wait(3, idle_terminal)
             keys('-d', '15', 'cd Documents', '-k', 'Return')
             keys('-M', 'ctrl', '-M', 'shift', '-k', 't', '-m', 'shift', '-m', 'ctrl')
             keys('-M', 'ctrl', '-M', 'shift', '-k', 'd', '-m', 'shift', '-m', 'ctrl')
@@ -164,6 +192,7 @@ elif phase == 'save':
     shell.Gtk.main()
     assert desktop.leaving.revisions, 'No native session participants replied'
     assert before['LumenEditor']['pid'] in desktop.leaving.revisions
+    assert before['LumenTerminal']['pid'] in desktop.leaving.revisions
     state = json.loads(STATE.read_text())
 
     assert len(state['windows']) == 3 and len(state['terminal'][0]['tabs']) == 2

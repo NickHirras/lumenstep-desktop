@@ -31,7 +31,7 @@ for app in SimpleAgenda AddressManager LumenCamera LumenActivity; do
         SimpleAgenda) button=688; x=180; crop=190x310+111+180;;
         AddressManager) button=744; x=808; crop=360x310+640+180;;
         LumenCamera) title=Camera; x=931; crop=225x260+791+190;;
-        LumenActivity) title='Activity Monitor'; x=931; crop=235x34+765+361;;
+        LumenActivity) title='Activity Monitor'; x=240; crop=175x140+120+285;;
     esac
     if [[ $app == Lumen* ]]; then
         echo "$title" >/out/.launch
@@ -48,6 +48,11 @@ for app in SimpleAgenda AddressManager LumenCamera LumenActivity; do
     sleep .8
     wtype -k F10
     sleep .55
+    if [[ $app == LumenActivity ]]; then
+        # Freeze the process list so a sample refresh cannot masquerade as scrolling.
+        wtype -M ctrl -k 2 -m ctrl -s 200 -M ctrl -k p -m ctrl
+        sleep .35
+    fi
     echo "$x 431" >&3; sleep .25
     grim "/out/$app.png"
     for i in {1..26}; do echo scroll-down >&3; sleep .03; done

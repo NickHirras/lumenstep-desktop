@@ -68,17 +68,20 @@ grim /out/native-terminal.png
 wlrctl toplevel maximize app_id:LumenTerminal
 sleep .6
 grim /out/native-terminal-max.png
-# The 980x660 floating window is centered in the headless seat's work area.
-# Compare edge pixels with the same surface just inside the 12px arc.
+# The 980×660 window is centered in the usable area. Locate its top from
+# the header fill, excluding the shadow and allowing different Dock heights.
 python3 - <<'PYTEST'
 from PIL import Image
 
 floating = Image.open('/out/native-terminal.png')
 maximized = Image.open('/out/native-terminal-max.png')
-for x, step in ((310, 16), (1289, -16)):
-    for y in (161, 820):
+left = (floating.width - 980) // 2
+fill = maximized.getpixel((16, 36))
+top = next(y for y in range(100, 250) if floating.getpixel((left+16, y)) == fill)
+for x, step in ((left, 16), (left+979, -16)):
+    for y in (top, top+659):
         assert floating.getpixel((x, y)) != floating.getpixel((x+step, y)), (x, y)
-    assert floating.getpixel((x, 173)) == floating.getpixel((x+step, 173)), x
+    assert floating.getpixel((x, top+12)) == floating.getpixel((x+step, top+12)), x
 for x, step in ((0, 16), (1599, -16)):
     assert maximized.getpixel((x, 36)) == maximized.getpixel((x+step, 36)), x
 PYTEST
@@ -115,18 +118,17 @@ test "$(cat /tmp/opened-links)" = "$url"
 wtype -d 15 'echo "Default browser received:"; cat /tmp/opened-links' -k Return
 sleep .4
 grim /out/terminal-link.png
-# Select "oc" in "docs", then adjust both ends after releasing the mouse.
-point 192 153
+# Drag from d through o, then extend to s while keeping the original anchor.
+point 184 153
 echo down >&3
 sleep .1
-point 200 153
+point 192 153
 echo up >&3
 sleep .2
 grim /out/terminal-selection-before.png
 wtype -M shift -s 2000 -m shift &
 modifier=$!
 sleep .3
-click 184 153
 click 208 153
 wait "$modifier"
 point 650 153
