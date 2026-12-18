@@ -22,9 +22,9 @@ from session_exit import SessionExit
 from switcher import WindowSwitcher
 from arrangements import PaletteWindow
 from tray import Tray
+from notification_ui import Notifications
 from unresponsive import UnresponsiveOverlay
 from media_keys import MediaKeys
-from notifications import Notifications
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -85,6 +85,7 @@ _STYLE_DATA = b"""
 window {background: transparent;}
 #bar {background: rgba(17,28,64,.82);padding: 0 14px;}
 #bar button > label, #bar > label {color: white; font: 13px Inter;}
+#bar button#notifications {padding:0;}
 #bar #logo > label {font-weight: bold; font-size: 15px;}
 #bar button, #dock button {border: none; box-shadow: none; background: transparent;
    padding: 0 10px; min-height: 0; min-width: 0; border-radius: 7px; text-shadow:none;}
@@ -209,11 +210,11 @@ class MonitorView:
         bar.pack_start(button, False, False, 0)
         self.commands = Gtk.Box()
         self.commands.system_button = button
-        bar.pack_start(self.commands,True,True,3)
+        bar.pack_start(self.commands,False,False,3)
+        desktop.notifications.attach(self, bar)
         self.clock = Gtk.Label()
         bar.connect('size-allocate', fit_panel)
         bar.pack_end(self.clock,False,False,7)
-        desktop.notifications.attach(self, bar)
         if not desktop.layers:
             desktop.global_menu.attach(self.commands)
         desktop.settings.attach(bar)
@@ -321,15 +322,12 @@ class Desktop:
         compact.load_from_data(b"""
             #display-number {color:white; background:rgba(14,29,58,.91); border-radius:18px;
                              min-width:130px; padding:15px 24px 23px; font-size:15px;}
-            #notifications-history {background: @theme_bg_color; color: @theme_fg_color; border: 1px solid @borders;}
-            #bar button#notifications {padding:0;min-width:32px;}
             #bar.compact {padding:0 5px;}
             #bar.compact menubar > menuitem {padding:0 5px; min-width:0;}
             #bar.compact button {padding:0 5px;}
         """)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), compact, 830)
 
-        self.notifications = Notifications(self, os.getenv('LUMEN_RUN', os.environ['XDG_RUNTIME_DIR']), INSTALLED and PERSONAL)
         self.accounts_hub = ROOT / 'google/hub.py'
         if INSTALLED:
             from drives import Drives
@@ -346,6 +344,7 @@ class Desktop:
         self.unresponsive = UnresponsiveOverlay(self, surface)
         self.media_keys = MediaKeys(self, surface)
         self.tray = Tray(self.settings)
+        self.notifications = Notifications(self, OUT, PERSONAL)
         self.activity_trigger = OUT / 'show-activity'
         self.activity_monitor = None
         if 'Activity Monitor' in PROGRAMS:
@@ -456,6 +455,9 @@ class Desktop:
                 self.launcher.window.hide()
             if hasattr(self, 'launcher') and self.launcher.menu and Layer.get_monitor(self.launcher.menu) == monitor:
                 self.launcher.close_menu()
+            self.notifications.gaps.pop(monitor, None)
+            if self.notifications.panel_focus == view.panel:
+                self.notifications.release_panel()
             view.destroy()
             self.settings.displays.connection_changed()
 
@@ -569,9 +571,44 @@ class Desktop:
                             self.leaving.choice('shutdown', 'Shut Down…')])
         return choices
 
+    def system_menu_key(self, menu, event):
+        key = event.keyval
+        if key == Gdk.KEY_Escape:
+            menu.cancel()
+            return True
+        rows = [row for row in menu.get_children() if row.get_sensitive()
+                and row.get_visible() and not isinstance(row, Gtk.SeparatorMenuItem)]
+        if not rows:
+            return False
+        current = menu.get_selected_item()
+        if key in (Gdk.KEY_l, Gdk.KEY_L):
+            for row in rows:
+                if (row.get_label() or '').casefold().startswith(('log out', 'end nested session')):
+                    menu.select_item(row)
+                    return True
+        if key in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Home, Gdk.KEY_End):
+            index = rows.index(current) if current in rows else -1
+            if key == Gdk.KEY_Home:
+                index = 0
+            elif key == Gdk.KEY_End:
+                index = -1
+            elif key == Gdk.KEY_Up:
+                index = index-1 if index >= 0 else -1
+            else:
+                index += 1
+            menu.select_item(rows[index % len(rows)])
+            return True
+        if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space) and current in rows:
+            if not current.get_submenu():
+                menu.activate_item(current, True)
+                return True
+        return False
+
     def show_menu(self, button, choices):
         self.menu=Gtk.Menu()
         self.menu.attach_to_widget(button,None)
+        if button.get_name() == 'logo':
+            self.menu.connect('key-press-event', self.system_menu_key)
         self.menu.connect("deactivate", lambda menu: menu.detach())
         self.menu.connect("deactivate", lambda menu: button.unset_state_flags(Gtk.StateFlags.PRELIGHT))
         for label, fn in choices:
@@ -590,7 +627,14 @@ class Desktop:
                 item.connect('activate', lambda _, action=fn: action())
             self.menu.append(item)
         self.menu.show_all()
-        self.menu.popup_at_widget(button,Gdk.Gravity.SOUTH_WEST,Gdk.Gravity.NORTH_WEST,None)
+        trigger = Gtk.get_current_event()
+        if trigger is None and self.notifications.panel_focus:
+            # Compositor shortcuts arrive through the request file, without a GDK event.
+            trigger = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            trigger.window = button.get_window()
+            trigger.keyval = Gdk.KEY_F10
+            trigger.set_device(button.get_display().get_default_seat().get_keyboard())
+        self.menu.popup_at_widget(button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, trigger)
 
     def resize_dock(self, size):
         self.launcher._sync_windows(rebuild=True)
@@ -640,7 +684,6 @@ class Desktop:
                 view.buttons[name].queue_draw()
 
     def tick(self):
-        self.notifications.tick()
         if self.layers:
             self.layers.tick()
         for view in self.views.values():

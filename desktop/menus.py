@@ -11,6 +11,8 @@ from native_panel import is_application_menu
 
 
 class GlobalMenu:
+    borrowed_focus = None
+
     def __init__(self, names, resolver=None):
         self.views = []
         self.window_items = None
@@ -107,6 +109,10 @@ class GlobalMenu:
             active = self.active()
         except error.BadWindow:
             active = None
+        # A keyboard-interactive panel layer temporarily clears toplevel
+        # focus. Preserve the existing command owner until focus returns.
+        if active is None and self.borrowed_focus and self.borrowed_focus():
+            return True
         if active == self.current:
             return True
         self.current = active

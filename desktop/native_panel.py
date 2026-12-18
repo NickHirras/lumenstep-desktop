@@ -288,6 +288,9 @@ class NativePanel:
 
     def changed(self, *_):
         self.active.cache = self.tray.cache = None
+        self.redraw()
+
+    def redraw(self):
         if not self.pending:
             self.pending = GLib.idle_add(self.refresh)
 
@@ -296,7 +299,7 @@ class NativePanel:
         rows = []
         for i, (title, action) in enumerate(self.desktop.build_system_menu()):
             if action is None:
-                rows.append(dict(separator=True))
+                rows.append(dict(separator=True) if title is None else dict(title=title, disabled=True))
                 continue
             title = title or ('Switch to Light Mode' if dark else 'Switch to Dark Mode')
             title, _, accel = title.partition('     ')
@@ -332,12 +335,15 @@ class NativePanel:
         state = dict(items=items, colors=colors, epoch=self.epoch,
                      clock=now.strftime('%a  %b %-d     %-I:%M %p'), shortClock=now.strftime('%-I:%M %p'),
                      indicators=self.layers.controls.indicators())
-        alerts = self.desktop.notifications
         from native_controls import artwork
-        from notifications import bell
-        state['indicators'].append(dict(key='notifications', title=alerts.label, image=artwork(bell(alerts.marked)), size=20))
-        state['cueAlpha'] = alerts.alpha
-        state['cue'] = 'Mail · New message' if alerts.cue() else ''
+        alerts = self.desktop.notifications
+        if hasattr(alerts, 'image'):
+            state['indicators'].append(dict(key='notifications', title=alerts.label, size=20,
+                                            width=32, image=artwork(alerts.image)))
+        if alerts.cue:
+            _, _, width, image, output = alerts.cue
+            state.update(cue=artwork(image), cueWidth=width, cueOutput=output,
+                         cueAlpha=alerts.alpha, cueText=alerts.cue_text)
         if self.tray_key:
             state.update(tray=self.tray.rows(), trayKey=self.tray_key)
         if self.signature != state:
@@ -346,11 +352,14 @@ class NativePanel:
 
     def dispatch(self, message):
         kind = message['kind']
-        if kind == 'panelIndicator' and message['key'] == 'notifications':
+        if kind == 'panelGap':
+            monitor = self.desktop.switcher._resolve_monitor(message['output'])[0]
+            if monitor:
+                self.desktop.notifications.gaps[monitor] = message['width']
+        elif kind == 'panelIndicator' and message['key'] == 'notifications':
             if message['button'] == 1:
-                self.desktop.notifications.toggle(self.desktop.monitor_for_output(message['output']))
-            return
-        if kind == 'panelIndicator':
+                self.desktop.notifications.toggle(self.desktop.switcher._resolve_monitor(message['output'])[0])
+        elif kind == 'panelIndicator':
             source = self.layers.controls.dispatch(message)
             if source:
                 self.tray.stop()

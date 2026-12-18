@@ -418,6 +418,7 @@ static AtkRole roleFor(id view) {
     if ([view isKindOfClass:[NSSlider class]]) return ATK_ROLE_SLIDER;
     if ([view respondsToSelector:@selector(accessibilityRole)] &&
         [[view accessibilityRole] isEqual:NSAccessibilityProgressIndicatorRole]) return ATK_ROLE_PROGRESS_BAR;
+    if ([view respondsToSelector:@selector(lumenAccessibilityStatus)]) return ATK_ROLE_STATUSBAR;
     if (customCollection(view)) return ATK_ROLE_LIST_BOX;
     if ([view isKindOfClass:[NSTableView class]]) return ATK_ROLE_TABLE;
     if ([view respondsToSelector:@selector(accessibilityPerformPress)]) return ATK_ROLE_PUSH_BUTTON;
@@ -718,7 +719,10 @@ static void update(LMNode *node, AtkRole role) {
             help = [[v accessibilityValue] description];
         if (![help length] && ![name isEqual:[v toolTip]]) help = [v toolTip];
     }
+    BOOL announce = role == ATK_ROLE_STATUSBAR && [name length] &&
+        g_strcmp0(atk_object_get_name(ATK_OBJECT(node)), [name UTF8String]);
     describe(node, name, help);
+    if (announce) g_signal_emit_by_name(node, "visible-data-changed");
     BOOL active = enabled(v);
     if (role == ATK_ROLE_DIALOG) state(node, ATK_STATE_MODAL, YES);
     state(node, ATK_STATE_ENABLED, active);
@@ -919,7 +923,8 @@ static void ensureTree(void) {
     dirty = NO;
     NSMutableArray *windows = [NSMutableArray array];
     for (NSWindow *window in [NSApp windows])
-        if ([window isVisible] && [window canBecomeKeyWindow] &&
+        if ([window isVisible] && ([window canBecomeKeyWindow] ||
+            [[window contentView] respondsToSelector:@selector(lumenAccessibilityPanel)]) &&
             ![window isKindOfClass:NSClassFromString(@"NSMenuPanel")]) [windows addObject:window];
     // Report loss before gain, regardless of the direction of Tab traversal.
     nextFocus = NULL;

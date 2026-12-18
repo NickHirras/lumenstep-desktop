@@ -1,374 +1,343 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Private, per-login history. No DBus broadcast or sender-controlled actions."""
+"""Session notification store, delivery policy and freedesktop bus endpoint."""
+from dataclasses import dataclass
+from datetime import datetime
 import json
 import os
 from pathlib import Path
-import socket
+import re
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+
+from gi.repository import Gio, GLib
 
 
-@lru_cache(maxsize=2)
-def bell(marked):
-    """Use the same silhouette and contrasting gap on both panels."""
-    import cairo
-    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 40, 40)
-    surface.set_device_scale(2, 2)
-    cr = cairo.Context(surface)
-    cr.set_line_width(1.6)
-    cr.set_source_rgb(1, 1, 1)
-    cr.move_to(3, 15)
-    cr.curve_to(7, 12, 2, 3, 10, 3)
-    cr.curve_to(18, 3, 13, 12, 17, 15)
-    cr.close_path()
-    if marked:
-        cr.fill_preserve()
-    cr.stroke()
-    cr.arc(10, 16, 2, 0, 3.142)
-    cr.fill()
-    if marked:
-        cr.arc(16, 4, 4.5, 0, 6.284)
-        cr.set_operator(cairo.OPERATOR_CLEAR)
-        cr.fill()
-        cr.set_operator(cairo.OPERATOR_OVER)
-        cr.arc(16, 4, 3, 0, 6.284)
-        cr.set_source_rgb(.34, .78, 1)
-        cr.fill()
-    return surface
+def _tokens():
+    here = Path(__file__).resolve().parent
+    for path in (here / 'tokens.json', here.parent / 'docs/hig/tokens.json',
+                 Path('/opt/lumen/tokens.json')):
+        if path.is_file():
+            return json.loads(path.read_text())
+    raise FileNotFoundError('Missing LumenStep design tokens')
 
 
-def inboxes(runtime):
-    """Runs off the shell thread. Request only the newest page of enabled inboxes."""
-    def read(**command):
-        with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(45)
-            client.connect(str(runtime / "library.sock"))
-            client.sendall(json.dumps(dict(service="mail", **command)).encode() + b"\n")
-            with client.makefile("rb") as stream:
-                return json.loads(stream.readline(4 << 20))
-    result = {}
-    for item in read(op="sources")["sources"]:
-        if item.get("kind") == "inbox":
-            key = item["source"]
-            try:
-                rows = read(op="list", source=key, limit=50, offset=0, q="", refresh=True)["rows"]
-            except (OSError, ValueError, KeyError):
-                rows = None  # Keep the previous cursor on a transient failure.
-            result[key] = (item["account"], rows)
-    return result
+TOKENS = _tokens()
+POLICY = TOKENS['notification']
+NAME = 'org.freedesktop.Notifications'
+PATH = '/org/freedesktop/Notifications'
+UNKNOWN = 'unidentified'
+MODES = ('panel', 'history', 'off')
+MAX_SENDER = 256
+MAX_PERSISTENT = 512
+MAX_SOURCES = 512
+HINTS = {
+    'desktop-entry': 's', 'urgency': 'y', 'category': 's', 'resident': 'b',
+    'transient': 'b', 'suppress-sound': 'b', 'value': 'i',
+    'x-lumenstep-account': 's', 'x-lumenstep-conversation': 's',
+    'x-lumenstep-message': 's', 'x-lumenstep-job': 's', 'x-lumenstep-reminder': 's',
+}
+INTERFACE = Gio.DBusNodeInfo.new_for_xml(f"""
+<node><interface name="{NAME}">
+ <method name="GetServerInformation">
+  <arg type="s" direction="out"/><arg type="s" direction="out"/>
+  <arg type="s" direction="out"/><arg type="s" direction="out"/>
+ </method>
+ <method name="GetCapabilities"><arg type="as" direction="out"/></method>
+ <method name="Notify">
+  <arg type="s"/><arg type="u"/><arg type="s"/><arg type="s"/><arg type="s"/>
+  <arg type="as"/><arg type="a{{sv}}"/><arg type="i"/><arg type="u" direction="out"/>
+ </method>
+ <method name="CloseNotification"><arg type="u"/></method>
+ <signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
+ <signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
+</interface></node>""").interfaces[0]
 
 
-class History:
-    def __init__(self):
+def desktop_info(key):
+    if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,199}', key):
+        return None
+    try:
+        return Gio.DesktopAppInfo.new(key + '.desktop')
+    except TypeError:  # PyGObject maps a missing desktop file to a NULL constructor.
+        return None
+
+
+def clean(text, limit=256):
+    return ' '.join(text[:limit].split())
+
+
+@dataclass
+class Entry:
+    id: int
+    owner: str
+    source: str
+    name: str
+    summary: str
+    body: str
+    actions: dict
+    when: datetime
+    stable: tuple
+    attention: bool
+    seen: bool
+    persistent: bool
+    resident: bool
+    transient: bool
+    timer: int = 0
+
+    @property
+    def section(self):
+        return 'Needs attention' if self.attention else 'Earlier' if self.seen else 'New'
+
+    @property
+    def group(self):
+        return (self.owner if self.source == UNKNOWN else self.source, *self.stable[:3])
+
+
+class Store:
+    """The main loop owns all mutations. A replacement creates a fresh snapshot identity."""
+    def __init__(self, profile=None):
+        self.profile = profile
         self.entries = {}
-        self.cursors = {}
-        self.accounts = {}
-        self.cooldown = {}
+        self.serial = 0
+        self.names = {}
+        self.modes = {}
+        self.chime = True
+        self.dnd = False
         self.next_cue = 0
-        self.quiet = False
+        self.silence = {}
+        self.owned = False
+        if profile:
+            try:
+                data = json.loads(profile.read_text())
+                self.chime = data.get('chime') is not False
+                self.dnd = data.get('dnd') is True
+                for key, mode in list(data['modes'].items())[:MAX_SOURCES]:
+                    if mode in MODES and (info := desktop_info(key)):
+                        self.names[key] = clean(info.get_display_name(), 64)
+                        self.modes[key] = mode
+                    elif key == UNKNOWN and mode in MODES:
+                        self.names[key] = 'Other applications'
+                        self.modes[key] = mode
+            except (OSError, ValueError, KeyError, AttributeError):
+                pass
 
-    def update(self, pages, now, suppress=False):
-        arrivals = False
-        for source, account in self.accounts.items():
-            if source in pages and pages[source][0] == account:
-                continue
-            self.cursors.pop(source, None)
-            self.entries = {k: v for k, v in self.entries.items() if k[0] != source}
-        self.accounts = {source: page[0] for source, page in pages.items()}
-        for source, (account, rows) in pages.items():
-            if rows is None:
-                continue
-            ids = [r["id"] for r in rows]
-            previous = self.cursors.get(source)
-            self.cursors[source] = set(ids)
-            if previous is None:
-                continue  # Login, newly enabled account or shell restart.
-            # Only take the prefix above a known message. Older rows can
-            # surface after a delete. A new UID validity also needs a baseline.
-            end = next((i for i, mid in enumerate(ids) if mid in previous), None)
-            if end is None and previous:
-                continue
-            for row in reversed(rows[:end]):
-                key = source, row["id"]
-                if row.get("unread") and key not in self.entries:
-                    self.entries[key] = dict(account=account, title=row["title"][:240],
-                                             sender=row.get("subtitle", "")[:200], seen=False,
-                                             when=time.strftime("%H:%M"), group=(source, row.get("thread")))
-                    arrivals = True
-        while len(self.entries) > 200:
-            del self.entries[next((k for k, v in self.entries.items() if v["seen"]), next(iter(self.entries)))]
-        if not arrivals:
+    def preferences(self):
+        return dict(chime=self.chime, apps=[
+            dict(id=k, name=self.names[k], mode=self.modes.get(k, 'panel'))
+            for k in sorted(self.names, key=lambda k: self.names[k].casefold())])
+
+    def set_preference(self, key, value):
+        modes = dict(self.modes)
+        if key in ('chime', 'dnd'):
+            if type(value) is not bool:
+                raise ValueError('Expected a switch value')
+        elif key in self.names and value in MODES:
+            modes[key] = value
+        else:
+            raise ValueError('Unknown notification preference')
+        data = dict(chime=self.chime, dnd=self.dnd, modes=modes)
+        if key in ('chime', 'dnd'):
+            data[key] = value
+        if self.profile:
+            self.profile.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=self.profile.parent, mode='w', delete=False) as f:
+                try:
+                    json.dump(data, f)
+                    f.flush()
+                    os.replace(f.name, self.profile)
+                finally:
+                    Path(f.name).unlink(missing_ok=True)
+        self.chime, self.dnd, self.modes = data['chime'], data['dnd'], modes
+        self.changed()
+
+    def source(self, hints):
+        # A desktop entry is a presentation hint, never authority to replace,
+        # withdraw, obtain priority or run commands. Ignore sender-supplied paths.
+        key = hints.get('desktop-entry', '').removesuffix('.desktop')
+        if key and key not in (UNKNOWN, 'chime', 'dnd') and (key in self.names or len(self.names) < MAX_SOURCES):
+            if key not in self.names and (info := desktop_info(key)):
+                self.names[key] = clean(info.get_display_name(), 64)
+            if key in self.names:
+                return key
+        self.names[UNKNOWN] = 'Other applications'
+        return UNKNOWN
+
+    def notify(self, owner, app, replace, icon, summary, body, actions, hints, timeout):
+        previous = self.entries.get(replace)
+        if replace and (not previous or previous.owner != owner):
+            raise ValueError('No such notification for this sender')
+        source = self.source(hints)
+        mode = self.modes.get(source, 'panel')
+        urgency = hints.get('urgency', 1)
+        attention = urgency == 2
+        quiet = not attention and (urgency == 0 or 'value' in hints)
+        resident = hints.get('resident', False)
+        persistent = timeout == 0 or resident or (attention and timeout < 0)
+        stable = ()
+        for kind in ('job', 'reminder', 'conversation'):
+            item = hints.get('x-lumenstep-' + kind)
+            account = hints.get('x-lumenstep-account', '')
+            message = hints.get('x-lumenstep-message', '') if kind == 'conversation' else ''
+            if item and max(map(len, (item, account, message))) <= 256:
+                stable = (account, kind, item, message)
+                if not previous and (kind != 'conversation' or message):
+                    previous = next((e for e in self.entries.values()
+                                     if e.owner == owner and e.source == source and e.stable == stable), None)
+                break
+        if mode != 'off':
+            if not previous and sum(e.owner == owner for e in self.entries.values()) >= MAX_SENDER:
+                raise OverflowError
+            if persistent and sum(e.persistent and e is not previous for e in self.entries.values()) >= MAX_PERSISTENT:
+                raise OverflowError
+        if previous:
+            ident = previous.id
+            self._remove(previous)
+        else:
+            while True:
+                self.serial = self.serial % 0xffffffff + 1
+                if self.serial not in self.entries:
+                    ident = self.serial
+                    break
+        if mode == 'off':
+            self.signal(owner, 'NotificationClosed', '(uu)', ident, 4)
+            self.changed()
+            return ident
+
+        name = self.names[source] if source != UNKNOWN else clean(app, 64) or 'Application'
+        commands = {k: clean(v, 80) for k, v in zip(actions[:32:2], actions[1:32:2])
+                    if 0 < len(k) <= 256}
+        entry = Entry(ident, owner, source, name, clean(summary, 512), body[:8192], commands,
+                      datetime.now(), stable, attention, quiet or bool(previous and previous.seen),
+                      persistent, resident, hints.get('transient', False))
+        self.entries[ident] = entry
+        if timeout > 0:
+            entry.timer = GLib.timeout_add(timeout, self.expire, entry)
+        elif timeout < 0 and entry.transient and not persistent:
+            entry.timer = GLib.timeout_add(TOKENS['time']['notification'], self.expire, entry)
+        ordinary = [e for e in self.entries.values() if not e.persistent]
+        if len(ordinary) > POLICY['historyEntries']:
+            self.close(next((e for e in ordinary if e.seen), ordinary[0]), 1)
+        self.changed()
+        if not previous and not quiet and 'value' not in hints and self.live(entry):
+            self.offer(entry, hints, mode)
+        return ident
+
+    def offer(self, entry, hints, mode):
+        now = time.monotonic()
+        key = entry.source
+        until = now + POLICY['sourceQuiet'] / 1000
+        if now < self.silence.get(key, 0):
+            self.silence[key] = until
+        elif (now >= self.next_cue and mode == 'panel' and not self.dnd
+              and self.present(entry, hints)):
+            self.silence[key] = until
+            self.next_cue = now + POLICY['cooldown'] / 1000
+
+    def counts(self):
+        attention, new = set(), set()
+        for entry in self.entries.values():
+            if entry.attention:
+                attention.add(entry.group)
+            elif not entry.seen:
+                new.add(entry.group)
+        return len(attention), len(new)
+
+    def live(self, entry):
+        return self.entries.get(entry.id) is entry
+
+    def activate(self, entry, key):
+        if not self.live(entry) or key not in entry.actions:
             return False
-        if self.cooldown.get("Mail", 0) > now:
-            self.cooldown["Mail"] = now + 120
-            return False
-        if self.quiet or suppress or now < self.next_cue:
-            return False
-        self.cooldown["Mail"] = now + 120
-        self.next_cue = now + 30
+        self.signal(entry.owner, 'ActionInvoked', '(us)', entry.id, key)
+        entry.seen = True
+        if not entry.resident:
+            self.close(entry, 2)
+        else:
+            self.changed()
         return True
 
-    def groups(self):
-        grouped = {}
-        for key, entry in reversed(self.entries.items()):
-            grouped.setdefault(entry["group"], []).append(key)
-        return sorted(grouped.values(), key=lambda keys: not self.new(keys))
+    def expire(self, entry):
+        entry.timer = 0
+        self.close(entry, 1)
+        return False
 
-    def new(self, keys):
-        return any(not self.entries[k]["seen"] for k in keys if k in self.entries)
+    def _remove(self, entry):
+        if entry.timer:
+            GLib.source_remove(entry.timer)
+            entry.timer = 0
+        del self.entries[entry.id]
 
-    def mark(self, keys, dismiss=False):
-        for key in keys:
-            if key in self.entries:
-                if dismiss:
-                    del self.entries[key]
-                else:
-                    self.entries[key]["seen"] = True
+    def close(self, entry, reason=2):
+        if self.live(entry):
+            self._remove(entry)
+            self.signal(entry.owner, 'NotificationClosed', '(uu)', entry.id, reason)
+            self.changed()
 
+    def changed(self):
+        pass
 
-class Notifications:
-    def __init__(self, desktop, runtime, enabled):
-        self.desktop = desktop
-        self.runtime = Path(runtime)
-        self.enabled = enabled
-        self.history = History()
-        self.pending = self.window = None
-        self.pool = ThreadPoolExecutor(max_workers=1)
-        self.next_check = self.until = 0
-        self.revision = None
-        self.label = "Notifications"
-        self.marked = False
-        self.alpha = 0
+    def present(self, entry, hints):
+        return False
 
-    def attach(self, view, bar):
-        from gi.repository import Gtk
-        view.bell = Gtk.Button()
-        view.bell.set_size_request(32, 32)
-        view.bell.set_name("notifications")
-        view.bell.connect("clicked", lambda *_: self.toggle(view.monitor))
-        bar.pack_end(view.bell, False, False, 0)
-        self.paint(view)
-        view.commands.connect_after("draw", self.draw_cue, view)
+    def signal(self, owner, event, signature, *args):
+        if self.owned:
+            self.bus.emit_signal(owner, PATH, NAME, event, GLib.Variant(signature, args))
 
-    def paint(self, view):
-        from gi.repository import Gtk
-        view.bell.set_image(Gtk.Image.new_from_surface(bell(self.marked)))
-        view.bell.set_tooltip_text(self.label)
-        view.bell.get_accessible().set_name(self.label)
-        view.commands.queue_draw()
+    def start(self, bus):
+        self.bus = bus
+        # No replacement, no queue and no activation of a competing service.
+        bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
+                             '/org/freedesktop/DBus', None, Gio.DBusSignalFlags.NONE, self.owner_changed)
+        self.acquire()
 
-    def draw_cue(self, box, cr, view):
-        if not self.cue(view):
-            return
-        start = max((c.get_allocation().x - box.get_allocation().x + c.get_allocated_width() for c in box.get_children()), default=0)
-        width = box.get_allocated_width()
-        if width - start >= 160:
-            cr.set_source_rgba(1, 1, 1, .12 * self.alpha)
-            cr.rectangle(width-158, 5, 150, 26)
-            cr.fill()
-            cr.set_source_rgba(1, 1, 1, self.alpha)
-            cr.set_font_size(13)
-            cr.move_to(width - 149, 23)
-            cr.show_text("Mail · New message")
+    def acquire(self):
+        reply = self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                                   'org.freedesktop.DBus', 'RequestName',
+                                   GLib.Variant('(su)', (NAME, 4)), GLib.VariantType.new('(u)'),
+                                   Gio.DBusCallFlags.NONE, 1000, None)
+        if reply.unpack()[0] == 1:
+            self.bus.register_object(PATH, INTERFACE, self.call)
+            self.owned = True
+            self.changed()
 
-    def fade(self):
-        from gi.repository import Gtk, GLib
-        left = self.until - time.monotonic()
-        motion = (not os.getenv("LUMEN_REDUCED_MOTION") and
-                  Gtk.Settings.get_default().get_property("gtk-enable-animations"))
-        if left <= 0:
-            self.alpha = 0
-        elif motion and left > 6.12:
-            self.alpha = 1 - min(1, (left-6.12)/.14)**3
-        elif motion and left < .12:
-            self.alpha = 1 - (1-left/.12)**2
-        else:
-            self.alpha = 1
-        for view in self.desktop.views.values():
-            view.commands.queue_draw()
-        if self.desktop.layers:
-            self.desktop.layers.panel.refresh()
-        if left > 0:
-            delay = left if not motion else left-.12 if .12 < left <= 6.12 else .016
-            GLib.timeout_add(max(1, int(delay*1000)), self.fade)
+    def owner_changed(self, bus, sender, path, interface, signal, params):
+        name, old, new = params.unpack()
+        if name == NAME and not new and not self.owned:
+            self.acquire()
+        elif name.startswith(':') and not new:
+            for entry in list(self.entries.values()):
+                if entry.owner == name and entry.actions:
+                    entry.actions.clear()
+                    self.changed()
 
-    def cue(self, view=None):
-        return (self.until > time.monotonic() and not self.window and
-                (not view or view.monitor == self.output))
-
-    def tick(self):
-        from gi.repository import Gdk
-        now = time.monotonic()
-        d = self.desktop
-        trigger = self.runtime / "out/show-notifications"
-        if trigger.exists():
-            trigger.unlink(missing_ok=True)
-            self.toggle()
-        if d.capture.state != 'idle':
-            if self.window:
-                self.window.destroy()
-            if self.until:
-                self.until = now
-        repaint = False
-        if self.until and self.until <= now:
-            self.until = 0
-            repaint = True
-        if self.pending and self.pending.done():
-            result, self.pending = self.pending, None
-            if not result.exception():
-                active = d.global_menu.current
-                suppress = (self.window or d.capture.state != 'idle' or (active and active[1] == "Mail")
-                            or (d.layers and d.layers.panel.popup) or (d.menu and d.menu.get_visible()))
-                previous = self.history.accounts
-                if self.history.update(result.result(), now, suppress):
-                    self.output = Gdk.Display.get_default().get_monitor(0)
-                    self.until = now + 6.26
-                    self.fade()
-                # A frozen view must not retain private text for a withdrawn account.
-                if self.window and previous.items() - self.history.accounts.items():
-                    self.window.destroy()
-                repaint = True
+    def call(self, bus, sender, path, interface, method, params, invocation):
         try:
-            revision = (self.runtime / "library.changed").stat().st_mtime_ns
-        except OSError:
-            revision = None
-        if self.enabled and not self.pending and (now >= self.next_check or
-                                                  (revision != self.revision and now >= self.next_check-55)):
-            self.revision = revision
-            self.pending = self.pool.submit(inboxes, self.runtime)
-            self.next_check = now + 60
-        if repaint:
-            self.refresh()
-
-    def refresh(self):
-        count = sum(self.history.new(keys) for keys in self.history.groups())
-        self.marked = bool(count)
-        self.label = f"Notifications, {count} new " + ("group" if count == 1 else "groups")
-        for view in self.desktop.views.values():
-            self.paint(view)
-
-    def toggle(self, monitor=None):
-        from gi.repository import Gtk, GtkLayerShell as Layer, Gdk
-        if self.window:
-            self.window.destroy()
-            return
-        if self.desktop.capture.state != 'idle':
-            return
-        self.until = 0
-        self.refresh()
-        win = self.window = Gtk.Window()
-        win.set_title("Notifications")
-        win.set_name("notifications-history")
-        Layer.init_for_window(win)
-        Layer.set_namespace(win, "lumenstep-notifications")
-        Layer.set_layer(win, Layer.Layer.OVERLAY)
-        Layer.set_keyboard_mode(win, Layer.KeyboardMode.EXCLUSIVE)
-        monitor = monitor or Gdk.Display.get_default().get_monitor(0)
-        Layer.set_monitor(win, monitor)
-        for edge in (Layer.Edge.TOP, Layer.Edge.RIGHT):
-            Layer.set_anchor(win, edge, True)
-            Layer.set_margin(win, edge, 8)
-        area = monitor.get_geometry()
-        win.set_size_request(min(400, area.width - 16), min(480, area.height - 140))
-        win.connect("destroy", lambda *_: setattr(self, "window", None))
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
-        win.add(box)
-        top = Gtk.Box(spacing=6)
-        box.pack_start(top, False, False, 0)
-        quiet = Gtk.CheckButton(label="Do Not Disturb", active=self.history.quiet)
-        quiet.connect("toggled", lambda b: setattr(self.history, "quiet", b.get_active()))
-        top.pack_start(quiet, True, True, 0)
-        def button(parent, title, fn):
-            b = Gtk.Button(label=title)
-            b.connect("clicked", lambda *_: fn())
-            parent.pack_start(b, False, False, 0)
-        button(top, "Show new activity", lambda: populate())
-        button(top, "Close", win.destroy)
-        search = Gtk.SearchEntry(placeholder_text="Search notifications")
-        box.pack_start(search, False, False, 0)
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        box.pack_start(scroll, True, True, 0)
-        listing = Gtk.ListBox()
-        scroll.add(listing)
-        bottom = Gtk.Box(spacing=6)
-        box.pack_start(bottom, False, False, 0)
-        snapshot = []
-        def section(row, before):
-            if not before or before.fresh != row.fresh:
-                row.set_header(Gtk.Label(label="New" if row.fresh else "Earlier", xalign=0, margin=6))
+            if method == 'GetCapabilities':
+                result = GLib.Variant('(as)', (['actions', 'body'],))
+            elif method == 'GetServerInformation':
+                result = GLib.Variant('(ssss)', ('LumenStep', 'LumenStep', '1', '1.2'))
+            elif method == 'Notify':
+                # Never unpack large inline image buffers or arbitrary nested variants.
+                raw = params.get_child_value(6)
+                hints = {}
+                for key, signature in HINTS.items():
+                    val = raw.lookup_value(key, GLib.VariantType.new(signature))
+                    if val is not None:
+                        hints[key] = val.unpack()
+                fields = [params.get_child_value(i).unpack() for i in range(5)]
+                commands = params.get_child_value(5)
+                actions = [commands.get_child_value(i).unpack() for i in range(min(commands.n_children(), 32))]
+                ident = self.notify(sender, *fields, actions, hints, params.get_child_value(7).unpack())
+                result = GLib.Variant('(u)', (ident,))
             else:
-                row.set_header(None)
-        listing.set_header_func(section)
-        def mark(keys, dismiss=False):
-            self.history.mark(keys, dismiss)
-            self.refresh()
-            populate()
-        button(bottom, "Mark all seen", lambda: mark(snapshot))
-        button(bottom, "Clear earlier", lambda: mark([k for k in snapshot if not self.history.new([k])], True))
-        def populate(*_):
-            for child in listing.get_children():
-                child.destroy()
-            snapshot.clear()
-            for keys in self.history.groups():
-                entry = self.history.entries[keys[0]]
-                if not any(search.get_text().casefold() in " ".join(
-                        self.history.entries[key][k] for k in ("account", "title", "sender")).casefold()
-                           for key in keys):
-                    continue
-                snapshot.extend(keys)
-                row = Gtk.ListBoxRow()
-                row.keys = keys
-                row.fresh = self.history.new(keys)
-                label = entry["title"] if entry["group"][1] or len(keys) == 1 else "Mail"
-                line = ("●  " if self.history.new(keys) else "") + label
-                if len(keys) > 1:
-                    line += f" · {len(keys)} messages"
-                row.summary = f"{line}\nMail · {entry['account']} · {entry['when']}"
-                row.details = "\n".join(self.history.entries[k]["sender"]+" · "+self.history.entries[k]["title"] for k in keys)
-                row.add(Gtk.Label(label=row.summary, xalign=0, wrap=True, max_width_chars=36, margin=8))
-                listing.add(row)
-            listing.show_all()
-        def activate(_, row):
-            if row.keys[0] in self.history.entries:
-                self.history.mark(row.keys)
-                self.refresh()
-                win.destroy()
-                # Only opaque identities cross the private session boundary.
-                # Opening a group leaves server read flags untouched.
-                with tempfile.NamedTemporaryFile(dir=self.runtime, delete=False) as tmp:
-                    tmp.write(json.dumps(row.keys[0]).encode())
-                Path(tmp.name).replace(self.runtime / "mail.open")
-                self.desktop.open("Mail")
-        def key(_, event):
-            row = listing.get_selected_row()
-            if event.keyval == Gdk.KEY_Escape:
-                win.destroy()
-            elif event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and (listing.is_focus() or
-                    search.has_focus() or isinstance(win.get_focus(), Gtk.ListBoxRow)):
-                if row or listing.get_row_at_index(0):
-                    activate(listing, row or listing.get_row_at_index(0))
-            elif row and row.has_focus() and event.keyval == Gdk.KEY_Delete:
-                mark(row.keys, True)
-                listing.grab_focus()
-            elif row and row.has_focus() and event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
-                expand = event.keyval == Gdk.KEY_Right
-                row.get_child().set_text(row.summary + ("\n"+row.details if expand else ""))
-                if expand:
-                    self.history.mark(row.keys)
-                    self.refresh()
-            else:
-                return False
-            return True
-        listing.connect("row-activated", activate)
-        listing.set_placeholder(Gtk.Label(label="No notifications"))
-        search.connect("search-changed", populate)
-        win.connect("key-press-event", key)
-        populate()
-        win.show_all()
-        first = listing.get_row_at_index(0)
-        if first:
-            listing.select_row(first)
-        (first or search).grab_focus()
+                entry = self.entries.get(params.unpack()[0])
+                if not entry or sender != entry.owner:
+                    raise ValueError('No such notification for this sender')
+                self.close(entry, 3)
+                result = None
+            invocation.return_value(result)
+        except ValueError as error:
+            invocation.return_dbus_error('org.freedesktop.DBus.Error.InvalidArgs', str(error))
+        except OverflowError:
+            invocation.return_dbus_error('org.freedesktop.DBus.Error.LimitsExceeded',
+                                         'Too many outstanding notifications')

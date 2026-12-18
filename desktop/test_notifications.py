@@ -1,58 +1,361 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+"""Policy and real-bus integration. See desktop/notification-test."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
-from notifications import History
-
-
-def page(count, thread="proof", account="gallery"):
-    return account, [dict(id=str(i), unread=True, title="Print proof", thread=thread)
-                     for i in reversed(range(count))]
+from notifications import Gio, GLib, NAME, PATH, Store, UNKNOWN, POLICY
 
 
-class NotificationTest(unittest.TestCase):
-    def test_burst_and_reconnect(self):
-        h = History()
-        self.assertFalse(h.update({"a":page(1)}, 0))
-        cues = [h.update({"a":page(i+2)}, 2*i) for i in range(12)]
-        self.assertEqual(sum(cues), 1)
-        self.assertEqual(len(h.groups()), 1)
-        self.assertEqual(len(h.groups()[0]), 12)
-        self.assertFalse(h.update({"a":("gallery", None)}, 30))
-        self.assertFalse(h.update({"a":page(14)}, 135))
-        self.assertTrue(h.update({"a":page(15)}, 256))
-        self.assertFalse(h.update({}, 257))
-        self.assertEqual(h.groups(), [])
+class Policy(unittest.TestCase):
+    def setUp(self):
+        self.store = Store()
+        self.shown = []
+        self.store.present = lambda e, _: self.shown.append(e.summary) or True
+        self.store.names = {'alpha': 'Alpha', 'beta': 'Beta'}
 
-    def test_identity_snapshot_and_silence(self):
-        h = History()
-        h.quiet = True
-        h.update({"a":page(0),"b":page(0)}, 0)
-        self.assertFalse(h.update({"a":page(1),"b":page(1)}, 1))
-        self.assertEqual(len(h.groups()), 2)
-        snapshot = list(h.entries)
-        h.quiet = False
-        self.assertFalse(h.update({"a":page(1),"b":page(1)}, 5))
-        self.assertTrue(h.update({"a":page(2,"other"),"b":page(1)}, 6))
-        h.mark(snapshot)
-        self.assertEqual(len(h.groups()), 3)
-        self.assertEqual(sum(h.new(g) for g in h.groups()), 1)
-        h.mark(snapshot, True)
-        self.assertEqual(list(h.entries), [("a","1")])
-        self.assertFalse(h.update({"a":page(2,"other"),"b":page(1)}, 300))
+    def send(self, subject, source='alpha', owner=':1.0', replace=0, timeout=-1, **hints):
+        hints['desktop-entry'] = source
+        return self.store.notify(owner, 'Some sender', replace, '', subject, 'Private body',
+                                 ['default', 'Open'], hints, timeout)
 
-    def test_account_replacement_with_same_source_and_ids(self):
-        h = History()
-        h.update({"a": page(0)}, 0)
-        self.assertTrue(h.update({"a": page(1)}, 1))
-        self.assertFalse(h.update({"a": page(2, account="studio")}, 300))
-        self.assertFalse(h.entries)
+    def test_silence(self):
+        with patch('notifications.time.monotonic') as now:
+            now.return_value = 5
+            first = self.send('First')
+            now.return_value = 30
+            self.send('Global', 'beta')
+            now.return_value = 36
+            self.send('Other', 'beta')
+            now.return_value = 100
+            self.store.dnd = True
+            self.send('Quiet')
+            self.store.dnd = False
+            now.return_value = 155
+            self.send('Replacement', replace=first)
+            self.send('Low', urgency=0)
+            self.send('Progress', value=4)
+            self.send('Burst')
+            now.return_value = 274
+            self.send('Ignored', value=75)
+            now.return_value = 276
+            self.send('Again', urgency=2)
+            self.send('Critical hint has no privileges', 'beta', urgency=2)
+        self.assertEqual(self.shown, ['First', 'Other', 'Again'])
+        self.assertEqual(self.store.counts(), (2, 2))
 
-    def test_bound(self):
-        h = History()
-        for n in range(205):
-            h.update({"a": page(n)}, n)
-        self.assertEqual(len(h.entries), 200)
+    def test_retention_and_owner(self):
+        persistent = self.send('Critical', urgency=2)
+        first = self.send('Unread')
+        low = self.send('Seen', urgency=0)
+        for i in range(POLICY['historyEntries']-1):
+            self.send(str(i))
+        self.assertNotIn(low, self.store.entries)
+        self.assertIn(persistent, self.store.entries)
+        self.assertIn(first, self.store.entries)
+        with self.assertRaises(ValueError):
+            self.send('Replaced?', owner=':1.1', replace=first)
+        with patch('notifications.MAX_SENDER', 201), self.assertRaises(OverflowError):
+            self.send('Excess', timeout=0)
+        self.assertEqual(len(self.store.entries), 201)
+
+    def test_identity_and_stable_keys(self):
+        hints = {'x-lumenstep-conversation': 'proofs', 'x-lumenstep-message': '1'}
+        first = self.send('Same', **hints)
+        self.assertEqual(self.send('Updated', **hints), first)
+        self.send('Same', **dict(hints, **{'x-lumenstep-message': '2'}))
+        self.send('Same', **dict(hints, **{'x-lumenstep-account': 'work'}))
+        self.send('Same', '../untrusted')
+        self.send('Same', '/untrusted')
+        self.assertEqual(len(self.store.entries), 5)
+        self.assertEqual(self.store.counts(), (0, 3))
+        self.assertIn(UNKNOWN, self.store.names)
+
+    def test_persistence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder)/'prefs'
+            self.store = Store(file)
+            self.send('Secrets')
+            self.store.set_preference(UNKNOWN, 'history')
+            self.store.set_preference('dnd', True)
+            self.store.set_preference('chime', False)
+            self.assertNotIn('Secrets', file.read_text())
+            other = Store(file)
+            self.assertTrue(other.dnd)
+            self.assertFalse(other.preferences()['chime'])
+            self.assertEqual(other.modes[UNKNOWN], 'history')
+            self.assertFalse(other.entries)
+            other.set_preference(UNKNOWN, 'off')
+            self.store = other
+            self.send('Blocked')
+            self.assertFalse(other.entries)
+            with self.assertRaises(ValueError):
+                other.set_preference('dnd', 'true')
 
 
-if __name__ == "__main__":
-    unittest.main()
+def wait(check, timeout=5):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        while GLib.MainContext.default().iteration(False):
+            pass
+        if check():
+            return
+        time.sleep(.012)
+    raise AssertionError(f'Timed out at line {check.__code__.co_firstlineno}')
+
+
+def pump(duration=.25):
+    end = time.monotonic()+duration
+    wait(lambda: time.monotonic() >= end)
+
+
+def client():
+    flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    return Gio.DBusConnection.new_for_address_sync(os.environ['DBUS_SESSION_BUS_ADDRESS'], flags)
+
+
+@unittest.skipUnless(os.getenv('LUMEN_PODMAN_INTEGRATION'), 'requires isolated session')
+class Session(unittest.TestCase):
+    def call(self, method, signature='()', *args):
+        replies = []
+        self.bus.call(NAME, PATH, NAME, method, GLib.Variant(signature, args), None,
+                      Gio.DBusCallFlags.NO_AUTO_START, 2000, None, lambda _, result: replies.append(result))
+        wait(lambda: replies)
+        return self.bus.call_finish(replies[0]).unpack()
+
+    def send(self, subject, replace=0, timeout=-1, urgency=1, **extra):
+        hints = {'desktop-entry': GLib.Variant('s', 'sample.mail'),
+                 'category': GLib.Variant('s', 'email.arrived'),
+                 'urgency': GLib.Variant('y', urgency), **extra}
+        return self.call('Notify', '(susssasa{sv}i)', 'Secret sender', replace, '', subject,
+                         'Maya sent the new print proof.', ['default', 'Review', 'save', 'Save'], hints, timeout)[0]
+
+    def shot(self, name):
+        pump()
+        path = f'/out/{self.renderer}-{name}.png'
+        subprocess.run(['grim', path], check=True)
+        return path
+
+    def keys(self, *args):
+        subprocess.run(['wtype', '-s', '150', *args], check=True)
+        pump()
+
+    def atspi(self, expected):
+        probe = subprocess.Popen(['python3', '-B', __file__, 'atspi', expected])
+        wait(lambda: probe.poll() is not None, timeout=8)
+        self.assertEqual(probe.returncode, 0)
+
+    def click(self, x, y):
+        pointer = subprocess.Popen(['python3', '/desktop/pointer.py'], stdin=subprocess.PIPE, text=True)
+        for command in (f'{round(x*1600/1440)} {round(y*1000/900)}', 'down', 'up'):
+            print(command, file=pointer.stdin, flush=True)
+            pump(.1)
+        pointer.stdin.close()
+        pointer.wait(2)
+        pump()
+
+    def test_session(self):
+        import shell
+        from PIL import Image, ImageChops
+        self.renderer = os.environ['LUMEN_SHELL_UI']
+        external = client()
+        external.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                           'org.freedesktop.DBus', 'RequestName', GLib.Variant('(su)', (NAME, 4)),
+                           None, Gio.DBusCallFlags.NONE, 1000, None)
+        with patch.object(shell, 'choose_startup_app', return_value=None):
+            desktop = shell.Desktop()
+        if self.renderer == 'appkit':
+            self.assertIsNotNone(desktop.layers)
+            self.addCleanup(lambda: desktop.layers and desktop.layers.stop())
+        n = desktop.notifications
+        self.assertFalse(n.owned)
+        external.close_sync(None)
+        wait(lambda: n.owned)
+        self.bus = client()
+        events = []
+        self.bus.signal_subscribe(NAME, NAME, None, PATH, None, Gio.DBusSignalFlags.NONE,
+                                  lambda b, sender, path, iface, event, params: events.append((event, params.unpack())))
+        self.assertIn('actions', self.call('GetCapabilities')[0])
+        keyboard = subprocess.Popen(['wtype', '-k', 'Shift_L', '-s', '45000'])
+        self.addCleanup(keyboard.wait, 2)
+        self.addCleanup(keyboard.terminate)
+        client_window = shell.Gtk.Window(title='Gallery plan')
+        client_window.set_default_size(720, 440)
+        editor = shell.Gtk.TextView()
+        editor.set_cursor_visible(False)
+        editor.set_left_margin(36)
+        editor.set_top_margin(32)
+        editor.get_buffer().set_text('North Shore exhibition\n\nGallery plan    /    Friday walkthrough\n\n'
+                                     'Check the spacing between the prints on the north wall.\n'
+                                     'Leave room for a bench near the entrance.')
+        client_window.add(editor)
+        client_window.show_all()
+        editor.grab_focus()
+        pump(.45)
+        self.keys("-k", "Shift_L")
+        wait(lambda: n.focused().get("title") == "Gallery plan" and n.available(n.monitor()) >= POLICY['cueMin'])
+        pump(.55)
+        before = self.shot('before')
+        hints = {'x-lumenstep-conversation': GLib.Variant('s', 'proof')}
+        for i in range(12):
+            self.send('North Shore exhibition', **hints)
+        warning = self.send('Backup paused', urgency=2)
+        self.assertEqual(n.counts(), (1, 1))
+        self.assertTrue(n.cue)
+        self.assertTrue(n.focused().get("title") == "Gallery plan")
+        during = self.shot('cue')
+        a, b = Image.open(before), Image.open(during)
+        diff = ImageChops.difference(a.convert('RGB'), b.convert('RGB'))
+        self.assertTrue(diff.getbbox())
+        self.assertIsNone(diff.crop((0, 36, 1440, 900)).getbbox())
+        self.atspi('Notifications, 1 needs attention, 1 new group')
+        self.atspi('Mail · New message')
+        self.keys("-k", "Shift_L")
+        bounds = diff.crop((1160, 0, 1440, 36)).getbbox()
+        self.click(1160+(bounds[0]+bounds[2])/2, 18)
+        wait(lambda: n.history)
+        self.shot("pointer")
+        self.keys('-k', 'Escape')
+        self.assertFalse(n.history)
+        self.assertEqual(self.send('Backup needs a disk', warning, urgency=2), warning)
+        self.keys('-M', 'logo', '-k', 'n', '-m', 'logo')
+        wait(lambda: n.history)
+        self.assertFalse(n.cue)
+        history = n.history
+        self.assertEqual(len(history.rows), 2)
+        self.assertEqual(len(history.rows[1].entries), 12)
+        self.shot('history')
+        self.atspi('Search notifications')
+        self.keys('-k', 'Down', '-k', 'Right')
+        self.assertTrue(history.rows[1].details.get_visible())
+        self.assertEqual(n.counts(), (1, 0))
+        focused = history.window.get_focus()
+        self.send('Private arrival')
+        self.assertIs(history.window.get_focus(), focused)
+        self.assertTrue(history.refresh.get_sensitive())
+        self.shot('expanded')
+        self.keys('-M', 'ctrl', '-k', 'f', '-m', 'ctrl', 'disk')
+        self.assertEqual(len(history.rows), 1)
+        self.keys('-k', 'Down', '-k', 'Return')
+        wait(lambda: ('ActionInvoked', (warning, 'default')) in events)
+        wait(lambda: n.focused().get("title") == "Gallery plan")
+        self.assertEqual(n.counts(), (0, 1))
+        expired = self.send('Expiring', timeout=130, transient=GLib.Variant('b', True))
+        wait(lambda: ('NotificationClosed', (expired, 1)) in events)
+        self.assertNotIn(expired, n.entries)
+        resident = self.send('Keep this', timeout=0, resident=GLib.Variant('b', True))
+        item = n.entries[resident]
+        self.assertTrue(n.activate(item, 'save'))
+        wait(lambda: ('ActionInvoked', (resident, 'save')) in events)
+        self.assertTrue(n.live(item))
+        sender, self.bus = self.bus, client()
+        with self.assertRaises(GLib.Error):
+            self.call('CloseNotification', '(u)', resident)
+        with self.assertRaises(GLib.Error):
+            self.send('Forged replacement', replace=resident)
+        self.bus.close_sync(None)
+        self.bus = sender
+        self.call('CloseNotification', '(u)', resident)
+        wait(lambda: ('NotificationClosed', (resident, 3)) in events)
+        self.assertFalse(n.activate(item, 'save'))
+        self.keys('-M', 'logo', '-k', 'n', '-m', 'logo')
+        wait(lambda: n.history)
+        locked = n.runtime/'locked'
+        locked.touch()
+        wait(lambda: not n.history)
+        locked.unlink()
+        n.next_cue = 0
+        n.silence.clear()
+        sharing = n.runtime/'sharing'
+        sharing.touch()
+        self.send('Hidden')
+        self.assertFalse(n.cue)
+        n.toggle()
+        self.assertTrue(n.history.redacted)
+        sharing.unlink()
+        wait(lambda: not n.history)
+        self.assertFalse(n.cue)
+        n.set_preference('dnd', True)
+        self.send('Do not disturb')
+        n.set_preference('dnd', False)
+        self.assertFalse(n.cue)
+        n.set_preference('sample.mail', 'history')
+        self.send('Quiet history')
+        self.assertFalse(n.cue)
+        n.set_preference('sample.mail', 'off')
+        self.assertNotIn(self.send('Dropped'), n.entries)
+        n.set_preference('sample.mail', 'panel')
+        with patch.object(n, 'focused', return_value={'fullscreen': True}):
+            self.send('Full screen')
+            self.assertFalse(n.cue)
+        desktop.settings.appearance.set_mode('dark')
+        subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '1920x1200', '--scale', '2'], check=True)
+        pump(.7)
+        n.toggle()
+        self.shot('dark-2x')
+        self.assertLessEqual(n.history.window.get_allocated_width(), POLICY['listWidth'])
+        latest = self.send('After the snapshot')
+        n.history.mark()
+        n.history.clear()
+        self.assertEqual(list(n.entries), [latest])
+        self.assertFalse(n.entries[latest].seen)
+        n.history.snapshot()
+        self.keys('-k', 'Delete')
+        wait(lambda: latest not in n.entries)
+        self.keys('-k', 'Escape')
+        self.assertFalse(n.history)
+        selected = []
+        desktop.build_system_menu = lambda: [('Lock', lambda: selected.append('lock')),
+                                             ('Log out…', lambda: selected.append('logout')),
+                                             ('Restart', lambda: selected.append('restart'))]
+        if desktop.layers:
+            desktop.layers.panel.changed()
+            pump()
+        (n.out/'focus-panel').touch()
+        pump(.45)
+        self.shot('system')
+        if self.renderer == 'appkit':
+            self.assertIsNotNone(desktop.layers)
+        self.keys('l', '-k', 'Return')
+        wait(lambda: selected == ['logout'])
+        (n.out/'focus-panel').touch()
+        pump(.45)
+        self.keys('-k', 'Escape')
+        if desktop.layers:
+            self.assertFalse(desktop.layers.panel.popup)
+        else:
+            self.assertFalse(desktop.menu.get_visible())
+
+
+def inspect(expected):
+    import gi
+    gi.require_version('Atspi', '2.0')
+    from gi.repository import Atspi
+    Atspi.init()
+
+    def tree(obj):
+        yield obj
+        for i in range(obj.get_child_count()):
+            child = obj.get_child_at_index(i)
+            if child:
+                yield from tree(child)
+
+    deadline = time.monotonic()+3
+    while time.monotonic() < deadline:
+        names = [obj.get_name() for obj in tree(Atspi.get_desktop(0))]
+        if expected in names:
+            return
+        time.sleep(.1)
+    raise AssertionError((expected, names))
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['atspi']:
+        inspect(sys.argv[2])
+    else:
+        unittest.main()

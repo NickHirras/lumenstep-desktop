@@ -1150,6 +1150,8 @@ class Capture:
 
     def _set_state(self, state: str, countdown: int = 0):
         self.state = state
+        if alerts := getattr(self.desktop, 'notifications', None):
+            alerts.poll()
         self.countdown_left = countdown
         if 'LUMEN_SESSION_TEST' in os.environ:
             print(f'Capture state -> {state} {countdown}', flush=True)
@@ -1475,6 +1477,11 @@ class Capture:
         return None, self.selected_output
 
     def _execute_capture(self):
+        # Commit removal of private previews before the first captured frame.
+        if alerts := getattr(self.desktop, 'notifications', None):
+            alerts.stop_cue()
+            alerts.hide()
+            Gdk.Display.get_default().sync()
         if self.prefs['kind'] == 'screenshot':
             self._take_screenshot()
         else:

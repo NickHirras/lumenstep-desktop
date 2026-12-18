@@ -66,7 +66,47 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 - (void)dealloc { [title release]; [super dealloc]; }
 @end
 
+// The layer handles pointer dispatch itself. Expose the same targets and
+// current frames to the AppKit accessibility bridge.
+@interface PanelButton : NSView {
+    NSString *label;
+}
+- (void)setLabel:(NSString *)value;
+@end
+@implementation PanelButton
+- (void)setLabel:(NSString *)value {
+    if ([label isEqual:value]) return;
+    [label release];
+    label = [value copy];
+}
+- (NSString *)accessibilityLabel { return label; }
+- (BOOL)accessibilityPerformPress {
+    [[self superview] performSelector:@selector(activateButton:) withObject:self];
+    return YES;
+}
+- (void)dealloc { [label release]; [super dealloc]; }
+@end
+
+@interface PanelStatus : NSView {
+    NSString *text;
+}
+- (void)setText:(NSString *)value;
+@end
+@implementation PanelStatus
+- (void)lumenAccessibilityStatus {}
+- (void)setText:(NSString *)value {
+    if ([text isEqual:value] || (!text && !value)) return;
+    [text release];
+    text = [value copy];
+}
+- (NSString *)accessibilityLabel { return text; }
+- (void)dealloc { [text release]; [super dealloc]; }
+@end
+
 @interface PanelView : NSView {
+    PanelStatus *status;
+    PanelButton *bell, *star;
+    int lastGap;
     NativePanel *owner;
     NSDictionary *state;
     NSMutableArray *hits, *path, *offsets;
@@ -94,9 +134,19 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [offsets addObject:[NSNumber numberWithInt:0]];
         panelAction(item, @"opened");
     }
+    if (!popup) {
+        star = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [star setLabel:@"LumenStep system menu"];
+        bell = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [self addSubview:star];
+        [self addSubview:bell];
+        status = [[[PanelStatus alloc] initWithFrame:NSZeroRect] autorelease];
+        [self addSubview:status];
+    }
     return self;
 }
 - (BOOL)isFlipped { return YES; }
+- (void)lumenAccessibilityPanel {}
 - (void)trim:(int)depth {
     while ([path count] > depth) {
         panelAction([path lastObject], @"closed");
@@ -192,7 +242,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         int size = number(item, @"size") ?: 18;
         NSString *title = [item objectForKey:@"text"];
         CGFloat total = size+(compact ? 10 : 20)+([title length] ? [title sizeWithAttributes:normal].width+5 : 0);
-        if ([[item objectForKey:@"key"] isEqual:@"notifications"]) total = 32;
+        if (number(item,@"width")) total = number(item,@"width");
         if (end-total < 32) break;
         end -= total;
         NSRect rect = NSMakeRect(end,0,total,36);
@@ -210,7 +260,11 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             [png release];
             if (icon) [icons setObject:icon forKey:data];
         }
-        NSRect image = NSMakeRect(end+([[item objectForKey:@"key"] isEqual:@"notifications"] ? 6 : (compact ? 5 : 10)), (36-size)/2, size, size);
+        if ([[item objectForKey:@"key"] isEqual:@"notifications"]) {
+            [bell setFrame:rect];
+            [bell setLabel:[item objectForKey:@"title"]];
+        }
+        NSRect image = NSMakeRect(end+(number(item,@"width") ? (total-size)/2 : (compact ? 5 : 10)), (36-size)/2, size, size);
         [icon drawInRect:image fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1
             respectFlipped:YES hints:nil];
         shellText(title,NSMakeRect(NSMaxX(image)+5,0,total-size,36),normal);
@@ -242,17 +296,35 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         if (open || (!popup && [self highlight:item depth:0]))
             shellRound(NSInsetRect(rect,0,2),hover);
         if (!popup) {
+            if (logo) [star setFrame:rect];
             if (logo) panelStar(x+pad+8,ink);
             shellText(title, NSMakeRect(x+pad+inset,0,w-2*pad-inset,36),font);
         }
         if (overflow) break;
         x += w + (logo ? 4 : 0);
     }
-    if (!popup && end-x >= 160 && [[state objectForKey:@"cue"] length]) {
-        CGFloat alpha = [[state objectForKey:@"cueAlpha"] doubleValue];
-        shellRound(NSMakeRect(end-156,5,148,26), [ink colorWithAlphaComponent:.12*alpha]);
-        shellText([state objectForKey:@"cue"], NSMakeRect(end-149,0,140,36),
-                  shellFont(13, NO, [ink colorWithAlphaComponent:alpha]));
+    if (!popup) {
+        NSString *output = [(LayerWindow *)[self window] output];
+        int gap = MAX(0, floor(end-x));
+        if (gap != lastGap && output) {
+            lastGap = gap;
+            sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"panelGap", @"kind",
+                output, @"output", [NSNumber numberWithInt:gap], @"width", nil]);
+        }
+        int cue = number(state, @"cueWidth");
+        if (cue && gap >= cue+2*LMSizeHeaderInset && [output isEqual:[state objectForKey:@"cueOutput"]]) {
+            [status setFrame:NSMakeRect(end-cue-LMSizeHeaderInset, 0, cue, LMSizePanel)];
+            [status setText:[state objectForKey:@"cueText"]];
+            NSData *png = [[NSData alloc] initWithBase64EncodedString:[state objectForKey:@"cue"] options:0];
+            NSImage *image = [[NSImage alloc] initWithData:png];
+            [png release];
+            [image drawInRect:NSMakeRect(end-cue-LMSizeHeaderInset, (36-LMSizeControl)/2, cue, LMSizeControl)
+                fromRect:NSZeroRect operation:NSCompositeSourceOver
+                fraction:[[state objectForKey:@"cueAlpha"] doubleValue] respectFlipped:YES hints:nil];
+            [image release];
+        } else {
+            [status setText:nil];
+        }
     }
     return start;
 }
@@ -392,6 +464,10 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         if (popup) [owner close];
     }
 }
+- (void)activateButton:(PanelButton *)button {
+    NSRect frame = [button frame];
+    [self pressHit:[self hitAt:NSMakePoint(NSMidX(frame), NSMidY(frame))] button:1];
+}
 - (void)mouseDown:(NSEvent *)event { [self pressHit:[self hit:event] button:1]; }
 - (void)rightMouseDown:(NSEvent *)event { [self pressHit:[self hit:event] button:3]; }
 - (void)otherMouseDown:(NSEvent *)event { [self pressHit:[self hit:event] button:2]; }
@@ -463,7 +539,21 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         return;
     }
     if (!count) return;
-    if (key == NSDownArrowFunctionKey || key == NSUpArrowFunctionKey) {
+    if ((key == 'l' || key == 'L') && [path count] == 1 &&
+        [[[[path objectAtIndex:0] objectForKey:@"id"] lowercaseString] isEqual:@"system"]) {
+        for (NSDictionary *hit in choices) {
+            NSDictionary *item = [hit objectForKey:@"item"];
+            NSString *title = [[item objectForKey:@"title"] lowercaseString];
+            if ([title hasPrefix:@"log out"] || [title hasPrefix:@"end nested session"]) {
+                [self select:[item objectForKey:@"id"]];
+                return;
+            }
+        }
+    }
+    if (key == NSHomeFunctionKey || key == NSEndFunctionKey) {
+        index = key == NSHomeFunctionKey ? 0 : count-1;
+        [self select:[[[choices objectAtIndex:index] objectForKey:@"item"] objectForKey:@"id"]];
+    } else if (key == NSDownArrowFunctionKey || key == NSUpArrowFunctionKey) {
         index = (key == NSDownArrowFunctionKey ? index+1 : (index<0 ? count-1 : index+count-1))%count;
         [self select:[[[choices objectAtIndex:index] objectForKey:@"item"] objectForKey:@"id"]];
     } else if (index>=0 && (key==13 || key==10 || key==NSRightArrowFunctionKey || key==' ')) {
@@ -539,6 +629,11 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     }
 }
 - (void)receive:(NSDictionary *)message {
+    if ([[message objectForKey:@"kind"] isEqual:@"panelFocus"]) {
+        NSArray *items = [model objectForKey:@"items"];
+        if ([items count]) [self open:[items objectAtIndex:0] on:[message objectForKey:@"output"]];
+        return;
+    }
     if ([[message objectForKey:@"kind"] isEqual:@"panelTray"]) {
         [self open:[NSDictionary dictionaryWithObject:[message objectForKey:@"key"] forKey:@"tray"]
                 on:[message objectForKey:@"output"]];
