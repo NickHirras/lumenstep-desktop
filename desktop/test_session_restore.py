@@ -43,6 +43,24 @@ class RestoreTests(unittest.TestCase):
             self.assertIsNone(session.consume(path))
             self.assertFalse(path.exists())
 
+    @patch.object(session.GLib, 'timeout_add_seconds')
+    def test_groups_are_local_and_unambiguous(self, timer):
+        tile = [987654321, 0, 0, 3000000, 4000000, 3000000]
+        windows = [dict(app_id='LumenEditor', id=17, placement=BOX, tile=tile, title='private'),
+                   dict(app_id='GWorkspace', id=29, placement=BOX, tile=[*tile[:2], 1, *tile[3:]])]
+        state = self.workspace.snapshot(windows)
+        self.assertNotIn('987654321', json.dumps(state))
+        self.assertNotIn('private', json.dumps(state))
+        self.assertEqual([w['tile'][0] for w in state['windows']], [1, 1])
+        ambiguous = self.workspace.snapshot(windows + [windows[0]])
+        self.assertNotIn('tile', ambiguous['windows'][0])
+        self.workspace.restore(state)
+        self.desktop.switcher.live_windows = windows
+        self.workspace.place()
+        commands = [c.args[0] for c in self.desktop.switcher.send_command.call_args_list]
+        self.assertTrue(commands[0].endswith(' 1 0 0 3000000 4000000 3000000'))
+        self.assertFalse(session.valid_tile([1, 0, 0, 3, 4, '5\nclose_view 1']))
+
     def test_startup_opt_in(self):
         with patch.object(preferences, 'PROFILE', self.root / 'desktop.json'):
             prefs = preferences.Preferences(self.desktop, True, PROGRAMS)

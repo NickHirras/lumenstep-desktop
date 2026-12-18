@@ -4,6 +4,7 @@
 #include <linux/input-event-codes.h>
 #include <time.h>
 #include <limits.h>
+#include "common/mem.h"
 
 static unsigned next_group;
 static bool tile_rtl;
@@ -76,6 +77,54 @@ size_error(struct view *v, struct wlr_box box)
 	return w == box.width && height == box.height ? NULL : "Incompatible size increment";
 }
 
+struct tile_snapshot {
+	uint64_t id;
+	unsigned output;
+	struct tile tile;
+	struct wlr_box box, natural, area;
+	enum view_axis maximized;
+	struct lumen_placement displaced;
+};
+
+/* A gesture can affect at most four members, including accepted offers. */
+struct transaction {
+	int n;
+	struct tile_snapshot before[4], after[4];
+};
+static struct transaction resize;
+static struct tile_snapshot moving;
+
+static struct transaction *
+workspace_undo(struct server *s)
+{
+	struct workspace *ws = s->workspaces.current;
+	if (!ws->tile_undo) ws->tile_undo = znew(*ws->tile_undo);
+	return ws->tile_undo;
+}
+
+static bool
+occupied(struct view *v, struct output *out, const struct wlr_box *frame,
+		const struct transaction *tx)
+{
+	struct wlr_box area = output_usable_area_in_layout_coords(out);
+	struct view *other;
+	wl_list_for_each(other, &v->server->views, link) {
+		if (other == v || other->output != out || other->workspace != v->workspace
+				|| (!other->mapped && !other->minimized)) continue;
+		bool skip = false;
+		for (int i = 0; tx && i < tx->n; ++i)
+			if (tx->before[i].id == other->lumen_id) skip = true;
+		if (skip) continue;
+		struct wlr_box overlap;
+		if (other->tile.group) {
+			struct wlr_box taken = tile_box(other->tile, area);
+			if (wlr_box_intersection(&overlap, &taken, frame)) return true;
+		} else if (view_is_tiled(other) && wlr_box_intersection(&overlap,
+				&other->pending, frame)) return true;
+	}
+	return false;
+}
+
 static const char *
 check_tile(struct view *v, struct output *out, struct tile t, struct wlr_box *frame)
 {
@@ -84,18 +133,7 @@ check_tile(struct view *v, struct output *out, struct tile t, struct wlr_box *fr
 	if (t.layout == THIRDS && area.width < 3 * LMLayoutCompactMin) return "Display too narrow";
 	const char *err = size_error(v, client_box(v, *frame, t.layout == FULL));
 	if (err || t.layout == FULL) return err;
-	struct view *other;
-	wl_list_for_each(other, &v->server->views, link) {
-		if (other == v || other->output != out || other->workspace != v->workspace
-				|| (!other->mapped && !other->minimized)) continue;
-		struct wlr_box overlap;
-		if (other->tile.group) {
-			struct wlr_box taken = tile_box(other->tile, area);
-			if (wlr_box_intersection(&overlap, &taken, frame)) return "Occupied";
-		} else if (view_is_tiled(other) && wlr_box_intersection(&overlap,
-				&other->pending, frame)) return "Occupied";
-	}
-	return NULL;
+	return occupied(v,out,frame,NULL) ? "Occupied" : NULL;
 }
 
 static struct tile
@@ -129,6 +167,36 @@ assign(struct view *v, struct output *out, struct tile t, struct wlr_box frame)
 	view_restore_to(v, client_box(v, frame, false));
 }
 
+/* Saved labels cannot address running groups. Remap them on the first
+ * eligible window and only join matching restored slots on that output. */
+static bool
+restore_tile(struct view *v, const char *args, struct wlr_box natural)
+{
+	struct tile t = {0};
+	unsigned label;
+	if (sscanf(args, "%u %d %d %d %d %d", &label, &t.layout, &t.cell,
+			&t.cut[0], &t.cut[1], &t.cut[2]) != 6 || !label || !eligible(v)
+			|| t.layout < 0 || t.layout >= FULL || t.cell < 0
+			|| t.cell >= layouts[t.layout].count) return false;
+	for (int i = 0; i < 3; ++i)
+		if (t.cut[i] <= 0 || t.cut[i] >= TILE_UNIT) return false;
+	if (t.layout == THIRDS && t.cut[0] >= t.cut[1]) return false;
+	struct view *a;
+	wl_list_for_each(a, &v->server->views, link) {
+		if (a == v || a->restore_group != label || !a->tile.group) continue;
+		if (a->workspace != v->workspace || a->output != v->output
+				|| a->tile.layout != t.layout || memcmp(a->tile.cut,t.cut,sizeof(t.cut))) return false;
+		t.group = a->tile.group;
+	}
+	struct wlr_box frame;
+	if (check_tile(v,v->output,t,&frame)) return false;
+	if (!t.group) t.group = ++next_group;
+	v->natural_geometry = natural;
+	assign(v,v->output,t,frame);
+	v->restore_group = label;
+	return true;
+}
+
 /* Re-apply fractions on restore, reservations and output changes. */
 bool
 tile_apply(struct view *v)
@@ -148,15 +216,6 @@ tile_apply(struct view *v)
 	view_move_resize(v, client_box(v, frame, false));
 	return true;
 }
-
-struct tile_snapshot {
-	uint64_t id;
-	unsigned output;
-	struct tile tile;
-	struct wlr_box box, natural, area;
-	enum view_axis maximized;
-	struct lumen_placement displaced;
-};
 
 static struct tile_snapshot
 snapshot(struct view *v)
@@ -182,14 +241,6 @@ restore_snapshot(struct server *s, struct tile_snapshot p)
 	else view_restore_to(v, p.box);
 }
 
-/* A gesture can affect at most four members, including accepted offers. */
-struct transaction {
-	int n;
-	struct tile_snapshot before[4], after[4];
-};
-static struct transaction undo, resize;
-static struct tile_snapshot moving;
-
 static void
 remember(struct transaction *tx, struct view *v)
 {
@@ -214,8 +265,9 @@ seal(struct transaction *tx, struct server *s)
 static bool
 can_undo(struct server *s)
 {
-	for (int i = 0; i < undo.n; ++i) {
-		struct tile_snapshot p = undo.before[i], q = undo.after[i];
+	struct transaction *undo = workspace_undo(s);
+	for (int i = 0; i < undo->n; ++i) {
+		struct tile_snapshot p = undo->before[i], q = undo->after[i];
 		struct view *v = tile_view(s, p.id);
 		struct output *out = session_find_output(s, p.output);
 		if (!eligible(v) || !out || !output_is_usable(v->output)
@@ -225,8 +277,12 @@ can_undo(struct server *s)
 				|| size_error(v, p.box)) return false;
 		struct wlr_box area = output_usable_area_in_layout_coords(out);
 		if (!wlr_box_equal(&area, &p.area)) return false;
+		if (p.tile.group) {
+			struct wlr_box frame = tile_box(p.tile,area);
+			if (occupied(v,out,&frame,undo)) return false;
+		}
 	}
-	return undo.n > 0;
+	return undo->n > 0;
 }
 
 bool
@@ -241,14 +297,15 @@ tile_beside(struct view *a, struct view *b, int split, bool rtl)
 	struct wlr_box first = tile_box(t, area), second = tile_box(u, area);
 	if (size_error(a, client_box(a, first, false)) || size_error(b, client_box(b, second, false)))
 		return false;
+	struct transaction *undo = workspace_undo(a->server);
 	tile_reset();
-	undo.n = 0;
-	remember(&undo, a);
-	remember(&undo, b);
+	undo->n = 0;
+	remember(undo, a);
+	remember(undo, b);
 	t.group = u.group = ++next_group;
 	assign(a, a->output, t, first);
 	assign(b, a->output, u, second);
-	seal(&undo, a->server);
+	seal(undo, a->server);
 	return true;
 }
 
@@ -263,7 +320,7 @@ static struct arrangement {
 	enum tile_mode mode;
 	uint64_t owner;
 	unsigned output;
-	int count, index, axes;
+	int count, index, axes, page_size, columns;
 	bool entered;
 	struct choice choices[64];
 	struct wlr_box panel;
@@ -317,8 +374,22 @@ add_box(struct buf *b, struct wlr_box box, struct wlr_box origin)
 }
 
 static void
+page_offer(void)
+{
+	int first = MAX(0,ui.index) / ui.page_size * ui.page_size;
+	int size = LMSizeTouchTarget + 2 * LMSpace3;
+	for (int i = 0; i < ui.count; ++i) {
+		int j = i-first;
+		ui.choices[i].hit = j < 0 || j >= ui.page_size ? (struct wlr_box){0} :
+			(struct wlr_box){ui.panel.x + (ui.panel.width-ui.columns*size)/2 + j%ui.columns*size,
+				ui.panel.y + LMSpace3 + j/ui.columns*size, size-LMSpace1, size-LMSpace1};
+	}
+}
+
+static void
 present(struct server *s, const char *status)
 {
+	if (ui.mode == OFFER) page_offer();
 	struct output *out = session_find_output(s, ui.output);
 	if (!out || s->session_lock_manager->locked) {
 		dismiss();
@@ -330,7 +401,8 @@ present(struct server *s, const char *status)
 	buf_add_fmt(&b, "{\"type\":\"arrange\",\"generation\":%u,\"selected\":%d,\"offer\":%d,\"output\":",
 		++generation, ui.index, ui.mode == OFFER);
 	lumen_buf_add_json_str(&b, out->wlr_output->name);
-	buf_add(&b, ",\"status\":");
+	buf_add_fmt(&b, ",\"keyboard\":%d,\"status\":", ui.mode == PALETTE || ui.mode == DIVIDER
+		|| (ui.mode == OFFER && ui.entered));
 	lumen_buf_add_json_str(&b, status ?: "");
 	buf_add(&b, ",\"panel\":");
 	add_box(&b, ui.panel, origin);
@@ -460,12 +532,15 @@ offer(struct view *owner)
 		int pad = LMSpace3, size = LMSizeTouchTarget + 2 * pad;
 		int cols = MAX(1, MIN(ui.count, (box.width - 2 * pad) / size));
 		int w = MIN(box.width, MAX(224, cols * size + 2 * pad));
-		int h = ((ui.count + cols - 1) / cols) * size + LMSizeTarget + 2 * pad;
-		ui.panel = (struct wlr_box){box.x + (box.width-w)/2, box.y + (box.height-h)/2, w,h};
-		for (int i = 0; i < ui.count; ++i) {
-			ui.choices[i].hit = (struct wlr_box){ui.panel.x + (w-cols*size)/2 + i%cols*size,
-				ui.panel.y + pad + i/cols*size, size - LMSpace1, size - LMSpace1};
+		int rows = MIN((ui.count+cols-1)/cols, (box.height-2*pad-LMSizeTarget)/size);
+		if (rows < 1 || box.width < size) {
+			dismiss();
+			return;
 		}
+		ui.columns = cols;
+		ui.page_size = rows*cols;
+		int h = rows*size + LMSizeTarget + 2*pad;
+		ui.panel = (struct wlr_box){box.x + (box.width-w)/2, box.y + (box.height-h)/2, w,h};
 		present(s, NULL);
 		return;
 	}
@@ -482,12 +557,13 @@ commit(struct server *s, struct choice c)
 			|| (c.candidate && (!candidate_for(v, owner) || !visible_tile(owner)
 				|| owner->tile.group != c.tile.group))
 			|| check_tile(v, out, c.tile, &frame) || !wlr_box_equal(&frame, &c.frame)) return false;
-	if (!c.candidate) undo.n = 0;
-	remember(&undo, v);
+	struct transaction *undo = workspace_undo(s);
+	if (!c.candidate) undo->n = 0;
+	remember(undo, v);
 	if (!c.tile.group) c.tile.group = ++next_group;
 	dismiss();
 	assign(v, out, c.tile, frame);
-	seal(&undo, s);
+	seal(undo, s);
 	desktop_focus_view(v, true);
 	offer(v);
 	return true;
@@ -581,7 +657,8 @@ adjust(struct view *v, int axis, int pos)
 			if (!eligible(a) || !same_group(a,v) || !visible_tile(a)) return;
 			struct tile t = a->tile;
 			t.cut[axis] = cut;
-			if (size_error(a, client_box(a, tile_box(t, area), false))) {
+			struct wlr_box frame = tile_box(t, area);
+			if (size_error(a, client_box(a, frame, false)) || occupied(a,v->output,&frame,&resize)) {
 				fits = false;
 				break;
 			}
@@ -603,8 +680,9 @@ finish_resize(struct server *s, bool cancel)
 	if (cancel) {
 		for (int i = 0; i < resize.n; ++i) restore_snapshot(s, resize.before[i]);
 	} else {
-		undo = resize;
-		seal(&undo, s);
+		struct transaction *undo = workspace_undo(s);
+		*undo = resize;
+		seal(undo, s);
 	}
 	resize.n = 0;
 	dismiss();
@@ -615,6 +693,7 @@ tile_action(struct view *v, int action)
 {
 	struct server *s = v->server;
 	if (!getenv("LUMEN_SESSION") || s->session_lock_manager->locked || !output_is_usable(v->output)) return;
+	struct transaction *undo = workspace_undo(s);
 	bool toggle = ui.mode == PALETTE;
 	dismiss();
 	if (action == 0 && !toggle) palette(v, v->output, PALETTE);
@@ -623,14 +702,14 @@ tile_action(struct view *v, int action)
 		if (axes) start_resize(v, axes & -axes, false);
 	}
 	if (action == 2 && visible_tile(v)) {
-		undo.n = 0;
+		undo->n = 0;
 		view_invalidate_last_layout_geometry(v);
 		view_set_untiled(v);
 		view_restore_to(v, v->natural_geometry);
 	}
 	if (action == 3 && can_undo(s)) {
-		for (int i = 0; i < undo.n; ++i) restore_snapshot(s, undo.before[i]);
-		undo.n = 0;
+		for (int i = 0; i < undo->n; ++i) restore_snapshot(s, undo->before[i]);
+		undo->n = 0;
 	}
 }
 
@@ -640,9 +719,9 @@ navigate(struct server *s, int dx, int dy, int tab)
 	int best = -1, score = INT_MAX;
 	if (!ui.count) return;
 	if (ui.index < 0 || tab || ui.mode == OFFER) {
-		int step = tab ?: (dx ?: dy);
+		int step = tab ?: (dx ?: dy * (ui.mode == OFFER ? ui.columns : 1));
 		for (int j = 1; j <= ui.count; ++j) {
-			int i = (MAX(0, ui.index) + (ui.index < 0 ? 0 : j*step) + ui.count) % ui.count;
+			int i = (MAX(0, ui.index) + (ui.index < 0 ? 0 : j*step) + ui.count*ui.count) % ui.count;
 			if (ui.index < 0) i = step < 0 ? ui.count-j : j-1;
 			if (ui.choices[i].error) continue;
 			if (ui.index >= 0 && ui.mode != OFFER &&

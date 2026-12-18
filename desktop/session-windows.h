@@ -35,8 +35,8 @@ session_append_geometry(struct buf *b, struct view *v)
 	}
 	struct wlr_box area = output_usable_area_in_layout_coords(v->output);
 	struct wlr_box box = v->current;
-	if (v->tile.group) {
-		struct tile t = v->tile;
+	if (v->tile.group || (p->width && v->displaced_tile.group)) {
+		struct tile t = p->width && v->displaced_tile.group ? v->displaced_tile : v->tile;
 		buf_add_fmt(b, ",\"tile\":[%u,%d,%d,%d,%d,%d],\"client\":[%d,%d,%d,%d]",
 			t.group,t.layout,t.cell,t.cut[0],t.cut[1],t.cut[2],
 			box.x-area.x, box.y-area.y, box.width, box.height);
@@ -104,6 +104,7 @@ lumen_output_leaving(struct output *out)
 		}
 		box.x -= area.x;
 		box.y -= area.y;
+		v->displaced_tile = v->tile;
 		v->displaced = (struct lumen_placement){
 			session_output_id(out), area.width, area.height, box
 		};
@@ -150,15 +151,17 @@ lumen_schedule_return(struct server *server)
 	}
 }
 
+static bool restore_tile(struct view *v, const char *args, struct wlr_box natural);
+
 static void
 session_restore_view(struct view *v, const char *args)
 {
 	struct lumen_placement p;
-	int maximized, minimized;
+	int maximized, minimized, offset = 0;
 	if (!v || v->fullscreen || v != view_get_root(v)
-			|| sscanf(args, "%u %d %d %d %d %d %d %d %d", &p.output_id,
+			|| sscanf(args, "%u %d %d %d %d %d %d %d %d%n", &p.output_id,
 				&p.width, &p.height, &p.box.x, &p.box.y, &p.box.width,
-				&p.box.height, &maximized, &minimized) != 9
+				&p.box.height, &maximized, &minimized, &offset) != 9
 			|| p.width < 1 || p.height < 1 || wlr_box_empty(&p.box)) {
 		return;
 	}
@@ -176,14 +179,16 @@ session_restore_view(struct view *v, const char *args)
 	view_maximize(v, VIEW_AXIS_NONE, false);
 	struct wlr_box box = session_fit(v, area, target ? &p : NULL);
 	view_set_output(v, out);
+	bool tiled = offset && restore_tile(v, args+offset, box);
 	if (maximized) {
 		v->natural_geometry = box;
 		view_maximize(v, VIEW_AXIS_BOTH, false);
-	} else {
+	} else if (!tiled) {
 		view_move_resize(v, box);
 	}
 	view_minimize(v, minimized != 0);
 	if (!target) {
+		v->displaced_tile = v->tile;
 		v->displaced = p;
 	}
 }

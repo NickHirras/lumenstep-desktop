@@ -93,17 +93,21 @@
  		if (sym == XKB_KEY_Up || sym == XKB_KEY_Left) {
  			/* Up/Left cycles the window backward */
  			osd_cycle(server, LAB_CYCLE_DIR_BACKWARD);
-@@ -561,6 +562,13 @@
+@@ -561,6 +562,17 @@
  				return true;
  			}
  		}
 +	}
 +
-+	if (!locked && !keyinfo.is_modifier && keyinfo.translated.nr_syms
-+			&& tile_key(server, keyinfo.translated.syms[0], keyinfo.modifiers)) {
-+		cur_keybind = NULL;
++	if (!locked && !keyinfo.is_modifier && keyinfo.translated.nr_syms) {
++		/* A placement may focus another client synchronously. Exclude
++		 * Return from wl_keyboard.enter before transferring the seat. */
 +		key_state_store_pressed_key_as_bound(event->keycode);
-+		return true;
++		if (tile_key(server, keyinfo.translated.syms[0], keyinfo.modifiers)) {
++			cur_keybind = NULL;
++			return true;
++		}
++		key_state_bound_key_remove(event->keycode);
  	}
  
  	/*
@@ -114,14 +118,17 @@
  	}
  	/* Resize grab_box while anchoring it to grab_box.{x,y} */
 -	server->grab_box.x = max_move_scale(server->grab_x, server->grab_box.x,
+-		server->grab_box.width, geo->width);
+-	server->grab_box.y = max_move_scale(server->grab_y, server->grab_box.y,
+-		server->grab_box.height, geo->height);
 +	if (view_is_tiled(server->grabbed_view)) {
 +		double fraction = (server->grab_x - server->grab_box.x) / server->grab_box.width;
 +		server->grab_box.x = server->grab_x - fraction * geo->width;
 +	} else {
 +		server->grab_box.x = max_move_scale(server->grab_x, server->grab_box.x,
- 		server->grab_box.width, geo->width);
- 	server->grab_box.y = max_move_scale(server->grab_y, server->grab_box.y,
- 		server->grab_box.height, geo->height);
++			server->grab_box.width, geo->width);
++		server->grab_box.y = max_move_scale(server->grab_y, server->grab_box.y,
++			server->grab_box.height, geo->height);
 +	}
  	server->grab_box.width = geo->width;
  	server->grab_box.height = geo->height;
@@ -389,7 +396,54 @@
  
 --- a/src/view.c
 +++ b/src/view.c
-@@ -1321,6 +1321,8 @@
+@@ -865,6 +865,35 @@
+ 	return true;
+ }
+ 
++/* Layout changes preserve last_layout_geometry, so a temporary scale or
++ * reservation can shrink the frame without overwriting the user's size. */
++static bool
++fit_layout_frame(struct view *view, struct wlr_box *geometry)
++{
++	struct wlr_box area = output_usable_area_in_layout_coords(view->output);
++	struct border m = ssd_thickness(view);
++	int w = area.width - m.left - m.right, h = area.height - m.top - m.bottom;
++	if (w < 1 || h < 1 || wlr_box_empty(geometry)) return false;
++	struct wlr_box box = *geometry;
++	if (box.width > w || box.height > h) {
++		struct view_size_hints hints = view_get_size_hints(view);
++		box.width = MIN(box.width,w);
++		box.height = MIN(box.height,h);
++		view_adjust_size(view,&box.width,&box.height);
++		/* view_adjust_size rounds to the nearest increment. Round down
++		 * if that would place the far edge outside the work area. */
++		if (box.width > w && hints.width_inc > 0 && box.width-hints.width_inc >= MAX(1,hints.min_width))
++			box.width -= hints.width_inc;
++		if (box.height > h && hints.height_inc > 0 && box.height-hints.height_inc >= MAX(1,hints.min_height))
++			box.height -= hints.height_inc;
++	}
++	box.x = area.x + m.left + MAX(0, MIN(box.x-area.x-m.left, w-box.width));
++	box.y = area.y + m.top + MAX(0, MIN(box.y-area.y-m.top, h-box.height));
++	bool changed = !wlr_box_equal(&box,geometry);
++	*geometry = box;
++	return changed;
++}
++
+ static bool
+ adjust_floating_geometry(struct view *view, struct wlr_box *geometry,
+ 		bool midpoint_visibility)
+@@ -881,6 +910,10 @@
+ 			|| view_has_strut_partial(view)) {
+ 		return false;
+ 	}
++
++	if (midpoint_visibility && getenv("LUMEN_SESSION")
++			&& view->server->grabbed_view != view && view == view_get_root(view))
++		return fit_layout_frame(view, geometry);
+ 
+ 	bool adjusted = false;
+ 	bool onscreen = false;
+@@ -1321,6 +1354,8 @@
  		view_apply_fullscreen_geometry(view);
  	} else if (view->maximized != VIEW_AXIS_NONE) {
  		view_apply_maximized_geometry(view);
@@ -398,7 +452,7 @@
  	} else if (view->tiled) {
  		view_apply_tiled_geometry(view);
  	} else if (view->tiled_region || view->tiled_region_evacuate) {
-@@ -1370,13 +1372,14 @@
+@@ -1370,13 +1405,14 @@
  view_is_tiled(struct view *view)
  {
  	assert(view);
@@ -414,15 +468,57 @@
  	switch (rc.snap_tiling_events_mode) {
  	case LAB_TILING_EVENTS_NEVER:
  		return false;
-@@ -1413,6 +1416,7 @@
+@@ -1413,6 +1449,8 @@
  view_set_untiled(struct view *view)
  {
  	assert(view);
 +	view->tile = (struct tile){0};
++	view->restore_group = 0;
  	view->tiled = VIEW_EDGE_INVALID;
  	view->tiled_region = NULL;
  	zfree(view->tiled_region_evacuate);
-@@ -2590,6 +2594,7 @@
+@@ -1816,11 +1854,16 @@
+ 	view->last_layout_geometry.width = 0;
+ 	view->last_layout_geometry.height = 0;
+ 	view->displaced.width = 0;
++	view->displaced_tile.group = 0;
+ }
+ 
+ void
+ lumen_return_view(struct view *view, struct output *output, struct wlr_box box)
+ {
++	if (view->displaced_tile.group) {
++		view->tile = view->displaced_tile;
++		view_notify_tiled(view);
++	}
+ 	view_invalidate_last_layout_geometry(view);
+ 	if (view->tiled_region) {
+ 		view_evacuate_region(view);
+@@ -1862,7 +1905,14 @@
+ 	 */
+ 	if (is_floating || last_geometry || !output_is_usable(view->output)) {
+ 		/* Move the view to an appropriate output, if needed */
+-		bool output_changed = view_discover_output(view, last_geometry);
++		bool output_changed;
++		if (view->tile.group && view->displaced.width && !output_is_usable(view->output)
++				&& output_is_usable(output_nearest_to_cursor(view->server))) {
++			view_set_output(view, output_nearest_to_cursor(view->server));
++			output_changed = true;
++		} else {
++			output_changed = view_discover_output(view, last_geometry);
++		}
+ 
+ 		/*
+ 		 * Try to apply the last-layout to the natural geometry
+@@ -2244,6 +2294,7 @@
+ 	assert(view);
+ 
+ 	view_invalidate_last_layout_geometry(view);
++	if (view->tile.group) view_set_untiled(view);
+ 	view_set_output(view, output);
+ 	if (view_is_floating(view)) {
+ 		struct wlr_box output_area = output_usable_area_in_layout_coords(output);
+@@ -2590,6 +2641,7 @@
  		server->seat.nr_inhibited_keybind_views--;
  	}
  
@@ -440,6 +536,14 @@
  	server->workspaces.current = target;
  
  	/*
+@@ -472,6 +473,7 @@
+ 
+ 	lab_cosmic_workspace_destroy(workspace->cosmic_workspace);
+ 	lab_ext_workspace_destroy(workspace->ext_workspace);
++	free(workspace->tile_undo);
+ 	free(workspace);
+ }
+ 
 --- a/src/xdg.c
 +++ b/src/xdg.c
 @@ -55,6 +55,8 @@
@@ -491,15 +595,16 @@
  	int min_width;
  	int min_height;
  	int width_inc;
-@@ -219,6 +221,7 @@
+@@ -219,6 +221,8 @@
  	xkb_layout_index_t keyboard_layout;
  
  	uint64_t lumen_id;
-+	struct tile tile;
++	struct tile tile, displaced_tile;
++	unsigned restore_group;
  	struct lumen_placement displaced;
  	bool unresponsive;
  	bool unresponsive_close_requested;
-@@ -565,6 +568,19 @@
+@@ -565,6 +569,19 @@
  void view_constrain_size_to_that_of_usable_area(struct view *view);
  
  void view_restore_to(struct view *view, struct wlr_box geometry);
@@ -519,3 +624,13 @@
  void view_set_untiled(struct view *view);
  void view_maximize(struct view *view, enum view_axis axis,
  	bool store_natural_geometry);
+--- a/include/workspaces.h
++++ b/include/workspaces.h
+@@ -12,6 +12,7 @@
+ 
+ /* Double use: as config in config/rcxml.c and as instance in workspaces.c */
+ struct workspace {
++	struct transaction *tile_undo;
+ 	struct wl_list link; /*
+ 			      * struct server.workspaces
+ 			      * struct rcxml.workspace_config.workspaces

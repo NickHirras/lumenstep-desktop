@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """One-shot, personal-login workspace. Only catalog IDs and built-ins can launch."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -111,6 +111,13 @@ def valid_placement(box):
             min(box[1], box[2], box[5], box[6]) > 0)
 
 
+def valid_tile(value):
+    # The compositor rechecks individual cells, fractions, and occupancy.
+    return (isinstance(value, list) and len(value) == 6
+            and all(type(i) is int and 0 <= i <= 0x7fffffff for i in value)
+            and value[0] > 0)
+
+
 class Workspace:
     def __init__(self, desktop, programs, path=STATE):
         self.desktop = desktop
@@ -193,6 +200,8 @@ class Workspace:
     def snapshot(self, windows):
         result = dict(version=1, windows=[], terminal=[])
         processes = {}
+        groups = {}
+        counts = Counter(self.identify(w) for w in windows)
         # labwc lists the front window first. Save in creation order to
         # match multi-window clients even when their focus order changes.
         front = next((w for w in windows if not w.get('minimized') and self.identify(w)), None)
@@ -213,6 +222,11 @@ class Workspace:
             result['windows'].append(dict(app=key, placement=placement, front=win is front,
                                           minimized=bool(win.get('minimized')),
                                           maximized=bool(win.get('maximized'))))
+            tile = win.get('tile')
+            if counts[key] == 1 and valid_tile(tile) and valid_placement(placement):
+                # Group labels are local to this snapshot. Never persist a live ID.
+                group = groups.setdefault(tile[0], len(groups) + 1)
+                result['windows'][-1]['tile'] = [group, *tile[1:]]
         return result
 
     def restore(self, state):
@@ -223,6 +237,7 @@ class Workspace:
             key = win['app']
             if key in self.builtins.values() or (key in catalog and not key.startswith('org.lumenstep.')):
                 self.pending[key].append(win)
+        self.unique = {key for key, saved in self.pending.items() if len(saved) == 1}
         existing = {self.identify(w) for w in self.switcher.live_windows}
         for key in existing:
             self.pending.pop(key, None)
@@ -255,6 +270,7 @@ class Workspace:
     def place(self):
         self.scheduled = False
         windows = self.switcher.live_windows
+        counts = Counter(self.identify(w) for w in windows)
         for window in sorted(windows, key=lambda w: w['id']):
             wid = window['id']
             if wid in self.seen:
@@ -271,6 +287,8 @@ class Workspace:
             box = saved.get('placement')
             if valid_placement(box):
                 args = [wid, *box, int(saved.get('maximized') is True), int(saved.get('minimized') is True)]
+                if key in self.unique and counts[key] == 1 and valid_tile(saved.get('tile')):
+                    args.extend(saved['tile'])
                 self.switcher.send_command('restore_view ' + ' '.join(map(str, args)))
         if not self.pending:
             # Avoid taking focus from an unrelated app started during login.
