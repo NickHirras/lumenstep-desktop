@@ -1,58 +1,46 @@
-# Lumen Activity Monitor (`LumenActivity`)
+# Activity Monitor
 
-Modernized GNUstep TimeMon / Activity Monitor for LumenStep Desktop, built in Objective-C with GNUstep AppKit, `LumenKit`, native Wayland (`libgnustep-wayland`), unified header (`LumenHeader`), and global menu export (`LumenMenus`).
+Open **✦ → Activity Monitor** or press **Ctrl+Shift+Esc**. A second activation focuses the monitor. In Preview or a nested session, the process list is limited to processes visible in that session.
 
-## Features
+## Read the system
 
-- **Direct `/proc` Live Sampling**: Pure C/Objective-C sampling of `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`, `/proc/uptime`, `/proc/cpuinfo`, and `/proc/[pid]/{stat,status,cmdline,io,fd,exe,cwd}` with zero subprocess spawning per tick.
-- **TimeMon-Inspired CPU Ring + Rolling Charts**:
-  - Multi-segment CPU donut gauge showing live **User**, **System**, **I/O Wait**, and **Idle** shares.
-  - 60-sample rolling area history charts for CPU (stacked User / System / I/O Wait) and Memory / Swap.
-  - Per-core logical CPU utilization grid in the **Resources** view.
-- **Sortable, Filterable Process Table**:
-  - Click any column header (`Process`, `PID`, `User`, `CPU %`, `Memory`, `Thr`, `CPU Time`) to sort ascending/descending.
-  - Live search across process name, command line, PID, and user, plus scope pills (`All Processes`, `My Processes`, `Active`).
-  - Inline CPU micro-bars and color-coded process state dots (`Running`, `Sleeping`, `Disk Wait`, `Stopped`/`Zombie`).
-- **Process Details Inspector & Control**:
-  - Live toggleable right-hand inspector showing PID, PPID, User, State, Nice, CPU %, RSS/Virtual/Swap memory, Threads, Open FDs, I/O read/write bytes, context switches, executable path, working directory, full command line, and one-click **Copy Info**.
-  - **Quit (`SIGTERM`)** and **Force Quit (`SIGKILL`)** buttons in the inspector and **Process** global menu (`Ctrl+K` / `Ctrl+Shift+K`) with confirmation dialogs, error banners, and guards preventing termination of PID 1, Activity Monitor itself, or processes owned by other users.
+* **Overview** (Ctrl+1) combines a CPU ring, CPU and memory history, and the process list. At small sizes the current readings take priority. **Processes** (Ctrl+2) devotes the window to the list.
+* **Resources** (Ctrl+3) shows the larger plots, logical CPUs, load averages, uptime, task counts, memory breakdown, processor, kernel and host. Scroll or use Page Up and Page Down.
+* **Pause** (Ctrl+P) freezes the displayed sample. **Refresh** (Ctrl+R) takes a new reading even while paused. Choose a 0.5, 1, 2 or 5 second interval in **View → Update Interval**.
 
-## Dependencies
+History holds the last 60 measured intervals, oldest on the left. Horizontal steps count samples, including manual refreshes. A longer interval covers more time. The first CPU reading needs two snapshots. The CPU scale expands from 25% to 50% or 100% as needed. Peak and mean cover the displayed readings. The ring separates user, system, I/O wait and idle time. In Resources the CPU plot stacks I/O wait below system and user time. Per-core activity excludes I/O wait. The process CPU share uses the whole machine's capacity.
 
-All build and runtime dependencies are already present in `localhost/lumen-desktop`:
+Memory usage is total minus available memory. The second line shows swap usage as a percentage of swap capacity when swap is configured. Current readings and text summaries remain available independently of the colors and motion.
 
-- **Build**: `gobjc` (GCC Objective-C), `libgnustep-gui-dev`, `gnustep-config`, `kit/LumenKit.h`
-- **Runtime**: `libgnustep-gui`, `libgnustep-base`, `libgnustep-wayland` (native Wayland), Linux `/proc` filesystem, `Lumen.theme`, optional `/opt/LumenHeader.bundle` & `/opt/LumenMenus.bundle` inside LumenStep Desktop.
+## Find and inspect a process
 
-## Build & Run
+Use **Ctrl+F** to search process names, users, command lines and PID fragments. Enter `pid:123` for an exact PID. Use **All processes**, **My processes** or **Active** to narrow the list. Active includes running tasks and processes using at least 0.05% of total CPU. Clear or press Escape in search to return to the unfiltered selection. Only matching rows can receive commands.
 
-```bash
-bash activity/build.sh
-bash activity/start -GSBackend libgnustep-wayland
+Click a heading to sort and click again to reverse. The sort menu and **View → Sort By** include all seven fields even when there is no room for their columns. Up, Down, Home and End move through the list. **Return**, double-click or **Details** (Ctrl+I) opens the inspector. In compact windows use **Back** or Escape to return. The list tracks the process ID and kernel start time across updates and preserves the focused row's position when space permits.
+
+The inspector shows the parent, owner, state, CPU time, memory, thread and open file counts, priority, I/O totals, voluntary and involuntary context switches, executable, working directory and command. A dash means unavailable. **Copy Info** copies a process summary including the command line. Check arguments for private information before sharing it.
+
+## Quit a process
+
+Prefer the app's own Quit command so it can offer to save changes. **Quit Process…** (Ctrl+K) asks the selected process to exit with SIGTERM. It can ignore the request. **Force Quit Process…** (Ctrl+Shift+K) sends SIGKILL and may lose unsaved work. Each requires a separate review. Return, Escape and closing the owner cancel the review. To confirm from the keyboard, Tab to the named action and press Space.
+
+Activity Monitor protects PID 1, itself and processes belonging to other users. It opens a Linux pidfd for the reviewed process, checks the name, owner and start time again on confirmation, and sends only the reviewed signal through that handle. A missing handle, changed identity or failed permission check stops the operation. Refresh and select the intended process again. A successful send confirms signal delivery to the kernel. Refresh to check whether the process exited.
+
+## Build and verify
+
+The desktop build compiles the Objective-C app with GNUstep AppKit and the opt-in LumenKit headers. Sampling reads Linux `/proc` directly on a serial worker. No additional service is required. In the development container run `bash activity/build.sh`. The launcher prefers the installed bundle under `/opt`, with a local build fallback and overrides `LUMEN_ACTIVITY_APP` and `LUMEN_ACTIVITY_THEME`. Launch options include `-View processes`, `-View resources` and `-Interval 0.5` (0.25–10 seconds).
+
+With the desktop development image and theme built, run `bash activity/test.sh` from the checkout. Set `LUMEN_TEST_IMAGE` to use a private desktop image. The test compiles into ignored `build/activity/`, exercises chart geometry and snapshot rollover, then launches a private headless Wayland session with networking disabled and XWayland masked. It checks the AT-SPI tree, keyboard and pointer input, stable focus and viewport, review, stale targets and clean exit. Only disposable container processes are signaled. Screenshots and logs stay in the build directory.
+
+### Using the chart in another view
+
+Import [LumenChart.h](../kit/LumenChart.h) in a flipped view. Keep the sample buffer in the model. Pass the same slot count and ceiling to aligned series. For a sparkline with a 60-sample window and a percentage scale, draw with
+
+```objc
+LMChartRange range = LMChartMeasure(values, count);
+LMChartDraw(plot, values, count, 60, 100, LMColorAccentText(), YES);
 ```
 
-`activity/start` prefers `/opt/LumenActivity.app/LumenActivity` when installed and falls back to `build/activity/LumenActivity.app/LumenActivity`. Override with `LUMEN_ACTIVITY_APP` or `LUMEN_ACTIVITY_THEME` if needed.
+Use `range.count` to distinguish no measurements from a measured zero. Include the value, unit, interval or sample count, and relevant range in visible text and the accessible summary. Nonfinite readings leave gaps. Drawing takes the newest samples that fit and leaves unused slots on the left. Measure the same slice when passing more than one window of data. Reserve half a marker on all sides of the plot. The chart uses no timers.
 
-## Verification & Screenshots
-
-```bash
-bash activity/test.sh
-```
-
-Builds the isolated Podman image `localhost/lumen-activity-test:latest` from `localhost/lumen-desktop:latest` and runs a headless native Wayland test session (`DISPLAY` unset, `Xwayland` masked) outputting logs and screenshots to `build/activity/test-out/`.
-
-## Upstream & Licensing Notes
-
-Upstream Debian `timemon.app` (4.2-3, Scott Hess / GAP, permissive notice) is a 64×64 NeXTSTEP dockapp pie chart with Gorm nibs and no process table, memory charts, sorting, filtering, or unified Wayland window. `LumenActivity` is a clean-room modernized Objective-C implementation under **GPL-2.0-or-later** matching the LumenStep repository license (`LICENSING.md`), paying visual homage to TimeMon via its multi-segment User/System/I/O Wait CPU breakdown ring.
-
-## Desktop Integration Notes (for parent)
-
-- Install bundle: `bash activity/build.sh && cp -r build/activity/LumenActivity.app /opt/`
-- Recommended `desktop/config/rc.xml` window rule for unified header:
-  ```xml
-  <windowRule identifier="LumenActivity" title="Activity Monitor">
-    <action name="SetDecorations" decorations="border"/>
-  </windowRule>
-  ```
-- Recommended launcher command: `bash activity/start -GSBackend libgnustep-wayland` (Wayland `app_id`: `LumenActivity`).
-- Desktop quick access: **LumenStep → Activity Monitor** or **Ctrl+Shift+Esc** (`/usr/lib/lumenstep/show-activity`, which launches or focuses `LumenActivity` directly via the compositor in installed sessions).
+The CPU ring draws inspiration from the GNUstep TimeMon dock app. LumenActivity is an independent GPL-2.0-or-later implementation.

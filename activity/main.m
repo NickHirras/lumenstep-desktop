@@ -1,25 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "ActivityViews.h"
 
-@interface ActivityAppDelegate : NSObject {
-    LAActivityController *controller;
-}
+@interface ActivityAppDelegate : NSObject
 @end
 
 @implementation ActivityAppDelegate
 
-- (void)dealloc {
-    [controller release];
-    [super dealloc];
-}
-
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
-    controller = [[LAActivityController alloc] init];
-    [controller startApplication];
-}
-
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
-    return YES;
+    LAStartMonitor();
 }
 
 @end

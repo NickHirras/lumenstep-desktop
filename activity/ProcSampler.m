@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "ProcSampler.h"
 #include <ctype.h>
+#include <errno.h>
+#include <sys/pidfd.h>
+#include <signal.h>
 #include <dirent.h>
 #include <limits.h>
 #include <pwd.h>
@@ -34,7 +37,61 @@ static void pushHistory(double *arr, NSUInteger *countRef, double val) {
     }
 }
 
+// A process controls its display name. Keep line breaks and formatting
+// controls out of the review question.
+static NSString *displayName(NSString *name) {
+    return [[name componentsSeparatedByCharactersInSet:[NSCharacterSet controlCharacterSet]]
+        componentsJoinedByString:@" "];
+}
+
+static NSString *processName(const char *start, size_t length) {
+    NSString *name = [[[NSString alloc] initWithBytes:start length:length encoding:NSUTF8StringEncoding] autorelease];
+    if (!name) name = [[[NSString alloc] initWithBytes:start length:length encoding:NSISOLatin1StringEncoding] autorelease];
+    return displayName(name);
+}
+
 @implementation LAProcessEntry
+- (NSString *)identity {
+    return [NSString stringWithFormat:@"%d:%llu", pid, startTimeTicks];
+}
+
+- (NSString *)signalRestriction {
+    if (pid <= 1) return @"The system manager is protected.";
+    if (pid == getpid()) return @"Use Ctrl+Q to quit Activity Monitor.";
+    if (uid != getuid()) return @"Only your own processes can be stopped.";
+    if (stateChar == 'Z' || stateChar == 'X') return @"This process has already exited.";
+    return nil;
+}
+
+- (BOOL)stillMatches {
+    char path[64], buffer[2048];
+    snprintf(path,sizeof(path),"/proc/%d/stat",pid);
+    FILE *file = fopen(path,"r");
+    if (!file) return NO;
+    size_t n = fread(buffer,1,sizeof(buffer)-1,file);
+    fclose(file);
+    buffer[n] = 0;
+    char *start = strchr(buffer,'('), *end = strrchr(buffer,')');
+    if (!start || !end || end <= start || end[1] != ' ' || end[2] == 'Z' || end[2] == 'X' ||
+        ![processName(start+1,end-start-1) isEqual:name]) return NO;
+    // Field 3 follows the closing parenthesis. Field 22 is starttime.
+    char *token = end+2;
+    for (int field = 3; field < 22; field++) {
+        token = strchr(token,' ');
+        if (!token) return NO;
+        token++;
+    }
+    if (!startTimeTicks || strtoull(token,NULL,10) != startTimeTicks) return NO;
+    snprintf(path,sizeof(path),"/proc/%d/status",pid);
+    file = fopen(path,"r");
+    if (!file) return NO;
+    unsigned owner = UINT_MAX;
+    while (fgets(buffer,sizeof(buffer),file))
+        if (sscanf(buffer,"Uid: %u",&owner) == 1) break;
+    fclose(file);
+    return owner != UINT_MAX && owner == uid;
+}
+
 
 - (id)initWithPID:(int)aPid
              ppid:(int)aPpid
@@ -124,6 +181,43 @@ static void pushHistory(double *arr, NSUInteger *countRef, double val) {
 
 @end
 
+@implementation LAProcessReview
+- (id)initWithEntry:(LAProcessEntry *)process signal:(int)number error:(NSString **)error {
+    if (!(self = [super init])) return nil;
+    handle = -1;
+    NSString *failure = [process signalRestriction];
+    if (!process || (number != SIGTERM && number != SIGKILL)) failure = @"Select a process first.";
+    if (!failure) {
+        handle = pidfd_open([process pid],0);
+        if (handle < 0) failure = [NSString stringWithFormat:@"Cannot open process · %s",strerror(errno)];
+        else if (![process stillMatches]) failure = @"Process changed or exited. Refresh and select again.";
+    }
+    if (failure) {
+        if (error) *error = failure;
+        [self release];
+        return nil;
+    }
+    requested = number;
+    entry = [process retain];
+    return self;
+}
+- (NSString *)sendOnce {
+    if (handle < 0) return @"Review the process again.";
+    NSString *failure = [entry signalRestriction];
+    if (!failure && ![entry stillMatches]) failure = @"Process changed or exited. Refresh and select again.";
+    if (!failure && pidfd_send_signal(handle,requested,NULL,0) != 0)
+        failure = [NSString stringWithFormat:@"Could not signal PID %d · %s",[entry pid],strerror(errno)];
+    close(handle);
+    handle = -1;
+    return failure;
+}
+- (void)dealloc {
+    if (handle >= 0) close(handle);
+    [entry release];
+    [super dealloc];
+}
+@end
+
 @implementation LAProcessDetail
 
 - (id)initWithPID:(int)aPid
@@ -167,7 +261,13 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
 
 @end
 
+@interface LAProcSampler ()
+- (void)ensureCoreBuffers:(NSUInteger)needed;
+- (void)sampleNow;
+@end
+
 @implementation LAProcSampler
+- (BOOL)available { return available; }
 
 + (NSString *)formatBytes:(unsigned long long)bytes {
     double v = (double)bytes;
@@ -235,7 +335,9 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
     }
 }
 
-- (id)init {
+- (id)init { return [self initWithPrevious:nil]; }
+
+- (id)initWithPrevious:(LAProcSampler *)previous {
     self = [super init];
     if (!self) return nil;
     clockTicksPerSec = sysconf(_SC_CLK_TCK);
@@ -249,7 +351,28 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
     processes = [[NSArray alloc] init];
     cpuIdlePercent = 100.0;
 
-    [self readStaticSystemInfo];
+    if (previous) {
+        cpuModel = [previous->cpuModel retain];
+        kernelRelease = [previous->kernelRelease retain];
+        hostname = [previous->hostname retain];
+        hasPreviousSample = previous->hasPreviousSample;
+        prevTotalTicks = previous->prevTotalTicks;
+        coreCount = previous->coreCount;
+        [self ensureCoreBuffers:coreCount];
+        if (coreCount) memcpy(prevCoreTicks,previous->prevCoreTicks,coreCount*sizeof(LACpuTicks));
+        [prevProcTicks setDictionary:previous->prevProcTicks];
+        [uidCache setDictionary:previous->uidCache];
+        sampleCount = previous->sampleCount;
+        historyCount = previous->historyCount;
+        for (NSUInteger i = 0; i < historyCount; i++) {
+            histCpuUser[i] = previous->histCpuUser[i];
+            histCpuSys[i] = previous->histCpuSys[i];
+            histCpuIO[i] = previous->histCpuIO[i];
+            histCpuTotal[i] = previous->histCpuTotal[i];
+            histMemPct[i] = previous->histMemPct[i];
+            histSwapPct[i] = previous->histSwapPct[i];
+        }
+    } else [self readStaticSystemInfo];
     [self sampleNow];
     return self;
 }
@@ -270,17 +393,20 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
     NSNumber *key = [NSNumber numberWithUnsignedInt:uid];
     NSString *cached = [uidCache objectForKey:key];
     if (cached) return cached;
-    struct passwd *pw = getpwuid((uid_t)uid);
+    struct passwd record, *pw = NULL;
+    char storage[16384];
+    getpwuid_r((uid_t)uid,&record,storage,sizeof(storage),&pw);
     NSString *name = (pw && pw->pw_name)
         ? [NSString stringWithUTF8String:pw->pw_name]
         : [NSString stringWithFormat:@"%u", uid];
+    if (!name) return [key stringValue];
     [uidCache setObject:name forKey:key];
     return name;
 }
 
 - (void)ensureCoreBuffers:(NSUInteger)needed {
     if (needed <= coreCapacity) return;
-    NSUInteger newCap = MAX(needed, 4U);
+    NSUInteger newCap = MAX(needed, MAX(coreCapacity*2,4U));
     LACpuTicks *newPrev = (LACpuTicks *)calloc(newCap, sizeof(LACpuTicks));
     double *newPct = (double *)calloc(newCap, sizeof(double));
     if (prevCoreTicks && coreCapacity > 0) {
@@ -337,6 +463,7 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
 
     if (seenCores > 0) coreCount = seenCores;
     if (gotTotal) {
+        available = YES;
         if (hasPreviousSample) {
             unsigned long long prevSum = sumCpuTicks(&prevTotalTicks);
             unsigned long long curSum = sumCpuTicks(&curTotal);
@@ -464,14 +591,7 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
         char *closeP = strrchr(statBuf, ')');
         if (!openP || !closeP || closeP <= openP) continue;
 
-        NSString *comm = [[[NSString alloc] initWithBytes:(openP + 1)
-                                                   length:(NSUInteger)(closeP - openP - 1)
-                                                 encoding:NSUTF8StringEncoding] autorelease];
-        if (!comm) {
-            comm = [[[NSString alloc] initWithBytes:(openP + 1)
-                                             length:(NSUInteger)(closeP - openP - 1)
-                                           encoding:NSISOLatin1StringEncoding] autorelease];
-        }
+        NSString *comm = processName(openP+1,closeP-openP-1);
 
         char state = '?';
         int ppid = 0, pgrp = 0, session = 0, ttyNr = 0, tpgid = 0;
@@ -490,7 +610,7 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
             &startTime, &vsize, &rssPages);
         if (parsed < 22) continue;
 
-        unsigned int uid = 0;
+        unsigned int uid = UINT_MAX;
         unsigned long long swapBytes = 0;
         unsigned long long rssBytes = (rssPages > 0) ? ((unsigned long long)rssPages * (unsigned long long)pageSizeBytes) : 0;
 
@@ -554,7 +674,7 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
             initWithPID:pid
                    ppid:ppid
                     uid:uid
-                   user:[self usernameForUid:uid]
+                   user:uid == UINT_MAX ? @"Unknown" : [self usernameForUid:uid]
                    name:comm
             commandLine:cmdLine
               stateChar:state
@@ -586,7 +706,8 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
     [self sampleLoadAndUptime];
     [self sampleProcessesWithTotalCpuDelta:deltaTotal];
 
-    if (hasPreviousSample) {
+    available = available && memTotalBytes && totalProcesses;
+    if (hasPreviousSample && deltaTotal) {
         pushHistory(histCpuUser, &historyCount, cpuUserPercent);
         pushHistory(histCpuSys, &historyCount, cpuSystemPercent);
         pushHistory(histCpuIO, &historyCount, cpuIOWaitPercent);
@@ -594,17 +715,8 @@ nonVoluntarySwitches:(unsigned long long)aNonVol {
         pushHistory(histMemPct, &historyCount, memUsedPercent);
         pushHistory(histSwapPct, &historyCount, swapUsedPercent);
         if (historyCount < LA_HISTORY_MAX) historyCount++;
-    } else {
-        // Seed initial history point for memory so charts are populated immediately
-        histCpuUser[0] = 0.0;
-        histCpuSys[0] = 0.0;
-        histCpuIO[0] = 0.0;
-        histCpuTotal[0] = 0.0;
-        histMemPct[0] = memUsedPercent;
-        histSwapPct[0] = swapUsedPercent;
-        historyCount = 1;
-        hasPreviousSample = YES;
     }
+    hasPreviousSample = YES;
     sampleCount++;
 }
 
@@ -768,7 +880,7 @@ static NSInteger compareProcesses(id a, id b, void *ctx) {
             break;
     }
     if (r == NSOrderedSame) {
-        r = ([pa pid] < [pb pid]) ? NSOrderedAscending : (([pa pid] > [pb pid]) ? NSOrderedDescending : NSOrderedSame);
+        return ([pa pid] < [pb pid]) ? NSOrderedAscending : (([pa pid] > [pb pid]) ? NSOrderedDescending : NSOrderedSame);
     }
     if (!c->asc) {
         if (r == NSOrderedAscending) return NSOrderedDescending;
@@ -788,6 +900,10 @@ static NSInteger compareProcesses(id a, id b, void *ctx) {
         if (scope == LAFilterActive && [p cpuPercent] < 0.05 && [p stateChar] != 'R') continue;
         if ([q length]) {
             NSString *pidStr = [NSString stringWithFormat:@"%d", [p pid]];
+            if ([q hasPrefix:@"pid:"]) {
+                if ([[q substringFromIndex:4] isEqual:pidStr]) [res addObject:p];
+                continue;
+            }
             BOOL hit = ([[[p name] lowercaseString] rangeOfString:q].location != NSNotFound) ||
                        ([[[p commandLine] lowercaseString] rangeOfString:q].location != NSNotFound) ||
                        ([[[p user] lowercaseString] rangeOfString:q].location != NSNotFound) ||

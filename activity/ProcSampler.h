@@ -39,6 +39,9 @@ typedef enum {
     unsigned long long startTimeTicks;
 }
 
+- (NSString *)identity;
+- (NSString *)signalRestriction;
+- (BOOL)stillMatches;
 - (int)pid;
 - (int)ppid;
 - (unsigned int)uid;
@@ -94,7 +97,7 @@ typedef struct {
 } LACpuTicks;
 
 @interface LAProcSampler : NSObject {
-    BOOL hasPreviousSample;
+    BOOL hasPreviousSample, available;
     LACpuTicks prevTotalTicks;
     LACpuTicks *prevCoreTicks;
     NSUInteger coreCapacity;
@@ -157,7 +160,9 @@ typedef struct {
 + (NSString *)formatBytes:(unsigned long long)bytes;
 + (NSString *)formatUptime:(double)seconds;
 
-- (void)sampleNow;
+// Each published sample stays immutable while the worker takes the next.
+- (id)initWithPrevious:(LAProcSampler *)previous;
+- (BOOL)available;
 - (LAProcessDetail *)inspectDetailForPID:(int)pid;
 
 - (NSUInteger)sampleCount;
@@ -209,4 +214,13 @@ typedef struct {
                                   query:(NSString *)query
                                  sortBy:(LASortColumn)column
                               ascending:(BOOL)ascending;
+@end
+
+// One Linux process handle per review. No fallback to signaling a numeric PID.
+@interface LAProcessReview : NSObject {
+    LAProcessEntry *entry;
+    int handle, requested;
+}
+- (id)initWithEntry:(LAProcessEntry *)process signal:(int)number error:(NSString **)error;
+- (NSString *)sendOnce;
 @end
