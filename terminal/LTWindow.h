@@ -45,6 +45,11 @@
     LTWindow *window;
     NSView *surface;
     LTTabStripView *tabStrip;
+    LMDisclosure *tabRowDisclosure;
+    LMRevealView *tabRowClip;
+    CGFloat lastTargetTabRow;
+    BOOL tabRowAnimating;
+    BOOL stripSeparate;
     LMDisclosure *findDisclosure;
     LMRevealView *findClip;
     LTFindBarView *findBar;
@@ -70,6 +75,7 @@
     id delegate;
 }
 - (id)initWithDelegate:(id)appDelegate;
+- (id)delegate;
 - (LTWindow *)window;
 - (NSArray *)tabs;
 - (NSInteger)activeIndex;
@@ -80,6 +86,8 @@
 - (BOOL)isFindVisible;
 - (CGFloat)disclosedFindHeight;
 - (BOOL)isFindTransitionRunning;
+- (CGFloat)disclosedTabRowHeight;
+- (BOOL)isTabStripSeparate;
 
 - (void)showWindow;
 - (void)layoutViews;
@@ -89,6 +97,7 @@
 - (void)moveTab:(LTTerminalTab *)item toIndex:(NSInteger)index;
 - (void)moveLeft:(id)sender;
 - (void)moveRight:(id)sender;
+- (BOOL)transferTab:(LTTerminalTab *)item to:(LTWindowController *)other;
 - (BOOL)transferActiveTabTo:(LTWindowController *)other;
 - (BOOL)isReviewing;
 
@@ -148,4 +157,5 @@
 - (void)showSessions:(id)sender;
 - (void)saveWorkspace:(id)sender;
 - (void)openWorkspace:(id)sender;
+- (void)detachTerminalTab:(LTTerminalTab *)item fromController:(LTWindowController *)controller;
 @end

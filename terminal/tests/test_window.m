@@ -4,9 +4,11 @@
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>
 #import "../LTWindow.h"
+#import "../LTFontSettings.h"
 #import "../LTManager.h"
 #import "../../kit/LumenForm.h"
 #import "../../kit/LumenBar.h"
+#import "../../kit/LumenTabStrip.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -35,6 +37,10 @@ static int gFailed = 0;
 - (NSView *)surface;
 - (unsigned)resolvedIconHex;
 - (CGFloat)currentIconScale;
+- (LMTabScrollView *)tabScrollView;
+- (LMTabOverflowButton *)allTabsButton;
+- (NSMenu *)buildAllTabsMenu;
+- (NSMenu *)buildMoreMenu;
 - (LMBarMark *)selectionMark;
 - (void)previewDropAtIndex:(NSInteger)slot;
 - (BOOL)ltIsAnimating;
@@ -56,17 +62,23 @@ static void pumpLoopMs(int ms) {
 }
 
 static LMBarButton *buttonForTab(NSView *strip, LTTerminalTab *item) {
-    for (NSView *button in [strip subviews])
+    NSView *container = [strip respondsToSelector:@selector(tabScrollView)]
+        ? [[(id)strip tabScrollView] documentView]
+        : strip;
+    for (NSView *button in [container subviews])
         if ([[button className] isEqual:@"LTTabButton"] && [button valueForKey:@"item"] == item)
             return (LMBarButton *)button;
     return nil;
 }
 
-static LMBarButton *toolForCommand(NSView *strip, NSString *cmd) {
-    for (NSView *sub in [strip subviews]) {
-        if ([sub isKindOfClass:[LMBarButton class]] &&
-            [[(LMBarButton *)sub command] isEqualToString:cmd]) {
-            return (LMBarButton *)sub;
+static LMBarButton *toolForCommand(NSView *strip, NSView *surface, NSString *cmd) {
+    for (NSView *host in [NSArray arrayWithObjects:strip, surface, nil]) {
+        if (!host) continue;
+        for (NSView *sub in [host subviews]) {
+            if ([sub isKindOfClass:[LMBarButton class]] &&
+                [[(LMBarButton *)sub command] isEqualToString:cmd]) {
+                return (LMBarButton *)sub;
+            }
         }
     }
     return nil;
@@ -99,6 +111,17 @@ int main(void) {
             break;
         }
     }
+    if (!tabStrip) {
+        for (NSView *sub in [surface subviews]) {
+            for (NSView *child in [sub subviews]) {
+                if ([[child className] isEqualToString:@"LTTabStripView"]) {
+                    tabStrip = child;
+                    break;
+                }
+            }
+            if (tabStrip) break;
+        }
+    }
     LT_ASSERT(tabStrip != nil, "Expected LTTabStripView subview in terminal window");
     if (!tabStrip) {
         [ctrl release];
@@ -125,9 +148,24 @@ int main(void) {
     [tab0 setElevated:NO];
 
     // Expressive LTTool icon tinting & 6% press compression + live theme switch
-    LMBarButton *findTool = toolForCommand(tabStrip, @"Find in Pane");
-    LMBarButton *addTool = toolForCommand(tabStrip, @"New Tab");
-    LT_ASSERT(findTool != nil && addTool != nil, "Expected Find and New Tab tools");
+    LMBarButton *findTool = toolForCommand(tabStrip, surface, @"Find in Pane");
+    LMBarButton *addTool = toolForCommand(tabStrip, surface, @"New Tab");
+    LMBarButton *zoomTool = toolForCommand(tabStrip, surface, @"Reset Zoom");
+    LMBarButton *moreTool = toolForCommand(tabStrip, surface, @"More Actions");
+    LT_ASSERT(findTool != nil && addTool != nil && zoomTool != nil && moreTool != nil,
+              "Expected Find, New Tab, Reset Zoom, and More Actions tools");
+    LT_ASSERT([zoomTool isHidden], "Reset Zoom pill is hidden at default 100%% zoom");
+    [ctrl zoomIn:nil];
+    LT_ASSERT(![zoomTool isHidden] && [[zoomTool title] containsString:@"%"],
+              "Reset Zoom pill appears when zoomed");
+    [zoomTool accessibilityPerformPress];
+    LT_ASSERT([zoomTool isHidden] && fabs([ctrl fontSize] - LTBaseSize()) < 0.01,
+              "Pressing Reset Zoom restores base font size and hides pill");
+    NSMenu *moreMenu = [(id)tabStrip buildMoreMenu];
+    LT_ASSERT([moreMenu indexOfItemWithTitle:@"Split Right"] >= 0 &&
+              [moreMenu indexOfItemWithTitle:@"Split Below"] >= 0 &&
+              [moreMenu indexOfItemWithTitle:@"Search Tabs…"] >= 0,
+              "More Actions menu exposes split and tab search commands");
     LMPalette lightPal = LMPaletteCurrent();
     LT_ASSERT([(id)findTool resolvedIconHex] == lightPal.ink,
               "Unselected LTTool uses palette.ink");
@@ -234,6 +272,20 @@ int main(void) {
     [moved stopAllSessions];
     [moved release];
 
+    // Generalized transferTab:to: moves a non-active tab cleanly
+    [ctrl newTab:nil];
+    LTTerminalTab *extraTab = [ctrl activeTab];
+    [ctrl selectTabAtIndex:0];
+    LTWindowController *movedInactive = [[LTWindowController alloc] initWithDelegate:nil];
+    LT_ASSERT([ctrl transferTab:extraTab to:movedInactive] &&
+              [movedInactive activeTab] == extraTab &&
+              [ctrl activeTab] == tab0 &&
+              [[ctrl tabs] count] == 2,
+              "transferTab:to: detaches an inactive tab while keeping the active tab selected");
+    [movedInactive stopAllSessions];
+    [movedInactive release];
+    [ctrl selectTabAtIndex:1];
+
     [ctrl searchTabs:nil];
     [ctrl performFindWithText:@"1  " backwards:NO];
     LT_ASSERT([ctrl activeTab] == tab0, "Search by stable ordinal");
@@ -305,6 +357,69 @@ int main(void) {
     [win setContentSize:NSMakeSize(980, 660)];
     [ctrl hideFindBar:nil];
     pumpLoopMs(340);
+
+    // Multi-tab adaptive promotion, shrinking to LMSizeTabMin, horizontal scroll,
+    // edge reveal (animated & Reduce Motion 0 ms), and All Tabs count badge.
+    for (int extra = 0; extra < 10; extra++) {
+        [ctrl newTab:nil];
+    }
+    LT_ASSERT([[ctrl tabs] count] == 12, "Opened 12 tabs for overflow stress test");
+    [ctrl layoutViews];
+    pumpLoopMs(360);
+    LT_ASSERT([ctrl isTabStripSeparate], "12 tabs at 980px promote strip to dedicated Row 2");
+    LMTabScrollView *scroll = [(id)tabStrip tabScrollView];
+    LMTabOverflowButton *allBtn = [(id)tabStrip allTabsButton];
+    LT_ASSERT([scroll isOverflowing], "12 tabs at 980px overflow into horizontal scroll track");
+    LT_ASSERT([allBtn isOverflowing] && [allBtn tabCount] == 12 &&
+              [[allBtn command] containsString:@"12"],
+              "All Tabs button displays overflow count badge for 12 tabs");
+    NSMenu *allMenu = [(id)tabStrip buildAllTabsMenu];
+    LT_ASSERT([allMenu numberOfItems] >= 15, "All Tabs menu lists actions plus all 12 tabs");
+    NSUInteger visibleTabBtns = 0;
+    for (NSView *sub in [[scroll documentView] subviews]) {
+        if ([[sub className] isEqualToString:@"LTTabButton"] && ![sub isHidden]) {
+            visibleTabBtns++;
+            LT_ASSERT(NSWidth([sub frame]) >= LMSizeTabMin,
+                      "Shrunk tab respects LMSizeTabMin (got %.1f)", (double)NSWidth([sub frame]));
+        }
+    }
+    LT_ASSERT(visibleTabBtns == 12, "All 12 tabs remain materialized inside scroll track (got %lu)",
+              (unsigned long)visibleTabBtns);
+
+    // Manual wheel scrolling moves horizontal scroll offset
+    [scroll setScrollOffset:0.0 animated:NO];
+    NSEvent *wheel = [NSEvent mouseEventWithType:NSScrollWheel location:NSMakePoint(200, 20)
+        modifierFlags:0 timestamp:1 windowNumber:[win windowNumber] context:nil eventNumber:1
+        clickCount:1 pressure:1 buttonNumber:0 deltaX:0 deltaY:-1 deltaZ:0];
+    [scroll scrollWheel:wheel];
+    LT_ASSERT([scroll scrollOffset] > 0.0, "Mouse wheel scrolls tab track horizontally");
+
+    // Selecting tab 0 and tab 11 reveals target into viewport; Reduce Motion snaps in 0 ms
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LumenReducedMotion"];
+    [ctrl selectTabAtIndex:0];
+    pumpLoopMs(40);
+    LMBarButton *firstBtn = buttonForTab(tabStrip, [[ctrl tabs] objectAtIndex:0]);
+    LT_ASSERT(NSMinX([firstBtn frame]) >= [scroll scrollOffset] - 1.0,
+              "Selecting tab 0 reveals it in viewport under Reduce Motion");
+    [ctrl selectTabAtIndex:11];
+    pumpLoopMs(40);
+    LMBarButton *lastBtn = buttonForTab(tabStrip, [[ctrl tabs] objectAtIndex:11]);
+    LT_ASSERT(NSMaxX([lastBtn frame]) <= [scroll scrollOffset] + NSWidth([[scroll contentView] bounds]) + 1.0,
+              "Selecting tab 11 reveals it in viewport under Reduce Motion");
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReducedMotion"];
+
+    // Close back down to 2 tabs (tab0, tab1) for split-pane tests below
+    while ([[ctrl tabs] count] > 2) {
+        [ctrl selectTabAtIndex:(NSInteger)[[ctrl tabs] count] - 1];
+        [[ctrl activeTerminalView] stopShell];
+        [ctrl closeActiveTab:nil];
+        if ([ctrl isReviewing]) [[LMReview activeIn:win] cancel:nil];
+    }
+    [ctrl selectTabAtIndex:1];
+    pumpLoopMs(360);
+    if (LMHeaderClass()) {
+        LT_ASSERT(![ctrl isTabStripSeparate], "2 tabs at 980px demote back to integrated 48px header");
+    }
 
     // Split just the active pane. Focus, Alt+Arrow spatial navigation, spring
     // focus indicators, keyboard cycling and the restored split tree must agree.

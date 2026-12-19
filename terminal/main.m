@@ -370,12 +370,17 @@
 - (void)moveLeft:(id)sender { [[self activeController] moveLeft:sender]; }
 - (void)moveRight:(id)sender { [[self activeController] moveRight:sender]; }
 - (void)searchTabs:(id)sender { [[self activeController] searchTabs:sender]; }
-- (void)detachTab:(id)sender {
-    LTWindowController *source = [self activeController];
+- (void)detachTerminalTab:(LTTerminalTab *)item fromController:(LTWindowController *)source {
+    if (!source || !item || [[source tabs] count] < 2) return;
     LTWindowController *dest = [[[LTWindowController alloc] initWithDelegate:self] autorelease];
-    if (![source transferActiveTabTo:dest]) return;
+    if (![source transferTab:item to:dest]) return;
     [windows addObject:dest];
     [dest showWindow];
+}
+- (void)detachTab:(id)sender {
+    (void)sender;
+    LTWindowController *source = [self activeController];
+    [self detachTerminalTab:[source activeTab] fromController:source];
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     LTWindowController *ctrl = [self activeController];

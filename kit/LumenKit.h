@@ -740,6 +740,48 @@ static inline NSString *LMFit(NSString *s, CGFloat width, NSDictionary *attrs) {
     return [[s substringToIndex:low] stringByAppendingString:@"…"];
 }
 
+// Middle-truncate a tab label while keeping composed characters intact.
+// Reserves ~38% for the leading ordinal/host prefix and ~62% for the trailing
+// folder/command context so shrunk tabs remain distinguishable.
+static inline NSString *LMFitTabLabel(NSString *s, CGFloat width, NSDictionary *attrs) {
+    if (![s length] || width < 1) return @"";
+    if ([s sizeWithAttributes:attrs].width <= width) return s;
+    CGFloat ellW = [@"…" sizeWithAttributes:attrs].width;
+    if (width < 48.0 || [s length] < 6 || width <= ellW) return LMFit(s, width, attrs);
+
+    NSUInteger len = [s length];
+    CGFloat avail = width - ellW;
+    CGFloat prefixBudget = avail * 0.38;
+    NSUInteger left = 0;
+    while (left < len) {
+        NSUInteger next = NSMaxRange([s rangeOfComposedCharacterSequenceAtIndex:left]);
+        if (next >= len) break;
+        CGFloat w = [[s substringToIndex:next] sizeWithAttributes:attrs].width;
+        if (w <= prefixBudget || (left == 0 && w <= avail)) left = next;
+        else break;
+    }
+    NSUInteger right = len;
+    NSString *prefix = [s substringToIndex:left];
+    while (right > left) {
+        NSUInteger prev = [s rangeOfComposedCharacterSequenceAtIndex:right - 1].location;
+        if (prev <= left) break;
+        NSString *trial = [NSString stringWithFormat:@"%@…%@", prefix, [s substringFromIndex:prev]];
+        if ([trial sizeWithAttributes:attrs].width <= width) right = prev;
+        else break;
+    }
+    NSString *suffix = [s substringFromIndex:right];
+    while (left < right) {
+        NSUInteger next = NSMaxRange([s rangeOfComposedCharacterSequenceAtIndex:left]);
+        if (next >= right) break;
+        NSString *trial = [NSString stringWithFormat:@"%@…%@", [s substringToIndex:next], suffix];
+        if ([trial sizeWithAttributes:attrs].width <= width) left = next;
+        else break;
+    }
+    NSString *result = [NSString stringWithFormat:@"%@…%@", [s substringToIndex:left], suffix];
+    if ([result sizeWithAttributes:attrs].width > width) return LMFit(s, width, attrs);
+    return result;
+}
+
 static inline void LMLabel(NSString *s, CGFloat x, CGFloat y, CGFloat width,
                            CGFloat size, BOOL bold, int hex) {
     if (![s length] || width < 1) return;

@@ -485,11 +485,14 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self dismissConfirmWindow];
     [self stopAllSessions];
+    [tabRowDisclosure invalidate];
+    [tabRowDisclosure release];
     [findDisclosure invalidate];
     [findDisclosure release];
     [tabs release];
     [beforeTabSearch release];
     [tabStrip release];
+    [tabRowClip release];
     [findBar release];
     [findClip release];
     [terminalHost release];
@@ -517,6 +520,10 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     surface = [[LTSurfaceView alloc] initWithFrame:frame controller:self];
     [window setContentView:surface];
 
+    tabRowDisclosure = [[LMDisclosure alloc] initWithLayoutDelegate:self];
+    tabRowClip = [[LMRevealView alloc] initWithFrame:NSZeroRect];
+    [tabRowClip setHidden:YES];
+    [surface addSubview:tabRowClip];
     tabStrip = [[LTTabStripView alloc] initWithFrame:NSZeroRect controller:self];
     [surface addSubview:tabStrip];
     findDisclosure = [[LMDisclosure alloc] initWithLayoutDelegate:self];
@@ -556,6 +563,7 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
     NSLog(@"LumenTerminal: ready tabs=%lu", (unsigned long)[tabs count]);
 }
 
+- (id)delegate { return delegate; }
 - (LTWindow *)window { return window; }
 - (NSArray *)tabs { return tabs; }
 - (NSInteger)activeIndex { return activeIndex; }
@@ -563,6 +571,8 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 - (BOOL)isFindVisible { return findVisible; }
 - (CGFloat)disclosedFindHeight { return [findDisclosure height]; }
 - (BOOL)isFindTransitionRunning { return findAnimating; }
+- (CGFloat)disclosedTabRowHeight { return [tabRowDisclosure height]; }
+- (BOOL)isTabStripSeparate { return stripSeparate; }
 
 - (LTTerminalTab *)activeTab {
     if (activeIndex < 0 || (NSUInteger)activeIndex >= [tabs count]) return nil;
@@ -609,9 +619,22 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
     }
 }
 
-- (void)applyContentFramesTop:(CGFloat)top disclosedHeight:(CGFloat)edge targetFindHeight:(CGFloat)targetFind {
+- (void)applyContentFramesWithTabRowHeight:(CGFloat)tabRowEdge
+                         disclosedFindHeight:(CGFloat)edge
+                            targetFindHeight:(CGFloat)targetFind {
     NSRect b = [surface bounds];
     CGFloat w = NSWidth(b), h = NSHeight(b), bar = ltBarHeight();
+    BOOL showTabClip = ([tabStrip superview] == tabRowClip) && (stripSeparate || tabRowEdge > 0.5);
+    [tabRowClip setAcceptingInput:stripSeparate];
+    [tabRowClip setHidden:!showTabClip];
+    if (showTabClip) {
+        [tabRowClip setFrame:NSMakeRect(0, LMSizeHeader, w, tabRowEdge)];
+        CGFloat stripH = MAX(bar, tabRowEdge);
+        [tabStrip setFrame:NSMakeRect(0, MIN(0.0, tabRowEdge - bar), w, stripH)];
+        [tabStrip refreshWithSeparateRow:YES windowActive:[window isKeyWindow]];
+    }
+
+    CGFloat top = LMSizeHeader + tabRowEdge;
     BOOL showClip = findVisible || edge > 0.5;
     [findClip setAcceptingInput:findVisible];
     [findClip setHidden:!showClip];
@@ -652,23 +675,65 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
     }
 }
 
+- (void)placeTabStripInParent:(NSView *)parent {
+    if ([tabStrip superview] == parent) return;
+    [tabStrip retain];
+    [tabStrip removeFromSuperview];
+    [parent addSubview:tabStrip];
+    [tabStrip release];
+}
+
+- (void)layoutIntegratedTabStripInHeaderSlot:(NSRect)headerSlot headerToolsWidth:(CGFloat)headerToolsW rtl:(BOOL)rtl {
+    [self placeTabStripInParent:surface];
+    NSRect frame = headerSlot;
+    frame.size.width = MAX(0.0, NSWidth(frame) - headerToolsW);
+    if (rtl) frame.origin.x += headerToolsW;
+    [tabStrip setHidden:NO];
+    [tabStrip setFrame:frame];
+    [tabStrip refreshWithSeparateRow:NO windowActive:[window isKeyWindow]];
+}
+
 - (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
     (void)progress;
     if (!surface || !terminalHost) return;
     NSRect b = [surface bounds];
     CGFloat w = NSWidth(b);
-    CGFloat top = LMSizeHeader;
-    if (![tabStrip isHidden] && NSMinY([tabStrip frame]) >= LMSizeHeader) {
-        top += NSHeight([tabStrip frame]);
-    }
+    BOOL rtl = [surface userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
+    CGFloat bar = ltBarHeight();
+    CGFloat tabRowEdge = [tabRowDisclosure height];
+    CGFloat targetTabRow = stripSeparate ? bar : 0.0;
     CGFloat targetFind = [self targetFindBarHeightForWidth:w];
     CGFloat edge = [findDisclosure height];
-    BOOL settled = ![change isRunning] && fabs(edge - targetFind) < 0.5;
-    if (settled && findAnimating) {
+
+    if (fabs(tabRowEdge - targetTabRow) < 0.5 && ![tabRowDisclosure isRunning] && tabRowAnimating) {
+        tabRowAnimating = NO;
+        if (!stripSeparate) {
+            CGFloat scale = ltScale();
+            BOOL useHeaderTools = (LMHeaderClass() != Nil) && (w >= 420.0 * scale);
+            CGFloat headerToolsW = [tabStrip preferredHeaderToolsWidthForWindowWidth:w inHeader:useHeaderTools];
+            CGFloat minStripW = LMTabStripHeaderMinimum([[tabStrip visibleTabs] count],
+                [tabStrip pinnedStripTrailingWidthForCount:[[tabStrip visibleTabs] count]] + headerToolsW,
+                scale, NO);
+            NSRect slot = LMHeaderStripFrame(w, bar, minStripW, rtl);
+            if (!NSIsEmptyRect(slot)) {
+                [self layoutIntegratedTabStripInHeaderSlot:slot headerToolsWidth:headerToolsW rtl:rtl];
+            }
+            for (NSView *view in [surface subviews]) {
+                if ([view respondsToSelector:@selector(setHeaderStripVisible:integrated:)]) {
+                    [view setHeaderStripVisible:YES integrated:YES];
+                    break;
+                }
+            }
+        }
+    }
+
+    if (fabs(edge - targetFind) < 0.5 && ![findDisclosure isRunning] && findAnimating) {
         findAnimating = NO;
+    }
+    if (!findAnimating && !tabRowAnimating) {
         [self setAllPanesGridResizeSuspended:NO];
     }
-    [self applyContentFramesTop:top disclosedHeight:edge targetFindHeight:targetFind];
+    [self applyContentFramesWithTabRowHeight:tabRowEdge disclosedFindHeight:edge targetFindHeight:targetFind];
     [surface setNeedsDisplay:YES];
 }
 
@@ -676,26 +741,41 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
     NSRect b = [surface bounds];
     CGFloat w = NSWidth(b), h = NSHeight(b);
     CGFloat scale = ltScale();
+    BOOL rtl = [surface userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
     BOOL scaleChanged = (lastLayoutScale > 0 && fabs(lastLayoutScale - scale) > 0.001);
     lastLayoutScale = scale;
 
-    CGFloat top = LMSizeHeader, bar = ltBarHeight();
-    CGFloat minimum = 5 * ltControl() + 5 * LMSpace2;
-    top += LMLayoutHeaderStrip(surface, tabStrip, YES, top, bar, minimum);
-    [tabStrip refresh];
+    CGFloat bar = ltBarHeight();
+    BOOL useHeaderTools = (LMHeaderClass() != Nil) && (w >= 420.0 * scale);
+    [tabStrip layoutHeaderToolsInSurface:surface windowWidth:w inHeader:useHeaderTools];
+    CGFloat headerToolsW = [tabStrip preferredHeaderToolsWidthForWindowWidth:w inHeader:useHeaderTools];
+    NSUInteger visibleCount = [[tabStrip visibleTabs] count];
+    CGFloat minStripW = LMTabStripHeaderMinimum(visibleCount,
+        [tabStrip pinnedStripTrailingWidthForCount:visibleCount] + headerToolsW,
+        scale, stripSeparate);
 
+    NSRect headerSlot = NSZeroRect;
+    BOOL integrated = NO;
+    if (LMHeaderClass()) {
+        headerSlot = LMHeaderStripFrame(w, bar, minStripW, rtl);
+        integrated = !NSIsEmptyRect(headerSlot);
+    }
+    stripSeparate = !integrated;
+
+    CGFloat targetTabRow = stripSeparate ? bar : 0.0;
+    BOOL tabTargetChanged = fabs(targetTabRow - lastTargetTabRow) > 0.5;
     CGFloat targetFind = [self targetFindBarHeightForWidth:w];
     if (targetFind > 0) lastFindHeight = targetFind;
-    BOOL targetChanged = fabs(targetFind - lastTargetFind) > 0.5;
+    BOOL findTargetChanged = fabs(targetFind - lastTargetFind) > 0.5;
 
     BOOL allowMotion = !resizing && !scaleChanged && [window isVisible] && !LMReducedMotion();
-    if (allowMotion && (findAnimating || targetChanged)) {
-        if (targetChanged) {
+    if (allowMotion && (findAnimating || tabRowAnimating || findTargetChanged || tabTargetChanged)) {
+        if (tabTargetChanged || findTargetChanged) {
+            lastTargetTabRow = targetTabRow;
             lastTargetFind = targetFind;
-            // Commit settled PTY grid rows once when target changes so scrollback
-            // anchors stay locked and shells never receive a SIGWINCH resize storm.
+            // Commit settled PTY grid rows once so shells never get a SIGWINCH storm.
             [self setAllPanesGridResizeSuspended:NO];
-            CGFloat settledY = top + targetFind + ([[self activeTab] hasExited] ? bar : 0);
+            CGFloat settledY = LMSizeHeader + targetTabRow + targetFind + ([[self activeTab] hasExited] ? bar : 0);
             NSRect settledBounds = NSMakeRect(0, 0, w, MAX(40.0, h - settledY));
             for (LTTerminalTab *tab in tabs) {
                 NSView *root = [tab rootView];
@@ -703,17 +783,73 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
                 if ([root isKindOfClass:[LTPaneSplit class]])
                     [(LTPaneSplit *)root fitFocusedPane:[tab terminalView]];
             }
-            findAnimating = YES;
             [self setAllPanesGridResizeSuspended:YES];
-            [findDisclosure setHeight:targetFind animated:YES];
+            if (tabTargetChanged) {
+                tabRowAnimating = YES;
+                if (stripSeparate) {
+                    [self placeTabStripInParent:tabRowClip];
+                    for (NSView *view in [surface subviews]) {
+                        if ([view respondsToSelector:@selector(setHeaderStripVisible:integrated:)]) {
+                            [view setHeaderStripVisible:YES integrated:NO];
+                            break;
+                        }
+                    }
+                } else {
+                    // Keep the header caption visible while the Row 2 strip glides up into it.
+                    for (NSView *view in [surface subviews]) {
+                        if ([view respondsToSelector:@selector(setHeaderStripVisible:integrated:)]) {
+                            [view setHeaderStripVisible:YES integrated:NO];
+                            break;
+                        }
+                    }
+                }
+                [tabRowDisclosure setHeight:targetTabRow animated:YES];
+            }
+            if (findTargetChanged) {
+                findAnimating = YES;
+                [findDisclosure setHeight:targetFind animated:YES];
+            }
         }
-        [self applyContentFramesTop:top disclosedHeight:[findDisclosure height] targetFindHeight:targetFind];
+        if (!stripSeparate && !tabRowAnimating) {
+            [self layoutIntegratedTabStripInHeaderSlot:headerSlot headerToolsWidth:headerToolsW rtl:rtl];
+            for (NSView *view in [surface subviews]) {
+                if ([view respondsToSelector:@selector(setHeaderStripVisible:integrated:)]) {
+                    [view setHeaderStripVisible:YES integrated:YES];
+                    break;
+                }
+            }
+        }
+        [self applyContentFramesWithTabRowHeight:[tabRowDisclosure height]
+                             disclosedFindHeight:[findDisclosure height]
+                                targetFindHeight:targetFind];
     } else {
+        lastTargetTabRow = targetTabRow;
         lastTargetFind = targetFind;
+        tabRowAnimating = NO;
         findAnimating = NO;
         [self setAllPanesGridResizeSuspended:NO];
+        [tabRowDisclosure setHeight:targetTabRow animated:NO];
         [findDisclosure setHeight:targetFind animated:NO];
-        [self applyContentFramesTop:top disclosedHeight:[findDisclosure height] targetFindHeight:targetFind];
+        if (stripSeparate) {
+            [self placeTabStripInParent:tabRowClip];
+            for (NSView *view in [surface subviews]) {
+                if ([view respondsToSelector:@selector(setHeaderStripVisible:integrated:)]) {
+                    [view setHeaderStripVisible:YES integrated:NO];
+                    break;
+                }
+            }
+        } else {
+            [self layoutIntegratedTabStripInHeaderSlot:headerSlot headerToolsWidth:headerToolsW rtl:rtl];
+            for (NSView *view in [surface subviews]) {
+                if ([view respondsToSelector:@selector(setHeaderStripVisible:integrated:)]) {
+                    [view setHeaderStripVisible:YES integrated:YES];
+                    break;
+                }
+            }
+        }
+        [self applyContentFramesWithTabRowHeight:[tabRowDisclosure height]
+                             disclosedFindHeight:[findDisclosure height]
+                                targetFindHeight:targetFind];
     }
 
     [surface setNeedsDisplay:YES];
@@ -842,13 +978,17 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
 - (void)moveLeft:(id)sender { [self moveTab:[self activeTab] toIndex:activeIndex-1]; }
 - (void)moveRight:(id)sender { [self moveTab:[self activeTab] toIndex:activeIndex+1]; }
 
-- (BOOL)transferActiveTabTo:(LTWindowController *)other {
-    if (!other || [other->tabs count] || [tabs count] < 2 || [self isReviewing]) return NO;
-    [self finishTabSearch];
-    if (findVisible) [self hideFindBar:nil];
-    LTTerminalTab *item = [self activeTab];
+- (BOOL)transferTab:(LTTerminalTab *)item to:(LTWindowController *)other {
+    if (!other || [other->tabs count] || [tabs count] < 2 || [self isReviewing] || !item || ![tabs containsObject:item]) return NO;
+    NSUInteger oldIndex = [tabs indexOfObjectIdenticalTo:item];
+    BOOL wasActive = (item == [self activeTab]);
+    if (wasActive) {
+        [self finishTabSearch];
+        if (findVisible) [self hideFindBar:nil];
+    }
+    [item retain];
     [other->tabs addObject:item];
-    other->nextTabNumber = [item tabNumber]+1;
+    other->nextTabNumber = [item tabNumber] + 1;
     other->fontSize = fontSize;
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     for (LTTerminalView *view in [item allTerminalViews]) {
@@ -860,9 +1000,19 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
     [other->terminalHost addSubview:root];
     [root release];
     [tabs removeObjectIdenticalTo:item];
+    [item release];
     [other selectTabAtIndex:0];
-    [self selectTabAtIndex:MIN(activeIndex,(NSInteger)[tabs count]-1)];
+    if (wasActive) {
+        [self selectTabAtIndex:MIN((NSInteger)oldIndex, (NSInteger)[tabs count] - 1)];
+    } else {
+        if ((NSInteger)oldIndex < activeIndex) activeIndex--;
+        [self syncChromeAndTitle];
+    }
     return YES;
+}
+
+- (BOOL)transferActiveTabTo:(LTWindowController *)other {
+    return [self transferTab:[self activeTab] to:other];
 }
 
 - (void)newTab:(id)sender {
@@ -1364,7 +1514,7 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
     if (newSize > kMaxFontSize) newSize = kMaxFontSize;
     fontSize = newSize;
     for (LTTerminalView *view in [self allTerminalViews]) [view setFontSize:fontSize];
-    [tabStrip refresh];
+    [self layoutViews];
     if (ltTestLogging()) {
         NSLog(@"LumenTerminal: zoom fontSize=%.1f", (double)fontSize);
     }
@@ -1536,6 +1686,7 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
             [delegate terminalWindowDidChangeTabs:self];
         }
         ltSyncSplitsInTree([[self activeTab] rootView], YES);
+        [tabStrip refreshWithSeparateRow:stripSeparate windowActive:YES];
         [surface setNeedsDisplay:YES];
     }
 }
@@ -1543,6 +1694,7 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
 - (void)windowDidResignKey:(NSNotification *)note {
     if ([note object] == window) {
         ltSyncSplitsInTree([[self activeTab] rootView], YES);
+        [tabStrip refreshWithSeparateRow:stripSeparate windowActive:NO];
         [surface setNeedsDisplay:YES];
     }
 }

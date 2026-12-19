@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "../kit/LumenBar.h"
+#import "../kit/LumenTabStrip.h"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenLayout.h"
 
@@ -9,7 +10,7 @@ static CGFloat ltScale(void) {
 static CGFloat ltControl(void) {
     return MAX(LMSizeTarget, ceil(LMTypeActionHeight * ltScale()) + LMSpace2);
 }
-static CGFloat ltBarHeight(void) { return ltControl() + 2*LMSpace2; }
+static CGFloat ltBarHeight(void) { return ltControl() + 2 * LMSpace2; }
 
 @interface LMBarButton (LTAccessiblePress)
 - (BOOL)accessibilityPerformPress;
@@ -22,18 +23,9 @@ static CGFloat ltBarHeight(void) { return ltControl() + 2*LMSpace2; }
 @end
 
 @implementation LMBarMark (LTIntrospection)
-- (BOOL)ltIsAnimating {
-    return [self isAnimating];
-}
-- (NSRect)ltPresentedRect {
-    LMMarkAdvance(&spring, LMMotionNow());
-    CGFloat start = round(spring.left.value);
-    CGFloat width = MAX(0, round(spring.right.value) - start);
-    return NSMakeRect(start, NSMaxY(destination) - LMStrokeFocus, width, LMStrokeFocus);
-}
-- (NSRect)ltDestinationRect {
-    return destination;
-}
+- (BOOL)ltIsAnimating { return [self isAnimating]; }
+- (NSRect)ltPresentedRect { return [self presentedRect]; }
+- (NSRect)ltDestinationRect { return [self destinationRect]; }
 @end
 
 @interface LTTool : LMBarButton {
@@ -58,8 +50,21 @@ static CGFloat ltBarHeight(void) { return ltControl() + 2*LMSpace2; }
 }
 @end
 
-static LTTool *ltTool(NSView *host, id owner, SEL action, NSString *name, NSString *text, NSInteger icon) {
-    LTTool *button = [[[LTTool alloc] initWithFrame:NSZeroRect] autorelease];
+@interface LTTabCloseTool : LTTool
+@end
+
+@implementation LTTabCloseTool
+- (void)otherMouseDown:(NSEvent *)event {
+    if ([event buttonNumber] == 2) {
+        [self sendAction:[self action] to:[self target]];
+        return;
+    }
+    [super otherMouseDown:event];
+}
+@end
+
+static LTTool *ltMakeTool(Class cls, NSView *host, id owner, SEL action, NSString *name, NSString *text, NSInteger icon) {
+    LTTool *button = [[[cls alloc] initWithFrame:NSZeroRect] autorelease];
     button->icon = icon;
     [button setIcon:icon];
     [button setTarget:owner];
@@ -69,53 +74,89 @@ static LTTool *ltTool(NSView *host, id owner, SEL action, NSString *name, NSStri
     return button;
 }
 
+static LTTool *ltTool(NSView *host, id owner, SEL action, NSString *name, NSString *text, NSInteger icon) {
+    return ltMakeTool([LTTool class], host, owner, action, name, text, icon);
+}
+
 typedef enum {
     LTTabStatusRunning = 0,
     LTTabStatusElevated = 1,
     LTTabStatusExited = 2
 } LTTabStatusKind;
 
+@class LTTabButton;
+
 @interface LTTabStripView : NSView {
     LTWindowController *controller;
     NSMutableDictionary *buttons;
-    LMBarMark *mark;
-    LTTool *add, *search, *list, *split, *smaller, *zoom, *larger;
-    NSInteger first, drop;
+    LMTabScrollView *tabScroll;
+    LMTabDocumentView *docView;
+    LMPillMark *mark;
+    LTTool *add;
+    LMTabOverflowButton *allTabs;
+    LTTool *zoom, *search, *more;
+    BOOL toolsInHeader;
+    BOOL separateRow;
+    BOOL windowActive;
+    NSInteger drop;
+    NSInteger hoveredIndex;
     LTTerminalTab *draggingTab;
+    LTTerminalTab *lastActiveTab;
+    NSUInteger lastTabCount;
+    BOOL lastFilterState;
     CGFloat stride;
+    CGFloat tabWidth;
     BOOL rtl;
     CGFloat previousWidth;
     NSString *filter;
 }
 - (id)initWithFrame:(NSRect)frame controller:(LTWindowController *)ctrl;
 - (LTWindowController *)controller;
-- (LMBarMark *)selectionMark;
+- (LMTabScrollView *)tabScrollView;
+- (LMTabOverflowButton *)allTabsButton;
+- (LMPillMark *)selectionMark;
 - (NSInteger)dropTargetIndex;
 - (void)previewDropAtIndex:(NSInteger)slot;
+- (void)tabButton:(LTTabButton *)button hovered:(BOOL)isHovered;
+- (CGFloat)pinnedStripTrailingWidthForCount:(NSUInteger)count;
+- (CGFloat)preferredHeaderToolsWidthForWindowWidth:(CGFloat)windowWidth inHeader:(BOOL)inHeader;
+- (void)layoutHeaderToolsInSurface:(NSView *)host windowWidth:(CGFloat)windowWidth inHeader:(BOOL)inHeader;
+- (void)refreshWithSeparateRow:(BOOL)isSeparate windowActive:(BOOL)isActive;
 - (void)refresh;
 - (void)dragTab:(LTTerminalTab *)item event:(NSEvent *)event;
 - (void)setFilter:(NSString *)query;
 - (BOOL)matchesFilter:(NSString *)query;
 - (NSArray *)visibleTabs;
+- (NSMenu *)buildAllTabsMenu;
+- (NSMenu *)buildMoreMenu;
 @end
 
 @interface LTTabButton : LMBarButton {
 @public
     LTTerminalTab *item;
     LTTool *close;
+    LTTabStripView *stripOwner;
     BOOL pointerDown;
     BOOL dragging;
+    BOOL detaching;
     LTTabStatusKind lastStatus;
     BOOL statusInitialized;
     LMSpring statusPop;
     NSTimeInterval statusRequested;
 }
 - (void)setPointerDown:(BOOL)down dragging:(BOOL)isDragging;
+- (void)setDetaching:(BOOL)flag;
 - (BOOL)ltIsAnimating;
 - (LTTabStatusKind)currentStatusKind;
 @end
 
 @implementation LTTabButton
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        [self setDrawsSelectedBackground:NO];
+    }
+    return self;
+}
 - (void)dealloc { [item release]; [super dealloc]; }
 - (LTTabStatusKind)currentStatusKind {
     if ([item hasExited]) return LTTabStatusExited;
@@ -128,26 +169,46 @@ typedef enum {
     dragging = isDragging;
     [self setNeedsDisplay:YES];
 }
+- (void)setDetaching:(BOOL)flag {
+    if (detaching == flag) return;
+    detaching = flag;
+    [self setNeedsDisplay:YES];
+}
 - (BOOL)ltIsAnimating {
     return motion.press.end != 0 || motion.wash.end != 0 || motion.thumb.end != 0 || statusPop.end != 0;
 }
+- (void)mouseEntered:(NSEvent *)event {
+    [super mouseEntered:event];
+    [stripOwner tabButton:self hovered:YES];
+}
+- (void)mouseExited:(NSEvent *)event {
+    [super mouseExited:event];
+    [stripOwner tabButton:self hovered:NO];
+}
 - (void)mouseDown:(NSEvent *)event {
-    [(LTTabStripView *)[self superview] dragTab:item event:event];
+    [stripOwner dragTab:item event:event];
 }
 - (void)otherMouseDown:(NSEvent *)event {
     if ([event buttonNumber] == 2) [close accessibilityPerformPress];
 }
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     (void)event;
-    LTTabStripView *strip = (LTTabStripView *)[self superview];
-    if (![strip isKindOfClass:[LTTabStripView class]]) return nil;
-    LTWindowController *ctrl = [strip controller];
+    if (!stripOwner) return nil;
+    LTWindowController *ctrl = [stripOwner controller];
     if (!ctrl || [ctrl isReviewing]) return nil;
     NSArray *tabs = [ctrl tabs];
     NSUInteger idx = [tabs indexOfObjectIdenticalTo:item];
     if (idx == NSNotFound) return nil;
 
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Tab"] autorelease];
+    NSMenuItem *newItem = [[[NSMenuItem alloc] initWithTitle:@"New Tab"
+                                                      action:@selector(newTab:)
+                                               keyEquivalent:@""] autorelease];
+    [newItem setTarget:ctrl];
+    [menu addItem:newItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
     NSMenuItem *leftItem = [[[NSMenuItem alloc] initWithTitle:@"Move Tab Left"
                                                        action:@selector(contextMoveLeft:)
                                                 keyEquivalent:@""] autorelease];
@@ -161,6 +222,14 @@ typedef enum {
     [rightItem setTarget:self];
     [rightItem setEnabled:(idx + 1 < [tabs count])];
     [menu addItem:rightItem];
+
+    NSMenuItem *detachItem = [[[NSMenuItem alloc] initWithTitle:@"Move Tab to New Window"
+                                                         action:@selector(contextDetachTab:)
+                                                  keyEquivalent:@""] autorelease];
+    [detachItem setTarget:self];
+    [detachItem setEnabled:([tabs count] > 1 &&
+        [[ctrl delegate] respondsToSelector:@selector(detachTerminalTab:fromController:)])];
+    [menu addItem:detachItem];
 
     [menu addItem:[NSMenuItem separatorItem]];
 
@@ -177,26 +246,55 @@ typedef enum {
 }
 - (void)contextMoveLeft:(id)sender {
     (void)sender;
-    LTWindowController *ctrl = [(LTTabStripView *)[self superview] controller];
+    LTWindowController *ctrl = [stripOwner controller];
     NSUInteger idx = [[ctrl tabs] indexOfObjectIdenticalTo:item];
     if (idx != NSNotFound && idx > 0) [ctrl moveTab:item toIndex:(NSInteger)idx - 1];
 }
 - (void)contextMoveRight:(id)sender {
     (void)sender;
-    LTWindowController *ctrl = [(LTTabStripView *)[self superview] controller];
+    LTWindowController *ctrl = [stripOwner controller];
     NSUInteger idx = [[ctrl tabs] indexOfObjectIdenticalTo:item];
     if (idx != NSNotFound && idx + 1 < [[ctrl tabs] count]) [ctrl moveTab:item toIndex:(NSInteger)idx + 1];
 }
+- (void)contextDetachTab:(id)sender {
+    (void)sender;
+    LTWindowController *ctrl = [stripOwner controller];
+    id del = [ctrl delegate];
+    if ([del respondsToSelector:@selector(detachTerminalTab:fromController:)]) {
+        [del detachTerminalTab:item fromController:ctrl];
+    }
+}
 - (void)contextCloseTab:(id)sender {
     (void)sender;
-    LTWindowController *ctrl = [(LTTabStripView *)[self superview] controller];
+    LTWindowController *ctrl = [stripOwner controller];
     NSUInteger idx = [[ctrl tabs] indexOfObjectIdenticalTo:item];
     if (idx != NSNotFound) [ctrl requestCloseTabAtIndex:(NSInteger)idx];
 }
 - (void)drawRect:(NSRect)region {
     (void)region;
     NSRect box = [self bounds];
-    BOOL rtl = [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
+    if (detaching) {
+        NSRect pill = NSInsetRect(box, 1.0, 2.0);
+        NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:pill
+                                                             xRadius:LMRadiusControlSelected
+                                                             yRadius:LMRadiusControlSelected];
+        [LMRawColor(palette.accentSoft) setFill];
+        [path fill];
+        [LMRawColor(palette.accentBorder) setStroke];
+        [path setLineWidth:LMStrokeRule];
+        [path stroke];
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont([[self font] pointSize], YES), NSFontAttributeName,
+            LMRawColor(palette.accentText), NSForegroundColorAttributeName, nil];
+        NSString *label = LMFit(@"New Window", MAX(0, NSWidth(pill) - LMSpace2), attrs);
+        NSSize sz = [label sizeWithAttributes:attrs];
+        [label drawAtPoint:NSMakePoint(round(NSMidX(pill) - sz.width * 0.5),
+                                       round(NSMidY(pill) - sz.height * 0.5))
+            withAttributes:attrs];
+        return;
+    }
+
+    BOOL isRTL = [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
     BOOL down = held || pointerDown || [[self cell] isHighlighted];
     LMControlUpdate(&motion, self, [self isEnabled], hover || dragging, down, marked);
 
@@ -219,17 +317,15 @@ typedef enum {
         LMRequestFrame(self, &statusRequested);
     }
 
-    NSRect face = NSInsetRect(box, LMStrokeFocus, LMStrokeFocus);
+    // Active tonal capsule + bottom accent bar are painted by LMPillMark beneath
+    // both the tab label and its close button so the active tab reads as one unit.
+    NSRect face = NSInsetRect(box, 1.0, 2.0);
     CGFloat press = MAX(0.0, motion.press.value);
     CGFloat baseRadius = marked ? LMRadiusControlSelected : LMRadiusControl;
     CGFloat activeRadius = marked ? LMRadiusControl : LMRadiusControlPressed;
     CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
     NSBezierPath *facePath = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
-    if (marked || dragging || motion.wash.value > 0.0) {
-        if (marked) {
-            [LMRawColor(palette.accentSoft) setFill];
-            [facePath fill];
-        }
+    if (dragging || (!marked && motion.wash.value > 0.0) || (marked && down && motion.wash.value > 0.0)) {
         CGFloat wash = dragging ? MAX(motion.wash.value, LMOpacityHover * 1.5) : motion.wash.value;
         if (wash > 0.0) {
             [[LMRawColor(palette.ink) colorWithAlphaComponent:wash] setFill];
@@ -244,10 +340,11 @@ typedef enum {
 
     // Expressive status indicator: green circle (running), red rounded square
     // (elevated), open ring (exited), with active tonal halo and press physics.
-    CGFloat leadSlot = LMSpace5 + 2.0; // 22pt leading slot prevents any dot/label overlap
-    NSRect statusSlot = LMLogicalRect(box, NSMakeRect(0, 0, leadSlot, NSHeight(box)), rtl);
-    CGFloat cx = round(NSMinX(statusSlot) + (rtl ? leadSlot - 13.0 : 13.0));
-    CGFloat cy = round(NSMidY(box));
+    CGFloat leadSlot = 18.0;
+    CGFloat closeReserve = MAX(26.0, ltControl() - 6.0);
+    NSRect statusSlot = LMLogicalRect(box, NSMakeRect(0, 0, leadSlot, NSHeight(box)), isRTL);
+    CGFloat cx = round(NSMinX(statusSlot) + (isRTL ? leadSlot - 9.5 : 9.5));
+    CGFloat cy = round(NSMidY(box) - 0.5);
     CGFloat glyphScale = LMReducedMotion()
         ? 1.0
         : (1.0 - LMSpringCompression * press + 0.16 * MAX(0.0, statusPop.value));
@@ -288,15 +385,16 @@ typedef enum {
 
     unsigned ink = ![self isEnabled] ? palette.disabledText : (marked ? palette.accentText : palette.mutedStrong);
     NSRect textRect = LMLogicalRect(box,
-        NSMakeRect(leadSlot, 0, MAX(0, NSWidth(box) - leadSlot - LMSpace1), NSHeight(box)), rtl);
+        NSMakeRect(leadSlot, 0, MAX(0, NSWidth(box) - leadSlot - closeReserve), NSHeight(box)), isRTL);
     NSFont *font = marked ? LMFont([[self font] pointSize], YES) : [self font];
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         font, NSFontAttributeName,
         LMRawColor(ink), NSForegroundColorAttributeName, nil];
-    NSString *fitted = LMFit([self title], MAX(0, NSWidth(textRect) - LMSpace1), attrs);
+    NSString *compactTitle = [[self title] stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+    NSString *fitted = LMFitTabLabel(compactTitle, MAX(0, NSWidth(textRect) - 2.0), attrs);
     NSSize size = [fitted sizeWithAttributes:attrs];
-    CGFloat tx = rtl ? MAX(NSMinX(textRect), NSMaxX(textRect) - size.width) : NSMinX(textRect);
-    [fitted drawAtPoint:NSMakePoint(round(tx), round(NSMidY(textRect) - size.height * 0.5))
+    CGFloat tx = isRTL ? MAX(NSMinX(textRect), NSMaxX(textRect) - size.width) : NSMinX(textRect);
+    [fitted drawAtPoint:NSMakePoint(round(tx), round(NSMidY(textRect) - size.height * 0.5 - 0.5))
          withAttributes:attrs];
 }
 @end
@@ -309,42 +407,135 @@ typedef enum {
     if (!(self = [super initWithFrame:frame])) return nil;
     controller = ctrl;
     drop = -1;
+    hoveredIndex = -1;
+    windowActive = YES;
     buttons = [NSMutableDictionary new];
+
+    tabScroll = [[[LMTabScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+    docView = (LMTabDocumentView *)[tabScroll documentView];
+    [self addSubview:tabScroll];
+
+    mark = [[[LMPillMark alloc] initWithFrame:NSZeroRect] autorelease];
+    [docView addSubview:mark positioned:NSWindowBelow relativeTo:nil];
+
     add = ltTool(self, ctrl, @selector(newTab:), @"New Tab", @"", LMIconPlus);
-    list = ltTool(self, ctrl, @selector(searchTabs:), @"Search Tabs", @"", LMIconList);
-    search = ltTool(self, ctrl, @selector(toggleFindBar:), @"Find in Pane", @"", LMIconSearch);
-    split = ltTool(self, ctrl, @selector(splitRight:), @"Split Right", @"", LMIconColumns);
-    smaller = ltTool(self, ctrl, @selector(zoomOut:), @"Zoom Out", @"−", -1);
+    allTabs = [[[LMTabOverflowButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [allTabs setTarget:self];
+    [allTabs setAction:@selector(openAllTabsMenu:)];
+    [self addSubview:allTabs];
+
     zoom = ltTool(self, ctrl, @selector(zoomReset:), @"Reset Zoom", @"", -1);
-    larger = ltTool(self, ctrl, @selector(zoomIn:), @"Zoom In", @"+", -1);
-    mark = [[[LMBarMark alloc] initWithFrame:[self bounds]] autorelease];
-    [self addSubview:mark];
+    [zoom setOutlined:YES];
+    search = ltTool(self, ctrl, @selector(toggleFindBar:), @"Find in Pane", @"", LMIconSearch);
+    more = ltTool(self, self, @selector(openMoreMenu:), @"More Actions", @"", LMIconEllipsis);
     return self;
 }
 - (void)dealloc { [buttons release]; [filter release]; [super dealloc]; }
 - (LTWindowController *)controller { return controller; }
-- (LMBarMark *)selectionMark { return mark; }
+- (LMTabScrollView *)tabScrollView { return tabScroll; }
+- (LMTabOverflowButton *)allTabsButton { return allTabs; }
+- (LMPillMark *)selectionMark { return mark; }
 - (NSInteger)dropTargetIndex { return drop; }
 - (BOOL)isFlipped { return YES; }
-- (BOOL)isOpaque { return NSMinY([self frame]) >= LMSizeHeader; }
+- (BOOL)isOpaque { return separateRow; }
 - (void)drawRect:(NSRect)region {
+    if (!separateRow) return;
     LMPalette p = LMPaletteCurrent();
-    if ([self isOpaque]) {
-        [LMRawColor(p.sidebarBg) setFill];
-        NSRectFill(region);
+    [LMRawColor(p.sidebarBg) setFill];
+    NSRectFill(region);
+    NSRect b = [self bounds];
+    if (NSHeight(b) >= LMStrokeRule) {
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(0, NSMaxY(b) - LMStrokeRule, NSWidth(b), LMStrokeRule));
     }
-    if (drop >= first && stride > 0) {
-        NSArray *tabs = [self visibleTabs];
-        NSInteger active = (NSInteger)[tabs indexOfObjectIdenticalTo:[controller activeTab]];
-        if (drop < (NSInteger)[tabs count] && drop != active) {
-            NSRect b = [self bounds];
-            CGFloat side = ltControl(), gap = LMSpace2;
-            CGFloat x = gap + (drop - first) * stride;
-            NSRect slotRect = LMLogicalRect(b, NSMakeRect(x, gap, stride - gap, side), rtl);
-            NSRect face = NSInsetRect(slotRect, LMStrokeFocus, LMStrokeFocus);
-            [[LMRawColor(p.accentText) colorWithAlphaComponent:LMOpacityHover] setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:face xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
-        }
+}
+- (BOOL)isZoomed {
+    return fabs([controller fontSize] - LTBaseSize()) >= 0.5;
+}
+- (CGFloat)zoomPillWidthForScale:(CGFloat)scale {
+    NSString *label = [NSString stringWithFormat:@"%.0f%%", 100.0 * [controller fontSize] / LTBaseSize()];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(LMTypeCaptionSize * scale, YES)
+                                                      forKey:NSFontAttributeName];
+    CGFloat w = ceil([label sizeWithAttributes:attrs].width) + 2.0 * LMSpace2;
+    return MAX(ltControl(), w);
+}
+- (CGFloat)pinnedStripTrailingWidthForCount:(NSUInteger)count {
+    CGFloat scale = ltScale();
+    CGFloat side = ltControl();
+    CGFloat gap = LMSpace1;
+    CGFloat total = side + gap; // New Tab (+)
+    if (count > 1 || filter != nil) {
+        CGFloat allW = [allTabs preferredWidthForScale:scale];
+        total += MAX(side, allW) + gap;
+    }
+    return total;
+}
+- (CGFloat)preferredHeaderToolsWidthForWindowWidth:(CGFloat)windowWidth inHeader:(BOOL)inHeader {
+    if (!inHeader) return 0.0;
+    CGFloat scale = ltScale();
+    CGFloat side = ltControl();
+    CGFloat gap = LMSpace1;
+    CGFloat width = side; // More Actions (...)
+    if (windowWidth >= 400.0 * scale) width += gap + side; // Find
+    if ([self isZoomed] && windowWidth >= 480.0 * scale) width += gap + [self zoomPillWidthForScale:scale];
+    return width + gap;
+}
+- (void)moveTool:(LTTool *)tool toHost:(NSView *)host {
+    if ([tool superview] == host) return;
+    [tool retain];
+    [tool removeFromSuperview];
+    [host addSubview:tool];
+    [tool release];
+}
+- (void)layoutHeaderToolsInSurface:(NSView *)host windowWidth:(CGFloat)windowWidth inHeader:(BOOL)inHeader {
+    toolsInHeader = inHeader;
+    CGFloat scale = ltScale();
+    CGFloat side = ltControl();
+    CGFloat gap = LMSpace1;
+    LMPalette colors = LMPaletteCurrent();
+    BOOL showZoom = [self isZoomed] && (windowWidth >= 480.0 * scale);
+    BOOL showSearch = (windowWidth >= 400.0 * scale);
+    NSString *zoomLabel = [NSString stringWithFormat:@"%.0f%%", 100.0 * [controller fontSize] / LTBaseSize()];
+    [zoom setFont:LMFont(LMTypeCaptionSize * scale, YES)];
+    [zoom configure:@"Reset Zoom" label:zoomLabel selected:NO palette:colors];
+    [search setFont:LMFont(LMTypeLabelSize * scale, NO)];
+    [search configure:@"Find in Pane" label:@"" selected:([controller isFindVisible] && !filter) palette:colors];
+    [more setFont:LMFont(LMTypeLabelSize * scale, NO)];
+    [more configure:@"More Actions" label:@"" selected:NO palette:colors];
+
+    if (!inHeader) {
+        [self moveTool:zoom toHost:self];
+        [self moveTool:search toHost:self];
+        [self moveTool:more toHost:self];
+        return;
+    }
+
+    [self moveTool:zoom toHost:host];
+    [self moveTool:search toHost:host];
+    [self moveTool:more toHost:host];
+
+    BOOL isRTL = [host userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
+    NSRect hb = [host bounds];
+    CGFloat end = windowWidth - (LMHeaderControlsInset() + LMSizeDragMin) - LMSpace1;
+    CGFloat y = floor((LMSizeHeader - side) * 0.5);
+
+    [more setHidden:NO];
+    end -= side;
+    [more setFrame:LMLogicalRect(hb, NSMakeRect(end, y, side, side), isRTL)];
+    end -= gap;
+
+    [search setHidden:!showSearch];
+    if (showSearch) {
+        end -= side;
+        [search setFrame:LMLogicalRect(hb, NSMakeRect(end, y, side, side), isRTL)];
+        end -= gap;
+    }
+
+    [zoom setHidden:!showZoom];
+    if (showZoom) {
+        CGFloat zw = [self zoomPillWidthForScale:scale];
+        end -= zw;
+        [zoom setFrame:LMLogicalRect(hb, NSMakeRect(end, y, zw, side), isRTL)];
     }
 }
 - (void)open:(LTTabButton *)sender {
@@ -353,11 +544,126 @@ typedef enum {
     [controller selectTabAtIndex:(NSInteger)index];
 }
 - (void)closeTab:(id)sender {
-    for (LTTabButton *button in [buttons allValues])
+    for (LTTabButton *button in [buttons allValues]) {
         if (button->close == sender) {
             [controller requestCloseTabAtIndex:(NSInteger)[[controller tabs] indexOfObjectIdenticalTo:button->item]];
             return;
         }
+    }
+}
+- (void)selectTabFromMenu:(NSMenuItem *)sender {
+    LTTerminalTab *tab = [sender representedObject];
+    NSUInteger index = [[controller tabs] indexOfObjectIdenticalTo:tab];
+    if (index != NSNotFound) [controller selectTabAtIndex:(NSInteger)index];
+}
+- (NSMenu *)buildAllTabsMenu {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Tabs"] autorelease];
+    NSMenuItem *searchItem = [menu addItemWithTitle:@"Search Tabs…" action:@selector(searchTabs:) keyEquivalent:@""];
+    [searchItem setTarget:controller];
+    NSMenuItem *newItem = [menu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@""];
+    [newItem setTarget:controller];
+    NSArray *tabs = [controller tabs];
+    if ([tabs count] > 0) {
+        [menu addItem:[NSMenuItem separatorItem]];
+        LTTerminalTab *active = [controller activeTab];
+        for (LTTerminalTab *item in tabs) {
+            NSMenuItem *entry = [menu addItemWithTitle:[item displayTitle]
+                                                action:@selector(selectTabFromMenu:)
+                                         keyEquivalent:@""];
+            [entry setTarget:self];
+            [entry setRepresentedObject:item];
+            [entry setState:(item == active) ? NSOnState : NSOffState];
+        }
+    }
+    return menu;
+}
+- (void)openAllTabsMenu:(id)sender {
+    (void)sender;
+    if ([controller isReviewing]) return;
+    [allTabs showMenu:[self buildAllTabsMenu]];
+}
+- (NSMenu *)buildMoreMenu {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Actions"] autorelease];
+    BOOL reviewing = [controller isReviewing];
+    NSArray *panes = [[controller activeTab] allTerminalViews];
+    LTTerminalView *activeView = [controller activeTerminalView];
+    NSRect paneFrame = activeView ? [activeView frame] : NSZeroRect;
+    id del = [controller delegate];
+
+    NSMenuItem *splitR = [menu addItemWithTitle:@"Split Right" action:@selector(splitRight:) keyEquivalent:@""];
+    [splitR setTarget:controller];
+    [splitR setEnabled:(!reviewing && NSWidth(paneFrame) >= LMLayoutCompactMin)];
+    NSMenuItem *splitB = [menu addItemWithTitle:@"Split Below" action:@selector(splitBelow:) keyEquivalent:@""];
+    [splitB setTarget:controller];
+    [splitB setEnabled:(!reviewing && NSHeight(paneFrame) >= 5 * LMSizeRow)];
+    NSMenuItem *nextP = [menu addItemWithTitle:@"Next Pane" action:@selector(nextPane:) keyEquivalent:@""];
+    [nextP setTarget:controller];
+    [nextP setEnabled:(!reviewing && [panes count] > 1)];
+    NSMenuItem *closeP = [menu addItemWithTitle:@"Close Pane" action:@selector(closePane:) keyEquivalent:@""];
+    [closeP setTarget:controller];
+    [closeP setEnabled:!reviewing];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem *findItem = [menu addItemWithTitle:@"Find in Pane…" action:@selector(toggleFindBar:) keyEquivalent:@""];
+    [findItem setTarget:controller];
+    [findItem setEnabled:!reviewing];
+    [findItem setState:([controller isFindVisible] && !filter) ? NSOnState : NSOffState];
+    NSMenuItem *tabsItem = [menu addItemWithTitle:@"Search Tabs…" action:@selector(searchTabs:) keyEquivalent:@""];
+    [tabsItem setTarget:controller];
+    [tabsItem setEnabled:!reviewing];
+    [tabsItem setState:([controller isFindVisible] && filter != nil) ? NSOnState : NSOffState];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem *zIn = [menu addItemWithTitle:@"Zoom In" action:@selector(zoomIn:) keyEquivalent:@""];
+    [zIn setTarget:controller];
+    [zIn setEnabled:!reviewing];
+    NSMenuItem *zOut = [menu addItemWithTitle:@"Zoom Out" action:@selector(zoomOut:) keyEquivalent:@""];
+    [zOut setTarget:controller];
+    [zOut setEnabled:!reviewing];
+    NSString *resetTitle = [NSString stringWithFormat:@"Reset Zoom (%.0f%%)",
+        100.0 * [controller fontSize] / LTBaseSize()];
+    NSMenuItem *zReset = [menu addItemWithTitle:resetTitle action:@selector(zoomReset:) keyEquivalent:@""];
+    [zReset setTarget:controller];
+    [zReset setEnabled:(!reviewing && [self isZoomed])];
+
+    if (del && ([del respondsToSelector:@selector(showSessions:)] ||
+                [del respondsToSelector:@selector(saveWorkspace:)] ||
+                [del respondsToSelector:@selector(openWorkspace:)])) {
+        [menu addItem:[NSMenuItem separatorItem]];
+        if ([del respondsToSelector:@selector(showSessions:)]) {
+            NSMenuItem *s = [menu addItemWithTitle:@"Running Sessions…" action:@selector(showSessions:) keyEquivalent:@""];
+            [s setTarget:del];
+        }
+        if ([del respondsToSelector:@selector(saveWorkspace:)]) {
+            NSMenuItem *s = [menu addItemWithTitle:@"Save Workspace…" action:@selector(saveWorkspace:) keyEquivalent:@""];
+            [s setTarget:del];
+        }
+        if ([del respondsToSelector:@selector(openWorkspace:)]) {
+            NSMenuItem *s = [menu addItemWithTitle:@"Open Workspace…" action:@selector(openWorkspace:) keyEquivalent:@""];
+            [s setTarget:del];
+        }
+    }
+    return menu;
+}
+- (void)openMoreMenu:(id)sender {
+    (void)sender;
+    if ([controller isReviewing]) return;
+    [more showMenu:[self buildMoreMenu]];
+}
+- (void)tabButton:(LTTabButton *)button hovered:(BOOL)isHovered {
+    NSArray *tabs = [self visibleTabs];
+    NSUInteger idx = [tabs indexOfObjectIdenticalTo:button->item];
+    NSInteger next = (isHovered && idx != NSNotFound) ? (NSInteger)idx : ((idx != NSNotFound && hoveredIndex == (NSInteger)idx) ? -1 : hoveredIndex);
+    if (hoveredIndex == next) return;
+    hoveredIndex = next;
+    LTTerminalTab *activeObj = [controller activeTab];
+    NSUInteger activeIdx = [tabs indexOfObjectIdenticalTo:activeObj];
+    NSInteger active = (activeIdx == NSNotFound) ? -1 : (NSInteger)activeIdx;
+    [docView setDividerSlots:[tabs count] stride:stride gap:LMSpace1
+                 activeIndex:active hoveredIndex:hoveredIndex dropIndex:drop
+                         rtl:rtl palette:LMPaletteCurrent()];
 }
 - (void)previewDropAtIndex:(NSInteger)slot {
     NSInteger count = (NSInteger)[[controller tabs] count];
@@ -375,43 +681,121 @@ typedef enum {
 - (NSArray *)visibleTabs {
     if (![filter length]) return [controller tabs];
     NSMutableArray *matches = [NSMutableArray array];
-    for (LTTerminalTab *item in [controller tabs])
-        if ([[item displayTitle] rangeOfString:filter options:NSCaseInsensitiveSearch].location != NSNotFound)
+    for (LTTerminalTab *item in [controller tabs]) {
+        if ([[item displayTitle] rangeOfString:filter options:NSCaseInsensitiveSearch].location != NSNotFound) {
             [matches addObject:item];
+        }
+    }
     return matches;
 }
 - (void)refresh {
+    [self refreshWithSeparateRow:separateRow windowActive:windowActive];
+}
+- (void)refreshWithSeparateRow:(BOOL)isSeparate windowActive:(BOOL)isActive {
+    separateRow = isSeparate;
+    windowActive = isActive;
     NSRect b = [self bounds];
     rtl = [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
-    CGFloat side = ltControl(), gap = LMSpace2, slot = side + gap;
-    CGFloat end = NSWidth(b) - gap;
-    CGFloat minimum = MIN(LMLayoutNavigationMin * ltScale(), MAX(2 * side, end - 3 * slot - gap));
+    CGFloat scale = ltScale();
+    CGFloat side = ltControl();
+    CGFloat gap = LMSpace1;
+    CGFloat barH = NSHeight(b) > 0 ? NSHeight(b) : ltBarHeight();
+    CGFloat tabY = floor((barH - side) * 0.5);
+    CGFloat padLead = separateRow ? LMSpace2 : 0.0;
+    CGFloat padTrail = separateRow ? LMSpace2 : 0.0;
     LMPalette colors = LMPaletteCurrent();
-    NSArray *tools = [NSArray arrayWithObjects:search, list, add, split, larger, zoom, smaller, nil];
-    BOOL showZoom = end >= minimum + 8 * slot + gap;
-    for (LTTool *button in tools) {
-        BOOL hide = button == split ? end < minimum + slot + gap :
-            (button == larger || button == smaller || button == zoom) && !showZoom;
-        [button setHidden:hide];
-        if (hide) continue;
-        CGFloat width = button == zoom ? 2 * side : side;
-        end -= width;
-        [button setFrame:LMLogicalRect(b, NSMakeRect(end, gap, width, side), rtl)];
-        [button setFont:LMFont(LMTypeLabelSize * ltScale(), NO)];
-        NSString *title = button == zoom ? [NSString stringWithFormat:@"%.0f%%", 100 * [controller fontSize] / LTBaseSize()] : [button title];
-        [button configure:[button command] label:title selected:(button == search && [controller isFindVisible] && !filter)
-            || (button == list && filter) palette:colors];
-        end -= gap;
+
+    [tabScroll setScrollTextScale:scale];
+    [tabScroll setRTL:rtl];
+    if (separateRow) {
+        [tabScroll setFadeSurfaceColor:LMRawColor(colors.sidebarBg)];
+    } else {
+        unsigned hdr = LMMixHex(colors.headerBg, colors.accent, windowActive ? LMOpacityHeaderTint : 0.0);
+        [tabScroll setFadeSurfaceColor:LMRawColor(hdr)];
     }
+
+    // Inline utility tools when not hosted in Row 1 (standalone X11 or ultra-narrow width)
+    CGFloat rightEdge = NSWidth(b) - padTrail;
+    if (!toolsInHeader) {
+        CGFloat winW = NSWidth(b);
+        BOOL showZoom = [self isZoomed] && (winW >= 480.0 * scale);
+        BOOL showSearch = (winW >= 400.0 * scale);
+        NSString *zoomLabel = [NSString stringWithFormat:@"%.0f%%", 100.0 * [controller fontSize] / LTBaseSize()];
+
+        [more setHidden:NO];
+        rightEdge -= side;
+        [more setFrame:LMLogicalRect(b, NSMakeRect(rightEdge, tabY, side, side), rtl)];
+        [more setFont:LMFont(LMTypeLabelSize * scale, NO)];
+        [more configure:@"More Actions" label:@"" selected:NO palette:colors];
+        rightEdge -= gap;
+
+        [search setHidden:!showSearch];
+        if (showSearch) {
+            rightEdge -= side;
+            [search setFrame:LMLogicalRect(b, NSMakeRect(rightEdge, tabY, side, side), rtl)];
+            [search setFont:LMFont(LMTypeLabelSize * scale, NO)];
+            [search configure:@"Find in Pane" label:@"" selected:([controller isFindVisible] && !filter) palette:colors];
+            rightEdge -= gap;
+        }
+
+        [zoom setHidden:!showZoom];
+        if (showZoom) {
+            CGFloat zw = [self zoomPillWidthForScale:scale];
+            rightEdge -= zw;
+            [zoom setFrame:LMLogicalRect(b, NSMakeRect(rightEdge, tabY, zw, side), rtl)];
+            [zoom setFont:LMFont(LMTypeCaptionSize * scale, YES)];
+            [zoom configure:@"Reset Zoom" label:zoomLabel selected:NO palette:colors];
+            rightEdge -= gap;
+        }
+    }
+
     NSArray *tabs = [self visibleTabs];
     NSInteger count = (NSInteger)[tabs count];
-    NSUInteger activeIdx = [tabs indexOfObjectIdenticalTo:[controller activeTab]];
+    NSUInteger totalTabs = [[controller tabs] count];
+    LTTerminalTab *activeObj = [controller activeTab];
+    NSUInteger activeIdx = [tabs indexOfObjectIdenticalTo:activeObj];
     NSInteger active = (activeIdx == NSNotFound) ? -1 : (NSInteger)activeIdx;
-    NSInteger capacity = MAX(1, (NSInteger)floor((end - gap) / minimum));
-    stride = MIN(LMLayoutListMin, floor((end - gap) / MAX(1, MIN(count, capacity))));
-    if (active < 0) first = 0;
-    else first = MAX(0, MIN(MIN(first, active), count - capacity));
-    if (active >= 0 && active >= first + capacity) first = active - capacity + 1;
+
+    BOOL showAll = (totalTabs > 1) || (filter != nil);
+    CGFloat fixedTail = side + (count > 0 ? gap : 0.0);
+    CGFloat allReserve = 0.0;
+    if (showAll) {
+        [allTabs configureTabCount:totalTabs overflowing:NO active:(filter != nil) palette:colors textScale:scale];
+        allReserve = side + gap;
+    }
+
+    CGFloat avail = MAX(0.0, rightEdge - padLead - fixedTail - allReserve);
+    LMTabStripMetrics m = LMTabStripMeasure(avail, (NSUInteger)count, scale);
+    if (showAll && m.overflows) {
+        [allTabs configureTabCount:totalTabs overflowing:YES active:(filter != nil) palette:colors textScale:scale];
+        CGFloat badgeW = [allTabs preferredWidthForScale:scale];
+        allReserve = badgeW + gap;
+        avail = MAX(0.0, rightEdge - padLead - fixedTail - allReserve);
+        m = LMTabStripMeasure(avail, (NSUInteger)count, scale);
+    }
+
+    tabWidth = m.tabWidth;
+    stride = m.stride;
+
+    NSRect scrollFrame = LMLogicalRect(b, NSMakeRect(padLead, 0.0, m.viewportWidth, barH), rtl);
+    [tabScroll setFrame:scrollFrame];
+    CGFloat docW = MAX(m.viewportWidth, m.contentWidth);
+    [docView setFrameSize:NSMakeSize(docW, barH)];
+    NSRect docBounds = [docView bounds];
+
+    CGFloat afterScroll = padLead + m.viewportWidth + (count > 0 ? gap : 0.0);
+    [add setHidden:NO];
+    [add setFont:LMFont(LMTypeLabelSize * scale, NO)];
+    [add configure:@"New Tab" label:@"" selected:NO palette:colors];
+    [add setFrame:LMLogicalRect(b, NSMakeRect(afterScroll, tabY, side, side), rtl)];
+
+    [allTabs setHidden:!showAll];
+    if (showAll) {
+        CGFloat allW = m.overflows ? [allTabs preferredWidthForScale:scale] : side;
+        CGFloat allX = MIN(rightEdge - allW, afterScroll + side + gap);
+        [allTabs setFrame:LMLogicalRect(b, NSMakeRect(allX, tabY, allW, side), rtl)];
+    }
+
     for (NSNumber *key in [buttons allKeys]) {
         LTTabButton *button = [buttons objectForKey:key];
         NSUInteger visIdx = [tabs indexOfObjectIdenticalTo:button->item];
@@ -419,78 +803,124 @@ typedef enum {
             [button->close removeFromSuperview];
             [button removeFromSuperview];
             [buttons removeObjectForKey:key];
-        } else if (visIdx == NSNotFound ||
-                   (NSInteger)visIdx < first ||
-                   (NSInteger)visIdx >= first + capacity) {
+        } else if (visIdx == NSNotFound) {
             [button setHidden:YES];
             [button->close setHidden:YES];
         }
     }
-    BOOL sameWidth = (previousWidth > 0 && previousWidth == NSWidth(b));
+
+    BOOL sameWidth = (previousWidth > 0 && fabs(previousWidth - NSWidth(b)) < 0.5);
     NSInteger targetSlot = (drop >= 0 && drop < count) ? drop : active;
-    [mark setFrame:b];
-    [mark setHidden:targetSlot < first || targetSlot >= first + capacity];
+    [docView setDividerSlots:(NSUInteger)count stride:stride gap:m.gap
+                 activeIndex:active hoveredIndex:hoveredIndex dropIndex:drop
+                         rtl:rtl palette:colors];
+
+    [mark setFrame:docBounds];
+    [mark setHidden:(targetSlot < 0 || targetSlot >= count)];
+
+    NSRect targetRect = NSZeroRect;
+    NSRect activeRect = NSZeroRect;
     BOOL addedTab = NO;
-    for (NSInteger i = first; i < MIN(count, first + capacity); i++) {
+    for (NSInteger i = 0; i < count; i++) {
         LTTerminalTab *item = [tabs objectAtIndex:(NSUInteger)i];
         NSNumber *key = [NSNumber numberWithUnsignedInteger:[item tabNumber]];
         LTTabButton *button = [buttons objectForKey:key];
         if (!button) {
             button = [[[LTTabButton alloc] initWithFrame:NSZeroRect] autorelease];
             button->item = [item retain];
+            button->stripOwner = self;
             [button setTarget:self];
             [button setAction:@selector(open:)];
             [button setTabDirty:NO];
-            [self addSubview:button];
-            button->close = ltTool(self, self, @selector(closeTab:), @"Close Tab", @"", LMIconClose);
+            [docView addSubview:button];
+            button->close = ltMakeTool([LTTabCloseTool class], docView, self, @selector(closeTab:), @"Close Tab", @"", LMIconClose);
             [buttons setObject:button forKey:key];
             addedTab = YES;
         }
         [button setHidden:NO];
         [button->close setHidden:NO];
-        CGFloat x = gap + (i - first) * stride;
-        NSRect rect = LMLogicalRect(b, NSMakeRect(x, gap, stride - gap, side), rtl);
-        [button setFrame:LMLogicalRect(b, NSMakeRect(x, gap, MAX(0, stride - gap - side), side), rtl)];
-        [button->close setFrame:LMLogicalRect(b, NSMakeRect(x + MAX(0, stride - gap - side), gap, side, side), rtl)];
-        [button setFont:LMFont(LMTypeLabelSize * ltScale(), NO)];
+        CGFloat x = (CGFloat)i * stride;
+        NSRect slotRect = LMLogicalRect(docBounds, NSMakeRect(x, tabY, tabWidth, side), rtl);
+        NSRect closeRect = LMLogicalRect(docBounds, NSMakeRect(x + MAX(0.0, tabWidth - side), tabY, side, side), rtl);
+        [button setFrame:slotRect];
+        [button->close setFrame:closeRect];
+        [button setFont:LMFont(LMTypeLabelSize * scale, NO)];
         NSString *name = [NSString stringWithFormat:@"%@, %@, tab %ld of %ld", [item displayTitle],
             [item hasExited] ? @"exited" : [item isElevated] ? @"elevated" : @"running", (long)i + 1, (long)count];
-        [button configure:name label:[item displayTitle] selected:i == active palette:colors];
+        [button configure:name label:[item displayTitle] selected:(i == active) palette:colors];
         [button->close configure:[@"Close " stringByAppendingString:[item displayTitle]] label:@"" selected:NO palette:colors];
+        if (i == active) activeRect = slotRect;
         if (i == targetSlot) {
-            rect.origin.y += gap;
-            // Glide smoothly on LMMarkEdges both on tab switches and dynamically
-            // as drop target slot changes during dragTab:event: (0ms under Reduce Motion).
-            [mark selectRect:rect color:colors.accentText animated:sameWidth];
+            targetRect = slotRect;
+            [mark selectRect:slotRect palette:colors animated:sameWidth];
         }
     }
     if (addedTab) {
         [mark retain];
         [mark removeFromSuperview];
-        [self addSubview:mark];
+        [docView addSubview:mark positioned:NSWindowBelow relativeTo:nil];
         [mark release];
     }
+
+    [tabScroll clampScrollOffset];
+    BOOL filterActive = (filter != nil);
+    BOOL shouldReveal = (activeObj != lastActiveTab) || (totalTabs != lastTabCount) ||
+                        (filterActive != lastFilterState) || !sameWidth || (drop >= 0);
+    if (shouldReveal) {
+        NSRect reveal = (drop >= 0 && !NSIsEmptyRect(targetRect)) ? targetRect : activeRect;
+        if (!NSIsEmptyRect(reveal)) {
+            BOOL animReveal = sameWidth && ((activeObj != lastActiveTab) || (totalTabs != lastTabCount));
+            [tabScroll revealRect:reveal animated:animReveal];
+        }
+    }
+    lastActiveTab = activeObj;
+    lastTabCount = totalTabs;
+    lastFilterState = filterActive;
     if (NSWidth(b) > 0) previousWidth = NSWidth(b);
     [self setNeedsDisplay:YES];
 }
 - (void)dragTab:(LTTerminalTab *)item event:(NSEvent *)event {
-    NSPoint start = [event locationInWindow];
+    NSPoint startWin = [event locationInWindow];
+    NSPoint startInStrip = [self convertPoint:startWin fromView:nil];
     LTTabButton *dragButton = [buttons objectForKey:[NSNumber numberWithUnsignedInteger:[item tabNumber]]];
     draggingTab = item;
     [dragButton setPointerDown:YES dragging:NO];
+    [dragButton setDetaching:NO];
     [[self window] displayIfNeeded];
 
     BOOL draggingNow = NO;
+    BOOL detachingNow = NO;
+    NSTimeInterval lastTick = LMMotionNow();
+    id del = [controller delegate];
+    BOOL canDetach = (!filter && [[controller tabs] count] > 1 &&
+                      [del respondsToSelector:@selector(detachTerminalTab:fromController:)]);
+
     while (YES) {
-        BOOL animating = !LMReducedMotion() && ([mark ltIsAnimating] || [dragButton ltIsAnimating]);
-        NSDate *limit = animating
+        BOOL animating = !LMReducedMotion() && ([mark isAnimating] || [dragButton ltIsAnimating] || [tabScroll isScrollAnimating]);
+        BOOL edgeScroll = draggingNow && !detachingNow && [tabScroll isOverflowing];
+        NSDate *limit = (animating || edgeScroll)
             ? [NSDate dateWithTimeIntervalSinceNow:1.0 / 60.0]
             : [NSDate distantFuture];
         NSEvent *next = [[self window] nextEventMatchingMask:NSLeftMouseDraggedMask | NSLeftMouseUpMask | NSKeyDownMask
                                                    untilDate:limit
                                                       inMode:NSEventTrackingRunLoopMode
                                                      dequeue:YES];
+        NSTimeInterval now = LMMotionNow();
+        NSTimeInterval dt = now - lastTick;
+        lastTick = now;
+
         if (!next) {
+            if (edgeScroll) {
+                NSPoint curWin = [[self window] mouseLocationOutsideOfEventStream];
+                NSPoint ptInScroll = [tabScroll convertPoint:curWin fromView:nil];
+                if (fabs([tabScroll autoscrollForDragPoint:ptInScroll elapsed:dt]) > 0.1) {
+                    NSPoint ptInDoc = [docView convertPoint:curWin fromView:nil];
+                    CGFloat x = rtl ? NSWidth([docView bounds]) - ptInDoc.x : ptInDoc.x;
+                    NSInteger cand = (NSInteger)floor(x / MAX(1.0, stride));
+                    if (cand < 0 || cand >= (NSInteger)[[controller tabs] count]) cand = -1;
+                    [self previewDropAtIndex:cand];
+                }
+            }
             if (animating) {
                 [mark setNeedsDisplay:YES];
                 [dragButton setNeedsDisplay:YES];
@@ -500,29 +930,51 @@ typedef enum {
         }
         if ([next type] == NSKeyDown) {
             if ([[next charactersIgnoringModifiers] isEqual:@"\033"]) {
+                detachingNow = NO;
+                [dragButton setDetaching:NO];
                 [self previewDropAtIndex:-1];
                 break;
             }
             continue;
         }
-        NSPoint point = [self convertPoint:[next locationInWindow] fromView:nil];
-        if (!filter && (draggingNow || fabs([next locationInWindow].x - start.x) >= LMDragThreshold)) {
+        NSPoint curWin = [next locationInWindow];
+        NSPoint ptInStrip = [self convertPoint:curWin fromView:nil];
+        NSPoint ptInScroll = [tabScroll convertPoint:curWin fromView:nil];
+        NSPoint ptInDoc = [docView convertPoint:curWin fromView:nil];
+        CGFloat dist = hypot(curWin.x - startWin.x, curWin.y - startWin.y);
+        if (!filter && (draggingNow || dist >= LMDragThreshold)) {
             draggingNow = YES;
             [dragButton setPointerDown:YES dragging:YES];
-            CGFloat x = rtl ? NSWidth([self bounds]) - point.x : point.x;
-            NSInteger cand = first + (NSInteger)floor((x - LMSpace2) / MAX(1.0, stride));
-            if (cand < 0 || cand >= (NSInteger)[[controller tabs] count] || !NSPointInRect(point, [self bounds]))
-                cand = -1;
-            [self previewDropAtIndex:cand];
+            detachingNow = canDetach && (fabs(ptInStrip.y - startInStrip.y) > LMSizeHeader);
+            [dragButton setDetaching:detachingNow];
+            if (detachingNow) {
+                [self previewDropAtIndex:-1];
+            } else {
+                [tabScroll autoscrollForDragPoint:ptInScroll elapsed:dt];
+                CGFloat x = rtl ? NSWidth([docView bounds]) - ptInDoc.x : ptInDoc.x;
+                NSInteger cand = (NSInteger)floor(x / MAX(1.0, stride));
+                if (cand < 0 || cand >= (NSInteger)[[controller tabs] count] ||
+                    !NSPointInRect(ptInStrip, NSInsetRect([self bounds], 0, -LMSizeHeader))) {
+                    cand = -1;
+                }
+                [self previewDropAtIndex:cand];
+            }
             [[self window] displayIfNeeded];
         }
         if ([next type] == NSLeftMouseUp) {
-            if (drop >= 0) {
+            if (detachingNow && canDetach) {
+                detachingNow = NO;
+                [dragButton setDetaching:NO];
+                drop = -1;
+                [dragButton setPointerDown:NO dragging:NO];
+                draggingTab = nil;
+                [del detachTerminalTab:item fromController:controller];
+                return;
+            } else if (drop >= 0) {
                 NSInteger destination = drop;
                 drop = -1;
                 [controller moveTab:item toIndex:destination];
-            } else if (!draggingNow && NSPointInRect(point, [self bounds]) &&
-                       fabs([next locationInWindow].x - start.x) < LMDragThreshold) {
+            } else if (!draggingNow && NSPointInRect(ptInStrip, [self bounds]) && dist < LMDragThreshold) {
                 [dragButton setPointerDown:NO dragging:NO];
                 [dragButton accessibilityPerformPress];
             }
@@ -530,6 +982,7 @@ typedef enum {
         }
     }
     draggingTab = nil;
+    [dragButton setDetaching:NO];
     [dragButton setPointerDown:NO dragging:NO];
     if (drop != -1) {
         drop = -1;

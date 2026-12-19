@@ -193,6 +193,15 @@
 - (BOOL)isFlipped { return YES; }
 - (NSView *)hitTest:(NSPoint)point { return nil; }
 - (BOOL)isAnimating { return spring.left.end != 0 || spring.right.end != 0; }
+- (NSRect)presentedRect {
+    LMMarkAdvance(&spring, LMMotionNow());
+    CGFloat start = round(spring.left.value);
+    return NSMakeRect(start, NSMaxY(destination) - LMStrokeFocus,
+                      MAX(0, round(spring.right.value) - start), LMStrokeFocus);
+}
+- (NSRect)destinationRect {
+    return destination;
+}
 - (void)selectRect:(NSRect)rect color:(unsigned)color animated:(BOOL)animated {
     BOOL snap = !animated || NSIsEmptyRect(destination) || LMReducedMotion();
     destination = rect;
@@ -210,15 +219,25 @@
 @end
 
 @implementation LMPillMark
-- (BOOL)isFlipped { return YES; }
-- (NSView *)hitTest:(NSPoint)point { return nil; }
-- (BOOL)isAnimating { return spring.left.end != 0 || spring.right.end != 0; }
 - (void)selectRect:(NSRect)rect palette:(LMPalette)colors animated:(BOOL)animated {
     BOOL snap = !animated || NSIsEmptyRect(destination) || LMReducedMotion();
     destination = rect;
     palette = colors;
+    ink = colors.accentText;
     LMMarkEdges(&spring,NSMinX(rect),NSMaxX(rect),LMMotionNow(),snap);
     [self setNeedsDisplay:YES];
+}
+- (void)selectRect:(NSRect)rect color:(unsigned)color animated:(BOOL)animated {
+    LMPalette colors = LMPaletteCurrent();
+    colors.accentText = color;
+    [self selectRect:rect palette:colors animated:animated];
+}
+- (NSRect)presentedRect {
+    if (NSIsEmptyRect(destination)) return NSZeroRect;
+    LMMarkAdvance(&spring, LMMotionNow());
+    CGFloat left = round(spring.left.value);
+    CGFloat right = round(spring.right.value);
+    return NSInsetRect(NSMakeRect(left, NSMinY(destination), MAX(0, right-left), NSHeight(destination)), 1, 2);
 }
 - (void)drawRect:(NSRect)dirty {
     if (NSIsEmptyRect(destination)) return;

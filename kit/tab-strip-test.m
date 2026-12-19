@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#import <LumenStep/LumenTabStrip.inc>
+#import <LumenStep/LumenUtility.inc>
+#include <assert.h>
+#include <math.h>
+
+@interface TSWheelEvent : NSEvent {
+@public
+    BOOL wheel;
+    BOOL momentum;
+    NSUInteger source;
+    double dx, dy;
+}
+@end
+
+@implementation TSWheelEvent
+- (NSEventType)type { return NSScrollWheel; }
+- (NSUInteger)modifierFlags { return 0; }
+- (NSPoint)locationInWindow { return NSMakePoint(120, 20); }
+- (CGFloat)deltaX { return (CGFloat)dx; }
+- (CGFloat)deltaY { return (CGFloat)dy; }
+- (BOOL)lumenIsMouseWheel { return wheel; }
+- (BOOL)lumenIsMomentum { return momentum; }
+- (NSUInteger)lumenScrollSource { return source; }
+- (double)lumenDetentsX { return wheel ? dx : 0.0; }
+- (double)lumenDetentsY { return wheel ? dy : 0.0; }
+- (double)lumenSurfaceDeltaX { return wheel ? 0.0 : dx; }
+- (double)lumenSurfaceDeltaY { return wheel ? 0.0 : dy; }
+@end
+
+static TSWheelEvent *makeScroll(BOOL wheel, double dx, double dy, BOOL momentum) {
+    TSWheelEvent *ev = [[[TSWheelEvent alloc] init] autorelease];
+    ev->wheel = wheel;
+    ev->source = wheel ? 1 : 2;
+    ev->dx = dx;
+    ev->dy = dy;
+    ev->momentum = momentum;
+    return ev;
+}
+
+static void pumpMs(int ms) {
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:ms / 1000.0];
+    while ([until timeIntervalSinceNow] > 0) {
+        NSAutoreleasePool *p = [[NSAutoreleasePool alloc] init];
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        [p release];
+    }
+}
+
+int main(void) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    [NSApplication sharedApplication];
+
+    // 1. LMFitTabLabel middle truncation & composed-character safety
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(LMTypeLabelSize, NO)
+                                                      forKey:NSFontAttributeName];
+    NSString *sample = @"7  nick@z16: ~/Work/terminal";
+    NSString *fitted = LMFitTabLabel(sample, 108.0, attrs);
+    assert([fitted hasPrefix:@"7"]);
+    assert([fitted hasSuffix:@"terminal"]);
+    assert([fitted containsString:@"…"]);
+    assert([fitted sizeWithAttributes:attrs].width <= 108.5);
+    assert([LMFitTabLabel(@"short", 108.0, attrs) isEqual:@"short"]);
+    NSString *composed = @"1  e\u0301tude/lumenstep-desktop";
+    NSString *fitComposed = LMFitTabLabel(composed, 110.0, attrs);
+    assert([fitComposed containsString:@"…"]);
+    assert([fitComposed sizeWithAttributes:attrs].width <= 110.5);
+
+    // 2. LMTabStripHeaderMinimum hysteresis & LMTabStripMeasure shrinking
+    CGFloat minIntegrated = LMTabStripHeaderMinimum(4, 160, 1.0, NO);
+    CGFloat minSeparate = LMTabStripHeaderMinimum(4, 160, 1.0, YES);
+    assert(minIntegrated == 4 * LMSizeTabHeaderMin + 160);
+    assert(minSeparate == minIntegrated + LMSpace2);
+
+    LMTabStripMetrics twoTabs = LMTabStripMeasure(700, 2, 1.0);
+    assert(!twoTabs.overflows && twoTabs.tabWidth == LMSizeTabMax);
+    assert(fabs(twoTabs.viewportWidth - twoTabs.contentWidth) < 0.5);
+
+    LMTabStripMetrics sixTabs = LMTabStripMeasure(700, 6, 1.0);
+    assert(!sixTabs.overflows && sixTabs.tabWidth >= LMSizeTabMin && sixTabs.tabWidth < LMSizeTabMax);
+
+    LMTabStripMetrics twelveTabs = LMTabStripMeasure(700, 12, 1.0);
+    assert(twelveTabs.overflows && twelveTabs.tabWidth == LMSizeTabMin);
+    assert(fabs(twelveTabs.viewportWidth - 700.0) < 0.5);
+    assert(twelveTabs.contentWidth > twelveTabs.viewportWidth);
+
+    LMTabStripMetrics compact = LMTabStripMeasure(80, 4, 2.0);
+    assert(compact.overflows && compact.tabWidth == 2 * LMSizeTarget);
+
+    // 3. LMTabScrollView horizontal scrolling, momentum compatibility, fade, reveal & autoscroll
+    LMUtilityWindow *win = [[LMUtilityWindow alloc] initWithContentRect:NSMakeRect(0, 0, 320, 80)
+        styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [win setReleasedWhenClosed:NO];
+    LMTabScrollView *scroll = [[[LMTabScrollView alloc] initWithFrame:NSMakeRect(0, 0, 320, 40)] autorelease];
+    [[win contentView] addSubview:scroll];
+    NSView *doc = [scroll documentView];
+    [doc setFrame:NSMakeRect(0, 0, 1200, 40)];
+    [scroll refreshFadeOverlay];
+    [win makeKeyAndOrderFront:nil];
+
+    assert([scroll isOverflowing]);
+    assert(![scroll fadeLeadingVisible] && [scroll fadeTrailingVisible]);
+
+    // Vertical mouse wheel routes horizontally
+    [scroll scrollWheel:makeScroll(YES, 0.0, -1.0, NO)];
+    assert(fabs([scroll scrollOffset] - LMScrollWheelStep) < 1.0);
+    assert([scroll fadeLeadingVisible] && [scroll fadeTrailingVisible]);
+
+    // Horizontal wheel routes horizontally with fractional accumulation
+    [scroll scrollWheel:makeScroll(YES, -0.5, 0.0, NO)];
+    assert(fabs([scroll scrollOffset] - (LMScrollWheelStep * 1.5)) < 1.0);
+
+    // Touchpad delta tracks momentum through non-interactive fade overlay
+    [scroll scrollWheel:makeScroll(NO, -40.0, 0.0, NO)];
+    assert([win lumenAcceptsScrollMomentum]);
+    CGFloat beforeCoast = [scroll scrollOffset];
+    [win sendEvent:makeScroll(NO, -16.0, 0.0, YES)];
+    assert(fabs([scroll scrollOffset] - (beforeCoast + 16.0)) < 1.0);
+
+    // Legacy NSEvent wheel fallback
+    NSEvent *legacy = [NSEvent mouseEventWithType:NSScrollWheel location:NSMakePoint(100, 20)
+        modifierFlags:0 timestamp:1 windowNumber:[win windowNumber] context:nil eventNumber:1
+        clickCount:1 pressure:1 buttonNumber:0 deltaX:0 deltaY:-1 deltaZ:0];
+    CGFloat beforeLegacy = [scroll scrollOffset];
+    [scroll scrollWheel:legacy];
+    assert(fabs([scroll scrollOffset] - (beforeLegacy + LMScrollWheelStep)) < 1.0);
+
+    // Programmatic spring reveal & cancellation + Reduce Motion 0 ms settle
+    [scroll setScrollOffset:0.0 animated:NO];
+    [scroll revealRect:NSMakeRect(1080, 0, 120, 40) animated:YES];
+    assert([scroll isScrollAnimating]);
+    pumpMs(40);
+    assert([scroll scrollOffset] > 0.0);
+    [scroll scrollWheel:makeScroll(YES, 1.0, 0.0, NO)];
+    assert(![scroll isScrollAnimating]);
+
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"LumenReducedMotion"];
+    [scroll revealRect:NSMakeRect(1080, 0, 120, 40) animated:YES];
+    assert(![scroll isScrollAnimating] && fabs([scroll scrollOffset] - [scroll maxScrollOffset]) < 1.0);
+    assert([scroll fadeLeadingVisible] && ![scroll fadeTrailingVisible]);
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReducedMotion"];
+
+    // Drag edge autoscroll
+    [scroll setScrollOffset:200.0 animated:NO];
+    CGFloat movedRight = [scroll autoscrollForDragPoint:NSMakePoint(318.0, 20.0) elapsed:0.02];
+    assert(movedRight > 0.0 && movedRight <= LMDragEdgeSpeedMax * 0.02 + 0.5);
+    CGFloat movedLeft = [scroll autoscrollForDragPoint:NSMakePoint(2.0, 20.0) elapsed:0.02];
+    assert(movedLeft < 0.0);
+    CGFloat movedCenter = [scroll autoscrollForDragPoint:NSMakePoint(160.0, 20.0) elapsed:0.02];
+    assert(movedCenter == 0.0);
+
+    // Clamp scroll offset when document shrinks
+    [scroll setScrollOffset:[scroll maxScrollOffset] animated:NO];
+    [doc setFrame:NSMakeRect(0, 0, 280, 40)];
+    [scroll clampScrollOffset];
+    assert([scroll scrollOffset] == 0.0 && ![scroll isOverflowing]);
+    assert(![scroll fadeLeadingVisible] && ![scroll fadeTrailingVisible]);
+
+    // RTL initial alignment places rightmost edge in view
+    LMTabScrollView *rtlScroll = [[[LMTabScrollView alloc] initWithFrame:NSMakeRect(0, 0, 320, 40)] autorelease];
+    [[rtlScroll documentView] setFrame:NSMakeRect(0, 0, 1000, 40)];
+    [rtlScroll setRTL:YES];
+    [rtlScroll clampScrollOffset];
+    assert(fabs([rtlScroll scrollOffset] - [rtlScroll maxScrollOffset]) < 1.0);
+    assert(![rtlScroll fadeLeadingVisible] && [rtlScroll fadeTrailingVisible]);
+
+    // 4. LMTabOverflowButton compact vs overflowing badge
+    LMTabOverflowButton *overflow = [[[LMTabOverflowButton alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)] autorelease];
+    [overflow configureTabCount:4 overflowing:NO active:NO palette:LMPaletteCurrent() textScale:1.0];
+    CGFloat compactW = [overflow preferredWidthForScale:1.0];
+    assert(compactW == LMSizeTarget && ![[overflow command] containsString:@"("]);
+    [overflow configureTabCount:14 overflowing:YES active:NO palette:LMPaletteCurrent() textScale:1.0];
+    CGFloat badgeW = [overflow preferredWidthForScale:1.0];
+    assert([overflow isOverflowing] && [overflow tabCount] == 14 && badgeW > compactW);
+    assert([[overflow command] containsString:@"14"]);
+
+    [win close];
+    [win release];
+    [pool drain];
+    puts("LumenTabStrip tests passed");
+    return 0;
+}

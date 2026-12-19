@@ -42,17 +42,15 @@
 }
 - (void)selectRect:(NSRect)rect color:(unsigned)color animated:(BOOL)animated;
 - (BOOL)isAnimating;
+- (NSRect)presentedRect;
+- (NSRect)destinationRect;
 @end
 
 // Variable-width traveling tonal pill + monochrome bottom cue for action/tool bars.
-@interface LMPillMark : NSView {
-    LMMarkSpring spring;
-    NSTimeInterval requested;
-    NSRect destination;
+@interface LMPillMark : LMBarMark {
     LMPalette palette;
 }
 - (void)selectRect:(NSRect)rect palette:(LMPalette)colors animated:(BOOL)animated;
-- (BOOL)isAnimating;
 @end
 
 // Vertical traveling tonal squircle pill + monochrome underline cue for vertical tabs.
