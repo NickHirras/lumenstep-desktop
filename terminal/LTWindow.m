@@ -477,6 +477,8 @@ static NSView *ltBuildPaneTree(NSArray *panes, NSRange range, NSDictionary *tree
 - (id)initWithDelegate:(id)appDelegate {
     self = [super init];
     if (!self) return nil;
+    [[NSUserDefaults standardUserDefaults] registerDefaults:
+        [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"LTKeepOnClose"]];
     delegate = appDelegate;
     tabs = [[NSMutableArray alloc] init];
     activeIndex = -1;
@@ -1561,23 +1563,39 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
     return [NSArray arrayWithObject:[tab terminalView]];
 }
 
+static BOOL ltViewsAreResumable(NSArray *views) {
+    if (![views count]) return NO;
+    for (LTTerminalView *view in views) {
+        if ([view hasExited]) continue;
+        if (![view sessionID]) return NO;
+    }
+    return YES;
+}
+
+static BOOL ltKeepOnCloseEnabled(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"LTKeepOnClose"];
+}
+
 - (void)presentConfirmationOfKind:(NSInteger)kind tabIndex:(NSInteger)index runningCount:(NSUInteger)count {
     if ([self isReviewing]) return;
     [self dismissConfirmWindow];
     confirmKind = kind;
     pendingCloseTabIndex = index;
     pendingViews = [[self viewsForCloseKind:kind tabIndex:index] copy];
-    BOOL resumable = [pendingViews count] > 0;
+    BOOL resumable = ltViewsAreResumable(pendingViews);
     BOOL remote = NO, local = NO;
     for (LTTerminalView *view in pendingViews) {
         if ([view hasExited]) continue;
-        if (![view sessionID]) resumable = NO;
         if ([[view sessionHost] length]) remote = YES;
         else local = YES;
     }
-    if (resumable && [[NSUserDefaults standardUserDefaults] boolForKey:@"LTKeepOnClose"]) {
-        // Wait for applicationShouldTerminate: to return NSTerminateLater.
-        [self performSelector:@selector(confirmKeep:) withObject:nil afterDelay:0];
+    if (resumable && ltKeepOnCloseEnabled()) {
+        if (kind == 3) {
+            // Wait for applicationShouldTerminate: to return NSTerminateLater.
+            [self performSelector:@selector(confirmKeep:) withObject:nil afterDelay:0];
+        } else {
+            [self finishCloseKeepingSessions:YES];
+        }
         return;
     }
 
@@ -1656,16 +1674,20 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
 // ============================================================================
 
 - (BOOL)windowShouldClose:(id)sender {
-    if ([self isReviewing]) {
-        [[LMReview activeIn:window] cancel:sender];
-        return NO;
-    }
+    if ([LMReview cancelActiveIn:window]) return NO;
+    if ([self isReviewing]) return NO;
     if (sender != window) return YES;
     if (closingConfirmed) return YES;
 
     NSUInteger running = [self runningSessionCount];
     if (running == 0) {
         [self stopAllSessions];
+        return YES;
+    }
+
+    NSArray *views = [self allTerminalViews];
+    if (ltViewsAreResumable(views) && ltKeepOnCloseEnabled()) {
+        for (LTTerminalView *view in views) [view detachShell];
         return YES;
     }
 

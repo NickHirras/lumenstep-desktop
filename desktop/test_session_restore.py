@@ -199,6 +199,85 @@ class RestoreTests(unittest.TestCase):
         self.desktop.switcher.focus_view.assert_called_once_with(123)
         self.desktop.end_session.assert_not_called()
 
+    def test_has_unmanaged_windows_checks_session_bus_participants(self):
+        import session_exit
+        bus = Mock()
+        bus.call_sync.return_value = SimpleNamespace(
+            unpack=lambda: (['org.freedesktop.DBus', 'org.lumenstep.Session.p101'],))
+        with patch.object(session_exit.Gio, 'bus_get_sync', return_value=bus) as get_bus:
+            self.assertFalse(session_exit.has_unmanaged_windows([]))
+            self.assertFalse(session_exit.has_unmanaged_windows([{'id': 1}]))
+            self.assertFalse(session_exit.has_unmanaged_windows([{'id': 2, 'pid': 202, 'transient': True}]))
+            get_bus.assert_not_called()
+            self.assertFalse(session_exit.has_unmanaged_windows([{'id': 1, 'pid': 101}]))
+            self.assertTrue(session_exit.has_unmanaged_windows([
+                {'id': 1, 'pid': 101}, {'id': 2, 'pid': 202}]))
+        with patch.object(session_exit.Gio, 'bus_get_sync',
+                          side_effect=session_exit.GLib.Error('no bus')):
+            self.assertTrue(session_exit.has_unmanaged_windows([{'id': 1, 'pid': 101}]))
+
+    def test_logout_copy_is_calm_when_only_native_session_apps_are_open(self):
+        import session_exit
+        leave = session_exit.SessionExit(self.desktop, True, True, True)
+        leave.later = lambda work, done: done(work())
+        leave.dialog = Mock()
+        self.desktop.switcher.live_windows = [{'id': 1, 'pid': 101, 'app_id': 'LumenEditor'}]
+        with patch.object(session_exit, 'has_unmanaged_windows', return_value=False):
+            self.desktop.preferences.startup = preferences.RESTORE
+            leave.request('logout')
+            self.assertEqual(
+                leave.dialog.call_args.args[1],
+                'Open apps will close. Your workspace and unsaved drafts will be ready when you return.')
+            leave.answer(False)
+
+            self.desktop.preferences.startup = 'Automatic'
+            leave.request('logout')
+            self.assertEqual(
+                leave.dialog.call_args.args[1],
+                'Open apps will close. Unsaved drafts in native apps are saved automatically.')
+            leave.answer(False)
+
+            leave.power = Mock(return_value={'shared': True, 'revision': 'r1'})
+            leave.request('restart')
+            self.assertEqual(
+                leave.dialog.call_args.args[1],
+                'Other sessions are active. Everyone will be signed out.')
+            leave.answer(False)
+
+        non_personal = session_exit.SessionExit(self.desktop, False, True, False)
+        non_personal.later = lambda work, done: done(work())
+        non_personal.dialog = Mock()
+        self.desktop.preferences.startup = preferences.RESTORE
+        with patch.object(session_exit, 'has_unmanaged_windows', return_value=False):
+            non_personal.request('logout')
+            self.assertEqual(
+                non_personal.dialog.call_args.args[1],
+                'Open apps will close. Unsaved drafts in native apps are saved automatically.')
+
+    def test_logout_copy_warns_when_unmanaged_foreign_windows_are_open(self):
+        import session_exit
+        leave = session_exit.SessionExit(self.desktop, True, True, True)
+        leave.later = lambda work, done: done(work())
+        leave.dialog = Mock()
+        self.desktop.preferences.startup = preferences.RESTORE
+        self.desktop.switcher.live_windows = [
+            {'id': 1, 'pid': 101, 'app_id': 'LumenEditor'},
+            {'id': 2, 'pid': 202, 'app_id': 'org.example.browser'},
+        ]
+        with patch.object(session_exit, 'has_unmanaged_windows', return_value=True):
+            leave.request('logout')
+            self.assertEqual(
+                leave.dialog.call_args.args[1],
+                'Open apps will close. Native drafts are saved automatically; save work in other apps first.')
+            leave.answer(False)
+
+            leave.power = Mock(return_value={'shared': True, 'revision': 'r2'})
+            leave.request('shutdown')
+            self.assertEqual(
+                leave.dialog.call_args.args[1],
+                'Other sessions are active. Everyone will be signed out. Save work in other apps before continuing.')
+            leave.answer(False)
+
     @patch.object(session.GLib, 'source_remove')
     @patch.object(session.GLib, 'timeout_add', side_effect=[8,9])
     def test_replace_splash_before_placing_real_window(self, timer, remove):

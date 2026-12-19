@@ -23,6 +23,33 @@ VERBS = {
 }
 
 
+def _window_pids(windows):
+    pids = set()
+    for w in windows or ():
+        if w.get('transient'):
+            continue
+        pid = w.get('pid')
+        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+            pids.add(pid)
+    return pids
+
+
+def has_unmanaged_windows(windows):
+    """Return True if any non-transient open window with pid > 0 does not
+    register org.lumenstep.Session.p<pid> on the session bus."""
+    pids = _window_pids(windows)
+    if not pids:
+        return False
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        names = set(bus.call_sync(
+            'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+            'ListNames', None, None, Gio.DBusCallFlags.NO_AUTO_START, 1800, None).unpack()[0])
+    except (GLib.Error, OSError):
+        return True
+    return any(f'org.lumenstep.Session.p{pid}' not in names for pid in pids)
+
+
 def blocked_window(windows, revisions=None):
     """Only consult registered participants on the private session bus.
     A foreign app is never asked to close or assumed to have saved."""
@@ -144,11 +171,30 @@ class SessionExit:
         self.status = status
         if self.pending == 'suspend':
             return self.dispatch_power()
+        windows = list(self.desktop.switcher.live_windows)
+        self.known = {w.get('id') for w in windows}
+        if not _window_pids(windows):
+            return self._present_ask(status, False)
+        action = self.pending
+        def finish(unmanaged):
+            if self.pending != action or self.status is not status:
+                return
+            self._present_ask(status, True if unmanaged is None else bool(unmanaged))
+        self.later(lambda: has_unmanaged_windows(windows), finish)
+
+    def _present_ask(self, status, unmanaged):
         title, verb = VERBS[self.pending]
-        self.known = {w.get('id') for w in self.desktop.switcher.live_windows}
-        body = 'Open apps will close. Save any changes first. Some apps may not save automatically.'
-        if status.get('shared'):
-            body = 'Other sessions are active. Everyone will be signed out. Save your work before continuing.'
+        if unmanaged:
+            if status.get('shared'):
+                body = 'Other sessions are active. Everyone will be signed out. Save work in other apps before continuing.'
+            else:
+                body = 'Open apps will close. Native drafts are saved automatically; save work in other apps first.'
+        elif status.get('shared'):
+            body = 'Other sessions are active. Everyone will be signed out.'
+        elif self.personal and self.desktop.preferences.startup == RESTORE:
+            body = 'Open apps will close. Your workspace and unsaved drafts will be ready when you return.'
+        else:
+            body = 'Open apps will close. Unsaved drafts in native apps are saved automatically.'
         self.dialog(title, body, verb)
 
     def dialog(self, title, body, primary):

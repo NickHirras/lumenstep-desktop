@@ -476,11 +476,23 @@
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     NSUInteger running = 0;
+    BOOL resumable = YES;
     for (LTWindowController *ctrl in windows) {
         if ([ctrl isReviewing]) return NSTerminateCancel;
-        running += [ctrl runningSessionCount];
+        for (LTTerminalView *view in [ctrl allTerminalViews]) {
+            if ([view hasExited]) continue;
+            running++;
+            if (![view sessionID]) resumable = NO;
+        }
     }
     if (running == 0) {
+        for (LTWindowController *ctrl in windows) {
+            [ctrl stopAllSessions];
+        }
+        return NSTerminateNow;
+    }
+    if (resumable && [[NSUserDefaults standardUserDefaults] boolForKey:@"LTKeepOnClose"]) {
+        [self detachAllSessions];
         for (LTWindowController *ctrl in windows) {
             [ctrl stopAllSessions];
         }
@@ -503,7 +515,10 @@
 int main(int argc, const char *argv[]) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     [[NSUserDefaults standardUserDefaults] registerDefaults:
-        [NSDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"]];
+        [NSDictionary dictionaryWithObjectsAndKeys:
+            @"YES", @"GSSuppressAppIcon",
+            [NSNumber numberWithBool:YES], @"LTKeepOnClose",
+            nil]];
     [NSApplication sharedApplication];
     LTAppDelegate *delegate = [[LTAppDelegate alloc] init];
     [NSApp setDelegate:delegate];

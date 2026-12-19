@@ -120,6 +120,8 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
 - (id)initWithDelegate:(id)appDelegate {
     self = [super init];
     if (!self) return nil;
+    [[NSUserDefaults standardUserDefaults] registerDefaults:
+        [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"LTKeepOnClose"]];
     delegate = appDelegate;
     queries = [[NSOperationQueue alloc] init];
     [queries setMaxConcurrentOperationCount:2];
@@ -200,6 +202,7 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     [keepButton setButtonType:NSSwitchButton];
     [keepButton setTitle:@"Always keep sessions running when closing"];
     [keepButton setFont:LMFont(LMTypeLabelSize, NO)];
+    [keepButton setState:[[NSUserDefaults standardUserDefaults] boolForKey:@"LTKeepOnClose"] ? NSOnState : NSOffState];
     [keepButton setTarget:self];
     [keepButton setAction:@selector(changeKeep:)];
     [surface addSubview:keepButton];
@@ -642,11 +645,8 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
 }
 
 - (BOOL)windowShouldClose:(id)sender {
-    if ([LMReview activeIn:window]) {
-        [[LMReview activeIn:window] cancel:sender];
-        return NO;
-    }
-    return YES;
+    (void)sender;
+    return ![LMReview cancelActiveIn:window];
 }
 
 - (void)windowWillClose:(NSNotification *)note {

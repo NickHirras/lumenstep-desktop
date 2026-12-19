@@ -6,6 +6,7 @@
 #import "../LTWindow.h"
 #import "../LTFontSettings.h"
 #import "../LTManager.h"
+#import "../LTSessionStore.h"
 #import "../../kit/LumenForm.h"
 #import "../../kit/LumenBar.h"
 #import "../../kit/LumenTabStrip.h"
@@ -82,6 +83,21 @@ static void pumpLoopMs(int ms) {
     }
 }
 
+static BOOL waitForSessionState(NSString *sid, BOOL attached) {
+    if (![sid length]) return NO;
+    for (int attempt = 0; attempt < 40; attempt++) {
+        NSArray *rows = [LTSessionStore sessionsForHost:nil error:NULL];
+        for (NSDictionary *row in rows) {
+            if ([[row objectForKey:@"id"] isEqualToString:sid] &&
+                [[row objectForKey:@"attached"] boolValue] == attached) {
+                return YES;
+            }
+        }
+        pumpLoopMs(30);
+    }
+    return NO;
+}
+
 static LMBarButton *buttonForTab(NSView *strip, LTTerminalTab *item) {
     NSView *container = [strip respondsToSelector:@selector(tabScrollView)]
         ? [[(id)strip tabScrollView] documentView]
@@ -113,6 +129,7 @@ int main(void) {
     }
     unsetenv("LUMEN_REDUCED_MOTION");
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReducedMotion"];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LTKeepOnClose"];
 
     [NSApplication sharedApplication];
 
@@ -569,11 +586,19 @@ int main(void) {
     [restored release];
 
     // Running Sessions (LTManager) expressive utility controls, wavy LMProgress
-    // loading state (no premature empty copy), and LMReview end-session sheet
+    // loading state (no premature empty copy), default keep-on-close checkbox,
+    // and LMReview end-session sheet
     LTManager *mgr = [[LTManager alloc] initWithDelegate:nil];
     LT_ASSERT([[mgr window] isKindOfClass:[LMUtilityWindow class]],
               "Running Sessions uses LMUtilityWindow");
+    LT_ASSERT([[NSUserDefaults standardUserDefaults] boolForKey:@"LTKeepOnClose"],
+              "LTKeepOnClose defaults to YES");
+    NSButton *keepCheck = [mgr valueForKey:@"keepButton"];
+    LT_ASSERT(keepCheck != nil && [keepCheck state] == NSOnState,
+              "Always keep sessions running checkbox starts checked by default");
     [mgr show:nil];
+    LT_ASSERT([keepCheck state] == NSOnState,
+              "Always keep sessions running checkbox stays checked on show");
     LT_ASSERT([mgr isLoading] && ![[mgr progressBar] isHidden] &&
               ![[mgr statusText] containsString:@"No running sessions"],
               "Async session load activates LMProgress without flashing 'No running sessions'");
@@ -590,6 +615,11 @@ int main(void) {
     [(id)mgr end:nil];
     LT_ASSERT([LMReview activeIn:[mgr window]] != nil,
               "Ending a detached session presents owner-local LMReview sheet");
+    LT_ASSERT(![(id)mgr windowShouldClose:[mgr window]] && [LMReview activeIn:[mgr window]] == nil,
+              "Closing Running Sessions while LMReview is active cancels sheet and keeps window open");
+    [(id)mgr end:nil];
+    LT_ASSERT([LMReview activeIn:[mgr window]] != nil,
+              "Ending a detached session re-presents LMReview sheet cleanly");
     [[LMReview activeIn:[mgr window]] cancel:nil];
     LT_ASSERT([LMReview activeIn:[mgr window]] == nil,
               "Canceling LMReview dismisses sheet cleanly");
@@ -619,6 +649,81 @@ int main(void) {
               "Closing window during Quit review is not re-registered in LMLifetime");
     [guardCtrl stopAllSessions];
     [guardCtrl release];
+
+    // Resumable persistent sessions: close tab, pane, and window quietly on
+    // default settings (LTKeepOnClose=YES), and prompt when opted out (NO).
+    [LTTerminalView enablePersistentSessions];
+
+    LTWindowController *resCtrl = [[LTWindowController alloc] initWithDelegate:nil];
+    LTWindow *resWin = [resCtrl window];
+    [resCtrl showWindow];
+    [resCtrl newTab:nil];
+    [resCtrl splitRight:nil];
+
+    LTTerminalView *paneToClose = [resCtrl activeTerminalView];
+    NSString *paneSid = [[paneToClose sessionID] copy];
+    LT_ASSERT([paneSid length] > 0 && waitForSessionState(paneSid, YES),
+              "Resumable split pane attached in session server");
+    [resCtrl closePane:nil];
+    LT_ASSERT(![resCtrl isReviewing] && [LMReview activeIn:resWin] == nil &&
+              [[[resCtrl activeTab] allTerminalViews] count] == 1,
+              "Default LTKeepOnClose=YES closes resumable split pane quietly with no LMReview sheet");
+    LT_ASSERT(waitForSessionState(paneSid, NO),
+              "Quietly closed resumable pane stays alive and detached in session server");
+
+    NSString *tabSid = [[[resCtrl activeTerminalView] sessionID] copy];
+    LT_ASSERT([tabSid length] > 0 && waitForSessionState(tabSid, YES),
+              "Resumable tab attached in session server");
+    [resCtrl closeActiveTab:nil];
+    LT_ASSERT(![resCtrl isReviewing] && [LMReview activeIn:resWin] == nil &&
+              [[resCtrl tabs] count] == 1,
+              "Default LTKeepOnClose=YES closes resumable tab quietly with no LMReview sheet");
+    LT_ASSERT(waitForSessionState(tabSid, NO),
+              "Quietly closed resumable tab stays alive and detached in session server");
+
+    NSString *winSid = [[[resCtrl activeTerminalView] sessionID] copy];
+    LT_ASSERT([winSid length] > 0 && waitForSessionState(winSid, YES),
+              "Remaining resumable tab attached in session server");
+    BOOL canCloseWin = [(id)resCtrl windowShouldClose:resWin];
+    LT_ASSERT(canCloseWin && ![resCtrl isReviewing] && [LMReview activeIn:resWin] == nil,
+              "Default LTKeepOnClose=YES closes window with resumable session quietly with no LMReview sheet");
+    LT_ASSERT(waitForSessionState(winSid, NO),
+              "Quietly closed window leaves resumable session alive and detached in session server");
+    [resWin close];
+    [resCtrl release];
+
+    // Explicitly opting out (LTKeepOnClose=NO) restores close confirmation prompts.
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"LTKeepOnClose"];
+    LTWindowController *promptCtrl = [[LTWindowController alloc] initWithDelegate:nil];
+    LTWindow *promptWin = [promptCtrl window];
+    [promptCtrl showWindow];
+    pumpLoopMs(300);
+    NSString *promptSid = [[[promptCtrl activeTerminalView] sessionID] copy];
+    LT_ASSERT([promptSid length] > 0, "Opt-out prompt test tab has sessionID");
+
+    [promptCtrl closeActiveTab:nil];
+    LT_ASSERT([promptCtrl isReviewing] && [LMReview activeIn:promptWin] != nil,
+              "Explicit LTKeepOnClose=NO presents LMReview confirmation sheet on tab close");
+    LT_ASSERT(![(id)promptCtrl windowShouldClose:promptWin] &&
+              [LMReview activeIn:promptWin] == nil && ![promptCtrl isReviewing],
+              "windowShouldClose: cancels active LMReview sheet via cancelActiveIn: and keeps window open");
+
+    LT_ASSERT(![(id)promptCtrl windowShouldClose:promptWin] &&
+              [LMReview activeIn:promptWin] != nil && [promptCtrl isReviewing],
+              "Explicit LTKeepOnClose=NO presents LMReview confirmation sheet on window close");
+    [[LMReview activeIn:promptWin] cancel:nil];
+    [promptCtrl stopAllSessions];
+    [promptCtrl release];
+
+    [LTSessionStore endSession:paneSid host:nil];
+    [LTSessionStore endSession:tabSid host:nil];
+    [LTSessionStore endSession:winSid host:nil];
+    [LTSessionStore endSession:promptSid host:nil];
+    [paneSid release];
+    [tabSid release];
+    [winSid release];
+    [promptSid release];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LTKeepOnClose"];
 
     [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:runtimeDir] error:NULL];
 
