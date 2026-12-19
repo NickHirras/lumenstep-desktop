@@ -11,7 +11,7 @@ typedef enum {
     LCGameModeTwoPlayer = 1
 } LCGameMode;
 
-@class LCWindowController, LMCheckpoint;
+@class LCWindowController, LMCheckpoint, LMProgress;
 
 @protocol LCWindowControllerDelegate <NSObject>
 @optional
@@ -33,6 +33,8 @@ typedef enum {
     NSInteger viewingPly; // -1 means live (latest ply), else 0..plyCount
     NSInteger pendingEngineTag;
     BOOL engineThinking, requestingHint, started, closing, imported;
+    BOOL ponderingProgressVisible;
+    NSTimer *ponderingTimer;
     NSThread *worker;
     LMCheckpoint *checkpoint;
     NSDictionary *previous;
@@ -98,7 +100,13 @@ typedef enum {
 - (void)stepHistoryNext:(id)sender;
 - (void)stepHistoryLast:(id)sender;
 
-// UI callbacks
+// UI callbacks & inspection hooks
 - (void)refreshUI;
+- (LCBoardView *)boardView;
+- (NSView *)moveListView;
+- (BOOL)isEngineThinking;
+- (BOOL)isPonderingProgressVisible;
+- (LMProgress *)ponderingProgressView;
+- (NSRect)toolbarFrame;
 
 @end

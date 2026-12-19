@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LCWindow.h"
 #import "LCPieceArt.h"
-#import "../kit/LumenBar.inc"
+#import "../kit/LumenSegments.inc"
+#import "../kit/LumenTransition.inc"
+#import "../kit/LumenProgress.inc"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenLayout.h"
 #import "../kit/LumenSelection.inc"
@@ -9,10 +11,14 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenCheckpoint.inc"
 
+enum {
+    LCComputerSetupHeight = 88
+};
+
 @interface LCWindowController (InternalUI)
 - (NSInteger)activeHighlightPly;
 - (BOOL)isViewingHistory;
-- (BOOL)isEngineThinking;
+- (BOOL)isRequestingHint;
 - (NSString *)transientBannerText;
 - (LCPosition)displayedPosition;
 - (void)showBanner:(NSString *)msg;
@@ -24,12 +30,25 @@
 - (void)cancelPendingEngine;
 @end
 
+static void drawSemanticLabel(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned inkHex, NSTextAlignment align) {
+    if (![s length] || NSWidth(r) < 1 || NSHeight(r) < 1) return;
+    NSFont *font = LMFont(size, bold);
+    NSColor *color = LMRawColor(inkHex);
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        font, NSFontAttributeName, color, NSForegroundColorAttributeName, nil];
+    NSString *fit = LMFit(s, NSWidth(r), attrs);
+    if (![fit length]) return;
+    NSSize sz = [fit sizeWithAttributes:attrs];
+    CGFloat x = NSMinX(r);
+    if (align == NSCenterTextAlignment) x = round(NSMidX(r) - sz.width * 0.5);
+    else if (align == NSRightTextAlignment) x = round(NSMaxX(r) - sz.width);
+    CGFloat drawW = MIN(NSMaxX(r) - x, ceil(sz.width) + 2.0);
+    if (drawW < 1) return;
+    LMDrawLabel(fit, NSMakeRect(x, round(NSMidY(r) - sz.height * 0.5), drawW, ceil(sz.height) + 2.0), font, color);
+}
+
 static void label(NSString *s, NSRect r, CGFloat size, BOOL bold, unsigned ink) {
-    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:LMFont(size,bold),NSFontAttributeName,
-        LMRawColor(ink),NSForegroundColorAttributeName,nil];
-    NSString *line = LMFit(s,NSWidth(r),attrs);
-    [line drawAtPoint:NSMakePoint(NSMinX(r),round(NSMidY(r)-[line sizeWithAttributes:attrs].height/2))
-        withAttributes:attrs];
+    drawSemanticLabel(s, r, size, bold, ink, NSLeftTextAlignment);
 }
 
 static NSString *moveDescription(LCMoveRecord *record) {
@@ -53,6 +72,10 @@ static NSString *moveDescription(LCMoveRecord *record) {
     NSArray *records;
     NSUInteger offset;
     NSInteger highlighted;
+    NSUInteger hoverIndex;
+    LMSpring hoverWash;
+    NSTimeInterval hoverRequested;
+    NSTrackingRectTag hoverTracking;
 }
 - (id)initWithFrame:(NSRect)frame controller:(LCWindowController *)ctrl;
 - (void)sync;
@@ -63,17 +86,68 @@ static NSString *moveDescription(LCMoveRecord *record) {
     if ((self = [super initWithFrame:frame])) {
         controller = ctrl;
         selection = [LMSelection new];
+        hoverIndex = NSNotFound;
     }
     return self;
 }
-- (void)dealloc { [selection release]; [records release]; [super dealloc]; }
+- (void)dealloc {
+    if (hoverTracking) [self removeTrackingRect:hoverTracking];
+    [selection release];
+    [records release];
+    [super dealloc];
+}
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
 - (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (void)refreshHoverTracking {
+    if (hoverTracking) { [self removeTrackingRect:hoverTracking]; hoverTracking = 0; }
+    if ([self window] && !NSIsEmptyRect([self bounds]))
+        hoverTracking = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    [self refreshHoverTracking];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    if (hoverTracking) [self refreshHoverTracking];
+}
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    if (hoverTracking) [self refreshHoverTracking];
+}
 - (LMCollectionLayout)layout {
     CGFloat w = floor((NSWidth([self bounds])-LMSpace9)/2);
     return (LMCollectionLayout){{LMSpace9,0},{w,LMSizeRow},{w,LMSizeRow},2,[records count]+offset};
+}
+- (void)updateHoverFromEvent:(NSEvent *)event {
+    if (![[self window] isKeyWindow]) {
+        if (hoverIndex != NSNotFound) {
+            hoverIndex = NSNotFound;
+            LMSpringTargetSpec(&hoverWash, 0, LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
+            [self setNeedsDisplay:YES];
+        }
+        return;
+    }
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSUInteger slot = LMCollectionIndexAtPoint([self layout], p);
+    NSUInteger found = (slot != NSNotFound && slot >= offset && (slot - offset) < [records count])
+        ? (slot - offset) : NSNotFound;
+    if (found != hoverIndex) {
+        hoverIndex = found;
+        LMSpringTargetSpec(&hoverWash, found == NSNotFound ? 0 : LMOpacityHover,
+                           LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseEntered:(NSEvent *)event { [self updateHoverFromEvent:event]; }
+- (void)mouseMoved:(NSEvent *)event { [self updateHoverFromEvent:event]; }
+- (void)mouseExited:(NSEvent *)event {
+    if (hoverIndex == NSNotFound) return;
+    hoverIndex = NSNotFound;
+    LMSpringTargetSpec(&hoverWash, 0, LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
+    [self setNeedsDisplay:YES];
 }
 - (void)sync {
     LCChessGame *game = [controller game];
@@ -87,6 +161,7 @@ static NSString *moveDescription(LCMoveRecord *record) {
         [selection publish:ids];
         offset = [game positionAtPly:0].sideToMove == LCColorBlack;
     }
+    if (hoverIndex != NSNotFound && hoverIndex >= [records count]) hoverIndex = NSNotFound;
     NSSize viewport = [[self superview] bounds].size;
     CGFloat height = (([records count]+offset+1)/2)*LMSizeRow;
     [self setFrameSize:NSMakeSize(viewport.width,MAX(height,viewport.height))];
@@ -156,7 +231,14 @@ static NSString *moveDescription(LCMoveRecord *record) {
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
     [LMRawColor(p.canvas) setFill]; NSRectFill(dirty);
-    BOOL focused = [[self window] isKeyWindow] && [[self window] firstResponder] == self;
+    BOOL keyWin = [[self window] isKeyWindow];
+    BOOL focused = keyWin && [[self window] firstResponder] == self;
+    NSTimeInterval now = LMMotionNow();
+    if (LMReducedMotion())
+        LMSpringTargetSpec(&hoverWash, (hoverIndex != NSNotFound && keyWin) ? LMOpacityHover : 0, now, LMSpringEffectsFast, YES);
+    else if (LMSpringAdvance(&hoverWash, now))
+        LMRequestFrame(self, &hoverRequested);
+
     if (![records count]) {
         label(@"Moves will appear here",NSInsetRect(NSMakeRect(0,8,NSWidth([self bounds]),LMSizeRow),12,0),
               LMTypeLabelSize,NO,p.mutedStrong);
@@ -173,7 +255,12 @@ static NSString *moveDescription(LCMoveRecord *record) {
                   LMTypeCaptionSize,NO,p.mutedStrong);
         }
         BOOL active = [[selection indexes] containsIndex:i];
-        LMCollectionDrawSelection(NSInsetRect(cell,1,1),active,focused && [selection focusIndex]==i,p);
+        NSRect rowBox = NSInsetRect(cell, 1, 1);
+        LMCollectionDrawSelection(rowBox, active, focused && [selection focusIndex]==i, p);
+        if (!active && i == hoverIndex && keyWin && hoverWash.value > 0.001) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:hoverWash.value] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:rowBox xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
+        }
         label([rec san],NSInsetRect(cell,LMSpace3,0),LMTypeLabelSize,active,active ? p.accentText : p.ink);
     }
 }
@@ -190,9 +277,71 @@ static NSString *moveDescription(LCMoveRecord *record) {
 @end
 
 typedef enum {
-    New, Undo, Redo, Hint, Flip, SwitchPane, Computer, Local, White, Black, Easier, Harder,
+    New, Undo, Redo, Hint, Flip, SwitchPane,
     Slate, Walnut, Sage, First, Previous, Next, Live, Save, Open, Copy, Resign, ButtonCount
 } LCButton;
+
+@interface LCSideSegments : LMSegments
+@end
+@implementation LCSideSegments
+- (void)drawSymbolAtIndex:(NSInteger)index inRect:(NSRect)rect color:(NSColor *)color {
+    CGFloat alpha = [self isEnabled] ? 1.0 : LMOpacityDisabledInk;
+    LCDrawChessPiece(LCPieceKing, index == 0 ? LCColorWhite : LCColorBlack, rect, NO, alpha);
+}
+@end
+
+@interface LCStrengthButton : LMBarButton
+@end
+@implementation LCStrengthButton
+- (NSInteger)levelIndex { return [self tag] - 100; }
+- (void)keyDown:(NSEvent *)event {
+    NSString *s = [event charactersIgnoringModifiers];
+    unichar key = [s length] ? [s characterAtIndex:0] : 0;
+    BOOL rtl = LMViewIsRTL(self);
+    NSInteger horiz = rtl ? -1 : 1;
+    NSInteger delta = (key == NSLeftArrowFunctionKey) ? -horiz :
+                      (key == NSRightArrowFunctionKey) ? horiz :
+                      (key == NSUpArrowFunctionKey) ? -1 :
+                      (key == NSDownArrowFunctionKey) ? 1 : 0;
+    if (delta) {
+        NSInteger cur = [self levelIndex];
+        NSInteger next = MIN(4, MAX(0, cur + delta));
+        if (next != cur) {
+            LMBarButton *b = (id)[[self superview] viewWithTag:100 + next];
+            if (b && [b isEnabled]) {
+                [[self window] makeFirstResponder:b];
+                [b accessibilityPerformPress];
+            }
+        }
+        return;
+    }
+    [super keyDown:event];
+}
+@end
+
+@interface LCComputerSetupView : LMRevealView {
+@public
+    LCWindowController *controller;
+    NSRect sideLabelRect, strengthTitleRect, strengthValueRect, strengthTrackRect;
+}
+@end
+@implementation LCComputerSetupView
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LMViewIsRTL(self);
+    drawSemanticLabel(@"Play as", sideLabelRect, LMTypeLabelSize, NO, p.mutedStrong,
+                      rtl ? NSRightTextAlignment : NSLeftTextAlignment);
+    drawSemanticLabel(@"Strength", strengthTitleRect, LMTypeCaptionSize, NO, p.mutedStrong,
+                      rtl ? NSRightTextAlignment : NSLeftTextAlignment);
+    NSString *levelName = [LCUCIEngine displayNameForDifficulty:[controller difficulty]];
+    drawSemanticLabel(levelName, strengthValueRect, LMTypeCaptionSize, YES, p.ink,
+                      rtl ? NSLeftTextAlignment : NSRightTextAlignment);
+    if (!NSIsEmptyRect(strengthTrackRect)) {
+        [LMRawColor(p.segmentedBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:strengthTrackRect xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    }
+}
+@end
 
 // Keep AppKit activation, accessible names and motion on the bar control.
 @interface LCChoiceButton : LMBarButton
@@ -202,29 +351,54 @@ typedef enum {
     [super drawRect:damage];
     NSInteger i = [self tag];
     NSRect r = [self bounds];
-    if (i>=First && i<=Next) {
-        NSRect box = NSMakeRect(NSMidX(r)-LMSizeIcon/2,NSMidY(r)-LMSizeIcon/2,LMSizeIcon,LMSizeIcon);
+    BOOL rtl = LMViewIsRTL(self);
+    CGFloat press = MAX(0, motion.press.value);
+    CGFloat scale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * press);
+    if (i == First) {
+        CGFloat side = LMSizeIcon * scale;
+        NSRect box = NSMakeRect(NSMidX(r) - side * 0.5, NSMidY(r) - side * 0.5, side, side);
         NSColor *ink = LMRawColor([self isEnabled] ? palette.ink : palette.disabledText);
-        LMDrawIcon(i==Next ? LMIconForward : LMIconBack,box,ink,NO);
-        if (i==First) {
-            [ink set];
-            NSRectFill(NSMakeRect(NSMinX(box)+3,NSMinY(box)+4,LMStrokeFocus,12));
-        }
-    } else if (i>=Slate && i<=Sage) {
-        [LCBoardView drawSwatch:i-Slate inRect:NSMakeRect(LMSpace2,NSMidY(r)-8,16,16)];
-        label([[NSArray arrayWithObjects:@"Slate",@"Walnut",@"Sage",nil] objectAtIndex:i-Slate],
-              NSMakeRect(28,0,NSWidth(r)-30,NSHeight(r)),LMTypeCaptionSize,marked,marked ? palette.accentText : palette.ink);
+        LMDrawIcon(LMIconBack, box, ink, rtl);
+        [ink setFill];
+        CGFloat barH = 12.0 * scale;
+        CGFloat barX = rtl ? (NSMaxX(box) - 3.0 * scale - LMStrokeFocus) : (NSMinX(box) + 3.0 * scale);
+        NSRectFill(NSMakeRect(barX, NSMidY(box) - barH * 0.5, LMStrokeFocus, barH));
+    } else if (i >= Slate && i <= Sage) {
+        NSString *shortName = [[NSArray arrayWithObjects:@"Slate", @"Walnut", @"Sage", nil] objectAtIndex:i - Slate];
+        NSFont *font = LMFont(LMTypeCaptionSize, marked);
+        NSColor *inkColor = LMRawColor(marked ? palette.accentText : palette.ink);
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            font, NSFontAttributeName, inkColor, NSForegroundColorAttributeName, nil];
+        CGFloat swBase = 14.0, gap = 6.0;
+        NSString *fit = LMFit(shortName, MAX(0, NSWidth(r) - swBase - gap - LMSpace2), attrs);
+        NSSize textSz = [fit sizeWithAttributes:attrs];
+        CGFloat totalW = swBase + gap + textSz.width;
+        CGFloat startX = MAX(LMSpace1, round(NSMidX(r) - totalW * 0.5));
+        CGFloat swSide = swBase * scale;
+        NSRect swSlot = LMLogicalRect(r, NSMakeRect(startX, round(NSMidY(r) - swBase * 0.5), swBase, swBase), rtl);
+        NSRect swBox = NSMakeRect(NSMidX(swSlot) - swSide * 0.5, NSMidY(swSlot) - swSide * 0.5, swSide, swSide);
+        [LCBoardView drawSwatch:(LCBoardTheme)(i - Slate) inRect:swBox];
+        NSRect textSlot = LMLogicalRect(r, NSMakeRect(startX + swBase + gap,
+                                                      round(NSMidY(r) - textSz.height * 0.5),
+                                                      ceil(textSz.width) + 2.0,
+                                                      ceil(textSz.height) + 2.0), rtl);
+        LMDrawLabel(fit, textSlot, font, inkColor);
     }
 }
 - (void)keyDown:(NSEvent *)event {
     NSInteger i = [self tag];
     NSString *s = [event charactersIgnoringModifiers];
     unichar key = [s length] ? [s characterAtIndex:0] : 0;
-    NSInteger lo = i<=Local ? Computer : i<=Black ? White : Slate;
-    NSInteger hi = i<=Local ? Local : i<=Black ? Black : Sage;
-    if (i>=lo && i<=hi && (key==NSLeftArrowFunctionKey || key==NSRightArrowFunctionKey)) {
-        NSInteger next = key==NSLeftArrowFunctionKey ? MAX(lo,i-1) : MIN(hi,i+1);
-        if (i!=next) {
+    if (i >= Slate && i <= Sage &&
+        (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey ||
+         key == NSUpArrowFunctionKey || key == NSDownArrowFunctionKey)) {
+        BOOL rtl = LMViewIsRTL(self);
+        NSInteger horiz = rtl ? -1 : 1;
+        NSInteger delta = (key == NSLeftArrowFunctionKey) ? -horiz :
+                          (key == NSRightArrowFunctionKey) ? horiz :
+                          (key == NSUpArrowFunctionKey) ? -1 : 1;
+        NSInteger next = MIN((NSInteger)Sage, MAX((NSInteger)Slate, i + delta));
+        if (i != next) {
             LMBarButton *b = (id)[[self superview] viewWithTag:next];
             [[self window] makeFirstResponder:b];
             [b accessibilityPerformPress];
@@ -233,20 +407,37 @@ typedef enum {
 }
 @end
 
-@interface LCContentView : NSView {
+@interface LCContentView : NSView <LMTransitionLayout> {
     LCWindowController *controller;
     LCBoardView *boardView;
     NSScrollView *historyScroll;
     LCMoveListView *historyList;
     LMBarButton *buttons[ButtonCount];
-    LMBarMark *modeMark;
+    LMSegments *modeSegments;
+    LCSideSegments *sideSegments;
+    LCComputerSetupView *computerReveal;
+    LMDisclosure *computerDisclosure;
+    LMPillMark *strengthMark;
+    LCStrengthButton *strengthButtons[5];
+    LMPillMark *themeMark;
+    LMProgress *engineProgress;
     LCStatusField *status;
-    BOOL compact, showingMoves;
-    NSRect pane, work, setup, nav;
+    LMSpring compactSlide;
+    NSTimeInterval compactRequested;
+    BOOL compact, showingMoves, resizingSurface, disclosureReady;
+    BOOL separateToolbarRow;
+    NSRect pane, work, setup, themes, nav, toolsRect, historyCardRect;
+    NSSize lastThemesSize, lastStrengthSize;
 }
 - (void)layoutSubviews;
 - (void)focusPane:(id)sender;
 - (void)focusBoard;
+- (void)setComputerExpanded:(BOOL)open animated:(BOOL)animated;
+- (void)syncPonderingProgress;
+- (void)refreshAppearance;
+- (void)acknowledgeCommand:(LCButton)tag from:(id)sender;
+- (LMProgress *)engineProgress;
+- (NSRect)toolbarFrame;
 @end
 
 @interface LCWindow : LMUtilityWindow
@@ -293,31 +484,167 @@ typedef enum {
     historyList = hl;
     [self addSubview:bv];
     [self addSubview:hs];
+
     status = [[[LCStatusField alloc] initWithFrame:NSZeroRect] autorelease];
     [status setBordered:NO]; [status setEditable:NO]; [status setSelectable:NO]; [status setDrawsBackground:NO];
     [status setFont:LMFont(LMTypeLabelSize,YES)];
     [[status cell] setLineBreakMode:NSLineBreakByTruncatingTail];
     [self addSubview:status];
-    for (int i=0; i<ButtonCount; i++) {
-        Class type = (i>=Computer && i<=Next) ? [LCChoiceButton class] : [LMBarButton class];
+
+    engineProgress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+    [engineProgress setWavy:YES];
+    [engineProgress setCompleted:0 total:0 label:@"Computer thinking"];
+    [engineProgress setActive:NO];
+    [self addSubview:engineProgress];
+
+    modeSegments = [[[LMSegments alloc] initWithFrame:NSMakeRect(0, 0, 200, LMSizeControl)
+                                               labels:[NSArray arrayWithObjects:@"Computer", @"2 Players", nil]
+                                               target:self
+                                               action:@selector(modeSegmentChanged:)] autorelease];
+    [modeSegments setSegmentFont:LMFont(LMTypeActionSize, NO)];
+    [self addSubview:modeSegments];
+
+    computerReveal = [[[LCComputerSetupView alloc] initWithFrame:NSZeroRect] autorelease];
+    computerReveal->controller = ctrl;
+    [self addSubview:computerReveal];
+    computerDisclosure = [[LMDisclosure alloc] initWithLayoutDelegate:self];
+
+    sideSegments = [[[LCSideSegments alloc] initWithFrame:NSMakeRect(0, 0, 160, LMSizeControl)
+                                                   labels:[NSArray arrayWithObjects:@"White", @"Black", nil]
+                                                   target:self
+                                                   action:@selector(sideSegmentChanged:)] autorelease];
+    [sideSegments setSegmentFont:LMFont(LMTypeActionSize, NO)];
+    [sideSegments setSymbolSize:16.0 aboveTitle:NO];
+    [computerReveal addSubview:sideSegments];
+
+    // Add LMPillMark before buttons in subview order so pill renders beneath button labels & washes
+    strengthMark = [[[LMPillMark alloc] initWithFrame:NSZeroRect] autorelease];
+    [computerReveal addSubview:strengthMark];
+    for (int i = 0; i < 5; i++) {
+        LCStrengthButton *sb = [[[LCStrengthButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [sb setTag:100 + i];
+        [sb setFont:LMFont(LMTypeCaptionSize, NO)];
+        [sb setDrawsSelectedBackground:NO];
+        [sb setTarget:self];
+        [sb setAction:@selector(strengthButtonPressed:)];
+        strengthButtons[i] = sb;
+        [computerReveal addSubview:sb];
+    }
+
+    themeMark = [[[LMPillMark alloc] initWithFrame:NSZeroRect] autorelease];
+    [self addSubview:themeMark];
+
+    for (int i = 0; i < ButtonCount; i++) {
+        Class type = ((i >= Slate && i <= Sage) || i == First) ? [LCChoiceButton class] : [LMBarButton class];
         LMBarButton *b = [[[type alloc] initWithFrame:NSZeroRect] autorelease];
         buttons[i] = b;
-        [b setTag:i]; [b setTarget:self]; [b setAction:@selector(perform:)];
+        [b setTag:i];
+        [b setTarget:self];
+        [b setAction:@selector(perform:)];
+        if (i >= Slate && i <= Sage) {
+            [b setDrawsSelectedBackground:NO];
+            [b setOutlined:NO];
+        } else if (i != Live) {
+            [b setOutlined:YES];
+        }
         [self addSubview:b];
     }
-    modeMark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
-    [self addSubview:modeMark];
+    [buttons[New] setIcon:LMIconPlus];
+    [buttons[Undo] setIcon:LMIconUndo];
+    [buttons[Redo] setIcon:LMIconRedo];
+    [buttons[Flip] setIcon:LMIconRefresh];
+    [buttons[Previous] setIcon:LMIconBack];
+    [buttons[Next] setIcon:LMIconForward];
     return self;
 }
+- (void)dealloc {
+    [computerDisclosure invalidate];
+    [computerDisclosure release];
+    computerDisclosure = nil;
+    [super dealloc];
+}
+- (LMProgress *)engineProgress { return engineProgress; }
+- (NSRect)toolbarFrame { return toolsRect; }
+- (void)acknowledgeCommand:(LCButton)tag from:(id)sender {
+    if (tag < 0 || tag >= ButtonCount) return;
+    LMBarButton *btn = buttons[tag];
+    if (btn && sender != btn && ![btn isHidden] && [btn isEnabled]) {
+        [btn acknowledgePress];
+    }
+}
+- (void)modeSegmentChanged:(LMSegments *)sender {
+    LCGameMode nextMode = ([sender selectedIndex] == 0) ? LCGameModeComputer : LCGameModeTwoPlayer;
+    if (nextMode == LCGameModeTwoPlayer) {
+        NSResponder *focus = [[self window] firstResponder];
+        if ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isDescendantOf:computerReveal]) {
+            [[self window] makeFirstResponder:[modeSegments selectedButton]];
+        }
+    }
+    [controller setGameMode:nextMode];
+}
+- (void)sideSegmentChanged:(LMSegments *)sender {
+    [controller setHumanColor:([sender selectedIndex] == 0) ? LCColorWhite : LCColorBlack];
+}
+- (void)strengthButtonPressed:(LCStrengthButton *)sender {
+    NSInteger level = [sender levelIndex];
+    if (level >= 0 && level <= 4) [controller setDifficulty:(LCDifficulty)level];
+}
+- (void)setComputerExpanded:(BOOL)open animated:(BOOL)animated {
+    CGFloat target = open ? (CGFloat)LCComputerSetupHeight : 0.0;
+    [computerDisclosure setHeight:target animated:animated && !resizingSurface && !LMReducedMotion()];
+}
+- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
+    [self layoutSubviews];
+}
+- (void)syncPonderingProgress {
+    BOOL show = [controller isEngineThinking] && [controller isPonderingProgressVisible];
+    if (show) {
+        NSString *op = [controller isRequestingHint] ? @"Finding a hint" : @"Computer thinking";
+        [engineProgress setCompleted:0 total:0 label:op];
+        [engineProgress setWavy:YES];
+        [engineProgress setWorking:YES];
+        [engineProgress setActive:YES];
+    } else {
+        [engineProgress setWorking:NO];
+        [engineProgress setActive:NO];
+    }
+    [self layoutSubviews];
+}
+- (void)refreshAppearance {
+    [modeSegments setSelectedIndex:[modeSegments selectedIndex]];
+    [[modeSegments buttonAtIndex:0] setToolTip:@"Play against computer"];
+    [[modeSegments buttonAtIndex:1] setToolTip:@"Local two players"];
+    [sideSegments setSelectedIndex:[sideSegments selectedIndex]];
+    [[sideSegments buttonAtIndex:0] setToolTip:@"Play as White"];
+    [[sideSegments buttonAtIndex:1] setToolTip:@"Play as Black"];
+    [computerReveal setNeedsDisplay:YES];
+    [self layoutSubviews];
+}
+- (void)startCompactSlide:(BOOL)toMoves {
+    if (!compact || LMReducedMotion()) {
+        compactSlide = (LMSpring){0};
+        return;
+    }
+    NSTimeInterval now = LMMotionNow();
+    double offset = toMoves ? 14.0 : -14.0;
+    compactSlide = (LMSpring){.value = offset, .destination = offset};
+    LMSpringTargetSpatial(&compactSlide, 0.0, now, LMSpringSpatialDefault, 0.25, NO);
+}
 - (void)focusBoard {
+    BOOL wasShowingMoves = showingMoves;
     showingMoves = NO;
+    if (compact && wasShowingMoves) [self startCompactSlide:NO];
     [self layoutSubviews];
     [[self window] makeFirstResponder:boardView];
 }
 - (void)focusPane:(id)sender {
-    if (compact ? showingMoves : [[self window] firstResponder] == historyList) [self focusBoard];
-    else {
+    if (compact) [self acknowledgeCommand:SwitchPane from:sender];
+    if (compact ? showingMoves : [[self window] firstResponder] == historyList) {
+        [self focusBoard];
+    } else {
+        BOOL wasShowingMoves = showingMoves;
         showingMoves = YES;
+        if (compact && !wasShowingMoves) [self startCompactSlide:YES];
         [self layoutSubviews];
         [[self window] makeFirstResponder:historyList];
     }
@@ -331,133 +658,343 @@ typedef enum {
         case Hint: [controller requestHint:sender]; break;
         case Flip: [controller flipBoard:sender]; break;
         case SwitchPane: [self focusPane:sender]; break;
-        case Computer: case Local:
-            [controller setGameMode:action == Computer ? LCGameModeComputer : LCGameModeTwoPlayer]; break;
-        case White: case Black: [controller setHumanColor:action == White ? LCColorWhite : LCColorBlack]; break;
-        case Easier: case Harder: [controller setDifficulty:[controller difficulty]+(action == Easier ? -1 : 1)]; break;
-        case Slate: case Walnut: case Sage: [controller setBoardTheme:action-Slate]; break;
-        case First: [controller stepHistoryFirst:self]; break;
-        case Previous: [controller stepHistoryPrev:self]; break;
-        case Next: [controller stepHistoryNext:self]; break;
-        case Live: [controller returnToLive:self]; break;
-        case Save: [controller saveGamePanel:self]; break;
-        case Open: [controller openGamePanel:self]; break;
-        case Copy: [controller copyFEN:self]; break;
-        case Resign: [controller resignGame:self]; break;
+        case Slate: case Walnut: case Sage: [controller setBoardTheme:(LCBoardTheme)(action - Slate)]; break;
+        case First: [controller stepHistoryFirst:sender]; break;
+        case Previous: [controller stepHistoryPrev:sender]; break;
+        case Next: [controller stepHistoryNext:sender]; break;
+        case Live: [controller returnToLive:sender]; break;
+        case Save: [controller saveGamePanel:sender]; break;
+        case Open: [controller openGamePanel:sender]; break;
+        case Copy: [controller copyFEN:sender]; break;
+        case Resign: [controller resignGame:sender]; break;
         default: break;
     }
 }
 - (void)layoutSubviews {
     NSRect b = [self bounds];
     CGFloat w = NSWidth(b), h = NSHeight(b);
+    if (w < 1 || h < 1) return;
     LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LMViewIsRTL(self);
     BOOL computer = [controller gameMode] == LCGameModeComputer;
     BOOL narrow = w < LMLayoutCompactMin + LMLayoutListMin + (LMHeaderClass() ? LMSpace10 : 0);
-    CGFloat top = LMSizeHeader + (narrow ? LMSpace8 : 0);
-    NSRect body = NSMakeRect(0,top,w,h-top);
-    LMUtilityLayout split = LMUtilitySplit(body,LMLayoutCompactMin,YES,1);
+
+    // 48-unit LumenHeader reservations: LMHeaderLeadingInset() (48, plus title clearance)
+    // on the leading edge and LMHeaderControlsInset() + LMSizeDragMin (164) on the trailing edge.
+    CGFloat leadReserve = LMHeaderLeadingInset() + (LMHeaderClass() ? 72.0 : 0.0);
+    CGFloat trailReserve = LMHeaderControlsInset() + LMSizeDragMin;
+    CGFloat fullToolsW = 378.0;
+    BOOL stripInHeader = !narrow && (w - leadReserve - trailReserve >= fullToolsW);
+    separateToolbarRow = !stripInHeader;
+    CGFloat top = LMSizeHeader + (separateToolbarRow ? LMSpace8 : 0.0);
+
+    NSRect body = NSMakeRect(0, top, w, MAX(1.0, h - top));
+    LMUtilityLayout split = LMUtilitySplitForSize(body, LMLayoutCompactMin, YES, 1.0, LMLayoutCompactMin, 1.0, rtl);
     NSResponder *focus = [[self window] firstResponder];
     if (narrow && !compact) {
-        showingMoves = focus == historyList;
-        for (int i=Computer; i<ButtonCount; i++) if (focus==buttons[i]) showingMoves = YES;
+        showingMoves = (focus == historyList) ||
+            ([focus isKindOfClass:[NSView class]] &&
+             ([(NSView *)focus isDescendantOf:modeSegments] || [(NSView *)focus isDescendantOf:computerReveal]));
+        for (int i = Slate; i < ButtonCount; i++) if (focus == buttons[i]) showingMoves = YES;
+        compactSlide = (LMSpring){0};
+    } else if (!narrow && compact) {
+        compactSlide = (LMSpring){0};
     }
     compact = narrow;
+
+    if (resizingSurface || LMReducedMotion()) {
+        compactSlide = (LMSpring){0};
+    }
+    CGFloat slideX = (compact && (compactSlide.end != 0 || fabs(compactSlide.value) >= 0.5))
+        ? round(compactSlide.value) : 0.0;
+
     work = compact ? body : split.work;
     pane = compact ? body : split.pane;
     BOOL moves = !compact || showingMoves;
     [historyScroll setHidden:!moves];
     [boardView setHidden:compact && showingMoves];
-    CGFloat statusHeight = compact ? LMSizeRow : 0;
-    CGFloat side = MIN(NSWidth(work)-LMSpace6,NSHeight(work)-2*LMSizeRow-statusHeight-LMSpace4);
-    NSRect board = NSMakeRect(floor((NSWidth(work)-side)/2),floor(NSMidY(work)+statusHeight/2-side/2),side,side);
+
+    CGFloat statusHeight = compact ? LMSizeRow : 0.0;
+    CGFloat side = MIN(NSWidth(work) - LMSpace6, NSHeight(work) - 2 * LMSizeRow - statusHeight - LMSpace4);
+    side = MAX(64.0, side);
+    CGFloat boardX = floor(NSMinX(work) + (NSWidth(work) - side) * 0.5) + (!showingMoves ? slideX : 0.0);
+    NSRect board = NSMakeRect(boardX, floor(NSMidY(work) + statusHeight * 0.5 - side * 0.5), side, side);
     [boardView setFrame:board];
-    CGFloat x = NSMinX(pane)+LMSpace3, width = NSWidth(pane)-2*LMSpace3;
+
+    CGFloat paneX = NSMinX(pane) + (compact && showingMoves ? slideX : 0.0);
+    CGFloat x = paneX + LMSpace3;
+    CGFloat width = MAX(64.0, NSWidth(pane) - 2 * LMSpace3);
     CGFloat y = top + LMSpace2;
-    [status setFrame:NSMakeRect(moves ? x : LMSpace3,y,moves ? width : w-2*LMSpace3,LMTypeBodyHeight)];
+
+    // Calm engine-pondering LMProgress shares the reserved status row with zero layout shift
+    NSRect statusRow = NSMakeRect(moves ? x : LMSpace3, y, moves ? width : MAX(64.0, w - 2 * LMSpace3), LMTypeBodyHeight);
+    BOOL showProgress = [controller isEngineThinking] && [controller isPonderingProgressVisible];
+    if (showProgress) {
+        CGFloat progW = MIN(88.0, floor(NSWidth(statusRow) * 0.36));
+        NSRect progRect = LMLogicalRect(statusRow,
+            NSMakeRect(NSMaxX(statusRow) - progW,
+                       NSMinY(statusRow) + floor((NSHeight(statusRow) - LMSizeProgressHeight) * 0.5),
+                       progW, LMSizeProgressHeight), rtl);
+        NSRect textRect = LMLogicalRect(statusRow,
+            NSMakeRect(NSMinX(statusRow), NSMinY(statusRow),
+                       MAX(1.0, NSWidth(statusRow) - progW - LMSpace2), NSHeight(statusRow)), rtl);
+        [engineProgress setFrame:progRect];
+        [status setFrame:textRect];
+    } else {
+        [status setFrame:statusRow];
+    }
     [status setTextColor:LMRawColor(p.ink)];
     NSString *message = [controller transientBannerText] ?: [controller boardStatus];
-    if (![[status stringValue] isEqual:message]) { [status setStringValue:message]; [status setToolTip:message]; }
-    NSRect rects[ButtonCount] = {0};
-    CGFloat toolW = compact ? MIN(w-2*LMSpace1,420) : 360;
-    NSRect tools = NSMakeRect(compact ? floor((w-toolW)/2) : w-(LMHeaderClass() ? LMHeaderControlsInset()+LMSpace2 : LMSpace2)-toolW,
-                              compact ? LMSizeHeader+LMSpace1 : LMSizeHeaderInset,toolW,LMSizeControl);
-    for (int i=New; i<=(compact ? SwitchPane : Flip); i++)
-        rects[i] = LMGridCell(tools,compact ? 6 : 5,1,i,LMSpace1);
-    setup = NSMakeRect(x,y+LMSizeRow,width,LMSizeControl);
-    rects[Computer] = LMGridCell(setup,2,1,0,0);
-    rects[Local] = LMGridCell(setup,2,1,1,0);
-    NSRect colors = NSMakeRect(x+72,NSMinY(setup)+LMSpace8,width-72,LMSizeControl);
-    if (computer) {
-        rects[White] = LMGridCell(colors,2,1,0,0);
-        rects[Black] = LMGridCell(colors,2,1,1,0);
-        rects[Easier] = NSMakeRect(NSMinX(colors),NSMinY(colors)+LMSpace8,LMSizeTarget,LMSizeTarget);
-        rects[Harder] = NSMakeRect(NSMaxX(colors)-LMSizeTarget,NSMinY(rects[Easier]),LMSizeTarget,LMSizeTarget);
+    if (![[status stringValue] isEqual:message]) {
+        [status setStringValue:message];
+        [status setToolTip:message];
     }
-    NSRect themes = NSOffsetRect(setup,0,(computer ? 3 : 1)*LMSpace8);
-    for (int i=Slate; i<=Sage; i++) rects[i] = LMGridCell(themes,3,1,i-Slate,0);
-    nav = NSOffsetRect(themes,0,LMSizeHeader);
-    for (int i=First; i<=Next; i++)
-        rects[i] = NSMakeRect(NSMaxX(nav)-68-(Next-i+1)*LMSizeTarget,NSMinY(nav),LMSizeTarget,LMSizeTarget);
-    rects[Live] = NSMakeRect(NSMaxX(nav)-68,NSMinY(nav),68,LMSizeTarget);
-    NSRect footer = NSMakeRect(x,h-LMSpace8,width,LMSizeControl);
-    for (int i=Save; i<=Resign; i++) rects[i] = LMGridCell(footer,4,1,i-Save,0);
-    [historyScroll setFrame:NSMakeRect(x,NSMaxY(nav)+LMSpace2,width,MAX(LMSizeRow,NSMinY(footer)-NSMaxY(nav)-LMSpace4))];
+
+    // Toolbar layout honoring 48 / 164 header reservations and smooth 320px compact icon adaptation
+    NSRect rects[ButtonCount];
+    memset(rects, 0, sizeof(rects));
+    BOOL compactIconsOnly = NO;
+    if (!separateToolbarRow) {
+        NSRect rawTools = NSMakeRect(w - trailReserve - fullToolsW,
+                                     floor((LMSizeHeader - LMSizeControl) * 0.5),
+                                     fullToolsW, LMSizeControl);
+        toolsRect = LMLogicalRect(b, rawTools, rtl);
+        CGFloat widths[5] = {72.0, 78.0, 78.0, 62.0, 72.0};
+        CGFloat cx = NSMinX(rawTools);
+        for (int i = New; i <= Flip; i++) {
+            rects[i] = LMLogicalRect(b, NSMakeRect(cx, NSMinY(rawTools), widths[i], LMSizeControl), rtl);
+            cx += widths[i] + LMSpace1;
+        }
+    } else {
+        CGFloat stripPad = LMSpace2;
+        CGFloat availW = MAX(180.0, w - 2 * stripPad);
+        CGFloat toolY = LMSizeHeader + floor((LMSpace8 - LMSizeControl) * 0.5);
+        toolsRect = NSMakeRect(stripPad, toolY, availW, LMSizeControl);
+        int count = compact ? 6 : 5;
+        compactIconsOnly = (availW < (compact ? 456.0 : 378.0));
+        if (compact && compactIconsOnly) {
+            // At 320px (304px available): crisp 36px icon targets for New/Undo/Redo/Flip,
+            // full "Hint" (56px), and full icon+label "Moves"/"Board" switch button.
+            CGFloat iconW = MAX(LMSizeTarget, 36.0);
+            CGFloat hintW = 54.0;
+            CGFloat fixed = 4 * iconW + hintW + 5 * LMSpace1;
+            CGFloat switchW = MAX(68.0, availW - fixed);
+            if (fixed + switchW > availW) {
+                iconW = LMSizeTarget;
+                fixed = 4 * iconW + hintW + 5 * LMSpace1;
+                switchW = MAX(56.0, availW - fixed);
+            }
+            CGFloat widths[6] = {iconW, iconW, iconW, hintW, iconW, switchW};
+            CGFloat cx = NSMinX(toolsRect);
+            for (int i = 0; i < 6; i++) {
+                rects[i] = LMLogicalRect(b, NSMakeRect(cx, toolY, widths[i], LMSizeControl), rtl);
+                cx += widths[i] + LMSpace1;
+            }
+        } else {
+            for (int i = 0; i < count; i++) {
+                NSRect cell = LMGridCell(toolsRect, count, 1, i, LMSpace1);
+                rects[i] = LMLogicalRect(b, cell, rtl);
+            }
+        }
+    }
+    [buttons[SwitchPane] setIcon:showingMoves ? LMIconGrid : LMIconList];
+
+    // Mode LMSegments ("Computer" | "2 Players")
+    setup = NSMakeRect(x, y + LMSizeRow, width, LMSizeControl);
+    [modeSegments setHidden:!moves];
+    if (moves) {
+        [modeSegments setFrame:setup];
+        NSInteger wantMode = computer ? 0 : 1;
+        if ([modeSegments selectedIndex] != wantMode) [modeSegments setSelectedIndex:wantMode];
+        [[modeSegments buttonAtIndex:0] setToolTip:@"Play against computer"];
+        [[modeSegments buttonAtIndex:1] setToolTip:@"Local two players"];
+    }
+
+    // Computer opponent disclosure (LCSideSegments + 5-level Strength LMPillMark)
+    CGFloat targetCompH = computer ? (CGFloat)LCComputerSetupHeight : 0.0;
+    if (!disclosureReady || resizingSurface || LMReducedMotion()) {
+        disclosureReady = YES;
+        [computerDisclosure setHeight:targetCompH animated:NO];
+        [computerDisclosure settle];
+    } else if (fabs([computerDisclosure destinationHeight] - targetCompH) > 0.5) {
+        [computerDisclosure setHeight:targetCompH animated:YES];
+    }
+    CGFloat compH = [computerDisclosure height];
+    BOOL showComp = moves && compH >= 1.0;
+    [computerReveal setHidden:!showComp];
+    [computerReveal setAcceptingInput:moves && computer];
+    NSRect compFrame = NSMakeRect(x, NSMaxY(setup) + LMSpace2, width, compH);
+    if (!NSEqualRects([computerReveal frame], compFrame)) [computerReveal setFrame:compFrame];
+
+    NSRect localComp = NSMakeRect(0, 0, width, LCComputerSetupHeight);
+    CGFloat labelW = 68.0;
+    computerReveal->sideLabelRect = LMLogicalRect(localComp, NSMakeRect(0, 0, labelW - LMSpace1, LMSizeControl), rtl);
+    NSRect sideRect = LMLogicalRect(localComp, NSMakeRect(labelW, 0, MAX(64.0, width - labelW), LMSizeControl), rtl);
+    [sideSegments setFrame:sideRect];
+    [sideSegments setEnabled:computer];
+    NSInteger wantSide = ([controller humanColor] == LCColorWhite) ? 0 : 1;
+    if ([sideSegments selectedIndex] != wantSide) [sideSegments setSelectedIndex:wantSide];
+    [[sideSegments buttonAtIndex:0] setToolTip:@"Play as White"];
+    [[sideSegments buttonAtIndex:1] setToolTip:@"Play as Black"];
+
+    CGFloat strLabelY = LMSizeControl + LMSpace2 - 2.0;
+    computerReveal->strengthTitleRect = LMLogicalRect(localComp, NSMakeRect(0, strLabelY, floor(width * 0.42), 16.0), rtl);
+    computerReveal->strengthValueRect = LMLogicalRect(localComp, NSMakeRect(floor(width * 0.42), strLabelY, width - floor(width * 0.42), 16.0), rtl);
+    NSRect strTrack = NSMakeRect(0, LCComputerSetupHeight - LMSizeControl, width, LMSizeControl);
+    computerReveal->strengthTrackRect = strTrack;
+    [strengthMark setFrame:strTrack];
+
+    static NSString *const kStrengthShort[5] = {@"1320", @"1550", @"1900", @"2300", @"Max"};
+    int activeDiff = MIN(4, MAX(0, (int)[controller difficulty]));
+    for (int i = 0; i < 5; i++) {
+        int slot = rtl ? (4 - i) : i;
+        NSRect cell = LMGridCell(strTrack, 5, 1, slot, 0);
+        LCStrengthButton *sb = strengthButtons[i];
+        [sb setFrame:cell];
+        [sb setEnabled:computer];
+        NSString *fullName = [NSString stringWithFormat:@"Strength: %@",
+            [LCUCIEngine displayNameForDifficulty:(LCDifficulty)i]];
+        [sb configure:fullName label:kStrengthShort[i] selected:(i == activeDiff) palette:p];
+    }
+    BOOL snapStrength = !NSEqualSizes(lastStrengthSize, strTrack.size) || resizingSurface || LMReducedMotion();
+    lastStrengthSize = strTrack.size;
+    NSRect chosenStr = [strengthButtons[activeDiff] frame];
+    [strengthMark selectRect:NSMakeRect(NSMinX(chosenStr) - NSMinX(strTrack), 0, NSWidth(chosenStr), NSHeight(strTrack))
+                     palette:p
+                    animated:!snapStrength];
+    [computerReveal setNeedsDisplay:YES];
+
+    // Board Theme strip + traveling LMPillMark
+    CGFloat afterSetupY = NSMaxY(setup) + (compH >= 1.0 ? LMSpace2 + compH : 0.0) + LMSpace2;
+    themes = NSMakeRect(x, afterSetupY, width, LMSizeControl);
+    for (int i = Slate; i <= Sage; i++) {
+        int slot = rtl ? (2 - (i - Slate)) : (i - Slate);
+        rects[i] = LMGridCell(themes, 3, 1, slot, 0);
+    }
+    [themeMark setHidden:!moves];
+    [themeMark setFrame:themes];
+    int activeTheme = MIN(2, MAX(0, (int)[controller boardTheme]));
+    BOOL snapTheme = !NSEqualSizes(lastThemesSize, themes.size) || resizingSurface || LMReducedMotion();
+    lastThemesSize = themes.size;
+    NSRect chosenTheme = rects[Slate + activeTheme];
+    if (moves && !NSIsEmptyRect(chosenTheme)) {
+        [themeMark selectRect:NSMakeRect(NSMinX(chosenTheme) - NSMinX(themes), 0, NSWidth(chosenTheme), NSHeight(themes))
+                      palette:p
+                     animated:!snapTheme];
+    }
+
+    // Moves header & step navigation controls
+    nav = NSMakeRect(x, NSMaxY(themes) + LMSpace3, width, LMSizeControl);
+    CGFloat liveW = 64.0;
+    CGFloat navStep = LMSizeTarget + 2.0;
+    for (int i = First; i <= Next; i++) {
+        NSRect raw = NSMakeRect(NSMaxX(nav) - liveW - LMSpace1 - (Next - i + 1) * navStep + 2.0,
+                                NSMinY(nav), LMSizeTarget, LMSizeTarget);
+        rects[i] = LMLogicalRect(nav, raw, rtl);
+    }
+    rects[Live] = LMLogicalRect(nav, NSMakeRect(NSMaxX(nav) - liveW, NSMinY(nav), liveW, LMSizeTarget), rtl);
+
+    // Footer action controls (Save, Open, FEN, Resign)
+    NSRect footer = NSMakeRect(x, h - LMSpace8, width, LMSizeControl);
+    for (int i = Save; i <= Resign; i++) {
+        int slot = rtl ? (3 - (i - Save)) : (i - Save);
+        rects[i] = LMGridCell(footer, 4, 1, slot, LMSpace1);
+    }
+
+    CGFloat listTop = NSMaxY(nav) + LMSpace2;
+    CGFloat listH = MAX(LMSizeRow, NSMinY(footer) - listTop - LMSpace2);
+    historyCardRect = NSMakeRect(x, listTop, width, listH);
+    [historyScroll setFrame:NSInsetRect(historyCardRect, 1.0, 1.0)];
     [historyList sync];
 
-    NSString *labels[] = {@"New", @"Undo", @"Redo", @"Hint", @"Flip", showingMoves ? @"Board" : @"Moves",
-        @"Computer", @"2 Players", @"White", @"Black", @"−", @"+", @"", @"", @"",
-        @"", @"", @"", @"Live", @"Save", @"Open", @"FEN", @"Resign"};
-    NSString *strength = [LCUCIEngine displayNameForDifficulty:[controller difficulty]];
-    NSString *names[] = {@"New game (Ctrl+N)", @"Undo (Ctrl+Z)", @"Redo (Ctrl+Shift+Z)", @"Hint (Ctrl+H)",
+    NSString *labels[] = {
+        compactIconsOnly ? @"" : @"New",
+        compactIconsOnly ? @"" : @"Undo",
+        compactIconsOnly ? @"" : @"Redo",
+        @"Hint",
+        compactIconsOnly ? @"" : @"Flip",
+        showingMoves ? @"Board" : @"Moves",
+        @"", @"", @"",
+        @"", @"", @"", @"Live",
+        @"Save", @"Open", @"FEN", @"Resign"
+    };
+    NSString *names[] = {
+        @"New game (Ctrl+N)", @"Undo (Ctrl+Z)", @"Redo (Ctrl+Shift+Z)", @"Hint (Ctrl+H)",
         @"Flip board (Ctrl+F)", showingMoves ? @"Show board (F6)" : @"Show moves (F6)",
-        @"Play against computer", @"Local two players", @"Play as White", @"Play as Black",
-        [NSString stringWithFormat:@"Decrease strength, currently %@",strength],
-        [NSString stringWithFormat:@"Increase strength, currently %@",strength], @"Lumen Slate", @"Warm Walnut", @"Tournament Sage", @"Starting position",
-        @"Previous move (Page Up)", @"Next move (Page Down)", @"Return to live position (Escape)",
-        @"Save game…", @"Open game…", @"Copy FEN", @"Resign"};
-    NSView *last = boardView;
-    for (int i=0; i<ButtonCount; i++) {
+        @"Lumen Slate", @"Warm Walnut", @"Tournament Sage",
+        @"Starting position", @"Previous move (Page Up)", @"Next move (Page Down)",
+        @"Return to live position (Escape)",
+        @"Save game…", @"Open game…", @"Copy FEN", @"Resign"
+    };
+
+    for (int i = 0; i < ButtonCount; i++) {
         LMBarButton *button = buttons[i];
-        BOOL hidden = NSIsEmptyRect(rects[i]) || (!moves && i>=Computer);
+        BOOL hidden = NSIsEmptyRect(rects[i]) || (!moves && i >= Slate);
         [button setHidden:hidden];
         if (hidden) continue;
         [button setFrame:rects[i]];
-        BOOL selected = i==Computer ? computer : i==Local ? !computer :
-            i==White ? [controller humanColor]==LCColorWhite : i==Black ? [controller humanColor]==LCColorBlack :
-            i>=Slate && i<=Sage && i-Slate==(int)[controller boardTheme];
+        BOOL selected = (i >= Slate && i <= Sage && (i - Slate) == activeTheme);
         BOOL enabled = YES;
         switch (i) {
             case Hint: enabled = [controller canRequestHint]; break;
             case Undo: enabled = [controller canUndo]; break;
             case Redo: enabled = [controller canRedo]; break;
-            case First: case Previous: enabled = [controller activeHighlightPly]>0; break;
+            case First: case Previous: enabled = [controller activeHighlightPly] > 0; break;
             case Live: case Next: enabled = [controller isViewingHistory]; break;
-            case Easier: enabled = [controller difficulty]>0; break;
-            case Harder: enabled = [controller difficulty]<LCDifficultyMaster; break;
             case Resign: enabled = [controller canEndGame]; break;
+            default: break;
         }
         [button setEnabled:enabled];
         [button configure:names[i] label:labels[i] selected:selected palette:p];
-        [button setPrimary:i==Live && enabled];
-        // One Tab stop per group. Arrows move between its choices.
-        if (((i>=Computer && i<=Black) || (i>=Slate && i<=Sage)) && !selected) continue;
-        [last setNextKeyView:button];
-        last = button;
-        if (i==Live) { [last setNextKeyView:historyList]; last=historyList; }
+        if (i == Live) {
+            [button setPrimary:enabled];
+            [button setOutlined:!enabled];
+        }
     }
-    [last setNextKeyView:boardView];
-    for (int i=0; i<ButtonCount; i++)
-        if (focus==buttons[i] && ([buttons[i] isHidden] || ![buttons[i] isEnabled]))
+
+    // Build single-stop-per-group Tab loop across visible, enabled controls
+    NSMutableArray *chain = [NSMutableArray array];
+    if (![boardView isHidden]) [chain addObject:boardView];
+    for (int i = New; i <= SwitchPane; i++) {
+        if (![buttons[i] isHidden] && [buttons[i] isEnabled]) [chain addObject:buttons[i]];
+    }
+    if (moves) {
+        [chain addObject:[modeSegments selectedButton]];
+        if (computer && showComp) {
+            [chain addObject:[sideSegments selectedButton]];
+            [chain addObject:strengthButtons[activeDiff]];
+        }
+        [chain addObject:buttons[Slate + activeTheme]];
+        for (int i = First; i <= Live; i++) {
+            if (![buttons[i] isHidden] && [buttons[i] isEnabled]) [chain addObject:buttons[i]];
+        }
+        [chain addObject:historyList];
+        for (int i = Save; i <= Resign; i++) {
+            if (![buttons[i] isHidden] && [buttons[i] isEnabled]) [chain addObject:buttons[i]];
+        }
+    }
+    NSUInteger chainCount = [chain count];
+    for (NSUInteger ci = 0; ci < chainCount; ci++) {
+        [[chain objectAtIndex:ci] setNextKeyView:[chain objectAtIndex:(ci + 1) % chainCount]];
+    }
+
+    // Rescue focus if its control was hidden or disabled
+    for (int i = 0; i < ButtonCount; i++) {
+        if (focus == buttons[i] && ([buttons[i] isHidden] || ![buttons[i] isEnabled])) {
             [[self window] makeFirstResponder:[boardView isHidden] ? (NSView *)historyList : boardView];
-    [modeMark setHidden:!moves];
-    BOOL resized = !NSEqualRects([modeMark frame],setup);
-    [modeMark setFrame:setup];
-    [modeMark selectRect:LMGridCell([modeMark bounds],2,1,computer ? 0 : 1,0) color:p.accentText animated:!resized];
+        }
+    }
+    if ([focus isKindOfClass:[NSView class]] && [(NSView *)focus isDescendantOf:computerReveal] && (!moves || !computer)) {
+        [[self window] makeFirstResponder:moves ? (NSView *)[modeSegments selectedButton] : (NSView *)boardView];
+    }
+
     [self setNeedsDisplay:YES];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
+    resizingSurface = YES;
     [super resizeSubviewsWithOldSize:oldSize];
     [self layoutSubviews];
+    resizingSurface = NO;
 }
 - (void)drawPlayer:(LCColor)color in:(NSRect)r {
     LMPalette p = LMPaletteCurrent();
@@ -486,12 +1023,30 @@ typedef enum {
     }
     if (advantage>0) label([NSString stringWithFormat:@"+%d",advantage],NSMakeRect(x+4,NSMinY(r),40,LMSizeRow),
                           LMTypeCaptionSize,YES,p.mutedStrong);
-    if (turn) label(opponent && [controller isEngineThinking] ? @"Thinking…" : @"To move",
-        NSMakeRect(NSMaxX(r)-78,NSMinY(r),78,LMSizeRow),LMTypeLabelSize,YES,p.accentText);
+    if (turn) {
+        drawSemanticLabel(opponent && [controller isEngineThinking] ? @"Thinking…" : @"To move",
+                          NSMakeRect(NSMaxX(r)-82,NSMinY(r),82,LMSizeRow),
+                          LMTypeLabelSize, YES, p.accentText, NSRightTextAlignment);
+    }
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
-    [LMRawColor(p.windowBg) set]; NSRectFill(dirty);
+    BOOL rtl = LMViewIsRTL(self);
+    if (compact && !LMReducedMotion() && LMSpringAdvance(&compactSlide, LMMotionNow())) {
+        [self layoutSubviews];
+        LMRequestFrame(self, &compactRequested);
+    }
+    [LMRawColor(p.windowBg) setFill];
+    NSRectFill(dirty);
+
+    if (separateToolbarRow) {
+        CGFloat stripY = LMSizeHeader;
+        [LMRawColor(p.headerBg) setFill];
+        NSRectFill(NSMakeRect(0, stripY, NSWidth([self bounds]), LMSpace8));
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(0, stripY + LMSpace8 - 1.0, NSWidth([self bounds]), 1.0));
+    }
+
     if (![boardView isHidden]) {
         NSRect r = [boardView frame];
         LCColor near = [controller isBoardFlipped] ? LCColorBlack : LCColorWhite;
@@ -499,26 +1054,30 @@ typedef enum {
         [self drawPlayer:near in:NSMakeRect(NSMinX(r),NSMaxY(r),NSWidth(r),LMSizeRow)];
     }
     if ([historyScroll isHidden]) return;
-    [LMRawColor(p.sidebarBg) set]; NSRectFill(pane);
-    [LMRawColor(p.border) set]; NSRectFill(NSMakeRect(NSMinX(pane),NSMinY(pane),1,NSHeight(pane)));
-    for (int i=Computer; i<=Sage; i++) {
-        if ([buttons[i] isHidden]) continue;
-        [LMRawColor(p.controlBg) set];
-        [[NSBezierPath bezierPathWithRoundedRect:[buttons[i] frame] xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    [LMRawColor(p.sidebarBg) setFill];
+    NSRectFill(pane);
+    if (!compact) {
+        CGFloat ruleX = rtl ? (NSMaxX(pane) - 1.0) : NSMinX(pane);
+        [LMRawColor(p.border) setFill];
+        NSRectFill(NSMakeRect(ruleX, NSMinY(pane), 1.0, NSHeight(pane)));
     }
-    if ([controller gameMode]==LCGameModeComputer) {
-        NSRect r = [buttons[White] frame];
-        label(@"Play as",NSMakeRect(NSMinX(setup),NSMinY(r),72,LMSizeRow),LMTypeLabelSize,NO,p.mutedStrong);
-        r = [buttons[Easier] frame];
-        label(@"Strength",NSMakeRect(NSMinX(setup),NSMinY(r),72,LMSizeRow),LMTypeLabelSize,NO,p.mutedStrong);
-        NSString *level = [LCUCIEngine displayNameForDifficulty:[controller difficulty]];
-        CGFloat space = NSWidth(setup)-72-2*LMSizeTarget;
-        CGFloat size = [level sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(LMTypeCaptionSize,YES)
-            forKey:NSFontAttributeName]].width;
-        label(level,NSMakeRect(NSMaxX(r)+MAX(0,floor((space-size)/2)),NSMinY(r),space,LMSizeControl),
-            LMTypeCaptionSize,YES,p.ink);
+    if (!NSIsEmptyRect(themes)) {
+        [LMRawColor(p.segmentedBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:themes xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
     }
-    label(@"Moves",nav,LMTypeHeadingSize,YES,p.ink);
+    if (!NSIsEmptyRect(historyCardRect)) {
+        [LMRawColor(p.canvas) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:historyCardRect xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+        [LMRawColor(p.border) setStroke];
+        NSBezierPath *cardBorder = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(historyCardRect, 0.5, 0.5)
+                                                                   xRadius:LMRadiusControl - 0.5
+                                                                   yRadius:LMRadiusControl - 0.5];
+        [cardBorder setLineWidth:1.0];
+        [cardBorder stroke];
+    }
+    NSRect movesTitle = LMLogicalRect(nav, NSMakeRect(NSMinX(nav), NSMinY(nav), MAX(48.0, NSWidth(nav) - 176.0), NSHeight(nav)), rtl);
+    drawSemanticLabel(@"Moves", movesTitle, LMTypeHeadingSize, YES, p.ink,
+                      rtl ? NSRightTextAlignment : NSLeftTextAlignment);
 }
 @end
 
@@ -549,6 +1108,7 @@ typedef enum {
     [window setContentMinSize:NSMakeSize(LMLayoutCompactMin, 480)];
     [window setDelegate:self];
     [window setReleasedWhenClosed:NO];
+    [window setAcceptsMouseMovedEvents:YES];
 
     boardView = [[LCBoardView alloc] initWithFrame:NSMakeRect(0, 0, 500, 500) delegate:self];
 
@@ -559,9 +1119,10 @@ typedef enum {
     [historyScroll setHasHorizontalScroller:NO];
     [historyScroll setAutohidesScrollers:YES];
     [historyScroll setDrawsBackground:YES];
-    [historyScroll setBackgroundColor:LMColorSurfaceBg()];
+    NSColor *canvasBg = LMRawColor(LMPaletteCurrent().canvas);
+    [historyScroll setBackgroundColor:canvasBg];
     [[historyScroll contentView] setDrawsBackground:YES];
-    [[historyScroll contentView] setBackgroundColor:LMColorSurfaceBg()];
+    [[historyScroll contentView] setBackgroundColor:canvasBg];
     [historyScroll setDocumentView:historyListView];
 
     LCContentView *root = [[LCContentView alloc] initWithFrame:NSMakeRect(0, 0, 1040, 720)
@@ -593,10 +1154,10 @@ typedef enum {
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(checkpointFinished:)
         name:LMCheckpointDidFinish object:checkpoint];
 
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(appearanceChanged:)
-                                                 name:LMAppearanceDidChangeNotification
-                                               object:nil];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(appearanceChanged:) name:GSThemeDidActivateNotification object:nil];
+    [nc addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
 
     [(LCContentView *)surfaceView layoutSubviews];
     [self refreshUI];
@@ -604,20 +1165,26 @@ typedef enum {
 }
 
 - (void)appearanceChanged:(NSNotification *)note {
-    NSColor *bg = LMColorSurfaceBg();
+    LMAppearanceRefresh();
+    LMPalette p = LMPaletteCurrent();
+    NSColor *bg = LMRawColor(p.canvas);
     [historyScroll setBackgroundColor:bg];
     [[historyScroll contentView] setBackgroundColor:bg];
+    [[historyScroll verticalScroller] setNeedsDisplay:YES];
     [historyScroll setNeedsDisplay:YES];
     [historyListView setNeedsDisplay:YES];
     [boardView setNeedsDisplay:YES];
+    [(LCContentView *)surfaceView refreshAppearance];
     [surfaceView setNeedsDisplay:YES];
-    [(LCContentView *)surfaceView layoutSubviews];
     [window setViewsNeedDisplay:YES];
 }
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self shutdown];
+    [ponderingTimer invalidate];
+    [ponderingTimer release];
+    ponderingTimer = nil;
     [bannerTimer invalidate];
     [checkpoint release]; [previous release]; [failure release]; [savedPGN release];
     [transientBanner release];
@@ -632,6 +1199,11 @@ typedef enum {
 }
 
 - (NSWindow *)window { return window; }
+- (LCBoardView *)boardView { return boardView; }
+- (NSView *)moveListView { return historyListView; }
+- (BOOL)isPonderingProgressVisible { return ponderingProgressVisible; }
+- (LMProgress *)ponderingProgressView { return [(LCContentView *)surfaceView engineProgress]; }
+- (NSRect)toolbarFrame { return [(LCContentView *)surfaceView toolbarFrame]; }
 
 - (void)focusPane:(id)sender { [(LCContentView *)surfaceView focusPane:sender]; }
 
@@ -758,6 +1330,7 @@ typedef enum {
 }
 
 - (BOOL)isEngineThinking { return engineThinking; }
+- (BOOL)isRequestingHint { return requestingHint; }
 - (NSString *)transientBannerText {
     if ([checkpoint failed]) return [savedPGN isEqual:[game exportPGN]] ?
         @"PGN saved. Recovery unavailable." : @"Recovery failed. Save a PGN copy.";
@@ -843,12 +1416,44 @@ typedef enum {
 
 // ---- Computer Engine Scheduling ----
 
+- (void)stopPonderingProgress {
+    [ponderingTimer invalidate];
+    [ponderingTimer release];
+    ponderingTimer = nil;
+    if (ponderingProgressVisible) {
+        ponderingProgressVisible = NO;
+        [(LCContentView *)surfaceView syncPonderingProgress];
+    }
+}
+
+- (void)revealPonderingProgress:(NSTimer *)timer {
+    [ponderingTimer invalidate];
+    [ponderingTimer release];
+    ponderingTimer = nil;
+    if (!engineThinking || closing) return;
+    ponderingProgressVisible = YES;
+    [(LCContentView *)surfaceView syncPonderingProgress];
+}
+
+- (void)schedulePonderingProgress {
+    [ponderingTimer invalidate];
+    [ponderingTimer release];
+    ponderingTimer = [[NSTimer scheduledTimerWithTimeInterval:LMTimeActivityDelay / 1000.0
+                                                       target:self
+                                                     selector:@selector(revealPonderingProgress:)
+                                                     userInfo:nil
+                                                      repeats:NO] retain];
+    [[NSRunLoop currentRunLoop] addTimer:ponderingTimer forMode:NSEventTrackingRunLoopMode];
+    [[NSRunLoop currentRunLoop] addTimer:ponderingTimer forMode:NSModalPanelRunLoopMode];
+}
+
 - (void)cancelPendingEngine {
     [uciEngine cancelSearch];
     [worker cancel];
     [worker release]; worker = nil;
     engineThinking = requestingHint = NO;
     pendingEngineTag = 0;
+    [self stopPonderingProgress];
 }
 
 - (void)runFallback:(NSDictionary *)request {
@@ -877,6 +1482,7 @@ typedef enum {
     [self cancelPendingEngine];
     engineThinking = YES;
     requestingHint = hint;
+    [self schedulePonderingProgress];
     [self showBanner:nil];
     [self refreshUI];
     if ([uciEngine isAvailable]) pendingEngineTag = [uciEngine requestMoveForInitialFEN:[game initialFEN]
@@ -902,6 +1508,7 @@ typedef enum {
     if (!legal && !builtin) { [self startFallback]; return; }
     BOOL hint = requestingHint;
     engineThinking = requestingHint = NO;
+    [self stopPonderingProgress];
     if (!legal) { [self refreshUI]; [self showError:@"Could not find a move"]; return; }
     if (hint) {
         [self refreshUI];
@@ -1003,14 +1610,24 @@ typedef enum {
     [boardView resetFocus];
     [self maybeTriggerComputerMove];
 }
-- (void)newGame:(id)sender { [self newMode:gameMode]; }
-- (void)newComputerGame:(id)sender { [self newMode:LCGameModeComputer]; }
-- (void)newTwoPlayerGame:(id)sender { [self newMode:LCGameModeTwoPlayer]; }
+- (void)newGame:(id)sender {
+    [(LCContentView *)surfaceView acknowledgeCommand:New from:sender];
+    [self newMode:gameMode];
+}
+- (void)newComputerGame:(id)sender {
+    [(LCContentView *)surfaceView acknowledgeCommand:New from:sender];
+    [self newMode:LCGameModeComputer];
+}
+- (void)newTwoPlayerGame:(id)sender {
+    [(LCContentView *)surfaceView acknowledgeCommand:New from:sender];
+    [self newMode:LCGameModeTwoPlayer];
+}
 
 - (void)setGameMode:(LCGameMode)mode {
     if (gameMode == mode) return;
     [self cancelPendingEngine];
     gameMode = mode;
+    [(LCContentView *)surfaceView setComputerExpanded:(mode == LCGameModeComputer) animated:started];
     [self syncPlayerNames];
     [self showBanner:nil];
     [self refreshUI];
@@ -1042,6 +1659,7 @@ typedef enum {
 
 - (void)undoMove:(id)sender {
     if (![self canUndo]) return;
+    [(LCContentView *)surfaceView acknowledgeCommand:Undo from:sender];
     [self cancelPendingEngine];
     BOOL pair = gameMode==LCGameModeComputer && ![game hasDeclaredResult] && [game sideToMove]==humanColor;
     [game undoMove];
@@ -1053,6 +1671,7 @@ typedef enum {
 }
 - (void)redoMove:(id)sender {
     if (![self canRedo]) return;
+    [(LCContentView *)surfaceView acknowledgeCommand:Redo from:sender];
     [self cancelPendingEngine];
     [game redoMove];
     if (gameMode==LCGameModeComputer && [game canRedo] && [game sideToMove]!=humanColor) [game redoMove];
@@ -1061,10 +1680,14 @@ typedef enum {
     [self maybeTriggerComputerMove];
 }
 - (void)requestHint:(id)sender {
-    if ([self canRequestHint]) [self beginSearch:YES];
+    if ([self canRequestHint]) {
+        [(LCContentView *)surfaceView acknowledgeCommand:Hint from:sender];
+        [self beginSearch:YES];
+    }
 }
 
 - (void)flipBoard:(id)sender {
+    [(LCContentView *)surfaceView acknowledgeCommand:Flip from:sender];
     [boardView setFlippedBoard:![boardView isFlippedBoard]];
     [self refreshUI];
 }
@@ -1085,6 +1708,7 @@ typedef enum {
 
 - (void)resignGame:(id)sender {
     if (![self canEndGame]) return;
+    [(LCContentView *)surfaceView acknowledgeCommand:Resign from:sender];
     [self showBanner:nil];
     [self cancelPendingEngine];
     LCColor loser = (gameMode == LCGameModeComputer) ? humanColor : [game sideToMove];
@@ -1117,6 +1741,7 @@ typedef enum {
 }
 
 - (void)returnToLive:(id)sender {
+    [(LCContentView *)surfaceView acknowledgeCommand:Live from:sender];
     if (requestingHint) [self cancelPendingEngine];
     [failure release]; failure = nil;
     viewingPly = -1;
@@ -1126,10 +1751,19 @@ typedef enum {
     [self maybeTriggerComputerMove];
 }
 
-- (void)stepHistoryFirst:(id)sender { [self inspectPly:0]; }
-- (void)stepHistoryPrev:(id)sender  { [self inspectPly:[self activeHighlightPly] - 1]; }
-- (void)stepHistoryNext:(id)sender  { [self inspectPly:[self activeHighlightPly] + 1]; }
-- (void)stepHistoryLast:(id)sender  { [self returnToLive:sender]; }
+- (void)stepHistoryFirst:(id)sender {
+    [(LCContentView *)surfaceView acknowledgeCommand:First from:sender];
+    [self inspectPly:0];
+}
+- (void)stepHistoryPrev:(id)sender {
+    [(LCContentView *)surfaceView acknowledgeCommand:Previous from:sender];
+    [self inspectPly:[self activeHighlightPly] - 1];
+}
+- (void)stepHistoryNext:(id)sender {
+    [(LCContentView *)surfaceView acknowledgeCommand:Next from:sender];
+    [self inspectPly:[self activeHighlightPly] + 1];
+}
+- (void)stepHistoryLast:(id)sender { [self returnToLive:sender]; }
 
 // ---- Save / Load / FEN Clipboard ----
 
@@ -1193,6 +1827,7 @@ typedef enum {
 }
 
 - (void)saveGamePanel:(id)sender {
+    [(LCContentView *)surfaceView acknowledgeCommand:Save from:sender];
     NSSavePanel *panel = [NSSavePanel savePanel];
     [panel setTitle:@"Save Chess Game"];
     [panel setAllowedFileTypes:[NSArray arrayWithObjects:@"pgn", @"fen", nil]];
@@ -1207,6 +1842,7 @@ typedef enum {
 }
 
 - (void)openGamePanel:(id)sender {
+    [(LCContentView *)surfaceView acknowledgeCommand:Open from:sender];
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setTitle:@"Open Chess Game (PGN or FEN)"];
     [panel setCanChooseFiles:YES];
@@ -1225,6 +1861,7 @@ typedef enum {
 }
 
 - (void)copyFEN:(id)sender {
+    [(LCContentView *)surfaceView acknowledgeCommand:Copy from:sender];
     NSString *fen = [LCChessGame fenForPosition:[self displayedPosition]];
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     [pb declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];

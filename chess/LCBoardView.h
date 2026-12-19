@@ -39,10 +39,18 @@ typedef enum {
 
     NSArray *squareIDs, *promotionIDs;
     int focusSquare, pressedSquare, pressedPromotion;
-    LMMotion travel;
+    LMSpring travelX, travelY;
+    LMSpring selectionLift;
+    LMSpring legalFade;
+    LMSpring checkGlow, checkPulse;
+    LMSpring promoReveal;
     NSTimeInterval requested;
+    BOOL suppressNextTravel;
     int selectedSquare;
+    int liftedSquare;
     NSMutableArray *legalTargets;
+    NSMutableArray *fadingLegalTargets;
+    int fadingOriginSquare;
     int lastMoveFrom;
     int lastMoveTo;
     int checkSquare;
@@ -101,5 +109,16 @@ typedef enum {
 - (NSRect)boardRect;
 - (NSRect)rectForSquare:(int)sq;
 - (int)squareAtPoint:(NSPoint)pt;
+
+// State & spatial spring inspection hooks
+- (int)selectedSquare;
+- (int)focusedSquare;
+- (BOOL)isAnimatingMove;
+- (BOOL)isAnimatingSelection;
+- (BOOL)isAnimatingLegalMoves;
+- (BOOL)isAnimatingCheckPulse;
+- (double)selectionLiftValue;
+- (double)legalMovesAlpha;
+- (double)checkPulseValue;
 
 @end

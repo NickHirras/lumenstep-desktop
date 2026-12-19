@@ -36,7 +36,7 @@ podman run --rm \
             $(gnustep-config --base-libs)
         gcc $(gnustep-config --objc-flags) -std=gnu11 -O2 -Wall -Ichess -Ikit \
             -o build/chess/chess-window-tests chess/tests/test_window.m \
-            chess/LC{BoardView,ChessEngine,PieceArt,UCIEngine,Window}.m $(gnustep-config --gui-libs)
+            chess/LC{BoardView,ChessEngine,PieceArt,UCIEngine,Window}.m $(gnustep-config --gui-libs) -lm
         rm -f build/chess/chess-{unit,window}-tests.d
         ./build/chess/chess-unit-tests | tee build/chess/test-out/unit.log
     '

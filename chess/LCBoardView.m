@@ -84,6 +84,7 @@ NSString *LCPieceName(int8_t piece) {
 
 @interface LCBoardView (Private)
 - (void)publishPromotion;
+- (void)square:(int)sq toCol:(int *)outCol row:(int *)outRow;
 @end
 
 @implementation LCBoardView
@@ -112,9 +113,29 @@ NSString *LCPieceName(int8_t piece) {
 }
 
 - (void)animateMove {
-    if (lastMoveFrom < 0 || lastMoveTo < 0) return;
-    travel.value = 1;
-    LMMotionStart(&travel, 0, LMMotionReorder, LMReducedMotion());
+    if (suppressNextTravel) {
+        suppressNextTravel = NO;
+        travelX = (LMSpring){0};
+        travelY = (LMSpring){0};
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    if (lastMoveFrom < 0 || lastMoveTo < 0 || LMReducedMotion()) {
+        travelX = (LMSpring){0};
+        travelY = (LMSpring){0};
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    int fromCol = 0, fromRow = 0, toCol = 0, toRow = 0;
+    [self square:lastMoveFrom toCol:&fromCol row:&fromRow];
+    [self square:lastMoveTo toCol:&toCol row:&toRow];
+    NSTimeInterval now = LMMotionNow();
+    double dx = (double)(fromCol - toCol);
+    double dy = (double)(fromRow - toRow);
+    travelX = (LMSpring){.value = dx, .destination = dx};
+    travelY = (LMSpring){.value = dy, .destination = dy};
+    LMSpringTargetSpatial(&travelX, 0.0, now, LMSpringSpatialDefault, 0.002, NO);
+    LMSpringTargetSpatial(&travelY, 0.0, now, LMSpringSpatialDefault, 0.002, NO);
     [self setNeedsDisplay:YES];
 }
 
@@ -154,6 +175,8 @@ NSString *LCPieceName(int8_t piece) {
     interactionEnabled = YES;
     boardTheme = LCBoardThemeSlate;
     selectedSquare = -1;
+    liftedSquare = -1;
+    fadingOriginSquare = -1;
     lastMoveFrom = -1;
     lastMoveTo = -1;
     checkSquare = -1;
@@ -165,6 +188,7 @@ NSString *LCPieceName(int8_t piece) {
     promoToSq = -1;
     promoHoverIdx = -1;
     legalTargets = [[NSMutableArray alloc] init];
+    fadingLegalTargets = [[NSMutableArray alloc] init];
     return self;
 }
 
@@ -172,6 +196,7 @@ NSString *LCPieceName(int8_t piece) {
     [squareIDs release];
     [promotionIDs release];
     [legalTargets release];
+    [fadingLegalTargets release];
     [super dealloc];
 }
 
@@ -179,17 +204,42 @@ NSString *LCPieceName(int8_t piece) {
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 
+- (int)selectedSquare { return selectedSquare; }
+- (int)focusedSquare { return focusSquare; }
+- (BOOL)isAnimatingMove { return travelX.end != 0 || travelY.end != 0; }
+- (BOOL)isAnimatingSelection { return selectionLift.end != 0; }
+- (BOOL)isAnimatingLegalMoves { return legalFade.end != 0; }
+- (BOOL)isAnimatingCheckPulse { return checkPulse.end != 0; }
+- (double)selectionLiftValue { return selectionLift.value; }
+- (double)legalMovesAlpha { return showLegalMoves ? MAX(0.0, MIN(1.0, legalFade.value)) : 0.0; }
+- (double)checkPulseValue { return checkPulse.value; }
+
 - (void)setPosition:(LCPosition)pos
        lastMoveFrom:(int)lmFrom
          lastMoveTo:(int)lmTo
         checkSquare:(int)chkSq {
-    if (memcmp(&displayedPosition, &pos, sizeof(pos)) == 0 &&
-        lmFrom == lastMoveFrom && lmTo == lastMoveTo && chkSq == checkSquare) return;
-    travel = (LMMotion){0};
+    BOOL posChanged = (memcmp(&displayedPosition, &pos, sizeof(pos)) != 0);
+    if (!posChanged && lmFrom == lastMoveFrom && lmTo == lastMoveTo && chkSq == checkSquare) return;
+    BOOL newlyChecked = (chkSq >= 0 && (chkSq != checkSquare || posChanged));
+    travelX = (LMSpring){0};
+    travelY = (LMSpring){0};
+    selectionLift = (LMSpring){0};
+    liftedSquare = -1;
+    legalFade = (LMSpring){0};
+    [fadingLegalTargets removeAllObjects];
+    fadingOriginSquare = -1;
     displayedPosition = pos;
     lastMoveFrom = lmFrom;
     lastMoveTo = lmTo;
     checkSquare = chkSq;
+    NSTimeInterval now = LMMotionNow();
+    BOOL reduced = LMReducedMotion();
+    LMSpringTargetSpec(&checkGlow, chkSq >= 0 ? 1.0 : 0.0, now, LMSpringEffectsFast, reduced);
+    if (newlyChecked) {
+        LMSpringImpulse(&checkPulse, 14.0, now, reduced);
+    } else if (chkSq < 0) {
+        checkPulse = (LMSpring){0};
+    }
     [self clearSelection];
     [self cancelPromotion];
     [self clearHint];
@@ -197,9 +247,18 @@ NSString *LCPieceName(int8_t piece) {
 }
 
 - (void)clearSelection {
+    NSTimeInterval now = LMMotionNow();
+    BOOL reduced = LMReducedMotion();
     pressedSquare = pressedPromotion = -1;
     selectedSquare = -1;
     [legalTargets removeAllObjects];
+    LMSpringTargetSpatial(&selectionLift, 0.0, now, LMSpringSpatialFast, 0.002, reduced);
+    if (reduced) liftedSquare = -1;
+    LMSpringTargetSpec(&legalFade, 0.0, now, LMSpringEffectsFast, reduced);
+    if (reduced) {
+        [fadingLegalTargets removeAllObjects];
+        fadingOriginSquare = -1;
+    }
     dragging = NO;
     dragMoved = NO;
     dragFromSquare = -1;
@@ -224,6 +283,7 @@ NSString *LCPieceName(int8_t piece) {
 - (void)cancelPromotion {
     if (promotionPending) {
         promotionPending = NO;
+        promoReveal = (LMSpring){0};
         focusSquare = promoFromSq;
         promoFromSq = -1;
         promoToSq = -1;
@@ -239,7 +299,8 @@ NSString *LCPieceName(int8_t piece) {
 - (void)setFlippedBoard:(BOOL)f {
     if (flipped != f) {
         flipped = f;
-        travel = (LMMotion){0};
+        travelX = (LMSpring){0};
+        travelY = (LMSpring){0};
         dragging = dragMoved = NO;
         pressedSquare = pressedPromotion = -1;
         [self publishSquares];
@@ -355,9 +416,13 @@ NSString *LCPieceName(int8_t piece) {
     return NO;
 }
 
+- (BOOL)enPassantFrom:(int)originSq to:(int)square {
+    return originSq >= 0 && displayedPosition.epSquare == square &&
+        LCPieceTypeOf(displayedPosition.board[originSq]) == LCPiecePawn;
+}
+
 - (BOOL)enPassant:(int)square {
-    return selectedSquare >= 0 && displayedPosition.epSquare == square &&
-        LCPieceTypeOf(displayedPosition.board[selectedSquare]) == LCPiecePawn;
+    return [self enPassantFrom:selectedSquare to:square];
 }
 
 - (int)promotionSlot:(int)i {
@@ -415,11 +480,44 @@ NSString *LCPieceName(int8_t piece) {
 - (void)drawRect:(NSRect)dirtyRect {
     NSRect br = [self boardRect];
     CGFloat sqS = NSWidth(br) / 8.0;
-    LCBoardPalette pal = paletteForTheme(boardTheme, LMIsDark());
+    LMPalette uiPal = LMPaletteCurrent();
+    LCBoardPalette pal = paletteForTheme(boardTheme, uiPal.dark);
+    NSTimeInterval now = LMMotionNow();
+    BOOL reduced = LMReducedMotion();
+    BOOL moving = NO;
 
-    // Subtle board frame & drop shadow
-    NSRect shadowR = NSOffsetRect(NSInsetRect(br, -5.0, -5.0), 0.0, 2.0);
-    [lcAlpha(0x182338, 0.10) setFill];
+    if (reduced) {
+        travelX = (LMSpring){0};
+        travelY = (LMSpring){0};
+        LMSpringTargetSpatial(&selectionLift, selectedSquare >= 0 ? 1.0 : 0.0, now, LMSpringSpatialFast, 0.002, YES);
+        if (selectedSquare < 0) liftedSquare = -1;
+        LMSpringTargetSpec(&legalFade, (showLegalMoves && selectedSquare >= 0 && [legalTargets count] > 0) ? 1.0 : 0.0,
+                           now, LMSpringEffectsFast, YES);
+        if (selectedSquare < 0) {
+            [fadingLegalTargets removeAllObjects];
+            fadingOriginSquare = -1;
+        }
+        LMSpringTargetSpec(&checkGlow, checkSquare >= 0 ? 1.0 : 0.0, now, LMSpringEffectsFast, YES);
+        checkPulse = (LMSpring){0};
+        if (promotionPending) LMSpringTargetSpatial(&promoReveal, 1.0, now, LMSpringSpatialFast, 0.003, YES);
+    } else {
+        moving |= LMSpringAdvance(&travelX, now);
+        moving |= LMSpringAdvance(&travelY, now);
+        moving |= LMSpringAdvance(&selectionLift, now);
+        if (!selectionLift.end && selectedSquare < 0) liftedSquare = -1;
+        moving |= LMSpringAdvance(&legalFade, now);
+        if (!legalFade.end && selectedSquare < 0) {
+            [fadingLegalTargets removeAllObjects];
+            fadingOriginSquare = -1;
+        }
+        moving |= LMSpringAdvance(&checkGlow, now);
+        moving |= LMSpringAdvance(&checkPulse, now);
+        if (promotionPending) moving |= LMSpringAdvance(&promoReveal, now);
+    }
+
+    // Subtle board frame & drop shadow harmonized with Light/Dark surfaces
+    NSRect shadowR = NSOffsetRect(NSInsetRect(br, -5.0, -5.0), 0.0, 2.5);
+    [lcAlpha(0x0b1220, uiPal.dark ? 0.34 : 0.12) setFill];
     [[NSBezierPath bezierPathWithRoundedRect:shadowR xRadius:11.0 yRadius:11.0] fill];
 
     NSRect frameR = NSInsetRect(br, -5.0, -5.0);
@@ -427,13 +525,17 @@ NSString *LCPieceName(int8_t piece) {
     [[NSBezierPath bezierPathWithRoundedRect:frameR xRadius:10.0 yRadius:10.0] fill];
     NSBezierPath *frameStroke = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(frameR, 0.5, 0.5)
                                                                 xRadius:9.5 yRadius:9.5];
-    [lcAlpha(pal.frameInner, 0.55) setStroke];
+    [lcAlpha(uiPal.dark ? uiPal.border : pal.frameInner, uiPal.dark ? 0.80 : 0.55) setStroke];
     [frameStroke setLineWidth:1.0];
     [frameStroke stroke];
 
     // Clip squares inside gently rounded board corners
     [NSGraphicsContext saveGraphicsState];
     [[NSBezierPath bezierPathWithRoundedRect:br xRadius:6.0 yRadius:6.0] addClip];
+
+    double selAmt = MAX(0.0, MIN(1.0, selectionLift.value));
+    double chkAmt = MAX(0.0, MIN(1.0, checkGlow.value));
+    double chkImpulse = MAX(0.0, checkPulse.value);
 
     // Draw 64 squares
     for (int rank = 0; rank < 8; rank++) {
@@ -455,35 +557,41 @@ NSString *LCPieceName(int8_t piece) {
                 NSRectFill(r);
             }
 
-            // Selected square accent
-            if (sq == selectedSquare) {
-                [lcAlpha(LMPaletteCurrent().accentFill, 0.34) setFill];
+            // Selected square accent with squircle corner morph
+            if ((sq == selectedSquare || (sq == liftedSquare && selectedSquare < 0)) && selAmt > 0.01) {
+                [lcAlpha(uiPal.accentFill, 0.32 * selAmt) setFill];
                 NSRectFill(r);
-                NSBezierPath *selBox = [NSBezierPath bezierPathWithRect:NSInsetRect(r, 1.5, 1.5)];
-                [lcAlpha(LMPaletteCurrent().accentFill, 0.85) setStroke];
-                [selBox setLineWidth:2.5];
+                CGFloat selRad = LMInterpolateRadius(1.5, MIN(7.0, sqS * 0.14), selAmt);
+                NSBezierPath *selBox = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 1.5, 1.5)
+                                                                       xRadius:selRad
+                                                                       yRadius:selRad];
+                [lcAlpha(uiPal.accentFill, 0.88 * selAmt) setStroke];
+                [selBox setLineWidth:2.4];
                 [selBox stroke];
             }
 
             // Drag hover highlight on legal target
             if (dragging && sq == hoverSquare && [self isSquareLegalTarget:sq]) {
-                [lcAlpha(LMPaletteCurrent().accentFill, 0.28) setFill];
+                [lcAlpha(uiPal.accentFill, 0.30) setFill];
                 NSRectFill(r);
-                NSBezierPath *hovBox = [NSBezierPath bezierPathWithRect:NSInsetRect(r, 2.0, 2.0)];
-                [lcAlpha(0xffffff, 0.80) setStroke];
+                NSBezierPath *hovBox = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 2.0, 2.0)
+                                                                       xRadius:MIN(6.0, sqS * 0.12)
+                                                                       yRadius:MIN(6.0, sqS * 0.12)];
+                [lcAlpha(0xffffff, 0.84) setStroke];
                 [hovBox setLineWidth:2.5];
                 [hovBox stroke];
             }
 
-            // King in check vivid crimson glow
-            if (sq == checkSquare) {
-                NSRect inner = NSInsetRect(r, 2.0, 2.0);
-                [lcAlpha(0xe02840, 0.34) setFill];
+            // King in check vivid crimson glow + analytical check-impulse pulse
+            if (sq == checkSquare && chkAmt > 0.01) {
+                CGFloat pulseInset = MAX(0.8, 2.2 - chkImpulse * 3.2);
+                NSRect inner = NSInsetRect(r, pulseInset, pulseInset);
+                [lcAlpha(0xe02840, MIN(0.60, (0.34 + 0.45 * chkImpulse) * chkAmt)) setFill];
                 [[NSBezierPath bezierPathWithRoundedRect:inner xRadius:sqS * 0.22 yRadius:sqS * 0.22] fill];
-                NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 2.5, 2.5)
+                NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, pulseInset + 0.5, pulseInset + 0.5)
                                                                      xRadius:sqS * 0.20 yRadius:sqS * 0.20];
-                [lcAlpha(0xc91d35, 0.88) setStroke];
-                [ring setLineWidth:2.6];
+                [lcAlpha(0xc91d35, MIN(1.0, (0.86 + 0.30 * chkImpulse) * chkAmt)) setStroke];
+                [ring setLineWidth:2.5 + 3.0 * chkImpulse];
                 [ring stroke];
             }
 
@@ -510,14 +618,57 @@ NSString *LCPieceName(int8_t piece) {
         }
     }
 
-    if (travel.duration && LMReducedMotion()) travel = (LMMotion){0};
-    if (LMMotionTick(&travel)) LMRequestFrame(self, &requested);
-    // Draw the traveling piece last so it stays above the other pieces.
+    // Subtle legal-move destination dot/ring with LMSpringEffectsFast fade
+    double fade = showLegalMoves ? MAX(0.0, MIN(1.0, legalFade.value)) : 0.0;
+    NSArray *targetsToDraw = [legalTargets count] > 0 ? legalTargets : fadingLegalTargets;
+    int originSq = selectedSquare >= 0 ? selectedSquare : fadingOriginSquare;
+    if (fade > 0.005 && [targetsToDraw count] > 0) {
+        for (NSNumber *num in targetsToDraw) {
+            int tsq = [num intValue];
+            if (tsq < 0 || tsq > 63) continue;
+            NSRect tr = [self rectForSquare:tsq];
+            BOOL isLightSq = ((LCSquareFile(tsq) + LCSquareRank(tsq)) & 1) == 1;
+            int8_t occ = displayedPosition.board[tsq];
+            if (occ || [self enPassantFrom:originSq to:tsq]) {
+                NSRect ringRect = NSInsetRect(tr, sqS * 0.075, sqS * 0.075);
+                if (!isLightSq) {
+                    NSBezierPath *halo = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(ringRect, -1.0, -1.0)];
+                    [lcAlpha(0xffffff, 0.22 * fade) setStroke];
+                    [halo setLineWidth:1.2];
+                    [halo stroke];
+                }
+                NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:ringRect];
+                [lcAlpha(0x0f172a, (isLightSq ? 0.44 : 0.56) * fade) setStroke];
+                [ring setLineWidth:MAX(3.0, sqS * 0.072)];
+                [ring stroke];
+            } else {
+                CGFloat d = sqS * 0.25;
+                NSRect dotR = NSMakeRect(NSMidX(tr) - d * 0.5, NSMidY(tr) - d * 0.5, d, d);
+                [lcAlpha(0x0f172a, (isLightSq ? 0.36 : 0.48) * fade) setFill];
+                [[NSBezierPath bezierPathWithOvalInRect:dotR] fill];
+                if (!isLightSq) {
+                    NSBezierPath *rim = [NSBezierPath bezierPathWithOvalInRect:dotR];
+                    [lcAlpha(0xffffff, 0.24 * fade) setStroke];
+                    [rim setLineWidth:1.0];
+                    [rim stroke];
+                }
+            }
+        }
+    }
+
+    BOOL hasTravel = (travelX.end != 0 || travelY.end != 0 ||
+                      fabs(travelX.value) > 0.001 || fabs(travelY.value) > 0.001);
+    BOOL hasLiftedPiece = (liftedSquare >= 0 && liftedSquare < 64 &&
+                           displayedPosition.board[liftedSquare] != 0 &&
+                           fabs(selectionLift.value) > 0.002 &&
+                           !(dragging && dragMoved && liftedSquare == dragFromSquare) &&
+                           !(hasTravel && liftedSquare == lastMoveTo));
+
+    // Draw stationary pieces first, then lifted selected piece, then traveling piece
     for (int sq = 0; sq < 64; sq++) {
         int8_t p = displayedPosition.board[sq];
-        if (p == 0 || (travel.value && sq == lastMoveTo)) continue;
+        if (p == 0 || (hasTravel && sq == lastMoveTo) || (hasLiftedPiece && sq == liftedSquare)) continue;
         if (dragging && dragMoved && sq == dragFromSquare) {
-            // Draw faint ghost on origin square
             NSRect r = NSInsetRect([self rectForSquare:sq], sqS * 0.05, sqS * 0.05);
             LCDrawChessPiece(LCPieceTypeOf(p), LCPieceColorOf(p), r, NO, 0.26);
             continue;
@@ -526,33 +677,33 @@ NSString *LCPieceName(int8_t piece) {
         LCDrawChessPiece(LCPieceTypeOf(p), LCPieceColorOf(p), r, YES, 1.0);
     }
 
-    if (travel.value) {
-        NSRect from = [self rectForSquare:lastMoveFrom], to = [self rectForSquare:lastMoveTo];
-        NSRect piece = NSOffsetRect(to, (NSMinX(from)-NSMinX(to))*travel.value,
-                                        (NSMinY(from)-NSMinY(to))*travel.value);
-        int8_t p = displayedPosition.board[lastMoveTo];
-        LCDrawChessPiece(LCPieceTypeOf(p), LCPieceColorOf(p), NSInsetRect(piece,sqS*.05,sqS*.05), YES, 1);
+    if (hasLiftedPiece) {
+        int8_t p = displayedPosition.board[liftedSquare];
+        double lift = selectionLift.value;
+        NSRect sqR = [self rectForSquare:liftedSquare];
+        CGFloat shadowAlpha = 0.16 * MAX(0.0, MIN(1.2, lift));
+        if (shadowAlpha > 0.005) {
+            NSRect dropOval = NSMakeRect(NSMidX(sqR) - sqS * 0.28, NSMaxY(sqR) - sqS * 0.20,
+                                         sqS * 0.56, sqS * 0.12);
+            [lcAlpha(0x0b1220, shadowAlpha) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:dropOval] fill];
+        }
+        NSRect baseR = NSInsetRect(sqR, sqS * 0.05, sqS * 0.05);
+        CGFloat scale = 1.0 + 0.065 * lift;
+        CGFloat pw = NSWidth(baseR) * scale, ph = NSHeight(baseR) * scale;
+        NSRect liftedR = NSMakeRect(NSMidX(baseR) - pw * 0.5,
+                                    NSMidY(baseR) - ph * 0.5 - sqS * 0.035 * lift,
+                                    pw, ph);
+        LCDrawChessPiece(LCPieceTypeOf(p), LCPieceColorOf(p), liftedR, YES, 1.0);
     }
 
-    // Legal move indicators
-    if (showLegalMoves && selectedSquare >= 0 && [legalTargets count] > 0) {
-        for (NSNumber *num in legalTargets) {
-            int tsq = [num intValue];
-            NSRect tr = [self rectForSquare:tsq];
-            int8_t occ = displayedPosition.board[tsq];
-            if (occ || [self enPassant:tsq]) {
-                // Capture ring around enemy piece
-                NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(tr, sqS * 0.07, sqS * 0.07)];
-                [lcAlpha(0x101929, 0.89) setStroke];
-                [ring setLineWidth:MAX(3.5, sqS * 0.075)];
-                [ring stroke];
-            } else {
-                // Soft dot in center of empty square
-                CGFloat d = sqS * 0.28;
-                NSRect dotR = NSMakeRect(NSMidX(tr) - d * 0.5, NSMidY(tr) - d * 0.5, d, d);
-                [lcAlpha(0x101929, 0.85) setFill];
-                [[NSBezierPath bezierPathWithOvalInRect:dotR] fill];
-            }
+    if (hasTravel && lastMoveTo >= 0 && lastMoveTo < 64) {
+        NSRect to = [self rectForSquare:lastMoveTo];
+        NSRect piece = NSOffsetRect(to, travelX.value * sqS, travelY.value * sqS);
+        int8_t p = displayedPosition.board[lastMoveTo];
+        if (p != 0) {
+            LCDrawChessPiece(LCPieceTypeOf(p), LCPieceColorOf(p),
+                             NSInsetRect(piece, sqS * 0.05, sqS * 0.05), YES, 1.0);
         }
     }
 
@@ -561,38 +712,49 @@ NSString *LCPieceName(int8_t piece) {
         [self drawHintArrowInBoardRect:br];
     }
 
-    // Promotion picker overlay
+    // Promotion picker overlay with semantic Light/Dark palette
     if (promotionPending) {
-        // Subtle dim scrim over the board
-        [lcAlpha(0x111827, 0.32) setFill];
+        CGFloat scrimAlpha = uiPal.dark ? LMOpacityScrimDark : LMOpacityScrimLight;
+        [lcAlpha(0x0b1220, scrimAlpha) setFill];
         NSRectFill(br);
 
         NSRect ov = [self promotionOverlayRect];
+        double reveal = reduced ? 1.0 : MAX(0.85, promoReveal.value);
+        NSRect cardR = ov;
+        if (fabs(reveal - 1.0) > 0.002) {
+            CGFloat cw = NSWidth(ov) * reveal, ch = NSHeight(ov) * reveal;
+            cardR = NSMakeRect(NSMidX(ov) - cw * 0.5, NSMidY(ov) - ch * 0.5, cw, ch);
+        }
         int col = 0, row = 0;
         [self square:promoToSq toCol:&col row:&row];
 
-        // Drop shadow & crisp white card
-        [lcAlpha(0x0b1220, 0.32) setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(NSInsetRect(ov, -3.0, -3.0), 0.0, 3.0)
-                                         xRadius:10.0 yRadius:10.0] fill];
-        [LMColorSurfaceBg() setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:ov xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
-        NSBezierPath *border = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(ov, 0.5, 0.5)
-                                                               xRadius:7.5 yRadius:7.5];
-        [LMColorAccentText() setStroke];
-        [border setLineWidth:2.0];
+        [lcAlpha(0x0b1220, uiPal.dark ? 0.45 : 0.28) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(NSInsetRect(cardR, -3.0, -3.0), 0.0, 3.0)
+                                         xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay] fill];
+        [LMRawColor(uiPal.controlBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:cardR xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+        NSBezierPath *border = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(cardR, 0.5, 0.5)
+                                                               xRadius:LMRadiusControl - 0.5
+                                                               yRadius:LMRadiusControl - 0.5];
+        [LMRawColor(uiPal.accentBorder) setStroke];
+        [border setLineWidth:1.75];
         [border stroke];
 
+        CGFloat cellS = NSHeight(cardR) / 4.0;
         for (int i = 0; i < 4; i++) {
             int slot = (row <= 3) ? i : (3 - i);
-            NSRect cell = NSMakeRect(NSMinX(ov), NSMinY(ov) + slot * sqS, sqS, sqS);
+            NSRect cell = NSMakeRect(NSMinX(cardR), NSMinY(cardR) + slot * cellS, NSWidth(cardR), cellS);
             if (i == promoHoverIdx) {
-                LMFill(NSInsetRect(cell, 3.0, 3.0), 0xe3edff, 6.0);
+                NSRect pill = NSInsetRect(cell, 3.0, 3.0);
+                [LMRawColor(uiPal.accentSoft) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
             }
             if (slot > 0) {
-                LMLine(NSMinX(cell) + 8.0, NSMinY(cell), NSMaxX(cell) - 8.0, NSMinY(cell), 0xe4eaf3, 1.0);
+                [LMRawColor(uiPal.border) setFill];
+                NSRectFill(NSMakeRect(NSMinX(cell) + 8.0, NSMinY(cell), MAX(0, NSWidth(cell) - 16.0), 1.0));
             }
-            LCDrawChessPiece(kPromoPieces[i], promoColor, NSInsetRect(cell, sqS * 0.08, sqS * 0.08), YES, 1.0);
+            CGFloat pieceInset = cellS * (i == pressedPromotion ? 0.11 : 0.08);
+            LCDrawChessPiece(kPromoPieces[i], promoColor, NSInsetRect(cell, pieceInset, pieceInset), YES, 1.0);
         }
     }
 
@@ -614,12 +776,14 @@ NSString *LCPieceName(int8_t piece) {
 
     // Dragged piece drawn lifted above everything
     if (dragging && dragMoved && dragPiece != 0) {
-        CGFloat dragSize = sqS * 1.06;
+        CGFloat dragSize = sqS * 1.08;
         NSRect dr = NSMakeRect(dragCurrentPoint.x - dragSize * 0.5,
                                dragCurrentPoint.y - dragSize * 0.5,
                                dragSize, dragSize);
-        LCDrawChessPiece(LCPieceTypeOf(dragPiece), LCPieceColorOf(dragPiece), dr, YES, 0.96);
+        LCDrawChessPiece(LCPieceTypeOf(dragPiece), LCPieceColorOf(dragPiece), dr, YES, 0.97);
     }
+
+    if (moving) LMRequestFrame(self, &requested);
 }
 
 // ============================================================================
@@ -635,6 +799,8 @@ NSString *LCPieceName(int8_t piece) {
         promoToSq = toSq;
         promoColor = LCPieceColorOf(displayedPosition.board[fromSq]);
         promoHoverIdx = 0;
+        promoReveal = (LMSpring){0};
+        LMSpringTargetSpatial(&promoReveal, 1.0, LMMotionNow(), LMSpringSpatialFast, 0.003, LMReducedMotion());
         [self publishPromotion];
         [self clearSelection];
         [delegate promotionChanged];
@@ -646,10 +812,22 @@ NSString *LCPieceName(int8_t piece) {
 }
 
 - (void)selectSquare:(int)sq {
+    NSTimeInterval now = LMMotionNow();
+    BOOL reduced = LMReducedMotion();
+    if (liftedSquare != sq) {
+        selectionLift = (LMSpring){0};
+        liftedSquare = sq;
+    }
     selectedSquare = sq;
+    LMSpringTargetSpatial(&selectionLift, 1.0, now, LMSpringSpatialFast, 0.002, reduced);
     [legalTargets removeAllObjects];
     NSArray *targets = [delegate boardView:self legalTargetsFromSquare:sq];
     if (targets) [legalTargets addObjectsFromArray:targets];
+    [fadingLegalTargets setArray:legalTargets];
+    fadingOriginSquare = sq;
+    legalFade = (LMSpring){.value = (reduced && [legalTargets count] > 0) ? 1.0 : 0.0,
+                           .destination = 0.0};
+    LMSpringTargetSpec(&legalFade, [legalTargets count] > 0 ? 1.0 : 0.0, now, LMSpringEffectsFast, reduced);
     [self setNeedsDisplay:YES];
 }
 
@@ -692,7 +870,8 @@ NSString *LCPieceName(int8_t piece) {
     int sq = [self squareAtPoint:pt];
     if (sq < 0) return;
     focusSquare = sq;
-    travel = (LMMotion){0};
+    travelX = (LMSpring){0};
+    travelY = (LMSpring){0};
     if (interactionEnabled) {
         if ([delegate boardView:self canSelectSquare:sq]) {
             if (sq == selectedSquare) pressedSquare = sq;
@@ -724,8 +903,11 @@ NSString *LCPieceName(int8_t piece) {
     if (promotionPending) {
         if (promo == [self promotionIndexAtPoint:pt]) [self promote:promo];
     } else if (dragged && [self isSquareLegalTarget:drop]) {
+        suppressNextTravel = YES;
         [self activateSquare:drop];
-        travel = (LMMotion){0};
+        suppressNextTravel = NO;
+        travelX = (LMSpring){0};
+        travelY = (LMSpring){0};
     } else if (!dragged && down == drop && down >= 0) {
         [self activateSquare:drop];
     }
