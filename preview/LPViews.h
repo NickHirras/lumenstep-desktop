@@ -272,11 +272,12 @@ typedef enum {
     NSOperation *operation;
     NSUInteger exportCompletedPages, exportTotalPages;
     BOOL exportProgressVisible;
-    LMCheckpoint *checkpoint;
+    LMCheckpoint *checkpoint, *sessionCheckpoint;
     NSUInteger queuedRevision;
     int draftLock;
     LPImageAdjustments originalAdjustment;
     BOOL closing, closeAll, saving, copyingImage, trackingAdjustment;
+    BOOL restoringSession, windowClosed, discardRecovery, discardTerminates;
     NSPoint searchOrigin;
     NSUInteger searchPage;
     BOOL continuousScroll;
@@ -373,6 +374,7 @@ typedef enum {
 - (void)zoomSteps:(CGFloat)steps at:(NSPoint)point;
 - (void)redoAction:(id)sender;
 - (BOOL)canLeave;
+- (BOOL)lumenPrepareSessionExit;
 - (void)activateTab:(LPPreviewTab *)tab;
 - (void)endAdjustment;
 - (void)beginAdjustment;

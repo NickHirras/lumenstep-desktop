@@ -1,11 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Native integration probe. The caller gives us a disposable state directory.
 #import "LPViews.h"
+#import "../kit/LumenForm.h"
 #include <assert.h>
+#include <sys/stat.h>
 
 @interface NSButton (LPTestAccessibility)
 - (BOOL)accessibilityPerformPress;
 @end
+
+@interface LMReview (LPTestAccessibility)
+- (NSString *)accessibilityLabel;
+@end
+
+static NSButton *findButtonNamed(NSView *root, NSString *title) {
+    if ([root isKindOfClass:[NSButton class]] && [[(NSButton *)root title] isEqual:title])
+        return (NSButton *)root;
+    for (NSView *sub in [root subviews]) {
+        NSButton *found = findButtonNamed(sub, title);
+        if (found) return found;
+    }
+    return nil;
+}
 
 static NSSearchField *findSearchField(NSView *root) {
     if ([root isKindOfClass:[NSSearchField class]]) return (NSSearchField *)root;
@@ -71,6 +87,7 @@ int main(void) {
     assert([owner startExport:out format:LPExportFormatPNG save:NO]);
     assert(![owner startExport:out format:LPExportFormatPNG save:NO]);
     assert(![owner canLeave]);
+    assert(![owner lumenPrepareSessionExit]);
     NSString *pending = @"/tmp/preview-fixtures/CoastalStudio.png";
     assert([owner openDocumentAtPath:pending] && [owner document]==doc);
     [[[[LMLifetime shared] activities] firstObject] stop:owner];
@@ -266,8 +283,86 @@ int main(void) {
 
     [owner closeTab:nil];
     assert([owner document]==doc);
-    fprintf(stderr,"Preview workflow checks passed (reducedMotion=%d)\n", (int)reduced);
+
+    // 7. Frictionless window close, explicit Ctrl+W tab close review, session exit & checkpoint failure
+    assert([owner openDocumentAtPath:pending]);
+    assert([[[owner document] filePath] isEqual:pending]);
+    [owner cycleTab:NO];
+    assert([owner document]==doc);
+    [owner rotateRight:nil];
+    assert([doc isDirty] && [doc displaySizeForPage:0].width == 4000);
+
+    // Explicit tab close (Ctrl+W) on a dirty tab MUST present the single-tab review sheet
+    [owner closeTab:nil];
+    assert([LMReview activeIn:win] != nil);
+    assert(![owner lumenPrepareSessionExit]);
+    // windowShouldClose: while a review sheet is open cancels the sheet and keeps the window open
+    assert(![owner windowShouldClose:win]);
+    assert([LMReview activeIn:win] == nil);
+
+    // Desktop session exit flushes dirty drafts silently without opening a modal
+    assert([owner lumenPrepareSessionExit]);
+    assert([LMReview activeIn:win] == nil);
+
+    // Unwritable state directory: checkpoint failure blocks window close / quit with "Close without saving?"
+    NSString *stateRoot = [[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_STATE_HOME"];
+    NSString *stateDir = [stateRoot stringByAppendingPathComponent:@"lumenstep/preview"];
+    assert(chmod([stateDir fileSystemRepresentation], 0500) == 0);
+    assert(![owner lumenPrepareSessionExit]);
+    assert([LMReview activeIn:win] == nil);
+    assert(![owner windowShouldClose:win]);
+    LMReview *failSheet = [LMReview activeIn:win];
+    assert(failSheet != nil && [[failSheet accessibilityLabel] isEqual:@"Close without saving?"]);
+    // Cancel via windowShouldClose: keeps Preview open
+    assert(![owner windowShouldClose:win]);
+    assert([LMReview activeIn:win] == nil);
+    // Quit path also surfaces checkpoint failure sheet
+    assert(![owner canLeave]);
+    failSheet = [LMReview activeIn:win];
+    assert(failSheet != nil && [[failSheet accessibilityLabel] isEqual:@"Close without saving?"]);
+    assert([LMReview cancelActiveIn:win]);
+    assert(chmod([stateDir fileSystemRepresentation], 0700) == 0);
+
+    // Silent window close with dirty edits flushes drafts + session.plist and returns YES with zero prompt
+    assert([owner windowShouldClose:win]);
+    assert([LMReview activeIn:win] == nil);
+    [win close];
     [owner release];
+    owner = nil;
+
+    // Reopen with NO file arguments: restores both tabs, active dirty tab and its rotation draft
+    LPWindowController *restored = [LPWindowController new];
+    [restored startApplication];
+    NSWindow *rwin = [[restored canvasView] window];
+    assert([[[restored document] filePath] isEqual:file]);
+    assert([[restored document] isDirty]);
+    assert([[restored document] displaySizeForPage:0].width == 4000);
+    // Second tab was also restored
+    [restored cycleTab:NO];
+    assert([[[restored document] filePath] isEqual:pending]);
+    assert(![[restored document] isDirty]);
+    // Explicitly closing the clean tab updates session.plist so it does not resurrect
+    [restored closeTab:nil];
+    assert([[[restored document] filePath] isEqual:file]);
+    NSString *sessionPath = [stateDir stringByAppendingPathComponent:@"session.plist"];
+    NSDictionary *sess = [NSPropertyListSerialization propertyListWithData:
+        [NSData dataWithContentsOfFile:sessionPath] options:0 format:NULL error:NULL];
+    assert([sess isKindOfClass:[NSDictionary class]] && [[sess objectForKey:@"tabs"] count] == 1);
+    assert([[[sess objectForKey:@"tabs"] firstObject] isEqual:file]);
+
+    // Verify clicking "Close Without Saving" on checkpoint failure allows closing
+    assert(chmod([stateDir fileSystemRepresentation], 0500) == 0);
+    assert(![restored windowShouldClose:rwin]);
+    failSheet = [LMReview activeIn:rwin];
+    assert(failSheet != nil && [[failSheet accessibilityLabel] isEqual:@"Close without saving?"]);
+    NSButton *closeAnyway = findButtonNamed(failSheet, @"Close Without Saving");
+    assert(closeAnyway != nil);
+    [closeAnyway performClick:nil];
+    assert(![rwin isVisible] && [restored canLeave]);
+    assert(chmod([stateDir fileSystemRepresentation], 0700) == 0);
+
+    fprintf(stderr,"Preview workflow checks passed (reducedMotion=%d)\n", (int)reduced);
+    [restored release];
     [pool drain];
     return 0;
 }

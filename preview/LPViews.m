@@ -2096,7 +2096,8 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     [self stopDisclosureTimer];
     [self cancelPDFSearch];
     [self cancelPageWarmup];
-    [self detachDraft];
+    [self detachAllDrafts];
+    [sessionCheckpoint release];
     [tabs release];
     [additionalFiles release];
     [pendingOpen release];
@@ -2115,9 +2116,11 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 }
 
 - (void)windowWillClose:(NSNotification *)note {
+    windowClosed = YES;
     [self stopDisclosureTimer];
     [self cancelPDFSearch];
     [self cancelPageWarmup];
+    [self detachAllDrafts];
 }
 
 - (void)parseLaunchArguments {
@@ -2280,6 +2283,8 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     pendingOpen = [NSMutableArray new];
     tabs = [NSMutableArray new];
     additionalFiles = [NSMutableArray new];
+    sessionCheckpoint = [[LMCheckpoint alloc] initWithPath:
+        [[self stateDirectory] stringByAppendingPathComponent:@"session.plist"] byteLimit:1024*1024];
     [self parseLaunchArguments];
     [self loadLumenTheme];
 
@@ -2500,15 +2505,18 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 
-    if ([startupDocumentPath length]) {
-        [self openDocumentAtPath:startupDocumentPath];
-        if ([startupSearchQuery length] && document && [document kind] == LPDocumentKindPDF) {
-            [searchField setStringValue:startupSearchQuery];
-            [self searchSubmitted:searchField];
+    if ([startupDocumentPath length] || [additionalFiles count]) {
+        if ([startupDocumentPath length]) {
+            [self openDocumentAtPath:startupDocumentPath];
+            if ([startupSearchQuery length] && document && [document kind] == LPDocumentKindPDF) {
+                [searchField setStringValue:startupSearchQuery];
+                [self searchSubmitted:searchField];
+            }
         }
+        for (NSString *path in additionalFiles) [self openDocumentAtPath:path];
+    } else {
+        [self restoreSession];
     }
-
-    for (NSString *path in additionalFiles) [self openDocumentAtPath:path];
     fprintf(stderr, "Preview ready: %s\n", document ? [[document fileName] UTF8String] : "(empty)");
     fflush(stderr);
 }

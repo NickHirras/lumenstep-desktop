@@ -1,6 +1,65 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // LPWindowController owns the file review, the current revision and the
 // worker's lifetime. The worker receives no views or mutable editor objects.
+- (NSString *)stateDirectory {
+    NSString *root = [[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_STATE_HOME"];
+    if (![root isAbsolutePath]) root = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state"];
+    return [root stringByAppendingPathComponent:@"lumenstep/preview"];
+}
+
+- (NSDictionary *)sessionSnapshot {
+    NSMutableArray *paths = [NSMutableArray array];
+    NSUInteger active = 0;
+    for (LPPreviewTab *tab in tabs) {
+        if ([tab->doc isEncrypted]) continue;
+        NSString *path = [tab->doc filePath];
+        if (![path isAbsolutePath]) continue;
+        if (tab == activeTab) active = [paths count];
+        [paths addObject:path];
+    }
+    if (![paths count]) return [NSDictionary dictionary];
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        @"1", @"format",
+        paths, @"tabs",
+        [NSNumber numberWithUnsignedInteger:active], @"active", nil];
+}
+
+- (void)enqueueSession {
+    if (!sessionCheckpoint || restoringSession) return;
+    [sessionCheckpoint enqueue:[self sessionSnapshot]];
+}
+
+- (BOOL)flushSession {
+    if (!sessionCheckpoint) return YES;
+    return [sessionCheckpoint flush:[self sessionSnapshot]];
+}
+
+- (void)restoreSession {
+    NSDictionary *saved = [sessionCheckpoint restore];
+    if (![saved isKindOfClass:[NSDictionary class]] ||
+        ![[saved objectForKey:@"format"] isEqual:@"1"] ||
+        ![[saved objectForKey:@"tabs"] isKindOfClass:[NSArray class]])
+        return;
+    NSArray *paths = [saved objectForKey:@"tabs"];
+    NSUInteger targetIndex = [[saved objectForKey:@"active"] unsignedIntegerValue];
+    LPPreviewTab *targetTab = nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    restoringSession = YES;
+    NSUInteger i = 0;
+    for (id entry in paths) {
+        if ([entry isKindOfClass:[NSString class]] && [entry isAbsolutePath] &&
+            [fm fileExistsAtPath:entry]) {
+            if ([self openDocumentAtPath:entry] && i == targetIndex)
+                targetTab = activeTab;
+        }
+        i++;
+    }
+    restoringSession = NO;
+    if (targetTab && targetTab != activeTab) [self activateTab:targetTab];
+    if ([tabs count]) [self enqueueSession];
+    else [sessionCheckpoint clear];
+}
+
 - (void)checkpointFinished:(NSNotification *)note {
     if ([note object]==checkpoint && [checkpoint failed])
         [self setStatusBanner:@"Draft could not be saved. Save a copy before closing." isError:YES];
@@ -14,11 +73,18 @@
     queuedRevision = 0;
 }
 
+- (void)detachAllDrafts {
+    [self detachDraft];
+    for (LPPreviewTab *tab in tabs) {
+        if (tab->lock >= 0) { close(tab->lock); tab->lock = -1; }
+        [tab->writer release];
+        tab->writer = nil;
+    }
+}
+
 - (void)attachDraft {
     if ([document isEncrypted]) return;
-    NSString *root = [[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_STATE_HOME"];
-    if (![root isAbsolutePath]) root = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state"];
-    NSString *dir = [root stringByAppendingPathComponent:@"lumenstep/preview"];
+    NSString *dir = [self stateDirectory];
     NSString *path = [dir stringByAppendingPathComponent:[document draftName]];
     NSDictionary *attrs = [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700] forKey:NSFilePosixPermissions];
     if ([[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:attrs error:NULL])
@@ -54,12 +120,60 @@
 - (void)windowDidResignKey:(NSNotification *)note {
     if (checkpoint && [document isDirty] && !trackingAdjustment && ![checkpoint flush:[document draft]])
         [self setStatusBanner:@"Draft could not be saved. Save a copy before closing." isError:YES];
+    if ([tabs count]) [self flushSession];
+}
+
+- (BOOL)flushWorkspace:(NSString **)errorOut {
+    BOOL hasDirty = NO;
+    BOOL ok = YES;
+    for (LPPreviewTab *tab in tabs) {
+        LMCheckpoint *store = (tab == activeTab) ? checkpoint : tab->writer;
+        if ([tab->doc isDirty]) {
+            if ([tab->doc isEncrypted]) continue;
+            hasDirty = YES;
+            if (!store || ![store flush:[tab->doc draft]]) {
+                ok = NO;
+                if (errorOut && !*errorOut)
+                    *errorOut = [NSString stringWithFormat:
+                        @"Preview could not save recovery changes for “%@”.", [tab->doc fileName]];
+            } else if (tab == activeTab) {
+                queuedRevision = [document revision];
+            }
+        } else if (store) {
+            [store clear];
+        }
+    }
+    if (![self flushSession] && hasDirty) {
+        ok = NO;
+        if (errorOut && !*errorOut)
+            *errorOut = @"Preview could not save the open tab session.";
+    }
+    return ok || !hasDirty;
+}
+
+- (void)checkpointFailureDecision:(LMReview *)sheet {
+    BOOL shouldTerminate = discardTerminates;
+    discardTerminates = NO;
+    if (![sheet confirmed]) return;
+    discardRecovery = YES;
+    if (shouldTerminate) [NSApp terminate:self];
+    else [window performClose:nil];
+}
+
+- (void)presentCheckpointFailure:(NSString *)reason terminating:(BOOL)terminate {
+    discardTerminates = terminate;
+    NSString *detail = [NSString stringWithFormat:
+        @"%@ Cancel to keep working, or close without saving your recovery drafts.",
+        [reason length] ? reason : @"Preview could not save your recovery drafts."];
+    if (![LMReview presentCheckpointFailureIn:window header:LMHeaderClass() ? LMSizeHeader : 0
+                                  explanation:detail target:self
+                                       action:@selector(checkpointFailureDecision:)])
+        discardTerminates = NO;
 }
 
 - (BOOL)requestCloseAll:(BOOL)all {
     if (operation) { [window makeKeyAndOrderFront:nil]; return NO; }
-    LMReview *review = [LMReview activeIn:window];
-    if (review) { [review cancel:nil]; return NO; }
+    if ([LMReview cancelActiveIn:window]) return NO;
     NSMutableArray *names = [NSMutableArray array];
     for (LPPreviewTab *tab in tabs) {
         if (tab!=activeTab && !all) continue;
@@ -79,13 +193,46 @@
     NSString *detail = [names count]==1 ? @"Save a copy to keep your edits. Discard Changes removes the recovery draft and leaves the original untouched." :
         [NSString stringWithFormat:@"Discard Changes removes unsaved edits and recovery drafts for %@.",
             [names componentsJoinedByString:@", "]];
-    review = [LMReview presentIn:window header:LMHeaderClass()?LMSizeHeader:0 title:title explanation:detail
+    LMReview *review = [LMReview presentIn:window header:LMHeaderClass()?LMSizeHeader:0 title:title explanation:detail
         confirm:@"Discard Changes" target:self action:@selector(closeDecision:)];
     [review offerSave:[names count]>1 ? @"Save All…" : @"Save As…"];
     return NO;
 }
-- (BOOL)canLeave { return [self requestCloseAll:YES]; }
-- (BOOL)windowShouldClose:(id)sender { return [self canLeave]; }
+
+- (BOOL)windowShouldClose:(id)sender {
+    if ([LMReview cancelActiveIn:window]) return NO;
+    if (operation) { [window makeKeyAndOrderFront:nil]; return NO; }
+    if (discardRecovery) return YES;
+    NSString *error = nil;
+    if (![self flushWorkspace:&error]) {
+        [self presentCheckpointFailure:error terminating:NO];
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)canLeave {
+    if (discardRecovery || windowClosed) return YES;
+    if (operation) { [window makeKeyAndOrderFront:nil]; return NO; }
+    if ([LMReview activeIn:window]) { [window makeKeyAndOrderFront:nil]; return NO; }
+    NSString *error = nil;
+    if (![self flushWorkspace:&error]) {
+        [self presentCheckpointFailure:error terminating:YES];
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)lumenPrepareSessionExit {
+    if (windowClosed) return YES;
+    if (operation || [LMReview activeIn:window]) return NO;
+    NSString *error = nil;
+    if (![self flushWorkspace:&error]) {
+        if ([error length]) [self setStatusBanner:error isError:YES];
+        return NO;
+    }
+    return YES;
+}
 
 - (void)continueClosing {
     if (closeAll) [window performClose:nil];

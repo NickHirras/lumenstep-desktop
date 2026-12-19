@@ -113,6 +113,7 @@
     if (!fitting) [canvasView scrollPoint:tab->origin];
     [window makeFirstResponder:canvasView];
     [self startPageWarmup];
+    [self enqueueSession];
 }
 
 - (void)chooseTab:(id)sender {
@@ -128,7 +129,7 @@
 }
 - (void)closeTab:(id)sender {
     if (operation) return;
-    if ([tabs count]<=1) { [window performClose:nil]; return; }
+    if (![tabs count]) { [window performClose:nil]; return; }
     for (LPPreviewTab *tab in tabs) if (tab->closeButton==sender) {
         [self activateTab:tab];
         break;
@@ -140,5 +141,17 @@
     [activeTab->closeButton removeFromSuperview];
     activeTab = nil;
     [tabs removeObjectAtIndex:index];
-    [self activateTab:[tabs objectAtIndex:MIN(index,[tabs count]-1)]];
+    if ([tabs count]) {
+        [self activateTab:[tabs objectAtIndex:MIN(index,[tabs count]-1)]];
+        [self flushSession];
+    } else {
+        [self cancelPDFSearch];
+        [self cancelPageWarmup];
+        [document release];
+        document = nil;
+        [window setRepresentedFilename:@""];
+        [window setDocumentEdited:NO];
+        [self flushSession];
+        [window performClose:nil];
+    }
 }

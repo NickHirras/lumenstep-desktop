@@ -23,6 +23,10 @@
     return [controller application:app openFile:filename];
 }
 
+- (BOOL)lumenPrepareSessionExit {
+    return controller ? [controller lumenPrepareSessionExit] : YES;
+}
+
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
     return [controller canLeave] ? NSTerminateNow : NSTerminateCancel;
 }

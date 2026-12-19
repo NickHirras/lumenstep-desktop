@@ -526,10 +526,30 @@ grim "$OUT/native-export.png"
 wtype -k Escape
 sleep .4
 
-wtype -M ctrl -k z -k z -k z -m ctrl
-sleep .3
+# Close the dirty image window directly (no undo!) -> must close immediately with zero prompt
+# and restore the cropped image when Preview is reopened without file arguments.
 wlrctl toplevel close app_id:LumenPreview
+timeout 10 tail --pid="$APP_PID" -f /dev/null
 wait "$APP_PID"
+sleep 0.4
+
+printf 'stale' | wl-copy -t text/plain
+bash /work/preview/start -GSBackend libgnustep-wayland \
+    >"$OUT/wayland-session-restore.log" 2>&1 &
+APP_PID=$!
+verify_wayland_app "$OUT/wayland-session-restore.log"
+grep -q 'Preview ready: CoastalStudio.png' "$OUT/wayland-session-restore.log"
+wtype -M ctrl -k c -m ctrl
+for _ in {1..30}; do
+    if wl-paste --list-types </dev/null | grep -qx image/png; then break; fi
+    sleep .1
+done
+wl-paste -n -t image/png </dev/null >"$OUT/restored-copy.png"
+test "$(identify -format '%w' "$OUT/restored-copy.png")" -lt "$(identify -format '%w' "$FIX/CoastalStudio.png")"
+wlrctl toplevel close app_id:LumenPreview
+timeout 10 tail --pid="$APP_PID" -f /dev/null
+wait "$APP_PID"
+rm -rf "$XDG_STATE_HOME/lumenstep/preview"
 
 # Reopen a draft after a forced exit, then check scale and document tabs.
 bash /work/preview/start -GSBackend libgnustep-wayland "$FIX/CoastalStudio.png" >"$OUT/recovery.log" 2>&1 &
@@ -587,7 +607,34 @@ point 1590 990
 sleep 0.75
 grim "$OUT/expressive-dark-multitab-outline.png"
 echo 'light 4263eb 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+# Rotate the active PDF tab so it is dirty, then close the window directly without a prompt
+wtype -M ctrl -k r -m ctrl
+sleep 0.35
 wlrctl toplevel close app_id:LumenPreview
+timeout 10 tail --pid="$APP_PID" -f /dev/null
+wait "$APP_PID"
+sleep 0.4
+
+# Reopen without file arguments in the same state dir: restores both tabs and dirty PDF edits
+XDG_STATE_HOME="$XDG_RUNTIME_DIR/state-clean" \
+    bash /work/preview/start -GSBackend libgnustep-wayland \
+    >"$OUT/wayland-pdf-restore.log" 2>&1 &
+APP_PID=$!
+verify_wayland_app "$OUT/wayland-pdf-restore.log"
+grep -q 'Opened document: LumenFieldManual.pdf' "$OUT/wayland-pdf-restore.log"
+grep -q 'Opened document: CoastalStudio.png' "$OUT/wayland-pdf-restore.log"
+grep -q 'Preview ready: LumenFieldManual.pdf' "$OUT/wayland-pdf-restore.log"
+# Restored PDF tab is still dirty, so explicit Ctrl+W opens the review sheet instead of closing
+wtype -M ctrl -k w -m ctrl
+sleep 0.45
+kill -0 "$APP_PID"
+wtype -k Escape
+sleep 0.35
+# Switch to the second restored tab (CoastalStudio.png), then close window silently
+wtype -M ctrl -k Tab -m ctrl
+sleep 0.4
+wlrctl toplevel close app_id:LumenPreview
+timeout 10 tail --pid="$APP_PID" -f /dev/null
 wait "$APP_PID"
 
 if [[ -n ${reader:-} ]]; then
@@ -603,7 +650,7 @@ exec 3>&- || true
 kill $SHELL_PID "$GPBS_PID" 2>/dev/null || true
 
 # Verify zero Objective-C exceptions or unrecognized selectors
-if grep -Ei 'exception|unrecognized selector|segmentation fault|aborted' "$OUT/wayland-pdf.log" "$OUT/wayland-image.log" "$OUT/wayland-expressive.log" "$OUT/workflows-motion.log" "$OUT/workflows.log"; then
+if grep -Ei 'exception|unrecognized selector|segmentation fault|aborted' "$OUT/wayland-pdf.log" "$OUT/wayland-image.log" "$OUT/wayland-session-restore.log" "$OUT/wayland-expressive.log" "$OUT/wayland-pdf-restore.log" "$OUT/workflows-motion.log" "$OUT/workflows.log"; then
     echo "FAIL: Runtime exception detected in Wayland logs" >&2
     exit 1
 fi
