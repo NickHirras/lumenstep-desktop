@@ -116,9 +116,6 @@ static void lrDrawStar(NSRect rect, BOOL filled, LMPalette palette, unsigned sur
     glyph = g;
     [self setNeedsDisplay:YES];
 }
-- (void)acknowledgePress {
-    LMControlActivate(&motion, self);
-}
 - (void)pulseStar {
     if (LMReducedMotion()) {
         starPop = (LMSpring){0};

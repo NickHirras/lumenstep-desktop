@@ -2,16 +2,84 @@
 #pragma once
 #import "LumenRowList.h"
 
+@interface NSObject (LMRowListReview)
++ (id)activeIn:(NSWindow *)window;
+@end
+
 @implementation LMRowList
 - (id)initWithFrame:(NSRect)frame {
-    if ((self = [super initWithFrame:frame])) rowSelection = [LMSelection new];
+    if ((self = [super initWithFrame:frame])) {
+        rowSelection = [LMSelection new];
+        lmHoverRow = NSNotFound;
+    }
     return self;
 }
-- (void)dealloc { [rowSelection release]; [super dealloc]; }
+- (void)dealloc {
+    if (lmHoverTracking) [self removeTrackingRect:lmHoverTracking];
+    [rowSelection release];
+    [super dealloc];
+}
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return YES; }
 - (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return YES; }
+- (BOOL)tracksHoveredRow { return lmTracksHover; }
+- (void)lmRefreshHoverTracking {
+    if (lmHoverTracking) { [self removeTrackingRect:lmHoverTracking]; lmHoverTracking = 0; }
+    if (lmTracksHover && [self window] && !NSIsEmptyRect([self bounds]))
+        lmHoverTracking = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)setTracksHoveredRow:(BOOL)flag {
+    if (lmTracksHover == flag) return;
+    lmTracksHover = flag;
+    lmHoverRow = NSNotFound;
+    lmHoverWash = (LMSpring){0};
+    [self lmRefreshHoverTracking];
+    [self setNeedsDisplay:YES];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (lmTracksHover) [self lmRefreshHoverTracking];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    if (lmTracksHover && lmHoverTracking) [self lmRefreshHoverTracking];
+}
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    if (lmTracksHover && lmHoverTracking) [self lmRefreshHoverTracking];
+}
+- (void)lmUpdateHoverFromEvent:(NSEvent *)event {
+    if (!lmTracksHover) return;
+    Class review = NSClassFromString(@"LMReview");
+    if (![[self window] isKeyWindow] || (review && [review activeIn:[self window]])) {
+        if (lmHoverRow != NSNotFound) {
+            lmHoverRow = NSNotFound;
+            LMSpringTargetSpec(&lmHoverWash, 0, LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
+            [self setNeedsDisplay:YES];
+        }
+        return;
+    }
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSUInteger count = [[rowSelection keys] count], found = NSNotFound;
+    for (NSUInteger i = 0; i < count; i++) {
+        if (NSPointInRect(p, [self rectForRow:i])) { found = i; break; }
+    }
+    if (found != lmHoverRow) {
+        lmHoverRow = found;
+        LMSpringTargetSpec(&lmHoverWash, found == NSNotFound ? 0 : LMOpacityHover,
+                           LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)mouseEntered:(NSEvent *)event { [self lmUpdateHoverFromEvent:event]; }
+- (void)mouseMoved:(NSEvent *)event { [self lmUpdateHoverFromEvent:event]; }
+- (void)mouseExited:(NSEvent *)event {
+    if (!lmTracksHover || lmHoverRow == NSNotFound) return;
+    lmHoverRow = NSNotFound;
+    LMSpringTargetSpec(&lmHoverWash, 0, LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
+    [self setNeedsDisplay:YES];
+}
 - (void)publishRows:(NSArray *)keys selected:(NSString *)key {
     BOOL changed = ![[rowSelection keys] isEqual:keys];
     [rowSelection publish:keys];
@@ -21,6 +89,7 @@
         changed = YES;
     }
     if (i == NSNotFound) markReady = NO;
+    if (lmHoverRow != NSNotFound && lmHoverRow >= [keys count]) lmHoverRow = NSNotFound;
     [self setNeedsDisplay:YES];
     if (changed) LMAccessibilityCollectionDidChange(self);
 }
@@ -30,6 +99,16 @@
     BOOL focused = [[self window] firstResponder] == self && keyWin;
     LMPalette p = LMPaletteCurrent();
     LMCollectionDrawSelection(rect, selected, focused && [rowSelection focusIndex] == i, p);
+    if (lmTracksHover && !selected && i == lmHoverRow && keyWin) {
+        Class review = NSClassFromString(@"LMReview");
+        if (!review || ![review activeIn:[self window]]) {
+            if (LMSpringAdvance(&lmHoverWash, LMMotionNow())) LMRequestFrame(self, &lmHoverRequested);
+            if (lmHoverWash.value > 0.001) {
+                [[LMRawColor(p.ink) colorWithAlphaComponent:lmHoverWash.value] setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:LMRadiusSelection yRadius:LMRadiusSelection] fill];
+            }
+        }
+    }
     if (selected && NSWidth(rect) > NSHeight(rect) * 1.5) {
         NSTimeInterval now = LMMotionNow();
         BOOL snap = !markReady || fabs(markX - NSMinX(rect)) > 0.5 || fabs(markWidth - NSWidth(rect)) > 0.5

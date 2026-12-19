@@ -10,7 +10,8 @@ typedef enum {
     LMIconColumns, LMIconSearch, LMIconChevron, LMIconPlus,
     LMIconSidebarTrailing, LMIconClose, LMIconPin, LMIconPackage,
     LMIconVideo, LMIconAudio, LMIconCopy, LMIconTrash, LMIconCheck,
-    LMIconDown, LMIconChevronDown, LMIconEllipsis
+    LMIconDown, LMIconChevronDown, LMIconEllipsis,
+    LMIconRefresh, LMIconUndo, LMIconRedo
 } LMIcon;
 
 static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
@@ -90,6 +91,19 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
             LM_MOVE(4,7); LM_LINE(10,13); LM_LINE(16,7); break;
         case LMIconEllipsis:
             LM_OVAL(3.8,8.8,2.4,2.4); LM_OVAL(8.8,8.8,2.4,2.4); LM_OVAL(13.8,8.8,2.4,2.4); break;
+        case LMIconRefresh:
+            [path appendBezierPathWithArcWithCenter:NSMakePoint(10,10) radius:5.8 startAngle:25 endAngle:315 clockwise:NO];
+            LM_MOVE(14.1,3.1); LM_LINE(14.1,6.0); LM_LINE(11.2,6.0); break;
+        case LMIconUndo:
+            LM_MOVE(7.5,5); LM_LINE(3.5,9); LM_LINE(7.5,13);
+            LM_MOVE(3.5,9); LM_LINE(12,9);
+            [path curveToPoint:NSMakePoint(12,16) controlPoint1:NSMakePoint(16.5,9) controlPoint2:NSMakePoint(16.5,16)];
+            LM_LINE(8,16); break;
+        case LMIconRedo:
+            LM_MOVE(12.5,5); LM_LINE(16.5,9); LM_LINE(12.5,13);
+            LM_MOVE(16.5,9); LM_LINE(8,9);
+            [path curveToPoint:NSMakePoint(8,16) controlPoint1:NSMakePoint(3.5,9) controlPoint2:NSMakePoint(3.5,16)];
+            LM_LINE(12,16); break;
     }
 #undef LM_MOVE
 #undef LM_LINE
@@ -114,6 +128,36 @@ static inline void LMDrawIcon(LMIcon icon, NSRect rect, NSColor *ink, BOOL rtl) 
     [ink setStroke];
     [LMIconPath(icon, rect, rtl) stroke];
     [NSGraphicsContext restoreGraphicsState];
+}
+
+// 5-point vector favorite star with a contrast-checked rim when filled.
+static inline void LMDrawStar(NSRect rect, BOOL filled, LMPalette p, unsigned surfaceHex) {
+    if (NSIsEmptyRect(rect)) return;
+    CGFloat cx = NSMidX(rect), cy = NSMidY(rect);
+    CGFloat outer = MIN(NSWidth(rect), NSHeight(rect)) * 0.46;
+    CGFloat inner = outer * 0.42;
+    NSBezierPath *star = [NSBezierPath bezierPath];
+    for (int i = 0; i < 10; i++) {
+        double angle = -M_PI / 2.0 + i * (M_PI / 5.0);
+        CGFloat r = (i % 2 == 0) ? outer : inner;
+        NSPoint pt = NSMakePoint(cx + cos(angle) * r, cy + sin(angle) * r);
+        if (i == 0) [star moveToPoint:pt];
+        else [star lineToPoint:pt];
+    }
+    [star closePath];
+    [star setLineJoinStyle:NSRoundLineJoinStyle];
+    if (filled) {
+        [LMRawColor(p.star) setFill];
+        [star fill];
+        unsigned rim = LMEnsureContrast(p.star, surfaceHex, p.dark, 2.4);
+        [LMRawColor(rim) setStroke];
+        [star setLineWidth:1.1];
+        [star stroke];
+    } else {
+        [LMRawColor(p.muted) setStroke];
+        [star setLineWidth:1.35];
+        [star stroke];
+    }
 }
 
 // File illustrations keep the silhouette legible from columns to previews.

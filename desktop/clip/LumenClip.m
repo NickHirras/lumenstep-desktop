@@ -25,17 +25,8 @@ static NSString *clockText(int frame, double fps) {
 typedef enum {
     ClipGlyphNone = 0,
     ClipGlyphTrimIn,
-    ClipGlyphTrimOut,
-    ClipGlyphUndo,
-    ClipGlyphReset
+    ClipGlyphTrimOut
 } ClipGlyph;
-
-@interface LMBarButton (ClipMotionFeedback)
-- (void)pulseFeedback;
-@end
-@implementation LMBarButton (ClipMotionFeedback)
-- (void)pulseFeedback { LMControlActivate(&motion, self); }
-@end
 
 // Tactile outlined/primary bar button supporting trim-bracket and history glyphs
 // with squircle corner morphing and center-anchored 6% press compression.
@@ -85,24 +76,6 @@ static void drawClipGlyph(ClipGlyph g, NSRect slot, NSColor *color, CGFloat scal
             [p moveToPoint:NSMakePoint(6.5, 5.2)];
             [p lineToPoint:NSMakePoint(9.5, 8.0)];
             [p lineToPoint:NSMakePoint(6.5, 10.8)];
-            [p stroke];
-            break;
-        case ClipGlyphUndo:
-            [p moveToPoint:NSMakePoint(6.0, 4.0)];
-            [p lineToPoint:NSMakePoint(3.0, 7.0)];
-            [p lineToPoint:NSMakePoint(6.0, 10.0)];
-            [p moveToPoint:NSMakePoint(3.4, 7.0)];
-            [p lineToPoint:NSMakePoint(10.2, 7.0)];
-            [p appendBezierPathWithArcWithCenter:NSMakePoint(10.2, 10.0)
-                                          radius:3.0 startAngle:270 endAngle:90 clockwise:NO];
-            [p stroke];
-            break;
-        case ClipGlyphReset:
-            [p appendBezierPathWithArcWithCenter:NSMakePoint(8.0, 8.2)
-                                          radius:4.8 startAngle:45 endAngle:320 clockwise:NO];
-            [p moveToPoint:NSMakePoint(11.4, 2.4)];
-            [p lineToPoint:NSMakePoint(12.0, 5.6)];
-            [p lineToPoint:NSMakePoint(8.8, 5.2)];
             [p stroke];
             break;
         default:
@@ -689,7 +662,7 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     BOOL back=[sender tag]==0;
     NSMutableArray *from=back?undoStack:redoStack, *to=back?redoStack:undoStack;
     if (![from count]) return;
-    if (back && sender != undo) [undo pulseFeedback];
+    if (back && sender != undo) [undo acknowledgePress];
     [to addObject:[NSValue value:&edit withObjCType:@encode(Selection)]];
     [[from lastObject] getValue:&edit]; [from removeLastObject];
     [status setMessage:saved && same(edit,exported) ? [@"Saved " stringByAppendingString:[saved lastPathComponent]] :
@@ -698,15 +671,15 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
 }
 - (void)reset:(id)sender {
     if (!frames || activity || gesture) return;
-    if (sender != reset) [reset pulseFeedback];
+    if (sender != reset) [reset acknowledgePress];
     [self begin:Scrub]; edit=original; [self commit]; [self seek:0];
 }
 - (void)mark:(id)sender {
     if (!frames || activity || gesture) return;
     BOOL first=sender==markIn || [sender tag]==1;
     if (first ? position>=edit.end : position<edit.start) return;
-    if (first && sender != markIn) [markIn pulseFeedback];
-    if (!first && sender != markOut) [markOut pulseFeedback];
+    if (first && sender != markIn) [markIn acknowledgePress];
+    if (!first && sender != markOut) [markOut acknowledgePress];
     [self begin:first?TrimStart:TrimEnd];
     [self dragTime:position+(first?0:1)];
     [self commit];
@@ -772,7 +745,7 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
 }
 - (void)toggle:(id)sender {
     if (activity || gesture || !frames) return;
-    if (sender != play) [play pulseFeedback];
+    if (sender != play) [play acknowledgePress];
     BOOL pause=playing;
     [self stopPreview];
     if (pause) return;
@@ -806,7 +779,7 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
 }
 - (void)save:(id)sender {
     if (activity || !frames || gesture) return;
-    if (sender != save) [save pulseFeedback];
+    if (sender != save) [save acknowledgePress];
     [self stopPreview];
     activity=[LMActivity begin:@"Saving clip" owner:self show:@selector(show:) stop:@selector(cancel:)];
     [status setMessage:@"Saving MP4…" error:NO];
@@ -820,7 +793,7 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
 }
 - (void)copyClip:(id)sender {
     if (activity || !saved || !same(exported,edit) || gesture) return;
-    if (sender != copy) [copy pulseFeedback];
+    if (sender != copy) [copy acknowledgePress];
     [self stopPreview];
     activity=[LMActivity begin:@"Copying clip" owner:self show:@selector(show:) stop:@selector(cancel:)];
     [status setMessage:@"Copying clip…" error:NO];
@@ -944,12 +917,14 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     [markIn setEnabled:enabled && position<edit.end];
     [markOut setEnabled:enabled && position>=edit.start];
 
-    [undo setClipGlyph:ClipGlyphUndo];
+    [undo setClipGlyph:ClipGlyphNone];
+    [undo setIcon:LMIconUndo];
     [undo setOutlined:YES];
     [undo configure:@"Undo (Ctrl+Z)" label:@"Undo" selected:NO palette:p];
     [undo setEnabled:enabled && [undoStack count]];
 
-    [reset setClipGlyph:ClipGlyphReset];
+    [reset setClipGlyph:ClipGlyphNone];
+    [reset setIcon:LMIconRefresh];
     [reset setOutlined:YES];
     [reset configure:@"Reset crop and trim" label:@"Reset" selected:NO palette:p];
     [reset setEnabled:enabled && !same(edit,original)];

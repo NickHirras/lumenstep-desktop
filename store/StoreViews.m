@@ -172,36 +172,11 @@ static LMIcon iconForCategory(StoreCategory cat) {
 }
 
 // Segmented filter (All / Installed / Available) with asymmetric traveling spring mark.
-@interface StoreSegments : LMSegments {
-    BOOL enabledState;
-}
-- (void)setEnabled:(BOOL)flag;
-- (BOOL)isEnabled;
-- (void)setSegmentFont:(NSFont *)font;
+@interface StoreSegments : LMSegments
 - (BOOL)isMarkAnimating;
 @end
 
 @implementation StoreSegments
-- (id)initWithFrame:(NSRect)frame labels:(NSArray *)labels target:(id)target action:(SEL)action {
-    if ((self = [super initWithFrame:frame labels:labels target:target action:action])) {
-        enabledState = YES;
-    }
-    return self;
-}
-- (void)setEnabled:(BOOL)flag {
-    enabledState = flag;
-    for (NSView *sub in [self subviews]) {
-        if ([sub isKindOfClass:[NSControl class]]) [(NSControl *)sub setEnabled:flag];
-    }
-    [self setNeedsDisplay:YES];
-}
-- (BOOL)isEnabled { return enabledState; }
-- (void)setSegmentFont:(NSFont *)font {
-    for (NSView *sub in [self subviews]) {
-        if ([sub isKindOfClass:[NSControl class]]) [(NSControl *)sub setFont:font];
-    }
-    [self setSelectedIndex:[self selectedIndex]];
-}
 - (BOOL)isMarkAnimating {
     return mark.spring.left.end != 0 || mark.spring.right.end != 0;
 }
@@ -1513,7 +1488,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
 
     back = barButton(surface, @"Browse", @"Browse", LMIconSidebarTrailing, YES, self, @selector(navigateBack:));
     clear = barButton(surface, @"Clear search", @"Clear", LMIconClose, YES, self, @selector(clearSearch:));
-    reload = barButton(surface, @"Read the local APT indexes again (Ctrl+R)", @"Reload", -1, YES, self, @selector(refreshCatalog:));
+    reload = barButton(surface, @"Read the local APT indexes again (Ctrl+R)", @"Reload", LMIconRefresh, YES, self, @selector(refreshCatalog:));
 
     filter = [[[StoreSegments alloc] initWithFrame:NSMakeRect(0, 0, 240, LMSizeTarget)
         labels:[NSArray arrayWithObjects:@"All", @"Installed", @"Available", nil]
@@ -1731,7 +1706,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     BOOL searching = [searchQuery length] > 0;
     [clear setHidden:navOnly || !searching || narrow];
     [reload setHidden:navOnly || narrow];
-    CGFloat reloadW = barButtonWidth(@"Reload", -1, scale, LMSpace3);
+    CGFloat reloadW = barButtonWidth(@"Reload", LMIconRefresh, scale, LMSpace3);
     CGFloat clearW = barButtonWidth(@"Clear", LMIconClose, scale, LMSpace3);
     [reload setFrame:LMLogicalRect(detailBand, NSMakeRect(x + width - reloadW, y, reloadW, buttonH), rtl)];
     [clear setFrame:LMLogicalRect(detailBand, NSMakeRect(x + width - reloadW - LMSpace2 - clearW, y, clearW, buttonH), rtl)];

@@ -27,7 +27,6 @@ typedef enum {
     NSTimeInterval popRequested;
 }
 - (void)setGlyph:(LRButtonGlyph)g;
-- (void)acknowledgePress;
 - (void)pulseStar;
 @end
 

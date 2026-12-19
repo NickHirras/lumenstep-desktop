@@ -48,6 +48,10 @@
 - (BOOL)isDestructive { return barDestructive; }
 - (void)setDrawsSelectedBackground:(BOOL)flag { hideSelectedBg = !flag; [self setNeedsDisplay:YES]; }
 - (BOOL)drawsSelectedBackground { return !hideSelectedBg; }
+- (void)acknowledgePress {
+    if ([self isEnabled] && ![self isHiddenOrHasHiddenAncestor])
+        LMControlActivate(&motion, self);
+}
 - (NSString *)command { return command; }
 - (void)setTabDirty:(BOOL)modified { tab = YES; dirty = modified; }
 - (BOOL)isFlipped { return YES; }

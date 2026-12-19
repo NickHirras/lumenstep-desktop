@@ -750,6 +750,15 @@ static inline void LMLabel(NSString *s, CGFloat x, CGFloat y, CGFloat width,
     [LMFit(s, width, attrs) drawInRect:NSMakeRect(x, y, width, size + 6) withAttributes:attrs];
 }
 
+// Draw text using an already-resolved semantic color without legacy hex remapping.
+static inline void LMDrawLabel(NSString *s, NSRect rect, NSFont *font, NSColor *color) {
+    if (![s length] || NSWidth(rect) < 1 || !color) return;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        font ?: LMFont(LMTypeBodySize, NO), NSFontAttributeName,
+        color, NSForegroundColorAttributeName, nil];
+    [LMFit(s, NSWidth(rect), attrs) drawInRect:rect withAttributes:attrs];
+}
+
 // Loaded in LumenStep sessions. Standalone builds need no X11 headers.
 @interface NSView (LMDesktopHeader)
 // Reserve LMSizeHeader once. The runtime header owns window gestures.

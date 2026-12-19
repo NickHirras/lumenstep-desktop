@@ -24,6 +24,7 @@
 - (BOOL)isDestructive;
 - (void)setDrawsSelectedBackground:(BOOL)flag;
 - (BOOL)drawsSelectedBackground;
+- (void)acknowledgePress;
 - (void)setTabDirty:(BOOL)modified;
 - (void)showMenu:(NSMenu *)menu;
 @end

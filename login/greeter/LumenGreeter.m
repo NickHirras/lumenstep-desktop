@@ -141,13 +141,7 @@ typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase
             LMSpringTargetSpec(&bannerAlpha,1.0,now,LMSpringEffectsFast,reduced);
         }
         if (isWarn && shouldNudge) {
-            if (reduced) {
-                nudgeSpring=(LMSpring){0};
-            } else {
-                nudgeSpring.value=7.0;
-                nudgeSpring.velocity=-240.0;
-                LMSpringTargetSpatial(&nudgeSpring,0.0,now,LMSpringSpatialDefault,0.1,NO);
-            }
+            LMSpringImpulse(&nudgeSpring, -240.0, now, reduced);
         }
         [self startMotionIfNeeded];
     } else {

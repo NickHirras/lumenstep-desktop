@@ -19,24 +19,12 @@ static ssize_t exchange(char action, uint64_t key, void *reply, size_t size) {
     return n;
 }
 
-static void drawClipText(NSString *s, CGFloat x, CGFloat y, CGFloat width,
-                         CGFloat size, BOOL bold, unsigned int hex) {
-    if (![s length] || width < 1) return;
-    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(size, bold), NSFontAttributeName,
-        LMRawColor(hex), NSForegroundColorAttributeName, nil];
-    [LMFit(s, width, attrs) drawInRect:NSMakeRect(x, y, width, size + 6) withAttributes:attrs];
-}
-
 @interface ClipList : LMRowList {
 @public
     NSMutableArray *keys;
     NSMutableDictionary *texts, *thumbnails, *details;
     NSUInteger current;
-    NSUInteger hoveredRow, washRow;
-    LMControlMotion hoverMotion;
 }
-- (void)updateHoverRow:(NSUInteger)row;
 @end
 
 @interface Picker : NSView <NSTextFieldDelegate> {
@@ -54,7 +42,6 @@ static void drawClipText(NSString *s, CGFloat x, CGFloat y, CGFloat width,
 - (void)invoke:(id)sender;
 - (void)commit:(id)sender;
 - (BOOL)key:(NSEvent *)event;
-- (void)trackPointer:(NSEvent *)event;
 - (void)refreshAppearance:(NSNotification *)note;
 @end
 
@@ -62,10 +49,7 @@ static void drawClipText(NSString *s, CGFloat x, CGFloat y, CGFloat width,
 @end
 @implementation PickerWindow
 - (void)sendEvent:(NSEvent *)event {
-    NSEventType type=[event type];
-    if (type==NSMouseMoved || type==NSMouseEntered || type==NSMouseExited)
-        [(Picker *)[self contentView] trackPointer:event];
-    if (type==NSKeyDown && ![LMReview activeIn:self] &&
+    if ([event type]==NSKeyDown && ![LMReview activeIn:self] &&
         [(Picker *)[self contentView] key:event]) return;
     [super sendEvent:event];
 }
@@ -103,23 +87,9 @@ static NSArray *preview(NSString *s) {
 }
 
 @implementation ClipList
-- (id)initWithFrame:(NSRect)frame {
-    if ((self=[super initWithFrame:frame])) {
-        hoveredRow=NSNotFound;
-        washRow=NSNotFound;
-    }
-    return self;
-}
 - (void)dealloc {
     [keys release]; [texts release]; [thumbnails release]; [details release];
     [super dealloc];
-}
-- (void)updateHoverRow:(NSUInteger)row {
-    if (row>=[keys count]) row=NSNotFound;
-    if (row==hoveredRow) return;
-    hoveredRow=row;
-    if (row!=NSNotFound) washRow=row;
-    [self setNeedsDisplay:YES];
 }
 - (NSString *)accessibilityLabel { return @"Clipboard items"; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
@@ -155,21 +125,10 @@ static NSArray *preview(NSString *s) {
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
-    if (hoveredRow!=(NSUInteger)NSNotFound && hoveredRow>=[keys count]) hoveredRow=NSNotFound;
-    LMControlUpdate(&hoverMotion,self,YES,hoveredRow!=(NSUInteger)NSNotFound,NO,NO);
     for (NSUInteger i=0;i<[keys count];i++) {
         NSRect row=[self rectForRow:i];
         if (!NSIntersectsRect(row,dirty)) continue;
-        NSRect rowBox=NSInsetRect(row,LMSpace1,1);
-        BOOL isSelected=[[rowSelection indexes] containsIndex:i];
-        if (!isSelected && i==washRow && hoverMotion.wash.value>0.001) {
-            NSBezierPath *washPath=[NSBezierPath bezierPathWithRoundedRect:
-                NSInsetRect(rowBox,LMStrokeFocus/2.0,LMStrokeFocus/2.0)
-                xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
-            [[LMRawColor(p.ink) colorWithAlphaComponent:hoverMotion.wash.value] setFill];
-            [washPath fill];
-        }
-        [self drawSelectionForRow:i inRect:rowBox];
+        [self drawSelectionForRow:i inRect:NSInsetRect(row,LMSpace1,1)];
         NSString *s=[texts objectForKey:[keys objectAtIndex:i]];
         NSString *key=[keys objectAtIndex:i];
         NSImage *image=[thumbnails objectForKey:key];
@@ -202,9 +161,9 @@ static NSArray *preview(NSString *s) {
             [LMRawColor(p.border) setStroke]; [shape setLineWidth:LMStrokeRule]; [shape stroke];
             x+=LMSpace9; width-=LMSpace9;
         }
-        drawClipText([lines firstObject],x,y,width,LMTypeBodySize,NO,p.ink);
+        LMDrawLabel([lines firstObject],NSMakeRect(x,y,width,LMTypeBodySize+6),LMFont(LMTypeBodySize,NO),LMRawColor(p.ink));
         NSString *second=[lines count]>1 ? [NSString stringWithFormat:@"%@   ·   %@",detail,[lines lastObject]] : detail;
-        drawClipText(second,x,y+LMTypeBodyHeight,width,LMTypeLabelSize,NO,p.muted);
+        LMDrawLabel(second,NSMakeRect(x,y+LMTypeBodyHeight,width,LMTypeLabelSize+6),LMFont(LMTypeLabelSize,NO),LMRawColor(p.muted));
     }
 }
 @end
@@ -237,19 +196,6 @@ static NSArray *preview(NSString *s) {
         [LMRawColor(p.controlBg) setFill]; [path fill];
         [LMRawColor(p.border) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
     }
-}
-- (void)trackPointer:(NSEvent *)event {
-    if (!list || !scroll || [event type]==NSMouseExited || [LMReview activeIn:[self window]]) {
-        [list updateHoverRow:NSNotFound];
-        return;
-    }
-    NSPoint inClip=[[scroll contentView] convertPoint:[event locationInWindow] fromView:nil];
-    if (!NSPointInRect(inClip,[[scroll contentView] bounds])) {
-        [list updateHoverRow:NSNotFound];
-        return;
-    }
-    NSPoint p=[list convertPoint:[event locationInWindow] fromView:nil];
-    [list updateHoverRow:p.y>=0 ? (NSUInteger)(p.y/LMSpace10) : NSNotFound];
 }
 - (void)refreshAppearance:(NSNotification *)note {
     LMAppearanceRefresh();
@@ -460,6 +406,7 @@ static NSArray *preview(NSString *s) {
     [scroll setBorderType:NSNoBorder]; [scroll setHasVerticalScroller:YES]; [scroll setDrawsBackground:NO];
     [scroll setVerticalLineScroll:LMSpace10];
     list=[[ClipList alloc] initWithFrame:NSZeroRect];
+    [list setTracksHoveredRow:YES];
     list->keys=[NSMutableArray new]; list->texts=[NSMutableDictionary new];
     list->thumbnails=[NSMutableDictionary new]; list->details=[NSMutableDictionary new];
     [scroll setDocumentView:list]; [self addSubview:scroll];

@@ -23,7 +23,6 @@ enum { ColumnCount = 7 };
 @interface LABarButton : LMBarButton {
     BOOL tabGroupButton;
 }
-- (void)acknowledgePress;
 - (void)setTabGroupButton:(BOOL)flag;
 @end
 
@@ -77,7 +76,6 @@ enum { ColumnCount = 7 };
 @end
 
 @implementation LABarButton
-- (void)acknowledgePress { LMControlActivate(&motion, self); }
 - (void)setTabGroupButton:(BOOL)flag { tabGroupButton = flag; }
 - (void)keyDown:(NSEvent *)event {
     if (tabGroupButton) {

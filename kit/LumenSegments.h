@@ -16,6 +16,9 @@
 - (void)setSelectedIndex:(NSInteger)index;
 - (NSButton *)buttonAtIndex:(NSInteger)index;
 - (NSButton *)selectedButton;
+- (void)setEnabled:(BOOL)flag;
+- (BOOL)isEnabled;
+- (void)setSegmentFont:(NSFont *)font;
 - (void)setSymbolSize:(CGFloat)size aboveTitle:(BOOL)above;
 - (void)drawSymbolAtIndex:(NSInteger)index inRect:(NSRect)rect color:(NSColor *)color;
 @end

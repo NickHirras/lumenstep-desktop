@@ -157,6 +157,21 @@ static inline void LMSpringTargetSpatial(LMSpring *spring, double destination,
     LMSpringTargetSpec(spring, destination, now, spec, reduced);
 }
 
+// Impart a velocity impulse around rest (0), e.g. a subtle warning nudge.
+static inline void LMSpringImpulse(LMSpring *spring, double velocity,
+                                   NSTimeInterval now, BOOL reduced) {
+    if (reduced) {
+        *spring = (LMSpring){.value = 0, .destination = 0, .spec = LMSpringSpatialDefault, .quantum = 0.1};
+        return;
+    }
+    spring->destination = 0;
+    spring->velocity = velocity;
+    spring->spec = LMSpringSpatialDefault;
+    spring->quantum = 0.1;
+    spring->updated = now;
+    spring->end = now + 1.0;
+}
+
 static inline void LMSpringTarget(LMSpring *spring, double destination,
                                   NSTimeInterval now, BOOL reduced) {
     LMSpringAdvance(spring, now);

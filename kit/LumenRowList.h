@@ -12,8 +12,15 @@
     NSTimeInterval markRequested;
     CGFloat markX, markWidth;
     BOOL markReady;
+    BOOL lmTracksHover;
+    NSUInteger lmHoverRow;
+    LMSpring lmHoverWash;
+    NSTimeInterval lmHoverRequested;
+    NSTrackingRectTag lmHoverTracking;
 }
 - (void)publishRows:(NSArray *)keys selected:(NSString *)key;
+- (void)setTracksHoveredRow:(BOOL)flag;
+- (BOOL)tracksHoveredRow;
 - (void)drawSelectionForRow:(NSUInteger)i inRect:(NSRect)rect;
 // Override these five hooks. NSNotFound requests deselection.
 - (NSString *)accessibilityLabel;

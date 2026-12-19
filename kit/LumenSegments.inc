@@ -23,16 +23,20 @@
     [(LMSegmentButton *)[group buttonAtIndex:next] accessibilityPerformPress];
 }
 - (void)drawRect:(NSRect)dirtyRect {
-    LMControlUpdate(&motion,self,YES,hover,held || [[self cell] isHighlighted],marked);
+    BOOL enabled = [self isEnabled];
+    LMControlUpdate(&motion,self,enabled,hover,held || [[self cell] isHighlighted],marked);
     NSRect face = NSInsetRect([self bounds],LMStrokeFocus,LMStrokeFocus);
     CGFloat radius = LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, MAX(0, motion.press.value));
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
     LMPalette p = LMPaletteCurrent();
-    [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] set]; [path fill];
+    if (motion.wash.value > 0.0) {
+        [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] set]; [path fill];
+    }
     if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
         [LMRawColor(p.ink) set]; [path setLineWidth:LMStrokeFocus]; [path stroke];
     }
-    [(LMSegments *)[self superview] drawLabel:self ink:LMRawColor(marked ? p.accentText : p.ink)
+    unsigned inkHex = !enabled ? p.disabledText : (marked ? p.accentText : p.ink);
+    [(LMSegments *)[self superview] drawLabel:self ink:LMRawColor(inkHex)
         press:motion.press.value];
 }
 @end
@@ -60,6 +64,18 @@
 - (NSButton *)buttonAtIndex:(NSInteger)i { return [[self subviews] objectAtIndex:i]; }
 - (NSInteger)selectedIndex { return selected; }
 - (NSButton *)selectedButton { return [self buttonAtIndex:selected]; }
+- (void)setEnabled:(BOOL)flag {
+    for (NSButton *button in [self subviews]) [button setEnabled:flag];
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)isEnabled {
+    return [[self subviews] count] > 0 && [[self buttonAtIndex:0] isEnabled];
+}
+- (void)setSegmentFont:(NSFont *)font {
+    if (!font) return;
+    for (NSButton *button in [self subviews]) [button setFont:font];
+    [self setNeedsDisplay:YES];
+}
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     NSUInteger count = [[self subviews] count];
     if (!count) return;

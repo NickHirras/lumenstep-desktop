@@ -23,10 +23,8 @@ static NSString *headword(id item) {
 }
 
 @interface LMDictBarButton : LMBarButton
-- (void)acknowledgePress;
 @end
 @implementation LMDictBarButton
-- (void)acknowledgePress { LMControlActivate(&motion, self); }
 @end
 
 @interface LMDictController (Internal)

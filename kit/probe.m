@@ -23,7 +23,7 @@
 
 static void icons(void) {
     NSRect square = NSMakeRect(12, 7, LMSizeIcon, LMSizeIcon);
-    for (LMIcon icon = LMIconBack; icon <= LMIconEllipsis; icon++) {
+    for (LMIcon icon = LMIconBack; icon <= LMIconRedo; icon++) {
         NSBezierPath *path = LMIconPath(icon, square, NO);
         assert([path elementCount] && NSContainsRect(square, NSInsetRect([path bounds],
             -LMStrokeIcon/2, -LMStrokeIcon/2)));
@@ -949,7 +949,15 @@ static void testDocumentViews(void) {
     [btn setOutlined:YES];
     [btn setDestructive:YES];
     [btn setDrawsSelectedBackground:NO];
+    [btn acknowledgePress];
     assert([btn icon] == LMIconChevronDown && ![btn drawsSelectedBackground] && [btn isOutlined] && [btn isDestructive]);
+    LMDrawStar(NSMakeRect(0, 0, 16, 16), YES, LMPaletteCurrent(), LMPaletteCurrent().controlBg);
+    LMDrawLabel(@"Direct", NSMakeRect(0, 0, 60, 20), LMFont(LMTypeBodySize, NO), LMRawColor(LMPaletteCurrent().ink));
+    LMSpring nudge = {0};
+    LMSpringImpulse(&nudge, 140.0, LMMotionNow(), YES);
+    assert(nudge.value == 0 && nudge.end == 0);
+    LMSpringImpulse(&nudge, 140.0, LMMotionNow(), NO);
+    assert(nudge.end > 0 && nudge.velocity == 140.0);
 
     LMPillMark *pill = [[[LMPillMark alloc] initWithFrame:NSMakeRect(0, 0, 240, 36)] autorelease];
     [pill selectRect:NSMakeRect(8, 2, 64, 32) palette:LMPaletteCurrent() animated:NO];
