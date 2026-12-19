@@ -1,0 +1,31 @@
+# LumenStep Desktop Shell & System Settings
+
+The `desktop/` directory contains the Wayland shell (both the default GTK 3 renderer and the opt-in AppKit `LumenShell` renderer), the `labwc` compositor patches and configuration, the unified 48-unit `LumenHeader`, the **System Settings** app (`LumenSettings.m`), **Clipboard History** (`LumenClipboard.m`), **Screen Capture** (`LumenCapture.m`), **Clip** (`desktop/clip/`), and the **Now Playing** overlay (`LumenNowPlaying.m`).
+
+![LumenStep desktop with Files, Settings, dock, and top panel](../docs/screenshots/desktop.png)
+
+## Key Features
+
+- **Unified 48-unit `LumenHeader` (`LumenHeader.m`, `decorations.py`):** Anchors every window with a tonal `26 × 26` leading app chip (`rx = 8 → 5` on press), plain document/app caption, trailing connected `[Minimize | Maximize]` capsule, 12-unit anti-slip safety gap, and isolated `Close` circle (`30 × 30` tightening from `15 → 10 → 6`).
+- **Interactive Top Panel (`shell.py`, `native_panel.py`, `NativePanel.inc`):** Follows the focused window's global menu (`DBusMenu` / `GMenu`), hosts the bell notifications center (`Super+N`), tray indicators, Power/Battery gauge, Media Controls, Capture indicator, and the **Date & Clock Calendar & Agenda Popover** (`clock_calendar.py`, `NativeCalendar.inc`) — click for the browsable month grid and day's read-only events, or right-click to open Calendar directly.
+- **Expressive Dock (`NativeDock.inc`, `launcher.py`, `appearance.py`):** Per-slot analytical spring lift, hover wash, `6%` icon press compression, rounded pill running indicators (`0 ↔ 16 ↔ 24`), multi-window count pills, live drag reordering, and **Dodge windows** mode.
+- **System Settings (`LumenSettings.m`, `settings.py`):** Light, Dark, and scheduled Automatic appearance, accent color presets with optional tinted window surfaces, **8 built-in procedural Cairo wallpapers** (`Dusk`, `Dawn`, `Aurora`, `Dunes`, `Fjord`, `Canopy`, `Prism`, `Obsidian` in `art.py` and `backgrounds.py`), Displays arrangement with 15-second rollback, Sound & Media, Power, Network, Notifications, Clipboard, Users, Default Apps, and Reduce Motion.
+- **Shell Overlays:** Centered **Window Switcher** (`Alt+Tab`), **Unresponsive Window** overlay (`Wait / Force Quit`), frosted **Media & Brightness OSD**, and **All Apps Launcher** (`Super`).
+
+![Dark System Settings with coral accent and tinted surfaces](../docs/screenshots/settings-dark.png)
+
+## Running & Testing
+
+```sh
+./lumen desktop                  # Disposable Wayland demo (GTK shell)
+LUMEN_SHELL_UI=appkit ./lumen desktop  # Opt-in AppKit shell renderer
+PYTHONPATH=desktop /usr/bin/python3 -B -m unittest discover -s desktop -p 'test_*.py'
+./lumen desktop-native-test      # Native Wayland shell, menus, and apps
+./lumen desktop-mixed-test       # Mixed XWayland compatibility session
+bash desktop/toolkit-test        # Live Light/Dark sync for GTK, Qt, and Chromium
+./lumen switcher-test            # Alt+Tab Window Switcher overlay
+./lumen unresponsive-test        # Not Responding detection and Force Quit overlay
+./lumen media-keys-test          # Media, volume, and brightness keys + OSD
+```
+
+See the [Human Interface Guidelines](../docs/hig/README.md) and [root README](../README.md) for full architecture and shortcut documentation.

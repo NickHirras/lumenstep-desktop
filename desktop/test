@@ -139,14 +139,14 @@ if [[ -n ${LUMEN_NATIVE:-} ]]; then
     point 580 350
     echo rdown >&3; sleep .08; echo rup >&3; sleep .35
     grim -g '330,260 700x565' /out/editor-context.png
-    point 720 581
+    point 720 610
     sleep .25
     grim -g '330,230 930x600' /out/editor-cascade.png
     # Cross Markdown diagonally to a Lines command. Both the parent and
     # child should be highlighted even after the normal hover delay.
-    echo "767 612" >&3; sleep .16; echo "868 676" >&3; sleep .35
+    echo "767 644" >&3; sleep .16; echo "868 676" >&3; sleep .35
     grim -g '330,230 930x600' /out/editor-diagonal.png
-    point 720 613
+    point 720 644
     sleep .25
     grim -g '330,230 930x600' /out/editor-markdown.png
     python3 - <<'PY'
@@ -154,7 +154,7 @@ from PIL import Image
 def colors(name):
     image = Image.open('/out/editor-' + name + '.png')
     # Sample row padding to avoid text and the pointer.
-    return [image.getpixel(p) for p in ((264,350), (264,382), (510,446))]
+    return [image.getpixel(p) for p in ((264,382), (264,414), (510,446))]
 lines, plain, _ = colors('cascade')
 assert lines != plain
 assert colors('diagonal') == [lines, plain, lines]
@@ -268,12 +268,12 @@ fi
 point 1599 999
 grim /out/wallpaper.png
 click 70 17
-click 100 126
+click 100 158
 point 1599 999
 grim /out/dark-mode.png
 grep -q "^dark " "$XDG_RUNTIME_DIR/lumen-appearance"
 click 70 17
-click 100 126
+click 100 158
 launch 660 GWorkspace
 xdotool search --onlyvisible --name '^Files$' windowmove %@ 65 140
 point 1599 999
@@ -283,13 +283,13 @@ grim /out/files.png
 geometry() {
     read -r X Y WIDTH < <(xdotool search --onlyvisible --name "$1" getwindowgeometry --shell %@ |
         awk -F= '/^X=/{x=$2} /^Y=/{y=$2} /^WIDTH=/{print x,y,$2;exit}')
-    bar=$((Y+30))
+    bar=$((Y+24))
 }
 # Sample the two always-visible size glyphs. The bottom line and the
 # upper-left corner must have contrast even without hover.
 header_marks() {
-    local x=$2 y=$3
-    convert "$1" -format "%[fx:p{$((x+24)),$((y+6))}.r<0.55 && p{$((x+50)),$((y-6))}.r<0.55 && p{$((x+40)),${y}}.r>0.7]" info:
+    local x=$2 y=$3 w=$4
+    convert "$1" -format "%[fx:p{$((x+w-100)),$((y+6))}.r<0.55 && p{$((x+w-74)),$((y-6))}.r<0.55 && p{$((x+w-46)),${y}}.r>0.7]" info:
 }
 # Floating corners must expose the background at both ends of each side.
 rounded() {
@@ -309,8 +309,8 @@ registered() {
 geometry '^Files$'
 registered
 rounded /out/files.png
-test "$(header_marks /out/files.png "$X" "$bar")" = 1
-point "$((X+162))" "$bar"
+test "$(header_marks /out/files.png "$X" "$bar" "$WIDTH")" = 1
+point "$((X+WIDTH-24))" "$bar"
 grim /out/hover.png
 # Dispatch an actual menu action through the panel and back to AppKit.
 click 230 18
@@ -318,16 +318,16 @@ point 325 87
 grim /out/global-menu.png
 click 325 86
 grim /out/grid.png
-test "$(convert /out/grid.png -format '%[hex:p{943,168}]' info:)" != "$(convert /out/files.png -format '%[hex:p{943,168}]' info:)"
-click 914 170
-click "$((X+105))" "$bar"
+test "$(convert /out/grid.png -format '%[hex:p{600,212}]' info:)" != "$(convert /out/files.png -format '%[hex:p{600,212}]' info:)"
+click 716 212
+click "$((X+24))" "$bar"
 grim /out/window-menu.png
 # Minimize from the menu, restore, then exercise Minimize directly.
-click "$((X+128))" "$((Y+45))"
+click "$((X+52))" "$((Y+45))"
 if wlrctl toplevel list state:active | grep -q "^GWorkspace:"; then exit 1; fi
 launch 660 GWorkspace
 geometry '^Files$'
-click "$((X+24))" "$bar"
+click "$((X+WIDTH-100))" "$bar"
 if wlrctl toplevel list state:active | grep -q "^GWorkspace:"; then exit 1; fi
 launch 660 GWorkspace
 # Drag a blank part of the toolbar through XWayland and labwc.
@@ -349,7 +349,7 @@ done
 sleep .6
 geometry '^Files$'
 test "$WIDTH" -eq 1600
-click "$((X+56))" "$bar"
+click "$((X+WIDTH-68))" "$bar"
 sleep .6
 geometry '^Files$'
 test "$WIDTH" -eq 1110
@@ -359,8 +359,8 @@ capture_header() {
     grim "/out/$2.png"
     registered
     rounded "/out/$2.png"
-    test "$(header_marks "/out/$2.png" "$X" "$bar")" = 1
-    test "$(header_marks "/out/$2.png" "$X" "$((Y-18))")" != 1
+    test "$(header_marks "/out/$2.png" "$X" "$bar" "$WIDTH")" = 1
+    test "$(header_marks "/out/$2.png" "$X" "$((Y-18))" "$WIDTH")" != 1
 }
 launch 716 SimpleAgenda
 sleep .6
@@ -370,7 +370,7 @@ capture_header '^Contacts$' contacts
 xdotool key F10; sleep .4
 grim /out/commands.png
 geometry '^Contacts$'
-test "$(header_marks /out/commands.png "$X" "$((bar+21))")" = 1
+test "$(header_marks /out/commands.png "$X" "$((bar+21))" "$WIDTH")" = 1
 xdotool key F10; sleep .4
 capture_header '^Contacts$' collapsed
 launch 828 GNUMail
@@ -401,7 +401,8 @@ xdotool search --onlyvisible --name '^Files$' windowmove %@ 43 203
 point 1599 999
 sleep .4
 grim /out/desktop.png
-test "$(header_marks /out/desktop.png 445 115)" = 1
+geometry '^Contacts$'
+test "$(header_marks /out/desktop.png "$X" "$bar" "$WIDTH")" = 1
 expect_active GWorkspace
 wlrctl toplevel maximize state:active
 sleep 1.5
@@ -411,16 +412,16 @@ grim /out/max.png
 xdotool search --onlyvisible --name '^Files$' getwindowgeometry --shell %@ | tee /out/geometry.log
 grep -q '^WIDTH=1600$' /out/geometry.log
 geometry '^Files$'
-test "$(convert /out/max.png -format "%[hex:p{$X,$Y}]" info:)" = 'EEF2F7'
-click "$((X+56))" "$bar"
+test "$(convert /out/max.png -format "%[hex:p{$X,$Y}]" info:)" = 'E6EEF9'
+click "$((X+WIDTH-68))" "$bar"
 sleep .6
 geometry '^Files$'
 test "$WIDTH" -eq 1110
-click "$((X+56))" "$bar"
+click "$((X+WIDTH-68))" "$bar"
 sleep .6
 geometry '^Files$'
 test "$WIDTH" -eq 1600
-click "$((X+162))" "$bar"
+click "$((X+WIDTH-24))" "$bar"
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi
 # Switch from a native Qt surface back to an existing XWayland document.
 env -u DISPLAY QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=gtk3 featherpad "/tmp/Studio/Launch Checklist.txt" >/out/mixed-qt.log 2>&1 &

@@ -2,6 +2,10 @@
 
 Calendar runs Debian’s SimpleAgenda with the Lumen theme and `AgendaDemo.bundle`. The bundle supplies the AppKit views and uses SimpleAgenda’s stores, events, alarms and selection. Run `./lumen desktop-native` and open Calendar for native Wayland, or use `./calendar/run live` from an X11 or XWayland session with a separate profile in `build/calendar/profile`.
 
+![Calendar displaying multiple calendars and the selected day’s agenda](../docs/screenshots/tour/calendar.webp)
+
+Calendar uses the unified 48-unit header, an asymmetric spring `Month · Week · Day · Agenda` mode switcher (`AgendaModeSegments`), a 21-day chronological **Agenda** schedule view, `LMTransition` inspector and sidebar drawers, `LMReview` destructive confirmations, and wavy `LMProgress` sync feedback. Clicking the top-panel **Date & Clock** anywhere on the desktop opens a quick read-only calendar and agenda popover; right-clicking it opens Calendar directly.
+
 ## Moving through a schedule
 
 - Choose **Month**, **Week**, **Day** or **Agenda** with the header segments or **1**, **2**, **3**, **4**. **M**, **W**, **D** also work. The selected date and event follow the change. Reduced motion places the pill and selection outline at their destination immediately. The destination accepts input throughout the transition.

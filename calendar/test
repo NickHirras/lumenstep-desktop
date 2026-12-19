@@ -18,11 +18,21 @@ wait_no_editor() {
     echo 'Edit appointment window did not close' >&2
     return 1
 }
+find_win() {
+    local id
+    for _ in $(seq 1 80); do
+        id=$(xdotool search --onlyvisible --name "$1" 2>/dev/null | head -1 || true)
+        if [[ -n $id ]]; then echo "$id"; return 0; fi
+        sleep .1
+    done
+    echo "Timed out waiting for window $1" >&2
+    return 1
+}
 set_appearance light
 LUMEN_CALENDAR_ALARM_TEST=1 LUMEN_CALENDAR_TEST_DATE=1 bash /demo/start >run.log 2>&1 &
 pid=$!
 trap 'kill -KILL "$pid" 2>/dev/null || true; rm -rf "$rt_dir"' EXIT
-win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
+win=$(find_win '^Calendar')
 grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
 grep -q 'AgendaDemo.bundle/AgendaDemo' "/proc/$pid/maps"
 xdotool windowfocus "$win" sleep .35
@@ -45,7 +55,7 @@ click 445 485
 grep -q 'selected 2026-12-14, Creative review' run.log
 import -window "$win" selected.png
 xdotool key Return sleep .5
-editor=$(timeout 6 xdotool search --sync --onlyvisible --name '^Edit event$' | head -1)
+editor=$(find_win '^Edit event$')
 import -window "$editor" editor.png
 xdotool windowfocus "$editor" type --delay 45 'Creative review revised'
 xdotool key Return sleep .5
@@ -53,7 +63,7 @@ click 446 485
 grep -q 'selected 2026-12-14, Creative review revised' run.log
 import -window "$win" revised.png
 click 1034 46
-editor=$(timeout 6 xdotool search --sync --onlyvisible --name '^New event$' | head -1)
+editor=$(find_win '^New event$')
 xdotool windowfocus "$editor" type --delay 45 'Proof delivery'
 # Text undo must never revert the previously saved calendar change.
 xdotool key ctrl+z sleep .2 key Return sleep .4
@@ -118,7 +128,7 @@ wait "$pid" 2>/dev/null || true
 # Restart and verify edits, new event, and VALARM reminder survived persistence
 LUMEN_CALENDAR_TEST_DATE=1 bash /demo/start >restart.log 2>&1 &
 pid=$!
-win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
+win=$(find_win '^Calendar')
 xdotool windowfocus "$win" sleep .35
 click 445 485
 grep -q 'selected 2026-12-14, Creative review revised' restart.log

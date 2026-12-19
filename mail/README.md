@@ -2,6 +2,10 @@
 
 [The launcher](start) opens LumenMail in a personal LumenStep login. [LumenMail.m](LumenMail.m) contains the reader, composer and mailbox views. [LMailCore.m](LMailCore.m) handles addresses and local drafts. The app talks to the [account service](../google/README.md) through [AccountClient](../kit/AccountClient.h).
 
+![LumenMail displaying a message with attachments and the global menu](../docs/screenshots/tour/mail.webp)
+
+Both `LumenMail` and the offline `MailDemo` (`GNUMail`) use the unified 48-unit header, `LMControlMotion` action pills, `LMSegments` Reading Settings popover, `LMDrawStar` pop animation, dark-mode-safe `LMConfigureTextViewLinks`, delayed wavy `LMProgress`, and owner-bound `LMReview` confirmations.
+
 Click **Mail** beside the system star for **Reading Settings…**, **Accounts…** and **Quit Mail**. Use **File** for New Message, Get New Mail and Open Local Mail.
 
 ## Read and navigate

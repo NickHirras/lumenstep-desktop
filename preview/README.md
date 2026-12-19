@@ -2,6 +2,10 @@
 
 Lumen Preview is a native Objective-C AppKit + LumenKit document and image viewer, annotator, cropper, and PRICE-inspired image adjuster for LumenStep. It unifies the core roles of GNUstep Preview (image viewing/inspection), ViewPDF (Poppler PDF rendering and navigation), and PRICE (tone/color adjustments, flip, rotate, crop) into one modern native Wayland application with a unified header bar and DBusMenu global menus.
 
+![Lumen Preview inspecting Afterglow with markup and adjustment tools](../docs/screenshots/tour/preview.webp)
+
+Preview uses the unified 48-unit header, `LPPillButton` squircle press morphing and contrast-aware color swatches, asymmetric `LMSegments` (`Pages ↔ Outline`, `Info ↔ Markup`), traveling `LPToolSelectionMark`, velocity-preserving sub-bar `LMDisclosure` reveals, and wavy `LMProgress` PDF search/export progress.
+
 ## Features
 
 - **Real PDF Viewing & Navigation** (Poppler GLib + Cairo):

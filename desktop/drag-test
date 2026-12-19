@@ -69,10 +69,10 @@ native_launch Gallery
 native_launch GWorkspace
 sleep 1.4
 drag 827 198 605 198
-drag 310 505 1190 451 native-file-drag
+drag 310 550 1190 451 native-file-drag
 grep -Fq 'Drop received /tmp/Studio/Field Notes.rtf' /out/Controls.log
 # Pressing Alt+Tab mid-drag sends enter+leave back-to-back during gpbs IPC; Files must not crash.
-point 310 505
+point 310 550
 echo down >&3; sleep .15
 point 325 505
 point 345 505
@@ -98,9 +98,9 @@ grep -Eq 'catalog-loaded total=[0-9]{5,}' /out/Store.log
 point 1599 999
 grim /out/native-store.png
 native_launch GWorkspace
-click 90 362
+click 90 350
 grep -Fq 'Files: Assets, 2 items' /out/Files.log
-drag 338 346 1280 486 native-package-drag
+drag 338 379 1280 486 native-package-drag
 for _ in {1..60}; do
     if grep -q 'local-deb pkg=lumen-fieldwork ok=1' /out/Store.log; then break; fi
     sleep .2

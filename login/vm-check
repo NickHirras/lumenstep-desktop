@@ -63,10 +63,10 @@ if grep -q lumen.profile=fresh /proc/cmdline; then
         grep -A1 '<key>path</key>' /home/tester/GNUstep/Defaults/*GWorkspace.plist | grep -F "<string>$1</string>"
     }
     guest grim - >/dev/virtio-ports/org.lumenstep.capture
-    click 320 470  # File System
+    click 320 463  # File System
     guest grim - >/dev/virtio-ports/org.lumenstep.settings
     check_path /
-    click 320 310  # Documents
+    click 320 317  # Documents
     check_path /home/tester/Documents
     echo LUMEN_FRESH_LOGIN_PASS
     logout confirm
@@ -288,12 +288,12 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
         if [[ $app == AddressManager ]]; then
             sleep 1
             grep 'Contacts view: 0 visible' "$runtime/out/Contacts.log"
-            click 1285 174
-            click 973 304
+            click 1128 177
+            click 973 297
             guest wtype -d 60 'Robin'
-            click 973 372
+            click 973 365
             guest wtype -d 60 'Parker'
-            click 1271 806
+            click 1260 824
             grep 'Contact saved: Robin Parker' "$runtime/out/Contacts.log"
         fi
         x=$((x+56))

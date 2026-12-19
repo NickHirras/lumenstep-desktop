@@ -2,6 +2,10 @@
 
 Store browses Debian’s cached APT indexes. The installed desktop uses the actual system catalog. Preview and the nested desktop show simulations. The standalone Podman launcher uses the container’s catalog.
 
+![Lumen Store discovery view and package details](../docs/screenshots/tour/store.webp)
+
+Store uses the unified 48-unit header (`width - 164` trailing reservation), an icon-backed category `LMRowList` with Updates pill badge, raised dark-safe package cards (`12 → 8` squircle morphing), `StoreSegments` (`All · Installed · Available`), `LMBarButton` icon/outlined/primary/destructive controls, `LMTransition` detail/deb settles, and delayed wavy `LMProgress` catalog/APT feedback.
+
 ## Browse and review
 
 - Select **Discover**, a category, **Installed** (Ctrl+9) or **Updates** (Ctrl+0). At compact widths choose **Browse** to reach the sidebar. Use the arrow keys to move through packages and Return to open one. Ctrl+F searches all packages. Use **All**, **Installed** or **Available** to narrow the results. Back or Escape returns to the results. Clearing the query restores the previous selection, filter and scroll position.

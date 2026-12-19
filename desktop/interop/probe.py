@@ -78,7 +78,7 @@ def gtk3_controls_info(container):
     if not minimize or not maximize:
         return ''
     left, right = minimize.get_allocation(), maximize.get_allocation()
-    if left.x + left.width <= right.x and right.x + right.width < alloc.x and min(bw, bh) >= 32:
+    if left.x + left.width <= right.x and right.x + right.width < alloc.x and min(bw, bh) >= 30:
         return f'{color} split'
     return 'overlap'
 
@@ -110,7 +110,7 @@ def gtk4_controls_info(header):
         return ''
     ok3, r3 = maximize.compute_bounds(header)
     if (ok3 and r2.get_x()+r2.get_width() <= r3.get_x() and r3.get_x()+r3.get_width() < r1.get_x()
-            and min(r1.get_width(), r1.get_height()) >= 32):
+            and min(r1.get_width(), r1.get_height()) >= 30):
         return 'split'
     return 'overlap'
 

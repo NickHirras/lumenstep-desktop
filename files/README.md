@@ -2,6 +2,10 @@
 
 Run `./lumen desktop-native` and click **Files** to use the native Wayland backend (`libgnustep-wayland`), or `./lumen personal` for persistent `~/Documents` browsing.
 
+![Files showing tabs, favorites, and folders on native Wayland](../docs/screenshots/tour/files.webp)
+
+Files uses the unified 48-unit header (`[26×26 App Chip]`, trailing **Minimize | Maximize · Close** cluster), expressive `LMBarButton` and `LMSegments` controls, spring hover/selection washes across the sidebar and file lists, wavy `LMProgress` transfer feedback, and inline Quick Look (`Space`) for images, media, PDFs, RTF, and Markdown.
+
 Set `LUMEN_FILES_IMAGE` and `LUMEN_DESKTOP_IMAGE` to reuse private Files and desktop test images. The isolated transfer test uses two disposable filesystems to check cross-volume cleanup and changed revisions.
 
 Run `./files/run live` from an X11 or XWayland session. Run `./files/run test` to exercise the viewer under Xvfb and capture `build/files/main.png`, `grid.png`, `search.png`, and `preview.png`. Run `bash files/run-verify sidebar` for the focused [sidebar walkthrough](../docs/hig/files-sidebar.md) with disposable folders in both appearances. Run `bash files/run-verify` to compile the bundle and verify native Wayland interactions, `desktop/files-native-test`, `desktop/drag-test`, and `LUMEN_PERSONAL` persistence inside `localhost/lumen-desktop`.

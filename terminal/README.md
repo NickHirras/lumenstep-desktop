@@ -4,6 +4,8 @@ Choose **All Apps → Terminal** in LumenStep or run `./lumen terminal` from the
 
 [![An interactive shell in Terminal on native Wayland](../docs/screenshots/terminal.png)](../docs/screenshots/terminal.png)
 
+Terminal features the unified 48-unit header, semantic `LTTool` tint/compression, `LTTabButton` drag spring marks, a velocity-preserving `LMDisclosure` Find bar, `Alt+Arrow` split-pane focus springs, and an `LTManager` utility window with `LMProgress` and `LMReview`.
+
 ## Where commands run
 
 **All Apps → Terminal** uses your normal account shell, home directory, devices and permissions in the installed desktop. New tabs and windows use the same environment. Run `pwd`, `id` and `echo "$HOME"` to check the current context. Normal authorization rules apply, including for `sudo` where configured. A green dot marks a running shell. A red square and **Elevated** identify a foreground process with elevated privileges (such as `sudo`, `su`, `doas`, `pkexec`, or `run0`). An open circle and **Exited** mark a finished shell. Save work before logging out.

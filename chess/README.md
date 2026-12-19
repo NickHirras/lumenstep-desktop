@@ -2,6 +2,10 @@
 
 Lumen Chess is a native Objective-C and LumenKit app for LumenStep on Wayland. Play locally with another person, against Stockfish, or against the built-in engine. The app draws its [original vector pieces](LCPieceArt.m) at the current board size.
 
+![Lumen Chess board on native Wayland](../docs/screenshots/tour/chess.webp)
+
+Chess features spatial piece pickup and travel springs (`LMSpringSpatialFast` / `LMSpringSpatialDefault`), fading legal-move dots, a single-shot `LMSpringImpulse` check pulse, `LMSegments` + `LMPillMark` strength and theme pills, and a calm wavy `LMProgress` pondering indicator.
+
 ## Play and review
 
 Click a piece and its destination, drag it, or use the arrow keys from e2. Space or Return selects a piece and confirms a legal destination. Home and End reach the first and last displayed squares. Escape cancels a selection or promotion. Flip with Ctrl+F to change the direction of play without losing the selected square. Use Q, R, B or N to promote, or move through the picker with Up and Down and press Return.

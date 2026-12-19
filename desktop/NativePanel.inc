@@ -111,7 +111,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera, *network, *battery;
+    PanelButton *bell, *star, *camera, *network, *battery, *clockButton;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -150,8 +150,11 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [self addSubview:camera];
         network = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         battery = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        clockButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [clockButton setLabel:@"Date and time, open calendar"];
         [self addSubview:network];
         [self addSubview:battery];
+        [self addSubview:clockButton];
         status = [[[PanelStatus alloc] initWithFrame:NSZeroRect] autorelease];
         [self addSubview:status];
     }
@@ -247,9 +250,20 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     NSColor *hover = [NSColor colorWithCalibratedWhite:1 alpha:.19];
     NSDictionary *normal = shellFont(13, NO, ink);
     NSString *clock = [state objectForKey:compact ? @"shortClock" : @"clock"];
-    CGFloat end = width - (compact ? 11 : 21) - ceil([clock sizeWithAttributes:normal].width);
-    if (!popup) shellText(clock, NSMakeRect(end,0,width-end,36), normal);
-    end -= 7;
+    CGFloat clockW = ceil([clock sizeWithAttributes:normal].width);
+    CGFloat textX = width - (compact ? 11 : 21) - clockW;
+    CGFloat end = textX - 7;
+    if (!popup) {
+        NSRect clockRect = NSMakeRect(textX - 5, 0, clockW + 10, 36);
+        NSDictionary *clockItem = [NSDictionary dictionaryWithObjectsAndKeys:
+            @"clock", @"key", nil];
+        [self addHit:clockItem rect:clockRect depth:0];
+        [clockButton setFrame:clockRect];
+        [clockButton setLabel:@"Date and time, open calendar"];
+        if ([self highlight:clockItem depth:0] || number(state, @"calendarOpen"))
+            shellRound(NSInsetRect(clockRect, 0, 2), hover);
+        shellText(clock, NSMakeRect(textX, 0, width - textX, 36), normal);
+    }
     BOOL hasCamera = NO;
     BOOL hasNetwork = NO, hasBattery = NO;
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {

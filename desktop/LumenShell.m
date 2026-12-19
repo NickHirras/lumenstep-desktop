@@ -342,6 +342,7 @@ static double animationTime(void) {
 #include "NativeDock.inc"
 #include "NativeControls.inc"
 #include "NativePowerControls.inc"
+#include "NativeCalendar.inc"
 #include "NativePanel.inc"
 #include "NativeLauncher.inc"
 #include "NativeDialogs.inc"
@@ -351,6 +352,7 @@ static double animationTime(void) {
     NativePanel *panel;
     NativeControls *controls;
     PowerControls *power;
+    CalendarControls *calendar;
     NativeDialogs *dialogs;
     NSMutableDictionary *walls, *docks, *badges;
     NSDictionary *dockState;
@@ -423,6 +425,7 @@ static double animationTime(void) {
     [panel syncOutputs:walls];
     [controls syncOutputs:walls];
     [power syncOutputs:walls];
+    [calendar syncOutputs:walls];
     [dialogs syncOutputs:walls];
 }
 - (void)outputsChanged:(NSNotification *)note {
@@ -478,14 +481,29 @@ static double animationTime(void) {
         [panel close];
         [controls close:@"dismiss"];
         [power close:@"dismiss"];
+        [calendar close:@"dismiss"];
     } else if ([kind hasPrefix:@"panel"]) {
         [panel receive:message];
     } else if ([kind isEqual:@"powerControls"]) {
-        if (number(message, @"present")) [controls close:@"dismiss"];
+        if (number(message, @"present")) {
+            [controls close:@"dismiss"];
+            [calendar close:@"dismiss"];
+        }
         if (!power) power = [PowerControls new];
         [power receive:message];
+    } else if ([kind isEqual:@"calendarControls"]) {
+        if (number(message, @"present")) {
+            [panel close];
+            [controls close:@"dismiss"];
+            [power close:@"dismiss"];
+        }
+        if (!calendar) calendar = [CalendarControls new];
+        [calendar receive:message];
     } else if ([kind isEqual:@"mediaControls"] || [kind isEqual:@"controlCapture"]) {
-        if (![message objectForKey:@"peak"]) [power close:@"dismiss"];
+        if (![message objectForKey:@"peak"]) {
+            [power close:@"dismiss"];
+            [calendar close:@"dismiss"];
+        }
         [controls receive:message];
     } else if ([kind hasPrefix:@"dialog"]) {
         [dialogs receive:message];

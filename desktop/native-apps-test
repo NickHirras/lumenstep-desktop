@@ -17,14 +17,14 @@ native_app() {
     grep -q 'Lumen.theme/Lumen' "/proc/$pid/maps"
 }
 native_app SimpleAgenda Calendar 'Calendar month 2026-12'
-click 1302 131
+click 1041 134
 grep -q 'Calendar month 2027-01' /out/Calendar.log
-click 1350 131
+click 1099 134
 click 220 432
 grep -q 'Calendar Studio hidden' /out/Calendar.log
 click 220 432
 grep -q 'Calendar Studio visible' /out/Calendar.log
-click 615 581
+click 615 573
 grep -q 'selected 2026-12-14, Creative review' /out/Calendar.log
 point 1599 999
 grim /out/native-calendar.png
@@ -37,7 +37,7 @@ grim /out/native-appointment.png
 wtype -k Return
 sleep .6
 hits=$(grep -c 'selected 2026-12-14, Creative review revised' /out/Calendar.log || true)
-click 615 581
+click 615 573
 test "$(grep -c 'selected 2026-12-14, Creative review revised' /out/Calendar.log)" -gt "$hits"
 wlrctl toplevel minimize state:active
 sleep .4
@@ -45,24 +45,24 @@ sleep .4
 native_app AddressManager Contacts 'Contacts demo ready'
 point 1599 999
 grim /out/native-contacts.png
-click 550 376
+click 550 365
 grep -q 'Contact selected: Cameron Blake' /out/Contacts.log
 wtype -s 250 -k Down
 sleep .4
 grep -q 'Contact selected: Daniel Brooks' /out/Contacts.log
-click 560 175
+click 585 177
 wtype -s 250 -d 75 maya
 sleep .6
 grep -q 'Contacts view: 1 visible' /out/Contacts.log
-click 318 312
+click 318 307
 grep -q 'Contacts view: 2 visible' /out/Contacts.log
-click 318 270
-click 1285 174
-click 973 304
+click 318 264
+click 1128 177
+click 973 297
 wtype -s 250 -d 75 'Alex'
-click 973 372
+click 973 365
 wtype -s 250 -d 75 'Parker'
-click 1271 806
+click 1260 824
 grep -q 'Contact saved: Alex Parker' /out/Contacts.log
 grep -q 'Contacts view: 13 visible' /out/Contacts.log
 wlrctl toplevel minimize state:active
@@ -72,21 +72,21 @@ native_app GNUMail Mail 'Demo: 10 rows'
 point 1599 999
 grim /out/native-mail.png
 click 531 275
-click 882 103
-click 882 103
+click 950 107
+click 950 107
 grep -q 'Flagged: 1' /out/Mail.log
 grep -q 'Flagged: 0' /out/Mail.log
-click 1325 103
+click 586 107
 wtype -s 250 -d 70 'palette' -k Return
 sleep .6
 grep -q 'Mail view: Inbox, 1 visible' /out/Mail.log
-click 235 417
+click 235 404
 sleep .6
 wlrctl toplevel list state:active | grep -q '^GNUMail: Local - Projects'
-click 228 189
+click 228 186
 sleep .6
 grep -q 'Mail view: Inbox, 10 visible' /out/Mail.log
-click 658 103
+click 423 107
 sleep .8
 wlrctl toplevel list state:active | grep -q '^GNUMail: New message'
 wtype -s 250 -d 35 'maya@example.invalid' -k Tab 'North Shore photos' -k Tab 'The proofs are ready for review.'

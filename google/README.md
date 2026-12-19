@@ -2,6 +2,10 @@
 
 In a full personal LumenStep session the account service starts at login. Open **System Settings → Online Accounts**. You can leave the apps open while connecting. The first discovery of calendars and address books may take a few minutes. The disposable preview and standard demo stay offline.
 
+| Mail | Calendar | Contacts | Files |
+| --- | --- | --- | --- |
+| ![LumenMail connected view](../docs/screenshots/tour/mail.webp) | ![Calendar connected view](../docs/screenshots/tour/calendar.webp) | ![Contacts connected view](../docs/screenshots/tour/contacts.webp) | ![Files with Google Drive](../docs/screenshots/tour/files.webp) |
+
 ## Connect an account
 
 - **Google, CalDAV or CardDAV** opens the distribution’s account tool. Choose Google or the compatible WebDAV provider and complete sign-in. Google uses your browser. GNOME Online Accounts (GOA) owns these credentials. Check the system provider if a service is missing or disabled. LumenStep uses Evolution Data Server (EDS) to discover the address books and calendars associated with each account.

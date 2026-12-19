@@ -95,6 +95,8 @@ class NativeLayers:
             self.panel.dispatch(message)
         elif kind in ('mediaControls', 'controlCapture', 'powerControls'):
             self.controls.dispatch(message)
+        elif kind == 'calendarControls':
+            self.desktop.clock_popover.dispatch_native(message)
         elif kind.startswith('dialog'):
             self.dialogs.dispatch(message)
         elif kind == 'size':

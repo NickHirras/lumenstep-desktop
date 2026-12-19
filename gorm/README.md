@@ -1,6 +1,8 @@
 # Gorm for LumenStep
 
 This is GNUstep's own interface builder, Gorm 1.5.0, with a LumenStep workspace.
+
+Gorm uses the unified 48-unit `LumenHeader`, `GormSegments` with asymmetric `LMSegmentMark` spring travel (`Design · Classes · Images · Sounds · File`), tactile `GormPill` `LMControlMotion` controls, and live Light/Dark `LMBarField` synchronization.
 It reads and writes the same `.gorm` files as stock Gorm. The document, archive,
 connection and inspector code is upstream's; the window around it is new.
 

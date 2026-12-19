@@ -2,6 +2,10 @@
 
 Dictionary is a native GNUstep AppKit reader for local DICT files, adapted from Étoilé DictionaryReader. It opens WordNet and GCIDE directly without a network connection or a dictd service.
 
+![Lumen Dictionary offline definition lookup](../docs/screenshots/tour/dictionary.webp)
+
+Dictionary uses the unified 48-unit header, an `LMRowList` sidebar with hover/press spring washes, a traveling `LMPillMark` mode switcher (`Search · History · Favorites · Links`), dark-mode-safe cross-reference links (`LMConfigureTextViewLinks`), delayed wavy `LMProgress` search feedback, and `LMTextAnchor` zoom preservation.
+
 ## Look up a word
 
 Press **Ctrl+F** or **Ctrl+L** to search. Choose a dictionary below the field to restrict both matches and definitions. The index loads in the background. Search merges duplicate headwords across sources, ranks exact and prefix matches first and includes substring matches for longer queries with few prefixes. Each row names its sources. Down moves into the results and Return reads a definition. Escape clears the search.

@@ -2,6 +2,10 @@
 
 LumenStep runs on amd64 Debian 13 or Sid as your normal Linux account. The desktop defaults to native Wayland. XWayland is optional. Keep another working desktop available while testing, especially on Sid. Set an account password before testing screen locking.
 
+![Lumen Greeter on Wayland with frosted status bar and tactile sign-in card](../docs/screenshots/login.png)
+
+**Lumen Greeter** (`login/greeter/LumenGreeter.m`) and the **Screen Locker** (`login/locker/indicator.c`) align with the Expressive HIG: a 36px frosted top status bar (`✦ LumenStep`, keyboard layout pill, Caps Lock warning pill, date & time), `LMBarButton` / `LMBarField` sign-in card with a tonal squircle avatar well, frosted **Restart / Shut Down** pills, wavy `LMProgress` verification feedback, `LMSpringImpulse` error nudges, and matching locker status pills with a pulsed dot halo.
+
 ## Choose a session
 
 | How to start | Files and permissions |

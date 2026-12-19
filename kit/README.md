@@ -2,6 +2,10 @@
 
 Start with the task a person will come back to. Read [Native app architecture and quality](../docs/hig/native-apps.md), the [HIG layout rules](../docs/hig/README.md#5-app-layouts), [controls](../docs/hig/controls.md) and [shared workflows](../docs/hig/workflows.md). Pick a walkthrough that would fail if focus, selection or a pending edit were lost. Use it to test the app before and after each change.
 
+![Controls Gallery showcasing LumenKit components on native Wayland](../docs/screenshots/native-gallery.png)
+
+Recent shared expressive additions include analytical spring physics (`LumenMotion.h`: `LMSpring`, `LMControlMotion`, `LMMarkEdges`, `LMSpringImpulse`), velocity-preserving `LMDisclosure` (`LumenTransition.h`), `LMBarButton` (`-setIcon:`, `-setOutlined:`, `-setDestructive:`, `-acknowledgePress`), `LMPillMark` and `LMVerticalPillMark` (`LumenBar.h`), RTL-aware `LMSegments` (`-setEnabled:`, `-setSegmentFont:`), `LMRowList` (`-setTracksHoveredRow:`), `LMTabSidebar` vector icons, `LMDrawStar` / `LMDrawLabel`, and delayed wavy `-[LMProgress setWorkingDelayed:]`. All `kit/*.inc` files carry `#pragma once` guards.
+
 ## Choose a starting point
 
 * **A small form in code.** In [ProjectCenter](../projectcenter/README.md) choose **New project… → LumenKit form**. Run the reading time calculator. Change the fields, validation and calculation in [AppController.m](../projectcenter/template/Application/AppController.m). The project has no interface archive.

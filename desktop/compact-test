@@ -55,7 +55,9 @@ for app in SimpleAgenda AddressManager LumenCamera LumenActivity; do
     fi
     echo "$x 431" >&3; sleep .25
     grim "/out/$app.png"
-    for i in {1..26}; do echo scroll-down >&3; sleep .03; done
+    wheel=scroll-down
+    if [[ $app == SimpleAgenda ]]; then wheel=scroll-up; fi
+    for i in {1..26}; do echo "$wheel" >&3; sleep .03; done
     sleep .3
     grim "/out/$app-scrolled.png"
     # Compare only the pane, excluding the desktop clock and adjacent lists.

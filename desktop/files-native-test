@@ -10,15 +10,14 @@ expect_active GWorkspace
 grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
 point 1599 999
 grim /out/native-files.png
-# The legacy Files header reserves through x=178. Close is in the old
-# menu slot, and must cancel even when a drag returns to that button.
-point 407 213
+# Trailing Close pill on the unified 48px header must cancel when dragged away and back.
+point 1331 207
 echo down >&3; sleep .08
-point 485 213
-point 407 213
+point 1240 207
+point 1331 207
 echo up >&3; sleep .3
 expect_active GWorkspace
-click 320 329
+click 320 317
 grep -Fq 'Files: Projects, 1 items' /out/Files.log
 # The compositor must pass these chords to Files instead of moving its window.
 for step in Left:Studio Right:Projects Up:Studio; do
@@ -26,13 +25,13 @@ for step in Left:Studio Right:Projects Up:Studio; do
     sleep .35
     grep 'items, query <>' /out/Files.log | tail -1 | grep -Fq "Files: ${step#*:},"
 done
-click 320 296
-click 1223 199
+click 320 283
+click 1240 255
 wtype -s 250 -d 85 'afterglow'
 sleep .35
 grep -Fq 'Files: Studio, 1 items, query <afterglow>' /out/Files.log
-click 320 296
-click 530 517
+click 320 283
+click 530 551
 wtype -k space
 sleep .6
 wlrctl toplevel list state:active | grep -q '^GWorkspace: Field Notes.rtf'
@@ -43,21 +42,21 @@ menu_heading 230 212
 click 325 86
 grep -Fq 'FilesView: grid' /out/Files.log
 grim /out/native-files-grid.png
-click 301 213
+click 1287 207
 sleep .5
 grim /out/native-files-max.png
 # The Restore corners turn inward after maximize.
-test "$(convert /out/native-files-max.png -format '%[fx:p{50,60}.r>0.7 && p{55,61}.r<0.55 && p{24,72}.r<0.55]' info:)" = 1
-click 56 66
+test "$(convert /out/native-files-max.png -format '%[fx:p{1526,54}.r>0.7 && p{1530,58}.r<0.55 && p{1500,66}.r<0.55]' info:)" = 1
+click 1532 60
 sleep .5
-click 350 213
+click 269 207
 grim /out/native-files-menu.png
 wtype -k Escape
 sleep .4
-click 269 213
+click 1255 207
 sleep .6
 if wlrctl toplevel list state:active | grep -q '^GWorkspace:'; then exit 1; fi
 native_launch GWorkspace
-click 407 213
+click 1331 207
 sleep .7
 if wlrctl toplevel list | grep -q '^GWorkspace:'; then exit 1; fi

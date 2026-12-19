@@ -2,6 +2,10 @@
 
 Open **✦ → Activity Monitor** or press **Ctrl+Shift+Esc**. A second activation focuses the monitor. In Preview or a nested session, the process list is limited to processes visible in that session.
 
+![Activity Monitor showing process list and resource usage](../docs/screenshots/tour/activity.webp)
+
+Activity Monitor uses the unified 48-unit header, traveling `LMPillMark` view switchers, outlined/destructive `LMBarButton` controls (**Quit** and **Force Quit**), and live-updating Light/Dark semantic palettes.
+
 ## Read the system
 
 * **Overview** (Ctrl+1) combines a CPU ring, CPU and memory history, and the process list. At small sizes the current readings take priority. **Processes** (Ctrl+2) devotes the window to the list.

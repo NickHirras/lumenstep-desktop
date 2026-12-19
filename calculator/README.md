@@ -2,7 +2,9 @@
 
 Type `sin(30)+sqrt(16)*3` in Degrees. The preview shows **12.5**. Press Return to save the result in History. Press Ctrl+Z to bring the expression back for editing.
 
-Calculator is a GNUstep AppKit utility based on EdenMath. It uses LumenKit for the window lifetime, menus, design tokens and live appearance. Closing the window exits the app.
+![Lumen Calculator with scientific functions and calculation history](../docs/screenshots/tour/calculator.webp)
+
+Calculator is a GNUstep AppKit utility based on EdenMath. It uses LumenKit for the unified 48-unit header, tactile squircle key physics, analytical spring motion, window lifetime, menus, design tokens and live appearance. Closing the window exits the app.
 
 ## Working with calculations
 

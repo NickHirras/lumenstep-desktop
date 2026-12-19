@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Unit tests for the read-only Calendar & Agenda clock popover data model."""
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+import plistlib
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import clock_calendar
+
+
+def _make_simpleagenda_archive(events):
+    """Build a minimal NSKeyedArchiver plist matching SimpleAgenda LocalStore."""
+    objects = ['$null']
+
+    def add(obj):
+        objects.append(obj)
+        return plistlib.UID(len(objects) - 1)
+
+    event_cls = add({'$classname': 'Event', '$classes': ['Event', 'Element', 'NSObject']})
+    date_cls = add({'$classname': 'Date', '$classes': ['Date', 'NSObject']})
+    arr_cls = add({'$classname': 'NSMutableArray', '$classes': ['NSMutableArray', 'NSArray', 'NSObject']})
+    event_uids = []
+    for ev in events:
+        title_u = add(ev['title'])
+        uid_u = add(ev.get('uid', 'evt-' + ev['title']))
+        loc_u = add(ev.get('location', ''))
+        ical_u = add(ev['icalTime'])
+        sdate_u = add({'$class': date_cls, 'icalTime': ical_u})
+        rrule_u = add(ev['rrule']) if 'rrule' in ev else plistlib.UID(0)
+        event_uids.append(add({
+            '$class': event_cls,
+            'title': title_u,
+            'uid': uid_u,
+            'location': loc_u,
+            'allDay': bool(ev.get('allDay', False)),
+            'duration': int(ev.get('duration', 60)),
+            'sdate': sdate_u,
+            'rrule': rrule_u,
+        }))
+    root = add({'$class': arr_cls, 'NS.objects': event_uids})
+    return plistlib.dumps(
+        {'$version': 100000, '$archiver': 'NSKeyedArchiver', '$top': {'root': root}, '$objects': objects},
+        fmt=plistlib.FMT_BINARY,
+    )
+
+
+class ClockCalendarTests(unittest.TestCase):
+    def test_format_header_offsets_and_real_minus(self):
+        cst = timezone(timedelta(hours=-6), name='CST')
+        full_date, tz_label = clock_calendar.format_header(datetime(2026, 12, 19, 9, 15, tzinfo=cst))
+        self.assertEqual(full_date, 'Saturday, December 19, 2026')
+        self.assertEqual(tz_label, 'CST \u00b7 UTC\u221206:00')
+
+        cet = timezone(timedelta(hours=1), name='CET')
+        _, tz_plus = clock_calendar.format_header(datetime(2026, 12, 19, 9, 15, tzinfo=cet))
+        self.assertEqual(tz_plus, 'CET \u00b7 UTC+01:00')
+
+        _, tz_utc = clock_calendar.format_header(datetime(2026, 12, 19, 9, 15, tzinfo=timezone.utc))
+        self.assertEqual(tz_utc, 'UTC')
+
+    def test_month_grid_steady_42_cells_and_stepping(self):
+        grid = clock_calendar.build_month_grid(
+            2026, 12, date(2026, 12, 19), date(2026, 12, 21), {'2026-12-21', '2026-12-25'}
+        )
+        self.assertEqual(grid['monthTitle'], 'December 2026')
+        self.assertEqual(len(grid['cells']), 42)
+        self.assertEqual(grid['weekdays'], ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'])
+        # Dec 1, 2026 is Tuesday -> Sunday Nov 29 is cell 0
+        self.assertEqual(grid['cells'][0]['date'], '2026-11-29')
+        self.assertFalse(grid['cells'][0]['inMonth'])
+        self.assertEqual(grid['cells'][2]['date'], '2026-12-01')
+        self.assertTrue(grid['cells'][2]['inMonth'])
+        today_cell = next(c for c in grid['cells'] if c['date'] == '2026-12-19')
+        self.assertTrue(today_cell['isToday'])
+        self.assertFalse(today_cell['isSelected'])
+        sel_cell = next(c for c in grid['cells'] if c['date'] == '2026-12-21')
+        self.assertTrue(sel_cell['isSelected'])
+        self.assertTrue(sel_cell['hasEvents'])
+        self.assertEqual(clock_calendar.step_month(2026, 12, 1), (2027, 1))
+        self.assertEqual(clock_calendar.step_month(2027, 1, -1), (2026, 12))
+
+    def test_reads_simpleagenda_read_only_and_respects_hidden_and_corruption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            store_dir = home / 'GNUstep' / 'Library' / 'SimpleAgenda'
+            defaults_dir = home / 'GNUstep' / 'Defaults'
+            store_dir.mkdir(parents=True)
+            defaults_dir.mkdir(parents=True)
+
+            studio = store_dir / 'Studio'
+            studio.write_bytes(_make_simpleagenda_archive([
+                {'title': 'Morning standup', 'uid': 's1', 'icalTime': '20261219T093000', 'duration': 30, 'location': 'Room A'},
+                {'title': 'Studio holiday', 'uid': 's2', 'icalTime': '20261219', 'duration': 1440, 'allDay': True},
+                {'title': 'Design critique', 'uid': 's3', 'icalTime': '20261219T113000', 'duration': 90},
+                {'title': 'Client call', 'uid': 's4', 'icalTime': '20261219T140000', 'duration': 60},
+                {'title': 'Late review', 'uid': 's5', 'icalTime': '20261219T160000', 'duration': 30},
+                {'title': 'Weekly sync', 'uid': 'rec1', 'icalTime': '20261205T100000', 'duration': 60, 'rrule': 'FREQ=WEEKLY;COUNT=4'},
+                {'title': 'Moved sync', 'uid': 'LumenOccurrence-2026-12-19-rec1', 'icalTime': '20261219T150000', 'duration': 45},
+            ]))
+            before = studio.read_bytes()
+            hidden_store = store_dir / 'Private'
+            hidden_store.write_bytes(_make_simpleagenda_archive([
+                {'title': 'Hidden item', 'icalTime': '20261219T080000', 'duration': 30},
+            ]))
+            (store_dir / 'Corrupt').write_bytes(b'not a plist at all')
+            (defaults_dir / 'SimpleAgenda.plist').write_bytes(
+                plistlib.dumps({'LumenCalendarHidden': ['local:Private']})
+            )
+
+            events = clock_calendar.read_local_events_in_range(date(2026, 12, 1), date(2026, 12, 31), home=home)
+            titles = {e['title'] for e in events}
+            self.assertIn('Morning standup', titles)
+            self.assertIn('Moved sync', titles)
+            self.assertNotIn('Hidden item', titles)
+            # Shadowed occurrence for 2026-12-19 replaced Weekly sync with Moved sync
+            dec19_weekly = [e for e in events if e['title'] == 'Weekly sync' and e['firstDate'] == date(2026, 12, 19)]
+            self.assertEqual(dec19_weekly, [])
+            self.assertEqual(studio.read_bytes(), before)
+
+            st = clock_calendar.build_state(
+                today=date(2026, 12, 19),
+                selected_day=date(2026, 12, 19),
+                year=2026,
+                month=12,
+                events=events,
+                now=datetime(2026, 12, 19, 9, 0, tzinfo=timezone(timedelta(hours=-6), 'CST')),
+            )
+            self.assertEqual(st['events'][0]['title'], 'Studio holiday')
+            self.assertEqual(st['events'][0]['time'], 'All day')
+            self.assertEqual(st['events'][1]['title'], 'Morning standup')
+            self.assertEqual(st['events'][1]['time'], '9:30 \u2013 10:00 AM')
+            self.assertEqual(st['events'][2]['title'], 'Design critique')
+            self.assertEqual(st['events'][2]['time'], '11:30 AM \u2013 1:00 PM')
+            self.assertEqual(len(st['events']), 4)
+            self.assertEqual(st['moreCount'], 2)
+
+            empty = clock_calendar.build_state(
+                today=date(2026, 12, 19),
+                selected_day=date(2026, 12, 22),
+                year=2026,
+                month=12,
+                events=events,
+            )
+            self.assertEqual(empty['events'], [])
+            self.assertEqual(empty['emptyText'], 'No events scheduled')
+
+
+if __name__ == '__main__':
+    unittest.main()

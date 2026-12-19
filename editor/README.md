@@ -2,6 +2,10 @@
 
 Open **All Apps → Editor** or run `lumen-editor` with one or more existing files. Files opens plain text and Markdown here in personal sessions. Preview RTF in Files and use a separate rich-text application to edit it. Existing RTF documents remain untouched when upgrading. Editor runs locally and uses GNUstep AppKit, LumenKit and the installed US English Aspell dictionary.
 
+![Editor highlighting matches in a Markdown journal on native Wayland](../docs/screenshots/tour/editor.webp)
+
+Editor integrates horizontal tabs directly into the unified 48-unit header with an asymmetric spring selection mark, `LEBarButton` vector-icon toolbar controls (`LMControlMotion`), a `Formatted ↔ Source` traveling segment track, velocity-preserving `LMDisclosure` Find/Replace/Go-to-Line bars, `LEComparisonView` Version History, and calm delayed wavy `LMProgress` search feedback.
+
 Open **Editor → Settings** for application preferences. **File → Close Tab** removes the current view from the session. Close the last window to exit. **Editor → Quit Editor** keeps the open documents and their drafts for next time. The window remembers its size and maximized state. The compositor chooses where it opens.
 
 ## Working with text

@@ -19,6 +19,10 @@
     [super setBackgroundColor:color];
     LMSyncTextFieldEditor(self);
 }
+- (void)setAlignment:(NSTextAlignment)mode {
+    if ([self alignment] == mode) return;
+    [super setAlignment:mode];
+}
 @end
 
 @implementation LMBarButton

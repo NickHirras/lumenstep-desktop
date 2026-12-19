@@ -2,6 +2,10 @@
 
 Open **All Apps → Internet → Browser (LumenStep)** on Wayland, or run `lumen-browser` with an optional HTTP or HTTPS URL. Browser uses the desktop's existing compositor, clipboard, global menu and window controls. Opening another link brings the running window forward and adds a tab. A launch without a link focuses the existing window. The desktop entry offers HTTP and HTTPS handling without setting a default.
 
+![LumenStep Browser with vertical tab sidebar and wavy load progress](../docs/screenshots/tour/browser.webp)
+
+Browser uses the unified 48-unit header (`width - 164` trailing reservation), the shared `LMVerticalPillMark` active-tab travel indicator, vector-icon `LMBarButton` navigation tools, `LMBarField` live dark-mode address bar sync, and a wavy `LMProgress` seam loading bar.
+
 Use **Ctrl+L** to enter an address, **F6** to move between the page and address field, **Alt+Left/Right** for history, **Ctrl+R** to reload, **Esc** to cancel and **Ctrl+W** to close. Bare host names use HTTPS.
 
 ## Installation and profile

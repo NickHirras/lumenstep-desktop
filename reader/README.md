@@ -2,6 +2,10 @@
 
 Reader is a native RSS and Atom library for LumenStep, derived from GNUstep Grr. It uses AppKit on Wayland, the desktop header and global menus. Run `./lumen reader` for the disposable sample library. Personal sessions start empty.
 
+![Reader displaying feed subscriptions and saved offline articles](../docs/screenshots/tour/reader.webp)
+
+Reader features the unified 48-unit header, an interruptible Reading Mode spring carriage (`LMTransition`), `formHost` Subscribe/Feed Settings reveals, an in-window `Aa` typography popover (`Auto · Paper · Sepia · Night`), star-pop physics, dark-mode link contrast, and calm delayed wavy `LMProgress` refresh states.
+
 ## Read and organize
 
 * Press **Ctrl+N** for a feed address, optional custom title and folder. Enter a new folder name to create a group. Select the folder to browse its feeds together. **Reader → Feed Settings…** edits the selected subscription's address, custom title and folder. **Reader → Unsubscribe Selected Feed** keeps a local copy. **Restore Last Subscription** returns it with its articles and markers, even after restart. Subscribing to its address also restores it.

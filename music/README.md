@@ -2,6 +2,10 @@
 
 Listen plays local music, DRM-free audiobooks, podcast episodes and live radio through the desktop’s PulseAudio service, including PipeWire’s PulseAudio server. Open files with **Ctrl+O**, import a folder with **Ctrl+Shift+O**, or start in `~/Music`. The offline sample library uses paced silent playback. Launch with `./lumen listen` or the installed `lumen-listen`. The package `lumenstep-music`, desktop ID, previous commands, playlists and private data directory stay compatible with Music.
 
+![Listen displaying music, podcasts, audiobooks, and internet radio](../docs/screenshots/tour/listen.webp)
+
+Listen uses the unified 48-unit header, spring-driven `LMRowList` navigation, tactile `LMBarButton` transport controls (`-acknowledgePress`), calm delayed wavy `LMProgress` loading states during category switches, and live Light/Dark palette sync.
+
 ## Listen Now
 
 Press **Ctrl+0** to return home. With an empty library, choose Podcasts, Radio, Audiobooks or Add Folder. After listening, home shows recent plays, the latest episodes from subscriptions, favorite stations and music from different albums. Arrows select a card and Return opens it. Double-click does the same. Starting a new source replaces Up Next. Use Play Next or Add to Queue for individual episodes.

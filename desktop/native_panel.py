@@ -267,7 +267,9 @@ class NativePanel:
 
     def check_focus(self):
         self.unfocus = 0
-        if not self.popup and not self.layers.controls.output and not self.desktop.settings.power_controls.output:
+        clock_open = bool(getattr(getattr(self.desktop, 'clock_popover', None), 'native_output', None))
+        if (not self.popup and not self.layers.controls.output
+                and not self.desktop.settings.power_controls.output and not clock_open):
             self.set_focus(self.global_menu.current)
 
     def set_focus(self, active):
@@ -311,8 +313,9 @@ class NativePanel:
         return rows
 
     def tick(self):
+        clock_open = bool(getattr(getattr(self.desktop, 'clock_popover', None), 'native_output', None))
         if (self.global_menu.current != self.current and not self.popup
-                and not self.desktop.settings.power_controls.output):
+                and not self.desktop.settings.power_controls.output and not clock_open):
             self.present(self.global_menu.current)
         if not self.pending:
             self.refresh()
@@ -327,8 +330,10 @@ class NativePanel:
         items = panel_items(self.system_rows(palette['scheme'] == 'dark'),
                             self.current[1] if self.current else None, self.active.rows())
         now = datetime.now()
+        clock_open = bool(getattr(getattr(self.desktop, 'clock_popover', None), 'native_output', None))
         state = dict(items=items, colors=colors, epoch=self.epoch,
                      clock=now.strftime('%a  %b %-d     %-I:%M %p'), shortClock=now.strftime('%-I:%M %p'),
+                     calendarOpen=clock_open,
                      indicators=self.layers.controls.indicators())
         from native_controls import artwork
         alerts = self.desktop.notifications
@@ -357,6 +362,14 @@ class NativePanel:
         elif kind == 'panelIndicator' and message['key'] == 'notifications':
             if message['button'] == 1:
                 self.desktop.notifications.toggle(self.desktop.switcher._resolve_monitor(message['output'])[0])
+        elif kind == 'panelIndicator' and message['key'] == 'clock':
+            popover = getattr(self.desktop, 'clock_popover', None)
+            if message['button'] == 1 and popover is not None:
+                popover.toggle_native(self.layers, message['output'], message['x'])
+            elif message['button'] == 3:
+                if popover is not None:
+                    popover.hide()
+                self.desktop.open('Calendar')
         elif kind == 'panelIndicator':
             source = self.layers.controls.dispatch(message)
             if source:

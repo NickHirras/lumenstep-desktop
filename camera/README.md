@@ -2,6 +2,10 @@
 
 Modern native GNUstep AppKit digital camera and removable-media photo importer for LumenStep, modernizing GNUstep **Camera.app** (`camera.app` 0.8.0-15, `GPL-2.0-or-later`).
 
+![Lumen Camera import browser with sample photos](../docs/screenshots/tour/camera.webp)
+
+Camera uses the unified 48-unit header with `LCModeSegments` (`Grid · Loupe · Webcam`), a traveling `LMPillMark` filter bar (`All · New · Imported`), tile squircle press morphing and check-badge springs, `LMTransition` EXIF inspector and Loupe reveals, and calm wavy `LMProgress` scanning feedback.
+
 ## Upstream Reuse, Licensing & Adaptations
 
 - **Upstream project**: GNUstep `Camera.app` 0.8.0 (`https://github.com/gsimageapps/Camera`, Debian `camera.app` 0.8.0-15).

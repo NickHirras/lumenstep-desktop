@@ -3,6 +3,9 @@
 GNUstep ProjectCenter 0.7.0 with a LumenStep interface. The application is the
 unmodified Debian package. `ProjectCenterLumen.bundle` loads into it through
 GNUstep's `GSAppKitUserBundles` setting and replaces the parts that you see.
+ProjectCenter uses the unified 48-unit `LumenHeader`, vector-icon `LMBarButton`
+controls (`LMIconPlay`, `LMIconStop`, `LMIconInfo`), hover/selection springs,
+and wavy `LMProgress` build/run feedback.
 Upstream still opens and saves `.pcproj` projects, writes the GNUstep makefiles,
 edits and highlights files, and runs `make`, the product and `gdb`.
 

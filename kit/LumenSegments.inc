@@ -14,10 +14,13 @@
 - (void)keyDown:(NSEvent *)event {
     NSString *s = [event charactersIgnoringModifiers];
     NSInteger key = [s length] ? [s characterAtIndex:0] : 0;
-    NSInteger delta = key == NSLeftArrowFunctionKey || key == NSUpArrowFunctionKey ? -1 :
-                      key == NSRightArrowFunctionKey || key == NSDownArrowFunctionKey ? 1 : 0;
-    if (!delta) { [super keyDown:event]; return; }
     LMSegments *group = (LMSegments *)[self superview];
+    BOOL rtl = LMViewIsRTL(group);
+    NSInteger delta = key == NSUpArrowFunctionKey ? -1 :
+                      key == NSDownArrowFunctionKey ? 1 :
+                      key == NSLeftArrowFunctionKey ? (rtl ? 1 : -1) :
+                      key == NSRightArrowFunctionKey ? (rtl ? -1 : 1) : 0;
+    if (!delta) { [super keyDown:event]; return; }
     NSInteger count = [[group subviews] count];
     NSInteger next = ([self tag] + delta + count) % count;
     [(LMSegmentButton *)[group buttonAtIndex:next] accessibilityPerformPress];
@@ -79,10 +82,15 @@
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     NSUInteger count = [[self subviews] count];
     if (!count) return;
-    CGFloat width = NSWidth([self bounds]) / count;
-    for (NSUInteger i = 0; i < count; i++)
-        [[self buttonAtIndex:i] setFrame:NSMakeRect(round(width*i),0,
-            round(width*(i+1))-round(width*i),NSHeight([self bounds]))];
+    CGFloat totalW = NSWidth([self bounds]);
+    CGFloat width = totalW / count;
+    BOOL rtl = LMViewIsRTL(self);
+    for (NSUInteger i = 0; i < count; i++) {
+        CGFloat x0 = round(width * i);
+        CGFloat w = round(width * (i + 1)) - x0;
+        NSRect frame = NSMakeRect(rtl ? totalW - (x0 + w) : x0, 0, w, NSHeight([self bounds]));
+        [[self buttonAtIndex:i] setFrame:frame];
+    }
     [self setNeedsDisplay:YES];
 }
 - (void)setSelectedIndex:(NSInteger)index {

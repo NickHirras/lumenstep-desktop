@@ -2,6 +2,10 @@
 
 Run `./lumen desktop-native` and click Contacts to use the native Wayland backend. Run `./contacts/run live` from an X11 or XWayland session, or `./contacts/run test` for local interactions and persistence under Xvfb.
 
+![Contacts with an address book list and editable person card](../docs/screenshots/tour/contacts.webp)
+
+Contacts uses the unified 48-unit header (`LMHeaderLeadingInset()` to `width - 164`), `ContactCollection : LMRowList` with hover washes and traveling leading selection bars, compressed monogram/photo avatars, `LMTransition` card ↔ edit switches, an `LMSegments`-driven **Merge Contacts** workflow, and wavy `LMProgress` sync feedback.
+
 The three panes collapse to a list and card or one page at a time. Each pane scrolls independently, with Save and Cancel kept in reach. F6 moves between panes. Use the arrows to select a contact, Ctrl+Down to move focus without changing selection, and Return to open the focused card. Tab moves through fields and controls. Ctrl+F searches, Ctrl+N creates, Ctrl+E edits and Ctrl+S saves. Escape clears search, returns to the previous page or cancels editing. Ctrl+W closes through AddressManager. Resolve unfinished edits and new lists before closing.
 
 Debian's AddressManager executable loads the Lumen GNUstep theme and the `ContactsDemo.bundle` AppKit bundle. Contacts uses `ADAddressBook`, `ADPerson`, `ADGroup` and `ADVCFConverter` from libAddresses. Demo seeding runs only when `LUMEN_PERSONAL` is unset and the address book is empty.

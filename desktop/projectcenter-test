@@ -10,7 +10,7 @@ click 580 638
 sleep 1
 grim /out/pc-editor.png
 test -f "$HOME/Documents/Projects/Tidewatch/ChartView.m"
-click 462 111
+click 464 121
 for _ in {1..100}; do
     if wlrctl toplevel list | grep -q '^Tidewatch:'; then break; fi
     sleep .3

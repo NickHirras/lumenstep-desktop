@@ -27,6 +27,7 @@ from notification_ui import Notifications
 from clipboard import Clipboard
 from unresponsive import UnresponsiveOverlay
 from media_keys import MediaKeys
+from clock_calendar import CalendarPopover
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -96,6 +97,7 @@ window {background: transparent;}
 #bar {background: rgba(17,28,64,.82);padding: 0 14px;}
 #bar button > label, #bar > label {color: white; font: 13px Inter;}
 #bar button#notifications {padding:0;}
+#bar button#clock {padding: 0 6px;}
 #bar #logo > label {font-weight: bold; font-size: 15px;}
 #bar button, #dock button {border: none; box-shadow: none; background: transparent;
    padding: 0 10px; min-height: 0; min-width: 0; border-radius: 7px; text-shadow:none;}
@@ -228,9 +230,23 @@ class MonitorView:
         self.commands.system_button = button
         bar.pack_start(self.commands,False,False,3)
         desktop.notifications.attach(self, bar)
-        self.clock = Gtk.Label()
+        self.clock = Gtk.Button()
+        self.clock.set_name('clock')
+        self.clock.get_style_context().add_class('indicator')
+        self.clock_label = Gtk.Label()
+        self.clock.add(self.clock_label)
+        self.clock.get_accessible().set_name('Date and time, open calendar')
+        self.clock.set_tooltip_text('Open Calendar & Agenda (right-click to launch Calendar)')
+        self.clock.connect('clicked', lambda btn: desktop.clock_popover.toggle(self.monitor, btn))
+        def clock_button_press(_widget, event):
+            if event.button == 3:
+                desktop.clock_popover.hide()
+                desktop.open('Calendar')
+                return True
+            return False
+        self.clock.connect('button-press-event', clock_button_press)
         bar.connect('size-allocate', fit_panel)
-        bar.pack_end(self.clock,False,False,7)
+        bar.pack_end(self.clock, False, False, 4)
         if not desktop.layers:
             desktop.global_menu.attach(self.commands)
         desktop.settings.attach(bar)
@@ -316,7 +332,7 @@ class MonitorView:
 
     def update_clock(self, width):
         narrow = 1 < width <= 1152
-        self.clock.set_text(datetime.now().strftime('%-I:%M %p' if narrow else '%a  %b %-d     %-I:%M %p'))
+        self.clock_label.set_text(datetime.now().strftime('%-I:%M %p' if narrow else '%a  %b %-d     %-I:%M %p'))
 
 
 class Desktop:
@@ -360,6 +376,7 @@ class Desktop:
         self.unresponsive = UnresponsiveOverlay(self, surface)
         self.media_keys = MediaKeys(self, surface)
         self.tray = Tray(self.settings)
+        self.clock_popover = CalendarPopover(self, surface)
         self.notifications = Notifications(self, OUT, PERSONAL)
         self.clipboard = Clipboard(self, ROOT, OUT, THEME, PERSONAL)
         self.activity_trigger = OUT / 'show-activity'
@@ -472,6 +489,8 @@ class Desktop:
                 self.launcher.window.hide()
             if hasattr(self, 'launcher') and self.launcher.menu and Layer.get_monitor(self.launcher.menu) == monitor:
                 self.launcher.close_menu()
+            if getattr(self, 'clock_popover', None) and self.clock_popover.window and Layer.get_monitor(self.clock_popover.window) == monitor:
+                self.clock_popover.hide()
             self.notifications.gaps.pop(monitor, None)
             if self.notifications.panel_focus == view.panel:
                 self.notifications.release_panel()
@@ -547,6 +566,8 @@ class Desktop:
         self.leaving.request(self.leaving.logout_action)
 
     def end_session(self):
+        if getattr(self, 'clock_popover', None):
+            self.clock_popover.hide()
         self.capture.shutdown()
         self.switcher.shutdown()
         self.unresponsive.shutdown()
@@ -609,6 +630,8 @@ class Desktop:
         return False
 
     def show_menu(self, button, choices):
+        if getattr(self, 'clock_popover', None):
+            self.clock_popover.hide()
         self.menu=Gtk.Menu()
         self.menu.attach_to_widget(button,None)
         if button.get_name() == 'logo':

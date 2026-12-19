@@ -2,6 +2,10 @@
 
 Fonts (`LumenFonts`) is the GNUstep AppKit font browser for LumenStep. Launch it from the desktop or run `./lumen fonts` for a disposable nested desktop.
 
+![Fonts showing typeface collections and specimen preview](../docs/screenshots/tour/fonts.webp)
+
+Fonts features the unified 48-unit header, an `LMRowList` family browser with hover washes and spring favorite stars, an asymmetric `LMSegments` view switcher (`Specimen · Waterfall · Glyphs · Info`), pooled smooth specimen scaling, outlined/primary `LMBarButton` actions, and delayed wavy `LMProgress` indexing feedback.
+
 ## Browse and compare
 
 Choose All Fonts, Favorites, User Installed, Sans-Serif, Serif, Monospace or Display above the family list. Classification uses spacing and family names. **Ctrl+F** searches within that collection by family, classification, full name, style, foundry, PostScript name, format or filename. Escape clears the search. Up and Down browse families. Return opens the selected family. Use **F6** to switch panes, or Back in a compact window. Pick a style below the family name.

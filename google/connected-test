@@ -131,13 +131,13 @@ for app in calendar contacts files mail; do
     if [[ $app == mail ]]; then click 554 282; fi
     echo '118 80' | python3 -IB /tmp/pointer.py
     if [[ $app == contacts ]]; then
-        click 1260 166  # New contact
+        click 1128 177  # New contact
         wtype -s 200 -d 50 'Taylor'
         wtype -s 250 -M ctrl -k w -m ctrl
         sleep .5
         grep -q 'Contacts close deferred for unsaved edits' "$XDG_RUNTIME_DIR/contacts.log"
         grim "$XDG_RUNTIME_DIR/contacts-close-with-edits.png"
-        click 812 805  # Cancel
+        click 813 824  # Cancel
     fi
     for mode in light dark; do
         echo "$mode 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
@@ -155,12 +155,12 @@ for app in calendar contacts files mail; do
         sleep .4
         grep -q '^Mail link: closed' "$XDG_RUNTIME_DIR/mail.log"
         if grep -q '^Mail link: sent' "$XDG_RUNTIME_DIR/mail.log"; then exit 1; fi
-        click 1205 109
+        click 1068 104
         grep -q '^Reading settings: open' "$XDG_RUNTIME_DIR/mail.log"
         grim "$XDG_RUNTIME_DIR/mail-reading-dark.png"
-        click 1340 221
+        click 1318 230
         grep -q '^Reading preference: text' "$XDG_RUNTIME_DIR/mail.log"
-        click 1376 170
+        click 1375 178
         grep -q '^Reading settings: closed' "$XDG_RUNTIME_DIR/mail.log"
         click 554 365  # m1 has enough text to scroll the reader
         grep -q '^Mail selected: m1$' "$XDG_RUNTIME_DIR/mail.log"
@@ -187,7 +187,7 @@ Mail wheel reader: -15
 EXPECTED
         click 554 282
         # Verify paste reaches the field editor AND updates the debounced query.
-        click 552 214
+        click 552 220
         printf gallery | wl-copy
         sleep .25
         wtype -M ctrl -k v -m ctrl
@@ -200,15 +200,15 @@ EXPECTED
         for mode in dark light; do
             echo "$mode 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
             sleep .7
-            { echo "552 214"; sleep .15; echo rdown; sleep .14; echo rup; sleep .4; } | python3 -IB /tmp/pointer.py
+            { echo "552 220"; sleep .15; echo rdown; sleep .14; echo rup; sleep .4; } | python3 -IB /tmp/pointer.py
             grim "$XDG_RUNTIME_DIR/mail-context-$mode.png"
-            click 598 370  # Paste
+            click 598 376  # Paste
             grep -q 'Inbox rows=12 more=0' <(grep '^Mail view:' "$log" | tail -1)
             wtype -M ctrl -k a -k c -m ctrl
             sleep .25
-            click 675 214  # search cancel
+            click 669 220  # search cancel
             grep -q 'Inbox rows=50 more=1' <(grep '^Mail view:' "$log" | tail -1)
-            click 552 214
+            click 552 220
         done
         click 554 282
     fi
@@ -223,9 +223,8 @@ EXPECTED
     done
     echo 'light 1766D8 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
     if [[ $app == contacts ]]; then
-        # Exercise the header itself, not a synthetic request to quit. The
-        # original AddressManager main window ignored performClose: entirely.
-        click 204 65
+        # Exercise the trailing Close pill on the unified 48px header (maximized 1600x964 at 0,36).
+        click 1576 60
         timeout 5 tail --pid="$pid" -f /dev/null
         wait "$pid"
         if wlrctl toplevel list | grep -q "^$ident:"; then exit 1; fi

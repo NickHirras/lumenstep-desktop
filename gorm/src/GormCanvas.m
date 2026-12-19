@@ -106,16 +106,74 @@ static const CGFloat Margin=44, Title=32, Row=28;
     BOOL on=[workspace selectedObject]==edited;
     LMFill(NSInsetRect(r,on?-2:-1,on?-2:-1),on?GormAccent:0xc9d3e3,[self hasTitle]?11:2);
     if ([self hasTitle]) {
-        LMFill(NSMakeRect(NSMinX(r),NSMinY(r),NSWidth(r),Title),0xf8fafd,10);
-        LMFill(NSMakeRect(NSMinX(r),NSMinY(r)+Title-12,NSWidth(r),12),0xf8fafd,0);
-        LMFill(NSMakeRect(NSMinX(r),NSMinY(r)+Title-1,NSWidth(r),1),0xdfe6f1,0);
+        LMFill(NSMakeRect(NSMinX(r),NSMinY(r),NSWidth(r),Title),0xeef3fb,10);
+        LMFill(NSMakeRect(NSMinX(r),NSMinY(r)+Title-12,NSWidth(r),12),0xeef3fb,0);
+        LMFill(NSMakeRect(NSMinX(r),NSMinY(r)+Title-1,NSWidth(r),1),0xd8e1ef,0);
         unsigned mask=[edited respondsToSelector:@selector(_styleMask)] ? [(GormNSWindow *)edited _styleMask] : [edited styleMask];
-        unsigned parts[]={NSClosableWindowMask,NSMiniaturizableWindowMask,NSResizableWindowMask};
-        int colors[]={0xf0655a,0xf2b63c,0x46b865};
-        for (int i=0;i<3;i++) LMFill(NSMakeRect(NSMinX(r)+13+19*i,NSMinY(r)+11,10,10),mask&parts[i]?colors[i]:0xd5dce8,5);
-        NSString *title=[edited title];
-        CGFloat w=[title sizeWithAttributes:[NSDictionary dictionaryWithObject:LMFont(12,YES) forKey:NSFontAttributeName]].width;
-        LMLabel(title,MAX(NSMinX(r)+78,NSMidX(r)-w/2),NSMinY(r)+8,NSWidth(r)-90,12,YES,0x3b4a63);
+        CGFloat cy=NSMinY(r)+Title*0.5;
+        NSString *title=[edited title] ?: @"";
+        // Miniature leading tonal app chip matching LumenHeader.
+        LMFill(NSMakeRect(NSMinX(r)+8,cy-10,20,20),GormTint,6);
+        NSString *glyph=title.length ? [[title substringToIndex:1] uppercaseString] : @"W";
+        NSDictionary *ga=[NSDictionary dictionaryWithObjectsAndKeys:LMFont(10.5,YES),NSFontAttributeName,LMColor(GormAccent),NSForegroundColorAttributeName,nil];
+        NSSize gs=[glyph sizeWithAttributes:ga];
+        [glyph drawAtPoint:NSMakePoint(NSMinX(r)+18-gs.width*0.5,cy-gs.height*0.5) withAttributes:ga];
+        // Trailing connected [Minimize | Maximize] capsule, anti-slip gap, and standalone [Close] circle.
+        CGFloat bw=20, bh=20, by=cy-bh*0.5, seam=1, gap=8;
+        CGFloat closeX=NSMaxX(r)-8-bw;
+        CGFloat maxX=closeX-gap-bw;
+        CGFloat minX=maxX-seam-bw;
+        NSColor *pill=LMColor(0xe1eaf7);
+        [pill setFill];
+        // Left half of connected capsule (Minimize: outer radius 10, inner radius 3).
+        NSBezierPath *mp=[NSBezierPath bezierPath];
+        [mp moveToPoint:NSMakePoint(minX+10,by)];
+        [mp lineToPoint:NSMakePoint(minX+bw-3,by)];
+        [mp appendBezierPathWithArcWithCenter:NSMakePoint(minX+bw-3,by+3) radius:3 startAngle:270 endAngle:360];
+        [mp lineToPoint:NSMakePoint(minX+bw,by+bh-3)];
+        [mp appendBezierPathWithArcWithCenter:NSMakePoint(minX+bw-3,by+bh-3) radius:3 startAngle:0 endAngle:90];
+        [mp lineToPoint:NSMakePoint(minX+10,by+bh)];
+        [mp appendBezierPathWithArcWithCenter:NSMakePoint(minX+10,by+bh-10) radius:10 startAngle:90 endAngle:180];
+        [mp lineToPoint:NSMakePoint(minX,by+10)];
+        [mp appendBezierPathWithArcWithCenter:NSMakePoint(minX+10,by+10) radius:10 startAngle:180 endAngle:270];
+        [mp closePath];
+        [mp fill];
+        // Right half of connected capsule (Maximize: inner radius 3, outer radius 10).
+        NSBezierPath *xp=[NSBezierPath bezierPath];
+        [xp moveToPoint:NSMakePoint(maxX+3,by)];
+        [xp lineToPoint:NSMakePoint(maxX+bw-10,by)];
+        [xp appendBezierPathWithArcWithCenter:NSMakePoint(maxX+bw-10,by+10) radius:10 startAngle:270 endAngle:360];
+        [xp lineToPoint:NSMakePoint(maxX+bw,by+bh-10)];
+        [xp appendBezierPathWithArcWithCenter:NSMakePoint(maxX+bw-10,by+bh-10) radius:10 startAngle:0 endAngle:90];
+        [xp lineToPoint:NSMakePoint(maxX+3,by+bh)];
+        [xp appendBezierPathWithArcWithCenter:NSMakePoint(maxX+3,by+bh-3) radius:3 startAngle:90 endAngle:180];
+        [xp lineToPoint:NSMakePoint(maxX,by+3)];
+        [xp appendBezierPathWithArcWithCenter:NSMakePoint(maxX+3,by+3) radius:3 startAngle:180 endAngle:270];
+        [xp closePath];
+        [xp fill];
+        // Standalone Close circle.
+        LMFill(NSMakeRect(closeX,by,bw,bh),0xe1eaf7,10);
+        // Vector strokes matching enabled window style mask bits.
+        BOOL canMin=(mask&NSMiniaturizableWindowMask)!=0;
+        BOOL canMax=(mask&NSResizableWindowMask)!=0;
+        BOOL canClose=(mask&NSClosableWindowMask)!=0;
+        NSBezierPath *s;
+        [LMColor(canMin?0x3b4a63:0xb8c3d6) setStroke];
+        s=[NSBezierPath bezierPath]; [s setLineWidth:1.4]; [s setLineCapStyle:NSRoundLineCapStyle];
+        [s moveToPoint:NSMakePoint(minX+6.5,cy+3.5)]; [s lineToPoint:NSMakePoint(minX+bw-6.5,cy+3.5)];
+        [s stroke];
+        [LMColor(canMax?0x3b4a63:0xb8c3d6) setStroke];
+        s=[NSBezierPath bezierPath]; [s setLineWidth:1.4]; [s setLineCapStyle:NSRoundLineCapStyle]; [s setLineJoinStyle:NSRoundLineJoinStyle];
+        [s moveToPoint:NSMakePoint(maxX+7,cy-1)]; [s lineToPoint:NSMakePoint(maxX+7,cy-4)]; [s lineToPoint:NSMakePoint(maxX+10,cy-4)];
+        [s moveToPoint:NSMakePoint(maxX+bw-7,cy+1)]; [s lineToPoint:NSMakePoint(maxX+bw-7,cy+4)]; [s lineToPoint:NSMakePoint(maxX+bw-10,cy+4)];
+        [s stroke];
+        [LMColor(canClose?0x3b4a63:0xb8c3d6) setStroke];
+        s=[NSBezierPath bezierPath]; [s setLineWidth:1.4]; [s setLineCapStyle:NSRoundLineCapStyle];
+        [s moveToPoint:NSMakePoint(closeX+7,cy-3)]; [s lineToPoint:NSMakePoint(closeX+bw-7,cy+3)];
+        [s moveToPoint:NSMakePoint(closeX+bw-7,cy-3)]; [s lineToPoint:NSMakePoint(closeX+7,cy+3)];
+        [s stroke];
+        // Left-aligned bold window title between chip and trailing controls.
+        LMLabel(title,NSMinX(r)+34,NSMinY(r)+9,MAX(0,minX-NSMinX(r)-42),12,YES,0x3b4a63);
     }
     NSRect h=[holder frame];
     LMFill(NSMakeRect(NSMidX(h)-12,NSMaxY(h)+7,24,4),0xaebbd0,2);

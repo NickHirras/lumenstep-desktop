@@ -8,15 +8,15 @@ click 580 698 # Design an Interface
 sleep 2
 file="$HOME/Documents/Projects/Fieldnotes/Resources/MainMenu.gorm/objects.gorm"
 test -s "$file"
-click 280 508 # MainMenu.gorm
+click 280 497 # Interfaces
 grim /out/fieldnotes.png
-click 921 625 # Open in Gorm
+click 635 121 # Design (Open MainMenu.gorm in Gorm)
 expect_active Gorm
 sleep 1
 grep -aq DBusMenu "$XDG_RUNTIME_DIR/lumen-active"
 wlrctl toplevel list | grep 'Gorm: MainMenu.gorm'
 wtype -k Shift_L
-click 136 249
+click 136 238
 grim /out/gorm-design.png
 before=$(sha256sum "$file")
 point 800 357
@@ -35,7 +35,7 @@ test "$before" != "$(sha256sum "$file")"
 wlrctl toplevel minimize app_id:Gorm
 expect_active ProjectCenter
 sleep .5
-click 465 111 # Run
+click 464 121 # Run
 for _ in {1..100}; do
     if wlrctl toplevel list | grep -q '^Fieldnotes:'; then break; fi
     sleep .3
