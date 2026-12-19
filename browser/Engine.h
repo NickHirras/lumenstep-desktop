@@ -31,6 +31,7 @@ void pageIconStart(int key, const char *url, bool history);
 void pageIcon(int key, const void *rgba, int width, int height);
 void pageTitle(int key, const char *title);
 void pageAddress(int key, const char *url, bool committed);
+void pageProgress(int key, double progress);
 void pageState(int key, bool loading, bool back, bool forward);
 void pageError(int key, const char *message, const char *url);
 #ifdef __cplusplus

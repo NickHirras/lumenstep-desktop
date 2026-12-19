@@ -6,6 +6,13 @@ unset DISPLAY
 export PATH=/opt/lumen:$PATH
 wlr-randr --output "$(wlr-randr | awk 'NR==1 {print $1}')" --custom-mode 1280x900
 gpbs --no-fork >/out/pasteboard.log 2>&1 &
+mkdir -p /tmp/expressive-home/GNUstep/Library
+HOME=/tmp/expressive-home timeout 15 /work/build/browser/LumenBrowser.app/LumenBrowser --ozone-platform=wayland \
+    -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme \
+    -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle --expressive-check >/out/expressive.log 2>&1
+grep -q '^Expressive Browser HIG check passed' /out/expressive.log
+rm -rf /tmp/expressive-home "$XDG_RUNTIME_DIR/lumen-appearance"
 mkdir -p /tmp/www/apps/editor
 ln -s /site/{site.css,screenshots,favicon.svg} /work/browser/site/index.html \
     /work/build/browser/flower.webm /tmp/www/

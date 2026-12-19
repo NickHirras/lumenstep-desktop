@@ -11,6 +11,7 @@ namespace {
 std::map<int, CefRefPtr<CefBrowser>> browsers;
 CefRefPtr<CefBrowser> current;
 int active;
+bool darkAppearance = false;
 CefRect bounds(0, 0, 1, 1);
 
 bool allowed(const CefString& url) {
@@ -132,6 +133,9 @@ public:
                          const CefString& url) override {
         if (frame->IsMain()) pageAddress(key, url.ToString().c_str(), true);
     }
+    void OnLoadingProgressChange(CefRefPtr<CefBrowser>, double progress) override {
+        pageProgress(key, progress);
+    }
     void OnLoadingStateChange(CefRefPtr<CefBrowser>, bool loading, bool back, bool forward) override {
         pageState(key, loading, back, forward);
     }
@@ -233,7 +237,9 @@ bool engineOpen(int key, const char *url) {
     window.SetAsWindowless(0);
     CefBrowserSettings settings;
     settings.windowless_frame_rate = 60;
-    settings.background_color = CefColorSetARGB(255, 255, 255, 255);
+    settings.background_color = darkAppearance
+        ? CefColorSetARGB(255, 0x17, 0x1a, 0x21)
+        : CefColorSetARGB(255, 255, 255, 255);
     auto browser = CefBrowserHost::CreateBrowserSync(window, new Client(key), url, settings, nullptr, nullptr);
     if (!browser) return false;
     browsers.emplace(key, browser);
@@ -290,7 +296,10 @@ void engineResize(int w, int h) {
     if (current) current->GetHost()->WasResized();
 }
 void engineAppearance(bool dark) {
-    if (current) current->GetHost()->GetRequestContext()->SetChromeColorScheme(
+    darkAppearance = dark;
+    auto context = current ? current->GetHost()->GetRequestContext()
+                           : CefRequestContext::GetGlobalContext();
+    if (context) context->SetChromeColorScheme(
         dark ? CEF_COLOR_VARIANT_DARK : CEF_COLOR_VARIANT_LIGHT, 0);
 }
 void engineFocus(bool focus) {

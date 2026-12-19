@@ -218,6 +218,8 @@ grep '^Active ' "$log" | tail -1 | grep -q 'Active 1 of 31 id 1 http://127.0.0.1
 wlrctl pointer move 550 100
 sleep .6
 echo 'dark 516ada 0' >"$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .4
+grim /out/dark.png
 key F8
 expect 'Viewport 312x'
 sleep .6
