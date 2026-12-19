@@ -1282,13 +1282,12 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
 }
 - (BOOL)prepareToQuit {
     if (discardChanges || closed) return YES;
-    LMReview *review = [LMReview activeIn:window];
-    if (review) { [review cancel:self]; return NO; }
+    if ([LMReview cancelActiveIn:window]) return NO;
     [self saveSession:nil];
     if (![engine saveError]) return YES;
-    review = [LMReview presentIn:window header:LMSizeHeader title:@"Close without saving?"
+    LMReview *review = [LMReview presentCheckpointFailureIn:window header:LMSizeHeader
         explanation:@"Calculator couldn’t save your latest changes. Cancel to keep working and retry with Ctrl+S."
-        confirm:@"Close Without Saving" target:self action:@selector(closeDecision:)];
+        target:self action:@selector(closeDecision:)];
     [surface configureReview:review];
     return NO;
 }

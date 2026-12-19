@@ -9,10 +9,15 @@ trap 'kill -KILL "${pid:-}" 2>/dev/null || true' EXIT
 cd /out
 open_contacts() {
     /opt/contacts-seed
+    local line=$(wc -l <more.log)
     AddressManager -GSTheme /theme/Lumen.theme -GSSuppressAppIcon YES \
         -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
         -GSAppKitUserBundles '("/opt/ContactsDemo.bundle","/tmp/Fault.bundle")' >>more.log 2>&1 &
     pid=$!
+    for _ in {1..50}; do
+        tail -n "+$((line+1))" more.log | grep -q 'Contacts demo ready' && break
+        sleep .1
+    done
     win=$(timeout 10 xdotool search --sync --onlyvisible --name '^Contacts$'|head -1)
     xdotool windowfocus "$win" sleep .5
 }
@@ -88,6 +93,47 @@ xdotool key ctrl+s sleep .3
 shot localrecoverysaved
 grep -q 'Recovered contact draft, unknown 0' more.log
 grep -q 'Contact saved: Recovered Morgan' more.log
+# Frictionless close mid-edit saves draft silently and restores on relaunch.
+xdotool key ctrl+e sleep .4 type --delay 40 MidClose
+xdotool key ctrl+w
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+if grep -q 'Contacts close deferred' more.log; then exit 1; fi
+open_contacts
+shot mid-edit-restored
+xdotool key ctrl+s sleep .3
+grep -q 'Contact saved: MidClose Morgan' more.log
+# Frictionless close mid-new-list saves list draft silently and restores on relaunch.
+click 90 700
+xdotool type --delay 45 'DraftList'
+xdotool sleep .15 key ctrl+q
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+open_contacts
+shot list-draft-restored
+grep -q 'Recovered list draft: DraftList' more.log
+xdotool key Return sleep .35
+grep -q 'Group created: DraftList' more.log
+xdotool key ctrl+w
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+open_contacts
+test "$(grep -c 'Recovered list draft: DraftList' more.log)" -eq 1
+# Unwritable recovery path with dirty edits shows Close without saving? sheet.
+mv "$path" "$path.saved"
+mkdir "$path"
+xdotool key ctrl+e sleep .4 type --delay 40 Blocked
+xdotool key ctrl+w sleep .4
+kill -0 "$pid"
+shot checkpoint-failure
+xdotool key Escape sleep .35
+kill -0 "$pid"
+xdotool key ctrl+w sleep .4 key Tab sleep .2 key space
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+rmdir "$path"
+mv "$path.saved" "$path"
+open_contacts
 click 896 114
 expect_count 11
 xdotool key ctrl+w
@@ -95,7 +141,7 @@ timeout 5 tail --pid="$pid" -f /dev/null
 wait "$pid"
 /tmp/recovery age
 cp "$path" /tmp/pristine
-cases=(future nested scalar multi broken)
+cases=(future nested scalar multi group broken)
 for kind in "${cases[@]}"; do
     cp /tmp/pristine "$path"
     path=$(/tmp/recovery "$kind")

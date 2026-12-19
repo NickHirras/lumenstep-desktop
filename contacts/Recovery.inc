@@ -41,13 +41,39 @@
     return record;
 }
 
+- (BOOL)hasDirtyDraft {
+    if (editing) return uncertain || photoModified || ![originalEdits isEqual:[self editValues]];
+    if (creatingGroup) {
+        NSString *trimmed = [[groupField currentValue] stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        return [trimmed length] > 0;
+    }
+    return NO;
+}
+
+- (void)clearGroupDraft {
+    if (![recovery objectForKey:@"groupDraft"]) return;
+    [recovery removeObjectForKey:@"groupDraft"];
+    if (store) [store flush:recovery];
+}
+
 - (BOOL)checkpoint:(BOOL)sync {
-    if (!editing || restoring) return YES;
-    if (!store) return NO;
-    BOOL dirty = uncertain || photoModified || ![originalEdits isEqual:[self editValues]];
-    NSString *key = editingOnline ? @"online" : @"local";
-    if (dirty) [recovery setObject:[self draft] forKey:key];
-    else [recovery removeObjectForKey:key];
+    if ((!editing && !creatingGroup) || restoring) return YES;
+    if (!store) return ![self hasDirtyDraft];
+    if (editing) {
+        BOOL dirty = uncertain || photoModified || ![originalEdits isEqual:[self editValues]];
+        NSString *key = editingOnline ? @"online" : @"local";
+        if (dirty) [recovery setObject:[self draft] forKey:key];
+        else if ([recovery objectForKey:key]) [recovery removeObjectForKey:key];
+        else return YES;
+    } else if (creatingGroup) {
+        NSString *raw = [groupField currentValue] ?: @"";
+        NSString *trimmed = [raw stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ([trimmed length]) [recovery setObject:raw forKey:@"groupDraft"];
+        else if ([recovery objectForKey:@"groupDraft"]) [recovery removeObjectForKey:@"groupDraft"];
+        else return YES;
+    }
     if (!sync) { [store enqueue:[NSDictionary dictionaryWithDictionary:recovery]]; return YES; }
     if ([store flush:recovery]) return YES;
     [self showNotice:@"Couldn’t keep this draft. Free space and save again." isError:YES isPositive:NO];
@@ -55,7 +81,7 @@
 }
 
 - (void)checkpointFinished:(NSNotification *)note {
-    if ([store failed] && editing)
+    if ([store failed] && (editing || creatingGroup))
         [self showNotice:@"Draft not saved. Free space and save again." isError:YES isPositive:NO];
 }
 - (void)windowDidResignKey:(NSNotification *)note {
@@ -140,6 +166,8 @@
         ![[saved objectForKey:@"schema"] isEqual:[NSNumber numberWithInt:1]]) return NO;
     if ([saved objectForKey:@"local"] && ![self validDraft:[saved objectForKey:@"local"] online:NO]) return NO;
     if ([saved objectForKey:@"online"] && ![self validDraft:[saved objectForKey:@"online"] online:YES]) return NO;
+    id groupDraft = [saved objectForKey:@"groupDraft"];
+    if (groupDraft && ![groupDraft isKindOfClass:[NSString class]]) return NO;
     id deletion = [saved objectForKey:@"deletion"];
     if (deletion && (![jsonString(deletion,@"source") length] || ![jsonString(deletion,@"id") length] ||
         ![jsonString(deletion,@"version") length])) return NO;
@@ -202,7 +230,24 @@
 - (void)restoreDraft {
     if (editing || merging || onlineWriting || creatingGroup) return;
     NSDictionary *draft = [recovery objectForKey:@"local"] ?: [recovery objectForKey:@"online"];
-    if (![draft isKindOfClass:[NSDictionary class]]) return;
+    if (![draft isKindOfClass:[NSDictionary class]]) {
+        NSString *groupDraft = [recovery objectForKey:@"groupDraft"];
+        if ([groupDraft isKindOfClass:[NSString class]] &&
+            [[groupDraft stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]) {
+            restoring = YES;
+            creatingGroup = YES;
+            page = LMNavigation;
+            [groupField setStringValue:groupDraft];
+            [self layoutControls];
+            [self focusControl:groupField];
+            LMSyncTextFieldEditor(groupField);
+            NSText *editor = [groupField currentEditor];
+            if (editor) [editor setSelectedRange:NSMakeRange([[groupField stringValue] length], 0)];
+            restoring = NO;
+            ContactLog(@"Recovered list draft: %@", groupDraft);
+        }
+        return;
+    }
     NSString *source = jsonString(draft,@"source");
     BOOL online = [source length]>0, fresh = jsonBool(draft,@"new");
     NSArray *values = [draft objectForKey:@"values"];

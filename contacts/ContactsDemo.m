@@ -787,7 +787,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     NSImage *pendingPhotoImage;
     NSString *pendingPhotoType;
     BOOL photoModified, editFavorite;
-    BOOL editing, creating, saving, creatingGroup;
+    BOOL editing, creating, saving, creatingGroup, discardRecovery;
     BOOL editingOnline;
     NSDictionary *editingRow;
     NSDictionary *pendingDeleteRow, *pendingDeleteSource;
@@ -858,6 +858,8 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (NSArray *)editValues;
 - (void)restoreDraft;
 - (void)startRecovery;
+- (BOOL)hasDirtyDraft;
+- (void)clearGroupDraft;
 - (BOOL)checkpoint:(BOOL)sync;
 - (void)nextConflict;
 - (void)compareRow:(NSDictionary *)row;
@@ -1028,8 +1030,8 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
         return YES;
     }
     // The native Wayland backend reports physical Ctrl as Command.
-    if ((mods == NSControlKeyMask || mods == NSCommandKeyMask) &&
-        [[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"]) {
+    BOOL shiftCtrl = mods == (NSControlKeyMask | NSShiftKeyMask) || mods == (NSCommandKeyMask | NSShiftKeyMask);
+    if ((ctrl && (key == 'w' || key == 'q')) || (shiftCtrl && key == 'w')) {
         [[self window] performClose:self];
         return YES;
     }
@@ -1266,6 +1268,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
                                       YES, NO, @selector(beginNewGroup:));
     groupField = [[[LMContactOutlinedBarField alloc] initWithFrame:NSZeroRect] autorelease];
     [[groupField cell] setPlaceholderString:@"List name…"];
+    [groupField setDelegate:(id)self];
     [groupField setFont:LMFont(LMTypeLabelSize, NO)];
     [groupField setBezeled:YES];
     [groupField setDrawsBackground:YES];
@@ -2070,6 +2073,10 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
         [self checkpoint:NO];
         return;
     }
+    if (creatingGroup && [notification object] == groupField) {
+        [self checkpoint:NO];
+        return;
+    }
     if ([notification object] == search) {
         NSString *query = [search currentValue];
         BOOL hasText = [query length] > 0;
@@ -2863,6 +2870,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     creatingGroup = NO;
     [[groupField currentEditor] setString:@""];
     [groupField setStringValue:@""];
+    [self clearGroupDraft];
     [self layoutControls];
     [[self window] makeFirstResponder:list];
 }
@@ -2873,6 +2881,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     [[groupField currentEditor] setString:@""];
     [groupField setStringValue:@""];
     if (![name length]) {
+        [self clearGroupDraft];
         [self layoutControls];
         return;
     }
@@ -2884,6 +2893,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     if (added && !ok) [book removeRecord:[book recordForUniqueId:[created uniqueId]]];
     saving = NO;
     if (ok) {
+        [self clearGroupDraft];
         [activeOnlineSource release]; activeOnlineSource = nil;
         favoritesOnly = NO;
         group = (ADGroup *)[book recordForUniqueId:[created uniqueId]];
@@ -2893,6 +2903,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     } else {
         creatingGroup = YES;
         [groupField setStringValue:name];
+        [self checkpoint:NO];
         [self layoutControls];
         [self focusControl:groupField];
         [self showNotice:@"Could not create list. Try again." isError:YES isPositive:NO];
@@ -3015,22 +3026,25 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     return values;
 }
 
+- (void)discardFailedCheckpoint:(LMReview *)sheet {
+    if (![sheet confirmed]) return;
+    discardRecovery = YES;
+    [NSApp terminate:self];
+}
+
 - (BOOL)lumenPrepareSessionExit {
-    return !saving && !onlineWriting && !creatingGroup && ![LMReview activeIn:[self window]]
-        && [self checkpoint:YES];
+    return !saving && !onlineWriting && ![LMReview activeIn:[self window]]
+        && ([self checkpoint:YES] || ![self hasDirtyDraft]);
 }
 - (BOOL)windowShouldClose:(id)sender {
-    LMReview *review = [LMReview activeIn:[self window]];
-    if (review) { [review cancel:nil]; return NO; }
-    if (saving || onlineWriting || ![self checkpoint:YES]) return NO;
-    if (uncertain || [self workFieldsBlocked]) { [NSApp terminate:sender]; return NO; }
-    if (editing && (photoModified || ![originalEdits isEqual:[self editValues]])) {
-        ContactLog(@"Contacts close deferred for unsaved edits");
-        [self showNotice:@"Save or cancel your edits before closing." isError:YES isPositive:NO];
-        return NO;
-    }
-    if (creatingGroup && [[groupField currentValue] length]) {
-        [self showNotice:@"Finish or cancel the new list before closing." isError:YES isPositive:NO];
+    if (discardRecovery) { [NSApp terminate:sender]; return NO; }
+    if ([LMReview cancelActiveIn:[self window]]) return NO;
+    if (saving || onlineWriting) return NO;
+    if (![self checkpoint:YES] && [self hasDirtyDraft]) {
+        LMReview *sheet = [LMReview presentCheckpointFailureIn:[self window] header:LMSizeHeader
+            explanation:@"Contacts couldn’t save your latest draft edits. Cancel to keep working, or close without saving."
+            target:self action:@selector(discardFailedCheckpoint:)];
+        [self styleReview:sheet];
         return NO;
     }
     [NSApp terminate:sender];

@@ -832,13 +832,12 @@ static NSString *headword(id item) {
 }
 - (BOOL)prepareToQuit {
     if (closing || discard) return YES;
-    LMReview *review = [LMReview activeIn:window];
-    if (review) { [review cancel:self]; return NO; }
+    if ([LMReview cancelActiveIn:window]) return NO;
     if (word) [self retrySave:self];
     if (![history saveFailed]) return YES;
-    review = [LMReview presentIn:window header:LMSizeHeader title:@"Close without saving?"
+    LMReview *review = [LMReview presentCheckpointFailureIn:window header:LMSizeHeader
         explanation:@"Dictionary couldn’t save history and favorites. Cancel to keep your changes and retry with Ctrl+S."
-        confirm:@"Close Without Saving" target:self action:@selector(closeDecision:)];
+        target:self action:@selector(closeDecision:)];
     [review setTextScale:scale touch:NO rightToLeft:LMViewIsRTL(surface)];
     return NO;
 }

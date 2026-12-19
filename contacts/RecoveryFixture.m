@@ -37,6 +37,9 @@ int main(int argc, char **argv) {
         [state setObject:[NSNumber numberWithInt:1] forKey:@"schema"];
         NSMutableDictionary *entry = [[state objectForKey:@"trash"] lastObject];
         [[entry objectForKey:@"snapshot"] setObject:[NSArray arrayWithObject:[NSNumber numberWithInt:4]] forKey:@"lists"];
+    } else if ([op isEqual:@"group"]) {
+        [state setObject:[NSNumber numberWithInt:1] forKey:@"schema"];
+        [state setObject:[NSNumber numberWithInt:4] forKey:@"groupDraft"];
     } else if ([op isEqual:@"future"]) {
         [state setObject:[NSNumber numberWithInt:99] forKey:@"schema"];
     } else if (![op isEqual:@"broken"]) return 3;
