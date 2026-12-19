@@ -849,6 +849,25 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
     [window makeKeyAndOrderFront:self];
     [NSApp activateIgnoringOtherApps:YES];
 }
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
+    (void)options;
+    if (!window) return NO;
+    [self relaunch:nil];
+    return YES;
+}
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
+    (void)action; (void)options;
+    if (!window) return NO;
+    if (![urls count]) {
+        [self relaunch:nil];
+        return YES;
+    }
+    for (NSString *url in urls) {
+        if ([url isKindOfClass:[NSString class]] && [url length])
+            [self relaunch:url];
+    }
+    return YES;
+}
 - (void)closeTabID:(NSInteger)key {
     WebTab *item = lookup(key);
     if (!item) return;

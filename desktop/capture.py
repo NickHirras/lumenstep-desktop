@@ -1459,8 +1459,10 @@ class Capture:
         self.close_dialog()
 
     def _reveal(self, path):
-        # Only the focused Files window consumes this short-lived request.
-        # It rechecks workspace boundaries and never opens the file itself.
+        fm = getattr(self.desktop, 'file_manager', None)
+        if fm is not None and fm.reveal_path(path):
+            return
+        # Fallback when the D-Bus file manager bridge is unavailable.
         request = self.lock_path().parent / 'lumen-reveal.json'
         tmp = request.with_suffix('.' + os.urandom(8).hex())
         stamp = time.time()

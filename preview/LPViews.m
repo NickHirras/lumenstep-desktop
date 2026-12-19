@@ -2123,36 +2123,74 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     [self detachAllDrafts];
 }
 
+static NSString *LPDecodeLocalPath(NSString *entry) {
+    if (![entry isKindOfClass:[NSString class]] || ![entry length]) return nil;
+    if ([entry rangeOfString:@"file://" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
+        NSURL *url = [NSURL URLWithString:entry];
+        if ([url isFileURL]) {
+            NSString *host = [url host];
+            if ([host length] && [host caseInsensitiveCompare:@"localhost"] != NSOrderedSame) return nil;
+            NSString *path = [url path];
+            return [path isAbsolutePath] ? path : nil;
+        }
+        NSString *rest = [entry substringFromIndex:7];
+        if ([rest rangeOfString:@"localhost/" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
+            rest = [rest substringFromIndex:9];
+        } else if (![rest hasPrefix:@"/"]) {
+            return nil;
+        }
+        NSString *decoded = [rest stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
+        return [decoded isAbsolutePath] ? decoded : nil;
+    }
+    if ([entry rangeOfString:@"://"].location != NSNotFound) return nil;
+    if (![entry isAbsolutePath]) {
+        NSString *caller = [[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_CALLER_PWD"];
+        NSString *base = [caller isAbsolutePath] ? caller : [[NSFileManager defaultManager] currentDirectoryPath];
+        return [[base stringByAppendingPathComponent:entry] stringByStandardizingPath];
+    }
+    return entry;
+}
+
 - (void)parseLaunchArguments {
     NSArray *args = [[NSProcessInfo processInfo] arguments];
+    BOOL literal = NO;
     for (NSUInteger i = 1; i < [args count]; i++) {
         NSString *arg = [args objectAtIndex:i];
+        if (!literal && [arg isEqualToString:@"--"]) {
+            literal = YES;
+            continue;
+        }
         // Skip standard GNUstep flag-value pairs
-        if ([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg isEqualToString:@"-Display"]) {
+        if (!literal && ([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg isEqualToString:@"-Display"])) {
             if (i + 1 < [args count]) i++;
             continue;
         }
-        if ([arg isEqualToString:@"-Document"] && i + 1 < [args count]) {
-            [startupDocumentPath release];
-            startupDocumentPath = [[args objectAtIndex:++i] copy];
+        if (!literal && [arg isEqualToString:@"-Document"] && i + 1 < [args count]) {
+            NSString *decoded = LPDecodeLocalPath([args objectAtIndex:++i]);
+            if ([decoded length]) {
+                [startupDocumentPath release];
+                startupDocumentPath = [decoded copy];
+            }
             continue;
         }
-        if ([arg isEqualToString:@"-Inspector"] && i + 1 < [args count]) {
+        if (!literal && [arg isEqualToString:@"-Inspector"] && i + 1 < [args count]) {
             startupOpenInspector = [[[args objectAtIndex:++i] uppercaseString] isEqualToString:@"YES"];
             continue;
         }
-        if ([arg isEqualToString:@"-Markup"] && i + 1 < [args count]) {
+        if (!literal && [arg isEqualToString:@"-Markup"] && i + 1 < [args count]) {
             startupOpenMarkup = [[[args objectAtIndex:++i] uppercaseString] isEqualToString:@"YES"];
             continue;
         }
-        if ([arg isEqualToString:@"-Search"] && i + 1 < [args count]) {
+        if (!literal && [arg isEqualToString:@"-Search"] && i + 1 < [args count]) {
             [startupSearchQuery release];
             startupSearchQuery = [[args objectAtIndex:++i] copy];
             continue;
         }
-        if (![arg hasPrefix:@"-"]) {
-            if (![startupDocumentPath length]) startupDocumentPath = [arg copy];
-            else [additionalFiles addObject:arg];
+        if (literal || ![arg hasPrefix:@"-"]) {
+            NSString *decoded = LPDecodeLocalPath(arg);
+            if (![decoded length]) continue;
+            if (![startupDocumentPath length]) startupDocumentPath = [decoded copy];
+            else [additionalFiles addObject:decoded];
         }
     }
 }
@@ -2554,6 +2592,29 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
     return [self openDocumentAtPath:filename];
+}
+
+- (void)activateWindow {
+    if (!window) return;
+    if ([window isMiniaturized]) [window deminiaturize:nil];
+    [window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (BOOL)openURLs:(NSArray *)urls {
+    if (!window || [LMReview activeIn:window]) return NO;
+    if (![urls count]) {
+        [self activateWindow];
+        return YES;
+    }
+    BOOL opened = NO;
+    for (NSString *entry in urls) {
+        NSString *path = LPDecodeLocalPath(entry);
+        if ([path length] && [self openDocumentAtPath:path]) opened = YES;
+    }
+    if (!opened) return NO;
+    [self activateWindow];
+    return YES;
 }
 
 // --- Accessors ---

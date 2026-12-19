@@ -3,6 +3,10 @@
 #import <AppKit/AppKit.h>
 #import <Addresses/Addresses.h>
 #import <GNUstepGUI/GSTheme.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenPeople.h"
 #import "../kit/LumenLayout.h"
@@ -904,6 +908,9 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (void)showNotice:(NSString *)message isError:(BOOL)err isPositive:(BOOL)pos;
 - (void)closeEditForm;
 - (void)beginNew:(id)sender;
+- (BOOL)importVCardFiles:(NSArray *)paths;
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options;
 @end
 
 #import "Collections.inc"
@@ -3513,20 +3520,79 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
            primaryText(person, ADPhoneProperty).length > 0;
 }
 
-- (void)importVCard:(id)sender {
-    [importButton acknowledgePress];
-    if (!store) return;
-    if (editing || merging || [self isOnlineMode]) return;
-    NSOpenPanel *panel = [NSOpenPanel openPanel];
-    [panel setCanChooseDirectories:NO];
-    [panel setAllowsMultipleSelection:YES];
-    [panel setTitle:@"Import vCard"];
-    NSString *dir = [[NSUserDefaults standardUserDefaults] objectForKey:@"ImportDirectory"] ?: NSHomeDirectory();
-    NSArray *types = [NSArray arrayWithObjects:@"vcf", @"vcard", nil];
-    if ([panel runModalForDirectory:dir file:nil types:types] != NSOKButton) return;
-    [[NSUserDefaults standardUserDefaults] setObject:[panel directory] forKey:@"ImportDirectory"];
+static int contactsHexDigit(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
 
-    NSArray *paths = [panel filenames];
+static NSString *contactsPathFromURI(NSString *raw) {
+    if (![raw isKindOfClass:[NSString class]]) return nil;
+    NSString *s = [raw stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\r\n"]];
+    if (![s length]) return nil;
+    if ([s length] >= 7 && [[s substringToIndex:7] caseInsensitiveCompare:@"file://"] == NSOrderedSame) {
+        NSString *rest = [s substringFromIndex:7];
+        NSRange slash = [rest rangeOfString:@"/"];
+        if (slash.location == NSNotFound) return nil;
+        NSString *host = [rest substringToIndex:slash.location];
+        if ([host length] && [host caseInsensitiveCompare:@"localhost"] != NSOrderedSame) return nil;
+        NSString *encoded = [rest substringFromIndex:slash.location];
+        NSData *utf8 = [encoded dataUsingEncoding:NSUTF8StringEncoding];
+        if (!utf8) return nil;
+        const unsigned char *bytes = (const unsigned char *)[utf8 bytes];
+        NSUInteger len = [utf8 length];
+        NSMutableData *out = [NSMutableData dataWithCapacity:len];
+        for (NSUInteger i = 0; i < len; i++) {
+            unsigned char b = bytes[i];
+            if (b == '%' && i + 2 < len) {
+                int hi = contactsHexDigit(bytes[i + 1]), lo = contactsHexDigit(bytes[i + 2]);
+                if (hi >= 0 && lo >= 0) {
+                    unsigned char decoded = (unsigned char)((hi << 4) | lo);
+                    if (decoded == 0) return nil;
+                    [out appendBytes:&decoded length:1];
+                    i += 2;
+                    continue;
+                }
+            }
+            if (b == 0) return nil;
+            [out appendBytes:&b length:1];
+        }
+        NSString *decodedPath = [[[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] autorelease];
+        return [decodedPath hasPrefix:@"/"] ? decodedPath : nil;
+    }
+    return [s hasPrefix:@"/"] ? s : nil;
+}
+
+static NSString *contactsReadVCardFile(NSString *path) {
+    if (![path isAbsolutePath]) return nil;
+    static const size_t kMaxVCardSize = 8U * 1024U * 1024U;
+    int fd = open([path fileSystemRepresentation], O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return nil;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (size_t)st.st_size > kMaxVCardSize) {
+        close(fd);
+        return nil;
+    }
+    NSMutableData *data = [NSMutableData dataWithCapacity:(NSUInteger)st.st_size];
+    char buf[32768];
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { close(fd); return nil; }
+        if (n == 0) break;
+        if ([data length] + (NSUInteger)n > kMaxVCardSize) { close(fd); return nil; }
+        [data appendBytes:buf length:(NSUInteger)n];
+    }
+    close(fd);
+    if (![data length]) return nil;
+    NSString *content = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+    if (!content) content = [[[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] autorelease];
+    return content;
+}
+
+- (BOOL)importVCardFiles:(NSArray *)paths {
+    if (!store || ![paths isKindOfClass:[NSArray class]] || ![paths count]) return NO;
     [progressBar setWavy:YES];
     [progressBar setCompleted:0 total:[paths count] label:@"Importing vCards"];
     [progressBar setWorkingDelayed:YES];
@@ -3536,9 +3602,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     ADPerson *firstImported = nil;
     saving = YES;
     for (NSString *path in paths) {
-        NSError *err = nil;
-        NSString *content = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&err];
-        if (!content) content = [NSString stringWithContentsOfFile:path encoding:NSISOLatin1StringEncoding error:&err];
+        NSString *content = contactsReadVCardFile(path);
         fileIdx++;
         [progressBar setCompleted:fileIdx total:[paths count] label:@"Importing vCards"];
         if (![content length]) continue;
@@ -3578,11 +3642,58 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
         [self showNotice:[NSString stringWithFormat:@"Imported %lu %@", (unsigned long)imported,
             imported == 1 ? @"contact" : @"contacts"] isError:NO isPositive:YES];
         ContactLog(@"Imported vCard: %lu contacts", (unsigned long)imported);
+        return YES;
     } else if (!imported) {
         [self showNotice:@"No contacts found in vCard." isError:YES isPositive:NO];
+        return NO;
     } else {
         [self showNotice:@"Could not save imported contacts." isError:YES isPositive:NO];
+        return NO;
     }
+}
+
+- (void)importVCard:(id)sender {
+    [importButton acknowledgePress];
+    if (!store) return;
+    if (editing || merging || [self isOnlineMode]) return;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    [panel setCanChooseDirectories:NO];
+    [panel setAllowsMultipleSelection:YES];
+    [panel setTitle:@"Import vCard"];
+    NSString *dir = [[NSUserDefaults standardUserDefaults] objectForKey:@"ImportDirectory"] ?: NSHomeDirectory();
+    NSArray *types = [NSArray arrayWithObjects:@"vcf", @"vcard", nil];
+    if ([panel runModalForDirectory:dir file:nil types:types] != NSOKButton) return;
+    [[NSUserDefaults standardUserDefaults] setObject:[panel directory] forKey:@"ImportDirectory"];
+    [self importVCardFiles:[panel filenames]];
+}
+
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
+    if (![urls isKindOfClass:[NSArray class]] || ![urls count]) return NO;
+    NSMutableArray *paths = [NSMutableArray array];
+    for (id item in urls) {
+        NSString *p = contactsPathFromURI(item);
+        if (p) [paths addObject:p];
+    }
+    if (![paths count]) return NO;
+    if (editing || merging || creatingGroup || [LMReview activeIn:[self window]]) {
+        [self showNotice:@"Finish or cancel your current edit before importing contacts." isError:YES isPositive:NO];
+        return YES;
+    }
+    if (onlineWriting) {
+        [self showNotice:@"Wait for the current online change to finish before importing contacts." isError:YES isPositive:NO];
+        return YES;
+    }
+    if ([self isOnlineMode]) {
+        [self switchToLocalGroup:nil favorites:NO];
+    }
+    [self importVCardFiles:paths];
+    return YES;
+}
+
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
+    NSWindow *win = [self window];
+    if (win) [win makeKeyAndOrderFront:nil];
+    return YES;
 }
 
 - (BOOL)validateMenuItem:(id<NSMenuItem>)item {
@@ -3689,6 +3800,15 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     [LMGoogleView install:@"contacts" title:@"Google Contacts"];
     [LMHeaderClass() attachTo:surface title:@"Contacts"];
     [window makeKeyAndOrderFront:nil];
+    const char *openEnv = getenv("LUMEN_CONTACTS_OPEN");
+    if (openEnv && openEnv[0]) {
+        NSString *raw = [NSString stringWithUTF8String:openEnv];
+        unsetenv("LUMEN_CONTACTS_OPEN");
+        NSMutableArray *items = [NSMutableArray array];
+        for (NSString *line in [raw componentsSeparatedByString:@"\n"])
+            if ([line length]) [items addObject:line];
+        if ([items count]) [surface lumenOpenURLs:items action:nil options:nil];
+    }
     ContactLog(@"Contacts demo ready");
 }
 @end

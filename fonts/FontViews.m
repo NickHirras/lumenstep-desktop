@@ -516,6 +516,34 @@ static NSTextField *caption(NSView *parent) {
     [parent addSubview:v]; return v;
 }
 
+static NSString *lfDecodeLocalPath(NSString *entry) {
+    if (![entry isKindOfClass:[NSString class]] || ![entry length]) return nil;
+    if ([entry rangeOfString:@"file://" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
+        NSURL *url = [NSURL URLWithString:entry];
+        if ([url isFileURL]) {
+            NSString *host = [url host];
+            if ([host length] && [host caseInsensitiveCompare:@"localhost"] != NSOrderedSame) return nil;
+            NSString *path = [url path];
+            return [path isAbsolutePath] ? path : nil;
+        }
+        NSString *rest = [entry substringFromIndex:7];
+        if ([rest rangeOfString:@"localhost/" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
+            rest = [rest substringFromIndex:9];
+        } else if (![rest hasPrefix:@"/"]) {
+            return nil;
+        }
+        NSString *decoded = [rest stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
+        return [decoded isAbsolutePath] ? decoded : nil;
+    }
+    if ([entry rangeOfString:@"://"].location != NSNotFound) return nil;
+    if (![entry isAbsolutePath]) {
+        NSString *caller = [[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_CALLER_PWD"];
+        NSString *base = [caller isAbsolutePath] ? caller : [[NSFileManager defaultManager] currentDirectoryPath];
+        return [[base stringByAppendingPathComponent:entry] stringByStandardizingPath];
+    }
+    return entry;
+}
+
 @implementation LFFontsController
 - (void)dealloc {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
@@ -674,11 +702,13 @@ static NSTextField *caption(NSView *parent) {
     // Only an explicit launch argument may start a write, never a saved default.
     NSArray *arguments = [[NSProcessInfo processInfo] arguments];
     NSUInteger flag = [arguments indexOfObject:@"-InstallFont"];
-    NSString *path = flag!=NSNotFound && flag+1<[arguments count] ? [arguments objectAtIndex:flag+1] : nil;
+    NSString *rawPath = flag!=NSNotFound && flag+1<[arguments count] ? [arguments objectAtIndex:flag+1] : nil;
+    NSString *path = lfDecodeLocalPath(rawPath);
     [self begin:path ?: pendingFile];
     [pendingFile release]; pendingFile=nil;
 }
 - (void)showWindow:(id)sender {
+    if ([window isMiniaturized]) [window deminiaturize:nil];
     [window makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES];
 }
 - (void)windowWillClose:(NSNotification *)note {
@@ -837,6 +867,24 @@ static NSTextField *caption(NSView *parent) {
     if (job || retryDirectory || pendingFile || ![filename length]) return NO;
     if (!window) { pendingFile = [filename copy]; return YES; }
     [self showWindow:nil]; [self begin:filename]; return YES;
+}
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
+    (void)options;
+    if (!window) return NO;
+    [self showWindow:nil];
+    return YES;
+}
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
+    (void)action; (void)options;
+    if (!window) return NO;
+    [self showWindow:nil];
+    if (![urls count]) return YES;
+    BOOL opened = NO;
+    for (NSString *entry in urls) {
+        NSString *path = lfDecodeLocalPath(entry);
+        if ([path length] && [self application:NSApp openFile:path]) opened = YES;
+    }
+    return opened;
 }
 - (void)stop:(id)sender {
     [worker cancel];

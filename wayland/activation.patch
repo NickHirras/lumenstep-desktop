@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+--- a/Headers/wayland/WaylandServer.h
++++ b/Headers/wayland/WaylandServer.h
+@@ -113,4 +113,5 @@
+   struct org_kde_kwin_appmenu_manager *appmenu_manager;
+   uint32_t beside_name;
++  struct xdg_activation_v1 *activation;
+ 
+ // keyboard
+--- a/Source/wayland/WaylandServer.m
++++ b/Source/wayland/WaylandServer.m
+@@ -56,4 +56,5 @@
+ #include "DesktopLayers.inc"
+ #include "Beside.inc"
++#include "Activation.inc"
+ 
+ // Labwc honors server-side mode in the nested desktop.
+@@ -95,4 +96,6 @@
+   else if (getenv("LUMEN_DESKTOP") && strcmp(interface, lumen_beside_v1_interface.name) == 0)
+     wlconfig->beside_name = name;
++  else if (strcmp(interface, xdg_activation_v1_interface.name) == 0)
++    wlconfig->activation = wl_registry_bind(registry, name, &xdg_activation_v1_interface, 1);
+   else if (getenv("LUMEN_DESKTOP") && strcmp(interface, zxdg_decoration_manager_v1_interface.name) == 0)
+     wlconfig->decorations = wl_registry_bind(registry, name, &zxdg_decoration_manager_v1_interface, 1);
+@@ -936,4 +939,5 @@
+       xdg_toplevel_add_listener(window->toplevel, &xdg_toplevel_listener,
+ 				window);
++      lm_consume_startup_activation(wlconfig, window);
+ 
+       window->configured = NO;

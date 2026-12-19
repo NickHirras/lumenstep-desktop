@@ -109,4 +109,44 @@ grep -q 'selected 2026-03-08, Local Sunday' all-day.log
 xdotool key Right sleep .3
 grep -q "Calendar month 2026-03, selected 2026-03-09" all-day.log
 quit
-echo 'Verified local occurrence exceptions, DST gap, fold, reopening and civil dates'
+
+cat >/out/invite.ics <<'EOF'
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//LumenStep//Test//EN
+BEGIN:VEVENT
+UID:ics-test-timed-1
+DTSTART:20260310T150000Z
+DURATION:PT1H30M
+SUMMARY:Studio
+  Review\, Q4
+LOCATION:Room\; 2B
+DESCRIPTION:Line 1\nLine 2\\end
+BEGIN:VALARM
+ACTION:DISPLAY
+SUMMARY:Alarm decoy
+DURATION:PT5M
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:ics-test-allday-2
+DTSTART;VALUE=DATE:20260311
+DTEND;VALUE=DATE:20260312
+SUMMARY:Team Retreat
+END:VEVENT
+END:VCALENDAR
+EOF
+bash /demo/start /out/invite.ics >ics.log 2>&1 &
+pid=$!
+win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
+xdotool windowfocus "$win" sleep .6
+grep -q 'Imported ICS: 2 event(s)' ics.log
+grep -q 'selected 2026-03-10, Studio Review, Q4' ics.log
+quit
+bash /demo/start file:///out/invite.ics >ics-dup.log 2>&1 &
+pid=$!
+win=$(timeout 12 xdotool search --sync --onlyvisible --name '^Calendar' | head -1)
+xdotool windowfocus "$win" sleep .6
+grep -q 'Imported ICS: existing event selected (Studio Review, Q4)' ics-dup.log
+quit
+echo 'Verified local occurrence exceptions, DST gap, fold, reopening, civil dates and ICS import'

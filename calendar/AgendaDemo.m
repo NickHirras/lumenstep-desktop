@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #import "../kit/LumenKit.h"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenChoice.h"
@@ -1257,6 +1261,9 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (NSArray *)localCalendars;
 - (BOOL)createLocalEventIn:(AgendaCalendar *)calendar title:(NSString *)title start:(NSCalendarDate *)start
     minutes:(int)minutes allDay:(BOOL)allDay location:(NSString *)location;
+- (BOOL)importICSURLs:(NSArray *)urls;
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options;
 - (void)editorClosed:(AgendaEventEditor *)editor;
 - (NSDictionary *)loadDraftMap;
 - (BOOL)hasSavedDraftForKey:(NSString *)key;
@@ -3550,6 +3557,325 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     }
 }
 
+static int icsHexDigit(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static NSString *agendaPathFromURI(NSString *raw) {
+    if (![raw isKindOfClass:[NSString class]]) return nil;
+    NSString *s = [raw stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\r\n"]];
+    if (![s length]) return nil;
+    if ([s length] >= 7 && [[s substringToIndex:7] caseInsensitiveCompare:@"file://"] == NSOrderedSame) {
+        NSString *rest = [s substringFromIndex:7];
+        NSRange slash = [rest rangeOfString:@"/"];
+        if (slash.location == NSNotFound) return nil;
+        NSString *host = [rest substringToIndex:slash.location];
+        if ([host length] && [host caseInsensitiveCompare:@"localhost"] != NSOrderedSame) return nil;
+        NSString *encoded = [rest substringFromIndex:slash.location];
+        NSData *utf8 = [encoded dataUsingEncoding:NSUTF8StringEncoding];
+        if (!utf8) return nil;
+        const unsigned char *bytes = (const unsigned char *)[utf8 bytes];
+        NSUInteger len = [utf8 length];
+        NSMutableData *out = [NSMutableData dataWithCapacity:len];
+        for (NSUInteger i = 0; i < len; i++) {
+            unsigned char b = bytes[i];
+            if (b == '%' && i + 2 < len) {
+                int hi = icsHexDigit(bytes[i + 1]), lo = icsHexDigit(bytes[i + 2]);
+                if (hi >= 0 && lo >= 0) {
+                    unsigned char decoded = (unsigned char)((hi << 4) | lo);
+                    if (decoded == 0) return nil;
+                    [out appendBytes:&decoded length:1];
+                    i += 2;
+                    continue;
+                }
+            }
+            if (b == 0) return nil;
+            [out appendBytes:&b length:1];
+        }
+        NSString *decodedPath = [[[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] autorelease];
+        return [decodedPath hasPrefix:@"/"] ? decodedPath : nil;
+    }
+    return [s hasPrefix:@"/"] ? s : nil;
+}
+
+static NSString *icsReadFileBounded(NSString *path) {
+    if (![path isAbsolutePath]) return nil;
+    static const size_t kMaxICSSize = 4U * 1024U * 1024U;
+    int fd = open([path fileSystemRepresentation], O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return nil;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (size_t)st.st_size > kMaxICSSize) {
+        close(fd);
+        return nil;
+    }
+    NSMutableData *data = [NSMutableData dataWithCapacity:(NSUInteger)st.st_size];
+    char buf[32768];
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { close(fd); return nil; }
+        if (n == 0) break;
+        if ([data length] + (NSUInteger)n > kMaxICSSize) { close(fd); return nil; }
+        [data appendBytes:buf length:(NSUInteger)n];
+    }
+    close(fd);
+    if (![data length]) return nil;
+    NSString *text = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+    if (!text) text = [[[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] autorelease];
+    return text;
+}
+
+static NSString *icsUnescapeText(NSString *text) {
+    if (![text length]) return @"";
+    NSMutableString *out = [NSMutableString stringWithCapacity:[text length]];
+    NSUInteger len = [text length];
+    for (NSUInteger i = 0; i < len; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c == '\\' && i + 1 < len) {
+            unichar next = [text characterAtIndex:++i];
+            if (next == 'n' || next == 'N') [out appendString:@"\n"];
+            else if (next == ',' || next == ';' || next == '\\') [out appendString:[NSString stringWithCharacters:&next length:1]];
+            else [out appendString:[NSString stringWithCharacters:&next length:1]];
+        } else {
+            [out appendString:[NSString stringWithCharacters:&c length:1]];
+        }
+    }
+    return out;
+}
+
+static NSArray *icsUnfoldLines(NSString *content) {
+    NSString *norm = [[content stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
+        stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    NSMutableString *unfolded = [NSMutableString stringWithCapacity:[norm length]];
+    NSUInteger len = [norm length];
+    for (NSUInteger i = 0; i < len; i++) {
+        unichar c = [norm characterAtIndex:i];
+        if (c == '\n' && i + 1 < len) {
+            unichar next = [norm characterAtIndex:i + 1];
+            if (next == ' ' || next == '\t') { i++; continue; }
+        }
+        [unfolded appendString:[NSString stringWithCharacters:&c length:1]];
+    }
+    return [unfolded componentsSeparatedByString:@"\n"];
+}
+
+static BOOL icsParseDigits(NSString *s, NSUInteger loc, NSUInteger count, NSInteger *out) {
+    if (loc + count > [s length]) return NO;
+    NSInteger val = 0;
+    for (NSUInteger i = 0; i < count; i++) {
+        unichar c = [s characterAtIndex:loc + i];
+        if (c < '0' || c > '9') return NO;
+        val = val * 10 + (c - '0');
+    }
+    if (out) *out = val;
+    return YES;
+}
+
+static NSCalendarDate *icsParseDateTime(NSString *rawVal, NSDictionary *params, BOOL *outAllDay) {
+    NSString *val = [rawVal stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([val length] < 8) return nil;
+    NSString *valueParam = [params objectForKey:@"VALUE"];
+    BOOL dateOnly = (valueParam && [valueParam caseInsensitiveCompare:@"DATE"] == NSOrderedSame) || ([val length] == 8);
+    NSInteger y = 0, mo = 0, d = 0;
+    if (!icsParseDigits(val, 0, 4, &y) || !icsParseDigits(val, 4, 2, &mo) || !icsParseDigits(val, 6, 2, &d)) return nil;
+    if (y < 1900 || y > 2200 || mo < 1 || mo > 12 || d < 1 || d > 31) return nil;
+    if (dateOnly) {
+        NSCalendarDate *dt = [NSCalendarDate dateWithYear:y month:mo day:d hour:0 minute:0 second:0
+                                                 timeZone:[NSTimeZone localTimeZone]];
+        if (!dt || [dt yearOfCommonEra] != y || [dt monthOfYear] != mo || [dt dayOfMonth] != d) return nil;
+        if (outAllDay) *outAllDay = YES;
+        return dt;
+    }
+    if ([val length] < 13) return nil;
+    unichar sep = [val characterAtIndex:8];
+    if (sep != 'T' && sep != 't') return nil;
+    NSInteger h = 0, mi = 0, sec = 0;
+    if (!icsParseDigits(val, 9, 2, &h) || !icsParseDigits(val, 11, 2, &mi)) return nil;
+    if ([val length] >= 15) {
+        unichar c13 = [val characterAtIndex:13];
+        if (c13 >= '0' && c13 <= '9') {
+            if (!icsParseDigits(val, 13, 2, &sec)) return nil;
+        }
+    }
+    if (h < 0 || h > 23 || mi < 0 || mi > 59 || sec < 0 || sec > 60) return nil;
+    if (sec == 60) sec = 59;
+    BOOL isUTC = [val hasSuffix:@"Z"] || [val hasSuffix:@"z"];
+    NSTimeZone *tz = nil;
+    if (isUTC) {
+        tz = [NSTimeZone timeZoneForSecondsFromGMT:0];
+    } else {
+        NSString *tzid = [params objectForKey:@"TZID"];
+        if ([tzid length]) tz = [NSTimeZone timeZoneWithName:tzid];
+    }
+    if (!tz) tz = [NSTimeZone localTimeZone];
+    NSCalendarDate *dt = [NSCalendarDate dateWithYear:y month:mo day:d hour:h minute:mi second:sec timeZone:tz];
+    if (!dt || [dt yearOfCommonEra] != y || [dt monthOfYear] != mo || [dt dayOfMonth] != d) return nil;
+    NSCalendarDate *local = [[[NSCalendarDate alloc] initWithTimeIntervalSinceReferenceDate:[dt timeIntervalSinceReferenceDate]] autorelease];
+    [local setTimeZone:[NSTimeZone localTimeZone]];
+    if (outAllDay) *outAllDay = NO;
+    return local;
+}
+
+static int icsParseDurationMinutes(NSString *rawVal) {
+    NSString *s = [[rawVal stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] uppercaseString];
+    if (![s length] || [s hasPrefix:@"-"]) return 0;
+    NSUInteger i = [s hasPrefix:@"+"] ? 1 : 0;
+    if (i >= [s length] || [s characterAtIndex:i] != 'P') return 0;
+    i++;
+    long long total = 0;
+    BOOL hasUnit = NO;
+    while (i < [s length]) {
+        unichar c = [s characterAtIndex:i];
+        if (c == 'T') { i++; continue; }
+        if (c < '0' || c > '9') return 0;
+        long long num = 0;
+        while (i < [s length]) {
+            unichar d = [s characterAtIndex:i];
+            if (d < '0' || d > '9') break;
+            if (num < 10000000) num = num * 10 + (d - '0');
+            i++;
+        }
+        if (i >= [s length]) return 0;
+        unichar unit = [s characterAtIndex:i++];
+        hasUnit = YES;
+        if (unit == 'W') total += num * 7 * 1440;
+        else if (unit == 'D') total += num * 1440;
+        else if (unit == 'H') total += num * 60;
+        else if (unit == 'M') total += num;
+        else if (unit == 'S') total += (num > 0) ? ((num + 59) / 60) : 0;
+        else return 0;
+    }
+    if (!hasUnit || total <= 0) return 0;
+    if (total > 3660LL * 1440LL) total = 3660LL * 1440LL;
+    return (int)total;
+}
+
+static NSArray *icsParseEvents(NSString *content) {
+    if (![content length]) return [NSArray array];
+    NSArray *lines = icsUnfoldLines(content);
+    NSMutableArray *events = [NSMutableArray array];
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    BOOL inEvent = NO;
+    int nested = 0;
+    NSString *uid = nil, *summary = nil, *location = nil, *desc = nil;
+    NSCalendarDate *dtStart = nil, *dtEnd = nil;
+    BOOL startAllDay = NO, endAllDay = NO;
+    int durationMins = 0;
+
+    for (NSString *line in lines) {
+        if (![line length]) continue;
+        NSString *trimmed = [line stringByTrimmingCharactersInSet:ws];
+        if (![trimmed length]) continue;
+        NSString *upper = [trimmed uppercaseString];
+        if (!inEvent) {
+            if ([upper isEqualToString:@"BEGIN:VEVENT"]) {
+                inEvent = YES;
+                nested = 0;
+                uid = nil; summary = nil; location = nil; desc = nil;
+                dtStart = nil; dtEnd = nil; startAllDay = NO; endAllDay = NO; durationMins = 0;
+            }
+            continue;
+        }
+        if ([upper hasPrefix:@"BEGIN:"]) { nested++; continue; }
+        if ([upper isEqualToString:@"END:VEVENT"] && nested == 0) {
+            if (dtStart) {
+                int minutes = 0;
+                if (startAllDay) {
+                    if (dtEnd) {
+                        NSInteger days = [dtEnd dayOfCommonEra] - [dtStart dayOfCommonEra];
+                        minutes = (int)MAX(1, MIN(days, 3660)) * 1440;
+                    } else if (durationMins >= 1440) {
+                        minutes = durationMins;
+                    } else {
+                        minutes = 1440;
+                    }
+                } else {
+                    if (dtEnd) {
+                        double diff = [dtEnd timeIntervalSinceReferenceDate] - [dtStart timeIntervalSinceReferenceDate];
+                        if (diff > 0) minutes = (int)MIN(3660.0 * 1440.0, MAX(1.0, round(diff / 60.0)));
+                    }
+                    if (minutes <= 0 && durationMins > 0) minutes = durationMins;
+                    if (minutes <= 0) minutes = 60;
+                }
+                NSString *cleanSummary = [summary length] ? summary : @"Untitled Event";
+                NSMutableDictionary *ev = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+                    cleanSummary, @"summary",
+                    dtStart, @"start",
+                    [NSNumber numberWithBool:startAllDay], @"allDay",
+                    [NSNumber numberWithInt:minutes], @"minutes",
+                    nil];
+                if ([uid length]) [ev setObject:uid forKey:@"uid"];
+                if ([location length]) [ev setObject:location forKey:@"location"];
+                if ([desc length]) [ev setObject:desc forKey:@"description"];
+                [events addObject:ev];
+            }
+            inEvent = NO;
+            continue;
+        }
+        if ([upper hasPrefix:@"END:"]) { if (nested > 0) nested--; continue; }
+        if (nested > 0) continue;
+
+        // Split at first unquoted ':'
+        NSUInteger colon = NSNotFound;
+        BOOL inQuotes = NO;
+        for (NSUInteger i = 0; i < [line length]; i++) {
+            unichar c = [line characterAtIndex:i];
+            if (c == '"') inQuotes = !inQuotes;
+            else if (c == ':' && !inQuotes) { colon = i; break; }
+        }
+        if (colon == NSNotFound) continue;
+        NSString *left = [line substringToIndex:colon];
+        NSString *rawVal = [line substringFromIndex:colon + 1];
+
+        // Split left on unquoted ';'
+        NSMutableArray *parts = [NSMutableArray array];
+        NSUInteger start = 0;
+        inQuotes = NO;
+        for (NSUInteger i = 0; i < [left length]; i++) {
+            unichar c = [left characterAtIndex:i];
+            if (c == '"') inQuotes = !inQuotes;
+            else if (c == ';' && !inQuotes) {
+                [parts addObject:[left substringWithRange:NSMakeRange(start, i - start)]];
+                start = i + 1;
+            }
+        }
+        [parts addObject:[left substringFromIndex:start]];
+        if (![parts count]) continue;
+        NSString *propName = [[[parts objectAtIndex:0] stringByTrimmingCharactersInSet:ws] uppercaseString];
+        NSMutableDictionary *params = [NSMutableDictionary dictionary];
+        for (NSUInteger p = 1; p < [parts count]; p++) {
+            NSString *seg = [parts objectAtIndex:p];
+            NSRange eq = [seg rangeOfString:@"="];
+            if (eq.location == NSNotFound) continue;
+            NSString *pk = [[[seg substringToIndex:eq.location] stringByTrimmingCharactersInSet:ws] uppercaseString];
+            NSString *pv = [[seg substringFromIndex:eq.location + 1] stringByTrimmingCharactersInSet:ws];
+            if ([pv length] >= 2 && [pv hasPrefix:@"\""] && [pv hasSuffix:@"\""])
+                pv = [pv substringWithRange:NSMakeRange(1, [pv length] - 2)];
+            if ([pk length]) [params setObject:pv forKey:pk];
+        }
+
+        if ([propName isEqualToString:@"UID"]) {
+            uid = [icsUnescapeText(rawVal) stringByTrimmingCharactersInSet:ws];
+        } else if ([propName isEqualToString:@"SUMMARY"]) {
+            summary = [icsUnescapeText(rawVal) stringByTrimmingCharactersInSet:ws];
+        } else if ([propName isEqualToString:@"LOCATION"]) {
+            location = [icsUnescapeText(rawVal) stringByTrimmingCharactersInSet:ws];
+        } else if ([propName isEqualToString:@"DESCRIPTION"]) {
+            desc = icsUnescapeText(rawVal);
+        } else if ([propName isEqualToString:@"DTSTART"]) {
+            dtStart = icsParseDateTime(rawVal, params, &startAllDay);
+        } else if ([propName isEqualToString:@"DTEND"]) {
+            dtEnd = icsParseDateTime(rawVal, params, &endAllDay);
+        } else if ([propName isEqualToString:@"DURATION"]) {
+            durationMins = icsParseDurationMinutes(rawVal);
+        }
+    }
+    return events;
+}
+
 - (BOOL)createLocalEventIn:(AgendaCalendar *)calendar title:(NSString *)title start:(NSCalendarDate *)start
     minutes:(int)minutes allDay:(BOOL)allDay location:(NSString *)location {
     if (!calendar->store) return NO;
@@ -3561,6 +3887,124 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
     [self selectDay:midnight(start) event:[AgendaItem localEvent:event]];
     [event release];
     CalendarLog(@"Calendar local event created: %@ in %@",title,calendar->name);
+    return YES;
+}
+
+- (BOOL)importICSURLs:(NSArray *)urls {
+    if (![urls isKindOfClass:[NSArray class]] || ![urls count]) return NO;
+    NSMutableArray *paths = [NSMutableArray array];
+    for (id item in urls) {
+        NSString *p = agendaPathFromURI(item);
+        if (p) [paths addObject:p];
+    }
+    if (![paths count]) return NO;
+
+    NSArray *locals = [self localCalendars];
+    AgendaCalendar *target = nil;
+    for (AgendaCalendar *cal in locals) {
+        if ([cal writable] && cal->store) { target = cal; break; }
+    }
+    if (!target) {
+        for (AgendaCalendar *cal in [self writableCalendars]) {
+            if (!cal->online && cal->store) { target = cal; break; }
+        }
+    }
+    if (!target) {
+        [self showToast:@"No writable local calendar is available." error:YES];
+        return NO;
+    }
+
+    NSMutableArray *added = [NSMutableArray array];
+    AgendaItem *firstExisting = nil;
+    BOOL hadReadError = NO;
+    for (NSString *path in paths) {
+        NSString *content = icsReadFileBounded(path);
+        if (!content) { hadReadError = YES; continue; }
+        NSArray *parsed = icsParseEvents(content);
+        for (NSDictionary *ev in parsed) {
+            NSString *uid = [ev objectForKey:@"uid"];
+            if ([uid length]) {
+                id existing = nil;
+                for (AgendaCalendar *cal in locals) {
+                    if (cal->store) {
+                        existing = [cal->store elementWithUID:uid];
+                        if (existing) break;
+                    }
+                }
+                if (existing) {
+                    if (!firstExisting) firstExisting = [AgendaItem localEvent:existing];
+                    continue;
+                }
+            }
+            NSCalendarDate *start = [ev objectForKey:@"start"];
+            BOOL allDay = [[ev objectForKey:@"allDay"] boolValue];
+            int minutes = [[ev objectForKey:@"minutes"] intValue];
+            NSString *summary = [ev objectForKey:@"summary"];
+            NSString *location = [ev objectForKey:@"location"];
+            NSString *desc = [ev objectForKey:@"description"];
+            id event = [[NSClassFromString(@"Event") alloc] initWithStartDate:agendaDate(start, !allDay)
+                                                                     duration:minutes
+                                                                        title:summary];
+            if (!event) continue;
+            [event setAllDay:allDay];
+            if ([uid length]) [event setUID:uid];
+            if ([location length]) [event setLocation:location];
+            if ([desc length] && [event respondsToSelector:@selector(setText:)]) {
+                NSAttributedString *attr = [[[NSAttributedString alloc] initWithString:desc] autorelease];
+                [event performSelector:@selector(setText:) withObject:attr];
+            }
+            [target->store add:event];
+            [added addObject:event];
+            [event release];
+        }
+    }
+
+    if ([added count]) {
+        if (![target->store displayed]) [target->store setDisplayed:YES];
+        [manager synchronise];
+        if ([target->store modified]) {
+            for (id ev in added) [target->store remove:ev];
+            [self showToast:@"Couldn’t save imported calendar events." error:YES];
+            return NO;
+        }
+        AgendaItem *firstItem = [AgendaItem localEvent:[added objectAtIndex:0]];
+        NSCalendarDate *day = midnight([firstItem start]);
+        [self openDay:day];
+        [self selectDay:day event:firstItem];
+        NSUInteger n = [added count];
+        NSString *msg = (n == 1) ? @"Imported 1 event" : [NSString stringWithFormat:@"Imported %lu events", (unsigned long)n];
+        [self showToast:msg error:NO];
+        CalendarLog(@"Imported ICS: %lu event(s) into %@ (%@)", (unsigned long)n, target->name, [firstItem summary]);
+        return YES;
+    }
+    if (firstExisting) {
+        id st = [[firstExisting event] store];
+        if (st && ![st displayed]) [st setDisplayed:YES];
+        NSCalendarDate *day = midnight([firstExisting start]);
+        [self openDay:day];
+        [self selectDay:day event:firstExisting];
+        [self showToast:@"Event is already in your calendar." error:NO];
+        CalendarLog(@"Imported ICS: existing event selected (%@)", [firstExisting summary]);
+        return YES;
+    }
+    if (hadReadError) {
+        [self showToast:@"Cannot read calendar file." error:YES];
+        return NO;
+    }
+    [self showToast:@"No events found in calendar file." error:YES];
+    return NO;
+}
+
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
+    return [self importICSURLs:urls];
+}
+
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
+    NSWindow *win = [self window];
+    if (win) {
+        [[LMLifetime shared] openWindow:win];
+        [win makeKeyAndOrderFront:nil];
+    }
     return YES;
 }
 
@@ -6206,6 +6650,14 @@ static BOOL lmAppValidateSessionExit(id self, SEL _cmd) {
     return activeAgendaSurface?[activeAgendaSurface validateSessionExit]:YES;
 }
 
+static BOOL lmAppOpenURLs(id self, SEL _cmd, NSArray *urls, NSString *action, NSDictionary *options) {
+    return activeAgendaSurface?[activeAgendaSurface lumenOpenURLs:urls action:action options:options]:NO;
+}
+
+static BOOL lmAppActivateWithOptions(id self, SEL _cmd, NSDictionary *options) {
+    return activeAgendaSurface?[activeAgendaSurface lumenActivateWithOptions:options]:NO;
+}
+
 static void installAppLifecycleHooks(id controller) {
     static BOOL installed=NO;
     if (installed || !controller) return;
@@ -6226,6 +6678,14 @@ static void installAppLifecycleHooks(id controller) {
         class_addMethod(cls,@selector(lumenPrepareSessionExit),(IMP)lmAppPrepareSessionExit,boolTypes);
     if (!class_getInstanceMethod(cls,@selector(lumenValidateSessionExit)))
         class_addMethod(cls,@selector(lumenValidateSessionExit),(IMP)lmAppValidateSessionExit,boolTypes);
+    char openTypes[32];
+    snprintf(openTypes,sizeof(openTypes),"%s@:@@@",@encode(BOOL));
+    if (!class_getInstanceMethod(cls,@selector(lumenOpenURLs:action:options:)))
+        class_addMethod(cls,@selector(lumenOpenURLs:action:options:),(IMP)lmAppOpenURLs,openTypes);
+    char actTypes[32];
+    snprintf(actTypes,sizeof(actTypes),"%s@:@",@encode(BOOL));
+    if (!class_getInstanceMethod(cls,@selector(lumenActivateWithOptions:)))
+        class_addMethod(cls,@selector(lumenActivateWithOptions:),(IMP)lmAppActivateWithOptions,actTypes);
 }
 
 @interface AgendaWindowGuard : NSObject {
@@ -6248,6 +6708,12 @@ static void installAppLifecycleHooks(id controller) {
 }
 - (BOOL)lumenValidateSessionExit {
     return surface?[surface validateSessionExit]:YES;
+}
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
+    return surface?[surface lumenOpenURLs:urls action:action options:options]:NO;
+}
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
+    return surface?[surface lumenActivateWithOptions:options]:NO;
 }
 - (BOOL)windowShouldClose:(id)sender {
     if ([LMReview cancelActiveIn:sender]) return NO;
@@ -6378,5 +6844,14 @@ static void installAppLifecycleHooks(id controller) {
     [window center];
     [window makeKeyAndOrderFront:nil];
     [surface restoreSavedDrafts];
+    const char *openEnv=getenv("LUMEN_CALENDAR_OPEN");
+    if (openEnv && openEnv[0]) {
+        NSString *raw=[NSString stringWithUTF8String:openEnv];
+        unsetenv("LUMEN_CALENDAR_OPEN");
+        NSMutableArray *items=[NSMutableArray array];
+        for (NSString *line in [raw componentsSeparatedByString:@"\n"])
+            if ([line length]) [items addObject:line];
+        if ([items count]) [surface importICSURLs:items];
+    }
 }
 @end

@@ -85,11 +85,13 @@ COPY --from=locker /locker/LICENSE /opt/lumen/swaylock-LICENSE
 RUN apt-get update && apt-get install -y --no-install-recommends qt6-wayland qt6-gtk-platformtheme && rm -rf /var/lib/apt/lists/*
 COPY --from=compositor /src/LICENSE /opt/lumen/wlroots-LICENSE
 COPY --from=compositor /tmp/libwlroots-0.18.so /opt/lumen/libwlroots-0.18.so
-COPY desktop/LumenMenus.m desktop/
-RUN mkdir -p /opt/LumenMenus.bundle/Resources && \
+COPY desktop/LumenMenus.m desktop/lumen-open-dispatch.c desktop/
+RUN mkdir -p /opt/LumenMenus.bundle/Resources /opt/lumen && \
     echo '{ NSExecutable = LumenMenus; NSPrincipalClass = LumenMenus; }' >/opt/LumenMenus.bundle/Resources/Info-gnustep.plist && \
     gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenMenus.bundle/LumenMenus desktop/LumenMenus.m \
-    $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
+    $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0) && \
+    gcc -O2 -Wall -Wextra -std=gnu11 -o /opt/lumen/lumen-open-dispatch desktop/lumen-open-dispatch.c $(pkg-config --cflags --libs gio-2.0) && \
+    chmod 755 /opt/lumen/lumen-open-dispatch
 RUN useradd -m -u 1000 lumen
 COPY --from=native /native/out/labwc /opt/lumen/labwc-native
 COPY --from=native /native/compat/labwc /opt/lumen/labwc-xwayland

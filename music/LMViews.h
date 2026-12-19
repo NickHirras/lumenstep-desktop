@@ -99,6 +99,7 @@ typedef enum {
 - (void)layoutViews;
 - (void)loadStartupLibrary;
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
+- (BOOL)openURLs:(NSArray *)urls;
 - (void)shutdown;
 
 // Navigation

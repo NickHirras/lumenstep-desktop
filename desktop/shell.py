@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Panel, wallpaper and dock for a nested labwc session."""
 from datetime import datetime
+from contextlib import nullcontext
 from pathlib import Path
 import os
 import shutil
@@ -25,6 +26,7 @@ from arrangements import PaletteWindow
 from tray import Tray
 from notification_ui import Notifications
 from clipboard import Clipboard
+from file_manager import FileManagerBridge
 from unresponsive import UnresponsiveOverlay
 from media_keys import MediaKeys
 from clock_calendar import CalendarPopover
@@ -380,6 +382,7 @@ class Desktop:
         self.clock_popover = CalendarPopover(self, surface)
         self.notifications = Notifications(self, OUT, PERSONAL)
         self.clipboard = Clipboard(self, ROOT, OUT, THEME, PERSONAL)
+        self.file_manager = FileManagerBridge(self, PROGRAMS)
         self.activity_trigger = OUT / 'show-activity'
         self.activity_monitor = None
         if 'Activity Monitor' in PROGRAMS:
@@ -722,7 +725,7 @@ class Desktop:
                 self.redraw_app(name)
         return True
 
-    def open(self, name, *, restore_env=None):
+    def open(self, name, *, restore_env=None, args=None, startup_id=''):
         ident,argv=PROGRAMS[name]
         if NATIVE and TEST and name == 'Calendar':
             argv = ['env', 'LUMEN_CALENDAR_TEST_DATE=1', *argv]
@@ -732,34 +735,46 @@ class Desktop:
             argv = ["env", "LUMEN_FILES_TEST=1", *argv]
         if NATIVE and TEST and name == 'Controls':
             argv = ['env', 'LUMEN_TEST=1', *argv]
-        if name in self.apps and self.apps[name].poll() is None:
-            control('focus', 'app_id:' + ident)
-        elif self._focus_existing(ident):
-            return False
-        else:
-            with open_log(OUT, name) as log:
-                cwd = None
-                if INSTALLED:
-                    argv = list(argv)
-                    index = argv.index('bash') + 1 if 'bash' in argv else 0
-                    argv[index] = os.path.abspath(argv[index])
-                    cwd = Path.home()
-                if name == 'Editor' and restore_env is None:
-                    sample = DOCUMENTS / 'Welcome.md' if PERSONAL else Path('/tmp/FieldNotes.md')
-                    if sample.is_file():
-                        argv = [*argv, '-LumenWelcome', str(sample)]
-                env = None
-                if INSTALLED:
-                    env = dict(os.environ, GNUSTEP_CONFIG_FILE=str(ROOT / 'runtime.conf'))
-                elif TEST and 'LUMEN_VIDEO' in os.environ and name in ('Mail', 'Calendar', 'Contacts'):
-                    # Each client has an isolated fixture socket in the offline video seat.
-                    env = dict(os.environ, LUMEN_PERSONAL='1', LUMEN_INSTALLED='1',
-                               LUMEN_RUN=os.path.join(os.environ['XDG_RUNTIME_DIR'], name),
-                               LUMEN_CALENDAR_TEST_DATE='1', TZ='America/Chicago')
-                if restore_env:
-                    env = dict(env or os.environ, **restore_env)
-                self.apps[name] = subprocess.Popen(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
-            self.redraw_app(name)
+        already_running = (name in self.apps and self.apps[name].poll() is None) or bool(
+            self._running_windows(ident)
+        )
+        if not args:
+            if name in self.apps and self.apps[name].poll() is None:
+                if not self._focus_existing(ident):
+                    control('focus', 'app_id:' + ident)
+                return False
+            if self._focus_existing(ident):
+                return False
+        log_ctx = nullcontext(subprocess.DEVNULL) if already_running else open_log(OUT, name)
+        with log_ctx as log:
+            cwd = None
+            argv = list(argv)
+            if INSTALLED:
+                index = argv.index('bash') + 1 if 'bash' in argv else 0
+                argv[index] = os.path.abspath(argv[index])
+                cwd = Path.home()
+            if name == 'Editor' and restore_env is None and not args:
+                sample = DOCUMENTS / 'Welcome.md' if PERSONAL else Path('/tmp/FieldNotes.md')
+                if sample.is_file():
+                    argv = [*argv, '-LumenWelcome', str(sample)]
+            if args:
+                argv = [*argv, *args]
+            env = None
+            if INSTALLED:
+                env = dict(os.environ, GNUSTEP_CONFIG_FILE=str(ROOT / 'runtime.conf'))
+            elif TEST and 'LUMEN_VIDEO' in os.environ and name in ('Mail', 'Calendar', 'Contacts'):
+                # Each client has an isolated fixture socket in the offline video seat.
+                env = dict(os.environ, LUMEN_PERSONAL='1', LUMEN_INSTALLED='1',
+                           LUMEN_RUN=os.path.join(os.environ['XDG_RUNTIME_DIR'], name),
+                           LUMEN_CALENDAR_TEST_DATE='1', TZ='America/Chicago')
+            if restore_env:
+                env = dict(env or os.environ, **restore_env)
+            if startup_id:
+                env = dict(env or os.environ, XDG_ACTIVATION_TOKEN=startup_id)
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
+            if name not in self.apps or self.apps[name].poll() is not None:
+                self.apps[name] = proc
+        self.redraw_app(name)
         return False
 
     def exercise(self):

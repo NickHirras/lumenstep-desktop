@@ -35,6 +35,9 @@ NSData *LMailDecodeBase64(NSString *text);
 NSString *LMailHome(void);
 // Statuses from the account service that mean the write did not go through.
 BOOL LMailStatusFailed(NSString *status);
+// Parse an RFC 6068 mailto: URI into keys "to", "cc", "bcc", "subject", "body",
+// or return nil when rawURL is not a mailto: URI. Strictly ignores attach/unsafe headers.
+NSDictionary *LMParsedMailtoURL(NSString *rawURL);
 
 // Unsent messages are kept as private JSON files so that a crash, a closed
 // window or a failed send never loses what the person typed.

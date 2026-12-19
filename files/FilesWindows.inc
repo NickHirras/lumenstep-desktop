@@ -526,11 +526,390 @@
     if (![stamp isKindOfClass:[NSNumber class]] || fabs([[NSDate date] timeIntervalSince1970]-[stamp doubleValue]) > 10 ||
         ![target isKindOfClass:[NSString class]] || ![target isAbsolutePath]) return;
     BOOL directory = NO;
-    if (!isInsideRoot(target) || ![fm fileExistsAtPath:target isDirectory:&directory] || directory) {
+    if (!isInsideRoot(target) || ![fm fileExistsAtPath:target isDirectory:&directory]) {
         [self showStatus:@"File unavailable in this workspace"];
         return;
     }
+    if (directory) {
+        [self openTargets:[NSArray arrayWithObject:target] action:nil reuseInitialTab:NO animatedInspector:YES];
+        return;
+    }
     [self revealFile:target];
+}
+
++ (FilesDemo *)demoInWindow:(NSWindow *)win
+{
+    if (!win) return nil;
+    NSView *content = [win contentView];
+    if ([content isKindOfClass:[NSScrollView class]])
+        content = [[[(NSScrollView *)content documentView] subviews] firstObject];
+    for (NSView *child in [content subviews]) {
+        if ([child isKindOfClass:[FilesDemo class]]) return (FilesDemo *)child;
+    }
+    return nil;
+}
+
++ (FilesDemo *)bestWindow
+{
+    FilesDemo *demo = [self demoInWindow:[NSApp keyWindow]];
+    if (demo) return demo;
+    for (NSWindow *win in [NSApp orderedWindows]) {
+        if ([win isVisible] && ![win isMiniaturized]) {
+            demo = [self demoInWindow:win];
+            if (demo) return demo;
+        }
+    }
+    for (NSWindow *win in [NSApp windows]) {
+        if ([win isVisible] && ![win isMiniaturized]) {
+            demo = [self demoInWindow:win];
+            if (demo) return demo;
+        }
+    }
+    for (NSWindow *win in [NSApp windows]) {
+        if ([win isMiniaturized]) {
+            demo = [self demoInWindow:win];
+            if (demo) return demo;
+        }
+    }
+    return nil;
+}
+
++ (FilesDemo *)createDocumentWindowWithSize:(NSSize)size template:(FilesDemo *)source
+{
+    NSSize minimum = NSMakeSize(LMLayoutCompactMin, 440);
+    NSWindow *window = [[LMDocumentWindow alloc] initWithContentRect:NSMakeRect(0, 0, size.width, size.height)
+        styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
+        backing:NSBackingStoreBuffered defer:NO];
+    [window setReleasedWhenClosed:YES];
+    [window setTitle:getenv("LUMEN_DESKTOP") ? @"Files" : @"GWorkspace"];
+    [window setContentMinSize:minimum];
+    [window setAcceptsMouseMovedEvents:YES];
+    NSView *root = [window contentView];
+    FilesDemo *view = [[[FilesDemo alloc] initWithFrame:[root bounds] viewer:nil] autorelease];
+    [view setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
+    if (source) {
+        [view->favoritePaths release];
+        view->favoritePaths = [source->favoritePaths retain];
+        view->showHidden = source->showHidden;
+        view->inspectorVisible = source->inspectorVisible;
+        FilesTab *tab = [view activeTab];
+        FilesTab *srcTab = [source activeTab];
+        if (tab && srcTab) {
+            tab->viewMode = srcTab->viewMode;
+            tab->sortKey = srcTab->sortKey;
+            tab->sortAscending = srcTab->sortAscending;
+        }
+    } else {
+        [view loadFavorites];
+        if ([view shouldPersist]) {
+            NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+            if ([defaults objectForKey:@"LumenFilesInspectorVisible"] != nil)
+                view->inspectorVisible = [defaults boolForKey:@"LumenFilesInspectorVisible"];
+            if ([defaults objectForKey:@"LumenFilesShowHidden"] != nil)
+                view->showHidden = [defaults boolForKey:@"LumenFilesShowHidden"];
+            FilesTab *tab = [view activeTab];
+            if (tab) {
+                if ([defaults objectForKey:@"LumenFilesViewMode"] != nil) {
+                    int v = (int)[defaults integerForKey:@"LumenFilesViewMode"];
+                    if (v >= ViewList && v <= ViewColumns) tab->viewMode = (FilesViewMode)v;
+                }
+                if ([defaults objectForKey:@"LumenFilesSortKey"] != nil) {
+                    int s = (int)[defaults integerForKey:@"LumenFilesSortKey"];
+                    if (s >= SortByName && s <= SortByGroup) tab->sortKey = (FilesSortKey)s;
+                }
+                if ([defaults objectForKey:@"LumenFilesSortAscending"] != nil) {
+                    tab->sortAscending = [defaults boolForKey:@"LumenFilesSortAscending"];
+                }
+            }
+        }
+    }
+    [view->inspectorMotion setExpanded:NSWidth([view bounds]) >= 875 && view->inspectorVisible animated:NO];
+    [root addSubview:view];
+    if (!source && LMHeaderClass()) [view installCommands];
+    [LMHeaderClass() attachTo:view title:@"Files"];
+    [view refresh];
+    [view layoutControls];
+    [window setInitialFirstResponder:view];
+    [window makeFirstResponder:view];
+    return view;
+}
+
+- (BOOL)isBusyForExternalOpen
+{
+    return ([LMReview activeIn:[self window]] != nil) || (renamingPath != nil);
+}
+
+- (void)ensureInspectorVisible:(BOOL)animated
+{
+    BOOL wide = NSWidth([self bounds]) >= 875;
+    if (wide) {
+        if (!inspectorVisible) {
+            inspectorVisible = YES;
+            [inspectorMotion setExpanded:YES animated:animated && !LMReducedMotion()];
+            [self persistState];
+            if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesInspector: shown");
+            [self layoutControls];
+            [self setNeedsDisplay:YES];
+        } else if (inspectorProgress < 0.99) {
+            [inspectorMotion setExpanded:YES animated:animated && !LMReducedMotion()];
+            [self layoutControls];
+            [self setNeedsDisplay:YES];
+        }
+    } else if (!compactInspector) {
+        compactInspector = YES;
+        [inspectorMotion setExpanded:YES animated:animated && !LMReducedMotion()];
+        [self layoutControls];
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (NSUInteger)tabIndexForPath:(NSString *)realPath
+{
+    for (NSUInteger i = 0; i < [tabs count]; i++) {
+        FilesTab *tab = [tabs objectAtIndex:i];
+        if ([[tab->currentPath stringByResolvingSymlinksInPath] isEqual:realPath]) return i;
+    }
+    return NSNotFound;
+}
+
+- (BOOL)openTargets:(NSArray *)urls action:(NSString *)action reuseInitialTab:(BOOL)reuseInitialTab animatedInspector:(BOOL)animatedInspector
+{
+    if (![urls count]) return NO;
+    NSString *normAction = ([action isKindOfClass:[NSString class]] && [action length]) ? action : nil;
+    BOOL isSelect = [normAction isEqual:@"select"];
+    BOOL isProperties = [normAction isEqual:@"properties"];
+    BOOL revealMode = isSelect || isProperties;
+
+    if (pathEditing) [self endPathEditAndFocusSelf:YES];
+    if (previewWindow && [previewWindow isVisible]) [self quickLookClose];
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *navRoot = [navigationRoot() stringByResolvingSymlinksInPath];
+
+    NSMutableArray *groupOrder = [NSMutableArray array];
+    NSMutableDictionary *groupItems = [NSMutableDictionary dictionary];
+    NSMutableDictionary *groupLogPath = [NSMutableDictionary dictionary];
+    NSString *lastError = nil;
+
+    for (id entry in urls) {
+        NSString *raw = [entry isKindOfClass:[NSURL class]] ? [(NSURL *)entry absoluteString]
+                      : ([entry isKindOfClass:[NSString class]] ? (NSString *)entry : nil);
+        if (![raw length]) continue;
+        NSString *resolved = localPathFromURIOrPath(raw);
+        if (!resolved) {
+            lastError = @"File unavailable in this workspace";
+            if (getenv("LUMEN_FILES_TEST")) {
+                NSLog(@"FilesOpen: rejected action=%@ path=%@ reason=invalid-uri",
+                      normAction ?: @"open", raw);
+            }
+            continue;
+        }
+        if (!isInsideRoot(resolved)) {
+            lastError = @"Path is outside workspace";
+            if (getenv("LUMEN_FILES_TEST")) {
+                NSLog(@"FilesOpen: rejected action=%@ path=%@ reason=outside-workspace",
+                      normAction ?: @"open", resolved);
+            }
+            continue;
+        }
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:resolved isDirectory:&isDir]) {
+            lastError = revealMode ? @"File unavailable in this workspace" : @"Folder not found";
+            if (getenv("LUMEN_FILES_TEST")) {
+                NSLog(@"FilesOpen: rejected action=%@ path=%@ reason=not-found",
+                      normAction ?: @"open", resolved);
+            }
+            continue;
+        }
+
+        NSString *containerDir = nil;
+        NSString *selectPath = nil;
+        if (!revealMode && isDir) {
+            containerDir = resolved;
+        } else if ([resolved isEqual:@"/"] || [resolved isEqual:navRoot]) {
+            containerDir = resolved;
+        } else {
+            NSString *parent = [[resolved stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+            BOOL parentIsDir = NO;
+            if (isInsideRoot(parent) && [fm fileExistsAtPath:parent isDirectory:&parentIsDir] && parentIsDir) {
+                containerDir = parent;
+                selectPath = resolved;
+            } else {
+                containerDir = resolved;
+            }
+        }
+
+        NSMutableArray *list = [groupItems objectForKey:containerDir];
+        if (!list) {
+            list = [NSMutableArray array];
+            [groupOrder addObject:containerDir];
+            [groupItems setObject:list forKey:containerDir];
+            [groupLogPath setObject:resolved forKey:containerDir];
+        }
+        if (selectPath && ![list containsObject:selectPath]) {
+            [list addObject:selectPath];
+        }
+    }
+
+    if (![groupOrder count]) {
+        if (lastError) [self showStatus:lastError];
+        return NO;
+    }
+
+    BOOL canReuse = reuseInitialTab;
+    for (NSString *containerDir in groupOrder) {
+        NSArray *selectPaths = [groupItems objectForKey:containerDir];
+        BOOL hiddenChanged = NO;
+        for (NSString *p in selectPaths) {
+            if ([[p lastPathComponent] hasPrefix:@"."] && !showHidden) {
+                showHidden = YES;
+                hiddenChanged = YES;
+            }
+        }
+        if (hiddenChanged) [self persistState];
+
+        NSUInteger existingIdx = [self tabIndexForPath:containerDir];
+        if (existingIdx != NSNotFound) {
+            BOOL wasActive = (existingIdx == activeTabIndex);
+            if (!wasActive) [self selectTabAtIndex:existingIdx];
+            if (([selectPaths count] > 0 || !revealMode) && [[searchField stringValue] length] > 0) {
+                [self clearSearch:self];
+            } else if (wasActive) {
+                [self refresh];
+            }
+            canReuse = NO;
+        } else if (canReuse) {
+            [self navigate:containerDir record:YES];
+            FilesTab *tab = [self activeTab];
+            if (tab && [[tab->currentPath stringByResolvingSymlinksInPath] isEqual:containerDir]) {
+                [tab->history setArray:[NSArray arrayWithObject:containerDir]];
+                tab->historyIndex = 0;
+                [tab->visits removeAllObjects];
+                [self layoutControls];
+                [self persistState];
+            }
+            canReuse = NO;
+        } else {
+            [self openNewTabAtPath:containerDir];
+        }
+
+        if ([selectPaths count] > 0) {
+            NSMutableIndexSet *idxs = [NSMutableIndexSet indexSet];
+            NSUInteger primaryIndex = NSNotFound;
+            NSString *primaryPath = [selectPaths objectAtIndex:0];
+            NSSet *wantSet = [NSSet setWithArray:selectPaths];
+            for (NSUInteger i = 0; i < [items count]; i++) {
+                FSNode *n = [items objectAtIndex:i];
+                NSString *nReal = [[n path] stringByResolvingSymlinksInPath];
+                if ([wantSet containsObject:nReal]) {
+                    [idxs addIndex:i];
+                    if (primaryIndex == NSNotFound || [nReal isEqual:primaryPath]) {
+                        primaryIndex = i;
+                    }
+                }
+            }
+            if ([idxs count] > 0) {
+                [collection setIndexes:idxs];
+                if (primaryIndex != NSNotFound) [collection focusIndex:primaryIndex];
+                [self syncSelection];
+                [self revealFocus];
+            }
+        }
+
+        if (isProperties) {
+            [self ensureInspectorVisible:animatedInspector];
+        }
+
+        if (getenv("LUMEN_FILES_TEST")) {
+            BOOL inspOpen = (NSWidth([self bounds]) >= 875) ? inspectorVisible : compactInspector;
+            NSLog(@"FilesOpen: action=%@ path=%@ tabs=%lu active=%lu inspector=%d",
+                  normAction ?: @"open",
+                  [groupLogPath objectForKey:containerDir] ?: containerDir,
+                  (unsigned long)[tabs count],
+                  (unsigned long)(activeTabIndex + 1),
+                  inspOpen ? 1 : 0);
+        }
+    }
+
+    if (lastError) [self showStatus:lastError];
+    return YES;
+}
+
+- (void)consumeColdOpenTargets
+{
+    const char *rawOpen = getenv("LUMEN_FILES_OPEN");
+    const char *rawAction = getenv("LUMEN_FILES_ACTION");
+    NSString *openStr = (rawOpen && rawOpen[0]) ? [NSString stringWithUTF8String:rawOpen] : nil;
+    NSString *actionStr = (rawAction && rawAction[0]) ? [NSString stringWithUTF8String:rawAction] : nil;
+    unsetenv("LUMEN_FILES_OPEN");
+    unsetenv("LUMEN_FILES_ACTION");
+    if (![openStr length]) return;
+
+    NSMutableArray *urls = [NSMutableArray array];
+    for (NSString *line in [openStr componentsSeparatedByString:@"\n"]) {
+        if ([line length]) [urls addObject:line];
+    }
+    if (![urls count]) return;
+    BOOL canReuseDefault = (!restoredInitialTabs && [tabs count] == 1);
+    [self openTargets:urls action:actionStr reuseInitialTab:canReuseDefault animatedInspector:NO];
+}
+
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options
+{
+    (void)options;
+    NSWindow *win = [self window];
+    if (!win) return NO;
+    if ([win isMiniaturized]) [win deminiaturize:nil];
+    [win makeKeyAndOrderFront:nil];
+    return YES;
+}
+
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options
+{
+    if (![urls count]) return [self lumenActivateWithOptions:options];
+    if ([self isBusyForExternalOpen]) {
+        FilesDemo *fresh = [FilesDemo createDocumentWindowWithSize:NSMakeSize(1110, 645) template:self];
+        NSWindow *win = [fresh window];
+        [win center];
+        [fresh openTargets:urls action:action reuseInitialTab:YES animatedInspector:NO];
+        [win makeKeyAndOrderFront:nil];
+        [win makeFirstResponder:fresh];
+        return YES;
+    }
+    [self openTargets:urls action:action reuseInitialTab:NO animatedInspector:YES];
+    NSWindow *win = [self window];
+    if (win) {
+        if ([win isMiniaturized]) [win deminiaturize:nil];
+        [win makeKeyAndOrderFront:nil];
+        [win makeFirstResponder:self];
+    }
+    return YES;
+}
+
++ (BOOL)handleActivateWithOptions:(NSDictionary *)options
+{
+    FilesDemo *target = [self bestWindow];
+    if (!target) {
+        target = [self createDocumentWindowWithSize:NSMakeSize(1110, 645) template:nil];
+        [[target window] center];
+    }
+    return [target lumenActivateWithOptions:options];
+}
+
++ (BOOL)handleOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options
+{
+    if (![urls count]) return [self handleActivateWithOptions:options];
+    FilesDemo *target = [self bestWindow];
+    if (!target || [target isBusyForExternalOpen]) {
+        FilesDemo *fresh = [self createDocumentWindowWithSize:NSMakeSize(1110, 645) template:target];
+        NSWindow *win = [fresh window];
+        [win center];
+        [fresh openTargets:urls action:action reuseInitialTab:YES animatedInspector:NO];
+        [win makeKeyAndOrderFront:nil];
+        [win makeFirstResponder:fresh];
+        return YES;
+    }
+    return [target lumenOpenURLs:urls action:action options:options];
 }
 
 - (void)becameKey:(NSNotification *)note
@@ -581,20 +960,8 @@
     NSSize minimum = NSMakeSize(LMLayoutCompactMin,440);
     FilesDemo *other = nil;
     if (LMCanOpenBeside(source,minimum)) {
-        NSWindow *window = [[LMDocumentWindow alloc] initWithContentRect:NSMakeRect(0,0,780,645)
-            styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
-            backing:NSBackingStoreBuffered defer:NO];
-        [window setReleasedWhenClosed:YES];
-        [window setTitle:@"Files"];
-        [window setContentMinSize:minimum];
-        [window setAcceptsMouseMovedEvents:YES];
-        NSView *root = [window contentView];
-        other = [[[FilesDemo alloc] initWithFrame:[root bounds] viewer:nil] autorelease];
-        [other setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
-        [root addSubview:other];
-        [LMHeaderClass() attachTo:other title:@"Files"];
-        [other layoutControls];
-        [window makeFirstResponder:other];
+        other = [FilesDemo createDocumentWindowWithSize:NSMakeSize(780,645) template:self];
+        NSWindow *window = [other window];
         [window makeKeyAndOrderFront:self];
         if (!LMPlaceBeside(source,window,LMViewIsRTL(self))) {
             [window close];
@@ -602,10 +969,6 @@
         }
     }
     if (other) {
-        [other->favoritePaths release]; other->favoritePaths = [favoritePaths retain];
-        other->showHidden = showHidden;
-        FilesTab *tab = [other activeTab];
-        tab->viewMode = [self activeTab]->viewMode;
         [other navigate:folder record:YES];
     } else {
         [self openNewTabAtPath:folder];

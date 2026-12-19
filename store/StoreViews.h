@@ -67,6 +67,7 @@
 - (void)appearanceChanged:(NSNotification *)note;
 - (void)clearSearch:(id)sender;
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
+- (BOOL)openURLs:(NSArray *)urls;
 - (void)layoutMainWindow;
 - (void)layoutLightbox;
 - (void)triggerPageSettle;

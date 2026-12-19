@@ -79,20 +79,22 @@ class Catalog:
                             else 'Utilities')
                 self.groups.setdefault(category, set()).add(key)
             return
-        gi.require_version('GMenu', '3.0')
-        from gi.repository import GMenu
         self.apps = {}
         self.groups = {}
-        prefix = os.getenv('XDG_MENU_PREFIX', 'lumenstep-')
-        self.tree = GMenu.Tree.new(prefix + 'applications.menu', GMenu.TreeFlags(0))
+        self.tree = None
         try:
+            gi.require_version('GMenu', '3.0')
+            from gi.repository import GMenu
+            prefix = os.getenv('XDG_MENU_PREFIX', 'lumenstep-')
+            self.tree = GMenu.Tree.new(prefix + 'applications.menu', GMenu.TreeFlags(0))
             self.tree.load_sync()
             for key, app, category in menu_items(self.tree.get_root_directory()):
                 self.apps[key] = app
                 if category:
                     self.groups.setdefault(category, set()).add(key)
-        except GLib.Error as error:
-            print('Applications menu unavailable:', error.message)
+        except (ValueError, ImportError, GLib.Error) as error:
+            print('Applications menu unavailable:', getattr(error, 'message', error))
+            self.tree = None
             self.apps = {a.get_id(): a for a in Gio.AppInfo.get_all() if a.should_show()}
         self.native = native_entries(self.apps)
         self.groups = {name: keys & self.apps.keys() for name, keys in self.groups.items()

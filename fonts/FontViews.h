@@ -48,6 +48,8 @@ typedef enum { LFViewSpecimen, LFViewWaterfall, LFViewRepertoire, LFViewMetadata
 }
 - (void)startApplication;
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options;
 - (void)applicationDidFinishLaunching:(NSNotification *)note;
 - (void)showWindow:(id)sender;
 @end

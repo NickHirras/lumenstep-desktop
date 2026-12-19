@@ -491,6 +491,81 @@ static NSString *formatByteSize(unsigned long long bytes)
     return [NSString stringWithFormat:@"%.2f GB", val];
 }
 
+static NSString *percentDecodeUTF8Bytes(NSString *encoded)
+{
+    if (!encoded) return nil;
+    const char *src = [encoded UTF8String];
+    if (!src) return nil;
+    size_t len = strlen(src);
+    char *buf = (char *)malloc(len + 1);
+    if (!buf) return nil;
+    size_t out = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '%') {
+            if (i + 2 >= len) { free(buf); return nil; }
+            int hi = lmHexVal((unsigned char)src[i + 1]);
+            int lo = lmHexVal((unsigned char)src[i + 2]);
+            if (hi < 0 || lo < 0) { free(buf); return nil; }
+            unsigned char byte = (unsigned char)((hi << 4) | lo);
+            if (byte == 0) { free(buf); return nil; }
+            buf[out++] = (char)byte;
+            i += 2;
+        } else {
+            buf[out++] = (char)c;
+        }
+    }
+    buf[out] = '\0';
+    NSString *decoded = [[[NSString alloc] initWithBytes:buf length:out encoding:NSUTF8StringEncoding] autorelease];
+    free(buf);
+    return decoded;
+}
+
+static NSString *localPathFromURIOrPath(NSString *raw)
+{
+    if (![raw isKindOfClass:[NSString class]] || ![raw length]) return nil;
+    NSString *path = nil;
+    unichar first = [raw characterAtIndex:0];
+    NSUInteger colon = NSNotFound;
+    if ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) {
+        for (NSUInteger i = 1; i < [raw length]; i++) {
+            unichar ch = [raw characterAtIndex:i];
+            if (ch == ':') { colon = i; break; }
+            if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                  (ch >= '0' && ch <= '9') || ch == '+' || ch == '-' || ch == '.')) {
+                break;
+            }
+        }
+    }
+    if (colon != NSNotFound) {
+        NSString *scheme = [[raw substringToIndex:colon] lowercaseString];
+        if (![scheme isEqual:@"file"]) return nil;
+        NSString *rest = [raw substringFromIndex:colon + 1];
+        NSRange cutoff = [rest rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"?#"]];
+        if (cutoff.location != NSNotFound) rest = [rest substringToIndex:cutoff.location];
+        if ([rest hasPrefix:@"//"]) {
+            NSString *afterSlashes = [rest substringFromIndex:2];
+            NSRange slash = [afterSlashes rangeOfString:@"/"];
+            if (slash.location == NSNotFound) return nil;
+            NSString *host = [[afterSlashes substringToIndex:slash.location] lowercaseString];
+            if ([host length] && ![host isEqual:@"localhost"]) return nil;
+            path = percentDecodeUTF8Bytes([afterSlashes substringFromIndex:slash.location]);
+        } else if ([rest hasPrefix:@"/"]) {
+            path = percentDecodeUTF8Bytes(rest);
+        } else {
+            return nil;
+        }
+    } else {
+        path = raw;
+    }
+    if (![path isAbsolutePath]) return nil;
+    path = [path stringByStandardizingPath];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        path = [path stringByResolvingSymlinksInPath];
+    }
+    return path;
+}
+
 static NSString *normalizeUserPathInput(NSString *raw, NSString *currentDir)
 {
     if (!raw) return nil;

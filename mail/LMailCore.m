@@ -304,6 +304,135 @@ BOOL LMailStatusFailed(NSString *status) {
     return NO;
 }
 
+static int hexDigit(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static NSString *percentDecodeUTF8(NSString *text) {
+    if (![text length]) return @"";
+    NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8) return @"";
+    const unsigned char *bytes = (const unsigned char *)[utf8 bytes];
+    NSUInteger len = [utf8 length];
+    NSMutableData *out = [NSMutableData dataWithCapacity:len];
+    for (NSUInteger i = 0; i < len; i++) {
+        unsigned char b = bytes[i];
+        if (b == '%' && i + 2 < len) {
+            int hi = hexDigit(bytes[i + 1]), lo = hexDigit(bytes[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                unsigned char decoded = (unsigned char)((hi << 4) | lo);
+                i += 2;
+                if (decoded != 0) [out appendBytes:&decoded length:1];
+                continue;
+            }
+        }
+        if (b != 0) [out appendBytes:&b length:1];
+    }
+    NSString *res = [[[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] autorelease];
+    if (!res) res = [[[NSString alloc] initWithData:out encoding:NSISOLatin1StringEncoding] autorelease];
+    return res ?: @"";
+}
+
+static NSString *stripHeaderControls(NSString *text) {
+    if (![text length]) return @"";
+    NSMutableString *out = [NSMutableString stringWithCapacity:[text length]];
+    for (NSUInteger i = 0; i < [text length]; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c < 32 || c == 127) continue;
+        [out appendString:[NSString stringWithCharacters:&c length:1]];
+    }
+    return out;
+}
+
+static NSString *cleanMailtoBody(NSString *text) {
+    if (![text length]) return @"";
+    return cleanText(text, YES);
+}
+
+static void appendMailtoRecipients(NSMutableArray *list, NSString *decoded) {
+    if (![decoded length]) return;
+    NSMutableString *cur = [NSMutableString string];
+    BOOL inQuotes = NO, escaped = NO;
+    for (NSUInteger i = 0; i < [decoded length]; i++) {
+        unichar c = [decoded characterAtIndex:i];
+        if (escaped) {
+            [cur appendString:[NSString stringWithCharacters:&c length:1]];
+            escaped = NO;
+            continue;
+        }
+        if (c == '\\' && inQuotes) {
+            [cur appendString:@"\\"];
+            escaped = YES;
+            continue;
+        }
+        if (c == '"') {
+            inQuotes = !inQuotes;
+            [cur appendString:@"\""];
+            continue;
+        }
+        if (c == ',' && !inQuotes) {
+            NSString *item = trim(stripHeaderControls(cur));
+            if ([item length]) [list addObject:item];
+            [cur setString:@""];
+            continue;
+        }
+        [cur appendString:[NSString stringWithCharacters:&c length:1]];
+    }
+    NSString *last = trim(stripHeaderControls(cur));
+    if ([last length]) [list addObject:last];
+}
+
+NSDictionary *LMParsedMailtoURL(NSString *rawURL) {
+    if (![rawURL isKindOfClass:[NSString class]]) return nil;
+    NSString *s = trim(rawURL);
+    if ([s length] < 7 || [[s substringToIndex:7] caseInsensitiveCompare:@"mailto:"] != NSOrderedSame) return nil;
+    NSString *rest = [s substringFromIndex:7];
+    NSRange q = [rest rangeOfString:@"?"];
+    NSString *pathPart = (q.location == NSNotFound) ? rest : [rest substringToIndex:q.location];
+    NSString *queryPart = (q.location == NSNotFound) ? @"" : [rest substringFromIndex:q.location + 1];
+
+    NSMutableArray *toList = [NSMutableArray array];
+    NSMutableArray *ccList = [NSMutableArray array];
+    NSMutableArray *bccList = [NSMutableArray array];
+    NSMutableArray *bodyParts = [NSMutableArray array];
+    NSString *subject = @"";
+
+    if ([pathPart length]) appendMailtoRecipients(toList, percentDecodeUTF8(pathPart));
+
+    if ([queryPart length]) {
+        for (NSString *pair in [queryPart componentsSeparatedByString:@"&"]) {
+            if (![pair length]) continue;
+            NSRange eq = [pair rangeOfString:@"="];
+            if (eq.location == NSNotFound) continue;
+            NSString *key = [trim(stripHeaderControls(percentDecodeUTF8([pair substringToIndex:eq.location]))) lowercaseString];
+            NSString *val = percentDecodeUTF8([pair substringFromIndex:eq.location + 1]);
+            if ([key isEqualToString:@"to"]) {
+                appendMailtoRecipients(toList, val);
+            } else if ([key isEqualToString:@"cc"]) {
+                appendMailtoRecipients(ccList, val);
+            } else if ([key isEqualToString:@"bcc"]) {
+                appendMailtoRecipients(bccList, val);
+            } else if ([key isEqualToString:@"subject"]) {
+                subject = trim(stripHeaderControls(val));
+            } else if ([key isEqualToString:@"body"]) {
+                [bodyParts addObject:cleanMailtoBody(val)];
+            }
+            // Strictly ignore attach, attachment, from, and all other headers.
+        }
+    }
+
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [toList componentsJoinedByString:@", "], @"to",
+        [ccList componentsJoinedByString:@", "], @"cc",
+        [bccList componentsJoinedByString:@", "], @"bcc",
+        subject ?: @"", @"subject",
+        [bodyParts componentsJoinedByString:@"\n"], @"body",
+        nil];
+}
+
 // ---- Draft store -----------------------------------------------------------
 
 @implementation LMailDraftStore
@@ -372,7 +501,7 @@ static NSInteger newestFirst(id a, id b, void *context) {
     if (!validIdentifier(identifier)) return NO;
     NSArray *files = [draft objectForKey:@"files"];
     BOOL empty = ![files count];
-    for (NSString *key in [NSArray arrayWithObjects:@"to", @"subject", @"body", nil]) {
+    for (NSString *key in [NSArray arrayWithObjects:@"to", @"cc", @"bcc", @"subject", @"body", nil]) {
         if ([trim(LMailString([draft objectForKey:key])) length]) empty = NO;
     }
     if (empty) return [self removeDraftWithIdentifier:identifier];
@@ -384,6 +513,10 @@ static NSInteger newestFirst(id a, id b, void *context) {
     for (NSString *key in [NSArray arrayWithObjects:@"id", @"source", @"from", @"to", @"subject", @"body", @"delivery", @"reason", nil]) {
         NSString *v = LMailString([draft objectForKey:key]);
         [entry setObject:v forKey:key];
+    }
+    for (NSString *key in [NSArray arrayWithObjects:@"cc", @"bcc", nil]) {
+        NSString *v = LMailString([draft objectForKey:key]);
+        if ([v length]) [entry setObject:v forKey:key];
     }
     if ([files count]) [entry setObject:files forKey:@"files"];
     [entry setObject:[NSNumber numberWithLongLong:MAX(0,LMailNumber([draft objectForKey:@"caret"]))] forKey:@"caret"];

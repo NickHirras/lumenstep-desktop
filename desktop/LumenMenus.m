@@ -18,6 +18,12 @@
 
 @interface GSDisplayServer (LumenWayland)
 - (BOOL)publishMenuService:(NSString *)service path:(NSString *)path forWindow:(int)win;
+- (BOOL)activateWindow:(int)win token:(NSString *)token;
+@end
+
+@interface NSObject (LumenApplicationActivation)
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options;
 @end
 
 // Dispatch the original menu item through AppKit, including responder-chain
@@ -293,14 +299,218 @@ static void registerSession(GDBusConnection *bus) {
     g_dbus_node_info_unref(node);
 }
 
+static const gchar * const kApplicationXML =
+    "<node><interface name='org.freedesktop.Application'>"
+    "<method name='Activate'><arg type='a{sv}' name='platform_data' direction='in'/></method>"
+    "<method name='Open'><arg type='as' name='uris' direction='in'/><arg type='a{sv}' name='platform_data' direction='in'/></method>"
+    "<method name='ActivateAction'><arg type='s' name='action_name' direction='in'/><arg type='av' name='parameter' direction='in'/><arg type='a{sv}' name='platform_data' direction='in'/></method>"
+    "</interface></node>";
+
+static gchar *applicationObjectPath(const char *appID) {
+    GString *s = g_string_new("/");
+    for (const char *p = appID; *p; p++) {
+        if (*p == '.') g_string_append_c(s, '/');
+        else if (*p == '-') g_string_append_c(s, '_');
+        else g_string_append_c(s, *p);
+    }
+    return g_string_free(s, FALSE);
+}
+
+static id findActivationTarget(SEL sel) {
+    id delegate = [NSApp delegate];
+    if (delegate && [delegate respondsToSelector:sel]) return delegate;
+    for (NSWindow *win in [NSApp windows]) {
+        id wd = [win delegate];
+        if (wd && wd != delegate && [wd respondsToSelector:sel]) return wd;
+    }
+    for (NSWindow *win in [NSApp windows]) {
+        NSView *cv = [win contentView];
+        if (cv && [cv respondsToSelector:sel]) return cv;
+        for (NSView *sub in [cv subviews]) {
+            if ([sub respondsToSelector:sel]) return sub;
+        }
+    }
+    return nil;
+}
+
+static NSDictionary *parsePlatformData(GVariant *platform, NSString **outToken) {
+    NSMutableDictionary *opts = [NSMutableDictionary dictionary];
+    NSString *token = nil;
+    if (platform && g_variant_is_of_type(platform, G_VARIANT_TYPE("a{sv}"))) {
+        GVariantIter iter;
+        const gchar *key = NULL;
+        GVariant *val = NULL;
+        g_variant_iter_init(&iter, platform);
+        while (g_variant_iter_next(&iter, "{&sv}", &key, &val)) {
+            if (val && g_variant_is_of_type(val, G_VARIANT_TYPE_STRING)) {
+                NSString *k = [NSString stringWithUTF8String:key];
+                NSString *v = [NSString stringWithUTF8String:g_variant_get_string(val, NULL)];
+                if ([k length] && [v length]) {
+                    [opts setObject:v forKey:k];
+                    if ([k isEqualToString:@"activation-token"]) token = v;
+                    else if (!token && [k isEqualToString:@"desktop-startup-id"]) token = v;
+                }
+            }
+            if (val) g_variant_unref(val);
+        }
+    }
+    if (outToken) *outToken = token;
+    return opts;
+}
+
+static NSString *localPathFromURIOrPath(NSString *raw) {
+    if (![raw length]) return nil;
+    if ([raw hasPrefix:@"/"]) return raw;
+    if ([[raw lowercaseString] hasPrefix:@"file:"]) {
+        gchar *decoded = g_filename_from_uri([raw UTF8String], NULL, NULL);
+        if (decoded) {
+            NSString *res = [NSString stringWithUTF8String:decoded];
+            g_free(decoded);
+            return res;
+        }
+    }
+    return nil;
+}
+
+static void raiseApplicationWindow(GDBusConnection *bus, const char *appID, NSString *token) {
+    NSWindow *target = [NSApp keyWindow] ?: [NSApp mainWindow];
+    if (!target || (![target isVisible] && ![target isMiniaturized])) {
+        for (NSWindow *win in [NSApp windows]) {
+            if (([win isVisible] || [win isMiniaturized]) && [win canBecomeKeyWindow]) {
+                target = win;
+                break;
+            }
+        }
+    }
+    if (!target) {
+        for (NSWindow *win in [NSApp windows]) {
+            if ([win isVisible] || [win isMiniaturized]) {
+                target = win;
+                break;
+            }
+        }
+    }
+    if (target) {
+        if ([target isMiniaturized]) [target deminiaturize:nil];
+        [target makeKeyAndOrderFront:nil];
+    }
+    [NSApp activateIgnoringOtherApps:YES];
+    GSDisplayServer *display = GSCurrentServer();
+    if (target && [token length] && [display respondsToSelector:@selector(activateWindow:token:)]) {
+        [display activateWindow:(int)[target windowNumber] token:token];
+    }
+    if (bus && appID && *appID) {
+        g_dbus_connection_call(bus, "org.lumenstep.Shell", "/org/lumenstep/Shell",
+            "org.lumenstep.Shell", "FocusApp",
+            g_variant_new("(su)", appID, (guint32)getpid()),
+            NULL, G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, NULL, NULL, NULL);
+    }
+}
+
 @interface LumenMenus : NSObject {
     GDBusConnection *bus;
     DbusmenuServer *server;
     DbusmenuMenuitem *root;
     unsigned int registered;
     NSUInteger ticks;
+    char *appID;
+    guint appNameOwner;
+    guint appObjectId;
+    guint appAliasObjectId;
 }
+- (void)registerApplication;
+- (void)unregisterApplication;
 @end
+
+static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, const gchar *path,
+                                  const gchar *interface, const gchar *method, GVariant *args,
+                                  GDBusMethodInvocation *reply, gpointer data) {
+    const char *appID = (const char *)data;
+    NSString *token = nil;
+    if (!strcmp(method, "Activate")) {
+        GVariant *platform = g_variant_get_child_value(args, 0);
+        NSDictionary *options = parsePlatformData(platform, &token);
+        g_variant_unref(platform);
+        id target = findActivationTarget(@selector(lumenActivateWithOptions:));
+        if (target) {
+            [target lumenActivateWithOptions:options];
+        } else {
+            id delegate = [NSApp delegate];
+            if ([delegate respondsToSelector:@selector(applicationShouldHandleReopen:hasVisibleWindows:)]) {
+                BOOL visible = NO;
+                for (NSWindow *w in [NSApp windows]) {
+                    if ([w isVisible] && ![w isMiniaturized]) { visible = YES; break; }
+                }
+                [delegate applicationShouldHandleReopen:NSApp hasVisibleWindows:visible];
+            }
+        }
+        raiseApplicationWindow(bus, appID, token);
+        g_dbus_method_invocation_return_value(reply, NULL);
+        return;
+    }
+
+    NSMutableArray *urls = [NSMutableArray array];
+    NSString *action = nil;
+    NSDictionary *options = nil;
+
+    if (!strcmp(method, "Open")) {
+        GVariant *urisVar = g_variant_get_child_value(args, 0);
+        GVariant *platform = g_variant_get_child_value(args, 1);
+        options = parsePlatformData(platform, &token);
+        GVariantIter iter;
+        const gchar *u = NULL;
+        g_variant_iter_init(&iter, urisVar);
+        while (g_variant_iter_next(&iter, "&s", &u)) {
+            if (u && *u) [urls addObject:[NSString stringWithUTF8String:u]];
+        }
+        g_variant_unref(urisVar);
+        g_variant_unref(platform);
+    } else if (!strcmp(method, "ActivateAction")) {
+        const gchar *actName = NULL;
+        GVariant *params = g_variant_get_child_value(args, 1);
+        GVariant *platform = g_variant_get_child_value(args, 2);
+        g_variant_get_child(args, 0, "&s", &actName);
+        if (actName && *actName) action = [NSString stringWithUTF8String:actName];
+        options = parsePlatformData(platform, &token);
+        GVariantIter iter;
+        GVariant *boxed = NULL;
+        g_variant_iter_init(&iter, params);
+        while (g_variant_iter_next(&iter, "v", &boxed)) {
+            if (boxed) {
+                if (g_variant_is_of_type(boxed, G_VARIANT_TYPE_STRING)) {
+                    const gchar *u = g_variant_get_string(boxed, NULL);
+                    if (u && *u) [urls addObject:[NSString stringWithUTF8String:u]];
+                } else if (g_variant_is_of_type(boxed, G_VARIANT_TYPE_STRING_ARRAY)) {
+                    GVariantIter siter;
+                    const gchar *u = NULL;
+                    g_variant_iter_init(&siter, boxed);
+                    while (g_variant_iter_next(&siter, "&s", &u)) {
+                        if (u && *u) [urls addObject:[NSString stringWithUTF8String:u]];
+                    }
+                }
+                g_variant_unref(boxed);
+            }
+        }
+        g_variant_unref(params);
+        g_variant_unref(platform);
+    }
+
+    id target = findActivationTarget(@selector(lumenOpenURLs:action:options:));
+    if (target) {
+        [target lumenOpenURLs:urls action:action options:options];
+    } else {
+        id fileTarget = findActivationTarget(@selector(application:openFile:));
+        if (fileTarget) {
+            for (NSString *u in urls) {
+                NSString *local = localPathFromURIOrPath(u);
+                if ([local length]) [fileTarget application:NSApp openFile:local];
+            }
+        }
+    }
+    raiseApplicationWindow(bus, appID, token);
+    g_dbus_method_invocation_return_value(reply, NULL);
+}
+
 @implementation LumenMenus
 + (void)start {
     static LumenMenus *bridge;
@@ -310,6 +520,14 @@ static void registerSession(GDBusConnection *bus) {
     if (!bridge->bus) return;
     registerSession(bridge->bus);
     registerHistory();
+    [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(willTerminate:)
+        name:NSApplicationWillTerminateNotification object:nil];
+    if ([NSApp isRunning]) {
+        [bridge performSelector:@selector(registerApplication) withObject:nil afterDelay:0.2];
+    } else {
+        [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(didFinishLaunching:)
+            name:NSApplicationDidFinishLaunchingNotification object:nil];
+    }
     [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(focusChanged:)
         name:@"LumenKeyboardFocus" object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:bridge selector:@selector(changedSelection:)
@@ -323,6 +541,42 @@ static void registerSession(GDBusConnection *bus) {
     dbusmenu_server_set_root(bridge->server,bridge->root);
     [NSTimer scheduledTimerWithTimeInterval:.04 target:bridge selector:@selector(pump:)
         userInfo:nil repeats:YES];
+}
+- (void)didFinishLaunching:(NSNotification *)notice {
+    [self performSelector:@selector(registerApplication) withObject:nil afterDelay:0.2];
+}
+- (void)registerApplication {
+    if (appObjectId || !bus) return;
+    const char *envID = getenv("LUMEN_APP_ID");
+    if (!envID || !*envID || !strchr(envID, '.') || !g_dbus_is_name(envID)) return;
+    appID = g_strdup(envID);
+    static const GDBusInterfaceVTable appVtable = { .method_call = handleApplicationCall };
+    GDBusNodeInfo *node = g_dbus_node_info_new_for_xml(kApplicationXML, NULL);
+    if (!node) return;
+    gchar *objPath = applicationObjectPath(appID);
+    appObjectId = g_dbus_connection_register_object(bus, objPath, node->interfaces[0],
+        &appVtable, appID, NULL, NULL);
+    if (strcmp(objPath, "/org/lumenstep/Application") != 0) {
+        appAliasObjectId = g_dbus_connection_register_object(bus, "/org/lumenstep/Application",
+            node->interfaces[0], &appVtable, appID, NULL, NULL);
+    }
+    g_free(objPath);
+    g_dbus_node_info_unref(node);
+    if (appObjectId) {
+        appNameOwner = g_bus_own_name_on_connection(bus, appID,
+            G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE, NULL, NULL, NULL, NULL);
+    }
+}
+- (void)unregisterApplication {
+    if (!bus) return;
+    if (appNameOwner) { g_bus_unown_name(appNameOwner); appNameOwner = 0; }
+    if (appObjectId) { g_dbus_connection_unregister_object(bus, appObjectId); appObjectId = 0; }
+    if (appAliasObjectId) { g_dbus_connection_unregister_object(bus, appAliasObjectId); appAliasObjectId = 0; }
+    g_dbus_connection_flush_sync(bus, NULL, NULL);
+}
+- (void)willTerminate:(NSNotification *)notice {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(registerApplication) object:nil];
+    [self unregisterApplication];
 }
 - (void)focusChanged:(NSNotification *)notice { keyboardFocus=[[notice object] integerValue]; }
 - (void)changedSelection:(NSNotification *)notice { textRevision++; }

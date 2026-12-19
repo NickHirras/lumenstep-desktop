@@ -1,6 +1,10 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
+export LUMEN_APP_ID="${LUMEN_APP_ID:-org.lumenstep.fonts}"
+if [[ -n "${LUMEN_APP_ID:-}" && -z "${LUMEN_NO_FORWARD:-}" && -x /opt/lumen/lumen-open-dispatch ]]; then
+    if /opt/lumen/lumen-open-dispatch "$LUMEN_APP_ID" "$@"; then exit 0; fi
+fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
@@ -26,10 +30,10 @@ else
     app="/work/build/fonts/LumenFonts.app/LumenFonts"
 fi
 
-# The installed desktop entry supplies one absolute path after -GSBackend.
-if [[ $# == 3 && $1 == -GSBackend && $3 == /* ]]; then
+# The installed desktop entry supplies one path or file:// URI after -GSBackend.
+if [[ $# == 3 && $1 == -GSBackend && $3 != -* ]]; then
     set -- "$1" "$2" -InstallFont "$3"
-elif [[ $# == 1 && $1 == /* ]]; then
+elif [[ $# == 1 && $1 != -* ]]; then
     set -- -InstallFont "$1"
 fi
 

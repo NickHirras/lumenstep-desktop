@@ -14,7 +14,7 @@ Calendar uses the unified 48-unit header, an asymmetric spring `Month · Week ·
 
 ## Editing and recovery
 
-**+**, **N**, the Events menu and double-clicking an empty time open the same editor. Use **E**, Return on a selected event, double-click or **Edit** to change it. Choose the destination calendar explicitly when creating an event. Enter a local short date or YYYY-MM-DD, or use the date button. In the picker use arrows, Page Up or Page Down, then Return to choose or Escape to keep the typed date.
+**+**, **N**, the Events menu and double-clicking an empty time open the same editor. Use **E**, Return on a selected event, double-click or **Edit** to change it. Choose the destination calendar explicitly when creating an event. Enter a local short date or YYYY-MM-DD, or use the date button. In the picker use arrows, Page Up or Page Down, then Return to choose or Escape to keep the typed date. Opening an `.ics` (`text/calendar`) file from Files or another app forwards to a running Calendar instance over `org.freedesktop.Application` (or launches Calendar), importing `VEVENT` entries into the first writable local calendar without duplicating existing `UID`s and navigating directly to the imported event.
 
 For timed events select a time zone. A missing time stays editable. A repeated time requires choosing one of the two UTC offsets. SimpleAgenda stores local calendar components. Calendar also remembers the chosen zone and instant for a matching local wall time in the user’s SimpleAgenda defaults. A local all-day event covers one civil date. The editor accepts years 1900 through 2200.
 

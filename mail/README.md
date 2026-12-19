@@ -22,7 +22,7 @@ The shell checks the newest 50 headers in each enabled inbox about once a minute
 
 ## Drafts and delivery
 
-Start with **File → New Message**. The composer supports one recipient and a plain-text body. **On this computer → Unsent Drafts** holds local drafts, including recovered work. The folder stays in place when empty. Use **Edit → Undo Discard Draft** during the same session to restore a discarded message.
+Start with **File → New Message** or open a `mailto:` link from another app. External `mailto:` URIs forward to an already running LumenMail instance over `org.freedesktop.Application` (or launch Mail when closed), prefilling a new composer window with `to`, `cc`, `bcc`, `subject` and `body` while stripping header control characters and ignoring unsafe parameters such as `attach`; Mail never auto-sends. The composer supports one recipient and a plain-text body. **On this computer → Unsent Drafts** holds local drafts, including recovered work. The folder stays in place when empty. Use **Edit → Undo Discard Draft** during the same session to restore a discarded message.
 
 Use **Attach** (Ctrl+U) or drop files on the composer to add up to 20 regular files, 5 MiB combined. The private draft holds copies. Changing or deleting a source file does not change what will be sent. Choose a file in the attachment list and use **Remove** to take it out. Remove unavailable items before sending. To replace one, attach it again after fixing access.
 

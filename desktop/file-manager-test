@@ -1,0 +1,174 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# End-to-end packaged Wayland session test for lumenstep-mimeapps.list,
+# xdg-open folder handoff, org.freedesktop.FileManager1 reveal/properties,
+# background window raising, Default Apps UI, and single-instance forwarding.
+set -euo pipefail
+root=/usr/lib/lumenstep
+
+if [[ $0 != /src/desktop/file-manager-test && $0 != /tmp/file-manager-test ]]; then
+    cd "$(dirname "$0")/.."
+    source login/suite
+    out="$PWD/build/file-manager-test"
+    rm -rf "$out"
+    mkdir -p "$out"
+    exec nice -n 15 podman run --rm --init --network=none \
+        -v "$PWD/desktop/file-manager-test:/src/desktop/file-manager-test:ro" \
+        -v "$packages:/packages:ro" \
+        -v "$out:/captures" \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash /src/desktop/file-manager-test
+fi
+
+if [[ $UID == 0 ]]; then
+    for pkg in session shell runtime theme compositor files editor mail calendar contacts store preview music fonts reader; do
+        dpkg-deb -x /packages/lumenstep-"$pkg"_*.deb /
+    done
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database /usr/share/applications
+    else
+        rm -f /usr/share/applications/mimeinfo.cache
+    fi
+    install -Dm755 /src/desktop/file-manager-test /tmp/file-manager-test
+    runtime=$(mktemp -d)
+    mkdir -p /tmp/captures
+    chown lumen:lumen "$runtime" /tmp/captures
+    status=0
+    runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" \
+        LUMEN_SESSION=1 XDG_CURRENT_DESKTOP=LumenStep XDG_SESSION_TYPE=wayland \
+        WLR_BACKENDS=headless WLR_RENDERER=pixman \
+        LD_LIBRARY_PATH="$root/opt/lumen" \
+        timeout 90 dbus-run-session -- \
+        "$root/opt/lumen/labwc-native" -C "$root/desktop/config" -S "bash /tmp/file-manager-test guest" \
+        2>/tmp/captures/labwc.log || status=$?
+    cp -r /tmp/captures/. /captures/ 2>/dev/null || true
+    cp -r "$runtime/out/." /captures/ 2>/dev/null || true
+    chmod -R a+rX /captures || true
+    test "$status" -eq 0 && test -f "$runtime/passed"
+    exit 0
+fi
+
+unset LD_LIBRARY_PATH DISPLAY
+trap 'labwc -e' EXIT
+export LUMEN_LOGIN=1 LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 LUMEN_DESKTOP=1 LUMEN_NATIVE=1
+export LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_OUT="$XDG_RUNTIME_DIR/out"
+export GDK_BACKEND=wayland PYTHONDONTWRITEBYTECODE=1
+export PATH="$root/bin:$PATH"
+source "$root/desktop/toolkit-env"
+mkdir -p "$LUMEN_OUT" "$HOME/Downloads" "$HOME/Videos/LumenStep-Promo" "$HOME/Documents"
+printf '# Promo Readme\nRender checklist.\n' >"$HOME/Videos/LumenStep-Promo/README.md"
+printf 'Poster frame\n' >"$HOME/Videos/LumenStep-Promo/poster.txt"
+printf 'Sample download\n' >"$HOME/Downloads/sample.txt"
+printf '# Working Notes\nChecking external folder open from active editor.\n' >"$HOME/Documents/notes.md"
+
+wlr-randr >/tmp/captures/output.log
+output=$(awk 'NR==1 {print $1}' /tmp/captures/output.log)
+wlr-randr --output "$output" --custom-mode 1440x900 || true
+
+# 1. Verify lumenstep-mimeapps.list overrides stock Zipper/ViewPDF/Cynthiune under XDG_CURRENT_DESKTOP=LumenStep.
+for pair in \
+    "inode/directory=org.lumenstep.files.desktop" \
+    "text/plain=org.lumenstep.editor.desktop" \
+    "application/pdf=org.lumenstep.preview.desktop" \
+    "audio/mpeg=org.lumenstep.music.desktop" \
+    "x-scheme-handler/mailto=org.lumenstep.mail.desktop" \
+    "text/calendar=org.lumenstep.calendar.desktop" \
+    "text/vcard=org.lumenstep.contacts.desktop" \
+    "application/vnd.debian.binary-package=org.lumenstep.store.desktop"
+do
+    mime=${pair%%=*}
+    expected=${pair#*=}
+    gio_out=$(gio mime "$mime")
+    printf '%s\n' "$gio_out" | grep -Eq "^Default application .*: $expected$"
+    if command -v xdg-mime >/dev/null 2>&1; then
+        test "$(xdg-mime query default "$mime")" = "$expected"
+    fi
+done
+
+GNUSTEP_CONFIG_FILE="$root/runtime.conf" "$root/opt/lumen/gpbs" --no-fork >"$LUMEN_OUT/pasteboard.log" 2>&1 &
+(cd "$root/work" && exec /usr/bin/python3 -u "$root/desktop/shell.py" >"$LUMEN_OUT/shell.log" 2>&1) &
+
+for _ in {1..60}; do
+    [[ -f "$LUMEN_OUT/ready" ]] && break
+    sleep 0.15
+done
+test -f "$LUMEN_OUT/ready"
+
+# Wait for org.freedesktop.FileManager1 and org.lumenstep.Shell on session bus.
+for _ in {1..40}; do
+    if gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.NameHasOwner org.freedesktop.FileManager1 | grep -q true; then
+        break
+    fi
+    sleep 0.1
+done
+
+# 2. Launch Files on ~/Downloads, then launch Editor IN FRONT OF Files (reproducing the screencast).
+LUMEN_FILES_TEST=1 lumen-files "$HOME/Downloads" >"$LUMEN_OUT/files-test.log" 2>&1 &
+for _ in {1..60}; do
+    if wlrctl toplevel find app_id:GWorkspace &&
+       gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+           --method org.freedesktop.DBus.NameHasOwner org.lumenstep.files | grep -q true; then
+        break
+    fi
+    sleep 0.15
+done
+wlrctl toplevel find app_id:GWorkspace
+test "$(pgrep -c -x GWorkspace)" -eq 1
+
+lumen-editor "$HOME/Documents/notes.md" >"$LUMEN_OUT/editor-test.log" 2>&1 &
+for _ in {1..60}; do
+    if wlrctl toplevel find state:active app_id:LumenEditor; then break; fi
+    sleep 0.15
+done
+wlrctl toplevel find state:active app_id:LumenEditor
+sleep 0.3
+grim /tmp/captures/01-before-xdg-open.png
+
+# 3. Run xdg-open on ~/Videos/LumenStep-Promo while Editor is active in front of Files.
+xdg-open "$HOME/Videos/LumenStep-Promo"
+for _ in {1..40}; do
+    if wlrctl toplevel find state:active app_id:GWorkspace &&
+       grep -q "FilesOpen:.*LumenStep-Promo.*tabs=2 active=2" "$LUMEN_OUT/files-test.log"; then
+        break
+    fi
+    sleep 0.15
+done
+wlrctl toplevel find state:active app_id:GWorkspace
+grep -q "FilesOpen:.*LumenStep-Promo.*tabs=2 active=2" "$LUMEN_OUT/files-test.log"
+test "$(pgrep -c -x GWorkspace)" -eq 1
+sleep 0.3
+grim /tmp/captures/02-after-xdg-open-folder.png
+
+# 4. Focus Editor again, then call org.freedesktop.FileManager1.ShowItemProperties on README.md.
+wlrctl toplevel focus app_id:LumenEditor
+for _ in {1..30}; do
+    if wlrctl toplevel find state:active app_id:LumenEditor; then break; fi
+    sleep 0.1
+done
+gdbus call --session --dest org.freedesktop.FileManager1 \
+    --object-path /org/freedesktop/FileManager1 \
+    --method org.freedesktop.FileManager1.ShowItemProperties \
+    "['file://$HOME/Videos/LumenStep-Promo/README.md']" "''" >/dev/null
+
+for _ in {1..40}; do
+    if wlrctl toplevel find state:active app_id:GWorkspace &&
+       grep -q "FilesOpen: action=properties path=$HOME/Videos/LumenStep-Promo/README.md.*inspector=1" "$LUMEN_OUT/files-test.log"; then
+        break
+    fi
+    sleep 0.15
+done
+wlrctl toplevel find state:active app_id:GWorkspace
+test "$(pgrep -c -x GWorkspace)" -eq 1
+sleep 0.3
+grim /tmp/captures/03-after-filemanager1-properties.png
+
+# 5. Open System Settings -> Default Apps and capture screenshot.
+printf 'defaults\n' >"$LUMEN_OUT/show-settings"
+for _ in {1..50}; do
+    if wlrctl toplevel find state:active app_id:LumenSettings; then break; fi
+    sleep 0.15
+done
+sleep 0.5
+grim /tmp/captures/04-settings-default-apps.png
+
+touch "$LUMEN_RUN/passed"

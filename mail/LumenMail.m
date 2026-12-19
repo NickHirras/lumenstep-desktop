@@ -485,6 +485,8 @@ static NSString *const LMDraftsSource = @"local:drafts";
     NSTimeInterval bannerNudgeReq;
     NSDictionary *pendingLocation;
     NSArray *notificationTarget;
+    NSMutableArray *pendingMailtoURLs;
+    BOOL initialSourcesDone;
 }
 - (void)startApplication;
 - (NSWindow *)window;
@@ -578,6 +580,8 @@ static NSString *const LMDraftsSource = @"local:drafts";
 - (void)checkSent:(NSString *)sid;
 - (BOOL)prepareQuit;
 - (void)showOutbox:(id)sender;
+- (BOOL)openMailtoURLs:(NSArray *)urls;
+- (void)flushPendingMailto;
 @end
 
 // ============================================================================
@@ -1437,7 +1441,7 @@ static void LMSetDirectLinks(BOOL direct) {
     NSString *identifier, *sourceId;
     NSWindow *window;
     LMComposeSurface *surface;
-    NSTextField *toField, *subjectField;
+    NSTextField *toField, *ccField, *bccField, *subjectField;
     NSScrollView *bodyScroll;
     NSTextView *bodyView;
     LMChoice *fromChoice;
@@ -1469,6 +1473,7 @@ static void LMSetDirectLinks(BOOL direct) {
 - (CGFloat)errorNudgeOffset;
 - (NSString *)fromText;
 - (BOOL)showsFromChoice;
+- (NSArray *)headerLabels;
 - (void)show;
 - (BOOL)saveDraftNow;
 - (void)sendAccepted:(NSString *)message;
@@ -1539,8 +1544,8 @@ static void LMSetDirectLinks(BOOL direct) {
 - (void)drawRect:(NSRect)dirty {
     CGFloat w = NSWidth([self bounds]), h = NSHeight([self bounds]);
     LMFill([self bounds], kWhite, 0);
-    NSArray *labels = [NSArray arrayWithObjects:@"From", @"To", @"Subject", nil];
-    for (NSUInteger i = 0; i < 3; i++) {
+    NSArray *labels = [composer headerLabels];
+    for (NSUInteger i = 0; i < [labels count]; i++) {
         CGFloat y = 6 + i * 44;
         LMLabel([labels objectAtIndex:i], MailRTL(self) ? w-78 : 22, y + 14, 60, 12.5, NO, kMutedLight);
         LMLine(20, y + 43.5, w - 20, y + 43.5, kHair, 1.0);
@@ -1645,13 +1650,28 @@ static void LMSetDirectLinks(BOOL direct) {
         [surface addSubview:fromChoice];
     }
     toField = [self fieldWithPlaceholder:@"Recipient address" bold:NO];
+    NSString *ccVal = LMailString([draft objectForKey:@"cc"]);
+    NSString *bccVal = LMailString([draft objectForKey:@"bcc"]);
+    if ([ccVal length]) {
+        ccField = [self fieldWithPlaceholder:@"Cc" bold:NO];
+        [ccField setStringValue:ccVal];
+        [ccField setToolTip:@"Cc"];
+    }
+    if ([bccVal length]) {
+        bccField = [self fieldWithPlaceholder:@"Bcc" bold:NO];
+        [bccField setStringValue:bccVal];
+        [bccField setToolTip:@"Bcc"];
+    }
     subjectField = [self fieldWithPlaceholder:@"Subject" bold:YES];
     [toField setStringValue:LMailString([draft objectForKey:@"to"])];
     [subjectField setStringValue:LMailString([draft objectForKey:@"subject"])];
     [self updateTitle];
     [toField setToolTip:@"To"];
     [subjectField setToolTip:@"Subject"];
-    [toField setNextKeyView:subjectField];
+    NSTextField *prevField = toField;
+    if (ccField) { [prevField setNextKeyView:ccField]; prevField = ccField; }
+    if (bccField) { [prevField setNextKeyView:bccField]; prevField = bccField; }
+    [prevField setNextKeyView:subjectField];
 
     bodyScroll = [[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
     [bodyScroll setBorderType:NSNoBorder];
@@ -1731,6 +1751,8 @@ static void LMSetDirectLinks(BOOL direct) {
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(contentChanged:) name:NSControlTextDidChangeNotification object:toField];
+    if (ccField) [nc addObserver:self selector:@selector(contentChanged:) name:NSControlTextDidChangeNotification object:ccField];
+    if (bccField) [nc addObserver:self selector:@selector(contentChanged:) name:NSControlTextDidChangeNotification object:bccField];
     [nc addObserver:self selector:@selector(contentChanged:) name:NSControlTextDidChangeNotification object:subjectField];
     [nc addObserver:self selector:@selector(contentChanged:) name:NSTextDidChangeNotification object:bodyView];
     [nc addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
@@ -1767,13 +1789,37 @@ static void LMSetDirectLinks(BOOL direct) {
     return f;
 }
 
+- (NSArray *)headerLabels {
+    NSMutableArray *labels = [NSMutableArray arrayWithObjects:@"From", @"To", nil];
+    if (ccField) [labels addObject:@"Cc"];
+    if (bccField) [labels addObject:@"Bcc"];
+    [labels addObject:@"Subject"];
+    return labels;
+}
+
+- (NSArray *)headerFields {
+    NSMutableArray *fields = [NSMutableArray arrayWithObject:toField];
+    if (ccField) [fields addObject:ccField];
+    if (bccField) [fields addObject:bccField];
+    [fields addObject:subjectField];
+    return fields;
+}
+
 - (BOOL)advanceField {
-    if ([subjectField currentEditor]) return [window makeFirstResponder:bodyView];
-    if ([toField currentEditor]) return [window makeFirstResponder:subjectField];
+    NSArray *fields = [self headerFields];
+    for (NSUInteger i = 0; i < [fields count]; i++) {
+        if ([[fields objectAtIndex:i] currentEditor]) {
+            id next = (i + 1 < [fields count]) ? [fields objectAtIndex:i + 1] : (id)bodyView;
+            return [window makeFirstResponder:next];
+        }
+    }
     return NO;
 }
 - (void)fieldReturn:(id)sender {
-    [window makeFirstResponder:sender == toField ? (id)subjectField : (id)bodyView];
+    NSArray *fields = [self headerFields];
+    NSUInteger idx = [fields indexOfObjectIdenticalTo:sender];
+    id next = (idx != NSNotFound && idx + 1 < [fields count]) ? [fields objectAtIndex:idx + 1] : (id)bodyView;
+    [window makeFirstResponder:next];
 }
 
 - (void)updateTitle {
@@ -1783,7 +1829,7 @@ static void LMSetDirectLinks(BOOL direct) {
 
 - (void)restyle {
     LMPalette p = LMPaletteCurrent();
-    for (NSTextField *f in [NSArray arrayWithObjects:toField, subjectField, nil]) {
+    for (NSTextField *f in [self headerFields]) {
         [f setTextColor:LMRawColor(p.ink)];
         LMSyncTextFieldEditor(f);
     }
@@ -1814,10 +1860,13 @@ static void LMSetDirectLinks(BOOL direct) {
     CGFloat w = NSWidth(b), h = NSHeight(b);
     [fromChoice setFrame:NSMakeRect(84, 10, MIN(380, w - 110), 28)];
     CGFloat offset = 8*(MailScale()-1);
-    [toField setFrame:NSMakeRect(88,60-offset,w-110,24+2*offset)];
-    [subjectField setFrame:NSMakeRect(88,104-offset,w-110,24+2*offset)];
+    NSUInteger row = 1;
+    for (NSTextField *f in [self headerFields]) {
+        [f setFrame:NSMakeRect(88, 6 + row * 44 + 10 - offset, w - 110, 24 + 2 * offset)];
+        row++;
+    }
     BOOL narrow = w < 580;
-    CGFloat top = 139, aw = narrow ? 36 : 100;
+    CGFloat top = 6 + row * 44 + 1, aw = narrow ? 36 : 100;
     BOOL showOnline = ![delivery length] || authorization;
     [attachBtn setTitle:narrow ? @"" : @"Attach"];
     [attachBtn setFrame:NSMakeRect(14,top+4,aw,LMSizeControl)];
@@ -1971,10 +2020,13 @@ static void LMSetDirectLinks(BOOL direct) {
 }
 
 - (NSDictionary *)draftDictionary {
-    return [NSDictionary dictionaryWithObjectsAndKeys:identifier, @"id", sourceId ?: @"", @"source", [self fromText], @"from",
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithObjectsAndKeys:identifier, @"id", sourceId ?: @"", @"source", [self fromText], @"from",
         delivery ?: @"", @"delivery", reason ?: @"", @"reason", files, @"files",
         [NSNumber numberWithUnsignedInteger:[bodyView selectedRange].location], @"caret",
         [toField stringValue], @"to", [subjectField stringValue], @"subject", [bodyView string], @"body", nil];
+    if (ccField && [[ccField stringValue] length]) [d setObject:[ccField stringValue] forKey:@"cc"];
+    if (bccField && [[bccField stringValue] length]) [d setObject:[bccField stringValue] forKey:@"bcc"];
+    return d;
 }
 
 - (BOOL)saveDraftNow {
@@ -1997,6 +2049,8 @@ static void LMSetDirectLinks(BOOL direct) {
 // authorization and a late probe must match this exact revision.
 - (NSArray *)submissionRevision {
     return [NSArray arrayWithObjects:sourceId, [self fromText], [[[toField stringValue] copy] autorelease],
+        ccField ? [[[ccField stringValue] copy] autorelease] : @"",
+        bccField ? [[[bccField stringValue] copy] autorelease] : @"",
         [[[subjectField stringValue] copy] autorelease], [[[bodyView string] copy] autorelease],
         [NSArray arrayWithArray:files], nil];
 }
@@ -2048,6 +2102,11 @@ static void LMSetDirectLinks(BOOL direct) {
     if (!cancel && ![self filesReady]) return;
     if (cancel && authorization) [self stopWaiting];
     if (!cancel) {
+        if ((ccField && [[[ccField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]) ||
+            (bccField && [[[bccField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length])) {
+            [self setStatus:@"Clear Cc and Bcc before sending, or send to one recipient at a time." error:YES];
+            return;
+        }
         NSString *problem = LMailPrepareSend([toField stringValue],[subjectField stringValue],[bodyView string],NULL,NULL,NULL);
         if (problem || missingSender || ![sourceId length]) {
             [self setStatus:problem ?: @"Choose a sending account first." error:YES];
@@ -2087,6 +2146,8 @@ static void LMSetDirectLinks(BOOL direct) {
 
 - (void)setEditable:(BOOL)e {
     [toField setEditable:e];
+    [ccField setEditable:e];
+    [bccField setEditable:e];
     [subjectField setEditable:e];
     [bodyView setEditable:e];
     [fromChoice setEnabled:e];
@@ -2103,6 +2164,11 @@ static void LMSetDirectLinks(BOOL direct) {
     for (NSDictionary *s in [controller senderSources])
         if ([[s objectForKey:@"source"] isEqual:sourceId] && [[s objectForKey:@"account"] isEqual:[self fromText]]) available = YES;
     if (!available || missingSender) { [self setStatus:@"Reconnect the original sending account." error:YES]; return; }
+    if ((ccField && [[[ccField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]) ||
+        (bccField && [[[bccField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length])) {
+        [self setStatus:@"Clear Cc and Bcc before sending, or send to one recipient at a time." error:YES];
+        return;
+    }
     NSString *address = nil, *subject = nil, *body = nil;
     NSString *problem = LMailPrepareSend([toField stringValue], [subjectField stringValue], [bodyView string], &address, &subject, &body);
     if (problem) {
@@ -2169,7 +2235,8 @@ static void LMSetDirectLinks(BOOL direct) {
 - (void)discard:(id)sender {
     if (sending || [LMReview activeIn:window]) return;
     if (authorization) [self contentChanged:nil];
-    BOOL empty = ![files count] && ![[[toField stringValue] stringByAppendingString:[subjectField stringValue]] length] && ![[bodyView string] length];
+    BOOL empty = ![files count] && ![[[toField stringValue] stringByAppendingString:[subjectField stringValue]] length] &&
+        !(ccField && [[ccField stringValue] length]) && !(bccField && [[bccField stringValue] length]) && ![[bodyView string] length];
     if (!empty) {
         LMReview *review = [LMReview presentIn:window header:0
             title:@"Discard this draft?"
@@ -2242,6 +2309,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 - (void)openComposerWithDraft:(NSDictionary *)draft focusBody:(BOOL)body how:(NSString *)how;
 - (void)updateSelectionState;
 - (void)handleBody:(NSDictionary *)reply;
+- (void)applySourcesReply:(NSDictionary *)reply;
 - (void)handleVersion:(NSDictionary *)reply;
 - (void)handleWrite:(NSDictionary *)reply tag:(NSString *)tag;
 - (void)finishAttachment:(NSDictionary *)reply context:(NSDictionary *)ctx;
@@ -2255,6 +2323,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     if (!(self = [super init])) return nil;
     drafts = [[LMailDraftStore alloc] initWithDirectory:[LMailDraftStore defaultDirectory]];
     composers = [[NSMutableArray alloc] init];
+    pendingMailtoURLs = [[NSMutableArray alloc] init];
     discarded = [NSMutableArray new];
     locations = [NSMutableDictionary new];
     localDrafts = [[drafts allDrafts] retain];
@@ -2272,6 +2341,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 }
 
 - (void)dealloc {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(flushPendingMailto) object:nil];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [client invalidate]; [client release];
     [pulse setWorkingDelayed:NO];
@@ -2281,7 +2351,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [documentCache release]; [documentView release]; [bodyText release];
     [searchTimer invalidate];
     [discarded release]; [locations release]; [searchOrigin release]; [localDrafts release];
-    [drafts release]; [composers release]; [window release];
+    [drafts release]; [composers release]; [pendingMailtoURLs release]; [window release];
     [sources release]; [source release]; [rows release];
     [listStatus release]; [listError release]; [query release]; [phaseText release];
     [selectedId release]; [selectedRow release]; [bodyError release];
@@ -3004,6 +3074,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (void)handleSources:(NSDictionary *)reply {
+    [self applySourcesReply:reply];
+    if (!initialSourcesDone) [self flushPendingMailto];
+}
+
+- (void)applySourcesReply:(NSDictionary *)reply {
     BOOL wasRefresh = refreshing;
     refreshing = NO;
     NSString *err = LMErrorText(reply);
@@ -3915,6 +3990,48 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     LMTrace(@"Mail compose: open %@", how);
 }
 
+- (void)openParsedMailto:(NSDictionary *)parsed {
+    NSString *from = [self defaultSenderSourceId];
+    NSString *to = LMailString([parsed objectForKey:@"to"]);
+    NSString *cc = LMailString([parsed objectForKey:@"cc"]);
+    NSString *bcc = LMailString([parsed objectForKey:@"bcc"]);
+    NSString *subject = LMailString([parsed objectForKey:@"subject"]);
+    NSString *body = LMailString([parsed objectForKey:@"body"]);
+    NSMutableDictionary *draft = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        from ?: @"", @"source", to, @"to", subject, @"subject", body, @"body", nil];
+    if ([cc length]) [draft setObject:cc forKey:@"cc"];
+    if ([bcc length]) [draft setObject:bcc forKey:@"bcc"];
+    [self openComposerWithDraft:draft focusBody:([to length] > 0 && [subject length] > 0) how:@"mailto"];
+}
+
+- (void)flushPendingMailto {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(flushPendingMailto) object:nil];
+    initialSourcesDone = YES;
+    if (![pendingMailtoURLs count]) return;
+    NSArray *queued = [NSArray arrayWithArray:pendingMailtoURLs];
+    [pendingMailtoURLs removeAllObjects];
+    for (NSDictionary *parsed in queued) [self openParsedMailto:parsed];
+}
+
+- (BOOL)openMailtoURLs:(NSArray *)urls {
+    if (![urls isKindOfClass:[NSArray class]] || ![urls count]) return NO;
+    NSMutableArray *parsedList = [NSMutableArray array];
+    for (id item in urls) {
+        if (![item isKindOfClass:[NSString class]]) continue;
+        NSDictionary *parsed = LMParsedMailtoURL(item);
+        if (parsed) [parsedList addObject:parsed];
+    }
+    if (![parsedList count]) return NO;
+    if (client && !initialSourcesDone) {
+        [pendingMailtoURLs addObjectsFromArray:parsedList];
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(flushPendingMailto) object:nil];
+        [self performSelector:@selector(flushPendingMailto) withObject:nil afterDelay:2.0];
+        return YES;
+    }
+    for (NSDictionary *parsed in parsedList) [self openParsedMailto:parsed];
+    return YES;
+}
+
 - (void)composeMessage:(id)sender {
     if (sender != composeBtn) [composeBtn acknowledgePress];
     NSString *from = [self defaultSenderSourceId];
@@ -4112,6 +4229,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         NSTask *task = [[[NSTask alloc] init] autorelease];
         NSMutableDictionary *environment = [NSMutableDictionary dictionaryWithDictionary:[[NSProcessInfo processInfo] environment]];
         [environment setObject:@"1" forKey:@"LUMEN_MAIL_LEGACY"];
+        [environment removeObjectForKey:@"LUMEN_APP_ID"];
         [task setEnvironment:environment];
         [task setLaunchPath:@"/bin/bash"];
         [task setArguments:[NSArray arrayWithObject:[start stringByStandardizingPath]]];
@@ -4328,11 +4446,42 @@ static void LMQuitSignal(int sig) {
     [NSApp setMainMenu:main];
 }
 
+- (void)openInitialMailtoArguments {
+    NSArray *args = [[NSProcessInfo processInfo] arguments];
+    NSMutableArray *urls = [NSMutableArray array];
+    BOOL endOpts = NO;
+    for (NSUInteger i = 1; i < [args count]; i++) {
+        NSString *arg = [args objectAtIndex:i];
+        if (!endOpts) {
+            if ([arg isEqualToString:@"--"]) { endOpts = YES; continue; }
+            if ([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg hasPrefix:@"-Lumen"]) {
+                if (i + 1 < [args count] && ![[args objectAtIndex:i + 1] hasPrefix:@"-"]) i++;
+                continue;
+            }
+            if ([arg hasPrefix:@"-"]) continue;
+        }
+        if (LMParsedMailtoURL(arg)) [urls addObject:arg];
+    }
+    if ([urls count]) [controller openMailtoURLs:urls];
+}
+
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
+    if ([controller openMailtoURLs:urls]) return YES;
+    [controller showMail:nil];
+    return NO;
+}
+
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
+    [controller showMail:nil];
+    return YES;
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     [self loadLumenTheme];
     controller = [[LMMailController alloc] init];
     [self installMainMenu];
     [controller startApplication];
+    [self openInitialMailtoArguments];
     quitPipe = [[NSPipe pipe] retain];
     NSFileHandle *reader = [quitPipe fileHandleForReading];
     int fd = [[quitPipe fileHandleForWriting] fileDescriptor];

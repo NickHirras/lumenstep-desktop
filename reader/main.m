@@ -8,6 +8,7 @@
     LRReaderController *controller;
     GSTheme *lumenTheme;
 }
+- (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
 @end
 
 @implementation LRAppDelegate
@@ -167,12 +168,57 @@
     [NSApp setMainMenu:mainMenu];
 }
 
+static NSString *LRDecodeLocalPath(NSString *entry) {
+    if (![entry isKindOfClass:[NSString class]] || ![entry length]) return nil;
+    if ([entry rangeOfString:@"file://" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
+        NSURL *url = [NSURL URLWithString:entry];
+        if ([url isFileURL]) {
+            NSString *host = [url host];
+            if ([host length] && [host caseInsensitiveCompare:@"localhost"] != NSOrderedSame) return nil;
+            NSString *path = [url path];
+            return [path isAbsolutePath] ? path : nil;
+        }
+        NSString *rest = [entry substringFromIndex:7];
+        if ([rest rangeOfString:@"localhost/" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
+            rest = [rest substringFromIndex:9];
+        } else if (![rest hasPrefix:@"/"]) {
+            return nil;
+        }
+        NSString *decoded = [rest stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
+        return [decoded isAbsolutePath] ? decoded : nil;
+    }
+    if ([entry rangeOfString:@"://"].location != NSNotFound) return nil;
+    if (![entry isAbsolutePath]) {
+        NSString *caller = [[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_CALLER_PWD"];
+        NSString *base = [caller isAbsolutePath] ? caller : [[NSFileManager defaultManager] currentDirectoryPath];
+        return [[base stringByAppendingPathComponent:entry] stringByStandardizingPath];
+    }
+    return entry;
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     (void)note;
     [self loadLumenTheme];
     controller = [[LRReaderController alloc] init];
     [self installMainMenu];
     [controller startApplication];
+    NSArray *args = [[NSProcessInfo processInfo] arguments];
+    BOOL literal = NO;
+    for (NSUInteger i = 1; i < [args count]; i++) {
+        NSString *arg = [args objectAtIndex:i];
+        if (!literal && [arg isEqual:@"--"]) { literal = YES; continue; }
+        if (!literal && [arg hasPrefix:@"-"]) {
+            if (([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg hasPrefix:@"-Lumen"] ||
+                 [arg isEqual:@"-ImportOPML"] || [arg isEqual:@"-SubscribeURL"] ||
+                 [arg isEqual:@"-ReaderSize"] || [arg isEqual:@"-ReaderPalette"] ||
+                 [arg isEqual:@"-Theme"] || [arg isEqual:@"-Serif"] ||
+                 [arg isEqual:@"-ReadingMode"]) &&
+                i + 1 < [args count]) i++;
+            continue;
+        }
+        NSString *path = LRDecodeLocalPath(arg);
+        if ([path length]) [self application:NSApp openFile:path];
+    }
 }
 
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
@@ -182,6 +228,28 @@
         return [controller importOPMLFromPath:filename];
     }
     return NO;
+}
+
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
+    (void)options;
+    if (!controller) return NO;
+    NSWindow *w = [controller window];
+    if ([w isMiniaturized]) [w deminiaturize:nil];
+    if (![w isVisible]) [controller reopen:nil];
+    else { [w makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; }
+    return YES;
+}
+
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
+    (void)action;
+    if (![self lumenActivateWithOptions:options]) return NO;
+    if (![urls count]) return YES;
+    BOOL opened = NO;
+    for (NSString *entry in urls) {
+        NSString *path = LRDecodeLocalPath(entry);
+        if ([path length] && [self application:NSApp openFile:path]) opened = YES;
+    }
+    return opened;
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(id)app { return [controller prepareToQuit]; }

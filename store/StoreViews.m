@@ -1351,22 +1351,62 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [window makeFirstResponder:[regions objectAtIndex:next]];
 }
 
+static NSString *StoreDecodeLocalPath(NSString *entry) {
+    if (![entry isKindOfClass:[NSString class]] || ![entry length]) return nil;
+    if ([entry rangeOfString:@"file://" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
+        NSURL *url = [NSURL URLWithString:entry];
+        if ([url isFileURL]) {
+            NSString *host = [url host];
+            if ([host length] && [host caseInsensitiveCompare:@"localhost"] != NSOrderedSame) return nil;
+            NSString *path = [url path];
+            return [path isAbsolutePath] ? path : nil;
+        }
+        NSString *rest = [entry substringFromIndex:7];
+        if ([rest rangeOfString:@"localhost/" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
+            rest = [rest substringFromIndex:9];
+        } else if (![rest hasPrefix:@"/"]) {
+            return nil;
+        }
+        NSString *decoded = [rest stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
+        return [decoded isAbsolutePath] ? decoded : nil;
+    }
+    if ([entry rangeOfString:@"://"].location != NSNotFound) return nil;
+    if (![entry isAbsolutePath]) {
+        NSString *caller = [[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_CALLER_PWD"];
+        NSString *base = [caller isAbsolutePath] ? caller : [[NSFileManager defaultManager] currentDirectoryPath];
+        return [[base stringByAppendingPathComponent:entry] stringByStandardizingPath];
+    }
+    return entry;
+}
+
 - (void)parseLaunchArguments {
     NSArray *args = [[NSProcessInfo processInfo] arguments];
+    BOOL literal = NO;
     for (NSUInteger i = 1; i < [args count]; i++) {
         NSString *a = [args objectAtIndex:i];
-        if ([a isEqual:@"-LocalDeb"] && i + 1 < [args count]) {
-            [startupLocalDeb release];
-            startupLocalDeb = [[args objectAtIndex:++i] copy];
-        } else if ([a isEqual:@"-Package"] && i + 1 < [args count]) {
+        if (!literal && [a isEqual:@"--"]) { literal = YES; continue; }
+        if (!literal && ([a hasPrefix:@"-GS"] || [a hasPrefix:@"-NS"])) {
+            if (i + 1 < [args count]) i++;
+            continue;
+        }
+        if (!literal && [a isEqual:@"-LocalDeb"] && i + 1 < [args count]) {
+            NSString *decoded = StoreDecodeLocalPath([args objectAtIndex:++i]);
+            if ([decoded length]) {
+                [startupLocalDeb release];
+                startupLocalDeb = [decoded copy];
+            }
+        } else if (!literal && [a isEqual:@"-Package"] && i + 1 < [args count]) {
             [startupPackage release];
             startupPackage = [[args objectAtIndex:++i] copy];
-        } else if ([a isEqual:@"-View"] && i + 1 < [args count]) {
+        } else if (!literal && [a isEqual:@"-View"] && i + 1 < [args count]) {
             [startupView release];
             startupView = [[args objectAtIndex:++i] copy];
-        } else if ([[a lowercaseString] hasSuffix:@".deb"] && [a hasPrefix:@"/"]) {
-            [startupLocalDeb release];
-            startupLocalDeb = [a copy];
+        } else if (literal || ![a hasPrefix:@"-"]) {
+            NSString *decoded = StoreDecodeLocalPath(a);
+            if ([decoded length] && [[decoded lowercaseString] hasSuffix:@".deb"]) {
+                [startupLocalDeb release];
+                startupLocalDeb = [decoded copy];
+            }
         }
     }
 }
@@ -1422,7 +1462,11 @@ static LMIcon iconForCategory(StoreCategory cat) {
     return YES;
 }
 - (void)menuCategory:(NSMenuItem *)sender { [self selectCategory:[sender tag]]; }
-- (void)reopen:(id)sender { [window makeKeyAndOrderFront:nil]; }
+- (void)reopen:(id)sender {
+    if ([window isMiniaturized]) [window deminiaturize:nil];
+    [window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
 
 - (void)buildForm {
     form = [[[LMForm alloc] initWithFrame:[surface bounds] title:@"Add repository"
@@ -2538,9 +2582,19 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [self refreshCatalog:nil];
 }
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
-    if (![self canNavigate] || ![filename hasSuffix:@".deb"]) return NO;
+    if (![self canNavigate] || ![[filename lowercaseString] hasSuffix:@".deb"]) return NO;
     [self inspectLocalDebPath:filename];
     return YES;
+}
+- (BOOL)openURLs:(NSArray *)urls {
+    [self reopen:nil];
+    if (![urls count]) return YES;
+    BOOL opened = NO;
+    for (NSString *entry in urls) {
+        NSString *path = StoreDecodeLocalPath(entry);
+        if ([path length] && [self application:NSApp openFile:path]) opened = YES;
+    }
+    return opened;
 }
 - (void)openLocal:(id)sender {
     if (![self canNavigate]) return;

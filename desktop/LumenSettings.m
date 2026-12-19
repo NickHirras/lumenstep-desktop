@@ -46,7 +46,7 @@ static const SettingsPage settingsPages[] = {
     {7, Personalization, @"Desktop & Dock", @"Choose a wallpaper and customize your dock",
      @"wallpaper backgrounds pictures browse collection gallery add folder icons size small medium large visibility hide auto-hide autohide dodge windows always visible fullscreen startup open at login restore previous session reopen windows crash recovery"},
     {8, Personalization, @"Default Apps", @"Choose which applications open files and links",
-     @"applications associations open with plain text pdf jpeg jpg png web links email browser files"},
+     @"applications associations open with folders directories file manager plain text markdown pdf jpeg jpg png audio music listen web links email mailto browser files calendar ics contacts vcard packages deb store"},
 
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
@@ -119,12 +119,17 @@ static const Destination destinations[]={
     {7,@"size",@"Dock icons",@"size small medium large"},
     {7,@"dodge",@"Dock visibility",@"dodge windows always visible hide auto-hide autohide"},
     {7,@"startup",@"When I log in",@"startup login open restore previous session reopen windows crash recovery empty desktop"},
+    {8,@"Folders",@"Folders",@"files directory file manager"},
     {8,@"Web links",@"Web links",@"browser"},
-    {8,@"Plain text",@"Plain text",@"editor"},
-    {8,@"PDF",@"PDF",@"documents"},
-    {8,@"JPEG",@"JPEG",@"jpg images"},
-    {8,@"PNG",@"PNG",@"images"},
-    {8,@"Email",@"Email",@"mail"},
+    {8,@"Plain text",@"Plain text",@"editor markdown"},
+    {8,@"PDF",@"PDF",@"documents preview"},
+    {8,@"JPEG",@"JPEG",@"jpg images preview"},
+    {8,@"PNG",@"PNG",@"images preview"},
+    {8,@"Audio",@"Audio",@"music listen mp3 flac"},
+    {8,@"Email",@"Email",@"mail mailto"},
+    {8,@"Calendar",@"Calendar",@"events ics"},
+    {8,@"Contacts",@"Contacts",@"address book vcard vcf"},
+    {8,@"Packages",@"Packages",@"deb store software"},
     {6,@"brightness",@"Brightness",@"backlight"},
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
@@ -2283,7 +2288,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
                 [self row:@"Crash recovery" detail:[NSString stringWithFormat:@"Saves open apps every %ld seconds", (long)number(state,@"checkpointSeconds")]];
             break;
         case 8:
-            for (NSString *key in words(@"Plain text|PDF|JPEG|PNG|Web links|Email")) {
+            for (NSString *key in words(@"Folders|Plain text|PDF|JPEG|PNG|Audio|Web links|Email|Calendar|Contacts|Packages")) {
                 NSDictionary *d=field(field(state,@"defaults"),key);
                 if (!d) continue;
                 NSMutableArray *names=[NSMutableArray array];

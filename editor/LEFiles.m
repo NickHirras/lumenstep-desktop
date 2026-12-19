@@ -1,6 +1,40 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LEEditor.h"
 
+static NSString *LEDecodeLocalPath(NSString *entry) {
+    if (![entry isKindOfClass:[NSString class]] || ![entry length]) return nil;
+    if ([entry rangeOfString:@"file://" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
+        NSURL *url = [NSURL URLWithString:entry];
+        if ([url isFileURL]) {
+            NSString *host = [url host];
+            if ([host length] && [host caseInsensitiveCompare:@"localhost"] != NSOrderedSame) return nil;
+            NSString *path = [url path];
+            return [path isAbsolutePath] ? path : nil;
+        }
+        NSString *rest = [entry substringFromIndex:7];
+        if ([rest rangeOfString:@"localhost/" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
+            rest = [rest substringFromIndex:9];
+        } else if (![rest hasPrefix:@"/"]) {
+            return nil;
+        }
+        NSString *decoded = [rest stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
+        return [decoded isAbsolutePath] ? decoded : nil;
+    }
+    if ([entry rangeOfString:@"://"].location != NSNotFound) return nil;
+    if (![entry isAbsolutePath]) {
+        NSString *caller = [[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_CALLER_PWD"];
+        NSString *base = [caller isAbsolutePath] ? caller : [[NSFileManager defaultManager] currentDirectoryPath];
+        return [[base stringByAppendingPathComponent:entry] stringByStandardizingPath];
+    }
+    return entry;
+}
+
+static BOOL LEIsTwoArgFlag(NSString *arg) {
+    return [arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] ||
+           [arg hasPrefix:@"-Lumen"] || [arg isEqual:@"-Auto Save"] ||
+           [arg isEqual:@"-Delay"];
+}
+
 static NSArray *arguments(void) {
     NSMutableArray *paths = [NSMutableArray array];
     NSArray *args = [[NSProcessInfo processInfo] arguments];
@@ -12,12 +46,11 @@ static NSArray *arguments(void) {
             continue;
         }
         if (!literal && [arg hasPrefix:@"-"]) {
-            i++;
+            if (LEIsTwoArgFlag(arg) && i + 1 < [args count]) i++;
             continue;
         }
-        if (![arg isAbsolutePath])
-            arg = [[[NSFileManager defaultManager] currentDirectoryPath] stringByAppendingPathComponent:arg];
-        [paths addObject:arg];
+        NSString *path = LEDecodeLocalPath(arg);
+        if ([path length]) [paths addObject:path];
     }
     return paths;
 }
@@ -162,6 +195,42 @@ static BOOL LEHasSessionContent(NSArray *items) {
         NSRunAlertPanel(@"Cannot start Editor", @"%@", @"Close", nil, nil, [ex reason]);
         exit(1);
     }
+}
+- (LEEditor *)openTargetWindow {
+    if (!front || quitting) return nil;
+    if (!front->comparison && ![LMReview activeIn:front->window]) return front;
+    for (LEEditor *peer in windows) {
+        if (!peer->comparison && ![LMReview activeIn:peer->window]) return peer;
+    }
+    return nil;
+}
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
+    (void)options;
+    LEEditor *target = front ?: [windows firstObject];
+    if (!target || !target->window) return NO;
+    if ([target->window isMiniaturized]) [target->window deminiaturize:nil];
+    [target->window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    return YES;
+}
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
+    (void)action;
+    if (!front || quitting) return NO;
+    if (![urls count]) return [self lumenActivateWithOptions:options];
+    LEEditor *target = [self openTargetWindow];
+    if (!target) return NO;
+    BOOL opened = NO;
+    for (NSString *entry in urls) {
+        NSString *path = LEDecodeLocalPath(entry);
+        if (![path length]) continue;
+        [target open:path];
+        opened = YES;
+    }
+    if (!opened) return NO;
+    if ([target->window isMiniaturized]) [target->window deminiaturize:nil];
+    [target->window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    return YES;
 }
 - (void)open:(NSString *)path {
     [self open:path encoding:nil];

@@ -58,6 +58,31 @@ int main(void) {
     CHECK(!LMailStatusFailed(@"Review on host") && !LMailStatusFailed(@"Applied to Google"));
     CHECK(!LMailStatusFailed(@"Message sent to errors@example.invalid"));
 
+    CHECK(LMParsedMailtoURL(nil) == nil);
+    CHECK(LMParsedMailtoURL(@"") == nil);
+    CHECK(LMParsedMailtoURL(@"mailto") == nil);
+    CHECK(LMParsedMailtoURL(@"https://example.invalid") == nil);
+    NSDictionary *mEmpty = LMParsedMailtoURL(@"mailto:");
+    CHECK(mEmpty && [[mEmpty objectForKey:@"to"] isEqual:@""] && [[mEmpty objectForKey:@"body"] isEqual:@""]);
+    NSDictionary *mMulti = LMParsedMailtoURL(
+        @"MAILTO:alice@example.invalid,bob@example.invalid?to=carol@example.invalid&cc=d@example.invalid&cc=e@example.invalid&bcc=f@example.invalid");
+    CHECK([[mMulti objectForKey:@"to"] isEqual:@"alice@example.invalid, bob@example.invalid, carol@example.invalid"]);
+    CHECK([[mMulti objectForKey:@"cc"] isEqual:@"d@example.invalid, e@example.invalid"]);
+    CHECK([[mMulti objectForKey:@"bcc"] isEqual:@"f@example.invalid"]);
+    NSDictionary *mPlus = LMParsedMailtoURL(
+        @"mailto:user+tag@example.invalid?subject=C++%20%26%20Caf%C3%A9&body=Hello%20Caf%C3%A9%0D%0ALine%202%0DLine%203");
+    CHECK([[mPlus objectForKey:@"to"] isEqual:@"user+tag@example.invalid"]);
+    CHECK([[mPlus objectForKey:@"subject"] isEqual:@"C++ & Café"]);
+    CHECK([[mPlus objectForKey:@"body"] isEqual:@"Hello Café\nLine 2\nLine 3"]);
+    NSDictionary *mInject = LMParsedMailtoURL(
+        @"mailto:alice@example.invalid%0D%0ABcc:evil@example.invalid?cc=c@example.invalid%0A&bcc=b@example.invalid%00&subject=Hi%0D%0AX-Evil:%20yes%00&attach=/etc/passwd&attachment=/etc/shadow&from=spoof@example.invalid");
+    CHECK([[mInject objectForKey:@"to"] rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]].location == NSNotFound);
+    CHECK([[mInject objectForKey:@"cc"] isEqual:@"c@example.invalid"]);
+    CHECK([[mInject objectForKey:@"bcc"] isEqual:@"b@example.invalid"]);
+    CHECK([[mInject objectForKey:@"subject"] isEqual:@"HiX-Evil: yes"]);
+    CHECK([mInject objectForKey:@"attach"] == nil && [mInject objectForKey:@"attachment"] == nil && [mInject objectForKey:@"from"] == nil);
+    CHECK([mInject count] == 5);
+
     NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
         [NSString stringWithFormat:@"lumen-mail-core-%d", (int)getpid()]];
     NSString *downloads = [dir stringByAppendingPathComponent:@"dl"];

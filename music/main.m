@@ -205,6 +205,18 @@
     return [controller application:app openFile:filename];
 }
 
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
+    (void)action; (void)options;
+    return controller ? [controller openURLs:urls] : NO;
+}
+
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
+    (void)options;
+    if (!controller) return NO;
+    [controller raisePlayer:nil];
+    return YES;
+}
+
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
     return NO;
 }

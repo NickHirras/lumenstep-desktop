@@ -245,6 +245,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     BOOL showTabBar;
     BOOL showHidden;
     BOOL restoreTabs;
+    BOOL restoredInitialTabs;
     CGFloat separateTabHeight;
 
     NSArray *items;
@@ -395,6 +396,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)deleteSelectedPermanently:(id)sender;
 - (void)toggleHiddenFiles:(id)sender;
 - (void)toggleRestoreTabs:(id)sender;
+- (void)persistState;
 - (void)selectAll:(id)sender;
 
 - (BOOL)hasClipboardFiles;
@@ -435,6 +437,17 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (NSMenu *)locationContextMenu;
 - (NSMenu *)tabContextMenuForIndex:(NSUInteger)idx;
 - (void)openBesidePath:(NSString *)path;
++ (FilesDemo *)demoInWindow:(NSWindow *)win;
++ (FilesDemo *)bestWindow;
++ (FilesDemo *)createDocumentWindowWithSize:(NSSize)size template:(FilesDemo *)source;
++ (BOOL)handleOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
++ (BOOL)handleActivateWithOptions:(NSDictionary *)options;
+- (BOOL)isBusyForExternalOpen;
+- (void)ensureInspectorVisible:(BOOL)animated;
+- (BOOL)openTargets:(NSArray *)urls action:(NSString *)action reuseInitialTab:(BOOL)reuseInitialTab animatedInspector:(BOOL)animatedInspector;
+- (void)consumeColdOpenTargets;
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
+- (BOOL)lumenActivateWithOptions:(NSDictionary *)options;
 - (NSRect)tabRectAtIndex:(NSUInteger)idx width:(CGFloat)width;
 - (void)quickLookClose;
 - (void)transfer:(NSArray *)paths to:(NSString *)folder move:(BOOL)move origin:(NSString *)origin;
@@ -1020,7 +1033,10 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [restored addObject:tab];
             if ([restored count] >= 8) break;
         }
-        if ([restored count]) [tabs setArray:restored];
+        if ([restored count]) {
+            [tabs setArray:restored];
+            restoredInitialTabs = YES;
+        }
         // A second logout can happen before the user navigates again.
         if (navigation) [self persistState];
     }
@@ -2343,12 +2359,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         else NSRunAlertPanel(@"Cannot open this shortcut", @"Only links to Google Docs and Drive can open here.", @"OK", nil, nil);
         return;
     }
-    if (getenv("LUMEN_PERSONAL") && sender != nil &&
+    if (!installedSession() && getenv("LUMEN_PERSONAL") && sender != nil &&
         ([ext isEqual:@"txt"] || isMarkdownExtension(ext))) {
-        NSString *launcher = installedSession() ? @"/usr/bin/lumen-editor" : @"/work/editor/start";
+        NSString *launcher = @"/work/editor/start";
         if ([[NSFileManager defaultManager] isExecutableFileAtPath:launcher]) {
-            NSArray *args = installedSession() ? [NSArray arrayWithObject:path] :
-                [NSArray arrayWithObjects:@"-GSBackend", @"libgnustep-wayland", path, nil];
+            NSArray *args = [NSArray arrayWithObjects:@"-GSBackend", @"libgnustep-wayland", path, nil];
             [NSTask launchedTaskWithLaunchPath:launcher arguments:args];
             return;
         }
@@ -5321,10 +5336,23 @@ static void showStudio(id manager, SEL command)
     if (LMHeaderClass()) [view installCommands];
     [LMHeaderClass() attachTo:view title:@"Files"];
     [view layoutControls];
+    [view consumeColdOpenTargets];
     [win setInitialFirstResponder:view];
     [win makeFirstResponder:view];
     [win center];
     [win makeKeyAndOrderFront:nil];
+}
+
+static BOOL gworkspaceOpenURLs(id self, SEL command, NSArray *urls, NSString *action, NSDictionary *options)
+{
+    (void)self; (void)command;
+    return [FilesDemo handleOpenURLs:urls action:action options:options];
+}
+
+static BOOL gworkspaceActivate(id self, SEL command, NSDictionary *options)
+{
+    (void)self; (void)command;
+    return [FilesDemo handleActivateWithOptions:options];
 }
 
 static void hook(Class c, SEL action, IMP impl)
@@ -5343,6 +5371,16 @@ static void hook(Class c, SEL action, IMP impl)
     hook(app, @selector(initializeWorkspace), (IMP)skip);
     class_addMethod(app, @selector(applicationShouldTerminateAfterLastWindowClosed:), (IMP)quitAfterLastWindow,
                     @encode(BOOL)[0] == 'C' ? "C@:@" : "c@:@");
+    Method openMethod = class_getInstanceMethod([FilesDemo class], @selector(lumenOpenURLs:action:options:));
+    if (openMethod) {
+        class_addMethod(app, @selector(lumenOpenURLs:action:options:), (IMP)gworkspaceOpenURLs,
+                        method_getTypeEncoding(openMethod));
+    }
+    Method activateMethod = class_getInstanceMethod([FilesDemo class], @selector(lumenActivateWithOptions:));
+    if (activateMethod) {
+        class_addMethod(app, @selector(lumenActivateWithOptions:), (IMP)gworkspaceActivate,
+                        method_getTypeEncoding(activateMethod));
+    }
     hook(object_getClass(NSClassFromString(@"GWDesktopManager")), @selector(desktopManager), (IMP)noDesktop);
     hook(NSClassFromString(@"GWViewersManager"), @selector(showViewers), (IMP)showStudio);
     hook(NSClassFromString(@"GWViewer"), @selector(windowDidResize:), (IMP)resizeViewer);

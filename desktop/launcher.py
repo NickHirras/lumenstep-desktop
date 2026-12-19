@@ -383,7 +383,8 @@ class Launcher:
         if programs is None:
             self.changes = Gio.AppInfoMonitor.get()
             self.changes.connect('changed', self.refresh)
-            self.catalog.tree.connect('changed', self.refresh)
+            if self.catalog.tree is not None:
+                self.catalog.tree.connect('changed', self.refresh)
         self.desktop.switcher.add_windows_listener(self.update_windows)
 
     def open_settings(self, *_):
@@ -404,7 +405,8 @@ class Launcher:
 
     def refresh(self, *_):
         self.catalog = Catalog()
-        self.catalog.tree.connect('changed', self.refresh)
+        if self.catalog.tree is not None:
+            self.catalog.tree.connect('changed', self.refresh)
         self.desktop.switcher.resolver.clear_cache()
         if self.desktop.layers:
             self.desktop.layers.launcher.refresh()

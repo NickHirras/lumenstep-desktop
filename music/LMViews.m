@@ -795,6 +795,34 @@ static BOOL isBookPath(NSString *file) {
 #import "LMBooks.inc"
 #import "LMServices.inc"
 
+static NSString *LMDecodeLocalPath(NSString *entry) {
+    if (![entry isKindOfClass:[NSString class]] || ![entry length]) return nil;
+    if ([entry rangeOfString:@"file://" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
+        NSURL *url = [NSURL URLWithString:entry];
+        if ([url isFileURL]) {
+            NSString *host = [url host];
+            if ([host length] && [host caseInsensitiveCompare:@"localhost"] != NSOrderedSame) return nil;
+            NSString *path = [url path];
+            return [path isAbsolutePath] ? path : nil;
+        }
+        NSString *rest = [entry substringFromIndex:7];
+        if ([rest rangeOfString:@"localhost/" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
+            rest = [rest substringFromIndex:9];
+        } else if (![rest hasPrefix:@"/"]) {
+            return nil;
+        }
+        NSString *decoded = [rest stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
+        return [decoded isAbsolutePath] ? decoded : nil;
+    }
+    if ([entry rangeOfString:@"://"].location != NSNotFound) return nil;
+    if (![entry isAbsolutePath]) {
+        NSString *caller = [[[NSProcessInfo processInfo] environment] objectForKey:@"LUMEN_CALLER_PWD"];
+        NSString *base = [caller isAbsolutePath] ? caller : [[NSFileManager defaultManager] currentDirectoryPath];
+        return [[base stringByAppendingPathComponent:entry] stringByStandardizingPath];
+    }
+    return entry;
+}
+
 @implementation LMMusicController
 - (id)init {
     self = [super init];
@@ -901,6 +929,20 @@ static BOOL isBookPath(NSString *file) {
     bus=startSession(self);
     uiTimer=[[NSTimer scheduledTimerWithTimeInterval:.08 target:self selector:@selector(tick:) userInfo:nil repeats:YES] retain];
     [self startSources];
+    NSArray *args = [[NSProcessInfo processInfo] arguments];
+    BOOL literal = NO;
+    for (NSUInteger i = 1; i < [args count]; i++) {
+        NSString *arg = [args objectAtIndex:i];
+        if (!literal && [arg isEqual:@"--"]) { literal = YES; continue; }
+        if (!literal && [arg hasPrefix:@"-"]) {
+            if (([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg hasPrefix:@"-Lumen"] ||
+                 [arg isEqual:@"-LibraryPath"] || [arg isEqual:@"-StartView"]) &&
+                i + 1 < [args count]) i++;
+            continue;
+        }
+        NSString *path = LMDecodeLocalPath(arg);
+        if ([path length]) [self application:NSApp openFile:path];
+    }
     NSLog(@"LumenListen: ready tracks=%lu playlists=%lu",(unsigned long)[[library allTracks] count],
           (unsigned long)[[library playlists] count]);
 }
@@ -1649,6 +1691,17 @@ static BOOL isBookPath(NSString *file) {
     return NO;
 }
 
+- (BOOL)openURLs:(NSArray *)urls {
+    [self raisePlayer:nil];
+    if (![urls count]) return YES;
+    BOOL opened = NO;
+    for (NSString *entry in urls) {
+        NSString *path = LMDecodeLocalPath(entry);
+        if ([path length] && [self application:NSApp openFile:path]) opened = YES;
+    }
+    return opened;
+}
+
 - (void)importFolderPanel:(id)sender {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setCanChooseFiles:NO];
@@ -1916,6 +1969,7 @@ static BOOL isBookPath(NSString *file) {
     if ([bar superview]!=surface) {
         [bar removeFromSuperview]; [surface addSubview:bar];
     }
+    if ([window isMiniaturized]) [window deminiaturize:nil];
     [window makeKeyAndOrderFront:nil]; [self layoutViews]; [window makeFirstResponder:stageView];
     if ([mini isVisible]) [mini close];
 }

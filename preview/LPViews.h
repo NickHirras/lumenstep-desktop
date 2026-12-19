@@ -322,6 +322,8 @@ typedef enum {
 - (void)closeTab:(id)sender;
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
 - (BOOL)openDocumentAtPath:(NSString *)path;
+- (BOOL)openURLs:(NSArray *)urls;
+- (void)activateWindow;
 
 // State accessors for subviews
 - (LPDocument *)document;

@@ -5,6 +5,10 @@ set -eu
 # optional developer snapshot also use that offline reader.
 if [[ -n ${LUMEN_INSTALLED:-} && -n ${LUMEN_PERSONAL:-} &&
       -z ${LUMEN_GOOGLE:-} && -z ${LUMEN_MAIL_LEGACY:-} ]]; then
+    export LUMEN_APP_ID="${LUMEN_APP_ID:-org.lumenstep.mail}"
+    if [[ -n "${LUMEN_APP_ID:-}" && -z "${LUMEN_NO_FORWARD:-}" && -x /opt/lumen/lumen-open-dispatch ]]; then
+        if /opt/lumen/lumen-open-dispatch "$LUMEN_APP_ID" "$@"; then exit 0; fi
+    fi
     export LUMEN_MAIL_START="$(realpath "$0")"
     backend=()
     if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi

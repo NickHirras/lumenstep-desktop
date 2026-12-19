@@ -315,8 +315,8 @@ sleep .3
 # Move Gallery left by 360px via its title bar (800,138 -> 440,138)
 drag 800 138 440 138
 sleep .35
-# Drag Gallery's FieldNotes.rtf sample (663-360=303, 389) into Files's exposed list pane (1120, 480)
-drag 303 389 1120 480 verify-drag-external-hover
+# Drag Gallery's FieldNotes.rtf sample (663-360=303, 389) into Files's exposed list background (1120, 620)
+drag 303 389 1120 620 verify-drag-external-hover
 sleep .5
 grep -Fq 'FilesDrop: copy FieldNotes.rtf -> Studio' /out/Files.log
 test -f '/tmp/Studio/FieldNotes.rtf'
@@ -569,5 +569,74 @@ wtype -k Escape
 sleep .25
 
 if grep -Ei 'exception|unrecognized selector' /out/Files.log; then exit 1; fi
+
+# 2k. Cold-start CLI & LUMEN_FILES_OPEN: folder, file --select, --properties, and workspace boundary rejection
+stop_gworkspace() {
+    local comm pid alive
+    for comm in /proc/[0-9]*/comm; do
+        [[ -r $comm && $(<"$comm") == GWorkspace ]] || continue
+        pid=${comm#/proc/}
+        pid=${pid%/comm}
+        kill -TERM "$pid" 2>/dev/null || true
+    done
+    for _ in {1..40}; do
+        alive=0
+        for comm in /proc/[0-9]*/comm; do
+            if [[ -r $comm && $(<"$comm") == GWorkspace ]]; then alive=1; break; fi
+        done
+        ((alive == 0)) && break
+        sleep .1
+    done
+}
+
+run_cold_open() {
+    local log=$1 pattern=$2
+    shift 2
+    rm -f "$log"
+    LUMEN_FILES_TEST=1 LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_NO_FORWARD=1 \
+        "$@" >"$log" 2>&1 &
+    local pid=$!
+    local ok=0
+    for _ in {1..80}; do
+        if grep -Fq "$pattern" "$log" 2>/dev/null; then ok=1; break; fi
+        sleep .15
+    done
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    stop_gworkspace
+    if [[ $ok -ne 1 ]]; then
+        echo "Cold open did not log expected pattern: $pattern" >&2
+        cat "$log" >&2 || true
+        exit 1
+    fi
+    if grep -Ei 'exception|unrecognized selector' "$log"; then exit 1; fi
+}
+
+stop_gworkspace
+
+# Folder open (2 folders -> tab 1 replaces default startup tab, tab 2 opens new tab)
+run_cold_open /out/FilesOpen-folders.log \
+    'FilesOpen: action=open path=/tmp/Studio/Notes tabs=2 active=2' \
+    bash /work/files/start /tmp/Studio/Assets /tmp/Studio/Notes
+grep -Fq 'FilesOpen: action=open path=/tmp/Studio/Assets tabs=1 active=1' /out/FilesOpen-folders.log
+
+# File + folder --select with percent-encoded file:// URIs
+run_cold_open /out/FilesOpen-select.log \
+    'FilesOpen: action=select path=/tmp/Studio/Field Notes.rtf tabs=1 active=1' \
+    bash /work/files/start --select 'file:///tmp/Studio/Field%20Notes.rtf' 'file:///tmp/Studio/Projects'
+
+# --properties reveals item in parent folder with Inspector open
+run_cold_open /out/FilesOpen-properties.log \
+    'FilesOpen: action=properties path=/tmp/Studio/Assets/Afterglow.png tabs=1 active=1 inspector=1' \
+    bash /work/files/start --properties '/tmp/Studio/Assets/Afterglow.png'
+
+# Direct LUMEN_FILES_OPEN rejects out-of-root and remote-host URIs without leaving /tmp/Studio
+run_cold_open /out/FilesOpen-reject.log \
+    'FilesOpen: rejected action=open path=file://remote.example/tmp/Studio/Assets reason=invalid-uri' \
+    env LUMEN_FILES_OPEN=$'/etc/passwd\nfile://remote.example/tmp/Studio/Assets' bash /work/files/start
+grep -Fq 'FilesOpen: rejected action=open path=/etc/passwd reason=outside-workspace' /out/FilesOpen-reject.log
+grep -Fq 'Files: Studio,' /out/FilesOpen-reject.log
+if grep -Fq 'Files: etc,' /out/FilesOpen-reject.log; then exit 1; fi
+
 if grep -l '^Xwayland$' /proc/[0-9]*/comm; then exit 1; fi
-echo 'Verified exact files-native-test + tabs, column/list/icon views, breadcrumbs, editable path bar, copy path, multi-select, cut/copy/paste/duplicate, inline rename, new folder, trash, hidden files, context menu, Quick Look, inspector, search, pinned favorites, and native Wayland drag/drop' >/out/passed
+echo 'Verified exact files-native-test + tabs, column/list/icon views, breadcrumbs, editable path bar, copy path, multi-select, cut/copy/paste/duplicate, inline rename, new folder, trash, hidden files, context menu, Quick Look, inspector, search, pinned favorites, native Wayland drag/drop, and cold CLI/URI open' >/out/passed

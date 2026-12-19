@@ -2,6 +2,73 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 umask 077
+
+export LUMEN_APP_ID="${LUMEN_APP_ID:-org.lumenstep.files}"
+if [[ -n "${LUMEN_APP_ID:-}" && -z "${LUMEN_NO_FORWARD:-}" && -x /opt/lumen/lumen-open-dispatch ]]; then
+    if /opt/lumen/lumen-open-dispatch "$LUMEN_APP_ID" "$@"; then exit 0; fi
+fi
+
+base_pwd="${LUMEN_CALLER_PWD:-$PWD}"
+open_action=""
+targets=()
+end_opts=0
+add_target() {
+    local raw=$1
+    [[ -n $raw ]] || return 0
+    if [[ $raw == /* || $raw =~ ^[A-Za-z][A-Za-z0-9+.-]*: ]]; then
+        targets+=("$raw")
+    else
+        targets+=("${base_pwd%/}/$raw")
+    fi
+}
+
+while (($# > 0)); do
+    arg=$1
+    shift
+    if ((end_opts)); then
+        add_target "$arg"
+        continue
+    fi
+    case "$arg" in
+        --)
+            end_opts=1
+            ;;
+        --select|--reveal)
+            open_action="select"
+            ;;
+        --properties)
+            open_action="properties"
+            ;;
+        -GSFilePath|-NSOpen)
+            if (($# > 0)); then
+                add_target "$1"
+                shift
+            fi
+            ;;
+        -GS*|-NS*)
+            if (($# > 0)); then
+                shift
+            fi
+            ;;
+        -*)
+            ;;
+        *)
+            add_target "$arg"
+            ;;
+    esac
+done
+
+if ((${#targets[@]} > 0)); then
+    export LUMEN_FILES_OPEN="$(printf '%s\n' "${targets[@]}")"
+    if [[ -n $open_action ]]; then
+        export LUMEN_FILES_ACTION="$open_action"
+    else
+        unset LUMEN_FILES_ACTION
+    fi
+elif [[ -n $open_action ]]; then
+    export LUMEN_FILES_ACTION="$open_action"
+fi
+
 if [[ -z ${LUMEN_PERSONAL:-} ]]; then
 root=/tmp/Studio
 mkdir -p "$root"/{Archive,Assets,Notes,Projects/Fieldwork}

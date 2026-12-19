@@ -1,9 +1,59 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
+export LUMEN_APP_ID="${LUMEN_APP_ID:-org.lumenstep.contacts}"
+if [[ -n "${LUMEN_APP_ID:-}" && -z "${LUMEN_NO_FORWARD:-}" && -x /opt/lumen/lumen-open-dispatch ]]; then
+    if /opt/lumen/lumen-open-dispatch "$LUMEN_APP_ID" "$@"; then exit 0; fi
+fi
+
+open_items=()
+gs_args=()
+end_opts=0
+caller_pwd="${LUMEN_CALLER_PWD:-$PWD}"
+resolve_open_arg() {
+    local item="$1"
+    case "$item" in
+        [Ff][Ii][Ll][Ee]://*|/*) printf '%s' "$item" ;;
+        *) printf '%s/%s' "${caller_pwd%/}" "$item" ;;
+    esac
+}
+while (( $# > 0 )); do
+    arg="$1"
+    shift
+    if (( ! end_opts )); then
+        if [[ "$arg" == "--" ]]; then
+            end_opts=1
+            continue
+        elif [[ "$arg" == "-GSFilePath" ]]; then
+            if (( $# > 0 )); then
+                open_items+=("$(resolve_open_arg "$1")")
+                shift
+            fi
+            continue
+        elif [[ "$arg" == -GS* || "$arg" == -NS* || "$arg" == -Lumen* ]]; then
+            gs_args+=("$arg")
+            if (( $# > 0 )) && [[ "$1" != -* ]]; then
+                gs_args+=("$1")
+                shift
+            fi
+            continue
+        elif [[ "$arg" == -* ]]; then
+            gs_args+=("$arg")
+            continue
+        fi
+    fi
+    if [[ -n "$arg" ]]; then
+        open_items+=("$(resolve_open_arg "$arg")")
+    fi
+done
+if (( ${#open_items[@]} > 0 )); then
+    LUMEN_CONTACTS_OPEN="$(printf '%s\n' "${open_items[@]}")"
+    export LUMEN_CONTACTS_OPEN
+fi
+
 if [[ -z ${LUMEN_PERSONAL:-} ]]; then /opt/contacts-seed; fi
 backend=()
 if [[ -n ${LUMEN_NATIVE:-} ]]; then backend=(-GSBackend libgnustep-wayland); fi
 exec AddressManager "${backend[@]}" -GSTheme /theme/Lumen.theme -GSSuppressAppIcon YES \
     -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
-    -GSAppKitUserBundles '("/opt/ContactsDemo.bundle")'
+    -GSAppKitUserBundles '("/opt/ContactsDemo.bundle")' ${gs_args[@]+"${gs_args[@]}"}
