@@ -201,7 +201,7 @@ static BOOL LMRevisionDiff(NSString *before, NSString *after, NSMutableArray *re
 @end
 
 @interface LMVersionList : NSView {
-    LMMotion marker;
+    LMSpring marker;
     NSTimeInterval requested;
 }
 @end
@@ -213,13 +213,13 @@ static BOOL LMRevisionDiff(NSString *before, NSString *after, NSMutableArray *re
         [item configure:[item command] label:@"" selected:item == row palette:p];
         if (item != row) [item setToolTip:[item command]];
     }
-    LMMotionStart(&marker, NSMinY([row frame]), LMMotionReorder, !animated || LMReducedMotion());
+    LMSpringTargetSpatial(&marker, NSMinY([row frame]), LMMotionNow(), LMSpringSpatialDefault, 0.25, !animated || LMReducedMotion());
     [row scrollRectToVisible:[row bounds]];
     [self setNeedsDisplay:YES];
 }
 - (void)drawRect:(NSRect)dirty {
     if (![[self subviews] count] || ![[self window] isKeyWindow]) return;
-    if (LMMotionTick(&marker)) LMRequestFrame(self, &requested);
+    if (LMSpringAdvance(&marker, LMMotionNow())) LMRequestFrame(self, &requested);
     CGFloat h = NSHeight([[[self subviews] firstObject] frame]);
     [LMColorAccentText() set];
     NSRectFill(NSMakeRect(0,round(marker.value)+LMSpace2,LMStrokeFocus,h-2*LMSpace2));

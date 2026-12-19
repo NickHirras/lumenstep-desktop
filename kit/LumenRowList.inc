@@ -20,13 +20,36 @@
         [rowSelection setIndexes:i == NSNotFound ? [NSIndexSet indexSet] : [NSIndexSet indexSetWithIndex:i]];
         changed = YES;
     }
+    if (i == NSNotFound) markReady = NO;
     [self setNeedsDisplay:YES];
     if (changed) LMAccessibilityCollectionDidChange(self);
 }
 - (void)drawSelectionForRow:(NSUInteger)i inRect:(NSRect)rect {
-    BOOL focused = [[self window] firstResponder] == self && [[self window] isKeyWindow];
-    LMCollectionDrawSelection(rect, [[rowSelection indexes] containsIndex:i],
-        focused && [rowSelection focusIndex] == i, LMPaletteCurrent());
+    BOOL selected = [[rowSelection indexes] containsIndex:i];
+    BOOL keyWin = [[self window] isKeyWindow];
+    BOOL focused = [[self window] firstResponder] == self && keyWin;
+    LMPalette p = LMPaletteCurrent();
+    LMCollectionDrawSelection(rect, selected, focused && [rowSelection focusIndex] == i, p);
+    if (selected && NSWidth(rect) > NSHeight(rect) * 1.5) {
+        NSTimeInterval now = LMMotionNow();
+        BOOL snap = !markReady || fabs(markX - NSMinX(rect)) > 0.5 || fabs(markWidth - NSWidth(rect)) > 0.5
+            || !keyWin || [self isHiddenOrHasHiddenAncestor] || LMReducedMotion();
+        markX = NSMinX(rect);
+        markWidth = NSWidth(rect);
+        markReady = YES;
+        LMSpringTargetSpatial(&markY, NSMinY(rect), now, LMSpringSpatialDefault, 0.25, snap);
+        BOOL moving = LMSpringAdvance(&markY, now);
+        if (keyWin) {
+            BOOL rtl = [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
+            CGFloat inset = MIN(LMSpace2, floor(NSHeight(rect) * 0.22));
+            CGFloat h = MAX(LMStrokeFocus * 2, NSHeight(rect) - 2 * inset);
+            CGFloat x = rtl ? NSMaxX(rect) - LMStrokeFocus - 2 : NSMinX(rect) + 2;
+            NSRect bar = NSMakeRect(x, round(markY.value) + inset, LMStrokeFocus, h);
+            [LMRawColor(p.accentText) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:LMStrokeFocus / 2.0 yRadius:LMStrokeFocus / 2.0] fill];
+        }
+        if (moving) LMRequestFrame(self, &markRequested);
+    }
 }
 - (NSString *)accessibilityLabel { return [self toolTip]; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i { return nil; }

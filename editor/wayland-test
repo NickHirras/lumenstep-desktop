@@ -171,7 +171,16 @@ wlrctl toplevel list state:active | grep Untitled
 wtype -M ctrl -k w -m ctrl -s 500
 test "$(wlrctl toplevel list | grep -c '^LumenEditor:')" = 1
 wlrctl toplevel list state:active | grep Shoreline
-click 430 213
+click 344 213
+sleep .25
+grim -g '320,189 960x670' app-chip-menu.png
+python3 - <<'PYTHON'
+from PIL import Image
+panel = Image.open("app-chip-menu.png").convert("RGB").crop((16, 48, 166, 145))
+assert panel.getpixel((10, 5)) == (255, 255, 255), "Missing app-chip document menu"
+PYTHON
+wtype -k Escape -s 250
+click 398 213
 echo rdown >&3
 sleep .1
 echo rup >&3
@@ -184,7 +193,7 @@ grim -g '320,189 960x670' document-menu-blink.png
 python3 - <<'PYTHON'
 from PIL import Image
 for name in ("document-menu.png", "document-menu-blink.png"):
-    panel = Image.open(name).convert("RGB").crop((118, 45, 268, 145))
+    panel = Image.open(name).convert("RGB").crop((86, 45, 236, 145))
     assert panel.getpixel((10, 5)) == (255, 255, 255), "Missing document menu"
     assert all(b - r < 115 for r, g, b in panel.getdata()), "Caret drew over document menu"
 PYTHON

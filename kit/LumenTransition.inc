@@ -42,11 +42,19 @@
 @end
 
 @implementation LMTransition
-- (id)init { return [self initWithMotion:LMMotionMode]; }
+- (id)init { return [self initWithSpring:LMSpringSpatialDefault]; }
 - (id)initWithMotion:(LMMotionSpec)motion {
     if ((self = [super init])) {
         tracks = [NSMutableArray new];
         spec = motion;
+    }
+    return self;
+}
+- (id)initWithSpring:(LMSpringSpec)s {
+    if ((self = [super init])) {
+        tracks = [NSMutableArray new];
+        springSpec = s;
+        useSpring = YES;
     }
     return self;
 }
@@ -84,10 +92,11 @@
 }
 - (void)present {
     presented = YES;
-    double progress = LMMotionProgress(spec, fraction);
-    progress = MIN(1, MAX(0, progress)); // Never overshoot a hit target.
+    double progress = useSpring ? spring.value : LMMotionProgress(spec, fraction);
+    if (!useSpring) progress = MIN(1, MAX(0, progress)); // Never overshoot a Bézier hit target.
     for (LMTransitionTrack *track in tracks) {
-        double t = track->reverse ? 1-progress : progress;
+        double raw = track->reverse ? 1 - progress : progress;
+        double t = track->reveal ? MIN(1, MAX(0, raw)) : raw;
         NSRect a = track->closed, b = track->open;
         NSView *view = track->view;
         NSRect rect = t == 0 ? a : b;
@@ -98,7 +107,7 @@
             CGFloat x = round(NSMinX(a) + (NSMinX(b)-NSMinX(a))*MIN(1,MAX(0,lo)));
             CGFloat end = round(NSMaxX(a) + (NSMaxX(b)-NSMaxX(a))*MIN(1,MAX(0,hi)));
             rect = NSMakeRect(x, NSMinY(a), end-x, NSHeight(a));
-        } else if (t > 0 && t < 1) {
+        } else if (t != 0 && t != 1) {
             // Round shared edges once so adjacent views never form a seam.
             CGFloat x = round(NSMinX(a) + (NSMinX(b)-NSMinX(a))*t);
             CGFloat y = round(NSMinY(a) + (NSMinY(b)-NSMinY(a))*t);
@@ -131,6 +140,7 @@
     [self stop];
     fraction = MIN(1, MAX(0, time));
     expanded = fraction > 0;
+    if (useSpring) spring = (LMSpring){.value=fraction, .destination=fraction, .spec=springSpec};
     if (hasMark) {
         mark = (LMMarkSpring){0};
         LMMarkTarget(&mark, YES, 0, NO);
@@ -144,27 +154,36 @@
 }
 - (void)advance:(NSTimer *)sender {
     NSTimeInterval now = LMMotionNow();
-    double delta = (now - updated) * 1000 / spec.milliseconds;
-    updated = now;
-    fraction += expanded ? delta : -delta;
     if (LMReducedMotion()) { [self seek:expanded]; return; }
-    fraction = MIN(1, MAX(0, fraction));
+    BOOL moving = NO;
+    if (useSpring) {
+        moving = LMSpringAdvance(&spring, now);
+        fraction = spring.value;
+    } else {
+        double delta = (now - updated) * 1000 / spec.milliseconds;
+        updated = now;
+        fraction += expanded ? delta : -delta;
+        fraction = MIN(1, MAX(0, fraction));
+        moving = fraction != expanded;
+    }
     BOOL settling = hasMark && LMMarkAdvance(&mark, now);
-    if (fraction == expanded && !settling) [self stop];
+    if (!moving && !settling) [self stop];
     [self present];
 }
 - (void)setExpanded:(BOOL)open animated:(BOOL)animated {
-    if (!presented || !animated || spec.milliseconds <= 0 || LMReducedMotion()) {
+    if (!presented || !animated || (!useSpring && spec.milliseconds <= 0) || LMReducedMotion()) {
         [self seek:open ? 1 : 0];
         return;
     }
-    if (expanded == open && (clock || fraction == open)) return;
+    if (expanded == open && (clock || (!useSpring && fraction == open) || (useSpring && spring.value == open && !spring.end))) return;
     expanded = open;
-    // Reverse from the last painted frame, retracing only the distance used.
+    // Reverse from the last painted frame, retaining instantaneous velocity.
     updated = LMMotionNow();
+    if (useSpring) LMSpringTargetSpec(&spring, open ? 1.0 : 0.0, updated, springSpec, NO);
     if (hasMark) LMMarkTarget(&mark, open, updated, NO);
     [self present];
-    if (fraction == open && !hasMark) { [self stop]; return; }
+    if (!useSpring && fraction == open && !hasMark) { [self stop]; return; }
+    if (useSpring && !spring.end && !hasMark) { [self stop]; return; }
     if (clock) return;
     clock = [NSTimer scheduledTimerWithTimeInterval:1./60 target:self
         selector:@selector(advance:) userInfo:nil repeats:YES];
@@ -177,7 +196,7 @@
 - (id)initWithLayoutDelegate:(id<LMTransitionLayout>)delegate {
     if ((self = [super init])) {
         owner = delegate;
-        motion = [[LMTransition alloc] initWithMotion:LMMotionValue];
+        motion = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
         [motion setLayoutDelegate:self];
     }
     return self;
@@ -194,7 +213,7 @@
 }
 - (CGFloat)height { return height; }
 - (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
-    height = round(start+(end-start)*progress);
+    height = MAX(0, round(start+(end-start)*progress));
     [owner transition:change layoutAtProgress:progress];
 }
 - (void)setHeight:(CGFloat)destination animated:(BOOL)animated {

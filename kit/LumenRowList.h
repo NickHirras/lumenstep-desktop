@@ -2,11 +2,16 @@
 #pragma once
 #import "LumenAccessibleCollection.h"
 #import "LumenSelection.h"
+#import "LumenMotion.h"
 
 // A single-selection, drawn list. Publish the model before notifying clients.
 // Section headings are not rows. The owner decides what activation opens.
 @interface LMRowList : NSView <LMAccessibleCollection> {
     LMSelection *rowSelection;
+    LMSpring markY;
+    NSTimeInterval markRequested;
+    CGFloat markX, markWidth;
+    BOOL markReady;
 }
 - (void)publishRows:(NSArray *)keys selected:(NSString *)key;
 - (void)drawSelectionForRow:(NSUInteger)i inRect:(NSRect)rect;

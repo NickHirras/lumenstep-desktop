@@ -1380,6 +1380,17 @@ static IMP textMouseDown, textUndoManager, textCopy, textCut, textPaste, textDid
     LMTextMenu *popup = [[[LMTextMenu alloc] initWithFrame:NSZeroRect] autorelease];
     [popup open:nil editor:(id)source event:anchor];
 }
+- (void)lumenOpenDocumentMenu:(NSMenu *)menu from:(NSView *)source {
+    NSWindow *window = [source window];
+    if (!window || ![menu numberOfItems]) return;
+    BOOL viaKey = ([window firstResponder] == source);
+    NSPoint pt = [source convertPoint:NSMakePoint(0, [source isFlipped] ? NSHeight([source bounds]) + 4 : -4) toView:nil];
+    NSEvent *anchor = [NSEvent mouseEventWithType:NSRightMouseDown location:pt modifierFlags:0
+        timestamp:0 windowNumber:[window windowNumber] context:nil eventNumber:0 clickCount:1 pressure:1.0];
+    LMTextMenu *popup = [[[LMTextMenu alloc] initWithFrame:NSZeroRect] autorelease];
+    [popup open:nil editor:(id)source event:anchor documentMenu:menu];
+    if (viaKey && [[popup subviews] count]) [(LMTextMenuPane *)[[popup subviews] objectAtIndex:0] step:1 from:-1 prefix:nil];
+}
 - (void)lumenShowCopyCue:(NSView *)source anchor:(NSRect)anchor {
     [LMCopyCue showIn:source anchor:anchor];
 }
@@ -1830,19 +1841,28 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
 - (void)drawButton:(NSRect)r in:(NSCell *)cell view:(NSView *)view style:(int)style state:(GSThemeControlState)s {
     LMPalette p = [self currentPalette];
     CGFloat wash = buttonWash(cell, view);
+    LMControlMotion *motion = [view lmMotion];
+    CGFloat press = motion ? MAX(0, motion->press.value) : 0;
+    BOOL primary = [cell isEnabled] && primaryButton(cell, view);
+    BOOL selected = [cell isEnabled] && !primary && [cell state] != NSOffState && [cell isKindOfClass:[NSButtonCell class]]
+        && [(NSButtonCell *)cell showsStateBy] && ![cell isKindOfClass:[NSPopUpButtonCell class]];
+    CGFloat radius = selected ? LMInterpolateRadius(LMRadiusControlSelected, LMRadiusControl, press)
+                              : LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, press);
+    if (press > 0 && [cell isEnabled]) {
+        CGFloat inset = MIN(NSWidth(r), NSHeight(r)) * (LMSpringCompression * 0.4) * press;
+        r = NSInsetRect(r, inset, inset);
+    }
     if (![cell isEnabled]) {
         pillOpt(r, LMRadiusControl, p.disabledButtonBg, p.disabledButtonBorder);
-    } else if (primaryButton(cell, view)) {
+    } else if (primary) {
         unsigned fill = LMMixHex(p.accentFill, 0, wash);
-        pill(r, LMRadiusControl, fill, p.outline, LMContrastRatio(fill, p.controlBg) < 3);
+        pill(r, radius, fill, p.outline, LMContrastRatio(fill, p.controlBg) < 3);
     } else {
         // GNUstep reports a pressed push button as 'selected' and a latched
         // on/off button as 'highlighted'. Read the actual cell state instead.
-        BOOL selected = [cell state] != NSOffState && [cell isKindOfClass:[NSButtonCell class]]
-            && [(NSButtonCell *)cell showsStateBy] && ![cell isKindOfClass:[NSPopUpButtonCell class]];
         unsigned fill = selected && !wash ? p.accentSoft : LMMixHex(p.controlBg, p.ink, wash);
         unsigned edge = selected ? p.accentText : p.outline;
-        pillOpt(r, LMRadiusControl, fill, LMEnsureContrast(edge, fill, p.dark, 3));
+        pillOpt(r, radius, fill, LMEnsureContrast(edge, fill, p.dark, 3));
     }
 }
 
@@ -2083,17 +2103,22 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
     if (interactive && [[v window] isKeyWindow] && [[v window] firstResponder] == v)
         ring(r, LMRadiusControl, p.accentFocus);
     BOOL hover = interactive && [v lmPointerInside];
+    BOOL held = interactive && [[(NSControl *)v cell] isHighlighted];
     LMControlMotion *motion = interactive ? [v lmMotion] : NULL;
     CGFloat fraction = s ? 1 : 0;
     if (motion) {
-        LMControlUpdate(motion, v, e, hover, NO, s != NSOffState);
+        LMControlUpdate(motion, v, e, hover, held, s != NSOffState);
         fraction = motion->thumb.value;
     }
-    unsigned track = LMMixHex(p.switchOffBg, p.accentFill, fraction);
+    unsigned track = LMMixHex(p.switchOffBg, p.accentFill, MIN(1, MAX(0, fraction)));
     if (motion) track = LMMixHex(track, 0, motion->wash.value);
     if (!e) track = p.disabledText;
     pill(b, h/2, track, p.outline, e && LMContrastRatio(track, p.controlBg) < 3);
-    pillOpt(R(NSMinX(b)+inset+fraction*(w-h), NSMinY(b)+inset, thumb, thumb), thumb/2,
+    CGFloat stretch = motion ? scale * LMSizeThumbStretch * MIN(1.0, MAX(0.0, motion->press.value) + fabs(motion->thumb.velocity) * 0.06) : 0;
+    CGFloat tw = thumb + round(stretch);
+    CGFloat tx = NSMinX(b) + inset + fraction * (w - 2 * inset - tw);
+    tx = MIN(NSMaxX(b) - 1 - tw, MAX(NSMinX(b) + 1, tx));
+    pillOpt(R(round(tx), NSMinY(b)+inset, tw, thumb), thumb/2,
             e ? (s || !p.dark ? p.onAccent : p.canvas) : p.controlBg, 0);
 }
 

@@ -14,7 +14,7 @@ GLYPHS = {
     'maximize': (((4, 9), (4, 4), (9, 4)), ((11, 16), (16, 16), (16, 11))),
     'restore': (((9, 4), (9, 9), (4, 9)), ((16, 11), (11, 11), (11, 16))),
 }
-BUTTONS = {'iconify': 'minimize', 'max': 'maximize', 'max_toggled': 'restore', 'close': 'close'}
+BUTTONS = {'menu': 'menu', 'iconify': 'minimize', 'max': 'maximize', 'max_toggled': 'restore', 'close': 'close'}
 TARGET = 32
 ICON = 20
 STROKE = 1.75
@@ -28,13 +28,52 @@ def color(kind, active, hover, dark):
     return '#b8c5db' if dark else '#45526a'
 
 
+def _rounded_box(ctx, x, y, w, h, tl, tr, br, bl):
+    cap = min(w, h) / 2
+    tl, tr, br, bl = (max(0, min(cap, r)) for r in (tl, tr, br, bl))
+    ctx.new_path()
+    ctx.arc(x + w - tr, y + tr, tr, -math.pi / 2, 0)
+    ctx.arc(x + w - br, y + h - br, br, 0, math.pi / 2)
+    ctx.arc(x + bl, y + h - bl, bl, math.pi / 2, math.pi)
+    ctx.arc(x + tl, y + tl, tl, math.pi, 3 * math.pi / 2)
+    ctx.close_path()
+
+
 def draw(ctx, kind, active, hover, dark=False):
+    ink_hex = ('#e8edf6' if active else '#b8c5db') if dark else ('#202b43' if active else '#45526a')
+    ink = tuple(v / 255 for v in bytes.fromhex(ink_hex[1:]))
     rgb = tuple(v / 255 for v in bytes.fromhex(color(kind, active, hover, dark)[1:]))
-    if hover:
-        ctx.set_source_rgba(*rgb, .06)
-        for i, (x, y) in enumerate(((24, 8), (24, 24), (8, 24), (8, 8))):
-            ctx.arc(x, y, 8, (i-1)*math.pi/2, i*math.pi/2)
-        ctx.close_path()
+    rest_alpha = (0.08 if active else 0.055) if dark else (0.055 if active else 0.04)
+    if kind == 'menu':
+        if active:
+            fill_hex = '#b5c5ff' if dark else '#2847c7'
+            alpha = (0.19 if hover else 0.14) if dark else (0.16 if hover else 0.11)
+        else:
+            fill_hex = '#b8c5db' if dark else '#45526a'
+            alpha = (0.10 if hover else 0.06) if dark else (0.085 if hover else 0.045)
+        rgb_fill = tuple(v / 255 for v in bytes.fromhex(fill_hex[1:]))
+        ctx.set_source_rgba(*rgb_fill, alpha)
+        rad = 6.5 if hover else 8.0
+        _rounded_box(ctx, 3, 3, 26, 26, rad, rad, rad, rad)
+        ctx.fill()
+        return
+    if kind == 'close':
+        if hover:
+            ctx.set_source_rgba(*rgb, 0.18 if dark else 0.14)
+            _rounded_box(ctx, 1, 1, 30, 30, 10, 10, 10, 10)
+        else:
+            ctx.set_source_rgba(*ink, rest_alpha)
+            _rounded_box(ctx, 1, 1, 30, 30, 15, 15, 15, 15)
+        ctx.fill()
+    else:
+        alpha = (0.14 if dark else 0.115) if hover else rest_alpha
+        ctx.set_source_rgba(*ink, alpha)
+        if kind == 'minimize':
+            radii = (11, 6, 6, 11) if hover else (15, 4, 4, 15)
+            _rounded_box(ctx, 0, 1, 31, 30, *radii)
+        else:
+            radii = (6, 11, 11, 6) if hover else (4, 15, 15, 4)
+            _rounded_box(ctx, 1, 1, 31, 30, *radii)
         ctx.fill()
     ctx.set_source_rgb(*rgb)
     ctx.translate((TARGET-ICON)/2, (TARGET-ICON)/2)

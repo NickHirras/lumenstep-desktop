@@ -73,7 +73,7 @@ top += LMLayoutHeaderStrip(surface, strip, documents.count > 1, top, LMSpace8, 4
 // Lay out content starting at top.
 ```
 
-The return value is additional height below the header. The strip fits between the size controls and 48 units of clear drag space before Close. When it cannot fit, it moves intact to its own row and the caption shows the app name supplied at attachment. Use `LMHeaderStripFrame` for measurement. In a strip’s `hitTest:`, return `LMHeaderStripHit(self, [super hitTest:point])` so dragging unused space moves the window. Use `LMBarMark` for the selected tab. Leave focus tint to the header. Keep the window title updated for the shell.
+The return value is additional height below the header. The strip fits after `LMHeaderLeadingInset()` (48 units, clearing the leading app chip) and before `LMHeaderControlsInset() + 48` (116 units for the trailing window controls plus 48 units of clear drag space). When it cannot fit, it moves intact to its own row and the caption shows the app name supplied at attachment. Use `LMHeaderStripFrame` for measurement. In a strip’s `hitTest:`, return `LMHeaderStripHit(self, [super hitTest:point])` so dragging unused space moves the window. Use `LMBarMark` for the selected tab. Leave focus tint to the header. Keep the window title updated for the shell.
 
 A document window can supply `-lumenDocumentTitle` and `-lumenDocumentMenu`. Return a freshly validated NSMenu with the same targets and actions as File, or nil for the normal window menu. See [Editor](../editor/LEWindow.m) and [Preview](../preview/LPViews.m).
 

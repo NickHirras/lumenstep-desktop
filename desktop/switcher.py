@@ -2,6 +2,7 @@
 """Frosted-glass Wayland window switcher for the LumenStep shell."""
 from __future__ import annotations
 
+from array import array
 from collections import Counter
 from dataclasses import dataclass
 import json
@@ -417,6 +418,158 @@ def _render_monogram_surface(label: str, size: int, scale: int) -> cairo.ImageSu
     return surf
 
 
+# Built-in LumenStep/GNUstep app IDs whose SSD header chip artwork is drawn
+# directly by labwc from desktop/app-icons.h. Keep in sync with
+# lm_match_builtin_ssd_icon_path().
+BUILTIN_SSD_APP_IDS: frozenset[str] = frozenset({
+    'lumensettings', 'systempreferences', 'org.lumenstep.settings',
+    'lumeneditor', 'org.lumenstep.editor',
+    'lumenbrowser', 'org.lumenstep.browser',
+    'lumenterminal', 'org.lumenstep.terminal',
+    'lumencalculator', 'org.lumenstep.calculator',
+    'lumenlisten', 'lumenmusic', 'lumennowplaying', 'org.lumenstep.music',
+    'lumenpreview', 'org.lumenstep.preview',
+    'lumenreader', 'org.lumenstep.reader',
+    'lumenstore', 'org.lumenstep.store',
+    'lumendictionary', 'org.lumenstep.dictionary',
+    'lumenfonts', 'org.lumenstep.fonts',
+    'lumenactivity', 'org.lumenstep.activity',
+    'lumenchess', 'org.lumenstep.chess',
+    'lumencamera', 'lumencapture', 'lumenclip', 'org.lumenstep.camera',
+    'gallery', 'lumencontrols', 'org.lumenstep.controls',
+    'gworkspace', 'org.lumenstep.files',
+    'simpleagenda', 'org.lumenstep.calendar',
+    'addressmanager', 'org.lumenstep.contacts',
+    'gnumail', 'lumenmail', 'org.lumenstep.mail',
+    'projectcenter', 'org.lumenstep.projectcenter',
+    'gorm', 'org.lumenstep.gorm',
+})
+
+
+def is_builtin_ssd_app(app_id: str) -> bool:
+    return bool(app_id) and app_id.strip().casefold() in BUILTIN_SSD_APP_IDS
+
+
+def sanitize_ssd_icon_key(raw: str) -> str:
+    """Sanitize a window identifier for SSD icon filenames (matches lm_sanitize_icon_key)."""
+    if not raw:
+        return ''
+    s = raw.lstrip('.')
+    out: list[str] = []
+    for ch in s:
+        if len(out) >= 96:
+            break
+        o = ord(ch)
+        if (ord('a') <= o <= ord('z')) or (ord('0') <= o <= ord('9')) or ch in '._-':
+            out.append(ch)
+        elif ord('A') <= o <= ord('Z'):
+            out.append(ch.lower())
+        else:
+            out.append('_')
+    return ''.join(out)
+
+
+def _parse_net_wm_icon(cardinals, target_px: int = 36) -> cairo.ImageSurface | None:
+    """Parse X11 _NET_WM_ICON cardinal data into a premultiplied Cairo ARGB32 surface."""
+    if not cardinals:
+        return None
+    n = len(cardinals)
+    idx = 0
+    best: tuple[int, int, int] | None = None
+    best_score: tuple[int, int] | None = None
+    while idx + 2 <= n:
+        w = int(cardinals[idx])
+        h = int(cardinals[idx + 1])
+        count = w * h
+        if w <= 0 or h <= 0 or w > 1024 or h > 1024 or idx + 2 + count > n:
+            break
+        dim = max(w, h)
+        # Prefer the smallest icon >= target_px; otherwise the largest available.
+        score = (0, dim) if dim >= target_px else (1, -dim)
+        if best_score is None or score < best_score:
+            best_score = score
+            best = (w, h, idx + 2)
+        idx += 2 + count
+    if best is None:
+        return None
+    w, h, start = best
+    pixels = array('I')
+    for val in cardinals[start:start + w * h]:
+        argb = int(val) & 0xFFFFFFFF
+        a = (argb >> 24) & 0xFF
+        if a == 255:
+            pixels.append(argb)
+        elif a == 0:
+            pixels.append(0)
+        else:
+            r = (((argb >> 16) & 0xFF) * a + 127) // 255
+            g = (((argb >> 8) & 0xFF) * a + 127) // 255
+            b = ((argb & 0xFF) * a + 127) // 255
+            pixels.append((a << 24) | (r << 16) | (g << 8) | b)
+    buf = bytearray(pixels.tobytes())
+    return cairo.ImageSurface.create_for_data(buf, cairo.FORMAT_ARGB32, w, h, w * 4)
+
+
+def _load_x11_net_wm_icon(xid: int, target_px: int = 36) -> cairo.ImageSurface | None:
+    if xid <= 0 or not os.environ.get('DISPLAY'):
+        return None
+    dpy = None
+    try:
+        from Xlib import X, Xatom, display as xdisplay
+        dpy = xdisplay.Display()
+        atom = dpy.intern_atom('_NET_WM_ICON')
+        win = dpy.create_resource_object('window', int(xid))
+        prop = win.get_full_property(atom, Xatom.CARDINAL)
+        if prop is None:
+            prop = win.get_full_property(atom, X.AnyPropertyType)
+        if prop is None or not prop.value:
+            return None
+        return _parse_net_wm_icon(prop.value, target_px=target_px)
+    except Exception:
+        return None
+    finally:
+        if dpy is not None:
+            try:
+                dpy.close()
+            except Exception:
+                pass
+
+
+def _mute_inactive_surface(
+    src: cairo.ImageSurface,
+    saturation: float = 0.35,
+    alpha_scale: float = 0.82,
+) -> cairo.ImageSurface:
+    """Desaturate and soften opacity of a premultiplied ARGB32 surface for unfocused chips."""
+    src.flush()
+    w = src.get_width()
+    h = src.get_height()
+    stride = src.get_stride()
+    raw = array('I')
+    raw.frombytes(bytes(src.get_data()))
+    sat = max(0.0, min(1.0, float(saturation)))
+    asc = max(0.0, min(1.0, float(alpha_scale)))
+    out_px = array('I', [0] * len(raw))
+    for i, px in enumerate(raw):
+        a = (px >> 24) & 0xFF
+        if a == 0:
+            continue
+        r = (px >> 16) & 0xFF
+        g = (px >> 8) & 0xFF
+        b = px & 0xFF
+        # Luminance is linear in premultiplied RGB space.
+        yp = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        na = max(0, min(255, int(round(a * asc))))
+        nr = max(0, min(na, int(round((yp + (r - yp) * sat) * asc))))
+        ng = max(0, min(na, int(round((yp + (g - yp) * sat) * asc))))
+        nb = max(0, min(na, int(round((yp + (b - yp) * sat) * asc))))
+        out_px[i] = (na << 24) | (nr << 16) | (ng << 8) | nb
+    out = cairo.ImageSurface.create_for_data(bytearray(out_px.tobytes()), cairo.FORMAT_ARGB32, w, h, stride)
+    sx, sy = src.get_device_scale()
+    out.set_device_scale(sx, sy)
+    return out
+
+
 class AppResolver:
     """Resolve friendly display names and crisp cached Cairo icons for windows."""
 
@@ -425,9 +578,19 @@ class AppResolver:
         self._cache: dict[tuple[str, str, int, int], cairo.ImageSurface] = {}
         self._builtin_cf = {k.casefold(): (k, v) for k, v in BUILTIN_APPS.items()}
         self._desktop_map_cf = {k.casefold(): v for k, v in APP_ID_TO_DESKTOP.items()}
+        self._headless_theme: Gtk.IconTheme | None = None
 
     def clear_cache(self) -> None:
         self._cache.clear()
+
+    def _get_icon_theme(self) -> Gtk.IconTheme | None:
+        if Gdk.Screen.get_default() is not None:
+            theme = Gtk.IconTheme.get_default()
+            if theme is not None:
+                return theme
+        if self._headless_theme is None:
+            self._headless_theme = Gtk.IconTheme.new()
+        return self._headless_theme
 
     def _catalog_apps(self) -> dict:
         launcher = getattr(self.desktop, 'launcher', None)
@@ -597,9 +760,9 @@ class AppResolver:
         return surf
 
     def _load_theme_icon(self, icon_name: str, size: int, scale: int) -> cairo.ImageSurface | None:
-        if not icon_name or Gdk.Screen.get_default() is None:
+        if not icon_name:
             return None
-        theme = Gtk.IconTheme.get_default()
+        theme = self._get_icon_theme()
         if theme is None:
             return None
         try:
@@ -614,9 +777,9 @@ class AppResolver:
         return None
 
     def _load_gicon(self, gicon, size: int, scale: int) -> cairo.ImageSurface | None:
-        if gicon is None or Gdk.Screen.get_default() is None:
+        if gicon is None:
             return None
-        theme = Gtk.IconTheme.get_default()
+        theme = self._get_icon_theme()
         if theme is None:
             return None
         try:
@@ -629,6 +792,181 @@ class AppResolver:
         except GLib.Error:
             return None
         return None
+
+    def _ssd_icon_candidates(
+        self,
+        desktop_key: str | None,
+        desktop_info,
+        app_id: str,
+        instance: str,
+        x_class: str,
+    ) -> list[str]:
+        raw: list[str] = []
+        if desktop_info is not None:
+            gicon = desktop_info.get_icon()
+            if isinstance(gicon, Gio.ThemedIcon):
+                raw.extend(gicon.get_names() or ())
+        if desktop_key:
+            stem = desktop_key.removesuffix('.desktop')
+            raw.extend([stem, stem.lower(), stem.split('.')[-1].lower()])
+        for ident in (app_id, instance, x_class):
+            if not ident:
+                continue
+            cf = ident.casefold()
+            if cf in self._builtin_cf:
+                raw.append(self._builtin_cf[cf][1][1])
+            raw.extend([ident, ident.lower(), ident.split('.')[-1].lower()])
+        return list(dict.fromkeys(c for c in raw if c))
+
+    def _load_symbolic_chip_pair(
+        self,
+        candidates: list[str],
+        act_rgb: tuple[float, float, float],
+        inact_rgb: tuple[float, float, float],
+    ) -> tuple[cairo.ImageSurface, cairo.ImageSurface] | None:
+        theme = self._get_icon_theme()
+        if theme is None:
+            return None
+        sym_names: list[str] = []
+        for name in candidates:
+            if name.endswith('-symbolic'):
+                sym_names.append(name)
+            else:
+                sym_names.append(f'{name}-symbolic')
+        for sym_name in dict.fromkeys(sym_names):
+            try:
+                info = theme.lookup_icon_for_scale(
+                    sym_name, 16, 2, Gtk.IconLookupFlags.FORCE_SIZE)
+                if info is None or not info.is_symbolic():
+                    continue
+                pb_act, _ = info.load_symbolic(Gdk.RGBA(*act_rgb, 1.0), None, None, None)
+                pb_inact, _ = info.load_symbolic(Gdk.RGBA(*inact_rgb, 1.0), None, None, None)
+                if pb_act is None or pb_inact is None:
+                    continue
+            except GLib.Error:
+                continue
+            surfs: list[cairo.ImageSurface] = []
+            for pb in (pb_act, pb_inact):
+                if pb.get_width() != 32 or pb.get_height() != 32:
+                    pb = pb.scale_simple(32, 32, GdkPixbuf.InterpType.BILINEAR)
+                surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 64, 64)
+                surf.set_device_scale(2.0, 2.0)
+                ctx = cairo.Context(surf)
+                ctx.set_operator(cairo.OPERATOR_SOURCE)
+                ctx.set_source_rgba(0, 0, 0, 0)
+                ctx.paint()
+                ctx.set_operator(cairo.OPERATOR_OVER)
+                ctx.translate(8.0, 8.0)
+                ctx.scale(0.5, 0.5)
+                Gdk.cairo_set_source_pixbuf(ctx, pb, 0, 0)
+                ctx.paint()
+                surf.flush()
+                surfs.append(surf)
+            return surfs[0], surfs[1]
+        return None
+
+    def render_ssd_chip_surfaces(
+        self,
+        app_id: str,
+        instance: str = '',
+        title: str = '',
+        x_class: str = '',
+        xid: int = 0,
+        *,
+        dark: bool = False,
+    ) -> tuple[cairo.ImageSurface, cairo.ImageSurface, str]:
+        """Render 64x64 (@2x, 32x32 logical) active/inactive SSD app chip overlays.
+
+        Cascade:
+          1. 'symbolic' — installed *-symbolic SVG tinted to tonal chip ink (16x16 logical).
+          2. 'supplied' / 'x11' — real full-color icon inset at 18x18 (rx=4.5), softly
+             desaturated and dimmed when inactive.
+          3. 'monogram' — 13.5px Inter Bold uppercase initial in tonal chip ink.
+        """
+        if dark:
+            act_rgb = (0xB5 / 255.0, 0xC5 / 255.0, 1.0)
+            inact_rgb = (0xB8 / 255.0, 0xC5 / 255.0, 0xDB / 255.0)
+        else:
+            act_rgb = (0x28 / 255.0, 0x47 / 255.0, 0xC7 / 255.0)
+            inact_rgb = (0x45 / 255.0, 0x52 / 255.0, 0x6A / 255.0)
+
+        desktop_key, desktop_info = self.resolve_desktop_entry(app_id, instance or x_class)
+        candidates = self._ssd_icon_candidates(desktop_key, desktop_info, app_id, instance, x_class)
+
+        # Tier 1: real symbolic icon tinted to tonal chip ink.
+        sym_pair = self._load_symbolic_chip_pair(candidates, act_rgb, inact_rgb)
+        if sym_pair is not None:
+            return sym_pair[0], sym_pair[1], 'symbolic'
+
+        # Tier 2: real supplied full-color icon inset at 18x18 (rx=4.5).
+        supplied: cairo.ImageSurface | None = None
+        tier = 'supplied'
+        if desktop_info is not None:
+            supplied = self._load_gicon(desktop_info.get_icon(), 18, 2)
+        if supplied is None:
+            for cand in candidates:
+                if cand.endswith('-symbolic'):
+                    continue
+                supplied = self._load_theme_icon(cand, 18, 2)
+                if supplied is not None:
+                    break
+        if supplied is None and xid > 0:
+            supplied = _load_x11_net_wm_icon(xid, target_px=36)
+            if supplied is not None:
+                tier = 'x11'
+
+        if supplied is not None:
+            surf_act = cairo.ImageSurface(cairo.FORMAT_ARGB32, 64, 64)
+            surf_act.set_device_scale(2.0, 2.0)
+            ctx = cairo.Context(surf_act)
+            ctx.set_operator(cairo.OPERATOR_SOURCE)
+            ctx.set_source_rgba(0, 0, 0, 0)
+            ctx.paint()
+            ctx.set_operator(cairo.OPERATOR_OVER)
+            rounded_rect(ctx, 7.0, 7.0, 18.0, 18.0, 4.5)
+            ctx.clip()
+            sw = max(1, supplied.get_width())
+            sh = max(1, supplied.get_height())
+            ctx.translate(7.0, 7.0)
+            ctx.scale(18.0 / float(sw), 18.0 / float(sh))
+            # Ignore source device scale so the full bitmap fits 18x18 logical units.
+            pat = cairo.SurfacePattern(supplied)
+            pat.set_filter(cairo.FILTER_BEST)
+            pat.set_matrix(cairo.Matrix())
+            src_sx, src_sy = supplied.get_device_scale()
+            if src_sx != 1.0 or src_sy != 1.0:
+                ctx.scale(src_sx, src_sy)
+            ctx.set_source(pat)
+            ctx.paint()
+            surf_act.flush()
+            surf_inact = _mute_inactive_surface(surf_act, saturation=0.35, alpha_scale=0.82)
+            return surf_act, surf_inact, tier
+
+        # Tier 3: tonal 1-letter monogram fallback.
+        label = self.display_name(app_id, title, instance or x_class)
+        letter = next((ch.upper() for ch in (label or app_id or '') if ch.isalnum()), 'A')
+        surfs: list[cairo.ImageSurface] = []
+        for rgb in (act_rgb, inact_rgb):
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 64, 64)
+            surf.set_device_scale(2.0, 2.0)
+            ctx = cairo.Context(surf)
+            ctx.set_operator(cairo.OPERATOR_SOURCE)
+            ctx.set_source_rgba(0, 0, 0, 0)
+            ctx.paint()
+            ctx.set_operator(cairo.OPERATOR_OVER)
+            layout = PangoCairo.create_layout(ctx)
+            layout.set_font_description(Pango.FontDescription('Inter Bold 13.5px'))
+            layout.set_text(letter, -1)
+            ink, _ = layout.get_extents()
+            scale_p = float(Pango.SCALE)
+            ix, iy = ink.x / scale_p, ink.y / scale_p
+            iw, ih = ink.width / scale_p, ink.height / scale_p
+            ctx.set_source_rgb(*rgb)
+            ctx.move_to(16.0 - iw / 2.0 - ix, 16.0 - ih / 2.0 - iy)
+            PangoCairo.show_layout(ctx, layout)
+            surf.flush()
+            surfs.append(surf)
+        return surfs[0], surfs[1], 'monogram'
 
     def _build_icon_surface(self, app_id: str, app_name: str, size: int, scale: int, instance: str = '') -> cairo.ImageSurface:
         # 1. Installed desktop catalog icon (covers third-party, Chrome PWAs & installed LumenStep apps).
@@ -1089,6 +1427,8 @@ class WindowSwitcher:
         self.delay_source: int | None = None
         self.session_active = False
         self._current_monitor = None
+        self._sent_ssd_icons: dict[int, str] = {}
+        self._rendered_ssd_stems: set[str] = set()
 
         self.window = surface_factory('switcher', Layer.Layer.OVERLAY, [])
         Layer.set_exclusive_zone(self.window, -1)
@@ -1136,7 +1476,9 @@ class WindowSwitcher:
             self.reconnect_source = GLib.timeout_add(400, self._connect)
             return False
         self.sock = s
+        self._sent_ssd_icons.clear()
         self.send_command(f'tile_rtl {int(Gtk.Widget.get_default_direction() == Gtk.TextDirection.RTL)}')
+        self.request_windows()
         self.rx_buf = b''
         self.io_watch = GLib.io_add_watch(
             s.fileno(),
@@ -1218,6 +1560,101 @@ class WindowSwitcher:
     def request_windows(self) -> bool:
         return self.send_command('list_windows')
 
+    def _ssd_icon_dir(self) -> Path | None:
+        runtime = os.environ.get('XDG_RUNTIME_DIR')
+        if not runtime:
+            return None
+        path = Path(runtime) / 'lumen-ssd-icons'
+        try:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(path, 0o700)
+        except OSError:
+            return None
+        return path
+
+    @staticmethod
+    def _write_surface_atomic(surf: cairo.ImageSurface, dest: Path) -> bool:
+        tmp = dest.with_name(f'.{dest.name}.{os.getpid()}.tmp')
+        try:
+            surf.write_to_png(str(tmp))
+            os.replace(tmp, dest)
+            return True
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return False
+
+    def sync_ssd_icons(self, windows: list[dict] | None = None, *, force: bool = False) -> None:
+        """Pre-render light/dark SSD chip overlays for 3rd-party windows and notify labwc."""
+        if windows is None:
+            windows = self.live_windows
+        icon_dir = self._ssd_icon_dir()
+        if icon_dir is None:
+            return
+        live_ids = {int(w.get('id') or 0) for w in windows if isinstance(w, dict)}
+        for stale in list(self._sent_ssd_icons):
+            if stale not in live_ids:
+                del self._sent_ssd_icons[stale]
+
+        for w in windows:
+            if not isinstance(w, dict):
+                continue
+            wid = int(w.get('id') or 0)
+            if wid <= 0:
+                continue
+            app_id = str(w.get('app_id') or '')
+            if is_builtin_ssd_app(app_id):
+                continue
+            instance = str(w.get('instance') or '')
+            title = str(w.get('title') or '')
+            x_class = str(w.get('x_class') or '')
+            xid = int(w.get('xid') or 0)
+
+            if _extract_webapp_id(app_id) or _extract_webapp_id(instance):
+                base_stem = sanitize_ssd_icon_key(instance or app_id) or f'win-{wid}'
+            elif app_id:
+                base_stem = sanitize_ssd_icon_key(app_id) or f'win-{wid}'
+            else:
+                base_stem = f'win-{wid}'
+
+            stem = base_stem
+            if not force and wid in self._sent_ssd_icons:
+                prev_stem = self._sent_ssd_icons[wid]
+                if prev_stem == base_stem or prev_stem.startswith(f'{base_stem}-x'):
+                    stem = prev_stem
+
+            def _files_present(s: str) -> bool:
+                return all(
+                    (icon_dir / f'{s}-{mode}-{state}.png').is_file()
+                    for mode in ('light', 'dark')
+                    for state in ('active', 'inactive')
+                )
+
+            if force or stem not in self._rendered_ssd_stems or not _files_present(stem):
+                light_act, light_inact, tier = self.resolver.render_ssd_chip_surfaces(
+                    app_id, instance, title, x_class, xid, dark=False,
+                )
+                dark_act, dark_inact, _ = self.resolver.render_ssd_chip_surfaces(
+                    app_id, instance, title, x_class, xid, dark=True,
+                )
+                if tier == 'x11' and xid > 0:
+                    stem = sanitize_ssd_icon_key(f'{base_stem}-x{xid}') or f'win-{wid}'
+                ok = (
+                    self._write_surface_atomic(light_act, icon_dir / f'{stem}-light-active.png')
+                    and self._write_surface_atomic(light_inact, icon_dir / f'{stem}-light-inactive.png')
+                    and self._write_surface_atomic(dark_act, icon_dir / f'{stem}-dark-active.png')
+                    and self._write_surface_atomic(dark_inact, icon_dir / f'{stem}-dark-inactive.png')
+                )
+                if not ok:
+                    continue
+                self._rendered_ssd_stems.add(stem)
+
+            if force or self._sent_ssd_icons.get(wid) != stem:
+                if self.send_command(f'ssd_icon {wid} {stem}'):
+                    self._sent_ssd_icons[wid] = stem
+
     def _on_socket_event(self, _fd, condition) -> bool:
         if self.sock is None:
             return False
@@ -1260,6 +1697,7 @@ class WindowSwitcher:
             windows = msg.get('windows')
             if isinstance(windows, list):
                 self.live_windows = windows
+                self.sync_ssd_icons(windows)
                 for cb in list(self._window_listeners):
                     cb(list(windows))
         elif kind == 'show':

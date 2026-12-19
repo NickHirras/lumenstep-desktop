@@ -68,14 +68,17 @@ static inline BOOL LMMotionTick(LMMotion *motion) {
     return YES;
 }
 
-// A critically damped, normalized track. Keep velocity in track lengths per
-// second. Integrating from elapsed time avoids frame-rate dependent friction.
+// A damped harmonic oscillator, normalized by default. Velocity is in units
+// per second. Integrating analytically from elapsed time avoids frame-rate
+// dependent friction and preserves momentum across mid-flight reversals.
 typedef struct {
     double value, velocity, destination;
     NSTimeInterval updated, end;
+    LMSpringSpec spec;
+    double quantum;
 } LMSpring;
 
-static inline BOOL LMSpringAdvanceAtRate(LMSpring *spring, NSTimeInterval now, double rate) {
+static inline BOOL LMSpringAdvanceSpec(LMSpring *spring, NSTimeInterval now, LMSpringSpec spec) {
     if (!spring->end) return NO;
     if (now >= spring->end) {
         spring->value = spring->destination;
@@ -83,17 +86,75 @@ static inline BOOL LMSpringAdvanceAtRate(LMSpring *spring, NSTimeInterval now, d
         return NO;
     }
     double t = MAX(0, now - spring->updated);
-    double offset = spring->value - spring->destination;
-    double speed = spring->velocity + rate * offset;
-    double decay = exp(-rate * t);
-    spring->value = spring->destination + (offset + speed * t) * decay;
-    spring->velocity = (spring->velocity - rate * speed * t) * decay;
+    double omega = spec.omega > 0 ? spec.omega : LMSpringFrequency;
+    double zeta = spec.damping > 0 ? spec.damping : 1.0;
+    double y0 = spring->value - spring->destination;
+    double v0 = spring->velocity;
+    if (fabs(zeta - 1.0) < 1e-6) {
+        double speed = v0 + omega * y0;
+        double decay = exp(-omega * t);
+        spring->value = spring->destination + (y0 + speed * t) * decay;
+        spring->velocity = (v0 - omega * speed * t) * decay;
+    } else if (zeta < 1.0) {
+        double wd = omega * sqrt(1.0 - zeta * zeta);
+        double decay = exp(-zeta * omega * t);
+        double a = y0;
+        double b = (v0 + zeta * omega * y0) / wd;
+        double c = cos(wd * t), s = sin(wd * t);
+        spring->value = spring->destination + decay * (a * c + b * s);
+        spring->velocity = decay * (v0 * c - (zeta * omega * v0 + omega * omega * y0) / wd * s);
+    } else {
+        double gamma = omega * sqrt(zeta * zeta - 1.0);
+        double r1 = -omega * zeta + gamma;
+        double r2 = -omega * zeta - gamma;
+        double c1 = (v0 - r2 * y0) / (2.0 * gamma);
+        double c2 = (r1 * y0 - v0) / (2.0 * gamma);
+        double e1 = exp(r1 * t), e2 = exp(r2 * t);
+        spring->value = spring->destination + c1 * e1 + c2 * e2;
+        spring->velocity = c1 * r1 * e1 + c2 * r2 * e2;
+    }
     spring->updated = now;
+    double eps = spring->quantum > 0 ? spring->quantum : 0.001;
+    if (spring->spec.omega > 0 &&
+        fabs(spring->value - spring->destination) < eps &&
+        fabs(spring->velocity) < eps * MAX(10.0, omega)) {
+        spring->value = spring->destination;
+        spring->velocity = spring->end = 0;
+        return NO;
+    }
     return YES;
 }
 
+static inline BOOL LMSpringAdvanceAtRate(LMSpring *spring, NSTimeInterval now, double rate) {
+    return LMSpringAdvanceSpec(spring, now, (LMSpringSpec){rate, 1.0});
+}
+
 static inline BOOL LMSpringAdvance(LMSpring *spring, NSTimeInterval now) {
-    return LMSpringAdvanceAtRate(spring, now, LMSpringFrequency);
+    LMSpringSpec spec = spring->spec.omega > 0 ? spring->spec : (LMSpringSpec){LMSpringFrequency, 1.0};
+    return LMSpringAdvanceSpec(spring, now, spec);
+}
+
+static inline void LMSpringTargetSpec(LMSpring *spring, double destination,
+                                      NSTimeInterval now, LMSpringSpec spec, BOOL reduced) {
+    LMSpringAdvance(spring, now);
+    double q = spring->quantum;
+    if (reduced) {
+        *spring = (LMSpring){.value=destination, .destination=destination, .spec=spec, .quantum=q};
+    } else if (spring->destination != destination ||
+               (!spring->end && spring->value != destination) ||
+               spring->spec.omega != spec.omega || spring->spec.damping != spec.damping) {
+        spring->destination = destination;
+        spring->spec = spec;
+        spring->updated = now;
+        spring->end = now + 2.0;
+    }
+}
+
+static inline void LMSpringTargetSpatial(LMSpring *spring, double destination,
+                                         NSTimeInterval now, LMSpringSpec spec,
+                                         double quantum, BOOL reduced) {
+    spring->quantum = quantum;
+    LMSpringTargetSpec(spring, destination, now, spec, reduced);
 }
 
 static inline void LMSpringTarget(LMSpring *spring, double destination,
@@ -101,11 +162,15 @@ static inline void LMSpringTarget(LMSpring *spring, double destination,
     LMSpringAdvance(spring, now);
     if (reduced) {
         *spring = (LMSpring){.value=destination, .destination=destination};
-    } else if (spring->destination != destination) {
+    } else if (spring->destination != destination || (!spring->end && spring->value != destination)) {
         spring->destination = destination;
         spring->updated = now;
         spring->end = now + LMSpringSettleMs / 1000;
     }
+}
+
+static inline CGFloat LMInterpolateRadius(CGFloat resting, CGFloat active, double progress) {
+    return MAX(0, resting + (active - resting) * progress);
 }
 
 // Independent physical edges let the selection stretch into the new slot.
@@ -113,9 +178,8 @@ static inline void LMSpringTarget(LMSpring *spring, double destination,
 typedef struct { LMSpring left, right; BOOL forward; } LMMarkSpring;
 
 static inline BOOL LMMarkAdvance(LMMarkSpring *mark, NSTimeInterval now) {
-    BOOL forward = mark->forward;
-    BOOL moving = LMSpringAdvanceAtRate(&mark->left, now, forward ? LMSpringMarkTrail : LMSpringMarkLead);
-    moving |= LMSpringAdvanceAtRate(&mark->right, now, forward ? LMSpringMarkLead : LMSpringMarkTrail);
+    BOOL moving = LMSpringAdvance(&mark->left, now);
+    moving |= LMSpringAdvance(&mark->right, now);
     return moving;
 }
 
@@ -126,17 +190,12 @@ static inline void LMMarkEdges(LMMarkSpring *mark, double left, double right,
     // A scrubbed track has no active clock and may still be short of its
     // previous target. A live command to that target must restart it.
     if (!instant && left == mark->left.destination && right == mark->right.destination &&
-        (mark->left.end || (left == mark->left.value && right == mark->right.value))) return;
+        (mark->left.end || mark->right.end || (left == mark->left.value && right == mark->right.value))) return;
+    double q = (fabs(right - left) > 2.0 || fabs(left) > 2.0 || fabs(right) > 2.0) ? 0.25 : 0.001;
     mark->forward = left+right > mark->left.value+mark->right.value;
-    mark->left.destination = left;
-    mark->right.destination = right;
-    mark->left.updated = mark->right.updated = now;
-    mark->left.end = mark->right.end = instant ? 0 : now + LMMotionMode.milliseconds/1000;
-    if (instant) {
-        mark->left.value = left;
-        mark->right.value = right;
-        mark->left.velocity = mark->right.velocity = 0;
-    }
+    LMSpringSpec lead = {LMSpringMarkLead, 0.82}, trail = {LMSpringMarkTrail, 1.0};
+    LMSpringTargetSpatial(&mark->left, left, now, mark->forward ? trail : lead, q, instant);
+    LMSpringTargetSpatial(&mark->right, right, now, mark->forward ? lead : trail, q, instant);
 }
 
 static inline void LMMarkTarget(LMMarkSpring *mark, BOOL right, NSTimeInterval now, BOOL instant) {
@@ -187,8 +246,7 @@ static inline NSRect LMSegmentMarkRect(LMSegmentMark *mark, NSView *view,
 }
 
 typedef struct {
-    LMMotion wash, press;
-    LMSpring thumb;
+    LMSpring wash, press, thumb;
     NSTimeInterval requested;
     BOOL initialized;
 } LMControlMotion;
@@ -197,22 +255,28 @@ typedef struct {
 // accessibility action) still lights the actual control. Never send an action here.
 static inline void LMControlActivate(LMControlMotion *m, NSView *view) {
     if (LMReducedMotion()) return;
+    NSTimeInterval now = LMMotionNow();
     m->press.value = 1;
+    m->press.velocity = 0;
     m->wash.value = LMOpacityPressed;
-    LMMotionStart(&m->press, 0, LMMotionRelease, NO);
-    LMMotionStart(&m->wash, 0, LMMotionRelease, NO);
+    m->wash.velocity = 0;
+    m->initialized = YES;
+    LMSpringTargetSpec(&m->press, 0, now, LMSpringSpatialFast, NO);
+    LMSpringTargetSpec(&m->wash, 0, now, LMSpringEffectsFast, NO);
     [view setNeedsDisplay:YES];
 }
 
 // One-shot value feedback. Start after committing a result, never on redraw.
-typedef struct { LMMotion travel; NSTimeInterval requested; } LMValueMotion;
+typedef struct { LMSpring travel; NSTimeInterval requested; } LMValueMotion;
 static inline void LMValueChanged(LMValueMotion *m, NSView *view) {
+    NSTimeInterval now = LMMotionNow();
     m->travel.value = 1;
-    LMMotionStart(&m->travel, 0, LMMotionValue, LMReducedMotion());
+    m->travel.velocity = 0;
+    LMSpringTargetSpec(&m->travel, 0, now, LMSpringSpatialDefault, LMReducedMotion());
     [view setNeedsDisplay:YES];
 }
 static inline CGFloat LMValueOffset(LMValueMotion *m, NSView *view) {
-    if (LMMotionTick(&m->travel)) LMRequestFrame(view, &m->requested);
+    if (LMSpringAdvance(&m->travel, LMMotionNow())) LMRequestFrame(view, &m->requested);
     return round(LMSpace2 * m->travel.value);
 }
 
@@ -222,20 +286,20 @@ static inline void LMControlUpdate(LMControlMotion *m, id view, BOOL enabled,
                                    BOOL hover, BOOL pressed, BOOL on) {
     double wash = !enabled ? 0 : pressed ? LMOpacityPressed : hover ? LMOpacityHover : 0;
     double pressure = enabled && pressed;
-    double now = LMMotionNow();
+    NSTimeInterval now = LMMotionNow();
     BOOL changed = wash != m->wash.destination || pressure != m->press.destination
         || on != m->thumb.destination;
     if (changed || !m->initialized) {
         BOOL instant = !m->initialized || !enabled || LMReducedMotion();
-        if (wash != m->wash.destination)
-            LMMotionStart(&m->wash, wash, pressure ? LMMotionPress : LMMotionHover, instant);
-        if (pressure != m->press.destination)
-            LMMotionStart(&m->press, pressure, pressure ? LMMotionPress : LMMotionRelease, instant);
-        LMSpringTarget(&m->thumb, on, now, instant);
+        if (wash != m->wash.destination || !m->initialized)
+            LMSpringTargetSpec(&m->wash, wash, now, LMSpringEffectsFast, instant);
+        if (pressure != m->press.destination || !m->initialized)
+            LMSpringTargetSpec(&m->press, pressure, now, LMSpringSpatialFast, instant);
+        LMSpringTargetSpec(&m->thumb, on, now, LMSpringSpatialFast, instant);
         m->initialized = YES;
     }
-    BOOL active = LMMotionTick(&m->wash);
-    active |= LMMotionTick(&m->press);
+    BOOL active = LMSpringAdvance(&m->wash, now);
+    active |= LMSpringAdvance(&m->press, now);
     active |= LMSpringAdvance(&m->thumb, now);
     if (m->wash.value < 0) m->wash.value = 0;
     if (active) LMRequestFrame(view, &m->requested);

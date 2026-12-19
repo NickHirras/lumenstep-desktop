@@ -9,7 +9,7 @@
 @interface LMProgress : NSView {
     NSUInteger completedUnits, totalUnits;
     NSString *operationLabel;
-    LMSpring edge;
+    LMSpring edge, envelope;
     NSTimeInterval requested;
     BOOL working, wavy;
     CGFloat trackThickness;

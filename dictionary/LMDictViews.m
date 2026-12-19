@@ -289,7 +289,7 @@ static NSString *headword(id item) {
     NSRect left = layout.list, right = layout.detail;
     compact = NSIsEmptyRect(left) || NSIsEmptyRect(right);
     CGFloat x = strip ? gap : LMLayoutNavigationInitial;
-    CGFloat end = w-(strip ? gap : LMSpace10);
+    CGFloat end = w-(strip || !top ? gap : LMHeaderControlsInset()+gap);
     place(browse,compact ? NSMakeRect(x,y,MIN(104*scale,w/3),target) : NSZeroRect);
     if (compact) x = NSMaxX([browse frame])+gap;
     place(back,NSMakeRect(x,y,target,target)); x += target+gap;

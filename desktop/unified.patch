@@ -1,12 +1,13 @@
 --- a/meson.build
 +++ b/meson.build
-@@ -169,6 +169,11 @@
+@@ -169,6 +169,12 @@
    labwc_sources,
    include_directories: [labwc_inc],
    dependencies: labwc_deps,
 +  link_args: [
 +    '-Wl,--export-dynamic-symbol=lumen_unified_header',
 +    '-Wl,--export-dynamic-symbol=lumen_tiled_surface',
++    '-Wl,--export-dynamic-symbol=lumen_anim_corners',
 +    '-Wl,--export-dynamic-symbol=key_state_corresponding_press_event_was_bound',
 +  ],
    install: true,

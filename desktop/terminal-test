@@ -81,7 +81,7 @@ top = next(y for y in range(100, 250) if floating.getpixel((left+16, y)) == fill
 for x, step in ((left, 16), (left+979, -16)):
     for y in (top, top+659):
         assert floating.getpixel((x, y)) != floating.getpixel((x+step, y)), (x, y)
-    assert floating.getpixel((x, top+12)) == floating.getpixel((x+step, top+12)), x
+    assert floating.getpixel((x, top+12)) == fill, x
 for x, step in ((0, 16), (1599, -16)):
     assert maximized.getpixel((x, 36)) == maximized.getpixel((x+step, 36)), x
 PYTEST

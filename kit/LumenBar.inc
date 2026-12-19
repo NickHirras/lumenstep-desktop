@@ -77,7 +77,11 @@
     NSRect box = [self bounds];
     LMControlUpdate(&motion,self,[self isEnabled],hover,held || [[self cell] isHighlighted],marked);
     NSRect face = NSInsetRect(box,LMStrokeFocus,LMStrokeFocus);
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    CGFloat press = MAX(0, motion.press.value);
+    CGFloat baseRadius = marked ? LMRadiusControlSelected : LMRadiusControl;
+    CGFloat activeRadius = marked ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
     if (primary && [self isEnabled]) {
         [LMRawColor(palette.accentFill) set]; [path fill];
         [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] set]; [path fill];
@@ -97,8 +101,9 @@
             [LMRawColor(palette.accentText) setFill];
             [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(LMSpace2,NSMidY(box)-3,6,6)] fill];
         }
-        box.origin.x += LMSpace5;
-        box.size.width = MAX(0,NSWidth(box)-LMSpace6);
+        CGFloat lead = dirty ? LMSpace5 : LMSpace3;
+        box.origin.x += lead;
+        box.size.width = MAX(0,NSWidth(box)-lead-LMSpace1);
     }
     NSFont *font = marked ? LMFont([[self font] pointSize],YES) : [self font];
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,
@@ -106,7 +111,7 @@
     NSString *s = LMFit([self title],MAX(0,NSWidth(box)-LMSpace1),attrs);
     NSSize size = [s sizeWithAttributes:attrs];
     [s drawAtPoint:NSMakePoint(tab ? NSMinX(box) : round(NSMidX(box)-size.width/2),
-                               round(NSMidY(box)-size.height/2+motion.press.value)) withAttributes:attrs];
+                               round(NSMidY(box)-size.height/2)) withAttributes:attrs];
 }
 @end
 

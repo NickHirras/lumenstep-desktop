@@ -25,7 +25,8 @@
 - (void)drawRect:(NSRect)dirtyRect {
     LMControlUpdate(&motion,self,YES,hover,held || [[self cell] isHighlighted],marked);
     NSRect face = NSInsetRect([self bounds],LMStrokeFocus,LMStrokeFocus);
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    CGFloat radius = LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, MAX(0, motion.press.value));
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
     LMPalette p = LMPaletteCurrent();
     [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] set]; [path fill];
     if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
@@ -113,7 +114,9 @@
     [[NSBezierPath bezierPathWithRoundedRect:[self bounds] xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
     NSRect target = NSInsetRect([[self selectedButton] frame],LMStrokeFocus,LMStrokeFocus);
     NSRect r = LMSegmentMarkRect(&mark,self,[self bounds],target);
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:r xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
+    CGFloat stretch = NSWidth(target) > 0 ? MAX(0, (NSWidth(r) - NSWidth(target)) / NSWidth(target)) : 0;
+    CGFloat radius = LMInterpolateRadius(LMRadiusSelection, LMRadiusControlSelected, MIN(1.0, stretch * 2.5));
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius];
     [LMRawColor(p.controlBg) set]; [path fill];
     [LMRawColor(p.accentBorder) set]; [path setLineWidth:LMStrokeRule]; [path stroke];
 }

@@ -293,12 +293,16 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
         CGFloat inset = NSHeight(box) * LMSpringCompression * motion.press.value / 2;
         box = NSInsetRect(box, inset, inset);
     }
+    CGFloat press = MAX(0, motion.press.value);
     if (mode && motion.wash.value) {
+        CGFloat modeRadius = LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, press);
         [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+        [[NSBezierPath bezierPathWithRoundedRect:box xRadius:modeRadius yRadius:modeRadius] fill];
     }
-    CGFloat radius = key ? LMRadiusKey : LMRadiusControl;
-    if (key && (op || primary)) radius = NSHeight(box)/2;
+    CGFloat radius = key ? LMInterpolateRadius(LMRadiusKey, LMRadiusKeyPressed, press)
+                         : (selected ? LMInterpolateRadius(LMRadiusControlSelected, LMRadiusControl, press)
+                                     : LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, press));
+    if (key && (op || primary)) radius = LMInterpolateRadius(NSHeight(box)/2, LMRadiusKey, press);
     if (!mode && (!toolbar || primary || motion.wash.value || selected))
         paint(box, radius, bg, selected ? accent : p.border,
               key || primary || toolbar || (segment && !selected) ? 0 : LMStrokeRule);
@@ -530,7 +534,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
     [[self window] makeFirstResponder:self];
     if (canSplit) {
         if (!historyChange) {
-            historyChange = [[LMTransition alloc] initWithMotion:LMMotionReorder];
+            historyChange = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
             [historyChange setExpanded:historyEnabled animated:NO];
             [historyChange setLayoutDelegate:self];
         }

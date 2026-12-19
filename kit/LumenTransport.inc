@@ -74,11 +74,14 @@ static NSString *LMPlaybackClock(double seconds) {
     CGFloat y = round(NSMidY(b)), w = MAX(0,NSWidth(b)-LMSizeThumb);
     CGFloat x = [self maxValue]>0 ? round(w*[self doubleValue]/[self maxValue]) : 0;
     NSRect line = NSMakeRect(LMSizeThumb/2,y-LMSizeSliderTrack/2,w,LMSizeSliderTrack);
+    CGFloat tr = LMSizeSliderTrack/2.0;
     LMPalette p = LMPaletteCurrent();
-    [LMRawColor(p.track) set]; NSRectFill(line);
+    [LMRawColor(p.track) set];
+    [[NSBezierPath bezierPathWithRoundedRect:line xRadius:tr yRadius:tr] fill];
     if (![self isEnabled]) return;
     [LMRawColor(p.accentFill) set];
-    line.size.width = x; NSRectFill(line);
+    line.size.width = x;
+    if (x > 0) [[NSBezierPath bezierPathWithRoundedRect:line xRadius:tr yRadius:tr] fill];
     [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x,y-LMSizeThumb/2,LMSizeThumb,LMSizeThumb)] fill];
     if ([[self window] firstResponder]==self && [[self window] isKeyWindow]) {
         NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,1,1)
@@ -98,15 +101,27 @@ static NSString *LMPlaybackClock(double seconds) {
     NSRect b = [self bounds];
     BOOL mainButton = symbol==LMTransportPlay || symbol==LMTransportPause;
     NSColor *ink = [self isEnabled] ? LMColorInk() : LMRawColor(palette.disabledText);
+    CGFloat press = MAX(0, motion.press.value);
     if (mainButton && [self isEnabled]) {
-        [LMRawColor(motion.press.value>0 ? palette.accentPressed : palette.accentFill) set];
-        [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(b,LMSpace1,LMSpace1)] fill];
+        NSRect pillRect = NSInsetRect(b, LMSpace1, LMSpace1);
+        CGFloat inset = NSWidth(pillRect) * (LMSpringCompression * 0.5) * press;
+        pillRect = NSInsetRect(pillRect, inset, inset);
+        CGFloat radius = LMInterpolateRadius(NSWidth(pillRect)/2.0, LMRadiusControlSelected, press);
+        [LMRawColor(press>0 ? palette.accentPressed : palette.accentFill) set];
+        [[NSBezierPath bezierPathWithRoundedRect:pillRect xRadius:radius yRadius:radius] fill];
         ink = LMColorOnAccent();
     }
     [ink set];
-    CGFloat cx = round(NSMidX(b)), cy = round(NSMidY(b)+motion.press.value);
+    CGFloat cx = round(NSMidX(b)), cy = round(NSMidY(b));
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *tx = [NSAffineTransform transform];
+    [tx translateXBy:cx yBy:cy];
+    [tx scaleBy:1 - LMSpringCompression * press];
+    [tx translateXBy:-cx yBy:-cy];
+    [tx concat];
     if (symbol==LMTransportPause) {
         for (int i=-1;i<=1;i+=2) NSRectFill(NSMakeRect(cx+i*4-2,cy-7,4,14));
+        [NSGraphicsContext restoreGraphicsState];
         return;
     }
     CGFloat d = symbol==LMTransportPrevious ? -1 : 1;
@@ -116,6 +131,7 @@ static NSString *LMPlaybackClock(double seconds) {
     [path lineToPoint:NSMakePoint(cx+(mainButton?7:5)*d,cy)];
     [path lineToPoint:NSMakePoint(cx-5*d,cy+7)];
     [path closePath]; [path fill];
+    [NSGraphicsContext restoreGraphicsState];
 }
 @end
 

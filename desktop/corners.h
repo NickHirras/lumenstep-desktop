@@ -4,6 +4,7 @@
 // Both private compositors export these hooks. Keep stock labwc usable.
 extern bool lumen_tiled_surface(struct wlr_surface *) __attribute__((weak));
 extern bool lumen_unified_header(struct wlr_surface *) __attribute__((weak));
+extern int lumen_anim_corners(struct wlr_scene_node *, int *radius) __attribute__((weak));
 
 // Labwc supplies the rounded title bar for ordinary decorated clients.
 // Unified AppKit windows draw into the top corners themselves.
@@ -31,20 +32,47 @@ static int lumen_corners(struct wlr_scene_node *node, int width, int height) {
 	return x->role && !strcmp(x->role, "lumen-unified") ? 2 : 1;
 }
 
-// Clip with the state latched by the last buffer commit. The live window state
-// can change before the scene records damage, which would strand old pixels in
-// the corners of some swapchain buffers.
-static int lumen_latched_corners(struct wlr_scene_node *node, int width, int height) {
+// Clip with the state latched by the last buffer commit, unless a compositor
+// transition is animating the window's corners between 0 and 12 logical pixels.
+static int lumen_effective_corners(struct wlr_scene_node *node, int width, int height,
+		int *out_radius) {
 	if (node->type != WLR_SCENE_NODE_BUFFER || width < 48 || height < 48) {
+		*out_radius = 0;
 		return 0;
 	}
-	return wlr_scene_buffer_from_node(node)->lumen_ends;
+	if (lumen_anim_corners) {
+		int anim_r = 12;
+		int anim_ends = lumen_anim_corners(node, &anim_r);
+		if (anim_ends >= 0) {
+			if (anim_r > 12) {
+				anim_r = 12;
+			}
+			if (anim_ends == 0 || anim_r <= 0) {
+				*out_radius = 0;
+				return 0;
+			}
+			*out_radius = anim_r;
+			return anim_ends;
+		}
+	}
+	struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
+	if (!buf->lumen_ends) {
+		*out_radius = 0;
+		return 0;
+	}
+	*out_radius = buf->lumen_radius ? buf->lumen_radius : 12;
+	return buf->lumen_ends;
 }
+
+struct lumen_arc_row {
+	int start;
+	int alpha[4];
+};
 
 // Coverage of a 12px quarter circle, in eighths. Each row records the
 // first non-transparent pixel and the coverage of the transition pixels.
 // The remaining pixels are opaque. Reflect the rows for the other corners.
-static const struct { int start; int alpha[4]; } arc[] = {
+static const struct lumen_arc_row arc12[12] = {
 	{7, {1, 4, 6, 7}},
 	{5, {1, 5}},
 	{4, {3}},
@@ -59,17 +87,75 @@ static const struct { int start; int alpha[4]; } arc[] = {
 	{0, {0}},
 };
 
+static struct lumen_arc_row lumen_arc_table[13][12];
+static bool lumen_arc_ready;
+
+static const struct lumen_arc_row *lumen_arc_rows(int radius) {
+	if (!lumen_arc_ready) {
+		for (int i = 0; i < 12; ++i) {
+			lumen_arc_table[12][i] = arc12[i];
+		}
+		for (int r = 1; r <= 11; ++r) {
+			double rr = (double)r * (double)r;
+			for (int i = 0; i < r; ++i) {
+				int start = 0;
+				int k = 0;
+				bool seen = false;
+				for (int x = 0; x < r; ++x) {
+					int hits = 0;
+					for (int v = 0; v < 8; ++v) {
+						double dy = (double)r - ((double)i + ((double)v + 0.5) / 8.0);
+						for (int u = 0; u < 8; ++u) {
+							double dx = (double)r - ((double)x + ((double)u + 0.5) / 8.0);
+							if (dx * dx + dy * dy <= rr) {
+								++hits;
+							}
+						}
+					}
+					int cov = (hits + 4) / 8;
+					if (cov > 8) {
+						cov = 8;
+					}
+					if (cov == 0 && !seen) {
+						++start;
+					} else if (cov == 8) {
+						break;
+					} else if (cov > 0) {
+						seen = true;
+						if (k < 4) {
+							lumen_arc_table[r][i].alpha[k++] = cov;
+						}
+					}
+				}
+				lumen_arc_table[r][i].start = start;
+			}
+		}
+		lumen_arc_ready = true;
+	}
+	if (radius < 1) {
+		return NULL;
+	}
+	if (radius > 12) {
+		radius = 12;
+	}
+	return lumen_arc_table[radius];
+}
+
 static void lumen_clip(pixman_region32_t *region, const struct wlr_box *box,
-		int ends, bool opaque) {
-	if (!ends) {
+		int ends, int radius, bool opaque) {
+	if (!ends || radius <= 0) {
+		return;
+	}
+	const struct lumen_arc_row *rows = lumen_arc_rows(radius);
+	if (!rows) {
 		return;
 	}
 	pixman_region32_t cut;
 	pixman_region32_init(&cut);
-	for (int i = 0; i < 12; ++i) {
-		int inset = arc[i].start;
+	for (int i = 0; i < radius; ++i) {
+		int inset = rows[i].start;
 		// Keep the layers below every partially covered pixel visible.
-		for (int k = 0; opaque && k < 4 && arc[i].alpha[k]; ++k) {
+		for (int k = 0; opaque && k < 4 && rows[i].alpha[k]; ++k) {
 			++inset;
 		}
 		for (int end = 0; inset && end < ends; ++end) {
@@ -85,8 +171,12 @@ static void lumen_clip(pixman_region32_t *region, const struct wlr_box *box,
 // Batch edge pixels of equal coverage, respecting damage and occlusion.
 // The nested output is unrotated at 1x. Other modes keep region clipping.
 static void lumen_edges(struct wlr_render_pass *pass, struct wlr_render_texture_options opts,
-		pixman_region32_t *region, int ends) {
-	if (!ends) {
+		pixman_region32_t *region, int ends, int radius) {
+	if (!ends || radius <= 0) {
+		return;
+	}
+	const struct lumen_arc_row *rows = lumen_arc_rows(radius);
+	if (!rows) {
 		return;
 	}
 	struct wlr_box box = opts.dst_box;
@@ -95,11 +185,11 @@ static void lumen_edges(struct wlr_render_pass *pass, struct wlr_render_texture_
 		pixman_region32_init(&edge[i]);
 	}
 	for (int end = 0; end < ends; ++end) {
-		for (int i = 0; i < 12; ++i) {
+		for (int i = 0; i < radius; ++i) {
 			int y = box.y + (end ? i : box.height - 1 - i);
-			for (int k = 0; k < 4 && arc[i].alpha[k]; ++k) {
-				int x = arc[i].start + k;
-				pixman_region32_t *r = &edge[arc[i].alpha[k]];
+			for (int k = 0; k < 4 && rows[i].alpha[k]; ++k) {
+				int x = rows[i].start + k;
+				pixman_region32_t *r = &edge[rows[i].alpha[k]];
 				pixman_region32_union_rect(r, r, box.x + x, y, 1, 1);
 				pixman_region32_union_rect(r, r, box.x + box.width - x - 1, y, 1, 1);
 			}

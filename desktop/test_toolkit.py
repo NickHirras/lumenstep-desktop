@@ -50,7 +50,7 @@ class ToolkitTests(unittest.TestCase):
     def test_compositor_layout_and_glyphs(self):
         config = Path(__file__).parent / 'config'
         tree = ET.parse(config / 'rc.xml')
-        self.assertEqual(tree.findtext('theme/titlebar/layout'), 'iconify,max:close')
+        self.assertEqual(tree.findtext('theme/titlebar/layout'), 'menu:iconify,max,close')
         theme = dict(line.split(': ', 1) for line in (config / 'themerc').read_text().splitlines()
                      if line.startswith('window.'))
         for dimension in ('width', 'height'):
@@ -61,7 +61,7 @@ class ToolkitTests(unittest.TestCase):
             directory = Path(tmp) / 'labwc'
             with mock.patch.object(decorations, 'THEME', directory):
                 decorations.build()
-            for name in ('iconify', 'max', 'max_toggled', 'close'):
+            for name in ('menu', 'iconify', 'max', 'max_toggled', 'close'):
                 for state in ('active', 'inactive'):
                     asset = directory / f'{name}-{state}.png'
                     surface = decorations.cairo.ImageSurface.create_from_png(str(asset))
@@ -112,7 +112,10 @@ class ToolkitTests(unittest.TestCase):
                 'windowcontrols > button.close > image',
                 'windowcontrols > button.minimize > image',
                 'windowcontrols > button.maximize > image',
-                'min-width: 32px; min-height: 32px;',
+                'min-width: 31px; min-height: 30px;',
+                'min-width: 30px; min-height: 30px; margin: 1px 0 1px 12px; border-radius: 15px;',
+                'border-radius: 15px 4px 4px 15px;',
+                'border-radius: 4px 15px 15px 4px;',
                 'background-size: 20px 20px;',
                 '-gtk-scaled(url("assets/close.svg"), url("assets/close@2.svg"))',
                 '-gtk-scaled(url("assets/close-backdrop.svg"), url("assets/close-backdrop@2.svg"))',
@@ -150,7 +153,7 @@ class ToolkitTests(unittest.TestCase):
 
             self.assertEqual(interface_store['color-scheme'], 'prefer-dark')
             self.assertEqual(interface_store['gtk-theme'], 'LumenStep-dark-B')
-            self.assertEqual(wm_store['button-layout'], 'minimize,maximize:close')
+            self.assertEqual(wm_store['button-layout'], ':minimize,maximize,close')
             sync_mock.assert_called_once()
             for version in (3, 4):
                 theme_dir = Path(runtime) / 'lumen-config' / 'themes' / 'LumenStep-dark-B' / f'gtk-{version}.0'

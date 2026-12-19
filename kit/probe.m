@@ -587,7 +587,7 @@ static void layoutTransitions(void) {
     [group setExpanded:NO animated:YES];
     assert([bank isHidden] && NSEqualRects([work frame],closed) && ![group isRunning]);
     [group setExpanded:YES animated:YES];
-    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.3]];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.45]];
     assert(![group isRunning] && NSMinX([indicator frame]) == 100);
     [group seek:.5];
     NSRect mid = [work frame], mark = [indicator frame];
@@ -614,7 +614,7 @@ static void layoutTransitions(void) {
     assert(![bank hitTest:NSMakePoint(25,20)]);
     [group setExpanded:YES animated:YES];
     assert([group isRunning] && NSEqualRects(mid,[work frame]));
-    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.3]];
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.45]];
     assert(![group isRunning] && NSEqualRects([work frame],open));
     assert(NSMinX([bank bounds])==0 && ![bank isHidden]);
     assert(NSMinX([indicator frame])==100 && NSWidth([indicator frame])==100);
@@ -645,11 +645,11 @@ static void motionTests(void) {
     for (int frame=1; frame<=6; frame++) LMMarkAdvance(&mark,frame/120.);
     LMMarkAdvance(&single,.05);
     assert(fabs(mark.left.value-single.left.value)<1e-9 && fabs(mark.right.value-single.right.value)<1e-9);
-    assert(mark.left.value>.44 && mark.left.value<.45 && mark.right.value>.66 && mark.right.value<.68);
+    assert(mark.left.value>.44 && mark.left.value<.45 && mark.right.value>.74 && mark.right.value<.76);
     LMMarkTarget(&mark,NO,.05,NO);
     assert(fabs(mark.left.velocity-single.left.velocity)<1e-9 && fabs(mark.right.velocity-single.right.velocity)<1e-9);
     assert(LMMarkAdvance(&mark,.15) && mark.left.value<mark.right.value);
-    assert(!LMMarkAdvance(&mark,.28) && !mark.left.value && !mark.right.value);
+    assert(!LMMarkAdvance(&mark,.42) && !mark.left.value && !mark.right.value);
     LMMarkEdges(&mark,40,120,1,YES);
     LMMarkEdges(&mark,210,320,1,NO);
     assert(LMMarkAdvance(&mark,1.05));
@@ -670,6 +670,22 @@ static void motionTests(void) {
     assert(!LMSpringAdvance(&stepped, .24) && !stepped.value && !stepped.velocity);
     LMSpringTarget(&stepped, 1, .3, YES);
     assert(stepped.value==1 && !stepped.end && !stepped.velocity);
+    LMSpring expressive = {0};
+    LMSpringTargetSpec(&expressive, 1, 0, LMSpringSpatialFast, NO);
+    assert(LMSpringAdvance(&expressive, .125) && expressive.value > 1.0);
+    double midVel = expressive.velocity;
+    LMSpringTargetSpec(&expressive, 0, .125, LMSpringSpatialFast, NO);
+    assert(expressive.velocity == midVel);
+    assert(!LMSpringAdvance(&expressive, .8) && expressive.value == 0 && !expressive.velocity);
+    LMSpringTargetSpec(&expressive, 1, 1.0, LMSpringSpatialFast, YES);
+    assert(expressive.value == 1 && !expressive.end && !expressive.velocity);
+    assert(LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, 1.0) == 5 &&
+           LMInterpolateRadius(LMRadiusControlSelected, LMRadiusControl, 0.5) == 10 &&
+           LMInterpolateRadius(LMRadiusKey, LMRadiusKeyPressed, 0.5) == 13);
+    LMSpring px = {0};
+    LMSpringTargetSpatial(&px, 240, 0, LMSpringSpatialDefault, 0.25, NO);
+    assert(LMSpringAdvance(&px, 0.05) && px.value > 0 && px.value < 240);
+    assert(!LMSpringAdvance(&px, 0.32) && px.value == 240 && !px.end && !px.velocity);
     assert(LMMotionProgress(LMMotionSheet, 0) == 0);
     assert(LMMotionProgress(LMMotionSheet, .5) > .96);
     assert(LMMotionProgress(LMMotionRelease, .5) > 1);

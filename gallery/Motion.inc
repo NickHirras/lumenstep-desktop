@@ -30,20 +30,28 @@
 - (void)build;
 @end
 @implementation MotionPlot
-- (LMMotionSpec)spec {
+- (LMSpringSpec)springSpec {
     switch ([curve selectedSegment]) {
-        case 1: return LMMotionRelease;
-        case 2: return LMMotionReorder;
-        case 3: return LMMotionSheet;
-        case 4: return LMMotionMode;
-        default: return (LMMotionSpec){.milliseconds=LMSpringSettleMs};
+        case 1: return LMSpringEffectsFast;
+        case 2: return LMSpringSpatialDefault;
+        case 3: return LMSpringEffectsDefault;
+        case 4: return LMSpringSpatialSlow;
+        default: return LMSpringSpatialFast;
+    }
+}
+- (double)windowMs {
+    switch ([curve selectedSegment]) {
+        case 1: return 180;
+        case 2: return 300;
+        case 3: return 260;
+        case 4: return 420;
+        default: return 260;
     }
 }
 - (double)response:(double)fraction {
-    if ([curve selectedSegment]) return LMMotionProgress([self spec],fraction);
     LMSpring spring={0};
-    LMSpringTarget(&spring,1,0,NO);
-    LMSpringAdvance(&spring,fraction*LMSpringSettleMs/1000);
+    LMSpringTargetSpec(&spring,1.0,0,[self springSpec],NO);
+    LMSpringAdvance(&spring,fraction*[self windowMs]/1000.0);
     return spring.value;
 }
 - (void)dealloc {
@@ -72,8 +80,9 @@
 }
 - (void)replay:(id)sender {
     [self stop];
-    double ms=[self spec].milliseconds;
-    [duration setStringValue:[NSString stringWithFormat:@"%.0f ms",ms]];
+    LMSpringSpec spec=[self springSpec];
+    double ms=[self windowMs];
+    [duration setStringValue:[NSString stringWithFormat:@"ω %.0f · ζ %.2f",spec.omega,spec.damping]];
     start=LMMotionNow();
     seconds=LMReducedMotion()?0:ms*([slow state]?5:1)/1000;
     if (seconds) timer=[NSTimer scheduledTimerWithTimeInterval:1./60 target:self
@@ -97,7 +106,7 @@
     [slow setToolTip:@"Play at one fifth speed"];
     [slow setTarget:self]; [slow setAction:@selector(replay:)];
     label(self,@"Slow motion",0,0,120,LMTypeLabelSize,NO,ink);
-    duration=label(self,[NSString stringWithFormat:@"%.0f ms",LMSpringSettleMs],0,0,150,LMTypeTitleSize,YES,ink);
+    duration=label(self,[NSString stringWithFormat:@"ω %.0f · ζ %.2f",LMSpringSpatialFast.omega,LMSpringSpatialFast.damping],0,0,200,LMTypeTitleSize,YES,ink);
     play=button(self,@"Replay",NSZeroRect,self,@selector(replay:));
     [play setKeyEquivalent:@"\r"];
     scrubber=add(self,[NSSlider class],NSZeroRect);
@@ -123,7 +132,7 @@
     CGFloat controls=MIN(space,550);
     [curve setFrame:R(16,8,controls,36)];
     for (int i=0;i<5;i++) [curve setWidth:floor(controls/5) forSegment:i];
-    [duration setFrame:R(16,62,130,36)];
+    [duration setFrame:R(16,62,200,36)];
     [sample setFrame:R(w-136,66,120,28)];
     [marker setFrame:R(w-280,66,120,28)];
     [self presentSample];

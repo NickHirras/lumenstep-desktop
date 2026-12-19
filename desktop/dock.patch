@@ -61,12 +61,15 @@
  		 * We are not mixing the gamma state with
 --- a/src/layers.c
 +++ b/src/layers.c
-@@ -23,6 +23,117 @@
+@@ -23,6 +23,132 @@
  
  #define LAB_LAYERSHELL_VERSION 4
  
++#include <stdio.h>
++#include <strings.h>
 +#include <time.h>
 +#include <stdlib.h>
++#include <unistd.h>
 +#include <wlr/types/wlr_cursor.h>
 +#include "session-lock.h"
 +#include "view.h"
@@ -153,7 +156,19 @@
 +			}
 +		}
 +		const char *reduced = getenv("LUMEN_REDUCED_MOTION");
-+		if (reduced && *reduced && strcmp(reduced, "0")) {
++		bool reduce_motion = reduced && *reduced && strcmp(reduced, "0")
++			&& strcasecmp(reduced, "no") && strcasecmp(reduced, "false");
++		if (!reduce_motion) {
++			const char *run = getenv("XDG_RUNTIME_DIR");
++			if (run && *run) {
++				char path[512];
++				int n = snprintf(path, sizeof(path), "%s/lumen-reduced-motion", run);
++				if (n > 0 && n < (int)sizeof(path) && access(path, F_OK) == 0) {
++					reduce_motion = true;
++				}
++			}
++		}
++		if (reduce_motion) {
 +			layer->dock_progress = hide ? 1 : 0;
 +		}
 +		layer->dock_hiding = hide;
@@ -293,7 +308,7 @@
  }
  
  /*
-@@ -518,6 +680,8 @@
+@@ -518,5 +680,7 @@
  	}
  
  	popup->output_toplevel_sx_box = output_toplevel_sx_box;

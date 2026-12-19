@@ -493,7 +493,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     }
     [page setFrameSize:NSMakeSize(column, MAX(content, visible))];
     [panel setFrame:NSMakeRect(floor((NSWidth(bounds) - width) / 2),
-        round((motion.value - 1) * LMSpace4), width, height)];
+        MIN(0, round((travel.value - 1.0) * LMSpace5)), width, height)];
     if (compact && (focus == cancelButton || focus == confirmButton || (saveButton && focus == saveButton)))
         [page scrollRectToVisible:[(NSView *)focus frame]];
     [self setNeedsDisplay:YES];
@@ -521,9 +521,13 @@ static void LMAnnounce(NSView *view, NSString *text) {
 }
 
 - (void)advance:(NSTimer *)sender {
-    if (LMReducedMotion()) LMMotionStart(&motion, motion.destination, motion.spec, YES);
-    BOOL running = LMMotionTick(&motion);
-    [panel setFrameOrigin:NSMakePoint(NSMinX([panel frame]), round((motion.value - 1) * LMSpace4))];
+    NSTimeInterval now = LMMotionNow();
+    if (LMReducedMotion()) {
+        LMSpringTargetSpec(&travel, travel.destination, now, travel.spec, YES);
+        LMSpringTargetSpec(&scrim, scrim.destination, now, scrim.spec, YES);
+    }
+    BOOL running = LMSpringAdvance(&travel, now) | LMSpringAdvance(&scrim, now);
+    [panel setFrameOrigin:NSMakePoint(NSMinX([panel frame]), MIN(0, round((travel.value - 1.0) * LMSpace5)))];
     [self setNeedsDisplay:YES];
     if (!running) {
         if (dismissed) [self removeFromSuperview];
@@ -533,21 +537,29 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 - (void)animate:(BOOL)show {
     [self stopMotion];
-    LMMotionStart(&motion, show ? 1 : 0, show ? LMMotionSheet : LMMotionDismiss,
-        LMReducedMotion() || ![[self window] isVisible]);
-    if (!show && motion.duration) {
-        // GNUstep ignores view alpha. Fade a single cached image of the
-        // departing panel so no controls or callbacks stay interactive.
-        NSRect rect = [panel visibleRect];
-        NSBitmapImageRep *rep = NSIsEmptyRect(rect) ? nil : [panel bitmapImageRepForCachingDisplayInRect:rect];
-        if (rep) {
-            [panel cacheDisplayInRect:rect toBitmapImageRep:rep];
-            departure = [[NSImage alloc] initWithSize:rect.size];
-            [departure addRepresentation:rep];
-            [panel setHidden:YES];
+    NSTimeInterval now = LMMotionNow();
+    BOOL instant = LMReducedMotion() || ![[self window] isVisible];
+    if (show) {
+        LMSpringTargetSpec(&travel, 1.0, now, LMSpringSpatialDefault, instant);
+        LMSpringTargetSpec(&scrim, 1.0, now, LMSpringEffectsDefault, instant);
+    } else {
+        departFrom = MAX(0.01, scrim.value);
+        if (!instant && scrim.value > 0) {
+            // GNUstep ignores view alpha. Fade a single cached image of the
+            // departing panel so no controls or callbacks stay interactive.
+            NSRect rect = [panel visibleRect];
+            NSBitmapImageRep *rep = NSIsEmptyRect(rect) ? nil : [panel bitmapImageRepForCachingDisplayInRect:rect];
+            if (rep) {
+                [panel cacheDisplayInRect:rect toBitmapImageRep:rep];
+                departure = [[NSImage alloc] initWithSize:rect.size];
+                [departure addRepresentation:rep];
+                [panel setHidden:YES];
+            }
         }
+        LMSpringTargetSpec(&travel, 0.0, now, LMSpringEffectsFast, instant);
+        LMSpringTargetSpec(&scrim, 0.0, now, LMSpringEffectsFast, instant);
     }
-    if (motion.duration)
+    if (travel.end || scrim.end)
         timer = [NSTimer scheduledTimerWithTimeInterval:1./60 target:self
             selector:@selector(advance:) userInfo:nil repeats:YES];
     [self advance:nil];
@@ -566,7 +578,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
     for (NSView *view in [[[root subviews] copy] autorelease]) {
         if (![view isKindOfClass:self]) continue;
         LMReview *old = (LMReview *)view;
-        sheet->motion.value = old->motion.value;
+        sheet->travel.value = old->travel.value;
+        sheet->scrim.value = old->scrim.value;
         [old stopMotion];
         [old removeFromSuperview];
     }
@@ -661,14 +674,15 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (NSString *)accessibilityHelp { return [explanation stringValue]; }
 - (void)drawRect:(NSRect)dirty {
     CGFloat alpha = LMIsDark() ? LMOpacityScrimDark : LMOpacityScrimLight;
-    [[NSColor colorWithCalibratedWhite:0 alpha:motion.value * alpha] set];
+    CGFloat fade = MIN(1.0, MAX(0.0, scrim.value));
+    [[NSColor colorWithCalibratedWhite:0 alpha:fade * alpha] set];
     NSRectFillUsingOperation([self bounds], NSCompositeSourceOver);
     if (departure) {
         NSRect rect = [panel frame];
         rect.origin.y += NSHeight(rect) - [departure size].height;
         rect.size = [departure size];
         [departure drawInRect:rect fromRect:NSZeroRect operation:NSCompositeSourceOver
-            fraction:motion.value / motion.start respectFlipped:YES hints:nil];
+            fraction:MIN(1.0, MAX(0.0, scrim.value / MAX(0.01, departFrom))) respectFlipped:YES hints:nil];
     }
 }
 - (NSView *)hitTest:(NSPoint)point { return dismissed ? nil : [super hitTest:point]; }

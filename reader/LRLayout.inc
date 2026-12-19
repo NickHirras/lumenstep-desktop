@@ -57,7 +57,7 @@
     [sidebarScroll setHidden:navHidden || form]; [listScroll setHidden:listHidden || form];
     [articleScroll setHidden:detailHidden || form];
     [searchField setHidden:listHidden || form]; [filterMark setHidden:listHidden || form];
-    CGFloat right = w-(stacked ? gap : LMSizeTarget+3*gap);
+    CGFloat right = w-(stacked ? gap : (LMHeaderClass() ? LMHeaderControlsInset()+gap : gap));
     CGFloat y = (stacked ? LMSizeHeader : 0)+gap;
     CGFloat start = stacked ? gap : LMLayoutNavigationInitial;
     BOOL needBack = !form && listHidden && !readingMode;

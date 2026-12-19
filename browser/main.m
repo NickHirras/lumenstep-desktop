@@ -365,7 +365,7 @@ void pageState(int key, bool loading, bool canBack, bool canForward) {
     [back setFrame:NSMakeRect(x,y,size,size)]; x += size + LMSpace1;
     [forward setFrame:NSMakeRect(x,y,size,size)]; x += size + LMSpace1;
     [refresh setFrame:NSMakeRect(x,y,size,size)]; x += size + gap;
-    [location setFrame:NSMakeRect(x,y,w-x-(compact ? gap : LMSpace10),size)];
+    [location setFrame:NSMakeRect(x,y,w-x-(compact || !top ? gap : LMHeaderControlsInset()+gap),size)];
     y += size + gap;
     NSRect page = [sidebar layoutIn:NSMakeRect(0,y,w,h-y) minimumPage:LMLayoutDetailMin];
     [status setFrame:NSMakeRect(NSMinX(page)+gap,h-LMSpace6,NSWidth(page)-2*gap,LMSpace5)];

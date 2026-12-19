@@ -59,6 +59,9 @@ def header(data):
         duration, curve = value
         fields = ", ".join(map(str, [duration, *motions["curve"][curve]]))
         lines.append(f"static const LMMotionSpec LMMotion{title(name)} = {{{fields}}};")
+    lines.extend(["", "typedef struct { double omega, damping; } LMSpringSpec;"])
+    for name, (omega, damping) in data["springs"].items():
+        lines.append(f"static const LMSpringSpec LMSpring{title(name)} = {{{omega}, {damping}}};")
     lines.append("")
     return "\n".join(lines)
 

@@ -192,7 +192,7 @@ if os.getenv('LUMEN_NATIVE'):
     pixels = Image.open('/out/pair.png').convert('RGB')
     def underline(left):
         return sum(b-r > 100 for r, g, b in pixels.crop((left,75,left+30,82)).getdata())
-    assert underline(80) == underline(880) == 0
+    assert underline(16) == underline(80) == underline(880) == 0
     def chroma(x):
         r, g, b = pixels.getpixel((x,42))
         return b-r

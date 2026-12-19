@@ -8,6 +8,7 @@
     if ((self = [super initWithFrame:frame])) {
         working = wavy = YES;
         trackThickness = LMSizeProgressTrack;
+        envelope = (LMSpring){.value=1.0, .destination=1.0, .spec=LMSpringEffectsDefault};
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         [center addObserver:self selector:@selector(refreshTrack:)
                        name:LMAppearanceDidChangeNotification object:nil];
@@ -30,7 +31,11 @@
 }
 - (void)refreshTrack:(NSNotification *)note
 {
-    if (![self canMove]) LMSpringTarget(&edge,edge.destination,LMMotionNow(),YES);
+    if (![self canMove]) {
+        NSTimeInterval now = LMMotionNow();
+        LMSpringTargetSpec(&edge,edge.destination,now,LMSpringEffectsFast,YES);
+        LMSpringTargetSpec(&envelope,envelope.destination,now,LMSpringEffectsDefault,YES);
+    }
     [self setNeedsDisplay:YES];
 }
 - (void)viewWillMoveToWindow:(NSWindow *)window
@@ -45,7 +50,11 @@
 }
 - (void)setActive:(BOOL)active
 {
-    if (!active) LMSpringTarget(&edge,edge.destination,LMMotionNow(),YES);
+    if (!active) {
+        NSTimeInterval now = LMMotionNow();
+        LMSpringTargetSpec(&edge,edge.destination,now,LMSpringEffectsFast,YES);
+        LMSpringTargetSpec(&envelope,envelope.destination,now,LMSpringEffectsDefault,YES);
+    }
     [self setHidden:!active];
 }
 - (void)setThickness:(CGFloat)points
@@ -63,7 +72,7 @@
 {
     if (working == flag) return;
     working = flag;
-    if (!flag) LMSpringTarget(&edge,edge.destination,LMMotionNow(),YES);
+    if (!flag) LMSpringTargetSpec(&edge,edge.destination,LMMotionNow(),LMSpringEffectsFast,YES);
     [self setNeedsDisplay:YES];
 }
 - (void)setCompleted:(NSUInteger)completed total:(NSUInteger)total label:(NSString *)label
@@ -73,7 +82,7 @@
     // A revision, retry or new denominator must never show stale credit.
     BOOL instant = !working || !total || totalUnits != total || completed < completedUnits ||
         ![operationLabel isEqual:label] || ![self canMove];
-    LMSpringTarget(&edge,fraction,LMMotionNow(),instant);
+    LMSpringTargetSpec(&edge,fraction,LMMotionNow(),LMSpringEffectsFast,instant);
     completedUnits = completed;
     totalUnits = total;
     if (![operationLabel isEqual:label]) {
@@ -102,7 +111,7 @@
     if (width <= 0 || height <= 0) return;
     NSTimeInterval now = LMMotionNow();
     BOOL animate = [self canMove];
-    if (!animate) LMSpringTarget(&edge,edge.destination,now,YES);
+    if (!animate) LMSpringTargetSpec(&edge,edge.destination,now,LMSpringEffectsFast,YES);
     BOOL advancing = LMSpringAdvance(&edge,now);
     LMPalette palette = LMPaletteCurrent();
     CGFloat y = NSMidY(bounds), thickness = MIN(height,trackThickness);
@@ -120,9 +129,12 @@
     CGFloat start = end > 0 ? end + gap : 0;
     CGFloat reserve = totalUnits ? gap*2 + thickness : 0;
     CGFloat span = MIN(LMSizeProgressWave,width-start-reserve);
-    BOOL ripple = working && (!totalUnits || (wavy && completedUnits < totalUnits && height > thickness))
+    BOOL wantWave = working && wavy && (!totalUnits || completedUnits < totalUnits) && height > thickness;
+    LMSpringTargetSpec(&envelope, wantWave ? 1.0 : 0.0, now, LMSpringEffectsDefault, !animate);
+    BOOL envMoving = LMSpringAdvance(&envelope, now);
+    BOOL ripple = (working || envelope.value > 0.02) && (!totalUnits || (wavy && completedUnits < totalUnits && height > thickness))
         && span >= LMSpace4 && span > thickness;
-    CGFloat amplitude = wavy ? MIN(LMSpace1,(height-thickness)*.5) : 0;
+    CGFloat amplitude = wavy ? MIN(LMSpace1,(height-thickness)*.5) * MIN(1.0, MAX(0.0, envelope.value)) : 0;
     double phase = animate && ripple ? fmod(now*1000.0/LMTimeProgressCycle,1.) * 2*M_PI : 0;
     if (ripple && !totalUnits) {
         start = (width-span)*.5;
@@ -167,7 +179,7 @@
             thickness,thickness)] fill];
     }
     [NSGraphicsContext restoreGraphicsState];
-    if (animate && (advancing || ripple)) LMRequestFrame(self,&requested);
+    if (animate && (advancing || ripple || envMoving)) LMRequestFrame(self,&requested);
 }
 @end
 

@@ -86,7 +86,7 @@
 - (id)initWithOwner:(id<LMTabSidebarDelegate>)delegate {
     if ((self = [super initWithFrame:NSZeroRect])) {
         owner = delegate;
-        motion = [[LMTransition alloc] initWithMotion:LMMotionPopover];
+        motion = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
         [motion setLayoutDelegate:self];
         buttons = [NSMutableDictionary new]; closers = [NSMutableDictionary new];
         create = [self buttonIn:self action:@selector(create:)];

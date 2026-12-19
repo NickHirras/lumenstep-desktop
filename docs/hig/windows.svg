@@ -1,15 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
      viewBox="0 0 904 336" width="904" height="336" role="img" aria-labelledby="title desc">
   <title id="title">Window controls and the shared window list</title>
-  <desc id="desc">In both appearances, Minimize and Maximize sit on the left and Close alone on the right. The Window menu and dock expose the same three Mail windows. Revised proof is minimized.</desc>
+  <desc id="desc">In both appearances, a tonal monochrome app chip anchors the leading edge before the title, while Minimize and Maximize share a connected tonal capsule on the right, separated by a 12-unit safety gap from Close alone at the far corner. The Window menu and dock expose the same three Mail windows. Revised proof is minimized.</desc>
   <defs>
     <g id="min" fill="none" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round">
       <path d="M5 7 L10 12 L15 7 M4 16 H16"/>
     </g>
     <g id="row" fill="none" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round">
-      <use xlink:href="#min" x="14" y="14"/>
-      <path transform="translate(46 14)" d="M4 9 V4 H9 M11 16 H16 V11"/>
+      <use xlink:href="#min" x="402" y="14"/>
+      <path transform="translate(434 14)" d="M4 9 V4 H9 M11 16 H16 V11"/>
       <path transform="translate(478 14)" d="M5 5 L15 15 M15 5 L5 15"/>
+    </g>
+    <g id="capsule-left">
+      <path d="M411 9 H423 Q427 9 427 13 V35 Q427 39 423 39 H411 A15 15 0 0 1 396 24 A15 15 0 0 1 411 9 Z"/>
+    </g>
+    <g id="capsule-right">
+      <path d="M433 9 H445 A15 15 0 0 1 460 24 A15 15 0 0 1 445 39 H433 Q429 39 429 35 V13 Q429 9 433 9 Z"/>
     </g>
     <g id="header">
       <path d="M12 0 H500 Q512 0 512 12 V48 H0 V12 Q0 0 12 0"/>
@@ -23,30 +29,44 @@
         <use xlink:href="#header" fill="#E6EEFB"/>
         <path d="M0 48 H512 V56 H0Z" fill="#FFFFFF"/>
         <path d="M0 48 H512" stroke="#A1B9DF"/>
+        <rect x="11" y="11" width="26" height="26" rx="8" fill="#2847C7" fill-opacity="0.11"/>
+        <path transform="translate(12 12) scale(0.75)" d="M6 10h20v13H6z M6 10l10 8 10-8" fill="none" stroke="#2847C7" stroke-width="2.07" stroke-linecap="round" stroke-linejoin="round"/>
+        <use xlink:href="#capsule-left" fill="#202B43" fill-opacity="0.055"/>
+        <use xlink:href="#capsule-right" fill="#202B43" fill-opacity="0.055"/>
+        <rect x="466" y="18" width="1" height="12" fill="#A1B9DF" fill-opacity="0.75"/>
+        <circle cx="488" cy="24" r="15" fill="#202B43" fill-opacity="0.055"/>
         <use xlink:href="#row" stroke="#202B43"/>
-        <text x="80" y="29" font-weight="600">Inbox</text>
-        <rect x="324" y="8" width="100" height="32" rx="8" fill="#4263EB"/>
-        <text x="374" y="29" text-anchor="middle" font-weight="600" fill="#FFFFFF">Compose</text>
+        <text x="48" y="29" font-weight="600">Inbox</text>
+        <rect x="248" y="8" width="100" height="32" rx="8" fill="#4263EB"/>
+        <text x="298" y="29" text-anchor="middle" font-weight="600" fill="#FFFFFF">Compose</text>
       </g>
       <g stroke="#64738B" stroke-width="1" fill="none">
-        <path d="M8 125 V133 M8 129 H72 M40 125 V133 M72 125 V133 M472 125 V133 M472 129 H504 M504 125 V133"/>
+        <path d="M8 125 V133 M8 129 H40 M40 125 V133 M48 125 V133 M396 125 V133 M396 129 H460 M428 125 V133 M460 125 V133 M472 125 V133 M472 129 H504 M504 125 V133"/>
       </g>
       <g fill="#45526A" font-size="12">
-        <text x="8" y="151">2 × 32</text>
-        <text x="80" y="151">Drag the title to move</text>
+        <text x="24" y="151" text-anchor="middle">32</text>
+        <text x="48" y="151">48 · Title or tabs</text>
+        <text x="428" y="151" text-anchor="middle">2 × 32</text>
+        <text x="466" y="151" text-anchor="middle">12</text>
         <text x="504" y="151" text-anchor="end">32</text>
       </g>
       <g transform="translate(0 184)">
         <use xlink:href="#header" fill="#1F242E"/>
         <path d="M0 48 H512 V56 H0Z" fill="#171A21"/>
         <path d="M0 48 H512" stroke="#373F52"/>
+        <rect x="11" y="11" width="26" height="26" rx="8" fill="#E8EDF6" fill-opacity="0.06"/>
+        <path transform="translate(12 12) scale(0.75)" d="M6 10h20v13H6z M6 10l10 8 10-8" fill="none" stroke="#B8C5DB" stroke-width="2.07" stroke-linecap="round" stroke-linejoin="round"/>
+        <use xlink:href="#capsule-left" fill="#E8EDF6" fill-opacity="0.055"/>
+        <use xlink:href="#capsule-right" fill="#E8EDF6" fill-opacity="0.055"/>
+        <rect x="466" y="18" width="1" height="12" fill="#373F52" fill-opacity="0.5"/>
+        <circle cx="488" cy="24" r="15" fill="#E8EDF6" fill-opacity="0.055"/>
         <use xlink:href="#row" stroke="#B8C5DB"/>
-        <text x="80" y="29" fill="#B8C5DB" font-weight="600">Inbox</text>
-        <rect x="324" y="8" width="100" height="32" rx="8" fill="#4263EB"/>
-        <text x="374" y="29" text-anchor="middle" font-weight="600" fill="#FFFFFF">Compose</text>
+        <text x="48" y="29" fill="#B8C5DB" font-weight="600">Inbox</text>
+        <rect x="248" y="8" width="100" height="32" rx="8" fill="#4263EB"/>
+        <text x="298" y="29" text-anchor="middle" font-weight="600" fill="#FFFFFF">Compose</text>
       </g>
       <text y="269" fill="#45526A">Inactive window · Neutral header and softer ink.</text>
-      <text y="301" font-size="12" fill="#45526A">Default scale · 48 high · 8 outer inset · 20 glyph · 32 target</text>
+      <text y="301" font-size="12" fill="#45526A">Default scale · 48 high · 32 chip · 48 lead · 2 × 32 capsule · 12 gap · 32 Close</text>
     </g>
     <g transform="translate(584 0)">
       <text y="38" font-size="18" font-weight="600">Mail windows</text>

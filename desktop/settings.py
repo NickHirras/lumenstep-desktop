@@ -49,7 +49,7 @@ def setting_page(key):
         return PAGES['sound']
     if prefix in ('display', 'input', 'accounts', 'user', 'notifications', 'clipboard'):
         return PAGES[{'display': 'displays', 'user': 'users'}.get(prefix, prefix)]
-    if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme'):
+    if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
         return PAGES['appearance']
     if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
         return PAGES['typography']
@@ -938,6 +938,16 @@ class Settings:
                 self.reverse_edit(key == 'redo')
             elif before is not None:
                 self.edit(key, value, before)
+            elif key == 'motion':
+                flag = RUNTIME / 'lumen-reduced-motion'
+                reduced = bool(value)
+                if reduced:
+                    flag.write_text('1\n')
+                else:
+                    flag.unlink(missing_ok=True)
+                gtk_settings = Gtk.Settings.get_default()
+                if gtk_settings is not None:
+                    gtk_settings.set_property('gtk-enable-animations', not reduced)
             elif key == 'clipboard':
                 self.desktop.clipboard.set_enabled(value)
             elif key == 'clipboard.images':

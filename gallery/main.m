@@ -112,7 +112,7 @@ static void icon(int i,int x,int y,Role c) {
 @end
 
 @interface Library : Canvas {
-    LMMotion position;
+    LMSpring position;
     NSTimeInterval requested;
     BOOL hasSelection;
 }
@@ -120,7 +120,7 @@ static void icon(int i,int x,int y,Role c) {
 @end
 @implementation Library
 - (void)selectRow:(NSView *)row {
-    LMMotionStart(&position,NSMinY([row frame]),LMMotionReorder,
+    LMSpringTargetSpatial(&position, NSMinY([row frame]), LMMotionNow(), LMSpringSpatialDefault, 0.25,
         !hasSelection || LMReducedMotion() || [self isHiddenOrHasHiddenAncestor]);
     hasSelection=YES;
     [self setNeedsDisplay:YES];
@@ -131,7 +131,7 @@ static void icon(int i,int x,int y,Role c) {
     fill(R(width-1,0,1,NSHeight([self bounds])),0,line);
     fill(R(20,658,width-40,1),0,line);
     if (hasSelection) {
-        if (LMMotionTick(&position)) LMRequestFrame(self,&requested);
+        if (LMSpringAdvance(&position, LMMotionNow())) LMRequestFrame(self,&requested);
         if ([[self window] isKeyWindow])
             fill(R(6,position.value+6,LMStrokeFocus,LMSizeRow-12),1,accent);
     }

@@ -34,6 +34,7 @@ enum {
     LMSizeSwitchWidth = 36,
     LMSizeSwitchHeight = 20,
     LMSizeThumb = 16,
+    LMSizeThumbStretch = 4,
     LMSizeSliderTrack = 4,
     LMSizeProgressTrack = 4,
     LMSizeProgressHeight = 12,
@@ -73,7 +74,11 @@ enum {
     LMStrokeFocus = 2,
     LMStrokeFocusGap = 2,
     LMRadiusControl = 8,
+    LMRadiusControlPressed = 5,
+    LMRadiusControlSelected = 12,
     LMRadiusKey = 16,
+    LMRadiusKeyPressed = 10,
+    LMRadiusGroupInner = 4,
     LMRadiusSelection = 6,
     LMRadiusWindow = 12,
     LMRadiusOverlay = 12,
@@ -211,3 +216,10 @@ static const LMMotionSpec LMMotionSheet = {220, 0.16, 1, 0.3, 1};
 static const LMMotionSpec LMMotionCopyPulse = {250, 0.2, 0, 0, 1};
 static const LMMotionSpec LMMotionMinimize = {200, 0.4, 0, 0.2, 1};
 static const LMMotionSpec LMMotionDismiss = {120, 0.4, 0, 1, 1};
+
+typedef struct { double omega, damping; } LMSpringSpec;
+static const LMSpringSpec LMSpringSpatialFast = {38.0, 0.72};
+static const LMSpringSpec LMSpringSpatialDefault = {28.0, 0.78};
+static const LMSpringSpec LMSpringSpatialSlow = {24.0, 0.82};
+static const LMSpringSpec LMSpringEffectsFast = {48.0, 1.0};
+static const LMSpringSpec LMSpringEffectsDefault = {30.0, 1.0};

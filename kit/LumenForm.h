@@ -60,7 +60,8 @@
     CGFloat textScale;
     BOOL touch, rtl, confirmed, dismissed, choseSave, safeDefault;
     NSImage *departure;
-    LMMotion motion;
+    LMSpring travel, scrim;
+    CGFloat departFrom;
     NSTimer *timer;
 }
 // Pass nil for the confirmation verb to show a read-only preview. Done,

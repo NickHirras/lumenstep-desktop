@@ -4,10 +4,13 @@
   <theme>
     <name>LumenStep</name>
     <cornerRadius>12</cornerRadius>
-    <font><name>Inter</name><size>10</size><weight>bold</weight></font>
+    <font place="ActiveWindow"><name>Inter</name><size>11</size><weight>bold</weight></font>
+    <font place="InactiveWindow"><name>Inter</name><size>11</size><weight>bold</weight></font>
+    <font place="MenuHeader"><name>Inter</name><size>10</size><weight>bold</weight></font>
     <font place="MenuItem"><name>Inter</name><size>10</size><weight>normal</weight></font>
+    <font place="OSD"><name>Inter</name><size>11</size><weight>bold</weight></font>
     <dropShadows>yes</dropShadows>
-    <titlebar><layout>iconify,max:close</layout></titlebar>
+    <titlebar><layout>menu:iconify,max,close</layout></titlebar>
   </theme>
   <windowSwitcher show="yes" preview="no" outlines="no"/>
   <keyboard>

@@ -771,11 +771,19 @@ static inline Class LMHeaderClass(void) {
 - (NSMenu *)lumenDocumentMenu;
 @end
 
-// Keep an uninterrupted drag target between app controls and window Close.
+// Leading and trailing horizontal reservations in a 48-unit unified header.
+static inline CGFloat LMHeaderLeadingInset(void) {
+    return LMSizeHeaderInset + LMSizeTarget + LMSpace2; // 48: 8 + 32 [AppMenu] + 8 gap
+}
+static inline CGFloat LMHeaderControlsInset(void) {
+    return LMSizeHeaderInset + 3*LMSizeTarget + LMSpace3; // 116: 8 + 64 [Min|Max] + 12 gap + 32 [Close]
+}
+
+// Keep an uninterrupted drag target between app controls and window controls.
 // A strip that cannot fit at its intrinsic height/width uses its ordinary row.
 static inline NSRect LMHeaderStripFrame(CGFloat width, CGFloat height, CGFloat minimum, BOOL rtl) {
-    CGFloat leading = LMSizeHeaderInset + 2*LMSizeTarget + LMSpace2;
-    CGFloat trailing = LMSizeHeaderInset + LMSizeTarget + LMSizeDragMin;
+    CGFloat leading = LMHeaderLeadingInset();
+    CGFloat trailing = LMHeaderControlsInset() + LMSizeDragMin;
     CGFloat available = width - leading - trailing;
     if (height > LMSizeHeader || available < minimum) return NSZeroRect;
     return NSMakeRect(rtl ? trailing : leading, floor((LMSizeHeader-height)/2), available, height);

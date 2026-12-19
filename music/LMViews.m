@@ -413,15 +413,17 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
         label(@"Music",NSMakeRect(20,grid.origin.y+LMViewAllSongs*grid.stride.height+4,180,32),body,YES,p.mutedStrong);
         if ([items count]>LMViewPlaylist) label(@"Playlists",NSMakeRect(20,grid.origin.y+LMViewPlaylist*grid.stride.height+LMSpace9+4,180,32),body,YES,p.mutedStrong);
     } else if (![items count]) {
-        NSString *empty=c->viewingMarks?@"Choose Add Bookmark while listening to save a passage":
-            c->activeSection==LMViewBooks?@"Add a book to start listening":
-            c->activeSection==LMViewServices?@"No results · Try a different search":
-            c->activeSection==LMViewRadio?@"Find Stations to browse live radio":
-            c->activeSection==LMViewShows?(c->listen->show?@"Refresh to load episodes":@"Enter a show name or paste a feed URL"):
-            c->activeSection==LMViewDownloads?@"Downloaded episodes appear here":
-            home?@"Choose Podcasts or Radio to start listening":@"No songs here";
-        label([c->searchQuery length] && c->activeSection!=LMViewServices?@"No local matches · Esc to clear":empty,
-            NSInsetRect([self visibleRect],LMSpace4,0),body,NO,p.mutedStrong);
+        if (!c->worker) {
+            NSString *empty=c->viewingMarks?@"Choose Add Bookmark while listening to save a passage":
+                c->activeSection==LMViewBooks?@"Add a book to start listening":
+                c->activeSection==LMViewServices?@"No results · Try a different search":
+                c->activeSection==LMViewRadio?@"Find Stations to browse live radio":
+                c->activeSection==LMViewShows?(c->listen->show?@"Refresh to load episodes":@"Enter a show name or paste a feed URL"):
+                c->activeSection==LMViewDownloads?@"Downloaded episodes appear here":
+                home?@"Choose Podcasts or Radio to start listening":@"No songs here";
+            label([c->searchQuery length] && c->activeSection!=LMViewServices?@"No local matches · Esc to clear":empty,
+                NSInsetRect([self visibleRect],LMSpace4,0),body,NO,p.mutedStrong);
+        }
     }
     if (side && [c->engine currentTrack]) {
         CGFloat width=MIN(192,NSWidth([self bounds])-2*LMSpace4);
@@ -672,10 +674,10 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
         label(c->error?@"Paused":[c->engine activeDriverName],NSMakeRect(w-232,48,142,24),12,NO,p.mutedStrong);
         if ([c->engine isPlaying] && !LMReducedMotion() && [[self window] isKeyWindow]) {
             // A single peak meter follows the actual scaled PCM.
-            LMSpringTarget(&level,MIN(1,[c->engine peakLevel]*2.5),LMMotionNow(),NO);
+            LMSpringTargetSpec(&level,MIN(1,[c->engine peakLevel]*2.5),LMMotionNow(),LMSpringSpatialFast,NO);
             for (int i=0;i<12;i++) {
                 [LMRawColor(i<level.value*12?p.accentFill:p.track) set];
-                NSRectFill(NSMakeRect(w-80+i*5,56,3,8));
+                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(w-80+i*5,56,3,8) xRadius:1.5 yRadius:1.5] fill];
             }
             if (level.end) LMRequestFrame(self,&requested);
         }
@@ -880,6 +882,9 @@ static BOOL isBookPath(NSString *file) {
     status=[[[MusicStatus alloc] initWithFrame:NSZeroRect] autorelease];
     [status setEditable:NO]; [status setSelectable:NO]; [status setBezeled:NO]; [status setDrawsBackground:NO];
     [status setFont:LMFont(LMTypeLabelSize,NO)]; [surface addSubview:status];
+    stageProgress=[[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+    [stageProgress setWavy:YES]; [stageProgress setThickness:LMSizeProgressTrack];
+    [stageProgress setActive:NO]; [surface addSubview:stageProgress];
     bar=[[PlayerBar alloc] initWithOwner:self]; [surface addSubview:bar];
     if (LMHeaderClass()) [LMHeaderClass() attachTo:surface title:@"Listen" menuX:0];
     [window setDelegate:self];
@@ -975,18 +980,19 @@ static BOOL isBookPath(NSString *file) {
     LMPalette p=LMPaletteCurrent();
     BOOL strip=w<700;
     CGFloat y=strip?LMSizeHeader+8:8;
+    CGFloat trail=strip||!LMHeaderClass()?LMSpace2:LMHeaderControlsInset()+LMSpace2;
     BOOL online=activeSection<LMViewAllSongs;
     BOOL adding=newPlaylistBarVisible;
     place(browse,!adding&&w<700?NSMakeRect(8,y,76,32):NSZeroRect);
-    place(tags,!adding&&!online?NSMakeRect(w-(strip?68:124),y,60,32):NSZeroRect);
+    place(tags,!adding&&!online?NSMakeRect(w-(strip?68:trail+60),y,60,32):NSZeroRect);
     [tags configure:@"Track tags (Ctrl+I)" label:@"Tags" selected:inspectorVisible palette:p];
-    place(addFolder,!adding&&!online&&w>=860?NSMakeRect(w-356,y,104,32):NSZeroRect);
-    place(newButton,!adding&&!online&&w>=860?NSMakeRect(w-244,y,112,32):NSZeroRect);
-    CGFloat end=w-(strip?76:w>=860?364:132);
-    if (online) end=w-(strip?8:72);
+    place(addFolder,!adding&&!online&&w>=920?NSMakeRect(w-(trail+292),y,104,32):NSZeroRect);
+    place(newButton,!adding&&!online&&w>=920?NSMakeRect(w-(trail+180),y,112,32):NSZeroRect);
+    CGFloat end=w-(strip?76:w>=920?trail+300:trail+68);
+    if (online) end=w-(strip?8:trail);
     CGFloat start=strip?92:MAX(w<700?290:224,end-300);
     place(searchField,adding?NSZeroRect:NSMakeRect(start,y,end-start,32));
-    CGFloat last=w-(strip?8:64);
+    CGFloat last=w-(strip?8:trail);
     CGFloat fieldX=MAX(strip?8:210,last-440);
     place(newPlaylistField,adding?NSMakeRect(fieldX,y,last-fieldX-168,32):NSZeroRect);
     place(create,adding?NSMakeRect(last-160,y,76,32):NSZeroRect);
@@ -1041,6 +1047,7 @@ static BOOL isBookPath(NSString *file) {
         place(actions[i],x+width<=NSMaxX(r)-8?NSMakeRect(x,r.origin.y+76,width,32):NSZeroRect);
         x+=width+8;
     }
+    NSRect detailHeader = r;
     if (!NSIsEmptyRect(r)) {
         r.origin.y+=120; r.size.height-=120;
     }
@@ -1049,7 +1056,23 @@ static BOOL isBookPath(NSString *file) {
     if (![stageScroll isHidden]) [stageView fit:[stageScroll contentSize]];
     place(cancelJob,worker?NSMakeRect(w-96,bottom-32,88,32):NSZeroRect);
     [cancelJob setEnabled:!stopping];
-    [status setFrame:NSMakeRect(16,bottom-26,w-(worker?120:32),24)];
+    BOOL inlineBusy = worker && !NSIsEmptyRect(detailHeader) && ![stageScroll isHidden];
+    if (worker) {
+        [stageProgress setCompleted:0 total:0 label:taskTitle ?: @"Loading…"];
+        [stageProgress setWorking:YES];
+        [stageProgress setActive:YES];
+        if (inlineBusy) {
+            CGFloat px = detailHeader.origin.x + LMPageInset(detailHeader.size.width);
+            CGFloat pw = MIN(320, MAX(120, NSWidth(detailHeader) - 2*LMPageInset(detailHeader.size.width)));
+            [stageProgress setFrame:NSMakeRect(px, detailHeader.origin.y + 106, pw, LMSizeProgressHeight)];
+        } else {
+            CGFloat pw = MIN(160, MAX(0, w - 284));
+            [stageProgress setFrame:pw > 40 ? NSMakeRect(w-104-pw, bottom-22, pw, LMSizeProgressHeight) : NSZeroRect];
+        }
+    } else {
+        [stageProgress setActive:NO];
+    }
+    [status setFrame:NSMakeRect(16,bottom-26,MAX(0, w-(worker?(inlineBusy?120:284):32)),24)];
     if ([bar superview]==surface) [bar setFrame:NSMakeRect(0,bottom,w,h-bottom)];
     for (LMBarButton *v in [inspectorView subviews]) if ([v isKindOfClass:[LMBarButton class]])
         [v configure:[v command] label:[v title] selected:NO palette:p];

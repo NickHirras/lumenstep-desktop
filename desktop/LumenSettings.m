@@ -150,11 +150,30 @@ typedef struct {
     BOOL divider;
 } SidebarRow;
 // Small outline symbols share the sidebar label color in both appearances.
+// Callers pass palette-resolved RGB values, so paint directly without re-mapping.
+static void drawCategoryFill(NSRect r, NSColor *ink, CGFloat radius) {
+    if (NSIsEmptyRect(r)) return;
+    [ink setFill];
+    if (radius <= 0) NSRectFill(r);
+    else [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] fill];
+}
+
+static void drawCategoryLine(CGFloat x, CGFloat y, CGFloat x2, CGFloat y2, NSColor *ink, CGFloat width) {
+    NSBezierPath *line=[NSBezierPath bezierPath];
+    [line moveToPoint:NSMakePoint(x,y)];
+    [line lineToPoint:NSMakePoint(x2,y2)];
+    [line setLineWidth:width];
+    [line setLineCapStyle:NSRoundLineCapStyle];
+    [ink setStroke];
+    [line stroke];
+}
+
 static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform *offset=[NSAffineTransform transform];
     [offset translateXBy:x yBy:y]; [offset concat];
-    [LMColor(color) setStroke];
+    NSColor *ink=LMRawColor((unsigned int)color);
+    [ink setStroke];
     NSBezierPath *path=[NSBezierPath bezierPath];
     [path setLineWidth:1.6]; [path setLineCapStyle:NSRoundLineCapStyle];
     switch (page) {
@@ -163,7 +182,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
                 [path appendBezierPathWithArcWithCenter:NSMakePoint(10,16) radius:r startAngle:228 endAngle:312];
                 [path stroke]; [path removeAllPoints];
             }
-            LMFill(NSMakeRect(8.5,14.5,3,3),color,1.5);
+            drawCategoryFill(NSMakeRect(8.5,14.5,3,3),ink,1.5);
             break;
         case 1: {
             NSPoint points[]={{2,7},{6,7},{11,3},{11,17},{6,13},{2,13}};
@@ -176,33 +195,39 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [path appendBezierPathWithRoundedRect:NSMakeRect(3,8,14,10) xRadius:2 yRadius:2];
             [path moveToPoint:NSMakePoint(6,8)];
             [path curveToPoint:NSMakePoint(14,8) controlPoint1:NSMakePoint(6,0) controlPoint2:NSMakePoint(14,0)];
-            LMLine(10,12,10,14,color,1.6); break;
+            drawCategoryLine(10,12,10,14,ink,1.6); break;
         case 3:
             [path appendBezierPathWithRoundedRect:NSMakeRect(1,3,18,12) xRadius:2 yRadius:2];
-            LMLine(10,15,10,18,color,1.6); LMLine(6,18,14,18,color,1.6); break;
+            drawCategoryLine(10,15,10,18,ink,1.6); drawCategoryLine(6,18,14,18,ink,1.6); break;
         case 4:
             [path appendBezierPathWithOvalInRect:NSMakeRect(2,2,16,16)];
             [NSGraphicsContext saveGraphicsState]; [path addClip];
-            LMFill(NSMakeRect(2,2,8,16),color,0); [NSGraphicsContext restoreGraphicsState]; break;
-        case 5: LMLabel(@"Aa",0,1,21,15,YES,color); break;
+            drawCategoryFill(NSMakeRect(2,2,8,16),ink,0); [NSGraphicsContext restoreGraphicsState]; break;
+        case 5: {
+            NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(15,YES), NSFontAttributeName,
+                ink, NSForegroundColorAttributeName, nil];
+            [LMFit(@"Aa",21,attrs) drawInRect:NSMakeRect(0,1,21,21) withAttributes:attrs];
+            break;
+        }
         case 6:
             [path appendBezierPathWithRoundedRect:NSMakeRect(1,5,16,10) xRadius:2 yRadius:2];
-            LMLine(19,9,19,11,color,1.6); LMFill(NSMakeRect(4,8,8,4),color,1); break;
+            drawCategoryLine(19,9,19,11,ink,1.6); drawCategoryFill(NSMakeRect(4,8,8,4),ink,1); break;
         case 7:
             [path appendBezierPathWithRoundedRect:NSMakeRect(1,3,18,14) xRadius:2 yRadius:2];
-            LMLine(5,13,15,13,color,2.5); break;
+            drawCategoryLine(5,13,15,13,ink,2.5); break;
         case 8:
             for (int i=0;i<4;i++) [path appendBezierPathWithRoundedRect:NSMakeRect(2+9*(i%2),2+9*(i/2),7,7) xRadius:2 yRadius:2];
             break;
         case 13:
             [path appendBezierPathWithRoundedRect:NSMakeRect(3,3,14,16) xRadius:2 yRadius:2];
-            LMFill(NSMakeRect(6,1,8,5),color,2);
-            LMLine(6,10,14,10,color,1.6); LMLine(6,14,11,14,color,1.6); break;
+            drawCategoryFill(NSMakeRect(6,1,8,5),ink,2);
+            drawCategoryLine(6,10,14,10,ink,1.6); drawCategoryLine(6,14,11,14,ink,1.6); break;
         case 12:
             [path moveToPoint:NSMakePoint(3,14)];
             [path curveToPoint:NSMakePoint(10,3) controlPoint1:NSMakePoint(6,11) controlPoint2:NSMakePoint(2,3)];
             [path curveToPoint:NSMakePoint(17,14) controlPoint1:NSMakePoint(18,3) controlPoint2:NSMakePoint(14,11)];
-            [path closePath]; LMLine(9,17,11,17,color,2); break;
+            [path closePath]; drawCategoryLine(9,17,11,17,ink,2); break;
         case 11:
         case 9:
             [path appendBezierPathWithOvalInRect:NSMakeRect(6,2,8,8)];
@@ -211,64 +236,138 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             break;
         case 10:
             [path appendBezierPathWithRoundedRect:NSMakeRect(1,4,18,12) xRadius:2 yRadius:2];
-            for (int i=4;i<18;i+=4) LMLine(i,8,i,8.5,color,1.6);
-            LMLine(6,12,14,12,color,1.6); break;
+            for (int i=4;i<18;i+=4) drawCategoryLine(i,8,i,8.5,ink,1.6);
+            drawCategoryLine(6,12,14,12,ink,1.6); break;
     }
     [path stroke]; [NSGraphicsContext restoreGraphicsState];
 }
 
 @class SettingsView;
-@interface SettingsList : LMRowList
+@interface SettingsList : LMRowList {
+@public
+    NSInteger hoveredRow, pressedRow;
+    LMControlMotion rowMotion;
+    NSTrackingRectTag tracking;
+}
+- (void)releaseRowPress;
+- (void)drawRowBackground:(NSUInteger)i inRect:(NSRect)r selected:(BOOL)isSelected;
+- (CGFloat)iconScaleForRow:(NSUInteger)i;
 @end
 @interface SettingsOption : NSButton {
 @public
     NSString *swatch;
     int mode;
+    LMControlMotion motion;
+    NSTrackingRectTag tracking;
+    BOOL hovered, pressed;
 }
 @end
 @implementation SettingsOption
 - (BOOL)isFlipped { return YES; }
+- (void)dealloc {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    [super dealloc];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)win {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    hovered=NO;
+    [super viewWillMoveToWindow:win];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (tracking) [self removeTrackingRect:tracking];
+    NSPoint p=[self convertPoint:[[self window] mouseLocationOutsideOfEventStream] fromView:nil];
+    BOOL inside=[self window] && NSPointInRect(p,[self bounds]);
+    tracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:inside];
+}
+- (void)mouseEntered:(NSEvent *)event { hovered=YES; [self setNeedsDisplay:YES]; }
+- (void)mouseExited:(NSEvent *)event { hovered=NO; [self setNeedsDisplay:YES]; }
+- (void)mouseDown:(NSEvent *)event {
+    if (![self isEnabled]) return;
+    [[self window] makeFirstResponder:self];
+    pressed=YES; hovered=YES;
+    [self setNeedsDisplay:YES];
+    BOOL inside=YES;
+    while (YES) {
+        event=[[self window] nextEventMatchingMask:NSLeftMouseDraggedMask|NSLeftMouseUpMask|NSMouseExitedMask|NSMouseEnteredMask
+            untilDate:[NSDate distantFuture] inMode:NSEventTrackingRunLoopMode dequeue:YES];
+        if (!event) { inside=NO; break; }
+        NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
+        inside=NSPointInRect(p,[self bounds]);
+        if (pressed!=inside) { pressed=inside; hovered=inside; [self setNeedsDisplay:YES]; }
+        if ([event type]==NSLeftMouseUp) break;
+    }
+    pressed=NO;
+    [self setNeedsDisplay:YES];
+    if (inside) [self sendAction:[self action] to:[self target]];
+}
+- (void)performClick:(id)sender {
+    if ([self isEnabled]) LMControlActivate(&motion, self);
+    [super performClick:sender];
+}
+- (BOOL)accessibilityPerformPress {
+    if (![self isEnabled]) return NO;
+    LMControlActivate(&motion, self);
+    [self sendAction:[self action] to:[self target]];
+    return YES;
+}
 - (NSString *)accessibilityLabel {
     return [NSString stringWithFormat:@"%@%@",swatch ? [self toolTip] : [self title],[self state] ? @", selected" : @""];
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
+    LMControlUpdate(&motion,self,[self isEnabled],hovered,pressed,[self state]);
+    double press=MAX(0.0,motion.press.value);
+    double wash=MIN(LMOpacityPressed,MAX(0.0,motion.wash.value));
     NSRect b=[self bounds];
     BOOL selected=[self state], focus=[[self window] firstResponder]==self;
+    CGFloat restR=selected ? LMRadiusControlSelected : LMRadiusControl;
+    CGFloat pressR=selected ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat radius=LMInterpolateRadius(restR,pressR,press);
     NSRect box=NSInsetRect(b,2,2);
-    NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusControl yRadius:LMRadiusControl];
-    [LMRawColor(selected ? p.accentSoft : p.controlBg) setFill]; [path fill];
+    NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:box xRadius:radius yRadius:radius];
+    unsigned int baseHex=selected ? p.accentSoft : p.controlBg;
+    [LMRawColor(wash>0.001 ? LMMixHex(baseHex,p.ink,wash) : baseHex) setFill]; [path fill];
     [LMRawColor(selected ? p.accentText : p.border) setStroke];
     [path setLineWidth:selected ? LMStrokeFocus : LMStrokeRule]; [path stroke];
     if (focus) {
         [LMColorInk() setStroke];
-        NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,5,5) xRadius:LMRadiusSelection yRadius:LMRadiusSelection];
+        NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,5,5) xRadius:MAX(2,radius-2) yRadius:MAX(2,radius-2)];
         [ring setLineWidth:LMStrokeFocus]; [ring stroke];
     }
     if (swatch) {
+        CGFloat dotScale=MAX(0.84,1.0-0.09*press);
+        CGFloat dot=20.0*dotScale, ringD=24.0*dotScale;
         [LMRawColor(strtol([swatch UTF8String],NULL,16)) setFill];
-        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMidX(b)-10,NSMidY(b)-10,20,20)] fill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMidX(b)-dot/2,NSMidY(b)-dot/2,dot,dot)] fill];
         if (selected) {
             [LMColorInk() setStroke];
-            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMidX(b)-12,NSMidY(b)-12,24,24)] stroke];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMidX(b)-ringD/2,NSMidY(b)-ringD/2,ringD,ringD)] stroke];
         }
         return;
     }
     NSRect preview=NSInsetRect(b,LMSpace3,LMSpace3);
     preview.size.height=NSHeight(b)-[self font].pointSize-LMSpace7;
+    if (press>0.001) {
+        CGFloat s=MAX(0.92,1.0-0.03*press);
+        CGFloat pw=NSWidth(preview)*s, ph=NSHeight(preview)*s;
+        preview=NSMakeRect(NSMidX(preview)-pw/2,NSMidY(preview)-ph/2,pw,ph);
+    }
     [NSGraphicsContext saveGraphicsState];
     [[NSBezierPath bezierPathWithRoundedRect:preview xRadius:LMRadiusSelection yRadius:LMRadiusSelection] addClip];
     for (int i=0;i<2;i++) {
         BOOL night=mode==1 || (mode==2 && i);
         CGFloat w=ceil(NSWidth(preview)/2), x=NSMinX(preview)+i*w;
         [LMRawColor(LMMixHex(night ? LMPaletteDarkCanvas : LMPaletteLightCanvas,p.accentFill,.45)) setFill];
-        NSRectFill(NSMakeRect(x,LMSpace3,w,NSHeight(preview)));
+        NSRectFill(NSMakeRect(x,NSMinY(preview),w,NSHeight(preview)));
         [LMRawColor(night ? LMPaletteDarkCanvas : LMPaletteLightCanvas) setFill];
-        NSRectFill(NSMakeRect(x+(i ? 0 : w*.3),LMSpace5,w*.7,NSHeight(preview)));
+        NSRectFill(NSMakeRect(x+(i ? 0 : w*.3),NSMinY(preview)+LMSpace2,w*.7,NSHeight(preview)));
     }
     [NSGraphicsContext restoreGraphicsState];
+    NSRect titleArea=NSInsetRect(b,LMSpace3,LMSpace3);
+    titleArea.size.height=NSHeight(b)-[self font].pointSize-LMSpace7;
     NSString *label=selected ? [@"✓ " stringByAppendingString:[self title]] : [self title];
-    LMLabel(label,LMSpace3,NSMaxY(preview)+LMSpace1,NSWidth(preview),[self font].pointSize,selected,p.ink);
+    LMLabel(label,LMSpace3,NSMaxY(titleArea)+LMSpace1,NSWidth(titleArea),[self font].pointSize,selected,p.ink);
 }
 @end
 
@@ -286,10 +385,12 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 @interface WallpaperGrid : LMRowList {
     SettingsView *owner;
     NSMutableDictionary *tiles;
-    int columns, total, generation, cursor;
+    int columns, total, generation, cursor, hoveredTile;
     CGFloat tileWidth, rowHeight;
     BOOL waiting;
+    NSTrackingRectTag tracking;
 }
+- (NSRect)tile:(int)i;
 - (void)configure:(NSDictionary *)gallery owner:(SettingsView *)view;
 - (void)receive:(NSDictionary *)batch;
 - (void)fit;
@@ -366,7 +467,34 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 
 @implementation WallpaperGrid
 - (BOOL)isFlipped { return YES; }
-- (void)dealloc { [tiles release]; [super dealloc]; }
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) hoveredTile=-1;
+    return self;
+}
+- (void)dealloc {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    [tiles release]; [super dealloc];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)win {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    hoveredTile=-1;
+    [super viewWillMoveToWindow:win];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (tracking) [self removeTrackingRect:tracking];
+    tracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)mouseMoved:(NSEvent *)event {
+    if (!columns) return;
+    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
+    int i=floor(p.y/rowHeight)*columns+floor(p.x/(tileWidth+10));
+    int next=(i>=0 && i<total && NSPointInRect(p,[self tile:i])) ? i : -1;
+    if (next!=hoveredTile) { hoveredTile=next; [self setNeedsDisplay:YES]; }
+}
+- (void)mouseExited:(NSEvent *)event {
+    if (hoveredTile!=-1) { hoveredTile=-1; [self setNeedsDisplay:YES]; }
+}
 - (NSRect)tile:(int)i {
     return NSMakeRect(floor((i%columns)*(tileWidth+10)),(i/columns)*rowHeight,
                       floor(tileWidth),rowHeight-10);
@@ -471,18 +599,22 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         if (!NSIntersectsRect(cell,dirty)) continue;
         NSString *name=[item firstObject];
         BOOL selected=[name isEqual:[owner wallpaper]];
-        [(selected ? LMColorAccent() : LMColorSurfaceBg()) setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:cell xRadius:8 yRadius:8] fill];
+        BOOL hovered=!selected && hoveredTile==i;
+        LMPalette pal=LMPaletteCurrent();
+        CGFloat tileR=selected ? LMRadiusControlSelected : LMRadiusControl;
+        CGFloat imgR=MAX(4,tileR-3);
+        [LMRawColor(selected ? pal.accentFill : hovered ? LMMixHex(pal.controlBg,pal.ink,LMOpacityHover) : pal.controlBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:cell xRadius:tileR yRadius:tileR] fill];
         NSRect r=NSMakeRect(cell.origin.x+3,cell.origin.y+3,cell.size.width-6,cell.size.height-32);
         if ([item count]>1) {
             [NSGraphicsContext saveGraphicsState];
-            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:6 yRadius:6] addClip];
+            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:imgR yRadius:imgR] addClip];
             [(NSImage *)[item objectAtIndex:1] drawInRect:r fromRect:NSZeroRect operation:NSCompositeSourceOver
                 fraction:1 respectFlipped:YES hints:nil];
             [NSGraphicsContext restoreGraphicsState];
         } else {
-            [LMRawColor(LMPaletteCurrent().surfaceAltBg) setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:6 yRadius:6] fill];
+            [LMRawColor(pal.surfaceAltBg) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:imgR yRadius:imgR] fill];
         }
         if (cursor==i && [[self window] firstResponder]==self)
             LMCollectionDrawSelection(NSInsetRect(cell,4,4),NO,YES,LMPaletteCurrent());
@@ -688,19 +820,78 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 @end
 
 @implementation SettingsList
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) { hoveredRow=pressedRow=-1; }
+    return self;
+}
+- (void)dealloc {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    [super dealloc];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)win {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    hoveredRow=-1;
+    [super viewWillMoveToWindow:win];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (tracking) [self removeTrackingRect:tracking];
+    tracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (NSInteger)rowIndexAtPoint:(NSPoint)p {
+    for (NSUInteger i=0;i<[[self lumenAccessibilityItemIDs] count];i++)
+        if (NSPointInRect(p,[self rectForRow:i])) return (NSInteger)i;
+    return -1;
+}
+- (void)mouseMoved:(NSEvent *)event {
+    NSInteger next=[self rowIndexAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
+    if (next!=hoveredRow) { hoveredRow=next; [self setNeedsDisplay:YES]; }
+}
+- (void)mouseExited:(NSEvent *)event {
+    if (hoveredRow!=-1) { hoveredRow=-1; [self setNeedsDisplay:YES]; }
+}
+- (void)releaseRowPress {
+    pressedRow=-1;
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRowBackground:(NSUInteger)i inRect:(NSRect)r selected:(BOOL)isSelected {
+    LMPalette p=LMPaletteCurrent();
+    BOOL isHovered=(NSInteger)i==hoveredRow;
+    BOOL isPressed=(NSInteger)i==pressedRow;
+    double press=isPressed ? MAX(0.0,rowMotion.press.value) : 0.0;
+    if (!isSelected && (isHovered || isPressed)) {
+        double wash=isPressed ? MAX(LMOpacityHover,rowMotion.wash.value) : LMOpacityHover;
+        CGFloat radius=LMInterpolateRadius(LMRadiusSelection,LMRadiusControlPressed,press);
+        NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius];
+        [LMRawColor(LMMixHex(p.sidebarBg,p.ink,MIN(LMOpacityPressed,wash))) setFill];
+        [path fill];
+    }
+}
+- (CGFloat)iconScaleForRow:(NSUInteger)i {
+    if ((NSInteger)i!=pressedRow) return 1.0;
+    return MAX(0.90,1.0-0.06*MAX(0.0,rowMotion.press.value));
+}
 - (SettingsView *)owner { return (SettingsView *)[[self enclosingScrollView] superview]; }
 - (NSString *)accessibilityLabel { return @"Settings categories and results"; }
 - (NSRect)rectForRow:(NSUInteger)i { return [[self owner] rectForRow:i]; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i { return [[self owner] rowName:i]; }
 - (BOOL)selectRow:(NSUInteger)i { return [[self owner] select:i open:NO]; }
 - (BOOL)activateRow:(NSUInteger)i { return [[self owner] select:i open:YES]; }
-- (void)drawRect:(NSRect)dirty { [[self owner] drawPane:self]; }
+- (void)drawRect:(NSRect)dirty {
+    LMControlUpdate(&rowMotion,self,YES,hoveredRow!=-1,pressedRow!=-1,NO);
+    [[self owner] drawPane:self];
+}
 - (void)mouseDown:(NSEvent *)event {
-    NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
-    for (NSUInteger i=0;i<[[self lumenAccessibilityItemIDs] count];i++)
-        if (NSPointInRect(p,[self rectForRow:i])) {
-            [[self window] makeFirstResponder:self]; [self activateRow:i]; return;
-        }
+    NSInteger i=[self rowIndexAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
+    if (i>=0) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(releaseRowPress) object:nil];
+        pressedRow=i;
+        LMControlActivate(&rowMotion,self);
+        [self performSelector:@selector(releaseRowPress) withObject:nil afterDelay:0.08];
+        [[self window] makeFirstResponder:self];
+        [self activateRow:(NSUInteger)i];
+    }
 }
 @end
 // Keep the confirmation on the owning Wayland surface even during a modeset.
@@ -710,7 +901,8 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
     NSButton *revert, *keep;
     int seconds;
     CGFloat offset;
-    NSTimeInterval start;
+    LMSpring travel, scrim;
+    NSTimeInterval requested;
     BOOL resolved, keyboard, keepSelected;
 }
 - (void)present:(SettingsView *)view seconds:(int)value;
@@ -720,20 +912,24 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 @implementation DisplaySheet
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
-- (void)layoutButtons {
+- (void)dealloc {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    [super dealloc];
+}
+- (void)removeFromSuperview {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    [super removeFromSuperview];
+}
+- (void)positionButtons {
     CGFloat x=floor(NSMidX([self bounds]));
     [revert setFrame:NSMakeRect(x-138,91+offset,116,34)];
     [keep setFrame:NSMakeRect(x-12,91+offset,150,34)];
+}
+- (void)layoutButtons {
+    [self positionButtons];
     [self setNeedsDisplay:YES];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old { [self layoutButtons]; }
-- (void)slide {
-    if (![self superview]) return;
-    CGFloat t=LMReducedMotion() ? 0 : 1-LMMotionProgress(LMMotionSheet,(LMMotionNow()-start)*1000/LMMotionSheet.milliseconds);
-    offset=-148*t;
-    [self layoutButtons];
-    if (t>0) [self performSelector:@selector(slide) withObject:nil afterDelay:0.016];
-}
 - (void)present:(SettingsView *)view seconds:(int)value {
     owner=view; seconds=value;
     NSView *root=[[view window] contentView];
@@ -749,8 +945,14 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         [self addSubview:b];
     }
     [[self window] makeFirstResponder:self];
-    start=LMMotionNow();
-    [self slide];
+    NSTimeInterval now=LMMotionNow();
+    BOOL reduced=LMReducedMotion();
+    travel=(LMSpring){.value=-164,.destination=-164};
+    scrim=(LMSpring){.value=0,.destination=0};
+    LMSpringTargetSpatial(&travel,0,now,LMSpringSpatialDefault,0.25,reduced);
+    LMSpringTargetSpec(&scrim,1,now,LMSpringEffectsDefault,reduced);
+    offset=travel.value;
+    [self layoutButtons];
 }
 - (void)update:(int)value {
     if (seconds!=value) { seconds=value; [self setNeedsDisplay:YES]; }
@@ -774,18 +976,24 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
 - (void)scrollWheel:(NSEvent *)event {}
 - (void)mouseDown:(NSEvent *)event {}
 - (void)drawRect:(NSRect)dirty {
-    [[NSColor colorWithCalibratedWhite:0 alpha:0.24] setFill];
+    NSTimeInterval now=LMMotionNow();
+    BOOL moving=LMSpringAdvance(&travel,now);
+    moving|=LMSpringAdvance(&scrim,now);
+    if (offset!=travel.value) { offset=travel.value; [self positionButtons]; }
+    if (moving) LMRequestFrame(self,&requested);
+    LMPalette p=LMPaletteCurrent();
+    CGFloat alpha=(p.dark ? LMOpacityScrimDark : LMOpacityScrimLight)*MAX(0.0,MIN(1.0,scrim.value));
+    [[NSColor colorWithCalibratedWhite:0 alpha:alpha] setFill];
     NSRectFillUsingOperation([self bounds],NSCompositeSourceOver);
     CGFloat width=MIN(400,NSWidth([self bounds]));
     CGFloat x=floor((NSWidth([self bounds])-width)/2);
-    NSRect box=NSMakeRect(x,offset-16,width,162);
+    NSRect box=NSMakeRect(x,offset-24,width,170);
     [NSGraphicsContext saveGraphicsState];
     NSShadow *shadow=[[[NSShadow alloc] init] autorelease];
     [shadow setShadowOffset:NSMakeSize(0,-4)]; [shadow setShadowBlurRadius:12]; [shadow set];
     [LMColorSurfaceBg() setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:box xRadius:14 yRadius:14] fill];
+    [[NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusWindow yRadius:LMRadiusWindow] fill];
     [NSGraphicsContext restoreGraphicsState];
-    LMPalette p=LMPaletteCurrent();
     if (keyboard) {
         [LMColorAccent() setStroke];
         NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:
@@ -1333,15 +1541,24 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         return;
     }
     if ([key isEqual:@"motion"]) {
+        BOOL on=[(NSSwitch *)sender state]==NSOnState;
         NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
         [defaults synchronize];
         NSDictionary *old=[defaults persistentDomainForName:NSGlobalDomain] ?: [NSDictionary dictionary];
         NSMutableDictionary *global=[NSMutableDictionary dictionaryWithDictionary:old];
-        [global setObject:[NSNumber numberWithBool:[(NSSwitch *)sender state]==NSOnState] forKey:@"LumenReducedMotion"];
+        [global setObject:[NSNumber numberWithBool:on] forKey:@"LumenReducedMotion"];
         [defaults setPersistentDomain:global forName:NSGlobalDomain];
         if (![defaults synchronize]) {
             [defaults setPersistentDomain:old forName:NSGlobalDomain];
             appearanceError=@"Could not save Reduce motion. Check your home folder permissions.";
+        } else {
+            const char *run=getenv("LUMEN_RUN") ?: getenv("XDG_RUNTIME_DIR");
+            if (run && *run) {
+                NSString *flag=[[NSString stringWithUTF8String:run] stringByAppendingPathComponent:@"lumen-reduced-motion"];
+                if (on) [@"1\n" writeToFile:flag atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+                else [[NSFileManager defaultManager] removeItemAtPath:flag error:NULL];
+            }
+            [self send:@"motion" value:[NSNumber numberWithBool:on]];
         }
         [self render]; return;
     }
@@ -2102,9 +2319,29 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [LMColorBorder() setFill];
             NSRectFill(NSMakeRect(NSMinX(r)+LMSpace2,NSMinY(r)-LMSpace2,NSWidth(r)-LMSpace4,LMStrokeRule));
         }
-        [list drawSelectionForRow:i inRect:NSInsetRect(r,0,1)];
+        [list drawRowBackground:i inRect:NSInsetRect(r,0,1) selected:i==selected];
+    }
+    for (int i=0;i<visibleCount;i++) {
+        [list drawSelectionForRow:i inRect:NSInsetRect(visible[i].rect,0,1)];
+    }
+    for (int i=0;i<visibleCount;i++) {
+        SidebarRow row=visible[i];
+        NSRect r=row.rect;
         CGFloat x=NSMinX(r)+LMSpace2, y=NSMinY(r)+LMSpace2;
-        drawCategory(row.item->page,rtl ? NSMaxX(r)-LMSpace7 : x,NSMidY(r)-LMSizeIcon/2,selected==i ? p.accentText : p.muted);
+        CGFloat ix=rtl ? NSMaxX(r)-LMSpace7 : x, iy=NSMidY(r)-LMSizeIcon/2;
+        CGFloat iconScale=[list iconScaleForRow:i];
+        if (iconScale<0.999) {
+            [NSGraphicsContext saveGraphicsState];
+            NSAffineTransform *xf=[NSAffineTransform transform];
+            [xf translateXBy:ix+LMSizeIcon/2 yBy:iy+LMSizeIcon/2];
+            [xf scaleBy:iconScale];
+            [xf translateXBy:-(ix+LMSizeIcon/2) yBy:-(iy+LMSizeIcon/2)];
+            [xf concat];
+            drawCategory(row.item->page,ix,iy,selected==i ? p.accentText : p.muted);
+            [NSGraphicsContext restoreGraphicsState];
+        } else {
+            drawCategory(row.item->page,ix,iy,selected==i ? p.accentText : p.muted);
+        }
         if (!rtl) x+=LMSizeIcon+LMSpace2;
         CGFloat width=NSWidth(r)-LMSpace9-LMSpace1;
         LMLabel(row.destination ? row.destination->name : row.item->title,x,y,width,LMTypeLabelSize*scale,i==selected,p.ink);
@@ -2138,6 +2375,7 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
         styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
         backing:NSBackingStoreBuffered defer:NO];
     [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,300)];
+    [window setAcceptsMouseMovedEvents:YES];
     [window setTitle:@"System Settings"];
     SettingsView *settings=[[[SettingsView alloc] initWithFrame:r] autorelease];
     [window setContentView:settings]; [window setDelegate:settings];

@@ -7,7 +7,7 @@ from decorations import GLYPHS, ICON, STROKE, TARGET, color
 
 INTERFACE = 'org.gnome.desktop.interface'
 WM_PREFERENCES = 'org.gnome.desktop.wm.preferences'
-BUTTON_LAYOUT = 'minimize,maximize:close'
+BUTTON_LAYOUT = ':minimize,maximize,close'
 
 
 def replace(path, text):
@@ -52,14 +52,34 @@ def window_controls_css(dark, version):
                     'windowcontrols > button:not(.flat):not(.destructive-action):not(.titlebutton)')
         child = ' > image'
         rules = ['windowcontrols { border-spacing: 0; }']
+    ink = color('close', True, False, dark)
+    ink_backdrop = color('close', False, False, dark)
+    rest = '.08' if dark else '.055'
+    rest_backdrop = '.055' if dark else '.04'
     for kind in ('minimize', 'maximize', 'close'):
         def selectors(state='', image=False, prefix=''):
             return ', '.join(f'{prefix}{base}.{kind}{state}{child if image else ""}' for base in prefixes)
 
-        rules.append(f'''{selectors()}, {selectors(':backdrop')} {{
-  min-width: {TARGET}px; min-height: {TARGET}px; padding: 0; margin: 0;
-  border: none; border-radius: 8px;
-  background-color: transparent; background-image: none;
+        if kind == 'minimize':
+            geom = 'min-width: 31px; min-height: 30px; margin: 1px 1px 1px 0; border-radius: 15px 4px 4px 15px;'
+            active_rad = 'border-radius: 7px;'
+        elif kind == 'maximize':
+            geom = 'min-width: 31px; min-height: 30px; margin: 1px 0 1px 1px; border-radius: 4px 15px 15px 4px;'
+            active_rad = 'border-radius: 7px;'
+        else:
+            geom = 'min-width: 30px; min-height: 30px; margin: 1px 0 1px 12px; border-radius: 15px;'
+            active_rad = 'border-radius: 6px;'
+
+        rules.append(f'''{selectors()} {{
+  {geom} padding: 0;
+  border: none;
+  background-color: alpha({ink}, {rest}); background-image: none;
+  box-shadow: none; text-shadow: none; -gtk-icon-shadow: none;
+}}
+{selectors(':backdrop')} {{
+  {geom} padding: 0;
+  border: none;
+  background-color: alpha({ink_backdrop}, {rest_backdrop}); background-image: none;
   box-shadow: none; text-shadow: none; -gtk-icon-shadow: none;
 }}
 {selectors(image=True)} {{
@@ -72,9 +92,23 @@ def window_controls_css(dark, version):
   border: none; padding: 0; margin: 0; box-shadow: none; background-color: transparent;
 }}''')
         wash = color(kind, True, True, dark)
-        for state, fraction in ((':hover', '.06'), (':active', '.12')):
-            rules.append(f'''{selectors(state)}, {selectors(':backdrop'+state)} {{
-  background-color: alpha({wash}, {fraction});
+        if kind == 'close':
+            hover_alpha = '.18' if dark else '.14'
+            active_alpha = '.24' if dark else '.20'
+            rules.append(f'''{selectors(':hover')}, {selectors(':backdrop:hover')} {{
+  background-color: alpha({wash}, {hover_alpha}); border-radius: 10px;
+}}
+{selectors(':active')}, {selectors(':backdrop:active')} {{
+  background-color: alpha({wash}, {active_alpha}); {active_rad}
+}}''')
+        else:
+            hover_alpha = '.14' if dark else '.115'
+            active_alpha = '.21' if dark else '.17'
+            rules.append(f'''{selectors(':hover')}, {selectors(':backdrop:hover')} {{
+  background-color: alpha({wash}, {hover_alpha});
+}}
+{selectors(':active')}, {selectors(':backdrop:active')} {{
+  background-color: alpha({wash}, {active_alpha}); {active_rad}
 }}''')
         for prefix, glyph in [('', kind)] + ([('window.maximized ', 'restore')] if kind == 'maximize' else []):
             for state, variant in (('', ''), (':backdrop', '-backdrop'), (':hover', '-hover'),

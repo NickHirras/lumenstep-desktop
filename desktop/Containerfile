@@ -49,11 +49,11 @@ RUN patch -p1 < /tmp/appmenu.patch && patch -p1 < /tmp/keyboard-enter.patch && \
     ninja -C out -j 8 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
 FROM toolchain AS native
 WORKDIR /native
-COPY desktop/tile-geometry.h kit/LumenTokens.h include/
+COPY desktop/tile-geometry.h desktop/app-icons.h kit/LumenTokens.h include/
 COPY desktop/arrange.h src/
 COPY desktop/arrange.patch /tmp/
-COPY desktop/session-windows.h desktop/beside.h desktop/protocols/beside.xml src/
-COPY desktop/session-windows.patch desktop/beside.patch /tmp/
+COPY desktop/session-windows.h desktop/beside.h desktop/window-spring.h desktop/protocols/beside.xml src/
+COPY desktop/session-windows.patch desktop/beside.patch desktop/window-spring.patch /tmp/
 COPY desktop/input.patch desktop/unified.patch desktop/dock.patch desktop/windows.patch desktop/switcher.patch desktop/unresponsive.patch desktop/dock-windows.patch desktop/frames.patch /tmp/
 RUN apt-get update && apt-get install -y --no-install-recommends libudev-dev libxml2-dev libpango1.0-dev libpng-dev && \
     curl -fsSL https://deb.debian.org/debian/pool/main/l/labwc/labwc_0.8.3.orig.tar.gz -o labwc.tar.gz && \
@@ -61,7 +61,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libudev-dev lib
     tar xzf labwc.tar.gz --strip-components=1 && \
     patch -p1 < /tmp/input.patch && patch -p1 < /tmp/unified.patch && patch -p1 < /tmp/dock.patch && patch -p1 < /tmp/windows.patch && patch -p1 < /tmp/switcher.patch && patch -p1 < /tmp/unresponsive.patch && patch -p1 < /tmp/dock-windows.patch && patch -p1 < /tmp/frames.patch && patch -p1 < /tmp/session-windows.patch && \
     wayland-scanner server-header src/beside.xml src/beside-server.h && \
-    wayland-scanner private-code src/beside.xml src/beside-code.c && patch -p1 < /tmp/beside.patch && patch -p1 < /tmp/arrange.patch && \
+    wayland-scanner private-code src/beside.xml src/beside-code.c && patch -p1 < /tmp/beside.patch && patch -p1 < /tmp/arrange.patch && patch -p1 < /tmp/window-spring.patch && \
     meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
     ninja -C out -j 8 && \
     meson setup compat --prefix=/usr --wrap-mode=nofallback -Dxwayland=enabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
@@ -96,7 +96,7 @@ COPY --from=native /native/compat/labwc /opt/lumen/labwc-xwayland
 RUN apt-get update && apt-get install -y --no-install-recommends libpng-dev libjpeg-dev wl-clipboard gnupg curl ca-certificates dbus-bin dconf-gsettings-backend dconf-service gsettings-desktop-schemas xdg-desktop-portal xdg-desktop-portal-gtk
 COPY --from=localhost/lumen-wayland:latest /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle
 COPY --from=localhost/lumen-wayland:latest /usr/local/bin/gpbs /opt/lumen/gpbs
-COPY desktop/LumenHeader.m desktop/
+COPY desktop/LumenHeader.m desktop/app-icons.h desktop/
 RUN mkdir -p /opt/LumenHeader.bundle/Resources && \
     echo '{ NSExecutable = LumenHeader; NSPrincipalClass = LumenHeader; }' >/opt/LumenHeader.bundle/Resources/Info-gnustep.plist && \
     gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs) -lX11
@@ -153,7 +153,7 @@ RUN bash login/greeter/build && chmod -R a+rX /seed /mail-seed /opt /work /usr/i
 COPY docs/hig/tokens.json /opt/lumen/tokens.json
 COPY login/show-notifications /usr/lib/lumenstep/show-notifications
 COPY login/show-activity /usr/lib/lumenstep/show-activity
-RUN chmod 755 /usr/lib/lumenstep/show-notifications /usr/lib/lumenstep/show-activity
+RUN chmod 755 /usr/lib/lumenstep/show-notifications /usr/lib/lumenstep/show-activity && chmod 644 /opt/lumen/tokens.json
 
 # Build Mail after Poppler is available for the native reading pane.
 # Keep the final package index for the offline Store and its .deb drop test.

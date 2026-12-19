@@ -35,9 +35,9 @@ static void check(BOOL legacy, BOOL rtl) {
     assert(![[win firstResponder] isKindOfClass:[LMHeaderButton class]]);
     LumenHeader *bar = [[view subviews] objectAtIndex:0];
     assert(NSHeight([bar frame]) == (legacy ? 59 : LMSizeHeader));
-    NSButton *mini = (NSButton *)[bar hitTest:NSMakePoint(rtl ? 296 : 24, 24)];
-    NSButton *zoom = (NSButton *)[bar hitTest:NSMakePoint(rtl ? 264 : 56, 24)];
-    assert([bar hitTest:NSMakePoint(rtl ? 230 : 90, 24)] == bar);
+    NSButton *mini = (NSButton *)[bar hitTest:NSMakePoint(legacy ? 24 : rtl ? 100 : 220, 24)];
+    NSButton *zoom = (NSButton *)[bar hitTest:NSMakePoint(legacy ? 56 : rtl ? 68 : 252, 24)];
+    assert([bar hitTest:NSMakePoint(legacy ? 90 : rtl ? 140 : 180, 24)] == bar);
     LMHeaderCaption *title = [[bar subviews] objectAtIndex:0];
     assert([title isKindOfClass:[LMHeaderCaption class]] && ![title isSelectable]);
     NSButton *close = (NSButton *)[bar hitTest:NSMakePoint(legacy ? 162 : rtl ? 24 : 296, 24)];
@@ -45,8 +45,11 @@ static void check(BOOL legacy, BOOL rtl) {
     assert([[zoom title] isEqual:@"Maximize"] && ![zoom isEnabled]);
     assert([[close title] isEqual:@"Close"] && [close acceptsFirstMouse:nil]);
     assert([[title toolTip] isEqual:(legacy ? @"Files" : name)]);
-    assert([bar hitTest:NSMakePoint(rtl ? 90 : 230, 24)] == (legacy ? nil : bar));
+    assert([bar hitTest:NSMakePoint(legacy ? 230 : rtl ? 46 : 274, 24)] == (legacy ? nil : bar));
     if (!legacy) {
+        NSButton *appMenu = (NSButton *)[bar hitTest:NSMakePoint(rtl ? 296 : 24, 24)];
+        assert([appMenu isKindOfClass:[LMHeaderButton class]] && [appMenu isEnabled]);
+        assert(NSEqualRects([appMenu frame], NSMakeRect(rtl ? 280 : 8, 8, 32, 32)));
         assert(NSEqualRects([close frame], NSMakeRect(rtl ? 8 : 280, 8, 32, 32)));
         assert([fitTitle(name, 120, titleStyle(LMColorInk())) hasSuffix:@".rtf"]);
         [win setRepresentedFilename:@"/sample/Letter.rtf"];
@@ -56,18 +59,23 @@ static void check(BOOL legacy, BOOL rtl) {
         assert([[title accessibilityLabel] isEqual:@"Letter.rtf (Modified)"]);
         NSView *tabs = [[[NSView alloc] initWithFrame:NSZeroRect] autorelease];
         [view addSubview:tabs];
-        assert(LMLayoutHeaderStrip(view,tabs,YES,48,40,128) == 0);
-        assert([title isHidden] && NSEqualRects([tabs frame],NSMakeRect(rtl ? 88 : 80,4,152,40)));
-        assert([view hitTest:NSMakePoint(rtl ? 65 : 255,24)] == bar);
-        assert(LMLayoutHeaderStrip(view,tabs,YES,48,40,160) == 40);
+        assert(LMLayoutHeaderStrip(view,tabs,YES,48,40,96) == 0);
+        assert([title isHidden] && NSEqualRects([tabs frame],NSMakeRect(rtl ? 164 : 48,4,108,40)));
+        assert([view hitTest:NSMakePoint(rtl ? 140 : 180,24)] == bar);
+        assert(LMLayoutHeaderStrip(view,tabs,YES,48,40,128) == 40);
         assert(![title isHidden] && NSMinY([tabs frame]) == 48);
         assert([[title toolTip] isEqual:name]);
-        assert(LMLayoutHeaderStrip(view,tabs,YES,48,56,128) == 56);
-        assert(!LMLayoutHeaderStrip(view,tabs,NO,48,40,128) && [tabs isHidden]);
+        assert(LMLayoutHeaderStrip(view,tabs,YES,48,56,96) == 56);
+        assert(!LMLayoutHeaderStrip(view,tabs,NO,48,40,96) && [tabs isHidden]);
         assert([[title accessibilityLabel] isEqual:@"Letter.rtf (Modified)"]);
         [view setFrameSize:NSMakeSize(540, 240)];
+        assert(LMLayoutHeaderStrip(view,tabs,YES,48,40,128) == 0);
+        assert([title isHidden] && NSEqualRects([tabs frame],NSMakeRect(rtl ? 164 : 48,4,328,40)));
         assert(NSMinY([bar frame]) == 0 && NSWidth([bar frame]) == 540);
+        assert(NSMinX([appMenu frame]) == (rtl ? 500 : 8));
         assert(NSMinX([close frame]) == (rtl ? 8 : 500));
+        assert(NSMinX([zoom frame]) == (rtl ? 52 : 456));
+        assert(NSMinX([mini frame]) == (rtl ? 84 : 424));
     }
     assert([win makeFirstResponder:close]);
     [close performClick:nil];

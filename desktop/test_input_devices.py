@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 import xml.etree.ElementTree as ET
 from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from input_devices import Profile, set_dark
 
 
@@ -70,6 +73,22 @@ class InputTests(unittest.TestCase):
         self.assertEqual(ET.parse(path).findtext('theme/name'), 'LumenStep-Dark')
         set_dark(runtime, False)
         self.assertEqual(ET.parse(path).findtext('theme/name'), 'LumenStep')
+
+    @patch('input_devices.reload_compositor')
+    def test_dark_reload_preserves_window_title_fonts(self, reload):
+        runtime = self.home / 'first'
+        path = self.profile.config / 'rc.xml'
+        for dark in (True, False):
+            set_dark(runtime, dark)
+            tree = ET.parse(path)
+            fonts = tree.findall('theme/font')
+            self.assertTrue(fonts)
+            self.assertTrue(all(font.get('place') for font in fonts))
+            for place in ('ActiveWindow', 'InactiveWindow'):
+                font = tree.find(f'theme/font[@place="{place}"]')
+                self.assertIsNotNone(font, place)
+                self.assertEqual(font.findtext('size'), '11')
+                self.assertEqual(font.findtext('weight'), 'bold')
 
     def test_invalid(self):
         for key,value in [('layout', -1), ('layout','us\nBAD=1'), ('mouse.speed',101),

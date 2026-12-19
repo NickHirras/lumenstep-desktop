@@ -24,14 +24,17 @@
 @interface LMTransition : NSObject {
     NSMutableArray *tracks;
     LMMotionSpec spec;
+    LMSpringSpec springSpec;
+    LMSpring spring;
     NSTimer *clock;
     double fraction;
     NSTimeInterval updated;
-    BOOL expanded, presented, hasMark;
+    BOOL expanded, presented, hasMark, useSpring;
     LMMarkSpring mark;
     id<LMTransitionLayout> layoutDelegate;
 }
 - (id)initWithMotion:(LMMotionSpec)motion;
+- (id)initWithSpring:(LMSpringSpec)springSpec;
 // Non-owning. Clear before tearing down the owner.
 - (void)setLayoutDelegate:(id<LMTransitionLayout>)owner;
 - (void)move:(NSView *)view from:(NSRect)closed to:(NSRect)open;

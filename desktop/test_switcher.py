@@ -274,6 +274,131 @@ class TestSwitcherHelpers(unittest.TestCase):
             self.assertAlmostEqual(cy, expected_cy - 0.5, delta=1.0, msg=f'tile {idx} misaligned: {centers}')
         self.assertLessEqual(max(centers) - min(centers), 1.0)
 
+    def test_builtin_ssd_filter_and_key_sanitizer(self):
+        for builtin in ('LumenSettings', 'GWorkspace', 'LumenEditor', 'org.lumenstep.calculator'):
+            self.assertTrue(switcher.is_builtin_ssd_app(builtin), builtin)
+        for thirdparty in ('firefox', 'Google-chrome', 'featherpad', 'org.xfce.mousepad', 'com.obsproject.Studio'):
+            self.assertFalse(switcher.is_builtin_ssd_app(thirdparty), thirdparty)
+
+        self.assertEqual(switcher.sanitize_ssd_icon_key('org.xfce.mousepad'), 'org.xfce.mousepad')
+        self.assertEqual(switcher.sanitize_ssd_icon_key('..Bad/Key Name!'), 'bad_key_name_')
+        self.assertEqual(len(switcher.sanitize_ssd_icon_key('A' * 120)), 96)
+
+    def test_ssd_chip_tiers_symbolic_supplied_x11_and_monogram(self):
+        import tempfile
+        from array import array
+
+        def avg_alpha_and_chroma(surf: cairo.ImageSurface):
+            raw = array('I')
+            raw.frombytes(bytes(surf.get_data()))
+            a_sum = 0
+            c_sum = 0
+            n = 0
+            rgb_sum = [0.0, 0.0, 0.0]
+            for px in raw:
+                a = (px >> 24) & 0xFF
+                if a < 16:
+                    continue
+                r = ((px >> 16) & 0xFF) * 255.0 / a
+                g = ((px >> 8) & 0xFF) * 255.0 / a
+                b = (px & 0xFF) * 255.0 / a
+                a_sum += a
+                c_sum += max(r, g, b) - min(r, g, b)
+                rgb_sum[0] += r
+                rgb_sum[1] += g
+                rgb_sum[2] += b
+                n += 1
+            if n == 0:
+                return 0.0, 0.0, (0.0, 0.0, 0.0)
+            return a_sum / n, c_sum / n, tuple(v / n for v in rgb_sum)
+
+        def corner_alpha(surf: cairo.ImageSurface) -> int:
+            raw = array('I')
+            raw.frombytes(bytes(surf.get_data()))
+            w, h = surf.get_width(), surf.get_height()
+            return max((raw[idx] >> 24) & 0xFF for idx in (0, w - 1, (h - 1) * w, h * w - 1))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sym_dir = root / 'hicolor' / 'scalable' / 'apps'
+            png_dir = root / 'hicolor' / '48x48' / 'apps'
+            sym_dir.mkdir(parents=True)
+            png_dir.mkdir(parents=True)
+            (root / 'hicolor' / 'index.theme').write_text(
+                '[Icon Theme]\nName=Hicolor\nDirectories=scalable/apps,48x48/apps\n\n'
+                '[scalable/apps]\nSize=16\nContext=Applications\nType=Scalable\nMinSize=8\nMaxSize=256\n\n'
+                '[48x48/apps]\nSize=48\nContext=Applications\nType=Fixed\n'
+            )
+            (sym_dir / 'obs-test-symbolic.svg').write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">'
+                '<circle cx="8" cy="8" r="6" fill="#2e3436"/></svg>'
+            )
+            color_src = cairo.ImageSurface(cairo.FORMAT_ARGB32, 48, 48)
+            cctx = cairo.Context(color_src)
+            cctx.set_source_rgb(0.95, 0.25, 0.12)
+            cctx.paint()
+            color_src.write_to_png(str(png_dir / 'color-studio.png'))
+
+            resolver = switcher.AppResolver()
+            theme = resolver._get_icon_theme()
+            theme.append_search_path(str(root))
+
+            # Tier 1: symbolic SVG tinted to light and dark chip inks.
+            la, li, tier_l = resolver.render_ssd_chip_surfaces('obs-test', dark=False)
+            da, di, tier_d = resolver.render_ssd_chip_surfaces('obs-test', dark=True)
+            self.assertEqual(tier_l, 'symbolic')
+            self.assertEqual(tier_d, 'symbolic')
+            self.assertEqual((la.get_width(), la.get_height()), (64, 64))
+            self.assertEqual(corner_alpha(la), 0)
+            _, _, l_act_rgb = avg_alpha_and_chroma(la)
+            _, _, l_ina_rgb = avg_alpha_and_chroma(li)
+            _, _, d_act_rgb = avg_alpha_and_chroma(da)
+            # Active light (#2847C7) is strongly blue; inactive light (#45526A) is calmer slate.
+            self.assertGreater(l_act_rgb[2] - l_act_rgb[0], 100.0)
+            self.assertLess(l_ina_rgb[2] - l_ina_rgb[0], 60.0)
+            # Active dark (#B5C5FF) is brighter periwinkle than light active.
+            self.assertGreater(sum(d_act_rgb), sum(l_act_rgb) + 200.0)
+
+            # Tier 2: supplied full-color icon inset at 18x18 (14..50 physical) and muted when inactive.
+            sa, si, tier_s = resolver.render_ssd_chip_surfaces('color-studio', dark=False)
+            self.assertEqual(tier_s, 'supplied')
+            self.assertEqual((sa.get_width(), sa.get_height()), (64, 64))
+            self.assertEqual(corner_alpha(sa), 0)
+            # Margin outside 18x18 inset (e.g. x=6, y=32 physical) stays transparent.
+            sraw = array('I')
+            sraw.frombytes(bytes(sa.get_data()))
+            self.assertEqual((sraw[32 * 64 + 6] >> 24) & 0xFF, 0)
+            act_a, act_c, _ = avg_alpha_and_chroma(sa)
+            ina_a, ina_c, _ = avg_alpha_and_chroma(si)
+            self.assertGreater(act_c, 150.0)
+            self.assertLess(ina_c, act_c * 0.55)
+            self.assertLess(ina_a, act_a * 0.90)
+
+            # Tier 2 (X11 _NET_WM_ICON): picks 48x48 over 16x16 for target_px=36 with premultiplied alpha.
+            icon16 = [16, 16] + [0xFF0000FF] * (16 * 16)
+            icon48 = [48, 48] + [0x80FF0000] * (48 * 48)
+            parsed = switcher._parse_net_wm_icon(icon16 + icon48, target_px=36)
+            self.assertIsNotNone(parsed)
+            self.assertEqual((parsed.get_width(), parsed.get_height()), (48, 48))
+            praw = array('I')
+            praw.frombytes(bytes(parsed.get_data()))
+            px0 = praw[0]
+            self.assertEqual((px0 >> 24) & 0xFF, 0x80)
+            self.assertIn((px0 >> 16) & 0xFF, (0x80, 0x81))
+            self.assertEqual(px0 & 0xFFFF, 0)
+
+            # Tier 3: monogram fallback when no icon exists.
+            ma, mi, tier_m = resolver.render_ssd_chip_surfaces('unknown-custom-tool', title='Blender', dark=False)
+            self.assertEqual(tier_m, 'monogram')
+            self.assertEqual((ma.get_width(), ma.get_height()), (64, 64))
+            self.assertEqual(corner_alpha(ma), 0)
+            m_a, _, m_rgb = avg_alpha_and_chroma(ma)
+            mi_a, _, mi_rgb = avg_alpha_and_chroma(mi)
+            self.assertGreater(m_a, 100.0)
+            self.assertGreater(mi_a, 100.0)
+            self.assertGreater(m_rgb[2] - m_rgb[0], 90.0)
+            self.assertLess(mi_rgb[2] - mi_rgb[0], 60.0)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -123,7 +123,7 @@ wlrctl toplevel maximize app_id:LumenCalculator
 sleep .5
 grim calculator-maximized.png
 test "$(convert calculator-maximized.png -format "%[hex:p{1500,720}]" info:)" = EEF2F7
-click 56 24
+click 1532 24
 sleep .35
 # With room for History and one bank, changing mode must keep the sidebar.
 echo "1500 850" >&3
@@ -276,7 +276,7 @@ expect_copy '81+'
 wtype '9' -k Return -s 200
 expect_copy 90
 grim calculator-resumed.png
-click 56 24 .4
+click 1532 24 .4
 geometry 928 608
 wtype -M ctrl -k w -m ctrl
 wait "$pid"

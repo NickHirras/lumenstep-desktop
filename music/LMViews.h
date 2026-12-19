@@ -68,7 +68,7 @@ typedef enum {
     NSWindow *notesWindow, *transferWindow;
     LMActivity *transfer;
     LMBarButton *stopTransfer;
-    LMProgress *transferProgress;
+    LMProgress *transferProgress, *stageProgress;
     LMTransferStatus *transferStatus;
     NSString *notesID, *lookupText;
     BOOL stopping;

@@ -1,0 +1,859 @@
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -269,6 +269,7 @@
+ 	/* cursor interactive */
+ 	enum input_mode input_mode;
+ 	struct view *grabbed_view;
++	bool lumen_finishing_grab;
+ 	/* Cursor position when interactive move/resize is requested */
+ 	double grab_x, grab_y;
+ 	/* View geometry when interactive move/resize is requested */
+--- a/include/view.h
++++ b/include/view.h
+@@ -165,5 +165,12 @@
+ 	int width, height;
+ 	struct wlr_box box;
+ };
++
++struct lumen_spring {
++	double value, velocity, destination;
++	double omega, damping, quantum;
++	int64_t updated_ns, end_ns;
++	bool active;
++};
+ 
+ struct view {
+@@ -216,6 +223,23 @@
+ 	xkb_layout_index_t keyboard_layout;
+ 
+ 	uint64_t lumen_id;
++	char *lumen_icon_stem;
++	struct lumen_view_anim {
++		bool active;
++		bool waiting_commit;
++		bool pending_late_start;
++		bool clamp_to_usable;
++		bool armed;
++		int arm_depth;
++		int ends;
++		int last_radius;
++		struct wlr_box armed_box;
++		double armed_radius;
++		struct wlr_fbox armed_src_box;
++		struct wlr_buffer *armed_buffer;
++		struct wlr_scene_buffer *snapshot;
++		struct lumen_spring x, y, w, h, radius, fade;
++	} anim;
+ 	struct tile tile, displaced_tile;
+ 	unsigned restore_group;
+ 	struct lumen_placement displaced;
+@@ -591,6 +611,13 @@
+ void view_toggle_fullscreen(struct view *view);
+ void lumen_output_leaving(struct output *output);
+ void lumen_schedule_return(struct server *server);
+ void lumen_return_view(struct view *view, struct output *output, struct wlr_box box);
++struct wlr_box lumen_view_present_box(const struct view *view);
++int lumen_view_present_radius(const struct view *view);
++void lumen_view_anim_arm(struct view *view);
++void lumen_view_anim_start(struct view *view);
++void lumen_view_anim_cancel(struct view *view);
++void lumen_view_anim_on_moved(struct view *view);
++void lumen_views_anim_tick(struct output *output);
+ void view_invalidate_last_layout_geometry(struct view *view);
+ void view_adjust_for_layout_change(struct view *view);
+--- a/src/interactive.c
++++ b/src/interactive.c
+@@ -134,6 +134,7 @@
+ 		return;
+ 	}
+ 
++	lumen_view_anim_cancel(view);
+ 	view->displaced.width = 0;
+ 	server->grabbed_view = view;
+ 	/* Remember view and cursor positions at start of move/resize */
+@@ -264,9 +265,11 @@
+ 	}
+ 
+ 	if (view->server->input_mode == LAB_INPUT_STATE_MOVE) {
++		view->server->lumen_finishing_grab = true;
+ 		if (!tile_drop(view) && !snap_to_region(view)) {
+ 			snap_to_edge(view);
+ 		}
++		view->server->lumen_finishing_grab = false;
+ 	}
+ 
+ 	interactive_cancel(view);
+--- a/src/output.c
++++ b/src/output.c
+@@ -134,6 +134,7 @@
+ 		return;
+ 	}
+ 
++	lumen_views_anim_tick(output);
+ 	lumen_dock_update(output);
+ 	lumen_windows_publish(output->server);
+ 	lumen_switcher_publish_windows(output->server);
+--- a/src/view-impl-common.c
++++ b/src/view-impl-common.c
+@@ -67,6 +67,7 @@
+ void
+ view_impl_unmap(struct view *view)
+ {
++	lumen_view_anim_cancel(view);
+ 	struct server *server = view->server;
+ 	if (view == server->active_view
+ 			&& server->input_mode != LAB_INPUT_STATE_WINDOW_SWITCHER) {
+--- a/src/view.c
++++ b/src/view.c
+@@ -587,6 +587,17 @@
+ void
+ view_moved(struct view *view)
+ {
+ 	assert(view);
++	if (view->anim.active || view->anim.pending_late_start) {
++		lumen_view_anim_on_moved(view);
++		if (view->anim.active) {
++			if (view_is_floating(view)) {
++				view_discover_output(view, NULL);
++			}
++			view_update_outputs(view);
++			cursor_update_focus(view->server);
++			return;
++		}
++	}
+ 	wlr_scene_node_set_position(&view->scene_tree->node,
+ 		view->current.x, view->current.y);
+@@ -767,7 +773,8 @@
+ static void
+ _minimize(struct view *view, bool minimized)
+ {
+ 	assert(view);
++	lumen_view_anim_cancel(view);
+ 	if (view->minimized == minimized) {
+ 		return;
+ 	}
+@@ -1466,7 +1473,8 @@
+ 	if (view->fullscreen) {
+ 		return;
+ 	}
+ 
++	lumen_view_anim_arm(view);
+ 	view_set_shade(view, false);
+ 
+ 	if (axis != VIEW_AXIS_NONE) {
+@@ -1499,6 +1507,7 @@
+ 	} else {
+ 		view_apply_special_geometry(view);
+ 	}
++	lumen_view_anim_start(view);
+ }
+ 
+ void
+@@ -1770,6 +1779,7 @@
+ 	if (fullscreen == view->fullscreen) {
+ 		return;
+ 	}
++	lumen_view_anim_cancel(view);
+ 	if (fullscreen) {
+ 		if (!output_is_usable(view->output)) {
+ 			/* Prevent fullscreen with no available outputs */
+@@ -1868,6 +1878,7 @@
+ void
+ lumen_return_view(struct view *view, struct output *output, struct wlr_box box)
+ {
++	lumen_view_anim_cancel(view);
+ 	if (view->displaced_tile.group) {
+ 		view->tile = view->displaced_tile;
+ 		view_notify_tiled(view);
+@@ -1890,7 +1901,8 @@
+ void
+ view_adjust_for_layout_change(struct view *view)
+ {
+ 	assert(view);
++	lumen_view_anim_cancel(view);
+ 
+ 	bool is_floating = view_is_floating(view);
+ 	bool use_natural = false;
+@@ -2600,6 +2612,9 @@
+ view_destroy(struct view *view)
+ {
+ 	assert(view);
++	lumen_view_anim_cancel(view);
++	free(view->lumen_icon_stem);
++	view->lumen_icon_stem = NULL;
+ 	struct server *server = view->server;
+ 
+ 	snap_constraints_invalidate(view);
+@@ -2822,3 +2837,5 @@
+ 	free(last_snapshot);
+ 	last_snapshot = buf;
+ }
++
++#include "window-spring.h"
+--- a/src/arrange.h
++++ b/src/arrange.h
+@@ -156,15 +156,18 @@
+ static void
+ assign(struct view *v, struct output *out, struct tile t, struct wlr_box frame)
+ {
++	lumen_view_anim_arm(v);
+ 	view_invalidate_last_layout_geometry(v);
+ 	view_set_shade(v, false);
+ 	view_set_untiled(v);
+ 	view_set_output(v, out);
+ 	if (t.layout == FULL) {
+ 		view_maximize(v, VIEW_AXIS_BOTH, false);
++		lumen_view_anim_start(v);
+ 		return;
+ 	}
+ 	v->tile = t;
+ 	if (v->impl->notify_tiled) v->impl->notify_tiled(v);
+ 	view_restore_to(v, client_box(v, frame, false));
++	lumen_view_anim_start(v);
+ }
+@@ -233,12 +234,14 @@
+ 	struct view *v = tile_view(s, p.id);
+ 	struct output *out = session_find_output(s, p.output);
+ 	if (!v || !out) return;
++	lumen_view_anim_arm(v);
+ 	view_set_untiled(v);
+ 	view_set_output(v, out);
+ 	v->natural_geometry = p.natural;
+ 	v->displaced = p.displaced;
+ 	v->tile = p.tile;
+ 	if (v->impl->notify_tiled) v->impl->notify_tiled(v);
+ 	if (p.maximized) view_maximize(v, p.maximized, false);
+ 	else view_restore_to(v, p.box);
++	lumen_view_anim_start(v);
+ }
+@@ -744,6 +746,8 @@
+ 	if (action == 2 && visible_tile(v)) {
+ 		undo->n = 0;
++		lumen_view_anim_arm(v);
+ 		view_invalidate_last_layout_geometry(v);
+ 		view_set_untiled(v);
+ 		view_apply_natural_geometry(v);
++		lumen_view_anim_start(v);
+ 	}
+--- a/src/ssd/ssd.c
++++ b/src/ssd/ssd.c
+@@ -239,14 +239,16 @@
+ rim_update(struct ssd *ssd)
+ {
+ 	struct view *view = ssd->view;
+-	int w = view->current.width, h = view->current.height + ssd->titlebar.height;
++	struct wlr_box cur = lumen_view_present_box(view);
++	int w = cur.width, h = cur.height + ssd->titlebar.height;
++	bool rounded = lumen_view_present_radius(view) > 0;
+ 	if (ssd->rim) {
+ 		wlr_scene_node_destroy(&ssd->rim->node);
+ 		ssd->rim = NULL;
+ 	}
+ 	if (!rc.theme_name || strcasecmp(rc.theme_name, "LumenStep-Dark")
+-			|| view->maximized == VIEW_AXIS_BOTH || view->fullscreen
+-			|| view_is_tiled(view) || view->shaded || w < 48 || view->current.height < 48) {
++			|| !rounded || view->fullscreen
++			|| view->shaded || w < 48 || cur.height < 48) {
+ 		return;
+ 	}
+ 
+@@ -254,7 +254,10 @@
+ 	 * edges. Keep the middle empty and the SSD margins unchanged. */
+ 	const int r = 12;
+-	float white[] = { .19f, .19f, .19f, .19f };
+-	struct lab_data_buffer *buf = lumen_frame(2*r+1, 2*r+1, r, NULL, white);
++	static struct lab_data_buffer *buf;
++	if (!buf) {
++		float white[] = { .19f, .19f, .19f, .19f };
++		buf = lumen_frame(2*r+1, 2*r+1, r, NULL, white);
++	}
+ 	if (!buf) {
+ 		return;
+ 	}
+@@ -276,8 +285,7 @@
+ 			wlr_scene_buffer_set_dest_size(part, x[i+1]-x[i], y[j+1]-y[j]);
+ 			wlr_scene_node_set_position(&part->node, x[i], y[j]);
+ 		}
+ 	}
+-	wlr_buffer_drop(&buf->base);
+ }
+ 
+ struct ssd *
+@@ -349,10 +357,10 @@
+ 	assert(view);
+ 
+ 	struct wlr_box cached = ssd->state.geometry;
+-	struct wlr_box current = view->current;
++	struct wlr_box current = lumen_view_present_box(view);
+ 
+ 	int eff_width = current.width;
+-	int eff_height = view_effective_height(view, /* use_pending */ false);
++	int eff_height = view->shaded ? 0 : current.height;
+ 
+ 	bool update_area = eff_width != cached.width || eff_height != cached.height;
+ 	bool update_extents = update_area
+@@ -361,7 +369,7 @@
+ 	bool maximized = view->maximized == VIEW_AXIS_BOTH;
+ 	bool squared = ssd_should_be_squared(ssd);
+ 
+-	bool state_changed = ssd->state.was_maximized != maximized
++	bool state_changed = view->anim.active || ssd->state.was_maximized != maximized
+ 		|| ssd->state.was_shaded != view->shaded
+ 		|| ssd->state.was_squared != squared
+ 		|| ssd->state.was_omnipresent != view->visible_on_all_workspaces;
+--- a/src/ssd/ssd-border.c
++++ b/src/ssd/ssd-border.c
+@@ -74,14 +74,15 @@
+ 	assert(ssd->border.tree);
+ 
+ 	struct view *view = ssd->view;
+-	if (view->maximized == VIEW_AXIS_BOTH
++	bool hide = lumen_view_present_radius(view) <= 0;
++	if (hide
+ 			&& ssd->border.tree->node.enabled) {
+ 		/* Disable borders on maximize */
+ 		wlr_scene_node_set_enabled(&ssd->border.tree->node, false);
+ 		ssd->margin = ssd_thickness(ssd->view);
+ 	}
+ 
+-	if (view->maximized == VIEW_AXIS_BOTH) {
++	if (hide) {
+ 		return;
+ 	} else if (!ssd->border.tree->node.enabled) {
+ 		/* And re-enabled them when unmaximized */
+@@ -92,7 +94,8 @@
+ 	struct theme *theme = view->server->theme;
+ 
+-	int width = view->current.width;
+-	int height = view_effective_height(view, /* use_pending */ false);
++	struct wlr_box cur = lumen_view_present_box(view);
++	int width = cur.width;
++	int height = view->shaded ? 0 : cur.height;
+ 	int full_width = width + 2 * theme->border_width;
+ 	int corner_width = ssd_get_corner_width();
+ 
+--- a/src/ssd/ssd-shadow.c
++++ b/src/ssd/ssd-shadow.c
+@@ -169,8 +169,9 @@
+ 	struct view *view = ssd->view;
+ 	struct theme *theme = view->server->theme;
+ 	int titlebar_height = ssd->titlebar.height;
+-	int width = view->current.width;
+-	int height = view_effective_height(view, false) + titlebar_height;
++	struct wlr_box cur = lumen_view_present_box(view);
++	int width = cur.width;
++	int height = (view->shaded ? 0 : cur.height) + titlebar_height;
+ 
+ 	struct ssd_part *part;
+ 	struct ssd_sub_tree *subtree;
+@@ -267,8 +268,7 @@
+ 
+ 	struct view *view = ssd->view;
+ 	bool maximized = view->maximized == VIEW_AXIS_BOTH;
+-	bool show_shadows =
+-		rc.shadows_enabled && !maximized && !view_is_tiled(ssd->view);
++	bool show_shadows = rc.shadows_enabled && lumen_view_present_radius(view) > 0;
+ 	wlr_scene_node_set_enabled(&ssd->shadow.tree->node, show_shadows);
+ 	if (show_shadows) {
+ 		set_shadow_geometry(ssd);
+--- a/include/ssd.h
++++ b/include/ssd.h
+@@ -71,4 +71,5 @@
+ /* Forward declare arguments */
++struct server;
+ struct ssd;
+ struct ssd_button;
+ struct ssd_hover_state;
+@@ -95,6 +96,8 @@
+ void ssd_destroy(struct ssd *ssd);
+ void ssd_set_titlebar(struct ssd *ssd, bool enabled);
+ void ssd_update_window_icon(struct ssd *ssd);
++void ssd_set_custom_icon_stem(struct view *view, const char *stem);
++void ssd_reload_custom_icons(struct server *server);
+ 
+ void ssd_enable_keybind_inhibit_indicator(struct ssd *ssd, bool enable);
+ void ssd_enable_shade(struct ssd *ssd, bool enable);
+--- a/include/ssd-internal.h
++++ b/include/ssd-internal.h
+@@ -52,5 +52,11 @@
+ 	struct view *view;
+ 	struct wlr_scene_tree *tree;
++	struct wlr_scene_rect *lumen_sep_active;
++	struct wlr_scene_rect *lumen_sep_inactive;
++	struct wlr_scene_buffer *lumen_icon_active;
++	struct wlr_scene_buffer *lumen_icon_inactive;
++	bool lumen_icon_dark;
++	bool lumen_icon_from_png;
+ 
+ 	/*
+ 	 * Cache for current values.
+--- a/src/ssd/ssd-titlebar.c
++++ b/src/ssd/ssd-titlebar.c
+@@ -17,7 +17,14 @@
+ #include "labwc.h"
+ #include "node.h"
+ #include "ssd-internal.h"
+ #include "theme.h"
++#include <cairo.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <strings.h>
++#include "app-icons.h"
++#include "LumenTokens.h"
+ #include "view.h"
+ 
+ #define FOR_EACH_STATE(ssd, tmp) FOR_EACH(tmp, \
+@@ -142,7 +143,7 @@
+ set_squared_corners(struct ssd *ssd, bool enable)
+ {
+ 	struct view *view = ssd->view;
+-	int width = view->current.width;
++	int width = lumen_view_present_box(view).width;
+ 	int corner_width = ssd_get_corner_width();
+ 	struct theme *theme = view->server->theme;
+ 
+@@ -258,16 +259,19 @@
+ ssd_titlebar_update(struct ssd *ssd)
+ {
+ 	struct view *view = ssd->view;
+-	int width = view->current.width;
++	int width = lumen_view_present_box(view).width;
+ 	int corner_width = ssd_get_corner_width();
+ 	struct theme *theme = view->server->theme;
+ 
+ 	bool maximized = view->maximized == VIEW_AXIS_BOTH;
+ 	bool squared = ssd_should_be_squared(ssd);
++	bool visual_squared = view->anim.active
++		? (lumen_view_present_radius(view) <= 0)
++		: (maximized || squared);
+ 
+ 	if (ssd->state.was_maximized != maximized
+ 			|| ssd->state.was_squared != squared) {
+-		set_squared_corners(ssd, maximized || squared);
++		set_squared_corners(ssd, visual_squared);
+ 		if (ssd->state.was_maximized != maximized) {
+ 			set_alt_button_icon(ssd, LAB_SSD_BUTTON_MAXIMIZE, maximized);
+ 		}
+@@ -297,3 +301,3 @@
+ 	struct ssd_sub_tree *subtree;
+ 	struct title_button *b;
+-	int bg_offset = maximized || squared ? 0 : corner_width;
++	int bg_offset = visual_squared ? 0 : corner_width;
+@@ -317,9 +321,29 @@
+ 		x = width - theme->window_titlebar_padding_width + theme->window_button_spacing;
+ 		wl_list_for_each_reverse(b, &rc.title_buttons_right, link) {
+ 			part = ssd_get_part(&subtree->parts, b->type);
+ 			x -= theme->window_button_width + theme->window_button_spacing;
+ 			wlr_scene_node_set_position(part->node, x, y);
++			if (b->type == LAB_SSD_BUTTON_CLOSE) {
++				x -= LMSpace3;
++			}
+ 		}
++		bool is_active = (subtree == &ssd->titlebar.active);
++		struct wlr_scene_rect **sep = is_active
++			? &ssd->lumen_sep_active : &ssd->lumen_sep_inactive;
++		if (!*sep) {
++			int idx = is_active ? THEME_ACTIVE : THEME_INACTIVE;
++			const float *bc = theme->window[idx].border_color;
++			float a = is_active ? 0.75f : 0.5f;
++			float col[4] = {bc[0] * a, bc[1] * a, bc[2] * a, a};
++			*sep = wlr_scene_rect_create(subtree->tree, 1, 12, col);
++		}
++		if (*sep) {
++			wlr_scene_node_set_enabled(&(*sep)->node, width >= 160);
++			wlr_scene_node_set_position(&(*sep)->node,
++				width - theme->window_titlebar_padding_width
++				- theme->window_button_width - LMSpace3 / 2,
++				(theme->titlebar_height - 12) / 2);
++		}
+ 	} FOR_EACH_END
+ 
+ 	ssd_update_title(ssd);
+@@ -349,6 +373,10 @@
+ 	if (ssd->state.app_id) {
+ 		zfree(ssd->state.app_id);
+ 	}
++	ssd->lumen_sep_active = NULL;
++	ssd->lumen_sep_inactive = NULL;
++	ssd->lumen_icon_active = NULL;
++	ssd->lumen_icon_inactive = NULL;
+ 
+ 	wlr_scene_node_destroy(&ssd->titlebar.tree->node);
+ 	ssd->titlebar.tree = NULL;
+@@ -369,8 +395,8 @@
+ ssd_update_title_positions(struct ssd *ssd, int offset_left, int offset_right)
+ {
+ 	struct view *view = ssd->view;
+ 	struct theme *theme = view->server->theme;
+-	int width = view->current.width;
++	int width = lumen_view_present_box(view).width;
+ 	int title_bg_width = width - offset_left - offset_right;
+ 
+ 	int x, y;
+@@ -429,17 +455,21 @@
+ 	*offset_left = padding_width;
+ 	*offset_right = padding_width;
++	*offset_left += LMSpace2;
+ 
+ 	struct title_button *b;
+ 	wl_list_for_each(b, &rc.title_buttons_left, link) {
+ 		struct ssd_part *part = ssd_get_part(&subtree->parts, b->type);
+ 		if (part->node->enabled) {
+ 			*offset_left += button_width + button_spacing;
+ 		}
+ 	}
+ 	wl_list_for_each_reverse(b, &rc.title_buttons_right, link) {
+ 		struct ssd_part *part = ssd_get_part(&subtree->parts, b->type);
+ 		if (part->node->enabled) {
+ 			*offset_right += button_width + button_spacing;
++			if (b->type == LAB_SSD_BUTTON_CLOSE) {
++				*offset_right += LMSpace3;
++			}
+ 		}
+ 	}
+ }
+@@ -475,6 +507,6 @@
+ 	int offset_left, offset_right;
+ 	get_title_offsets(ssd, &offset_left, &offset_right);
+-	int title_bg_width = view->current.width - offset_left - offset_right;
++	int title_bg_width = lumen_view_present_box(view).width - offset_left - offset_right;
+ 
+ 	FOR_EACH_STATE(ssd, subtree) {
+ 		active = (subtree == &ssd->titlebar.active) ?
+@@ -569,44 +606,243 @@
+ {
+ 	struct view *view = ssd->view;
+ 	int corner_width = ssd_get_corner_width();
++	if (view->anim.active) {
++		return lumen_view_present_radius(view) <= 0;
++	}
+ 
+ 	return (view_is_tiled_and_notify_tiled(view)
+ 			|| view->current.width < corner_width * 2)
+ 		&& view->maximized != VIEW_AXIS_BOTH;
+ }
+ 
++static bool
++lumen_icon_accepts_input(struct wlr_scene_buffer *buffer, double *sx, double *sy)
++{
++	return false;
++}
++
++static void lumen_cairo_move_to(void *ctx, double x, double y) { cairo_move_to(ctx, x, y); }
++static void lumen_cairo_line_to(void *ctx, double x, double y) { cairo_line_to(ctx, x, y); }
++static void lumen_cairo_curve_to(void *ctx, double x1, double y1, double x2, double y2, double x3, double y3) {
++	cairo_curve_to(ctx, x1, y1, x2, y2, x3, y3);
++}
++static void lumen_cairo_close(void *ctx) { cairo_close_path(ctx); }
++
++static struct lab_data_buffer *
++lumen_load_ssd_png_buffer(const char *png_path)
++{
++	cairo_surface_t *png = cairo_image_surface_create_from_png(png_path);
++	if (!png || cairo_surface_status(png) != CAIRO_STATUS_SUCCESS) {
++		if (png) {
++			cairo_surface_destroy(png);
++		}
++		return NULL;
++	}
++	int pw = cairo_image_surface_get_width(png);
++	int ph = cairo_image_surface_get_height(png);
++	if (pw <= 0 || ph <= 0) {
++		cairo_surface_destroy(png);
++		return NULL;
++	}
++	struct lab_data_buffer *buf = buffer_create_cairo(32, 32, 2.0f);
++	if (!buf) {
++		cairo_surface_destroy(png);
++		return NULL;
++	}
++	cairo_t *cr = cairo_create(buf->surface);
++	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++	cairo_set_source_rgba(cr, 0, 0, 0, 0);
++	cairo_paint(cr);
++	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++	cairo_scale(cr, 32.0 / (double)pw, 32.0 / (double)ph);
++	cairo_set_source_surface(cr, png, 0.0, 0.0);
++	cairo_paint(cr);
++	cairo_destroy(cr);
++	cairo_surface_flush(buf->surface);
++	cairo_surface_destroy(png);
++	return buf;
++}
++
++static bool
++lumen_load_ssd_png_pair(const char *stem, bool dark,
++		struct lab_data_buffer **out_active,
++		struct lab_data_buffer **out_inactive)
++{
++	if (!stem || !*stem) {
++		return false;
++	}
++	const char *run = getenv("XDG_RUNTIME_DIR");
++	if (!run || !*run) {
++		return false;
++	}
++	const char *mode = dark ? "dark" : "light";
++	char path_act[PATH_MAX];
++	char path_inact[PATH_MAX];
++	int na = snprintf(path_act, sizeof(path_act),
++		"%s/lumen-ssd-icons/%s-%s-active.png", run, stem, mode);
++	int ni = snprintf(path_inact, sizeof(path_inact),
++		"%s/lumen-ssd-icons/%s-%s-inactive.png", run, stem, mode);
++	if (na <= 0 || na >= (int)sizeof(path_act)
++			|| ni <= 0 || ni >= (int)sizeof(path_inact)) {
++		return false;
++	}
++	struct lab_data_buffer *act = lumen_load_ssd_png_buffer(path_act);
++	if (!act) {
++		return false;
++	}
++	struct lab_data_buffer *inact = lumen_load_ssd_png_buffer(path_inact);
++	if (!inact) {
++		wlr_buffer_drop(&act->base);
++		return false;
++	}
++	*out_active = act;
++	*out_inactive = inact;
++	return true;
++}
++
+ void
+ ssd_update_window_icon(struct ssd *ssd)
+ {
+-#if HAVE_LIBSFDO
+ 	if (!ssd) {
+ 		return;
+ 	}
+ 
+ 	const char *app_id = view_get_string_prop(ssd->view, "app_id");
+-	if (string_null_or_empty(app_id)) {
+-		return;
+-	}
+-	if (ssd->state.app_id && !strcmp(ssd->state.app_id, app_id)) {
++	const char *key = app_id ? app_id : "";
++	bool dark = rc.theme_name && !strcasecmp(rc.theme_name, "LumenStep-Dark");
++	if (ssd->state.app_id && !strcmp(ssd->state.app_id, key)
++			&& ssd->lumen_icon_dark == dark
++			&& ssd->lumen_icon_active && ssd->lumen_icon_inactive) {
+ 		return;
+ 	}
+ 
+ 	free(ssd->state.app_id);
+-	ssd->state.app_id = xstrdup(app_id);
++	ssd->state.app_id = xstrdup(key);
++	ssd->lumen_icon_dark = dark;
+ 
++	const char *builtin_path = lm_match_builtin_ssd_icon_path(key);
++	struct lab_data_buffer *png_act = NULL;
++	struct lab_data_buffer *png_inact = NULL;
++	bool from_png = false;
++	if (!builtin_path) {
++		if (ssd->view && ssd->view->lumen_icon_stem) {
++			from_png = lumen_load_ssd_png_pair(
++				ssd->view->lumen_icon_stem, dark, &png_act, &png_inact);
++		}
++		if (!from_png) {
++			char sanitized[100];
++			lm_sanitize_icon_key(key, sanitized, sizeof(sanitized));
++			if (sanitized[0]) {
++				from_png = lumen_load_ssd_png_pair(
++					sanitized, dark, &png_act, &png_inact);
++			}
++		}
++	}
++	ssd->lumen_icon_from_png = from_png;
++
++	const char *path = builtin_path ? builtin_path : "M6 9h20v15H6z M6 14h20";
++	const lm_path_sink sink = {
++		lumen_cairo_move_to,
++		lumen_cairo_line_to,
++		lumen_cairo_curve_to,
++		lumen_cairo_close,
++	};
+ 	struct ssd_sub_tree *subtree;
+ 	FOR_EACH_STATE(ssd, subtree) {
++		bool is_active = (subtree == &ssd->titlebar.active);
++		struct wlr_scene_buffer **slot = is_active
++			? &ssd->lumen_icon_active : &ssd->lumen_icon_inactive;
++		if (*slot) {
++			wlr_scene_node_destroy(&(*slot)->node);
++			*slot = NULL;
++		}
+ 		struct ssd_part *part = ssd_get_part(
+-			&subtree->parts, LAB_SSD_BUTTON_WINDOW_ICON);
+-		if (!part) {
+-			break;
++			&subtree->parts, LAB_SSD_BUTTON_WINDOW_MENU);
++		if (!part || !part->node || part->node->type != WLR_SCENE_NODE_TREE) {
++			continue;
++		}
++		struct lab_data_buffer *buf = NULL;
++		if (from_png) {
++			buf = is_active ? png_act : png_inact;
++			if (is_active) {
++				png_act = NULL;
++			} else {
++				png_inact = NULL;
++			}
++		} else {
++			buf = buffer_create_cairo(32, 32, 2.0f);
++			if (buf) {
++				cairo_t *cr = cairo_create(buf->surface);
++				cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++				cairo_set_source_rgba(cr, 0, 0, 0, 0);
++				cairo_paint(cr);
++				cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++				if (is_active) {
++					if (dark) cairo_set_source_rgb(cr, 0xb5 / 255.0, 0xc5 / 255.0, 1.0);
++					else cairo_set_source_rgb(cr, 0x28 / 255.0, 0x47 / 255.0, 0xc7 / 255.0);
++				} else {
++					if (dark) cairo_set_source_rgb(cr, 0xb8 / 255.0, 0xc5 / 255.0, 0xdb / 255.0);
++					else cairo_set_source_rgb(cr, 0x45 / 255.0, 0x52 / 255.0, 0x6a / 255.0);
++				}
++				cairo_set_line_width(cr, 1.55);
++				cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
++				cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
++				lm_app_icon_trace(path, 16.0, 16.0, 0.75, &sink, cr);
++				cairo_stroke(cr);
++				cairo_destroy(cr);
++			}
++		}
++		if (!buf) {
++			continue;
++		}
++		*slot = wlr_scene_buffer_create(wlr_scene_tree_from_node(part->node), &buf->base);
++		wlr_buffer_drop(&buf->base);
++		if (*slot) {
++			wlr_scene_buffer_set_dest_size(*slot, 32, 32);
++			(*slot)->point_accepts_input = lumen_icon_accepts_input;
+ 		}
+-
+-		struct ssd_button *button = node_ssd_button_from_node(part->node);
+-		assert(button->window_icon);
+-		scaled_icon_buffer_set_app_id(button->window_icon, app_id);
+ 	} FOR_EACH_END
+-#endif
++	if (png_act) {
++		wlr_buffer_drop(&png_act->base);
++	}
++	if (png_inact) {
++		wlr_buffer_drop(&png_inact->base);
++	}
++}
++
++void
++ssd_set_custom_icon_stem(struct view *view, const char *stem)
++{
++	if (!view) {
++		return;
++	}
++	char clean[100];
++	lm_sanitize_icon_key(stem, clean, sizeof(clean));
++	free(view->lumen_icon_stem);
++	view->lumen_icon_stem = clean[0] ? xstrdup(clean) : NULL;
++	if (view->ssd) {
++		zfree(view->ssd->state.app_id);
++		ssd_update_window_icon(view->ssd);
++	}
++}
++
++void
++ssd_reload_custom_icons(struct server *server)
++{
++	if (!server) {
++		return;
++	}
++	struct view *view;
++	wl_list_for_each(view, &server->views, link) {
++		if (!view->ssd) {
++			continue;
++		}
++		const char *app_id = view_get_string_prop(view, "app_id");
++		if (!lm_match_builtin_ssd_icon_path(app_id)) {
++			zfree(view->ssd->state.app_id);
++			ssd_update_window_icon(view->ssd);
++		}
++	}
+ }
+ 
+ #undef FOR_EACH_STATE
+--- a/src/osd.c
++++ b/src/osd.c
+@@ -25,6 +25,7 @@
+ #include "labwc.h"
+ #include "node.h"
+ #include "osd.h"
++#include "ssd.h"
+ #include "theme.h"
+ #include "view.h"
+ #include "window-rules.h"
+@@ -291,6 +292,38 @@
+ 	return "";
+ }
+ 
++static const char *
++lumen_view_x_class(struct view *v)
++{
++#if HAVE_XWAYLAND
++	if (v && v->type == LAB_XWAYLAND_VIEW) {
++		struct xwayland_view *xw = (struct xwayland_view *)v;
++		if (xw->xwayland_surface && xw->xwayland_surface->class) {
++			return xw->xwayland_surface->class;
++		}
++	}
++#else
++	(void)v;
++#endif
++	return "";
++}
++
++static unsigned long
++lumen_view_xid(struct view *v)
++{
++#if HAVE_XWAYLAND
++	if (v && v->type == LAB_XWAYLAND_VIEW) {
++		struct xwayland_view *xw = (struct xwayland_view *)v;
++		if (xw->xwayland_surface) {
++			return (unsigned long)xw->xwayland_surface->window_id;
++		}
++	}
++#else
++	(void)v;
++#endif
++	return 0;
++}
++
+ static void
+ lumen_buf_add_json_str(struct buf *b, const char *s)
+ {
+@@ -429,6 +462,9 @@
+ 			? v->output->wlr_output->name : "");
+ 		buf_add(&b, ",\"instance\":");
+ 		lumen_buf_add_json_str(&b, lumen_view_instance(v));
++		buf_add(&b, ",\"x_class\":");
++		lumen_buf_add_json_str(&b, lumen_view_x_class(v));
++		buf_add_fmt(&b, ",\"xid\":%lu", lumen_view_xid(v));
+ 		if (v != view_get_root(v)) {
+ 			buf_add(&b, ",\"transient\":true");
+ 		}
+@@ -624,6 +660,18 @@
+ 		lumen_switcher_schedule_publish(server);
+ 		return;
+ 	}
++	char icon_stem[128];
++	if (sscanf(line, "ssd_icon %llu %127s", &view_id, icon_stem) == 2) {
++		struct view *v = lumen_switcher_find_view_by_id(server, (uint64_t)view_id);
++		if (v) {
++			ssd_set_custom_icon_stem(v, icon_stem);
++		}
++		return;
++	}
++	if (!strcmp(line, "reload_ssd_icons")) {
++		ssd_reload_custom_icons(server);
++		return;
++	}
+ 	if (!strcmp(line, "list_windows")) {
+ 		free(lumen_switcher.last_windows_json);
+ 		lumen_switcher.last_windows_json = NULL;

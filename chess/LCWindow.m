@@ -352,7 +352,7 @@ typedef enum {
     CGFloat w = NSWidth(b), h = NSHeight(b);
     LMPalette p = LMPaletteCurrent();
     BOOL computer = [controller gameMode] == LCGameModeComputer;
-    BOOL narrow = w < LMLayoutCompactMin + LMLayoutListMin;
+    BOOL narrow = w < LMLayoutCompactMin + LMLayoutListMin + (LMHeaderClass() ? LMSpace10 : 0);
     CGFloat top = LMSizeHeader + (narrow ? LMSpace8 : 0);
     NSRect body = NSMakeRect(0,top,w,h-top);
     LMUtilityLayout split = LMUtilitySplit(body,LMLayoutCompactMin,YES,1);
@@ -379,7 +379,7 @@ typedef enum {
     if (![[status stringValue] isEqual:message]) { [status setStringValue:message]; [status setToolTip:message]; }
     NSRect rects[ButtonCount] = {0};
     CGFloat toolW = compact ? MIN(w-2*LMSpace1,420) : 360;
-    NSRect tools = NSMakeRect(compact ? floor((w-toolW)/2) : w-LMSizeDockSlot-toolW,
+    NSRect tools = NSMakeRect(compact ? floor((w-toolW)/2) : w-(LMHeaderClass() ? LMHeaderControlsInset()+LMSpace2 : LMSpace2)-toolW,
                               compact ? LMSizeHeader+LMSpace1 : LMSizeHeaderInset,toolW,LMSizeControl);
     for (int i=New; i<=(compact ? SwitchPane : Flip); i++)
         rects[i] = LMGridCell(tools,compact ? 6 : 5,1,i,LMSpace1);
