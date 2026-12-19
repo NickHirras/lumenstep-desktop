@@ -51,9 +51,11 @@ wtype -k Escape
 sleep .5
 wtype -M ctrl -k Tab -m ctrl
 sleep .5
+defaults write LumenTerminal LTKeepOnClose -bool NO
 terminal_key w
 capture terminal-keep "370,262 620x342"
 wtype -k Return
+defaults delete LumenTerminal LTKeepOnClose 2>/dev/null || true
 sleep .7
 echo '07:15,SW,7.8,10.0' >>readings/shore.csv
 sleep 1.2  # let tail read the new line before opening its preview

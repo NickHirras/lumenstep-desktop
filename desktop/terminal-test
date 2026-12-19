@@ -196,15 +196,14 @@ read -r full_rows full_cols </tmp/terminal-size
 ((rows < full_rows && cols < full_cols))
 grim /out/terminal-recovered.png
 
-# Close the single-shell tab, keep it running and bring it back.
+# Close the single-shell tab; it stays running quietly in the background by default.
 wtype -M ctrl -k Tab -m ctrl
 sleep .4
 terminal_command 'book=Draft; echo "$book $$" >/tmp/tab-before'
 terminal_command 'clear; head -5 /etc/os-release'
 terminal_shortcut w
-grim /out/terminal-keep-running.png
-wtype -k Return
 check_clients 3
+grim /out/terminal-keep-running.png
 sleep .4
 terminal_shortcut m
 sleep .8
