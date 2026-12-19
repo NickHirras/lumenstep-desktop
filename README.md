@@ -36,9 +36,9 @@ curl -fsSL https://lumenstep.org/install.sh | bash
 
 The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. For Debian unstable only, append ` -s -- sid` after `bash`. If curl is missing, run `sudo apt install curl ca-certificates` first.
 
-For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations and no existing display manager, the 0.6 packages install Lumen Greeter on Wayland using greetd. Upgrades from 0.5 can keep using SDDM. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
+For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations and no existing display manager, the 0.7 packages install Lumen Greeter on Wayland using greetd. Upgrades from 0.5 can keep using SDDM. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
 
-[Download the latest release](https://github.com/NickHirras/lumenstep-desktop/releases/latest) or build locally. See [release notes](docs/release-0.5.md) for the Debian 13 install commands.
+[Download the latest release](https://github.com/NickHirras/lumenstep-desktop/releases/latest) or build locally. See [release notes](docs/release-0.7.md) for the Debian 13 install commands.
 
 Install on **amd64 Debian 13 (Trixie) or Debian Sid** with systemd-logind. Back up your home first. **LumenStep runs directly as your Linux account.** Files, Terminal and other apps have normal access to your actual data and system services. [Read the 0.3 migration notes](login/README.md#upgrading-from-03) before upgrading. [GitHub Releases](https://github.com/NickHirras/lumenstep-desktop/releases) provides checksummed bundles.
 
