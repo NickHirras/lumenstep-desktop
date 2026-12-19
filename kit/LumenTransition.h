@@ -49,14 +49,21 @@
 @end
 
 // Animate a disclosure between arbitrary heights (e.g. hidden, Find,
-// Find and Replace). Reversals start at the current painted edge.
-@interface LMDisclosure : NSObject <LMTransitionLayout> {
-    LMTransition *motion;
+// Find and Replace) with a pixel-space spring that preserves velocity
+// across mid-flight reversals and multi-step height changes.
+@interface LMDisclosure : NSObject {
     id<LMTransitionLayout> owner;
-    CGFloat start, end, height;
+    LMSpring spring;
+    NSTimer *clock;
+    CGFloat targetHeight;
+    BOOL presented;
 }
 - (id)initWithLayoutDelegate:(id<LMTransitionLayout>)delegate;
 - (void)setHeight:(CGFloat)destination animated:(BOOL)animated;
 - (CGFloat)height;
+- (CGFloat)destinationHeight;
+- (double)velocity;
+- (BOOL)isRunning;
+- (void)settle;
 - (void)invalidate;
 @end

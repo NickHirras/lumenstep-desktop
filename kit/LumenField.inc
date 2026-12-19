@@ -25,6 +25,14 @@
 }
 - (NSString *)accessibilityLabel { return [fieldLabel stringValue]; }
 - (id)accessibilityTitleUIElement { return fieldLabel; }
+- (void)setTextColor:(NSColor *)color {
+    [super setTextColor:color];
+    LMSyncTextFieldEditor(self);
+}
+- (void)setBackgroundColor:(NSColor *)color {
+    [super setBackgroundColor:color];
+    LMSyncTextFieldEditor(self);
+}
 - (void)drawRect:(NSRect)dirty {
     [super drawRect:dirty];
     LMPalette p = LMPaletteCurrent();

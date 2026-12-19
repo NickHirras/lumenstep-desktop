@@ -180,6 +180,10 @@
     }
     [notesID release]; notesID=[[track path] copy];
     [notesWindow setTitle:[track title]];
+    LMPalette p = LMPaletteCurrent();
+    [notesText setBackgroundColor:LMRawColor(p.controlBg)];
+    [notesText setTextColor:LMRawColor(p.ink)];
+    LMConfigureTextViewLinks(notesText, p);
     [notesText setString:[text length]?text:@"No show notes provided"];
     [notesText setFont:LMFont(LMTypeLabelSize*scale,NO)];
     [notesText scrollRangeToVisible:NSMakeRange(0,0)];

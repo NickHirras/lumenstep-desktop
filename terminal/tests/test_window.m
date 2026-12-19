@@ -270,8 +270,10 @@ int main(void) {
     [ctrl toggleFindBar:nil];
     LT_ASSERT(![ctrl isFindVisible] && [win firstResponder] == scrollPane,
               "Dismissing Find mid-reveal restores terminal focus immediately on frame 0");
-    LT_ASSERT(fabs([ctrl disclosedFindHeight] - midRevealH) <= 6.0,
-              "Mid-reveal reversal starts from painted height without jump");
+    CGFloat afterReverseH = [ctrl disclosedFindHeight];
+    LT_ASSERT(afterReverseH > 0.0 && afterReverseH < 48.0 && fabs(afterReverseH - midRevealH) <= 12.0,
+              "Mid-reveal reversal preserves live spring height within one frame (mid=%.1f after=%.1f)",
+              (double)midRevealH, (double)afterReverseH);
     pumpLoopMs(360);
     LT_ASSERT([ctrl disclosedFindHeight] == 0.0 && ![ctrl isFindTransitionRunning],
               "Find bar collapses completely to 0");

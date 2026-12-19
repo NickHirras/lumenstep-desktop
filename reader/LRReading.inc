@@ -74,12 +74,9 @@
     LRReaderPalette palette = [LRHTMLRenderer paletteForTheme:readerTheme];
     NSColor *paper = LMRawColor(palette.paper);
     [articleTextView setBackgroundColor:paper]; [articleScroll setBackgroundColor:paper];
-    if ([articleTextView respondsToSelector:@selector(setLinkTextAttributes:)]) {
-        [articleTextView setLinkTextAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
-            LMRawColor(palette.link), NSForegroundColorAttributeName,
-            [NSNumber numberWithInt:NSUnderlineStyleSingle], NSUnderlineStyleAttributeName,
-            [NSCursor pointingHandCursor], NSCursorAttributeName, nil]];
-    }
+    LMPalette linkPalette = LMPaletteCurrent();
+    linkPalette.accentText = palette.link;
+    LMConfigureTextViewLinks(articleTextView, linkPalette);
     NSMutableAttributedString *text = [[[NSMutableAttributedString alloc] init] autorelease];
     BOOL calmLoading = !a && [self isScopeFetching];
     [text appendAttributedString:[[[NSAttributedString alloc] initWithString:[headline stringByAppendingString:@"\n"]

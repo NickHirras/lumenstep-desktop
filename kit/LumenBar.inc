@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 #import "LumenBar.h"
+#import "LumenIcons.h"
+#import "LumenLayout.h"
 #import <GNUstepGUI/GSTheme.h>
 
 @interface GSTheme (LMBarMenu)
@@ -9,11 +11,20 @@
 
 @implementation LMBarField
 - (NSString *)accessibilityLabel { return [self toolTip] ?: [[self cell] placeholderString]; }
+- (void)setTextColor:(NSColor *)color {
+    [super setTextColor:color];
+    LMSyncTextFieldEditor(self);
+}
+- (void)setBackgroundColor:(NSColor *)color {
+    [super setBackgroundColor:color];
+    LMSyncTextFieldEditor(self);
+}
 @end
 
 @implementation LMBarButton
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
+        barIcon = -1;
         [self setBordered:NO];
         [self setButtonType:NSMomentaryChangeButton];
         [self setFont:LMFont(LMTypeActionSize,NO)];
@@ -29,6 +40,14 @@
     [self setNeedsDisplay:YES];
 }
 - (void)setPrimary:(BOOL)flag { primary = flag; [self setNeedsDisplay:YES]; }
+- (void)setIcon:(NSInteger)symbol { barIcon = symbol; [self setNeedsDisplay:YES]; }
+- (NSInteger)icon { return barIcon; }
+- (void)setOutlined:(BOOL)flag { barOutlined = flag; [self setNeedsDisplay:YES]; }
+- (BOOL)isOutlined { return barOutlined; }
+- (void)setDestructive:(BOOL)flag { barDestructive = flag; [self setNeedsDisplay:YES]; }
+- (BOOL)isDestructive { return barDestructive; }
+- (void)setDrawsSelectedBackground:(BOOL)flag { hideSelectedBg = !flag; [self setNeedsDisplay:YES]; }
+- (BOOL)drawsSelectedBackground { return !hideSelectedBg; }
 - (NSString *)command { return command; }
 - (void)setTabDirty:(BOOL)modified { tab = YES; dirty = modified; }
 - (BOOL)isFlipped { return YES; }
@@ -55,10 +74,22 @@
         [self accessibilityPerformPress];
     } else [super keyUp:event];
 }
+- (void)refreshTrackingRect {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking = 0; }
+    if ([self window] && !NSIsEmptyRect([self bounds]))
+        tracking = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    if (tracking) [self refreshTrackingRect];
+}
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    if (tracking) [self refreshTrackingRect];
+}
 - (void)resetCursorRects {
     [super resetCursorRects];
-    if (tracking) [self removeTrackingRect:tracking];
-    tracking = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+    [self refreshTrackingRect];
     hover = NO;
 }
 - (void)mouseEntered:(NSEvent *)event { hover = YES; [self setNeedsDisplay:YES]; }
@@ -75,26 +106,42 @@
 }
 - (void)drawRect:(NSRect)dirtyRect {
     NSRect box = [self bounds];
-    LMControlUpdate(&motion,self,[self isEnabled],hover,held || [[self cell] isHighlighted],marked);
+    BOOL enabled = [self isEnabled];
+    LMControlUpdate(&motion,self,enabled,hover,held || [[self cell] isHighlighted],marked);
     NSRect face = NSInsetRect(box,LMStrokeFocus,LMStrokeFocus);
     CGFloat press = MAX(0, motion.press.value);
     CGFloat baseRadius = marked ? LMRadiusControlSelected : LMRadiusControl;
     CGFloat activeRadius = marked ? LMRadiusControl : LMRadiusControlPressed;
     CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
-    if (primary && [self isEnabled]) {
-        [LMRawColor(palette.accentFill) set]; [path fill];
+    BOOL fillSelected = marked && !hideSelectedBg;
+    if (primary && enabled) {
+        [LMRawColor(barDestructive ? palette.critical : palette.accentFill) set]; [path fill];
         [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] set]; [path fill];
-    } else if (marked || motion.wash.value) {
-        if (marked) { [LMRawColor(palette.accentSoft) set]; [path fill]; }
-        [[LMRawColor(palette.ink) colorWithAlphaComponent:motion.wash.value] set]; [path fill];
+    } else {
+        if (barOutlined && !fillSelected) {
+            [LMRawColor(enabled ? palette.controlBg : palette.disabledButtonBg) set]; [path fill];
+        } else if (fillSelected) {
+            [LMRawColor(palette.accentSoft) set]; [path fill];
+        }
+        if (motion.wash.value > 0.0) {
+            unsigned washHex = barDestructive ? palette.critical : palette.ink;
+            [[LMRawColor(washHex) colorWithAlphaComponent:motion.wash.value] set]; [path fill];
+        }
+        if (barOutlined && !fillSelected) {
+            unsigned edgeHex = !enabled ? palette.disabledButtonBorder :
+                (barDestructive ? LMMixHex(palette.outline, palette.critical, 0.35) : palette.outline);
+            [LMRawColor(edgeHex) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
+        }
     }
     if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
         if (primary) path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box,1,1)
             xRadius:LMRadiusControl yRadius:LMRadiusControl];
-        [LMRawColor(primary ? palette.ink : palette.accentText) set]; [path setLineWidth:LMStrokeFocus]; [path stroke];
+        [LMRawColor(primary ? palette.ink : (barDestructive ? palette.critical : palette.accentText)) set];
+        [path setLineWidth:LMStrokeFocus]; [path stroke];
     }
-    unsigned ink = ![self isEnabled] ? palette.disabledText : primary ? palette.onAccent : marked ? palette.accentText :
+    unsigned ink = !enabled ? palette.disabledText : primary ? palette.onAccent :
+        barDestructive ? palette.critical : marked ? palette.accentText :
         tab ? palette.mutedStrong : palette.ink;
     if (tab) {
         if (dirty) {
@@ -105,19 +152,39 @@
         box.origin.x += lead;
         box.size.width = MAX(0,NSWidth(box)-lead-LMSpace1);
     }
+    BOOL rtl = LMViewIsRTL(self);
+    CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * press);
+    NSString *title = [self title] ?: @"";
+    if (barIcon >= 0 && ![title length]) {
+        CGFloat side = LMSizeIcon * iconScale;
+        NSRect iconBox = NSMakeRect(NSMidX(box)-side/2.0, NSMidY(box)-side/2.0, side, side);
+        LMDrawIcon((LMIcon)barIcon, iconBox, LMRawColor(ink), rtl);
+        return;
+    }
     NSFont *font = marked ? LMFont([[self font] pointSize],YES) : [self font];
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,
         LMRawColor(ink),NSForegroundColorAttributeName,nil];
-    NSString *s = LMFit([self title],MAX(0,NSWidth(box)-LMSpace1),attrs);
+    CGFloat iconReserve = barIcon >= 0 ? LMSizeIcon + LMSpace2 : 0;
+    NSString *s = LMFit(title,MAX(0,NSWidth(box)-iconReserve-LMSpace1),attrs);
     NSSize size = [s sizeWithAttributes:attrs];
-    [s drawAtPoint:NSMakePoint(tab ? NSMinX(box) : round(NSMidX(box)-size.width/2),
-                               round(NSMidY(box)-size.height/2)) withAttributes:attrs];
+    CGFloat totalW = iconReserve + size.width;
+    CGFloat startX = tab ? NSMinX(box) : round(NSMidX(box)-totalW/2.0);
+    if (barIcon >= 0) {
+        NSRect slot = LMLogicalRect(box, NSMakeRect(startX, NSMidY(box)-LMSizeIcon/2.0, LMSizeIcon, LMSizeIcon), rtl);
+        CGFloat inset = LMSizeIcon * (1.0 - iconScale) / 2.0;
+        LMDrawIcon((LMIcon)barIcon, NSInsetRect(slot, inset, inset), LMRawColor(ink), rtl);
+        NSRect labelRect = LMLogicalRect(box, NSMakeRect(startX + iconReserve, round(NSMidY(box)-size.height/2.0), size.width, size.height), rtl);
+        [s drawAtPoint:labelRect.origin withAttributes:attrs];
+        return;
+    }
+    [s drawAtPoint:NSMakePoint(startX, round(NSMidY(box)-size.height/2.0)) withAttributes:attrs];
 }
 @end
 
 @implementation LMBarMark
 - (BOOL)isFlipped { return YES; }
 - (NSView *)hitTest:(NSPoint)point { return nil; }
+- (BOOL)isAnimating { return spring.left.end != 0 || spring.right.end != 0; }
 - (void)selectRect:(NSRect)rect color:(unsigned)color animated:(BOOL)animated {
     BOOL snap = !animated || NSIsEmptyRect(destination) || LMReducedMotion();
     destination = rect;
@@ -131,5 +198,41 @@
     CGFloat start = round(spring.left.value);
     NSRectFill(NSMakeRect(start,NSMaxY(destination)-LMStrokeFocus,
                           MAX(0,round(spring.right.value)-start),LMStrokeFocus));
+}
+@end
+
+@implementation LMPillMark
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (BOOL)isAnimating { return spring.left.end != 0 || spring.right.end != 0; }
+- (void)selectRect:(NSRect)rect palette:(LMPalette)colors animated:(BOOL)animated {
+    BOOL snap = !animated || NSIsEmptyRect(destination) || LMReducedMotion();
+    destination = rect;
+    palette = colors;
+    LMMarkEdges(&spring,NSMinX(rect),NSMaxX(rect),LMMotionNow(),snap);
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    if (NSIsEmptyRect(destination)) return;
+    if (LMMarkAdvance(&spring,LMMotionNow())) LMRequestFrame(self,&requested);
+    CGFloat left = round(spring.left.value);
+    CGFloat right = round(spring.right.value);
+    NSRect pill = NSInsetRect(NSMakeRect(left, NSMinY(destination), MAX(0, right-left), NSHeight(destination)), 1, 2);
+    if (NSWidth(pill) < 2 || NSHeight(pill) < 2) return;
+    CGFloat destW = MAX(1, NSWidth(destination));
+    CGFloat stretch = MAX(0, (NSWidth(pill) - destW) / destW);
+    CGFloat radius = LMInterpolateRadius(LMRadiusControlSelected, LMRadiusKey, MIN(1.0, stretch * 1.4));
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:radius yRadius:radius];
+    [LMRawColor(palette.accentSoft) setFill];
+    [path fill];
+    [LMRawColor(palette.accentBorder) setStroke];
+    [path setLineWidth:LMStrokeRule];
+    [path stroke];
+    CGFloat cueW = MIN(LMSpace6, MAX(0, NSWidth(pill) - LMSpace3));
+    if (cueW >= LMStrokeFocus) {
+        NSRect cue = NSMakeRect(floor(NSMidX(pill) - cueW/2.0), NSMaxY(pill) - LMStrokeFocus, cueW, LMStrokeFocus);
+        [LMRawColor(palette.accentText) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:cue xRadius:LMStrokeRule yRadius:LMStrokeRule] fill];
+    }
 }
 @end

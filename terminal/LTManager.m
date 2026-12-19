@@ -89,72 +89,10 @@ static LMBarField *ltInputField(NSView *parent, NSString *placeholder, NSString 
     return field;
 }
 
-@interface LTSessionActionButton : LMBarButton {
-@public
-    BOOL outlined;
-    BOOL destructive;
-}
-@end
-
-@implementation LTSessionActionButton
-- (void)drawRect:(NSRect)dirtyRect {
-    if (!outlined) {
-        [super drawRect:dirtyRect];
-        return;
-    }
-    NSRect box = [self bounds];
-    BOOL enabled = [self isEnabled];
-    LMControlUpdate(&motion, self, enabled, hover, held || [[self cell] isHighlighted], marked);
-    NSRect face = NSInsetRect(box, LMStrokeFocus, LMStrokeFocus);
-    CGFloat press = MAX(0.0, motion.press.value);
-    CGFloat baseRadius = marked ? LMRadiusControlSelected : LMRadiusControl;
-    CGFloat activeRadius = marked ? LMRadiusControl : LMRadiusControlPressed;
-    CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
-
-    unsigned fillHex = !enabled ? palette.disabledButtonBg : (marked ? palette.accentSoft : palette.controlBg);
-    unsigned edgeHex = !enabled ? palette.disabledButtonBorder : (marked ? palette.accentBorder : palette.borderStrong);
-    [LMRawColor(fillHex) setFill];
-    [path fill];
-
-    if (enabled && motion.wash.value > 0.0) {
-        unsigned washHex = destructive ? palette.critical : palette.ink;
-        [[LMRawColor(washHex) colorWithAlphaComponent:motion.wash.value] setFill];
-        [path fill];
-    }
-
-    [LMRawColor(edgeHex) setStroke];
-    [path setLineWidth:LMStrokeRule];
-    [path stroke];
-
-    if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
-        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 1.0, 1.0)
-                                                             xRadius:radius + 1.0
-                                                             yRadius:radius + 1.0];
-        [LMRawColor(palette.accentText) setStroke];
-        [ring setLineWidth:LMStrokeFocus];
-        [ring stroke];
-    }
-
-    unsigned ink = !enabled
-        ? palette.disabledText
-        : (destructive ? palette.critical : (marked ? palette.accentText : palette.ink));
-    NSFont *font = marked ? LMFont([[self font] pointSize], YES) : [self font];
-    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        font, NSFontAttributeName,
-        LMRawColor(ink), NSForegroundColorAttributeName, nil];
-    NSString *s = LMFit([self title], MAX(0.0, NSWidth(face) - 2 * LMSpace2), attrs);
-    NSSize size = [s sizeWithAttributes:attrs];
-    [s drawAtPoint:NSMakePoint(round(NSMidX(face) - size.width * 0.5),
-                               round(NSMidY(face) - size.height * 0.5))
-    withAttributes:attrs];
-}
-@end
-
 static LMBarButton *ltActionBarButton(NSView *parent, NSString *title, BOOL outlined, BOOL destructive, id target, SEL action) {
-    LTSessionActionButton *button = [[[LTSessionActionButton alloc] initWithFrame:NSZeroRect] autorelease];
-    button->outlined = outlined;
-    button->destructive = destructive;
+    LMBarButton *button = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [button setOutlined:outlined];
+    [button setDestructive:destructive];
     [button configure:title label:title selected:NO palette:LMPaletteCurrent()];
     [button setTarget:target];
     [button setAction:action];

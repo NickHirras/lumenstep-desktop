@@ -20,61 +20,6 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     return v;
 }
 
-@implementation LESpringDisclosure
-- (id)initWithLayoutDelegate:(id<LMTransitionLayout>)delegate {
-    if ((self = [super init])) owner = delegate;
-    return self;
-}
-- (void)stopClock {
-    [clock invalidate];
-    clock = nil;
-}
-- (void)invalidate {
-    [self stopClock];
-    owner = nil;
-}
-- (void)dealloc {
-    [self invalidate];
-    [super dealloc];
-}
-- (CGFloat)height { return MAX(0, round(spring.value)); }
-- (CGFloat)destinationHeight { return targetHeight; }
-- (double)velocity { return spring.velocity; }
-- (BOOL)isRunning { return clock != nil; }
-- (void)settle {
-    [self stopClock];
-    spring = (LMSpring){.value = targetHeight, .destination = targetHeight,
-        .spec = LMSpringSpatialDefault, .quantum = 0.25};
-}
-- (void)advance:(NSTimer *)sender {
-    NSTimeInterval now = LMMotionNow();
-    if (LMReducedMotion()) {
-        [self settle];
-    } else {
-        if (!LMSpringAdvance(&spring, now)) [self stopClock];
-    }
-    [owner transition:nil layoutAtProgress:1.0];
-}
-- (void)setHeight:(CGFloat)destination animated:(BOOL)animated {
-    destination = MAX(0, destination);
-    BOOL instant = !presented || !animated || LMReducedMotion();
-    presented = YES;
-    targetHeight = destination;
-    NSTimeInterval now = LMMotionNow();
-    LMSpringTargetSpatial(&spring, destination, now, LMSpringSpatialDefault, 0.25, instant);
-    if (!spring.end) {
-        [self stopClock];
-        return;
-    }
-    if (!clock) {
-        clock = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60.0 target:self
-            selector:@selector(advance:) userInfo:nil repeats:YES];
-        [[NSRunLoop currentRunLoop] addTimer:clock forMode:NSEventTrackingRunLoopMode];
-        [[NSRunLoop currentRunLoop] addTimer:clock forMode:NSModalPanelRunLoopMode];
-    }
-}
-@end
-
 @interface LEEditor (Matches)
 - (void)checkMatchPage;
 @end
@@ -265,11 +210,11 @@ static LEPanel *panel(LEEditor *owner, NSView *parent) {
     strip = panel(self, surface);
     status = panel(self, surface);
     gutter = panel(self, surface);
-    toolbarReveal = [[LESpringDisclosure alloc] initWithLayoutDelegate:self];
+    toolbarReveal = [[LMDisclosure alloc] initWithLayoutDelegate:self];
     toolbarClip = [[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
     [surface addSubview:toolbarClip];
     toolbar = panel(self, toolbarClip);
-    reveal = [[LESpringDisclosure alloc] initWithLayoutDelegate:self];
+    reveal = [[LMDisclosure alloc] initWithLayoutDelegate:self];
     findClip = [[[LMRevealView alloc] initWithFrame:NSZeroRect] autorelease];
     [surface addSubview:findClip];
     find = panel(self, findClip);

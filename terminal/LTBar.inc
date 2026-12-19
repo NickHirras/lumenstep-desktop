@@ -23,7 +23,7 @@ static CGFloat ltBarHeight(void) { return ltControl() + 2*LMSpace2; }
 
 @implementation LMBarMark (LTIntrospection)
 - (BOOL)ltIsAnimating {
-    return spring.left.end != 0 || spring.right.end != 0;
+    return [self isAnimating];
 }
 - (NSRect)ltPresentedRect {
     LMMarkAdvance(&spring, LMMotionNow());
@@ -56,34 +56,12 @@ static CGFloat ltBarHeight(void) { return ltControl() + 2*LMSpace2; }
     CGFloat press = MAX(0.0, motion.press.value);
     return 1.0 - LMSpringCompression * press;
 }
-- (void)drawRect:(NSRect)region {
-    [super drawRect:region];
-    if (icon < 0) return;
-    NSRect b = [self bounds];
-    BOOL rtl = [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
-    NSColor *tint = LMRawColor([self resolvedIconHex]);
-    CGFloat scale = [self currentIconScale];
-    CGFloat cx = NSMidX(b), cy = NSMidY(b);
-    NSRect iconBox = NSMakeRect(round(cx - LMSizeIcon / 2.0), round(cy - LMSizeIcon / 2.0),
-                                LMSizeIcon, LMSizeIcon);
-    if (fabs(scale - 1.0) > 0.0005) {
-        [NSGraphicsContext saveGraphicsState];
-        NSAffineTransform *tx = [NSAffineTransform transform];
-        [tx translateXBy:cx yBy:cy];
-        [tx scaleBy:scale];
-        [tx translateXBy:-cx yBy:-cy];
-        [tx concat];
-        LMDrawIcon((LMIcon)icon, iconBox, tint, rtl);
-        [NSGraphicsContext restoreGraphicsState];
-    } else {
-        LMDrawIcon((LMIcon)icon, iconBox, tint, rtl);
-    }
-}
 @end
 
 static LTTool *ltTool(NSView *host, id owner, SEL action, NSString *name, NSString *text, NSInteger icon) {
     LTTool *button = [[[LTTool alloc] initWithFrame:NSZeroRect] autorelease];
     button->icon = icon;
+    [button setIcon:icon];
     [button setTarget:owner];
     [button setAction:action];
     [button configure:name label:text selected:NO palette:LMPaletteCurrent()];

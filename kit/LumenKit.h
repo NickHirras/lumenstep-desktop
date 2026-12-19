@@ -772,6 +772,35 @@ static inline Class LMHeaderClass(void) {
 @end
 
 // Leading and trailing horizontal reservations in a 48-unit unified header.
+static inline BOOL LMViewIsRTL(NSView *view) {
+    for (NSView *v = view; v; v = [v superview]) {
+        if ([v userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft) return YES;
+    }
+    return NO;
+}
+
+// Keep a focused field editor synchronized during live Light/Dark switches.
+static inline void LMSyncTextFieldEditor(NSTextField *field) {
+    NSText *editor = field ? [field currentEditor] : nil;
+    if (!editor) return;
+    if ([field textColor]) {
+        [editor setTextColor:[field textColor]];
+        if ([editor respondsToSelector:@selector(setInsertionPointColor:)])
+            [(NSTextView *)editor setInsertionPointColor:[field textColor]];
+    }
+    [editor setDrawsBackground:[field drawsBackground]];
+    if ([field backgroundColor]) [editor setBackgroundColor:[field backgroundColor]];
+}
+
+// Override GNUstep's default #0000ff link styling so dark/accented surfaces keep contrast.
+static inline void LMConfigureTextViewLinks(NSTextView *textView, LMPalette p) {
+    if (!textView || ![textView respondsToSelector:@selector(setLinkTextAttributes:)]) return;
+    [textView setLinkTextAttributes:[NSDictionary dictionaryWithObjectsAndKeys:
+        LMRawColor(p.accentText), NSForegroundColorAttributeName,
+        [NSNumber numberWithInt:NSUnderlineStyleSingle], NSUnderlineStyleAttributeName,
+        [NSCursor pointingHandCursor], NSCursorAttributeName, nil]];
+}
+
 static inline CGFloat LMHeaderLeadingInset(void) {
     return LMSizeHeaderInset + LMSizeTarget + LMSpace2; // 48: 8 + 32 [AppMenu] + 8 gap
 }

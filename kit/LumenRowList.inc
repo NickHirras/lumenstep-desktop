@@ -40,7 +40,7 @@
         LMSpringTargetSpatial(&markY, NSMinY(rect), now, LMSpringSpatialDefault, 0.25, snap);
         BOOL moving = LMSpringAdvance(&markY, now);
         if (keyWin) {
-            BOOL rtl = [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
+            BOOL rtl = LMViewIsRTL(self);
             CGFloat inset = MIN(LMSpace2, floor(NSHeight(rect) * 0.22));
             CGFloat h = MAX(LMStrokeFocus * 2, NSHeight(rect) - 2 * inset);
             CGFloat x = rtl ? NSMaxX(rect) - LMStrokeFocus - 2 : NSMinX(rect) + 2;

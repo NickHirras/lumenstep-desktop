@@ -13,9 +13,17 @@
 #import <LumenStep/LumenAccessibleCollection.h>
 #include <assert.h>
 
+@interface LMRTLProbeView : NSView
+@end
+@implementation LMRTLProbeView
+- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
+    return NSUserInterfaceLayoutDirectionRightToLeft;
+}
+@end
+
 static void icons(void) {
     NSRect square = NSMakeRect(12, 7, LMSizeIcon, LMSizeIcon);
-    for (LMIcon icon = LMIconBack; icon <= LMIconCheck; icon++) {
+    for (LMIcon icon = LMIconBack; icon <= LMIconEllipsis; icon++) {
         NSBezierPath *path = LMIconPath(icon, square, NO);
         assert([path elementCount] && NSContainsRect(square, NSInsetRect([path bounds],
             -LMStrokeIcon/2, -LMStrokeIcon/2)));
@@ -925,11 +933,43 @@ static void testDocumentViews(void) {
     assert(NSEqualRanges(copy->selection,NSMakeRange(3,0)));
     assert(!LMCanOpenBeside(nil,NSZeroSize));
     LMDisclosure *disclosure = [[LMDisclosure alloc] initWithLayoutDelegate:nil];
-    [disclosure setHeight:44 animated:NO];
-    [disclosure setHeight:88 animated:YES];
     [disclosure setHeight:0 animated:NO];
-    assert([disclosure height] == 0);
+    [disclosure setHeight:44 animated:YES];
+    assert([disclosure isRunning]);
+    [disclosure setHeight:88 animated:YES];
+    assert([disclosure isRunning]);
+    [disclosure setHeight:0 animated:NO];
+    assert(![disclosure isRunning] && [disclosure height] == 0 && [disclosure velocity] == 0);
+    [disclosure invalidate];
     [disclosure release];
+
+    LMBarButton *btn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(0, 0, 96, 32)] autorelease];
+    assert([btn icon] == -1 && [btn drawsSelectedBackground] && ![btn isOutlined] && ![btn isDestructive]);
+    [btn setIcon:LMIconChevronDown];
+    [btn setOutlined:YES];
+    [btn setDestructive:YES];
+    [btn setDrawsSelectedBackground:NO];
+    assert([btn icon] == LMIconChevronDown && ![btn drawsSelectedBackground] && [btn isOutlined] && [btn isDestructive]);
+
+    LMPillMark *pill = [[[LMPillMark alloc] initWithFrame:NSMakeRect(0, 0, 240, 36)] autorelease];
+    [pill selectRect:NSMakeRect(8, 2, 64, 32) palette:LMPaletteCurrent() animated:NO];
+    assert(![pill isAnimating]);
+    [pill selectRect:NSMakeRect(96, 2, 84, 32) palette:LMPaletteCurrent() animated:YES];
+    assert([pill hitTest:NSMakePoint(110, 12)] == nil);
+
+    LMRTLProbeView *rtlRoot = [[[LMRTLProbeView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)] autorelease];
+    NSView *rtlChild = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 40, 40)] autorelease];
+    [rtlRoot addSubview:rtlChild];
+    assert(LMViewIsRTL(rtlChild));
+
+    LMBarField *barField = [[[LMBarField alloc] initWithFrame:NSMakeRect(0, 0, 120, 28)] autorelease];
+    [barField setTextColor:LMRawColor(LMPaletteCurrent().ink)];
+    [barField setBackgroundColor:LMRawColor(LMPaletteCurrent().controlBg)];
+    LMSyncTextFieldEditor(barField);
+
+    NSTextView *linkView = [[[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 120, 40)] autorelease];
+    LMConfigureTextViewLinks(linkView, LMPaletteCurrent());
+    assert([[linkView linkTextAttributes] objectForKey:NSForegroundColorAttributeName] != nil);
 }
 
 int main(void) {

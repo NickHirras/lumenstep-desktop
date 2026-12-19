@@ -194,33 +194,66 @@
 
 @implementation LMDisclosure
 - (id)initWithLayoutDelegate:(id<LMTransitionLayout>)delegate {
-    if ((self = [super init])) {
-        owner = delegate;
-        motion = [[LMTransition alloc] initWithSpring:LMSpringSpatialDefault];
-        [motion setLayoutDelegate:self];
-    }
+    if ((self = [super init])) owner = delegate;
     return self;
 }
+- (void)stopClock {
+    [clock invalidate];
+    clock = nil;
+}
 - (void)invalidate {
-    [motion stop];
-    [motion setLayoutDelegate:nil];
+    [self stopClock];
     owner = nil;
 }
 - (void)dealloc {
     [self invalidate];
-    [motion release];
     [super dealloc];
 }
-- (CGFloat)height { return height; }
-- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
-    height = MAX(0, round(start+(end-start)*progress));
-    [owner transition:change layoutAtProgress:progress];
+- (CGFloat)height { return MAX(0, round(spring.value)); }
+- (CGFloat)destinationHeight { return targetHeight; }
+- (double)velocity { return spring.velocity; }
+- (BOOL)isRunning { return clock != nil; }
+- (void)settle {
+    [self stopClock];
+    spring = (LMSpring){.value = targetHeight, .destination = targetHeight,
+        .spec = LMSpringSpatialDefault, .quantum = 0.25};
+}
+- (void)advance:(NSTimer *)sender {
+    NSTimeInterval now = LMMotionNow();
+    BOOL reduced = LMReducedMotion();
+    BOOL moving = NO;
+    if (reduced) {
+        [self settle];
+    } else {
+        moving = LMSpringAdvance(&spring, now);
+        if (!moving) [self stopClock];
+    }
+    CGFloat progress = moving ? 0.5 : 1.0;
+    [owner transition:(LMTransition *)self layoutAtProgress:progress];
 }
 - (void)setHeight:(CGFloat)destination animated:(BOOL)animated {
-    if (destination == end && (animated || height == end)) return;
-    start = height;
-    end = MAX(0,destination);
-    [motion seek:0];
-    [motion setExpanded:YES animated:animated && start != end];
+    destination = MAX(0, destination);
+    if (presented && destination == targetHeight && (clock || (!animated && fabs(spring.value - destination) < 0.25))) return;
+    BOOL instant = !presented || !animated || LMReducedMotion();
+    presented = YES;
+    targetHeight = destination;
+    NSTimeInterval now = LMMotionNow();
+    if (!clock && !spring.end) {
+        spring.value = [self height];
+        spring.velocity = 0;
+    }
+    LMSpringTargetSpatial(&spring, destination, now, LMSpringSpatialDefault, 0.25, instant);
+    if (!spring.end) {
+        [self stopClock];
+        [owner transition:(LMTransition *)self layoutAtProgress:1.0];
+        return;
+    }
+    if (!clock) {
+        clock = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60.0 target:self
+            selector:@selector(advance:) userInfo:nil repeats:YES];
+        [[NSRunLoop currentRunLoop] addTimer:clock forMode:NSEventTrackingRunLoopMode];
+        [[NSRunLoop currentRunLoop] addTimer:clock forMode:NSModalPanelRunLoopMode];
+    }
+    [owner transition:(LMTransition *)self layoutAtProgress:0.0];
 }
 @end

@@ -893,6 +893,8 @@ static BOOL isBookPath(NSString *file) {
     [self reloadUI];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearance:)
         name:LMAppearanceDidChangeNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearance:)
+        name:GSThemeDidActivateNotification object:nil];
     [window center]; [window makeKeyAndOrderFront:nil]; [window makeFirstResponder:stageView];
     [NSApp activateIgnoringOtherApps:YES];
     [[LMLifetime shared] handleTerminationOnMainThread];
@@ -903,6 +905,12 @@ static BOOL isBookPath(NSString *file) {
           (unsigned long)[[library playlists] count]);
 }
 - (void)appearance:(id)note {
+    if (notesText) {
+        LMPalette p = LMPaletteCurrent();
+        [notesText setBackgroundColor:LMRawColor(p.controlBg)];
+        [notesText setTextColor:LMRawColor(p.ink)];
+        LMConfigureTextViewLinks(notesText, p);
+    }
     [self layoutViews]; [bar refresh];
 }
 - (void)checkpointSoon {

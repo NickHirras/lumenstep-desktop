@@ -46,24 +46,6 @@ typedef enum {
 - (double)leftVelocity;
 - (double)rightVelocity;
 @end
-// Analytical pixel-space spring disclosure that retains instantaneous
-// position and velocity across mid-flight height changes (0 <-> 44 <-> 88).
-@interface LESpringDisclosure : NSObject {
-    id<LMTransitionLayout> owner;
-    LMSpring spring;
-    NSTimer *clock;
-    CGFloat targetHeight;
-    BOOL presented;
-}
-- (id)initWithLayoutDelegate:(id<LMTransitionLayout>)delegate;
-- (void)setHeight:(CGFloat)destination animated:(BOOL)animated;
-- (CGFloat)height;
-- (CGFloat)destinationHeight;
-- (double)velocity;
-- (BOOL)isRunning;
-- (void)settle;
-- (void)invalidate;
-@end
 @interface LEWindow : LMDocumentWindow
 @end
 @interface LEPanel : NSView {
@@ -104,7 +86,7 @@ typedef enum {
     NSResponder *returnFocus;
     NSArray *reviewed;
     NSUInteger comparedRevision;
-    LESpringDisclosure *reveal, *toolbarReveal;
+    LMDisclosure *reveal, *toolbarReveal;
     LMRevealView *findClip, *toolbarClip;
     LMProgress *searchProgress;
     LESession *session;
