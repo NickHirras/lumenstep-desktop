@@ -1,16 +1,16 @@
 # Notifications
 
-Click the bell next to the clock or press **Super+N**. Press **Escape** or **Super+N** again to return to your work. An incoming alert never opens this list. A warning triangle means something needs attention. A dot means there are new groups.
+Click the bell next to the clock or press **Super+N**. Press **Escape**, **Super+N** again, or click outside the card to return to your work. An incoming alert never opens this list. A warning triangle means something needs attention. A dot means there are new groups.
 
 ## Read a busy day
 
-Each app gets one stack per section. Twelve replies about a proof and a separate delivery update appear as **Mail** with a count of **13**. Both subjects appear on the stack. Expand it to read the newest message from each conversation. Choose **11 earlier messages** for the previous replies.
+The popover hugs its contents below the top panel and caps its height to the display's work area. Each app gets one stack per section: a single unseen alert shows an accent dot, while two or more alerts form a layered stack with an item count pill. Twelve replies about a proof and a separate delivery update appear as **Mail** with a count of **13**. Both subjects appear on the stack. Expand it to read the newest message from each conversation as connected cards, or use the trailing **Dismiss** (`×`) button on any non-critical card or stack to dismiss it in one click. Choose **11 earlier messages** for the previous replies.
 
-- **Needs attention** keeps unresolved warnings ahead of ordinary news.
-- **New** holds unseen updates. Opening a stack marks those alerts seen. Your inbox stays unchanged.
+- **Needs attention** keeps unresolved warnings ahead of ordinary news with a warning tint and badge; bulk actions and stack headers never dismiss it accidentally.
+- **New** holds unseen updates. Opening a stack marks those alerts seen in place without jumping your reading position; **Mark all seen** remains active with a live count badge to settle **New** stacks into **Earlier** (preserving any open disclosures). Your inbox stays unchanged.
 - **Later** shows when snoozed alerts return. Expand an individual alert, choose **Snooze**, then **15 min**, **1 hour** or **4 hours**. Choose **Bring back** to return early. A return updates the bell silently. Expired and withdrawn alerts stay gone. Transient and critical alerts have no Snooze command.
 - **Quiet** collects background activity, chosen topics and ordinary History only alerts. **Clear quiet** clears just this section.
-- **Earlier** keeps seen alerts. **Clear earlier** leaves the other sections alone.
+- **Earlier** keeps seen alerts. **Clear earlier** shows the eligible count and leaves the other sections alone. When every alert is cleared, the footer hides behind **All caught up**.
 
 Press **Ctrl+F** to search or select an app. Marking and clearing apply to matching items already in the list. New arrivals wait behind **Show new activity** until you refresh or reopen the list. Use **Up** and **Down** to browse stacks, **Right** and **Left** to expand and collapse, and **Tab** to reach the actions. **Return** on a single item can open it. On a stack, Return toggles expansion and Delete reveals the individual entries. **Delete** on an item dismisses it.
 

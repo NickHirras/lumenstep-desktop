@@ -7,6 +7,10 @@ from pathlib import Path
 import time
 
 import cairo
+import gi
+for _ns, _ver in (('Atk', '1.0'), ('Gdk', '3.0'), ('Gtk', '3.0'),
+                  ('GtkLayerShell', '0.1'), ('Pango', '1.0'), ('PangoCairo', '1.0')):
+    gi.require_version(_ns, _ver)
 from gi.repository import Atk, Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pango, PangoCairo
 
 import appearance
@@ -338,8 +342,7 @@ class Notifications(Store):
     def hide(self):
         if self.history:
             old, self.history = self.history, None
-            old.window.destroy()
-            old.rows.clear()
+            old.close()
 
     def toggle(self, monitor=None):
         self.release_panel()
@@ -388,16 +391,374 @@ class Notifications(Store):
 
 
 
+SPATIAL_FAST = tuple(TOKENS['springs']['spatialFast'])
+SPATIAL_DEFAULT = tuple(TOKENS['springs']['spatialDefault'])
+EFFECTS_FAST = tuple(TOKENS['springs']['effectsFast'])
+EFFECTS_DEFAULT = tuple(TOKENS['springs']['effectsDefault'])
+
+
+def reduced_motion():
+    settings = Gtk.Settings.get_default()
+    gtk_anim = settings.get_property('gtk-enable-animations') if settings else True
+    return (not gtk_anim
+            or os.getenv('LUMEN_REDUCED_MOTION', '').lower() in ('yes', '1', 'true'))
+
+
+class Spring:
+    """Analytical damped harmonic oscillator matching kit/LumenMotion.h."""
+    __slots__ = ('value', 'velocity', 'destination', 'updated', 'end', 'omega', 'damping', 'quantum')
+
+    def __init__(self, initial=0.0, spec=SPATIAL_DEFAULT, quantum=0.001):
+        self.value = float(initial)
+        self.velocity = 0.0
+        self.destination = float(initial)
+        self.updated = 0.0
+        self.end = 0.0
+        self.omega, self.damping = float(spec[0]), float(spec[1])
+        self.quantum = float(quantum)
+
+    @property
+    def active(self):
+        return self.end > 0.0
+
+    def advance(self, now=None):
+        if not self.end:
+            return False
+        if now is None:
+            now = time.monotonic()
+        if now >= self.end:
+            self.value = self.destination
+            self.velocity = 0.0
+            self.end = 0.0
+            return False
+        t = max(0.0, now - self.updated)
+        omega = self.omega if self.omega > 0.0 else 38.0
+        zeta = self.damping if self.damping > 0.0 else 1.0
+        y0 = self.value - self.destination
+        v0 = self.velocity
+        if abs(zeta - 1.0) < 1e-6:
+            speed = v0 + omega * y0
+            decay = math.exp(-omega * t)
+            self.value = self.destination + (y0 + speed * t) * decay
+            self.velocity = (v0 - omega * speed * t) * decay
+        elif zeta < 1.0:
+            wd = omega * math.sqrt(1.0 - zeta * zeta)
+            decay = math.exp(-zeta * omega * t)
+            a = y0
+            b = (v0 + zeta * omega * y0) / wd
+            c, s = math.cos(wd * t), math.sin(wd * t)
+            self.value = self.destination + decay * (a * c + b * s)
+            self.velocity = decay * (v0 * c - (zeta * omega * v0 + omega * omega * y0) / wd * s)
+        else:
+            gamma = omega * math.sqrt(zeta * zeta - 1.0)
+            r1 = -omega * zeta + gamma
+            r2 = -omega * zeta - gamma
+            c1 = (v0 - r2 * y0) / (2.0 * gamma)
+            c2 = (r1 * y0 - v0) / (2.0 * gamma)
+            e1, e2 = math.exp(r1 * t), math.exp(r2 * t)
+            self.value = self.destination + c1 * e1 + c2 * e2
+            self.velocity = c1 * r1 * e1 + c2 * r2 * e2
+        self.updated = now
+        eps = self.quantum if self.quantum > 0.0 else 0.001
+        if abs(self.value - self.destination) < eps and abs(self.velocity) < eps * max(10.0, omega):
+            self.value = self.destination
+            self.velocity = 0.0
+            self.end = 0.0
+            return False
+        return True
+
+    def target(self, destination, now=None, spec=None, quantum=None, reduced=False):
+        if now is None:
+            now = time.monotonic()
+        self.advance(now)
+        dest = float(destination)
+        if spec is not None:
+            omega, damping = float(spec[0]), float(spec[1])
+        else:
+            omega, damping = self.omega, self.damping
+        if quantum is not None:
+            self.quantum = float(quantum)
+        if reduced:
+            self.value = dest
+            self.destination = dest
+            self.velocity = 0.0
+            self.end = 0.0
+            self.omega, self.damping = omega, damping
+            return
+        if (self.destination != dest
+                or (not self.end and self.value != dest)
+                or self.omega != omega
+                or self.damping != damping):
+            self.destination = dest
+            self.omega, self.damping = omega, damping
+            self.updated = now
+            self.end = now + 2.0
+
+
+class ChevronGlyph(Gtk.DrawingArea):
+    """20x20 HIG disclosure chevron rotating 0 deg -> 90 deg on spatialFast."""
+    def __init__(self, history, open_=False):
+        super().__init__()
+        self.history = history
+        self.set_size_request(SIZE['icon'], SIZE['icon'])
+        self.set_valign(Gtk.Align.CENTER)
+        initial = 1.0 if open_ else 0.0
+        self.spring = Spring(initial, SPATIAL_FAST, quantum=0.004)
+        self.timer = 0
+        self.connect('draw', self._draw)
+        self.connect('destroy', self._cleanup)
+
+    def set_open(self, open_, instant=False):
+        dest = 1.0 if open_ else 0.0
+        self.spring.target(dest, spec=SPATIAL_FAST, quantum=0.004,
+                           reduced=instant or reduced_motion())
+        if self.spring.active and not self.timer:
+            self.timer = GLib.timeout_add(16, self._tick)
+        self.queue_draw()
+
+    def _tick(self):
+        active = self.spring.advance()
+        self.queue_draw()
+        if not active:
+            self.timer = 0
+            return False
+        return True
+
+    def _cleanup(self, *_):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+
+    def _draw(self, widget, cr):
+        palette = self.history.store.desktop.settings.appearance.effective_palette()
+        w = widget.get_allocated_width()
+        h = widget.get_allocated_height()
+        cr.save()
+        cr.translate(w / 2.0, h / 2.0)
+        cr.rotate(self.spring.value * (math.pi / 2.0))
+        cr.set_line_width(TOKENS['stroke']['icon'])
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        cr.set_source_rgb(*rgb(palette, 'fg_secondary'))
+        cr.move_to(-2.2, -4.5)
+        cr.line_to(2.6, 0.0)
+        cr.line_to(-2.2, 4.5)
+        cr.stroke()
+        cr.restore()
+        return False
+
+
+class SpringRevealer(Gtk.Bin):
+    """Spring-driven clip & crossfade container for disclosures, settles and dismissals."""
+    def __init__(self, initial_open=False, history=None):
+        super().__init__()
+        self.set_has_window(False)
+        self.history = history
+        self._target = bool(initial_open)
+        val = 1.0 if initial_open else 0.0
+        self._height = Spring(val, SPATIAL_DEFAULT, quantum=0.004)
+        self._alpha = Spring(val, EFFECTS_DEFAULT, quantum=0.005)
+        self._slide_x = Spring(0.0, SPATIAL_DEFAULT, quantum=0.15)
+        self._slide_y = Spring(0.0, SPATIAL_DEFAULT, quantum=0.15)
+        self._highlight = Spring(0.0, EFFECTS_DEFAULT, quantum=0.006)
+        self._timer = 0
+        self._on_closed = None
+        self.connect('destroy', self._cleanup)
+
+    def add(self, widget):
+        super().add(widget)
+        widget.set_child_visible(self._target)
+
+    def get_reveal_child(self):
+        return self._target
+
+    def set_transition_duration(self, _ms):
+        pass
+
+    def set_reveal_child(self, open_, instant=False):
+        open_ = bool(open_)
+        now = time.monotonic()
+        snap = instant or reduced_motion()
+        self._target = open_
+        child = self.get_child()
+        if child is not None and open_:
+            child.set_child_visible(True)
+        self._height.target(1.0 if open_ else 0.0, now, SPATIAL_DEFAULT, 0.004, snap)
+        self._alpha.target(1.0 if open_ else 0.0, now, EFFECTS_DEFAULT, 0.005, snap)
+        if not open_ and not self._height.active and child is not None:
+            child.set_child_visible(False)
+        self._schedule()
+        self.queue_resize()
+        self.queue_draw()
+
+    def pulse_settle(self):
+        """Physical settle feedback when marking unseen New stacks into Earlier."""
+        if reduced_motion():
+            return
+        now = time.monotonic()
+        self._slide_y.value = -10.0
+        self._slide_y.velocity = 0.0
+        self._slide_y.target(0.0, now, SPATIAL_DEFAULT, 0.15, False)
+        self._highlight.value = 1.0
+        self._highlight.velocity = 0.0
+        self._highlight.target(0.0, now, EFFECTS_DEFAULT, 0.006, False)
+        self._schedule()
+        self.queue_draw()
+
+    def collapse_and_destroy(self):
+        """Animate height collapse + gentle trailing slide, then destroy widget."""
+        child = self.get_child()
+        if child is not None:
+            child.set_sensitive(False)
+            child.set_can_focus(False)
+        if reduced_motion() or not self.get_mapped():
+            self.destroy()
+            return
+        now = time.monotonic()
+        self._target = False
+        self._on_closed = self.destroy
+        self._height.target(0.0, now, SPATIAL_DEFAULT, 0.005, False)
+        self._alpha.target(0.0, now, EFFECTS_DEFAULT, 0.008, False)
+        self._slide_x.target(18.0, now, SPATIAL_DEFAULT, 0.2, False)
+        self._schedule()
+        self.queue_resize()
+        self.queue_draw()
+
+    def _schedule(self):
+        if (self._height.active or self._alpha.active or self._slide_x.active
+                or self._slide_y.active or self._highlight.active):
+            if not self._timer:
+                self._timer = GLib.timeout_add(16, self._tick)
+
+    def _tick(self):
+        now = time.monotonic()
+        h_active = self._height.advance(now)
+        a_active = self._alpha.advance(now)
+        x_active = self._slide_x.advance(now)
+        y_active = self._slide_y.advance(now)
+        hl_active = self._highlight.advance(now)
+        if h_active or not self._target:
+            self.queue_resize()
+        self.queue_draw()
+        if not (h_active or a_active or x_active or y_active or hl_active):
+            self._timer = 0
+            child = self.get_child()
+            if not self._target and child is not None:
+                child.set_child_visible(False)
+            if self._on_closed is not None:
+                callback, self._on_closed = self._on_closed, None
+                callback()
+            return False
+        return True
+
+    def _cleanup(self, *_):
+        if self._timer:
+            GLib.source_remove(self._timer)
+            self._timer = 0
+        self._on_closed = None
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_get_preferred_width(self):
+        child = self.get_child()
+        if child is None or not child.get_visible():
+            return 0, 0
+        return child.get_preferred_width()
+
+    def do_get_preferred_height(self):
+        child = self.get_child()
+        if child is None or not child.get_visible():
+            return 0, 0
+        if not self._target and not self._height.active and self._height.value <= 0.001:
+            return 0, 0
+        min_h, nat_h = child.get_preferred_height()
+        if self._target and not self._height.active:
+            return min_h, nat_h
+        h = max(0, round(nat_h * max(0.0, self._height.value)))
+        return h, h
+
+    def do_get_preferred_height_for_width(self, width):
+        child = self.get_child()
+        if child is None or not child.get_visible():
+            return 0, 0
+        if not self._target and not self._height.active and self._height.value <= 0.001:
+            return 0, 0
+        min_h, nat_h = child.get_preferred_height_for_width(max(1, width))
+        if self._target and not self._height.active:
+            return min_h, nat_h
+        h = max(0, round(nat_h * max(0.0, self._height.value)))
+        return h, h
+
+    def do_size_allocate(self, allocation):
+        self.set_allocation(allocation)
+        child = self.get_child()
+        if child is None or not child.get_visible():
+            return
+        if allocation.height <= 0 and not self._target:
+            child.set_child_visible(False)
+            return
+        child.set_child_visible(True)
+        width = max(1, allocation.width)
+        min_h, nat_h = child.get_preferred_height_for_width(width)
+        child_alloc = Gdk.Rectangle()
+        child_alloc.x = allocation.x
+        child_alloc.width = width
+        if self._target and not self._height.active:
+            child_alloc.y = allocation.y
+            child_alloc.height = max(1, allocation.height)
+        else:
+            target_h = max(1, min_h, nat_h)
+            child_alloc.y = allocation.y + allocation.height - target_h
+            child_alloc.height = target_h
+        child.size_allocate(child_alloc)
+
+    def do_draw(self, cr):
+        alloc = self.get_allocation()
+        if alloc.height <= 0:
+            return False
+        dx = self._slide_x.value
+        dy = self._slide_y.value
+        alpha = max(0.0, min(1.0, self._alpha.value))
+        cr.save()
+        if not (self._target and not self._height.active and dx == 0.0 and dy == 0.0):
+            pad = 8 if (self._target or dy != 0.0) else 0
+            cr.rectangle(-pad, -pad, alloc.width + 2 * pad, alloc.height + 2 * pad)
+            cr.clip()
+        if dx != 0.0 or dy != 0.0:
+            cr.translate(dx, dy)
+        if self._alpha.active or alpha < 0.999:
+            cr.push_group()
+            Gtk.Bin.do_draw(self, cr)
+            cr.pop_group_to_source()
+            cr.paint_with_alpha(alpha)
+        else:
+            Gtk.Bin.do_draw(self, cr)
+        if self._highlight.value > 0.01 and self.history is not None:
+            palette = self.history.store.desktop.settings.appearance.effective_palette()
+            rounded_rect(cr, 1.0, 1.0, max(2, alloc.width - 2), max(2, alloc.height - 2), 16)
+            cr.set_source_rgba(*rgb(palette, 'accent'), 0.16 * min(1.0, self._highlight.value))
+            cr.fill_preserve()
+            cr.set_line_width(1.5)
+            cr.set_source_rgba(*rgb(palette, 'accent'), 0.45 * min(1.0, self._highlight.value))
+            cr.stroke()
+        cr.restore()
+        return False
+
+
 def label(text, style='', wrap=False):
     item = Gtk.Label(label=text, xalign=0)
     if style:
-        item.get_style_context().add_class(style)
+        for cls in style.split():
+            item.get_style_context().add_class(cls)
     if wrap:
         item.set_line_wrap(True)
         item.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        item.set_width_chars(28)
+        item.set_max_width_chars(42)
     else:
         item.set_ellipsize(Pango.EllipsizeMode.END)
-    item.set_max_width_chars(1)
+        item.set_max_width_chars(1)
     return item
 
 
@@ -407,12 +768,66 @@ def button(name, callback, icon=None):
         item.add(Gtk.Image.new_from_icon_name(icon+'-symbolic', Gtk.IconSize.MENU))
         item.set_tooltip_text(name)
     else:
-        title = label(name)
+        title = tag(name)
         title.set_xalign(.5)
         item.add(title)
     item.get_accessible().set_name(name)
     item.connect('clicked', lambda *_: callback())
     return item
+
+
+def footer_button(name, callback, accent_badge=False):
+    item = Gtk.Button()
+    item.get_style_context().add_class('footer-cmd')
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, halign=Gtk.Align.CENTER)
+    title = Gtk.Label(label=name)
+    title.set_ellipsize(Pango.EllipsizeMode.END)
+    badge = Gtk.Label(label='0')
+    badge.get_style_context().add_class('count')
+    if accent_badge:
+        badge.get_style_context().add_class('unseen')
+    badge.set_no_show_all(True)
+    box.pack_start(title, False, False, 0)
+    box.pack_start(badge, False, False, 0)
+    item.add(box)
+    item.title_label = title
+    item.count_label = badge
+    item.get_accessible().set_name(name)
+    item.connect('clicked', lambda *_: callback())
+    return item
+
+
+class EmptyBellGlyph(Gtk.DrawingArea):
+    """Quiet outline bell illustration for the caught-up empty state."""
+    def __init__(self, history):
+        super().__init__()
+        self.history = history
+        self.set_size_request(36, 36)
+        self.set_halign(Gtk.Align.CENTER)
+        self.connect('draw', self._draw)
+
+    def _draw(self, widget, cr):
+        palette = self.history.store.desktop.settings.appearance.effective_palette()
+        w, h = widget.get_allocated_width(), widget.get_allocated_height()
+        cr.save()
+        cr.translate((w - 28) / 2.0, (h - 28) / 2.0)
+        cr.scale(1.4, 1.4)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_width(1.5)
+        cr.set_source_rgba(*rgb(palette, 'fg_secondary'), 0.68)
+        cr.move_to(3, 15)
+        cr.curve_to(6, 11, 2, 3, 10, 3)
+        cr.curve_to(18, 3, 14, 11, 17, 15)
+        cr.close_path()
+        cr.stroke()
+        cr.move_to(10, 1.8)
+        cr.line_to(10, 3)
+        cr.move_to(8, 18)
+        cr.curve_to(9, 19.2, 11, 19.2, 12, 18)
+        cr.stroke()
+        cr.restore()
+        return False
 
 
 class History:
@@ -421,9 +836,40 @@ class History:
         self.store, self.monitor = store, monitor
         self.redacted = store.private()
         self.rows = []
+        self.sections = {}
+        self.section_counts = {}
+        self._open_timer = 0
+        self._open_alpha = Spring(1.0 if reduced_motion() else 0.0, EFFECTS_DEFAULT, quantum=0.008)
+        self._closing = False
+
+        # Transparent click-outside backdrop placed immediately behind the card.
+        bd = self.backdrop = Gtk.Window()
+        bd.set_title('Notifications Backdrop')
+        bd.set_name('history-backdrop')
+        if bd_visual := bd.get_screen().get_rgba_visual():
+            bd.set_visual(bd_visual)
+        Layer.init_for_window(bd)
+        Layer.set_namespace(bd, 'lumenstep-notifications-backdrop')
+        Layer.set_monitor(bd, monitor)
+        Layer.set_layer(bd, Layer.Layer.OVERLAY)
+        Layer.set_keyboard_mode(bd, Layer.KeyboardMode.NONE)
+        Layer.set_exclusive_zone(bd, -1)
+        for edge in (Layer.Edge.LEFT, Layer.Edge.RIGHT, Layer.Edge.TOP, Layer.Edge.BOTTOM):
+            Layer.set_anchor(bd, edge, True)
+        bd.set_app_paintable(True)
+        bd.connect('draw', self._draw_backdrop)
+        backdrop_hit = Gtk.EventBox()
+        backdrop_hit.set_visible_window(False)
+        backdrop_hit.connect('button-press-event', lambda *_: store.hide() or True)
+        bd.add(backdrop_hit)
+        bd.show_all()
+
+        geom = monitor.get_geometry()
+        card_width = min(POLICY['listWidth'], max(280, geom.width - 2 * GAP))
         w = self.window = Gtk.Window()
         w.set_title('Notifications')
         w.set_name('history')
+        w.set_resizable(False)
         visual = w.get_screen().get_rgba_visual()
         if visual:
             w.set_visual(visual)
@@ -433,33 +879,48 @@ class History:
         Layer.set_layer(w, Layer.Layer.OVERLAY)
         Layer.set_keyboard_mode(w, Layer.KeyboardMode.EXCLUSIVE)
         Layer.set_exclusive_zone(w, 0)
-        for edge in (Layer.Edge.RIGHT, Layer.Edge.TOP, Layer.Edge.BOTTOM):
+        for edge in (Layer.Edge.RIGHT, Layer.Edge.TOP):
             Layer.set_anchor(w, edge, True)
             Layer.set_margin(w, edge, GAP)
-        w.set_size_request(min(POLICY['listWidth'], monitor.get_geometry().width-2*GAP), -1)
+        w.set_size_request(card_width, -1)
         w.connect('key-press-event', self.key)
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP)
+        self.root = root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP)
         root.set_name('history-card')
         w.add(root)
+        self._screen = w.get_screen()
         self.css = Gtk.CssProvider()
         self.style()
-        Gtk.StyleContext.add_provider_for_screen(w.get_screen(), self.css, 855)
-        w.connect('destroy', lambda *_: Gtk.StyleContext.remove_provider_for_screen(w.get_screen(), self.css))
-        title = Gtk.Box(spacing=GAP)
+        Gtk.StyleContext.add_provider_for_screen(self._screen, self.css, 855)
+        w.connect('destroy', self._on_window_destroy)
+
+        title = Gtk.Box(spacing=6)
         title.pack_start(label('Notifications', 'heading'), True, True, 0)
         self.refresh = button('Show new activity', self.snapshot, 'view-refresh')
+        self.refresh.get_style_context().add_class('icon-btn')
+        settings_btn = button('Notification settings', self.settings, 'preferences-system')
+        settings_btn.get_style_context().add_class('icon-btn')
+        close_btn = button('Close', store.hide, 'window-close')
+        close_btn.get_style_context().add_class('icon-btn')
         title.add(self.refresh)
-        title.add(button('Notification settings', self.settings, 'preferences-system'))
-        title.add(button('Close', store.hide, 'window-close'))
+        title.add(settings_btn)
+        title.add(close_btn)
         root.pack_start(title, False, False, 0)
+
         tools = Gtk.Box(spacing=GAP)
-        tools.pack_start(label('Do Not Disturb'), True, True, 0)
+        tools.get_style_context().add_class('dnd-bar')
+        dnd_label_hit = Gtk.EventBox()
+        dnd_label_hit.set_visible_window(False)
+        dnd_label_hit.add(label('Do Not Disturb', 'dnd-title'))
         self.dnd = Gtk.Switch(valign=Gtk.Align.CENTER)
         self.dnd.get_accessible().set_name('Do Not Disturb')
         self.dnd.set_active(store.dnd)
         self.dnd.connect('notify::active', self.set_dnd)
+        dnd_label_hit.connect('button-press-event',
+                              lambda *_: self.dnd.set_active(not self.dnd.get_active()) or True)
+        tools.pack_start(dnd_label_hit, True, True, 0)
         tools.add(self.dnd)
         root.pack_start(tools, False, False, 0)
+
         self.error = label('', 'muted', True)
         self.error.set_no_show_all(True)
         root.pack_start(self.error, False, False, 0)
@@ -469,8 +930,10 @@ class History:
             root.add(label(text, 'muted', True))
             self.refresh.set_sensitive(False)
             w.show_all()
+            self._start_entrance()
             self.dnd.grab_focus()
             return
+
         filters = Gtk.Box(spacing=GAP)
         self.search = Gtk.SearchEntry()
         self.search.set_placeholder_text('Search notifications')
@@ -480,25 +943,89 @@ class History:
         filters.pack_start(self.search, True, True, 0)
         self.sources = Gtk.ComboBoxText()
         self.sources.get_accessible().set_name('Filter by application')
-        self.sources.set_size_request(120, -1)
+        self.sources.set_size_request(124, -1)
         self.sources.get_cells()[0].set_property('ellipsize', Pango.EllipsizeMode.END)
         self.sources.get_cells()[0].set_property('width-chars', 8)
         self.source_handler = self.sources.connect('changed', self.populate)
         filters.add(self.sources)
         root.pack_start(filters, False, False, 0)
-        scroller = Gtk.ScrolledWindow()
+
+        dodge = bool(getattr(store.desktop, 'can_dodge', False)
+                     and getattr(store.desktop.preferences, 'dodge', False))
+        dock_reserve = 0 if dodge else (SIZE['dockSlot'] + 2 * SIZE['dockInset'] + SIZE['dockMargin'])
+        max_win_h = max(260, geom.height - SIZE['panel'] - dock_reserve - 2 * GAP)
+        max_list_h = max(120, max_win_h - 208)
+
+        self.scroller = scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_propagate_natural_height(True)
+        scroller.set_max_content_height(max_list_h)
         self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP)
         scroller.add(self.list)
         root.pack_start(scroller, True, True, 0)
+
+        self.footer_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP)
+        self.footer_rule = Gtk.Separator()
+        self.footer_box.add(self.footer_rule)
         commands = Gtk.Box(spacing=GAP, homogeneous=True)
-        self.mark_button = button('Mark all seen', self.mark)
-        self.clear_button = button('Clear earlier', self.clear)
+        self.mark_button = footer_button('Mark all seen', self.mark, accent_badge=True)
+        self.clear_button = footer_button('Clear earlier', self.clear, accent_badge=False)
         commands.add(self.mark_button)
         commands.add(self.clear_button)
-        root.pack_end(commands, False, False, 0)
+        self.footer_box.add(commands)
+        root.pack_end(self.footer_box, False, False, 0)
         w.show_all()
+        self._start_entrance()
         self.snapshot()
+
+    @staticmethod
+    def _draw_backdrop(_widget, cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        return True
+
+    def _start_entrance(self):
+        if reduced_motion():
+            Gtk.Widget.set_opacity(self.root, 1.0)
+            return
+        self._open_alpha.value = 0.0
+        self._open_alpha.target(1.0, spec=EFFECTS_DEFAULT, quantum=0.008, reduced=False)
+        Gtk.Widget.set_opacity(self.root, 0.0)
+        if not self._open_timer:
+            self._open_timer = GLib.timeout_add(16, self._tick_entrance)
+
+    def _tick_entrance(self):
+        active = self._open_alpha.advance()
+        if not self._closing and self.window is not None:
+            Gtk.Widget.set_opacity(self.root, max(0.0, min(1.0, self._open_alpha.value)))
+        if not active:
+            self._open_timer = 0
+            return False
+        return True
+
+    def _on_window_destroy(self, *_):
+        self._closing = True
+        if self._open_timer:
+            GLib.source_remove(self._open_timer)
+            self._open_timer = 0
+        Gtk.StyleContext.remove_provider_for_screen(self._screen, self.css)
+        if self.backdrop is not None:
+            bd, self.backdrop = self.backdrop, None
+            bd.destroy()
+
+    def close(self):
+        self._closing = True
+        if self._open_timer:
+            GLib.source_remove(self._open_timer)
+            self._open_timer = 0
+        if self.backdrop is not None:
+            bd, self.backdrop = self.backdrop, None
+            bd.destroy()
+        if self.window is not None:
+            win, self.window = self.window, None
+            win.destroy()
+        self.rows.clear()
 
     def style(self):
         palette = self.store.desktop.settings.appearance.effective_palette()
@@ -510,64 +1037,147 @@ class History:
         unseen_bg_rgb = appearance._mix_rgb(palette['card_bg'], palette['accent_outline'], 0.26 if dark else 0.16)
         unseen_fg_rgb = appearance.ensure_contrast(palette['accent'], unseen_bg_rgb, 4.5)
         unseen_bd_rgb = appearance._mix_rgb(unseen_bg_rgb, unseen_fg_rgb, 0.32)
-        count_bg = '#' + appearance.rgb_to_hex(count_bg_rgb).lower()
-        count_fg = '#' + appearance.rgb_to_hex(count_fg_rgb).lower()
-        count_bd = '#' + appearance.rgb_to_hex(count_bd_rgb).lower()
-        unseen_bg = '#' + appearance.rgb_to_hex(unseen_bg_rgb).lower()
-        unseen_fg = '#' + appearance.rgb_to_hex(unseen_fg_rgb).lower()
-        unseen_bd = '#' + appearance.rgb_to_hex(unseen_bd_rgb).lower()
+        plate_bg_rgb = (226, 232, 244) if dark else appearance._mix_rgb(palette['card_bg'], palette['fg_primary'], 0.05)
+        child_bg_rgb = appearance._mix_rgb(palette['card_bg'], palette['window_bg'], 0.55 if dark else 0.45)
+        dnd_bg_rgb = appearance._mix_rgb(palette['window_bg'], palette['card_bg'], 0.65)
+        disabled_bd_rgb = appearance._mix_rgb(palette['window_bg'], palette['card_border'], 0.50)
+
+        warn_hex = TOKENS['palette']['dark' if dark else 'light']['warning'].lstrip('#')
+        warn_seed = tuple(int(warn_hex[i:i+2], 16) for i in (0, 2, 4))
+        warn_bg_rgb = appearance._mix_rgb(palette['card_bg'], warn_seed, 0.16 if dark else 0.09)
+        warn_fg_rgb = appearance.ensure_contrast(warn_seed, warn_bg_rgb, 4.5)
+        warn_bd_rgb = appearance._mix_rgb(warn_bg_rgb, warn_fg_rgb, 0.42)
+
+        def hx(c):
+            return '#' + appearance.rgb_to_hex(c).lower()
+
+        count_bg, count_fg, count_bd = hx(count_bg_rgb), hx(count_fg_rgb), hx(count_bd_rgb)
+        unseen_bg, unseen_fg, unseen_bd = hx(unseen_bg_rgb), hx(unseen_fg_rgb), hx(unseen_bd_rgb)
+        plate_bg = hx(plate_bg_rgb)
+        child_bg = hx(child_bg_rgb)
+        dnd_bg = hx(dnd_bg_rgb)
+        disabled_bd = hx(disabled_bd_rgb)
+        warn_bg, warn_fg, warn_bd = hx(warn_bg_rgb), hx(warn_fg_rgb), hx(warn_bd_rgb)
+        shadow_rgba = 'rgba(0,0,0,0.42)' if dark else 'rgba(15,23,42,0.18)'
+
         self.css.load_from_data(f"""
-          #history {{ background: transparent; }}
+          #history, #history-backdrop {{ background: transparent; }}
           #history-card {{ background: {p['window_bg']}; color: {p['fg_primary']};
-            border: 1px solid {p['card_border']}; border-radius: 16px; padding: 12px; }}
+            border: 1px solid {p['card_border']}; border-radius: 16px; padding: 12px;
+            box-shadow: 0 10px 26px {shadow_rgba}; }}
           #history label, #history image {{ color: {p['fg_primary']}; font-size: 14px; }}
           #history label.heading {{ font-weight: 600; font-size: 18px; }}
-          #history label.section {{ font-weight: 600; margin-top: 4px; }}
+          #history label.section {{ font-weight: 600; margin-top: 2px; font-size: 13px;
+            color: {p['fg_secondary']}; }}
+          #history label.section-count {{ font-size: 12px; font-weight: 600;
+            color: {p['fg_secondary']}; opacity: 0.85; margin-top: 2px; }}
           #history label.muted {{ font-size: 12px; color: {p['fg_secondary']}; }}
+          #history label.empty-title {{ font-size: 15px; font-weight: 600; color: {p['fg_primary']}; }}
+          #history .dnd-bar {{ background: {dnd_bg}; border: 1px solid {p['card_border']};
+            border-radius: 12px; padding: 6px 10px; }}
+          #history label.dnd-title {{ font-weight: 500; }}
+          #history separator {{ background: {p['card_border']}; min-height: 1px; }}
+
           #history .notice {{ border-radius: 16px; border: 1px solid {p['card_border']};
-            padding: 6px; background: {p['card_bg']}; }}
-          #history .notice.stacked {{ margin: 0 0 6px;
-            box-shadow: 0 3px 0 -1px {p['card_bg']}, 0 4px 0 0 {p['card_border']}; }}
-          #history .notice image.plate {{ background: rgba(255,255,255,.90);
-            border: 1px solid {p['card_border']}; border-radius: 9px; padding: 4px; }}
+            padding: 6px; background: {p['card_bg']};
+            transition: border-color 120ms ease-out, background-color 120ms ease-out; }}
+          #history .notice.unseen-card {{ border-color: {unseen_bd}; }}
+          #history .notice.attention {{ background: {warn_bg}; border-color: {warn_bd}; }}
+          #history .notice.attention label.attention-tag {{ color: {warn_fg}; font-size: 12px;
+            font-weight: 600; }}
+          #history .notice.stacked {{ margin: 0 0 8px;
+            box-shadow: 0 3px 0 -1px {p['card_bg']}, 0 4px 0 0 {p['card_border']},
+                        0 6px 0 -2px {p['card_bg']}, 0 7px 0 -1px {p['card_border']}; }}
+          #history .notice image.plate {{ background: {plate_bg};
+            border: 1px solid {p['card_border']}; border-radius: 10px; padding: 4px; }}
           #history .notice label.app {{ font-weight: 600; }}
-          #history .notice label.count {{ border-radius: 99px; padding: 1px 8px; font-size: 12px;
+          #history .notice .unread-dot {{ background: {p['accent']}; border-radius: 99px;
+            min-width: 7px; min-height: 7px; margin: 0 2px; }}
+          #history label.count {{ border-radius: 99px; padding: 1px 8px; font-size: 12px;
             font-weight: 600; background: {count_bg}; color: {count_fg};
             border: 1px solid {count_bd}; }}
-          #history .notice label.unseen {{ background: {unseen_bg}; color: {unseen_fg};
+          #history label.count.unseen {{ background: {unseen_bg}; color: {unseen_fg};
             border: 1px solid {unseen_bd}; }}
-          #history button.pending {{ background: {p['accent']}; color: {p['accent_fg']}; }}
-          #history button.pending image {{ color: {p['accent_fg']}; }}
           #history .notice label.preview {{ font-size: 13px; color: {p['fg_secondary']}; }}
-          #history .notice button.summary {{ padding: 5px 6px; border-radius: 12px; }}
-          #history .notice separator {{ background: {p['card_border']}; min-height: 1px; }}
-          #history .notice button:hover, #history button.pending:hover {{ background: {p['btn_hover']}; }}
-          #history button.pending:hover image {{ color: {p['fg_primary']}; }}
-          #history button.small {{ background: transparent; }}
-          #history button.small:hover, #history .notice .times button {{ background: {p['btn_bg']}; }}
-          #history .notice .times button:hover {{ background: {p['btn_hover']}; }}
-          #history .notice .times button label {{ font-size: 13px; }}
-          #history button.small label {{ font-size: 13px; color: {p['accent_text_on_card']}; }}
-          #history .detail {{ padding: 3px 6px; }}
+          #history .notice button.summary {{ padding: 5px 6px; border-radius: 12px;
+            -gtk-outline-radius: 11px; }}
+
+          /* Connected M3 Expressive message cards inside expanded stack */
+          #history .notice .detail-list {{ padding: 4px 2px 2px; }}
+          #history .notice .detail {{ background: {child_bg}; border: 1px solid {p['card_border']};
+            padding: 8px 10px; border-radius: 6px; }}
+          #history .notice .detail.first-child {{ border-top-left-radius: 12px;
+            border-top-right-radius: 12px; }}
+          #history .notice .detail.last-child {{ border-bottom-left-radius: 12px;
+            border-bottom-right-radius: 12px; }}
+          #history .notice .detail.only-child {{ border-radius: 12px; }}
+
+          /* Buttons & inputs: tactile M3E squircle morph (12px -> 7px on press), strict disabled guard */
           #history button, #history entry {{ background: {p['btn_bg']}; color: {p['fg_primary']};
-            min-height: 32px; min-width: 24px; padding: 0 8px; border-radius: 12px;
-            box-shadow: none; border: 1px solid transparent;
-            transition: background-color 80ms ease-out, border-radius 80ms ease-out; }}
+            min-height: 32px; min-width: 28px; padding: 0 10px; border-radius: 12px;
+            -gtk-outline-radius: 11px;
+            box-shadow: none; border: 1px solid {p['card_border']};
+            transition: background-color 90ms ease-out, border-radius 90ms cubic-bezier(0.2, 0, 0, 1),
+                        border-color 90ms ease-out; }}
+          #history button.icon-btn {{ min-width: 32px; padding: 0 6px; }}
           #history entry {{ background: {p['input_bg']}; border-color: {p['input_border']}; }}
-          #history .notice button {{ background: transparent; }}
-          #history .notice button.action {{ background: {p['btn_bg']}; }}
-          #history .notice button.action:hover {{ background: {p['btn_hover']}; }}
-          #history button:hover {{ background: {p['btn_hover']}; }}
-          #history button:active,
-          #history .notice button:active,
-          #history .notice button.summary:active,
-          #history .notice button.action:active,
-          #history .notice .times button:active,
-          #history button.small:active,
-          #history button.pending:active {{ border-radius: 8px; }}
-          #history button:disabled label {{ color: {p['fg_disabled']}; }}
-          #history :focus {{ outline: 2px solid {p['accent_outline']}; outline-offset: -2px; }}
+          #history button.pending {{ background: {p['accent']}; color: {p['accent_fg']};
+            border-color: {p['accent']}; }}
+          #history button.pending image {{ color: {p['accent_fg']}; }}
+
+          #history .notice button {{ background: transparent; border-color: transparent;
+            padding: 0 6px; }}
+          #history .notice button.card-dismiss {{ min-width: 28px; min-height: 28px;
+            padding: 0 4px; border-radius: 10px; opacity: 0.72; }}
+          #history .notice button.card-dismiss:not(:disabled):hover {{ opacity: 1.0;
+            background: {p['btn_hover']}; }}
+          #history .notice button.action {{ background: {p['btn_bg']};
+            border-color: {p['card_border']}; padding: 0 10px; }}
           #history .notice button.action label {{ color: {p['accent_text_on_card']}; font-weight: 600; }}
+          #history .notice button.snooze-btn {{ background: transparent;
+            border-color: {p['card_border']}; padding: 0 10px; }}
+
+          /* Connected snooze choice segment group (4px inner corners, 12px outer corners) */
+          #history .notice .times {{ padding-top: 4px; }}
+          #history .notice .times button {{ background: {p['btn_bg']};
+            border-color: {p['card_border']}; border-radius: 4px; }}
+          #history .notice .times button.seg-first {{ border-top-left-radius: 12px;
+            border-bottom-left-radius: 12px; }}
+          #history .notice .times button.seg-last {{ border-top-right-radius: 12px;
+            border-bottom-right-radius: 12px; }}
+          #history .notice .times button label {{ font-size: 13px; font-weight: 500; }}
+
+          #history button.small {{ background: transparent; border-color: transparent;
+            min-height: 28px; border-radius: 10px; }}
+          #history button.small label {{ font-size: 13px; font-weight: 600;
+            color: {p['accent_text_on_card']}; }}
+
+          #history button:not(:disabled):hover {{ background: {p['btn_hover']}; }}
+          #history .notice button:not(:disabled):hover {{ background: {p['btn_hover']}; }}
+          #history .notice button.action:not(:disabled):hover {{ background: {p['btn_hover']}; }}
+          #history .notice .times button:not(:disabled):hover {{ background: {p['btn_hover']}; }}
+          #history button.small:not(:disabled):hover {{ background: {p['btn_bg']}; }}
+          #history button.pending:not(:disabled):hover {{ background: {p['btn_hover']};
+            border-color: {p['card_border']}; }}
+          #history button.pending:not(:disabled):hover image {{ color: {p['fg_primary']}; }}
+
+          #history button:not(:disabled):active,
+          #history .notice button:not(:disabled):active,
+          #history .notice button.summary:not(:disabled):active,
+          #history .notice button.action:not(:disabled):active,
+          #history .notice .times button:not(:disabled):active,
+          #history button.small:not(:disabled):active,
+          #history button.pending:not(:disabled):active {{ border-radius: 7px; }}
+
+          /* True HIG disabled state: quiet transparent surface, 46% ink, zero hover/press */
+          #history button:disabled {{ background: transparent; border-color: {disabled_bd};
+            box-shadow: none; }}
+          #history .notice button:disabled,
+          #history button.icon-btn:disabled {{ border-color: transparent; }}
+          #history button:disabled label,
+          #history button:disabled image {{ color: {p['fg_disabled']}; }}
+
+          #history :focus {{ outline: 2px solid {p['accent_outline']}; outline-offset: -2px; }}
         """.encode())
 
     def settings(self):
@@ -584,6 +1194,15 @@ class History:
             switch.set_active(self.store.dnd)
             self.error.set_text('Could not save Do Not Disturb. Check the settings folder and try again.')
             self.error.show()
+
+    def clear_filters(self):
+        with self.sources.handler_block(self.source_handler):
+            self.sources.set_active(0)
+        if self.search.get_text():
+            self.search.set_text('')
+        else:
+            self.populate()
+        self.focus_first()
 
     def snapshot(self):
         self.items = [(e, e.section) for e in reversed(self.store.entries.values())]
@@ -604,15 +1223,17 @@ class History:
         # just like a new arrival. Ordinary seen transitions stay put.
         return self.store.live(entry) and (section != 'Later' or entry.snoozed_until is not None)
 
-    def populate(self, *_):
+    def populate(self, *_, open_states=None, settled_bundles=None):
         for child in self.list.get_children():
             child.destroy()
         self.rows.clear()
         self.sections = {}
+        self.section_counts = {}
         source = self.sources.get_active_id()
         words = self.search.get_text().casefold().split()
-        mark = 'Mark matches seen' if words or source else 'Mark all seen'
-        self.mark_button.get_child().set_text(mark)
+        filtering = bool(words or source)
+        mark = 'Mark matches seen' if filtering else 'Mark all seen'
+        self.mark_button.title_label.set_text(mark)
         self.mark_button.get_accessible().set_name(mark)
         sections = {name: {} for name in ('Needs attention', 'New', 'Later', 'Quiet', 'Earlier')}
         for e, initial in self.items:
@@ -626,14 +1247,17 @@ class History:
         for section, groups in sections.items():
             if not groups:
                 continue
-            strip = Gtk.Box(spacing=GAP)
-            strip.pack_start(label(section, 'section'), True, True, 0)
+            strip = Gtk.Box(spacing=6)
+            strip.pack_start(tag(section, 'section'), False, False, 0)
+            sec_count = tag('', 'section-count')
+            strip.pack_start(sec_count, False, False, 0)
+            strip.pack_start(Gtk.Box(), True, True, 0)
             if section == 'Quiet':
                 self.clear_quiet = button('Clear quiet', lambda: self.clear('Quiet'))
                 self.clear_quiet.get_style_context().add_class('small')
-                self.clear_quiet.set_size_request(112, -1)
                 strip.add(self.clear_quiet)
             self.sections[section] = strip
+            self.section_counts[section] = sec_count
             self.list.add(strip)
             bundles = list(groups.values())
             if section == 'Later':
@@ -641,60 +1265,127 @@ class History:
                     entries.sort(key=lambda e: e.snoozed_until.timestamp())
                 bundles.sort(key=lambda stack: stack[0].snoozed_until.timestamp())
             for entries in bundles:
-                row = Group(self, entries, section)
+                bundle_key = entries[0].bundle
+                prior = (open_states or {}).get((section, bundle_key))
+                row = Group(self, entries, section, prior_state=prior)
                 self.rows.append(row)
-                self.list.add(row.box)
-        self.empty = label('No matching notifications' if source or words else 'No notifications', 'muted')
+                self.list.add(row.wrap)
+                if settled_bundles and section == 'Earlier' and bundle_key in settled_bundles:
+                    row.wrap.pulse_settle()
+
+        self.empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.empty.set_margin_top(18)
+        self.empty.set_margin_bottom(18)
+        self.empty.add(EmptyBellGlyph(self))
+        empty_heading = tag('No matching notifications' if filtering else 'All caught up',
+                            'empty-title')
+        empty_heading.set_xalign(0.5)
+        empty_heading.set_justify(Gtk.Justification.CENTER)
+        empty_sub = label('Try a different search term or app filter.' if filtering
+                          else 'New alerts and reminders will appear here.', 'muted', True)
+        empty_sub.set_xalign(0.5)
+        empty_sub.set_justify(Gtk.Justification.CENTER)
+        self.empty.add(empty_heading)
+        self.empty.add(empty_sub)
+        if filtering:
+            reset = button('Clear filter', self.clear_filters)
+            reset.set_halign(Gtk.Align.CENTER)
+            reset.set_margin_top(4)
+            self.empty.add(reset)
         self.list.add(self.empty)
         self.list.show_all()
         self.sync()
 
     def sync(self):
-        if not hasattr(self, 'items'):
+        if not hasattr(self, 'items') or self._closing or self.window is None:
             return
         size = sum(self.included(e, section) for e, section in self.items)
         pending = size < len(self.store.entries)
         self.refresh.set_sensitive(pending)
-        self.refresh.get_child().set_opacity(1 if pending else .42)
+        self.refresh.get_child().set_opacity(1 if pending else .46)
         context = self.refresh.get_style_context()
         (context.add_class if pending else context.remove_class)('pending')
         active = set()
-        unseen = False
+        per_section = {name: 0 for name in ('Needs attention', 'New', 'Later', 'Quiet', 'Earlier')}
+        mark_eligible = 0
         for row in self.rows:
             row.sync()
             if entries := row.current():
                 active.add(row.section)
-                unseen |= any(not e.seen and not e.attention and not e.snoozed_until for e in entries)
+                per_section[row.section] = per_section.get(row.section, 0) + len(entries)
+                for e in entries:
+                    if not e.attention and not e.snoozed_until and (not e.seen or row.section == 'New'):
+                        mark_eligible += 1
         for section, widget in self.sections.items():
             widget.set_visible(section in active)
+            if count_lbl := self.section_counts.get(section):
+                total = per_section.get(section, 0)
+                count_lbl.set_text(f'·  {total}' if total else '')
         self.empty.set_visible(not active)
-        self.clear_button.set_sensitive('Earlier' in active)
-        self.mark_button.set_sensitive(unseen)
+        earlier_total = per_section.get('Earlier', 0)
+        can_mark = mark_eligible > 0
+        can_clear = earlier_total > 0
+
+        self.mark_button.set_sensitive(can_mark)
+        self.mark_button.count_label.set_text(str(mark_eligible))
+        self.mark_button.count_label.set_visible(can_mark)
+        self.mark_button.set_tooltip_text(
+            f'Mark {mark_eligible} notification{"s" if mark_eligible != 1 else ""} seen and move New to Earlier'
+            if can_mark else 'All visible notifications are already marked seen')
+
+        self.clear_button.set_sensitive(can_clear)
+        self.clear_button.count_label.set_text(str(earlier_total))
+        self.clear_button.count_label.set_visible(can_clear)
+        self.clear_button.set_tooltip_text(
+            f'Dismiss {earlier_total} seen notification{"s" if earlier_total != 1 else ""} in Earlier'
+            if can_clear else (
+                'Mark New notifications seen first, or use × on any card to dismiss it directly'
+                if per_section.get('New', 0) else 'No earlier notifications to clear'))
+
+        self.footer_box.set_visible(bool(active))
 
     def mark(self):
+        moved_bundles = set()
+        preserved = {}
         for row in self.rows:
+            entries = row.current()
+            if not entries:
+                continue
+            bundle_key = entries[0].bundle
             if row.section in ('New', 'Quiet'):
-                for e in row.current():
+                for e in entries:
                     e.seen = True
+                if row.section == 'New':
+                    moved_bundles.add(bundle_key)
+                    if row.open:
+                        preserved[('Earlier', bundle_key)] = (True, row.limit, dict(row.replies))
+            elif row.open:
+                preserved[(row.section, bundle_key)] = (True, row.limit, dict(row.replies))
         self.store.changed()
-        self.regroup()
+        self.regroup(open_states=preserved, settled_bundles=moved_bundles)
 
     def clear(self, section='Earlier'):
-        for row in self.rows:
-            if row.section == section:
-                for e in row.current():
-                    self.store.close(e)
-        self.populate()
+        departing = [row for row in self.rows if row.section == section and row.current()]
+        if not departing:
+            return
+        for row in departing:
+            for e in list(row.current()):
+                self.store.close(e)
+            self.rows.remove(row)
+        self.sync()
         self.focus_first()
+        for row in departing:
+            row.wrap.collapse_and_destroy()
 
     def focus_first(self):
-        (self.rows[0].header if self.rows else self.search).grab_focus()
+        live_rows = [r for r in self.rows if r.current()]
+        (live_rows[0].header if live_rows else self.search).grab_focus()
 
-    def regroup(self, selected=None):
+    def regroup(self, selected=None, open_states=None, settled_bundles=None):
         # A local command may move a row, but never admit a concurrent arrival.
         self.items = [(e, e.section) for e, initial in self.items
                       if e is selected or self.included(e, initial)]
-        self.populate()
+        self.populate(open_states=open_states, settled_bundles=settled_bundles)
         match = next((r for r in self.rows if selected in r.entries), None)
         if match:
             match.header.grab_focus()
@@ -707,7 +1398,7 @@ class History:
         if key == Gdk.KEY_Escape and focus and isinstance(focus.get_parent(), Gtk.Box):
             choices = focus.get_parent()
             if choices.get_style_context().has_class('times'):
-                choices.hide()
+                choices.revealer.set_reveal_child(False)
                 choices.snooze_button.grab_focus()
                 return True
         if key == Gdk.KEY_Escape or (key == Gdk.KEY_n and event.state & Gdk.ModifierType.SUPER_MASK):
@@ -773,39 +1464,64 @@ def threads(entries):
 
 class Group:
     """One application in one section. Only build message controls on disclosure."""
-    def __init__(self, history, entries, section):
+    def __init__(self, history, entries, section, prior_state=None):
         self.history, self.entries, self.section = history, entries, section
         self.store = history.store
+        self.wrap = SpringRevealer(initial_open=True, history=history)
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.box.get_style_context().add_class('notice')
+        if section == 'Needs attention':
+            self.box.get_style_context().add_class('attention')
+        self.wrap.add(self.box)
+
+        self.top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         self.header = Gtk.Button()
         self.header.get_style_context().add_class('summary')
         self.header.connect('clicked', lambda *_: self.expand(not self.open))
-        self.box.add(self.header)
-        self.reveal = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
-        self.details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.top_row.pack_start(self.header, True, True, 0)
+
+        self.stack_dismiss = None
+        if section != 'Needs attention':
+            self.stack_dismiss = button('Dismiss', self.dismiss_stack, 'window-close')
+            self.stack_dismiss.get_style_context().add_class('card-dismiss')
+            self.stack_dismiss.set_valign(Gtk.Align.START)
+            self.stack_dismiss.set_margin_top(4)
+            self.top_row.pack_end(self.stack_dismiss, False, False, 0)
+        self.box.add(self.top_row)
+
+        was_open = bool(prior_state and prior_state[0])
+        self.reveal = SpringRevealer(initial_open=was_open, history=history)
+        self.details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        self.details.get_style_context().add_class('detail-list')
         self.reveal.add(self.details)
         self.box.add(self.reveal)
-        self.open = False
-        self.limit = POLICY['stackPage']
-        self.replies = {}
+        self.open = was_open
+        self.limit = prior_state[1] if prior_state else POLICY['stackPage']
+        self.replies = dict(prior_state[2]) if prior_state else {}
+        self.chevron = None
         self.rendered = None
         self.signature = None
+        self._departing = False
 
     def current(self):
         return [e for e in self.entries if self.history.included(e, self.section)]
 
     def sync(self):
+        if self._departing:
+            return
         entries = self.current()
         signature = [(e.id, bool(e.actions), e.seen) for e in entries]
         if self.signature == signature:
             return
         self.signature = signature
-        focus = self.history.window.get_focus()
+        focus = self.history.window.get_focus() if self.history.window else None
         if not entries:
+            self._departing = True
             if focus and focus.is_ancestor(self.box):
                 self.move_focus()
-            self.box.hide()
+            if self in self.history.rows:
+                self.history.rows.remove(self)
+            self.wrap.collapse_and_destroy()
             return
         self.summary(entries)
         content = [(e.id, bool(e.actions)) for e in entries]
@@ -823,25 +1539,41 @@ class Group:
         style = self.box.get_style_context()
         stacked = len(entries) > 1 and not self.open
         (style.add_class if stacked else style.remove_class)('stacked')
+        has_unseen = any(not item.seen for item in entries) and self.section in ('New', 'Quiet')
+        (style.add_class if has_unseen else style.remove_class)('unseen-card')
+
         head = Gtk.Box(spacing=GAP)
         app = APP_ICONS.get(e.source, e.source)
         icon = self.store.desktop.switcher.resolver.icon_surface(
             app, e.name if e.source != UNKNOWN else 'Application', SIZE['control'] if app != e.source else 24, 2)
         image = Gtk.Image.new_from_surface(icon)
+        image.set_valign(Gtk.Align.START)
         if app == e.source:
             image.get_style_context().add_class('plate')
         head.add(image)
-        lines = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+
+        lines = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         head.pack_start(lines, True, True, 0)
         caption = Gtk.Box(spacing=6)
         name = label(e.name, 'app')
         name.set_max_width_chars(16)
         caption.add(name)
-        count = tag(str(len(entries)), 'count')
-        if any(not item.seen for item in entries) and self.section in ('New', 'Quiet'):
-            count.get_style_context().add_class('unseen')
-        if len(entries) > 1 or self.section == 'New' or (self.section == 'Quiet' and not e.seen):
+
+        if self.section == 'Needs attention':
+            warn_lbl = tag('Needs attention' if len(entries) == 1 else f'{len(entries)} alerts',
+                           'attention-tag')
+            caption.add(warn_lbl)
+        elif len(entries) > 1:
+            count = tag(str(len(entries)), 'count')
+            if has_unseen:
+                count.get_style_context().add_class('unseen')
             caption.add(count)
+        elif has_unseen:
+            dot = Gtk.Box()
+            dot.get_style_context().add_class('unread-dot')
+            dot.set_valign(Gtk.Align.CENTER)
+            caption.add(dot)
+
         when = ('Back ' if e.snoozed_until else '') + stamp(e.snoozed_until or e.when)
         caption.pack_end(tag(when), False, False, 0)
         lines.add(caption)
@@ -852,27 +1584,35 @@ class Group:
                 lines.add(label(groups[1][0].summary, 'preview'))
             elif e.topic and self.section == 'Quiet':
                 lines.add(label(e.topic.capitalize(), 'preview'))
-        arrow = 'pan-down-symbolic' if self.open else 'pan-end-symbolic'
-        head.add(Gtk.Image.new_from_icon_name(arrow, Gtk.IconSize.MENU))
+
+        self.chevron = ChevronGlyph(self.history, open_=self.open)
+        head.add(self.chevron)
         self.header.add(head)
         head.show_all()
+
         total = '1 notification' if len(entries) == 1 else f'{len(entries)} notifications'
         self.header.get_accessible().set_name(
             f'{e.name}, {total}, {subject}, {when}, ' +
             ('collapse' if self.open else 'expand'))
+        if self.stack_dismiss is not None:
+            dismiss_title = (f'Dismiss {subject}' if len(entries) == 1
+                             else f'Dismiss {len(entries)} {e.name} notifications')
+            self.stack_dismiss.set_tooltip_text(dismiss_title)
+            self.stack_dismiss.get_accessible().set_name(dismiss_title)
 
     def command(self, box, e, key):
         title = e.actions[key] or ('Open' if key == 'default' else 'Review')
         item = button(title, lambda: self.invoke(e, key))
         item.get_style_context().add_class('action')
         item.set_tooltip_text(title)
-        item.set_size_request(88, -1)
+        item.set_size_request(84, -1)
         item.notification_entry = e
         box.add(item)
 
     def expand(self, open_):
         if self.open == open_:
             return
+        was_open = self.open
         self.open = open_
         self.header.grab_focus()
         if open_:
@@ -881,10 +1621,10 @@ class Group:
             self.store.changed()
         self.signature = None
         self.sync()
+        if self.chevron is not None:
+            self.chevron.set_open(was_open, instant=True)
+            self.chevron.set_open(open_, instant=False)
         self.header.get_accessible().notify_state_change(Atk.StateType.EXPANDED, open_)
-        reduced = (not Gtk.Settings.get_default().get_property('gtk-enable-animations')
-                   or os.getenv('LUMEN_REDUCED_MOTION', '').lower() in ('yes', '1', 'true'))
-        self.reveal.set_transition_duration(0 if reduced else TOKENS['motion']['popover'][0])
         self.reveal.set_reveal_child(open_)
 
     def messages(self, entries):
@@ -892,7 +1632,31 @@ class Group:
             widget.destroy()
         groups = threads(entries)
         self.page(self.details, groups, 0, self.limit)
+        self._refresh_connected_radii()
         self.details.show_all()
+
+    def _refresh_connected_radii(self):
+        cards = []
+
+        def collect(container):
+            for ch in container.get_children():
+                if isinstance(ch, Gtk.Box) and ch.get_style_context().has_class('detail'):
+                    cards.append(ch)
+                elif isinstance(ch, Gtk.Container):
+                    collect(ch)
+
+        collect(self.details)
+        total = len(cards)
+        for idx, card in enumerate(cards):
+            ctx = card.get_style_context()
+            for cls in ('first-child', 'last-child', 'only-child'):
+                ctx.remove_class(cls)
+            if total == 1:
+                ctx.add_class('only-child')
+            elif idx == 0:
+                ctx.add_class('first-child')
+            elif idx == total - 1:
+                ctx.add_class('last-child')
 
     def page(self, box, items, offset, end, thread=None):
         # Insert in place. Keep the existing controls and their accessible
@@ -900,7 +1664,7 @@ class Group:
         first = None
         for item in items[offset:end]:
             if thread is None:
-                branch = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                branch = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
                 box.add(branch)
                 key = item[0].group
                 child = self.page(branch, item, 0, self.replies.get(key, 1), key)
@@ -923,6 +1687,7 @@ class Group:
                 else:
                     self.replies[thread] = limit
                 next_item = self.page(box, items, end, limit, thread)
+                self._refresh_connected_radii()
                 box.show_all()
                 next_item.child_focus(Gtk.DirectionType.TAB_FORWARD)
                 control.destroy()
@@ -933,7 +1698,6 @@ class Group:
         return first
 
     def message(self, box, e):
-        box.add(Gtk.Separator())
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         content.get_style_context().add_class('detail')
         box.add(content)
@@ -946,29 +1710,35 @@ class Group:
         content.add(label(e.summary, 'app', wrap=True))
         if e.body:
             content.add(label(e.body, wrap=True))
-        controls = Gtk.Box(spacing=4)
+        controls = Gtk.Box(spacing=6)
         content.add(controls)
         keys = sorted(e.actions, key=lambda key: key != 'default')
         inline = 2 if self.history.monitor.get_geometry().width >= POLICY['listWidth'] + 2*GAP else 1
         for key in keys[:inline]:
             self.command(controls, e, key)
+
+        options_rev = SpringRevealer(initial_open=False, history=self.history)
+        options = Gtk.Box(spacing=2, homogeneous=True)
+        options.get_style_context().add_class('times')
+        options.revealer = options_rev
+        options_rev.add(options)
+
         if e.can_snooze:
             if e.snoozed_until:
                 snooze = button('Bring back', lambda: self.snooze(e, 0))
+                snooze.get_style_context().add_class('snooze-btn')
                 snooze.set_size_request(96, -1)
             else:
-                snooze = button('Snooze', lambda: self.choices(e, options, snooze))
-                snooze.set_size_request(80, -1)
+                snooze = button('Snooze', lambda: self.choices(e, options, options_rev, snooze))
+                snooze.get_style_context().add_class('snooze-btn')
+                snooze.set_size_request(78, -1)
             snooze.notification_entry = e
             controls.add(snooze)
         dismiss = button('Dismiss', lambda: self.dismiss(e), 'window-close')
         dismiss.notification_entry = e
         dismiss.get_accessible().set_name('Dismiss ' + e.summary)
         controls.pack_end(dismiss, False, False, 0)
-        options = Gtk.Box(spacing=4, homogeneous=True)
-        options.get_style_context().add_class('times')
-        options.set_no_show_all(True)
-        content.add(options)
+        content.add(options_rev)
         if len(keys) > inline:
             extra = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, min_children_per_line=1, max_children_per_line=3)
             for other in keys[inline:]:
@@ -976,19 +1746,21 @@ class Group:
             content.add(extra)
         return content
 
-    def choices(self, e, options, snooze):
-        if options.get_visible():
-            options.hide()
+    def choices(self, e, options, options_rev, snooze):
+        if options_rev.get_reveal_child():
+            options_rev.set_reveal_child(False)
             return
         options.snooze_button = snooze
         if not options.get_children():
-            for minutes, text in ((15, '15 min'), (60, '1 hour'), (240, '4 hours')):
+            specs = ((15, '15 min', 'seg-first'), (60, '1 hour', ''), (240, '4 hours', 'seg-last'))
+            for minutes, text, seg_cls in specs:
                 option = button(text, lambda delay=minutes: self.snooze(e, delay))
+                if seg_cls:
+                    option.get_style_context().add_class(seg_cls)
                 option.notification_entry = e
                 options.add(option)
-        options.set_no_show_all(False)
-        options.show_all()
-        options.set_no_show_all(True)
+            options.show_all()
+        options_rev.set_reveal_child(True)
         options.get_children()[0].grab_focus()
 
     def snooze(self, entry, minutes):
@@ -999,12 +1771,30 @@ class Group:
         if self.store.activate(e, key):
             self.store.hide()
 
+    def dismiss_stack(self):
+        entries = list(self.current())
+        if not entries:
+            return
+        focus = self.history.window.get_focus() if self.history.window else None
+        if focus and focus.is_ancestor(self.box):
+            self.move_focus()
+        self._departing = True
+        if self in self.history.rows:
+            self.history.rows.remove(self)
+        for e in entries:
+            self.store.close(e)
+        self.history.sync()
+        self.wrap.collapse_and_destroy()
+
     def dismiss(self, entry):
         self.store.close(entry)
         self.history.sync()
 
     def move_focus(self):
         rows = self.history.rows
+        if self not in rows:
+            self.history.focus_first()
+            return
         i = rows.index(self)
         target = next((r.header for r in rows[i+1:] + rows[:i][::-1] if r.current()), self.history.search)
         target.grab_focus()

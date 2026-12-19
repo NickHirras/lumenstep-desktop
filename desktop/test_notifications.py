@@ -172,6 +172,61 @@ class InboxPolicy(unittest.TestCase):
         self.assertFalse(self.store.entries[ident].mail_target)
 
 
+class MotionSprings(unittest.TestCase):
+    """Analytical HIG springs: spatial momentum, mid-flight reversal, non-overshooting effects."""
+    def test_spatial_reversal_effects_damping_and_reduced_motion(self):
+        try:
+            import gi
+            gi.require_version('Gtk', '3.0')
+            gi.require_version('GtkLayerShell', '0.1')
+            from notification_ui import Spring, SPATIAL_FAST, SPATIAL_DEFAULT, EFFECTS_FAST, EFFECTS_DEFAULT
+        except (ImportError, ValueError):
+            self.skipTest('requires GTKLayerShell runtime')
+
+        # Spatial underdamped spring preserves position & velocity across a 50ms mid-flight reversal.
+        sp = Spring(0.0, SPATIAL_FAST, quantum=0.001)
+        sp.target(1.0, now=0.0, spec=SPATIAL_FAST, reduced=False)
+        self.assertTrue(sp.active)
+        sp.advance(0.050)
+        mid_val, mid_vel = sp.value, sp.velocity
+        self.assertGreater(mid_val, 0.4)
+        self.assertGreater(mid_vel, 0.5)
+        sp.target(0.0, now=0.050, spec=SPATIAL_FAST, reduced=False)
+        self.assertAlmostEqual(sp.value, mid_val, places=6)
+        self.assertAlmostEqual(sp.velocity, mid_vel, places=6)
+        t = 0.050
+        while sp.active and t < 2.5:
+            t += 0.016
+            sp.advance(t)
+        self.assertFalse(sp.active)
+        self.assertAlmostEqual(sp.value, 0.0, places=4)
+
+        # Standard spatial spring carries gentle underdamped cushion (> 1.0) before settling.
+        spatial = Spring(0.0, SPATIAL_DEFAULT, quantum=0.0005)
+        spatial.target(1.0, now=0.0, spec=SPATIAL_DEFAULT, reduced=False)
+        peak = 0.0
+        for step in range(1, 90):
+            spatial.advance(step * 0.005)
+            peak = max(peak, spatial.value)
+        self.assertGreater(peak, 1.005)
+        self.assertLess(peak, 1.06)
+
+        # Effects springs are strictly critically damped (zeta = 1.0) and never overshoot.
+        for spec in (EFFECTS_FAST, EFFECTS_DEFAULT):
+            ef = Spring(0.0, spec, quantum=0.0005)
+            ef.target(1.0, now=0.0, spec=spec, reduced=False)
+            for step in range(1, 100):
+                ef.advance(step * 0.004)
+                self.assertGreaterEqual(ef.value, 0.0)
+                self.assertLessEqual(ef.value, 1.0 + 1e-9)
+
+        # Reduced motion settles in 0 ms with zero velocity.
+        instant = Spring(0.0, SPATIAL_DEFAULT)
+        instant.target(1.0, now=10.0, spec=SPATIAL_DEFAULT, reduced=True)
+        self.assertFalse(instant.active)
+        self.assertEqual((instant.value, instant.velocity), (1.0, 0.0))
+
+
 def wait(check, timeout=5):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -340,6 +395,161 @@ class Session(unittest.TestCase):
         self.assertTrue(n.live(newest))
         h.search.set_text('')
         self.keys('-k', 'Escape')
+
+    def pointer_and_grouped_ux(self, n):
+        """Simulate grouped + ungrouped stacks, real pointer clicks on footer & stack buttons,
+        expanded-in-New transitions, filter clear, outside-click dismiss, and reduced motion."""
+        for entry in list(n.entries.values()):
+            n.close(entry)
+        n.set_preference('topic:news', False)
+        pump(.2)
+        self.assertFalse(n.entries)
+
+        def send(app, subject, body, urgency=1, **hints):
+            extra = {'desktop-entry': GLib.Variant('s', 'org.lumenstep.' + app),
+                     'urgency': GLib.Variant('y', urgency)}
+            extra.update({'x-lumenstep-' + k: GLib.Variant('s', v) for k, v in hints.items()})
+            ident = self.call('Notify', '(susssasa{sv}i)', app, 0, '', subject, body,
+                              ['default', 'Open'], extra, -1)[0]
+            return n.entries[ident]
+
+        def click_widget(win, widget):
+            if n.history and widget.is_ancestor(n.history.list):
+                adj = n.history.scroller.get_vadjustment()
+                coords = widget.translate_coordinates(n.history.list, 0, 0)
+                if coords:
+                    wy = coords[1]
+                    wh = widget.get_allocated_height()
+                    page = adj.get_page_size()
+                    if page > 0 and wy + wh > adj.get_value() + page:
+                        adj.set_value(max(0, wy + wh - page + 8))
+                        pump(.12)
+                    elif wy < adj.get_value():
+                        adj.set_value(max(0, wy))
+                        pump(.12)
+            wx, wy = widget.translate_coordinates(
+                win, widget.get_allocated_width() // 2, widget.get_allocated_height() // 2)
+            self.click(1440 - 8 - win.get_allocated_width() + wx, 36 + 8 + wy)
+
+        def find(root, name):
+            if root.get_accessible().get_name() == name:
+                return root
+            for child in getattr(root, 'get_children', lambda: [])():
+                match = find(child, name)
+                if match:
+                    return match
+
+        # 1 critical alert + 2 grouped stacks (Mail x5 across 2 threads, Store x3 unthreaded)
+        # + 2 ungrouped single notifications (Files x1, Calendar x1).
+        hazard = send('editor', 'Recovery storage low', 'Free 500 MB on home volume.', urgency=2)
+        for i in range(3):
+            send('mail', 'Maya · Print proofs', f'Revision {i+1} uploaded.',
+                 conversation='proofs', message=f'p{i}')
+        for i in range(2):
+            send('mail', 'Theo · Crate delivery', f'Truck ETA update {i+1}.',
+                 conversation='crate', message=f'c{i}')
+        store_items = [send('store', f'Package update {i+1}', 'Ready to review.') for i in range(3)]
+        files_item = send('files', 'Archive extracted', 'North-Shore-Selects.zip')
+        cal_item = send('calendar', 'Lighting check', 'Starts in 15 minutes.')
+
+        self.assertEqual(n.counts(), (1, 4))
+        n.toggle()
+        pump(.35)
+        h = n.history
+        self.assertEqual([r.section for r in h.rows],
+                         ['Needs attention', 'New', 'New', 'New', 'New'])
+        self.assertTrue(h.mark_button.get_sensitive())
+        self.assertEqual(h.mark_button.count_label.get_text(), '10')
+        self.assertFalse(h.clear_button.get_sensitive())
+        self.shot('sim-grouped-ungrouped')
+
+        # 1. Dismiss an entire 3-item grouped stack ('Store') in one click via its card × button.
+        store_row = next(r for r in h.rows if r.entries[0].source == 'org.lumenstep.store')
+        self.assertIsNotNone(store_row.stack_dismiss)
+        click_widget(h.window, store_row.stack_dismiss)
+        pump(.3)
+        for item in store_items:
+            self.assertFalse(n.live(item))
+        self.assertEqual(h.mark_button.count_label.get_text(), '7')
+
+        # 2. Expand ALL remaining stacks in New (grouped Mail[5] + ungrouped Files + Calendar).
+        # Regression check: Mark all seen MUST remain enabled (no deadlock when all New rows are seen).
+        for row in list(h.rows):
+            if row.section == 'New':
+                click_widget(h.window, row.header)
+        pump(.3)
+        self.assertTrue(all(e.seen for r in h.rows if r.section == 'New' for e in r.current()))
+        self.assertTrue(h.mark_button.get_sensitive())
+        self.assertEqual(h.mark_button.count_label.get_text(), '7')
+        self.assertFalse(h.clear_button.get_sensitive())
+
+        # 3. Real pointer click on 'Mark all seen' moves all New rows into Earlier, preserves
+        # open disclosures, disables Mark all seen, and lights up 'Clear earlier [7]'.
+        click_widget(h.window, h.mark_button)
+        pump(.35)
+        self.assertEqual([r.section for r in h.rows],
+                         ['Needs attention', 'Earlier', 'Earlier', 'Earlier'])
+        self.assertTrue(all(r.open for r in h.rows if r.section == 'Earlier'))
+        self.assertFalse(h.mark_button.get_sensitive())
+        self.assertTrue(h.clear_button.get_sensitive())
+        self.assertEqual(h.clear_button.count_label.get_text(), '7')
+        self.assertEqual(n.counts(), (1, 0))
+        self.shot('sim-after-mark-seen')
+
+        # 4. Real pointer click on 'Clear earlier' dismisses all 7 grouped & ungrouped Earlier
+        # notifications while preserving the critical 'Needs attention' warning.
+        click_widget(h.window, h.clear_button)
+        pump(.35)
+        self.assertFalse(n.live(files_item))
+        self.assertFalse(n.live(cal_item))
+        self.assertTrue(n.live(hazard))
+        self.assertEqual([r.section for r in h.rows], ['Needs attention'])
+        self.assertFalse(h.mark_button.get_sensitive())
+        self.assertFalse(h.clear_button.get_sensitive())
+
+        # 5. Filter with zero matches -> 'Clear filter' button restores the view.
+        h.search.set_text('no-such-alert')
+        pump(.2)
+        self.assertEqual(len(h.rows), 0)
+        self.assertFalse(h.footer_box.get_visible())
+        clear_filter = find(h.empty, 'Clear filter')
+        self.assertIsNotNone(clear_filter)
+        self.shot('sim-no-matches')
+        click_widget(h.window, clear_filter)
+        pump(.25)
+        self.assertEqual(h.search.get_text(), '')
+        self.assertEqual(len(h.rows), 1)
+
+        # 6. Dismiss final warning -> 'All caught up' empty state with hidden footer, then
+        # click outside the Notifications card to dismiss cleanly.
+        n.close(hazard)
+        pump(.35)
+        self.assertFalse(n.entries)
+        self.assertTrue(h.empty.get_visible())
+        self.assertFalse(h.footer_box.get_visible())
+        self.shot('sim-caught-up')
+        self.click(320, 320)
+        wait(lambda: n.history is None)
+
+        # 7. Reduced motion settles disclosures and bulk transitions in 0 ms.
+        with patch.dict(os.environ, {'LUMEN_REDUCED_MOTION': '1'}):
+            a = send('mail', 'Quick note 1', 'First', conversation='q', message='1')
+            b = send('mail', 'Quick note 2', 'Second', conversation='q', message='2')
+            n.toggle()
+            pump(.15)
+            rh = n.history
+            self.assertEqual(rh._open_alpha.value, 1.0)
+            self.assertFalse(rh._open_alpha.active)
+            rh.rows[0].expand(True)
+            self.assertFalse(rh.rows[0].reveal._height.active)
+            self.assertFalse(rh.rows[0].chevron.spring.active)
+            self.assertEqual(rh.rows[0].chevron.spring.value, 1.0)
+            rh.mark()
+            rh.clear()
+            self.assertFalse(n.live(a))
+            self.assertFalse(n.live(b))
+            n.toggle()
+            self.assertIsNone(n.history)
 
     def test_session(self):
         import shell
@@ -520,6 +730,7 @@ class Session(unittest.TestCase):
         desktop.settings.appearance.set_mode('light')
         pump(.55)
         self.busy_day(n)
+        self.pointer_and_grouped_ux(n)
         selected = []
         desktop.build_system_menu = lambda: [('Lock', lambda: selected.append('lock')),
                                              ('Log out…', lambda: selected.append('logout')),
