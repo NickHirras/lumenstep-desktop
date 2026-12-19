@@ -106,6 +106,7 @@ typedef enum {
     NSArray *closingTabs;
     NSString *recoveryError, *historyError;
     BOOL detached, jumping, loading, showFind, quitting, pending, busy, saving;
+    BOOL discardTerminates, discardRecovery;
     NSUInteger pageLength, flags, revision, firstTab, searchGeneration;
     NSString *notice, *mode, *pageText;
     NSMenu *recent;

@@ -86,6 +86,7 @@ static void checkpoints(void) {
     for (int i = 0; i < 30; i++)
         [store enqueue:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:i] forKey:@"draft"]];
     assert([store flush:last]);
+    assert([[store restore] isEqual:last]);
     NSData *data = [NSData dataWithContentsOfFile:path];
     id value = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
     assert([last isEqual:value]);
@@ -95,10 +96,12 @@ static void checkpoints(void) {
     while (![store failed] && [limit timeIntervalSinceNow] > 0)
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
     assert([store failed] && [[NSData dataWithContentsOfFile:path] isEqual:data]);
+    assert([[store restore] isEqual:last]);
     [store enqueue:last];
     while ([store failed] && [limit timeIntervalSinceNow] > 0)
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
     assert(![store failed]);
+    assert([store clear] && ![store restore]);
     [store release];
     [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
 }
@@ -555,10 +558,15 @@ static void reviewGeometry(void) {
     assert(!NSIsEmptyRect([done visibleRect]));
     [done performClick:nil];
     assert(![sheet confirmed] && ![sheet choseSave] && ![LMReview activeIn:owner]);
+    sheet = [LMReview presentCheckpointFailureIn:owner header:LMSizeHeader
+        explanation:nil target:contact action:@selector(reviewEnded:)];
+    assert([[sheet accessibilityLabel] isEqual:@"Close without saving?"]);
+    assert([LMReview cancelActiveIn:owner] && ![LMReview cancelActiveIn:owner]);
+    assert(![LMReview activeIn:owner] && contact->cancellations == 6);
     sheet = [LMReview presentIn:owner header:0 title:@"Close?" explanation:text
         confirm:@"Discard" target:contact action:@selector(reviewEnded:)];
     [owner close];
-    assert(![sheet superview] && contact->cancellations == 6);
+    assert(![sheet superview] && contact->cancellations == 7);
     [owner release];
     [contact release];
 }
@@ -723,10 +731,7 @@ static void motionTests(void) {
 @implementation ReviewProbe
 - (void)submitForm:(LMForm *)sender { assert(0 && "owner form submitted behind sheet"); }
 - (BOOL)windowShouldClose:(id)sender {
-    LMReview *sheet = [LMReview activeIn:owner];
-    if (!sheet) return YES;
-    [sheet cancel:self];
-    return NO;
+    return ![LMReview cancelActiveIn:owner];
 }
 - (void)show {
     if (replies >= 5) {

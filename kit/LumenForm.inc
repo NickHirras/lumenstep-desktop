@@ -386,6 +386,23 @@ static void LMAnnounce(NSView *view, NSString *text) {
     return nil;
 }
 
++ (BOOL)cancelActiveIn:(NSWindow *)owner {
+    LMReview *sheet = [self activeIn:owner];
+    if (!sheet) return NO;
+    [sheet cancel:owner];
+    return YES;
+}
+
++ (instancetype)presentCheckpointFailureIn:(NSWindow *)owner header:(CGFloat)inset
+    explanation:(NSString *)message target:(id)receiver action:(SEL)selector {
+    return [self presentIn:owner header:inset
+        title:NSLocalizedString(@"Close without saving?", nil)
+        explanation:[message length] ? message :
+            NSLocalizedString(@"Your latest changes could not be saved to local recovery storage. Cancel to keep working.", nil)
+        confirm:NSLocalizedString(@"Close Without Saving", nil)
+        target:receiver action:selector];
+}
+
 - (NSButton *)button:(NSString *)title action:(SEL)selector {
     NSButton *button = [[[LMReviewButton alloc] initWithFrame:NSZeroRect] autorelease];
     [button setImagePosition:NSNoImage];

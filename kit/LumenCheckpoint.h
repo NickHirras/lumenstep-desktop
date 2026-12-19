@@ -12,7 +12,9 @@
     BOOL failed;
 }
 - (instancetype)initWithPath:(NSString *)destination byteLimit:(NSUInteger)bytes;
+- (NSDictionary *)restore;
 - (void)enqueue:(NSDictionary *)snapshot;
 - (BOOL)flush:(NSDictionary *)snapshot;
+- (BOOL)clear;
 - (BOOL)failed;
 @end

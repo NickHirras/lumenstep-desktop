@@ -79,6 +79,10 @@
         if (![root->front->window isMiniaturized]) [root->front->window makeKeyAndOrderFront:nil];
         root->front->pending = YES;
     }
+    for (LETab *item in tabs) {
+        [item->doc->timer invalidate];
+        item->doc->timer = nil;
+    }
     // The first controller stays alive as delegate. Retire its view graph too.
     [window autorelease];
     window = nil;

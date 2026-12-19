@@ -89,7 +89,27 @@ if grep -Fq "$tmp/second file.md" "$state/Session.plist"; then
     echo 'Closed file remained in session' >&2
     exit 1
 fi
-echo 'Editor crash recovery, shortcuts, save and file forwarding passed'
+# Closing the window (Ctrl+Shift+W) with dirty file and scratch tabs exits without a modal and restores everything.
+start_editor
+xdotool key ctrl+bracketleft
+xdotool type ' plus unsaved edit'
+[[ $(cat "$tmp/notes.txt") == 'unsaved file' ]]
+xdotool key ctrl+shift+w
+timeout 10 tail --pid="$pid" -f /dev/null
+wait "$pid"
+pid=
+[[ $(cat "$tmp/notes.txt") == 'unsaved file' ]]
+has_draft 'scratch recovered'
+has_draft 'unsaved file plus unsaved edit'
+start_editor
+xdotool type '!'
+xdotool key ctrl+shift+w
+timeout 10 tail --pid="$pid" -f /dev/null
+wait "$pid"
+pid=
+has_draft 'scratch recovered'
+has_draft 'unsaved file plus unsaved edit!'
+echo 'Editor crash recovery, silent window-close persistence, shortcuts, save and file forwarding passed'
 
 # GNUstep's argument domain overrides the saved preference for this launch.
 for policy in 'After Delay' 'On Focus Change' 'On Window Blur / Close'; do

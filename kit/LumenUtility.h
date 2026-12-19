@@ -15,8 +15,10 @@
 - (NSDictionary *)utilityGeometry;
 @end
 
-// Register independent, session-owned windows when they appear. The app
-// still owns tab routing, the final save review and the decision to close.
+// Register independent, session-owned windows when they appear. Closing an
+// app's window flushes workspace and draft checkpoints silently without a
+// save/discard modal; reserve blocking review sheets for explicit dirty-tab
+// retirement or failed recovery writes.
 @interface LMDocumentWindow : LMWindow
 @end
 

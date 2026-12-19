@@ -257,11 +257,16 @@ wtype -k End " at sunrise" -s 200
 printf "External revision" >/tmp/survey.txt
 wtype -M ctrl -k s -m ctrl -s 250
 grim -g "640,244 320x560" conflict.png
-wtype -M ctrl -k n -m ctrl "A second draft" -s 250 -M ctrl -M shift -k w -m shift -m ctrl -s 450
-grim -g "640,244 320x560" batch-close.png
-wtype -k Escape -s 300
+wtype -M ctrl -k n -m ctrl "A second draft" -s 250
+wlrctl toplevel close app_id:LumenEditor
+finish
 grep -Fxq "External revision" /tmp/survey.txt
-wtype -M ctrl -k q -m ctrl
+grep -lFx "Survey log at sunrise" "$state"/draft-*
+grep -lFx "A second draft" "$state"/draft-*
+launch
+wlrctl toplevel list state:active | grep Untitled
+grim -g "640,244 320x560" reopened-after-close.png
+wtype -M ctrl -M shift -k w -m shift -m ctrl
 finish
 grep -lFx "Survey log at sunrise" "$state"/draft-*
 if grep -Ei "exception|unrecognized selector" editor.log; then exit 1; fi

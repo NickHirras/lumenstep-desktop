@@ -68,7 +68,12 @@
 // Return and Escape dismiss it with confirmed and choseSave both false.
 + (instancetype)presentIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
     explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector;
+// Close gate when flushing a local recovery checkpoint fails. Never present a
+// close prompt when workspace or draft state persisted durably.
++ (instancetype)presentCheckpointFailureIn:(NSWindow *)owner header:(CGFloat)inset
+    explanation:(NSString *)message target:(id)receiver action:(SEL)selector;
 + (instancetype)activeIn:(NSWindow *)owner;
++ (BOOL)cancelActiveIn:(NSWindow *)owner;
 - (void)setTextScale:(CGFloat)scale touch:(BOOL)coarse rightToLeft:(BOOL)rightToLeft;
 // Optional safe alternative for a destructive decision. Return still cancels.
 - (void)offerSave:(NSString *)title;

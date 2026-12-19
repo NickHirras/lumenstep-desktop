@@ -115,6 +115,15 @@ int main(void) {
     replace(peer,NSMakeRange(0,0),@"New ");
     assert(![peer save:second as:NO] && doc->dirty && doc->saveError);
     assert([[LEBuffer openPath:path error:NULL] isEqual:@"other"]);
+    // Closing the last window parks unsaved conflicted and scratch drafts without a modal.
+    [peer command:@"New Tab"];
+    replace(peer,NSMakeRange(0,0),@"Scratch note");
+    [peer closeWindow];
+    assert(!peer->window && ![app->windows count]);
+    NSArray *parked = [app->session restore:&active errors:[NSMutableArray array]];
+    assert([parked count] == 2 && active == 1);
+    assert([((LETab *)[parked firstObject])->doc->buffer hasPrefix:@"New "]);
+    assert([((LETab *)[parked lastObject])->doc->buffer isEqual:@"Scratch note"]);
     assert([[NSFileManager defaultManager] removeItemAtPath:dir error:NULL]);
     puts("Linked edits, undo, sessions, history, stale restore, final-view close and conflicts passed");
     [pool drain];

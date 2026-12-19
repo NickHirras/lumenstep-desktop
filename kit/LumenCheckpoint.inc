@@ -61,6 +61,13 @@ static BOOL LMWriteCheckpoint(NSData *data, NSString *path) {
     [super dealloc];
 }
 - (BOOL)failed { return failed; }
+- (NSDictionary *)restore {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (![data length] || [data length] > limit) return nil;
+    id value = [NSPropertyListSerialization propertyListWithData:data
+        options:NSPropertyListImmutable format:NULL error:NULL];
+    return ([value isKindOfClass:[NSDictionary class]] && [(NSDictionary *)value count]) ? value : nil;
+}
 - (BOOL)writeSnapshot:(NSDictionary *)snapshot {
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:snapshot
         format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
@@ -93,5 +100,8 @@ static BOOL LMWriteCheckpoint(NSData *data, NSString *path) {
     [writer waitUntilAllOperationsAreFinished];
     failed = ![self writeSnapshot:snapshot];
     return !failed;
+}
+- (BOOL)clear {
+    return [self flush:[NSDictionary dictionary]];
 }
 @end

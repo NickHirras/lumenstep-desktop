@@ -6,7 +6,7 @@ Open **All Apps → Editor** or run `lumen-editor` with one or more existing fil
 
 Editor integrates horizontal tabs directly into the unified 48-unit header with an asymmetric spring selection mark, `LEBarButton` vector-icon toolbar controls (`LMControlMotion`), a `Formatted ↔ Source` traveling segment track, velocity-preserving `LMDisclosure` Find/Replace/Go-to-Line bars, `LEComparisonView` Version History, and calm delayed wavy `LMProgress` search feedback.
 
-Open **Editor → Settings** for application preferences. **File → Close Tab** removes the current view from the session. Close the last window to exit. **Editor → Quit Editor** keeps the open documents and their drafts for next time. The window remembers its size and maximized state. The compositor chooses where it opens.
+Open **Editor → Settings** for application preferences. **File → Close Tab** removes the current view from the session, asking before discarding unsaved edits or scratch notes. Closing the Editor window or choosing **Editor → Quit Editor** exits immediately and keeps the open documents and their drafts for next time. The window remembers its size and maximized state. The compositor chooses where it opens.
 
 ## Working with text
 
@@ -21,7 +21,7 @@ Right-click inside a selection to keep it and open editing commands. A right-cli
 | Next or previous tab | Ctrl+Tab or Ctrl+Shift+Tab. Ctrl+] and Ctrl+[ also work |
 | Move tab left or right | Ctrl+Shift+Page Up or Ctrl+Shift+Page Down |
 | Change region, then move between controls | F6 or Shift+F6, then Tab or Shift+Tab |
-| Close window, quit and resume later | Ctrl+Shift+W, Ctrl+Q |
+| Close window and resume later, quit | Ctrl+Shift+W, Ctrl+Q |
 | Save, Save As | Ctrl+S, Ctrl+Shift+S |
 | Undo, redo | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y |
 | Find, replace, go to line | Ctrl+F, Ctrl+H, Ctrl+G |
@@ -51,7 +51,7 @@ Turn off **Editor → Settings → Markdown Formatting** to hide the toolbar and
 
 Use **Window → Open Beside** to edit the same document in two places. For Markdown, try **Formatted** on one side and **Source** on the other. The views share text, Undo, file destination and save status. Each keeps its own selection, scroll position, zoom and formatting view. When the compositor cannot place the pair, Editor opens a linked tab. Right-click a tab for the same action. **Move Tab to New Window** takes a tab out of a group. **New Window** starts a fresh document.
 
-Closing a view asks about changes only when the last view of that document closes. Quit remembers the windows and tab order. The session contains one draft per edited document. A second request to open the same file brings an existing view forward.
+Closing a tab asks about changes only when the last view of that document closes. Closing the last Editor window or quitting remembers the windows, tab order and unsaved drafts for next launch. The session contains one draft per edited document. A second request to open the same file brings an existing view forward.
 
 ## Version history
 
@@ -63,7 +63,7 @@ History keeps up to 20 distinct previous versions, including the text before cha
 
 New documents use UTF-8 without a BOM and LF. Open recognizes UTF-8 and UTF-16 BOMs and falls back to Latin-1 for invalid UTF-8 without a BOM. Use **File → Open with Encoding** for a different interpretation. The status bar controls conversion on the next save. Mixed line endings normalize to the first detected style. Editor refuses lossy conversion, unsafe replacement of linked files, and writes when the original changed on disk. A failed save stays in the status row. **Save As** moves the tab to a different destination. **Save a Copy** writes a separate file and leaves the original tab, its unsaved changes and its destination intact. Atomic replacement preserves the group, ordinary permission bits, user extended attributes and POSIX access ACL. Special permission bits and security capabilities are not transferred.
 
-Auto Save defaults to **Off**. Choose **Editor → Settings → Auto Save → After Delay → 1–5 seconds** to set the interval and enable delayed saving together. You can also save on focus changes or window blur and close. Closing edited documents gathers them into a single review. Choose **Save** or **Save All**, **Cancel** or **Discard Changes**. Return and Escape cancel. Use Tab and Space to choose another action. Canceling a destination picker keeps all affected tabs open. Quitting keeps named and untitled drafts. Recovery operates independently of Auto Save.
+Auto Save defaults to **Off**. Choose **Editor → Settings → Auto Save → After Delay → 1–5 seconds** to set the interval and enable delayed saving together. You can also save on focus changes or window blur and close. Explicitly closing an edited tab (or retiring one of several open Editor windows holding unique edited tabs) presents a review: choose **Save** or **Save All**, **Cancel** or **Discard Changes**. Return and Escape cancel. Use Tab and Space to choose another action. Canceling a destination picker keeps all affected tabs open. Closing the Editor window or quitting keeps named and untitled drafts silently for the next launch, prompting only if recovery storage fails. Recovery operates independently of Auto Save.
 
 The private `LumenEditor` folder in GNUstep Application Support contains a session manifest, unencrypted drafts and a private, unencrypted Versions directory. These local copies do not protect against drive failure. Editor checks for changes every 750 ms while the event loop is running. An abrupt exit may lose work since the last successful checkpoint. Recovery writes complete drafts and syncs a new manifest before removing obsolete drafts. The lock keeps one session writer per account. Subsequent launches forward open requests. Preview sessions discard their temporary home on logout.
 

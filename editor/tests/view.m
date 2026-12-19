@@ -185,13 +185,25 @@ int main(void) {
     [c command:@"Hide Find"];
     [c closeTab];
     assert(c->tab == [c->tabs lastObject] && [c->tabs count] == 3);
-    [c closeWindow];
+    // Explicitly closing a modified scratch tab prompts to protect unsaved text.
+    [c closeTab];
     LMReview *sheet = [LMReview activeIn:c->window];
     assert(sheet);
     [c command:@"New Tab"];
     assert([c->tabs count] == 3);
     [sheet cancel:nil];
     assert(![LMReview activeIn:c->window] && [c->tabs count] == 3);
+    // Closing the Editor window parks all open tabs and drafts silently with no prompt.
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+    c->session = [[LESession alloc] initAt:dir];
+    [c closeWindow];
+    assert(!c->window && ![c->windows count]);
+    NSUInteger active = 0;
+    NSArray *restored = [c->session restore:&active errors:[NSMutableArray array]];
+    assert([restored count] == 3 && active == 2 && [[[restored lastObject] title] isEqual:@"ab"]);
+    [c->session release];
+    c->session = nil;
+    [[NSFileManager defaultManager] removeItemAtPath:dir error:NULL];
     assert(LEStep(400,1) == 400 && LEStep(50,-1) == 50 && LEStep(110,-1) == 100);
     [pool drain];
     return 0;

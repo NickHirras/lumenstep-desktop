@@ -11,6 +11,7 @@ Imagine correcting a phone number on a train. The tunnel cuts the connection. Th
 | I just moved twelve files | **Edit → Undo Move 12 Files** reverses the successful moves together |
 | I deleted something yesterday | Open **Trash** in the source app, select the item and choose **Restore** |
 | I saved over the right paragraph | Open **File → Version History**, preview yesterday's text and copy just that paragraph |
+| I closed a window or quit before saving | [Draft recovery](README.md#app-responsibilities) flushes open tabs, scratch notes and active form edits silently on window close, quit and logout, restoring them on reopen |
 | The app crashed before I saved | [Draft recovery](README.md#app-responsibilities) restores the last durable edit, including untitled work |
 | I lost the connection while sending | [Outbox](workflows.md#outbox-and-delivery) shows what is known and offers **Check Sent** when delivery is uncertain |
 

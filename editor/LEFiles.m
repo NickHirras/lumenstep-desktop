@@ -21,6 +21,12 @@ static NSArray *arguments(void) {
     }
     return paths;
 }
+static BOOL LEHasSessionContent(NSArray *items) {
+    for (LETab *item in items)
+        if (item->doc->path || item->doc->dirty || [item->doc->buffer length] || item->doc->pendingBinding)
+            return YES;
+    return NO;
+}
 @implementation LEEditor (Files)
 // One in-flight snapshot at most. Edits during a write leave pending set.
 // Save, Close and Quit drain that writer before committing the latest state.
@@ -59,6 +65,10 @@ static NSArray *arguments(void) {
 - (void)enqueueCheckpoint {
     if (writing || !front || !front->tab) return;
     NSArray *items = [self allTabs];
+    if (!LEHasSessionContent(items)) {
+        for (LEEditor *peer in windows) peer->pending = NO;
+        return;
+    }
     NSMutableDictionary *models = [NSMutableDictionary dictionary];
     NSMutableArray *copies = [NSMutableArray array];
     for (LETab *item in items) {
@@ -87,7 +97,10 @@ static NSArray *arguments(void) {
     NSString *error = nil;
     [recoveryError release];
     recoveryError = nil;
-    if (session && ![session checkpoint:[self allTabs] active:front->tab error:&error]) {
+    NSArray *items = [self allTabs];
+    BOOL keep = LEHasSessionContent(items);
+    if (session && ![session checkpoint:keep ? items : [NSArray array]
+                                 active:keep ? front->tab : nil error:&error]) {
         recoveryError = [error ?: @"Draft storage unavailable" copy];
         [front message:error];
         return NO;
@@ -355,8 +368,7 @@ static NSArray *arguments(void) {
 }
 - (void)requestClose:(NSArray *)targets {
     if (saving || quitting || ![targets count]) return;
-    LMReview *active = [LMReview activeIn:window];
-    if (active) { [active cancel:nil]; return; }
+    if ([LMReview cancelActiveIn:window]) return;
     if (comparison) { [self endHistory]; return; }
     if (busy) { [self message:@"Finish the current search before closing"]; return; }
     NSMutableArray *dirty = [NSMutableArray array];
@@ -384,12 +396,56 @@ static NSArray *arguments(void) {
     if (sheet) [sheet offerSave:many ? @"Save All" : @"Save"];
     else { [closingTabs release]; closingTabs = nil; }
 }
-- (void)closeTab { if (tab) [self requestClose:List(tab)]; }
-- (void)closeWindow { [self requestClose:tabs]; }
+- (void)discardFailedCheckpoint:(LMReview *)sheet {
+    BOOL shouldTerminate = discardTerminates;
+    discardTerminates = NO;
+    if (![sheet confirmed]) return;
+    if (shouldTerminate) {
+        root->discardRecovery = YES;
+        [NSApp terminate:self];
+        return;
+    }
+    [Preferences setObject:[(LEWindow *)window utilityGeometry] forKey:@"EditorWindow"];
+    [self retireWindow];
+}
+- (BOOL)presentCheckpointFailureTerminating:(BOOL)terminate {
+    discardTerminates = terminate;
+    LMReview *sheet = [LMReview presentCheckpointFailureIn:window
+        header:LMHeaderClass() ? LMSizeHeader : 0
+        explanation:F(@"%@ Cancel to keep working, or close without saving your recovery drafts.",
+                      root->recoveryError ?: @"Editor could not save your recovery drafts.")
+        target:self action:@selector(discardFailedCheckpoint:)];
+    if (!sheet) discardTerminates = NO;
+    return sheet != nil;
+}
 - (void)saveOnBlur {
     if ([[Preferences stringForKey:@"Auto Save"] isEqual:@"On Window Blur / Close"])
         for (LETab *t in tabs)
             if (t->doc->path && t->doc->dirty && !t->doc->saveError) [self autoSave:t];
+}
+- (void)closeTab { if (tab) [self requestClose:List(tab)]; }
+- (void)closeWindow {
+    if (saving || quitting || ![tabs count]) return;
+    if ([LMReview cancelActiveIn:window]) return;
+    if ([root->windows count] > 1) {
+        [self requestClose:tabs];
+        return;
+    }
+    if (busy) { [self message:@"Finish the current search before closing"]; return; }
+    if (comparison) [self endHistory];
+    if (tab && tab->doc->dirty && !tab->doc->saveError && tab->doc->path &&
+        [[Preferences stringForKey:@"Auto Save"] isEqual:@"On Focus Change"])
+        [self autoSave:tab];
+    [self saveOnBlur];
+    [Preferences setObject:[(LEWindow *)window utilityGeometry] forKey:@"EditorWindow"];
+    if (![root checkpoint]) {
+        for (LETab *item in [self allTabs])
+            if (item->doc->dirty) {
+                [self presentCheckpointFailureTerminating:NO];
+                return;
+            }
+    }
+    [self retireWindow];
 }
 - (void)windowDidResignKey:(NSNotification *)note {
     if (!tab || saving || quitting || closingTabs) return;
@@ -408,16 +464,21 @@ static NSArray *arguments(void) {
     return [self checkpoint];
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(id)sender {
-    if (!front) return NSTerminateNow;
+    if (!front || discardRecovery) return NSTerminateNow;
     if (quitting) return NSTerminateCancel;
     for (LEEditor *peer in windows)
         if (peer->saving || [LMReview activeIn:peer->window] || peer->busy) return NSTerminateCancel;
+    if (front->comparison) [front endHistory];
     [Preferences setObject:[(LEWindow *)front->window utilityGeometry] forKey:@"EditorWindow"];
     quitting = YES;
     for (LEEditor *peer in windows) [peer saveOnBlur];
     if (![self checkpoint]) {
         quitting = NO;
-        return NSTerminateCancel;
+        for (LETab *item in [self allTabs])
+            if (item->doc->dirty) {
+                [front presentCheckpointFailureTerminating:YES];
+                return NSTerminateCancel;
+            }
     }
     return NSTerminateNow;
 }
